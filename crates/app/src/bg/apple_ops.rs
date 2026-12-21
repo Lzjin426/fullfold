@@ -74,6 +74,7 @@ fn send_preview_result(
     generation: u64,
     outcome: crate::platform::apple_photos::ThumbOutcome,
     dest: PathBuf,
+    origin: crate::bg::ApplePreviewOrigin,
 ) {
     use crate::platform::apple_photos::ThumbOutcome;
     let result = match outcome {
@@ -92,6 +93,7 @@ fn send_preview_result(
         local_id,
         generation,
         result,
+        origin,
     });
 }
 
@@ -270,6 +272,7 @@ pub(super) fn run_job(tx: &MsgSink, backend: Option<&SharedBackend>, job: Job) {
             dest,
             generation,
             cancel,
+            origin,
         } => {
             let outcome = crate::platform::apple_photos::preview_jpeg(
                 &local_id,
@@ -278,7 +281,7 @@ pub(super) fn run_job(tx: &MsgSink, backend: Option<&SharedBackend>, job: Job) {
                 Some(cancel.clone()),
             );
             if !cancel.load(Ordering::Relaxed) {
-                send_preview_result(tx, local_id, generation, outcome, dest);
+                send_preview_result(tx, local_id, generation, outcome, dest, origin);
             }
         }
         Job::ApplePhotosVideoPrepare {

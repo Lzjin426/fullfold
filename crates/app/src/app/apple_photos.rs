@@ -21,12 +21,7 @@ impl AppView {
 
     pub(crate) fn apple_preview_cache_path(&self, local_id: &str) -> Option<PathBuf> {
         let base = self.apple_cache_base()?;
-        let hash = crate::platform::apple_photos::id_hash_hex(local_id);
-        Some(
-            base.join("apple-photos")
-                .join("previews")
-                .join(format!("{hash}.jpg")),
-        )
+        Some(crate::platform::apple_photos::preview_cache_path(&base, local_id))
     }
 
     pub(super) fn apple_video_cache_path(&self, local_id: &str, filename: &str) -> Option<PathBuf> {
@@ -205,21 +200,23 @@ impl AppView {
         )
     }
 
-    pub(crate) fn discard_apple_photo_previews(&mut self) {
+    pub(crate) fn discard_apple_photo_previews(&mut self, cx: &mut Context<Self>) {
         self.cancel_apple_auto_requests();
         self.quiet.apple.invalidate_auto_failures();
         self.dismiss_preview_immediately();
         self.quiet.apple.previews.clear();
         self.quiet.apple.videos.clear();
         self.quiet.thumbs.clear();
+        self.close_apple_compare_windows(cx);
     }
 
     pub(crate) fn settle_apple_permission(
         &mut self,
         repo_id: &str,
         permission: fullfold_core::apple_photos::PhotoPermission,
+        cx: &mut Context<Self>,
     ) {
-        self.discard_apple_photo_previews();
+        self.discard_apple_photo_previews(cx);
         self.cancel_quiet_scan();
         // 权限变化 / 撤权 / 范围变化或未知：旧列表、快照、计数、详情与预览全部收回，
         // 并在新扫描结果落地前保持 unverified，绝不提前开放旧遮挡。
@@ -547,6 +544,7 @@ impl AppView {
             dest,
             generation,
             cancel,
+            origin: crate::bg::ApplePreviewOrigin::Preview,
         });
         true
     }

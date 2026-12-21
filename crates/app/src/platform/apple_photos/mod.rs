@@ -132,6 +132,29 @@ pub(crate) fn thumb_cache_path(cache_root: &std::path::Path, local_id: &str, px:
         .join(format!("{hash}-{px}.jpg"))
 }
 
+/// Apple 高清预览缓存目标路径（`.fullfold/cache/apple-photos/previews/<hash>.jpg`，可删重建）。
+pub(crate) fn preview_cache_path(cache_root: &std::path::Path, local_id: &str) -> std::path::PathBuf {
+    let hash = id_hash_hex(local_id);
+    cache_root
+        .join("apple-photos")
+        .join("previews")
+        .join(format!("{hash}.jpg"))
+}
+
+/// 校验某路径是否正是该 localIdentifier 的规范预览缓存文件（跨平台纯逻辑，不触盘）。
+///
+/// 哈希写入文件名避免把 untrusted localIdentifier 续进路径，路径整体必须与统一公式一致，
+/// 拒绝任意本地路径与 `..` 穿越写法。
+pub(crate) fn is_preview_cache_path(
+    cache_root: &std::path::Path,
+    local_id: &str,
+    path: &std::path::Path,
+) -> bool {
+    !local_id.is_empty()
+        && !local_id.chars().any(|c| c.is_control())
+        && path == preview_cache_path(cache_root, local_id)
+}
+
 /// 当前平台是否支持 iCloud 照片外部源。
 pub(crate) const fn supported() -> bool {
     cfg!(target_os = "macos")

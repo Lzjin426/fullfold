@@ -34,6 +34,8 @@ pub(crate) struct CompareWindowSpec {
     /// 实况伴生视频播放音频设置（打开对照窗时快照全局静音/音量）。
     pub live_muted: bool,
     pub live_volume: f32,
+    /// Apple / iCloud 照片来源的独立加载身份与初始状态。
+    pub apple: Option<super::apple::CompareAppleView>,
 }
 
 /// 独立单图对照窗的视图实体。
@@ -59,7 +61,12 @@ pub(crate) struct CompareWindowView {
     controls_tween: Tween,
     hovered: Option<&'static str>,
     _active_sub: Option<Subscription>,
+    /// Apple / iCloud 照片来源的加载状态与重试入口。
+    apple: Option<super::apple::CompareAppleView>,
 }
+
+#[path = "view_apple.rs"]
+mod view_apple;
 
 /// 当前主题对应的界面色板（跟随全局 Theme 自动切换）。
 fn current_palette(cx: &App) -> Palette {
@@ -93,6 +100,7 @@ impl CompareWindowView {
         });
         let arrival_thumb = spec.arrival.as_ref().and_then(|preview| preview.attach_arrival(window));
         let arrival_waiting = spec.arrival.is_some();
+        let apple = spec.apple;
         let live_view = crate::platform::live_photo::LocalLiveVideoView::new();
         let live_events = live_view.events();
         let view = Self {
@@ -116,6 +124,7 @@ impl CompareWindowView {
             controls_tween: Tween::new(0.0),
             hovered: None,
             _active_sub: Some(active_sub),
+            apple,
         };
         view.watch_live_events(window, cx, live_events);
         view
@@ -205,6 +214,7 @@ impl CompareWindowView {
     }
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_apple_load();
         self.stop_live();
         window.remove_window();
         cx.notify();
@@ -286,7 +296,14 @@ impl CompareWindowView {
         }
     }
 
-    fn render_image_state(&self, p: &Palette) -> Div {
+    fn render_image_state(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
+        if self.apple.is_some() {
+            return self.render_apple_image_state(p, cx);
+        }
+        self.render_plain_image_state(p)
+    }
+
+    fn render_plain_image_state(&self, p: &Palette) -> Div {
         if self.arrival_waiting || self.arrival_failed {
             let message = if self.arrival_failed {
                 crate::i18n::t("图片加载失败")
@@ -665,7 +682,7 @@ impl Render for CompareWindowView {
             .top(px(y))
             .w(px(content_w))
             .h(px(content_h))
-            .child(self.render_image_state(&p));
+            .child(self.render_image_state(&p, cx));
 
         // 顶部透明拖拽热区：去掉通栏顶条后仍可按住窗口顶部自由拖动整窗。
         let top_drag_strip = div()

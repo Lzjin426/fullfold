@@ -11,11 +11,7 @@ use image::{ExtendedColorType, ImageEncoder};
 const THUMB_QUALITY: u8 = 85;
 
 pub(crate) fn preview_path(cache_root: &Path, local_id: &str) -> PathBuf {
-    let hash = crate::platform::apple_photos::id_hash_hex(local_id);
-    cache_root
-        .join("apple-photos")
-        .join("previews")
-        .join(format!("{hash}.jpg"))
+    crate::platform::apple_photos::preview_cache_path(cache_root, local_id)
 }
 
 pub(crate) fn thumb_path(cache_root: &Path, local_id: &str, px: u32) -> PathBuf {

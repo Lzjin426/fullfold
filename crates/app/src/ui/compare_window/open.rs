@@ -32,6 +32,7 @@ mod native {
     use crate::ui::compare_window::{
         CompareThumbPlan, compare_thumb_plan, compare_thumb_state,
     };
+    use crate::ui::compare_window::apple::classify_quiet_compare_path;
     use gpui_kit::*;
     use std::path::Path;
 
@@ -152,7 +153,7 @@ mod native {
                 ext: item.ext.clone(),
             };
             let live_video = self.live_compare_video(&item);
-            self.spawn_compare_window(key, item.title, dims, source, asset, live_video, anchor, cx);
+            self.spawn_compare_window(key, item.title, dims, source, asset, live_video, None, anchor, cx);
         }
 
         // ---------- 外部仓库 / 本机文件 ----------
@@ -209,6 +210,11 @@ mod native {
             anchor: Option<(f32, f32)>,
             cx: &mut Context<Self>,
         ) {
+            let apple_class = classify_quiet_compare_path(&abs);
+            if !apple_class.is_local() {
+                self.open_compare_window_apple(name, apple_class, anchor, cx);
+                return;
+            }
             let index = index_hint
                 .filter(|ix| {
                     self.quiet
@@ -268,7 +274,7 @@ mod native {
                 abs,
                 needs_thumb,
             };
-            self.spawn_compare_window(key, title, dims, source, asset, None, anchor, cx);
+            self.spawn_compare_window(key, title, dims, source, asset, None, None, anchor, cx);
         }
 
         /// 详情预览（按钮 / 拖出窗外）的当前来源。
@@ -335,7 +341,7 @@ mod native {
         }
 
         #[allow(clippy::too_many_arguments)]
-        fn spawn_compare_window(
+        pub(crate) fn spawn_compare_window(
             &mut self,
             key: String,
             title: String,
@@ -343,6 +349,7 @@ mod native {
             source: CompareSource,
             asset: PreviewAssetState,
             live_video: Option<PathBuf>,
+            apple: Option<crate::ui::compare_window::apple::CompareAppleView>,
             anchor: Option<(f32, f32)>,
             cx: &mut Context<Self>,
         ) {
@@ -426,7 +433,7 @@ mod native {
                 self.settings.video_muted,
                 self.settings.video_volume,
             );
-            let spec = CompareWindowSpec { dims, asset, arrival, live_video, live_muted, live_volume };
+            let spec = CompareWindowSpec { dims, asset, arrival, live_video, live_muted, live_volume, apple };
             let opened = gpui_kit::open_window(options, cx, move |window, cx| {
                 cx.new(|cx| CompareWindowView::new(window, cx, spec))
             });
@@ -459,7 +466,7 @@ mod native {
             if self.compare_windows.tracker.finish(&key, generation) {
                 let source_for_refresh = source.clone();
                 self.compare_windows.entries.push(CompareWindowEntry {
-                    key,
+                    key: key.clone(),
                     handle,
                     view: view.clone(),
                     source,
@@ -472,13 +479,16 @@ mod native {
                     CompareSource::Quiet { abs, needs_thumb } if *needs_thumb => {
                         Some(self.compare_quiet_thumb_asset(abs))
                     }
-                    CompareSource::Quiet { .. } => None,
+                    CompareSource::Quiet { .. } | CompareSource::Apple => None,
                 };
                 if let (Some(asset), Some(view)) = (asset, view.upgrade()) {
                     view.update(cx, |view, cx| {
                         view.set_asset(asset);
                         cx.notify();
                     });
+                }
+                if matches!(&source_for_refresh, CompareSource::Apple) {
+                    self.sync_compare_apple_window(&key, &view, cx);
                 }
                 let _ = handle.update(cx, |_, window, cx| {
                     if let Some(view) = view.upgrade() {
@@ -529,7 +539,7 @@ mod native {
             }
         }
 
-        fn focus_existing_compare(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        pub(crate) fn focus_existing_compare(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
             self.compare_windows.prune(cx);
             match self.compare_windows.tracker.decision(key) {
                 CompareOpenDecision::OpenNew => false,
@@ -635,6 +645,10 @@ mod native {
             source: &Path,
             cx: &mut Context<Self>,
         ) {
+            if crate::platform::apple_photos::source_local_id(source).is_some() {
+                self.sync_compare_apple_thumb(source, cx);
+                return;
+            }
             let targets: Vec<WeakEntity<CompareWindowView>> = self
                 .compare_windows
                 .entries
@@ -665,6 +679,7 @@ mod native {
 
         pub(crate) fn close_all_compare_windows(&mut self, cx: &mut Context<Self>) {
             self.compare_windows.tracker.clear_for_library_switch();
+            self.compare_windows.apple.clear();
             let entries: Vec<CompareWindowEntry> = self.compare_windows.entries.drain(..).collect();
             for entry in entries {
                 let _ = entry

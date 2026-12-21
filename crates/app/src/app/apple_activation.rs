@@ -160,7 +160,7 @@ impl AppView {
         match plan {
             AppleActivationCheck::Skip => {}
             AppleActivationCheck::ResetAndCheck => {
-                self.discard_apple_photo_previews();
+                self.discard_apple_photo_previews(cx);
                 self.begin_apple_permission_check(&repo_id);
                 self.arm_apple_recheck_hint(cx);
                 cx.notify();
@@ -261,7 +261,7 @@ impl AppView {
             AppleCheckedOutcome::BusyError => {
                 self.quiet.apple.checking = None;
                 self.quiet.apple.reset_recheck_hint();
-                self.discard_apple_photo_previews();
+                self.discard_apple_photo_previews(cx);
                 self.cancel_quiet_scan();
                 self.quiet.prepare_apple_rescan(&repo_id);
                 self.quiet.apple.permission_checked = false;
@@ -281,7 +281,7 @@ impl AppView {
                 self.quiet.apple.permission = permission;
                 self.quiet.apple.permission_checked = true;
                 if action == AppleCheckAction::Settle {
-                    self.settle_apple_permission(&repo_id, permission);
+                    self.settle_apple_permission(&repo_id, permission, cx);
                 } else {
                     let has_total = self.quiet.phase.total().is_some();
                     let cancel_scan =

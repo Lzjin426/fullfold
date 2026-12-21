@@ -224,12 +224,16 @@ fn reject_job(tx: &MsgSink, job: Job) {
             });
         }
         Job::ApplePhotosPreview {
-            local_id, generation, ..
+            local_id,
+            generation,
+            origin,
+            ..
         } => {
             let _ = tx.send(Msg::ApplePhotosPreview {
                 local_id,
                 generation,
                 result: AppleFetchOutcome::Failed(busy),
+                origin,
             });
         }
         Job::ApplePhotosVideoPrepare {
@@ -279,6 +283,7 @@ mod tests {
             dest: PathBuf::from("/tmp/p.jpg"),
             generation: 1,
             cancel: cancel(),
+            origin: ApplePreviewOrigin::Preview,
         }));
         assert!(should_offload(&Job::ApplePhotosVideoPrepare {
             local_id: "A/L0/2".into(),
