@@ -2,6 +2,7 @@
 //! 仅在当前选中 iCloud 照片且已通过权限/代际核验时展示，绝不泄露未授权或陈旧相簿。
 
 use super::*;
+use fullfold_core::apple_photos::ApplePhotosView;
 use crate::ui::quiet_gallery_view::{APPLE_TIMELINE_PAGE_SIZE, QuietRepo};
 
 /// 相簿清单默认最多直接展示的条数；其余收进「展开其余」行，避免大清单挤占其它来源。
@@ -78,6 +79,32 @@ impl AppView {
         let p = self.palette;
         let row_text = crate::palette::sidebar_row_text(&p);
         let mut out: Vec<AnyElement> = Vec::new();
+
+        // 与相簿并列且互斥。授权校验走上面的统一入口，避免未核验数据闪现。
+        for (view, key, icon, label) in [
+            (ApplePhotosView::All, "nav:apple:all", IconName::Images, "全部照片"),
+            (ApplePhotosView::Favorites, "nav:apple:favorites", IconName::Heart, "个人收藏"),
+        ] {
+            let active = self.quiet.apple.view == view && self.quiet.apple.selected_album_id.is_none();
+            let fg = if active { p.text } else { row_text };
+            out.push(
+                self.row_shell(key, 18., active, self.hover_value(key), fullscreen)
+                    .child(row_icon(icon, metrics::ICON_ROW, fg))
+                    .child(row_label(active, fg).child(crate::i18n::t(label)))
+                    .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                        this.set_hover_target(key, if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.close_apple_menus();
+                        this.quiet.apple.selected_album_id = None;
+                        this.switch_apple_view(view, cx);
+                        this.grid_focus.focus(window, cx);
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
 
         // 我的相簿（可收起展开；按需加载；大清单默认折叠其余项）
         let expanded = self.quiet.apple.albums_expanded;
@@ -244,12 +271,14 @@ impl AppView {
                         this.set_hover_target(&key_hover, if *h { 1. } else { 0. });
                         cx.notify();
                     }))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.close_apple_menus();
+                        this.switch_apple_view(ApplePhotosView::All, cx);
+                        this.grid_focus.focus(window, cx);
                         this.quiet.apple.selected_album_id =
                             if active { None } else { Some(aid.clone()) };
                         this.quiet.apple.imported_only = false;
                         this.quiet.apple.recently_added_only = false;
-                        this.quiet.apple.album_picker_open = false;
                         this.quiet.apple.timeline_limit = APPLE_TIMELINE_PAGE_SIZE;
                         cx.notify();
                     }))

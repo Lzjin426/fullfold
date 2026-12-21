@@ -204,7 +204,7 @@ impl AppView {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{ResolvedItemSource, visible_articles};
 
     fn source(id: &str, dest: &str) -> ResolvedItemSource {
         ResolvedItemSource {

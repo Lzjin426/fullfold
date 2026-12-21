@@ -81,7 +81,7 @@ impl AppView {
                         cx.notify();
                     }))
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.clear_apple_date_range(Some(window), cx);
+                        this.clear_apple_header_filters(window, cx);
                         this.close_apple_menus();
                         this.grid_focus.focus(window, cx);
                         cx.notify();

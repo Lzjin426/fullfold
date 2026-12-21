@@ -1,652 +1,512 @@
-//! iCloud 照片工具栏下拉菜单 / 内容浮层与标题只读胶囊：
-//! 浏览方式 / 照片排列 / 缩略图大小 / 媒体筛选 / 日期跳转与范围 / 相簿。
-
-use super::apple_header_layout::TITLE_PILL_W;
+//! iCloud 日期、筛选、更多。按同一动作表生成鼠标入口和键盘顺序。
+use super::apple_header_controls::{HeaderMenu, MenuKeys, month_label};
+use super::apple_header_layout::AppleHeaderLayout;
+use super::apple_timeline::format_active_date_range;
 use super::*;
-use crate::ui::menu::{menu_choice_item, menu_item, menu_item_checked, menu_panel, menu_section};
-use crate::ui::metrics::menu as menu_m;
-use crate::GRID_PAD_X;
+use crate::i18n::t;
+use crate::state::quiet::ApplePhotosState;
+use crate::ui::menu::{
+    menu_item, menu_item_checked, menu_panel, menu_scroll_viewport, menu_section, menu_sep,
+};
 
-const JUMP_CHIP_H: f32 = 26.0;
-const JUMP_GAP: f32 = 4.0;
-const MENU_WIDTH: f32 = 264.0;
-const DATE_MENU_WIDTH: f32 = 336.0;
+const MENU_WIDTH: f32 = 264.;
+const DATE_WIDTH: f32 = 336.;
+const RECENT_MONTHS: usize = 24;
 
-fn layout_index(mode: AppleLayoutMode) -> u8 {
-    match mode {
-        AppleLayoutMode::Justified => 0,
-        AppleLayoutMode::Masonry => 1,
-        AppleLayoutMode::Square => 2,
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HeaderAction {
+    Back,
+    Forward,
+    Mode(AppleDateMode),
+    Layout(AppleLayoutMode),
+    Top,
+    Refresh,
+    Saver(bool),
+    Manage,
+    Media(AppleMediaFilter),
+    Hide,
+    Recent,
+    Imported,
+    Clear,
+    AllDates,
+    Years,
+    Year(i32),
+    Month(i32, u32),
 }
 
-impl AppView {
-    pub(super) fn build_apple_arrange_menu(
-        &mut self,
-        width: f32,
-        max_h: f32,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let p = self.palette;
-        let mut menu = menu_panel("apple-arrange-menu", width);
-        menu.set_max_height(Some(max_h));
-        let cur_mode = self.quiet.apple.date_mode;
+enum Entry {
+    Heading(String),
+    Separator,
+    Row(HeaderAction, IconName, String, Option<bool>),
+    Range,
+}
 
-        menu.block();
-        menu.push(menu_section(crate::i18n::t("浏览方式"), &p), menu_m::SECTION_H);
-        for m in AppleDateMode::ALL {
-            let key = format!("apple:arrange:mode:{}", m.index());
-            let hover = self.hover_value(&key);
-            let icon = match m {
+impl ApplePhotosState {
+    pub(super) fn header_filters(&self) -> impl Iterator<Item = String> + '_ {
+        let media = match self.media_filter {
+            AppleMediaFilter::All => None,
+            AppleMediaFilter::Videos => Some("视频"),
+            AppleMediaFilter::Screenshots => Some("截屏"),
+        };
+        let labels = [
+            media,
+            self.hide_screenshots.then_some("隐藏截屏"),
+            self.recently_added_only.then_some("最近添加"),
+            self.imported_only.then_some("已导入主图库"),
+        ];
+        labels
+            .into_iter()
+            .flatten()
+            .map(|label| t(label).to_string())
+            .chain(
+                self.scope_month
+                    .map(|(y, m)| month_label(y, m, true))
+                    .or_else(|| self.scope_year.map(|y| y.to_string())),
+            )
+            .chain(format_active_date_range(self.date_from, self.date_to))
+    }
+
+    fn filter_entries(&self, entries: &mut Vec<Entry>) {
+        use Entry::*;
+        let summary = self.header_filters().collect::<Vec<_>>();
+        for line in summary.chunks(2) {
+            entries.push(Heading(line.join(" · ")));
+        }
+        entries.push(Heading(t("媒体类型").into()));
+        for (media, icon, label) in [
+            (AppleMediaFilter::All, IconName::Images, "全部"),
+            (AppleMediaFilter::Videos, IconName::Video, "视频"),
+            (AppleMediaFilter::Screenshots, IconName::Image, "截屏"),
+        ] {
+            entries.push(Row(
+                HeaderAction::Media(media),
+                icon,
+                t(label).into(),
+                Some(self.media_filter == media),
+            ));
+        }
+        entries.push(Separator);
+        for (action, icon, label, checked) in [
+            (
+                HeaderAction::Hide,
+                IconName::ImageOff,
+                "隐藏截屏",
+                self.hide_screenshots,
+            ),
+            (
+                HeaderAction::Recent,
+                IconName::FileClock,
+                "最近添加",
+                self.recently_added_only,
+            ),
+            (
+                HeaderAction::Imported,
+                IconName::Inbox,
+                "已导入主图库",
+                self.imported_only,
+            ),
+        ] {
+            entries.push(Row(action, icon, t(label).into(), Some(checked)));
+        }
+        if !summary.is_empty() {
+            entries.push(Separator);
+            entries.push(Row(
+                HeaderAction::Clear,
+                IconName::RotateCcw,
+                t("清除筛选").into(),
+                None,
+            ));
+        }
+    }
+
+    fn more_entries(&self, layout: AppleHeaderLayout, saver: bool, history: bool) -> Vec<Entry> {
+        use Entry::*;
+        let mut entries = vec![];
+        if history && layout.merge_history {
+            entries.push(Row(
+                HeaderAction::Back,
+                IconName::ChevronLeft,
+                t("后退").into(),
+                None,
+            ));
+            entries.push(Row(
+                HeaderAction::Forward,
+                IconName::ChevronRight,
+                t("前进").into(),
+                None,
+            ));
+            entries.push(Separator);
+        }
+        if layout.merge_filter {
+            self.filter_entries(&mut entries);
+            entries.push(Separator);
+        }
+        entries.push(Heading(t("浏览方式").into()));
+        for mode in AppleDateMode::ALL {
+            let icon = match mode {
                 AppleDateMode::Year => IconName::Calendar,
                 AppleDateMode::Month => IconName::LayoutGrid,
                 AppleDateMode::Day => IconName::Rows3,
                 AppleDateMode::Continuous => IconName::Images,
             };
-            let row = menu_item_checked(&key, icon, m.label(), cur_mode == m, &p, hover, cx)
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    if this.quiet.apple.date_mode != m {
-                        this.quiet.apple.date_mode = m;
-                        if m == AppleDateMode::Year || m == AppleDateMode::Continuous {
-                            this.quiet.apple.scope_year = None;
-                            this.quiet.apple.scope_month = None;
-                        } else if m == AppleDateMode::Month {
-                            this.quiet.apple.scope_month = None;
-                        }
-                    }
-                    this.close_apple_menus();
-                    this.grid_focus.focus(window, cx);
-                    cx.notify();
-                }));
-            menu.push(row, menu_m::ROW_H);
+            entries.push(Row(
+                HeaderAction::Mode(mode),
+                icon,
+                mode.label().into(),
+                Some(self.date_mode == mode),
+            ));
         }
-
-        if matches!(cur_mode, AppleDateMode::Day | AppleDateMode::Continuous) {
-            menu.block();
-            menu.push(menu_section(crate::i18n::t("照片排列"), &p), menu_m::SECTION_H);
-            let cur_layout = self.quiet.apple.layout_mode;
-            for lm in AppleLayoutMode::ALL {
-                let key = format!("apple:arrange:layout:{}", layout_index(lm));
-                let hover = self.hover_value(&key);
-                let icon = match lm {
-                    AppleLayoutMode::Justified => IconName::Rows3,
-                    AppleLayoutMode::Masonry => IconName::LayoutGrid,
-                    AppleLayoutMode::Square => IconName::Images,
-                };
-                let row = menu_item_checked(&key, icon, lm.label(), cur_layout == lm, &p, hover, cx)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.quiet.apple.layout_mode = lm;
-                        this.quiet.apple.aspect_rows = lm != AppleLayoutMode::Square;
-                        this.close_apple_menus();
-                        this.grid_focus.focus(window, cx);
-                        cx.notify();
-                    }));
-                menu.push(row, menu_m::ROW_H);
-            }
-        }
-
-        menu.block();
-        menu.push(menu_section(crate::i18n::t("缩略图大小"), &p), menu_m::SECTION_H);
-        for (delta, key, icon, label) in [
-            (28.0, "apple:arrange:zoom-in", IconName::ZoomIn, crate::i18n::t("放大缩略图")),
-            (-28.0, "apple:arrange:zoom-out", IconName::ZoomOut, crate::i18n::t("缩小缩略图")),
-        ] {
-            let hover = self.hover_value(key);
-            let row = menu_item(key, icon, label, None, false, &p, hover, cx)
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.adjust_tile_scale(delta);
-                    cx.notify();
-                }));
-            menu.push(row, menu_m::ROW_H);
-        }
-        menu.render(&p)
-    }
-
-    pub(super) fn build_apple_filter_menu(
-        &mut self,
-        width: f32,
-        max_h: f32,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let p = self.palette;
-        let mut menu = menu_panel("apple-filter-menu", width);
-        menu.set_max_height(Some(max_h));
-        let cur_mf = self.quiet.apple.media_filter;
-        let hide_shots = self.quiet.apple.hide_screenshots;
-        let recent_only = self.quiet.apple.recently_added_only;
-        let imported_only = self.quiet.apple.imported_only;
-        let selected_album = self.quiet.apple.selected_album_id.clone();
-        let limited = self.quiet.apple.permission.is_limited();
-
-        menu.block();
-        menu.push(menu_section(crate::i18n::t("媒体类型"), &p), menu_m::SECTION_H);
-        for (ix, mf, icon, label) in [
-            (0usize, AppleMediaFilter::All, IconName::Images, crate::i18n::t("全部")),
-            (1usize, AppleMediaFilter::Videos, IconName::Video, crate::i18n::t("视频")),
-            (2usize, AppleMediaFilter::Screenshots, IconName::Image, crate::i18n::t("截屏")),
-        ] {
-            let key = format!("apple:filter:media:{ix}");
-            let hover = self.hover_value(&key);
-            let row = menu_item_checked(&key, icon, label, cur_mf == mf, &p, hover, cx)
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.quiet.apple.media_filter = mf;
-                    if mf == AppleMediaFilter::Screenshots {
-                        this.quiet.apple.hide_screenshots = false;
-                    }
-                    cx.notify();
-                }));
-            menu.push(row, menu_m::ROW_H);
-        }
-
-        menu.block();
-        menu.push(menu_section(crate::i18n::t("筛选"), &p), menu_m::SECTION_H);
-        {
-            let key = "apple:filter:hide-shots";
-            let hover = self.hover_value(key);
-            let row = menu_item_checked(
-                key,
-                IconName::ImageOff,
-                crate::i18n::t("隐藏截屏"),
-                hide_shots,
-                &p,
-                hover,
-                cx,
-            )
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                let next = !hide_shots;
-                this.quiet.apple.hide_screenshots = next;
-                if next && this.quiet.apple.media_filter == AppleMediaFilter::Screenshots {
-                    this.quiet.apple.media_filter = AppleMediaFilter::All;
-                }
-                cx.notify();
-            }));
-            menu.push(row, menu_m::ROW_H);
-        }
-        {
-            let key = "apple:filter:recent";
-            let hover = self.hover_value(key);
-            let row = menu_item_checked(
-                key,
-                IconName::FileClock,
-                crate::i18n::t("最近添加"),
-                recent_only,
-                &p,
-                hover,
-                cx,
-            )
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                let next = !recent_only;
-                this.quiet.apple.recently_added_only = next;
-                if next && !this.quiet.apple.albums_loaded {
-                    this.request_apple_albums(false);
-                }
-                cx.notify();
-            }));
-            menu.push(row, menu_m::ROW_H);
-        }
-        {
-            let key = "apple:filter:imported";
-            let hover = self.hover_value(key);
-            let row = menu_item_checked(
-                key,
-                IconName::Inbox,
-                crate::i18n::t("已导入"),
-                imported_only,
-                &p,
-                hover,
-                cx,
-            )
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                let next = !imported_only;
-                this.quiet.apple.imported_only = next;
-                if next {
-                    this.ensure_apple_imported_fresh();
-                }
-                cx.notify();
-            }));
-            menu.push(row, menu_m::ROW_H);
-        }
-        {
-            let key = "apple:filter:albums";
-            let hover = self.hover_value(key);
-            let album_title = selected_album
-                .as_deref()
-                .and_then(|id| self.quiet.apple.albums.iter().find(|a| a.id == id))
-                .map(|a| a.title.clone());
-            let label = match album_title {
-                Some(title) => format!("{} · {title}", crate::i18n::t("相簿")),
-                None => crate::i18n::t("相簿").to_string(),
+        entries.push(Separator);
+        entries.push(Heading(t("照片排列").into()));
+        for layout in AppleLayoutMode::ALL {
+            let icon = match layout {
+                AppleLayoutMode::Justified => IconName::Rows3,
+                AppleLayoutMode::Masonry => IconName::LayoutGrid,
+                AppleLayoutMode::Square => IconName::Images,
             };
-            let has_album = selected_album.is_some();
-            let row = menu_item_checked(&key, IconName::Folders, label, has_album, &p, hover, cx)
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.close_apple_menus();
-                    this.quiet.apple.album_picker_open = true;
-                    this.request_apple_albums(false);
-                    cx.notify();
-                }));
-            menu.push(row, menu_m::ROW_H);
+            entries.push(Row(
+                HeaderAction::Layout(layout),
+                icon,
+                layout.label().into(),
+                Some(self.layout_mode == layout),
+            ));
         }
-
-        if self.apple_header_any_filter() {
-            menu.block();
-            let key = "apple:filter:clear";
-            let hover = self.hover_value(key);
-            let row = menu_item(
-                key,
-                IconName::RotateCcw,
-                crate::i18n::t("清除筛选"),
-                None,
-                false,
-                &p,
-                hover,
-                cx,
-            )
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.clear_apple_date_range(Some(window), cx);
-                this.close_apple_menus();
-                this.grid_focus.focus(window, cx);
-                cx.notify();
-            }));
-            menu.push(row, menu_m::ROW_H);
-        }
-
-        if limited {
-            menu.block();
-            menu.push(
-                div()
-                    .px(px(menu_m::ROW_PAD_X))
-                    .py(px(4.))
-                    .text_size(px(11.))
-                    .line_height(relative(1.35))
-                    .text_color(p.text_tertiary)
-                    .child(crate::i18n::t("你目前只允许 Fullfold 访问部分照片")),
-                32.0,
-            );
-            let key = "apple:filter:limited";
-            let hover = self.hover_value(key);
-            let row = menu_item(
-                key,
+        entries.push(Separator);
+        entries.push(Row(
+            HeaderAction::Top,
+            IconName::ArrowUp,
+            t("回到顶部").into(),
+            None,
+        ));
+        entries.push(Row(
+            HeaderAction::Refresh,
+            IconName::RefreshCw,
+            t("刷新照片库").into(),
+            None,
+        ));
+        entries.push(Separator);
+        entries.push(Heading("iCloud".into()));
+        entries.push(Row(
+            HeaderAction::Saver(false),
+            IconName::Cloud,
+            t("自动加载").into(),
+            Some(!saver),
+        ));
+        entries.push(Row(
+            HeaderAction::Saver(true),
+            IconName::CloudOff,
+            t("省流量模式").into(),
+            Some(saver),
+        ));
+        if self.permission.is_limited() {
+            entries.push(Row(
+                HeaderAction::Manage,
                 IconName::CircleAlert,
-                crate::i18n::t("管理可访问照片"),
+                t("管理可访问照片").into(),
                 None,
-                false,
-                &p,
-                hover,
-                cx,
-            )
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.close_apple_menus();
-                this.open_apple_photos_settings(cx);
-            }));
-            menu.push(row, menu_m::ROW_H);
+            ));
         }
-        menu.render(&p)
+        entries
     }
 
-    pub(super) fn build_apple_date_menu(
-        &mut self,
-        width: f32,
-        max_h: f32,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let p = self.palette;
-        let mut menu = menu_panel("apple-date-menu", width);
-        menu.set_max_height(Some(max_h));
-        let scope_year = self.quiet.apple.scope_year;
-        let scope_month = self.quiet.apple.scope_month;
-        let date_from = self.quiet.apple.date_from;
-        let date_to = self.quiet.apple.date_to;
-        let all_active = scope_year.is_none()
-            && scope_month.is_none()
-            && date_from.is_none()
-            && date_to.is_none();
-
-        menu.block();
-        menu.push(menu_section(crate::i18n::t("跳转日期"), &p), menu_m::SECTION_H);
-        let all_key = "apple:date-menu:all";
-        let all_hover = self.hover_value(all_key);
-        let all_row = menu_choice_item(all_key, crate::i18n::t("全部日期"), all_active, &p, all_hover, cx)
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.clear_apple_date_scope(Some(window), cx);
-                this.close_apple_menus();
-                this.grid_focus.focus(window, cx);
-                cx.notify();
-            }));
-        menu.push(all_row, menu_m::ROW_H);
-
-        let yms = self.quiet.apple.timeline.year_months();
-        if !yms.is_empty() {
-            let inner_w = (width - menu_m::PANEL_PAD * 2.0).max(160.0);
-            let cols = if inner_w >= 300.0 { 3usize } else { 2usize };
-            let cell_w = (((inner_w - 1.0) - JUMP_GAP * (cols as f32 - 1.0)) / cols as f32)
-                .floor()
-                .max(64.0);
-            let shown: Vec<(i32, u32, usize)> = yms.iter().copied().take(24).collect();
-            let rows = shown.len().div_ceil(cols);
-            let jump_h = rows as f32 * JUMP_CHIP_H + rows.saturating_sub(1) as f32 * JUMP_GAP + 2.0;
-            let mut grid = h_flex().w_full().flex_wrap().gap(px(JUMP_GAP));
-            for (ix, (y, m, _count)) in shown.into_iter().enumerate() {
-                let active = scope_month == Some((y, m))
-                    && date_from.is_none()
-                    && date_to.is_none();
-                grid = grid.child(
-                    div()
-                        .id(("apple:jump:ym", ix))
-                        .w(px(cell_w))
-                        .h(px(JUMP_CHIP_H))
-                        .px(px(6.))
-                        .rounded(px(crate::palette::RADIUS_CHIP))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .overflow_hidden()
-                        .cursor_pointer()
-                        .text_size(px(11.5))
-                        .font_weight(if active {
-                            FontWeight::MEDIUM
-                        } else {
-                            FontWeight::NORMAL
-                        })
-                        .text_color(if active { p.canvas } else { p.text_secondary })
-                        .bg(if active { p.text } else { p.subtle })
-                        .hover(|h| {
-                            if active {
-                                h.opacity(0.9)
-                            } else {
-                                h.bg(p.hover).text_color(p.text)
-                            }
-                        })
-                        .child(
-                            div()
-                                .min_w(px(0.))
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .child(format!("{y}年{m}月")),
-                        )
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.clear_apple_date_scope(Some(window), cx);
-                            this.quiet.apple.date_mode = AppleDateMode::Day;
-                            this.quiet.apple.scope_year = Some(y);
-                            this.quiet.apple.scope_month = Some((y, m));
-                            if let Some(ix) = this.quiet.flat.iter().position(|img| {
-                                utc_ymd_from_ms(img.mtime)
-                                    .is_some_and(|(yy, mm, _)| yy == y && mm == m)
-                            }) {
-                                this.apple_timeline_anchor_to(ix, 0.0);
-                            }
-                            this.close_apple_menus();
-                            this.grid_focus.focus(window, cx);
-                            cx.notify();
-                        })),
-                );
+    fn date_entries(&self, anchor: Option<(i32, u32, u32)>) -> Vec<Entry> {
+        use Entry::*;
+        let all = self.date_from.is_none()
+            && self.date_to.is_none()
+            && self.scope_year.is_none()
+            && self.scope_month.is_none();
+        let mut entries = vec![
+            Row(
+                HeaderAction::AllDates,
+                IconName::Calendar,
+                t("全部日期").into(),
+                Some(all),
+            ),
+            Row(
+                HeaderAction::Years,
+                IconName::ChevronLeft,
+                t("返回年份视图").into(),
+                None,
+            ),
+        ];
+        if let Some(year) = self
+            .scope_year
+            .or(self.scope_month.map(|d| d.0))
+            .or(anchor.map(|d| d.0))
+        {
+            entries.push(Row(
+                HeaderAction::Year(year),
+                IconName::LayoutGrid,
+                crate::i18n::tf("{year}年", &[("year", year.to_string())]),
+                None,
+            ));
+        }
+        entries.push(Range);
+        let months = self.timeline.year_months();
+        if !months.is_empty() {
+            entries.push(Heading(t("跳转日期").into()));
+            for &(y, m, _) in months.iter().take(RECENT_MONTHS) {
+                entries.push(Row(
+                    HeaderAction::Month(y, m),
+                    IconName::Calendar,
+                    month_label(y, m, false),
+                    Some(self.scope_month == Some((y, m))),
+                ));
             }
-            menu.push(grid, jump_h);
         }
-
-        menu.block();
-        let has_range = date_from.is_some() || date_to.is_some();
-        let has_err = self.quiet.apple.date_range_error.is_some();
-        let range_h = if width >= 300.0 { 78.0 } else { 112.0 }
-            + if has_range { 6.0 } else { 0.0 }
-            + if has_err { 16.0 } else { 0.0 };
-        menu.push(self.render_apple_date_range_bar(cx), range_h);
-        menu.render(&p)
-    }
-
-    pub(super) fn build_apple_album_menu(
-        &mut self,
-        width: f32,
-        max_h: f32,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let p = self.palette;
-        let mut menu = menu_panel("apple-album-menu", width);
-        menu.set_max_height(Some(max_h));
-        let selected = self.quiet.apple.selected_album_id.clone();
-
-        menu.block();
-        menu.push(menu_section(crate::i18n::t("相簿"), &p), menu_m::SECTION_H);
-        let all_key = "apple:album-menu:all";
-        let all_hover = self.hover_value(all_key);
-        let all_row = menu_item_checked(
-            all_key,
-            IconName::Folders,
-            crate::i18n::t("全部相簿"),
-            selected.is_none(),
-            &p,
-            all_hover,
-            cx,
-        )
-        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-            this.quiet.apple.selected_album_id = None;
-            this.close_apple_menus();
-            this.grid_focus.focus(window, cx);
-            cx.notify();
-        }));
-        menu.push(all_row, menu_m::ROW_H);
-
-        if self.quiet.apple.albums_loading {
-            menu.push(
-                div()
-                    .px(px(menu_m::ROW_PAD_X))
-                    .py(px(6.))
-                    .text_size(px(12.))
-                    .text_color(p.text_secondary)
-                    .child(crate::i18n::t("正在读取相簿…")),
-                32.0,
-            );
-            return menu.render(&p);
-        }
-        if let Some(err) = self.quiet.apple.albums_error.clone() {
-            menu.push(
-                div()
-                    .px(px(menu_m::ROW_PAD_X))
-                    .py(px(6.))
-                    .text_size(px(11.5))
-                    .line_height(relative(1.35))
-                    .text_color(p.danger)
-                    .child(err),
-                44.0,
-            );
-            let key = "apple:album:retry";
-            let hover = self.hover_value(key);
-            let row = menu_item(key, IconName::RefreshCw, crate::i18n::t("重试"), None, false, &p, hover, cx)
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.request_apple_albums(true);
-                    cx.notify();
-                }));
-            menu.push(row, menu_m::ROW_H);
-            return menu.render(&p);
-        }
-        if !self.quiet.apple.albums_loaded {
-            let key = "apple:album:load";
-            let hover = self.hover_value(key);
-            let row = menu_item(key, IconName::Folder, crate::i18n::t("加载相簿"), None, false, &p, hover, cx)
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.request_apple_albums(true);
-                    cx.notify();
-                }));
-            menu.push(row, menu_m::ROW_H);
-            return menu.render(&p);
-        }
-
-        let rows = self.quiet.apple_album_rows();
-        if rows.is_empty() {
-            menu.push(
-                div()
-                    .px(px(menu_m::ROW_PAD_X))
-                    .py(px(6.))
-                    .text_size(px(12.))
-                    .text_color(p.text_secondary)
-                    .child(crate::i18n::t("当前授权范围内没有相簿")),
-                32.0,
-            );
-            return menu.render(&p);
-        }
-        for (ix, row) in rows.iter().enumerate() {
-            let aid = row.id.clone();
-            let title = row.title.clone();
-            let count = row.count;
-            let key = format!("apple:album-menu:item:{ix}");
-            let hover = self.hover_value(&key);
-            let active = selected.as_deref() == Some(aid.as_str());
-            let row = menu_item_checked(
-                &key,
-                IconName::Folder,
-                format!("{title} ({count})"),
-                active,
-                &p,
-                hover,
-                cx,
-            )
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.quiet.apple.selected_album_id = Some(aid.clone());
-                this.quiet.apple.imported_only = false;
-                this.quiet.apple.recently_added_only = false;
-                this.close_apple_menus();
-                this.grid_focus.focus(window, cx);
-                cx.notify();
-            }));
-            menu.push(row, menu_m::ROW_H);
-        }
-        menu.render(&p)
-    }
-
-    /// 当前打开的下拉菜单浮层（覆盖内容区，点击外部 / Esc 关闭）。
-    pub(super) fn render_apple_menu_overlay(&mut self, cx: &mut Context<Self>) -> Option<Div> {
-        let any_open = self.quiet.apple.arrange_menu_open
-            || self.quiet.apple.filter_menu_open
-            || self.quiet.apple.date_jump_open
-            || self.quiet.apple.album_picker_open;
-        if !any_open {
-            return None;
-        }
-        let content_w = self.collection.content_w.max(1.0);
-        let header_h = self.apple_header_height();
-        let max_h = (self.viewport_h - header_h - 72.0).clamp(180.0, 480.0);
-        let width = (content_w - 24.0).clamp(200.0, MENU_WIDTH);
-        let date_width = (content_w - 24.0).clamp(220.0, DATE_MENU_WIDTH);
-        let panel = if self.quiet.apple.album_picker_open {
-            self.build_apple_album_menu(width, max_h, cx)
-        } else if self.quiet.apple.date_jump_open {
-            self.build_apple_date_menu(date_width, max_h, cx)
-        } else if self.quiet.apple.filter_menu_open {
-            self.build_apple_filter_menu(width, max_h, cx)
-        } else {
-            self.build_apple_arrange_menu(width, max_h, cx)
-        };
-        Some(
-            div()
-                .absolute()
-                .top(px(header_h))
-                .left_0()
-                .right_0()
-                .bottom_0()
-                .occlude()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                        cx.stop_propagation();
-                        this.close_apple_menus();
-                        this.grid_focus.focus(window, cx);
-                        cx.notify();
-                    }),
-                )
-                .on_scroll(|_, _, cx| cx.stop_propagation())
-                .child(div().absolute().top(px(4.)).right(px(GRID_PAD_X)).child(panel)),
-        )
-    }
-
-    /// 顶栏「iCloud 照片 · 数量 [只读]」胶囊：普通 flex 流内可截断元素，绝不定位于覆盖层。
-    pub(super) fn apple_title_pill(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let p = self.palette;
-        let key = "apple:title-pill";
-        let hover = self.hover_value(key);
-        let total = if self.apple_display_unverified() {
-            "—".to_string()
-        } else {
-            self.quiet
-                .phase
-                .total()
-                .map(crate::fake::fmt_num)
-                .unwrap_or_else(|| "—".to_string())
-        };
-        let title = self
-            .active_quiet_repo()
-            .map(crate::ui::quiet_gallery_view::quiet_repo_display_name)
-            .unwrap_or_else(|| crate::i18n::t("iCloud 照片").to_string());
-        let icon = crate::ui::quiet_gallery_view::external_repo_icon(
-            fullfold_core::config::settings::ExternalRepoKind::ApplePhotos,
-            15.,
-            p.text_secondary,
-            1.0,
-            p.is_dark,
-        );
-        div()
-            .id(key)
-            .h(px(metrics::CONTROL_TALL))
-            .px(px(metrics::SPACE_6))
-            .max_w(px(TITLE_PILL_W))
-            .flex_shrink_0()
-            .rounded(px(crate::palette::RADIUS_CONTROL))
-            .bg(crate::palette::alpha_mul(p.hover, hover))
-            .flex()
-            .items_center()
-            .gap(px(metrics::SPACE_6))
-            .cursor_pointer()
-            .child(div().flex_shrink_0().child(icon))
-            .child(
-                div()
-                    .min_w(px(0.))
-                    .flex_shrink(1.0)
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_size(px(metrics::TEXT_TITLE_M))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .line_height(relative(metrics::LH_TITLE))
-                    .text_color(p.text)
-                    .child(title),
-            )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .whitespace_nowrap()
-                    .text_size(px(metrics::TEXT_CAPTION))
-                    .text_color(p.text_tertiary)
-                    .child(format!("· {total}")),
-            )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .px(px(6.))
-                    .h(px(18.))
-                    .rounded(px(crate::palette::RADIUS_PILL))
-                    .bg(p.subtle)
-                    .border_1()
-                    .border_color(p.divider)
-                    .flex()
-                    .items_center()
-                    .text_size(px(10.5))
-                    .text_color(p.text_tertiary)
-                    .child(crate::i18n::t("只读")),
-            )
-            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                this.set_hover_target("apple:title-pill", if *h { 1. } else { 0. });
-                cx.notify();
-            }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()),
-            )
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.close_apple_menus();
-                this.quiet.pending_scroll_y = Some(0.0);
-                this.quiet.apple.timeline.set_anchor(None);
-                this.quiet.apple.timeline.request_scroll_target(None);
-                cx.notify();
-            }))
+        entries
     }
 }
+
+impl AppView {
+    pub(super) fn clear_apple_header_filters(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // 相簿是侧栏导航，不属于临时筛选。
+        let album = self.quiet.apple.selected_album_id.take();
+        self.clear_apple_date_range(Some(window), cx);
+        self.quiet.apple.selected_album_id = album;
+    }
+
+    fn run_apple_header_action(
+        &mut self,
+        action: HeaderAction,
+        trigger: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use HeaderAction::*;
+        let stay = matches!(action, Media(_) | Hide | Recent | Imported);
+        if !stay {
+            self.close_apple_menus();
+            trigger.focus(window, cx);
+        }
+        let a = &mut self.quiet.apple;
+        match action {
+            Back => self.hist_back(window, cx),
+            Forward => self.hist_forward(window, cx),
+            Mode(mode) => {
+                a.date_mode = mode;
+                if matches!(mode, AppleDateMode::Year | AppleDateMode::Continuous) {
+                    a.scope_year = None;
+                }
+                if mode != AppleDateMode::Day {
+                    a.scope_month = None;
+                }
+            }
+            Layout(layout) => {
+                a.layout_mode = layout;
+                a.aspect_rows = layout != AppleLayoutMode::Square;
+                if matches!(a.date_mode, AppleDateMode::Year | AppleDateMode::Month) {
+                    a.date_mode = AppleDateMode::Day;
+                }
+            }
+            Top => self.quiet.pending_scroll_y = Some(0.),
+            Refresh => {
+                if !self.quiet.pending
+                    && let crate::NavSel::QuietRepo(id) = self.navigation.nav.clone()
+                {
+                    self.quiet.thumbs.clear_apple_failures();
+                    self.quiet.apple.invalidate_auto_failures();
+                    self.request_quiet_repo_refresh(&id);
+                    self.show_notice(t("正在刷新外部仓库…").into());
+                }
+            }
+            Saver(saver) => self.set_apple_photos_data_saver(saver, cx),
+            Manage => self.open_apple_photos_settings(cx),
+            Media(media) => {
+                a.media_filter = media;
+                if media == AppleMediaFilter::Screenshots {
+                    a.hide_screenshots = false;
+                }
+            }
+            Hide => {
+                a.hide_screenshots = !a.hide_screenshots;
+                if a.hide_screenshots && a.media_filter == AppleMediaFilter::Screenshots {
+                    a.media_filter = AppleMediaFilter::All;
+                }
+            }
+            Recent => {
+                a.recently_added_only = !a.recently_added_only;
+                if a.recently_added_only && !a.albums_loaded {
+                    self.request_apple_albums(false);
+                }
+            }
+            Imported => {
+                a.imported_only = !a.imported_only;
+                if a.imported_only {
+                    self.ensure_apple_imported_fresh();
+                }
+            }
+            Clear => {
+                self.clear_apple_header_filters(window, cx);
+                trigger.focus(window, cx);
+            }
+            AllDates => self.clear_apple_date_scope(Some(window), cx),
+            Years => {
+                a.date_mode = AppleDateMode::Year;
+                a.scope_year = None;
+                a.scope_month = None;
+            }
+            Year(y) => {
+                a.date_mode = AppleDateMode::Month;
+                a.scope_year = Some(y);
+                a.scope_month = None;
+            }
+            Month(y, m) => {
+                self.clear_apple_date_scope(Some(window), cx);
+                self.quiet.apple.date_mode = AppleDateMode::Day;
+                self.quiet.apple.scope_year = Some(y);
+                self.quiet.apple.scope_month = Some((y, m));
+                self.quiet.pending_scroll_y = Some(0.);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn build_apple_menu(
+        &mut self,
+        kind: HeaderMenu,
+        layout: AppleHeaderLayout,
+        trigger: FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (AnyElement, MenuKeys) {
+        let p = self.palette;
+        let a = &self.quiet.apple;
+        let entries = match kind {
+            HeaderMenu::Date => a.date_entries(self.apple_header_anchor_ymd()),
+            HeaderMenu::Filter => {
+                let mut entries = vec![];
+                a.filter_entries(&mut entries);
+                entries
+            }
+            HeaderMenu::More => a.more_entries(
+                layout,
+                self.settings.apple_photos_data_saver,
+                self.space == crate::AppSpace::Gallery,
+            ),
+        };
+        let width = if kind == HeaderMenu::Date {
+            DATE_WIDTH
+        } else {
+            MENU_WIDTH
+        };
+        let width =
+            width.min(window.viewport_size().width.as_f32() - 2. * crate::overlay_pos::SAFE_MARGIN);
+        let max_h = (self.viewport_h
+            - self.apple_header_height()
+            - crate::overlay_pos::SAFE_MARGIN
+            - crate::overlay_pos::TRIGGER_GAP)
+            .clamp(metrics::menu::ROW_H, 480.);
+        let id = kind.key();
+        let scroll = window
+            .use_keyed_state(format!("{id}:scroll"), cx, |_, _| ScrollHandle::new())
+            .read(cx)
+            .clone();
+        let mut keys = MenuKeys {
+            rows: Vec::new(),
+            scroll,
+        };
+        let mut body = v_flex()
+            .id(format!("{id}:items"))
+            .max_h(px(menu_scroll_viewport(max_h)))
+            .overflow_y_scroll()
+            .track_scroll(&keys.scroll);
+        for (index, entry) in entries.into_iter().enumerate() {
+            match entry {
+                Entry::Heading(label) => body = body.child(menu_section(label, &p)),
+                Entry::Separator => body = body.child(menu_sep(&p)),
+                Entry::Range => {
+                    for input in [&a.date_from_input, &a.date_to_input].into_iter().flatten() {
+                        keys.rows.push((input.read(cx).focus_handle(cx), index));
+                    }
+                    let target = trigger.clone();
+                    body = body.child(
+                        self.render_apple_date_range_bar(cx)
+                            .flex_shrink_0()
+                            .id("apple:range:panel")
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                if !this.quiet.apple.date_jump_open {
+                                    target.focus(window, cx);
+                                }
+                            })),
+                    );
+                }
+                Entry::Row(action, icon, label, checked) => {
+                    let key = format!("apple:menu:{action:?}");
+                    let hover = self.hover_value(&key);
+                    let enabled = match action {
+                        HeaderAction::Back => self.can_go_back(),
+                        HeaderAction::Forward => self.can_go_forward(),
+                        HeaderAction::Refresh => !self.quiet.pending,
+                        _ => true,
+                    };
+                    let row = match checked {
+                        Some(value)
+                            if matches!(
+                                action,
+                                HeaderAction::Hide | HeaderAction::Recent | HeaderAction::Imported
+                            ) =>
+                        {
+                            menu_item(&key, icon, label, None, false, &p, hover, cx)
+                                .child(toggle_switch(&p, value))
+                        }
+                        Some(value) => menu_item_checked(&key, icon, label, value, &p, hover, cx),
+                        None => menu_item(&key, icon, label, None, false, &p, hover, cx),
+                    };
+                    if enabled {
+                        let handle = window
+                            .use_keyed_state(key, cx, |_, cx| cx.focus_handle())
+                            .read(cx)
+                            .clone();
+                        keys.rows.push((handle.clone(), index));
+                        let target = trigger.clone();
+                        body = body.child(row.track_focus(&handle).on_click(cx.listener(
+                            move |this, _: &ClickEvent, window, cx| {
+                                this.run_apple_header_action(action, &target, window, cx);
+                            },
+                        )));
+                    } else {
+                        body = body.child(row.opacity(0.45).cursor_default());
+                    }
+                }
+            }
+        }
+        let mut panel = menu_panel("apple-header-menu", width);
+        panel.block();
+        panel.push(body, max_h);
+        (panel.render(&p), keys)
+    }
+
+    /// 只拦截中栏内容的外点，菜单本体绘制在其真实触发钮的延迟层。
+    pub(super) fn render_apple_menu_overlay(
+        &self,
+        trigger: FocusHandle,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        div()
+            .absolute()
+            .top(px(self.apple_header_height()))
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.close_apple_menus();
+                    trigger.focus(window, cx);
+                    cx.notify();
+                }),
+            )
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+    }
+}
+
+#[cfg(test)]
+#[path = "../../../tests/unit/apple_header_tabs_tests.rs"]
+mod tests;

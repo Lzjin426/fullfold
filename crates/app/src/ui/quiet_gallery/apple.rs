@@ -114,7 +114,7 @@ impl AppView {
             }
         };
         // 先让时间线在本次渲染内完成分组/布局与锚点恢复，页头/底栏/年月轨再读取同一帧状态。
-        let header = self.render_apple_header(window, cx);
+        let (header, menu_overlay) = self.render_apple_header(window, cx);
         let mut body = v_flex()
             .relative()
             .flex_1()
@@ -125,7 +125,7 @@ impl AppView {
         if ready_readable && !unverified {
             body = body.child(self.render_apple_footer(window, cx));
         }
-        if let Some(overlay) = self.render_apple_menu_overlay(cx) {
+        if let Some(overlay) = menu_overlay {
             body = body.child(overlay);
         }
         body
