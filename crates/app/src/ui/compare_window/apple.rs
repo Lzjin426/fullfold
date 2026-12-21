@@ -209,9 +209,7 @@ pub(crate) fn compare_apple_asset(
     thumb: Option<PathBuf>,
 ) -> PreviewAssetState {
     let thumb = match phase {
-        CompareApplePhase::Blocked(CompareAppleBlock::Removed | CompareAppleBlock::Permission) => {
-            None
-        }
+        CompareApplePhase::Blocked(_) => None,
         _ => thumb,
     };
     match phase {
@@ -349,6 +347,14 @@ impl CompareAppleState {
             .collect()
     }
 
+    pub(crate) fn keys_blocked(&self, block: CompareAppleBlock) -> Vec<String> {
+        self.entries
+            .iter()
+            .filter(|(_, entry)| entry.phase == CompareApplePhase::Blocked(block))
+            .map(|(key, _)| key.clone())
+            .collect()
+    }
+
     pub(crate) fn stale_entries(
         &self,
         present_ids: &std::collections::HashSet<String>,
@@ -458,6 +464,23 @@ impl CompareAppleState {
         Some((key, phase))
     }
 
+    /// 权限变化 / 激活复核：把全部 Apple 对照窗（含异步开窗中的状态项）切入明确终态，
+    /// 取消在途请求并推进代次丢弃迟到回包；保留条目以便窗口重试。
+    pub(crate) fn block_all(&mut self, block: CompareAppleBlock) -> Vec<(String, CompareApplePhase)> {
+        let mut changed = Vec::new();
+        let keys: Vec<String> = self.entries.keys().cloned().collect();
+        for key in keys {
+            let generation = self.next_generation();
+            if let Some(entry) = self.entries.get_mut(&key) {
+                entry.cancel.cancel();
+                entry.generation = generation;
+                entry.phase = CompareApplePhase::Blocked(block);
+                changed.push((key, entry.phase.clone()));
+            }
+        }
+        changed
+    }
+
     pub(crate) fn forget(&mut self, key: &str) {
         if let Some(entry) = self.entries.remove(key) {
             entry.cancel.cancel();
@@ -469,6 +492,26 @@ impl CompareAppleState {
             entry.cancel.cancel();
         }
     }
+}
+
+/// 对照窗激活时是否应异步触发 Apple 权限复核：只对 Apple 来源且窗口成为 key 生效，
+/// 普通主图库 / 外部图片对照窗保持原有焦点行为，不触发任何 Apple 复核。
+pub(crate) fn compare_activation_should_recheck_apple(
+    window_active: bool,
+    has_apple_source: bool,
+) -> bool {
+    window_active && has_apple_source
+}
+
+/// 异步开窗完成时的登记校验：仍属当前 Apple 仓库，且状态项存在并绑定同一 localIdentifier。
+/// 权限变化 / 扫描失败 / busy 清掉状态后，迟到窗口据此拒绝登记并关闭，绝不停在僵尸 Loading。
+pub(crate) fn apple_compare_open_binding_valid(
+    state: &CompareAppleState,
+    key: &str,
+    local_id: &str,
+    apple_repo_active: bool,
+) -> bool {
+    apple_repo_active && state.entry(key).is_some_and(|entry| entry.local_id == local_id)
 }
 
 /// 已创建对照窗内保存的 Apple 预览身份（供重试回调与视图取消）。

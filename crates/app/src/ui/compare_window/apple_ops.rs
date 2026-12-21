@@ -101,7 +101,9 @@ mod app {
             let title = name.unwrap_or_else(|| image.name.clone());
             let dims = (image.width > 0 && image.height > 0).then_some((image.width, image.height));
             let (asset, phase, cancel) = self.prepare_compare_apple(&key, &image, &root);
-            let source = CompareSource::Apple;
+            let source = CompareSource::Apple {
+                local_id: image.source_id.clone(),
+            };
             let apple = CompareAppleView {
                 key: key.clone(),
                 phase,
@@ -237,6 +239,15 @@ mod app {
 
         /// 对照窗 Apple 失败/离线/取消/权限阻塞的显式重试：复用同一取消句柄，推进新代次。
         pub(crate) fn retry_compare_apple(&mut self, key: &str, cx: &mut Context<Self>) {
+            self.retry_compare_apple_inner(key, true, cx);
+        }
+
+        fn retry_compare_apple_inner(
+            &mut self,
+            key: &str,
+            allow_recheck: bool,
+            cx: &mut Context<Self>,
+        ) {
             self.compare_windows.prune(cx);
             let Some((local_id, width, height)) = self
                 .compare_windows
@@ -259,7 +270,8 @@ mod app {
             if matches!(
                 gate,
                 Some(CompareAppleBlock::Permission | CompareAppleBlock::Verifying)
-            ) && self.is_apple_repo_active()
+            ) && allow_recheck
+                && self.is_apple_repo_active()
             {
                 self.recheck_apple_photos_on_activation(cx);
             }
@@ -452,6 +464,20 @@ mod app {
             }
         }
 
+        /// 权限变化 / 激活复核：Apple 对照窗收回旧缩略图并进入明确阻塞终态（可重试）。
+        pub(crate) fn block_apple_compare_windows(
+            &mut self,
+            block: CompareAppleBlock,
+            cx: &mut Context<Self>,
+        ) {
+            let changed = self.compare_windows.apple.block_all(block);
+            for (key, phase) in changed {
+                let asset = compare_apple_asset(&phase, None);
+                self.update_compare_apple_view(&key, asset, phase, cx);
+            }
+            cx.notify();
+        }
+
         /// Apple 重扫后目标已不在当前可见清单：明确标为移除，不让旧图/永久 Loading 留在窗内。
         pub(crate) fn sync_compare_apple_after_scan(
             &mut self,
@@ -476,6 +502,31 @@ mod app {
                     cx,
                 );
             }
+            let verifying = self
+                .compare_windows
+                .apple
+                .keys_blocked(CompareAppleBlock::Verifying);
+            for key in verifying {
+                let present = self
+                    .compare_windows
+                    .apple
+                    .entry(&key)
+                    .is_some_and(|entry| present_ids.contains(&entry.local_id));
+                if present {
+                    self.retry_compare_apple_inner(&key, false, cx);
+                }
+            }
+        }
+
+        /// 核验 / 重扫落地后自动重试仍有效的“检查中”对照窗，不永久停在阻塞态。
+        pub(crate) fn retry_verifying_apple_compare(&mut self, cx: &mut Context<Self>) {
+            let keys = self
+                .compare_windows
+                .apple
+                .keys_blocked(CompareAppleBlock::Verifying);
+            for key in keys {
+                self.retry_compare_apple_inner(&key, false, cx);
+            }
         }
 
         /// 权限变化 / 撤权 / 范围变化：关闭所有 Apple 来源对照窗并取消在途请求。
@@ -483,7 +534,7 @@ mod app {
             self.compare_windows.apple.clear();
             let mut removed = Vec::new();
             self.compare_windows.entries.retain(|entry| {
-                if matches!(entry.source, CompareSource::Apple) {
+                if matches!(entry.source, CompareSource::Apple { .. }) {
                     removed.push((entry.key.clone(), entry.handle));
                     false
                 } else {

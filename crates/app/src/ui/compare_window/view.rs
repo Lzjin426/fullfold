@@ -86,13 +86,26 @@ impl CompareWindowView {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let active_sub = cx.observe_window_activation(window, |this, window, cx| {
-            if window.is_window_active() {
+            let active = window.is_window_active();
+            if active {
                 this.focus.focus(window, cx);
             } else {
                 this.window_hovered = false;
                 this.hovered = None;
                 this.stop_live();
                 this.sync_controls(cx);
+            }
+            if crate::ui::compare_window::apple::compare_activation_should_recheck_apple(
+                active,
+                this.apple.is_some(),
+            ) && let Some(apple) = &this.apple
+            {
+                let app = apple.app.clone();
+                // 异步延后触发：避免在对照窗激活回调内同步更新自身窗口；主窗已关则由弱引用安全失败。
+                cx.spawn(async move |_view, cx| {
+                    let _ = app.update(cx, |app, cx| app.recheck_apple_photos_on_activation(cx));
+                })
+                .detach();
             }
         });
         let image_cache = cx.new(|_| {

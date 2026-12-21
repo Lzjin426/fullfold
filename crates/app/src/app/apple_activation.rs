@@ -160,7 +160,7 @@ impl AppView {
         match plan {
             AppleActivationCheck::Skip => {}
             AppleActivationCheck::ResetAndCheck => {
-                self.discard_apple_photo_previews(cx);
+                self.block_apple_compare_previews(crate::ui::compare_window::apple::CompareAppleBlock::Verifying, cx);
                 self.begin_apple_permission_check(&repo_id);
                 self.arm_apple_recheck_hint(cx);
                 cx.notify();
@@ -292,6 +292,7 @@ impl AppView {
                     if action == AppleCheckAction::ResumeScan {
                         self.request_quiet_repo_scan(&repo_id);
                     }
+                    self.retry_verifying_apple_compare(cx);
                 }
                 cx.notify();
             }

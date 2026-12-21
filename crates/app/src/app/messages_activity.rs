@@ -126,7 +126,7 @@ impl AppView {
                     match result {
                         Some(result) => {
                             if changed {
-                                self.discard_apple_photo_previews(cx);
+                                self.block_apple_compare_previews(crate::ui::compare_window::apple::CompareAppleBlock::Verifying, cx);
                                 self.quiet.forget_apple_snapshots();
                             }
                             self.quiet.apple.checked_epoch = self.quiet.apple.scan_epoch;

@@ -66,7 +66,7 @@ pub(crate) fn compare_thumb_plan(
 pub(crate) enum CompareSource {
     Gallery { id: ItemId, ext: String },
     Quiet { abs: PathBuf, needs_thumb: bool },
-    Apple,
+    Apple { local_id: String },
 }
 
 /// 一个已创建的对照窗登记项（只持有弱视图引用，用户关窗后自动失效）。

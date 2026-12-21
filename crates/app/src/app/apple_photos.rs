@@ -201,13 +201,33 @@ impl AppView {
     }
 
     pub(crate) fn discard_apple_photo_previews(&mut self, cx: &mut Context<Self>) {
+        self.discard_apple_photo_previews_inner(None, cx);
+    }
+
+    /// 权限变化 / 激活复核：旧缩略图与预览收回，Apple 对照窗切入明确阻塞终态并保留重试入口。
+    pub(crate) fn block_apple_compare_previews(
+        &mut self,
+        block: crate::ui::compare_window::apple::CompareAppleBlock,
+        cx: &mut Context<Self>,
+    ) {
+        self.discard_apple_photo_previews_inner(Some(block), cx);
+    }
+
+    fn discard_apple_photo_previews_inner(
+        &mut self,
+        compare: Option<crate::ui::compare_window::apple::CompareAppleBlock>,
+        cx: &mut Context<Self>,
+    ) {
         self.cancel_apple_auto_requests();
         self.quiet.apple.invalidate_auto_failures();
         self.dismiss_preview_immediately();
         self.quiet.apple.previews.clear();
         self.quiet.apple.videos.clear();
         self.quiet.thumbs.clear();
-        self.close_apple_compare_windows(cx);
+        match compare {
+            Some(block) => self.block_apple_compare_windows(block, cx),
+            None => self.close_apple_compare_windows(cx),
+        }
     }
 
     pub(crate) fn settle_apple_permission(
@@ -216,7 +236,12 @@ impl AppView {
         permission: fullfold_core::apple_photos::PhotoPermission,
         cx: &mut Context<Self>,
     ) {
-        self.discard_apple_photo_previews(cx);
+        let block = if permission.can_read() {
+            crate::ui::compare_window::apple::CompareAppleBlock::Verifying
+        } else {
+            crate::ui::compare_window::apple::CompareAppleBlock::Permission
+        };
+        self.block_apple_compare_previews(block, cx);
         self.cancel_quiet_scan();
         // 权限变化 / 撤权 / 范围变化或未知：旧列表、快照、计数、详情与预览全部收回，
         // 并在新扫描结果落地前保持 unverified，绝不提前开放旧遮挡。

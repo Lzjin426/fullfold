@@ -464,6 +464,19 @@ mod native {
             cx: &mut Context<Self>,
         ) {
             if self.compare_windows.tracker.finish(&key, generation) {
+                if let CompareSource::Apple { local_id } = &source
+                    && !crate::ui::compare_window::apple::apple_compare_open_binding_valid(
+                        &self.compare_windows.apple,
+                        &key,
+                        local_id,
+                        self.is_apple_repo_active(),
+                    )
+                {
+                    self.compare_windows.tracker.release(&key);
+                    self.compare_windows.apple.forget(&key);
+                    let _ = handle.update(cx, |_, window, _| window.remove_window());
+                    return;
+                }
                 let source_for_refresh = source.clone();
                 self.compare_windows.entries.push(CompareWindowEntry {
                     key: key.clone(),
@@ -479,7 +492,7 @@ mod native {
                     CompareSource::Quiet { abs, needs_thumb } if *needs_thumb => {
                         Some(self.compare_quiet_thumb_asset(abs))
                     }
-                    CompareSource::Quiet { .. } | CompareSource::Apple => None,
+                    CompareSource::Quiet { .. } | CompareSource::Apple { .. } => None,
                 };
                 if let (Some(asset), Some(view)) = (asset, view.upgrade()) {
                     view.update(cx, |view, cx| {
@@ -487,7 +500,7 @@ mod native {
                         cx.notify();
                     });
                 }
-                if matches!(&source_for_refresh, CompareSource::Apple) {
+                if matches!(&source_for_refresh, CompareSource::Apple { .. }) {
                     self.sync_compare_apple_window(&key, &view, cx);
                 }
                 let _ = handle.update(cx, |_, window, cx| {

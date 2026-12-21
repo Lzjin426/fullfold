@@ -6,8 +6,9 @@ use fullfold_core::quiet_gallery::QuietImage;
 use crate::PreviewAssetState;
 use crate::ui::compare_window::apple::{
     CompareAppleBlock, CompareAppleCancel, CompareAppleNoticeIcon, CompareApplePhase,
-    CompareAppleResult, CompareAppleState, QuietComparePath, classify_quiet_compare_path,
-    compare_apple_asset, compare_apple_gate, compare_apple_notice, resolve_apple_compare_index,
+    CompareAppleResult, CompareAppleState, QuietComparePath, apple_compare_open_binding_valid,
+    classify_quiet_compare_path, compare_activation_should_recheck_apple, compare_apple_asset,
+    compare_apple_gate, compare_apple_notice, resolve_apple_compare_index,
 };
 use crate::ui::compare_window::logic::{compare_apple_key, compare_quiet_key};
 
@@ -372,6 +373,13 @@ fn apple_notice_assets_and_retry_flags_cover_all_states() {
         other => panic!("无照片权限时不得继续显示旧缩略图：{other:?}"),
     }
     match compare_apple_asset(
+        &CompareApplePhase::Blocked(CompareAppleBlock::Verifying),
+        Some(thumb.clone()),
+    ) {
+        PreviewAssetState::Missing(_) => {}
+        other => panic!("权限复核中不得继续显示旧缩略图：{other:?}"),
+    }
+    match compare_apple_asset(
         &CompareApplePhase::Failed("boom".to_string()),
         Some(thumb.clone()),
     ) {
@@ -391,4 +399,93 @@ fn apple_compare_key_is_separate_from_local_file_key() {
         compare_quiet_key(Path::new("apple-photos://library/apple-photo/0123456789abcdef")),
         apple
     );
+}
+
+#[test]
+fn apple_block_all_blocks_pending_and_open_windows_without_losing_retry() {
+    let mut state = CompareAppleState::default();
+    let loading_key = compare_apple_key("A/L0/1");
+    let ready_key = compare_apple_key("A/L0/2");
+    let dest = PathBuf::from("/cache/apple-photos/previews/hash.jpg");
+    let start = state.begin_loading(&loading_key, "A/L0/1", 100, 80, dest.clone());
+    let old_generation = start.generation;
+    let _ = state.put_phase(
+        &ready_key,
+        "A/L0/2",
+        50,
+        40,
+        dest.clone(),
+        CompareApplePhase::Ready(dest.clone()),
+    );
+
+    // 异步开窗途中权限变化：所有状态项（含未登记窗口的 Loading 项）切入同一终态并取消在途。
+    let changed = state.block_all(CompareAppleBlock::Permission);
+    assert_eq!(changed.len(), 2);
+    assert!(changed
+        .iter()
+        .any(|(key, phase)| key == &loading_key && phase == &CompareApplePhase::Blocked(CompareAppleBlock::Permission)));
+    assert!(changed
+        .iter()
+        .any(|(key, phase)| key == &ready_key && phase == &CompareApplePhase::Blocked(CompareAppleBlock::Permission)));
+    assert!(start.cancel_flag.load(std::sync::atomic::Ordering::Relaxed));
+    assert_eq!(
+        state.phase(&loading_key),
+        Some(&CompareApplePhase::Blocked(CompareAppleBlock::Permission))
+    );
+    let blocked = state.keys_blocked(CompareAppleBlock::Permission);
+    assert_eq!(blocked.len(), 2);
+    assert!(blocked.contains(&loading_key) && blocked.contains(&ready_key));
+
+    // 终态保留条目：仍属当前仓库时迟到窗口可安全登记为权限终态，旧代次回包一律丢弃。
+    assert!(apple_compare_open_binding_valid(&state, &loading_key, "A/L0/1", true));
+    assert!(!apple_compare_open_binding_valid(&state, &loading_key, "A/L0/2", true));
+    assert!(!apple_compare_open_binding_valid(&state, &loading_key, "A/L0/1", false));
+    assert!(state
+        .apply_result("A/L0/1", old_generation, CompareAppleResult::CloudOnly, |_| true)
+        .is_none());
+    assert_eq!(
+        state.phase(&loading_key),
+        Some(&CompareApplePhase::Blocked(CompareAppleBlock::Permission))
+    );
+
+    // 重试推进新代次可进入有效状态；清空后迟到窗口校验失败（必须移除窗口）。
+    let retry = state.begin_loading(&loading_key, "A/L0/1", 100, 80, dest.clone());
+    assert_eq!(state.phase(&loading_key), Some(&CompareApplePhase::Loading));
+    assert!(apple_compare_open_binding_valid(&state, &loading_key, "A/L0/1", true));
+    let (_, phase) = state
+        .apply_result(
+            "A/L0/1",
+            retry.generation,
+            CompareAppleResult::Ready(dest.clone()),
+            |path| path == dest,
+        )
+        .expect("重试新代次应可落地");
+    assert_eq!(phase, CompareApplePhase::Ready(dest));
+
+    state.clear();
+    assert!(!apple_compare_open_binding_valid(&state, &loading_key, "A/L0/1", true));
+    assert!(state.entry(&loading_key).is_none());
+}
+
+#[test]
+fn apple_block_all_verifying_keys_auto_retry_set_only_lists_waiting_entries() {
+    let mut state = CompareAppleState::default();
+    let key = compare_apple_key("A/L0/1");
+    let dest = PathBuf::from("/cache/apple-photos/previews/hash.jpg");
+    let start = state.begin_loading(&key, "A/L0/1", 100, 80, dest.clone());
+    state.block_all(CompareAppleBlock::Verifying);
+    assert_eq!(state.keys_blocked(CompareAppleBlock::Verifying), vec![key.clone()]);
+    assert!(state.keys_blocked(CompareAppleBlock::Permission).is_empty());
+    assert!(start.cancel_flag.load(std::sync::atomic::Ordering::Relaxed));
+}
+
+#[test]
+fn apple_compare_activation_only_triggers_recheck_for_active_apple_windows() {
+    // 普通主图库 / 外部图片对照窗激活：不触发 Apple 权限复核。
+    assert!(!compare_activation_should_recheck_apple(true, false));
+    // 失活不触发（失焦仍按原逻辑收起控件与实况）。
+    assert!(!compare_activation_should_recheck_apple(false, true));
+    assert!(!compare_activation_should_recheck_apple(false, false));
+    // Apple 对照窗成为 key：异步触发权限复核。
+    assert!(compare_activation_should_recheck_apple(true, true));
 }
