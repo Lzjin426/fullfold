@@ -118,11 +118,7 @@ impl Fullfold {
         if let Some(txn) = txn {
             let mut index = backend.db()?;
             if !existed || index.is_dirty()? || !index.item_schema_is_verified(&backend.root)? {
-                let restore_body = !index.is_dirty()? && index.body_backfill_done()?;
                 Self::rebuild_open_index(&backend.root, &mut index)?;
-                if restore_body {
-                    while index.backfill_body_step(256)? > 0 {}
-                }
             }
             drop(index);
             // 单个条目暂不可写时保留待清理记录，下次维护打开可继续。
@@ -141,7 +137,7 @@ impl Fullfold {
     fn rebuild_open_index(root: &Path, index: &mut Index) -> Result<()> {
         let scanned = index::scan(root);
         ensure_no_future_item_schema(root, scanned.failed)?;
-        index.rebuild(&scanned, &mut |_, _, _| {})?;
+        index.rebuild(&scanned, true, &mut |_, _, _| {})?;
         Ok(())
     }
 
@@ -1790,7 +1786,7 @@ impl Backend for Fullfold {
             if index.is_dirty()? {
                 let scanned = index::scan(&self.root);
                 ensure_no_future_item_schema(&self.root, scanned.failed)?;
-                if scanned.failed > 0 || index.rebuild(&scanned, &mut |_, _, _| {})? > 0 {
+                if scanned.failed > 0 || index.rebuild(&scanned, true, &mut |_, _, _| {})? > 0 {
                     return Err(CoreError::Corrupt("索引重建未完成，无法核对文件夹内的条目".into()));
                 }
             }
@@ -1921,7 +1917,7 @@ impl Backend for Fullfold {
         ensure_no_future_item_schema(&self.root, scanned.failed)?;
         let failed = scanned.failed;
         let mut events = Vec::new();
-        let insert_failed = self.db()?.rebuild(&scanned, &mut |done, total, current| {
+        let insert_failed = self.db()?.rebuild(&scanned, false, &mut |done, total, current| {
             events.push(ImportProgress {
                 done,
                 total: total + failed,

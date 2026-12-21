@@ -311,14 +311,10 @@ fn clean_index_checks_the_item_schema_high_water_mark_on_both_open_paths() {
     backend.rescan(&mut |_| {}).unwrap();
     drop(backend);
     let index = Connection::open(meta_dir(root.path()).join("index.db")).unwrap();
-    let marker: String = index
-        .query_row(
-            "SELECT value FROM meta WHERE key='max_item_schema_version'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(marker, "2");
+    assert_eq!(
+        index_meta(&index, "max_item_schema_version").as_deref(),
+        Some("2")
+    );
     assert!(Fullfold::open_read_only(root.path()).is_ok());
     assert!(Fullfold::open(root.path()).is_ok());
     let path = root
@@ -355,6 +351,152 @@ fn clean_index_checks_the_item_schema_high_water_mark_on_both_open_paths() {
     ));
     assert_eq!(fs::read(path).unwrap(), future);
     assert_eq!(fs::read(metadata(root.path())).unwrap(), library);
+}
+
+fn index_meta(index: &Connection, key: &str) -> Option<String> {
+    use rusqlite::OptionalExtension;
+    index
+        .query_row("SELECT value FROM meta WHERE key=?1", [key], |row| {
+            row.get(0)
+        })
+        .optional()
+        .unwrap()
+}
+
+#[cfg(windows)]
+#[test]
+fn temporarily_unreadable_item_is_not_verified_and_returns_on_reopen() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let root = tempdir().unwrap();
+    let backend = Fullfold::open(root.path()).unwrap();
+    let folder = backend
+        .create_folder_in("Clips", None, ScopeFilter::Clips)
+        .unwrap();
+    let healthy = capture_named_article(&backend, "readable", &folder.id);
+    let blocked = capture_named_article(&backend, "temporarily-locked", &folder.id);
+    let path = backend
+        .original_path(&blocked)
+        .unwrap()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("item.json");
+    backend.rescan(&mut |_| {}).unwrap();
+    while backend.backfill_body_step(16).unwrap() > 0 {}
+    drop(backend);
+
+    let index = Connection::open(meta_dir(root.path()).join("index.db")).unwrap();
+    // 强制走一次维护重建，使被独占打开的条目进入扫描路径。
+    index
+        .execute("UPDATE meta SET value='1' WHERE key='dirty'", [])
+        .unwrap();
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    let blocker = File::options()
+        .read(true)
+        .share_mode(0)
+        .open(&path)
+        .unwrap();
+    assert!(fs::read(&path).is_err());
+    let backend = Fullfold::open(root.path()).unwrap();
+    assert_eq!(backend.counts().unwrap().all, 1);
+    assert!(backend.item(&healthy).is_ok());
+    assert_eq!(
+        index_meta(&index, "item_schema_scan_incomplete").as_deref(),
+        Some("1")
+    );
+    let stamps: i64 = index
+        .query_row(
+            "SELECT COUNT(*) FROM item_schema_files WHERE item_id=?1",
+            [&blocked],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stamps, 0);
+    assert_eq!(
+        index_meta(&index, "body_backfill_done").as_deref(),
+        Some("1")
+    );
+    assert_eq!(
+        backend
+            .search_groups("Fixture text", None, 10)
+            .unwrap()
+            .body_total,
+        1
+    );
+    drop(backend);
+    drop(blocker);
+
+    assert_eq!(fs::metadata(path).unwrap().modified().unwrap(), modified);
+    assert_eq!(
+        Fullfold::open_read_only(root.path())
+            .unwrap()
+            .counts()
+            .unwrap()
+            .all,
+        2
+    );
+    assert_eq!(
+        index_meta(&index, "item_schema_scan_incomplete").as_deref(),
+        Some("1")
+    );
+    let backend = Fullfold::open(root.path()).unwrap();
+    assert_eq!(backend.counts().unwrap().all, 2);
+    assert!(backend.item(&blocked).is_ok());
+    assert_eq!(
+        index_meta(&index, "item_schema_scan_incomplete").as_deref(),
+        Some("0")
+    );
+    assert_eq!(
+        index_meta(&index, "body_backfill_done").as_deref(),
+        Some("1")
+    );
+    assert_eq!(
+        backend
+            .search_groups("Fixture text", None, 10)
+            .unwrap()
+            .body_total,
+        2
+    );
+}
+
+#[test]
+fn stale_high_schema_marker_does_not_block_compatible_items() {
+    let root = tempdir().unwrap();
+    let backend = Fullfold::open(root.path()).unwrap();
+    let (id, _) = capture_video(&backend);
+    drop(backend);
+    let meta = meta_dir(root.path());
+    let lock = meta.join("index.db-library.lock");
+    fs::remove_file(&lock).unwrap();
+    let index = Connection::open(meta.join("index.db")).unwrap();
+    let stale = u32::MAX.to_string();
+    index
+        .execute(
+            "UPDATE meta SET value=?1 WHERE key='max_item_schema_version'",
+            [&stale],
+        )
+        .unwrap();
+    let path = root.path().join("2026/2026-10").join(&id).join("item.json");
+    let original = fs::read(&path).unwrap();
+
+    // 文件证据仍然完全匹配，单独过高的派生标记也必须重新验证真相源。
+    let readonly = Fullfold::open_read_only(root.path()).unwrap();
+    assert!(readonly.item(&id).is_ok());
+    assert_eq!(
+        index_meta(&index, "max_item_schema_version").as_deref(),
+        Some(stale.as_str())
+    );
+    assert!(!lock.exists());
+
+    let backend = Fullfold::open(root.path()).unwrap();
+    assert!(backend.item(&id).is_ok());
+    assert_eq!(
+        index_meta(&index, "max_item_schema_version").as_deref(),
+        Some("2")
+    );
+    assert_eq!(fs::read(path).unwrap(), original);
 }
 
 #[test]

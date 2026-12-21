@@ -79,7 +79,6 @@ impl Index {
             |row| row.get(0),
         ).optional()?;
         let index = Self { conn, root: None };
-        index.ensure_item_schema_supported()?;
         if version.as_deref() == Some(SCHEMA_VERSION)
             && !index.is_dirty()?
             && index.item_schema_is_verified(root)?
@@ -110,14 +109,6 @@ impl Index {
              PRAGMA temp_store=MEMORY;",
         )?;
         let mut index = Self { conn, root: Some(root.to_path_buf()) };
-        let has_meta: bool = index.conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='meta')",
-            [],
-            |row| row.get(0),
-        )?;
-        if has_meta {
-            index.ensure_item_schema_supported()?;
-        }
         index.init_schema()?;
         Ok((index, existed))
     }
@@ -445,7 +436,12 @@ impl Index {
     }
 
     pub(crate) fn item_schema_is_verified(&self, root: &Path) -> Result<bool> {
-        if self.meta_value("max_item_schema_version")?.is_none() {
+        let version = self.meta_value("max_item_schema_version")?
+            .and_then(|value| value.parse::<u64>().ok());
+        // 派生标记异常时回到真相源校验，兼容已恢复或已移除未来条目的图库。
+        if !version.is_some_and(|version| version <= u64::from(MAX_ITEM_SCHEMA_VERSION))
+            || self.meta_value("item_schema_scan_incomplete")?.as_deref() != Some("0")
+        {
             return Ok(false);
         }
         let has_stamps: bool = self.conn.query_row(
@@ -460,17 +456,13 @@ impl Index {
         let mut saved = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<rusqlite::Result<HashMap<String, String>>>()?;
         for (dir, _) in item_directories(root) {
-            if let Some(file) = item_schema_file(root, &dir)
-                && saved.remove(&file.path).as_deref() != Some(file.stamp.as_str())
-            {
-                return Ok(false);
+            match item_schema_file(root, &dir) {
+                Ok(Some(file)) if saved.remove(&file.path).as_deref() == Some(file.stamp.as_str()) => {}
+                Ok(None) => {}
+                _ => return Ok(false),
             }
         }
         Ok(saved.is_empty())
-    }
-
-    pub(crate) fn body_backfill_done(&self) -> Result<bool> {
-        Ok(self.meta_value("body_backfill_done")?.as_deref() == Some("1"))
     }
 
     fn remember_item_schema(&self, conn: &Connection, item: &ItemJson, trashed: bool) -> Result<()> {
@@ -485,28 +477,38 @@ impl Index {
         let canonical = item_dir(root, added_at, &item.id);
         let trash = crate::meta_dir(root).join("trash").join(&item.id);
         let file = if trashed {
-            item_schema_file(root, &trash).or_else(|| item_schema_file(root, &canonical))
+            item_schema_file(root, &trash).ok().flatten()
+                .or_else(|| item_schema_file(root, &canonical).ok().flatten())
         } else {
-            item_schema_file(root, &canonical)
+            item_schema_file(root, &canonical).ok().flatten()
         };
         if let Some(file) = file {
             conn.execute("DELETE FROM item_schema_files WHERE item_id=?1 AND path<>?2", params![item.id, file.path])?;
             record_item_schema_file(conn, &file)?;
+        } else {
+            conn.execute("DELETE FROM item_schema_files WHERE item_id=?1", [&item.id])?;
         }
         Ok(())
     }
 
     /// 全量重建；`progress` 每写入一条调用一次，返回写入失败的条数。
     ///
-    /// 正文副表不随重建同步写入：清空并标记待回填，由后台分批补，
-    /// 避免万级库冷启动把 37s 的重建再拉长。
+    /// 打开图库时保留已经建立的正文索引。主动重扫可让后台重新分批回填。
     pub(crate) fn rebuild(
         &mut self,
         scanned: &ScanOutcome,
+        preserve_body: bool,
         progress: &mut dyn FnMut(usize, usize, &str),
     ) -> Result<usize> {
+        let body_done = preserve_body && self.meta_value("body_backfill_done")?.as_deref() == Some("1");
         self.set_dirty(true)?;
         let tx = self.conn.transaction()?;
+        let mut covered = HashSet::new();
+        if preserve_body && !body_done {
+            let mut stmt = tx.prepare("SELECT item_id FROM body_rows")?;
+            covered = stmt.query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<_>>()?;
+        }
         tx.execute_batch(
             "DELETE FROM clip_article_cache;
              DELETE FROM clip_image_rows;
@@ -524,13 +526,10 @@ impl Index {
         {
             let mut insert = ItemInserter::new(&tx);
             for (index, entry) in scanned.items.iter().enumerate() {
+                let text = entry.article_text.as_deref().unwrap_or("");
+                let indexed_text = (body_done || covered.contains(&entry.item.id)).then_some(text);
                 if insert
-                    .insert(
-                        &entry.item,
-                        entry.trashed,
-                        entry.article_text.as_deref().unwrap_or(""),
-                        None,
-                    )
+                    .insert(&entry.item, entry.trashed, text, indexed_text)
                     .is_ok()
                 {
                     if entry.item.kind == ItemKind::Article
@@ -546,18 +545,23 @@ impl Index {
                 progress(index + 1, scanned.items.len(), &entry.item.title);
             }
         }
-        // 有写入失败时保留 dirty 标记，下次打开会再重建。
+        // 条目读失败只留下兼容校验待重试信号，已建立的索引仍可使用。
+        tx.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES('item_schema_scan_incomplete', ?1)",
+            params![if scanned.failed > 0 { "1" } else { "0" }],
+        )?;
         tx.execute(
             "INSERT OR REPLACE INTO meta(key, value) VALUES('dirty', ?1)",
             params![if failed > 0 { "1" } else { "0" }],
         )?;
         tx.execute(
-            "INSERT OR REPLACE INTO meta(key, value) VALUES('body_backfill_done', '0')",
-            [],
+            "INSERT OR REPLACE INTO meta(key, value) VALUES('body_backfill_done', ?1)",
+            params![if body_done { "1" } else { "0" }],
         )?;
         tx.execute(
-            "INSERT OR REPLACE INTO meta(key, value) VALUES('body_backfill_cursor', '0')",
-            [],
+            "INSERT OR REPLACE INTO meta(key, value) VALUES('body_backfill_cursor',
+                CASE WHEN ?1 THEN (SELECT COALESCE(MAX(rowid), 0) FROM items) ELSE 0 END)",
+            params![body_done],
         )?;
         let version = scanned.items.iter().map(|entry| entry.item.schema_version).max().unwrap_or(0);
         tx.execute(
@@ -2427,12 +2431,17 @@ pub(crate) fn scan(root: &Path) -> ScanOutcome {
     let mut files = Vec::new();
 
     for (dir, trashed) in item_directories(root) {
-        let Some(file) = item_schema_file(root, &dir) else {
-            continue;
+        let file = match item_schema_file(root, &dir) {
+            Ok(Some(file)) => file,
+            Ok(None) => continue,
+            Err(_) => {
+                failed += 1;
+                continue;
+            }
         };
-        files.push(file);
         match read_item_json(&dir) {
             Ok(item) => {
+                files.push(file);
                 let (article_text, clip_slots) = scanned_article_data(&item, &dir);
                 items.push(ScannedItem { item, trashed, article_text, clip_slots });
             }
@@ -2474,11 +2483,15 @@ fn item_directories(root: &Path) -> Vec<(PathBuf, bool)> {
     dirs
 }
 
-fn item_schema_file(root: &Path, dir: &Path) -> Option<ItemSchemaFile> {
+fn item_schema_file(root: &Path, dir: &Path) -> std::io::Result<Option<ItemSchemaFile>> {
     let path = dir.join("item.json");
-    let file = std::fs::metadata(&path).ok()?;
+    let file = match std::fs::metadata(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
     if !file.is_file() {
-        return None;
+        return Ok(None);
     }
     let unix_nanos = |meta: std::fs::Metadata| {
         meta.modified().ok()?.duration_since(UNIX_EPOCH).ok().map(|time| time.as_nanos())
@@ -2486,11 +2499,13 @@ fn item_schema_file(root: &Path, dir: &Path) -> Option<ItemSchemaFile> {
     let size = file.len();
     let modified = unix_nanos(file).unwrap_or_default();
     let directory_modified = std::fs::metadata(dir).ok().and_then(unix_nanos).unwrap_or_default();
-    Some(ItemSchemaFile {
-        path: path.strip_prefix(root).ok()?.to_string_lossy().into_owned(),
-        item_id: dir.file_name()?.to_string_lossy().into_owned(),
+    let relative = path.strip_prefix(root).map_err(std::io::Error::other)?;
+    let item_id = dir.file_name().ok_or_else(|| std::io::Error::other("条目目录缺少名称"))?;
+    Ok(Some(ItemSchemaFile {
+        path: relative.to_string_lossy().into_owned(),
+        item_id: item_id.to_string_lossy().into_owned(),
         stamp: format!("{size}:{modified}:{directory_modified}"),
-    })
+    }))
 }
 
 fn record_item_schema_file(conn: &Connection, file: &ItemSchemaFile) -> Result<()> {
