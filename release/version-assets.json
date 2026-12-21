@@ -29,7 +29,7 @@
     }
   ],
   "link_assets": [],
-  "snapshot_note": "临时保留 9a7b6176 首页 v0.1.3 直链以核对部署原件，融合帮助页时恢复登记。",
+  "snapshot_note": "已恢复的 9a7b6176 新版官网保留 v0.1.3 静态直链快照；v0.1.7 桌面发版暂沿用并跳过官网直链登记，待 FAQ/Changelog 融合确认上线时同步到当前版本并恢复 link_assets 登记。",
   "scan_ignore": [
     "website/index.html",
     "THIRD_PARTY.md",

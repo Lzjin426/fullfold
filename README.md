@@ -180,45 +180,15 @@ The server code, schema, and tests are open source in [`services/telemetry-worke
 
 ## Recent updates
 
-- **0.1.6** (Dec 21, 2026): in-place Live Photo playback, enlarged video annotations, easier feedback with images and replies, a more reliable clipboard image prompt, and a simpler interface.
-  - **New**
-    - **Live Photos play in place.** Click Live on a photo in Mac iCloud Photos to play it right in place.
-    - **Annotate videos in the enlarged view.** Annotate right in the enlarged video; playback pauses while editing and resumes when you finish.
-    - **Easier feedback.** Drag or pick images, attach version and system info automatically, and follow official replies.
-  - **Improved**
-    - **Clipboard image prompt.** Return to Fullfold after copying an image to add it to Inbox, with more reliable detection and retry on failure.
-    - **Simpler interface.** Reader, inspector, and Settings are streamlined, and menus no longer land in the wrong place.
-  - **Fixed**
-    - **Other.** Fixes older library upgrades and several stability issues.
+- **0.1.7** (Dec 21, 2026)
+  - **Live Photos play in place.** Click Live on a photo in Mac iCloud Photos to play it right in place.
+  - **Annotate videos in the enlarged view.** Annotate right in the enlarged video; playback pauses while editing and resumes when you finish.
+  - **Easier feedback.** Drag or pick images, attach version and system info automatically, and follow official replies.
+  - **Clipboard image prompt.** Return to Fullfold after copying an image to add it to Inbox, with more reliable detection and retry on failure.
+  - **Simpler interface & traffic lights.** Reader and Settings are streamlined, Mac brings back the Liquid Glass traffic lights, and menus no longer land in the wrong place.
+  - **Other.** Fixes older library upgrades and several stability issues.
 
-- **0.1.5** (Dec 20, 2026): structured views for product, comparison, and spec pages; image annotations and video notes; gallery star ratings; a clipped-images view and Eagle/iCloud galleries; plus upgrades to search, settings, export, and browser extension 0.2.10.
-  - [Full v0.1.5 notes](https://github.com/Lzjin426/fullfold/blob/v0.1.5/README.md#recent-updates)
-
-- **0.1.4** (Dec 17, 2026): unified image search, tags for external images, clipped images in the gallery, iCloud thumbnail loading on Mac, and drag-to-download in browser extension 0.2.9.
-  - [Full v0.1.4 notes](https://github.com/Lzjin426/fullfold/blob/v0.1.4/README.md#recent-updates)
-
-- **0.1.3** (Dec 16, 2026): independent image compare window, upgraded browser extension 0.2.8 (solid version), refinements to clipping annotations, Apple / iCloud Photos on Mac, customizable shortcuts and global paste, video download and playback improvements, faster external gallery loading, and fixes for blurry large images, quick-look jitter, list jumping, toolbar overlap, and extension screenshot offset / mis-capture.
-  - [Full v0.1.3 notes](https://github.com/Lzjin426/fullfold/blob/v0.1.3/README.md#recent-updates)
-- **0.1.2** (Dec 15, 2026): bilingual Chinese and English UI, read-only viewing for external vaults, one-click export to Obsidian, redesigned global search and settings, a refreshed extension with auto-pairing, smoother image viewing and trackpad controls, macOS window and video fixes, and more reliable updates with transparent anonymous statistics.
-  - **Highlights**: bilingual desktop and extension UI; color-based read-only browsing for Quiet, Obsidian, and local folders; unified Quiet and Obsidian export with inline subfolder creation; rebuilt minimalist global search and settings with a dedicated Shortcuts page; auto-pairing extension popup; smoother quick look and viewer zoom / drag / image reset.
-  - **Fixes and platform**: fixed macOS transparent empty frames, Dock restore, and in-article video clicks, plus overlapping hover tooltips; update checks now use an official relay with automatic fallback, anonymous usage statistics can be turned off in Settings, and the web demo was refreshed with 63 showcase images.
-- **0.1.1** (Dec 14, 2026): redesigned filter & color picker popup, lighter UI controls across settings and the inspector, plus Windows GUI & layout polish.
-- **0.1.0** (Dec 14, 2026): in-flow video clipping & playback, global search, Quiet external-vault gallery, major reader and settings upgrades, plus the new website and live browser demo.
-  - Added in-flow multi-video clipping with one-click download and auto-play, `Cmd/Ctrl+K` global search, in-reader find (`Cmd/Ctrl+F`), and read-only Quiet external-vault browsing with one-way export.
-  - Hardened X and multi-site clipping, unified direct-original trackpad zoom, rebuilt five-tab settings with proxy & video engine setup, shipped extension 0.2.6 with offline queue, and launched [fullfold.xyz](https://fullfold.xyz).
-- **0.0.5** (Dec 12, 2026): seven-site deep clipping, site icons, broader image formats, and a clipping-quality pass for marketing pages.
-  - Added Zhihu, Weibo, Pinterest, Sspai, Juejin, CSDN and Feishu clipping with site icons, SVG / TIFF / BMP / ICO support, and up to 500 images per article.
-  - Reserved image layout up front to prevent scroll jumps, restored hero images on marketing pages, and unified the app typography scale.
-- **0.0.4** (Dec 11, 2026): auto-update with a sidebar capsule, an in-reader outline rail, card drag ghosts, redesigned Quiet export and extension popups, plus gallery box-selection.
-  - The update entry becomes a sidebar capsule: downloads verify, install silently and restart, and failures persist; a Notion-style outline rail tracks your place in long articles.
-  - Drag a box to multi-select gallery cards, Unsplash pages store camera metadata, and the extension popup gets a calmer neutral-gray redesign alongside the new Quiet export dialog.
-- **0.0.3** (Dec 11, 2026): multi-platform clipping, four-colour Quiet highlights, a quick-look and detail gallery, and a clean split between the release and dev editions, plus a polish pass.
-  - X / Xiaohongshu / Bilibili / WeChat clip full text, original images and offline snapshots; Space opens a quick look, double-click the detail view.
-  - Four-colour Quiet highlights and annotations land on the right blocks; the sidebar is simplified and a per-user Windows installer joins the portable zip.
-- **0.0.2** (Dec 8, 2026): web snapshots in the reader, a translucent Windows sidebar, math typesetting, a bundled CLI with an AI skill, plus a broad polish pass across the UI and update experience.
-- **0.0.1** (Dec 4, 2026): the first public release: native three-pane web clipping and a visual gallery, a browser capture extension, Quiet export, and macOS / Windows / Linux builds.
-
-Full notes for each version are on [Releases](https://github.com/Lzjin426/fullfold/releases).
+All past updates are on [Releases](https://github.com/Lzjin426/fullfold/releases).
 
 ## License
 

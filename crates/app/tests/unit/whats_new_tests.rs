@@ -144,7 +144,7 @@
     #[test]
     fn release_copy_has_english_translations() {
         use crate::i18n::{has_key, translate_for, Lang};
-        for version in ["0.1.6", "0.1.5", "0.1.4", "0.1.3"] {
+        for version in ["0.1.7", "0.1.6", "0.1.5", "0.1.4", "0.1.3"] {
             let release = release_for(version).expect("版本必须内置");
             let keys = release
                 .highlights

@@ -9,7 +9,7 @@
 | 商店 listing（Chrome Web Store / Edge Add-ons） | 商店后台 | 扩展版本升级；标题 / 简介 / 权限说明 / 分类变化 | 版本号与 `extension/public/manifest.json` 一致；权限说明覆盖 `host_permissions` 实际范围；描述中的功能与当前构建一致 |
 | 商店截图与预览图（含宣传视频） | 商店后台 | 扩展弹窗、剪藏入口、设置引导等**任何用户可见界面变化** | 代码冻结后、用**最终构建**按固定窗口尺寸重拍（明暗成对）；截图里不得出现个人图库内容；与 README 演示图同源同风格 |
 | 隐私政策页（GitHub Pages 独立仓库） | 仓库外静态站点 | 新增 host 权限、新数据类型、第三方 SDK / 依赖变化 | 更新「最后更新」日期与数据流向描述；页面可公开访问；内容与实际清单一致 |
-| GitHub Release notes | Release 编辑页 | 每次发版 | 按[版本更新记录模板](RELEASE-NOTES.md)的「新增 / 改进 / 修复 / 移除」分类，以 README 最新一节为草稿改写；附 SHA256SUMS 与下载指引 |
+| GitHub Release notes | Release 编辑页 | 每次发版 | 按[版本更新记录模板](RELEASE-NOTES.md)使用与 README 一致的 4～6 条极简双语亮点（无分类嵌套）；附 SHA256SUMS 与下载指引 |
 | 安装包人工验证（Windows） | 本机 / 设备 B | 明确要求手工验收时 | `setup.exe` 安装、启动、卸载；卸载后 PATH 无残留、图库与设置不丢；首次启动 SmartScreen 提示可继续；应用内更新失败时保留「打开安装包位置」兜底 |
 | 安装包人工验证（macOS） | 本机 / 设备 B | 明确要求手工验收时 | dmg 挂载、拖入 `/Applications`；未公证版 Gatekeeper 提示与 `xattr` 放行步骤有效；随包 `fullfold-cli` 可执行 |
 | 正式扩展 zip | GitHub Release | 本次包含扩展发布 | 扩展使用 `release/extension-version.json` 所登记基线的下一个补丁号，由 `release.yml` 打包上传正式 zip。`scripts/extension_version.py` 校验源码版本与产物。发布后核对包内版本并更新基线 |

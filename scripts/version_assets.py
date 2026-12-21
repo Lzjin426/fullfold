@@ -10,8 +10,9 @@
   2. `Cargo.lock` 里全部工作区包（与根 `Cargo.toml` 的 `[workspace] members` 逐一对齐）与来源一致（`--set` 会重新生成 lock）；
   3. Windows 安装器 `packaging/windows/fullfold.iss` 的 AppVersion / AppTag 默认值，
      以及 `.github/workflows/release.yml` 手动触发的默认 tag；
-  4. `README.md` / `README.zh-CN.md` 滚动式更新记录：最新一节与版本一致，
-     旧版本每节最多 3 行，版本严格降序，两份文件版本清单一致，不得留
+  4. `README.md` / `README.zh-CN.md` 极简更新区：只保留最新一版 4～6 条
+     一句话亮点（中文每条含短标题 ≤40 字，最后一条为「其他 / Other」）与
+     一行 Releases 历史链接；不再保留旧版本流水账或三层分类嵌套，不得留
      「发布前补写」占位；
   5. `crates/app/src/whats_new.rs` 内置版本亮点的最新条目与版本一致且无占位；
   6. 独立编号的扩展（manifest.json 与 package.json 两处一致）与技能包
@@ -69,12 +70,8 @@ ISS_APPTAG_RE = re.compile(r'(#define\s+AppTag\s+)"[^"]*"')
 RELEASE_WORKFLOW_DEFAULT_RE = re.compile(r"default:\s*'v(\d+\.\d+\.\d+)'")
 LINK_VERSION_RE = re.compile(r"v(\d+\.\d+\.\d+)")
 PLACEHOLDER_MARKERS = ("（发布前补写", "TODO(release-notes)")
-# 版本更新记录分类标记（docs/RELEASE-NOTES.md）：新增 / 改进 / 修复 / 移除。
-CATEGORY_MARKERS = (
-    "**新增**", "**改进**", "**修复**", "**移除**",
-    "**New**", "**Improved**", "**Fixed**", "**Removed**",
-)
-MAX_OLD_BLOCK_LINES = 3
+CHANGELOG_ITEM_RE = re.compile(r"^  - \*\*([^*]+)\*\*(.*)$")
+RELEASES_URL_MARKER = "https://github.com/Lzjin426/fullfold/releases"
 # 英文 README 的日期写法：Dec 12, 2026。
 EN_MONTHS = (
     "Jan", "Feb", "Mar", "Apr", "May", "Jun",
@@ -152,45 +149,97 @@ def changelog_problems(
     expected: str,
     label: str,
 ) -> list[str]:
-    """滚动式更新记录的规则检查；返回问题清单（空 = 通过）。"""
+    """README 极简更新区检查；返回问题清单（空 = 通过）。"""
     if blocks is None:
         return [f"{label}：找不到更新记录标题"]
-    problems: list[str] = []
     if not blocks:
         return [f"{label}：更新记录为空"]
-    newest = blocks[0]["version"]
-    if newest != expected:
+    problems: list[str] = []
+    if len(blocks) != 1:
         problems.append(
-            f"{label}：最新一节是 {newest}，应等于 workspace 版本 {expected}"
+            f"{label}：更新记录只保留最新一版与 Releases 链接，不保留旧版历史"
+            f"（发现 {len(blocks)} 个版本）"
         )
-    for previous, current in zip(blocks, blocks[1:]):
-        if version_tuple(previous["version"]) <= version_tuple(current["version"]):
-            problems.append(
-                f"{label}：版本没有严格降序（{previous['version']} 之后是 {current['version']}）"
-            )
-    for block in blocks[1:]:
-        count = len(block["lines"])
-        if count > MAX_OLD_BLOCK_LINES:
-            problems.append(
-                f"{label}：旧版本 {block['version']} 有 {count} 行，"
-                f"只允许 {MAX_OLD_BLOCK_LINES} 行以内（最新一节才可详细写）"
-            )
+    newest = blocks[0]
+    if newest["version"] != expected:
+        problems.append(
+            f"{label}：最新一节是 {newest['version']}，应等于 workspace 版本 {expected}"
+        )
     if any(
         marker in line
         for block in blocks
         for line in block["lines"]
         for marker in PLACEHOLDER_MARKERS
     ):
-        problems.append(f"{label}：更新记录仍有「发布前补写」占位（含旧版本）")
-    if not any(
-        marker in line
-        for line in blocks[0]["lines"]
-        for marker in CATEGORY_MARKERS
-    ):
+        problems.append(f"{label}：更新记录仍有「发布前补写」占位")
+    zh = label.endswith("zh-CN.md")
+    items: list[str] = []
+    release_links = 0
+    for line in newest["lines"][1:]:
+        if line.startswith("  - "):
+            match = CHANGELOG_ITEM_RE.match(line)
+            if not match or not match.group(2).strip(" \t。.：:"):
+                problems.append(
+                    f"{label}：更新条目须为「  - **短标题**。一句话」（取消分类嵌套）："
+                    f"{line.strip()}"
+                )
+            else:
+                items.append(line)
+        elif "[Releases]" in line and RELEASES_URL_MARKER in line:
+            release_links += 1
+        else:
+            problems.append(
+                f"{label}：更新区只允许最新版条目与 Releases 链接，发现多余行："
+                f"{line.strip()}"
+            )
+    if release_links != 1:
+        problems.append(f"{label}：更新区须有且仅有一行「全部历史更新见 Releases」链接")
+    if not 4 <= len(items) <= 6:
         problems.append(
-            f"{label}：最新一节未按「新增 / 改进 / 修复 / 移除」分类（见 docs/RELEASE-NOTES.md）"
+            f"{label}：最新一版需 4～6 条极简亮点（小修并入「其他」），实际 {len(items)} 条"
         )
+    for item in items:
+        match = CHANGELOG_ITEM_RE.match(item)
+        if not match:
+            continue
+        title, rest = match.group(1), match.group(2)
+        plain = (title + rest).strip()
+        if zh and len(plain) > 40:
+            problems.append(
+                f"{label}：中文条目含短标题需 ≤40 字（{len(plain)} 字）：{item.strip()}"
+            )
+    if items:
+        last = CHANGELOG_ITEM_RE.match(items[-1])
+        last_title = last.group(1).strip().rstrip(".。") if last else ""
+        expected_last = "其他" if zh else "Other"
+        if last_title != expected_last:
+            problems.append(
+                f"{label}：最后一条须为「{expected_last}」合并小修，实际是「{last_title}」"
+            )
     return problems
+
+
+def set_changelog_stub(
+    text: str, heading: str, entry: str, footer: str
+) -> str:
+    """--set 升号时把 README 更新区重置为最新一版的占位块（不再堆叠旧版历史）。"""
+    lines = text.splitlines()
+    try:
+        idx = next(i for i, line in enumerate(lines) if line.strip() == heading)
+    except StopIteration as error:
+        raise RegistryError(f"找不到更新记录标题 {heading}") from error
+    end = next(
+        (i for i in range(idx + 1, len(lines)) if lines[i].startswith("## ")),
+        len(lines),
+    )
+    body = [heading, "", entry, "", footer, ""]
+    if end < len(lines) and end > idx + 1 and not lines[end - 1].strip():
+        pass
+    new_lines = lines[:idx] + body + lines[end:]
+    result = "\n".join(new_lines)
+    if text.endswith("\n"):
+        result += "\n"
+    return result
 
 
 def changelog_versions(blocks: list[dict] | None) -> list[str]:
@@ -633,12 +682,20 @@ def run_set(root: Path, version: str) -> int:
                 raise RegistryError(f"{rel}：找不到标题 {heading}")
             if rel.endswith("zh-CN.md"):
                 entry = f"- **{version}**（{zh_date}）：（发布前补写本版更新说明）"
+                footer = (
+                    "全部历史更新见 [Releases]"
+                    "(https://github.com/Lzjin426/fullfold/releases)。"
+                )
             else:
                 entry = (
                     f"- **{version}** ({en_date}): "
                     "TODO(release-notes): summarize this release"
                 )
-            planned[path] = text.replace(heading, f"{heading}\n\n{entry}", 1)
+                footer = (
+                    "All past updates are on [Releases]"
+                    "(https://github.com/Lzjin426/fullfold/releases)."
+                )
+            planned[path] = set_changelog_stub(text, heading, entry, footer)
     except (RegistryError, OSError) as error:
         print(f"✗ 预检失败，未写入任何文件：{error}", file=sys.stderr)
         return 2
@@ -724,52 +781,124 @@ def self_test() -> int:
     def expect(name: str, ok: bool, detail: str = "") -> None:
         cases.append((name, ok, detail))
 
-    good = (
-        "## Recent updates\n\n"
-        "- **0.1.0** (Dec 1, 2026): summary.\n"
-        "  - **New**\n"
-        "    - **Detail one.** one.\n"
-        "  - **Fixed**\n"
-        "    - **Detail two.** two.\n"
-        "    - **Detail three.** three.\n"
-        "- **0.0.9** (Nov 1, 2026): old summary.\n"
-        "  - one.\n"
-        "  - two.\n"
-        "- **0.0.8** (Oct 1, 2026): older summary.\n"
+    footer_zh = "全部历史更新见 [Releases](https://github.com/Lzjin426/fullfold/releases)。"
+    good_zh = (
+        "## 最近更新\n\n"
+        "- **0.1.0**（2026-12-01）\n"
+        "  - **新增能力**。在正文直接完成新的操作。\n"
+        "  - **体验改进**。常用步骤现在更加顺手。\n"
+        "  - **问题修复**。修正了一处界面显示异常。\n"
+        "  - **其他**。合并若干稳定性小修。\n\n"
+        + footer_zh + "\n"
     )
-    blocks = parse_changelog(good, "## Recent updates")
-    expect("最新一节可超过 3 行", changelog_problems(blocks, "0.1.0", "R") == [])
-    unclassified = good.replace("  - **New**\n", "").replace("  - **Fixed**\n", "")
+    blocks_zh = parse_changelog(good_zh, "## 最近更新")
     expect(
-        "最新一节未按分类写报红",
-        any("分类" in p for p in changelog_problems(parse_changelog(unclassified, "## Recent updates"), "0.1.0", "R")),
+        "中文极简更新区通过",
+        changelog_problems(blocks_zh, "0.1.0", "README.zh-CN.md") == [],
     )
-    old_four = good.replace("- **0.0.8** (Oct 1, 2026): older summary.\n",
-                            "- **0.0.8** (Oct 1, 2026): older summary.\n  - a.\n  - b.\n  - c.\n")
+    too_long = good_zh.replace(
+        "常用步骤现在更加顺手",
+        "常用步骤现在更加顺手而且每一步都更清楚更快更稳更好用更省心更可靠更自然更清爽更明确更简单更完整",
+    )
     expect(
-        "旧版本 4 行必须报红",
-        any("0.0.8" in p and "只允许 3 行" in p for p in changelog_problems(parse_changelog(old_four, "## Recent updates"), "0.1.0", "R")),
+        "中文条目超过 40 字报红",
+        any(
+            "40 字" in p
+            for p in changelog_problems(
+                parse_changelog(too_long, "## 最近更新"), "0.1.0", "README.zh-CN.md"
+            )
+        ),
     )
-    unordered = good.replace("0.0.9", "0.1.1", 1)
+    bad_last = good_zh.replace("**其他**", "**修复**", 1)
     expect(
-        "非降序报红",
-        any("严格降序" in p for p in changelog_problems(parse_changelog(unordered, "## Recent updates"), "0.1.0", "R")),
+        "最后一条不是其他报红",
+        any(
+            "最后一条" in p
+            for p in changelog_problems(
+                parse_changelog(bad_last, "## 最近更新"), "0.1.0", "README.zh-CN.md"
+            )
+        ),
     )
-    placeholder = good.replace("summary.", PLACEHOLDER_MARKERS[0] + "说明）", 1)
+    too_few = good_zh.replace("  - **问题修复**。修正了一处界面显示异常。\n", "").replace(
+        "  - **其他**。合并若干稳定性小修。\n", ""
+    ).replace("  - **体验改进**。常用步骤现在更加顺手。\n", "")
+    expect(
+        "亮点少于 4 条报红",
+        any(
+            "4～6" in p
+            for p in changelog_problems(
+                parse_changelog(too_few, "## 最近更新"), "0.1.0", "README.zh-CN.md"
+            )
+        ),
+    )
+    extra_old = good_zh.replace(
+        footer_zh, "- **0.0.9**（2026-11-01）：旧版流水账。\n" + footer_zh
+    )
+    expect(
+        "保留旧版本流水账报红",
+        any(
+            "不保留旧版历史" in p
+            for p in changelog_problems(
+                parse_changelog(extra_old, "## 最近更新"), "0.1.0", "README.zh-CN.md"
+            )
+        ),
+    )
+    missing_link = good_zh.replace(footer_zh + "\n", "")
+    expect(
+        "缺少 Releases 历史链接报红",
+        any(
+            "Releases" in p
+            for p in changelog_problems(
+                parse_changelog(missing_link, "## 最近更新"), "0.1.0", "README.zh-CN.md"
+            )
+        ),
+    )
+    nested = good_zh.replace(
+        "  - **新增能力**。在正文直接完成新的操作。\n",
+        "  - **新增**\n    - **新增能力**。在正文直接完成新的操作。\n",
+    )
+    expect(
+        "取消三层分类嵌套",
+        bool(changelog_problems(parse_changelog(nested, "## 最近更新"), "0.1.0", "README.zh-CN.md")),
+    )
+    placeholder = good_zh.replace("在正文直接完成新的操作", PLACEHOLDER_MARKERS[0] + "说明）", 1)
     expect(
         "最新一节占位报红",
-        any("占位" in p for p in changelog_problems(parse_changelog(placeholder, "## Recent updates"), "0.1.0", "R")),
+        any(
+            "占位" in p
+            for p in changelog_problems(
+                parse_changelog(placeholder, "## 最近更新"), "0.1.0", "README.zh-CN.md"
+            )
+        ),
     )
-    stale_placeholder = good.replace(
-        "- one.\n", "- " + PLACEHOLDER_MARKERS[0] + "旧占位）\n", 1
+    wrong_latest = changelog_problems(blocks_zh, "0.2.0", "README.zh-CN.md")
+    expect("最新版本不一致报红", any("0.1.0" in p for p in wrong_latest))
+    expect("缺少标题返回 None", parse_changelog("- **0.1.0** x", "## Recent updates") is None)
+
+    good_en = (
+        "## Recent updates\n\n"
+        "- **0.1.0** (Dec 1, 2026)\n"
+        "  - **New ability.** Do the new thing in the article.\n"
+        "  - **Better flow.** Common steps are smoother.\n"
+        "  - **Fixes.** Fixed a display issue.\n"
+        "  - **Other.** Combined minor stability fixes.\n\n"
+        "All past updates are on [Releases](https://github.com/Lzjin426/fullfold/releases).\n"
+    )
+    blocks_en = parse_changelog(good_en, "## Recent updates")
+    expect(
+        "英文极简更新区通过",
+        changelog_problems(blocks_en, "0.1.0", "README.md") == [],
+    )
+    stub = set_changelog_stub(
+        "## Recent updates\n\n- **0.0.9** (Nov 1, 2026): old.\n\n## License\n",
+        "## Recent updates",
+        "- **0.1.0** (Dec 1, 2026): TODO(release-notes): summarize this release",
+        "All past updates are on [Releases](https://github.com/Lzjin426/fullfold/releases).",
     )
     expect(
-        "旧版本残留占位也报红",
-        any("占位" in p for p in changelog_problems(parse_changelog(stale_placeholder, "## Recent updates"), "0.1.0", "R")),
+        "--set 重置更新区不再保留旧历史",
+        "0.0.9" not in stub and "0.1.0" in stub and stub.count("## ") == 2,
     )
-    expect("缺少标题返回 None", parse_changelog("- **0.1.0** x", "## Recent updates") is None)
-    wrong_latest = changelog_problems(blocks, "0.2.0", "R")
-    expect("最新版本不一致报红", any("0.1.0" in p for p in wrong_latest))
 
     iss = '#ifndef AppVersion\n  #define AppVersion "0.0.2"\n#endif\n#ifndef AppTag\n  #define AppTag "v0.0.2"\n#endif\n'
     expect("iss 旧版本报红", check_installer(iss, "0.0.3") != [])
