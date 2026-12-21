@@ -1,0 +1,153 @@
+/* Reuse site.css surfaces and controls. Never select its downloadable faces. */
+html { --ease: cubic-bezier(.22,1,.36,1); --pad: 24px; --gap: 12px; --soft: color-mix(in srgb,var(--blue) 11%,var(--paper)); }
+body {
+  font: 13px/1.45 system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
+  display: grid; height: 100vh; height: 100dvh; overflow: hidden;
+  grid-template: "logo tools actions" 68px "nav main main" minmax(0,1fr) / 172px minmax(0,1fr) auto;
+}
+body > * { min-width: 0 }
+svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; width: 16px; height: 16px }
+button, a { transition: color .16s, background-color .16s, transform .14s var(--ease); border-radius: 9px }
+button { min-height: 32px }
+:focus-visible { outline-width: 2px; outline-offset: 2px }
+.brand { grid-area: logo; justify-content: start; padding-inline: 20px; font-size: 18px; letter-spacing: -.6px; border-radius: 0 }
+.brand, nav { background: var(--wash) }
+nav { grid-area: nav; flex-direction: column; padding: 12px; gap: 4px; align-items: stretch; color: var(--ink) }
+nav button, #popup button { justify-content: start; min-height: 38px; padding: 0 12px; white-space: nowrap }
+nav svg { width: 16px; height: 16px }
+nav small, #tags svg:last-child { margin-left: auto; font-size: 12px; font-weight: 400; color: var(--muted) }
+nav button:hover, #popup button:hover, #back:hover { background: var(--shade) }
+nav button[aria-pressed=true], #popup button[aria-pressed=true] { background: var(--soft); color: var(--blue) }
+nav button[aria-pressed=true] small { color: inherit }
+.actions { grid-area: actions; margin-right: var(--pad) }
+.actions button { width: 40px }
+.actions .pill { margin-left: 8px; font-size: 13px; padding-inline: 14px }
+.tools { grid-area: tools; display: flex; gap: 20px; padding-inline: var(--pad) 12px; align-items: center }
+.search { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; max-width: 370px; background: var(--wash); color: var(--muted); padding: 0 12px; border-radius: 8px }
+.search:focus-within { outline: 2px solid var(--blue) }
+input { appearance: none; background: none; border: none; min-width: 0; width: 100%; color: var(--ink); font: inherit; outline: none; height: 36px }
+input::placeholder { color: var(--muted) }
+#colors { display: flex; flex: none }
+#colors button { width: 24px; height: 36px }
+#colors button::before { content: ""; background: var(--tone); border-radius: 50%; width: 15px; height: 15px; box-shadow: inset 0 0 0 1px #80808045; transition: transform .16s var(--ease) }
+#colors button[aria-pressed=true]::before { outline: 2px solid var(--ink); outline-offset: 2px }
+main { grid-area: main; padding: 0 var(--pad) var(--pad); overflow-y: auto; overscroll-behavior: contain }
+.summary { display: flex; gap: 12px; align-items: center; padding: 8px 0 16px; min-height: 56px }
+h1 { font-size: 24px; line-height: 1.3; letter-spacing: -.03em; font-weight: 650 }
+#reset, #error a { color: var(--blue); font-weight: 500; flex: none }
+#reset:hover, #error a:hover { text-decoration: underline }
+#empty, #error { color: var(--muted); margin: 12vh auto; text-align: center; font-size: 15px }
+#grid { position: relative; --column: 242px }
+.tile { display: block; position: absolute; top: 0; left: 0; text-align: start; border-radius: 12px }
+.cover { width: 100%; background: var(--wash); border-radius: inherit }
+.tile img { width: 100%; height: 100%; object-fit: cover; border-radius: inherit; transition: filter .18s }
+.tile span { display: block }
+.image span + span {
+  position: absolute; inset: auto 0 0; padding: 36px 12px 12px;
+  color: white; background: linear-gradient(transparent,#000a); border-radius: inherit;
+  opacity: 0; transition: opacity .16s;
+}
+.clip { padding-bottom: 12px }
+.clip .cover { aspect-ratio: 1.75 }
+.clip span + span { font-size: 15px; font-weight: 600; line-height: 1.4; margin: 10px 0 4px }
+.clip small { font-size: 12px }
+@media (hover:hover) {
+  .tile:hover img { filter: brightness(.93) }
+  .clip:hover span { color: var(--blue) }
+  .image:hover span { opacity: 1 }
+  #colors button:hover::before { transform: scale(1.14) }
+}
+.image:focus-visible span { opacity: 1 }
+body:has(dialog[open]) main { overflow: hidden }
+dialog { color: inherit; background: var(--paper); border: 0; padding: 0; overscroll-behavior: contain }
+dialog {
+  opacity: 0; transform: translateY(3px); pointer-events: none;
+  transition: opacity .13s ease-in, transform .13s ease-in, display .13s allow-discrete, overlay .13s allow-discrete;
+}
+dialog[open] { opacity: 1; transform: none; pointer-events: auto; transition: opacity .2s var(--ease), transform .2s var(--ease) }
+@starting-style { dialog[open] { opacity: 0; transform: translateY(5px) } }
+#popup, #marker { box-shadow: 0 2px 8px #0002,0 12px 36px #0002; background: var(--card); border: 1px solid var(--line); position: fixed; margin: 0 }
+#popup { width: 204px; padding: 5px; border-radius: 14px; max-height: min(420px,90dvh) }
+#popup button { width: 100%; min-height: 34px }
+#popup::backdrop, #detail::backdrop { background: transparent }
+#detail { width: 100%; height: 100%; max-width: none; max-height: none; overflow: hidden; grid-template-rows: auto minmax(0,1fr) }
+#detail[open] { display: grid }
+.top { display: flex; align-items: center; gap: 8px; padding: 12px var(--pad) }
+#back { flex: none; padding-inline: 8px; font-size: 14px; font-weight: 500 }
+#hint { margin-left: auto; text-align: right }
+.scroll { overflow: auto; overscroll-behavior: contain; padding: 12px var(--pad) 36px; outline-offset: -3px }
+article { max-width: 660px; margin: 0 auto; overflow-wrap: anywhere }
+article h1 { margin: 12px 0; text-wrap: pretty }
+#meta { display: block; line-height: 1.6 }
+#photo img { margin: auto; max-height: 70dvh; border-radius: 12px }
+#photo:not([hidden]) + article { text-align: center; max-width: 960px }
+#photo:not([hidden]) + article h1 { font-size: 17px; margin: 16px 0 4px }
+#text { font-size: 17px; line-height: 1.85; margin-top: 24px; user-select: text; -webkit-user-select: text }
+#text > * { margin: 0 0 1em }
+#text h2, #text h3 { line-height: 1.45; margin: 1.6em 0 .6em }
+#text h2 { font-size: 1.33em }
+#text h3 { font-size: 1.15em }
+#text img { border-radius: 12px; margin-inline: auto; max-height: 55dvh; object-fit: contain }
+#text blockquote { color: var(--muted); padding-left: 16px; border-left: 3px solid var(--line) }
+#text pre, #text code { font-size: .9em; background: var(--wash); border-radius: 6px }
+#text pre { overflow: auto; padding: 12px }
+#text table { width: 100%; border-collapse: collapse; font-size: .9em }
+#text td { border-bottom: 1px solid var(--line); padding: 6px }
+#text tr:first-child { font-weight: 600 }
+mark { background: rgb(250 204 21 / 34%); color: inherit; cursor: pointer; border-radius: 2px }
+.dark mark { background: rgb(250 204 21 / 24%) }
+#marker { padding: 4px 12px; font-weight: 500 }
+#marker:hover { color: var(--blue) }
+@media (max-width: 1020px) {
+  html { --pad: 16px }
+  body { grid-template-columns: 146px minmax(0,1fr) auto }
+  .brand { padding-inline: 12px }
+  .tools { gap: 12px }
+  #colors button { width: 21px }
+  .actions .pill svg { display: none }
+  nav { padding-inline: 8px }
+  #grid { --column: 204px }
+}
+@media (max-width: 900px) {
+  body { grid-template: "logo actions" 56px "nav nav" auto "tools tools" auto "main main" minmax(0,1fr) / 1fr auto }
+  .brand, nav { background: var(--paper) }
+  .brand { padding-inline: var(--pad) }
+  nav { flex-direction: row; padding: 4px var(--pad); gap: 4px; justify-content: start }
+  nav button { padding: 0 10px; min-height: 40px; justify-content: center }
+  nav small, #tags svg:last-child { display: none }
+  .tools { padding: 8px var(--pad) 0 }
+  .search { max-width: none }
+  #colors button { width: 28px; height: 40px }
+  .summary { min-height: 48px; padding: 4px 0 12px }
+  h1 { font-size: 20px }
+}
+@media (max-width: 680px) {
+  html { --pad: 12px; --gap: 8px }
+  .tools { flex-direction: column; gap: 0; align-items: stretch }
+  .search { flex: auto }
+  input { font-size: 16px; height: 40px }
+  #colors { padding-top: 4px }
+  #colors button { flex: 1; width: auto }
+  nav button { flex: auto; padding-inline: 4px; font-size: 13px; gap: 4px }
+  .actions button { height: 40px }
+  .actions .pill { padding: 0 10px; margin: 0; font-size: 12px }
+  .summary { min-height: 40px; padding: 0 0 8px; gap: 8px }
+  .summary h1 { font-size: 17px }
+  #grid { --column: 152px }
+  .clip span + span { font-size: 14px }
+  .clip .cover { aspect-ratio: 1.35 }
+  .top { padding: 8px }
+  #hint { font-size: 12px }
+  .scroll { padding: 4px 16px 24px }
+  #text { font-size: 16px }
+  #title { font-size: 22px }
+}
+@media (max-width: 370px) {
+  nav button svg, .brand img { display: none }
+  .brand { font-size: 16px }
+  .actions { gap: 0 }
+}
+@media (prefers-reduced-motion: reduce) {
+  #colors button:hover::before { transform: none }
+  dialog, dialog[open] { transform: none !important; transition: opacity .14s ease-out, display .14s allow-discrete, overlay .14s allow-discrete !important }
+}
