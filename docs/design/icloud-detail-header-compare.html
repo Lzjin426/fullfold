@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>iCloud 照片 · 看图顶栏对照</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:light;--paper:#f2f3f5;--canvas:white;--ink:#202124;--sub:#525761;--muted:#636976;--edge:#00000015;--hover:#0000000b;--blue:#0965cd;--soft:#e5f0ff;--shadow:0 1px 2px #0000000e,0 2px 7px #0000000c}
+:root.dark{color-scheme:dark;--paper:#151619;--canvas:#232427;--ink:#f7f7f8;--sub:#c8cad0;--muted:#a9aeb9;--edge:#ffffff20;--hover:#ffffff12;--blue:#8dbdff;--soft:#213e5e;--shadow:0 1px 2px #0004,0 2px 7px #0003}
+body{margin:0 auto;padding:32px clamp(14px,4vw,64px);max-width:1360px;background:var(--paper);color:var(--ink);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif}
+header,.tools,.bar,.group,.left,.right,.middle,.legacy-files,.title,button,.controls{display:flex;align-items:center}
+header{justify-content:space-between;flex-wrap:wrap;gap:14px;margin-bottom:20px}
+h1{font-size:23px;line-height:1.3;margin:0 0 4px;letter-spacing:-.6px}p{margin:0;color:var(--muted);font-size:13px}
+.controls{flex-wrap:wrap;gap:6px}.controls button{background:var(--canvas);border:1px solid var(--edge);padding:0 12px;height:32px;border-radius:18px}
+button{appearance:none;border:0;border-radius:50px;flex:none;background:transparent;color:var(--sub);font:inherit;font-size:12px;justify-content:center;cursor:pointer;padding:0;width:30px;height:28px;transition:color 140ms,background-color 140ms cubic-bezier(.22,1,.36,1)}
+button:hover{background:var(--hover);color:var(--ink)}button:active{opacity:.66}button:focus-visible{outline:2px solid var(--blue);outline-offset:1px}
+button[aria-pressed=true]{color:var(--blue);background:var(--soft)}button:disabled{opacity:.38;cursor:default}
+.controls button{width:auto}
+svg{width:16px;height:16px;flex:none}
+main{margin:auto}
+section{margin-bottom:18px}h2{display:flex;gap:12px;align-items:baseline;font-size:14px;font-weight:600;margin:0 0 7px}h2 span{font-size:12px;font-weight:400;color:var(--muted)}
+.frame{container-type:inline-size;background:var(--canvas);border:1px solid var(--edge);border-radius:13px;overflow:hidden}
+.bar{height:52px;gap:10px;padding:0 14px;white-space:nowrap;border-bottom:1px solid var(--edge);position:relative;z-index:2;color:var(--sub)}
+.title,.left{min-width:0;flex:1}.left{gap:6px}.title{gap:8px}.title strong{overflow:hidden;text-overflow:ellipsis;color:var(--ink);font-size:13.5px;font-weight:600}.title small{font-size:11.5px;color:var(--muted);flex:none;font-variant-numeric:tabular-nums}
+.middle,.legacy-files,.group{gap:2px;flex:none}.legacy-files{width:118px;flex:none}.right{gap:4px}.old svg{width:14px;height:14px}.old button{width:28px;border-radius:7px}.old .word{width:auto;padding:0 7px;font-size:11.5px;border-radius:6px}.old .word[aria-pressed=true]{font-weight:600}
+.sep{height:14px;width:1px;margin:0 2px;background:var(--edge)}
+.new{padding:0 16px;gap:6px}.new .left{gap:12px}.group{height:32px;border:1px solid var(--edge);box-shadow:var(--shadow);border-radius:30px;padding:1px 2px;flex:none}
+.tools{gap:2px}.single{padding:1px}.single button{width:28px}.ratio{width:70px;gap:4px;font-variant-numeric:tabular-nums}.ratio svg{width:12px;height:12px}
+.stage{height:clamp(134px,20vh,214px);overflow:hidden;display:grid;place-items:center;position:relative;background:var(--canvas)}
+.art{height:100%;width:100%;position:absolute;inset:0;transform:scale(var(--scale,1));transition:transform 195ms cubic-bezier(.22,1,.36,1)}
+.stage output{position:absolute;bottom:10px;background:var(--canvas);color:var(--sub);padding:4px 12px;border:1px solid var(--edge);border-radius:16px;font-size:12px;box-shadow:var(--shadow)}
+.stage output:empty,.extra,[hidden]{display:none!important}
+.pop{position:absolute;top:45px;width:182px;border-radius:12px;padding:5px;background:var(--canvas);box-shadow:0 6px 22px #0002;border:1px solid var(--edge);animation:show 155ms cubic-bezier(.22,1,.36,1)}
+.pop button{width:100%;justify-content:flex-start;border-radius:7px;height:30px;gap:9px;padding:0 9px;font-size:12.5px}.pop kbd{margin-left:auto;color:var(--muted);font:inherit}
+@keyframes show{from{opacity:0;transform:translateY(-3px)}}
+@media(prefers-reduced-motion:reduce){.art{transition:none}@keyframes show{from{opacity:0}}}
+@container(max-width:600px){.new .tools{display:none}.extra{display:flex!important}.new .left{gap:6px}.old .left{overflow:hidden}}
+@container(max-width:430px){.new .title small{display:none}.new{padding:0 10px}.new .ratio{width:58px}}
+@container(max-width:340px){.new .title{display:none}.new .left{gap:0}.new{gap:4px}}
+@media(max-width:600px){body{padding-top:18px}h1{font-size:19px}h2{gap:8px}h2 span{font-size:11px}.controls button{padding:0 9px}}
+footer{font-size:12px;color:var(--muted);line-height:1.8}
+</style>
+<header>
+<div><h1>iCloud 照片 · 看图顶栏</h1><p>在同一张示意图上试用两种布局。下方方案待确认。</p></div>
+<div class="controls"><button id="theme" aria-pressed="false">深色</button><button id="narrow" aria-pressed="false">窄窗</button><button id="live" aria-pressed="true">实况照片</button><button id="local" aria-pressed="true">有本地文件</button></div>
+</header>
+<svg width="0" height="0" style="position:absolute;visibility:hidden" aria-hidden="true">
+<defs>
+<linearGradient id="sky" x2="0" y2="1"><stop stop-color="#aabfc4"/><stop offset=".56" stop-color="#f8dcb8"/><stop offset="1" stop-color="#c7ced1"/></linearGradient>
+<linearGradient id="sea" x2="0" y2="1"><stop stop-color="#c6c8b7"/><stop offset="1" stop-color="#5d8990"/></linearGradient>
+<symbol id="landscape" viewBox="0 0 720 310">
+<path fill="url(#sky)" d="M0 0h720v310H0z"/><circle cx="468" cy="104" r="32" fill="#fff5d8"/>
+<path fill="#9daaaa" d="M0 55L63 79 92 77 147 103 209 119 257 108 344 131 404 123 526 148 606 99 653 101 720 51V201H0Z"/>
+<path fill="#6e898e" d="M0 77L91 91 150 122 232 139 289 152 385 162 507 151 570 134 643 122 720 104V200H0Z"/>
+<path fill="#41656c" d="M0 118L66 136 135 147 197 173 366 182 508 174 576 151 670 147 720 128V201H0Z"/>
+<path fill="url(#sea)" d="M0 184h720v126H0z"/>
+<path stroke="#fff5d8" opacity=".58" d="M421 186h96m-74 4h52m-37 7h46m-88 9h78m-35 5h50m-89 8h57m-42 7h62m-25 11h36m-86 12h82m-45 9h28m-46 17h51"/>
+<path fill="#294c52" d="M0 164L32 169 93 189 173 194 205 202H0ZM720 157L657 180 609 185 568 195 496 197H720Z"/>
+<path fill="#f7ebe0" d="M354 168L354 230 321 230Z"/><path fill="#c47c59" d="M358 184L378 229H358Z"/><path fill="#273f40" d="M317 232H382L374 238H326Z"/>
+<path fill="#203c40" d="M0 242L32 237 57 249 93 252 186 286 301 310H0ZM720 231L657 247 643 265 589 278 511 310H720Z"/>
+</symbol>
+</defs></svg>
+<main>
+<section><h2>改前 <span>模式与倍率分开显示，适应状态下文字重复</span></h2><div class="frame" id="before"></div></section>
+<section><h2>改后 <span>返回、缩放、照片工具各成一组，点倍率切换模式</span></h2><div class="frame" id="after"></div></section>
+<footer>按 1∶1 逻辑像素绘制中栏，侧栏已展开。试试缩放、切换信息栏，或按 0 适应、1 查看原始像素、Esc 关闭菜单。<br>文件名、计数和插画均为合成示例。返回、实况、独立窗口及文件定位只演示操作反馈，不访问系统照片库。</footer>
+</main>
+<script>
+const $=s=>document.querySelector(s)
+const icons={
+back:'M15 5l-7 7 7 7',down:'M6 9l6 6 6-6',
+out:'M19 11a8 8 0 1 1-16 0 8 8 0 1 1 16 0M17 17l5 5M8 11h6',
+in:'M19 11a8 8 0 1 1-16 0 8 8 0 1 1 16 0M17 17l5 5M8 11h6M11 8v6',
+live:'M20 9a9 9 0 1 1-4-5M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 12h.1M19 5h.1M21 7h.1',
+window:'M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2ZM3 9h18M7 6.5h.1M10 6.5h.1',
+folder:'M3 19V6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v2M3 19l3-8h16l-3 9H4Z',
+info:'M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2ZM15 3v18',
+more:'M5 12h.5M12 12h.5M19 12h.5',minus:'M5 12h14',plus:'M5 12h14M12 5v14'
+}
+const labels={back:'返回照片库',out:'缩小',in:'放大',live:'播放实况',window:'在独立窗口打开',folder:'在文件夹中显示',info:'信息栏',more:'更多操作',minus:'缩小',plus:'放大',fit:'适应窗口',actual:'原始像素',ratio:'选择缩放比例'}
+const svg=k=>`<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="${k==='more'?3:1.75}" stroke-linecap="round" stroke-linejoin="round"><path d="${icons[k]}"/></svg>`
+const btn=(k,text=svg(k),cls='')=>`<button data-do="${k}" class="${cls}" title="${labels[k]}" aria-label="${labels[k]}">${text}</button>`
+const sep='<i class="sep"></i>'
+const title='<div class="title"><strong>IMG_0428.HEIC</strong><small>28 / 426</small></div>'
+let zoom=0, info=true, playing=false, menu=null
+const pressed=id=>$('#'+id).getAttribute('aria-pressed')==='true'
+function render(){
+ const live=pressed('live')?btn('live'):'', folder=pressed('local')?btn('folder'):''
+ const tools=live+btn('window')+folder
+ const stage='<div class="stage"><svg viewBox="0 0 720 310" class="art" role="img" aria-label="合成插画，湖面上的帆船"><use href="#landscape"/></svg><output></output></div>'
+ $('#before').innerHTML=`<div class="bar old"><div class="left">${btn('back')+title}</div>
+ <div class="middle">${btn('fit','适应','word')+btn('actual','1:1','word')+sep+live}<div class="legacy-files">${btn('window')+folder}</div></div>
+ <div class="right">${btn('out')+btn('fit','适应','word readout')+btn('in')+sep+btn('info')}</div></div>${stage}`
+ $('#after').innerHTML=`<div class="bar new"><div class="left"><div class="group single">${btn('back')}</div>${title}</div>
+ <div class="group">${btn('minus')+btn('ratio','','ratio')+btn('plus')}</div>
+ <div class="group"><div class="tools">${tools}</div>${btn('more',svg('more'),'extra')+btn('info')}</div></div>${stage}`
+ update()
+}
+function update(){
+ const value=zoom?zoom+'%':'适应'
+ $('.readout').textContent=value
+ $('.ratio').innerHTML=value+svg('down')
+ document.documentElement.style.setProperty('--scale',zoom?zoom/40:1)
+ for(const [key,on] of [['fit',!zoom],['actual',zoom===100],['info',info],['live',playing]]){
+  document.querySelectorAll('[data-do="'+key+'"]:not(.readout)').forEach(b=>b.setAttribute('aria-pressed',on))
+ }
+ for(const key of ['out','minus'])document.querySelectorAll('[data-do="'+key+'"]').forEach(b=>b.disabled=!zoom)
+ for(const key of ['in','plus'])document.querySelectorAll('[data-do="'+key+'"]').forEach(b=>b.disabled=zoom>=200)
+}
+function closeMenu(){
+ if(!menu)return
+ const {popup,trigger}=menu
+ popup.remove()
+ trigger.setAttribute('aria-expanded','false')
+ trigger.focus({preventScroll:true})
+ menu=null
+}
+function openMenu(trigger,key){
+ const popup=document.createElement('div')
+ popup.className='pop'
+ const actions=key==='ratio'?['fit','actual']:[...$('.tools').children].map(b=>b.dataset.do)
+ popup.innerHTML=actions.map((k,i)=>btn(k,key==='ratio'?(i?'原始像素 1:1':'适应窗口')+'<kbd>'+i+'</kbd>':svg(k)+labels[k])).join('')
+ trigger.closest('.bar').append(popup)
+ const box=trigger.getBoundingClientRect(),bar=popup.parentElement.getBoundingClientRect()
+ popup.style.left=Math.max(8,Math.min(box.right-bar.left-popup.offsetWidth,bar.width-popup.offsetWidth-8))+'px'
+ menu={popup,trigger}
+ trigger.setAttribute('aria-expanded','true')
+ popup.firstElementChild.focus({preventScroll:true})
+}
+function act(key){
+ let message=''
+ switch(key){
+ case 'fit':zoom=0;break
+ case 'actual':zoom=100;break
+ case 'plus':case 'in':zoom=Math.min(200,(zoom||40)+20);break
+ case 'minus':case 'out':zoom=zoom<=60?0:zoom-20;break
+ case 'info':info=!info;message=info?'信息栏已展开':'信息栏已收起';break
+ case 'live':playing=!playing;message=playing?'实况播放中':'实况已停止';break
+ default:message=labels[key]+' · 操作示意'
+ }
+ document.querySelectorAll('output').forEach(el=>el.textContent=message)
+ update()
+}
+document.addEventListener('click',e=>{
+ const b=e.target.closest('button'),same=b&&menu?.trigger===b
+ closeMenu()
+ if(!b||same)return
+ if(b.id){
+  b.setAttribute('aria-pressed',!pressed(b.id))
+  document.documentElement.classList.toggle('dark',pressed('theme'))
+  $('main').style.maxWidth=pressed('narrow')?'480px':''
+  if(!pressed('live'))playing=false
+  render()
+  return
+ }
+ const key=b.dataset.do
+ if(['more','ratio'].includes(key))openMenu(b,key)
+ else act(key)
+})
+document.addEventListener('keydown',e=>{
+ if(e.key==='Escape')closeMenu()
+ if(menu&&['Tab','ArrowUp','ArrowDown'].includes(e.key)){
+  e.preventDefault()
+  const rows=[...menu.popup.children],step=e.shiftKey||e.key==='ArrowUp'?-1:1
+  rows[(rows.indexOf(document.activeElement)+step+rows.length)%rows.length].focus()
+ }
+ if(!e.ctrlKey&&!e.metaKey&&['0','1'].includes(e.key)){closeMenu();act(e.key==='0'?'fit':'actual')}
+})
+window.addEventListener('resize',closeMenu)
+render()
+</script>
+</html>
