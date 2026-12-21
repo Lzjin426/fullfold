@@ -65,6 +65,7 @@ impl AppView {
         active: bool,
         tint: Option<Hsla>,
         badge: Option<String>,
+        btn_w: f32,
     ) -> Stateful<Div> {
         let p = self.palette;
         let hover = self.hover_value(key);
@@ -79,7 +80,7 @@ impl AppView {
         let mut btn = div()
             .id(key.to_string())
             .relative()
-            .w(px(m::TOOLBAR_PILL_BTN_W))
+            .w(px(btn_w))
             .h(px(m::TOOLBAR_PILL_BTN_H))
             .flex_shrink_0()
             .rounded(px(crate::palette::RADIUS_CONTROL))
@@ -113,7 +114,7 @@ impl AppView {
     }
 
     /// 「··· 更多」纯圆点按钮（比汉堡图标更贴近阅读顶栏语义）。
-    pub(super) fn reader_dots_btn(&self, key: &str, active: bool) -> Stateful<Div> {
+    pub(super) fn reader_dots_btn(&self, key: &str, active: bool, btn_w: f32) -> Stateful<Div> {
         let p = self.palette;
         let hover = self.hover_value(key);
         let bg = if active {
@@ -126,7 +127,7 @@ impl AppView {
         let fg = if active { p.accent } else { p.text_secondary };
         div()
             .id(key.to_string())
-            .w(px(m::TOOLBAR_PILL_BTN_W))
+            .w(px(btn_w))
             .h(px(m::TOOLBAR_PILL_BTN_H))
             .flex_shrink_0()
             .rounded(px(crate::palette::RADIUS_CONTROL))
@@ -140,4 +141,45 @@ impl AppView {
             .child(div().w(px(3.)).h(px(3.)).rounded(px(2.)).bg(fg))
             .child(div().w(px(3.)).h(px(3.)).rounded(px(2.)).bg(fg))
     }
+    /// 顶栏悬停气泡：只在唯一激活提示属于当前实际渲染的工具按钮时给出
+    /// （文案、右缘/左缘锚点、是否左侧锚定）；偏移与布局计划同源。
+    pub(super) fn reader_hover_tip(
+        &self,
+        tools: &[&str],
+        labels: &super::header_layout::ReaderToolTips<'_>,
+        plan: &super::header_layout::ReaderHeaderPlan,
+        controls_avoid: f32,
+        suppress_downward: bool,
+        typo_open: bool,
+    ) -> Option<(String, f32, bool)> {
+        if !crate::snapshot_webview::should_render_reader_hover_tip(
+            suppress_downward,
+            typo_open,
+            self.navigation.popup.is_some(),
+        ) {
+            return None;
+        }
+        let active_tip = self.active_tip();
+        if active_tip.is("rp:focus") {
+            return Some((labels.focus.to_string(), plan.pad_l, true));
+        }
+        let open_key = active_tip.id()?;
+        if !tools.iter().any(|key| *key == open_key) {
+            return None;
+        }
+        let text = match open_key {
+            "rp:find" => labels.find,
+            "rp:typo" => labels.typo,
+            "rp:annotations" => labels.annotations,
+            "rp:archive" => labels.archive,
+            "rp:inspector" => labels.inspector,
+            _ => labels.more,
+        };
+        Some((
+            text.to_string(),
+            plan.tooltip_offset(tools, open_key, controls_avoid),
+            false,
+        ))
+    }
+
 }

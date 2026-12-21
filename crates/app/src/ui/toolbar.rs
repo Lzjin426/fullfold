@@ -608,7 +608,7 @@ impl AppView {
                         let key = "tb:empty-trash";
                         let hover = self.hover_value(key);
                         group = group.child(
-                            crate::ui::shared::pill::pill_label_btn_shell(
+                            pill_label_btn_shell(
                                 key,
                                 crate::i18n::t("清空"),
                                 false,

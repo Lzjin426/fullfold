@@ -554,8 +554,10 @@ fn article_head_meta_parts_and_title_px_scale() {
 }
 
 #[::core::prelude::v1::test]
-fn reader_tip_offset_shifts_right_cluster_for_wider_annotations_pill() {
-    use super::super::annotations::margin::reader_tip_offset;
+fn reader_header_plan_localizes_annotations_pill_and_anchors_tooltips() {
+    use super::super::header_layout::{
+        annotation_pill_width, plan_reader_header, AnnotationToggleMode, ReaderHeaderInput,
+    };
     let tools = [
         "rp:find",
         "rp:typo",
@@ -564,13 +566,44 @@ fn reader_tip_offset_shifts_right_cluster_for_wider_annotations_pill() {
         "rp:more",
         "rp:inspector",
     ];
-    // 最右侧按钮不受左侧标注胶囊额外宽度影响。
-    let inspector = reader_tip_offset(tools.iter().skip(6).copied(), 14.0, true, 41.0);
-    assert_eq!(inspector, 14.0);
-    // 位于标注左侧的按钮，其锚点需把标注胶囊多占宽度累加进去。
-    let find = reader_tip_offset(tools.iter().skip(1).copied(), 14.0, true, 41.0);
-    assert_eq!(find, 14.0 + 34.0 * 5.0 + 41.0);
-    // 关闭标注入口或未开启显示时，不额外加宽。
-    let find_hidden = reader_tip_offset(tools.iter().skip(1).copied(), 14.0, false, 41.0);
-    assert_eq!(find_hidden, 14.0 + 34.0 * 5.0);
+    // 英文胶囊文案更长：宽度估算必须按实际本地化文案计算，不能用固定中文字数。
+    let zh_w = annotation_pill_width("标注 (3)");
+    let en_w = annotation_pill_width("Highlights (3)");
+    assert!(zh_w > 50.0, "中文胶囊估算 {zh_w}");
+    assert!(en_w > zh_w + 30.0, "英文胶囊应明显更宽：{zh_w} vs {en_w}");
+
+    let input = |pane_w: f32, label: &'static str| ReaderHeaderInput {
+        pane_w,
+        focus_mac: false,
+        controls_avoid: 0.0,
+        margin_header: false,
+        tools: &tools,
+        annotations_label: label,
+        clean_label: "Clean",
+        snapshot_label: "Snapshot",
+        show_view_toggle: false,
+        has_update_badge: false,
+    };
+    let zh_plan = plan_reader_header(&input(1200.0, "标注 (3)"));
+    let en_plan = plan_reader_header(&input(1200.0, "Highlights (3)"));
+    assert_eq!(zh_plan.annotation_mode, AnnotationToggleMode::Text);
+    assert_eq!(en_plan.annotation_mode, AnnotationToggleMode::Text);
+    assert_eq!(zh_plan.annotation_w, zh_w);
+    assert_eq!(en_plan.annotation_w, en_w);
+    assert!(zh_plan.total_w <= 1200.0 && en_plan.total_w <= 1200.0);
+    assert_eq!(en_plan.total_w - zh_plan.total_w, en_w - zh_w);
+
+    // 最右侧按钮不受标注胶囊额外宽度影响；左侧按钮的锚点按同源槽宽累加。
+    let inspector = en_plan.tooltip_offset(&tools, "rp:inspector", 0.0);
+    assert_eq!(inspector, en_plan.pad_r_base);
+    let expected_find = en_plan.pad_r_base
+        + (en_plan.slot_width("rp:typo") + en_plan.gap)
+        + (en_w + en_plan.gap)
+        + (en_plan.slot_width("rp:archive") + en_plan.gap)
+        + (en_plan.slot_width("rp:more") + en_plan.gap)
+        + (en_plan.slot_width("rp:inspector") + en_plan.gap);
+    let find = en_plan.tooltip_offset(&tools, "rp:find", 0.0);
+    assert_eq!(find, expected_find);
+    let zh_find = zh_plan.tooltip_offset(&tools, "rp:find", 0.0);
+    assert!(find - zh_find > 20.0, "英文胶囊槽位更宽，左侧提示锚点应同步右移");
 }

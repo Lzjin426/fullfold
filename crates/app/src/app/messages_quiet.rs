@@ -148,8 +148,7 @@ impl AppView {
             Msg::QuietUnlinked { id, result } => match result {
                 Ok(_item) => {
                     self.apply_quiet_doc(&id, None);
-                    self.quiet_integration.quiet_lost.remove(&id);
-                    self.quiet_integration.quiet_remote_dismissed.remove(&id);
+                    self.quiet_integration.clear_item_sync_status(&id);
                     self.show_notice(crate::i18n::t("已解除 Quiet 关联（Quiet 文档与已存版本保留）").into());
                 }
                 Err(e) => self.notify_important("quiet-unlink", crate::i18n::t("解除关联失败"), e, true, None),
@@ -160,8 +159,7 @@ impl AppView {
             }
             Msg::QuietVersionRestored { id, result } => match result {
                 Ok(outcome) => {
-                    self.quiet_integration.quiet_remote_dismissed.remove(&id);
-                    self.quiet_integration.quiet_lost.remove(&id);
+                    self.quiet_integration.clear_item_sync_status(&id);
                     self.apply_quiet_doc(&id, outcome.item.quiet_doc.clone());
                     if let Some((current, item, _)) = &mut self.collection.sel_item {
                         if current == &id {
@@ -216,8 +214,7 @@ impl AppView {
                 }
                 match result {
                     Ok(outcome) => {
-                        self.quiet_integration.quiet_remote_dismissed.remove(&id);
-                        self.quiet_integration.quiet_lost.remove(&id);
+                        self.quiet_integration.clear_item_sync_status(&id);
                         self.apply_quiet_doc(&id, outcome.item.quiet_doc.clone());
                         if let Some((current, item, _)) = &mut self.collection.sel_item {
                             if current == &id {

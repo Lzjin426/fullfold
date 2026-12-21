@@ -12,6 +12,8 @@ pub const DIALOG_FORM_ROW_H: f32 = 46.0;
 
 /// 间距阶梯（逻辑像素）。
 pub const SPACE_2: f32 = 2.0;
+/// 分段槽外边框宽度：滑块 / 内段圆角做同心推导时必须与内边距一起扣除。
+pub const SEG_TROUGH_BORDER: f32 = 1.0;
 pub const SPACE_4: f32 = 4.0;
 pub const SPACE_6: f32 = 6.0;
 pub const SPACE_8: f32 = 8.0;

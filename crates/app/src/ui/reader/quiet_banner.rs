@@ -61,7 +61,7 @@ impl AppView {
         {
             return None;
         }
-        let amber: Hsla = rgb(0xB45309).into();
+        let amber = crate::palette::warning_fg(p.is_dark);
         if lost {
             let relink_id = item.id.clone();
             let unlink_id = item.id.clone();
@@ -72,8 +72,8 @@ impl AppView {
                     .mt(px(4.))
                     .px(px(10.))
                     .py(px(4.))
-                    .rounded(px(8.))
-                    .bg(alpha_mul(rgb(0xF59E0B).into(), 0.12))
+                    .rounded(px(crate::palette::RADIUS_CONTROL))
+                    .bg(crate::palette::warning_soft(p.is_dark))
                     .gap(px(4.))
                     .items_center()
                     .child(
@@ -93,7 +93,7 @@ impl AppView {
                         .px(px(8.))
                         .cursor_pointer()
                         .child(crate::i18n::t("重新关联"))
-                        .on_hover(super::head_block::reader_head_listener(weak.clone(), |this, h: &bool, _, cx| {
+                        .on_hover(super::head_block::reader_head_hover_listener(weak.clone(), |this, h: &bool, _, cx| {
                             this.set_hover_target("rp:quiet-relink", if *h { 1. } else { 0. });
                             cx.notify();
                         }))
@@ -114,7 +114,7 @@ impl AppView {
                         .px(px(8.))
                         .cursor_pointer()
                         .child(crate::i18n::t("解除关联"))
-                        .on_hover(super::head_block::reader_head_listener(weak.clone(), |this, h: &bool, _, cx| {
+                        .on_hover(super::head_block::reader_head_hover_listener(weak.clone(), |this, h: &bool, _, cx| {
                             this.set_hover_target("rp:quiet-unlink", if *h { 1. } else { 0. });
                             cx.notify();
                         }))
@@ -138,8 +138,8 @@ impl AppView {
                     .mt(px(4.))
                     .px(px(10.))
                     .py(px(4.))
-                    .rounded(px(8.))
-                    .bg(alpha_mul(rgb(0xF59E0B).into(), 0.12))
+                    .rounded(px(crate::palette::RADIUS_CONTROL))
+                    .bg(crate::palette::warning_soft(p.is_dark))
                     .gap(px(6.))
                     .items_center()
                     .child(
@@ -154,7 +154,7 @@ impl AppView {
                             .px(px(8.))
                             .cursor_pointer()
                             .child(crate::i18n::t("重试"))
-                            .on_hover(super::head_block::reader_head_listener(weak.clone(), |this, h: &bool, _, cx| {
+                            .on_hover(super::head_block::reader_head_hover_listener(weak.clone(), |this, h: &bool, _, cx| {
                                 this.set_hover_target("rp:quiet-retry", if *h { 1. } else { 0. });
                                 cx.notify();
                             }))
@@ -178,7 +178,7 @@ impl AppView {
                         .px(px(8.))
                         .cursor_pointer()
                         .child(crate::i18n::t("版本历史"))
-                        .on_hover(super::head_block::reader_head_listener(weak.clone(), |this, h: &bool, _, cx| {
+                        .on_hover(super::head_block::reader_head_hover_listener(weak.clone(), |this, h: &bool, _, cx| {
                             this.set_hover_target("rp:quiet-versions", if *h { 1. } else { 0. });
                             cx.notify();
                         }))
@@ -218,7 +218,7 @@ impl AppView {
         } else {
             apply_btn = apply_btn
                 .cursor_pointer()
-                .on_hover(super::head_block::reader_head_listener(weak.clone(), |this, h: &bool, _, cx| {
+                .on_hover(super::head_block::reader_head_hover_listener(weak.clone(), |this, h: &bool, _, cx| {
                     this.set_hover_target("rp:quiet-apply", if *h { 1. } else { 0. });
                     cx.notify();
                 }))
@@ -240,7 +240,7 @@ impl AppView {
                 .mt(px(4.))
                 .px(px(10.))
                 .py(px(4.))
-                .rounded(px(8.))
+                .rounded(px(crate::palette::RADIUS_CONTROL))
                 .bg(p.accent_soft)
                 .gap(px(6.))
                 .items_center()
@@ -262,7 +262,7 @@ impl AppView {
                     .px(px(8.))
                     .cursor_pointer()
                     .child(crate::i18n::t("查看版本"))
-                    .on_hover(super::head_block::reader_head_listener(weak.clone(), |this, h: &bool, _, cx| {
+                    .on_hover(super::head_block::reader_head_hover_listener(weak.clone(), |this, h: &bool, _, cx| {
                         this.set_hover_target(
                             "rp:quiet-remote-versions",
                             if *h { 1. } else { 0. },
@@ -285,7 +285,7 @@ impl AppView {
                     .px(px(8.))
                     .cursor_pointer()
                     .child(crate::i18n::t("忽略/稍后"))
-                    .on_hover(super::head_block::reader_head_listener(weak.clone(), |this, h: &bool, _, cx| {
+                    .on_hover(super::head_block::reader_head_hover_listener(weak.clone(), |this, h: &bool, _, cx| {
                         this.set_hover_target("rp:quiet-dismiss", if *h { 1. } else { 0. });
                         cx.notify();
                     }))

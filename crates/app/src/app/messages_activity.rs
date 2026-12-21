@@ -175,6 +175,8 @@ impl AppView {
             Msg::QuietCliDone(res) => {
                 let ok = res.is_ok();
                 self.handle_quiet_cli_done(res);
+                self.notify_reader_text_view(cx);
+                cx.notify();
                 // 导出成功后刷新当前阅读器条目；单向导出模式下 Share 菜单始终只显示「导出到 Quiet」。
                 if ok {
                     crate::telemetry::increment("export_quiet");
@@ -202,6 +204,7 @@ impl AppView {
             }
             Msg::QuietDocLinked { id, result } => {
                 self.handle_quiet_doc_linked(id, result);
+                self.notify_reader_text_view(cx);
                 cx.notify();
             }
             Msg::QuietImportProgress {

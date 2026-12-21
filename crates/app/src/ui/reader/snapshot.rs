@@ -34,7 +34,14 @@ impl AppView {
     }
 
     /// 与侧栏共用浅底槽、单层投影及缓出滑动，文字颜色与滑块同步。
-    pub(super) fn reader_view_mode_toggle(&self, cx: &mut Context<Self>) -> Div {
+    /// `mode` / `toggle_w` 来自顶栏自适应布局计划：窄窗可退化为紧凑文字或纯图标。
+    pub(super) fn reader_view_mode_toggle(
+        &self,
+        mode: super::header_layout::ViewToggleMode,
+        toggle_w: f32,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        use super::header_layout::ViewToggleMode;
         let p = self.palette;
         let current = self
             .clip_reader
@@ -44,7 +51,13 @@ impl AppView {
         let slide = self.presentation.reader_seg_slide.value(Instant::now());
         let radius = crate::palette::RADIUS_TROUGH;
         let gap = crate::ui::metrics::SPACE_2;
+        let icon_mode = matches!(mode, ViewToggleMode::Icon | ViewToggleMode::IconSmall);
+        let compact_text = mode == ViewToggleMode::CompactText;
+        let icon_size = if mode == ViewToggleMode::IconSmall { 12.0 } else { 14.0 };
         let (mut seg, thumb) = space_switch_parts(&p, slide, 0.0);
+        if mode != ViewToggleMode::Hidden {
+            seg = seg.w(px(toggle_w));
+        }
         let mut thumb = Some(thumb);
         #[cfg(feature = "devtools")]
         {
@@ -52,15 +65,17 @@ impl AppView {
                 self.devtools_hub.rects.reader_seg.clone(),
             ));
         }
-        for (ix, (id, label, value)) in [
+        for (ix, (id, label, icon, value)) in [
             (
                 "rvm:clean",
                 crate::i18n::t("纯净阅读"),
+                IconName::BookOpen,
                 ReaderViewMode::Clean,
             ),
             (
                 "rvm:snapshot",
                 crate::i18n::t("网页快照"),
+                IconName::Globe,
                 ReaderViewMode::Snapshot,
             ),
         ]
@@ -69,34 +84,43 @@ impl AppView {
         {
             let active = current == value;
             // 等宽分段是共享滑块百分比定位的结构前提；两个标签同为四字，视觉宽度不变。
+            let tint = if ix == 0 {
+                crate::palette::mix(p.text, p.text_secondary, slide)
+            } else {
+                crate::palette::mix(p.text_secondary, p.text, slide)
+            };
             let mut tab = div()
                 .id(id)
                 .relative()
                 .flex_1()
-                .px(px(10.))
+                .when(!icon_mode, |d| d.px(px(if compact_text { 4. } else { 10. })))
                 .h_full()
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(crate::palette::concentric_radius(radius, gap)))
-                .text_size(px(12.))
-                .font_weight(if active {
-                    FontWeight::MEDIUM
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(if ix == 0 {
-                    crate::palette::mix(p.text, p.text_secondary, slide)
-                } else {
-                    crate::palette::mix(p.text_secondary, p.text, slide)
-                })
+                // 外槽带 1px 边框：内段圆角需一并扣掉边框，保持真正同心。
+                .rounded(px(crate::palette::concentric_radius(radius, gap + crate::ui::metrics::SEG_TROUGH_BORDER)))
                 .cursor_pointer();
+            if !icon_mode {
+                tab = tab
+                    .text_size(px(if compact_text { 11. } else { 12. }))
+                    .font_weight(if active {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(tint);
+            }
             // 滑块必须先画：它是绝对定位底色层，排在文字之后会把标签盖成水洗色。
             if let Some(tile) = thumb.take() {
                 tab = tab.child(tile);
             }
             tab = tab
-                .child(label)
+                .child(if icon_mode {
+                    icon_el(icon, icon_size, tint).into_any_element()
+                } else {
+                    label.into_any_element()
+                })
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.set_reader_view_mode(value, cx);
                 }));

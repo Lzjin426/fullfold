@@ -196,7 +196,11 @@ pub fn alpha_mul(mut color: Hsla, factor: f32) -> Hsla {
     color.a *= factor.clamp(0.0, 1.0);
     color
 }
-
+// 告警提示条色（浅深琥珀 / 深亮琥珀）：前景、链接、柔底、图标悬停底。
+pub fn warning_fg(is_dark: bool) -> Hsla { if is_dark { c(0xFBBF24) } else { c(0xB45309) } }
+pub fn warning_link(is_dark: bool) -> Hsla { if is_dark { c(0xFCD34D) } else { c(0x92400E) } }
+pub fn warning_soft(is_dark: bool) -> Hsla { alpha_mul(c(0xF59E0B), if is_dark { 0.16 } else { 0.12 }) }
+pub fn warning_hover(is_dark: bool) -> Hsla { alpha_mul(c(0xB45309), if is_dark { 0.24 } else { 0.14 }) }
 // ---------- 液态玻璃（Liquid Glass）视觉系统（对齐 Quiet.md 下沉式透明侧栏） ----------
 
 /// Windows 11 22H2（build 22621）起才启用原生 Acrylic 玻璃；

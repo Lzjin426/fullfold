@@ -223,10 +223,10 @@ impl AppView {
                     .px(px(10.))
                     .py(px(5.))
                     .rounded(px(crate::palette::RADIUS_CONTROL))
-                    .bg(alpha_mul(rgb(0xF59E0B).into(), 0.12))
+                    .bg(crate::palette::warning_soft(p.is_dark))
                     .gap(px(6.))
                     .items_center()
-                    .child(div().text_size(px(11.5)).text_color(rgb(0xB45309)).child(
+                    .child(div().text_size(px(11.5)).text_color(crate::palette::warning_fg(p.is_dark)).child(
                         crate::i18n::tf(
                             "提示：有 {failed_count} 张外链图片没能保存到本地（正文以占位图显示）",
                             &[("failed_count", format!("{}", failed_count))],
@@ -238,7 +238,7 @@ impl AppView {
                             .flex_shrink_0()
                             .cursor_pointer()
                             .text_size(px(11.5))
-                            .text_color(rgb(0x92400E))
+                            .text_color(crate::palette::warning_link(p.is_dark))
                             .hover(|s| s.underline());
                         if let Some(u) = source_url_for_click.clone() {
                             link = link.child(crate::i18n::t("打开原文")).on_click(
@@ -256,13 +256,13 @@ impl AppView {
                             .ml(px(2.))
                             .w(px(18.))
                             .h(px(18.))
-                            .rounded(px(9.))
+                            .rounded(px(RADIUS_PILL))
                             .flex()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .hover(|s| s.bg(alpha_mul(rgb(0xB45309).into(), 0.14)))
-                            .child(icon_el(IconName::X, 10., rgb(0xB45309).into()))
+                            .hover(|s| s.bg(crate::palette::warning_hover(p.is_dark)))
+                            .child(icon_el(IconName::X, 10., crate::palette::warning_fg(p.is_dark)))
                             .on_click(reader_head_listener(
                                 weak.clone(),
                                 move |this, _: &ClickEvent, _, cx| {

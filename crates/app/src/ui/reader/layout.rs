@@ -251,9 +251,7 @@ impl AppView {
         // 纯净阅读正文头（标题/元信息/提示条）与社交图集同为首部块：
         // 头部标记固定在最前，保证它随正文一起滚出视口；模板正文不走 TextView，
         // 由模板滚动容器自行包含头部，不插占位块。
-        let include_head = item.is_some_and(|it| {
-            it.template.is_none() && matches!(it.kind, ItemKind::Article | ItemKind::Video)
-        });
+        let include_head = item.is_some_and(head_block::include_reader_head);
         let leading = head_block::leading_block_for_item(include_head, deck_marker);
         let (display, indent_map) = IndentMap::build_display_with_prefix_and_leading(
             md,

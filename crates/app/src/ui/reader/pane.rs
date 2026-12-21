@@ -78,7 +78,6 @@ impl AppView {
                 snapshot_mode,
                 hl_count,
             );
-        let annotations_extra = annotations::margin::annotation_toggle_extra_width(hl_count);
         // 页内查找在纯净阅读与网页快照都可用（快照由内嵌 WebView 内部查找；无内嵌能力平台隐藏）。
         let find_visible = is_article
             && (!snapshot_mode || crate::snapshot_webview::supported());
@@ -98,14 +97,11 @@ impl AppView {
             .map(|c| c.archive_confirm_open)
             .unwrap_or(false);
         // 标注层：宽屏走右侧留白随文边注；窄窗纯净阅读走右侧滑出抽屉，绝不堆到正文底部。
-        let anno_open = self.sync_annotation_layout(snapshot_mode);
-        let margin_notes_on = self.margin_notes_visible_for(self.reader_pane_base_width());
-        let drawer_open = annotations::layout::annotation_drawer_needed(
-            anno_open,
-            is_article,
-            snapshot_mode,
-            margin_notes_on,
-        );
+        // drawer_open 与 Esc / 遮罩 / 关闭共用 annotation_drawer_visible 同一判定。
+        self.sync_annotation_layout(snapshot_mode);
+        let pane_w_base = self.reader_pane_base_width();
+        let margin_notes_on = self.margin_notes_visible_for(pane_w_base);
+        let drawer_open = self.annotation_drawer_visible();
         let find_open = self
             .clip_reader
             .as_ref()
@@ -156,6 +152,9 @@ impl AppView {
             crate::i18n::t("划词标注"),
             crate::ui::shortcuts::command_combo_label("reader.annotations"),
         );
+        let annotations_label = crate::i18n::tf("标注 ({n})", &[("n", hl_count.to_string())]);
+        let clean_label = crate::i18n::t("纯净阅读");
+        let snapshot_label = crate::i18n::t("网页快照");
         // 窗口控制区连续避让：信息栏并排展开后阅读栏不再贴窗右缘，
         // 右簇按钮随之收回，与图库顶栏 window_controls_avoid 同一规则。
         let controls_avoid = if !platform.window_controls_on_right {
@@ -164,25 +163,33 @@ impl AppView {
             (crate::WINDOW_CONTROLS_W - self.chrome.inspector_spring.value.max(0.0)).max(0.0)
         };
 
+        let tools = visible_reader_tools(is_article, find_visible, annotations_visible);
+        let header_plan = header_layout::plan_reader_header(&header_layout::ReaderHeaderInput {
+            pane_w: pane_w_base,
+            focus_mac: focus_mode && mac,
+            controls_avoid,
+            margin_header: margin_notes_on,
+            tools: &tools,
+            annotations_label: &annotations_label,
+            clean_label: &clean_label,
+            snapshot_label: &snapshot_label,
+            show_view_toggle: is_article && has_snapshot,
+            has_update_badge: (self.chrome.sidebar_collapsed || focus_mode)
+                && crate::update::badge_model(&self.updates.status).is_some(),
+        });
+
         // ---------- 顶部 52px 工具栏：统一纯图标，低频操作收进「··· 更多」 ----------
         let mut header = h_flex()
             .relative()
             .h(px(52.))
-            .pl(px(14.))
-            .gap(px(crate::ui::metrics::SPACE_4))
+            .pl(px(header_plan.pad_l))
+            .gap(px(header_plan.gap))
             .flex_shrink_0()
             .items_center()
             .border_b_1()
             .border_color(p.divider)
             .bg(p.canvas);
-        header = header.pr(px(if margin_notes_on {
-            annotations::layout::SCROLLBAR_GUTTER + controls_avoid
-        } else {
-            14.0 + controls_avoid
-        }));
-        if focus_mode && mac {
-            header = header.pl(px(crate::MAC_TRAFFIC_LIGHT_SAFE_W));
-        }
+        header = header.pr(px(header_plan.pad_r_base + controls_avoid));
 
         // 左：全屏专注阅读（最高频的沉浸开关，保留独立位置）
         header = header.child(
@@ -197,6 +204,7 @@ impl AppView {
                 focus_mode,
                 None,
                 None,
+                header_plan.btn_w,
             )
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                 this.set_hover_target("rp:focus", if *h { 1. } else { 0. });
@@ -217,8 +225,15 @@ impl AppView {
         );
 
         // 左二：纯净阅读 | 网页快照（仅文章且存在离线快照时出现）。
-        if is_article && has_snapshot {
-            header = header.child(self.reader_view_mode_toggle(cx));
+        if is_article
+            && has_snapshot
+            && header_plan.view_toggle != header_layout::ViewToggleMode::Hidden
+        {
+            header = header.child(self.reader_view_mode_toggle(
+                header_plan.view_toggle,
+                header_plan.view_toggle_w,
+                cx,
+            ));
         }
 
         // 中间空白区可拖窗
@@ -243,6 +258,7 @@ impl AppView {
                     find_open,
                     None,
                     None,
+                    header_plan.btn_w,
                 )
                 .track_focus(&self.reader_find_focus)
                 .border_1()
@@ -280,6 +296,7 @@ impl AppView {
                     typo_open,
                     None,
                     None,
+                    header_plan.btn_w,
                 )
                 .relative()
                 .child(crate::ui::shared::tile_rects::tile_rect_probe(&self.navigation.tile_rects, "rp:typo".into()))
@@ -320,7 +337,9 @@ impl AppView {
             );
         }
 
-        if let Some(toggle) = self.render_margin_toggle(is_article, snapshot_mode, hl_count, cx) {
+        if let Some(toggle) =
+            self.render_margin_toggle(is_article, snapshot_mode, hl_count, &annotations_label, &header_plan, cx)
+        {
             header = header.child(toggle);
         }
 
@@ -336,6 +355,7 @@ impl AppView {
                 false,
                 None,
                 None,
+                header_plan.btn_w,
             )
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                 this.set_hover_target("rp:archive", if *h { 1. } else { 0. });
@@ -369,7 +389,7 @@ impl AppView {
         );
 
         header = header.child(
-            self.reader_dots_btn("rp:more", more_open)
+            self.reader_dots_btn("rp:more", more_open, header_plan.btn_w)
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                     this.set_hover_target("rp:more", if *h { 1. } else { 0. });
                     if *h {
@@ -406,6 +426,7 @@ impl AppView {
                 inspector_open,
                 None,
                 None,
+                header_plan.btn_w,
             )
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                 this.set_hover_target("rp:inspector", if *h { 1. } else { 0. });
@@ -432,7 +453,7 @@ impl AppView {
         }
         header = header.child(inspector_btn);
         // 侧栏收起（或专注阅读隐藏侧栏）时，20px 更新圆徽无缝接管到主窗口顶栏最右。
-        if self.chrome.sidebar_collapsed || focus_mode {
+        if header_plan.show_update_badge {
             if let Some(badge) = self.render_update_badge(
                 "update:badge:top",
                 crate::ui::widgets::TipPlacement::BelowRight,
@@ -464,51 +485,23 @@ impl AppView {
 
         // 纯图标顶栏的悬停说明：自绘轻量气泡，避免依赖未挂载的全局 tooltip 宿主。
         // 网页快照 / 视频播放模式下抑制向下伸入内容区的气泡，避免鼠标移过顶栏按钮触发闪烁。
-        let tip_base = (if margin_notes_on {
-            annotations::layout::SCROLLBAR_GUTTER + annotations::layout::MARGIN_NOTE_W + 4.0
-        } else {
-            14.0
-        }) + controls_avoid;
-        let mut hover_tip: Option<(String, f32, bool)> = None;
-        if crate::snapshot_webview::should_render_reader_hover_tip(
+        let tool_tips = header_layout::ReaderToolTips {
+            focus: &focus_tip,
+            find: &find_tip,
+            typo: &typo_tip,
+            annotations: &annotations_tip,
+            archive: &archive_tip,
+            inspector: &inspector_tip,
+            more: &more_tip,
+        };
+        let hover_tip = self.reader_hover_tip(
+            &tools,
+            &tool_tips,
+            &header_plan,
+            controls_avoid,
             snapshot_mode || video_mode,
             typo_open,
-            self.navigation.popup.is_some(),
-        ) {
-            // 025：由 HoverIntent 的唯一 active_hover_id 决定显示；绝不看 hover 浮点。
-            let active_tip = self.active_tip();
-            if active_tip.is("rp:focus") {
-                hover_tip = Some((focus_tip.clone(), 14.0, true));
-            } else if let Some(open_key) = active_tip.id().map(str::to_string) {
-                // 按当前实际渲染的右侧按钮倒序算槽位：单图剪藏没有排版/批注时不会错位。
-                let tools: Vec<(&str, &String)> = visible_reader_tools(
-                    is_article,
-                    find_visible,
-                    annotations_visible,
-                )
-                    .into_iter()
-                    .map(|key| match key {
-                        "rp:find" => (key, &find_tip),
-                        "rp:typo" => (key, &typo_tip),
-                        "rp:annotations" => (key, &annotations_tip),
-                        "rp:archive" => (key, &archive_tip),
-                        "rp:inspector" => (key, &inspector_tip),
-                        _ => (key, &more_tip),
-                    })
-                    .collect();
-                if let Some((idx, (_, text))) =
-                    tools.iter().enumerate().find(|(_, (key, _))| *key == open_key)
-                {
-                    let tip_y = annotations::margin::reader_tip_offset(
-                        tools.iter().skip(idx + 1).map(|(key, _)| *key),
-                        tip_base,
-                        annotations_visible,
-                        annotations_extra,
-                    );
-                    hover_tip = Some(((*text).clone(), tip_y, false));
-                }
-            }
-        }
+        );
 
         // ---------- 中间正文区（主阅读 + 可选右侧标注抽屉） ----------
         let mut main_row = h_flex()
@@ -650,7 +643,7 @@ impl AppView {
             // 层级：气泡晚于正文（含顶部 Quiet 提示条）与查找条挂载，向下伸出时
             // 不会被它们压住；新增顶栏下方的内容块必须挂在气泡之前。
             let tip_top = if snapshot_mode || video_mode { 12.0 } else { 54.0 };
-            let est_w = reader_hover_tip_est_width(&text);
+            let est_w = header_layout::estimate_tip_width(&text);
             let mut bubble = div()
                 .absolute()
                 .top(px(tip_top))
@@ -682,14 +675,7 @@ impl AppView {
 
         // ---------- 归档二次确认气泡（锚定顶栏归档按钮） ----------
         if archive_confirm_open && !is_archived {
-            let tools = visible_reader_tools(is_article, find_visible, annotations_visible);
-            let archive_ix = tools.iter().position(|key| *key == "rp:archive").unwrap_or(0);
-            let tip_y = annotations::margin::reader_tip_offset(
-                tools.iter().skip(archive_ix + 1).copied(),
-                tip_base,
-                annotations_visible,
-                annotations_extra,
-            );
+            let tip_y = header_plan.tooltip_offset(&tools, "rp:archive", controls_avoid);
             let pane_w = crate::overlay_pos::pane_width(
                 self.viewport_w,
                 if self.clip_focus_mode {
