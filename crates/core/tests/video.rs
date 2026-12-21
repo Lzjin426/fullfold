@@ -355,6 +355,9 @@ fn video_download_upgrades_entry_to_playable() {
         .unwrap();
     let id = outcome.id.clone();
     let files = item_files_dir(&backend, &id);
+    // 旧版无 OS 租约的哨兵即使刚留下，也可立即回收并重新下载。
+    fs::write(files.join(".download.lock"), b"").unwrap();
+    fs::create_dir(files.join(".video-dl")).unwrap();
 
     let cancel = AtomicBool::new(false);
     let mut events: Vec<VideoDownloadEvent> = Vec::new();
@@ -544,21 +547,56 @@ fn video_download_cancellation_leaves_card_intact() {
 }
 
 #[test]
-fn video_download_sentinel_blocks_concurrent_attempts() {
+fn video_download_lease_blocks_while_held_and_reclaims_immediately_after_exit() {
+    use std::time::{Duration, SystemTime};
+
     let tmp = tempfile::tempdir().unwrap();
-    let backend = Fullfold::open(&tmp.path().join("library")).unwrap();
+    let library = tmp.path().join("library");
+    let backend = Fullfold::open(&library).unwrap();
     let tools = fake_tools();
     let outcome = backend
         .save_video_clipping(&sample_request("https://example.com/lock/clip"))
         .unwrap();
     let files = item_files_dir(&backend, &outcome.id);
-    fs::write(files.join(".download.lock"), b"").unwrap();
+    let sentinel = files.join(".download.lock");
+    let token = format!("download_{:026}", 1);
+    let workdir = files.join(format!(".video-dl-{token}"));
+    fs::create_dir(&workdir).unwrap();
+    let lease = fs::File::create_new(workdir.join("owner.lock")).unwrap();
+    lease.lock().unwrap();
+    fs::write(&sentinel, &token).unwrap();
+    let marker = fs::File::options().write(true).open(&sentinel).unwrap();
+    marker.set_modified(SystemTime::now() - Duration::from_secs(3 * 60 * 60)).unwrap();
+    fs::write(workdir.join("dl.mp4.part"), b"owner partial").unwrap();
 
     let cancel = AtomicBool::new(false);
-    let error = backend
+    let second = Fullfold::open(&library).unwrap();
+    let error = second
         .download_video(&outcome.id, tools, &VideoDownloadOptions::default(), &cancel, &mut |_| {})
         .unwrap_err();
-    assert!(matches!(error, VideoError::Other(_)), "并发下载须被哨兵挡住：{error}");
+    assert!(matches!(error, VideoError::Other(message) if message.contains("正在下载")));
+    assert_eq!(second.cleanup_video_partials(&[outcome.id.clone()]), 0);
+    assert_eq!(fs::read(workdir.join("dl.mp4.part")).unwrap(), b"owner partial");
+
+    marker.set_modified(SystemTime::now()).unwrap();
+    drop(marker);
+    // 进程退出语义：OS 关闭租约句柄，磁盘上的哨兵和工作目录来不及清理。
+    drop(lease);
+    assert_eq!(fs::read_to_string(&sentinel).unwrap(), token);
+    assert!(workdir.exists());
+    drop(second);
+    drop(backend);
+
+    let restarted = Fullfold::open(&library).unwrap();
+    let summary = restarted.download_video(
+        &outcome.id, tools, &VideoDownloadOptions::default(), &cancel, &mut |_| {},
+    ).unwrap();
+    assert!(!summary.already_ready);
+    assert_eq!(fs::read(files.join("original.mp4")).unwrap(), vec![7u8; 65_536]);
+    assert!(!sentinel.exists());
+    assert!(fs::read_dir(&files).unwrap().all(|entry| {
+        !entry.unwrap().file_name().to_string_lossy().starts_with(".video-dl")
+    }));
 }
 
 #[test]

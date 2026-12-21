@@ -696,7 +696,7 @@ impl Fullfold {
             .filter(|url| !url.is_empty())
             .map(ToOwned::to_owned);
 
-        // 同一条目同时只允许一个下载：哨兵文件防并发，崩溃遗留超过两小时自动失效。
+        // 同一条目只允许一个活跃租约，进程退出会释放 OS 文件锁。
         let files_dir = located.dir.join("files");
         std::fs::create_dir_all(&files_dir)
             .map_err(|error| VideoError::Other(format!("创建 files 目录失败：{error}")))?;
@@ -1141,19 +1141,17 @@ fn remove_safe_video_file(
     Ok(freed)
 }
 
-/// 清理单个条目 `files/` 目录下的临时下载工作区与 `.part` 残片（纯文件系统操作，可单测）。
+/// 清理单个条目 `files/` 下的下载残片。调用方持有对应图库的写锁。
 pub fn cleanup_partials_in_files_dir(files_dir: &std::path::Path) -> usize {
-    let lock = files_dir.join(DOWNLOAD_LOCK_FILE);
-    if let Ok(owner) = std::fs::read_to_string(&lock)
-        && is_download_token(&owner)
-        && std::fs::metadata(&lock).is_ok_and(|metadata| !download_lock_expired(&metadata))
-    {
+    let Ok(Some(workdirs)) = reclaimable_download_workdirs(files_dir) else {
         return 0;
-    }
+    };
+    let lock = files_dir.join(DOWNLOAD_LOCK_FILE);
     let mut cleaned = 0usize;
-    let workdir = files_dir.join(".video-dl");
-    if workdir.exists() && std::fs::remove_dir_all(&workdir).is_ok() {
-        cleaned += 1;
+    for workdir in workdirs.into_iter().chain([files_dir.join(LEGACY_DOWNLOAD_WORKDIR)]) {
+        if std::fs::remove_dir_all(&workdir).is_ok() {
+            cleaned += 1;
+        }
     }
     if lock.is_file() && std::fs::remove_file(&lock).is_ok() {
         cleaned += 1;
@@ -1166,16 +1164,10 @@ pub fn cleanup_partials_in_files_dir(files_dir: &std::path::Path) -> usize {
             let path = entry.path();
             let name = entry.file_name();
             let Some(name) = name.to_str() else { continue };
-            let is_workdir = dir == files_dir
-                && name.strip_prefix(DOWNLOAD_WORKDIR_PREFIX).is_some_and(is_download_token);
-            let removed = if is_workdir && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                std::fs::remove_dir_all(&path).is_ok()
-            } else {
-                (name.ends_with(".part") || name.ends_with(".ytdl"))
-                    && path.is_file()
-                    && std::fs::remove_file(&path).is_ok()
-            };
-            if removed {
+            if (name.ends_with(".part") || name.ends_with(".ytdl"))
+                && path.is_file()
+                && std::fs::remove_file(&path).is_ok()
+            {
                 cleaned += 1;
             }
         }
@@ -1373,6 +1365,8 @@ fn sha256_file(path: &std::path::Path) -> std::result::Result<(u64, String), Vid
 const DOWNLOAD_LOCK_FILE: &str = ".download.lock";
 const DOWNLOAD_WORKDIR_PREFIX: &str = ".video-dl-";
 const DOWNLOAD_TOKEN_PREFIX: &str = "download";
+const DOWNLOAD_OWNER_FILE: &str = "owner.lock";
+const LEGACY_DOWNLOAD_WORKDIR: &str = ".video-dl";
 
 fn is_download_token(token: &str) -> bool {
     token.split_once('_').is_some_and(|(kind, id)| {
@@ -1382,44 +1376,91 @@ fn is_download_token(token: &str) -> bool {
     })
 }
 
-fn download_lock_expired(metadata: &std::fs::Metadata) -> bool {
-    metadata.modified().ok()
-        .and_then(|modified| modified.elapsed().ok())
-        .is_none_or(|elapsed| elapsed > std::time::Duration::from_secs(2 * 60 * 60))
+fn download_owner_active(workdir: &std::path::Path) -> std::io::Result<bool> {
+    use std::fs::{File, TryLockError};
+    use std::io::ErrorKind;
+
+    let owner = workdir.join(DOWNLOAD_OWNER_FILE);
+    let lease = match File::options().write(true).open(owner) {
+        Ok(lease) => lease,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    match lease.try_lock() {
+        Ok(()) => Ok(false),
+        Err(TryLockError::WouldBlock) => Ok(true),
+        Err(TryLockError::Error(error)) => Err(error),
+    }
 }
 
-/// 下载哨兵在图库写锁内变更。超过两小时可接管，但工作目录始终归各自的 token。
+/// 接管和退出清理共用判活规则。哨兵缺失时也保护目录里仍持锁的任务。
+fn reclaimable_download_workdirs(files: &std::path::Path) -> std::io::Result<Option<Vec<PathBuf>>> {
+    let entries = match std::fs::read_dir(files) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Some(Vec::new())),
+        Err(error) => return Err(error),
+    };
+    let mut workdirs = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_name().to_str()
+            .and_then(|name| name.strip_prefix(DOWNLOAD_WORKDIR_PREFIX))
+            .is_some_and(is_download_token)
+            && entry.file_type()?.is_dir()
+        {
+            let dir = entry.path();
+            if download_owner_active(&dir)? {
+                return Ok(None);
+            }
+            workdirs.push(dir);
+        }
+    }
+    Ok(Some(workdirs))
+}
+
+/// 调用方持有图库写锁。先取得新租约，再发布哨兵中的 token。
 #[cfg(not(target_family = "wasm"))]
 fn acquire_download_lock<'a>(
     backend: &'a Fullfold,
     files: &std::path::Path,
     trash_item: &std::path::Path,
 ) -> std::result::Result<DownloadLockGuard<'a>, VideoError> {
-    use std::io::Write;
-    let path = files.join(DOWNLOAD_LOCK_FILE);
-    if let Ok(metadata) = std::fs::metadata(&path) {
-        if !download_lock_expired(&metadata) {
-            return Err(VideoError::Other("该视频正在下载".to_string()));
-        }
-        let _ = std::fs::remove_file(&path);
+    use crate::api::CoreError;
+
+    let Some(workdirs) = reclaimable_download_workdirs(files).map_err(CoreError::from)? else {
+        return Err(VideoError::Other("该视频正在下载".into()));
+    };
+    for workdir in workdirs.into_iter().chain([files.join(LEGACY_DOWNLOAD_WORKDIR)]) {
+        let _ = std::fs::remove_dir_all(workdir);
     }
     let token = new_id(DOWNLOAD_TOKEN_PREFIX);
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)
-        .map_err(|error| VideoError::Other(format!("创建下载哨兵失败：{error}")))?;
-    if let Err(error) = file.write_all(token.as_bytes()) {
-        drop(file);
-        let _ = std::fs::remove_file(&path);
-        return Err(VideoError::Other(format!("写入下载哨兵失败：{error}")));
-    }
+    let workdir = download_workdir(files, &token);
+    std::fs::create_dir(&workdir).map_err(CoreError::from)?;
+    let acquire = || -> crate::api::Result<std::fs::File> {
+        let lease = std::fs::File::create_new(workdir.join(DOWNLOAD_OWNER_FILE))?;
+        lease.lock()?;
+        atomic_write(&files.join(DOWNLOAD_LOCK_FILE), token.as_bytes())?;
+        Ok(lease)
+    };
+    let lease = match acquire() {
+        Ok(lease) => lease,
+        Err(error) => {
+            let _ = std::fs::remove_dir_all(&workdir);
+            return Err(error.into());
+        }
+    };
     Ok(DownloadLockGuard {
         backend,
         files: files.to_path_buf(),
         trash_files: trash_item.join("files"),
         token,
+        lease: Some(lease),
     })
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn download_workdir(files: &std::path::Path, token: &str) -> PathBuf {
+    files.join(format!("{DOWNLOAD_WORKDIR_PREFIX}{token}"))
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -1428,12 +1469,13 @@ struct DownloadLockGuard<'a> {
     files: PathBuf,
     trash_files: PathBuf,
     token: String,
+    lease: Option<std::fs::File>,
 }
 
 #[cfg(not(target_family = "wasm"))]
 impl DownloadLockGuard<'_> {
     fn workdir(&self, files: &std::path::Path) -> PathBuf {
-        files.join(format!("{DOWNLOAD_WORKDIR_PREFIX}{}", self.token))
+        download_workdir(files, &self.token)
     }
 
     fn owns(&self, files: &std::path::Path) -> bool {
@@ -1442,7 +1484,7 @@ impl DownloadLockGuard<'_> {
     }
 
     fn ensure_owner(&self) -> std::result::Result<(), VideoError> {
-        if self.owns(&self.files) {
+        if self.lease.is_some() && self.owns(&self.files) {
             Ok(())
         } else {
             Err(VideoError::Other("下载已被另一任务接管或条目已移走".into()))
@@ -1472,14 +1514,18 @@ impl DownloadLockGuard<'_> {
 #[cfg(not(target_family = "wasm"))]
 impl Drop for DownloadLockGuard<'_> {
     fn drop(&mut self) {
+        if let Ok(_guard) = self.backend.write_guard() {
+            // Windows 先关闭句柄。发布方、回收方和哨兵更新仍由同一图库锁串行。
+            drop(self.lease.take());
+            for files in [&self.files, &self.trash_files] {
+                if self.owns(files) {
+                    let _ = std::fs::remove_file(files.join(DOWNLOAD_LOCK_FILE));
+                }
+            }
+        }
+        drop(self.lease.take());
         for files in [&self.files, &self.trash_files] {
             let _ = std::fs::remove_dir_all(self.workdir(files));
-        }
-        let Ok(_guard) = self.backend.write_guard() else { return };
-        for files in [&self.files, &self.trash_files] {
-            if self.owns(files) {
-                let _ = std::fs::remove_file(files.join(DOWNLOAD_LOCK_FILE));
-            }
         }
     }
 }
@@ -1575,9 +1621,8 @@ mod tests {
     }
 
     #[test]
-    fn expired_download_cannot_move_or_clean_up_its_replacement_artifacts() {
-        use std::fs::{self, File};
-        use std::time::{Duration, SystemTime};
+    fn released_download_cannot_move_or_clean_up_its_replacement_artifacts() {
+        use std::fs;
 
         let root = tempfile::tempdir().unwrap();
         let backend = crate::Fullfold::open(root.path()).unwrap();
@@ -1589,18 +1634,17 @@ mod tests {
             let _guard = backend.write_guard().unwrap();
             super::acquire_download_lock(&backend, &files, &trash).unwrap()
         };
-        let old = acquire();
+        let mut old = acquire();
         let old_work = old.workdir(&files);
-        fs::create_dir(&old_work).unwrap();
         let old_product = old_work.join("dl.mp4");
         fs::write(&old_product, b"stale task").unwrap();
-        File::options().write(true).open(files.join(super::DOWNLOAD_LOCK_FILE)).unwrap()
-            .set_modified(SystemTime::now() - Duration::from_secs(3 * 60 * 60)).unwrap();
+        // 模拟仅释放 OS 文件锁，析构还没清理哨兵和目录。
+        drop(old.lease.take());
 
         let current = acquire();
         let current_work = current.workdir(&files);
         assert_ne!(current_work, old_work);
-        fs::create_dir(&current_work).unwrap();
+        assert!(!old_work.exists());
         let current_product = current_work.join("dl.mp4");
         fs::write(&current_product, b"replacement task").unwrap();
         let target = files.join("original.mp4");
