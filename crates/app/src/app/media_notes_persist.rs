@@ -478,76 +478,6 @@ impl AppView {
         cx.notify();
     }
 
-    /// 删除一条标注：不先乐观删除，待后台确认成功后写入撤销栈并提示。
-    pub(crate) fn delete_media_note(
-        &mut self,
-        target: MediaNoteTarget,
-        note_id: String,
-        cx: &mut Context<Self>,
-    ) {
-        if self.media_notes_current_target().as_ref() != Some(&target) {
-            return;
-        }
-        if self.media_notes.library_switch_in_flight {
-            self.notify_important(
-                "media-note-switch",
-                crate::i18n::t("标注未删除"),
-                crate::i18n::t("正在切换储存库，请稍候再操作标注").to_string(),
-                true,
-                None,
-            );
-            cx.notify();
-            return;
-        }
-        // 同一记录已有删除在途时忽略连点，避免重复入队/重复撤销项。
-        if self.media_notes.pending_ops.iter().any(|pending| {
-            matches!(
-                &pending.op,
-                MediaNotesJobOp::Delete { target: queued_target, note_id: queued_id }
-                    if queued_target == &target && queued_id == &note_id
-            )
-        }) {
-            return;
-        }
-        let Some(item) = self.media_notes_item(target.item_id()).cloned() else {
-            return;
-        };
-        if !media_note_target_has_note(&target, &item, &note_id) {
-            return;
-        }
-        let editing_deleted = self
-            .media_notes
-            .editor
-            .as_ref()
-            .is_some_and(|editor| editor.target == target)
-            && self
-                .media_notes
-                .drafts
-                .get(&target)
-                .and_then(|draft| draft.edit_id.as_deref())
-                == Some(note_id.as_str());
-        let restore_draft = if editing_deleted {
-            let draft = self.media_notes.remove_draft(&target);
-            self.media_notes.editor = None;
-            draft.map(|draft| (draft, true))
-        } else {
-            None
-        };
-        let item_id = target.item_id().to_string();
-        // 删除成功后的撤销快照由后台在真正删除前从最新权威条目捕获，这里不再保存界面旧副本。
-        let recovery = PendingRecovery::Delete { restore_draft };
-        self.enqueue_media_note_op(
-            item_id,
-            target.clone(),
-            MediaNotesJobOp::Delete {
-                target,
-                note_id,
-            },
-            recovery,
-        );
-        cx.notify();
-    }
-
     /// 撤销删除的预检：库代次、目标与记录必须一致且当前有可用库；不通过时调用方保留栈顶。
     pub(crate) fn media_notes_undo_precheck(&self, action: &UndoAction) -> std::result::Result<(), String> {
         media_notes_undo_precheck(action, self.media_notes.library_generation, self.lib.is_some())
@@ -595,7 +525,7 @@ impl AppView {
         true
     }
 
-    fn enqueue_media_note_op(
+    pub(crate) fn enqueue_media_note_op(
         &mut self,
         item_id: ItemId,
         target: MediaNoteTarget,
@@ -672,6 +602,7 @@ impl AppView {
                     && front.request_id == request_id
             });
         let failed = result.is_err();
+        let result_error = result.as_ref().err().cloned();
         let mut host = AppMediaResponseHost { app: self };
         let reopen = handle_media_notes_patched(
             &mut host,
@@ -683,6 +614,9 @@ impl AppView {
         );
         if let Some((target, draft)) = reopen {
             self.open_draft_editor(target, draft, window, cx);
+        }
+        if matched_front {
+            self.finish_video_note_overlay_op(request_id, result_error);
         }
         self.on_media_notes_response_for_exit(matched_front, failed, window, cx);
         cx.notify();

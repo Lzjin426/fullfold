@@ -22,6 +22,13 @@ pub(crate) use super::media_notes_queue::{
     PendingMediaOp, PendingPenCapture, RestoreFeedback, ToastUndoBinding,
 };
 
+/// 页内标注浮层操作与串行队列请求号的绑定：回包时按目标与操作号回传结果。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct VideoOverlayOpBinding {
+    pub target: MediaNoteTarget,
+    pub op_id: String,
+}
+
 /// 暂停捕获专用 ACK 的等待上限；超时后清除挂起并提示可恢复重试。
 pub(crate) const MEDIA_NOTE_CAPTURE_TIMEOUT: Duration = Duration::from_millis(1600);
 
@@ -217,6 +224,10 @@ pub(crate) struct MediaNotesState {
     pub editor_bounds: Rc<Cell<Option<ViewerRect>>>,
     /// 当前进度轨拖动预览（目标隔离；切换目标/松手后清空）。
     pub rail_drag: Option<VideoRailDrag>,
+    /// 页内标注浮层发起的在途操作（按请求号绑定目标与页面操作号）。
+    pub video_overlay_ops: HashMap<u64, VideoOverlayOpBinding>,
+    /// 页内标注浮层输入框是否处于编辑态（宿主侧按键守卫）。
+    pub video_overlay_editing: bool,
 }
 
 impl Default for MediaNotesState {
@@ -251,6 +262,8 @@ impl MediaNotesState {
             panel_bounds: Rc::new(Cell::new(None)),
             editor_bounds: Rc::new(Cell::new(None)),
             rail_drag: None,
+            video_overlay_ops: HashMap::new(),
+            video_overlay_editing: false,
         }
     }
 
@@ -325,6 +338,20 @@ impl MediaNotesState {
         let id = self.next_request_id;
         self.next_request_id = self.next_request_id.wrapping_add(1).max(1);
         id
+    }
+
+    pub(crate) fn track_video_overlay_op(
+        &mut self,
+        request_id: u64,
+        target: MediaNoteTarget,
+        op_id: String,
+    ) {
+        self.video_overlay_ops
+            .insert(request_id, VideoOverlayOpBinding { target, op_id });
+    }
+
+    pub(crate) fn take_video_overlay_op(&mut self, request_id: u64) -> Option<VideoOverlayOpBinding> {
+        self.video_overlay_ops.remove(&request_id)
     }
 }
 

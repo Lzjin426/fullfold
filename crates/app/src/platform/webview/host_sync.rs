@@ -113,3 +113,34 @@ impl SnapshotHost {
         self.find_sig = None;
     }
 }
+
+impl SnapshotHost {
+    /// 把快照页滚到相对位置（0..1）；尚未创建/已释放时静默忽略。
+    /// 脚本只拼接了格式化后的浮点数，不含任何外部输入。
+    pub fn scroll_to_fraction(&self, fraction: f32) {
+        let Some(live) = &self.live else {
+            return;
+        };
+        let f = if fraction.is_finite() {
+            fraction.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let js = format!(
+            "(() => {{
+  const doc = document.documentElement;
+  const max = doc ? doc.scrollHeight - window.innerHeight : 0;
+  window.scrollTo(0, {f:.4} * Math.max(0, max));
+}})();"
+        );
+        let _ = live.eval(&js);
+    }
+
+    /// 关闭快照页内一次性配图菜单（GPUI 侧收到 Esc 时兜底，不触碰遮挡矩阵）。
+    pub(crate) fn close_snapshot_menu(&self) {
+        let Some(live) = &self.live else {
+            return;
+        };
+        let _ = live.eval("if(window.__ffAdopt&&window.__ffAdopt.close){window.__ffAdopt.close();}");
+    }
+}

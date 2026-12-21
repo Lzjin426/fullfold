@@ -32,6 +32,10 @@ impl AppView {
             self.video.resume_sec.insert((item_id.clone(), video_id.clone()), s);
         }
         self.dismiss_transient_overlays();
+        // 进入灯箱后标注编辑由页内 `#ffnote` 承担，收起既有 GPUI 编辑框并保留草稿。
+        self.close_media_note_editor_stash(cx);
+        self.media_notes.pending_pen_capture = None;
+        self.media_notes.video_overlay_editing = false;
         self.video.lightbox = Some((item_id.clone(), video_id.clone()));
         self.video.activate_video(item_id, video_id);
         self.notify_reader_text_view(cx);
@@ -53,6 +57,9 @@ impl AppView {
             .get(&(item_id.clone(), video_id.clone()))
             .copied()
             .filter(|s| *s > 0.05);
+        // 恢复正文原位续播，页内标注浮层随之隐藏并归还焦点。
+        self.snapshot_webview.hide_video_overlay();
+        self.media_notes.video_overlay_editing = false;
         self.video.active_video = Some((item_id.clone(), video_id.clone()));
         self.video.last_active_video = Some((item_id, video_id));
         self.video.active_video_resume_sec = resume;
@@ -79,35 +86,17 @@ impl AppView {
             item_id.clone(),
             video_id.clone(),
         );
-        let target_current = self.media_notes_current_target().as_ref() == Some(&target);
-        let panel_open = target_current && self.media_notes.panel_open_for(&target);
-        let editor_open = target_current
-            && self
-                .media_notes
-                .editor
-                .as_ref()
-                .is_some_and(|editor| editor.target == target);
-        // 统一版式避让：顶部 60px 给关闭键，右侧给标注面板，底部给编辑浮卡；
-        // 视频面板始终落在剩余区域内，原生 WebView 不再压住任何 GPUI 浮层。
+        // 视频始终全画幅居中：标注列表/编辑全部走页内 `#ffnote` 浮层，不再为右侧
+        // GPUI 标注面板/编辑浮卡挤边或让位；仅有顶部关闭键安全带与底部宿主控制条。
         const SAFE_TOP: f32 = 60.0;
         const EDGE_MARGIN: f32 = 16.0;
         const BAR_H: f32 = 38.0;
-        let editor_reserve = if editor_open { 140.0 + 44.0 } else { 0.0 };
-        let panel_rect = if panel_open {
-            self.media_notes_panel_geometry()
-        } else {
-            None
-        };
         let left = EDGE_MARGIN;
-        let right = panel_rect
-            .map(|rect| rect.x - crate::ui::media_notes_panel::MEDIA_NOTES_PANEL_GAP)
-            .unwrap_or(self.viewport_w - EDGE_MARGIN);
-        let avail_w = (right - left).max(160.0);
-        let avail_h = (self.viewport_h - SAFE_TOP - EDGE_MARGIN - editor_reserve - BAR_H)
-            .max(120.0);
+        let avail_w = (self.viewport_w - left - EDGE_MARGIN).max(160.0);
+        let avail_h = (self.viewport_h - SAFE_TOP - EDGE_MARGIN - BAR_H).max(120.0);
         let (box_w, box_h) = fit_video_box(vid_w, vid_h, avail_w, avail_h, window.scale_factor());
         let panel_h = box_h + BAR_H;
-        let region_h = (self.viewport_h - SAFE_TOP - EDGE_MARGIN - editor_reserve).max(120.0);
+        let region_h = (self.viewport_h - SAFE_TOP - EDGE_MARGIN).max(120.0);
         let panel_x = left + ((avail_w - box_w) * 0.5).max(0.0);
         let panel_y = SAFE_TOP + ((region_h - panel_h) * 0.5).max(0.0);
 
@@ -327,6 +316,8 @@ impl AppView {
         } else {
             crate::palette::alpha_mul(rgb(0x131821).into(), 0.22)
         };
+        // 在灯箱渲染时同步页内标注浮层（走 JS 命令通道，不改 VideoPage，不重载视频）。
+        self.sync_video_notes_overlay();
         Some(
             modal_shell::frame()
                 .id("vlb:backdrop")

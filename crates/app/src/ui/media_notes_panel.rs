@@ -113,11 +113,15 @@ impl AppView {
     }
 
     /// 原生 WebView 必须裁掉的 GPUI 顶层标注浮层矩形（绝对逻辑坐标）。
+    /// 放大灯箱内标注改为页内 `#ffnote` 毛玻璃浮层，不再裁剪视频原生层。
     pub(crate) fn media_notes_overlay_exclude_rects(
         &self,
     ) -> Vec<crate::platform::webview::LogicalRect> {
         use crate::platform::webview::LogicalRect;
         let mut out = Vec::new();
+        if self.video.lightbox.is_some() {
+            return out;
+        }
         let Some(target) = self.media_notes_current_target() else {
             return out;
         };
@@ -156,6 +160,10 @@ impl AppView {
 
     /// 右侧记录面板（根层绝对定位，避免被预览/滚动容器裁切）。
     pub(crate) fn render_media_notes_panel(&mut self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        // 视频放大灯箱使用页内 `#ffnote` 浮层承载列表/编辑，不渲染 GPUI 右侧面板。
+        if self.video.lightbox.is_some() {
+            return None;
+        }
         let target = self.media_notes_current_target()?;
         if !self.media_notes.panel_open_for(&target) {
             return None;

@@ -25,6 +25,7 @@ mod layout;
 mod library;
 mod live_photo;
 pub(crate) mod media_notes;
+pub(crate) mod media_notes_overlay;
 pub(crate) mod media_notes_persist;
 pub(crate) mod media_notes_switch;
 pub(crate) mod media_notes_undo;

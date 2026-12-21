@@ -20,6 +20,7 @@ mod links;
 pub(crate) mod protocol;
 pub(crate) mod video_player;
 mod video_control;
+mod video_overlay_page;
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -219,6 +220,9 @@ pub struct SnapshotHost {
     video_generation: u64,
     /// 已收到当前代次 `video-ready` 的页面代次；换页/重载/挂起立即失效。
     video_script_ready_generation: Option<u64>,
+    /// 页内标注浮层最近一次下发的开合态与载荷签名（换页/重载/Ready 立即失效）。
+    video_overlay_open: Option<bool>,
+    video_overlay_sig: Option<String>,
     /// 加载期主题底色（应用画布色）。
     backdrop: (u8, u8, u8),
     idle_since: Option<Instant>,
@@ -259,6 +263,8 @@ impl SnapshotHost {
             create_gen: 0,
             video_generation: 0,
             video_script_ready_generation: None,
+            video_overlay_open: None,
+            video_overlay_sig: None,
             backdrop: (255, 255, 255),
             idle_since: None,
             sheltered: false,
@@ -335,6 +341,7 @@ impl SnapshotHost {
                 }
                 self.create_gen += 1;
                 self.video_script_ready_generation = None;
+                self.reset_video_overlay_state();
                 if matches!(self.state, SnapshotState::Creating) {
                     self.state = SnapshotState::Idle;
                 }
@@ -385,6 +392,7 @@ impl SnapshotHost {
             self.adopt_sig = None;
             self.find_sig = None;
             self.video_script_ready_generation = None;
+            self.reset_video_overlay_state();
             self.create_gen += 1;
             if matches!(self.state, SnapshotState::Creating) {
                 self.state = SnapshotState::Idle;
@@ -393,6 +401,7 @@ impl SnapshotHost {
         if video_mode && reload_needed {
             self.video_generation += 1;
             self.video_script_ready_generation = None;
+            self.reset_video_overlay_state();
         }
         let mount = MountedSnapshot {
             item_id: frame.item_id.clone(),
@@ -575,6 +584,7 @@ impl SnapshotHost {
                 _ => return None,
             }
             self.video_script_ready_generation = Some(self.video_generation);
+            self.reset_video_overlay_state();
         }
         Some(event)
     }
@@ -585,40 +595,9 @@ impl SnapshotHost {
         self.backdrop = bg;
     }
 
-    /// 注入最新视频播放页参数（记忆音量、静音与倍速）。
-    pub(crate) fn set_video_options(&mut self, opts: VideoPlayerOptions) {
-        if let Ok(mut guard) = self.video_options.write() {
-            *guard = opts;
-        }
-    }
-
-    /// 关闭快照页内一次性配图菜单（GPUI 侧收到 Esc 时兜底，不触碰遮挡矩阵）。
-    pub(crate) fn close_snapshot_menu(&self) {
-        let Some(live) = &self.live else {
-            return;
-        };
-        let _ = live.eval("if(window.__ffAdopt&&window.__ffAdopt.close){window.__ffAdopt.close();}");
-    }
-
-    /// 把快照页滚到相对位置（0..1）；尚未创建/已释放时静默忽略。
-    /// 脚本只拼接了格式化后的浮点数，不含任何外部输入。
-    pub fn scroll_to_fraction(&self, fraction: f32) {
-        let Some(live) = &self.live else {
-            return;
-        };
-        let f = if fraction.is_finite() {
-            fraction.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let js = format!(
-            "(() => {{
-  const doc = document.documentElement;
-  const max = doc ? doc.scrollHeight - window.innerHeight : 0;
-  window.scrollTo(0, {f:.4} * Math.max(0, max));
-}})();"
-        );
-        let _ = live.eval(&js);
+    pub(crate) fn reset_video_overlay_state(&mut self) {
+        self.video_overlay_open = None;
+        self.video_overlay_sig = None;
     }
 
     pub(crate) fn install<L: NativeWebView + 'static>(
@@ -692,6 +671,7 @@ impl SnapshotHost {
         self.create_gen += 1;
         self.state = SnapshotState::Idle;
         self.video_script_ready_generation = None;
+        self.reset_video_overlay_state();
         self.mounted_item = None;
         self.mounted_source_url = None;
         self.mounted_video = None;

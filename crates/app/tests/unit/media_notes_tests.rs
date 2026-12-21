@@ -207,9 +207,43 @@ fn video_state_ipc_and_player_commands_are_wired() {
         "postPauseCapture(id)",
         "v.addEventListener('play'",
         "v.addEventListener('pause'",
+        // 页内 `#ffnote` 浮层：命令通道、权威回填与旧 IPC 并存。
+        "id=\"ffnote\"",
+        "overlay:1",
+        "overlay:0",
+        "overlay:add",
+        "__ffNoteSync",
+        "__ffNoteResult",
+        "video-note-add",
+        "video-note-update",
+        "video-note-delete",
+        "video-note-close",
+        "video-note-editing",
+        "backdrop-filter",
     ] {
         assert!(html.contains(expected), "播放页应包含 {expected}");
     }
+    assert!(
+        !html.contains("maxlength"),
+        "页内标注浮层不得用 HTML maxlength 静默截断"
+    );
+    assert_eq!(
+        crate::platform::webview::parse_video_ipc_message(
+            r#"{"type":"video-note-add","video_id":"v1","op_id":"op1","at_ms":1200,"text":"这一刻"}"#
+        ),
+        Some(VideoIpcEvent::NoteAdd {
+            video_id: "v1".into(),
+            op_id: "op1".into(),
+            at_ms: 1200,
+            text: "这一刻".into(),
+        })
+    );
+    assert_eq!(
+        crate::platform::webview::parse_video_ipc_message(
+            r#"{"type":"video-note-add","video_id":"v1","op_id":"bad id","at_ms":1200,"text":"x"}"#
+        ),
+        None
+    );
     for forbidden in ["pointerdown", "addEventListener('click'", "controls=false"] {
         assert!(!html.contains(forbidden), "不得破坏原生控件语义：{forbidden}");
     }
@@ -277,6 +311,11 @@ fn quicklook_host_timeline_hides_native_controls_only_in_gallery_quicklook() {
     assert!(!html.contains("controls=false"), "不得用脚本禁用 controls 属性");
     assert!(!html.contains("v.controls"), "不得由脚本改写 controls 属性");
     assert!(html.contains("autoplay") && html.contains("resumeSec=1.250"));
+    // `#ffnote` 浮层在宿主时间轴分支同样存在（默认隐藏，不改原生 controls 契约）。
+    assert!(
+        html.contains("id=\"ffnote\"") && html.contains("overlay:1"),
+        "快看宿主时间轴页应保留页内标注浮层入口"
+    );
     for expected in [
         "video-ready",
         "video-state",

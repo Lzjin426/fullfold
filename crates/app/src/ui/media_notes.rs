@@ -278,6 +278,10 @@ impl AppView {
 
     /// 浮动编辑卡：图片锚定原图点击点，视频锚定进度轨当前时间上方。
     pub(crate) fn render_media_notes_editor(&mut self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        // 视频放大灯箱内编辑由页内 `#ffnote` 浮层承担，不再渲染 GPUI 浮动编辑卡。
+        if self.video.lightbox.is_some() {
+            return None;
+        }
         let (target, input) = self
             .media_notes
             .editor
