@@ -220,10 +220,14 @@ impl AppView {
                 cx.notify();
             }
             Msg::CaptureSaved {
+                library_stamp,
                 accepted,
                 duplicates,
                 kind,
             } => {
+                if self.lib.as_ref().map(crate::bg::library_stamp) != Some(library_stamp) {
+                    return;
+                }
                 if accepted > 0 {
                     crate::telemetry::increment(match kind {
                         CaptureKind::Article => "clip_save",
@@ -240,11 +244,41 @@ impl AppView {
                 self.request_query(false);
                 self.refresh_clip_images_if_active(cx);
             }
-            Msg::RecapturePrompt { item_id, item_title, payload, preview } => {
-                self.handle_recapture_prompt(item_id, item_title, payload, preview, cx);
+            Msg::RecapturePrompt {
+                library_stamp,
+                request_id,
+                item_version,
+                item_id,
+                item_title,
+                payload,
+                preview,
+            } => {
+                self.handle_recapture_prompt(
+                    library_stamp,
+                    request_id,
+                    item_version,
+                    item_id,
+                    item_title,
+                    payload,
+                    preview,
+                    cx,
+                );
             }
-            Msg::RecaptureApplied { item_id, choice, result } => {
-                self.handle_recapture_applied(item_id, choice, result, cx);
+            Msg::RecaptureApplied {
+                library_stamp,
+                request_id,
+                item_id,
+                choice,
+                result,
+            } => {
+                self.handle_recapture_applied(
+                    library_stamp,
+                    request_id,
+                    item_id,
+                    choice,
+                    result,
+                    cx,
+                );
             }
             Msg::VideoIntakeDone { result } => self.handle_video_intake_done(result, cx),
             Msg::VideoIntakeFailed { title, reason } => {
@@ -467,6 +501,24 @@ impl AppView {
                     None,
                 ),
             },
+            Msg::TrashRestoreDone {
+                what,
+                library_stamp,
+                request_id,
+                succeeded,
+                failed,
+                error,
+            } => {
+                self.handle_trash_restore_done(
+                    what,
+                    library_stamp,
+                    request_id,
+                    succeeded,
+                    failed,
+                    error,
+                    cx,
+                );
+            }
             Msg::OpDone { what, result } => match result {
                 Ok(()) => {
                     self.refresh_stats();

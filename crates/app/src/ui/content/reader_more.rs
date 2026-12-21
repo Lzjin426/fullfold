@@ -298,8 +298,7 @@ impl AppView {
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.close_popup();
                 if is_trashed {
-                    this.bg.send(Job::Restore(vec![id.clone()]));
-                    this.show_notice(crate::i18n::t("已恢复该剪藏").into());
+                    this.restore_items(vec![id.clone()], cx);
                 } else {
                     this.trash_items(vec![id.clone()], cx);
                 }

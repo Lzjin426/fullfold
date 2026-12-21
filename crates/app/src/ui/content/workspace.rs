@@ -67,7 +67,7 @@ impl AppView {
                     .child(
                         make_btn("dock:batch:restore", IconName::RotateCcw, crate::i18n::t("恢复"), false, res_h)
                             .on_hover(cx.listener(|this, h: &bool, _, cx| { this.set_hover_target("dock:batch:restore", if *h { 1. } else { 0. }); cx.notify(); }))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| { this.bg.send(Job::Restore(ids_res.clone())); this.show_notice(crate::i18n::t("已恢复选中素材").into()); cx.notify(); })),
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| { this.restore_items(ids_res.clone(), cx); })),
                     )
                     .child(
                         make_btn("dock:batch:purge", IconName::Trash, crate::i18n::t("彻底删除"), true, purge_h)

@@ -181,7 +181,11 @@ pub enum Job {
     /// 只读刷新指定条目的当前真实评分（用户确认未确认评分）。
     RefreshRatings { library_gen: u64, request_id: u64, ids: Vec<ItemId> },
     Trash(Vec<ItemId>),
+    /// 前台发起的移入回收站：按请求号回传逐项结果，驱动成功提示与撤销栈。
+    TrashTracked { ids: Vec<ItemId>, request_id: u64 },
     Restore(Vec<ItemId>),
+    /// 前台撤销/恢复发起的恢复：按请求号回传逐项结果，驱动成功提示与撤销栈。
+    RestoreTracked { ids: Vec<ItemId>, request_id: u64 },
     Purge(Vec<ItemId>),
     EmptyTrash,
     CreateFolder {
@@ -480,11 +484,19 @@ pub enum Job {
     },
     /// 本地桥捕获：落库（去重 + status=inbox），结果回填桥的 reply 通道。
     SaveCapture {
+        library_stamp: String,
         payload: CapturePayload,
         reply: std::sync::mpsc::SyncSender<std::result::Result<CaptureReport, String>>,
     },
-    /// 用户在重抓询问弹窗确认后执行覆盖或新建落盘。
-    ApplyRecapture { item_id: ItemId, payload: CapturePayload, choice: fullfold_core::recapture::RecaptureChoice },
+    /// 用户在重抓询问弹窗确认后执行覆盖或新建落盘；各字段与确认弹窗绑定同一库/版本/请求。
+    ApplyRecapture {
+        library_stamp: String,
+        request_id: u64,
+        item_version: String,
+        item_id: ItemId,
+        payload: CapturePayload,
+        choice: fullfold_core::recapture::RecaptureChoice,
+    },
     /// 桌面粘贴链接：探测元数据后秒存进剪藏栏。
     VideoProbeAndSave {
         url: String,
@@ -495,6 +507,8 @@ pub enum Job {
     VideoBridgeIntake {
         request: fullfold_bridge::VideoCaptureRequest,
         job_id: String,
+        /// 登记落盘完成（成功/失败）后回给桥请求线程：只有收到成功才允许回 HTTP 202。
+        reply: std::sync::mpsc::SyncSender<std::result::Result<(), String>>,
     },
     /// 手动下载单条视频剪藏并原地升级为可播放；`cancel` 由界面持有用于取消。
     /// `video_id` 为 `Some` 时按多视频 ID 调用 `download_video_at`；`None` 默认下载首条视频。

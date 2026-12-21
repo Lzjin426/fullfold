@@ -73,22 +73,37 @@ pub(crate) fn recapture_highlight_headline(preview: &RecapturePreview) -> (Strin
 }
 
 impl AppView {
+    fn current_recapture_library_stamp(&self) -> Option<String> {
+        self.lib.as_ref().map(crate::bg::library_stamp)
+    }
+
     pub(crate) fn handle_recapture_prompt(
         &mut self,
+        library_stamp: String,
+        request_id: u64,
+        item_version: String,
         item_id: crate::api::ItemId,
         item_title: String,
         payload: crate::api::CapturePayload,
         preview: RecapturePreview,
         cx: &mut Context<Self>,
     ) {
-        self.modal
-            .recapture_queue
-            .push_back(crate::state::modal::RecapturePromptItem {
+        let current = self.current_recapture_library_stamp();
+        let accepted = self.modal.accept_recapture_prompt(
+            current.as_deref(),
+            crate::state::modal::RecapturePromptItem {
+                library_stamp,
+                request_id,
+                item_version,
                 item_id,
                 item_title,
                 payload,
                 preview,
-            });
+            },
+        );
+        if !accepted {
+            return;
+        }
         if self.modal.recapture_queue.len() > 1 {
             self.show_notice(format!(
                 "已有 {} 篇旧剪藏等待确认覆盖或新建",
@@ -100,13 +115,20 @@ impl AppView {
 
     pub(crate) fn handle_recapture_applied(
         &mut self,
+        library_stamp: String,
+        request_id: u64,
         item_id: crate::api::ItemId,
         choice: RecaptureChoice,
         result: std::result::Result<crate::api::CaptureReport, String>,
         cx: &mut Context<Self>,
     ) {
-        self.modal.recapture_busy = false;
-        self.modal.recapture_queue.pop_front();
+        let current = self.current_recapture_library_stamp();
+        if !self
+            .modal
+            .finish_recapture(current.as_deref(), &library_stamp, request_id)
+        {
+            return;
+        }
         match result {
             Ok(_) => {
                 let msg = match choice {
@@ -151,6 +173,9 @@ impl AppView {
         };
         self.modal.recapture_busy = true;
         self.bg.send(Job::ApplyRecapture {
+            library_stamp: front.library_stamp,
+            request_id: front.request_id,
+            item_version: front.item_version,
             item_id: front.item_id,
             payload: front.payload,
             choice,

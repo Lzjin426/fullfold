@@ -50,6 +50,7 @@ pub use video::{
 };
 pub use fullfold_core::{CapturePayload, CaptureReport};
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use pair_request::PairRequestState;
 use pairing::PairState;
@@ -676,6 +677,7 @@ pub fn start(config: BridgeConfig) -> Result<BridgeHandle, BridgeError> {
         tokens: token_store.clone(),
         status: config.status.clone(),
         capture_tx: config.capture_tx,
+        capture_jobs: Arc::new(Mutex::new(HashMap::new())),
         edition: config.edition,
         extension_version: config.extension_version,
         extension: extension.clone(),

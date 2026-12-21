@@ -20,6 +20,7 @@ pub(crate) mod folder_assign;
 mod image_preview;
 pub(crate) mod image_restore_feedback;
 mod item_actions;
+mod item_actions_trash;
 mod keyboard;
 mod keyboard_search;
 mod layout;

@@ -63,7 +63,8 @@ fn merge_pending_op(queue: &mut Vec<QuietPendingComment>, doc: &QuietDoc, mut op
     queue.push(op);
 }
 
-/// 用条目当前高亮校正队列：新增/修改带最新文字，删掉/清空的高亮取消新增或转删除操作。
+/// 用条目当前高亮校正队列：新增/修改带最新文字；本地高亮已不存在或文字已清空时
+/// 只取消本地待推新增/修改，绝不把新增或修改推断成远端删除（删除只接受显式 Delete 意图）。
 fn normalize_queue_ops(
     mut queue: Vec<QuietPendingComment>,
     doc: &QuietDoc,
@@ -78,22 +79,16 @@ fn normalize_queue_ops(
                     op.note = hl.note.clone();
                 }
                 _ => {
-                    if let Some(link) = doc.comment_ids.get(&op.highlight_id) {
-                        op.op = QuietNoteOp::Delete;
-                        op.comment_id = link.comment_id.clone();
-                    } else {
-                        // 高亮在推送前已被删除或批注已清空：放弃新增，避免产生孤儿批注。
-                        op.note.clear();
-                    }
+                    // 高亮在推送前已被删除或批注已清空：放弃本地新增，绝不产生远端删除。
+                    op.note.clear();
                 }
             },
             QuietNoteOp::Update => match current {
                 Some(hl) if !hl.note.trim().is_empty() => {
                     if let Some(link) = doc.comment_ids.get(&op.highlight_id) {
-                        // 文字没变：不打扰 Quiet（可能是别人在 Quiet 里改的）。
+                        // 文字没变：不打扰 Quiet（可能是别人在 Quiet 里改的），取消本地待推修改。
                         if link.note.trim() == hl.note.trim() {
-                            op.op = QuietNoteOp::Delete;
-                            op.comment_id.clear();
+                            op.note.clear();
                             continue;
                         }
                         op.comment_id = link.comment_id.clone();
@@ -102,14 +97,8 @@ fn normalize_queue_ops(
                     op.note = hl.note.clone();
                 }
                 _ => {
-                    op.op = QuietNoteOp::Delete;
-                    if op.comment_id.is_empty() {
-                        op.comment_id = doc
-                            .comment_ids
-                            .get(&op.highlight_id)
-                            .map(|link| link.comment_id.clone())
-                            .unwrap_or_default();
-                    }
+                    // 本地状态已不存在或为空：只放弃本地待推修改，不把 Update 变成远端删除。
+                    op.note.clear();
                 }
             },
             QuietNoteOp::Delete => {
@@ -152,15 +141,42 @@ pub(super) fn push_pending_quiet_comments(
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
     // 抢到锁后重读最新队列与当前高亮：并发的另一笔推送可能已推完同一批。
-    let fresh = backend.item(id).ok();
-    let doc = fresh
-        .as_ref()
-        .and_then(|item| item.quiet_doc.clone())
-        .unwrap_or_else(|| doc.clone());
-    let highlights = fresh
-        .as_ref()
-        .map(|item| item.highlights.clone())
-        .unwrap_or_default();
+    // 读取失败、条目失去关联或文档身份已变化时必须停在本地，绝不带旧队列/空高亮去调用 CLI。
+    let fresh = match backend.item(id) {
+        Ok(item) => item,
+        Err(e) => {
+            return PushOutcome {
+                pushed: 0,
+                remaining: doc.pending.len() + enqueue.len(),
+                wrote: false,
+                error: Some(crate::i18n::tf(
+                    "读取本地条目失败，已暂停 Quiet 批注同步：{}",
+                    &[("0", format!("{}", err(e)))],
+                )),
+            };
+        }
+    };
+    let Some(current_doc) = fresh.quiet_doc.clone() else {
+        return PushOutcome {
+            pushed: 0,
+            remaining: enqueue.len(),
+            wrote: false,
+            error: Some(crate::i18n::t("条目未关联 Quiet 文档，已暂停批注推送").to_string()),
+        };
+    };
+    if current_doc.library != doc.library
+        || current_doc.library_path != doc.library_path
+        || current_doc.path != doc.path
+    {
+        return PushOutcome {
+            pushed: 0,
+            remaining: current_doc.pending.len() + enqueue.len(),
+            wrote: false,
+            error: Some(crate::i18n::t("Quiet 文档身份已变化，已停止推送批注").to_string()),
+        };
+    }
+    let doc = current_doc;
+    let highlights = fresh.highlights.clone();
     let mut queue = doc.pending.clone();
     for op in enqueue {
         merge_pending_op(&mut queue, &doc, op);
@@ -204,8 +220,13 @@ pub(super) fn push_pending_quiet_comments(
     ) {
         Ok(()) => true,
         Err(e) => {
-            errors.push(crate::i18n::tf("暂存待推批注失败：{}", &[("0", format!("{}", err(e)))]));
-            false
+            let message = crate::i18n::tf("暂存待推批注失败：{}", &[("0", format!("{}", err(e)))]);
+            return PushOutcome {
+                pushed: 0,
+                remaining: queue.len(),
+                wrote: false,
+                error: Some(message),
+            };
         }
     };
     let (library, path) = quiet_doc_cli_args(&doc);
@@ -608,4 +629,113 @@ pub fn quiet_push_notes_with_bin(
         None
     };
     (refreshed, outcome.pushed, outcome.remaining, outcome.error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn op(highlight_id: &str, op: QuietNoteOp, note: &str, comment_id: &str) -> QuietPendingComment {
+        QuietPendingComment {
+            highlight_id: highlight_id.into(),
+            quote: "引文".into(),
+            note: note.into(),
+            created_at: 1,
+            op,
+            comment_id: comment_id.into(),
+        }
+    }
+
+    fn highlight(id: &str, note: &str) -> crate::api::Highlight {
+        crate::api::Highlight {
+            id: id.into(),
+            note: note.into(),
+            quote: "引文".into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn normalize_never_turns_add_or_update_into_remote_delete() {
+        let mut doc = QuietDoc::default();
+        doc.comment_ids.insert(
+            "h-update".into(),
+            crate::api::QuietCommentSync {
+                comment_id: "c1".into(),
+                reply_id: "r1".into(),
+                note: "旧文字".into(),
+            },
+        );
+        doc.comment_ids.insert(
+            "h-delete".into(),
+            crate::api::QuietCommentSync {
+                comment_id: "c2".into(),
+                reply_id: "r2".into(),
+                note: "删除我".into(),
+            },
+        );
+        let queue = vec![
+            op("h-add", QuietNoteOp::Add, "本地新增", ""),
+            op("h-update", QuietNoteOp::Update, "新文字", ""),
+            op("h-delete", QuietNoteOp::Delete, "", ""),
+        ];
+        // 本地高亮全部读不到（例如临时读失败或结构变化）：Add/Update 只能被丢弃，绝不转成 Delete；
+        // 显式 Delete 保留自身（不是由 Add/Update 变来）。
+        let out = normalize_queue_ops(queue, &doc, &[]);
+        assert!(
+            out.iter().all(|op| op.op == QuietNoteOp::Delete),
+            "缺高亮时不能把 Update/Add 转成 Delete: {out:?}"
+        );
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].highlight_id, "h-delete");
+
+        // 高亮仍在、文字确实修改：Update 带最新文字与远端线程 ID，可用于 CLI 更新。
+        let kept = normalize_queue_ops(
+            vec![
+                op("h-update", QuietNoteOp::Update, "新文字", ""),
+                op("h-delete", QuietNoteOp::Delete, "", ""),
+            ],
+            &doc,
+            &[highlight("h-update", "新文字"), highlight("h-delete", "删除我")],
+        );
+        assert_eq!(kept.len(), 2);
+        let update = kept.iter().find(|op| op.highlight_id == "h-update").unwrap();
+        assert_eq!(update.op, QuietNoteOp::Update);
+        assert_eq!(update.comment_id, "c1");
+        assert_eq!(update.note, "新文字");
+        let delete = kept.iter().find(|op| op.highlight_id == "h-delete").unwrap();
+        assert_eq!(delete.op, QuietNoteOp::Delete);
+        assert_eq!(delete.comment_id, "c2");
+
+        // 文字与服务端上次同步的一致：仅取消本地待推修改，不打扰 Quiet。
+        let unchanged = normalize_queue_ops(
+            vec![op("h-update", QuietNoteOp::Update, "旧文字", "")],
+            &doc,
+            &[highlight("h-update", "旧文字")],
+        );
+        assert!(unchanged.is_empty());
+    }
+
+    #[test]
+    fn push_fails_closed_when_local_item_cannot_be_read() {
+        let root = tempfile::tempdir().unwrap();
+        let backend: SharedBackend = Arc::new(fullfold_core::Fullfold::open(root.path()).unwrap());
+        let mut doc = QuietDoc::default();
+        doc.library = "doc".into();
+        doc.path = "doc/inbox/example.xml".into();
+        doc.pending = vec![op("h1", QuietNoteOp::Update, "修改", "c1")];
+        let out = push_pending_quiet_comments(
+            &backend,
+            std::path::Path::new("missing-quiet-cli"),
+            &"cap_missing".to_string(),
+            &doc,
+            Vec::new(),
+        );
+        assert!(!out.wrote);
+        assert_eq!(out.pushed, 0);
+        assert_eq!(out.remaining, 1);
+        let error = out.error.expect("读取失败必须回报错误");
+        assert!(error.contains("读取本地条目失败"), "{error}");
+    }
 }

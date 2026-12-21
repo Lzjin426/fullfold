@@ -496,7 +496,9 @@ impl AppView {
                     self.handle_purge_done(library_root, deleted, failed, error, cx);
                 }
             }
-            msg @ Msg::OpDone { .. } => self.handle_activity_message(msg, window, cx),
+            msg @ (Msg::OpDone { .. } | Msg::TrashRestoreDone { .. }) => {
+                self.handle_activity_message(msg, window, cx)
+            }
             msg @ (Msg::ObsidianExportProgress { .. }
             | Msg::ObsidianExportDone(..)
             | Msg::ObsidianFolders { .. }

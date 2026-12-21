@@ -648,40 +648,32 @@ impl AppView {
             outer = outer.child(self.render_reader_bottom_bar(&item, window, cx));
         }
 
-        if let Some((text, offset, left_side)) = hover_tip {
-            // 快照 / 视频模式气泡收在顶栏带内：原生 WebView 从 52px 起盖住正文区，
-            // 向下伸出的气泡会被遮住，上移到顶栏带里仍然可见。
-            // 层级：气泡晚于正文（含顶部 Quiet 提示条）与查找条挂载，向下伸出时
-            // 不会被它们压住；新增顶栏下方的内容块必须挂在气泡之前。
-            let tip_top = if snapshot_mode || video_mode { 12.0 } else { 54.0 };
-            let est_w = header_layout::estimate_tip_width(&text);
-            let mut bubble = div()
-                .absolute()
-                .top(px(tip_top))
-                .px(px(8.))
-                .py(px(4.))
-                .rounded(px(6.))
-                .bg(p.raised)
-                .border_1()
-                .border_color(p.border)
-                .shadow(pill_shadow(p.is_dark))
-                .text_size(px(11.5))
-                .line_height(relative(1.25))
-                .text_color(p.text)
-                .child(text);
-            bubble = if left_side {
-                bubble.left(px(offset))
+        if let Some((text, offset, left_side, slot_w)) = hover_tip {
+            // 共享气泡按真实按钮矩形锚定，实测文字宽度并在可用视口内翻侧/限宽换行。
+            // 快照 / 视频原生 WebView 从 52px 起盖住正文区：把原生层避让作为可用区域输入，
+            // 气泡只能落在顶栏带内。层级：晚于正文与查找条挂载，向下伸出不被压住。
+            let anchor_x = if left_side {
+                offset
             } else {
-                // 右簇按钮的说明按右缘对齐；窄窗里左缘会出界时改为左缘定位，
-                // 保证「在文章中查找（⌘F）」这类长文案完整可见、不被面板裁切。
-                let pane_w = self.reader_pane_base_width();
-                if pane_w - offset >= est_w + 8.0 {
-                    bubble.right(px(offset))
-                } else {
-                    bubble.left(px((pane_w - offset - est_w).max(8.0)))
-                }
+                (pane_w_base - offset - slot_w).max(0.0)
             };
-            outer = outer.child(hover_tip_layer(bubble));
+            let anchor = crate::overlay_pos::Rect::new(anchor_x, 0.0, slot_w.max(1.0), 52.0);
+            let native_avoid = snapshot_mode || video_mode;
+            let usable_h = if native_avoid {
+                52.0 + crate::overlay_pos::SAFE_MARGIN
+            } else {
+                self.viewport_h.max(1.0)
+            };
+            let viewport =
+                crate::overlay_pos::Rect::new(0.0, 0.0, pane_w_base.max(1.0), usable_h);
+            outer = outer.child(crate::ui::tooltip::tip_bubble_at(
+                &p,
+                window,
+                &text,
+                anchor,
+                viewport,
+                crate::overlay_pos::Side::Bottom,
+            ));
         }
 
         // ---------- 归档二次确认气泡（锚定顶栏归档按钮） ----------

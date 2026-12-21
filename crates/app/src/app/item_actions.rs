@@ -5,6 +5,27 @@ use crate::*;
 impl AppView {
     // ---------- 通用动作（供快捷键 / 右键菜单 / 检查器 / 预览复用） ----------
 
+    /// 从回收站恢复：成功提示由后台逐项结果驱动，绝不先于磁盘成功弹出。
+    pub(crate) fn restore_items(&mut self, ids: Vec<ItemId>, cx: &mut Context<Self>) {
+        if ids.is_empty() || crate::state::external_search::selection_has_external_ids(&ids) {
+            return;
+        }
+        let library_stamp = self
+            .lib
+            .as_ref()
+            .map(crate::bg::library_stamp)
+            .unwrap_or_default();
+        let request_id = crate::bg::next_recapture_request_id();
+        self.modal.begin_trash_op(crate::state::modal::PendingTrashOp {
+            library_stamp,
+            request_id,
+            ids: ids.clone(),
+            kind: crate::state::modal::TrashOpKind::Restore,
+        });
+        self.bg.send(Job::RestoreTracked { ids, request_id });
+        cx.notify();
+    }
+
     pub fn trash_items(&mut self, ids: Vec<ItemId>, cx: &mut Context<Self>) {
         if ids.is_empty() || crate::state::external_search::selection_has_external_ids(&ids) {
             return;
@@ -12,18 +33,19 @@ impl AppView {
         // 被删除的条目若正挂着「装好引擎自动续下」，意图随之作废：
         // 否则稍后引擎安装成功会把回收站里的视频重新拉起来。
         self.video.clear_pending_if_in(&ids);
-        let count = ids.len();
-        let exiting: Vec<String> = ids
-            .iter()
-            .filter(|id| self.collection.items.iter().any(|i| &i.id == *id))
-            .cloned()
-            .collect();
-        self.presentation.card_exit.begin(exiting, Instant::now());
-        self.push_undo_action(UndoAction::Trash { ids: ids.clone() });
-        self.collection.selection.retain(|s| !ids.contains(s));
-        self.load_selection();
-        self.bg.send(Job::Trash(ids));
-        self.show_undo_notice(crate::i18n::tf("已将 {count} 项移入回收站", &[("count", format!("{}", count))]));
+        let library_stamp = self
+            .lib
+            .as_ref()
+            .map(crate::bg::library_stamp)
+            .unwrap_or_default();
+        let request_id = crate::bg::next_recapture_request_id();
+        self.modal.begin_trash_op(crate::state::modal::PendingTrashOp {
+            library_stamp,
+            request_id,
+            ids: ids.clone(),
+            kind: crate::state::modal::TrashOpKind::Trash,
+        });
+        self.bg.send(Job::TrashTracked { ids, request_id });
         cx.notify();
     }
 

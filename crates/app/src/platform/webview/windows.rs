@@ -14,7 +14,7 @@ pub(super) fn capture_freeze_supported() -> bool {
 pub(crate) struct Live {
     webview: wry::WebView,
     _context: wry::WebContext,
-    /// wry 创建的 `WRY_WEBVIEW` 子窗口 HWND；0 = 未找到，裁剪跳过。
+    /// 本 WebView2 控制器自己的父窗口（WRY_WEBVIEW 容器）HWND；0 = 尚未解析/失败。
     child_hwnd: isize,
 }
 
@@ -31,7 +31,15 @@ impl NativeWebView for Live {
     }
 
     fn set_clip_rects(&self, rects: Option<&[(i32, i32, u32, u32)]>) -> Result<(), String> {
-        set_child_clip_region(self.child_hwnd, rects)
+        let hwnd = if self.child_hwnd != 0 {
+            self.child_hwnd
+        } else {
+            webview_child_hwnd(&self.webview)
+        };
+        if hwnd == 0 {
+            return Err("未找到当前 WebView 实例的原生窗口句柄，无法设置裁剪".to_string());
+        }
+        set_child_clip_region(hwnd, rects)
     }
 
     fn set_visible(&self, visible: bool) -> Result<(), String> {
@@ -91,16 +99,17 @@ fn user_data_dir() -> Option<PathBuf> {
     verify_writable_dir(dir)
 }
 
-fn find_webview_child(parent_hwnd: isize) -> isize {
-    use windows::core::w;
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::UI::WindowsAndMessaging::FindWindowExW;
-    if parent_hwnd == 0 {
-        return 0;
-    }
-    let parent = HWND(parent_hwnd as *mut core::ffi::c_void);
-    match unsafe { FindWindowExW(Some(parent), None, w!("WRY_WEBVIEW"), None) } {
-        Ok(child) => child.0 as isize,
+/// 直接向当前 WebView2 控制器查询它自己的父窗口句柄，不再按类名遍历父窗口下"第一个"子窗。
+fn webview_child_hwnd(webview: &wry::WebView) -> isize {
+    use wry::WebViewExtWindows;
+    let controller = webview.controller();
+    // 类型由 ParentWindow 参数推断，避免直接依赖 wry 内部的 webview2-com windows 版本。
+    let mut hwnd = unsafe { core::mem::MaybeUninit::zeroed().assume_init() };
+    match unsafe { controller.ParentWindow(&mut hwnd) } {
+        Ok(()) => {
+            let raw: *mut core::ffi::c_void = unsafe { core::mem::transmute_copy(&hwnd) };
+            raw as isize
+        }
         Err(_) => 0,
     }
 }
@@ -114,7 +123,7 @@ fn set_child_clip_region(
         CombineRgn, CreateRectRgn, DeleteObject, SetWindowRgn, ERROR, HGDIOBJ, RGN_OR,
     };
     if hwnd == 0 {
-        return Ok(());
+        return Err("WebView 原生窗口句柄无效".to_string());
     }
     let hwnd = HWND(hwnd as *mut core::ffi::c_void);
     unsafe {
@@ -177,10 +186,6 @@ pub(super) fn create(
     let Some(data_dir) = user_data_dir() else {
         return Err("无法创建 WebView 数据目录（用户数据目录不可写），已退回浏览器打开".to_string());
     };
-    let parent_hwnd = match raw {
-        raw_window_handle::RawWindowHandle::Win32(handle) => handle.hwnd.get(),
-        _ => 0,
-    };
     let (webview, context) = build_wry_webview(
         raw,
         data_dir,
@@ -196,9 +201,13 @@ pub(super) fn create(
     trace(format!(
         "created url={url} rect={origin:?}/{size:?} scale={scale}"
     ));
+    let child_hwnd = webview_child_hwnd(&webview);
+    if child_hwnd == 0 {
+        trace("webview child hwnd unresolved; clip requests will fail until available".to_string());
+    }
     Ok(Live {
         webview,
         _context: context,
-        child_hwnd: find_webview_child(parent_hwnd),
+        child_hwnd,
     })
 }

@@ -8,7 +8,8 @@ use fullfold_core::recapture::{
 
 use crate::bg::AppleImportItem;
 use crate::bg::apple_import::{
-    PrepFailure, prepare_apple_photo_source_with, prepare_live_photo_companion_video_with,
+    LiveCompanionVideo, PrepFailure, prepare_apple_photo_source_with,
+    prepare_live_photo_companion_video_with,
 };
 use crate::platform::apple_photos::ThumbOutcome;
 use crate::platform::media_probe::VideoMeta;
@@ -119,9 +120,11 @@ fn live_photo_companion_video_imports_mov_and_degrades_gracefully() {
         },
         |_, _| Some(vec![0xFF, 0xD8, 0xFF, 0xD9]),
     )
-    .expect("live photo companion should succeed")
-    .expect("companion video should be present");
-    let (source, tmp_dir) = prepared;
+    .expect("live photo companion should succeed");
+    let (source, tmp_dir) = match prepared {
+        LiveCompanionVideo::Ready(source, tmp_dir) => (source, tmp_dir),
+        LiveCompanionVideo::Unavailable(reason) => panic!("companion should be ready: {reason}"),
+    };
     match source {
         ImportSource::LocalVideo {
             filename,
@@ -140,7 +143,7 @@ fn live_photo_companion_video_imports_mov_and_degrades_gracefully() {
     }
     let _ = std::fs::remove_dir_all(tmp_dir);
 
-    // CloudOnly degrades to Ok(None) without failing the still photo import.
+    // CloudOnly keeps the still photo import possible but surfaces an explicit retryable reason.
     let cloud = prepare_live_photo_companion_video_with(
         &item,
         Arc::new(AtomicBool::new(false)),
@@ -148,8 +151,29 @@ fn live_photo_companion_video_imports_mov_and_degrades_gracefully() {
         |_| None,
         |_, _| None,
     )
-    .expect("cloud only should gracefully degrade");
-    assert!(cloud.is_none());
+    .expect("cloud only should return an explicit unavailable result");
+    match cloud {
+        LiveCompanionVideo::Unavailable(reason) => {
+            assert!(reason.contains("iCloud"), "reason={reason}");
+        }
+        LiveCompanionVideo::Ready(..) => panic!("cloud-only companion must not be ready"),
+    }
+
+    // Failed export also reports the underlying reason instead of silently succeeding.
+    let failed = prepare_live_photo_companion_video_with(
+        &item,
+        Arc::new(AtomicBool::new(false)),
+        |_, _, _| ThumbOutcome::Failed("照片库读取被拒绝".into()),
+        |_| None,
+        |_, _| None,
+    )
+    .expect("failed companion should return an unavailable result");
+    match failed {
+        LiveCompanionVideo::Unavailable(reason) => {
+            assert_eq!(reason, "照片库读取被拒绝");
+        }
+        LiveCompanionVideo::Ready(..) => panic!("failed companion must not be ready"),
+    }
 
     // Canceled returns Err(PrepFailure::Canceled).
     let canceled = prepare_live_photo_companion_video_with(

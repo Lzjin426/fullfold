@@ -15,6 +15,7 @@ mod adopt_js_script;
 pub(crate) mod find_js;
 mod find_js_script;
 mod host_sync;
+mod apply_state;
 pub(crate) mod freeze;
 mod links;
 pub(crate) mod js_escape;
@@ -514,37 +515,16 @@ impl SnapshotHost {
             }
 
             let physical = physical_rect(rect, scale);
-            let (set_rect, set_visible) = self.applied.plan(physical, effective_visible);
             let safe_scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
-            if set_rect {
-                let s = safe_scale as f64;
-                let rect = (
-                    physical.0 as f64 / s,
-                    physical.1 as f64 / s,
-                    physical.2 as f64 / s,
-                    physical.3 as f64 / s,
-                );
-                let _ = live.set_rect((rect.0, rect.1), (rect.2, rect.3), safe_scale);
-            }
-            let target_clip = frame.clip_rects.as_deref()
-                .and_then(|rects| local_clip_rects(physical, rects, safe_scale));
-            if self.applied.plan_clip(target_clip.clone()) {
-                let _ = live.set_clip_rects(target_clip.as_deref());
-            }
-            if set_visible {
-                trace(format!(
-                    "set_visible({effective_visible}) occluded={}",
-                    frame.occluded
-                ));
-                let _ = live.set_visible(effective_visible);
-                if !effective_visible && frame.release_focus {
-                    let _ = live.focus_parent();
-                    self.focus_return_pending = true;
-                } else if effective_visible && self.focus_return_pending {
-                    self.focus_return_pending = false;
-                    let _ = live.focus_webview();
-                }
-            }
+            apply_state::apply_layer_state(
+                live.as_ref(),
+                &mut self.applied,
+                frame,
+                physical,
+                safe_scale,
+                effective_visible,
+                &mut self.focus_return_pending,
+            );
         }
         actions
     }

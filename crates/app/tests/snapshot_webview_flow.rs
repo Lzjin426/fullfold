@@ -689,6 +689,10 @@ fn applied_state_reapplies_visibility_after_suspend() {
     // 就会跳过 set_visible(true) → 永久白屏。
     let mut applied = AppliedState::default();
     assert_eq!(applied.plan((0, 0, 1120, 840), true), (true, true));
+    // 未提交前仍是待应用：失败时不会误记成已生效。
+    assert_eq!(applied.plan((0, 0, 1120, 840), true), (true, true));
+    applied.commit_rect((0, 0, 1120, 840));
+    applied.commit_visible(true);
     assert_eq!(applied.plan((0, 0, 1120, 840), true), (false, false));
     // 真正隐藏（挂起）时先下发 false，再清空记录
     assert_eq!(applied.plan((0, 0, 1120, 840), false), (false, true));
@@ -699,22 +703,43 @@ fn applied_state_reapplies_visibility_after_suspend() {
 }
 
 #[test]
+fn applied_state_failure_does_not_commit_native_state() {
+    let mut applied = AppliedState::default();
+    // 模拟 set_rect 失败：不提交尺寸，下一帧仍要求重试。
+    let (set_rect, set_visible) = applied.plan((10, 20, 640, 480), true);
+    assert!(set_rect && set_visible);
+    let (again_rect, again_visible) = applied.plan((10, 20, 640, 480), true);
+    assert!(again_rect && again_visible, "失败后必须继续重试而非记为已应用");
+    // 只成功提交隐藏状态：下一帧只重试尺寸与显示。
+    applied.commit_visible(false);
+    assert_eq!(applied.plan((10, 20, 640, 480), true), (true, true));
+    assert_eq!(applied.visible(), Some(false));
+}
+
+#[test]
 fn applied_state_tracks_native_clip_changes_without_duplicate_calls() {
     let mut applied = AppliedState::default();
     let clip = vec![(0, 0, 640, 300)];
-    // 首帧裁剪区域下发一次，稳定后不重复。
+    // 未提交前每次都需要重试；原生成功提交后才稳定不重复。
     assert!(applied.plan_clip(Some(clip.clone())));
+    assert!(applied.plan_clip(Some(clip.clone())));
+    applied.commit_clip(Some(clip.clone()));
     assert!(!applied.plan_clip(Some(clip.clone())));
-    // 滚动导致交集变化：重新下发。
-    assert!(applied.plan_clip(Some(vec![(0, 40, 640, 260)])));
+    // 滚动导致交集变化：重新下发并提交。
+    let scrolled = Some(vec![(0, 40, 640, 260)]);
+    assert!(applied.plan_clip(scrolled.clone()));
+    applied.commit_clip(scrolled);
     // 完全滚出视口：空区域表示隐藏。
     assert!(applied.plan_clip(Some(Vec::new())));
+    applied.commit_clip(Some(Vec::new()));
     // 恢复完整显示：清除裁剪。
     assert!(applied.plan_clip(None));
+    applied.commit_clip(None);
     assert!(!applied.plan_clip(None));
     // reset 后未知状态必须重新下发。
     applied.reset();
-    assert!(applied.plan_clip(Some(clip)));
+    assert!(applied.plan_clip(Some(clip.clone())));
+    applied.commit_clip(Some(clip));
 }
 
 #[test]
@@ -723,7 +748,8 @@ fn suspend_invalidates_pending_create_and_clears_applied() {
     let frame = frame_snapshot("cap_1");
     let job = host.sync(&frame).create.expect("应请求创建");
     // 模拟「此前已经显示过」
-    host.applied_mut().plan((0, 0, 1120, 840), true);
+    host.applied_mut().commit_rect((0, 0, 1120, 840));
+    host.applied_mut().commit_visible(true);
     assert_eq!(host.applied_mut().visible(), Some(true));
 
     let clean = SnapshotFrame {

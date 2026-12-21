@@ -96,6 +96,15 @@ pub enum Msg {
         what: &'static str,
         result: std::result::Result<(), String>,
     },
+    /// 移入回收站/恢复的逐项结果：绑定库身份与请求号，迟到回包不得驱动当前界面提示与撤销栈。
+    TrashRestoreDone {
+        what: &'static str,
+        library_stamp: String,
+        request_id: u64,
+        succeeded: Vec<ItemId>,
+        failed: usize,
+        error: Option<String>,
+    },
     /// 清空回收站旧成功/失败回包（兼容既有入口；新后台统一走 TrashOpDone）。
     EmptyTrashDone {
         library_root: PathBuf,
@@ -462,12 +471,16 @@ pub enum Msg {
     },
     /// 本地桥捕获落库完成（新增/重复数，成功后刷新列表）。
     CaptureSaved {
+        library_stamp: String,
         accepted: usize,
         duplicates: usize,
         kind: CaptureKind,
     },
     /// 检测到旧剪藏有更新或触发重抓：弹出差异与批注保留询问弹窗让用户选择覆盖或新建。
     RecapturePrompt {
+        library_stamp: String,
+        request_id: u64,
+        item_version: String,
         item_id: ItemId,
         item_title: String,
         payload: CapturePayload,
@@ -475,6 +488,8 @@ pub enum Msg {
     },
     /// 重抓覆盖或新建已执行完成。
     RecaptureApplied {
+        library_stamp: String,
+        request_id: u64,
         item_id: ItemId,
         choice: fullfold_core::recapture::RecaptureChoice,
         result: std::result::Result<CaptureReport, String>,

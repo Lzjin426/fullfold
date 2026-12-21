@@ -3,9 +3,10 @@ use super::{
     COMPARE_MIN_H, COMPARE_MIN_W, COMPARE_OVERLAY_INSET, COMPARE_PIN_DOT_SIZE,
     CompareOpenDecision, CompareOpenTracker, CompareScreen, DragOutPayload,
     compare_controls_target, compare_gallery_key, compare_pin_dot_opacity, compare_pin_toggled,
-    compare_quiet_key, compare_window_size, drag_release_opens_compare, place_compare_window,
-    pointer_outside_viewport,
+    compare_quiet_key, compare_thumb_state, compare_window_size, drag_release_opens_compare,
+    place_compare_window, pointer_outside_viewport,
 };
+use crate::PreviewAssetState;
 use std::path::Path;
 
 #[test]
@@ -206,4 +207,17 @@ fn floating_capsule_geometry_and_pin_dot_crossfade() {
     // 未置顶：平时态与悬停态都不出现任何蓝点。
     assert_eq!(compare_pin_dot_opacity(false, 0.0), 0.0);
     assert_eq!(compare_pin_dot_opacity(false, 0.5), 0.0);
+}
+
+
+#[test]
+fn compare_thumb_failure_is_explicit_missing_not_infinite_loading() {
+    assert!(matches!(
+        compare_thumb_state(false, "缩略图生成失败"),
+        PreviewAssetState::Loading
+    ));
+    match compare_thumb_state(true, "缩略图生成失败") {
+        PreviewAssetState::Missing(reason) => assert_eq!(reason, "缩略图生成失败"),
+        other => panic!("确认失败必须返回 Missing，实际：{other:?}"),
+    }
 }

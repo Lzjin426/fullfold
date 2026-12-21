@@ -29,49 +29,9 @@ mod native {
         compare_quiet_key, compare_window_size, place_compare_window,
     };
     use crate::PreviewAssetState;
+    use crate::ui::compare_window::compare_thumb_state;
     use gpui_kit::*;
     use std::path::Path;
-
-    fn compare_asset_from_result(
-        result: &std::result::Result<PathBuf, String>,
-        ext: &str,
-        thumb: Option<PathBuf>,
-    ) -> PreviewAssetState {
-        match result {
-            Ok(path) => {
-                if crate::media_sniff::ext_is_always_animated(ext)
-                    || crate::media_sniff::is_animated_image_file(path, ext)
-                {
-                    // 动图一律用静态首帧缩略图，绝不直接解码全帧。
-                    return match thumb {
-                        Some(path) => PreviewAssetState::Ready {
-                            path,
-                            underlay: None,
-                        },
-                        None => PreviewAssetState::Loading,
-                    };
-                }
-                let underlay = crate::preview_underlay(path, thumb);
-                PreviewAssetState::Ready {
-                    path: path.clone(),
-                    underlay,
-                }
-            }
-            Err(err) => {
-                if crate::media_sniff::ext_needs_sniff(ext) {
-                    match thumb {
-                        Some(path) => PreviewAssetState::Ready {
-                            path,
-                            underlay: None,
-                        },
-                        None => PreviewAssetState::Missing(err.clone()),
-                    }
-                } else {
-                    PreviewAssetState::Missing(err.clone())
-                }
-            }
-        }
-    }
 
     impl AppView {
         // ---------- 图库条目 ----------
@@ -91,9 +51,16 @@ mod native {
                 };
             }
             if let Some(err) = self.library.orig_failed.get(id).cloned() {
-                if !crate::media_sniff::ext_needs_sniff(ext) {
-                    return PreviewAssetState::Missing(err);
+                // 原图失败时优先回退已有静态缩略图；确认没有可显示资源就明确失败，绝不永久 Loading。
+                if crate::media_sniff::ext_needs_sniff(ext) {
+                    if let Some(path) = self.library.thumbs.peek(id, 512) {
+                        return PreviewAssetState::Ready {
+                            path,
+                            underlay: None,
+                        };
+                    }
                 }
+                return PreviewAssetState::Missing(err);
             }
             if self.fake_backend {
                 return match self.library.thumbs.peek(id, 512) {
@@ -140,7 +107,10 @@ mod native {
                     path,
                     underlay: None,
                 },
-                None => PreviewAssetState::Loading,
+                None => compare_thumb_state(
+                    self.library.thumbs.failed(id, 1024) && self.library.thumbs.failed(id, 512),
+                    "缩略图生成失败",
+                ),
             }
         }
 
@@ -228,12 +198,16 @@ mod native {
                     true,
                 );
             }
-            if !self.quiet.thumbs.failed(&(abs.to_path_buf(), 1024)) {
-                self.quiet
-                    .thumbs
-                    .request_pinned(&(abs.to_path_buf(), 1024), &self.bg);
+            let key1024 = (abs.to_path_buf(), 1024);
+            let key512 = (abs.to_path_buf(), 512);
+            if !self.quiet.thumbs.failed(&key1024) && self.quiet.thumbs.get(&key1024).is_none() {
+                self.quiet.thumbs.request_pinned(&key1024, &self.bg);
             }
-            match self.quiet.thumbs.get(&(abs.to_path_buf(), 512)) {
+            if self.quiet.thumbs.failed(&key1024) && !self.quiet.thumbs.failed(&key512) {
+                // 1024 失败时仍尝试 512 静态回退，失败后由回调明确报错。
+                self.quiet.thumbs.request_pinned(&key512, &self.bg);
+            }
+            match self.quiet.thumbs.get(&key512) {
                 Some(path) => (
                     PreviewAssetState::Ready {
                         path,
@@ -241,7 +215,13 @@ mod native {
                     },
                     true,
                 ),
-                None => (PreviewAssetState::Loading, true),
+                None => (
+                    compare_thumb_state(
+                        self.quiet.thumbs.failed(&key1024) && self.quiet.thumbs.failed(&key512),
+                        "这张 Quiet 图片暂时无法解码",
+                    ),
+                    true,
+                ),
             }
         }
 
@@ -548,7 +528,11 @@ mod native {
                     path,
                     underlay: None,
                 },
-                None => PreviewAssetState::Loading,
+                None => compare_thumb_state(
+                    self.quiet.thumbs.failed(&(abs.to_path_buf(), 1024))
+                        && self.quiet.thumbs.failed(&(abs.to_path_buf(), 512)),
+                    "这张 Quiet 图片暂时无法解码",
+                ),
             }
         }
 
@@ -599,8 +583,9 @@ mod native {
                 return;
             }
             let thumb = self.library.thumbs.peek(id, 1024).or_else(|| self.library.thumbs.peek(id, 512));
+            let thumb_failed = self.library.thumbs.failed(id, 1024) && self.library.thumbs.failed(id, 512);
             for (weak, ext) in targets {
-                let asset = compare_asset_from_result(result, &ext, thumb.clone());
+                let asset = crate::ui::compare_window::asset::compare_asset_from_result(result, &ext, thumb.clone(), thumb_failed);
                 let asset = match (&asset, result) {
                     (PreviewAssetState::Loading, Err(_)) if crate::media_sniff::ext_needs_sniff(&ext) => {
                         self.compare_gallery_asset(id, &ext)
@@ -681,7 +666,11 @@ mod native {
                     path,
                     underlay: None,
                 },
-                None => PreviewAssetState::Loading,
+                None => compare_thumb_state(
+                    self.quiet.thumbs.failed(&(source.to_path_buf(), 1024))
+                        && self.quiet.thumbs.failed(&(source.to_path_buf(), 512)),
+                    "这张 Quiet 图片暂时无法解码",
+                ),
             };
             for weak in targets {
                 if let Some(view) = weak.upgrade() {

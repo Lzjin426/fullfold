@@ -238,12 +238,14 @@ impl AppView {
         let (capture_tx, capture_rx) =
             std::sync::mpsc::channel::<fullfold_bridge::CaptureRequest>();
         let (job_tx, pending) = self.bg.forwarder();
+        let bridge_stamp = bg::library_stamp_parts(lib_id, root);
         let _ = std::thread::Builder::new()
             .name("fullfold-bridge-relay".into())
             .spawn(move || {
                 while let Ok(req) = capture_rx.recv() {
                     pending.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let _ = job_tx.send(Job::SaveCapture {
+                        library_stamp: bridge_stamp.clone(),
                         payload: req.payload,
                         reply: req.reply,
                     });

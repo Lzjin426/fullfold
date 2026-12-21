@@ -89,9 +89,7 @@ impl AppView {
                                 )
                                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                     this.close_context_menu();
-                                    this.bg.send(Job::Restore(ids.clone()));
-                                    this.show_notice(crate::i18n::t("已恢复回收站全部条目").into());
-                                    cx.notify();
+                                    this.restore_items(ids.clone(), cx);
                                 }));
                                 menu.push(item, menu_metrics::ROW_H);
                             }
