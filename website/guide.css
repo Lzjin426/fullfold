@@ -1,0 +1,124 @@
+/* Documentation uses the same paper, type and navigation as the landing page. */
+.guide {
+  width: min(780px, 88%);
+  margin: clamp(48px, 8vh, 96px) auto clamp(80px, 13vh, 150px);
+  min-height: 60vh;
+}
+.guide h1 {
+  margin: 0 0 clamp(40px, 6vh, 68px);
+  font-size: clamp(38px, 4vw, 56px);
+  font-weight: 600;
+  line-height: 1.18;
+  text-align: center;
+  text-wrap: balance;
+  letter-spacing: -.045em;
+}
+.guide h1 em { white-space: nowrap; }
+.guide h1:lang(zh-CN) em {
+  display: inline-block;
+  margin-left: .2em;
+  font-size: 1.14em;
+  vertical-align: -.045em;
+}
+
+details { border-top: 1px solid var(--line); }
+details:last-child { border-bottom: 1px solid var(--line); }
+summary {
+  list-style: none;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 20px;
+  padding: 24px 0;
+  cursor: pointer;
+  font-size: 18px;
+  letter-spacing: -.015em;
+  font-weight: 500;
+  transition: color 150ms;
+}
+summary span { text-wrap: balance; }
+summary::-webkit-details-marker { display: none; }
+summary::after {
+  content: "";
+  flex: none;
+  width: 18px;
+  height: 18px;
+  background: linear-gradient(currentColor 0 0) center / 100% 1.5px no-repeat,
+              linear-gradient(currentColor 0 0) center / 1.5px 100% no-repeat;
+}
+details[open] summary::after { color: var(--blue); background-size: 100% 1.5px, 1.5px 0; }
+@media (hover: hover) { summary:hover { color: var(--blue); } }
+.answer {
+  max-width: 680px;
+  padding: 0 28px 26px 0;
+  font-size: 16px;
+  color: var(--muted);
+  line-height: 1.8;
+  overflow-wrap: anywhere;
+}
+.answer > * + * { margin-top: 10px; }
+.answer a { display: inline; color: var(--blue); text-underline-offset: 3px; }
+.answer a:hover { text-decoration: underline; }
+.answer code { display: block; background: var(--wash); padding: 10px 16px; border-radius: 12px; font-size: 14px; }
+
+.release {
+  display: grid;
+  grid-template-columns: 210px 1fr;
+  position: relative;
+  padding: 0 0 40px 32px;
+}
+.release:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  inset: 15px auto -15px 6px;
+  border-left: 1px solid var(--line);
+}
+.release::after {
+  content: "";
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--line);
+  box-shadow: 0 0 0 5px var(--paper);
+  position: absolute;
+  top: 10px;
+  left: 2px;
+}
+.release:first-child::after { background: var(--blue); }
+.release h2 { font-size: 23px; line-height: 30px; letter-spacing: -.035em; font-weight: 600; }
+.release time { display: block; margin-top: 6px; color: var(--muted); font-size: 14px; }
+.release ul { margin: 0; padding: 0 0 0 18px; font-size: 16px; line-height: 1.8; }
+.release li { padding-left: 4px; }
+.release li::marker { font-size: .78em; color: var(--muted); }
+.release li + li { margin-top: 6px; }
+.release li.other { color: var(--muted); }
+
+@media (max-width: 680px) {
+  .guide { width: calc(100% - 40px); }
+  .guide h1 { font-size: clamp(30px, 8.5vw, 38px); }
+  summary { font-size: 16px; padding: 20px 0; gap: 12px; }
+  summary::after { width: 16px; height: 16px; }
+  .answer { font-size: 15px; padding-right: 8px; }
+  .release { display: block; padding: 0 0 32px 24px; }
+  .release div { display: flex; align-items: baseline; gap: 14px; margin-bottom: 12px; }
+  .release h2 { font-size: 20px; }
+  .release time { margin: 0; font-size: 13px; }
+  .release ul { font-size: 15px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  summary::after { transition: background-size 160ms cubic-bezier(.22,1,.36,1), color 150ms; }
+  details { interpolate-size: allow-keywords; }
+  details::details-content {
+    block-size: 0;
+    opacity: 0;
+    overflow: clip;
+    transition: block-size 160ms cubic-bezier(.22,1,.36,1), opacity 120ms, content-visibility 160ms allow-discrete;
+  }
+  details[open]::details-content {
+    block-size: auto;
+    opacity: 1;
+    transition-duration: 220ms, 180ms, 220ms;
+  }
+  .timeline { animation: arrive 260ms cubic-bezier(.22,1,.36,1); }
+}
+@keyframes arrive { from { opacity: 0; transform: translateY(4px); } }
