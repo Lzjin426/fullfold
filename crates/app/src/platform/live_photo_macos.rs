@@ -120,7 +120,7 @@ struct Host {
     player_layer: *mut Object,
     observer: *mut Object,
     observed_item: *mut Object,
-    observer_block: Option<RcBlock<dyn Fn(*mut Object)>>,
+    observer_block: Option<RcBlock<dyn Fn(*mut std::ffi::c_void)>>,
     parent: usize,
     hidden: bool,
     frame_state: FrameApplyState,
@@ -213,9 +213,10 @@ impl Host {
             // 观察自然播完：回调只认当前 key/generation，旧播完事件不会误停新播放。
             let shared = self.shared.clone();
             let block_key = key.to_string();
-            let block: RcBlock<dyn Fn(*mut Object)> = RcBlock::new(move |_notification: *mut Object| {
-                shared.finish(&block_key, generation);
-            });
+            let block: RcBlock<dyn Fn(*mut std::ffi::c_void)> =
+                RcBlock::new(move |_notification: *mut std::ffi::c_void| {
+                    shared.finish(&block_key, generation);
+                });
             let center: *mut Object = msg_send![class!(NSNotificationCenter), defaultCenter];
             let name = NSString::from_str("AVPlayerItemDidPlayToEndTimeNotification");
             let name_ptr = &*name as *const NSString as *mut Object;

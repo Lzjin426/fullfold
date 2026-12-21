@@ -39,7 +39,7 @@ pub(crate) enum AppleLiveLoadOutcome {
 
 #[cfg(target_os = "macos")]
 mod photo_imp {
-    pub(crate) use super::super::super::macos_live_view::AppleLivePhotoView;
+    pub(crate) use super::super::macos_live_view::AppleLivePhotoView;
 }
 
 #[cfg(not(target_os = "macos"))]

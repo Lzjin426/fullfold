@@ -364,8 +364,7 @@ fn install_clip_host(
     }
     let wk = webview.webview();
     let view: &NSView = &wk;
-    let parent = view
-        .superview()
+    let parent = unsafe { view.superview() }
         .ok_or_else(|| "WKWebView 尚未挂载父视图".to_string())?;
     let frame = view.frame();
     let Some(cls) = clip_host_class() else {
