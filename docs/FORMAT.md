@@ -95,6 +95,8 @@
 - **正文回填状态**：维护打开的重建保留 `body_backfill_done` 及已建立的 `body_rows` 正文行（已完成时正文全部重建；未完成时从表头扫描并按 `body_rows` 跳过已覆盖条目，回填进度不丢失）；主动 `rescan` 清空副表并重置完成标记/游标重新分批回填。
 - 缩略图缓存：`<meta>/cache/thumbs/<sha256>-<mtime>-<px>.jpg`，`px` 只接受 256/512/1024（就近取整），JPEG 质量 80；同名并发请求串行化。同目录 `.by-item/<item_id>-<px>.path` 是带版本的可校验路径索引（库 ID、条目 ID、px、最终 jpg 文件名、源文件相对路径/长度/mtime；命中前逐项校验并 `is_file`，失效或损坏即拒绝清理），重抓/换封面/视频下载/删除/换库时清理，随 `thumbs/` 整目录删除重建且有界裁剪。
 - 其它可删缓存：`<meta>/cache/apple-photos/{thumbs,previews}`、`<meta>/cache/video-thumbs`、`<meta>/cache/videos`、`<meta>/cache/external-search.db`（`meta.schema_version = "1"`，外部搜索派生索引）、`<meta>/cache/video-downloads/<条目ID>/<token>/`（视频下载租约与工作区：活跃 `owner.lock` 租约受保护，进程退出后可回收，见第 7 节）。缓存有容量上限（Apple/视频缩略图合计 128 MiB；预览/视频临时合计 512 MiB）并按 mtime 确定性裁剪；`clear_cache` 只清上述可重建目录，并回收非活跃视频下载工作区与临时文件（保留活跃租约）。
+- 设置「磁盘空间」安全清理（与 `clear_cache` 分离）：仅清理 `cache/apple-photos/{thumbs,previews,videos}`、`cache/video-thumbs`、废弃的 `cache/apple-photos/live`、非活跃 `cache/video-downloads/<条目ID>/<token>/` 工作区，以及条目目录（含回收站条目）中不属于活跃租约的 `files/.video-dl*`、`files/.download.lock` 与 `.part`/`.ytdl` 残片；跳过符号链接、`.tmp` 与活跃 `owner.lock` 租约。主图库 `cache/thumbs/` 只读计入 `DiskSpaceReport.library_thumbs_bytes`（标注「自动管理」），不提供设置页清理入口。
+- 启动闪退兜底文件（位于日志目录，不进图库）：`running.sentinel` 正常启动写入、正常退出/关窗/系统退出放行删除，残留哨兵或 `last_crash.json` 在下次启动消费并提示；`last_crash.json` 由 panic 钩子原子写入且只保留最近一次，仅含 6 个脱敏字段（`app_version` / `os_version` / `thread` / `location` / `sanitized_message` / `timestamp`），不含家目录、绝对路径、用户名、图库路径、文件名、正文或环境变量；`fullfold.log` 超过 5 MiB 单次轮转为 `fullfold.log.1`。
 - `dev-samples.json`（`schema=1`）：仅开发版样例清单，记录 `version`、`items[]` 与 `video/skipped` 状态，作为重置样例的唯一依据。
 
 ## 9. `external-tags.json`（外部文件夹标签）

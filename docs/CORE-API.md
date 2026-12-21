@@ -13,6 +13,7 @@
 ## 硬性不变量
 
 - 桌面清空回收站先经 `Backend::trash_snapshot` 取整库清单，按 ID 去重。后台绑定库 ID、根目录和请求号。`purge_confirmed` 在写锁内复核 ID、类型与删除时间，清单变化返回 `None` 并要求再次确认。部分失败只按实际删除的 ID 裁剪撤销记录。
+- 磁盘空间（设置「磁盘空间」方案 A）：`Backend::disk_space_report` 只读返回 `DiskSpaceReport`（剪藏离线视频 / 网页快照与配图 / 本地图片 / 外部图库与 iCloud 临时缓存 / 冗余与残留缓存 / 主图库缩略图 / 资料库记录七类；回收站独立返回 `trash_count`/`trash_bytes` 且不计入 `total_bytes`；扫描触及 `STORAGE_USAGE_MAX_ENTRIES` 预算置 `truncated=true`）。`safe_clean` 只清理未占用、可重建的 `cache/apple-photos/{thumbs,previews,videos}`、`cache/video-thumbs`、确认废弃的 `cache/apple-photos/live` 与非活动下载工作区/`.part`/`.ytdl`/旧 `.video-dl*` 残片，跳过活跃 `owner.lock` 租约与占用中的临时文件；绝不调用整删主图库 `cache/thumbs` 的 `clear_cache`。`release_offline_videos` 按锁定目标列表逐项复核并复用单条视频删除，只允许网页剪藏下载的离线视频，严格排除本地导入原片（`source_path`）、实况伴生视频、共享引用（`sources[]` 或多硬链接）与无任何网页来源的视频；删除只清本地视频文件，保留条目、封面、正文、高亮、笔记与原链接，结果以 `released_bytes/released_count/skipped_ineligible/failed` 回报。
 
 - 所有方法阻塞；界面层负责放到后台线程，渲染线程不得直接 `import` 或 `thumbnail`。
 - 写盘一律「临时文件 → fsync → 原子改名」。条目、元数据和索引维护共用 `index.db-library.lock`。写路径依次取得实例写锁、图库锁、已有的旧 `library.lock`，随后才访问内存元数据和索引。公开进度回调在释放写锁后调用。视频租约与下载工作目录位于 `cache/video-downloads/<条目 ID>/<token>/`（`owner.lock` 以 OS 独占锁判活；条目 `files/.download.lock` 仅作关闭状态 token 哨兵），维护打开可回收进程退出后释放的租约。发布前持锁复验条目位置、未入回收站、来源与 token。跨目录改名受限时，在写锁外准备目标目录 `.part` 副本，再持锁复验后同目录原子替换。移入和恢复回收站先移动目录，成功后提交条目删除状态；元数据写入失败时搬回/回滚，回滚失败保留 dirty 供下次重扫。
@@ -45,6 +46,7 @@
 | 导入、检索、回收站与缩略图实现 | `crates/core/src/backend.rs` |
 | 统一图库锁写事务与文件夹清理续作 | `crates/core/src/library_txn.rs`、`crates/core/src/backend.rs` |
 | 暂存租约、视频下载租约与回收站一致性 | `crates/core/src/staging.rs`、`crates/core/src/video/mod.rs`、`crates/core/src/backend.rs` |
+| 磁盘空间只读扫描、安全清理与离线视频释放 | `crates/core/src/disk_space.rs`、`crates/core/src/video/mod.rs` |
 | 浏览器捕获载荷与入库 | `crates/core/src/capture.rs`、`crates/bridge/src/lib.rs` |
 | 离线快照清洗 | `crates/core/src/snapshot.rs` |
 | 索引与 FTS | `crates/core/src/index.rs` |
