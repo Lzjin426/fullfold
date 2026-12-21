@@ -368,6 +368,12 @@ mod tests {
     fn overlay_flush_and_readiness_require_ready_script_generation() {
         let log = MockLog::default();
         let mut host = ready_host(log.clone());
+        if !video_webview_supported() {
+            assert!(!host.video_overlay_ready("item_1", "v1"));
+            assert!(!host.request_video_overlay_flush("item_1", "v1", 42));
+            assert!(log.evals.borrow().is_empty());
+            return;
+        }
         assert!(host.video_overlay_ready("item_1", "v1"));
         assert!(host.request_video_overlay_flush("item_1", "v1", 42));
         assert_eq!(
