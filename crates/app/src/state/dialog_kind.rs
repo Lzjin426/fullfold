@@ -27,7 +27,9 @@ pub(crate) enum DialogKind {
     },
     ConfirmEmptyTrash {
         library_name: String,
-        count: usize,
+        stamp: String,
+        request_id: u64,
+        snapshot: Option<std::sync::Arc<crate::api::TrashSnapshot>>,
     },
     ConfirmPurge {
         ids: Vec<ItemId>,

@@ -1,4 +1,9 @@
 pub(super) const ENTRIES: &[(&str, &str)] = &[
+    ("回收站已变化，请重新确认", "Trash changed. Review it again."),
+    ("恢复整库回收站", "Restore all library trash"),
+    ("正在核对整库回收站…", "Checking Trash across the library…"),
+    ("回收站为空", "Trash is empty"),
+    ("将从「{lib}」永久删除 {n} 项（图片 {i} 张、文章 {a} 篇、视频 {v} 个）。包含图库和剪藏两个空间，不受当前筛选限制。此操作无法撤销。", "Permanently delete {n} items from “{lib}” ({i} images, {a} articles, {v} videos)? This includes Gallery and Clips regardless of filters. This cannot be undone."),
     ("在文章中查找…", "Find in article…"),
     ("在文章中查找（{k}）", "Find in article ({k})"),
     ("在文首汇总四色高亮引用与批注（Obsidian callout）", "Four-color callout summary at top"),

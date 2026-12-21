@@ -136,21 +136,31 @@ pub(crate) fn dialog_meta(kind: &DialogKind, space: AppSpace) -> DialogMeta {
             has_input: false,
             placeholder: "",
         },
-        DialogKind::ConfirmEmptyTrash {
-            library_name,
-            count,
-        } => DialogMeta {
-            title: crate::i18n::t("清空回收站？").to_string(),
+        DialogKind::ConfirmEmptyTrash { library_name, snapshot, .. } => DialogMeta {
+            title: crate::i18n::t("清空回收站？").into(),
             subtitle: String::new(),
-            body: Some(crate::i18n::tf(
-                "将从「{library_name}」永久删除 {count} 张图片。此操作无法撤销。",
-                &[
-                    ("library_name", library_name.clone()),
-                    ("count", format!("{count}")),
-                ],
-            )),
+            body: Some(match snapshot {
+                None => crate::i18n::t("正在核对整库回收站…").into(),
+                Some(items) if items.is_empty() => crate::i18n::t("回收站为空").into(),
+                Some(items) => {
+                    let mut counts = crate::PurgeSummary::default();
+                    for (kind, _) in items.values() {
+                        match kind {
+                            crate::api::ItemKind::Article => counts.articles += 1,
+                            crate::api::ItemKind::Image => counts.images += 1,
+                            crate::api::ItemKind::Video => counts.videos += 1,
+                        }
+                    }
+                    crate::i18n::tf(
+                        "将从「{lib}」永久删除 {n} 项（图片 {i} 张、文章 {a} 篇、视频 {v} 个）。包含图库和剪藏两个空间，不受当前筛选限制。此操作无法撤销。",
+                        &[("lib", library_name.clone()), ("n", items.len().to_string()),
+                          ("i", counts.images.to_string()), ("a", counts.articles.to_string()),
+                          ("v", counts.videos.to_string())],
+                    )
+                }
+            }),
             confirm_label: crate::i18n::t("清空回收站"),
-            danger: false,
+            danger: true,
             icon: IconName::Trash,
             input_icon: None,
             has_input: false,
@@ -319,7 +329,8 @@ pub(crate) fn dialog_validate_for_state(
     space: AppSpace,
     closing: bool,
 ) -> DialogValidation {
-    if closing {
+    if closing || matches!(kind, DialogKind::ConfirmEmptyTrash { snapshot, .. }
+        if snapshot.as_ref().is_none_or(|items| items.is_empty())) {
         DialogValidation::blocked()
     } else {
         dialog_validate(kind, raw, folders, tags, space)

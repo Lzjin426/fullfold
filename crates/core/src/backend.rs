@@ -62,6 +62,49 @@ pub struct Fullfold {
 }
 
 impl Fullfold {
+    fn purge_locked(&self, ids: &[ItemId]) -> Result<DeleteOutcome> {
+        let was_dirty = self.mark_dirty()?;
+        let trash = self.meta_dir.join("trash");
+        let db = self.db()?;
+        let mut outcome = DeleteOutcome::default();
+        for id in ids {
+            let result = (|| -> Result<bool> {
+                let Some(row) = db.row(id)? else { return Ok(false) };
+                if row.deleted_at.is_none() {
+                    return Ok(false);
+                }
+                let canonical = item_dir(&self.root, row.added_at, id);
+                if canonical.is_dir() {
+                    fs::remove_dir_all(&canonical)?;
+                }
+                let trashed = trash.join(id);
+                if trashed.is_dir() {
+                    fs::remove_dir_all(&trashed)?;
+                }
+                db.delete(id)?;
+                Ok(true)
+            })();
+            match result {
+                Ok(true) => outcome.deleted.push(id.clone()),
+                Ok(false) => {}
+                Err(e) => {
+                    outcome.failed += 1;
+                    if outcome.error.is_none() {
+                        outcome.error = Some(e.to_string());
+                    }
+                }
+            }
+        }
+        drop(db);
+        if let Err(e) = self.finish_mutation(was_dirty) {
+            if outcome.error.is_none() {
+                outcome.error = Some(e.to_string());
+            }
+        }
+        Ok(outcome)
+    }
+
+
     /// 打开库；库不存在时以该文件夹为根新建。
     pub fn open(root: impl AsRef<Path>) -> Result<Self> {
         Self::open_named(root, None)
@@ -404,10 +447,10 @@ impl Fullfold {
     }
 
     /// 恢复单条回收站条目；调用方必须已持有写锁（供 restore 与恢复同图复用）。
-    pub(crate) fn restore_one_locked(&self, id: &ItemId) -> Result<()> {
+    pub(crate) fn restore_one_locked(&self, id: &ItemId) -> Result<bool> {
         let located = self.locate(id)?;
         if !located.trashed {
-            return Ok(());
+            return Ok(false);
         }
         let mut item = read_item_json(&located.dir)?;
         set_deleted_at(&mut item, None);
@@ -423,7 +466,8 @@ impl Fullfold {
                 )));
             }
         }
-        self.move_trash_item_locked(&located.dir, &target, &item, write_item_json)
+        self.move_trash_item_locked(&located.dir, &target, &item, write_item_json)?;
+        Ok(true)
     }
 
     fn move_trash_item_locked(
@@ -1591,7 +1635,8 @@ impl Backend for Fullfold {
         let mut outcome = ItemOpOutcome::default();
         for id in ids {
             match self.restore_one_locked(id) {
-                Ok(()) => outcome.succeeded.push(id.clone()),
+                Ok(true) => outcome.succeeded.push(id.clone()),
+                Ok(false) => {}
                 Err(error) => {
                     outcome.failed += 1;
                     if outcome.error.is_none() {
@@ -1619,89 +1664,26 @@ impl Backend for Fullfold {
         Ok(outcome.deleted)
     }
 
+    fn trash_snapshot(&self) -> Result<crate::api::TrashSnapshot> {
+        self.db()?.trash_snapshot()
+    }
+
+    fn purge_confirmed(&self, expected: &crate::api::TrashSnapshot) -> Result<Option<DeleteOutcome>> {
+        let _guard = self.write_guard()?;
+        if expected.is_empty() || &self.trash_snapshot()? != expected {
+            return Ok(None);
+        }
+        self.purge_locked(&expected.keys().cloned().collect::<Vec<_>>()).map(Some)
+    }
+
     fn purge_outcome(&self, ids: &[ItemId]) -> Result<DeleteOutcome> {
         let _guard = self.write_guard()?;
-        let was_dirty = self.mark_dirty()?;
-        let trash = self.meta_dir.join("trash");
-        let db = self.db()?;
-        let mut outcome = DeleteOutcome::default();
-        for id in ids {
-            let result = (|| -> Result<bool> {
-                let Some(row) = db.row(id)? else { return Ok(false) };
-                if row.deleted_at.is_none() {
-                    return Ok(false);
-                }
-                let canonical = item_dir(&self.root, row.added_at, id);
-                if canonical.is_dir() {
-                    fs::remove_dir_all(&canonical)?;
-                }
-                let trashed = trash.join(id);
-                if trashed.is_dir() {
-                    fs::remove_dir_all(&trashed)?;
-                }
-                db.delete(id)?;
-                Ok(true)
-            })();
-            match result {
-                Ok(true) => outcome.deleted.push(id.clone()),
-                Ok(false) => {}
-                Err(e) => {
-                    outcome.failed += 1;
-                    if outcome.error.is_none() {
-                        outcome.error = Some(e.to_string());
-                    }
-                }
-            }
-        }
-        drop(db);
-        if let Err(e) = self.finish_mutation(was_dirty) {
-            if outcome.error.is_none() {
-                outcome.error = Some(e.to_string());
-            }
-        }
-        Ok(outcome)
+        self.purge_locked(ids)
     }
 
     fn empty_trash_outcome(&self) -> Result<DeleteOutcome> {
         let _guard = self.write_guard()?;
-        let was_dirty = self.mark_dirty()?;
-        let ids = self.db()?.trashed_ids()?;
-        let trash = self.meta_dir.join("trash");
-        let db = self.db()?;
-        let mut outcome = DeleteOutcome::default();
-        for id in ids {
-            let result = (|| -> Result<bool> {
-                let row = db.row(&id)?;
-                let Some(row) = row else { return Ok(false) };
-                let canonical = item_dir(&self.root, row.added_at, &id);
-                if canonical.is_dir() {
-                    fs::remove_dir_all(&canonical)?;
-                }
-                let trashed = trash.join(&id);
-                if trashed.is_dir() {
-                    fs::remove_dir_all(&trashed)?;
-                }
-                db.delete(&id)?;
-                Ok(true)
-            })();
-            match result {
-                Ok(true) => outcome.deleted.push(id),
-                Ok(false) => {}
-                Err(e) => {
-                    outcome.failed += 1;
-                    if outcome.error.is_none() {
-                        outcome.error = Some(e.to_string());
-                    }
-                }
-            }
-        }
-        drop(db);
-        if let Err(e) = self.finish_mutation(was_dirty) {
-            if outcome.error.is_none() {
-                outcome.error = Some(e.to_string());
-            }
-        }
-        Ok(outcome)
+        self.purge_locked(&self.trash_snapshot()?.into_keys().collect::<Vec<_>>())
     }
 
     fn tags(&self) -> Result<Vec<TagCount>> {

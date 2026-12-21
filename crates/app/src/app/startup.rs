@@ -1,5 +1,4 @@
 //! Main-window coordination.
-
 use crate::*;
 
 impl AppView {
@@ -438,6 +437,7 @@ impl AppView {
             inspector_focus: cx.focus_handle(),
             inspector_focus_scroll: ScrollHandle::new(),
             dialog_focus: cx.focus_handle(),
+            danger_focus: cx.focus_handle(),
             focused_once: false,
             perf_on: std::env::var("FULLFOLD_PERF").is_ok(),
             frame_dts: VecDeque::with_capacity(240),

@@ -183,11 +183,11 @@ pub enum Job {
     Trash(Vec<ItemId>),
     /// 前台发起的移入回收站：按请求号回传逐项结果，驱动成功提示与撤销栈。
     TrashTracked { ids: Vec<ItemId>, request_id: u64 },
-    Restore(Vec<ItemId>),
     /// 前台撤销/恢复发起的恢复：按请求号回传逐项结果，驱动成功提示与撤销栈。
     RestoreTracked { ids: Vec<ItemId>, request_id: u64 },
     Purge(Vec<ItemId>),
-    EmptyTrash,
+    EmptyTrash { stamp: String, request_id: u64, expected: Option<std::sync::Arc<TrashSnapshot>> },
+    RestoreAll { stamp: String, request_id: u64 },
     CreateFolder {
         name: String,
         parent: Option<FolderId>,

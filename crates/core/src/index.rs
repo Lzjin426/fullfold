@@ -576,12 +576,15 @@ impl Index {
     }
 
     /// 回收站里的条目 ID。
-    pub(crate) fn trashed_ids(&self) -> Result<Vec<ItemId>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id FROM items WHERE deleted_at IS NOT NULL ORDER BY added_at")?;
-        let rows = stmt.query_map([], |row| row.get(0))?;
-        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    pub(crate) fn trash_snapshot(&self) -> Result<crate::api::TrashSnapshot> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, kind, deleted_at FROM items WHERE deleted_at IS NOT NULL"
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let kind: String = row.get(1)?;
+            Ok((row.get(0)?, (ItemKind::from_json(Some(&kind)), row.get(2)?)))
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
     /// 旧版 Apple 照片来源条目候选（仅活跃、来源前缀精确为 apple-photo://）。

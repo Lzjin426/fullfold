@@ -28,6 +28,7 @@ mod protocol_msgs;
 mod capture_identity;
 pub use capture_identity::*;
 pub use protocol::*;
+pub use protocol_msgs::TrashReview;
 mod library_ops;
 mod trash_ops;
 mod patch_tag_batch;
@@ -214,10 +215,9 @@ impl Worker {
             job @ (Job::RateSelection { .. } | Job::RefreshRatings { .. }) => self.run_library_ops(job),
             job @ Job::Trash(..) => self.run_library_ops(job),
             job @ Job::TrashTracked { .. } => self.run_library_ops(job),
-            job @ Job::Restore(..) => self.run_library_ops(job),
             job @ Job::RestoreTracked { .. } => self.run_library_ops(job),
             job @ Job::Purge(..) => self.run_library_ops(job),
-            job @ Job::EmptyTrash => self.run_library_ops(job),
+            job @ (Job::EmptyTrash { .. } | Job::RestoreAll { .. }) => self.run_library_ops(job),
             job @ Job::CreateFolder { .. } => self.run_library_ops(job),
             job @ Job::CreateTag { .. } => self.run_library_ops(job),
             job @ Job::DeleteTag { .. } => self.run_library_ops(job),

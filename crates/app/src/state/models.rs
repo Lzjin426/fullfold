@@ -43,6 +43,7 @@ pub(crate) struct ContextMenu {
 }
 pub(crate) struct DialogState {
     pub kind: DialogKind,
+    pub confirm_selected: bool,
     pub input: Option<Entity<InputState>>,
     pub _sub: Option<Subscription>,
     /// 观察 InputState 实体本身：逐键、IME、程序化 set_value 都会通知，

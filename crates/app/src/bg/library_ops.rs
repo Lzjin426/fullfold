@@ -258,16 +258,6 @@ impl Worker {
             Job::TrashTracked { ids, request_id } => {
                 self.run_tracked_trash_op(false, ids, request_id);
             }
-            Job::Restore(ids) => {
-                let result = match &self.backend {
-                    Some(b) => b.restore(&ids).map_err(err),
-                    None => Err(crate::i18n::t("尚未打开储存库").into()),
-                };
-                let _ = self.tx.send(Msg::OpDone {
-                    what: "restore",
-                    result,
-                });
-            }
             Job::RestoreTracked { ids, request_id } => {
                 self.run_tracked_trash_op(true, ids, request_id);
             }
@@ -295,29 +285,23 @@ impl Worker {
                     error,
                 });
             }
-            Job::EmptyTrash => {
-                let (library_root, deleted, failed, error) = match &self.backend {
-                    Some(b) => {
-                        let root = b.info().root;
-                        match b.empty_trash_outcome() {
-                            Ok(outcome) => (root, outcome.deleted, outcome.failed, outcome.error),
-                            Err(e) => (root, Vec::new(), 0, Some(err(e))),
-                        }
+            Job::EmptyTrash { stamp, request_id, expected } => {
+                self.review_trash(stamp, request_id, expected);
+            }
+            Job::RestoreAll { stamp, request_id } => {
+                let ids = self.backend.as_ref()
+                    .filter(|b| backend_library_stamp(b) == stamp)
+                    .ok_or_else(|| "资料库已切换".to_string())
+                    .and_then(|b| b.trash_snapshot().map_err(err));
+                match ids {
+                    Ok(items) => self.run_tracked_trash_op(true, items.into_keys().collect(), request_id),
+                    Err(error) => {
+                        let _ = self.tx.send(Msg::TrashRestoreDone {
+                            what: "restore", library_stamp: stamp, request_id,
+                            succeeded: Vec::new(), failed: 0, error: Some(error),
+                        });
                     }
-                    None => (
-                        PathBuf::new(),
-                        Vec::new(),
-                        0,
-                        Some(crate::i18n::t("尚未打开储存库").into()),
-                    ),
-                };
-                let _ = self.tx.send(Msg::TrashOpDone {
-                    empty_trash: true,
-                    library_root,
-                    deleted,
-                    failed,
-                    error,
-                });
+                }
             }
             Job::CreateFolder {
                 name,

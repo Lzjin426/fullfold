@@ -133,6 +133,9 @@ impl AppView {
     /// 配对授权确认弹层是否作为独立模态呈现；扩展引导页内原位确认不叠层。
     pub(crate) fn pair_prompt_modal_open(&self) -> bool {
         self.pair_prompt.is_some() && !self.welcome_is_extension_guide()
+            && self.modal.recapture_queue.is_empty()
+            && self.video.lightbox.is_none()
+            && self.modal.dialog.is_none()
     }
 
     /// 确认弹层按键：Esc 拒绝、Enter/Space 触发当前焦点按钮（默认拒绝）、
@@ -262,7 +265,7 @@ impl AppView {
 
         // 插件自动连接请求：居中的玻璃确认弹层（交代请求用途与真实目标库）。
         // 扩展引导卡片打开时，确认操作已在卡片内原位呈现，不重复叠加弹层。
-        if !self.welcome_is_extension_guide()
+        if self.pair_prompt_modal_open()
             && let Some(prompt) = self.pair_prompt.clone()
         {
             let card_w = 372.0_f32.min((vw - 32.0).max(260.0));

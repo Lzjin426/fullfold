@@ -4,6 +4,27 @@ use super::*;
 use crate::ui::settings_modal::{button_shell, SettingsButtonKind, SettingsStyle};
 
 impl AppView {
+    pub(crate) fn danger_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let Some(d) = self.modal.dialog.as_ref() else { return false };
+        if d.input.is_some() || !dialog_meta(&d.kind, self.space).danger { return false; }
+        let mods = ev.keystroke.modifiers;
+        if d.closing || d.busy || ev.is_held || mods.control || mods.platform || mods.alt { return true; }
+        match ev.keystroke.key.as_str() {
+            "tab" | "left" | "right" if self.dialog_validation(cx).can_confirm => {
+                if let Some(d) = &mut self.modal.dialog {
+                    d.confirm_selected = !d.confirm_selected;
+                    cx.notify();
+                }
+            }
+            "escape" => self.cancel_dialog(cx),
+            "enter" | "return" | "space" if !mods.shift => {
+                if d.confirm_selected { self.confirm_dialog(cx); } else { self.cancel_dialog(cx); }
+            }
+            _ => {}
+        }
+        true
+    }
+
     pub(crate) fn dialog_validation(&self, cx: &Context<Self>) -> DialogValidation {
         let Some(d) = self.modal.dialog.as_ref() else {
             return DialogValidation {
@@ -39,16 +60,15 @@ impl AppView {
             d.closing,
         );
         let meta = dialog_meta(&d.kind, self.space);
-        // 空回收站确认：无图标/副标题/关闭 X/提示行，普通深色主按钮（不用危险红）。
-        let plain_trash_confirm = matches!(d.kind, crate::DialogKind::ConfirmEmptyTrash { .. });
+        let danger_confirm_only = meta.danger && input.is_none();
+        let selected = d.confirm_selected && !d.busy && validation.can_confirm;
         let focused = d.input_focused;
         let busy = d.busy;
         let op_error = d.error.clone();
         let can_confirm = validation.can_confirm && !busy;
-        // 确认弹窗没有输入实体可聚焦；把焦点放到弹窗壳，保证 Esc/Enter 不依赖
-        // 之前的网格焦点是否还在。关闭动画中不再抢焦点。
-        if input.is_none() && !d.closing && !self.dialog_focus.is_focused(window) {
-            self.dialog_focus.focus(window, cx);
+        let target = if selected { &self.danger_focus } else { &self.dialog_focus };
+        if input.is_none() && !d.closing && !target.is_focused(window) {
+            target.focus(window, cx);
         }
         let error = validation.error.clone().unwrap_or_default();
         let has_error = !error.is_empty();
@@ -128,18 +148,16 @@ impl AppView {
                 this.cancel_dialog(cx);
             }));
 
-        let mut header = h_flex()
+        let header = h_flex()
             .flex_shrink_0()
             .pt(px(14.))
             .pb(px(11.))
             .px(px(18.))
             .gap(px(10.))
             .items_center()
-            .when(!plain_trash_confirm, |h| h.child(icon_badge))
-            .child(title_block);
-        if !plain_trash_confirm {
-            header = header.child(close);
-        }
+            .child(icon_badge)
+            .child(title_block)
+            .child(close);
 
         let mut body = v_flex()
             .flex_1()
@@ -276,7 +294,6 @@ impl AppView {
             .items_center()
             .justify_center()
             .child(icon_el(IconName::CornerDownLeft, 10., ms.text2));
-        let danger_confirm_only = (meta.danger || plain_trash_confirm) && input.is_none();
         let mut hint = h_flex()
             .gap(px(6.))
             .items_center()
@@ -285,12 +302,7 @@ impl AppView {
         if !danger_confirm_only {
             hint = hint.child(enter_keycap).child(meta.confirm_label);
         }
-        let hint = if plain_trash_confirm {
-            hint
-        } else {
-            hint.child(keycap("Esc"))
-                .child(crate::i18n::t("取消"))
-        };
+        let hint = hint.child(keycap("Esc")).child(crate::i18n::t("取消"));
 
         let cancel = button_shell(
             &ms,
@@ -299,6 +311,8 @@ impl AppView {
             if busy { 0. } else { cancel_hover },
             !busy,
         )
+        .when(danger_confirm_only, |b| b.track_focus(&self.dialog_focus)
+            .when(!selected, |b| b.border_color(p.accent)))
         .child(crate::i18n::t("取消"))
         .when(!busy, |button| {
             button
@@ -323,6 +337,8 @@ impl AppView {
             if can_confirm { ok_hover } else { 0. },
             can_confirm,
         )
+        .when(danger_confirm_only, |b| b.track_focus(&self.danger_focus)
+            .when(selected, |b| b.shadow(crate::ui::widgets::pill_shadow(p.is_dark)).bg(p.accent)))
         .child(if busy {
             crate::i18n::t("正在删除…")
         } else {
@@ -372,11 +388,11 @@ impl AppView {
         let shell = v_flex()
             .w(px(388.))
             .max_h(px((self.viewport_h - 32.0).max(180.0)))
-            .rounded(px(14.))
+            .rounded(px(RADIUS_DIALOG))
             .overflow_hidden()
             .bg(ms.modal_bg)
             .shadow(ms.dialog_shadow.clone())
-            .track_focus(&self.dialog_focus)
+            .when(!danger_confirm_only, |shell| shell.track_focus(&self.dialog_focus))
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_move(|_, _, cx| cx.stop_propagation())
@@ -412,6 +428,10 @@ impl AppView {
                 }
             })
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                if this.danger_key(ev, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 let key = ev.keystroke.key.as_str();
                 if !matches!(key, "escape" | "enter" | "return") {
                     return;
@@ -451,12 +471,7 @@ impl AppView {
                         cx.stop_propagation();
                     }
                     "enter" | "return" => {
-                        let is_danger_confirm = this.modal.dialog.as_ref().is_some_and(|d| {
-                            d.input.is_none()
-                                && (dialog_meta(&d.kind, this.space).danger
-                                    || matches!(d.kind, crate::DialogKind::ConfirmEmptyTrash { .. }))
-                        });
-                        if !is_danger_confirm && this.dialog_validation(cx).can_confirm {
+                        if this.dialog_validation(cx).can_confirm {
                             this.confirm_dialog(cx);
                         }
                         cx.stop_propagation();
@@ -476,10 +491,7 @@ impl AppView {
 
         // 屏幕正中央 + 保留固定高度错误槽位：验证提示出现/消失时弹窗高度零跳变。
         Some(
-            div()
-                .absolute()
-                .inset_0()
-                .occlude()
+            crate::ui::shared::modal_shell::frame()
                 .flex()
                 .items_center()
                 .justify_center()
@@ -489,11 +501,7 @@ impl AppView {
                     0.,
                     0.,
                     0.,
-                    (if meta.danger {
-                        0.52
-                    } else {
-                        crate::ui::shared::modal_shell::scrim_alpha(p.is_dark)
-                    }) * prog,
+                    crate::ui::shared::modal_shell::scrim_alpha(p.is_dark) * prog,
                 ))
                 .child(shell),
         )
@@ -535,7 +543,7 @@ impl AppView {
                     div()
                         .px(px(24.))
                         .py(px(16.))
-                        .rounded(px(14.))
+                        .rounded(px(RADIUS_DIALOG))
                         .bg(p.raised)
                         .border_2()
                         .border_color(p.accent)

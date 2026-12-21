@@ -281,6 +281,7 @@ pub(crate) struct AppView {
     pub grid_focus: FocusHandle,
     /// 确认类弹窗没有输入框，需要把焦点放到弹窗壳上，Esc/Enter 才能稳定到达。
     pub dialog_focus: FocusHandle,
+    pub danger_focus: FocusHandle,
     focused_once: bool,
 
     pub perf_on: bool,
@@ -477,11 +478,8 @@ impl AppView {
             } => {
                 self.handle_tag_batch_done(batch_id, library_root, succeeded, failed, cx);
             }
-            Msg::EmptyTrashDone {
-                library_root,
-                result,
-            } => {
-                self.handle_empty_trash_done(library_root, result, cx);
+            Msg::TrashReview { stamp, request_id, result } => {
+                self.handle_trash_review(stamp, request_id, result, cx);
             }
             Msg::TrashOpDone {
                 empty_trash,

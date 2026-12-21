@@ -65,22 +65,16 @@ impl AppView {
                     let mut pushed = false;
                     for entry in block {
                         match entry {
-                            MenuEntry::RestoreAll if !self.collection.items.is_empty() => {
+                            MenuEntry::RestoreAll if trash_count > 0 && !self.modal.has_pending_restore() => {
                                 if !pushed {
                                     menu.block();
                                     pushed = true;
                                 }
-                                let ids: Vec<ItemId> = self
-                                    .collection
-                                    .items
-                                    .iter()
-                                    .map(|i| i.id.clone())
-                                    .collect();
                                 let key = "ctx:restore-all";
                                 let item = menu_item(
                                     key,
                                     IconName::RotateCcw,
-                                    crate::i18n::t("全部恢复"),
+                                    crate::i18n::t("恢复整库回收站"),
                                     None,
                                     false,
                                     &p,
@@ -89,7 +83,7 @@ impl AppView {
                                 )
                                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                     this.close_context_menu();
-                                    this.restore_items(ids.clone(), cx);
+                                    this.restore_all_trash(cx);
                                 }));
                                 menu.push(item, menu_metrics::ROW_H);
                             }

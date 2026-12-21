@@ -2,6 +2,11 @@
 
 use super::*;
 
+pub enum TrashReview {
+    Review(TrashSnapshot),
+    Deleted(DeleteOutcome),
+}
+
 /// Apple 照片按需预览 / 自动缩略图 / 原件导出的结果。
 #[derive(Debug, Clone)]
 pub enum AppleFetchOutcome {
@@ -105,10 +110,10 @@ pub enum Msg {
         failed: usize,
         error: Option<String>,
     },
-    /// 清空回收站旧成功/失败回包（兼容既有入口；新后台统一走 TrashOpDone）。
-    EmptyTrashDone {
-        library_root: PathBuf,
-        result: std::result::Result<Vec<ItemId>, String>,
+    TrashReview {
+        stamp: String,
+        request_id: u64,
+        result: std::result::Result<TrashReview, String>,
     },
     /// 清空回收站/彻底删除完成回包：携带实际已删 ID、失败数与首错（部分失败也回报已完成项）。
     TrashOpDone {

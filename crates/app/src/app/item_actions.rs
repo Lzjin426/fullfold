@@ -7,7 +7,7 @@ impl AppView {
 
     /// 从回收站恢复：成功提示由后台逐项结果驱动，绝不先于磁盘成功弹出。
     pub(crate) fn restore_items(&mut self, ids: Vec<ItemId>, cx: &mut Context<Self>) {
-        if ids.is_empty() || crate::state::external_search::selection_has_external_ids(&ids) {
+        if self.modal.has_pending_restore() || ids.is_empty() || crate::state::external_search::selection_has_external_ids(&ids) {
             return;
         }
         let library_stamp = self
