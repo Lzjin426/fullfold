@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Fullfold 一键自检（薄封装）：逻辑都在 scripts/check.py，任何平台行为一致。
-# 用法：./scripts/check.sh [--fast] [--install] [--skip-extension]
+# 用法：./scripts/check.sh [--dev|--full] [--fast] [--install] [--skip-extension]
+# 无参数为推送前检查（只验变更影响面）；--dev 日常快检；--full 发版前全量校验。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

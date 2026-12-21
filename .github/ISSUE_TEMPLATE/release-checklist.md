@@ -23,7 +23,7 @@ labels: ["release"]
 
 ## 一、设备 A（开发端）交接
 
-- [ ] `python scripts/check.py` 全绿
+- [ ] `python scripts/check.py --full` 全绿（发版前全量校验）
 - [ ] `python scripts/hygiene.py --tag <版本>` 通过（发版时必做）
 - [ ] 隔离库跑通改动路径（配置目录指向临时目录，不碰真实图库）
 - [ ] 未覆盖项写在评论里，交给设备 B 重点补测

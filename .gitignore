@@ -34,6 +34,10 @@ Thumbs.db
 # 本地资料库与内部过程目录
 .fullfold/
 .tuxia/
+# shared-mock 轻样本库只跟踪手写元数据 library.json，派生索引/缓存/锁仍忽略
+!shared-mock/.fullfold/
+shared-mock/.fullfold/*
+!shared-mock/.fullfold/library.json
 .worktrees/
 docs/reference/
 docs/CONTRACT-*

@@ -28,29 +28,44 @@ cd extension && npm ci && npm test && npm run build
 ```
 
 - **按改动选目标**。只查编译错误用 `cargo check`，看窗口效果用上面的桌面预览命令。CLI 改动单独构建或测试 `fullfold-cli`。所有 Cargo 命令沿用固定工具链并带 `--locked`。升级依赖时单独提交 `Cargo.lock` 并同步 `THIRD_PARTY.md`。
+- **三档自检按场景选**（`scripts/check.py`）：
+  - `python3 scripts/check.py --dev`：日常几十秒快检——全套轻检查（卫生门禁+自测、分层门禁+自测、发版特性白名单+自测、样本库校验、载荷/版本/许可/发版规则与成品规则自测）+ 按 git diff 影响范围的 `cargo check --profile quick --locked -p <受影响 crate>`（扩展变更跑 `npm test`）。`--fast` 是 `--dev` 的兼容别名。
+  - `python3 scripts/check.py`：推送前检查（默认档，约 1～2 分钟）——同一套轻检查 + 受影响 crate 及其反向依赖的 `cargo check --profile quick --locked --all-targets`（扩展变更跑 `npm test` + `npm run build`）；工作区干净且相对 `main` 无差异时给出提示，仅跑轻检查。
+  - `python3 scripts/check.py --full`：发版前全量校验——轻检查 + `cargo test --workspace --locked` + wasm 编译门禁 + 扩展测试/构建/真桥联调 + 本机已打好的 `dist/<tag>/` 成品自检。
+  - 兼容参数：`--install`（缺 `node_modules` 时先 `npm ci`）、`--skip-extension`（跳过扩展步骤）。
 - **桌面预览用 `quick`**。应用代码轻度优化并开启增量编译，依赖保留完整优化。同一工作区尽量复用相同的编译档、目标和功能开关，保留本地增量缓存。
 - **开发环境隔离**。`quick` 预览以 **Fullfold Dev** 身份运行（标题 `[DEV]`、独立 `fullfold-dev` 配置和日志、桥端口 `47810–47819`、关闭自动更新）。需要验证完整应用包时用 §5 的打包脚本。GitHub 的正式发布流程使用 `dist`。
 - **扩展开发版与正式版隔离**。`npm run build` 等同 `npm run build:dev`，产出开发版并刷新 `extension/dist-dev/`：清单名称为「Fullfold捕获（开发版）」/「Fullfold Capture (Dev)」、使用 `extension/config/dev-icons/`、写入固定开发公钥（独立扩展 ID，可与正式版并存）和带内容指纹的 `version_name`。`npm run build:release` 产出无开发标记的正式版并刷新 `extension/dist-release/`，仅由 `scripts/package_release.sh --only-ext` 在正式发版时调用。日常开发保持 `manifest.json` / `package.json` / `package-lock.json` 不升号；只有明确正式发版才 patch +1。`extension/dist-dev/` 与 `extension/dist-release/` 是本地对照快照，已被忽略且禁止入库。
-- **日常验证按改动范围执行**（编译 + 相关测试 + 必要的真样本核验），不跑全量 `check.py`。日常直接推送 `main` 不触发云端 CI；`.github/workflows/ci.yml` 仅在 PR、手动触发以及正式发版前由 `release.yml` 强制调用时运行三端全量检查。
+- **日常验证按改动范围执行**（编译 + 相关测试 + 必要的真样本或 `shared-mock/` 核验），不跑全量 `--full`。日常直接推送 `main` 不触发云端 CI；`.github/workflows/ci.yml` 仅在 PR、手动触发以及正式发版前由 `release.yml` 强制调用时运行三端全量检查。
 - Windows 若 `%TEMP%` 含空格，`scripts/check.py` 会自动为子进程切换无空格临时目录；手工验证须把 `APPDATA` / `LOCALAPPDATA` / `HOME` 指向临时隔离目录。
 
 ## 3. 门禁脚本与提交钩子
 
 ```sh
-python3 scripts/check.py                   # 按需运行本地全量检查
-python3 scripts/check.py --fast            # cargo check 代替全量测试
+python3 scripts/check.py --dev             # 日常快检（--fast 为兼容别名）
+python3 scripts/check.py                   # 推送前：只验变更影响面 + 轻检查
+python3 scripts/check.py --full            # 发版前全量校验
 python3 scripts/check.py --skip-extension  # 跳过扩展测试与构建
+python3 scripts/layers.py                  # 秒级分层依赖门禁（--self-test 跑正反用例）
+python3 scripts/release_features.py        # 发版特性白名单：禁 gpui-driver/devtools/--all-features，全部 --locked
+python3 scripts/release_verify.py --self-test  # 发版成品自检规则；成品校验用法见 docs/RELEASE.md
+python3 scripts/shared_mock.py --check     # 仓库内置 shared-mock 轻样本库校验/物化/重建
 ```
 
 | 脚本 | 职责 |
 |---|---|
-| `scripts/hygiene.py` | 隐私/密钥/禁入路径/GPUI 圆角/结构防膨胀棘轮（R1–R5，`hygiene_ratchet.json`）/`AGENTS.md`==`CLAUDE.md`/tag 校验；`--staged` 扫暂存区，`--self-test` 跑规则自测 |
-| `scripts/payload_limits.py` | 真桥 / 核心库 / 扩展 / 测试假桥的 **5 组**载荷限额一致性校验 |
+| `scripts/hygiene.py` | 隐私/密钥/禁入路径/GPUI 圆角/结构防膨胀棘轮（R1–R5）/UI 交互契约（R6–R9，`hygiene_ratchet.json`）/`AGENTS.md`==`CLAUDE.md`/tag 校验；`--staged` 扫暂存区，`--self-test` 跑规则自测 |
+| `scripts/layers.py` | 分层依赖门禁：`core` 不依赖 UI/上层、`bridge`/`cli` 只依赖 `core`、`web` 只复用 `app/core`、`ui/**` 不绕开 `Backend`/`bg` 直接写盘/起进程/持久化设置；历史例外登记在 `scripts/layers_ratchet.json`，只降不涨 |
+| `scripts/release_features.py` | 发版特性白名单：`crates/app/Cargo.toml` 的 `default` 不含 `gpui-driver`/debug 测试特性；发布流水线与打包脚本禁用 `--all-features`/`--features` 且 Cargo 命令必须 `--locked` |
+| `scripts/release_verify.py` | 发版成品自检：最终二进制包含关键线上地址（反馈/更新/遥测/官网/Releases，源码为单一真相源）、发版说明非空含 tag、资产命名/数量与 `SHA256SUMS.txt` 一致；支持本机平台默认校验与 `--partial` 打包阶段校验 |
+| `scripts/shared_mock.py` | `shared-mock/` 100% 合成中英文轻样本库的 `--check`/`--materialize`/`--regenerate`（重建需 Pillow） |
+| `scripts/payload_limits.py` | 真桥 / 核心库 / 扩展 / 测试假桥的 **5 组**载荷限额与端口/协议一致性校验 |
 | `scripts/extension_version.py` | 扩展版本门禁：核对 `manifest.json` / `package.json` / `package-lock.json` 与 `release/extension-version.json` 已发布基线；开发产物必须带 `version_name` 开发后缀（含产物内容短指纹）、正式产物无开发标记，禁止跳号（`--self-test` 含正反例，`--check-dist/--check-zip` 供打包脚本校验产物） |
 | `scripts/version_assets.py` | `release/version-assets.json` 全量核对（5 个工作区包、安装器、双份 README、官网直链、内置亮点）；`--set x.y.z` 一键同步 |
 | `scripts/licences.py` | 由 `Cargo.lock` 与 `extension/package-lock.json` 生成或 `--check` 校验 `THIRD_PARTY.md` |
 | `scripts/release_checklist.py` | 按 git diff 生成 T0/T1/T2 风险分级和双端真机检查单，供按需验收 |
-| `scripts/check.py` | 11 步串联：hygiene / hygiene 自测 / 技能脚本自测 / 载荷限额 / 扩展版本 / 版本资产 / 版本资产自测 / 许可 / 发版清单自测 / Rust 测试 / 扩展测试+构建+真桥联调 |
+| `scripts/macos_release_gate.py` | macOS SDK ≥ 26 与产物 `minos == 13.0` 门禁；`--self-test` 校验 CI/打包接线 |
+| `scripts/check.py` | 三档串联入口：轻检查（hygiene/自测、layers、release_features、shared_mock、技能自测、载荷、扩展版本、版本资产、许可、发版清单、macOS 门禁、release_verify 自测）+ 按档位执行受影响 crate 快检 / 推送前影响面 / `--full` 全量测试 + wasm 门禁 + 扩展三步 + 本机 dist 成品自检 |
 | `scripts/smoke_gui.py` | 真窗口 GUI 冒烟与截图（macOS / Windows，需解锁交互桌面；严禁在用户操作桌面时循环弹窗） |
 
 启用提交前钩子：`git config core.hooksPath scripts/hooks`（关闭：`git config --unset core.hooksPath`）。
@@ -98,15 +113,16 @@ rustc-wrapper = "sccache"
 
 1. **同步版本和文案**。用 `python3 scripts/version_assets.py --set x.y.z` 同步桌面版本、安装器、发布配置和官网直链。按[版本更新记录模板](docs/RELEASE-NOTES.md)补齐应用内更新文案（保留版本历史），并把双语 README 更新区替换为最新一版的 4～6 条极简一句话与一行 Releases 历史链接（不保留旧版本流水账或三层分类嵌套）。
 2. **确定扩展版本**。扩展与技能包独立编号。仅当本次包含扩展发布时，同步将 `extension/public/manifest.json`、`extension/package.json`、`extension/package-lock.json` 的版本提升到 `release/extension-version.json` 中已发布基线的下一个补丁号。只发桌面端时，扩展沿用已发布基线，工作流跳过扩展打包。
-3. **推送正式标签**。在 `chore(release): v<版本>` 提交上打 `v<版本>` 标签并推送。GitHub 的 `.github/workflows/release.yml` 会先强制调用 `.github/workflows/ci.yml` 完成卫生门禁、扩展与三端全量测试，全部通过后再执行三端编译打包、产物自检和 GitHub Release 发布。
+3. **推送正式标签**。在 `chore(release): v<版本>` 提交上打 `v<版本>` 标签并推送。GitHub 的 `.github/workflows/release.yml` 会先强制调用 `.github/workflows/ci.yml` 完成卫生门禁、分层与发版特性白名单、扩展与三端全量测试，全部通过后再执行三端编译打包、产物自检（`scripts/release_verify.py`：关键线上地址、发版说明、资产与 `SHA256SUMS.txt`），并以草稿 Release 上传核对无误后再公开。详细命令、草稿核对与回滚见 [docs/RELEASE.md](docs/RELEASE.md)。
 4. **完成发布记录**。确认公开 Release、应有的下载包和校验文件已上线，将更新文案写入 Release。扩展随包发布后，核对包内版本并更新 `release/extension-version.json` 的 `published_version`。商店等独立资产见 [仓库外发版资产清单](docs/RELEASE-ASSETS.md)。
 
-单独的本地全量 `scripts/check.py`、`scripts/release_checklist.py` 和人工真机验收只在明确要求时执行。需要验收时，按改动范围生成检查单，并用临时配置和样本库记录结果。
+单独的本地 `scripts/check.py --full`、`scripts/release_checklist.py` 和人工真机验收只在明确要求时执行。需要验收时，按改动范围生成检查单，并用临时配置和样本库（可物化 `shared-mock/`）记录结果。
 
 ## 7. 公开仓库与提交约定
 
 - 禁止提交密钥/证书（`.env*`、`*.key`/`*.pem`/`*.p12`）、个人本机路径、私人协作链接、真实用户数据、截图日志与过程草稿（`reports/`、`docs/CONTRACT-*`、`docs/PLAN-*`、`docs/reference/`、`docs/evidence-*`、`fullfold-evidence/`）。
 - 依赖变更同步运行 `python3 scripts/licences.py` 更新 `THIRD_PARTY.md`；修改 `AGENTS.md` 必须逐字节同步 `CLAUDE.md`。
+- `shared-mock/` 只允许 100% 合成脱敏数据；仅其手写元数据 `shared-mock/.fullfold/library.json` 经白名单入库，派生索引/缓存/锁文件仍禁止入库。分层历史例外只在 `scripts/layers_ratchet.json` 中按“路径:规则”只降不涨。
 - 提交信息用简短祈使句（`feat:` / `fix:` / `docs:` / `refactor:` / `perf:` / `chore:`），一次提交只做一件事。
 
 ## 8. Review 检查单（跨平台）

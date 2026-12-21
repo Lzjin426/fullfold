@@ -27,10 +27,22 @@
 
 硬分层约束：`crates/core/` 是纯数据、站点表与配置引擎，严禁依赖 GPUI 或任何平台 UI；桌面端通过 `Backend` trait 解耦核心库，`crates/web/` 通过同一 `Backend` 接入内存演示后端（`web_demo.rs`）。
 
+### 分层依赖与边界（`scripts/layers.py` 秒级静态门禁）
+
+| 层 | 模块 | 允许依赖 | 禁止 / 约束 |
+|---|---|---|---|
+| L0 核心 | `crates/core` | 纯 Rust/第三方库（wasm 只编译契约类型） | 禁止依赖 `gpui*`、`fullfold-bridge/app/cli/web` 或 `crate::{ui,app,platform,state}` |
+| L1 通道 | `crates/bridge`、`crates/cli` | 只允许依赖 `fullfold-core` | 禁止反向依赖 app/UI；CLI 不得依赖 bridge |
+| L2 桌面端 | `crates/app`：壳层 `platform/`、`bg/`、`state/`、`app/`、`update/`、`feedback/`；界面 `ui/` | 壳层可依赖 `fullfold-core`、`fullfold-bridge`、`gpui-kit` | `ui/**` 只经 `Backend` trait + `bg::Job/Msg` 收发，禁止直接写盘、起进程/联网、持有具体后端或自建 `Bg`、直接持久化设置（历史例外按 `scripts/layers_ratchet.json` 只降不涨） |
+| L3 前端资产 | `crates/web`、`extension/` | `web` 复用 `fullfold-app/core`；扩展只经本地桥 HTTP | `web` 禁止直接依赖 bridge/cli；扩展不直接访问磁盘图库 |
+
+仓库卫生门禁 `scripts/hygiene.py`（R1–R9）继续负责文件体量棘轮、裸 `Command::new`、`ui/` 平台条件、重复遮罩/域名表、私有视觉样式、假锚点与快捷键测试接线；`scripts/layers.py` 专注跨 crate 依赖方向与 `ui/` 绕过 `Backend`/`bg` 的越界，两者互补不重复。
+
 ## 2. 核心数据流
 
 1. **图库与剪藏持久化（单一真相源）**
-   - 磁盘真相源只有图库目录 `YYYY/YYYY-MM/<id>/item.json` 与 `files/` 原始文件；`.fullfold/index.db`（SQLite + FTS5，兼容旧 `.tuxia/`）与 `cache/thumbs/` 均属可删重建派生层。
+   - 磁盘真相源只有图库目录 `YYYY/YYYY-MM/<id>/item.json` 与 `files/` 原始文件；`.fullfold/index.db`（SQLite + FTS5，兼容旧 `.tuxia/`）与 `cache/thumbs/` 均属可删重建派生层。完整磁盘布局、schema 常量与迁移规则见 [本地磁盘格式](FORMAT.md)。
+   - `library.json` / `item.json` 写入经 `library.lock` 跨进程写事务（`library_txn.rs`）与原子写盘；新条目在 `staging/<id>/` 带 `owner.lock` 进程租约组装后发布，维护打开按租约与 7 天保守规则回收，`Fullfold::open_read_only` 跳过迁移与回收并在内存重建索引。
    - 本机文件夹 / Quiet / Obsidian 图片的 Fullfold 标签只记在库内 `.fullfold/external-tags.json`；四来源统一搜图的 SQLite + FTS5 索引在 `.fullfold/cache/external-search.db`（可删重建，只索引图片文件名、所属文件夹名、仓库名与 Fullfold 标签，Apple 照片不建索引，绝不写外部目录）。
    - UI 操作发出 `bg::Job` → `bg/mod.rs` 后台线程执行 `Backend` → 通过 `Msg` 与容量 1 唤醒通道回推 UI，绝不阻塞主线程。
 2. **浏览器捕获链路（扩展 ↔ 本地桥 ↔ 核心库）**
@@ -49,7 +61,7 @@
 
 | 目录 / 模块 | 职责 | 唯一真相源源码 | 按需专题文档 |
 |---|---|---|---|
-| `crates/core/src/` | 数据模型、库目录、SQLite/FTS5、缩略图、捕获、快照清洗、Quiet 导出/图库、视频管线 | `api.rs`、`capture.rs`、`index.rs`、`snapshot.rs` | `docs/CORE-API.md` |
+| `crates/core/src/` | 数据模型、库目录、SQLite/FTS5、缩略图、捕获、快照清洗、Quiet 导出/图库、视频管线、跨进程写事务与暂存租约 | `api.rs`、`capture.rs`、`index.rs`、`snapshot.rs`、`library_txn.rs`、`staging.rs` | `docs/CORE-API.md`、`docs/FORMAT.md` |
 | `crates/core/src/sites.rs` | 全仓 Rust 侧平台域名、展示名、防盗链 Referer 与视频平台识别 | `crates/core/src/sites.rs` | `AGENTS.md` |
 | `crates/core/src/config/` | `Edition`、`AppSettings`、配置/引擎目录、阅读排版常量与边界 | `crates/core/src/config/{edition,settings,paths,typography}.rs` | `AGENTS.md` |
 | `crates/bridge/src/` | 127.0.0.1 HTTP 桥、配对鉴权、v4 协议、载荷限额 | `crates/bridge/src/lib.rs`、`video.rs` | `extension/README.md` |
@@ -66,6 +78,10 @@
 | `skills/fullfold/` | AI 代理技能定义与更新检查脚本 | `skills/fullfold/SKILL.md`、`version.json` | `docs/AGENT_INSTALL.md` |
 | `release/`、`packaging/` | 版本资产登记表、Windows Inno Setup 安装脚本 | `release/version-assets.json`、`packaging/windows/fullfold.iss` | `docs/RELEASE-ASSETS.md` |
 | `scripts/`、`tools/perf/` | 卫生与棘轮、载荷/桥接契约、版本/许可门禁、双端打包、真窗口冒烟、万级基准 | `scripts/{hygiene,payload_limits,check}.py`、`hygiene_ratchet.json` | `CONTRIBUTING.md`、`docs/PERFORMANCE-BENCH.md` |
+| `scripts/layers.py`、`layers_ratchet.json` | 秒级分层依赖门禁与 `ui/` 历史例外基线（只降不涨） | `scripts/layers.py` | `CONTRIBUTING.md`、本文 |
+| `scripts/release_features.py`、`release_verify.py` | 发版特性白名单（禁 `gpui-driver`/`devtools`/`--all-features`，强制 `--locked`）与成品自检（端点/文案/资产/SHA256SUMS） | 同名脚本 | `docs/RELEASE.md` |
+| `scripts/shared_mock.py`、`shared-mock/` | 100% 合成中英文轻样本库（校验/重建/物化），供无焦点巡检、老库回环与官网试玩 | `shared-mock/.fullfold/library.json`、`scripts/shared_mock.py` | `shared-mock/README.md` |
+| `tools/harness/` | 无焦点 GUI 自动化测试脚手架（Phase 1：`gpui-driver` 剧本解析、隔离库复制、stdin 驱动与报告）；未传 `--library` 时默认自动复制 `shared-mock/` 到临时隔离工作区 | `tools/harness/run.py`、`scenarios/smoke.txt` | `tools/harness/README.md` |
 | `website/` | 官网下载页与 Wasm 演示托管（下载直链纳入版本资产检查） | `website/index.html` | `docs/RELEASE-ASSETS.md` |
 
 ## 4. 跨端不变量与防漂移门禁
@@ -77,3 +93,12 @@
 | 5 个工作区包、安装器、双份 README、官网直链、内置亮点版本一致 | `scripts/version_assets.py --check` | 升版 & 发版 |
 | 扩展独立版本与双版本隔离：manifest / package / package-lock 与已发布基线一致，开发构建（`build:dev`）写入开发名称、图标、固定开发公钥与 `version_name`（含产物内容短指纹），正式构建（`build:release`）去除全部开发标记，禁止跳号；`dist-dev` / `dist-release` 快照不入库 | `scripts/extension_version.py` + `scripts/hygiene.py` | 改扩展 & 发版 |
 | `THIRD_PARTY.md` 与 `Cargo.lock` / `package-lock.json` 一致 | `scripts/licences.py --check` | 改依赖 & 发版 |
+| 分层依赖方向与 `ui/` 不绕开 `Backend`/`bg`，历史例外只降不涨 | `scripts/layers.py` + `scripts/layers_ratchet.json` | 每次提交 & 发版（全部三档 `check.py`） |
+| 发版只启用生产默认特性（`default=[]`，禁 `gpui-driver`/`devtools`/`--all-features`，全部 `--locked`） | `scripts/release_features.py` | `check.py` 全部三档、`release.yml`、CI |
+| 最终二进制包含关键线上地址、发版说明非空含 tag、资产命名/数量与 `SHA256SUMS.txt` 一致 | `scripts/release_verify.py` | 打包脚本、`release.yml`、`check.py --full` |
+| 合成轻样本库结构/哈希/体积与中英文覆盖合法 | `scripts/shared_mock.py --check` | `check.py` 全部三档、CI |
+
+## 5. 检查与文档路由
+
+- 三档检查入口 `scripts/check.py`：`--dev`（日常几十秒快检：轻检查 + 受影响 crate 快检）、默认（推送前：轻检查 + 变更影响面及反向依赖 `--all-targets`）、`--full`（发版前：`cargo test --workspace --locked` + wasm 门禁 + 扩展三步 + 本机 dist 成品自检）；`--fast` 为 `--dev` 兼容别名。
+- 文档路由：格式真相源 [FORMAT.md](FORMAT.md)｜发版手册 [RELEASE.md](RELEASE.md)｜核心契约 [CORE-API.md](CORE-API.md)｜设计规范 [design/DESIGN_SYSTEM.md](design/DESIGN_SYSTEM.md)、[design/COMPONENTS.md](design/COMPONENTS.md)、[design/FOCUS_AND_SHORTCUTS.md](design/FOCUS_AND_SHORTCUTS.md)｜构建与门禁 [CONTRIBUTING.md](../CONTRIBUTING.md)｜性能 [PERFORMANCE-BENCH.md](PERFORMANCE-BENCH.md)。
