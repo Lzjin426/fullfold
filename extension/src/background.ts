@@ -34,7 +34,8 @@ import {
   loadToken,
   loadVideoCookieConsent,
   mutateOfflineQueue,
-  recordOfflineFailures,
+  completeOfflineQueueItem,
+  failOfflineQueueItem,
   saveLastResult,
   saveOfflineQueue,
   saveVideoCookieConsent,
@@ -689,7 +690,7 @@ async function runFlushOfflineQueue(options: { manual?: boolean }): Promise<Flus
     } else {
       // 离线期间可能换了桌面端版本：按当前健康能力适配，旧端转码并如实提示降级。
       const adapted = adaptPayloadForReceiver(item.payload as CapturePayload, probe.health);
-      res = await sendCapture(probe.port, token, adapted.payload);
+      res = await sendCapture(probe.port, token, adapted.payload, item.requestId);
       // 旧端返回重复条目时并未实际写入转换后的文件，不能提示已转换保存。
       const acceptedNew =
         'report' in res && ((res as { report?: CaptureReport }).report?.accepted ?? 0) > 0;
@@ -704,18 +705,19 @@ async function runFlushOfflineQueue(options: { manual?: boolean }): Promise<Flus
       if (item.route !== 'video' && 'report' in res) {
         const plan = planOfflineCapture(item.payload as CapturePayload, (res as { report?: CaptureReport }).report);
         if (plan.status === 'resolved') {
-          // 先确认主体已入库，再按 ID 移除；期间新入队任务保留在存储中。
-          await removeOfflineQueueItem(item.id);
-          synced += 1;
-          if (plan.failures.length > 0) {
-            // 文章已入库但个别配图失败等：主体可移除，但失败项与原因必须留存记录。
-            const entries = plan.failures.map((failure) => ({
-              label: failure.url ? `${item.label} · ${failure.url}` : item.label,
-              reason: failure.reason,
-            }));
-            permanent.push(...entries);
-            await recordOfflineFailures(entries);
+          // 先确认主体已入库；移除队列项与记录残余失败摘要必须在同一存储事务里完成。
+          const entries = plan.failures.map((failure) => ({
+            label: failure.url ? `${item.label} · ${failure.url}` : item.label,
+            reason: failure.reason,
+          }));
+          try {
+            await completeOfflineQueueItem(item.id, entries);
+          } catch (error) {
+            console.warn(`offline complete persist failed id=${item.id}: ${String(error)}`);
+            break;
           }
+          synced += 1;
+          if (entries.length > 0) permanent.push(...entries);
           continue;
         }
         // HTTP 200 不等于已入库：失败/未确认/混合结果都不能清掉整条记录。
@@ -744,7 +746,7 @@ async function runFlushOfflineQueue(options: { manual?: boolean }): Promise<Flus
       continue;
     }
     if (res.code === 'unauthorized') {
-      await clearToken(edition);
+      await clearToken(edition, token);
       break;
     }
     if (res.code === 'no_library') {
@@ -755,12 +757,16 @@ async function runFlushOfflineQueue(options: { manual?: boolean }): Promise<Flus
     if (isRetryLater(res.code)) {
       break;
     }
-    // 真正不可恢复：进失败列表，用户仍能看到标签并手动重存。
+    // 真正不可恢复：原子移入失败状态并保留可恢复载荷；写盘失败时保留原队列项。
     if (isPermanentFailure(res.code)) {
-      await removeOfflineQueueItem(item.id);
       const entry = { label: item.label, reason: res.message };
+      try {
+        await failOfflineQueueItem(item, res.message);
+      } catch (error) {
+        console.warn(`offline failure persist failed id=${item.id}: ${String(error)}`);
+        break;
+      }
       permanent.push(entry);
-      await recordOfflineFailures([entry]);
     }
   }
   const remaining = (await loadOfflineQueue()).length;
@@ -893,7 +899,8 @@ async function deliverPayload(
     loadToken,
     probeBridge,
     sendCapture,
-    enqueueOffline,
+    enqueueOffline: (payload, label, requestId) =>
+      enqueueOffline(payload, label, 'capture', { requestId }),
     afterQueue: scheduleOfflineAlarmIfNeeded,
     clearToken,
     checkLimits: checkPayloadLimits,
@@ -964,11 +971,21 @@ function videoOfflineQueued(
   // 离线只保留元数据用于之后登记：去掉 auto_download，恢复联网后不擅自启动下载或安装。
   const queued: VideoCapturePayload = { ...payload };
   delete queued.auto_download;
-  return enqueueOffline(queued, label, 'video', { videoSessionAllowed }).then(() => ({
-    ok: true,
-    outcome: 'queued' as const,
-    message: t('已暂存，打开 Fullfold 后自动登记（不自动下载）'),
-  }));
+  return enqueueOffline(queued, label, 'video', { videoSessionAllowed }).then(
+    () => ({
+      ok: true,
+      outcome: 'queued' as const,
+      message: t('已暂存，打开 Fullfold 后自动登记（不自动下载）'),
+    }),
+    (error) => {
+      const detail = error instanceof Error ? error.message : String(error);
+      return {
+        ok: false,
+        outcome: 'failed' as const,
+        message: detail || t('离线暂存失败：本地存储空间不足，请先打开桌面端或清理空间后重试。'),
+      };
+    },
+  );
 }
 
 /** content script 拖拽视频松手：只提交被拖动的单个视频，登记后请求桌面端立即下载。 */
@@ -1053,7 +1070,7 @@ async function handleSavePageVideoMessage(
         return await videoOfflineQueued(payload, t('已存视频'), sessionSourceAllowed);
       }
       if (result.code === 'unauthorized') {
-        await clearToken(edition);
+        await clearToken(edition, token);
         const notice = unpairedNotice();
         return { ok: false, outcome: 'failed', message: notice.sub ? `${notice.title}：${notice.sub}` : notice.title };
       }

@@ -66,11 +66,37 @@ export function videoTag(video: { id: string; poster?: string | null }): string 
   return `<video data-ff-id="${escapeTagAttr(video.id)}"${poster}></video>`;
 }
 
+/**
+ * 稳定来源身份：取平台 + 媒体/封面 URL 的 origin+pathname（丢弃会轮换的签名查询串）。
+ * 认不出可稳定定位的地址时返回 undefined，绝不用出场顺序冒充身份。
+ */
+export function videoSourceKey(video: {
+  mediaUrl?: string;
+  poster?: string;
+  platform?: VideoPlatform;
+}): string | undefined {
+  const raw = isHttpMediaUrl(video.mediaUrl)
+    ? video.mediaUrl.trim()
+    : isHttpMediaUrl(video.poster)
+      ? video.poster.trim()
+      : '';
+  if (!raw) return undefined;
+  try {
+    const url = new URL(raw);
+    return `${video.platform ?? ''}:${url.origin}${url.pathname}`;
+  } catch {
+    return undefined;
+  }
+}
+
 /** 提取层 → 载荷：非 http(s) 直链/封面与超大 base64 封面一律剥离，最多 24 条。 */
 export function toAttachedVideoItems(videos: readonly ExtractedVideo[]): AttachedVideoItem[] {
-  return videos.slice(0, MAX_ARTICLE_VIDEOS).map((video) => ({
-    id: stripControlChars(video.id),
-    page_url: stripControlChars(video.pageUrl),
+  return videos.slice(0, MAX_ARTICLE_VIDEOS).map((video) => {
+    const sourceKey = videoSourceKey(video);
+    return {
+      id: stripControlChars(video.id),
+      ...(sourceKey ? { source_key: stripControlChars(sourceKey) } : {}),
+      page_url: stripControlChars(video.pageUrl),
     ...(isHttpMediaUrl(video.mediaUrl)
       ? { media_url: stripControlChars(video.mediaUrl.trim()) }
       : {}),
@@ -91,6 +117,7 @@ export function toAttachedVideoItems(videos: readonly ExtractedVideo[]): Attache
     ...(Number.isFinite(video.expectedBytes) && (video.expectedBytes ?? 0) > 0
       ? { expected_bytes: Math.round(video.expectedBytes as number) }
       : {}),
-    ...(video.isGif ? { is_gif: true } : {}),
-  }));
+      ...(video.isGif ? { is_gif: true } : {}),
+    };
+  });
 }

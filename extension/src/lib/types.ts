@@ -91,8 +91,10 @@ export interface ArticlePayloadImage {
  * `id` 与正文里的 `<video data-ff-id="v1">` 一一对应；视频字节仍由桌面端按需下载。
  */
 export interface AttachedVideoItem {
-  /** "v1", "v2", ...（条目内唯一）。 */
+  /** "v1", "v2", ...（条目内唯一，只负责排版与标签引用）。 */
   id: string;
+  /** 稳定来源身份（平台 + 规范化媒体/封面路径）；桌面端重抓按它匹配，不按顺序。 */
+  source_key?: string;
   /** 视频所在精确原页（X 长串可精确到对应子推文的 status URL）。 */
   page_url: string;
   /** 有效 http(s) 直链；页面临时地址（blob: 等）一律缺省。 */

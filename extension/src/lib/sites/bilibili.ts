@@ -136,6 +136,24 @@ function cleanCanonical(url: string): string {
   }
 }
 
+/**
+ * 视频页规范地址：保留业务参数 `p`（正整数分 P）作为稳定标识，剥离追踪/回跳参数与 hash。
+ * 不再用通用的 cleanCanonical 把 p 一起删掉，否则不同分 P 会塌成同一来源地址。
+ */
+function cleanVideoCanonical(url: string): string {
+  try {
+    const u = new URL(url);
+    const rawP = u.searchParams.get('p')?.trim() ?? '';
+    const page = /^[1-9]\d{0,3}$/.test(rawP) ? rawP : null;
+    u.search = '';
+    u.hash = '';
+    if (page) u.searchParams.set('p', page);
+    return u.href;
+  } catch {
+    return url.split('#')[0];
+  }
+}
+
 const BILI_EXCLUDED =
   'bili-comments, .comment, .comment-wrapper, #comment, #commentapp, .rec-list, .recommend-list-v1, ' +
   // 专栏浮动目录不是正文：即使新布局把它塞进正文容器，也不能进入纯净阅读。
@@ -407,7 +425,7 @@ function renderVideoPage(
 
   const video: ExtractedVideo = {
     id: 'v1',
-    pageUrl: cleanCanonical(url),
+    pageUrl: cleanVideoCanonical(url),
     platform: 'bilibili',
     ...(poster ? { poster } : {}),
     ...(durationMs ? { durationMs } : {}),
@@ -430,7 +448,7 @@ function renderVideoPage(
     inlineImages: [],
     videos: [video],
     wordCount: markdown.length,
-    sourceUrl: cleanCanonical(url),
+    sourceUrl: cleanVideoCanonical(url),
   };
 }
 

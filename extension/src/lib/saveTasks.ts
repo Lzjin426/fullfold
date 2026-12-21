@@ -26,6 +26,7 @@ import { captureBestSiteIcon, defaultSiteIconUrl } from './siteIcon';
 import { captureAuthorAvatar } from './authorAvatar';
 import {
   clearToken,
+  createCaptureRequestId,
   enqueueOffline,
   loadToken,
   loadVideoCookieConsent,
@@ -33,7 +34,7 @@ import {
   VIDEO_AUTO_SESSION_KEY,
 } from './session';
 import { extractArticleFromTab } from './tabExtract';
-import type { CapturePayload, CaptureReport, VideoPlatform } from './types';
+import type { CapturePayload, CaptureReport, VideoCapturePayload, VideoPlatform } from './types';
 import { VIDEO_SESSION_PLATFORMS } from './types';
 import { editionOf } from './edition';
 import {
@@ -172,6 +173,26 @@ interface Delivered {
   /** 是否需要提示重新配对 / 打开软件等（由 announce 已发）。 */
 }
 
+async function safeEnqueue(
+  task: SaveTask,
+  payload: CapturePayload | VideoCapturePayload,
+  hooks: SaveTaskHooks,
+  route: 'capture' | 'video',
+  options: { requestId?: string; videoSessionAllowed?: boolean } = {},
+): Promise<{ ok: true; count: number } | { ok: false; reason: string }> {
+  try {
+    const count = await enqueueOffline(payload, task.label, route, options);
+    await hooks.afterQueue();
+    return { ok: true, count };
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    const reason =
+      detail || t('离线暂存失败：本地存储空间不足，请先打开桌面端或清理空间后重试。');
+    await hooks.announce(captureFailureNotice(reason), reason, false, task.tabId);
+    return { ok: false, reason };
+  }
+}
+
 /**
  * 统一投递：未配对 / 桥未开 / 网络中断时进离线队列；4xx 不可恢复错误原样返回。
  * 成功与失败的「系统级」提示也在这里发出，保证弹窗关闭时用户仍能看到反馈。
@@ -189,6 +210,7 @@ async function deliverCapture(
     return { outcome: 'failed', error: reason };
   }
   if (hooks.isCancelled()) return { outcome: 'cancelled' };
+  const requestId = createCaptureRequestId();
 
   const probe = await probeBridge();
   if (!probe.ok) {
@@ -198,12 +220,12 @@ async function deliverCapture(
       await hooks.announce(notice, tf('{0}：{1}', notice.title, notice.sub ?? ''), false, task.tabId);
       return { outcome: 'failed', error: notice.sub };
     }
-    const count = await enqueueOffline(payload, task.label);
-    await hooks.afterQueue();
-    const notice = offlineQueuedNotice(count);
+    const queued = await safeEnqueue(task, payload, hooks, 'capture', { requestId });
+    if (!queued.ok) return { outcome: 'failed', error: queued.reason };
+    const notice = offlineQueuedNotice(queued.count);
     if (queuedNote) notice.sub = `${notice.sub} ${queuedNote}`;
     await hooks.announce(notice, tf('{0}：{1}', notice.title, notice.sub ?? ''), false, task.tabId);
-    return { outcome: 'queued', queuedCount: count };
+    return { outcome: 'queued', queuedCount: queued.count };
   }
 
   const edition = editionOf(probe.health);
@@ -217,18 +239,18 @@ async function deliverCapture(
   if (hooks.isCancelled()) return { outcome: 'cancelled' };
   progress(hooks, task, t('正在发送到 Fullfold…'), t('内容正在写入本地图库。'), 0.9);
   const adapted = adaptPayloadForReceiver(payload, probe.health);
-  const result = await sendCapture(probe.port, token, adapted.payload);
+  const result = await sendCapture(probe.port, token, adapted.payload, requestId);
   if (!result.ok) {
     if (result.code === 'network_error' || result.code === 'not_running') {
-      const count = await enqueueOffline(payload, task.label);
-      await hooks.afterQueue();
-      const notice = offlineQueuedNotice(count);
+      const queued = await safeEnqueue(task, payload, hooks, 'capture', { requestId });
+      if (!queued.ok) return { outcome: 'failed', error: queued.reason };
+      const notice = offlineQueuedNotice(queued.count);
       if (queuedNote) notice.sub = `${notice.sub} ${queuedNote}`;
       await hooks.announce(notice, tf('{0}：{1}', notice.title, notice.sub ?? ''), false, task.tabId);
-      return { outcome: 'queued', queuedCount: count };
+      return { outcome: 'queued', queuedCount: queued.count };
     }
     if (result.code === 'unauthorized') {
-      await clearToken(edition);
+      await clearToken(edition, token);
       const notice = unpairedNotice();
       await hooks.announce(notice, tf('{0}：{1}', notice.title, notice.sub ?? ''), false, task.tabId);
       return { outcome: 'failed', error: notice.sub };
@@ -669,15 +691,17 @@ async function runVideoTask(task: VideoSaveTask, hooks: SaveTaskHooks): Promise<
       await hooks.announce(notice, tf('{0}：{1}', notice.title, notice.sub ?? ''), false, task.tabId);
       return finish(hooks, task, { outcome: 'failed', title: t('保存视频失败'), detail: notice.sub ?? '' });
     }
-    const count = await enqueueOffline(payload, task.label, 'video', { videoSessionAllowed: sessionSourceAllowed });
-    await hooks.afterQueue();
-    const notice = offlineQueuedNotice(count);
+    const queued = await safeEnqueue(task, payload, hooks, 'video', { videoSessionAllowed: sessionSourceAllowed });
+    if (!queued.ok) {
+      return finish(hooks, task, { outcome: 'failed', title: t('保存视频失败'), detail: queued.reason });
+    }
+    const notice = offlineQueuedNotice(queued.count);
     notice.sub = tf('{0} 视频只暂存信息，打开桌面端后自动登记。', notice.sub);
     await hooks.announce(notice, tf('{0}：{1}', notice.title, notice.sub ?? ''), false, task.tabId);
     return finish(hooks, task, {
       outcome: 'queued',
       title: t('已先暂存到离线队列'),
-      detail: tf('共 {0} 条待同步，桌面端恢复后会自动登记视频。', count),
+      detail: tf('共 {0} 条待同步，桌面端恢复后会自动登记视频。', queued.count),
     });
   }
 
@@ -693,19 +717,21 @@ async function runVideoTask(task: VideoSaveTask, hooks: SaveTaskHooks): Promise<
   const result = await sendVideoCapture(probe.port, token, payload);
   if (!result.ok) {
     if (result.code === 'network_error' || result.code === 'not_running') {
-      const count = await enqueueOffline(payload, task.label, 'video', { videoSessionAllowed: sessionSourceAllowed });
-      await hooks.afterQueue();
-      const notice = offlineQueuedNotice(count);
+      const queued = await safeEnqueue(task, payload, hooks, 'video', { videoSessionAllowed: sessionSourceAllowed });
+      if (!queued.ok) {
+        return finish(hooks, task, { outcome: 'failed', title: t('保存视频失败'), detail: queued.reason });
+      }
+      const notice = offlineQueuedNotice(queued.count);
       notice.sub = tf('{0} 视频只暂存信息，打开桌面端后自动登记。', notice.sub);
       await hooks.announce(notice, tf('{0}：{1}', notice.title, notice.sub ?? ''), false, task.tabId);
       return finish(hooks, task, {
         outcome: 'queued',
         title: t('连接中断，已先暂存到离线队列'),
-        detail: tf('共 {0} 条待同步，桌面端恢复后会自动登记视频。', count),
+        detail: tf('共 {0} 条待同步，桌面端恢复后会自动登记视频。', queued.count),
       });
     }
     if (result.code === 'unauthorized') {
-      await clearToken(edition);
+      await clearToken(edition, token);
       const notice = unpairedNotice();
       await hooks.announce(notice, tf('{0}：{1}', notice.title, notice.sub ?? ''), false, task.tabId);
       return finish(hooks, task, { outcome: 'failed', title: t('保存视频失败'), detail: notice.sub ?? '' });
@@ -730,7 +756,7 @@ async function runVideoTask(task: VideoSaveTask, hooks: SaveTaskHooks): Promise<
       sessionNote = t('没有转交登录状态，部分视频可能下载失败。');
     }
   }
-  // 桥的 202 只是受理（桌面端异步写入图库）：这里只确认已提交，不提前宣称已保存。
+  // 桥只在桌面端完成登记落盘后才回 202；失败会返回可重试错误并保留离线队列。
   const submittedTitle = t('视频信息已提交到 Fullfold');
   const detailText =
     sessionNote || t('正在写入剪藏栏；完成情况以桌面端提示为准，写入后可下载或本地播放。');

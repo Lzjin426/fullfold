@@ -2365,5 +2365,17 @@
     "v10DisconnectedRepair": {
         "message": "当前浏览器已断开连接，请重新连接 {0}。",
         "description": "Disconnect browser pairing"
+    },
+    "offlineQueueFailedPrefix": {
+        "message": "离线暂存失败：本地存储空间不足，请先打开桌面端或清理空间后重试。",
+        "description": "Offline queue and Zhihu identity recovery"
+    },
+    "offlineQueueStorageFailed": {
+        "message": "离线暂存失败：本地存储空间不足或不可写（{0}），请稍后重试或先打开桌面端。",
+        "description": "Offline queue and Zhihu identity recovery"
+    },
+    "zhihuAnswerIdentityUnconfirmed": {
+        "message": "没能确认目标回答的身份（可能页面结构变化或回答未加载），请稍后重试。",
+        "description": "Offline queue and Zhihu identity recovery"
     }
 }
