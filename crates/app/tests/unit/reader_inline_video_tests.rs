@@ -420,7 +420,7 @@ fn video_poster_isolation_and_height_clamping() {
 #[::core::prelude::v1::test]
 fn b1_selection_popover_does_not_occlude_without_pending_selection() {
     use crate::ui::reader_pane::ReaderViewMode;
-    // 无选区时即便刚发生 mouse_up 写入 sel_popover_pos，也绝不能判定为遮挡而秒杀原位视频。
+    // 无选区时即便刚发生 mouse_up，也绝不能判定为遮挡而秒杀原位视频。
     assert!(!crate::AppView::selection_popover_occludes(
         ReaderViewMode::Clean,
         false
@@ -1383,4 +1383,15 @@ fn macos_native_frame_and_mask_conversion_keep_top_bar_and_bottom_edge_flush() {
         ),
         None
     );
+}
+
+#[::core::prelude::v1::test]
+fn inline_stage_stays_opaque_and_dark_under_native_player() {
+    let stage = crate::palette::inline_video_stage();
+    assert_eq!(stage.a, 1.);
+    assert!(stage.l < 0.15);
+    let source = include_str!("../../src/ui/reader_video.rs");
+    let stage_body = source.split("let mut stage = div()").nth(1).unwrap().split(".on_mouse_down").next().unwrap();
+    assert!(stage_body.contains(".bg(crate::palette::inline_video_stage())"));
+    assert!(!stage_body.contains("p.canvas"));
 }

@@ -482,7 +482,8 @@ fn render_video_block(
         .relative()
         .w_full()
         .h(px(snap.block_h))
-        .bg(if playing_inline { p.canvas } else { rgb(0x14161b).into() })
+        // 原生首帧到达前和子像素边缘都露出同一块静息舞台。
+        .bg(crate::palette::inline_video_stage())
         .overflow_hidden()
         .on_mouse_down(MouseButton::Right, move |ev: &MouseDownEvent, _, cx| {
             cx.stop_propagation();
