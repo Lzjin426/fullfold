@@ -1,0 +1,22 @@
+{
+  "id": "cap_anomaly_corrupt_0001",
+  "title": "meta 表损坏样本",
+  "note": "",
+  "tags": [
+    "anomaly"
+  ],
+  "folders": [],
+  "favorite": false,
+  "added_at": "2025-08-02T08:00:00Z",
+  "original_filename": "meta-corrupt.png",
+  "ext": "png",
+  "bytes": 70,
+  "width": 1,
+  "height": 1,
+  "sha256": "81e814bea7364b5eaae321c87209892be43de20004e0318b6188d6d39c55a092",
+  "palette": [
+    "#D9483B"
+  ],
+  "schema_version": 1,
+  "status": "filed"
+}

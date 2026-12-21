@@ -1,0 +1,27 @@
+{
+  "id": "cap_d_v13_live_0001",
+  "title": "旧版实况照片",
+  "note": "伴生视频配对",
+  "tags": [
+    "legacy",
+    "live"
+  ],
+  "folders": [
+    "fld_d_v13_gallery"
+  ],
+  "favorite": false,
+  "added_at": "2025-06-01T11:00:00Z",
+  "original_filename": "legacy-live.png",
+  "ext": "png",
+  "bytes": 70,
+  "width": 1,
+  "height": 1,
+  "sha256": "ec643b38c8bdaa10d9460deb46d42d0fb815c1852472106cc78ddccadcf94058",
+  "palette": [
+    "#2563EB"
+  ],
+  "schema_version": 1,
+  "status": "filed",
+  "is_live_photo": true,
+  "live_photo_video": "files/live.mov"
+}

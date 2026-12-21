@@ -1,0 +1,32 @@
+{
+  "id": "cap_c_v12_image_0001",
+  "title": "旧版旧色板图",
+  "note": "旧版主色版本为 0",
+  "tags": [
+    "legacy",
+    "green"
+  ],
+  "folders": [],
+  "favorite": false,
+  "added_at": "2025-05-02T10:00:00Z",
+  "original_filename": "legacy-palette.png",
+  "ext": "png",
+  "bytes": 70,
+  "width": 1,
+  "height": 1,
+  "sha256": "982d1fd7c4caccc2ead1ec45bd14ca9aa5245c0846e3735195bd1df6c464c7d7",
+  "palette": [
+    "#D9483B"
+  ],
+  "schema_version": 1,
+  "status": "filed",
+  "image_notes": [
+    {
+      "id": "mn_c_v12_001",
+      "x": 0.25,
+      "y": 0.75,
+      "text": "旧版自由标注：甲板细节",
+      "created_at": 1730000002000
+    }
+  ]
+}

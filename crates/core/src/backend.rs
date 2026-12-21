@@ -94,12 +94,14 @@ impl Fullfold {
         let needs_rebuild = !existed || index.is_dirty()?;
         if needs_rebuild {
             let scanned = index::scan(&root);
+            ensure_no_future_item_schema(&root, scanned.failed)?;
             index.rebuild(&scanned.items, &mut |_, _, _| {})?;
         }
         // 旧版拆分的「静态图 + 伴生 MOV」两条素材自动合并为一条实况（迁移前备份索引）。
         let live_candidates = index.live_photo_candidates()?;
         if crate::live_photo::migrate_split_live_photos(&root, &live_candidates)? > 0 {
             let scanned = index::scan(&root);
+            ensure_no_future_item_schema(&root, scanned.failed)?;
             index.rebuild(&scanned.items, &mut |_, _, _| {})?;
         }
 
@@ -302,6 +304,18 @@ pub(crate) struct Located {
     pub dir: PathBuf,
     pub trashed: bool,
     pub row: IndexedRow,
+}
+
+/// 扫描出现失败条目时核对是否含未来版本 `item.json`：是则拒开，普通坏条目仍跳过。
+fn ensure_no_future_item_schema(root: &Path, failed: usize) -> Result<()> {
+    if failed > 0
+        && let Some(detail) = crate::model::future_item_schema(root)
+    {
+        return Err(CoreError::Unsupported(format!(
+            "资料库包含更高版本的条目，请升级 Fullfold：{detail}"
+        )));
+    }
+    Ok(())
 }
 
 fn search_tokens(text: &str) -> Vec<String> {
@@ -1808,6 +1822,7 @@ impl Backend for Fullfold {
     fn rescan(&self, progress: &mut dyn FnMut(ImportProgress)) -> Result<()> {
         let _guard = self.write_guard()?;
         let scanned = index::scan(&self.root);
+        ensure_no_future_item_schema(&self.root, scanned.failed)?;
         let failed = scanned.failed;
         let mut db = self.db()?;
         let insert_failed = db.rebuild(&scanned.items, &mut |done, total, current| {

@@ -1,0 +1,21 @@
+{
+  "id": "cap_a_v6_trash_0001",
+  "title": "早期版本回收站图",
+  "note": "只应出现在回收站",
+  "tags": [
+    "trashedlegacy"
+  ],
+  "folders": [],
+  "favorite": false,
+  "added_at": "2024-02-11T08:00:00Z",
+  "original_filename": "legacy-gray.png",
+  "ext": "png",
+  "bytes": 70,
+  "width": 1,
+  "height": 1,
+  "sha256": "1efc831f8ea71eae240f32cdc0a142281755b6c6bff33903a68dd249fe530dae",
+  "palette": [
+    "#808080"
+  ],
+  "deleted_at": "2024-02-12T00:00:00Z"
+}

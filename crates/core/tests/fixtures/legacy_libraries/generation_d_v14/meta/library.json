@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "id": "lib_legacy_d_v14",
+  "name": "Legacy Generation D (v14)",
+  "folders": [
+    {
+      "id": "fld_d_v14_gallery",
+      "name": "现代图库",
+      "parent": null,
+      "scope": "gallery"
+    },
+    {
+      "id": "fld_d_v14_clips",
+      "name": "现代剪藏",
+      "parent": null,
+      "scope": "clips"
+    }
+  ],
+  "clip_tags": [
+    "现代剪藏标签"
+  ],
+  "gallery_tags": [
+    "现代图库标签"
+  ]
+}
