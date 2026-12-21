@@ -238,6 +238,7 @@ impl DemoBackend {
 }
 
 mod backend;
+mod storage_ops;
 mod builtin;
 mod builtin_en;
 pub(crate) mod showcase;

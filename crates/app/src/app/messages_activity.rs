@@ -705,11 +705,6 @@ impl AppView {
                     }
                 }
             }
-            Msg::StorageUsage(result) => {
-                self.storage_pending = false;
-                if let Ok(usage) = result { self.storage_usage = Some(usage); }
-                cx.notify();
-            }
             Msg::Thumb {
                 id,
                 px,

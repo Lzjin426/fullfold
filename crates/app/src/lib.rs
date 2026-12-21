@@ -20,6 +20,7 @@ mod clipboard;
 #[cfg(not(target_family = "wasm"))]
 mod clipboard_image;
 mod clipboard_text;
+mod crash_report;
 mod color_space;
 #[cfg(feature = "devtools")]
 mod devtools;
@@ -292,9 +293,13 @@ pub(crate) struct AppView {
     pub updates: state::update::UpdateState,
     /// 设置 → 意见反馈草稿、提交回执与「我的反馈」缓存。
     pub feedback: state::feedback::FeedbackState,
-    /// 「存储与数据」页只读磁盘占用（图片 / 剪藏 / 缓存 / 其余）。
-    pub storage_usage: Option<fullfold_core::storage_usage::StorageUsage>,
+    /// 「存储与数据」页只读磁盘占用明细（方案 A）。
+    pub storage_usage: Option<fullfold_core::DiskSpaceReport>,
     pub storage_pending: bool,
+    /// 「存储与数据」页：明细展开、安全清理在途与危险二次确认状态。
+    pub storage: state::storage::StorageUiState,
+    /// 启动闪退兜底：待用户选择是否发送的最近一次崩溃摘要。
+    pub crash: state::crash::CrashNoticeState,
     /// 「连接」页 Quiet.md 目标卡片是否展开配置。
     /// 连接与 Agent 页探测缓存：Quiet CLI 与自带 fullfold-cli（避免每帧扫 PATH）。
     pub quiet_bin_cache: Option<Option<PathBuf>>,
@@ -438,6 +443,9 @@ impl AppView {
                 request_id,
                 snapshot,
             ),
+            msg @ (Msg::StorageUsage { .. }
+            | Msg::StorageSafeCleanDone { .. }
+            | Msg::StorageReleaseDone { .. }) => self.handle_storage_message(msg, cx),
             msg @ (Msg::Opened(..)
             | Msg::Query { .. }
             | Msg::ExternalSearchResults { .. }
@@ -576,7 +584,6 @@ impl AppView {
             | Msg::CopyReady { .. }
             | Msg::Notice(..)
             | Msg::Rescanned(..)
-            | Msg::StorageUsage(..)
             | Msg::BodyBackfillDone { .. }
             | Msg::PaletteBackfillDone { .. }
             | Msg::RecapturePrompt { .. }
@@ -748,3 +755,7 @@ mod apple_photos_video_tests;
 #[cfg(test)]
 #[path = "../tests/unit/flicker_space_switch_tests.rs"]
 mod flicker_space_switch_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/disk_space_ui_tests.rs"]
+mod disk_space_ui_tests;

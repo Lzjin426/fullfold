@@ -18,11 +18,39 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use web_time::{SystemTime, UNIX_EPOCH};
 
+/// 单个日志文件大小上限：超过后轮转为 `fullfold.log.1`（仅保留一份旧日志）。
+pub(crate) const LOG_MAX_BYTES: u64 = 5 * 1024 * 1024;
+
 struct Logger {
-    file: File,
+    path: PathBuf,
+    file: Option<File>,
 }
 
 static LOGGER: OnceLock<Mutex<Logger>> = OnceLock::new();
+
+fn rotated_log_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(".1");
+    PathBuf::from(name)
+}
+
+/// 日志超过 `max_bytes` 时单次轮转到 `fullfold.log.1`；返回是否发生轮转。
+pub(crate) fn rotate_log_at(path: &Path, max_bytes: u64) -> std::io::Result<bool> {
+    let len = match fs::metadata(path) {
+        Ok(meta) => meta.len(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if len <= max_bytes {
+        return Ok(false);
+    }
+    let rotated = rotated_log_path(path);
+    if rotated.exists() {
+        let _ = fs::remove_file(&rotated);
+    }
+    fs::rename(path, &rotated)?;
+    Ok(true)
+}
 
 /// 写一行日志；初始化失败时静默丢弃（日志不能反过来拖垮启动）。
 pub(crate) fn line(level: &str, message: &str) {
@@ -30,7 +58,23 @@ pub(crate) fn line(level: &str, message: &str) {
         return;
     };
     if let Ok(mut guard) = logger.lock() {
-        let _ = append_line(&mut guard.file, level, message);
+        let oversized = guard
+            .file
+            .as_ref()
+            .and_then(|file| file.metadata().ok())
+            .is_some_and(|meta| meta.len() > LOG_MAX_BYTES);
+        if oversized {
+            guard.file.take();
+            let _ = rotate_log_at(&guard.path, LOG_MAX_BYTES);
+            guard.file = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&guard.path)
+                .ok();
+        }
+        if let Some(file) = guard.file.as_mut() {
+            let _ = append_line(file, level, message);
+        }
     }
 }
 
@@ -131,14 +175,22 @@ fn default_dir_for(
 fn init_at(dir: &Path) -> std::io::Result<PathBuf> {
     fs::create_dir_all(dir)?;
     let path = dir.join("fullfold.log");
+    let _ = rotate_log_at(&path, LOG_MAX_BYTES);
     let file = OpenOptions::new().create(true).append(true).open(&path)?;
-    let _ = LOGGER.set(Mutex::new(Logger { file }));
+    let _ = LOGGER.set(Mutex::new(Logger {
+        path: path.clone(),
+        file: Some(file),
+    }));
     Ok(path)
 }
 
 fn install_panic_hook(path: PathBuf) {
     let previous = panic::take_hook();
     panic::set_hook(Box::new(move |info| {
+        // 顺手落盘脱敏结构化摘要（仅 6 字段）；日志与摘要任一失败都不影响原钩子。
+        if let Some(dir) = path.parent() {
+            crate::crash_report::record_panic(dir, info);
+        }
         append_panic(&path, info);
         previous(info);
     }));
@@ -146,6 +198,7 @@ fn install_panic_hook(path: PathBuf) {
 
 /// 把 panic 的线程名、位置与载荷追加到指定日志文件。
 pub(crate) fn append_panic(path: &Path, info: &PanicHookInfo<'_>) {
+    let _ = rotate_log_at(path, LOG_MAX_BYTES);
     let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) else {
         return;
     };
@@ -185,7 +238,7 @@ fn append_line(file: &mut File, level: &str, message: &str) -> std::io::Result<(
 }
 
 /// UTC 时间戳（秒级），不引入 chrono 等依赖。
-fn timestamp_utc() -> String {
+pub(crate) fn timestamp_utc() -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -212,6 +265,10 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     (if m <= 2 { y + 1 } else { y }, m as u32, d as u32)
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/log_rotation_tests.rs"]
+mod log_rotation_tests;
 
 #[cfg(test)]
 mod tests {

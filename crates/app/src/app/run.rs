@@ -18,6 +18,7 @@ pub fn run_desktop() {
     }
     // 最早阶段落盘日志：Windows GUI 子系统没有控制台，闪退只能靠这里留痕。
     logging::install();
+    crash_report::store_pending(crash_report::begin_session(&logging::log_dir()));
     boot_perf::start();
     // 开发版 / 正式版身份：影响名称、系统标识、端口段、自动更新，以及配置/日志目录
     // （正式版 `fullfold` 不变，开发版 `fullfold-dev` 完全隔离）。
@@ -61,6 +62,7 @@ pub fn run_desktop() {
         })
         .detach();
     });
+    crash_report::end_session(&logging::log_dir());
 }
 
 struct OpeningMainWindow;

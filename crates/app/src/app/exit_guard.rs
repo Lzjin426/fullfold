@@ -496,6 +496,7 @@ impl AppView {
     pub(crate) fn finalize_app_quit_cleanup(&mut self) {
         self.cancel_apple_auto_requests();
         self.flush_pending_window_bounds();
+        crate::crash_report::end_session(&crate::logging::log_dir());
     }
 
     /// 根捕获/冒泡共用的 macOS ⌘Q 入口：同步编辑框、走统一退出协调器，绝不直接保存。

@@ -16,6 +16,7 @@ impl AppView {
         let _ = self.ensure_video_overlay_flush_started(cx);
         let blockers = ExitBlockers::from_states(&self.video, &self.media_notes);
         if !blockers.has_any() {
+            crate::crash_report::end_session(&crate::logging::log_dir());
             return true;
         }
         let intent = if self.update_restart.is_active() {

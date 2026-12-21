@@ -183,6 +183,10 @@ impl AppView {
 
         // 0. 设置弹窗（含快捷键动作切换关闭）；录制态由根捕获层处理，这里兜底。
         if self.window_controls.settings_tab.is_some() {
+            if self.storage.confirm.is_some() {
+                self.handle_storage_confirm_key(ev, window, cx);
+                return;
+            }
             if self.window_controls.shortcut_recording.is_some()
                 || self.window_controls.shortcut_conflict.is_some()
                 || self.window_controls.shortcut_recording_error.is_some()

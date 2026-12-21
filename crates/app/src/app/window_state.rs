@@ -32,6 +32,7 @@ impl AppView {
             self.persist_window_bounds(saved);
         }
         self.close_all_compare_windows(cx);
+        crash_report::end_session(&logging::log_dir());
     }
 
     pub(crate) fn request_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {

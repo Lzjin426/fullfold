@@ -105,4 +105,11 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
         "Feedback service is temporarily unavailable. Try again later.",
     ),
     ("无法读取所选图片", "Could not read the selected image"),
+    ("上次 Fullfold 似乎异常退出了", "Fullfold seems to have exited unexpectedly last time"),
+    ("愿意把本次崩溃摘要（仅含版本、系统与出错位置，不含任何图库内容）发给我们排查吗？", "Would you like to send this crash summary (version, OS, and error location only; no library content) to help us investigate?"),
+    ("查看将发送的内容", "View what will be sent"),
+    ("收起内容", "Hide details"),
+    ("正在发送…", "Sending…"),
+    ("重试发送", "Retry sending"),
+    ("发送崩溃信息", "Send crash report"),
 ];
