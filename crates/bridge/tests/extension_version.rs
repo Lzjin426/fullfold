@@ -571,11 +571,21 @@ fn per_browser_revoke_only_affects_target_browser_and_survives_restart() {
     assert!(handle.revoke_browser_tokens("chrome").expect("断开 Chrome 应成功"));
     assert_eq!(handle.connected_browsers(), vec!["edge"]);
     assert!(handle.has_active_tokens());
+    assert!(!handle.pair_code().used, "断开其一后未过期配对码必须复位，无需手动重新生成");
     assert_eq!(report(addr, &chrome_token, "chrome", "0.2.9"), 401);
     assert_eq!(report(addr, &edge_token, "edge", "0.2.9"), 200);
     let info = handle.extension_info();
     assert_eq!(info.browsers["chrome"].version.as_deref(), Some("0.2.9"), "断开不得清掉历史记录/版本提示");
     assert_eq!(info.browsers["edge"].version.as_deref(), Some("0.2.9"));
+    // 双浏览器断开其一后无需重置配对码即可重连 Chrome，不干扰 Edge。
+    let reconnected_chrome = pair_browser_token(addr, "654321", "chrome");
+    assert_eq!(handle.connected_browsers(), vec!["chrome", "edge"]);
+    assert!(handle.pair_code().used);
+    assert_eq!(report(addr, &reconnected_chrome, "chrome", "0.2.9"), 200);
+    assert_eq!(report(addr, &edge_token, "edge", "0.2.9"), 200);
+    // 再断开重新配对的 Chrome，回到只剩 Edge 的状态用于验证重启后归属。
+    assert!(handle.revoke_browser_tokens("chrome").expect("再次断开 Chrome 应成功"));
+    assert_eq!(handle.connected_browsers(), vec!["edge"]);
     // 重复断开/不存在的浏览器返回 false，不误报也不影响现有授权。
     assert!(!handle.revoke_browser_tokens("chrome").expect("重复断开应幂等"));
     assert!(!handle.revoke_browser_tokens("firefox").expect("不存在的浏览器应返回 false"));
@@ -710,6 +720,15 @@ fn self_disconnect_endpoint_revokes_only_presented_token() {
         handle.extension_info().browsers.contains_key("chrome"),
         "自断开只撤销授权，保留浏览器历史记录"
     );
+    assert!(
+        !handle.pair_code().used,
+        "双浏览器仅自断开其一时，未过期配对码必须复位以便直接重连"
+    );
+    // 无需手动重新生成配对码：同一配对码立即可重新配对 Chrome，Edge 继续在线。
+    let reconnected = pair_browser_token(addr, "654321", "chrome");
+    assert_eq!(report(addr, &reconnected, "chrome", "0.2.11"), 200);
+    assert_eq!(report(addr, &edge_token, "edge", "0.2.11"), 200);
+    assert_eq!(handle.connected_browsers(), vec!["chrome", "edge"]);
     // 再次用同一 token 断开已失效 → 401。
     let again = raw_request(
         addr,
@@ -720,6 +739,47 @@ fn self_disconnect_endpoint_revokes_only_presented_token() {
         Some(b""),
     );
     assert_eq!(status_code(&again), 401);
+}
+
+#[test]
+fn revoke_does_not_resurrect_expired_pair_code() {
+    let dir = tempfile::tempdir().expect("临时目录");
+    let token_path = fullfold_bridge::token_path_for(dir.path());
+    let reports_file = fullfold_bridge::reports_path(dir.path().join("config"));
+    let (tx, _rx) = mpsc::channel();
+    let status: Arc<dyn StatusProvider> = Arc::new(|| BridgeStatus {
+        library: Some("lib1".to_string()),
+        inbox: 0,
+        ..Default::default()
+    });
+    let config = BridgeConfig::new("123456", tx, status)
+        .with_bind_addr(SocketAddr::from(([127, 0, 0, 1], 0)))
+        .with_extension_reports_path(reports_file)
+        .with_token_path(token_path)
+        .with_pair_code_ttl(Duration::from_millis(40));
+    let handle = start(config).expect("启动桥失败");
+    let addr = handle.addr();
+    let chrome_token = pair_browser_token(addr, "123456", "chrome");
+    handle.set_pair_code("654321").unwrap();
+    let edge_token = pair_browser_token(addr, "654321", "edge");
+    assert_eq!(report(addr, &chrome_token, "chrome", "0.2.12"), 200);
+    assert_eq!(report(addr, &edge_token, "edge", "0.2.12"), 200);
+    thread::sleep(Duration::from_millis(80));
+    assert!(handle.revoke_browser_tokens("chrome").expect("断开应成功"));
+    assert!(
+        handle.pair_code().used,
+        "配对码已过期时断开浏览器不得把它复位成可用"
+    );
+    let retry = serde_json::to_vec(&json!({"code": "654321", "browser": "chrome"})).unwrap();
+    let response = raw_request(
+        addr,
+        "POST",
+        "/v1/pair",
+        None,
+        &[("X-Fullfold-Browser", "chrome")],
+        Some(&retry),
+    );
+    assert_eq!(status_code(&response), 401, "过期配对码必须仍然不可用：{response}");
 }
 
 #[test]
@@ -805,13 +865,18 @@ fn health_exposes_bundled_extension_version() {
     let status: Arc<dyn StatusProvider> = Arc::new(|| BridgeStatus::default());
     let config = BridgeConfig::new("123456", tx, status)
         .with_bind_addr(SocketAddr::from(([127, 0, 0, 1], 0)))
-        .with_extension_version(Some("0.2.1".to_string()));
+        .with_extension_version(Some("0.2.1".to_string()))
+        .with_min_extension_version(Some("0.2.0".to_string()));
     let handle = start(config).unwrap();
     let response = raw_request(handle.addr(), "GET", "/v1/health", None, &[], None);
     assert_eq!(status_code(&response), 200);
     assert!(
         response.contains("\"extension_version\":\"0.2.1\""),
         "插件弹窗需要从 health 读取内置最新版本：{response}"
+    );
+    assert!(
+        response.contains("\"min_extension_version\":\"0.2.0\""),
+        "插件弹窗只在低于最低兼容版本时才提示更新：{response}"
     );
 }
 
