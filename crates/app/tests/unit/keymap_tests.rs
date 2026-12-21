@@ -191,6 +191,117 @@ fn chord_matching_handles_modifiers_aliases_and_variants() {
 }
 
 #[::core::prelude::v1::test]
+fn chord_matching_rejects_undeclared_extra_modifiers_across_platforms() {
+    let mac_cmd = KeyMods {
+        platform: true,
+        ..Default::default()
+    };
+    let mac_ctrl = KeyMods {
+        control: true,
+        ..Default::default()
+    };
+    let mac_cmd_ctrl = KeyMods {
+        control: true,
+        platform: true,
+        ..Default::default()
+    };
+    let mac_cmd_alt = KeyMods {
+        platform: true,
+        alt: true,
+        ..Default::default()
+    };
+    let mac_cmd_shift = KeyMods {
+        platform: true,
+        shift: true,
+        ..Default::default()
+    };
+
+    let find = Chord::parse("mod+f").unwrap();
+    assert!(find.matches("f", mac_cmd, true));
+    assert!(!find.matches("f", mac_cmd_ctrl, true), "⌘F 不应被 ⌃⌘F 误触发");
+    assert!(!find.matches("f", mac_cmd_alt, true));
+    assert!(!find.matches("f", mac_cmd_shift, true));
+
+    let fullscreen = Chord::parse("ctrl+mod+f").unwrap();
+    assert!(fullscreen.matches("f", mac_cmd_ctrl, true));
+    assert!(!fullscreen.matches("f", mac_cmd, true), "缺少 ⌃ 不得触发全屏");
+    assert!(!fullscreen.matches(
+        "f",
+        KeyMods {
+            control: true,
+            platform: true,
+            alt: true,
+            ..Default::default()
+        },
+        true
+    ));
+
+    let ctrl_k = Chord::parse("ctrl+k").unwrap();
+    assert!(ctrl_k.matches("k", mac_ctrl, true));
+    assert!(!ctrl_k.matches("k", mac_cmd_ctrl, true), "⌘ 不得混入 ⌃K");
+
+    let capture = Chord::parse("mod+alt+v").unwrap();
+    assert!(capture.matches("v", mac_cmd_alt, true));
+    assert!(!capture.matches(
+        "v",
+        KeyMods {
+            platform: true,
+            control: true,
+            alt: true,
+            ..Default::default()
+        },
+        true
+    ));
+
+    // Windows / Linux：Ctrl 仍等同 mod，多余 Alt/Shift 与裸修饰键照旧拒绝。
+    let win_ctrl = KeyMods {
+        control: true,
+        ..Default::default()
+    };
+    assert!(find.matches("f", win_ctrl, false));
+    assert!(!find.matches(
+        "f",
+        KeyMods {
+            control: true,
+            alt: true,
+            ..Default::default()
+        },
+        false
+    ));
+    assert!(!find.matches(
+        "f",
+        KeyMods {
+            control: true,
+            shift: true,
+            ..Default::default()
+        },
+        false
+    ));
+    assert!(!find.matches("f", KeyMods::default(), false));
+    let win_f11 = Chord::parse("f11").unwrap();
+    assert!(win_f11.matches("f11", KeyMods::default(), false));
+    assert!(!win_f11.matches("f11", win_ctrl, false));
+    let win_shift_f6 = Chord::parse("shift+f6").unwrap();
+    assert!(win_shift_f6.matches(
+        "f6",
+        KeyMods {
+            shift: true,
+            ..Default::default()
+        },
+        false
+    ));
+    assert!(!win_shift_f6.matches(
+        "f6",
+        KeyMods {
+            control: true,
+            shift: true,
+            ..Default::default()
+        },
+        false
+    ));
+}
+
+#[::core::prelude::v1::test]
 fn recording_rejects_system_keys_and_modifier_only() {
     let mac_ctrl = KeyMods {
         control: true,

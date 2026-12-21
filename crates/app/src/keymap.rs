@@ -302,34 +302,33 @@ impl Chord {
         self.key.chars().count() == 1 || self.key == "backspace"
     }
 
-    /// 真实键盘事件是否命中此和弦。
+    /// 真实键盘事件是否命中此和弦：未声明的修饰键一律拒绝，避免 `⌃⌘F` 之类
+    /// 多修饰键组合误命中 `⌘F` 绑定；符号键保留 Shift 隐式等价（`+` / `?`）。
     pub(crate) fn matches(&self, key: &str, mods: KeyMods, mac: bool) -> bool {
         if canonical_key(key) != self.key {
             return false;
         }
-        let has_mod = if mac {
-            mods.platform
+        if mac {
+            // macOS 严格区分 ⌘ 与 ⌃：多按任一未声明的主修饰键都不命中。
+            if mods.platform != self.mod_key || mods.control != self.ctrl {
+                return false;
+            }
         } else {
-            mods.control || mods.platform
-        };
-        if self.mod_key && !has_mod {
-            return false;
-        }
-        if self.ctrl && !mods.control {
-            return false;
-        }
-        if !self.mod_key && !self.ctrl && (has_mod || mods.control) {
-            return false;
-        }
-        // 显式 ctrl 和弦在 macOS 上不得被 ⌘ 误触发。
-        if mac && self.ctrl && !self.mod_key && mods.platform {
-            return false;
+            // Windows/Linux 将 Ctrl 归一到 mod（事件层也会折叠 platform），仅认主修饰键有无。
+            let declared = self.mod_key || self.ctrl;
+            let pressed = mods.control || mods.platform;
+            if declared != pressed {
+                return false;
+            }
+            // 显式 ctrl 和弦仍需真实 Control，避免仅 platform 误触。
+            if self.ctrl && !mods.control {
+                return false;
+            }
         }
         if mods.alt != self.alt {
             return false;
         }
-        let shift_ok = mods.shift == self.shift || is_shift_symbol(key);
-        shift_ok
+        mods.shift == self.shift || is_shift_symbol(key)
     }
 
     /// 平台键帽序列（macOS 用原生符号，Windows/Linux 用标准键名）。
