@@ -45,6 +45,8 @@
     --ok: #6fce9e;
     --warn: #e2ad5f;
     --danger: #ff8b82;
+    --on-blue: #1d2025;
+    --on-danger: #1d2025;
     --pill: #eceef2;
     --on: #1d2025;
     --shade: 0 0 0 1px var(--border), 0 1px 2px #00000033;
@@ -1033,7 +1035,7 @@ body.unsupported-page .ext-body {
 .pick-item.selected .pick-check {
   background: var(--blue);
   border-color: var(--blue);
-  color: #ffffff;
+  color: var(--on-blue, #ffffff);
 }
 
 .pick-empty {
@@ -1624,7 +1626,7 @@ body.confirm-open .app {
 
 .confirm-danger {
   background: var(--danger);
-  color: #ffffff;
+  color: var(--on-danger, #ffffff);
 }
 
 .confirm-danger:hover:not(:disabled) {

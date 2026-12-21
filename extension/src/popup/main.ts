@@ -987,6 +987,17 @@ function updateControls(): void {
   els.disconnectConfirm.classList.toggle('hidden', !confirmVisible);
   els.disconnectConfirm.setAttribute('aria-hidden', String(!confirmVisible));
   document.body.classList.toggle('confirm-open', confirmVisible);
+  for (const sibling of Array.from(els.disconnectConfirm.parentElement!.children)) {
+    if (sibling instanceof HTMLElement && sibling !== els.disconnectConfirm) {
+      sibling.inert = confirmVisible;
+    }
+  }
+  if (confirmVisible) {
+    const desc = els.disconnectConfirm.querySelector<HTMLElement>('.confirm-desc')!;
+    desc.textContent = state.port === null
+      ? t('当前离线，将清除本浏览器正式版和开发版的本地配对。桌面授权仍保留，不影响历史剪藏、离线队列或插件设置。')
+      : t('仅断开当前浏览器与 Fullfold 的配对，不影响历史剪藏、离线队列或插件设置，可随时重新配对。');
+  }
   els.disconnectCancel.disabled = state.busy;
   els.disconnectConfirmBtn.disabled = state.busy;
 
@@ -1569,12 +1580,14 @@ function openDisconnectConfirm(): void {
   if (state.busy || !state.token) return;
   state.disconnectConfirmOpen = true;
   updateControls();
+  els.disconnectCancel.focus();
 }
 
 function closeDisconnectConfirm(): void {
   if (state.busy) return;
   state.disconnectConfirmOpen = false;
   updateControls();
+  els.unpairBtn.focus();
 }
 
 /** 确认断开：仅清空当前浏览器的本地 token（桌面端可达时顺手吊销当前 token）。 */
@@ -1618,6 +1631,9 @@ async function handleDisconnect(): Promise<void> {
     await refreshBridgeState();
   } finally {
     setBusy(false);
+    if (!state.token) {
+      (els.pairPanel.classList.contains('hidden') ? els.recheckBtn : els.saveArticleBtn).focus();
+    }
   }
 }
 
@@ -2223,7 +2239,14 @@ function onGlobalKeydown(event: KeyboardEvent): void {
     closeDisconnectConfirm();
     return;
   }
-  if (state.disconnectConfirmOpen) return;
+  if (state.disconnectConfirmOpen) {
+    if (event.key === 'Tab') {
+      event.preventDefault();
+      (document.activeElement === els.disconnectCancel
+        ? els.disconnectConfirmBtn : els.disconnectCancel).focus();
+    }
+    return;
+  }
   if (event.key !== 'Enter') return;
   if (event.isComposing || event.keyCode === 229) return;
   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
