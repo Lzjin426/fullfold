@@ -130,6 +130,7 @@ impl Fullfold {
             if crate::live_photo::migrate_split_live_photos(&backend.root, &candidates)? > 0 {
                 Self::rebuild_open_index(&backend.root, &mut *backend.db()?)?;
             }
+            backend.recover_video_downloads();
         }
         Ok(backend)
     }
@@ -391,8 +392,6 @@ impl Fullfold {
         }
         let mut item = read_item_json(&located.dir)?;
         set_deleted_at(&mut item, None);
-        let was_dirty = self.mark_dirty()?;
-        write_item_json(&located.dir, &item)?;
         let target = canonical_dir(&self.root, &item)?;
         if target != located.dir {
             if let Some(parent) = target.parent() {
@@ -404,9 +403,35 @@ impl Fullfold {
                     target.display()
                 )));
             }
-            fs::rename(&located.dir, &target)?;
         }
-        self.db()?.upsert(&item, false, None)?;
+        self.move_trash_item_locked(&located.dir, &target, &item, write_item_json)
+    }
+
+    fn move_trash_item_locked(
+        &self,
+        source: &Path,
+        target: &Path,
+        item: &ItemJson,
+        write_metadata: impl FnOnce(&Path, &ItemJson) -> Result<()>,
+    ) -> Result<()> {
+        // 崩溃时重扫：回收站目录中的条目即使还没有 deleted_at 也按已删除处理。
+        let was_dirty = self.mark_dirty()?;
+        let moved = source != target;
+        if moved && let Err(error) = fs::rename(source, target) {
+            self.finish_mutation(was_dirty)?;
+            return Err(error.into());
+        }
+        if let Err(error) = write_metadata(target, item) {
+            if moved && let Err(rollback) = fs::rename(target, source) {
+                return Err(CoreError::Io(std::io::Error::other(format!(
+                    "写入条目状态失败：{error}。回滚目录移动失败：{rollback}"
+                ))));
+            }
+            self.finish_mutation(was_dirty)?;
+            return Err(error);
+        }
+        crate::video::invalidate_download_token(target);
+        self.db()?.upsert(item, item.deleted_at.is_some(), None)?;
         self.finish_mutation(was_dirty)?;
         Ok(())
     }
@@ -1024,6 +1049,7 @@ impl Backend for Fullfold {
             }
         }
         fs::create_dir_all(cache.join("thumbs"))?;
+        self.recover_video_downloads();
         Ok(freed)
     }
 
@@ -1497,8 +1523,6 @@ impl Backend for Fullfold {
             }
             let mut item = read_item_json(&located.dir)?;
             set_deleted_at(&mut item, Some(now_ms()));
-            let was_dirty = self.mark_dirty()?;
-            write_item_json(&located.dir, &item)?;
             let target = trash.join(id);
             if target.exists() {
                 return Err(CoreError::Corrupt(format!(
@@ -1506,11 +1530,7 @@ impl Backend for Fullfold {
                     target.display()
                 )));
             }
-            if let Err(error) = fs::rename(&located.dir, &target) {
-                return Err(CoreError::Io(error));
-            }
-            self.db()?.upsert(&item, true, None)?;
-            self.finish_mutation(was_dirty)?;
+            self.move_trash_item_locked(&located.dir, &target, &item, write_item_json)?;
         }
         Ok(())
     }
@@ -5122,6 +5142,46 @@ fn reason(error: &CoreError) -> String {
     }
 }
 
+
+#[cfg(test)]
+mod trash_move_tests {
+    use super::*;
+
+    #[test]
+    fn metadata_write_failure_after_trash_move_restores_the_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let backend = Fullfold::open(root.path()).unwrap();
+        let capture = backend.save_video_clipping(&crate::video::VideoClippingRequest {
+            page_url: "https://example.com/video".into(),
+            ..Default::default()
+        }).unwrap();
+        let source = backend.locate(&capture.id).unwrap().dir;
+        let trash = backend.meta_path().join("trash").join(&capture.id);
+        for (from, to, trashed) in [(&source, &trash, false), (&trash, &source, true)] {
+            let before = fs::read(from.join("item.json")).unwrap();
+            let mut item = read_item_json(from).unwrap();
+            set_deleted_at(&mut item, (!trashed).then(now_ms));
+            {
+                let _guard = backend.write_guard().unwrap();
+                let result = backend.move_trash_item_locked(from, to, &item, |destination, _| {
+                    assert_eq!(destination, to);
+                    assert!(destination.is_dir());
+                    Err(CoreError::Io(std::io::Error::other("模拟条目写入失败")))
+                });
+                assert!(result.is_err());
+            }
+            assert!(!to.exists());
+            assert_eq!(fs::read(from.join("item.json")).unwrap(), before);
+            assert_eq!(backend.counts().unwrap().trashed, usize::from(trashed));
+            assert!(!backend.db().unwrap().is_dirty().unwrap());
+            if trashed {
+                backend.restore(&[capture.id.clone()]).unwrap();
+            } else {
+                backend.trash(&[capture.id.clone()]).unwrap();
+            }
+        }
+    }
+}
 
 #[cfg(test)]
 mod capture_metadata_tests {

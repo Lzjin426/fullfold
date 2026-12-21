@@ -58,6 +58,72 @@ fn capture_named_article(backend: &Fullfold, name: &str, folder: &str) -> String
         .remove(0)
 }
 
+#[cfg(windows)]
+#[test]
+fn denied_trash_and_restore_rename_preserve_item_bytes_and_index() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let root = tempdir().unwrap();
+    let backend = Fullfold::open(root.path()).unwrap();
+    let id = capture_article(&backend, vec![]);
+    for trashed in [false, true] {
+        let original = backend.original_path(&id).unwrap();
+        let json = original
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("item.json");
+        let before = fs::read(&json).unwrap();
+        let hold = File::options()
+            .read(true)
+            .share_mode(0)
+            .open(original)
+            .unwrap();
+        let change = || {
+            if trashed {
+                backend.restore(&[id.clone()])
+            } else {
+                backend.trash(&[id.clone()])
+            }
+        };
+        assert!(
+            change().is_err(),
+            "Windows 应拒绝移动仍有独占文件句柄的目录"
+        );
+        assert_eq!(fs::read(json).unwrap(), before);
+        assert_eq!(backend.counts().unwrap().trashed, usize::from(trashed));
+        drop(hold);
+        change().unwrap();
+        assert_eq!(backend.counts().unwrap().trashed, usize::from(!trashed));
+    }
+}
+
+#[test]
+fn reopen_recovers_a_trash_move_interrupted_before_metadata_write() {
+    let root = tempdir().unwrap();
+    let backend = Fullfold::open(root.path()).unwrap();
+    let id = capture_article(&backend, vec![]);
+    let original = backend.original_path(&id).unwrap();
+    let source = original.parent().unwrap().parent().unwrap();
+    let trash = meta_dir(root.path()).join("trash").join(&id);
+    let before = fs::read(source.join("item.json")).unwrap();
+    drop(backend);
+    let index = Connection::open(meta_dir(root.path()).join("index.db")).unwrap();
+    index
+        .execute("UPDATE meta SET value='1' WHERE key='dirty'", [])
+        .unwrap();
+    drop(index);
+    fs::rename(source, &trash).unwrap();
+
+    let reopened = Fullfold::open(root.path()).unwrap();
+    assert_eq!(reopened.counts().unwrap().trashed, 1);
+    assert_eq!(fs::read(trash.join("item.json")).unwrap(), before);
+    reopened.restore(&[id]).unwrap();
+    assert!(original.exists());
+    assert_eq!(reopened.counts().unwrap().trashed, 0);
+}
+
 fn capture_video(backend: &Fullfold) -> (String, VideoClippingRequest) {
     let request = VideoClippingRequest {
         page_url: "https://example.com/video".into(),

@@ -707,8 +707,8 @@ impl Fullfold {
                 .map_err(|error| VideoError::Other(format!("创建视频目录失败：{error}")))?;
         }
         let trash_dir = self.meta_path().join("trash").join(id);
-        let download_lock = acquire_download_lock(self, &files_dir, &trash_dir)?;
-        let workdir = download_lock.workdir(&files_dir);
+        let download_lock = acquire_download_lock(self, id, &files_dir, &trash_dir)?;
+        let workdir = &download_lock.workdir;
         drop(prepare);
 
         let result = (|| -> std::result::Result<VideoDownloadSummary, VideoError> {
@@ -730,7 +730,7 @@ impl Fullfold {
                 media_url.as_deref(),
                 &options.cookies,
                 options.cookie_header.as_deref(),
-                &workdir,
+                workdir,
                 cancel,
                 progress,
                 &mut sleeper,
@@ -748,36 +748,53 @@ impl Fullfold {
             } else {
                 String::new()
             };
-            let poster = poster_missing
-                .then(|| extract_video_poster(tools, &downloaded.path, &workdir, &target.id))
+            let mut poster = poster_missing
+                .then(|| extract_video_poster(tools, &downloaded.path, workdir, &target.id))
                 .flatten()
-                .and_then(|(rel, width, height)| {
+                .and_then(|(rel, _, _)| {
                     let staged = workdir.join(rel.strip_prefix("files/")?);
                     let destination = located.dir.join(&rel);
-                    let part = download_lock.prepare_part(staged, &destination, &located.dir, &trash_dir).ok()?;
-                    Some((rel, width, height, part, destination))
+                    Some((rel, MediaPart::new(staged), destination))
                 });
-            let part = download_lock.prepare_part(downloaded.path, &target_path, &located.dir, &trash_dir)?;
+            let mut part = download_lock.prepare_part(downloaded.path)?;
 
-            let _guard = self.write_guard()?;
-            let latest = self.locate(id)?;
-            if latest.trashed || latest.dir != located.dir {
-                return Err(VideoError::Other("下载期间条目已移走".to_string()));
-            }
-            download_lock.ensure_owner()?;
-            let mut item = read_item_json(&latest.dir)?;
-            let latest_video = effective_videos(&item, latest.dir.join("video.json").is_file())
-                .into_iter()
-                .find(|video| video.id == target.id)
-                .filter(|video| video.page_url == target.page_url && video.media_url == target.media_url)
-                .ok_or_else(|| VideoError::Other("下载期间视频来源已变更".to_string()))?;
-            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                return Err(VideoError::Cancelled);
-            }
-            let was_dirty = self.mark_dirty()?;
-            // 同目录的唯一暂存文件已就绪，锁内只允许原子改名。
-            part.publish(&target_path)
-                .map_err(|error| VideoError::Other(format!("落盘失败：{error}")))?;
+            let (_guard, mut item, latest_video, was_dirty) = loop {
+                let guard = self.write_guard()?;
+                let latest = self.locate(id)?;
+                if latest.trashed || latest.dir != located.dir {
+                    return Err(VideoError::Other("下载期间条目已移走".to_string()));
+                }
+                download_lock.ensure_owner()?;
+                let item = read_item_json(&latest.dir)?;
+                let latest_video = effective_videos(&item, latest.dir.join("video.json").is_file())
+                    .into_iter()
+                    .find(|video| video.id == target.id)
+                    .filter(|video| video.page_url == target.page_url && video.media_url == target.media_url)
+                    .ok_or_else(|| VideoError::Other("下载期间视频来源已变更".to_string()))?;
+                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Err(VideoError::Cancelled);
+                }
+                let was_dirty = self.mark_dirty()?;
+                match part.publish(&target_path, |from, to| std::fs::rename(from, to)) {
+                    Ok(()) => break (guard, item, latest_video, was_dirty),
+                    Err(error) => {
+                        self.finish_mutation(was_dirty)?;
+                        if !part.needs_local_copy() {
+                            return Err(VideoError::Other(format!("落盘失败：{error}")));
+                        }
+                        drop(guard);
+                        download_lock.ensure_owner()?;
+                        part.copy_for_publish(&target_path, &located.dir, &trash_dir, &download_lock.token)
+                            .map_err(|error| VideoError::Other(format!("准备视频落盘失败：{error}")))?;
+                        if let Some((_, staged, destination)) = &mut poster
+                            && staged.copy_for_publish(destination, &located.dir, &trash_dir, &download_lock.token).is_err()
+                        {
+                            poster = None;
+                        }
+                        // 复制期间条目仍可被移动或修改。重新持锁核对后才可发布。
+                    }
+                }
+            };
 
             // info json 是真源；没有它时，剪藏时已知的时长优先于探测兜底。
             let duration_ms = if downloaded.info.from_info_json && downloaded.info.duration_ms > 0 {
@@ -805,8 +822,9 @@ impl Fullfold {
                 .as_deref()
                 .map(|poster| !located.dir.join(poster).is_file())
                 .unwrap_or(true);
-            let poster = poster.and_then(|(rel, width, height, part, destination)| {
-                (poster_missing && part.publish(&destination).is_ok()).then_some((rel, width, height))
+            let poster = poster.and_then(|(rel, staged, destination)| {
+                (poster_missing && staged.publish(&destination, |from, to| std::fs::rename(from, to)).is_ok())
+                    .then_some(rel)
             });
             item.schema_version = crate::model::VIDEO_ITEM_SCHEMA_VERSION.max(item.schema_version);
             let mut compat_platform: Option<String> = None;
@@ -826,7 +844,7 @@ impl Fullfold {
                     item.height = height;
                 }
                 if item.cover.is_none()
-                    && let Some((poster_rel, _, _)) = &poster
+                    && let Some(poster_rel) = &poster
                 {
                     item.cover = Some(poster_rel.clone());
                 }
@@ -842,7 +860,7 @@ impl Fullfold {
                     video.height = height;
                 }
                 video.bytes = bytes;
-                if let Some((poster_rel, _, _)) = &poster {
+                if let Some(poster_rel) = &poster {
                     video.poster = Some(poster_rel.clone());
                 }
                 compat_platform = Some(video.platform.clone());
@@ -863,7 +881,7 @@ impl Fullfold {
                         }
                     }
                     if item.cover.is_none()
-                        && let Some((poster_rel, _, _)) = &poster
+                        && let Some(poster_rel) = &poster
                     {
                         item.cover = Some(poster_rel.clone());
                     }
@@ -1006,12 +1024,36 @@ impl Fullfold {
         };
         let mut cleaned = 0usize;
         for id in ids {
-            let Ok(located) = self.locate(id) else {
-                continue;
-            };
-            let files_dir = located.dir.join("files");
-            cleaned += cleanup_partials_in_files_dir(&files_dir);
+            cleaned += self.clean_inactive_downloads(id);
         }
+        cleaned
+    }
+
+    /// 维护打开与手动清缓存的调用方已持有图库写锁。
+    pub(crate) fn recover_video_downloads(&self) {
+        let Ok(entries) = std::fs::read_dir(download_cache_root(self.meta_path())) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            if entry.file_type().is_ok_and(|kind| kind.is_dir())
+                && let Some(id) = entry.file_name().to_str()
+            {
+                self.clean_inactive_downloads(id);
+            }
+        }
+    }
+
+    fn clean_inactive_downloads(&self, id: &str) -> usize {
+        let Ok(cache) = download_cache_item(self.meta_path(), id) else { return 0 };
+        let Ok(Some(workdirs)) = reclaimable_download_workdirs(&cache, "") else { return 0 };
+        let mut cleaned = 0;
+        if let Ok(located) = self.locate(id) {
+            cleaned += cleanup_partials_in_files_dir(&located.dir.join("files"));
+        }
+        for workdir in workdirs {
+            cleaned += usize::from(std::fs::remove_dir_all(workdir).is_ok());
+        }
+        let _ = std::fs::remove_dir(cache);
         cleaned
     }
 }
@@ -1143,7 +1185,7 @@ fn remove_safe_video_file(
 
 /// 清理单个条目 `files/` 下的下载残片。调用方持有对应图库的写锁。
 pub fn cleanup_partials_in_files_dir(files_dir: &std::path::Path) -> usize {
-    let Ok(Some(workdirs)) = reclaimable_download_workdirs(files_dir) else {
+    let Ok(Some(workdirs)) = reclaimable_download_workdirs(files_dir, DOWNLOAD_WORKDIR_PREFIX) else {
         return 0;
     };
     let lock = files_dir.join(DOWNLOAD_LOCK_FILE);
@@ -1193,116 +1235,63 @@ pub fn download_item_video(
     backend.download_item_video(item_id, video_id, tools, options, cancel, progress)
 }
 
-/// 原子替换目标文件：绝不先删旧文件，失败时旧文件保持可用。
-///
-/// - Unix：直接 `rename`（同目录覆盖是原子的）；EXDEV / EDEADLK 时退化为
-///   同目录复制到临时名再原子改名。
-/// - Windows：目标已存在时先把旧文件改成备份再换入，失败恢复旧文件。
 #[cfg(not(target_family = "wasm"))]
-fn replace_file_atomic_with(
-    part: &std::path::Path,
-    target: &std::path::Path,
-    rename: impl Fn(&std::path::Path, &std::path::Path) -> std::io::Result<()>,
-) -> std::io::Result<()> {
-    #[cfg(windows)]
-    {
-        if target.exists() {
-            let backup = target.with_extension("replace.bak");
-            let _ = std::fs::remove_file(&backup);
-            rename(target, &backup)?;
-            match rename(part, target) {
-                Ok(()) => {
-                    let _ = std::fs::remove_file(&backup);
-                    Ok(())
-                }
-                Err(error) => {
-                    // 换入失败：把旧文件恢复原位，绝不留下半替换状态。
-                    let _ = rename(&backup, target);
-                    Err(error)
-                }
-            }
-        } else {
-            rename(part, target)
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        match rename(part, target) {
-            Ok(()) => Ok(()),
-            Err(error) if is_cross_device(&error) || is_deadlock(&error) => {
-                let tmp = target.with_extension("replace.tmp");
-                let _ = std::fs::remove_file(&tmp);
-                if let Err(error) = std::fs::copy(part, &tmp) {
-                    let _ = std::fs::remove_file(&tmp);
-                    return Err(error);
-                }
-                match rename(&tmp, target) {
-                    Ok(()) => {
-                        let _ = std::fs::remove_file(part);
-                        Ok(())
-                    }
-                    Err(error) => {
-                        let _ = std::fs::remove_file(&tmp);
-                        Err(error)
-                    }
-                }
-            }
-            Err(error) => Err(error),
-        }
-    }
+struct MediaPart {
+    cached: PathBuf,
+    local: Option<LocalMediaPart>,
 }
 
 #[cfg(not(target_family = "wasm"))]
-struct MediaPart {
+struct LocalMediaPart {
     path: PathBuf,
     trash_path: PathBuf,
 }
 
 #[cfg(not(target_family = "wasm"))]
 impl MediaPart {
-    fn prepare(source: PathBuf, target: &std::path::Path, item: &std::path::Path, trash: &std::path::Path) -> std::io::Result<Self> {
-        let path = target.with_extension(format!("{}.part", new_id("download")));
-        let relative = path.strip_prefix(item).map_err(std::io::Error::other)?;
-        let part = Self { trash_path: trash.join(relative), path };
-        // 跨目录移动在写锁外，云盘回退到复制也不占用图库写锁。
-        replace_file_atomic_with(&source, &part.path, |from, to| std::fs::rename(from, to))?;
-        Ok(part)
+    fn new(cached: PathBuf) -> Self {
+        Self { cached, local: None }
     }
 
-    fn publish(&self, target: &std::path::Path) -> std::io::Result<()> {
+    fn needs_local_copy(&self) -> bool {
+        self.local.is_none()
+    }
+
+    /// 仅在跨目录发布受限时走有界重试，调用方此时不持有图库锁。
+    fn copy_for_publish(
+        &mut self,
+        target: &std::path::Path,
+        item: &std::path::Path,
+        trash: &std::path::Path,
+        token: &str,
+    ) -> std::io::Result<()> {
+        let path = target.with_extension(format!("{token}.part"));
+        let relative = path.strip_prefix(item).map_err(std::io::Error::other)?;
+        let trash_path = trash.join(relative);
+        let mut source = std::fs::File::open(&self.cached)?;
+        let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
+        self.local = Some(LocalMediaPart { path, trash_path });
+        std::io::copy(&mut source, &mut out)?;
+        out.sync_all()
+    }
+
+    fn publish(
+        &self,
+        target: &std::path::Path,
+        rename: impl FnOnce(&std::path::Path, &std::path::Path) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
         // std::fs::rename 在 Windows 与 Unix 上都支持原子覆盖已有文件。
-        std::fs::rename(&self.path, target)
+        let source = self.local.as_ref().map_or(&self.cached, |part| &part.path);
+        rename(source, target)
     }
 }
 
 #[cfg(not(target_family = "wasm"))]
-impl Drop for MediaPart {
+impl Drop for LocalMediaPart {
     fn drop(&mut self) {
         for path in [&self.path, &self.trash_path] {
             let _ = std::fs::remove_file(path);
-            let _ = std::fs::remove_file(path.with_extension("replace.tmp"));
         }
-    }
-}
-
-#[cfg(not(windows))]
-#[cfg(not(target_family = "wasm"))]
-fn is_cross_device(error: &std::io::Error) -> bool {
-    // EXDEV 在三端 Unix 都是 18。
-    error.raw_os_error() == Some(18)
-}
-
-#[cfg(not(windows))]
-#[cfg(not(target_family = "wasm"))]
-fn is_deadlock(error: &std::io::Error) -> bool {
-    // 云同步目录（File Provider）偶发 EDEADLK：Linux 35，macOS 11。
-    #[cfg(target_os = "linux")]
-    {
-        error.raw_os_error() == Some(35)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        error.raw_os_error() == Some(11)
     }
 }
 
@@ -1368,6 +1357,24 @@ const DOWNLOAD_TOKEN_PREFIX: &str = "download";
 const DOWNLOAD_OWNER_FILE: &str = "owner.lock";
 const LEGACY_DOWNLOAD_WORKDIR: &str = ".video-dl";
 
+#[cfg(not(target_family = "wasm"))]
+fn download_cache_root(meta: &std::path::Path) -> PathBuf {
+    meta.join("cache").join("video-downloads")
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn download_cache_item(meta: &std::path::Path, id: &str) -> crate::api::Result<PathBuf> {
+    if !id.starts_with("cap_") || std::path::Path::new(id).file_name().and_then(|name| name.to_str()) != Some(id) {
+        return Err(crate::api::CoreError::Corrupt(format!("条目 ID 无效：{id}")));
+    }
+    Ok(download_cache_root(meta).join(id))
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn invalidate_download_token(item: &std::path::Path) {
+    let _ = std::fs::remove_file(item.join("files").join(DOWNLOAD_LOCK_FILE));
+}
+
 fn is_download_token(token: &str) -> bool {
     token.split_once('_').is_some_and(|(kind, id)| {
         kind == DOWNLOAD_TOKEN_PREFIX
@@ -1394,7 +1401,7 @@ fn download_owner_active(workdir: &std::path::Path) -> std::io::Result<bool> {
 }
 
 /// 接管和退出清理共用判活规则。哨兵缺失时也保护目录里仍持锁的任务。
-fn reclaimable_download_workdirs(files: &std::path::Path) -> std::io::Result<Option<Vec<PathBuf>>> {
+fn reclaimable_download_workdirs(files: &std::path::Path, prefix: &str) -> std::io::Result<Option<Vec<PathBuf>>> {
     let entries = match std::fs::read_dir(files) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Some(Vec::new())),
@@ -1404,7 +1411,7 @@ fn reclaimable_download_workdirs(files: &std::path::Path) -> std::io::Result<Opt
     for entry in entries {
         let entry = entry?;
         if entry.file_name().to_str()
-            .and_then(|name| name.strip_prefix(DOWNLOAD_WORKDIR_PREFIX))
+            .and_then(|name| name.strip_prefix(prefix))
             .is_some_and(is_download_token)
             && entry.file_type()?.is_dir()
         {
@@ -1422,19 +1429,26 @@ fn reclaimable_download_workdirs(files: &std::path::Path) -> std::io::Result<Opt
 #[cfg(not(target_family = "wasm"))]
 fn acquire_download_lock<'a>(
     backend: &'a Fullfold,
+    id: &str,
     files: &std::path::Path,
     trash_item: &std::path::Path,
 ) -> std::result::Result<DownloadLockGuard<'a>, VideoError> {
     use crate::api::CoreError;
 
-    let Some(workdirs) = reclaimable_download_workdirs(files).map_err(CoreError::from)? else {
+    let cache = download_cache_item(backend.meta_path(), id)?;
+    let Some(workdirs) = reclaimable_download_workdirs(&cache, "").map_err(CoreError::from)? else {
         return Err(VideoError::Other("该视频正在下载".into()));
     };
-    for workdir in workdirs.into_iter().chain([files.join(LEGACY_DOWNLOAD_WORKDIR)]) {
+    if reclaimable_download_workdirs(files, DOWNLOAD_WORKDIR_PREFIX).map_err(CoreError::from)?.is_none() {
+        return Err(VideoError::Other("该视频正在下载".into()));
+    }
+    cleanup_partials_in_files_dir(files);
+    for workdir in workdirs {
         let _ = std::fs::remove_dir_all(workdir);
     }
     let token = new_id(DOWNLOAD_TOKEN_PREFIX);
-    let workdir = download_workdir(files, &token);
+    std::fs::create_dir_all(&cache).map_err(CoreError::from)?;
+    let workdir = cache.join(&token);
     std::fs::create_dir(&workdir).map_err(CoreError::from)?;
     let acquire = || -> crate::api::Result<std::fs::File> {
         let lease = std::fs::File::create_new(workdir.join(DOWNLOAD_OWNER_FILE))?;
@@ -1453,14 +1467,11 @@ fn acquire_download_lock<'a>(
         backend,
         files: files.to_path_buf(),
         trash_files: trash_item.join("files"),
+        cache,
+        workdir,
         token,
         lease: Some(lease),
     })
-}
-
-#[cfg(not(target_family = "wasm"))]
-fn download_workdir(files: &std::path::Path, token: &str) -> PathBuf {
-    files.join(format!("{DOWNLOAD_WORKDIR_PREFIX}{token}"))
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -1468,16 +1479,14 @@ struct DownloadLockGuard<'a> {
     backend: &'a Fullfold,
     files: PathBuf,
     trash_files: PathBuf,
+    cache: PathBuf,
+    workdir: PathBuf,
     token: String,
     lease: Option<std::fs::File>,
 }
 
 #[cfg(not(target_family = "wasm"))]
 impl DownloadLockGuard<'_> {
-    fn workdir(&self, files: &std::path::Path) -> PathBuf {
-        download_workdir(files, &self.token)
-    }
-
     fn owns(&self, files: &std::path::Path) -> bool {
         std::fs::read(files.join(DOWNLOAD_LOCK_FILE))
             .is_ok_and(|owner| owner == self.token.as_bytes())
@@ -1491,41 +1500,33 @@ impl DownloadLockGuard<'_> {
         }
     }
 
-    fn prepare_part(
-        &self,
-        source: PathBuf,
-        target: &std::path::Path,
-        item: &std::path::Path,
-        trash: &std::path::Path,
-    ) -> std::result::Result<MediaPart, VideoError> {
+    fn prepare_part(&self, source: PathBuf) -> std::result::Result<MediaPart, VideoError> {
         self.ensure_owner()?;
-        let owned_source = source.strip_prefix(self.workdir(&self.files)).is_ok_and(|relative| {
+        let owned_source = source.strip_prefix(&self.workdir).is_ok_and(|relative| {
             !relative.as_os_str().is_empty()
                 && relative.components().all(|part| matches!(part, std::path::Component::Normal(_)))
         });
         if !owned_source {
             return Err(VideoError::Other("下载产物位于任务工作目录之外".into()));
         }
-        MediaPart::prepare(source, target, item, trash)
-            .map_err(|error| VideoError::Other(format!("准备视频文件失败：{error}")))
+        Ok(MediaPart::new(source))
     }
 }
 
 #[cfg(not(target_family = "wasm"))]
 impl Drop for DownloadLockGuard<'_> {
     fn drop(&mut self) {
+        // Windows 先关闭句柄，再清理唯一的 token 目录。此时接管只会创建自己的目录。
+        drop(self.lease.take());
+        let _ = std::fs::remove_dir_all(&self.workdir);
         if let Ok(_guard) = self.backend.write_guard() {
-            // Windows 先关闭句柄。发布方、回收方和哨兵更新仍由同一图库锁串行。
-            drop(self.lease.take());
             for files in [&self.files, &self.trash_files] {
                 if self.owns(files) {
                     let _ = std::fs::remove_file(files.join(DOWNLOAD_LOCK_FILE));
                 }
             }
-        }
-        drop(self.lease.take());
-        for files in [&self.files, &self.trash_files] {
-            let _ = std::fs::remove_dir_all(self.workdir(files));
+            // 与下一任务创建所属条目缓存目录串行。
+            let _ = std::fs::remove_dir(&self.cache);
         }
     }
 }
@@ -1556,30 +1557,41 @@ mod tests {
         let part = dir.path().join("v1.mp4.part");
         std::fs::write(&target, b"old").unwrap();
         std::fs::write(&part, b"new").unwrap();
-        super::replace_file_atomic_with(&part, &target, |from, to| std::fs::rename(from, to))
+        super::MediaPart::new(part.clone()).publish(&target, |from, to| std::fs::rename(from, to))
             .unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), b"new");
         assert!(!part.exists());
     }
 
-    #[cfg(not(windows))]
     #[test]
     fn replace_file_atomic_falls_back_to_same_dir_copy_on_exdev() {
         let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("v1.mp4");
-        let part = dir.path().join("v1.mp4.part");
+        let item = dir.path().join("item");
+        std::fs::create_dir(&item).unwrap();
+        let target = item.join("v1.mp4");
+        let cached = dir.path().join("transcoded.mp4");
         std::fs::write(&target, b"old").unwrap();
-        std::fs::write(&part, b"new").unwrap();
-        let result = super::replace_file_atomic_with(&part, &target, |from, to| {
-            if from == part {
-                Err(std::io::Error::from_raw_os_error(18))
-            } else {
+        std::fs::write(&cached, b"new").unwrap();
+        let mut part = super::MediaPart::new(cached.clone());
+        let rename = |from: &std::path::Path, to: &std::path::Path| {
+            if from.parent() == to.parent() {
                 std::fs::rename(from, to)
+            } else {
+                Err(std::io::Error::from(std::io::ErrorKind::CrossesDevices))
             }
-        });
-        result.expect("EXDEV 必须回退同目录复制");
+        };
+        assert!(part.publish(&target, rename).is_err());
+        assert!(part.needs_local_copy());
+        assert_eq!(std::fs::read(&target).unwrap(), b"old");
+        part.copy_for_publish(&target, &item, &dir.path().join("trash"), "fixture").unwrap();
+        assert!(!part.needs_local_copy());
+        let local = part.local.as_ref().unwrap().path.clone();
+        assert_eq!(local.parent(), target.parent());
+        assert_eq!(std::fs::read(&target).unwrap(), b"old");
+        part.publish(&target, rename).unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), b"new");
-        assert!(!part.exists(), "回退成功后临时 part 必须清理");
+        assert!(!local.exists());
+        assert!(cached.exists());
     }
 
     #[test]
@@ -1589,7 +1601,7 @@ mod tests {
         let part = dir.path().join("v1.mp4.part");
         std::fs::write(&target, b"old").unwrap();
         std::fs::write(&part, b"new").unwrap();
-        let error = super::replace_file_atomic_with(&part, &target, |_, _| {
+        let error = super::MediaPart::new(part.clone()).publish(&target, |_, _| {
             Err(std::io::Error::from_raw_os_error(5))
         })
         .expect_err("改名失败必须报错");
@@ -1608,12 +1620,12 @@ mod tests {
         let source = root.path().join("from-downloader");
         std::fs::write(&target, b"existing").unwrap();
         std::fs::write(&source, b"replacement").unwrap();
-        let part = super::MediaPart::prepare(source, &target, &item, &trash).unwrap();
-        assert_eq!(part.path.parent(), target.parent());
+        let mut part = super::MediaPart::new(source);
+        part.copy_for_publish(&target, &item, &trash, "fixture").unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), b"existing");
         std::fs::rename(&item, &trash).unwrap();
-        assert!(part.publish(&target).is_err());
-        let abandoned = part.trash_path.clone();
+        assert!(part.publish(&target, |from, to| std::fs::rename(from, to)).is_err());
+        let abandoned = part.local.as_ref().unwrap().trash_path.clone();
         assert!(abandoned.exists());
         drop(part);
         assert!(!abandoned.exists());
@@ -1626,41 +1638,42 @@ mod tests {
 
         let root = tempfile::tempdir().unwrap();
         let backend = crate::Fullfold::open(root.path()).unwrap();
-        let item = root.path().join("item");
+        let id = "cap_lease_fixture";
+        let item = root.path().join(id);
         let files = item.join("files");
-        let trash = crate::meta_dir(root.path()).join("trash/item");
+        let trash = crate::meta_dir(root.path()).join("trash").join(id);
         fs::create_dir_all(&files).unwrap();
         let acquire = || {
             let _guard = backend.write_guard().unwrap();
-            super::acquire_download_lock(&backend, &files, &trash).unwrap()
+            super::acquire_download_lock(&backend, id, &files, &trash).unwrap()
         };
         let mut old = acquire();
-        let old_work = old.workdir(&files);
+        let old_work = old.workdir.clone();
         let old_product = old_work.join("dl.mp4");
         fs::write(&old_product, b"stale task").unwrap();
         // 模拟仅释放 OS 文件锁，析构还没清理哨兵和目录。
         drop(old.lease.take());
 
         let current = acquire();
-        let current_work = current.workdir(&files);
+        let current_work = current.workdir.clone();
         assert_ne!(current_work, old_work);
         assert!(!old_work.exists());
         let current_product = current_work.join("dl.mp4");
         fs::write(&current_product, b"replacement task").unwrap();
         let target = files.join("original.mp4");
-        assert!(old.prepare_part(old_product, &target, &item, &trash).is_err());
-        assert!(old.prepare_part(current_product.clone(), &target, &item, &trash).is_err());
+        assert!(old.prepare_part(old_product).is_err());
+        assert!(old.prepare_part(current_product.clone()).is_err());
         drop(old);
         assert!(!old_work.exists());
         assert!(current.owns(&files));
-        assert_eq!(super::cleanup_partials_in_files_dir(&files), 0);
+        assert_eq!(backend.clean_inactive_downloads(id), 0);
         assert_eq!(fs::read(&current_product).unwrap(), b"replacement task");
 
-        let part = current.prepare_part(current_product, &target, &item, &trash).unwrap();
+        let part = current.prepare_part(current_product).unwrap();
         {
             let _guard = backend.write_guard().unwrap();
             current.ensure_owner().unwrap();
-            part.publish(&target).unwrap();
+            part.publish(&target, |from, to| fs::rename(from, to)).unwrap();
         }
         drop(current);
         assert!(!current_work.exists());

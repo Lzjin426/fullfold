@@ -560,8 +560,9 @@ fn video_download_lease_blocks_while_held_and_reclaims_immediately_after_exit() 
     let files = item_files_dir(&backend, &outcome.id);
     let sentinel = files.join(".download.lock");
     let token = format!("download_{:026}", 1);
-    let workdir = files.join(format!(".video-dl-{token}"));
-    fs::create_dir(&workdir).unwrap();
+    let workdir = fullfold_core::meta_dir(&library).join("cache/video-downloads")
+        .join(&outcome.id).join(&token);
+    fs::create_dir_all(&workdir).unwrap();
     let lease = fs::File::create_new(workdir.join("owner.lock")).unwrap();
     lease.lock().unwrap();
     fs::write(&sentinel, &token).unwrap();
@@ -588,6 +589,8 @@ fn video_download_lease_blocks_while_held_and_reclaims_immediately_after_exit() 
     drop(backend);
 
     let restarted = Fullfold::open(&library).unwrap();
+    assert!(!sentinel.exists(), "维护打开应清理退出留下的哨兵");
+    assert!(!workdir.exists(), "维护打开应回收无锁的缓存目录");
     let summary = restarted.download_video(
         &outcome.id, tools, &VideoDownloadOptions::default(), &cancel, &mut |_| {},
     ).unwrap();
@@ -597,6 +600,50 @@ fn video_download_lease_blocks_while_held_and_reclaims_immediately_after_exit() 
     assert!(fs::read_dir(&files).unwrap().all(|entry| {
         !entry.unwrap().file_name().to_string_lossy().starts_with(".video-dl")
     }));
+}
+
+#[test]
+fn active_video_download_can_move_to_trash_without_publishing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let library = tmp.path().join("library");
+    let backend = Fullfold::open(&library).unwrap();
+    let other = Fullfold::open(&library).unwrap();
+    let id = backend.save_video_clipping(&sample_request("https://example.com/lock/trash"))
+        .unwrap().id;
+    let files = item_files_dir(&backend, &id);
+    let cache = fullfold_core::meta_dir(&library).join("cache/video-downloads").join(&id);
+    let trash = fullfold_core::meta_dir(&library).join("trash").join(&id);
+    let mut moved = false;
+    let result = backend.download_video(
+        &id,
+        fake_tools(),
+        &VideoDownloadOptions::default(),
+        &AtomicBool::new(false),
+        &mut |event| {
+            if !moved && matches!(event, VideoDownloadEvent::Phase(VideoPhase::Finalizing)) {
+                let token = fs::read_to_string(files.join(".download.lock")).unwrap();
+                let workdir = cache.join(token);
+                assert!(!workdir.starts_with(files.parent().unwrap()));
+                let lease = fs::File::options().write(true).open(workdir.join("owner.lock")).unwrap();
+                assert!(matches!(lease.try_lock(), Err(fs::TryLockError::WouldBlock)));
+                other.clear_cache().unwrap();
+                assert!(workdir.exists());
+                other.trash(&[id.clone()]).unwrap();
+                assert!(!files.exists());
+                assert!(trash.join("item.json").exists());
+                moved = true;
+            }
+        },
+    );
+    assert!(moved);
+    assert!(matches!(result, Err(VideoError::Other(message)) if message.contains("条目已移走")));
+    assert_eq!(other.counts().unwrap().trashed, 1);
+    assert!(!trash.join("files/original.mp4").exists());
+    assert!(!trash.join("files/.download.lock").exists());
+    assert!(!cache.exists());
+    other.restore(&[id.clone()]).unwrap();
+    assert!(files.exists());
+    assert_eq!(other.counts().unwrap().trashed, 0);
 }
 
 #[test]
