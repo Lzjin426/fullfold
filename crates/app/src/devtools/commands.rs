@@ -432,10 +432,10 @@ pub(super) fn apply_command(
                 };
                 match key.as_str() {
                     "anno_pill" => {
-                        app.activate_annotation(&hl.id, None, cx);
+                        app.activate_annotation(&hl.id, cx);
                     }
                     "anno_edit" => {
-                        app.activate_annotation(&hl.id, None, cx);
+                        app.activate_annotation(&hl.id, cx);
                         app.begin_annotation_note_edit(&hl.id, hl.note.clone(), window, cx);
                     }
                     "anno_peek" => {

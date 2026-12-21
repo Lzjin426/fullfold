@@ -18,8 +18,8 @@ impl AppView {
             let Some(clip) = &mut self.clip_reader else {
                 return;
             };
-            let anchor = clip.sel_popover_pos.take();
             clip.pending_sel = None;
+            clip.cancel_annotation_hover_wait();
             clip.active_hl_color = color.clone();
             clip.active_hl_style = style;
             let Some(item) = &mut clip.item else {
@@ -48,7 +48,6 @@ impl AppView {
             item.highlights.sort_by_key(|h| h.start);
             clip.active_hl_id = Some(hl.id.clone());
             clip.active_hl_pill_open = !open_note;
-            clip.active_hl_pill_anchor = anchor;
             clip.peek_hl_id = None;
             (
                 // 写回目标取正在展示的 item.id：切条目过渡期 clip.id 已指向新条目。
@@ -477,44 +476,10 @@ impl AppView {
     }
 
     pub fn delete_highlight(&mut self, hl_id: &str, cx: &mut Context<Self>) {
-        let (id, list, step_id, removed) = {
-            let Some(clip) = &mut self.clip_reader else {
-                return;
-            };
-            if matches!(&clip.editing_hl, Some((eid, _, _)) if eid == hl_id) {
-                clip.editing_hl = None;
-            }
-            if clip.active_hl_id.as_deref() == Some(hl_id) {
-                clip.active_hl_id = None;
-                clip.active_hl_pill_open = false;
-                clip.active_hl_pill_anchor = None;
-            }
-            if clip.hovered_hl_id.as_deref() == Some(hl_id) {
-                clip.hovered_hl_id = None;
-            }
-            if clip.peek_hl_id.as_deref() == Some(hl_id) {
-                clip.peek_hl_id = None;
-            }
-            if clip.anno_palette_id.as_deref() == Some(hl_id) {
-                clip.anno_palette_id = None;
-            }
-            let Some(item) = &mut clip.item else {
-                return;
-            };
-            let Some(removed) = item.highlights.iter().find(|h| h.id == hl_id).cloned() else {
-                return;
-            };
-            // 删除与新建/改色一样只写当前文章本地历史，供撤销与重做对称往返。
-            let step_id = clip.hl_history.record_step(&item.highlights);
-            item.highlights.retain(|h| h.id != hl_id);
-            (
-                item.id.clone(),
-                item.highlights.clone(),
-                step_id,
-                removed,
-            )
+        let Some((id, list, step_id)) = self.clip_reader.as_mut()
+            .and_then(|clip| clip.delete_annotation(hl_id)) else {
+            return;
         };
-        let _ = removed;
         self.remove_annotation_draft(&id, hl_id);
         self.sync_clip_highlights(cx);
         self.bg.send(Job::Patch {
@@ -547,10 +512,10 @@ impl AppView {
     pub fn close_annotation_popover(&mut self, cx: &mut Context<Self>) {
         if let Some(clip) = &mut self.clip_reader {
             clip.pending_sel = None;
-            clip.sel_popover_pos = None;
             clip.active_hl_pill_open = false;
-            clip.active_hl_pill_anchor = None;
+            clip.active_hl_id = None;
             clip.peek_hl_id = None;
+            clip.cancel_annotation_hover_wait();
             if let Some(tv) = clip.tv_state.clone() {
                 tv.update(cx, |state, cx| state.clear_selection(cx));
             }
@@ -559,73 +524,15 @@ impl AppView {
         cx.notify();
     }
 
-    /// 激活一条已有标注：宽屏打开单行浮条并强调右侧随文边注卡；窄窗从右侧
-    /// 滑出标注抽屉并自动滚动定位到对应标注卡（不再把标注堆到正文底部）。
-    pub fn activate_annotation(
-        &mut self,
-        hl_id: &str,
-        anchor: Option<Point<Pixels>>,
-        cx: &mut Context<Self>,
-    ) {
-        let open_drawer = self.settings.reader_show_annotations
-            && self.clip_reader.as_ref().is_some_and(|clip| {
-                clip.view_mode == ReaderViewMode::Clean
-                    && clip
-                        .item
-                        .as_ref()
-                        .is_some_and(|item| item.kind == ItemKind::Article)
-            })
-            && !self.margin_notes_fit_here();
-        let anchor = if open_drawer {
-            None
-        } else {
-            anchor.or_else(|| {
-                let clip = self.clip_reader.as_ref()?;
-                let tv = clip.tv_state.as_ref()?;
-                let view = super::annotation_views(clip).into_iter().find(|v| v.id == hl_id)?;
-                super::highlight_bounds(tv, view.display.as_ref()?, cx)
-                    .map(|b| point(b.center().x, b.top()))
-            })
-        };
-        let reduce_motion = cx.reduce_motion() || !crate::motion::ui_motion_enabled();
+    /// 正文点击只打开同一套浮条。抽屉仅由显式入口打开，不改变正文排版。
+    pub fn activate_annotation(&mut self, hl_id: &str, cx: &mut Context<Self>) {
+        self.stash_active_annotation_draft(cx);
         if let Some(clip) = &mut self.clip_reader {
-            clip.active_hl_id = Some(hl_id.to_string());
-            clip.pending_sel = None;
-            clip.sel_popover_pos = None;
-            clip.peek_hl_id = None;
-            if open_drawer {
-                clip.annotations_open = true;
-                clip.active_hl_pill_open = false;
-                clip.active_hl_pill_anchor = None;
-                // 每次从正文点击都重新定位到对应卡片，避免沿用旧滚动目标。
-                clip.anno_sheet_scrolled_active_id = None;
-                if reduce_motion {
-                    clip.anno_drawer_anim.jump(1.0);
-                } else {
-                    clip.anno_drawer_anim.retarget(
-                        1.0,
-                        super::layout::DRAWER_SLIDE_MS,
-                        crate::motion::Curve::EaseOut,
-                        Instant::now(),
-                    );
-                }
-            } else {
-                clip.active_hl_pill_open = true;
-                clip.active_hl_pill_anchor = anchor;
-            }
-            if let Some(hl) = clip
-                .item
-                .as_ref()
-                .and_then(|item| item.highlights.iter().find(|h| h.id == hl_id))
-            {
-                clip.active_hl_color = hl.color.clone();
-                clip.active_hl_style = hl.style;
-            }
+            clip.open_annotation_toolbar(hl_id);
         }
         self.sync_clip_highlights(cx);
         cx.notify();
     }
-
 
     pub(crate) fn highlight_restore_matches_current(&self, item_id: &str) -> bool {
         let clip = self.clip_reader.as_ref();
@@ -647,9 +554,7 @@ impl AppView {
         if let Some(clip) = &mut self.clip_reader {
             clip.active_hl_id = Some(hl_id.to_string());
             clip.active_hl_pill_open = false;
-            clip.active_hl_pill_anchor = None;
             clip.pending_sel = None;
-            clip.sel_popover_pos = None;
             clip.peek_hl_id = None;
             if let Some(hl) = clip
                 .item
@@ -662,5 +567,42 @@ impl AppView {
         }
         self.sync_clip_highlights(cx);
         cx.notify();
+    }
+}
+
+impl ClipReaderState {
+    pub(crate) fn open_annotation_toolbar(&mut self, hl_id: &str) {
+        let Some(hl) = self.item.as_ref()
+            .and_then(|item| item.highlights.iter().find(|h| h.id == hl_id)) else {
+            return;
+        };
+        self.active_hl_id = Some(hl.id.clone());
+        self.active_hl_color = hl.color.clone();
+        self.active_hl_style = hl.style;
+        self.pending_sel = None;
+        self.peek_hl_id = None;
+        self.cancel_annotation_hover_wait();
+        self.active_hl_pill_open = true;
+    }
+
+    /// 所有删除入口共享一次历史快照，重复点击已删目标不产生空步骤。
+    pub(crate) fn delete_annotation(&mut self, hl_id: &str) -> Option<(ItemId, Vec<Highlight>, Option<u64>)> {
+        let item = self.item.as_mut()?;
+        let index = item.highlights.iter().position(|h| h.id == hl_id)?;
+        let step_id = self.hl_history.record_step(&item.highlights);
+        item.highlights.remove(index);
+        if matches!(&self.editing_hl, Some((eid, _, _)) if eid == hl_id) {
+            self.editing_hl = None;
+        }
+        if self.active_hl_id.as_deref() == Some(hl_id) {
+            self.active_hl_id = None;
+            self.active_hl_pill_open = false;
+        }
+        for id in [&mut self.hovered_hl_id, &mut self.peek_hl_id, &mut self.anno_palette_id] {
+            if id.as_deref() == Some(hl_id) {
+                *id = None;
+            }
+        }
+        Some((item.id.clone(), item.highlights.clone(), step_id))
     }
 }

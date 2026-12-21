@@ -1,17 +1,32 @@
 //! 单行极清悬浮工具条：新建与点击已有标注共用同一条胶囊。
 //!
-//! 对齐样例 `.floatingMark`：高亮 / 下划线 2 样式 · 8 色圆点 · 写批注。
-//! 复制 / 定位 / 删除保留在右侧标注卡与标注面板上，不再重复塞进浮条。
-
-use fullfold_core::highlight::HighlightStyle;
-
-use crate::palette::Palette;
+//! 既有标注右侧直接删除。位置始终来自展示文本的真实行框。
 
 use super::*;
+use crate::overlay_pos::{Rect, SAFE_MARGIN};
+use crate::ui::metrics;
+use fullfold_core::highlight::HighlightStyle;
 
-/// 胶囊宽度（对齐样例浮条：2 图标 + 8 色点 + 写批注）。
+const SELECTION_GAP: f32 = 10.0;
+const PILL_H: f32 = metrics::TOOLBAR_PILL_H;
 const PILL_W: f32 = 288.0;
-const PILL_H: f32 = 34.0;
+
+/// 先尝试首行上方，再尝试末行下方。跨屏选区两侧均无空间时停靠阅读区边缘。
+fn toolbar_rect(lines: overlay::SelectionBounds, view: Rect) -> Rect {
+    let safe = view.inset(SAFE_MARGIN);
+    let w = PILL_W.min(safe.w);
+    let x = (lines.anchor(view).center().0 - w * 0.5).clamp(safe.x, safe.x + (safe.w - w));
+    let last_y = (view.bottom() - PILL_H).max(view.y);
+    let above = lines.top.map(|y| y - SELECTION_GAP - PILL_H);
+    let below = lines.bottom.map(|y| y + SELECTION_GAP);
+    let y = above
+        .filter(|&y| y >= view.y)
+        .or_else(|| below.filter(|&y| y <= last_y))
+        .unwrap_or(if lines.top.is_none() { view.y } else { last_y })
+        .clamp(view.y, last_y);
+    Rect::new(x, y, w, PILL_H)
+}
+
 /// 样例浮条只提供高亮 / 下划线两种样式；旧数据里的波浪样式仍照常读取渲染。
 const TOOLBAR_STYLES: [HighlightStyle; 2] = [HighlightStyle::Highlight, HighlightStyle::Underline];
 
@@ -31,11 +46,15 @@ impl AppView {
         if clip.view_mode != ReaderViewMode::Clean {
             return None;
         }
+        let state = clip.tv_state.as_ref()?.read(cx);
+        if state.is_selecting() || clip.editing_hl.is_some() {
+            return None;
+        }
         let pending = clip.pending_sel.clone();
         let edit_id = clip
             .active_hl_id
             .clone()
-            .filter(|_| clip.active_hl_pill_open);
+            .filter(|_| clip.active_hl_pill_open && pending.is_none());
         if pending.is_none() && edit_id.is_none() {
             return None;
         }
@@ -59,51 +78,27 @@ impl AppView {
             .as_ref()
             .map(|view| view.note.clone())
             .unwrap_or_default();
-        let tv = clip.tv_state.clone();
-        let display_range = edit_view.as_ref().and_then(|view| view.display.clone());
-        let reader_left = if self.clip_focus_mode {
-            0.0
+        let range = if let Some(sel) = &pending {
+            state
+                .selected_source_range()
+                .unwrap_or_else(|| clip.indent_map.to_display(sel.start..sel.end))
         } else {
-            self.chrome.sidebar_spring.value.max(0.0) + self.collection.content_w
+            edit_view.as_ref()?.display.clone()?
         };
-        let fallback_x = reader_left + ((self.viewport_w - reader_left) * 0.5).max(120.0);
-        let fallback = point(px(fallback_x), px(150.0));
-        let anchor = if pending.is_some() {
-            clip.sel_popover_pos
-                .unwrap_or_else(|| point(px(fallback_x), px(150.0)))
-        } else if let Some(stored) = clip.active_hl_pill_anchor {
-            stored
-        } else {
-            popover_anchor_point(tv.as_ref(), display_range.as_ref(), fallback, cx)
-        };
-        let view = crate::overlay_pos::Rect::new(
-            reader_left,
-            52.0,
-            (self.viewport_w - reader_left).max(1.0),
-            (self.viewport_h - 52.0 - 72.0).max(90.0),
-        );
-        let placed = crate::overlay_pos::place(
-            crate::overlay_pos::Rect::new(anchor.x.as_f32(), anchor.y.as_f32(), 0.0, 20.0),
-            (PILL_W, PILL_H),
-            view,
-            crate::overlay_pos::Side::Top,
-        );
-
-        let mut pill = h_flex()
+        let lines =
+            overlay::selection_bounds(clip.display_markdown.as_deref()?, range, |i, affinity| {
+                state.bounds_for_source_offset(i, affinity)
+            });
+        let placed = toolbar_rect(lines, self.reader_view_rect());
+        if placed.w <= 0.0 {
+            return None;
+        }
+        let mut pill = pill_group_with_bg(&p, p.raised)
             .absolute()
             .left(px(placed.x))
             .top(px(placed.y))
-            .h(px(PILL_H))
-            .w(px(PILL_W))
-            .px(px(3.))
-            .gap(px(3.))
-            .rounded(px(crate::palette::RADIUS_TROUGH))
-            .bg(p.raised)
-            .border_1()
-            .border_color(p.border)
-            .shadow(popup_shadow(p.is_dark))
-            .items_center()
-            .occlude()
+            .w(px(placed.w))
+            .overflow_hidden()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation());
 
@@ -117,50 +112,47 @@ impl AppView {
                 _ => IconName::Highlighter,
             };
             pill = pill.child(
-                div()
-                    .id(format!("anno:style:{}", style.as_str()))
-                    .w(px(26.))
-                    .h(px(26.))
-                    .rounded(px(crate::palette::RADIUS_CHIP))
-                    .bg(palette::control_bg(&p, active, false))
-                    .hover(|s| s.bg(p.hover))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .child(icon_el(icon, 15., if active { p.text } else { p.text_secondary }))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                            cx.stop_propagation();
-                            let color = color_key.clone();
-                            match (&edit_hl, &pending_sel) {
-                                (Some(id), _) => this.update_highlight_style(id, style, cx),
-                                (None, Some(sel)) => this.create_highlight_from_pending(
-                                    sel.clone(),
-                                    &color,
-                                    style,
-                                    false,
-                                    window,
-                                    cx,
-                                ),
-                                _ => {}
-                            }
-                        }),
-                    ),
+                pill_icon_btn_shell(
+                    &format!("anno:style:{}", style.as_str()),
+                    icon,
+                    active,
+                    true,
+                    0.,
+                    &p,
+                )
+                .hover(|s| s.bg(p.hover))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        let color = color_key.clone();
+                        match (&edit_hl, &pending_sel) {
+                            (Some(id), _) => this.update_highlight_style(id, style, cx),
+                            (None, Some(sel)) => this.create_highlight_from_pending(
+                                sel.clone(),
+                                &color,
+                                style,
+                                false,
+                                window,
+                                cx,
+                            ),
+                            _ => {}
+                        }
+                    }),
+                ),
             );
         }
 
-        pill = pill.child(
-            div()
-                .w(px(1.))
-                .h(px(15.))
-                .rounded(px(1.))
-                .bg(p.divider)
-                .mx(px(2.)),
-        );
-
-        let mut dots = h_flex().gap(px(4.)).items_center().px(px(2.));
+        let mut dots = h_flex()
+            .flex_1()
+            .min_w(px(0.))
+            .justify_around()
+            .items_center();
+        let dot_size = if placed.w < PILL_W {
+            metrics::ICON_INLINE
+        } else {
+            metrics::ICON_ROW
+        };
         for spec in palette::colors() {
             let active = active_color == spec.key;
             let color_key = spec.key;
@@ -168,9 +160,8 @@ impl AppView {
             let edit_hl = edit_id.clone();
             let mut dot = div()
                 .id(format!("anno:color:{color_key}"))
-                .w(px(14.))
-                .h(px(14.))
-                .rounded(px(7.))
+                .size(px(dot_size))
+                .rounded_full()
                 .bg(palette::dot(color_key))
                 .cursor_pointer()
                 .hover(|s| s.opacity(0.86));
@@ -197,65 +188,121 @@ impl AppView {
             ));
         }
         pill = pill.child(dots);
-        pill = pill.child(
-            div()
-                .w(px(1.))
-                .h(px(15.))
-                .rounded(px(1.))
-                .bg(p.divider)
-                .mx(px(2.)),
-        );
 
         // 写批注：创建选择立即落库并打开批注输入；已有标注则直接进入编辑。
         let pending_note = pending;
-        let edit_note = edit_id;
+        let edit_note = edit_id.clone();
         let current_color = active_color;
         let current_style = active_style;
         let note_for_edit = note;
         pill = pill.child(
-            text_action("anno:note", crate::i18n::t("写批注"), &p, false).on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    match (&edit_note, &pending_note) {
-                        (Some(id), _) => {
-                            let id = id.clone();
-                            let note = note_for_edit.clone();
-                            this.begin_annotation_note_edit(&id, note, window, cx);
+            pill_icon_btn_shell("anno:note", IconName::Pencil, false, true, 0., &p)
+                .hover(|s| s.bg(p.hover))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        match (&edit_note, &pending_note) {
+                            (Some(id), _) => {
+                                let id = id.clone();
+                                let note = note_for_edit.clone();
+                                this.begin_annotation_note_edit(&id, note, window, cx);
+                            }
+                            (None, Some(sel)) => this.create_highlight_from_pending(
+                                sel.clone(),
+                                &current_color,
+                                current_style,
+                                true,
+                                window,
+                                cx,
+                            ),
+                            _ => {}
                         }
-                        (None, Some(sel)) => this.create_highlight_from_pending(
-                            sel.clone(),
-                            &current_color,
-                            current_style,
-                            true,
-                            window,
-                            cx,
-                        ),
-                        _ => {}
-                    }
-                }),
-            ),
+                    }),
+                ),
         );
 
+        if let Some(id) = edit_id {
+            pill = pill.child(
+                pill_icon_btn_shell("anno:delete", IconName::Trash, false, true, 0., &p)
+                    .hover(|s| s.bg(p.hover))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.delete_highlight(&id, cx);
+                    })),
+            );
+        }
         Some(pill)
     }
 }
 
-fn text_action(key: &str, label: &str, p: &Palette, danger: bool) -> Stateful<Div> {
-    let ink = if danger { p.danger } else { p.text_secondary };
-    let hover_ink = if danger { p.danger } else { p.text };
-    div()
-        .id(key.to_string())
-        .h(px(26.))
-        .px(px(7.))
-        .rounded(px(crate::palette::RADIUS_CHIP))
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .text_size(px(12.))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(ink)
-        .hover(|s| s.bg(p.hover).text_color(hover_ink))
-        .child(label.to_string())
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use overlay::{SelectionBounds, selection_bounds};
+
+    #[::core::prelude::v1::test]
+    fn wrapped_utf8_uses_real_rows_and_extents_without_reflow() {
+        // 换行点 3 的上游在第一行右端，下游在第二行左端。首末字光标都不在最外侧。
+        let caret = |i, affinity| {
+            let (x, y, h) = match (i, affinity) {
+                (0, CaretAffinity::Downstream) => (480., 170., 26.),
+                (3, CaretAffinity::Upstream) => (520., 170., 26.),
+                (3, CaretAffinity::Downstream) => (210., 201., 31.),
+                (7, CaretAffinity::Upstream) => (245., 201., 31.),
+                _ => return None,
+            };
+            Some(Bounds::new(point(px(x), px(y)), size(px(1.), px(h))))
+        };
+        let lines = selection_bounds("甲😀", 0..7, caret);
+        assert_eq!(lines.top, Some(170.));
+        assert_eq!(lines.bottom, Some(232.));
+        assert_eq!(lines.horizontal, Some((210., 520.)));
+        let before = toolbar_rect(lines, Rect::new(100., 52., 800., 500.));
+        assert_eq!(before.bottom(), 160.);
+        assert_eq!(before.center().0, 365.);
+        let after = toolbar_rect(
+            selection_bounds("甲😀", 0..7, caret),
+            Rect::new(100., 150., 800., 500.),
+        );
+        assert_eq!(after.y, 242.);
+    }
+
+    #[::core::prelude::v1::test]
+    fn missing_endpoints_dock_and_all_floaters_stay_in_pane() {
+        use crate::overlay_pos::pane_width;
+        for inspector in [0., 177.25, 297., 340.] {
+            let view = Rect::new(460., 60., pane_width(1040., 224., 236., inspector), 480.);
+            for x in [0., 1040.] {
+                let anchor = Rect::new(x, 80., 32., 25.);
+                let top = toolbar_rect(
+                    SelectionBounds {
+                        top: None,
+                        bottom: Some(520.),
+                        horizontal: Some((x, x + 32.)),
+                    },
+                    view,
+                );
+                let bottom = toolbar_rect(
+                    SelectionBounds {
+                        top: Some(70.),
+                        bottom: None,
+                        horizontal: Some((x, x + 32.)),
+                    },
+                    view,
+                );
+                assert_eq!(top.y, view.y);
+                assert_eq!(bottom.bottom(), view.bottom());
+                for rect in [top, bottom] {
+                    assert!(rect.x >= view.x && rect.right() <= view.right());
+                }
+                for card in [
+                    layout::layout_annotation_peek(anchor, "笔记", view),
+                    layout::layout_annotation_editor(anchor, view),
+                ] {
+                    assert!(card.placed.x >= view.x && card.placed.x + card.width <= view.right());
+                }
+            }
+        }
+    }
 }

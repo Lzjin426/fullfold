@@ -306,17 +306,7 @@ impl AppView {
         } else if self.clip_reader.as_ref().is_some_and(|c| {
             c.pending_sel.is_some() || c.active_hl_pill_open || c.peek_hl_id.is_some()
         }) {
-            if let Some(c) = &mut self.clip_reader {
-                c.pending_sel = None;
-                c.sel_popover_pos = None;
-                c.active_hl_pill_open = false;
-                c.active_hl_pill_anchor = None;
-                c.peek_hl_id = None;
-                c.hover_gen = c.hover_gen.wrapping_add(1);
-                if let Some(tv) = c.tv_state.clone() {
-                    tv.update(cx, |s, cx| s.clear_selection(cx));
-                }
-            }
+            self.close_annotation_popover(cx);
         } else if self.navigation.search_open {
             self.dismiss_search_bar(window, cx);
         } else if !self.chrome.inspector_state.collapsed() {
@@ -344,12 +334,14 @@ impl AppView {
             .as_ref()
             .map(|clip| {
                 (
-                    clip.item.as_ref().map(|item| item.id.clone()),
-                    clip.view_mode == ReaderViewMode::Snapshot,
+                    clip.item.as_ref().filter(|item| item.id == clip.id).map(|item| item.id.clone()),
+                    clip.view_mode == ReaderViewMode::Snapshot && clip.editing_hl.is_none(),
                 )
             })
             .unwrap_or((None, false));
         if self.space != AppSpace::Clips
+            || self.window_controls.ime_key_consumed.get()
+            || self.any_input_composing(cx)
             || !crate::app::keyboard_scope::snapshot_history_matches(
                 current_id.as_deref(),
                 snapshot_mode,

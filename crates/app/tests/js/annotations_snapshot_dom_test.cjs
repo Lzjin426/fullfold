@@ -338,7 +338,7 @@ function makePayload(highlights) {
 
 function buttonByText(root, cls, text) {
   const list = root.querySelectorAll(cls);
-  for (const b of list) if (b.textContent === text) return b;
+  for (const b of list) if (b.textContent === text || b.getAttribute('aria-label') === text) return b;
   throw new Error('button not found: ' + cls + ' ' + text);
 }
 
@@ -639,6 +639,60 @@ function testNarrowBadgesAggregateByParagraphAndOpenSheet() {
   assert.strictEqual(sheet.length, 1, '窄窗点开为临时浮层');
   assert.strictEqual(sheet[0].querySelectorAll('.ff-card').length, 3, '浮层展示全部标注卡');
 }
+function testAnnotationToolbarGeometryHoverAndHistory() {
+  const env = makeEnv();
+  const p = env.doc.createElement('p');
+  p.appendChild(env.doc.createTextNode('开头'));
+  const em = env.doc.createElement('em');
+  em.appendChild(env.doc.createTextNode('结尾'));
+  p.appendChild(em);
+  p.appendChild(env.doc.createTextNode('无批注'));
+  env.doc.body.appendChild(p);
+  const payload = makePayload([
+    { id: 'a', quote: '开头结尾', style: 'wavy', color: 'yellow', note: '只读批注' },
+    { id: 'b', quote: '无批注', style: 'underline', color: 'blue', note: '' },
+  ]);
+  payload.item_id = 'article';
+  env.window.__ffAnno.sync(payload);
+  const marks = env.doc.querySelectorAll('ff-hl');
+  assert.strictEqual(marks.length, 3);
+  assert.strictEqual(env.doc.querySelectorAll('[data-ff-note-dot]').length, 1);
+  for (const mark of [marks[2], marks[0]]) {
+    env.fire(mark, 'mouseover');
+    assert.strictEqual(mark.style['background-color'], 'transparent');
+    assert.strictEqual(mark.style['text-decoration-thickness'], '2.5px');
+    if (mark === marks[2]) {
+      assert.ok(!env.shadow() || !env.shadow().querySelectorAll('.ff-box').length);
+    } else {
+      assert.strictEqual(env.shadow().querySelectorAll('.ff-box')[0].textContent, '只读批注');
+      assert.strictEqual(env.shadow().querySelectorAll('button').length, 0);
+    }
+    env.fire(mark, 'mouseout');
+    assert.strictEqual(mark.style['text-decoration-thickness'], '2px');
+  }
+  marks[0].getBoundingClientRect = () => ({ left: 175, right: 240, top: 6, bottom: 30 });
+  marks[1].getBoundingClientRect = () => ({ left: 15, right: 55, top: 35, bottom: 57 });
+  env.fire(marks[1], 'click');
+  const pill = env.shadow().querySelectorAll('.ff-pill')[0];
+  assert.strictEqual(pill.style.top, '67px', '首行贴顶时避开整个跨节点标注');
+  assert.strictEqual(pill.style.left, '77.5px');
+  assert.strictEqual(buttonByText(pill, '.ff-act', '删除').getAttribute('aria-label'), '删除');
+  const history = () => env.posted.filter(m => m.type === 'hl-undo' || m.type === 'hl-redo');
+  env.fire(env.doc, 'keydown', { key: 'z', ctrlKey: true, isComposing: true });
+  env.fire(buttonByText(pill, '.ff-act', '改批注'), 'click');
+  const ta = env.shadow().querySelectorAll('.ff-ta')[0];
+  env.fire(ta, 'keydown', { key: 'z', metaKey: true });
+  env.fire(ta, 'keydown', { key: 'z', metaKey: true, shiftKey: true });
+  assert.strictEqual(history().length, 0);
+  env.fire(buttonByText(env.shadow(), '.ff-act', '取消'), 'click');
+  env.fire(env.doc, 'keydown', { key: 'z', metaKey: true });
+  env.fire(env.doc, 'keydown', { key: 'z', ctrlKey: true, shiftKey: true });
+  assert.deepStrictEqual(history().map(m => [m.type, m.item_id]), [['hl-undo', 'article'], ['hl-redo', 'article']]);
+  env.window.__ffAnno.sync(payload);
+  assert.strictEqual(env.doc.body.textContent, '开头结尾无批注');
+  assert.strictEqual(env.doc.querySelectorAll('[data-ff-note-dot]').length, 1);
+}
+testAnnotationToolbarGeometryHoverAndHistory();
 testMultiHighlightSameParagraph();
 testCreatePillAndNoteBox();
 testEditNoteStyleColorCopyDeleteAndBlankClose();

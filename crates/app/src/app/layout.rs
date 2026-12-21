@@ -270,7 +270,7 @@ impl AppView {
     }
 
     /// 划词浮层遮挡判定（纯函数）：仅在划词浮层真实可见（`pending_sel.is_some()`）时为 true，
-    /// 绝不把无选区点击产生的 `sel_popover_pos` 误判为遮挡而秒杀原位视频。
+    /// 绝不把无选区的点击 误判为遮挡而秒杀原位视频。
     pub(crate) fn selection_popover_occludes(
         view_mode: ui::reader_pane::ReaderViewMode,
         has_pending_sel: bool,

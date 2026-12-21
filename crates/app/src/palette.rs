@@ -132,9 +132,10 @@ pub const fn inner_border_radius(outer: f32, border: f32) -> f32 {
     (outer - border).max(0.0)
 }
 
-fn c(v: u32) -> Hsla {
-    rgb(v).into()
-}
+fn c(v: u32) -> Hsla { rgb(v).into() }
+
+/// 阅读器视频的恒定暗色舞台，静息封面和原生播放器下方共用。
+pub fn inline_video_stage() -> Hsla { c(0x14161b) }
 
 pub fn with_alpha(v: u32, alpha: f32) -> Hsla {
     let mut h: Hsla = rgb(v).into();
@@ -142,9 +143,7 @@ pub fn with_alpha(v: u32, alpha: f32) -> Hsla {
     h
 }
 
-pub fn transparent() -> Hsla {
-    hsla(0., 0., 0., 0.)
-}
+pub fn transparent() -> Hsla { hsla(0., 0., 0., 0.) }
 
 /// 独立对照窗：右上角磨砂微胶囊底色（浅：白 86%，暗：#1C1E24 84%）。
 pub fn compare_capsule_bg(is_dark: bool) -> Hsla {

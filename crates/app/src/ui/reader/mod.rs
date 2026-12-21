@@ -189,14 +189,11 @@ pub(crate) struct ClipReaderState {
     /// 下次划词默认画笔样式（与颜色一起跨文章保留）。
     pub active_hl_style: HighlightStyle,
     pub sel_anchor_pos: Option<Point<Pixels>>,
-    pub sel_popover_pos: Option<Point<Pixels>>,
     pub pending_sel: Option<PendingSelection>,
     /// 当前点击/激活的已有标注：驱动单行浮条与右侧边注卡强调。
     pub active_hl_id: Option<String>,
     /// 浮条是否还开着（编辑态专注于批注时收起）。
     pub active_hl_pill_open: bool,
-    /// 点击已有标注时的浮条锚点（窗口坐标）。
-    pub active_hl_pill_anchor: Option<Point<Pixels>>,
     /// 悬停正文标注 / 边注卡时联动提亮的标注 ID。
     pub hovered_hl_id: Option<String>,
     /// 收拢态悬停 300ms 后的手边轻预览目标。
@@ -466,7 +463,6 @@ impl ClipReaderState {
             || self.hovered_hl_id.is_some()
         {
             self.pending_sel = None;
-            self.sel_popover_pos = None;
             self.active_hl_pill_open = false;
             self.peek_hl_id = None;
             self.hovered_hl_id = None;
@@ -500,11 +496,9 @@ impl ClipReaderState {
             active_hl_color: fullfold_core::highlight::DEFAULT_HIGHLIGHT_COLOR.to_string(),
             active_hl_style: HighlightStyle::Highlight,
             sel_anchor_pos: None,
-            sel_popover_pos: None,
             pending_sel: None,
             active_hl_id: None,
             active_hl_pill_open: false,
-            active_hl_pill_anchor: None,
             hovered_hl_id: None,
             peek_hl_id: None,
             hover_gen: 0,
@@ -564,12 +558,10 @@ impl ClipReaderState {
     /// 彻底避免幽灵浮条、焦点残留与快捷键被旧编辑态吞掉。
     pub(crate) fn clear_annotation_transients(&mut self) {
         self.pending_sel = None;
-        self.sel_popover_pos = None;
         self.editing_hl = None;
         self.hl_note_cancel = false;
         self.active_hl_id = None;
         self.active_hl_pill_open = false;
-        self.active_hl_pill_anchor = None;
         self.peek_hl_id = None;
         self.hovered_hl_id = None;
         self.hover_wait = AnnotationHoverWait::Idle;

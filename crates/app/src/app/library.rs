@@ -381,7 +381,6 @@ impl AppView {
                 clip.annotations_open = false;
                 clip.anno_palette_id = None;
                 clip.active_hl_pill_open = false;
-                clip.active_hl_pill_anchor = None;
                 clip.peek_hl_id = None;
                 clip.anno_sheet_scrolled_active_id = None;
                 clip.margin_scrolled_active_id = None;

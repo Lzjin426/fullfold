@@ -125,7 +125,6 @@ impl AppView {
         }
         if let Some(clip) = &mut self.clip_reader {
             clip.pending_sel = None;
-            clip.sel_popover_pos = None;
             clip.toc_reset();
         }
         self.video.activate_video(item_id, video_id);

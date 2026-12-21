@@ -9,8 +9,6 @@ use std::ops::Range;
 use fullfold_core::highlight::HighlightStyle;
 use gpui_kit::component::text::CaretAffinity;
 
-use crate::palette::Palette;
-
 use super::*;
 
 pub(crate) mod actions;
@@ -158,21 +156,6 @@ pub(crate) fn highlight_bounds(
 ) -> Option<Bounds<Pixels>> {
     let state = tv.read(cx);
     state.bounds_for_source_offset(display.start, CaretAffinity::Downstream)
-}
-
-/// 点击已有标注时，记录浮条锚点：优先用真实首行矩形，退化为点击位置。
-pub(crate) fn popover_anchor_point(
-    tv: Option<&Entity<TextViewState>>,
-    display: Option<&Range<usize>>,
-    fallback: Point<Pixels>,
-    cx: &Context<AppView>,
-) -> Point<Pixels> {
-    match (tv, display) {
-        (Some(tv), Some(display)) => highlight_bounds(tv, display, cx)
-            .map(|bounds| point(bounds.center().x, bounds.top()))
-            .unwrap_or(fallback),
-        _ => fallback,
-    }
 }
 
 #[cfg(test)]

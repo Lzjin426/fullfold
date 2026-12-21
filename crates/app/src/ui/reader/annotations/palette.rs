@@ -6,7 +6,7 @@
 use fullfold_core::highlight::{self, HighlightColor};
 
 use super::*;
-use crate::palette::{alpha_mul, with_alpha};
+use crate::palette::with_alpha;
 
 /// 完整 8 色定义（工具栏顺序）。
 pub(crate) fn colors() -> &'static [HighlightColor] {
@@ -33,6 +33,15 @@ pub(crate) fn halo(color: &str, is_dark: bool) -> Hsla {
     }
 }
 
+/// 线型的强调只交给绘制层加粗，不向 TextView 提交任何背景。
+pub(crate) fn mark_background(
+    style: HighlightStyle, color: &str, dark: bool, emphasized: bool,
+) -> Option<Hsla> {
+    (style == HighlightStyle::Highlight).then(|| {
+        if emphasized { halo(color, dark) } else { background(color, dark) }
+    })
+}
+
 /// 实底横线 / 波浪线颜色。
 pub(crate) fn line(color: &str, is_dark: bool) -> Hsla {
     let spec = highlight::color_spec(color);
@@ -43,17 +52,6 @@ pub(crate) fn line(color: &str, is_dark: bool) -> Hsla {
 /// 色板圆点色（主题无关）。
 pub(crate) fn dot(color: &str) -> Hsla {
     rgb(highlight::color_spec(color).dot).into()
-}
-
-/// 选中态按钮底：沿用共享 hover/active 轻底，绝不新增私有色。
-pub(crate) fn control_bg(p: &Palette, active: bool, hover: bool) -> Hsla {
-    if active {
-        p.active
-    } else if hover {
-        alpha_mul(p.hover, 0.8)
-    } else {
-        transparent()
-    }
 }
 
 #[cfg(test)]

@@ -33,7 +33,7 @@ fn next_char_boundary(source: &str, offset: usize, end: usize) -> usize {
 
 /// 把一条源码区间拆成逐行矩形。源码坐标是展示用 Markdown（含首行缩进）。
 fn collect_segments(
-    state: &TextViewState,
+    bounds: impl Fn(usize, CaretAffinity) -> Option<Bounds<Pixels>>,
     source: &str,
     range: Range<usize>,
 ) -> Vec<UnderlineSegment> {
@@ -50,8 +50,8 @@ fn collect_segments(
     while offset < range.end {
         let next = next_char_boundary(source, offset, range.end);
         let (Some(start_box), Some(end_box)) = (
-            state.bounds_for_source_offset(offset, CaretAffinity::Downstream),
-            state.bounds_for_source_offset(next, CaretAffinity::Upstream),
+            bounds(offset, CaretAffinity::Downstream),
+            bounds(next, CaretAffinity::Upstream),
         ) else {
             offset = next;
             continue;
@@ -61,8 +61,8 @@ fn collect_segments(
             let segment = UnderlineSegment {
                 top: start_box.top().as_f32(),
                 bottom: start_box.bottom().as_f32(),
-                left: start_box.left().as_f32(),
-                right: end_box.left().as_f32(),
+                left: start_box.left().as_f32().min(end_box.left().as_f32()),
+                right: start_box.left().as_f32().max(end_box.left().as_f32()),
             };
             match &mut current {
                 Some(existing)
@@ -96,16 +96,58 @@ fn collect_segments(
     out
 }
 
-/// 一条待绘制的横线标注（几何在画布 prepaint 阶段现取，紧跟正文最新排版）。
+/// 端点未绘制时保留缺失信息，不能用可见的中间行冒充首末行。
+#[derive(Debug, PartialEq)]
+pub(super) struct SelectionBounds {
+    pub top: Option<f32>,
+    pub bottom: Option<f32>,
+    pub horizontal: Option<(f32, f32)>,
+}
+
+pub(super) fn selection_bounds(
+    source: &str,
+    range: Range<usize>,
+    bounds: impl Fn(usize, CaretAffinity) -> Option<Bounds<Pixels>>,
+) -> SelectionBounds {
+    let top = bounds(range.start, CaretAffinity::Downstream).map(|b| b.top().as_f32());
+    let bottom = bounds(range.end, CaretAffinity::Upstream).map(|b| b.bottom().as_f32());
+    // 跨屏时避免全选长文逐字遍历全部未绘制的行。
+    let horizontal = if top.is_none() || bottom.is_none() {
+        None
+    } else {
+        collect_segments(bounds, source, range)
+            .into_iter()
+            .map(|row| (row.left, row.right))
+            .reduce(|(l, r), (x, y)| (l.min(x), r.max(y)))
+    };
+    SelectionBounds {
+        top,
+        bottom,
+        horizontal,
+    }
+}
+
+impl SelectionBounds {
+    /// 只读预览和输入气泡同样避开多行选区。跨屏未绘制端取阅读区对应边缘。
+    pub(super) fn anchor(&self, view: crate::overlay_pos::Rect) -> crate::overlay_pos::Rect {
+        let (left, right) = self.horizontal.unwrap_or((view.x, view.right()));
+        let top = self.top.unwrap_or(view.y);
+        let bottom = self.bottom.unwrap_or(view.bottom());
+        crate::overlay_pos::Rect::new(left, top, right - left, (bottom - top).max(0.))
+    }
+}
+
+/// 线条和批注末尾圆点共用绘制层，不参与正文布局。
 #[derive(Clone, Debug)]
 pub(crate) struct UnderlineItem {
     pub range: Range<usize>,
     pub color: Hsla,
-    pub wavy: bool,
+    pub style: HighlightStyle,
+    pub has_note: bool,
     pub thickness: f32,
 }
 
-/// 从当前标注视图筛选出实底横线 / 波浪线条目（不读取文本几何）。
+/// 筛选有线条或带批注的标注（不读取文本几何）。
 pub(crate) fn underline_items(
     views: &[AnnotationView],
     is_dark: bool,
@@ -114,7 +156,8 @@ pub(crate) fn underline_items(
 ) -> Vec<UnderlineItem> {
     let mut out = Vec::new();
     for view in views {
-        if view.style == HighlightStyle::Highlight {
+        let has_note = !view.note.trim().is_empty();
+        if view.style == HighlightStyle::Highlight && !has_note {
             continue;
         }
         let Some(range) = view.display.clone() else {
@@ -124,8 +167,9 @@ pub(crate) fn underline_items(
         out.push(UnderlineItem {
             range,
             color: palette::line(&view.color, is_dark),
-            wavy: view.style == HighlightStyle::Wavy,
-            thickness: if emphasized { 3.0 } else { 2.0 },
+            style: view.style,
+            has_note,
+            thickness: if emphasized { 2.5 } else { 2.0 },
         });
     }
     out
@@ -146,14 +190,34 @@ pub(crate) fn underline_layer(
         move |_, _, window, cx| {
             let state = tv.read(cx);
             for item in &items {
-                let segments = collect_segments(&state, &display_markdown, item.range.clone());
+                // 仅在真实末端可见时画一个点，不能标在跨屏区间的中间行。
+                if item.has_note {
+                    if let Some(end) =
+                        state.bounds_for_source_offset(item.range.end, CaretAffinity::Upstream)
+                    {
+                        let d = px(crate::ui::metrics::SPACE_4);
+                        let pos = point(end.left() + d * 0.5, end.bottom() - d * 2.);
+                        window.paint_quad(
+                            fill(Bounds::new(pos, size(d, d)), alpha_mul(item.color, 0.6))
+                                .corner_radii(d * 0.5),
+                        );
+                    }
+                }
+                if item.style == HighlightStyle::Highlight {
+                    continue;
+                }
+                let segments = collect_segments(
+                    |offset, affinity| state.bounds_for_source_offset(offset, affinity),
+                    &display_markdown,
+                    item.range.clone(),
+                );
                 if segments.is_empty() {
                     continue;
                 }
                 let style = UnderlineStyle {
                     thickness: px(item.thickness),
                     color: Some(item.color),
-                    wavy: item.wavy,
+                    wavy: item.style == HighlightStyle::Wavy,
                 };
                 for segment in &segments {
                     let width = segment.right - segment.left;
@@ -178,13 +242,38 @@ mod tests {
     use super::*;
 
     #[::core::prelude::v1::test]
-    fn underline_style_carries_wavy_and_thickness() {
-        let style = UnderlineStyle {
-            thickness: px(3.0),
-            color: Some(rgb(0xEAB308).into()),
-            wavy: true,
-        };
-        assert!(style.wavy);
-        assert_eq!(style.thickness, px(3.0));
+    fn only_highlights_have_fill_and_lines_emphasize_without_reflow() {
+        for dark in [false, true] {
+            for style in [
+                HighlightStyle::Highlight,
+                HighlightStyle::Underline,
+                HighlightStyle::Wavy,
+            ] {
+                let mut view = AnnotationView {
+                    id: "a".into(),
+                    display: Some(0..3),
+                    quote: "字".into(),
+                    note: "批注".into(),
+                    color: "yellow".into(),
+                    style,
+                    snapshot_only: false,
+                };
+                for (active, hovered) in [(None, None), (Some("a"), None), (None, Some("a"))] {
+                    let emphasized = active.is_some() || hovered.is_some();
+                    let bg = palette::mark_background(style, &view.color, dark, emphasized);
+                    assert_eq!(bg.is_some(), style == HighlightStyle::Highlight);
+                    let items = underline_items(std::slice::from_ref(&view), dark, active, hovered);
+                    assert!(items[0].has_note);
+                    assert_eq!(items[0].style, style);
+                    assert_eq!(items[0].thickness, if emphasized { 2.5 } else { 2. });
+                }
+                view.note = "  ".into();
+                assert!(
+                    underline_items(&[view], dark, None, None)
+                        .iter()
+                        .all(|i| !i.has_note)
+                );
+            }
+        }
     }
 }

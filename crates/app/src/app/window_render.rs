@@ -361,7 +361,7 @@ impl Render for AppView {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, ev: &MouseUpEvent, _, cx| {
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
                     if this.finish_image_width_drag(cx) {
                         return;
                     }
@@ -370,10 +370,6 @@ impl Render for AppView {
                     }
                     if let Some(c) = &mut this.clip_reader {
                         if c.was_selecting {
-                            let anchor = c.sel_anchor_pos.unwrap_or(ev.position);
-                            let mid_x = (anchor.x.as_f32() + ev.position.x.as_f32()) * 0.5;
-                            let top_y = anchor.y.as_f32().min(ev.position.y.as_f32());
-                            c.sel_popover_pos = Some(point(px(mid_x), px(top_y)));
                             c.sync_sel_frames = c.sync_sel_frames.max(2);
                             cx.notify();
                         }

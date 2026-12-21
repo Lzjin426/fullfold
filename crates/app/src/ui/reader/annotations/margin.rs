@@ -165,7 +165,6 @@ impl AppView {
             clip.annotations_open = open;
             clip.anno_palette_id = None;
             clip.active_hl_pill_open = false;
-            clip.active_hl_pill_anchor = None;
             clip.peek_hl_id = None;
             clip.cancel_annotation_hover_wait();
             clip.margin_scrolled_active_id = None;
@@ -235,24 +234,16 @@ impl AppView {
             && margin_layout::margin_notes_fit(pane_w, self.reader_max_w(), reader_side_pad(pane_w))
     }
 
-    /// 阅读区可视矩形（窗口坐标）：正文探针优先，未绘制时退化为面板几何。
+    /// 水平取当帧分栏几何（已扣除信息栏弹簧宽度），纵向跟随正文裁切探针。
     pub(super) fn reader_view_rect(&self) -> crate::overlay_pos::Rect {
-        let probe = self.video.scroll_rect_probe.get();
-        if probe.size.0 > 2.0 && probe.size.1 > 2.0 {
-            return crate::overlay_pos::Rect::new(
-                probe.origin.0,
-                probe.origin.1,
-                probe.size.0,
-                probe.size.1,
-            );
-        }
         let (pane_w, _, _, _, pane_x0) = self.reader_pane_geometry();
-        crate::overlay_pos::Rect::new(
-            pane_x0,
-            52.0,
-            pane_w.max(1.0),
-            (self.viewport_h - 52.0 - 72.0).max(1.0),
-        )
+        let probe = self.video.scroll_rect_probe.get();
+        let (y, h) = if probe.size.1 > 2.0 {
+            (probe.origin.1, probe.size.1)
+        } else {
+            (52.0, (self.viewport_h - 52.0 - 72.0).max(1.0))
+        };
+        crate::overlay_pos::Rect::new(pane_x0, y, pane_w, h)
     }
 
     /// 随文边注层 / 窄窗行侧标记。宽屏放得下时画同画布上的边注卡；
@@ -681,16 +672,23 @@ impl AppView {
         let Some(clip) = &self.clip_reader else {
             return;
         };
-        let annotations_open = clip.annotations_open;
+        let busy = clip.annotations_open || clip.active_hl_pill_open
+            || clip.editing_hl.is_some() || clip.pending_sel.is_some();
         let Some(tv) = clip.tv_state.clone() else {
             return;
         };
         let views = annotation_views(clip);
         let ranges = anchored_ranges(&views);
         let hit = hit_at_point(&tv, &ranges, position, cx);
+        let suppress = busy || tv.read(cx).is_selecting() || hit.as_ref().is_some_and(|id| {
+            let article = clip.displayed_item_id().map(String::as_str).unwrap_or("");
+            views.iter().find(|v| &v.id == id).is_none_or(|v| {
+                self.stored_annotation_note(article, id, &v.note).0.trim().is_empty()
+            })
+        });
         self.set_annotation_hover(hit.clone(), cx);
         use crate::ui::reader_pane::AnnotationHoverWait;
-        let desired = if annotations_open {
+        let desired = if suppress {
             AnnotationHoverWait::Idle
         } else if let Some(id) = hit.as_ref() {
             let already_peeking = self
@@ -717,7 +715,7 @@ impl AppView {
             };
             clip.advance_annotation_hover_wait(desired.clone())
         };
-        if annotations_open {
+        if suppress {
             if let Some(clip) = &mut self.clip_reader {
                 clip.peek_hl_id = None;
             }
@@ -762,7 +760,8 @@ impl AppView {
                     let Some(clip) = &mut this.clip_reader else {
                         return;
                     };
-                    if clip.hover_gen != generation
+                    if clip.active_hl_pill_open || clip.editing_hl.is_some() || clip.pending_sel.is_some()
+                        || clip.hover_gen != generation
                         || clip.hover_wait != AnnotationHoverWait::ShowPeek(wait_id.clone())
                         || clip.hovered_hl_id.as_deref() != Some(wait_id.as_str())
                         || clip.annotations_open
