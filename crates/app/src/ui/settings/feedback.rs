@@ -4,27 +4,11 @@ use std::sync::Arc;
 
 use super::rows::*;
 use super::*;
-use crate::feedback::{FeedbackDetail, FeedbackKind, MAX_DESCRIPTION_CHARS, MAX_SCREENSHOTS};
+use crate::feedback::{FeedbackDetail, FeedbackKind, MAX_DESCRIPTION_CHARS, MAX_SCREENSHOTS, format_feedback_time};
 use crate::palette::Palette;
 use crate::state::feedback::{FeedbackDetailState, FeedbackSubmitState, error_message};
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::{Entity, Image};
-
-/// 反馈时间戳精简成「YYYY-MM-DD HH:MM」；无法解析时原样截断。
-fn format_feedback_time(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    let normalized = trimmed.replace('T', " ");
-    normalized
-        .split('.')
-        .next()
-        .unwrap_or(&normalized)
-        .chars()
-        .take(16)
-        .collect()
-}
 
 impl AppView {
     pub(super) fn render_settings_feedback(

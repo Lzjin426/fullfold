@@ -450,11 +450,36 @@ test("status returns mapped label, only official replies and worker image paths"
       }
       if (call.url.includes(`/repos/${REPO}/issues/321/comments`)) {
         return new Response(JSON.stringify([
-          { body: "内部排查：检查日志", created_at: "2026-12-21T02:00:00Z" },
-          { body: "回复：已定位，下一版修复\n感谢反馈", created_at: "2026-12-21T03:00:00Z" },
-          { body: "回复:ASCII 冒号也兼容", created_at: "2026-12-21T04:00:00Z" },
-          { body: "  回复：前导空白", created_at: "2026-12-21T05:00:00Z" },
-          { body: "回复：   ", created_at: "2026-12-21T06:00:00Z" },
+          {
+            body: "内部：内部排查：检查日志",
+            created_at: "2026-12-21T02:00:00Z",
+            author_association: "OWNER",
+            user: { type: "User" },
+          },
+          {
+            body: "回复：已定位，下一版修复\n感谢反馈",
+            created_at: "2026-12-21T03:00:00Z",
+            author_association: "OWNER",
+            user: { type: "User" },
+          },
+          {
+            body: "回复:ASCII 冒号也兼容",
+            created_at: "2026-12-21T04:00:00Z",
+            author_association: "MEMBER",
+            user: { type: "User" },
+          },
+          {
+            body: "  回复：前导空白",
+            created_at: "2026-12-21T05:00:00Z",
+            author_association: "COLLABORATOR",
+            user: { type: "User" },
+          },
+          {
+            body: "回复：   ",
+            created_at: "2026-12-21T06:00:00Z",
+            author_association: "OWNER",
+            user: { type: "User" },
+          },
         ]), { status: 200 });
       }
       throw new Error(`unexpected ${call.url}`);
@@ -492,6 +517,159 @@ test("status returns mapped label, only official replies and worker image paths"
   assert.ok(!serialized.includes(SECRET_TOKEN));
   assert.equal(calls.length, 2);
   assert.equal(calls[0].headers.authorization, `Bearer ${SECRET_TOKEN}`);
+});
+
+test("status syncs owner/maintainer comments by default and hides internal, bot and normal comments", async () => {
+  const env = makeEnv(new FakeR2());
+  const issueResponse = {
+    number: 322,
+    title: "反馈同步规则",
+    body: "",
+    labels: [{ name: "已收到" }],
+    created_at: "2026-12-21T01:02:03Z",
+  };
+  const comments = [
+    // 仓主 / 非 bot 维护者：默认自动同步，保留原始换行。
+    {
+      body: "测试恢复\n第二行保留",
+      created_at: "2026-12-21T02:00:00Z",
+      author_association: "OWNER",
+      user: { type: "User" },
+    },
+    {
+      body: "维护者文字回复",
+      created_at: "2026-12-21T03:00:00Z",
+      author_association: "MEMBER",
+      user: { type: "User" },
+    },
+    {
+      body: "协作者文字回复",
+      created_at: "2026-12-21T04:00:00Z",
+      author_association: "COLLABORATOR",
+      user: { type: "User" },
+    },
+    // 旧回复前缀：只剥离开头一个，内部换行与第二个前缀保留。
+    {
+      body: "回复：旧前缀回复\n第二行",
+      created_at: "2026-12-21T05:00:00Z",
+      author_association: "OWNER",
+      user: { type: "User" },
+    },
+    {
+      body: "回复:回复：仅剥离一层",
+      created_at: "2026-12-21T06:00:00Z",
+      author_association: "MEMBER",
+      user: { type: "User" },
+    },
+    // 内部备忘：三种前缀全部隐藏，即使带旧回复前缀。
+    {
+      body: "[内部] 仓主备注",
+      created_at: "2026-12-21T07:00:00Z",
+      author_association: "OWNER",
+      user: { type: "User" },
+    },
+    {
+      body: "  内部：全角冒号内部备注",
+      created_at: "2026-12-21T08:00:00Z",
+      author_association: "MEMBER",
+      user: { type: "User" },
+    },
+    {
+      body: "内部:半角冒号内部备注",
+      created_at: "2026-12-21T09:00:00Z",
+      author_association: "COLLABORATOR",
+      user: { type: "User" },
+    },
+    {
+      body: "回复：内部：带回复前缀的内部备注",
+      created_at: "2026-12-21T10:00:00Z",
+      author_association: "OWNER",
+      user: { type: "User" },
+    },
+    {
+      body: "回复: [内部] 带回复前缀的方括号内部备注",
+      created_at: "2026-12-21T11:00:00Z",
+      author_association: "OWNER",
+      user: { type: "User" },
+    },
+    // bot：即使关联 OWNER/MEMBER 也不得同步。
+    {
+      body: "OWNER bot 评论",
+      created_at: "2026-12-21T12:00:00Z",
+      author_association: "OWNER",
+      user: { type: "Bot" },
+    },
+    {
+      body: "MEMBER bot 评论",
+      created_at: "2026-12-21T13:00:00Z",
+      author_association: "MEMBER",
+      user: { type: "Bot" },
+    },
+    // 普通用户 / 未知身份：即使带旧回复前缀也忽略。
+    {
+      body: "普通用户评论",
+      created_at: "2026-12-21T14:00:00Z",
+      author_association: "NONE",
+      user: { type: "User" },
+    },
+    {
+      body: "回复：普通用户冒充官方",
+      created_at: "2026-12-21T15:00:00Z",
+      author_association: "CONTRIBUTOR",
+      user: { type: "User" },
+    },
+    {
+      body: "回复：缺少关联身份",
+      created_at: "2026-12-21T16:00:00Z",
+      user: { type: "User" },
+    },
+    // 空评论与仅前缀评论忽略。
+    { body: "   \n  ", created_at: "2026-12-21T17:00:00Z", author_association: "OWNER", user: { type: "User" } },
+    { body: "回复：  ", created_at: "2026-12-21T18:00:00Z", author_association: "OWNER", user: { type: "User" } },
+  ];
+  const { runtime } = makeRuntime({
+    github: (call) => {
+      if (call.url.endsWith(`/repos/${REPO}/issues/322`)) {
+        return new Response(JSON.stringify(issueResponse), { status: 200 });
+      }
+      if (call.url.includes(`/repos/${REPO}/issues/322/comments`)) {
+        return new Response(JSON.stringify(comments), { status: 200 });
+      }
+      throw new Error(`unexpected ${call.url}`);
+    },
+  });
+  const response = await handleRequest(
+    new Request(`${WORKER_ORIGIN}/v1/feedback/322`, {
+      headers: { "CF-Connecting-IP": "203.0.113.90", ...(await tokenHeader(322)) },
+    }),
+    env,
+    new FakeCtx(),
+    runtime,
+  );
+  assert.equal(response.status, 200);
+  const json = await response.json() as Record<string, any>;
+  assert.deepEqual(json.replies, [
+    { body: "测试恢复\n第二行保留", created_at: "2026-12-21T02:00:00Z" },
+    { body: "维护者文字回复", created_at: "2026-12-21T03:00:00Z" },
+    { body: "协作者文字回复", created_at: "2026-12-21T04:00:00Z" },
+    { body: "旧前缀回复\n第二行", created_at: "2026-12-21T05:00:00Z" },
+    { body: "回复：仅剥离一层", created_at: "2026-12-21T06:00:00Z" },
+  ]);
+  const serialized = JSON.stringify(json);
+  for (const hidden of [
+    "仓主备注",
+    "全角冒号内部备注",
+    "半角冒号内部备注",
+    "带回复前缀的内部备注",
+    "带回复前缀的方括号内部备注",
+    "OWNER bot 评论",
+    "MEMBER bot 评论",
+    "普通用户评论",
+    "冒充官方",
+    "缺少关联身份",
+  ]) {
+    assert.ok(!serialized.includes(hidden), `不应同步：${hidden}`);
+  }
 });
 
 test("status maps all four GitHub status labels with safe fallback", async () => {

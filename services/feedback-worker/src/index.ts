@@ -2,7 +2,7 @@
 //
 // 路由：
 //   POST /v1/feedback                 multipart 表单 → 校验 → 截图写 R2 → 私有仓库建 GitHub Issue，返回追踪 token
-//   GET  /v1/feedback/:number         校验 X-Feedback-Token 后读取状态标签、受控截图与「回复：」官方回复
+//   GET  /v1/feedback/:number         校验 X-Feedback-Token 后读取状态标签、受控截图与官方回复（仓主/维护者评论）
 //   GET  /v1/feedback/images/:key     从 R2 读取截图：支持追踪 token + 编号归属校验，或 Issue 正文单图签名
 //
 // 隐私：不写 console 日志；不持久化 IP；限流只用单向指纹在 isolate 内存中计数。
@@ -379,7 +379,11 @@ async function handleStatus(
   const keys = extractImageKeys(issue.body, { workerOrigin: origin });
   const replies: Array<{ body: string; created_at: string | null }> = [];
   for (const comment of commentsResult.value) {
-    const reply = extractOfficialReply(comment.body);
+    const reply = extractOfficialReply(
+      comment.body,
+      comment.author_association,
+      comment.user_type,
+    );
     if (reply !== null) replies.push({ body: reply, created_at: comment.created_at });
   }
   const status = statusFromLabels(issue.labels);

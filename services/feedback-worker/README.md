@@ -6,15 +6,16 @@
 | 路由 | 方法 | 作用 |
 |---|---|---|
 | `/v1/feedback` | `POST` | 接收 multipart 表单：反馈类型、问题描述、最多 3 张截图、可选的软件版本与系统版本；截图写入 R2，Issue 建在私有反馈仓库；响应含不可猜测的追踪 `token` |
-| `/v1/feedback/:number` | `GET` | 校验请求头 `X-Feedback-Token` 后读取 Issue 标题 / 标签状态 / 受控截图路径 / 仅带「回复：」前缀的官方回复；缺失或错误 token 一律 404 |
+| `/v1/feedback/:number` | `GET` | 校验请求头 `X-Feedback-Token` 后读取 Issue 标题 / 标签状态 / 受控截图路径 / 官方回复（仓主与非 bot 维护者评论；旧「回复：」前缀兼容剥离）；缺失或错误 token 一律 404 |
 | `/v1/feedback/images/:key` | `GET` | 从 R2 读取截图字节：App 携带 `n=<编号>` + `X-Feedback-Token` 且核验 key 属于该 Issue；Issue 正文使用单图签名 `?sig=` capability |
 
 ## 契约要点
 
 - 状态标签（GitHub Issue labels）：`已收到` / `排查中` / `已修复` / `暂不计划`；新建 Issue 默认打 `已收到`。
   多条状态标签同时存在时按 `已修复` → `暂不计划` → `排查中` → `已收到` 取第一条。
-- 官方回复：只有评论正文（去掉前导空白后）以 `回复：` 或 `回复:` 开头的评论会同步；
-  返回时剥掉前缀；其它内部排查评论不返回。
+- 官方回复：仓主（`author_association` 为 `OWNER`）或非 bot 维护者（`MEMBER` / `COLLABORATOR` 且 `user.type != "Bot"`）的评论默认同步；
+  普通用户、未知身份、bot 与空评论忽略。正文（`trim` 后）以 `[内部]`、`内部：` 或 `内部:` 开头的内部备忘完全隐藏（即使带回复前缀）；
+  旧 `回复：` / `回复:` 前缀继续兼容，展示时只剥离开头一个前缀并保留其余正文与换行。
 - 截图：最多 3 张，单张 ≤ 5 MiB；服务端按真实文件头识别 PNG / JPEG / WebP / GIF，不信任客户端 MIME/文件名；
   R2 key 为随机 UUID + 规范扩展名；客户端原始文件名与本地路径不会写入 Issue。
 - 基础信息：`app_version`、`os_version` 均可缺省（缺省时对应行不写入 Issue）；客户端提交时自动附带两项，不读取本地日志。

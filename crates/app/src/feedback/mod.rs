@@ -251,7 +251,7 @@ pub(crate) fn status_from_labels(labels: &[String]) -> FeedbackStatus {
     FeedbackStatus::Received
 }
 
-/// 官方回复（仅带「回复：」前缀的评论，前缀已剥离）。
+/// 官方回复（仓主/非 bot 维护者评论或旧「回复：」前缀评论，展示正文已剥离前缀）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct OfficialReply {
     pub body: String,
@@ -614,7 +614,7 @@ impl FeedbackStore {
     }
 }
 
-/// 仅带「回复：」/「回复:」前缀的评论才是官方回复；返回剥离前缀后的正文。
+/// 本地兼容解析：带「回复：」/「回复:」前缀的评论剥离前缀后的正文；Worker 已按其规则筛选官方回复。
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn parse_official_reply(raw: &str) -> Option<String> {
     let trimmed = raw.trim_start();
@@ -728,6 +728,9 @@ pub(crate) fn configured_endpoint() -> Option<String> {
 
 mod support;
 pub(crate) use support::{load_store, preview_png, save_store};
+
+mod time;
+pub(crate) use time::format_feedback_time;
 
 #[cfg(test)]
 mod endpoint_defaults;
