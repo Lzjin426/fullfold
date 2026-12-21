@@ -452,6 +452,55 @@ fn mark_image_live(item_dir: &Path, video_rel: &str, companion: &[u8]) {
 }
 
 #[test]
+fn legacy_split_live_video_over_24mb_keeps_library_open_and_data_intact() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("lib");
+    let pair = seed_legacy_split_pair(&root);
+    let legacy_video = pair.video_dir.join("files/original.mov");
+    {
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .open(&legacy_video)
+            .unwrap();
+        file.set_len(MAX_LIVE_VIDEO_BYTES + 1).unwrap();
+    }
+    let image_before = fs::read(pair.image_dir.join("item.json")).unwrap();
+    let video_before = fs::read(pair.video_dir.join("item.json")).unwrap();
+
+    // 旧库中已有 >24MB 的 legacy #live-video：打开必须成功，且不丢数据、不破坏旧格式。
+    let lib = Fullfold::open(&root).unwrap();
+    let page = lib.query(&Filter::default(), Sort::AddedDesc, 0, 10).unwrap();
+    assert_eq!(page.total, 2, "超限旧条目应保持拆分可读，而不是被删除/合并丢失");
+    let image = lib.item(&pair.image_id).unwrap();
+    assert!(!image.is_live_photo, "跳过迁移不得把静态图标成完整实况");
+    assert!(image.live_photo_video.is_none());
+    let video = lib.item(&pair.video_id).unwrap();
+    assert_eq!(video.kind, ItemKind::Video);
+    assert_eq!(fs::metadata(&legacy_video).unwrap().len(), MAX_LIVE_VIDEO_BYTES + 1);
+    assert_eq!(fs::read(pair.image_dir.join("item.json")).unwrap(), image_before);
+    assert_eq!(fs::read(pair.video_dir.join("item.json")).unwrap(), video_before);
+    assert!(pair.video_dir.is_dir(), "旧视频目录必须原样保留");
+    let backups = root.join(".fullfold/backups");
+    let has_migration_backup = fs::read_dir(&backups)
+        .map(|entries| {
+            entries.flatten().any(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("live-photo-migration-")
+            })
+        })
+        .unwrap_or(false);
+    assert!(!has_migration_backup, "跳过迁移不应移动旧条目或写迁移记录");
+    drop(lib);
+
+    // 第二次打开仍稳定成功，不因同一超限遗留反复失败。
+    let reopened = Fullfold::open(&root).unwrap();
+    assert_eq!(reopened.query(&Filter::default(), Sort::AddedDesc, 0, 10).unwrap().total, 2);
+    assert_eq!(fs::metadata(&legacy_video).unwrap().len(), MAX_LIVE_VIDEO_BYTES + 1);
+}
+
+#[test]
 fn legacy_migration_cleans_old_video_after_item_json_was_already_live() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path().join("lib");

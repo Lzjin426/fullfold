@@ -358,6 +358,21 @@ pub(crate) fn migrate_split_live_photos(
             // 缺少可恢复的伴生视频：保留静态图、旧视频条目与全部文件原样，不丢用户数据。
             continue;
         }
+        if !already_live
+            && source_video
+                .as_ref()
+                .and_then(|(path, _)| fs::metadata(path).ok())
+                .is_some_and(|meta| meta.len() > crate::api::MAX_LIVE_VIDEO_BYTES)
+        {
+            // 旧版已入库的大体积伴生视频不做截断/强制迁移：跳过该条并保留原拆分条目与文件，
+            // 图库照常打开且旧格式仍可读；新导入路径仍严格执行 24MB 上限校验。
+            eprintln!(
+                "[live-photo] 跳过旧版实况迁移：伴生视频超过 {}MB 上限（image={}，旧条目与文件原样保留）",
+                crate::api::MAX_LIVE_VIDEO_BYTES / (1024 * 1024),
+                image_item.id
+            );
+            continue;
+        }
         // 按内容比对旧视频：与选作伴生的版本不同的一律记为冲突（仍完整保留在可恢复区）。
         if let Some((chosen, _)) = &source_video {
             for entry in &legacy {

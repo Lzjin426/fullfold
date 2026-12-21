@@ -131,8 +131,22 @@ impl Fullfold {
                 &txn, backend.disk_library(&txn)?.pending_folder_cleanup,
             )?;
             // 旧版拆分的「静态图 + 伴生 MOV」两条素材自动合并为一条实况。
+            // 迁移只是打开图库时的自愈优化：任何失败都不能让整个图库打不开，
+            // 保留原数据并告警；若可能已发生部分变更则重建索引反映磁盘真相。
             let candidates = backend.db()?.live_photo_candidates()?;
-            if crate::live_photo::migrate_split_live_photos(&backend.root, &candidates)? > 0 {
+            let migrated = match crate::live_photo::migrate_split_live_photos(
+                &backend.root,
+                &candidates,
+            ) {
+                Ok(migrated) => migrated,
+                Err(error) => {
+                    eprintln!(
+                        "[live-photo] 旧版实况迁移失败，已保留原数据并跳过：{error}"
+                    );
+                    1
+                }
+            };
+            if migrated > 0 {
                 Self::rebuild_open_index(&backend.root, &mut *backend.db()?)?;
             }
             backend.recover_video_downloads();
