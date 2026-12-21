@@ -34,112 +34,128 @@ fn manifest_version_parses_three_segments_only() {
 }
 
 #[test]
-fn update_prompt_only_when_known_is_older() {
-    // 未知（旧插件不带版本头）不参与数字比较，但不等于“不提示”。
-    assert!(!super::should_prompt_update(None, Some("0.2.1")));
-    // 更旧 → 提示。
-    assert!(super::should_prompt_update(Some("0.2.0"), Some("0.2.1")));
-    assert!(super::should_prompt_update(Some("0.1.9"), Some("0.2.0")));
-    assert!(super::should_prompt_update(Some("1.0.0"), Some("1.0.1")));
-    // 相同或更新 → 不提示。
-    assert!(!super::should_prompt_update(Some("0.2.1"), Some("0.2.1")));
-    assert!(!super::should_prompt_update(Some("0.2.2"), Some("0.2.1")));
-    assert!(!super::should_prompt_update(Some("0.3.0"), Some("0.2.9")));
-    // 内置版本未知或格式异常 → 不提示。
-    assert!(!super::should_prompt_update(Some("0.2.0"), None));
-    assert!(!super::should_prompt_update(Some("0.2.0"), Some("latest")));
-    assert!(!super::should_prompt_update(Some("bad"), Some("0.2.1")));
+fn incompatibility_requires_below_min_compatible_and_never_misreports() {
+    // 只有低于最低兼容版本才算真正不兼容。
+    assert!(super::is_incompatible(Some("0.2.6"), Some("0.2.7")));
+    assert!(super::is_incompatible(Some("0.1.9"), Some("0.2.0")));
+    assert!(super::is_incompatible(Some("1.0.0"), Some("1.0.1")));
+    // 不带版本头的极老插件没有兼容保证，视为不兼容。
+    assert!(super::is_incompatible(None, Some("0.2.7")));
+    // 达到兼容线或更新：即使落后内置最新版也不提示，交给商店静默更新。
+    assert!(!super::is_incompatible(Some("0.2.7"), Some("0.2.7")));
+    assert!(!super::is_incompatible(Some("0.2.12"), Some("0.2.7")));
+    assert!(!super::is_incompatible(Some("0.3.0"), Some("0.2.7")));
+    // 兼容线未知/异常、已知版本格式异常 → 不提示。
+    assert!(!super::is_incompatible(Some("0.2.0"), None));
+    assert!(!super::is_incompatible(None, None));
+    assert!(!super::is_incompatible(Some("0.2.0"), Some("latest")));
+    assert!(!super::is_incompatible(Some("bad"), Some("0.2.7")));
 }
 
 #[test]
-fn outdated_browsers_mix_versions_without_masking() {
+fn incompatible_browsers_mix_versions_without_masking() {
     let reports = vec![
-        report("chrome", Some("0.2.0")),
-        report("edge", Some("0.2.1")),
+        report("chrome", Some("0.2.6")),
+        report("edge", Some("0.2.7")),
         report("firefox", Some("0.1.9")),
         report("safari", None),
     ];
-    let outdated = super::outdated_browsers(&reports, Some("0.2.1"));
+    let incompatible = super::incompatible_browsers(&reports, Some("0.2.7"));
     assert_eq!(
-        outdated,
+        incompatible,
         vec![
-            super::OutdatedBrowser {
+            super::IncompatibleBrowser {
                 browser: "chrome".into(),
-                version: Some("0.2.0".into())
+                version: Some("0.2.6".into())
             },
-            super::OutdatedBrowser {
+            super::IncompatibleBrowser {
                 browser: "firefox".into(),
                 version: Some("0.1.9".into())
             },
-            super::OutdatedBrowser {
+            super::IncompatibleBrowser {
                 browser: "safari".into(),
                 version: None
             },
         ],
-        "只要有一个浏览器旧就提示，更新过的 Edge 不能掩盖其它"
+        "低于兼容线的浏览器都要提示；仍兼容的 Edge 与安全浏览器不能互相掩盖"
     );
-    // 全部最新 → 空。
-    assert!(super::outdated_browsers(
-        &[report("chrome", Some("0.2.1"))],
-        Some("0.2.1")
-    )
-    .is_empty());
-    // 内置版本不可用 → 一律不报。
-    assert!(super::outdated_browsers(&reports, None).is_empty());
-    assert!(super::outdated_browsers(&reports, Some("latest")).is_empty());
+    // 商店常见滞后版本（低于内置最新版但高于兼容线）不算不兼容。
+    let bundled = super::bundled_version().expect("内置版本");
+    let store_release = super::incompatible_browsers(
+        &[report("chrome", Some(super::MIN_COMPATIBLE_VERSION))],
+        Some(super::MIN_COMPATIBLE_VERSION),
+    );
+    assert!(
+        store_release.is_empty(),
+        "达到兼容线的商店版不应被内置版本 v{bundled} 催更"
+    );
+    // 兼容线不可用 → 一律不报。
+    assert!(super::incompatible_browsers(&reports, None).is_empty());
+    assert!(super::incompatible_browsers(&reports, Some("latest")).is_empty());
 }
 
 #[test]
-fn startup_prompt_only_fires_once_per_version_batch() {
-    let reports = vec![report("chrome", Some("0.2.0")), report("edge", Some("0.2.1"))];
-    let signature = super::startup_prompt(&reports, Some("0.2.1"), None).expect("首次应提示");
-    assert_eq!(signature, "0.2.1|chrome=0.2.0");
+fn startup_prompt_only_fires_once_per_incompatible_batch() {
+    // 兼容线以上、内置版本以下的普通小版本差异：不弹启动提示。
+    let compatible = vec![
+        report("chrome", Some("0.2.7")),
+        report("edge", Some("0.2.9")),
+    ];
+    assert_eq!(
+        super::startup_prompt(&compatible, Some("0.2.7"), None),
+        None,
+        "普通小版本差异交给商店自动更新，不打扰用户"
+    );
+
+    let reports = vec![report("chrome", Some("0.2.6")), report("edge", Some("0.2.7"))];
+    let signature = super::startup_prompt(&reports, Some("0.2.7"), None).expect("首次应提示");
+    assert_eq!(signature, "0.2.7|chrome=0.2.6");
     // 同一批版本再次启动：安静。
     assert_eq!(
-        super::startup_prompt(&reports, Some("0.2.1"), Some(&signature)),
+        super::startup_prompt(&reports, Some("0.2.7"), Some(&signature)),
         None
     );
-    // 另一个浏览器也落后：批次变化，重新提示。
+    // 另一个浏览器也不兼容：批次变化，重新提示。
     let reports = vec![
-        report("chrome", Some("0.2.0")),
-        report("edge", Some("0.2.0")),
+        report("chrome", Some("0.2.6")),
+        report("edge", Some("0.2.6")),
     ];
-    let next = super::startup_prompt(&reports, Some("0.2.1"), Some(&signature))
+    let next = super::startup_prompt(&reports, Some("0.2.7"), Some(&signature))
         .expect("批次变化应再次提示");
-    assert_eq!(next, "0.2.1|chrome=0.2.0,edge=0.2.0");
-    // 内置版本升级：签名变化，再次提示。
-    let next = super::startup_prompt(&reports, Some("0.2.2"), Some(&next))
-        .expect("内置版本升级应再次提示");
-    assert_eq!(next, "0.2.2|chrome=0.2.0,edge=0.2.0");
-    // 没有落后浏览器：不提示。
+    assert_eq!(next, "0.2.7|chrome=0.2.6,edge=0.2.6");
+    // 兼容线抬高（协议不兼容）：签名变化，再次提示。
+    let next = super::startup_prompt(&reports, Some("0.2.8"), Some(&next))
+        .expect("兼容线抬高应再次提示");
+    assert_eq!(next, "0.2.8|chrome=0.2.6,edge=0.2.6");
+    // 没有不兼容浏览器：不提示。
     assert_eq!(
         super::startup_prompt(
-            &[report("chrome", Some("0.2.1"))],
-            Some("0.2.1"),
+            &[report("chrome", Some("0.2.8"))],
+            Some("0.2.7"),
             None
         ),
         None
     );
-    // 内置版本解析失败：不提示。
+    // 兼容线解析失败或缺失：不提示。
     assert_eq!(super::startup_prompt(&reports, Some("latest"), None), None);
     assert_eq!(super::startup_prompt(&reports, None, None), None);
 }
 
 #[test]
 fn prompt_signature_recalculates_after_removing_a_record() {
-    // 现场：Chrome 0.2.9（已最新）+ 已卸载 Safari 0.2.6；旧批次已提示过。
+    // 现场：Chrome 0.2.9（兼容）+ 已卸载 Safari 0.2.6（低于兼容线）；批次已提示过。
     let before = vec![
         report("chrome", Some("0.2.9")),
         report("safari", Some("0.2.6")),
     ];
-    let outdated_before = super::outdated_browsers(&before, Some("0.2.9"));
-    let old_signature = super::prompt_signature(&outdated_before, "0.2.9");
+    let incompatible_before = super::incompatible_browsers(&before, Some("0.2.9"));
+    let old_signature = super::prompt_signature(&incompatible_before, "0.2.9");
     assert_eq!(old_signature, "0.2.9|safari=0.2.6");
     let after = vec![report("chrome", Some("0.2.9"))];
-    let outdated_after = super::outdated_browsers(&after, Some("0.2.9"));
+    let incompatible_after = super::incompatible_browsers(&after, Some("0.2.9"));
     let next = super::prompted_after_removal(
-        &outdated_before,
-        &outdated_after,
+        &incompatible_before,
+        &incompatible_after,
         Some("0.2.9"),
         Some(&old_signature),
     );
@@ -167,28 +183,28 @@ fn prompt_signature_shrinks_to_remaining_browsers_without_rebound() {
         report("chrome", Some("0.2.8")),
         report("safari", Some("0.2.6")),
     ];
-    let outdated_before = super::outdated_browsers(&before, Some("0.2.9"));
-    let old_signature = super::prompt_signature(&outdated_before, "0.2.9");
+    let incompatible_before = super::incompatible_browsers(&before, Some("0.2.9"));
+    let old_signature = super::prompt_signature(&incompatible_before, "0.2.9");
     assert_eq!(old_signature, "0.2.9|chrome=0.2.8,safari=0.2.6");
 
     let after = vec![report("chrome", Some("0.2.8"))];
-    let outdated_after = super::outdated_browsers(&after, Some("0.2.9"));
+    let incompatible_after = super::incompatible_browsers(&after, Some("0.2.9"));
     let next = super::prompted_after_removal(
-        &outdated_before,
-        &outdated_after,
+        &incompatible_before,
+        &incompatible_after,
         Some("0.2.9"),
         Some(&old_signature),
     );
     assert_eq!(
         next.as_deref(),
         Some("0.2.9|chrome=0.2.8"),
-        "签名应重算为剩余落后浏览器，重启不再弹"
+        "签名应重算为剩余不兼容浏览器，重启不再弹"
     );
     assert_eq!(
         super::startup_prompt(&after, Some("0.2.9"), next.as_deref()),
         None
     );
-    // Safari 重新上报后落后集合变化，允许再次提示。
+    // Safari 重新上报后不兼容集合变化，允许再次提示。
     let reported_again = vec![
         report("chrome", Some("0.2.8")),
         report("safari", Some("0.2.6")),
@@ -201,19 +217,19 @@ fn prompt_signature_shrinks_to_remaining_browsers_without_rebound() {
 
 #[test]
 fn removing_unrelated_record_keeps_prompt_state_for_other_browsers() {
-    // 删除已最新的 Chrome 不应影响仍落后的 Safari 的提示状态。
+    // 删除兼容的 Chrome 不应影响仍不兼容的 Safari 的提示状态。
     let before = vec![
         report("chrome", Some("0.2.9")),
         report("safari", Some("0.2.6")),
     ];
-    let outdated_before = super::outdated_browsers(&before, Some("0.2.9"));
-    let old_signature = super::prompt_signature(&outdated_before, "0.2.9");
+    let incompatible_before = super::incompatible_browsers(&before, Some("0.2.9"));
+    let old_signature = super::prompt_signature(&incompatible_before, "0.2.9");
     let after = vec![report("safari", Some("0.2.6"))];
-    let outdated_after = super::outdated_browsers(&after, Some("0.2.9"));
-    assert_eq!(outdated_before, outdated_after);
+    let incompatible_after = super::incompatible_browsers(&after, Some("0.2.9"));
+    assert_eq!(incompatible_before, incompatible_after);
     let next = super::prompted_after_removal(
-        &outdated_before,
-        &outdated_after,
+        &incompatible_before,
+        &incompatible_after,
         Some("0.2.9"),
         Some(&old_signature),
     );
@@ -221,17 +237,17 @@ fn removing_unrelated_record_keeps_prompt_state_for_other_browsers() {
 
     // 未提示过时，移除记录不应把剩余浏览器误标成已提示。
     let untouched = super::prompted_after_removal(
-        &outdated_before,
-        &outdated_after,
+        &incompatible_before,
+        &incompatible_after,
         Some("0.2.9"),
         None,
     );
     assert_eq!(untouched, None);
-    // 内置版本缺失时保留原值。
+    // 兼容线缺失时保留原值。
     assert_eq!(
         super::prompted_after_removal(
-            &outdated_before,
-            &outdated_after,
+            &incompatible_before,
+            &incompatible_after,
             None,
             Some("legacy")
         )
@@ -242,18 +258,18 @@ fn removing_unrelated_record_keeps_prompt_state_for_other_browsers() {
 
 #[test]
 fn prompt_signature_is_stable_and_ordered() {
-    let outdated = vec![
-        super::OutdatedBrowser {
+    let incompatible = vec![
+        super::IncompatibleBrowser {
             browser: "edge".into(),
             version: Some("0.2.0".into()),
         },
-        super::OutdatedBrowser {
+        super::IncompatibleBrowser {
             browser: "chrome".into(),
             version: None,
         },
     ];
     assert_eq!(
-        super::prompt_signature(&outdated, "0.2.1"),
+        super::prompt_signature(&incompatible, "0.2.1"),
         "0.2.1|edge=0.2.0,chrome=unknown"
     );
 }
@@ -267,12 +283,12 @@ fn browser_labels_and_summary_are_human_readable() {
     assert_eq!(super::browser_label("ego"), "ego");
     assert_eq!(super::browser_label("arc"), "Arc");
     assert_eq!(super::browser_label("other"), "其他浏览器");
-    let summary = super::outdated_summary(&[
-        super::OutdatedBrowser {
+    let summary = super::incompatible_summary(&[
+        super::IncompatibleBrowser {
             browser: "chrome".into(),
             version: Some("0.2.0".into()),
         },
-        super::OutdatedBrowser {
+        super::IncompatibleBrowser {
             browser: "edge".into(),
             version: None,
         },
@@ -314,9 +330,10 @@ fn clear_sync_reflects_actual_auth_and_reports_after_failure_and_no_bridge() {
         report("safari", Some("0.2.6")),
     ];
     let old_sig = super::prompt_signature(
-        &super::outdated_browsers(&before, Some("0.2.9")),
+        &super::incompatible_browsers(&before, Some("0.2.9")),
         "0.2.9",
     );
+    assert_eq!(old_sig, "0.2.9|safari=0.2.6");
     // 无桥/无库：记录已清空，但当前库仍有 token 授权残留。
     let sync = super::sync_after_clear(&before, &[], true, Some("0.2.9"), Some(&old_sig));
     assert!(
@@ -343,7 +360,7 @@ fn clear_sync_reflects_actual_auth_and_reports_after_failure_and_no_bridge() {
     assert_eq!(
         sync.prompted.as_deref(),
         Some(old_sig.as_str()),
-        "仍落后的记录保留原提示状态"
+        "仍不兼容的记录保留原提示状态"
     );
     assert!(!sync.remove_update_card);
     let copy = super::clear_failure_copy("回滚写盘失败", false, true);
@@ -355,6 +372,13 @@ fn clear_sync_reflects_actual_auth_and_reports_after_failure_and_no_bridge() {
     // 记录已清但授权仍有效。
     let copy = super::clear_failure_copy("写盘失败", true, false);
     assert!(copy.contains("记录已清空") && copy.contains("授权仍有效"));
+
+    // 只有兼容但落后内置版本的浏览器：不形成升级提示签名，清空时也不保留旧签名。
+    let compatible_only = vec![report("chrome", Some("0.2.7"))];
+    assert!(super::incompatible_browsers(&compatible_only, Some("0.2.7")).is_empty());
+    let sync = super::sync_after_clear(&compatible_only, &compatible_only, true, Some("0.2.7"), None);
+    assert_eq!(sync.prompted, None);
+    assert!(sync.remove_update_card);
 }
 
 #[test]
@@ -399,4 +423,29 @@ fn bundled_manifest_is_present_and_well_formed() {
         super::parse_version(version).is_some(),
         "内置插件版本必须是三段式数字：{version}"
     );
+    let min = super::MIN_COMPATIBLE_VERSION;
+    assert!(
+        super::parse_version(min).is_some(),
+        "最低兼容版本必须是三段式数字：{min}"
+    );
+    assert!(
+        super::parse_version(version) >= super::parse_version(min),
+        "内置最新版本 {version} 不能低于最低兼容版本 {min}"
+    );
+    assert!(
+        !super::is_incompatible(Some(min), Some(min)),
+        "商店最低兼容版本自身必须可用"
+    );
+    assert!(
+        super::CHROME_WEB_STORE_URL
+            .starts_with("https://chromewebstore.google.com/detail/cpkegbpikkfggldgplgdkjglnjbeemae"),
+        "Chrome 应用商店公开链接必须保持稳定"
+    );
+    assert!(
+        super::EDGE_ADDONS_URL.starts_with(
+            "https://microsoftedge.microsoft.com/addons/detail/fullfold%E6%8D%95%E8%8E%B7/gjgimgfdddeiegflfclcmkbiobaclaie"
+        ),
+        "Edge 加载项商店公开链接必须保持稳定"
+    );
+    assert!(super::OFFLINE_EXTENSION_ZIP_URL.ends_with(".zip"));
 }

@@ -211,6 +211,7 @@ mod agent;
 mod ambient;
 mod connections;
 mod extension;
+mod extension_install;
 mod extension_overview;
 mod extension_sessions;
 mod feedback;

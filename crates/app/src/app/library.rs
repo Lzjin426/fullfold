@@ -333,6 +333,9 @@ impl AppView {
             .with_extension_version(
                 crate::extension_version::bundled_version().map(str::to_string),
             )
+            .with_min_extension_version(Some(
+                crate::extension_version::MIN_COMPATIBLE_VERSION.to_string(),
+            ))
             .with_video_sink(video_sink)
             .with_open_item(open_item)
             .with_pair_request_sink(pair_sink);
