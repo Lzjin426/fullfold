@@ -294,3 +294,50 @@ fn same_stem_mp4_and_mov_are_not_mistaken_for_image_live_pair() {
     assert!(page.items.iter().all(|item| item.kind == ItemKind::Video));
     assert!(page.items.iter().all(|item| !item.is_live_photo));
 }
+
+#[test]
+fn missing_meta_with_partial_optional_columns_rebuilds_index() {
+    // 两列必须分别存在：只缺其中一列且 meta 丢失时，索引也要整表重建，不能带病复用。
+    for column in ["live_photo_video", "video_file"] {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("lib");
+        let lib = Fullfold::open(&root).unwrap();
+        let report = lib
+            .import(
+                vec![ImportSource::Bytes {
+                    bytes: png([9, 8, 7, 255]),
+                    filename: "partial-columns.png".into(),
+                }],
+                &mut |_| {},
+            )
+            .unwrap();
+        let id = report.imported_ids[0].clone();
+        drop(lib);
+
+        let conn = rusqlite::Connection::open(root.join(".fullfold/index.db")).unwrap();
+        conn.execute_batch(&format!(
+            "ALTER TABLE items DROP COLUMN {column};
+             DELETE FROM meta WHERE key='schema_version';"
+        ))
+        .unwrap();
+        drop(conn);
+
+        let reopened = Fullfold::open(&root).unwrap();
+        let item = reopened.item(&id).unwrap();
+        assert_eq!(item.id, id);
+        assert_eq!(reopened.counts().unwrap().all, 1);
+        drop(reopened);
+
+        let conn = rusqlite::Connection::open(root.join(".fullfold/index.db")).unwrap();
+        let restored: i64 = conn
+            .query_row(
+                &format!(
+                    "SELECT COUNT(*) FROM pragma_table_info('items') WHERE name='{column}'"
+                ),
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(restored, 1, "缺少 {column} 时索引必须重建补齐该列");
+    }
+}

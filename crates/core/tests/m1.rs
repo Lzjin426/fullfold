@@ -184,9 +184,34 @@ fn import_query_patch_trash_persist() {
     let stripes_id = id_by_title(&backend, "stripes");
     let blue_id = id_by_title(&backend, "blue");
 
-    // 8 色色板稳定：同一条目重复读取一致。
+    // 新 OKLab 主色算法：纯白占 12.5%，低于中性色带最低占比 18%，被过滤掉；
+    // 其余 7 个有彩色条纹各自保留，结果稳定且纯白不进入主色板。
     let stripes_item = backend.item(&stripes_id).unwrap();
-    assert_eq!(stripes_item.palette.len(), 8, "八色条纹应得到 8 色");
+    assert_eq!(
+        stripes_item.palette.len(),
+        7,
+        "八色条纹中的纯白未达中性色带门槛，应保留 7 个有彩色"
+    );
+    assert!(
+        !fullfold_core::color::palette_matches_query(&stripes_item.palette, "#FFFFFF"),
+        "纯白不应进入主色板：{:?}",
+        stripes_item.palette
+    );
+    for (name, query) in [
+        ("红", "#E5484D"),
+        ("橙", "#F76B15"),
+        ("黄", "#E5B516"),
+        ("绿", "#26A66C"),
+        ("青", "#12A8C4"),
+        ("蓝", "#2563EB"),
+        ("紫", "#8B5CF6"),
+    ] {
+        assert!(
+            fullfold_core::color::palette_matches_query(&stripes_item.palette, query),
+            "色板应保留{name}色系（查询 {query}）：{:?}",
+            stripes_item.palette
+        );
+    }
     assert_eq!(
         backend.item(&stripes_id).unwrap().palette,
         stripes_item.palette

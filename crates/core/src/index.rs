@@ -282,12 +282,14 @@ impl Index {
         let mut has_site_icon = false;
         let mut has_duration = false;
         let mut has_expected_bytes = false;
-        let mut has_video_cols = false;
+        let mut has_platform = false;
+        let mut has_video_file = false;
         let mut has_quiet_path = false;
         let mut has_rating = false;
         let mut has_published_at = false;
         let mut has_palette_version = false;
         let mut has_live_photo = false;
+        let mut has_live_photo_video = false;
         let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
         for name in rows {
             match name?.as_str() {
@@ -299,12 +301,14 @@ impl Index {
                 "site_icon" => has_site_icon = true,
                 "duration_ms" => has_duration = true,
                 "expected_bytes" => has_expected_bytes = true,
-                "platform" | "video_file" => has_video_cols = true,
+                "platform" => has_platform = true,
+                "video_file" => has_video_file = true,
                 "quiet_path" => has_quiet_path = true,
                 "rating" => has_rating = true,
                 "published_at" => has_published_at = true,
                 "palette_version" => has_palette_version = true,
-                "is_live_photo" | "live_photo_video" => has_live_photo = true,
+                "is_live_photo" => has_live_photo = true,
+                "live_photo_video" => has_live_photo_video = true,
                 _ => {}
             }
         }
@@ -316,12 +320,14 @@ impl Index {
             && has_site_icon
             && has_duration
             && has_expected_bytes
-            && has_video_cols
+            && has_platform
+            && has_video_file
             && has_quiet_path
             && has_rating
             && has_published_at
             && has_palette_version
-            && has_live_photo)
+            && has_live_photo
+            && has_live_photo_video)
     }
 
     /// 索引是否处于「重建中」状态。

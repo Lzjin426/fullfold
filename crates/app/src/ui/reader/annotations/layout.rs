@@ -74,7 +74,7 @@ pub(crate) fn annotation_drawer_needed(
 }
 
 /// 窄窗收拢态的行侧标记是否显示：标注面板关闭且放不下边注时出现，
-/// 点击或按顶栏入口后展开底部卡片条。
+/// 点击或按顶栏入口后展开右侧标注抽屉。
 pub(crate) fn annotation_fold_marks_visible(
     annotations_open: bool,
     fits: bool,

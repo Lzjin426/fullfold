@@ -98,7 +98,8 @@ impl AppView {
             Some(self.collection.scroll_memory.get(&key).copied().unwrap_or(0.0));
     }
 
-    pub(crate) fn sync_layout(&mut self) {        let is_clips = self.space == AppSpace::Clips;
+    pub(crate) fn sync_layout(&mut self) {
+        let is_clips = self.space == AppSpace::Clips;
         let window_width = self.viewport_w;
         let sb = self.chrome.sidebar_spring.value.max(0.0);
         // 剪藏的信息栏与图库一样是并排分栏：展开时挤压阅读区，而不是悬浮遮挡。
@@ -350,7 +351,7 @@ impl AppView {
                 c.find.open && c.view_mode == ui::reader_pane::ReaderViewMode::Clean
             }),
             toc_open: clip.is_some_and(|c| c.toc_open()),
-            // 标注改走同画布随文边注 / 底部卡片条，不再有覆盖 WebView 的抽屉浮层。
+            // 标注由同画布随文边注 / 窄窗右侧标注抽屉承接（快照页内承载），不覆盖内嵌快照 WebView。
             anno_overlay: false,
         }
     }

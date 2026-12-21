@@ -250,7 +250,7 @@ impl AppView {
     }
 
     /// 随文边注层 / 窄窗行侧标记。宽屏放得下时画同画布上的边注卡；
-    /// 窄窗关闭态画行侧轻标记；放不下且已打开时由底部卡片条接手，这里返回 None。
+    /// 窄窗关闭态画行侧轻标记；放不下且已打开时由右侧标注抽屉接手，这里返回 None。
     pub(crate) fn render_annotation_margin(
         &mut self,
         window: &mut Window,
@@ -546,7 +546,7 @@ impl AppView {
         Some(layer)
     }
 
-    /// 窄窗收拢态：每段划线所在行右侧留一枚轻量数量标记，点击展开底部卡片条。
+    /// 窄窗收拢态：每段划线所在行右侧留一枚轻量数量标记，点击展开右侧标注抽屉。
     fn render_annotation_fold_marks(
         &mut self,
         pane_x0: f32,
