@@ -1,0 +1,20 @@
+# fullfold harness 最小冒烟剧本（Phase 1）
+# 需要 debug 版 fullfold 以 `--features devtools,gpui-driver` 构建，并连接到
+# GPUI_KIT_DRIVER=stdin。Windows 宿主仅干跑；VM / macOS 可真实运行。
+
+windows
+resize 1080 800
+wait 300
+shot smoke-initial
+pointers initial
+
+# 点击图库主区后滚轮；wheel 默认使用最近一次 click 的指针位置。
+click 620 400
+wait 200
+wheel -360 0
+key escape
+
+bench after-interaction
+shot smoke-after-interaction
+pointers final
+quit
