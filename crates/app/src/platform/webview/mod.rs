@@ -62,8 +62,8 @@ pub use freeze::{
 pub(crate) use freeze::{FREEZE_CAPTURE_TIMEOUT, IDLE_REAP_AFTER};
 #[allow(unused_imports)]
 pub use annotations_js::{
-    annotations_js, annotations_sync_payload, annotations_sync_payload_for_view,
-    parse_annotation_message, SnapshotAnnotationMessage,
+    annotations_js, annotations_sync_payload, annotations_sync_payload_for_item,
+    annotations_sync_payload_for_view, parse_annotation_message, SnapshotAnnotationMessage,
 };
 #[allow(unused_imports)]
 pub use find_js::{

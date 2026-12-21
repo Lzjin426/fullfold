@@ -147,7 +147,8 @@ fn delete_and_undo_restores_style_color_and_note() {
         },
         hl("h2", 4, 6),
     ];
-    history.record(&original);
+    let delete_step = history.record_step(&original).expect("delete step recorded");
+    assert_eq!(history.top_undo_step(), Some(delete_step));
     let deleted: Vec<Highlight> = original
         .iter()
         .filter(|h| h.id != "h1")
@@ -160,24 +161,25 @@ fn delete_and_undo_restores_style_color_and_note() {
     assert_eq!(restored[0].style, HighlightStyle::Wavy);
     assert_eq!(restored[0].color, "purple");
     assert_eq!(restored[0].note, "批注");
-    // 顶部轻提示条：删除后可撤回，撤销后原地变为已恢复。
+    // 顶部轻提示条：删除绑定当前文章历史步骤，撤销后原地变为已恢复。
     let mut notices = crate::ui::notifications::NoticeCenter::default();
     let now = web_time::Instant::now();
-    notices.push_undo("已删除标注".into(), now);
+    let toast_id = notices.push_undo_bound(
+        "已删除标注".into(),
+        crate::ui::notifications::ToastUndoBinding::Annotation {
+            item_id: "cap_1".into(),
+            step_id: delete_step,
+        },
+        now,
+    );
     assert!(notices.undo_active());
-    assert!(notices.resolve_undo("已恢复", now));
+    assert!(notices.resolve_undo_for(toast_id, "已恢复", now));
     assert!(!notices.undo_active());
-    // Ctrl+Z 的恢复动作承载整组标注快照。
-    let action = crate::UndoAction::HighlightsRestore {
-        item_id: "cap_1".into(),
-        highlights: restored.clone(),
-    };
-    match action {
-        crate::UndoAction::HighlightsRestore { highlights, .. } => {
-            assert_eq!(highlights, original)
-        }
-        _ => panic!("expected highlight restore"),
-    }
+    // 本地历史对称：撤销后重做仍恢复删除后的列表，且可再次撤回原样。
+    let redone = history.redo(&restored).expect("redo delete");
+    assert_eq!(redone, deleted);
+    let again = history.undo(&redone).expect("undo delete again");
+    assert_eq!(again, original);
 }
 
 #[::core::prelude::v1::test]
@@ -321,39 +323,23 @@ fn delete_undo_is_single_path_and_never_crosses_articles() {
         Some("cap_a"),
         "cap_a"
     ));
-    // 连续两次 Ctrl+Z：删除只压全局单槽；第一次恢复后槽为空，第二次不会从本地历史
-    // 再反向跳回删除态（删除不再写本地 hl_history，恢复也不再写）。
-    let mut undo_stack = vec![crate::UndoAction::HighlightsRestore {
-        item_id: "cap_a".into(),
-        highlights: vec![hl("h1", 0, 2)],
-    }];
+    // 删除也只写当前文章本地历史：新建 → 删除 → 连续撤销只逐步回退本地栈，
+    // 不触碰全局图库撤回栈（全局栈已不再有标注恢复变体）。
     let mut local_history = HighlightHistory::default();
-    let first_allowed = matches!(
-        undo_stack.last(),
-        Some(crate::UndoAction::HighlightsRestore { item_id, .. })
-            if highlight_restore_targets_article(Some("cap_a"), Some("cap_a"), item_id)
-    );
-    assert!(first_allowed);
-    undo_stack.pop();
-    let second_allowed = matches!(
-        undo_stack.last(),
-        Some(crate::UndoAction::HighlightsRestore { item_id, .. })
-            if highlight_restore_targets_article(Some("cap_a"), Some("cap_a"), item_id)
-    );
-    assert!(!second_allowed);
-    assert!(undo_stack.is_empty());
-    assert!(!local_history.can_undo());
-    // 切到 B 时栈顶 A 动作不被消费、不修改 A。
-    let stack_a = vec![crate::UndoAction::HighlightsRestore {
-        item_id: "cap_a".into(),
-        highlights: vec![hl("h1", 0, 2)],
-    }];
-    let blocked = matches!(
-        stack_a.last(),
-        Some(crate::UndoAction::HighlightsRestore { item_id, .. })
-            if !highlight_restore_targets_article(Some("cap_b"), Some("cap_b"), item_id)
-    );
-    assert!(blocked);
+    let empty: Vec<Highlight> = Vec::new();
+    let with_one = vec![hl("h1", 0, 2)];
+    local_history.record(&empty);
+    local_history.record(&with_one);
+    assert_eq!(local_history.undo(&empty).expect("undo delete"), with_one);
+    assert_eq!(local_history.undo(&with_one).expect("undo create"), empty);
+    assert!(local_history.undo(&empty).is_none());
+    assert!(history_restore_guard_rejects_other_article());
+}
+
+fn history_restore_guard_rejects_other_article() -> bool {
+    use super::annotations::highlight_restore_targets_article;
+    !highlight_restore_targets_article(Some("cap_b"), Some("cap_b"), "cap_a")
+        && !highlight_restore_targets_article(None, None, "cap_a")
 }
 
 #[::core::prelude::v1::test]

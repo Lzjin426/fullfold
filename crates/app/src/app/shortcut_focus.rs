@@ -22,7 +22,11 @@ fn next_region(
 
 impl AppView {
     pub(super) fn shortcut_modal_blocks_focus(&self) -> bool {
-        self.window_controls.settings_tab.is_some()
+        matches!(
+            self.key_scope(),
+            crate::app::key_scope::KeyScope::TextEntry(_)
+                | crate::app::key_scope::KeyScope::Overlay(_)
+        ) || self.window_controls.settings_tab.is_some()
             || self.video.close_guard_open
             || self.video.lightbox.is_some()
             || self.welcome.is_some()

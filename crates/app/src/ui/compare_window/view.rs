@@ -217,8 +217,12 @@ impl CompareWindowView {
         let key = ev.keystroke.key.as_str();
         let mods = ev.keystroke.modifiers;
         let platform = crate::platform::caps();
+        let overrides = crate::keymap::current_overrides();
         match crate::keymap::window_command(
-            key, crate::keymap::KeyMods::from_gpui(mods), platform, &Default::default(),
+            key,
+            crate::keymap::KeyMods::from_gpui(mods),
+            platform,
+            &overrides,
         ) {
             Some("window.minimize") => {
                 window.minimize_window();

@@ -130,8 +130,27 @@ impl AppView {
         }
     }
 
-    /// 撤销最近一次划词高亮 / 批注改动（Ctrl+Z / Cmd+Z）。
+    /// 撤销最近一次划词高亮 / 批注改动（Ctrl+Z / Cmd+Z），只动当前文章本地历史。
     pub fn undo_highlight_change(&mut self, cx: &mut Context<Self>) -> bool {
+        self.apply_highlight_history(false, true, cx)
+    }
+
+    /// Toast 绑定步骤的撤销：与键盘共用同一份历史，不覆盖当前可点 Toast。
+    pub(crate) fn undo_highlight_change_silent(&mut self, cx: &mut Context<Self>) -> bool {
+        self.apply_highlight_history(false, false, cx)
+    }
+
+    /// 重做被撤销的划词高亮 / 批注改动（Ctrl+Shift+Z / Ctrl+Y / Cmd+Shift+Z）。
+    pub fn redo_highlight_change(&mut self, cx: &mut Context<Self>) -> bool {
+        self.apply_highlight_history(true, true, cx)
+    }
+
+    fn apply_highlight_history(
+        &mut self,
+        redo: bool,
+        announce: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let (id, next, has_more) = {
             let Some(clip) = &mut self.clip_reader else {
                 return false;
@@ -140,11 +159,19 @@ impl AppView {
                 return false;
             };
             let current = item.highlights.clone();
-            let Some(prev) = clip.hl_history.undo(&current) else {
+            let Some(target) = (if redo {
+                clip.hl_history.redo(&current)
+            } else {
+                clip.hl_history.undo(&current)
+            }) else {
                 return false;
             };
-            item.highlights = prev;
-            (item.id.clone(), item.highlights.clone(), clip.hl_history.can_undo())
+            item.highlights = target;
+            (
+                item.id.clone(),
+                item.highlights.clone(),
+                clip.hl_history.can_undo(),
+            )
         };
         self.sync_clip_highlights(cx);
         self.bg.send(Job::Patch {
@@ -154,40 +181,15 @@ impl AppView {
                 ..Default::default()
             },
         });
-        self.show_notice(if has_more {
-            crate::i18n::t("已撤销标注改动").into()
-        } else {
-            crate::i18n::t("已撤销到初始标注").into()
-        });
-        cx.notify();
-        true
-    }
-
-    /// 重做被撤销的划词高亮 / 批注改动（Ctrl+Shift+Z / Ctrl+Y）。
-    pub fn redo_highlight_change(&mut self, cx: &mut Context<Self>) -> bool {
-        let (id, next) = {
-            let Some(clip) = &mut self.clip_reader else {
-                return false;
-            };
-            let Some(item) = &mut clip.item else {
-                return false;
-            };
-            let current = item.highlights.clone();
-            let Some(next) = clip.hl_history.redo(&current) else {
-                return false;
-            };
-            item.highlights = next;
-            (item.id.clone(), item.highlights.clone())
-        };
-        self.sync_clip_highlights(cx);
-        self.bg.send(Job::Patch {
-            id,
-            patch: Patch {
-                highlights: Some(next),
-                ..Default::default()
-            },
-        });
-        self.show_notice(crate::i18n::t("已重做标注改动").into());
+        if announce {
+            if redo {
+                self.show_notice(crate::i18n::t("已重做标注改动").into());
+            } else if has_more {
+                self.show_notice(crate::i18n::t("已撤销标注改动").into());
+            } else {
+                self.show_notice(crate::i18n::t("已撤销到初始标注").into());
+            }
+        }
         cx.notify();
         true
     }
@@ -613,18 +615,29 @@ impl AppView {
     }
 
     pub fn open_current_clip_source_url(&mut self) {
-        let url = self
+        let reader_active = self.reader_scope_open();
+        let clip_url = self
             .clip_reader
             .as_ref()
             .and_then(|c| c.item.as_ref())
-            .and_then(|it| it.source_url.clone())
-            .or_else(|| {
-                self.collection.sel_item
-                    .as_ref()
-                    .and_then(|(_, it, _)| it.source_url.clone())
-            });
-        match url.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
-            Some(u) => self.bg.send(Job::OpenUrl(u)),
+            .and_then(|it| it.source_url.as_deref());
+        let selection_url = self
+            .collection
+            .sel_item
+            .as_ref()
+            .and_then(|(_, it, _)| it.source_url.as_deref());
+        let url = crate::app::keyboard_scope::source_url_for_open(
+            reader_active,
+            clip_url,
+            selection_url,
+        )
+        .map(str::to_string);
+        match url
+            .as_deref()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        {
+            Some(u) => self.bg.send(Job::OpenUrl(u.to_string())),
             None => self.show_notice(crate::i18n::t("该条目没有原网页链接").into()),
         }
     }

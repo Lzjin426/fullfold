@@ -472,7 +472,7 @@ impl AppView {
     }
 
     pub fn delete_highlight(&mut self, hl_id: &str, cx: &mut Context<Self>) {
-        let (id, list, prev, removed) = {
+        let (id, list, step_id, removed) = {
             let Some(clip) = &mut self.clip_reader else {
                 return;
             };
@@ -496,19 +496,20 @@ impl AppView {
             let Some(item) = &mut clip.item else {
                 return;
             };
-            let prev = item.highlights.clone();
-            // 删除撤回只走全局 undo_stack + Toast（单一路径），不再双写本地历史。
-            let removed = item
-                .highlights
-                .iter()
-                .find(|h| h.id == hl_id)
-                .cloned();
+            let Some(removed) = item.highlights.iter().find(|h| h.id == hl_id).cloned() else {
+                return;
+            };
+            // 删除与新建/改色一样只写当前文章本地历史，供撤销与重做对称往返。
+            let step_id = clip.hl_history.record_step(&item.highlights);
             item.highlights.retain(|h| h.id != hl_id);
-            (item.id.clone(), item.highlights.clone(), prev, removed)
+            (
+                item.id.clone(),
+                item.highlights.clone(),
+                step_id,
+                removed,
+            )
         };
-        if removed.is_none() {
-            return;
-        }
+        let _ = removed;
         self.remove_annotation_draft(&id, hl_id);
         self.sync_clip_highlights(cx);
         self.bg.send(Job::Patch {
@@ -518,20 +519,23 @@ impl AppView {
                 ..Default::default()
             },
         });
-        self.push_highlight_undo(id, prev);
-        self.show_undo_notice(crate::i18n::t("已删除标注").into());
+        if let Some(step_id) = step_id {
+            self.show_annotation_delete_toast(id, step_id);
+        } else {
+            self.show_undo_notice(crate::i18n::t("已删除标注").into());
+        }
         cx.notify();
     }
 
-    /// 删除/切换等标注操作都可从顶部「撤回」或 Cmd/Ctrl+Z 恢复整组快照。
-    fn push_highlight_undo(&mut self, item_id: String, highlights: Vec<Highlight>) {
-        self.undo_stack.push(crate::UndoAction::HighlightsRestore {
-            item_id,
-            highlights,
-        });
-        if self.undo_stack.len() > crate::UNDO_STACK_MAX {
-            self.undo_stack.remove(0);
-        }
+    /// 删除标注 Toast：绑定当前文章与被删步骤，点击只撤这一条本地历史。
+    fn show_annotation_delete_toast(&mut self, item_id: ItemId, step_id: u64) {
+        self.interaction.import_hint = None;
+        let now = web_time::Instant::now();
+        self.notices.push_undo_bound(
+            crate::i18n::t("已删除标注").into(),
+            crate::ui::notifications::ToastUndoBinding::Annotation { item_id, step_id },
+            now,
+        );
     }
 
     /// 关闭单行浮条与临时选区，保留数据与边注卡。
@@ -623,39 +627,6 @@ impl AppView {
         let open = clip.map(|c| c.id.as_str());
         let loaded = clip.and_then(|c| c.item.as_ref()).map(|i| i.id.as_str());
         super::highlight_restore_targets_article(open, loaded, item_id)
-    }
-
-    /// UndoAction 恢复入口（由 `apply_undo_action` 调用，避免通知模块膨胀）。
-    ///
-    /// 返回 `false` 表示当前打开的不是目标文章：不改内存、不落盘旧文章。
-    pub(crate) fn apply_highlight_restore(
-        &mut self,
-        item_id: ItemId,
-        highlights: Vec<Highlight>,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if !self.highlight_restore_matches_current(&item_id) {
-            return false;
-        }
-        let Some(item) = self
-            .clip_reader
-            .as_mut()
-            .and_then(|clip| clip.item.as_mut())
-            .filter(|item| item.id == item_id)
-        else {
-            return false;
-        };
-        item.highlights = highlights.clone();
-        self.sync_clip_highlights(cx);
-        self.bg.send(Job::Patch {
-            id: item_id,
-            patch: Patch {
-                highlights: Some(highlights),
-                ..Default::default()
-            },
-        });
-        cx.notify();
-        true
     }
 
     /// 快照页点击已有标注：只联动激活状态，绝不打开纯净页的悬浮工具条。

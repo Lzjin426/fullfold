@@ -657,6 +657,12 @@ impl AppView {
                         AnnoMsg::Delete { id } => {
                             this.delete_highlight(&id, cx);
                         }
+                        AnnoMsg::Undo { item_id } => {
+                            this.apply_snapshot_annotation_history(&item_id, false, cx);
+                        }
+                        AnnoMsg::Redo { item_id } => {
+                            this.apply_snapshot_annotation_history(&item_id, true, cx);
+                        }
                         AnnoMsg::Focus { id } => {
                             this.focus_annotation_from_snapshot(&id, cx);
                         }

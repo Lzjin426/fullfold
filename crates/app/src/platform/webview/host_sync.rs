@@ -136,6 +136,20 @@ impl SnapshotHost {
         let _ = live.eval(&js);
     }
 
+    /// 阅读器方向键/翻页键滚动快照正文（像素增量，已夹紧为有限值）。
+    pub(crate) fn scroll_by_px(&self, delta: f32) {
+        let Some(live) = &self.live else {
+            return;
+        };
+        let dy = if delta.is_finite() {
+            delta.clamp(-1_000_000.0, 1_000_000.0)
+        } else {
+            0.0
+        };
+        let js = format!("window.scrollBy(0, {dy:.2});");
+        let _ = live.eval(&js);
+    }
+
     /// 关闭快照页内一次性配图菜单（GPUI 侧收到 Esc 时兜底，不触碰遮挡矩阵）。
     pub(crate) fn close_snapshot_menu(&self) {
         let Some(live) = &self.live else {

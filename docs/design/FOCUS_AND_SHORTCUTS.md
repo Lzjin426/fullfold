@@ -139,8 +139,8 @@ Quiet、Obsidian、本机文件夹、Eagle 和 iCloud 的只读视图按允许�
 
 - 现有 `app/keyboard.rs` 对话框分支过滤组字、长按、修饰键和关闭态，普通回车仍会调用 `confirm_dialog`。`ui/dialog.rs` 的清空回收站元数据仍为非危险态。
 - `app/keyboard_search.rs` 在组字期间不打开搜索，已打开的搜索仍可被同一快捷键关闭。焦点分区循环见 `app/shortcut_focus.rs`。
-- `crates/app/tests/unit/shortcut_boundary.rs`（仓库相对路径）覆盖现有纯函数边界，尚不能证明整个窗口没有派发后台任务。
-- `app/shortcut_actions.rs` 的 `item.undo` 在阅读器先调用 `undo_last_action`，失败才调 `undo_highlight_change`。
-- `ui/reader/annotations/actions.rs` 的删除恢复与 `ui/reader/highlights.rs` 的局部历史分离，需合并。
-- `app/keyboard.rs` 有分层分支，部分浮卡、输入边界与带修饰键路径仍可落到主库。仅增加 Esc 分支不够。
+- `crates/app/tests/unit/shortcut_boundary.rs`（仓库相对路径）与 `crates/app/tests/unit/shortcut_scope_regression_tests.rs` 通过 `app/key_scope.rs` 的纯判定与真实接线断言覆盖边界；完整窗口内的焦点、输入法与原生网页转发仍需隔离真机验证。
+- 运行时作用域由 `app/key_scope.rs`（`KeyScope` / `ScopeInputs::resolve` / `command_allowed_in` / `history_route`）统一裁决：`TextEntry`、顶层 `Modal/Dialog`、`Overlay`、`Reader`、`Preview` 与只读白名单先于图库通用分发；`app/keyboard.rs`、`app/shortcut_actions.rs` 与 `app/shortcut_focus.rs` 共用该裁决。
+- `item.undo` / `redo` 按 `history_route` 分流：阅读器只走当前文章标注历史，图库只走全局历史；删除标注不再写全局栈，提示卡的撤回绑定到单步 `step_id`，文件夹撤回失败只保留提示卡「重试」。
+- `ui/reader/annotations/actions.rs` 与 `ui/reader/highlights.rs` 共用 `HighlightHistory` 单步历史；快照 WebView 通过带 `item_id` 的 `hl-undo` / `hl-redo` 消息转发，输入框、弹层与组字状态不外泄。
 - `ui/shared/modal_shell.rs` 只承载布局与遮罩。复用壳后仍要验证初始焦点、焦点循环和关闭落点。

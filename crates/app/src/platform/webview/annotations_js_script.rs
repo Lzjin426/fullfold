@@ -589,8 +589,37 @@ pub(super) const ANNOTATIONS_JS: &str = r#"(function () {
     var el = ev.target && ev.target.closest ? ev.target.closest('ff-hl') : null;
     if (el && el.getAttribute('data-ff-hl-id')) { toggleHalo(el.getAttribute('data-ff-hl-id'), false); }
   }
+  function isEditableTarget(ev) {
+    var t = ev && ev.target;
+    if (t) {
+      var tag = String(t.tagName || '').toUpperCase();
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || t.isContentEditable === true) { return true; }
+    }
+    var path = (ev && ev.composedPath) ? ev.composedPath() : [];
+    for (var i = 0; i < path.length; i++) {
+      var n = path[i];
+      if (!n) { continue; }
+      var ptag = String(n.tagName || '').toUpperCase();
+      if (ptag === 'INPUT' || ptag === 'TEXTAREA' || n.isContentEditable === true) { return true; }
+    }
+    return false;
+  }
   function onKeyDown(ev) {
     if (ev && ev.key === 'Escape' && state.pillMode && !state.noteOpen) { closePill(); }
+    if (!ev || ev.isComposing) { return; }
+    // 网页输入框内编辑键留在网页自身（撤销/粘贴/全选只改输入文字）。
+    if (isEditableTarget(ev) || state.noteOpen || isInsideUi(ev)) { return; }
+    if (!(ev.metaKey || ev.ctrlKey) || ev.altKey) { return; }
+    var k = String(ev.key || '').toLowerCase();
+    var undo = k === 'z' && !ev.shiftKey;
+    var redo = (k === 'z' && ev.shiftKey) || (k === 'y' && !ev.shiftKey);
+    if (!undo && !redo) { return; }
+    if (ev.preventDefault) { ev.preventDefault(); }
+    if (ev.stopPropagation) { ev.stopPropagation(); }
+    post({
+      type: redo ? 'hl-redo' : 'hl-undo',
+      item_id: (state.payload && state.payload.item_id) || ''
+    });
   }
   window.__ffAnno = {
     sync: function (payload) {

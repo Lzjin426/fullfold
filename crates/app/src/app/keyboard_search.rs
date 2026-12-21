@@ -156,6 +156,38 @@ impl AppView {
                 return true;
             }
         }
+        if let Some(edit) = &self.navigation.inline_folder {
+            if edit.input.read(cx).is_composing() {
+                return true;
+            }
+        }
+        if let Some(crate::ui::inspector::popovers::InspectorPopover::Tags { input, .. }) =
+            &self.navigation.inspector_popover
+        {
+            if input.read(cx).is_composing() {
+                return true;
+            }
+        }
+        if let Some((input, _)) = &self.navigation.filter_picker.hex_input {
+            if input.read(cx).is_composing() {
+                return true;
+            }
+        }
+        if let Some(input) = &self.quiet.apple.date_from_input {
+            if input.read(cx).is_composing() {
+                return true;
+            }
+        }
+        if let Some(input) = &self.quiet.apple.date_to_input {
+            if input.read(cx).is_composing() {
+                return true;
+            }
+        }
+        if let Some(editor) = &self.media_notes.editor {
+            if editor.input.read(cx).is_composing() {
+                return true;
+            }
+        }
         if let Some(q) = &self.quiet_integration.quiet_dialog {
             if q.title_input.read(cx).is_composing()
                 || q.search_input.read(cx).is_composing()

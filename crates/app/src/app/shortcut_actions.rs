@@ -78,11 +78,13 @@ pub(crate) fn reader_overlay_action(
     mac: bool,
     overrides: &BTreeMap<String, String>,
 ) -> Option<ReaderOverlayAction> {
-    if key == "escape" {
-        return Some(ReaderOverlayAction::Close);
+    match key {
+        "escape" => Some(ReaderOverlayAction::Close),
+        _ if keymap::command_matches_with("item.copy", key, mods, mac, overrides) => {
+            Some(ReaderOverlayAction::Copy)
+        }
+        _ => None,
     }
-    keymap::command_matches_with("item.copy", key, mods, mac, overrides)
-        .then_some(ReaderOverlayAction::Copy)
 }
 
 impl AppView {
@@ -101,13 +103,14 @@ impl AppView {
         )
     }
 
-    /// 当前按下的键命中的唯一命令（全局唯一主绑定）。
+    /// 当前作用域下按下的键命中的唯一命令（展示表与真实分发共用同一份 scope 数据）。
     pub(crate) fn matched_shortcut(
         &self,
         key: &str,
         mods: Modifiers,
     ) -> Option<&'static keymap::CommandSpec> {
-        keymap::matched_command(
+        crate::app::key_scope::matched_command_in(
+            self.key_scope(),
             key,
             KeyMods::from_gpui(mods),
             crate::platform::caps().is_macos,
@@ -456,6 +459,13 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        use crate::app::key_scope::{HistoryOp, HistoryRoute, KeyScope};
+        let scope = self.key_scope();
+        let Some(spec) = keymap::find_command(id) else { return false; };
+        // 作用域准入守卫：当前作用域禁止的命令直接消费，绝不落回后台写或全局撤回。
+        if !crate::app::key_scope::command_allowed_in(scope, spec) {
+            return true;
+        }
         match id {
             "nav.prev_list" => {
                 self.navigate_arrow("up", false, cx);
@@ -466,7 +476,9 @@ impl AppView {
                 true
             }
             "item.select_all" => {
-                if !self.quiet_gallery_active() {
+                if matches!(scope, KeyScope::Reader) {
+                    self.select_reader_body_all(cx);
+                } else if !self.quiet_gallery_active() {
                     self.collection.selection = self
                         .collection
                         .items
@@ -481,15 +493,20 @@ impl AppView {
                 true
             }
             "item.copy" => {
-                if self.space == AppSpace::Clips && self.clip_reader.is_some() {
+                if matches!(scope, KeyScope::Reader) && self.clip_reader.is_some() {
                     self.clip_reader_copy(cx);
-                } else if !self.collection.selection.is_empty() && !self.selection_has_external() {
-                    self.bg
-                        .send(Job::CopyItems(self.collection.selection.clone()));
+                } else if matches!(scope, KeyScope::Library)
+                    && !self.collection.selection.is_empty()
+                    && !self.selection_has_external()
+                {
+                    self.bg.send(Job::CopyItems(self.collection.selection.clone()));
                 }
                 true
             }
             "item.paste" => {
+                if self.reader_scope_open() || self.quiet_gallery_active() {
+                    return true;
+                }
                 if !self.paste_video_link(cx) {
                     let target_folder = self.current_folder_id();
                     self.import_from_clipboard(target_folder, cx);
@@ -509,7 +526,7 @@ impl AppView {
                 true
             }
             "item.archive_alt" => {
-                if self.space == AppSpace::Clips && self.clip_reader.is_some() {
+                if self.reader_scope_open() && self.clip_reader.is_some() {
                     self.toggle_clip_archive(cx);
                 }
                 true
@@ -529,7 +546,10 @@ impl AppView {
                 true
             }
             "item.trash" => {
-                if !self.quiet_gallery_active() && !self.collection.selection.is_empty() {
+                if matches!(scope, KeyScope::Library)
+                    && !self.quiet_gallery_active()
+                    && !self.collection.selection.is_empty()
+                {
                     let ids = self.collection.selection.clone();
                     if self.navigation.nav == NavSel::Trash {
                         self.open_confirm_purge_dialog(ids, cx);
@@ -540,18 +560,20 @@ impl AppView {
                 true
             }
             "item.undo" => {
-                if self.space == AppSpace::Clips && self.clip_reader.is_some() {
-                    if !self.undo_last_action(cx) {
-                        self.undo_highlight_change(cx);
+                match crate::app::key_scope::history_route(scope, HistoryOp::Undo) {
+                    HistoryRoute::Reader => {
+                        let _ = self.undo_highlight_change(cx);
                     }
-                } else {
-                    self.undo_last_action(cx);
+                    HistoryRoute::Library => {
+                        self.undo_last_action(cx);
+                    }
+                    HistoryRoute::Consume => {}
                 }
                 true
             }
             "item.redo" | "item.redo_y" => {
-                if self.space == AppSpace::Clips && self.clip_reader.is_some() {
-                    self.redo_highlight_change(cx);
+                if matches!(crate::app::key_scope::history_route(scope, HistoryOp::Redo), HistoryRoute::Reader) {
+                    let _ = self.redo_highlight_change(cx);
                 }
                 true
             }
@@ -633,24 +655,26 @@ impl AppView {
                 true
             }
             "reader.focus" => {
-                if self.space == AppSpace::Clips && self.clip_reader.is_some() {
+                if matches!(scope, KeyScope::Reader) && self.clip_reader.is_some() {
                     self.toggle_clip_focus(cx);
                 }
                 true
             }
             "reader.annotations" => {
-                if self.space == AppSpace::Clips && self.clip_reader.is_some() {
+                if matches!(scope, KeyScope::Reader) && self.clip_reader.is_some() {
                     self.close_popup();
                     self.toggle_reader_annotations(cx);
                 }
                 true
             }
             "reader.view_toggle" => {
-                self.toggle_reader_view_shortcut(cx);
+                if matches!(scope, KeyScope::Reader) {
+                    self.toggle_reader_view_shortcut(cx);
+                }
                 true
             }
             "reader.share" => {
-                if self.space == AppSpace::Clips && self.clip_reader.is_some() {
+                if matches!(scope, KeyScope::Reader) && self.clip_reader.is_some() {
                     if self.navigation.popup == Some(PopupKind::ReaderMore) {
                         self.close_popup();
                     } else {
@@ -660,7 +684,9 @@ impl AppView {
                 true
             }
             "reader.open_source" | "reader.open_source_key" => {
-                self.open_current_clip_source_url();
+                if matches!(scope, KeyScope::Reader) {
+                    self.open_current_clip_source_url();
+                }
                 true
             }
             // 系统级全局热键不在窗口内分发。
@@ -726,9 +752,10 @@ impl AppView {
 
     fn toggle_reader_view_shortcut(&mut self, cx: &mut Context<Self>) {
         use crate::ui::reader_pane::ReaderViewMode;
-        let Some(clip) = &self.clip_reader else {
+        if !self.reader_scope_open() {
             return;
-        };
+        }
+        let Some(clip) = &self.clip_reader else { return; };
         if clip.item.as_ref().is_none_or(|item| item.kind != ItemKind::Article)
             || clip.snapshot.is_none()
         {
@@ -746,14 +773,17 @@ impl AppView {
         if self.selection_has_external() {
             return;
         }
-        let mut ids = self.collection.selection.clone();
-        if ids.is_empty() {
-            if let Some(clip) = &self.clip_reader {
-                if clip.item.is_some() {
-                    ids.push(clip.id.clone());
-                }
-            }
-        }
+        let reader_active = self.reader_scope_open();
+        let clip_id = self
+            .clip_reader
+            .as_ref()
+            .and_then(|clip| clip.item.as_ref())
+            .map(|item| &item.id);
+        let ids = crate::app::keyboard_scope::export_target_ids(
+            reader_active,
+            &self.collection.selection,
+            clip_id,
+        );
         if ids.is_empty() {
             self.show_notice(crate::i18n::t("请先选中要导出的条目").into());
             return;

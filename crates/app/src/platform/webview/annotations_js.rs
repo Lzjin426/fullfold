@@ -30,7 +30,17 @@ pub fn annotations_sync_payload_for_view(
     is_dark: bool,
     notes_open: bool,
 ) -> String {
-    payload_with_lang(highlights, is_dark, crate::i18n::lang(), notes_open)
+    payload_with_lang(highlights, is_dark, crate::i18n::lang(), notes_open, "")
+}
+
+/// 带当前文章身份的载荷：快照页转发 Cmd+Z / Cmd+Shift+Z 时回传文章 ID 供宿主校验。
+pub fn annotations_sync_payload_for_item(
+    highlights: &[Highlight],
+    is_dark: bool,
+    notes_open: bool,
+    item_id: &str,
+) -> String {
+    payload_with_lang(highlights, is_dark, crate::i18n::lang(), notes_open, item_id)
 }
 
 /// 以显式语言生成载荷；测试可绕开全局语言状态做确定性断言。
@@ -39,7 +49,7 @@ pub(crate) fn annotations_sync_payload_for_lang(
     is_dark: bool,
     lang: crate::i18n::Lang,
 ) -> String {
-    payload_with_lang(highlights, is_dark, lang, false)
+    payload_with_lang(highlights, is_dark, lang, false, "")
 }
 
 fn payload_with_lang(
@@ -47,6 +57,7 @@ fn payload_with_lang(
     is_dark: bool,
     lang: crate::i18n::Lang,
     notes_open: bool,
+    item_id: &str,
 ) -> String {
     let english = lang == crate::i18n::Lang::En;
     let tr = |zh: &'static str| crate::i18n::translate_for(lang, zh);
@@ -88,6 +99,7 @@ fn payload_with_lang(
     serde_json::json!({
         "dark": is_dark,
         "notes_open": notes_open,
+        "item_id": item_id,
         "highlights": items,
         "palette": palette,
         "ui": {
@@ -135,6 +147,10 @@ pub enum SnapshotAnnotationMessage {
     },
     /// 删除标注。
     Delete { id: String },
+    /// 快照页内 Cmd/Ctrl+Z：携带当前文章身份，由宿主在当前文章标注历史里撤销一步。
+    Undo { item_id: String },
+    /// 快照页内 Cmd/Ctrl+Shift+Z（或 Cmd/Ctrl+Y）：重做一步。
+    Redo { item_id: String },
     /// 点击/聚焦已有标注。
     Focus { id: String },
     /// 窄窗点击行侧折叠标记：展开标注层（与顶栏入口同一状态）。
@@ -204,6 +220,17 @@ pub fn parse_annotation_message(raw: &str) -> Option<SnapshotAnnotationMessage> 
         "hl-delete" => {
             let id = text_field(&value, "id", 96);
             (!id.trim().is_empty()).then_some(SnapshotAnnotationMessage::Delete { id })
+        }
+        "hl-undo" | "hl-redo" => {
+            let item_id = text_field(&value, "item_id", 96);
+            if item_id.trim().is_empty() {
+                return None;
+            }
+            Some(if kind == "hl-undo" {
+                SnapshotAnnotationMessage::Undo { item_id }
+            } else {
+                SnapshotAnnotationMessage::Redo { item_id }
+            })
         }
         "hl-focus" => {
             let id = text_field(&value, "id", 96);
