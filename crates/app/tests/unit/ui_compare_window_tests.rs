@@ -2,9 +2,10 @@ use super::{
     COMPARE_CAPSULE_BTN_H, COMPARE_CAPSULE_H, COMPARE_FALLBACK_SIZE, COMPARE_MAX_H, COMPARE_MAX_W,
     COMPARE_MIN_H, COMPARE_MIN_W, COMPARE_OVERLAY_INSET, COMPARE_PIN_DOT_SIZE,
     CompareOpenDecision, CompareOpenTracker, CompareScreen, DragOutPayload,
-    compare_controls_target, compare_gallery_key, compare_pin_dot_opacity, compare_pin_toggled,
-    compare_quiet_key, compare_thumb_state, compare_window_size, drag_release_opens_compare,
-    place_compare_window, pointer_outside_viewport,
+    CompareThumbPlan, compare_controls_target, compare_gallery_key, compare_pin_dot_opacity,
+    compare_pin_toggled, compare_quiet_key, compare_thumb_plan, compare_thumb_state,
+    compare_window_size, drag_release_opens_compare, place_compare_window,
+    pointer_outside_viewport,
 };
 use crate::PreviewAssetState;
 use std::path::Path;
@@ -219,5 +220,46 @@ fn compare_thumb_failure_is_explicit_missing_not_infinite_loading() {
     match compare_thumb_state(true, "缩略图生成失败") {
         PreviewAssetState::Missing(reason) => assert_eq!(reason, "缩略图生成失败"),
         other => panic!("确认失败必须返回 Missing，实际：{other:?}"),
+    }
+}
+
+#[test]
+fn compare_thumb_plan_falls_back_to_512_and_settles_after_both_fail() {
+    // 正常路径：优先 1024；1024 缓存命中不发起 512。
+    assert_eq!(
+        compare_thumb_plan(false, false, false, false),
+        CompareThumbPlan::Request1024
+    );
+    assert_eq!(
+        compare_thumb_plan(true, false, false, false),
+        CompareThumbPlan::Ready1024
+    );
+    // 1024 失败后补发 512，不再重复请求 1024；已有 512 缓存直接可用。
+    assert_eq!(
+        compare_thumb_plan(false, false, true, false),
+        CompareThumbPlan::Request512
+    );
+    assert_eq!(
+        compare_thumb_plan(false, true, true, false),
+        CompareThumbPlan::Ready512
+    );
+    // 两档都失败才是明确失败占位，绝不永久 Loading。
+    assert_eq!(
+        compare_thumb_plan(false, false, true, true),
+        CompareThumbPlan::Missing
+    );
+    match compare_thumb_state(
+        compare_thumb_plan(false, false, true, true) == CompareThumbPlan::Missing,
+        "缩略图生成失败",
+    ) {
+        PreviewAssetState::Missing(reason) => assert_eq!(reason, "缩略图生成失败"),
+        other => panic!("双失败必须进入 Missing：{other:?}"),
+    }
+    match compare_thumb_state(
+        compare_thumb_plan(false, false, true, false) == CompareThumbPlan::Missing,
+        "缩略图生成失败",
+    ) {
+        PreviewAssetState::Loading => {}
+        other => panic!("等待 512 回退时应为 Loading：{other:?}"),
     }
 }

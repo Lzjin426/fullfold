@@ -501,12 +501,12 @@ pub enum Job {
     VideoProbeAndSave {
         url: String,
     },
-    /// 本地桥「存视频」：只做秒存（封面 + 元数据），失败仅日志。
-    /// `job_id` 仅用于日志关联，桥侧不回读结果。
+    /// 本地桥「存视频」：只做秒存（封面 + 元数据）；`job_id` 仅用于日志关联。
     #[cfg(not(target_family = "wasm"))]
     VideoBridgeIntake {
         request: fullfold_bridge::VideoCaptureRequest,
         job_id: String,
+        library_stamp: String,
         /// 登记落盘完成（成功/失败）后回给桥请求线程：只有收到成功才允许回 HTTP 202。
         reply: std::sync::mpsc::SyncSender<std::result::Result<(), String>>,
     },

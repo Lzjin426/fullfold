@@ -56,6 +56,8 @@ mod external_count;
 mod obsidian_export;
 #[cfg(not(target_family = "wasm"))]
 mod video_ops;
+#[cfg(not(target_family = "wasm"))]
+mod video_bridge_ops;
 mod recapture_ops;
 
 /// 需要竖裁时返回 (top, height)；横向封面返回 None。

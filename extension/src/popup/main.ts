@@ -29,7 +29,7 @@ import {
   clearToken,
   loadAnyToken,
   loadOfflineFailures,
-  loadOfflineQueue,
+  loadOfflineQueueState,
   loadToken,
   saveToken,
   VIDEO_AUTO_SESSION_KEY,
@@ -1227,8 +1227,9 @@ function renderFoldersAndTags(): void {
 /* ------------------------------------------------------------------ */
 
 async function refreshOfflineCount(): Promise<void> {
-  const queue = await loadOfflineQueue();
-  state.offlineCount = queue.length;
+  const queue = await loadOfflineQueueState();
+  // 读取失败时保留上次显示数量，不把加载失败误显示为 0 条。
+  if (queue.ok) state.offlineCount = queue.items.length;
   state.offlineFailures = (await loadOfflineFailures()).length;
 }
 

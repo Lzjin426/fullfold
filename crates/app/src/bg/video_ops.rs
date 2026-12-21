@@ -243,64 +243,16 @@ impl Worker {
             Job::VideoBridgeIntake {
                 request,
                 job_id,
+                library_stamp,
                 reply,
-            } => match &self.backend {
-                Some(b) => {
-                    let backend = b.clone();
-                    let tx = self.tx.clone();
-                    let _ = thread::Builder::new()
-                        .name("fullfold-video-bridge".into())
-                        .spawn(move || {
-                            let title = request.title.clone();
-                            let auto_download = request.auto_download;
-                            let core_request = fullfold_core::video::VideoClippingRequest {
-                                page_url: request.page_url,
-                                media_url: request.media_url,
-                                title: request.title,
-                                poster: request.poster,
-                                platform: Some(request.platform.tag().to_string()),
-                                captured_at: Some(request.captured_at),
-                                duration_ms: None,
-                                expected_bytes: None,
-                                tags: request.tags,
-                                folders: request.folders,
-                            };
-                            match backend.save_video_clipping(&core_request) {
-                                Ok(outcome) => {
-                                    // 先告知桥已真正落盘（HTTP 202），随后通知主界面刷新。
-                                    let _ = reply.send(Ok(()));
-                                    let _ = tx.send(Msg::VideoIntakeDone {
-                                        result: Ok(VideoIntakeNotice {
-                                            id: outcome.id,
-                                            title: core_request.title,
-                                            duplicate: outcome.duplicate,
-                                            expected_bytes: None,
-                                            auto_download,
-                                        }),
-                                    });
-                                }
-                                Err(error) => {
-                                    let reason =
-                                        crate::video_intake::download_error_text(&error);
-                                    eprintln!(
-                                        "[bridge] video intake failed job={job_id}: {error}"
-                                    );
-                                    let _ = reply.send(Err(reason.clone()));
-                                    let _ = tx.send(Msg::VideoIntakeFailed { title, reason });
-                                }
-                            }
-                        });
-                }
-                None => {
-                    let reason = crate::i18n::t("桌面端尚未打开图库：先在 Fullfold 里打开或新建图库，再从浏览器重试。").to_string();
-                    eprintln!("[bridge] video intake skipped job={job_id}: 尚未打开图库");
-                    let _ = reply.send(Err(reason.clone()));
-                    let _ = self.tx.send(Msg::VideoIntakeFailed {
-                        title: crate::i18n::t("浏览器「存视频」").to_string(),
-                        reason,
-                    });
-                }
-            },
+            } => video_bridge_ops::handle_video_bridge_intake(
+                self.backend.as_ref(),
+                &self.tx,
+                request,
+                job_id,
+                library_stamp,
+                reply,
+            ),
             Job::VideoDownload {
                 id,
                 video_id,

@@ -2,14 +2,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CapturePayload } from '../src/lib/types';
 
-function installStorage(initial: Record<string, unknown> = {}, opts: { failSet?: boolean } = {}) {
+function installStorage(
+  initial: Record<string, unknown> = {},
+  opts: { failSet?: boolean; failGet?: boolean } = {},
+) {
   const store: Record<string, unknown> = { ...initial };
-  const state = { failSet: opts.failSet === true };
+  const state = { failSet: opts.failSet === true, failGet: opts.failGet === true };
   vi.stubGlobal('chrome', {
     runtime: { getManifest: () => ({ version: '0.2.12', version_name: '0.2.12' }) },
     storage: {
       local: {
         get: async (key: string | string[]) => {
+          if (state.failGet) throw new Error('storage read failed');
           if (Array.isArray(key)) {
             const out: Record<string, unknown> = {};
             for (const k of key) if (k in store) out[k] = store[k];
@@ -31,9 +35,17 @@ function installStorage(initial: Record<string, unknown> = {}, opts: { failSet?:
 }
 
 /** 最小内存 IndexedDB：满足 offlineIdb 的 open/transaction/objectStore 调用形状。 */
-function installFakeIdb(): { failPut?: boolean } {
+function installFakeIdb(): {
+  failPut: boolean;
+  failGet: boolean;
+  payloads: () => Map<string, unknown>;
+} {
   const stores = new Map<string, Map<string, unknown>>();
-  const control: { failPut?: boolean } = { failPut: false };
+  const control = {
+    failPut: false,
+    failGet: false,
+    payloads: () => stores.get('payloads') ?? new Map<string, unknown>(),
+  };
   const db = {
     objectStoreNames: { contains: (name: string) => stores.has(name) },
     createObjectStore: (name: string) => {
@@ -49,7 +61,10 @@ function installFakeIdb(): { failPut?: boolean } {
           map.set(key, value);
           return { result: key };
         },
-        get: (key: string) => ({ result: map.get(key) }),
+        get: (key: string) => {
+          if (control.failGet) throw new Error('idb read failed');
+          return { result: map.get(key) };
+        },
         delete: (key: string) => {
           map.delete(key);
           return { result: undefined };
@@ -97,6 +112,92 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+describe('R6 阻断 #1 离线队列读取失败 fail-closed', () => {
+  const bigPayload = (): CapturePayload => ({
+    ...basePayload,
+    images: [
+      {
+        url: 'https://example.com/keep.png',
+        alt: '',
+        caption: '',
+        width: 10,
+        height: 10,
+        role: 'cover',
+        data_base64: `data:image/png;base64,${'B'.repeat(300 * 1024)}`,
+      },
+    ],
+  });
+
+  it('storage 读取失败时拒绝写入且不覆盖队列、不清理 IDB 载荷，恢复后可完整加载', async () => {
+    const { store, state } = installStorage();
+    const idb = installFakeIdb();
+    const { enqueueOffline, loadOfflineQueue, loadOfflineQueueState } = await import(
+      '../src/lib/session'
+    );
+    const original = bigPayload();
+    await enqueueOffline(original, '原大截图');
+    const rawBefore = JSON.parse(JSON.stringify(store['Fullfold.offlineQueue.release']));
+    const keysBefore = Array.from(idb.payloads().keys());
+    expect(keysBefore.length).toBe(1);
+
+    state.failGet = true;
+    await expect(loadOfflineQueue()).rejects.toThrow(/离线队列读取失败/);
+    const failed = await loadOfflineQueueState();
+    expect(failed.ok).toBe(false);
+    if (!failed.ok) expect(failed.error).toMatch(/离线队列读取失败/);
+    await expect(enqueueOffline(bigPayload(), '不应写入')).rejects.toThrow(/离线队列加载失败/);
+    expect(store['Fullfold.offlineQueue.release']).toEqual(rawBefore);
+    expect(Array.from(idb.payloads().keys())).toEqual(keysBefore);
+
+    state.failGet = false;
+    const restored = await loadOfflineQueue();
+    expect(restored).toHaveLength(1);
+    expect((restored[0]!.payload as CapturePayload).images[0]!.data_base64).toBe(
+      original.images[0]!.data_base64,
+    );
+  });
+
+  it('IDB 载荷读取失败时拒绝写入/完成操作且保留队列与载荷，恢复后可重试', async () => {
+    installStorage();
+    const idb = installFakeIdb();
+    const {
+      enqueueOffline,
+      completeOfflineQueueItem,
+      loadOfflineQueue,
+      loadOfflineQueueState,
+    } = await import('../src/lib/session');
+    const original = bigPayload();
+    await enqueueOffline(original, '待同步');
+    const [queued] = await loadOfflineQueue();
+    const storeQueue = (await chrome.storage.local.get('Fullfold.offlineQueue.release'))[
+      'Fullfold.offlineQueue.release'
+    ];
+    const rawBefore = JSON.parse(JSON.stringify(storeQueue));
+    const keysBefore = Array.from(idb.payloads().keys());
+
+    idb.failGet = true;
+    await expect(loadOfflineQueue()).rejects.toThrow(/离线载荷读取失败/);
+    const failed = await loadOfflineQueueState();
+    expect(failed.ok).toBe(false);
+    if (!failed.ok) expect(failed.error).toMatch(/离线载荷读取失败/);
+    await expect(enqueueOffline(bigPayload(), '不应写入')).rejects.toThrow(/离线队列加载失败/);
+    await expect(completeOfflineQueueItem(queued!.id)).rejects.toThrow(/离线队列加载失败/);
+    expect(
+      (await chrome.storage.local.get('Fullfold.offlineQueue.release'))[
+        'Fullfold.offlineQueue.release'
+      ],
+    ).toEqual(rawBefore);
+    expect(Array.from(idb.payloads().keys())).toEqual(keysBefore);
+
+    idb.failGet = false;
+    const restored = await loadOfflineQueue();
+    expect(restored).toHaveLength(1);
+    expect((restored[0]!.payload as CapturePayload).images[0]!.data_base64).toBe(
+      original.images[0]!.data_base64,
+    );
+  });
 });
 
 describe('审计 #05/#19 离线队列大载荷与失败原子性', () => {

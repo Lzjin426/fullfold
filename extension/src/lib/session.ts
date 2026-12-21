@@ -229,14 +229,28 @@ async function readRawQueueKey(): Promise<{ key: string; raw: unknown }> {
   return { key, raw };
 }
 
-export async function loadOfflineQueue(): Promise<OfflineQueueItem[]> {
+/** 离线队列读取结果：显式区分「空队列」与「读取失败」，失败时调用方必须 fail-closed。 */
+export type OfflineQueueLoad =
+  | { ok: true; items: OfflineQueueItem[] }
+  | { ok: false; error: string };
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * 读取完整离线队列。storage 或任一 IndexedDB 载荷读取失败都返回 `ok:false`，
+ * 绝不把截断结果当空队列/部分队列交给写回或载荷清理逻辑。
+ */
+export async function loadOfflineQueueState(): Promise<OfflineQueueLoad> {
   let raw: unknown;
   try {
     ({ raw } = await readRawQueueKey());
-  } catch {
-    return [];
+  } catch (error) {
+    return { ok: false, error: `离线队列读取失败：${errorText(error)}` };
   }
-  if (!Array.isArray(raw)) return [];
+  if (raw === undefined || raw === null) return { ok: true, items: [] };
+  if (!Array.isArray(raw)) return { ok: false, error: '离线队列数据格式无效' };
   const out: OfflineQueueItem[] = [];
   for (const entry of raw) {
     if (typeof entry !== 'object' || entry === null) continue;
@@ -246,13 +260,13 @@ export async function loadOfflineQueue(): Promise<OfflineQueueItem[]> {
       const key = stored.payloadKey ?? queuePayloadKey(extensionEdition(), stored.id);
       try {
         const payload = await getOfflinePayload(key);
-        if (!isOfflinePayloadObject(payload)) continue;
+        if (!isOfflinePayloadObject(payload)) {
+          return { ok: false, error: `离线载荷缺失或损坏：${stored.id}` };
+        }
         const { payloadRef: _ref, payloadKey: _key, ...rest } = stored;
         out.push({ ...rest, payload });
-      } catch {
-        const { payloadRef: _ref, payloadKey: _key, ...rest } = stored;
-        // 读取失败保留队列项（载荷为空对象仅作占位）会让 flush 误删；跳过并保留原存储键，下次重试仍可恢复。
-        void rest;
+      } catch (error) {
+        return { ok: false, error: `离线载荷读取失败：${errorText(error)}` };
       }
       continue;
     }
@@ -260,7 +274,14 @@ export async function loadOfflineQueue(): Promise<OfflineQueueItem[]> {
       out.push(stored as OfflineQueueItem);
     }
   }
-  return out;
+  return { ok: true, items: out };
+}
+
+/** 读取离线队列；读取失败明确抛错，调用方不得把失败当成空队列覆盖原存储。 */
+export async function loadOfflineQueue(): Promise<OfflineQueueItem[]> {
+  const state = await loadOfflineQueueState();
+  if (!state.ok) throw new Error(state.error);
+  return state.items;
 }
 
 function queuePayloadKey(edition: BridgeEdition | 'unknown', itemId: string): string {
@@ -467,16 +488,15 @@ export function mutateOfflineQueue<T>(
 ): Promise<T> {
   const holder = globalThis as unknown as OfflineQueueMutationGlobal;
   const previous = holder.__fullfoldOfflineQueueTail ?? Promise.resolve();
-  const run = previous.then(
-    async () => {
-      const queue = await loadOfflineQueue();
-      return await mutate(queue);
-    },
-    async () => {
-      const queue = await loadOfflineQueue();
-      return await mutate(queue);
-    },
-  );
+  const runTask = async () => {
+    const state = await loadOfflineQueueState();
+    if (!state.ok) {
+      // fail-closed：读取失败绝不拿截断队列回写或清理未引用载荷，原样保留等待恢复重试。
+      throw new Error(`离线队列加载失败，已暂停写入以保护未同步内容：${state.error}`);
+    }
+    return await mutate(state.items);
+  };
+  const run = previous.then(runTask, runTask);
   holder.__fullfoldOfflineQueueTail = run.then(
     () => undefined,
     () => undefined,

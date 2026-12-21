@@ -183,11 +183,19 @@ fn atomic_copy_file(source: &Path, dest: &Path) -> Result<u64> {
 /// 流式保存磁盘来源的伴生视频（不整段读入内存）；返回条目内相对路径。
 pub(crate) fn store_live_video_file(dir: &Path, source: &Path, ext: &str) -> Result<String> {
     let ext = normalize_video_ext(ext);
-    let len = fs::metadata(source)
-        .map_err(CoreError::Io)?
-        .len();
+    let meta = fs::metadata(source).map_err(CoreError::Io)?;
+    if !meta.is_file() {
+        return Err(CoreError::Unsupported("伴生视频路径不是文件".to_string()));
+    }
+    let len = meta.len();
     if len == 0 {
         return Err(CoreError::Unsupported("伴生视频为空".to_string()));
+    }
+    if len > crate::api::MAX_LIVE_VIDEO_BYTES {
+        return Err(CoreError::Unsupported(format!(
+            "伴生视频超过 {}MB 大小上限",
+            crate::api::MAX_LIVE_VIDEO_BYTES / (1024 * 1024)
+        )));
     }
     let files_dir = dir.join("files");
     fs::create_dir_all(&files_dir)?;
@@ -204,6 +212,12 @@ pub(crate) fn store_live_video_file(dir: &Path, source: &Path, ext: &str) -> Res
 pub(crate) fn store_live_video_bytes(dir: &Path, bytes: &[u8], ext: &str) -> Result<String> {
     if bytes.is_empty() {
         return Err(CoreError::Unsupported("伴生视频为空".to_string()));
+    }
+    if bytes.len() as u64 > crate::api::MAX_LIVE_VIDEO_BYTES {
+        return Err(CoreError::Unsupported(format!(
+            "伴生视频超过 {}MB 大小上限",
+            crate::api::MAX_LIVE_VIDEO_BYTES / (1024 * 1024)
+        )));
     }
     let ext = normalize_video_ext(ext);
     let files_dir = dir.join("files");

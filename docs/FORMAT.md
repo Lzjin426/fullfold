@@ -118,6 +118,6 @@
 
 ## 12. 重抓原子提交、封面派生与迁移恢复
 
-- **重抓原子提交**：覆盖式重抓先在同一卷的 `.fullfold/recapture-stage-<stamp>/` 组装并校验完整新版本（含旧 `files/` 副本与新资源/正文/快照/元数据），校验通过后以目录切换提交；`.fullfold/recapture.journal` 与 `.recapture-prev-<stamp>/` 保留上一版指针，备份包含完整 `files/` 与 `record.json`。维护打开自动回滚未完成交换，只读打开不动任何文件；提交后的正文与摘要重建搜索索引。
+- **重抓原子提交**：覆盖式重抓先在同一卷的 `.fullfold/recapture-stage-<stamp>/` 组装并校验完整新版本（含旧 `files/` 副本与新资源/正文/快照/元数据），校验通过后以目录切换提交；`.fullfold/recapture.journal` 与 `.recapture-prev-<stamp>/` 保留上一版指针，备份包含完整 `files/` 与 `record.json`。journal（`format: 2`）记录待提交 `content.md` 与 `item.json` 的哈希（`content_sha256` / `item_sha256`）及 `had_old_files`；恢复时只有两者都与当前文件一致才判定已提交，缺判据的旧 journal 保守按未提交回滚。回滚失败（删除/改名失败或 `files` 非目录）保留 journal、prev 与 stage 供下次重试，成功或确认已提交后才删除 journal。维护打开自动回滚未完成交换，只读打开不动任何文件；提交后的正文与摘要重建搜索索引。
 - **视频稳定身份**：扩展生成 `videos[].source_key`（见 `item.json`）；核心重抓按 `source_key` 匹配旧视频，旧条目无 `source_key` 时才回退规范化 `media_url`。无法匹配的旧视频保留旧 ID、文件与 notes；未知新视频分配不冲突的新 `vN`，并单遍重写正文 `<video data-ff-id>`；顺序只决定排版。
 - **实况照片迁移**：完整原条目先备份到 `.fullfold/backups/live-photo-migration-<stamp>/`（含 `record.json`），旧视频目录移入同备份的 `legacy/<id>/` 后再合并；备注按内容与身份逐条合并，冲突保留不丢，记录可支持重跑。

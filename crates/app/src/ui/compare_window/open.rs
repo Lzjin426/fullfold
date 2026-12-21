@@ -29,7 +29,9 @@ mod native {
         compare_quiet_key, compare_window_size, place_compare_window,
     };
     use crate::PreviewAssetState;
-    use crate::ui::compare_window::compare_thumb_state;
+    use crate::ui::compare_window::{
+        CompareThumbPlan, compare_thumb_plan, compare_thumb_state,
+    };
     use gpui_kit::*;
     use std::path::Path;
 
@@ -94,23 +96,30 @@ mod native {
                     underlay: None,
                 };
             }
-            if !self.library.thumbs.failed(id, 1024) {
-                let _ = self.thumb_for(id, 1024);
-            }
-            match self
-                .library
-                .thumbs
-                .get(id, 1024)
-                .or_else(|| self.library.thumbs.get(id, 512))
-            {
-                Some(path) => PreviewAssetState::Ready {
-                    path,
-                    underlay: None,
-                },
-                None => compare_thumb_state(
-                    self.library.thumbs.failed(id, 1024) && self.library.thumbs.failed(id, 512),
-                    "缩略图生成失败",
-                ),
+            let failed_1024 = self.library.thumbs.failed(id, 1024);
+            let failed_512 = self.library.thumbs.failed(id, 512);
+            match compare_thumb_plan(false, false, failed_1024, failed_512) {
+                CompareThumbPlan::Request1024 => {
+                    let _ = self.thumb_for(id, 1024);
+                    compare_thumb_state(false, "缩略图生成失败")
+                }
+                CompareThumbPlan::Request512 => {
+                    // 1024 失败后补发 512 静态回退（thumb_for 自带 pending/failed 去重，不产生请求风暴）。
+                    let _ = self.thumb_for(id, 512);
+                    compare_thumb_state(false, "缩略图生成失败")
+                }
+                CompareThumbPlan::Missing => compare_thumb_state(true, "缩略图生成失败"),
+                CompareThumbPlan::Ready1024 | CompareThumbPlan::Ready512 => {
+                    PreviewAssetState::Ready {
+                        path: self
+                            .library
+                            .thumbs
+                            .get(id, 1024)
+                            .or_else(|| self.library.thumbs.get(id, 512))
+                            .unwrap_or_default(),
+                        underlay: None,
+                    }
+                }
             }
         }
 
@@ -189,40 +198,7 @@ mod native {
                     false,
                 );
             }
-            if let Some(path) = self.quiet.thumbs.get(&(abs.to_path_buf(), 1024)) {
-                return (
-                    PreviewAssetState::Ready {
-                        path,
-                        underlay: None,
-                    },
-                    true,
-                );
-            }
-            let key1024 = (abs.to_path_buf(), 1024);
-            let key512 = (abs.to_path_buf(), 512);
-            if !self.quiet.thumbs.failed(&key1024) && self.quiet.thumbs.get(&key1024).is_none() {
-                self.quiet.thumbs.request_pinned(&key1024, &self.bg);
-            }
-            if self.quiet.thumbs.failed(&key1024) && !self.quiet.thumbs.failed(&key512) {
-                // 1024 失败时仍尝试 512 静态回退，失败后由回调明确报错。
-                self.quiet.thumbs.request_pinned(&key512, &self.bg);
-            }
-            match self.quiet.thumbs.get(&key512) {
-                Some(path) => (
-                    PreviewAssetState::Ready {
-                        path,
-                        underlay: None,
-                    },
-                    true,
-                ),
-                None => (
-                    compare_thumb_state(
-                        self.quiet.thumbs.failed(&key1024) && self.quiet.thumbs.failed(&key512),
-                        "这张 Quiet 图片暂时无法解码",
-                    ),
-                    true,
-                ),
-            }
+            (self.compare_quiet_thumb_asset(abs), true)
         }
 
         pub(crate) fn open_compare_window_quiet(
@@ -518,21 +494,38 @@ mod native {
         }
 
         fn compare_quiet_thumb_asset(&mut self, abs: &Path) -> PreviewAssetState {
-            match self
-                .quiet
-                .thumbs
-                .get(&(abs.to_path_buf(), 1024))
-                .or_else(|| self.quiet.thumbs.get(&(abs.to_path_buf(), 512)))
-            {
-                Some(path) => PreviewAssetState::Ready {
+            let key1024 = (abs.to_path_buf(), 1024);
+            let key512 = (abs.to_path_buf(), 512);
+            if let Some(path) = self.quiet.thumbs.get(&key1024) {
+                return PreviewAssetState::Ready {
                     path,
                     underlay: None,
-                },
-                None => compare_thumb_state(
-                    self.quiet.thumbs.failed(&(abs.to_path_buf(), 1024))
-                        && self.quiet.thumbs.failed(&(abs.to_path_buf(), 512)),
-                    "这张 Quiet 图片暂时无法解码",
-                ),
+                };
+            }
+            if let Some(path) = self.quiet.thumbs.get(&key512) {
+                return PreviewAssetState::Ready {
+                    path,
+                    underlay: None,
+                };
+            }
+            let failed_1024 = self.quiet.thumbs.failed(&key1024);
+            let failed_512 = self.quiet.thumbs.failed(&key512);
+            match compare_thumb_plan(false, false, failed_1024, failed_512) {
+                CompareThumbPlan::Request1024 => {
+                    self.quiet.thumbs.request_pinned(&key1024, &self.bg);
+                    compare_thumb_state(false, "这张 Quiet 图片暂时无法解码")
+                }
+                CompareThumbPlan::Request512 => {
+                    // 1024 失败后按预算补发 512 静态回退；request_pinned 对在途/失败键去重。
+                    self.quiet.thumbs.request_pinned(&key512, &self.bg);
+                    compare_thumb_state(false, "这张 Quiet 图片暂时无法解码")
+                }
+                CompareThumbPlan::Missing => {
+                    compare_thumb_state(true, "这张 Quiet 图片暂时无法解码")
+                }
+                CompareThumbPlan::Ready1024 | CompareThumbPlan::Ready512 => {
+                    PreviewAssetState::Loading
+                }
             }
         }
 
@@ -656,22 +649,7 @@ mod native {
             if targets.is_empty() {
                 return;
             }
-            let asset = match self
-                .quiet
-                .thumbs
-                .get(&(source.to_path_buf(), 1024))
-                .or_else(|| self.quiet.thumbs.get(&(source.to_path_buf(), 512)))
-            {
-                Some(path) => PreviewAssetState::Ready {
-                    path,
-                    underlay: None,
-                },
-                None => compare_thumb_state(
-                    self.quiet.thumbs.failed(&(source.to_path_buf(), 1024))
-                        && self.quiet.thumbs.failed(&(source.to_path_buf(), 512)),
-                    "这张 Quiet 图片暂时无法解码",
-                ),
-            };
+            let asset = self.compare_quiet_thumb_asset(source);
             for weak in targets {
                 if let Some(view) = weak.upgrade() {
                     let asset = asset.clone();

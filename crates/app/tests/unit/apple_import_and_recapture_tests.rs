@@ -187,6 +187,40 @@ fn live_photo_companion_video_imports_mov_and_degrades_gracefully() {
 }
 
 #[test]
+fn live_photo_companion_over_24mb_reports_unavailable_before_import() {
+    let item = AppleImportItem {
+        local_id: "A/L0/live-huge".into(),
+        filename: "IMG_HUGE.HEIC".into(),
+        is_video: false,
+        duration_ms: 0,
+        width: 4032,
+        height: 3024,
+    };
+    let prepared = prepare_live_photo_companion_video_with(
+        &item,
+        Arc::new(AtomicBool::new(false)),
+        |_, dest, _| {
+            let file = std::fs::File::create(dest).expect("create oversized mov");
+            file.set_len(fullfold_core::MAX_LIVE_VIDEO_BYTES + 1)
+                .expect("size oversized mov");
+            ThumbOutcome::Ready(Vec::new())
+        },
+        |_| Some(VideoMeta { duration_ms: 1000, width: 1920, height: 1080 }),
+        |_, _| None,
+    )
+    .expect("oversized companion returns explicit unavailable instead of error");
+    match prepared {
+        LiveCompanionVideo::Unavailable(reason) => {
+            assert!(
+                reason.contains("上限") && reason.contains("24MB"),
+                "reason={reason}"
+            );
+        }
+        LiveCompanionVideo::Ready(..) => panic!("超限伴生视频不得作为 Ready 交给导入"),
+    }
+}
+
+#[test]
 fn recapture_dialog_summaries_and_animated_tile_ext_work() {
     let preview = RecapturePreview {
         content_changed: true,

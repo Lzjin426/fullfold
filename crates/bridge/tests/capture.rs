@@ -357,3 +357,52 @@ fn capture_request_id_retries_share_one_job_and_cached_result() {
     assert_eq!(value3["items"][0], "cap_shared");
     worker.join().unwrap();
 }
+
+#[test]
+fn failed_capture_request_id_is_not_cached_and_retry_executes_again() {
+    let (tx, rx) = mpsc::channel();
+    let handle = start_bridge(Some("lib-retry"), None, tx, None);
+    let addr = handle.addr();
+    let token = token(addr);
+    let body = serde_json::to_vec(&json!({
+        "kind": "images",
+        "source": {"url": "https://example.com/retry-fail", "title": "重试失败恢复", "site": "example.com"},
+        "images": []
+    }))
+    .unwrap();
+    let worker = thread::spawn(move || {
+        let first = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        first
+            .reply
+            .send(Err("temporary backend failure".into()))
+            .unwrap();
+        let second = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        second
+            .reply
+            .send(Ok(CaptureReport {
+                accepted: 1,
+                duplicates: 0,
+                failed: vec![],
+                items: vec!["cap_retry_ok".into()],
+            }))
+            .unwrap();
+        // 成功的同 ID 重试继续走缓存，不得第三次投递。
+        assert!(rx.recv_timeout(Duration::from_millis(250)).is_err());
+    });
+
+    let (failed_status, failed_body) =
+        post_capture_with_id(addr, &token, &body, "cap_req_retry_01");
+    assert_eq!(failed_status, 500, "{failed_body}");
+    assert_eq!(failed_body["error"], "internal");
+
+    let (retry_status, retry_body) =
+        post_capture_with_id(addr, &token, &body, "cap_req_retry_01");
+    assert_eq!(retry_status, 200, "失败缓存不得让同 ID 重试永久 500：{retry_body}");
+    assert_eq!(retry_body["items"][0], "cap_retry_ok");
+
+    let (cached_status, cached_body) =
+        post_capture_with_id(addr, &token, &body, "cap_req_retry_01");
+    assert_eq!(cached_status, 200, "{cached_body}");
+    assert_eq!(cached_body["items"][0], "cap_retry_ok");
+    worker.join().unwrap();
+}

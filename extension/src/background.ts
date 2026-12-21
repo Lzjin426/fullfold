@@ -31,6 +31,7 @@ import {
   enqueueOffline,
   loadOfflineFailures,
   loadOfflineQueue,
+  loadOfflineQueueState,
   loadToken,
   loadVideoCookieConsent,
   mutateOfflineQueue,
@@ -584,8 +585,12 @@ async function captureVisibleFrame(
 }
 
 async function scheduleOfflineAlarmIfNeeded(): Promise<void> {
-  const queue = await loadOfflineQueue();
-  if (queue.length > 0) {
+  const state = await loadOfflineQueueState();
+  if (!state.ok) {
+    console.warn(`offline queue load failed; keep alarm and stored data: ${state.error}`);
+    return;
+  }
+  if (state.items.length > 0) {
     chrome.alarms.create(OFFLINE_ALARM, { periodInMinutes: 1 });
   } else {
     await chrome.alarms.clear(OFFLINE_ALARM);
@@ -648,11 +653,15 @@ export function flushOfflineQueue(options: { manual?: boolean } = {}): Promise<F
 }
 
 async function runFlushOfflineQueue(options: { manual?: boolean }): Promise<FlushResult> {
-  const queue = await loadOfflineQueue();
+  const initial = await loadOfflineQueueState();
+  if (!initial.ok) {
+    console.warn(`offline queue load failed; skip flush without mutating storage: ${initial.error}`);
+    return { synced: 0, remaining: 0, failed: 0 };
+  }
+  const queue = initial.items;
   if (queue.length === 0) {
-    const current = await loadOfflineQueue();
-    if (current.length === 0) await chrome.alarms.clear(OFFLINE_ALARM);
-    return { synced: 0, remaining: current.length, failed: 0 };
+    await chrome.alarms.clear(OFFLINE_ALARM);
+    return { synced: 0, remaining: 0, failed: 0 };
   }
   const probe = await probeBridge();
   if (!probe.ok) {

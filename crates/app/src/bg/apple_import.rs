@@ -194,6 +194,20 @@ where
                 let _ = std::fs::remove_dir_all(&tmp_dir);
                 return Err(PrepFailure::Canceled);
             }
+            let size = std::fs::metadata(&video_tmp).map(|meta| meta.len()).unwrap_or(0);
+            if size == 0 {
+                let _ = std::fs::remove_dir_all(&tmp_dir);
+                return Ok(LiveCompanionVideo::Unavailable(
+                    "导出的伴生视频为空".to_string(),
+                ));
+            }
+            if size > fullfold_core::MAX_LIVE_VIDEO_BYTES {
+                let _ = std::fs::remove_dir_all(&tmp_dir);
+                return Ok(LiveCompanionVideo::Unavailable(format!(
+                    "伴生视频超过 {}MB 大小上限",
+                    fullfold_core::MAX_LIVE_VIDEO_BYTES / (1024 * 1024)
+                )));
+            }
             let meta = probe(&video_tmp);
             let poster_tmp = tmp_dir.join("poster.jpg");
             let poster = poster_jpeg(&video_tmp, 512).and_then(|bytes| {
@@ -481,6 +495,7 @@ pub(super) fn run_apple_import(
                 report.imported += single.imported;
                 report.imported_ids.extend(single.imported_ids);
                 report.duplicates += single.duplicates;
+                failed_count += single.failed.len();
                 report.failed.extend(single.failed);
             }
             Err(e) => {

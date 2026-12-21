@@ -104,7 +104,7 @@ fn lone_ordinary_video_and_missing_companion_stay_unchanged() {
     let mov = src.join("clip.mov");
     write_mov(&mov, b"ORDINARY-VIDEO");
 
-    // 伴生视频路径不存在：静默降级为普通静态图，不显示 Live。
+    // 伴生视频路径不存在：静态图仍入库，但必须明确回报伴生视频部分失败，不显示 Live。
     let report = lib
         .import(
             vec![ImportSource::Bytes {
@@ -116,6 +116,12 @@ fn lone_ordinary_video_and_missing_companion_stay_unchanged() {
         )
         .unwrap();
     assert_eq!(report.imported, 1);
+    assert_eq!(report.failed.len(), 1, "failed={:?}", report.failed);
+    assert!(
+        report.failed[0].1.contains("实况伴生视频未保存"),
+        "failed={:?}",
+        report.failed
+    );
     let page = lib.query(&Filter::default(), Sort::AddedDesc, 0, 10).unwrap();
     assert_eq!(page.items.len(), 1);
     assert!(!page.items[0].is_live_photo);
@@ -776,10 +782,16 @@ fn local_live_video_over_24mb_degrades_to_static_without_reading_all_bytes() {
         )
         .unwrap();
     assert_eq!(report.imported, 1);
-    assert!(report.failed.is_empty(), "failed={:?}", report.failed);
+    assert_eq!(report.failed.len(), 1, "超限必须上报部分失败：{:?}", report.failed);
+    assert!(
+        report.failed[0].1.contains("实况伴生视频未保存")
+            && report.failed[0].1.contains("上限"),
+        "failed={:?}",
+        report.failed
+    );
     let page = lib.query(&Filter::default(), Sort::AddedDesc, 0, 10).unwrap();
     assert_eq!(page.total, 1);
-    assert!(!page.items[0].is_live_photo, "超限伴生视频应静默降级静态图");
+    assert!(!page.items[0].is_live_photo, "超限伴生视频只能保留静态图，不得标记完整实况");
     assert!(page.items[0].live_photo_video.is_none());
     let dir = item_dir_of(&lib.original_path(&page.items[0].id).unwrap());
     let has_live = fs::read_dir(dir.join("files"))
@@ -787,6 +799,56 @@ fn local_live_video_over_24mb_degrades_to_static_without_reading_all_bytes() {
         .filter_map(|entry| entry.ok())
         .any(|entry| entry.file_name().to_string_lossy().starts_with("live."));
     assert!(!has_live, "超限视频不得落盘为 files/live.*");
+}
+
+#[test]
+fn live_companion_save_failure_reports_partial_failure_and_keeps_static_unmarked() {
+    let tmp = TempDir::new().unwrap();
+    let lib = Fullfold::open(tmp.path().join("lib")).unwrap();
+    let png_bytes = png([31, 41, 59, 255]);
+    let first = lib
+        .import(
+            vec![ImportSource::Bytes {
+                bytes: png_bytes.clone(),
+                filename: "dup-fail.png".into(),
+            }],
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(first.imported, 1);
+    let image_id = first.imported_ids[0].clone();
+    let dir = item_dir_of(&lib.original_path(&image_id).unwrap());
+    // 用同名目录占住目标位置，令伴生视频原子改名落盘必然失败。
+    fs::create_dir_all(dir.join("files/live.mov")).unwrap();
+
+    let mov = tmp.path().join("valid.mov");
+    write_mov(&mov, b"VALID-LIVE-MOV");
+    let second = lib
+        .import(
+            vec![ImportSource::Bytes {
+                bytes: png_bytes,
+                filename: "dup-fail.png".into(),
+            }
+            .with_live_video(mov, "dup-fail.mov")],
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(second.duplicates, 1);
+    assert_eq!(second.imported, 0);
+    assert_eq!(second.failed.len(), 1, "落盘失败必须作为部分失败上报：{:?}", second.failed);
+    assert!(
+        second.failed[0].1.contains("实况伴生视频未保存"),
+        "failed={:?}",
+        second.failed
+    );
+    let item = lib.item(&image_id).unwrap();
+    assert!(!item.is_live_photo, "保存失败不得把半成品标成完整实况");
+    assert!(item.live_photo_video.is_none());
+    assert!(dir.join("files/live.mov").is_dir(), "失败不得破坏已存在目标");
+    let page = lib.query(&Filter::default(), Sort::AddedDesc, 0, 10).unwrap();
+    assert_eq!(page.total, 1);
+    assert!(!page.items[0].is_live_photo);
+    assert!(page.items[0].live_photo_video.is_none());
 }
 
 fn serve_once(status: &str, content_type: &str, body: Vec<u8>) -> String {

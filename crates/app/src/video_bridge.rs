@@ -24,6 +24,8 @@ pub(crate) struct AppVideoSink {
     pending: Arc<AtomicUsize>,
     /// 桥共享的库状态：未开库时 submit 直接返回明确错误（扩展保留离线队列）。
     status: Arc<Mutex<BridgeStatus>>,
+    /// 本桥句柄所属图库的稳定身份：随任务携带，切库后旧任务由后台拒绝且不写新库。
+    library_stamp: String,
     counter: AtomicU64,
 }
 
@@ -32,14 +34,24 @@ impl AppVideoSink {
         jobs: Sender<Job>,
         pending: Arc<AtomicUsize>,
         status: Arc<Mutex<BridgeStatus>>,
+        library_stamp: String,
     ) -> Self {
         Self {
             jobs,
             pending,
             status,
+            library_stamp,
             counter: AtomicU64::new(0),
         }
     }
+}
+
+/// 视频桥任务身份校验：请求必须携带非空且与当前后端一致的图库身份。
+pub(crate) fn video_bridge_intake_library_matches(
+    current_stamp: &str,
+    request_stamp: &str,
+) -> bool {
+    !request_stamp.trim().is_empty() && current_stamp == request_stamp
 }
 
 impl VideoCaptureSink for AppVideoSink {
@@ -71,6 +83,7 @@ impl VideoCaptureSink for AppVideoSink {
             .send(Job::VideoBridgeIntake {
                 request,
                 job_id: job_id.clone(),
+                library_stamp: self.library_stamp.clone(),
                 reply: reply_tx,
             })
             .is_err()
@@ -101,6 +114,8 @@ mod tests {
     use super::*;
     use std::sync::mpsc::channel;
 
+    const SAMPLE_LIBRARY_STAMP: &str = "lib-test|C:/example-library";
+
     fn request(platform: fullfold_bridge::VideoPlatform) -> VideoCaptureRequest {
         VideoCaptureRequest {
             page_url: "https://www.xiaohongshu.com/explore/abc".to_string(),
@@ -126,15 +141,22 @@ mod tests {
     fn submit_waits_for_persisted_reply_before_returning_receipt() {
         let (tx, rx) = channel();
         let pending = Arc::new(AtomicUsize::new(0));
-        let sink = Arc::new(AppVideoSink::new(tx, pending.clone(), open_status()));
+        let sink = Arc::new(AppVideoSink::new(tx, pending.clone(), open_status(), SAMPLE_LIBRARY_STAMP.to_string()));
         let worker = {
             let sink = sink.clone();
             std::thread::spawn(move || sink.submit(request(fullfold_bridge::VideoPlatform::Xiaohongshu)))
         };
-        let Job::VideoBridgeIntake { job_id, reply, .. } = rx.recv().expect("必须收到入队任务") else {
+        let Job::VideoBridgeIntake {
+            job_id,
+            library_stamp,
+            reply,
+            ..
+        } = rx.recv().expect("必须收到入队任务")
+        else {
             panic!("视频桥只能入队 VideoBridgeIntake");
         };
         assert!(job_id.starts_with("vjob-"));
+        assert_eq!(library_stamp, SAMPLE_LIBRARY_STAMP, "桥请求必须携带所属图库身份");
         assert_eq!(pending.load(Ordering::Relaxed), 1);
         reply.send(Ok(())).expect("回复落盘成功");
         let outcome = worker.join().unwrap().expect("落盘成功才返回回执");
@@ -146,7 +168,7 @@ mod tests {
     fn submit_surfaces_background_failure_without_returning_202() {
         let (tx, rx) = channel();
         let pending = Arc::new(AtomicUsize::new(0));
-        let sink = Arc::new(AppVideoSink::new(tx, pending.clone(), open_status()));
+        let sink = Arc::new(AppVideoSink::new(tx, pending.clone(), open_status(), SAMPLE_LIBRARY_STAMP.to_string()));
         let worker = {
             let sink = sink.clone();
             std::thread::spawn(move || sink.submit(request(fullfold_bridge::VideoPlatform::X)))
@@ -163,7 +185,7 @@ mod tests {
     fn submit_without_library_returns_explicit_error() {
         let (tx, _rx) = channel();
         let status = Arc::new(Mutex::new(BridgeStatus::default()));
-        let sink = AppVideoSink::new(tx, Arc::new(AtomicUsize::new(0)), status);
+        let sink = AppVideoSink::new(tx, Arc::new(AtomicUsize::new(0)), status, SAMPLE_LIBRARY_STAMP.to_string());
         let error = sink
             .submit(request(fullfold_bridge::VideoPlatform::X))
             .expect_err("未开库必须明确报错，不能静默入队");
@@ -175,7 +197,7 @@ mod tests {
         let (tx, rx) = channel();
         drop(rx);
         let pending = Arc::new(AtomicUsize::new(0));
-        let sink = AppVideoSink::new(tx, pending.clone(), open_status());
+        let sink = AppVideoSink::new(tx, pending.clone(), open_status(), SAMPLE_LIBRARY_STAMP.to_string());
         let error = sink
             .submit(request(fullfold_bridge::VideoPlatform::X))
             .expect_err("通道关闭必须报错而不是 panic");
@@ -184,9 +206,17 @@ mod tests {
     }
 
     #[test]
+    fn library_stamp_guard_rejects_empty_or_old_library_and_accepts_same() {
+        assert!(video_bridge_intake_library_matches("lib-a|/tmp/a", "lib-a|/tmp/a"));
+        assert!(!video_bridge_intake_library_matches("lib-b|/tmp/b", "lib-a|/tmp/a"));
+        assert!(!video_bridge_intake_library_matches("lib-a|/tmp/a", ""));
+        assert!(!video_bridge_intake_library_matches("lib-a|/tmp/a", "   "));
+    }
+
+    #[test]
     fn session_platforms_cover_all_supported_video_sites() {
         let (tx, rx) = channel();
-        let sink = AppVideoSink::new(tx, Arc::new(AtomicUsize::new(0)), open_status());
+        let sink = AppVideoSink::new(tx, Arc::new(AtomicUsize::new(0)), open_status(), SAMPLE_LIBRARY_STAMP.to_string());
         let sink = Arc::new(sink);
         for (platform, expect) in [
             (fullfold_bridge::VideoPlatform::Xiaohongshu, Some("xiaohongshu")),

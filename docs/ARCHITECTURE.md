@@ -100,8 +100,8 @@
 
 ### 扩展离线队列、桥接请求号与界面回执
 
-- 桥 `POST /v1/capture` 支持稳定请求号 `X-Fullfold-Capture-Id`（8–96 字符 `[A-Za-z0-9_-]`）；同一 `library:requestId` 的并发/重试共享同一任务结果，浏览器超时重试不会重复写库。视频登记接口只在后端落盘成功后返回 202，失败返回非 2xx 让扩展保留重试凭据。
-- 扩展离线队列超过内联阈值的大载荷存 IndexedDB（`fullfold-offline-payloads`），完整保留 `data_base64`/截图字节绝不剥离；存储写失败明确报错不谎报已暂存；完成/失败移出队列与追加失败记录在同一次 `chrome.storage.local.set` 原子提交，失败记录保留可恢复载荷。token 清除按 `expectedToken` 只删发出旧请求时的那枚，迟到 401 不清新配对 token。
+- 桥 `POST /v1/capture` 支持稳定请求号 `X-Fullfold-Capture-Id`（8–96 字符 `[A-Za-z0-9_-]`）；同一 `library:requestId` 的并发/重试共享同一任务结果，浏览器超时重试不会重复写库；失败任务不留在幂等缓存中，同请求号重试会重新执行，成功结果继续去重。视频登记接口只在后端落盘成功后返回 202，失败返回非 2xx 让扩展保留重试凭据；App 侧视频秒存任务携带所属图库身份，切库后的旧请求被拒绝且不写新库。
+- 扩展离线队列超过内联阈值的大载荷存 IndexedDB（`fullfold-offline-payloads`），完整保留 `data_base64`/截图字节绝不剥离；storage 或 IndexedDB 读取失败返回显式加载失败（`loadOfflineQueueState`），所有修改/补存/完成操作 fail-closed，不用截断队列覆盖原存储或清理未引用载荷，恢复后可重新加载完整队列。存储写失败明确报错不谎报已暂存；完成/失败移出队列与追加失败记录在同一次 `chrome.storage.local.set` 原子提交，失败记录保留可恢复载荷。token 清除按 `expectedToken` 只删发出旧请求时的那枚，迟到 401 不清新配对 token。
 - 界面回执与规则：移入回收站/恢复仅在真实逐项回包后更新撤销栈和提示；重抓确认/回包绑定库身份、请求号与条目版本；对照窗资源失败明确显示 `Missing` 而非永久 Loading；共享 tooltip 使用真实锚点与 GPUI 实测文字宽度并做视口限宽/换行/翻侧；批注 hover 只在目标变化时换计时器。
 
 ## 5. 检查与文档路由

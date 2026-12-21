@@ -680,6 +680,9 @@ fn handle_capture(
             }
             let job = Arc::new(CaptureJob::default());
             let job_done = job.clone();
+            let failed_job = job.clone();
+            let cache = state.capture_jobs.clone();
+            let failed_key = key.clone();
             // 完成线程独立于 HTTP 连接：浏览器超时断开后任务仍会继续并把结果留给同 ID 重试。
             let _ = thread::Builder::new()
                 .name("fullfold-capture-job".to_string())
@@ -688,15 +691,42 @@ fn handle_capture(
                         Ok(result) => result,
                         Err(_) => Err("timeout".to_string()),
                     };
+                    // 失败结果不得作为永久幂等缓存：先移除失败任务，再唤醒等待者，重试会重新执行。
+                    if result.is_err() {
+                        let mut jobs = cache
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        if jobs
+                            .get(&failed_key)
+                            .is_some_and(|existing| Arc::ptr_eq(existing, &failed_job))
+                        {
+                            jobs.remove(&failed_key);
+                        }
+                    }
                     job_done.complete(result);
                 });
-            jobs.insert(key, job.clone());
+            jobs.insert(key.clone(), job.clone());
             job
         }
     };
     match job.wait(CAPTURE_REPLY_TIMEOUT) {
         Ok(report) => write_json(stream, 200, &report_json(&report)),
-        Err(detail) => write_json(stream, 500, &json!({"error": "internal", "detail": detail})),
+        Err(detail) => {
+            // 仅兜底核销「已完成但失败」的任务；仍在途的 HTTP 等待超时保留缓存供同 ID 重试等待。
+            if job.is_done() {
+                let mut jobs = state
+                    .capture_jobs
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if jobs
+                    .get(&key)
+                    .is_some_and(|existing| Arc::ptr_eq(existing, &job))
+                {
+                    jobs.remove(&key);
+                }
+            }
+            write_json(stream, 500, &json!({"error": "internal", "detail": detail}))
+        }
     }
 }
 

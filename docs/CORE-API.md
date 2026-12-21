@@ -32,7 +32,8 @@
 
 - 回收站/恢复批量操作：`Backend::trash_outcome` / `restore_outcome` 返回逐项 `ItemOpOutcome { succeeded, failed, error }`；部分失败保留已完成项，`trash` / `restore` 仍以首个错误返回。界面只按逐项回包驱动成功提示与撤销栈。
 - 重抓与并发身份：前台确认/提交携带图库身份、请求号与条目版本指纹；后台落盘前复核仍在同一图库且条目版本未变。重抓提交使用完整 staging + journal 原子切换（详见 `FORMAT.md` 第 12 节），索引在提交后重建。
-- 捕获载荷与视频：`AttachedVideoPayload` / `ItemVideo` 可带稳定 `source_key`；视频秒存/桥接请求只有在落盘完成后才返回成功，失败不伪装成功。
+- 捕获载荷与视频：`AttachedVideoPayload` / `ItemVideo` 可带稳定 `source_key`；视频秒存/桥接请求只有在落盘完成后才返回成功，失败不伪装成功。本地视频/实况导入的伴生视频超过 `MAX_LIVE_VIDEO_BYTES`、缺失或落盘失败时，静态主图仍可保存，但 `ImportReport.failed` 明确记录部分失败，且条目保持 `is_live_photo=false` / 无 `live_photo_video`，不把半成品标为完整实况。
+- 桥视频任务身份：`VideoBridgeIntake` 绑定入队时图库身份（库 ID + 根目录的稳定 stamp）；后台落盘前核对当前图库一致，切库后的旧请求拒绝并回错误，不写入新图库。
 
 ## 源码导航
 

@@ -27,13 +27,22 @@ fn import_reports_unreadable_subdirectory_in_failed_results() {
     let _guard = {
         use std::os::windows::fs::OpenOptionsExt;
         // 持有目录句柄且不共享读写：子目录枚举会得到真实的 sharing violation。
-        std::fs::OpenOptions::new()
-            .read(true)
-            .access_mode(0x8000_0000)
-            .share_mode(0)
-            .custom_flags(0x0200_0000)
-            .open(&blocked)
-            .expect("lock directory handle")
+        // 少量重试避开临时索引/杀毒扫描持有句柄造成的偶发 sharing violation。
+        let mut guard = None;
+        for _ in 0..20 {
+            if let Ok(file) = std::fs::OpenOptions::new()
+                .read(true)
+                .access_mode(0x8000_0000)
+                .share_mode(0)
+                .custom_flags(0x0200_0000)
+                .open(&blocked)
+            {
+                guard = Some(file);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        guard.expect("lock directory handle")
     };
     #[cfg(unix)]
     {

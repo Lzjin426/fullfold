@@ -2222,7 +2222,11 @@ fn fullfold_image_ext(ext: &str) -> bool {
 
 enum ImportOutcome {
     Imported(ItemId),
+    /// 静态图已保存，但伴生实况视频未保存：必须向调用方明确上报部分失败。
+    ImportedPartial(ItemId, String),
     Duplicate,
+    /// 重复静态图保留，但本次伴生视频升级失败：必须向调用方明确上报部分失败。
+    DuplicatePartial(String),
 }
 
 /// 重复静态图升级为实况时的伴生视频来源（本地路径流式复制 / 捕获字节落盘）。
@@ -2237,11 +2241,23 @@ struct IncomingLiveVideo {
     ext: String,
 }
 
-fn inspect_incoming_live_video(path: &Path, filename: &str) -> Option<IncomingLiveVideo> {
-    let meta = fs::metadata(path).ok()?;
+fn inspect_incoming_live_video(
+    path: &Path,
+    filename: &str,
+) -> std::result::Result<IncomingLiveVideo, String> {
+    let meta = fs::metadata(path).map_err(|_| "伴生视频文件不存在或无法读取".to_string())?;
+    if !meta.is_file() {
+        return Err("伴生视频路径不是文件".to_string());
+    }
     let len = meta.len();
-    if !meta.is_file() || len == 0 || len > crate::api::MAX_LIVE_VIDEO_BYTES {
-        return None;
+    if len == 0 {
+        return Err("伴生视频为空".to_string());
+    }
+    if len > crate::api::MAX_LIVE_VIDEO_BYTES {
+        return Err(format!(
+            "伴生视频超过 {}MB 大小上限",
+            crate::api::MAX_LIVE_VIDEO_BYTES / (1024 * 1024)
+        ));
     }
     let ext = filename
         .rsplit_once('.')
@@ -2254,7 +2270,7 @@ fn inspect_incoming_live_video(path: &Path, filename: &str) -> Option<IncomingLi
                 .filter(|ext| crate::quiet_gallery::is_video_ext(ext))
         })
         .unwrap_or_else(|| "mov".to_string());
-    Some(IncomingLiveVideo {
+    Ok(IncomingLiveVideo {
         path: path.to_path_buf(),
         ext,
     })
@@ -2368,7 +2384,16 @@ impl Fullfold {
                     imported += 1;
                     imported_ids.push(id);
                 }
+                Ok(ImportOutcome::ImportedPartial(id, warning)) => {
+                    imported += 1;
+                    imported_ids.push(id);
+                    failed.push((format!("{name}（已存静态图）"), warning));
+                }
                 Ok(ImportOutcome::Duplicate) => duplicates += 1,
+                Ok(ImportOutcome::DuplicatePartial(warning)) => {
+                    duplicates += 1;
+                    failed.push((format!("{name}（已存静态图）"), warning));
+                }
                 Err(error) => {
                     failed.push((name.clone(), reason(&error)));
                     // 实况配对图片导入失败时，伴生视频作为普通视频入库，绝不丢用户文件。
@@ -2776,9 +2801,20 @@ impl Fullfold {
             }
         };
         let source_path = explicit_source_path.clone().or(source_path);
-        // 只预检元数据与 24MB 上限，不在导入线程整段读取伴生视频；失败静默保留静态图。
-        let live_attachment = live_video
-            .and_then(|(video_path, video_filename)| inspect_incoming_live_video(&video_path, &video_filename));
+        // 只预检元数据与 24MB 上限，不在导入线程整段读取伴生视频；超限/缺失明确记为部分失败。
+        let mut live_warning: Option<String> = None;
+        let live_attachment = match live_video {
+            Some((video_path, video_filename)) => {
+                match inspect_incoming_live_video(&video_path, &video_filename) {
+                    Ok(live) => Some(live),
+                    Err(reason) => {
+                        live_warning = Some(format!("实况伴生视频未保存：{reason}"));
+                        None
+                    }
+                }
+            }
+            None => None,
+        };
 
         if bytes.is_empty() {
             return Err(CoreError::Unsupported("文件为空".to_string()));
@@ -2793,7 +2829,7 @@ impl Fullfold {
             }
             let mut live_upgraded = false;
             if let Some(live) = live_attachment.as_ref() {
-                live_upgraded = self.upgrade_existing_live(
+                match self.upgrade_existing_live(
                     &existing,
                     LiveUpgradeSource::File {
                         path: &live.path,
@@ -2802,7 +2838,18 @@ impl Fullfold {
                     &carry_tags,
                     &[],
                     "",
-                )?;
+                ) {
+                    Ok(upgraded) => live_upgraded = upgraded,
+                    Err(error) => {
+                        live_warning = Some(format!(
+                            "实况伴生视频未保存：{}",
+                            reason(&error)
+                        ));
+                    }
+                }
+                if !live_upgraded && live_warning.is_none() {
+                    live_warning = Some("实况伴生视频未保存：重复条目不可升级为实况照片".to_string());
+                }
             }
             if !live_upgraded && !carry_tags.is_empty() {
                 // 重复导入只补缺少的标签，不覆盖已有标签，也不恢复回收站条目。
@@ -2822,7 +2869,10 @@ impl Fullfold {
                     }
                 }
             }
-            return Ok(ImportOutcome::Duplicate);
+            return Ok(match live_warning {
+                Some(warning) => ImportOutcome::DuplicatePartial(warning),
+                None => ImportOutcome::Duplicate,
+            });
         }
 
         let name_ext = filename
@@ -2959,12 +3009,18 @@ impl Fullfold {
                 atomic_write(&staging.join("files").join("render.png"), png)?;
             }
             if let Some(live) = &live_attachment {
-                // 流式复制伴生视频并限制在 24MB 内；复制失败静默降级静态图，绝不丢已保存主图。
-                if let Ok(rel) =
-                    crate::live_photo::store_live_video_file(staging, &live.path, &live.ext)
-                {
-                    item.is_live_photo = true;
-                    item.live_photo_video = Some(rel);
+                // 流式复制伴生视频并限制在 24MB 内；复制失败保留静态主图但必须上报部分失败。
+                match crate::live_photo::store_live_video_file(staging, &live.path, &live.ext) {
+                    Ok(rel) => {
+                        item.is_live_photo = true;
+                        item.live_photo_video = Some(rel);
+                    }
+                    Err(error) => {
+                        live_warning = Some(format!(
+                            "实况伴生视频未保存：{}",
+                            reason(&error)
+                        ));
+                    }
                 }
             }
             write_item_json(staging, &item)?;
@@ -2989,7 +3045,10 @@ impl Fullfold {
             }
         }
         result?;
-        Ok(ImportOutcome::Imported(id))
+        Ok(match live_warning {
+            Some(warning) => ImportOutcome::ImportedPartial(id, warning),
+            None => ImportOutcome::Imported(id),
+        })
     }
 
     fn capture_images(
