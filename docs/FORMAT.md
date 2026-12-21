@@ -5,7 +5,7 @@
 ## 1. 数据真相源与派生层
 
 - **真相源**：图库根目录下的条目目录 `YYYY/YYYY-MM/<cap_…>/item.json` 与 `files/` 原始文件；`library.json` 保存文件夹树与空间标签；`external-tags.json` 保存外部文件夹图片标签。
-- **可删重建派生层**：`.fullfold/index.db`（SQLite + FTS5）、`.fullfold/cache/**`（缩略图、Apple 预览、视频封面/临时缓存、外部搜索索引）。删除后下次打开自动重建，不丢用户数据。
+- **可删重建派生层**：`.fullfold/index.db`（SQLite + FTS5）及其 `index.db-*` 派生文件（含统一图库锁 `index.db-library.lock`，不进真相源快照）、`.fullfold/cache/**`（缩略图、Apple 预览、视频封面/临时缓存、视频下载租约工作区 `video-downloads/`、外部搜索索引）。删除后下次打开自动重建，不丢用户数据。
 - **原子写盘**：所有 JSON/文本真相源经同目录临时文件 `.<name>.<ulid>.tmp` → `write_all` → `fsync` → 原子改名（Unix 追加父目录 fsync）；不允许原地覆盖。
 - **未知字段保留**：`item.json`、`library.json` 与 `folders[]` 记录均用 `extra`（serde flatten）保留未知同级字段并在写回时原样写回；旧版本程序不会误删新版本字段。
 
@@ -15,7 +15,7 @@
 <library-root>/
   YYYY/YYYY-MM/<cap_…>/                 # 条目目录（UTC added_at 决定年月；目录名必须等于 item.id）
     item.json                           # 条目元数据（真相源）
-    files/                              # 原件与派生文件（仅通过 item.json 相对路径引用）
+    files/                              # 原件、派生文件与临时哨兵（内容文件仅通过 item.json 相对路径引用）
       original.<ext>                    # 图片/视频本地原件；ext 为小写扩展名
       render.png                        # SVG/TIFF/BMP/ICO 的派生显示图（原始件仍保留）
       live.<ext>                        # 实况照片伴生短视频（≤ 24 MiB，is_live_photo=true）
@@ -24,14 +24,17 @@
       cover.<ext> / cover.png           # 非 PNG 或派生格式封面原件/预览（旧布局兼容）
       poster.<ext>                      # 视频秒存封面（历史单槽；新视频专属封面为 files/videos/<vid>.<ext>）
       videos/<vid>.jpg|png|webp、videos/<vid>.mp4   # 视频专属封面与下载后的播放文件
+      .download.lock                    # 下载中 token 哨兵（仅 token 文本，无常驻打开句柄；空闲时不存在）
       site-icon.png / avatar.png        # 可选站点图标与作者头像
     versions/<13位毫秒时间戳>-<rev>.md    # 文章 Quiet 版本快照（可选）
   .fullfold/                            # 元数据目录（旧库存在 .tuxia/ 且无 .fullfold/ 时沿用 .tuxia/）
-    library.json                        # 库身份、revision、文件夹树、空间标签
-    library.lock                        # library.json 独占文件锁（首次写入/并发打开时创建并长期保留）
+    library.json                        # 库身份、revision、文件夹树、空间标签、待清理文件夹
     index.db (+ -wal / -shm)            # 派生 SQLite/FTS5 索引，可删
+    index.db-library.lock               # 统一图库锁（条目/元数据/索引维护共用；位于 index.db-* 派生前缀，只读打开不创建）
+    library.lock                        # 旧版图库锁：仅当已有该文件时兼容获取，新代码不创建
     external-tags.json                  # 外部文件夹图片标签（可选，无则视为空表）
-    cache/                              # 全部可删：thumbs/、apple-photos/、video-thumbs/、external-search.db
+    cache/                              # 全部可删：thumbs/、apple-photos/、video-thumbs/、external-search.db、video-downloads/
+      video-downloads/<条目ID>/<token>/owner.lock  # 视频下载工作目录 + OS 独占锁存活租约（活跃受保护，进程退出释放）
     trash/<cap_…>/                      # 回收站条目（保留 item.json 与 files/，item.deleted_at 非空）
     staging/                            # 新条目暂存：<id>/item/（载荷）+ <id>/owner.lock（租约）
     staging.lock                        # 暂存创建/发布/回收互斥锁
@@ -43,7 +46,7 @@
 
 ## 3. `item.json`
 
-- 当前版本常量：`ITEM_SCHEMA_VERSION = 1`（图片/文章写入）、`VIDEO_ITEM_SCHEMA_VERSION = 2`（视频剪藏写入）、`MAX_ITEM_SCHEMA_VERSION = 2`。缺失 `schema_version` 按 1 读取；`> 2` 返回 `CoreError::Unsupported` 并拒绝打开/重建索引，绝不降级误读。
+- 当前版本常量：`ITEM_SCHEMA_VERSION = 1`（图片/文章写入）、`VIDEO_ITEM_SCHEMA_VERSION = 2`（视频剪藏写入）、`MAX_ITEM_SCHEMA_VERSION = 2`。缺失 `schema_version` 按 1 读取；单条 `> 2` 返回 `CoreError::Unsupported` 并拒绝打开/重建索引，绝不降级误读；普通损坏或暂不可读条目按第 5、8 节跳过并保留重试。
 - **必填字段**：`id`（`cap_` + 26 位 ULID 风格小写串）、`title`、`added_at`（RFC3339，目录路径由它推导）、`original_filename`、`ext`、`bytes`、`width`、`height`、`sha256`。
 - **常用字段与默认值**（缺省均兼容旧库零迁移）：
   - 组织：`kind`（`image`｜`article`｜`video`，非法/缺失按 `image`）、`status`（`inbox`｜`filed`｜`archived`，缺失按 `filed`）、`note`、`tags`（小写去重排序）、`folders`（`FolderId` 数组，自动去重）、`favorite`、`read`、`read_progress`（0.0–1.0）、`deleted_at`（RFC3339 或 null）。
@@ -60,42 +63,53 @@
 ## 4. `library.json` 与写事务
 
 - 当前版本 `LIBRARY_SCHEMA_VERSION = 1`；`schema_version > 1` 返回 `Unsupported`。
-- 字段：`schema_version`、`revision`（`u64`，缺省 0，每次实际写入提交 `+1`）、`id`（`lib_…`）、`name`、`folders[]`（`id`、`name`、`parent`、`scope`=`gallery`|`clips`、`color`=`#RRGGBB` 或 null，外加未知字段 `extra`）、`clip_tags[]`、`gallery_tags[]`，未知顶层字段保留在 `extra`。读取时自动修复缺失/自指的 `parent`，写回时保留其它字段。
-- **跨进程写事务（`library_txn.rs`）**：所有入口（桌面端/CLI/核心库）写 `library.json` 前获取 `<meta>/library.lock` 独占 OS 文件锁（锁文件长期保留，进程退出自动释放）；修改从磁盘最新版本重放并在 `library.id` 变化或磁盘 `revision` 回退/字段冲突时返回 `CoreError::Locked`，不覆盖并发写入。`open` 遇到已有 `library.json` 且锁文件不存在时保持热打开不主动建锁，首次写事务才创建锁文件。
-- `item.json` 的写回同样受单进程写锁与原子写保护；条目目录用 `<meta>/staging/<id>/item` 组装后整体发布，避免半成品可见（见第 6 节）。
+- 字段：`schema_version`、`revision`（`u64`，缺省 0，每次实际写入提交 `+1`）、`id`（`lib_…`）、`name`、`folders[]`（`id`、`name`、`parent`、`scope`=`gallery`|`clips`、`color`=`#RRGGBB` 或 null，外加未知字段 `extra`）、`clip_tags[]`、`gallery_tags[]`、`pending_folder_cleanup`（可选，`#[serde(default)]` 且空表不落盘，键为被删除文件夹 ID，值为 `{folders:[FolderId], items:[[ItemId, added_at_ms]]}`，记录待清理文件夹子树与受影响条目，旧库缺省为空、向后兼容），未知顶层字段保留在 `extra`。读取时自动修复缺失/自指的 `parent`，写回时保留其它字段。
+- **统一图库锁与跨进程写事务（`library_txn.rs`）**：条目、`library.json` 元数据与索引维护共用 `<meta>/index.db-library.lock`（位于可删重建的 `index.db-*` 派生前缀下，不进真相源快照；锁文件长期保留，进程退出自动释放）。写路径固定锁顺序：实例写锁 → 图库锁 `index.db-library.lock` → 若旧 `<meta>/library.lock` 已存在则兼容获取 → 随后才访问内存元数据与索引；旧 `library.lock` 仅兼容保留，新代码不创建。所有入口（桌面端/CLI/核心库）修改 `library.json` 时从磁盘最新版本重放，并在 `library.id` 变化、磁盘 `revision` 回退、同一字段/文件夹子树/标签被并发修改时返回 `CoreError::Locked`，不覆盖并发写入；仅内容实际变化时提交并递增 `revision`。维护打开在打开阶段即获取该锁（锁文件不存在时创建），`open_read_only` 不创建任何锁文件。
+- **文件夹删除与清理续作**：删除文件夹在写事务内把整个子树从 `folders[]` 移除，并把 `{folders, items}` 登记到 `pending_folder_cleanup[id]`，随后逐条清理条目的 `folders` 引用并更新/删除索引行。条目目录已缺失视为已清理（删除残留索引行）；条目暂不可读写或损坏时保留在待办中，后续维护打开或对同一 ID 重试删除会继续清理；全部完成后移除待办并清理索引中的文件夹分配。清理条目失败不阻断图库打开。
+- `item.json` 的写回同样受写锁与原子写保护；条目目录用 `<meta>/staging/<id>/item` 组装后整体发布，避免半成品可见（见第 6 节）。
 
 ## 5. 打开模式（只读 / 维护）
 
-- `Fullfold::open` / `open_named`（维护打开）：创建缺失元数据/缓存/回收站目录，处理 `library.json` 初始化与 `revision` 写事务，执行暂存回收、索引按需重建、旧版实况拆分迁移；`open_named` 的 `name` 仅用于新建库。写方法可用。
-- `Fullfold::open_read_only`（只读打开）：要求已有 `library.json`；**跳过迁移与暂存回收，不创建/清理任何目录或锁文件**；若磁盘 `index.db` schema 不是当前版本、缺失或 dirty，则在内存中重建索引供查询，不写回磁盘。任何写入/缓存清理入口在只读实例上返回 `CoreError::Unsupported`。
+- `Fullfold::open` / `open_named`（维护打开）：创建缺失元数据/缓存/回收站目录，初始化或读取 `library.json` 并获取统一图库锁 `index.db-library.lock`（旧 `library.lock` 仅在已存在时兼容获取），执行暂存回收；若索引不存在、`dirty` 或条目证据未验证则从真相源重建（保留正文回填状态），随后续作 `pending_folder_cleanup`、旧版实况拆分迁移与视频下载残留回收。`open_named` 的 `name` 仅用于新建库。写方法可用。
+- `Fullfold::open_read_only`（只读打开）：要求已有 `library.json`；**不创建任何目录、锁文件，不写盘**；跳过迁移、暂存回收、文件夹清理续作与视频下载回收。磁盘索引仅在 `meta.schema_version` 为当前版本、非 `dirty` 且条目证据已验证（`meta.max_item_schema_version` 有效、`meta.item_schema_scan_incomplete = "0"`、`item_schema_files` 文件戳与当前条目目录集合完全一致）时复用；否则在内存中重建索引供查询，不写回磁盘。任何写入/缓存清理入口在只读实例上返回 `CoreError::Unsupported`。
+- **条目 schema 证据与校验**：`item_schema_files` 只记录读取成功的条目（路径、条目 ID 与由 `item.json` 大小/文件 mtime/所在目录 mtime 组成的文件戳）；读取失败或普通坏条目跳过、不记录证据，并置 `meta.item_schema_scan_incomplete = "1"`，维护打开后续会重试。维护打开遇到索引缺失、`dirty`、标记缺失/异常、文件戳或条目文件集合变化时触发一次真相源复核扫描，以实际可读条目重算 `max_item_schema_version` 与文件戳；陈旧过高的 `max_item_schema_version` 不会被直接当作事实拒开，而是令证据失效并触发复核，只有实际扫描发现更高版本 `item.json` 才返回 `Unsupported` 拒开（维护打开重建后纠正陈旧标记）。写路径取得写锁后也会复核索引标记，索引标记高于当前支持版本时拒绝写入。外部绕过 Fullfold 改写 `item.json` 且刻意保留路径、大小与相关时间戳时热打开不会发现，需显式 `rescan` 才保证重新校验。
 - 更高版本 `item.json` / `library.json` 必须报 `Unsupported` 拒开，不能把图库伪装成空库并覆盖索引。
 
 ## 6. 暂存、锁与保守回收
 
-- 所有新条目在 `<meta>/staging/<id>/` 下创建：先取 `<meta>/staging.lock`，创建目录与 `item/` 载荷，再创建 `owner.lock` 并写入 `{pid, created_at_ms, task}`，随后对 `owner.lock` 持有 OS 独占锁作为进程存活租约（`<id>/item` 发布为最终条目目录）。发布时同样持有 `staging.lock`，先释放租约再原子移动；`Drop` 清理残留载荷与目录。
+- 所有新条目在 `<meta>/staging/<id>/` 下创建：先取 `<meta>/staging.lock`，创建 `<id>/` 目录与 `owner.lock`（写入 `{pid, created_at_ms, task}` 并持有 OS 独占锁作为进程存活租约），随后在 `<id>/item/` 组装载荷并发布为最终条目目录。发布时同样持有 `staging.lock`，先释放租约再移动载荷；`Drop` 清理残留载荷与目录。
 - **维护回收（`staging::recover`）**：在 `staging` 与旧版 `tmp` 目录上获取 `staging.lock` 后清理：有 `owner.lock` 且能取得其非阻塞独占锁的目录 = owner 进程已退出 → 删除整目录；有 `owner.lock` 但锁仍被占用 = 活跃任务（无论 mtime 多老）→ 保留；无 `owner.lock` 的目录/文件或旧 `tmp` 条目只在全部内容 mtime 均 ≥ 7 天时视为遗留垃圾删除，不按 PID 判活。
 - 只读打开不触发上述回收，避免误删其它进程正在使用的暂存。
 
-## 7. 派生索引与缓存
+## 7. 视频下载租约与回收站一致性
 
-- `.fullfold/index.db`：SQLite WAL + FTS5；`meta.schema_version` 当前为 `14`。打开时版本不符、标记 dirty、缺表或旧 schema 自动从磁盘 `item.json` 全量重建；索引损坏按实现返回 `Corrupt` 或重建，但绝不改写 `item.json`。索引表（`items`、`item_colors(kind,family,l)`、`item_sources`、`clip_image_rows`、`clip_article_cache`、`items_fts`、`items_fts_body`、`body_rows` 等）全部由磁盘真相源推导。
+- **下载租约与工作目录**：同一条目同一时刻只允许一个活跃下载。租约工作目录位于 `<meta>/cache/video-downloads/<条目ID>/<token>/`（`<token>` 形如 `download_<26位>`），目录内 `owner.lock` 持有 OS 独占锁作为进程存活租约，进程退出/崩溃时由 OS 自动释放。条目 `files/.download.lock` 只保存当前 token 文本作为关闭状态的哨兵，不在条目目录树内长期持有打开句柄，因此条目目录在 Windows 上仍可整体移动；下载正常结束清理工作目录与哨兵，移入/恢复回收站成功后也会移除旧哨兵。
+- **判活、接管与回收**：以 `try_lock(owner.lock)` 判活，不依赖 mtime 超时——活跃租约即使文件时间戳很旧也不会被抢清或清理；无 `owner.lock`、锁可取得、旧格式残留（`files/.video-dl*`、无锁哨兵、`.part`/`.ytdl` 临时文件）可回收。新下载先回收同条目无锁工作目录并创建新 token 目录/租约，再原子写 `.download.lock`；旧租约失去哨兵归属后不能发布或清理新任务产物。维护打开与 `clear_cache` 会回收非活跃下载工作区、哨兵与 `.part`/`.ytdl` 残留，但保留活跃租约工作区。
+- **发布一致性**：下载完成后在写锁内复验条目仍在原位置、未进入回收站、目标视频来源（`page_url`/`media_url`）未变更且 `.download.lock` 仍属于当前 token，随后才原子替换目标视频文件。跨目录改名受限时，在写锁外把产物复制到目标目录的 `.part` 临时文件，再重新取得写锁复验上述条件后，在同一目录内原子改名发布；失败或取消不留下可播放文件。
+- **回收站移动一致性**：移入与恢复回收站都先移动条目目录，再写入目标位置的 `item.json` 状态（`deleted_at`）并更新索引；修改前先标记 `dirty`。目录移动失败时保持原字节与索引不变；`item.json` 写入失败时搬回原目录并恢复原状态，若搬回/回滚也失败则保留 `dirty` 供下次打开重扫。崩溃发生在移动目录之后、写 `item.json` 之前时，下次维护打开按 `dirty` 重扫：位于 `trash/` 下的条目即使 `item.json` 尚无 `deleted_at` 也按已删除处理（索引补记删除时间），以磁盘位置为准恢复一致。
+
+## 8. 派生索引与缓存
+
+- `.fullfold/index.db`：SQLite WAL + FTS5；`meta.schema_version` 当前为 `14`。索引表（`items`、`item_colors(kind,family,l)`、`item_sources`、`clip_image_rows`、`clip_article_cache`、`items_fts`、`items_fts_body`、`body_rows`、`item_schema_files(path,item_id,stamp)` 等）全部由磁盘真相源推导；`meta` 保存 `schema_version`、`dirty`、`item_schema_scan_incomplete`、`max_item_schema_version`、`body_backfill_done`、`body_backfill_cursor` 等标记。
+- **索引校验与重建**：维护打开在索引缺失、`dirty`、版本/表不符或条目证据未验证时从磁盘 `item.json` 全量重建；只读打开仅在版本当前、非 `dirty` 且证据已验证时复用磁盘索引，否则在内存重建且不写盘。扫描时只有读取成功的条目才记录 `item_schema_files` 文件戳并参与 `max_item_schema_version`；读取失败条目跳过、不记录证据，并置 `item_schema_scan_incomplete = "1"`（维护打开下次重试），索引插入失败置 `dirty = "1"`。标记缺失、文件戳或条目文件集合变化会触发一次真相源复核；陈旧过高的 `max_item_schema_version` 不作拒开依据，只有实际扫描发现更高版本 `item.json` 才 `Unsupported` 拒开。正常写入前先置 `dirty`，成功后按原状态清除；`rescan` 强制全量重建并重置正文回填。外部绕过 Fullfold 改写且保留路径、大小与相关时间戳时热打开无法发现，需显式 `rescan`。索引损坏按实现返回 `Corrupt` 或重建，但绝不改写 `item.json`。
+- **正文回填状态**：维护打开的重建保留 `body_backfill_done` 及已建立的 `body_rows` 正文行（已完成时正文全部重建；未完成时从表头扫描并按 `body_rows` 跳过已覆盖条目，回填进度不丢失）；主动 `rescan` 清空副表并重置完成标记/游标重新分批回填。
 - 缩略图缓存：`<meta>/cache/thumbs/<sha256>-<mtime>-<px>.jpg`，`px` 只接受 256/512/1024（就近取整），JPEG 质量 80；同名并发请求串行化。
-- 其它可删缓存：`<meta>/cache/apple-photos/{thumbs,previews}`、`<meta>/cache/video-thumbs`、`<meta>/cache/videos`、`<meta>/cache/external-search.db`（`meta.schema_version = "1"`，外部搜索派生索引）。缓存有容量上限（Apple/视频缩略图合计 128 MiB；预览/视频临时合计 512 MiB）并按 mtime 确定性裁剪；`clear_cache` 只清上述可重建目录。
+- 其它可删缓存：`<meta>/cache/apple-photos/{thumbs,previews}`、`<meta>/cache/video-thumbs`、`<meta>/cache/videos`、`<meta>/cache/external-search.db`（`meta.schema_version = "1"`，外部搜索派生索引）、`<meta>/cache/video-downloads/<条目ID>/<token>/`（视频下载租约与工作区：活跃 `owner.lock` 租约受保护，进程退出后可回收，见第 7 节）。缓存有容量上限（Apple/视频缩略图合计 128 MiB；预览/视频临时合计 512 MiB）并按 mtime 确定性裁剪；`clear_cache` 只清上述可重建目录，并回收非活跃视频下载工作区与临时文件（保留活跃租约）。
 - `dev-samples.json`（`schema=1`）：仅开发版样例清单，记录 `version`、`items[]` 与 `video/skipped` 状态，作为重置样例的唯一依据。
 
-## 8. `external-tags.json`（外部文件夹标签）
+## 9. `external-tags.json`（外部文件夹标签）
 
 - 路径 `<meta>/external-tags.json`（`TAG_STORE_FILE`），`TAG_STORE_VERSION = 1`。损坏或版本未知返回错误且不自动清空重写。
 - 结构：`{ "schema_version": 1, "sources": { "fes_<32hex>": { "images": { "<相对路径>": { "tags": ["…"], "sha256": "…", "bytes": 0, "mtime_ms": 0 } } } } }`。
 - 来源标识 `fes_<32hex>` 由规范化挂载根路径的 SHA-256 前 128 位生成，**不保存外部绝对路径**；匹配时同时核对内容 SHA-256（内容变化/缺失/云占位时隐藏旧标签但不删除记录）。只读外部目录，绝不写入或修改外部文件；Apple 照片不进入该索引。
 
-## 9. Quiet 版本、导出与跨端约定
+## 10. Quiet 版本、导出与跨端约定
 
 - 文章版本快照位于条目目录 `versions/<13位毫秒时间戳>-<rev>.md`（rev 清洗后取前 12 位字母数字，空则 `version`），首行固定为 `<!-- fullfold-quiet-version {"rev":…,"synced_at":…,"doc":…,"backup":…} -->`，随后空行与 Markdown 正文；每条目最多保留 30 份且总量 ≤ 64 MiB。
 - Quiet 导出含 DocxXML（四色高亮映射与批注清单）与 Markdown 两种形态；资源从 `inline_images`/`cover`/正文引用收集并重命名为 `.assets/…`，不修改条目内原文件。Obsidian 导出为可选目录导入，不改动原图库布局。
 - 实况照片、视频与标注均复用条目目录内相对路径，不新增顶层目录；跨端（桌面 / CLI / Wasm 演示 / 扩展）共享同一 `item.json` 字段语义，Wasm 演示使用内存 `Backend` 不落盘。
 
-## 10. 兼容与演进规则
+## 11. 兼容与演进规则
 
 1. 新增可选字段必须 `#[serde(default)]` 且旧库缺省可读；删除/改义字段才提升 `schema_version`。
 2. 更高版本 `item.json` / `library.json` 必须拒读（`Unsupported`），不得静默跳过或覆盖。

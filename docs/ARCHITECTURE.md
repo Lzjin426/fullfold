@@ -41,8 +41,8 @@
 ## 2. 核心数据流
 
 1. **图库与剪藏持久化（单一真相源）**
-   - 磁盘真相源只有图库目录 `YYYY/YYYY-MM/<id>/item.json` 与 `files/` 原始文件；`.fullfold/index.db`（SQLite + FTS5，兼容旧 `.tuxia/`）与 `cache/thumbs/` 均属可删重建派生层。完整磁盘布局、schema 常量与迁移规则见 [本地磁盘格式](FORMAT.md)。
-   - `library.json` / `item.json` 写入经 `library.lock` 跨进程写事务（`library_txn.rs`）与原子写盘；新条目在 `staging/<id>/` 带 `owner.lock` 进程租约组装后发布，维护打开按租约与 7 天保守规则回收，`Fullfold::open_read_only` 跳过迁移与回收并在内存重建索引。
+   - 磁盘真相源只有图库目录 `YYYY/YYYY-MM/<id>/item.json` 与 `files/` 原始文件；`.fullfold/index.db`（SQLite + FTS5，兼容旧 `.tuxia/`）及其 `index.db-*` 派生文件（含统一图库锁 `index.db-library.lock`）、`cache/**` 均属可删重建派生层。完整磁盘布局、schema 常量与迁移规则见 [本地磁盘格式](FORMAT.md)。
+   - 条目、`library.json` 元数据与索引维护共用统一图库锁 `index.db-library.lock` 的跨进程写事务（`library_txn.rs`，锁顺序、冲突重放与 `pending_folder_cleanup` 续作见 [FORMAT.md](FORMAT.md) / [CORE-API.md](CORE-API.md)）与原子写盘，旧 `library.lock` 仅兼容已有文件；新条目在 `staging/<id>/` 带 `owner.lock` 进程租约组装后发布，视频下载租约位于 `cache/video-downloads/<id>/<token>/` 且回收站移动先移目录后提交状态。维护打开按 OS 锁判活回收暂存/下载残留、按 `item_schema_files` 证据校验条目 schema 并续作文件夹清理；`Fullfold::open_read_only` 不建目录/锁文件、跳过迁移与回收，索引不可用时在内存重建，读失败条目保留重试与未验证信号。
    - 本机文件夹 / Quiet / Obsidian 图片的 Fullfold 标签只记在库内 `.fullfold/external-tags.json`；四来源统一搜图的 SQLite + FTS5 索引在 `.fullfold/cache/external-search.db`（可删重建，只索引图片文件名、所属文件夹名、仓库名与 Fullfold 标签，Apple 照片不建索引，绝不写外部目录）。
    - UI 操作发出 `bg::Job` → `bg/mod.rs` 后台线程执行 `Backend` → 通过 `Msg` 与容量 1 唤醒通道回推 UI，绝不阻塞主线程。
 2. **浏览器捕获链路（扩展 ↔ 本地桥 ↔ 核心库）**
@@ -61,7 +61,7 @@
 
 | 目录 / 模块 | 职责 | 唯一真相源源码 | 按需专题文档 |
 |---|---|---|---|
-| `crates/core/src/` | 数据模型、库目录、SQLite/FTS5、缩略图、捕获、快照清洗、Quiet 导出/图库、视频管线、跨进程写事务与暂存租约 | `api.rs`、`capture.rs`、`index.rs`、`snapshot.rs`、`library_txn.rs`、`staging.rs` | `docs/CORE-API.md`、`docs/FORMAT.md` |
+| `crates/core/src/` | 数据模型、库目录、SQLite/FTS5、缩略图、捕获、快照清洗、Quiet 导出/图库、视频管线（含下载租约）、回收站一致性、统一图库锁写事务、条目 schema 证据与暂存租约 | `api.rs`、`capture.rs`、`index.rs`、`snapshot.rs`、`library_txn.rs`、`staging.rs`、`video/mod.rs` | `docs/CORE-API.md`、`docs/FORMAT.md` |
 | `crates/core/src/sites.rs` | 全仓 Rust 侧平台域名、展示名、防盗链 Referer 与视频平台识别 | `crates/core/src/sites.rs` | `AGENTS.md` |
 | `crates/core/src/config/` | `Edition`、`AppSettings`、配置/引擎目录、阅读排版常量与边界 | `crates/core/src/config/{edition,settings,paths,typography}.rs` | `AGENTS.md` |
 | `crates/bridge/src/` | 127.0.0.1 HTTP 桥、配对鉴权、v4 协议、载荷限额 | `crates/bridge/src/lib.rs`、`video.rs` | `extension/README.md` |
