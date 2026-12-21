@@ -383,6 +383,11 @@ impl AppView {
         let mut h = 0u32;
         let mut poster = None;
         let mut title = String::new();
+        let cached_thumb = self
+            .library
+            .thumbs
+            .peek(item_id, 1024)
+            .or_else(|| self.library.thumbs.peek(item_id, 512));
         if let Some((pw, ph)) = self
             .video
             .probed_dims
@@ -404,10 +409,12 @@ impl AppView {
                     w = v.width;
                     h = v.height;
                 }
-                poster = crate::ui::reader_video::resolve_video_poster_path(
+                poster = crate::ui::video::poster::resolve_video_poster_for_item(
                     clip.dir.as_deref(),
+                    Some(item),
                     Some(&v),
                     None,
+                    cached_thumb.as_deref(),
                 );
             }
         }

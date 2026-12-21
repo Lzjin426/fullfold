@@ -10,14 +10,13 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = self.palette;
+        // 动图原件请求后交有界播放器；静态图按文件头嗅探优先原件，真动图/Unknown 用首帧缩略图兜底。
+        let original = self.original_for_preview(&item.id);
         let fallback = preferred_reader_image(
-            &item.ext,
-            None,
+            original.clone(),
             self.thumb_for(&item.id, 1024),
             self.thumb_for(&item.id, 512),
         );
-        // 动图原件请求后交有界播放器；静态图仍优先原件，Unknown/AVIF 用首帧缩略图兜底。
-        let original = self.original_for_preview(&item.id);
         let source = original.or_else(|| fallback.clone());
         let id = item.id.clone();
         let radius = crate::palette::RADIUS_CARD;

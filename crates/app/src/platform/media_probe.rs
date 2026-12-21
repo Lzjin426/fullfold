@@ -202,25 +202,43 @@ mod macos {
             let _: () = msg_send![generator, setAppliesPreferredTrackTransform: YES];
             let px = max_px.clamp(64, 2048) as f64;
             let _: () = msg_send![generator, setMaximumSize: CGSize { width: px, height: px }];
-            let time = CMTimeMakeWithSeconds(0.3, 600);
-            let mut actual = CMTime {
-                value: 0,
-                timescale: 0,
-                flags: 0,
-                epoch: 0,
+            let duration: CMTime = msg_send![asset, duration];
+            let seconds = CMTimeGetSeconds(duration);
+            let duration_ms = if seconds.is_finite() && seconds > 0.0 {
+                (seconds * 1000.0).round() as u64
+            } else {
+                0
             };
-            let mut error: *mut Object = std::ptr::null_mut();
-            let cg: *mut c_void = msg_send![generator,
-                copyCGImageAtTime: time
-                actualTime: &mut actual as *mut CMTime
-                error: &mut error as *mut *mut Object
-            ];
-            if cg.is_null() {
-                return None;
+            // 与 core 抽帧同一套候选时间点与近黑阈值：跳过片头黑场再取首个有效帧。
+            for position in fullfold_core::video::poster_frame_positions(duration_ms) {
+                let time = CMTimeMakeWithSeconds(position, 600);
+                let mut actual = CMTime {
+                    value: 0,
+                    timescale: 0,
+                    flags: 0,
+                    epoch: 0,
+                };
+                let mut error: *mut Object = std::ptr::null_mut();
+                let cg: *mut c_void = msg_send![generator,
+                    copyCGImageAtTime: time
+                    actualTime: &mut actual as *mut CMTime
+                    error: &mut error as *mut *mut Object
+                ];
+                if cg.is_null() {
+                    continue;
+                }
+                let bytes = encode_cg_image_jpeg(cg).ok();
+                CGImageRelease(cg);
+                let Some(bytes) = bytes else {
+                    continue;
+                };
+                let usable = image::load_from_memory(&bytes)
+                    .is_ok_and(|frame| !fullfold_core::video::image_is_near_black(&frame));
+                if usable {
+                    return Some(bytes);
+                }
             }
-            let bytes = encode_cg_image_jpeg(cg).ok();
-            CGImageRelease(cg);
-            bytes
+            None
         })
     }
 }

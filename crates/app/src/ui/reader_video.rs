@@ -157,26 +157,15 @@ pub(crate) fn video_block_height(
 }
 
 /// 解析视频专属本地封面（绝不串用文章配图 `item.cover`；旧单槽 `v0` 由 `effective_videos()` 自带 `poster`）。
+///
+/// 按真实文件头嗅探放行静态 `.webp/.avif`；真动图/Unknown 不直连原件（另由
+/// [`crate::ui::video::poster::resolve_video_poster_for_item`] 回退静态首帧缩略图）。
 pub(crate) fn resolve_video_poster_path(
     dir: Option<&Path>,
     video: Option<&ItemVideo>,
     poster_attr: Option<&str>,
 ) -> Option<PathBuf> {
-    let dir = dir?;
-    let rel = video
-        .and_then(|v| v.poster.as_deref())
-        .or(poster_attr)
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && !s.contains("://") && !s.starts_with("//"))?;
-    let path = crate::reader_frames::safe_local_join(dir, rel)?;
-    if !path.is_file() {
-        return None;
-    }
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-    if crate::is_animated_ext(ext) {
-        return None;
-    }
-    Some(path)
+    crate::ui::video::poster::resolve_video_specific_poster(dir, video, poster_attr)
 }
 
 /// 从条目内任意文件路径向上查找含 `item.json` 的条目根目录（供无封面纯视频补齐 `clip.dir`）。
@@ -349,8 +338,18 @@ impl MarkdownPlugin for VideoBlockPlugin {
                     ..Default::default()
                 });
             let is_first_video = first_video_id.as_deref() == Some(video.id.as_str());
-            let poster_path =
-                resolve_video_poster_path(dir, Some(&video), data.poster_attr.as_deref());
+            let cached_thumb = app
+                .library
+                .thumbs
+                .peek(&item_id, 1024)
+                .or_else(|| app.library.thumbs.peek(&item_id, 512));
+            let poster_path = crate::ui::video::poster::resolve_video_poster_for_item(
+                dir,
+                Some(item),
+                Some(&video),
+                data.poster_attr.as_deref(),
+                cached_thumb.as_deref(),
+            );
             let ready_file =
                 resolve_playable_video_file(dir, item, &video, clip.video.as_ref());
             let download = app

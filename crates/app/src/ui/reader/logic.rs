@@ -49,19 +49,16 @@ pub(super) fn visible_reader_tools(
     tools
 }
 
-/// 阅读区静态缩略图回退选图：动图退静态首帧缩略图，静态图优先原图；
-/// 动图原件播放由调用方另取 `original_for_preview` 交有界播放器。
+/// 阅读区静态缩略图回退选图：按真实文件头嗅探动静——静态图（含 `.webp`/`.avif`）优先原图，
+/// 真动图与无法判定动静的容器回退静态首帧缩略图；动图原件播放由调用方另取
+/// `original_for_preview` 交有界播放器。
 pub(crate) fn preferred_reader_image(
-    ext: &str,
     original: Option<PathBuf>,
     thumb_1024: Option<PathBuf>,
     thumb_512: Option<PathBuf>,
 ) -> Option<PathBuf> {
-    if crate::is_animated_ext(ext) {
-        thumb_1024.or(thumb_512)
-    } else {
-        original.or(thumb_1024).or(thumb_512)
-    }
+    let original = original.filter(|path| crate::animated_images::is_safe_static_original(path));
+    original.or(thumb_1024).or(thumb_512)
 }
 
 pub(super) fn resolve_link_url(href: &str, base: Option<&str>) -> Option<String> {

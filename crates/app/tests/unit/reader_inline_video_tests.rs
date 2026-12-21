@@ -418,6 +418,131 @@ fn video_poster_isolation_and_height_clamping() {
 }
 
 #[::core::prelude::v1::test]
+fn video_poster_sniff_fallback_chain_and_multi_video_isolation() {
+    use crate::ui::video::poster::{resolve_video_poster_for_item, resolve_video_specific_poster};
+    const STATIC_WEBP: &[u8] = b"RIFF\x10\x00\x00\x00WEBPVP8 \x04\x00\x00\x00demo";
+    const ANIMATED_WEBP: &[u8] =
+        b"RIFF\x14\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00\x02\x00\x00\x00\x00\x00\x00";
+    const STATIC_AVIF: &[u8] = b"\x00\x00\x00\x18ftypavif\x00\x00\x00\x00mif1miaf";
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let videos = dir.join("files/videos");
+    std::fs::create_dir_all(&videos).unwrap();
+    std::fs::write(videos.join("v1.webp"), STATIC_WEBP).unwrap();
+    std::fs::write(videos.join("v2.webp"), ANIMATED_WEBP).unwrap();
+    std::fs::write(videos.join("v3.avif"), STATIC_AVIF).unwrap();
+    std::fs::write(videos.join("v4.jpg"), b"static-frame").unwrap();
+    image::RgbaImage::from_pixel(4, 4, image::Rgba([30, 60, 90, 255]))
+        .save(videos.join("v5.png"))
+        .unwrap();
+    std::fs::write(dir.join("files/alt.webp"), STATIC_WEBP).unwrap();
+    std::fs::write(dir.join("files/cover.webp"), STATIC_WEBP).unwrap();
+    let thumb = dir.join("cache-entry-thumb.jpg");
+    std::fs::write(&thumb, b"jpeg-thumb").unwrap();
+
+    // 静态 WebP / AVIF 封面按字节嗅探放行，不因扩展名被误杀。
+    let static_webp = ItemVideo {
+        id: "v1".into(),
+        poster: Some("files/videos/v1.webp".into()),
+        ..Default::default()
+    };
+    assert_eq!(
+        resolve_video_poster_path(Some(dir), Some(&static_webp), None),
+        Some(videos.join("v1.webp"))
+    );
+    let static_avif = ItemVideo {
+        id: "v3".into(),
+        poster: Some("files/videos/v3.avif".into()),
+        ..Default::default()
+    };
+    assert_eq!(
+        resolve_video_poster_path(Some(dir), Some(&static_avif), None),
+        Some(videos.join("v3.avif"))
+    );
+
+    // 兜底链：video.poster → <video poster> → files/videos/<vid>.{jpg,png,webp}。
+    let attr_only = ItemVideo {
+        id: "v1".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        resolve_video_specific_poster(Some(dir), Some(&attr_only), Some("files/alt.webp")),
+        Some(dir.join("files/alt.webp"))
+    );
+    let by_file_jpg = ItemVideo {
+        id: "v4".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        resolve_video_specific_poster(Some(dir), Some(&by_file_jpg), None),
+        Some(videos.join("v4.jpg"))
+    );
+    let by_file_png = ItemVideo {
+        id: "v5".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        resolve_video_specific_poster(Some(dir), Some(&by_file_png), None),
+        Some(videos.join("v5.png"))
+    );
+
+    // 真动图封面不直连原件；单视频条目回退条目静态首帧缩略图。
+    let animated = ItemVideo {
+        id: "v2".into(),
+        poster: Some("files/videos/v2.webp".into()),
+        ..Default::default()
+    };
+    assert_eq!(
+        resolve_video_poster_path(Some(dir), Some(&animated), None),
+        None,
+        "真动图封面不得作为 GPUI 静态图直连"
+    );
+    let mut single_item = base_article("cap_single", "单视频", None);
+    single_item.videos = vec![animated.clone()];
+    single_item.cover = Some("files/videos/v2.webp".into());
+    assert_eq!(
+        resolve_video_poster_for_item(
+            Some(dir),
+            Some(&single_item),
+            Some(&animated),
+            Some("files/videos/v2.webp"),
+            Some(&thumb),
+        ),
+        Some(thumb.clone()),
+        "动图封面必须走静态首帧缩略图"
+    );
+
+    // 单视频条目允许用静态 item.cover 兜底。
+    let mut cover_item = base_article("cap_cover", "单视频封面", None);
+    let v6 = ItemVideo {
+        id: "v6".into(),
+        ..Default::default()
+    };
+    cover_item.videos = vec![v6.clone()];
+    cover_item.cover = Some("files/cover.webp".into());
+    assert_eq!(
+        resolve_video_poster_for_item(Some(dir), Some(&cover_item), Some(&v6), None, None),
+        Some(dir.join("files/cover.webp"))
+    );
+
+    // 多视频条目绝不串用文章 cover / 列表缩略图。
+    let mut multi_item = base_article("cap_multi", "多视频", None);
+    multi_item.videos = vec![
+        v6.clone(),
+        ItemVideo {
+            id: "v7".into(),
+            ..Default::default()
+        },
+    ];
+    multi_item.cover = Some("files/cover.webp".into());
+    assert_eq!(
+        resolve_video_poster_for_item(Some(dir), Some(&multi_item), Some(&v6), None, Some(&thumb)),
+        None,
+        "多视频条目绝不借用文章 cover / 列表缩略图"
+    );
+}
+
+#[::core::prelude::v1::test]
 fn b1_selection_popover_does_not_occlude_without_pending_selection() {
     use crate::ui::reader_pane::ReaderViewMode;
     // 无选区时即便刚发生 mouse_up 写入 sel_popover_pos，也绝不能判定为遮挡而秒杀原位视频。
