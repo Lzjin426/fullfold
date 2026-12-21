@@ -102,17 +102,15 @@ mod desktop {
         kind: FeedbackKind,
         description: String,
         screenshots: Vec<Screenshot>,
-        include_diagnostics: bool,
     ) -> std::result::Result<CreatedFeedback, FeedbackError> {
-        // 先确认 Worker 已配置，避免未配置时读取本地日志。
+        // 先确认 Worker 已配置，再自动附带软件版本与系统版本（不读取本地日志）。
         let api = feedback::default_feedback_api()?;
         let request = CreateFeedbackRequest {
             kind,
             description,
             screenshots,
-            app_version: include_diagnostics.then(crate::version::display),
-            os_version: include_diagnostics.then(crate::platform::system_info::os_version_string),
-            diagnostics: include_diagnostics.then(feedback::collect_redacted_logs),
+            app_version: crate::version::display(),
+            os_version: crate::platform::system_info::os_version_string(),
         };
         validate_request(&request)?;
         api.create(&request)
@@ -252,14 +250,6 @@ mod desktop {
             cx.notify();
         }
 
-        pub(crate) fn feedback_toggle_diagnostics(&mut self, cx: &mut Context<Self>) {
-            if self.feedback.submit.is_submitting() {
-                return;
-            }
-            self.feedback.include_diagnostics = !self.feedback.include_diagnostics;
-            cx.notify();
-        }
-
         /// 拖入外部图片文件（文件管理器 / 浏览器等）：校验、生成预览并加入草稿附件。
         pub(crate) fn feedback_add_dropped_screenshots(
             &mut self,
@@ -366,12 +356,10 @@ mod desktop {
                     kind: attachment.kind,
                 })
                 .collect();
-            let include_diagnostics = self.feedback.include_diagnostics;
             let is_fake = self.is_fake;
             let (tx, rx) = async_channel::bounded(1);
             std::thread::spawn(move || {
-                let result =
-                    submit_request(kind, description, screenshots, include_diagnostics);
+                let result = submit_request(kind, description, screenshots);
                 let _ = tx.send_blocking(result);
             });
             cx.spawn_in(window, async move |this, cx| {
@@ -481,11 +469,6 @@ mod web {
 
         pub(crate) fn feedback_set_kind(&mut self, kind: FeedbackKind, cx: &mut Context<Self>) {
             self.feedback.kind = kind;
-            cx.notify();
-        }
-
-        pub(crate) fn feedback_toggle_diagnostics(&mut self, cx: &mut Context<Self>) {
-            self.feedback.include_diagnostics = !self.feedback.include_diagnostics;
             cx.notify();
         }
 

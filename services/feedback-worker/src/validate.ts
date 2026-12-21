@@ -4,7 +4,6 @@ import {
   IMAGE_MARKER_START,
   KIND_VALUES,
   MAX_DESCRIPTION_CHARS,
-  MAX_DIAGNOSTICS_BYTES,
   MAX_SCREENSHOTS,
   MAX_SCREENSHOT_BYTES,
   REPLY_PREFIXES,
@@ -26,7 +25,6 @@ export interface ValidatedFeedback {
   description: string;
   appVersion: string | null;
   osVersion: string | null;
-  diagnostics: string | null;
   screenshots: ValidatedScreenshot[];
 }
 
@@ -41,6 +39,7 @@ const ALLOWED_FIELDS = new Set([
   "description",
   "app_version",
   "os_version",
+  // 旧客户端可能仍发送 diagnostics：白名单放行后直接忽略，不解析、不入 Issue。
   "diagnostics",
   "screenshots",
 ]);
@@ -146,19 +145,7 @@ export async function validateCreateForm(form: FormData): Promise<ValidateResult
     : cleanInlineText(osVersionResult.value, 160, "os_version");
   if (!osVersion.ok) return osVersion;
 
-  const diagnosticsResult = singleStringField(form, "diagnostics");
-  if (!diagnosticsResult.ok) return diagnosticsResult;
-  let diagnostics: string | null = null;
-  if (diagnosticsResult.value !== null) {
-    if (diagnosticsResult.value.includes("\u0000")) {
-      return { ok: false, error: "invalid_diagnostics" };
-    }
-    if (new TextEncoder().encode(diagnosticsResult.value).length > MAX_DIAGNOSTICS_BYTES) {
-      return { ok: false, error: "diagnostics_too_large" };
-    }
-    diagnostics = diagnosticsResult.value;
-  }
-
+  // diagnostics 为已废弃的旧客户端字段：安全接受但完全忽略，绝不进入校验结果或 Issue。
   const screenshotEntries = form.getAll("screenshots");
   const screenshots: ValidatedScreenshot[] = [];
   if (screenshotEntries.length > MAX_SCREENSHOTS) {
@@ -194,7 +181,6 @@ export async function validateCreateForm(form: FormData): Promise<ValidateResult
       description,
       appVersion: appVersion.value,
       osVersion: osVersion.value,
-      diagnostics,
       screenshots,
     },
   };

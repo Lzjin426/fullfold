@@ -80,8 +80,6 @@ pub(crate) struct FeedbackState {
     pub attachment_busy: bool,
     /// 附件读取代次：读取中禁止提交/重复拖入；提交成功清空草稿后迟到结果作废。
     pub attachment_gen: u64,
-    /// 诊断信息开关默认勾选（软件版本 / 系统版本 / 脱敏日志）。
-    pub include_diagnostics: bool,
     pub submit: FeedbackSubmitState,
     /// 本机保存的反馈记录（编号 + 追踪 token，最新在前）。
     pub records: Vec<FeedbackRecord>,
@@ -103,7 +101,6 @@ impl Default for FeedbackState {
             attachment_error: None,
             attachment_busy: false,
             attachment_gen: 0,
-            include_diagnostics: true,
             submit: FeedbackSubmitState::Idle,
             records: Vec::new(),
             records_loaded: false,

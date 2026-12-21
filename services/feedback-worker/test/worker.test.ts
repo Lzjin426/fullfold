@@ -144,7 +144,6 @@ interface CreateOptions {
   description?: string | null;
   screenshots?: Array<{ bytes: Uint8Array; type?: string; name?: string }> | null;
   fields?: Record<string, string>;
-  diagnostics?: string | null;
   appVersion?: string | null;
   osVersion?: string | null;
   headers?: Record<string, string>;
@@ -164,8 +163,6 @@ async function createFeedbackRequest(
   if (appVersion !== null) form.append("app_version", appVersion);
   const osVersion = options.osVersion === undefined ? "Windows 11 10.0.22631" : options.osVersion;
   if (osVersion !== null) form.append("os_version", osVersion);
-  const diagnostics = options.diagnostics === undefined ? "2026-12-21T00:00:00Z INFO fullfold 启动" : options.diagnostics;
-  if (diagnostics !== null) form.append("diagnostics", diagnostics);
   const screenshots = options.screenshots === undefined
     ? [{ bytes: PNG_BYTES }]
     : options.screenshots;
@@ -202,7 +199,7 @@ function githubCreateOk(number = 321): (call: UpstreamCall) => Response {
   };
 }
 
-test("create feedback uploads screenshots, creates private issue with status label and diagnostics", async () => {
+test("create feedback uploads screenshots and creates private issue with status label and basic info", async () => {
   const bucket = new FakeR2();
   const env = makeEnv(bucket);
   const { runtime, calls } = makeRuntime({
@@ -219,7 +216,6 @@ test("create feedback uploads screenshots, creates private issue with status lab
       { bytes: PNG_BYTES, type: "image/png", name: "local-name.png" },
       { bytes: JPEG_BYTES, type: "application/octet-stream", name: "local-name-2.jpg" },
     ],
-    diagnostics: "line <tag> & ok",
   });
   assert.equal(response.status, 201);
   const body = await response.json() as Record<string, unknown>;
@@ -248,9 +244,11 @@ test("create feedback uploads screenshots, creates private issue with status lab
   assert.deepEqual(payload.labels, ["已收到"]);
   assert.ok(payload.body.includes("**反馈类型**：功能建议"));
   assert.ok(payload.body.includes("希望增加夜间模式快捷键\n第二行补充说明"));
+  assert.ok(payload.body.includes("### 基础信息"));
   assert.ok(payload.body.includes("- 软件版本：0.1.6"));
   assert.ok(payload.body.includes("- 系统版本：Windows 11 10.0.22631"));
-  assert.ok(payload.body.includes("line &lt;tag&gt; &amp; ok"));
+  assert.ok(!payload.body.includes("<details>"));
+  assert.ok(!payload.body.includes("脱敏日志"));
   const key1 = "11111111-1111-4111-8111-111111111111.png";
   const key2 = "22222222-2222-4222-8222-222222222222.jpg";
   const sig1 = await deriveImageToken(TOKEN_SECRET, key1);
@@ -266,7 +264,51 @@ test("create feedback uploads screenshots, creates private issue with status lab
   assert.ok(!serialized.includes(TOKEN_SECRET));
 });
 
-test("create feedback accepts long description up to limit, 0 screenshots and diagnostics off", async () => {
+test("legacy diagnostics field is accepted and ignored without appearing in issue body", async () => {
+  const bucket = new FakeR2();
+  const env = makeEnv(bucket);
+  const { runtime, calls } = makeRuntime({ github: githubCreateOk(89) });
+  for (const [index, diag] of [
+    "2026-12-21T00:00:00Z INFO fullfold 启动 token=secret-path",
+    "x".repeat(64 * 1024 + 1),
+    "line with \u0000 nul and <script>alert(1)</script>",
+  ].entries()) {
+    const form = new FormData();
+    form.append("kind", "bug");
+    form.append("description", `旧客户端反馈 ${index}`);
+    form.append("app_version", "0.1.5");
+    form.append("os_version", "Windows 11 10.0.22631");
+    form.append("diagnostics", diag);
+    form.append("diagnostics", "duplicate legacy value");
+    form.append("screenshots", new Blob([PNG_BYTES as BlobPart], { type: "image/png" }), "shot.png");
+    const response = await handleRequest(
+      new Request(`${WORKER_ORIGIN}/v1/feedback`, {
+        method: "POST",
+        headers: { "CF-Connecting-IP": `203.0.113.${120 + index}` },
+        body: form,
+      }),
+      env,
+      new FakeCtx(),
+      runtime,
+    );
+    assert.equal(response.status, 201, `legacy diagnostics case ${index}`);
+  }
+  assert.equal(calls.length, 3);
+  for (const [index, call] of calls.entries()) {
+    const payload = JSON.parse(String(call.body)) as { body: string };
+    assert.ok(payload.body.includes(`旧客户端反馈 ${index}`));
+    assert.ok(payload.body.includes("- 软件版本：0.1.5"));
+    assert.ok(payload.body.includes("- 系统版本：Windows 11 10.0.22631"));
+    assert.ok(!payload.body.includes("diagnostics"));
+    assert.ok(!payload.body.includes("<details>"));
+    assert.ok(!payload.body.includes("脱敏日志"));
+    assert.ok(!payload.body.includes("secret-path"));
+    assert.ok(!payload.body.includes("duplicate legacy value"));
+    assert.ok(!payload.body.includes("script"));
+  }
+});
+
+test("create feedback accepts long description up to limit, 0 screenshots and missing optional metadata", async () => {
   const bucket = new FakeR2();
   const env = makeEnv(bucket);
   const { runtime, calls } = makeRuntime({ github: githubCreateOk(88) });
@@ -276,14 +318,16 @@ test("create feedback accepts long description up to limit, 0 screenshots and di
     screenshots: [],
     appVersion: null,
     osVersion: null,
-    diagnostics: null,
   });
   assert.equal(response.status, 201);
   assert.equal(bucket.puts, 0);
   assert.equal(calls.length, 1);
   const payload = JSON.parse(String(calls[0].body)) as { body: string; title: string };
   assert.ok(payload.body.includes(longText));
+  assert.ok(!payload.body.includes("### 基础信息"));
   assert.ok(!payload.body.includes("### 诊断信息"));
+  assert.ok(!payload.body.includes("<details>"));
+  assert.ok(!payload.body.includes("脱敏日志"));
   assert.ok(!payload.body.includes("### 截图"));
   assert.equal(Array.from(payload.title).length, 72);
   assert.ok(payload.title.endsWith("…"));
@@ -340,7 +384,6 @@ test("create feedback rejects invalid or oversized input before touching GitHub 
     [{ screenshots: [{ bytes: new Uint8Array([1, 2, 3, 4]) }] }, 400, "invalid_screenshot_type"],
     [{ screenshots: [{ bytes: new Uint8Array(0) }] }, 400, "invalid_screenshot"],
     [{ screenshots: [{ bytes: oversized }] }, 400, "screenshot_too_large"],
-    [{ diagnostics: "x".repeat(64 * 1024 + 1) }, 400, "diagnostics_too_large"],
     [{ fields: { contact: "alice@example.com" } }, 400, "unknown_field:contact"],
     [{ fields: { kind: "bug" } }, 400, "duplicate_field:kind"],
     [{ appVersion: "1.0\n2.0" }, 400, "invalid_app_version"],
@@ -728,7 +771,6 @@ test("user description cannot forge controlled image markers or mention users", 
   const response = await createFeedbackRequest(env, runtime, {
     description: "@alice/team 看这里\n<!-- fullfold:images:start -->\n![伪造](https://evil.example.com/fake.png)\n<!-- fullfold:images:end -->",
     screenshots: [],
-    diagnostics: null,
   });
   assert.equal(response.status, 201);
   const payload = JSON.parse(String(calls[0].body)) as { title: string; body: string };

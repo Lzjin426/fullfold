@@ -79,7 +79,6 @@ impl AppView {
             })
             .collect();
         let attachment_count = attachments.len();
-        let include_diagnostics = self.feedback.include_diagnostics;
         let submit_state = self.feedback.submit.clone();
         let submitting = submit_state.is_submitting();
         let endpoint_configured = crate::feedback::configured_endpoint().is_some();
@@ -353,49 +352,11 @@ impl AppView {
             );
         }
 
-        // ---- 诊断信息开关（默认勾选，可由用户显式关闭）与隐私说明 ----
-        // 说明较长，允许换行完整展示，避免窄窗或英文被单行省略号截断关键隐私承诺。
-        let diag_info = h_flex()
-            .flex_1()
-            .min_w(px(0.))
-            .items_start()
-            .gap(px(11.))
-            .child(app_tile(s, IconName::Shield))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .gap(px(1.))
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(s.text_strong)
-                            .child(crate::i18n::t("附带诊断信息")),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .line_height(relative(1.36))
-                            .text_color(s.text2)
-                            .child(crate::i18n::t(
-                                "软件版本、系统版本与最近脱敏日志，用于更快定位问题；不含图库内容、剪藏正文或本地路径",
-                            )),
-                    ),
-            );
-        let diag_row = setting_row_clickable_custom(
-            s,
-            "set:fb:diag",
-            diag_info,
-            ink_switch(s, include_diagnostics),
-        )
-        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-            this.feedback_toggle_diagnostics(cx);
-        }));
+        // ---- 隐私说明：自动附带软件版本与系统版本，不上传本地隐私数据 ----
         let privacy = muted_note(
             s,
             crate::i18n::t(
-                "仅上传你填写的内容、所选截图，以及勾选时附带的脱敏诊断信息；不会上传图库内容、剪藏正文或本地文件路径。",
+                "提交时会自动附带软件版本与系统版本，不上传图库内容、剪藏正文、本地路径或本地日志。",
             ),
         );
 
@@ -449,7 +410,6 @@ impl AppView {
             .child(div().w_full().child(kind_row))
             .child(desc_block)
             .child(attach_block)
-            .child(div().w_full().child(diag_row))
             .child(privacy);
         if !endpoint_configured {
             form_body = form_body.child(

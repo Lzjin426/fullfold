@@ -1,7 +1,7 @@
-//! 意见反馈：表单模型、校验、日志脱敏、本地追踪存储与可测试的接口抽象。
+//! 意见反馈：表单模型、校验、本地追踪存储与可测试的接口抽象。
 //!
-//! - 客户端只把用户填写的内容、所选截图与（可关闭的）脱敏诊断信息发给反馈 Worker；
-//!   绝不读取或上传图库内容、剪藏正文、本地文件路径；截图原始文件名也不会发送。
+//! - 客户端只把用户填写的内容、所选截图、自动附带的软件版本与系统版本发给反馈 Worker；
+//!   不读取或上传图库内容、剪藏正文、本地文件路径或本地日志；截图原始文件名也不会发送。
 //! - 「我的反馈」只在本机配置目录的 `feedback.json` 保存 Issue 编号与不可猜测的追踪 token，
 //!   不建账号、不建数据库；旧版本无 token 的本地记录安全降级为不可查询提示。
 //! - Worker 地址通过 `FULLFOLD_FEEDBACK_ENDPOINT`（运行期或编译期）配置；未配置时返回
@@ -16,8 +16,6 @@ pub(crate) const TOKEN_HEADER: &str = "X-Feedback-Token";
 pub(crate) const MAX_SCREENSHOTS: usize = 3;
 pub(crate) const MAX_SCREENSHOT_BYTES: usize = 5 * 1024 * 1024;
 pub(crate) const MAX_DESCRIPTION_CHARS: usize = 8000;
-pub(crate) const MAX_DIAGNOSTICS_BYTES: usize = 64 * 1024;
-pub(crate) const MAX_LOG_LINES: usize = 200;
 pub(crate) const MAX_STORED_ISSUES: usize = 50;
 
 pub(crate) const STATUS_RECEIVED_LABEL: &str = "已收到";
@@ -122,10 +120,9 @@ pub(crate) struct CreateFeedbackRequest {
     pub kind: FeedbackKind,
     pub description: String,
     pub screenshots: Vec<Screenshot>,
-    /// 以下三项仅在用户勾选「附带诊断信息」时填充；未勾选时为 `None` 且不上传。
-    pub app_version: Option<String>,
-    pub os_version: Option<String>,
-    pub diagnostics: Option<String>,
+    /// 提交时自动附带的软件版本与操作系统版本（无用户开关，不读取本地日志）。
+    pub app_version: String,
+    pub os_version: String,
 }
 
 /// 本地表单校验错误与对应的 i18n 文案键。
@@ -137,7 +134,6 @@ pub(crate) enum ValidationError {
     ScreenshotEmpty,
     ScreenshotTooLarge,
     ScreenshotInvalid,
-    DiagnosticsTooLarge,
 }
 
 impl ValidationError {
@@ -149,7 +145,6 @@ impl ValidationError {
             Self::ScreenshotEmpty => "所选截图文件为空",
             Self::ScreenshotTooLarge => "单张截图不能超过 5 MB",
             Self::ScreenshotInvalid => "仅支持 PNG、JPEG、WebP 或 GIF 图片",
-            Self::DiagnosticsTooLarge => "诊断日志过长，请稍后重试",
         }
     }
 }
@@ -185,11 +180,6 @@ pub(crate) fn validate_request(request: &CreateFeedbackRequest) -> Result<(), Va
     }
     for shot in &request.screenshots {
         validate_screenshot_bytes(&shot.bytes)?;
-    }
-    if let Some(diagnostics) = &request.diagnostics
-        && diagnostics.len() > MAX_DIAGNOSTICS_BYTES
-    {
-        return Err(ValidationError::DiagnosticsTooLarge);
     }
     Ok(())
 }
@@ -735,11 +725,8 @@ pub(crate) fn configured_endpoint() -> Option<String> {
     resolve_endpoint(None, None)
 }
 
-mod redact;
-pub(crate) use redact::{redact_and_tail_logs, redact_log_line};
-
 mod support;
-pub(crate) use support::{collect_redacted_logs, load_store, preview_png, save_store};
+pub(crate) use support::{load_store, preview_png, save_store};
 
 #[cfg(not(target_family = "wasm"))]
 mod client;

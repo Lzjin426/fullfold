@@ -150,13 +150,6 @@ function enforceRateLimit(
   });
 }
 
-function escapeHtml(raw: string): string {
-  return raw
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
-}
-
 /** 中和 GitHub 提及，避免用户描述触发任意 @ 通知。 */
 function neutralizeMentions(raw: string): string {
   return raw.replace(/@(?=[A-Za-z0-9_./-])/g, "@\u200b");
@@ -183,7 +176,6 @@ function buildIssueBody(
     description: string;
     appVersion: string | null;
     osVersion: string | null;
-    diagnostics: string | null;
   },
   imageUrls: string[],
 ): string {
@@ -191,23 +183,11 @@ function buildIssueBody(
   lines.push(`**反馈类型**：${KIND_LABELS[value.kind] ?? value.kind}`, "");
   const description = neutralizeMentions(neutralizeControlledMarkers(value.description));
   lines.push("### 问题描述", "", description, "");
-  const diagnostics: string[] = [];
-  if (value.appVersion) diagnostics.push(`- 软件版本：${value.appVersion}`);
-  if (value.osVersion) diagnostics.push(`- 系统版本：${value.osVersion}`);
-  if (diagnostics.length > 0) {
-    lines.push("### 诊断信息", "", ...diagnostics, "");
-  }
-  if (value.diagnostics && value.diagnostics.trim().length > 0) {
-    lines.push(
-      "<details>",
-      "<summary>脱敏日志</summary>",
-      "",
-      "<pre>",
-      escapeHtml(value.diagnostics),
-      "</pre>",
-      "</details>",
-      "",
-    );
+  const basics: string[] = [];
+  if (value.appVersion) basics.push(`- 软件版本：${value.appVersion}`);
+  if (value.osVersion) basics.push(`- 系统版本：${value.osVersion}`);
+  if (basics.length > 0) {
+    lines.push("### 基础信息", "", ...basics, "");
   }
   if (imageUrls.length > 0) {
     lines.push("### 截图", "", IMAGE_MARKER_START);

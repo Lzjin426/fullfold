@@ -4,7 +4,6 @@
 export const MAX_DESCRIPTION_CHARS = 8000;
 export const MAX_SCREENSHOTS = 3;
 export const MAX_SCREENSHOT_BYTES = 5 * 1024 * 1024;
-export const MAX_DIAGNOSTICS_BYTES = 64 * 1024;
 // 3 张 5 MiB 截图 + 表单字段与 multipart 边界余量。
 export const MAX_REQUEST_BYTES = 16 * 1024 * 1024;
 

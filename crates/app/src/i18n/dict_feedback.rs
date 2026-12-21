@@ -32,14 +32,9 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("可移除一张后继续拖入", "Remove one to add another"),
     ("截图 {index}", "Screenshot {index}"),
     ("移除截图", "Remove"),
-    ("附带诊断信息", "Attach diagnostics"),
     (
-        "软件版本、系统版本与最近脱敏日志，用于更快定位问题；不含图库内容、剪藏正文或本地路径",
-        "App version, OS version, and recent redacted logs to help diagnose the issue; no library content, clipped text, or local paths",
-    ),
-    (
-        "仅上传你填写的内容、所选截图，以及勾选时附带的脱敏诊断信息；不会上传图库内容、剪藏正文或本地文件路径。",
-        "Only what you type, selected screenshots, and redacted diagnostics when opted in are uploaded; library content, clipped text, and local paths are never uploaded.",
+        "提交时会自动附带软件版本与系统版本，不上传图库内容、剪藏正文、本地路径或本地日志。",
+        "Submitting automatically attaches the app version and OS version; library content, clipped text, local paths, and local logs are never uploaded.",
     ),
     ("提交中…", "Submitting…"),
     ("重新提交", "Submit again"),
@@ -78,10 +73,6 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     (
         "仅支持 PNG、JPEG、WebP 或 GIF 图片",
         "Only PNG, JPEG, WebP, or GIF images are supported",
-    ),
-    (
-        "诊断日志过长，请稍后重试",
-        "Diagnostics log is too long; try again later",
     ),
     (
         "反馈服务暂未配置，暂时无法提交或同步",
