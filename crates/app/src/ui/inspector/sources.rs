@@ -1,36 +1,27 @@
-//! 图库图片出处：右栏展示「出现于 N 篇剪藏」，点击可回到原文对应配图。
-
-use std::path::PathBuf;
+//! 单图信息栏的剪藏出处，按文章计数，保留首个可跳转的配图位置。
 
 use super::*;
 use crate::api::{Item, ResolvedItemSource};
 use crate::palette::inner_border_radius;
 
-impl AppView {
-    /// 单选图片的右栏扩展区：评分 + 出处（非图片或无出处时不占位）。
-    pub(super) fn render_inspector_meta_extras(
-        &mut self,
-        item: &Item,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let has_rating = self.rating_selection().is_some();
-        let sources = self.render_inspector_sources(item, cx);
-        if !has_rating && sources.is_none() {
-            return div().into_any_element();
-        }
-        let mut wrap = v_flex().gap(px(14.));
-        if has_rating {
-            wrap = wrap.child(self.render_inspector_rating(cx));
-        }
-        if let Some(sources) = sources {
-            wrap = wrap.child(sources);
-        }
-        wrap.into_any_element()
+fn visible_articles(
+    mut sources: Vec<ResolvedItemSource>,
+    expanded: bool,
+) -> (Vec<ResolvedItemSource>, usize) {
+    let mut seen = std::collections::HashSet::new();
+    sources.retain(|source| seen.insert(source.article_id.clone()));
+    let remaining = sources.len().saturating_sub(1);
+    if !expanded {
+        sources.truncate(1);
     }
+    (sources, remaining)
+}
 
-    fn render_inspector_sources(
+impl AppView {
+    pub(super) fn render_inspector_sources(
         &mut self,
         item: &Item,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if item.kind != ItemKind::Image || item.sources.is_empty() {
@@ -47,63 +38,46 @@ impl AppView {
             }
             Some(entry) => match entry.result {
                 None => {
-                    section = section.child(section_label(crate::i18n::t("出处"), &p)).child(
-                        div()
-                            .text_size(px(metrics::TEXT_CAPTION))
-                            .text_color(p.text_tertiary)
-                            .child(crate::i18n::t("正在读取出处…")),
-                    );
+                    section = section
+                        .child(section_label(crate::i18n::t("来自剪藏"), &p))
+                        .child(
+                            div()
+                                .text_size(px(metrics::TEXT_CAPTION))
+                                .text_color(p.text_tertiary)
+                                .child(crate::i18n::t("正在读取出处…")),
+                        );
                 }
                 Some(Err(error)) => {
-                    section = section.child(section_label(crate::i18n::t("出处"), &p)).child(
-                        div()
-                            .text_size(px(metrics::TEXT_CAPTION))
-                            .text_color(p.danger)
-                            .child(crate::error_copy::humanize(&error)),
-                    );
+                    section = section
+                        .child(section_label(crate::i18n::t("来自剪藏"), &p))
+                        .child(
+                            div()
+                                .text_size(px(metrics::TEXT_CAPTION))
+                                .text_color(p.danger)
+                                .child(crate::error_copy::humanize(&error)),
+                        );
                 }
                 Some(Ok(list)) if list.is_empty() => {
-                    section = section.child(section_label(crate::i18n::t("出处"), &p)).child(
-                        div()
-                            .text_size(px(metrics::TEXT_CAPTION))
-                            .text_color(p.text_tertiary)
-                            .child(crate::i18n::t("原剪藏已删除，或出处不属于当前资料库")),
-                    );
+                    section = section
+                        .child(section_label(crate::i18n::t("来自剪藏"), &p))
+                        .child(
+                            div()
+                                .text_size(px(metrics::TEXT_CAPTION))
+                                .text_color(p.text_tertiary)
+                                .child(crate::i18n::t("原剪藏已删除，或出处不属于当前资料库")),
+                        );
                 }
                 Some(Ok(list)) => {
-                    let count = list.len();
-                    let mut items: Vec<(ResolvedItemSource, Option<PathBuf>)> = list
-                        .into_iter()
-                        .map(|source| {
-                            let thumb = source
-                                .file_path
-                                .as_deref()
-                                .and_then(|path| self.clip_thumb_for(path, 256));
-                            (source, thumb)
-                        })
-                        .collect();
-                    section = section.child(
-                        h_flex()
-                            .w_full()
-                            .items_center()
-                            .justify_between()
-                            .child(section_label(
-                                crate::i18n::tf(
-                                    "出现于 {count} 篇剪藏",
-                                    &[("count", format!("{count}"))],
-                                )
-                                .as_str(),
-                                &p,
-                            ))
-                            .child(
-                                div()
-                                    .text_size(px(metrics::TEXT_CAPTION))
-                                    .text_color(p.text_tertiary)
-                                    .child(crate::i18n::t("点击回到原文配图")),
-                            ),
-                    );
-                    let mut cards = v_flex().gap(px(metrics::SPACE_6));
-                    for (source, thumb) in items.drain(..) {
+                    let open =
+                        window.use_keyed_state(format!("insp:clips:{}", item.id), cx, |_, _| false);
+                    let expanded = *open.read(cx);
+                    let (articles, remaining) = visible_articles(list, expanded);
+                    section = section.child(section_label(crate::i18n::t("来自剪藏"), &p));
+                    for source in articles {
+                        let thumb = source
+                            .file_path
+                            .as_deref()
+                            .and_then(|path| self.clip_thumb_for(path, 256));
                         let article_id = source.article_id.clone();
                         let dest = source.dest.clone();
                         let site = crate::site_name(source.source_url.as_deref());
@@ -180,14 +154,100 @@ impl AppView {
                             )
                             .child(icon_el(IconName::ArrowUpRight, 13., p.text_tertiary))
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                this.open_clip_image_at(article_id.clone(), dest.clone(), window, cx);
+                                this.open_clip_image_at(
+                                    article_id.clone(),
+                                    dest.clone(),
+                                    window,
+                                    cx,
+                                );
                             }));
-                        cards = cards.child(card);
+                        section = section.child(card);
                     }
-                    section = section.child(cards);
+                    if remaining > 0 {
+                        let label = if expanded {
+                            crate::i18n::t("收起").to_string()
+                        } else {
+                            crate::i18n::tf("另有 {n} 篇剪藏", &[("n", remaining.to_string())])
+                        };
+                        section = section.child(
+                            h_flex()
+                                .id("insp:clips:toggle")
+                                .h(px(metrics::CONTROL_CHIP))
+                                .items_center()
+                                .gap(px(metrics::SPACE_4))
+                                .text_size(px(metrics::TEXT_CAPTION))
+                                .text_color(p.text_secondary)
+                                .hover(|s| s.text_color(p.text))
+                                .cursor_pointer()
+                                .child(icon_el(
+                                    if expanded {
+                                        IconName::ChevronUp
+                                    } else {
+                                        IconName::ChevronDown
+                                    },
+                                    metrics::ICON_INLINE,
+                                    p.text_secondary,
+                                ))
+                                .child(label)
+                                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                                    open.update(cx, |value, _| *value = !*value);
+                                    cx.notify();
+                                })),
+                        );
+                    }
                 }
             },
         }
         Some(section.into_any_element())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ResolvedItemSource, visible_articles};
+
+    fn source(id: &str, dest: &str) -> ResolvedItemSource {
+        ResolvedItemSource {
+            article_id: id.into(),
+            dest: dest.into(),
+            article_title: id.into(),
+            author: None,
+            source_url: None,
+            added_at: 0,
+            published_at: None,
+            index: 1,
+            total: 1,
+            file_path: None,
+        }
+    }
+
+    #[test]
+    fn clip_cards_count_articles_and_preserve_original_jump_targets() {
+        assert_eq!(visible_articles(vec![], false).1, 0);
+        let mut list = vec![source("a", "first"), source("a", "second")];
+        assert_eq!(visible_articles(list.clone(), false).1, 0);
+        list.extend([source("b", "other"), source("c", "last")]);
+        let (closed, extra) = visible_articles(list.clone(), false);
+        assert_eq!(
+            (closed.len(), extra, closed[0].dest.as_str()),
+            (1, 2, "first")
+        );
+        let (open, extra) = visible_articles(list, true);
+        assert_eq!(extra, 2);
+        assert_eq!(
+            open.iter()
+                .map(|s| (s.article_id.as_str(), s.dest.as_str()))
+                .collect::<Vec<_>>(),
+            [("a", "first"), ("b", "other"), ("c", "last")]
+        );
+    }
+
+    #[test]
+    fn links_follow_actions_and_do_not_gate_more() {
+        let panel = include_str!("image_panel.rs");
+        let at = |needle| panel.find(needle).unwrap();
+        assert!(at("self.render_image_actions(") < at("self.render_inspector_sources("));
+        assert!(at("self.render_inspector_sources(") < at("self.render_folders_section("));
+        assert!(!include_str!("meta_more.rs").contains("sources"));
     }
 }

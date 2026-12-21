@@ -1,20 +1,18 @@
-//! 主图库单图信息栏「更多」折叠（评分 / 出处 / EXIF 默认收起）。
+//! 主图库单图信息栏「更多」折叠（评分 / EXIF 默认收起）。
 //! 复用既有只读控件与数据，不改外部只读信息栏。
 
 use super::*;
-use crate::api::Item;
 
 impl AppView {
     pub(super) fn render_inspector_meta_more(
         &mut self,
-        item: &Item,
         exif: &Exif,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let p = self.palette;
-        let has_meta = self.rating_selection().is_some() || !item.sources.is_empty();
+        let has_rating = self.rating_selection().is_some();
         let has_exif = exif_has_any(exif);
-        if !has_meta && !has_exif {
+        if !has_rating && !has_exif {
             return None;
         }
         let key = "insp:more-info";
@@ -52,8 +50,8 @@ impl AppView {
                     })),
             );
         if open {
-            if has_meta {
-                more = more.child(self.render_inspector_meta_extras(item, cx));
+            if has_rating {
+                more = more.child(self.render_inspector_rating(cx));
             }
             if let Some(exif_sec) = self.render_exif_section(exif, cx) {
                 more = more.child(exif_sec);

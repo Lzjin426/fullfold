@@ -499,7 +499,9 @@ impl AppView {
             col = col.child(self.render_tags_section(false, window, cx));
             col = col.child(self.render_folders_section(false, window, cx));
         }
-        col = col.child(self.render_inspector_meta_extras(&item, cx));
+        if self.rating_selection().is_some() {
+            col = col.child(self.render_inspector_rating(cx));
+        }
 
         // 详细信息卡片（文章 / 视频 / 图片 各自一套字段，互不串味）
         if item.kind == crate::api::ItemKind::Article {
