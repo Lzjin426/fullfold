@@ -1328,6 +1328,88 @@ fn t15_keymap_scopes_forbid_destructive_commands_outside_allowed() {
     .is_none());
 }
 
+// T15b —— macOS 多修饰键 ⌃⌘F 只归窗口全屏，不得泄漏到全局 ⌘F 查找。
+#[test]
+fn t15b_macos_ctrl_cmd_fullscreen_only_hits_window_scope() {
+    let overrides = empty_overrides();
+    let mac_caps = crate::platform::PlatformCaps::for_platform(true, false);
+    let ctrl_cmd_f = KeyMods {
+        control: true,
+        platform: true,
+        ..Default::default()
+    };
+    let cmd_f = KeyMods {
+        platform: true,
+        ..Default::default()
+    };
+    // 真实 macOS 键位：Window 作用域仍正常命中全屏。
+    assert_eq!(
+        crate::keymap::window_command("f", ctrl_cmd_f, mac_caps, &overrides),
+        Some("window.fullscreen")
+    );
+    // 全局 ⌘F 保持命中，但多出的 ⌃ 必须拒绝。
+    assert_eq!(
+        matched_command_in(KeyScope::Library, "f", cmd_f, true, &overrides).map(|s| s.id),
+        Some("search.find")
+    );
+    for scope in [
+        KeyScope::Library,
+        KeyScope::Reader,
+        KeyScope::Preview,
+        KeyScope::ReadOnlyGallery(ReadOnlySource::Quiet),
+        KeyScope::TextEntry(TextEntryOwner::TopSearch),
+        KeyScope::Overlay(crate::app::key_scope::OverlayKind::Menu),
+        KeyScope::Blocked(crate::app::key_scope::BlockKind::Dialog),
+    ] {
+        assert_eq!(
+            matched_command_in(scope, "f", ctrl_cmd_f, true, &overrides).map(|s| s.id),
+            None,
+            "scope={scope:?}"
+        );
+    }
+    // 同类多修饰键组合（⌃⌘K / ⌃⌘⌥V）同样不得泄漏进全局绑定。
+    assert!(matched_command_in(
+        KeyScope::Library,
+        "k",
+        KeyMods {
+            control: true,
+            platform: true,
+            ..Default::default()
+        },
+        true,
+        &overrides
+    )
+    .is_none());
+    assert!(matched_command_in(
+        KeyScope::Library,
+        "v",
+        KeyMods {
+            control: true,
+            platform: true,
+            alt: true,
+            ..Default::default()
+        },
+        true,
+        &overrides
+    )
+    .is_none());
+    // Windows 语义下 Ctrl+F 仍命中全局查找，不被 macOS 规则误伤。
+    assert_eq!(
+        matched_command_in(
+            KeyScope::Library,
+            "f",
+            KeyMods {
+                control: true,
+                ..Default::default()
+            },
+            false,
+            &overrides
+        )
+        .map(|s| s.id),
+        Some("search.find")
+    );
+}
+
 // T16 —— Esc 逐层只退最顶层；输入法组字态 Esc 不关层不提交。
 #[test]
 fn t16_esc_layering_matrix() {

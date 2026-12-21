@@ -177,6 +177,10 @@ impl AppView {
         let outer_bg = crate::palette::web_glass_panel(&p);
         #[cfg(not(target_family = "wasm"))]
         let outer_bg = crate::palette::glass_panel(&p, fullscreen);
+        #[cfg(target_family = "wasm")]
+        let glass_surface = true;
+        #[cfg(not(target_family = "wasm"))]
+        let glass_surface = crate::palette::glass_enabled() && !fullscreen;
         let mut outer = v_flex()
             .relative()
             .w(px(width))
@@ -187,7 +191,10 @@ impl AppView {
                 d.border_t_1()
                     .border_color(crate::palette::glass_highlight(&p))
             })
-            .when(width > 1.0, |d| d.border_r_1().border_color(crate::ui::shared::pill::sidebar_edge(&p)))
+            .when(width > 1.0, |d| {
+                d.border_r_1()
+                    .border_color(crate::ui::shared::pill::sidebar_edge(&p, glass_surface))
+            })
             .overflow_hidden();
 
         if width < 1.0 {
