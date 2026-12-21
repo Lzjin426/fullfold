@@ -122,8 +122,8 @@ pub(crate) const CLIP_PAD_X: f32 = 12.0;
 pub(crate) const CLIP_CARD_GAP: f32 = 12.0;
 /// 剪藏卡片右侧留 1px 抗锯齿余量，选中态 1px 描边不被滚动容器裁掉。
 pub(crate) const CLIP_CARD_EDGE_GUTTER: f32 = 1.0;
-/// macOS 红绿灯右侧水平安全区（x=16 起点 + 52px 宽度 + 16px 对称留白）
-pub(crate) const MAC_TRAFFIC_LIGHT_SAFE_W: f32 = 84.0;
+/// macOS 红绿灯右侧水平安全区（macOS 26 液态玻璃 14pt 红绿灯收起侧栏间距）
+pub(crate) const MAC_TRAFFIC_LIGHT_SAFE_W: f32 = 92.0;
 pub(crate) const INSPECTOR_W: f32 =
     fullfold_core::config::typography::INSPECTOR_WIDTH_DEFAULT as f32;
 /// Windows/Linux 自绘窗口控制区预留宽度（3 × 36px + 分组线与留白）。

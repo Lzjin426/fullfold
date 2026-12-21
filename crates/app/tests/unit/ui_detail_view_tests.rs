@@ -68,8 +68,8 @@ fn detail_toolbar_avoids_window_controls() {
     // Windows：检查器收起时右侧必须让出 124px 窗口控制区；展开后内容已避开。
     assert_eq!(detail_toolbar_pads(false, true, 0.0, false), (14.0, 124.0));
     assert_eq!(detail_toolbar_pads(false, true, 224.0, true), (14.0, 14.0));
-    // macOS：侧栏收起时红绿灯侵入左侧，安全区为 84px；展开后至少 14px。
-    assert_eq!(detail_toolbar_pads(true, false, 0.0, false), (84.0, 14.0));
+    // macOS：侧栏收起时红绿灯侵入左侧，安全区为 92px（macOS 26 液态玻璃）；展开后至少 14px。
+    assert_eq!(detail_toolbar_pads(true, false, 0.0, false), (92.0, 14.0));
     assert_eq!(detail_toolbar_pads(true, false, 224.0, true), (14.0, 14.0));
     // 网页演示：沿用 macOS 左上角圆点，右上角没有窗口控制按钮，右侧不避让。
     assert_eq!(detail_toolbar_pads(false, false, 0.0, false), (14.0, 14.0));

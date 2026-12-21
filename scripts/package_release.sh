@@ -31,6 +31,8 @@ BUILD_PROFILE="${FULLFOLD_BUILD_PROFILE:-dist}"
 # 正式发包固定正式版身份：即使本机 shell 里留着 FULLFOLD_DEV_EDITION=1，
 # 打出来的 dmg/app 也必须是 Fullfold（不是 Fullfold Dev）。开发版走 scripts/build_app.sh。
 export FULLFOLD_DEV_EDITION=0
+# macOS 正式包最低系统版本固定 13.0（与 release.yml / build_app.sh 保持一致）。
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.0}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -137,6 +139,16 @@ fi
 
 # 2. Package macOS .app + .dmg — 桌面独立入口，不读取也不要求扩展版本。
 if [[ "$ONLY_APP" -eq 1 && "$OS" == "Darwin" ]]; then
+  # 构建门禁（仅在 macOS 桌面打包路径触发）：SDK >= 26 且产物 minos == 13.0。
+  if ! sdk_version="$(xcrun --show-sdk-version 2>/dev/null)"; then
+    echo "Cannot read macOS SDK version via xcrun --show-sdk-version" >&2
+    exit 1
+  fi
+  if ! python3 "$ROOT_DIR/scripts/macos_release_gate.py" --check-sdk "$sdk_version"; then
+    exit 1
+  fi
+  echo "==> macOS SDK ${sdk_version}"
+
   if [[ "$SKIP_BUILD" -eq 0 ]]; then
     echo "==> Building Fullfold desktop and fullfold-cli binaries (profile=${BUILD_PROFILE}, ${RUST_TARGET:-host})..."
     if [[ -n "$RUST_TARGET" ]]; then
@@ -168,6 +180,18 @@ if [[ "$ONLY_APP" -eq 1 && "$OS" == "Darwin" ]]; then
     echo "Missing macOS icon at ${ICNS_PATH}" >&2
     exit 1
   fi
+
+  for bin_check in "fullfold:${BIN_PATH}" "fullfold-cli:${CLI_BIN_PATH}"; do
+    bin_label="${bin_check%%:*}"
+    bin_path="${bin_check#*:}"
+    if ! otool_output="$(otool -l "$bin_path" 2>/dev/null)"; then
+      echo "Cannot read load commands via otool -l: ${bin_path}" >&2
+      exit 1
+    fi
+    if ! printf '%s\n' "$otool_output" | python3 "$ROOT_DIR/scripts/macos_release_gate.py" --check-minos "$bin_label"; then
+      exit 1
+    fi
+  done
 
   DMG_ROOT="${STAGE_DIR}/dmg-root"
   APP_DIR="${DMG_ROOT}/Fullfold.app"

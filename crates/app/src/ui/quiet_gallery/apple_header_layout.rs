@@ -235,8 +235,11 @@ mod tests {
                     if collapsed && w < 1040.0 {
                         continue;
                     }
-                    let (left_pad, right_pad) =
-                        if collapsed { (84.0, 16.0) } else { (16.0, 16.0) };
+                    let (left_pad, right_pad) = if collapsed {
+                        (crate::MAC_TRAFFIC_LIGHT_SAFE_W, 16.0)
+                    } else {
+                        (16.0, 16.0)
+                    };
                     for &limited in &[false, true] {
                         // 512px 以下仅存在极端拖宽侧栏 + 信息栏的理论组合；Limited 组合
                         // 从 512px 起纳入零溢出与最小面包屑断言。
