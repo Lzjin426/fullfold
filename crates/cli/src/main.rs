@@ -71,7 +71,7 @@ fn run(argv: Vec<String>) -> Result<()> {
     #[cfg(fullfold_dev_edition)]
     if command == "dev-samples" {
         let settings = settings::load(globals.config.as_deref());
-        let library = commands::open_library(globals.library, &settings)?;
+        let library = commands::open_library(globals.library, &settings, false)?;
         return dev_samples_command::run(command_args, &library, globals.json);
     }
     let settings = settings::load(globals.config.as_deref());
@@ -79,7 +79,8 @@ fn run(argv: Vec<String>) -> Result<()> {
     if !settings.cli_enabled {
         return Err(CliError::Disabled);
     }
-    let backend = commands::open_library(globals.library, &settings)?;
+    let read_only = commands::library_read_only(&command, &command_args);
+    let backend = commands::open_library(globals.library, &settings, read_only)?;
     commands::run(&command, command_args, &backend, globals.json)
 }
 

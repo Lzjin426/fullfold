@@ -548,10 +548,12 @@ pub(crate) fn write_item_json(item_dir: &Path, item: &ItemJson) -> Result<()> {
 }
 
 /// `library.json`；文件夹树与各空间手动创建的标签也放这里，删掉索引仍能恢复。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct LibraryJson {
     #[serde(default = "default_library_schema")]
     pub schema_version: u32,
+    #[serde(default)]
+    pub revision: u64,
     pub id: String,
     pub name: String,
     #[serde(default)]
@@ -560,6 +562,8 @@ pub(crate) struct LibraryJson {
     pub clip_tags: Vec<String>,
     #[serde(default)]
     pub gallery_tags: Vec<String>,
+    #[serde(flatten, default)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 fn default_library_schema() -> u32 {
@@ -567,7 +571,7 @@ fn default_library_schema() -> u32 {
 }
 
 /// 文件夹元数据；`parent` 为空表示根级；`scope` 隔离剪藏与图库文件夹。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct FolderRecord {
     pub id: FolderId,
     pub name: String,
@@ -578,6 +582,8 @@ pub(crate) struct FolderRecord {
     /// 自定义图标颜色 `#RRGGBB`；`None` 表示默认石板灰。
     #[serde(default)]
     pub color: Option<String>,
+    #[serde(flatten, default)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 impl LibraryJson {
@@ -590,6 +596,7 @@ impl LibraryJson {
             .to_string();
         Self {
             schema_version: LIBRARY_SCHEMA_VERSION,
+            revision: 0,
             id: new_id("lib"),
             name: name
                 .filter(|name| !name.trim().is_empty())
@@ -597,6 +604,7 @@ impl LibraryJson {
             folders: Vec::new(),
             clip_tags: Vec::new(),
             gallery_tags: Vec::new(),
+            extra: Default::default(),
         }
     }
 
@@ -719,11 +727,6 @@ pub(crate) fn read_library(path: &Path) -> Result<LibraryJson> {
         }
     }
     Ok(library)
-}
-
-/// 原子写 `library.json`。
-pub(crate) fn write_library(path: &Path, library: &LibraryJson) -> Result<()> {
-    atomic_write_json(path, library)
 }
 
 /// 删除条目时更新 `deleted_at` 的辅助函数。

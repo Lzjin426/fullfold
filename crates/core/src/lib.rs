@@ -56,6 +56,8 @@ mod clip_images;
 #[cfg(not(target_family = "wasm"))]
 mod index;
 #[cfg(not(target_family = "wasm"))]
+mod library_txn;
+#[cfg(not(target_family = "wasm"))]
 mod live_photo;
 #[cfg(not(target_family = "wasm"))]
 mod meta;
@@ -71,6 +73,8 @@ mod quiet_md;
 mod render;
 #[cfg(not(target_family = "wasm"))]
 mod snapshot;
+#[cfg(not(target_family = "wasm"))]
+mod staging;
 #[cfg(not(target_family = "wasm"))]
 mod thumb;
 #[cfg(not(target_family = "wasm"))]

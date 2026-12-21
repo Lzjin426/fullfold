@@ -45,7 +45,8 @@ use crate::backend::Fullfold;
 #[cfg(not(target_family = "wasm"))]
 use crate::model::{ItemJson, effective_videos, read_item_json, write_item_json};
 #[cfg(not(target_family = "wasm"))]
-use crate::util::{atomic_write, item_dir, move_dir, ms_to_rfc3339, new_id, now_ms, rfc3339_to_ms, STAGING_DIR};
+use crate::staging::StagedItem;
+use crate::util::{atomic_write, item_dir, ms_to_rfc3339, new_id, now_ms, rfc3339_to_ms};
 #[cfg(not(target_family = "wasm"))]
 use crate::{article, capture};
 
@@ -372,7 +373,6 @@ impl Fullfold {
             .and_then(rfc3339_to_ms)
             .unwrap_or_else(now_ms);
         let id = new_id("cap");
-        let staging = self.meta_path().join(STAGING_DIR).join(&id);
         let final_dir = item_dir(self.root(), added_at, &id);
         let (cover, width, height, palette) = match &poster {
             Some(poster) => (
@@ -459,9 +459,11 @@ impl Fullfold {
 
         // 联网取封面已在上面完成；从这里开始才进入图库写锁，写盘 + 索引一并串行。
         let _guard = self.write_guard()?;
+        let staged = StagedItem::new(self.meta_path(), &id, "video-capture")?;
         let was_dirty = self.mark_dirty()?;
         let mut moved = false;
         let result = (|| -> crate::api::Result<()> {
+            let staging = staged.payload();
             std::fs::create_dir_all(staging.join("files"))?;
             if let Some(poster) = &poster {
                 atomic_write(
@@ -469,7 +471,7 @@ impl Fullfold {
                     &poster.bytes,
                 )?;
             }
-            write_item_json(&staging, &item)?;
+            write_item_json(staging, &item)?;
             if let Some(parent) = final_dir.parent() {
                 std::fs::create_dir_all(parent)?;
             }
@@ -479,14 +481,13 @@ impl Fullfold {
                     final_dir.display()
                 )));
             }
-            move_dir(&staging, &final_dir)?;
+            staged.publish(&final_dir)?;
             moved = true;
             self.db()?.upsert(&item, false, None)?;
             Ok(())
         })();
 
         if result.is_err() {
-            let _ = std::fs::remove_dir_all(&staging);
             if moved {
                 let _ = std::fs::remove_dir_all(&final_dir);
             }
