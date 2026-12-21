@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SQLite FTS5 中文全文检索实战 · 层间 Between Layers</title>
+<style>
+  :root { --paper:#F8F8F6; --ink:#1D1F1E; --muted:#767B78; --accent:#0F766E; --line:#E4E4DF; --code:#F1F1EC; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--paper); color:var(--ink);
+    font-family:"PingFang SC","Noto Sans SC","Helvetica Neue",sans-serif; line-height:1.78; }
+  .wrap { max-width:740px; margin:0 auto; padding:66px 28px 94px; }
+  .brand { font-size:12px; letter-spacing:.18em; color:var(--accent); text-transform:uppercase; }
+  h1 { font-size:36px; line-height:1.32; margin:18px 0 10px; }
+  .meta { color:var(--muted); font-size:13.5px; margin-bottom:30px; }
+  h2 { font-size:21px; margin:40px 0 12px; }
+  p { font-size:16.5px; margin:0 0 18px; }
+  blockquote { margin:26px 0; padding:16px 20px; background:#EDF3F1; border-left:3px solid var(--accent);
+    border-radius:0 10px 10px 0; color:#31463F; font-size:16px; }
+  pre { margin:20px 0; padding:16px 18px; background:var(--code); border:1px solid var(--line);
+    border-radius:10px; overflow:auto; }
+  code { font-family:"SF Mono","JetBrains Mono",Menlo,monospace; font-size:13px; color:#284B44; }
+  table { width:100%; border-collapse:collapse; margin:20px 0; font-size:14.5px; background:#FFF; }
+  th,td { padding:9px 12px; border-bottom:1px solid var(--line); text-align:left; }
+  th { color:var(--muted); font-weight:600; }
+  td:last-child, th:last-child { text-align:right; font-variant-numeric:tabular-nums; }
+  ol,ul { padding-left:1.4em; }
+  li { margin:8px 0; }
+  .end { margin-top:52px; padding-top:18px; border-top:1px solid var(--line); color:var(--muted); font-size:12.5px; }
+</style>
+  <link rel="icon" href="data:," />
+</head>
+<body>
+<div class="wrap">
+  <div class="brand">层间 · 工程手记</div>
+  <h1>SQLite FTS5 中文全文检索实战：毫秒级查询的索引设计</h1>
+  <div class="meta">何束 · 2026-11-05 · 阅读约 10 分钟</div>
+  <p>本地优先的软件，迟早会走到这一步：数据都在本机，用户却开始抱怨“搜不到”。</p>
+  <p>给中文做全文检索，第一反应往往是“上 Elasticsearch”。但那意味着一个后台服务、一份额外的内存占用，以及一个随时可能不同步的索引。</p>
+  <h2>为什么不用默认分词</h2>
+  <p>FTS5 默认按空格切词，对中文几乎无效。我最终选了 trigram：不需要维护用户词典，也能覆盖“模糊子串”的查询习惯。</p>
+  <pre><code>CREATE VIRTUAL TABLE docs_fts USING fts5(
+  title, body,
+  tokenize = 'trigram',
+  content = 'docs',
+  content_rowid = 'id'
+);</code></pre>
+  <h2>索引是副表，真相源在文件</h2>
+  <ol>
+    <li>真相源：磁盘上的文件与元数据；</li>
+    <li>索引库：SQLite + FTS5，只做查询加速；</li>
+    <li>一致性：索引可以随时删除重建。</li>
+  </ol>
+  <pre><code>DELETE FROM docs_fts WHERE rowid = (
+  SELECT rowid FROM body_rows WHERE item_id = ?
+);</code></pre>
+  <h2>性能数据</h2>
+  <table>
+    <tr><th>场景</th><th>耗时</th></tr>
+    <tr><td>建索引（全量 10 万篇）</td><td>142 s</td></tr>
+    <tr><td>增量写入 1 篇</td><td>6 ms</td></tr>
+    <tr><td>三字词查询</td><td>4.1 ms</td></tr>
+    <tr><td>四字词查询</td><td>1.8 ms</td></tr>
+    <tr><td>两字词回退 LIKE</td><td>62 ms</td></tr>
+  </table>
+  <blockquote>好的索引设计，是让 90% 的查询在 10 毫秒内结束，而不是让最坏的查询快 10%。</blockquote>
+  <h2>维护索引的三个纪律</h2>
+  <ol>
+    <li><strong>批量写入要包事务；</strong></li>
+    <li><strong>定期 optimize；</strong></li>
+    <li><strong>把重建做成常态。</strong></li>
+  </ol>
+  <p>想清楚分词与索引体积的取舍，SQLite 就能把“毫秒级检索”这件小事，稳稳地留在用户自己的电脑上。</p>
+  <div class="end">层间 Between Layers · 独立软件的技术底稿</div>
+</div>
+</body>
+</html>

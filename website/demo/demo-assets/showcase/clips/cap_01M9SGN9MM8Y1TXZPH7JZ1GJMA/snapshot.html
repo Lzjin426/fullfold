@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rust 与 GPU 渲染管线 · 层间 Between Layers</title>
+<style>
+  :root { --bg:#0E1116; --panel:#151A22; --ink:#E7ECF3; --muted:#93A0B4; --accent:#5B8CFF; --line:#232B38; --code:#0A0D12; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink);
+    font-family:"SF Pro Text","PingFang SC","Helvetica Neue",sans-serif; line-height:1.75; }
+  .wrap { max-width:760px; margin:0 auto; padding:70px 28px 96px; }
+  .brand { display:flex; gap:10px; align-items:center; color:var(--muted); font-size:13px; }
+  .brand i { width:8px; height:8px; border-radius:2px; background:var(--accent); display:inline-block; }
+  h1 { font-size:38px; line-height:1.3; margin:22px 0 10px; letter-spacing:-.01em; }
+  .meta { color:var(--muted); font-size:13.5px; margin-bottom:32px; }
+  .hero { width:100%; border-radius:14px; display:block; margin-bottom:36px; opacity:.92; }
+  h2 { font-size:22px; margin:42px 0 12px; }
+  p { font-size:16.5px; color:#C9D2DF; margin:0 0 18px; }
+  blockquote { margin:26px 0; padding:16px 20px; border-left:3px solid var(--accent);
+    background:#121826; border-radius:0 10px 10px 0; color:#AFC4EA; }
+  .math { margin:22px 0; padding:18px 20px; background:var(--panel); border:1px solid var(--line);
+    border-radius:10px; text-align:center; font-family:"STIX Two Math","Times New Roman",serif;
+    font-size:19px; color:#DCE6F8; }
+  pre { margin:22px 0; padding:18px 20px; background:var(--code); border:1px solid var(--line);
+    border-radius:10px; overflow:auto; }
+  code { font-family:"SF Mono","JetBrains Mono",Menlo,monospace; font-size:13.5px; color:#B8C7E0; }
+  table { width:100%; border-collapse:collapse; margin:22px 0; font-size:14.5px; }
+  th,td { text-align:left; padding:10px 12px; border-bottom:1px solid var(--line); }
+  th { color:var(--muted); font-weight:600; }
+  td:last-child, th:last-child { text-align:right; }
+  .end { margin-top:52px; padding-top:20px; border-top:1px solid var(--line); color:var(--muted); font-size:12.5px; }
+</style>
+  <link rel="icon" href="data:," />
+</head>
+<body>
+<div class="wrap">
+  <div class="brand"><i></i>层间 Between Layers · 工程</div>
+  <h1>Rust 与 GPU 渲染管线：120Hz 原生桌面界面是如何做到 8ms 一帧的</h1>
+  <div class="meta">周沂 · 2026-11-24 · 阅读约 11 分钟</div>
+  <img class="hero" src="cover.webp" alt="深蓝渐变">
+  <p>很少有人用“预算”这个词来描述界面。我们更习惯说“优化”：哪里慢就优化哪里。但优化是匮乏的策略——你永远不知道够不够。</p>
+  <h2>一帧只有 8.33 毫秒</h2>
+  <p>120Hz 的刷新间隔是固定值。假设显示器每 8.33ms 向你要一张新画面，那么一帧的全部工作必须在此之内完成：</p>
+  <div class="math">T<sub>frame</sub> = 1000 / 120 ≈ 8.33 ms</div>
+  <p>扣掉系统合成与垂直同步的预留，真正的应用侧预算通常更紧，约 6.5ms。这不是一个可以“大概”的数字。</p>
+  <blockquote>先做预算，再谈优化：没有帧预算的渲染优化，都是凭感觉改代码。</blockquote>
+  <h2>预算表怎么分</h2>
+  <table>
+    <tr><th>阶段</th><th>预算</th></tr>
+    <tr><td>输入与状态更新</td><td>1.0 ms</td></tr>
+    <tr><td>布局（只重排脏节点）</td><td>1.5 ms</td></tr>
+    <tr><td>绘制命令生成（批处理）</td><td>2.0 ms</td></tr>
+    <tr><td>GPU 提交与呈现</td><td>2.0 ms</td></tr>
+  </table>
+  <h2>让预算落地的三个结构</h2>
+  <p><strong>脏区域传播</strong>让布局开销只与变化的节点有关；<strong>图元批处理</strong>把 draw call 从四位数降到两位数；<strong>GPU 与 CPU 解耦</strong>让偶发的 CPU 抖动不至于直接掉帧。</p>
+  <pre><code>pub fn build_frame(&amp;mut self, dirty: DirtySet) -&gt; FrameCommands {
+    let mut batch = PrimitiveBatch::with_capacity(self.estimate(&amp;dirty));
+    for node in self.tree.iter_dirty_visible(&amp;dirty) {
+        let layout = self.layout.recompute(node, &amp;self.viewport);
+        batch.push(layout, self.style.resolve(node));
+    }
+    let commands = batch.coalesce(self.atlas);
+    debug_assert!(commands.estimated_gpu_us() &lt;= self.budget.gpu_us);
+    commands
+}</code></pre>
+  <blockquote>真正的 120Hz，不是显示器刷新率，而是每一帧都能按时交付的确定性。</blockquote>
+  <p>确定性的 8ms，远好于平均 4ms、偶尔 30ms 的“看起来很快”。</p>
+  <div class="end">层间 Between Layers · 写给愿意较真的工程师</div>
+</div>
+</body>
+</html>

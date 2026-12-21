@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Local-First Software · Lumen Essays</title>
+<style>
+  :root { --paper:#FCFBF8; --ink:#20211F; --muted:#7C7F79; --accent:#3E5C4B; --line:#E8E6DF; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--paper); color:var(--ink);
+    font-family:"Iowan Old Style","Palatino","Songti SC",Georgia,serif; line-height:1.78; }
+  .wrap { max-width:700px; margin:0 auto; padding:80px 28px 100px; }
+  .brand { font-family:"Avenir Next","Helvetica Neue",sans-serif; font-size:12px;
+    letter-spacing:.22em; text-transform:uppercase; color:var(--accent); }
+  h1 { font-size:42px; line-height:1.2; margin:20px 0 12px; font-weight:600; }
+  .sub { color:var(--muted); font-size:15px; font-style:italic; margin-bottom:34px; }
+  .hero { width:100%; border-radius:10px; display:block; margin:0 0 40px; }
+  h2 { font-size:23px; margin:44px 0 14px; font-weight:600; }
+  p { font-size:17.5px; margin:0 0 18px; }
+  blockquote { margin:28px 0; padding:6px 0 6px 22px; border-left:2px solid var(--accent);
+    color:#3A4A41; font-style:italic; font-size:18px; }
+  ol,ul { padding-left:1.5em; }
+  li { margin:9px 0; }
+  .cn { color:#6C6F68; font-size:15px; font-style:normal; }
+  .end { margin-top:60px; padding-top:18px; border-top:1px solid var(--line);
+    color:var(--muted); font-size:12.5px; font-family:"Avenir Next",sans-serif; letter-spacing:.04em; }
+</style>
+  <link rel="icon" href="data:," />
+</head>
+<body>
+<div class="wrap">
+  <div class="brand">Lumen Essays</div>
+  <h1>Local-First Software: You Own Your Data, in spite of the Cloud</h1>
+  <div class="sub">by Wren Alder · October 2026 · 10 min read</div>
+  <img class="hero" src="cover.webp" alt="deep blue marbled texture">
+  <p>There is a quiet assumption buried in almost every app we use today: the canonical copy of your work lives on someone else's computer.</p>
+  <p>It is an odd arrangement when you say it out loud. You wrote the note. You took the photo. Yet you are asking a server for permission to see it again.</p>
+  <h2>The three promises of cloud software</h2>
+  <ol>
+    <li><strong>Your data will be everywhere.</strong> True — as long as there is a network, a login, and a company.</li>
+    <li><strong>Your data will be safe.</strong> Backups and replication are genuinely hard to do alone.</li>
+    <li><strong>Your data will be yours.</strong> This is the promise that quietly expired.</li>
+  </ol>
+  <blockquote>A file you cannot open without permission is not a memory. It is a subscription.</blockquote>
+  <h2>What local-first actually means</h2>
+  <p>The primary copy lives where you are. Sync is an enhancement, not a precondition.</p>
+  <blockquote>The copy on your desk should be the real one; the cloud should be the reunion, not the residence.</blockquote>
+  <p class="cn">（中文批注：你桌上的副本才是真身；云端只负责久别重逢，不负责长期居住。）</p>
+  <ul>
+    <li><strong>Offline by default.</strong> Every feature works with the network unplugged.</li>
+    <li><strong>Instant interaction.</strong> Reads and writes hit local storage first.</li>
+    <li><strong>Multi-device, eventually.</strong> Sync happens when it can, converges when it must.</li>
+    <li><strong>Longevity.</strong> The data outlives the application that created it.</li>
+  </ul>
+  <h2>The hard part is convergence, not storage</h2>
+  <p>Storing data locally is easy. The interesting engineering is reconciliation: two devices edit the same paragraph on a plane and a train, and both come home. A system that can merge offline edits is a system that never holds your work hostage for a connection.</p>
+  <h2>A practical test</h2>
+  <ol>
+    <li>Turn off Wi-Fi. Can I still create, edit, search, and export?</li>
+    <li>Quit the app. Is the data still readable by a plain text editor?</li>
+    <li>Delete my account. Does anything I care about remain on disk?</li>
+    <li>Come back in ten years. Which of these files will still open?</li>
+  </ol>
+  <h2>Why this matters beyond software</h2>
+  <p>Local-first is not nostalgia for the desktop era. It is a way to make memory compound instead of evaporate. The cloud is wonderful for what it is: a reunion service for copies. Keep the original at home.</p>
+  <div class="end">Lumen Essays · On tools, memory and quiet software</div>
+</div>
+</body>
+</html>

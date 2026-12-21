@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import functools
+import hashlib
 import json
 import re
 import subprocess
@@ -1198,16 +1199,41 @@ def check_duplicated_patterns(rel_path: str, text: str, ratchet: dict) -> list[s
     return problems
 
 
+# 仅保留 9a7b6176 的公开试玩快照。清单自身也锁定，禁止自动纳入本地构建产物。
+SITE_MANIFEST = "release/website-9a7b6176.json"
+SITE_DIGEST = "dc9bf70e057a43f6a6477aa90ba7830b5942a7286b1fd9c62932451ea943596d"
+
+
+def asset_problems(path: str, blob: bytes | None, pins: dict[str, str]) -> list[str]:
+    problems = check_forbidden_path(path)
+    pinned = path in pins and (
+        path.startswith("website/demo/") or path == "website/media/aegean.mp4"
+    )
+    verified = pinned and blob is not None and hashlib.sha256(blob).hexdigest() == pins[path]
+    if pinned and not verified:
+        problems.append("官网快照与 9a7b6176 的 SHA256 不符")
+    if verified and path.startswith("website/demo/"):
+        problems.remove("禁入目录：website/demo/")
+    if blob and len(blob) > MAX_FILE_BYTES and path not in BIG_FILE_ALLOW and not verified:
+        problems.append(f"大文件：{len(blob) / 1024 / 1024:.2f} MB > 1 MB")
+    return problems
+
+
 def scan(source: WorkTree | Index, report: Report) -> int:
     ratchet = load_ratchet(source, report)
+    manifest = source.blob(SITE_MANIFEST) or b""
+    pins = {}
+    if hashlib.sha256(manifest).hexdigest() == SITE_DIGEST:
+        pins = json.loads(manifest)
+        for missing in sorted(pins.keys() - set(source.files)):
+            report.add(missing, "缺少官网快照文件")
+    else:
+        report.add(SITE_MANIFEST, "官网快照清单缺失或已改变")
     for rel_path in source.files:
-        report.extend(rel_path, check_forbidden_path(rel_path))
-
         blob = source.blob(rel_path)
+        report.extend(rel_path, asset_problems(rel_path, blob, pins))
         if blob is None:
             continue
-        if len(blob) > MAX_FILE_BYTES and rel_path not in BIG_FILE_ALLOW:
-            report.add(rel_path, f"大文件：{len(blob) / 1024 / 1024:.2f} MB > 1 MB")
 
         target_name = rel_path.rsplit("/", 1)[-1]
         if rel_path == SELF_REL or target_name == "package-lock.json":
@@ -1326,6 +1352,17 @@ def self_test() -> int:
 
     def has(fn, sample: str, *args: str) -> bool:  # type: ignore[no-untyped-def]
         return bool(fn(sample, *args))
+
+    demo = "website/demo/index.html"
+    video = "website/media/aegean.mp4"
+    large = b"x" * (MAX_FILE_BYTES + 1)
+    pins = {demo: hashlib.sha256(b"demo").hexdigest(), video: hashlib.sha256(large).hexdigest()}
+    expect("放行已核验试玩文件", not asset_problems(demo, b"demo", pins))
+    expect("放行已核验官网视频", not asset_problems(video, large, pins))
+    expect("拒绝篡改试玩文件", bool(asset_problems(demo, b"edit", pins)))
+    expect("拒绝截短视频", bool(asset_problems(video, b"x", pins)))
+    expect("拒绝额外试玩文件", bool(asset_problems("website/demo/new.js", b"demo", pins)))
+    expect("拒绝其他大文件", bool(asset_problems("website/media/new.mp4", large, pins)))
 
     good_win = "C:" + "\\Users\\" + "alice" + "\\Desktop"
     good_win2 = "C:" + "/Users/" + "Alice Smith" + "/Pictures"

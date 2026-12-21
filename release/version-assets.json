@@ -28,13 +28,10 @@
       "why": "AI 技能包独立编号：技能内容变更时单独升级，不随应用版本联动"
     }
   ],
-  "link_assets": [
-    {
-      "path": "website/index.html",
-      "why": "官网下载按钮直连 GitHub Release 资产（vX.Y.Z 直接出现在下载 URL 里），发版必须与应用版本同步改写"
-    }
-  ],
+  "link_assets": [],
+  "snapshot_note": "临时保留 9a7b6176 首页 v0.1.3 直链以核对部署原件，融合帮助页时恢复登记。",
   "scan_ignore": [
+    "website/index.html",
     "THIRD_PARTY.md",
     "crates/app/src/update_install.rs",
     "crates/app/tests/update.rs",
