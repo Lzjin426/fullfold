@@ -306,6 +306,7 @@ pub enum Msg {
     ExternalThumb {
         id: ItemId,
         px: u32,
+        generation: u64,
         path: std::result::Result<PathBuf, String>,
     },
     /// Quiet 图库缩略图生成结果。

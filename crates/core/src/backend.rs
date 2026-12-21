@@ -2079,46 +2079,39 @@ fn initial_status(folders: &[FolderId]) -> ItemStatus {
 impl Fullfold {
     /// 主色元数据后台回填一步：读取旧版本条目的原图 / 封面重算色板并写回 `item.json`
     /// 与派生索引。返回本批实际处理条数，0 表示已全部升级到当前版本。
+    ///
+    /// 定位、读取、版本判定、解码与写回全部在写锁内完成：与移入/恢复回收站严格串行，
+    /// 不会把已移走目录误判为损坏并清空索引；若 `item.json` 已是当前版本而派生索引落后
+    /// （版本背离），以 `item.json` 为准同步 DB 并计入本批，保证后台循环必然收敛。
     fn run_palette_backfill_step(&self, limit: usize) -> Result<usize> {
         let limit = limit.clamp(1, 64);
         let candidates = self
             .db()?
             .palette_backfill_candidates(palette::VERSION, limit)?;
         let mut processed = 0usize;
-        for (id, added_at) in candidates {
+        for id in candidates {
+            let _guard = self.write_guard()?;
             processed += 1;
-            let canonical = item_dir(&self.root, added_at, &id);
-            let trash = self.meta_dir.join("trash").join(&id);
-            let dir = if canonical.join("item.json").is_file() {
-                canonical
-            } else if trash.join("item.json").is_file() {
-                trash
-            } else {
+            let Ok(located) = self.locate(&id) else {
+                // 候选在入锁前被并发删除或目录已不存在：标记不可用避免反复重试。
                 self.db()?.mark_palette_unavailable(&id, palette::VERSION)?;
                 continue;
             };
+            let dir = located.dir;
             let Ok(item) = read_item_json(&dir) else {
                 self.db()?.mark_palette_unavailable(&id, palette::VERSION)?;
                 continue;
             };
             if item.palette_version >= palette::VERSION {
+                // DB 版本落后于 item.json：以真相源同步派生索引后结束本候选，避免空转。
+                let was_dirty = self.mark_dirty()?;
+                self.db()?.update_palette(&item)?;
+                self.finish_mutation(was_dirty)?;
                 continue;
             }
             let palette = item_palette_from_disk(&dir, &item);
-            // 写锁内重新读取最新 `item.json`，绝不覆盖并发补丁写入的标题 / 标签等字段。
-            let _guard = self.write_guard()?;
-            let mut latest = match read_item_json(&dir) {
-                Ok(latest) => latest,
-                Err(_) => {
-                    drop(_guard);
-                    self.db()?.mark_palette_unavailable(&id, palette::VERSION)?;
-                    continue;
-                }
-            };
-            if latest.palette_version >= palette::VERSION {
-                continue;
-            }
             let was_dirty = self.mark_dirty()?;
+            let mut latest = item;
             latest.palette = palette;
             latest.palette_version = palette::VERSION;
             write_item_json(&dir, &latest)?;

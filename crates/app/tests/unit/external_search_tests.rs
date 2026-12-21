@@ -451,3 +451,75 @@ fn eagle_offline_open_and_same_path_kind_conflict_do_not_misroute() {
     assert_eq!(repo_kind_label(ExternalRepoKind::Eagle), "Eagle 图库");
     assert_eq!(repo_kind_label(ExternalRepoKind::Folder), "本机文件夹");
 }
+
+#[test]
+fn external_thumb_late_reply_after_cache_clear_is_discarded_without_residue() {
+    use super::apply_external_thumb_result;
+    use crate::state::thumb_cache::ThumbCache;
+    use std::path::PathBuf;
+
+    let mut thumbs = ThumbCache::default();
+    let id = "ext:fes_a:旅行/海边.png".to_string();
+    let old_generation = thumbs.generation();
+    thumbs.pending.insert((id.clone(), 512));
+    thumbs.clear();
+
+    // 清理缓存前发出的旧任务回包：代际不匹配，不得写回路径或留下负缓存残留。
+    assert!(!apply_external_thumb_result(
+        &mut thumbs,
+        id.clone(),
+        512,
+        old_generation,
+        Ok(PathBuf::from("/tmp/removed-ext.jpg")),
+    ));
+    assert!(thumbs.peek(&id, 512).is_none());
+    assert!(!thumbs.failed(&id, 512));
+    assert!(!thumbs.pending.contains(&(id.clone(), 512)));
+
+    // 清理后新发起的请求使用新代际，并且仅在该 (id, px) 仍在途时接收。
+    let new_generation = thumbs.generation();
+    assert!(!apply_external_thumb_result(
+        &mut thumbs,
+        id.clone(),
+        512,
+        new_generation,
+        Ok(PathBuf::from("/tmp/stale-ext.jpg")),
+    ));
+    assert!(thumbs.peek(&id, 512).is_none(), "未登记在途的旧回包不得写入");
+
+    thumbs.pending.insert((id.clone(), 512));
+    assert!(apply_external_thumb_result(
+        &mut thumbs,
+        id.clone(),
+        512,
+        new_generation,
+        Ok(PathBuf::from("/tmp/new-ext.jpg")),
+    ));
+    assert_eq!(thumbs.peek(&id, 512), Some(PathBuf::from("/tmp/new-ext.jpg")));
+    assert!(!thumbs.pending.contains(&(id.clone(), 512)));
+
+    // 失败回包同样走代际校验；新请求失败只留下对应负缓存。
+    thumbs.clear();
+    let generation = thumbs.generation();
+    thumbs.pending.insert((id.clone(), 256));
+    assert!(apply_external_thumb_result(
+        &mut thumbs,
+        id.clone(),
+        256,
+        generation,
+        Err("decode failed".to_string()),
+    ));
+    assert!(thumbs.failed(&id, 256));
+    assert!(!thumbs.pending.contains(&(id.clone(), 256)));
+    assert!(
+        !apply_external_thumb_result(
+            &mut thumbs,
+            id.clone(),
+            256,
+            generation.wrapping_sub(1),
+            Ok(PathBuf::from("/tmp/old-again.jpg")),
+        ),
+        "旧代际必须继续被拒绝"
+    );
+    assert!(thumbs.peek(&id, 256).is_none());
+}

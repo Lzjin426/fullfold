@@ -105,7 +105,7 @@ impl Worker {
             Job::EagleCatalogDrop { repo_id } => {
                 self.eagle.drop_repo(&repo_id);
             }
-            Job::ExternalThumb { id, source, px } => {
+            Job::ExternalThumb { id, source, px, generation } => {
                 let result = if path_is_cloud_placeholder(&source) {
                     Err(crate::i18n::t("云端占位文件不自动下载").to_string())
                 } else {
@@ -123,7 +123,7 @@ impl Worker {
                         Err(message) => Err(message),
                     }
                 };
-                let _ = self.tx.send(Msg::ExternalThumb { id, px, path: result });
+                let _ = self.tx.send(Msg::ExternalThumb { id, px, generation, path: result });
             }
             _ => unreachable!("job routed to wrong worker"),
         }

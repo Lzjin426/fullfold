@@ -365,3 +365,93 @@ fn legacy_palette_version_is_backfilled_in_bounded_steps_and_fixes_filtering() {
     );
     assert!(color_ids(&backend, "#737378").contains(&ids["bw"]), "其它条目不受回填影响");
 }
+
+
+/// 大尺寸随机图让旧实现「写锁外解码」窗口足够长，主线程可稳定插入移入回收站。
+fn large_noisy_png() -> Vec<u8> {
+    let mut image = RgbaImage::new(900, 900);
+    for (index, pixel) in image.pixels_mut().enumerate() {
+        let v = ((index.wrapping_mul(2_654_435_761)) >> 24) as u8;
+        *pixel = Rgba([v, v.wrapping_mul(3), v.wrapping_mul(7), 255]);
+    }
+    encode_png(DynamicImage::ImageRgba8(image))
+}
+
+#[test]
+fn db_json_version_divergence_syncs_db_and_converges_without_clearing_json_palette() {
+    let tmp = tempfile::tempdir().unwrap();
+    let backend = Fullfold::open(tmp.path().join("lib")).unwrap();
+    let id = import(&backend, "green.png", solid([38, 166, 108]));
+
+    // 先造出 DB 与 item.json 都停在旧版本的状态。
+    rewrite_item_json(&backend, &id, |value| {
+        value["palette"] = serde_json::json!(["#E5484D"]);
+        value["palette_version"] = serde_json::json!(0);
+    });
+    backend.rescan(&mut |_| {}).unwrap();
+
+    // 仅把真相源 item.json 升到当前版本并写入有效色板（模拟外部恢复/迁移后 DB 落后），
+    // 同时删除原件：若按旧逻辑重算会把有效条目误清空。
+    rewrite_item_json(&backend, &id, |value| {
+        value["palette"] = serde_json::json!(["#26A66C"]);
+        value["palette_version"] = serde_json::json!(2);
+    });
+    let original = backend.original_path(&id).unwrap();
+    let dir = item_dir(&backend, &id);
+    fs::remove_file(&original).unwrap();
+
+    // 版本背离的条目在本次回填中同步派生索引并计入处理数，下一批必须立刻收敛为 0。
+    assert_eq!(backend.backfill_palette_step(8).unwrap(), 1);
+    assert_eq!(
+        backend.backfill_palette_step(8).unwrap(),
+        0,
+        "DB 与 JSON 版本背离同步后必须收敛，不得每批空转"
+    );
+    assert!(
+        color_ids(&backend, "#26A66C").contains(&id),
+        "应以 item.json 的有效色板同步派生颜色表，而不是清空"
+    );
+    let json: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.join("item.json")).unwrap()).unwrap();
+    assert_eq!(json["palette_version"].as_u64(), Some(2));
+    assert_eq!(json["palette"], serde_json::json!(["#26A66C"]));
+}
+
+#[test]
+fn palette_backfill_serializes_with_concurrent_trash_and_never_corrupts_moved_item() {
+    let tmp = tempfile::tempdir().unwrap();
+    let backend = std::sync::Arc::new(Fullfold::open(tmp.path().join("lib")).unwrap());
+    let id = import(&backend, "noisy.png", large_noisy_png());
+    rewrite_item_json(&backend, &id, |value| {
+        value["palette"] = serde_json::json!(["#000000"]);
+        value["palette_version"] = serde_json::json!(0);
+    });
+    backend.rescan(&mut |_| {}).unwrap();
+    let canonical_dir = item_dir(&backend, &id);
+
+    let worker = {
+        let backend = backend.clone();
+        std::thread::spawn(move || backend.backfill_palette_step(8))
+    };
+    // 让回填线程先进入定位/读取/解码，再并发移入回收站。
+    std::thread::sleep(std::time::Duration::from_millis(12));
+    backend.trash(&[id.clone()]).unwrap();
+    let _ = worker.join().unwrap().expect("回填线程不应报错");
+
+    // 回填结束后必须收敛；无论回填先于还是晚于移入回收站，回收站里的 item.json
+    // 都必须是当前版本且保留有效色板，不能被误标为不可用或停留在旧版本。
+    assert_eq!(backend.backfill_palette_step(8).unwrap(), 0);
+    let trash_dir = fullfold_core::meta_dir(backend.root()).join("trash").join(&id);
+    assert!(trash_dir.join("item.json").is_file(), "条目应位于回收站");
+    assert!(
+        !canonical_dir.join("item.json").is_file(),
+        "移入回收站后规范目录不应残留 item.json"
+    );
+    let json: serde_json::Value =
+        serde_json::from_slice(&fs::read(trash_dir.join("item.json")).unwrap()).unwrap();
+    assert_eq!(json["palette_version"].as_u64(), Some(2));
+    assert!(
+        json["palette"].as_array().is_some_and(|colors| !colors.is_empty()),
+        "回收站条目应保留有效主色，不能被并发回填误清"
+    );
+}

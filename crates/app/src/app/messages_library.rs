@@ -19,8 +19,8 @@ impl AppView {
             msg @ Msg::PanelExternalSearchResults { .. } => {
                 self.handle_panel_external_search_message(msg, cx);
             }
-            Msg::ExternalThumb { id, px, path } => {
-                self.handle_external_thumb_message(id, px, path, cx);
+            Msg::ExternalThumb { id, px, generation, path } => {
+                self.handle_external_thumb_message(id, px, generation, path, cx);
             }
             Msg::Opened(Ok(info)) => {
                 println!(

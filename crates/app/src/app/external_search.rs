@@ -480,19 +480,24 @@ impl AppView {
         cx.notify();
     }
 
-    /// 外部搜索结果缩略图回包。
+    /// 外部搜索结果缩略图回包：与内部缩略图共用代际校验，清缓存后的迟到回包直接丢弃。
     pub(crate) fn handle_external_thumb_message(
         &mut self,
         id: String,
         px: u32,
+        generation: u64,
         path: std::result::Result<PathBuf, String>,
         cx: &mut Context<Self>,
     ) {
-        match path {
-            Ok(path) => self.library.thumbs.insert(id, px, path),
-            Err(_) => self.library.thumbs.mark_failed(&id, px),
+        if crate::state::external_search::apply_external_thumb_result(
+            &mut self.library.thumbs,
+            id,
+            px,
+            generation,
+            path,
+        ) {
+            cx.notify();
         }
-        cx.notify();
     }
 
     /// 外部条目缩略图：只对可见卡片按需请求后台生成（走已有静默缩略图管线）。
@@ -531,6 +536,7 @@ impl AppView {
                 id: item.id.clone(),
                 source,
                 px,
+                generation: self.library.thumbs.generation(),
             });
             None
         }

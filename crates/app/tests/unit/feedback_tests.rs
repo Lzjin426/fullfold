@@ -184,19 +184,31 @@ fn status_labels_and_replies_map_as_specified() {
 
     let created = CreatedFeedback {
         number: 42,
+        token: "capability".to_string(),
         tracking_id: None,
     };
     assert_eq!(created.tracking_label(), "#42");
     let created = CreatedFeedback {
         number: 42,
+        token: "capability".to_string(),
         tracking_id: Some("42".to_string()),
     };
     assert_eq!(created.tracking_label(), "#42");
     let created = CreatedFeedback {
         number: 42,
+        token: "capability".to_string(),
         tracking_id: Some("#042".to_string()),
     };
     assert_eq!(created.tracking_label(), "#042");
+    assert!(
+        CreatedFeedback::from_json_str(r#"{"ok":true,"number":42,"tracking_id":"42"}"#).is_none(),
+        "缺少追踪 token 的新回执必须拒绝"
+    );
+    let parsed = CreatedFeedback::from_json_str(
+        r#"{"ok":true,"number":42,"token":"cap-token","tracking_id":"42"}"#,
+    )
+    .expect("新回执应解析 token");
+    assert_eq!(parsed.token, "cap-token");
 }
 
 #[test]
@@ -257,7 +269,7 @@ fn log_tail_is_bounded_by_lines_and_bytes_with_valid_utf8() {
 }
 
 #[test]
-fn local_store_persists_numbers_dedup_caps_and_survives_corruption() {
+fn local_store_persists_numbers_and_tokens_dedup_caps_and_degrades_legacy_records() {
     let dir = tempfile::tempdir().unwrap();
     let path = FeedbackStore::store_path(dir.path());
     assert_eq!(path.file_name().and_then(|s| s.to_str()), Some(STORE_FILE));
@@ -265,27 +277,53 @@ fn local_store_persists_numbers_dedup_caps_and_survives_corruption() {
 
     let mut store = FeedbackStore::default();
     for number in 1..=60u64 {
-        store.add(number);
+        store.add(number, Some(format!("token-{number}")));
     }
-    store.add(0);
-    store.add(55);
-    assert_eq!(store.issues.len(), MAX_STORED_ISSUES);
-    assert_eq!(store.issues[0], 55);
-    assert_eq!(store.issues.iter().filter(|n| **n == 55).count(), 1);
-    store.save(&path).expect("保存反馈编号");
+    store.add(0, Some("ignored".to_string()));
+    store.add(55, Some("token-55-new".to_string()));
+    assert_eq!(store.records.len(), MAX_STORED_ISSUES);
+    assert_eq!(store.records[0].number, 55);
+    assert_eq!(store.records[0].usable_token(), Some("token-55-new"));
+    assert_eq!(store.records.iter().filter(|r| r.number == 55).count(), 1);
+    store.save(&path).expect("保存反馈记录");
     let loaded = FeedbackStore::load(&path);
     assert_eq!(loaded, store);
+    let raw: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(raw["version"].as_u64(), Some(2));
+    assert!(raw.get("issues").is_none());
 
     // 覆盖已有文件（模拟再次提交追加）。
-    store.add(999);
+    store.add(999, Some("token-999".to_string()));
     store.save(&path).expect("再次保存");
-    assert_eq!(FeedbackStore::load(&path).issues[0], 999);
+    let loaded = FeedbackStore::load(&path);
+    assert_eq!(loaded.records[0].number, 999);
+    assert_eq!(loaded.records[0].usable_token(), Some("token-999"));
 
     std::fs::write(&path, b"{broken json").unwrap();
     assert_eq!(FeedbackStore::load(&path), FeedbackStore::default());
 
+    // 新格式去重、丢弃 0 与空 token（空 token 降级为无凭据记录）。
+    std::fs::write(
+        &path,
+        r#"{"version":2,"records":[{"number":3,"token":"t3"},{"number":0,"token":"t0"},{"number":3,"token":"dup"},{"number":2,"token":""}]}"#,
+    )
+    .unwrap();
+    let loaded = FeedbackStore::load(&path);
+    assert_eq!(loaded.records.len(), 2);
+    assert_eq!(loaded.records[0].number, 3);
+    assert_eq!(loaded.records[0].usable_token(), Some("t3"));
+    assert_eq!(loaded.records[1].number, 2);
+    assert_eq!(loaded.records[1].usable_token(), None);
+
+    // 旧版本本地数据只有编号列表：保留记录但不伪造 token，界面将安全降级为无法查询。
     std::fs::write(&path, r#"{"issues":[3,0,3,2]}"#).unwrap();
-    assert_eq!(FeedbackStore::load(&path).issues, vec![3, 2]);
+    let legacy = FeedbackStore::load(&path);
+    assert_eq!(legacy.records.len(), 2);
+    assert_eq!(legacy.records[0].number, 3);
+    assert_eq!(legacy.records[1].number, 2);
+    assert!(legacy.records.iter().all(|record| record.usable_token().is_none()));
+    assert!(!FeedbackError::MissingToken.message_key().is_empty());
 }
 
 #[test]
@@ -313,8 +351,25 @@ fn endpoint_and_image_url_resolution_only_allows_https_or_loopback_http() {
         Some("https://feedback.example.com/v1/feedback/images/k.png".to_string())
     );
     assert_eq!(
+        resolve_image_url("https://feedback.example.com", "https://feedback.example.com/v1/feedback/images/k.png?sig=x"),
+        Some("https://feedback.example.com/v1/feedback/images/k.png?sig=x".to_string())
+    );
+    assert_eq!(
+        resolve_image_url("https://feedback.example.com", "https://feedback.example.com:443/a.png"),
+        Some("https://feedback.example.com:443/a.png".to_string())
+    );
+    assert_eq!(
         resolve_image_url("http://127.0.0.1:1234/", "https://img.example.com/a.png"),
-        Some("https://img.example.com/a.png".to_string())
+        None,
+        "非 endpoint 同源主机不得下载"
+    );
+    assert_eq!(
+        resolve_image_url("https://feedback.example.com", "https://user@feedback.example.com/a.png"),
+        None
+    );
+    assert_eq!(
+        resolve_image_url("https://feedback.example.com", "//evil.example.com/a.png"),
+        None
     );
     assert_eq!(
         resolve_image_url("https://feedback.example.com", "http://example.com/a.png"),
@@ -464,12 +519,12 @@ fn handle_connection(
 #[cfg(not(target_family = "wasm"))]
 #[test]
 fn http_client_create_status_and_image_roundtrip() {
-    let detail = r#"{"ok":true,"number":42,"status":"fixed","status_label":"已修复","title":"标题","created_at":"2026-12-21T01:02:03Z","images":["/v1/feedback/images/abc.png"],"replies":[{"body":"已修复","created_at":null}]}"#;
+    let detail = r#"{"ok":true,"number":42,"status":"fixed","status_label":"已修复","title":"标题","created_at":"2026-12-21T01:02:03Z","images":["/v1/feedback/images/abc.png?n=42"],"replies":[{"body":"已修复","created_at":null}]}"#;
     let server = MockServer::start(vec![
         MockResponse {
             status: 201,
             content_type: "application/json",
-            body: br#"{"ok":true,"number":42,"tracking_id":"42"}"#.to_vec(),
+            body: br#"{"ok":true,"number":42,"token":"cap-token-42","tracking_id":"42"}"#.to_vec(),
         },
         MockResponse {
             status: 200,
@@ -486,12 +541,17 @@ fn http_client_create_status_and_image_roundtrip() {
     let api: &dyn FeedbackApi = &client;
     let created = api.create(&sample_request()).expect("提交成功");
     assert_eq!(created.number, 42);
+    assert_eq!(created.token, "cap-token-42");
     assert_eq!(created.tracking_label(), "#42");
-    let detail = api.status(42).expect("查询状态");
+    assert_eq!(
+        client.status(42, "   ").expect_err("空 token 不得匿名查询"),
+        FeedbackError::MissingToken
+    );
+    let detail = api.status(42, "cap-token-42").expect("查询状态");
     assert_eq!(detail.resolved_status(), FeedbackStatus::Fixed);
     assert_eq!(detail.replies.len(), 1);
     let image = api
-        .image("/v1/feedback/images/abc.png")
+        .image("/v1/feedback/images/abc.png?n=42", "cap-token-42")
         .expect("读取图片");
     assert_eq!(image, png_bytes());
     let requests = server.join();
@@ -500,8 +560,22 @@ fn http_client_create_status_and_image_roundtrip() {
     assert!(head.starts_with("POST /v1/feedback HTTP/1.1"), "{head}");
     assert!(head.to_ascii_lowercase().contains("multipart/form-data; boundary="));
     assert!(requests[0].1.starts_with(b"------FullfoldFeedback"));
-    assert!(requests[1].0.starts_with("GET /v1/feedback/42 HTTP/1.1"));
-    assert!(requests[2].0.starts_with("GET /v1/feedback/images/abc.png HTTP/1.1"));
+    assert!(requests[1].0.starts_with("GET /v1/feedback/42 HTTP/1.1"), "{}", requests[1].0);
+    assert!(
+        requests[1].0.to_ascii_lowercase().contains("x-feedback-token: cap-token-42"),
+        "{}",
+        requests[1].0
+    );
+    assert!(
+        requests[2].0.starts_with("GET /v1/feedback/images/abc.png?n=42 HTTP/1.1"),
+        "{}",
+        requests[2].0
+    );
+    assert!(
+        requests[2].0.to_ascii_lowercase().contains("x-feedback-token: cap-token-42"),
+        "{}",
+        requests[2].0
+    );
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -547,7 +621,11 @@ fn http_client_maps_server_errors_without_leaking_details() {
     let server = MockServer::start(vec![]);
     let client = FeedbackClient::new(&server.base).unwrap();
     assert!(matches!(
-        client.image("http://example.com/evil.png"),
+        client.image("http://example.com/evil.png", "cap-token"),
+        Err(FeedbackError::Server)
+    ));
+    assert!(matches!(
+        client.image("https://other.example.com/evil.png", "cap-token"),
         Err(FeedbackError::Server)
     ));
 }
@@ -609,7 +687,11 @@ fn ui_state_prevents_duplicate_submit_keeps_draft_on_failure_and_clears_on_succe
 
     assert!(state.begin_submit());
     assert!(state.submit.is_submitting());
-    state.apply_submit_success(77, "#77".to_string(), vec![77, 12]);
+    state.apply_submit_success(
+        77,
+        "#77".to_string(),
+        vec![FeedbackRecord::new(77, "t77"), FeedbackRecord::new(12, "t12")],
+    );
     assert_eq!(
         state.submit.success(),
         Some((77, "#77"))
@@ -617,7 +699,10 @@ fn ui_state_prevents_duplicate_submit_keeps_draft_on_failure_and_clears_on_succe
     assert!(!state.begin_submit(), "成功态禁止重复提交");
     assert!(state.description.is_empty());
     assert!(state.attachments.is_empty());
-    assert_eq!(state.records, vec![77, 12]);
+    assert_eq!(state.records.len(), 2);
+    assert_eq!(state.records[0].number, 77);
+    assert_eq!(state.records[0].usable_token(), Some("t77"));
+    assert_eq!(state.records[1].number, 12);
     assert!(matches!(
         state.details.get(&77),
         Some(FeedbackDetailState::Loading)
@@ -625,4 +710,69 @@ fn ui_state_prevents_duplicate_submit_keeps_draft_on_failure_and_clears_on_succe
     state.reset_after_success();
     assert!(state.submit.allows_submit());
     assert!(state.description_error.is_none());
+}
+
+
+#[test]
+fn log_redaction_covers_relative_and_multiplatform_paths_and_sensitive_keys() {
+    // 相对路径（键值与独立令牌）与 Quiet 文档路径/标题。
+    let quiet = "WARN quiet doc missing id=cap_1 path=日记/2026/私人标题.md: missing";
+    let redacted = redact_log_line(quiet);
+    assert!(!redacted.contains("日记") && !redacted.contains("私人"), "{redacted}");
+    assert!(redacted.contains("quiet doc missing id=cap_1"), "{redacted}");
+    assert!(redacted.contains("<path>"), "{redacted}");
+
+    let bare_relative = "WARN open docs/private/plan.md failed";
+    let redacted = redact_log_line(bare_relative);
+    assert!(!redacted.contains("private"), "{redacted}");
+    assert!(redacted.contains("<path>"), "{redacted}");
+
+    // 各平台路径前缀。
+    for line in [
+        "INFO open ~/Documents/secret-note.md",
+        "INFO open /Volumes/External/private/photo.jpg",
+        "INFO open /mnt/data/private/notes.txt",
+        "INFO open /run/user/1000/secret.sock",
+        "INFO open /media/usb/private/file.bin",
+        "INFO open C:/Users/alice smith/AppData/private.log",
+    ] {
+        let redacted = redact_log_line(line);
+        assert!(redacted.contains("<path>"), "{line} -> {redacted}");
+        assert!(
+            !redacted.contains("secret")
+                && !redacted.contains("private")
+                && !redacted.contains("notes")
+                && !redacted.contains("photo")
+                && !redacted.contains("alice smith"),
+            "{line} -> {redacted}"
+        );
+    }
+
+    // URL 先于路径处理：URL 及其内部的路径/查询串整体替换，不保留域名或 URL 前缀。
+    let url_with_path = "WARN GET https://example.com/Users/alice/private?title=secret failed";
+    let redacted = redact_log_line(url_with_path);
+    assert!(!redacted.contains("example.com"), "{redacted}");
+    assert!(!redacted.contains("alice") && !redacted.contains("secret"), "{redacted}");
+    assert!(redacted.contains("<url>") && redacted.ends_with("failed"), "{redacted}");
+
+    // 敏感键名：cookie / session / authorization / password / api_key / token（含引号写法）。
+    let sensitive = concat!(
+        "DEBUG Cookie: session=abc; Authorization: Bearer ghp",
+        "_abcdefghijklmnopqrstuvwxyz0123456789 ",
+        "password=hunter2 api_key=\"sk",
+        "-abcdefghijklmnopqrstuvwxyz\" ",
+        "{\"access_token\":\"secret-refresh\",\"session_id\":\"sess-99\"}"
+    );
+    let redacted = redact_log_line(sensitive);
+    for leaked in [
+        "abc",
+        "ghp_",
+        "hunter2",
+        "sk-abc",
+        "secret-refresh",
+        "sess-99",
+    ] {
+        assert!(!redacted.contains(leaked), "泄漏 {leaked}: {redacted}");
+    }
+    assert!(redacted.matches("<redacted>").count() >= 4, "{redacted}");
 }

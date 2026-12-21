@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use super::{
     CreateFeedbackRequest, CreatedFeedback, FeedbackApi, FeedbackDetail, FeedbackError,
-    MAX_SCREENSHOT_BYTES, USER_AGENT, endpoint_allowed, resolve_image_url,
+    MAX_SCREENSHOT_BYTES, TOKEN_HEADER, USER_AGENT, endpoint_allowed, resolve_image_url,
 };
 
 /// 构造提交用的 multipart/form-data 正文；不包含任何本地路径或原始文件名。
@@ -131,11 +131,16 @@ impl FeedbackClient {
         }
     }
 
-    fn send_status(&self, number: u64) -> Result<FeedbackDetail, FeedbackError> {
+    fn send_status(&self, number: u64, token: &str) -> Result<FeedbackDetail, FeedbackError> {
+        let token = token.trim();
+        if token.is_empty() {
+            return Err(FeedbackError::MissingToken);
+        }
         let response = self
             .agent
             .get(&self.url(&format!("/v1/feedback/{number}")))
             .set("Accept", "application/json")
+            .set(TOKEN_HEADER, token)
             .set("User-Agent", USER_AGENT)
             .call();
         match response {
@@ -161,13 +166,14 @@ impl FeedbackClient {
         }
     }
 
-    fn send_image(&self, url: &str) -> Result<Vec<u8>, FeedbackError> {
+    fn send_image(&self, url: &str, token: &str) -> Result<Vec<u8>, FeedbackError> {
         let target = resolve_image_url(&self.base, url).ok_or(FeedbackError::Server)?;
-        let response = self
-            .agent
-            .get(&target)
-            .set("User-Agent", USER_AGENT)
-            .call();
+        let mut request = self.agent.get(&target).set("User-Agent", USER_AGENT);
+        let token = token.trim();
+        if !token.is_empty() {
+            request = request.set(TOKEN_HEADER, token);
+        }
+        let response = request.call();
         match response {
             Ok(response) => {
                 let mut bytes = Vec::new();
@@ -196,12 +202,12 @@ impl FeedbackApi for FeedbackClient {
         self.send_create(request)
     }
 
-    fn status(&self, number: u64) -> Result<FeedbackDetail, FeedbackError> {
-        self.send_status(number)
+    fn status(&self, number: u64, token: &str) -> Result<FeedbackDetail, FeedbackError> {
+        self.send_status(number, token)
     }
 
-    fn image(&self, url: &str) -> Result<Vec<u8>, FeedbackError> {
-        self.send_image(url)
+    fn image(&self, url: &str, token: &str) -> Result<Vec<u8>, FeedbackError> {
+        self.send_image(url, token)
     }
 }
 

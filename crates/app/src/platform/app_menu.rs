@@ -3,13 +3,16 @@
 //! - 纯菜单模型（顺序、中英文文案、快捷键）跨平台可单测；
 //! - 原生菜单只在 macOS 上通过 GPUI `App::set_menus` 注册，并把动作挂到
 //!   `App::on_action` 全局监听，窗口关闭到 Dock 后菜单仍可用；
+//! - 菜单快捷键的 GPUI KeyBinding 只挂在 `MENU_DISPLAY_ONLY_CONTEXT` 上用于原生菜单展示，
+//!   绝不参与真实按键分发；真实快捷键由主窗口既有捕获/冒泡优先级链处理（设置已打开时
+//!   关闭设置、录制态/模态下不触发、⌘Q 走退出保护）；
 //! - Windows / Linux / wasm 的 `install` / `refresh` 为空操作，不注册 GPUI 快捷键，
 //!   避免影响这些平台既有的键盘分发。
 
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 use crate::i18n::{self, Lang};
-use crate::keymap::{self, Chord};
+use crate::keymap::{self, Chord, KeyMods};
 
 /// 菜单项动作标识（与平台动作类型一一对应）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +41,46 @@ pub(crate) enum AppMenuEntry {
 pub(crate) const HIDE_KEYSTROKE: &str = "cmd-h";
 pub(crate) const HIDE_OTHERS_KEYSTROKE: &str = "alt-cmd-h";
 pub(crate) const QUIT_KEYSTROKE: &str = "cmd-q";
+
+/// macOS 原生菜单创建时用 `Workspace/Pane/Editor` 默认上下文求值 keybinding 谓词来展示
+/// 快捷键；主窗口渲染树从不设置 `Workspace` 上下文，因此该谓词只让菜单显示快捷键，
+/// 不会在 GPUI 按键分发阶段抢先消费真实按键。
+pub(crate) const MENU_DISPLAY_ONLY_CONTEXT: &str = "Workspace";
+
+/// macOS 应用菜单快捷键对应的主窗口动作（⌘Q 由 `exit_shortcut` 专门处理）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AppMenuShortcut {
+    /// 当前 keymap 生效的 `settings.open` 和弦：打开或关闭设置（模态下由既有路由吞掉）。
+    ToggleSettings,
+    Hide,
+    HideOthers,
+}
+
+/// 纯键位路由：仅在 macOS 识别菜单快捷键；`settings_matches` 跟随当前 keymap 自定义改键，
+/// 确保菜单展示与真实触发同源。长按连发不触发。
+pub(crate) fn classify_app_menu_shortcut(
+    key: &str,
+    mods: KeyMods,
+    is_macos: bool,
+    is_held: bool,
+    settings_matches: bool,
+) -> Option<AppMenuShortcut> {
+    if !is_macos || is_held {
+        return None;
+    }
+    if settings_matches {
+        return Some(AppMenuShortcut::ToggleSettings);
+    }
+    if key.eq_ignore_ascii_case("h") {
+        if mods.platform && mods.alt && !mods.control && !mods.shift {
+            return Some(AppMenuShortcut::HideOthers);
+        }
+        if mods.platform && !mods.control && !mods.alt && !mods.shift {
+            return Some(AppMenuShortcut::Hide);
+        }
+    }
+    None
+}
 
 /// 生成 macOS 顶部「Fullfold」应用菜单的完整条目（`关于 / 检查更新 / 设置 / 隐藏 / 退出`）。
 pub(crate) fn menu_entries(
@@ -129,10 +172,13 @@ fn current_settings_keystroke() -> Option<String> {
 mod macos {
     use super::*;
     use std::any::TypeId;
+    use std::rc::Rc;
 
-    use gpui_kit::{Action, App, KeyBinding, Menu, MenuItem};
+    use gpui_kit::{Action, App, KeyBinding, KeyBindingContextPredicate, Menu, MenuItem};
 
-    use crate::app::run::{MainMenuCommand, dispatch_main_menu_command};
+    use crate::app::run::{
+        MainMenuCommand, dispatch_main_menu_command, request_app_quit_from_menu,
+    };
     use crate::edition;
     use crate::ui::settings_modal::SettingsTab;
 
@@ -195,7 +241,12 @@ mod macos {
         .contains(&id)
     }
 
+    /// 只用于让 macOS 原生菜单显示快捷键的 keybinding：谓词固定为 `Workspace`，
+    /// 主窗口从不提供该上下文，因此永远不会在 GPUI 按键分发中抢占 capture/on_key_down。
     fn menu_bindings(cx: &App) -> Vec<KeyBinding> {
+        let context = KeyBindingContextPredicate::parse(MENU_DISPLAY_ONLY_CONTEXT)
+            .ok()
+            .map(Rc::new);
         let mut bindings = Vec::new();
         for entry in menu_entries_now() {
             let AppMenuEntry::Item {
@@ -207,18 +258,38 @@ mod macos {
                 continue;
             };
             let loaded = match id {
-                AppMenuAction::Settings => {
-                    KeyBinding::load(&keystroke, Box::new(OpenSettings), None, false, None, cx)
-                }
-                AppMenuAction::Hide => {
-                    KeyBinding::load(&keystroke, Box::new(HideFullfold), None, false, None, cx)
-                }
-                AppMenuAction::HideOthers => {
-                    KeyBinding::load(&keystroke, Box::new(HideOthers), None, false, None, cx)
-                }
-                AppMenuAction::Quit => {
-                    KeyBinding::load(&keystroke, Box::new(QuitFullfold), None, false, None, cx)
-                }
+                AppMenuAction::Settings => KeyBinding::load(
+                    &keystroke,
+                    Box::new(OpenSettings),
+                    context.clone(),
+                    false,
+                    None,
+                    cx,
+                ),
+                AppMenuAction::Hide => KeyBinding::load(
+                    &keystroke,
+                    Box::new(HideFullfold),
+                    context.clone(),
+                    false,
+                    None,
+                    cx,
+                ),
+                AppMenuAction::HideOthers => KeyBinding::load(
+                    &keystroke,
+                    Box::new(HideOthers),
+                    context.clone(),
+                    false,
+                    None,
+                    cx,
+                ),
+                AppMenuAction::Quit => KeyBinding::load(
+                    &keystroke,
+                    Box::new(QuitFullfold),
+                    context.clone(),
+                    false,
+                    None,
+                    cx,
+                ),
                 AppMenuAction::About | AppMenuAction::CheckUpdates | AppMenuAction::ShowAll => {
                     continue;
                 }
@@ -244,12 +315,13 @@ mod macos {
         cx.on_action(|_: &HideFullfold, cx| cx.hide());
         cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
         cx.on_action(|_: &ShowAllApps, cx| cx.unhide_other_apps());
-        cx.on_action(|_: &QuitFullfold, cx| cx.quit());
+        // 退出菜单与 ⌘Q 共用 AppView 统一退出保护（含未保存草稿/下载等待），绝不直接 cx.quit()。
+        cx.on_action(|_: &QuitFullfold, cx| request_app_quit_from_menu(cx));
         refresh(cx);
     }
 
-    /// 语言、改键或窗口重建后刷新菜单与 GPUI 键位（只替换本菜单自己注册的绑定，
-    /// 保留 gpui-component 等既有键位）。
+    /// 语言、改键或窗口重建后刷新菜单与展示用 GPUI 键位（只替换本菜单自己注册的绑定，
+    /// 保留 gpui-component 等既有键位；这些绑定不参与真实按键分发）。
     pub(super) fn refresh(cx: &mut App) {
         let existing: Vec<KeyBinding> =
             cx.key_bindings().borrow().bindings().cloned().collect();
@@ -422,3 +494,7 @@ mod tests {
         assert_eq!(chord_to_gpui_keystroke(&empty), None);
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/app_menu_tests.rs"]
+mod app_menu_extra_tests;

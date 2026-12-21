@@ -29,6 +29,8 @@ export const WORKER_USER_AGENT = "Fullfold-Feedback-Worker";
 export const IMAGE_KEY_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(png|jpg|webp|gif)$/;
 
+export const TRACKING_TOKEN_HEADER = "X-Feedback-Token";
+
 export const IMAGE_MARKER_START = "<!-- fullfold:images:start -->";
 export const IMAGE_MARKER_END = "<!-- fullfold:images:end -->";
 

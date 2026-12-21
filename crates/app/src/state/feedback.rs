@@ -7,8 +7,8 @@ use gpui_kit::component::input::TextareaState;
 use gpui_kit::{Entity, Image};
 
 use crate::feedback::{
-    FeedbackDetail, FeedbackError, FeedbackKind, ImageKind, MAX_SCREENSHOTS, ValidationError,
-    validate_description,
+    FeedbackDetail, FeedbackError, FeedbackKind, FeedbackRecord, ImageKind, MAX_SCREENSHOTS,
+    ValidationError, validate_description,
 };
 
 /// 已选截图（仅存于内存草稿，不保存本地路径）。
@@ -81,8 +81,8 @@ pub(crate) struct FeedbackState {
     /// 诊断信息开关默认勾选（软件版本 / 系统版本 / 脱敏日志）。
     pub include_diagnostics: bool,
     pub submit: FeedbackSubmitState,
-    /// 本机保存的 Issue 编号列表（最新在前）。
-    pub records: Vec<u64>,
+    /// 本机保存的反馈记录（编号 + 追踪 token，最新在前）。
+    pub records: Vec<FeedbackRecord>,
     pub records_loaded: bool,
     pub details: HashMap<u64, FeedbackDetailState>,
     /// 状态查询代次：切换/重新刷新后丢弃旧线程的迟到结果。
@@ -126,7 +126,7 @@ impl FeedbackState {
         &mut self,
         number: u64,
         tracking_id: String,
-        records: Vec<u64>,
+        records: Vec<FeedbackRecord>,
     ) {
         self.submit = FeedbackSubmitState::Success {
             number,

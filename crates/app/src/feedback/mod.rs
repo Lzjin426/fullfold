@@ -2,7 +2,8 @@
 //!
 //! - 客户端只把用户填写的内容、所选截图与（可关闭的）脱敏诊断信息发给反馈 Worker；
 //!   绝不读取或上传图库内容、剪藏正文、本地文件路径；截图原始文件名也不会发送。
-//! - 「我的反馈」只在本机配置目录的 `feedback.json` 保存 Issue 编号列表，不建账号、不建数据库。
+//! - 「我的反馈」只在本机配置目录的 `feedback.json` 保存 Issue 编号与不可猜测的追踪 token，
+//!   不建账号、不建数据库；旧版本无 token 的本地记录安全降级为不可查询提示。
 //! - Worker 地址通过 `FULLFOLD_FEEDBACK_ENDPOINT`（运行期或编译期）配置；未配置时返回
 //!   [`FeedbackError::NotConfigured`]，由界面给出温和提示而不是崩溃。
 
@@ -11,6 +12,7 @@ use std::path::{Path, PathBuf};
 pub(crate) const ENDPOINT_ENV: &str = "FULLFOLD_FEEDBACK_ENDPOINT";
 pub(crate) const STORE_FILE: &str = "feedback.json";
 pub(crate) const USER_AGENT: &str = "Fullfold-Feedback/1";
+pub(crate) const TOKEN_HEADER: &str = "X-Feedback-Token";
 pub(crate) const MAX_SCREENSHOTS: usize = 3;
 pub(crate) const MAX_SCREENSHOT_BYTES: usize = 5 * 1024 * 1024;
 pub(crate) const MAX_DESCRIPTION_CHARS: usize = 8000;
@@ -354,10 +356,11 @@ impl FeedbackDetail {
     }
 }
 
-/// 创建反馈成功的回执（含追踪编号）。
+/// 创建反馈成功的回执（含追踪编号与不可猜测的追踪能力 token）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CreatedFeedback {
     pub number: u64,
+    pub token: String,
     pub tracking_id: Option<String>,
 }
 
@@ -369,12 +372,19 @@ impl CreatedFeedback {
         if number == 0 {
             return None;
         }
+        let token = object
+            .get("token")
+            .and_then(|item| item.as_str())
+            .map(str::trim)
+            .filter(|token| !token.is_empty())?
+            .to_string();
         let tracking_id = object
             .get("tracking_id")
             .and_then(|item| item.as_str())
             .map(str::to_string);
         Some(Self {
             number,
+            token,
             tracking_id,
         })
     }
@@ -406,6 +416,8 @@ pub(crate) enum FeedbackError {
     TooLarge,
     Rejected(String),
     NotFound,
+    /// 旧版本本地记录缺少追踪 token，无法安全查询（不向服务端发匿名请求）。
+    MissingToken,
     Server,
 }
 
@@ -418,6 +430,9 @@ impl FeedbackError {
             Self::TooLarge => "提交内容超出大小限制，请精简后重试",
             Self::Rejected(_) => "提交内容未通过校验，请检查后重试",
             Self::NotFound => "未找到这条反馈，可能已被删除",
+            Self::MissingToken => {
+                "此记录来自旧版本，缺少追踪凭据，无法查询；请重新提交反馈"
+            }
             Self::Server => "反馈服务暂时不可用，请稍后重试",
         }
     }
@@ -432,36 +447,79 @@ impl From<ValidationError> for FeedbackError {
 /// 可测试的反馈服务接口：UI 只依赖此抽象，测试可注入假实现。
 pub(crate) trait FeedbackApi: Send + Sync {
     fn create(&self, request: &CreateFeedbackRequest) -> Result<CreatedFeedback, FeedbackError>;
-    fn status(&self, number: u64) -> Result<FeedbackDetail, FeedbackError>;
-    fn image(&self, url: &str) -> Result<Vec<u8>, FeedbackError>;
+    fn status(&self, number: u64, token: &str) -> Result<FeedbackDetail, FeedbackError>;
+    fn image(&self, url: &str, token: &str) -> Result<Vec<u8>, FeedbackError>;
 }
 
-/// 本机保存的「我的反馈」编号列表（不建账号、不建数据库）。
+/// 本机保存的一条反馈记录：Issue 编号 + 不可猜测的追踪 token。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FeedbackRecord {
+    pub number: u64,
+    /// `None` 表示旧版本本地数据遗留的无凭据记录（安全降级，不发起匿名查询）。
+    pub token: Option<String>,
+}
+
+impl FeedbackRecord {
+    pub(crate) fn new(number: u64, token: impl Into<String>) -> Self {
+        let token = token.into().trim().to_string();
+        Self {
+            number,
+            token: (!token.is_empty()).then_some(token),
+        }
+    }
+
+    pub(crate) fn usable_token(&self) -> Option<&str> {
+        self.token
+            .as_deref()
+            .map(str::trim)
+            .filter(|token| !token.is_empty())
+    }
+}
+
+/// 本机保存的「我的反馈」记录列表（不建账号、不建数据库）。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct FeedbackStore {
-    pub issues: Vec<u64>,
+    pub records: Vec<FeedbackRecord>,
 }
 
 impl FeedbackStore {
-    /// 加入一条 Issue 编号（去重、最新在前、封顶 50 条）。
-    pub(crate) fn add(&mut self, number: u64) {
+    /// 加入一条记录（去重、最新在前、封顶 50 条）；token 为空视为旧版无凭据记录。
+    pub(crate) fn add(&mut self, number: u64, token: Option<String>) {
         if number == 0 {
             return;
         }
-        self.issues.retain(|existing| *existing != number);
-        self.issues.insert(0, number);
-        self.issues.truncate(MAX_STORED_ISSUES);
+        let token = token
+            .map(|token| token.trim().to_string())
+            .filter(|token| !token.is_empty());
+        self.records.retain(|existing| existing.number != number);
+        self.records.insert(0, FeedbackRecord { number, token });
+        self.records.truncate(MAX_STORED_ISSUES);
+    }
+
+    pub(crate) fn add_record(&mut self, record: FeedbackRecord) {
+        self.add(record.number, record.token);
     }
 
     /// 规范化反序列化/损坏数据：只保留正整数、去重、封顶。
     pub(crate) fn normalized(mut self) -> Self {
-        let mut out = Vec::new();
-        for number in self.issues.drain(..) {
-            if number > 0 && !out.contains(&number) && out.len() < MAX_STORED_ISSUES {
-                out.push(number);
+        let mut out: Vec<FeedbackRecord> = Vec::new();
+        for record in self.records.drain(..) {
+            if record.number == 0
+                || out.iter().any(|existing| existing.number == record.number)
+                || out.len() >= MAX_STORED_ISSUES
+            {
+                continue;
             }
+            let token = record
+                .token
+                .map(|token| token.trim().to_string())
+                .filter(|token| !token.is_empty());
+            out.push(FeedbackRecord {
+                number: record.number,
+                token,
+            });
         }
-        Self { issues: out }
+        Self { records: out }
     }
 
     pub(crate) fn store_path(config_dir: &Path) -> PathBuf {
@@ -476,12 +534,34 @@ impl FeedbackStore {
         let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
             return Self::default();
         };
-        let issues = value
-            .get("issues")
-            .and_then(|item| item.as_array())
-            .map(|items| items.iter().filter_map(|item| item.as_u64()).collect())
-            .unwrap_or_default();
-        Self { issues }.normalized()
+        let records = if let Some(items) = value.get("records").and_then(|item| item.as_array()) {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let object = item.as_object()?;
+                    let number = object.get("number").and_then(|value| value.as_u64())?;
+                    let token = object
+                        .get("token")
+                        .and_then(|value| value.as_str())
+                        .map(str::to_string);
+                    Some(FeedbackRecord { number, token })
+                })
+                .collect()
+        } else {
+            // 旧版 `{"issues":[1,2]}`：保留编号并标记无 token，由界面给出安全降级提示。
+            value
+                .get("issues")
+                .and_then(|item| item.as_array())
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| item.as_u64())
+                        .map(|number| FeedbackRecord { number, token: None })
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        Self { records }.normalized()
     }
 
     #[cfg(target_family = "wasm")]
@@ -494,13 +574,45 @@ impl FeedbackStore {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let json = serde_json::to_vec_pretty(&serde_json::json!({ "issues": self.issues }))
-            .map_err(std::io::Error::other)?;
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, json)?;
-        if std::fs::rename(&tmp, path).is_err() {
-            let _ = std::fs::remove_file(path);
-            std::fs::rename(&tmp, path)?;
+        let records: Vec<serde_json::Value> = self
+            .records
+            .iter()
+            .map(|record| {
+                serde_json::json!({
+                    "number": record.number,
+                    "token": record.token.as_deref().unwrap_or(""),
+                })
+            })
+            .collect();
+        let json = serde_json::to_vec_pretty(&serde_json::json!({
+            "version": 2,
+            "records": records,
+        }))
+        .map_err(std::io::Error::other)?;
+        // 唯一临时文件 + 原子替换；rename 失败只清理临时文件，绝不先删旧文件。
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let filename = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(STORE_FILE);
+        let tmp = path.with_file_name(format!(".{filename}.{}.{unique}.tmp", std::process::id()));
+        let write_result = (|| -> std::io::Result<()> {
+            use std::io::Write as _;
+            let mut file = std::fs::File::create(&tmp)?;
+            file.write_all(&json)?;
+            file.sync_all()?;
+            Ok(())
+        })();
+        if let Err(error) = write_result {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(error);
+        }
+        if let Err(error) = std::fs::rename(&tmp, path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(error);
         }
         Ok(())
     }
@@ -522,178 +634,56 @@ pub(crate) fn parse_official_reply(raw: &str) -> Option<String> {
     (!reply.is_empty()).then(|| reply.to_string())
 }
 
-/// 找出 Windows 盘符路径（`C:\` / `C:/`）起点：排除 `http://` 等协议前缀。
-fn find_drive_path(line: &str) -> Option<usize> {
-    let bytes = line.as_bytes();
-    for index in 0..bytes.len().saturating_sub(2) {
-        let is_drive = bytes[index].is_ascii_alphabetic()
-            && bytes[index + 1] == b':'
-            && (bytes[index + 2] == b'\\' || bytes[index + 2] == b'/');
-        if !is_drive {
-            continue;
-        }
-        let preceded_by_scheme = index > 0 && bytes[index - 1].is_ascii_alphabetic();
-        if preceding_is_url_scheme(bytes, index) || preceded_by_scheme {
-            continue;
-        }
-        return Some(index);
+/// 提取 URL 的规范化 origin（scheme + host + 显式/默认端口）；拒绝 userinfo 与非法 URL。
+fn url_origin_key(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    if scheme != "https" && scheme != "http" {
+        return None;
     }
-    None
-}
-
-fn preceding_is_url_scheme(bytes: &[u8], drive_index: usize) -> bool {
-    // "https://" / "http://" 的 "s:" / "p:" 不是盘符（前一个字符是字母即视为协议）。
-    if drive_index < 1 {
-        return false;
+    let authority = rest.split(['/', '?', '#']).next()?.trim();
+    if authority.is_empty() || authority.contains('@') {
+        return None;
     }
-    let prev = bytes[drive_index - 1];
-    prev.is_ascii_alphabetic() && bytes.get(drive_index + 2) == Some(&b'/')
-}
-
-fn token_is_secret(token: &str) -> bool {
-    const PREFIXES: &[&str] = &[
-        "sk-",
-        "ghp_",
-        "gho_",
-        "ghu_",
-        "ghs_",
-        "ghr_",
-        "github_pat_",
-        "glpat-",
-        "xoxb-",
-        "xoxp-",
-        "xoxa-",
-        "xoxr-",
-        "AKIA",
-        "AIza",
-    ];
-    if PREFIXES.iter().any(|prefix| token.starts_with(prefix)) {
-        return true;
+    let lower = authority.to_ascii_lowercase();
+    let (host, port) = if lower.starts_with('[') {
+        let end = lower.find(']')?;
+        let host = &lower[..=end];
+        let port = lower[end + 1..].strip_prefix(':');
+        (host.to_string(), port.map(str::to_string))
+    } else if let Some((host, port)) = lower.rsplit_once(':') {
+        (host.to_string(), Some(port.to_string()))
+    } else {
+        (lower.clone(), None)
+    };
+    if host.is_empty() {
+        return None;
     }
-    // `token=sk-...` / `api_key:ghp_...` 这类带键名的写法也要脱敏。
-    let value = token
-        .rsplit_once('=')
-        .map(|(_, value)| value)
-        .or_else(|| token.rsplit_once(':').map(|(_, value)| value))
-        .unwrap_or("");
-    !value.is_empty() && PREFIXES.iter().any(|prefix| value.starts_with(prefix))
-}
-
-fn redact_tokens(line: &str) -> String {
-    let mut out = String::with_capacity(line.len());
-    let mut redact_next = false;
-    for part in line.split_inclusive(|c: char| c.is_whitespace()) {
-        let (token, trailing) = match part.find(|c: char| c.is_whitespace()) {
-            Some(index) => (&part[..index], &part[index..]),
-            None => (part, ""),
-        };
-        if token.is_empty() {
-            out.push_str(part);
-            continue;
-        }
-        if redact_next {
-            redact_next = false;
-            out.push_str("<redacted>");
-            out.push_str(trailing);
-            continue;
-        }
-        if token == "Bearer" || token.ends_with("=Bearer") || token == "token" {
-            redact_next = true;
-            out.push_str(token);
-            out.push_str(trailing);
-            continue;
-        }
-        if token.contains("://") {
-            out.push_str("<url>");
-        } else if token_is_secret(token) {
-            out.push_str("<redacted>");
+    let port = port.unwrap_or_else(|| {
+        if scheme == "https" {
+            "443".to_string()
         } else {
-            out.push_str(token);
+            "80".to_string()
         }
-        out.push_str(trailing);
-    }
-    out
+    });
+    Some(format!("{scheme}://{host}:{port}"))
 }
 
-/// 对单行日志做脱敏：截断任意本地绝对路径（含带空格的用户名目录）、替换 URL 与密钥。
-pub(crate) fn redact_log_line(line: &str) -> String {
-    let mut cut = line.len();
-    if let Some(index) = find_drive_path(line) {
-        cut = cut.min(index);
-    }
-    for marker in [
-        "/Users/",
-        "/home/",
-        "/private/",
-        "/var/folders/",
-        "/tmp/",
-        "/etc/",
-        "/var/",
-        "/opt/",
-        "file://",
-    ] {
-        if let Some(index) = line.find(marker) {
-            cut = cut.min(index);
-        }
-    }
-    if let Some(index) = line.find("\\\\") {
-        // UNC 网络路径 \\server\share
-        cut = cut.min(index);
-    }
-    if cut < line.len() {
-        let mut out = redact_tokens(&line[..cut]);
-        if !out.ends_with(' ') && !out.is_empty() {
-            out.push(' ');
-        }
-        out.push_str("<path>");
-        return out;
-    }
-    redact_tokens(line)
-}
-
-/// 脱敏整段日志并只保留最近的有界尾部（最多 200 行 / 64 KiB）。
-pub(crate) fn redact_and_tail_logs(raw: &str, max_bytes: usize, max_lines: usize) -> String {
-    let lines: Vec<String> = raw.lines().map(redact_log_line).collect();
-    let start = lines.len().saturating_sub(max_lines);
-    let mut kept: Vec<String> = lines[start..].to_vec();
-    let mut total = 0usize;
-    let mut cut_index = 0usize;
-    for (index, line) in kept.iter().enumerate().rev() {
-        let add = line.len() + 1;
-        if total + add > max_bytes {
-            // 仅保留能放进预算的最新片段，避免半截 UTF-8 字节。
-            let remaining = max_bytes.saturating_sub(total);
-            if remaining > 0 {
-                let mut start = line.len().saturating_sub(remaining);
-                while start < line.len() && !line.is_char_boundary(start) {
-                    start += 1;
-                }
-                if start < line.len() {
-                    kept[index] = line[start..].to_string();
-                    cut_index = index;
-                } else {
-                    cut_index = index + 1;
-                }
-            } else {
-                cut_index = index + 1;
-            }
-            break;
-        }
-        total += add;
-    }
-    kept.drain(..cut_index);
-    kept.join("\n")
-}
-
-/// 把服务端返回的相对/绝对图片地址解析为可请求的 URL（仅 HTTPS 或回环 HTTP）。
+/// 把服务端返回的相对/绝对图片地址解析为可请求的 URL：仅允许 HTTPS 或回环 HTTP，
+/// 且绝对地址必须与配置的反馈 endpoint 同源（避免跨站取图与凭据外泄）。
 pub(crate) fn resolve_image_url(base: &str, url: &str) -> Option<String> {
     let base = base.trim().trim_end_matches('/');
     let url = url.trim();
-    if url.is_empty() {
+    if url.is_empty() || url.starts_with("//") {
         return None;
     }
     if url.starts_with("https://") || url.starts_with("http://") {
-        return endpoint_allowed(url).then(|| url.to_string());
+        if !endpoint_allowed(url) {
+            return None;
+        }
+        let base_origin = url_origin_key(base)?;
+        let url_origin = url_origin_key(url)?;
+        return (base_origin == url_origin).then(|| url.to_string());
     }
     let rest = url.strip_prefix('/')?;
     let joined = format!("{base}/{rest}");
@@ -744,6 +734,9 @@ pub(crate) fn configured_endpoint() -> Option<String> {
 pub(crate) fn configured_endpoint() -> Option<String> {
     resolve_endpoint(None, None)
 }
+
+mod redact;
+pub(crate) use redact::{redact_and_tail_logs, redact_log_line};
 
 mod support;
 pub(crate) use support::{collect_redacted_logs, load_store, preview_png, save_store};

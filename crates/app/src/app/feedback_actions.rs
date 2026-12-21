@@ -119,7 +119,7 @@ mod desktop {
         pub(crate) fn feedback_enter(&mut self, cx: &mut Context<Self>) {
             if !self.feedback.records_loaded {
                 let store = feedback::load_store();
-                self.feedback.records = store.issues;
+                self.feedback.records = store.records;
                 self.feedback.records_loaded = true;
             }
             self.feedback_refresh_all(cx);
@@ -129,10 +129,15 @@ mod desktop {
             self.feedback.refresh_gen = self.feedback.refresh_gen.wrapping_add(1);
             let generation = self.feedback.refresh_gen;
             let records = self.feedback.records.clone();
-            for number in &records {
-                self.feedback
-                    .details
-                    .insert(*number, FeedbackDetailState::Loading);
+            for record in &records {
+                let state = if record.usable_token().is_some() {
+                    FeedbackDetailState::Loading
+                } else {
+                    FeedbackDetailState::Failed {
+                        error: FeedbackError::MissingToken,
+                    }
+                };
+                self.feedback.details.insert(record.number, state);
             }
             self.feedback.refresh_pending = !records.is_empty();
             if records.is_empty() {
@@ -142,10 +147,15 @@ mod desktop {
             let api = match feedback::default_feedback_api() {
                 Ok(api) => api,
                 Err(error) => {
-                    for number in &records {
+                    for record in &records {
+                        let error = if record.usable_token().is_some() {
+                            error.clone()
+                        } else {
+                            FeedbackError::MissingToken
+                        };
                         self.feedback
                             .details
-                            .insert(*number, FeedbackDetailState::Failed { error: error.clone() });
+                            .insert(record.number, FeedbackDetailState::Failed { error });
                     }
                     self.feedback.refresh_pending = false;
                     cx.notify();
@@ -155,20 +165,25 @@ mod desktop {
             cx.notify();
             let (tx, rx) = async_channel::unbounded::<FeedbackFetchMsg>();
             std::thread::spawn(move || {
-                for number in records {
-                    let result = api.status(number).map(|detail| {
-                        let previews: Vec<Option<Vec<u8>>> = detail
-                            .images
-                            .iter()
-                            .take(MAX_SCREENSHOTS)
-                            .map(|url| {
-                                api.image(url)
-                                    .ok()
-                                    .and_then(|bytes| feedback::preview_png(&bytes))
-                            })
-                            .collect();
-                        (detail, previews)
-                    });
+                for record in records {
+                    let number = record.number;
+                    let result = match record.usable_token() {
+                        // 旧版本本地记录缺 token：安全降级，不向服务端发匿名请求。
+                        None => Err(FeedbackError::MissingToken),
+                        Some(token) => api.status(number, token).map(|detail| {
+                            let previews: Vec<Option<Vec<u8>>> = detail
+                                .images
+                                .iter()
+                                .take(MAX_SCREENSHOTS)
+                                .map(|url| {
+                                    api.image(url, token)
+                                        .ok()
+                                        .and_then(|bytes| feedback::preview_png(&bytes))
+                                })
+                                .collect();
+                            (detail, previews)
+                        }),
+                    };
                     if tx
                         .send_blocking(FeedbackFetchMsg::Item { number, result })
                         .is_err()
@@ -226,17 +241,23 @@ mod desktop {
             kind: FeedbackKind,
             cx: &mut Context<Self>,
         ) {
+            if self.feedback.submit.is_submitting() {
+                return;
+            }
             self.feedback.kind = kind;
             cx.notify();
         }
 
         pub(crate) fn feedback_toggle_diagnostics(&mut self, cx: &mut Context<Self>) {
+            if self.feedback.submit.is_submitting() {
+                return;
+            }
             self.feedback.include_diagnostics = !self.feedback.include_diagnostics;
             cx.notify();
         }
 
         pub(crate) fn feedback_pick_screenshots(&mut self, cx: &mut Context<Self>) {
-            if self.feedback.attachment_busy {
+            if self.feedback.attachment_busy || self.feedback.submit.is_submitting() {
                 return;
             }
             if self.feedback.attachments.len() >= MAX_SCREENSHOTS {
@@ -296,6 +317,9 @@ mod desktop {
             index: usize,
             cx: &mut Context<Self>,
         ) {
+            if self.feedback.submit.is_submitting() {
+                return;
+            }
             if index < self.feedback.attachments.len() {
                 self.feedback.attachments.remove(index);
                 self.feedback.attachment_error = None;
@@ -353,10 +377,10 @@ mod desktop {
                                 input.update(cx, |state, cx| state.set_value("", window, cx));
                             }
                             let mut store = feedback::load_store();
-                            for number in this.feedback.records.iter().rev() {
-                                store.add(*number);
+                            for record in this.feedback.records.iter().rev() {
+                                store.add_record(record.clone());
                             }
-                            store.add(created.number);
+                            store.add(created.number, Some(created.token.clone()));
                             if !is_fake {
                                 feedback::save_store(&store);
                             }
@@ -364,7 +388,7 @@ mod desktop {
                             this.feedback.apply_submit_success(
                                 created.number,
                                 tracking_id,
-                                store.issues,
+                                store.records,
                             );
                             this.feedback_refresh_all(cx);
                         }

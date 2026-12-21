@@ -474,9 +474,10 @@ fn sync_linked_entry(
         Err(e) => {
             if quiet_cli::classify_error(&e) == quiet_cli::QuietErrorKind::DocMissing {
                 lost = true;
+                // 日志绝不写入 Quiet 文档相对路径/标题：诊断默认勾选上传，路径属于私人信息。
                 crate::logging::line(
                     "WARN",
-                    &format!("quiet doc missing id={} path={}: {e}", entry.id, entry.doc.path),
+                    &format!("quiet doc missing id={}", entry.id),
                 );
             } else {
                 crate::logging::line(
