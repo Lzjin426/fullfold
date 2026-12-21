@@ -139,36 +139,12 @@ pub(super) const ANNOTATIONS_MARGIN_JS: &str = r##"(function () {
     });
     return b;
   }
-  var ICON_COPY = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="5.5" y="5.5" width="8" height="8" rx="1.6"/><path d="M10.5 5.5V3.6c0-.6-.5-1.1-1.1-1.1H3.6c-.6 0-1.1.5-1.1 1.1v5.8c0 .6.5 1.1 1.1 1.1h1.9"/></svg>';
+  var ICON_COPY = window.__ffAnno.copyIcon;
   var ICON_LOCATE = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="4"/><path d="M8 1v2M8 13v2M1 8h2M13 8h2"/></svg>';
-  var ICON_EDIT = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M11.2 2.4l2.4 2.4-7.6 7.6-2.9.5.5-2.9 7.6-7.6z"/></svg>';
-  var ICON_TRASH = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2.5 4.5h11M6 4.5V3h4v1.5M4 4.5l.7 8.2c.1.7.6 1.3 1.3 1.3h4c.7 0 1.2-.6 1.3-1.3l.7-8.2"/></svg>';
+  var ICON_EDIT = window.__ffAnno.editIcon;
+  var ICON_TRASH = window.__ffAnno.trashIcon;
   var ICON_X = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/></svg>';
-  function toggleHalo(id, on) {
-    var nodes = document.querySelectorAll('ff-hl[data-ff-hl-id]');
-    for (var i = 0; i < nodes.length; i++) {
-      var el = nodes[i];
-      if (el.getAttribute('data-ff-hl-id') !== String(id)) { continue; }
-      var c = spec(el.getAttribute('data-ff-color') || 'yellow');
-      var p = state.payload || {};
-      if (on) {
-        var bg = p.dark ? c.darkBg : c.lightBg;
-        var a = p.dark ? c.darkHaloAlpha : c.lightHaloAlpha;
-        el.style.setProperty('background-color', 'rgba(' + hexRgb(bg).join(',') + ',' + a + ')', 'important');
-      } else if ((el.getAttribute('data-ff-style') || 'highlight') === 'highlight') {
-        el.style.setProperty('background-color', 'rgba(' + hexRgb(c.lightBg).join(',') + ',' + c.lightBgAlpha + ')', 'important');
-      } else {
-        el.style.setProperty('background-color', 'transparent', 'important');
-      }
-    }
-  }
-  function hexRgb(h) {
-    h = String(h || '').replace('#', '');
-    if (h.length === 3) { h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2]; }
-    var n = parseInt(h, 16);
-    if (isNaN(n)) { return [128, 128, 128]; }
-    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-  }
+  var toggleHalo = window.__ffAnno.toggleHalo;
   function revealHl(id) {
     var nodes = document.querySelectorAll('ff-hl[data-ff-hl-id]');
     for (var i = 0; i < nodes.length; i++) {
