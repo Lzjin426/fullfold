@@ -216,6 +216,7 @@ impl AppView {
                 }
                 if auto_play
                     && still_on_clean_item
+                    && self.video.lightbox.is_none()
                     && crate::snapshot_webview::video_webview_supported()
                 {
                     self.activate_inline_video(id.clone(), actual_vid, cx);

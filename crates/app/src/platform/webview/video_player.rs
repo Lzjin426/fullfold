@@ -5,6 +5,7 @@
 //! （时间轴与时间点笔记共用宿主底栏，避免双时间轴），其余入口一律保留原生控件。
 //! 页面只保留续播与进度回报、音量/静音/倍速跨会话记忆、右键菜单回传与宿主快捷键命令桥。
 
+use super::js_escape::safe_json_string;
 use super::protocol::{VideoPage, url_path_encode};
 
 /// 遮挡冻结 / 卸载时下发给内嵌播放器的暂停脚本：先走页面命令保存进度，再直接暂停 `<video>`。
@@ -106,6 +107,16 @@ pub enum VideoIpcEvent {
     /// 页内标注浮层收起编辑框时暂存/丢弃草稿（不落盘）。
     NoteStash {
         video_id: String,
+        note_id: Option<String>,
+        at_ms: u64,
+        text: String,
+    },
+    /// 宿主退出/切库前请求的同步冲刷 ACK：携带当前编辑态、待保存态与最新输入。
+    NoteFlush {
+        video_id: String,
+        flush_id: u64,
+        editing: bool,
+        pending_save: bool,
         note_id: Option<String>,
         at_ms: u64,
         text: String,
@@ -285,6 +296,21 @@ fn parse_video_event(value: &serde_json::Value) -> Option<VideoIpcEvent> {
             at_ms: value.get("at_ms")?.as_u64()?,
             text: required_text(value)?,
         }),
+        "video-note-flush" => {
+            let flush_id = value.get("flush_id")?.as_u64()?;
+            if flush_id == 0 {
+                return None;
+            }
+            Some(VideoIpcEvent::NoteFlush {
+                video_id: valid_vid(value.get("video_id")?)?,
+                flush_id,
+                editing: value.get("editing")?.as_bool()?,
+                pending_save: value.get("pending_save")?.as_bool()?,
+                note_id: optional_note_id(value)?,
+                at_ms: value.get("at_ms")?.as_u64()?,
+                text: required_text(value)?,
+            })
+        }
         "video-note-close" => Some(VideoIpcEvent::NoteClose {
             video_id: valid_vid(value.get("video_id")?)?,
         }),
@@ -313,16 +339,6 @@ fn escape_html(value: &str) -> String {
         }
     }
     out
-}
-
-fn safe_json_string(value: &str) -> String {
-    serde_json::to_string(value)
-        .unwrap_or_else(|_| "\"v0\"".into())
-        .replace('&', "\\u0026")
-        .replace('<', "\\u003c")
-        .replace('>', "\\u003e")
-        .replace('\u{2028}', "\\u2028")
-        .replace('\u{2029}', "\\u2029")
 }
 
 /// 生成本地视频播放页（文章原位 / 放大查看 / 图库与外部视频共用）。
@@ -435,6 +451,10 @@ function syncFit(){{
 window.addEventListener('resize',syncFit);
 // 原生 WebView 盖在 GPUI 正文之上时，指针停在视频区域的滚轮/触控板滚动改为回传宿主，
 // 由宿主驱动正文滚动；视频页自身不滚动、不暂停、不重载。
+// 浮层内的列表/长文本使用原生滚动，不参与宿主滚轮接力。
+function fnWheelInOverlay(target){{
+  return !!(typeof ffn!=='undefined'&&ffn&&ffn.open&&ffnInNote(target));
+}}
 var wheelAccum=0,wheelQueued=false;
 function flushWheel(){{
   wheelQueued=false;
@@ -443,6 +463,7 @@ function flushWheel(){{
   ipc({{type:'video-scroll',dy:Math.max(-600,Math.min(600,dy))}});
 }}
 window.addEventListener('wheel',function(e){{
+  if(fnWheelInOverlay(e.target))return;
   if(e.ctrlKey)return;
   var dy=e.deltaY||0;
   if(e.deltaMode===1)dy*=33;
@@ -487,6 +508,10 @@ window.__ffVideoCmd=function(cmd){{
   else if(cmd==='overlay:1')ffnOpen();
   else if(cmd==='overlay:0')ffnClose();
   else if(cmd==='overlay:add')ffnAddClick();
+  else if(cmd.indexOf('overlay:flush:')===0){{
+    var fid=parseFloat(cmd.slice(14));
+    if(isFinite(fid)&&fid>0&&Math.floor(fid)===fid)ffnFlush(fid);
+  }}
   else if(cmd.indexOf('seekms:')===0){{
     var ms=parseFloat(cmd.slice(7));
     if(isFinite(ms)&&ms>=0){{
@@ -515,16 +540,12 @@ if({article}){{
 }}
 window.addEventListener('keydown',function(e){{
   if(e.defaultPrevented||e.ctrlKey||e.metaKey||e.altKey||nativePresentation())return;
-  if(ffn.open&&(ffn.editing||ffnInInput(e.target))){{
-    if(e.key==='Escape'&&!e.isComposing){{
-      e.preventDefault();e.stopPropagation();
-      if(ffn.editing)ffnEscEditor();else ffnRequestClose();
-    }}
+  if(ffn.open&&e.key==='Escape'&&!e.isComposing){{
+    e.preventDefault();e.stopPropagation();
+    if(ffn.editing)ffnEscEditor();else ffnRequestClose();
     return;
   }}
-  if(ffn.open&&ffnInNote(e.target)&&e.key==='Escape'){{
-    e.preventDefault();e.stopPropagation();ffnRequestClose();return;
-  }}
+  if(ffn.open&&(ffn.editing||ffnInInput(e.target)))return;
   if(e.key==='m'||e.key==='M')toggleMute();
   else if({article}&&!e.repeat&&(e.key==='f'||e.key==='F'))lightbox('video-toggle-lightbox');
   else if({article}&&e.key==='Escape')lightbox('video-close-lightbox');

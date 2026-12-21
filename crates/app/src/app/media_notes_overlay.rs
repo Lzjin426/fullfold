@@ -1,22 +1,13 @@
 //! 视频放大灯箱页内标注浮层（`#ffnote`）的宿主协调：权威列表回填、串行队列接入、
 //! 目标/代次校验、草稿暂存与结果回传。浮层显隐只走 JS 命令通道，绝不改动 `VideoPage`。
 
-use fullfold_core::media_notes::{clean_note_text, normalized_video_id, MEDIA_NOTE_MAX_CHARS, MEDIA_NOTES_MAX};
+use fullfold_core::media_notes::{normalized_video_id, MEDIA_NOTE_MAX_CHARS, MEDIA_NOTES_MAX};
 
+use crate::platform::webview::js_escape::safe_json_value;
 use crate::platform::webview::VideoIpcEvent;
 use crate::state::media_notes::*;
 use crate::state::media_notes_queue::*;
 use crate::*;
-
-fn overlay_js_json(value: &serde_json::Value) -> String {
-    serde_json::to_string(value)
-        .unwrap_or_else(|_| "{}".into())
-        .replace('&', "\\u0026")
-        .replace('<', "\\u003c")
-        .replace('>', "\\u003e")
-        .replace('\u{2028}', "\\u2028")
-        .replace('\u{2029}', "\\u2029")
-}
 
 pub(crate) fn overlay_issue_message(issue: &MediaNotesDraftIssue) -> String {
     match issue {
@@ -63,7 +54,7 @@ pub(crate) fn overlay_draft_stash(
 }
 
 impl AppView {
-    fn video_notes_overlay_target(
+    pub(crate) fn video_notes_overlay_target(
         &self,
         video_id: &str,
     ) -> std::result::Result<MediaNoteTarget, String> {
@@ -163,7 +154,7 @@ impl AppView {
                 "missing": crate::i18n::t("要编辑的标注已不存在，请复制内容后重新添加"),
             },
         });
-        Some(overlay_js_json(&value))
+        Some(safe_json_value(&value))
     }
 
     /// 按当前灯箱/面板状态把权威浮层数据推给当前播放页；只在灯箱内显示页内浮层。
@@ -223,6 +214,9 @@ impl AppView {
         draft.text = text.to_string();
         if let Some(issue) = draft_save_issue(&target, &draft, &item) {
             return Err(overlay_issue_message(&issue));
+        }
+        if overlay_draft_blocks_save(self.media_notes.drafts.get(&target), &draft) {
+            return Err(Self::overlay_conflict_error());
         }
         self.media_notes.remove_draft(&target);
         let request_id = self.enqueue_media_note_op(
@@ -347,30 +341,26 @@ impl AppView {
         note_id: Option<String>,
         at_ms: u64,
         text: String,
+        cx: &mut Context<Self>,
     ) {
-        let Ok(target) = self.video_notes_overlay_target(&video_id) else {
-            return;
+        let (target, is_teardown) = match self.video_notes_overlay_target(&video_id) {
+            Ok(target) => (target, false),
+            Err(_) => {
+                let Some(target) = self
+                    .media_notes
+                    .video_overlay_teardown_target
+                    .clone()
+                    .filter(|target| target.video_id() == Some(video_id.as_str()))
+                else {
+                    return;
+                };
+                self.media_notes.video_overlay_teardown_target = None;
+                (target, true)
+            }
         };
-        let item = self.media_notes_item(target.item_id()).cloned();
-        let note = note_id.as_deref().and_then(|id| {
-            let want_vid = target.video_id().unwrap_or("v0");
-            item.as_ref().and_then(|item| {
-                item.video_notes
-                    .iter()
-                    .filter(|note| normalized_video_id(&note.video_id) == want_vid)
-                    .find(|note| note.id == id)
-            })
-        });
-        let draft = overlay_draft_stash(
-            note,
-            at_ms,
-            &text,
-            crate::app::media_notes::media_notes_now_ms(),
-        );
-        if clean_note_text(&draft.text).is_empty() {
-            self.media_notes.remove_draft(&target);
-        } else {
-            self.media_notes.drafts.insert(target, draft);
+        self.apply_overlay_stash_text(target, note_id.as_deref(), at_ms, &text, cx);
+        if !is_teardown && self.media_notes.video_overlay_editing {
+            self.media_notes.video_overlay_draft_synced = false;
         }
     }
 
@@ -383,6 +373,7 @@ impl AppView {
             self.media_notes.panel_bounds.set(None);
         }
         self.media_notes.video_overlay_editing = false;
+        self.media_notes.video_overlay_draft_synced = true;
         self.sync_video_notes_overlay();
         cx.notify();
     }
@@ -411,6 +402,7 @@ impl AppView {
     pub(crate) fn handle_video_note_ipc(
         &mut self,
         event: VideoIpcEvent,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match event {
@@ -436,7 +428,26 @@ impl AppView {
                 note_id,
                 at_ms,
                 text,
-            } => self.handle_overlay_stash(video_id, note_id, at_ms, text),
+            } => self.handle_overlay_stash(video_id, note_id, at_ms, text, cx),
+            VideoIpcEvent::NoteFlush {
+                video_id,
+                flush_id,
+                editing,
+                pending_save,
+                note_id,
+                at_ms,
+                text,
+            } => self.handle_overlay_flush(
+                video_id,
+                flush_id,
+                editing,
+                pending_save,
+                note_id,
+                at_ms,
+                text,
+                window,
+                cx,
+            ),
             VideoIpcEvent::NoteClose { video_id } => self.handle_overlay_close(video_id, cx),
             VideoIpcEvent::NoteJump { video_id, note_id } => {
                 self.handle_overlay_jump(video_id, note_id, cx)
@@ -444,13 +455,14 @@ impl AppView {
             VideoIpcEvent::NoteEditing { video_id, editing } => {
                 if self.video_notes_overlay_target(&video_id).is_ok() {
                     self.media_notes.video_overlay_editing = editing;
+                    self.media_notes.video_overlay_draft_synced = !editing;
                 }
             }
             _ => {}
         }
     }
 
-    /// 串行队列回包后：先回填权威列表，再按绑定目标/代次回传操作结果给页面。
+    /// 串行队列回包后：先回传操作结果，再回填权威列表与恢复后的草稿。
     pub(crate) fn finish_video_note_overlay_op(
         &mut self,
         request_id: u64,
@@ -459,7 +471,6 @@ impl AppView {
         let Some(binding) = self.media_notes.take_video_overlay_op(request_id) else {
             return;
         };
-        self.sync_video_notes_overlay();
         let video_id = binding.target.video_id().unwrap_or("v0").to_string();
         self.snapshot_webview.send_video_note_result(
             binding.target.item_id(),
@@ -468,6 +479,7 @@ impl AppView {
             error.is_none(),
             error.as_deref().unwrap_or(""),
         );
+        self.sync_video_notes_overlay();
     }
 }
 

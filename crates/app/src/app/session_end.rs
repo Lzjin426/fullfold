@@ -12,6 +12,8 @@ impl AppView {
             return true;
         }
         self.sync_media_note_editor_text(cx);
+        // 页内浮层正在编辑时先请求冲刷；系统结束会话不等待异步回包，仍会因屏障而阻止退出。
+        let _ = self.ensure_video_overlay_flush_started(cx);
         let blockers = ExitBlockers::from_states(&self.video, &self.media_notes);
         if !blockers.has_any() {
             return true;

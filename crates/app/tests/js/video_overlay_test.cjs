@@ -2,12 +2,29 @@
 //! 覆盖浮层显隐、权威同步、增改删 IPC、错误保留、Esc/输入保护与前后台协议。
 'use strict';
 const fs = require('fs');
+const path = require('path');
 const vm = require('vm');
 const assert = require('assert');
 
-const scriptText = fs.readFileSync(process.argv[2], 'utf8');
+// 支持三种运行方式：
+//   1) node --test crates/app/tests/js/video_overlay_test.cjs（默认读取同名 fixture）
+//   2) node crates/app/tests/js/video_overlay_test.cjs <script_path>（Rust 测试传实际提取脚本）
+//   3) FULLFOLD_VIDEO_PLAYER_JS=<script_path> node ...（自定义脚本）
+function resolveScriptPath() {
+  const arg = process.argv[2];
+  if (arg && !arg.startsWith('-')) return arg;
+  if (process.env.FULLFOLD_VIDEO_PLAYER_JS) return process.env.FULLFOLD_VIDEO_PLAYER_JS;
+  return path.join(__dirname, 'video_overlay_player_fixture.js');
+}
+const scriptText = fs.readFileSync(resolveScriptPath(), 'utf8');
 const messages = [];
-const document = { activeElement: null };
+const documentListeners = {};
+const document = {
+  activeElement: null,
+  hidden: false,
+  visibilityState: 'visible',
+  addEventListener(type, fn) { (documentListeners[type] = documentListeners[type] || []).push(fn); },
+};
 const windowListeners = {};
 const window = {
   innerHeight: 600,
@@ -82,6 +99,12 @@ function makeEvent(target, props) {
 }
 function invoke(el, type, ev) {
   for (const fn of (el.listeners[type] || []).slice()) fn(ev);
+}
+function emitWindow(type, ev) {
+  for (const fn of (windowListeners[type] || []).slice()) fn(ev);
+}
+function emitDocument(type, ev) {
+  for (const fn of (documentListeners[type] || []).slice()) fn(ev);
 }
 function dispatch(target, type, props) {
   const ev = makeEvent(target, props);
@@ -254,3 +277,164 @@ note.focus();
 window.__ffVideoCmd('overlay:0');
 assert.strictEqual(note.hidden, true);
 assert.strictEqual(document.activeElement, null);
+
+// ---- 滚轮：浮层内列表/输入框走原生滚动，不 preventDefault 也不上报 video-scroll；浮层外维持原规则 ----
+const n2 = { id: 'mn_2', at_ms: 3000, at: '0:03.0', text: '第二条' };
+window.__ffNoteSync(payload([n1, n2]), 7);
+window.__ffVideoCmd('overlay:1');
+assert.strictEqual(note.hidden, false);
+messages.length = 0;
+let wheelPrevented = 0;
+const insideList = dispatch(ids['ffnote-list'], 'wheel', {
+  deltaY: 100, deltaMode: 0, ctrlKey: false, preventDefault() { wheelPrevented += 1; this.defaultPrevented = true; },
+});
+assert.strictEqual(insideList.defaultPrevented, false, '浮层列表滚轮不得被全局阻止');
+assert.strictEqual(wheelPrevented, 0);
+assert.strictEqual(ofType('video-scroll').length, 0, '浮层内滚轮不得上报宿主滚动');
+const insideInput = dispatch(ids['ffnote-input'], 'wheel', {
+  deltaY: 40, deltaMode: 0, ctrlKey: false, preventDefault() { wheelPrevented += 1; this.defaultPrevented = true; },
+});
+assert.strictEqual(insideInput.defaultPrevented, false, '浮层输入框滚轮必须原生滚动');
+assert.strictEqual(wheelPrevented, 0);
+assert.strictEqual(ofType('video-scroll').length, 0);
+wheelPrevented = 0;
+messages.length = 0;
+const outsideVideo = dispatch(video, 'wheel', {
+  deltaY: 100, deltaMode: 0, ctrlKey: false, preventDefault() { wheelPrevented += 1; this.defaultPrevented = true; },
+});
+assert.strictEqual(outsideVideo.defaultPrevented, true, '浮层外视频区域滚轮仍应阻止默认滚动');
+assert.strictEqual(wheelPrevented, 1);
+assert.strictEqual(ofType('video-scroll').length, 1, '浮层外滚轮仍回传 video-scroll');
+
+// ---- 草稿优先与取消/继续草稿语义（对齐 GPUI media_notes_edit_note，且编辑/继续草稿先暂停视频）----
+window.__ffNoteSync(payload([n1, n2]), 7);
+function editButtonFor(id) {
+  const item = [...ids['ffnote-list'].children].find((el) => el.getAttribute('data-id') === id);
+  assert.ok(item, '应渲染记录 ' + id);
+  return item.children[0].children[2];
+}
+messages.length = 0;
+video.pauseCalls = 0;
+editButtonFor('mn_1').click();
+assert.strictEqual(video.pauseCalls, 1, '编辑已有标注前必须暂停视频');
+assert.strictEqual(ids['ffnote-input'].value, '第一条');
+ids['ffnote-input'].value = 'A 新文字';
+dispatch(ids['ffnote-input'], 'input', {});
+dispatch(ids['ffnote-input'], 'keydown', { key: 'Escape', ctrlKey: false, metaKey: false, isComposing: false });
+assert.strictEqual(ids['ffnote-editor'].hidden, true);
+assert.ok(last('video-note-stash').text === 'A 新文字' && last('video-note-stash').note_id === 'mn_1');
+// 点击 A 自己的编辑图标也必须继续草稿文本（不能回退到权威旧文本）。
+const pauseBeforeSameDraft = video.pauseCalls;
+editButtonFor('mn_1').click();
+assert.strictEqual(ids['ffnote-input'].value, 'A 新文字', '点击原记录编辑也必须继续既有草稿');
+assert.strictEqual(video.pauseCalls, pauseBeforeSameDraft + 1);
+dispatch(ids['ffnote-input'], 'keydown', { key: 'Escape', ctrlKey: false, metaKey: false, isComposing: false });
+assert.strictEqual(ids['ffnote-editor'].hidden, true);
+// 已有草稿 A 时点击 B 的编辑图标：应继续既有草稿 A，而不是用权威旧文本覆盖。
+const pauseBeforeDraftResume = video.pauseCalls;
+editButtonFor('mn_2').click();
+assert.strictEqual(ids['ffnote-editor'].hidden, false);
+assert.strictEqual(ids['ffnote-input'].value, 'A 新文字', '编辑图标必须优先继续已有草稿');
+assert.strictEqual(video.pauseCalls, pauseBeforeDraftResume + 1, '继续草稿也要暂停视频');
+messages.length = 0;
+ids['ffnote-cancel'].click();
+assert.strictEqual(last('video-note-stash').text, '', '取消当前草稿发送空暂存');
+assert.strictEqual(last('video-note-stash').note_id, 'mn_1');
+assert.strictEqual(ids['ffnote-editor'].hidden, true);
+// 草稿清空后再点 B 才载入 B 的权威文本；继续草稿入口同样先暂停。
+editButtonFor('mn_2').click();
+assert.strictEqual(ids['ffnote-input'].value, '第二条');
+ids['ffnote-cancel'].click();
+messages.length = 0;
+const pauseBeforeAdd = video.pauseCalls;
+window.__ffVideoCmd('overlay:add');
+assert.strictEqual(video.pauseCalls, pauseBeforeAdd + 1);
+ids['ffnote-input'].value = '新增草稿';
+dispatch(ids['ffnote-input'], 'input', {});
+dispatch(ids['ffnote-input'], 'keydown', { key: 'Escape', ctrlKey: false, metaKey: false, isComposing: false });
+messages.length = 0;
+const pauseBeforeContinue = video.pauseCalls;
+window.__ffVideoCmd('overlay:add');
+assert.strictEqual(ids['ffnote-input'].value, '新增草稿', '继续编辑草稿必须保留草稿文字');
+assert.strictEqual(video.pauseCalls, pauseBeforeContinue + 1, '继续编辑草稿前必须暂停视频');
+ids['ffnote-cancel'].click();
+
+// ---- 浮层失去焦点/隐藏/卸载时同步冲刷暂存（只 set value 不走 input 事件也要兜底）----
+window.__ffVideoCmd('overlay:add');
+ids['ffnote-input'].value = '失焦草稿';
+messages.length = 0;
+dispatch(ids['ffnote-input'], 'blur', {});
+assert.ok(ofType('video-note-stash').some((m) => m.text === '失焦草稿'), 'blur 必须冲刷暂存');
+ids['ffnote-input'].value = '隐藏草稿';
+messages.length = 0;
+document.hidden = true;
+document.visibilityState = 'hidden';
+emitDocument('visibilitychange', {});
+assert.ok(ofType('video-note-stash').some((m) => m.text === '隐藏草稿'), 'visibilitychange 隐藏必须冲刷暂存');
+document.hidden = false;
+document.visibilityState = 'visible';
+ids['ffnote-input'].value = '卸载草稿';
+messages.length = 0;
+emitWindow('pagehide', {});
+assert.ok(ofType('video-note-stash').some((m) => m.text === '卸载草稿'), 'pagehide 必须冲刷暂存');
+messages.length = 0;
+emitWindow('beforeunload', {});
+assert.ok(ofType('video-note-stash').some((m) => m.text === '卸载草稿'), 'beforeunload 必须冲刷暂存');
+ids['ffnote-cancel'].click();
+
+// ---- 冲刷握手：overlay:flush:<id> 带出当前编辑输入与待保存态 ----
+messages.length = 0;
+window.__ffVideoCmd('overlay:add');
+ids['ffnote-input'].value = '冲刷文字';
+dispatch(ids['ffnote-input'], 'input', {});
+messages.length = 0;
+window.__ffVideoCmd('overlay:flush:31');
+let flush = last('video-note-flush');
+assert.ok(flush, 'overlay:flush 必须返回 video-note-flush');
+assert.strictEqual(flush.flush_id, 31);
+assert.strictEqual(flush.editing, true);
+assert.strictEqual(flush.pending_save, false);
+assert.strictEqual(flush.text, '冲刷文字');
+assert.strictEqual(flush.generation, 7);
+ids['ffnote-save'].click();
+const flushAdd = last('video-note-add');
+messages.length = 0;
+window.__ffVideoCmd('overlay:flush:32');
+flush = last('video-note-flush');
+assert.ok(flush && flush.flush_id === 32);
+assert.strictEqual(flush.editing, true);
+assert.strictEqual(flush.pending_save, true, '保存进行中必须回传 pending_save 避免宿主重复暂存');
+window.__ffNoteResult(flushAdd.op_id, true, '', 7);
+assert.strictEqual(ids['ffnote-editor'].hidden, true);
+ids['ffnote-add'].focus();
+
+// ---- Esc 优先级：浮层打开但焦点在浮层外（body/video）时只关浮层，第二次才关灯箱 ----
+window.__ffNoteSync(payload([n1, n2]), 7);
+window.__ffVideoCmd('overlay:1');
+assert.strictEqual(note.hidden, false);
+video.focus();
+messages.length = 0;
+const escOutside = makeEvent(video, { key: 'Escape', ctrlKey: false, metaKey: false, altKey: false, isComposing: false });
+emitWindow('keydown', escOutside);
+assert.strictEqual(escOutside.defaultPrevented, true);
+assert.ok(last('video-note-close'), '焦点在浮层外按 Esc 也必须先关浮层');
+assert.strictEqual(ofType('video-close-lightbox').length, 0, '第一次 Esc 不得关闭灯箱');
+window.__ffVideoCmd('overlay:0');
+assert.strictEqual(note.hidden, true);
+messages.length = 0;
+const escSecond = makeEvent(video, { key: 'Escape', ctrlKey: false, metaKey: false, altKey: false, isComposing: false });
+emitWindow('keydown', escSecond);
+assert.strictEqual(ofType('video-close-lightbox').length, 1, '浮层未打开时 Esc 才关闭灯箱');
+// 焦点在浮层外但编辑器开着：Esc 只收起编辑器并暂存，不关浮层/灯箱。
+window.__ffVideoCmd('overlay:1');
+window.__ffVideoCmd('overlay:add');
+ids['ffnote-input'].value = '编辑中';
+dispatch(ids['ffnote-input'], 'input', {});
+video.focus();
+messages.length = 0;
+emitWindow('keydown', makeEvent(video, { key: 'Escape', ctrlKey: false, metaKey: false, altKey: false, isComposing: false }));
+assert.strictEqual(ids['ffnote-editor'].hidden, true, '浮层外 Esc 先收编辑框');
+assert.strictEqual(note.hidden, false, '仍保持浮层打开');
+assert.strictEqual(ofType('video-note-close').length, 0);
+assert.strictEqual(ofType('video-close-lightbox').length, 0);
+assert.ok(ofType('video-note-stash').some((m) => m.text === '编辑中'));

@@ -120,7 +120,9 @@ impl AppView {
         video_id: String,
         cx: &mut Context<Self>,
     ) {
-        self.video.lightbox = None;
+        if self.video.lightbox.is_some() {
+            self.teardown_current_video_lightbox();
+        }
         if let Some(clip) = &mut self.clip_reader {
             clip.pending_sel = None;
             clip.sel_popover_pos = None;
@@ -224,8 +226,10 @@ impl AppView {
                     .is_none_or(|v| v.is_empty() || v == avid)
         });
         if matches_active {
+            if self.video.lightbox.is_some() {
+                self.teardown_current_video_lightbox();
+            }
             self.video.deactivate_video();
-            self.video.lightbox = None;
         }
         self.bg.send(Job::DeleteVideoFile {
             id: item_id,
@@ -343,6 +347,7 @@ impl AppView {
             | VideoIpcEvent::NoteUpdate { video_id, .. }
             | VideoIpcEvent::NoteDelete { video_id, .. }
             | VideoIpcEvent::NoteStash { video_id, .. }
+            | VideoIpcEvent::NoteFlush { video_id, .. }
             | VideoIpcEvent::NoteClose { video_id }
             | VideoIpcEvent::NoteJump { video_id, .. }
             | VideoIpcEvent::NoteEditing { video_id, .. } => Some(video_id.as_str()),
@@ -415,6 +420,7 @@ impl AppView {
                 | VideoIpcEvent::NoteUpdate { .. }
                 | VideoIpcEvent::NoteDelete { .. }
                 | VideoIpcEvent::NoteStash { .. }
+                | VideoIpcEvent::NoteFlush { .. }
                 | VideoIpcEvent::NoteClose { .. }
                 | VideoIpcEvent::NoteJump { .. }
                 | VideoIpcEvent::NoteEditing { .. } => {
@@ -435,10 +441,11 @@ impl AppView {
             | VideoIpcEvent::NoteUpdate { .. }
             | VideoIpcEvent::NoteDelete { .. }
             | VideoIpcEvent::NoteStash { .. }
+            | VideoIpcEvent::NoteFlush { .. }
             | VideoIpcEvent::NoteClose { .. }
             | VideoIpcEvent::NoteJump { .. }
             | VideoIpcEvent::NoteEditing { .. } => {
-                self.handle_video_note_ipc(event, cx);
+                self.handle_video_note_ipc(event, window, cx);
             }
             VideoIpcEvent::Scroll { video_id, delta_y } => {
                 if self.video.lightbox.is_none()

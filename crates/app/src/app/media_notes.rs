@@ -169,7 +169,7 @@ impl AppView {
         self.media_notes.editor_bounds.set(None);
         self.media_notes.panel_target = None;
         self.media_notes.panel_bounds.set(None);
-        self.media_notes.video_overlay_editing = false;
+        self.media_notes.reset_video_overlay_runtime();
         // 切换上下文/媒体使尚未返回的暂停捕获作废，迟到 ACK 会被忽略。
         self.media_notes.pending_pen_capture = None;
         if let Some((target, _)) = &self.media_notes.selected {
@@ -356,23 +356,34 @@ impl AppView {
             cx.notify();
             return;
         }
-        if target.is_video()
+        let lightbox_target = target.is_video()
             && self
                 .video
                 .lightbox
                 .as_ref()
                 .is_some_and(|(item_id, video_id)| {
                     item_id == target.item_id() && Some(video_id.as_str()) == target.video_id()
-                })
-        {
-            if self.media_notes.panel_target.as_ref() != Some(&target) {
-                self.media_notes.panel_bounds.set(None);
-                self.media_notes.panel_target = Some(target);
+                });
+        if lightbox_target {
+            if self.video_overlay_target_usable(&target) {
+                if self.media_notes.panel_target.as_ref() != Some(&target) {
+                    self.media_notes.panel_bounds.set(None);
+                    self.media_notes.panel_target = Some(target);
+                }
+                self.sync_video_notes_overlay();
+                self.snapshot_webview.eval_video_cmd("overlay:add");
+                cx.notify();
+                return;
             }
-            self.sync_video_notes_overlay();
-            self.snapshot_webview.eval_video_cmd("overlay:add");
-            cx.notify();
-            return;
+            if self.media_notes.panel_target.as_ref() != Some(&target) {
+                // 灯箱页内浮层未就绪/失败：明确提示，不静默挂起 panel_target。
+                if let Err(reason) = self.media_notes_video_ready_error(&target) {
+                    self.notify_video_not_ready(&reason);
+                    cx.notify();
+                    return;
+                }
+            }
+            // 面板已经打开（例如进入灯箱前已打开）时继续走下方 GPUI 编辑卡兜底。
         }
         let existing = self
             .media_notes
@@ -531,21 +542,39 @@ impl AppView {
         if self.media_notes_current_target().as_ref() != Some(&target) {
             return;
         }
+        let lightbox_target = target.is_video()
+            && self
+                .video
+                .lightbox
+                .as_ref()
+                .is_some_and(|(item_id, video_id)| {
+                    item_id == target.item_id() && Some(video_id.as_str()) == target.video_id()
+                });
+        if lightbox_target
+            && self.media_notes.panel_target.as_ref() != Some(&target)
+            && let Err(reason) = self.media_notes_video_ready_error(&target)
+        {
+            self.notify_video_not_ready(&reason);
+            cx.notify();
+            return;
+        }
         self.close_media_note_editor_stash(cx);
-        self.media_notes.video_overlay_editing = false;
+        self.media_notes.reset_video_overlay_runtime();
         if self.media_notes.panel_target.as_ref() == Some(&target) {
             self.media_notes.panel_target = None;
         } else {
             self.media_notes.panel_bounds.set(None);
             self.media_notes.panel_target = Some(target);
         }
+        self.sync_video_notes_overlay();
         cx.notify();
     }
 
     /// Esc 收起面板（草稿保留；编辑框由更早的按键分支处理）。
     pub(crate) fn close_media_notes_panel(&mut self, cx: &mut Context<Self>) -> bool {
         let had = self.media_notes.panel_target.take().is_some();
-        self.media_notes.video_overlay_editing = false;
+        self.media_notes.reset_video_overlay_runtime();
+        self.sync_video_notes_overlay();
         if had {
             self.media_notes.panel_bounds.set(None);
             cx.notify();

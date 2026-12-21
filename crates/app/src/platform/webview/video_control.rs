@@ -1,5 +1,6 @@
 //! 视频宿主就绪判定与暂停捕获专用 ACK 命令下发。
 
+use super::js_escape::safe_json_string;
 use super::{SnapshotHost, SnapshotState, pause_video_js, video_webview_supported};
 
 impl SnapshotHost {
@@ -24,6 +25,30 @@ impl SnapshotHost {
             return Err("视频播放页脚本尚未就绪，请稍后再试".to_string());
         }
         Ok(())
+    }
+
+    /// 页内标注浮层是否真的可以承载交互（Ready + 脚本就绪 + 当前挂载匹配）。
+    pub(crate) fn video_overlay_ready(&self, item_id: &str, video_id: &str) -> bool {
+        self.video_ready_for_mount(item_id, video_id).is_ok()
+    }
+
+    /// 请求播放页同步冲刷页内编辑草稿（绑定请求号，结果由 `video-note-flush` 回传）。
+    pub(crate) fn request_video_overlay_flush(
+        &self,
+        item_id: &str,
+        video_id: &str,
+        flush_id: u64,
+    ) -> bool {
+        if flush_id == 0 || !self.video_overlay_ready(item_id, video_id) {
+            return false;
+        }
+        let Some(live) = self.live.as_ref() else {
+            return false;
+        };
+        let js = format!(
+            "window.__ffVideoCmd&&window.__ffVideoCmd('overlay:flush:{flush_id}');"
+        );
+        live.eval(&js).is_ok()
     }
 
     /// 向当前视频播放页派发轻量控制命令（仅限固定白名单命令名，不含外部输入）。
@@ -175,8 +200,8 @@ impl SnapshotHost {
         let Some(live) = self.live.as_ref() else {
             return;
         };
-        let op_json = js_json_string(op_id);
-        let msg_json = js_json_string(message);
+        let op_json = safe_json_string(op_id);
+        let msg_json = safe_json_string(message);
         let js = format!(
             "window.__ffNoteResult&&window.__ffNoteResult({op_json},{},{msg_json},{});",
             if ok { "true" } else { "false" },
@@ -210,16 +235,6 @@ impl SnapshotHost {
         let js = format!("window.__ffVideoCmd&&window.__ffVideoCmd('pausecap:{capture_id}');");
         live.eval(&js).is_ok()
     }
-}
-
-fn js_json_string(value: &str) -> String {
-    serde_json::to_string(value)
-        .unwrap_or_else(|_| "\"\"".into())
-        .replace('&', "\\u0026")
-        .replace('<', "\\u003c")
-        .replace('>', "\\u003e")
-        .replace('\u{2028}', "\\u2028")
-        .replace('\u{2029}', "\\u2029")
 }
 
 #[cfg(test)]
@@ -345,6 +360,32 @@ mod tests {
         assert!(host.sync_video_overlay("item_1", "v1", true, "{}"));
         assert_eq!(log.evals.borrow().len(), before + 2, "新脚本就绪后必须重新打开浮层");
         assert_eq!(log.focus_webview.get(), 2);
+    }
+
+    #[test]
+    fn overlay_flush_and_readiness_require_ready_script_generation() {
+        let log = MockLog::default();
+        let mut host = ready_host(log.clone());
+        assert!(host.video_overlay_ready("item_1", "v1"));
+        assert!(host.request_video_overlay_flush("item_1", "v1", 42));
+        assert_eq!(
+            log.evals.borrow().last().map(String::as_str),
+            Some("window.__ffVideoCmd&&window.__ffVideoCmd('overlay:flush:42');")
+        );
+        assert!(!host.request_video_overlay_flush("item_1", "v1", 0));
+        assert!(!host.request_video_overlay_flush("item_1", "v2", 43));
+
+        host.video_script_ready_generation = None;
+        assert!(!host.video_overlay_ready("item_1", "v1"));
+        assert!(!host.request_video_overlay_flush("item_1", "v1", 44));
+
+        host.video_script_ready_generation = Some(3);
+        host.state = SnapshotState::Creating;
+        assert!(!host.video_overlay_ready("item_1", "v1"));
+        host.state = SnapshotState::Failed("boom".into());
+        assert!(!host.video_overlay_ready("item_1", "v1"));
+        host.state = SnapshotState::Ready;
+        assert!(host.video_overlay_ready("item_1", "v1"));
     }
 
     #[test]

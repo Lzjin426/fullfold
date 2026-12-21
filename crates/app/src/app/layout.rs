@@ -448,8 +448,8 @@ impl AppView {
                 || occluded
                 || !crate::snapshot_webview::video_webview_supported()
             {
+                self.teardown_current_video_lightbox();
                 self.video.deactivate_video();
-                self.video.lightbox = None;
                 self.notify_reader_text_view(cx);
                 cx.notify();
             } else {

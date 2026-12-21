@@ -17,6 +17,7 @@ mod find_js_script;
 mod host_sync;
 pub(crate) mod freeze;
 mod links;
+pub(crate) mod js_escape;
 pub(crate) mod protocol;
 pub(crate) mod video_player;
 mod video_control;

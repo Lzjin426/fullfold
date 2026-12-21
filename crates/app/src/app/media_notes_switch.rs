@@ -43,6 +43,16 @@ pub(crate) fn plan_library_switch(
             crate::i18n::t("正在切换储存库，请稍候").to_string(),
         );
     }
+    if state.video_overlay_flush_inflight.is_some() {
+        // 页内草稿冲刷 ACK 尚未返回：先延后切库，等 ACK 后由统一出口继续。
+        state.deferred_library_switch = Some(path.clone());
+        return LibrarySwitchPlan::Deferred(path);
+    }
+    if state.video_overlay_needs_flush() {
+        return LibrarySwitchPlan::Blocked(
+            crate::i18n::t("页内标注草稿尚未同步，请先关闭编辑或稍后重试切换储存库").to_string(),
+        );
+    }
     if state.has_pending_ops() {
         // 队列尚未排空：不阻塞 UI、不丢操作，等所有请求成功后自动发起切库；
         // 等待期间再次请求以最新目标为准。
@@ -60,12 +70,20 @@ pub(crate) fn plan_library_switch(
 }
 
 pub(crate) fn take_deferred_library_switch(state: &mut MediaNotesState) -> DeferredSwitchStep {
-    if state.has_pending_ops() || state.library_switch_in_flight {
+    if state.has_pending_ops()
+        || state.library_switch_in_flight
+        || state.video_overlay_flush_inflight.is_some()
+    {
         return DeferredSwitchStep::None;
     }
     let Some(path) = state.deferred_library_switch.take() else {
         return DeferredSwitchStep::None;
     };
+    if state.video_overlay_needs_flush() {
+        return DeferredSwitchStep::Blocked(
+            crate::i18n::t("页内标注草稿尚未同步，切换已取消；内容已保留，请重试。").to_string(),
+        );
+    }
     if media_notes_has_unsaved_drafts(state) {
         return DeferredSwitchStep::Blocked(
             crate::i18n::t("有未保存的标注草稿，切换已取消；请先保存或取消草稿。").to_string(),
@@ -99,6 +117,19 @@ impl AppView {
             LibrarySwitchPlan::Blocked(
                 crate::i18n::t("正在保存标注并退出，请稍候再切换储存库").to_string(),
             )
+        } else if self.video_overlay_flush_desired()
+            && self.media_notes.video_overlay_flush_inflight.is_none()
+        {
+            if self.ensure_video_overlay_flush_started(cx) {
+                plan_library_switch(&mut self.media_notes, path)
+            } else {
+                LibrarySwitchPlan::Blocked(
+                    crate::i18n::t(
+                        "页内标注草稿尚未同步到主窗口，请先关闭编辑或稍后重试切换储存库",
+                    )
+                    .to_string(),
+                )
+            }
         } else {
             plan_library_switch(&mut self.media_notes, path)
         };
@@ -107,7 +138,13 @@ impl AppView {
                 self.bg.send(Job::Open { path: path.clone() });
             }
             LibrarySwitchPlan::Deferred(_) => {
-                self.show_notice(crate::i18n::t("正在保存标注，保存完成后切换储存库…").into());
+                if self.media_notes.video_overlay_flush_inflight.is_some() {
+                    self.show_notice(
+                        crate::i18n::t("正在同步页内标注草稿，完成后切换储存库…").into(),
+                    );
+                } else {
+                    self.show_notice(crate::i18n::t("正在保存标注，保存完成后切换储存库…").into());
+                }
             }
             LibrarySwitchPlan::Blocked(reason) => {
                 self.notify_important(

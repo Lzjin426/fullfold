@@ -155,10 +155,22 @@ function ffnLocalDraft(){
   if(!String(text).trim())return null;
   return {edit_id:ffn.editId||null,at_ms:ffn.editAt||0,text:text};
 }
+function ffnPauseVideo(){try{v.pause();}catch(e){}}
 function ffnPostEditing(){ipc({type:'video-note-editing',editing:ffn.editing});}
 function ffnStash(){
   if(!ffn.editing||ffn.pendingSaveOp)return;
   ipc({type:'video-note-stash',note_id:ffn.editId||null,at_ms:ffn.editAt||0,text:String(ffnInput.value||'')});
+}
+function ffnFlushStash(){
+  if(!ffn.editing||ffn.pendingSaveOp)return;
+  ffn.draft=ffnLocalDraft();ffnStash();
+}
+function ffnFlush(id){
+  var editing=!!ffn.editing,pendingSave=!!ffn.pendingSaveOp;
+  if(editing&&!pendingSave)ffn.draft=ffnLocalDraft();
+  ipc({type:'video-note-flush',flush_id:id,editing:editing,pending_save:pendingSave,
+    note_id:editing?(ffn.editId||null):null,at_ms:editing?(ffn.editAt||0):0,
+    text:editing?String(ffnInput.value||''):''});
 }
 function ffnOpenEditor(editId,atMs,text){
   ffn.editing=true;ffn.editId=editId||null;ffn.editAt=Math.max(0,Math.round(atMs||0));
@@ -185,7 +197,6 @@ function ffnCancelEditor(){
 }
 function ffnSubmit(){
   if(!ffn.editing||ffn.pendingSaveOp)return;
-  if(ffnStashTimer){clearTimeout(ffnStashTimer);ffnStashTimer=0;}
   var op=ffnOpId();ffn.pendingSaveOp=op;ffnSetError('');ffnSetMsg('');
   ffnRender();
   if(ffn.editId)ipc({type:'video-note-update',op_id:op,note_id:ffn.editId,text:String(ffnInput.value||'')});
@@ -194,17 +205,24 @@ function ffnSubmit(){
 function ffnAddClick(){
   if(ffn.editing||!ffn.open)return;
   if(ffnHasDraft()){
+    ffnPauseVideo();
     ffnOpenEditor(ffn.draft.edit_id||null,ffn.draft.at_ms||0,ffn.draft.text||'');
     return;
   }
-  try{v.pause();}catch(e){}
+  ffnPauseVideo();
   var at=Math.max(0,Math.round(progressTime()*1000));
   ffnOpenEditor(null,at,'');
 }
 function ffnEditClick(id){
   if(ffn.editing)return;
+  if(ffnHasDraft()){
+    ffnPauseVideo();
+    ffnOpenEditor(ffn.draft.edit_id||null,ffn.draft.at_ms||0,ffn.draft.text||'');
+    return;
+  }
   var note=null;for(var i=0;i<ffn.notes.length;i++){if(String(ffn.notes[i].id)===id){note=ffn.notes[i];break;}}
   if(!note)return;
+  ffnPauseVideo();
   ffnOpenEditor(id,note.at_ms||0,note.text||'');
 }
 function ffnDeleteClick(id){
@@ -260,22 +278,24 @@ ffnEl.addEventListener("keydown",function(e){
     }
   }
 });
-var ffnStashTimer=0;
 ffnInput.addEventListener('input',function(){
   ffnUpdateCounter();
-  if(ffnStashTimer)clearTimeout(ffnStashTimer);
-  ffnStashTimer=setTimeout(function(){
-    ffnStashTimer=0;
-    if(!ffn.editing)return;
-    ffn.draft=ffnLocalDraft();ffnStash();
-  },250);
+  if(!ffn.editing)return;
+  ffn.draft=ffnLocalDraft();ffnStash();
 });
+ffnInput.addEventListener('blur',ffnFlushStash);
 ffnInput.addEventListener('keydown',function(e){
   if(e.key==='Escape'&&!e.isComposing){e.preventDefault();e.stopPropagation();ffnEscEditor();}
   else if((e.ctrlKey||e.metaKey)&&(e.key==='Enter'||e.key==='Return')){e.preventDefault();e.stopPropagation();ffnSubmit();}
 });
-window.addEventListener('pagehide',function(){if(ffn.editing)ffnStash();});
-window.addEventListener('beforeunload',function(){if(ffn.editing)ffnStash();});
+window.addEventListener('blur',ffnFlushStash);
+window.addEventListener('pagehide',ffnFlushStash);
+window.addEventListener('beforeunload',ffnFlushStash);
+if(document.addEventListener){
+  document.addEventListener('visibilitychange',function(){
+    if(document.hidden||document.visibilityState==='hidden')ffnFlushStash();
+  });
+}
 function ffnOpen(){
   ffn.open=true;ffnSetMsg('');ffnRender();
   try{ffnEl.focus();}catch(e){}
@@ -294,7 +314,7 @@ window.__ffNoteSync=function(payload,gen){
   ffn.totalCount=Math.max(0,Number(payload.total_count)||0);
   ffn.maxChars=Math.max(1,Number(payload.max_chars)||800);
   ffn.maxNotes=Math.max(1,Number(payload.max_notes)||200);
-  ffn.draft=payload.draft||null;
+  if(!ffn.editing)ffn.draft=payload.draft||null;
   if(ffn.editing&&ffn.editId&&!ffn.notes.some(function(n){return String(n.id)===ffn.editId;})){
     ffnSetError(ffnLabels().missing||'');
   }

@@ -119,7 +119,7 @@ impl AppView {
     ) -> Vec<crate::platform::webview::LogicalRect> {
         use crate::platform::webview::LogicalRect;
         let mut out = Vec::new();
-        if self.video.lightbox.is_some() {
+        if self.video_overlay_usable() {
             return out;
         }
         let Some(target) = self.media_notes_current_target() else {
@@ -160,8 +160,8 @@ impl AppView {
 
     /// 右侧记录面板（根层绝对定位，避免被预览/滚动容器裁切）。
     pub(crate) fn render_media_notes_panel(&mut self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        // 视频放大灯箱使用页内 `#ffnote` 浮层承载列表/编辑，不渲染 GPUI 右侧面板。
-        if self.video.lightbox.is_some() {
+        // 视频放大灯箱仅在页内 `#ffnote` 真正就绪时接管；未就绪/失败保留 GPUI 面板兜底。
+        if self.video_overlay_usable() {
             return None;
         }
         let target = self.media_notes_current_target()?;
