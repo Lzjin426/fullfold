@@ -45,3 +45,8 @@
 *.pdf   binary
 *.mp4   binary
 *.mov   binary
+
+# Preserve original whitespace in the archived deployment and vendor sources.
+website/index.html -whitespace
+website/media/gsap.min.js -whitespace
+website/media/ScrollTrigger.min.js -whitespace
