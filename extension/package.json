@@ -1,7 +1,7 @@
 {
   "name": "fullfold-capture-extension",
   "private": true,
-  "version": "0.2.11",
+  "version": "0.2.12",
   "description": "Fullfold浏览器捕获扩展：右键存图、整页文章捕获、视频封面登记、本地桥客户端",
   "type": "module",
   "scripts": {

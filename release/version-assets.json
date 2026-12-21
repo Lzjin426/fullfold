@@ -29,7 +29,7 @@
     }
   ],
   "link_assets": [],
-  "snapshot_note": "官网桌面下载按钮已同步 v0.1.7 直链；浏览器扩展压缩包独立编号、本次桌面发版不重打，仍指向最近已发布的 v0.1.6 扩展包。为避免把桌面版本与独立扩展错配，website/index.html 暂以快照说明跳过整页直链登记，待扩展正式发版时同步。",
+  "snapshot_note": "官网桌面下载按钮已同步 v0.1.7 直链；浏览器扩展压缩包独立编号，v0.1.7 Release 已补打 fullfold-extension-chromium-v0.1.7.zip（插件版本 0.2.12），官网扩展下载按钮同步 v0.1.7 直链。website/index.html 仍以快照说明跳过整页直链登记。",
   "scan_ignore": [
     "website/index.html",
     "website/changelog.html",
