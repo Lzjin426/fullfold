@@ -326,10 +326,12 @@ jobs:
           ls -lh
 
           ext_download=""
-          ext_note=""
+          ext_manual=""
+          ext_store_line='- **Browser Extension (One-click install)**: [Chrome Web Store](https://chromewebstore.google.com/detail/cpkegbpikkfggldgplgdkjglnjbeemae) · [Edge Add-ons](https://microsoftedge.microsoft.com/addons/detail/fullfold%E6%8D%95%E8%8E%B7/gjgimgfdddeiegflfclcmkbiobaclaie)'
+          ext_note='- **Browser Extension**: Install in one click from the [Chrome Web Store](https://chromewebstore.google.com/detail/cpkegbpikkfggldgplgdkjglnjbeemae) or [Edge Add-ons](https://microsoftedge.microsoft.com/addons/detail/fullfold%E6%8D%95%E8%8E%B7/gjgimgfdddeiegflfclcmkbiobaclaie) and approve the connection in Fullfold. Remove any older manually loaded copy on the extensions page first. Updates are delivered by the store automatically.'
           if [ "${EXTENSION_RELEASE}" = "true" ]; then
-            ext_download='- **Browser Extension (Chrome / Arc / Edge / Brave / Dia / Vivaldi)**: `fullfold-extension-chromium-'"${TAG}"'.zip`'
-            ext_note='- **Browser Extension**: Unzip `fullfold-extension-chromium-'"${TAG}"'.zip`, open `chrome://extensions` (or `edge://extensions` / `brave://extensions`), enable **Developer mode**, click **Load unpacked**, and select the `fullfold-extension` folder. Then copy the 6-digit pairing code from **Fullfold → Settings (`⌘,`) → Browser Extension**.'
+            ext_download='- **Browser Extension (Offline ZIP)**: `fullfold-extension-chromium-'"${TAG}"'.zip`'
+            ext_manual='- **Browser Extension (Manual fallback)**: If the store is unreachable, unzip `fullfold-extension-chromium-'"${TAG}"'.zip`, open `chrome://extensions` (or `edge://extensions`), enable **Developer mode**, click **Load unpacked**, and select the `fullfold-extension` folder. Then copy the 6-digit pairing code from **Fullfold → Settings (`⌘,`) → Browser Extension**.'
           fi
 
           cat > ../release-notes.md <<EOF
@@ -349,6 +351,7 @@ jobs:
           - **Windows (x64 Portable Zip)**: \`Fullfold-${TAG}-windows-x64.zip\`
           - **Linux (x86_64)**: \`Fullfold-${TAG}-linux-x86_64.tar.gz\`
           - **Checksums / 校验值**: \`SHA256SUMS.txt\`
+          ${ext_store_line}
           ${ext_download}
 
           **CLI / 命令行**: \`fullfold-cli\` ships with every desktop download (enable it in Settings → Agent first); the AI skill lives in \`skills/fullfold/\`.
@@ -362,6 +365,7 @@ jobs:
             xattr -cr /Applications/Fullfold.app
             \`\`\`
           ${ext_note}
+          ${ext_manual}
 
           </details>
           EOF

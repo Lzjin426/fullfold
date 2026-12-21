@@ -126,10 +126,10 @@ Download the latest packages from the [Fullfold website](https://fullfold.xyz/#d
      > ```bash
      > xattr -cr /Applications/Fullfold.app
      > ```
-2. **Browser Extension (Chrome / Arc / Edge / Brave / Dia / Vivaldi)**:
-   - Unzip `fullfold-extension-chromium-v*.zip` (no Node.js required).
-   - Open `chrome://extensions` (or `edge://extensions` / `brave://extensions`) and enable **Developer mode**.
-   - Click **Load unpacked** and select the unzipped `fullfold-extension` folder.
+2. **Browser Extension (Chrome / Edge and other Chromium browsers)**:
+   - **Recommended one-click install**: add Fullfold from the [Chrome Web Store](https://chromewebstore.google.com/detail/cpkegbpikkfggldgplgdkjglnjbeemae) or [Edge Add-ons](https://microsoftedge.microsoft.com/addons/detail/fullfold%E6%8D%95%E8%8E%B7/gjgimgfdddeiegflfclcmkbiobaclaie); the store handles updates automatically.
+   - If you loaded an older extension manually before, remove it on the browser's extensions page first, then install the store version to avoid two icons.
+   - **Can't access the store? Manual install**: unzip `fullfold-extension-chromium-v*.zip` (no Node.js required), open `chrome://extensions` (or `edge://extensions`), enable **Developer mode**, click **Load unpacked**, and select the unzipped `fullfold-extension` folder. Manual installs do not auto-update.
 3. **Pair**: In Fullfold, press **`Cmd+,`** on macOS or **`Ctrl+,`** on Windows (or click **⚙** at the bottom-left of the sidebar) → **Browser Extension**, copy the 6-digit pairing code, and paste it into the extension popup.
 
 ### Option B: Build from Source

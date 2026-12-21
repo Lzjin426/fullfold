@@ -28,7 +28,12 @@
       "why": "AI 技能包独立编号：技能内容变更时单独升级，不随应用版本联动"
     }
   ],
-  "link_assets": [],
+  "link_assets": [
+    {
+      "path": "crates/app/src/extension_version.rs",
+      "why": "桌面端设置页「下载最新离线压缩包」直链与官网同源，随桌面版本同步恢复 zip 资产名（vX.Y.Z）；普通扩展店链接不含版本号"
+    }
+  ],
   "snapshot_note": "官网桌面下载按钮已同步 v0.1.7 直链；浏览器扩展压缩包独立编号，v0.1.7 Release 已补打 fullfold-extension-chromium-v0.1.7.zip（插件版本 0.2.12），官网扩展下载按钮同步 v0.1.7 直链。website/index.html 仍以快照说明跳过整页直链登记。",
   "scan_ignore": [
     "website/index.html",
