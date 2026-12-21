@@ -78,6 +78,8 @@ pub(crate) struct FeedbackState {
     pub attachments: Vec<FeedbackAttachment>,
     pub attachment_error: Option<&'static str>,
     pub attachment_busy: bool,
+    /// 附件读取代次：读取中禁止提交/重复拖入；提交成功清空草稿后迟到结果作废。
+    pub attachment_gen: u64,
     /// 诊断信息开关默认勾选（软件版本 / 系统版本 / 脱敏日志）。
     pub include_diagnostics: bool,
     pub submit: FeedbackSubmitState,
@@ -100,6 +102,7 @@ impl Default for FeedbackState {
             attachments: Vec::new(),
             attachment_error: None,
             attachment_busy: false,
+            attachment_gen: 0,
             include_diagnostics: true,
             submit: FeedbackSubmitState::Idle,
             records: Vec::new(),
@@ -112,13 +115,38 @@ impl Default for FeedbackState {
 }
 
 impl FeedbackState {
-    /// 尝试进入提交中；已在提交中或已成功时返回 `false`（防重复提交）。
+    /// 尝试进入提交中；已在提交中、已成功或附件仍在读取时返回 `false`（防重复提交与竞态）。
     pub(crate) fn begin_submit(&mut self) -> bool {
-        if !self.submit.allows_submit() {
+        if self.attachment_busy || !self.submit.allows_submit() {
             return false;
         }
         self.submit = FeedbackSubmitState::Submitting;
         true
+    }
+
+    /// 开始读取拖入的截图：读取中 / 提交中 / 已达上限时拒绝；返回本次读取代次。
+    pub(crate) fn begin_attachment_read(&mut self) -> Option<u64> {
+        if self.attachment_busy || self.submit.is_submitting() {
+            return None;
+        }
+        if self.attachments.len() >= MAX_SCREENSHOTS {
+            self.attachment_error = Some(ValidationError::TooManyScreenshots.message_key());
+            return None;
+        }
+        self.attachment_gen = self.attachment_gen.wrapping_add(1);
+        self.attachment_busy = true;
+        self.attachment_error = None;
+        Some(self.attachment_gen)
+    }
+
+    /// 后台读取完成时检查代次：提交成功清空草稿后的迟到结果不得写回新草稿。
+    pub(crate) fn attachment_read_current(&self, generation: u64) -> bool {
+        self.attachment_gen == generation
+    }
+
+    /// 结束当前附件读取状态（成功或失败都需收尾）。
+    pub(crate) fn finish_attachment_read(&mut self) {
+        self.attachment_busy = false;
     }
 
     /// 提交成功：记录回执、清空草稿附件与描述，并保留「我的反馈」列表。
@@ -136,6 +164,9 @@ impl FeedbackState {
         self.description_error = None;
         self.attachments.clear();
         self.attachment_error = None;
+        self.attachment_busy = false;
+        // 推进读取代次，清空草稿后任何在途读取结果都不再落入新草稿。
+        self.attachment_gen = self.attachment_gen.wrapping_add(1);
         self.records = records;
         self.records_loaded = true;
         self.details

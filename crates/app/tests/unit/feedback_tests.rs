@@ -714,6 +714,50 @@ fn ui_state_prevents_duplicate_submit_keeps_draft_on_failure_and_clears_on_succe
 
 
 #[test]
+fn attachment_read_blocks_submit_and_duplicate_drop_and_invalidates_late_results() {
+    let mut state = FeedbackState::default();
+    let first = state.begin_attachment_read().expect("空闲时可开始读取");
+    assert!(state.attachment_busy);
+    assert!(
+        !state.begin_submit(),
+        "读取附件期间不得进入提交，避免提交快照与读取完成竞态"
+    );
+    assert_eq!(state.submit, FeedbackSubmitState::Idle);
+    assert_eq!(
+        state.begin_attachment_read(),
+        None,
+        "读取期间禁止重复拖入"
+    );
+
+    assert!(state.attachment_read_current(first));
+    state.finish_attachment_read();
+    assert!(!state.attachment_busy);
+    assert!(state.begin_submit(), "读取完成后允许提交");
+
+    // 提交成功清空草稿并推进附件代次：任何迟到读取结果都不得写回新草稿。
+    state.apply_submit_success(9, "#9".to_string(), vec![FeedbackRecord::new(9, "t9")]);
+    assert!(!state.attachment_read_current(first));
+    assert!(!state.attachment_busy);
+    assert!(state.attachments.is_empty());
+
+    // 已有 3 张时拒绝继续读取并给出既有上限文案。
+    for _ in 0..MAX_SCREENSHOTS {
+        state
+            .add_attachments(vec![FeedbackAttachment {
+                bytes: png_bytes(),
+                kind: ImageKind::Png,
+                preview: None,
+            }])
+            .unwrap();
+    }
+    assert_eq!(state.begin_attachment_read(), None);
+    assert_eq!(
+        state.attachment_error,
+        Some(ValidationError::TooManyScreenshots.message_key())
+    );
+}
+
+#[test]
 fn log_redaction_covers_relative_and_multiplatform_paths_and_sensitive_keys() {
     // 相对路径（键值与独立令牌）与 Quiet 文档路径/标题。
     let quiet = "WARN quiet doc missing id=cap_1 path=日记/2026/私人标题.md: missing";

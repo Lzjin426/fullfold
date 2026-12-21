@@ -11,9 +11,18 @@
 
 fn main() {
     println!("cargo:rerun-if-env-changed=FULLFOLD_DEV_EDITION");
+    println!("cargo:rerun-if-env-changed=FULLFOLD_FEEDBACK_ENDPOINT");
     println!("cargo:rerun-if-changed=app.rc");
     println!("cargo:rerun-if-changed=app.dev.rc");
     println!("cargo:rustc-check-cfg=cfg(fullfold_dev_edition)");
+
+    // 意见反馈 Worker 地址：发布环境可经 `FULLFOLD_FEEDBACK_ENDPOINT` 注入，运行时环境变量优先；
+    // 未注入时显式写入空串，由 `feedback::resolve_endpoint` 视为未配置并给出温和界面提示。
+    let feedback_endpoint = std::env::var("FULLFOLD_FEEDBACK_ENDPOINT").unwrap_or_default();
+    println!(
+        "cargo:rustc-env=FULLFOLD_FEEDBACK_ENDPOINT={}",
+        feedback_endpoint.trim()
+    );
 
     let dev = dev_edition();
     println!(
