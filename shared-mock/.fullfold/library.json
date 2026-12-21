@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "revision": 0,
+  "id": "lib_01j9samp1e0000000000000001",
+  "name": "Fullfold Shared Mock 示例库",
+  "folders": [
+    {
+      "id": "fld_01j9samp1e0000000000000101",
+      "name": "自然与色彩",
+      "parent": null,
+      "scope": "gallery",
+      "color": "#2F7CF6"
+    },
+    {
+      "id": "fld_01j9samp1e0000000000000102",
+      "name": "English Samples",
+      "parent": null,
+      "scope": "gallery",
+      "color": "#34A853"
+    },
+    {
+      "id": "fld_01j9samp1e0000000000000103",
+      "name": "中文剪藏",
+      "parent": null,
+      "scope": "clips",
+      "color": "#F2994A"
+    },
+    {
+      "id": "fld_01j9samp1e0000000000000104",
+      "name": "English Clips",
+      "parent": null,
+      "scope": "clips",
+      "color": "#9B51E0"
+    }
+  ],
+  "clip_tags": [
+    "article",
+    "english",
+    "sample",
+    "video",
+    "中文",
+    "文章",
+    "示例"
+  ],
+  "gallery_tags": [
+    "english",
+    "gradient",
+    "sample",
+    "中文",
+    "渐变",
+    "示例"
+  ]
+}

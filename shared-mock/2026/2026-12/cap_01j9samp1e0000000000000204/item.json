@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "id": "cap_01j9samp1e0000000000000204",
+  "title": "Local-First Reading Fixture: English Sample Article",
+  "note": "English sample article for reader, snapshot and search demos.",
+  "tags": [
+    "sample",
+    "article",
+    "english"
+  ],
+  "folders": [
+    "fld_01j9samp1e0000000000000104"
+  ],
+  "favorite": false,
+  "kind": "article",
+  "status": "filed",
+  "added_at": "2026-12-04T08:45:00.000Z",
+  "original_filename": "content.md",
+  "ext": "md",
+  "bytes": 374,
+  "width": 64,
+  "height": 48,
+  "sha256": "cb7cebd650e01d60daac0f5dcab192dc8c2947ea5fd89ebce6e6c1e067c3d286",
+  "palette": [
+    "#F46046",
+    "#FFDC78"
+  ],
+  "palette_version": 2,
+  "source_path": null,
+  "source_url": "https://example.com/mock/en-article",
+  "author": "Sample Author",
+  "published_at": "2026-12-03",
+  "excerpt": "A short synthetic English article with a generated local cover image.",
+  "reading_min": 1,
+  "duration_ms": 0,
+  "cover": "files/cover.jpg",
+  "inline_images": [
+    {
+      "path": "files/cover.jpg",
+      "width": 64,
+      "height": 48
+    }
+  ],
+  "image_widths": {},
+  "site_icon": null,
+  "author_avatar": null,
+  "render": null,
+  "read": false,
+  "read_progress": 0.0,
+  "highlights": [],
+  "failed_images": [],
+  "failed_images_dismissed": false,
+  "deleted_at": null,
+  "exif": null,
+  "quiet_doc": null,
+  "rating": 0,
+  "sources": [],
+  "template": null,
+  "is_live_photo": false,
+  "live_photo_video": null
+}

@@ -1,0 +1,8 @@
+{
+  "_comment": "Fullfold 分层门禁基线：只准降不准涨。键为相对仓库路径:规则名，值为当前允许的最大命中数；未登记文件/规则默认 0。",
+  "ui_occurrences": {
+    "crates/app/src/ui/settings/extension.rs:ui-settings-persist": 1,
+    "crates/app/src/ui/settings/extension_sessions.rs:ui-settings-persist": 1,
+    "crates/app/src/ui/settings/video.rs:ui-fs-write": 1
+  }
+}

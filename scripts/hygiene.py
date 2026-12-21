@@ -162,6 +162,9 @@ FORBIDDEN_SUFFIXES = (
     ".pyc",
 )
 ENV_ALLOW = {".env.example", ".env.sample", ".env.template"}
+# 唯一允许跟踪的库内元数据文件：仓库内置 100% 合成轻样本库的 library.json。
+# 派生索引 / 缓存 / 锁文件 / 其它 `.fullfold/` 路径仍全部禁入。
+SHARED_MOCK_META_ALLOW = {"shared-mock/.fullfold/library.json"}
 
 SEMVER_RE = re.compile(
     r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
@@ -255,6 +258,8 @@ def check_fullstop(text: str) -> list[str]:
 
 
 def check_forbidden_path(rel_path: str) -> list[str]:
+    if rel_path in SHARED_MOCK_META_ALLOW:
+        return []
     problems: list[str] = []
     for prefix in FORBIDDEN_PREFIXES:
         if rel_path.startswith(prefix):
@@ -1555,6 +1560,14 @@ def self_test() -> int:
     ):
         expect(f"拦截与 .gitignore 对齐的禁入路径 {label}", bool(check_forbidden_path(sample)))
     expect("放行正常文档", not check_forbidden_path("docs/CORE-API.md"))
+    expect(
+        "放行 shared-mock 轻样本库手写元数据",
+        not check_forbidden_path("shared-mock/.fullfold/library.json"),
+    )
+    expect(
+        "拦截 shared-mock 轻样本库派生索引",
+        bool(check_forbidden_path("shared-mock/.fullfold/index.db")),
+    )
 
     expect("semver 合法", semver_ok("1.2.3"))
     expect("semver 预发布合法", semver_ok("1.2.3-beta.1"))

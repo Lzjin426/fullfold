@@ -274,3 +274,14 @@ fi
     cat SHA256SUMS.txt
   fi
 )
+
+# 4. Release artifact self-check: feature whitelist + final binary endpoints + checksum/asset manifest
+python3 "$ROOT_DIR/scripts/release_features.py"
+VERIFY_ARGS=(--tag "$TAG" --dist "$OUT_DIR" --partial)
+if [[ "$ONLY_EXT" -eq 1 ]]; then
+  VERIFY_ARGS+=(--require-extension)
+fi
+if [[ "$ONLY_APP" -eq 1 && "$OS" == "Darwin" ]]; then
+  VERIFY_ARGS+=(--binary "$BIN_PATH" --binary "$CLI_BIN_PATH")
+fi
+python3 "$ROOT_DIR/scripts/release_verify.py" "${VERIFY_ARGS[@]}"

@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "id": "cap_01j9samp1e0000000000000203",
+  "title": "本地优先的轻样本库：中文示例文章",
+  "note": "中文示例文章，用于阅读器、快照与搜索演示。",
+  "tags": [
+    "示例",
+    "文章",
+    "中文"
+  ],
+  "folders": [
+    "fld_01j9samp1e0000000000000103"
+  ],
+  "favorite": false,
+  "kind": "article",
+  "status": "filed",
+  "added_at": "2026-12-03T11:15:00.000Z",
+  "original_filename": "content.md",
+  "ext": "md",
+  "bytes": 404,
+  "width": 0,
+  "height": 0,
+  "sha256": "93bcdf92c14ca9572e5b54f224c2806bda95e8346cc7352dc6a87978365e528d",
+  "palette": [
+    "#9B51E0",
+    "#FFA84C"
+  ],
+  "palette_version": 2,
+  "source_path": null,
+  "source_url": "https://example.com/mock/zh-article",
+  "author": "示例作者",
+  "published_at": "2026-12-02",
+  "excerpt": "一篇极短的中文合成文章，附本地内联占位图。",
+  "reading_min": 1,
+  "duration_ms": 0,
+  "cover": null,
+  "inline_images": [
+    {
+      "path": "files/inline/d69454ab.png",
+      "width": 48,
+      "height": 32
+    }
+  ],
+  "image_widths": {},
+  "site_icon": null,
+  "author_avatar": null,
+  "render": null,
+  "read": false,
+  "read_progress": 0.0,
+  "highlights": [
+    {
+      "id": "hl_01j9samp1e0000000000000401",
+      "start": 156,
+      "end": 195,
+      "quote": "这是一篇极短的中文合成文章",
+      "color": "yellow",
+      "note": "合成批注：验证划词高亮。",
+      "created_at": 1796296800000
+    }
+  ],
+  "failed_images": [],
+  "failed_images_dismissed": false,
+  "deleted_at": null,
+  "exif": null,
+  "quiet_doc": null,
+  "rating": 0,
+  "sources": [],
+  "template": null,
+  "is_live_photo": false,
+  "live_photo_video": null
+}

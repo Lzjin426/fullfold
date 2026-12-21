@@ -17,12 +17,13 @@ Fullfold 是本地优先的「网页剪藏 + 素材图库」跨平台应用（Ru
 | `skills/fullfold/` | AI 技能包；`references/guide.md` 由 CLI `include_str!` 编入二进制。 |
 | `website/` | 官网落地页与演示承载（含 wasm 演示托管）。 |
 | `release/`、`packaging/` | 版本资产登记表 `version-assets.json`；Windows Inno Setup 安装器定义。 |
+| `shared-mock/`、`tools/harness/` | 100% 合成中英文轻样本库（`scripts/shared_mock.py` 校验/重建/物化）；无焦点 GUI 自动化测试脚手架（Phase 1，默认自动复制 `shared-mock/` 到临时库）。 |
 | `tools/perf/`、`scripts/`、`assets/`、`docs/` | 万级库性能基准、门禁/打包脚本、图标资源、面向用户与架构的活文档。 |
 
 ## 六条工程底线
 
 1. **先查后写（Reuse-First）**：动笔前先查 `crates/app/src/ui/{widgets,metrics,menu,dialog}.rs`、`palette.rs`、`crates/core/src/util.rs`、`extension/src/lib/`；可复用或最小扩展绝不另起炉灶，代码复核必查。
-2. **单一真相源（No Dual Definition）**：常量、平台域名表、排版/快捷键与配置路径全仓唯一；跨端共享常量必须入防漂移脚本（`payload_limits.py`、`version_assets.py`、`hygiene.py` R5），由门禁验收。
+2. **单一真相源（No Dual Definition）**：常量、平台域名表、排版/快捷键与配置路径全仓唯一；跨端共享常量必须入防漂移脚本（`payload_limits.py`、`version_assets.py`、`hygiene.py` R5、`layers.py`），由门禁验收。
 3. **强制复用共享视觉原语**：按钮、开关、滑块、菜单、弹窗、字号、圆角、阴影与颜色一律取 `palette.rs` 与 `ui/{metrics,widgets,menu,dialog}.rs`，禁止业务页手写私有样式或重复全屏遮罩（`hygiene.py` R5 与 GPUI 圆角门禁拦截）。
 4. **单文件体量红线**：`crates/app/src/**/*.rs` 新文件硬上限 ≤ 800 行、内嵌 `#[cfg(test)]` ≤ 200 行；存量超标文件按 `scripts/hygiene_ratchet.json` 只降不涨（`hygiene.py` R1/R4 强拦）。
 5. **跨端与跨表面对称契约**：Win/Mac/Linux/Wasm/CLI/扩展共享核心语义；平台差异收口 `crates/app/src/platform/` 与 `cfg(target_os = ...)` 边界，`ui/` 禁新增 `target_os`/`windows`，`app/src/` 禁裸 `Command::new`（`hygiene.py` R2/R3 强拦）。
@@ -43,24 +44,28 @@ Fullfold 是本地优先的「网页剪藏 + 素材图库」跨平台应用（Ru
 
 - **数据与隐私隔离**：数据真相源只有图库目录里的 `item.json` 与原始文件，`.fullfold/index.db` 与 `cache/thumbs/` 可删重建。禁止硬编码本机路径、个人用户名、密钥/Token/私钥与私人协作链接（示例一律用 `alice`/`bob`/`example`）；任何真实数据、截图、日志与证据不进 git。
 - **双版本隔离与扩展优先**：禁止读写用户真实图库与正式设置目录，测试与基准必须隔离 `APPDATA`/`LOCALAPPDATA`/`HOME`。`Fullfold Dev` 固定使用独立 `fullfold-dev` 配置/日志目录与桥端口 `47810–47819`（正式版 `47800–47809`）；扩展优先连正式版。浏览器扩展构建同样分开发版与正式版：`npm run build`（同 `build:dev`）产出带开发名称、开发图标、固定开发公钥（独立扩展 ID）与 `version_name` 后缀的开发版，并快照到 `extension/dist-dev/`；`npm run build:release` 产出无开发标记的正式版，并快照到 `extension/dist-release/`。日常开发保持 `manifest.json` / `package.json` / `package-lock.json` 为已发布基线不升号，只有明确正式发版才 patch +1 并用 `package_release.sh --only-ext` 打包（`extension_version.py` 校验）；`extension/dist-dev/` 与 `extension/dist-release/` 不入库。
-- **核心分层与渲染安全**：界面层只经 `Backend` trait + `bg/` 消息通道调用，不阻塞 UI；图片按尺寸取缩略图（256/512/1024）并走 `BudgetedImageCache`，网格/缩略图动图走静态首帧 JPEG，阅读器正文/详情画布/速看/灯箱经 `animated_images` 有界帧预算与缓存播放（禁无界 `img(path)` 直连动图原件，动效 AVIF 等暂未解码格式安全回退静态首帧）。GPUI `overflow_hidden()` 不裁圆角：贴边异底或铺满 `img()` 必须配 `inner_border_radius` + `rounded_*`，自定义输入壳加 `.appearance(false)`（`hygiene.py` 强拦）。离线快照 `snapshot::sanitize` 保留 `<head>`/`<style>`，不退回白名单重建。
+- **核心分层与渲染安全**：界面层只经 `Backend` trait + `bg/` 消息通道调用，不阻塞 UI；分层方向与 `ui/` 不绕开 `Backend`/`bg` 由 `scripts/layers.py` 秒级门禁拦截（历史例外按 `scripts/layers_ratchet.json` 只降不涨）。图片按尺寸取缩略图（256/512/1024）并走 `BudgetedImageCache`，网格/缩略图动图走静态首帧 JPEG，阅读器正文/详情画布/速看/灯箱经 `animated_images` 有界帧预算与缓存播放（禁无界 `img(path)` 直连动图原件，动效 AVIF 等暂未解码格式安全回退静态首帧）。GPUI `overflow_hidden()` 不裁圆角：贴边异底或铺满 `img()` 必须配 `inner_border_radius` + `rounded_*`，自定义输入壳加 `.appearance(false)`（`hygiene.py` 强拦）。离线快照 `snapshot::sanitize` 保留 `<head>`/`<style>`，不退回白名单重建。
 - **跨端载荷与性能红线**：本地桥载荷限额在 `crates/bridge`、`crates/core/src/capture.rs`、`extension/src/lib/{payload,bridge}.ts` 与 `extension/test/mock-bridge.mjs` 同步，改一处必跑 `python3 scripts/payload_limits.py`。默认不做常驻轮询、全库扫描或自动联网；缓存必须可删重建且衍生文件有上限。
 - **功能开发的真实样本与回归**。涉及抓取、快照、阅读器、图库或核心 UI 交互时，开发期间用真实样本核验，并将真机缺陷沉淀为最小回归测试。前台真窗口冒烟（`scripts/smoke_gui.py`）严禁在用户使用桌面时循环弹窗。
 
 ## 工具链与验证覆盖
 
 - 工具链固定 `rust-toolchain.toml`（1.100.1），所有 Cargo 命令带 `--locked`（日常增量可用 `cargo check/test --profile quick --locked`），不随手改 `Cargo.lock`。
-- **日常开发**：只按改动范围精准验证（编译 + 相关单测 + 核心场景），不跑全量 `check.py` 与三端 CI。
+- **三档自检**：`python3 scripts/check.py --dev` 日常几十秒快检（轻检查 + 受影响 crate 快检，`--fast` 为兼容别名）；不带参数为推送前检查（只验变更影响面与反向依赖约 1～2 分钟，干净工作区退轻检查）；`--full` 为发版前全量校验（`cargo test --workspace --locked`、wasm 门禁、扩展三步、本机 dist 成品自检）。发版另须 `scripts/release_features.py` 保证禁用 `gpui-driver`/`devtools` 与 `--all-features`、全部 `--locked`，并用 `scripts/release_verify.py` 校验成品（见 `docs/RELEASE.md`）。
+- **日常开发只做精准验证**：纯逻辑小改仅跑相关自动单测；不跑全量 `--full` 与三端 CI。涉及抓取、快照、阅读器或核心 UI 交互时用真实样本或 `shared-mock/` 核验，并将真机缺陷沉淀为最小回归测试；纯文档/脚本改动跑 `--dev` 即可。
 - **按需分层真机实测**：纯逻辑小改仅跑自动单测；
 - 凡涉及真实拖拽手势、浏览器跨站交互、视频下载/播放或系统弹窗等容易单测绿但真用翻车的场景，复用现有轻量自动脚本跑 1～2 分钟定向真机实测（不引新重型 E2E 框架、不跑脆弱全量 E2E）。
 - **发版即正式发布**。收到明确的「发版」指令后，准备版本号和更新文案，并推送正式版本标签。由 `.github/workflows/release.yml` 自动完成检查、测试、编译、打包和 GitHub Release 发布。单独的本地全量检查、`ci.yml`、发版清单和手工验收按明确要求执行。
 
 ## 按需文档路由
 
-- 系统架构与模块真相源：`docs/ARCHITECTURE.md`
+- 系统架构、分层依赖与模块真相源：`docs/ARCHITECTURE.md`
+- 本地磁盘格式（`item.json`/`library.json`/锁/暂存/索引/标注/Quiet）：`docs/FORMAT.md`
+- 发版防翻车手册（前置检查、打包、成品自检、草稿发布与回滚）：`docs/RELEASE.md`
 - 构建、打包、门禁脚本、sccache 与三端发版：`CONTRIBUTING.md`
 - 视觉原则与共享 Token 入口：`docs/design/DESIGN_SYSTEM.md`
 - 共享组件与选型：`docs/design/COMPONENTS.md`
 - 焦点与快捷键：`docs/design/FOCUS_AND_SHORTCUTS.md`
 - 核心存储与 `Backend` 契约：`docs/CORE-API.md`（以 `crates/core/src/api.rs` 为准）
 - 万级库性能基线与复现：`docs/PERFORMANCE-BENCH.md`
+- 轻样本库与无焦点巡检：`shared-mock/README.md`、`tools/harness/README.md`

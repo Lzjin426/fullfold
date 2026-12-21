@@ -1,0 +1,79 @@
+{
+  "schema_version": 2,
+  "id": "cap_01j9samp1e0000000000000205",
+  "title": "Sample Video Clip · English Metadata Entry",
+  "note": "Metadata-only synthetic video item; no media file is downloaded.",
+  "tags": [
+    "sample",
+    "video",
+    "english"
+  ],
+  "folders": [
+    "fld_01j9samp1e0000000000000104"
+  ],
+  "favorite": false,
+  "kind": "video",
+  "status": "inbox",
+  "added_at": "2026-12-05T14:00:00.000Z",
+  "original_filename": "video.mp4",
+  "ext": "mp4",
+  "bytes": 0,
+  "width": 64,
+  "height": 36,
+  "sha256": "",
+  "palette": [
+    "#182846",
+    "#5AAADC"
+  ],
+  "palette_version": 2,
+  "source_path": null,
+  "source_url": "https://example.com/mock/en-video",
+  "author": null,
+  "published_at": null,
+  "excerpt": null,
+  "reading_min": 0,
+  "duration_ms": 12000,
+  "cover": "files/poster.jpg",
+  "inline_images": [],
+  "image_widths": {},
+  "site_icon": null,
+  "author_avatar": null,
+  "render": null,
+  "read": false,
+  "read_progress": 0.0,
+  "highlights": [],
+  "failed_images": [],
+  "failed_images_dismissed": false,
+  "deleted_at": null,
+  "exif": null,
+  "quiet_doc": null,
+  "rating": 0,
+  "sources": [],
+  "template": null,
+  "is_live_photo": false,
+  "live_photo_video": null,
+  "platform": "generic",
+  "expected_bytes": 1500000,
+  "videos": [
+    {
+      "id": "v0",
+      "page_url": "https://example.com/mock/en-video",
+      "platform": "generic",
+      "poster": "files/poster.jpg",
+      "duration_ms": 12000,
+      "width": 64,
+      "height": 36,
+      "bytes": 0,
+      "is_gif": false
+    }
+  ],
+  "video_notes": [
+    {
+      "id": "mn_01j9samp1e0000000000000303",
+      "video_id": "v0",
+      "at_ms": 1500,
+      "text": "Sample timeline note at 1.5 s",
+      "created_at": 1796479500000
+    }
+  ]
+}

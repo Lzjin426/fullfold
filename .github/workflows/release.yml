@@ -80,6 +80,22 @@ jobs:
       - name: Third-party licences
         run: python3 scripts/licences.py --check
 
+      - name: Layer boundaries
+        run: |
+          python3 scripts/layers.py
+          python3 scripts/layers.py --self-test
+
+      - name: Release feature whitelist
+        run: |
+          python3 scripts/release_features.py
+          python3 scripts/release_features.py --self-test
+
+      - name: Shared mock sample check
+        run: python3 scripts/shared_mock.py --check
+
+      - name: Release verify rules
+        run: python3 scripts/release_verify.py --self-test
+
   ci:
     name: Cross-platform CI
     needs: [meta, hygiene]
@@ -344,11 +360,30 @@ jobs:
           </details>
           EOF
 
+          ext_verify=""
+          if [ "${EXTENSION_RELEASE}" = "true" ]; then
+            ext_verify="--require-extension"
+          fi
+          python3 ../scripts/release_verify.py \
+            --tag "${TAG}" --dist . --notes-file ../release-notes.md --platforms all ${ext_verify}
+
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" * --clobber
-            gh release edit "${TAG}" --notes-file ../release-notes.md
+            gh release edit "${TAG}" --draft --notes-file ../release-notes.md
           else
-            gh release create "${TAG}" * \
+            gh release create "${TAG}" * --draft \
               --title "Fullfold ${TAG}" \
               --notes-file ../release-notes.md
           fi
+
+          # Draft first: verify remote asset list matches local release-assets and SHA256SUMS exists before publishing.
+          expected_assets="$(ls -1 | LC_ALL=C sort)"
+          remote_assets="$(gh release view "${TAG}" --json assets --jq '.assets[].name' | LC_ALL=C sort)"
+          if [ "${expected_assets}" != "${remote_assets}" ]; then
+            echo "Draft release asset mismatch for ${TAG}:" >&2
+            diff <(printf '%s\n' "${expected_assets}") <(printf '%s\n' "${remote_assets}") >&2 || true
+            exit 1
+          fi
+          gh release view "${TAG}" --json assets --jq '.assets[].name' | grep -qx "SHA256SUMS.txt"
+          gh release edit "${TAG}" --draft=false
+          echo "Published ${TAG} after draft asset verification."

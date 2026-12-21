@@ -36,6 +36,22 @@ jobs:
       - name: Third-party licences
         run: python3 scripts/licences.py --check
 
+      - name: Layer boundaries
+        run: |
+          python3 scripts/layers.py
+          python3 scripts/layers.py --self-test
+
+      - name: Release feature whitelist
+        run: |
+          python3 scripts/release_features.py
+          python3 scripts/release_features.py --self-test
+
+      - name: Shared mock sample check
+        run: python3 scripts/shared_mock.py --check
+
+      - name: Release verify rules
+        run: python3 scripts/release_verify.py --self-test
+
       - name: Release checklist rules
         run: python3 scripts/release_checklist.py --self-test
 

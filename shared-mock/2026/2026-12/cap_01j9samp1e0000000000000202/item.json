@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "id": "cap_01j9samp1e0000000000000202",
+  "title": "Morning Mist Gradient · English Sample Image",
+  "note": "Synthetic gradient placeholder for gallery browsing, rating and filter tests.",
+  "tags": [
+    "sample",
+    "gradient",
+    "english"
+  ],
+  "folders": [
+    "fld_01j9samp1e0000000000000102"
+  ],
+  "favorite": false,
+  "kind": "image",
+  "status": "filed",
+  "added_at": "2026-12-02T10:30:00.000Z",
+  "original_filename": "sample-en-gradient.jpg",
+  "ext": "jpg",
+  "bytes": 428,
+  "width": 64,
+  "height": 48,
+  "sha256": "417618cd8da07922dfdd766b74d7416f02678096c04e1e0f7b03b90d80abd2d0",
+  "palette": [
+    "#34A853",
+    "#B4DCF0",
+    "#F5F8FA"
+  ],
+  "palette_version": 2,
+  "source_path": null,
+  "source_url": "https://example.com/mock/en-gradient",
+  "author": null,
+  "published_at": null,
+  "excerpt": null,
+  "reading_min": 0,
+  "duration_ms": 0,
+  "cover": null,
+  "inline_images": [],
+  "image_widths": {},
+  "site_icon": null,
+  "author_avatar": null,
+  "render": null,
+  "read": true,
+  "read_progress": 0.0,
+  "highlights": [],
+  "failed_images": [],
+  "failed_images_dismissed": false,
+  "deleted_at": null,
+  "exif": null,
+  "quiet_doc": null,
+  "rating": 5,
+  "sources": [],
+  "template": null,
+  "is_live_photo": false,
+  "live_photo_video": null,
+  "image_notes": [
+    {
+      "id": "mn_01j9samp1e0000000000000302",
+      "x": 0.25,
+      "y": 0.75,
+      "text": "Synthetic note: lower-left sample point",
+      "created_at": 1796208000000
+    }
+  ]
+}
