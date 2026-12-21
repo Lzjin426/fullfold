@@ -718,3 +718,65 @@ fn capture_with_folders_lands_filed_and_without_folders_stays_inbox() {
     assert_eq!((counts.all, counts.inbox), (2, 1));
     assert_eq!(folder_count(&backend, &folder.id), 1);
 }
+
+#[test]
+fn old_item_colors_without_kind_rebuilds_index_without_open_failure() {
+    let tmp = tempfile::tempdir().unwrap();
+    let library = tmp.path().join("library");
+    let backend = Fullfold::open(&library).unwrap();
+    let ids = import_colors(&backend, &tmp.path().join("src"));
+    drop(backend);
+
+    // 模拟旧版索引：item_colors 还是 r/g/b 三列且 schema_version=9。
+    // 初始化 SQL 不能在版本判断/重建前引用新列 kind/family/l，否则打开直接报 no such column。
+    let db = library.join(".fullfold/index.db");
+    let conn = Connection::open(&db).unwrap();
+    conn.execute_batch(
+        "DROP TABLE item_colors;
+         CREATE TABLE item_colors (
+             item_id TEXT NOT NULL,
+             r INTEGER NOT NULL,
+             g INTEGER NOT NULL,
+             b INTEGER NOT NULL
+         );
+         CREATE INDEX idx_colors_item ON item_colors(item_id);
+         UPDATE meta SET value='9' WHERE key='schema_version';",
+    )
+    .unwrap();
+    drop(conn);
+
+    let backend = Fullfold::open(&library).unwrap();
+    assert_eq!(backend.counts().unwrap().all, 3);
+    assert_eq!(backend.item(&ids[0]).unwrap().id, ids[0]);
+
+    let conn = Connection::open(&db).unwrap();
+    let version: String = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key='schema_version'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(version, "14");
+    let color_columns: Vec<String> = conn
+        .prepare("PRAGMA table_info(item_colors)")
+        .unwrap()
+        .query_map([], |row| row.get::<_, String>(1))
+        .unwrap()
+        .map(|name| name.unwrap())
+        .collect();
+    for required in ["kind", "family", "l"] {
+        assert!(
+            color_columns.iter().any(|name| name == required),
+            "重建后的 item_colors 缺少 {required}: {color_columns:?}"
+        );
+    }
+    let idx_exists: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_colors_match'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(idx_exists, 1, "重建后必须补齐 idx_colors_match");
+}

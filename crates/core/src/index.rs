@@ -156,7 +156,6 @@ impl Index {
                 l INTEGER NOT NULL DEFAULT 0
             );
             CREATE INDEX IF NOT EXISTS idx_colors_item ON item_colors(item_id);
-            CREATE INDEX IF NOT EXISTS idx_colors_match ON item_colors(kind, family, l);
             CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
                 id UNINDEXED,
                 search,
@@ -214,7 +213,10 @@ impl Index {
             )
             .optional()?;
         match version {
-            Some(version) if version == SCHEMA_VERSION => {}
+            Some(version)
+                if version == SCHEMA_VERSION
+                    && self.items_have_current_columns()?
+                    && self.item_colors_have_current_columns()? => {}
             Some(_version) => {
                 // 索引不是真相源，版本不符直接丢弃重建。
                 self.conn.execute_batch(
@@ -235,7 +237,9 @@ impl Index {
             }
             None => {
                 // meta 丢失但旧 items 表还在时，先丢掉旧表再建，避免缺 kind/article_text。
-                if !self.items_have_current_columns()? {
+                if !self.items_have_current_columns()?
+                    || !self.item_colors_have_current_columns()?
+                {
                     self.conn.execute_batch(
                         "DROP TABLE IF EXISTS clip_article_cache;
                          DROP TABLE IF EXISTS clip_image_rows;
@@ -267,7 +271,8 @@ impl Index {
              CREATE INDEX IF NOT EXISTS idx_items_hl ON items(highlight_count);
              CREATE INDEX IF NOT EXISTS idx_items_source_norm ON items(source_url_norm);
              CREATE INDEX IF NOT EXISTS idx_items_article_key
-                 ON items(kind, source_url_norm, sha256);",
+                 ON items(kind, source_url_norm, sha256);
+             CREATE INDEX IF NOT EXISTS idx_colors_match ON item_colors(kind, family, l);",
         )?;
         Ok(())
     }
@@ -328,6 +333,23 @@ impl Index {
             && has_palette_version
             && has_live_photo
             && has_live_photo_video)
+    }
+
+    fn item_colors_have_current_columns(&self) -> Result<bool> {
+        let mut stmt = self.conn.prepare("PRAGMA table_info(item_colors)")?;
+        let mut has_kind = false;
+        let mut has_family = false;
+        let mut has_l = false;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+        for name in rows {
+            match name?.as_str() {
+                "kind" => has_kind = true,
+                "family" => has_family = true,
+                "l" => has_l = true,
+                _ => {}
+            }
+        }
+        Ok(has_kind && has_family && has_l)
     }
 
     /// 索引是否处于「重建中」状态。
