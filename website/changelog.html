@@ -1,0 +1,218 @@
+<!doctype html>
+<html class="docs" lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="canonical" href="https://fullfold.xyz/changelog">
+  <title data-en="Fullfold · Changelog">Fullfold · 更新日志</title>
+  <link rel="icon" type="image/webp" href="assets/fullfold.webp">
+  <script>
+    (function () {
+      try {
+        var root = document.documentElement;
+        if (localStorage.getItem('fullfold-language') === 'en') {
+          root.lang = 'en';
+          root.classList.add('translating');
+        }
+        var t = localStorage.getItem('fullfold-theme');
+        if (t === 'dark' || (!t && matchMedia('(prefers-color-scheme: dark)').matches)) {
+          root.dataset.theme = 'dark';
+        }
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="style.css?v=docs01">
+  <script src="app.js?v=docs01" defer></script>
+</head>
+<body>
+
+
+  <!-- 极简顶栏（与官网首页一致） -->
+  <header class="topbar-wrap">
+    <div class="topbar" id="topbar">
+      <a aria-label="Fullfold" class="brand" href="/">
+        <img src="assets/fullfold.webp" alt="" width="24" height="24">
+        <span>Fullfold</span>
+      </a>
+      <nav class="nav" aria-label="主导航 / Primary navigation">
+        <a href="/faq" data-en="FAQ">帮助</a>
+        <a href="/changelog" aria-current="page" data-en="Changelog">更新日志</a>
+      </nav>
+      <div class="nav-tools">
+        <button class="icon-btn" id="themeToggle" type="button" aria-label="切换深色/浅色模式 / Toggle dark mode" title="切换深色/浅色模式" data-title-en="Toggle dark mode">
+          <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>
+          <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4m11.4-11.4 1.4-1.4"/></svg>
+        </button>
+        <button class="lang-btn" id="langToggle" type="button" aria-label="切换语言 / Switch language">EN</button>
+        <a class="gh-pill" href="https://github.com/Lzjin426/fullfold">GitHub ↗</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="guide">
+    <div class="guide-head">
+      <h1 data-en="Changelog">更新日志</h1>
+      <a href="/#downloads" data-en="Download latest">下载最新版</a>
+    </div>
+    <div class="timeline">
+      <section class="release">
+        <header>
+          <h2>v0.1.6</h2>
+          <time datetime="2026-12-20" data-en="Dec 20, 2026">2026 年 12 月 20 日</time>
+        </header>
+        <ul>
+          <li data-en="Play Live Photos right in the viewer.">实况照片可在大图中直接播放。</li>
+          <li data-en="Compare re-clips and keep annotations.">重新剪藏前可对比新旧正文，保留标注。</li>
+          <li data-en="iCloud imports keep animations.">从 iCloud 导入动图时会保留动画。</li>
+          <li data-en="Browse X and Xiaohongshu photo sets.">X 和小红书的多图可在正文中左右翻看。</li>
+          <li data-en="Other · Fixed missing images in clips.">其他 · 修复多个网站剪藏时丢图的问题。</li>
+        </ul>
+      </section>
+      <section class="release">
+        <header>
+          <h2>v0.1.5</h2>
+          <time datetime="2026-12-20" data-en="Dec 20, 2026">2026 年 12 月 20 日</time>
+        </header>
+        <ul>
+          <li data-en="Mark up images and take video notes.">可以在图片上做标注，给视频写笔记。</li>
+          <li data-en="Rate images with stars.">图库支持星级评分。</li>
+          <li data-en="Browse iCloud Photos by album or date.">可按相簿和日期浏览 iCloud 照片。</li>
+          <li data-en="Browse local Eagle libraries.">可直接浏览本机 Eagle 图库。</li>
+        </ul>
+      </section>
+      <section class="release">
+        <header>
+          <h2>v0.1.4</h2>
+          <time datetime="2026-12-17" data-en="Dec 17, 2026">2026 年 12 月 17 日</time>
+        </header>
+        <ul>
+          <li data-en="Search across image sources.">一次搜索就能找到不同来源的图片。</li>
+          <li data-en="Tag images in external libraries.">外部图库里的图片也能加标签。</li>
+          <li data-en="Drag images to download them.">浏览器里拖动图片即可下载。</li>
+        </ul>
+      </section>
+      <section class="release">
+        <header>
+          <h2>v0.1.3</h2>
+          <time datetime="2026-12-16" data-en="Dec 16, 2026">2026 年 12 月 16 日</time>
+        </header>
+        <ul>
+          <li data-en="Compare images in a separate window.">可在独立窗口并排比较图片。</li>
+          <li data-en="Browse Apple Photos on Mac.">Mac 可直接浏览系统照片图库。</li>
+          <li data-en="Set shortcuts and paste globally.">支持自定义快捷键和全局粘贴。</li>
+          <li data-en="Other · Fixed blur and preview jitter.">其他 · 修复大图模糊和速看抖动。</li>
+        </ul>
+      </section>
+      <section class="release">
+        <header>
+          <h2>v0.1.2</h2>
+          <time datetime="2026-12-15" data-en="Dec 15, 2026">2026 年 12 月 15 日</time>
+        </header>
+        <ul>
+          <li data-en="Use English or Chinese in both apps.">桌面端和扩展都能切换中英文。</li>
+          <li data-en="Export clips to Obsidian in one click.">剪藏可一键导出到 Obsidian。</li>
+          <li data-en="The browser extension pairs itself.">浏览器扩展可自动配对。</li>
+          <li data-en="Other · Fixed Dock restore on Mac.">其他 · 修复 Mac 从程序坞恢复窗口的问题。</li>
+        </ul>
+      </section>
+      <section class="release">
+        <header>
+          <h2>v0.1.1</h2>
+          <time datetime="2026-12-14" data-en="Dec 14, 2026">2026 年 12 月 14 日</time>
+        </header>
+        <ul>
+          <li data-en="Try the new filter and color picker.">重新设计了筛选与取色面板。</li>
+          <li data-en="Settings use slimmer controls.">设置和信息栏的控件更轻巧。</li>
+          <li data-en="Other · Refined the Windows layout.">其他 · 调整 Windows 界面布局。</li>
+        </ul>
+      </section>
+      <section class="release">
+        <header>
+          <h2>v0.1.0</h2>
+          <time datetime="2026-12-14" data-en="Dec 14, 2026">2026 年 12 月 14 日</time>
+        </header>
+        <ul>
+          <li data-en="Download and play videos in articles.">可在文章里下载和播放视频。</li>
+          <li data-en="Press ⌘ K or Ctrl K to search.">按 ⌘ K 或 Ctrl K 搜索整个资料库。</li>
+          <li data-en="Find text within an article.">阅读时可以在文内查找文字。</li>
+          <li data-en="Try Fullfold in your browser.">官网开放浏览器在线试玩。</li>
+        </ul>
+      </section>
+      <section class="release">
+        <header>
+          <h2>v0.0.5</h2>
+          <time datetime="2026-12-12" data-en="Dec 12, 2026">2026 年 12 月 12 日</time>
+        </header>
+        <ul>
+          <li data-en="Clip from seven more sites.">新增知乎、微博等七个网站的剪藏支持。</li>
+          <li data-en="Save up to 500 images per article.">每篇文章最多可保存 500 张图片。</li>
+          <li data-en="View SVG, TIFF, BMP and ICO files.">图库支持 SVG、TIFF、BMP 和 ICO。</li>
+          <li data-en="Other · Images load without page jumps.">其他 · 图片加载时页面不再突然跳动。</li>
+        </ul>
+      </section>
+      <section class="release">
+        <header>
+          <h2>v0.0.4</h2>
+          <time datetime="2026-12-11" data-en="Dec 11, 2026">2026 年 12 月 11 日</time>
+        </header>
+        <ul>
+          <li data-en="Install updates from the sidebar.">在侧栏就能下载并安装更新。</li>
+          <li data-en="Jump to sections from the outline.">长文可通过目录跳转到指定章节。</li>
+          <li data-en="Drag to select multiple images.">拖动鼠标即可框选多张图片。</li>
+        </ul>
+      </section>
+      <section class="release">
+        <header>
+          <h2>v0.0.3</h2>
+          <time datetime="2026-12-11" data-en="Dec 11, 2026">2026 年 12 月 11 日</time>
+        </header>
+        <ul>
+          <li data-en="Clip X, Xiaohongshu, Bilibili &amp; WeChat.">支持剪藏 X、小红书、哔哩哔哩和微信文章。</li>
+          <li data-en="Space previews, double-click for detail.">按空格速看图片，双击查看详情。</li>
+          <li data-en="Add notes and four-color highlights.">可用四种颜色高亮文章并添加批注。</li>
+        </ul>
+      </section>
+      <section class="release">
+        <header>
+          <h2>v0.0.2</h2>
+          <time datetime="2026-12-08" data-en="Dec 8, 2026">2026 年 12 月 8 日</time>
+        </header>
+        <ul>
+          <li data-en="View snapshots in the reader.">阅读器可查看网页快照。</li>
+          <li data-en="Read typeset equations.">文章中的数学公式支持排版显示。</li>
+          <li data-en="Get the CLI and AI skill with the app.">安装包内附命令行工具和 AI 技能。</li>
+        </ul>
+      </section>
+      <section class="release">
+        <header>
+          <h2>v0.0.1</h2>
+          <time datetime="2026-12-04" data-en="Dec 4, 2026">2026 年 12 月 4 日</time>
+        </header>
+        <ul>
+          <li data-en="Run on macOS, Windows and Linux.">首版支持 macOS、Windows 和 Linux。</li>
+          <li data-en="Save pages with the browser extension.">用浏览器扩展剪藏网页。</li>
+          <li data-en="Browse images in a local library.">在本地图库中浏览图片。</li>
+          <li data-en="Export clips to Quiet.">可将剪藏导出到 Quiet。</li>
+        </ul>
+      </section>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <a class="brand" href="/"><img src="assets/fullfold.webp" alt="" width="24" height="24"><span>Fullfold</span></a>
+      <div class="footer-links">
+        <a href="https://github.com/Lzjin426/fullfold/blob/main/LICENSE">GPLv3</a>
+        <a href="https://github.com/Lzjin426/fullfold/blob/main/docs/PERFORMANCE-BENCH.md" data-en="Benchmarks">实测报告</a>
+        <a href="https://github.com/Lzjin426/fullfold/releases" data-en="Releases">全部版本</a>
+        <a href="https://github.com/Lzjin426/fullfold">GitHub ↗</a>
+        <a href="/faq" data-en="FAQ">帮助</a>
+        <a href="/changelog" aria-current="page" data-en="Changelog">更新日志</a>
+        <a href="/privacy" data-en="Privacy">隐私政策</a>
+        <a href="/" data-en="Home">返回首页</a>
+      </div>
+    </div>
+  </footer>
+
+</body>
+</html>
