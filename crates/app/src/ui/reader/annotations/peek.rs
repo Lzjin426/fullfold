@@ -3,63 +3,63 @@
 use crate::palette::Palette;
 
 use super::super::*;
-use super::{annotation_views, highlight_bounds};
 use super::palette;
+use super::{annotation_views, overlay};
 
 impl AppView {
-    /// 收拢态手边轻预览：悬停约 300ms 后浮出，修改/删都在手边完成。
-    pub(crate) fn render_annotation_peek(
-        &mut self,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    /// 收拢态手边轻预览：悬停约 300ms 后浮出，仅展示非空批注。
+    pub(crate) fn render_annotation_peek(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = self.palette;
         let clip = self.clip_reader.as_ref()?;
         if clip.view_mode != ReaderViewMode::Clean {
             return None;
         }
-        if clip.annotations_open {
+        if clip.annotations_open
+            || clip.editing_hl.is_some()
+            || clip.active_hl_pill_open
+            || clip.pending_sel.is_some()
+        {
             return None;
         }
-        let editing = clip.editing_hl.is_some();
-        let id = if editing {
-            None
-        } else {
-            clip.peek_hl_id.clone()
-        }?;
+        let id = clip.peek_hl_id.clone()?;
         let views = annotation_views(clip);
         let view = views.iter().find(|v| v.id == id)?.clone();
         let display = view.display.clone()?;
         let tv = clip.tv_state.clone()?;
-        let bounds = highlight_bounds(&tv, &display, cx)?;
-        let anchor = crate::overlay_pos::Rect::new(
-            bounds.left().as_f32(),
-            bounds.top().as_f32(),
-            bounds.size.width.as_f32(),
-            bounds.size.height.as_f32(),
-        );
+        let state = tv.read(cx);
         let view_rect = self.reader_view_rect();
+        let anchor =
+            overlay::selection_bounds(clip.display_markdown.as_deref()?, display, |i, affinity| {
+                state.bounds_for_source_offset(i, affinity)
+            })
+            .anchor(view_rect);
         let article_id = clip.displayed_item_id().map(String::as_str).unwrap_or("");
         let (eff_note, is_draft) = self.stored_annotation_note(article_id, &view.id, &view.note);
+        if eff_note.trim().is_empty() {
+            return None;
+        }
         let note = eff_note.to_string();
         let layout = super::layout::layout_annotation_peek(anchor, &note, view_rect);
+        if layout.width <= 0.0 {
+            return None;
+        }
         let placed = layout.placed;
         let quote = view.quote.clone();
         let dot = palette::dot(&view.color);
         let id_hover = view.id.clone();
-        let id_edit = view.id.clone();
-        let id_del = view.id.clone();
         let card = v_flex()
             .id("anno:peek")
             .absolute()
             .left(px(placed.x))
             .top(px(placed.y))
             .w(px(layout.width))
+            .overflow_x_hidden()
             .when_some(placed.max_height, |d, max_h| {
                 d.max_h(px(max_h)).overflow_y_scroll()
             })
             .p(px(10.))
             .gap(px(6.))
-            .rounded(px(10.))
+            .rounded(px(crate::palette::RADIUS_TROUGH))
             .bg(p.raised)
             .shadow(popup_shadow(p.is_dark))
             .occlude()
@@ -119,64 +119,8 @@ impl AppView {
                     .overflow_y_scrollbar()
                     .text_size(px(12.5))
                     .line_height(relative(1.5))
-                    .text_color(if note.trim().is_empty() { p.text_tertiary } else { p.text })
-                    .child(if note.trim().is_empty() {
-                        if is_draft {
-                            super::drafts::draft_cleared_label().to_string()
-                        } else {
-                            crate::i18n::t("（纯标注，暂无批注文字）").to_string()
-                        }
-                    } else {
-                        note
-                    }),
-            )
-            .child(
-                h_flex()
-                    .justify_between()
-                    .items_center()
-                    .child(
-                        h_flex()
-                            .gap(px(5.))
-                            .items_center()
-                            .child(
-                                div()
-                                    .w(px(6.))
-                                    .h(px(6.))
-                                    .rounded(px(3.))
-                                    .bg(dot),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(p.text_tertiary)
-                                    .child(style_label(view.style)),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .gap(px(6.))
-                            .child(
-                                small_button("anno:peek-edit", crate::i18n::t("修改"), &p, false)
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                                            cx.stop_propagation();
-                                            let note = note_for_edit(&this, &id_edit);
-                                            this.begin_annotation_note_edit(&id_edit, note, window, cx);
-                                        }),
-                                    ),
-                            )
-                            .child(
-                                small_button("anno:peek-del", crate::i18n::t("删除"), &p, false)
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, _: &MouseDownEvent, _, cx| {
-                                            cx.stop_propagation();
-                                            this.delete_highlight(&id_del, cx);
-                                        }),
-                                    ),
-                            ),
-                    ),
+                    .text_color(p.text)
+                    .child(note),
             );
         Some(card.into_any_element())
     }
@@ -201,15 +145,17 @@ impl AppView {
         let view = views.iter().find(|v| v.id == id)?.clone();
         let display = view.display.clone()?;
         let tv = clip.tv_state.clone()?;
-        let bounds = highlight_bounds(&tv, &display, cx)?;
-        let anchor = crate::overlay_pos::Rect::new(
-            bounds.left().as_f32(),
-            bounds.top().as_f32(),
-            bounds.size.width.as_f32(),
-            bounds.size.height.as_f32(),
-        );
+        let state = tv.read(cx);
         let view_rect = self.reader_view_rect();
+        let anchor =
+            overlay::selection_bounds(clip.display_markdown.as_deref()?, display, |i, affinity| {
+                state.bounds_for_source_offset(i, affinity)
+            })
+            .anchor(view_rect);
         let layout = super::layout::layout_annotation_editor(anchor, view_rect);
+        if layout.width <= 0.0 {
+            return None;
+        }
         let placed = layout.placed;
         let quote = view.quote.clone();
         let dot = palette::dot(&view.color);
@@ -232,12 +178,13 @@ impl AppView {
                 .left(px(placed.x))
                 .top(px(placed.y))
                 .w(px(layout.width))
+                .overflow_x_hidden()
                 .when_some(placed.max_height, |d, max_h| {
                     d.max_h(px(max_h)).overflow_y_scroll()
                 })
                 .p(px(10.))
                 .gap(px(7.))
-                .rounded(px(11.))
+                .rounded(px(crate::palette::RADIUS_CARD))
                 .bg(p.raised)
                 .shadow(popup_shadow(p.is_dark))
                 .occlude()
@@ -269,11 +216,9 @@ impl AppView {
                     h_flex()
                         .justify_between()
                         .items_center()
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(p.text_tertiary)
-                                .child(crate::i18n::tf(
+                        .when(layout.width >= super::layout::HAND_EDITOR_W, |row| {
+                            row.child(div().text_size(px(11.)).text_color(p.text_tertiary).child(
+                                crate::i18n::tf(
                                     "{enter} 保存 · {shift_enter} 换行",
                                     &[
                                         ("enter", crate::ui::shortcuts::fixed_chord_label("enter")),
@@ -282,57 +227,47 @@ impl AppView {
                                             crate::ui::shortcuts::fixed_chord_label("shift+enter"),
                                         ),
                                     ],
-                                )),
-                        )
+                                ),
+                            ))
+                        })
                         .child(
                             h_flex()
                                 .gap(px(6.))
                                 .child(
-                                    small_button("anno:hand-cancel", crate::i18n::t("取消"), &p, false)
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                                                cx.stop_propagation();
-                                                this.cancel_annotation_note_edit(cx);
-                                            }),
-                                        ),
+                                    small_button(
+                                        "anno:hand-cancel",
+                                        crate::i18n::t("取消"),
+                                        &p,
+                                        false,
+                                    )
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                            cx.stop_propagation();
+                                            this.cancel_annotation_note_edit(cx);
+                                        }),
+                                    ),
                                 )
                                 .child(
-                                    small_button("anno:hand-save", crate::i18n::t("保存"), &p, true)
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                                                cx.stop_propagation();
-                                                this.commit_active_annotation_note(cx);
-                                            }),
-                                        ),
+                                    small_button(
+                                        "anno:hand-save",
+                                        crate::i18n::t("保存"),
+                                        &p,
+                                        true,
+                                    )
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                            cx.stop_propagation();
+                                            this.commit_active_annotation_note(cx);
+                                        }),
+                                    ),
                                 ),
                         ),
                 )
                 .into_any_element(),
         )
     }
-}
-
-fn style_label(style: fullfold_core::highlight::HighlightStyle) -> &'static str {
-    match style {
-        fullfold_core::highlight::HighlightStyle::Highlight => crate::i18n::t("高亮"),
-        fullfold_core::highlight::HighlightStyle::Underline => crate::i18n::t("横线"),
-        fullfold_core::highlight::HighlightStyle::Wavy => crate::i18n::t("波浪"),
-    }
-}
-
-pub(super) fn note_for_edit(this: &AppView, hl_id: &str) -> String {
-    this.clip_reader
-        .as_ref()
-        .and_then(|clip| clip.item.as_ref())
-        .and_then(|item| {
-            item.highlights
-                .iter()
-                .find(|hl| hl.id == hl_id)
-                .map(|hl| hl.note.clone())
-        })
-        .unwrap_or_default()
 }
 
 pub(super) fn small_button(

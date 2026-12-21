@@ -280,10 +280,8 @@ fn switching_mode_clears_all_transient_annotation_state() {
         end: 3,
         quote: "引".into(),
     });
-    clip.sel_popover_pos = Some(point(px(10.), px(20.)));
     clip.active_hl_id = Some("h1".into());
     clip.active_hl_pill_open = true;
-    clip.active_hl_pill_anchor = Some(point(px(1.), px(2.)));
     clip.peek_hl_id = Some("h1".into());
     clip.hovered_hl_id = Some("h1".into());
     clip.anno_palette_id = Some("h1".into());
@@ -291,12 +289,10 @@ fn switching_mode_clears_all_transient_annotation_state() {
     let gen_before = clip.hover_gen;
     clip.clear_annotation_transients();
     assert!(clip.pending_sel.is_none());
-    assert!(clip.sel_popover_pos.is_none());
     assert!(clip.editing_hl.is_none());
     assert!(!clip.hl_note_cancel);
     assert!(clip.active_hl_id.is_none());
     assert!(!clip.active_hl_pill_open);
-    assert!(clip.active_hl_pill_anchor.is_none());
     assert!(clip.peek_hl_id.is_none());
     assert!(clip.hovered_hl_id.is_none());
     assert!(clip.anno_palette_id.is_none());
@@ -442,7 +438,6 @@ fn reader_scroll_clears_transient_overlays_and_requests_one_safe_followup_frame(
         end: 2,
         quote: "引文".into(),
     });
-    clip.sel_popover_pos = Some(point(px(1.0), px(2.0)));
     clip.active_hl_pill_open = true;
     clip.peek_hl_id = Some("h1".into());
     clip.hovered_hl_id = Some("h1".into());
@@ -450,7 +445,6 @@ fn reader_scroll_clears_transient_overlays_and_requests_one_safe_followup_frame(
 
     clip.note_article_scroll();
     assert!(clip.pending_sel.is_none());
-    assert!(clip.sel_popover_pos.is_none());
     assert!(!clip.active_hl_pill_open);
     assert!(clip.peek_hl_id.is_none());
     assert!(clip.hovered_hl_id.is_none());

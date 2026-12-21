@@ -31,7 +31,8 @@ impl AppView {
             pane_w,
             max_w,
             side_pad,
-            margin_visible,
+            // 由显式开关决定是否预留栏宽，删除最后一条时也不重排正文。
+            self.clip_reader.as_ref().is_some_and(|clip| clip.annotations_open),
         );
         // 图片版位按内容列宽固化；列宽明显变化（改排版宽度、开关批注栏、缩放窗口）
         // 时防抖重建一次版位扩展，图片不越界且块高稳定。
@@ -219,26 +220,16 @@ impl AppView {
         .inset_0()
         .size_full();
         let hit_tv = self.clip_reader.as_ref().and_then(|c| c.tv_state.clone());
-        let hit_ranges = self
-            .clip_reader
-            .as_ref()
-            .map(|clip| {
-                let views = super::annotations::annotation_views(clip);
-                super::annotations::anchored_ranges(&views)
-            })
+        let views = self.clip_reader.as_ref()
+            .filter(|_| self.settings.reader_show_annotations)
+            .map(super::annotations::annotation_views)
             .unwrap_or_default();
-        let underline_items = match self.clip_reader.as_ref() {
-            Some(clip) => {
-                let views = super::annotations::annotation_views(clip);
-                super::annotations::overlay::underline_items(
-                    &views,
-                    p.is_dark,
-                    clip.active_hl_id.as_deref(),
-                    clip.hovered_hl_id.as_deref(),
-                )
-            }
-            None => Vec::new(),
-        };
+        let hit_ranges = super::annotations::anchored_ranges(&views);
+        let underline_items = self.clip_reader.as_ref().map(|clip| {
+            super::annotations::overlay::underline_items(
+                &views, p.is_dark, clip.active_hl_id.as_deref(), clip.hovered_hl_id.as_deref(),
+            )
+        }).unwrap_or_default();
         let mut body = v_flex()
             .relative()
             .flex_1()
@@ -292,13 +283,14 @@ impl AppView {
                             });
                             if let Some(c) = &mut this.clip_reader {
                                 c.sel_anchor_pos = Some(ev.position);
+                                c.peek_hl_id = None;
+                                c.cancel_annotation_hover_wait();
                                 if hit.is_none() {
                                     c.pending_sel = None;
-                                    c.sel_popover_pos = None;
                                     c.active_hl_pill_open = false;
-                                    c.active_hl_pill_anchor = None;
-                                    c.peek_hl_id = None;
-                                    c.cancel_annotation_hover_wait();
+                                    if c.active_hl_id.take().is_some() {
+                                        this.sync_clip_highlights(cx);
+                                    }
                                     cx.notify();
                                 }
                             }
@@ -331,11 +323,7 @@ impl AppView {
                                     )
                                 });
                                 if let Some(id) = hit {
-                                    if let Some(c) = &mut this.clip_reader {
-                                        c.pending_sel = None;
-                                        c.sel_popover_pos = None;
-                                    }
-                                    this.activate_annotation(&id, Some(ev.position), cx);
+                                    this.activate_annotation(&id, cx);
                                     if let Some(tv) =
                                         this.clip_reader.as_ref().and_then(|c| c.tv_state.clone())
                                     {
@@ -344,28 +332,26 @@ impl AppView {
                                     return;
                                 }
                             }
-                            let mut dirty = false;
+                            let mut clear_emphasis = false;
                             if let Some(c) = &mut this.clip_reader {
                                 if dragged {
                                     // 新划词优先：清掉旧激活标注，避免旧浮条与新选区叠两层。
-                                    c.active_hl_id = None;
+                                    clear_emphasis = c.active_hl_id.take().is_some();
                                     c.active_hl_pill_open = false;
-                                    c.active_hl_pill_anchor = None;
                                 }
-                                let mid_x = (anchor.x.as_f32() + ev.position.x.as_f32()) * 0.5;
-                                let top_y = anchor.y.as_f32().min(ev.position.y.as_f32());
-                                c.sel_popover_pos = Some(point(px(mid_x), px(top_y)));
                                 c.sync_sel_frames = c.sync_sel_frames.max(2);
-                                dirty = true;
-                            }
-                            if dirty {
                                 cx.notify();
+                            }
+                            if clear_emphasis {
+                                this.sync_clip_highlights(cx);
                             }
                         }
                     }),
                 )
                 .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
-                    this.handle_annotation_hover(ev.position, cx);
+                    if this.settings.reader_show_annotations {
+                        this.handle_annotation_hover(ev.position, cx);
+                    }
                 }))
                 .on_scroll(cx.listener(|this, _: &ScrollEvent, _window, cx| {
                     // 正文滚动时收起临时浮条/预览，并登记一次「滚动后补 1 帧」；
@@ -373,6 +359,11 @@ impl AppView {
                     // 调用 window.request_animation_frame()（rendered_entity_stack 为空会 panic）。
                     // 绝不常驻轮询：没有滚动就不登记，停滚后的下一帧消费即清零。
                     if let Some(c) = &mut this.clip_reader {
+                        if c.pending_sel.is_some() {
+                            if let Some(tv) = &c.tv_state {
+                                tv.update(cx, |state, cx| state.clear_selection(cx));
+                            }
+                        }
                         c.note_article_scroll();
                     }
                     cx.notify();

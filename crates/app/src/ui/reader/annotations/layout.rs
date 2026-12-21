@@ -434,7 +434,7 @@ pub(crate) fn peek_card_height(note: &str) -> f32 {
         weighted_lines(note, 40.0)
     };
     let note_h = (note_lines * PEEK_NOTE_LINE_H).min(NOTE_BODY_MAX_H);
-    2.0 * PEEK_PAD + PEEK_QUOTE_LINE_H + PEEK_GAP + note_h + PEEK_GAP + PEEK_ACTION_H
+    2.0 * PEEK_PAD + PEEK_QUOTE_LINE_H + PEEK_GAP + note_h
 }
 
 /// 手边编辑卡按真实结构高度累加（上下内边距 + 单行引文 + 输入框 + 按钮行 + 间距）。
@@ -457,15 +457,16 @@ pub(crate) fn layout_annotation_peek(
     view: crate::overlay_pos::Rect,
 ) -> AnnotationFloaterLayout {
     let height = peek_card_height(note);
+    let width = PEEK_W.min(view.inset(crate::overlay_pos::SAFE_MARGIN).w);
     let placed = crate::overlay_pos::place(
         anchor,
-        (PEEK_W, height),
+        (width, height),
         view,
         crate::overlay_pos::Side::Bottom,
     );
     AnnotationFloaterLayout {
         placed,
-        width: PEEK_W,
+        width,
         height,
     }
 }
@@ -476,15 +477,16 @@ pub(crate) fn layout_annotation_editor(
     view: crate::overlay_pos::Rect,
 ) -> AnnotationFloaterLayout {
     let height = hand_editor_card_height();
+    let width = HAND_EDITOR_W.min(view.inset(crate::overlay_pos::SAFE_MARGIN).w);
     let placed = crate::overlay_pos::place(
         anchor,
-        (HAND_EDITOR_W, height),
+        (width, height),
         view,
         crate::overlay_pos::Side::Bottom,
     );
     AnnotationFloaterLayout {
         placed,
-        width: HAND_EDITOR_W,
+        width,
         height,
     }
 }

@@ -65,19 +65,12 @@ impl AppView {
                     invalid += 1;
                     continue;
                 }
-                let style = hl.style;
                 let active = active.as_deref() == Some(hl.id.as_str());
                 let hovered = hovered.as_deref() == Some(hl.id.as_str());
-                let soft = style == fullfold_core::highlight::HighlightStyle::Highlight
-                    || active
-                    || hovered;
-                if !soft {
+                let Some(background) = super::annotations::palette::mark_background(
+                    hl.style, &hl.color, is_dark, active || hovered,
+                ) else {
                     continue;
-                }
-                let background = if active || hovered {
-                    super::annotations::palette::halo(&hl.color, is_dark)
-                } else {
-                    super::annotations::palette::background(&hl.color, is_dark)
                 };
                 let item = RangeHighlight::new(r_range, background);
                 if active || hovered {
@@ -167,6 +160,15 @@ impl AppView {
                 return false;
             };
             item.highlights = target;
+            if let Some(active) = &clip.active_hl_id {
+                if let Some(hl) = item.highlights.iter().find(|h| &h.id == active) {
+                    clip.active_hl_color = hl.color.clone();
+                    clip.active_hl_style = hl.style;
+                } else {
+                    clip.active_hl_id = None;
+                    clip.active_hl_pill_open = false;
+                }
+            }
             (
                 item.id.clone(),
                 item.highlights.clone(),
@@ -245,7 +247,7 @@ impl AppView {
         if snapshot_mode {
             self.focus_annotation_from_snapshot(hl_id, cx);
         } else {
-            self.activate_annotation(hl_id, None, cx);
+            self.activate_annotation(hl_id, cx);
         }
     }
 
@@ -291,7 +293,6 @@ impl AppView {
         }
         if exists {
             self.reveal_highlight(&hl_id, cx);
-            self.activate_annotation(&hl_id, None, cx);
         }
     }
 

@@ -1166,3 +1166,41 @@ fn head_block_include_and_deck_index_are_single_source_of_truth() {
     assert_eq!(deck_block_index(true), 1, "有头部块时图集是块 1");
     assert_eq!(deck_block_index(false), 0, "无头部块时图集就是块 0");
 }
+
+#[::core::prelude::v1::test]
+fn annotation_click_keeps_body_in_place_and_delete_restores_exact_legacy_mark() {
+    use super::annotations::layout::reader_column_pads_with_margin;
+    for (width, open) in [(283., false), (1100., true), (1800., false)] {
+        let mut clip = ClipReaderState::loading("article".into());
+        let mut item = bare_item("article");
+        let mut mark = hl("a");
+        mark.style = HighlightStyle::Wavy;
+        mark.note = "旧批注".into();
+        item.highlights = vec![mark.clone(), hl("b")];
+        let saved = item.highlights.clone();
+        clip.item = Some(item);
+        clip.annotations_open = open;
+        clip.peek_hl_id = Some(mark.id.clone());
+        clip.advance_annotation_hover_wait(AnnotationHoverWait::ShowPeek(mark.id.clone()));
+        let pads = |c: &ClipReaderState| reader_column_pads_with_margin(width, 740., 28., c.annotations_open);
+        let before = pads(&clip);
+        clip.open_annotation_toolbar(&mark.id);
+        assert_eq!(clip.annotations_open, open);
+        assert_eq!(before, pads(&clip));
+        assert!(clip.active_hl_pill_open);
+        assert!(clip.peek_hl_id.is_none());
+        assert_eq!(clip.hover_wait, AnnotationHoverWait::Idle);
+        assert_eq!(clip.active_hl_style, HighlightStyle::Wavy);
+        let (id, remaining, step) = clip.delete_annotation(&mark.id).unwrap();
+        assert_eq!(id, "article");
+        assert_eq!(remaining, vec![hl("b")]);
+        assert!(clip.delete_annotation(&mark.id).is_none());
+        assert_eq!(clip.hl_history.top_undo_step(), step);
+        assert!(!clip.active_hl_pill_open);
+        assert_eq!(clip.hl_history.undo(&remaining), Some(saved.clone()));
+        assert_eq!(clip.hl_history.redo(&saved), Some(remaining));
+        clip.delete_annotation("b").unwrap();
+        assert!(clip.item.as_ref().unwrap().highlights.is_empty());
+        assert_eq!(before, pads(&clip), "删除最后一条也不能挤动正文");
+    }
+}
