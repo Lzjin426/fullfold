@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rusqlite::{Connection, OptionalExtension, params, params_from_iter, types::Value};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params, params_from_iter, types::Value};
 use walkdir::WalkDir;
 
 use crate::api::{
@@ -61,6 +61,29 @@ pub(crate) struct ClipImageRow {
 }
 
 impl Index {
+    /// 使用可读且当前的磁盘索引。需要重建时，调用方改用内存索引。
+    pub(crate) fn open_current_read_only(path: &Path) -> Result<Option<Self>> {
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        conn.busy_timeout(Duration::from_secs(5))?;
+        let version: Option<String> = conn.query_row(
+            "SELECT value FROM meta WHERE key='schema_version'",
+            [],
+            |row| row.get(0),
+        ).optional()?;
+        let index = Self { conn };
+        if version.as_deref() == Some(SCHEMA_VERSION) && !index.is_dirty()? {
+            Ok(Some(index))
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub(crate) fn in_memory() -> Result<Self> {
+        let mut index = Self { conn: Connection::open_in_memory()? };
+        index.init_schema()?;
+        Ok(index)
+    }
+
     /// 打开（必要时创建）索引库。
     pub(crate) fn open(path: &Path) -> Result<(Self, bool)> {
         let existed = path.exists();

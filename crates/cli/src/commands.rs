@@ -1611,10 +1611,23 @@ fn resolve_folder(backend: &Fullfold, folders: &[Folder], spec: &str) -> Result<
     }
 }
 
+pub fn library_read_only(command: &str, args: &[String]) -> bool {
+    match command {
+        "import" | "tag" | "archive" | "unarchive" | "file" | "note"
+        | "video-intake" | "video-download" => false,
+        "folder" => !matches!(
+            args.first().map(String::as_str),
+            Some("create" | "rename" | "color" | "delete" | "add" | "remove")
+        ),
+        _ => true,
+    }
+}
+
 /// 打开图库：显式 `--library` > `FULLFOLD_LIBRARY` > 设置里的 `last`。
 pub fn open_library(
     explicit: Option<PathBuf>,
     settings: &settings::Settings,
+    read_only: bool,
 ) -> Result<Fullfold> {
     let root = explicit
         .or_else(|| {
@@ -1648,5 +1661,9 @@ pub fn open_library(
             root.display()
         )));
     }
-    Ok(Fullfold::open(&root)?)
+    if read_only {
+        Ok(Fullfold::open_read_only(&root)?)
+    } else {
+        Ok(Fullfold::open(&root)?)
+    }
 }

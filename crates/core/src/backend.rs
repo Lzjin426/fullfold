@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Mutex, MutexGuard, RwLock, RwLockReadGuard};
 use std::time::{Duration, UNIX_EPOCH};
 
 use image::ImageFormat;
@@ -22,16 +22,20 @@ use crate::api::{
 use crate::article;
 use crate::capture;
 use crate::index::{self, Index, IndexedRow};
+use crate::library_txn::{
+    LibraryTxn, check_folder_field, check_tag_membership, folder_on_disk, folder_subtree_for_delete,
+};
 use crate::meta;
 use crate::model::{
     FolderRecord, ItemJson, LibraryJson, canonical_dir, read_item_json, read_library,
-    set_deleted_at, write_item_json, write_library,
+    set_deleted_at, write_item_json,
 };
 use crate::palette;
 use crate::render;
+use crate::staging::{self, StagedItem};
 use crate::thumb;
 use crate::util::{
-    LEGACY_TMP_DIR, STAGING_DIR, atomic_write, hex_lower, item_dir, meta_dir, move_dir,
+    atomic_write, hex_lower, item_dir, meta_dir,
     ms_to_rfc3339, mtime_ms, new_id, normalize_tags, now_ms,
 };
 
@@ -43,8 +47,8 @@ pub struct Fullfold {
     root: PathBuf,
     meta_dir: PathBuf,
     library_path: PathBuf,
+    read_only: bool,
     library_id: String,
-    library_name: String,
     library: RwLock<LibraryJson>,
     index: Mutex<Index>,
     write_lock: Mutex<()>,
@@ -60,62 +64,66 @@ impl Fullfold {
 
     /// 打开库；仅新建时使用 `name`。
     pub fn open_named(root: impl AsRef<Path>, name: Option<&str>) -> Result<Self> {
-        let root = root.as_ref().to_path_buf();
-        fs::create_dir_all(&root)?;
+        Self::open_impl(root.as_ref(), name, false)
+    }
+
+    /// 只读打开已有图库。跳过迁移与暂存回收，必要时在内存中重建索引。
+    pub fn open_read_only(root: impl AsRef<Path>) -> Result<Self> {
+        Self::open_impl(root.as_ref(), None, true)
+    }
+
+    fn open_impl(root: &Path, name: Option<&str>, read_only: bool) -> Result<Self> {
+        let root = root.to_path_buf();
         let meta = meta_dir(&root);
-        fs::create_dir_all(meta.join("cache").join("thumbs"))?;
-        fs::create_dir_all(meta.join("trash"))?;
-        // 旧版暂存目录 `tmp` 会被 iCloud 排除出同步并导致 rename 失败，直接移除。
-        let _ = fs::remove_dir_all(meta.join(LEGACY_TMP_DIR));
-        let staging_dir = meta.join(STAGING_DIR);
-        fs::create_dir_all(&staging_dir)?;
-        // 清理上次意外崩溃遗留的孤儿暂存目录。
-        if let Ok(entries) = fs::read_dir(&staging_dir) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if p.is_dir() {
-                    let _ = fs::remove_dir_all(&p);
-                } else {
-                    let _ = fs::remove_file(&p);
-                }
-            }
-        }
-
         let library_path = meta.join("library.json");
-        let library = if library_path.is_file() {
-            read_library(&library_path)?
+        let index_path = meta.join("index.db");
+        let (library, index) = if read_only {
+            let library = read_library(&library_path)?;
+            let index = match Index::open_current_read_only(&index_path) {
+                Ok(Some(index)) => index,
+                _ => {
+                    let mut index = Index::in_memory()?;
+                    Self::rebuild_open_index(&root, &mut index)?;
+                    index
+                }
+            };
+            (library, index)
         } else {
-            let library = LibraryJson::new(&root, name.map(ToOwned::to_owned));
-            write_library(&library_path, &library)?;
-            library
+            fs::create_dir_all(&meta)?;
+            let (library, _txn) = LibraryTxn::open_existing_or_initialize(&library_path, &root, name)?;
+            fs::create_dir_all(meta.join("cache").join("thumbs"))?;
+            fs::create_dir_all(meta.join("trash"))?;
+            staging::recover(&meta)?;
+            let (mut index, existed) = Index::open(&index_path)?;
+            if !existed || index.is_dirty()? {
+                Self::rebuild_open_index(&root, &mut index)?;
+            }
+            // 旧版拆分的「静态图 + 伴生 MOV」两条素材自动合并为一条实况（迁移前备份索引）。
+            let live_candidates = index.live_photo_candidates()?;
+            if crate::live_photo::migrate_split_live_photos(&root, &live_candidates)? > 0 {
+                Self::rebuild_open_index(&root, &mut index)?;
+            }
+            (library, index)
         };
-
-        let (mut index, existed) = Index::open(&meta.join("index.db"))?;
-        let needs_rebuild = !existed || index.is_dirty()?;
-        if needs_rebuild {
-            let scanned = index::scan(&root);
-            ensure_no_future_item_schema(&root, scanned.failed)?;
-            index.rebuild(&scanned.items, &mut |_, _, _| {})?;
-        }
-        // 旧版拆分的「静态图 + 伴生 MOV」两条素材自动合并为一条实况（迁移前备份索引）。
-        let live_candidates = index.live_photo_candidates()?;
-        if crate::live_photo::migrate_split_live_photos(&root, &live_candidates)? > 0 {
-            let scanned = index::scan(&root);
-            ensure_no_future_item_schema(&root, scanned.failed)?;
-            index.rebuild(&scanned.items, &mut |_, _, _| {})?;
-        }
 
         Ok(Self {
             root,
             meta_dir: meta,
             library_path,
+            read_only,
             library_id: library.id.clone(),
-            library_name: library.name.clone(),
             library: RwLock::new(library),
             index: Mutex::new(index),
             write_lock: Mutex::new(()),
             unreadable_retry_cursor: Mutex::new(None),
         })
+    }
+
+    fn rebuild_open_index(root: &Path, index: &mut Index) -> Result<()> {
+        let scanned = index::scan(root);
+        ensure_no_future_item_schema(root, scanned.failed)?;
+        index.rebuild(&scanned.items, &mut |_, _, _| {})?;
+        Ok(())
     }
 
     /// 库根目录。
@@ -135,6 +143,9 @@ impl Fullfold {
     }
 
     pub(crate) fn write_guard(&self) -> Result<MutexGuard<'_, ()>> {
+        if self.read_only {
+            return Err(CoreError::Unsupported("图库以只读模式打开".to_string()));
+        }
         self.write_lock
             .lock()
             .map_err(|_| CoreError::Locked("写锁被污染".to_string()))
@@ -146,10 +157,22 @@ impl Fullfold {
             .map_err(|_| CoreError::Locked("库元数据锁被污染".to_string()))
     }
 
-    fn lib_mut(&self) -> Result<RwLockWriteGuard<'_, LibraryJson>> {
-        self.library
+    fn update_library<T>(
+        &self,
+        txn: &LibraryTxn<'_>,
+        edit: impl FnOnce(&LibraryJson, &mut LibraryJson) -> Result<T>,
+    ) -> Result<T> {
+        let mut seen = self.library
             .write()
-            .map_err(|_| CoreError::Locked("库元数据锁被污染".to_string()))
+            .map_err(|_| CoreError::Locked("库元数据锁被污染".to_string()))?;
+        txn.update(&mut seen, edit)
+    }
+
+    fn edit_library<T>(
+        &self,
+        edit: impl FnOnce(&LibraryJson, &mut LibraryJson) -> Result<T>,
+    ) -> Result<T> {
+        self.update_library(&LibraryTxn::begin(&self.library_path)?, edit)
     }
 
     pub(crate) fn locate(&self, id: &str) -> Result<Located> {
@@ -470,7 +493,7 @@ impl Backend for Fullfold {
         LibraryInfo {
             root: self.root.clone(),
             id: self.library_id.clone(),
-            name: self.library_name.clone(),
+            name: self.library.read().unwrap_or_else(|error| error.into_inner()).name.clone(),
         }
     }
 
@@ -898,6 +921,7 @@ impl Backend for Fullfold {
     }
 
     fn clear_cache(&self) -> Result<u64> {
+        let _guard = self.write_guard()?;
         let cache = self.meta_dir.join("cache");
         let freed = crate::cache::tracked_cache_subdirs(&cache)
             .iter()
@@ -1524,15 +1548,14 @@ impl Backend for Fullfold {
             .into_iter()
             .next()
             .ok_or_else(|| CoreError::Unsupported("标签名不能为空".to_string()))?;
-        let mut library = self.lib_mut()?;
-        let mut next = library.clone();
-        let list = next.tags_mut_for_scope(scope);
-        if !list.contains(&normalized) {
-            list.push(normalized.clone());
-            list.sort();
-            write_library(&self.library_path, &next)?;
-            *library = next;
-        }
+        self.edit_library(|seen, next| {
+            if !check_tag_membership(seen, next, scope, &normalized, true)? {
+                let list = next.tags_mut_for_scope(scope);
+                list.push(normalized.clone());
+                list.sort();
+            }
+            Ok(())
+        })?;
         Ok(normalized)
     }
 
@@ -1545,16 +1568,13 @@ impl Backend for Fullfold {
         if normalized.is_empty() {
             return Ok(());
         }
-        let mut library = self.lib_mut()?;
-        let mut next = library.clone();
-        let list = next.tags_mut_for_scope(scope);
-        let had = list.iter().any(|t| t == &normalized);
-        if had {
-            list.retain(|t| t != &normalized);
-            write_library(&self.library_path, &next)?;
-            *library = next;
-        }
-        drop(library);
+        let txn = LibraryTxn::begin(&self.library_path)?;
+        self.update_library(&txn, |seen, next| {
+            if check_tag_membership(seen, next, scope, &normalized, false)? {
+                next.tags_mut_for_scope(scope).retain(|tag| tag != &normalized);
+            }
+            Ok(())
+        })?;
 
         let affected = self.db()?.item_ids_with_tag(&normalized, scope)?;
         if !affected.is_empty() {
@@ -1593,26 +1613,22 @@ impl Backend for Fullfold {
     ) -> Result<Folder> {
         let _guard = self.write_guard()?;
         let name = valid_folder_name(name)?;
-        let mut library = self.lib_mut()?;
-        let effective_scope = if let Some(parent_id) = parent {
-            let Some(p_rec) = library.folder(parent_id) else {
-                return Err(CoreError::NotFound(format!("文件夹 {parent_id}")));
+        let record = self.edit_library(|seen, next| {
+            let effective_scope = match parent {
+                Some(parent_id) => folder_on_disk(seen, next, parent_id)?.scope,
+                None => scope,
             };
-            p_rec.scope
-        } else {
-            scope
-        };
-        let record = FolderRecord {
-            id: new_id("fld"),
-            name,
-            parent: parent.cloned(),
-            scope: effective_scope,
-            color: None,
-        };
-        let mut next = library.clone();
-        next.folders.push(record.clone());
-        write_library(&self.library_path, &next)?;
-        *library = next;
+            let record = FolderRecord {
+                id: new_id("fld"),
+                name,
+                parent: parent.cloned(),
+                scope: effective_scope,
+                color: None,
+                extra: Default::default(),
+            };
+            next.folders.push(record.clone());
+            Ok(record)
+        })?;
         Ok(Folder {
             id: record.id,
             name: record.name,
@@ -1625,17 +1641,12 @@ impl Backend for Fullfold {
     fn rename_folder(&self, id: &FolderId, name: &str) -> Result<Folder> {
         let _guard = self.write_guard()?;
         let name = valid_folder_name(name)?;
-        let mut library = self.lib_mut()?;
-        if library.folder(id).is_none() {
-            return Err(CoreError::NotFound(format!("文件夹 {id}")));
-        }
-        let mut next = library.clone();
-        let record = next.folder_mut(id).expect("刚刚确认文件夹存在");
-        record.name = name;
-        let record = record.clone();
-        write_library(&self.library_path, &next)?;
-        *library = next;
-        drop(library);
+        let record = self.edit_library(|seen, next| {
+            check_folder_field(seen, next, id, |record| &record.name, &name)?;
+            let record = next.folder_mut(id).expect("刚刚确认文件夹存在");
+            record.name = name;
+            Ok(record.clone())
+        })?;
         Ok(Folder {
             id: record.id,
             name: record.name,
@@ -1648,17 +1659,12 @@ impl Backend for Fullfold {
     fn set_folder_color(&self, id: &FolderId, color: Option<&str>) -> Result<Folder> {
         let _guard = self.write_guard()?;
         let color = normalize_folder_color(color)?;
-        let mut library = self.lib_mut()?;
-        if library.folder(id).is_none() {
-            return Err(CoreError::NotFound(format!("文件夹 {id}")));
-        }
-        let mut next = library.clone();
-        let record = next.folder_mut(id).expect("刚刚确认文件夹存在");
-        record.color = color;
-        let record = record.clone();
-        write_library(&self.library_path, &next)?;
-        *library = next;
-        drop(library);
+        let record = self.edit_library(|seen, next| {
+            check_folder_field(seen, next, id, |record| &record.color, &color)?;
+            let record = next.folder_mut(id).expect("刚刚确认文件夹存在");
+            record.color = color;
+            Ok(record.clone())
+        })?;
         Ok(Folder {
             id: record.id,
             name: record.name,
@@ -1670,15 +1676,16 @@ impl Backend for Fullfold {
 
     fn delete_folder(&self, id: &FolderId) -> Result<()> {
         let _guard = self.write_guard()?;
-        let mut library = self.lib_mut()?;
-        if library.folder(id).is_none() {
-            return Err(CoreError::NotFound(format!("文件夹 {id}")));
-        }
-        let ids = library.subtree_ids(id);
+        let txn = LibraryTxn::begin(&self.library_path)?;
+        let (ids, affected) = self.update_library(&txn, |seen, next| {
+            let ids = folder_subtree_for_delete(seen, next, id)?;
+            let affected = self.db()?.item_ids_in_folders(&ids)?;
+            next.folders.retain(|folder| !ids.contains(&folder.id));
+            Ok((ids, affected))
+        })?;
         let was_dirty = self.mark_dirty()?;
 
-        // 先改真相源：把条目 JSON 里对这些文件夹的引用移除。
-        let affected = self.db()?.item_ids_in_folders(&ids)?;
+        // 元数据提交成功后再清理引用，提交失败时保留全部条目原文。
         for item_id in affected {
             let located = self.locate(&item_id)?;
             let mut item = read_item_json(&located.dir)?;
@@ -1687,11 +1694,6 @@ impl Backend for Fullfold {
             self.db()?.update_fields(&item, located.trashed)?;
         }
 
-        let mut next = library.clone();
-        next.folders.retain(|folder| !ids.contains(&folder.id));
-        write_library(&self.library_path, &next)?;
-        *library = next;
-        drop(library);
         self.db()?.remove_folder_assignments(&ids)?;
         self.finish_mutation(was_dirty)?;
         Ok(())
@@ -1699,60 +1701,40 @@ impl Backend for Fullfold {
 
     fn delete_empty_folder(&self, id: &FolderId) -> Result<()> {
         let _guard = self.write_guard()?;
-        let mut library = self.lib_mut()?;
-        if library.folder(id).is_none() {
-            return Err(CoreError::NotFound(format!("文件夹 {id}")));
-        }
-        let ids = library.subtree_ids(id);
-        if ids.len() > 1 {
-            return Err(CoreError::Unsupported(
-                "文件夹已有内容或子目录，无法撤回创建".to_string(),
-            ));
-        }
-        if !self.db()?.item_ids_in_folders(&ids)?.is_empty() {
-            return Err(CoreError::Unsupported(
-                "文件夹已有内容或子目录，无法撤回创建".to_string(),
-            ));
-        }
-        let was_dirty = self.mark_dirty()?;
-        let mut next = library.clone();
-        next.folders.retain(|folder| folder.id != *id);
-        write_library(&self.library_path, &next)?;
-        *library = next;
-        drop(library);
-        self.db()?.remove_folder_assignments(&ids)?;
-        self.finish_mutation(was_dirty)?;
-        Ok(())
+        self.edit_library(|seen, next| {
+            let ids = folder_subtree_for_delete(seen, next, id)?;
+            if ids.len() > 1 || !self.db()?.item_ids_in_folders(&ids)?.is_empty() {
+                return Err(CoreError::Unsupported(
+                    "文件夹已有内容或子目录，无法撤回创建".to_string(),
+                ));
+            }
+            next.folders.retain(|folder| folder.id != *id);
+            Ok(())
+        })
     }
 
     fn move_folder(&self, id: &FolderId, new_parent: Option<&FolderId>) -> Result<Folder> {
         let _guard = self.write_guard()?;
-        let mut library = self.lib_mut()?;
-        if library.folder(id).is_none() {
-            return Err(CoreError::NotFound(format!("文件夹 {id}")));
-        }
-        if let Some(parent) = new_parent {
-            if parent == id {
-                return Err(CoreError::Unsupported(
-                    "不能把文件夹移到自己下面".to_string(),
-                ));
+        let record = self.edit_library(|seen, next| {
+            let new_parent = new_parent.cloned();
+            check_folder_field(seen, next, id, |record| &record.parent, &new_parent)?;
+            if let Some(parent) = &new_parent {
+                if parent == id {
+                    return Err(CoreError::Unsupported(
+                        "不能把文件夹移到自己下面".to_string(),
+                    ));
+                }
+                folder_on_disk(seen, next, parent)?;
+                if next.is_descendant(parent, id) {
+                    return Err(CoreError::Unsupported(
+                        "不能把文件夹移到自己的子文件夹下面".to_string(),
+                    ));
+                }
             }
-            if library.folder(parent).is_none() {
-                return Err(CoreError::NotFound(format!("文件夹 {parent}")));
-            }
-            if library.is_descendant(parent, id) {
-                return Err(CoreError::Unsupported(
-                    "不能把文件夹移到自己的子文件夹下面".to_string(),
-                ));
-            }
-        }
-        let mut next = library.clone();
-        let record = next.folder_mut(id).expect("刚刚确认文件夹存在");
-        record.parent = new_parent.cloned();
-        let record = record.clone();
-        write_library(&self.library_path, &next)?;
-        *library = next;
-        drop(library);
+            let record = next.folder_mut(id).expect("刚刚确认文件夹存在");
+            record.parent = new_parent;
+            Ok(record.clone())
+        })?;
         Ok(Folder {
             id: record.id,
             name: record.name,
@@ -2404,7 +2386,7 @@ impl Fullfold {
         let title = title_from(&filename, "未命名");
         let added_at = now_ms();
         let id = new_id("cap");
-        let staging = self.meta_dir.join(STAGING_DIR).join(&id);
+        let staged = StagedItem::new(&self.meta_dir, &id, "video-import")?;
         let final_dir = item_dir(&self.root, added_at, &id);
         let video_rel = format!("files/original.{ext}");
         let poster_rel = poster_bytes
@@ -2483,12 +2465,13 @@ impl Fullfold {
         };
         let mut moved = false;
         let result = (|| -> Result<()> {
+            let staging = staged.payload();
             fs::create_dir_all(staging.join("files"))?;
             atomic_write(&staging.join("files").join(format!("original.{ext}")), &bytes)?;
             if let Some((poster_bytes, poster_ext)) = &poster_bytes {
                 atomic_write(&staging.join("files").join(format!("poster.{poster_ext}")), poster_bytes)?;
             }
-            write_item_json(&staging, &item)?;
+            write_item_json(staging, &item)?;
             if let Some(parent) = final_dir.parent() {
                 fs::create_dir_all(parent)?;
             }
@@ -2498,13 +2481,12 @@ impl Fullfold {
                     final_dir.display()
                 )));
             }
-            move_dir(&staging, &final_dir)?;
+            staged.publish(&final_dir)?;
             moved = true;
             self.db()?.upsert(&item, false, None)?;
             Ok(())
         })();
         if result.is_err() {
-            let _ = fs::remove_dir_all(&staging);
             if moved {
                 let _ = fs::remove_dir_all(&final_dir);
             }
@@ -2725,7 +2707,7 @@ impl Fullfold {
         let title = title_from(&filename, "未命名");
         let added_at = now_ms();
         let id = new_id("cap");
-        let staging = self.meta_dir.join(STAGING_DIR).join(&id);
+        let staged = StagedItem::new(&self.meta_dir, &id, "image-import")?;
         let final_dir = item_dir(&self.root, added_at, &id);
         let mut item = ItemJson {
             schema_version: crate::model::ITEM_SCHEMA_VERSION,
@@ -2784,6 +2766,7 @@ impl Fullfold {
 
         let mut moved = false;
         let result = (|| -> Result<()> {
+            let staging = staged.payload();
             fs::create_dir_all(staging.join("files"))?;
             let original = staging.join("files").join(format!("original.{ext}"));
             atomic_write(&original, &bytes)?;
@@ -2794,13 +2777,13 @@ impl Fullfold {
             if let Some(live) = &live_attachment {
                 // 流式复制伴生视频并限制在 24MB 内；复制失败静默降级静态图，绝不丢已保存主图。
                 if let Ok(rel) =
-                    crate::live_photo::store_live_video_file(&staging, &live.path, &live.ext)
+                    crate::live_photo::store_live_video_file(staging, &live.path, &live.ext)
                 {
                     item.is_live_photo = true;
                     item.live_photo_video = Some(rel);
                 }
             }
-            write_item_json(&staging, &item)?;
+            write_item_json(staging, &item)?;
             if let Some(parent) = final_dir.parent() {
                 fs::create_dir_all(parent)?;
             }
@@ -2810,14 +2793,13 @@ impl Fullfold {
                     final_dir.display()
                 )));
             }
-            move_dir(&staging, &final_dir)?;
+            staged.publish(&final_dir)?;
             moved = true;
             self.db()?.upsert(&item, false, None)?;
             Ok(())
         })();
 
         if result.is_err() {
-            let _ = fs::remove_dir_all(&staging);
             if moved {
                 let _ = fs::remove_dir_all(&final_dir);
             }
@@ -2938,7 +2920,7 @@ impl Fullfold {
             url_filename(&image.url).unwrap_or_else(|| format!("image.{}", downloaded.ext));
         let added_at = now_ms();
         let id = new_id("cap");
-        let staging = self.meta_dir.join(STAGING_DIR).join(&id);
+        let staged = StagedItem::new(&self.meta_dir, &id, "image-capture")?;
         let final_dir = item_dir(&self.root, added_at, &id);
         let item = ItemJson {
             schema_version: crate::model::ITEM_SCHEMA_VERSION,
@@ -3002,6 +2984,7 @@ impl Fullfold {
 
         let mut moved = false;
         let result = (|| -> Result<()> {
+            let staging = staged.payload();
             fs::create_dir_all(staging.join("files"))?;
             let original = staging
                 .join("files")
@@ -3016,7 +2999,7 @@ impl Fullfold {
                     &live.bytes,
                 )?;
             }
-            write_item_json(&staging, &item)?;
+            write_item_json(staging, &item)?;
             if let Some(parent) = final_dir.parent() {
                 fs::create_dir_all(parent)?;
             }
@@ -3026,14 +3009,13 @@ impl Fullfold {
                     final_dir.display()
                 )));
             }
-            move_dir(&staging, &final_dir)?;
+            staged.publish(&final_dir)?;
             moved = true;
             self.db()?.upsert(&item, false, None)?;
             Ok(())
         })();
 
         if result.is_err() {
-            let _ = fs::remove_dir_all(&staging);
             if moved {
                 let _ = fs::remove_dir_all(&final_dir);
             }
@@ -3600,7 +3582,7 @@ impl Fullfold {
 
         let id = new_id("cap");
         let added_at = now_ms();
-        let staging = self.meta_dir.join(STAGING_DIR).join(&id);
+        let staged = StagedItem::new(&self.meta_dir, &id, "article-capture")?;
         let final_dir = item_dir(&self.root, added_at, &id);
         let mut report = CaptureReport::default();
         let mut mapping: HashMap<String, String> = HashMap::new();
@@ -3609,6 +3591,7 @@ impl Fullfold {
         let article_for_closure = article.clone();
 
         let result = (|| -> Result<()> {
+            let staging = staged.payload();
             fs::create_dir_all(staging.join("files"))?;
             // 站点图标尽力保存：解码或写入失败都不影响文章入库。
             let site_icon = payload
@@ -3760,7 +3743,7 @@ impl Fullfold {
             // 被拒的全透明占位图没有本地映射，对应的正文图片引用直接删除。
             let rewritten = article::strip_markdown_image_urls(&rewritten, &dropped_images);
             let prepared = prepare_videos(
-                &staging,
+                staging,
                 &video_payloads,
                 source_url,
                 &poster_bytes,
@@ -3805,7 +3788,7 @@ impl Fullfold {
                     // 文章本身没有配图封面：用第 1 个视频封面补列表卡片，视频封面仍独立。
                     Some(poster) => {
                         let (relative, width, height, palette) =
-                            poster_as_cover(&staging, poster)?;
+                            poster_as_cover(staging, poster)?;
                         (width, height, palette, Some(relative))
                     }
                     None => (0, 0, Vec::new(), None),
@@ -3893,7 +3876,7 @@ impl Fullfold {
                     snapshot.as_bytes(),
                 )?;
             }
-            write_item_json(&staging, &item)?;
+            write_item_json(staging, &item)?;
             if let Some(parent) = final_dir.parent() {
                 fs::create_dir_all(parent)?;
             }
@@ -3903,7 +3886,7 @@ impl Fullfold {
                     final_dir.display()
                 )));
             }
-            move_dir(&staging, &final_dir)?;
+            staged.publish(&final_dir)?;
             moved = true;
             let index_text = article::index_text(&rewritten);
             let db = self.db()?;
@@ -3916,7 +3899,6 @@ impl Fullfold {
         })();
 
         if result.is_err() {
-            let _ = fs::remove_dir_all(&staging);
             if moved {
                 let _ = fs::remove_dir_all(&final_dir);
             }

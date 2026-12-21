@@ -90,13 +90,25 @@ pub(crate) const STAGING_DIR: &str = "staging";
 
 /// 库的暂存目录：`<元数据目录>/staging`。
 ///
-/// 打开库时会清空该目录，因此只能放短期临时文件。
+/// 维护打开会回收已放弃的暂存任务。
 pub fn staging_dir(root: &Path) -> PathBuf {
     meta_dir(root).join(STAGING_DIR)
 }
 
-/// 旧版本使用的暂存目录名；打开库时清理掉。
+/// 旧版本使用的暂存目录名。
 pub(crate) const LEGACY_TMP_DIR: &str = "tmp";
+
+/// 打开固定锁文件并等待独占锁。关闭句柄时释放锁，锁文件本身长期保留。
+pub(crate) fn lock_file(path: &Path) -> std::io::Result<File> {
+    let file = File::options().write(true).create(true).truncate(false).open(path)?;
+    loop {
+        match file.lock() {
+            Ok(()) => return Ok(file),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
+}
 
 /// 创建已配置平台默认标志的子进程命令：Windows 下自动 `CREATE_NO_WINDOW`，
 /// 后台调用 yt-dlp / ffmpeg / tar 时不会弹出控制台黑窗。

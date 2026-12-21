@@ -14,6 +14,8 @@
 
 - 所有方法阻塞；界面层负责放到后台线程，渲染线程不得直接 `import` 或 `thumbnail`。
 - 写盘一律「临时文件 → fsync → 原子改名」；同一图库的写操作经单写锁串行化。
+- `Fullfold::open_read_only` 打开已有图库，跳过条目迁移和暂存回收。查询复用可用的磁盘索引，必要时重建内存索引。`Fullfold::open` 和 `open_named` 支持写入和维护，`open_named` 的名称仅用于初始化。
+- `library.json` 经图库内独占文件锁串行提交。修改从磁盘最新版本重放，冲突由 `CoreError::Locked` 报告。旧文件的 `revision` 缺省为 0，每次实际提交递增。
 - 缩略图 `px` 只接受 256 / 512 / 1024，其它值就近取整；同一张图并发请求需串行化。
 - 图片按 SHA-256 去重，重复导入只计入 duplicates；导入/捕获失败不中断整批。
 - SVG/TIFF/BMP/ICO 入库保留原文件（数据真相源），另生成 `files/render.png` 派生图；缩略图与灯箱优先用派生图（`preview_path`），复制/导出/外部打开始终用 `original_path`。AVIF/HEIC 本地导入返回 `Unsupported`（“AVIF/HEIC 暂不支持，请转为 PNG/JPG 导入”）。
