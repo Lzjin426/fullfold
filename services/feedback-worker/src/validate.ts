@@ -235,18 +235,19 @@ export function extractOfficialReply(body: string): string | null {
 }
 
 /**
- * 从 Issue 正文的受控标记段里提取 Worker 生成的截图 URL 对应的 R2 key，
- * 兼容 R2 自有子域地址与 Worker 自身图片代理地址。
+ * 从 Issue 正文最后一个受控标记段里提取 Worker 图片代理 URL 对应的 R2 key。
+ * URL 可带 `?sig=...` 查询串；只认可配置的 Worker origin，拒绝外链。
  */
 export function extractImageKeys(
   body: string,
-  options: { publicBase: string; workerOrigin: string },
+  options: { workerOrigin: string },
 ): string[] {
-  const start = body.indexOf(IMAGE_MARKER_START);
-  const end = body.indexOf(IMAGE_MARKER_END);
-  if (start < 0 || end < 0 || end <= start) return [];
-  const section = body.slice(start + IMAGE_MARKER_START.length, end);
-  const publicBase = options.publicBase.replace(/\/+$/, "");
+  const start = body.lastIndexOf(IMAGE_MARKER_START);
+  if (start < 0) return [];
+  const sectionStart = start + IMAGE_MARKER_START.length;
+  const end = body.indexOf(IMAGE_MARKER_END, sectionStart);
+  if (end < 0 || end <= start) return [];
+  const section = body.slice(sectionStart, end);
   const workerPrefix = `${options.workerOrigin.replace(/\/+$/, "")}/v1/feedback/images/`;
   const keys: string[] = [];
   const pattern = /!\[[^\]]*\]\(([^)\s]+)\)/g;
@@ -254,10 +255,10 @@ export function extractImageKeys(
   while (match !== null) {
     const url = match[1];
     let key: string | null = null;
-    if (publicBase && url.startsWith(`${publicBase}/`)) {
-      key = url.slice(publicBase.length + 1);
-    } else if (url.startsWith(workerPrefix)) {
+    if (url.startsWith(workerPrefix)) {
       key = url.slice(workerPrefix.length);
+      const cut = key.search(/[?#]/);
+      if (cut >= 0) key = key.slice(0, cut);
     }
     if (key && isAllowedImageKey(key) && !keys.includes(key)) keys.push(key);
     match = pattern.exec(section);

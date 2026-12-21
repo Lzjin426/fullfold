@@ -115,6 +115,21 @@ pub(crate) fn handle_windows_session_end(cx: &mut App) -> bool {
         .unwrap_or(false)
 }
 
+/// 原生应用菜单「退出」：有主窗时走 AppView 统一退出保护（未保存草稿/下载等待可取消），
+/// 无主窗（已关窗到 Dock）时才直接退出。等待或阻止时置前主窗，保证提示/重试卡可见。
+pub(crate) fn request_app_quit_from_menu(cx: &mut App) {
+    let Some(main) = main_window(cx) else {
+        cx.quit();
+        return;
+    };
+    let _ = main.handle.update(cx, |_, window, cx| {
+        let _ = main.view.update(cx, |view, cx| {
+            view.request_app_quit(window, cx);
+        });
+        crate::platform::shortcut_window::set_main_window_visible(window, cx, true, None);
+    });
+}
+
 /// 原生应用菜单（macOS）触发的命令：窗口关闭到 Dock 时先重建主窗再执行。
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum MainMenuCommand {

@@ -5,15 +5,19 @@
 #      已收到 / 排查中 / 已修复 / 暂不计划
 #   2. 为该仓库创建 fine-grained PAT：仅授予 Issues: Read and write（其余权限全部 No access）；
 #      用 `npx wrangler secret put GITHUB_TOKEN` 写入 Worker Secret（绝不写进本文件或仓库）。
-#   3. 创建 R2 桶 `fullfold-feedback-screenshots`，并给它绑定一个自有子域用于公开显示截图：
-#      把该子域地址（例如 `https://img.example.com`）写入下方 vars 的 R2_PUBLIC_BASE。
-#   4. 把私有反馈仓库的 `owner/repo` 填入下方 vars 的 GITHUB_FEEDBACK_REPO（替换占位值）。
-#   5. 确认 Worker 自有子域（例如 `feedback-api.example.com`）已托管在同一 Cloudflare 账号，
+#   3. 生成至少 32 字节随机密钥（例如 `openssl rand -hex 32`，不要提交到仓库），
+#      用 `npx wrangler secret put FEEDBACK_TOKEN_SECRET` 写入 Worker Secret：
+#      用于 HMAC 派生不可猜测的追踪 token 与 Issue 正文单图签名。
+#   4. 创建 R2 桶 `fullfold-feedback-screenshots` 并仅绑定到本 Worker（桶保持私有，
+#      不要开启公开子域/直链；截图只经 Worker 鉴权后的 `/v1/feedback/images/:key` 读取）。
+#   5. 把私有反馈仓库的 `owner/repo` 填入下方 vars 的 GITHUB_FEEDBACK_REPO（替换占位值）。
+#   6. 确认 Worker 自有子域（例如 `feedback-api.example.com`）已托管在同一 Cloudflare 账号，
 #      取消下方 routes 注释并替换为实际子域后执行 `npx wrangler deploy`。
-#   6. 客户端通过环境变量 `FULLFOLD_FEEDBACK_ENDPOINT=https://<Worker 自有子域>` 指向该 Worker。
+#   7. 客户端通过环境变量 `FULLFOLD_FEEDBACK_ENDPOINT=https://<Worker 自有子域>` 指向该 Worker。
 #
 # 隐私约定：Worker 不写 console 日志、不持久化 IP；限流仅在本 isolate 内存用单向指纹计数；
-# Issue 正文只包含表单内容、所选截图链接与脱敏诊断信息。
+# Issue 正文只包含表单内容、签名截图链接与脱敏诊断信息；状态/截图端点校验追踪 token，
+# 缺失或错误 token 一律返回 404，不泄露 Issue 编号存在性。
 
 name = "fullfold-feedback"
 main = "src/index.ts"
@@ -28,8 +32,6 @@ workers_dev = false
 [vars]
 # 私有反馈仓库，格式 owner/repo；部署前替换为真实仓库。
 GITHUB_FEEDBACK_REPO = "OWNER/REPO"
-# R2 桶绑定的自有子域公共访问地址（Issue 正文中的截图链接前缀）；部署前替换。
-R2_PUBLIC_BASE = "https://img.example.com"
 
 [[r2_buckets]]
 binding = "SCREENSHOTS"

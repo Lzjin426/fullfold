@@ -29,6 +29,7 @@ pub(crate) mod media_notes_persist;
 pub(crate) mod media_notes_switch;
 pub(crate) mod media_notes_undo;
 pub(crate) mod media_notes_video;
+mod menu_shortcuts;
 mod messages_activity;
 mod messages_library;
 mod messages_obsidian;

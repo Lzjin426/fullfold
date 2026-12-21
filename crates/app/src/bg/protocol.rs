@@ -658,6 +658,7 @@ pub enum Job {
         id: ItemId,
         source: PathBuf,
         px: u32,
+        generation: u64,
     },
     /// 外部 Folder 图片单图标签增删：校验库、来源、内容摘要与已有标签目录后串行写入。
     ExternalFolderTagEdit {

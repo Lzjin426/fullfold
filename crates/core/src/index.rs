@@ -1638,16 +1638,16 @@ impl Index {
         &self,
         version: u32,
         limit: usize,
-    ) -> Result<Vec<(String, i64)>> {
+    ) -> Result<Vec<String>> {
         let limit = limit.max(1) as i64;
         let mut stmt = self.conn.prepare(
-            "SELECT id, added_at FROM items
+            "SELECT id FROM items
              WHERE palette_version < ?1
                AND (kind IN ('image', 'video') OR has_cover = 1)
              ORDER BY rowid ASC LIMIT ?2",
         )?;
         let rows = stmt.query_map(params![i64::from(version), limit], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            row.get::<_, String>(0)
         })?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }

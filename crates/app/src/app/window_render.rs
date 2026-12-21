@@ -495,6 +495,9 @@ impl Render for AppView {
                 if this.handle_app_quit_shortcut(ev, window, cx) {
                     return;
                 }
+                if this.handle_app_menu_shortcut_capture(ev, window, cx) {
+                    return;
+                }
                 if this.handle_focus_cycle(ev, window, cx)
                     || this.handle_global_search_capture(ev, window, cx)
                 {

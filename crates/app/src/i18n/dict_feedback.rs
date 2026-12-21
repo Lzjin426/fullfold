@@ -100,6 +100,10 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
         "Feedback not found; it may have been deleted.",
     ),
     (
+        "此记录来自旧版本，缺少追踪凭据，无法查询；请重新提交反馈",
+        "This record is from an older version and lacks a tracking token, so it cannot be queried. Please submit a new report.",
+    ),
+    (
         "反馈服务暂时不可用，请稍后重试",
         "Feedback service is temporarily unavailable. Try again later.",
     ),

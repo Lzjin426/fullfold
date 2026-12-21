@@ -33,9 +33,9 @@ export interface Env {
   GITHUB_TOKEN?: string;
   /** 私有反馈仓库，格式 `owner/repo`。 */
   GITHUB_FEEDBACK_REPO?: string;
-  /** R2 绑定的自有子域公共访问地址（如 `https://img.example.com`），用于 Issue 正文图片。 */
-  R2_PUBLIC_BASE?: string;
-  /** R2 桶绑定（`wrangler.toml` 的 `[[r2_buckets]]`）。 */
+  /** 反馈追踪/图片 capability 签名密钥（至少 16 字符，推荐 32 字节随机值）。只通过 Secret 配置。 */
+  FEEDBACK_TOKEN_SECRET?: string;
+  /** R2 桶绑定（`wrangler.toml` 的 `[[r2_buckets]]`）；桶保持私有，不配置公开子域。 */
   SCREENSHOTS?: R2BucketLike;
 }
 

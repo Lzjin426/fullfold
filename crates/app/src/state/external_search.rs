@@ -358,6 +358,25 @@ pub(crate) fn source_badge(origin: &ExternalItemOrigin) -> String {
     format!("{} · {}", source_label(origin.source), origin.repo_name)
 }
 
+/// 应用一条外部缩略图回包：仅当代际一致且该 (id, px) 仍在途时写入缓存或负缓存，
+/// 避免清缓存后旧队列任务把已删路径写回内存缓存或留下失败的可见残留。
+pub(crate) fn apply_external_thumb_result(
+    thumbs: &mut crate::state::thumb_cache::ThumbCache,
+    id: String,
+    px: u32,
+    generation: u64,
+    path: std::result::Result<std::path::PathBuf, String>,
+) -> bool {
+    if !thumbs.accept_result(&id, px, generation) {
+        return false;
+    }
+    match path {
+        Ok(path) => thumbs.insert(id, px, path),
+        Err(_) => thumbs.mark_failed(&id, px),
+    }
+    true
+}
+
 #[cfg(test)]
 #[path = "../../tests/unit/external_search_tests.rs"]
 mod tests;

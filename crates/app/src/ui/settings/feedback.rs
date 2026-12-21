@@ -79,6 +79,7 @@ impl AppView {
             .collect();
         let include_diagnostics = self.feedback.include_diagnostics;
         let submit_state = self.feedback.submit.clone();
+        let submitting = submit_state.is_submitting();
 
         // ---- 反馈类型 ----
         let mut kind_seg = neutral_seg(s);
@@ -157,6 +158,7 @@ impl AppView {
                         Textarea::new(input)
                             .appearance(false)
                             .bordered(false)
+                            .readonly(submitting)
                             .w_full()
                             .text_size(px(CONTROL_FONT_SIZE))
                             .text_color(s.text),
@@ -172,7 +174,7 @@ impl AppView {
         }
 
         // ---- 截图（0～3 张，超限拦截） ----
-        let add_enabled = attachments.len() < MAX_SCREENSHOTS && !attachment_busy;
+        let add_enabled = attachments.len() < MAX_SCREENSHOTS && !attachment_busy && !submitting;
         let add_hover = self.hover_value("set:fb:attach");
         let add_fg = crate::palette::mix(s.text2, s.text_strong, add_hover);
         let add_button = button_shell(
@@ -289,7 +291,7 @@ impl AppView {
                         &remove_key,
                         SettingsButtonKind::Ghost,
                         remove_hover,
-                        true,
+                        !submitting,
                     )
                     .child(icon_el(IconName::Trash, 12., remove_fg))
                     .child(crate::i18n::t("移除截图"))
@@ -342,7 +344,6 @@ impl AppView {
             FeedbackSubmitState::Failed { error } => Some(error_message(error)),
             _ => None,
         };
-        let submitting = submit_state.is_submitting();
         let submit_enabled = submit_state.allows_submit();
         let submit_hover = self.hover_value("set:fb:submit");
         let submit_label = if submitting {
@@ -504,7 +505,8 @@ impl AppView {
                     .child(muted_note(s, crate::i18n::t("还没有提交过反馈。"))),
             );
         } else {
-            for number in records {
+            for record in records {
+                let number = record.number;
                 let state = self.feedback.details.get(&number);
                 rows.push(self.render_feedback_record(s, &p, number, state, cx));
             }
