@@ -17,6 +17,7 @@ mod app;
 pub mod bg;
 mod boot_perf;
 mod clipboard;
+#[cfg(not(target_family = "wasm"))]
 mod clipboard_image;
 mod clipboard_text;
 mod color_space;

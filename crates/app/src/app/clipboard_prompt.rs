@@ -2,43 +2,34 @@
 //!
 //! 不轮询、不联网、不提前落盘；原始字节仅在用户点击确认后走既有后台导入管线。
 
-use crate::clipboard_image::PreparedClipboardImage;
 #[cfg(not(target_family = "wasm"))]
-use crate::clipboard_image::ClipboardImageInput;
-use crate::state::clipboard_prompt::{
-    CLIPBOARD_PROMPT_TTL, ClipboardPrompt, ClipboardPromptPhase,
-};
+use crate::clipboard_image::{ClipboardImageInput, PreparedClipboardImage};
+use crate::state::clipboard_prompt::{CLIPBOARD_PROMPT_TTL, ClipboardPromptPhase};
 #[cfg(not(target_family = "wasm"))]
-use crate::state::clipboard_prompt::PreparingClipboardPrompt;
+use crate::state::clipboard_prompt::{ClipboardPrompt, PreparingClipboardPrompt};
 use crate::*;
 
 impl AppView {
     /// 前台激活事件入口：由主窗口激活观察者调用（不做后台轮询）。
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn handle_clipboard_prompt_activation(
         &mut self,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        #[cfg(target_family = "wasm")]
-        {
-            let _ = (window, cx);
-        }
-        #[cfg(not(target_family = "wasm"))]
-        {
-            let now = Instant::now();
-            if !window.is_window_active() {
-                let had_prompt = self.clipboard_prompt.prompt.is_some()
-                    || self.clipboard_prompt.preparing.is_some();
-                self.clipboard_prompt.on_window_inactive(now);
-                if had_prompt {
-                    cx.notify();
-                }
-                return;
+        let now = Instant::now();
+        if !window.is_window_active() {
+            let had_prompt = self.clipboard_prompt.prompt.is_some()
+                || self.clipboard_prompt.preparing.is_some();
+            self.clipboard_prompt.on_window_inactive(now);
+            if had_prompt {
+                cx.notify();
             }
-            self.clipboard_prompt.on_window_active(now);
-            self.detect_clipboard_image_on_activation(cx);
-            cx.notify();
+            return;
         }
+        self.clipboard_prompt.on_window_active(now);
+        self.detect_clipboard_image_on_activation(cx);
+        cx.notify();
     }
 
     /// 通用设置：剪贴板图片识别提示总开关（默认开启并持久化）。
@@ -255,39 +246,45 @@ impl AppView {
                 if !app.clipboard_prompt.finish_candidate_read(generation) {
                     return;
                 }
-                app.apply_clipboard_image_candidate(candidate, cx);
+                if app.apply_clipboard_image_candidate(candidate, cx) {
+                    cx.notify();
+                }
             });
         })
         .detach();
     }
 
+    /// 把候选应用到 UI 状态；返回是否立即改变可见提示（调用方据此决定是否重绘）。
+    /// Windows 异步回调拿到结果时若没有动画帧驱动，必须由返回值为 true 触发 `cx.notify()`。
     #[cfg(not(target_family = "wasm"))]
     fn apply_clipboard_image_candidate(
         &mut self,
         candidate: Option<(u64, ClipboardImageInput)>,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         if !self.clipboard_prompt.active || !self.clipboard_prompt_candidate_enabled() {
-            return;
+            return false;
         }
         let Some((source_id, input)) = candidate else {
-            self.clear_clipboard_prompt_for_non_image_clipboard();
-            return;
+            return self.clear_clipboard_prompt_for_non_image_clipboard();
         };
         if self.clipboard_prompt.is_source_suppressed(source_id) {
-            return;
+            return false;
         }
+        let mut prompt_changed = false;
         if let Some(prompt) = &self.clipboard_prompt.prompt {
             if prompt.source_id != source_id {
                 if matches!(prompt.phase, ClipboardPromptPhase::Importing) {
                     // 当前图片正在导入：不打断，完成后按真实结果处理。
-                    return;
+                    return false;
                 }
                 self.clipboard_prompt.prompt = None;
+                prompt_changed = true;
             }
         }
         self.clipboard_prompt.cancel_preparing();
         self.begin_clipboard_prompt_prepare(source_id, input, cx);
+        prompt_changed
     }
 
     /// 非 Windows 的 GPUI 剪贴板候选读取（Explorer / Finder 的 ExternalPaths 或图片字节）。
@@ -300,20 +297,24 @@ impl AppView {
             .or_else(|| clipboard_image_bytes_candidate_from_item(&item))
     }
 
+    /// 剪贴板已不是图片：清掉旧提示；返回是否清掉了可见提示。
     #[cfg(not(target_family = "wasm"))]
-    fn clear_clipboard_prompt_for_non_image_clipboard(&mut self) {
+    fn clear_clipboard_prompt_for_non_image_clipboard(&mut self) -> bool {
         let importing = self
             .clipboard_prompt
             .prompt
             .as_ref()
             .is_some_and(|prompt| matches!(prompt.phase, ClipboardPromptPhase::Importing));
         if importing {
-            return;
+            return false;
         }
+        let changed = self.clipboard_prompt.prompt.is_some()
+            || self.clipboard_prompt.preparing.is_some();
         self.clipboard_prompt.prompt = None;
         self.clipboard_prompt.cancel_preparing();
         self.clipboard_prompt.clear_memory();
         self.clipboard_prompt.skipped_source_id = None;
+        changed
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -353,6 +354,7 @@ impl AppView {
         .detach();
     }
 
+    #[cfg(not(target_family = "wasm"))]
     fn apply_prepared_clipboard_prompt(
         &mut self,
         source_id: u64,

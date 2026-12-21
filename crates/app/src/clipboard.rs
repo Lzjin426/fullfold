@@ -380,6 +380,21 @@ mod win {
         paths
     }
 
+    /// 按优先级尝试 DIB 剪贴板格式并转 BMP：CF_DIBV5 失败时继续回退 CF_DIB。
+    pub(super) fn decode_dib_candidates(
+        mut read_format: impl FnMut(u32) -> Option<Vec<u8>>,
+    ) -> Option<Vec<u8>> {
+        for format in DIB_FORMAT_PRIORITY {
+            let Some(dib) = read_format(format) else {
+                continue;
+            };
+            if let Some(bmp) = crate::clipboard_image::dib_to_bmp(&dib) {
+                return Some(bmp);
+            }
+        }
+        None
+    }
+
     /// 仅提供 CF_BITMAP 的旧程序：借 GDI 读成 DIB，再转 BMP。
     ///
     /// Win32 契约要求 `GetDIBits` 调用时位图不得被任何 DC 选中：这里创建不选入位图的
@@ -515,14 +530,7 @@ mod win {
             }
         }
         if chosen.is_none() {
-            for format in DIB_FORMAT_PRIORITY {
-                if let Some(dib) = format_bytes(&formats, format)
-                    && let Some(bmp) = crate::clipboard_image::dib_to_bmp(&dib)
-                {
-                    chosen = Some(bmp);
-                    break;
-                }
-            }
+            chosen = decode_dib_candidates(|format| format_bytes(&formats, format));
         }
         if chosen.is_none() && formats.contains(&CF_BITMAP) {
             let handle = unsafe { GetClipboardData(CF_BITMAP) };

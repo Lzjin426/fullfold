@@ -21,6 +21,55 @@ fn slugify_defends_windows_reserved_names() {
 #[test]
 fn dib_clipboard_prefers_v5_and_falls_back_to_dib() {
     assert_eq!(super::win::DIB_FORMAT_PRIORITY, [17, 8]);
+
+    fn sample_dib(width: u32, height: u32) -> Vec<u8> {
+        let mut dib = Vec::new();
+        dib.extend_from_slice(&40u32.to_le_bytes());
+        dib.extend_from_slice(&width.to_le_bytes());
+        dib.extend_from_slice(&height.to_le_bytes());
+        dib.extend_from_slice(&1u16.to_le_bytes());
+        dib.extend_from_slice(&32u16.to_le_bytes());
+        dib.extend_from_slice(&0u32.to_le_bytes()); // BI_RGB
+        dib.extend_from_slice(&(width * height * 4).to_le_bytes());
+        dib.extend_from_slice(&[0u8; 16]);
+        for _ in 0..(width * height) {
+            dib.extend_from_slice(&[0, 0, 255, 255]); // BGRA 红色
+        }
+        dib
+    }
+
+    // V5 转换失败（损坏/过短）后必须回退读取 CF_DIB。
+    let calls = std::cell::RefCell::new(Vec::new());
+    let fallback_bmp = super::win::decode_dib_candidates(|format| {
+        calls.borrow_mut().push(format);
+        match format {
+            17 => Some(vec![0u8; 16]),
+            8 => Some(sample_dib(2, 1)),
+            _ => None,
+        }
+    })
+    .expect("CF_DIBV5 转换失败后应回退 CF_DIB");
+    assert_eq!(&*calls.borrow(), &[17, 8]);
+    let decoded = image::load_from_memory(&fallback_bmp).expect("回退得到的 BMP 应可解码");
+    assert_eq!((decoded.width(), decoded.height()), (2, 1));
+
+    // V5 可转换时不应继续读取 CF_DIB。
+    let calls = std::cell::RefCell::new(Vec::new());
+    let v5_bmp = super::win::decode_dib_candidates(|format| {
+        calls.borrow_mut().push(format);
+        match format {
+            17 => Some(sample_dib(3, 1)),
+            _ => None,
+        }
+    })
+    .expect("CF_DIBV5 可用时应优先转换");
+    assert_eq!(&*calls.borrow(), &[17]);
+    let decoded = image::load_from_memory(&v5_bmp).expect("V5 优先得到的 BMP 应可解码");
+    assert_eq!((decoded.width(), decoded.height()), (3, 1));
+
+    // 两种格式都不可用或都缺失时返回 None。
+    assert!(super::win::decode_dib_candidates(|_| None).is_none());
+    assert!(super::win::decode_dib_candidates(|_| Some(vec![0u8; 8])).is_none());
 }
 
 #[cfg(windows)]
