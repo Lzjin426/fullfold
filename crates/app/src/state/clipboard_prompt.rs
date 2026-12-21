@@ -159,6 +159,17 @@ impl ClipboardPromptState {
         self.remembered_source_id = None;
     }
 
+    /// 准备结果落地前的指纹去重：同一张图即使剪贴板来源 id 变化（例如 Windows
+    /// 剪贴板序列号在重复复制后递增）也继续抑制；内容不同才清空旧记忆并放行。
+    pub(crate) fn should_present_prepared(&mut self, source_id: u64, fingerprint: &str) -> bool {
+        if self.remembered_fingerprint.as_deref() == Some(fingerprint) {
+            self.remembered_source_id = Some(source_id);
+            return false;
+        }
+        self.clear_memory();
+        true
+    }
+
     /// 同一源图是否已在提示/解析中、或刚被忽略/成功处理/判定不可用。
     pub(crate) fn is_source_suppressed(&self, source_id: u64) -> bool {
         if self.remembered_source_id == Some(source_id) || self.skipped_source_id == Some(source_id)

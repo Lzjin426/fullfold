@@ -50,6 +50,19 @@ fn active_prompt_and_preparing_candidate_suppress_duplicate_prepare() {
 }
 
 #[::core::prelude::v1::test]
+fn same_fingerprint_is_deduped_even_when_source_id_changes() {
+    let mut state = ClipboardPromptState::default();
+    state.remember("fp-same".into(), 10);
+    // Windows 剪贴板序列号在重复复制同一张图后会递增：不能因此再次弹出提示。
+    assert!(!state.should_present_prepared(20, "fp-same"));
+    assert_eq!(state.remembered_source_id, Some(20));
+    // 换成另一张图才清空旧记忆并放行。
+    assert!(state.should_present_prepared(21, "fp-other"));
+    assert!(state.remembered_fingerprint.is_none());
+    assert!(state.remembered_source_id.is_none());
+}
+
+#[::core::prelude::v1::test]
 fn timeout_dismisses_and_remembers_fingerprint() {
     let now = Instant::now();
     let mut state = ClipboardPromptState::default();
