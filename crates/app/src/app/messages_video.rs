@@ -109,8 +109,7 @@ impl AppView {
                 );
                 let cover_ready = cover_rel.is_some();
                 if cover_ready {
-                    self.library.thumbs.evict_item(&id);
-                    self.remove_item_thumb_hints(&id);
+                    self.evict_item_thumbnails(&id);
                     // 立即预取列表同源缩略图：阅读器动图封面回退静态首帧也复用该缓存。
                     let _ = self.thumb_for(&id, 512);
                 }
@@ -267,6 +266,8 @@ impl AppView {
                 } else {
                     self.notify_reader_text_view(cx);
                 }
+                // 成品宽高/封面变化后立即触发下一帧重排（不依赖 Query diff 基线）。
+                self.collection.layout_sig = (255, 0, 0, 0, false);
                 self.refresh_stats();
                 self.request_query(false);
                 cx.notify();

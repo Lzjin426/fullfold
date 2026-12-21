@@ -402,8 +402,9 @@ impl AppView {
             external_active,
             self.space == AppSpace::Gallery,
         );
-        let (next, change) = crate::state::collection::diff_items_rc(
+        let (next, change) = crate::state::collection::apply_list_update(
             &self.collection.items,
+            &self.collection.layout_items,
             items,
             self.space,
         );

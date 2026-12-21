@@ -249,7 +249,7 @@ impl AppView {
             mason: Rc::new(Vec::new()), mason_bands: Rc::new(Vec::new()), mason_h: 0.0,
             cols: 4, tile_w: 210.0, avail_w: 900.0, content_w: 932.0,
             reset_scroll_pending: false, scroll_memory: HashMap::new(),
-            pending_scroll_restore: None,
+            pending_scroll_restore: None, layout_items: Rc::new(Vec::new()),
             space_lists: HashMap::new(), query_key: String::new(), applied_query_key: String::new(),
             applied_query_gen: 0, scroll_restore_query_gen: None,
             },

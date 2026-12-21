@@ -91,6 +91,23 @@ pub(crate) fn diff_items_rc(
     }
 }
 
+/// 应用新列表：展示列表可原地复用旧 `Rc`（内容相同），但布局变化必须对照
+/// **上次重建行时的不可变快照** `layout_basis`，防止原地改写后的 items 掩盖宽高变化。
+pub(crate) fn apply_list_update(
+    display: &Rc<Vec<ItemSummary>>,
+    layout_basis: &Rc<Vec<ItemSummary>>,
+    next: Vec<ItemSummary>,
+    space: AppSpace,
+) -> (Rc<Vec<ItemSummary>>, ListChange) {
+    let change = list_change(layout_basis.as_slice(), &next, space);
+    let display = if display.as_slice() == next.as_slice() {
+        display.clone()
+    } else {
+        Rc::new(next)
+    };
+    (display, change)
+}
+
 pub(crate) struct CollectionState {
     pub(crate) items: Rc<Vec<ItemSummary>>,
     /// 内部图库查询返回的原始列表与总数（与外部命中合并前的基线）。
@@ -136,6 +153,8 @@ pub(crate) struct CollectionState {
     pub(crate) scroll_memory: HashMap<(AppSpace, String), f32>,
     /// 下一次列表换血后要恢复的滚动偏移；`None` = 按旧语义回到顶部。
     pub(crate) pending_scroll_restore: Option<f32>,
+    /// 上一次 `rebuild_rows` 时使用的 items 不可变快照（布局 diff 基线）。
+    pub(crate) layout_items: Rc<Vec<ItemSummary>>,
     /// 按空间缓存的上一份内部列表：切空间同步换数据，绝不把上一空间条目画进新空间。
     pub(crate) space_lists: HashMap<AppSpace, SpaceListSnapshot>,
     /// 最近一次发出的查询键（与 query_gen 同步推进）。
@@ -165,6 +184,7 @@ impl CollectionState {
         self.sel_items.clear();
         self.scroll_memory.clear();
         self.pending_scroll_restore = None;
+        self.layout_items = Rc::new(Vec::new());
         self.space_lists.clear();
         self.query_key.clear();
         self.applied_query_key.clear();
@@ -198,11 +218,13 @@ impl CollectionState {
             Some(snapshot) => {
                 self.base_items = snapshot.base_items;
                 self.base_total = snapshot.base_total;
+                self.applied_query_key = query_key.to_string();
                 true
             }
             None => {
                 self.base_items = Rc::new(Vec::new());
                 self.base_total = 0;
+                self.applied_query_key.clear();
                 false
             }
         }
@@ -273,6 +295,7 @@ impl CollectionState {
             reset_scroll_pending: false,
             scroll_memory: HashMap::new(),
             pending_scroll_restore: None,
+            layout_items: Rc::new(Vec::new()),
             space_lists: HashMap::new(),
             query_key: String::new(),
             applied_query_key: String::new(),

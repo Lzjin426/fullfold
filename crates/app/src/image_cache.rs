@@ -72,7 +72,8 @@ pub(crate) struct BudgetedImageCache {
     /// 切图淡出期间额外暂留的旧图（97ms 内不得被 LRU 淘汰）；同一时刻最多再保留一张。
     pinned_aux: Option<Resource>,
     /// 可见 Gallery 缩略图保留区：切到剪藏浏览时不被 Clips 解码挤出纹理；
-    /// 保留条目仍计入真实内存，但只对剩余条目施加预算淘汰（上限由调用方有界登记）。
+    /// 保留条目从主预算内划出额度（其余条目按 `budget - protected_bytes` 淘汰），
+    /// 总数与总字节仍受主预算/条目上限约束（最多 64 张 512 缩略图，≤桌面 72 MB）。
     protected: HashSet<Resource>,
     /// 已插入但尚未完成异步解码（`bytes == 0`）的资源；每次加载/淘汰前核对完成态并补记账，
     /// 避免滚走后解码完成却始终按 0 字节计入预算。
@@ -327,16 +328,24 @@ impl BudgetedImageCache {
         }
         let mut evictable_bytes = 0usize;
         let mut evictable_len = 0usize;
+        let mut protected_bytes = 0usize;
+        let mut protected_len = 0usize;
         for resource in &self.order {
-            if self.is_pinned(resource) || self.protected.contains(resource) {
+            if self.is_pinned(resource) {
+                continue;
+            }
+            let bytes = self.entries.get(resource).map_or(0, |entry| entry.bytes);
+            if self.protected.contains(resource) {
+                protected_len += 1;
+                protected_bytes = protected_bytes.saturating_add(bytes);
                 continue;
             }
             evictable_len += 1;
-            if let Some(entry) = self.entries.get(resource) {
-                evictable_bytes = evictable_bytes.saturating_add(entry.bytes);
-            }
+            evictable_bytes = evictable_bytes.saturating_add(bytes);
         }
-        should_evict(evictable_bytes, evictable_len, budget, entry_cap)
+        let effective_budget = budget.saturating_sub(protected_bytes);
+        let effective_cap = entry_cap.saturating_sub(protected_len);
+        should_evict(evictable_bytes, evictable_len, effective_budget, effective_cap)
     }
 
     /// 在指定水位下按 LRU 淘汰普通条目（钉住的大图与保留区不参与）。

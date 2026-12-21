@@ -136,6 +136,10 @@ impl AppView {
                     RecaptureChoice::CreateNew => "已另存为一条新剪藏，原剪藏与批注保持不变",
                 };
                 self.show_notice(msg.to_string());
+                if choice == RecaptureChoice::Overwrite {
+                    // 重抓覆盖可能替换封面文件/正文：清掉该条目全部尺寸缩略图索引与内存路径。
+                    self.evict_item_thumbnails(&item_id);
+                }
                 self.refresh_stats();
                 self.request_query(false);
                 self.refresh_clip_images_if_active(cx);

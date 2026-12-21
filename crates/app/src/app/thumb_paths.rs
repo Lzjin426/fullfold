@@ -52,10 +52,17 @@ impl AppView {
         }
         #[cfg(not(target_family = "wasm"))]
         {
-            let root = self.lib.as_ref()?.root.clone();
+            let lib = self.lib.as_ref()?;
+            let root = lib.root.clone();
+            let library_id = lib.id.clone();
             let thumbs_dir = crate::state::thumb_cache::thumbs_cache_dir(&root);
-            let path =
-                crate::state::thumb_cache::resolve_thumb_hint(&thumbs_dir, id, px)?;
+            let path = crate::state::thumb_cache::resolve_thumb_hint(
+                &thumbs_dir,
+                &root,
+                &library_id,
+                id,
+                px,
+            )?;
             self.library.thumbs.insert(id.to_string(), px, path.clone());
             Some(path)
         }
@@ -98,16 +105,13 @@ impl AppView {
         cache.update(cx, |cache, _| cache.set_protected_paths(paths));
     }
 
-    /// 条目封面刷新：清掉磁盘路径索引，下一次按新封面重新取缩略图。
-    pub(crate) fn remove_item_thumb_hints(&mut self, id: &str) {
+    /// 条目失效（重抓/换封面/视频下载/删除）：同时清内存路径与磁盘上全部尺寸（含 128px）索引。
+    pub(crate) fn evict_item_thumbnails(&mut self, id: &str) {
+        self.library.thumbs.evict_item(id);
         #[cfg(not(target_family = "wasm"))]
         if let Some(lib) = &self.lib {
             let thumbs_dir = crate::state::thumb_cache::thumbs_cache_dir(&lib.root);
-            crate::state::thumb_cache::remove_thumb_hints(
-                &thumbs_dir,
-                id,
-                &[256, 512, 1024],
-            );
+            crate::state::thumb_cache::remove_thumb_hints(&thumbs_dir, id);
         }
     }
 

@@ -770,17 +770,11 @@ impl Worker {
                     }
                     None => Err(crate::i18n::t("尚未打开储存库").into()),
                 };
-                // 登记最终缓存文件名（含文章卡片裁剪后缀）：UI 下次可零后台往返直出缓存路径。
                 #[cfg(not(target_family = "wasm"))]
-                if let Ok(path) = &result {
-                    crate::state::thumb_cache::write_thumb_hint(path, &id, px);
+                if let (Ok(path), Some((root, library_id, source))) = (&result, self.backend.as_ref().and_then(|b| thumb_hint_source(b, &id))) {
+                    crate::state::thumb_cache::write_thumb_hint(path, &root, &library_id, &id, px, &source);
                 }
-                let _ = self.tx.send(Msg::Thumb {
-                    id,
-                    px,
-                    generation,
-                    path: result,
-                });
+                let _ = self.tx.send(Msg::Thumb { id, px, generation, path: result });
             }
             Job::OriginalForDrag(id, reply) => {
                 let path = self.backend.as_ref().and_then(|backend| backend.original_path(&id).ok());

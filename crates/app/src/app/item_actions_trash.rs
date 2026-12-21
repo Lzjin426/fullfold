@@ -23,6 +23,9 @@ impl AppView {
         };
         if what == "trash" || pending.kind == crate::state::modal::TrashOpKind::Trash {
             if !succeeded.is_empty() {
+                for id in &succeeded {
+                    self.evict_item_thumbnails(id);
+                }
                 let exiting: Vec<String> = succeeded
                     .iter()
                     .filter(|id| self.collection.items.iter().any(|i| &i.id == *id))

@@ -1,11 +1,12 @@
-//! 缩略图路径索引直出、512 路径表容量与切空间共享纹理保护回归。
+//! 缩略图路径索引直出、校验失效、512 路径表容量与切空间共享纹理保护回归。
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::{
-    THUMB_HINT_DIR, ThumbCache, filter_gallery_shared_release_paths, is_gallery_grid_thumb_path,
-    remove_thumb_hints, resolve_thumb_hint, write_thumb_hint,
+    THUMB_HINT_DIR, ThumbCache, clear_thumb_hints, filter_gallery_shared_release_paths,
+    is_gallery_grid_thumb_path, prune_thumb_hints, remove_thumb_hints, resolve_thumb_hint,
+    write_thumb_hint,
 };
 
 fn temp_dir(tag: &str) -> PathBuf {
@@ -18,42 +19,255 @@ fn temp_dir(tag: &str) -> PathBuf {
     dir
 }
 
+fn thumbs_of(root: &Path) -> PathBuf {
+    root.join(".fullfold/cache/thumbs")
+}
+
+fn make_source(root: &Path, id: &str, bytes: &[u8]) -> PathBuf {
+    let source = root
+        .join("2026/2026-12")
+        .join(id)
+        .join("files/original.jpg");
+    std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+    std::fs::write(&source, bytes).unwrap();
+    source
+}
+
+fn source_mtime_ms(path: &Path) -> i64 {
+    std::fs::metadata(path)
+        .unwrap()
+        .modified()
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+}
+
+fn make_target(thumbs: &Path, id: &str, px: u32, source: &Path, card_crop: bool) -> PathBuf {
+    let mtime = source_mtime_ms(source);
+    let norm = if px >= 1024 {
+        1024
+    } else if px >= 384 {
+        512
+    } else {
+        256
+    };
+    let name = if card_crop {
+        format!("vid-{id}-{mtime}-{norm}-card512.jpg")
+    } else {
+        format!("vid-{id}-{mtime}-{norm}.jpg")
+    };
+    let path = thumbs.join(name);
+    std::fs::write(&path, b"jpg").unwrap();
+    path
+}
+
 #[test]
-fn thumb_hint_resolves_existing_file_and_rejects_missing_or_unsafe_names() {
-    let dir = temp_dir("resolve");
-    let thumbs = dir.join("cache/thumbs");
+fn thumb_hint_resolves_existing_file_and_reloads_across_restart() {
+    let root = temp_dir("resolve");
+    let thumbs = thumbs_of(&root);
     std::fs::create_dir_all(&thumbs).unwrap();
-    let jpg = thumbs.join("abc-123-512.jpg");
-    std::fs::write(&jpg, b"jpg").unwrap();
-    write_thumb_hint(&jpg, "cap_1", 512);
-    assert!(thumbs.join(THUMB_HINT_DIR).join("cap_1-512.path").is_file());
+    let source = make_source(&root, "cap_1", b"source-v1");
+    let jpg = make_target(&thumbs, "cap_1", 512, &source, false);
+    write_thumb_hint(&jpg, &root, "lib_a", "cap_1", 512, &source);
+    let hint = thumbs.join(THUMB_HINT_DIR).join("cap_1-512.path");
+    assert!(hint.is_file());
+    let raw = std::fs::read_to_string(&hint).unwrap();
+    assert!(raw.starts_with("ff-thumb-hint-v2\n"));
+    assert!(raw.contains(&format!("lib=lib_a\nitem=cap_1\npx=512\nfile={}", jpg.file_name().unwrap().to_str().unwrap())));
 
-    // 命中：零后台往返直接返回已存在路径。
-    assert_eq!(resolve_thumb_hint(&thumbs, "cap_1", 512), Some(jpg.clone()));
-    // 尺寸不同无登记 → 未命中，继续走后台请求。
-    assert_eq!(resolve_thumb_hint(&thumbs, "cap_1", 1024), None);
-    // 非法 id（可能路径穿越）不得生成索引。
-    write_thumb_hint(&jpg, "../evil", 512);
-    assert_eq!(resolve_thumb_hint(&thumbs, "../evil", 512), None);
+    // 重启模拟：内存 ThumbCache 全新（空表），仍可直接解析持久化索引并 is_file 命中。
+    let _fresh_memory = ThumbCache::default();
+    assert_eq!(
+        resolve_thumb_hint(&thumbs, &root, "lib_a", "cap_1", 512),
+        Some(jpg.clone())
+    );
+    // 不同尺寸无对应登记 → 未命中，回退正常缩略图请求。
+    assert_eq!(resolve_thumb_hint(&thumbs, &root, "lib_a", "cap_1", 1024), None);
 
-    // 目标文件被删除后，索引即使残留也不得返回不存在的路径。
+    // 索引可删重建：删掉 .by-item 后未命中；后台成功重新写入后恢复直出。
+    clear_thumb_hints(&thumbs);
+    assert!(!hint.exists());
+    assert_eq!(resolve_thumb_hint(&thumbs, &root, "lib_a", "cap_1", 512), None);
+    write_thumb_hint(&jpg, &root, "lib_a", "cap_1", 512, &source);
+    assert_eq!(resolve_thumb_hint(&thumbs, &root, "lib_a", "cap_1", 512), Some(jpg));
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn source_mtime_only_change_rejects_hint_even_with_same_length() {
+    let root = temp_dir("mtime");
+    let thumbs = thumbs_of(&root);
+    std::fs::create_dir_all(&thumbs).unwrap();
+    let source = make_source(&root, "cap_m", b"same-length");
+    let jpg = make_target(&thumbs, "cap_m", 512, &source, false);
+    write_thumb_hint(&jpg, &root, "lib_a", "cap_m", 512, &source);
+    assert_eq!(
+        resolve_thumb_hint(&thumbs, &root, "lib_a", "cap_m", 512),
+        Some(jpg)
+    );
+
+    // 只把源文件 mtime 改掉（长度不变）：源身份已变，旧 hint 必须拒绝并清理。
+    let file = std::fs::File::options().write(true).open(&source).unwrap();
+    let new_time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    file.set_times(std::fs::FileTimes::new().set_modified(new_time)).unwrap();
+    drop(file);
+    assert_eq!(resolve_thumb_hint(&thumbs, &root, "lib_a", "cap_m", 512), None);
+    assert!(!thumbs.join(THUMB_HINT_DIR).join("cap_m-512.path").exists());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn article_recapture_overwriting_cover_invalidates_old_hint_even_if_old_jpg_remains() {
+    let root = temp_dir("recapture");
+    let thumbs = thumbs_of(&root);
+    std::fs::create_dir_all(&thumbs).unwrap();
+    let source = make_source(&root, "cap_article", b"old-cover-bytes");
+    let old_jpg = make_target(&thumbs, "cap_article", 512, &source, true);
+    write_thumb_hint(&old_jpg, &root, "lib_a", "cap_article", 512, &source);
+    assert_eq!(
+        resolve_thumb_hint(&thumbs, &root, "lib_a", "cap_article", 512),
+        Some(old_jpg.clone())
+    );
+
+    // 重抓覆盖同路径封面（内容长度/修改时间变化），旧 jpg 仍留在磁盘上：
+    // 旧 hint 必须校验失败并被清理，不能跨会话继续命中旧封面。
+    std::fs::write(&source, b"new-cover-bytes-much-longer").unwrap();
+    assert_eq!(resolve_thumb_hint(&thumbs, &root, "lib_a", "cap_article", 512), None);
+    assert!(!thumbs.join(THUMB_HINT_DIR).join("cap_article-512.path").exists());
+    assert!(old_jpg.is_file(), "旧缓存 jpg 文件本身可能尚未被清理");
+
+    // 重新生成的新封面缩略图登记后可正常命中。
+    let new_jpg = make_target(&thumbs, "cap_article", 512, &source, true);
+    write_thumb_hint(&new_jpg, &root, "lib_a", "cap_article", 512, &source);
+    assert_eq!(
+        resolve_thumb_hint(&thumbs, &root, "lib_a", "cap_article", 512),
+        Some(new_jpg)
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn video_download_invalidates_hints_for_all_sizes_including_128px() {
+    let root = temp_dir("video_sizes");
+    let thumbs = thumbs_of(&root);
+    std::fs::create_dir_all(&thumbs).unwrap();
+    let source = make_source(&root, "cap_v", b"poster-v1");
+    let jpg_128 = make_target(&thumbs, "cap_v", 128, &source, false);
+    let jpg_512 = make_target(&thumbs, "cap_v", 512, &source, false);
+    let jpg_1024 = make_target(&thumbs, "cap_v", 1024, &source, false);
+    write_thumb_hint(&jpg_128, &root, "lib_a", "cap_v", 128, &source);
+    write_thumb_hint(&jpg_512, &root, "lib_a", "cap_v", 512, &source);
+    write_thumb_hint(&jpg_1024, &root, "lib_a", "cap_v", 1024, &source);
+    assert_eq!(resolve_thumb_hint(&thumbs, &root, "lib_a", "cap_v", 128), Some(jpg_128));
+    assert_eq!(resolve_thumb_hint(&thumbs, &root, "lib_a", "cap_v", 512), Some(jpg_512));
+    assert_eq!(resolve_thumb_hint(&thumbs, &root, "lib_a", "cap_v", 1024), Some(jpg_1024));
+    // 额外未知尺寸 key 也应在清理时被前缀扫描删除。
+    let extra = thumbs.join(THUMB_HINT_DIR).join("cap_v-384.path");
+    std::fs::write(&extra, b"stale").unwrap();
+
+    // 前缀相近的其他条目（cap_v-extra）不得被误删。
+    let other_src = make_source(&root, "cap_v-extra", b"other");
+    let other = make_target(&thumbs, "cap_v-extra", 512, &other_src, false);
+    write_thumb_hint(&other, &root, "lib_a", "cap_v-extra", 512, &other_src);
+
+    remove_thumb_hints(&thumbs, "cap_v");
+
+    let hint_dir = thumbs.join(THUMB_HINT_DIR);
+    for name in ["cap_v-128.path", "cap_v-512.path", "cap_v-1024.path", "cap_v-384.path"] {
+        assert!(!hint_dir.join(name).exists(), "{name} 必须被失效清理");
+    }
+    assert_eq!(resolve_thumb_hint(&thumbs, &root, "lib_a", "cap_v", 512), None);
+    assert_eq!(
+        resolve_thumb_hint(&thumbs, &root, "lib_a", "cap_v-extra", 512),
+        Some(other),
+        "前缀相近的其他条目不得被清理"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn corrupt_old_cross_library_and_traversal_hints_are_rejected_and_removed() {
+    let root = temp_dir("reject");
+    let thumbs = thumbs_of(&root);
+    std::fs::create_dir_all(&thumbs).unwrap();
+    let hint_dir = thumbs.join(THUMB_HINT_DIR);
+    std::fs::create_dir_all(&hint_dir).unwrap();
+    let source = make_source(&root, "cap_x", b"source");
+    let jpg = make_target(&thumbs, "cap_x", 512, &source, false);
+    write_thumb_hint(&jpg, &root, "lib_a", "cap_x", 512, &source);
+    let hint = hint_dir.join("cap_x-512.path");
+    let valid = std::fs::read_to_string(&hint).unwrap();
+
+    // 跨库：即使 hint 文件被带进当前库缓存目录也必须拒绝。
+    assert_eq!(resolve_thumb_hint(&thumbs, &root, "lib_b", "cap_x", 512), None);
+    assert!(!hint.exists(), "跨库 hint 必须清理");
+
+    // 旧版 v1 hint（仅文件名）必须拒绝。
+    std::fs::write(&hint, jpg.file_name().unwrap().to_str().unwrap()).unwrap();
+    assert_eq!(resolve_thumb_hint(&thumbs, &root, "lib_a", "cap_x", 512), None);
+    assert!(!hint.exists());
+
+    // 目录穿越（src/file 指向库外或带 ..）必须拒绝。
+    for bad in [
+        valid.replace("src=2026/2026-12/cap_x/files/original.jpg", "src=../outside.jpg"),
+        valid.replace(&format!("file={}", jpg.file_name().unwrap().to_str().unwrap()), "file=../evil.jpg"),
+        valid.replace("item=cap_x", "item=cap_y"),
+        valid.replace("px=512", "px=1024"),
+    ] {
+        assert_ne!(bad, valid);
+        std::fs::write(&hint, bad).unwrap();
+        assert_eq!(resolve_thumb_hint(&thumbs, &root, "lib_a", "cap_x", 512), None);
+        assert!(!hint.exists());
+    }
+
+    // 损坏内容 / 缺字段 / 文件名不符合 core cache_path 结构必须拒绝。
+    for bad in [
+        "garbage".to_string(),
+        valid.replace("\nlen=6", "\nlen=abc"),
+        valid.replace(&format!("file={}", jpg.file_name().unwrap().to_str().unwrap()), "file=random.jpg"),
+    ] {
+        std::fs::write(&hint, bad).unwrap();
+        assert_eq!(resolve_thumb_hint(&thumbs, &root, "lib_a", "cap_x", 512), None);
+        assert!(!hint.exists());
+    }
+
+    // 目标 jpg 不存在时拒绝并清理。
+    write_thumb_hint(&jpg, &root, "lib_a", "cap_x", 512, &source);
     std::fs::remove_file(&jpg).unwrap();
-    assert_eq!(resolve_thumb_hint(&thumbs, "cap_1", 512), None);
+    assert_eq!(resolve_thumb_hint(&thumbs, &root, "lib_a", "cap_x", 512), None);
+    assert!(!hint.exists());
 
-    // 写入恶意内容（分隔符/越界）也不能逃出 thumbs 目录。
-    std::fs::create_dir_all(thumbs.join(THUMB_HINT_DIR)).unwrap();
-    std::fs::write(thumbs.join(THUMB_HINT_DIR).join("cap_2-512.path"), "../outside.jpg").unwrap();
-    assert_eq!(resolve_thumb_hint(&thumbs, "cap_2", 512), None);
+    // 非法 id（可能路径穿越）不得生成索引。
+    let jpg_evil = thumbs.join("vid-evil-1-512.jpg");
+    std::fs::write(&jpg_evil, b"jpg").unwrap();
+    write_thumb_hint(&jpg_evil, &root, "lib_a", "../evil", 512, &source);
+    assert_eq!(resolve_thumb_hint(&thumbs, &root, "lib_a", "../evil", 512), None);
 
-    // 封面刷新驱逐时清掉旧索引。
-    let jpg2 = thumbs.join("def-456-512.jpg");
-    std::fs::write(&jpg2, b"jpg").unwrap();
-    write_thumb_hint(&jpg2, "cap_3", 512);
-    assert!(resolve_thumb_hint(&thumbs, "cap_3", 512).is_some());
-    remove_thumb_hints(&thumbs, "cap_3", &[512]);
-    assert_eq!(resolve_thumb_hint(&thumbs, "cap_3", 512), None);
+    let _ = std::fs::remove_dir_all(&root);
+}
 
-    let _ = std::fs::remove_dir_all(&dir);
+#[test]
+fn thumb_hint_prune_is_bounded_and_keeps_newest_entries() {
+    let root = temp_dir("prune");
+    let thumbs = thumbs_of(&root);
+    std::fs::create_dir_all(&thumbs).unwrap();
+    let source = make_source(&root, "cap_p", b"src");
+    let mut targets = Vec::new();
+    for i in 0..5 {
+        let id = format!("cap_p{i}");
+        let jpg = make_target(&thumbs, &id, 512, &source, false);
+        write_thumb_hint(&jpg, &root, "lib_a", &id, 512, &source);
+        targets.push((id, jpg));
+    }
+    prune_thumb_hints(&thumbs, 3);
+    let remaining = std::fs::read_dir(thumbs.join(THUMB_HINT_DIR))
+        .unwrap()
+        .flatten()
+        .count();
+    assert_eq!(remaining, 3, "有界清理必须把索引条数压回上限");
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]

@@ -34,15 +34,18 @@ impl AppView {
                     return;
                 }
                 let cache = this.library.image_cache.clone();
+                let mut freed = 0;
                 cache.update(cx, |cache, cx| {
-                    let freed = cache.shrink_cold(window, cx);
-                    if freed > 0 {
-                        crate::logging::line(
-                            "info",
-                            &format!("cold image cache shrunk freed_entries={freed}"),
-                        );
-                    }
+                    freed = cache.shrink_cold(window, cx);
                 });
+                if freed > 0 {
+                    // 冷收缩可能回收了保留区纹理：标记脏位，下一帧按当前可见集合重新登记。
+                    this.library.gallery_protection_dirty = true;
+                    crate::logging::line(
+                        "info",
+                        &format!("cold image cache shrunk freed_entries={freed}"),
+                    );
+                }
                 cx.notify();
             });
         })

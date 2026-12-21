@@ -142,6 +142,8 @@ impl AppView {
     }
 
     pub(crate) fn rebuild_rows(&mut self) {
+        // 记录本次布局所依据的不可变 items 快照；之后原地改写 items 不会污染 diff 基线。
+        self.collection.layout_items = self.collection.items.clone();
         let n = self.collection.items.len();
         let gap = GRID_GAP;
         let top_h = TOP_SAFE_H + self.top_banner_extra();
