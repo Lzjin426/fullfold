@@ -648,7 +648,7 @@ fn ui_state_prevents_duplicate_submit_keeps_draft_on_failure_and_clears_on_succe
 #[test]
 fn attachment_read_blocks_submit_and_duplicate_drop_and_invalidates_late_results() {
     let mut state = FeedbackState::default();
-    let first = state.begin_attachment_read().expect("空闲时可开始读取");
+    let first = state.begin_attachment_read(1).expect("空闲时可开始读取");
     assert!(state.attachment_busy);
     assert!(
         !state.begin_submit(),
@@ -656,7 +656,7 @@ fn attachment_read_blocks_submit_and_duplicate_drop_and_invalidates_late_results
     );
     assert_eq!(state.submit, FeedbackSubmitState::Idle);
     assert_eq!(
-        state.begin_attachment_read(),
+        state.begin_attachment_read(1),
         None,
         "读取期间禁止重复拖入"
     );
@@ -682,9 +682,44 @@ fn attachment_read_blocks_submit_and_duplicate_drop_and_invalidates_late_results
             }])
             .unwrap();
     }
-    assert_eq!(state.begin_attachment_read(), None);
+    assert_eq!(state.begin_attachment_read(1), None);
     assert_eq!(
         state.attachment_error,
         Some(ValidationError::TooManyScreenshots.message_key())
     );
+}
+
+#[test]
+fn dropped_batch_over_limit_is_rejected_before_busy_or_read() {
+    let mut state = FeedbackState::default();
+    assert_eq!(state.begin_attachment_read(MAX_SCREENSHOTS + 1), None);
+    assert_eq!(
+        state.attachment_error,
+        Some(ValidationError::TooManyScreenshots.message_key())
+    );
+    assert!(!state.attachment_busy, "超限批次不得进入读取 busy 态");
+    assert_eq!(state.submit, FeedbackSubmitState::Idle);
+
+    // 已有 2 张时再拖 2 张：整批拒绝，仍不进入 busy，也不改变已有附件。
+    for _ in 0..2 {
+        state
+            .add_attachments(vec![FeedbackAttachment {
+                bytes: png_bytes(),
+                kind: ImageKind::Png,
+                preview: None,
+            }])
+            .unwrap();
+    }
+    assert_eq!(state.begin_attachment_read(2), None);
+    assert_eq!(
+        state.attachment_error,
+        Some(ValidationError::TooManyScreenshots.message_key())
+    );
+    assert!(!state.attachment_busy);
+    assert_eq!(state.attachments.len(), 2);
+
+    // 恰好补满 3 张允许进入读取；已有 2 张 + 1 张可提交。
+    assert!(state.begin_attachment_read(1).is_some());
+    assert!(state.attachment_busy);
+    assert!(state.attachment_error.is_none());
 }

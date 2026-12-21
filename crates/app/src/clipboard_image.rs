@@ -125,6 +125,7 @@ pub(crate) fn pick_image_file(paths: &[PathBuf]) -> Option<PathBuf> {
 }
 
 /// 字节候选的会话内快速源 id（与 GPUI `Image::id` 的用途一致，不用于内容指纹）。
+#[cfg(windows)]
 pub(crate) fn source_id_bytes(bytes: &[u8]) -> u64 {
     let digest = Sha256::digest(bytes);
     let mut head = [0u8; 8];
@@ -156,6 +157,7 @@ pub(crate) fn source_id_file(path: &Path) -> u64 {
 /// `BI_ALPHABITFIELDS` 位于头后 16 字节；而 `BITMAPV2/V3/V4/V5` 头的掩码已内含在
 /// 头结构里，不能再额外跳过。旧 GPUI 读取器对所有 `compression == 3` 都额外加 12，
 /// 会让 V4/V5 头的 DIB 像素起点偏移 12 字节并导致解码失败。
+#[cfg(any(windows, test))]
 pub(crate) fn dib_to_bmp(dib: &[u8]) -> Option<Vec<u8>> {
     if dib.len() < 40 {
         return None;

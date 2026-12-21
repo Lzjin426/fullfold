@@ -72,6 +72,10 @@ mod desktop {
     }
 
     fn read_screenshots(paths: Vec<std::path::PathBuf>) -> std::result::Result<Vec<PreparedScreenshot>, &'static str> {
+        // 防御性上限：任何路径都不能在未校验总量前触发读盘/解码。
+        if paths.len() > MAX_SCREENSHOTS {
+            return Err(ValidationError::TooManyScreenshots.message_key());
+        }
         let mut out = Vec::with_capacity(paths.len());
         for path in paths {
             let meta = std::fs::metadata(&path).map_err(|_| "无法读取所选图片")?;
@@ -259,7 +263,7 @@ mod desktop {
             if paths.is_empty() {
                 return;
             }
-            let Some(generation) = self.feedback.begin_attachment_read() else {
+            let Some(generation) = self.feedback.begin_attachment_read(paths.len()) else {
                 cx.notify();
                 return;
             };
@@ -409,6 +413,23 @@ mod desktop {
         fn write_png(path: &std::path::Path) {
             let image = image::RgbaImage::from_pixel(2, 2, image::Rgba([10, 20, 30, 255]));
             image.save(path).expect("写入测试 PNG");
+        }
+
+        #[::core::prelude::v1::test]
+        fn dropped_screenshot_batch_over_limit_is_rejected_before_touching_disk() {
+            let dir = tempfile::tempdir().unwrap();
+            let missing: Vec<std::path::PathBuf> = (0..=MAX_SCREENSHOTS)
+                .map(|index| dir.path().join(format!("missing-{index}.png")))
+                .collect();
+            assert_eq!(
+                read_screenshots(missing).err(),
+                Some(ValidationError::TooManyScreenshots.message_key()),
+                "超过 3 张的批次必须直接拒绝，不能先读盘"
+            );
+            assert_eq!(
+                read_screenshots(Vec::new()).map(|items| items.len()),
+                Ok(0)
+            );
         }
 
         #[::core::prelude::v1::test]

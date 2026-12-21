@@ -168,22 +168,16 @@ fn escape(value: &str) -> String {
     out
 }
 
-/// 读取当前剪贴板图片候选（仅 Windows；其他平台返回 `None`，由应用层走 GPUI 剪贴板条目）。
+/// 读取当前剪贴板图片候选（仅 Windows；其他平台由应用层走 GPUI 剪贴板条目）。
 ///
 /// 覆盖用户实际会遇到的格式：Explorer 复制图片文件（CF_HDROP，优先原文件）、
-/// 注册格式 PNG / JFIF / GIF / WebP / TIFF、CF_DIB、CF_DIBV5 与仅提供 CF_BITMAP 的旧程序；
+/// 注册格式 PNG / JFIF / GIF / WebP / TIFF、CF_DIBV5、CF_DIB 与仅提供 CF_BITMAP 的旧程序；
 /// 字节候选的 `source_id` 在 Windows 上取剪贴板序列号，同一次复制内容在会话内稳定、
-/// 新复制自动变化。
+/// 新复制自动变化。调用方应在后台线程/异步任务中执行，避免阻塞 UI 线程。
+#[cfg(windows)]
 pub(crate) fn read_clipboard_image_candidate()
 -> Option<(u64, crate::clipboard_image::ClipboardImageInput)> {
-    #[cfg(windows)]
-    {
-        win::read_image_candidate()
-    }
-    #[cfg(not(windows))]
-    {
-        None
-    }
+    win::read_image_candidate()
 }
 
 #[cfg(windows)]
@@ -226,7 +220,6 @@ mod win {
         fn ReleaseDC(hwnd: *mut c_void, hdc: *mut c_void) -> i32;
         fn CreateCompatibleDC(hdc: *mut c_void) -> *mut c_void;
         fn DeleteDC(hdc: *mut c_void) -> i32;
-        fn SelectObject(hdc: *mut c_void, obj: *mut c_void) -> *mut c_void;
         fn GetObjectW(h: *mut c_void, c: i32, pv: *mut c_void) -> i32;
         fn GetDIBits(
             hdc: *mut c_void,
@@ -243,6 +236,8 @@ mod win {
     const CF_DIB: u32 = 8;
     const CF_HDROP: u32 = 15;
     const CF_DIBV5: u32 = 17;
+    /// 同时存在两种 DIB 时优先 CF_DIBV5（保留 alpha），转换失败再回退 CF_DIB。
+    pub(super) const DIB_FORMAT_PRIORITY: [u32; 2] = [CF_DIBV5, CF_DIB];
     const DIB_RGB_COLORS: u32 = 0;
     const MAX_CLIPBOARD_IMAGE_BYTES: usize = 512 * 1024 * 1024;
 
@@ -278,6 +273,28 @@ mod win {
         fn drop(&mut self) {
             unsafe {
                 CloseClipboard();
+            }
+        }
+    }
+
+    /// RAII：任意失败路径都会释放屏幕 DC（与 `GetDC(NULL)` 配对）。
+    struct ScreenDc(*mut c_void);
+
+    impl Drop for ScreenDc {
+        fn drop(&mut self) {
+            unsafe {
+                ReleaseDC(null_mut(), self.0);
+            }
+        }
+    }
+
+    /// RAII：任意失败路径都会删除内存 DC，不在位图仍被选中时泄漏。
+    struct MemDc(*mut c_void);
+
+    impl Drop for MemDc {
+        fn drop(&mut self) {
+            unsafe {
+                DeleteDC(self.0);
             }
         }
     }
@@ -363,8 +380,11 @@ mod win {
         paths
     }
 
-    /// 仅提供 CF_BITMAP 的旧程序：借 GDI 读成 32bpp 自底向上 DIB，再转 BMP。
-    unsafe fn bitmap_to_dib(handle: *mut c_void) -> Option<Vec<u8>> {
+    /// 仅提供 CF_BITMAP 的旧程序：借 GDI 读成 DIB，再转 BMP。
+    ///
+    /// Win32 契约要求 `GetDIBits` 调用时位图不得被任何 DC 选中：这里创建不选入位图的
+    /// 兼容 DC，先查询头信息再取像素；所有 GDI 对象由 RAII 守卫在失败路径释放。
+    pub(super) unsafe fn bitmap_to_dib(handle: *mut c_void) -> Option<Vec<u8>> {
         let mut bitmap: Bitmap = unsafe { std::mem::zeroed() };
         let got = unsafe {
             GetObjectW(
@@ -376,63 +396,79 @@ mod win {
         if got == 0 || bitmap.bm_width <= 0 || bitmap.bm_height == 0 {
             return None;
         }
-        let width = bitmap.bm_width;
-        let height = bitmap.bm_height.unsigned_abs();
-        let byte_len = (width as usize)
-            .checked_mul(height as usize)?
-            .checked_mul(4)?;
-        if byte_len == 0 || byte_len > MAX_CLIPBOARD_IMAGE_BYTES {
-            return None;
-        }
         let screen_dc = unsafe { GetDC(null_mut()) };
         if screen_dc.is_null() {
             return None;
         }
+        let _screen = ScreenDc(screen_dc);
         let mem_dc = unsafe { CreateCompatibleDC(screen_dc) };
         if mem_dc.is_null() {
-            unsafe {
-                ReleaseDC(null_mut(), screen_dc);
-            }
             return None;
         }
-        let old = unsafe { SelectObject(mem_dc, handle) };
+        let _mem = MemDc(mem_dc);
+
         let mut bmi = BitmapInfoHeader {
             size: std::mem::size_of::<BitmapInfoHeader>() as u32,
-            width,
-            height: height as i32,
+            width: bitmap.bm_width,
+            height: bitmap.bm_height.unsigned_abs() as i32,
             planes: 1,
             bit_count: 32,
             compression: 0,
-            size_image: byte_len as u32,
+            size_image: 0,
             x_ppm: 0,
             y_ppm: 0,
             clr_used: 0,
             clr_important: 0,
         };
+        // 阶段一：lpvBits 为空、cLines 为 0，让系统按位图补全 BITMAPINFOHEADER。
+        let _header_lines = unsafe {
+            GetDIBits(
+                mem_dc,
+                handle,
+                0,
+                0,
+                null_mut(),
+                &mut bmi,
+                DIB_RGB_COLORS,
+            )
+        };
+        if bmi.width <= 0
+            || bmi.height == 0
+            || bmi.planes != 1
+            || bmi.bit_count == 0
+            || bmi.bit_count > 32
+        {
+            return None;
+        }
+        let width = bmi.width as u64;
+        let height = bmi.height.unsigned_abs() as u64;
+        let stride = width
+            .checked_mul(bmi.bit_count as u64)?
+            .checked_add(31)?
+            / 32
+            * 4;
+        let byte_len = usize::try_from(stride.checked_mul(height)?).ok()?;
+        if byte_len == 0 || byte_len > MAX_CLIPBOARD_IMAGE_BYTES {
+            return None;
+        }
+        bmi.size_image = u32::try_from(byte_len).ok()?;
         let mut pixels = vec![0u8; byte_len];
+        // 阶段二：位图未被任何 DC 选中，直接读取像素。
         let lines = unsafe {
             GetDIBits(
                 mem_dc,
                 handle,
                 0,
-                height,
+                bmi.height.unsigned_abs(),
                 pixels.as_mut_ptr() as *mut c_void,
                 &mut bmi,
                 DIB_RGB_COLORS,
             )
         };
-        if !old.is_null() {
-            unsafe {
-                SelectObject(mem_dc, old);
-            }
-        }
-        unsafe {
-            DeleteDC(mem_dc);
-            ReleaseDC(null_mut(), screen_dc);
-        }
         if lines == 0 {
             return None;
         }
+        bmi.size = std::mem::size_of::<BitmapInfoHeader>() as u32;
         let mut dib = Vec::with_capacity(40 + pixels.len());
         dib.extend_from_slice(&bmi.size.to_le_bytes());
         dib.extend_from_slice(&bmi.width.to_le_bytes());
@@ -479,7 +515,7 @@ mod win {
             }
         }
         if chosen.is_none() {
-            for format in [CF_DIB, CF_DIBV5] {
+            for format in DIB_FORMAT_PRIORITY {
                 if let Some(dib) = format_bytes(&formats, format)
                     && let Some(bmp) = crate::clipboard_image::dib_to_bmp(&dib)
                 {
@@ -646,29 +682,5 @@ if (plainStr) pb.setStringForType(plainStr, 'public.utf8-plain-text');
 }
 
 #[cfg(test)]
-mod tests {
-    use super::slugify;
-
-    #[test]
-    fn slugify_defends_windows_reserved_names() {
-        // Windows 保留设备名不能作文件名
-        assert_eq!(slugify("CON"), "CON_");
-        assert_eq!(slugify("con"), "con_");
-        assert_eq!(slugify("NUL"), "NUL_");
-        assert_eq!(slugify("com1"), "com1_");
-        assert_eq!(slugify("LPT9"), "LPT9_");
-        // 扩展名里的点本来就变分隔符，slug 已不是保留名
-        assert_eq!(slugify("AUX.txt"), "AUX-txt");
-        // 正常名字不动
-        assert_eq!(slugify("COM10"), "COM10");
-        assert_eq!(slugify("console"), "console");
-    }
-
-    #[test]
-    fn slugify_keeps_emoji_only_titles_usable() {
-        assert_eq!(slugify("🙂🙂"), "article");
-        assert_eq!(slugify("！！？"), "article");
-        assert_eq!(slugify("-_-"), "article");
-        assert_ne!(slugify("标题 🙂"), "article");
-    }
-}
+#[path = "../tests/unit/clipboard_tests.rs"]
+mod tests;

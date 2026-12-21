@@ -121,13 +121,14 @@ impl FeedbackState {
         true
     }
 
-    /// 开始读取拖入的截图：读取中 / 提交中 / 已达上限时拒绝；返回本次读取代次。
-    pub(crate) fn begin_attachment_read(&mut self) -> Option<u64> {
-        if self.attachment_busy || self.submit.is_submitting() {
+    /// 开始读取本次拖入的截图：先按「已有 + 本次」整批校验上限，超限立即报错且不进入读取；
+    /// 读取中 / 提交中拒绝重复拖入。成功返回本次读取代次。
+    pub(crate) fn begin_attachment_read(&mut self, incoming: usize) -> Option<u64> {
+        if self.attachments.len().saturating_add(incoming) > MAX_SCREENSHOTS {
+            self.attachment_error = Some(ValidationError::TooManyScreenshots.message_key());
             return None;
         }
-        if self.attachments.len() >= MAX_SCREENSHOTS {
-            self.attachment_error = Some(ValidationError::TooManyScreenshots.message_key());
+        if self.attachment_busy || self.submit.is_submitting() {
             return None;
         }
         self.attachment_gen = self.attachment_gen.wrapping_add(1);

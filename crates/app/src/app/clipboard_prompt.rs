@@ -2,10 +2,14 @@
 //!
 //! 不轮询、不联网、不提前落盘；原始字节仅在用户点击确认后走既有后台导入管线。
 
-use crate::clipboard_image::{ClipboardImageInput, PreparedClipboardImage};
+use crate::clipboard_image::PreparedClipboardImage;
+#[cfg(not(target_family = "wasm"))]
+use crate::clipboard_image::ClipboardImageInput;
 use crate::state::clipboard_prompt::{
-    CLIPBOARD_PROMPT_TTL, ClipboardPrompt, ClipboardPromptPhase, PreparingClipboardPrompt,
+    CLIPBOARD_PROMPT_TTL, ClipboardPrompt, ClipboardPromptPhase,
 };
+#[cfg(not(target_family = "wasm"))]
+use crate::state::clipboard_prompt::PreparingClipboardPrompt;
 use crate::*;
 
 impl AppView {
@@ -217,14 +221,56 @@ impl AppView {
 
     #[cfg(not(target_family = "wasm"))]
     fn detect_clipboard_image_on_activation(&mut self, cx: &mut Context<Self>) {
-        if !self.settings.clipboard_image_prompt
-            || self.lib.is_none()
-            || self.is_fake
-            || self.showcase_scene.is_some()
-        {
+        if !self.clipboard_prompt_candidate_enabled() {
             return;
         }
-        let Some((source_id, input)) = Self::read_clipboard_image_candidate(cx) else {
+        #[cfg(windows)]
+        self.detect_clipboard_image_async(cx);
+        #[cfg(not(windows))]
+        {
+            let candidate = Self::read_gpui_clipboard_image_candidate(cx);
+            self.apply_clipboard_image_candidate(candidate, cx);
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn clipboard_prompt_candidate_enabled(&self) -> bool {
+        self.settings.clipboard_image_prompt
+            && self.lib.is_some()
+            && !self.is_fake
+            && self.showcase_scene.is_none()
+    }
+
+    /// Windows：OpenClipboard 重试、格式拷贝、文件 metadata 与 DIB 转换全部放到后台，
+    /// 回 UI 线程后按激活态与 generation 校验，过期结果不得显示。
+    #[cfg(all(not(target_family = "wasm"), windows))]
+    fn detect_clipboard_image_async(&mut self, cx: &mut Context<Self>) {
+        let generation = self.clipboard_prompt.begin_candidate_read();
+        cx.spawn(async move |this, cx| {
+            let candidate = cx
+                .background_executor()
+                .spawn(async move { crate::clipboard::read_clipboard_image_candidate() })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if !app.clipboard_prompt.finish_candidate_read(generation) {
+                    return;
+                }
+                app.apply_clipboard_image_candidate(candidate, cx);
+            });
+        })
+        .detach();
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn apply_clipboard_image_candidate(
+        &mut self,
+        candidate: Option<(u64, ClipboardImageInput)>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.clipboard_prompt.active || !self.clipboard_prompt_candidate_enabled() {
+            return;
+        }
+        let Some((source_id, input)) = candidate else {
             self.clear_clipboard_prompt_for_non_image_clipboard();
             return;
         };
@@ -244,20 +290,17 @@ impl AppView {
         self.begin_clipboard_prompt_prepare(source_id, input, cx);
     }
 
-    /// 剪贴板候选读取：Windows 先走覆盖补齐格式的平台读取（PNG/JPEG/GIF/WebP/
-    /// CF_DIB/CF_DIBV5/CF_BITMAP）；否则走 GPUI 条目。两条路径都支持把刚复制的
-    /// 本地图片文件（Explorer / Finder 的 ExternalPaths）当候选。
-    #[cfg(not(target_family = "wasm"))]
-    fn read_clipboard_image_candidate(cx: &Context<Self>) -> Option<(u64, ClipboardImageInput)> {
-        #[cfg(windows)]
-        if let Some(candidate) = crate::clipboard::read_clipboard_image_candidate() {
-            return Some(candidate);
-        }
+    /// 非 Windows 的 GPUI 剪贴板候选读取（Explorer / Finder 的 ExternalPaths 或图片字节）。
+    /// Windows 已有覆盖更全的平台读取器，不再回退到无大小上限的 GPUI 读取。
+    #[cfg(all(not(target_family = "wasm"), not(windows)))]
+    fn read_gpui_clipboard_image_candidate(cx: &Context<Self>)
+    -> Option<(u64, ClipboardImageInput)> {
         let item = cx.read_from_clipboard()?;
         clipboard_image_file_candidate_from_item(&item)
             .or_else(|| clipboard_image_bytes_candidate_from_item(&item))
     }
 
+    #[cfg(not(target_family = "wasm"))]
     fn clear_clipboard_prompt_for_non_image_clipboard(&mut self) {
         let importing = self
             .clipboard_prompt
@@ -387,7 +430,7 @@ impl AppView {
 }
 
 /// GPUI 剪贴板条目里的图片文件候选（Explorer / Finder 复制图片文件）。
-#[cfg(not(target_family = "wasm"))]
+#[cfg(all(not(target_family = "wasm"), not(windows)))]
 fn clipboard_image_file_candidate_from_item(
     item: &gpui_kit::ClipboardItem,
 ) -> Option<(u64, ClipboardImageInput)> {
@@ -402,8 +445,8 @@ fn clipboard_image_file_candidate_from_item(
     Some((source_id, ClipboardImageInput::File(path)))
 }
 
-/// GPUI 剪贴板条目里的图片字节候选（非 Windows 平台及 Windows 平台读取器兜底）。
-#[cfg(not(target_family = "wasm"))]
+/// GPUI 剪贴板条目里的图片字节候选（仅非 Windows 平台使用）。
+#[cfg(all(not(target_family = "wasm"), not(windows)))]
 fn clipboard_image_bytes_candidate_from_item(
     item: &gpui_kit::ClipboardItem,
 ) -> Option<(u64, ClipboardImageInput)> {

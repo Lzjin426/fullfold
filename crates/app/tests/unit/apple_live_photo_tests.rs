@@ -356,7 +356,8 @@ fn library_live_predicates_cover_image_card_and_control_only_for_live_images() {
 }
 
 #[test]
-fn non_click_paths_never_enter_preparing_or_playing() {
+fn state_machine_non_click_replies_never_enter_preparing_or_playing() {
+    // 纯状态机回归：验证代次/目标匹配与 reset；UI 守卫调用点需在 macOS 真机验证。
     let mut state = AppleLiveState::default();
     assert_eq!(state.phase(), &AppleLivePhase::Idle);
     assert!(!state.is_active_phase());
@@ -399,7 +400,8 @@ fn non_click_paths_never_enter_preparing_or_playing() {
 }
 
 #[test]
-fn replay_switch_and_stale_generation_never_auto_start_again() {
+fn state_machine_replay_switch_and_stale_generation_do_not_restart() {
+    // 纯状态机回归：播放结束/切图/旧代次回包均不得重新起播；UI 守卫本身需真机复核。
     let mut state = AppleLiveState::default();
 
     // 播放自然结束回静态主图；重复/迟到的 Ended 与旧回包都不能重新起播。
@@ -448,8 +450,9 @@ fn replay_switch_and_stale_generation_never_auto_start_again() {
 }
 
 #[test]
-fn compare_window_live_state_stays_static_until_click_and_resets_on_blur_or_close() {
-    // 独立对照窗与主图库共用同一状态机：默认静态，失焦/关窗 reset 后回静态且不自动重播。
+fn compare_window_state_machine_resets_to_idle_after_click() {
+    // 纯状态机回归：默认静态，点击后可播放，reset 后回静态且旧代次回包失效。
+    // 对照窗真实失焦/关闭是否调用 reset 属于 UI 接线，需在 macOS 真机验证。
     let mut state = AppleLiveState::default();
     assert_eq!(state.phase(), &AppleLivePhase::Idle);
     assert!(!state.is_active_phase());
