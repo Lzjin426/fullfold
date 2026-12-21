@@ -224,12 +224,9 @@ pub enum Job {
         /// Eagle 只读来源条目：后台在最终读取前复用核心校验复核可见性与当前合法普通原图。
         eagle_checks: Vec<EagleOriginalCheck>,
     },
-    /// 缓存与真实磁盘占用只读统计（设置 → 存储与数据）。
-    CacheUsage,
+    /// 真实磁盘占用只读统计（设置 → 存储与数据）。
     StorageUsage,
-    /// 一键清理缩略图缓存。
-    ClearCache,
-    /// 生成图库缩略图；`generation` 标识请求代际，清缓存后旧回包由界面丢弃。
+    /// 生成图库缩略图；`generation` 标识请求代际，换库后旧回包由界面丢弃。
     Thumb { id: ItemId, px: u32, generation: u64 },
     OriginalForPreview(ItemId),
     OriginalForDrag(ItemId, async_channel::Sender<Option<PathBuf>>),
@@ -367,7 +364,7 @@ pub enum Job {
         px: u32,
         /// 当前图库缓存根（Apple 照片 / 视频封面的落盘目录）。
         cache_root: PathBuf,
-        /// 缩略图缓存代际号：换库 / 清空后旧结果直接丢弃。
+        /// 缩略图缓存代际号：换库后旧结果直接丢弃。
         generation: u64,
         /// 取消标志：切仓库 / 换窗口时通知独立 Apple 工作线程尽快取消。
         cancel: Arc<AtomicBool>,

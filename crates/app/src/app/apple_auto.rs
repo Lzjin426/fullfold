@@ -84,12 +84,11 @@ impl AppView {
         cx.notify();
     }
 
-    /// 自动补图允许运行的真实上下文：未开省流量、未清理缓存、无设置/弹窗/快看/详情遮挡、
+    /// 自动补图允许运行的真实上下文：未开省流量、无设置/弹窗/快看/详情遮挡、
     /// 仍在 Apple 图库网格、覆盖当前前台代际且权限已确认可读、严格活动核验通过。
     fn apple_auto_context_allowed(&self) -> bool {
         apple_auto_context_allowed_pure(&AppleAutoContext {
             data_saver: self.settings.apple_photos_data_saver,
-            cache_pending: self.cache_pending,
             settings_open: self.window_controls.settings_tab.is_some(),
             modal_blocked: self.shortcut_modal_blocks_focus(),
             search_overlay: self.navigation.search_panel.is_some()

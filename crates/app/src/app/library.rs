@@ -80,7 +80,6 @@ impl AppView {
         let _ = fullfold_core::cache::remove_legacy_apple_live_cache(&cache_root);
         self.quiet.thumbs.set_cache_root(cache_root);
         self.library.reset_for_library(window, cx);
-        self.cache_usage = None;
         self.storage_usage = None;
         self.storage_pending = false;
         self.collection.reset_for_library();

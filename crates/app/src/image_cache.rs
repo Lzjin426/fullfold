@@ -107,7 +107,7 @@ impl BudgetedImageCache {
         self.entries.drain().map(|(_, entry)| entry).collect()
     }
 
-    /// 释放全部图片（切换图库 / 清理缩略图缓存后调用），避免旧缩略图、原图位图与纹理滞留。
+    /// 释放全部图片（切换图库时调用），避免旧缩略图、原图位图与纹理滞留。
     pub(crate) fn clear(&mut self, window: &mut Window, cx: &mut App) {
         for entry in self.drain_for_clear() {
             drop_entry_image(entry, window, cx);

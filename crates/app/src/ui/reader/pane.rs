@@ -177,6 +177,12 @@ impl AppView {
             has_update_badge: (self.chrome.sidebar_collapsed || focus_mode)
                 && crate::update::badge_model(&self.updates.status).is_some(),
         });
+        // 与悬停气泡、归档确认同一份几何：顶栏浮层的真实矩形探针缺失时
+        // 用它兜底锚定，保证信息栏展开/收起与窗口控制避让始终同源。
+        self.navigation.reader_typo_right_inset =
+            header_plan.tooltip_offset(&tools, "rp:typo", controls_avoid);
+        self.navigation.reader_more_right_inset =
+            header_plan.tooltip_offset(&tools, "rp:more", controls_avoid);
 
         // ---------- 顶部 52px 工具栏：统一纯图标，低频操作收进「··· 更多」 ----------
         let mut header = h_flex()
@@ -390,6 +396,11 @@ impl AppView {
 
         header = header.child(
             self.reader_dots_btn("rp:more", more_open, header_plan.btn_w)
+                .relative()
+                .child(crate::ui::shared::tile_rects::tile_rect_probe(
+                    &self.navigation.tile_rects,
+                    "rp:more".into(),
+                ))
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                     this.set_hover_target("rp:more", if *h { 1. } else { 0. });
                     if *h {

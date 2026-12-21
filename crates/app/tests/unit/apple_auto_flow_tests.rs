@@ -617,7 +617,6 @@ fn revoke_clear_cache_and_late_result_are_rejected_without_writing_old_bytes() {
 fn settings_dialog_cache_pause_context_and_inflight_cancel_are_enforced() {
     let base = AppleAutoContext {
         data_saver: false,
-        cache_pending: false,
         settings_open: false,
         modal_blocked: false,
         search_overlay: false,
@@ -638,10 +637,6 @@ fn settings_dialog_cache_pause_context_and_inflight_cancel_are_enforced() {
     }));
     assert!(!apple_auto_context_allowed(&AppleAutoContext {
         modal_blocked: true,
-        ..base
-    }));
-    assert!(!apple_auto_context_allowed(&AppleAutoContext {
-        cache_pending: true,
         ..base
     }));
     assert!(!apple_auto_context_allowed(&AppleAutoContext {
@@ -688,7 +683,6 @@ fn blur_epoch_mismatch_and_inflight_recheck_block_auto_without_blanking_display(
     st.checked_epoch = 7;
     let ctx = |live_verified: bool| AppleAutoContext {
         data_saver: false,
-        cache_pending: false,
         settings_open: false,
         modal_blocked: false,
         search_overlay: false,

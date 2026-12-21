@@ -43,7 +43,7 @@ pub(crate) struct ThumbCache {
     pub(crate) failed: HashSet<(ItemId, u32)>,
     /// 单帧新缩略图配额；桌面端配额为 `usize::MAX`，行为与旧版完全一致。
     pub(crate) gate: ThumbFrameGate,
-    /// 缩略图代际：清理缓存 / 换库后递增，迟到旧请求回包据此丢弃，避免写回已删路径。
+    /// 缩略图代际：换库后递增，迟到旧请求回包据此丢弃，避免写回旧路径。
     generation: u64,
 }
 
@@ -79,7 +79,7 @@ impl ThumbCache {
         self.generation
     }
 
-    /// 接收后台缩略图结果前校验代际与在途登记：清理缓存后的迟到旧回包直接丢弃。
+    /// 接收后台缩略图结果前校验代际与在途登记：换库后的迟到旧回包直接丢弃。
     pub(crate) fn accept_result(&mut self, id: &str, px: u32, generation: u64) -> bool {
         if generation != self.generation {
             return false;

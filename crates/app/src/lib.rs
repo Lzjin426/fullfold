@@ -290,9 +290,6 @@ pub(crate) struct AppView {
     pub updates: state::update::UpdateState,
     /// 设置 → 意见反馈草稿、提交回执与「我的反馈」缓存。
     pub feedback: state::feedback::FeedbackState,
-    /// 「存储与数据」页的缓存占用（缩略图 + 索引）与刷新状态。
-    pub cache_usage: Option<CacheUsage>,
-    pub cache_pending: bool,
     /// 「存储与数据」页只读磁盘占用（图片 / 剪藏 / 缓存 / 其余）。
     pub storage_usage: Option<fullfold_core::storage_usage::StorageUsage>,
     pub storage_pending: bool,
@@ -575,9 +572,7 @@ impl AppView {
             | Msg::CopyReady { .. }
             | Msg::Notice(..)
             | Msg::Rescanned(..)
-            | Msg::CacheUsage(..)
             | Msg::StorageUsage(..)
-            | Msg::CacheCleared(..)
             | Msg::BodyBackfillDone { .. }
             | Msg::PaletteBackfillDone { .. }
             | Msg::RecapturePrompt { .. }

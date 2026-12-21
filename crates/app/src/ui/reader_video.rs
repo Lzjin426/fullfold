@@ -676,7 +676,7 @@ fn render_video_block(
         ));
     }
 
-    // 静息态（未播放）：保留既有原视频下方的比例/体积/放大/`···` 信息行，绝不叠第二条控制条。
+    // 静息态（未播放）：保留原视频下方的比例/体积/`···` 信息行，绝不叠第二条控制条。
     if ready && !playing_inline {
         wrapper = wrapper.child(crate::ui::video::inline_chrome::render_idle_video_info_bar(
             p,
@@ -685,7 +685,6 @@ fn render_video_block(
             snap.is_first_video,
             snap.video.bytes,
             snap.ratio_tag,
-            supported,
             snap.block_w,
             weak.clone(),
         ));

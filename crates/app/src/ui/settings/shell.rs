@@ -126,8 +126,7 @@ impl AppView {
             if tab == SettingsTab::Storage
                 && self.window_controls.settings_tab != Some(SettingsTab::Storage)
             {
-                // 进入存储页刷新一次缓存与真实磁盘占用（本地只读统计，不联网、不阻塞 UI）。
-                self.request_cache_usage(cx);
+                // 进入存储页刷新一次真实磁盘占用（本地只读统计，不联网、不阻塞 UI）。
                 self.request_storage_usage(cx);
             }
             if tab == SettingsTab::Connections

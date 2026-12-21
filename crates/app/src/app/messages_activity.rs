@@ -652,45 +652,9 @@ impl AppView {
                     }
                 }
             }
-            Msg::CacheUsage(result) => {
-                self.cache_pending = false;
-                if let Ok(usage) = result { self.cache_usage = Some(usage); }
-                cx.notify();
-            }
             Msg::StorageUsage(result) => {
                 self.storage_pending = false;
                 if let Ok(usage) = result { self.storage_usage = Some(usage); }
-                cx.notify();
-            }
-            Msg::CacheCleared(result) => {
-                self.cache_pending = false;
-                // 无论清理成功与否都撤销自动补图并失效失败记忆，迟到回包不会写回旧图。
-                self.quiet.apple.cancel_auto_requests();
-                self.quiet.apple.invalidate_auto_failures();
-                // 清理可能已部分删除派生目录；无论成败都先停掉缓存播放并清空界面侧
-                // 内存路径 / 失败态与已解码图片缓存，避免继续引用已删文件。
-                self.stop_standalone_playback();
-                self.library.clear_derived_images(window, cx);
-                self.clip_images.clear_thumb_cache();
-                if let Some(ov) = &mut self.modal.overlay {
-                    // 切图淡出暂存的旧纹理路径已随缓存删除，不再尝试加载。
-                    ov.prev_asset = None;
-                }
-                self.quiet.thumbs.clear();
-                self.quiet.apple.previews.clear(); self.quiet.apple.videos.clear();
-                self.quiet.apple.cancel_preview_requests();
-                self.quiet.apple.cancel_video_request();
-                self.reset_apple_live_playback();
-                // 列表与当前视图缩略图会按需重建：请求一次查询让可见卡片自然回填。
-                self.request_query(false);
-                match result {
-                    Ok(freed) => {
-                        self.show_notice(crate::i18n::tf("已清理缩略图缓存，释放 {}", &[("0", format!("{}", video_intake::bytes_label(freed)))]));
-                        self.request_cache_usage(cx);
-                        self.request_storage_usage(cx);
-                    }
-                    Err(e) => self.notify_failure(crate::i18n::t("清理缓存失败"), e),
-                }
                 cx.notify();
             }
             Msg::Thumb {
@@ -699,7 +663,7 @@ impl AppView {
                 generation,
                 path,
             } => {
-                // 清理缓存 / 换库后迟到的旧代际回包直接丢弃，绝不把已删路径写回内存。
+                // 换库后迟到的旧代际回包直接丢弃，绝不把旧路径写回内存。
                 if self.library.thumbs.accept_result(&id, px, generation) {
                     match path {
                         Ok(p) => self.library.thumbs.insert(id.clone(), px, p),

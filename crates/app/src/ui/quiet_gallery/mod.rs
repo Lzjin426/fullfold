@@ -256,7 +256,7 @@ pub(crate) struct QuietThumbCache {
     cache_root: PathBuf,
     /// 在途任务 → (请求代际, 取消开关)：切仓库/换库时通知独立工作线程取消。
     in_flight: HashMap<(PathBuf, u32), (u64, Arc<AtomicBool>)>,
-    /// 缩略图缓存代际：换库 / 清空 / 切仓库后旧结果按代际静默丢弃。
+    /// 缩略图缓存代际：换库 / 切仓库后旧结果按代际静默丢弃。
     generation: u64,
 }
 
