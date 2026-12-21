@@ -2,14 +2,16 @@
 //! 对应审查清单 18 条无焦点回归用例（T1–T18），只驱动纯路由/状态机与真实历史结构，
 //! 不弹任何真窗口、不抢键鼠，也不读写真实用户目录。
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use crate::api::{Highlight, ItemStatus};
 use crate::app::key_scope::{
-    command_allowed_in, command_mutates_library, history_route, matched_command_in,
-    overlay_key_action, text_entry_key_action, HistoryOp, HistoryRoute, KeyScope,
-    OverlayKeyAction, ReadOnlySource, ScopeInputs, TextEntryAction, TextEntryOwner,
+    command_allowed_in, command_mutates_library, consume_ime_keydown, history_route,
+    matched_command_in, overlay_key_action, record_ime_action, text_entry_key_action,
+    HistoryOp, HistoryRoute, KeyScope, OverlayKeyAction, ReadOnlySource, ScopeInputs,
+    TextEntryAction, TextEntryOwner,
 };
 use crate::app::keyboard_reader::{reader_action_for_key, ReaderAction};
 use crate::app::keyboard_scope::{
@@ -722,6 +724,44 @@ fn t09_text_entry_boundary_swallows_unhandled_keys() {
                 "composing owner={owner:?} key={key}"
             );
         }
+        // 真实根捕获分发顺序：action 捕获阶段先记下组字态，随后 gpui Input 的
+        // Escape/Enter action 会 unmark，使 keydown 时 is_composing() 已为 false。
+        // 生产外层仍必须凭捕获标记吞掉本次键，不能进入层内取消/提交分支。
+        let ime_flag = Cell::new(false);
+        record_ime_action(true, &ime_flag);
+        let mut closed_or_committed = false;
+        if !consume_ime_keydown("escape", &ime_flag, false) {
+            closed_or_committed = matches!(
+                text_entry_key_action(*owner, "escape", no_mods(), false, false),
+                TextEntryAction::Cancel | TextEntryAction::Commit
+            );
+        }
+        assert!(
+            !closed_or_committed,
+            "组字态 Esc 穿透关闭/提交输入层 owner={owner:?}"
+        );
+        assert!(!ime_flag.get(), "组字标记必须一次性消费 owner={owner:?}");
+        // 下一次非组字 Esc 不再被吞，交给层内正常取消/关闭。
+        assert!(!consume_ime_keydown("escape", &ime_flag, false));
+        assert_eq!(
+            text_entry_key_action(*owner, "escape", no_mods(), false, false),
+            TextEntryAction::Cancel,
+            "非组字 Esc 应可关闭输入层 owner={owner:?}"
+        );
+        // 组字 Enter/Return 同样凭 action 捕获标记整层吞掉；非 Esc/Enter 键不得误吞。
+        for key in ["enter", "return"] {
+            record_ime_action(true, &ime_flag);
+            assert!(
+                consume_ime_keydown(key, &ime_flag, false),
+                "composing owner={owner:?} key={key}"
+            );
+        }
+        record_ime_action(true, &ime_flag);
+        assert!(!consume_ime_keydown("a", &ime_flag, false));
+        assert!(!ime_flag.get(), "非边界键也要清理残留标记");
+        // keydown 阶段仍处于组字态（例如 capture_action 未命中）时同样兜底吞掉。
+        let fresh_flag = Cell::new(false);
+        assert!(consume_ime_keydown("escape", &fresh_flag, true));
     }
     // 正向：未带修饰键的提交/取消仍按字段规则生效。
     assert_eq!(
@@ -1388,6 +1428,23 @@ fn t16_esc_layering_matrix() {
         text_entry_key_action(TextEntryOwner::InspectorTags, "enter", no_mods(), false, true),
         TextEntryAction::Swallow
     );
+    // 对话框输入框的真实根捕获顺序：组字 Esc 只取消候选不关层；非组字 Esc 才 Cancel。
+    let ime_flag = Cell::new(false);
+    record_ime_action(true, &ime_flag);
+    assert!(consume_ime_keydown("escape", &ime_flag, false));
+    assert!(!ime_flag.get());
+    assert_eq!(
+        text_entry_key_action(TextEntryOwner::DialogInput, "escape", no_mods(), false, false),
+        TextEntryAction::Cancel
+    );
+    // 门控与层内动作串联：组字时门控拦截，层内不会执行 Cancel；非组字时才关闭。
+    let compose_again = Cell::new(false);
+    record_ime_action(true, &compose_again);
+    let closing_after_composing = !consume_ime_keydown("escape", &compose_again, false)
+        && text_entry_key_action(TextEntryOwner::DialogInput, "escape", no_mods(), false, false)
+            == TextEntryAction::Cancel;
+    assert!(!closing_after_composing);
+    assert!(!consume_ime_keydown("escape", &compose_again, false));
     // 我清空确认框（危险确认）：进入关闭态后不可回车提交（既有契约保持）。
     assert!(
         !crate::ui::dialog::dialog_validate_for_state(
@@ -1473,6 +1530,9 @@ fn t17_compare_window_keys_safe_and_customizable() {
     assert!(compare_src.contains("current_overrides()"));
     assert!(!compare_src.contains("dispatch_shortcut_command"));
     assert!(!compare_src.contains("undo_last_action"));
+    // 关闭键完全由 window_command 生效表决定，不再硬编码旧 Cmd/Ctrl+W 或 Esc 兜底。
+    assert!(!compare_src.contains("key == \"escape\""));
+    assert!(!compare_src.contains("eq_ignore_ascii_case(\"w\")"));
     // 预览/对照作用域绝不触发主图库撤回。
     assert_eq!(
         history_route(KeyScope::Preview, HistoryOp::Undo),

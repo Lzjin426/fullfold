@@ -215,7 +215,7 @@ pub(crate) struct ClipReaderState {
     pub anno_sheet_scrolled_active_id: Option<String>,
     /// 窄窗右侧标注抽屉滑入进度（0 隐藏在右缘外，1 完全落位）。
     pub anno_drawer_anim: crate::motion::Tween,
-    /// Esc 取消批注编辑：吃掉随后可能到达的 Blur 提交。
+    /// 取消批注编辑（点取消按钮）：吃掉随后可能到达的 Blur 失焦暂存，丢弃当前草稿。
     pub hl_note_cancel: bool,
     pub typography_open: bool,
     /// 归档按钮的轻量二次确认气泡；未确认前绝不执行归档。

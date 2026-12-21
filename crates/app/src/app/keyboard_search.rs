@@ -117,6 +117,49 @@ impl AppView {
             if panel.input.read(cx).is_composing() {
                 return true;
             }
+            if panel
+                .v3
+                .batch_popup
+                .as_ref()
+                .is_some_and(|b| b.input.read(cx).is_composing())
+            {
+                return true;
+            }
+        }
+        if let Some(w) = &self.welcome {
+            if w.name_input
+                .as_ref()
+                .is_some_and(|i| i.read(cx).is_composing())
+            {
+                return true;
+            }
+        }
+        if self
+            .clip_images
+            .search
+            .as_ref()
+            .is_some_and(|i| i.read(cx).is_composing())
+        {
+            return true;
+        }
+        if self.window_controls.shortcut_search.read(cx).is_composing() {
+            return true;
+        }
+        if self
+            .proxy_host_input
+            .as_ref()
+            .is_some_and(|i| i.read(cx).is_composing())
+            || self
+                .proxy_port_input
+                .as_ref()
+                .is_some_and(|i| i.read(cx).is_composing())
+            || self
+                .feedback
+                .description_input
+                .as_ref()
+                .is_some_and(|i| i.read(cx).is_composing())
+        {
+            return true;
         }
         if let Some(d) = &self.modal.dialog {
             if d.input.as_ref().is_some_and(|i| i.read(cx).is_composing()) {

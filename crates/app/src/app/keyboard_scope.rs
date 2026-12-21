@@ -76,9 +76,11 @@ impl AppView {
             Some(_) => (true, false),
             None => (false, false),
         };
+        let reader_active = self.reader_scope_open();
         let (reader_tag_input, reader_note_edit, reader_find_focused) = self
             .clip_reader
             .as_ref()
+            .filter(|_| reader_active)
             .map(|clip| {
                 (
                     clip.tag_input.is_some(),
@@ -87,10 +89,11 @@ impl AppView {
                 )
             })
             .unwrap_or((false, false, false));
-        let archive_confirm_open = self
-            .clip_reader
-            .as_ref()
-            .is_some_and(|clip| clip.archive_confirm_open);
+        let archive_confirm_open = reader_active
+            && self
+                .clip_reader
+                .as_ref()
+                .is_some_and(|clip| clip.archive_confirm_open);
         let readonly = if self.quiet_gallery_active() {
             Some(
                 self.active_quiet_repo()
@@ -189,6 +192,18 @@ impl AppView {
                 .hex_input
                 .as_ref()
                 .is_some_and(|(input, _)| input.read(cx).is_composing());
+        let hex_action = self.navigation.filter_picker.hex_focused.then(|| {
+            key_scope::text_entry_key_action(
+                key_scope::TextEntryOwner::FilterHex,
+                key,
+                KeyMods::from_gpui(mods),
+                ev.is_held,
+                composing,
+            )
+        });
+        if key == "escape" && hex_action == Some(key_scope::TextEntryAction::Swallow) {
+            return;
+        }
         let action = key_scope::overlay_key_action(
             key,
             KeyMods::from_gpui(mods),
@@ -242,11 +257,37 @@ impl AppView {
         }
     }
 
+    /// 根捕获层已吞掉本次 IME 组字键：同步清掉各局部层在 action 捕获阶段留下的标记，
+    /// 避免外层提前停止传播后，下一次非组字 Esc/Enter 被旧标记误吞。
+    pub(crate) fn clear_ime_consumed_markers(&mut self) {
+        self.window_controls.settings_ime_esc_consumed.set(false);
+        if let Some(d) = &self.modal.dialog {
+            d.ime_key_consumed.set(false);
+        }
+        if let Some(panel) = &self.navigation.search_panel {
+            panel.ime_key_consumed.set(false);
+        }
+        if let Some(edit) = &self.navigation.inline_folder {
+            edit.ime_esc_consumed.set(false);
+            edit.ime_enter_consumed.set(false);
+        }
+        if let Some(crate::ui::inspector::popovers::InspectorPopover::Tags {
+            ime_esc_consumed,
+            ..
+        }) = &self.navigation.inspector_popover
+        {
+            ime_esc_consumed.set(false);
+        }
+        if let Some(clip) = &self.clip_reader {
+            clip.find.ime_key_consumed.set(false);
+        }
+    }
+
     /// 信息栏浮卡（标签输入 / 已选列表 / 导出）：键盘视为顶层模态，除 Esc 由外壳关闭外一律吞掉。
     pub(crate) fn handle_inspector_popover_key(
         &mut self,
         key: &str,
-        cmd: bool,
+        mods: Modifiers,
         ev: &KeyDownEvent,
         cx: &mut Context<Self>,
     ) {
@@ -269,12 +310,19 @@ impl AppView {
             None => return,
         };
         if key == "escape" {
-            if composing || ime_esc || ev.is_held {
-                return;
+            let action = key_scope::text_entry_key_action(
+                key_scope::TextEntryOwner::InspectorTags,
+                key,
+                KeyMods::from_gpui(mods),
+                ev.is_held,
+                composing || ime_esc,
+            );
+            if action == key_scope::TextEntryAction::Cancel {
+                self.close_inspector_popover(cx);
             }
-            self.close_inspector_popover(cx);
             return;
         }
+        let cmd = mods.control || mods.platform;
         if is_tags && !cmd && matches!(key, "enter" | "return" | "up" | "down") {
             // Enter 暂存 / 上下焦点由卡片自身捕获处理；冒泡到根也只停在这里。
             return;
@@ -304,21 +352,17 @@ impl AppView {
         } else {
             false
         };
-        if composing || ev.is_held || ime_esc || ime_enter {
-            return;
-        }
-        if key == "escape" && !mods.control && !mods.platform && !mods.alt && !mods.shift {
-            self.cancel_inline_folder(cx);
-            return;
-        }
-        if matches!(key, "enter" | "return")
-            && !mods.control
-            && !mods.platform
-            && !mods.alt
-            && !mods.shift
-        {
-            self.commit_inline_folder(cx);
-            return;
+        let action = key_scope::text_entry_key_action(
+            key_scope::TextEntryOwner::SidebarInlineEdit,
+            key,
+            KeyMods::from_gpui(mods),
+            ev.is_held,
+            composing || ime_esc || ime_enter,
+        );
+        match action {
+            key_scope::TextEntryAction::Cancel => self.cancel_inline_folder(cx),
+            key_scope::TextEntryAction::Commit => self.commit_inline_folder(cx),
+            key_scope::TextEntryAction::Swallow => {}
         }
         // Backspace / Cmd+Z / Cmd+A/C/V/Cmd+Shift+Z 等一律吞掉，绝不删除后台选区或触发全局撤回。
     }
@@ -327,6 +371,7 @@ impl AppView {
     pub(crate) fn handle_apple_overlay_key(
         &mut self,
         key: &str,
+        mods: Modifiers,
         ev: &KeyDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -355,7 +400,14 @@ impl AppView {
                     .date_to_input
                     .as_ref()
                     .is_some_and(|i| i.read(cx).is_composing());
-            if key == "escape" && !composing && !ev.is_held {
+            let action = key_scope::text_entry_key_action(
+                key_scope::TextEntryOwner::AppleDate,
+                key,
+                KeyMods::from_gpui(mods),
+                ev.is_held,
+                composing,
+            );
+            if action == key_scope::TextEntryAction::Cancel {
                 self.close_apple_menus();
                 self.grid_focus.focus(window, cx);
                 cx.notify();

@@ -445,6 +445,30 @@ pub(crate) fn overlay_key_action(
     }
 }
 
+/// 根捕获层 action 阶段记录：本次 Esc/Enter 是否发生在 IME 组字态。
+///
+/// gpui `InputState` 的 Escape/Enter action 会在冒泡阶段先 `unmark_text()`，
+/// 到 keydown 阶段 `is_composing()` 常常已为 false，因此必须在 action 捕获阶段先记下。
+pub(crate) fn record_ime_action(composing: bool, captured: &std::cell::Cell<bool>) {
+    if composing {
+        captured.set(true);
+    }
+}
+
+/// 根捕获层 keydown 阶段的唯一 IME 裁决：消费 action 阶段记录并决定是否整层吞掉。
+///
+/// 无论是否命中 Esc/Enter 都清零标记，避免残留影响下一次非组字按键；
+/// 组字中的 Esc/Enter/Return 直接吞掉，不关输入层、不丢草稿，也不让
+/// `root_popup` 等下层/冒泡监听抢先处理。
+pub(crate) fn consume_ime_keydown(
+    key: &str,
+    captured: &std::cell::Cell<bool>,
+    composing_now: bool,
+) -> bool {
+    let captured = captured.replace(false);
+    matches!(key, "escape" | "enter" | "return") && (captured || composing_now)
+}
+
 /// 文本输入/浮层内输入框的未消费键裁决：只允许本层显式提交/取消，其余全部停住。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TextEntryAction {
@@ -465,10 +489,7 @@ pub(crate) fn text_entry_key_action(
     }
     let modified = mods.control || mods.platform || mods.alt || mods.shift;
     if key == "escape" && !modified {
-        return match owner {
-            TextEntryOwner::SearchPanel | TextEntryOwner::InspectorTags => TextEntryAction::Swallow,
-            _ => TextEntryAction::Cancel,
-        };
+        return TextEntryAction::Cancel;
     }
     if matches!(key, "enter" | "return") && !modified {
         return match owner {

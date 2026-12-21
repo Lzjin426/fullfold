@@ -113,6 +113,11 @@ impl AppView {
                 let text = ent.read(cx).value().to_string();
                 this.update_annotation_draft_live(&hl_id_sub, text, cx);
             } else if note_commits_on(ev) {
+                // IME 组字候选确认会先派发 PressEnter；根捕获层已标记本次键属于组字，
+                // 这里绝不提交批注或丢弃草稿。
+                if this.window_controls.ime_key_consumed.get() {
+                    return;
+                }
                 let text = ent.read(cx).value().trim().to_string();
                 this.commit_highlight_note(&hl_id_sub, text, cx);
             } else if note_stashes_on(ev) {
@@ -256,7 +261,7 @@ impl AppView {
         cx.notify();
     }
 
-    /// 取消当前批注编辑：不落盘、只丢弃当前选段草稿（不改写已保存批注），并吃掉随后可能到达的 Blur。
+    /// 取消当前批注编辑（取消按钮）：不落盘、只丢弃当前选段草稿（不改写已保存批注），并吃掉随后可能到达的 Blur。
     pub fn cancel_annotation_note_edit(&mut self, cx: &mut Context<Self>) {
         let target = if let Some(clip) = &mut self.clip_reader {
             let hl_id = clip.editing_hl.as_ref().map(|(id, _, _)| id.clone());

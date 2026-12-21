@@ -234,18 +234,14 @@ impl CompareWindowView {
                 cx.stop_propagation();
                 return;
             }
-            Some("window.close") if !platform.is_windows => {
+            Some("window.close")
+                if !platform.is_windows || overrides.contains_key("window.close") =>
+            {
                 self.close(window, cx);
                 cx.stop_propagation();
                 return;
             }
             _ => {}
-        }
-        let close = key == "escape" && !mods.control && !mods.platform && !mods.alt
-            || key.eq_ignore_ascii_case("w") && (mods.control || mods.platform);
-        if close {
-            self.close(window, cx);
-            cx.stop_propagation();
         }
     }
 

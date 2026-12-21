@@ -324,6 +324,8 @@ impl AppView {
         } else if !self.collection.selection.is_empty() {
             self.collection.selection.clear();
             self.load_selection();
+        } else if !self.navigation.search_text.trim().is_empty() {
+            self.clear_search(window, cx);
         } else if self.clip_focus_mode {
             self.toggle_clip_focus(cx);
         }

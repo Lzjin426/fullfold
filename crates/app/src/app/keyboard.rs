@@ -1,5 +1,7 @@
 //! Main-window coordination.
 
+use crate::app::key_scope::{self, TextEntryAction, TextEntryOwner};
+use crate::keymap::KeyMods;
 use crate::*;
 
 /// 外部仓库选择器的按键路由：弹窗打开时除 Esc 外一律吞掉，绝不穿透到主图库快捷键。
@@ -105,7 +107,14 @@ impl AppView {
                 .as_ref()
                 .map(|editor| editor.input.read(cx).is_composing())
                 .unwrap_or(false);
-            if key == "escape" && !ev.is_held && !composing {
+            let action = key_scope::text_entry_key_action(
+                TextEntryOwner::MediaNoteEditor,
+                key,
+                KeyMods::from_gpui(mods),
+                ev.is_held,
+                composing,
+            );
+            if key == "escape" && action == TextEntryAction::Cancel {
                 if self.navigation.context_menu.is_some() {
                     self.navigation.context_menu = None;
                 } else {
@@ -243,14 +252,29 @@ impl AppView {
             (false, false)
         };
         if has_tag_input || has_editing_hl {
-            if key == "escape" && !ev.is_held {
-                if let Some(clip) = &mut self.clip_reader {
-                    clip.tag_input = None;
-                }
+            let owner = if has_tag_input {
+                TextEntryOwner::ReaderTagInput
+            } else {
+                TextEntryOwner::ReaderNoteEdit
+            };
+            let action = key_scope::text_entry_key_action(
+                owner,
+                key,
+                KeyMods::from_gpui(mods),
+                ev.is_held,
+                false,
+            );
+            if action == TextEntryAction::Cancel {
                 if has_editing_hl {
-                    // Esc 取消批注编辑：不落盘、只丢弃当前选段草稿（不改写已保存批注）。
-                    self.cancel_annotation_note_edit(cx);
-                } else {
+                    // Esc 收起批注编辑：不落盘、保留当前选段草稿（与失焦/切标注一致）。
+                    self.stash_active_annotation_draft(cx);
+                }
+                if has_tag_input {
+                    if let Some(clip) = &mut self.clip_reader {
+                        clip.tag_input = None;
+                    }
+                }
+                if !has_editing_hl {
                     cx.notify();
                 }
             }
@@ -332,21 +356,30 @@ impl AppView {
             {
                 return;
             }
-            match key {
-                "escape" => {
-                    self.cancel_dialog(cx);
-                }
-                "enter" | "return" => {
-                    self.confirm_dialog(cx);
-                }
-                _ => {}
+            match key_scope::text_entry_key_action(
+                TextEntryOwner::DialogInput,
+                key,
+                KeyMods::from_gpui(mods),
+                ev.is_held,
+                false,
+            ) {
+                TextEntryAction::Cancel => self.cancel_dialog(cx),
+                TextEntryAction::Commit => self.confirm_dialog(cx),
+                TextEntryAction::Swallow => {}
             }
             return;
         }
 
         // 0.5 搜索输入框聚焦态
         if self.navigation.search_focused {
-            if key == "escape" {
+            let action = key_scope::text_entry_key_action(
+                TextEntryOwner::TopSearch,
+                key,
+                KeyMods::from_gpui(mods),
+                ev.is_held,
+                false,
+            );
+            if action == TextEntryAction::Cancel {
                 if self.navigation.search_text.trim().is_empty() {
                     self.dismiss_search_bar(window, cx);
                 } else {
@@ -364,7 +397,14 @@ impl AppView {
 
         // 0.6 检查器原地编辑态
         if self.interaction.editing.is_some() {
-            if key == "escape" {
+            let action = key_scope::text_entry_key_action(
+                TextEntryOwner::InspectorEdit,
+                key,
+                KeyMods::from_gpui(mods),
+                ev.is_held,
+                false,
+            );
+            if action == TextEntryAction::Cancel {
                 self.interaction.editing = None;
                 cx.notify();
             } else if cmd && matches!(key, "enter" | "return") {
@@ -376,7 +416,7 @@ impl AppView {
 
         // 0.61 信息栏浮卡（标签输入 / 已选列表 / 导出）：顶层模态，除 Esc 与自身按键外全部吞掉。
         if self.navigation.inspector_popover.is_some() {
-            self.handle_inspector_popover_key(key, cmd, ev, cx);
+            self.handle_inspector_popover_key(key, mods, ev, cx);
             return;
         }
 
@@ -425,7 +465,7 @@ impl AppView {
             || self.quiet.apple.album_picker_open
             || self.quiet.apple.date_jump_open
         {
-            self.handle_apple_overlay_key(key, ev, window, cx);
+            self.handle_apple_overlay_key(key, mods, ev, window, cx);
             return;
         }
 
