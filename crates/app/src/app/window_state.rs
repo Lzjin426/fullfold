@@ -176,8 +176,8 @@ impl AppView {
         self.save_preferences();
     }
 
-    /// 把当前阅读页的正文首帧与大图登记为待释放，切文章/离开剪藏/关闭阅读时调用。
-    pub(crate) fn queue_reader_image_releases(&mut self) {
+    /// 收集当前阅读页的正文首帧与大图路径（不改队列）。
+    pub(crate) fn collect_reader_image_release_paths(&mut self) -> Vec<PathBuf> {
         let old_item = self.clip_reader.as_ref().and_then(|c| c.item.clone());
         let mut paths: Vec<PathBuf> = self
             .clip_reader
@@ -188,14 +188,35 @@ impl AppView {
             if let Some(path) = self.library.orig_cache.get(&item.id) {
                 paths.push(path.clone());
             }
-            if let Some(path) = self.library.thumbs.get(&item.id, 1024) {
+            if let Some(path) = self.library.thumbs.peek(&item.id, 1024) {
                 paths.push(path);
             }
-            if let Some(path) = self.library.thumbs.get(&item.id, 512) {
+            if let Some(path) = self.library.thumbs.peek(&item.id, 512) {
                 paths.push(path);
             }
         }
-        self.library.pending_image_releases.extend(paths);
+        paths
+    }
+
+    /// 把当前阅读页的正文首帧与大图登记为待释放，切文章/离开剪藏/关闭阅读时调用。
+    /// 与 Gallery 网格共享的 512 缩略图路径绝不强制释放，交给缓存 LRU 自然回收。
+    pub(crate) fn queue_reader_image_releases(&mut self) {
+        for path in self.collect_reader_image_release_paths() {
+            if self.is_gallery_shared_thumb_path(&path) {
+                continue;
+            }
+            self.library.pending_image_releases.push(path);
+        }
+    }
+
+    /// Clips → Gallery：把旧空间阅读器图片延迟到新空间首帧 rows 稳定后再释放。
+    pub(crate) fn defer_reader_image_releases_for_space_switch(&mut self) {
+        for path in self.collect_reader_image_release_paths() {
+            if self.is_gallery_shared_thumb_path(&path) {
+                continue;
+            }
+            self.library.deferred_image_releases.push(path);
+        }
     }
 
     pub fn set_space(&mut self, next: AppSpace, window: &mut Window, cx: &mut Context<Self>) {
@@ -208,8 +229,10 @@ impl AppView {
         self.flush_editing(cx);
         // 记下旧空间的滚动位置；新空间落地后恢复到它上次的位置。
         self.remember_current_scroll();
+        // 记下旧空间已展示列表，供下次切回时同步换数据。
+        self.collection.remember_space_list(self.space);
         if self.space == AppSpace::Clips && next == AppSpace::Gallery {
-            self.queue_reader_image_releases();
+            self.defer_reader_image_releases_for_space_switch();
         }
         self.dismiss_preview_immediately();
         self.collection.hovered_gallery_item = None;
@@ -221,16 +244,9 @@ impl AppView {
         // 切空间（Clips ↔ Gallery）一律关闭页内查找并清空命中。
         self.close_reader_find_silent(cx);
         // 分段滑块与空间同源：从当前动画位置接力到新目标（快速连点不闪跳）；
-        // 系统要求减少动态效果时直接落位。
-        let slide_target = if next == AppSpace::Clips { 0.0 } else { 1.0 };
+        // 系统要求减少动态效果时直接落位。内容区不重播整块淡入（view_fade 不重置）。
         let reduce = cx.reduce_motion() || !crate::motion::ui_motion_enabled();
-        let now = Instant::now();
-        self.presentation
-            .space_slide
-            .switch_to(slide_target, reduce, now);
-        self.presentation
-            .settings_space_slide
-            .set(slide_target, reduce, now);
+        self.presentation.on_space_switch(next, reduce, Instant::now());
         #[cfg(feature = "devtools")]
         {
             self.dev_dirty = true;
@@ -265,13 +281,22 @@ impl AppView {
         self.chrome
             .inspector_spring
             .set(self.chrome.inspector_state.target_width());
+        // 同步换数据：只恢复新空间自己的上次列表（键不一致就为空），
+        // 首帧绝不把上一空间 Clips 卡片画进 Gallery 行；后台 Query 到达后再 diff 合并。
+        let next_query_key = {
+            let filter = self.build_filter();
+            crate::state::collection::query_key_for(&filter, self.navigation.sort)
+        };
+        self.collection.restore_space_list(next, &next_query_key);
+        self.merge_collection_items();
         self.collection.layout_sig = (255, 0, 0, 0, false);
         self.collection.reset_scroll_pending = true;
         self.prepare_scroll_restore();
         self.save_preferences();
         self.refresh_stats();
         self.request_query(true);
-        self.restart_view_fade();
+        // 滚动恢复必须等新空间 Query 落地并基于正确 items 重建 rows 后再消费。
+        self.collection.arm_scroll_restore_query(self.query_gen);
         self.grid_focus.focus(window, cx);
         cx.notify();
     }

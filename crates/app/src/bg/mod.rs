@@ -373,6 +373,14 @@ impl Worker {
 /// （信息面板预览用 1024 原比例缩略图，完整等比显示，不再裁横带）。
 const CARD_ASPECT: f32 = 2.5;
 #[cfg(not(target_family = "wasm"))]
+/// 缩略图路径索引校验所需的源身份：库根、库 ID 与 core 实际用于缩略图的展示源文件。
+#[cfg(not(target_family = "wasm"))]
+fn thumb_hint_source(backend: &SharedBackend, id: &ItemId) -> Option<(PathBuf, String, PathBuf)> {
+    let info = backend.info();
+    let source = backend.preview_path(id).ok()?;
+    Some((info.root, info.id, source))
+}
+
 fn article_card_cover(backend: &SharedBackend, id: &ItemId, px: u32, path: &PathBuf) -> PathBuf {
     if px != 512 {
         return path.clone();

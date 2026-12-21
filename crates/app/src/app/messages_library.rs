@@ -127,9 +127,17 @@ impl AppView {
                                 .map(|i| matches!(i.kind, ItemKind::Image | ItemKind::Video))
                                 .collect();
                             // 列表换血后悬停/长按目标都可能失效，先清掉避免误开旧下标。
-                            self.collection.base_items = Rc::new(page.items);
+                            // 同内容的新列表沿用旧 base Rc；随后 diff 合并也不重建相同条目。
+                            let next_base = Rc::new(page.items);
+                            if *self.collection.base_items != *next_base {
+                                self.collection.base_items = next_base;
+                            }
                             self.collection.base_total = page.total;
-                            self.merge_collection_items();
+                            let list_change = self.merge_collection_items();
+                            self.collection.applied_query_key =
+                                self.collection.query_key.clone();
+                            self.collection.note_query_applied(generation);
+                            self.collection.remember_space_list(self.space);
                             self.collection.hovered_gallery_item = None;
                             self.collection.space_hold_opened_at = None;
                             // 新列表已到达：仍在列表里的离场条目继续隐藏等待下次刷新，
@@ -167,7 +175,13 @@ impl AppView {
                                     self.collection.sel_items.clear();
                                 }
                             }
-                            self.collection.layout_sig = (255, 0, 0, 0, false);
+                            // 同 id 同布局的刷新不重建行；只有列表结构变化或滚动恢复等待本批查询落地才重置布局。
+                            let restore_due = self.collection.scroll_restore_due(generation);
+                            if list_change == crate::state::collection::ListChange::Relayout
+                                || restore_due
+                            {
+                                self.collection.layout_sig = (255, 0, 0, 0, false);
+                            }
                             // 从图库出处/剪藏配图跳回原文：列表落地后选中目标文章，保留阅读器定位。
                             if let Some(pending_id) = self.clip_images.pending_reader_id.clone() {
                                 if let Some(ix) = self
@@ -337,6 +351,10 @@ impl AppView {
                             self.presentation.loading.finish(Instant::now());
                             self.presentation.load_error = Some(e.clone());
                             self.presentation.card_exit.clear();
+                            self.collection.note_query_applied(generation);
+                            if self.collection.scroll_restore_due(generation) {
+                                self.collection.layout_sig = (255, 0, 0, 0, false);
+                            }
                             self.show_notice(e);
                         }
                     }

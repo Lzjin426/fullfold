@@ -428,7 +428,7 @@ pub struct ExternalItemOrigin {
     pub folder: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 /// 网格用摘要，不读整份 `item.json`。
 pub struct ItemSummary {
     /// 条目 ID。

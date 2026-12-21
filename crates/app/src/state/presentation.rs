@@ -54,4 +54,69 @@ impl PresentationState {
         self.thumb_fade.clear();
         self.thumb_faded.clear();
     }
+
+    /// 切空间：分段滑块从当前相位接力到新目标；内容区不重播整块 0→1 淡入，
+    /// `view_fade` 保持当前相位，避免网格首帧从透明重新淡入造成闪烁。
+    pub(crate) fn on_space_switch(&mut self, next: AppSpace, reduce_motion: bool, now: Instant) {
+        let slide_target = if next == AppSpace::Clips { 0.0 } else { 1.0 };
+        self.space_slide.switch_to(slide_target, reduce_motion, now);
+        self.settings_space_slide.set(slide_target, reduce_motion, now);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PresentationState;
+    use crate::AppSpace;
+    use std::collections::{HashMap, HashSet};
+    use std::time::Duration;
+    use web_time::Instant;
+
+    fn presentation_for_test() -> PresentationState {
+        PresentationState {
+            last_frame: Instant::now(),
+            hover: HashMap::new(),
+            thumb_fade: HashMap::new(),
+            thumb_faded: HashSet::new(),
+            roll_total: crate::motion::RollingNumber::new(0),
+            view_fade: crate::motion::Tween::new(1.0),
+            space_slide: crate::motion::Tween::new(0.0),
+            quiet_hover_tweens: HashMap::new(),
+            quiet_enter: None,
+            quiet_motion_hold: crate::motion::QuietMotionHold::default(),
+            reader_seg_slide: crate::motion::Tween::new(0.0),
+            export_target_slide: crate::motion::SegSlide::new(0.0),
+            filter_sort_slide: crate::motion::SegSlide::new(0.0),
+            snapshot_scroll_frac: 0.0,
+            settings_theme_slide: crate::motion::SegSlide::new(0.0),
+            settings_space_slide: crate::motion::SegSlide::new(0.0),
+            settings_lh_slide: crate::motion::SegSlide::new(0.0),
+            settings_rw_slide: crate::motion::SegSlide::new(0.0),
+            settings_font_slide: crate::motion::SegSlide::new(0.0),
+            settings_proxy_slide: crate::motion::SegSlide::new(0.0),
+            loading: crate::ui::skeleton::DelayedLoading::new(),
+            card_exit: crate::ui::card_exit::CardExitTracker::new(),
+            deferred_query: None,
+            view_gen: 0,
+            load_error: None,
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn space_switch_keeps_content_view_fade_without_restarting() {
+        let mut presentation = presentation_for_test();
+        let now = Instant::now();
+        // 内容淡入已完成：切空间后必须保持 opacity 1，绝不从 0 重播整块淡入。
+        assert!((presentation.view_fade.value(now) - 1.0).abs() < f32::EPSILON);
+        presentation.on_space_switch(AppSpace::Gallery, false, now);
+        presentation.on_space_switch(AppSpace::Clips, false, now + Duration::from_millis(16));
+        assert!(
+            (presentation.view_fade.value(now + Duration::from_millis(16)) - 1.0).abs()
+                < f32::EPSILON,
+            "切空间不得把内容 view_fade 重置为 0"
+        );
+        // 减少动效：分段滑块仍直接落到目标相位，不启动补间。
+        presentation.on_space_switch(AppSpace::Gallery, true, now + Duration::from_millis(32));
+        assert!((presentation.space_slide.value(now + Duration::from_millis(32)) - 1.0).abs() < 0.001);
+    }
 }

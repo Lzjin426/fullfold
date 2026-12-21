@@ -770,12 +770,11 @@ impl Worker {
                     }
                     None => Err(crate::i18n::t("尚未打开储存库").into()),
                 };
-                let _ = self.tx.send(Msg::Thumb {
-                    id,
-                    px,
-                    generation,
-                    path: result,
-                });
+                #[cfg(not(target_family = "wasm"))]
+                if let (Ok(path), Some((root, library_id, source))) = (&result, self.backend.as_ref().and_then(|b| thumb_hint_source(b, &id))) {
+                    crate::state::thumb_cache::write_thumb_hint(path, &root, &library_id, &id, px, &source);
+                }
+                let _ = self.tx.send(Msg::Thumb { id, px, generation, path: result });
             }
             Job::OriginalForDrag(id, reply) => {
                 let path = self.backend.as_ref().and_then(|backend| backend.original_path(&id).ok());

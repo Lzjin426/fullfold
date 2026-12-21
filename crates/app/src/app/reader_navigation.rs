@@ -415,6 +415,7 @@ impl AppView {
         self.collection.reset_scroll_pending = true;
         self.prepare_scroll_restore();
         self.request_query(true);
+        self.collection.arm_scroll_restore_query(self.query_gen);
         self.hist_push();
         self.restart_view_fade();
         self.grid_focus.focus(window, cx);
@@ -482,6 +483,7 @@ impl AppView {
         self.collection.reset_scroll_pending = true;
         self.prepare_scroll_restore();
         self.request_query(true);
+        self.collection.arm_scroll_restore_query(self.query_gen);
         self.restart_view_fade();
         cx.notify();
     }

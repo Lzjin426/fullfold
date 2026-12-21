@@ -743,3 +743,7 @@ mod quiet_two_way_gate_tests;
 #[cfg(test)]
 #[path = "../tests/unit/apple_photos_video_tests.rs"]
 mod apple_photos_video_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/flicker_space_switch_tests.rs"]
+mod flicker_space_switch_tests;

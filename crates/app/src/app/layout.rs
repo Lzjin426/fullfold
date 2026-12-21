@@ -28,35 +28,6 @@ impl AppView {
         self.set_theme_pref(next, cx);
     }
 
-    pub fn thumb_for(&mut self, id: &str, px: u32) -> Option<PathBuf> {
-        // 官网 iframe 已滚出视口：离屏休眠期间不再发起新解码，回屏后按可见卡片补载。
-        #[cfg(target_family = "wasm")]
-        if !self.web_demo_visible {
-            return None;
-        }
-        let cached = self.library.thumbs.get(id, px);
-        let key = (id.to_string(), px);
-        let new_request = cached.is_none()
-            && !self.library.thumbs.pending.contains(&key)
-            && !self.library.thumbs.failed.contains(&key);
-        if !new_request {
-            return cached;
-        }
-        // 网页版每帧最多发起 3 张新缩略图（360px）：快滚跨过几十张时，其余卡片
-        // 本帧保留骨架，渲染结束处会再要一帧继续按可见顺序加载；命中缓存零延迟。
-        // 桌面端配额为 usize::MAX，行为与旧版完全一致。
-        if !self.library.thumbs.gate.admit(false, THUMB_LOADS_PER_FRAME) {
-            return None;
-        }
-        self.library.thumbs.pending.insert(key);
-        self.bg.send(Job::Thumb {
-            id: id.to_string(),
-            px,
-            generation: self.library.thumbs.generation(),
-        });
-        None
-    }
-
     // ---------- 布局 ----------
 
     pub fn clip_cover_h(avail_w: f32) -> f32 {
@@ -149,11 +120,18 @@ impl AppView {
             self.collection.tile_w = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).max(110.0);
             self.rebuild_rows();
             if self.collection.reset_scroll_pending {
-                // 直接归零，绝不走 `scroll_to_item(Top)`：首帧 0×0 视口会把
-                // Top 算成 Nearest 并留下 -800 的永久偏移（网页 iframe 尤甚）。
-                let offset = reset_offset(self.collection.pending_scroll_restore.take());
-                self.collection.list_handle.set_offset(offset);
-                self.collection.reset_scroll_pending = false;
+                if self.collection.scroll_restore_ready() {
+                    // 直接归零，绝不走 `scroll_to_item(Top)`：首帧 0×0 视口会把
+                    // Top 算成 Nearest 并留下 -800 的永久偏移（网页 iframe 尤甚）。
+                    let offset = reset_offset(self.collection.pending_scroll_restore.take());
+                    self.collection.list_handle.set_offset(offset);
+                    self.collection.reset_scroll_pending = false;
+                    self.collection.scroll_restore_query_gen = None;
+                } else {
+                    // 新空间 Query 尚未落地：先停在顶部占位，不消费待恢复位置，
+                    // 避免在旧 rows 上夹取/跳动；查询落地重建 rows 后再恢复。
+                    self.collection.list_handle.set_offset(reset_offset(None));
+                }
             }
         }
     }
@@ -164,6 +142,8 @@ impl AppView {
     }
 
     pub(crate) fn rebuild_rows(&mut self) {
+        // 记录本次布局所依据的不可变 items 快照；之后原地改写 items 不会污染 diff 基线。
+        self.collection.layout_items = self.collection.items.clone();
         let n = self.collection.items.len();
         let gap = GRID_GAP;
         let top_h = TOP_SAFE_H + self.top_banner_extra();

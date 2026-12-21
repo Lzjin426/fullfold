@@ -61,6 +61,7 @@ pub(crate) mod shortcut_actions;
 mod shortcut_focus;
 mod standalone_video;
 mod startup;
+mod thumb_paths;
 pub(crate) mod undo_actions;
 mod update;
 pub(crate) mod update_restart;

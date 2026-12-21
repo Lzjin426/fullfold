@@ -354,3 +354,52 @@ fn clear_drains_entries_order_pins_pending_and_accounting() {
     assert!(cache.contains(&fresh));
     assert_eq!(cache.bytes, 30);
 }
+
+#[test]
+fn protected_gallery_thumbs_survive_clips_eviction_pressure_within_budget() {
+    // 可见 Gallery 512 缩略图保留区从主预算内划出额度：Clips 连续解码只淘汰其余条目，
+    // 保留区纹理不被挤出，总字节/条数仍不突破预算红线。
+    let mut cache = super::BudgetedImageCache::with_limits(120, 16);
+    let gallery_thumb = "/lib/cache/thumbs/gallery-512.jpg";
+    cache.set_protected_paths(vec![PathBuf::from(gallery_thumb)]);
+    let kept = cache.insert_fake(gallery_thumb, 60);
+    let mut latest = None;
+    for i in 0..3 {
+        latest = Some(cache.insert_fake(&format!("/lib/clips/thumb-{i}.jpg"), 60));
+    }
+    assert!(cache.contains(&kept), "Gallery 可见缩略图不得被 Clips 解码挤出缓存");
+    assert!(cache.contains(latest.as_ref().unwrap()), "最新 Clips 条目应保留（可淘汰额度 60）");
+    assert!(cache.bytes <= 120, "保留区额度计入主预算，总字节不得超限");
+    let evictable = cache.bytes.saturating_sub(60);
+    assert!(evictable <= 60, "保留区之外的可淘汰字节仍须压回剩余预算内");
+
+    // 解除保留后回到普通 LRU，可被后续压力正常回收。
+    cache.set_protected_paths(Vec::new());
+    cache.take_evictions();
+    let _ = cache.insert_fake("/lib/clips/extra.jpg", 60);
+    assert!(!cache.contains(&kept), "解除保留后旧纹理应可被 LRU 回收");
+    assert!(cache.bytes <= 120);
+
+    // 冷收缩（后台长闲置）不豁免保留区，按低水位回收，但仍保留钉住大图语义。
+    let mb = 1024 * 1024;
+    let mut cold = super::BudgetedImageCache::with_limits(30 * mb, 16);
+    cold.set_protected_paths(vec![PathBuf::from(gallery_thumb)]);
+    let protected_20mb = cold.insert_fake(gallery_thumb, 20 * mb);
+    let _other = cold.insert_fake("/lib/clips/other.jpg", 10 * mb);
+    assert!(cold.bytes <= 30 * mb);
+    assert!(cold.cold_evict() > 0);
+    assert!(
+        cold.bytes <= super::COLD_SHRINK_BUDGET_BYTES,
+        "冷收缩后总字节应压回低水位"
+    );
+    assert!(!cold.contains(&protected_20mb), "后台冷收缩不豁免保留区");
+}
+
+#[test]
+fn clearing_cache_drops_protected_reservation() {
+    let mut cache = super::BudgetedImageCache::with_limits(100, 16);
+    cache.set_protected_paths(vec![PathBuf::from("/lib/gallery-512.jpg")]);
+    cache.insert_fake("/lib/gallery-512.jpg", 60);
+    cache.drain_for_clear();
+    assert!(cache.protected.is_empty(), "清空缓存/换库时保留区必须一并清空");
+}

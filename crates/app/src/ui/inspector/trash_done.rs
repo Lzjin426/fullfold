@@ -133,6 +133,11 @@ impl AppView {
         let same_lib = trash_reply_matches_library(current_root.as_deref(), &library_root);
         let has_error = error.is_some();
         let deleted_len = deleted.len();
+        if same_lib && !deleted.is_empty() {
+            for id in &deleted {
+                self.evict_item_thumbnails(id);
+            }
+        }
         if trash_done_should_prune(same_lib, deleted_len) {
             crate::app::undo_actions::prune_undo_stack_for_deleted_ids(
                 &mut self.undo_stack,

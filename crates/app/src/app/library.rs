@@ -71,8 +71,15 @@ impl AppView {
         }
         // 换库：旧库的离线快照立刻释放，避免继续持有旧库路径的 WebView。
         self.snapshot_webview.destroy();
+        let previous_root = self.lib.as_ref().map(|lib| lib.root.clone());
         self.bg.root = Some(info.root.clone());
         self.lib = Some(info.clone());
+        // 切换资料库后旧库缩略图路径索引立即清理（同库重开保留，供跨会话直出）。
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(previous) = previous_root.filter(|root| root != &info.root) {
+            let thumbs_dir = crate::state::thumb_cache::thumbs_cache_dir(&previous);
+            crate::state::thumb_cache::clear_thumb_hints(&thumbs_dir);
+        }
         self.reset_apple_live_playback();
         let cache_root = fullfold_core::meta_dir(&info.root).join("cache");
         // 旧版预览实况导出的伴生视频缓存已废弃，打开图库时顺手清掉。
