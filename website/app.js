@@ -5,7 +5,9 @@
   const themeToggle = document.getElementById('themeToggle');
   const toastEl = document.getElementById('toast');
   const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
-  const chineseTitle = document.title;
+  const description = document.querySelector('meta[name="description"]');
+  const englishDescription = document.querySelector('meta[name="description-en"]');
+  const chineseDescription = description?.content;
   const isEnglish = () => root.lang === 'en';
   const currentLocale = () => (isEnglish() ? 'en' : 'zh');
 
@@ -75,9 +77,46 @@
   }, { passive: true });
   onScroll();
 
-  /* 桌面首屏轻柔指针视差（仅作用于 4 张点缀卡） */
+  let refreshHome;
+  /* 中英双语切换 */
+  const translations = [...document.querySelectorAll('[data-en]')].map(el => {
+    const key = el.tagName === 'IMG' ? 'alt' : 'innerHTML';
+    return { el, key, zh: el[key] };
+  });
+
+  const tooltips = [...document.querySelectorAll('[data-title-en]')].map(el => ({
+    el, zh: el.title,
+  }));
+
+  function setLanguage(locale) {
+    const en = locale === 'en';
+    root.lang = locale;
+    if (description && englishDescription) {
+      description.content = en ? englishDescription.content : chineseDescription;
+    }
+    for (const { el, zh } of tooltips) el.title = en ? el.dataset.titleEn : zh;
+    for (const { el, key, zh } of translations) {
+      el[key] = en ? el.dataset.en : zh;
+    }
+    if (langToggle) langToggle.textContent = en ? '中文' : 'EN';
+    refreshHome?.();
+  }
+
+  if (langToggle) {
+    langToggle.addEventListener('click', () => {
+      const next = isEnglish() ? 'zh-CN' : 'en';
+      setLanguage(next);
+      try { localStorage.setItem('fullfold-language', next); } catch {}
+    });
+  }
+
+  if (isEnglish()) setLanguage('en');
+  root.classList.remove('translating');
   const heroEl = document.getElementById('hero');
-  if (heroEl && matchMedia('(pointer: fine)').matches) {
+  if (!heroEl) return;
+
+  /* 桌面首屏轻柔指针视差（仅作用于 4 张点缀卡） */
+  if (matchMedia('(pointer: fine)').matches) {
     let tx = 0, ty = 0, cx = 0, cy = 0, rafId = null;
     function stepParallax() {
       if (reduceMotion.matches) {
@@ -654,35 +693,7 @@
     });
   });
 
-  /* 10. 中英双语切换 */
-  const translations = [...document.querySelectorAll('[data-en]')].map(el => {
-    const key = el.tagName === 'IMG' ? 'alt' : 'innerHTML';
-    return { el, key, zh: el[key] };
-  });
-
-  function setLanguage(locale) {
-    const en = locale === 'en';
-    root.lang = locale;
-    document.title = en ? 'Fullfold · Web clipper & local image library' : chineseTitle;
-    for (const { el, key, zh } of translations) {
-      el[key] = en ? el.dataset.en : zh;
-    }
-    if (langToggle) langToggle.textContent = en ? '中文' : 'EN';
-    syncDemoUi();
-    postDemoLocale();
-    renderGalleryItem(activeGalleryIdx);
-    renderBench(activeBench);
-  }
-
-  if (langToggle) {
-    langToggle.addEventListener('click', () => {
-      const next = isEnglish() ? 'zh-CN' : 'en';
-      setLanguage(next);
-      try { localStorage.setItem('fullfold-language', next); } catch {}
-    });
-  }
-
-  /* 11. 静默同步 GitHub 最新 Release 链接（页面绝不显示版本号） */
+  /* 10. 静默同步 GitHub 最新 Release 链接（页面绝不显示版本号） */
   const releasePatterns = {
     'mac-arm64': /macos-arm64\.dmg$/i,
     'mac-x64': /macos-x86_64\.dmg$/i,
@@ -716,8 +727,11 @@
   renderGalleryItem(0, 'all');
   renderBench('mac');
   renderFileTab('md');
-  try {
-    if (localStorage.getItem('fullfold-language') === 'en') setLanguage('en');
-  } catch {}
+  refreshHome = () => {
+    syncDemoUi();
+    postDemoLocale();
+    renderGalleryItem(activeGalleryIdx);
+    renderBench(activeBench);
+  };
   hydrateLatestRelease();
 })();

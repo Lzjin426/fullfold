@@ -2,3 +2,5 @@
 # `/privacy.html` is proxied (HTTP 200) to the canonical clean URL `/privacy`,
 # so both URLs serve the page directly without an extension-less redirect.
 /privacy.html /privacy 200
+/faq.html /faq 200
+/changelog.html /changelog 200

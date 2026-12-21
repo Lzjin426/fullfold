@@ -1,0 +1,118 @@
+<!doctype html>
+<html class="docs" lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="canonical" href="https://fullfold.xyz/faq">
+  <title data-en="Fullfold · Frequently asked questions">Fullfold · 常见问题</title>
+  <link rel="icon" type="image/webp" href="assets/fullfold.webp">
+  <script>
+    (function () {
+      try {
+        var root = document.documentElement;
+        if (localStorage.getItem('fullfold-language') === 'en') {
+          root.lang = 'en';
+          root.classList.add('translating');
+        }
+        var t = localStorage.getItem('fullfold-theme');
+        if (t === 'dark' || (!t && matchMedia('(prefers-color-scheme: dark)').matches)) {
+          root.dataset.theme = 'dark';
+        }
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="style.css?v=docs01">
+  <script src="app.js?v=docs01" defer></script>
+</head>
+<body>
+
+
+  <!-- 极简顶栏（与官网首页一致） -->
+  <header class="topbar-wrap">
+    <div class="topbar" id="topbar">
+      <a aria-label="Fullfold" class="brand" href="/">
+        <img src="assets/fullfold.webp" alt="" width="24" height="24">
+        <span>Fullfold</span>
+      </a>
+      <nav class="nav" aria-label="主导航 / Primary navigation">
+        <a href="/faq" aria-current="page" data-en="FAQ">帮助</a>
+        <a href="/changelog" data-en="Changelog">更新日志</a>
+      </nav>
+      <div class="nav-tools">
+        <button class="icon-btn" id="themeToggle" type="button" aria-label="切换深色/浅色模式 / Toggle dark mode" title="切换深色/浅色模式" data-title-en="Toggle dark mode">
+          <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>
+          <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4m11.4-11.4 1.4-1.4"/></svg>
+        </button>
+        <button class="lang-btn" id="langToggle" type="button" aria-label="切换语言 / Switch language">EN</button>
+        <a class="gh-pill" href="https://github.com/Lzjin426/fullfold">GitHub ↗</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="guide">
+    <h1 data-en="Frequently asked questions">常见问题</h1>
+    <div class="questions">
+      <details open>
+        <summary><span data-en="Where are my files stored? Are they uploaded?">图片、剪藏和标注存在哪里？会上传吗？</span></summary>
+        <div class="answer">
+          <p data-en="Everything stays in the library folder you chose. Fullfold never uploads your collection to the cloud or asks you to sign in.">它们都保存在你选的本地资料库文件夹里。Fullfold 不会把收藏上传到云端，也不需要登录。</p>
+          <p data-en="To back up your library, copy the entire folder, including the originals and the item.json files that store your annotations.">备份时，请复制整个资料库，保留原文件和记录标注的 item.json。</p>
+        </div>
+      </details>
+      <details>
+        <summary><span data-en="How do I share a library across Mac and Windows?">Mac 和 Windows 怎么共用一个图库？</span></summary>
+        <div class="answer">
+          <p data-en="Quit Fullfold and move the whole library into a shared sync folder such as iCloud Drive. Set the folder to stay available offline.">退出 Fullfold，把整个资料库移到两台电脑都能访问的同步文件夹，如 iCloud 云盘。将文件设为始终保留在本机。</p>
+          <p data-en="Once syncing finishes, open that library on the other computer. Edit on one device at a time. Quit and let changes sync before switching.">同步完成后，在另一台电脑上打开该资料库。一次只在一台电脑上编辑，换设备前先退出并等同步完成。</p>
+        </div>
+      </details>
+      <details>
+        <summary><span data-en="How do I install the extension in Chrome or Edge?">如何在 Chrome 或 Edge 安装浏览器扩展？</span></summary>
+        <div class="answer">
+          <p data-en="Find Fullfold in the <a href='https://chromewebstore.google.com/search/Fullfold'>Chrome Web Store</a> and add it. In Edge, allow extensions from other stores.">在 <a href='https://chromewebstore.google.com/search/Fullfold'>Chrome 应用商店</a>搜索 Fullfold，选择添加扩展。Edge 需允许来自其他商店的扩展。</p>
+          <p data-en="For offline installation, choose Browser Extension in <a href='/#downloads'>Downloads</a> and unzip the ZIP. On the extensions page, enable Developer mode and select Load unpacked.">无法访问商店？从<a href='/#downloads'>官网下载区</a>选择「浏览器扩展」并解压 ZIP。在扩展管理页开启开发者模式，加载已解压的文件夹。</p>
+          <p data-en="Open the desktop app. If pairing fails, paste the six-digit code from Settings → Browser Extension into the extension.">打开桌面端。若未自动连接，在「设置 → 浏览器扩展」复制六位配对码，粘贴到扩展中。</p>
+        </div>
+      </details>
+      <details>
+        <summary><span data-en="What if macOS says “damaged” or Photos is unavailable?">macOS 提示「已损坏」或无法访问照片怎么办？</span></summary>
+        <div class="answer">
+          <p data-en="Download a fresh copy from <a href='/#downloads'>Fullfold</a> and move it to Applications. Only if you trust the download and still see “damaged”, run this in Terminal.">先从<a href='/#downloads'>官网</a>重新下载并移入「应用程序」。仅在确认来源可信且仍提示「已损坏」时，在终端运行以下命令。</p>
+          <code>xattr -cr /Applications/Fullfold.app</code>
+          <p data-en="For Photos access, go to System Settings → Privacy &amp; Security → Photos, allow Fullfold to view the photos you want, then return to the app.">无法查看照片时，打开「系统设置 → 隐私与安全性 → 照片」，允许 Fullfold 访问需要的照片，再返回应用。</p>
+        </div>
+      </details>
+      <details>
+        <summary><span data-en="How do I recover a library after an update or sync?">升级或同步后，图库打不开或内容不全怎么办？</span></summary>
+        <div class="answer">
+          <p data-en="Quit the app, check that syncing and downloads have finished, then back up the entire library. Reopen the original folder and let the index rebuild.">先退出应用，确认同步完成、原文件已下载，再备份整个资料库。重新打开原来的资料库文件夹，等待索引重建。</p>
+          <p data-en="Rebuilding the index cannot recover missing originals or item.json files. Restore those from a backup or your sync provider’s version history.">索引可以重建，但无法找回丢失的原文件或 item.json。若文件缺失，请从备份或网盘版本历史恢复。</p>
+        </div>
+      </details>
+      <details>
+        <summary><span data-en="How do I report a problem or suggest a feature?">在哪里反馈问题或提出建议？</span></summary>
+        <div class="answer">
+          <p data-en="If available, open Settings → Feedback. Describe what you did, what you expected and what happened. You can also post on <a href='https://github.com/Lzjin426/fullfold/issues'>GitHub Issues</a>. Remove private details before posting publicly.">若设置中有「意见反馈」，请在此描述操作步骤、预期结果和实际情况。若没有该入口，可在 <a href='https://github.com/Lzjin426/fullfold/issues'>GitHub Issues</a> 公开讨论，请先隐去私人信息。</p>
+        </div>
+      </details>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <a class="brand" href="/"><img src="assets/fullfold.webp" alt="" width="24" height="24"><span>Fullfold</span></a>
+      <div class="footer-links">
+        <a href="https://github.com/Lzjin426/fullfold/blob/main/LICENSE">GPLv3</a>
+        <a href="https://github.com/Lzjin426/fullfold/blob/main/docs/PERFORMANCE-BENCH.md" data-en="Benchmarks">实测报告</a>
+        <a href="https://github.com/Lzjin426/fullfold/releases" data-en="Releases">全部版本</a>
+        <a href="https://github.com/Lzjin426/fullfold">GitHub ↗</a>
+        <a href="/faq" aria-current="page" data-en="FAQ">帮助</a>
+        <a href="/changelog" data-en="Changelog">更新日志</a>
+        <a href="/privacy" data-en="Privacy">隐私政策</a>
+        <a href="/" data-en="Home">返回首页</a>
+      </div>
+    </div>
+  </footer>
+
+</body>
+</html>
