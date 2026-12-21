@@ -579,6 +579,41 @@ def _wheel_command(step: Step, last_pointer: tuple[float, float] | None) -> str 
         target = f"{last_pointer[0]:g} {last_pointer[1]:g}"
     return f"scroll {target} {dx:g} {dy:g} pixel"
 
+def is_graceful_exit_step(step: Step) -> bool:
+    """是否显式表达了优雅退出期望：quit 命令或 cmd/secondary-q 快捷键。"""
+    if step.op == "quit":
+        return True
+    if step.op != "key" or not step.driver:
+        return False
+    prefix = "key "
+    if not step.driver.startswith(prefix):
+        return False
+    for token in step.driver[len(prefix):].split():
+        parts = token.split("->", 1)[0].lower().split("-")
+        if len(parts) < 2 or parts[-1] != "q":
+            continue
+        if set(parts[:-1]) <= {"cmd", "super", "win", "secondary"}:
+            return True
+    return False
+
+def run_failure_reason(
+    records: list[dict],
+    process_failed: bool,
+    killed: bool,
+    process_exit_code: int | None,
+) -> str | None:
+    """真实运行结束后的失败判定；`killed=true`（含优雅退出后仍被强杀）一定算失败。"""
+    if killed:
+        return "进程未在期望的优雅退出（quit / cmd-q）后自行结束，已被测试脚手架强制终止（killed=true）"
+    if process_failed:
+        return "驱动步骤无应答或进程提前退出"
+    if process_exit_code != 0:
+        return f"进程未以正常退出码结束（exit_code={process_exit_code}）"
+    failed = sum(1 for record in records if not record.get("ok"))
+    if failed:
+        return f"{failed} 个步骤返回 ok:false"
+    return None
+
 def execute_steps(steps: list[Step], dp: DriverProcess, out_dir: Path,
                   timeout: float) -> tuple[list[dict], bool]:
     records: list[dict] = []
@@ -662,8 +697,8 @@ def run_scenario(args: argparse.Namespace) -> int:
     if not scenario.is_file():
         raise HarnessError(f"找不到剧本文件：{scenario}")
     steps = parse_plan(scenario.read_text(encoding="utf-8"))
-    if not any(step.quit for step in steps):
-        raise PlanError("剧本缺少 quit；真实运行需要显式 quit 以保证应用退出")
+    if not any(is_graceful_exit_step(step) for step in steps):
+        raise PlanError("剧本缺少 quit（或 key cmd-q / secondary-q）；真实运行需要显式优雅退出以保证应用退出")
     caps = platform_capabilities()
     guard = launch_guard(sys.platform, args.allow_focus_steal)
     out_dir = Path(args.out).resolve() if args.out else default_out_dir(scenario)
@@ -692,6 +727,8 @@ def run_scenario(args: argparse.Namespace) -> int:
     }
     dp: DriverProcess | None = None
     exit_code = 0
+    records: list[dict] = []
+    process_failed = False
     try:
         library = prepare_library(work, source_kind, source_path)
         env = isolated_env(work, library, devtools=args.devtools, driver_size=args.driver_size)
@@ -709,21 +746,29 @@ def run_scenario(args: argparse.Namespace) -> int:
             print_step_record(record)
         report["steps"] = records
         report["pointers_after"] = sample_pointers()
-        if process_failed or any(not record.get("ok") for record in records):
-            exit_code = 1
     finally:
         if dp is not None:
             report["killed"] = dp.stop()
             report["exit_code"] = dp.proc.poll()
             report["stderr"] = dp.stderr_lines[-80:]
+            failure = run_failure_reason(
+                records, process_failed, report["killed"], report["exit_code"]
+            )
+            if failure is not None:
+                exit_code = 1
+                report["failure"] = failure
+                print(f"失败：{failure}", file=sys.stderr, flush=True)
         report["finished_at"] = datetime.now(timezone.utc).isoformat()
         report_path = out_dir / "report.json"
         try:
             report_path.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n",
                                    encoding="utf-8")
             if not args.quiet:
-                print(json.dumps({"event": "report", "path": str(report_path),
-                                  "exit_code": exit_code}, ensure_ascii=False), flush=True)
+                event = {"event": "report", "path": str(report_path),
+                         "exit_code": exit_code}
+                if "failure" in report:
+                    event["failure"] = report["failure"]
+                print(json.dumps(event, ensure_ascii=False), flush=True)
         except OSError:
             pass
         if args.keep_work:
