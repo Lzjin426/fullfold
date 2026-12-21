@@ -1048,11 +1048,13 @@ fn article_payload_normalized(spec: &ArticleSpec, base: &str) -> CapturePayload 
 
 /// 把本地生成的 mp4 挂到已入库的视频条目上（与视频下载完成后的落盘语义一致）。
 fn attach_local_video(lib: &Fullfold, id: &str, mp4: &[u8]) -> Result<()> {
+    let _guard = lib.write_guard()?;
     let located = lib.locate(id)?;
     let mut item = crate::model::read_item_json(&located.dir)?;
     let files = located.dir.join("files");
     std::fs::create_dir_all(&files)?;
     let path = files.join("original.mp4");
+    let was_dirty = lib.mark_dirty()?;
     atomic_write(&path, mp4)?;
     let sha256 = hex_lower(&Sha256::digest(mp4));
     item.schema_version = crate::model::VIDEO_ITEM_SCHEMA_VERSION.max(item.schema_version);
@@ -1063,8 +1065,6 @@ fn attach_local_video(lib: &Fullfold, id: &str, mp4: &[u8]) -> Result<()> {
     item.duration_ms = 10_000;
     item.width = 640;
     item.height = 360;
-    let _guard = lib.write_guard()?;
-    let was_dirty = lib.mark_dirty()?;
     crate::model::write_item_json(&located.dir, &item)?;
     lib.db()?.update_fields(&item, false)?;
     lib.finish_mutation(was_dirty)?;

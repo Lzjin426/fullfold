@@ -13,7 +13,7 @@ use crate::api::{
 };
 use crate::article;
 use crate::clip_images::{ArticleImageSlot, article_image_slots};
-use crate::model::{ItemJson, LibraryJson, read_item_json};
+use crate::model::{ItemJson, LibraryJson, MAX_ITEM_SCHEMA_VERSION, read_item_json};
 use crate::color::{self, classify_hex};
 use crate::util::{normalize_tags, now_ms, rfc3339_to_ms};
 
@@ -71,6 +71,7 @@ impl Index {
             |row| row.get(0),
         ).optional()?;
         let index = Self { conn };
+        index.ensure_item_schema_supported()?;
         if version.as_deref() == Some(SCHEMA_VERSION) && !index.is_dirty()? {
             Ok(Some(index))
         } else {
@@ -98,6 +99,14 @@ impl Index {
              PRAGMA temp_store=MEMORY;",
         )?;
         let mut index = Self { conn };
+        let has_meta: bool = index.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='meta')",
+            [],
+            |row| row.get(0),
+        )?;
+        if has_meta {
+            index.ensure_item_schema_supported()?;
+        }
         index.init_schema()?;
         Ok((index, existed))
     }
@@ -395,6 +404,26 @@ impl Index {
         Ok(())
     }
 
+    pub(crate) fn ensure_item_schema_supported(&self) -> Result<()> {
+        let version: Option<String> = self.conn.query_row(
+            "SELECT value FROM meta WHERE key='max_item_schema_version'",
+            [],
+            |row| row.get(0),
+        ).optional()?;
+        let Some(version) = version else {
+            return Ok(());
+        };
+        let version = version.parse::<u64>().map_err(|error| {
+            CoreError::Corrupt(format!("索引条目 schema 标记无效：{error}"))
+        })?;
+        if version > u64::from(MAX_ITEM_SCHEMA_VERSION) {
+            return Err(CoreError::Unsupported(format!(
+                "资料库条目 schema_version={version}，当前最高支持 {MAX_ITEM_SCHEMA_VERSION}"
+            )));
+        }
+        Ok(())
+    }
+
     /// 全量重建；`progress` 每写入一条调用一次，返回写入失败的条数。
     ///
     /// 正文副表不随重建同步写入：清空并标记待回填，由后台分批补，
@@ -457,6 +486,9 @@ impl Index {
             "INSERT OR REPLACE INTO meta(key, value) VALUES('body_backfill_cursor', '0')",
             [],
         )?;
+        if let Some(version) = items.iter().map(|entry| entry.item.schema_version).max() {
+            record_item_schema(&tx, version)?;
+        }
         tx.commit()?;
         Ok(failed)
     }
@@ -836,6 +868,7 @@ impl Index {
             let mut inserter = ItemInserter::new(&tx);
             inserter.insert(item, trashed, &text, article_text)?;
         }
+        record_item_schema(&tx, item.schema_version)?;
         tx.commit()?;
         Ok(())
     }
@@ -997,6 +1030,7 @@ impl Index {
         replace_item_sources(&tx, &item.id, &item.sources)?;
         tx.execute("DELETE FROM items_fts WHERE id=?1", params![item.id])?;
         insert_fts(&tx, &item.id, &search)?;
+        record_item_schema(&tx, item.schema_version)?;
         tx.commit()?;
         Ok(())
     }
@@ -2356,6 +2390,16 @@ pub(crate) fn scan(root: &Path) -> ScanOutcome {
     }
 
     ScanOutcome { items, failed }
+}
+
+fn record_item_schema(conn: &Connection, version: u32) -> Result<()> {
+    conn.execute(
+        "INSERT INTO meta(key, value) VALUES('max_item_schema_version', ?1)
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value
+         WHERE CAST(meta.value AS INTEGER) < CAST(excluded.value AS INTEGER)",
+        params![version],
+    )?;
+    Ok(())
 }
 
 impl From<rusqlite::Error> for CoreError {

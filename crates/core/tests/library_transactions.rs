@@ -1,10 +1,15 @@
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
-use std::sync::Barrier;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Barrier, mpsc};
 use std::time::{Duration, SystemTime};
 
-use fullfold_core::{Backend, CoreError, Fullfold, ScopeFilter, meta_dir, staging_dir};
+use fullfold_core::video::{VideoClippingRequest, VideoDownloadOptions, VideoError, VideoToolset};
+use fullfold_core::{
+    Backend, CaptureArticle, CaptureKind, CapturePayload, CaptureSource, CoreError, Fullfold,
+    Patch, ScopeFilter, meta_dir, staging_dir,
+};
+use rusqlite::Connection;
 use serde_json::{Value, json};
 use tempfile::tempdir;
 
@@ -14,6 +19,258 @@ fn metadata(root: &Path) -> PathBuf {
 
 fn read_metadata(root: &Path) -> Value {
     serde_json::from_slice(&fs::read(metadata(root)).unwrap()).unwrap()
+}
+
+fn capture_article(backend: &Fullfold, folders: Vec<String>) -> String {
+    backend
+        .save_capture(
+            &CapturePayload {
+                kind: CaptureKind::Article,
+                source: CaptureSource {
+                    url: "https://example.com/article".into(),
+                    title: "Transaction fixture".into(),
+                    ..Default::default()
+                },
+                article: Some(CaptureArticle {
+                    markdown: "# Transaction fixture\n\nFixture text.".into(),
+                    ..Default::default()
+                }),
+                tags: vec!["remove-me".into()],
+                folders,
+                ..Default::default()
+            },
+            &mut |_| {},
+        )
+        .unwrap()
+        .items
+        .remove(0)
+}
+
+fn capture_video(backend: &Fullfold) -> (String, VideoClippingRequest) {
+    let request = VideoClippingRequest {
+        page_url: "https://example.com/video".into(),
+        captured_at: Some("2026-10-01T00:00:00Z".into()),
+        ..Default::default()
+    };
+    let entry = backend.save_video_clipping(&request).unwrap();
+    assert!(!entry.duplicate);
+    (entry.id, request)
+}
+
+#[test]
+fn item_edits_and_reference_cleanup_share_the_disk_lock() {
+    let root = tempdir().unwrap();
+    let first = Fullfold::open(root.path()).unwrap();
+    let folder = first
+        .create_folder_in("Clips", None, ScopeFilter::Clips)
+        .unwrap();
+    let id = capture_article(&first, vec![folder.id.clone()]);
+    let second = Fullfold::open(root.path()).unwrap();
+    let lock = File::options()
+        .write(true)
+        .open(meta_dir(root.path()).join("library.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    let (started, starting) = mpsc::channel();
+    let (complete, completed) = mpsc::channel();
+    let edit_id = id.clone();
+    let edit = std::thread::spawn(move || {
+        started.send(()).unwrap();
+        complete
+            .send(second.patch(
+                &edit_id,
+                &Patch {
+                    note: Some("Concurrent note".into()),
+                    add_tags: vec!["keep-me".into()],
+                    ..Default::default()
+                },
+            ))
+            .unwrap();
+    });
+    starting.recv_timeout(Duration::from_secs(5)).unwrap();
+    let bypassed_lock = completed.recv_timeout(Duration::from_millis(250)).is_ok();
+    drop(lock);
+    first.delete_folder(&folder.id).unwrap();
+    first.delete_tag("remove-me", ScopeFilter::Clips).unwrap();
+    assert!(!bypassed_lock, "item edit bypassed the library disk lock");
+    completed
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap()
+        .unwrap();
+    edit.join().unwrap();
+    let item = first.item(&id).unwrap();
+    assert_eq!(item.note, "Concurrent note");
+    assert_eq!(item.tags, ["keep-me"]);
+    assert!(item.folders.is_empty());
+}
+
+#[test]
+fn failed_folder_cleanup_is_retried_and_survives_reopening() {
+    for reopen in [false, true] {
+        let root = tempdir().unwrap();
+        let backend = Fullfold::open(root.path()).unwrap();
+        let folder = backend
+            .create_folder_in("Parent", None, ScopeFilter::Clips)
+            .unwrap();
+        let child = backend.create_folder("Child", Some(&folder.id)).unwrap();
+        let id = capture_article(&backend, vec![child.id.clone()]);
+        let original = backend.original_path(&id).unwrap();
+        let path = original
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("item.json");
+        let before = fs::read(&path).unwrap();
+        // 把目标变成目录，模拟清理时条目暂不可读写，兼容 Windows 和 Unix。
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(backend.delete_folder(&folder.id).is_err());
+        let disk = read_metadata(root.path());
+        assert_eq!(disk["folders"], json!([]));
+        assert_eq!(
+            disk["pending_folder_cleanup"][&folder.id]["folders"],
+            json!([folder.id, child.id])
+        );
+        fs::remove_dir(&path).unwrap();
+        fs::write(&path, before).unwrap();
+        let backend = if reopen {
+            drop(backend);
+            Fullfold::open(root.path()).unwrap()
+        } else {
+            backend.delete_folder(&folder.id).unwrap();
+            backend
+        };
+        assert!(
+            read_metadata(root.path())
+                .get("pending_folder_cleanup")
+                .is_none()
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap()["folders"],
+            json!([])
+        );
+        assert_eq!(backend.counts().unwrap().uncategorized, 1);
+        backend.rescan(&mut |_| {}).unwrap();
+        assert_eq!(backend.counts().unwrap().uncategorized, 1);
+        assert!(backend.item(&id).unwrap().folders.is_empty());
+        assert!(original.is_file());
+    }
+}
+
+#[test]
+fn read_only_force_download_never_touches_the_library() {
+    let root = tempdir().unwrap();
+    let backend = Fullfold::open(root.path()).unwrap();
+    let (id, _) = capture_video(&backend);
+    let dir = root.path().join("2026").join("2026-10").join(&id);
+    let video = dir.join("files").join("original.mp4");
+    fs::write(&video, b"existing video bytes").unwrap();
+    let item_json = fs::read(dir.join("item.json")).unwrap();
+    let readonly = Fullfold::open_read_only(root.path()).unwrap();
+    let tools = VideoToolset {
+        yt_dlp: root.path().join("unused"),
+        ffmpeg: root.path().join("unused"),
+    };
+    let result = readonly.download_video_at(
+        &id,
+        "v0",
+        &tools,
+        &VideoDownloadOptions {
+            force: true,
+            ..Default::default()
+        },
+        &AtomicBool::new(false),
+        &mut |_| panic!("read-only download started"),
+    );
+    assert!(matches!(result, Err(VideoError::Unsupported(detail)) if detail.contains("只读")));
+    assert_eq!(fs::read(video).unwrap(), b"existing video bytes");
+    assert_eq!(fs::read(dir.join("item.json")).unwrap(), item_json);
+    assert_eq!(fs::read_dir(dir.join("files")).unwrap().count(), 1);
+}
+
+#[test]
+fn duplicate_video_capture_merges_folder_and_tag_without_hanging() {
+    let root = tempdir().unwrap();
+    let backend = Fullfold::open(root.path()).unwrap();
+    let (id, mut request) = capture_video(&backend);
+    let folder = backend
+        .create_folder_in("Videos", None, ScopeFilter::Clips)
+        .unwrap();
+    request.tags = vec!["second-save".into()];
+    request.folders = vec![folder.id.clone()];
+    let (complete, completed) = mpsc::channel();
+    std::thread::spawn(move || {
+        complete
+            .send(backend.save_video_clipping(&request))
+            .unwrap();
+    });
+    let duplicate = completed
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap()
+        .unwrap();
+    assert!(duplicate.duplicate);
+    assert_eq!(duplicate.id, id);
+    let item = Fullfold::open_read_only(root.path())
+        .unwrap()
+        .item(&id)
+        .unwrap();
+    assert_eq!(item.tags, ["second-save"]);
+    assert_eq!(item.folders, [folder.id]);
+}
+
+#[test]
+fn clean_index_checks_the_item_schema_high_water_mark_on_both_open_paths() {
+    let root = tempdir().unwrap();
+    let backend = Fullfold::open(root.path()).unwrap();
+    let (id, _) = capture_video(&backend);
+    backend.rescan(&mut |_| {}).unwrap();
+    drop(backend);
+    let index = Connection::open(meta_dir(root.path()).join("index.db")).unwrap();
+    let marker: String = index
+        .query_row(
+            "SELECT value FROM meta WHERE key='max_item_schema_version'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(marker, "2");
+    assert!(Fullfold::open_read_only(root.path()).is_ok());
+    assert!(Fullfold::open(root.path()).is_ok());
+    let path = root
+        .path()
+        .join("2026")
+        .join("2026-10")
+        .join(id)
+        .join("item.json");
+    let mut item: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    item["schema_version"] = json!(u32::MAX);
+    let future = serde_json::to_vec(&item).unwrap();
+    fs::write(&path, &future).unwrap();
+    index
+        .execute(
+            "UPDATE meta SET value=?1 WHERE key='max_item_schema_version'",
+            [u32::MAX.to_string()],
+        )
+        .unwrap();
+    let mut dirty = index
+        .prepare("SELECT value FROM meta WHERE key='dirty'")
+        .unwrap();
+    assert_eq!(
+        dirty.query_row([], |row| row.get::<_, String>(0)).unwrap(),
+        "0"
+    );
+    let library = fs::read(metadata(root.path())).unwrap();
+    assert!(matches!(
+        Fullfold::open_read_only(root.path()),
+        Err(CoreError::Unsupported(_))
+    ));
+    assert!(matches!(
+        Fullfold::open(root.path()),
+        Err(CoreError::Unsupported(_))
+    ));
+    assert_eq!(fs::read(path).unwrap(), future);
+    assert_eq!(fs::read(metadata(root.path())).unwrap(), library);
 }
 
 #[test]

@@ -21,8 +21,7 @@ impl<'a> LibraryTxn<'a> {
         root: &Path,
         name: Option<&str>,
     ) -> Result<(LibraryJson, Option<Self>)> {
-        // Hot-open an older library without creating a lock until a writer needs it.
-        // New libraries always publish library.json after creating the lock.
+        // 打开旧库时保留磁盘布局，直到首次事务改写真相源。
         match read_library(path) {
             Ok(library) if !path.with_file_name(LOCK_FILE).try_exists()? => {
                 return Ok((library, None));
@@ -54,15 +53,20 @@ impl<'a> LibraryTxn<'a> {
         }
     }
 
+    pub(crate) fn read(&self, seen: &LibraryJson) -> Result<LibraryJson> {
+        let disk = read_library(self.path)?;
+        if disk.id != seen.id || disk.revision < seen.revision {
+            return Err(conflict("图库标识已变更或磁盘版本已回退，请重新打开图库"));
+        }
+        Ok(disk)
+    }
+
     pub(crate) fn update<T>(
         &self,
         seen: &mut LibraryJson,
         edit: impl FnOnce(&LibraryJson, &mut LibraryJson) -> Result<T>,
     ) -> Result<T> {
-        let disk = read_library(self.path)?;
-        if disk.id != seen.id || disk.revision < seen.revision {
-            return Err(conflict("图库标识已变更或磁盘版本已回退，请重新打开图库"));
-        }
+        let disk = self.read(seen)?;
         let mut next = disk.clone();
         let result = match edit(seen, &mut next) {
             Ok(result) => result,

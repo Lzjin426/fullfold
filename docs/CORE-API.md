@@ -13,14 +13,14 @@
 ## 硬性不变量
 
 - 所有方法阻塞；界面层负责放到后台线程，渲染线程不得直接 `import` 或 `thumbnail`。
-- 写盘一律「临时文件 → fsync → 原子改名」；同一图库的写操作经单写锁串行化。
+- 写盘一律「临时文件 → fsync → 原子改名」。同一图库的条目读改写与元数据提交共用 `library.lock`，持锁后重读所需的磁盘状态。
 - `Fullfold::open_read_only` 打开已有图库，跳过条目迁移和暂存回收。查询复用可用的磁盘索引，必要时重建内存索引。`Fullfold::open` 和 `open_named` 支持写入和维护，`open_named` 的名称仅用于初始化。
-- `library.json` 经图库内独占文件锁串行提交。修改从磁盘最新版本重放，冲突由 `CoreError::Locked` 报告。旧文件的 `revision` 缺省为 0，每次实际提交递增。
+- `library.json` 的修改从磁盘最新版本重放，冲突由 `CoreError::Locked` 报告。旧文件的 `revision` 缺省为 0，每次实际提交递增。文件夹删除同时登记待清理引用，条目及索引清理完成后移除登记。重试删除或维护打开可继续清理。
 - 缩略图 `px` 只接受 256 / 512 / 1024，其它值就近取整；同一张图并发请求需串行化。
 - 图片按 SHA-256 去重，重复导入只计入 duplicates；导入/捕获失败不中断整批。
 - SVG/TIFF/BMP/ICO 入库保留原文件（数据真相源），另生成 `files/render.png` 派生图；缩略图与灯箱优先用派生图（`preview_path`），复制/导出/外部打开始终用 `original_path`。AVIF/HEIC 本地导入返回 `Unsupported`（“AVIF/HEIC 暂不支持，请转为 PNG/JPG 导入”）。
 - 错误统一 `CoreError`：`NotFound` / `Io` / `Unsupported` / `Corrupt` / `Locked`，界面只按这五类提示。
-- 条目 schema：图片/文章写 `schema_version = 1`；视频剪藏写 `schema_version = 2`（字段全部可选，旧库历史视频可直接读取）；更高版本必须拒读而不是误当低版本条目。
+- 条目 schema：图片和文章写 `schema_version = 1`，视频剪藏写 `schema_version = 2`。扫描和索引写入记录已见的最高条目版本，只读与维护打开均拒绝超出支持范围的标记。旧索引无标记时兼容打开。绕过 Fullfold 写入的未来版本条目由条目读取或下次扫描发现。
 - 正文图片尺寸：凡落盘并进入正文映射的图片（含封面）都必须写入 `inline_images` 的真实宽高；阅读器只按该表预留版位。普通 PNG 封面与正文共用既有内容校验命名 `files/inline/<sha8>.png`（`item.cover` 指向同一文件，不重复保存字节）；派生格式封面仍保留 `files/cover.<ext>` 原件与 `files/cover.png` 预览。旧库布局零迁移。
 - 视频剪藏：`kind = "video"` 归入剪藏空间（`ScopeFilter::Clips` 同时含文章与视频；`Gallery` 仍只含图片；`None` 三种都含）。真相源是 `item.json` 的 `videos[]`（`ItemVideo`，`schema_version = 2` 不变）：每条视频自带 `page_url` / `media_url` / `platform` / 专属封面 `files/videos/<vid>.<ext>` 与播放文件 `files/videos/<vid>.mp4`；视频封面与 `item.cover` 彻底解耦（文章没有配图封面时才复制一份到 `files/cover.*` 供列表卡片）。没有 `videos` 的旧条目由 `Item::effective_videos` 自动合成 `v0`，沿用 `files/original.mp4` 兼容槽，零迁移。秒存只写封面与元数据，绝不触发视频下载；按视频下载走 `download_video_at`（`video/mod.rs::download_item_video` 为无界面入口）。下载在 `crates/core/src/video/`：直链优先（无后缀也认，失败回退 `page_url` 给单进程 yt-dlp）、最多一次编码探测、能直放不转码；引擎固定版本与 SHA-256 内嵌在 `video/manifest.rs`。合规：手动单条、不追更、DRM/VIP 明确拒绝、失败退避重试。
 - 视频登录态：桥侧 `POST /v1/video/session-cookies` 同时接受结构化 `cookies[]`（首选，≤128 条、请求体 ≤64 KiB）与旧 `cookie_header`；会话只在内存、按平台 30 分钟过期。交给 yt-dlp 时写 `0600` 临时 Netscape `cookies.txt`（`--cookies`，禁止 `--add-header Cookie:`），守卫 `Drop` 零覆写并删除，创建时清理 2 小时以上孤儿文件；直链 HTTP 下载按每跳 URL 的 host/path/HTTPS 重新筛选 Cookie，绝不跨域泄露。

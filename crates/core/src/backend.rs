@@ -27,7 +27,7 @@ use crate::library_txn::{
 };
 use crate::meta;
 use crate::model::{
-    FolderRecord, ItemJson, LibraryJson, canonical_dir, read_item_json, read_library,
+    FolderRecord, ItemJson, LibraryJson, PendingFolderCleanup, canonical_dir, read_item_json, read_library,
     set_deleted_at, write_item_json,
 };
 use crate::palette;
@@ -41,6 +41,11 @@ use crate::util::{
 
 mod adopt_image;
 mod clip_images;
+
+pub(crate) struct WriteTxn<'a> {
+    disk: LibraryTxn<'a>,
+    _local: MutexGuard<'a, ()>,
+}
 
 /// Fullfold 核心库实例。
 pub struct Fullfold {
@@ -77,46 +82,71 @@ impl Fullfold {
         let meta = meta_dir(&root);
         let library_path = meta.join("library.json");
         let index_path = meta.join("index.db");
-        let (library, index) = if read_only {
+        let (library, index, txn, existed) = if read_only {
             let library = read_library(&library_path)?;
             let index = match Index::open_current_read_only(&index_path) {
                 Ok(Some(index)) => index,
+                Err(error @ CoreError::Unsupported(_)) => return Err(error),
                 _ => {
                     let mut index = Index::in_memory()?;
                     Self::rebuild_open_index(&root, &mut index)?;
                     index
                 }
             };
-            (library, index)
+            (library, index, None, true)
         } else {
             fs::create_dir_all(&meta)?;
-            let (library, _txn) = LibraryTxn::open_existing_or_initialize(&library_path, &root, name)?;
+            let (library, txn) = LibraryTxn::open_existing_or_initialize(&library_path, &root, name)?;
+            let (index, existed) = Index::open(&index_path)?;
             fs::create_dir_all(meta.join("cache").join("thumbs"))?;
             fs::create_dir_all(meta.join("trash"))?;
             staging::recover(&meta)?;
-            let (mut index, existed) = Index::open(&index_path)?;
-            if !existed || index.is_dirty()? {
-                Self::rebuild_open_index(&root, &mut index)?;
-            }
-            // 旧版拆分的「静态图 + 伴生 MOV」两条素材自动合并为一条实况（迁移前备份索引）。
-            let live_candidates = index.live_photo_candidates()?;
-            if crate::live_photo::migrate_split_live_photos(&root, &live_candidates)? > 0 {
-                Self::rebuild_open_index(&root, &mut index)?;
-            }
-            (library, index)
+            (library, index, txn, existed)
         };
 
-        Ok(Self {
+        let backend = Self {
             root,
             meta_dir: meta,
-            library_path,
+            library_path: library_path.clone(),
             read_only,
             library_id: library.id.clone(),
             library: RwLock::new(library),
             index: Mutex::new(index),
             write_lock: Mutex::new(()),
             unreadable_retry_cursor: Mutex::new(None),
-        })
+        };
+        if !read_only {
+            // 恢复引用前保留当前索引位置，即使前次清理失败已将索引标记为脏。
+            if let Some(txn) = &txn {
+                backend.complete_folder_cleanup(txn, backend.disk_library(txn)?.pending_folder_cleanup)?;
+            } else if !backend.lib()?.pending_folder_cleanup.is_empty() {
+                let txn = LibraryTxn::begin(&library_path)?;
+                backend.complete_folder_cleanup(&txn, backend.disk_library(&txn)?.pending_folder_cleanup)?;
+            }
+            {
+                let mut index = backend.db()?;
+                if !existed || index.is_dirty()? {
+                    Self::rebuild_open_index(&backend.root, &mut index)?;
+                }
+            }
+            let mut candidates = backend.db()?.live_photo_candidates()?;
+            // 无锁文件的旧库只有发现拆分视频时，迁移才可能改动条目。
+            let _migration = if txn.is_none() && candidates.iter().any(|candidate| {
+                candidate.kind == ItemKind::Video
+                    && crate::live_photo::legacy_live_video_local_id(&candidate.source_path).is_some()
+            }) {
+                let guard = backend.write_guard()?;
+                candidates = backend.db()?.live_photo_candidates()?;
+                Some(guard)
+            } else {
+                None
+            };
+            // 旧版拆分的「静态图 + 伴生 MOV」两条素材自动合并为一条实况。
+            if crate::live_photo::migrate_split_live_photos(&backend.root, &candidates)? > 0 {
+                Self::rebuild_open_index(&backend.root, &mut *backend.db()?)?;
+            }
+        }
+        Ok(backend)
     }
 
     fn rebuild_open_index(root: &Path, index: &mut Index) -> Result<()> {
@@ -142,13 +172,22 @@ impl Fullfold {
             .map_err(|_| CoreError::Locked("索引锁被污染".to_string()))
     }
 
-    pub(crate) fn write_guard(&self) -> Result<MutexGuard<'_, ()>> {
+    pub(crate) fn ensure_writable(&self) -> Result<()> {
         if self.read_only {
             return Err(CoreError::Unsupported("图库以只读模式打开".to_string()));
         }
-        self.write_lock
+        Ok(())
+    }
+
+    // 全部图库写入口按同一顺序加锁：实例写锁 → library.lock → library / index。
+    pub(crate) fn write_guard(&self) -> Result<WriteTxn<'_>> {
+        self.ensure_writable()?;
+        let local = self.write_lock
             .lock()
-            .map_err(|_| CoreError::Locked("写锁被污染".to_string()))
+            .map_err(|_| CoreError::Locked("写锁被污染".to_string()))?;
+        let disk = LibraryTxn::begin(&self.library_path)?;
+        self.db()?.ensure_item_schema_supported()?;
+        Ok(WriteTxn { disk, _local: local })
     }
 
     fn lib(&self) -> Result<RwLockReadGuard<'_, LibraryJson>> {
@@ -168,11 +207,59 @@ impl Fullfold {
         txn.update(&mut seen, edit)
     }
 
-    fn edit_library<T>(
+    fn disk_library(&self, txn: &LibraryTxn<'_>) -> Result<LibraryJson> {
+        let seen = self.lib()?;
+        txn.read(&seen)
+    }
+
+    fn complete_folder_cleanup(
         &self,
-        edit: impl FnOnce(&LibraryJson, &mut LibraryJson) -> Result<T>,
-    ) -> Result<T> {
-        self.update_library(&LibraryTxn::begin(&self.library_path)?, edit)
+        txn: &LibraryTxn<'_>,
+        pending: std::collections::BTreeMap<FolderId, PendingFolderCleanup>,
+    ) -> Result<()> {
+        for (id, cleanup) in pending {
+            let was_dirty = self.mark_dirty()?;
+            let mut missing_index_row = false;
+            for (item_id, added_at) in cleanup.items {
+                if !item_id.starts_with("cap_")
+                    || Path::new(&item_id).file_name().and_then(|name| name.to_str()) != Some(&item_id)
+                {
+                    return Err(CoreError::Corrupt(format!("待清理条目 ID 无效：{item_id}")));
+                }
+                let indexed = self.db()?.row(&item_id)?.is_some();
+                let canonical = item_dir(&self.root, added_at, &item_id);
+                let trash = self.meta_dir.join("trash").join(&item_id);
+                let (dir, trashed) = if canonical.join("item.json").try_exists()? {
+                    (canonical, false)
+                } else if trash.join("item.json").try_exists()? {
+                    (trash, true)
+                } else if !indexed {
+                    // 另一个写事务已经永久删除该条目。
+                    continue;
+                } else {
+                    return Err(CoreError::NotFound(format!("待清理条目 {item_id}")));
+                };
+                let mut item = read_item_json(&dir)?;
+                let before = item.folders.len();
+                item.folders.retain(|folder| !cleanup.folders.contains(folder));
+                if before != item.folders.len() {
+                    write_item_json(&dir, &item)?;
+                }
+                if indexed {
+                    self.db()?.update_fields(&item, trashed)?;
+                } else {
+                    // 索引刚被移除或重建。维护打开会从修复后的条目补回索引。
+                    missing_index_row = true;
+                }
+            }
+            self.db()?.remove_folder_assignments(&cleanup.folders)?;
+            self.update_library(txn, |_, next| {
+                next.pending_folder_cleanup.remove(&id);
+                Ok(())
+            })?;
+            self.finish_mutation(was_dirty || missing_index_row)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn locate(&self, id: &str) -> Result<Located> {
@@ -284,7 +371,11 @@ impl Fullfold {
         if folders.is_empty() {
             return Ok(Vec::new());
         }
-        let library = self.lib()?;
+        let seen = self.lib()?;
+        let library = read_library(&self.library_path)?;
+        if library.id != seen.id || library.revision < seen.revision {
+            return Err(CoreError::Locked("图库元数据冲突，请重新打开图库".to_string()));
+        }
         let mut out = Vec::new();
         for id in folders {
             if library.folder(id).is_some() && !out.contains(id) {
@@ -993,6 +1084,7 @@ impl Backend for Fullfold {
         payload: &CapturePayload,
         progress: &mut dyn FnMut(ImportProgress),
     ) -> Result<CaptureReport> {
+        self.ensure_writable()?;
         let max_images = if payload.kind == CaptureKind::Article {
             capture::MAX_ARTICLE_IMAGES
         } else {
@@ -1029,13 +1121,15 @@ impl Backend for Fullfold {
             // 补图/换快照流程（重复说明正文没变，只是补上次没抓到的资源）。
             let source_url_norm = article::normalize_url(Some(payload.source.url.trim()));
             let markdown_sha = hex_lower(&Sha256::digest(article.markdown.as_bytes()));
+            let guard = self.write_guard()?;
             let duplicate = self
                 .db()?
                 .find_article_duplicate(&source_url_norm, &markdown_sha)?;
             if let Some(existing) = duplicate
                 && !payload.refresh
             {
-                self.apply_duplicate_article_meta(&existing, payload)?;
+                self.apply_duplicate_article_meta_locked(&existing, payload)?;
+                drop(guard);
                 let title = {
                     let from_source = payload.source.title.trim();
                     if from_source.is_empty() {
@@ -1075,6 +1169,9 @@ impl Backend for Fullfold {
             let outcome = capture::resolve_image(image, referer.as_deref());
             resolved.insert(key, outcome);
         }
+        if payload.kind == CaptureKind::Article {
+            resolve_video_poster_fallbacks(payload, &mut resolved);
+        }
 
         let _guard = self.write_guard()?;
         let was_dirty = self.mark_dirty()?;
@@ -1104,7 +1201,7 @@ impl Backend for Fullfold {
         cancel: &std::sync::atomic::AtomicBool,
         progress: &mut dyn FnMut(crate::video::VideoDownloadEvent),
     ) -> std::result::Result<crate::video::VideoDownloadSummary, crate::video::VideoError> {
-        // 下载线程不持写锁：先落文件，条目 JSON 与索引只在最后一步短暂持有。
+        // 网络请求和媒体处理在写事务之外，发布时统一更新文件、条目和索引。
         self.download_video_file(id, tools, options, cancel, progress)
     }
 
@@ -1367,8 +1464,8 @@ impl Backend for Fullfold {
     }
 
     fn patch(&self, id: &ItemId, patch: &Patch) -> Result<Item> {
-        let _guard = self.write_guard()?;
-        let library = self.lib()?;
+        let guard = self.write_guard()?;
+        let library = self.disk_library(&guard.disk)?;
         self.patch_one(id, patch, &library)
     }
 
@@ -1377,8 +1474,8 @@ impl Backend for Fullfold {
     }
 
     fn patch_many(&self, ids: &[ItemId], patch: &Patch) -> Result<()> {
-        let _guard = self.write_guard()?;
-        let library = self.lib()?;
+        let guard = self.write_guard()?;
+        let library = self.disk_library(&guard.disk)?;
         for id in ids {
             self.patch_one(id, patch, &library)?;
         }
@@ -1543,12 +1640,12 @@ impl Backend for Fullfold {
     }
 
     fn create_tag(&self, name: &str, scope: ScopeFilter) -> Result<String> {
-        let _guard = self.write_guard()?;
+        let guard = self.write_guard()?;
         let normalized = normalize_tags(&[name.trim_start_matches('#').to_string()])
             .into_iter()
             .next()
             .ok_or_else(|| CoreError::Unsupported("标签名不能为空".to_string()))?;
-        self.edit_library(|seen, next| {
+        self.update_library(&guard.disk, |seen, next| {
             if !check_tag_membership(seen, next, scope, &normalized, true)? {
                 let list = next.tags_mut_for_scope(scope);
                 list.push(normalized.clone());
@@ -1560,7 +1657,7 @@ impl Backend for Fullfold {
     }
 
     fn delete_tag(&self, name: &str, scope: ScopeFilter) -> Result<()> {
-        let _guard = self.write_guard()?;
+        let guard = self.write_guard()?;
         let normalized = normalize_tags(&[name.trim_start_matches('#').to_string()])
             .into_iter()
             .next()
@@ -1568,8 +1665,7 @@ impl Backend for Fullfold {
         if normalized.is_empty() {
             return Ok(());
         }
-        let txn = LibraryTxn::begin(&self.library_path)?;
-        self.update_library(&txn, |seen, next| {
+        self.update_library(&guard.disk, |seen, next| {
             if check_tag_membership(seen, next, scope, &normalized, false)? {
                 next.tags_mut_for_scope(scope).retain(|tag| tag != &normalized);
             }
@@ -1611,9 +1707,9 @@ impl Backend for Fullfold {
         parent: Option<&FolderId>,
         scope: ScopeFilter,
     ) -> Result<Folder> {
-        let _guard = self.write_guard()?;
+        let guard = self.write_guard()?;
         let name = valid_folder_name(name)?;
-        let record = self.edit_library(|seen, next| {
+        let record = self.update_library(&guard.disk, |seen, next| {
             let effective_scope = match parent {
                 Some(parent_id) => folder_on_disk(seen, next, parent_id)?.scope,
                 None => scope,
@@ -1639,9 +1735,9 @@ impl Backend for Fullfold {
     }
 
     fn rename_folder(&self, id: &FolderId, name: &str) -> Result<Folder> {
-        let _guard = self.write_guard()?;
+        let guard = self.write_guard()?;
         let name = valid_folder_name(name)?;
-        let record = self.edit_library(|seen, next| {
+        let record = self.update_library(&guard.disk, |seen, next| {
             check_folder_field(seen, next, id, |record| &record.name, &name)?;
             let record = next.folder_mut(id).expect("刚刚确认文件夹存在");
             record.name = name;
@@ -1657,9 +1753,9 @@ impl Backend for Fullfold {
     }
 
     fn set_folder_color(&self, id: &FolderId, color: Option<&str>) -> Result<Folder> {
-        let _guard = self.write_guard()?;
+        let guard = self.write_guard()?;
         let color = normalize_folder_color(color)?;
-        let record = self.edit_library(|seen, next| {
+        let record = self.update_library(&guard.disk, |seen, next| {
             check_folder_field(seen, next, id, |record| &record.color, &color)?;
             let record = next.folder_mut(id).expect("刚刚确认文件夹存在");
             record.color = color;
@@ -1675,33 +1771,43 @@ impl Backend for Fullfold {
     }
 
     fn delete_folder(&self, id: &FolderId) -> Result<()> {
-        let _guard = self.write_guard()?;
-        let txn = LibraryTxn::begin(&self.library_path)?;
-        let (ids, affected) = self.update_library(&txn, |seen, next| {
-            let ids = folder_subtree_for_delete(seen, next, id)?;
-            let affected = self.db()?.item_ids_in_folders(&ids)?;
-            next.folders.retain(|folder| !ids.contains(&folder.id));
-            Ok((ids, affected))
-        })?;
-        let was_dirty = self.mark_dirty()?;
-
-        // 元数据提交成功后再清理引用，提交失败时保留全部条目原文。
-        for item_id in affected {
-            let located = self.locate(&item_id)?;
-            let mut item = read_item_json(&located.dir)?;
-            item.folders.retain(|folder| !ids.contains(folder));
-            write_item_json(&located.dir, &item)?;
-            self.db()?.update_fields(&item, located.trashed)?;
+        let guard = self.write_guard()?;
+        let txn = &guard.disk;
+        let pending = self.disk_library(txn)?.pending_folder_cleanup;
+        let retry = pending.contains_key(id);
+        self.complete_folder_cleanup(txn, pending)?;
+        if retry {
+            return Ok(());
         }
-
-        self.db()?.remove_folder_assignments(&ids)?;
-        self.finish_mutation(was_dirty)?;
-        Ok(())
+        {
+            let mut index = self.db()?;
+            if index.is_dirty()? {
+                let scanned = index::scan(&self.root);
+                ensure_no_future_item_schema(&self.root, scanned.failed)?;
+                if scanned.failed > 0 || index.rebuild(&scanned.items, &mut |_, _, _| {})? > 0 {
+                    return Err(CoreError::Corrupt("索引重建未完成，无法核对文件夹内的条目".into()));
+                }
+            }
+        }
+        self.update_library(txn, |seen, next| {
+            let folders = folder_subtree_for_delete(seen, next, id)?;
+            let db = self.db()?;
+            let mut items = Vec::new();
+            for item_id in db.item_ids_in_folders(&folders)? {
+                if let Some(row) = db.row(&item_id)? {
+                    items.push((item_id, row.added_at));
+                }
+            }
+            next.folders.retain(|folder| !folders.contains(&folder.id));
+            next.pending_folder_cleanup.insert(id.clone(), PendingFolderCleanup { folders, items });
+            Ok(())
+        })?;
+        self.complete_folder_cleanup(txn, self.disk_library(txn)?.pending_folder_cleanup)
     }
 
     fn delete_empty_folder(&self, id: &FolderId) -> Result<()> {
-        let _guard = self.write_guard()?;
-        self.edit_library(|seen, next| {
+        let guard = self.write_guard()?;
+        self.update_library(&guard.disk, |seen, next| {
             let ids = folder_subtree_for_delete(seen, next, id)?;
             if ids.len() > 1 || !self.db()?.item_ids_in_folders(&ids)?.is_empty() {
                 return Err(CoreError::Unsupported(
@@ -1714,8 +1820,8 @@ impl Backend for Fullfold {
     }
 
     fn move_folder(&self, id: &FolderId, new_parent: Option<&FolderId>) -> Result<Folder> {
-        let _guard = self.write_guard()?;
-        let record = self.edit_library(|seen, next| {
+        let guard = self.write_guard()?;
+        let record = self.update_library(&guard.disk, |seen, next| {
             let new_parent = new_parent.cloned();
             check_folder_field(seen, next, id, |record| &record.parent, &new_parent)?;
             if let Some(parent) = &new_parent {
@@ -2160,7 +2266,7 @@ impl Fullfold {
         cancel: Option<&std::sync::atomic::AtomicBool>,
         progress: &mut dyn FnMut(ImportProgress),
     ) -> Result<ImportReport> {
-        let _guard = self.write_guard()?;
+        self.ensure_writable()?;
         let mut work: Vec<Work> = Vec::new();
         let mut failed: Vec<(String, String)> = Vec::new();
 
@@ -2173,8 +2279,6 @@ impl Fullfold {
         let mut imported = 0usize;
         let mut imported_ids: Vec<ItemId> = Vec::new();
         let mut duplicates = 0usize;
-        let was_dirty = self.mark_dirty()?;
-
         for (index, work) in work.into_iter().enumerate() {
             if cancel.is_some_and(|flag| {
                 flag.load(std::sync::atomic::Ordering::Relaxed)
@@ -2183,6 +2287,8 @@ impl Fullfold {
             }
             let name = work.name();
             let live_fallback = work.live_video_fallback();
+            let guard = self.write_guard()?;
+            let was_dirty = self.mark_dirty()?;
             match self.import_one(work) {
                 Ok(ImportOutcome::Imported(id)) => {
                     imported += 1;
@@ -2208,6 +2314,8 @@ impl Fullfold {
                     }
                 }
             }
+            self.finish_mutation(was_dirty)?;
+            drop(guard);
             progress(ImportProgress {
                 done: index + 1,
                 total,
@@ -2217,7 +2325,6 @@ impl Fullfold {
             });
         }
 
-        self.finish_mutation(was_dirty)?;
         Ok(ImportReport {
             imported,
             imported_ids,
@@ -3025,7 +3132,7 @@ impl Fullfold {
     }
 
     /// 命中重复时把本次剪藏的标签/文件夹/备注并进已有文章（不白抓一遍全扔掉）。
-    fn apply_duplicate_article_meta(&self, id: &ItemId, payload: &CapturePayload) -> Result<()> {
+    fn apply_duplicate_article_meta_locked(&self, id: &ItemId, payload: &CapturePayload) -> Result<()> {
         let tags = normalize_tags(&payload.tags);
         let folders = self.valid_capture_folders(&payload.folders)?;
         let note = payload.note.trim();
@@ -3067,7 +3174,6 @@ impl Fullfold {
         if !changed {
             return Ok(());
         }
-        let _guard = self.write_guard()?;
         let was_dirty = self.mark_dirty()?;
         attach_video_metadata(&located.dir, &mut item, &payload.effective_videos())?;
         write_item_json(&located.dir, &item)?;
@@ -3230,6 +3336,7 @@ impl Fullfold {
             &video_payloads,
             source_url,
             &poster_bytes,
+            resolved,
             &rewritten,
         )?;
         // 先把已有本地下载状态与封面并回来，再用合并后的本地 poster 重写正文。
@@ -3453,6 +3560,7 @@ impl Fullfold {
         choice: crate::recapture::RecaptureChoice,
         progress: &mut dyn FnMut(ImportProgress),
     ) -> Result<CaptureReport> {
+        self.ensure_writable()?;
         if payload.kind != CaptureKind::Article {
             return Err(CoreError::Unsupported("重抓仅支持文章剪藏".to_string()));
         }
@@ -3492,6 +3600,7 @@ impl Fullfold {
             let outcome = capture::resolve_image(image, referer.as_deref());
             resolved.insert(key, outcome);
         }
+        resolve_video_poster_fallbacks(payload, &mut resolved);
         let _guard = self.write_guard()?;
         let was_dirty = self.mark_dirty()?;
         let result = match choice {
@@ -3560,7 +3669,7 @@ impl Fullfold {
                 if payload.refresh {
                     return self.refresh_duplicate_article(&existing, payload, resolved, progress);
                 }
-                self.apply_duplicate_article_meta(&existing, payload)?;
+                self.apply_duplicate_article_meta_locked(&existing, payload)?;
                 progress(ImportProgress {
                     done: 1,
                     total: 1,
@@ -3747,6 +3856,7 @@ impl Fullfold {
                 &video_payloads,
                 source_url,
                 &poster_bytes,
+                resolved,
                 &rewritten,
             )?;
             let rewritten = prepared.markdown.clone();
@@ -3942,11 +4052,38 @@ fn decode_video_poster_data(raw: &str) -> Option<capture::DownloadedImage> {
         .then_some(decoded)
 }
 
-/// 按优先级取视频封面：canvas 截帧 → 本次 `images[]` 借道抓到的字节 → 直连下载。
+/// 在写事务之外准备浏览器未提供的封面。
+fn resolve_video_poster_fallbacks(
+    payload: &CapturePayload,
+    resolved: &mut HashMap<String, DownloadResult>,
+) {
+    for video in payload.effective_videos() {
+        let Some(url) = video.poster.as_deref().map(str::trim) else {
+            continue;
+        };
+        if video.poster_data_base64.as_deref().and_then(decode_video_poster_data).is_some() {
+            continue;
+        }
+        let normalized_url = article::normalize_url(Some(url));
+        let borrowed = payload.images.iter().enumerate().any(|(index, image)| {
+            (image.url.trim() == url || article::normalize_url(Some(image.url.trim())) == normalized_url)
+                && resolved.get(&capture_image_key(index, image))
+                    .is_some_and(|outcome| outcome.as_ref().is_ok_and(|image| !image.fully_transparent))
+        });
+        if !borrowed && crate::net::is_public_http_url(url) {
+            resolved.entry(format!("video-poster:{url}")).or_insert_with(|| {
+                let referer = capture::effective_referer(url, Some(payload.source.url.trim()));
+                capture::download_image(url, referer.as_deref())
+            });
+        }
+    }
+}
+
+/// 按优先级取视频封面：canvas 截帧、浏览器图片、已下载的直连封面。
 fn resolve_video_poster(
     payload: &crate::api::AttachedVideoPayload,
-    source_url: &str,
     poster_bytes: &HashMap<String, capture::DownloadedImage>,
+    resolved: &HashMap<String, DownloadResult>,
 ) -> Option<capture::DownloadedImage> {
     if let Some(image) = payload
         .poster_data_base64
@@ -3967,12 +4104,7 @@ fn resolve_video_poster(
     if let Some(image) = poster_bytes.get(&normalized) {
         return Some(image.clone());
     }
-    // 只有公网 http(s) 才允许直连下载（SSRF 防线）；失败不影响入库。
-    if !crate::net::is_public_http_url(poster_url) {
-        return None;
-    }
-    let referer = capture::effective_referer(poster_url, Some(source_url));
-    capture::download_image(poster_url, referer.as_deref()).ok()
+    resolved.get(&format!("video-poster:{poster_url}"))?.as_ref().ok().cloned()
 }
 
 /// 把视频封面写进 `files/videos/<vid>.<ext>`，并把正文里的 `<video>` poster 改成本地路径。
@@ -3981,6 +4113,7 @@ fn prepare_videos(
     payloads: &[crate::api::AttachedVideoPayload],
     source_url: &str,
     poster_bytes: &HashMap<String, capture::DownloadedImage>,
+    resolved: &HashMap<String, DownloadResult>,
     markdown: &str,
 ) -> Result<PreparedVideos> {
     let mut videos = Vec::new();
@@ -3993,7 +4126,7 @@ fn prepare_videos(
             if page.is_empty() { source_url } else { page }
         }
         .to_string();
-        let poster = resolve_video_poster(payload, source_url, poster_bytes).map(|image| {
+        let poster = resolve_video_poster(payload, poster_bytes, resolved).map(|image| {
             let (relative, bytes, width, height) = match &image.render {
                 Some(render) => (
                     format!("files/videos/{id}.png"),

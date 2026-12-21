@@ -208,7 +208,10 @@ pub enum VideoError {
 
 impl From<crate::api::CoreError> for VideoError {
     fn from(error: crate::api::CoreError) -> Self {
-        VideoError::Other(error.to_string())
+        match error {
+            crate::api::CoreError::Unsupported(detail) => VideoError::Unsupported(detail),
+            error => VideoError::Other(error.to_string()),
+        }
     }
 }
 
@@ -321,20 +324,18 @@ impl Fullfold {
         &self,
         request: &VideoClippingRequest,
     ) -> std::result::Result<VideoIntakeOutcome, VideoError> {
+        self.ensure_writable()?;
         let page_url = request.page_url.trim();
         if page_url.is_empty() || url::Url::parse(page_url).is_err() {
             return Err(VideoError::Unsupported("缺少合法的视频链接".to_string()));
         }
         let source_url_norm = article::normalize_url(Some(page_url));
         let tags = crate::util::normalize_tags(request.tags.iter().map(String::as_str));
-        let folders = self.valid_capture_folders(&request.folders)?;
-        if let Some(existing) = self.db()?.find_video_duplicate(&source_url_norm)? {
-            // 重复秒存不白存：把这次的标签/文件夹并进已有条目。
-            self.merge_video_meta(&existing, &tags, &folders)?;
-            return Ok(VideoIntakeOutcome {
-                id: existing,
-                duplicate: true,
-            });
+        {
+            let _guard = self.write_guard()?;
+            if let Some(duplicate) = self.merge_video_duplicate_locked(&source_url_norm, &tags, &request.folders)? {
+                return Ok(duplicate);
+            }
         }
 
         let title = {
@@ -398,6 +399,12 @@ impl Fullfold {
             expected_bytes: request.expected_bytes,
             is_gif: false,
         }];
+        // 联网期间另一实例可能已剪藏同一条目，或者修改了目标文件夹。
+        let _guard = self.write_guard()?;
+        if let Some(duplicate) = self.merge_video_duplicate_locked(&source_url_norm, &tags, &request.folders)? {
+            return Ok(duplicate);
+        }
+        let folders = self.valid_capture_folders(&request.folders)?;
         let item = ItemJson {
             schema_version: crate::model::VIDEO_ITEM_SCHEMA_VERSION,
             id: id.clone(),
@@ -457,8 +464,6 @@ impl Fullfold {
             extra: Default::default(),
         };
 
-        // 联网取封面已在上面完成；从这里开始才进入图库写锁，写盘 + 索引一并串行。
-        let _guard = self.write_guard()?;
         let staged = StagedItem::new(self.meta_path(), &id, "video-capture")?;
         let was_dirty = self.mark_dirty()?;
         let mut moved = false;
@@ -501,7 +506,22 @@ impl Fullfold {
     }
 
     /// 重复秒存时把新标签/文件夹并进已有视频条目（不白存一次剪藏）。
-    fn merge_video_meta(
+    fn merge_video_duplicate_locked(
+        &self,
+        source_url_norm: &str,
+        tags: &[String],
+        folders: &[crate::api::FolderId],
+    ) -> crate::api::Result<Option<VideoIntakeOutcome>> {
+        let existing = self.db()?.find_video_duplicate(source_url_norm)?;
+        let Some(id) = existing else {
+            return Ok(None);
+        };
+        let folders = self.valid_capture_folders(folders)?;
+        self.merge_video_meta_locked(&id, tags, &folders)?;
+        Ok(Some(VideoIntakeOutcome { id, duplicate: true }))
+    }
+
+    fn merge_video_meta_locked(
         &self,
         id: &ItemId,
         tags: &[String],
@@ -531,7 +551,6 @@ impl Fullfold {
         if item.status == crate::api::ItemStatus::Inbox && !item.folders.is_empty() {
             item.status = crate::api::ItemStatus::Filed;
         }
-        let _guard = self.write_guard()?;
         let was_dirty = self.mark_dirty()?;
         write_item_json(&located.dir, &item)?;
         self.db()?.update_fields(&item, located.trashed)?;
@@ -576,6 +595,7 @@ impl Fullfold {
         cancel: &AtomicBool,
         progress: &mut dyn FnMut(VideoDownloadEvent),
     ) -> std::result::Result<VideoDownloadSummary, VideoError> {
+        self.ensure_writable()?;
         let located = self.locate(id)?;
         let item = read_item_json(&located.dir)?;
         let videos = effective_videos(&item, located.dir.join("video.json").is_file());
@@ -599,11 +619,14 @@ impl Fullfold {
         cancel: &AtomicBool,
         progress: &mut dyn FnMut(VideoDownloadEvent),
     ) -> std::result::Result<VideoDownloadSummary, VideoError> {
+        self.ensure_writable()?;
+        progress(VideoDownloadEvent::Phase(VideoPhase::Resolving));
+        let prepare = self.write_guard()?;
         let located = self.locate(id)?;
         if located.trashed {
             return Err(VideoError::Other("条目在回收站，先恢复再下载".to_string()));
         }
-        let mut item = read_item_json(&located.dir)?;
+        let item = read_item_json(&located.dir)?;
         let videos = effective_videos(&item, located.dir.join("video.json").is_file());
         if videos.is_empty() {
             return Err(VideoError::Unsupported(format!("条目 {id} 不是视频")));
@@ -616,8 +639,6 @@ impl Fullfold {
         if target.id != "v0" && !crate::api::valid_video_id(&target.id) {
             return Err(VideoError::Unsupported(format!("视频 ID 非法：{}", target.id)));
         }
-        // 0ms 反馈：先把「正在解析/下载」推给界面，再开始磁盘与网络工作。
-        progress(VideoDownloadEvent::Phase(VideoPhase::Resolving));
         let legacy_slot = target.id == "v0";
         let target_rel = if legacy_slot {
             "files/original.mp4".to_string()
@@ -686,6 +707,7 @@ impl Fullfold {
         };
         let workdir = files_dir.join(".video-dl");
         let _ = std::fs::remove_dir_all(&workdir);
+        drop(prepare);
 
         let result = (|| -> std::result::Result<VideoDownloadSummary, VideoError> {
             let mut sleeper = |duration: std::time::Duration| {
@@ -714,6 +736,36 @@ impl Fullfold {
             if cancel.load(std::sync::atomic::Ordering::Relaxed) {
                 return Err(VideoError::Cancelled);
             }
+            let bytes = std::fs::metadata(&downloaded.path)
+                .map_err(crate::api::CoreError::from)?
+                .len();
+            // 文章内嵌视频跳过整文件 SHA-256 扫描。
+            let sha256 = if item.kind == crate::api::ItemKind::Video {
+                sha256_file(&downloaded.path)?.1
+            } else {
+                String::new()
+            };
+            let poster = target.poster.as_deref()
+                .filter(|poster| located.dir.join(poster).is_file())
+                .is_none()
+                .then(|| extract_video_poster(tools, &downloaded.path, &workdir, &target.id))
+                .flatten();
+
+            let _guard = self.write_guard()?;
+            let latest = self.locate(id)?;
+            if latest.trashed || latest.dir != located.dir {
+                return Err(VideoError::Other("下载期间条目已移走".to_string()));
+            }
+            let mut item = read_item_json(&latest.dir)?;
+            let latest_video = effective_videos(&item, latest.dir.join("video.json").is_file())
+                .into_iter()
+                .find(|video| video.id == target.id)
+                .filter(|video| video.page_url == target.page_url && video.media_url == target.media_url)
+                .ok_or_else(|| VideoError::Other("下载期间视频来源已变更".to_string()))?;
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(VideoError::Cancelled);
+            }
+            let was_dirty = self.mark_dirty()?;
             // 原子落盘：同卷先写 .part 再改名；新视频目录按需创建。
             if let Some(parent) = target_path.parent() {
                 std::fs::create_dir_all(parent)
@@ -734,23 +786,11 @@ impl Fullfold {
                 return Err(VideoError::Other(format!("落盘失败：{error}")));
             }
 
-            let bytes = std::fs::metadata(&target_path)
-                .map(|meta| meta.len())
-                .unwrap_or(0);
-            // 文章内嵌视频跳过整文件 SHA-256 扫描；视频剪藏条目保留校验和。
-            let sha256 = if item.kind == crate::api::ItemKind::Video {
-                sha256_file(&target_path)?.1
-            } else {
-                String::new()
-            };
-            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                return Err(VideoError::Cancelled);
-            }
             // info json 是真源；没有它时，剪藏时已知的时长优先于探测兜底。
             let duration_ms = if downloaded.info.from_info_json && downloaded.info.duration_ms > 0 {
                 downloaded.info.duration_ms
-            } else if target.duration_ms > 0 {
-                target.duration_ms
+            } else if latest_video.duration_ms > 0 {
+                latest_video.duration_ms
             } else if downloaded.info.duration_ms > 0 {
                 downloaded.info.duration_ms
             } else {
@@ -759,29 +799,28 @@ impl Fullfold {
             let width = if downloaded.info.width > 0 {
                 downloaded.info.width
             } else {
-                target.width
+                latest_video.width
             };
             let height = if downloaded.info.height > 0 {
                 downloaded.info.height
             } else {
-                target.height
+                latest_video.height
             };
             // 封面只在缺失时补抽一帧；已有 item.cover 绝不覆盖。
-            let poster_missing = target
+            let poster_missing = latest_video
                 .poster
                 .as_deref()
                 .map(|poster| !located.dir.join(poster).is_file())
                 .unwrap_or(true);
-            let poster = if poster_missing {
-                extract_video_poster(tools, &target_path, &files_dir, &target.id)
-            } else {
-                None
-            };
-
-            let _guard = self.write_guard()?;
-            let was_dirty = self.mark_dirty()?;
-            // 下载可能持续很久；重新读取，保留期间修改的文章、高亮和标签。
-            item = read_item_json(&located.dir)?;
+            let poster = poster.filter(|(rel, _, _)| {
+                poster_missing && rel.strip_prefix("files/").is_some_and(|staged| {
+                    let destination = located.dir.join(rel);
+                    destination.parent().is_some_and(|parent| std::fs::create_dir_all(parent).is_ok())
+                        && replace_file_atomic_with(&workdir.join(staged), &destination, |from, to| {
+                            std::fs::rename(from, to)
+                        }).is_ok()
+                })
+            });
             item.schema_version = crate::model::VIDEO_ITEM_SCHEMA_VERSION.max(item.schema_version);
             let mut compat_platform: Option<String> = None;
             if item.videos.is_empty() {
@@ -878,8 +917,8 @@ impl Fullfold {
         id: &ItemId,
         video_id: Option<&str>,
     ) -> crate::api::Result<DeletedVideoFile> {
-        let located = self.locate(id)?;
         let _guard = self.write_guard()?;
+        let located = self.locate(id)?;
         let was_dirty = self.mark_dirty()?;
         let mut item = read_item_json(&located.dir)?;
         let wanted = video_id.map(str::trim).filter(|s| !s.is_empty());
@@ -976,6 +1015,9 @@ impl Fullfold {
 
     /// 清理指定条目在中断下载后残留的 `.video-dl/`、`.download.lock` 与 `.part` 临时文件。
     pub(crate) fn cleanup_item_video_partials(&self, ids: &[ItemId]) -> usize {
+        let Ok(_guard) = self.write_guard() else {
+            return 0;
+        };
         let mut cleaned = 0usize;
         for id in ids {
             let Ok(located) = self.locate(id) else {

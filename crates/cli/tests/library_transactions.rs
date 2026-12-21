@@ -2,7 +2,7 @@ use std::fs::{self, File};
 use std::process::{Command, Output, Stdio};
 
 use fullfold_core::{
-    Backend, CaptureArticle, CaptureKind, CapturePayload, CaptureSource, Fullfold,
+    Backend, CaptureArticle, CaptureKind, CapturePayload, CaptureSource, Fullfold, Patch,
 };
 use serde_json::{Value, json};
 use tempfile::tempdir;
@@ -118,4 +118,26 @@ fn cli_queries_preserve_staging_and_independent_cli_writes_survive_a_stale_backe
     .unwrap();
     assert_eq!(disk["revision"], 4);
     assert_eq!(disk["folders"].as_array().unwrap().len(), 3);
+
+    stale
+        .patch(
+            &article_id,
+            &Patch {
+                add_folders: vec![core_folder.id.clone()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let note = cli(&[
+        "note",
+        &article_id,
+        "CLI note concurrent with folder cleanup",
+    ])
+    .spawn()
+    .unwrap();
+    stale.delete_folder(&core_folder.id).unwrap();
+    result(note.wait_with_output().unwrap());
+    let item = stale.item(&article_id).unwrap();
+    assert_eq!(item.note, "CLI note concurrent with folder cleanup");
+    assert!(item.folders.is_empty());
 }

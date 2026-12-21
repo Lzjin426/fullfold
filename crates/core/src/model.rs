@@ -562,8 +562,16 @@ pub(crate) struct LibraryJson {
     pub clip_tags: Vec<String>,
     #[serde(default)]
     pub gallery_tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub pending_folder_cleanup: std::collections::BTreeMap<FolderId, PendingFolderCleanup>,
     #[serde(flatten, default)]
     pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct PendingFolderCleanup {
+    pub folders: Vec<FolderId>,
+    pub items: Vec<(ItemId, i64)>,
 }
 
 fn default_library_schema() -> u32 {
@@ -604,6 +612,7 @@ impl LibraryJson {
             folders: Vec::new(),
             clip_tags: Vec::new(),
             gallery_tags: Vec::new(),
+            pending_folder_cleanup: Default::default(),
             extra: Default::default(),
         }
     }
