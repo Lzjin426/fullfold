@@ -1,9 +1,20 @@
 //! Apple 高清预览缓存文件的分辨率校验与最小 JPEG 头解析（跨平台纯文件头逻辑）。
 
-/// 高清预览目标最长边：与 macOS PhotoKit `preview_jpeg` 的 `max_dim` 规则完全一致
-/// （`width.max(height).max(1024).min(4096)`），跨平台纯计算便于校验旧缓存。
+/// 高清预览请求的最大边上限：与 macOS PhotoKit `preview_jpeg` 的 `max_dim` 规则一致
+/// （`width.max(height).max(1024).min(4096)`）。
 pub(crate) fn expected_preview_max_dim(width: u32, height: u32) -> u32 {
     width.max(height).max(1024).min(4096)
+}
+
+/// 预览缓存可达成的期望最长边：PhotoKit / 合成预览都不会放大小原图，因此目标边
+/// 不得超过原图最长边（`width.max(height)`）；原图尺寸为 0/无效时沿用原规则。
+pub(crate) fn expected_preview_target_max_dim(width: u32, height: u32) -> u32 {
+    let target = expected_preview_max_dim(width, height);
+    if width == 0 || height == 0 {
+        target
+    } else {
+        target.min(width.max(height))
+    }
 }
 
 /// 最小 JPEG 尺寸读取（只顺序读取 SOF 段，不整文件解码、不引入额外依赖）。
@@ -67,7 +78,8 @@ pub(crate) fn jpeg_dimensions(path: &std::path::Path) -> Option<(u32, u32)> {
 }
 
 /// 已存在的预览文件是否满足当前原图分辨率要求（最长边 ≥ 目标 95%）：
-/// 旧版本/异常降级留下的 512/1024 低清预览会被拒绝。仅做文件头读取，不触网。
+/// 小原图按原尺寸复用，不被 1024 下限误判为低清；旧版本/异常降级留下的
+/// 512/384 等低清预览仍会被拒绝。仅做文件头读取，不触网。
 pub(crate) fn preview_cache_reusable(
     path: &std::path::Path,
     width: u32,
@@ -76,7 +88,7 @@ pub(crate) fn preview_cache_reusable(
     if !path.is_file() {
         return false;
     }
-    let expected = expected_preview_max_dim(width, height) as f64;
+    let expected = expected_preview_target_max_dim(width, height) as f64;
     let Some((w, h)) = jpeg_dimensions(path) else {
         return false;
     };

@@ -11,8 +11,8 @@ use fullfold_core::apple_photos::{ApplePhotoAlbumsSnapshot, ApplePhotoAsset, Pho
 mod media_kind;
 mod preview_cache;
 pub(crate) use preview_cache::{
-    expected_preview_max_dim, jpeg_dimensions, preview_cache_reusable,
-    reuse_or_discard_preview_cache,
+    expected_preview_max_dim, expected_preview_target_max_dim, jpeg_dimensions,
+    preview_cache_reusable, reuse_or_discard_preview_cache,
 };
 pub(crate) use media_kind::{
     AnimatedOriginalAction, AnimatedOriginalKind, LivePhotoImportPlan, PHOTO_SUBTYPE_LIVE,

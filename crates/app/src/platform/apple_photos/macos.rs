@@ -553,7 +553,7 @@ pub(super) fn preview_jpeg(
     height: u32,
     cancel: Option<Arc<AtomicBool>>,
 ) -> ThumbOutcome {
-    let max_dim = super::expected_preview_max_dim(width, height) as f64;
+    let max_dim = super::expected_preview_target_max_dim(width, height) as f64;
     request_image(
         local_id,
         max_dim,

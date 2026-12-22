@@ -6,8 +6,8 @@ use crate::PreviewAssetState;
 use crate::state::quiet::ApplePreviewPhase;
 use crate::state::quiet::AppleAllowedIndex;
 use crate::platform::apple_photos::{
-    expected_preview_max_dim, jpeg_dimensions, preview_cache_reusable,
-    reuse_or_discard_preview_cache,
+    expected_preview_max_dim, expected_preview_target_max_dim, jpeg_dimensions,
+    preview_cache_reusable, reuse_or_discard_preview_cache,
 };
 
 fn temp_case(name: &str) -> PathBuf {
@@ -239,4 +239,127 @@ fn request_or_reuse_preview_discards_low_res_cache_and_triggers_rebuild() {
     );
     let _ = std::fs::remove_dir_all(base);
     let _ = std::fs::remove_dir_all(base_ok);
+}
+
+
+#[::core::prelude::v1::test]
+fn small_original_preview_cache_reuses_original_size_without_rebuild_loop() {
+    // 小原图目标边取 min(1024, 原图最长边)：800×600 → 800，640×480 → 640，
+    // 1×1 → 1；0 尺寸沿用旧规则；交换宽高仍按最长边。
+    assert_eq!(expected_preview_target_max_dim(800, 600), 800);
+    assert_eq!(expected_preview_target_max_dim(600, 800), 800);
+    assert_eq!(expected_preview_target_max_dim(640, 480), 640);
+    assert_eq!(expected_preview_target_max_dim(1, 1), 1);
+    assert_eq!(expected_preview_target_max_dim(0, 0), 1024);
+    assert_eq!(expected_preview_target_max_dim(800, 0), 1024);
+    assert_eq!(expected_preview_target_max_dim(4032, 3024), 4032);
+    assert_eq!(expected_preview_target_max_dim(3024, 4032), 4032);
+    assert_eq!(expected_preview_target_max_dim(4096, 3024), 4096);
+    assert_eq!(expected_preview_target_max_dim(8000, 6000), 4096);
+
+    let base = temp_case("small-original");
+    let path = base.join("previews").join("hash.jpg");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+
+    // 小原图 800×600 的预览就是原尺寸：必须复用，不删除、不触发重建。
+    write_jpeg(&path, 800, 600);
+    assert!(preview_cache_reusable(&path, 800, 600));
+    assert!(reuse_or_discard_preview_cache(&path, 800, 600));
+    assert!(path.is_file(), "小原图同尺寸预览不得被误删");
+
+    // 95% 容许边界：原图 800×600 期望 800，760（95%）复用，759 拒绝重建。
+    write_jpeg(&path, 760, 570);
+    assert!(preview_cache_reusable(&path, 800, 600));
+    write_jpeg(&path, 759, 569);
+    assert!(!preview_cache_reusable(&path, 800, 600));
+    assert!(!reuse_or_discard_preview_cache(&path, 800, 600));
+    assert!(!path.is_file());
+
+    // 小原图相同尺寸与 1×1 极小图复用。
+    write_jpeg(&path, 640, 480);
+    assert!(reuse_or_discard_preview_cache(&path, 640, 480));
+    assert!(path.is_file());
+    write_jpeg(&path, 1, 1);
+    assert!(preview_cache_reusable(&path, 1, 1));
+    assert!(reuse_or_discard_preview_cache(&path, 1, 1));
+    assert!(path.is_file());
+
+    // 小原图磁盘低清文件仍拒复用并删除重建（期望 min(1024,800)=800）。
+    write_jpeg(&path, 512, 384);
+    assert!(!preview_cache_reusable(&path, 800, 600));
+    assert!(!reuse_or_discard_preview_cache(&path, 800, 600));
+    assert!(!path.is_file());
+    write_jpeg(&path, 300, 225);
+    assert!(!reuse_or_discard_preview_cache(&path, 800, 600));
+    assert!(!path.is_file());
+
+    // 原图尺寸 0/无效：沿用旧规则（下限 1024）。
+    write_jpeg(&path, 512, 384);
+    assert!(!preview_cache_reusable(&path, 0, 0));
+    assert!(!reuse_or_discard_preview_cache(&path, 0, 0));
+    assert!(!path.is_file());
+    write_jpeg(&path, 1024, 768);
+    assert!(preview_cache_reusable(&path, 0, 0));
+    assert!(reuse_or_discard_preview_cache(&path, 0, 0));
+    assert!(path.is_file());
+
+    // 大图低清仍拒复用；大图达标与宽高交换可复用。
+    write_jpeg(&path, 512, 384);
+    assert!(!preview_cache_reusable(&path, 4032, 3024));
+    assert!(!reuse_or_discard_preview_cache(&path, 4032, 3024));
+    assert!(!path.is_file());
+    write_jpeg(&path, 1024, 768);
+    assert!(reuse_or_discard_preview_cache(&path, 1024, 768));
+    assert!(path.is_file());
+    write_jpeg(&path, 800, 600);
+    assert!(preview_cache_reusable(&path, 600, 800));
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[::core::prelude::v1::test]
+fn request_or_reuse_small_original_preview_stays_ready_without_new_request() {
+    use crate::state::quiet::{ApplePhotosState, ApplePreviewRequestAction as Action};
+
+    let base = temp_case("request-small-original");
+    let dest = base.join("previews").join("asset.jpg");
+    std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+    // 800×600 小原图，预览文件保持 800×600 原尺寸。
+    write_jpeg(&dest, 800, 600);
+    let local_id = "A/L0/SMALL";
+    let mut state = ApplePhotosState::default();
+    state
+        .previews
+        .insert(local_id.to_string(), ApplePreviewPhase::Ready(dest.clone()));
+
+    match state.request_or_reuse_preview(local_id, &dest, 800, 600, false, false) {
+        Action::Reuse { path, from_ready } => {
+            assert_eq!(path, dest);
+            assert!(from_ready);
+        }
+        other => panic!("小原图同尺寸预览必须复用，不得循环重建：{other:?}"),
+    }
+    assert!(dest.is_file(), "复用不得删除预览文件");
+    assert_eq!(
+        state.previews.get(local_id),
+        Some(&ApplePreviewPhase::Ready(dest.clone())),
+        "复用后必须保持 Ready，不能退回 Loading/占位"
+    );
+    assert!(
+        state.preview_request_local_id.is_none(),
+        "复用不得登记新的后台预览请求"
+    );
+    let generation_after_first = state.preview_generation;
+    // 下一帧再次触发（同资产）仍复用且不推进代际。
+    match state.request_or_reuse_preview(local_id, &dest, 800, 600, false, false) {
+        Action::Reuse { path, from_ready } => {
+            assert_eq!(path, dest);
+            assert!(from_ready);
+        }
+        other => panic!("下一帧仍应复用 Ready 预览：{other:?}"),
+    }
+    assert_eq!(
+        state.preview_generation, generation_after_first,
+        "稳定复用后不得反复推进请求代际"
+    );
+    let _ = std::fs::remove_dir_all(base);
 }
