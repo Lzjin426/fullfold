@@ -40,6 +40,8 @@ impl AppView {
         self.maybe_reschedule_reader_width_rebuild(content_w, cx);
         let dir = self.clip_reader.as_ref().and_then(|c| c.dir.clone());
         let tv_state = self.clip_reader.as_ref().and_then(|c| c.tv_state.clone());
+        // 译文重建后等新展示文本提交再恢复滚动锚（在 TextView 重新布局前生效，不闪回顶部）。
+        self.consume_pending_translation_scroll(cx);
 
         // TextView 的滚轮滚动由 ScrollBounce 直接改滚动锚，不触发 ListState 的
         // scroll_handler；每帧读一次逻辑滚动位置，让目录高亮跟随正文。
