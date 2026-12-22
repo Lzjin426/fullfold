@@ -1,6 +1,6 @@
 # 仓库外发版资产清单
 
-推送正式版本标签后，`release.yml` 校验仓库内的版本资产，构建并发布 GitHub 下载包。本清单记录公开 Release 的收尾动作，以及商店上架、官网内容和手工验证各自的触发条件。
+长期发版规范（自 v0.1.9 起）：macOS / Windows 安装包在双机本机编打，Linux（及扩展）由 `release.yml` 在 GitHub Ubuntu 云端打包上传 artifact；本机用 `scripts/release_merge.py` 合并校验三端片段，再用 `scripts/release_publish.py` 走草稿核对后直发 GitHub Release 并做线上验真。本清单记录公开 Release 的收尾动作，以及商店上架、官网内容和手工验证各自的触发条件。
 
 ## 触发条件矩阵
 
@@ -12,9 +12,9 @@
 | GitHub Release notes | Release 编辑页 | 每次发版 | 按[版本更新记录模板](RELEASE-NOTES.md)使用与 README 一致的 4～6 条极简双语亮点（无分类嵌套）；附 SHA256SUMS 与下载指引 |
 | 安装包人工验证（Windows） | 本机 / 设备 B | 明确要求手工验收时 | `setup.exe` 安装、启动、卸载；卸载后 PATH 无残留、图库与设置不丢；首次启动 SmartScreen 提示可继续；应用内更新失败时保留「打开安装包位置」兜底 |
 | 安装包人工验证（macOS） | 本机 / 设备 B | 明确要求手工验收时 | dmg 挂载、拖入 `/Applications`；未公证版 Gatekeeper 提示与 `xattr` 放行步骤有效；随包 `fullfold-cli` 可执行 |
-| 正式扩展 zip | GitHub Release | 本次包含扩展发布 | 扩展使用 `release/extension-version.json` 所登记基线的下一个补丁号，由 `release.yml` 打包上传正式 zip。`scripts/extension_version.py` 校验源码版本与产物。发布后核对包内版本并更新基线 |
+| 正式扩展 zip | GitHub Release | 本次包含扩展发布 | 扩展使用 `release/extension-version.json` 所登记基线的下一个补丁号，由 `release.yml` 的 `extension` job（Ubuntu）打包上传 `release-extension` artifact，或本机 `scripts/package_release.sh --only-ext` 打包，最终经 `release_merge.py` 合并后由 `release_publish.py` 发布。`scripts/extension_version.py` 校验源码版本与产物。发布后核对包内版本并更新基线 |
 | 扩展商店上架 | Chrome Web Store / Edge Add-ons | 明确要求上架时 | 维护者上传相同版本的正式扩展包，核对商店简介、权限说明与截图 |
-| CI 告警 | GitHub Actions | 持续 | `release.yml` 失败必须查明后再重跑/重发；Node / action 版本弃用告警在下一个发版窗口内升级，不得静默忽略 |
+| CI 告警 | GitHub Actions | 持续 | `release.yml`（发版预检 + Linux/扩展 artifact）与 `ci.yml`（日常轻量快检 / 夜间全量）失败必须查明后再重跑/重发；Node / action 版本弃用告警在下一个发版窗口内升级，不得静默忽略 |
 | 官网下载直链（`website/index.html`） | 仓库内（git） | 每次发版（`--set` 自动改写） | 下载按钮直连 Release 资产名（URL 含 `vX.Y.Z`），必须与应用版本一致；已进登记表 `link_assets`，`version_assets.py --check` 强校验 |
 
 ## 截图重拍细则（商店与 README 共用口径）

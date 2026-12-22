@@ -150,10 +150,25 @@ try {
     if (!(Test-Path -LiteralPath $setupPath)) { throw "Expected installer was not produced: $setupPath" }
     if (!(Test-Path -LiteralPath $zipPath)) { throw "Expected portable zip was not produced: $zipPath" }
 
+    # 3) 生成该平台 SHA256SUMS.txt 片段，供本机直发前的三端合并校验（release_merge.py）使用。
+    $checksumNames = @($setupName, $zipName) | Sort-Object
+    $checksumLines = foreach ($name in $checksumNames) {
+        $artifact = Join-Path $OutDir $name
+        $digest = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
+        "$digest  $name"
+    }
+    $checksumPath = Join-Path $OutDir 'SHA256SUMS.txt'
+    [IO.File]::WriteAllText(
+        $checksumPath,
+        (($checksumLines -join "`n") + "`n"),
+        [Text.UTF8Encoding]::new($false)
+    )
+
     $setupMB = [Math]::Round((Get-Item -LiteralPath $setupPath).Length / 1MB, 2)
     $zipMB = [Math]::Round((Get-Item -LiteralPath $zipPath).Length / 1MB, 2)
     Write-Output "Windows installer ready: $setupPath ($setupMB MB)"
     Write-Output "Windows portable zip ready: $zipPath ($zipMB MB)"
+    Write-Output "Windows SHA256SUMS ready: $checksumPath"
 } finally {
     Pop-Location
     if (Test-Path -LiteralPath $stageRoot) {

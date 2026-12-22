@@ -36,7 +36,7 @@ cd extension && npm ci && npm test && npm run build
 - **桌面预览用 `quick`**。应用代码轻度优化并开启增量编译，依赖保留完整优化。同一工作区尽量复用相同的编译档、目标和功能开关，保留本地增量缓存。
 - **开发环境隔离**。`quick` 预览以 **Fullfold Dev** 身份运行（标题 `[DEV]`、独立 `fullfold-dev` 配置和日志、桥端口 `47810–47819`、关闭自动更新）。需要验证完整应用包时用 §5 的打包脚本。GitHub 的正式发布流程使用 `dist`。
 - **扩展开发版与正式版隔离**。`npm run build` 等同 `npm run build:dev`，产出开发版并刷新 `extension/dist-dev/`：清单名称为「Fullfold捕获（开发版）」/「Fullfold Capture (Dev)」、使用 `extension/config/dev-icons/`、写入固定开发公钥（独立扩展 ID，可与正式版并存）和带内容指纹的 `version_name`。`npm run build:release` 产出无开发标记的正式版并刷新 `extension/dist-release/`，仅由 `scripts/package_release.sh --only-ext` 在正式发版时调用。日常开发保持 `manifest.json` / `package.json` / `package-lock.json` 不升号；只有明确正式发版才 patch +1。`extension/dist-dev/` 与 `extension/dist-release/` 是本地对照快照，已被忽略且禁止入库。
-- **日常验证按改动范围执行**（编译 + 相关测试 + 必要的真样本或 `shared-mock/` 核验），不跑全量 `--full`。日常直接推送 `main` 不触发云端 CI；`.github/workflows/ci.yml` 仅在 PR、手动触发以及正式发版前由 `release.yml` 强制调用时运行三端全量检查。
+- **日常验证按改动范围执行**（编译 + 相关测试 + 必要的真样本或 `shared-mock/` 核验），不跑全量 `--full`。`.github/workflows/ci.yml` 分层：`push`/`pull_request` 只跑轻量快检（`scripts/check.py --dev`，几十秒级）；夜间 `schedule`、手动 `workflow_dispatch` 与正式发版前由 `release.yml` 的 `workflow_call` 调用时跑全量（`scripts/check.py --full --matrix-ci-safe` 覆盖轻检查、CI-safe 矩阵、workspace 全量测试、wasm 门禁与扩展测试/构建/真桥联调，另有三端 Rust 矩阵；真机 GUI 矩阵按平台能力显式 skip/partial；Windows 严格真机矩阵在 `release.yml` tag 推送预检，或手动 `workflow_dispatch` 开启（`ci.yml` 用 `run_windows_strict_matrix=true`，`release.yml` 用 `run_strict_windows_matrix=true`）。
 - Windows 若 `%TEMP%` 含空格，`scripts/check.py` 会自动为子进程切换无空格临时目录；手工验证须把 `APPDATA` / `LOCALAPPDATA` / `HOME` 指向临时隔离目录。
 
 ## 3. 门禁脚本与提交钩子
@@ -65,7 +65,9 @@ python3 scripts/shared_mock.py --check     # 仓库内置 shared-mock 轻样本�
 | `scripts/licences.py` | 由 `Cargo.lock` 与 `extension/package-lock.json` 生成或 `--check` 校验 `THIRD_PARTY.md` |
 | `scripts/release_checklist.py` | 按 git diff 生成 T0/T1/T2 风险分级和双端真机检查单，供按需验收 |
 | `scripts/macos_release_gate.py` | macOS SDK ≥ 26 与产物 `minos == 13.0` 门禁；`--self-test` 校验 CI/打包接线 |
-| `scripts/check.py` | 三档串联入口：轻检查（hygiene/自测、layers、release_features、shared_mock、技能自测、载荷、扩展版本、版本资产、许可、发版清单、macOS 门禁、release_verify 自测）+ 按档位执行受影响 crate 快检 / 推送前影响面 / `--full` 全量测试 + wasm 门禁 + 扩展三步 + 本机 dist 成品自检 |
+| `scripts/check.py` | 三档串联入口：轻检查（hygiene/自测、layers、release_features、shared_mock、技能自测、载荷、扩展版本、版本资产、许可、发版清单、macOS 门禁、release_verify/artifact_verify/release_online_verify/release_merge/release_publish 自测）+ 按档位执行受影响 crate 快检 / 推送前影响面 / `--full` 全量测试（夜间 CI 可加 `--matrix-ci-safe` 让矩阵按 CI-safe 非严格运行）+ wasm 门禁 + 扩展三步 + 本机 dist 成品自检 |
+| `scripts/release_merge.py` | 三端产物合并校验：逐端核对预期资产与 `SHA256SUMS.txt` 片段并验哈希，重算总 `SHA256SUMS.txt` 后按 `release_verify` 规则复核；缺平台/缺资产/哈希或 tag 不匹配时非零退出且不覆盖已有输出（`--self-test` 离线合成自测） |
+| `scripts/release_publish.py` | 本机直发编排：发版前门禁（含 `release_online_verify.py --check-repo-sync` 与三端 `release_verify.py`）→ 草稿创建/续传 → 远端资产清单与 `SHA256SUMS.txt` 核对 → 公开 → 发布后 `release_online_verify.py --online`；拒绝覆盖已公开 Release（`--dry-run` / `--draft-only` / `--self-test`） |
 | `scripts/smoke_gui.py` | 真窗口 GUI 冒烟与截图（macOS / Windows，需解锁交互桌面；严禁在用户操作桌面时循环弹窗） |
 
 启用提交前钩子：`git config core.hooksPath scripts/hooks`（关闭：`git config --unset core.hooksPath`）。
@@ -105,16 +107,18 @@ rustc-wrapper = "sccache"
   pwsh -File scripts/package_windows.ps1 -Tag v0.0.2 -Profile dist
   pwsh -File scripts/test_windows_installer.ps1 -Installer dist/v0.0.2/Fullfold-v0.0.2-windows-x64-setup.exe -SkipGuiLaunch
   ```
-  安装器默认免管理员安装到 `%LOCALAPPDATA%\Programs\Fullfold`，卸载不删图库；未代码签名会有 SmartScreen 提示。
+  安装器默认免管理员安装到 `%LOCALAPPDATA%\Programs\Fullfold`，卸载不删图库；未代码签名会有 SmartScreen 提示。脚本同时写出该端 `SHA256SUMS.txt` 片段（覆盖 `setup.exe` 与便携 zip），供本机直发前的三端合并校验使用。
 
 ## 6. 正式发版
 
-收到明确的「发版」指令后，按以下步骤直接发到 GitHub Releases。
+收到明确的「发版」指令后，按长期规范（自 v0.1.9 起）「本机双机直编直发 + Linux 云端打包」发到 GitHub Releases：macOS dmg 在 Mac 本机编打，Windows 安装器/zip 在 Windows 本机编打，Linux（及扩展发版时的扩展 zip）由 GitHub Ubuntu 云端打包上传 artifact，本机合并校验后直发。
 
-1. **同步版本和文案**。用 `python3 scripts/version_assets.py --set x.y.z` 同步桌面版本、安装器、发布配置和官网直链。按[版本更新记录模板](docs/RELEASE-NOTES.md)补齐应用内更新文案（保留版本历史），并把双语 README 更新区替换为最新一版的 4～6 条极简一句话与一行 Releases 历史链接（不保留旧版本流水账或三层分类嵌套）。
+1. **同步版本和文案**。用 `python3 scripts/version_assets.py --set x.y.z` 同步桌面版本、安装器、发布配置、官网直链与 `release.yml` dispatch 默认 tag。按[版本更新记录模板](docs/RELEASE-NOTES.md)补齐应用内更新文案（保留版本历史），并把双语 README 更新区替换为最新一版的 4～6 条极简一句话与一行 Releases 历史链接（不保留旧版本流水账或三层分类嵌套），同时准备一份含 `vx.y.z` 的双语 Release 正文 Markdown。发版前运行 `python3 scripts/release_online_verify.py --tag vx.y.z --check-repo-sync` 确认官网/README 已同步。
 2. **确定扩展版本**。扩展与技能包独立编号。仅当本次包含扩展发布时，同步将 `extension/public/manifest.json`、`extension/package.json`、`extension/package-lock.json` 的版本提升到 `release/extension-version.json` 中已发布基线的下一个补丁号。只发桌面端时，扩展沿用已发布基线，工作流跳过扩展打包。
-3. **推送正式标签**。在 `chore(release): v<版本>` 提交上打 `v<版本>` 标签并推送。GitHub 的 `.github/workflows/release.yml` 会先强制调用 `.github/workflows/ci.yml` 完成卫生门禁、分层与发版特性白名单、扩展与三端全量测试，全部通过后再执行三端编译打包、产物自检（`scripts/release_verify.py`：关键线上地址、发版说明、资产与 `SHA256SUMS.txt`），并以草稿 Release 上传核对无误后再公开。详细命令、草稿核对与回滚见 [docs/RELEASE.md](docs/RELEASE.md)。
-4. **完成发布记录**。确认公开 Release、应有的下载包和校验文件已上线，将更新文案写入 Release。扩展随包发布后，核对包内版本并更新 `release/extension-version.json` 的 `published_version`。商店等独立资产见 [仓库外发版资产清单](docs/RELEASE-ASSETS.md)。
+3. **推送正式标签并等待云端产物**。在 `chore(release): v<版本>` 提交上打 `v<版本>` 标签并推送。`.github/workflows/release.yml` 会跑卫生/分层/发版特性白名单、`release_online_verify.py --check-repo-sync` 预检、CI-safe 矩阵、Windows 严格真机矩阵与 `ci.yml` 全量，并只负责构建上传 `release-linux`（以及扩展升号时的 `release-extension`）artifact，不再云端编打 macOS/Windows，也不创建 Release。用 `gh run download <run-id> -n release-linux -D exchange/vx.y.z/linux`（扩展发版加 `-n release-extension -D exchange/vx.y.z/extension`）取回带 `SHA256SUMS.txt` 片段的产物。
+4. **双机本机编打并交换产物**。Mac 执行 `./scripts/package_release.sh vx.y.z --only-app --profile dist` 与 `--target x86_64-apple-darwin`；Windows 执行 `pwsh -File scripts/package_windows.ps1 -Tag vx.y.z -Profile dist` 与 `test_windows_installer.ps1`。按 [docs/RELEASE.md](docs/RELEASE.md) 第 3 节的 `exchange/vx.y.z/{macos,windows,linux,extension}/` 目录约定汇总，每端保留自己的资产与 `SHA256SUMS.txt` 片段。
+5. **合并校验并直发**。运行 `python3 scripts/release_merge.py --tag vx.y.z --source windows=... --source macos=... --source linux=... [--source extension=...] --require-extension --out dist/vx.y.z --notes-file <发版说明.md>` 重算总 `SHA256SUMS.txt` 并按 `release_verify.py` 规则复核；再运行 `python3 scripts/release_publish.py --tag vx.y.z --dist dist/vx.y.z --notes-file <发版说明.md> [--require-extension]`：脚本会跑齐发版前门禁（含在线同步预检、`release_verify.py` 完整成品校验）、先建草稿并核对远端资产清单与 `SHA256SUMS.txt`、再公开并执行 `release_online_verify.py --online --check-repo-sync`；任一步失败非零退出且不发布半成品（可先用 `--dry-run` / `--draft-only`）。详细命令、草稿核对与回滚见 [docs/RELEASE.md](docs/RELEASE.md)。
+6. **完成发布记录**。确认公开 Release、应有的下载包和校验文件已上线，将更新文案写入 Release。扩展随包发布后，核对包内版本并更新 `release/extension-version.json` 的 `published_version`。商店等独立资产见 [仓库外发版资产清单](docs/RELEASE-ASSETS.md)。
 
 单独的本地 `scripts/check.py --full`、`scripts/release_checklist.py` 和人工真机验收只在明确要求时执行。需要验收时，按改动范围生成检查单，并用临时配置和样本库（可物化 `shared-mock/`）记录结果。
 

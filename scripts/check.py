@@ -9,9 +9,11 @@
              `cargo check --profile quick --locked --all-targets -p <受影响 crate 及反向依赖>`
              （扩展变更跑 npm test + npm run build）；工作区干净且相对 main 无差异时给出清晰提示，
              只跑轻检查。
-  --full     发版前全量校验：轻检查 + 统一发版前矩阵门禁（CI-safe）+
+  --full     发版前全量校验：轻检查 + 统一发版前矩阵门禁（默认 --strict）+
              `cargo test --workspace --locked` + wasm 编译门禁
              + 扩展测试/构建/真桥联调 + 本机已打好的 dist 成品自检（存在时）。
+             夜间 CI 等无真机 GUI 的环境可加 `--matrix-ci-safe`：矩阵门禁按
+             CI-safe 非严格运行（真机项显式 skip/partial 记录，不当作失败）。
   --matrix   只运行统一发版前矩阵门禁（`tools/harness/matrix.py --all --ci-safe`）；
              真机 GUI 场景按平台能力显式 skipped，不假装通过。
 
@@ -27,7 +29,7 @@
   / version_assets --self-test / licences --check / release_checklist --self-test
   / macos_release_gate --self-test / release_verify --self-test /
   artifact_verify --self-test / release_online_verify --self-test /
-  matrix --self-test。
+  release_merge --self-test / release_publish --self-test / matrix --self-test。
 
 Windows 上若 %TEMP% 含空格，脚本会自动为子进程挑一个无空格的临时目录
 （ProgramData / SystemRoot\\Temp / 系统盘下的 fullfold-check-*），跑完清理。
@@ -36,6 +38,7 @@ Windows 上若 %TEMP% 含空格，脚本会自动为子进程挑一个无空格�
   python3 scripts/check.py --dev
   python3 scripts/check.py                 # 推送前：只验变更影响面
   python3 scripts/check.py --full
+  python3 scripts/check.py --full --matrix-ci-safe   # 夜间 CI：严格真机项改显式 skip/partial
   python3 scripts/check.py --fast --skip-extension
   python3 scripts/check.py --install
 
@@ -291,6 +294,8 @@ class Runner:
             ("发版成品自检规则自测", py + ["scripts/release_verify.py", "--self-test"]),
             ("打包产物验真规则自测", py + ["scripts/artifact_verify.py", "--self-test"]),
             ("线上产物验真规则自测", py + ["scripts/release_online_verify.py", "--self-test"]),
+            ("三端产物合并规则自测", py + ["scripts/release_merge.py", "--self-test"]),
+            ("本机直发编排规则自测", py + ["scripts/release_publish.py", "--self-test"]),
             ("交叉矩阵规则自测", py + ["tools/harness/matrix.py", "--self-test"]),
         )
         for name, cmd in steps:
@@ -350,6 +355,11 @@ class Runner:
                 "注意：未传 --perf-report，矩阵性能红线仅按 informational 可选跳过提示，"
                 "不代表真机性能实测通过；夜间/发版请附带 tools/perf 产出的 metrics.json。"
             )
+        if not strict:
+            print(
+                "注意：CI-safe 矩阵门禁未启用 --strict，真机 GUI 必需项按显式 skip/partial 记录，"
+                "不计作真机通过；发版前严格真机验证仍按 docs/RELEASE.md 执行。"
+            )
         if strict and not gui and sys.platform == "win32":
             print(
                 "注意：Windows --full/--strict 需要真机矩阵；未传 --gui 时 matrix1/2/3/core 真机项将按必需缺测失败。"
@@ -397,7 +407,7 @@ def run_checks(runner: Runner, mode: str) -> None:
     runner.run_light_checks()
     if mode == "full":
         runner.run_matrix_gate(
-            strict=True,
+            strict=not bool(getattr(runner, "matrix_ci_safe", False)),
             gui=bool(getattr(runner, "matrix_gui", False)),
             allow_focus_steal=bool(getattr(runner, "allow_focus_steal", False)),
             perf_report=getattr(runner, "perf_report", None),
@@ -446,7 +456,7 @@ def run_checks(runner: Runner, mode: str) -> None:
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Fullfold 三档自检（--dev / 默认推送前 / --full）")
     parser.add_argument("--dev", action="store_true", help="日常开发快检（几十秒）")
-    parser.add_argument("--full", action="store_true", help="发版前全量校验（含 CI-safe 矩阵门禁）")
+    parser.add_argument("--full", action="store_true", help="发版前全量校验（默认严格矩阵；夜间 CI 可加 --matrix-ci-safe）")
     parser.add_argument("--matrix", action="store_true", help="只运行统一发版前矩阵门禁（--all --ci-safe）")
     parser.add_argument("--fast", action="store_true", help="--dev 的兼容别名")
     parser.add_argument("--install", action="store_true", help="缺少 node_modules 时先 npm ci")
@@ -454,6 +464,11 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--gui", action="store_true", help="矩阵门禁启动真机 GUI（隔离桌面/VM；构建 debug devtools 并跑矩阵 1/2/3/core）")
     parser.add_argument("--allow-focus-steal", action="store_true", help="Windows 真机矩阵允许窗口置前（仅在隔离桌面/VM 使用）")
     parser.add_argument("--strict", action="store_true", help="矩阵门禁启用 --strict（--full 默认启用）")
+    parser.add_argument(
+        "--matrix-ci-safe",
+        action="store_true",
+        help="仅与 --full 搭配：矩阵门禁不启用 --strict，真机 GUI 项显式 skip/partial（夜间 CI 用）",
+    )
     parser.add_argument("--perf-report", help="传给矩阵门禁的 tools/perf metrics.json 路径")
     args = parser.parse_args(argv)
 
@@ -462,6 +477,8 @@ def main(argv: list[str]) -> int:
         parser.error("--dev/--fast 与 --full 不能同时使用")
     if args.matrix and (dev_mode or args.full):
         parser.error("--matrix 需单独使用（--full 已内置矩阵门禁）")
+    if args.matrix_ci_safe and not args.full:
+        parser.error("--matrix-ci-safe 仅与 --full 搭配使用")
     mode = "full" if args.full else ("dev" if dev_mode else ("matrix" if args.matrix else "push"))
 
     work_temp = clean_temp_dir()
@@ -475,6 +492,7 @@ def main(argv: list[str]) -> int:
     runner.matrix_gui = bool(args.gui)
     runner.allow_focus_steal = bool(args.allow_focus_steal)
     runner.matrix_strict = bool(args.strict)
+    runner.matrix_ci_safe = bool(args.matrix_ci_safe)
     runner.perf_report = args.perf_report
     started = time.time()
     try:

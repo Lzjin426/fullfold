@@ -1,73 +1,66 @@
 name: CI
 
+# 日常 push / PR 只跑轻量快检（scripts/check.py --dev，几十秒级）；
+# 夜间 schedule、手动 workflow_dispatch 与 release.yml 的 workflow_call 跑全量。
 on:
+  push:
+    branches: [main]
   pull_request:
     branches: [main]
-  workflow_call:
+  schedule:
+    # 每天 UTC 18:00（北京时间 02:00）夜间全量。
+    - cron: '0 18 * * *'
   workflow_dispatch:
+    inputs:
+      run_windows_strict_matrix:
+        description: 'Run the strict Windows real-GUI matrix (isolated runner only)'
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      full:
+        description: 'Run the full CI suite (release workflow preflight forces full)'
+        type: boolean
+        default: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  hygiene-and-extension:
-    name: Hygiene & Extension
+  quick:
+    name: Quick checks (dev)
+    # 直接 push/PR 走轻量快检；被 release.yml 以 workflow_call（inputs.full=true）调用时跳过快检只跑全量。
+    if: ${{ (github.event_name == 'push' || github.event_name == 'pull_request') && inputs.full != true }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
-      - name: Repository hygiene
-        run: python3 scripts/hygiene.py
-
-      - name: Shared payload limits
-        run: python3 scripts/payload_limits.py
-
-      - name: Extension version consistency
-        run: python3 scripts/extension_version.py
-
-      - name: Version assets consistency
-        run: python3 scripts/version_assets.py --check
-
-      - name: Third-party licences
-        run: python3 scripts/licences.py --check
-
-      - name: Layer boundaries
+      - name: Install quick-check dependencies
         run: |
-          python3 scripts/layers.py
-          python3 scripts/layers.py --self-test
+          sudo apt-get update
+          sudo apt-get install -y \
+            python3-pil \
+            pkg-config \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libfontconfig1-dev \
+            libfreetype6-dev \
+            libwayland-dev \
+            libx11-xcb-dev \
+            libvulkan-dev \
+            libssl-dev
 
-      - name: Release feature whitelist
-        run: |
-          python3 scripts/release_features.py
-          python3 scripts/release_features.py --self-test
+      - name: Setup Rust toolchain
+        run: rustc --version
 
-      - name: Shared mock sample check
-        run: python3 scripts/shared_mock.py --check
-
-      - name: Release verify rules
-        run: python3 scripts/release_verify.py --self-test
-
-      - name: Artifact & online verify rules
-        run: |
-          python3 scripts/artifact_verify.py --self-test
-          python3 scripts/release_online_verify.py --self-test
-
-      - name: Install matrix self-test dependencies
-        run: sudo apt-get update && sudo apt-get install -y python3-pil
-
-      - name: Matrix rules self-test
-        run: python3 tools/harness/matrix.py --self-test
-
-      - name: Release checklist rules
-        run: python3 scripts/release_checklist.py --self-test
-
-      - name: macOS release gate rules
-        run: python3 scripts/macos_release_gate.py --self-test
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
 
       - uses: actions/setup-node@v4
         with:
@@ -75,22 +68,77 @@ jobs:
           cache: npm
           cache-dependency-path: extension/package-lock.json
 
-      - name: Install, test, and build extension
-        working-directory: extension
+      - name: Install extension dependencies
+        run: npm ci --prefix extension
+
+      - name: Quick dev checks (equivalent to scripts/check.py --dev)
+        run: python3 scripts/check.py --dev
+
+  full-gates:
+    name: Full gates (check.py --full, CI-safe matrix)
+    # schedule / 手动 dispatch / workflow_call 全量；注意被复用调用时 github.event_name 继承调用方事件，
+    # 因此以 inputs.full（workflow_call 默认 true）区分，而不是比较 workflow_call。
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || inputs.full == true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install GPUI / harness dependencies
         run: |
-          npm ci
-          npm test
-          npm run build
+          sudo apt-get update
+          sudo apt-get install -y \
+            python3-pil \
+            pkg-config \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libfontconfig1-dev \
+            libfreetype6-dev \
+            libwayland-dev \
+            libx11-xcb-dev \
+            libvulkan-dev \
+            libssl-dev
+
+      - name: Setup Rust toolchain and wasm target
+        run: |
+          rustc --version
+          rustup target add wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: extension/package-lock.json
+
+      - name: Install extension dependencies
+        run: npm ci --prefix extension
+
+      - name: Release merge/publish self-tests
+        run: |
+          python3 scripts/release_merge.py --self-test
+          python3 scripts/release_publish.py --self-test
+
+      # 覆盖全套轻检查、CI-safe 矩阵（真机 GUI 项显式 skip/partial，不计通过）、
+      # cargo test --workspace --locked、wasm 门禁与扩展测试/构建/真桥联调。
+      - name: Full checks (scripts/check.py --full --matrix-ci-safe)
+        run: python3 scripts/check.py --full --matrix-ci-safe
 
   rust:
     name: Rust (${{ matrix.os }})
+    # schedule / 手动 dispatch / workflow_call 全量；注意被复用调用时 github.event_name 继承调用方事件，
+    # 因此以 inputs.full（workflow_call 默认 true）区分，而不是比较 workflow_call。
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || inputs.full == true }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         # macOS 测试不依赖 macOS 26 SDK（液态玻璃为运行时 Class::get 查找），
-        # 跑机器池宽裕的 macos-15；正式打包与 SDK >= 26 门禁在 release.yml 的 macos-26 执行。
+        # 跑机器池宽裕的 macos-15；正式 dmg 由 Mac 本机 package_release.sh 打包。
         os: [ubuntu-22.04, windows-2022, macos-15]
     steps:
       - uses: actions/checkout@v4
@@ -155,3 +203,35 @@ jobs:
         run: |
           npm ci
           npm run test:real-bridge
+
+  matrix-windows-strict:
+    name: Real GUI Matrix Gate (Windows, strict, manual)
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_windows_strict_matrix }}
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        run: rustc --version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: extension/package-lock.json
+
+      - name: Install matrix dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pillow
+          npm ci --prefix extension
+
+      - name: Strict real GUI matrix (matrix 1/2/3 + core + perf + layout)
+        shell: pwsh
+        run: |
+          python tools/harness/matrix.py --build-devtools --all --gui --allow-focus-steal --strict --out "${{ runner.temp }}/fullfold-matrix-windows"

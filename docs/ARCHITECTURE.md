@@ -95,7 +95,7 @@
 | `THIRD_PARTY.md` 与 `Cargo.lock` / `package-lock.json` 一致 | `scripts/licences.py --check` | 改依赖 & 发版 |
 | 分层依赖方向与 `ui/` 不绕开 `Backend`/`bg`，历史例外只降不涨 | `scripts/layers.py` + `scripts/layers_ratchet.json` | 每次提交 & 发版（全部三档 `check.py`） |
 | 发版只启用生产默认特性（`default=[]`，禁 `gpui-driver`/`devtools`/`--all-features`，全部 `--locked`） | `scripts/release_features.py` | `check.py` 全部三档、`release.yml`、CI |
-| 最终二进制包含关键线上地址、发版说明非空含 tag、资产命名/数量与 `SHA256SUMS.txt` 一致 | `scripts/release_verify.py` | 打包脚本、`release.yml`、`check.py --full` |
+| 最终二进制包含关键线上地址、发版说明非空含 tag、资产命名/数量与 `SHA256SUMS.txt` 一致 | `scripts/release_verify.py` | 打包脚本、`release_merge.py`、`release_publish.py`、`check.py --full` |
 | 合成轻样本库结构/哈希/体积与中英文覆盖合法 | `scripts/shared_mock.py --check` | `check.py` 全部三档、CI |
 
 ### 扩展离线队列、桥接请求号与界面回执
