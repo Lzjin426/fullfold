@@ -32,6 +32,16 @@ use sha2::{Digest, Sha256};
 pub const RELAY_API: &str = "https://api.fullfold.xyz/v1/latest.json";
 /// 直连 GitHub Releases API（中转失败后的自动静默回退地址）。
 pub const DEFAULT_API: &str = "https://api.github.com/repos/Lzjin426/fullfold/releases/latest";
+/// 保留静态地址字面量供发版成品自检直接检出；避免 LTO 把字面量折叠进立即数后原始字节不再连续。
+#[cfg(not(target_family = "wasm"))]
+#[used]
+#[unsafe(no_mangle)]
+pub static FULLFOLD_UPDATE_RELAY_API_ANCHOR: &str = RELAY_API;
+#[cfg(not(target_family = "wasm"))]
+#[used]
+#[unsafe(no_mangle)]
+pub static FULLFOLD_UPDATE_DEFAULT_API_ANCHOR: &str = DEFAULT_API;
+
 /// 覆盖中转地址的环境变量（本地 mock 服务器、内网镜像；兼容旧名 `FULLFOLD_UPDATE_API`）。
 pub const API_ENV: &str = "FULLFOLD_UPDATE_API";
 /// 中转地址的专用覆盖环境变量（与 `API_ENV` 二选一，`API_ENV` 优先）。
