@@ -15,6 +15,7 @@ use super::typography::{
     is_valid_reader_font, is_valid_reader_width,
 };
 use crate::api::Sort;
+use crate::translate::TranslationSettings;
 
 /// 外部只读图库来源的类型。
 ///
@@ -223,6 +224,9 @@ pub struct AppSettings {
     /// 用户自定义快捷键覆盖：命令稳定 ID → 平台无关和弦（如 `mod+shift+k`）；缺省为空。
     #[serde(default)]
     pub shortcut_overrides: BTreeMap<String, String>,
+    /// 翻译与 AI 偏好（引擎、目标语言、导出附带双语等；密钥独立文件保存）。
+    #[serde(default)]
+    pub translation: TranslationSettings,
 }
 
 /// 旧版配置文件没有该字段时的历史默认：保持启用，避免升级后悄悄改变老用户行为。
@@ -296,6 +300,7 @@ impl Default for AppSettings {
             video_muted: false,
             video_playback_rate_x100: 100,
             shortcut_overrides: BTreeMap::new(),
+            translation: TranslationSettings::default(),
         }
     }
 }
@@ -406,11 +411,22 @@ impl AppSettings {
                 (!id.is_empty() && !chord.is_empty()).then_some((id, chord))
             })
             .collect();
+        self.translation.normalize();
     }
 
     /// 当前设置对应的网络代理配置（进程启动与保存设置后注入 `net`）。
     pub fn proxy_config(&self) -> crate::net::ProxyConfig {
         crate::net::ProxyConfig::from_settings(&self.proxy_mode, &self.proxy_url)
+    }
+
+    /// 诊断导出/日志用的脱敏 JSON：设置本身不含密钥，仍对全部密钥值二次脱敏。
+    pub fn diagnostic_json(&self, secrets: &crate::translate::TranslationSecrets) -> String {
+        let base = serde_json::to_string(self).unwrap_or_default();
+        let redacted = crate::translate::redact_text(&base, &secrets.all_values());
+        format!(
+            "{{\"settings\":{redacted},\"translation_secrets\":{}}}",
+            secrets.diagnostic_json()
+        )
     }
 }
 
@@ -442,6 +458,7 @@ mod io_impl {
     use serde_json::Value;
 
     use super::{AppSettings, ExternalRepoKind, QuietRepoSettings};
+    use crate::translate::TranslationSettings;
     use crate::config::edition::Edition;
     use crate::config::paths::{legacy_settings_path, settings_path_for};
 
@@ -514,6 +531,7 @@ mod io_impl {
         video_muted: bool,
         video_playback_rate_x100: u16,
         shortcut_overrides: BTreeMap<String, String>,
+        translation: TranslationSettings,
     }
 
     impl Default for RawAppSettings {
@@ -575,6 +593,7 @@ mod io_impl {
                 video_muted: d.video_muted,
                 video_playback_rate_x100: d.video_playback_rate_x100,
                 shortcut_overrides: d.shortcut_overrides,
+                translation: d.translation,
             }
         }
     }
@@ -797,6 +816,11 @@ mod io_impl {
                 }
             }
         }
+        if let Some(value) = obj.get("translation") {
+            if let Ok(translation) = serde_json::from_value::<TranslationSettings>(value.clone()) {
+                s.translation = translation;
+            }
+        }
         s.normalize();
         s
     }
@@ -883,6 +907,7 @@ mod io_impl {
                 video_muted: raw.video_muted,
                 video_playback_rate_x100: raw.video_playback_rate_x100,
                 shortcut_overrides: raw.shortcut_overrides,
+                translation: raw.translation,
             };
             s.normalize();
             return s;

@@ -15,6 +15,7 @@ use crate::article;
 use crate::clip_images::{ArticleImageSlot, article_image_slots};
 use crate::model::{ItemJson, LibraryJson, MAX_ITEM_SCHEMA_VERSION, read_item_json};
 use crate::color::{self, classify_hex};
+use crate::translate::{TranslationKey, TranslationRecord};
 use crate::util::{item_dir, normalize_tags, now_ms, rfc3339_to_ms};
 
 const SCHEMA_VERSION: &str = "14";
@@ -241,6 +242,23 @@ impl Index {
                 article_id TEXT PRIMARY KEY,
                 unreadable INTEGER NOT NULL DEFAULT 0
             );
+            -- 本地译文缓存（独立表，与原文彻底分离）：按 (clip_id, content_hash,
+            -- target_lang, engine_key) 持久化块/标题译文；老库打开时自动补建，零破坏存量数据。
+            CREATE TABLE IF NOT EXISTS translations (
+                clip_id TEXT NOT NULL,
+                content_hash TEXT NOT NULL,
+                target_lang TEXT NOT NULL,
+                engine_key TEXT NOT NULL,
+                item_kind TEXT NOT NULL,
+                item_id TEXT NOT NULL,
+                source_hash TEXT NOT NULL,
+                source_text TEXT NOT NULL,
+                translated_text TEXT NOT NULL,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (clip_id, content_hash, target_lang, engine_key, item_kind, item_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_translations_clip
+                ON translations(clip_id, target_lang, item_kind);
             "#,
         )?;
 
@@ -315,6 +333,162 @@ impl Index {
              CREATE INDEX IF NOT EXISTS idx_colors_match ON item_colors(kind, family, l);",
         )?;
         Ok(())
+    }
+
+    /// 译文缓存表是否存在（只读打开旧库时可能尚未补建）。
+    fn has_translations_table(&self) -> Result<bool> {
+        let exists: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='translations'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(exists.is_some())
+    }
+
+    /// 读取某缓存键下全部译文记录。
+    pub(crate) fn translations_load(&self, key: &TranslationKey) -> Result<Vec<TranslationRecord>> {
+        if !self.has_translations_table()? {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT item_kind, item_id, source_hash, source_text, translated_text
+             FROM translations
+             WHERE clip_id=?1 AND content_hash=?2 AND target_lang=?3 AND engine_key=?4",
+        )?;
+        let rows = stmt.query_map(
+            params![key.clip_id, key.content_hash, key.target_lang, key.engine_key],
+            |row| {
+                Ok(TranslationRecord {
+                    item_kind: row.get(0)?,
+                    item_id: row.get(1)?,
+                    source_hash: row.get(2)?,
+                    source_text: row.get(3)?,
+                    translated_text: row.get(4)?,
+                })
+            },
+        )?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// 按主键 upsert 写入译文记录。
+    pub(crate) fn translations_save(
+        &self,
+        key: &TranslationKey,
+        rows: &[TranslationRecord],
+    ) -> Result<()> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        if !self.has_translations_table()? {
+            // 只读打开旧库不会走到这里（写入口会先 ensure_writable），防御性返回。
+            return Ok(());
+        }
+        let now = now_ms();
+        let mut stmt = self.conn.prepare(
+            "INSERT INTO translations
+                (clip_id, content_hash, target_lang, engine_key, item_kind, item_id,
+                 source_hash, source_text, translated_text, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT(clip_id, content_hash, target_lang, engine_key, item_kind, item_id)
+             DO UPDATE SET
+                source_hash=excluded.source_hash,
+                source_text=excluded.source_text,
+                translated_text=excluded.translated_text,
+                updated_at=excluded.updated_at",
+        )?;
+        for row in rows {
+            stmt.execute(params![
+                key.clip_id,
+                key.content_hash,
+                key.target_lang,
+                key.engine_key,
+                row.item_kind,
+                row.item_id,
+                row.source_hash,
+                row.source_text,
+                row.translated_text,
+                now
+            ])?;
+        }
+        Ok(())
+    }
+
+    /// 导出用：某文章在目标语言下的全部块译文（跨引擎取最新一条）。
+    pub(crate) fn translations_for_export(
+        &self,
+        clip_id: &str,
+        content_hash: &str,
+        target_lang: &str,
+    ) -> Result<HashMap<String, String>> {
+        if !self.has_translations_table()? {
+            return Ok(HashMap::new());
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT item_id, translated_text FROM translations
+             WHERE clip_id=?1 AND content_hash=?2 AND target_lang=?3 AND item_kind='block'
+             ORDER BY updated_at DESC, item_id ASC",
+        )?;
+        let rows = stmt.query_map(params![clip_id, content_hash, target_lang], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut out = HashMap::new();
+        for row in rows {
+            let (item_id, text) = row?;
+            out.entry(item_id).or_insert(text);
+        }
+        Ok(out)
+    }
+
+    /// 全部剪藏的已缓存译题（按目标语言取最新一条）。
+    pub(crate) fn translation_titles(&self, target_lang: &str) -> Result<HashMap<String, String>> {
+        if !self.has_translations_table()? {
+            return Ok(HashMap::new());
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT clip_id, translated_text FROM translations
+             WHERE target_lang=?1 AND item_kind='title'
+             ORDER BY updated_at DESC, clip_id ASC",
+        )?;
+        let rows = stmt.query_map(params![target_lang], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut out = HashMap::new();
+        for row in rows {
+            let (clip_id, title) = row?;
+            out.entry(clip_id).or_insert(title);
+        }
+        Ok(out)
+    }
+
+    /// 译文缓存占用字节（粗略按原文 + 译文 UTF-8 长度）。
+    pub(crate) fn translations_usage(&self) -> Result<u64> {
+        if !self.has_translations_table()? {
+            return Ok(0);
+        }
+        let total: i64 = self.conn.query_row(
+            "SELECT COALESCE(SUM(LENGTH(CAST(source_text AS BLOB)) + LENGTH(CAST(translated_text AS BLOB))), 0)
+             FROM translations",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(total.max(0) as u64)
+    }
+
+    /// 清空译文缓存表并返回释放字节数（只删译文表，绝不触碰图库条目/原文件）。
+    pub(crate) fn translations_clear(&self) -> Result<u64> {
+        if !self.has_translations_table()? {
+            return Ok(0);
+        }
+        let freed = self.translations_usage()?;
+        self.conn.execute("DELETE FROM translations", [])?;
+        Ok(freed)
     }
 
     fn items_have_current_columns(&self) -> Result<bool> {
