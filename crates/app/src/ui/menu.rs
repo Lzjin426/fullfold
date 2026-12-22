@@ -500,6 +500,61 @@ impl MenuPanel {
     }
 }
 
+/// 实色高不透明度弹层外壳（日期选择器等复合面板共用）。
+///
+/// 与 `menu_panel` 共用圆角、1px 描边与浮层阴影；表面取不透明 `p.raised`，
+/// 避免底图透出显脏。调用方提供已按可用宽高限幅的滚动正文（`body` 的各段为
+/// 其直接子元素，键盘滚动定位索引与子元素一一对应）。
+pub(crate) fn popover_panel(
+    p: &Palette,
+    id: &'static str,
+    width: f32,
+    pad: f32,
+    max_height: f32,
+    body: Stateful<Div>,
+) -> AnyElement {
+    v_flex()
+        .id(id)
+        .w(px(width))
+        .max_h(px(max_height))
+        .p(px(pad))
+        .rounded(px(crate::palette::RADIUS_POPOVER))
+        .bg(p.raised)
+        .border_1()
+        .border_color(p.border)
+        .shadow(popup_shadow(p.is_dark))
+        .occlude()
+        .on_scroll(|_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(body)
+        .into_any_element()
+}
+
+/// 弹层按钮键盘焦点环：1px accent 描边，不覆盖主按钮墨底或选中态柔底。
+pub(crate) fn popover_focus_outline(element: Stateful<Div>, p: &Palette) -> Stateful<Div> {
+    let ring = p.accent;
+    element
+        .border_1()
+        .border_color(crate::palette::transparent())
+        .focus_visible(move |s| s.border_color(ring))
+}
+
+/// 弹层内的日期输入壳：与共享 `Input` 拆分，内部关闭默认外观。
+pub(crate) fn popover_field_shell(p: &Palette) -> Div {
+    div()
+        .h(px(32.))
+        .w_full()
+        .min_w(px(0.))
+        .rounded(px(crate::palette::RADIUS_CONTROL))
+        .bg(p.canvas)
+        .border_1()
+        .border_color(p.border)
+        .flex()
+        .items_center()
+        .px(px(6.))
+        .overflow_hidden()
+}
+
 /// 面板槽位：块与块之间插入一条分隔线，空块跳过。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PanelSlot {

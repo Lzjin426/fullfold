@@ -1,6 +1,6 @@
-//! iCloud 照片起止日期范围解析、校验与筛选条 UI（复用共享 `Input` 原语）。
+//! iCloud 照片起止日期范围解析、校验与清除（弹层主体见 `apple_date_picker.rs`）。
 
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 
 use super::*;
 
@@ -54,6 +54,18 @@ pub(crate) fn validate_date_range(
     Ok(())
 }
 
+/// 解析并校验一对起止日期输入（空值允许、单边允许、同日允许、`/` 或 `-`）；
+/// 任一非法或起止倒置时返回对应校验文案。
+pub(crate) fn validate_date_inputs(
+    raw_from: &str,
+    raw_to: &str,
+) -> Result<(Option<(i32, u32, u32)>, Option<(i32, u32, u32)>), &'static str> {
+    let from = parse_ymd(raw_from)?;
+    let to = parse_ymd(raw_to)?;
+    validate_date_range(from, to)?;
+    Ok((from, to))
+}
+
 pub(crate) fn format_ymd((y, m, d): (i32, u32, u32)) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
@@ -84,7 +96,14 @@ impl AppView {
                 st.set_value(from_val, window, cx);
                 st
             });
+            let sub = cx.subscribe_in(&ent, window, |this: &mut AppView, _, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    this.quiet.apple.date_range_error = None;
+                    cx.notify();
+                }
+            });
             self.quiet.apple.date_from_input = Some(ent);
+            self.quiet.apple.date_input_subs.push(sub);
         }
         if let Some(ent) = &self.quiet.apple.date_to_input {
             ent.update(cx, |st, cx| st.set_value(to_val, window, cx));
@@ -94,7 +113,14 @@ impl AppView {
                 st.set_value(to_val, window, cx);
                 st
             });
+            let sub = cx.subscribe_in(&ent, window, |this: &mut AppView, _, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    this.quiet.apple.date_range_error = None;
+                    cx.notify();
+                }
+            });
             self.quiet.apple.date_to_input = Some(ent);
+            self.quiet.apple.date_input_subs.push(sub);
         }
     }
 
@@ -139,79 +165,28 @@ impl AppView {
         }
     }
 
-    pub(super) fn apply_apple_date_range(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn apply_apple_date_range(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let raw_from = self.quiet.apple.date_from_input.as_ref().map(|e| e.read(cx).value().to_string()).unwrap_or_default();
         let raw_to = self.quiet.apple.date_to_input.as_ref().map(|e| e.read(cx).value().to_string()).unwrap_or_default();
-        let from = match parse_ymd(&raw_from) {
+        let (from, to) = match validate_date_inputs(&raw_from, &raw_to) {
             Ok(v) => v,
-            Err(msg) => { self.quiet.apple.date_range_error = Some(crate::i18n::t(msg).to_string()); cx.notify(); return; }
+            Err(msg) => {
+                self.quiet.apple.date_range_error = Some(crate::i18n::t(msg).to_string());
+                cx.notify();
+                return;
+            }
         };
-        let to = match parse_ymd(&raw_to) {
-            Ok(v) => v,
-            Err(msg) => { self.quiet.apple.date_range_error = Some(crate::i18n::t(msg).to_string()); cx.notify(); return; }
-        };
-        if let Err(msg) = validate_date_range(from, to) {
-            self.quiet.apple.date_range_error = Some(crate::i18n::t(msg).to_string());
-            cx.notify();
-            return;
-        }
         self.quiet.apple.date_from = from;
         self.quiet.apple.date_to = to;
         self.quiet.apple.date_range_error = None;
         self.quiet.apple.scope_year = None;
         self.quiet.apple.scope_month = None;
         self.quiet.apple.date_jump_open = false;
+        self.quiet.apple.date_picker_year_grid = false;
+        self.quiet.apple.date_picker_expanded = false;
         self.quiet.apple.timeline_limit = APPLE_TIMELINE_PAGE_SIZE;
         self.grid_focus.focus(window, cx);
         cx.notify();
-    }
-
-    pub(crate) fn render_apple_date_range_bar(&self, cx: &mut Context<Self>) -> Div {
-        let p = self.palette;
-        let from_ent = self.quiet.apple.date_from_input.clone();
-        let to_ent = self.quiet.apple.date_to_input.clone();
-        let has_range = self.quiet.apple.date_from.is_some() || self.quiet.apple.date_to.is_some();
-        let field = |ent: Option<Entity<InputState>>| {
-            let mut shell = div()
-                .w(px(116.)).h(px(26.)).px(px(7.)).rounded(px(crate::palette::RADIUS_CONTROL))
-                .bg(p.canvas).border_1().border_color(p.divider).flex().items_center().text_size(px(11.5));
-            if let Some(e) = ent {
-                shell = shell.child(div().flex_1().min_w(px(0.)).child(Input::new(&e).appearance(false)));
-            }
-            shell
-        };
-        let mut row = h_flex().w_full().flex_wrap().items_center().gap(px(6.)).pt(px(6.)).border_t_1().border_color(p.divider)
-            .child(div().text_size(px(11.5)).text_color(p.text_secondary).child(crate::i18n::t("按日期范围筛选")))
-            .child(div().ml(px(4.)).text_size(px(11.5)).text_color(p.text_tertiary).child(crate::i18n::t("从")))
-            .child(field(from_ent))
-            .child(div().text_size(px(11.5)).text_color(p.text_tertiary).child(crate::i18n::t("到")))
-            .child(field(to_ent))
-            .child(
-                div().id("apple:range:apply").h(px(26.)).px(px(10.)).rounded(px(crate::palette::RADIUS_CONTROL))
-                    .bg(p.text).text_color(p.canvas).flex().items_center().cursor_pointer()
-                    .text_size(px(11.5)).font_weight(FontWeight::MEDIUM).hover(|h| h.opacity(0.88))
-                    .child(crate::i18n::t("应用日期范围"))
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.apply_apple_date_range(window, cx))),
-            );
-        if has_range || self.quiet.apple.date_range_error.is_some() {
-            row = row.child(
-                div().id("apple:range:clear").h(px(26.)).px(px(9.)).rounded(px(crate::palette::RADIUS_CONTROL))
-                    .bg(p.raised).border_1().border_color(p.divider).text_color(p.text_secondary)
-                    .flex().items_center().cursor_pointer().text_size(px(11.5))
-                    .hover(|h| h.bg(p.hover).text_color(p.text))
-                    .child(crate::i18n::t("清除筛选"))
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.clear_apple_date_range(Some(window), cx);
-                        this.quiet.apple.date_jump_open = false;
-                        cx.notify();
-                    })),
-            );
-        }
-        let mut wrap = v_flex().w_full().gap(px(4.)).child(row);
-        if let Some(err) = &self.quiet.apple.date_range_error {
-            wrap = wrap.child(div().text_size(px(11.)).text_color(p.danger).child(err.clone()));
-        }
-        wrap
     }
 
     pub(super) fn render_apple_date_empty_state(&self, cx: &mut Context<Self>) -> Div {

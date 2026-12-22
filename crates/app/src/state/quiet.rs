@@ -232,6 +232,11 @@ pub(crate) struct ApplePhotosState {
     pub(crate) albums_show_all: bool,
     /// 快捷日期跳转与范围筛选面板是否展开。
     pub(crate) date_jump_open: bool,
+    /// 日期选择器浏览态（年份 / 年份网格 / 范围展开）与输入变更订阅。
+    pub(crate) date_picker_year: Option<i32>,
+    pub(crate) date_picker_year_grid: bool,
+    pub(crate) date_picker_expanded: bool,
+    pub(crate) date_input_subs: Vec<gpui_kit::Subscription>,
     /// 右侧年月导航当前悬停月份（用于显示标签）。
     pub(crate) rail_hover_month: Option<(i32, u32)>,
     /// 自定义起止日期筛选（含边界，均在按年/按月/按日/连续模式下生效，不改原件与选区）。

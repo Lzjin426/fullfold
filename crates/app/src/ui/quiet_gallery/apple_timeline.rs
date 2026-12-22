@@ -29,7 +29,16 @@ pub(crate) use store::{AppleRailMonth, AppleTimelineFilterKey, AppleTimelineStor
 
 #[path = "apple_date_range.rs"]
 mod date_range;
-pub(crate) use date_range::{format_active_date_range, parse_ymd, validate_date_range};
+pub(crate) use date_range::{
+    format_active_date_range, format_ymd, parse_ymd, validate_date_inputs, validate_date_range,
+};
+
+#[path = "apple_date_picker_model.rs"]
+mod date_picker_model;
+pub(crate) use date_picker_model::*;
+
+#[path = "apple_date_picker.rs"]
+mod date_picker;
 
 #[path = "apple_filters.rs"]
 mod filters;
