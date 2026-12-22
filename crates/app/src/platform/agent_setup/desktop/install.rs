@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use crate::platform::{caps, process};
 
 use super::{
-    central_skill_link, detect_tools, installed_cli_path, link_present, managed_skill_source,
-    resolve_cli, shell_quote, user_bin_dir, AgentSetupContext,
+    central_skill_link, detect_tools, link_present, managed_skill_source, resolve_cli,
+    user_bin_dir, AgentSetupContext,
 };
 
 /// 内置 `skills/fullfold` 的 embed 文件集合（与仓库同一份源文件）。
@@ -171,40 +171,263 @@ fn create_file_link(source: &Path, link: &Path) -> io::Result<()> {
     fs::copy(source, link).map(|_| ())
 }
 
-fn ensure_unix_profile_path(home: &Path, bin_dir: &Path) -> Result<(), String> {
-    let needle = bin_dir.display().to_string();
-    let profile = [
-        home.join(".zshrc"),
-        home.join(".bashrc"),
-        home.join(".profile"),
-    ]
-    .into_iter()
-    .find(|path| path.is_file())
-    .unwrap_or_else(|| home.join(".profile"));
-    let existing = fs::read_to_string(&profile).unwrap_or_default();
-    if existing.contains(&needle) {
-        return Ok(());
+const FULLFOLD_PATH_MARKER: &str = "# Fullfold CLI PATH";
+
+fn shell_name(shell: Option<&str>) -> String {
+    shell
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| {
+            value
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or(value)
+                .to_ascii_lowercase()
+        })
+        .unwrap_or_default()
+}
+
+/// 按平台与用户 shell 选择启动文件：macOS 干净环境默认 `~/.zshrc`；Linux bash 用 `~/.bashrc`、
+/// POSIX sh 用 `~/.profile`；已有 `.zshrc` 时优先沿用。
+pub(crate) fn select_unix_profile(home: &Path, is_macos: bool, shell: Option<&str>) -> PathBuf {
+    let zshrc = home.join(".zshrc");
+    let bashrc = home.join(".bashrc");
+    let profile = home.join(".profile");
+    match shell_name(shell).as_str() {
+        "zsh" => zshrc,
+        "bash" => {
+            if is_macos {
+                home.join(".bash_profile")
+            } else {
+                bashrc
+            }
+        }
+        "fish" => home.join(".config").join("fish").join("config.fish"),
+        "sh" | "dash" | "ash" | "ksh" | "mksh" | "posix" => profile,
+        "" => {
+            if is_macos {
+                zshrc
+            } else if zshrc.is_file() {
+                zshrc
+            } else if bashrc.is_file() {
+                bashrc
+            } else {
+                profile
+            }
+        }
+        _ => {
+            if zshrc.is_file() {
+                zshrc
+            } else if bashrc.is_file() {
+                bashrc
+            } else if profile.is_file() {
+                profile
+            } else if is_macos {
+                zshrc
+            } else {
+                profile
+            }
+        }
     }
-    let export_dir = if bin_dir == home.join(".local").join("bin") {
-        "$HOME/.local/bin".to_string()
+}
+
+fn posix_double_quote_content(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '"' | '$' | '`' | '\\' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn path_export_line(home: &Path, bin_dir: &Path, fish: bool) -> String {
+    let relative = bin_dir
+        .strip_prefix(home)
+        .ok()
+        .map(|path| path.to_string_lossy().replace('\\', "/"))
+        .filter(|path| !path.is_empty());
+    if fish {
+        match relative {
+            Some(rel) => format!("fish_add_path \"$HOME/{rel}\""),
+            None => format!(
+                "fish_add_path \"{}\"",
+                posix_double_quote_content(&bin_dir.display().to_string())
+            ),
+        }
     } else {
-        shell_quote(&needle)
-    };
-    let mut next = existing;
-    if !next.is_empty() && !next.ends_with('\n') {
-        next.push('\n');
+        match relative {
+            Some(rel) => format!("export PATH=\"$HOME/{rel}:$PATH\""),
+            None => format!(
+                "export PATH=\"{}\"",
+                {
+                    let quoted = posix_double_quote_content(&bin_dir.display().to_string());
+                    format!("{quoted}:$PATH")
+                }
+            ),
+        }
     }
-    next.push_str(&format!("export PATH=\"{export_dir}:$PATH\"\n"));
-    fs::write(&profile, next)
-        .map_err(|error| format!("无法更新 {}：{error}", profile.display()))
+}
+
+fn line_contains_bin(line: &str, home: &Path, bin_dir: &Path) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let is_path_stmt = lower.starts_with("export path=")
+        || lower.starts_with("path=")
+        || lower.starts_with("export path =")
+        || lower.starts_with("set -gx path")
+        || lower.starts_with("set -x path")
+        || lower.starts_with("fish_add_path")
+        || lower.starts_with("typeset -x path");
+    if !is_path_stmt {
+        return false;
+    }
+    let expanded = bin_dir.display().to_string();
+    if trimmed.contains(&expanded) || trimmed.contains(&expanded.replace('\\', "/")) {
+        return true;
+    }
+    if let Ok(rel) = bin_dir.strip_prefix(home) {
+        let rel = rel.to_string_lossy().replace('\\', "/");
+        if !rel.is_empty() {
+            for prefix in ["$HOME/", "${HOME}/", "~/", "$home/", "${home}/"] {
+                if trimmed.contains(&format!("{prefix}{rel}")) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn profile_needs_append(existing: &[u8], home: &Path, bin_dir: &Path) -> bool {
+    let text = String::from_utf8_lossy(existing);
+    if text.lines().any(|line| line.trim() == FULLFOLD_PATH_MARKER) {
+        return false;
+    }
+    !text.lines().any(|line| line_contains_bin(line, home, bin_dir))
+}
+
+static TEMP_FILE_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// 原子写文件：临时文件写完后再替换目标；Windows 目标存在时先备份并在失败时恢复。
+fn write_file_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("profile");
+    let counter = TEMP_FILE_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_file_name(format!(
+        ".{file_name}.fullfold-{}-{counter}.tmp",
+        std::process::id()
+    ));
+    #[cfg(unix)]
+    let existing_perms = fs::metadata(path).ok().map(|meta| meta.permissions());
+    {
+        use std::io::Write;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        file.write_all(bytes)?;
+        let _ = file.sync_all();
+    }
+    #[cfg(unix)]
+    if let Some(perms) = existing_perms {
+        let _ = fs::set_permissions(&tmp, perms);
+    }
+    let result = {
+        #[cfg(unix)]
+        {
+            fs::rename(&tmp, path)
+        }
+        #[cfg(windows)]
+        {
+            if path.exists() {
+                let backup = path.with_file_name(format!(
+                    ".{file_name}.fullfold-bak-{}-{counter}.tmp",
+                    std::process::id()
+                ));
+                let _ = fs::remove_file(&backup);
+                fs::rename(path, &backup).and_then(|_| match fs::rename(&tmp, path) {
+                    Ok(()) => {
+                        let _ = fs::remove_file(&backup);
+                        Ok(())
+                    }
+                    Err(error) => {
+                        let _ = fs::rename(&backup, path);
+                        Err(error)
+                    }
+                })
+            } else {
+                fs::rename(&tmp, path)
+            }
+        }
+    };
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
+/// 确保用户 shell 启动文件包含目标命令目录的 PATH 片段：按字节追加（原内容逐字节保留），
+/// 使用固定 marker 与 PATH 行双重去重，重复调用不重复追加。
+pub(crate) fn ensure_unix_profile_path_for(
+    home: &Path,
+    bin_dir: &Path,
+    is_macos: bool,
+    shell: Option<&str>,
+) -> Result<PathBuf, String> {
+    let profile = select_unix_profile(home, is_macos, shell);
+    if profile.exists() && !profile.is_file() {
+        return Err(format!("无法更新 {}：目标不是普通文件", profile.display()));
+    }
+    let mut bytes = if profile.is_file() {
+        fs::read(&profile).map_err(|error| format!("无法读取 {}：{error}", profile.display()))?
+    } else {
+        Vec::new()
+    };
+    if !profile_needs_append(&bytes, home, bin_dir) {
+        return Ok(profile);
+    }
+    let fish = profile.file_name().and_then(|name| name.to_str()) == Some("config.fish");
+    let line = path_export_line(home, bin_dir, fish);
+    if !bytes.is_empty() && !bytes.ends_with(b"\n") {
+        bytes.push(b'\n');
+    }
+    bytes.extend_from_slice(FULLFOLD_PATH_MARKER.as_bytes());
+    bytes.push(b'\n');
+    bytes.extend_from_slice(line.as_bytes());
+    bytes.push(b'\n');
+    write_file_atomic(&profile, &bytes)
+        .map_err(|error| format!("无法更新 {}：{error}", profile.display()))?;
+    Ok(profile)
 }
 
 #[cfg(unix)]
-fn ensure_user_path(home: &Path, bin_dir: &Path) -> Result<(), String> {
-    ensure_unix_profile_path(home, bin_dir)
+fn ensure_unix_profile_path(home: &Path, bin_dir: &Path) -> Result<(), String> {
+    let shell = std::env::var("SHELL").ok();
+    ensure_unix_profile_path_for(home, bin_dir, cfg!(target_os = "macos"), shell.as_deref())?;
+    Ok(())
 }
 
-#[cfg(windows)]
+#[cfg(unix)]
+fn ensure_user_path(ctx: &AgentSetupContext, bin_dir: &Path) -> Result<(), String> {
+    let _ = &ctx.user_path_store;
+    ensure_unix_profile_path(&ctx.home, bin_dir)
+}
+
+/// Windows PATH 片段大小写 / 引号 / 尾随分隔符不敏感判断。
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
 fn path_contains(path_value: &str, bin_dir: &Path) -> bool {
     let wanted = bin_dir
         .display()
@@ -217,8 +440,35 @@ fn path_contains(path_value: &str, bin_dir: &Path) -> bool {
         .any(|entry| entry == wanted)
 }
 
+/// 合并 Windows 用户 PATH：已包含目标目录则原样返回，不清空已有条目、不重复追加。
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub(crate) fn merge_windows_path(current: &str, bin_dir: &Path) -> String {
+    if path_contains(current, bin_dir) {
+        return current.to_string();
+    }
+    let mut next = current.trim_end().trim_matches(';').to_string();
+    if !next.is_empty() {
+        next.push(';');
+    }
+    next.push_str(&bin_dir.display().to_string());
+    next
+}
+
 #[cfg(windows)]
-fn ensure_user_path(_home: &Path, bin_dir: &Path) -> Result<(), String> {
+fn ensure_user_path(ctx: &AgentSetupContext, bin_dir: &Path) -> Result<(), String> {
+    if let Some(store) = &ctx.user_path_store {
+        let current = match fs::read_to_string(store) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(format!("无法读取 {}：{error}", store.display())),
+        };
+        let next = merge_windows_path(&current, bin_dir);
+        if next != current {
+            write_file_atomic(store, next.as_bytes())
+                .map_err(|error| format!("无法更新 {}：{error}", store.display()))?;
+        }
+        return Ok(());
+    }
     let temp = std::env::temp_dir().join(format!(
         "fullfold-user-path-{}-{}.txt",
         std::process::id(),
@@ -237,14 +487,10 @@ fn ensure_user_path(_home: &Path, bin_dir: &Path) -> Result<(), String> {
     if !status.success() {
         return Err("无法读取用户 PATH（powershell 返回失败）".to_string());
     }
-    if path_contains(&current, bin_dir) {
+    let next = merge_windows_path(&current, bin_dir);
+    if next == current {
         return Ok(());
     }
-    let mut next = current.trim_end().trim_matches(';').to_string();
-    if !next.is_empty() {
-        next.push(';');
-    }
-    next.push_str(&bin_dir.display().to_string());
     let status = process::new_command("reg")
         .args([
             "add",
@@ -296,7 +542,7 @@ pub(super) fn configure_cli(ctx: &AgentSetupContext) -> Result<String, String> {
         }
     }
     if ctx.persist_user_path {
-        ensure_user_path(&ctx.home, &bin_dir)?;
+        ensure_user_path(ctx, &bin_dir)?;
     }
     Ok(format!("已配置 fullfold-cli：{}", dest.display()))
 }

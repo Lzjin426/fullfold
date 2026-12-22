@@ -1,8 +1,4 @@
-//! 黑盒考卷 3：一键安装软链保护 + 失败续装 + 隔离环境绿灯自检。
-//!
-//! 临时隔离 HOME：预置 `~/.skillsbase/skills`、Claude/Codex/Cursor 目录与已有其他 skill；
-//! 用一个只读受限目录制造失败，断言报告精确失败步且不覆写用户内容；恢复权限后重试成功，
-//! 并通过 `fullfold-cli status --json` 绿灯自检。
+//! 黑盒考卷 3：一键安装软链保护 + 失败续装 + 隔离环境真实 CLI 绿灯自检 + PATH 持久化。
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,22 +13,88 @@ struct Isolated {
     app_data: PathBuf,
     cli_source: PathBuf,
     expected_library: String,
-    config_path: Option<PathBuf>,
+    config_path: PathBuf,
 }
 
-fn write_mock_cli(dir: &Path) -> PathBuf {
+/// 定位已构建的真实 `fullfold-cli` 可执行文件：默认不依赖环境变量、不使用桩。
+fn locate_real_cli() -> PathBuf {
+    if let Some(path) = std::env::var_os("FULLFOLD_TEST_REAL_CLI") {
+        let path = PathBuf::from(path);
+        assert!(
+            path.is_file(),
+            "FULLFOLD_TEST_REAL_CLI 指向的文件不存在：{}",
+            path.display()
+        );
+        return path;
+    }
+    let name = if cfg!(windows) {
+        "fullfold-cli.exe"
+    } else {
+        "fullfold-cli"
+    };
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        for ancestor in exe.ancestors().skip(1).take(10) {
+            candidates.push(ancestor.join(name));
+            candidates.push(ancestor.join("deps").join(name));
+        }
+    }
+    if let Some(target) = std::env::var_os("CARGO_TARGET_DIR") {
+        for profile in ["quick", "debug", "release"] {
+            candidates.push(PathBuf::from(&target).join(profile).join(name));
+        }
+    }
+    let workspace_target = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("target");
+    for profile in ["quick", "debug", "release"] {
+        candidates.push(workspace_target.join(profile).join(name));
+    }
+    if let Some(found) = candidates.iter().find(|path| path.is_file()) {
+        return found.clone();
+    }
+    panic!(
+        "未找到真实 fullfold-cli 可执行文件（已搜索：{}）。请先构建：cargo build --profile quick --locked -p fullfold-cli（或设置 FULLFOLD_TEST_REAL_CLI 指向真实二进制）",
+        candidates
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+}
+
+fn copy_real_cli(dir: &Path) -> PathBuf {
+    let source = locate_real_cli();
+    let name = source
+        .file_name()
+        .expect("真实 fullfold-cli 应有文件名")
+        .to_os_string();
+    let dest = dir.join(name);
+    fs::copy(&source, &dest).expect("复制真实 fullfold-cli 供隔离自检");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(&dest).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&dest, perms).unwrap();
+    }
+    dest
+}
+
+/// 可控失败桩（仅用于失败步 / 错误原因解析测试；默认真实绿灯用例走真实 CLI）。
+fn write_failing_stub_cli(dir: &Path) -> PathBuf {
     #[cfg(windows)]
     {
         let path = dir.join("fullfold-cli.exe");
-        if let Ok(real) = std::env::var("FULLFOLD_TEST_REAL_CLI") {
-            fs::copy(&real, &path).expect("复制真实 fullfold-cli 供自检验证");
-            return path;
-        }
-        // Windows 上真实 CLI 是原生 exe；用 rustc 生成最小原生桩，避免 .cmd 被当成 exe 启动。
-        let src = dir.join("mock_cli.rs");
+        let src = dir.join("failing_cli.rs");
         fs::write(
             &src,
-            "fn main() {\n    println!(\"{{\\\"ok\\\":true,\\\"library\\\":{{\\\"path\\\":\\\"C:/Users/alice/Documents/Fullfold\\\",\\\"name\\\":\\\"Test\\\",\\\"id\\\":\\\"lib_test\\\"}}}}\");\n}\n",
+            r#"fn main() {
+    eprintln!("{{\"ok\":false,\"error\":{{\"code\":\"stub_failure\",\"message\":\"stub disabled\"}}}}");
+    std::process::exit(1);
+}
+"#,
         )
         .unwrap();
         let status = std::process::Command::new("rustc")
@@ -41,10 +103,10 @@ fn write_mock_cli(dir: &Path) -> PathBuf {
             .arg("-o")
             .arg(&path)
             .output()
-            .expect("调用 rustc 生成模拟 CLI");
+            .expect("调用 rustc 生成失败桩 CLI");
         assert!(
             status.status.success(),
-            "生成模拟 CLI 失败：{}",
+            "生成失败桩 CLI 失败：{}",
             String::from_utf8_lossy(&status.stderr)
         );
         path
@@ -55,7 +117,7 @@ fn write_mock_cli(dir: &Path) -> PathBuf {
         let path = dir.join("fullfold-cli");
         fs::write(
             &path,
-            "#!/bin/sh\necho '{\"ok\":true,\"library\":{\"path\":\"/Users/alice/Documents/Fullfold\",\"name\":\"Test\",\"id\":\"lib_test\"}}'\n",
+            "#!/bin/sh\necho '{\"ok\":false,\"error\":{\"code\":\"stub_failure\",\"message\":\"stub disabled\"}}' >&2\nexit 1\n",
         )
         .unwrap();
         let mut perms = fs::metadata(&path).unwrap().permissions();
@@ -136,27 +198,23 @@ fn setup() -> Isolated {
         )
         .unwrap();
     }
-    let cli_source = write_mock_cli(&cli_dir);
-    let mut expected_library = mock_library_path().to_string();
-    let mut config_path = None;
-    // 设置 FULLFOLD_TEST_REAL_CLI 时改用真实 fullfold-cli.exe + 隔离临时库/配置做端到端自检。
-    if std::env::var("FULLFOLD_TEST_REAL_CLI").is_ok() {
-        let library = dir.path().join("real-library");
-        fullfold_core::Fullfold::open(&library).expect("创建隔离临时图库");
-        let config = dir.path().join("real-settings.json");
-        fs::write(
-            &config,
-            serde_json::json!({
-                "last": library.display().to_string(),
-                "cli_enabled": true,
-                "cli_write_enabled": false,
-            })
-            .to_string(),
-        )
-        .unwrap();
-        expected_library = library.display().to_string();
-        config_path = Some(config);
-    }
+
+    // 默认即使用真实 fullfold-cli 二进制 + 隔离临时图库与配置文件。
+    let cli_source = copy_real_cli(&cli_dir);
+    let library = dir.path().join("real-library");
+    fullfold_core::Fullfold::open(&library).expect("创建隔离临时图库");
+    let config_path = dir.path().join("real-settings.json");
+    fs::write(
+        &config_path,
+        serde_json::json!({
+            "last": library.display().to_string(),
+            "cli_enabled": true,
+            "cli_write_enabled": false,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let expected_library = library.display().to_string();
     Isolated {
         _dir: dir,
         home,
@@ -168,14 +226,12 @@ fn setup() -> Isolated {
 }
 
 fn context(iso: &Isolated) -> AgentSetupContext {
-    let mut ctx = AgentSetupContext::isolated(&iso.home, &iso.app_data, Some(iso.cli_source.clone()));
-    // 允许外部注入真实 fullfold-cli 做端到端验证（隔离配置仍指向临时目录）。
-    if let Some(config) = &iso.config_path {
-        ctx.status_env.push((
-            "FULLFOLD_CONFIG".to_string(),
-            config.display().to_string(),
-        ));
-    }
+    let mut ctx =
+        AgentSetupContext::isolated(&iso.home, &iso.app_data, Some(iso.cli_source.clone()));
+    ctx.status_env.push((
+        "FULLFOLD_CONFIG".to_string(),
+        iso.config_path.display().to_string(),
+    ));
     ctx.status_env.push((
         "HOME".to_string(),
         iso.home.display().to_string(),
@@ -226,6 +282,29 @@ fn assert_skill_links(iso: &Isolated) {
 
     let installed = installed_cli_path(&iso.home);
     assert!(installed.is_file(), "fullfold-cli 应安装到用户命令目录：{}", installed.display());
+}
+
+#[test]
+fn real_fullfold_cli_status_self_check_is_green_by_default() {
+    let iso = setup();
+    let size = fs::metadata(&iso.cli_source).expect("读取真实 CLI 元数据").len();
+    assert!(
+        size > 1_000_000,
+        "默认绿灯用例必须复制真实 fullfold-cli 二进制，当前仅 {} 字节",
+        size
+    );
+    let ctx = context(&iso);
+    let result = run_steps(&ctx, 0);
+    assert!(
+        result.ready,
+        "真实 fullfold-cli 一键自检应绿灯：failed={:?} reason={:?}",
+        result.failed_step, result.failure
+    );
+    assert_eq!(result.failed_step, None);
+    assert_eq!(result.library_path.as_deref(), Some(iso.expected_library.as_str()));
+    let probe = probe_agent(&ctx);
+    assert!(probe.ready, "status={:?}", probe.status);
+    assert_eq!(probe.status.as_deref(), Ok(iso.expected_library.as_str()));
 }
 
 #[test]
@@ -312,6 +391,221 @@ fn exam3_respects_existing_skillsbase_symlink_truth_source() {
     assert!(probe.ready, "status={:?}", probe.status);
 }
 
+#[test]
+fn failing_cli_reports_step_2_and_probe_keeps_reason() {
+    let iso = setup();
+    let stub_dir = iso._dir.path().join("stub");
+    fs::create_dir_all(&stub_dir).unwrap();
+    let stub = write_failing_stub_cli(&stub_dir);
+    let mut ctx = context(&iso);
+    ctx.cli_source = Some(stub);
+
+    let result = run_steps(&ctx, 0);
+    assert!(!result.ready);
+    assert_eq!(result.failed_step, Some(2), "CLI 失败应精确定位步骤 3（索引 2）");
+    let reason = result.failure.expect("应带失败原因");
+    assert!(reason.contains("stub disabled"), "失败原因应保留 CLI stderr：{reason}");
+
+    let probe = probe_agent(&ctx);
+    assert!(!probe.ready);
+    assert!(
+        probe.status.as_ref().is_err_and(|reason| reason.contains("stub disabled")),
+        "probe 应保留 status 失败原因：{:?}",
+        probe.status
+    );
+}
+
+#[test]
+fn path_profile_macos_clean_uses_zshrc_and_is_idempotent() {
+    let dir = TempDir::new().expect("临时目录");
+    let home = dir.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let bin = home.join(".local").join("bin");
+    let first = ensure_unix_profile_path_for(&home, &bin, true, Some("/bin/zsh")).unwrap();
+    assert_eq!(first, home.join(".zshrc"));
+    assert!(first.is_file(), "干净 macOS 应写入 ~/.zshrc");
+    assert!(!home.join(".profile").exists(), "不得回退只写 zsh 不读取的 ~/.profile");
+    let content = fs::read_to_string(&first).unwrap();
+    assert!(content.contains("# Fullfold CLI PATH"));
+    assert!(content.contains("export PATH=\"$HOME/.local/bin:$PATH\""));
+    assert_eq!(content.matches("export PATH=").count(), 1, "首次只应写 1 条 export");
+
+    let snapshot = fs::read(&first).unwrap();
+    for _ in 0..2 {
+        let again = ensure_unix_profile_path_for(&home, &bin, true, Some("/bin/zsh")).unwrap();
+        assert_eq!(again, first);
+        assert_eq!(fs::read(&first).unwrap(), snapshot, "重复调用不得重复追加");
+    }
+}
+
+#[test]
+fn path_profile_preserves_non_utf8_user_content_bytes() {
+    let dir = TempDir::new().expect("临时目录");
+    let home = dir.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let zshrc = home.join(".zshrc");
+    let original = b"# user config\n\xff\xfe\x00 raw bytes\nexport FOO=\"bar\"\n";
+    fs::write(&zshrc, original).unwrap();
+    let bin = home.join(".local").join("bin");
+    ensure_unix_profile_path_for(&home, &bin, true, Some("/bin/zsh")).unwrap();
+    let after = fs::read(&zshrc).unwrap();
+    assert!(after.starts_with(original), "用户原内容必须逐字节保留");
+    assert_eq!(
+        String::from_utf8_lossy(&after).matches("# Fullfold CLI PATH").count(),
+        1
+    );
+    let snapshot = after.clone();
+    ensure_unix_profile_path_for(&home, &bin, true, Some("/bin/zsh")).unwrap();
+    assert_eq!(fs::read(&zshrc).unwrap(), snapshot, "非 UTF-8 文件重复调用也必须幂等");
+}
+
+#[test]
+fn path_profile_skips_existing_path_entry_and_rejects_non_file_target() {
+    let dir = TempDir::new().expect("临时目录");
+    let home = dir.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let bin = home.join(".local").join("bin");
+    let zshrc = home.join(".zshrc");
+    let existing = "# existing\nexport PATH=\"$HOME/.local/bin:/usr/local/bin:$PATH\"\n";
+    fs::write(&zshrc, existing).unwrap();
+    ensure_unix_profile_path_for(&home, &bin, true, Some("/bin/zsh")).unwrap();
+    assert_eq!(
+        fs::read_to_string(&zshrc).unwrap(),
+        existing,
+        "已有 PATH 行包含目标目录时不得重复追加"
+    );
+
+    // 展开后的绝对路径形式同样识别。
+    let home2 = dir.path().join("home-abs");
+    fs::create_dir_all(&home2).unwrap();
+    let bin2 = home2.join(".local").join("bin");
+    let zshrc2 = home2.join(".zshrc");
+    let existing2 = format!("export PATH=\"{}:$PATH\"\n", bin2.display());
+    fs::write(&zshrc2, &existing2).unwrap();
+    ensure_unix_profile_path_for(&home2, &bin2, true, Some("/bin/zsh")).unwrap();
+    assert_eq!(fs::read_to_string(&zshrc2).unwrap(), existing2);
+
+    // 目标路径被目录占用时清晰报错且不覆盖。
+    let home3 = dir.path().join("home-dir");
+    fs::create_dir_all(home3.join(".zshrc")).unwrap();
+    let error = ensure_unix_profile_path_for(&home3, &home3.join(".local/bin"), true, Some("/bin/zsh"))
+        .expect_err("目标不是文件应报错");
+    assert!(error.contains(".zshrc"), "错误应指出目标路径：{error}");
+}
+
+#[test]
+fn path_profile_linux_bash_and_sh_selection_idempotent() {
+    let dir = TempDir::new().expect("临时目录");
+    let home = dir.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let bin = home.join(".local").join("bin");
+    assert_eq!(
+        select_unix_profile(&home, false, Some("/bin/bash")),
+        home.join(".bashrc")
+    );
+    let bashrc = ensure_unix_profile_path_for(&home, &bin, false, Some("/bin/bash")).unwrap();
+    assert_eq!(bashrc, home.join(".bashrc"));
+    let snapshot = fs::read(&bashrc).unwrap();
+    for _ in 0..2 {
+        ensure_unix_profile_path_for(&home, &bin, false, Some("/bin/bash")).unwrap();
+        assert_eq!(fs::read(&bashrc).unwrap(), snapshot, "Linux bash 重复写入必须幂等");
+    }
+
+    let home_sh = dir.path().join("home-sh");
+    fs::create_dir_all(&home_sh).unwrap();
+    assert_eq!(
+        select_unix_profile(&home_sh, false, Some("/bin/sh")),
+        home_sh.join(".profile")
+    );
+    let profile =
+        ensure_unix_profile_path_for(&home_sh, &home_sh.join(".local/bin"), false, Some("/bin/sh"))
+            .unwrap();
+    assert_eq!(profile, home_sh.join(".profile"));
+    assert!(fs::read_to_string(&profile).unwrap().contains("export PATH="));
+}
+
+#[test]
+fn windows_path_merge_is_idempotent_and_keeps_existing_entries() {
+    let bin = Path::new(r"C:\Users\alice\.local\bin");
+    let initial = r"%USERPROFILE%\AppData\Local\Microsoft\WindowsApps;C:\Users\alice\Tools";
+    let once = merge_windows_path(initial, bin);
+    assert_eq!(
+        once,
+        r"%USERPROFILE%\AppData\Local\Microsoft\WindowsApps;C:\Users\alice\Tools;C:\Users\alice\.local\bin"
+    );
+    assert_eq!(merge_windows_path(&once, bin), once, "已包含目标目录时必须幂等");
+    let quoted = r#"%USERPROFILE%\WindowsApps;"C:\Users\Alice\.local\bin\""#;
+    assert_eq!(
+        merge_windows_path(quoted, bin),
+        quoted,
+        "大小写 / 引号 / 尾随分隔符差异不得重复追加"
+    );
+}
+
+#[test]
+fn persist_user_path_branch_is_isolated_and_idempotent() {
+    let iso = setup();
+    #[cfg(windows)]
+    let store = {
+        let store = iso._dir.path().join("isolated-user-path.txt");
+        fs::write(
+            &store,
+            r"C:\Users\alice\WindowsApps;C:\Users\alice\Tools",
+        )
+        .unwrap();
+        store
+    };
+    let ctx = context(&iso).with_persist_user_path(true);
+    #[cfg(windows)]
+    let ctx = ctx.with_user_path_store(&store);
+
+    for _ in 0..3 {
+        let result = run_steps(&ctx, 0);
+        assert!(
+            result.ready,
+            "开启 persist PATH 后重复安装应成功：failed={:?} reason={:?}",
+            result.failed_step, result.failure
+        );
+    }
+
+    #[cfg(windows)]
+    {
+        let stored = fs::read_to_string(&store).unwrap();
+        let bin = user_bin_dir(&iso.home).display().to_string();
+        let entries: Vec<&str> = stored.split(';').collect();
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|entry| entry.eq_ignore_ascii_case(&bin))
+                .count(),
+            1,
+            "Windows 隔离 PATH 只应追加一次：{stored}"
+        );
+        assert!(
+            stored.contains(r"C:\Users\alice\Tools"),
+            "已有 PATH 条目必须保留：{stored}"
+        );
+    }
+
+    #[cfg(unix)]
+    {
+        let shell = std::env::var("SHELL").ok();
+        let profile = select_unix_profile(&iso.home, cfg!(target_os = "macos"), shell.as_deref());
+        assert!(
+            profile.is_file(),
+            "应在隔离 HOME 写入当前 shell 启动文件：{}",
+            profile.display()
+        );
+        let content = fs::read_to_string(&profile).unwrap();
+        assert_eq!(
+            content.matches("# Fullfold CLI PATH").count(),
+            1,
+            "PATH 片段应只有 1 份：{content}"
+        );
+        assert_eq!(content.matches("export PATH=").count(), 1, "只保留 1 条 export：{content}");
+    }
+}
+
 fn link_dir(target: &Path, link: &Path) {
     #[cfg(unix)]
     {
@@ -333,14 +627,4 @@ fn link_dir(target: &Path, link: &Path) {
             );
         }
     }
-}
-
-#[cfg(windows)]
-fn mock_library_path() -> &'static str {
-    "C:/Users/alice/Documents/Fullfold"
-}
-
-#[cfg(unix)]
-fn mock_library_path() -> &'static str {
-    "/Users/alice/Documents/Fullfold"
 }

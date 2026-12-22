@@ -1629,6 +1629,21 @@ pub fn library_read_only(command: &str, args: &[String]) -> bool {
             args.first().map(String::as_str),
             Some("create" | "rename" | "color" | "delete" | "add" | "remove")
         ),
+        // 引擎安装会下载/写入本机文件，按写操作拦截；status 仍只读。
+        "video-engines" => !args.iter().any(|arg| arg == "install"),
+        // 开发版样例：--status 只读；缺省 --seed 与 --reset 均写库，按最后一个动作生效。
+        #[cfg(fullfold_dev_edition)]
+        "dev-samples" => {
+            let mut read_only = false;
+            for arg in args {
+                match arg.as_str() {
+                    "--status" => read_only = true,
+                    "--seed" | "--reset" => read_only = false,
+                    _ => {}
+                }
+            }
+            read_only
+        }
         _ => true,
     }
 }

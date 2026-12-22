@@ -137,6 +137,7 @@ fullfold-cli video-intake <url>             # 秒存：只存封面与元数据�
 fullfold-cli video-download <id>            # 手动下载并原地升级为可离线播放
 ```
 
+- `video-engines install` 会下载并写入本机引擎文件，属于写操作；关闭写入权限时会被拒绝，`video-engines status` 仍只读。
 - 支持普通网页、X、微博、小红书；视频剪藏进入「网页剪藏」空间，不进图库。
 - 下载只能由用户手动、单条触发：不批量、不追更；检测到 DRM / 会员内容会明确拒绝。
 - 下载用临时文件 + 原子改名落盘；失败保留卡片，可重试；`--cookie` 只传给本次
@@ -184,6 +185,7 @@ fullfold-cli export-quiet cap_… --out ./导出 --format xml
   图片复制到同目录并改成相对文件名。
 - `xml`：DocxXML 富文本文档，图片放 `<目录>/.assets/`。
 - 不覆盖已有文件，重名自动加 `-2`、`-3`。
+- 开发版构建另有 `dev-samples`（播种 / 重置样例）：`--status` 只读，缺省 `--seed` 与 `--reset` 写库并同样受写入权限闸门约束。
 
 ## 7. 输出与退出码
 

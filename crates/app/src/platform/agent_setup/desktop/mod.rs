@@ -9,6 +9,8 @@ mod install;
 mod status;
 
 pub(crate) use status::{probe_agent, run_steps};
+#[cfg(test)]
+pub(crate) use install::{ensure_unix_profile_path_for, merge_windows_path, select_unix_profile};
 
 /// 一键接入步骤数：安装技能 → 配置命令路径 → 连通自检。
 pub(crate) const STEP_COUNT: usize = 3;
@@ -123,6 +125,8 @@ pub(crate) struct AgentSetupContext {
     pub(crate) scan_path_tools: bool,
     /// 附加到自检子进程的环境变量（测试隔离 HOME/配置用）。
     pub(crate) status_env: Vec<(String, String)>,
+    /// 测试隔离用：把 Windows 用户 PATH 持久化重定向到该文件（生产为 `None`，走注册表）。
+    pub(crate) user_path_store: Option<PathBuf>,
 }
 
 impl AgentSetupContext {
@@ -137,6 +141,7 @@ impl AgentSetupContext {
             persist_user_path: true,
             scan_path_tools: true,
             status_env: Vec::new(),
+            user_path_store: None,
         })
     }
 
@@ -153,12 +158,30 @@ impl AgentSetupContext {
             persist_user_path: false,
             scan_path_tools: false,
             status_env: Vec::new(),
+            user_path_store: None,
         }
     }
 
     /// 追加自检子进程环境变量（同名覆盖）。
     pub(crate) fn with_status_env(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.status_env.push((key.into(), value.into()));
+        self
+    }
+
+    /// 测试用：显式开启 / 关闭用户 PATH 持久化（生产安装固定为开启）。
+    /// Windows 下未指定隔离存储时自动改写到 app_data 内文件，绝不触碰真实注册表。
+    pub(crate) fn with_persist_user_path(mut self, persist: bool) -> Self {
+        self.persist_user_path = persist;
+        #[cfg(windows)]
+        if persist && self.user_path_store.is_none() {
+            self.user_path_store = Some(self.app_data.join("user-path-store.txt"));
+        }
+        self
+    }
+
+    /// 测试隔离用：Windows 用户 PATH 改写重定向到隔离文件，避免触碰真实注册表。
+    pub(crate) fn with_user_path_store(mut self, path: impl Into<PathBuf>) -> Self {
+        self.user_path_store = Some(path.into());
         self
     }
 }

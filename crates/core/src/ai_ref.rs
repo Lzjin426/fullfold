@@ -110,16 +110,27 @@ pub struct AiReadOnlyImageRef {
     pub source_id: Option<String>,
 }
 
-/// 双引号安全转义：路径 / 含空格与特殊字符的参数放进双引号，转义 `$`、反引号与双引号。
-/// 反斜杠保持原样，兼容 Windows 路径与 POSIX shell 双引号内的普通反斜杠。
+/// 双引号安全转义：路径 / 含空格与特殊字符的参数放进双引号，转义 `$`、反引号、引号与
+/// 会与双引号语法冲突的反斜杠；普通路径反斜杠保持原样（兼容 Windows 路径），尾随反斜杠
+/// 或紧邻引号/反斜杠的反斜杠成对转义，避免 `\"` 吞掉结束引号。
 pub fn quote_arg(value: &str) -> String {
     let mut out = String::with_capacity(value.len() + 2);
     out.push('"');
-    for ch in value.chars() {
+    let mut chars = value.chars().peekable();
+    while let Some(ch) = chars.next() {
         match ch {
             '"' | '$' | '`' => {
                 out.push('\\');
                 out.push(ch);
+            }
+            '\\' => {
+                let next = chars.peek().copied();
+                if matches!(next, None | Some('"' | '\\' | '$' | '`')) {
+                    out.push('\\');
+                    out.push('\\');
+                } else {
+                    out.push('\\');
+                }
             }
             c if c.is_control() => out.push(' '),
             c => out.push(c),
@@ -447,6 +458,9 @@ mod tests {
     #[test]
     fn escaping_and_line_sanitizing() {
         assert_eq!(quote_arg("a b\"c$d"), "\"a b\\\"c\\$d\"");
+        assert_eq!(quote_arg("C:\\dir\\"), "\"C:\\dir\\\\\"");
+        assert_eq!(quote_arg(r#"a\"b"#), r#""a\\\"b""#);
+        assert_eq!(quote_arg("a\\\\b"), r#""a\\\b""#);
         assert_eq!(shell_arg("极简"), "极简");
         assert_eq!(shell_arg("a b"), "\"a b\"");
         let mut item = image("cap_1", "第一行\n第二行", &[]);

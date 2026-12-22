@@ -321,6 +321,8 @@ fn exam2_write_commands_are_rejected_without_write_permission() {
         vec!["note", image.as_str(), "hello", "--json"],
         vec!["folder", "create", "新文件夹", "--json"],
         vec!["file", image.as_str(), "--status", "filed", "--json"],
+        vec!["video-engines", "install", "--json"],
+        vec!["video-engines", "install", "--tool", "ffmpeg", "--json"],
     ] {
         let args: Vec<String> = args.into_iter().map(String::from).collect();
         let output = run_cli(&settings, &args);
@@ -366,6 +368,47 @@ fn exam2_write_commands_are_rejected_without_write_permission() {
         &["list".into(), "--json".into()],
     ));
     assert_eq!(list["items"][0]["tags"], serde_json::json!(["x"]));
+}
+
+#[cfg(fullfold_dev_edition)]
+#[test]
+fn exam2_dev_samples_write_actions_respect_write_gate() {
+    let dir = TempDir::new().expect("临时目录");
+    let lib = dir.path().join("图库");
+    let _backend = Fullfold::open(&lib).unwrap();
+    let settings = dir.path().join("settings.json");
+    fs::write(
+        &settings,
+        serde_json::json!({
+            "last": lib.display().to_string(),
+            "cli_enabled": true,
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    for args in [
+        vec!["dev-samples", "--json"],
+        vec!["dev-samples", "--seed", "--json"],
+        vec!["dev-samples", "--reset", "--json"],
+        vec!["dev-samples", "--status", "--seed", "--json"],
+    ] {
+        let args: Vec<String> = args.into_iter().map(String::from).collect();
+        let output = run_cli(&settings, &args);
+        assert_eq!(output.status.code(), Some(5), "开发版写操作应被拒绝：{args:?}");
+        let err: Value =
+            serde_json::from_str(String::from_utf8_lossy(&output.stderr).trim()).unwrap();
+        assert_eq!(err["error"]["code"], "cli_write_disabled");
+    }
+
+    // --status 是只读查询，关闭写入时仍可用。
+    let status_args: Vec<String> = ["dev-samples", "--status", "--json"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    let status = json_stdout(&run_cli(&settings, &status_args));
+    assert_eq!(status["ok"], true);
+    assert!(status["manifest"].is_null());
 }
 
 /// 考卷 2（格式覆盖）：单图、多选 3 张、带批注剪藏、标签、外部只读图片。

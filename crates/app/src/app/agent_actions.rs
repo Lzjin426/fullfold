@@ -59,6 +59,7 @@ impl AppView {
         agent.probed = true;
         agent.env = report.env;
         agent.ready = report.ready;
+        let status_reason = report.status.as_ref().err().cloned();
         agent.library_path = report.status.as_ref().ok().cloned();
         if report.ready {
             agent.steps = std::array::from_fn(|_| StepState::Ok);
@@ -77,8 +78,14 @@ impl AppView {
                 StepState::Pending
             };
             agent.steps[2] = StepState::Pending;
-            agent.failed_step = None;
-            agent.failure = None;
+            if env.skill_installed {
+                // 技能已装时保留 status --json 的真实失败原因，供界面显示并支持按步重试。
+                agent.failed_step = Some(if env.installed_cli.is_none() { 1 } else { 2 });
+                agent.failure = status_reason;
+            } else {
+                agent.failed_step = None;
+                agent.failure = None;
+            }
         }
         cx.notify();
     }
