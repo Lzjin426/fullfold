@@ -8,6 +8,8 @@ import { t, tf } from '../i18n';
  * - 视频笔记保留标题、文案、话题和图片，视频交由附件处理。
  */
 import type { ArticleExtraction, ExtractedArticle } from '../article';
+import { extractArticleMeta } from '../articleMeta';
+import { applyArticleMeta } from '../articleMetaFormat';
 import type { CollectedPageImage } from '../collect';
 import type { ExtractedVideo } from '../inlineVideo';
 import { isHttpMediaUrl, videoTag } from '../inlineVideo';
@@ -606,6 +608,21 @@ export const xiaohongshuSiteAdapter: SiteAdapter = {
       return { ok: false, error: t('请先登录小红书并打开具体笔记后再剪藏。') };
     }
     const article = renderNote(note, url);
+    const meta = extractArticleMeta(doc, {
+      title: note.title,
+      site: 'xiaohongshu.com',
+      author: note.author,
+      publishedAt: note.publishedAt,
+      includeKeywords: false,
+      includeCitation: false,
+      includeRelTags: false,
+    });
+    applyArticleMeta(article, meta, {
+      metaPosition: 'prepend',
+      includeKeywords: false,
+      includeCitation: false,
+      includeTags: false,
+    });
     try {
       attachSiteSnapshot(article, buildXhsSnapshotDocument(doc, url, note));
     } catch (error) {

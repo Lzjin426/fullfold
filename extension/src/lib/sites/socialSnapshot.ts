@@ -15,6 +15,7 @@ import { t, tf } from '../i18n';
 import type { SnapshotDocument } from '../snapshot';
 import type { ExtractedArticle } from '../article';
 import { LAZY_IMAGE_ATTRS } from '../lazyAttrs';
+import { enhanceSnapshotHtml } from '../articleMetaFormat';
 
 /** 兜底排版：只在原页样式缺失时兜底，类名全部带 fullfold- 前缀避免和站点样式打架。 */
 export const SOCIAL_SNAPSHOT_FALLBACK_CSS = `
@@ -351,7 +352,10 @@ export function attachSiteSnapshot(
   snapshot: SnapshotDocument | null | undefined,
 ): ExtractedArticle {
   if (!snapshot || !snapshot.html || !snapshot.html.trim()) return article;
-  article.snapshotHtml = snapshot.html;
+  article.snapshotHtml = enhanceSnapshotHtml(snapshot.html, article.markdown, {
+    includeMeta: false,
+    existingTagSelector: '.note-tags',
+  });
   const backgroundSet = new Set(snapshot.backgroundImages ?? []);
   const merged: string[] = [];
   const mergedBackground: string[] = [];

@@ -12,6 +12,8 @@ import { t, tf } from './i18n';
 import type { ExtractedArticle } from './article';
 import { MAX_ARTICLE_VIDEOS, videoTag, type ExtractedVideo } from './inlineVideo';
 import { X_MEDIA_HOSTS, upgradeXImageUrl } from './imageResolve';
+import { applyArticleMeta } from './articleMetaFormat';
+import { normalizeMetaDate } from './articleMeta';
 
 /** 同作者长串一次最多收多少条（含主帖）。 */
 export const X_MAX_THREAD = 30;
@@ -2708,6 +2710,33 @@ function stripXNonContentImageMarkdown(markdown: string): string {
     .trim();
 }
 
+/**
+ * 把正文里的 #hashtag（链接化或纯文本）移到文末话题行，避免同一话题重复两遍。
+ * 代码块 / 行内代码 / 图片 / 普通链接先保护，绝不误删。
+ */
+function stripXInlineHashtags(markdown: string): string {
+  if (!markdown) return markdown;
+  const protectedParts: string[] = [];
+  const protect = (value: string): string => {
+    const token = `\u0000${protectedParts.length}\u0000`;
+    protectedParts.push(value);
+    return token;
+  };
+  let text = markdown.replace(/```[\s\S]*?```|`[^`\n]*`/g, (match) => protect(match));
+  text = text.replace(/!\[[^\]]*\]\((?:[^()]|\([^)]*\))*\)/g, (match) => protect(match));
+  text = text.replace(/\[([^\]]*)\]\(([^)\s]+)\)/g, (match, label: string, href: string) => {
+    if (/^#/.test(label) && /hashtag|%23/i.test(href)) return '';
+    return protect(match);
+  });
+  text = text.replace(/(^|[\s(（【>])#[\p{L}\p{N}_]{1,50}/gu, '$1');
+  text = restorePlaceholders(text, protectedParts);
+  return text
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 function toExtracted(input: {
   title: string;
   author: string | null;
@@ -2722,8 +2751,31 @@ function toExtracted(input: {
 }): ExtractedArticle {
   // 最终闸门：任何上游路径漏进来的头像 / UI 图标都不进入 Markdown 与下载清单。
   const images = input.images.filter((image) => !isXNonContentImageUrl(image.url));
-  const markdown = stripXNonContentImageMarkdown(input.markdown);
-  const plain = markdownToPlain(markdown);
+  const baseMarkdown = stripXNonContentImageMarkdown(input.markdown);
+  const hashtags = extractXHashtags(baseMarkdown);
+  const bodyMarkdown = hashtags.length > 0 ? stripXInlineHashtags(baseMarkdown) : baseMarkdown;
+  // 元信息行排在标题下方（Markdown 顶部）；话题只保留文末唯一一行。
+  const holder = { markdown: bodyMarkdown, text: '' };
+  applyArticleMeta(
+    holder,
+    {
+      authors: input.author ? [input.author] : [],
+      organizations: [],
+      columnName: null,
+      publishedAt: normalizeMetaDate(input.publishedAt) ?? input.publishedAt,
+      submittedAt: null,
+      modifiedAt: null,
+      keywords: [],
+      topics: hashtags,
+      doi: null,
+      citation: null,
+    },
+    { metaPosition: 'prepend', includeKeywords: false, includeCitation: false, includeTags: true },
+  );
+  const markdown = holder.markdown;
+  const plain = markdownToPlain(bodyMarkdown);
+  const metaPlain = holder.text;
+  const excerptSource = plain || markdownToPlain(baseMarkdown);
   const inlineImages = images.map((image) => image.url);
   const videos = (input.videos ?? []).map((video) => ({
     ...video,
@@ -2738,7 +2790,7 @@ function toExtracted(input: {
     title: input.title,
     author: input.author,
     published_at: input.publishedAt,
-    excerpt: plain.slice(0, 200) || null,
+    excerpt: excerptSource.slice(0, 200) || null,
     site: 'x.com',
     cover,
     markdown,
@@ -2746,13 +2798,46 @@ function toExtracted(input: {
     // `snapshotHtml`（主栏切片 + CSSOM）提供；这里留空，避免后台把 Markdown
     // 临时转成的替身页冒充网页快照。
     html: '',
-    text: plain,
+    text: metaPlain ? `${plain}\n${metaPlain}`.trim() : plain,
     inlineImages,
     videos,
     wordCount: plain.length,
     xMeta: input.meta,
     ...(input.authorAvatarUrl ? { authorAvatarUrl: input.authorAvatarUrl } : {}),
   };
+}
+
+/**
+ * 从 X 推文 Markdown 提取 `#hashtag`（链接化话题 + 纯文本话题），按出现顺序去重。
+ * 代码块 / 行内代码里的 `#` 注释不是话题，先剥离再匹配。
+ */
+export function extractXHashtags(markdown: string): string[] {
+  if (!markdown) return [];
+  const withoutCode = markdown
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`[^`\n]*`/g, ' ');
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const add = (raw: string): void => {
+    const tag = raw
+      .replace(/^#+/, '')
+      .replace(/[.,;:!?，。；：！？)）\]】}"'”’]+$/g, '')
+      .trim()
+      .slice(0, 50);
+    if (!tag) return;
+    const key = tag.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(tag);
+  };
+  for (const match of withoutCode.matchAll(/\[#([^\]]{1,60})\]\(([^)]*)\)/g)) {
+    const href = match[2] ?? '';
+    if (/hashtag|%23/i.test(href)) add(match[1] ?? '');
+  }
+  for (const match of withoutCode.matchAll(/(?:^|[\s(（【>])#([\p{L}\p{N}_]{1,50})/gu)) {
+    add(match[1] ?? '');
+  }
+  return out.slice(0, 30);
 }
 
 /* ------------------------------------------------------------------ */

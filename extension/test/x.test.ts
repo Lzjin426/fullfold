@@ -409,7 +409,13 @@ describe('X 长文章', () => {
     expect(article.author).toBe('sida (@s1dashu)');
     expect(article.published_at).toBe('2026-12-06T09:12:33.000Z');
     expect(article.cover).toBe('https://pbs.twimg.com/media/Cover?format=jpg&name=orig');
-    expect(article.markdown.startsWith('![](https://pbs.twimg.com/media/Cover?format=jpg&name=orig)')).toBe(true);
+    // 元信息行位于标题下方、正文（含封面图）之前。
+    expect(article.markdown).toContain('作者：sida (@s1dashu)');
+    expect(article.markdown.indexOf('作者：sida (@s1dashu)')).toBeLessThan(
+      article.markdown.indexOf('![](https://pbs.twimg.com/media/Cover?format=jpg&name=orig)'),
+    );
+    expect(article.markdown).toContain('![](https://pbs.twimg.com/media/Cover?format=jpg&name=orig)');
+    expect(article.markdown.indexOf('![](')).toBeLessThan(article.markdown.indexOf('以前把 X 长文章剪藏下来'));
   });
 
   it('小标题、列表、代码块、行内图与文内嵌推按原位置还原', () => {

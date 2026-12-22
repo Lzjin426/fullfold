@@ -344,7 +344,7 @@ describe('B 站 opus 正文范围（真页回归）', () => {
       </div></div>
     </div></body></html>`;
 
-  it('opus 正文只取 .opus-module-content，不混入标题/作者/话题/版权条', () => {
+  it('opus 正文只取 .opus-module-content，标题/版权条隔离且作者与话题归位', () => {
     document.body.innerHTML = HTML;
     const images = articleImages(document, 'opus');
     expect(images).toEqual(['https://i0.hdslb.com/bfs/new_dyn/body.jpg']);
@@ -354,9 +354,11 @@ describe('B 站 opus 正文范围（真页回归）', () => {
     const md = result.article.markdown;
     expect(md).toContain('第一段正文');
     expect(md).toContain('https://i0.hdslb.com/bfs/new_dyn/body.jpg');
+    // v0.1.9：作者/日期轻元信息与文末 #话题 落入正文 Markdown，不计入侧栏标签。
+    expect(md).toContain('作者：alice');
+    expect(md).toContain('发布：2026-12-06');
+    expect(md.trimEnd().endsWith('#示例话题')).toBe(true);
     expect(md).not.toContain('示例 opus 标题');
-    expect(md).not.toContain('alice');
-    expect(md).not.toContain('示例话题');
     expect(md).not.toContain('本文为我原创');
     expect(md).not.toContain('cover.jpg');
   });

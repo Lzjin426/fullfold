@@ -494,6 +494,13 @@ pub(super) fn body_paragraph_starts(markdown: &str) -> Vec<usize> {
                 false
             }
         });
+        // 标题下方轻元信息行与关键词行同样不参与首行缩进（含斜体/加粗包装）。
+        if let Some(inline_plain) = super::source_info::paragraph_inline_text(node)
+            && (super::source_info::is_meta_line_text(&inline_plain)
+                || super::source_info::parse_keywords_line(&inline_plain).is_some())
+        {
+            continue;
+        }
         if all_text
             && super::reader_style::is_tag_line_text(&plain)
             && node

@@ -1,4 +1,9 @@
 pub(super) const ENTRIES: &[(&str, &str)] = &[
+    ("复制引用", "Copy citation"),
+    ("已复制", "Copied"),
+    ("复制失败", "Copy failed"),
+    ("已复制引用", "Citation copied"),
+    ("复制引用失败", "Copy citation failed"),
     ("标注 ({n})", "Highlights ({n})"),
     ("＋ 加入图库", "＋ Add to gallery"),
     ("无法确认原图，未加入图库", "Could not confirm the original image; not added to the gallery"),
