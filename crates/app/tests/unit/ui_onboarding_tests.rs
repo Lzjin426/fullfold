@@ -318,6 +318,30 @@ fn switch_cover_reads_only_cached_thumbs_and_dedupes_sizes() {
 }
 
 #[test]
+fn switch_cover_picks_transparent_png_when_only_png_cache_exists() {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "fullfold-cover-png-{}-{stamp}",
+        std::process::id()
+    ));
+    let cache = root.join(".fullfold/cache/thumbs");
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(cache.join("v2-eee-500-512.png"), b"png").unwrap();
+    std::fs::write(cache.join("legacy-fff-600-512.jpg"), b"old").unwrap();
+    let picked = crate::platform::caps::cached_library_thumb_samples(&root, 2);
+    assert_eq!(picked.len(), 1);
+    assert_eq!(
+        picked[0].file_name().and_then(|n| n.to_str()),
+        Some("v2-eee-500-512.png"),
+        "纯透明 PNG 缩略图必须被选中，且旧版黑底 JPG 不得参与"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn empty_and_single_library_switchers_fit_the_viewport() {
     assert_eq!(super::switcher_width(WELCOME_CARD_W, 0), 312.);
     assert_eq!(super::switcher_width(WELCOME_CARD_W, 1), 312.);

@@ -382,6 +382,22 @@ fn thumb_hint_source(backend: &SharedBackend, id: &ItemId) -> Option<(PathBuf, S
     Some((info.root, info.id, source))
 }
 
+/// 文章卡横幅裁剪输出路径：与源缩略图保持同一扩展名（透明封面 PNG 裁剪后仍保留 alpha）。
+#[cfg(not(target_family = "wasm"))]
+fn article_card_cover_path(path: &std::path::Path) -> PathBuf {
+    let ext = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .filter(|ext| matches!(*ext, "jpg" | "png"))
+        .unwrap_or("jpg");
+    path.with_file_name(format!(
+        "{}-card512.{ext}",
+        path.file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "cover".into())
+    ))
+}
+
 #[cfg(not(target_family = "wasm"))]
 fn article_card_cover(backend: &SharedBackend, id: &ItemId, px: u32, path: &PathBuf) -> PathBuf {
     if px != 512 {
@@ -394,18 +410,7 @@ fn article_card_cover(backend: &SharedBackend, id: &ItemId, px: u32, path: &Path
     if !is_article_cover {
         return path.clone();
     }
-    // 与源缩略图保持同一扩展名：透明封面是 PNG，裁剪后仍须保留 alpha。
-    let ext = path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .filter(|ext| matches!(*ext, "jpg" | "png"))
-        .unwrap_or("jpg");
-    let out = path.with_file_name(format!(
-        "{}-card512.{ext}",
-        path.file_stem()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| "cover".into())
-    ));
+    let out = article_card_cover_path(path);
     if out.is_file() {
         return out;
     }
@@ -659,6 +664,24 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn article_card_cover_keeps_png_extension_for_transparent_thumbnails() {
+        let png = article_card_cover_path(std::path::Path::new(
+            "/lib/.fullfold/cache/thumbs/v2-abc-1-512.png",
+        ));
+        assert_eq!(
+            png.file_name().and_then(|n| n.to_str()),
+            Some("v2-abc-1-512-card512.png")
+        );
+        let jpg = article_card_cover_path(std::path::Path::new(
+            "/lib/.fullfold/cache/thumbs/v2-abc-1-512.jpg",
+        ));
+        assert_eq!(
+            jpg.file_name().and_then(|n| n.to_str()),
+            Some("v2-abc-1-512-card512.jpg")
+        );
+    }
 
     #[test]
     fn tall_covers_crop_to_a_center_band() {

@@ -39,8 +39,8 @@ fn paint_checkerboard(
     if width <= 0.0 || height <= 0.0 || cell <= 0.0 {
         return;
     }
-    // 放大查看大图时同步放大格距，把绘制方块数封顶在约 64x64，避免每帧画数万个 quad。
-    let cell = cell.max(width.max(height) / 64.0).max(4.0);
+    // 放大查看大图时同步放大格距：每轴封顶约 48 格，且只画交替格（≤ ~1152 个 quad/帧）。
+    let cell = cell.max(width.max(height) / 48.0).max(4.0);
     let cols = (width / cell).ceil() as i32;
     let rows = (height / cell).ceil() as i32;
     for row in 0..rows {

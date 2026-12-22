@@ -351,3 +351,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/transparency_contrast_tests.rs"]
+mod contrast_tests;

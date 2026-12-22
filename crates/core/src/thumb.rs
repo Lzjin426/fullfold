@@ -109,27 +109,40 @@ fn decode_source(original: &Path) -> Result<DynamicImage> {
                 .and_then(|ext| ext.to_str())
                 .unwrap_or("")
                 .to_ascii_lowercase();
+            // 先按扩展名或头部 64KB 嗅探 SVG，坏文件/超大非 SVG 不整文件读入内存。
+            if ext != "svg" && !source_looks_like_svg(original) {
+                return Err(CoreError::Corrupt(format!(
+                    "无法解码 {}：{err}",
+                    original.display()
+                )));
+            }
             let bytes = std::fs::read(original)
                 .map_err(|_| CoreError::Corrupt(format!("无法解码 {}：{err}", original.display())))?;
-            if ext == "svg" || crate::render::looks_like_svg(&bytes) {
-                let raster = crate::render::rasterize_svg(&bytes)?;
-                return image::load_from_memory_with_format(
-                    &raster.png,
-                    image::ImageFormat::Png,
-                )
-                .map_err(|e| {
-                    CoreError::Corrupt(format!(
-                        "无法解码 {}：{e}",
-                        original.display()
-                    ))
-                });
-            }
-            Err(CoreError::Corrupt(format!(
-                "无法解码 {}：{err}",
-                original.display()
-            )))
+            let raster = crate::render::rasterize_svg(&bytes)?;
+            image::load_from_memory_with_format(&raster.png, image::ImageFormat::Png).map_err(|e| {
+                CoreError::Corrupt(format!("无法解码 {}：{e}", original.display()))
+            })
         }
     }
+}
+
+/// 只读文件头 64KB 判断 SVG 文档（容忍 BOM、XML 声明、DOCTYPE 与注释）。
+fn source_looks_like_svg(original: &Path) -> bool {
+    use std::io::Read;
+    let Ok(mut file) = std::fs::File::open(original) else {
+        return false;
+    };
+    let mut head = vec![0u8; 64 * 1024];
+    let mut filled = 0usize;
+    while filled < head.len() {
+        match file.read(&mut head[filled..]) {
+            Ok(0) => break,
+            Ok(read) => filled += read,
+            Err(_) => return false,
+        }
+    }
+    head.truncate(filled);
+    crate::render::looks_like_svg(&head)
 }
 
 /// 图像是否含有真实透明像素；仅有 alpha 通道但全为不透明时仍走 JPEG。

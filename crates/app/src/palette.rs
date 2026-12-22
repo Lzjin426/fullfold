@@ -147,13 +147,16 @@ pub fn transparent() -> Hsla { hsla(0., 0., 0., 0.) }
 
 /// 透明图预览棋盘格单格逻辑边长（px）。
 pub const CHECKERBOARD_CELL_PX: f32 = 12.0;
-/// 透明图预览低对比柔和棋盘格（浅/深色中性灰，黑/白线稿均可辨）。
+/// 透明图预览低对比柔和棋盘格（浅/深色各自的中灰双格）。
+/// 每格 WCAG 相对亮度落在 0.10–0.30 中灰带：浅色 #7A7D86/#858892 对白 4.11/3.54、对黑 5.11/5.93；
+/// 深色 #70737C/#7A7D86 对白 4.74/4.11、对黑 4.43/5.11；相邻两格对比 1.15–1.16:1，柔和而不抢图像。
 pub fn checkerboard_colors(is_dark: bool) -> (Hsla, Hsla) {
-    if is_dark { (c(0x484953), c(0x555661)) } else { (c(0xCFD1D9), c(0xDDDFE6)) }
+    if is_dark { (c(0x70737C), c(0x7A7D86)) } else { (c(0x7A7D86), c(0x858892)) }
 }
 /// 网格 / Quiet 外部图库卡片透明图的干净柔和表面底色（不铺棋盘格）。
+/// 同取中灰带：浅色 #82858E 对白 3.69 / 对黑 5.69，深色 #747780 对白 4.47 / 对黑 4.69，黑白线稿均清晰。
 pub fn thumb_grid_surface(is_dark: bool) -> Hsla {
-    if is_dark { c(0x45464F) } else { c(0xD9DAE1) }
+    if is_dark { c(0x747780) } else { c(0x82858E) }
 }
 
 /// 独立对照窗：右上角磨砂微胶囊底色（浅：白 86%，暗：#1C1E24 84%）。
