@@ -672,3 +672,56 @@ fn annotation_hover_wait_only_resets_when_intent_changes() {
     assert_eq!(clip.hover_wait, AnnotationHoverWait::Idle);
     assert_eq!(clip.hover_gen, generation + 3);
 }
+
+#[::core::prelude::v1::test]
+fn annotation_panel_head_lives_below_header_with_semantic_divider_and_no_duplicate_header_row() {
+    let src = |rel: &str| {
+        std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("src/ui/reader")
+                .join(rel),
+        )
+        .expect("read reader source")
+    };
+    let pane = src("pane.rs");
+    let header = src("header_layout.rs");
+    let panel = src("annotations/panel.rs");
+    let margin = src("annotations/margin.rs");
+    let layout = src("annotations/layout.rs");
+
+    // 顶栏永远全宽通栏：不再把宽屏标注面板头部作为 header 子项追加，也不再有 margin_header 布局字段。
+    assert!(!pane.contains("render_annotation_margin_header"), "顶栏不得再嵌入标注面板头部");
+    assert!(!pane.contains("margin_header"), "顶栏计划不得再为标注头部预留宽度/档位");
+    assert!(header.contains("pub(crate) const READER_HEADER_H: f32 = 52.0;"));
+    assert!(!header.contains("margin_header"));
+    // 宽屏面板在内容区渲染，且顶条统一复用共享 helper；抽屉/宽屏都不在顶栏行内。
+    assert!(pane.contains("render_annotation_margin_panel"));
+    assert!(panel.contains("render_annotation_panel_head"));
+    assert!(panel.contains("fn render_annotation_margin_panel"));
+    assert!(panel.contains(".border_l_1()"));
+    assert!(panel.matches(".border_color(p.divider)").count() >= 2, "宽屏面板与抽屉都须用语义分隔线 token");
+    assert!(!panel.contains("render_annotation_margin_header"));
+    // 面板几何从顶栏底线之下起步，卡片区从顶条下方开始。
+    assert!(layout.contains("margin_panel_geometry"));
+    assert!(layout.contains("PANEL_HEAD_H"));
+    assert!(layout.contains("READER_HEADER_H"));
+    assert!(margin.contains("panel_geo.cards_top"));
+    assert!(margin.contains("margin_panel_geometry"));
+    // 宽屏面板外壳代码段内不写死颜色魔数。
+    let shell_start = panel
+        .find("pub(crate) fn render_annotation_margin_panel")
+        .expect("margin panel fn");
+    let shell_end = panel[shell_start..]
+        .find("/// 窄窗右侧滑出抽屉")
+        .map(|i| shell_start + i)
+        .unwrap_or(panel.len());
+    let shell = &panel[shell_start..shell_end];
+    assert!(!shell.contains("0x"), "面板分隔线/底色必须走 Palette token");
+    // 顶栏工具 rect 探针齐全（供真窗口取证），且仅作为按钮子探针存在。
+    for key in ["rp:focus", "rp:find", "rp:annotations", "rp:archive", "rp:inspector"] {
+        assert!(
+            pane.contains(key) || margin.contains(key),
+            "缺少顶栏按钮探针 key={key}"
+        );
+    }
+}

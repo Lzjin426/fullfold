@@ -1145,7 +1145,6 @@ fn reader_header_plan_fits_min_pane_widths_for_all_locales_and_toggles() {
                             pane_w,
                             focus_mac,
                             controls_avoid,
-                            margin_header: false,
                             tools,
                             annotations_label: label,
                             clean_label: clean,
@@ -1176,7 +1175,6 @@ fn reader_header_plan_fits_min_pane_widths_for_all_locales_and_toggles() {
         pane_w: 900.0,
         focus_mac: false,
         controls_avoid: 0.0,
-        margin_header: false,
         tools: &zh_tools_full,
         annotations_label: "标注 (12)",
         clean_label: "纯净阅读",
@@ -1191,7 +1189,6 @@ fn reader_header_plan_fits_min_pane_widths_for_all_locales_and_toggles() {
         pane_w: 900.0,
         focus_mac: false,
         controls_avoid: 0.0,
-        margin_header: false,
         tools: &zh_tools_full,
         annotations_label: "Highlights (12)",
         clean_label: "Clean",
@@ -1250,4 +1247,129 @@ fn annotation_click_keeps_body_in_place_and_delete_restores_exact_legacy_mark() 
         assert!(clip.item.as_ref().unwrap().highlights.is_empty());
         assert_eq!(before, pads(&clip), "删除最后一条也不能挤动正文");
     }
+}
+
+#[::core::prelude::v1::test]
+fn reader_header_rects_stay_fixed_when_annotation_panel_toggles_across_widths_and_themes() {
+    use super::header_layout::{
+        plan_reader_header, ReaderHeaderInput, HEADER_BTN_SMALL, READER_HEADER_H,
+    };
+    use crate::palette::Palette;
+    use crate::ui::metrics::TOOLBAR_PILL_BTN_H;
+
+    let tools = ["rp:find", "rp:typo", "rp:annotations", "rp:archive", "rp:more", "rp:inspector"];
+    assert_eq!(visible_reader_tools(true, true, true), tools.to_vec());
+    // 浅/深色只换 Palette token；几何必须完全一致，分隔线取语义 token 而非色值魔数。
+    let light = Palette::light();
+    let dark = Palette::dark();
+    assert!(light.divider.a > 0.0 && dark.divider.a > 0.0);
+    assert_ne!(light.divider, dark.divider);
+
+    let make_plan = |pane_w: f32, controls_avoid: f32| {
+        plan_reader_header(&ReaderHeaderInput {
+            pane_w,
+            focus_mac: false,
+            controls_avoid,
+            tools: &tools,
+            annotations_label: "标注 (1)",
+            clean_label: "纯净阅读",
+            snapshot_label: "网页快照",
+            show_view_toggle: false,
+            has_update_badge: false,
+        })
+    };
+
+    let cases = [
+        // (pane_w, controls_avoid, wide margin notes fit)
+        (1200.0_f32, 0.0_f32, true),
+        (1392.0, 0.0, true),
+        (900.0, 0.0, false),
+        (360.0, 124.0, false),
+        (300.0, 0.0, false),
+    ];
+    for (pane_w, controls_avoid, wide_fits) in cases {
+        assert_eq!(
+            super::annotations::layout::margin_notes_fit(pane_w, 740.0, reader_side_pad(pane_w)),
+            wide_fits,
+            "pane={pane_w} 应走对应的宽屏边注/窄窗抽屉形态"
+        );
+        for _palette in [&light, &dark] {
+            // 点选顶栏「标注 (N)」只改 ClipReaderState.annotations_open，不进入 header plan 输入。
+            let mut clip = ClipReaderState::loading("article".into());
+            let mut item = bare_item("article");
+            item.highlights = vec![hl("h1")];
+            clip.item = Some(item);
+            let closed_plan = make_plan(pane_w, controls_avoid);
+            let closed_rects = closed_plan.right_cluster_rects(pane_w, &tools, controls_avoid);
+
+            clip.annotations_open = true;
+            assert!(clip.annotations_open, "打开标注面板后下一帧状态");
+            let open_plan = make_plan(pane_w, controls_avoid);
+            let open_rects = open_plan.right_cluster_rects(pane_w, &tools, controls_avoid);
+            assert_eq!(closed_plan, open_plan, "开关标注栏不得改变顶栏档位/内边距/槽宽");
+            assert_eq!(closed_rects, open_rects, "开关标注栏后右侧按钮 X/Y/宽高必须零位移");
+            for (tool, rect) in tools.iter().zip(open_rects.iter()) {
+                assert_eq!(rect.key, *tool);
+                assert!((rect.y - (READER_HEADER_H - TOOLBAR_PILL_BTN_H) * 0.5).abs() < 0.01);
+                assert!((rect.h - TOOLBAR_PILL_BTN_H).abs() < 0.01);
+                assert!(rect.x >= 0.0 && rect.x + rect.w <= pane_w + 0.01, "{tool} 越界: {rect:?}");
+            }
+            assert!(open_plan.total_w <= pane_w + 0.01, "pane={pane_w} total={}", open_plan.total_w);
+            assert!(open_plan.btn_w >= HEADER_BTN_SMALL);
+            let last = open_rects.last().expect("inspector slot");
+            assert!((last.x + last.w - (pane_w - open_plan.pad_r_base - controls_avoid)).abs() < 0.01);
+        }
+    }
+}
+
+#[::core::prelude::v1::test]
+fn inspector_toggle_translates_toolbar_with_pane_and_annotation_close_adds_no_shift() {
+    use super::header_layout::{plan_reader_header, ReaderHeaderInput};
+    use crate::overlay_pos::pane_width;
+
+    let tools = ["rp:find", "rp:typo", "rp:annotations", "rp:archive", "rp:more", "rp:inspector"];
+    let vw = 1440.0_f32;
+    let sidebar = 224.0_f32;
+    let feed = 336.0_f32;
+    let inspector = 308.0_f32;
+    let panel_closed = pane_width(vw, sidebar, feed, 0.0);
+    let panel_open = pane_width(vw, sidebar, feed, inspector);
+    assert!(panel_open < panel_closed);
+    let plan_for = |pane_w: f32, controls_avoid: f32| {
+        let plan = plan_reader_header(&ReaderHeaderInput {
+            pane_w,
+            focus_mac: false,
+            controls_avoid,
+            tools: &tools,
+            annotations_label: "标注 (1)",
+            clean_label: "纯净阅读",
+            snapshot_label: "网页快照",
+            show_view_toggle: false,
+            has_update_badge: false,
+        });
+        let rects = plan.right_cluster_rects(pane_w, &tools, controls_avoid);
+        (plan, rects)
+    };
+    // 信息栏并排展开：阅读区净宽按全局布局减少 inspector 宽，右簇仍贴阅读区右缘、
+    // 无额外顶栏预订（与既有 smoke 场景 15 的顶栏随面板左移契约一致）。
+    let (closed_plan, closed_rects) = plan_for(panel_closed, 0.0);
+    let (open_plan, open_rects) = plan_for(panel_open, 0.0);
+    let closed_right = closed_rects.last().unwrap().x + closed_rects.last().unwrap().w;
+    let open_right = open_rects.last().unwrap().x + open_rects.last().unwrap().w;
+    assert!((closed_right - (panel_closed - closed_plan.pad_r_base)).abs() < 0.01);
+    assert!((open_right - (panel_open - open_plan.pad_r_base)).abs() < 0.01);
+    assert!(((closed_right - open_right) - inspector).abs() < 0.01);
+    assert!(open_plan.total_w <= panel_open + 0.01, "信息栏展开后顶栏仍不溢出");
+    // 展开信息栏会顺带收起标注面板；该状态切换不再改顶栏任何槽位。
+    let (again_plan, again_rects) = plan_for(panel_open, 0.0);
+    assert_eq!(open_plan, again_plan);
+    assert_eq!(open_rects, again_rects);
+    // Windows 贴右缘窗口键避让随信息栏展开归零：右簇与阅读区右缘始终同源。
+    let controls_closed = crate::WINDOW_CONTROLS_W;
+    let controls_open = (crate::WINDOW_CONTROLS_W - inspector).max(0.0);
+    let (_, win_closed) = plan_for(panel_closed, controls_closed);
+    let (_, win_open) = plan_for(panel_open, controls_open);
+    let win_closed_right = win_closed.last().unwrap().x + win_closed.last().unwrap().w;
+    let win_open_right = win_open.last().unwrap().x + win_open.last().unwrap().w;
+    assert!(((win_closed_right - win_open_right) - (panel_closed - panel_open - controls_closed + controls_open)).abs() < 0.01);
 }
