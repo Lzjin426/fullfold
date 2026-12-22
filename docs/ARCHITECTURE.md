@@ -50,7 +50,7 @@
    - 经 `127.0.0.1` 探测正式版 `47800–47809`（回退开发版 `47810–47819`），`crates/bridge/` 鉴权验限额后交 `crates/core/src/capture.rs` 去重落盘；站点域名与防盗链 Referer 唯一真相源在 `crates/core/src/sites.rs`。
 3. **阅读器、离线快照与大图渲染**
    - 正文 Markdown 走 `ui/reader/` + `ui/reader_blocks.rs`；离线快照经 `core/src/snapshot.rs` 去脚本保样式，桌面端由 `platform/webview/` 以自定义协议 `fullfold://localhost/` 挂载到 Windows WebView2 / macOS WKWebView（Linux/Wasm 空桩实现同一 `NativeWebView` 契约并在测试期强制编译）。
-   - 图片按显示档位取缩略图（256/512/1024）并经 `image_cache.rs`（`BudgetedImageCache` 按字节 LRU 淘汰释放纹理）；动图统一走静态首帧 JPEG。
+   - 图片按显示档位取缩略图（256/512/1024）并经 `image_cache.rs`（`BudgetedImageCache` 按字节 LRU 淘汰释放纹理）；动图统一走静态首帧（不透明 JPEG，透明图输出无损 PNG）。
 4. **Quiet.md 双向集成**
    - `bg/quiet_sync/` + `quiet_cli/`（经 `platform::process::run_capture` 调用本机 `quiet` CLI）完成 DocxXML 四色原位高亮导出、批注锚定回推与版本快照扫描；`core/src/quiet_gallery.rs` 提供 Quiet 仓库只读图片索引。
 5. **跨平台隔离、共享配置与自动更新**

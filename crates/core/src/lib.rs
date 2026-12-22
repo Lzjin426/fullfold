@@ -19,6 +19,7 @@ pub mod storage_usage;
 #[cfg(not(target_family = "wasm"))]
 pub mod disk_space;
 pub mod template;
+pub mod thumb_names;
 #[cfg(not(target_family = "wasm"))]
 pub mod telemetry;
 

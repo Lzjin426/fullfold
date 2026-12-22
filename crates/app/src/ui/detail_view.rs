@@ -452,6 +452,8 @@ impl AppView {
             }));
         for (ix, thumb, cell_bg) in strip_items {
             let selected = ix == index;
+            let transparent_thumb =
+                crate::transparency::thumb_shows_transparent_surface(thumb.as_deref());
             let mut cell = div()
                 .id(format!("film:{ix}"))
                 .relative()
@@ -463,6 +465,9 @@ impl AppView {
                 .border_2()
                 .border_color(if selected { p.accent } else { crate::palette::transparent() })
                 .when(thumb.is_none(), |d| d.bg(cell_bg))
+                .when(transparent_thumb, |d| {
+                    d.bg(crate::palette::thumb_grid_surface(p.is_dark))
+                })
                 .cursor_pointer()
                 .when(selected, |d| d.shadow(popup_shadow(p.is_dark)));
             if let Some(path) = thumb {

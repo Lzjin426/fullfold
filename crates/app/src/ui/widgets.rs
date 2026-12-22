@@ -44,6 +44,7 @@ pub(crate) fn rounded_asset_img(
     asset_img(path).rounded(px(media_inner_radius(outer_radius, border_width)))
 }
 
+pub(crate) use crate::ui::checkerboard::checkerboard_backdrop;
 pub(crate) fn icon_el(name: IconName, size: f32, color: Hsla) -> impl IntoElement {
     div()
         .flex()

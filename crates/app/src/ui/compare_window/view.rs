@@ -700,12 +700,17 @@ impl Render for CompareWindowView {
                 .opacity(pin_dot_alpha)
         });
 
+        let image_transparent =
+            crate::transparency::preview_asset_has_transparency(&self.asset);
         let image_box = div()
             .absolute()
             .left(px(x))
             .top(px(y))
             .w(px(content_w))
             .h(px(content_h))
+            .when(image_transparent, |d| {
+                d.child(crate::ui::widgets::checkerboard_backdrop(p.is_dark, 0.0))
+            })
             .child(self.render_image_state(&p, cx));
 
         // 顶部透明拖拽热区：去掉通栏顶条后仍可按住窗口顶部自由拖动整窗。

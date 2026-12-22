@@ -43,7 +43,14 @@ fn source_mtime_ms(path: &Path) -> i64 {
         .as_millis() as i64
 }
 
-fn make_target(thumbs: &Path, id: &str, px: u32, source: &Path, card_crop: bool) -> PathBuf {
+fn make_target_ext(
+    thumbs: &Path,
+    id: &str,
+    px: u32,
+    source: &Path,
+    card_crop: bool,
+    ext: &str,
+) -> PathBuf {
     let mtime = source_mtime_ms(source);
     let norm = if px >= 1024 {
         1024
@@ -53,13 +60,17 @@ fn make_target(thumbs: &Path, id: &str, px: u32, source: &Path, card_crop: bool)
         256
     };
     let name = if card_crop {
-        format!("vid-{id}-{mtime}-{norm}-card512.jpg")
+        format!("v2-vid-{id}-{mtime}-{norm}-card512.{ext}")
     } else {
-        format!("vid-{id}-{mtime}-{norm}.jpg")
+        format!("v2-vid-{id}-{mtime}-{norm}.{ext}")
     };
     let path = thumbs.join(name);
-    std::fs::write(&path, b"jpg").unwrap();
+    std::fs::write(&path, b"thumb").unwrap();
     path
+}
+
+fn make_target(thumbs: &Path, id: &str, px: u32, source: &Path, card_crop: bool) -> PathBuf {
+    make_target_ext(thumbs, id, px, source, card_crop, "jpg")
 }
 
 #[test]
@@ -73,7 +84,7 @@ fn thumb_hint_resolves_existing_file_and_reloads_across_restart() {
     let hint = thumbs.join(THUMB_HINT_DIR).join("cap_1-512.path");
     assert!(hint.is_file());
     let raw = std::fs::read_to_string(&hint).unwrap();
-    assert!(raw.starts_with("ff-thumb-hint-v2\n"));
+    assert!(raw.starts_with("ff-thumb-hint-v3\n"));
     assert!(raw.contains(&format!("lib=lib_a\nitem=cap_1\npx=512\nfile={}", jpg.file_name().unwrap().to_str().unwrap())));
 
     // 重启模拟：内存 ThumbCache 全新（空表），仍可直接解析持久化索引并 is_file 命中。
@@ -305,28 +316,73 @@ fn space_switch_release_skips_gallery_shared_and_protected_paths() {
     let thumbs = dir.join("cache/thumbs");
     std::fs::create_dir_all(&thumbs).unwrap();
     let clip_inline = dir.join("2026/cap_clip/files/inline/a.png");
-    let grid_512 = thumbs.join("abc-123-512.jpg");
-    let grid_card = thumbs.join("abc-123-512-card512.jpg");
-    let preview_1024 = thumbs.join("abc-123-1024.jpg");
+    let grid_512 = thumbs.join("v2-abc-123-512.jpg");
+    let grid_png = thumbs.join("v2-def-456-512.png");
+    let grid_card = thumbs.join("v2-abc-123-512-card512.png");
+    let preview_1024 = thumbs.join("v2-abc-123-1024.jpg");
+    let legacy_512 = thumbs.join("abc-123-512.jpg");
     let protected_orig = dir.join("2026/cap_img/files/original.jpg");
 
     assert!(is_gallery_grid_thumb_path(&grid_512, &thumbs));
+    assert!(is_gallery_grid_thumb_path(&grid_png, &thumbs));
     assert!(is_gallery_grid_thumb_path(&grid_card, &thumbs));
     assert!(!is_gallery_grid_thumb_path(&preview_1024, &thumbs));
+    assert!(!is_gallery_grid_thumb_path(&legacy_512, &thumbs));
     assert!(!is_gallery_grid_thumb_path(&clip_inline, &thumbs));
 
     let protected = VecDeque::from(vec![protected_orig.clone()]);
     let kept = filter_gallery_shared_release_paths(
         vec![
             grid_512,
+            grid_png,
             grid_card,
             preview_1024.clone(),
+            legacy_512.clone(),
             protected_orig,
             clip_inline.clone(),
         ],
         &protected,
         Some(&thumbs),
     );
-    assert_eq!(kept, vec![preview_1024, clip_inline]);
+    assert_eq!(kept, vec![preview_1024, legacy_512, clip_inline]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+
+#[test]
+fn transparent_png_hint_resolves_and_legacy_jpg_targets_are_rejected() {
+    let root = temp_dir("png");
+    let thumbs = thumbs_of(&root);
+    std::fs::create_dir_all(&thumbs).unwrap();
+    let source = make_source(&root, "cap_png", b"transparent-source");
+    let png = make_target_ext(&thumbs, "cap_png", 512, &source, false, "png");
+    write_thumb_hint(&png, &root, "lib_a", "cap_png", 512, &source);
+    assert_eq!(
+        resolve_thumb_hint(&thumbs, &root, "lib_a", "cap_png", 512),
+        Some(png.clone())
+    );
+
+    // 旧命名（无 v2 版本段）即使写成新 hint 头也必须拒绝并清理，避免继续命中黑底旧 JPEG。
+    let legacy = thumbs.join(format!(
+        "vid-cap_png-{}-512.jpg",
+        source_mtime_ms(&source)
+    ));
+    std::fs::write(&legacy, b"old-black-jpg").unwrap();
+    let hint = thumbs.join(THUMB_HINT_DIR).join("cap_png-512.path");
+    let valid = std::fs::read_to_string(&hint).unwrap();
+    write_thumb_hint(&legacy, &root, "lib_a", "cap_png", 512, &source);
+    assert_eq!(
+        std::fs::read_to_string(&hint).unwrap(),
+        valid,
+        "旧版文件名不得被登记覆盖现有合法索引"
+    );
+    let legacy_hint = valid.replace(
+        png.file_name().unwrap().to_str().unwrap(),
+        legacy.file_name().unwrap().to_str().unwrap(),
+    );
+    std::fs::write(&hint, legacy_hint).unwrap();
+    assert_eq!(resolve_thumb_hint(&thumbs, &root, "lib_a", "cap_png", 512), None);
+    assert!(!hint.exists());
+    let _ = std::fs::remove_dir_all(&root);
+}
+

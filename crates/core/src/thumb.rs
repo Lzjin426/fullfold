@@ -1,33 +1,32 @@
-//! 缩略图缓存：长边 512、JPEG 80，键含 sha256 与源文件 mtime。
+//! 缩略图缓存：长边 256/512/1024，不透明图输出 JPEG 80，真透明图输出带 alpha 的无损 PNG，
+//! 键含版本段、sha256 与源文件 mtime。
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use image::codecs::jpeg::JpegEncoder;
-use image::{ExtendedColorType, ImageEncoder};
+use image::codecs::png::PngEncoder;
+use image::{DynamicImage, ExtendedColorType, ImageEncoder, RgbaImage};
 
 use crate::api::{CoreError, Result};
 use crate::meta;
+use crate::thumb_names::{self, CacheFormat};
 use crate::util::atomic_write;
 
 const JPEG_QUALITY: u8 = 80;
 
-/// 允许的三档缩略图尺寸；其它值就近取整。
-pub(crate) fn normalize_px(px: u32) -> u32 {
-    const SIZES: [u32; 3] = [256, 512, 1024];
-    SIZES
-        .into_iter()
-        .min_by_key(|size| size.abs_diff(px))
-        .unwrap_or(512)
-}
-
-/// 缓存路径：`<meta_dir>/cache/thumbs/<sha256>-<mtime>-<px>.jpg`。
-pub(crate) fn cache_path(root: &Path, sha256: &str, mtime: i64, px: u32) -> PathBuf {
+fn cache_path_for(
+    root: &Path,
+    key: &str,
+    mtime: i64,
+    px: u32,
+    format: CacheFormat,
+) -> PathBuf {
     crate::util::meta_dir(root)
         .join("cache")
         .join("thumbs")
-        .join(format!("{sha256}-{mtime}-{}.jpg", normalize_px(px)))
+        .join(thumb_names::encode(key, mtime, px, false, format))
 }
 
 /// 同步生成缩略图；同一路径并发调用串行化。
@@ -38,24 +37,44 @@ pub(crate) fn ensure(
     mtime: i64,
     px: u32,
 ) -> Result<PathBuf> {
-    let path = cache_path(root, sha256, mtime, px);
-    if path.is_file() {
-        return Ok(path);
+    let jpg_path = cache_path_for(root, sha256, mtime, px, CacheFormat::Jpeg);
+    let png_path = cache_path_for(root, sha256, mtime, px, CacheFormat::Png);
+    if png_path.is_file() {
+        return Ok(png_path);
+    }
+    if jpg_path.is_file() {
+        return Ok(jpg_path);
     }
 
-    let lock = lock_for(&path);
+    let lock = lock_for(&jpg_path);
     let _guard = lock
         .lock()
         .map_err(|_| CoreError::Locked("缩略图锁被污染".to_string()))?;
-    if path.is_file() {
-        return Ok(path);
+    if png_path.is_file() {
+        return Ok(png_path);
+    }
+    if jpg_path.is_file() {
+        return Ok(jpg_path);
     }
 
-    let image = image::open(original)
-        .map_err(|e| CoreError::Corrupt(format!("无法解码 {}：{e}", original.display())))?;
-    let orientation = meta::orientation(original);
-    let image = meta::apply_orientation(image, orientation);
-    let target = normalize_px(px);
+    let image = decode_source(original)?;
+    let target = thumb_names::normalize_px(px);
+    if image_has_transparency(&image) {
+        let rgba = image.to_rgba8();
+        let thumbnail = resize_transparent(rgba, target);
+        let mut bytes = Vec::new();
+        PngEncoder::new(&mut bytes)
+            .write_image(
+                thumbnail.as_raw(),
+                thumbnail.width(),
+                thumbnail.height(),
+                ExtendedColorType::Rgba8,
+            )
+            .map_err(|e| CoreError::Unsupported(format!("PNG 编码失败：{e}")))?;
+        atomic_write(&png_path, &bytes)?;
+        return Ok(png_path);
+    }
+
     let thumbnail = if image.width().max(image.height()) > target {
         image.thumbnail(target, target)
     } else {
@@ -72,8 +91,159 @@ pub(crate) fn ensure(
             ExtendedColorType::Rgb8,
         )
         .map_err(|e| CoreError::Unsupported(format!("JPEG 编码失败：{e}")))?;
-    atomic_write(&path, &bytes)?;
-    Ok(path)
+    atomic_write(&jpg_path, &bytes)?;
+    Ok(jpg_path)
+}
+
+/// 解码缩略图源：常规位图走 `image` 并应用 EXIF 方向；SVG（如 Quiet 直接拿原图）用 resvg 栅格化后解码，
+/// 保留透明通道，避免 Quiet SVG 缩略图生成失败或落成黑底。
+fn decode_source(original: &Path) -> Result<DynamicImage> {
+    match image::open(original) {
+        Ok(image) => {
+            let orientation = meta::orientation(original);
+            Ok(meta::apply_orientation(image, orientation))
+        }
+        Err(err) => {
+            let ext = original
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            // 先按扩展名或头部 64KB 嗅探 SVG，坏文件/超大非 SVG 不整文件读入内存。
+            if ext != "svg" && !source_looks_like_svg(original) {
+                return Err(CoreError::Corrupt(format!(
+                    "无法解码 {}：{err}",
+                    original.display()
+                )));
+            }
+            let bytes = std::fs::read(original)
+                .map_err(|_| CoreError::Corrupt(format!("无法解码 {}：{err}", original.display())))?;
+            let raster = crate::render::rasterize_svg(&bytes)?;
+            image::load_from_memory_with_format(&raster.png, image::ImageFormat::Png).map_err(|e| {
+                CoreError::Corrupt(format!("无法解码 {}：{e}", original.display()))
+            })
+        }
+    }
+}
+
+/// 只读文件头 64KB 判断 SVG 文档（容忍 BOM、XML 声明、DOCTYPE 与注释）。
+fn source_looks_like_svg(original: &Path) -> bool {
+    use std::io::Read;
+    let Ok(mut file) = std::fs::File::open(original) else {
+        return false;
+    };
+    let mut head = vec![0u8; 64 * 1024];
+    let mut filled = 0usize;
+    while filled < head.len() {
+        match file.read(&mut head[filled..]) {
+            Ok(0) => break,
+            Ok(read) => filled += read,
+            Err(_) => return false,
+        }
+    }
+    head.truncate(filled);
+    crate::render::looks_like_svg(&head)
+}
+
+/// 图像是否含有真实透明像素；仅有 alpha 通道但全为不透明时仍走 JPEG。
+///
+/// 满版不透明 SVG 栅格化后底边常有 1px 抗锯齿半透明（约 0.15% 像素 alpha≈192），
+/// 不应仅因极少量近不透明边缘就把整张图改存 PNG；判定规则：存在全透明像素，
+/// 或非不透明像素占比达到 0.5%。
+fn image_has_transparency(image: &DynamicImage) -> bool {
+    use image::ColorType;
+    match image.color() {
+        ColorType::La8 => image.as_luma_alpha8().is_some_and(|buf| {
+            alpha_is_transparent(buf.pixels().map(|pixel| u32::from(pixel.0[1])), 255)
+        }),
+        ColorType::Rgba8 => image.as_rgba8().is_some_and(|buf| {
+            alpha_is_transparent(buf.pixels().map(|pixel| u32::from(pixel.0[3])), 255)
+        }),
+        ColorType::La16 => image.as_luma_alpha16().is_some_and(|buf| {
+            alpha_is_transparent(buf.pixels().map(|pixel| u32::from(pixel.0[1])), 65535)
+        }),
+        ColorType::Rgba16 => image.as_rgba16().is_some_and(|buf| {
+            alpha_is_transparent(buf.pixels().map(|pixel| u32::from(pixel.0[3])), 65535)
+        }),
+        ColorType::Rgba32F => image.as_rgba32f().is_some_and(|buf| {
+            alpha_is_transparent(
+                buf.pixels()
+                    .map(|pixel| (pixel.0[3].clamp(0.0, 1.0) * 255.0).round() as u32),
+                255,
+            )
+        }),
+        _ => false,
+    }
+}
+
+fn alpha_is_transparent<I: Iterator<Item = u32>>(alphas: I, max: u32) -> bool {
+    let mut total = 0u64;
+    let mut non_opaque = 0u64;
+    let mut has_zero = false;
+    for alpha in alphas {
+        total += 1;
+        if alpha == 0 {
+            has_zero = true;
+        }
+        if alpha < max {
+            non_opaque += 1;
+        }
+    }
+    if total == 0 {
+        return false;
+    }
+    has_zero || non_opaque * 200 >= total
+}
+
+/// 透明图缩放：先预乘 alpha 再采样，避免透明像素的隐藏 RGB / 黑底渗入边缘产生黑边或彩边；
+/// 缩放维度与 `DynamicImage::thumbnail` 一致，缩放后还原直通 alpha。
+fn resize_transparent(mut rgba: RgbaImage, target: u32) -> RgbaImage {
+    let (width, height) = rgba.dimensions();
+    if width.max(height) <= target {
+        return rgba;
+    }
+    let (new_width, new_height) = fit_dimensions(width, height, target);
+    for pixel in rgba.pixels_mut() {
+        let alpha = u32::from(pixel.0[3]);
+        if alpha == 255 {
+            continue;
+        }
+        if alpha == 0 {
+            pixel.0[0] = 0;
+            pixel.0[1] = 0;
+            pixel.0[2] = 0;
+        } else {
+            for channel in 0..3 {
+                pixel.0[channel] =
+                    ((u32::from(pixel.0[channel]) * alpha + 127) / 255) as u8;
+            }
+        }
+    }
+    let mut resized = image::imageops::thumbnail(&rgba, new_width, new_height);
+    for pixel in resized.pixels_mut() {
+        let alpha = u32::from(pixel.0[3]);
+        if alpha == 0 {
+            pixel.0[0] = 0;
+            pixel.0[1] = 0;
+            pixel.0[2] = 0;
+        } else if alpha < 255 {
+            for channel in 0..3 {
+                pixel.0[channel] = ((u32::from(pixel.0[channel]) * 255 + alpha / 2) / alpha)
+                    .min(255) as u8;
+            }
+        }
+    }
+    resized
+}
+
+/// 与 `image` crate 内部 `resize_dimensions(.., fill = false)` 相同的等比适配算法。
+fn fit_dimensions(width: u32, height: u32, target: u32) -> (u32, u32) {
+    let width_ratio = f64::from(target) / f64::from(width);
+    let height_ratio = f64::from(target) / f64::from(height);
+    let ratio = width_ratio.min(height_ratio);
+    let scaled_w = ((f64::from(width) * ratio).round() as u64).max(1);
+    let scaled_h = ((f64::from(height) * ratio).round() as u64).max(1);
+    (scaled_w as u32, scaled_h as u32)
 }
 
 fn lock_for(path: &Path) -> Arc<Mutex<()>> {

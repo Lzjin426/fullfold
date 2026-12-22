@@ -145,6 +145,20 @@ pub fn with_alpha(v: u32, alpha: f32) -> Hsla {
 
 pub fn transparent() -> Hsla { hsla(0., 0., 0., 0.) }
 
+/// 透明图预览棋盘格单格逻辑边长（px）。
+pub const CHECKERBOARD_CELL_PX: f32 = 12.0;
+/// 透明图预览低对比柔和棋盘格（浅/深色各自的中灰双格）。
+/// 每格 WCAG 相对亮度落在 0.10–0.30 中灰带：浅色 #7A7D86/#858892 对白 4.11/3.54、对黑 5.11/5.93；
+/// 深色 #70737C/#7A7D86 对白 4.74/4.11、对黑 4.43/5.11；相邻两格对比 1.15–1.16:1，柔和而不抢图像。
+pub fn checkerboard_colors(is_dark: bool) -> (Hsla, Hsla) {
+    if is_dark { (c(0x70737C), c(0x7A7D86)) } else { (c(0x7A7D86), c(0x858892)) }
+}
+/// 网格 / Quiet 外部图库卡片透明图的干净柔和表面底色（不铺棋盘格）。
+/// 同取中灰带：浅色 #82858E 对白 3.69 / 对黑 5.69，深色 #747780 对白 4.47 / 对黑 4.69，黑白线稿均清晰。
+pub fn thumb_grid_surface(is_dark: bool) -> Hsla {
+    if is_dark { c(0x747780) } else { c(0x82858E) }
+}
+
 /// 独立对照窗：右上角磨砂微胶囊底色（浅：白 86%，暗：#1C1E24 84%）。
 pub fn compare_capsule_bg(is_dark: bool) -> Hsla {
     if is_dark {
@@ -209,36 +223,6 @@ pub fn build_supports_glass(build: u32) -> bool {
     build >= 22621
 }
 
-#[cfg(target_os = "windows")]
-fn windows_build_number() -> u32 {
-    #[repr(C)]
-    struct RtlOsVersionInfoW {
-        dw_os_version_info_size: u32,
-        dw_major_version: u32,
-        dw_minor_version: u32,
-        dw_build_number: u32,
-        dw_platform_id: u32,
-        sz_csd_version: [u16; 128],
-    }
-
-    #[link(name = "ntdll")]
-    unsafe extern "system" {
-        fn RtlGetVersion(info: *mut RtlOsVersionInfoW) -> i32;
-    }
-
-    let mut info = RtlOsVersionInfoW {
-        dw_os_version_info_size: std::mem::size_of::<RtlOsVersionInfoW>() as u32,
-        dw_major_version: 0,
-        dw_minor_version: 0,
-        dw_build_number: 0,
-        dw_platform_id: 0,
-        sz_csd_version: [0; 128],
-    };
-    // RtlGetVersion 返回 NTSTATUS（0 = STATUS_SUCCESS），不受应用清单兼容层影响。
-    let status = unsafe { RtlGetVersion(&mut info) };
-    if status == 0 { info.dw_build_number } else { 0 }
-}
-
 /// 当前平台是否支持原生系统毛玻璃。
 ///
 /// - macOS：支持（原生液态玻璃 / Blurred）；
@@ -252,7 +236,7 @@ pub fn platform_glass_supported() -> bool {
     #[cfg(target_os = "windows")]
     {
         static SUPPORTED: OnceLock<bool> = OnceLock::new();
-        *SUPPORTED.get_or_init(|| build_supports_glass(windows_build_number()))
+        *SUPPORTED.get_or_init(|| build_supports_glass(crate::platform::caps::windows_build_number()))
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {

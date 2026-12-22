@@ -61,6 +61,7 @@ mod reader_images;
 mod settings;
 mod state;
 mod telemetry;
+mod transparency;
 #[doc(hidden)]
 pub use platform::webview as snapshot_webview;
 mod ui;

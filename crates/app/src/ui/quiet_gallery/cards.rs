@@ -176,6 +176,7 @@ impl AppView {
             .size_full()
             .rounded(px(if selected { 8.0 } else { radius }))
             .when(!ready, |d| d.bg(skeleton::skeleton_base(&p)))
+            .when(ready && crate::transparency::thumb_shows_transparent_surface(thumb.as_deref()), |d| d.bg(crate::palette::thumb_grid_surface(p.is_dark)))
             .when(!selected, |d| d.border_1().border_color(p.card_border))
             .overflow_hidden()
             .child(crate::ui::shared::tile_rects::tile_rect_probe(&self.navigation.tile_rects, format!("q:{}", image.rel)))
@@ -564,6 +565,7 @@ impl AppView {
                         format!("q:{}", image.rel),
                     ))
                     .when(!ready, |d| d.bg(skeleton::skeleton_base(&p)))
+                    .when(ready && crate::transparency::thumb_shows_transparent_surface(thumb.as_deref()), |d| d.bg(crate::palette::thumb_grid_surface(p.is_dark)))
                     .children(thumb_layer)
                     .children(apple_placeholder_el)
                     .when(!has_thumb && cloud && !apple_image, |d| {
