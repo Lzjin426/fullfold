@@ -403,3 +403,94 @@ fn clearing_cache_drops_protected_reservation() {
     cache.drain_for_clear();
     assert!(cache.protected.is_empty(), "清空缓存/换库时保留区必须一并清空");
 }
+
+#[test]
+fn pinned_icloud_preview_survives_fifty_512_thumbnails_and_unpins_for_lru() {
+    let mb = 1024 * 1024;
+    let mut cache = super::BudgetedImageCache::with_limits(72 * mb, 360);
+    // 高清 iCloud 预览（50 MB，未超单图预算，必须显式 pin 才不被缩略图挤出）。
+    cache.pin_visible_path("/cache/apple-photos/previews/hero.jpg");
+    let preview = cache.insert_fake("/cache/apple-photos/previews/hero.jpg", 50 * mb);
+    assert_eq!(cache.pinned_resource(), Some(&preview));
+
+    // 连续解码 50 张 1 MB 的 512 缩略图：总占用 100 MB 已超过 72 MB 预算，
+    // 但钉住的当前预览必须 0 次被淘汰。
+    for i in 0..50 {
+        cache.insert_fake(&format!("/cache/thumbs/apple-512-{i}.jpg"), mb);
+        assert!(
+            cache.contains(&preview),
+            "第 {i} 张缩略图把钉住的 iCloud 预览挤出了缓存"
+        );
+        assert_eq!(cache.pinned_resource(), Some(&preview));
+    }
+    assert!(cache.bytes > 72 * mb, "钉住项计入真实占用但豁免淘汰");
+    assert!(cache.pinned_bytes() == 50 * mb);
+
+    // 关闭预览unpin后回到普通 LRU（推入队首），下一次裁剪正常回收。
+    cache.unpin_visible();
+    assert_eq!(cache.pinned_resource(), None);
+    let evicted = cache.take_evictions();
+    assert!(!evicted.is_empty(), "unpin 后超预算必须触发裁剪");
+    assert!(!cache.contains(&preview), "unpin 后预览应可被 LRU 正常淘汰");
+    assert!(cache.bytes <= 72 * mb);
+}
+
+#[test]
+fn unpin_visible_respects_aux_and_missing_entries() {
+    let mut cache = super::BudgetedImageCache::with_limits(100, 16);
+    // 尚无 pin：幂等无副作用。
+    cache.unpin_visible();
+    assert_eq!(cache.pinned_resource(), None);
+
+    // 淡出暂留中的旧图（pinned_aux）与当前 pin 是两套语义：
+    let fading = cache.insert_fake("/lib/fading.jpg", 30);
+    cache.retain_transient(Some(&fading));
+    assert!(cache.order.iter().all(|key| key != &fading));
+    let big = cache.insert_fake("/lib/big.jpg", 200);
+    assert_eq!(cache.pinned_resource(), Some(&big));
+    cache.unpin_visible();
+    assert_eq!(cache.pinned_resource(), None);
+    assert_eq!(cache.order.front(), Some(&big), "解除 pin 的条目回 LRU 队首");
+    assert!(
+        cache.order.iter().all(|key| key != &fading),
+        "淡出暂留中的条目不得被解除 pin 拉入 LRU"
+    );
+    cache.retain_transient(None);
+    assert_eq!(cache.order.front(), Some(&fading), "解除暂留后回 LRU 队首");
+}
+
+#[test]
+fn reader_cache_100mb_never_evicts_left_library_clip_cover() {
+    let mb = 1024 * 1024;
+    // 左侧列表使用的 library.image_cache 与阅读器独立分池（同一套生产预算规则）。
+    let mut library = super::BudgetedImageCache::with_limits(
+        super::IMAGE_BUDGET_BYTES,
+        super::IMAGE_ENTRY_CAP,
+    );
+    let mut reader = super::BudgetedImageCache::with_limits(
+        super::READER_IMAGE_BUDGET_BYTES,
+        super::READER_IMAGE_ENTRY_CAP,
+    );
+    assert_eq!(
+        super::READER_IMAGE_BUDGET_BYTES,
+        if cfg!(target_family = "wasm") { 48 * mb } else { 64 * mb }
+    );
+    assert_eq!(
+        super::READER_IMAGE_ENTRY_CAP,
+        if cfg!(target_family = "wasm") { 80 } else { 200 }
+    );
+
+    let clip_cover = library.insert_fake("/clips/left-cover-512.jpg", 2 * mb);
+    // 阅读器正文/小红书图集连续写入 100 MB 多图，触发自身多次 LRU 淘汰。
+    for i in 0..10 {
+        reader.insert_fake(&format!("/reader/body-{i}.jpg"), 10 * mb);
+        assert!(
+            library.contains(&clip_cover),
+            "阅读器第 {i} 张图不得影响左侧剪藏封面缓存"
+        );
+        assert_eq!(library.bytes, 2 * mb);
+    }
+    assert!(reader.bytes <= super::READER_IMAGE_BUDGET_BYTES);
+    assert!(reader.bytes > 0);
+    assert!(!reader.contains(&clip_cover), "阅读器与图库缓存实例互相独立");
+}

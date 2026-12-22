@@ -118,7 +118,7 @@ impl AppView {
             .cursor_pointer()
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 if let Some(ix) = this.collection.items.iter().position(|i| i.id == id) {
-                    this.open_preview_with_window(ix, window);
+                    this.open_preview_with_window(ix, window, cx);
                     cx.notify();
                 }
             }))

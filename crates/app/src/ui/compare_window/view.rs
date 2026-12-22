@@ -280,7 +280,7 @@ impl CompareWindowView {
         };
         let original_ready = match &self.asset {
             PreviewAssetState::Ready { path, .. } => image_ready(path, window, cx),
-            PreviewAssetState::Loading => None,
+            PreviewAssetState::Underlay(_) | PreviewAssetState::Loading => None,
             _ => Some(true),
         };
         match original_ready {
@@ -355,6 +355,17 @@ impl CompareWindowView {
                         .image_cache(&self.image_cache),
                 )
             }
+            PreviewAssetState::Underlay(path) => div()
+                .relative()
+                .size_full()
+                .child(
+                    asset_img(path)
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .object_fit(ObjectFit::Contain)
+                        .image_cache(&self.image_cache),
+                ),
             PreviewAssetState::Loading => v_flex()
                 .size_full()
                 .items_center()

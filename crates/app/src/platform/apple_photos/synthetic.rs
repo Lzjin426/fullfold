@@ -218,7 +218,8 @@ pub(crate) fn preview_jpeg(
     let (w, h) = parse_index(local_id)
         .map(|index| DIMS[index % DIMS.len()])
         .unwrap_or((width.max(64), height.max(64)));
-    match synth_jpeg(local_id, w, h, 1200) {
+    let target_long = super::expected_preview_max_dim(w, h);
+    match synth_jpeg(local_id, w, h, target_long) {
         Some(bytes) => ThumbOutcome::Ready(bytes),
         None => ThumbOutcome::Failed("合成预览编码失败".into()),
     }

@@ -1,10 +1,50 @@
 //! iCloud 照片预览与视频按需拉取状态机（从 quiet.rs 拆出，控制单文件体量）。
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::quiet::{AppleCheckAction, ApplePhotosState, APPLE_UNVERIFIED_EPOCH};
+
+/// Apple 预览白名单索引：按当前可见清单 revision 惰性重建的 O(1) 查表结构，
+/// 切换库 / Repo / 筛选后随 `flat_revision` 失效，避免每帧线性扫描上万项。
+#[derive(Default)]
+pub(crate) struct AppleAllowedIndex {
+    revision: Option<u64>,
+    flat_ptr: usize,
+    flat_len: usize,
+    ids: HashSet<String>,
+    #[cfg(test)]
+    pub(crate) rebuilds: usize,
+}
+
+impl AppleAllowedIndex {
+    pub(crate) fn refresh(&mut self, revision: u64, flat: &[fullfold_core::quiet_gallery::QuietImage]) {
+        let ptr = flat.as_ptr() as usize;
+        let len = flat.len();
+        if self.revision == Some(revision) && self.flat_ptr == ptr && self.flat_len == len {
+            return;
+        }
+        self.revision = Some(revision);
+        self.flat_ptr = ptr;
+        self.flat_len = len;
+        #[cfg(test)]
+        {
+            self.rebuilds += 1;
+        }
+        self.ids.clear();
+        for image in flat {
+            if image.is_apple_photo() && !image.is_video {
+                self.ids.insert(image.source_id.clone());
+            }
+        }
+    }
+
+    pub(crate) fn contains(&self, local_id: &str) -> bool {
+        self.ids.contains(local_id)
+    }
+}
 
 /// iCloud 照片高清预览拉取状态（按相册资产 localIdentifier 索引）。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,6 +112,77 @@ pub(crate) struct AppleRecheckRetry {
 
 /// 当前状态是否仍处于“内容未核验”遮挡态：权限未查、或内容未通过当前前台代际。
 impl ApplePhotosState {
+    /// 统一处理单张 Apple 高清预览的缓存校验与重建决策：
+    /// 内存 `Ready` 与磁盘缓存都先按原图分辨率校验（低清/损坏自动删除并继续重建）；
+    /// 达标复用；未命中则在通过状态门后登记新代次与 `Loading` 并返回待发送任务。
+    pub(crate) fn request_or_reuse_preview(
+        &mut self,
+        local_id: &str,
+        dest: &std::path::Path,
+        width: u32,
+        height: u32,
+        allow_retry: bool,
+        backfill_small: bool,
+    ) -> ApplePreviewRequestAction {
+        if self.preview_active_local_id.as_deref() != Some(local_id) {
+            self.cancel_preview_requests();
+            self.preview_active_local_id = Some(local_id.to_string());
+        }
+        if let Some(ApplePreviewPhase::Ready(path)) = self.previews.get(local_id).cloned()
+            && path.is_file()
+        {
+            if crate::platform::apple_photos::reuse_or_discard_preview_cache(
+                &path, width, height,
+            ) {
+                return ApplePreviewRequestAction::Reuse {
+                    path,
+                    from_ready: true,
+                };
+            }
+            // 低清旧缓存已删除：清掉旧 Ready 占位，继续走重新请求流程。
+            self.previews.remove(local_id);
+        }
+        if dest.is_file()
+            && crate::platform::apple_photos::reuse_or_discard_preview_cache(
+                dest, width, height,
+            )
+        {
+            self.previews.insert(
+                local_id.to_string(),
+                ApplePreviewPhase::Ready(dest.to_path_buf()),
+            );
+            return ApplePreviewRequestAction::Reuse {
+                path: dest.to_path_buf(),
+                from_ready: false,
+            };
+        }
+        match self.previews.get(local_id) {
+            Some(ApplePreviewPhase::Loading) => {
+                if backfill_small {
+                    self.arm_preview_backfill(local_id);
+                }
+                return ApplePreviewRequestAction::Ignore;
+            }
+            Some(
+                ApplePreviewPhase::CloudOnly
+                | ApplePreviewPhase::Failed(_)
+                | ApplePreviewPhase::Canceled,
+            ) if !allow_retry => return ApplePreviewRequestAction::Ignore,
+            _ => {}
+        }
+        let (generation, cancel) = self.begin_preview_request_for_entry(local_id, backfill_small);
+        self.preview_active_local_id = Some(local_id.to_string());
+        self.previews
+            .insert(local_id.to_string(), ApplePreviewPhase::Loading);
+        ApplePreviewRequestAction::Send {
+            generation,
+            cancel,
+            width: width.max(1),
+            height: height.max(1),
+            dest: dest.to_path_buf(),
+        }
+    }
+
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn content_unverified(&self, apple_active: bool, epoch: u64) -> bool {
         apple_active && (!self.permission_checked || self.checked_epoch != epoch)
@@ -256,6 +367,7 @@ impl Default for ApplePhotosState {
             view: fullfold_core::apple_photos::ApplePhotosView::All,
             active: false,
             previews: std::collections::HashMap::new(),
+            allowed_index: Default::default(),
             videos: std::collections::HashMap::new(),
             live: Default::default(),
             preview_generation: 0,
@@ -313,6 +425,23 @@ impl Default for ApplePhotosState {
             timeline_scroll: gpui_kit::component::VirtualListScrollHandle::new(),
         }
     }
+}
+
+/// 单张 Apple 预览请求的决策结果（由 `ApplePhotosState` 产出、`AppView` 执行）。
+#[derive(Debug)]
+pub(crate) enum ApplePreviewRequestAction {
+    /// 命中达标缓存：`from_ready` 区分内存 `Ready` 与新认领的磁盘缓存。
+    Reuse { path: PathBuf, from_ready: bool },
+    /// 已有在途请求或终态被自动路径挡住，不发送新任务。
+    Ignore,
+    /// 已登记新代次与 `Loading`，调用方应发送后台预览任务。
+    Send {
+        generation: u64,
+        cancel: Arc<AtomicBool>,
+        width: u32,
+        height: u32,
+        dest: PathBuf,
+    },
 }
 
 impl ApplePhotosState {

@@ -196,14 +196,7 @@ impl AppView {
         if ids.is_empty() {
             return;
         }
-        {
-            let list = Rc::make_mut(&mut self.collection.items);
-            for it in list.iter_mut() {
-                if ids.contains(&it.id) {
-                    it.read = read;
-                }
-            }
-        }
+        crate::state::collection::mark_items_read(&mut self.collection.items, &ids, read);
         if let Some((cur_id, cur_item, _)) = &mut self.collection.sel_item {
             if ids.contains(cur_id) {
                 cur_item.read = read;
@@ -711,7 +704,7 @@ impl AppView {
             if self.space == AppSpace::Clips {
                 if let Some(item) = self.collection.items.get(ix) {
                     if item.kind == ItemKind::Image {
-                        self.open_preview_with_window(ix, window);
+                        self.open_preview_with_window(ix, window, cx);
                     } else {
                         self.clip_focus_mode = !self.clip_focus_mode;
                         self.collection.layout_sig = (255, 0, 0, 0, false);

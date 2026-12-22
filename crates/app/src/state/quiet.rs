@@ -120,7 +120,8 @@ pub(crate) enum QuietEntry {
 }
 
 pub(crate) use crate::state::apple_preview::{
-    apple_check_action, ApplePreviewPhase, AppleVideoPhase,
+    apple_check_action, AppleAllowedIndex, ApplePreviewPhase, ApplePreviewRequestAction,
+    AppleVideoPhase,
 };
 
 /// iCloud 照片只读外部源的界面状态。
@@ -155,6 +156,8 @@ pub(crate) struct ApplePhotosState {
     pub(crate) active: bool,
     /// 高清预览状态（key = localIdentifier）。
     pub(crate) previews: HashMap<String, ApplePreviewPhase>,
+    /// 当前可见 Apple 图片白名单（O(1) 查表，按 flat revision 惰性重建）。
+    pub(crate) allowed_index: std::cell::RefCell<AppleAllowedIndex>,
     /// Apple 视频按需准备状态（key = localIdentifier）。
     pub(crate) videos: HashMap<String, AppleVideoPhase>,
     /// 实况照片大图预览播放状态机（静态主图 / 加载 / 原位播放 / 云端降级）。
@@ -258,6 +261,8 @@ pub(crate) struct QuietState {
     pub(crate) scan_generation: u64,
     /// 平铺视图的图片序列（跨文档去重后按文件名/路径稳定排序）。
     pub(crate) flat: Rc<Vec<fullfold_core::quiet_gallery::QuietImage>>,
+    /// 可见清单 revision：每次 `set_flat` 递增，供 Apple 白名单索引 O(1) 失效判断。
+    pub(crate) flat_revision: u64,
     /// 仓库选择器弹窗（+ 菜单 → 导入 Quiet 仓库…）。
     pub(crate) repo_picker: Option<ui::quiet_repo_picker::QuietRepoPicker>,
     /// Obsidian 库选择器弹窗（+ 菜单 → Obsidian 仓库）。
@@ -310,6 +315,12 @@ pub(crate) struct QuietState {
 }
 
 impl QuietState {
+    /// 替换当前可见平铺清单并推进 revision（所有赋值必须经此收口）。
+    pub(crate) fn set_flat(&mut self, flat: Rc<Vec<fullfold_core::quiet_gallery::QuietImage>>) {
+        self.flat = flat;
+        self.flat_revision = self.flat_revision.wrapping_add(1);
+    }
+
     /// Reset the library-specific view while preserving the original cancellation order.
     pub(crate) fn reset_for_library(&mut self) {
         self.thumbs.clear();
@@ -320,7 +331,7 @@ impl QuietState {
         self.pending = false;
         self.loaded_repo = None;
         self.scan_generation = self.scan_generation.wrapping_add(1);
-        self.flat = Rc::new(Vec::new());
+        self.set_flat(Rc::new(Vec::new()));
         self.obsidian_picker = None;
         self.owners = Rc::new(HashMap::new());
         self.memory.clear();
@@ -403,7 +414,7 @@ impl QuietState {
                 return true;
             };
             let flat = self.flat_for(gallery);
-            self.flat = Rc::new(flat);
+            self.set_flat(Rc::new(flat));
             self.owners = Rc::new(HashMap::new());
             self.selection.clear();
             self.anchor_rel = None;
@@ -503,7 +514,7 @@ impl QuietState {
         self.pending = false;
         self.phase = QuietGalleryPhase::Hidden;
         self.root = None;
-        self.flat = Rc::new(Vec::new());
+        self.set_flat(Rc::new(Vec::new()));
         self.owners = Rc::new(HashMap::new());
         self.pending_scroll_y = None;
         self.thumbs.clear();
@@ -525,7 +536,7 @@ impl QuietState {
         self.loaded_repo = Some(repo_id.to_string());
         self.root = Some(snapshot.root);
         // 复用快照里的清单指针，不再深拷贝全量 QuietImage；滚动位置随布局恢复。
-        self.flat = snapshot.flat;
+        self.set_flat(snapshot.flat);
         self.owners = snapshot.owners;
         self.phase = QuietGalleryPhase::Ready(snapshot.gallery);
         self.scan_ms = snapshot.scan_ms;
@@ -549,7 +560,7 @@ impl QuietState {
         let gallery = Rc::new(gallery);
         self.loaded_repo = Some(repo_id.to_string());
         self.root = Some(root);
-        self.flat = Rc::new(flat);
+        self.set_flat(Rc::new(flat));
         self.owners = Rc::new(quiet_owners(&gallery));
         self.phase = QuietGalleryPhase::Ready(gallery);
         self.scan_ms = 0;
@@ -620,7 +631,7 @@ impl QuietState {
         self.phase = QuietGalleryPhase::Loading;
         self.root = None;
         self.eagle_folders = None;
-        self.flat = Rc::new(Vec::new());
+        self.set_flat(Rc::new(Vec::new()));
         self.owners = Rc::new(HashMap::new());
         self.apple.derived.clear();
         self.selection.clear();
@@ -674,11 +685,11 @@ impl QuietState {
                 saved.owners = Rc::clone(&owners);
             }
             if !self.folder_filter.results_applied {
-                self.flat = flat;
+                self.set_flat(flat);
                 self.owners = owners;
             }
         } else {
-            self.flat = flat;
+            self.set_flat(flat);
             self.owners = owners;
         }
         self.root = Some(root);

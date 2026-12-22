@@ -200,7 +200,7 @@ impl AppView {
     pub(crate) fn hold_preview_prev_texture(&self, path: Option<&Path>, cx: &mut Context<Self>) {
         let resource = path.map(|p| Resource::Path(p.to_path_buf().into()));
         self.library
-            .image_cache
+            .reader_image_cache
             .update(cx, |cache, _| cache.retain_transient(resource.as_ref()));
     }
 
@@ -208,7 +208,7 @@ impl AppView {
     pub(crate) fn preview_current_display_path(&mut self) -> Option<PathBuf> {
         let index = self.modal.overlay.as_ref()?.index;
         match self.preview_asset_state(index) {
-            PreviewAssetState::Ready { path, .. } => Some(path),
+            PreviewAssetState::Ready { path, .. } | PreviewAssetState::Underlay(path) => Some(path),
             _ => None,
         }
     }

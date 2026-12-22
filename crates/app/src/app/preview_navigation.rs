@@ -24,7 +24,7 @@ impl AppView {
         if !matches!(kind, ItemKind::Image | ItemKind::Video) {
             return;
         }
-        self.open_preview(idx);
+        self.open_preview(idx, cx);
         if let Some(ov) = &mut self.modal.overlay {
             ov.mode = PreviewMode::Detail;
             ov.viewer.reset_all();
@@ -77,7 +77,7 @@ impl AppView {
         }
         // 在浮层出现前抓当前屏幕：此时画面仍是完整图库，不是半透明浮层。
         let backdrop = quicklook_blur::capture(window);
-        self.open_preview(idx);
+        self.open_preview(idx, cx);
         self.replace_quicklook_backdrop(backdrop);
         // 快看与详情共用同一个当前项：空格从悬停卡片进入时，右侧检查器一起跟上。
         self.select_index(idx, false, cx);
@@ -85,10 +85,12 @@ impl AppView {
     }
 
     /// 立即关闭任何预览层级（切空间/切导航用，不走关闭动画）。
-    pub(crate) fn dismiss_preview_immediately(&mut self) {
+    pub(crate) fn dismiss_preview_immediately(&mut self, cx: &mut Context<Self>) {
         self.collection.space_hold_opened_at = None;
         self.cancel_apple_tasks();
         self.stop_standalone_playback();
+        // 立即关闭同样必须归还预览主图钉住（Quiet/Apple/主图库一律），避免钉住泄漏。
+        self.unpin_preview_visible(cx);
         // 立即关闭也必须归还当前图片资源；QuickLook 的动画关闭在 tick 里单独释放。
         // 先清 overlay 再释放：释放判定必须看到关闭后的状态（信息栏将重新展示该项）。
         let removed = self.modal.overlay.take();
@@ -274,7 +276,7 @@ impl AppView {
         let Some(image) = self.quiet.flat.get(ix).cloned() else {
             return;
         };
-        self.open_quiet_preview_state(ix, PreviewMode::Detail, &image);
+        self.open_quiet_preview_state(ix, PreviewMode::Detail, &image, cx);
         self.select_quiet_index(ix);
         cx.notify();
     }
@@ -293,7 +295,7 @@ impl AppView {
             return;
         };
         let backdrop = quicklook_blur::capture(window);
-        self.open_quiet_preview_state(ix, PreviewMode::QuickLook, &image);
+        self.open_quiet_preview_state(ix, PreviewMode::QuickLook, &image, cx);
         self.replace_quicklook_backdrop(backdrop);
         self.select_quiet_index(ix);
         self.collection.space_hold_opened_at = Some(Instant::now());
@@ -305,11 +307,15 @@ impl AppView {
         ix: usize,
         mode: PreviewMode,
         image: &fullfold_core::quiet_gallery::QuietImage,
+        cx: &mut Context<Self>,
     ) {
         // 进入快看 / 详情后暂停当前屏自动补图；单张手动预览继续推进。
         self.cancel_apple_auto_requests();
         self.dismiss_transient_overlays();
         self.clear_quicklook_backdrop();
+        // 打开覆盖层属于表面切换：旧可见保护区立即清零并解除旧主图钉住。
+        self.clear_protected_thumb_paths(cx);
+        self.unpin_preview_visible(cx);
         let (w, h) = crate::quiet_preview_dims(image);
         let key = format!("q:{}", image.rel);
         let origin_rect = self
@@ -376,6 +382,7 @@ impl AppView {
                 );
                 if animated { underlay } else { Some(path) }
             }
+            PreviewAssetState::Underlay(path) => Some(path),
             _ => None,
         });
         let rm = (cx.reduce_motion() || !crate::motion::ui_motion_enabled());
@@ -465,6 +472,8 @@ impl AppView {
                 ov.prev_asset = Some((path, crate::motion::preview_switch_prev_fade(now)));
             }
         }
+        // 切图：旧主图必须先解除钉住，下一帧由 `hold_preview_asset` 钉住新主图。
+        self.unpin_preview_visible(cx);
         if self.preview_source() == PreviewSource::Quiet {
             if let Some(key) = self.quiet.item_key(next) {
                 self.quiet.selection = vec![key.clone()];
@@ -515,7 +524,7 @@ impl AppView {
             Some(target) => {
                 // 目标项此刻还在删除前的列表里：位于删除位之后就再 +1。
                 let source = if target >= ov_idx { target + 1 } else { target };
-                self.open_preview(source);
+                self.open_preview(source, cx);
                 // 预扣：`Msg::Query` 刷新后目标项正好落在 `target`，不会二次偏移。
                 // 目标项此刻还在删除前的列表里（source）；选中它的稳定 ID，
                 // 等 Msg::Query 回来后按 ID 对齐，绝不能先选中待删的 A。
@@ -573,7 +582,7 @@ impl AppView {
                 if matches!(it.kind, ItemKind::Article | ItemKind::Video) {
                     self.open_clip_in_pane(it.id, cx);
                 } else {
-                    self.open_preview_with_window(ix, window);
+                    self.open_preview_with_window(ix, window, cx);
                 }
             }
             return;
@@ -592,7 +601,7 @@ impl AppView {
         match self.collection.items.get(ix).map(|it| it.kind) {
             Some(ItemKind::Article) => self.open_reader(ix),
             Some(ItemKind::Video) => self.open_clip_in_pane(self.collection.items[ix].id.clone(), cx),
-            _ => self.open_preview_with_window(ix, window),
+            _ => self.open_preview_with_window(ix, window, cx),
         }
     }
 

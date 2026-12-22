@@ -7,6 +7,9 @@ pub(crate) struct PresentationState {
     pub(crate) hover: HashMap<String, (f32, f32)>,
     pub(crate) thumb_fade: HashMap<ItemId, f32>,
     pub(crate) thumb_faded: HashSet<ItemId>,
+    /// 刚从空间缓存同步恢复的列表 Rc 指针：恢复帧直接跳过首次 0→1 淡入，
+    /// 列表 Rc 更新为新内容（指针变化）后自然恢复淡入，不影响真正新出现条目。
+    pub(crate) restored_thumb_fade_ptr: Option<usize>,
     pub(crate) roll_total: RollingNumber,
     pub(crate) view_fade: Tween,
     /// 「剪藏 | 图像」分段共享滑块相位：0 = 剪藏，1 = 图像；切换空间时从当前位置重定向。
@@ -53,6 +56,28 @@ impl PresentationState {
     pub(crate) fn reset_for_library(&mut self) {
         self.thumb_fade.clear();
         self.thumb_faded.clear();
+        self.restored_thumb_fade_ptr = None;
+    }
+
+    /// 标记录恢复帧对应的列表 Rc；在 `card_fade` 中跳过 0→1 淡入。
+    pub(crate) fn mark_restored_list(&mut self, items: &Rc<Vec<crate::api::ItemSummary>>) {
+        self.restored_thumb_fade_ptr = Some(Rc::as_ptr(items) as *const () as usize);
+    }
+
+    /// 当前列表是否正是刚从空间缓存恢复的列表。
+    pub(crate) fn is_restored_list(&self, items: &Rc<Vec<crate::api::ItemSummary>>) -> bool {
+        self.restored_thumb_fade_ptr == Some(Rc::as_ptr(items) as *const () as usize)
+    }
+
+    /// 卡片封面透明度计算（唯一真相源）：已淡入过、缩略图已命中缓存或列表刚从空间
+    /// 快照恢复时直接满不透明；只有真正新出现且尚无缩略图的条目才从 0→1 淡入。
+    pub(crate) fn card_fade(&mut self, id: &str, thumb_ready: bool, restored: bool) -> f32 {
+        if self.thumb_faded.contains(id) || thumb_ready || restored {
+            self.thumb_fade.remove(id);
+            self.thumb_faded.insert(id.to_string());
+            return 1.0;
+        }
+        *self.thumb_fade.entry(id.to_string()).or_insert(0.0)
     }
 
     /// 切空间：分段滑块从当前相位接力到新目标；内容区不重播整块 0→1 淡入，
@@ -78,6 +103,7 @@ mod tests {
             hover: HashMap::new(),
             thumb_fade: HashMap::new(),
             thumb_faded: HashSet::new(),
+            restored_thumb_fade_ptr: None,
             roll_total: crate::motion::RollingNumber::new(0),
             view_fade: crate::motion::Tween::new(1.0),
             space_slide: crate::motion::Tween::new(0.0),
@@ -100,6 +126,28 @@ mod tests {
             view_gen: 0,
             load_error: None,
         }
+    }
+
+    #[::core::prelude::v1::test]
+    fn restored_list_and_cached_thumbnails_skip_card_fade_but_new_items_keep_it() {
+        let mut presentation = presentation_for_test();
+        // 恢复列表：即使缩略图未命中缓存也跳过 0→1 淡入。
+        assert_eq!(presentation.card_fade("restored", false, true), 1.0);
+        assert!(presentation.thumb_faded.contains("restored"));
+        assert!(!presentation.thumb_fade.contains_key("restored"));
+        // 已淡入条目在后续帧保持不透明。
+        assert_eq!(presentation.card_fade("restored", false, false), 1.0);
+        // 已命中缓存缩略图：立即不透明。
+        assert_eq!(presentation.card_fade("cached", true, false), 1.0);
+        assert!(presentation.thumb_faded.contains("cached"));
+        // 真正新出现且无缩略图：仍从 0 开始淡入。
+        assert_eq!(presentation.card_fade("brand-new", false, false), 0.0);
+        assert!(presentation.thumb_fade.contains_key("brand-new"));
+        assert!(!presentation.thumb_faded.contains("brand-new"));
+        // 换库重置后不再跳过。
+        presentation.reset_for_library();
+        assert!(!presentation.thumb_faded.contains("restored"));
+        assert_eq!(presentation.card_fade("after-reset", false, false), 0.0);
     }
 
     #[::core::prelude::v1::test]

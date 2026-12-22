@@ -236,11 +236,14 @@ impl AppView {
         if self.space == AppSpace::Clips && next == AppSpace::Gallery {
             self.defer_reader_image_releases_for_space_switch();
         }
-        self.dismiss_preview_immediately();
+        self.dismiss_preview_immediately(cx);
         self.collection.hovered_gallery_item = None;
         self.break_view_motion();
         self.leave_clip_images_view();
         self.space = next;
+        // 表面切换：旧空间的可见缩略图保护区立即清零，绝不在新空间白占预算。
+        self.clear_protected_thumb_paths(cx);
+        self.presentation.restored_thumb_fade_ptr = None;
         // 切空间立即按新空间重算标签口径（剪藏不混入外部标签/计数；迟到回包也按当前空间重算）。
         self.reapply_tag_counts();
         // 切空间（Clips ↔ Gallery）一律关闭页内查找并清空命中。
@@ -289,16 +292,22 @@ impl AppView {
             let filter = self.build_filter();
             crate::state::collection::query_key_for(&filter, self.navigation.sort)
         };
-        self.collection.restore_space_list(next, &next_query_key);
+        let restored = self.collection.restore_space_list(next, &next_query_key);
         self.merge_collection_items();
         self.collection.layout_sig = (255, 0, 0, 0, false);
         self.collection.reset_scroll_pending = true;
         self.prepare_scroll_restore();
+        if restored {
+            // 列表已同步恢复：首帧重建 rows 后直接应用保存的滚动偏移，不等 Query 落地。
+            self.presentation.mark_restored_list(&self.collection.items);
+        }
         self.save_preferences();
         self.refresh_stats();
         self.request_query(true);
-        // 滚动恢复必须等新空间 Query 落地并基于正确 items 重建 rows 后再消费。
-        self.collection.arm_scroll_restore_query(self.query_gen);
+        if !restored {
+            // 未命中快照（筛选/排序变化或首次加载）：仍等新空间 Query 落地再恢复偏移。
+            self.collection.arm_scroll_restore_query(self.query_gen);
+        }
         self.grid_focus.focus(window, cx);
         cx.notify();
     }

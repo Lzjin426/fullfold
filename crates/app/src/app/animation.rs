@@ -15,8 +15,6 @@ impl AppView {
         // 每个渲染帧重置缩略图配额：本帧最多发起 3 张新缩略图，超出记 deferred，
         // 由渲染结束处再要一帧继续按可见顺序加载。
         self.library.thumbs.gate.reset();
-        // 把上一帧真正渲染过的 Gallery 缩略图登记为图片缓存保留区（切到剪藏浏览时不被挤出）。
-        self.sync_gallery_protected_images(cx);
         self.pump_bg(window, cx);
         self.flush_pending_gallery_locate(window, cx);
         // 从后台切回：轻量核对当前关联文章是否有新版本（不做全库扫描）。
@@ -323,6 +321,8 @@ impl AppView {
             self.modal.overlay = None;
             self.clear_quicklook_backdrop();
             self.hold_preview_prev_texture(None, cx);
+            // 覆盖层彻底关闭：主图钉住必须归还普通 LRU，避免 Quiet 预览永久占坑。
+            self.unpin_preview_visible(cx);
             // Quiet 预览资源属于只读仓库缓存，不按主图库 item 下标释放。
             if source != Some(PreviewSource::Quiet) {
                 self.release_preview_image(idx);
@@ -464,7 +464,7 @@ impl AppView {
                 &self.library.gallery_protected_paths,
                 thumbs_dir.as_deref(),
             );
-            let cache = self.library.image_cache.clone();
+            let cache = self.library.reader_image_cache.clone();
             cache.update(cx, |cache, cx| {
                 for path in paths {
                     cache.release(&Resource::Path(path.into()), window, cx);

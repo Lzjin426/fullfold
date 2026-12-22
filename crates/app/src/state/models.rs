@@ -336,6 +336,9 @@ pub(crate) enum PreviewAssetState {
         path: PathBuf,
         underlay: Option<PathBuf>,
     },
+    /// 只有低清底垫（如 iCloud 实况照片高清预览尚未就绪时的 512 缩略图）：
+    /// 明确区别于 `Ready` 主图语义，不把缩略图冒充高清原图，也不钉住为当前主图。
+    Underlay(PathBuf),
     Loading,
     Missing(String),
     Placeholder,

@@ -147,7 +147,7 @@ impl AppView {
             self.close_welcome();
         }
         if self.modal.overlay.is_some() {
-            self.dismiss_preview_immediately();
+            self.dismiss_preview_immediately(cx);
         }
         self.dismiss_transient_overlays();
         if self.space != AppSpace::Clips {

@@ -173,7 +173,7 @@ impl AppView {
                         .size_full()
                         .object_fit(ObjectFit::Contain)
                         .rounded(px(card_inner_r))
-                        .image_cache(&self.library.image_cache)
+                        .image_cache(&self.library.reader_image_cache)
                         .opacity(prev_a),
                 );
             }

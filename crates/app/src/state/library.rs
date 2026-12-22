@@ -56,9 +56,13 @@ impl ColdShrinkState {
 
 pub(crate) struct LibraryState {
     pub(crate) thumbs: ThumbCache,
-    /// 图库/预览共用的有界图片缓存（按字节 LRU，淘汰时释放纹理）。
+    /// 列表 / 网格 / 剪藏封面 / 检查器缩略图共用的有界图片缓存（按字节 LRU，淘汰时释放纹理）。
     pub(crate) image_cache: Entity<image_cache::BudgetedImageCache>,
-    /// 灯箱关闭/切图后待释放的图片资源，统一在 `tick_animations` 里用 window 释放。
+    /// 阅读器正文 / 小红书图集 / 详情灯箱 / 预览大图共用的独立有界缓存，
+    /// 与列表缩略图缓存隔离，避免右侧大图把左侧剪藏封面挤出显存。
+    pub(crate) reader_image_cache: Entity<image_cache::BudgetedImageCache>,
+    /// 灯箱关闭/切图/阅读器换文后待释放的图片资源（属于阅读器缓存），
+    /// 统一在 `tick_animations` 里用 window 释放。
     pub(crate) pending_image_releases: Vec<PathBuf>,
     /// QuickLook 定格背景纹理：替换/清空时先入队，tick 中用 window 统一 drop。
     pub(crate) pending_backdrop_releases: Vec<Arc<gpui_kit::RenderImage>>,
@@ -89,6 +93,8 @@ impl LibraryState {
         self.gallery_frame_paths.clear();
         self.gallery_protection_dirty = false;
         self.image_cache
+            .update(cx, |cache, cx| cache.clear(window, cx));
+        self.reader_image_cache
             .update(cx, |cache, cx| cache.clear(window, cx));
     }
 

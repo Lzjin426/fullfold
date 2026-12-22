@@ -16,7 +16,7 @@ impl AppView {
             .overflow_hidden()
             // 阅读区所有图片（含 TextView 正文内联图）统一走有界图片缓存；
             // 切文章 / 关闭阅读时由 tick_animations 释放旧纹理。
-            .image_cache(self.library.image_cache.clone());
+            .image_cache(self.library.reader_image_cache.clone());
 
         let Some(_clip_id) = self.clip_reader.as_ref().map(|c| c.id.clone()) else {
             // 场景 58：剪藏空库主区引导 —— book-open + 「还没有剪藏」+ 说明 + 主按钮。

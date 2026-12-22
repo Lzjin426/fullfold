@@ -237,6 +237,9 @@ mod imp {
         dark: Option<bool>,
         desaturate: Option<bool>,
         hidden: bool,
+        /// GPUI Metal 层的透明合成/帧缓冲读取属性是否已设置：只在首次创建或
+        /// 从隐藏恢复可见时写一次，避免每帧重复 CoreAnimation 属性写入。
+        layer_configured: bool,
     }
 
     impl Drop for Views {
@@ -466,6 +469,17 @@ mod imp {
         }
     }
 
+    /// 关闭 GPUI Metal 背层的 opaque/framebufferOnly，让同窗虚化层能读到其画面。
+    fn configure_layer(layer: *mut Object) {
+        if layer.is_null() {
+            return;
+        }
+        unsafe {
+            let _: () = msg_send![layer, setOpaque: NO];
+            let _: () = msg_send![layer, setFramebufferOnly: NO];
+        }
+    }
+
     #[derive(Default)]
     pub struct NativeQuicklookBlur {
         views: RefCell<Option<Views>>,
@@ -486,6 +500,8 @@ mod imp {
                             let _: () = msg_send![views.view, setHidden: YES];
                         }
                         views.hidden = true;
+                        // 下次隐藏→可见切换时重新写一次 Metal 层属性。
+                        views.layer_configured = false;
                     }
                 }
                 return;
@@ -505,12 +521,8 @@ mod imp {
                     return;
                 }
                 // GPUI 的 Metal 背层默认 opaque + framebufferOnly，窗口合成器读不到它的画面，
-                // within-window 虚化就只剩一层死白；这里放开透明合成与帧缓冲读取。
+                // within-window 虚化就只剩一层死白；属性只在首次创建或隐藏→可见切换时设置一次。
                 let layer: *mut Object = msg_send![gpui, layer];
-                if !layer.is_null() {
-                    let _: () = msg_send![layer, setOpaque: NO];
-                    let _: () = msg_send![layer, setFramebufferOnly: NO];
-                }
                 let base: CGRect = msg_send![gpui, frame];
                 let base_tuple = (
                     base.origin.x as f64,
@@ -530,6 +542,7 @@ mod imp {
                     let _: () = msg_send![view, setBlendingMode: 1isize];
                     let _: () = msg_send![view, setState: 1isize];
                     let _: () = msg_send![parent, addSubview: view positioned: 1isize relativeTo: gpui];
+                    configure_layer(layer);
                     *slot = Some(Views {
                         view,
                         frame: (0.0, 0.0, 0.0, 0.0),
@@ -538,6 +551,7 @@ mod imp {
                         dark: None,
                         desaturate: None,
                         hidden: false,
+                        layer_configured: true,
                     });
                 }
 
@@ -561,6 +575,7 @@ mod imp {
                             if !views.hidden {
                                 let _: () = msg_send![views.view, setHidden: YES];
                                 views.hidden = true;
+                                views.layer_configured = false;
                             }
                             return;
                         }
@@ -590,6 +605,10 @@ mod imp {
                     }
 
                     if views.hidden {
+                        if !views.layer_configured {
+                            configure_layer(layer);
+                            views.layer_configured = true;
+                        }
                         let _: () = msg_send![views.view, setHidden: NO];
                         views.hidden = false;
                     }

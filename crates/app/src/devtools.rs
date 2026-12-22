@@ -404,7 +404,7 @@ pub(crate) fn apply_after_list(
             if let Some(ix) = preview_target(app) {
                 match mode.to_ascii_lowercase().as_str() {
                     "quicklook" | "quick" | "space" => {
-                        app.open_preview_with_window(ix, window);
+                        app.open_preview_with_window(ix, window, cx);
                         app.select_index(ix, false, cx);
                     }
                     "detail" | "inline" => app.open_detail(ix, cx),

@@ -400,7 +400,7 @@ impl AppView {
     /// 成功入库后直接切到图库「收件箱」，清空搜索/筛选并把列表滚回顶部让新素材立即可见。
     fn enter_gallery_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.modal.overlay.is_some() {
-            self.dismiss_preview_immediately();
+            self.dismiss_preview_immediately(cx);
         }
         self.navigation.search_text.clear();
         self.navigation.search_open = false;

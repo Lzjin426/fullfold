@@ -139,7 +139,10 @@ impl CompareWindowView {
         let Some(notice) = compare_apple_notice(&apple.phase) else {
             return self.render_plain_image_state(p);
         };
-        let has_image = matches!(&self.asset, crate::PreviewAssetState::Ready { .. });
+        let has_image = matches!(
+            &self.asset,
+            crate::PreviewAssetState::Ready { .. } | crate::PreviewAssetState::Underlay(_)
+        );
         if has_image {
             return div()
                 .relative()

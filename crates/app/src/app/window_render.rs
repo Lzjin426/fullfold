@@ -179,6 +179,9 @@ impl Render for AppView {
             window.on_next_frame(move |_, _| boot_perf::article_open_emit(started, bytes));
         }
         self.sync_layout();
+        // 布局（含切空间首帧偏移恢复）落定后，立刻按当前视口计算可见缩略图保留区，
+        // 再进入本帧卡片渲染，避免保护区滞后一帧导致首帧解码挤掉可见项。
+        self.sync_gallery_protected_images(cx);
         #[cfg(target_family = "wasm")]
         crate::web_scene::publish_layout_probe(self);
 

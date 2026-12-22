@@ -30,6 +30,7 @@ fn quiet_state_for_test() -> QuietState {
         loaded_repo: None,
         scan_generation: 0,
         flat: Rc::new(Vec::new()),
+        flat_revision: 0,
         repo_picker: None,
         obsidian_picker: None,
         scan_ms: 0,

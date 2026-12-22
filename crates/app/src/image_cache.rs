@@ -34,6 +34,18 @@ pub(crate) const IMAGE_ENTRY_CAP: usize = WEB_IMAGE_ENTRY_CAP;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) const IMAGE_ENTRY_CAP: usize = 360;
 
+/// 阅读器 / 预览独立图片缓存预算：正文内联图、小红书图集、详情灯箱与预览大图
+/// 使用独立 LRU 池，不与左侧剪藏封面、主图库或 iCloud 网格挤占同一 72 MB 预算。
+#[cfg(target_family = "wasm")]
+pub(crate) const READER_IMAGE_BUDGET_BYTES: usize = 48 * 1024 * 1024;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) const READER_IMAGE_BUDGET_BYTES: usize = 64 * 1024 * 1024;
+/// 阅读器缓存条目上限：正文多图与胶片条小图兜底。
+#[cfg(target_family = "wasm")]
+pub(crate) const READER_IMAGE_ENTRY_CAP: usize = 80;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) const READER_IMAGE_ENTRY_CAP: usize = 200;
+
 /// 切后台 / 最小化超过 30 秒后的冷缓存收缩目标：按最近最少使用压到低水位，
 /// 保留近期可见条目与钉住的大图，释放离屏冷图片占用的位图与纹理。
 pub(crate) const COLD_SHRINK_BUDGET_BYTES: usize = 24 * 1024 * 1024;
@@ -169,6 +181,18 @@ impl BudgetedImageCache {
         }
         self.order.retain(|key| key != resource);
         self.pinned = Some(resource.clone());
+    }
+
+    /// 解除当前预览主图的钉住保护：钉住项退回普通 LRU（放队首，下一次裁剪优先释放），
+    /// 预算记账保持原样，等待后续 load/trim 按真实水位回收。
+    pub(crate) fn unpin_visible(&mut self) {
+        if let Some(old) = self.pinned.take()
+            && self.entries.contains_key(&old)
+            && !self.order.contains(&old)
+            && self.pinned_aux.as_ref() != Some(&old)
+        {
+            self.order.push_front(old);
+        }
     }
 
     /// 暂留切图淡出中的旧图：在 97ms 淡出完成前不参与 LRU 淘汰；

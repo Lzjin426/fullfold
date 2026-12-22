@@ -151,7 +151,7 @@ impl QuietState {
             images.push(hit.image);
         }
         let scroll = self.folder_filter.pending_scroll.take().unwrap_or(0.0);
-        self.flat = Rc::new(images);
+        self.set_flat(Rc::new(images));
         self.owners = Rc::new(HashMap::new());
         self.folder_filter.items = items;
         self.folder_filter.results_applied = true;
@@ -257,7 +257,7 @@ impl AppView {
             self.show_notice(crate::i18n::t("该 Eagle 文件夹不可用或未公开显示").to_string());
             return;
         };
-        self.quiet.flat = Rc::new(images);
+        self.quiet.set_flat(Rc::new(images));
         self.quiet.owners = Rc::new(HashMap::new());
         self.quiet.folder_filter.items.clear();
         self.quiet.folder_filter.selected_tags.clear();
@@ -388,7 +388,7 @@ impl AppView {
             return false;
         };
         let scroll_y = saved.scroll_y;
-        self.quiet.flat = saved.flat;
+        self.quiet.set_flat(saved.flat);
         self.quiet.owners = saved.owners;
         self.quiet.selection = saved.selection;
         self.quiet.anchor_rel = saved.anchor_rel;
