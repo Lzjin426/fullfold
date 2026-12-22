@@ -107,6 +107,35 @@ impl AppView {
                     return;
                 }
                 self.translation.reader.retranslating = false;
+                if let Some(retry_id) = self.translation.reader.retry_block_id.clone() {
+                    match result {
+                        Ok(summary) if summary.cancelled => {
+                            self.translation.reader.retry_block_id = None;
+                            self.translation.reader.status = if self
+                                .translation
+                                .reader
+                                .has_translations()
+                            {
+                                TranslationStatus::Ready
+                            } else {
+                                TranslationStatus::Idle
+                            };
+                        }
+                        Ok(summary) => self.translation.reader.finish_block_retry(
+                            &retry_id,
+                            &summary.failed_batches,
+                            None,
+                        ),
+                        Err(err) => self.translation.reader.finish_block_retry(
+                            &retry_id,
+                            &[],
+                            Some(&err),
+                        ),
+                    }
+                    self.translation_rebuild_display(cx);
+                    cx.notify();
+                    return;
+                }
                 match result {
                     Ok(summary) if summary.cancelled => {
                         self.translation.reader.status = TranslationStatus::Idle;

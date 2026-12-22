@@ -169,6 +169,7 @@ impl AppView {
             tr.engine_key = engine_key.clone();
             tr.request_id = tr.request_id.wrapping_add(1);
             tr.retranslating = force_refresh;
+            tr.retry_block_id = None;
             tr.done_batches = 0;
             tr.failed.clear();
             if force_refresh {
@@ -204,6 +205,7 @@ impl AppView {
             settings,
             secrets: self.translation.secrets.clone(),
             cancel,
+            retry_block_id: None,
         };
         self.bg.send(Job::TranslationRun {
             request_id,
@@ -256,10 +258,73 @@ impl AppView {
         }
     }
 
-    /// 单段失败原地重试（复用管线，仅缺失块发请求）。
+    /// 单段失败原地重试：只请求被点击的这一个块，保留其它失败块及其「翻译失败 · 重试」。
     pub(crate) fn translation_retry_block(&mut self, block_id: String, cx: &mut Context<Self>) {
-        self.translation.reader.failed.remove(&block_id);
-        self.translation_start(false, cx);
+        let Some(item) = self.clip_reader.as_ref().and_then(|c| c.item.clone()) else {
+            return;
+        };
+        if item.kind != ItemKind::Article
+            || self.clip_reader.as_ref().and_then(|c| c.markdown.clone()).is_none()
+        {
+            return;
+        }
+        let Some(blocks) = crate::app::translation_helpers::retry_request_blocks(
+            &self.translation.reader.blocks,
+            &block_id,
+        ) else {
+            return;
+        };
+        if self.translation.reader.clip_id.is_none()
+            || self.translation.reader.status.is_busy()
+            || self.translation.reader.retry_block_id.is_some()
+        {
+            return;
+        }
+        let mut settings = self.settings.translation.clone();
+        settings.normalize();
+        if !self.translation.secrets.is_configured(&settings) {
+            self.show_notice(
+                crate::i18n::t("请先在「设置 › 翻译与 AI」中配置该引擎的 API Key").into(),
+            );
+            self.translation_open_settings(cx);
+            return;
+        }
+        let target = settings.target_lang_code();
+        let engine_key = settings.engine_key();
+        let cancel = {
+            let tr = &mut self.translation.reader;
+            if !tr.begin_block_retry(&block_id) {
+                return;
+            }
+            tr.target_lang = target;
+            tr.engine_key = engine_key;
+            tr.menu_open = false;
+            tr.pending_auto_start = false;
+            tr.begin_cancel_token()
+        };
+        let Some(key) = self.translation_key_for_reader() else {
+            return;
+        };
+        let request_id = self.translation.reader.request_id;
+        let request = TranslationRunRequest {
+            key,
+            blocks,
+            title: None,
+            visible_block_ids: vec![block_id.clone()],
+            batch_size: 1,
+            concurrency: 1,
+            force_refresh: true,
+            settings,
+            secrets: self.translation.secrets.clone(),
+            cancel,
+            retry_block_id: Some(block_id),
+        };
+        self.bg.send(Job::TranslationRun {
+            request_id,
+            request,
+        });
+        self.translation_rebuild_display(cx);
+        cx.notify();
     }
 
     /// 用当前译文状态重建阅读器展示（原文/双语/仅译文 0 延迟切换）。

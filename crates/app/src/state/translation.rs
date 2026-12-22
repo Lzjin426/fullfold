@@ -47,6 +47,8 @@ pub struct ReaderTranslationState {
     pub translations: HashMap<String, String>,
     /// 失败块 ID -> 错误提示。
     pub failed: HashMap<String, String>,
+    /// 当前正在原地重试的单块 ID（`Some` 时仅该块重试，不清其它失败提示）。
+    pub retry_block_id: Option<String>,
     /// 当前显示模式。
     pub mode: TranslationMode,
     /// 翻译状态。
@@ -83,6 +85,7 @@ impl Default for ReaderTranslationState {
             blocks: Vec::new(),
             translations: HashMap::new(),
             failed: HashMap::new(),
+            retry_block_id: None,
             mode: TranslationMode::Original,
             status: TranslationStatus::Idle,
             menu_open: false,
@@ -130,6 +133,7 @@ impl ReaderTranslationState {
         self.blocks = extract_blocks(markdown);
         self.translations.clear();
         self.failed.clear();
+        self.retry_block_id = None;
         self.mode = if settings.default_mode == "translation" {
             TranslationMode::TranslationOnly
         } else {
@@ -189,6 +193,59 @@ impl ReaderTranslationState {
             }
         }
         self.done_batches = self.done_batches.saturating_add(1);
+    }
+
+    /// 单块失败原地重试开始：只移除目标块的失败标记并登记重试态，其它失败块保持不动。
+    /// 正在重试其它块或目标块不可译时返回 `false`。
+    pub fn begin_block_retry(&mut self, block_id: &str) -> bool {
+        let translatable = self
+            .blocks
+            .iter()
+            .any(|b| b.id == block_id && b.translatable);
+        if !translatable || self.retry_block_id.is_some() {
+            return false;
+        }
+        self.failed.remove(block_id);
+        self.retry_block_id = Some(block_id.to_string());
+        self.request_id = self.request_id.wrapping_add(1);
+        self.retranslating = false;
+        self.done_batches = 0;
+        self.total_batches = 1;
+        self.status = TranslationStatus::Translating { done: 0, total: 1 };
+        true
+    }
+
+    /// 单块重试收尾：仅合并目标块的失败结果，其它失败块及其重试提示原样保留。
+    pub fn finish_block_retry(
+        &mut self,
+        block_id: &str,
+        failed_batches: &[(Vec<String>, String)],
+        error: Option<&str>,
+    ) {
+        if self.retry_block_id.as_deref() == Some(block_id) {
+            self.retry_block_id = None;
+        }
+        if let Some(err) = error {
+            self.failed.insert(block_id.to_string(), err.to_string());
+        } else {
+            for (ids, err) in failed_batches {
+                if ids.iter().any(|id| id == block_id) {
+                    self.failed.insert(block_id.to_string(), err.clone());
+                }
+            }
+        }
+        if self.translations.contains_key(block_id) {
+            self.failed.remove(block_id);
+        }
+        self.total_batches = self.total_batches.max(1);
+        self.done_batches = 1.min(self.total_batches);
+        self.status = if self.has_translations() {
+            TranslationStatus::Ready
+        } else if let Some(err) = self.failed.values().next() {
+            TranslationStatus::Failed(err.clone())
+        } else {
+            TranslationStatus::Ready
+        };
     }
 
     /// 记录一批失败块。

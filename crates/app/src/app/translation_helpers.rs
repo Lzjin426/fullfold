@@ -18,6 +18,7 @@ pub(crate) fn reset_reader_for_settings(
     tr.request_id = tr.request_id.wrapping_add(1);
     tr.translations.clear();
     tr.failed.clear();
+    tr.retry_block_id = None;
     tr.has_any = false;
     tr.target_lang = settings.target_lang_code();
     tr.engine_key = settings.engine_key();
@@ -35,6 +36,7 @@ pub(crate) fn clear_reader_translation(tr: &mut ReaderTranslationState) {
     tr.request_id = tr.request_id.wrapping_add(1);
     tr.translations.clear();
     tr.failed.clear();
+    tr.retry_block_id = None;
     tr.has_any = false;
     tr.pending_auto_start = false;
     tr.retranslating = false;
@@ -42,6 +44,17 @@ pub(crate) fn clear_reader_translation(tr: &mut ReaderTranslationState) {
     tr.total_batches = 0;
     tr.visible_items = None;
     tr.status = TranslationStatus::Idle;
+}
+
+/// 单块重试只请求被点击的那一个可译块（其它失败块不动）。
+pub(crate) fn retry_request_blocks(
+    blocks: &[ArticleBlock],
+    block_id: &str,
+) -> Option<Vec<ArticleBlock>> {
+    blocks
+        .iter()
+        .find(|b| b.id == block_id && b.translatable)
+        .map(|b| vec![b.clone()])
 }
 
 /// 把译文存入已有批注：不覆盖原批注，以换行分隔追加；重复译文不重复追加。
