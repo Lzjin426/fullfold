@@ -211,6 +211,7 @@ mod menu_more;
 mod toolbar_menu;
 mod menu_folder;
 mod menu;
+pub(crate) mod inline_video_menu;
 mod dialog;
 pub(crate) mod recapture_dialog;
 

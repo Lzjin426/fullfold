@@ -258,6 +258,16 @@ impl AppView {
         view_mode == ui::reader_pane::ReaderViewMode::Clean && has_pending_sel
     }
 
+    /// 原位视频是否必须卸载：切条目 / 原生不支持 / 被遮挡；播放态 InlineVideo 菜单已由
+    /// 遮挡矩阵豁免，不会被这里判为 occluded。
+    pub(crate) fn inline_video_should_teardown(
+        still_same_item: bool,
+        webview_supported: bool,
+        occluded: bool,
+    ) -> bool {
+        !still_same_item || occluded || !webview_supported
+    }
+
     /// 构造 WebView 统一遮挡矩阵输入（复用于每帧 `should_show_webview` 与下载完成 `auto_play` 前守卫）。
     pub(crate) fn webview_occlusion_input(
         &self,
@@ -307,7 +317,11 @@ impl AppView {
             overlay: self.modal.overlay.is_some(),
             reader: self.reader.is_some(),
             drag: self.interaction.drag_count > 0,
-            context_menu: self.navigation.context_menu.is_some(),
+            context_menu: crate::ui::overlay::inline_video_menu::context_menu_occludes_webview(
+                self.navigation.context_menu.as_ref(),
+                self.video.active_video.as_ref(),
+                mode_video,
+            ),
             popup: self.navigation.popup.is_some(),
             typography,
             bottom_folder: clip.map(|c| c.bottom_folder_open || c.bottom_tags_expanded).unwrap_or(false),
@@ -423,10 +437,11 @@ impl AppView {
             let still_same_item = self.space == AppSpace::Clips
                 && !mode_snapshot
                 && item.as_ref().is_some_and(|i| i.id == active_item_id);
-            if !still_same_item
-                || occluded
-                || !crate::snapshot_webview::video_webview_supported()
-            {
+            if Self::inline_video_should_teardown(
+                still_same_item,
+                crate::snapshot_webview::video_webview_supported(),
+                occluded,
+            ) {
                 self.teardown_current_video_lightbox();
                 self.video.deactivate_video();
                 self.notify_reader_text_view(cx);

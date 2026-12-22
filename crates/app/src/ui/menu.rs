@@ -449,22 +449,7 @@ impl MenuPanel {
 
     /// 面板预估总高：上下内边距 + 所有子元素 + 相邻间距 + 块间分隔线。
     pub(crate) fn est_height(&self) -> f32 {
-        let mut children_h = 0.0f32;
-        let mut children_n = 0usize;
-        let mut first = true;
-        for block in self.blocks.iter().filter(|b| !b.children.is_empty()) {
-            if !first {
-                children_h += m::SEP_H;
-                children_n += 1;
-            }
-            children_h += block.heights.iter().sum::<f32>();
-            children_n += block.children.len();
-            first = false;
-        }
-        if children_n == 0 {
-            return m::PANEL_PAD * 2.0;
-        }
-        m::PANEL_PAD * 2.0 + children_h + m::ITEM_GAP * (children_n as f32 - 1.0)
+        menu_est_height(self.blocks.iter().map(|b| b.heights.as_slice()))
     }
 
     pub(crate) fn render(mut self, p: &Palette) -> AnyElement {
@@ -555,6 +540,52 @@ pub(crate) fn est_text_width(text: &str, font: f32) -> f32 {
         .map(|c| if c.is_ascii() { 0.55 } else { 1.0 })
         .sum::<f32>()
         * font
+}
+
+/// 单行带图标菜单项的自然内容宽度（行内边距 + 图标 + 间距 + 文案 + 可选快捷键）。
+pub(crate) fn menu_item_content_width(label: &str, shortcut: Option<&str>) -> f32 {
+    let shortcut_w = shortcut.map_or(0.0, |sc| {
+        m::ICON_GAP * 2.0 + est_text_width(sc, m::SHORTCUT_FONT)
+    });
+    m::ROW_PAD_X * 2.0
+        + m::ICON
+        + m::ICON_GAP
+        + est_text_width(label, m::FONT)
+        + shortcut_w
+}
+
+/// 菜单面板按内容自适应后的宽度：不低于 `WIDTH`，不超过 `MAX_WIDTH` 与视口安全宽。
+pub(crate) fn fitted_menu_width(content_width: f32, viewport_w: f32) -> f32 {
+    let available =
+        (viewport_w - crate::overlay_pos::SAFE_MARGIN * 2.0).max(1.0);
+    let max_w = m::MAX_WIDTH.min(available);
+    let min_w = m::WIDTH.min(max_w);
+    (content_width + m::PANEL_PAD * 2.0 + m::FIT_PAD).clamp(min_w, max_w)
+}
+
+/// 面板预估总高：与 `MenuPanel::est_height` 共用同一规则，纯布局计划与渲染同源。
+pub(crate) fn menu_est_height<'a>(
+    blocks: impl IntoIterator<Item = &'a [f32]>,
+) -> f32 {
+    let mut children_h = 0.0f32;
+    let mut children_n = 0usize;
+    let mut first = true;
+    for heights in blocks {
+        if heights.is_empty() {
+            continue;
+        }
+        if !first {
+            children_h += m::SEP_H;
+            children_n += 1;
+        }
+        children_h += heights.iter().sum::<f32>();
+        children_n += heights.len();
+        first = false;
+    }
+    if children_n == 0 {
+        return m::PANEL_PAD * 2.0;
+    }
+    m::PANEL_PAD * 2.0 + children_h + m::ITEM_GAP * (children_n as f32 - 1.0)
 }
 
 /// 估算 flex-wrap 元素排布后的总高度（用于判断弹层是否需要限高滚动）。
