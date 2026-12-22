@@ -1,6 +1,14 @@
 name: Release
 
-# 运行标题固定显示发版版本号：tag 推送时取 tag 名，手动触发时取输入的 tag。
+# 长期发版规范（自 v0.1.9 起）：
+#   - macOS dmg 在 Mac 本机用 scripts/package_release.sh 编打；
+#   - Windows 安装器/zip 在 Windows 本机用 scripts/package_windows.ps1 编打；
+#   - 本 workflow 只负责 Linux（与扩展）云端编译并把带 SHA256SUMS.txt 片段的
+#     artifact 上传，不再云端编打 macOS / Windows，也不直接创建 GitHub Release；
+#   - 三端产物在本机合并校验后用 scripts/release_publish.py 走「先草稿后公开」直发，
+#     并用 release_online_verify.py 做发布后线上验真。
+# 同时保留发版预检：check-repo-sync 同步阻断、CI-safe 矩阵、Windows 严格真机矩阵、
+# ci.yml 全量测试；手动触发可用 verify_published 只跑发布后线上验真。
 run-name: Release ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
 
 on:
@@ -10,10 +18,18 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to build (must match Cargo.toml version)'
+        description: 'Release tag to build / verify (must match Cargo.toml version)'
         required: true
         # 默认值必须与 workspace 版本一致：scripts/version_assets.py --check 强校验，--set 同步。
         default: 'v0.1.8'
+      verify_published:
+        description: 'Only run post-publish online verification for the given tag (skip all builds/tests)'
+        type: boolean
+        default: false
+      run_strict_windows_matrix:
+        description: 'Run the strict Windows real-GUI matrix on this manual dispatch'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -45,6 +61,7 @@ jobs:
   hygiene:
     name: Hygiene & third-party licences
     needs: meta
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.verify_published) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -101,6 +118,11 @@ jobs:
           python3 scripts/artifact_verify.py --self-test
           python3 scripts/release_online_verify.py --self-test
 
+      - name: Local release merge/publish rules
+        run: |
+          python3 scripts/release_merge.py --self-test
+          python3 scripts/release_publish.py --self-test
+
       - name: Release website / README sync preflight
         env:
           TAG: ${{ needs.meta.outputs.tag }}
@@ -109,6 +131,7 @@ jobs:
   matrix:
     name: Cross-feature Matrix Gate (CI-safe)
     needs: [meta, hygiene]
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.verify_published) }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -144,6 +167,8 @@ jobs:
   matrix-windows:
     name: Real GUI Matrix Gate (Windows, strict)
     needs: [meta, hygiene]
+    # tag 推送的发版预检必跑；手动触发时通过 run_strict_windows_matrix 显式开启。
+    if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.verify_published != true && inputs.run_strict_windows_matrix == true) }}
     runs-on: windows-2022
     timeout-minutes: 60
     steps:
@@ -176,14 +201,15 @@ jobs:
   ci:
     name: Cross-platform CI
     needs: [meta, hygiene]
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.verify_published) }}
     uses: ./.github/workflows/ci.yml
 
   extension:
     name: Browser Extension (Chromium MV3)
     needs: [meta, hygiene, ci]
     # 仅当扩展源码已明确升到已发布基线的下一号（正式发版）才构建上传；
-    # 仅桌面版本发布时跳过，不按旧号打包未发布改动，也不阻塞桌面三端。
-    if: needs.hygiene.outputs.extension_release == 'true'
+    # 仅桌面版本发布时跳过，不按旧号打包未发布改动，也不阻塞桌面产物。
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.verify_published) && needs.hygiene.outputs.extension_release == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -210,115 +236,15 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: release-extension
-          path: dist/${{ needs.meta.outputs.tag }}/fullfold-extension-chromium-*.zip
-          if-no-files-found: error
-
-  macos:
-    name: macOS (arm64 + x86_64)
-    needs: [meta, hygiene, ci]
-    # 正式打包需要 macOS 26 SDK（SDK >= 26 门禁），保留 macos-26；
-    # 测试阶段由上方 ci.yml 复用 run 在 macos-15 上完成。
-    runs-on: macos-26
-    timeout-minutes: 60
-    env:
-      MACOSX_DEPLOYMENT_TARGET: "13.0"
-      # 意见反馈 Worker 地址（公开地址，非密钥）；非空仓库变量可覆盖，留空时 release/dist 构建使用默认公开地址。
-      FULLFOLD_FEEDBACK_ENDPOINT: ${{ vars.FULLFOLD_FEEDBACK_ENDPOINT }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup Rust toolchain and x86_64 target
-        run: |
-          rustc --version
-          rustup target add x86_64-apple-darwin
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-          env-vars: MACOSX_DEPLOYMENT_TARGET
-
-      - name: Build & package macOS Apple Silicon (arm64)
-        env:
-          TAG: ${{ needs.meta.outputs.tag }}
-        run: |
-          ./scripts/package_release.sh "${TAG}" --only-app --profile dist
-
-      - name: Build & package macOS Intel (x86_64)
-        env:
-          TAG: ${{ needs.meta.outputs.tag }}
-        run: |
-          ./scripts/package_release.sh "${TAG}" --only-app --profile dist --target x86_64-apple-darwin
-
-      - name: Verify macOS bundles ship fullfold-cli
-        env:
-          TAG: ${{ needs.meta.outputs.tag }}
-        run: |
-          set -euo pipefail
-          mount="${RUNNER_TEMP}/fullfold-mnt"
-          trap 'hdiutil detach "$mount" -quiet 2>/dev/null || true' EXIT
-          for dmg in dist/"${TAG}"/Fullfold-*-macos-*.dmg; do
-            rm -rf "$mount" && mkdir -p "$mount"
-            hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mount" >/dev/null
-            test -x "${mount}/Fullfold.app/Contents/MacOS/fullfold-cli"
-            hdiutil detach "$mount" -quiet
-          done
-          echo "fullfold-cli present in every macOS dmg"
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: release-macos
-          path: dist/${{ needs.meta.outputs.tag }}/Fullfold-*-macos-*.dmg
-          if-no-files-found: error
-
-  windows:
-    name: Windows (x64)
-    needs: [meta, hygiene, ci]
-    runs-on: windows-2022
-    timeout-minutes: 60
-    env:
-      FULLFOLD_FEEDBACK_ENDPOINT: ${{ vars.FULLFOLD_FEEDBACK_ENDPOINT }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup Rust toolchain
-        run: rustc --version
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-
-      - name: Build and package Windows x64 installer & zip
-        shell: pwsh
-        env:
-          TAG: ${{ needs.meta.outputs.tag }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
-          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          if (!$vs) { throw 'Visual Studio C++ tools were not found' }
-          Import-Module "$vs/Common7/Tools/Microsoft.VisualStudio.DevShell.dll"
-          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
-
-          # 同时产出正式一键安装向导 (.exe) 与绿色便携压缩包 (.zip)，并随包携带 VC++ 运行库 DLL。
-          & scripts/package_windows.ps1 -Tag $env:TAG -Profile dist
-          if ($LASTEXITCODE -ne 0) { throw 'Windows packaging failed' }
-
-          # 无头 CI 端到端验证静默安装、PATH 写入与清理、CLI 版本和彻底卸载。
-          $setup = "dist/$($env:TAG)/Fullfold-$($env:TAG)-windows-x64-setup.exe"
-          & scripts/test_windows_installer.ps1 -Installer $setup -SkipGuiLaunch
-          if ($LASTEXITCODE -ne 0) { throw 'Windows installer self-test failed' }
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: release-windows
           path: |
-            dist/${{ needs.meta.outputs.tag }}/Fullfold-*-windows-x64-setup.exe
-            dist/${{ needs.meta.outputs.tag }}/Fullfold-*-windows-x64.zip
+            dist/${{ needs.meta.outputs.tag }}/fullfold-extension-chromium-*.zip
+            dist/${{ needs.meta.outputs.tag }}/SHA256SUMS.txt
           if-no-files-found: error
 
   linux:
     name: Linux (x86_64)
     needs: [meta, hygiene, ci]
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.verify_published) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:
@@ -365,138 +291,43 @@ jobs:
           cp LICENSE "${STAGE}/LICENSE"
           tar -czf "${OUT_DIR}/Fullfold-${TAG}-linux-x86_64.tar.gz" -C "${RUNNER_TEMP}/fullfold-linux-${TAG}" "fullfold-${TAG}-linux-x86_64"
 
+          # 该端 SHA256SUMS.txt 片段：本机 release_merge.py 会与 macOS/Windows 片段汇合重算总表。
+          (cd "${OUT_DIR}" && sha256sum "Fullfold-${TAG}-linux-x86_64.tar.gz" > SHA256SUMS.txt)
+          cat "${OUT_DIR}/SHA256SUMS.txt"
+
+      - name: Verify Linux artifact manifest
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
+        run: python3 scripts/release_verify.py --tag "$TAG" --dist "dist/${TAG}" --partial --profile dist
+
       - uses: actions/upload-artifact@v4
         with:
           name: release-linux
-          path: dist/${{ needs.meta.outputs.tag }}/Fullfold-*-linux-x86_64.tar.gz
+          path: |
+            dist/${{ needs.meta.outputs.tag }}/Fullfold-*-linux-x86_64.tar.gz
+            dist/${{ needs.meta.outputs.tag }}/SHA256SUMS.txt
           if-no-files-found: error
-
-  publish:
-    name: Publish GitHub Release
-    # 任一端测试、打包失败或卫生检查未通过都不发布，杜绝缺包半成品；
-    # extension 在仅桌面版本发布时被有意跳过，此时仍继续发布桌面产物。
-    needs: [meta, hygiene, matrix, matrix-windows, ci, extension, macos, windows, linux]
-    if: ${{ always() && !failure() && !cancelled() }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    env:
-      # 与构建 job 使用同一仓库变量：非空覆盖值会编入桌面端二进制，校验时必须要求覆盖地址。
-      FULLFOLD_FEEDBACK_ENDPOINT: ${{ vars.FULLFOLD_FEEDBACK_ENDPOINT }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          # 扩展升号红线需要读取上一个发布 tag 的历史与文件快照。
-          fetch-depth: 0
-
-      - uses: actions/download-artifact@v4
-        with:
-          path: release-assets
-          merge-multiple: true
-
-      - name: Generate SHA256SUMS and publish release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.meta.outputs.tag }}
-          EXTENSION_RELEASE: ${{ needs.hygiene.outputs.extension_release }}
-        run: |
-          cd release-assets
-          sha256sum * > SHA256SUMS.txt
-          ls -lh
-
-          ext_download=""
-          ext_manual=""
-          ext_store_line='- **Browser Extension (One-click install)**: [Chrome Web Store](https://chromewebstore.google.com/detail/cpkegbpikkfggldgplgdkjglnjbeemae) · [Edge Add-ons](https://microsoftedge.microsoft.com/addons/detail/fullfold%E6%8D%95%E8%8E%B7/gjgimgfdddeiegflfclcmkbiobaclaie)'
-          ext_note='- **Browser Extension**: Install in one click from the [Chrome Web Store](https://chromewebstore.google.com/detail/cpkegbpikkfggldgplgdkjglnjbeemae) or [Edge Add-ons](https://microsoftedge.microsoft.com/addons/detail/fullfold%E6%8D%95%E8%8E%B7/gjgimgfdddeiegflfclcmkbiobaclaie) and approve the connection in Fullfold. Remove any older manually loaded copy on the extensions page first. Updates are delivered by the store automatically.'
-          if [ "${EXTENSION_RELEASE}" = "true" ]; then
-            ext_download='- **Browser Extension (Offline ZIP)**: `fullfold-extension-chromium-'"${TAG}"'.zip`'
-            ext_manual='- **Browser Extension (Manual fallback)**: If the store is unreachable, unzip `fullfold-extension-chromium-'"${TAG}"'.zip`, open `chrome://extensions` (or `edge://extensions`), enable **Developer mode**, click **Load unpacked**, and select the `fullfold-extension` folder. Then copy the 6-digit pairing code from **Fullfold → Settings (`⌘,`) → Browser Extension**.'
-          fi
-
-          cat > ../release-notes.md <<EOF
-          ## Fullfold ${TAG} · 更新亮点 / What's New
-
-          - **新增「磁盘空间」与闪退上报 / Disk Space & Crash Reporting**：设置里看清占用并安全清理，异常闪退重开可一键反馈。 / See storage usage and safely clear temporary files in Settings, or send an optional report after an unexpected crash.
-          - **阅读器标注更顺手 / Cleaner Reader Annotations**：划线纯下划线不遮字且可撤回，侧栏无框浮动不挤顶栏。 / Underline-only highlights never cover text and support undo, while the floating sidebar no longer shifts the toolbar.
-          - **iCloud 详情更清晰 / Streamlined iCloud Details**：顶栏精简为6个入口，可拖出对照窗，「来自剪藏」前置。 / The detail bar is down to 6 actions and supports drag-out comparison windows, with “From Clip” up front.
-          - **解决切空间闪图与视频打断 / No More Grid Flicker or Video Interruptions**：剪藏切回图库不闪动，实况更清晰，视频菜单不再停播。 / Switching from Clips to Gallery no longer flickers, Live Photos preview sharper, and opening video menus keeps playback running.
-          - **修复 macOS 更新与输入异常 / Fixed macOS Update Hang & Input Issues**：解决更新卡死，看快照后无法打字、候选框错位。 / Fixed update hangs and typing/IME candidate window misplacement after viewing snapshots.
-          - **其他 / Other**：优化插件剪藏与商店一键安装，修复快看按钮重叠等小问题。 / Improved extension clipping and in-app store links, plus fixes for QuickLook button overlap and other small issues.
-
-          ### Downloads / 下载
-          - **macOS (Apple Silicon)**: \`Fullfold-${TAG}-macos-arm64.dmg\`
-          - **macOS (Intel)**: \`Fullfold-${TAG}-macos-x86_64.dmg\`
-          - **Windows (x64 Installer, Recommended)**: \`Fullfold-${TAG}-windows-x64-setup.exe\`
-          - **Windows (x64 Portable Zip)**: \`Fullfold-${TAG}-windows-x64.zip\`
-          - **Linux (x86_64)**: \`Fullfold-${TAG}-linux-x86_64.tar.gz\`
-          - **Checksums / 校验值**: \`SHA256SUMS.txt\`
-          ${ext_store_line}
-          ${ext_download}
-
-          **CLI / 命令行**: \`fullfold-cli\` ships with every desktop download (enable it in Settings → Agent first); the AI skill lives in \`skills/fullfold/\`.
-
-          <details>
-          <summary>安装说明 / Installation</summary>
-
-          - **Windows**: Run \`Fullfold-${TAG}-windows-x64-setup.exe\` for a per-user one-click install (no administrator prompt; creates Start Menu & Desktop shortcuts; uninstall never deletes your local library). Prefer a portable folder? Unzip \`Fullfold-${TAG}-windows-x64.zip\`.
-          - **macOS**: Drag **Fullfold.app** into \`/Applications\`. Alpha builds are ad-hoc signed; if macOS Gatekeeper blocks the first launch, run once:
-            \`\`\`bash
-            xattr -cr /Applications/Fullfold.app
-            \`\`\`
-          ${ext_note}
-          ${ext_manual}
-
-          </details>
-          EOF
-
-          ext_verify=""
-          if [ "${EXTENSION_RELEASE}" = "true" ]; then
-            ext_verify="--require-extension"
-          fi
-          python3 ../scripts/release_verify.py \
-            --tag "${TAG}" --dist . --notes-file ../release-notes.md \
-            --profile dist --platforms all ${ext_verify}
-
-          if gh release view "${TAG}" >/dev/null 2>&1; then
-            gh release upload "${TAG}" * --clobber
-            gh release edit "${TAG}" --draft --notes-file ../release-notes.md
-          else
-            gh release create "${TAG}" * --draft \
-              --title "Fullfold ${TAG}" \
-              --notes-file ../release-notes.md
-          fi
-
-          # Draft first: verify remote asset list matches local release-assets and SHA256SUMS exists before publishing.
-          expected_assets="$(ls -1 | LC_ALL=C sort)"
-          remote_assets="$(gh release view "${TAG}" --json assets --jq '.assets[].name' | LC_ALL=C sort)"
-          if [ "${expected_assets}" != "${remote_assets}" ]; then
-            echo "Draft release asset mismatch for ${TAG}:" >&2
-            diff <(printf '%s\n' "${expected_assets}") <(printf '%s\n' "${remote_assets}") >&2 || true
-            exit 1
-          fi
-          gh release view "${TAG}" --json assets --jq '.assets[].name' | grep -qx "SHA256SUMS.txt"
-          gh release edit "${TAG}" --draft=false
-          echo "Published ${TAG} after draft asset verification."
 
   verify-published:
     name: Verify Published Release Online
-    needs: [meta, hygiene, publish]
-    if: ${{ needs.publish.result == 'success' }}
+    # 本机直发后用 workflow_dispatch 传入 verify_published=true 复核，或直接运行
+    # scripts/release_publish.py（发布成功会自动执行同一 release_online_verify 门禁）。
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.verify_published }}
+    needs: [meta]
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    permissions:
-      contents: read
     steps:
       - uses: actions/checkout@v4
 
       - name: Online release verification (assets, SHA256SUMS, website, README)
         env:
           TAG: ${{ needs.meta.outputs.tag }}
-          EXTENSION_RELEASE: ${{ needs.hygiene.outputs.extension_release }}
         run: |
           set -euo pipefail
           args=(--tag "${TAG}" --online --website website/index.html --check-repo-sync)
-          if [ "${EXTENSION_RELEASE}" = "true" ]; then
+          state="$(python3 scripts/extension_version.py --source-state)"
+          echo "Extension source state: ${state}"
+          if [ "$state" = "pending-release" ]; then
             args+=(--require-extension)
           fi
           python3 scripts/release_online_verify.py "${args[@]}"
