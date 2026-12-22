@@ -90,6 +90,10 @@ pub const TOOLBAR_PILL_SINGLE_BTN_H: f32 = 28.0;
 pub mod menu {
     /// 右键菜单最小宽度（V9 主稿 `min-width:204px`）。
     pub const WIDTH: f32 = 204.0;
+    /// 自适应菜单宽度上限：长文案放宽到此为止，窄窗再按视口安全宽夹紧。
+    pub const MAX_WIDTH: f32 = 380.0;
+    /// 宽度估算容差：抵消中英文混排字体度量误差，避免末字被省略。
+    pub const FIT_PAD: f32 = 6.0;
     /// 面板内边距。
     pub const PANEL_PAD: f32 = 5.0;
     /// 组内相邻行距（V9 菜单行连续排列，无额外行距）。

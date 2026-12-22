@@ -10,8 +10,24 @@ impl AppView {
     ) -> Option<Div> {
         let cm = self.navigation.context_menu.clone()?;
         let p = self.palette;
+        // InlineVideo 菜单宽度/高度与原生层排除矩形取自同一份纯计划；其余菜单沿用固定宽度。
+        let inline_plan = super::inline_video_menu::inline_video_menu_plan_for(
+            Some(&cm),
+            self.video.active_video.as_ref(),
+            self.viewport_w,
+        );
+        let inline_layout = inline_plan.as_ref().map(|plan| {
+            super::inline_video_menu::place_inline_video_menu(
+                plan,
+                (cm.pos.x.as_f32(), cm.pos.y.as_f32()),
+                (self.viewport_w, self.viewport_h),
+            )
+        });
+        let menu_w = inline_plan
+            .as_ref()
+            .map_or(menu_metrics::WIDTH, |plan| plan.width);
         // 先按内容建菜单，再用真实预估高度定位；只有预估高度超过可用高度才限高滚动。
-        let mut menu = menu_panel("ctx-menu", menu_metrics::WIDTH);
+        let mut menu = menu_panel("ctx-menu", menu_w);
         let button = super::toolbar_menu::button_anchor(&cm.kind);
         match cm.kind {
             ContextMenuKind::ToolbarTrash | ContextMenuKind::BatchMore | ContextMenuKind::ClipImageMore { .. } => {
@@ -572,187 +588,47 @@ impl AppView {
                 item_id,
                 video_id,
                 is_first_video: _,
-                ready,
+                ready: _,
                 file_path,
                 source_url,
-                bytes,
+                bytes: _,
             } => {
-                menu.block();
-                if self.video.active_video.as_ref().is_some_and(|(id, vid)| id == &item_id && vid == &video_id) {
-                    let target = (item_id.clone(), video_id.clone());
-                    let key = "ctx:iv:stop";
-                    menu.push(menu_item(key, IconName::Minimize2, crate::i18n::t("收起播放器"),
-                        None, false, &p, self.hover_value(key), cx)
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.close_context_menu();
-                            if this.video.active_video.as_ref() == Some(&target) {
-                                this.video.deactivate_video();
-                                this.refresh_video_ui(cx);
-                            }
-                            cx.notify();
-                        })), menu_metrics::ROW_H);
-                }
-                if ready {
-                    if let Some(path) = file_path.clone() {
-                        let key = "ctx:iv:reveal";
-                        let reveal = menu_item(
-                            key,
-                            IconName::FolderOpen,
-                            crate::i18n::t("定位本地视频文件"),
-                            None,
-                            false,
-                            &p,
-                            self.hover_value(key),
-                            cx,
-                        )
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.close_context_menu();
-                            this.bg.send(Job::RevealPath { path: path.clone() });
-                            cx.notify();
-                        }));
-                        menu.push(reveal, menu_metrics::ROW_H);
-
-                        let key = "ctx:iv:sys";
-                        let open_path = file_path.clone().unwrap();
-                        let sys = menu_item(
-                            key,
-                            IconName::Video,
-                            crate::i18n::t("用系统播放器打开"),
-                            None,
-                            false,
-                            &p,
-                            self.hover_value(key),
-                            cx,
-                        )
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.close_context_menu();
-                            this.bg.send(Job::OpenPath(open_path.clone()));
-                            cx.notify();
-                        }));
-                        menu.push(sys, menu_metrics::ROW_H);
-                    }
-
-                    let (rid, rvid) = (item_id.clone(), video_id.clone());
-                    let key = "ctx:iv:redl";
-                    let redl = menu_item(
-                        key,
-                        IconName::Download,
-                        crate::i18n::t("重新下载高清原片"),
-                        None,
-                        false,
-                        &p,
-                        self.hover_value(key),
+                if let Some(plan) = inline_plan.as_ref() {
+                    self.build_inline_video_menu(
+                        &mut menu,
+                        plan,
+                        item_id,
+                        video_id,
+                        file_path,
+                        source_url,
                         cx,
-                    )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.close_context_menu();
-                        this.start_video_download_at(
-                            rid.clone(),
-                            Some(rvid.clone()),
-                            true,
-                            false,
-                            cx,
-                        );
-                    }));
-                    menu.push(redl, menu_metrics::ROW_H);
-                } else {
-                    let (did, dvid) = (item_id.clone(), video_id.clone());
-                    let key = "ctx:iv:dl";
-                    let dl = menu_item(
-                        key,
-                        IconName::Download,
-                        crate::i18n::t("下载到本地"),
-                        None,
-                        false,
-                        &p,
-                        self.hover_value(key),
-                        cx,
-                    )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.close_context_menu();
-                        this.start_video_download_at(
-                            did.clone(),
-                            Some(dvid.clone()),
-                            false,
-                            true,
-                            cx,
-                        );
-                    }));
-                    menu.push(dl, menu_metrics::ROW_H);
-                }
-
-                if let Some(url) = source_url {
-                    let key = "ctx:iv:copy";
-                    let copy = menu_item(
-                        key,
-                        IconName::Link,
-                        crate::i18n::t("复制原视频链接"),
-                        None,
-                        false,
-                        &p,
-                        self.hover_value(key),
-                        cx,
-                    )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.close_context_menu();
-                        cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
-                        this.show_notice(crate::i18n::t("已复制原视频链接").into());
-                        cx.notify();
-                    }));
-                    menu.push(copy, menu_metrics::ROW_H);
-                }
-
-                if ready {
-                    menu.block();
-                    let label = if bytes > 0 {
-                        crate::i18n::tf(
-                            "删除本地视频仅留封面（{}）",
-                            &[("0", crate::video_intake::bytes_label(bytes))],
-                        )
-                    } else {
-                        crate::i18n::t("删除本地视频（仅保留封面）").to_string()
-                    };
-                    let key = "ctx:iv:trim";
-                    let trim = menu_item(
-                        key,
-                        IconName::Trash,
-                        label,
-                        None,
-                        true,
-                        &p,
-                        self.hover_value(key),
-                        cx,
-                    )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.close_context_menu();
-                        this.delete_local_video_keep_poster(
-                            item_id.clone(),
-                            Some(video_id.clone()),
-                            cx,
-                        );
-                    }));
-                    menu.push(trim, menu_metrics::ROW_H);
+                    );
                 }
             }
         }
 
-        let est_h = menu.est_height();
-        let view = crate::overlay_pos::Rect::new(0.0, 0.0, self.viewport_w, self.viewport_h);
-        let origin = if let Some((key, above)) = button {
-            let Some(r) = self.navigation.tile_rects.get_visible(key, self.viewport_w, self.viewport_h) else {
-                self.close_context_menu();
-                return None;
-            };
-            (r.right() - menu_metrics::WIDTH, if above { r.y - est_h - metrics::SPACE_4 } else { r.bottom() + metrics::SPACE_4 })
-        } else { (cm.pos.x.as_f32(), cm.pos.y.as_f32()) };
-        let placed = crate::overlay_pos::clamp_into(
-            origin,
-            (menu_metrics::WIDTH, est_h),
-            view,
-        );
-        let max_h = placed.max_height.unwrap_or_else(|| {
-            crate::overlay_pos::height_from(view, placed.y).max(80.0)
-        });
+        let (placed_x, placed_y, max_h) = if let Some(layout) = inline_layout {
+            (layout.x, layout.y, layout.max_h)
+        } else {
+            let est_h = menu.est_height();
+            let view = crate::overlay_pos::Rect::new(0.0, 0.0, self.viewport_w, self.viewport_h);
+            let origin = if let Some((key, above)) = button {
+                let Some(r) = self.navigation.tile_rects.get_visible(key, self.viewport_w, self.viewport_h) else {
+                    self.close_context_menu();
+                    return None;
+                };
+                (r.right() - menu_w, if above { r.y - est_h - metrics::SPACE_4 } else { r.bottom() + metrics::SPACE_4 })
+            } else { (cm.pos.x.as_f32(), cm.pos.y.as_f32()) };
+            let placed = crate::overlay_pos::clamp_into(
+                origin,
+                (menu_w, est_h),
+                view,
+            );
+            let max_h = placed.max_height.unwrap_or_else(|| {
+                crate::overlay_pos::height_from(view, placed.y).max(80.0)
+            });
+            (placed.x, placed.y, max_h)
+        };
         menu.set_max_height(Some(max_h));
         let panel = menu.render(&p);
 
@@ -784,7 +660,7 @@ impl AppView {
                         cx.notify();
                     }),
                 )
-                .child(div().absolute().left(px(placed.x)).top(px(placed.y)).child(panel)),
+                .child(div().absolute().left(px(placed_x)).top(px(placed_y)).child(panel)),
         )
     }
 

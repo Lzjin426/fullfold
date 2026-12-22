@@ -121,6 +121,8 @@ impl AppView {
         let mut out = Vec::new();
         out.extend(self.notice_stack_rect());
         out.extend(self.clipboard_prompt_exclude_rect());
+        // InlineVideo 菜单播放态豁免整层隐藏，改为裁掉菜单真实矩形让视频继续可见。
+        out.extend(self.inline_video_menu_exclude_rects());
         if self.video_overlay_usable() {
             return out;
         }
