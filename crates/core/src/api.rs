@@ -1541,6 +1541,97 @@ impl CacheUsage {
     }
 }
 
+/// 设置「磁盘空间」中可单独释放的一条离线视频（仅网页剪藏下载的视频）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReleasableVideo {
+    /// 所属条目 ID。
+    pub item_id: ItemId,
+    /// 条目内视频槽位 ID（如 `v0` / `v1`）。
+    pub video_id: String,
+    /// 本地视频文件实际字节数。
+    pub bytes: u64,
+}
+
+/// 设置 → 磁盘空间：空间构成明细（方案 A，只读统计；回收站独立展示且不计入合计）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DiskSpaceReport {
+    /// 剪藏离线视频（网页剪藏下载的本地视频文件）。
+    pub clipped_video_bytes: u64,
+    /// 网页快照与剪藏配图（文章正文 / 快照 / 内联图 / 封面等）。
+    pub web_clip_bytes: u64,
+    /// 本地图片及本地导入视频、实况伴生原件（用户原始素材，绝不清理）。
+    pub local_images_bytes: u64,
+    /// 外部图库 / iCloud 临时缓存（可重建：apple-photos/{thumbs,previews,videos}、video-thumbs）。
+    pub external_cache_bytes: u64,
+    /// 冗余与残留缓存（可安全清理：废弃 apple-photos/live 与非活动下载残片）。
+    pub redundant_cache_bytes: u64,
+    /// 主图库缩略图（自动预算管理，只读展示，不计入可清理）。
+    pub library_thumbs_bytes: u64,
+    /// 资料库记录（item.json、library.json、索引及其它元数据文件）。
+    pub library_records_bytes: u64,
+    /// 回收站占用字节（独立展示，不计入顶部总量）。
+    pub trash_bytes: u64,
+    /// 回收站条目数（独立展示，不计入顶部总量）。
+    pub trash_count: usize,
+    /// 顶部总量：不含回收站的其余七类之和。
+    pub total_bytes: u64,
+    /// 本次可安全清理的字节数（外部临时缓存 + 冗余残留）。
+    pub safe_cleanable_bytes: u64,
+    /// 扫描触及条目预算上限，统计不完整。
+    pub truncated: bool,
+    /// 可经二次确认释放的网页剪藏离线视频列表（严格排除本地原片/实况/共享/来源不明）。
+    pub releasable_videos: Vec<ReleasableVideo>,
+}
+
+impl DiskSpaceReport {
+    /// 可释放离线视频的合计字节数。
+    pub fn releasable_video_bytes(&self) -> u64 {
+        self.releasable_videos
+            .iter()
+            .map(|video| video.bytes)
+            .fold(0u64, u64::saturating_add)
+    }
+}
+
+/// 一键「安全清理」的真实结果。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SafeCleanOutcome {
+    /// 实际释放的总字节数。
+    pub freed_bytes: u64,
+    /// 实际删除的文件数量。
+    pub removed_files: usize,
+    /// 因活跃下载租约或占用中而跳过的数量。
+    pub skipped_active: usize,
+    /// 删除失败的数量（例如文件被其它程序占用）。
+    pub failed: usize,
+    /// 首个失败原因（如有）。
+    pub error: Option<String>,
+}
+
+/// 二次确认「释放本地视频」的目标。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VideoReleaseTarget {
+    /// 所属条目 ID。
+    pub item_id: ItemId,
+    /// 条目内视频槽位 ID。
+    pub video_id: String,
+}
+
+/// 二次确认「释放本地视频」的真实结果。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VideoReleaseOutcome {
+    /// 实际释放的总字节数。
+    pub released_bytes: u64,
+    /// 实际释放的视频槽位数量。
+    pub released_count: usize,
+    /// 复核后被排除（非网页剪藏/本地原片/实况/共享/来源不明等）而跳过的数量。
+    pub skipped_ineligible: usize,
+    /// 删除失败的槽位数量。
+    pub failed: usize,
+    /// 首个错误原因（如有）。
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, Default)]
 /// 导入结果。
 pub struct ImportReport {
@@ -1740,6 +1831,33 @@ pub trait Backend {
     /// 一键清理可删重建的缓存（缩略图），返回释放的字节数。
     fn clear_cache(&self) -> Result<u64> {
         Err(CoreError::Unsupported("当前后端不支持清理缓存".to_string()))
+    }
+
+    /// 设置 → 磁盘空间：只读扫描空间构成明细（方案 A）。
+    ///
+    /// 默认实现：不支持的后端返回 `Unsupported`。
+    fn disk_space_report(&self) -> Result<DiskSpaceReport> {
+        Err(CoreError::Unsupported(
+            "当前后端不支持磁盘空间统计".to_string(),
+        ))
+    }
+
+    /// 设置 → 磁盘空间：一键安全清理未占用、可重建的外部临时缓存与残留，绝不清理主库缩略图。
+    fn safe_clean(&self) -> Result<SafeCleanOutcome> {
+        Err(CoreError::Unsupported(
+            "当前后端不支持安全清理".to_string(),
+        ))
+    }
+
+    /// 设置 → 磁盘空间：按二次确认目标释放网页剪藏下载的离线视频（保留条目/封面/正文/高亮）。
+    ///
+    /// 后台必须在写锁内重新核验每个目标仍属于网页剪藏下载的离线视频；本地导入原片、
+    /// 实况伴生视频、共享引用与来源不明视频一律跳过。
+    fn release_offline_videos(&self, targets: &[VideoReleaseTarget]) -> Result<VideoReleaseOutcome> {
+        let _ = targets;
+        Err(CoreError::Unsupported(
+            "当前后端不支持释放离线视频".to_string(),
+        ))
     }
 
     /// 开发版测试样例：播种（清单齐全时零写入）。仅开发版构建存在。

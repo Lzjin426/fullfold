@@ -148,7 +148,20 @@ pub enum Msg {
     },
     ImportProgress(ImportProgress),
     ImportDone(std::result::Result<ImportReport, String>),
-    StorageUsage(std::result::Result<fullfold_core::storage_usage::StorageUsage, String>),
+    StorageUsage {
+        stamp: String,
+        result: std::result::Result<DiskSpaceReport, String>,
+    },
+    StorageSafeCleanDone {
+        stamp: String,
+        request_id: u64,
+        result: std::result::Result<SafeCleanOutcome, String>,
+    },
+    StorageReleaseDone {
+        stamp: String,
+        request_id: u64,
+        result: std::result::Result<VideoReleaseOutcome, String>,
+    },
     Thumb {
         id: ItemId,
         px: u32,

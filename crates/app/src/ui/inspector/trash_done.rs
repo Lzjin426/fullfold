@@ -81,6 +81,9 @@ impl AppView {
         &mut self, stamp: String, request_id: u64,
         result: std::result::Result<crate::bg::TrashReview, String>, cx: &mut Context<Self>,
     ) {
+        if self.handle_storage_trash_review(&stamp, request_id, &result, cx) {
+            return;
+        }
         let Some(lib) = self.lib.as_ref().filter(|l| crate::bg::library_stamp(l) == stamp) else { return };
         let Some(d) = self.modal.dialog.as_mut().filter(|d| !d.closing) else { return };
         let DialogKind::ConfirmEmptyTrash { request_id: active, snapshot, .. } = &mut d.kind else { return };

@@ -527,9 +527,11 @@ impl Backend for DemoBackend {
         Ok(DeleteOutcome { deleted, failed: 0, error: None })
     }
 
-    fn trash_snapshot(&self) -> Result<crate::api::TrashSnapshot> {
-        Ok(self.lock_data().items.iter().filter_map(|i| Some((i.id.clone(), (i.kind, i.deleted_at?)))).collect())
-    }
+    fn disk_space_report(&self) -> Result<DiskSpaceReport> { Ok(super::storage_ops::report(&self.lock_data().items)) }
+    fn safe_clean(&self) -> Result<SafeCleanOutcome> { Ok(SafeCleanOutcome::default()) }
+    fn release_offline_videos(&self, targets: &[VideoReleaseTarget]) -> Result<VideoReleaseOutcome> { Ok(super::storage_ops::release(targets)) }
+
+    fn trash_snapshot(&self) -> Result<crate::api::TrashSnapshot> { Ok(self.lock_data().items.iter().filter_map(|i| Some((i.id.clone(), (i.kind, i.deleted_at?)))).collect()) }
 
     fn purge_confirmed(&self, expected: &crate::api::TrashSnapshot) -> Result<Option<DeleteOutcome>> {
         let mut data = self.lock_data();
@@ -543,9 +545,7 @@ impl Backend for DemoBackend {
         Ok(Some(DeleteOutcome { deleted: current.into_keys().collect(), ..Default::default() }))
     }
 
-    fn empty_trash_outcome(&self) -> Result<DeleteOutcome> {
-        self.purge_outcome(&self.trash_snapshot()?.into_keys().collect::<Vec<_>>())
-    }
+    fn empty_trash_outcome(&self) -> Result<DeleteOutcome> { self.purge_outcome(&self.trash_snapshot()?.into_keys().collect::<Vec<_>>()) }
 
     fn tags(&self) -> Result<Vec<TagCount>> {
         self.tags_for(None)

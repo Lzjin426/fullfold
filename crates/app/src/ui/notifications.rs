@@ -683,6 +683,7 @@ pub(crate) fn notice_probe_owner(cards: &[NoticeCard]) -> Option<(u64, bool)> {
     cards.first().map(|card| (card.id, card.action.is_some()))
 }
 
+mod crash;
 mod quiet_scan;
 mod render;
 

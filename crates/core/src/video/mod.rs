@@ -946,6 +946,85 @@ impl Fullfold {
         video_id: Option<&str>,
     ) -> crate::api::Result<DeletedVideoFile> {
         let _guard = self.write_guard()?;
+        self.delete_item_video_file_locked(id, video_id)
+    }
+
+    /// 释放网页剪藏下载的离线视频：写锁内逐个复核来源与排除规则，只删合格槽位。
+    ///
+    /// 与单条删除共用同一套原子更新逻辑；本地导入原片、实况伴生视频、共享引用与
+    /// 来源不明视频即使在扫描后被篡改也不会被删除，并计入 `skipped_ineligible`。
+    pub(crate) fn release_offline_video_targets(
+        &self,
+        targets: &[crate::api::VideoReleaseTarget],
+    ) -> crate::api::Result<crate::api::VideoReleaseOutcome> {
+        let _guard = self.write_guard()?;
+        let mut outcome = crate::api::VideoReleaseOutcome::default();
+        let mut seen = std::collections::HashSet::new();
+        for target in targets {
+            let video_id = target.video_id.trim();
+            if video_id.is_empty() || !seen.insert((target.item_id.clone(), video_id.to_string())) {
+                outcome.skipped_ineligible += 1;
+                continue;
+            }
+            let located = match self.locate(&target.item_id) {
+                Ok(located) => located,
+                Err(crate::api::CoreError::NotFound(_)) => {
+                    outcome.skipped_ineligible += 1;
+                    continue;
+                }
+                Err(error) => {
+                    outcome.failed += 1;
+                    if outcome.error.is_none() {
+                        outcome.error = Some(error.to_string());
+                    }
+                    continue;
+                }
+            };
+            if located.trashed {
+                outcome.skipped_ineligible += 1;
+                continue;
+            }
+            let item = match read_item_json(&located.dir) {
+                Ok(item) => item,
+                Err(error) => {
+                    outcome.failed += 1;
+                    if outcome.error.is_none() {
+                        outcome.error = Some(error.to_string());
+                    }
+                    continue;
+                }
+            };
+            let slots = release_slots(&item, &located.dir);
+            let Some(slot) = slots.iter().find(|slot| slot.id == video_id) else {
+                outcome.skipped_ineligible += 1;
+                continue;
+            };
+            if video_release_exclusion(&located.dir, &item, slot).is_some() {
+                outcome.skipped_ineligible += 1;
+                continue;
+            }
+            match self.delete_item_video_file_locked(&target.item_id, Some(video_id)) {
+                Ok(deleted) => {
+                    outcome.released_bytes = outcome.released_bytes.saturating_add(deleted.freed_bytes);
+                    outcome.released_count += 1;
+                }
+                Err(error) => {
+                    outcome.failed += 1;
+                    if outcome.error.is_none() {
+                        outcome.error = Some(error.to_string());
+                    }
+                }
+            }
+        }
+        Ok(outcome)
+    }
+
+    /// 调用方必须已持有图库写锁。
+    pub(crate) fn delete_item_video_file_locked(
+        &self,
+        id: &ItemId,
+        video_id: Option<&str>,
+    ) -> crate::api::Result<DeletedVideoFile> {
         let located = self.locate(id)?;
         let was_dirty = self.mark_dirty()?;
         let mut item = read_item_json(&located.dir)?;
@@ -1080,6 +1159,160 @@ impl Fullfold {
         let _ = std::fs::remove_dir(cache);
         cleaned
     }
+}
+
+/// 统一视频槽位视图：`videos[]` 优先，旧单槽条目合成 `v0`，并为旧视频条目补上
+/// `files/original.mp4` 兼容槽。供磁盘空间扫描与释放复核共用同一份槽位清单。
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn release_slots(item: &ItemJson, item_dir: &std::path::Path) -> Vec<ItemVideo> {
+    let mut slots = effective_videos(item, item_dir.join("video.json").is_file());
+    if let Some(first) = slots.first_mut()
+        && first
+            .file
+            .as_deref()
+            .is_none_or(|file| file.trim().is_empty())
+        && item.kind == crate::api::ItemKind::Video
+        && item
+            .video_file
+            .as_deref()
+            .is_none_or(|file| file.trim().is_empty())
+    {
+        let legacy = item_dir.join("files").join("original.mp4");
+        if legacy.is_file() {
+            first.file = Some("files/original.mp4".to_string());
+        }
+    }
+    slots
+}
+
+/// 判断文件是否具有多个硬链接（共享引用）。跨平台可用；平台无法读取时保守返回 false。
+#[cfg(not(target_family = "wasm"))]
+fn has_multiple_hardlinks(path: &std::path::Path, meta: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let _ = path;
+        meta.nlink() > 1
+    }
+    #[cfg(windows)]
+    {
+        let _ = meta;
+        windows_link_count(path).is_some_and(|links| links > 1)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (path, meta);
+        false
+    }
+}
+
+#[cfg(all(windows, not(target_family = "wasm")))]
+fn windows_link_count(path: &std::path::Path) -> Option<u32> {
+    use std::os::windows::io::AsRawHandle;
+    #[repr(C)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+    #[repr(C)]
+    struct ByHandleFileInformation {
+        file_attributes: u32,
+        creation_time: FileTime,
+        last_access_time: FileTime,
+        last_write_time: FileTime,
+        volume_serial_number: u32,
+        file_size_high: u32,
+        file_size_low: u32,
+        number_of_links: u32,
+        file_index_high: u32,
+        file_index_low: u32,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetFileInformationByHandle(
+            file: *mut core::ffi::c_void,
+            info: *mut ByHandleFileInformation,
+        ) -> i32;
+    }
+    let file = std::fs::File::open(path).ok()?;
+    let mut info: ByHandleFileInformation = unsafe { std::mem::zeroed() };
+    let ok = unsafe {
+        GetFileInformationByHandle(file.as_raw_handle() as *mut core::ffi::c_void, &mut info)
+    };
+    (ok != 0).then_some(info.number_of_links)
+}
+
+/// 返回视频槽位不允许被「释放本地视频」删除的原因；`None` 表示可释放。
+///
+/// 严格排除：本地导入原片（有 `source_path`）、实况伴生视频（实况标记或 `live.*` 路径）、
+/// 共享引用（`sources[]` 非空或文件存在多个硬链接）、来源不明（无任何网页来源字段）。
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn video_release_exclusion(
+    item_dir: &std::path::Path,
+    item: &ItemJson,
+    slot: &ItemVideo,
+) -> Option<&'static str> {
+    if item.is_live_photo {
+        return Some("实况照片伴生视频不可释放");
+    }
+    let Some(rel) = slot
+        .file
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return Some("视频文件不存在");
+    };
+    if item.live_photo_video.as_deref().map(str::trim) == Some(rel)
+        || std::path::Path::new(rel)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.to_ascii_lowercase().starts_with("live."))
+    {
+        return Some("实况照片伴生视频不可释放");
+    }
+    if item
+        .source_path
+        .as_deref()
+        .is_some_and(|path| !path.trim().is_empty())
+    {
+        return Some("本地导入原片不可释放");
+    }
+    let has_origin = [
+        item.source_url.as_deref(),
+        item.media_url.as_deref(),
+        item.platform.as_deref(),
+        Some(slot.page_url.as_str()),
+        slot.media_url.as_deref(),
+        Some(slot.platform.as_str()),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|value| !value.trim().is_empty());
+    if !has_origin {
+        return Some("来源不明视频不可释放");
+    }
+    if !item.sources.is_empty() {
+        return Some("共享引用视频不可释放");
+    }
+    let rel_path = match validate_video_relative_path(rel) {
+        Ok(path) => path,
+        Err(_) => return Some("非法视频路径"),
+    };
+    let candidate = item_dir.join(&rel_path);
+    let Ok(meta) = std::fs::symlink_metadata(&candidate) else {
+        return Some("视频文件不存在");
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Some("非法视频文件");
+    }
+    if meta.len() == 0 {
+        return Some("视频文件为空");
+    }
+    if has_multiple_hardlinks(&candidate, &meta) {
+        return Some("共享引用视频不可释放");
+    }
+    None
 }
 
 /// 允许通过「删除本地视频」清理的媒体扩展名（大小写不敏感）。
@@ -1593,14 +1826,14 @@ fn sha256_file(path: &std::path::Path) -> std::result::Result<(u64, String), Vid
         .map_err(|error| VideoError::Other(format!("读取视频文件失败：{error}")))
 }
 
-const DOWNLOAD_LOCK_FILE: &str = ".download.lock";
-const DOWNLOAD_WORKDIR_PREFIX: &str = ".video-dl-";
+pub(crate) const DOWNLOAD_LOCK_FILE: &str = ".download.lock";
+pub(crate) const DOWNLOAD_WORKDIR_PREFIX: &str = ".video-dl-";
 const DOWNLOAD_TOKEN_PREFIX: &str = "download";
-const DOWNLOAD_OWNER_FILE: &str = "owner.lock";
-const LEGACY_DOWNLOAD_WORKDIR: &str = ".video-dl";
+pub(crate) const DOWNLOAD_OWNER_FILE: &str = "owner.lock";
+pub(crate) const LEGACY_DOWNLOAD_WORKDIR: &str = ".video-dl";
 
 #[cfg(not(target_family = "wasm"))]
-fn download_cache_root(meta: &std::path::Path) -> PathBuf {
+pub(crate) fn download_cache_root(meta: &std::path::Path) -> PathBuf {
     meta.join("cache").join("video-downloads")
 }
 
@@ -1617,7 +1850,7 @@ pub(crate) fn invalidate_download_token(item: &std::path::Path) {
     let _ = std::fs::remove_file(item.join("files").join(DOWNLOAD_LOCK_FILE));
 }
 
-fn is_download_token(token: &str) -> bool {
+pub(crate) fn is_download_token(token: &str) -> bool {
     token.split_once('_').is_some_and(|(kind, id)| {
         kind == DOWNLOAD_TOKEN_PREFIX
             && id.len() == 26
@@ -1625,7 +1858,7 @@ fn is_download_token(token: &str) -> bool {
     })
 }
 
-fn download_owner_active(workdir: &std::path::Path) -> std::io::Result<bool> {
+pub(crate) fn download_owner_active(workdir: &std::path::Path) -> std::io::Result<bool> {
     use std::fs::{File, TryLockError};
     use std::io::ErrorKind;
 
@@ -1640,6 +1873,46 @@ fn download_owner_active(workdir: &std::path::Path) -> std::io::Result<bool> {
         Err(TryLockError::WouldBlock) => Ok(true),
         Err(TryLockError::Error(error)) => Err(error),
     }
+}
+
+/// 某条目是否存在活跃下载租约（同时检查缓存工作区与条目 files/ 下工作目录）。
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn item_has_active_download(
+    meta: &std::path::Path,
+    id: &str,
+    files_dir: &std::path::Path,
+) -> bool {
+    if let Ok(cache_item) = download_cache_item(meta, id)
+        && let Ok(entries) = std::fs::read_dir(&cache_item)
+    {
+        for entry in entries.flatten() {
+            if entry.file_type().is_ok_and(|kind| kind.is_dir())
+                && entry.file_name().to_str().is_some_and(is_download_token)
+                && !matches!(download_owner_active(&entry.path()), Ok(false))
+            {
+                return true;
+            }
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir(files_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            let is_workdir = name == LEGACY_DOWNLOAD_WORKDIR
+                || name
+                    .strip_prefix(DOWNLOAD_WORKDIR_PREFIX)
+                    .is_some_and(is_download_token);
+            if is_workdir
+                && entry.file_type().is_ok_and(|kind| kind.is_dir())
+                && !matches!(download_owner_active(&entry.path()), Ok(false))
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// 接管和退出清理共用判活规则。哨兵缺失时也保护目录里仍持锁的任务。

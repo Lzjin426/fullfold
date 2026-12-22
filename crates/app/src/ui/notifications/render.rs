@@ -513,6 +513,12 @@ impl AppView {
                     }
                     continue;
                 }
+                if card.key == crate::state::crash::CRASH_NOTICE_KEY {
+                    if let Some(el) = super::crash::render_crash_notice_card(self, &card, now, cx) {
+                        stack = stack.child(el);
+                    }
+                    continue;
+                }
                 let age = now.saturating_duration_since(card.shown_at).as_secs_f32();
                 let enter = super::notice_enter(age, cx.reduce_motion());
                 let ok_tint = if p.is_dark {

@@ -747,9 +747,6 @@ impl Worker {
                     let _ = self.tx.send(Msg::ImportDone(Err(crate::i18n::t("尚未打开储存库").into())));
                 }
             },
-            Job::StorageUsage => {
-                let _ = self.tx.send(Msg::StorageUsage(self.storage_usage_snapshot()));
-            }
             Job::Thumb { id, px, generation } => {
                 let result = match &self.backend {
                     Some(b) => {

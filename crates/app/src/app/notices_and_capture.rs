@@ -51,14 +51,6 @@ impl AppView {
         );
     }
 
-    /// 打开日志文件夹：凡提及「日志」的提示都直接附上这个动作。
-    pub fn open_log_folder(&mut self, cx: &mut Context<Self>) {
-        let dir = crate::logging::log_dir();
-        let _ = std::fs::create_dir_all(&dir);
-        let _ = crate::platform::shell::open_path(&dir);
-        cx.notify();
-    }
-
     pub fn notify_important(
         &mut self,
         key: impl Into<String>,

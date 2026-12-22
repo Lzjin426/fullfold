@@ -89,6 +89,12 @@ impl AppView {
         self.library.reset_for_library(window, cx);
         self.storage_usage = None;
         self.storage_pending = false;
+        self.storage = state::storage::StorageUiState::default();
+        #[cfg(not(target_family = "wasm"))]
+        {
+            crash_report::set_library_path(Some(info.root.clone()));
+            crash_report::set_library_title(Some(info.name.clone()));
+        }
         self.collection.reset_for_library();
         self.modal.reset_for_library();
         self.settle_exit_for_library_switch(cx);
@@ -221,6 +227,7 @@ impl AppView {
             w.anim.set(0.0);
             self.grid_focus.focus(window, cx);
         }
+        self.maybe_show_crash_notice(cx);
     }
 
     // ---------- 本地桥（浏览器扩展） ----------

@@ -162,6 +162,10 @@ impl AppView {
         let web_demo_visible = crate::web::demo_visible();
         #[cfg(not(target_family = "wasm"))]
         let web_demo_visible = true;
+        #[cfg(not(target_family = "wasm"))]
+        let initial_pending_crash = crash_report::take_pending();
+        #[cfg(target_family = "wasm")]
+        let initial_pending_crash = None;
         let mut app = Self {
             palette,
             theme_pref,
@@ -429,6 +433,8 @@ impl AppView {
             frames_since_report: 0,
             updates: state::update::UpdateState::new(demo_update.unwrap_or(update::State::Idle)), feedback: state::feedback::FeedbackState::default(),
             storage_usage: None, storage_pending: false,
+            storage: state::storage::StorageUiState::default(),
+            crash: state::crash::CrashNoticeState::new(initial_pending_crash),
             quiet_bin_cache: None,
             cli_bin_cache: None,
             proxy_host_input: None, proxy_port_input: None, proxy_input_error: None,
@@ -444,6 +450,8 @@ impl AppView {
             #[cfg(any(all(fullfold_dev_edition, not(target_family = "wasm")), feature = "devtools"))]
             dev_samples_state: "",
         };
+        #[cfg(not(target_family = "wasm"))]
+        crash_report::mark_running(&logging::log_dir());
         // 窗口移动/缩放：只记最新矩形，2s 防抖落盘；拖完静止也能写回最终坐标。
         subs.push(cx.observe_window_bounds(window, |this, window, cx| {
             this.note_window_bounds(window, cx);
@@ -490,6 +498,8 @@ impl AppView {
         subs.push(cx.on_app_quit(|this, _cx| {
             this.cancel_apple_auto_requests();
             this.flush_pending_window_bounds();
+            #[cfg(not(target_family = "wasm"))]
+            crash_report::end_session(&logging::log_dir());
             async {}
         }));
         app.subscriptions = subs;
@@ -778,6 +788,7 @@ impl AppView {
         } else {
             app.open_welcome(false);
         }
+        app.maybe_show_crash_notice(cx);
         app
     }
 
