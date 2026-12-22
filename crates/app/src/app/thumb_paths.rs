@@ -138,22 +138,6 @@ impl AppView {
         }
     }
 
-    /// 记住本帧真正渲染过的 Gallery 缩略图路径（布局未就绪时的兜底登记）。
-    pub(crate) fn note_gallery_thumb_path(&mut self, path: &std::path::Path) {
-        if self.space != AppSpace::Gallery || self.quiet_gallery_active() {
-            return;
-        }
-        self.library.gallery_frame_paths.push(path.to_path_buf());
-    }
-
-    /// 记住本帧剪藏左侧卡片渲染过的封面缩略图路径。
-    pub(crate) fn note_clip_feed_thumb_path(&mut self, path: &std::path::Path) {
-        if self.space != AppSpace::Clips {
-            return;
-        }
-        self.library.gallery_frame_paths.push(path.to_path_buf());
-    }
-
     /// 记住本帧 Quiet / Apple 网格卡片渲染过的缩略图路径。
     pub(crate) fn note_quiet_thumb_path(&mut self, path: &std::path::Path) {
         if !self.quiet_gallery_active() {
@@ -382,14 +366,137 @@ impl AppView {
         Some(Vec::new())
     }
 
+    /// 当前表面可见缩略图路径的预测兜底（仅用于布局尚未上报真实渲染范围时）。
+    pub(crate) fn collection_visible_paths_fallback(&self) -> Vec<PathBuf> {
+        self.visible_surface_thumb_paths().unwrap_or_default()
+    }
+
+    /// 按虚拟列表最终 `visible_range` 与真实偏移收集当前实际绘制的首屏缩略图路径。
+    /// 几何计算走 `state::image_surface::rendered_range_indices`（瀑布流去重+视口裁剪）。
+    pub(crate) fn collection_rendered_thumb_paths(
+        &mut self,
+        range: std::ops::Range<usize>,
+    ) -> Vec<PathBuf> {
+        if self.collection.items.is_empty() || range.is_empty() {
+            return Vec::new();
+        }
+        let total_rows = self.collection.rows.len();
+        let is_waterfall = self.space != AppSpace::Clips
+            && matches!(self.navigation.view_mode, ViewMode::Waterfall);
+        let (scroll_top, viewport) = if is_waterfall {
+            let measured = self.collection.list_handle.bounds().size.height.as_f32();
+            let viewport = self.visible_viewport_height(measured);
+            let offset_y = self.collection.list_handle.offset().y.as_f32();
+            let scroll_top = if offset_y.is_finite() {
+                (-offset_y).max(0.0)
+            } else {
+                0.0
+            };
+            (scroll_top, viewport)
+        } else {
+            (0.0, 0.0)
+        };
+        let indices = crate::state::image_surface::rendered_range_indices(
+            self.space,
+            self.navigation.view_mode,
+            range,
+            total_rows,
+            self.collection.items.len(),
+            self.collection.cols.max(1),
+            |ix| self.collection.items.get(ix).is_some_and(|item| item.has_cover),
+            &self.collection.mason_bands,
+            scroll_top,
+            viewport,
+        );
+        let visible_items: Vec<ItemSummary> = indices
+            .into_iter()
+            .filter_map(|ix| self.collection.items.get(ix).cloned())
+            .collect();
+        let mut paths: Vec<PathBuf> = Vec::new();
+        for item in visible_items {
+            let path = if item.origin.is_some() {
+                self.external_thumb_for(&item, 512)
+            } else {
+                self.thumb_for(&item.id, 512)
+            };
+            let Some(path) = path else {
+                continue;
+            };
+            if paths.iter().any(|existing| existing == &path) {
+                continue;
+            }
+            paths.push(path);
+            if paths.len() >= PROTECTED_THUMB_MAX {
+                break;
+            }
+        }
+        paths
+    }
+
+    /// 真实 prepaint 可见区间登记：由 `VisibleRangeProbe` 在元素 prepaint 阶段调用，
+    /// measure_item 合成调用不会触发；登记与 tiers 提交走同一生产函数。
+    pub(crate) fn record_prepaint_visible_range(
+        &mut self,
+        range: std::ops::Range<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        let paths = self.collection_rendered_thumb_paths(range.clone());
+        let generation = self.library.library_generation;
+        let record = crate::state::image_surface::VisibleRangeRecord {
+            space: self.space,
+            library_generation: generation,
+            query_key: self.collection.applied_query_key.clone(),
+            range,
+            paths,
+            main_gallery: self.space == AppSpace::Gallery && !self.quiet_gallery_active(),
+            active_max: PROTECTED_THUMB_MAX,
+        };
+        let cache = self.library.image_cache.clone();
+        let surface = &mut self.library.image_surface;
+        let mut recorded = false;
+        cache.update(cx, |cache, _| {
+            recorded = crate::state::image_surface::record_visible_range(
+                surface,
+                cache,
+                crate::state::image_surface::VisibleRangePhase::Prepaint,
+                record,
+            );
+        });
+        if recorded {
+            let tiers = self.library.image_surface.protection_tiers(generation);
+            self.library.gallery_protected_paths = tiers.active_paths.into_iter().collect();
+            self.library.gallery_protection_dirty = false;
+        }
+    }
+
     /// 把当前表面视口可见缩略图同步为图片缓存保留区。
     /// 布局尚未就绪时退回本帧渲染登记（同样按可见顺序去重保留最前面的条目）。
     pub(crate) fn sync_gallery_protected_images(&mut self, cx: &mut Context<Self>) {
         let frame_paths = std::mem::take(&mut self.library.gallery_frame_paths);
+        // 列表真为空是显式清理路径：清空活动保护但保留回访保留集；record 空结果本身保守忽略。
+        let collection_empty = !self.quiet_gallery_active()
+            && matches!(self.space, AppSpace::Gallery | AppSpace::Clips)
+            && (self.collection.items.is_empty() || self.collection.rows.is_empty());
+        if collection_empty && !self.library.image_surface.active_paths().is_empty() {
+            self.library.image_surface.clear_active();
+            self.library.gallery_protection_dirty = true;
+        }
         let next = match self.visible_surface_thumb_paths() {
             Some(paths) => bounded_protected_thumb_paths(paths, PROTECTED_THUMB_MAX),
             None => bounded_protected_thumb_paths(frame_paths, PROTECTED_THUMB_MAX),
         };
+        if self.space == AppSpace::Gallery && self.quiet_gallery_active() {
+            let generation = self.library.library_generation;
+            let query_key = self.collection.applied_query_key.clone();
+            let quiet_paths: Vec<PathBuf> = next.iter().cloned().collect();
+            self.library.image_surface.set_predicted_active(
+                self.space,
+                generation,
+                &query_key,
+                quiet_paths,
+                PROTECTED_THUMB_MAX,
+            );
+        }
         if next != self.library.gallery_protected_paths {
             self.library.gallery_protected_paths = next;
             self.library.gallery_protection_dirty = true;
@@ -399,32 +506,67 @@ impl AppView {
         }
         self.library.gallery_protection_dirty = false;
         let paths: Vec<PathBuf> = self.library.gallery_protected_paths.iter().cloned().collect();
+        let revisit = self
+            .library
+            .image_surface
+            .gallery_revisit_paths(self.library.library_generation);
         let cache = self.library.image_cache.clone();
-        cache.update(cx, |cache, _| cache.set_protected_paths(paths));
+        cache.update(cx, |cache, _| cache.apply_protection_tiers(paths, revisit));
     }
 
-    /// 表面切换（空间 / 导航 / QuietRepo / 打开覆盖层）：立刻清空旧表面保留区，
-    /// 避免旧主图库保护项在剪藏或外部仓库里继续白占预算。
+    /// 表面切换（空间 / 导航 / QuietRepo / 打开覆盖层）：立刻清空旧表面活动保留区，
+    /// 保留 Gallery 回访保留集（其清理只走换库 / 失效 / 冷缩 / 覆盖）。
     pub(crate) fn clear_protected_thumb_paths(&mut self, cx: &mut Context<Self>) {
+        let had_surface_active = !self.library.image_surface.active_paths().is_empty();
         let had_protection = clear_protection_state(
             &mut self.library.gallery_protected_paths,
             &mut self.library.gallery_frame_paths,
             &mut self.library.gallery_protection_dirty,
         );
-        if had_protection {
+        self.library.image_surface.clear_active();
+        if had_protection || had_surface_active {
             let cache = self.library.image_cache.clone();
             cache.update(cx, |cache, _| cache.set_protected_paths(Vec::new()));
         }
     }
 
-    /// 条目失效（重抓/换封面/视频下载/删除）：同时清内存路径与磁盘上全部尺寸（含 128px）索引。
-    pub(crate) fn evict_item_thumbnails(&mut self, id: &str) {
+    /// 条目失效（重抓/换封面/视频下载/删除）：同时清内存路径与磁盘上全部尺寸（含 128px）索引，
+    /// 并把旧路径从缓存保护/回访键中统一回收。
+    pub(crate) fn evict_item_thumbnails(&mut self, id: &str, cx: &mut Context<Self>) {
+        let removed_paths = self.library.thumbs.paths_for_item(id);
         self.library.thumbs.evict_item(id);
         #[cfg(not(target_family = "wasm"))]
         if let Some(lib) = &self.lib {
             let thumbs_dir = crate::state::thumb_cache::thumbs_cache_dir(&lib.root);
             crate::state::thumb_cache::remove_thumb_hints(&thumbs_dir, id);
         }
+        self.presentation.thumb_displayed_path.remove(id);
+        self.presentation.thumb_fade.remove(id);
+        if removed_paths.is_empty() {
+            return;
+        }
+        let generation = self.library.library_generation;
+        let cache = self.library.image_cache.clone();
+        let surface = &mut self.library.image_surface;
+        cache.update(cx, |cache, _| {
+            crate::state::image_surface::invalidate_surface_paths(
+                surface,
+                cache,
+                generation,
+                &removed_paths,
+            );
+        });
+        self.library.gallery_protected_paths = self
+            .library
+            .image_surface
+            .active_paths()
+            .iter()
+            .cloned()
+            .collect();
+        self.library
+            .gallery_frame_paths
+            .retain(|path| !removed_paths.iter().any(|dead| dead == path));
+        self.library.gallery_protection_dirty = false;
     }
 
     fn gallery_thumbs_dir(&self) -> Option<PathBuf> {
@@ -433,13 +575,24 @@ impl AppView {
             .map(|lib| crate::state::thumb_cache::thumbs_cache_dir(&lib.root))
     }
 
-    /// 该路径是否可能被 Gallery 网格共享（当前受保护路径，或缓存里的 512 网格缩略图）。
+    /// 该路径是否可能被 Gallery 网格共享（当前受保护路径、回访保留路径或缓存里的 512 网格缩略图）。
     pub(crate) fn is_gallery_shared_thumb_path(&self, path: &std::path::Path) -> bool {
         if self
             .library
             .gallery_protected_paths
             .iter()
             .any(|item| item == path)
+            || self
+                .library
+                .image_surface
+                .active_paths()
+                .iter()
+                .any(|item| item == path)
+            || self
+                .library
+                .image_surface
+                .gallery_revisit()
+                .is_some_and(|reserve| reserve.paths.iter().any(|item| item == path))
         {
             return true;
         }

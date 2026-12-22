@@ -32,16 +32,16 @@ impl AppView {
     }
 
     /// 静态图走原图；动图原件就绪后交有界播放器，未到前先展示静态缩略图。
-    pub(crate) fn preview_asset_state(&mut self, idx: usize) -> PreviewAssetState {
+    pub(crate) fn preview_asset_state(&mut self, idx: usize, cx: &App) -> PreviewAssetState {
         if self.modal.overlay.as_ref().is_some_and(|ov| ov.source == PreviewSource::Quiet) {
-            return self.quiet_preview_asset_state(idx);
+            return self.quiet_preview_asset_state(idx, cx);
         }
         let Some((id, ext)) = self.collection.items.get(idx).map(|item| (item.id.clone(), item.ext.clone()))
         else {
             return PreviewAssetState::Placeholder;
         };
         if crate::media_sniff::ext_is_always_animated(&ext) {
-            return self.animated_preview_state(&id, ext.as_str());
+            return self.animated_preview_state(&id, ext.as_str(), cx);
         }
         if let Some(err) = self.library.orig_failed.get(&id).cloned() {
             // 原图加载失败时直接报「原图丢失」；仅 WebP/AVIF 且已有静态缩略图时允许回退缩略图，避免卡在永久 Loading。
@@ -57,12 +57,13 @@ impl AppView {
                     | Some(crate::media_sniff::AnimationState::Unknown)
             );
             if animated {
-                return self.animated_preview_state(&id, &ext);
+                return self.animated_preview_state(&id, &ext, cx);
             }
-            // 原图可能还在后台解码出第一帧：先放大垫上图库网格已解码的 512 缩略图，
-            // 解码完成后原图盖住它，点开即有画面（不额外触发 1024 缩略图的全图解码）。
-            let underlay = preview_underlay(&path, self.thumb_for(&id, 512));
-            return PreviewAssetState::Ready { path, underlay };
+            // 原图可能还在后台解码出第一帧：仅不透明格式且主池已有就绪 512 位图时携带底垫，
+            // 解码完成后原图盖住/原子撤底垫（不在 reader 池按路径冷解码）。
+            let thumb = self.thumb_for(&id, 512);
+            let cache = self.library.image_cache.read(cx);
+            return ready_preview_state(path, thumb, false, &cache);
         }
         if self.fake_backend {
             return PreviewAssetState::Placeholder;
@@ -117,7 +118,7 @@ impl AppView {
     }
 
     /// 真动图：原件就绪则交有界动图播放器；原件未到前先展示 1024 静态首帧。
-    fn animated_preview_state(&mut self, id: &str, ext: &str) -> PreviewAssetState {
+    fn animated_preview_state(&mut self, id: &str, _ext: &str, cx: &App) -> PreviewAssetState {
         if self.fake_backend { return PreviewAssetState::Placeholder; }
         if let Some(path) = self.library.orig_cache.get(id).cloned() {
             // 只有经文件头嗅探确认为可增量解码的动图才把原件交给有界播放器；
@@ -127,10 +128,9 @@ impl AppView {
                 Some(crate::media_sniff::AnimationState::Animated(kind)) if kind.is_decodable()
             );
             if decodable {
-                let underlay = self
-                    .thumb_for(id, 1024)
-                    .or_else(|| self.thumb_for(id, 512));
-                return PreviewAssetState::Ready { path, underlay };
+                // 可解码动图由有界播放器直接作为主图，不挂常驻 512 底垫（透明动画不透底）。
+                let cache = self.library.image_cache.read(cx);
+                return ready_preview_state(path, None, true, &cache);
             }
         }
         if let Some(path) = self.thumb_for(id, 1024) {
@@ -143,7 +143,7 @@ impl AppView {
     }
 
     /// Quiet 图片预览资源：静态格式直接用原图，动图与 GPUI 不一定能解码的格式用静态缩略图。
-    pub(crate) fn quiet_preview_asset_state(&mut self, idx: usize) -> PreviewAssetState {
+    pub(crate) fn quiet_preview_asset_state(&mut self, idx: usize, cx: &App) -> PreviewAssetState {
         let Some(image) = self.quiet.flat.get(idx).cloned() else {
             return PreviewAssetState::Placeholder;
         };
@@ -208,12 +208,16 @@ impl AppView {
             Some(crate::media_sniff::AnimationState::Animated(kind)) if kind.is_decodable()
         );
         if !quiet_needs_static_thumb(&image.ext()) && !quiet_decodable {
-            let underlay = self.quiet.thumbs.get(&(abs.clone(), 512));
-            return PreviewAssetState::Ready { path: abs, underlay };
+            let thumb = self.quiet.thumbs.get(&(abs.clone(), 512));
+            let cache = self.library.image_cache.read(cx);
+            return ready_preview_state(abs, thumb, false, &cache);
         }
         if quiet_decodable {
-            let underlay = self.quiet.thumbs.get(&(abs.clone(), 512));
-            return PreviewAssetState::Ready { path: abs, underlay };
+            // 透明/可解码动图走播放器等主图路径，不保留静止 512 底垫。
+            return PreviewAssetState::Ready {
+                path: abs,
+                underlay: None,
+            };
         }
         let key1024 = (abs.clone(), 1024);
         if let Some(big) = self.quiet.thumbs.get(&key1024) {
@@ -251,7 +255,7 @@ pub(crate) fn apple_preview_asset_state(
     use crate::state::quiet::ApplePreviewPhase;
     match phase {
         Some(ApplePreviewPhase::Ready(path)) => {
-            let underlay = thumb.filter(|preview| preview != &path);
+            let underlay = underlay_visible(&path, thumb.filter(|preview| preview != &path));
             PreviewAssetState::Ready { path, underlay }
         }
         Some(ApplePreviewPhase::Loading) | None => match thumb {

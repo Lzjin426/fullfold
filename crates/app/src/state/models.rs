@@ -343,11 +343,6 @@ pub(crate) enum PreviewAssetState {
     Missing(String),
     Placeholder,
 }
-/// 首帧垫底的缩略图：与主图路径不同才需要垫底（主图本身就是缩略图时跳过）。
-pub(crate) fn preview_underlay(path: &std::path::Path, thumb: Option<PathBuf>) -> Option<PathBuf> {
-    thumb.filter(|thumb| thumb != path)
-}
-
 /// 透明敏感格式（PNG/WebP/动图等）不常驻缩略图底垫，避免原图就绪后透出模糊底；
 /// 仅 JPEG/BMP 这类确认不透明的格式保留解码前底垫（P2-1）。
 pub(crate) fn underlay_visible(path: &std::path::Path, underlay: Option<PathBuf>) -> Option<PathBuf> {
@@ -358,6 +353,73 @@ pub(crate) fn underlay_visible(path: &std::path::Path, underlay: Option<PathBuf>
         .unwrap_or("")
         .to_ascii_lowercase();
     matches!(ext.as_str(), "jpg" | "jpeg" | "bmp" | "jfif").then_some(underlay)
+}
+
+/// 首帧垫底的缩略图：与主图路径不同且主图为确认不透明格式时才保留。
+pub(crate) fn preview_underlay(path: &std::path::Path, thumb: Option<PathBuf>) -> Option<PathBuf> {
+    underlay_visible(path, thumb.filter(|thumb| thumb != path))
+}
+
+/// 预览底垫来源：只复用主池已就绪热图句柄，绝不在 reader 池按路径冷解码。
+#[derive(Clone, Debug)]
+pub(crate) enum PreviewUnderlayPlan {
+    None,
+    MainPool(Arc<RenderImage>),
+}
+
+/// 预览 `Ready` 状态构造：可解码动图由有界播放器直接作为主图（不挂底垫），
+/// 静态图仅在确认不透明且主池已有就绪 512 位图时携带底垫路径。
+pub(crate) fn ready_preview_state(
+    path: PathBuf,
+    thumb: Option<PathBuf>,
+    animated_player: bool,
+    main_cache: &crate::image_cache::BudgetedImageCache,
+) -> PreviewAssetState {
+    let underlay = if animated_player {
+        None
+    } else {
+        preview_underlay(&path, thumb).filter(|thumb| main_cache.ready_image(thumb).is_some())
+    };
+    PreviewAssetState::Ready { path, underlay }
+}
+
+/// 计算预览底垫：动图播放器路径或真主图就绪即原子撤底垫；透明格式不挂底垫；
+/// 其余仅当主池已有就绪热图时直接复用其 `Arc<RenderImage>`（绝不触碰 reader 池加载）。
+pub(crate) fn preview_underlay_plan(
+    main_path: &std::path::Path,
+    underlay: Option<&std::path::Path>,
+    main_ready: bool,
+    animated_player: bool,
+    main_cache: &crate::image_cache::BudgetedImageCache,
+) -> PreviewUnderlayPlan {
+    if animated_player || main_ready {
+        return PreviewUnderlayPlan::None;
+    }
+    let Some(underlay) = underlay_visible(main_path, underlay.map(PathBuf::from)) else {
+        return PreviewUnderlayPlan::None;
+    };
+    match main_cache.ready_image(&underlay) {
+        Some(image) => PreviewUnderlayPlan::MainPool(image),
+        None => PreviewUnderlayPlan::None,
+    }
+}
+
+/// `preview_asset_card` 同一决策入口：只读检查 reader 池主图就绪态，不触发任何加载。
+pub(crate) fn preview_card_underlay_plan(
+    main_path: &std::path::Path,
+    underlay: Option<&std::path::Path>,
+    animated_player: bool,
+    reader_cache: &crate::image_cache::BudgetedImageCache,
+    main_cache: &crate::image_cache::BudgetedImageCache,
+) -> PreviewUnderlayPlan {
+    let main_ready = reader_cache.ready_image(main_path).is_some();
+    preview_underlay_plan(
+        main_path,
+        underlay,
+        main_ready,
+        animated_player,
+        main_cache,
+    )
 }
 
 /// 预览缺图时的「定位文件」目标：图库条目或 Quiet 绝对路径。

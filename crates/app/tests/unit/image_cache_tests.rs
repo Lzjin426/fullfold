@@ -15,6 +15,8 @@ impl super::BudgetedImageCache {
                 item: None,
                 bytes,
                 test_decoded_bytes: None,
+                test_ready_image: None,
+                test_failed: false,
             },
         );
         self.bytes = self.bytes.saturating_add(bytes);
@@ -36,6 +38,8 @@ impl super::BudgetedImageCache {
                 item: None,
                 bytes: 0,
                 test_decoded_bytes: None,
+                test_ready_image: None,
+                test_failed: false,
             },
         );
         self.pending_bytes.push(resource.clone());

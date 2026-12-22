@@ -98,7 +98,7 @@ impl AppView {
         let prev = removed.as_ref().and_then(|ov| ov.prev_asset.as_ref().map(|(p, _)| p.clone()));
         self.clear_quicklook_backdrop();
         if let Some(path) = prev {
-            self.retire_preview_texture(path);
+            self.retire_preview_texture(path, cx);
         }
         if let Some((idx, source)) = release {
             // Quiet 预览资源属于只读仓库缓存，不按主图库 item 下标释放。
@@ -373,7 +373,7 @@ impl AppView {
             return;
         }
         let prev_ix = self.modal.overlay.as_ref().map(|ov| ov.index);
-        let prev_path = prev_ix.and_then(|ix| match self.preview_asset_state(ix) {
+        let prev_path = prev_ix.and_then(|ix| match self.preview_asset_state(ix, cx) {
             PreviewAssetState::Ready { path, underlay } => {
                 let animated = matches!(
                     crate::animated_images::cached_animated_probe(&path).map(|p| p.state),
@@ -454,14 +454,14 @@ impl AppView {
             candidate
         };
         if let Some(path) = old_prev {
-            self.retire_preview_texture(path);
+            self.retire_preview_texture(path, cx);
         }
         if immediate {
             if let Some(path) = prev_path.clone() {
-                self.retire_preview_texture(path);
+                self.retire_preview_texture(path, cx);
             }
         } else if let Some(path) = fade_prev {
-            let current = self.preview_current_display_path();
+            let current = self.preview_current_display_path(cx);
             if current.as_deref() == Some(path.as_path()) {
                 // 新旧路径同一资源：不做旧图淡出，避免覆盖当前图。
                 if let Some(ov) = &mut self.modal.overlay {

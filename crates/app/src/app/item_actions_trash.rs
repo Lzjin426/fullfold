@@ -36,7 +36,7 @@ impl AppView {
         if what == "trash" || pending.kind == crate::state::modal::TrashOpKind::Trash {
             if !succeeded.is_empty() {
                 for id in &succeeded {
-                    self.evict_item_thumbnails(id);
+                    self.evict_item_thumbnails(id, cx);
                 }
                 let exiting: Vec<String> = succeeded
                     .iter()

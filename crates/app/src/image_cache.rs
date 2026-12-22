@@ -51,6 +51,43 @@ pub(crate) const READER_IMAGE_ENTRY_CAP: usize = 200;
 pub(crate) const COLD_SHRINK_BUDGET_BYTES: usize = 24 * 1024 * 1024;
 /// 冷缓存收缩后的条目上限（与低水位配合，防止极小图撑满条数）。
 pub(crate) const COLD_SHRINK_ENTRY_CAP: usize = 120;
+/// Gallery 回访保留集条数上限：覆盖主图库宽屏首屏 32~48 张，绝不无限 pin。
+pub(crate) const GALLERY_REVISIT_MAX_ENTRIES: usize = 48;
+/// Gallery 回访保留集字节上限：按 48 张 512 RGBA 缩略图预留，仍受主预算 72/64 MiB 约束。
+pub(crate) const GALLERY_REVISIT_MAX_BYTES: usize = 48 * 1024 * 1024;
+
+/// 只读就绪查询结果：不触发加载、不解码、不刷新 LRU。
+#[derive(Clone, Debug)]
+pub(crate) enum ImageReadiness {
+    /// 缓存没有该资源条目（尚未请求或已被淘汰）。
+    Missing,
+    /// 条目已创建但位图仍在异步解码。
+    Pending,
+    /// 位图已就绪，可直接同步绘制并复用句柄。
+    Ready(Arc<RenderImage>),
+    /// 解码失败，应保持稳定占位而不是反复重试。
+    Failed,
+}
+
+/// 单张缩略图的显示计划：暖图当帧直出、冷路径保留底色、同图旧位图过渡。
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ThumbPresentation {
+    /// 当前位图未就绪时必须保留占位底色，绝不提前撤底露空洞。
+    pub(crate) show_backdrop: bool,
+    /// 当前路径的位图已就绪，当帧可满亮揭示。
+    pub(crate) current_ready: bool,
+    /// 当前位图句柄（仅就绪时提供）。
+    pub(crate) current_image: Option<Arc<RenderImage>>,
+    /// 同图旧路径仍可画时继续绘制旧位图，等新位图就绪后原子替换。
+    pub(crate) fallback_image: Option<Arc<RenderImage>>,
+}
+
+impl ThumbPresentation {
+    /// 是否允许按「已就绪」跳过淡入并直接揭示（暖图或仍可画的旧图）。
+    pub(crate) fn reveal_ready(&self) -> bool {
+        self.current_ready || self.fallback_image.is_some()
+    }
+}
 
 struct Entry {
     /// 仅测试构造的假条目为 `None`（不持有 GPUI 图片句柄）。
@@ -59,6 +96,12 @@ struct Entry {
     /// 测试专用：模拟异步解码完成后的真实字节数（`None` 表示仍在解码）。
     #[cfg(test)]
     test_decoded_bytes: Option<usize>,
+    /// 测试专用：模拟已解码完成、可直接返回的位图句柄。
+    #[cfg(test)]
+    test_ready_image: Option<Arc<RenderImage>>,
+    /// 测试专用：模拟解码失败。
+    #[cfg(test)]
+    test_failed: bool,
 }
 
 fn drop_entry_image(entry: Entry, window: &mut Window, cx: &mut App) {
@@ -84,9 +127,13 @@ pub(crate) struct BudgetedImageCache {
     /// 切图淡出期间额外暂留的旧图（97ms 内不得被 LRU 淘汰）；同一时刻最多再保留一张。
     pinned_aux: Option<Resource>,
     /// 可见 Gallery 缩略图保留区：切到剪藏浏览时不被 Clips 解码挤出纹理；
-    /// 保留条目从主预算内划出额度（其余条目按 `budget - protected_bytes` 淘汰），
-    /// 总数与总字节仍受主预算/条目上限约束（最多 64 张 512 缩略图，≤桌面 72 MB）。
+    /// 保留条目从主预算内划出额度，总数与总字节仍受主预算/条目上限约束。
     protected: HashSet<Resource>,
+    /// Gallery 回访保留集：离开 Gallery 时冻结的最后真实首屏，独立有界配额，
+    /// 优先级低于当前活动可见集但高于普通 LRU。
+    revisit_protected: HashSet<Resource>,
+    /// 回访保留集内的淘汰顺序（最旧在前）。
+    revisit_order: VecDeque<Resource>,
     /// 已插入但尚未完成异步解码（`bytes == 0`）的资源；每次加载/淘汰前核对完成态并补记账，
     /// 避免滚走后解码完成却始终按 0 字节计入预算。
     pending_bytes: Vec<Resource>,
@@ -107,6 +154,8 @@ impl BudgetedImageCache {
             pinned: None,
             pinned_aux: None,
             protected: HashSet::new(),
+            revisit_protected: HashSet::new(),
+            revisit_order: VecDeque::new(),
             pending_bytes: Vec::new(),
             bytes: 0,
             budget,
@@ -120,6 +169,8 @@ impl BudgetedImageCache {
         self.pinned = None;
         self.pinned_aux = None;
         self.protected.clear();
+        self.revisit_protected.clear();
+        self.revisit_order.clear();
         self.pending_bytes.clear();
         self.bytes = 0;
         self.entries.drain().map(|(_, entry)| entry).collect()
@@ -144,6 +195,12 @@ impl BudgetedImageCache {
             self.order.remove(pos);
         }
         self.order.push_back(resource.clone());
+        if self.revisit_protected.contains(resource) {
+            if let Some(pos) = self.revisit_order.iter().position(|k| k == resource) {
+                self.revisit_order.remove(pos);
+            }
+            self.revisit_order.push_back(resource.clone());
+        }
     }
 
     /// 移除一个条目并归还记账，不释放纹理（由调用方用 `drop_entry_image` 释放）。
@@ -155,6 +212,8 @@ impl BudgetedImageCache {
             self.pinned_aux = None;
         }
         self.protected.remove(resource);
+        self.revisit_protected.remove(resource);
+        self.revisit_order.retain(|key| key != resource);
         self.order.retain(|key| key != resource);
         self.pending_bytes.retain(|key| key != resource);
         let entry = self.entries.remove(resource)?;
@@ -339,40 +398,184 @@ impl BudgetedImageCache {
         }
     }
 
-    /// 登记可见 Gallery 缩略图保留区（整体替换上次集合；调用方保证条数有界）。
+    /// 只读查询某资源的解码就绪态：不触发加载、不订阅通知、不刷新 LRU。
+    pub(crate) fn image_readiness(&self, resource: &Resource) -> ImageReadiness {
+        let Some(entry) = self.entries.get(resource) else {
+            return ImageReadiness::Missing;
+        };
+        #[cfg(test)]
+        {
+            if entry.test_failed {
+                return ImageReadiness::Failed;
+            }
+            if let Some(image) = &entry.test_ready_image {
+                return ImageReadiness::Ready(image.clone());
+            }
+        }
+        let Some(item) = entry.item.as_ref() else {
+            return if entry.bytes == 0 {
+                ImageReadiness::Pending
+            } else {
+                ImageReadiness::Missing
+            };
+        };
+        match item.get() {
+            None => ImageReadiness::Pending,
+            Some(Err(_)) => ImageReadiness::Failed,
+            Some(Ok(image)) => ImageReadiness::Ready(image),
+        }
+    }
+
+    /// 按路径只读查询位图就绪态。
+    pub(crate) fn readiness_for_path(&self, path: &std::path::Path) -> ImageReadiness {
+        self.image_readiness(&Resource::from(path.to_path_buf()))
+    }
+
+    /// 按路径返回可直接同步绘制/复用的就绪位图句柄；未就绪返回 `None`。
+    pub(crate) fn ready_image(
+        &self,
+        path: &std::path::Path,
+    ) -> Option<Arc<RenderImage>> {
+        match self.readiness_for_path(path) {
+            ImageReadiness::Ready(image) => Some(image),
+            _ => None,
+        }
+    }
+
+    /// 缩略图显示计划：热图当帧直出、冷路径保留底色、同图旧位图可继续过渡。
+    pub(crate) fn thumb_presentation(
+        &self,
+        current: Option<&std::path::Path>,
+        previous: Option<&std::path::Path>,
+    ) -> ThumbPresentation {
+        let Some(current_path) = current else {
+            return ThumbPresentation {
+                show_backdrop: true,
+                current_ready: false,
+                current_image: None,
+                fallback_image: None,
+            };
+        };
+        match self.readiness_for_path(current_path) {
+            ImageReadiness::Ready(image) => ThumbPresentation {
+                show_backdrop: false,
+                current_ready: true,
+                current_image: Some(image),
+                fallback_image: None,
+            },
+            ImageReadiness::Pending | ImageReadiness::Missing => {
+                let fallback_image = previous
+                    .filter(|old| *old != current_path)
+                    .and_then(|old| self.ready_image(old));
+                ThumbPresentation {
+                    show_backdrop: true,
+                    current_ready: false,
+                    current_image: None,
+                    fallback_image,
+                }
+            }
+            ImageReadiness::Failed => ThumbPresentation {
+                show_backdrop: true,
+                current_ready: false,
+                current_image: None,
+                fallback_image: None,
+            },
+        }
+    }
+
+    /// 登记当前活动表面可见缩略图保留区（整体替换上次集合；调用方保证条数有界）。
     pub(crate) fn set_protected_paths(&mut self, paths: Vec<std::path::PathBuf>) {
         self.protected = paths.into_iter().map(Resource::from).collect();
     }
 
-    /// 指定水位下是否仍需淘汰：保留区条目不参与可淘汰字节/条数统计。
-    fn eviction_due(&self, budget: usize, entry_cap: usize, respect_protected: bool) -> bool {
-        if !respect_protected || self.protected.is_empty() {
-            let evictable = self.bytes.saturating_sub(self.pinned_bytes());
-            return should_evict(evictable, self.order.len(), budget, entry_cap);
-        }
-        let mut evictable_bytes = 0usize;
-        let mut evictable_len = 0usize;
-        let mut protected_bytes = 0usize;
-        let mut protected_len = 0usize;
-        for resource in &self.order {
-            if self.is_pinned(resource) {
-                continue;
+    /// 登记 Gallery 回访保留集（条数有界去重，优先级低于活动可见集、高于普通 LRU）。
+    pub(crate) fn set_revisit_protected_paths(&mut self, paths: Vec<std::path::PathBuf>) {
+        let mut set = HashSet::new();
+        let mut order = VecDeque::new();
+        for path in paths {
+            if set.len() >= GALLERY_REVISIT_MAX_ENTRIES {
+                break;
             }
-            let bytes = self.entries.get(resource).map_or(0, |entry| entry.bytes);
-            if self.protected.contains(resource) {
-                protected_len += 1;
-                protected_bytes = protected_bytes.saturating_add(bytes);
-                continue;
+            let resource = Resource::from(path);
+            if set.insert(resource.clone()) {
+                order.push_back(resource);
             }
-            evictable_len += 1;
-            evictable_bytes = evictable_bytes.saturating_add(bytes);
         }
-        let effective_budget = budget.saturating_sub(protected_bytes);
-        let effective_cap = entry_cap.saturating_sub(protected_len);
-        should_evict(evictable_bytes, evictable_len, effective_budget, effective_cap)
+        self.revisit_protected = set;
+        self.revisit_order = order;
     }
 
-    /// 在指定水位下按 LRU 淘汰普通条目（钉住的大图与保留区不参与）。
+    /// 同时提交当前活动可见集与 Gallery 回访保留集到主池。
+    pub(crate) fn apply_protection_tiers(
+        &mut self,
+        active_paths: Vec<std::path::PathBuf>,
+        revisit_paths: Vec<std::path::PathBuf>,
+    ) {
+        self.set_protected_paths(active_paths);
+        self.set_revisit_protected_paths(revisit_paths);
+    }
+
+    /// 源文件版本/路径失效时清理保护键（条目本身按 LRU/显式释放回收）。
+    pub(crate) fn forget_protection_paths(&mut self, paths: &[std::path::PathBuf]) {
+        for path in paths {
+            let resource = Resource::from(path.clone());
+            self.protected.remove(&resource);
+            self.revisit_protected.remove(&resource);
+            self.revisit_order.retain(|key| key != &resource);
+        }
+    }
+
+    pub(crate) fn clear_revisit_protected_paths(&mut self) {
+        self.revisit_protected.clear();
+        self.revisit_order.clear();
+    }
+
+    /// 当前仍驻留缓存的回访保留路径（冷缩后同步清理上层过期键）。
+    pub(crate) fn revisit_paths_present(&self) -> Vec<std::path::PathBuf> {
+        self.revisit_order
+            .iter()
+            .filter(|resource| {
+                self.entries.contains_key(*resource) && !self.is_pinned(resource)
+            })
+            .filter_map(|resource| match resource {
+                Resource::Path(path) => Some(path.to_path_buf()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn revisit_usage(&self) -> (usize, usize) {
+        let mut len = 0usize;
+        let mut bytes = 0usize;
+        for resource in &self.revisit_order {
+            if self.protected.contains(resource)
+                || self.is_pinned(resource)
+                || !self.order.contains(resource)
+            {
+                continue;
+            }
+            if let Some(entry) = self.entries.get(resource) {
+                len += 1;
+                bytes = bytes.saturating_add(entry.bytes);
+            }
+        }
+        (len, bytes)
+    }
+
+    fn revisit_over_quota(&self) -> bool {
+        let (len, bytes) = self.revisit_usage();
+        len > GALLERY_REVISIT_MAX_ENTRIES || bytes > GALLERY_REVISIT_MAX_BYTES
+    }
+
+    fn prune_revisit_to_entries(&mut self) {
+        self.revisit_protected
+            .retain(|resource| self.entries.contains_key(resource));
+        self.revisit_order
+            .retain(|resource| self.entries.contains_key(resource));
+    }
+
+    /// 在指定水位下按优先级淘汰：
+    /// 普通 LRU → Gallery 回访保留（有界配额）→ 活动可见集（最后兜底，总预算仍严守）。
     fn take_evictions_to(
         &mut self,
         budget: usize,
@@ -381,22 +584,51 @@ impl BudgetedImageCache {
     ) -> Vec<Entry> {
         let mut evicted = Vec::new();
         // 正常滚动时每次淘汰都是常数级；上限保护避免异常输入下的长时间循环。
-        let mut guard = self.entries.len().saturating_mul(2) + 8;
+        let mut guard = self.entries.len().saturating_mul(2) + 16;
         while guard > 0 {
             guard -= 1;
-            if !self.eviction_due(budget, entry_cap, respect_protected) {
+            let evictable = self.bytes.saturating_sub(self.pinned_bytes());
+            let total_due = should_evict(evictable, self.order.len(), budget, entry_cap);
+            let revisit_due = respect_protected && self.revisit_over_quota();
+            if !total_due && !revisit_due {
                 break;
             }
-            let Some(pos) = self.order.iter().position(|resource| {
-                !(respect_protected && self.protected.contains(resource))
-            }) else {
-                break;
+            let victim = if !respect_protected {
+                self.order.front().cloned()
+            } else if total_due {
+                self.order
+                    .iter()
+                    .find(|resource| {
+                        !self.protected.contains(*resource)
+                            && !self.revisit_protected.contains(*resource)
+                    })
+                    .cloned()
+                    .or_else(|| {
+                        self.revisit_order
+                            .iter()
+                            .find(|resource| {
+                                self.order.contains(*resource)
+                                    && !self.protected.contains(*resource)
+                            })
+                            .cloned()
+                    })
+                    .or_else(|| self.order.front().cloned())
+            } else {
+                self.revisit_order
+                    .iter()
+                    .find(|resource| {
+                        self.order.contains(*resource)
+                            && !self.protected.contains(*resource)
+                    })
+                    .cloned()
             };
-            let Some(resource) = self.order.remove(pos) else {
+            let Some(resource) = victim else {
                 break;
             };
             if let Some(entry) = self.remove_entry(&resource) {
                 evicted.push(entry);
+            } else {
+                break;
             }
         }
         evicted
@@ -426,6 +658,7 @@ impl BudgetedImageCache {
         let cap = COLD_SHRINK_ENTRY_CAP.min(self.entry_cap);
         // 后台长闲置冷收缩按真实低水位回收，不豁免保留区（但仍保留钉住的当前大图）。
         evicted.extend(self.take_evictions_to(budget, cap, false));
+        self.prune_revisit_to_entries();
         evicted
     }
 
@@ -468,6 +701,10 @@ impl ImageCache for BudgetedImageCache {
                     bytes,
                     #[cfg(test)]
                     test_decoded_bytes: None,
+                    #[cfg(test)]
+                    test_ready_image: None,
+                    #[cfg(test)]
+                    test_failed: false,
                 },
             );
             if bytes == 0 {
@@ -507,3 +744,7 @@ fn should_evict(
 #[cfg(test)]
 #[path = "../tests/unit/image_cache_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/v018_flash_surgery_tests.rs"]
+mod v018_flash_surgery_tests;

@@ -225,14 +225,27 @@ impl AppView {
         if self.space == next {
             return;
         }
+        let from_space = self.space;
+        let from_scroll_key = crate::state::navigation::nav_scroll_key(&self.navigation.nav);
+        let leaving_gallery_key = if from_space == AppSpace::Gallery && !self.quiet_gallery_active() {
+            if !self.collection.applied_query_key.is_empty() {
+                self.collection.applied_query_key.clone()
+            } else {
+                let filter = self.build_filter();
+                crate::state::collection::query_key_for(&filter, self.navigation.sort)
+            }
+        } else {
+            String::new()
+        };
+        let gallery_fallback_paths = if from_space == AppSpace::Gallery && !self.quiet_gallery_active() {
+            self.collection_visible_paths_fallback()
+        } else {
+            Vec::new()
+        };
         self.close_apple_menus();
         self.cancel_apple_auto_requests();
         // 切空间前先把未提交的标题 / 备注写回绑定条目，绝不丢字。
         self.flush_editing(cx);
-        // 记下旧空间的滚动位置；新空间落地后恢复到它上次的位置。
-        self.remember_current_scroll();
-        // 记下旧空间已展示列表，供下次切回时同步换数据。
-        self.collection.remember_space_list(self.space);
         if self.space == AppSpace::Clips && next == AppSpace::Gallery {
             self.defer_reader_image_releases_for_space_switch();
         }
@@ -241,8 +254,6 @@ impl AppView {
         self.break_view_motion();
         self.leave_clip_images_view();
         self.space = next;
-        // 表面切换：旧空间的可见缩略图保护区立即清零，绝不在新空间白占预算。
-        self.clear_protected_thumb_paths(cx);
         self.presentation.restored_thumb_fade_ptr = None;
         // 切空间立即按新空间重算标签口径（剪藏不混入外部标签/计数；迟到回包也按当前空间重算）。
         self.reapply_tag_counts();
@@ -292,11 +303,40 @@ impl AppView {
             let filter = self.build_filter();
             crate::state::collection::query_key_for(&filter, self.navigation.sort)
         };
-        let restored = self.collection.restore_space_list(next, &next_query_key);
+        // 空间切换唯一生产状态机：记忆旧空间滚动/列表快照、隔离滚动句柄、冻结/恢复回访保留集、
+        // 提交保护 tiers 并为新空间准备首帧偏移恢复；测试直接驱动同一入口。
+        let to_scroll_key = crate::state::navigation::nav_scroll_key(&self.navigation.nav);
+        let request = crate::state::space_switch::SpaceSwitchRequest {
+            from: from_space,
+            to: next,
+            library_generation: self.library.library_generation,
+            leaving_gallery_key,
+            entering_query_key: next_query_key.clone(),
+            fallback_gallery_paths: gallery_fallback_paths,
+            active_max: crate::app::thumb_paths::PROTECTED_THUMB_MAX,
+            from_scroll_key,
+            to_scroll_key,
+        };
+        let cache = self.library.image_cache.clone();
+        let result = {
+            let surface = &mut self.library.image_surface;
+            let collection = &mut self.collection;
+            cache.update(cx, |cache, _| {
+                crate::state::space_switch::apply_space_switch_state(
+                    surface, collection, cache, request,
+                )
+            })
+        };
+        let restored = result.entering_list_restored;
+        self.library.gallery_protected_paths = result
+            .transition
+            .active_paths
+            .into_iter()
+            .collect();
+        self.library.gallery_frame_paths.clear();
+        self.library.gallery_protection_dirty = false;
         self.merge_collection_items();
         self.collection.layout_sig = (255, 0, 0, 0, false);
-        self.collection.reset_scroll_pending = true;
-        self.prepare_scroll_restore();
         if restored {
             // 列表已同步恢复：首帧重建 rows 后直接应用保存的滚动偏移，不等 Query 落地。
             self.presentation.mark_restored_list(&self.collection.items);

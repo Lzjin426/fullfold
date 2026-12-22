@@ -449,6 +449,7 @@ impl AppView {
         let toolbar = self.render_toolbar(window, cx);
 
         let this = cx.entity();
+        let probe_view = this.clone();
         let rows = self.collection.rows.clone();
         let is_clips = self.space == AppSpace::Clips;
         let mode_tag = if is_clips {
@@ -463,7 +464,15 @@ impl AppView {
         let grid_id = format!("grid-{mode_tag}-{}", self.collection.cols);
         let list_handle = self.collection.list_handle.clone();
         let grid = v_virtual_list(this, grid_id, rows, move |app, range, window, cx| {
-            app.render_row_range(range, window, cx)
+            let mut elements = app.render_row_range(range.clone(), window, cx);
+            if !range.is_empty() && !elements.is_empty() {
+                let first = elements.remove(0);
+                let probe = crate::ui::visible_range_probe::VisibleRangeProbe::new(
+                    probe_view.clone(), range, first,
+                );
+                elements.insert(0, probe.into_any_element());
+            }
+            elements
         })
         .track_scroll(&list_handle)
         .size_full();

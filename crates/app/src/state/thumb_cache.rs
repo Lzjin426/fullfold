@@ -530,6 +530,15 @@ impl ThumbCache {
         self.failed.contains(&(id.to_string(), px))
     }
 
+    /// 当前内存路径表中属于某条目的全部尺寸路径（封面失效时同步清理保护/回访键）。
+    pub(crate) fn paths_for_item(&self, id: &str) -> Vec<PathBuf> {
+        self.entries
+            .iter()
+            .filter(|((entry_id, _), _)| entry_id == id)
+            .map(|(_, path)| path.clone())
+            .collect()
+    }
+
     /// 条目封面变了（如视频下载后补抽首帧）：清掉该条目所有尺寸的缓存与负缓存，
     /// 下一帧按新封面重新取缩略图。
     pub(crate) fn evict_item(&mut self, id: &str) {

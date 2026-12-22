@@ -149,34 +149,37 @@ impl AppView {
         } else {
             inner_border_radius(radius, 1.0)
         };
+        let visual = {
+            let cache = self.library.image_cache.read(cx);
+            crate::state::presentation::quiet_card_fade_plan(
+                &mut self.presentation.quiet_card_fade,
+                &rel, thumb.as_deref(), &cache, crate::Instant::now(),
+            )
+        };
+        let ready = visual.ready_image.is_some();
+        let thumb_layer = crate::ui::thumb_layers::quiet_thumb(
+            thumb.as_deref(),
+            visual.ready_image,
+            &self.library.image_cache,
+            media_radius,
+            if is_apple && self.quiet.apple.layout_mode != AppleLayoutMode::Square {
+                ObjectFit::Contain
+            } else {
+                ObjectFit::Cover
+            },
+            &rel,
+            visual.animate_fade,
+        );
 
         let inner = div()
             .relative()
             .size_full()
             .rounded(px(if selected { 8.0 } else { radius }))
-            .when(!has_thumb, |d| d.bg(skeleton::skeleton_base(&p)))
+            .when(!ready, |d| d.bg(skeleton::skeleton_base(&p)))
             .when(!selected, |d| d.border_1().border_color(p.card_border))
             .overflow_hidden()
             .child(crate::ui::shared::tile_rects::tile_rect_probe(&self.navigation.tile_rects, format!("q:{}", image.rel)))
-            .children(thumb.map(|path| {
-                img(path.as_path())
-                    .absolute()
-                    .inset_0()
-                    .size_full()
-                    .rounded(px(media_radius))
-                    .object_fit(if is_apple && self.quiet.apple.layout_mode != AppleLayoutMode::Square {
-                        ObjectFit::Contain
-                    } else {
-                        ObjectFit::Cover
-                    })
-                    .image_cache(&self.library.image_cache)
-                    .with_animation(
-                        ElementId::Name(format!("qg-fade:{}", rel).into()),
-                        Animation::new(std::time::Duration::from_millis(160))
-                            .with_easing(ease_out_quint()),
-                        |el, delta| el.opacity(delta),
-                    )
-            }))
+            .children(thumb_layer)
             .children(apple_placeholder_el)
             .when(crate::state::apple_live::shows_card_live_badge(image, selected), |d| {
                 d.child(crate::ui::widgets::animated_corner_badge(8., 8.))
@@ -520,6 +523,23 @@ impl AppView {
         let list_w = self.collection.content_w;
         let show_rel = list_w >= 680.0;
         let show_date = list_w >= 520.0;
+        let visual = {
+            let cache = self.library.image_cache.read(cx);
+            crate::state::presentation::quiet_card_fade_plan(
+                &mut self.presentation.quiet_card_fade,
+                &rel, thumb.as_deref(), &cache, crate::Instant::now(),
+            )
+        };
+        let ready = visual.ready_image.is_some();
+        let thumb_layer = crate::ui::thumb_layers::quiet_thumb(
+            thumb.as_deref(),
+            visual.ready_image,
+            &self.library.image_cache,
+            5.0,
+            ObjectFit::Cover,
+            &rel,
+            visual.animate_fade,
+        );
         let mut row = h_flex()
             .id(key.clone())
             .relative()
@@ -543,22 +563,8 @@ impl AppView {
                         &self.navigation.tile_rects,
                         format!("q:{}", image.rel),
                     ))
-                    .when(!has_thumb, |d| d.bg(skeleton::skeleton_base(&p)))
-                    .children(thumb.map(|path| {
-                        img(path.as_path())
-                            .absolute()
-                            .inset_0()
-                            .size_full()
-                            .rounded(px(5.))
-                            .object_fit(ObjectFit::Cover)
-                            .image_cache(&self.library.image_cache)
-                            .with_animation(
-                                ElementId::Name(format!("qg-fade:{}", rel).into()),
-                                Animation::new(std::time::Duration::from_millis(160))
-                                    .with_easing(ease_out_quint()),
-                                |el, delta| el.opacity(delta),
-                            )
-                    }))
+                    .when(!ready, |d| d.bg(skeleton::skeleton_base(&p)))
+                    .children(thumb_layer)
                     .children(apple_placeholder_el)
                     .when(!has_thumb && cloud && !apple_image, |d| {
                         d.child(

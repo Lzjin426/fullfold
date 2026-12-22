@@ -314,7 +314,7 @@ impl AppView {
             self.hold_preview_prev_texture(None, cx);
         }
         for path in retired_preview_paths {
-            self.retire_preview_texture(path);
+            self.retire_preview_texture(path, cx);
         }
         if let Some(idx) = overlay_closed_at {
             let source = self.modal.overlay.as_ref().map(|ov| ov.source);

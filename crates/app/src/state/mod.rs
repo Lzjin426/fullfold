@@ -4,6 +4,8 @@ pub(crate) mod collection;
 pub(crate) mod clip_images;
 pub(crate) mod thumb_cache;
 pub(crate) mod interaction;
+pub(crate) mod image_surface;
+pub(crate) mod space_switch;
 pub(crate) mod library;
 pub(crate) mod media_notes;
 pub(crate) mod media_notes_queue;

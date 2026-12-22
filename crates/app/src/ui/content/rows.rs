@@ -146,9 +146,8 @@ impl AppView {
         } else {
             None
         };
-        if let Some(path) = &thumb {
-            self.note_clip_feed_thumb_path(path);
-        }
+        let layer = self.thumb_slot_plan(&id, thumb.as_deref(), cx);
+        let presentation = &layer.presentation;
         // 视频卡片四态所需快照：下载中 / 失败 / 已下载，均来自后台消息维护的界面态。
         let is_video = item.kind == ItemKind::Video
             || (item.kind == ItemKind::Article && item.platform.is_some());
@@ -276,28 +275,42 @@ impl AppView {
             });
 
         if show_thumb || is_video {
-            let has_thumb = thumb.is_some();
             let mut cover = div()
                 .w_full()
                 .h(px(cover_h))
                 .flex_shrink_0()
                 .relative()
-                // 仅占位色块需要底；缩略图就绪时去掉实底，避免圆角抗锯齿处渗出色边。
-                .when(!has_thumb, |d| d.bg(cover_bg))
+                // 位图真就绪才撤占位底色；冷路径/失败保留稳定底色，绝不漏空洞。
+                .when(layer.show_backdrop, |d| d.bg(cover_bg))
                 .rounded_t(px(inner_border_radius(RADIUS_BUTTON, 1.0)))
                 .overflow_hidden()
                 .child(crate::ui::shared::tile_rects::tile_rect_probe(
                     &self.navigation.tile_rects,
                     format!("g:{id}"),
                 ));
-            if let Some(path) = thumb.clone() {
+            if let Some(path) = thumb
+                .as_ref()
+                .filter(|_| presentation.current_image.is_none() && presentation.fallback_image.is_none())
+            {
                 cover = cover.child(
                     crate::ui::widgets::asset_img(path.as_path())
                         .size_full()
                         .rounded_t(px(inner_border_radius(RADIUS_BUTTON, 1.0)))
-                        .object_fit(ObjectFit::Cover),
+                        .object_fit(ObjectFit::Cover)
+                        .absolute()
+                        .inset_0(),
                 );
-            } else if is_video {
+            } else {
+                cover = cover.children(crate::ui::thumb_layers::layered_thumb(
+                    thumb.as_deref(),
+                    presentation,
+                    &self.library.image_cache,
+                    inner_border_radius(RADIUS_BUTTON, 1.0),
+                    true,
+                    ObjectFit::Cover,
+                ));
+            }
+            if thumb.is_none() && is_video {
                 cover = cover.child(
                     v_flex()
                         .absolute()

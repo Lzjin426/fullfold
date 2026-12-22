@@ -56,10 +56,9 @@ impl AppView {
         } else {
             self.thumb_for(&id, 512)
         };
-        if let Some(path) = &thumb {
-            self.note_gallery_thumb_path(path);
-        }
-        let fade = self.card_fade(&id, thumb.is_some());
+        let layer = self.thumb_slot_plan(&id, thumb.as_deref(), cx);
+        let fade = self.card_fade(&id, layer.reveal_ready);
+        let presentation = &layer.presentation;
         let drag_payload = if item.origin.is_some() {
             DragItems { ids: Vec::new() }
         } else {
@@ -105,7 +104,6 @@ impl AppView {
                 .as_ref()
                 .and_then(|m| m.cover.as_ref())
                 .is_some();
-            let cover = if has_cover { thumb.clone() } else { None };
             let mut meta_parts: Vec<String> = Vec::new();
             if let Some(m) = &article_meta {
                 if let Some(site) = site_name(m.source_url.as_deref()) {
@@ -129,15 +127,21 @@ impl AppView {
                 .relative()
                 .size_full()
                 .rounded(px(inner_radius))
-                .when(!has_cover, |d| d.bg(placeholder_bg))
+                .when(!has_cover || layer.show_backdrop, |d| d.bg(placeholder_bg))
                 .when(!selected, |d| d.border_1().border_color(p.card_border))
                 .overflow_hidden()
-                .children(cover.map(|path| {
-                    crate::ui::widgets::asset_img(path)
-                        .size_full()
-                        .rounded(px(media_radius))
-                        .object_fit(ObjectFit::Cover)
-                }))
+                .children(if has_cover {
+                    crate::ui::thumb_layers::layered_thumb(
+                        thumb.as_deref(),
+                        presentation,
+                        &self.library.image_cache,
+                        media_radius,
+                        false,
+                        ObjectFit::Cover,
+                    )
+                } else {
+                    Vec::new()
+                })
                 .child(
                     div()
                         .absolute()
@@ -176,15 +180,17 @@ impl AppView {
                 .relative()
                 .size_full()
                 .rounded(px(inner_radius))
-                .when(thumb.is_none(), |d| d.bg(placeholder_bg))
+                .when(layer.show_backdrop, |d| d.bg(placeholder_bg))
                 .when(!selected, |d| d.border_1().border_color(p.card_border))
                 .overflow_hidden()
-                .children(thumb.map(|path| {
-                    crate::ui::widgets::asset_img(path.as_path())
-                        .size_full()
-                        .rounded(px(media_radius))
-                        .object_fit(ObjectFit::Cover)
-                }))
+                .children(crate::ui::thumb_layers::layered_thumb(
+                    thumb.as_deref(),
+                    presentation,
+                    &self.library.image_cache,
+                    media_radius,
+                    false,
+                    ObjectFit::Cover,
+                ))
                 .when(is_video, |d| {
                     d.child(
                         div()
@@ -450,10 +456,9 @@ impl AppView {
         } else {
             self.thumb_for(&id, 512)
         };
-        if let Some(path) = &thumb {
-            self.note_gallery_thumb_path(path);
-        }
-        let fade = self.card_fade(&id, thumb.is_some());
+        let layer = self.thumb_slot_plan(&id, thumb.as_deref(), cx);
+        let fade = self.card_fade(&id, layer.reveal_ready);
+        let presentation = &layer.presentation;
         let drag_payload = if item.origin.is_some() {
             DragItems { ids: Vec::new() }
         } else {
@@ -508,16 +513,18 @@ impl AppView {
                     .w(px(34.))
                     .h(px(34.))
                     .rounded(px(6.))
-                    .when(thumb.is_none(), |d| d.bg(thumb_color))
+                    .when(layer.show_backdrop, |d| d.bg(thumb_color))
                     .border_1()
                     .border_color(p.card_border)
                     .overflow_hidden()
-                    .children(thumb.map(|path| {
-                        crate::ui::widgets::asset_img(path.as_path())
-                            .size_full()
-                            .rounded(px(inner_border_radius(6.0, 1.0)))
-                            .object_fit(ObjectFit::Cover)
-                    }))
+                    .children(crate::ui::thumb_layers::layered_thumb(
+                        thumb.as_deref(),
+                        presentation,
+                        &self.library.image_cache,
+                        inner_border_radius(6.0, 1.0),
+                        false,
+                        ObjectFit::Cover,
+                    ))
                     .when(is_video, |d| {
                         d.child(
                             div()

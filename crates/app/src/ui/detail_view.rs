@@ -37,25 +37,37 @@ impl AppView {
         match state {
             PreviewAssetState::Ready { path, underlay } => {
                 let mut card = div().relative().size_full();
-                // 仅 JPEG/BMP 等不透明格式在解码前保留 512 缩略图底垫；
-                // PNG/WebP 等透明图不再常驻底垫，避免原图就绪后透出模糊底（P2-1）。
-                if let Some(underlay) = crate::underlay_visible(&path, underlay.clone()) {
+                // 底垫规划与 preview_asset_card 共用：动图主图/真主图就绪/透明格式一律不挂底垫；
+                // 仅不透明静态图复用主池热图 Arc，只读查 reader 池，不在 reader 池冷解码底垫。
+                let animated_player = crate::animated_images::is_decodable_animated_path(&path);
+                let underlay_plan = {
+                    let reader = self.library.reader_image_cache.read(cx);
+                    let main_cache = self.library.image_cache.read(cx);
+                    crate::preview_card_underlay_plan(
+                        &path,
+                        underlay.as_deref(),
+                        animated_player,
+                        &reader,
+                        &main_cache,
+                    )
+                };
+                if let crate::PreviewUnderlayPlan::MainPool(image) = underlay_plan {
                     card = card.child(
-                        crate::ui::widgets::asset_img(underlay)
+                        img(image)
                             .absolute()
                             .inset_0()
                             .size_full()
                             .rounded(px(radius))
-                            .object_fit(ObjectFit::Contain)
-                            .image_cache(&self.library.reader_image_cache),
+                            .object_fit(ObjectFit::Contain),
                     );
                 }
+                let animated_fallback = if animated_player { None } else { underlay.clone() };
                 let animated = crate::ui::animated_image::animated_or_none(
                     window,
                     cx,
                     &format!("{slot_tag}:{}", path.display()),
                     Some(path.clone()),
-                    underlay.clone(),
+                    animated_fallback,
                     ObjectFit::Contain,
                     radius,
                     true,
@@ -93,18 +105,28 @@ impl AppView {
                     }
                 }
             }
-            PreviewAssetState::Underlay(path) => div()
-                .relative()
-                .size_full()
-                .child(
-                    crate::ui::widgets::asset_img(path)
+            PreviewAssetState::Underlay(path) => {
+                let main_cache = self.library.image_cache.clone();
+                let ready = main_cache.read(cx).ready_image(&path);
+                let layer: AnyElement = match ready {
+                    Some(image) => img(image)
                         .absolute()
                         .inset_0()
                         .size_full()
                         .rounded(px(radius))
                         .object_fit(ObjectFit::Contain)
-                        .image_cache(&self.library.reader_image_cache),
-                ),
+                        .into_any_element(),
+                    None => crate::ui::widgets::asset_img(path.as_path())
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .rounded(px(radius))
+                        .object_fit(ObjectFit::Contain)
+                        .image_cache(&main_cache)
+                        .into_any_element(),
+                };
+                div().relative().size_full().child(layer)
+            }
             PreviewAssetState::Loading => v_flex()
                 .size_full()
                 .items_center()
@@ -268,7 +290,7 @@ impl AppView {
                     cx,
                 ))
         } else {
-            let asset = self.preview_asset_state(index);
+            let asset = self.preview_asset_state(index, cx);
             self.hold_preview_asset(&asset, cx);
             self.hold_preview_prev_texture(fx.prev_texture.as_deref(), cx);
             let reveal_card = reveal.clone();

@@ -205,17 +205,17 @@ impl AppView {
     }
 
     /// 当前覆盖层真实显示的图片路径（用于释放安全门，绝不释放当前图）。
-    pub(crate) fn preview_current_display_path(&mut self) -> Option<PathBuf> {
+    pub(crate) fn preview_current_display_path(&mut self, cx: &App) -> Option<PathBuf> {
         let index = self.modal.overlay.as_ref()?.index;
-        match self.preview_asset_state(index) {
+        match self.preview_asset_state(index, cx) {
             PreviewAssetState::Ready { path, .. } | PreviewAssetState::Underlay(path) => Some(path),
             _ => None,
         }
     }
 
     /// 把不再需要显示的预览纹理送入待释放队列：当前显示路径与信息栏仍在用的路径跳过。
-    pub(crate) fn retire_preview_texture(&mut self, path: PathBuf) {
-        let current = self.preview_current_display_path();
+    pub(crate) fn retire_preview_texture(&mut self, path: PathBuf, cx: &App) {
+        let current = self.preview_current_display_path(cx);
         let mode_after = self.modal.overlay.as_ref().map(|ov| ov.mode);
         let sel_id = self.collection.sel_item.as_ref().map(|(id, _, _)| id.as_str());
         let shown_by_inspector = self
