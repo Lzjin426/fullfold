@@ -437,6 +437,9 @@ function isDangerousUrl(value: string): boolean {
 function baseStyleFallback(doc: Document): string {
   const view = doc.defaultView;
   if (!view) return '';
+  // jsdom 等无媒体查询能力的测试环境里 getComputedStyle 会把 `@media print` 规则当成屏幕样式，
+  // 把打印态底色/字号烘焙成无条件 body/html 规则；真实浏览器才有 matchMedia，跳过可避免伪造屏幕样式。
+  if (typeof view.matchMedia !== 'function') return '';
   const grab = (el: Element | null): string => {
     if (!el) return '';
     const style = view.getComputedStyle(el);

@@ -4,7 +4,7 @@ Manifest V3 + TypeScript + Vite 的 Chromium（Chrome / Edge / Arc / Brave / Dia
 
 ## 核心能力
 
-- **12+ 站点活 DOM 深度剪藏**：在 `src/lib/sites/registry.ts` 按 URL 路由至 12 个专项站点适配器（Unsplash、小红书、哔哩哔哩、X / Twitter、微信公众号、知乎、微博、Pinterest、飞书文档、少数派、掘金、CSDN），采集正文、原图、站点图标与完整离线快照；未命中站点自动回退 [Defuddle](https://github.com/kepano/defuddle) 通用提取。
+- **21 个站点适配器 + 通用回退**：在 `src/lib/sites/registry.ts` 按 URL 路由至 21 个专项站点适配器（Unsplash、小红书、哔哩哔哩、X / Twitter、微信公众号、知乎、微博、Pinterest、飞书文档、少数派、掘金、CSDN，以及 data.nlr.gov、arXiv、Nature、维基百科、GitHub、MDN、Substack、Medium、21st.dev），采集正文、原图、站点图标与完整离线快照；未命中站点自动回退 [Defuddle](https://github.com/kepano/defuddle) 通用提取。首批 17 站与特殊工况的离线质量样本见 `test/capture-quality/`。
 - **反防盗链原图直拉**：在浏览器上下文内继承 Cookie、UA 与 `Referer`（配合 `declarativeNetRequest`）拉取图片字节并转 Base64 送往桌面端；AVIF / HEIC 经 `OffscreenCanvas` 自动转 PNG；页面批量存图上限 50 张，文章内联图片上限 500 张。
 - **快捷键与离线队列**：支持 `Alt+Shift+S` 一键剪藏当前网页与快照、右键「保存原图到 Fullfold」/「剪藏网页」、弹窗内选文件夹与标签；桌面端未启动时写入本地离线队列并在恢复连接后自动同步（`alarms` + `notifications` 提示）。
 - **原图直存与区域截图**：网页内按住图片拖向视口右上角（紧贴插件图标下方）的磨砂接收区，或按住 `Alt` 右键图片秒存高清原图（自动解析 `srcset`/懒加载/公众号/X/小红书/微博/Unsplash 等原图规则，并沿用登录态抓取）；支持区域自由框选截图（纯自由拉框、复制或存入 Fullfold）。弹窗采用极简命令菜单式布局：唯一主按钮「剪藏当前网页」+「区域截图」「挑选本页图片」「拖拽存原图」三行命令，拖拽开关直露在主面板右侧；文件夹、标签与站点规则收在右上角齿轮抽屉里（默认收起）。
@@ -43,7 +43,7 @@ extension/
   src/content/           常驻内容脚本：右上角拖拽接收区、区域截图、可视化挑图画廊与 Alt+右键
   src/popup/             弹窗 UI（配对、极简命令菜单、区域截图/挑图/拖拽开关入口、齿轮抽屉内文件夹/标签/站点）
   src/lib/bridge.ts      本地桥 v4 客户端（探测 / 配对 / 状态 / 捕获 / 视频）
-  src/lib/sites/         站点适配器注册表（registry.ts）与 12 个站点及快照适配器
+  src/lib/sites/         站点适配器注册表（registry.ts）与 21 个站点及快照适配器
   src/lib/article.ts     活 DOM 正文提取与 Defuddle 回退
   src/lib/collect.ts     页面图片收集（srcset / 懒加载 / background-image）
   src/lib/imageResolve.ts 原图 URL 解析（srcset / 懒加载 / 站点原图规则）

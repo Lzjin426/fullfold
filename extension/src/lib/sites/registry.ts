@@ -1,9 +1,17 @@
 /** 站点适配器注册表：按 URL 找唯一适配器，未命中回退 Defuddle 通用路径。 */
 import { bilibiliSiteAdapter } from './bilibili';
 import { csdnSiteAdapter } from './csdn';
+import { githubSiteAdapter, mdnSiteAdapter, twentyFirstSiteAdapter } from './devSites';
 import { feishuSiteAdapter } from './feishu';
 import { juejinSiteAdapter } from './juejin';
 import { pinterestSiteAdapter } from './pinterest';
+import { mediumSiteAdapter, substackSiteAdapter } from './publishingSites';
+import {
+  arxivSiteAdapter,
+  natureSiteAdapter,
+  nlrSiteAdapter,
+  wikipediaSiteAdapter,
+} from './researchSites';
 import { sspaiSiteAdapter } from './sspai';
 import { unsplashSiteAdapter } from './unsplash';
 import { wechatSiteAdapter } from './wechat';
@@ -26,6 +34,15 @@ export const SITE_ADAPTERS: SiteAdapter[] = [
   sspaiSiteAdapter,
   juejinSiteAdapter,
   csdnSiteAdapter,
+  nlrSiteAdapter,
+  arxivSiteAdapter,
+  natureSiteAdapter,
+  wikipediaSiteAdapter,
+  githubSiteAdapter,
+  mdnSiteAdapter,
+  substackSiteAdapter,
+  mediumSiteAdapter,
+  twentyFirstSiteAdapter,
 ];
 
 export function findAdapter(url: string): SiteAdapter | null {

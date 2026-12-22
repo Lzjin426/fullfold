@@ -30,6 +30,30 @@ describe('站点注册表与图床工具', () => {
     expect(findAdapter('https://www.pinterest.com/alice/') === null).toBe(true);
     // X 子域排除规则保持原样
     expect(findAdapter('https://developer.x.com/docs')).toBeNull();
+    // 首批 9 个公开站点适配器只接管内容页，非内容页回退通用路径
+    expect(findAdapter('https://data.nlr.gov/submissions/45')?.id).toBe('nlr');
+    expect(findAdapter('https://data.nlr.gov/')).toBeNull();
+    expect(findAdapter('https://arxiv.org/abs/2601.00001')?.id).toBe('arxiv');
+    expect(findAdapter('https://arxiv.org/list/cs.CL/recent')).toBeNull();
+    expect(findAdapter('https://www.nature.com/articles/s41586-021-03819-2')?.id).toBe('nature');
+    expect(findAdapter('https://www.nature.com/nature')).toBeNull();
+    expect(findAdapter('https://en.wikipedia.org/wiki/Web_scraping')?.id).toBe('wikipedia');
+    expect(findAdapter('https://en.wikipedia.org/wiki/Special:RecentChanges')).toBeNull();
+    expect(findAdapter('https://github.com/alice/example-repo')?.id).toBe('github');
+    expect(findAdapter('https://github.com/alice/example-repo/issues/1')).toBeNull();
+    expect(findAdapter('https://github.com/settings/profile')).toBeNull();
+    expect(findAdapter('https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API')?.id).toBe(
+      'mdn',
+    );
+    expect(findAdapter('https://developer.mozilla.org/en-US/')).toBeNull();
+    expect(findAdapter('https://alice.substack.com/p/example-post')?.id).toBe('substack');
+    expect(findAdapter('https://substack.com/home')).toBeNull();
+    expect(findAdapter('https://medium.com/@alice/example-story-1234567890ab')?.id).toBe('medium');
+    expect(findAdapter('https://medium.com/about')).toBeNull();
+    expect(findAdapter('https://21st.dev/community/components/alice/glow-card')?.id).toBe(
+      'twentyfirst',
+    );
+    expect(findAdapter('https://21st.dev/')).toBeNull();
   });
 
   it('refererForImage 覆盖 B 站、小红书与 Unsplash', () => {

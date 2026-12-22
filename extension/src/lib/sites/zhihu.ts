@@ -122,6 +122,14 @@ function dedupe(values: string[]): string[] {
   return out;
 }
 
+/** 没有正文且页面出现登录弹窗/登录提示时，给用户明确的登录指引而不是泛化空文。 */
+export function zhihuLoginRestricted(doc: Document): boolean {
+  if (doc.querySelector('.signFlowModal, .Modal-backdrop, .LoginGuide, #ModalWrapper')) return true;
+  if (doc.querySelector('.RichText.ztext, .Post-RichText')) return false;
+  const text = (doc.body?.textContent ?? '').replace(/\s+/g, ' ');
+  return /登录后查看全部内容|请先登录知乎|登录后继续浏览/.test(text);
+}
+
 export function isZhihuUrl(url: string): boolean {
   try {
     return /(^|\.)zhihu\.com$/i.test(new URL(url).hostname);
@@ -774,7 +782,9 @@ export const zhihuSiteAdapter: SiteAdapter = {
         siteLabel: t('知乎'),
         pageKind: kind,
         badgeText: t('已识别：知乎'),
-        description: t('还没读取到正文，请等页面加载完成后再剪藏。'),
+        description: zhihuLoginRestricted(doc)
+          ? t('还没读取到知乎正文，请先登录并等待页面加载完成后再剪藏。')
+          : t('还没读取到正文，请等页面加载完成后再剪藏。'),
         preferredTab: 'article',
       };
     }
@@ -799,6 +809,12 @@ export const zhihuSiteAdapter: SiteAdapter = {
     if (!kind) return { ok: false, error: t('不是可识别的知乎内容页。') };
     const content = parseZhihuContent(doc, url);
     if (!content || content.answers.length === 0) {
+      if (zhihuLoginRestricted(doc)) {
+        return {
+          ok: false,
+          error: t('请先登录知乎并打开具体问题或回答后再剪藏。'),
+        };
+      }
       return {
         ok: false,
         error:

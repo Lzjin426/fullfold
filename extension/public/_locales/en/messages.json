@@ -2467,5 +2467,29 @@
     },
     "inlineXSnapshotFailed": {
         "message": "[fullfold] Failed to capture X snapshot, saved clean reading only: {0}"
+    },
+    "siteNlrLabel": {
+        "message": "National Open Data Platform",
+        "description": "Site adapter labels / Zhihu login wall"
+    },
+    "siteWikipediaLabel": {
+        "message": "Wikipedia",
+        "description": "Site adapter labels / Zhihu login wall"
+    },
+    "siteMdnLabel": {
+        "message": "MDN",
+        "description": "Site adapter labels / Zhihu login wall"
+    },
+    "siteMediumLabel": {
+        "message": "Medium",
+        "description": "Site adapter labels / Zhihu login wall"
+    },
+    "zhihuLoginProbeHint": {
+        "message": "Haven't read the Zhihu content yet. Sign in and wait for the page to load before clipping.",
+        "description": "Site adapter labels / Zhihu login wall"
+    },
+    "zhihuLoginRestrictedError": {
+        "message": "Sign in to Zhihu and open a specific question or answer before clipping.",
+        "description": "Site adapter labels / Zhihu login wall"
     }
 }

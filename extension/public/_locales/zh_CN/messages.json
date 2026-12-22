@@ -2467,5 +2467,29 @@
     },
     "inlineXSnapshotFailed": {
         "message": "[fullfold] X 页内快照生成失败，仅保留纯净阅读：{0}"
+    },
+    "siteNlrLabel": {
+        "message": "国家数据开放平台",
+        "description": "Site adapter labels / Zhihu login wall"
+    },
+    "siteWikipediaLabel": {
+        "message": "维基百科",
+        "description": "Site adapter labels / Zhihu login wall"
+    },
+    "siteMdnLabel": {
+        "message": "MDN",
+        "description": "Site adapter labels / Zhihu login wall"
+    },
+    "siteMediumLabel": {
+        "message": "Medium",
+        "description": "Site adapter labels / Zhihu login wall"
+    },
+    "zhihuLoginProbeHint": {
+        "message": "还没读取到知乎正文，请先登录并等待页面加载完成后再剪藏。",
+        "description": "Site adapter labels / Zhihu login wall"
+    },
+    "zhihuLoginRestrictedError": {
+        "message": "请先登录知乎并打开具体问题或回答后再剪藏。",
+        "description": "Site adapter labels / Zhihu login wall"
     }
 }

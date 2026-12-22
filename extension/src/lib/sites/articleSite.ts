@@ -29,6 +29,8 @@ export interface ArticleSiteConfig {
   /** doc.title / og:title 兜底时剥掉的站点后缀。 */
   titleSuffixes?: RegExp[];
   authorSelectors: string[];
+  /** 多作者等自定义作者提取（优先于 authorSelectors）。 */
+  authorFromDoc?: (doc: Document) => string | null;
   /** 发布时间选择器；缺省取文本，给了 dateAttr 优先取属性。 */
   dateSelector?: string;
   dateAttr?: string;
@@ -173,11 +175,26 @@ export function pickArticleTitle(doc: Document, config: ArticleSiteConfig): stri
 }
 
 export function pickArticleAuthor(doc: Document, config: ArticleSiteConfig): string | null {
+  const custom = config.authorFromDoc?.(doc)?.trim();
+  if (custom) return custom;
   for (const selector of config.authorSelectors) {
     const value = textOf(doc.querySelector(selector));
     if (value) return value;
   }
   return null;
+}
+
+/** 多个作者节点按文档顺序去重拼接（期刊/预印本作者列表）。 */
+export function collectAuthorNames(doc: Document, selector: string, joiner = ', '): string | null {
+  const seen = new Set<string>();
+  const names: string[] = [];
+  for (const node of Array.from(doc.querySelectorAll(selector))) {
+    const name = textOf(node);
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    names.push(name);
+  }
+  return names.length > 0 ? names.join(joiner) : null;
 }
 
 /** 作者头像：按配置选择器找 img，兼容懒加载属性，只接受 http(s)。 */
