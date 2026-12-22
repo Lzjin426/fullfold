@@ -88,6 +88,8 @@ export interface ToastOptions {
   anchor?: { x: number; y: number };
   durationMs?: number;
   error?: boolean;
+  /** 错误/长提示提供可点击关闭按钮（页内一键按钮失败与超时复用）。 */
+  closable?: boolean;
 }
 
 export interface ToastHandle {
@@ -108,25 +110,9 @@ export function showToast(message: string, options: ToastOptions = {}): ToastHan
   const text = document.createElement('span');
   text.textContent = message;
   el.append(icon, text);
-  container.append(el);
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
-
-  const position = (anchor?: { x: number; y: number }): void => {
-    if (anchor) {
-      const width = el.offsetWidth || 200;
-      const height = el.offsetHeight || 36;
-      const left = Math.max(8, Math.min(anchor.x + 14, window.innerWidth - width - 8));
-      const top = anchor.y > height + 28 ? anchor.y - height - 12 : anchor.y + 18;
-      el.style.left = `${Math.round(left)}px`;
-      el.style.top = `${Math.round(Math.max(8, Math.min(top, window.innerHeight - height - 8)))}px`;
-    } else {
-      el.style.left = '50%';
-      el.style.top = `${Math.round(window.innerHeight - 72)}px`;
-      el.style.transform = 'translateX(-50%)';
-    }
-  };
 
   const handle: ToastHandle = {
     el,
@@ -151,6 +137,37 @@ export function showToast(message: string, options: ToastOptions = {}): ToastHan
         removeEmptyShadowUi();
       }, 220);
     },
+  };
+
+  if (options.closable) {
+    el.classList.add('closable');
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'ff-toast-close';
+    close.setAttribute('aria-label', t('关闭'));
+    close.textContent = '×';
+    close.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      handle.close();
+    });
+    el.append(close);
+  }
+  container.append(el);
+
+  const position = (anchor?: { x: number; y: number }): void => {
+    if (anchor) {
+      const width = el.offsetWidth || 200;
+      const height = el.offsetHeight || 36;
+      const left = Math.max(8, Math.min(anchor.x + 14, window.innerWidth - width - 8));
+      const top = anchor.y > height + 28 ? anchor.y - height - 12 : anchor.y + 18;
+      el.style.left = `${Math.round(left)}px`;
+      el.style.top = `${Math.round(Math.max(8, Math.min(top, window.innerHeight - height - 8)))}px`;
+    } else {
+      el.style.left = '50%';
+      el.style.top = `${Math.round(window.innerHeight - 72)}px`;
+      el.style.transform = 'translateX(-50%)';
+    }
   };
 
   position(options.anchor);

@@ -256,8 +256,27 @@ export const CONTENT_CSS = `
   transition: opacity 0.18s ease;
 }
 .ff-toast.shown { opacity: 1; }
+.ff-toast.closable { pointer-events: auto; }
 .ff-toast .ff-brand-icon { width: 18px; height: 18px; border-radius: 5px; }
 .ff-toast.error { color: var(--ff-danger); }
+.ff-toast-close {
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  margin-left: 2px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ff-t2);
+  font: 500 15px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.ff-toast-close:hover { background: var(--ff-hover); color: var(--ff-t1); }
+.ff-toast-close:focus-visible { outline: 2px solid var(--ff-ink); outline-offset: 1px; }
 .ff-toast-progress {
   position: fixed;
   left: 50%;

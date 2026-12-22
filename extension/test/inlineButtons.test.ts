@@ -1,0 +1,657 @@
+// @vitest-environment jsdom
+/**
+ * 页内一键按钮底座与三站注入回归：
+ * - 共用 Fullfold 原标线稿 SVG / 三态反馈 / X 三主题 / 隔离 Shadow DOM；
+ * - X 操作栏书签左侧、仅当前 article、已保存去重、折叠提示、超时可关闭；
+ * - Unsplash 照片详情与瀑布流卡片；小红书笔记操作栏收藏星标右侧与瀑布流卡片；
+ * - 设置总开关 + 分站开关默认开启、持久化、关闭即刻移除；
+ * - MutationObserver 重渲染 / 虚拟列表不重复注入、每条仅 1 个按钮。
+ */
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  INLINE_BRAND_CREASE_D,
+  INLINE_BRAND_SHEET_D,
+  detectInlineSite,
+  detectInlineTheme,
+  type InlineSite,
+} from '../src/lib/inlineClip';
+import {
+  INLINE_SAVE_ENABLED_KEY,
+  INLINE_SITE_ENABLED_KEYS,
+  SAVE_REQUEST_TIMEOUT_MS,
+  inlineSettingsFrom,
+  inlineSiteEnabled,
+} from '../src/lib/contentSettings';
+import { MSG_INLINE_CAPTURE } from '../src/lib/contentMessages';
+import type { InlineButtonHandle } from '../src/content/inlineButton';
+import {
+  handleInlineStorageChange,
+  installInlineButtons,
+  scanInlineButtons,
+  uninstallInlineButtons,
+} from '../src/content/inlineButtons';
+
+const sent: Array<Record<string, unknown>> = [];
+let stored: Record<string, unknown> = {};
+let sendReply:
+  | Record<string, unknown>
+  | ((message: Record<string, unknown>) => Record<string, unknown> | Promise<Record<string, unknown>>) = {
+  ok: true,
+  outcome: 'saved',
+};
+let sendGate: Promise<void> | null = null;
+
+function installChrome(): void {
+  vi.stubGlobal('chrome', {
+    runtime: {
+      getURL: (path: string) => path,
+      sendMessage: async (message: Record<string, unknown>) => {
+        sent.push(message);
+        if (sendGate) await sendGate;
+        return typeof sendReply === 'function' ? await sendReply(message) : sendReply;
+      },
+      onMessage: { addListener: () => undefined, removeListener: () => undefined },
+    },
+    storage: {
+      local: {
+        get: async (keys?: unknown) => {
+          if (Array.isArray(keys)) {
+            const picked: Record<string, unknown> = {};
+            for (const key of keys) if (key in stored) picked[String(key)] = stored[String(key)];
+            return picked;
+          }
+          return { ...stored };
+        },
+        set: async (values: Record<string, unknown>) => {
+          Object.assign(stored, values);
+        },
+      },
+      onChanged: { addListener: () => undefined, removeListener: () => undefined },
+    },
+  });
+}
+
+function rafPolyfill(): void {
+  vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+    setTimeout(() => cb(Date.now()), 0);
+    return 1;
+  });
+}
+
+function xTweetMarkup(id: string, text: string): string {
+  return `
+    <article data-testid="tweet" id="${id}">
+      <div data-testid="User-Name"><span>Alice</span><span>@alice</span></div>
+      <a href="/alice/status/${id.replace(/[^0-9]/g, '') || '1'}"><time datetime="2026-12-06T09:00:00Z">12月6日</time></a>
+      <div data-testid="tweetText">${text}</div>
+      <div role="group" class="x-actions">
+        <div class="slot"><button data-testid="reply">回复</button></div>
+        <div class="slot"><button data-testid="retweet">转发</button></div>
+        <div class="slot"><button data-testid="like">喜欢</button></div>
+        <div class="slot"><button data-testid="bookmark">书签</button></div>
+        <div class="slot"><button data-testid="share">分享</button></div>
+      </div>
+    </article>`;
+}
+
+function xHome(): void {
+  document.body.innerHTML = `<main data-testid="primaryColumn">
+    ${xTweetMarkup('tweet-100', '第一条推文正文')}
+    ${xTweetMarkup('tweet-200', '第二条推文正文')}
+  </main>`;
+}
+
+function hosts(): HTMLElement[] {
+  return Array.from(document.querySelectorAll<HTMLElement>('[data-fullfold-inline-host]'));
+}
+
+function buttonOf(host: Element): HTMLButtonElement {
+  const btn = host.shadowRoot?.querySelector<HTMLButtonElement>('.ff-inline-btn');
+  if (!btn) throw new Error('missing inline button');
+  return btn;
+}
+
+function shadowToastText(): string {
+  return (
+    document.getElementById('fullfold-content-root')?.shadowRoot?.textContent ?? ''
+  );
+}
+
+function flush(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+beforeEach(() => {
+  sent.length = 0;
+  stored = {};
+  sendReply = { ok: true, outcome: 'saved' };
+  sendGate = null;
+  document.head.innerHTML = '';
+  document.body.innerHTML = '';
+  document.body.className = '';
+  document.body.removeAttribute('style');
+  delete document.documentElement.dataset.theme;
+  installChrome();
+  rafPolyfill();
+});
+
+afterEach(() => {
+  uninstallInlineButtons();
+  document.getElementById('fullfold-content-root')?.remove();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  vi.resetModules();
+  document.head.innerHTML = '';
+  document.body.innerHTML = '';
+  document.body.className = '';
+  document.body.removeAttribute('style');
+  delete document.documentElement.dataset.theme;
+});
+
+describe('共用页内按钮底座', () => {
+  it('使用 Fullfold 正式折角标志单色线稿 SVG，位于隔离 Shadow DOM', async () => {
+    const mod = await import('../src/content/inlineButton');
+    const onClick = vi.fn();
+    const handle: InlineButtonHandle = mod.createInlineButton({
+      site: 'x',
+      kind: 'x-tweet',
+      variant: 'x-action',
+      target: document.body,
+      onClick,
+    });
+    document.body.append(handle.host);
+    expect(handle.host.shadowRoot).not.toBeNull();
+    expect(handle.host.getAttribute('data-fullfold-inline-host')).not.toBeNull();
+    expect(handle.host.getAttribute('data-fullfold-inline')).toBe('x');
+    expect(handle.host.getAttribute('data-ff-state')).toBe('idle');
+    expect(handle.host.getAttribute('data-ff-theme')).toBe('light');
+    const svg = handle.host.shadowRoot!.querySelector('svg.ff-mark');
+    expect(svg?.getAttribute('viewBox')).toBe('56 56 400 400');
+    expect(svg?.querySelector('.ff-sheet')?.getAttribute('d')).toBe(INLINE_BRAND_SHEET_D);
+    expect(svg?.querySelector('.ff-crease')?.getAttribute('d')).toBe(INLINE_BRAND_CREASE_D);
+    // 样式隔离：Shadow DOM 内部带品牌 hover / saved / spinner 规则，页面无法污染。
+    const css = handle.host.shadowRoot!.querySelector('style')?.textContent ?? '';
+    expect(css).toContain('.ff-inline-btn');
+    expect(css).toContain('ff-spin');
+    expect(css).toContain('[data-state="saved"]');
+    expect(css).not.toContain('body.');
+  });
+
+  it('三态反馈 + 主题属性切换 + 不向页面冒泡点击 / 键盘保留原生焦点', async () => {
+    const mod = await import('../src/content/inlineButton');
+    const onClick = vi.fn();
+    const handle = mod.createInlineButton({
+      site: 'x',
+      kind: 'x-tweet',
+      variant: 'x-action',
+      target: document.body,
+      onClick,
+    });
+    document.body.append(handle.host);
+    const btn = buttonOf(handle.host);
+    expect(btn.type).toBe('button');
+    expect(handle.state()).toBe('idle');
+    expect(btn.getAttribute('aria-label')).toContain('剪藏到 Fullfold');
+    expect(btn.querySelector('.ff-spinner')).not.toBeNull();
+
+    handle.setState('busy');
+    expect(handle.state()).toBe('busy');
+    expect(handle.host.getAttribute('data-ff-state')).toBe('busy');
+    expect(btn.getAttribute('aria-label')).toContain('正在保存');
+
+    handle.setState('saved');
+    expect(btn.getAttribute('aria-label')).toContain('已保存到 Fullfold');
+    expect(handle.host.getAttribute('data-ff-state')).toBe('saved');
+
+    handle.setTheme('dim');
+    expect(handle.host.getAttribute('data-ff-theme')).toBe('dim');
+    handle.setTheme('black');
+    expect(handle.host.getAttribute('data-ff-theme')).toBe('black');
+
+    const pageDocClick = vi.fn();
+    document.addEventListener('click', pageDocClick);
+    // 键盘快捷键不应穿透到页面；原生 button 仍可聚焦/回车触发。
+    const pageKeydown = vi.fn();
+    document.addEventListener('keydown', pageKeydown);
+    handle.setState('idle');
+    btn.click();
+    btn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true }));
+    expect(pageDocClick).not.toHaveBeenCalled();
+    expect(pageKeydown).not.toHaveBeenCalled();
+    expect(onClick).toHaveBeenCalledTimes(1);
+    expect(onClick).toHaveBeenCalledWith(handle);
+    expect(btn.tabIndex).toBe(0);
+  });
+
+  it('共用品牌线稿路径与供应商常量来自单一真相源', async () => {
+    const mod = await import('../src/lib/inlineClip');
+    expect(mod.INLINE_BRAND_SHEET_D).toBe(INLINE_BRAND_SHEET_D);
+    expect(mod.INLINE_BRAND_CREASE_D).toBe(INLINE_BRAND_CREASE_D);
+    expect(mod.detectInlineSite('https://x.com/home')).toBe('x');
+    expect(mod.detectInlineSite('https://twitter.com/alice/status/1')).toBe('x');
+    expect(mod.detectInlineSite('https://unsplash.com/photos/x')).toBe('unsplash');
+    expect(mod.detectInlineSite('https://www.xiaohongshu.com/explore/1')).toBe('xiaohongshu');
+    expect(mod.detectInlineSite('https://example.com/')).toBeNull();
+  });
+});
+
+describe('X 推文操作栏注入与点击', () => {
+  it('每条推文仅在书签按钮左侧注入 1 个按钮，点击只标记当前 article', async () => {
+    xHome();
+    await installInlineButtons({ listenStorage: false, url: 'https://x.com/home' });
+    const list = hosts();
+    expect(list).toHaveLength(2);
+    for (const article of Array.from(document.querySelectorAll('article'))) {
+      const group = article.querySelector('.x-actions')!;
+      const bookmarkSlot = article.querySelector('[data-testid="bookmark"]')!.parentElement!;
+      const host = article.querySelector<HTMLElement>('[data-fullfold-inline-host]')!;
+      expect(article.querySelectorAll('[data-fullfold-inline-host]')).toHaveLength(1);
+      expect(Array.from(group.children).indexOf(host)).toBe(
+        Array.from(group.children).indexOf(bookmarkSlot) - 1,
+      );
+      expect(host.nextElementSibling).toBe(bookmarkSlot);
+      expect(buttonOf(host)).not.toBeNull();
+    }
+
+    let marker: Element | null = null;
+    sendReply = () => {
+      marker = document.querySelector('[data-fullfold-inline-target]');
+      return { ok: true, outcome: 'saved' };
+    };
+    const second = document.querySelector<HTMLElement>('#tweet-200')!;
+    const host = second.querySelector<HTMLElement>('[data-fullfold-inline-host]')!;
+    buttonOf(host).click();
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    await vi.waitFor(() => expect(host.getAttribute('data-ff-state')).toBe('saved'));
+    const message = sent[0]!;
+    expect(message.type).toBe(MSG_INLINE_CAPTURE);
+    expect(message.site).toBe('x');
+    expect(message.kind).toBe('x-tweet');
+    expect(typeof message.token).toBe('string');
+    expect(marker).toBe(second);
+    expect(document.querySelector('#tweet-100')!.hasAttribute('data-fullfold-inline-target')).toBe(false);
+    expect(document.querySelector('[data-fullfold-inline-target]')).toBeNull();
+    expect(second.querySelectorAll('[data-fullfold-inline-host]')).toHaveLength(1);
+    expect(shadowToastText()).toContain('已保存到 Fullfold');
+  });
+
+  it('已保存态再次点击提示去重；后台返回 exists 时同样进入已保存态', async () => {
+    xHome();
+    sendReply = { ok: true, outcome: 'exists' };
+    await installInlineButtons({ listenStorage: false, url: 'https://x.com/home' });
+    const host = document.querySelector<HTMLElement>('#tweet-100 [data-fullfold-inline-host]')!;
+    buttonOf(host).click();
+    await vi.waitFor(() => expect(host.getAttribute('data-ff-state')).toBe('saved'));
+    expect(shadowToastText()).toContain('已在库中，未重复保存');
+    expect(sent).toHaveLength(1);
+    buttonOf(host).click();
+    await flush();
+    expect(sent).toHaveLength(1);
+    expect(shadowToastText()).toContain('已在库中，未重复保存');
+  });
+
+  it('折叠提示与超时：错误可关闭、按钮不永久卡在 busy', async () => {
+    xHome();
+    sendReply = {
+      ok: false,
+      outcome: 'failed',
+      detail: '内容已折叠，请点进原帖后一键收全',
+    };
+    await installInlineButtons({ listenStorage: false, url: 'https://x.com/home' });
+    const host = document.querySelector<HTMLElement>('#tweet-100 [data-fullfold-inline-host]')!;
+    buttonOf(host).click();
+    await vi.waitFor(() => expect(shadowToastText()).toContain('内容已折叠，请点进原帖后一键收全'));
+    expect(host.getAttribute('data-ff-state')).toBe('idle');
+    const root = document.getElementById('fullfold-content-root')!.shadowRoot!;
+    const close = root.querySelector<HTMLButtonElement>('.ff-toast-close');
+    expect(close).not.toBeNull();
+    expect(close!.getAttribute('aria-label')).toBe('关闭');
+
+    // 发送永不回包：28s 硬超时退出 busy、给可关闭错误提示，并可重新尝试。
+    vi.useFakeTimers();
+    sendReply = () => new Promise<Record<string, unknown>>(() => undefined);
+    sent.length = 0;
+    buttonOf(host).click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(host.getAttribute('data-ff-state')).toBe('busy');
+    expect(sent).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(SAVE_REQUEST_TIMEOUT_MS);
+    expect(host.getAttribute('data-ff-state')).toBe('idle');
+    expect(shadowToastText()).toContain('超时');
+    expect(root.querySelector('.ff-toast-close')).not.toBeNull();
+  });
+
+  it('自动适配 X 浅色 / Dim / 纯黑三套主题', async () => {
+    xHome();
+    await installInlineButtons({ listenStorage: false, url: 'https://x.com/home' });
+    const host = document.querySelector<HTMLElement>('#tweet-100 [data-fullfold-inline-host]')!;
+    expect(host.getAttribute('data-ff-theme')).toBe('light');
+
+    document.body.className = 'dim';
+    scanInlineButtons();
+    expect(host.getAttribute('data-ff-theme')).toBe('dim');
+
+    document.body.className = 'black';
+    scanInlineButtons();
+    expect(host.getAttribute('data-ff-theme')).toBe('black');
+
+    document.body.className = '';
+    document.body.style.backgroundColor = '#15202b';
+    scanInlineButtons();
+    expect(host.getAttribute('data-ff-theme')).toBe('dim');
+
+    const doc = new DOMParser().parseFromString(
+      '<!doctype html><html><body class="black"></body></html>',
+      'text/html',
+    );
+    expect(detectInlineTheme('x', doc, window)).toBe('black');
+    expect(detectInlineSite('https://x.com/home')).toBe('x');
+  });
+
+  it('MutationObserver 重挂载 / 虚拟列表回收不重复注入，每条仍仅 1 个', async () => {
+    document.body.innerHTML = '<main data-testid="primaryColumn"></main>';
+    await installInlineButtons({ listenStorage: false, url: 'https://x.com/home' });
+    const main = document.querySelector('main')!;
+    // 模拟滚动 50+ 屏：分批插入推文，并反复重写已有推文的操作栏。
+    for (let batch = 0; batch < 5; batch += 1) {
+      for (let i = 0; i < 12; i += 1) {
+        const id = `tweet-${batch * 12 + i + 1}`;
+        main.insertAdjacentHTML('beforeend', xTweetMarkup(id, `第 ${id} 条正文`));
+      }
+      await flush();
+      await flush();
+    }
+    await vi.waitFor(() => {
+      expect(document.querySelectorAll('article')).toHaveLength(60);
+      expect(hosts()).toHaveLength(60);
+    });
+    for (const article of Array.from(document.querySelectorAll('article'))) {
+      expect(article.querySelectorAll('[data-fullfold-inline-host]')).toHaveLength(1);
+    }
+
+    // 模拟 X 虚拟列表复用同一 article 节点但整块重写操作栏。
+    const recycled = document.querySelector<HTMLElement>('article')!;
+    recycled.querySelector('.x-actions')!.remove();
+    recycled.insertAdjacentHTML(
+      'beforeend',
+      `<div role="group" class="x-actions"><div class="slot"><button data-testid="bookmark">书签</button></div></div>`,
+    );
+    await vi.waitFor(() => {
+      const fresh = recycled.querySelectorAll('[data-fullfold-inline-host]');
+      expect(fresh).toHaveLength(1);
+    });
+    // 再额外插入一次相同按钮节点（重复 mutation）也不叠加。
+    await flush();
+    expect(recycled.querySelectorAll('[data-fullfold-inline-host]')).toHaveLength(1);
+    expect(hosts()).toHaveLength(60);
+  });
+});
+
+describe('Unsplash 与小红书注入', () => {
+  it('Unsplash 照片详情页操作区（下载前）与瀑布流悬停角标', async () => {
+    document.body.innerHTML = `
+      <main data-testid="photos-route" id="photo-scope">
+        <div class="tools row">
+          <span class="author">Sam Lee</span>
+          <button data-act="heart">喜欢</button>
+          <button data-act="down" class="download">Download free</button>
+        </div>
+        <img width="4000" height="3000" alt="山"
+          src="https://images.unsplash.com/photo-detail-Bkci_8qcdvQ?w=2000">
+      </main>`;
+    await installInlineButtons({
+      listenStorage: false,
+      url: 'https://unsplash.com/photos/snow-Bkci_8qcdvQ',
+    });
+    const detailHost = hosts()[0]!;
+    expect(detailHost.getAttribute('data-fullfold-inline-kind')).toBe('unsplash-photo');
+    expect(detailHost.parentElement?.classList.contains('tools')).toBe(true);
+    expect(detailHost.nextElementSibling?.classList.contains('download')).toBe(true);
+    expect(detailHost.shadowRoot!.textContent).toContain('收原图');
+    buttonOf(detailHost).click();
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatchObject({ type: MSG_INLINE_CAPTURE, site: 'unsplash', kind: 'unsplash-photo' });
+    await vi.waitFor(() => expect(detailHost.getAttribute('data-ff-state')).toBe('saved'));
+    expect(detailHost.shadowRoot!.textContent).toContain('已保存');
+    expect(shadowToastText()).toContain('已保存无裁切原图');
+
+    uninstallInlineButtons();
+    document.getElementById('fullfold-content-root')?.remove();
+    document.body.innerHTML = `
+      <main>
+        <figure data-testid="asset-grid-masonry-figure" id="fig-a">
+          <a href="/photos/a-9P5xjNzkoGU"><img src="https://images.unsplash.com/photo-a-9P5xjNzkoGU?w=800" alt="A"></a>
+          <figcaption>A</figcaption>
+          <a href="/@alice">Alice</a>
+        </figure>
+        <figure data-testid="asset-grid-masonry-figure" id="fig-b">
+          <a href="/photos/b-ABCDEFGHIJK"><img src="https://images.unsplash.com/photo-b-ABCDEFGHIJK?w=800" alt="B"></a>
+        </figure>
+      </main>`;
+    await installInlineButtons({
+      listenStorage: false,
+      url: 'https://unsplash.com/s/photos/mountain',
+    });
+    const cards = hosts();
+    expect(cards).toHaveLength(2);
+    const cardHost = document.querySelector<HTMLElement>('#fig-a [data-fullfold-inline-host]')!;
+    expect(cardHost.getAttribute('data-fullfold-inline-kind')).toBe('unsplash-card');
+    expect(cardHost.getAttribute('data-ff-visible')).toBe('false');
+    const fig = document.querySelector<HTMLElement>('#fig-a')!;
+    expect(fig.style.position).toBe('relative');
+    fig.dispatchEvent(new MouseEvent('mouseenter'));
+    expect(cardHost.getAttribute('data-ff-visible')).toBe('true');
+    fig.dispatchEvent(new MouseEvent('mouseleave'));
+    expect(cardHost.getAttribute('data-ff-visible')).toBe('false');
+    let markedCard: Element | null = null;
+    sendReply = () => {
+      markedCard = document.querySelector('[data-fullfold-inline-target]');
+      return { ok: true, outcome: 'saved' };
+    };
+    buttonOf(cardHost).click();
+    await vi.waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent[1]).toMatchObject({ type: MSG_INLINE_CAPTURE, site: 'unsplash', kind: 'unsplash-card' });
+    expect(markedCard).toBe(fig);
+  });
+
+  it('小红书详情页收藏星标右侧与瀑布流卡片悬停注入', async () => {
+    const NOTE_ID = '64f1a2b3c4d5e6f708091a2b';
+    document.body.innerHTML = `
+      <div class="note-detail-mask">
+        <div class="note-container" id="note">
+          <div id="detail-title">周末去山里</div>
+          <div id="detail-desc"><span class="note-text">正文</span></div>
+          <div class="row actions">
+            <button data-act="heart" title="喜欢">喜欢</button>
+            <button data-act="star" title="收藏">收藏</button>
+            <button data-act="comment" title="评论">评论</button>
+          </div>
+        </div>
+      </div>`;
+    await installInlineButtons({
+      listenStorage: false,
+      url: `https://www.xiaohongshu.com/explore/${NOTE_ID}`,
+    });
+    const host = hosts()[0]!;
+    expect(host.getAttribute('data-fullfold-inline-kind')).toBe('xhs-note');
+    const star = document.querySelector('[data-act="star"]')!;
+    expect(star.nextElementSibling).toBe(host);
+    expect(host.parentElement?.classList.contains('actions')).toBe(true);
+    let markedNote: Element | null = null;
+    let sentToken = '';
+    sendReply = (message) => {
+      sentToken = String(message.token ?? '');
+      markedNote = document.querySelector('[data-fullfold-inline-target]');
+      return { ok: true, outcome: 'saved' };
+    };
+    buttonOf(host).click();
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatchObject({ type: MSG_INLINE_CAPTURE, site: 'xiaohongshu', kind: 'xhs-note' });
+    expect(sentToken.length).toBeGreaterThan(2);
+    expect(markedNote).toBe(document.querySelector('#note'));
+
+    uninstallInlineButtons();
+    document.getElementById('fullfold-content-root')?.remove();
+    document.body.innerHTML = `
+      <div class="feeds-container">
+        <section class="note-item" id="card-a">
+          <a class="cover" href="/explore/${NOTE_ID}"><img src="https://sns-webpic-qc.xhscdn.com/a.jpg" alt="A"></a>
+          <div class="title">卡片 A</div>
+        </section>
+        <section class="note-item" id="card-b">
+          <a class="cover" href="/explore/bbbbbbbbbbbbbbbbbbbbbbbb"><img src="https://sns-webpic-qc.xhscdn.com/b.jpg" alt="B"></a>
+          <div class="title">卡片 B</div>
+        </section>
+      </div>`;
+    await installInlineButtons({
+      listenStorage: false,
+      url: 'https://www.xiaohongshu.com/explore',
+    });
+    expect(hosts()).toHaveLength(2);
+    const cardHost = document.querySelector<HTMLElement>('#card-a [data-fullfold-inline-host]')!;
+    expect(cardHost.getAttribute('data-fullfold-inline-kind')).toBe('xhs-card');
+    const card = document.querySelector<HTMLElement>('#card-a')!;
+    card.dispatchEvent(new MouseEvent('mouseenter'));
+    expect(cardHost.getAttribute('data-ff-visible')).toBe('true');
+    let markedCard: Element | null = null;
+    sendReply = () => {
+      markedCard = document.querySelector('[data-fullfold-inline-target]');
+      return { ok: true, outcome: 'saved' };
+    };
+    buttonOf(cardHost).click();
+    await vi.waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent[1]).toMatchObject({ type: MSG_INLINE_CAPTURE, site: 'xiaohongshu', kind: 'xhs-card' });
+    expect(markedCard).toBe(card);
+  });
+});
+
+describe('页内一键按钮设置开关', () => {
+  it('默认总开关与三站开关开启；单站关闭可独立判定', () => {
+    const defaults = inlineSettingsFrom({});
+    expect(defaults).toEqual({
+      enabled: true,
+      sites: { x: true, unsplash: true, xiaohongshu: true },
+    });
+    expect(inlineSiteEnabled(defaults, 'x')).toBe(true);
+    const offX = inlineSettingsFrom({ [INLINE_SITE_ENABLED_KEYS.x]: false });
+    expect(offX.enabled).toBe(true);
+    expect(inlineSiteEnabled(offX, 'x')).toBe(false);
+    expect(inlineSiteEnabled(offX, 'unsplash')).toBe(true);
+    expect(inlineSiteEnabled(offX, 'xiaohongshu')).toBe(true);
+    const offAll = inlineSettingsFrom({ [INLINE_SAVE_ENABLED_KEY]: false });
+    expect(offAll.enabled).toBe(false);
+    expect(inlineSiteEnabled(offAll, 'x')).toBe(false);
+    expect(inlineSettingsFrom({ [INLINE_SITE_ENABLED_KEYS.x]: false, [INLINE_SITE_ENABLED_KEYS.unsplash]: false }).sites).toEqual({
+      x: false,
+      unsplash: false,
+      xiaohongshu: true,
+    });
+  });
+
+  it('总开关关闭立即移除已注入 DOM，重开立即恢复；分站关闭只移除对应站点', async () => {
+    xHome();
+    await installInlineButtons({ listenStorage: false, url: 'https://x.com/home' });
+    expect(hosts()).toHaveLength(2);
+
+    handleInlineStorageChange(
+      { [INLINE_SAVE_ENABLED_KEY]: { oldValue: true, newValue: false } },
+      'local',
+    );
+    expect(hosts()).toHaveLength(0);
+    expect(document.querySelectorAll('[data-fullfold-inline-target]')).toHaveLength(0);
+
+    handleInlineStorageChange(
+      { [INLINE_SAVE_ENABLED_KEY]: { oldValue: false, newValue: true } },
+      'local',
+    );
+    await vi.waitFor(() => expect(hosts()).toHaveLength(2));
+
+    handleInlineStorageChange(
+      { [INLINE_SITE_ENABLED_KEYS.x]: { oldValue: true, newValue: false } },
+      'local',
+    );
+    expect(hosts()).toHaveLength(0);
+
+    handleInlineStorageChange(
+      { [INLINE_SITE_ENABLED_KEYS.x]: { oldValue: false, newValue: true } },
+      'local',
+    );
+    await vi.waitFor(() => expect(hosts()).toHaveLength(2));
+  });
+
+  it('分站开关隔离：X 关闭不影响 Unsplash 与小红书', async () => {
+    const start = async (site: InlineSite, url: string) => {
+      uninstallInlineButtons();
+      document.getElementById('fullfold-content-root')?.remove();
+      document.body.innerHTML =
+        site === 'unsplash'
+          ? `<figure data-testid="asset-grid-masonry-figure"><a href="/photos/a-9P5xjNzkoGU"><img src="https://images.unsplash.com/photo-a?w=800"></a></figure>`
+          : `<div class="feeds-container"><section class="note-item"><a href="/explore/64f1a2b3c4d5e6f708091a2b"><img src="https://sns-webpic-qc.xhscdn.com/a.jpg"></a></section></div>`;
+      await installInlineButtons({ listenStorage: false, url });
+      expect(hosts()).toHaveLength(1);
+    };
+    // 持久化的分站设置：X 关闭但 Unsplash 仍开启。
+    stored[INLINE_SITE_ENABLED_KEYS.x] = false;
+    handleInlineStorageChange(
+      { [INLINE_SITE_ENABLED_KEYS.x]: { oldValue: true, newValue: false } },
+      'local',
+    );
+    await start('unsplash', 'https://unsplash.com/s/photos/mountain');
+    // 悬停/操作区按钮由新页面安装读取持久化设置后注入。
+    expect(document.querySelector('[data-fullfold-inline-host]')?.getAttribute('data-fullfold-inline')).toBe(
+      'unsplash',
+    );
+    handleInlineStorageChange(
+      { [INLINE_SITE_ENABLED_KEYS.unsplash]: { oldValue: true, newValue: false } },
+      'local',
+    );
+    expect(hosts()).toHaveLength(0);
+    // 新页面安装同样读取持久化设置：x/unsplash 关闭，xiaohongshu 仍默认开启。
+    stored[INLINE_SITE_ENABLED_KEYS.unsplash] = false;
+    await start('xiaohongshu', 'https://www.xiaohongshu.com/explore');
+    expect(hosts()).toHaveLength(1);
+    expect(document.querySelector('[data-fullfold-inline-host]')?.getAttribute('data-fullfold-inline')).toBe(
+      'xiaohongshu',
+    );
+  });
+
+  it('popup 设置抽屉包含总开关与 X / Unsplash / 小红书分站开关', () => {
+    const root = existsSync(resolve(process.cwd(), 'public/_locales'))
+      ? process.cwd()
+      : resolve(process.cwd(), 'extension');
+    const html = readFileSync(resolve(root, 'popup.html'), 'utf8');
+    const drawer = html.slice(html.indexOf('id="settings-drawer"'));
+    for (const id of [
+      'inline-save-toggle',
+      'inline-save-x-toggle',
+      'inline-save-unsplash-toggle',
+      'inline-save-xiaohongshu-toggle',
+    ]) {
+      const match = drawer.match(new RegExp(`<button[^>]*id="${id}"[^>]*>`));
+      expect(match, `缺少 ${id}`).not.toBeNull();
+      expect(match![0]).toContain('role="switch"');
+      expect(match![0]).toContain('aria-checked="true"');
+    }
+    expect(drawer).toContain('页内一键按钮');
+    expect(drawer).toContain('X 推文');
+    expect(drawer).toContain('Unsplash 照片');
+    expect(drawer).toContain('小红书笔记');
+    const manifest = JSON.parse(readFileSync(resolve(root, 'public/manifest.json'), 'utf8')) as {
+      permissions: string[];
+    };
+    expect(manifest.permissions).toEqual([
+      'contextMenus',
+      'activeTab',
+      'scripting',
+      'storage',
+      'cookies',
+      'declarativeNetRequest',
+      'alarms',
+      'notifications',
+      'clipboardWrite',
+    ]);
+  });
+});

@@ -1,0 +1,937 @@
+/**
+ * 页内一键按钮三站注入引擎（X / Unsplash / 小红书共用底座）：
+ * - 每个站点按 URL 路由，MutationObserver + 弱映射标记保证每条推文/每张卡片只有一个按钮；
+ * - X 注入到书签按钮左侧，Unsplash/小红书注入详情操作区与瀑布流悬停角标；
+ * - 设置总开关 + 分站开关变更后立即移除/恢复 DOM，无需刷新页面；
+ * - 点击只标记当前目标节点并交后台定向提取，超时/失败/折叠提示可关闭不卡死。
+ */
+import { t } from '../lib/i18n';
+import {
+  cardDomKey,
+  detectInlineSite,
+  detectInlineTheme,
+  inlineVariantFor,
+  xTweetDomKey,
+  type InlineButtonState,
+  type InlineCaptureKind,
+  type InlineSite,
+} from '../lib/inlineClip';
+import {
+  INLINE_SETTING_KEYS,
+  SAVE_REQUEST_TIMEOUT_MS,
+  inlineSettingsFrom,
+  inlineSiteEnabled,
+  type InlineSettings,
+} from '../lib/contentSettings';
+import { MSG_INLINE_CAPTURE, type ActionResult } from '../lib/contentMessages';
+import { withHardTimeout } from '../lib/timeout';
+import { classifyCaptureError } from '../lib/captureThrottle';
+import { createInlineButton, type InlineButtonHandle } from './inlineButton';
+import { showToast } from './ui';
+
+export interface InstallInlineOptions {
+  /** 是否自行监听 chrome.storage.onChanged（content/index 统一总线时传 false）。 */
+  listenStorage?: boolean;
+  /** 测试/特殊环境覆盖页面地址；缺省读取 location.href。 */
+  url?: string;
+}
+
+type StorageChangeLike = { oldValue?: unknown; newValue?: unknown } | undefined;
+
+const X_QUOTE_SELECTOR = '[data-testid="quoteTweet"], [data-testid*="quote" i]';
+const X_SIDEBAR_SELECTOR =
+  'aside, header, footer, [role="complementary"], [role="navigation"], ' +
+  '[data-testid="sidebarColumn"], [data-testid*="sidebar" i]';
+const X_TRANSLATION_SELECTOR =
+  '.immersive-translate-target-wrapper, .immersive-translate-target-translation-block-wrapper, ' +
+  '[data-immersive-translate-translation-element-mark="1"]';
+const X_BOOKMARK_SELECTORS = [
+  '[data-testid="bookmark"]',
+  '[data-testid="removeBookmark"]',
+  'button[aria-label="Bookmark"]',
+  'button[aria-label="Remove Bookmark"]',
+  '[role="button"][aria-label="Bookmark"]',
+  '[role="button"][aria-label="Remove Bookmark"]',
+  'button[aria-label="书签"]',
+  'button[aria-label="取消书签"]',
+  '[role="button"][aria-label="书签"]',
+];
+const X_UNSPLASH_CARD_SELECTOR = 'figure';
+const XHS_CARD_SELECTOR =
+  '.feeds-container .note-item, .feeds-page .note-item, section.note-item, .note-item, .note-card, .masonry-item';
+const XHS_FAVORITE_SELECTORS = [
+  '.interact-container .collect-wrapper',
+  '.engage-bar .collect-wrapper',
+  '.actions [title="收藏"]',
+  '.actions [aria-label*="收藏"]',
+  '.actions [data-act="star"]',
+  '.collect-wrapper',
+  '[title="收藏"]',
+  '[aria-label*="收藏"]',
+  '[aria-label*="Collect" i]',
+  '[data-testid*="collect" i]',
+];
+const XHS_ACTION_BAR_SELECTORS = [
+  '.interact-container',
+  '.engage-bar',
+  '.actions',
+  '.bottom-container .buttons',
+  '[class*="interact-container"]',
+];
+
+let installed = false;
+let initialUrl: string | null = null;
+let listeningStorage = false;
+let rawSettings: Record<string, unknown> = {};
+let settings: InlineSettings = inlineSettingsFrom({});
+let childObserver: MutationObserver | null = null;
+let themeObserver: MutationObserver | null = null;
+let scanScheduled = false;
+let scanTimer: ReturnType<typeof setTimeout> | null = null;
+let tokenSeq = 0;
+
+const targetHandles = new WeakMap<Element, InlineButtonHandle>();
+const liveHandles = new Set<InlineButtonHandle>();
+const handleKeys = new WeakMap<InlineButtonHandle, string>();
+const handleCleanups = new WeakMap<InlineButtonHandle, () => void>();
+
+function currentUrl(): string {
+  if (initialUrl) return initialUrl;
+  try {
+    return typeof location !== 'undefined' ? location.href : '';
+  } catch {
+    return '';
+  }
+}
+
+function currentSite(): InlineSite | null {
+  return detectInlineSite(currentUrl());
+}
+
+function currentTheme(site: InlineSite) {
+  return detectInlineTheme(site, document, typeof window !== 'undefined' ? window : undefined);
+}
+
+function disposeHandle(handle: InlineButtonHandle): void {
+  targetHandles.delete(handle.target);
+  liveHandles.delete(handle);
+  const cleanup = handleCleanups.get(handle);
+  if (cleanup) {
+    try {
+      cleanup();
+    } catch {
+      // 清理失败不影响移除按钮。
+    }
+    handleCleanups.delete(handle);
+  }
+  handleKeys.delete(handle);
+  handle.destroy();
+}
+
+function removeOrphanHosts(): void {
+  for (const host of Array.from(document.querySelectorAll('[data-fullfold-inline-host]'))) {
+    host.remove();
+  }
+  for (const card of Array.from(
+    document.querySelectorAll<HTMLElement>('[data-fullfold-inline-card]'),
+  )) {
+    card.style.position = card.getAttribute('data-fullfold-inline-prev-pos') ?? '';
+    card.removeAttribute('data-fullfold-inline-card');
+    card.removeAttribute('data-fullfold-inline-prev-pos');
+  }
+}
+
+function removeAllHandles(): void {
+  for (const handle of Array.from(liveHandles)) disposeHandle(handle);
+  removeOrphanHosts();
+}
+
+function refreshThemes(): void {
+  if (!installed) return;
+  const site = currentSite();
+  if (!site) return;
+  const theme = currentTheme(site);
+  for (const handle of liveHandles) {
+    if (handle.site === site) handle.setTheme(theme);
+  }
+}
+
+function scheduleScan(): void {
+  if (!installed || scanScheduled) return;
+  scanScheduled = true;
+  const run = (): void => {
+    scanScheduled = false;
+    scanTimer = null;
+    if (!installed) return;
+    scanNow();
+  };
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(run);
+  } else {
+    scanTimer = setTimeout(run, 0);
+  }
+}
+
+function mutationRelevant(record: MutationRecord, site: InlineSite): boolean {
+  if (record.type !== 'childList') return false;
+  const added = Array.from(record.addedNodes);
+  const removed = Array.from(record.removedNodes);
+  const nodes = [...added, ...removed];
+  if (nodes.length === 0) return false;
+  const isHostNode = (node: Node): boolean =>
+    node.nodeType === 1 &&
+    ((node as Element).matches('[data-fullfold-inline-host]') ||
+      Boolean((node as Element).querySelector('[data-fullfold-inline-host]')));
+  // 自己的按钮插入不触发重扫；按钮被页面移除时必须重扫补回。
+  if (removed.some(isHostNode)) return true;
+  const external = nodes.filter((node) => node.nodeType === 1 && !isHostNode(node));
+  if (external.length === 0) return false;
+  const targetEl = record.target.nodeType === 1 ? (record.target as Element) : null;
+  for (const node of external) {
+    const el = node as Element;
+    if (site === 'x') {
+      if (el.closest(X_SIDEBAR_SELECTOR)) continue;
+      if (
+        el.matches('article, [role="article"], [data-testid="tweet"], [data-testid="bookmark"], [role="group"]') ||
+        el.querySelector('article, [role="article"], [data-testid="tweet"], [data-testid="bookmark"]') ||
+        targetEl?.closest('article, [role="article"], [data-testid="tweet"]')
+      ) {
+        return true;
+      }
+    } else if (site === 'unsplash') {
+      if (
+        el.matches('figure, main, [role="dialog"], [data-testid="photos-route"]') ||
+        el.querySelector('figure, [data-testid="photos-route"]') ||
+        targetEl?.closest('figure, main, [role="dialog"], [data-testid="photos-route"]')
+      ) {
+        return true;
+      }
+    } else if (
+      el.matches(
+        '.note-item, .note-container, .feeds-container, .note-detail-mask, #noteContainer, .actions, .interact-container',
+      ) ||
+      el.querySelector(
+        '.note-item, .note-container, .note-detail-mask, .actions, .interact-container, #noteContainer',
+      ) ||
+      targetEl?.closest(
+        '.note-item, .note-container, .feeds-container, .note-detail-mask, #noteContainer, .actions, .interact-container',
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function ensureObservers(): void {
+  if (typeof MutationObserver === 'undefined') return;
+  const site = currentSite();
+  if (!site) return;
+  if (!childObserver) {
+    childObserver = new MutationObserver((records) => {
+      if (!installed) return;
+      const s = currentSite();
+      if (!s) return;
+      if (records.some((record) => mutationRelevant(record, s))) scheduleScan();
+    });
+    childObserver.observe(document.documentElement ?? document, {
+      childList: true,
+      subtree: true,
+    });
+  }
+  if (!themeObserver) {
+    themeObserver = new MutationObserver(() => refreshThemes());
+    const attrOpts: MutationObserverInit = {
+      attributes: true,
+      attributeFilter: ['class', 'style', 'data-theme'],
+    };
+    if (document.documentElement) themeObserver.observe(document.documentElement, attrOpts);
+    if (document.body) themeObserver.observe(document.body, attrOpts);
+  }
+}
+
+function stopObservers(): void {
+  childObserver?.disconnect();
+  childObserver = null;
+  themeObserver?.disconnect();
+  themeObserver = null;
+  scanScheduled = false;
+  if (scanTimer !== null) {
+    clearTimeout(scanTimer);
+    scanTimer = null;
+  }
+}
+
+function applySettingsSync(): void {
+  if (!installed) return;
+  const site = currentSite();
+  if (!site || !inlineSiteEnabled(settings, site)) {
+    removeAllHandles();
+    stopObservers();
+    return;
+  }
+  ensureObservers();
+  scanNow();
+}
+
+/** 设置变更回写（content/index 统一总线或单测直接调用）；同步移除/恢复已注入 DOM。 */
+export function handleInlineStorageChange(
+  changes: Record<string, StorageChangeLike>,
+  area = 'local',
+): void {
+  if (area !== 'local') return;
+  let touched = false;
+  for (const key of INLINE_SETTING_KEYS) {
+    if (!(key in changes)) continue;
+    rawSettings[key] = changes[key]?.newValue;
+    touched = true;
+  }
+  if (!touched) return;
+  settings = inlineSettingsFrom(rawSettings);
+  if (installed) applySettingsSync();
+}
+
+function onStorageChanged(
+  changes: Record<string, chrome.storage.StorageChange>,
+  area: string,
+): void {
+  handleInlineStorageChange(changes as Record<string, StorageChangeLike>, area);
+}
+
+function pruneHandles(): void {
+  for (const handle of Array.from(liveHandles)) {
+    if (!handle.host.isConnected || !handle.target.isConnected) {
+      disposeHandle(handle);
+    }
+  }
+}
+
+function registerHandle(
+  handle: InlineButtonHandle,
+  key: string,
+  cleanup?: () => void,
+): void {
+  targetHandles.set(handle.target, handle);
+  liveHandles.add(handle);
+  handleKeys.set(handle, key);
+  if (cleanup) handleCleanups.set(handle, cleanup);
+  // 鼠标/键盘焦点进入时即时刷新主题，避免切换主题后立刻悬停仍是旧色。
+  const updateTheme = (): void => handle.setTheme(currentTheme(handle.site));
+  handle.host.addEventListener('pointerenter', updateTheme);
+  handle.host.addEventListener('focusin', updateTheme);
+}
+
+function removeStrayHostsIn(root: Element, keep?: Element): void {
+  for (const host of Array.from(root.querySelectorAll('[data-fullfold-inline-host]'))) {
+    if (host !== keep) host.remove();
+  }
+}
+
+function savedToastFor(site: InlineSite): string {
+  if (site === 'x') return t('已保存到 Fullfold');
+  if (site === 'unsplash') return t('已保存无裁切原图');
+  return t('已剪藏到 Fullfold');
+}
+
+function errorToastDetail(result: ActionResult): string {
+  if (result.detail) return result.detail;
+  if (result.message) return result.message;
+  if (result.outcome === 'unknown') return t('桌面端没有确认保存结果，请稍后重试。');
+  return t('保存失败，请重试');
+}
+
+async function triggerInlineCapture(handle: InlineButtonHandle): Promise<void> {
+  if (handle.state() === 'busy') return;
+  if (handle.state() === 'saved') {
+    showToast(t('已在库中，未重复保存'), { durationMs: 2400 });
+    return;
+  }
+  const target = handle.target;
+  if (!target.isConnected) {
+    showToast(t('页面内容已变化，请刷新页面后重试。'), {
+      error: true,
+      durationMs: 4800,
+      closable: true,
+    });
+    return;
+  }
+  const token = `ff-${Date.now().toString(36)}-${(++tokenSeq).toString(36)}`;
+  target.setAttribute('data-fullfold-inline-target', token);
+  handle.setState('busy');
+  handle.setVisible(true);
+  handle.setTheme(currentTheme(handle.site));
+  let keepBusyOnCorner = false;
+  try {
+    const sent = await withHardTimeout<ActionResult | undefined>(
+      () =>
+        chrome.runtime.sendMessage({
+          type: MSG_INLINE_CAPTURE,
+          site: handle.site,
+          kind: handle.kind,
+          token,
+          pageUrl: currentUrl(),
+          pageTitle: document.title,
+        }) as Promise<ActionResult | undefined>,
+      SAVE_REQUEST_TIMEOUT_MS,
+    );
+    if (sent.timedOut) {
+      handle.setState('idle');
+      showToast(t('这次保存等待超时，桌面端可能正忙。稍等几秒后可以重试。'), {
+        error: true,
+        durationMs: 4800,
+        closable: true,
+      });
+      return;
+    }
+    const result = sent.value;
+    if (!result || typeof result !== 'object') {
+      handle.setState('idle');
+      showToast(t('保存失败，请重试'), { error: true, durationMs: 4800, closable: true });
+      return;
+    }
+    if (result.ok && (result.outcome === 'saved' || result.outcome === 'exists')) {
+      handle.setState('saved');
+      if (handle.variant === 'corner') {
+        // 已保存态短暂保持可见，再回落为悬停显示。
+        keepBusyOnCorner = true;
+        setTimeout(() => {
+          if (handle.state() === 'saved' && handle.host.isConnected) handle.setVisible(false);
+        }, 1600);
+      }
+      if (result.outcome === 'exists') {
+        showToast(t('已在库中，未重复保存'), { durationMs: 2600 });
+      } else {
+        const extra = result.degraded && result.note ? ` ${result.note}` : '';
+        showToast(`${savedToastFor(handle.site)}${extra}`, { durationMs: 2600 });
+      }
+      return;
+    }
+    if (result.ok && result.outcome === 'queued') {
+      handle.setState('idle');
+      showToast(t('已暂存，打开 Fullfold 后自动存入'), {
+        durationMs: 3200,
+        closable: true,
+      });
+      return;
+    }
+    handle.setState('idle');
+    showToast(errorToastDetail(result), { error: true, durationMs: 4800, closable: true });
+  } catch (error) {
+    handle.setState('idle');
+    const kind = classifyCaptureError(error);
+    const message =
+      kind === 'context'
+        ? t('插件刚更新或重载过，请刷新页面后重试。')
+        : kind === 'port-closed'
+          ? t('与后台的连接中断，请稍后重试；若仍失败请刷新页面。')
+          : t('保存失败，请重试');
+    showToast(message, { error: true, durationMs: 4800, closable: true });
+  } finally {
+    if (target.getAttribute('data-fullfold-inline-target') === token) {
+      target.removeAttribute('data-fullfold-inline-target');
+    }
+    if (handle.state() === 'busy') handle.setState('idle');
+    if (!keepBusyOnCorner && handle.host.isConnected && handle.host.getAttribute('data-fullfold-inline-kind')?.endsWith('-card')) {
+      // 悬停移开后由卡片监听决定；错误/取消时若指针已离开，下一帧隐藏。
+      if (!handle.host.parentElement?.matches(':hover')) handle.setVisible(false);
+    }
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* X                                                                   */
+/* ------------------------------------------------------------------ */
+
+function findXTweetElements(doc: Document): Element[] {
+  const root =
+    doc.querySelector('[data-testid="primaryColumn"]') ??
+    doc.querySelector('[class*="timeline-max-width"]') ??
+    doc.querySelector('main') ??
+    doc;
+  const primary = Array.from(
+    root.querySelectorAll('[data-testid="tweet"], [role="article"], article'),
+  );
+  const raw =
+    primary.length > 0
+      ? primary
+      : Array.from(root.querySelectorAll('[data-navigation-stop]'));
+  const candidates = raw.filter((el) => {
+    if (el.closest(X_SIDEBAR_SELECTOR) || el.closest(X_TRANSLATION_SELECTOR)) return false;
+    if (!el.querySelector('[data-testid="tweetText"], [data-testid="User-Name"], time[datetime], a[href*="/status/"]')) {
+      return false;
+    }
+    return true;
+  });
+  return candidates.filter(
+    (el) => !candidates.some((other) => other !== el && other.contains(el)),
+  );
+}
+
+function findXBookmark(article: Element): Element | null {
+  for (const selector of X_BOOKMARK_SELECTORS) {
+    for (const el of Array.from(article.querySelectorAll(selector))) {
+      const quote = el.closest(X_QUOTE_SELECTOR);
+      if (quote && article.contains(quote)) continue;
+      return el;
+    }
+  }
+  return null;
+}
+
+function xBookmarkSlot(group: Element | null, article: Element, bookmark: Element): Element {
+  if (group && article.contains(group) && bookmark !== group) {
+    let slot: Element = bookmark;
+    while (slot.parentElement && slot.parentElement !== group) slot = slot.parentElement;
+    if (slot.parentElement === group) return slot;
+  }
+  return bookmark;
+}
+
+function createXHandle(article: Element, bookmark: Element): void {
+  const site: InlineSite = 'x';
+  const kind: InlineCaptureKind = 'x-tweet';
+  const handle = createInlineButton({
+    site,
+    kind,
+    variant: inlineVariantFor(site, kind),
+    target: article,
+    theme: currentTheme(site),
+    onClick: (h) => triggerInlineCapture(h),
+  });
+  const group = bookmark.closest('[role="group"]');
+  const slot = xBookmarkSlot(group, article, bookmark);
+  const parent = slot.parentElement;
+  if (parent) parent.insertBefore(handle.host, slot);
+  else article.append(handle.host);
+  registerHandle(handle, xTweetDomKey(article, currentUrl()));
+}
+
+function scanX(): void {
+  const theme = currentTheme('x');
+  for (const article of findXTweetElements(document)) {
+    const bookmark = findXBookmark(article);
+    if (!bookmark) continue;
+    const existing = targetHandles.get(article);
+    if (existing && existing.host.isConnected) {
+      removeStrayHostsIn(article, existing.host);
+      const slot = xBookmarkSlot(bookmark.closest('[role="group"]'), article, bookmark);
+      if (slot.parentElement && existing.host.nextElementSibling !== slot) {
+        slot.parentElement.insertBefore(existing.host, slot);
+      } else if (!slot.parentElement && existing.host.parentElement !== article) {
+        article.append(existing.host);
+      }
+      const key = xTweetDomKey(article, currentUrl());
+      if (handleKeys.get(existing) !== key) {
+        existing.setState('idle');
+        handleKeys.set(existing, key);
+      }
+      existing.setTheme(theme);
+      continue;
+    }
+    if (existing) disposeHandle(existing);
+    removeStrayHostsIn(article);
+    createXHandle(article, bookmark);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Unsplash                                                            */
+/* ------------------------------------------------------------------ */
+
+function unsplashUrlKind(url: string): 'photo' | 'gallery' | null {
+  try {
+    const u = new URL(url);
+    if (!/(^|\.)unsplash\.com$/i.test(u.hostname)) return null;
+    if (/\/s\/photos\//i.test(u.pathname) || /^\/t\//i.test(u.pathname) || /\/@[^/]+/.test(u.pathname) || /\/collections\//i.test(u.pathname)) {
+      return 'gallery';
+    }
+    if (/^\/photos\/[^/]+/i.test(u.pathname) || /^\/premium_photo\//i.test(u.pathname)) {
+      return 'photo';
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function hasUnsplashImage(root: Element): boolean {
+  return Array.from(root.querySelectorAll('img')).some((img) =>
+    /images\.unsplash\.com|plus\.unsplash\.com/i.test(
+      `${img.getAttribute('src') ?? ''} ${img.getAttribute('srcset') ?? ''}`,
+    ),
+  );
+}
+
+function unsplashPhotoScope(doc: Document): Element | null {
+  for (const modal of Array.from(
+    doc.querySelectorAll('[data-testid="photo-modal"], [role="dialog"]'),
+  )) {
+    if (hasUnsplashImage(modal)) return modal;
+  }
+  const route = doc.querySelector('[data-testid="photos-route"]');
+  if (route) return route;
+  const main = doc.querySelector('main');
+  if (main && hasUnsplashImage(main)) return main;
+  return doc.body;
+}
+
+function findUnsplashDownloadAnchor(scope: Element): Element | null {
+  const selectors = [
+    'button[data-act="down"]',
+    'button.download',
+    'button[title*="Download" i]',
+    'a[href*="/download"]',
+    '[data-testid*="download" i]',
+  ];
+  for (const selector of selectors) {
+    const found = Array.from(scope.querySelectorAll(selector)).find(
+      (el) => !el.closest('header [role="navigation"]'),
+    );
+    if (found) return found;
+  }
+  return null;
+}
+
+function ensureCardRelative(card: Element): void {
+  const el = card as HTMLElement;
+  let position = '';
+  try {
+    position = typeof window !== 'undefined' ? window.getComputedStyle(card).position : '';
+  } catch {
+    position = '';
+  }
+  if (position && position !== 'static') return;
+  if (el.style.position && el.style.position !== 'static') return;
+  if (card.hasAttribute('data-fullfold-inline-card')) return;
+  card.setAttribute('data-fullfold-inline-card', '1');
+  card.setAttribute('data-fullfold-inline-prev-pos', el.style.position || '');
+  el.style.position = 'relative';
+}
+
+function isUnsplashCardFigure(fig: Element): boolean {
+  if (fig.closest('header, nav, footer')) return false;
+  if (
+    fig.closest(
+      '[data-testid*="sponsored"], [data-testid*="related"], [class*="sponsored"], [data-testid="photo-modal"]',
+    )
+  ) {
+    return false;
+  }
+  if (!fig.querySelector('a[href*="/photos/"]')) return false;
+  return Array.from(fig.querySelectorAll('img')).some((img) => {
+    const raw = `${img.getAttribute('src') ?? ''} ${img.getAttribute('srcset') ?? ''} ${img.getAttribute('data-src') ?? ''}`;
+    return /images\.unsplash\.com|plus\.unsplash\.com/i.test(raw) && !/profile-/i.test(raw);
+  });
+}
+
+function attachCornerBehaviour(handle: InlineButtonHandle, card: Element): () => void {
+  handle.setVisible(false);
+  let hovered = false;
+  const show = (): void => {
+    hovered = true;
+    handle.setVisible(true);
+  };
+  const hide = (): void => {
+    hovered = false;
+    if (handle.state() !== 'busy') handle.setVisible(false);
+  };
+  const onFocusIn = (): void => handle.setVisible(true);
+  const onFocusOut = (event: Event): void => {
+    const next = (event as FocusEvent).relatedTarget as Node | null;
+    if (!next || !card.contains(next)) {
+      if (handle.state() !== 'busy') handle.setVisible(false);
+    }
+  };
+  const onButtonFocus = (): void => handle.setVisible(true);
+  const onButtonBlur = (): void => {
+    if (!hovered && handle.state() !== 'busy') handle.setVisible(false);
+  };
+  card.addEventListener('mouseenter', show);
+  card.addEventListener('pointerenter', show);
+  card.addEventListener('mouseleave', hide);
+  card.addEventListener('pointerleave', hide);
+  card.addEventListener('focusin', onFocusIn);
+  card.addEventListener('focusout', onFocusOut);
+  handle.button.addEventListener('focus', onButtonFocus);
+  handle.button.addEventListener('blur', onButtonBlur);
+  return () => {
+    card.removeEventListener('mouseenter', show);
+    card.removeEventListener('pointerenter', show);
+    card.removeEventListener('mouseleave', hide);
+    card.removeEventListener('pointerleave', hide);
+    card.removeEventListener('focusin', onFocusIn);
+    card.removeEventListener('focusout', onFocusOut);
+    handle.button.removeEventListener('focus', onButtonFocus);
+    handle.button.removeEventListener('blur', onButtonBlur);
+    if (card.hasAttribute('data-fullfold-inline-card')) {
+      (card as HTMLElement).style.position =
+        card.getAttribute('data-fullfold-inline-prev-pos') ?? '';
+      card.removeAttribute('data-fullfold-inline-card');
+      card.removeAttribute('data-fullfold-inline-prev-pos');
+    }
+  };
+}
+
+function createCornerHandle(
+  target: Element,
+  site: InlineSite,
+  kind: InlineCaptureKind,
+  key: string,
+): void {
+  const handle = createInlineButton({
+    site,
+    kind,
+    variant: inlineVariantFor(site, kind),
+    target,
+    theme: currentTheme(site),
+    onClick: (h) => triggerInlineCapture(h),
+  });
+  ensureCardRelative(target);
+  target.insertBefore(handle.host, target.firstChild);
+  const cleanup = attachCornerBehaviour(handle, target);
+  registerHandle(handle, key, cleanup);
+}
+
+function createUnsplashDetailHandle(scope: Element, anchor: Element | null): void {
+  const site: InlineSite = 'unsplash';
+  const kind: InlineCaptureKind = 'unsplash-photo';
+  const handle = createInlineButton({
+    site,
+    kind,
+    variant: inlineVariantFor(site, kind),
+    target: scope,
+    theme: currentTheme(site),
+    onClick: (h) => triggerInlineCapture(h),
+  });
+  if (anchor?.parentElement) {
+    anchor.parentElement.insertBefore(handle.host, anchor);
+  } else {
+    const container = scope.querySelector('.tools, [data-testid="photo-actions"], header');
+    if (container) container.append(handle.host);
+    else if (scope.firstChild) scope.insertBefore(handle.host, scope.firstChild);
+    else scope.append(handle.host);
+  }
+  registerHandle(handle, `photo:${currentUrl().split('#')[0]}`);
+}
+
+function scanUnsplash(): void {
+  const kind = unsplashUrlKind(currentUrl());
+  if (!kind) return;
+  const theme = currentTheme('unsplash');
+  if (kind === 'photo') {
+    const scope = unsplashPhotoScope(document);
+    if (!scope) return;
+    const existing = targetHandles.get(scope);
+    if (existing && existing.host.isConnected) {
+      removeStrayHostsIn(scope, existing.host);
+      existing.setTheme(theme);
+    } else {
+      if (existing) disposeHandle(existing);
+      removeStrayHostsIn(scope);
+      createUnsplashDetailHandle(scope, findUnsplashDownloadAnchor(scope));
+    }
+    return;
+  }
+  for (const fig of Array.from(document.querySelectorAll(X_UNSPLASH_CARD_SELECTOR))) {
+    if (!isUnsplashCardFigure(fig)) continue;
+    const existing = targetHandles.get(fig);
+    if (existing && existing.host.isConnected) {
+      removeStrayHostsIn(fig, existing.host);
+      const key = cardDomKey(fig, currentUrl());
+      if (handleKeys.get(existing) !== key) {
+        existing.setState('idle');
+        handleKeys.set(existing, key);
+      }
+      existing.setTheme(theme);
+      continue;
+    }
+    if (existing) disposeHandle(existing);
+    removeStrayHostsIn(fig);
+    createCornerHandle(fig, 'unsplash', 'unsplash-card', cardDomKey(fig, currentUrl()));
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 小红书                                                               */
+/* ------------------------------------------------------------------ */
+
+function xhsNoteIdFromPageUrl(url: string): string | null {
+  try {
+    const match = new URL(url).pathname.match(
+      /\/(?:explore|discovery\/item)\/([0-9a-f]{16,32})|\/user\/profile\/[^/]+\/([0-9a-f]{16,32})/i,
+    );
+    return match ? match[1] || match[2] || null : null;
+  } catch {
+    return null;
+  }
+}
+
+function xhsNoteScope(doc: Document): Element | null {
+  return (
+    doc.querySelector('#noteContainer .note-container') ??
+    doc.querySelector('.note-detail-mask .note-container') ??
+    doc.querySelector('#noteContainer') ??
+    doc.querySelector('.note-container, .note-detail-mask, .note-detail')
+  );
+}
+
+function findXhsFavorite(scope: Element): Element | null {
+  for (const selector of XHS_FAVORITE_SELECTORS) {
+    for (const el of Array.from(scope.querySelectorAll(selector))) {
+      if (el.closest('.feeds-container, .note-item, #note-comments')) continue;
+      return el;
+    }
+  }
+  return null;
+}
+
+function createXhsDetailHandle(scope: Element, noteId: string): void {
+  const site: InlineSite = 'xiaohongshu';
+  const kind: InlineCaptureKind = 'xhs-note';
+  const favorite = findXhsFavorite(scope);
+  const handle = createInlineButton({
+    site,
+    kind,
+    variant: inlineVariantFor(site, kind),
+    target: scope,
+    theme: currentTheme(site),
+    onClick: (h) => triggerInlineCapture(h),
+  });
+  if (favorite) {
+    const item =
+      favorite.closest('.collect-wrapper, .interact-item, .engage-item') ?? favorite;
+    if (item.parentElement) item.parentElement.insertBefore(handle.host, item.nextSibling);
+    else item.append(handle.host);
+  } else {
+    let bar: Element | null = null;
+    for (const selector of XHS_ACTION_BAR_SELECTORS) {
+      bar = scope.querySelector(selector) ?? document.querySelector(selector);
+      if (bar) break;
+    }
+    if (bar) bar.append(handle.host);
+    else scope.append(handle.host);
+  }
+  registerHandle(handle, `note:${noteId}`);
+}
+
+function isXhsCard(card: Element): boolean {
+  if (card.closest('.note-detail-mask, .note-container, #note-comments, .recommend-container')) {
+    return false;
+  }
+  if (!card.querySelector('a[href*="/explore/"], a[href*="/discovery/item/"], a[href*="/user/profile/"]')) {
+    return false;
+  }
+  return Boolean(card.querySelector('img[src], img[data-src], img[data-srcset]'));
+}
+
+function scanXhs(): void {
+  const theme = currentTheme('xiaohongshu');
+  const noteId = xhsNoteIdFromPageUrl(currentUrl());
+  const scope = xhsNoteScope(document);
+  if (noteId && scope) {
+    const existing = targetHandles.get(scope);
+    if (existing && existing.host.isConnected) {
+      removeStrayHostsIn(scope, existing.host);
+      existing.setTheme(theme);
+    } else {
+      if (existing) disposeHandle(existing);
+      removeStrayHostsIn(scope);
+      createXhsDetailHandle(scope, noteId);
+    }
+  }
+  // 列表/瀑布流卡片始终注入（详情弹层打开时底页卡片返回后仍可用）。
+  const rawCards = Array.from(document.querySelectorAll(XHS_CARD_SELECTOR));
+  for (const card of rawCards) {
+    if (!isXhsCard(card)) continue;
+    if (rawCards.some((other) => other !== card && other.contains(card))) continue;
+    const existing = targetHandles.get(card);
+    if (existing && existing.host.isConnected) {
+      removeStrayHostsIn(card, existing.host);
+      const key = cardDomKey(card, currentUrl());
+      if (handleKeys.get(existing) !== key) {
+        existing.setState('idle');
+        handleKeys.set(existing, key);
+      }
+      existing.setTheme(theme);
+      continue;
+    }
+    if (existing) disposeHandle(existing);
+    removeStrayHostsIn(card);
+    createCornerHandle(card, 'xiaohongshu', 'xhs-card', cardDomKey(card, currentUrl()));
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* 扫描 / 安装生命周期                                                   */
+/* ------------------------------------------------------------------ */
+
+function scanNow(): void {
+  if (!installed) return;
+  const site = currentSite();
+  if (!site || !inlineSiteEnabled(settings, site)) {
+    removeAllHandles();
+    return;
+  }
+  pruneHandles();
+  if (site === 'x') scanX();
+  else if (site === 'unsplash') scanUnsplash();
+  else scanXhs();
+}
+
+/** 立即同步扫描（供测试/设置变更时调用，不等待 rAF）。 */
+export function scanInlineButtons(): void {
+  if (!installed) return;
+  scanNow();
+}
+
+export async function installInlineButtons(options: InstallInlineOptions = {}): Promise<void> {
+  if (installed) return;
+  installed = true;
+  initialUrl = typeof options.url === 'string' ? options.url : null;
+  listeningStorage = options.listenStorage !== false;
+  if (listeningStorage) {
+    try {
+      chrome.storage.onChanged?.addListener?.(onStorageChanged);
+    } catch {
+      // 旧上下文失效时忽略监听失败。
+    }
+  }
+  rawSettings = {};
+  try {
+    const keys = Array.from(INLINE_SETTING_KEYS);
+    const got = await chrome.storage?.local?.get?.(keys);
+    if (got && typeof got === 'object') rawSettings = { ...(got as Record<string, unknown>) };
+  } catch {
+    rawSettings = {};
+  }
+  if (!installed) return;
+  settings = inlineSettingsFrom(rawSettings);
+  applySettingsSync();
+}
+
+export function uninstallInlineButtons(): void {
+  if (!installed) {
+    removeOrphanHosts();
+    return;
+  }
+  installed = false;
+  if (listeningStorage) {
+    try {
+      chrome.storage.onChanged?.removeListener?.(onStorageChanged);
+    } catch {
+      // ignore
+    }
+    listeningStorage = false;
+  }
+  stopObservers();
+  removeAllHandles();
+  initialUrl = null;
+  rawSettings = {};
+  settings = inlineSettingsFrom({});
+  tokenSeq = 0;
+}
+
+/** 测试/排查：当前是否有有效按钮句柄。 */
+export function inlineHandleStateFor(target: Element): InlineButtonState | null {
+  return targetHandles.get(target)?.state() ?? null;
+}

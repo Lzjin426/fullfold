@@ -9,6 +9,8 @@ import { t } from './i18n';
  */
 
 import type { LivePageExtractOutput } from '../extract-page';
+import type { InlineExtractionInput } from './inlineExtract';
+import type { InlineCaptureKind, InlineSite } from './inlineClip';
 import { findAdapter } from './sites/registry';
 import { readMainWorldState } from './sites/mainWorld';
 import type { SiteProbeResult } from './sites/types';
@@ -23,7 +25,16 @@ interface ExtractorGlobal {
     probeXPage?: () => { kind: XPageKind | null };
     probeSitePage?: (mainWorld?: Record<string, unknown> | null) => SiteProbeResult | null;
     collectCurrentPageImages?: (options: CollectOptions & { mainWorld?: Record<string, unknown> | null }) => Promise<CollectPageImagesResult>;
+    extractInlineTarget?: (args: InlineExtractionInput) => Promise<LivePageExtractOutput>;
   };
+}
+
+export interface InlineExtractRequest {
+  site: InlineSite;
+  kind: InlineCaptureKind;
+  selector: string;
+  pageUrl: string;
+  pageTitle?: string;
 }
 
 export interface XExtractArgs {
@@ -134,6 +145,44 @@ export async function probeXPage(tabId: number): Promise<XPageKind | null> {
   } catch {
     return null;
   }
+}
+
+/** 页内一键按钮定向提取：注入最新 extract-page.js 后只解析被点目标节点。 */
+export async function extractInlineArticleFromTab(
+  tabId: number,
+  request: InlineExtractRequest,
+): Promise<LivePageExtractOutput> {
+  await injectExtractor(tabId);
+  const mainWorld = request.pageUrl
+    ? await readSiteMainWorld(tabId, request.pageUrl)
+    : null;
+  try {
+    const [run] = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: (args: InlineExtractionInput) => {
+        const api = (globalThis as unknown as ExtractorGlobal).__FULLFOLD_EXTRACTOR__;
+        if (!api?.extractInlineTarget) {
+          return {
+            url: args.pageUrl,
+            title: args.pageTitle ?? '',
+            iconCandidates: [],
+            extraction: { ok: false as const, error: t('页面提取脚本未能初始化，请刷新页面后重试。') },
+          };
+        }
+        return api.extractInlineTarget(args);
+      },
+      args: [{ ...request, siteMainWorld: mainWorld }],
+    });
+    if (run?.result) return run.result as LivePageExtractOutput;
+  } catch {
+    // 页面跳转/受保护页面统一回落到可读错误。
+  }
+  return {
+    url: request.pageUrl,
+    title: request.pageTitle ?? '',
+    iconCandidates: [],
+    extraction: { ok: false, error: t('页面内容已变化，请刷新页面后重试。') },
+  };
 }
 
 /**

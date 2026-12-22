@@ -101,6 +101,16 @@ export interface ExtractedArticle {
   videos?: ExtractedVideo[];
   /** 每张图片主 URL 对应的降级候选（按质量顺序）。 */
   imageFallbacks?: Record<string, string[]>;
+  /** 每张图片主 URL 对应的单图元数据（作者 / 原页 / EXIF / 实况伴生视频）。 */
+  imageMeta?: Record<
+    string,
+    {
+      author?: string | null;
+      sourceUrl?: string | null;
+      exif?: import('./types').CaptureExif | null;
+      liveVideoUrl?: string | null;
+    }
+  >;
   /** 可选三类模板；缺省保持普通正文。 */
   template?: ClipTemplate;
 }
@@ -179,10 +189,22 @@ export function buildArticlePayload(
     const fallbacks = Array.from(
       new Set((extracted.imageFallbacks?.[url] ?? []).filter((item) => item && item !== url)),
     );
+    const meta = extracted.imageMeta?.[url];
+    const liveVideoUrl =
+      typeof meta?.liveVideoUrl === 'string' && /^https?:\/\//i.test(meta.liveVideoUrl.trim())
+        ? meta.liveVideoUrl.trim()
+        : undefined;
+    const author = typeof meta?.author === 'string' && meta.author.trim() ? meta.author.trim() : undefined;
+    const sourceUrl =
+      typeof meta?.sourceUrl === 'string' && meta.sourceUrl.trim() ? meta.sourceUrl.trim() : undefined;
     return {
       url,
       role,
       ...(fallbacks.length > 0 ? { fallback_urls: fallbacks } : {}),
+      ...(author ? { author } : {}),
+      ...(sourceUrl ? { source_url: sourceUrl } : {}),
+      ...(meta?.exif ? { exif: meta.exif } : {}),
+      ...(liveVideoUrl ? { live_video_url: liveVideoUrl } : {}),
     };
   });
 

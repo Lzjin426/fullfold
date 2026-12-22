@@ -9,7 +9,17 @@
  * 所有浮层都在独立 Shadow DOM 中，未激活时页面上零节点残留。
  */
 import { closeActiveGallery, openGallery, type GalleryPayload } from './gallery';
-import { installDragSave, setDragSaveEnabled, uninstallDragSave } from './dragSave';
+import {
+  handleDragSaveStorageChange,
+  installDragSave,
+  setDragSaveEnabled,
+  uninstallDragSave,
+} from './dragSave';
+import {
+  handleInlineStorageChange,
+  installInlineButtons,
+  uninstallInlineButtons,
+} from './inlineButtons';
 import { CONTENT_DOCUMENT_TOKEN } from './documentToken';
 import { startRegionCapture, type RegionCaptureHandle } from './screenshot';
 import {
@@ -107,13 +117,31 @@ function bootstrap(): void {
   win.__FULLFOLD_CONTENT_LIVE__ = contentAlive;
   // 清掉旧版本内容脚本可能遗留的遮罩/浮层，避免新旧 UI 重叠。
   document.getElementById('fullfold-content-root')?.remove();
-  installDragSave();
+  const onStorageChanged = (
+    changes: Record<string, chrome.storage.StorageChange>,
+    area: string,
+  ): void => {
+    handleDragSaveStorageChange(changes, area);
+    handleInlineStorageChange(changes, area);
+  };
+  installDragSave({ listenStorage: false });
+  void installInlineButtons({ listenStorage: false });
+  try {
+    chrome.storage.onChanged?.addListener?.(onStorageChanged);
+  } catch {
+    // 存储监听挂不上时不影响既有拖拽/画廊能力。
+  }
   const removeMessageListener = installMessageListener();
   win.__FULLFOLD_CONTENT_TEARDOWN__ = () => {
     try {
       removeMessageListener();
     } catch {
       // 忽略旧上下文移除失败。
+    }
+    try {
+      chrome.storage.onChanged?.removeListener?.(onStorageChanged);
+    } catch {
+      // 旧上下文失效时忽略。
     }
     try {
       closeRegion();
@@ -129,6 +157,11 @@ function bootstrap(): void {
       uninstallDragSave();
     } catch {
       // 忽略旧拖拽监听清理失败。
+    }
+    try {
+      uninstallInlineButtons();
+    } catch {
+      // 忽略旧页内按钮清理失败。
     }
     document.getElementById('fullfold-content-root')?.remove();
     win.__FULLFOLD_CONTENT_LOADED__ = false;

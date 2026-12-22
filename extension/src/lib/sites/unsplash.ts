@@ -507,6 +507,21 @@ function mainScope(doc: Document): Element {
   return doc.body;
 }
 
+/**
+ * 瀑布流卡片单张作品提取（页内一键收图复用与图集整页提取同一套过滤/升级规则）：
+ * 只要图中带作品页链接且不是广告/头像，就返回该卡片的无裁切原图、摄影师与原页。
+ */
+export function parseUnsplashCard(card: Element, pageUrl: string): UnsplashItem | null {
+  if (card.closest('header, nav, footer')) return null;
+  if (isAdCard(card)) return null;
+  if (!card.querySelector('a[href*="/photos/"]')) return null;
+  for (const img of Array.from(card.querySelectorAll('img'))) {
+    const item = toItem(img, card, pageUrl);
+    if (item) return item;
+  }
+  return null;
+}
+
 /** 解析页面上的作品图；照片页最多返回 1 张。 */
 export function parseUnsplash(doc: Document, pageUrl: string): {
   kind: UnsplashPageKind;

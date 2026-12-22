@@ -10,7 +10,12 @@
  * - 保存成功/失败在接收区就地反馈，失败绝不报成功；开关关闭时不干扰网页拖放。
  */
 import { t } from '../lib/i18n';
-import { DRAG_SAVE_ENABLED_KEY, dragSaveEnabledFrom } from '../lib/contentSettings';
+import {
+  DRAG_SAVE_ENABLED_KEY,
+  SAVE_REQUEST_TIMEOUT_MS,
+  dragSaveEnabledFrom,
+} from '../lib/contentSettings';
+export { SAVE_REQUEST_TIMEOUT_MS };
 import {
   dockHot,
   dockVisible,
@@ -56,8 +61,6 @@ const FEEDBACK_DONE_MS = 1600;
 const FEEDBACK_QUEUED_MS = 3000;
 const FEEDBACK_ERROR_MS = 4200;
 const DRAG_GHOST_HOTSPOT = 22;
-/** chrome.runtime.sendMessage 的硬超时：防止后台无响应或 SW 回收导致保存态永久悬空。 */
-export const SAVE_REQUEST_TIMEOUT_MS = 28_000;
 
 let enabled = true;
 let state: DragState = initialDragState();
@@ -82,16 +85,30 @@ let feedback: DockFeedback | null = null;
 let hideTimer: ReturnType<typeof setTimeout> | undefined;
 let saveSeq = 0;
 let installed = false;
+let storageListening = false;
 /** 正在进行的保存占位：key → 本次请求的独占令牌，过期请求不得删掉新请求的占位。 */
 const pendingSaveUrls = new Map<string, PendingToken>();
 let activeSave: { key: string; token: PendingToken } | null = null;
+
+export interface DragSaveInstallOptions {
+  /** 是否自行注册 chrome.storage.onChanged（content/index 统一总线时传 false）。 */
+  listenStorage?: boolean;
+}
+
+/** 供 content/index 的统一存储总线复用（也保留拖拽单测直接安装时自行监听）。 */
+export function handleDragSaveStorageChange(
+  changes: Record<string, { oldValue?: unknown; newValue?: unknown } | undefined>,
+  area = 'local',
+): void {
+  if (area !== 'local' || !(DRAG_SAVE_ENABLED_KEY in changes)) return;
+  setDragSaveEnabled(dragSaveEnabledFrom(changes[DRAG_SAVE_ENABLED_KEY]?.newValue));
+}
 
 const onStorageChanged = (
   changes: Record<string, chrome.storage.StorageChange>,
   area: string,
 ): void => {
-  if (area !== 'local' || !(DRAG_SAVE_ENABLED_KEY in changes)) return;
-  setDragSaveEnabled(dragSaveEnabledFrom(changes[DRAG_SAVE_ENABLED_KEY]?.newValue));
+  handleDragSaveStorageChange(changes, area);
 };
 
 function clearHideTimer(): void {
@@ -757,7 +774,7 @@ export function setDragSaveEnabled(next: boolean): void {
   }
 }
 
-export function installDragSave(): void {
+export function installDragSave(options: DragSaveInstallOptions = {}): void {
   if (installed) return;
   installed = true;
   chrome.storage.local
@@ -767,7 +784,10 @@ export function installDragSave(): void {
       setDragSaveEnabled(dragSaveEnabledFrom(value));
     })
     .catch(() => undefined);
-  chrome.storage.onChanged?.addListener(onStorageChanged);
+  if (options.listenStorage !== false) {
+    chrome.storage.onChanged?.addListener(onStorageChanged);
+    storageListening = true;
+  }
   window.addEventListener('pointerdown', onPointerDown, true);
   window.addEventListener('pointerup', onPointerUp, true);
   window.addEventListener('pointercancel', onPointerUp, true);
@@ -788,7 +808,10 @@ export function installDragSave(): void {
 export function uninstallDragSave(): void {
   if (!installed) return;
   installed = false;
-  chrome.storage.onChanged?.removeListener?.(onStorageChanged);
+  if (storageListening) {
+    chrome.storage.onChanged?.removeListener?.(onStorageChanged);
+    storageListening = false;
+  }
   window.removeEventListener('pointerdown', onPointerDown, true);
   window.removeEventListener('pointerup', onPointerUp, true);
   window.removeEventListener('pointercancel', onPointerUp, true);
