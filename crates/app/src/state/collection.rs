@@ -265,6 +265,11 @@ pub(crate) struct CollectionState {
 
 impl CollectionState {
     /// Reset the library-specific collection and current selection.
+    /// 换库重置时一并隔离滚动句柄，确保旧库残留 deferred scroll 不污染新库。
+    pub(crate) fn replace_scroll_handle_for_space(&mut self, _space: AppSpace) {
+        self.list_handle = VirtualListScrollHandle::new();
+    }
+
     pub(crate) fn reset_for_library(&mut self) {
         self.items = Rc::new(Vec::new());
         self.base_items = Rc::new(Vec::new());
@@ -280,6 +285,7 @@ impl CollectionState {
         self.sel_items.clear();
         self.scroll_memory.clear();
         self.pending_scroll_restore = None;
+        self.list_handle = VirtualListScrollHandle::new();
         self.layout_items = Rc::new(Vec::new());
         self.space_lists.clear();
         self.query_key.clear();

@@ -109,7 +109,7 @@ impl AppView {
                 );
                 let cover_ready = cover_rel.is_some();
                 if cover_ready {
-                    self.evict_item_thumbnails(&id);
+                    self.evict_item_thumbnails(&id, cx);
                     // 立即预取列表同源缩略图：阅读器动图封面回退静态首帧也复用该缓存。
                     let _ = self.thumb_for(&id, 512);
                 }

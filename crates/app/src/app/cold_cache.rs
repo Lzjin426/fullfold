@@ -36,9 +36,14 @@ impl AppView {
                 let cache = this.library.image_cache.clone();
                 let reader_cache = this.library.reader_image_cache.clone();
                 let mut freed = 0;
+                let mut retained_revisit = Vec::new();
                 cache.update(cx, |cache, cx| {
                     freed = cache.shrink_cold(window, cx);
+                    retained_revisit = cache.revisit_paths_present();
                 });
+                this.library
+                    .image_surface
+                    .retain_gallery_revisit_only(&retained_revisit);
                 let reader_freed = reader_cache.update(cx, |cache, cx| {
                     cache.shrink_cold(window, cx)
                 });

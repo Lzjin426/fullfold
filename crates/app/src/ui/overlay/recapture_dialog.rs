@@ -138,7 +138,7 @@ impl AppView {
                 self.show_notice(msg.to_string());
                 if choice == RecaptureChoice::Overwrite {
                     // 重抓覆盖可能替换封面文件/正文：清掉该条目全部尺寸缩略图索引与内存路径。
-                    self.evict_item_thumbnails(&item_id);
+                    self.evict_item_thumbnails(&item_id, cx);
                 }
                 self.refresh_stats();
                 self.request_query(false);

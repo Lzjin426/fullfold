@@ -360,6 +360,32 @@ pub(crate) fn underlay_visible(path: &std::path::Path, underlay: Option<PathBuf>
     matches!(ext.as_str(), "jpg" | "jpeg" | "bmp" | "jfif").then_some(underlay)
 }
 
+/// 预览底垫来源：只复用主池已就绪热图句柄，绝不在 reader 池按路径冷解码。
+#[derive(Clone, Debug)]
+pub(crate) enum PreviewUnderlayPlan {
+    None,
+    MainPool(Arc<RenderImage>),
+}
+
+/// 计算预览底垫：真主图就绪即原子撤底垫（透明 PNG/WebP 避免透底），
+/// 否则仅在主池已有就绪 512 位图时直接复用其 `Arc<RenderImage>`。
+pub(crate) fn preview_underlay_plan(
+    main_ready: bool,
+    underlay: Option<&std::path::Path>,
+    main_cache: &crate::image_cache::BudgetedImageCache,
+) -> PreviewUnderlayPlan {
+    if main_ready {
+        return PreviewUnderlayPlan::None;
+    }
+    let Some(underlay) = underlay else {
+        return PreviewUnderlayPlan::None;
+    };
+    match main_cache.ready_image(underlay) {
+        Some(image) => PreviewUnderlayPlan::MainPool(image),
+        None => PreviewUnderlayPlan::None,
+    }
+}
+
 /// 预览缺图时的「定位文件」目标：图库条目或 Quiet 绝对路径。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PreviewReveal {

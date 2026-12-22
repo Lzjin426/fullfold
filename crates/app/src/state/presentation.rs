@@ -2,11 +2,77 @@
 
 use crate::*;
 
+const QUIET_CARD_FADE: Duration = Duration::from_millis(160);
+const QUIET_FADE_TRACK_CAP: usize = 4096;
+
+/// Quiet/外部库卡片淡入记账：只对首次可画的「业务键 + 路径版本」播放一次 160ms 淡入，
+/// 已展示过（或同次淡入进行中）的热图复挂直接满 alpha。
+#[derive(Default)]
+pub(crate) struct QuietCardFadeTracker {
+    started: HashMap<(String, PathBuf), Instant>,
+    done: HashSet<(String, PathBuf)>,
+    order: VecDeque<(String, PathBuf)>,
+}
+
+impl QuietCardFadeTracker {
+    pub(crate) fn should_animate(
+        &mut self,
+        key: &str,
+        path: Option<&std::path::Path>,
+        drawable: bool,
+        now: Instant,
+    ) -> bool {
+        if !drawable {
+            return false;
+        }
+        let Some(path) = path else {
+            return false;
+        };
+        let signature = (key.to_string(), path.to_path_buf());
+        if self.done.contains(&signature) {
+            return false;
+        }
+        if let Some(started_at) = self.started.get(&signature).copied() {
+            if now.saturating_duration_since(started_at) < QUIET_CARD_FADE {
+                return true;
+            }
+            self.started.remove(&signature);
+            self.done.insert(signature.clone());
+            self.order.push_back(signature);
+            self.trim();
+            return false;
+        }
+        self.started.insert(signature.clone(), now);
+        self.order.push_back(signature);
+        self.trim();
+        true
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.started.clear();
+        self.done.clear();
+        self.order.clear();
+    }
+
+    fn trim(&mut self) {
+        while self.order.len() > QUIET_FADE_TRACK_CAP {
+            if let Some(oldest) = self.order.pop_front() {
+                self.started.remove(&oldest);
+                self.done.remove(&oldest);
+            }
+        }
+    }
+}
+
 pub(crate) struct PresentationState {
     pub(crate) last_frame: Instant,
     pub(crate) hover: HashMap<String, (f32, f32)>,
     pub(crate) thumb_fade: HashMap<ItemId, f32>,
     pub(crate) thumb_faded: HashSet<ItemId>,
+    /// 每张卡片最近一次真就绪并实际绘制的缩略图路径，用于同图旧位图过渡。
+    pub(crate) thumb_displayed_path: HashMap<ItemId, PathBuf>,
+    /// Quiet/外部库卡片淡入首次可画记账。
+    pub(crate) quiet_card_fade: QuietCardFadeTracker,
     /// 刚从空间缓存同步恢复的列表 Rc 指针：恢复帧直接跳过首次 0→1 淡入，
     /// 列表 Rc 更新为新内容（指针变化）后自然恢复淡入，不影响真正新出现条目。
     pub(crate) restored_thumb_fade_ptr: Option<usize>,
@@ -56,6 +122,8 @@ impl PresentationState {
     pub(crate) fn reset_for_library(&mut self) {
         self.thumb_fade.clear();
         self.thumb_faded.clear();
+        self.thumb_displayed_path.clear();
+        self.quiet_card_fade.clear();
         self.restored_thumb_fade_ptr = None;
     }
 
@@ -91,7 +159,7 @@ impl PresentationState {
 
 #[cfg(test)]
 mod tests {
-    use super::PresentationState;
+    use super::{PresentationState, QuietCardFadeTracker};
     use crate::AppSpace;
     use std::collections::{HashMap, HashSet};
     use std::time::Duration;
@@ -103,6 +171,8 @@ mod tests {
             hover: HashMap::new(),
             thumb_fade: HashMap::new(),
             thumb_faded: HashSet::new(),
+            thumb_displayed_path: HashMap::new(),
+            quiet_card_fade: QuietCardFadeTracker::default(),
             restored_thumb_fade_ptr: None,
             roll_total: crate::motion::RollingNumber::new(0),
             view_fade: crate::motion::Tween::new(1.0),

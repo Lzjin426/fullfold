@@ -225,6 +225,22 @@ impl AppView {
         if self.space == next {
             return;
         }
+        let from_space = self.space;
+        let leaving_gallery_key = if from_space == AppSpace::Gallery && !self.quiet_gallery_active() {
+            if !self.collection.applied_query_key.is_empty() {
+                self.collection.applied_query_key.clone()
+            } else {
+                let filter = self.build_filter();
+                crate::state::collection::query_key_for(&filter, self.navigation.sort)
+            }
+        } else {
+            String::new()
+        };
+        let gallery_fallback_paths = if from_space == AppSpace::Gallery && !self.quiet_gallery_active() {
+            self.collection_visible_paths_fallback()
+        } else {
+            Vec::new()
+        };
         self.close_apple_menus();
         self.cancel_apple_auto_requests();
         // 切空间前先把未提交的标题 / 备注写回绑定条目，绝不丢字。
@@ -241,7 +257,10 @@ impl AppView {
         self.break_view_motion();
         self.leave_clip_images_view();
         self.space = next;
-        // 表面切换：旧空间的可见缩略图保护区立即清零，绝不在新空间白占预算。
+        // 滚动句柄按表面隔离：换新句柄丢弃上一表面残留 deferred scroll，防首帧恢复偏移被篡改。
+        self.collection.replace_scroll_handle_for_space(next);
+        // 表面切换：旧空间的可见缩略图保护区立即清零，绝不在新空间白占预算；
+        // Gallery 回访保留集由下方空间状态机统一冻结/校验/提交。
         self.clear_protected_thumb_paths(cx);
         self.presentation.restored_thumb_fade_ptr = None;
         // 切空间立即按新空间重算标签口径（剪藏不混入外部标签/计数；迟到回包也按当前空间重算）。
@@ -293,6 +312,24 @@ impl AppView {
             crate::state::collection::query_key_for(&filter, self.navigation.sort)
         };
         let restored = self.collection.restore_space_list(next, &next_query_key);
+        // 空间图像保护状态机：离开 Gallery 冻结最后真实首屏；进入 Gallery 先校验代际/查询键并首帧保护。
+        let transition = self.library.image_surface.on_space_switch(
+            from_space,
+            next,
+            self.library.library_generation,
+            &leaving_gallery_key,
+            &next_query_key,
+            gallery_fallback_paths,
+            crate::app::thumb_paths::PROTECTED_THUMB_MAX,
+            restored,
+        );
+        let active = transition.active_paths;
+        let revisit = transition.revisit_paths;
+        self.library.gallery_protected_paths = active.iter().cloned().collect();
+        self.library.gallery_frame_paths.clear();
+        self.library.gallery_protection_dirty = false;
+        let cache = self.library.image_cache.clone();
+        cache.update(cx, |cache, _| cache.apply_protection_tiers(active, revisit));
         self.merge_collection_items();
         self.collection.layout_sig = (255, 0, 0, 0, false);
         self.collection.reset_scroll_pending = true;

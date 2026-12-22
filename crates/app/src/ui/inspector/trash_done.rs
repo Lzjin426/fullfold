@@ -149,7 +149,7 @@ impl AppView {
         let deleted_len = deleted.len();
         if same_lib && !deleted.is_empty() {
             for id in &deleted {
-                self.evict_item_thumbnails(id);
+                self.evict_item_thumbnails(id, cx);
             }
         }
         if trash_done_should_prune(same_lib, deleted_len) {

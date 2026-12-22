@@ -463,6 +463,8 @@ impl AppView {
         let grid_id = format!("grid-{mode_tag}-{}", self.collection.cols);
         let list_handle = self.collection.list_handle.clone();
         let grid = v_virtual_list(this, grid_id, rows, move |app, range, window, cx| {
+            let rendered = app.collection_rendered_thumb_paths(range.clone());
+            app.record_rendered_surface_paths(rendered, cx);
             app.render_row_range(range, window, cx)
         })
         .track_scroll(&list_handle)

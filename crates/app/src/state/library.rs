@@ -74,6 +74,10 @@ pub(crate) struct LibraryState {
     pub(crate) cold_shrink: ColdShrinkState,
     /// 切空间后延迟到新空间首帧 rows 稳定再释放的旧空间图片路径。
     pub(crate) deferred_image_releases: Vec<PathBuf>,
+    /// 当前资料库代际：换库递增，回访保留集/迟到结果只认当前代际。
+    pub(crate) library_generation: u64,
+    /// 当前可见表面与主图库回访保留集状态机。
+    pub(crate) image_surface: super::image_surface::ImageSurfaceState,
     /// 上一帧稳定下来的 Gallery 512 缩略图路径（有界）：切到剪藏浏览时作为缓存保留区。
     pub(crate) gallery_protected_paths: VecDeque<PathBuf>,
     /// 当前帧渲染过程中收集到的 Gallery 缩略图路径，帧首汇总去重为保留区。
@@ -86,9 +90,11 @@ impl LibraryState {
     /// 换库时清空内存缩略图路径 / 失败状态与已解码图片缓存（含快看、阅读器、
     /// 剪藏配图共用的 `BudgetedImageCache`），并清掉在飞释放队列；下一帧按需重建。
     pub(crate) fn clear_derived_images(&mut self, window: &mut Window, cx: &mut Context<AppView>) {
+        self.library_generation = self.library_generation.wrapping_add(1).max(1);
         self.thumbs.clear();
         self.pending_image_releases.clear();
         self.deferred_image_releases.clear();
+        self.image_surface.clear_for_library();
         self.gallery_protected_paths.clear();
         self.gallery_frame_paths.clear();
         self.gallery_protection_dirty = false;
