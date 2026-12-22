@@ -177,8 +177,8 @@ impl ApplePhotosState {
         ApplePreviewRequestAction::Send {
             generation,
             cancel,
-            width: width.max(1),
-            height: height.max(1),
+            width,
+            height,
             dest: dest.to_path_buf(),
         }
     }

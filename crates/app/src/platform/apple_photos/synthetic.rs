@@ -215,11 +215,17 @@ pub(crate) fn preview_jpeg(
     if cancel.as_deref().is_some_and(|flag| flag.load(Ordering::Relaxed)) {
         return ThumbOutcome::Canceled;
     }
-    let (w, h) = parse_index(local_id)
-        .map(|index| DIMS[index % DIMS.len()])
-        .unwrap_or((width.max(64), height.max(64)));
-    let target_long = super::expected_preview_target_max_dim(w, h);
-    match synth_jpeg(local_id, w, h, target_long) {
+    // 生成目标与 preview_cache_reusable 共用 expected_preview_target_max_dim：
+    // 有效尺寸按原图（小原图不放大）；0/无效尺寸回退默认 1024 目标并取有效源尺寸。
+    let source = if width > 0 && height > 0 {
+        (width, height)
+    } else {
+        parse_index(local_id)
+            .map(|index| DIMS[index % DIMS.len()])
+            .unwrap_or((1200, 900))
+    };
+    let target_long = super::expected_preview_target_max_dim(width, height);
+    match synth_jpeg(local_id, source.0, source.1, target_long) {
         Some(bytes) => ThumbOutcome::Ready(bytes),
         None => ThumbOutcome::Failed("合成预览编码失败".into()),
     }
@@ -254,7 +260,7 @@ fn ready_thumb(local_id: &str, px: u32) -> ThumbOutcome {
 fn scaled_size(width: u32, height: u32, target_long: u32) -> (u32, u32) {
     let width = width.max(1);
     let height = height.max(1);
-    let target = target_long.clamp(16, 2048);
+    let target = target_long.clamp(16, 4096);
     let long = width.max(height);
     if long <= target {
         return (width, height);

@@ -363,3 +363,96 @@ fn request_or_reuse_small_original_preview_stays_ready_without_new_request() {
     );
     let _ = std::fs::remove_dir_all(base);
 }
+
+#[::core::prelude::v1::test]
+fn invalid_original_dimensions_share_generation_target_and_reuse_without_loop() {
+    use crate::state::quiet::{ApplePhotosState, ApplePreviewRequestAction as Action};
+
+    for (index, (width, height)) in [(0u32, 0u32), (0, 800), (800, 0)].into_iter().enumerate() {
+        // 0/无效尺寸：生成目标回退旧默认规则 1024，而不是被调用方改写成 1×1 后生成 16px。
+        assert_eq!(expected_preview_target_max_dim(width, height), 1024);
+        assert_eq!(
+            expected_preview_target_max_dim(width, height),
+            expected_preview_max_dim(width, height),
+            "0/无效原图尺寸必须保持原 1024 默认规则"
+        );
+
+        let base = temp_case(&format!("invalid-dims-{index}"));
+        let dest = base.join("previews").join("asset.jpg");
+        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        let local_id = format!("A/L0/INVALID{index}");
+        let mut state = ApplePhotosState::default();
+        match state.request_or_reuse_preview(&local_id, &dest, width, height, false, false) {
+            Action::Send {
+                width: sent_w,
+                height: sent_h,
+                ..
+            } => {
+                assert_eq!(
+                    (sent_w, sent_h),
+                    (width, height),
+                    "预览请求必须保留原始 0/无效尺寸，不得悄悄改成 1×1 再生成 16px"
+                );
+                // 生成端与校验端共用同一目标：首次生成的文件必能通过 reuse。
+                assert_eq!(
+                    expected_preview_target_max_dim(sent_w, sent_h),
+                    expected_preview_target_max_dim(width, height),
+                    "生成目标必须等于校验期望，避免永远无法复用"
+                );
+            }
+            other => panic!("无缓存应发起预览请求：{other:?}"),
+        }
+
+        // 按生成目标落盘一份合法预览（1024×768），模拟后台 Ready 后下一帧稳定复用。
+        let target = expected_preview_target_max_dim(width, height);
+        write_jpeg(&dest, target, target * 3 / 4);
+        let mut ready_state = ApplePhotosState::default();
+        ready_state
+            .previews
+            .insert(local_id.clone(), ApplePreviewPhase::Ready(dest.clone()));
+        match ready_state.request_or_reuse_preview(&local_id, &dest, width, height, false, false) {
+            Action::Reuse { path, from_ready } => {
+                assert_eq!(path, dest);
+                assert!(from_ready);
+            }
+            other => panic!("0/无效尺寸的默认规则预览必须复用，不得循环重建：{other:?}"),
+        }
+        assert!(dest.is_file(), "复用不得删除预览文件");
+        assert_eq!(
+            ready_state.previews.get(&local_id),
+            Some(&ApplePreviewPhase::Ready(dest.clone())),
+            "复用后必须保持 Ready"
+        );
+        assert!(
+            ready_state.preview_request_local_id.is_none(),
+            "复用不得登记新请求"
+        );
+        let generation = ready_state.preview_generation;
+        match ready_state.request_or_reuse_preview(&local_id, &dest, width, height, false, false) {
+            Action::Reuse { path, from_ready } => {
+                assert_eq!(path, dest);
+                assert!(from_ready);
+            }
+            other => panic!("下一帧仍应复用：{other:?}"),
+        }
+        assert_eq!(ready_state.preview_generation, generation);
+        assert!(dest.is_file());
+
+        // 旧 512×384 低清文件仍拒复用并删除重建。
+        write_jpeg(&dest, 512, 384);
+        assert!(!preview_cache_reusable(&dest, width, height));
+        assert!(!reuse_or_discard_preview_cache(&dest, width, height));
+        assert!(!dest.is_file());
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    // 4032×3024 达标大图预览可复用（旧低清已在上一测试覆盖拒复用）。
+    let base = temp_case("large-valid");
+    let path = base.join("previews").join("large.jpg");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    write_jpeg(&path, 4032, 3024);
+    assert!(preview_cache_reusable(&path, 4032, 3024));
+    assert!(reuse_or_discard_preview_cache(&path, 4032, 3024));
+    assert!(path.is_file());
+    let _ = std::fs::remove_dir_all(base);
+}

@@ -230,8 +230,8 @@ mod app {
             );
             self.bg.send(Job::ApplePhotosPreview {
                 local_id,
-                width: image.width.max(1),
-                height: image.height.max(1),
+                width: image.width,
+                height: image.height,
                 dest,
                 generation: start.generation,
                 cancel: start.cancel_flag,
@@ -385,8 +385,8 @@ mod app {
             );
             self.bg.send(Job::ApplePhotosPreview {
                 local_id,
-                width: width.max(1),
-                height: height.max(1),
+                width,
+                height,
                 dest,
                 generation: start.generation,
                 cancel: start.cancel_flag,
