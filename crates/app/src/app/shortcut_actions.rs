@@ -766,11 +766,7 @@ impl AppView {
         {
             return;
         }
-        let next = if clip.view_mode == ReaderViewMode::Snapshot {
-            ReaderViewMode::Clean
-        } else {
-            ReaderViewMode::Snapshot
-        };
+        let next = if clip.view_mode == ReaderViewMode::Snapshot { ReaderViewMode::Clean } else { ReaderViewMode::Snapshot };
         self.set_reader_view_mode(next, cx);
     }
 

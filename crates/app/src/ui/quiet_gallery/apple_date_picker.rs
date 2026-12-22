@@ -323,16 +323,16 @@ impl AppView {
         let mut nav_cells: Vec<(FocusHandle, usize)> = Vec::new();
         let grid_section: AnyElement = if year_grid {
             if years.is_empty() {
-                div()
-                    .w_full()
-                    .mt(px(10.))
-                    .py(px(18.))
-                    .flex()
-                    .justify_center()
-                    .text_size(px(metrics::TEXT_CAPTION))
-                    .text_color(p.text_tertiary)
-                    .child(crate::i18n::t("暂无可跳转的年份"))
-                    .into_any_element()
+                crate::ui::empty_state::empty_compact_hint(
+                    crate::i18n::t("暂无可跳转的年份").to_string(),
+                    p.text_tertiary,
+                )
+                .w_full()
+                .mt(px(10.))
+                .py(px(18.))
+                .flex()
+                .justify_center()
+                .into_any_element()
             } else {
                 let mut grid = div()
                     .w_full()

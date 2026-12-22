@@ -87,6 +87,8 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("选择一个本机 Quiet 库，作为侧栏的只读图库来源", "Choose a local Quiet library as a read-only gallery source in the sidebar"),
     ("选择一篇剪藏开始阅读", "Select a clip to start reading"),
     ("选择另一个文件夹作为储存库，或新建一个；当前储存库会原样保留在你的磁盘上。", "Choose another folder as your library, or create a new one; the current library stays untouched on disk."),
+    ("在左侧选择一张图片，这里会显示预览、尺寸与来源。", "Select an image on the left to see its preview, dimensions, and source here."),
+    ("在左侧选择一项，这里会显示预览、标签与来源。", "Select an item on the left to see its preview, tags, and source here."),
     ("选择图片以查看详细信息", "Select an image to view details"),
     ("选择导出目标文件夹", "Choose export destination folder"),
     ("选择已有储存库文件夹", "Choose existing library folder"),

@@ -626,16 +626,16 @@ impl AppView {
                     ),
             );
         } else if versions.is_empty() {
+            let p = self.palette;
             body = body.child(
                 v_flex()
-                    .w_full().h(px(160.)).items_center().justify_center().gap(px(6.))
-                    .child(icon_el(IconName::FileClock, 16., s.text3))
-                    .child(div().text_size(px(12.)).text_color(s.text3).child(crate::i18n::t("还没有版本快照")))
-                    .child(
-                        div()
-                            .text_size(px(11.)).text_color(s.text3)
-                            .child(crate::i18n::t("点「立即同步」检查 Quiet 新改动；更新到本文前会自动备份旧正文")),
-                    ),
+                    .w_full().h(px(160.)).items_center().justify_center()
+                    .child(crate::ui::empty_state::empty_compact_state(
+                        &p,
+                        Some(crate::ui::empty_state::empty_compact_glyph(IconName::FileClock, &p)),
+                        Some(crate::i18n::t("还没有版本快照").to_string()),
+                        Some(crate::i18n::t("点「立即同步」检查 Quiet 新改动；更新到本文前会自动备份旧正文").to_string()),
+                    )),
             );
         } else {
             let mut list = group_surface(&s)
