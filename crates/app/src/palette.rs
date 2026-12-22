@@ -147,16 +147,28 @@ pub fn transparent() -> Hsla { hsla(0., 0., 0., 0.) }
 
 /// 透明图预览棋盘格单格逻辑边长（px）。
 pub const CHECKERBOARD_CELL_PX: f32 = 12.0;
-/// 透明图预览低对比柔和棋盘格（浅/深色各自的中灰双格）。
-/// 每格 WCAG 相对亮度落在 0.10–0.30 中灰带：浅色 #7A7D86/#858892 对白 4.11/3.54、对黑 5.11/5.93；
-/// 深色 #70737C/#7A7D86 对白 4.74/4.11、对黑 4.43/5.11；相邻两格对比 1.15–1.16:1，柔和而不抢图像。
-pub fn checkerboard_colors(is_dark: bool) -> (Hsla, Hsla) {
-    if is_dark { (c(0x70737C), c(0x7A7D86)) } else { (c(0x7A7D86), c(0x858892)) }
+
+/// 方案 A 锁定棋盘格配色：浅色 #FFFFFF/#ECEEF1 + rgba(24,24,28,0.08)；
+/// 深色 #1E1F22/#292B30 + rgba(255,255,255,0.08)。浅底托黑线稿、深底托白线稿。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CheckerboardScheme { pub base: Hsla, pub alt: Hsla, pub border: Hsla }
+
+pub fn checkerboard_scheme(is_dark: bool) -> CheckerboardScheme {
+    if is_dark {
+        CheckerboardScheme { base: c(0x1E1F22), alt: c(0x292B30), border: with_alpha(0xFFFFFF, 0.08) }
+    } else {
+        CheckerboardScheme { base: c(0xFFFFFF), alt: c(0xECEEF1), border: with_alpha(0x18181C, 0.08) }
+    }
 }
-/// 网格 / Quiet 外部图库卡片透明图的干净柔和表面底色（不铺棋盘格）。
-/// 同取中灰带：浅色 #82858E 对白 3.69 / 对黑 5.69，深色 #747780 对白 4.47 / 对黑 4.69，黑白线稿均清晰。
-pub fn thumb_grid_surface(is_dark: bool) -> Hsla {
-    if is_dark { c(0x747780) } else { c(0x82858E) }
+/// 网格 / Quiet 外部图库透明图卡片锁定底色：浅 #F4F5F7、深 #232428。
+pub fn thumb_grid_surface(is_dark: bool) -> Hsla { if is_dark { c(0x232428) } else { c(0xF4F5F7) } }
+/// 透明图网格卡片 1px 极淡边框：浅 rgba(24,24,28,0.06)、深 rgba(255,255,255,0.06)。
+pub fn thumb_grid_border(is_dark: bool) -> Hsla {
+    if is_dark { with_alpha(0xFFFFFF, 0.06) } else { with_alpha(0x18181C, 0.06) }
+}
+/// 「切反色底」小图标外环：深底亮环、浅底深环。
+pub fn checkerboard_toggle_ring(on_dark_surface: bool) -> Hsla {
+    if on_dark_surface { with_alpha(0xFFFFFF, 0.72) } else { with_alpha(0x18181C, 0.72) }
 }
 
 /// 独立对照窗：右上角磨砂微胶囊底色（浅：白 86%，暗：#1C1E24 84%）。

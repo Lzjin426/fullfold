@@ -61,6 +61,7 @@ impl AppView {
         let presentation = &layer.presentation;
         let transparent_thumb = crate::transparency::thumb_shows_transparent_surface(thumb.as_deref());
         let grid_surface = crate::palette::thumb_grid_surface(p.is_dark);
+        let grid_border = crate::palette::thumb_grid_border(p.is_dark);
         let drag_payload = if item.origin.is_some() {
             DragItems { ids: Vec::new() }
         } else {
@@ -132,7 +133,9 @@ impl AppView {
                 .when(!has_cover || layer.show_backdrop || transparent_thumb, |d| {
                     d.bg(if transparent_thumb { grid_surface } else { placeholder_bg })
                 })
-                .when(!selected, |d| d.border_1().border_color(p.card_border))
+                .when(!selected, |d| {
+                    d.border_1().border_color(if transparent_thumb { grid_border } else { p.card_border })
+                })
                 .overflow_hidden()
                 .children(if has_cover {
                     crate::ui::thumb_layers::layered_thumb(
@@ -187,7 +190,9 @@ impl AppView {
                 .when(layer.show_backdrop || transparent_thumb, |d| {
                     d.bg(if transparent_thumb { grid_surface } else { placeholder_bg })
                 })
-                .when(!selected, |d| d.border_1().border_color(p.card_border))
+                .when(!selected, |d| {
+                    d.border_1().border_color(if transparent_thumb { grid_border } else { p.card_border })
+                })
                 .overflow_hidden()
                 .children(crate::ui::thumb_layers::layered_thumb(
                     thumb.as_deref(),
@@ -528,7 +533,11 @@ impl AppView {
                         })
                     })
                     .border_1()
-                    .border_color(p.card_border)
+                    .border_color(if transparent_thumb {
+                        crate::palette::thumb_grid_border(p.is_dark)
+                    } else {
+                        p.card_border
+                    })
                     .overflow_hidden()
                     .children(crate::ui::thumb_layers::layered_thumb(
                         thumb.as_deref(),

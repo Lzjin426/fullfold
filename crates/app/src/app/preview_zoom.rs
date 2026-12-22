@@ -145,6 +145,17 @@ impl AppView {
         self.viewer_ref(surface).is_some_and(|v| v.drag.is_some())
     }
 
+    /// 透明图预览当前生效的棋盘格方案（默认跟随主题；当前查看会话反色后取反）。
+    pub(crate) fn viewer_checkerboard_dark(
+        &self,
+        surface: ViewerSurface,
+        theme_is_dark: bool,
+    ) -> bool {
+        self.viewer_ref(surface)
+            .map(|viewer| viewer.checkerboard_is_dark(theme_is_dark))
+            .unwrap_or(theme_is_dark)
+    }
+
     /// canvas 探针回写实测 bounds 后调用：重新钳制 pan 并保持适应态同步。
     pub(crate) fn sync_viewer_viewport(&mut self, surface: ViewerSurface) -> bool {
         let Some(vp) = self.viewer_viewport(surface) else {
@@ -342,6 +353,19 @@ impl AppView {
         };
         self.viewer_ref(ViewerSurface::Overlay)
             .is_some_and(|viewer| viewer.is_actual(&vp))
+    }
+
+    /// 快看/详情当前是否已切到反色棋盘底。
+    pub(crate) fn overlay_checkerboard_inverted(&self) -> bool {
+        self.viewer_ref(ViewerSurface::Overlay)
+            .is_some_and(|viewer| viewer.checkerboard.is_inverted())
+    }
+
+    /// 快看/详情「切反色底」：仅切换当前查看会话的棋盘格方案，不改图片原件与缓存。
+    pub(crate) fn toggle_overlay_checkerboard(&mut self) {
+        if let Some(viewer) = self.viewer_mut(ViewerSurface::Overlay) {
+            viewer.toggle_checkerboard();
+        }
     }
 
     pub(crate) fn overlay_zoom_step(&mut self, zoom_in: bool) {
