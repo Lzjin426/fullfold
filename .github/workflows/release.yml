@@ -139,6 +139,8 @@ jobs:
   macos:
     name: macOS (arm64 + x86_64)
     needs: [meta, hygiene, ci]
+    # 正式打包需要 macOS 26 SDK（SDK >= 26 门禁），保留 macos-26；
+    # 测试阶段由上方 ci.yml 复用 run 在 macos-15 上完成。
     runs-on: macos-26
     timeout-minutes: 60
     env:

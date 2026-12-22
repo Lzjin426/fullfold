@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """macOS 发版构建门禁：SDK >= 26、二进制 minos == 13.0，并核对 CI/打包接线。
 
+CI 测试阶段跑 `macos-15`（不依赖 macOS 26 SDK），正式打包保留 `macos-26` 并复用 ci.yml。
+
 用法：
   python3 scripts/macos_release_gate.py --self-test
   python3 scripts/macos_release_gate.py --check-sdk "$(xcrun --show-sdk-version)"
@@ -18,6 +20,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 MIN_SDK_MAJOR = 26
 EXPECTED_MINOS = "13.0"
+CI_MACOS_RUNNER = "macos-15"
+RELEASE_MACOS_RUNNER = "macos-26"
 
 
 def check_sdk(raw: str) -> str | None:
@@ -89,13 +93,15 @@ def check_repo_wiring(ci_text: str, release_text: str, package_text: str) -> lis
     release = strip_comments(release_text)
     package = strip_comments(package_text)
     ci_macos = set(re.findall(r"\bmacos-\d+\b", ci))
-    if "macos-26" not in ci_macos or any(runner != "macos-26" for runner in ci_macos):
-        errors.append("ci.yml 的 macOS runner 必须且只能为 macos-26")
+    if CI_MACOS_RUNNER not in ci_macos or any(runner != CI_MACOS_RUNNER for runner in ci_macos):
+        errors.append(f"ci.yml 的 macOS 测试 runner 必须且只能为 {CI_MACOS_RUNNER}")
     release_macos = set(re.findall(r"\bmacos-\d+\b", release))
-    if not re.search(r"^\s*runs-on:\s*macos-26\s*$", release, re.MULTILINE):
-        errors.append("release.yml 的 macOS runner 必须为 macos-26")
-    if any(runner != "macos-26" for runner in release_macos):
-        errors.append("release.yml 不得保留旧版 macOS runner")
+    if not re.search(rf"^\s*runs-on:\s*{RELEASE_MACOS_RUNNER}\s*$", release, re.MULTILINE):
+        errors.append(f"release.yml 的 macOS 打包 runner 必须为 {RELEASE_MACOS_RUNNER}")
+    if any(runner != RELEASE_MACOS_RUNNER for runner in release_macos):
+        errors.append("release.yml 不得保留其它 macOS runner")
+    if not re.search(r"^\s*uses:\s*\./\.github/workflows/ci\.yml\s*$", release, re.MULTILINE):
+        errors.append("release.yml 必须复用 ci.yml 运行 macos-15 测试阶段")
     if 'MACOSX_DEPLOYMENT_TARGET: "13.0"' not in release:
         errors.append("release.yml 必须保留 MACOSX_DEPLOYMENT_TARGET=13.0")
     if "x86_64-apple-darwin" not in release:
@@ -164,10 +170,28 @@ def self_test() -> int:
             check_repo_wiring(ci_text, release_text, package_text) == [],
         )
         expect(
-            "旧 macos-15 runner 被拦下",
+            "ci 误用 macos-26 被拦下",
             check_repo_wiring(
-                ci_text.replace("macos-26", "macos-15"),
+                ci_text.replace(CI_MACOS_RUNNER, RELEASE_MACOS_RUNNER),
                 release_text,
+                package_text,
+            )
+            != [],
+        )
+        expect(
+            "release 误用 macos-15 被拦下",
+            check_repo_wiring(
+                ci_text,
+                release_text.replace(RELEASE_MACOS_RUNNER, CI_MACOS_RUNNER),
+                package_text,
+            )
+            != [],
+        )
+        expect(
+            "release 未复用 ci.yml 被拦下",
+            check_repo_wiring(
+                ci_text,
+                release_text.replace("./.github/workflows/ci.yml", "./.github/workflows/other.yml"),
                 package_text,
             )
             != [],
@@ -177,18 +201,18 @@ def self_test() -> int:
             check_repo_wiring(ci_text, release_text, package_text.replace("--check-minos", "")) != [],
         )
         expect(
-            "注释中的旧 runner 不误报",
+            "注释中的其它 runner 不误报",
             check_repo_wiring(
-                ci_text + "\n# 历史 runner: macos-15\n",
+                ci_text + "\n# 历史 runner: macos-26\n",
                 release_text + "\n# 历史 runner: macos-15\n",
                 package_text,
             )
             == [],
         )
         expect(
-            "仅注释出现 macos-26 不能通过",
+            "仅注释出现 macos-15 不能通过",
             check_repo_wiring(
-                ci_text.replace("macos-26", "macos-15") + "\n# macos-26\n",
+                ci_text.replace(CI_MACOS_RUNNER, RELEASE_MACOS_RUNNER) + "\n# macos-15\n",
                 release_text,
                 package_text,
             )
