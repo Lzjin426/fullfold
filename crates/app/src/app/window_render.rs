@@ -162,6 +162,7 @@ impl Render for AppView {
             let other_overlay_wants_focus = self.navigation.popup.is_some()
                 || self.modal.dialog.is_some()
                 || self.navigation.search_panel.is_some()
+                || self.navigation.quick_jump.is_some()
                 || self.navigation.inspector_popover.is_some()
                 || self.navigation.icon_picker.is_some()
                 || self.interaction.editing.is_some()
@@ -253,6 +254,7 @@ impl Render for AppView {
         let video_close_guard = self.render_video_close_guard(cx);
         let video_orb = self.render_video_download_orb(cx);
         let search_panel = self.render_search_panel(window, cx);
+        let quick_jump = self.render_quick_jump(window, cx);
         let export_over_search_layer = if export_over_search {
             self.render_inspector_popover(window, cx)
         } else {
@@ -545,6 +547,10 @@ impl Render for AppView {
                 if this.handle_app_menu_shortcut_capture(ev, window, cx) {
                     return;
                 }
+                if this.handle_quick_jump_capture(ev, window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.handle_focus_cycle(ev, window, cx)
                     || this.handle_global_search_capture(ev, window, cx)
                 {
@@ -579,6 +585,7 @@ impl Render for AppView {
             .children(obsidian_picker)
             .children(welcome)
             .children(search_panel)
+            .children(quick_jump)
             .children(export_over_search_layer)
             .children(notice_layers)
             .children(video_orb)

@@ -112,6 +112,7 @@ impl AppView {
         }
         let blocked = self.shortcut_modal_blocks_focus()
             || self.navigation.search_panel.is_some()
+            || self.navigation.quick_jump.is_some()
             || self.navigation.popup.is_some()
             || self.navigation.context_menu.is_some();
         match command {

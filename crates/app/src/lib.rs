@@ -458,6 +458,7 @@ impl AppView {
             | Msg::Counts(..)
             | Msg::Tags(..)
             | Msg::Folders(..)
+            | Msg::QuickJumpDestinations { .. }
             | Msg::Item { .. }
             | Msg::SearchPreviewDetail { .. }
             | Msg::ArticleMeta { .. }
@@ -766,6 +767,10 @@ mod flicker_space_switch_tests;
 #[cfg(test)]
 #[path = "../tests/unit/disk_space_ui_tests.rs"]
 mod disk_space_ui_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/quick_jump_tests.rs"]
+mod quick_jump_tests;
 
 #[cfg(test)]
 #[path = "../tests/unit/wasm_safety_tests.rs"]

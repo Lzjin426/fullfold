@@ -106,6 +106,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
     cmd("list.end", Organize, "跳到列表末尾", Library, "end", false),
     // 视图与通用
     cmd("search.panel", General, "应用内搜索（标题与正文）", Global, "mod+k", true),
+    cmd("quick_jump.open", Organize, "全局快捷跳转", Global, "mod+j", true),
     cmd("search.find", General, "页内查找或聚焦搜索", Global, "mod+f", true),
     cmd("panel.sidebar", General, "收起 / 展开侧栏", Global, "mod+\\", true),
     cmd("panel.inspector", General, "开关右侧信息栏", Global, "mod+i", true),

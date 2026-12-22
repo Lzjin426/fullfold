@@ -32,6 +32,7 @@ pub mod quiet_gallery_view;
 pub mod quiet_modal;
 pub mod quiet_repo_picker;
 pub mod quiet_versions_modal;
+pub(crate) mod quick_jump;
 pub mod reader_blocks;
 pub mod reader_inline_html;
 #[path = "reader/mod.rs"]

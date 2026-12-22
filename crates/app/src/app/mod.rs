@@ -55,6 +55,7 @@ mod preview_assets;
 mod preview_media;
 mod preview_navigation;
 mod preview_zoom;
+pub(crate) mod quick_jump;
 pub(crate) mod rating;
 mod reader_navigation;
 #[cfg(not(target_family = "wasm"))]

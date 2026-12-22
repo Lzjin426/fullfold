@@ -204,10 +204,7 @@ impl AppView {
             snapshot_webview: snapshot_webview::SnapshotHost::new(),
             quiet_integration: state::quiet_integration::QuietIntegrationState::new(),
             navigation: state::nav_filter::NavFilterState {
-            nav: NavSel::All,
-            sort: settings.sort_value(),
-            view_mode,
-            tile_scale,
+            nav: NavSel::All, sort: settings.sort_value(), view_mode, tile_scale,
             popup: None,
             popup_anchor_left: false,
             popup_anchor: None,
@@ -236,6 +233,8 @@ impl AppView {
             search_panel: None,
             pending_panel_open: None, pending_panel_find: None, pending_panel_highlight: None,
             panel_recents: Vec::new(), panel_recent_opened: Vec::new(), panel_move_pending: None, last_search_return: None,
+            quick_jump: None, quick_jump_recents: state::quick_jump::load_persisted(),
+            quick_jump_destinations: state::quick_jump::QuickJumpDestinationState::default(),
             },
             external_search: state::external_search::ExternalSearchState::default(),
             collection: state::collection::CollectionState {
