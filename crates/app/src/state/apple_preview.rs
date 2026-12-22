@@ -416,6 +416,10 @@ impl Default for ApplePhotosState {
             albums_expanded: true,
             albums_show_all: false,
             date_jump_open: false,
+            date_picker_year: None,
+            date_picker_year_grid: false,
+            date_picker_expanded: false,
+            date_input_subs: Vec::new(),
             rail_hover_month: None,
             date_from: None,
             date_to: None,
@@ -457,6 +461,9 @@ impl ApplePhotosState {
         self.arrange_menu_open = false;
         self.filter_menu_open = false;
         self.date_jump_open = false;
+        self.date_picker_year = None;
+        self.date_picker_year_grid = false;
+        self.date_picker_expanded = false;
         self.album_picker_open = false;
         self.date_range_error = None;
         self.rail_hover_month = None;

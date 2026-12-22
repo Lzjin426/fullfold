@@ -1,5 +1,6 @@
 //! 触发钮、实测定位及按键归属。菜单作为按钮的同级元素，不会把菜单点击冒泡成再次开关。
 use super::apple_header_layout::AppleHeaderLayout;
+use super::apple_timeline::{GridMove, grid_neighbor};
 use super::*;
 use crate::app::key_scope::{
     KeyScope, OverlayKeyAction, OverlayKind, TextEntryOwner, overlay_key_action,
@@ -47,9 +48,18 @@ impl HeaderFocus {
     }
 }
 
-pub(super) struct MenuKeys {
+pub(crate) struct MenuKeys {
     pub rows: Vec<(FocusHandle, usize)>,
     pub scroll: ScrollHandle,
+    pub grid: Option<MenuGrid>,
+}
+
+/// 等宽网格（月份 4×3 / 年份 4 列）在菜单焦点行中的位置，供方向键二维移动。
+pub(crate) struct MenuGrid {
+    /// (焦点句柄, 网格位置下标)。
+    pub cells: Vec<(FocusHandle, usize)>,
+    pub len: usize,
+    pub cols: usize,
 }
 
 fn header_menu_position(
@@ -269,6 +279,7 @@ impl AppView {
                 this.quiet.apple.toggle_header_menu(kind, layout);
                 handle.focus(window, cx);
                 if this.quiet.apple.date_jump_open {
+                    this.reset_apple_date_picker_view();
                     this.ensure_apple_date_inputs(window, cx);
                 }
                 cx.notify();
@@ -306,6 +317,24 @@ impl AppView {
                     let tab =
                         key == "tab" && !mods.platform && !mods.control && !mods.alt && !composing;
                     if editing && !tab {
+                        return;
+                    }
+                    // 4 列月份/年份网格：方向键按二维几何移动，越界或无素材格吞键留在原格。
+                    if !tab
+                        && action == OverlayKeyAction::MenuNavigate
+                        && let Some(grid) = keys.grid.as_ref()
+                        && let Some(mv) = GridMove::from_key(key)
+                        && let Some(&(_, pos)) = grid.cells.iter().find(|(h, _)| h.is_focused(window))
+                    {
+                        if let Some(target) = grid_neighbor(pos, grid.len, grid.cols, mv)
+                            && let Some((handle, _)) =
+                                grid.cells.iter().find(|(_, p)| *p == target)
+                        {
+                            handle.focus(window, cx);
+                            keys.scroll.scroll_to_item(1);
+                            cx.notify();
+                        }
+                        cx.stop_propagation();
                         return;
                     }
                     if tab || action == OverlayKeyAction::MenuNavigate {
