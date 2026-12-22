@@ -352,16 +352,13 @@ impl AppView {
                             if item.kind == ItemKind::Video {
                                 let remaining: u64 = item.videos.iter().map(|v| v.bytes).sum();
                                 item.bytes = remaining;
-                                if !any_left_in_clip {
-                                    item.sha256.clear();
-                                }
+                                // 内容身份（item.sha256 / videos[].content_sha256 / content_bytes）释放时永不清空。
                                 clip_remaining_bytes = Some(remaining);
                             }
                         } else {
                             item.video_file = None;
                             if item.kind == ItemKind::Video {
                                 item.bytes = 0;
-                                item.sha256.clear();
                                 clip_remaining_bytes = Some(0);
                             }
                         }
@@ -421,6 +418,25 @@ impl AppView {
         }
     }
 
+    /// 网页剪藏落库后：若开启「剪藏时自动离线下载」，按未就绪槽位触发下载。
+    /// 已有待下载（如引擎缺失）时不重复弹提示，也不覆盖既有待下载槽位。
+    pub(crate) fn auto_download_captured_videos(
+        &mut self,
+        saved: Vec<(ItemId, Vec<String>)>,
+        cx: &mut Context<Self>,
+    ) {
+        let plan = crate::state::video_capture::capture_saved_auto_download_plan(
+            self.settings.video_auto_download_on_clip,
+            &saved,
+        );
+        for (item_id, video_id) in plan {
+            if self.video.pending_download.is_some() {
+                break;
+            }
+            self.start_video_download_at(item_id, Some(video_id), false, false, cx);
+        }
+    }
+
     /// 拖拽松手提交的视频：仅在用户明确松手后立即尝试下载一次。
     /// 已下载不重下；引擎缺失只提示，不自动安装，也不留待联网/装好后自动续下。
     pub(crate) fn auto_download_intake_video(&mut self, id: ItemId, cx: &mut Context<Self>) {
@@ -461,7 +477,8 @@ impl AppView {
                 if !notice.duplicate {
                     crate::telemetry::increment("clip_save");
                 }
-                let auto_download = notice.auto_download;
+                let auto_download =
+                    notice.auto_download || self.settings.video_auto_download_on_clip;
                 let intake_id = notice.id.clone();
                 let suffix = notice
                     .expected_bytes

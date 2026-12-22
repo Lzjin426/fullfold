@@ -246,7 +246,9 @@ impl Worker {
             job @ Job::PatchTagBatch { .. } => self.run_library_ops(job),
             job @ Job::MoveFolder { .. } => self.run_library_ops(job),
             job @ Job::ImportInto { .. } => self.run_library_ops(job),
-            job @ (Job::StorageUsage | Job::StorageSafeClean { .. }) => self.run_storage_ops(job),
+            job @ (Job::StorageUsage
+            | Job::StorageSafeClean { .. }
+            | Job::ReleaseOfflineVideos { .. }) => self.run_storage_ops(job),
             job @ Job::Thumb { .. } => self.run_library_ops(job),
             job @ (Job::OriginalForPreview(..) | Job::OriginalForDrag(..)) => self.run_library_ops(job),
             job @ Job::CopyItems(..) => self.run_desktop_ops(job),

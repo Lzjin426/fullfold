@@ -287,6 +287,12 @@ pub(crate) struct AppView {
     /// 确认类弹窗没有输入框，需要把焦点放到弹窗壳上，Esc/Enter 才能稳定到达。
     pub dialog_focus: FocusHandle,
     pub danger_focus: FocusHandle,
+    /// 设置页「管理视频…」触发按钮与离线视频管理弹窗（含确认层）的焦点句柄。
+    pub manage_videos_focus: FocusHandle,
+    pub video_manager_focus: FocusHandle,
+    pub video_manager_primary_focus: FocusHandle,
+    pub video_manager_cancel_focus: FocusHandle,
+    pub video_manager_danger_focus: FocusHandle,
     focused_once: bool,
 
     pub perf_on: bool,
@@ -450,6 +456,11 @@ impl AppView {
             msg @ (Msg::StorageUsage { .. } | Msg::StorageSafeCleanDone { .. }) => {
                 self.handle_storage_message(msg, cx)
             }
+            Msg::VideoReleaseDone {
+                stamp,
+                request_id,
+                result,
+            } => self.handle_video_release_done(&stamp, request_id, result, window, cx),
             msg @ (Msg::Opened(..)
             | Msg::Query { .. }
             | Msg::ExternalSearchResults { .. }

@@ -282,6 +282,50 @@ impl AppView {
         let clean_pending = self.storage.clean_pending();
         let mut space_rows: Vec<Div> = Vec::new();
 
+        // 方案 A 轻入口：离线视频一行仅展示当前总占用体积 +「管理视频…」轻按钮。
+        let offline_total = storage
+            .as_ref()
+            .map(|r| {
+                if r.offline_videos.is_empty() {
+                    r.clipped_video_bytes
+                } else {
+                    r.offline_video_bytes()
+                }
+            })
+            .unwrap_or(0);
+        let manage_hover = self.hover_value("set:store:manage-videos");
+        let manage_btn = small_button(
+            &s,
+            "set:store:manage-videos",
+            crate::i18n::t("管理视频…"),
+            manage_hover,
+        )
+        .track_focus(&self.manage_videos_focus)
+        .on_hover(cx.listener(|this, h: &bool, _, cx| {
+            this.set_hover_target("set:store:manage-videos", if *h { 1. } else { 0. });
+            cx.notify();
+        }))
+        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            this.open_video_manager(window, cx);
+        }));
+        let offline_row = setting_row(
+            &s,
+            crate::i18n::t("离线视频"),
+            None,
+            h_flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(s.text2)
+                        .child(video_intake::bytes_label(offline_total)),
+                )
+                .child(manage_btn),
+        );
+
         match storage.as_ref() {
             Some(r) if r.total_bytes > 0 || r.trash_count > 0 => {
                 let toggle_key = "set:store:breakdown";
@@ -391,6 +435,7 @@ impl AppView {
                         ));
                 }
                 space_rows.push(overview);
+                space_rows.push(offline_row);
 
                 // ---- 安全清理（仅未占用、可重建的临时缓存） ----
                 let clean_key = "set:store:clean";
@@ -461,6 +506,7 @@ impl AppView {
                             crate::i18n::t("只读统计本地文件大小，不上传、不修改任何内容"),
                         )),
                 );
+                space_rows.push(offline_row);
             }
         }
 
