@@ -459,6 +459,20 @@ impl Worker {
                     result,
                 });
             }
+            Job::SetFolderStyle { id, icon, color } => {
+                let result = match &self.backend {
+                    Some(b) => b.set_folder_style(&id, icon.as_ref(), color.as_deref()).map(|_| ()).map_err(err),
+                    None => Err(crate::i18n::t("尚未打开储存库").into()),
+                };
+                let _ = self.tx.send(Msg::OpDone { what: "set_folder_style", result });
+            }
+            Job::SetTagStyle { name, scope, icon, color } => {
+                let result = match &self.backend {
+                    Some(b) => b.set_tag_style(&name, scope, icon.as_ref(), color.as_deref()).map_err(err),
+                    None => Err(crate::i18n::t("尚未打开储存库").into()),
+                };
+                let _ = self.tx.send(Msg::OpDone { what: "set_tag_style", result });
+            }
             Job::DeleteFolder(id) => {
                 let result = match &self.backend {
                     Some(b) => b.delete_folder(&id).map_err(err),

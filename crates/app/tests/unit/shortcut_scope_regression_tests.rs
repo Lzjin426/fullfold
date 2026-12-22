@@ -1805,3 +1805,44 @@ fn t19_composing_enter_stop_propagation_does_not_leak_ime_marker_to_next_key() {
     assert!(!consume_ime_keydown("a", &flag, false));
     assert!(!flag.get(), "任意下一键 keydown 也会清残留标记");
 }
+
+// 图标选择浮层（侧栏文件夹 / 标签）：顶层浮层吞掉全部后台命令，Esc 只关本层，不改后台选区/历史。
+#[test]
+fn icon_picker_overlay_swallows_background_commands_and_closes_on_escape() {
+    let inputs = ScopeInputs {
+        icon_picker_open: true,
+        ..Default::default()
+    };
+    let scope = inputs.resolve();
+    assert_eq!(
+        scope,
+        KeyScope::Overlay(crate::app::key_scope::OverlayKind::IconPicker)
+    );
+    for spec in COMMANDS {
+        assert!(!command_allowed_in(scope, spec), "{}", spec.id);
+    }
+    assert_eq!(
+        overlay_key_action("escape", no_mods(), false, false),
+        OverlayKeyAction::Close
+    );
+    assert_eq!(
+        overlay_key_action("escape", no_mods(), false, true),
+        OverlayKeyAction::Swallow
+    );
+    assert_eq!(
+        overlay_key_action("z", ctrl(false), false, false),
+        OverlayKeyAction::Swallow
+    );
+    assert_eq!(history_route(scope, HistoryOp::Undo), HistoryRoute::Consume);
+    assert_eq!(history_route(scope, HistoryOp::Redo), HistoryRoute::Consume);
+    let stacked = ScopeInputs {
+        icon_picker_open: true,
+        popup_open: true,
+        context_menu_open: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        stacked.resolve(),
+        KeyScope::Overlay(crate::app::key_scope::OverlayKind::IconPicker)
+    );
+}

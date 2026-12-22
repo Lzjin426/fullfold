@@ -30,12 +30,7 @@ fn builtin_thumb(rel: &str) -> PathBuf {
     asset(&format!("showcase/thumbs/{stem}.webp"))
 }
 
-fn scope_ix(scope: ScopeFilter) -> usize {
-    match scope {
-        ScopeFilter::Gallery => 0,
-        ScopeFilter::Clips => 1,
-    }
-}
+fn scope_ix(scope: ScopeFilter) -> usize { match scope { ScopeFilter::Gallery => 0, ScopeFilter::Clips => 1 } }
 
 fn in_scope(item: &Item, scope: Option<ScopeFilter>) -> bool {
     match scope {
@@ -570,7 +565,7 @@ impl Backend for DemoBackend {
         }
         let mut list: Vec<TagCount> = map
             .into_iter()
-            .map(|(name, count)| TagCount { name, count })
+            .map(|(name, count)| demo_tag_count_with_style(&data, name, count))
             .collect();
         list.sort_by(|a, b| b.count.cmp(&a.count).then(a.name.cmp(&b.name)));
         Ok(list)
@@ -660,7 +655,7 @@ impl Backend for DemoBackend {
             id,
             name: name.to_string(),
             parent: parent.cloned(),
-            color: None,
+            color: None, icon: None,
             item_count: 0,
         };
         data.folders.push(DemoFolder {
@@ -692,6 +687,9 @@ impl Backend for DemoBackend {
         folder.folder.color = color;
         Ok(folder.folder.clone())
     }
+
+    fn set_folder_style(&self, id: &FolderId, icon: Option<&IconSpec>, color: Option<&str>) -> Result<Folder> { super::style::set_folder_style(&mut self.lock_data(), id, icon, color) }
+    fn set_tag_style(&self, name: &str, _scope: ScopeFilter, icon: Option<&IconSpec>, color: Option<&str>) -> Result<()> { super::style::set_tag_style(&mut self.lock_data(), name, icon, color) }
 
     fn delete_folder(&self, id: &FolderId) -> Result<()> {
         let mut data = self.lock_data();

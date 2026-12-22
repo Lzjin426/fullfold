@@ -935,8 +935,10 @@ pub struct Folder {
     pub name: String,
     /// 父文件夹 ID。
     pub parent: Option<FolderId>,
-    /// 自定义图标颜色 `#RRGGBB`；`None` 表示按 id 哈希取色。
+    /// 自定义图标颜色 `#RRGGBB`；`None` 表示默认石板灰。
     pub color: Option<String>,
+    /// 自定义线性图标或 Emoji；`None` 表示默认文件夹图标。
+    pub icon: Option<crate::icon_style::IconSpec>,
     /// 含子文件夹、排除归档与回收站的条目数。
     pub item_count: usize,
 }
@@ -948,6 +950,10 @@ pub struct TagCount {
     pub name: String,
     /// 使用该标签、排除归档与回收站的条目数。
     pub count: usize,
+    /// 自定义线性图标或 Emoji；`None` 表示默认 `#` 标签图标。
+    pub icon: Option<crate::icon_style::IconSpec>,
+    /// 自定义图标颜色 `#RRGGBB`；`None` 表示默认中性灰。
+    pub color: Option<String>,
 }
 
 /// 图库图片方向筛选条件（基于真实 `width` / `height`）。
@@ -2311,8 +2317,33 @@ pub trait Backend {
     }
     /// 重命名文件夹。
     fn rename_folder(&self, id: &FolderId, name: &str) -> Result<Folder>;
-    /// 设置文件夹图标颜色：`None` 恢复默认哈希色，只接受 `#RRGGBB`。
+    /// 设置文件夹图标颜色：`None` 恢复默认中性灰，只接受 `#RRGGBB`。
     fn set_folder_color(&self, id: &FolderId, color: Option<&str>) -> Result<Folder>;
+    /// 设置文件夹图标与颜色（`None` 恢复默认文件夹图标/默认中性灰）；
+    /// 图标只接受内置线性图标或单个合法 Emoji。
+    fn set_folder_style(
+        &self,
+        id: &FolderId,
+        icon: Option<&crate::icon_style::IconSpec>,
+        color: Option<&str>,
+    ) -> Result<Folder> {
+        let _ = icon;
+        self.set_folder_color(id, color)
+    }
+    /// 设置标签图标与颜色（`None` 恢复默认 `#` 与默认中性灰）；
+    /// 图标只接受内置线性图标或单个合法 Emoji。
+    fn set_tag_style(
+        &self,
+        name: &str,
+        scope: ScopeFilter,
+        icon: Option<&crate::icon_style::IconSpec>,
+        color: Option<&str>,
+    ) -> Result<()> {
+        let _ = (name, scope, icon, color);
+        Err(CoreError::Unsupported(
+            "当前后端不支持自定义标签图标".to_string(),
+        ))
+    }
     /// 只删文件夹，不删图。
     fn delete_folder(&self, id: &FolderId) -> Result<()>;
     /// 在写锁内原子校验文件夹为空且无子目录后再删除（用于撤回新建文件夹，防止竞态误删）。
@@ -2364,17 +2395,21 @@ pub fn normalize_tag_name(raw: &str) -> Option<String> {
 
 /// 归一文件夹图标颜色：`None` 恢复默认；`Some` 必须是 `#RRGGBB`，统一存大写。
 pub fn normalize_folder_color(color: Option<&str>) -> Result<Option<String>> {
+    normalize_style_color(color, "文件夹颜色")
+}
+
+/// 归一标签图标颜色：`None` 恢复默认；`Some` 必须是 `#RRGGBB`，统一存大写。
+pub fn normalize_tag_color(color: Option<&str>) -> Result<Option<String>> {
+    normalize_style_color(color, "标签颜色")
+}
+
+fn normalize_style_color(color: Option<&str>, label: &str) -> Result<Option<String>> {
     let Some(color) = color else {
         return Ok(None);
     };
-    let color = color.trim();
-    let valid = color.len() == 7
-        && color.starts_with('#')
-        && color[1..].chars().all(|c| c.is_ascii_hexdigit());
-    if !valid {
-        return Err(CoreError::Unsupported(format!(
-            "文件夹颜色必须是 #RRGGBB：{color}"
-        )));
-    }
-    Ok(Some(color.to_ascii_uppercase()))
+    crate::icon_style::normalized_hex_color(color)
+        .map(Some)
+        .ok_or_else(|| {
+            CoreError::Unsupported(format!("{label}必须是 #RRGGBB：{}", color.trim()))
+        })
 }

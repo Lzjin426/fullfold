@@ -33,6 +33,7 @@ mod fake;
 mod feedback;
 mod hotkey;
 mod hover_intent;
+mod icon_catalog;
 #[doc(hidden)]
 pub mod i18n;
 mod image_adopt;
@@ -740,6 +741,10 @@ mod drag_ghost_tests;
 #[cfg(test)]
 #[path = "../tests/unit/lib_folder_color_tests.rs"]
 mod folder_color_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/icon_picker_tests.rs"]
+mod icon_picker_tests;
 
 #[cfg(test)]
 #[path = "../tests/unit/lib_conditions_tests.rs"]

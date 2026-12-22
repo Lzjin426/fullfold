@@ -277,6 +277,14 @@ impl AppView {
         {
             active = true;
         }
+        if self
+            .navigation
+            .icon_picker
+            .as_ref()
+            .is_some_and(|p| !p.anim.done(now) || !p.tab_anim.done(now))
+        {
+            active = true;
+        }
         let mut overlay_closed_at = None;
         let mut retired_preview_paths: Vec<PathBuf> = Vec::new();
         let mut clear_prev_pin = false;

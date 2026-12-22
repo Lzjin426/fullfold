@@ -373,13 +373,13 @@ impl AppView {
         }
 
         // 构建可折叠的文件夹树
-        let mut tree: Vec<(String, String, usize, usize, bool, Option<String>)> = Vec::new();
+        let mut tree: Vec<(String, String, usize, usize, bool, Option<String>, Option<crate::api::IconSpec>)> = Vec::new();
         fn walk(
             folders: &[Folder],
             collapsed: &std::collections::HashSet<String>,
             parent: Option<&str>,
             depth: usize,
-            out: &mut Vec<(String, String, usize, usize, bool, Option<String>)>,
+            out: &mut Vec<(String, String, usize, usize, bool, Option<String>, Option<crate::api::IconSpec>)>,
         ) {
             for f in folders.iter().filter(|f| f.parent.as_deref() == parent) {
                 let has_children = folders
@@ -392,6 +392,7 @@ impl AppView {
                     f.item_count,
                     has_children,
                     f.color.clone(),
+                    f.icon.clone(),
                 ));
                 if has_children && !collapsed.contains(&f.id) {
                     walk(folders, collapsed, Some(f.id.as_str()), depth + 1, out);
@@ -417,7 +418,7 @@ impl AppView {
             scroll = scroll.children(self.render_inline_folder_row(0, cx));
         }
 
-        for (id, name, depth, count, has_children, color) in &tree {
+        for (id, name, depth, count, has_children, color, icon) in &tree {
             if matches!(&inline_mode, Some(super::folder_edit::InlineFolderMode::Rename { id: rid, .. }) if rid == id)
             {
                 scroll = scroll.children(self.render_inline_folder_row(*depth, cx));
@@ -488,49 +489,14 @@ impl AppView {
                 None
             };
 
-            let id_for_icon = id.clone();
-            let icon_key = format!("nav:folder-icon:{id}");
-            let icon_hover = self.hover_value(&icon_key);
-
+            let icon_slot = self.folder_icon_slot(id, icon.as_ref(), tint, cx);
             let mut folder_row = self
                 .row_shell(&key, indent, selected, hover, fullscreen)
-                .child(
-                    // 左键点图标弹颜色浮层（不触发整行筛选）；hover 给图标一个极淡的圆角壳。
-                    div()
-                        .id(icon_key)
-                        .w(px(SIDEBAR_ICON_SLOT))
-                        .h(px(22.))
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(4.))
-                        .bg(alpha_mul(p.hover, icon_hover))
-                        .cursor_pointer()
-                        .child(icon_el(IconName::Folder, SIDEBAR_ICON_SLOT, tint))
-                        .on_hover(cx.listener({
-                            let key = format!("nav:folder-icon:{id}");
-                            move |this, h: &bool, _, cx| {
-                                this.set_hover_target(&key, if *h { 1. } else { 0. });
-                                cx.notify();
-                            }
-                        }))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                                cx.stop_propagation();
-                                // 复用右键菜单槽位弹「只含色板」的浮层：
-                                // Esc / 点外关闭 / 单键不穿透全部继承既有机制。
-                                this.show_context_menu(
-                                    crate::ui::overlay::folder_color_popover_menu(
-                                        id_for_icon.clone(),
-                                        ev.position,
-                                    ),
-                                );
-                                cx.notify();
-                            }),
-                        ),
-                )
+                .child(crate::ui::shared::tile_rects::tile_rect_probe(
+                    &self.navigation.tile_rects,
+                    format!("nav:folder-row:{id}"),
+                ))
+                .child(icon_slot)
                 .child(row_label(selected, fg).child(name.clone()))
                 .children(chevron)
                 .child(row_count(&p, *count))
@@ -696,14 +662,16 @@ impl AppView {
                 let fg = if selected { p.text } else { row_text_default };
                 scroll = scroll.child(
                     self.row_shell(&key, 0., selected, hover, fullscreen)
-                        .child(row_icon(
-                            IconName::Hash,
-                            metrics::ICON_ROW,
-                            if selected {
-                                p.text
-                            } else {
-                                crate::palette::sidebar_section_text(&p)
-                            },
+                        .child(crate::ui::shared::tile_rects::tile_rect_probe(
+                            &self.navigation.tile_rects,
+                            format!("nav:tag-row:{}", tc.name),
+                        ))
+                        .child(self.tag_icon_slot(
+                            &tc.name,
+                            tc.icon.as_ref(),
+                            tc.color.as_deref(),
+                            selected,
+                            cx,
                         ))
                         .child(row_label(selected, fg).child(name))
                         .child(row_count(&p, count))

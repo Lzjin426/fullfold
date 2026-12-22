@@ -1,6 +1,116 @@
 //! Shared tactile surfaces. Callers own semantic colors and action handlers.
 use super::*;
+use gpui_kit::component::v_flex;
 use crate::palette::{RADIUS_BUTTON, with_alpha};
+
+/// 浮出面板外壳（图标选择器等紧凑浮层）：卡片圆角 + 菜单底 + 细边 + 浮层阴影。
+pub(crate) fn floating_panel_shell(p: &Palette) -> Div {
+    v_flex()
+        .rounded(px(crate::palette::RADIUS_CARD))
+        .bg(crate::palette::menu_surface(p))
+        .border_1()
+        .border_color(p.border)
+        .shadow(popup_shadow(p.is_dark))
+        .occlude()
+}
+
+/// 紧凑输入壳（搜索 / 自定义 Emoji）：调用方在内部放 `Input::new(...).appearance(false)`。
+pub(crate) fn compact_field_shell(p: &Palette, focused: bool) -> Div {
+    h_flex()
+        .h(px(crate::ui::metrics::icon_picker::SEARCH_H))
+        .px(px(crate::ui::metrics::SPACE_8))
+        .gap(px(crate::ui::metrics::SPACE_6))
+        .rounded(px(crate::palette::RADIUS_CONTROL))
+        .bg(if focused { p.subtle } else { alpha_mul(p.hover, 0.75) })
+        .border_1()
+        .border_color(if focused { p.accent } else { p.border })
+        .items_center()
+}
+
+/// 可着色图标选择格（32×31）：悬停轻底，选中用语义色浅底与同色细环。
+pub(crate) fn tone_pick_shell(
+    key: impl Into<String>,
+    tone: Hsla,
+    active: bool,
+    hover: f32,
+    p: &Palette,
+) -> Stateful<Div> {
+    let key = key.into();
+    let h = hover.clamp(0., 1.);
+    div()
+        .id(key)
+        .flex_shrink_0()
+        .w(px(crate::ui::metrics::icon_picker::PICK_W))
+        .h(px(crate::ui::metrics::icon_picker::PICK_H))
+        .rounded(px(crate::palette::RADIUS_CONTROL))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .bg(if active {
+            alpha_mul(tone, 0.13)
+        } else if h > 0.001 {
+            alpha_mul(p.hover, 0.8 * h)
+        } else {
+            crate::palette::transparent()
+        })
+        .border_1()
+        .border_color(if active {
+            alpha_mul(tone, 0.24)
+        } else {
+            crate::palette::transparent()
+        })
+        .focusable()
+        .tab_index(0)
+        .focus_visible(move |s| s.bg(alpha_mul(p.accent_soft, 0.9)))
+}
+
+/// 柔和语义色点（22×22 命中区，19px 选中环，15px 圆点）。
+pub(crate) fn color_dot_shell(
+    key: impl Into<String>,
+    tone: Hsla,
+    active: bool,
+    hover: f32,
+    p: &Palette,
+) -> Stateful<Div> {
+    let key = key.into();
+    let h = hover.clamp(0., 1.);
+    div()
+        .id(key)
+        .w(px(crate::ui::metrics::icon_picker::DOT_HIT))
+        .h(px(crate::ui::metrics::icon_picker::DOT_HIT))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .bg(alpha_mul(p.hover, 0.7 * h))
+        .focusable()
+        .tab_index(0)
+        .focus_visible(move |s| s.bg(alpha_mul(p.accent_soft, 0.9)))
+        .child(
+            div()
+                .w(px(19.))
+                .h(px(19.))
+                .rounded_full()
+                .border_1()
+                .border_color(if active {
+                    tone
+                } else {
+                    crate::palette::transparent()
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .w(px(crate::ui::metrics::icon_picker::DOT))
+                        .h(px(crate::ui::metrics::icon_picker::DOT))
+                        .rounded_full()
+                        .bg(tone),
+                ),
+        )
+}
 
 pub(crate) fn button_surface(key: &str, dark: bool, raised: bool, enabled: bool) -> Stateful<Div> {
     h_flex()

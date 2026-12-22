@@ -182,6 +182,7 @@ pub fn fmt_num(n: usize) -> String {
 struct FakeData {
     items: Vec<Item>,
     folders: Vec<Folder>,
+    tag_styles: std::collections::BTreeMap<String, (Option<IconSpec>, Option<String>)>,
     next_folder: u64,
     next_item: u64,
 }
@@ -200,16 +201,16 @@ impl FakeBackend {
             .unwrap_or(1_760_000_000_000);
 
         let folders = vec![
-            Folder { id: "fld_01".into(), name: "灵感".into(), parent: None, color: None, item_count: 0 },
-            Folder { id: "fld_02".into(), name: "旅行".into(), parent: None, color: None, item_count: 0 },
-            Folder { id: "fld_03".into(), name: "日本".into(), parent: Some("fld_02".into()), color: None, item_count: 0 },
-            Folder { id: "fld_04".into(), name: "欧洲".into(), parent: Some("fld_02".into()), color: None, item_count: 0 },
-            Folder { id: "fld_05".into(), name: "设计参考".into(), parent: None, color: None, item_count: 0 },
-            Folder { id: "fld_06".into(), name: "UI".into(), parent: Some("fld_05".into()), color: None, item_count: 0 },
-            Folder { id: "fld_07".into(), name: "品牌".into(), parent: Some("fld_05".into()), color: None, item_count: 0 },
-            Folder { id: "fld_08".into(), name: "摄影".into(), parent: None, color: None, item_count: 0 },
-            Folder { id: "fld_09".into(), name: "海报".into(), parent: None, color: None, item_count: 0 },
-            Folder { id: "fld_10".into(), name: "截图".into(), parent: None, color: None, item_count: 0 },
+            Folder { id: "fld_01".into(), name: "灵感".into(), parent: None, color: None, icon: None, item_count: 0 },
+            Folder { id: "fld_02".into(), name: "旅行".into(), parent: None, color: None, icon: None, item_count: 0 },
+            Folder { id: "fld_03".into(), name: "日本".into(), parent: Some("fld_02".into()), color: None, icon: None, item_count: 0 },
+            Folder { id: "fld_04".into(), name: "欧洲".into(), parent: Some("fld_02".into()), color: None, icon: None, item_count: 0 },
+            Folder { id: "fld_05".into(), name: "设计参考".into(), parent: None, color: None, icon: None, item_count: 0 },
+            Folder { id: "fld_06".into(), name: "UI".into(), parent: Some("fld_05".into()), color: None, icon: None, item_count: 0 },
+            Folder { id: "fld_07".into(), name: "品牌".into(), parent: Some("fld_05".into()), color: None, icon: None, item_count: 0 },
+            Folder { id: "fld_08".into(), name: "摄影".into(), parent: None, color: None, icon: None, item_count: 0 },
+            Folder { id: "fld_09".into(), name: "海报".into(), parent: None, color: None, icon: None, item_count: 0 },
+            Folder { id: "fld_10".into(), name: "截图".into(), parent: None, color: None, icon: None, item_count: 0 },
         ];
         let leaf_folders = [
             "fld_01", "fld_03", "fld_04", "fld_06", "fld_07", "fld_08", "fld_09", "fld_10",
@@ -344,6 +345,7 @@ impl FakeBackend {
             data: Mutex::new(FakeData {
                 items,
                 folders,
+                tag_styles: Default::default(),
                 next_folder: 11,
                 next_item: n as u64 + 1,
             }),
