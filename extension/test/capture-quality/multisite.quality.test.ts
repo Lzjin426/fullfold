@@ -125,6 +125,10 @@ describe('多站点离线质量：少数派 / 掘金 / CSDN', () => {
     expect(article.markdown).toContain('with open("example.csv") as f:');
     expect(article.markdown).toContain(CSDN_CONTENT_IMAGE);
     expectAbsent(article.markdown, ['****', '> ##', '推荐文章示例', '示例评论内容', 'icon-arrowwhite']);
+    // 代码高亮 token（hljs-keyword 的 import / with / as）不得被误提成关键词。
+    expect(article.markdown).not.toContain('## 来源信息');
+    expect(article.markdown).not.toContain('**关键词：**');
+    expectAbsent(article.markdown, ['关键词： import', 'import · with · as', 'const · with · as']);
     expect(article.inlineImages).toEqual([CSDN_CONTENT_IMAGE]);
     expect(markdownImageTargets(article.markdown)).toEqual([CSDN_CONTENT_IMAGE]);
     const snapshot = article.snapshotHtml ?? '';

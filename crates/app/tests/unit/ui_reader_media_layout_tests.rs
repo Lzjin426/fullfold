@@ -7,7 +7,10 @@ use gpui_kit::component::text::markdown_ast::Node;
 use super::IndentMap;
 use super::hidden_blocks::hidden_group_rewrites;
 use super::reader_style::{TAG_LINE_FONT_PX, is_tag_line_text, parse_link_card};
-use super::source_info::{is_meta_line_text, parse_citation_block, parse_keywords_line};
+use super::source_info::{
+    CitationCopyFeedback, CitationCopyState, citation_copy_key_activates, clipboard_copy_succeeded,
+    is_meta_line_text, parse_citation_block, parse_keywords_line,
+};
 use crate::ui::reader_video_group::{VIDEO_GROUP_GAP_PX, VideoRunClaim, build_video_run_index};
 
 /// 与 `IndentMap` 相同：把连续视频后续项替换为隐藏注释。
@@ -149,6 +152,7 @@ fn meta_line_detects_author_org_dates_and_rejects_prose() {
     assert!(is_meta_line_text("作者：Alice (@alice) · 发布：2026-12-06T09:00:00Z"));
     // 公众号作者值自身带 ` · `，仍能识别。
     assert!(is_meta_line_text("作者：张三 · 测试公众号 · 发布：2026-12-01"));
+    assert!(is_meta_line_text("作者：alice · 专栏：示例专栏 · 发布：2026-12-02"));
     assert!(!is_meta_line_text("这是正文里的作者：张三，不是元信息行。"));
     assert!(!is_meta_line_text("我们讨论了发布：2026-01-01 的计划"));
     assert!(!is_meta_line_text("作者：张三。这是一段正文。"));
@@ -308,5 +312,64 @@ fn indent_map_first_line_image_and_indent_prefix_roundtrip() {
         let disp = map.to_display(src.clone());
         assert_eq!(&display[disp.clone()], needle);
         assert_eq!(map.to_source(disp), src);
+    }
+}
+
+
+#[::core::prelude::v1::test]
+fn citation_copy_keyboard_activation_and_failure_feedback_are_accessible() {
+    // 键盘激活：Enter / 空格（不区分 return 别名），忽略长按重复与其它按键。
+    assert!(citation_copy_key_activates("enter", false));
+    assert!(citation_copy_key_activates("return", false));
+    assert!(citation_copy_key_activates("space", false));
+    assert!(!citation_copy_key_activates("enter", true));
+    assert!(!citation_copy_key_activates("space", true));
+    assert!(!citation_copy_key_activates("a", false));
+
+    // 复制结果判定：回读一致才算成功，空内容 / 无回读 / 内容不符均失败。
+    assert!(clipboard_copy_succeeded("引用正文 DOI：10.1234/a", Some("引用正文 DOI：10.1234/a")));
+    assert!(!clipboard_copy_succeeded("引用正文", None));
+    assert!(!clipboard_copy_succeeded("引用正文", Some("别的文本")));
+    assert!(!clipboard_copy_succeeded("", Some("")));
+
+    let mut state = CitationCopyState::default();
+    assert_eq!(state.feedback(), CitationCopyFeedback::Idle);
+    assert_eq!(state.feedback().label_key(), "复制引用");
+    assert_eq!(state.feedback().aria_label_key(), "复制引用");
+
+    let copied_gen = state.record(true);
+    assert_eq!(state.feedback(), CitationCopyFeedback::Copied);
+    assert_eq!(state.feedback().label_key(), "已复制");
+    assert_eq!(state.feedback().aria_label_key(), "已复制引用");
+    assert!(state.reset_if_current(copied_gen));
+    assert_eq!(state.feedback(), CitationCopyFeedback::Idle);
+
+    let failed_gen = state.record(false);
+    assert_eq!(state.feedback(), CitationCopyFeedback::Failed);
+    assert_eq!(state.feedback().label_key(), "复制失败");
+    assert_eq!(state.feedback().aria_label_key(), "复制引用失败");
+    assert_ne!(state.feedback().label_key(), "已复制");
+    // 再次尝试产生新代际后，旧定时器不得提前清掉较新的反馈。
+    let newer_gen = state.record(false);
+    assert!(!state.reset_if_current(failed_gen));
+    assert_eq!(state.feedback(), CitationCopyFeedback::Failed);
+    assert!(state.reset_if_current(newer_gen));
+    assert_eq!(state.feedback(), CitationCopyFeedback::Idle);
+
+    // 按钮渲染必须真正接入焦点、键盘、无障碍标签与失败反馈，而非只有点击监听。
+    let src = include_str!("../../src/ui/reader/source_info.rs");
+    for needle in [
+        ".track_focus(&focus)",
+        ".focusable()",
+        ".tab_index(0)",
+        ".focus_visible(",
+        ".aria_label(",
+        ".on_key_down(",
+        "citation_copy_key_activates",
+        "clipboard_copy_succeeded",
+        "复制失败",
+        "CircleAlert",
+    ] {
+        assert!(src.contains(needle), "source_info.rs 缺少 {needle}");
     }
 }

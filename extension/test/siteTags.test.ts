@@ -22,6 +22,7 @@ import {
   buildXhsSinglePage,
 } from './capture-quality/xhs-fixtures';
 import { buildBilibiliOpusPage } from './capture-quality/multisite-fixtures';
+import { buildZhihuColumnPage } from './capture-quality/multisite2-fixtures';
 
 afterEach(() => {
   document.head.innerHTML = '';
@@ -64,16 +65,23 @@ describe('X #hashtag', () => {
     const md = article.markdown;
     expect(md).toContain('示例推文正文');
     expect(md).toContain('作者：Alice (@alice)');
-    expect(md).toContain('发布：2026-12-06T09:00:00Z');
+    // 日期统一为年月日；元信息行位于标题下方、正文之前，而不是追加到文末。
+    expect(md).toContain('发布：2026-12-06');
+    expect(md).not.toContain('2026-12-06T09:00:00Z');
+    expect(md.indexOf('作者：Alice (@alice)')).toBeLessThan(md.indexOf('示例推文正文'));
+    // 原推内联 #hashtag 收敛为文末唯一话题行，不再重复两遍。
+    expect(md).not.toContain('[#rust]');
+    expect(md.match(/#rust/g) ?? []).toHaveLength(1);
+    expect(md.match(/#WebDev/g) ?? []).toHaveLength(1);
     expect(md.trimEnd().endsWith('#rust #WebDev')).toBe(true);
     expect(article.author).toBe('Alice (@alice)');
     expect(md).not.toContain('网友评论不应进入正文');
     expect(md).not.toContain('X 顶栏导航');
 
     const snapshot = article.snapshotHtml ?? '';
-    expect(snapshot).toContain('fullfold-tag-pills');
     expect(snapshot).toContain('#rust');
     expect(snapshot).toContain('#WebDev');
+    expect(snapshot).not.toContain('fullfold-tag-pills');
     expect(snapshot).not.toContain('网友评论不应进入正文');
   });
 });
@@ -150,6 +158,33 @@ describe('知乎 / B 站 / 公众号 / 少数派标签', () => {
     expect(snapshot).toContain('#示例话题');
     expect(snapshot).toContain('#另一话题');
     expect(snapshot).not.toContain('评论噪音不应读取');
+  });
+
+  it('知乎专栏元信息只保留一处落盘排版：标题下元信息含专栏/作者/日期，文末话题只出现一次', async () => {
+    const doc = loadPage(buildZhihuColumnPage());
+    const result = await zhihuSiteAdapter.extractArticle(
+      doc,
+      window,
+      'https://zhuanlan.zhihu.com/p/123456789',
+      {},
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const md = result.article.markdown;
+    expect(md).toContain('作者：alice');
+    expect(md).toContain('专栏：示例专栏');
+    expect(md).toContain('发布：2026-12-02');
+    // 不再同时输出旧的引用块元信息（> 作者 / > 专栏 / > 话题）。
+    expect(md).not.toContain('> 作者：');
+    expect(md).not.toContain('> 专栏：');
+    expect(md).not.toContain('> 话题：');
+    expect(md).not.toContain('话题：剪藏工具');
+    expect(md.match(/#剪藏工具/g) ?? []).toHaveLength(1);
+    expect(md.match(/#知识管理/g) ?? []).toHaveLength(1);
+    expect(md.trimEnd().endsWith('#剪藏工具 #知识管理')).toBe(true);
+    expect(md.indexOf('作者：alice')).toBeLessThan(md.indexOf('专栏第一段正文内容'));
+    expect(md).not.toContain('无关推荐流内容');
+    expect(md).not.toContain('评论区噪音');
   });
 
   it('B 站 opus 话题进入文末 #话题、作者与日期落盘，版权条与弹窗仍隔离', () => {

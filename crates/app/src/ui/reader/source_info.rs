@@ -11,6 +11,7 @@ use gpui_kit::component::text::{
 };
 use gpui_kit::*;
 use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
 
 use crate::palette::{Palette, RADIUS_CARD, RADIUS_CONTROL, RADIUS_PILL, alpha_mul};
 use crate::ui::metrics::{SPACE_12, SPACE_4, SPACE_6, SPACE_8, TEXT_BODY, TEXT_CAPTION};
@@ -64,10 +65,10 @@ fn meta_label_of(segment: &str) -> Option<&str> {
         .split_once('：')
         .or_else(|| segment.split_once(':'))?;
     let label = label.trim();
-    matches!(label, "作者" | "机构" | "提交" | "发布" | "更新").then_some(label)
+    matches!(label, "作者" | "专栏" | "机构" | "提交" | "发布" | "更新").then_some(label)
 }
 
-/// 纯文本是否是 `作者：… · 机构：… · 发布：…` 形式的轻元信息行。
+/// 纯文本是否是 `作者：… · 专栏：… · 机构：… · 发布：…` 形式的轻元信息行。
 pub(crate) fn is_meta_line_text(text: &str) -> bool {
     let trimmed = text.trim().trim_matches('*').trim();
     if trimmed.is_empty() || trimmed.chars().count() > 180 || trimmed.contains('。') {
@@ -300,10 +301,103 @@ pub(crate) fn parse_citation_block(source: &str) -> Option<CitationBlockData> {
     })
 }
 
+/// 复制反馈持续时长（成功与失败一致，随后回退到待复制态）。
+pub(crate) const CITATION_COPY_FEEDBACK_MS: u64 = 1400;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum CitationCopyFeedback {
+    #[default]
+    Idle,
+    Copied,
+    Failed,
+}
+
+impl CitationCopyFeedback {
+    pub(crate) fn from_result(succeeded: bool) -> Self {
+        if succeeded {
+            Self::Copied
+        } else {
+            Self::Failed
+        }
+    }
+
+    /// 按钮可见文本与无障碍名称使用同一套文案键。
+    pub(crate) fn label_key(self) -> &'static str {
+        match self {
+            Self::Idle => "复制引用",
+            Self::Copied => "已复制",
+            Self::Failed => "复制失败",
+        }
+    }
+
+    /// 无障碍标签更明确地区分状态，避免读屏只听到无上下文的「已复制」。
+    pub(crate) fn aria_label_key(self) -> &'static str {
+        match self {
+            Self::Idle => "复制引用",
+            Self::Copied => "已复制引用",
+            Self::Failed => "复制引用失败",
+        }
+    }
+
+    fn icon(self) -> IconName {
+        match self {
+            Self::Idle => IconName::Copy,
+            Self::Copied => IconName::Check,
+            Self::Failed => IconName::CircleAlert,
+        }
+    }
+
+    fn color(self, p: &Palette) -> Hsla {
+        match self {
+            Self::Idle => p.text_secondary,
+            Self::Copied => p.accent,
+            Self::Failed => p.danger,
+        }
+    }
+}
+
+/// 复制按钮状态机：记录当前代际，旧定时器不会把较新的复制 / 失败反馈提前清掉。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CitationCopyState {
+    feedback: CitationCopyFeedback,
+    generation: u64,
+}
+
+impl CitationCopyState {
+    pub(crate) fn feedback(&self) -> CitationCopyFeedback {
+        self.feedback
+    }
+
+    pub(crate) fn record(&mut self, succeeded: bool) -> u64 {
+        self.generation = self.generation.wrapping_add(1);
+        self.feedback = CitationCopyFeedback::from_result(succeeded);
+        self.generation
+    }
+
+    pub(crate) fn reset_if_current(&mut self, generation: u64) -> bool {
+        if self.generation == generation && self.feedback != CitationCopyFeedback::Idle {
+            self.feedback = CitationCopyFeedback::Idle;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// Enter / Space 激活按钮；忽略长按重复事件。
+pub(crate) fn citation_copy_key_activates(key: &str, is_held: bool) -> bool {
+    !is_held && matches!(key, "enter" | "return" | "space")
+}
+
+/// 只有剪贴板回读与期望文本一致才视为复制成功，避免写失败时误报「已复制」。
+pub(crate) fn clipboard_copy_succeeded(expected: &str, readback: Option<&str>) -> bool {
+    !expected.is_empty() && readback == Some(expected)
+}
+
 struct CitationCopyButton {
     body: SharedString,
     palette: Palette,
-    copied: bool,
+    state: CitationCopyState,
 }
 
 impl CitationCopyButton {
@@ -311,21 +405,25 @@ impl CitationCopyButton {
         Self {
             body,
             palette,
-            copied: false,
+            state: CitationCopyState::default(),
         }
     }
 
     fn copy(&mut self, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(ClipboardItem::new_string(self.body.to_string()));
-        self.copied = true;
+        let expected = self.body.to_string();
+        cx.write_to_clipboard(ClipboardItem::new_string(expected.clone()));
+        let readback = cx.read_from_clipboard().and_then(|item| item.text());
+        let succeeded = clipboard_copy_succeeded(&expected, readback.as_deref());
+        let generation = self.state.record(succeeded);
         cx.notify();
         let task = cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(std::time::Duration::from_millis(1400))
+                .timer(std::time::Duration::from_millis(CITATION_COPY_FEEDBACK_MS))
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.copied = false;
-                cx.notify();
+                if this.state.reset_if_current(generation) {
+                    cx.notify();
+                }
             });
         });
         task.detach();
@@ -333,15 +431,20 @@ impl CitationCopyButton {
 }
 
 impl Render for CitationCopyButton {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
-        let label = if self.copied {
-            crate::i18n::t("已复制")
-        } else {
-            crate::i18n::t("复制引用")
-        };
-        let icon = if self.copied { IconName::Check } else { IconName::Copy };
-        let color = if self.copied { p.accent } else { p.text_secondary };
+        let feedback = self.state.feedback();
+        let label = crate::i18n::t(feedback.label_key());
+        let aria_label = crate::i18n::t(feedback.aria_label_key());
+        let icon = feedback.icon();
+        let color = feedback.color(&p);
+        let mut focus_hasher = DefaultHasher::new();
+        self.body.as_ref().hash(&mut focus_hasher);
+        let focus_key = format!("reader-cite-copy-focus:{:x}", focus_hasher.finish());
+        let focus = window
+            .use_keyed_state(focus_key, cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone();
         with_hairline_border(
             h_flex()
                 .items_center()
@@ -353,12 +456,26 @@ impl Render for CitationCopyButton {
             p.divider,
         )
         .id("reader-cite-copy")
+        .track_focus(&focus)
+        .focusable()
+        .tab_index(0)
+        .focus_visible(move |s| s.border_color(p.accent).bg(alpha_mul(p.accent_soft, 0.9)))
+        .aria_label(aria_label.to_string())
         .cursor_pointer()
         .hover(move |s| s.bg(p.hover).text_color(p.text))
         .child(icon_el(icon, 12., color))
         .child(div().text_size(px(TEXT_CAPTION)).text_color(color).child(label))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(cx.listener(|this, _, _, cx| this.copy(cx)))
+        .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+            if citation_copy_key_activates(&ev.keystroke.key, ev.is_held) {
+                cx.stop_propagation();
+                this.copy(cx);
+            }
+        }))
+        .on_click(cx.listener(move |this, _, window, cx| {
+            focus.focus(window, cx);
+            this.copy(cx);
+        }))
     }
 }
 

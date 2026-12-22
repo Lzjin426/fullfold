@@ -33,8 +33,14 @@ function collapse(value: string): string {
   return value.replace(/\s+/g, ' ').trim();
 }
 
-function stripMarkdownStars(value: string): string {
-  return value.replace(/\*/g, '');
+/** 元数据写进 Markdown 前转义行内特殊字符，避免变成可执行 HTML、链接或强调语法。 */
+export function escapeMarkdownText(raw: string): string {
+  return collapse(raw).replace(/([\\`*_\[\]<>#|~])/g, '\\$1');
+}
+
+/** 从最终 Markdown 还原被转义的元数据纯文本（快照注入与阅读器显示前使用）。 */
+export function unescapeMarkdownText(raw: string): string {
+  return raw.replace(/\\([\\`*_\[\]<>#|~])/g, '$1');
 }
 
 export function normalizeTopicTag(raw: string): string {
@@ -55,53 +61,70 @@ export function normalizeTopicList(topics: readonly string[]): string[] {
   return out;
 }
 
-export function formatMetaLine(meta: ArticleMeta): string {
-  const segments: string[] = [];
+function metaLineSegments(meta: ArticleMeta): Array<{ label: string; value: string }> {
+  const segments: Array<{ label: string; value: string }> = [];
   const authors = meta.authors.map(collapse).filter(Boolean);
   const orgs = meta.organizations.map(collapse).filter(Boolean);
-  if (authors.length > 0) segments.push(`作者：${authors.join('、')}`);
-  if (orgs.length > 0) segments.push(`机构：${orgs.join('、')}`);
-  if (meta.submittedAt) segments.push(`提交：${meta.submittedAt}`);
+  const columnName = meta.columnName ? collapse(meta.columnName) : '';
+  if (authors.length > 0) segments.push({ label: '作者', value: authors.join('、') });
+  if (columnName) segments.push({ label: '专栏', value: columnName });
+  if (orgs.length > 0) segments.push({ label: '机构', value: orgs.join('、') });
+  if (meta.submittedAt) segments.push({ label: '提交', value: meta.submittedAt });
   if (meta.publishedAt && meta.publishedAt !== meta.submittedAt) {
-    segments.push(`发布：${meta.publishedAt}`);
+    segments.push({ label: '发布', value: meta.publishedAt });
   }
   if (
     meta.modifiedAt &&
     meta.modifiedAt !== meta.publishedAt &&
     meta.modifiedAt !== meta.submittedAt
   ) {
-    segments.push(`更新：${meta.modifiedAt}`);
+    segments.push({ label: '更新', value: meta.modifiedAt });
   }
+  return segments;
+}
+
+export function formatMetaLine(meta: ArticleMeta): string {
+  const segments = metaLineSegments(meta);
   if (segments.length === 0) return '';
-  return `*${segments.map(stripMarkdownStars).join(' · ')}*`;
+  return `*${segments
+    .map((segment) => `${segment.label}：${escapeMarkdownText(segment.value)}`)
+    .join(' · ')}*`;
+}
+
+function metaPlainLine(meta: ArticleMeta): string {
+  return metaLineSegments(meta)
+    .map((segment) => `${segment.label}：${segment.value}`)
+    .join(' · ');
 }
 
 export function formatKeywordsLine(keywords: readonly string[]): string {
   const items: string[] = [];
   const seen = new Set<string>();
   for (const raw of keywords) {
-    const keyword = collapse(stripMarkdownStars(raw).replace(/\s*·\s*/g, '·')).slice(0, 60);
+    const keyword = collapse(raw.replace(/\s*·\s*/g, '·')).slice(0, 60);
     if (!keyword) continue;
     const key = keyword.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
-    items.push(keyword);
+    items.push(escapeMarkdownText(keyword));
   }
   if (items.length === 0) return '';
   return `**关键词：** ${items.join(' · ')}`;
 }
 
 export function formatCitationBlock(citation: CitationMeta): string {
-  const label = collapse(stripMarkdownStars(citation.label)).slice(0, 40) || '引用';
-  const text = collapse(citation.text).slice(0, 1600);
-  if (!text) return '';
+  const labelRaw = collapse(citation.label).slice(0, 40) || '引用';
+  const textRaw = collapse(citation.text).slice(0, 1600);
+  if (!textRaw) return '';
+  const label = escapeMarkdownText(labelRaw.replace(/[*`_\[\]<>#\\]/g, ''));
+  const text = escapeMarkdownText(textRaw);
   return `> **${label}**\n>\n> ${text}`;
 }
 
 export function formatTopicLine(topics: readonly string[]): string {
   const tags = normalizeTopicList(topics);
   if (tags.length === 0) return '';
-  return tags.map((tag) => `#${tag}`).join(' ');
+  return tags.map((tag) => `#${escapeMarkdownText(tag)}`).join(' ');
 }
 
 function insertMetaLine(
@@ -152,14 +175,17 @@ export function appendSourceInfoSection(
 
 function metaPlainLines(meta: ArticleMeta, includeTags: boolean): string[] {
   const out: string[] = [];
-  const metaLine = formatMetaLine(meta);
-  if (metaLine) out.push(metaLine.replace(/^\*|\*$/g, ''));
-  const keywords = formatKeywordsLine(meta.keywords);
-  if (keywords) out.push(stripMarkdownStars(keywords));
-  if (meta.citation) out.push(`${meta.citation.label}：${meta.citation.text}`);
+  const metaLine = metaPlainLine(meta);
+  if (metaLine) out.push(metaLine);
+  const keywords = meta.keywords.map(collapse).filter(Boolean);
+  if (keywords.length > 0) out.push(`关键词：${keywords.join(' · ')}`);
+  if (meta.citation) {
+    const text = collapse(meta.citation.text);
+    if (text) out.push(`${collapse(meta.citation.label)}：${text}`);
+  }
   if (includeTags) {
-    const tags = formatTopicLine(meta.topics);
-    if (tags) out.push(tags);
+    const tags = normalizeTopicList(meta.topics);
+    if (tags.length > 0) out.push(tags.map((tag) => `#${tag}`).join(' '));
   }
   return out;
 }
@@ -226,7 +252,7 @@ interface ParsedMarkdownMeta {
   tags: string[];
 }
 
-const META_SEGMENT_LABEL_RE = /^(?:作者|机构|提交|发布|更新)[：:]/;
+const META_SEGMENT_LABEL_RE = /^(?:作者|专栏|机构|提交|发布|更新)[：:]/;
 
 export function parseMetaLineText(line: string): string | null {
   const trimmed = line.trim();
@@ -238,7 +264,7 @@ export function parseMetaLineText(line: string): string | null {
   if (segments.length === 0) return null;
   if (!META_SEGMENT_LABEL_RE.test(segments[0]!)) return null;
   // 允许值内自带 ` · `（如公众号「作者 · 公众号」），只要求至少一个已知标签开头。
-  return inner;
+  return unescapeMarkdownText(inner);
 }
 
 function parseKeywordsFromMarkdown(markdown: string): string[] {
@@ -250,7 +276,7 @@ function parseKeywordsFromMarkdown(markdown: string): string[] {
     if (!match) continue;
     return match[1]!
       .split(/\s+·\s+/)
-      .map((item) => collapse(item.replace(/\*/g, '')))
+      .map((item) => unescapeMarkdownText(collapse(item)))
       .filter(Boolean);
   }
   return [];
@@ -263,7 +289,7 @@ function parseCitationFromMarkdown(markdown: string): { label: string; text: str
     if (!first.startsWith('>')) continue;
     const labelMatch = first.match(/^>\s*\*\*([^*]+)\*\*\s*$/);
     if (!labelMatch) continue;
-    const label = labelMatch[1]!.trim();
+    const label = unescapeMarkdownText(labelMatch[1]!.trim());
     if (!/^(?:引用|cite|citation)/i.test(label)) continue;
     const body: string[] = [];
     let j = i + 1;
@@ -273,7 +299,7 @@ function parseCitationFromMarkdown(markdown: string): { label: string; text: str
       const content = line.replace(/^>\s?/, '').trim();
       if (content) body.push(content);
     }
-    if (body.length > 0) return { label, text: body.join(' ') };
+    if (body.length > 0) return { label, text: body.map(unescapeMarkdownText).join(' ') };
     i = j - 1;
   }
   return null;
@@ -290,7 +316,7 @@ function parseTrailingTagsFromMarkdown(markdown: string): string[] {
   if (tokens.length === 0 || !tokens.every((token) => token.startsWith('#') && token.length > 1)) {
     return [];
   }
-  return tokens.map((token) => token.slice(1));
+  return tokens.map((token) => unescapeMarkdownText(token.slice(1)));
 }
 
 function parseMarkdownMeta(markdown: string): ParsedMarkdownMeta {
@@ -387,10 +413,49 @@ function injectStyle(html: string): string {
 }
 
 function injectBeforeBodyEnd(html: string, fragment: string): string {
-  const lower = html.toLowerCase();
-  const index = lower.lastIndexOf('</body>');
+  // 直接在原串上用大小写不敏感正则定位最后一个 </body>，避免 toLowerCase 改变
+  // Unicode 字符长度（如 İ）导致索引切位错乱。
+  const re = /<\/body\s*>/gi;
+  let index = -1;
+  let match: RegExpExecArray | null = null;
+  while ((match = re.exec(html)) !== null) index = match.index;
   if (index >= 0) return `${html.slice(0, index)}${fragment}${html.slice(index)}`;
   return `${html}${fragment}`;
+}
+
+function decodeBasicHtmlEntities(value: string): string {
+  return value
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/g, "'");
+}
+
+function visibleHtmlText(html: string): string {
+  return decodeBasicHtmlEntities(
+    html
+      .replace(/<head\b[\s\S]*?<\/head>/gi, ' ')
+      .replace(/<script\b[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<style\b[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<!--[\s\S]*?-->/g, ' ')
+      .replace(/<[^>]*>/g, ' '),
+  )
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function keywordAlreadyVisible(keyword: string, text: string): boolean {
+  return text.toLowerCase().includes(keyword.toLowerCase());
+}
+
+function citationAlreadyVisible(citation: { label: string; text: string }, text: string): boolean {
+  const lower = text.toLowerCase();
+  const doi = citation.text.match(/10\.\d{4,9}\/[^\s"'<>]+/i)?.[0]?.replace(/[.,;，。；、)\]}]+$/g, '');
+  if (doi && lower.includes(doi.toLowerCase())) return true;
+  const snippet = collapse(citation.text).slice(0, 40);
+  return snippet.length >= 12 && lower.includes(snippet.toLowerCase());
 }
 
 /** 按最终 Markdown 给快照补齐来源信息 / 话题微胶囊与中性样式。 */
@@ -408,18 +473,25 @@ export function enhanceSnapshotHtml(
       parsed.tags.every((tag) => html.includes(`#${tag}`)) &&
       html.includes(options.existingTagSelector),
   );
+  const visibleText = visibleHtmlText(html);
+  const includeKeywords = options.includeKeywords !== false;
+  const includeCitation = options.includeCitation !== false;
+  const skipCitation =
+    includeCitation && parsed.citation !== null && citationAlreadyVisible(parsed.citation, visibleText);
+  const tagsAlreadyVisible =
+    parsed.tags.length > 0 && parsed.tags.every((tag) => visibleText.includes(`#${tag}`));
   const effective: ParsedMarkdownMeta = {
-    ...parsed,
-    tags: options.includeTags !== false && !hasExistingTags ? parsed.tags : [],
+    metaLine: parsed.metaLine,
+    // 原文已可见的关键词不重复追加，只补 Markdown 中尚未出现的关键词。
+    keywords: includeKeywords
+      ? parsed.keywords.filter((keyword) => !keywordAlreadyVisible(keyword, visibleText))
+      : [],
+    citation: includeCitation && !skipCitation ? parsed.citation : null,
+    tags:
+      options.includeTags !== false && !hasExistingTags && !tagsAlreadyVisible ? parsed.tags : [],
   };
   const section = buildSourceInfoHtml(effective, options);
-  const rawMetaVisible = options.includeMeta !== false && parsed.metaLine;
-  const rawKeywordsVisible =
-    options.includeKeywords !== false && parsed.keywords.length > 0;
-  const rawCitationVisible = options.includeCitation !== false && parsed.citation;
-  if (!section && !hasExistingTags && !rawMetaVisible && !rawKeywordsVisible && !rawCitationVisible) {
-    return html;
-  }
+  if (!section && !hasExistingTags) return html;
   let out = injectStyle(html);
   if (section) out = injectBeforeBodyEnd(out, section);
   return out;

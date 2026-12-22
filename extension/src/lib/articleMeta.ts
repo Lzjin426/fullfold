@@ -17,6 +17,8 @@ export interface CitationMeta {
 export interface ArticleMeta {
   authors: string[];
   organizations: string[];
+  /** 站点专栏 / 栏目名（如知乎专栏），可选。 */
+  columnName: string | null;
   publishedAt: string | null;
   submittedAt: string | null;
   modifiedAt: string | null;
@@ -31,6 +33,8 @@ export interface ArticleMetaOptions {
   site?: string;
   author?: string | null;
   publishedAt?: string | null;
+  /** 站点适配器显式给定的专栏 / 栏目名。 */
+  columnName?: string | null;
   /** 站点适配器显式给定的标签（已归一化）。 */
   topics?: string[];
   /** 站点适配器额外的话题选择器（可选）。 */
@@ -49,6 +53,7 @@ export function emptyArticleMeta(): ArticleMeta {
   return {
     authors: [],
     organizations: [],
+    columnName: null,
     publishedAt: null,
     submittedAt: null,
     modifiedAt: null,
@@ -391,19 +396,63 @@ function labelText(el: Element): string {
   return collapse((el.textContent ?? '').replace(/[：:]\s*$/, '').replace(/\s*[：:]$/, ''));
 }
 
-/** 语义关键词区块的类名 / id 特征。 */
-const KEYWORD_CONTAINER_RE = /(?:^|[\s_-])(?:keywords?|key-?words?|tag-?list|taglist|tags|topics?)(?:$|[\s_-])/i;
+/** 代码高亮 token 的 class / id 前缀：绝不能把 hljs-keyword 等当成关键词容器或关键词。 */
+const CODE_TOKEN_PREFIX_RE = /^(?:hljs|language|lang|tok|token|syntax|prism|shiki|chroma|highlight|code)(?:$|[-_])/i;
+
+function elementMarkerTokens(el: Element): string[] {
+  return `${el.getAttribute('class') ?? ''} ${el.getAttribute('id') ?? ''}`
+    .split(/\s+/)
+    .map((token) => token.trim())
+    .filter(Boolean);
+}
+
+/** 元素自身或祖先是否属于代码块 / 代码高亮 token。 */
+function isCodeLikeElement(el: Element): boolean {
+  try {
+    if (el.closest('pre, code')) return true;
+  } catch {
+    // 忽略非标准 DOM 的 closest 异常，继续按自身 class/id 判断。
+  }
+  return elementMarkerTokens(el).some((token) => CODE_TOKEN_PREFIX_RE.test(token));
+}
+
+/**
+ * 语义关键词区块的完整 class / id token 匹配（不做 `-` 后缀泛匹配，
+ * 避免语法高亮 class 或正文类名误命中）。允许常见站点前缀与后缀容器词。
+ */
+const KEYWORD_CONTAINER_TOKEN_RE =
+  /^(?:(?:article|post|entry|news|page|content|meta|item|dataset|paper)[-_])?(?:keywords?|key[-_]?words?|tag[-_]?list|taglist|tags|topics?)(?:[-_](?:list|wrap|wrapper|container|box|cloud|bar|section|block))?$/i;
+
+function isKeywordContainer(el: Element): boolean {
+  if (isCodeLikeElement(el)) return false;
+  return elementMarkerTokens(el).some(
+    (token) => !CODE_TOKEN_PREFIX_RE.test(token) && KEYWORD_CONTAINER_TOKEN_RE.test(token),
+  );
+}
+
+/** 取区块内排除代码节点后的可见文本，防止关键词区块里夹带的代码被当作标签。 */
+function nonCodeText(root: Element): string {
+  const clone = root.cloneNode(true) as Element;
+  for (const node of Array.from(clone.querySelectorAll('pre, code, script, style'))) {
+    node.remove();
+  }
+  for (const node of Array.from(clone.querySelectorAll('[class], [id]'))) {
+    if (isCodeLikeElement(node)) node.remove();
+  }
+  return clone.textContent ?? '';
+}
 
 function collectInlineTokens(root: Element): string[] {
-  const anchors = Array.from(root.querySelectorAll('a'));
+  if (isCodeLikeElement(root)) return [];
+  const anchors = Array.from(root.querySelectorAll('a')).filter((a) => !isCodeLikeElement(a));
   if (anchors.length > 0) {
     return anchors.map((a) => cleanKeyword(a.textContent ?? '')).filter(Boolean);
   }
-  const listItems = Array.from(root.querySelectorAll('li'));
+  const listItems = Array.from(root.querySelectorAll('li')).filter((li) => !isCodeLikeElement(li));
   if (listItems.length > 0) {
     return listItems.map((li) => cleanKeyword(li.textContent ?? '')).filter(Boolean);
   }
-  const text = collapse(root.textContent ?? '');
+  const text = collapse(nonCodeText(root));
   if (!text) return [];
   // 关键词胶囊常由 span 组成、中间无标点；按空白或常见分隔符切分。
   const parts = text
@@ -412,7 +461,7 @@ function collectInlineTokens(root: Element): string[] {
     .filter(Boolean);
   if (parts.length > 1) return parts;
   const spans = Array.from(root.querySelectorAll('span, strong, em, li, dd')).filter(
-    (node) => !node.querySelector('span, strong, em, li, dd'),
+    (node) => !isCodeLikeElement(node) && !node.querySelector('span, strong, em, li, dd'),
   );
   const spanTokens = spans.map((node) => cleanKeyword(node.textContent ?? '')).filter(Boolean);
   if (spanTokens.length > 1) return spanTokens;
@@ -444,7 +493,7 @@ function extractLabeledBlocks(doc: Document, labelRe: RegExp, maxItems: number):
   for (const el of candidates) {
     if (out.length >= maxItems || scanned >= 4000) break;
     scanned += 1;
-    if (inNoise(el)) continue;
+    if (inNoise(el) || isCodeLikeElement(el)) continue;
     const raw = collapse(el.textContent ?? '');
     if (!raw || raw.length > 80) continue;
     // 跳过包含块级子元素的容器，避免把整块正文误当标签。
@@ -474,8 +523,11 @@ function extractLabeledBlocks(doc: Document, labelRe: RegExp, maxItems: number):
 
 function extractRelTags(doc: Document): string[] {
   const out: string[] = [];
+  let scanned = 0;
   for (const anchor of Array.from(doc.querySelectorAll('a[rel~="tag"]'))) {
-    if (inNoise(anchor)) continue;
+    if (out.length >= MAX_KEYWORDS || scanned >= 4000) break;
+    scanned += 1;
+    if (inNoise(anchor) || isCodeLikeElement(anchor)) continue;
     const text = cleanKeyword(anchor.textContent ?? '');
     if (text) out.push(text);
     if (out.length >= MAX_KEYWORDS) break;
@@ -487,25 +539,27 @@ function extractSemanticKeywords(doc: Document, includeRelTags: boolean): string
   const out: string[] = [];
   if (includeRelTags) out.push(...extractRelTags(doc));
   out.push(...extractLabeledBlocks(doc, KEYWORD_LABEL_RE, MAX_KEYWORDS));
-  // 关键字 class / id 的语义容器（排除导航/推荐/评论以及正文大段容器）。
+  // 关键字 class / id 的语义容器（排除导航/推荐/评论、代码高亮与正文大段容器）。
+  let scanned = 0;
   for (const el of Array.from(doc.querySelectorAll('[class], [id]'))) {
-    if (out.length >= MAX_KEYWORDS) break;
-    if (inNoise(el)) continue;
-    const marker = `${el.getAttribute('class') ?? ''} ${el.getAttribute('id') ?? ''}`;
-    if (!KEYWORD_CONTAINER_RE.test(marker)) continue;
+    if (out.length >= MAX_KEYWORDS || scanned >= 4000) break;
+    scanned += 1;
+    if (inNoise(el) || !isKeywordContainer(el)) continue;
     if (el.querySelector('p, article, main, section, h1, h2, h3, blockquote')) continue;
     if (collapse(el.textContent ?? '').length > 600) continue;
     out.push(...collectInlineTokens(el));
   }
   // GitHub 仓库 topics 深色/浅色两套 DOM 都可能出现。
+  let githubScanned = 0;
   for (const anchor of Array.from(
     doc.querySelectorAll('a.topic-tag, .topic-tag, a[data-testid="topic-tag"], a[href^="/topics/"]'),
   )) {
-    if (inNoise(anchor)) continue;
+    if (out.length >= MAX_KEYWORDS || githubScanned >= 4000) break;
+    githubScanned += 1;
+    if (inNoise(anchor) || isCodeLikeElement(anchor)) continue;
     if (anchor.closest('nav, header, footer')) continue;
     const text = cleanKeyword(anchor.textContent ?? '');
     if (text) out.push(text);
-    if (out.length >= MAX_KEYWORDS) break;
   }
   return dedupeStrings(out, MAX_KEYWORDS);
 }
@@ -584,7 +638,7 @@ function extractVisibleDates(doc: Document): {
     if (scanned >= 4000) break;
     scanned += 1;
     if (out.publishedAt && out.submittedAt && out.modifiedAt) break;
-    if (inNoise(el)) continue;
+    if (inNoise(el) || isCodeLikeElement(el)) continue;
     const raw = collapse(el.textContent ?? '');
     if (!raw || raw.length > 80) continue;
     if (el.querySelector('p, div, section, article, ul, ol, li, table, blockquote, h1, h2, h3, h4, h5, h6')) {
@@ -620,8 +674,11 @@ function extractVisibleDates(doc: Document): {
 function extractVisibleAuthors(doc: Document): { authors: string[]; organizations: string[] } {
   const authors: string[] = [];
   const organizations: string[] = [];
+  let scanned = 0;
   for (const el of Array.from(doc.querySelectorAll('h1, h2, h3, h4, h5, h6, dt, strong, b, label, p, div'))) {
-    if (inNoise(el)) continue;
+    if (scanned >= 4000) break;
+    scanned += 1;
+    if (inNoise(el) || isCodeLikeElement(el)) continue;
     const raw = collapse(el.textContent ?? '');
     if (!raw || raw.length > 40) continue;
     if (el.querySelector('p, div, section, article, ul, ol, li, table, blockquote')) continue;
@@ -857,6 +914,7 @@ export function extractArticleMeta(doc: Document, options: ArticleMetaOptions = 
 
   meta.authors = mergedAuthors;
   meta.organizations = mergedOrgs;
+  meta.columnName = options.columnName ? collapse(options.columnName).slice(0, 80) || null : null;
   meta.keywords = mergedKeywords;
   meta.publishedAt = publishableDate(publishedAt) ?? options.publishedAt ?? null;
   meta.submittedAt = submittedAt;

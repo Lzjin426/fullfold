@@ -819,6 +819,7 @@ function attachXSnapshot(
     if (snapshot) {
       attachSnapshotDocument(article, snapshot.html, snapshot.images, snapshot.backgroundImages, {
         includeMeta: false,
+        includeTags: false,
       });
     }
   } catch (error) {
@@ -1575,11 +1576,12 @@ export function attachSnapshotDocument(
   html: string,
   images: string[],
   backgroundImages: string[] = [],
-  options: { includeMeta?: boolean } = {},
+  options: { includeMeta?: boolean; includeTags?: boolean } = {},
 ): ExtractedArticle {
   if (!html || !html.trim()) return article;
   article.snapshotHtml = enhanceSnapshotHtml(html, article.markdown, {
     includeMeta: options.includeMeta !== false,
+    includeTags: options.includeTags !== false,
     existingTagSelector: '.note-tags',
   });
   const merged: string[] = [];
