@@ -118,6 +118,37 @@ export const CONTENT_CSS = `
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.ff-dock-close {
+  display: none;
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ff-t3);
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  align-items: center;
+  justify-content: center;
+}
+.ff-dock.saving .ff-dock-close,
+.ff-dock.done .ff-dock-close,
+.ff-dock.queued .ff-dock-close,
+.ff-dock.error .ff-dock-close {
+  display: inline-flex;
+}
+.ff-dock-close:hover {
+  background: var(--ff-hover);
+  color: var(--ff-t1);
+}
+.ff-dock-close:focus-visible {
+  outline: 2px solid var(--ff-ink);
+  outline-offset: 1px;
+}
 .ff-dock.saving,
 .ff-dock.done,
 .ff-dock.queued,
@@ -125,6 +156,7 @@ export const CONTENT_CSS = `
   width: auto;
   min-width: 152px;
   padding: 0 14px;
+  pointer-events: auto;
 }
 .ff-dock.saving .ff-dock-title { color: #5d6472; font-weight: 500; }
 .ff-dock.done { box-shadow: 0 6px 26px rgba(12, 23, 37, 0.165), 0 1px 5px rgba(0, 0, 0, 0.067), inset 0 0 0 1px rgba(255, 255, 255, 0.855), 0 0 0 0.5px rgba(22, 163, 74, 0.35); }

@@ -139,13 +139,33 @@ function urlFor(port: number, path: string): string {
   return `http://${HOST}:${port}${path}`;
 }
 
-async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+/**
+ * 带硬超时的请求：超时信号覆盖到响应体读取/解析完成后再清理定时器，
+ * 服务端只发响应头却迟迟不结束 body 时也会 abort，不会永久挂起等待方。
+ */
+async function fetchWithTimeout<T>(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+  handle: (res: Response) => T | Promise<T>,
+): Promise<T> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, { ...init, signal: controller.signal });
+    const res = await fetch(url, { ...init, signal: controller.signal });
+    return await handle(res);
   } finally {
     clearTimeout(timer);
+  }
+}
+
+/** 读取 JSON 响应；格式错误照旧回退 null，但 abort 必须继续向上抛以映射成超时/网络错误。 */
+async function jsonOrNull(res: Response): Promise<unknown> {
+  try {
+    return await res.json();
+  } catch (error) {
+    if ((error as { name?: string } | null)?.name === 'AbortError') throw error;
+    return null;
   }
 }
 
@@ -194,11 +214,17 @@ interface PortProbeOutcome {
 /** 单次探活：只区分可达性、载荷是否为 Fullfold、以及 HTTP 失败。 */
 async function probePort(port: number): Promise<PortProbeOutcome> {
   try {
-    const res = await fetchWithTimeout(urlFor(port, '/v1/health'), { method: 'GET' }, PROBE_TIMEOUT_MS);
-    if (!res.ok) return { state: 'http_error', status: res.status };
-    const data: unknown = await res.json().catch(() => null);
-    if (!isHealth(data)) return { state: 'bad_payload' };
-    return { state: 'healthy', health: data };
+    return await fetchWithTimeout(
+      urlFor(port, '/v1/health'),
+      { method: 'GET' },
+      PROBE_TIMEOUT_MS,
+      async (res): Promise<PortProbeOutcome> => {
+        if (!res.ok) return { state: 'http_error', status: res.status };
+        const data = await jsonOrNull(res);
+        if (!isHealth(data)) return { state: 'bad_payload' };
+        return { state: 'healthy', health: data };
+      },
+    );
   } catch (error) {
     const name = (error as { name?: string } | null)?.name;
     return { state: name === 'AbortError' ? 'timeout' : 'unreachable' };
@@ -252,7 +278,7 @@ export async function probeBridge(ports: readonly number[] = bridgePortsForEditi
 
 export async function pairBridge(port: number, code: string): Promise<BridgeResult<{ token: string }>> {
   try {
-    const res = await fetchWithTimeout(
+    return await fetchWithTimeout(
       urlFor(port, '/v1/pair'),
       {
         method: 'POST',
@@ -260,14 +286,16 @@ export async function pairBridge(port: number, code: string): Promise<BridgeResu
         body: JSON.stringify({ code, browser: detectBrowser() }),
       },
       REQUEST_TIMEOUT_MS,
+      async (res): Promise<BridgeResult<{ token: string }>> => {
+        if (!res.ok) return mapHttpError(res.status, 'pair');
+        const data = await jsonOrNull(res);
+        const token = (data as { token?: unknown } | null)?.token;
+        if (typeof token === 'string' && token.length > 0) {
+          return { ok: true, token };
+        }
+        return bridgeFailure('server_error', res.status);
+      },
     );
-    if (!res.ok) return mapHttpError(res.status, 'pair');
-    const data: unknown = await res.json().catch(() => null);
-    const token = (data as { token?: unknown } | null)?.token;
-    if (typeof token === 'string' && token.length > 0) {
-      return { ok: true, token };
-    }
-    return bridgeFailure('server_error', res.status);
   } catch {
     return bridgeFailure('network_error');
   }
@@ -296,7 +324,7 @@ export async function requestPairing(
 ): Promise<BridgeResult<{ requestId: string; expiresIn: number }>> {
   const version = manifestVersion();
   try {
-    const res = await fetchWithTimeout(
+    return await fetchWithTimeout(
       urlFor(port, '/v1/pair/request'),
       {
         method: 'POST',
@@ -308,38 +336,40 @@ export async function requestPairing(
         }),
       },
       REQUEST_TIMEOUT_MS,
+      async (res): Promise<BridgeResult<{ requestId: string; expiresIn: number }>> => {
+        if (!res.ok) {
+          if (res.status === 404) {
+            return {
+              ok: false,
+              code: 'unsupported',
+              message: t('当前桌面端版本不支持自动连接，请改用 6 位配对码。'),
+              httpStatus: 404,
+              bridgeError: 'not_found',
+            };
+          }
+          if (res.status === 403) {
+            return { ...bridgeFailure('forbidden', 403), bridgeError: 'forbidden_origin' };
+          }
+          if (res.status === 409) {
+            return { ...bridgeFailure('pair_pending', 409), bridgeError: 'pair_request_pending' };
+          }
+          if (res.status === 429) {
+            return { ...bridgeFailure('rate_limited', 429), bridgeError: 'rate_limited' };
+          }
+          return mapHttpError(res.status, 'pair');
+        }
+        const data = await jsonOrNull(res);
+        const value = data as { request_id?: unknown; status?: unknown; expires_in?: unknown } | null;
+        if (value?.status === 'pending') {
+          return {
+            ok: true,
+            requestId: typeof value.request_id === 'string' && value.request_id ? value.request_id : requestId,
+            expiresIn: typeof value.expires_in === 'number' && value.expires_in > 0 ? value.expires_in : 60,
+          };
+        }
+        return bridgeFailure('server_error', res.status);
+      },
     );
-    if (!res.ok) {
-      if (res.status === 404) {
-        return {
-          ok: false,
-          code: 'unsupported',
-          message: t('当前桌面端版本不支持自动连接，请改用 6 位配对码。'),
-          httpStatus: 404,
-          bridgeError: 'not_found',
-        };
-      }
-      if (res.status === 403) {
-        return { ...bridgeFailure('forbidden', 403), bridgeError: 'forbidden_origin' };
-      }
-      if (res.status === 409) {
-        return { ...bridgeFailure('pair_pending', 409), bridgeError: 'pair_request_pending' };
-      }
-      if (res.status === 429) {
-        return { ...bridgeFailure('rate_limited', 429), bridgeError: 'rate_limited' };
-      }
-      return mapHttpError(res.status, 'pair');
-    }
-    const data = await res.json().catch(() => null);
-    const value = data as { request_id?: unknown; status?: unknown; expires_in?: unknown } | null;
-    if (value?.status === 'pending') {
-      return {
-        ok: true,
-        requestId: typeof value.request_id === 'string' && value.request_id ? value.request_id : requestId,
-        expiresIn: typeof value.expires_in === 'number' && value.expires_in > 0 ? value.expires_in : 60,
-      };
-    }
-    return bridgeFailure('server_error', res.status);
   } catch {
     return bridgeFailure('network_error');
   }
@@ -354,33 +384,35 @@ export async function pollPairing(
   requestId: string,
 ): Promise<BridgeResult<{ status: PairRequestPollStatus; token?: string }>> {
   try {
-    const res = await fetchWithTimeout(
+    return await fetchWithTimeout(
       urlFor(port, `/v1/pair/request/${encodeURIComponent(requestId)}`),
       { method: 'GET', headers: pairingHeaders(false) },
       REQUEST_TIMEOUT_MS,
+      async (res): Promise<BridgeResult<{ status: PairRequestPollStatus; token?: string }>> => {
+        if (res.status === 404) {
+          return { ok: true, status: 'expired' };
+        }
+        if (!res.ok) {
+          if (res.status === 403) {
+            return { ...bridgeFailure('forbidden', 403), bridgeError: 'forbidden_origin' };
+          }
+          return mapHttpError(res.status, 'status');
+        }
+        const data = await jsonOrNull(res);
+        const value = data as { status?: unknown; token?: unknown } | null;
+        if (
+          value?.status === 'pending' ||
+          value?.status === 'rejected' ||
+          value?.status === 'expired'
+        ) {
+          return { ok: true, status: value.status };
+        }
+        if (value?.status === 'approved' && typeof value.token === 'string' && value.token.length > 0) {
+          return { ok: true, status: 'approved', token: value.token };
+        }
+        return bridgeFailure('server_error', res.status);
+      },
     );
-    if (res.status === 404) {
-      return { ok: true, status: 'expired' };
-    }
-    if (!res.ok) {
-      if (res.status === 403) {
-        return { ...bridgeFailure('forbidden', 403), bridgeError: 'forbidden_origin' };
-      }
-      return mapHttpError(res.status, 'status');
-    }
-    const data = await res.json().catch(() => null);
-    const value = data as { status?: unknown; token?: unknown } | null;
-    if (
-      value?.status === 'pending' ||
-      value?.status === 'rejected' ||
-      value?.status === 'expired'
-    ) {
-      return { ok: true, status: value.status };
-    }
-    if (value?.status === 'approved' && typeof value.token === 'string' && value.token.length > 0) {
-      return { ok: true, status: 'approved', token: value.token };
-    }
-    return bridgeFailure('server_error', res.status);
   } catch {
     return bridgeFailure('network_error');
   }
@@ -395,16 +427,18 @@ export async function disconnectToken(
   token: string,
 ): Promise<BridgeResult<{ disconnected: true }>> {
   try {
-    const res = await fetchWithTimeout(
+    return await fetchWithTimeout(
       urlFor(port, '/v1/disconnect'),
       {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, ...extensionHeaders() },
       },
       1_500,
+      (res): BridgeResult<{ disconnected: true }> =>
+        res.ok || res.status === 204
+          ? { ok: true, disconnected: true }
+          : mapHttpError(res.status, 'status'),
     );
-    if (res.ok || res.status === 204) return { ok: true, disconnected: true };
-    return mapHttpError(res.status, 'status');
   } catch {
     return bridgeFailure('network_error');
   }
@@ -412,36 +446,38 @@ export async function disconnectToken(
 
 export async function fetchStatus(port: number, token: string): Promise<BridgeResult<{ status: BridgeStatus }>> {
   try {
-    const res = await fetchWithTimeout(
+    return await fetchWithTimeout(
       urlFor(port, '/v1/status'),
       { method: 'GET', headers: { Authorization: `Bearer ${token}`, ...extensionHeaders() } },
       REQUEST_TIMEOUT_MS,
+      async (res): Promise<BridgeResult<{ status: BridgeStatus }>> => {
+        if (!res.ok) return mapHttpError(res.status, 'status');
+        const data = await jsonOrNull(res);
+        if (typeof data !== 'object' || data === null) {
+          return bridgeFailure('server_error', res.status);
+        }
+        const v = data as Record<string, unknown>;
+        const rawFolders = Array.isArray(v.folders) ? v.folders : [];
+        const folders: BridgeFolder[] = rawFolders
+          .filter((f): f is Record<string, unknown> => typeof f === 'object' && f !== null)
+          .map((f) => ({
+            id: typeof f.id === 'string' ? f.id : '',
+            name: typeof f.name === 'string' ? f.name : '',
+            parent: typeof f.parent === 'string' ? f.parent : null,
+          }))
+          .filter((f) => f.id.length > 0 && f.name.length > 0);
+        const rawTags = Array.isArray(v.tags) ? v.tags : [];
+        const tags = rawTags.filter((t): t is string => typeof t === 'string' && t.length > 0);
+        const status: BridgeStatus = {
+          library: typeof v.library === 'string' ? v.library : null,
+          inbox: typeof v.inbox === 'number' ? v.inbox : 0,
+          version: typeof v.version === 'string' ? v.version : '',
+          folders,
+          tags,
+        };
+        return { ok: true, status };
+      },
     );
-    if (!res.ok) return mapHttpError(res.status, 'status');
-    const data: unknown = await res.json().catch(() => null);
-    if (typeof data !== 'object' || data === null) {
-      return bridgeFailure('server_error', res.status);
-    }
-    const v = data as Record<string, unknown>;
-    const rawFolders = Array.isArray(v.folders) ? v.folders : [];
-    const folders: BridgeFolder[] = rawFolders
-      .filter((f): f is Record<string, unknown> => typeof f === 'object' && f !== null)
-      .map((f) => ({
-        id: typeof f.id === 'string' ? f.id : '',
-        name: typeof f.name === 'string' ? f.name : '',
-        parent: typeof f.parent === 'string' ? f.parent : null,
-      }))
-      .filter((f) => f.id.length > 0 && f.name.length > 0);
-    const rawTags = Array.isArray(v.tags) ? v.tags : [];
-    const tags = rawTags.filter((t): t is string => typeof t === 'string' && t.length > 0);
-    const status: BridgeStatus = {
-      library: typeof v.library === 'string' ? v.library : null,
-      inbox: typeof v.inbox === 'number' ? v.inbox : 0,
-      version: typeof v.version === 'string' ? v.version : '',
-      folders,
-      tags,
-    };
-    return { ok: true, status };
   } catch {
     return bridgeFailure('network_error');
   }
@@ -454,22 +490,24 @@ export async function checkUrl(
 ): Promise<BridgeResult<CheckUrlResult>> {
   try {
     const encoded = encodeURIComponent(url);
-    const res = await fetchWithTimeout(
+    return await fetchWithTimeout(
       urlFor(port, `/v1/check?url=${encoded}`),
       { method: 'GET', headers: { Authorization: `Bearer ${token}`, ...extensionHeaders() } },
       REQUEST_TIMEOUT_MS,
+      async (res): Promise<BridgeResult<CheckUrlResult>> => {
+        if (!res.ok) return mapHttpError(res.status, 'status');
+        const data = await jsonOrNull(res);
+        if (typeof data !== 'object' || data === null) {
+          return bridgeFailure('server_error', res.status);
+        }
+        const v = data as Record<string, unknown>;
+        return {
+          ok: true,
+          saved: Boolean(v.saved),
+          id: typeof v.id === 'string' ? v.id : null,
+        };
+      },
     );
-    if (!res.ok) return mapHttpError(res.status, 'status');
-    const data: unknown = await res.json().catch(() => null);
-    if (typeof data !== 'object' || data === null) {
-      return bridgeFailure('server_error', res.status);
-    }
-    const v = data as Record<string, unknown>;
-    return {
-      ok: true,
-      saved: Boolean(v.saved),
-      id: typeof v.id === 'string' ? v.id : null,
-    };
   } catch {
     return bridgeFailure('network_error');
   }
@@ -486,7 +524,7 @@ export async function sendCapture(
     return bridgeFailure('payload_too_large');
   }
   try {
-    const res = await fetchWithTimeout(
+    return await fetchWithTimeout(
       urlFor(port, '/v1/capture'),
       {
         method: 'POST',
@@ -499,23 +537,25 @@ export async function sendCapture(
         body,
       },
       REQUEST_TIMEOUT_MS,
+      async (res): Promise<BridgeResult<{ report: CaptureReport }>> => {
+        if (!res.ok) return mapHttpError(res.status, 'capture');
+        const data = await jsonOrNull(res);
+        if (typeof data !== 'object' || data === null) {
+          return bridgeFailure('server_error', res.status);
+        }
+        const v = data as Record<string, unknown>;
+        if (typeof v.accepted !== 'number') {
+          return bridgeFailure('server_error', res.status);
+        }
+        const report: CaptureReport = {
+          accepted: v.accepted,
+          duplicates: typeof v.duplicates === 'number' ? v.duplicates : 0,
+          failed: Array.isArray(v.failed) ? (v.failed as CaptureReport['failed']) : [],
+          items: Array.isArray(v.items) ? (v.items as string[]) : [],
+        };
+        return { ok: true, report };
+      },
     );
-    if (!res.ok) return mapHttpError(res.status, 'capture');
-    const data: unknown = await res.json().catch(() => null);
-    if (typeof data !== 'object' || data === null) {
-      return bridgeFailure('server_error', res.status);
-    }
-    const v = data as Record<string, unknown>;
-    if (typeof v.accepted !== 'number') {
-      return bridgeFailure('server_error', res.status);
-    }
-    const report: CaptureReport = {
-      accepted: v.accepted,
-      duplicates: typeof v.duplicates === 'number' ? v.duplicates : 0,
-      failed: Array.isArray(v.failed) ? (v.failed as CaptureReport['failed']) : [],
-      items: Array.isArray(v.items) ? (v.items as string[]) : [],
-    };
-    return { ok: true, report };
   } catch {
     return bridgeFailure('network_error');
   }
@@ -531,7 +571,7 @@ export async function sendVideoCapture(
   payload: VideoCapturePayload,
 ): Promise<BridgeResult<VideoSubmitResult>> {
   try {
-    const res = await fetchWithTimeout(
+    return await fetchWithTimeout(
       urlFor(port, '/v1/capture/video'),
       {
         method: 'POST',
@@ -543,21 +583,23 @@ export async function sendVideoCapture(
         body: JSON.stringify(payload),
       },
       REQUEST_TIMEOUT_MS,
+      async (res): Promise<BridgeResult<VideoSubmitResult>> => {
+        if (!res.ok) return mapHttpError(res.status, 'capture');
+        const data = await jsonOrNull(res);
+        if (typeof data !== 'object' || data === null) {
+          return bridgeFailure('server_error', res.status);
+        }
+        const v = data as Record<string, unknown>;
+        if (typeof v.job_id !== 'string' || v.job_id.length === 0) {
+          return bridgeFailure('server_error', res.status);
+        }
+        return {
+          ok: true,
+          jobId: v.job_id,
+          needSession: typeof v.need_session === 'string' && v.need_session.length > 0 ? v.need_session : null,
+        };
+      },
     );
-    if (!res.ok) return mapHttpError(res.status, 'capture');
-    const data: unknown = await res.json().catch(() => null);
-    if (typeof data !== 'object' || data === null) {
-      return bridgeFailure('server_error', res.status);
-    }
-    const v = data as Record<string, unknown>;
-    if (typeof v.job_id !== 'string' || v.job_id.length === 0) {
-      return bridgeFailure('server_error', res.status);
-    }
-    return {
-      ok: true,
-      jobId: v.job_id,
-      needSession: typeof v.need_session === 'string' && v.need_session.length > 0 ? v.need_session : null,
-    };
   } catch {
     return bridgeFailure('network_error');
   }
@@ -573,7 +615,7 @@ export async function sendVideoSession(
   payload: VideoSessionPayload,
 ): Promise<BridgeResult<{ accepted: true }>> {
   try {
-    const res = await fetchWithTimeout(
+    return await fetchWithTimeout(
       urlFor(port, '/v1/video/session-cookies'),
       {
         method: 'POST',
@@ -585,9 +627,9 @@ export async function sendVideoSession(
         body: JSON.stringify(payload),
       },
       REQUEST_TIMEOUT_MS,
+      (res): BridgeResult<{ accepted: true }> =>
+        res.ok ? { ok: true, accepted: true } : mapHttpError(res.status, 'capture'),
     );
-    if (!res.ok) return mapHttpError(res.status, 'capture');
-    return { ok: true, accepted: true };
   } catch {
     return bridgeFailure('network_error');
   }
@@ -603,7 +645,7 @@ export async function openItem(
   id: string,
 ): Promise<BridgeResult<{ accepted: true }>> {
   try {
-    const res = await fetchWithTimeout(
+    return await fetchWithTimeout(
       urlFor(port, '/open-item'),
       {
         method: 'POST',
@@ -615,9 +657,9 @@ export async function openItem(
         body: JSON.stringify({ id }),
       },
       REQUEST_TIMEOUT_MS,
+      (res): BridgeResult<{ accepted: true }> =>
+        res.ok ? { ok: true, accepted: true } : mapHttpError(res.status, 'capture'),
     );
-    if (!res.ok) return mapHttpError(res.status, 'capture');
-    return { ok: true, accepted: true };
   } catch {
     return bridgeFailure('network_error');
   }

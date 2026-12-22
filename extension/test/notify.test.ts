@@ -41,6 +41,7 @@ function installChrome(overrides: FakeChrome = {}): FakeChrome {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   document.documentElement.innerHTML = '';
   document.body.innerHTML = '';
@@ -179,6 +180,28 @@ describe('notifyCapture：页内 Toast 优先，系统通知兜底', () => {
     const result = await notifyCapture(savingNotice(), { tabId: 4 });
     expect(result.mode).toBe('none');
     expect(result.error).toContain('blocked');
+  });
+
+  it('页内注入永久悬空：3s 硬超时后降级系统通知，绝不永久卡住调用方', async () => {
+    vi.useFakeTimers();
+    const fake = installChrome({
+      scripting: {
+        executeScript: vi.fn(() => new Promise(() => undefined)),
+      },
+    });
+    let resolved = false;
+    const pending = notifyCapture(offlineQueuedNotice(1), { tabId: 9 }).then((result) => {
+      resolved = true;
+      return result;
+    });
+    await vi.advanceTimersByTimeAsync(2_999);
+    expect(resolved).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    const result = await pending;
+    expect(resolved).toBe(true);
+    expect(result.mode).toBe('system');
+    expect(result.error).toContain('timeout');
+    expect(fake.notifications!.create).toHaveBeenCalledTimes(1);
   });
 });
 

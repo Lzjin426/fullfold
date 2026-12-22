@@ -14,6 +14,7 @@ import { extractVideoDrag } from '../src/content/videoDrag';
 
 const sent: Array<Record<string, unknown>> = [];
 let reply: Record<string, unknown> = { ok: true, outcome: 'saved' };
+let sendGate: Promise<void> | null = null;
 let uninstall: (() => void) | null = null;
 
 function installChrome(): void {
@@ -22,6 +23,7 @@ function installChrome(): void {
       getURL: (path: string) => path,
       sendMessage: async (message: Record<string, unknown>) => {
         sent.push(message);
+        if (sendGate) await sendGate;
         return reply;
       },
       onMessage: { addListener: () => undefined, removeListener: () => undefined },
@@ -56,6 +58,7 @@ function pointerDown(target: Element, x: number, y: number): void {
 beforeEach(() => {
   sent.length = 0;
   reply = { ok: true, outcome: 'saved' };
+  sendGate = null;
   installChrome();
   document.body.innerHTML = '';
   document.head.innerHTML = '<title>视频页面标题</title>';
@@ -136,6 +139,37 @@ describe('视频拖入接收区', () => {
     expect(video.hasAttribute('draggable')).toBe(false);
     void overX;
     void overY;
+  });
+
+  it('视频保存中准确显示「正在提交视频…」而非「正在保存原图…」，松手 dragend 后不丢类型', async () => {
+    let release!: () => void;
+    sendGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    document.body.innerHTML =
+      '<video id="v" src="https://cdn.example.com/v.mp4" poster="https://cdn.example.com/p.jpg"></video>';
+    const mod = await import('../src/content/dragSave');
+    uninstall = mod.uninstallDragSave;
+    mod.installDragSave();
+    const video = document.getElementById('v')!;
+    pointerDown(video, 200, 300);
+    video.dispatchEvent(dragEvent('dragstart', 220, 310, { dataTransfer: { setDragImage: vi.fn() } }));
+    const layout = layoutDropTarget(200, 300, window.innerWidth, window.innerHeight);
+    const hotRect = hotDropTargetRect(layout);
+    document.dispatchEvent(dragEvent('drop', hotRect.left + 10, hotRect.top + 10));
+    document.dispatchEvent(new Event('dragend', { bubbles: true }));
+    await vi.waitFor(() =>
+      expect(sent.filter((msg) => msg.type === MSG_SAVE_PAGE_VIDEO)).toHaveLength(1),
+    );
+    const dock = shadow().querySelector<HTMLElement>('.ff-dock')!;
+    expect(dock.classList.contains('saving')).toBe(true);
+    expect(dock.querySelector('.ff-dock-title')?.textContent).toBe('正在提交视频…');
+    expect(dock.textContent).not.toContain('正在保存原图');
+    release();
+    sendGate = null;
+    await vi.waitFor(() =>
+      expect(dock.querySelector('.ff-dock-title')?.textContent).toBe('已提交下载'),
+    );
   });
 
   it('拖播放器封面只提交视频，不误存封面原图', async () => {
