@@ -26,6 +26,8 @@ fn labels(plan: &[Vec<MenuEntry>]) -> Vec<String> {
             | MenuEntry::ObsidianExport(label)
             | MenuEntry::MediaExport(label) => label.clone(),
             MenuEntry::Copy(label) => label.clone(),
+            MenuEntry::CopyAi => "复制给 AI".into(),
+            MenuEntry::CopyFilePath => "复制文件路径".into(),
             MenuEntry::CopyUrl => "复制原网页链接".into(),
             MenuEntry::Reveal => "在访达中显示".into(),
             MenuEntry::OpenExternal => "用默认应用打开".into(),
@@ -82,6 +84,7 @@ fn mixed_multi_select_menu_is_independent_of_primary_card() {
             "导出 3 项到 Quiet…",
             "导出 3 项到 Obsidian…",
             "导出 2 张原图…",
+            "复制给 AI",
             "复制 3 个文件路径",
             "移至文件夹…",
             "移入回收站 (3)",
@@ -125,6 +128,9 @@ fn single_image_menu_follows_v9_hierarchy_and_keeps_legacy_actions() {
             "快速查看",
             "打开详情",
             "独立对照窗",
+            "复制给 AI",
+            "复制图片",
+            "复制文件路径",
             "导出…",
             "编辑标签",
             "重命名",
@@ -136,11 +142,11 @@ fn single_image_menu_follows_v9_hierarchy_and_keeps_legacy_actions() {
     );
     assert_eq!(
         plan.iter().map(Vec::len).collect::<Vec<_>>(),
-        vec![3, 6, 1],
-        "三块：V9 打开 / V9 整理（含更多入口） / 危险"
+        vec![3, 3, 6, 1],
+        "四块：V9 打开 / 一级复制动作 / V9 整理（含更多入口） / 危险"
     );
     assert_eq!(
-        plan[2],
+        plan[3],
         vec![MenuEntry::Trash("移入回收站".into())],
         "危险项永远最底部"
     );
@@ -151,7 +157,7 @@ fn single_image_menu_follows_v9_hierarchy_and_keeps_legacy_actions() {
             "导出到 Quiet…",
             "导出到 Obsidian…",
             "跳回原网页",
-            "复制原图",
+            "复制图片",
             "复制原网页链接",
             "在访达中显示",
             "用默认应用打开",
@@ -188,14 +194,16 @@ fn multi_image_menu_uses_v9_batch_layout_and_has_edit_tags() {
     assert_eq!(
         labels(&plan),
         vec![
+            "复制给 AI",
             "复制 3 张",
+            "复制文件路径",
             "导出…",
             "编辑标签",
             "移至文件夹…",
             "移入回收站",
         ]
     );
-    assert_eq!(plan.iter().map(Vec::len).collect::<Vec<_>>(), vec![2, 2, 1]);
+    assert_eq!(plan.iter().map(Vec::len).collect::<Vec<_>>(), vec![4, 2, 1]);
     let more = item_more_menu_plan(&summary(3, 3, 0), None);
     assert_eq!(labels(&more).len(), 5, "批量旧路径操作全部保留在更多子菜单");
 }
@@ -225,6 +233,7 @@ fn video_item_menu_has_download_play_and_link_without_image_export() {
             "下载视频",
             "用系统播放器打开",
             "跳回原网页",
+            "复制给 AI",
             "复制原网页链接",
             "移到文件夹…",
             "移入回收站",
@@ -262,25 +271,26 @@ fn folder_menu_follows_v9_palette_first_then_actions_then_delete() {
     assert_eq!(
         root,
         vec![
+            vec![MenuEntry::CopyAi],
             vec![MenuEntry::FolderColor],
             vec![MenuEntry::RenameFolder, MenuEntry::NewSubfolder],
             vec![MenuEntry::DeleteFolder],
         ],
-        "色板置顶，重命名/新建文件夹居中，删除单独一组"
+        "复制给 AI 一级置顶，色板次之，重命名/新建文件夹居中，删除单独一组"
     );
     let child = folder_menu_plan(true);
     assert_eq!(
-        child[1],
+        child[2],
         vec![
             MenuEntry::RenameFolder,
             MenuEntry::NewSubfolder,
             MenuEntry::MoveToRoot,
         ],
-        "子文件夹主层保持 8 色板 → 重命名/新建 → 移至根目录 → 删除"
+        "子文件夹主层保持 复制给 AI → 8 色板 → 重命名/新建 → 移至根目录 → 删除"
     );
     assert_eq!(
         labels(&child),
-        vec!["文件夹颜色", "重命名", "新建文件夹", "移至根目录", "删除文件夹"]
+        vec!["复制给 AI", "文件夹颜色", "重命名", "新建文件夹", "移至根目录", "删除文件夹"]
     );
     assert_eq!(
         labels(&folder_more_menu_plan()),
@@ -337,7 +347,7 @@ fn empty_organize_block_does_not_draw_an_extra_separator() {
         false,
     );
     let lens: Vec<usize> = plan.iter().map(Vec::len).collect();
-    assert_eq!(lens, vec![3, 3, 0, 1], "没有文件夹时整理组为空");
+    assert_eq!(lens, vec![3, 4, 0, 1], "没有文件夹时整理组为空");
     assert_eq!(
         panel_slots(&lens),
         vec![

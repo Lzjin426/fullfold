@@ -15,6 +15,8 @@ pub enum CliError {
     Usage(String),
     /// 设置里 `cli_enabled` 不是 true。
     Disabled,
+    /// 设置里未开启「允许 Agent 写入资料库」（只读模式拒绝写命令）。
+    WriteDisabled,
     /// 没有可用图库，或路径不是 Fullfold 图库。
     Library(String),
     /// 条目 / 文件夹不存在。
@@ -35,6 +37,7 @@ impl CliError {
             CliError::Library(_) => 3,
             CliError::NotFound(_) => 4,
             CliError::Disabled => 5,
+            CliError::WriteDisabled => 5,
             CliError::Unsupported(_) => 6,
             CliError::Core(error) => match error {
                 fullfold_core::CoreError::NotFound(_) => 4,
@@ -50,6 +53,7 @@ impl CliError {
         match self {
             CliError::Usage(_) => "usage",
             CliError::Disabled => "cli_disabled",
+            CliError::WriteDisabled => "cli_write_disabled",
             CliError::Library(_) => "library_unavailable",
             CliError::NotFound(_) => "not_found",
             CliError::Unsupported(_) => "unsupported",
@@ -73,6 +77,10 @@ impl fmt::Display for CliError {
             CliError::Disabled => write!(
                 f,
                 "命令行工具已在设置中关闭，请在 Fullfold 设置中开启"
+            ),
+            CliError::WriteDisabled => write!(
+                f,
+                "Agent 写入资料库已在设置中关闭，请在 Fullfold 设置 → Agent 中开启「允许 Agent 写入资料库」"
             ),
             CliError::Library(message) => write!(f, "{message}"),
             CliError::NotFound(message) => write!(f, "{message}"),

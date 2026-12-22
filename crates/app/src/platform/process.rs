@@ -95,9 +95,18 @@ pub(crate) fn run_capture_in(
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
-    cmd.args(args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    cmd.args(args);
+    run_command_capture(cmd, stdin_data, timeout)
+}
+
+/// 对已配置好的命令（含环境变量、原始参数或工作目录）带超时捕获输出。
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn run_command_capture(
+    mut cmd: Command,
+    stdin_data: Option<&[u8]>,
+    timeout: Duration,
+) -> Result<CapturedOutput, CaptureError> {
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     if stdin_data.is_some() {
         cmd.stdin(Stdio::piped());
     } else {

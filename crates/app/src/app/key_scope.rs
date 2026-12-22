@@ -333,6 +333,7 @@ const READONLY_ALLOWED: &[&str] = &[
     "view.zoom_reset",
     "settings.open",
     "shortcuts.open",
+    "item.copy_ai",
     "list.page_down",
     "list.page_up",
     "list.home",
@@ -347,7 +348,10 @@ pub(crate) fn command_allowed_in(scope: KeyScope, spec: &CommandSpec) -> bool {
         KeyScope::ReadOnlyGallery(_) => READONLY_ALLOWED.contains(&spec.id),
         KeyScope::Preview => {
             matches!(spec.scope, S::Preview | S::Global)
-                || matches!(spec.id, "item.copy" | "item.trash" | "panel.inspector" | "shortcuts.open")
+                || matches!(
+                    spec.id,
+                    "item.copy" | "item.copy_ai" | "item.trash" | "panel.inspector" | "shortcuts.open"
+                )
         }
         KeyScope::Library => {
             matches!(spec.scope, S::Library | S::Global)
@@ -358,6 +362,7 @@ pub(crate) fn command_allowed_in(scope: KeyScope, spec: &CommandSpec) -> bool {
                 || matches!(
                     spec.id,
                     "item.copy"
+                        | "item.copy_ai"
                         | "item.select_all"
                         | "item.undo"
                         | "item.redo"

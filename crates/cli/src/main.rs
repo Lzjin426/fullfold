@@ -80,6 +80,9 @@ fn run(argv: Vec<String>) -> Result<()> {
         return Err(CliError::Disabled);
     }
     let read_only = commands::library_read_only(&command, &command_args);
+    if !read_only && !settings.cli_write_enabled {
+        return Err(CliError::WriteDisabled);
+    }
     let backend = commands::open_library(globals.library, &settings, read_only)?;
     commands::run(&command, command_args, &backend, globals.json)
 }

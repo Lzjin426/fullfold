@@ -57,6 +57,25 @@ impl AppView {
         // 弹窗（弹窗头部可切换三目标，已关联 Quiet 的状态卡与版本历史入口仍在）。
         menu.block();
         {
+            let key = "pop:reader:copy-ai";
+            let shortcut = crate::ui::shortcuts::command_combo_label("item.copy_ai");
+            let row = menu_item(
+                key,
+                IconName::Sparkles,
+                crate::i18n::t("复制给 AI"),
+                Some(shortcut.as_str()),
+                false,
+                &p,
+                self.hover_value(key),
+                cx,
+            )
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.close_popup();
+                this.copy_ai_clip(cx);
+            }));
+            menu.push(row, menu_metrics::ROW_H);
+        }
+        {
             let key = "pop:reader:export";
             let id = self.clip_reader.as_ref().map(|c| c.id.clone());
             let target = self

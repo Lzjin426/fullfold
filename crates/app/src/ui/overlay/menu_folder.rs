@@ -25,6 +25,27 @@ impl AppView {
             panel.block();
             for entry in block {
                 match entry {
+                    MenuEntry::CopyAi => {
+                        let id_copy = id.clone();
+                        let name_copy = name.clone();
+                        let key = "ctx:f:copy-ai";
+                        let shortcut = crate::ui::shortcuts::command_combo_label("item.copy_ai");
+                        let item = menu_item(
+                            key,
+                            IconName::Sparkles,
+                            crate::i18n::t("复制给 AI"),
+                            Some(shortcut.as_str()),
+                            false,
+                            &p,
+                            self.hover_value(key),
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.close_context_menu();
+                            this.copy_ai_folder(&id_copy, &name_copy, cx);
+                        }));
+                        panel.push(item, menu_metrics::ROW_H);
+                    }
                     MenuEntry::RenameFolder => {
                         let id_ren = id.clone();
                         let name_ren = name.clone();

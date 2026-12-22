@@ -23,6 +23,7 @@ mod clipboard_text;
 mod crash_report;
 mod crash_scrub;
 mod color_space;
+mod copy_for_ai;
 #[cfg(feature = "devtools")]
 mod devtools;
 mod edition;

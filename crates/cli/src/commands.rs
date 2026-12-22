@@ -174,6 +174,7 @@ struct ListOptions {
     space: Option<ScopeFilter>,
     status: Option<StatusSelect>,
     folders: Vec<String>,
+    folder_ids: Vec<String>,
     tags: Vec<String>,
     colors: Vec<String>,
     favorite: bool,
@@ -205,6 +206,7 @@ fn list(backend: &Fullfold, json: bool, mut rest: Rest, is_search: bool) -> Resu
                 options.status = Some(parse_status(&value, is_search)?);
             }
             "--folder" => options.folders.push(rest.value("--folder")?),
+            "--folder-id" => options.folder_ids.push(rest.value("--folder-id")?),
             "--tag" => options.tags.push(rest.value("--tag")?),
             "--color" => options.colors.push(rest.value("--color")?),
             "--favorite" => options.favorite = true,
@@ -261,6 +263,14 @@ fn list(backend: &Fullfold, json: bool, mut rest: Rest, is_search: bool) -> Resu
     };
     for spec in &options.folders {
         filter.folders.push(resolve_folder(backend, &all_folders, spec)?);
+    }
+    for id in &options.folder_ids {
+        if !all_folders.iter().any(|folder| folder.id == *id) {
+            return Err(CliError::NotFound(format!(
+                "找不到文件夹：{id}（用 fullfold-cli folder list 查看）"
+            )));
+        }
+        filter.folders.push(id.clone());
     }
 
     let page = match options.status {
