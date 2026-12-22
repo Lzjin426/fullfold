@@ -194,6 +194,7 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("收起更多筛选", "Hide more filters"),
     ("复制 {} 张", "Copy {0} images"),
     ("移入回收站的图片会显示在这里。", "Images moved to Trash will appear here."),
+    ("移入回收站的剪藏会显示在这里。", "Clips moved to Trash will appear here."),
     ("缩小", "Zoom out"),
     ("缩放", "Zoom"),
     ("隐藏检查器", "Hide inspector"),

@@ -164,6 +164,25 @@ fn find_bar_layout_keeps_narrow_pane_inside_bounds() {
 }
 
 #[::core::prelude::v1::test]
+fn snapshot_find_bar_hole_tracks_floating_bar() {
+    // 关闭查找条时不裁剪原生 WebView；打开时挖洞恰好落在悬浮查找条上。
+    assert!(snapshot_find_clip_excludes((100.0, 52.0, 800.0, 600.0), false).is_empty());
+    let hole = snapshot_find_clip_excludes((100.0, 52.0, 800.0, 600.0), true);
+    assert_eq!(hole.len(), 1);
+    let (x, y, w, h) = hole[0];
+    assert!((y - 60.0).abs() < 0.01, "查找条顶 = 顶栏 52 + 8：{y}");
+    assert!((h - 36.0).abs() < 0.01, "查找条高 36：{h}");
+    assert!((x - (100.0 + 800.0 - 16.0 - 332.0)).abs() < 0.01, "宽窗右缘 16：{x}");
+    assert!((w - 332.0).abs() < 0.01, "宽窗宽 332：{w}");
+    // 窄窗与 reader_find_bar_layout 同源收紧右边距与条宽，挖洞不会越出宿主。
+    let narrow = snapshot_find_clip_excludes((100.0, 52.0, 300.0, 600.0), true);
+    let (nx, _, nw, _) = narrow[0];
+    assert!((nw - 284.0).abs() < 0.01);
+    assert!((nx - (100.0 + 300.0 - 8.0 - 284.0)).abs() < 0.01);
+    assert!(snapshot_find_clip_excludes((0.0, 0.0, 0.0, 0.0), true).is_empty());
+}
+
+#[::core::prelude::v1::test]
 fn find_bar_uses_full_pane_and_margin_layer_yields_to_find() {
     use super::annotations::layout::margin_layer_should_render;
     // 随文边注不占独立列：查找条始终按整块阅读面板定位，不扣任何抽屉宽度。

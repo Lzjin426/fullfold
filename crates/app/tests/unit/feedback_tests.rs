@@ -427,7 +427,16 @@ fn handle_connection(
     let mut content_length = 0usize;
     loop {
         let mut line = String::new();
-        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+        // EINTR 只中断系统调用，不算 EOF / 读取失败：重试同一行，避免并行测试下
+        // 把被中断的请求误当成空连接或半截请求。
+        let read = loop {
+            match reader.read_line(&mut line) {
+                Ok(read) => break read,
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break 0,
+            }
+        };
+        if read == 0 {
             break;
         }
         if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
@@ -440,7 +449,13 @@ fn handle_connection(
     }
     let mut body = vec![0u8; content_length];
     if content_length > 0 {
-        let _ = reader.read_exact(&mut body);
+        loop {
+            match reader.read_exact(&mut body) {
+                Ok(()) => break,
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
     }
     recorded.lock().unwrap().push((head, body));
     let reason = match response.status {

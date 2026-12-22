@@ -129,9 +129,9 @@ impl AppView {
         seg
     }
 
-    /// 网页快照：外层统一报头（「网页快照 / 已保存的页面」，查找时右侧原位切换为查找条）
-    /// 之下用 `canvas` 探针把精确 bounds 交给内嵌 WebView，WebView 自己作为原生子窗口
-    /// 覆盖在上面（GPUI 不画它），报头与查找条永不被原生子窗口盖住。
+    /// 网页快照：不再叠加多余报头，正文紧贴阅读顶栏底线；
+    /// 用 `canvas` 探针把精确 bounds 交给内嵌 WebView，WebView 自己作为原生子窗口
+    /// 覆盖在上面（GPUI 不画它）。查找条改为阅读区右上角浮层，由原生裁剪区挖洞让位。
     pub(super) fn render_snapshot_body(
         &mut self,
         _item: &Item,
@@ -144,60 +144,13 @@ impl AppView {
         let sink = self.snapshot_webview.viewport_sink();
         let scale = window.scale_factor();
 
-        // 统一报头：与阅读正文列同宽对齐，下方细线与正文分隔；打开查找条时右侧原位
-        // 替换为胶囊，不改变报头高度，WebView 原生子窗口 bounds 保持稳定。
-        let (pane_w, max_w, side_pad, _, _) = self.reader_pane_geometry();
-        let (pad_l, pad_r) = super::reader_column_pads(pane_w, max_w, side_pad);
-        let find_open = self.clip_reader.as_ref().is_some_and(|c| c.find.open);
-        let find_bar = if find_open {
-            self.render_reader_find_bar(true, cx)
-        } else {
-            None
-        };
-        let mut mast_row = h_flex()
-            .w_full()
-            .h(px(44.))
-            .gap(px(12.))
-            .items_center()
-            .justify_between()
-            .border_b_1()
-            .border_color(p.divider)
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(p.text_tertiary)
-                    .child(crate::i18n::t("网页快照")),
-            );
-        if let Some(bar) = find_bar {
-            mast_row = mast_row.child(bar);
-        } else {
-            mast_row = mast_row.child(
-                div()
-                    .flex_shrink_0()
-                    .text_size(px(12.))
-                    .text_color(p.text_tertiary)
-                    .child(crate::i18n::t("已保存的页面")),
-            );
-        }
-        let masthead = div()
-            .w_full()
-            .flex_shrink_0()
-            .pl(px(pad_l))
-            .pr(px(pad_r))
-            .pt(px(20.))
-            .pb(px(10.))
-            .child(mast_row);
-
         let mut outer = v_flex()
             .relative()
             .flex_1()
             .min_w(px(0.))
             .h_full()
             .bg(p.canvas)
-            .overflow_hidden()
-            .child(masthead);
+            .overflow_hidden();
 
         // 底色与纯净阅读一致，WebView 尚未铺满时不会闪白。
         let mut host = div()
@@ -358,6 +311,33 @@ impl AppView {
         };
 
         outer.child(host)
+    }
+
+    /// 快照模式查找条打开时，从原生 WebView 裁剪区扣除悬浮查找条矩形；
+    /// 查找条仍是普通 GPUI 浮层，原生子窗口挖洞后既露出查找条也保留页面原位内容。
+    pub(crate) fn snapshot_find_clip_rects(
+        &self,
+        host: (f32, f32, f32, f32),
+    ) -> Option<Vec<(f64, f64, f64, f64)>> {
+        let find_open = self.clip_reader.as_ref().is_some_and(|c| c.find.open);
+        let hole = super::snapshot_find_clip_excludes(host, find_open);
+        if hole.is_empty() {
+            return None;
+        }
+        let (x, y, w, h) = host;
+        let keep = crate::snapshot_webview::LogicalRect::new(x, y, w, h);
+        let excludes: Vec<_> = hole
+            .into_iter()
+            .map(|(ex, ey, ew, eh)| {
+                crate::snapshot_webview::LogicalRect::new(ex as f32, ey as f32, ew as f32, eh as f32)
+            })
+            .collect();
+        Some(
+            crate::snapshot_webview::subtract_logical_rects(keep, &excludes)
+                .into_iter()
+                .map(|r| (r.x as f64, r.y as f64, r.w as f64, r.h as f64))
+                .collect(),
+        )
     }
 
     /// 「在浏览器打开离线快照」按钮（初始化失败/平台不支持时的温和降级）。

@@ -26,32 +26,22 @@ impl AppView {
                 && self.collection.counts.trashed == 0;
             if clips_empty {
                 let hover = self.hover_value("empty:primary");
-                return outer.items_center().justify_center().child(
+                return outer.child(
                     crate::ui::empty_clips::empty_clips_cta(&p, self.pair_connected, hover, cx),
                 );
             }
-            return outer
-                .items_center()
-                .justify_center()
-                .child(
-                    v_flex()
-                        .items_center()
-                        .gap(px(10.))
-                        .child(icon_el(IconName::BookOpen, 34., p.text_tertiary))
-                        .child(
-                            div()
-                                .text_size(px(14.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(p.text_secondary)
-                                .child(crate::i18n::t("选择一篇剪藏开始阅读")),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(p.text_tertiary)
-                                .child(crate::i18n::tf("点击中间列表即点即读 · 浏览器按 {} 一键剪藏", &[("0", format!("{}", crate::ui::shortcuts::alt_shift_label("S")))])),
-                        ),
-                );
+            return outer.child(crate::ui::empty_state::empty_page_body(
+                crate::ui::empty_state::empty_icon_glyph(IconName::BookOpen, &p),
+                crate::ui::empty_state::empty_page_text(
+                    &p,
+                    crate::i18n::t("选择一篇剪藏开始阅读").to_string(),
+                    crate::i18n::tf(
+                        "点击中间列表即点即读 · 浏览器按 {} 一键剪藏",
+                        &[("0", format!("{}", crate::ui::shortcuts::alt_shift_label("S")))],
+                    ),
+                    p.text_secondary,
+                ),
+            ));
         };
 
         let item_opt = self.clip_reader.as_ref().and_then(|c| c.item.clone());
@@ -636,7 +626,7 @@ impl AppView {
         }
 
         // 页内查找条：悬浮在阅读区右上角，绝对定位不挤动正文版面。
-        if let Some(find_bar) = self.render_reader_find_bar(false, cx) {
+        if let Some(find_bar) = self.render_reader_find_bar(cx) {
             outer = outer.child(find_bar);
         }
 
