@@ -25,6 +25,23 @@ impl AppView {
         (pane_w, max_w, side_pad, compact, sidebar + feed)
     }
 
+    /// 阅读器顶栏 + 右侧标注面板的统一布局计划（生产渲染唯一入口）：
+    /// 从真实 `ClipReaderState` 构造输入并调用纯函数 `plan_reader_chrome`。
+    pub(super) fn reader_chrome_plan<'a>(
+        &self,
+        header: header_layout::ReaderHeaderInput<'a>,
+    ) -> header_layout::ReaderChromePlan<'a> {
+        let input = header_layout::ReaderChromeInput::from_reader_state(
+            header,
+            self.clip_reader.as_ref(),
+            self.settings.reader_show_annotations,
+            self.reader_max_w(),
+            self.viewport_h,
+            self.palette.divider,
+        );
+        header_layout::plan_reader_chrome(&input)
+    }
+
     /// 设置里的阅读版宽档位。
     pub(super) fn reader_max_w(&self) -> f32 {
         match self.settings.reader_width.as_str() {

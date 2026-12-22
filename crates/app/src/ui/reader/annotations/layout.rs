@@ -1,6 +1,7 @@
 //! Quiet 风格随文边注的几何、防重叠纵向推挤与窄窗右侧抽屉（纯函数，便于单测）。
 //!
-//! 宽屏面板只在阅读顶栏底线以下的内容区展开、左缘 1px 语义分隔线；空间足够时
+//! 宽屏面板只在阅读顶栏底线以下的内容区展开、左缘 1px 语义分隔线；面板本体止于
+//! 右侧 16px 原生滚动条槽之前，滚动条槽完全留在面板外、不被遮挡或拦截。空间足够时
 //! 边注贴在右侧留白并保持正文列宽不变；放不下时默认收拢为行侧标记，按需从右侧
 //! 滑出抽屉，绝不把标注堆到正文底部。
 
@@ -12,8 +13,10 @@ pub(crate) const MARGIN_NOTE_W: f32 = 264.0;
 pub(crate) const PANEL_HEAD_H: f32 = 44.0;
 /// 宽屏标注面板左侧内边距：1px 分隔线与卡片之间留出呼吸间距。
 pub(crate) const MARGIN_PANEL_PAD_L: f32 = 12.0;
-/// 宽屏标注面板总宽 = 左内边距 + 卡片宽 + 右侧滚动条槽。
-pub(crate) const MARGIN_PANEL_W: f32 = MARGIN_PANEL_PAD_L + MARGIN_NOTE_W + SCROLLBAR_GUTTER;
+/// 宽屏标注面板顶条右侧内边距（保持在面板内部，不越出到滚动条槽）。
+pub(crate) const MARGIN_PANEL_PAD_R: f32 = 12.0;
+/// 宽屏标注面板总宽 = 左内边距 + 卡片宽；右侧 16px 滚动条槽留在面板外。
+pub(crate) const MARGIN_PANEL_W: f32 = MARGIN_PANEL_PAD_L + MARGIN_NOTE_W;
 /// 正文右缘与卡片左缘的呼吸间距。
 pub(crate) const MARGIN_GAP: f32 = 24.0;
 /// 预留给 TextView 贴右缘原生滚动条，绝不遮挡拖动。
@@ -107,8 +110,10 @@ pub(crate) struct MarginPanelGeometry {
 pub(crate) fn margin_panel_geometry(pane_w: f32, viewport_h: f32) -> MarginPanelGeometry {
     let top = crate::ui::reader_pane::header_layout::READER_HEADER_H;
     let bottom = (viewport_h - crate::ui::reader_pane::READER_BOTTOM_BAR_H).max(top);
-    let width = MARGIN_PANEL_W.min(pane_w.max(0.0));
-    let left = (pane_w - MARGIN_PANEL_W).max(0.0);
+    // 面板右缘止于原生滚动条槽左侧：16px 滚动条槽保持透明且不被面板拦截。
+    let right = (pane_w - SCROLLBAR_GUTTER).max(0.0);
+    let width = MARGIN_PANEL_W.min(right);
+    let left = (right - width).max(0.0);
     MarginPanelGeometry {
         rect: crate::overlay_pos::Rect::new(left, top, width, (bottom - top).max(0.0)),
         head_bottom: top + PANEL_HEAD_H,

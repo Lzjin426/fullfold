@@ -144,6 +144,108 @@ pub(crate) struct ReaderHeaderInput<'a> {
     pub has_update_badge: bool,
 }
 
+/// 阅读器顶栏 + 右侧标注面板的统一布局输入（全部来自当前渲染上下文纯数据）。
+pub(crate) struct ReaderChromeInput<'a> {
+    pub header: ReaderHeaderInput<'a>,
+    pub annotations_open: bool,
+    pub reader_show_annotations: bool,
+    pub clean_article_highlights: bool,
+    pub find_open: bool,
+    pub typography_open: bool,
+    pub reader_max_w: f32,
+    pub side_pad: f32,
+    pub viewport_h: f32,
+    /// 面板/顶条分隔线语义色（来自当前 Palette.divider）。
+    pub divider: Hsla,
+}
+
+impl<'a> ReaderChromeInput<'a> {
+    /// 从真实阅读器状态构造统一布局输入（生产渲染与回归测试共用同一入口）。
+    pub(crate) fn from_reader_state(
+        header: ReaderHeaderInput<'a>,
+        clip: Option<&ClipReaderState>,
+        reader_show_annotations: bool,
+        reader_max_w: f32,
+        viewport_h: f32,
+        divider: Hsla,
+    ) -> Self {
+        let clean_article_highlights = clip.is_some_and(|c| {
+            c.view_mode == ReaderViewMode::Clean
+                && c.item.as_ref().is_some_and(|item| {
+                    item.kind == ItemKind::Article && !item.highlights.is_empty()
+                })
+        });
+        let pane_w = header.pane_w;
+        Self {
+            header,
+            annotations_open: clip.is_some_and(|c| c.annotations_open),
+            reader_show_annotations,
+            clean_article_highlights,
+            find_open: clip.is_some_and(|c| c.find.open),
+            typography_open: clip.is_some_and(|c| c.typography_open),
+            reader_max_w,
+            side_pad: super::reader_side_pad(pane_w),
+            viewport_h,
+            divider,
+        }
+    }
+}
+
+/// 宽屏右侧标注面板计划（仅随文边注面板形态出现）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct MarginPanelPlan {
+    pub geometry: super::annotations::layout::MarginPanelGeometry,
+    pub divider: Hsla,
+}
+
+/// 阅读器顶栏 + 面板形态的统一结果：pane 渲染与回归测试共用同一生产入口。
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ReaderChromePlan<'a> {
+    pub header: ReaderHeaderPlan,
+    pub right_tools: Vec<HeaderToolRect<'a>>,
+    pub margin_panel: Option<MarginPanelPlan>,
+    pub margin_notes_visible: bool,
+}
+
+/// 一次算清顶栏计划、右侧按钮真实矩形与宽屏标注面板形态/几何。
+/// 顶栏只消费 `header`；标注面板是否出现由 `annotations_open` 与宽窄 fit 决定，绝不回写顶栏。
+pub(crate) fn plan_reader_chrome<'a>(input: &ReaderChromeInput<'a>) -> ReaderChromePlan<'a> {
+    let header = plan_reader_header(&input.header);
+    let right_tools = header.right_cluster_rects(
+        input.header.pane_w,
+        input.header.tools,
+        input.header.controls_avoid,
+    );
+    let margin_notes_visible = input.reader_show_annotations
+        && input.clean_article_highlights
+        && input.annotations_open
+        && super::annotations::layout::margin_notes_fit(
+            input.header.pane_w,
+            input.reader_max_w,
+            input.side_pad,
+        );
+    let margin_panel = if super::annotations::layout::margin_layer_should_render(
+        margin_notes_visible,
+        input.find_open,
+        input.typography_open,
+    ) {
+        let geometry =
+            super::annotations::layout::margin_panel_geometry(input.header.pane_w, input.viewport_h);
+        (geometry.rect.h > 0.5 && geometry.rect.w > 0.5).then_some(MarginPanelPlan {
+            geometry,
+            divider: input.divider,
+        })
+    } else {
+        None
+    };
+    ReaderChromePlan {
+        header,
+        right_tools,
+        margin_panel,
+        margin_notes_visible,
+    }
+}
+
 struct Tier {
     pad: f32,
     gap: f32,

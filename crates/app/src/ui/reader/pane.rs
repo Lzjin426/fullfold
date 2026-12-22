@@ -100,7 +100,6 @@ impl AppView {
         // drawer_open 与 Esc / 遮罩 / 关闭共用 annotation_drawer_visible 同一判定。
         self.sync_annotation_layout(snapshot_mode);
         let pane_w_base = self.reader_pane_base_width();
-        let margin_notes_on = self.margin_notes_visible_for(pane_w_base);
         let drawer_open = self.annotation_drawer_visible();
         let find_open = self
             .clip_reader
@@ -164,7 +163,7 @@ impl AppView {
         };
 
         let tools = visible_reader_tools(is_article, find_visible, annotations_visible);
-        let header_plan = header_layout::plan_reader_header(&header_layout::ReaderHeaderInput {
+        let chrome_plan = self.reader_chrome_plan(header_layout::ReaderHeaderInput {
             pane_w: pane_w_base,
             focus_mac: focus_mode && mac,
             controls_avoid,
@@ -176,6 +175,8 @@ impl AppView {
             has_update_badge: (self.chrome.sidebar_collapsed || focus_mode)
                 && crate::update::badge_model(&self.updates.status).is_some(),
         });
+        let header_plan = chrome_plan.header;
+        let margin_panel_plan = chrome_plan.margin_panel;
         // 与悬停气泡、归档确认同一份几何：顶栏浮层的真实矩形探针缺失时
         // 用它兜底锚定，保证信息栏展开/收起与窗口控制避让始终同源。
         self.navigation.reader_typo_right_inset =
@@ -627,9 +628,9 @@ impl AppView {
         outer = outer.child(main_row);
 
         // 宽屏标注面板只在顶栏底线以下的内容区展开；顶栏永远全宽通栏、原地不动。
-        if margin_notes_on
+        if let Some(panel_plan) = margin_panel_plan
             && let Some(item) = item_opt.as_ref()
-            && let Some(panel) = self.render_annotation_margin_panel(item, pane_w_base, cx)
+            && let Some(panel) = self.render_annotation_margin_panel(item, &panel_plan, cx)
         {
             outer = outer.child(panel);
         }

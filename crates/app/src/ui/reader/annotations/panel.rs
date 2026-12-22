@@ -25,38 +25,6 @@ fn panel_head_icon(id: &'static str, icon: IconName, p: &Palette) -> Stateful<Di
         .child(icon_el(icon, 14., p.text_secondary))
 }
 
-fn head_title_and_count(
-    count: usize,
-    draft_count: usize,
-    p: &Palette,
-) -> Vec<AnyElement> {
-    let mut out = Vec::with_capacity(2);
-    out.push(
-        div()
-            .text_size(px(13.))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(p.text)
-            .child(crate::i18n::tf(
-                "标注 ({n})",
-                &[("n", count.to_string())],
-            ))
-            .into_any_element(),
-    );
-    if draft_count > 0 {
-        out.push(
-            div()
-                .text_size(px(11.))
-                .text_color(p.text_tertiary)
-                .child(crate::i18n::tf(
-                    "{n} 条草稿",
-                    &[("n", draft_count.to_string())],
-                ))
-                .into_any_element(),
-        );
-    }
-    out
-}
-
 struct DrawerRow {
     view: AnnotationView,
     editing: bool,
@@ -66,21 +34,21 @@ struct DrawerRow {
 }
 
 impl AppView {
-    /// 右侧标注面板共用顶条：标题+计数/草稿、复制全部、关闭。
-    /// 位于顶栏底线以下的内容区，不与顶栏「标注 (N)」入口同一行撞车。
+    /// 右侧标注面板共用顶条：仅草稿计数（如有）+ 复制全部 / 关闭。
+    /// 不输出「标注 (N)」——计数由顶栏唯一入口承担，面板顶条与顶栏不撞车。
     #[allow(clippy::too_many_arguments)]
     fn render_annotation_panel_head(
         &mut self,
-        count: usize,
         draft_count: usize,
         copy_id: &'static str,
         close_id: &'static str,
         pad_l: f32,
         pad_r: f32,
+        divider: Hsla,
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette;
-        h_flex()
+        let mut head = h_flex()
             .h(px(super::layout::PANEL_HEAD_H))
             .w_full()
             .flex_shrink_0()
@@ -89,9 +57,20 @@ impl AppView {
             .gap(px(5.))
             .items_center()
             .border_b_1()
-            .border_color(p.divider)
-            .children(head_title_and_count(count, draft_count, &p))
-            .child(div().flex_1())
+            .border_color(divider);
+        if draft_count > 0 {
+            head = head.child(
+                div()
+                    .min_w(px(0.))
+                    .text_size(px(11.))
+                    .text_color(p.text_tertiary)
+                    .child(crate::i18n::tf(
+                        "{n} 条草稿",
+                        &[("n", draft_count.to_string())],
+                    )),
+            );
+        }
+        head.child(div().flex_1())
             .child(
                 panel_head_icon(copy_id, IconName::Copy, &p).on_click(
                     cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -113,29 +92,11 @@ impl AppView {
     pub(crate) fn render_annotation_margin_panel(
         &mut self,
         item: &Item,
-        pane_w: f32,
+        panel_plan: &crate::ui::reader_pane::header_layout::MarginPanelPlan,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let p = self.palette;
-        if !self.settings.reader_show_annotations {
-            return None;
-        }
-        let (visible, find_open, typography_open) = {
-            let clip = self.clip_reader.as_ref()?;
-            (
-                clip.view_mode == ReaderViewMode::Clean
-                    && item.kind == ItemKind::Article
-                    && !item.highlights.is_empty(),
-                clip.find.open,
-                clip.typography_open,
-            )
-        };
-        if !visible
-            || !super::layout::margin_layer_should_render(true, find_open, typography_open)
-        {
-            return None;
-        }
-        let geo = super::layout::margin_panel_geometry(pane_w, self.viewport_h);
+        let geo = panel_plan.geometry;
         if geo.rect.h <= 0.5 || geo.rect.w <= 0.5 {
             return None;
         }
@@ -149,12 +110,12 @@ impl AppView {
             live_ref,
         );
         let head = self.render_annotation_panel_head(
-            item.highlights.len(),
             draft_count,
             "anno:margin-copy",
             "anno:margin-close",
             super::layout::MARGIN_PANEL_PAD_L,
-            super::layout::SCROLLBAR_GUTTER,
+            super::layout::MARGIN_PANEL_PAD_R,
+            panel_plan.divider,
             cx,
         );
         let mut panel = v_flex()
@@ -165,7 +126,7 @@ impl AppView {
             .w(px(geo.rect.w))
             .h(px(geo.rect.h))
             .border_l_1()
-            .border_color(p.divider)
+            .border_color(panel_plan.divider)
             .bg(p.canvas)
             .occlude()
             .overflow_hidden()
@@ -218,15 +179,14 @@ impl AppView {
         let draft_count = self
             .annotation_drafts
             .count_for_article(&lib_root, &item.id, &item.highlights, live_ref);
-        let count = item.highlights.len();
 
         let head = self.render_annotation_panel_head(
-            count,
             draft_count,
             "anno:drawer-copy",
             "anno:drawer-close",
             16.0,
             16.0,
+            p.divider,
             cx,
         );
 
