@@ -468,6 +468,8 @@ impl Fullfold {
             template: None,
             is_live_photo: false,
             live_photo_video: None,
+            updated_at: None,
+            rev: 0,
             extra: Default::default(),
         };
 

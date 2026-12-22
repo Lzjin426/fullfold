@@ -632,6 +632,20 @@ impl Index {
             .optional()?)
     }
 
+    /// 当前未删除的图片/视频条目内容 SHA-256 集合（迁移预检去重预估用，只读）。
+    pub(crate) fn active_sha256_set(&self) -> Result<std::collections::BTreeSet<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT sha256 FROM items
+             WHERE deleted_at IS NULL AND kind IN ('image', 'video')",
+        )?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut out = std::collections::BTreeSet::new();
+        for row in rows {
+            out.insert(row?);
+        }
+        Ok(out)
+    }
+
     /// 按原图字节 SHA-256 列出图库图片候选（只匹配 `kind='image'`，优先未删除，其次回收站）。
     ///
     /// 返回 `(条目 ID, 是否在回收站)`；文章条目的 `sha256` 是 Markdown 哈希，绝不能混用。

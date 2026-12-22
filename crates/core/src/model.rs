@@ -14,7 +14,7 @@ use crate::icon_style::{
     deserialize_icon_opt, IconSpec, TagStyleRecord, migrate_tag_styles,
 };
 use crate::template::ClipTemplate;
-use crate::util::{atomic_write_json, ms_to_rfc3339, new_id, normalize_tags, rfc3339_to_ms};
+use crate::util::{atomic_write_json, ms_to_rfc3339, new_id, normalize_tags, now_ms, rfc3339_to_ms};
 
 /// 图片与文章条目写入的 schema 版本；保持 1，旧版本仍能读取这些条目。
 pub(crate) const ITEM_SCHEMA_VERSION: u32 = 1;
@@ -124,6 +124,12 @@ pub(crate) struct ItemJson {
     pub failed_images_dismissed: bool,
     #[serde(default)]
     pub deleted_at: Option<String>,
+    /// 最近一次用户可见写入的 RFC3339 UTC 时间；旧条目缺省，由写入口补写。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+    /// 单条修订号：每次用户可见写入 +1，缺省 0，供 v0.1.10 云同步比对。
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub rev: u64,
     /// 来源页面提取的拍摄参数（Unsplash 等图片站）；原图无 EXIF 时的兜底。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exif: Option<ItemExif>,
@@ -155,6 +161,10 @@ fn is_zero_u8(value: &u8) -> bool {
 }
 
 fn is_zero_u32(value: &u32) -> bool {
+    *value == 0
+}
+
+fn is_zero_u64(value: &u64) -> bool {
     *value == 0
 }
 
@@ -549,9 +559,20 @@ pub(crate) fn future_item_schema(root: &Path) -> Option<String> {
     None
 }
 
-/// 原子写 `item.json`。
+/// 统一 touch 入口：用户可见写入或批量导入落盘前更新 `updated_at` 并递增 `rev`。
+///
+/// 所有经由 [`write_item_json`] 的持久化都会自动走这里，调用方无需重复维护；
+/// 需要在不写盘的情况下预计算修订号时也可显式调用。
+pub(crate) fn touch_item_json(item: &mut ItemJson, at_ms: i64) {
+    item.updated_at = Some(ms_to_rfc3339(at_ms));
+    item.rev = item.rev.saturating_add(1);
+}
+
+/// 原子写 `item.json`；写盘前自动 touch（补 `updated_at` 并递增 `rev`）。
 pub(crate) fn write_item_json(item_dir: &Path, item: &ItemJson) -> Result<()> {
-    atomic_write_json(&item_dir.join("item.json"), item)
+    let mut touched = item.clone();
+    touch_item_json(&mut touched, now_ms());
+    atomic_write_json(&item_dir.join("item.json"), &touched)
 }
 
 /// `library.json`；文件夹树与各空间手动创建的标签也放这里，删掉索引仍能恢复。
@@ -800,4 +821,227 @@ pub(crate) fn canonical_dir(root: &Path, item: &ItemJson) -> Result<PathBuf> {
     let added = rfc3339_to_ms(&item.added_at)
         .ok_or_else(|| CoreError::Corrupt(format!("条目 {} 的 added_at 无效", item.id)))?;
     Ok(crate::util::item_dir(root, added, &item.id))
+}
+
+/// 模型字段归属（v0.1.10 云同步预留）：每个 `item.json` / `videos[]` 字段必须显式归入四类之一。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) enum FieldOwnership {
+    /// 内容事实：标题、正文、原件摘要、标注等跨设备一致的内容本身。
+    ContentFact,
+    /// 共享元数据：组织、状态、同步时间戳与修订号等随库同步的元信息。
+    SharedMetadata,
+    /// 设备本地状态：本机绝对来源路径、Quiet 本地指针与本地文件槽位，不随云同步扩散。
+    DeviceLocal,
+    /// 派生缓存：可由原件重算的派生数据（如主色板及其算法版本）。
+    DerivedCache,
+}
+
+impl FieldOwnership {
+    /// 四类归属全集（测试用于确认每类都有字段覆盖）。
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) const ALL: [Self; 4] = [
+        Self::ContentFact,
+        Self::SharedMetadata,
+        Self::DeviceLocal,
+        Self::DerivedCache,
+    ];
+}
+
+/// `ItemJson` 顶层字段归属表（新增字段必须同时更新该表与 `item_model_fields_are_explicitly_classified` 测试）。
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) const ITEM_FIELD_OWNERSHIP: &[(&str, FieldOwnership)] = &[
+    ("schema_version", FieldOwnership::ContentFact),
+    ("id", FieldOwnership::ContentFact),
+    ("title", FieldOwnership::ContentFact),
+    ("note", FieldOwnership::ContentFact),
+    ("tags", FieldOwnership::SharedMetadata),
+    ("folders", FieldOwnership::SharedMetadata),
+    ("favorite", FieldOwnership::SharedMetadata),
+    ("kind", FieldOwnership::ContentFact),
+    ("status", FieldOwnership::SharedMetadata),
+    ("added_at", FieldOwnership::ContentFact),
+    ("original_filename", FieldOwnership::ContentFact),
+    ("ext", FieldOwnership::ContentFact),
+    ("bytes", FieldOwnership::ContentFact),
+    ("width", FieldOwnership::ContentFact),
+    ("height", FieldOwnership::ContentFact),
+    ("sha256", FieldOwnership::ContentFact),
+    ("palette", FieldOwnership::DerivedCache),
+    ("palette_version", FieldOwnership::DerivedCache),
+    ("source_path", FieldOwnership::DeviceLocal),
+    ("source_url", FieldOwnership::ContentFact),
+    ("author", FieldOwnership::ContentFact),
+    ("published_at", FieldOwnership::ContentFact),
+    ("excerpt", FieldOwnership::ContentFact),
+    ("reading_min", FieldOwnership::ContentFact),
+    ("duration_ms", FieldOwnership::ContentFact),
+    ("platform", FieldOwnership::ContentFact),
+    ("media_url", FieldOwnership::ContentFact),
+    ("expected_bytes", FieldOwnership::ContentFact),
+    ("video_file", FieldOwnership::DeviceLocal),
+    ("videos", FieldOwnership::ContentFact),
+    ("cover", FieldOwnership::ContentFact),
+    ("cover_derived", FieldOwnership::ContentFact),
+    ("inline_images", FieldOwnership::ContentFact),
+    ("image_widths", FieldOwnership::ContentFact),
+    ("site_icon", FieldOwnership::ContentFact),
+    ("author_avatar", FieldOwnership::ContentFact),
+    ("render", FieldOwnership::ContentFact),
+    ("read", FieldOwnership::SharedMetadata),
+    ("read_progress", FieldOwnership::SharedMetadata),
+    ("highlights", FieldOwnership::ContentFact),
+    ("image_notes", FieldOwnership::ContentFact),
+    ("video_notes", FieldOwnership::ContentFact),
+    ("failed_images", FieldOwnership::ContentFact),
+    ("failed_images_dismissed", FieldOwnership::ContentFact),
+    ("deleted_at", FieldOwnership::ContentFact),
+    ("updated_at", FieldOwnership::SharedMetadata),
+    ("rev", FieldOwnership::SharedMetadata),
+    ("exif", FieldOwnership::ContentFact),
+    ("quiet_doc", FieldOwnership::DeviceLocal),
+    ("rating", FieldOwnership::SharedMetadata),
+    ("sources", FieldOwnership::ContentFact),
+    ("template", FieldOwnership::ContentFact),
+    ("is_live_photo", FieldOwnership::ContentFact),
+    ("live_photo_video", FieldOwnership::ContentFact),
+    ("extra", FieldOwnership::SharedMetadata),
+];
+
+/// `ItemVideo` 字段归属表：`file` 指向本机已下载文件，其余为跨设备共享的媒体元数据。
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) const ITEM_VIDEO_FIELD_OWNERSHIP: &[(&str, FieldOwnership)] = &[
+    ("id", FieldOwnership::ContentFact),
+    ("source_key", FieldOwnership::ContentFact),
+    ("page_url", FieldOwnership::ContentFact),
+    ("media_url", FieldOwnership::ContentFact),
+    ("platform", FieldOwnership::ContentFact),
+    ("poster", FieldOwnership::ContentFact),
+    ("file", FieldOwnership::DeviceLocal),
+    ("duration_ms", FieldOwnership::ContentFact),
+    ("width", FieldOwnership::ContentFact),
+    ("height", FieldOwnership::ContentFact),
+    ("bytes", FieldOwnership::ContentFact),
+    ("expected_bytes", FieldOwnership::ContentFact),
+    ("is_gif", FieldOwnership::ContentFact),
+];
+
+#[cfg(test)]
+mod ownership_tests {
+    use super::{ITEM_FIELD_OWNERSHIP, ITEM_VIDEO_FIELD_OWNERSHIP, FieldOwnership, ItemJson, touch_item_json};
+    use crate::api::ItemVideo;
+    use crate::util::rfc3339_to_ms;
+
+    fn minimal_item_json() -> serde_json::Value {
+        serde_json::json!({
+            "id": "cap_0123456789abcdefghjkmnpqr",
+            "title": "旧库条目",
+            "added_at": "2026-01-02T03:04:05.000Z",
+            "original_filename": "a.png",
+            "ext": "png",
+            "bytes": 12,
+            "width": 1,
+            "height": 1,
+            "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        })
+    }
+
+    #[test]
+    fn old_item_json_without_sync_fields_reads_with_zero_rev() {
+        let item: ItemJson = serde_json::from_value(minimal_item_json()).unwrap();
+        assert_eq!(item.rev, 0);
+        assert_eq!(item.updated_at, None);
+        // 写回时缺省值不落盘，旧库保持干净。
+        let value = serde_json::to_value(&item).unwrap();
+        assert!(value.get("rev").is_none());
+        assert!(value.get("updated_at").is_none());
+    }
+
+    #[test]
+    fn touch_item_json_bumps_rev_and_writes_utc_rfc3339() {
+        let mut item: ItemJson = serde_json::from_value(minimal_item_json()).unwrap();
+        touch_item_json(&mut item, 1_767_225_600_123);
+        assert_eq!(item.rev, 1);
+        let stamp = item.updated_at.clone().unwrap();
+        assert!(stamp.ends_with('Z'), "updated_at 必须是 UTC RFC3339：{stamp}");
+        assert_eq!(rfc3339_to_ms(&stamp), Some(1_767_225_600_123));
+        touch_item_json(&mut item, 1_767_225_601_000);
+        assert_eq!(item.rev, 2);
+    }
+
+    #[test]
+    fn item_model_fields_are_explicitly_classified() {
+        let item: ItemJson = serde_json::from_value(minimal_item_json()).unwrap();
+        // 穷举解构：新增任何 ItemJson 字段都会让这里编译失败，迫使同步更新归属表与 FORMAT.md。
+        let ItemJson {
+            schema_version: _, id: _, title: _, note: _, tags: _, folders: _, favorite: _, kind: _,
+            status: _, added_at: _, original_filename: _, ext: _, bytes: _, width: _, height: _,
+            sha256: _, palette: _, palette_version: _, source_path: _, source_url: _, author: _,
+            published_at: _, excerpt: _, reading_min: _, duration_ms: _, platform: _, media_url: _,
+            expected_bytes: _, video_file: _, videos: _, cover: _, cover_derived: _, inline_images: _,
+            image_widths: _, site_icon: _, author_avatar: _, render: _, read: _, read_progress: _,
+            highlights: _, image_notes: _, video_notes: _, failed_images: _, failed_images_dismissed: _,
+            deleted_at: _, updated_at: _, rev: _, exif: _, quiet_doc: _, rating: _, sources: _,
+            template: _, is_live_photo: _, live_photo_video: _, extra: _,
+        } = item;
+        let fields = [
+            "schema_version", "id", "title", "note", "tags", "folders", "favorite", "kind",
+            "status", "added_at", "original_filename", "ext", "bytes", "width", "height", "sha256",
+            "palette", "palette_version", "source_path", "source_url", "author", "published_at",
+            "excerpt", "reading_min", "duration_ms", "platform", "media_url", "expected_bytes",
+            "video_file", "videos", "cover", "cover_derived", "inline_images", "image_widths",
+            "site_icon", "author_avatar", "render", "read", "read_progress", "highlights",
+            "image_notes", "video_notes", "failed_images", "failed_images_dismissed", "deleted_at",
+            "updated_at", "rev", "exif", "quiet_doc", "rating", "sources", "template",
+            "is_live_photo", "live_photo_video", "extra",
+        ];
+        let mut classified: Vec<&str> = ITEM_FIELD_OWNERSHIP.iter().map(|(name, _)| *name).collect();
+        let mut destructured: Vec<&str> = fields.to_vec();
+        classified.sort_unstable();
+        destructured.sort_unstable();
+        assert_eq!(classified, destructured);
+        for class in FieldOwnership::ALL {
+            assert!(
+                ITEM_FIELD_OWNERSHIP.iter().any(|(_, owner)| *owner == class),
+                "字段归属分类 {class:?} 必须有字段覆盖"
+            );
+        }
+        let owner = |name: &str| {
+            ITEM_FIELD_OWNERSHIP
+                .iter()
+                .find(|(field, _)| *field == name)
+                .map(|(_, owner)| *owner)
+                .unwrap()
+        };
+        assert_eq!(owner("source_path"), FieldOwnership::DeviceLocal);
+        assert_eq!(owner("quiet_doc"), FieldOwnership::DeviceLocal);
+        assert_eq!(owner("palette"), FieldOwnership::DerivedCache);
+        assert_eq!(owner("updated_at"), FieldOwnership::SharedMetadata);
+        assert_eq!(owner("rev"), FieldOwnership::SharedMetadata);
+    }
+
+    #[test]
+    fn item_video_fields_are_explicitly_classified() {
+        let video: ItemVideo = serde_json::from_value(serde_json::json!({ "id": "v0", "page_url": "" })).unwrap();
+        let ItemVideo {
+            id: _, source_key: _, page_url: _, media_url: _, platform: _, poster: _, file: _,
+            duration_ms: _, width: _, height: _, bytes: _, expected_bytes: _, is_gif: _,
+        } = video;
+        let fields = [
+            "id", "source_key", "page_url", "media_url", "platform", "poster", "file",
+            "duration_ms", "width", "height", "bytes", "expected_bytes", "is_gif",
+        ];
+        let mut classified: Vec<&str> =
+            ITEM_VIDEO_FIELD_OWNERSHIP.iter().map(|(name, _)| *name).collect();
+        let mut destructured: Vec<&str> = fields.to_vec();
+        classified.sort_unstable();
+        destructured.sort_unstable();
+        assert_eq!(classified, destructured);
+        let file_owner = ITEM_VIDEO_FIELD_OWNERSHIP
+            .iter()
+            .find(|(name, _)| *name == "file")
+            .map(|(_, owner)| *owner)
+            .unwrap();
+        assert_eq!(file_owner, FieldOwnership::DeviceLocal);
+    }
 }
