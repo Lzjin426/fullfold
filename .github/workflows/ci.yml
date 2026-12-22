@@ -79,8 +79,8 @@ jobs:
       fail-fast: false
       matrix:
         # macOS 测试不依赖 macOS 26 SDK（液态玻璃为运行时 Class::get 查找），
-        # 跑机器池宽裕的 macos-15；正式打包与 SDK >= 26 门禁在 release.yml 的 macos-26 执行。
-        os: [ubuntu-22.04, windows-2022, macos-15]
+        # 走 x64 机器池避开 arm64 排队；正式打包与 SDK >= 26 门禁在 release.yml 的 macos-26 执行。
+        os: [ubuntu-22.04, windows-2022, macos-15-intel]
     steps:
       - uses: actions/checkout@v4
 
