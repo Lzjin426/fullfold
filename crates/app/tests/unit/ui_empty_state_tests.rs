@@ -2,8 +2,9 @@
 
 // 本文件由 `ui/empty_state.rs` 的 tests 模块挂载；显式导入避免引入 gpui 的 `test` 宏。
 use super::{
-    classify_empty_state, empty_region_glyph_center_y, page_empty_content_rect,
-    page_empty_glyph_center_y, EmptyContext, EmptyGlyph, EmptyScene, EmptyStateSpec,
+    classify_empty_state, empty_region_glyph_center_y, glyph_icon, page_empty_content_rect,
+    page_empty_glyph_center_y, page_empty_glyph_height, EmptyContext, EmptyGlyph, EmptyScene,
+    EmptyStateSpec,
     COMPACT_EMPTY_DESC_SIZE, COMPACT_EMPTY_GAP, COMPACT_EMPTY_LINE_HEIGHT,
     COMPACT_EMPTY_TITLE_SIZE, PAGE_EMPTY_BTN_GAP, PAGE_EMPTY_COPY_GAP, PAGE_EMPTY_DESC_SIZE,
     PAGE_EMPTY_GLYPH_BOX, PAGE_EMPTY_GLYPH_GAP, PAGE_EMPTY_HEADER_H, PAGE_EMPTY_LIFT,
@@ -229,6 +230,61 @@ fn page_empty_geometry_constants_are_single_source() {
     assert_eq!(COMPACT_EMPTY_DESC_SIZE, 12.0);
     assert_eq!(COMPACT_EMPTY_GAP, 4.0);
     assert_eq!(COMPACT_EMPTY_LINE_HEIGHT, 1.45);
+}
+
+#[test]
+fn gallery_first_run_uses_shared_icon_glyph_container() {
+    // 图像主画廊首屏空态走共享圆角底框线性图标，不再使用自绘叠卡片插画。
+    let c = ctx(&NavSel::All, 0, "", 0, None);
+    let scene = classify_empty_state(&c);
+    assert_eq!(scene, EmptyScene::FirstRun);
+    let spec = EmptyStateSpec::page(scene, &c);
+    assert_eq!(spec.glyph, EmptyGlyph::Images);
+    assert!(matches!(
+        glyph_icon(EmptyGlyph::Images).0,
+        gpui_kit::assets::IconName::Images
+    ));
+    assert!(!glyph_icon(EmptyGlyph::Images).1);
+    // 所有场景 / 空间 / 档位的页面级空态图示高度唯一为共享 44px 容器，无 64px 特例。
+    for space in [AppSpace::Gallery, AppSpace::Clips] {
+        for scene in [
+            EmptyScene::FirstRun,
+            EmptyScene::InboxClear,
+            EmptyScene::TrashEmpty,
+            EmptyScene::NoResults,
+            EmptyScene::EmptyFolder,
+            EmptyScene::EmptyTag,
+            EmptyScene::EmptyArchive,
+            EmptyScene::LoadError,
+            EmptyScene::Generic,
+        ] {
+            let nav = NavSel::All;
+            let c = EmptyContext {
+                space,
+                nav: &nav,
+                total_in_space: 0,
+                search_text: "",
+                filter_count: 0,
+                load_error: None,
+            };
+            let spec = EmptyStateSpec::page(scene, &c);
+            assert_eq!(page_empty_glyph_height(&spec), 44.0);
+            assert_eq!(page_empty_glyph_height(&spec), PAGE_EMPTY_GLYPH_BOX);
+        }
+    }
+    // 图像空态（中栏主画廊）与右信息栏空态图示中心 Y 数学差 ≤ 1px。
+    for pane_h in [520.0_f32, 720.0, 900.0, 1200.0] {
+        let gallery_center = page_empty_glyph_center_y(pane_h, PAGE_EMPTY_HEADER_H);
+        let (top, region_h) = page_empty_content_rect(pane_h, PAGE_EMPTY_HEADER_H);
+        let inspector_center = top + empty_region_glyph_center_y(region_h);
+        assert!((gallery_center - inspector_center).abs() <= 1.0, "h={pane_h}");
+    }
+    // 生产路径静态绑定：不再存在自绘叠卡片或 64px 特例，图示类型全部映射到共享线性图标。
+    let src = include_str!("../../src/ui/empty_state.rs");
+    assert!(!src.contains("mini_cards_glyph"));
+    assert!(!src.contains("EmptyGlyph::MiniCards"));
+    assert!(!src.contains("64.0"));
+    assert!(src.contains("EmptyGlyph::Images => (IconName::Images, false)"));
 }
 
 #[test]
