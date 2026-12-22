@@ -764,3 +764,7 @@ mod disk_space_ui_tests;
 #[cfg(test)]
 #[path = "../tests/unit/wasm_safety_tests.rs"]
 mod wasm_safety_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/waterfall_sidebar_stability_tests.rs"]
+mod waterfall_sidebar_stability_tests;

@@ -316,19 +316,20 @@ pub(crate) fn build_masonry_columns(
 ) -> Vec<Vec<(usize, f32)>> {
     let cols = cols.max(1);
     let col_w = col_w.max(1.0);
+    // 列归属与主图库/Quiet 共用规范化参考列宽，同列数缩放下不因像素取整翻转。
+    let assigned = crate::masonry::assign_waterfall_columns(
+        aspects,
+        cols,
+        crate::masonry::WATERFALL_REF_W,
+        gap,
+        1.0,
+        8192.0,
+    );
     let mut columns: Vec<Vec<(usize, f32)>> = vec![Vec::new(); cols];
-    let mut heights = vec![0.0_f32; cols];
-    for (ix, &raw_r) in aspects.iter().enumerate() {
+    for (ix, (&raw_r, &best)) in aspects.iter().zip(&assigned).enumerate() {
         let r = sanitize_aspect(raw_r);
         let h = (col_w / r).round().clamp(1.0, 8192.0);
-        let mut best = 0usize;
-        for c in 1..cols {
-            if heights[c] < heights[best] {
-                best = c;
-            }
-        }
         columns[best].push((ix, h));
-        heights[best] += h + gap;
     }
     columns
 }

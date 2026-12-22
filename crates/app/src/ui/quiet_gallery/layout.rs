@@ -15,19 +15,12 @@ pub(crate) const QUIET_LIST_ROW_H: f32 = 48.0;
 pub(crate) fn quiet_layout_metrics(content_w: f32, mode: u8, tile_scale: f32) -> (u8, usize, f32) {
     let avail = (content_w - GRID_PAD_X * 2.0).max(160.0);
     let gap = QUIET_CARD_GAP;
-    let target = tile_scale.clamp(140.0, 360.0);
     let cols = if mode >= 2 {
         1
     } else {
-        let ideal = ((avail + gap) / (target + gap)).round() as usize;
-        let max_by_min_w = ((avail + gap) / (135.0 + gap)).floor().max(1.0) as usize;
-        ideal.min(max_by_min_w).clamp(2, 9)
+        crate::masonry::grid_columns(avail, gap, tile_scale)
     };
-    let tile_w = if mode >= 2 {
-        avail
-    } else {
-        ((avail - gap * (cols as f32 - 1.0)) / cols as f32).max(110.0)
-    };
+    let tile_w = crate::masonry::grid_tile_w(avail, cols, gap);
     (mode, cols, tile_w)
 }
 
@@ -38,7 +31,7 @@ pub(crate) fn quiet_row_tile_h(tile_scale: f32) -> f32 {
 
 /// 单张图片的瀑布流卡片高度：按真实宽高比，夹在 84..=1200（与主图库 `tile_h` 同口径）。
 pub(crate) fn quiet_card_h(image: &QuietImage, tile_w: f32) -> f32 {
-    (tile_w / image.aspect()).round().clamp(84.0, 1200.0)
+    crate::masonry::waterfall_card_height(image.aspect(), tile_w)
 }
 
 /// 瀑布流卡片矩形：`ix` 为平铺下标。
@@ -66,26 +59,25 @@ pub(crate) fn build_quiet_masonry(
     tile_w: f32,
     top_h: f32,
 ) -> QuietMasonry {
-    let cols = cols.max(1);
-    let mut heights = vec![top_h; cols];
-    let mut cards: Vec<QuietCardPos> = Vec::with_capacity(images.len());
-    for (ix, image) in images.iter().enumerate() {
-        let mut c = 0usize;
-        for k in 1..cols {
-            if heights[k] < heights[c] {
-                c = k;
-            }
-        }
-        let h = quiet_card_h(image, tile_w);
-        cards.push(QuietCardPos {
-            ix,
-            x: c as f32 * (tile_w + QUIET_CARD_GAP),
-            y: heights[c],
-            h,
-        });
-        heights[c] += h + QUIET_CARD_GAP;
-    }
-    let total = heights.iter().cloned().fold(top_h, f32::max) + BOTTOM_SAFE_H;
+    let aspects: Vec<f32> = images.iter().map(|image| image.aspect()).collect();
+    let layout = crate::masonry::waterfall_cards(
+        &aspects,
+        cols,
+        tile_w,
+        top_h,
+        QUIET_CARD_GAP,
+    );
+    let cards: Vec<QuietCardPos> = layout
+        .cards
+        .iter()
+        .map(|c| QuietCardPos {
+            ix: c.ix,
+            x: c.x,
+            y: c.y,
+            h: c.h,
+        })
+        .collect();
+    let total = layout.total_h;
     // 与主图库同一套分带：卡片按纵向覆盖登记到所有相交带；渲染时由
     // `owner_band` 只保留首个可见带里的那一份，避免跨 800px 边界的卡片被提前卸载。
     let count = band_count(total);
