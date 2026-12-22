@@ -9,8 +9,11 @@
              `cargo check --profile quick --locked --all-targets -p <受影响 crate 及反向依赖>`
              （扩展变更跑 npm test + npm run build）；工作区干净且相对 main 无差异时给出清晰提示，
              只跑轻检查。
-  --full     发版前全量校验：轻检查 + `cargo test --workspace --locked` + wasm 编译门禁
+  --full     发版前全量校验：轻检查 + 统一发版前矩阵门禁（CI-safe）+
+             `cargo test --workspace --locked` + wasm 编译门禁
              + 扩展测试/构建/真桥联调 + 本机已打好的 dist 成品自检（存在时）。
+  --matrix   只运行统一发版前矩阵门禁（`tools/harness/matrix.py --all --ci-safe`）；
+             真机 GUI 场景按平台能力显式 skipped，不假装通过。
 
 兼容参数：
   --fast                  `--dev` 的兼容别名。
@@ -22,7 +25,9 @@
   release_features / release_features --self-test / shared_mock --check /
   skills 更新脚本自测 / payload_limits / extension_version / version_assets --check
   / version_assets --self-test / licences --check / release_checklist --self-test
-  / macos_release_gate --self-test / release_verify --self-test。
+  / macos_release_gate --self-test / release_verify --self-test /
+  artifact_verify --self-test / release_online_verify --self-test /
+  matrix --self-test。
 
 Windows 上若 %TEMP% 含空格，脚本会自动为子进程挑一个无空格的临时目录
 （ProgramData / SystemRoot\\Temp / 系统盘下的 fullfold-check-*），跑完清理。
@@ -284,6 +289,9 @@ class Runner:
             ("发版清单规则自测", py + ["scripts/release_checklist.py", "--self-test"]),
             ("macOS 发版门禁自测", py + ["scripts/macos_release_gate.py", "--self-test"]),
             ("发版成品自检规则自测", py + ["scripts/release_verify.py", "--self-test"]),
+            ("打包产物验真规则自测", py + ["scripts/artifact_verify.py", "--self-test"]),
+            ("线上产物验真规则自测", py + ["scripts/release_online_verify.py", "--self-test"]),
+            ("交叉矩阵规则自测", py + ["tools/harness/matrix.py", "--self-test"]),
         )
         for name, cmd in steps:
             self.run(name, cmd)
@@ -320,6 +328,12 @@ class Runner:
             self.run("扩展构建", npm + ["run", "build"], cwd=EXTENSION)
             self.run("扩展 ↔ 真桌面桥联调", npm + ["run", "test:real-bridge"], cwd=EXTENSION)
 
+    def run_matrix_gate(self) -> None:
+        self.run(
+            "统一发版前矩阵门禁（5 维交叉矩阵 + 核心回归 + 性能红线，CI-safe）",
+            python_cmd() + ["tools/harness/matrix.py", "--all", "--ci-safe"],
+        )
+
     def check_artifacts(self) -> None:
         cargo = ROOT / "Cargo.toml"
         version = None
@@ -343,13 +357,59 @@ class Runner:
         )
 
 
+def run_checks(runner: Runner, mode: str) -> None:
+    if mode == "matrix":
+        runner.run_matrix_gate()
+        return
+    runner.run_light_checks()
+    if mode == "full":
+        runner.run_matrix_gate()
+        runner.run("Rust 全量测试", ["cargo", "test", "--workspace", "--locked"])
+        # 网页演示是发版资产：完整体检必须证明最新 main 仍能编出 wasm。
+        if wasm_target_installed():
+            runner.run(
+                "网页版 wasm 编译门禁",
+                [
+                    "cargo", "check", "--target", WASM_TARGET, "--profile", "quick",
+                    "--locked", "-p", "fullfold-web",
+                ],
+            )
+        else:
+            runner.info("网页版 wasm 编译门禁（跳过）")
+            print(
+                f"  本机未安装 {WASM_TARGET}。发版前请先执行："
+                f"rustup target add {WASM_TARGET}"
+            )
+        runner.check_extension(mode="full")
+        runner.check_artifacts()
+    else:
+        files, base_label = collect_changed_files()
+        if not files:
+            runner.info("变更影响面（工作区干净且相对 main 无差异）")
+            print("  仅运行轻检查；如需编译校验请用 --dev 或 --full。")
+        else:
+            crates, extension_changed, other = changed_scope(files)
+            label = f"相对 {base_label} + 工作区" if base_label else "工作区"
+            runner.info(f"变更影响面（{label}，共 {len(files)} 个文件）")
+            print(f"  受影响 crate：{', '.join(crates) if crates else '无'}")
+            print(f"  扩展变更：{'是' if extension_changed else '否'}")
+            if other:
+                print(f"  其它目录：{', '.join(other)}")
+            runner.check_rust(crates, mode=mode)
+            if extension_changed:
+                runner.check_extension(mode=mode)
+            elif not crates:
+                print("  变更未命中 Rust crate 或扩展源码，无需 cargo 或扩展构建。")
+
+
 # ---------------------------------------------------------------- 入口
 
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Fullfold 三档自检（--dev / 默认推送前 / --full）")
     parser.add_argument("--dev", action="store_true", help="日常开发快检（几十秒）")
-    parser.add_argument("--full", action="store_true", help="发版前全量校验")
+    parser.add_argument("--full", action="store_true", help="发版前全量校验（含 CI-safe 矩阵门禁）")
+    parser.add_argument("--matrix", action="store_true", help="只运行统一发版前矩阵门禁（--all --ci-safe）")
     parser.add_argument("--fast", action="store_true", help="--dev 的兼容别名")
     parser.add_argument("--install", action="store_true", help="缺少 node_modules 时先 npm ci")
     parser.add_argument("--skip-extension", action="store_true", help="跳过扩展测试与构建")
@@ -358,7 +418,9 @@ def main(argv: list[str]) -> int:
     dev_mode = args.dev or args.fast
     if dev_mode and args.full:
         parser.error("--dev/--fast 与 --full 不能同时使用")
-    mode = "full" if args.full else ("dev" if dev_mode else "push")
+    if args.matrix and (dev_mode or args.full):
+        parser.error("--matrix 需单独使用（--full 已内置矩阵门禁）")
+    mode = "full" if args.full else ("dev" if dev_mode else ("matrix" if args.matrix else "push"))
 
     work_temp = clean_temp_dir()
     env = dict(os.environ)
@@ -370,45 +432,7 @@ def main(argv: list[str]) -> int:
     runner = Runner(env, install=args.install, skip_extension=args.skip_extension)
     started = time.time()
     try:
-        runner.run_light_checks()
-
-        if mode == "full":
-            runner.run("Rust 全量测试", ["cargo", "test", "--workspace", "--locked"])
-            # 网页演示是发版资产：完整体检必须证明最新 main 仍能编出 wasm。
-            if wasm_target_installed():
-                runner.run(
-                    "网页版 wasm 编译门禁",
-                    [
-                        "cargo", "check", "--target", WASM_TARGET, "--profile", "quick",
-                        "--locked", "-p", "fullfold-web",
-                    ],
-                )
-            else:
-                runner.info("网页版 wasm 编译门禁（跳过）")
-                print(
-                    f"  本机未安装 {WASM_TARGET}。发版前请先执行："
-                    f"rustup target add {WASM_TARGET}"
-                )
-            runner.check_extension(mode="full")
-            runner.check_artifacts()
-        else:
-            files, base_label = collect_changed_files()
-            if not files:
-                runner.info("变更影响面（工作区干净且相对 main 无差异）")
-                print("  仅运行轻检查；如需编译校验请用 --dev 或 --full。")
-            else:
-                crates, extension_changed, other = changed_scope(files)
-                label = f"相对 {base_label} + 工作区" if base_label else "工作区"
-                runner.info(f"变更影响面（{label}，共 {len(files)} 个文件）")
-                print(f"  受影响 crate：{', '.join(crates) if crates else '无'}")
-                print(f"  扩展变更：{'是' if extension_changed else '否'}")
-                if other:
-                    print(f"  其它目录：{', '.join(other)}")
-                runner.check_rust(crates, mode=mode)
-                if extension_changed:
-                    runner.check_extension(mode=mode)
-                elif not crates:
-                    print("  变更未命中 Rust crate 或扩展源码，无需 cargo 或扩展构建。")
+        run_checks(runner, mode)
     except EnvironmentMissing as exc:
         print(f"\n✗ 环境缺失：{exc}", file=sys.stderr)
         return 2

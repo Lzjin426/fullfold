@@ -1,0 +1,12 @@
+# 核心回归 6（矩阵 5）：桥接超时/断网/坏图/大视频 + 老图库升级零丢数据零炸库。
+# 故障注入主体由 extension vitest（backgroundStuckResponse / dragSaveStuck / bridgeTimeout /
+# offlineFlush / partialSave / imageFetch / video）与
+# `cargo test --locked -p fullfold-core --test legacy_upgrade_baseline` 覆盖；
+# 本剧本保留真窗口最小冒烟，确保故障后应用仍可启动、退出优雅。
+windows
+resize 1080 800
+wait 400
+shot faults-startup
+pointers after-startup
+bench faults-legacy
+quit

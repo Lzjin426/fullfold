@@ -140,6 +140,9 @@ pub(crate) struct BudgetedImageCache {
     bytes: usize,
     budget: usize,
     entry_cap: usize,
+    /// 仅诊断：累计淘汰总数与「保护项被迫淘汰」次数（矩阵 2 断言后者为 0）。
+    evictions_total: u64,
+    protected_evictions_total: u64,
 }
 
 impl BudgetedImageCache {
@@ -160,6 +163,8 @@ impl BudgetedImageCache {
             bytes: 0,
             budget,
             entry_cap: entry_cap.max(1),
+            evictions_total: 0,
+            protected_evictions_total: 0,
         }
     }
 
@@ -625,7 +630,15 @@ impl BudgetedImageCache {
             let Some(resource) = victim else {
                 break;
             };
+            let was_protected = respect_protected
+                && (self.protected.contains(&resource)
+                    || self.revisit_protected.contains(&resource));
             if let Some(entry) = self.remove_entry(&resource) {
+                self.evictions_total = self.evictions_total.saturating_add(1);
+                if was_protected {
+                    self.protected_evictions_total =
+                        self.protected_evictions_total.saturating_add(1);
+                }
                 evicted.push(entry);
             } else {
                 break;
@@ -666,6 +679,23 @@ impl BudgetedImageCache {
         for entry in self.take_evictions() {
             drop_entry_image(entry, window, cx);
         }
+    }
+
+    /// 仅 devtools 诊断快照：当前水位与保护项被迫淘汰累计次数。
+    #[cfg(feature = "devtools")]
+    pub(crate) fn debug_metrics(&self) -> serde_json::Value {
+        serde_json::json!({
+            "entries": self.entries.len(),
+            "bytes": self.bytes,
+            "budget": self.budget,
+            "entry_cap": self.entry_cap,
+            "protected": self.protected.len(),
+            "revisit_protected": self.revisit_protected.len(),
+            "pinned": self.pinned.is_some(),
+            "pending": self.pending_bytes.len(),
+            "evictions_total": self.evictions_total,
+            "protected_evictions_total": self.protected_evictions_total,
+        })
     }
 }
 

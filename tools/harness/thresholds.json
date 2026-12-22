@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "description": "Fullfold 矩阵 2/核心回归性能红线：基准值 + 跨平台/CI 容差。effective = base 按容差放宽，避免慢机器/慢 CI 误伤，同时拦截断崖式退化。",
+  "reference_platform": "darwin",
+  "platform_tolerance_pct": {
+    "darwin": 25,
+    "win32": 65,
+    "linux": 70
+  },
+  "ci_extra_tolerance_pct": 60,
+  "modes": {
+    "smoke": {
+      "startup_warm_open_ms": { "max": 100, "unit": "ms", "required": true, "source": "tools/perf open.warm_ms" },
+      "filter_query_p95_ms": { "max": 600, "unit": "ms", "required": true, "source": "tools/perf query.*.p95_ms 最大值" },
+      "frame_interval_p95_ms": { "max": 40, "unit": "ms", "required": false, "source": "FRAME_DT 日志 / harness 帧间隔采样" },
+      "scroll_response_p95_ms": { "max": 160, "unit": "ms", "required": false, "source": "列表滚动后状态稳定耗时" },
+      "article_first_open_ms": { "max": 30000, "unit": "ms", "required": false, "source": "tools/perf scene.reader-scroll.article_first_open_ms" }
+    },
+    "full": {
+      "startup_warm_open_ms": { "max": 50, "unit": "ms", "required": true, "source": "tools/perf open.warm_ms" },
+      "filter_query_p95_ms": { "max": 300, "unit": "ms", "required": true, "source": "tools/perf query.*.p95_ms 最大值" },
+      "frame_interval_p95_ms": { "max": 34, "unit": "ms", "required": false, "source": "FRAME_DT 日志 / harness 帧间隔采样" },
+      "scroll_response_p95_ms": { "max": 120, "unit": "ms", "required": false, "source": "列表滚动后状态稳定耗时" },
+      "article_first_open_ms": { "max": 15000, "unit": "ms", "required": false, "source": "tools/perf scene.reader-scroll.article_first_open_ms" }
+    }
+  }
+}

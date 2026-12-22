@@ -123,16 +123,36 @@ else
     BIN_DIR="$ROOT/target/release"
 fi
 
+# 清理陈旧中间产物（旧 .app / partial / 验真回执），再做全量重建，杜绝误测旧包。
+python3 "$ROOT/scripts/artifact_verify.py" --clean \
+    "$APP" "$OUTPUT_DIR/.${NAME}.app.partial" "$OUTPUT_DIR/.${NAME}.verify.json" \
+    >/dev/null
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 for binary in "${BINARIES[@]}"; do
     cp "$BIN_DIR/$binary" "$APP/Contents/MacOS/$binary"
     chmod 755 "$APP/Contents/MacOS/$binary"
+    # 装包后立刻校验「复制进 .app 的产物 == 刚编译出的产物」SHA-256 完全一致；
+    # 这一步必须在 strip 之前做（strip 会合法改变字节）。
+    python3 "$ROOT/scripts/artifact_verify.py" \
+        --built "$BIN_DIR/$binary" \
+        --bundled "$APP/Contents/MacOS/$binary" \
+        --label "$binary" \
+        --require-executable
     # Local-only symbols are dead weight in an app bundle; STRIP=0 keeps them, e.g. to profile a local build.
     if [ "${STRIP:-1}" = "1" ]; then
         strip -x "$APP/Contents/MacOS/$binary"
     fi
 done
+
+# strip / 签名前校验关键配置确已编入主二进制（开发版身份与独立配置目录），
+# 防止拿着正式版或旧内核误当 Fullfold Dev 测试。
+python3 "$ROOT/scripts/artifact_verify.py" \
+    --skip-hash \
+    --bundled "$APP/Contents/MacOS/$EXECUTABLE" \
+    --label "$EXECUTABLE (dev identity)" \
+    --needle fullfold-dev --needle "Fullfold Dev" \
+    --require-executable
 cp "$ICNS_PATH" "$APP/Contents/Resources/fullfold-dev.icns"
 
 # 随应用包内置浏览器扩展：设置页「打开扩展文件夹」直接指向这里，

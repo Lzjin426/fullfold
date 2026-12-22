@@ -181,7 +181,7 @@ fn snapshot_state_name(state: &crate::snapshot_webview::SnapshotState) -> String
     }
 }
 
-pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fallback: &str) {
+pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fallback: &str, matrix_probe: serde_json::Value) {
     let overlay = app.modal.overlay.as_ref();
     let clip = app.clip_reader.as_ref();
     let displayed = clip.and_then(|c| c.item.as_ref()).map(|i| i.id.clone());
@@ -757,6 +757,7 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
         },
         "video_tasks": super::state_video::video_tasks_json(app),
         "named_rects": named_rects_json(),        "dev_action_error": app.devtools_hub.action_error,
+        "matrix": matrix_probe,
         "compare_windows": app.compare_window_keys(),
         "dev_last_seq": app.devtools_hub.last_seq,
         "dev_cmd_path": app

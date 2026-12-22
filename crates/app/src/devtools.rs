@@ -93,14 +93,15 @@ pub(crate) fn touch_state(app: &mut AppView, cx: &mut Context<AppView>) {
         cx.background_executor()
             .timer(Duration::from_millis(80))
             .await;
-        let _ = this.update(cx, |app, _| {
+        let _ = this.update(cx, |app, cx| {
             app.devtools_hub.write_scheduled = false;
             if !app.devtools_hub.write_wanted {
                 return;
             }
             app.devtools_hub.write_wanted = false;
             if let Some(path) = app.devtools_hub.state_path.clone() {
-                write_state_at(&path, app, "live", "");
+                let probe = matrix_probe::snapshot(app, cx);
+                write_state_at(&path, app, "live", "", probe);
             }
         });
     });
@@ -601,7 +602,8 @@ pub(crate) fn apply_after_list(
         let path = PathBuf::from(state);
         let path_for_live = path.clone();
         app.devtools_hub.state_path = Some(path.clone());
-        write_state_at(&path, app, "applied", &opened);
+        let applied_probe = matrix_probe::snapshot(app, cx);
+        write_state_at(&path, app, "applied", &opened, applied_probe);
         let delay = value(&spec, "state_delay_ms")
             .and_then(|v| v.parse::<u64>().ok())
             .unwrap_or(1500);
@@ -612,10 +614,11 @@ pub(crate) fn apply_after_list(
             cx.background_executor()
                 .timer(Duration::from_millis(delay))
                 .await;
-            let _ = this.update(cx, |app, _| {
+            let _ = this.update(cx, |app, cx| {
                 // settled 只在启动阶段写一次；真实交互后的状态由 touch_state 节流续写。
                 settled_timer.store(true, std::sync::atomic::Ordering::SeqCst);
-                write_state_at(&path, app, "settled", &settled_opened);
+                let probe = matrix_probe::snapshot(app, cx);
+                write_state_at(&path, app, "settled", &settled_opened, probe);
             });
         });
         task.detach();
@@ -629,13 +632,14 @@ pub(crate) fn apply_after_list(
                     .timer(Duration::from_millis(240))
                     .await;
                 let alive = this
-                    .update(cx, |app, _| {
+                    .update(cx, |app, cx| {
                         let phase = if settled.load(std::sync::atomic::Ordering::SeqCst) {
                             "settled"
                         } else {
                             "live"
                         };
-                        write_state_at(&live_path, app, phase, &live_opened);
+                        let probe = matrix_probe::snapshot(app, cx);
+                        write_state_at(&live_path, app, phase, &live_opened, probe);
                     })
                     .is_ok();
                 if !alive {
@@ -713,6 +717,7 @@ mod commands_video;
 mod clipboard_prompt;
 mod context_name;
 mod eagle_dev;
+mod matrix_probe;
 mod rects;
 mod search_extra;
 mod state;

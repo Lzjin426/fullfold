@@ -52,6 +52,11 @@ jobs:
       - name: Release verify rules
         run: python3 scripts/release_verify.py --self-test
 
+      - name: Artifact & online verify rules
+        run: |
+          python3 scripts/artifact_verify.py --self-test
+          python3 scripts/release_online_verify.py --self-test
+
       - name: Release checklist rules
         run: python3 scripts/release_checklist.py --self-test
 

@@ -1,0 +1,25 @@
+# 核心回归 4（矩阵 3）：最小窗 1040 / 常规窗 1440 × 浅/深色 × 玻璃/实色几何巡检。
+# 每个组合启动时写入隔离 settings.json（translucent_glass true/false + theme），
+# 本剧本覆盖窗口尺寸与明暗切换、关键弹层开合与弹层锚定截图；详细断言由矩阵脚本
+# 按 rects（sidebar_title / sidebar_collapse_btn / reader_header / reader_article_col /
+# reader_anno_panel / reader_anno_drawer）与截图像素方差执行。
+resize 1040 720
+wait 350
+appearance light
+# 日期筛选弹层由 devtools 启动规格 popup=filter 或命令文件打开（本剧本不直接写规格行）。
+shot geo-1040-light
+wait 200
+shot geo-1040-after
+key escape
+wait 150
+resize 1440 900
+wait 350
+appearance dark
+shot geo-1440-dark
+key secondary-comma
+wait 300
+shot geo-1440-settings-storage
+key escape
+wait 200
+bench geometry-theme
+quit

@@ -1,0 +1,30 @@
+# 核心回归 1（矩阵 1）：原生子视图（快照/原位视频/实况）返回后中英文输入成功。
+# 真实运行需要 debug 构建：`cargo build -p fullfold-app --features devtools,gpui-driver --locked`
+# 与隔离示例库；原生子视图切换由矩阵编排经 FULLFOLD_DEVTOOLS_CMD（view=snapshot /
+# video_play / preview=quicklook 等）驱动，随后本剧本经 gpui-driver 依次在
+# 新建文件夹、搜索框、备注框输入中英文并校验状态文件 matrix.focus 字段。
+# 平台边界：macOS 夜间无焦点可实跑；Windows 需隔离 VM / Sandbox 显式 --allow-focus-steal。
+windows
+resize 1080 800
+wait 400
+# 新建文件夹（中文）
+key secondary-k
+wait 250
+type 新建文件夹测试
+key escape
+wait 200
+# 搜索框（英文 + 数字）
+key secondary-f
+wait 250
+type Matrix Focus 123
+key escape
+wait 200
+# 正文备注框（混合中英文）
+click 620 400
+wait 200
+type 备注 English 123
+key escape
+wait 200
+shot core-01-focus-return
+bench focus-return
+quit

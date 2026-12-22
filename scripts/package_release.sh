@@ -202,6 +202,11 @@ if [[ "$ONLY_APP" -eq 1 && "$OS" == "Darwin" ]]; then
   # 随包自带的命令行工具，与桌面程序同目录，方便 AI 与 shell 直接调用。
   cp "$CLI_BIN_PATH" "${APP_DIR}/Contents/MacOS/fullfold-cli"
   chmod +x "${APP_DIR}/Contents/MacOS/fullfold-cli"
+  # 打包后立刻核对 .app 内二进制与最新编译产物 SHA-256 一致（签名前；签名会追加签名段）。
+  python3 "$ROOT_DIR/scripts/artifact_verify.py" \
+    --built "$BIN_PATH" --bundled "${APP_DIR}/Contents/MacOS/fullfold" --label fullfold \
+    --built "$CLI_BIN_PATH" --bundled "${APP_DIR}/Contents/MacOS/fullfold-cli" --label fullfold-cli \
+    --require-executable
   cp "$ICNS_PATH" "${APP_DIR}/Contents/Resources/fullfold.icns"
 
   cat > "${APP_DIR}/Contents/Info.plist" <<EOF
