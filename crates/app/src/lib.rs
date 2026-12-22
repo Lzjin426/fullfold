@@ -178,12 +178,12 @@ pub(crate) struct AppView {
     pub onboarding_switch: ui::onboarding_switch::SwitchUiState,
     /// 素材缓存与待释放资源。
     pub library: state::library::LibraryState,
-
     pub space: AppSpace,
     pub clip_focus_mode: bool,
     pub clip_reader: Option<ui::reader_pane::ClipReaderState>,
     /// 阅读器未提交批注草稿（按资料库/文章/选段隔离，跨切文/切库保留、不静默落盘）。
     pub(crate) annotation_drafts: ui::reader_pane::annotations::drafts::AnnotationDraftStore,
+    pub translation: state::translation::TranslationState,
     /// 正文配图加入图库的跨文章流程状态（库代次隔离 / 待定位条目）。
     pub image_adopt_flow: crate::image_adopt::AdoptFlowState,
     /// 图库评分的在飞请求、逐项最新序号与失败回读状态。
@@ -196,7 +196,6 @@ pub(crate) struct AppView {
     pub quiet_integration: state::quiet_integration::QuietIntegrationState,
     /// 图库迁移与整库导出共享状态（弹窗与设置页共用）。
     pub migration: state::migration::MigrationState,
-
     /// 导航、筛选与搜索状态。
     pub navigation: state::nav_filter::NavFilterState,
 
@@ -416,6 +415,7 @@ impl AppView {
 
     fn handle_msg(&mut self, msg: Msg, window: &mut Window, cx: &mut Context<Self>) {
         match msg {
+            msg @ (Msg::TranslationLoaded { .. } | Msg::TranslationBatch { .. } | Msg::TranslationFinished { .. } | Msg::TranslationSelectionDone { .. } | Msg::TranslationTestDone { .. } | Msg::TranslationTitlesLoaded { .. } | Msg::TranslationCacheInfo { .. } | Msg::TranslationCacheCleared { .. }) => self.handle_translation_message(msg, cx),
             #[cfg(all(fullfold_dev_edition, not(target_family = "wasm")))]
             msg @ Msg::DevSamples(..) => self.handle_library_message(msg, window, cx),
             msg @ (Msg::TagDeletePartial { .. } | Msg::ExternalFolderTagCleanupDone { .. }) => {

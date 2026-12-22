@@ -99,6 +99,7 @@ impl AppView {
         self.modal.reset_for_library();
         self.settle_exit_for_library_switch(cx);
         self.media_notes.reset_for_library();
+        self.translation.reset_for_library();
         self.notices.dismiss_undo_toast();
         self.clear_quicklook_backdrop();
         self.collection.hovered_gallery_item = None;
@@ -153,6 +154,7 @@ impl AppView {
         // 先取计数再查列表：后台 FIFO 保证计数先到，避免全归档库闪一帧首次空库。
         self.refresh_stats();
         self.request_query(true);
+        self.translation_request_titles(cx);
         // 后台检查已关联的 Quiet 文档（不阻塞 UI）；只有假后端不参与。
         // 双向同步关闭时 begin_auto_sync 返回 None：不分配代次、不发扫描任务。
         // 网页演示版没有本地 Quiet / 磁盘，不在挂载链路发这类后台任务。

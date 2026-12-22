@@ -4,6 +4,32 @@
 //! 等 URI、含空格目录与未知扩展名），再处理环境变量、用户名与独立文件名，最后
 //! 限长。只保留 `crates/...` / `src/...` 这类相对源码位置，不依赖符号表。
 
+/// 翻译引擎密钥进程内脱敏表：只保存非空密钥值用于日志/崩溃文本替换，绝不落盘。
+static TRANSLATION_SECRETS: std::sync::OnceLock<std::sync::Mutex<Vec<String>>> =
+    std::sync::OnceLock::new();
+
+/// 更新要脱敏的密钥值列表（由翻译状态在加载/保存凭据时调用）。
+pub(crate) fn set_translation_secrets(values: Vec<String>) {
+    let list: Vec<String> = values
+        .into_iter()
+        .map(|v| v.trim().to_string())
+        .filter(|v| v.chars().count() >= 4)
+        .collect();
+    let slot = TRANSLATION_SECRETS.get_or_init(|| std::sync::Mutex::new(Vec::new()));
+    if let Ok(mut guard) = slot.lock() {
+        *guard = list;
+    }
+}
+
+/// 对任意日志/崩溃文本执行密钥脱敏（含已知密钥值、Bearer 头与常见 Key 形态）。
+pub(crate) fn redact_translation_secrets(text: &str) -> String {
+    let values = TRANSLATION_SECRETS
+        .get()
+        .and_then(|slot| slot.lock().ok().map(|g| g.clone()))
+        .unwrap_or_default();
+    fullfold_core::translate::redact_text(text, &values)
+}
+
 /// 脱敏消息字符上限。
 pub(crate) const MAX_MESSAGE_CHARS: usize = 2000;
 /// 线程名保留字符上限。
@@ -579,6 +605,7 @@ pub(crate) fn sanitize_message(raw: &str, ctx: &ScrubContext) -> String {
         text = replace_word_ci(&text, user, "<user>");
     }
     text = scrub_env_segments(&text);
+    text = redact_translation_secrets(&text);
     let mut out = String::new();
     for word in text.split_whitespace() {
         if !out.is_empty() {

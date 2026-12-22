@@ -140,7 +140,17 @@ impl AppView {
         let hover = self.hover_value(&key);
         let show_thumb = item.has_cover;
         let cover_h = Self::clip_cover_h(self.collection.avail_w);
-        let card_h = Self::clip_card_height(&item, self.collection.avail_w);
+        let translated_title = self
+            .translation
+            .titles
+            .get(&id)
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty());
+        let card_h = Self::clip_card_height_with_title(
+            &item,
+            self.collection.avail_w,
+            translated_title.is_some(),
+        );
         let thumb = if show_thumb {
             self.thumb_for(&id, 512)
         } else {
@@ -448,6 +458,19 @@ impl AppView {
                 .line_clamp(2)
                 .child(item.title.clone()),
         );
+        if let Some(tr) = translated_title {
+            top_text = top_text.child(
+                div()
+                    .w_full()
+                    .text_size(px(11.5))
+                    .line_height(relative(1.3))
+                    .text_color(p.text_secondary)
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(tr),
+            );
+        }
 
         // 无封面文章展示 2 行紧凑摘要
         if !show_thumb {

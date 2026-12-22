@@ -12,7 +12,7 @@ const PILL_H: f32 = metrics::TOOLBAR_PILL_H;
 const PILL_W: f32 = 288.0;
 
 /// 先尝试首行上方，再尝试末行下方。跨屏选区两侧均无空间时停靠阅读区边缘。
-fn toolbar_rect(lines: overlay::SelectionBounds, view: Rect) -> Rect {
+pub(crate) fn toolbar_rect(lines: overlay::SelectionBounds, view: Rect) -> Rect {
     let safe = view.inset(SAFE_MARGIN);
     let w = PILL_W.min(safe.w);
     let x = (lines.anchor(view).center().0 - w * 0.5).clamp(safe.x, safe.x + (safe.w - w));
@@ -188,6 +188,41 @@ impl AppView {
             ));
         }
         pill = pill.child(dots);
+
+        // 划词轻译：在工具条右侧增加「译」按钮，展开气泡位于工具条下方同一浮层。
+        let tr_pending = pending.clone();
+        let tr_edit_id = edit_id.clone();
+        let tr_hl = edit_id.as_ref().and_then(|id| {
+            clip.item
+                .as_ref()
+                .and_then(|it| it.highlights.iter().find(|h| &h.id == id))
+                .map(|h| (h.id.clone(), h.quote.clone(), h.start, h.end))
+        });
+        let tr_open = self.translation.sel.open;
+        pill = pill.child(
+            pill_icon_btn_shell("anno:translate", IconName::Languages, tr_open, true, 0., &p)
+                .hover(|s| s.bg(p.hover))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        let (quote, start, end, hl_id) = if let Some(sel) = &tr_pending {
+                            (sel.quote.clone(), sel.start, sel.end, None)
+                        } else if let Some((id, quote, start, end)) = &tr_hl {
+                            (quote.clone(), *start, *end, Some(id.clone()))
+                        } else {
+                            return;
+                        };
+                        let context = this
+                            .clip_reader
+                            .as_ref()
+                            .and_then(|c| c.markdown.as_deref())
+                            .map(|md| super::super::selection_translate::selection_context(md, start, end))
+                            .unwrap_or_default();
+                        this.translation_open_selection(quote, context, hl_id, start, end, cx);
+                    }),
+                ),
+        );
 
         // 写批注：创建选择立即落库并打开批注输入；已有标注则直接进入编辑。
         let pending_note = pending;

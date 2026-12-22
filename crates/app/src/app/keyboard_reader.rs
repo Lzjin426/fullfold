@@ -149,6 +149,18 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // 划词轻译气泡与翻译菜单优先于其他阅读器浮层响应 Esc。
+        if key == "escape" && !ev.is_held && !cmd && !mods.alt {
+            if self.translation.sel.open {
+                self.translation_close_selection(window, cx);
+                return;
+            }
+            if self.translation.reader.menu_open {
+                self.translation_close_menu(cx);
+                self.grid_focus.focus(window, cx);
+                return;
+            }
+        }
         // 阅读器子浮层（归档确认 / 排版 / 底栏文件夹 / 快照配图菜单）：只留 Esc 关闭。
         let sub_overlay = self.clip_reader.as_ref().map(|clip| {
             (

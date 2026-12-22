@@ -590,6 +590,9 @@ impl ClipReaderState {
 
 mod logic;
 use logic::*;
+pub(crate) mod translation_blocks;
+pub(crate) mod translation;
+pub(crate) mod selection_translate;
 mod template;
 pub(crate) use template::TemplateViewState;
 mod find;
@@ -790,3 +793,7 @@ mod annotation_tests;
 #[cfg(test)]
 #[path = "../../../tests/unit/ui_reader_media_layout_tests.rs"]
 mod media_layout_tests;
+
+#[cfg(test)]
+#[path = "../../../tests/unit/ui_reader_translation_tests.rs"]
+mod translation_tests;

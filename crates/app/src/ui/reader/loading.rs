@@ -62,6 +62,8 @@ impl AppView {
             return;
         }
         crate::boot_perf::article_open_begin();
+        // 切文章立即取消上一篇在飞的全文翻译，迟到回包按文章键/请求号丢弃。
+        self.translation.reader.cancel_in_flight();
         // 切文章会条件卸载顶栏按钮，复位悬停意图，避免旧气泡残留。
         self.hover_intent.reset();
         // 切文章作废快照页内一次性配图菜单与挑选配图浮层。
@@ -203,6 +205,9 @@ impl AppView {
             if let Some((article_id, dests)) = request {
                 self.request_article_image_statuses(article_id, dests, cx);
             }
+            if let Some(md) = self.clip_reader.as_ref().and_then(|c| c.markdown.clone()) {
+                self.translation_prepare_for_article(&id, &md, cx);
+            }
         }
         true
     }
@@ -240,6 +245,8 @@ impl AppView {
         self.presentation.reader_seg_slide.jump(0.0);
         // 整页加载失败：正文已不可用，查找条连同命中状态一并收口。
         self.close_reader_find_silent(cx);
+        self.translation.reader = Default::default();
+        self.translation.sel = Default::default();
         true
     }
 

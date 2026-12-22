@@ -182,6 +182,7 @@ impl AppView {
         let text = match open_key {
             "rp:find" => labels.find,
             "rp:typo" => labels.typo,
+            "rp:translate" => labels.translate,
             "rp:annotations" => labels.annotations,
             "rp:archive" => labels.archive,
             "rp:inspector" => labels.inspector,

@@ -502,6 +502,7 @@ impl Worker {
                 library_root,
                 cli_library,
                 relink,
+                target_lang,
             } => {
                 match &self.backend {
                     Some(b) => {
@@ -531,6 +532,7 @@ impl Worker {
                                     library_root.as_deref(),
                                     cli_library.as_deref(),
                                     relink,
+                                    target_lang.as_deref(),
                                     &mut progress,
                                 );
                                 let _ = tx.send(Msg::QuietCliDone(result));
@@ -770,8 +772,8 @@ impl Worker {
                 super::obsidian_export::run_job(self.backend.as_ref(), &self.tx, job);
             }
             #[cfg(not(target_family = "wasm"))]
-            Job::QuietExport { id, dest } => {
-                super::quiet_export_ops::run(&self.tx, self.backend.as_ref(), id, dest);
+            Job::QuietExport { id, dest, target_lang } => {
+                super::quiet_export_ops::run(&self.tx, self.backend.as_ref(), id, dest, target_lang.as_deref());
             }
             _ => unreachable!("job dispatched to wrong worker"),
         }

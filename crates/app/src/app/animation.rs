@@ -114,6 +114,9 @@ impl AppView {
             }
         }
 
+        if !self.translation.sel.anim.done(now) {
+            active = true;
+        }
         // 搜索输入去抖（~160ms）：连续击键只在停顿时发一次查询。
         if let Some(at) = self.navigation.search_debounce_at {
             if at.elapsed() >= Duration::from_millis(SEARCH_DEBOUNCE_MS) {

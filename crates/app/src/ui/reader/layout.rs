@@ -183,6 +183,25 @@ impl AppView {
                 Some(on_click),
             ))
             .plugin(crate::ui::reader_inline_html::InlineHtmlPlugin);
+        let body_px = fullfold_core::config::typography::clamp_reader_font_size(
+            self.settings.reader_font_size,
+        ) as f32;
+        let line_height = (fullfold_core::config::typography::clamp_reader_line_height(
+            self.settings.reader_line_height,
+        ) as f32)
+            / 100.0;
+        let translation_color = if self.settings.translation.text_style == "same" {
+            self.palette.text
+        } else {
+            self.palette.text_secondary
+        };
+        let translation_plugin = super::translation_blocks::ReaderTranslationPlugin::new(
+            weak.clone(),
+            body_px,
+            line_height,
+            translation_color,
+        );
+        let extensions = extensions.plugin(translation_plugin);
         let extensions = crate::ui::reader_blocks::register_reader_blocks(
             extensions,
             &item_key,
@@ -282,6 +301,32 @@ impl AppView {
         (display, indent_map, toc)
     }
 
+    /// 与 `build_reader_display` 同源，额外叠加译文块（双语/仅译文）。
+    pub(crate) fn build_reader_display_translated(
+        item: Option<&Item>,
+        md: &str,
+        reader_indent: bool,
+        translation: &super::translation_blocks::TranslationDisplayInput<'_>,
+    ) -> (String, IndentMap, Vec<TocEntry>) {
+        let video_prefix = item
+            .map(|it| crate::ui::reader_video::legacy_video_prefix(it, md))
+            .unwrap_or_default();
+        let deck_marker = item
+            .map(|it| social::social_deck_marker(it, md))
+            .unwrap_or("");
+        let include_head = item.is_some_and(head_block::include_reader_head);
+        let leading = head_block::leading_block_for_item(include_head, deck_marker);
+        let (display, indent_map) = IndentMap::build_display_with_translations(
+            md,
+            reader_indent,
+            &video_prefix,
+            &leading,
+            Some(translation),
+        );
+        let toc = extract_toc(&display);
+        (display, indent_map, toc)
+    }
+
     pub(crate) fn rebuild_clip_text_view(&mut self, cx: &mut Context<Self>) {
         let Some(md) = self
             .clip_reader
@@ -299,8 +344,25 @@ impl AppView {
         // 旧单槽条目（无 `<video data-ff-id=`）零迁移自动前置 `<video data-ff-id="v0">` 进正文流；
         // 前缀作为偏移 0 插入记入 IndentMap，原文与划词高亮字节偏移一字不改。
         let item_ref = self.clip_reader.as_ref().and_then(|c| c.item.as_ref());
-        let (display, indent_map, toc) =
-            Self::build_reader_display(item_ref, &md, self.settings.reader_indent);
+        let current_clip_id = self.clip_reader.as_ref().map(|c| c.id.clone());
+        let tr = &self.translation.reader;
+        let tr_matches = tr.clip_id.is_some() && tr.clip_id == current_clip_id;
+        let (display, indent_map, toc) = if tr_matches {
+            let input = super::translation_blocks::TranslationDisplayInput {
+                blocks: &tr.blocks,
+                translations: &tr.translations,
+                failed: &tr.failed,
+                mode: tr.mode,
+            };
+            Self::build_reader_display_translated(
+                item_ref,
+                &md,
+                self.settings.reader_indent,
+                &input,
+            )
+        } else {
+            Self::build_reader_display(item_ref, &md, self.settings.reader_indent)
+        };
         let tv = cx.new(|cx| {
             TextViewState::markdown(&display, cx).hit_testable(true)
         });
@@ -314,6 +376,7 @@ impl AppView {
                 move |event: &gpui_kit::ListScrollEvent, _window, cx: &mut gpui_kit::App| {
                     let _ = weak.update(cx, |this: &mut AppView, cx| {
                         let has_active_video = this.video.active_video.is_some();
+                        this.translation_note_visible_items(event.visible_range.clone());
                         let Some(clip) = &mut this.clip_reader else {
                             return;
                         };

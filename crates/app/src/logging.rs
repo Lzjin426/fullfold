@@ -86,7 +86,8 @@ pub(crate) fn line(level: &str, message: &str) {
                 .ok();
         }
         if let Some(file) = guard.file.as_mut() {
-            let _ = append_line(file, level, message);
+            let safe = crate::crash_scrub::redact_translation_secrets(message);
+            let _ = append_line(file, level, &safe);
         }
     }
 }

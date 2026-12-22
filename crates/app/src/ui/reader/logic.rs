@@ -17,6 +17,7 @@ pub(crate) fn is_reader_top_tip_key(key: &str) -> bool {
         "rp:focus"
             | "rp:find"
             | "rp:typo"
+            | "rp:translate"
             | "rp:annotations"
             | "rp:archive"
             | "rp:more"
@@ -33,12 +34,13 @@ pub(super) fn visible_reader_tools(
     find_visible: bool,
     annotations_visible: bool,
 ) -> Vec<&'static str> {
-    let mut tools = Vec::with_capacity(7);
+    let mut tools = Vec::with_capacity(8);
     if is_article {
         if find_visible {
             tools.push("rp:find");
         }
         tools.push("rp:typo");
+        tools.push("rp:translate");
         if annotations_visible {
             tools.push("rp:annotations");
         }
@@ -263,6 +265,18 @@ impl IndentMap {
         prefix: &str,
         leading_block: &str,
     ) -> (String, Self) {
+        Self::build_display_with_translations(orig, indent, prefix, leading_block, None)
+    }
+
+    /// 在展示层叠加译文块：`Bilingual` 在原文段后插入副色译文；`TranslationOnly`
+    /// 用译文块替换原文段。偏移表继续映射原文偏移，保证高亮/批注锚点零错位。
+    pub(crate) fn build_display_with_translations(
+        orig: &str,
+        indent: bool,
+        prefix: &str,
+        leading_block: &str,
+        translation: Option<&super::translation_blocks::TranslationDisplayInput<'_>>,
+    ) -> (String, Self) {
         // 连续视频只保留首块，后续块替换为隐藏注释（零高度、无段距）；
         // 行内标签重写若落在被隐藏块内则放弃，避免覆盖隐藏注释。
         let mut rewrites = super::hidden_blocks::hidden_group_rewrites(orig);
@@ -279,23 +293,82 @@ impl IndentMap {
         } else {
             Vec::new()
         };
+        enum TrEv {
+            Insert(String),
+            Rewrite { start: usize, end: usize, replacement: String },
+        }
+        let mut tr_events: Vec<(usize, u8, TrEv)> = Vec::new();
+        if let Some(tr) = translation {
+            if tr.mode != fullfold_core::translate::TranslationMode::Original {
+                for block in tr.blocks.iter().filter(|b| b.translatable) {
+                    if block.start >= block.end || block.end > orig.len() {
+                        continue;
+                    }
+                    let translated = tr
+                        .translations
+                        .get(&block.id)
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty());
+                    let failed = tr.failed.contains_key(&block.id);
+                    let marker = translated
+                        .map(|text| super::translation_blocks::translation_marker(&block.id, text))
+                        .unwrap_or_else(|| super::translation_blocks::translation_error_marker(&block.id));
+                    match tr.mode {
+                        fullfold_core::translate::TranslationMode::Original => {}
+                        fullfold_core::translate::TranslationMode::Bilingual => {
+                            if translated.is_some() || failed {
+                                tr_events.push((
+                                    block.end,
+                                    5,
+                                    TrEv::Insert(format!("\n{marker}\n")),
+                                ));
+                            }
+                        }
+                        fullfold_core::translate::TranslationMode::TranslationOnly => {
+                            if translated.is_some() {
+                                tr_events.push((
+                                    block.start,
+                                    2,
+                                    TrEv::Rewrite {
+                                        start: block.start,
+                                        end: block.end,
+                                        replacement: format!("{marker}\n"),
+                                    },
+                                ));
+                            } else if failed {
+                                tr_events.push((
+                                    block.end,
+                                    5,
+                                    TrEv::Insert(format!("\n{marker}\n")),
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if prefix.is_empty()
             && leading_block.is_empty()
             && rewrites.is_empty()
             && points.is_empty()
+            && tr_events.is_empty()
         {
             return (orig.to_string(), Self::default());
         }
-        // 事件按原文位置合并：同一位置先插前置图集块、再插视频前缀、再插缩进、再换行内标签。
+        // 事件按原文位置合并：同一位置先插前置图集块、再插视频前缀、再译文替换、
+        // 再插缩进、再换行内标签、最后插译文块。
         enum Ev<'a> {
             Prefix(&'a str),
             Leading(&'a str),
+            TrRewrite { start: usize, end: usize, replacement: String },
             Indent(usize),
             Rewrite(&'a crate::ui::reader_inline_html::InlineHtmlRewrite),
+            TrInsert(String),
         }
         let mut events: Vec<(usize, u8, Ev)> = Vec::with_capacity(
             points.len()
                 + rewrites.len()
+                + tr_events.len()
                 + usize::from(!prefix.is_empty())
                 + usize::from(!leading_block.is_empty()),
         );
@@ -305,20 +378,28 @@ impl IndentMap {
         if !prefix.is_empty() {
             events.push((0, 1, Ev::Prefix(prefix)));
         }
+        for (pos, order, ev) in tr_events {
+            match ev {
+                TrEv::Insert(text) => events.push((pos, order, Ev::TrInsert(text))),
+                TrEv::Rewrite { start, end, replacement } => {
+                    events.push((pos, order, Ev::TrRewrite { start, end, replacement }))
+                }
+            }
+        }
         for p in points {
-            events.push((p, 2, Ev::Indent(p)));
+            events.push((p, 3, Ev::Indent(p)));
         }
         for r in &rewrites {
-            events.push((r.src.start, 3, Ev::Rewrite(r)));
+            events.push((r.src.start, 4, Ev::Rewrite(r)));
         }
         events.sort_by_key(|(pos, order, _)| (*pos, *order));
 
         let mut out = String::with_capacity(
-            orig.len() + prefix.len() + leading_block.len() + 64,
+            orig.len() + prefix.len() + leading_block.len() + 128,
         );
         let mut last = 0usize;
         let mut edits = Vec::with_capacity(events.len());
-        for (_, _, ev) in events {
+        for (pos, _, ev) in events {
             match ev {
                 Ev::Prefix(pref) => {
                     let dst_start = out.len();
@@ -369,6 +450,36 @@ impl IndentMap {
                         is_indent: false,
                     });
                     last = r.src.end;
+                }
+                Ev::TrRewrite { start, end, replacement } => {
+                    if start < last || end > orig.len() {
+                        continue;
+                    }
+                    out.push_str(&orig[last..start]);
+                    let dst_start = out.len();
+                    out.push_str(&replacement);
+                    edits.push(MapEdit {
+                        src: start..end,
+                        dst: dst_start..out.len(),
+                        insertion: false,
+                        is_indent: false,
+                    });
+                    last = end;
+                }
+                Ev::TrInsert(text) => {
+                    if pos < last || pos > orig.len() {
+                        continue;
+                    }
+                    out.push_str(&orig[last..pos]);
+                    let dst_start = out.len();
+                    out.push_str(&text);
+                    edits.push(MapEdit {
+                        src: pos..pos,
+                        dst: dst_start..out.len(),
+                        insertion: true,
+                        is_indent: false,
+                    });
+                    last = pos;
                 }
             }
         }

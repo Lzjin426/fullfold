@@ -407,7 +407,7 @@ mod tests {
     use crate::ui::metrics::menu as menu_metrics;
 
     fn more_inset(pane_w: f32, controls_avoid: f32) -> f32 {
-        let tools = ["rp:find", "rp:typo", "rp:annotations", "rp:archive", "rp:more", "rp:inspector"];
+        let tools = ["rp:find", "rp:typo", "rp:translate", "rp:annotations", "rp:archive", "rp:more", "rp:inspector"];
         let plan = plan_reader_header(&ReaderHeaderInput {
             pane_w,
             focus_mac: false,
@@ -416,6 +416,7 @@ mod tests {
             annotations_label: "标注 (3)",
             clean_label: "纯净阅读",
             snapshot_label: "网页快照",
+            translate_label: None,
             show_view_toggle: true,
             has_update_badge: false,
         });

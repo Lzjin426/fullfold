@@ -350,6 +350,30 @@ impl Fullfold {
         Err(CoreError::NotFound(format!("条目 {id}")))
     }
 
+    /// 读取某文章在目标语言下已缓存的块译文并合成双语 Markdown；无缓存返回原文。
+    fn bilingual_article_markdown(
+        &self,
+        id: &ItemId,
+        markdown: &str,
+        target_lang: &str,
+    ) -> Result<String> {
+        let lang = crate::translate::normalize_target_lang(target_lang);
+        let hash = crate::translate::content_hash(markdown);
+        let map = self
+            .db()?
+            .translations_for_export(id, &hash, &lang)?;
+        if map.is_empty() {
+            return Ok(markdown.to_string());
+        }
+        let blocks = crate::translate::extract_blocks(markdown);
+        Ok(crate::translate::append_bilingual_markdown(
+            markdown,
+            &blocks,
+            &map,
+            crate::translate::TranslationMode::Bilingual,
+        ))
+    }
+
     fn patch_one(&self, id: &str, patch: &Patch, library: &LibraryJson) -> Result<Item> {
         let located = self.locate(id)?;
         let mut item = read_item_json(&located.dir)?;
@@ -1547,6 +1571,187 @@ impl Backend for Fullfold {
             title: item.title,
             markdown,
             assets,
+        })
+    }
+
+    fn translation_load(
+        &self,
+        key: &crate::translate::TranslationKey,
+    ) -> Result<Vec<crate::translate::TranslationRecord>> {
+        self.db()?.translations_load(key)
+    }
+
+    fn translation_save(
+        &self,
+        key: &crate::translate::TranslationKey,
+        rows: &[crate::translate::TranslationRecord],
+    ) -> Result<()> {
+        self.ensure_writable()?;
+        self.db()?.translations_save(key, rows)
+    }
+
+    fn translation_titles(
+        &self,
+        target_lang: &str,
+        engine_key: &str,
+    ) -> Result<std::collections::HashMap<ItemId, String>> {
+        let lang = crate::translate::normalize_target_lang(target_lang);
+        self.db()?.translation_titles(&lang, engine_key)
+    }
+
+    fn translation_cache_usage(&self) -> Result<u64> {
+        self.db()?.translations_usage()
+    }
+
+    fn translation_cache_clear(&self) -> Result<u64> {
+        self.ensure_writable()?;
+        self.db()?.translations_clear()
+    }
+
+    fn article_markdown_for_export(
+        &self,
+        id: &ItemId,
+        bilingual: bool,
+        target_lang: &str,
+    ) -> Result<Option<String>> {
+        let located = self.locate(id)?;
+        let item = read_item_json(&located.dir)?;
+        if item.kind != ItemKind::Article {
+            return Ok(None);
+        }
+        let markdown = fs::read_to_string(located.dir.join("files").join("content.md"))?;
+        if !bilingual {
+            return Ok(Some(markdown));
+        }
+        Ok(Some(self.bilingual_article_markdown(id, &markdown, target_lang)?))
+    }
+
+    fn export_quiet_docxml_bilingual(
+        &self,
+        id: &ItemId,
+        include_highlights: bool,
+        target_lang: &str,
+    ) -> Result<QuietExport> {
+        let located = self.locate(id)?;
+        let item = read_item_json(&located.dir)?;
+        if item.kind != ItemKind::Article {
+            return Err(CoreError::Unsupported(format!("条目 {id} 不是文章")));
+        }
+        let markdown = fs::read_to_string(located.dir.join("files").join("content.md"))?;
+        let markdown = self.bilingual_article_markdown(id, &markdown, target_lang)?;
+        let empty: Vec<crate::api::Highlight> = Vec::new();
+        let highlights = if include_highlights {
+            &item.highlights
+        } else {
+            &empty
+        };
+        let (image_widths, image_dims) = quiet_image_export_meta(&item);
+        let report = article::quiet_export_report(
+            &located.dir,
+            &item.title,
+            &markdown,
+            &image_widths,
+            &image_dims,
+            item.source_url.as_deref(),
+            item.author.as_deref(),
+            item.published_at.as_deref(),
+            &item.tags,
+            Some(item.added_at.as_str()),
+            &item.note,
+            item.cover.as_deref(),
+            highlights,
+            item.excerpt.as_deref(),
+        );
+        Ok(QuietExport {
+            xml: report.xml,
+            assets: report.assets,
+            asset_names: report.asset_names,
+            unplaced: report.unplaced,
+            blocks: report.blocks,
+        })
+    }
+
+    fn export_quiet_markdown_bilingual(
+        &self,
+        id: &ItemId,
+        include_highlights: bool,
+        target_lang: &str,
+    ) -> Result<QuietMarkdownExport> {
+        let located = self.locate(id)?;
+        let item = read_item_json(&located.dir)?;
+        let (markdown, assets) = if item.kind == ItemKind::Article {
+            let markdown = fs::read_to_string(located.dir.join("files").join("content.md"))?;
+            let markdown = self.bilingual_article_markdown(id, &markdown, target_lang)?;
+            let (image_widths, image_dims) = quiet_image_export_meta(&item);
+            article::quiet_markdown_article(
+                &located.dir,
+                &item.title,
+                &markdown,
+                &image_widths,
+                &image_dims,
+                item.source_url.as_deref(),
+                item.author.as_deref(),
+                item.published_at.as_deref(),
+                &item.tags,
+                Some(item.added_at.as_str()),
+                item.excerpt.as_deref(),
+                item.cover.as_deref(),
+                &item.note,
+                &item.highlights,
+                include_highlights,
+            )
+        } else if item.kind == ItemKind::Video {
+            return Err(CoreError::Unsupported(
+                "视频暂不支持导出到 Quiet".to_string(),
+            ));
+        } else {
+            let display = display_source(&located.dir)
+                .ok_or_else(|| CoreError::Corrupt(format!("条目 {id} 缺少原图")))?;
+            article::quiet_markdown_image(
+                &display,
+                &item.title,
+                &item.note,
+                item.source_url.as_deref(),
+            )
+        };
+        Ok(QuietMarkdownExport {
+            title: item.title,
+            markdown,
+            assets,
+        })
+    }
+
+    fn export_quiet_bilingual(&self, id: &ItemId, target_lang: &str) -> Result<QuietExport> {
+        let located = self.locate(id)?;
+        let item = read_item_json(&located.dir)?;
+        if item.kind != ItemKind::Article {
+            return Err(CoreError::Unsupported(format!("条目 {id} 不是文章")));
+        }
+        let markdown = fs::read_to_string(located.dir.join("files").join("content.md"))?;
+        let markdown = self.bilingual_article_markdown(id, &markdown, target_lang)?;
+        let (image_widths, image_dims) = quiet_image_export_meta(&item);
+        let report = article::quiet_export_report(
+            &located.dir,
+            &item.title,
+            &markdown,
+            &image_widths,
+            &image_dims,
+            item.source_url.as_deref(),
+            item.author.as_deref(),
+            item.published_at.as_deref(),
+            &item.tags,
+            Some(item.added_at.as_str()),
+            &item.note,
+            item.cover.as_deref(),
+            &item.highlights,
+            item.excerpt.as_deref(),
+        );
+        Ok(QuietExport {
+            xml: report.xml,
+            assets: report.assets,
+            asset_names: report.asset_names,
+            unplaced: report.unplaced,
+            blocks: report.blocks,
         })
     }
 

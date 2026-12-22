@@ -146,9 +146,7 @@ fn collect_extra_article_assets(
 
 /// 把条目转为 Obsidian/文件夹导出输入；返回 `(markdown, item_dir, sources, missing_local, remote_links)`。
 fn load_item_document(
-    backend: &SharedBackend,
-    item: &Item,
-    plain_folder: bool,
+    backend: &SharedBackend, item: &Item, plain_folder: bool, target_lang: Option<&str>,
 ) -> Result<(String, PathBuf, Vec<AssetSource>, usize, usize), String> {
     match item.kind {
         ItemKind::Article => {
@@ -159,8 +157,14 @@ fn load_item_document(
                 .and_then(|p| p.parent())
                 .map(Path::to_path_buf)
                 .ok_or_else(|| crate::i18n::t("无法定位条目目录").to_string())?;
-            let markdown = std::fs::read_to_string(&article.markdown_path)
-                .map_err(|e| crate::i18n::tf("读取正文失败：{e}", &[("e", format!("{}", e))]))?;
+            let markdown = match target_lang {
+                Some(lang) => backend
+                    .article_markdown_for_export(&item.id, true, lang)
+                    .map_err(err)?
+                    .unwrap_or_else(|| std::fs::read_to_string(&article.markdown_path).unwrap_or_default()),
+                None => std::fs::read_to_string(&article.markdown_path)
+                    .map_err(|e| crate::i18n::tf("读取正文失败：{e}", &[("e", format!("{}", e))]))?,
+            };
             let mut sources =
                 obsidian_export::note_asset_sources(&item_dir, &markdown, item.cover.as_deref());
             let (missing, remote) = collect_extra_article_assets(
@@ -213,6 +217,7 @@ pub(crate) fn run_job(backend: Option<&SharedBackend>, tx: &MsgSink, job: Job) {
             open_after,
             title_override,
             plain_folder,
+            target_lang,
         } => match backend {
             Some(b) => {
                 let backend = b.clone();
@@ -230,6 +235,7 @@ pub(crate) fn run_job(backend: Option<&SharedBackend>, tx: &MsgSink, job: Job) {
                             open_after,
                             title_override,
                             plain_folder,
+                            target_lang,
                         );
                     });
             }
@@ -262,15 +268,9 @@ pub(crate) fn run_job(backend: Option<&SharedBackend>, tx: &MsgSink, job: Job) {
 /// 批量导出入口：探测一次 CLI，逐篇写入并汇报进度。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn export_obsidian_items(
-    backend: &SharedBackend,
-    ids: &[ItemId],
-    vault_root: &Path,
-    note_folder: &str,
-    include_highlights: bool,
-    open_after: bool,
-    title_override: Option<&str>,
-    plain_folder: bool,
-    progress: &mut dyn FnMut(usize, usize, &str),
+    backend: &SharedBackend, ids: &[ItemId], vault_root: &Path, note_folder: &str,
+    include_highlights: bool, open_after: bool, title_override: Option<&str>,
+    plain_folder: bool, target_lang: Option<&str>, progress: &mut dyn FnMut(usize, usize, &str),
 ) -> Result<String, String> {
     let cli_bin = if plain_folder {
         None
@@ -303,6 +303,7 @@ pub(crate) fn export_obsidian_items(
         open_after,
         title_override,
         plain_folder,
+        target_lang,
         cli_bin.as_deref(),
         progress,
         &mut opener,
@@ -312,17 +313,10 @@ pub(crate) fn export_obsidian_items(
 /// 可注入 CLI 与打开回调的批量导出实现（便于单测断言批量只打开一次）。
 #[allow(clippy::too_many_arguments)]
 fn export_obsidian_items_with(
-    backend: &SharedBackend,
-    ids: &[ItemId],
-    vault_root: &Path,
-    note_folder: &str,
-    include_highlights: bool,
-    open_after: bool,
-    title_override: Option<&str>,
-    plain_folder: bool,
-    cli_bin: Option<&Path>,
-    progress: &mut dyn FnMut(usize, usize, &str),
-    open_note: &mut dyn FnMut(&str, bool),
+    backend: &SharedBackend, ids: &[ItemId], vault_root: &Path, note_folder: &str,
+    include_highlights: bool, open_after: bool, title_override: Option<&str>,
+    plain_folder: bool, target_lang: Option<&str>, cli_bin: Option<&Path>,
+    progress: &mut dyn FnMut(usize, usize, &str), open_note: &mut dyn FnMut(&str, bool),
 ) -> Result<String, String> {
     if !vault_root.is_dir() {
         return Err(crate::i18n::tf(
@@ -368,7 +362,7 @@ fn export_obsidian_items_with(
         };
         progress(ix + 1, total, &display_title);
         let (markdown, _item_dir, sources, item_missing, item_remote) =
-            match load_item_document(backend, &item, plain_folder) {
+            match load_item_document(backend, &item, plain_folder, target_lang) {
                 Ok(doc) => doc,
                 Err(e) => {
                     failures.push(format!("{}：{e}", item.title));
@@ -473,15 +467,9 @@ fn export_obsidian_items_with(
 /// 后台任务包装：发送进度与完成消息。
 #[cfg(not(target_family = "wasm"))]
 pub(crate) fn run_obsidian_export_job(
-    backend: SharedBackend,
-    tx: &MsgSink,
-    ids: Vec<ItemId>,
-    vault_root: PathBuf,
-    note_folder: String,
-    include_highlights: bool,
-    open_after: bool,
-    title_override: Option<String>,
-    plain_folder: bool,
+    backend: SharedBackend, tx: &MsgSink, ids: Vec<ItemId>, vault_root: PathBuf,
+    note_folder: String, include_highlights: bool, open_after: bool,
+    title_override: Option<String>, plain_folder: bool, target_lang: Option<String>,
 ) {
     let progress_tx = tx.clone();
     let mut progress = |done: usize, total: usize, title: &str| {
@@ -500,6 +488,7 @@ pub(crate) fn run_obsidian_export_job(
         open_after,
         title_override.as_deref(),
         plain_folder,
+        target_lang.as_deref(),
         &mut progress,
     );
     let _ = tx.send(Msg::ObsidianExportDone(result));
@@ -758,6 +747,7 @@ mod tests {
             None,
             false,
             None,
+            None,
             &mut progress,
             &mut opener,
         )
@@ -772,7 +762,7 @@ mod tests {
         let (plain_dir, mut plain_opens) = (dir.path().join("PlainOut"), 0usize);
         std::fs::create_dir_all(&plain_dir).unwrap();
         let plain_msg = export_obsidian_items_with(
-            &backend, &ids[..1], &plain_dir, "", true, true, None, true, None, &mut progress, &mut |_, _| plain_opens += 1,
+            &backend, &ids[..1], &plain_dir, "", true, true, None, true, None, None, &mut progress, &mut |_, _| plain_opens += 1,
         ).unwrap();
         assert!(plain_dir.join("第一篇.md").is_file() && plain_msg.contains("已导出到文件夹") && plain_opens == 1);
     }

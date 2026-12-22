@@ -226,6 +226,9 @@ impl AppView {
                                         self.stash_active_annotation_draft(cx);
                                         self.queue_reader_image_releases();
                                         self.clip_reader = None;
+                                        crate::app::translation_helpers::clear_reader_translation(
+                                            &mut self.translation.reader,
+                                        );
                                     }
                                 } else if self.collection.selection.is_empty() {
                                     // 阅读栏文章仍有效、选中却被刷掉了（Esc/清选区刷新）：

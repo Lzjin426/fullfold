@@ -2273,6 +2273,75 @@ pub trait Backend {
         let _ = (id, include_highlights);
         Err(CoreError::Unsupported("当前后端不支持 Quiet Markdown 导出".to_string()))
     }
+    /// 读取本地译文缓存记录（键：`clip_id` / `content_hash` / `target_lang` / `engine_key`）。
+    fn translation_load(
+        &self,
+        key: &crate::translate::TranslationKey,
+    ) -> Result<Vec<crate::translate::TranslationRecord>> {
+        let _ = key;
+        Ok(Vec::new())
+    }
+    /// 写入本地译文缓存记录（按主键 upsert）。
+    fn translation_save(
+        &self,
+        key: &crate::translate::TranslationKey,
+        rows: &[crate::translate::TranslationRecord],
+    ) -> Result<()> {
+        let _ = (key, rows);
+        Ok(())
+    }
+    /// 全部剪藏的已缓存译题（`clip_id -> 译题`，按目标语言与当前引擎）。
+    fn translation_titles(
+        &self,
+        target_lang: &str,
+        engine_key: &str,
+    ) -> Result<std::collections::HashMap<ItemId, String>> {
+        let _ = (target_lang, engine_key);
+        Ok(std::collections::HashMap::new())
+    }
+    /// 本地译文缓存占用字节数（只读统计，不删除任何数据）。
+    fn translation_cache_usage(&self) -> Result<u64> {
+        Ok(0)
+    }
+    /// 清理本地译文缓存（只清独立译文表，绝不触碰原文件与条目；不是整目录 `clear_cache`）。
+    fn translation_cache_clear(&self) -> Result<u64> {
+        Ok(0)
+    }
+    /// 读取文章导出用 Markdown；`bilingual=true` 且存在本地译文时附带双语段落，否则原样返回。
+    fn article_markdown_for_export(
+        &self,
+        id: &ItemId,
+        bilingual: bool,
+        target_lang: &str,
+    ) -> Result<Option<String>> {
+        let _ = (id, bilingual, target_lang);
+        Ok(None)
+    }
+    /// 构造 Quiet DocxXML，可选把本地已缓存译文作为双语段落带出。
+    fn export_quiet_docxml_bilingual(
+        &self,
+        id: &ItemId,
+        include_highlights: bool,
+        target_lang: &str,
+    ) -> Result<QuietExport> {
+        let _ = target_lang;
+        self.export_quiet_docxml(id, include_highlights)
+    }
+    /// 构造 Quiet Markdown 导出，可选把本地已缓存译文作为双语段落带出。
+    fn export_quiet_markdown_bilingual(
+        &self,
+        id: &ItemId,
+        include_highlights: bool,
+        target_lang: &str,
+    ) -> Result<QuietMarkdownExport> {
+        let _ = target_lang;
+        self.export_quiet_markdown(id, include_highlights)
+    }
+    /// 构造 Quiet DocxXML（含高亮），可选附带双语译文。
+    fn export_quiet_bilingual(&self, id: &ItemId, target_lang: &str) -> Result<QuietExport> {
+        let _ = target_lang;
+        self.export_quiet(id)
+    }
     /// 按来源 URL 查找是否已保存（供浏览器扩展去重提示）。
     fn find_by_source_url(&self, url: &str) -> Result<Option<ItemId>> {
         let _ = url;

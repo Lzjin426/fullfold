@@ -53,6 +53,8 @@ pub(crate) struct ReaderHeaderPlan {
     pub annotation_mode: AnnotationToggleMode,
     /// 文字胶囊估算宽度（Icon 形态时等于 `btn_w`）。
     pub annotation_w: f32,
+    /// 翻译激活胶囊宽度（0 表示纯图标形态，沿用 `btn_w`）。
+    pub translate_w: f32,
     pub view_toggle: ViewToggleMode,
     /// 分段控件整体宽度（Hidden 时为 0）。
     pub view_toggle_w: f32,
@@ -76,6 +78,8 @@ impl ReaderHeaderPlan {
     pub(crate) fn slot_width(&self, key: &str) -> f32 {
         if key == "rp:annotations" && self.annotation_mode == AnnotationToggleMode::Text {
             self.annotation_w
+        } else if key == "rp:translate" && self.translate_w > 0.0 {
+            self.translate_w
         } else {
             self.btn_w
         }
@@ -135,6 +139,8 @@ pub(crate) struct ReaderHeaderInput<'a> {
     pub tools: &'a [&'a str],
     /// 当前语言下的「标注 (N)」胶囊文案。
     pub annotations_label: &'a str,
+    /// 翻译按钮激活胶囊文案（`None` 为纯图标形态）。
+    pub translate_label: Option<&'a str>,
     /// 当前语言下的纯净阅读 / 网页快照分段标签。
     pub clean_label: &'a str,
     pub snapshot_label: &'a str,
@@ -247,16 +253,21 @@ struct Tier {
     toggle: ViewToggleMode,
 }
 
-fn text_width_px(text: &str, font_px: f32) -> f32 {
+pub(crate) fn text_width_px(text: &str, font_px: f32) -> f32 {
     text.chars()
         .map(|c| if c.is_ascii() { font_px * 0.56 } else { font_px })
         .sum::<f32>()
         .ceil()
 }
 
+/// 胶囊文案共享测量入口：标注胶囊与译文胶囊同源，禁止业务页各自猜字宽。
+pub(crate) fn pill_text_width(label: &str, font_px: f32) -> f32 {
+    text_width_px(label, font_px)
+}
+
 /// 顶栏标注文字胶囊宽度：左右内边距 9×2 + 图标 14 + 间距 5 + 本地化文案估算。
 pub(crate) fn annotation_pill_width(label: &str) -> f32 {
-    2.0 * 9.0 + 14.0 + 5.0 + text_width_px(label, 12.0)
+    2.0 * 9.0 + 14.0 + 5.0 + pill_text_width(label, 12.0)
 }
 
 /// 分段切换控件宽度：外槽左右 2px 内边距 + 1px 边框 + 2px 段间距 = 8；
@@ -296,6 +307,11 @@ fn candidate_total(
     let tool_w = |key: &str| {
         if key == "rp:annotations" && tier.annotation == AnnotationToggleMode::Text {
             annotation_w
+        } else if key == "rp:translate" {
+            input
+                .translate_label
+                .map(super::translation::translate_pill_width)
+                .unwrap_or(tier.btn_w)
         } else {
             tier.btn_w
         }
@@ -325,7 +341,7 @@ fn candidate_total(
 /// 计算当前面板宽度下的顶栏档位：先保文字与更新圆徽，再逐档压缩间距/按钮/分段标签，
 /// 极端情况下才隐藏更新圆徽或分段控件；右侧关键按钮始终排在最前不被裁切。
 pub(crate) fn plan_reader_header(input: &ReaderHeaderInput<'_>) -> ReaderHeaderPlan {
-    const TIERS: [Tier; 4] = [
+    const TIERS: [Tier; 5] = [
         Tier {
             pad: HEADER_PAD_NORMAL,
             gap: HEADER_GAP_NORMAL,
@@ -350,6 +366,13 @@ pub(crate) fn plan_reader_header(input: &ReaderHeaderInput<'_>) -> ReaderHeaderP
         Tier {
             pad: HEADER_PAD_DENSE,
             gap: HEADER_GAP_COMPACT,
+            btn_w: HEADER_BTN_SMALL,
+            annotation: AnnotationToggleMode::Icon,
+            toggle: ViewToggleMode::IconSmall,
+        },
+        Tier {
+            pad: HEADER_PAD_DENSE,
+            gap: 2.0,
             btn_w: HEADER_BTN_SMALL,
             annotation: AnnotationToggleMode::Icon,
             toggle: ViewToggleMode::IconSmall,
@@ -397,6 +420,10 @@ pub(crate) fn plan_reader_header(input: &ReaderHeaderInput<'_>) -> ReaderHeaderP
                     } else {
                         tier.btn_w
                     },
+                    translate_w: input
+                        .translate_label
+                        .map(super::translation::translate_pill_width)
+                        .unwrap_or(0.0),
                     view_toggle: effective_toggle,
                     view_toggle_w: toggle_w,
                     show_update_badge: show_badge,
@@ -417,6 +444,7 @@ pub(crate) fn plan_reader_header(input: &ReaderHeaderInput<'_>) -> ReaderHeaderP
         btn_w: HEADER_BTN_SMALL,
         annotation_mode: AnnotationToggleMode::Icon,
         annotation_w: HEADER_BTN_SMALL,
+        translate_w: 0.0,
         view_toggle: ViewToggleMode::Hidden,
         view_toggle_w: 0.0,
         show_update_badge: false,
@@ -429,6 +457,7 @@ pub(crate) struct ReaderToolTips<'a> {
     pub focus: &'a str,
     pub find: &'a str,
     pub typo: &'a str,
+    pub translate: &'a str,
     pub annotations: &'a str,
     pub archive: &'a str,
     pub inspector: &'a str,

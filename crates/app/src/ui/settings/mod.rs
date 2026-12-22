@@ -29,6 +29,7 @@ pub(crate) enum SettingsTab {
     General,
     Shortcuts,
     Reader,
+    Translation,
     Extension,
     Storage,
     Migration,
@@ -46,6 +47,7 @@ pub(crate) fn settings_tab(name: &str) -> Option<SettingsTab> {
         "general" | "appearance" => Some(SettingsTab::General),
         "shortcuts" | "shortcut" | "keys" => Some(SettingsTab::Shortcuts),
         "reader" | "reading" => Some(SettingsTab::Reader),
+        "translation" | "translate" | "ai" => Some(SettingsTab::Translation),
         "connections" | "conn" | "quiet" => Some(SettingsTab::Connections),
         "agent" | "cli" => Some(SettingsTab::Agent),
         "advanced" | "adv" => Some(SettingsTab::Advanced),
@@ -64,6 +66,7 @@ impl SettingsTab {
             SettingsTab::General => crate::i18n::t("通用"),
             SettingsTab::Shortcuts => crate::i18n::t("快捷键"),
             SettingsTab::Reader => crate::i18n::t("阅读器"),
+            SettingsTab::Translation => crate::i18n::t("翻译与 AI"),
             SettingsTab::Extension => crate::i18n::t("浏览器插件"),
             SettingsTab::Storage => crate::i18n::t("存储与数据"),
             SettingsTab::Migration => crate::i18n::t("图库迁移与导出"),
@@ -81,6 +84,7 @@ impl SettingsTab {
             SettingsTab::General => IconName::SlidersHorizontal,
             SettingsTab::Shortcuts => IconName::Keyboard,
             SettingsTab::Reader => IconName::BookOpen,
+            SettingsTab::Translation => IconName::Languages,
             SettingsTab::Extension => IconName::Globe,
             SettingsTab::Storage => IconName::HardDrive,
             SettingsTab::Migration => IconName::FolderInput,
@@ -104,10 +108,11 @@ pub(crate) fn settings_height(viewport_h: f32) -> f32 {
     (viewport_h - 72.).clamp(280., SETTINGS_MODAL_MAX_H)
 }
 
-const SETTINGS_TABS: [SettingsTab; 12] = [
+const SETTINGS_TABS: [SettingsTab; 13] = [
     SettingsTab::General,
     SettingsTab::Shortcuts,
     SettingsTab::Reader,
+    SettingsTab::Translation,
     SettingsTab::Extension,
     SettingsTab::Storage,
     SettingsTab::Migration,
@@ -215,6 +220,7 @@ mod advanced;
 mod agent;
 mod ambient;
 mod connections;
+mod esc_actions;
 mod extension;
 mod extension_install;
 mod extension_overview;
@@ -229,6 +235,8 @@ mod shell;
 mod shortcuts;
 mod storage;
 mod style;
+mod translation;
+mod translation_prefs;
 mod video;
 mod video_manager;
 mod video_manager_confirm;
@@ -238,6 +246,7 @@ pub(crate) use rows::{
     ink_switch, muted_note, neutral_seg, neutral_seg_option, row_info, section, setting_row,
     small_button,
 };
+pub(crate) use esc_actions::*;
 pub(crate) use style::SettingsStyle;
 
 #[cfg(test)]
@@ -246,7 +255,7 @@ mod tests {
         CONTROL_FONT_SIZE, CONTROL_H, CONTROL_RADIUS, ControlWidth, ROW_MIN_H, SECTION_GAP,
         SEG_PAD, SEG_RADIUS, SEG_THUMB_H, SEG_THUMB_RADIUS,
     };
-    use super::shell::{
+    use super::esc_actions::{
         SettingsEscAction, SettingsTabFocusAction, clear_settings_close_state, settings_esc_action,
         settings_tab_focus_action,
     };
@@ -371,9 +380,10 @@ mod tests {
         assert_eq!(SETTINGS_TABS[0], SettingsTab::General);
         assert_eq!(SETTINGS_TABS[1], SettingsTab::Shortcuts);
         assert_eq!(SETTINGS_TABS[2], SettingsTab::Reader);
-        assert_eq!(SETTINGS_TABS[5], SettingsTab::Migration);
+        assert_eq!(SETTINGS_TABS[3], SettingsTab::Translation);
+        assert_eq!(SETTINGS_TABS[6], SettingsTab::Migration);
         assert_eq!(
-            SETTINGS_TABS[6..8],
+            SETTINGS_TABS[7..9],
             [SettingsTab::Connections, SettingsTab::Agent]
         );
         assert_eq!(SettingsTab::Migration.label(), "图库迁移与导出");
