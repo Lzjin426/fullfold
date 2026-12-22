@@ -48,7 +48,7 @@ fn reader_seg_uses_space_switch_tokens() {
     assert_eq!(crate::ui::metrics::SEG_TROUGH_BORDER, 1.0);
 }
 
-fn bare_item(id: &str) -> Item {
+pub(super) fn bare_item(id: &str) -> Item {
     Item {
         id: id.to_string(),
         title: "测试条目".into(),

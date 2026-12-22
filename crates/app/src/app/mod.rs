@@ -71,6 +71,8 @@ mod standalone_video;
 mod startup;
 mod thumb_paths;
 mod translation_actions;
+pub(crate) mod translation_helpers;
+mod translation_messages;
 pub(crate) mod undo_actions;
 mod update;
 pub(crate) mod update_restart;

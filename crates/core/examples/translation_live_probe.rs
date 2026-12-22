@@ -1,6 +1,7 @@
 //! 真实网络验证脚本（不写入任何密钥/日志）：
 //! - `cargo run --profile quick --locked -p fullfold-core --example translation_live_probe -- free`
-//! - 设置 `DEEPSEEK_API_KEY` 后可运行 `deepseek` 模式；密钥仅从环境变量读取，不打印、不落盘。
+//! - 设置 `DEEPSEEK_API_KEY` 后可运行 `deepseek` 模式；设置 `DEEPL_API_KEY` 后可运行 `deepl` 模式。
+//!   密钥仅从环境变量读取，不打印、不落盘，错误输出统一经 `redact_text` 脱敏。
 //! - 使用隔离的进程内缓存与设置，不接触真实图库、正式设置目录或凭据文件。
 
 use std::collections::HashMap;
@@ -9,11 +10,11 @@ use std::time::{Duration, Instant};
 
 use fullfold_core::translate::engine::{HttpProvider, test_connection, EngineEndpoints};
 use fullfold_core::translate::pipeline::{
-    run_pipeline, PipelineRequest, TranslationCacheBackend, TranslationProvider,
+    run_pipeline, PipelineRequest, TranslationCacheBackend,
 };
 use fullfold_core::translate::{
-    content_hash, extract_blocks, AiPreset, TranslationKey, TranslationRecord, TranslationSecrets,
-    TranslationSettings,
+    content_hash, extract_blocks, redact_text, AiPreset, TranslationKey, TranslationRecord,
+    TranslationSecrets, TranslationSettings,
 };
 
 struct MemCache(Mutex<HashMap<(String, String, String, String, String), TranslationRecord>>);
@@ -86,10 +87,12 @@ fn run_engine(
 ) -> Result<(), String> {
     let mut settings = settings;
     settings.normalize();
+    let secret_values = secrets.all_values();
+    let clean = |text: String| redact_text(&text, &secret_values);
     let endpoints = EngineEndpoints::default();
     let t0 = Instant::now();
     let conn = test_connection(&settings, &secrets, endpoints.clone())
-        .map_err(|e| format!("{label} test_connection failed: {e}"))?;
+        .map_err(|e| clean(format!("{label} test_connection failed: {e}")))?;
     println!("[{label}] test_connection ok in {:?}: {conn}", t0.elapsed());
 
     let provider = HttpProvider::new(settings.clone(), secrets);
@@ -125,7 +128,7 @@ fn run_engine(
             }
         }
         if let Some(err) = ev.error {
-            eprintln!("[{label}] batch error (isolated): {err}");
+            eprintln!("[{label}] batch error (isolated): {}", clean(err));
         }
     };
     let req = PipelineRequest {
@@ -138,7 +141,7 @@ fn run_engine(
         force_refresh: false,
     };
     let outcome = run_pipeline(&req, &provider, &cache, &on_event)
-        .map_err(|e| format!("{label} pipeline failed: {e}"))?;
+        .map_err(|e| clean(format!("{label} pipeline failed: {e}")))?;
     let total = start.elapsed();
     let first = first_batch_at
         .lock()
@@ -160,7 +163,7 @@ fn run_engine(
     // 第二次打开同一文章：本地缓存命中，0 请求。
     let cache_start = Instant::now();
     let second = run_pipeline(&req, &provider, &cache, &|_ev| {})
-        .map_err(|e| format!("{label} cached pipeline failed: {e}"))?;
+        .map_err(|e| clean(format!("{label} cached pipeline failed: {e}")))?;
     let cached_ms = cache_start.elapsed();
     println!(
         "[{label}] reopen cache: requests={} translations={} elapsed={cached_ms:?}",
@@ -177,7 +180,7 @@ fn run_engine(
             "Viewport-first batching translates what a person is looking at before the rest.",
             "Bilingual layouts keep source and translation together.",
         )
-        .map_err(|e| format!("{label} selection translate failed: {e}"))?;
+        .map_err(|e| clean(format!("{label} selection translate failed: {e}")))?;
     println!(
         "[{label}] selection target={} translation_len={} terms={}",
         sel.target_lang,
@@ -221,6 +224,26 @@ fn main() {
             let mut secrets = TranslationSecrets::default();
             secrets.set_ai_key(AiPreset::DeepSeek, &key);
             if let Err(err) = run_engine("deepseek", settings, secrets) {
+                eprintln!("FAIL {err}");
+                failures += 1;
+            }
+        }
+    }
+    if mode == "deepl" || mode == "all" {
+        let has_key = std::env::var("DEEPL_API_KEY")
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false);
+        if !has_key {
+            println!("[deepl] DEEPL_API_KEY not set in environment; skipping real DeepL probe (no key value printed)");
+        } else {
+            let key = std::env::var("DEEPL_API_KEY").unwrap_or_default();
+            let mut settings = TranslationSettings::default();
+            settings.engine = "deepl".to_string();
+            settings.deepl_plan = "free".to_string();
+            settings.normalize();
+            let mut secrets = TranslationSecrets::default();
+            secrets.deepl_key = key;
+            if let Err(err) = run_engine("deepl", settings, secrets) {
                 eprintln!("FAIL {err}");
                 failures += 1;
             }

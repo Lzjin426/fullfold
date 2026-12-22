@@ -765,6 +765,26 @@ fn clean_translatable_text(raw: &str) -> String {
         if let Some(rest) = line.strip_prefix('#') {
             line = rest.trim_start_matches('#').trim();
         }
+        if list_marker(line) {
+            line = strip_list_marker(line);
+        } else if line.starts_with('|') {
+            if line.chars().all(|c| matches!(c, '|' | '-' | ':' | ' ')) {
+                continue;
+            }
+            let cells: Vec<&str> = line
+                .trim_matches('|')
+                .split('|')
+                .map(str::trim)
+                .filter(|c| !c.is_empty())
+                .collect();
+            if !cells.is_empty() {
+                if !out.is_empty() {
+                    out.push(' ');
+                }
+                out.push_str(&cells.join(" | "));
+            }
+            continue;
+        }
         if !line.is_empty() {
             if !out.is_empty() {
                 out.push(' ');
@@ -773,6 +793,24 @@ fn clean_translatable_text(raw: &str) -> String {
         }
     }
     out.trim().to_string()
+}
+
+fn strip_list_marker(line: &str) -> &str {
+    let t = line.trim_start();
+    if let Some(rest) = t
+        .strip_prefix("- ")
+        .or_else(|| t.strip_prefix("* "))
+        .or_else(|| t.strip_prefix("+ "))
+    {
+        return rest.trim();
+    }
+    let digits = t.chars().take_while(|c| c.is_ascii_digit()).count();
+    if digits > 0 {
+        if let Some(rest) = t[digits..].strip_prefix(". ") {
+            return rest.trim();
+        }
+    }
+    t
 }
 
 fn is_pure_link_or_formula(text: &str) -> bool {
@@ -910,7 +948,8 @@ fn should_skip_text(raw: &str) -> bool {
 
 /// 把 Markdown 切成顶层块并标记是否可翻译。
 ///
-/// 围栏代码块、公式块、HTML 块、列表/表格/图片、纯链接与纯行内代码一律跳过。
+/// 围栏代码块、公式块、HTML 块、图片、纯链接与纯行内代码一律跳过；
+/// 普通段落、标题、引用、列表与表格文本可翻译（列表/表格原文结构保持不变）。
 pub fn extract_blocks(markdown: &str) -> Vec<ArticleBlock> {
     let lines = line_spans(markdown);
     let mut blocks: Vec<ArticleBlock> = Vec::new();
@@ -1042,7 +1081,7 @@ pub fn extract_blocks(markdown: &str) -> Vec<ArticleBlock> {
         };
         let text = clean_translatable_text(raw);
         let translatable = match kind {
-            BlockKind::Paragraph | BlockKind::Heading | BlockKind::Blockquote => {
+            BlockKind::Paragraph | BlockKind::Heading | BlockKind::Blockquote | BlockKind::Other => {
                 !should_skip_text(raw) && !text.is_empty() && !should_skip_text(&text)
             }
             _ => false,
@@ -1261,6 +1300,7 @@ pub fn append_bilingual_markdown(
     }
     let mut out = String::with_capacity(markdown.len() + 256);
     let mut cursor = 0usize;
+    let mut after_translation = false;
     for block in blocks {
         if block.start < cursor || block.end > markdown.len() {
             continue;
@@ -1278,36 +1318,67 @@ pub fn append_bilingual_markdown(
         match mode {
             TranslationMode::Original => {}
             TranslationMode::Bilingual => {
-                out.push_str(&markdown[cursor..block.end]);
-                if out.ends_with("\n\n") {
-                    // 已有空行分隔。
-                } else if out.ends_with('\n') {
-                    out.push('\n');
+                let segment = &markdown[cursor..block.end];
+                if after_translation {
+                    push_after_translation(&mut out, segment);
                 } else {
-                    out.push_str("\n\n");
+                    out.push_str(segment);
                 }
+                ensure_blank_line_gap(&mut out);
                 out.push_str(translated);
                 cursor = block.end;
+                after_translation = true;
             }
             TranslationMode::TranslationOnly => {
-                out.push_str(&markdown[cursor..block.start]);
-                out.push_str(translated);
-                let remaining = &markdown[block.end..];
-                if remaining.is_empty() {
-                    // 文末无需补分隔。
-                } else if remaining.starts_with("\n\n") {
-                    // 原文已有空行。
-                } else if remaining.starts_with('\n') {
-                    out.push('\n');
+                let before = &markdown[cursor..block.start];
+                if after_translation {
+                    push_after_translation(&mut out, before);
                 } else {
-                    out.push_str("\n\n");
+                    out.push_str(before);
                 }
+                out.push_str(translated);
                 cursor = block.end;
+                after_translation = true;
             }
         }
     }
-    out.push_str(&markdown[cursor..]);
+    let tail = &markdown[cursor..];
+    if after_translation {
+        push_after_translation(&mut out, tail);
+    } else {
+        out.push_str(tail);
+    }
     out
+}
+
+fn ensure_blank_line_gap(out: &mut String) {
+    if out.ends_with("\n\n") {
+        return;
+    }
+    if out.ends_with('\n') {
+        out.push('\n');
+    } else {
+        out.push_str("\n\n");
+    }
+}
+
+/// 译文之后的下一段原文：确保与译文之间保留空行（`\n\n`），避免单换行粘连。
+fn push_after_translation(out: &mut String, segment: &str) {
+    if segment.is_empty() {
+        return;
+    }
+    let trimmed = segment.trim_start_matches(['\n', '\r']);
+    if trimmed.is_empty() {
+        if !segment.is_empty() {
+            ensure_blank_line_gap(out);
+        }
+        return;
+    }
+    while out.ends_with('\n') || out.ends_with('\r') {
+        out.pop();
+    }
+    out.push_str("\n\n");
+    out.push_str(trimmed);
 }
 
 #[cfg(test)]

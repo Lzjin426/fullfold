@@ -2290,12 +2290,13 @@ pub trait Backend {
         let _ = (key, rows);
         Ok(())
     }
-    /// 全部剪藏的已缓存译题（`clip_id -> 译题`，按目标语言）。
+    /// 全部剪藏的已缓存译题（`clip_id -> 译题`，按目标语言与当前引擎）。
     fn translation_titles(
         &self,
         target_lang: &str,
+        engine_key: &str,
     ) -> Result<std::collections::HashMap<ItemId, String>> {
-        let _ = target_lang;
+        let _ = (target_lang, engine_key);
         Ok(std::collections::HashMap::new())
     }
     /// 本地译文缓存占用字节数（只读统计，不删除任何数据）。

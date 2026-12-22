@@ -690,7 +690,7 @@ pub enum Job {
     TranslationRun { request_id: u64, request: super::translation_types::TranslationRunRequest },
     TranslationSelection { request_id: u64, clip_id: ItemId, text: String, context: String, settings: fullfold_core::translate::TranslationSettings, secrets: fullfold_core::translate::TranslationSecrets },
     TranslationTest { request_id: u64, settings: fullfold_core::translate::TranslationSettings, secrets: fullfold_core::translate::TranslationSecrets },
-    TranslationTitles { request_id: u64, target_lang: String },
+    TranslationTitles { request_id: u64, target_lang: String, engine_key: String },
     TranslationCacheInfo { request_id: u64 },
     TranslationCacheClear { request_id: u64 },
     Rescan,

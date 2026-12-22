@@ -40,7 +40,6 @@ impl AppView {
         };
         let mut mode_seg = neutral_seg(&s);
         for (val, label, id) in [
-            ("original", crate::i18n::t("原文"), "set:tr:mode:orig"),
             ("bilingual", crate::i18n::t("双语"), "set:tr:mode:bi"),
             ("translation", crate::i18n::t("仅译文"), "set:tr:mode:only"),
         ] {
@@ -57,9 +56,6 @@ impl AppView {
                             |t| t.default_mode = val.to_string(),
                             cx,
                         );
-                        if let Some(tr) = &mut this.clip_reader {
-                            let _ = tr;
-                        }
                     })),
             );
         }
@@ -183,7 +179,7 @@ impl AppView {
                                 cx.notify();
                             }))
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.translation_clear_cache();
+                                this.translation_clear_cache(cx);
                                 cx.notify();
                             })),
                         ),

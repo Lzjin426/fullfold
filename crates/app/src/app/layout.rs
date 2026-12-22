@@ -37,7 +37,6 @@ impl AppView {
     pub fn clip_card_height(item: &ItemSummary, avail_w: f32) -> f32 {
         Self::clip_card_height_with_title(item, avail_w, false)
     }
-
     /// 含列表译题行时的卡片高度（无译题时不增加空白）。
     pub fn clip_card_height_with_title(item: &ItemSummary, avail_w: f32, has_translated_title: bool) -> f32 {
         Self::clip_card_base_height(item, avail_w) + if has_translated_title { 16.0 } else { 0.0 }

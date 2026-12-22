@@ -482,9 +482,26 @@ impl AppView {
         let dir = clip.dir.clone();
         let title = item.title.clone();
         let source = clip_source_line(item);
+        // 导出/复制 Markdown 时，开启「导出时附带双语」且当前文章译文与内容哈希匹配才附带译文；
+        // 关闭或未翻译时保持原文逐字节不变。
+        let export_md = {
+            let tr = &self.translation.reader;
+            let same_doc = tr.clip_id.as_deref() == Some(clip.id.as_str())
+                && tr.content_hash == fullfold_core::translate::content_hash(markdown);
+            if same_doc {
+                crate::app::translation_helpers::export_markdown_maybe_bilingual(
+                    markdown,
+                    self.settings.translation.export_bilingual,
+                    &tr.blocks,
+                    &tr.translations,
+                )
+            } else {
+                markdown.clone()
+            }
+        };
         let plain = match &dir {
-            Some(dir) => crate::absolutize_markdown_images(markdown, dir),
-            None => markdown.clone(),
+            Some(dir) => crate::absolutize_markdown_images(&export_md, dir),
+            None => export_md.clone(),
         };
         let img_src = {
             let dir = dir.clone();
@@ -493,7 +510,7 @@ impl AppView {
                 _ => dest.to_string(),
             }
         };
-        let html = crate::clipboard::render_html(&title, &source, markdown, img_src);
+        let html = crate::clipboard::render_html(&title, &source, &export_md, img_src);
         Some((plain, html))
     }
 

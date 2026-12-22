@@ -220,6 +220,7 @@ mod advanced;
 mod agent;
 mod ambient;
 mod connections;
+mod esc_actions;
 mod extension;
 mod extension_install;
 mod extension_overview;
@@ -245,6 +246,7 @@ pub(crate) use rows::{
     ink_switch, muted_note, neutral_seg, neutral_seg_option, row_info, section, setting_row,
     small_button,
 };
+pub(crate) use esc_actions::*;
 pub(crate) use style::SettingsStyle;
 
 #[cfg(test)]
@@ -253,7 +255,7 @@ mod tests {
         CONTROL_FONT_SIZE, CONTROL_H, CONTROL_RADIUS, ControlWidth, ROW_MIN_H, SECTION_GAP,
         SEG_PAD, SEG_RADIUS, SEG_THUMB_H, SEG_THUMB_RADIUS,
     };
-    use super::shell::{
+    use super::esc_actions::{
         SettingsEscAction, SettingsTabFocusAction, clear_settings_close_state, settings_esc_action,
         settings_tab_focus_action,
     };

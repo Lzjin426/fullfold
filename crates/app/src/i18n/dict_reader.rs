@@ -335,6 +335,11 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("模型", "Model"),
     ("模型名", "Model name"),
     ("正在翻译…", "Translating…"),
+    ("正在翻译 {done}/{total}", "Translating {done}/{total}"),
+    ("本地译文缓存占用：{size}（可随时清理并重建，不影响原文与标注）", "Local translation cache: {size} (safe to clear and rebuild; sources and highlights are untouched)"),
+    ("已清理译文缓存（释放 {size}）", "Translation cache cleared (freed {size})"),
+    ("网页演示版暂不提供在线翻译", "Online translation is not available in the web demo"),
+    ("译文缓存代次已过期，丢弃旧任务结果", "Translation cache generation is stale; discarding the old job result"),
     ("正在读取本地译文…", "Reading local translations…"),
     ("淡雅副色", "Soft secondary color"),
     ("清理译文缓存", "Clear translation cache"),
@@ -362,5 +367,4 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("默认关闭；开启后仅对外文正文自动发起，已缓存段落离线秒开", "Off by default; when on, starts automatically for foreign-language articles and shows cached blocks instantly offline"),
     ("默认显示方式", "Default display mode"),
     ("默认翻译引擎", "Default translation engine"),
-    ("切反色底", "Toggle inverted backdrop"),
 ];

@@ -62,6 +62,8 @@ impl AppView {
             return;
         }
         crate::boot_perf::article_open_begin();
+        // 切文章立即取消上一篇在飞的全文翻译，迟到回包按文章键/请求号丢弃。
+        self.translation.reader.cancel_in_flight();
         // 切文章会条件卸载顶栏按钮，复位悬停意图，避免旧气泡残留。
         self.hover_intent.reset();
         // 切文章作废快照页内一次性配图菜单与挑选配图浮层。

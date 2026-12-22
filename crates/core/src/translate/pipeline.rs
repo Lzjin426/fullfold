@@ -4,6 +4,7 @@
 //! 单元测试使用可编程的 Mock 提供方与内存缓存，管线本身不被测试重写。
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use super::{
@@ -120,6 +121,8 @@ pub struct PipelineOutcome {
     pub failed_batches: Vec<(Vec<String>, String)>,
     /// 实际发出的批次请求数。
     pub requests: usize,
+    /// 是否因取消令牌提前中止（未完成批次不写缓存）。
+    pub cancelled: bool,
 }
 
 struct PendingItem {
@@ -134,18 +137,38 @@ struct PendingItem {
 /// 执行一次翻译管线：读缓存 → 规划视口优先批次 → 有序并发请求 → 逐批落盘。
 ///
 /// 单批失败不会中断其余批次；再次以 `force_refresh = false` 调用即只重试缺失块。
+/// 每个批次完成即实时回调 `on_event`；覆盖视口的波次全部完成后再启动其余批次。
 pub fn run_pipeline(
     request: &PipelineRequest,
     provider: &dyn TranslationProvider,
     cache: &dyn TranslationCacheBackend,
     on_event: &(dyn Fn(BatchEvent) + Send + Sync),
 ) -> Result<PipelineOutcome, String> {
+    run_pipeline_cancellable(request, provider, cache, None, on_event)
+}
+
+fn is_cancelled(cancel: Option<&AtomicBool>) -> bool {
+    cancel.is_some_and(|c| c.load(Ordering::SeqCst))
+}
+
+/// 带取消令牌的翻译管线：切文章/清缓存/重新翻译时可立即停止后续请求与缓存写入。
+pub fn run_pipeline_cancellable(
+    request: &PipelineRequest,
+    provider: &dyn TranslationProvider,
+    cache: &dyn TranslationCacheBackend,
+    cancel: Option<&AtomicBool>,
+    on_event: &(dyn Fn(BatchEvent) + Send + Sync),
+) -> Result<PipelineOutcome, String> {
+    let mut outcome = PipelineOutcome::default();
+    if is_cancelled(cancel) {
+        outcome.cancelled = true;
+        return Ok(outcome);
+    }
     let cached = if request.force_refresh {
         HashMap::new()
     } else {
         cache.load_translations(&request.key).unwrap_or_default()
     };
-    let mut outcome = PipelineOutcome::default();
     let mut pending: Vec<PendingItem> = Vec::new();
     let visible_set: std::collections::HashSet<&str> = request
         .visible_block_ids
@@ -214,105 +237,121 @@ pub fn run_pipeline(
         .iter()
         .map(|item| (item.id.as_str(), item))
         .collect();
-    let batch_count = ordered.len();
-    outcome.requests = batch_count;
+    outcome.requests = ordered.len();
     let concurrency = request.concurrency.clamp(1, 8).max(1);
 
-    // 分两波：先并发请求覆盖视口的批次（顺序确定，保证视口优先），完成后
-    // 再并发补齐其余批次；两波内部各自按并发上限并行。
+    // 分两波：先并发请求覆盖视口的批次并实时推送事件，全部完成后再启动其余批次。
     let visible_batches: Vec<&TranslationBatch> =
         ordered.iter().filter(|b| b.visible).collect();
     let rest_batches: Vec<&TranslationBatch> =
         ordered.iter().filter(|b| !b.visible).collect();
-    let mut results: Vec<(usize, Result<Vec<String>, TranslateError>)> = Vec::new();
     for wave in [&visible_batches, &rest_batches] {
         if wave.is_empty() {
             continue;
         }
-        results.extend(run_wave(wave, concurrency, provider));
-    }
-    results.sort_by_key(|(order, _)| *order);
-
-    for (order, result) in results {
-        let Some(batch) = ordered.get(order) else {
-            continue;
-        };
-        match result {
-            Ok(mut translated) => {
-                if translated.len() != batch.block_ids.len() {
-                    let err = TranslateError::Parse(format!(
-                        "译文数量不匹配：期望 {}，实际 {}",
-                        batch.block_ids.len(),
-                        translated.len()
-                    ));
-                    outcome.failed_batches.push((batch.block_ids.clone(), err.to_string()));
-                    outcome.failed_block_ids.extend(batch.block_ids.iter().cloned());
+        if is_cancelled(cancel) {
+            outcome.cancelled = true;
+            break;
+        }
+        let mut cancelled_in_wave = false;
+        run_wave(wave, concurrency, provider, cancel, |order, result| {
+            if cancelled_in_wave || is_cancelled(cancel) {
+                cancelled_in_wave = true;
+                return;
+            }
+            let Some(batch) = ordered.get(order) else {
+                return;
+            };
+            match result {
+                Ok(mut translated) => {
+                    if translated.len() != batch.block_ids.len() {
+                        let err = TranslateError::Parse(format!(
+                            "译文数量不匹配：期望 {}，实际 {}",
+                            batch.block_ids.len(),
+                            translated.len()
+                        ));
+                        outcome.failed_batches.push((batch.block_ids.clone(), err.to_string()));
+                        outcome.failed_block_ids.extend(batch.block_ids.iter().cloned());
+                        on_event(BatchEvent {
+                            block_ids: batch.block_ids.clone(),
+                            translations: Vec::new(),
+                            error: Some(err.to_string()),
+                        });
+                        return;
+                    }
+                    let mut rows: Vec<TranslationCacheRow> =
+                        Vec::with_capacity(batch.block_ids.len());
+                    for (id, text) in batch.block_ids.iter().zip(translated.iter_mut()) {
+                        let Some(item) = item_by_id.get(id.as_str()) else {
+                            continue;
+                        };
+                        let restored = restore_inline_code(text.trim(), &item.saved_code);
+                        *text = restored.clone();
+                        outcome.translations.insert(id.clone(), restored.clone());
+                        if item.is_title {
+                            outcome.title_translation = Some(restored.clone());
+                        }
+                        rows.push(TranslationCacheRow {
+                            item_kind: if item.is_title { "title" } else { "block" }.to_string(),
+                            item_id: id.clone(),
+                            source_hash: text_hash(&item.source_text),
+                            source_text: item.source_text.clone(),
+                            translated_text: restored,
+                        });
+                    }
+                    // 写缓存前再次校验取消：清缓存/切文章/新任务已启动时绝不回写旧结果。
+                    if is_cancelled(cancel) {
+                        cancelled_in_wave = true;
+                        return;
+                    }
+                    if let Err(err) = cache.save_translations(&request.key, &rows) {
+                        on_event(BatchEvent {
+                            block_ids: batch.block_ids.clone(),
+                            translations: translated.clone(),
+                            error: Some(format!("写入缓存失败：{err}")),
+                        });
+                    } else {
+                        on_event(BatchEvent {
+                            block_ids: batch.block_ids.clone(),
+                            translations: translated.clone(),
+                            error: None,
+                        });
+                    }
+                }
+                Err(err) => {
+                    outcome
+                        .failed_batches
+                        .push((batch.block_ids.clone(), err.to_string()));
+                    outcome
+                        .failed_block_ids
+                        .extend(batch.block_ids.iter().cloned());
                     on_event(BatchEvent {
                         block_ids: batch.block_ids.clone(),
                         translations: Vec::new(),
                         error: Some(err.to_string()),
                     });
-                    continue;
-                }
-                let mut rows: Vec<TranslationCacheRow> = Vec::with_capacity(batch.block_ids.len());
-                for (id, text) in batch.block_ids.iter().zip(translated.iter_mut()) {
-                    let Some(item) = item_by_id.get(id.as_str()) else {
-                        continue;
-                    };
-                    let restored = restore_inline_code(text.trim(), &item.saved_code);
-                    *text = restored.clone();
-                    outcome.translations.insert(id.clone(), restored.clone());
-                    if item.is_title {
-                        outcome.title_translation = Some(restored.clone());
-                    }
-                    rows.push(TranslationCacheRow {
-                        item_kind: if item.is_title { "title" } else { "block" }.to_string(),
-                        item_id: id.clone(),
-                        source_hash: text_hash(&item.source_text),
-                        source_text: item.source_text.clone(),
-                        translated_text: restored,
-                    });
-                }
-                if let Err(err) = cache.save_translations(&request.key, &rows) {
-                    on_event(BatchEvent {
-                        block_ids: batch.block_ids.clone(),
-                        translations: translated.clone(),
-                        error: Some(format!("写入缓存失败：{err}")),
-                    });
-                } else {
-                    on_event(BatchEvent {
-                        block_ids: batch.block_ids.clone(),
-                        translations: translated.clone(),
-                        error: None,
-                    });
                 }
             }
-            Err(err) => {
-                outcome
-                    .failed_batches
-                    .push((batch.block_ids.clone(), err.to_string()));
-                outcome
-                    .failed_block_ids
-                    .extend(batch.block_ids.iter().cloned());
-                on_event(BatchEvent {
-                    block_ids: batch.block_ids.clone(),
-                    translations: Vec::new(),
-                    error: Some(err.to_string()),
-                });
-            }
+        });
+        if cancelled_in_wave || is_cancelled(cancel) {
+            outcome.cancelled = true;
+            break;
         }
     }
     Ok(outcome)
 }
 
-/// 一批批次在并发上限内执行：每个 worker 按顺序取批，结果经通道汇总。
+/// 一波批次在并发上限内执行：每个批次完成立刻通过通道送回主线程处理并回调，
+/// 不再等整波结束才统一派发。取消后停止领取新批，已在飞结果被丢弃。
 fn run_wave(
     wave: &[&TranslationBatch],
     concurrency: usize,
     provider: &dyn TranslationProvider,
-) -> Vec<(usize, Result<Vec<String>, TranslateError>)> {
+    cancel: Option<&AtomicBool>,
+    mut on_result: impl FnMut(usize, Result<Vec<String>, TranslateError>),
+) {
     if wave.is_empty() {
-        return Vec::new();
+        return;
     }
     let workers = concurrency.clamp(1, 8).min(wave.len()).max(1);
     let queue: Mutex<VecDeque<usize>> = Mutex::new((0..wave.len()).collect());
@@ -322,6 +361,9 @@ fn run_wave(
             let queue = &queue;
             let tx = tx.clone();
             scope.spawn(move || loop {
+                if is_cancelled(cancel) {
+                    break;
+                }
                 let wave_ix = {
                     let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
                     match q.pop_front() {
@@ -329,14 +371,22 @@ fn run_wave(
                         None => break,
                     }
                 };
+                if is_cancelled(cancel) {
+                    break;
+                }
                 let batch = wave[wave_ix];
                 let result = provider.translate_batch(&batch.texts);
                 let _ = tx.send((batch.order, result));
             });
         }
         drop(tx);
+        for (order, result) in rx {
+            if is_cancelled(cancel) {
+                continue;
+            }
+            on_result(order, result);
+        }
     });
-    rx.into_iter().collect()
 }
 
 /// 把单个块（或标题）文本拼成稳定哈希（缓存行用）。

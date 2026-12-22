@@ -1593,9 +1593,10 @@ impl Backend for Fullfold {
     fn translation_titles(
         &self,
         target_lang: &str,
+        engine_key: &str,
     ) -> Result<std::collections::HashMap<ItemId, String>> {
         let lang = crate::translate::normalize_target_lang(target_lang);
-        self.db()?.translation_titles(&lang)
+        self.db()?.translation_titles(&lang, engine_key)
     }
 
     fn translation_cache_usage(&self) -> Result<u64> {

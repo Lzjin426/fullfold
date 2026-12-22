@@ -252,7 +252,7 @@ fn exam2_cache_hit_and_source_never_mutated() {
     assert!(outcome2.title_translation.as_deref().unwrap().contains("【译】"));
 
     // 译题持久化：剪藏列表可读取。
-    let titles = lib.translation_titles("zh-CN").unwrap();
+    let titles = lib.translation_titles("zh-CN", "free").unwrap();
     assert!(titles.get(&id).unwrap().contains("【译】"));
 
     // 仅「重新翻译」再次请求并刷新缓存。

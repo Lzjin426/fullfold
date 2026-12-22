@@ -253,16 +253,21 @@ struct Tier {
     toggle: ViewToggleMode,
 }
 
-fn text_width_px(text: &str, font_px: f32) -> f32 {
+pub(crate) fn text_width_px(text: &str, font_px: f32) -> f32 {
     text.chars()
         .map(|c| if c.is_ascii() { font_px * 0.56 } else { font_px })
         .sum::<f32>()
         .ceil()
 }
 
+/// 胶囊文案共享测量入口：标注胶囊与译文胶囊同源，禁止业务页各自猜字宽。
+pub(crate) fn pill_text_width(label: &str, font_px: f32) -> f32 {
+    text_width_px(label, font_px)
+}
+
 /// 顶栏标注文字胶囊宽度：左右内边距 9×2 + 图标 14 + 间距 5 + 本地化文案估算。
 pub(crate) fn annotation_pill_width(label: &str) -> f32 {
-    2.0 * 9.0 + 14.0 + 5.0 + text_width_px(label, 12.0)
+    2.0 * 9.0 + 14.0 + 5.0 + pill_text_width(label, 12.0)
 }
 
 /// 分段切换控件宽度：外槽左右 2px 内边距 + 1px 边框 + 2px 段间距 = 8；

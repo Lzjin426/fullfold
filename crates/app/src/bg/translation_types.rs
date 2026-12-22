@@ -24,6 +24,8 @@ pub struct TranslationRunRequest {
     pub settings: TranslationSettings,
     /// 当前凭据（内存传递）。
     pub secrets: TranslationSecrets,
+    /// 取消令牌：切文章/切库/清缓存/重新翻译时置位，管线每批前与写缓存前校验。
+    pub cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// 全文翻译任务结束摘要。
@@ -39,4 +41,6 @@ pub struct TranslationRunSummary {
     pub translations_count: usize,
     /// 标题译文。
     pub title_translation: Option<String>,
+    /// 是否被取消（未完成批次不回写缓存）。
+    pub cancelled: bool,
 }

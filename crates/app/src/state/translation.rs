@@ -1,6 +1,8 @@
 //! 翻译与 AI 的界面运行态（不持久化；密钥由独立凭据文件管理）。
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use fullfold_core::translate::{
     content_hash, extract_blocks, AiPreset, ArticleBlock, SelectionTranslation, TranslationMode,
@@ -65,8 +67,12 @@ pub struct ReaderTranslationState {
     pub done_batches: usize,
     /// 是否已有任一译文（用于顶栏胶囊/元信息标注）。
     pub has_any: bool,
-    /// 缓存读取完成后是否自动开始翻译（自动翻译开关或切换引擎后）。
+    /// 缓存读取完成后是否自动开始翻译（仅自动翻译开关或显式点译）。
     pub pending_auto_start: bool,
+    /// 当前在飞翻译任务的取消令牌（切文章/切库/清缓存/重新翻译时置位）。
+    pub cancel: Option<Arc<AtomicBool>>,
+    /// 当前视口覆盖的展示列表 item 区间（由滚动事件更新）。
+    pub visible_items: Option<(usize, usize)>,
 }
 
 impl Default for ReaderTranslationState {
@@ -89,18 +95,36 @@ impl Default for ReaderTranslationState {
             done_batches: 0,
             has_any: false,
             pending_auto_start: false,
+            cancel: None,
+            visible_items: None,
         }
     }
 }
 
 impl ReaderTranslationState {
     /// 切入新文章时重置；显示模式按设置默认值，未翻译前仍渲染原文。
+    /// 取消当前在飞翻译并清空令牌（切文章/切库/清缓存时调用）。
+    pub fn cancel_in_flight(&mut self) {
+        if let Some(token) = self.cancel.take() {
+            token.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// 为新的翻译请求创建取消令牌（旧令牌立即置位失效）。
+    pub fn begin_cancel_token(&mut self) -> Arc<AtomicBool> {
+        self.cancel_in_flight();
+        let token = Arc::new(AtomicBool::new(false));
+        self.cancel = Some(token.clone());
+        token
+    }
+
     pub fn reset_for_clip(
         &mut self,
         clip_id: &str,
         markdown: &str,
         settings: &TranslationSettings,
     ) {
+        self.cancel_in_flight();
         self.clip_id = Some(clip_id.to_string());
         self.content_hash = content_hash(markdown);
         self.blocks = extract_blocks(markdown);
@@ -122,6 +146,7 @@ impl ReaderTranslationState {
         self.done_batches = 0;
         self.has_any = false;
         self.pending_auto_start = false;
+        self.visible_items = None;
     }
 
     /// 标题译文。
@@ -244,6 +269,7 @@ pub struct TranslationState {
     /// 剪藏列表已缓存译题（clip_id -> 译题）。
     pub titles: HashMap<String, String>,
     pub titles_lang: String,
+    pub titles_engine_key: String,
     pub titles_pending: bool,
     pub titles_request_id: u64,
     /// 划词轻译。
@@ -281,6 +307,7 @@ impl Default for TranslationState {
             reader: ReaderTranslationState::default(),
             titles: HashMap::new(),
             titles_lang: String::new(),
+            titles_engine_key: String::new(),
             titles_pending: false,
             titles_request_id: 0,
             sel: SelectionTranslationUi::default(),
@@ -318,11 +345,13 @@ impl TranslationState {
 
     /// 切库/重开图库：清空文章、译题、划词与测试态（密钥保留）。
     pub fn reset_for_library(&mut self) {
+        self.reader.cancel_in_flight();
         let request_id = self.reader.request_id;
         self.reader = ReaderTranslationState::default();
         self.reader.request_id = request_id.wrapping_add(1);
         self.titles.clear();
         self.titles_lang.clear();
+        self.titles_engine_key.clear();
         self.titles_pending = false;
         self.sel = SelectionTranslationUi::default();
         self.cache_usage = None;

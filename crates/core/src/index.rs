@@ -19,6 +19,8 @@ use crate::translate::{TranslationKey, TranslationRecord};
 use crate::util::{item_dir, normalize_tags, now_ms, rfc3339_to_ms};
 
 const SCHEMA_VERSION: &str = "14";
+const MAX_TRANSLATION_ROWS: i64 = 20_000;
+const MAX_TRANSLATION_BYTES: i64 = 64 * 1024 * 1024;
 
 /// 一条扫描结果：条目与是否位于回收站。
 pub(crate) struct ScannedItem {
@@ -418,6 +420,55 @@ impl Index {
                 now
             ])?;
         }
+        drop(stmt);
+        self.prune_translations()?;
+        Ok(())
+    }
+
+    /// 译文缓存裁剪：按条数与字节上限淘汰最久未更新的记录，避免缓存无限膨胀。
+    pub(crate) fn prune_translations(&self) -> Result<()> {
+        self.prune_translations_to(MAX_TRANSLATION_ROWS, MAX_TRANSLATION_BYTES)
+    }
+
+    fn prune_translations_to(&self, max_rows: i64, max_bytes: i64) -> Result<()> {
+        let count: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM translations", [], |row| row.get(0))?;
+        if count > max_rows {
+            self.conn.execute(
+                "DELETE FROM translations WHERE rowid IN (
+                    SELECT rowid FROM translations
+                    ORDER BY updated_at ASC, rowid ASC
+                    LIMIT ?1
+                 )",
+                params![count - max_rows],
+            )?;
+        }
+        loop {
+            let (rows, usage): (i64, i64) = self.conn.query_row(
+                "SELECT COUNT(*), COALESCE(SUM(LENGTH(CAST(source_text AS BLOB)) + LENGTH(CAST(translated_text AS BLOB))), 0)
+                 FROM translations",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            if usage <= max_bytes || rows == 0 {
+                break;
+            }
+            let avg = (usage / rows).max(1);
+            let excess = usage - max_bytes;
+            let batch = ((excess + avg - 1) / avg).clamp(1, 256);
+            let deleted = self.conn.execute(
+                "DELETE FROM translations WHERE rowid IN (
+                    SELECT rowid FROM translations
+                    ORDER BY updated_at ASC, rowid ASC
+                    LIMIT ?1
+                 )",
+                params![batch],
+            )?;
+            if deleted == 0 {
+                break;
+            }
+        }
         Ok(())
     }
 
@@ -447,17 +498,28 @@ impl Index {
         Ok(out)
     }
 
-    /// 全部剪藏的已缓存译题（按目标语言取最新一条）。
-    pub(crate) fn translation_titles(&self, target_lang: &str) -> Result<HashMap<String, String>> {
+    /// 全部剪藏的已缓存译题：限定当前引擎，并要求标题与最新块译文属于同一 content_hash，
+    /// 避免正文已更新后继续展示旧 hash 的译题。
+    pub(crate) fn translation_titles(
+        &self,
+        target_lang: &str,
+        engine_key: &str,
+    ) -> Result<HashMap<String, String>> {
         if !self.has_translations_table()? {
             return Ok(HashMap::new());
         }
         let mut stmt = self.conn.prepare(
-            "SELECT clip_id, translated_text FROM translations
-             WHERE target_lang=?1 AND item_kind='title'
-             ORDER BY updated_at DESC, clip_id ASC",
+            "SELECT t.clip_id, t.translated_text FROM translations t
+             WHERE t.target_lang=?1 AND t.engine_key=?2 AND t.item_kind='title'
+               AND t.content_hash = COALESCE((
+                   SELECT b.content_hash FROM translations b
+                   WHERE b.clip_id=t.clip_id AND b.target_lang=t.target_lang
+                     AND b.engine_key=t.engine_key AND b.item_kind='block'
+                   ORDER BY b.updated_at DESC, b.rowid DESC LIMIT 1
+               ), t.content_hash)
+             ORDER BY t.updated_at DESC, t.clip_id ASC",
         )?;
-        let rows = stmt.query_map(params![target_lang], |row| {
+        let rows = stmt.query_map(params![target_lang, engine_key], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?;
         let mut out = HashMap::new();
@@ -2713,5 +2775,69 @@ fn record_item_schema_file(conn: &Connection, file: &ItemSchemaFile) -> Result<(
 impl From<rusqlite::Error> for CoreError {
     fn from(error: rusqlite::Error) -> Self {
         CoreError::Corrupt(format!("索引错误：{error}"))
+    }
+}
+
+#[cfg(test)]
+mod translation_cache_tests {
+    use super::*;
+
+    fn key() -> TranslationKey {
+        TranslationKey {
+            clip_id: "clip-1".to_string(),
+            content_hash: "hash-1".to_string(),
+            target_lang: "zh-CN".to_string(),
+            engine_key: "free".to_string(),
+        }
+    }
+
+    fn row(id: &str, text: &str) -> TranslationRecord {
+        TranslationRecord {
+            item_kind: "block".to_string(),
+            item_id: id.to_string(),
+            source_hash: format!("src-{id}"),
+            source_text: "source text".to_string(),
+            translated_text: text.to_string(),
+        }
+    }
+
+    #[test]
+    fn translation_cache_prunes_oldest_rows_over_cap() {
+        let index = Index::in_memory().unwrap();
+        let rows: Vec<TranslationRecord> =
+            (0..5).map(|i| row(&format!("b{i}"), "译文")).collect();
+        index.translations_save(&key(), &rows).unwrap();
+        index.prune_translations_to(3, 1024 * 1024).unwrap();
+        let mut stmt = index
+            .conn
+            .prepare("SELECT item_id FROM translations ORDER BY item_id")
+            .unwrap();
+        let ids: Vec<String> = stmt
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(ids, vec!["b2", "b3", "b4"]);
+    }
+
+    #[test]
+    fn translation_cache_prunes_over_byte_cap() {
+        let index = Index::in_memory().unwrap();
+        let big = "译".repeat(200);
+        let rows: Vec<TranslationRecord> =
+            (0..4).map(|i| row(&format!("b{i}"), &big)).collect();
+        index.translations_save(&key(), &rows).unwrap();
+        let max_bytes = 1200;
+        index.prune_translations_to(100, max_bytes).unwrap();
+        let (count, usage): (i64, i64) = index
+            .conn
+            .query_row(
+                "SELECT COUNT(*), COALESCE(SUM(LENGTH(CAST(source_text AS BLOB)) + LENGTH(CAST(translated_text AS BLOB))), 0) FROM translations",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert!(count >= 1 && count < 4, "count={count}");
+        assert!(usage <= max_bytes, "usage={usage}");
     }
 }

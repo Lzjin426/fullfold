@@ -8,7 +8,8 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use fullfold_core::translate::{AiPreset, EngineKind, TranslationMode};
+use fullfold_core::translate::{AiPreset, ArticleBlock, EngineKind, TranslationMode};
+use gpui_kit::component::text::markdown_ast;
 
 use crate::palette::{alpha_mul, RADIUS_CARD, RADIUS_CONTROL};
 use crate::ui::widgets::*;
@@ -16,13 +17,53 @@ use crate::AppView;
 
 use super::header_layout::ReaderHeaderPlan;
 
-/// 激活态胶囊宽度：内边距 + 图标 + 文案 + 箭头。
+/// 激活态胶囊宽度：与「标注 (N)」胶囊同源的文本测量 + 相同的内边距/图标/箭头常量。
 pub(crate) fn translate_pill_width(label: &str) -> f32 {
-    let text: f32 = label
-        .chars()
-        .map(|c| if c.is_ascii() { 12.0 * 0.56 } else { 12.0 })
-        .sum();
-    2.0 * 8.0 + 14.0 + 4.0 + text.ceil() + 4.0 + 10.0
+    // 与渲染层一致：左右 padding 8×2 + 图标 14 + 间距 4 + 文案 + 间距 4 + 箭头 10。
+    2.0 * 8.0 + 14.0 + 4.0 + super::header_layout::pill_text_width(label, 12.0) + 4.0 + 10.0
+}
+
+/// 按展示列表 item 区间求视口覆盖的原文块 ID：
+/// 展示 Markdown 顶层节点（与 TextView 虚拟列表 item 一一对应）→ 展示字节区间 →
+/// IndentMap 映回原文偏移 → 与 ArticleBlock.start/end 求交。
+pub(crate) fn visible_block_ids_for_item_range(
+    blocks: &[ArticleBlock],
+    display_markdown: &str,
+    indent_map: &super::logic::IndentMap,
+    item_range: std::ops::Range<usize>,
+) -> Vec<String> {
+    if item_range.start >= item_range.end {
+        return Vec::new();
+    }
+    let Ok(doc) = markdown::to_mdast(display_markdown, &markdown::ParseOptions::default())
+    else {
+        return Vec::new();
+    };
+    let markdown_ast::Node::Root(root) = doc else {
+        return Vec::new();
+    };
+    let len = root.children.len();
+    if len == 0 || item_range.start >= len {
+        return Vec::new();
+    }
+    let first = item_range.start;
+    let last = item_range.end.saturating_sub(1).min(len - 1);
+    let (Some(start_pos), Some(end_pos)) = (
+        root.children[first].position(),
+        root.children[last].position(),
+    ) else {
+        return Vec::new();
+    };
+    let display_range = start_pos.start.offset..end_pos.end.offset;
+    let source_range = indent_map.to_source(display_range);
+    if source_range.start >= source_range.end {
+        return Vec::new();
+    }
+    blocks
+        .iter()
+        .filter(|b| b.translatable && b.start < source_range.end && b.end > source_range.start)
+        .map(|b| b.id.clone())
+        .collect()
 }
 
 impl AppView {

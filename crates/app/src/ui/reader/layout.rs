@@ -373,6 +373,7 @@ impl AppView {
                 move |event: &gpui_kit::ListScrollEvent, _window, cx: &mut gpui_kit::App| {
                     let _ = weak.update(cx, |this: &mut AppView, cx| {
                         let has_active_video = this.video.active_video.is_some();
+                        this.translation_note_visible_items(event.visible_range.clone());
                         let Some(clip) = &mut this.clip_reader else {
                             return;
                         };

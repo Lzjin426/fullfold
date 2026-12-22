@@ -21,13 +21,6 @@ impl AppView {
             engine_key: tr.engine_key.clone(),
         })
     }
-    fn translation_key_matches(&self, key: &TranslationKey) -> bool {
-        let tr = &self.translation.reader;
-        tr.clip_id.as_deref() == Some(key.clip_id.as_str())
-            && tr.content_hash == key.content_hash
-            && tr.target_lang == key.target_lang
-            && tr.engine_key == key.engine_key
-    }
     /// 文章提交到阅读器后准备翻译状态并读取本地缓存（离线 0 秒命中）。
     pub(crate) fn translation_prepare_for_article(
         &mut self,
@@ -94,6 +87,7 @@ impl AppView {
     pub(crate) fn translation_set_mode(&mut self, mode: TranslationMode, cx: &mut Context<Self>) {
         self.translation.reader.mode = mode;
         self.translation.reader.menu_open = false;
+        self.translation.reader.visible_items = None;
         let has_tr = self.translation.reader.has_translations();
         let busy = self.translation.reader.status.is_busy();
         if mode != TranslationMode::Original && !has_tr && !busy {
@@ -104,7 +98,7 @@ impl AppView {
         cx.notify();
     }
 
-    /// 切换引擎：未配 Key 自动引导去设置；已配置立即对当前文章生效。
+    /// 切换引擎：未配 Key 引导去设置；已配置只重载缓存（Idle），不自动发网络请求。
     pub(crate) fn translation_select_engine(&mut self, kind: EngineKind, cx: &mut Context<Self>) {
         let mut settings = self.settings.translation.clone();
         settings.engine = kind.as_str().to_string();
@@ -116,19 +110,25 @@ impl AppView {
             self.translation_open_settings(cx);
             return;
         }
-        self.settings.translation = settings.clone();
+        self.settings.translation = settings;
         self.save_preferences();
-        // 当前文章按新引擎缓存键重新加载缓存并立即生效。
-        self.translation.reload_for_engine(&settings, cx, |this, key, request_id| {
-            this.bg.send(Job::TranslationLoad { request_id, key });
-        });
-        if self.translation.reader.clip_id.is_some() {
-            let key = self.translation_key_for_reader();
-            if let Some(key) = key {
-                self.translation.reader.request_id = self.translation.reader.request_id.wrapping_add(1);
-                let rid = self.translation.reader.request_id;
-                self.bg.send(Job::TranslationLoad { request_id: rid, key });
-            }
+        self.translation_reload_reader_cache(cx);
+        self.translation_request_titles(cx);
+    }
+
+    /// 设置/引擎变化后重载当前文章本地缓存：保持 Idle，不自动联网。
+    pub(crate) fn translation_reload_reader_cache(&mut self, cx: &mut Context<Self>) {
+        if self.translation.reader.clip_id.is_none() {
+            cx.notify();
+            return;
+        }
+        super::translation_helpers::reset_reader_for_settings(
+            &mut self.translation.reader,
+            &self.settings.translation,
+        );
+        let request_id = self.translation.reader.request_id;
+        if let Some(key) = self.translation_key_for_reader() {
+            self.bg.send(Job::TranslationLoad { request_id, key });
         }
         self.translation_rebuild_display(cx);
         cx.notify();
@@ -153,7 +153,7 @@ impl AppView {
         }
         let target = settings.target_lang_code();
         let engine_key = settings.engine_key();
-        {
+        let cancel = {
             let tr = &mut self.translation.reader;
             if tr.clip_id.is_none() {
                 return;
@@ -184,7 +184,9 @@ impl AppView {
             tr.total_batches = pending_blocks.div_ceil(4).max(1);
             tr.status = TranslationStatus::Translating { done: 0, total: tr.total_batches };
             tr.menu_open = false;
-        }
+            tr.pending_auto_start = false;
+            tr.begin_cancel_token()
+        };
         let visible_block_ids = self.translation_visible_block_ids(cx);
         let Some(key) = self.translation_key_for_reader() else {
             return;
@@ -201,6 +203,7 @@ impl AppView {
             force_refresh,
             settings,
             secrets: self.translation.secrets.clone(),
+            cancel,
         };
         self.bg.send(Job::TranslationRun {
             request_id,
@@ -212,25 +215,45 @@ impl AppView {
 
     fn translation_visible_block_ids(&self, cx: &Context<Self>) -> Vec<String> {
         let tr = &self.translation.reader;
-        let Some(tv) = self.clip_reader.as_ref().and_then(|c| c.tv_state.clone()) else {
+        let Some(clip) = self.clip_reader.as_ref() else {
             return Vec::new();
         };
-        let top = tv.read(cx).list_state().logical_scroll_top().item_ix;
-        let leading = usize::from(
-            self.clip_reader
-                .as_ref()
-                .and_then(|c| c.item.as_ref())
-                .is_some_and(crate::ui::reader_pane::head_block::include_reader_head),
+        let Some(display) = clip.display_markdown.as_deref() else {
+            return Vec::new();
+        };
+        let range = match tr.visible_items {
+            Some((start, end)) if end > start => start..end,
+            _ => {
+                let top = clip
+                    .tv_state
+                    .as_ref()
+                    .map(|tv| tv.read(cx).list_state().logical_scroll_top().item_ix)
+                    .unwrap_or(0);
+                top..top.saturating_add(4)
+            }
+        };
+        let mut ids = crate::ui::reader_pane::translation::visible_block_ids_for_item_range(
+            &tr.blocks,
+            display,
+            &clip.indent_map,
+            range.clone(),
         );
-        let start = top.saturating_sub(leading);
-        let translatable: Vec<&fullfold_core::translate::ArticleBlock> =
-            tr.blocks.iter().filter(|b| b.translatable).collect();
-        translatable
-            .iter()
-            .skip(start)
-            .take(4)
-            .map(|b| b.id.clone())
-            .collect()
+        if ids.is_empty() {
+            ids = crate::ui::reader_pane::translation::visible_block_ids_for_item_range(
+                &tr.blocks,
+                display,
+                &clip.indent_map,
+                range.start..range.end.max(range.start.saturating_add(8)),
+            );
+        }
+        ids
+    }
+
+    /// 滚动事件上报当前展示列表 item 区间，供视口优先映射到原文块。
+    pub(crate) fn translation_note_visible_items(&mut self, range: std::ops::Range<usize>) {
+        if self.translation.reader.clip_id.is_some() && range.end > range.start {
+            self.translation.reader.visible_items = Some((range.start, range.end));
+        }
     }
 
     /// 单段失败原地重试（复用管线，仅缺失块发请求）。
@@ -285,19 +308,25 @@ impl AppView {
         }
     }
 
-    /// 请求刷新剪藏列表译题（带缓存标记避免重复）。
+    /// 请求刷新剪藏列表译题（带缓存标记避免重复；按当前目标语言与引擎取）。
     pub(crate) fn translation_request_titles(&mut self, _cx: &mut Context<Self>) {
         let lang = self.settings.translation.target_lang_code();
-        if self.translation.titles_pending && self.translation.titles_lang == lang {
+        let engine_key = self.settings.translation.engine_key();
+        if self.translation.titles_pending
+            && self.translation.titles_lang == lang
+            && self.translation.titles_engine_key == engine_key
+        {
             return;
         }
         self.translation.titles_pending = true;
         self.translation.titles_lang = lang.clone();
+        self.translation.titles_engine_key = engine_key.clone();
         self.translation.titles_request_id =
             self.translation.titles_request_id.wrapping_add(1);
         self.bg.send(Job::TranslationTitles {
             request_id: self.translation.titles_request_id,
             target_lang: lang,
+            engine_key,
         });
     }
 
@@ -311,12 +340,18 @@ impl AppView {
     }
 
     /// 清理译文缓存（仅独立译文表；由界面二次确认后调用）。
-    pub(crate) fn translation_clear_cache(&mut self) {
+    /// 同时取消在飞任务、作废旧回包并清空当前阅读器内存译文，避免回写或残留旧译文。
+    pub(crate) fn translation_clear_cache(&mut self, cx: &mut Context<Self>) {
         self.translation.cache_confirm = false;
+        crate::app::translation_helpers::clear_reader_translation(&mut self.translation.reader);
+        self.translation.titles.clear();
+        self.collection.layout_sig = (255, 0, 0, 0, false);
         self.translation.cache_request_id = self.translation.cache_request_id.wrapping_add(1);
         self.bg.send(Job::TranslationCacheClear {
             request_id: self.translation.cache_request_id,
         });
+        self.translation_rebuild_display(cx);
+        cx.notify();
     }
 
     /// 测试当前引擎连接。
@@ -344,6 +379,7 @@ impl AppView {
     }
 
     /// 修改翻译设置并持久化（设置页统一入口）。
+    /// 引擎/预设/目标语言变化只重载本地缓存并刷新译题，绝不自动发起网络请求。
     pub(crate) fn update_translation_settings(
         &mut self,
         update: impl FnOnce(&mut TranslationSettings),
@@ -356,16 +392,14 @@ impl AppView {
         self.save_preferences();
         let after_engine = self.settings.translation.engine_key();
         let after_lang = self.settings.translation.target_lang_code();
-        if before_lang != after_lang {
+        if before_lang != after_lang || before_engine != after_engine {
             self.translation.titles.clear();
+            self.collection.layout_sig = (255, 0, 0, 0, false);
             self.translation_request_titles(cx);
-        }
-        if before_engine != after_engine
-            && self.translation.reader.clip_id.is_some()
-            && self.translation.secrets.is_configured(&self.settings.translation)
-        {
-            self.translation_select_engine(self.settings.translation.engine_kind(), cx);
-            return;
+            if self.translation.reader.clip_id.is_some() {
+                self.translation_reload_reader_cache(cx);
+                return;
+            }
         }
         cx.notify();
     }
@@ -500,7 +534,7 @@ impl AppView {
                 if item.highlights.iter().any(|h| h.id == id) {
                     clip.hl_history.record(&item.highlights);
                     if let Some(hl) = item.highlights.iter_mut().find(|h| h.id == id) {
-                        hl.note = translation;
+                        hl.note = super::translation_helpers::append_note_text(&hl.note, &translation);
                     }
                     patched = Some((item.id.clone(), item.highlights.clone()));
                 }
@@ -520,8 +554,9 @@ impl AppView {
                 let color = clip.active_hl_color.clone();
                 let style = clip.active_hl_style;
                 clip.hl_history.record(&item.highlights);
+                let new_id = fullfold_core::highlight::new_highlight_id();
                 let hl = Highlight {
-                    id: fullfold_core::highlight::new_highlight_id(),
+                    id: new_id.clone(),
                     start: sel.start,
                     end: sel.end,
                     quote: sel.quote,
@@ -535,7 +570,7 @@ impl AppView {
                 item.highlights.push(hl);
                 item.highlights.sort_by_key(|h| h.start);
                 clip.pending_sel = None;
-                clip.active_hl_id = Some(item.highlights.last().map(|h| h.id.clone()).unwrap_or_default());
+                clip.active_hl_id = Some(new_id);
                 patched = Some((item.id.clone(), item.highlights.clone()));
             }
         }
@@ -553,240 +588,6 @@ impl AppView {
         self.translation_close_selection(window, cx);
     }
 
-    /// 后台翻译消息统一入口（由 `handle_msg` 分发）。
-    pub(crate) fn handle_translation_message(&mut self, msg: Msg, cx: &mut Context<Self>) {
-        match msg {
-            Msg::TranslationLoaded { key, result, .. } => {
-                if !self.translation_key_matches(&key) {
-                    return;
-                }
-                if let Ok(rows) = result {
-                    for row in rows {
-                        if row.item_kind == "title" || row.item_id == TITLE_BLOCK_ID {
-                            if !row.translated_text.trim().is_empty() {
-                                self.translation
-                                    .reader
-                                    .translations
-                                    .insert(TITLE_BLOCK_ID.to_string(), row.translated_text);
-                                self.translation.reader.has_any = true;
-                            }
-                        } else if !row.translated_text.trim().is_empty() {
-                            self.translation
-                                .reader
-                                .translations
-                                .insert(row.item_id, row.translated_text);
-                            self.translation.reader.has_any = true;
-                        }
-                    }
-                }
-                let auto = self.translation.reader.pending_auto_start;
-                self.translation.reader.pending_auto_start = false;
-                let missing = self.translation_missing_blocks();
-                if auto && missing {
-                    self.translation_start(false, cx);
-                } else {
-                    self.translation.reader.status = if self.translation.reader.has_translations() {
-                        if self.translation.reader.all_done() {
-                            TranslationStatus::Ready
-                        } else {
-                            TranslationStatus::Idle
-                        }
-                    } else {
-                        TranslationStatus::Idle
-                    };
-                    if self.translation.reader.has_translations() {
-                        self.translation_rebuild_display(cx);
-                    }
-                }
-                cx.notify();
-            }
-            Msg::TranslationBatch {
-                request_id,
-                key,
-                block_ids,
-                translations,
-                error,
-            } => {
-                if request_id != self.translation.reader.request_id
-                    || !self.translation_key_matches(&key)
-                {
-                    return;
-                }
-                match error {
-                    Some(err) => self.translation.reader.apply_batch_error(&block_ids, &err),
-                    None => self.translation.reader.apply_batch(&block_ids, &translations),
-                }
-                let total = self.translation.reader.total_batches.max(1);
-                self.translation.reader.status = TranslationStatus::Translating {
-                    done: self.translation.reader.done_batches,
-                    total,
-                };
-                self.translation_rebuild_display(cx);
-                cx.notify();
-            }
-            Msg::TranslationFinished {
-                request_id,
-                key,
-                result,
-            } => {
-                if request_id != self.translation.reader.request_id
-                    || !self.translation_key_matches(&key)
-                {
-                    return;
-                }
-                self.translation.reader.retranslating = false;
-                match result {
-                    Ok(summary) => self.apply_translation_finished(summary, cx),
-                    Err(err) => {
-                        self.translation.reader.status = TranslationStatus::Failed(err);
-                    }
-                }
-                self.translation_rebuild_display(cx);
-                cx.notify();
-            }
-            Msg::TranslationSelectionDone {
-                request_id,
-                clip_id,
-                result,
-            } => {
-                let current_clip = self.clip_reader.as_ref().map(|c| c.id.clone());
-                if request_id != self.translation.sel.request_id
-                    || current_clip.as_deref() != Some(clip_id.as_str())
-                {
-                    return;
-                }
-                let sel = &mut self.translation.sel;
-                sel.loading = false;
-                match result {
-                    Ok(value) => {
-                        sel.result = Some(value);
-                        sel.error = None;
-                    }
-                    Err(err) => {
-                        sel.error = Some(err);
-                        sel.result = None;
-                    }
-                }
-                cx.notify();
-            }
-            Msg::TranslationTestDone { request_id, result } => {
-                if request_id != self.translation.test.request_id {
-                    return;
-                }
-                self.translation.test.pending = false;
-                self.translation.test.result = Some(result);
-                cx.notify();
-            }
-            Msg::TranslationTitlesLoaded {
-                request_id,
-                target_lang,
-                titles,
-            } => {
-                if request_id != self.translation.titles_request_id {
-                    return;
-                }
-                self.translation.titles_pending = false;
-                if target_lang == self.settings.translation.target_lang_code() {
-                    self.translation.titles = titles;
-                    self.collection.layout_sig = (255, 0, 0, 0, false);
-                    cx.notify();
-                }
-            }
-            Msg::TranslationCacheInfo { request_id, result } => {
-                if request_id != self.translation.cache_request_id {
-                    return;
-                }
-                self.translation.cache_pending = false;
-                if let Ok(usage) = result {
-                    self.translation.cache_usage = Some(usage);
-                }
-                cx.notify();
-            }
-            Msg::TranslationCacheCleared { request_id, result } => {
-                if request_id != self.translation.cache_request_id {
-                    return;
-                }
-                match result {
-                    Ok(freed) => {
-                        self.translation.cache_usage = Some(0);
-                        self.translation.titles.clear();
-                        self.show_notice(
-                            crate::i18n::tf(
-                                "已清理译文缓存（释放 {size}）",
-                                &[("size", crate::state::translation::format_bytes(freed))],
-                            )
-                            .into(),
-                        );
-                    }
-                    Err(err) => self.show_notice(
-                        crate::i18n::tf("清理译文缓存失败：{err}", &[("err", err)]).into(),
-                    ),
-                }
-                cx.notify();
-            }
-            _ => {}
-        }
-    }
-
-    fn translation_missing_blocks(&self) -> bool {
-        let tr = &self.translation.reader;
-        tr.blocks
-            .iter()
-            .any(|b| b.translatable && !tr.translations.contains_key(&b.id))
-    }
-
-    fn apply_translation_finished(&mut self, summary: TranslationRunSummary, cx: &mut Context<Self>) {
-        let tr = &mut self.translation.reader;
-        tr.failed.clear();
-        for (ids, err) in &summary.failed_batches {
-            for id in ids {
-                if id != TITLE_BLOCK_ID {
-                    tr.failed.insert(id.clone(), err.clone());
-                }
-            }
-        }
-        tr.total_batches = summary.requests.max(tr.total_batches).max(1);
-        tr.done_batches = tr.total_batches;
-        tr.status = if tr.has_translations() {
-            TranslationStatus::Ready
-        } else if let Some((_, err)) = summary.failed_batches.first() {
-            TranslationStatus::Failed(err.clone())
-        } else {
-            TranslationStatus::Ready
-        };
-        if let Some(title) = summary.title_translation.clone() {
-            if let Some(clip_id) = tr.clip_id.clone() {
-                self.translation.titles.insert(clip_id, title);
-                self.collection.layout_sig = (255, 0, 0, 0, false);
-            }
-        }
-        let _ = cx;
-    }
-}
-
-/// 切换引擎时重载缓存并重置文章译文（供 `translation_select_engine` 使用）。
-impl crate::state::translation::TranslationState {
-    pub(crate) fn reload_for_engine(
-        &mut self,
-        settings: &TranslationSettings,
-        _cx: &mut Context<AppView>,
-        _send: impl FnMut(&mut AppView, TranslationKey, u64),
-    ) {
-        let tr = &mut self.reader;
-        if tr.clip_id.is_none() {
-            return;
-        }
-        tr.translations.clear();
-        tr.failed.clear();
-        tr.has_any = false;
-        tr.target_lang = settings.target_lang_code();
-        tr.engine_key = settings.engine_key();
-        tr.request_id = tr.request_id.wrapping_add(1);
-        tr.status = TranslationStatus::LoadingCache;
-        tr.pending_auto_start = true;
-        tr.done_batches = 0;
-        tr.total_batches = 0;
-    }
 }
 
 /// 预设切换时的默认填充（供设置页与测试复用）。

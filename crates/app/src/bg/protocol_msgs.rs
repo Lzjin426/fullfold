@@ -640,6 +640,7 @@ pub enum Msg {
     TranslationTitlesLoaded {
         request_id: u64,
         target_lang: String,
+        engine_key: String,
         titles: std::collections::HashMap<ItemId, String>,
     },
     /// 本地译文缓存占用。

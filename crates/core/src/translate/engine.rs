@@ -4,7 +4,9 @@
 //! - DeepL API：Free / Pro 官方接口；
 //! - AI 大模型：OpenAI 兼容 `/chat/completions`，7 家预设默认非思考极速模型。
 
-use std::time::Duration;
+use std::io::Read;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use super::pipeline::{TranslateError, TranslationProvider};
 use super::{
@@ -47,6 +49,8 @@ pub struct HttpProvider {
     endpoints: EngineEndpoints,
     connect_timeout: Duration,
     read_timeout: Duration,
+    /// 微软免费通道鉴权令牌缓存（约 8 分钟内跨批次复用，避免每批重复取令牌）。
+    ms_token: Mutex<Option<(String, Instant)>>,
 }
 
 impl HttpProvider {
@@ -67,6 +71,7 @@ impl HttpProvider {
             endpoints,
             connect_timeout: Duration::from_secs(10),
             read_timeout: Duration::from_secs(25),
+            ms_token: Mutex::new(None),
         }
     }
 
@@ -107,7 +112,14 @@ impl HttpProvider {
         }
     }
 
-    fn translate_microsoft(&self, texts: &[String]) -> Result<Vec<String>, TranslateError> {
+    fn microsoft_token(&self) -> Result<String, TranslateError> {
+        if let Ok(guard) = self.ms_token.lock() {
+            if let Some((token, fetched_at)) = guard.as_ref() {
+                if !token.is_empty() && fetched_at.elapsed() < Duration::from_secs(8 * 60) {
+                    return Ok(token.clone());
+                }
+            }
+        }
         let agent = self.agent(&self.endpoints.free_ms_auth);
         let auth_resp = agent
             .get(&self.endpoints.free_ms_auth)
@@ -119,6 +131,14 @@ impl HttpProvider {
         if token.is_empty() {
             return Err(TranslateError::Auth("微软翻译令牌为空".to_string()));
         }
+        if let Ok(mut guard) = self.ms_token.lock() {
+            *guard = Some((token.clone(), Instant::now()));
+        }
+        Ok(token)
+    }
+
+    fn translate_microsoft(&self, texts: &[String]) -> Result<Vec<String>, TranslateError> {
+        let token = self.microsoft_token()?;
         let to = microsoft_lang(&self.settings.target_lang_code());
         let url = format!(
             "{}?api-version=3.0&from=&to={}",
@@ -183,9 +203,8 @@ impl HttpProvider {
         for text in texts {
             serializer.append_pair("text", text);
         }
-        serializer
-            .append_pair("target_lang", target)
-            .append_pair("source_lang", "auto");
+        // 自动检测源语言：DeepL 协议要求省略 source_lang（传 auto 会被判无效语言）。
+        serializer.append_pair("target_lang", target);
         let body = serializer.finish();
         let agent = self.agent(url);
         let resp = agent
@@ -199,17 +218,18 @@ impl HttpProvider {
         parse_deepl_response(&raw, texts.len())
     }
 
-    fn translate_ai(&self, texts: &[String]) -> Result<Vec<String>, TranslateError> {
-        let preset = AiPreset::from_wire(&self.settings.ai_preset);
+    /// 校验 AI 端点（scheme http/https、内置服务商强制 https、本地/自定义例外）并返回 URL/模型/密钥。
+    fn ai_endpoint(&self, preset: AiPreset) -> Result<(String, String, String), TranslateError> {
         let base = self.settings.ai_base_url.trim().trim_end_matches('/');
         if base.is_empty() {
             return Err(TranslateError::Config("AI Base URL 为空".to_string()));
         }
-        let model = self.settings.ai_model.trim();
+        validate_ai_base_url(base, preset)?;
+        let model = self.settings.ai_model.trim().to_string();
         if model.is_empty() {
             return Err(TranslateError::Config("AI 模型名为空".to_string()));
         }
-        let key = self.secrets.ai_key(preset).trim();
+        let key = self.secrets.ai_key(preset).trim().to_string();
         if preset.needs_api_key() && key.is_empty() {
             return Err(TranslateError::Config(format!(
                 "尚未配置 {} API Key",
@@ -221,6 +241,12 @@ impl HttpProvider {
         } else {
             format!("{base}/chat/completions")
         };
+        Ok((url, model, key))
+    }
+
+    fn translate_ai(&self, texts: &[String]) -> Result<Vec<String>, TranslateError> {
+        let preset = AiPreset::from_wire(&self.settings.ai_preset);
+        let (url, model, key) = self.ai_endpoint(preset)?;
         let lang = target_lang_english_name(&self.settings.target_lang_code());
         let system = format!(
             "You are a fast translation engine. Translate each numbered input segment into {lang}. \
@@ -229,15 +255,7 @@ Return ONLY a JSON array of strings with exactly {} elements in the same order."
             texts.len()
         );
         let user = serde_json::to_string(texts).map_err(|e| TranslateError::Parse(e.to_string()))?;
-        let payload = serde_json::json!({
-            "model": model,
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": user}
-            ],
-            "temperature": 0.2,
-            "stream": false
-        });
+        let payload = ai_payload(preset, &model, &system, &user)?;
         let body = serde_json::to_string(&payload)
             .map_err(|e| TranslateError::Parse(e.to_string()))?;
         let agent = self.agent(&url);
@@ -262,15 +280,7 @@ Return ONLY a JSON array of strings with exactly {} elements in the same order."
         let target_lang = self.settings.target_lang_code();
         let preset = AiPreset::from_wire(&self.settings.ai_preset);
         if self.settings.engine_kind() == EngineKind::Ai {
-            let base = self.settings.ai_base_url.trim().trim_end_matches('/');
-            let model = self.settings.ai_model.trim();
-            let key = self.secrets.ai_key(preset).trim();
-            if !base.is_empty() && !model.is_empty() && (!preset.needs_api_key() || !key.is_empty()) {
-                let url = if base.ends_with("/chat/completions") {
-                    base.to_string()
-                } else {
-                    format!("{base}/chat/completions")
-                };
+            if let Ok((url, model, key)) = self.ai_endpoint(preset) {
                 let lang = target_lang_english_name(&target_lang);
                 let system = format!(
                     "You translate selected passages in context. Target language: {lang}. \
@@ -281,15 +291,7 @@ Answer directly without slow reasoning. Return ONLY a JSON object with keys \
                 let user = format!(
                     "Selected text:\n{text}\n\nSurrounding context:\n{context}"
                 );
-                let payload = serde_json::json!({
-                    "model": model,
-                    "messages": [
-                        {"role": "system", "content": system},
-                        {"role": "user", "content": user}
-                    ],
-                    "temperature": 0.2,
-                    "stream": false
-                });
+                let payload = ai_payload(preset, &model, &system, &user)?;
                 let body = serde_json::to_string(&payload)
                     .map_err(|e| TranslateError::Parse(e.to_string()))?;
                 let agent = self.agent(&url);
@@ -376,7 +378,7 @@ pub fn test_connection(
 fn map_transport_error(error: ureq::Error) -> TranslateError {
     match error {
         ureq::Error::Status(code, response) => {
-            let body = response.into_string().unwrap_or_default();
+            let body = read_body(response).unwrap_or_default();
             let snippet: String = body.chars().take(240).collect();
             if code == 401 || code == 403 {
                 TranslateError::Auth(format!("HTTP {code} {snippet}"))
@@ -390,10 +392,117 @@ fn map_transport_error(error: ureq::Error) -> TranslateError {
     }
 }
 
+/// 响应体上限：避免异常/恶意端点返回超大响应拖垮内存。
+const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+
 fn read_body(response: ureq::Response) -> Result<String, TranslateError> {
+    if let Some(len) = response
+        .header("Content-Length")
+        .and_then(|v| v.trim().parse::<u64>().ok())
+    {
+        if len > MAX_RESPONSE_BYTES as u64 {
+            return Err(TranslateError::Parse(format!(
+                "响应体过大（{len} 字节，上限 {MAX_RESPONSE_BYTES} 字节）"
+            )));
+        }
+    }
+    let mut bytes = Vec::new();
     response
-        .into_string()
-        .map_err(|e| TranslateError::Network(format!("读取响应失败：{e}")))
+        .into_reader()
+        .take(MAX_RESPONSE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| TranslateError::Network(format!("读取响应失败：{e}")))?;
+    if bytes.len() > MAX_RESPONSE_BYTES {
+        return Err(TranslateError::Parse(format!(
+            "响应体超过上限（{MAX_RESPONSE_BYTES} 字节）"
+        )));
+    }
+    String::from_utf8(bytes)
+        .map_err(|e| TranslateError::Parse(format!("响应不是有效 UTF-8：{e}")))
+}
+
+fn validate_ai_base_url(base: &str, preset: AiPreset) -> Result<(), TranslateError> {
+    let parsed = url::Url::parse(base)
+        .map_err(|e| TranslateError::Config(format!("AI Base URL 无效：{e}")))?;
+    match parsed.scheme() {
+        "https" => Ok(()),
+        "http" => {
+            let host = parsed.host_str().unwrap_or("");
+            let local = matches!(host, "127.0.0.1" | "localhost" | "::1" | "[::1]");
+            if local || matches!(preset, AiPreset::Ollama | AiPreset::Custom) {
+                Ok(())
+            } else {
+                Err(TranslateError::Config(
+                    "AI Base URL 必须使用 HTTPS（本地 Ollama 与自定义预设除外）".to_string(),
+                ))
+            }
+        }
+        other => Err(TranslateError::Config(format!(
+            "AI Base URL 不支持 {other} 协议（仅支持 http/https）"
+        ))),
+    }
+}
+
+fn looks_like_slow_thinking_model(model: &str) -> bool {
+    let m = model.trim().to_ascii_lowercase();
+    m.contains("reasoner")
+        || m.contains("thinking")
+        || m.contains("deepseek-r1")
+        || m.contains("qwq")
+        || m.starts_with("o1")
+        || m.starts_with("o3")
+        || m.starts_with("o4")
+        || m.starts_with("gpt-5")
+        || m.contains("gemini-2.5")
+}
+
+/// 构造 AI 请求体并按服务商强制关闭慢思考（不兼容关闭字段的预设拒绝思考模型）。
+fn ai_payload(
+    preset: AiPreset,
+    model: &str,
+    system: &str,
+    user: &str,
+) -> Result<serde_json::Value, TranslateError> {
+    let mut payload = serde_json::json!({
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user}
+        ],
+        "temperature": 0.2,
+        "stream": false
+    });
+    let Some(obj) = payload.as_object_mut() else {
+        return Ok(payload);
+    };
+    match preset {
+        AiPreset::DeepSeek => {
+            if looks_like_slow_thinking_model(model) {
+                return Err(TranslateError::Config(format!(
+                    "模型 {model} 为慢思考模型，请使用 deepseek-chat 等非思考极速模型"
+                )));
+            }
+            obj.insert("thinking".to_string(), serde_json::json!({"type": "disabled"}));
+        }
+        AiPreset::SiliconFlow => {
+            obj.insert("enable_thinking".to_string(), serde_json::json!(false));
+        }
+        AiPreset::Ollama => {
+            obj.insert("think".to_string(), serde_json::json!(false));
+            obj.insert("enable_thinking".to_string(), serde_json::json!(false));
+        }
+        AiPreset::OpenRouter => {
+            obj.insert("reasoning".to_string(), serde_json::json!({"enabled": false}));
+        }
+        AiPreset::OpenAi | AiPreset::Gemini | AiPreset::Custom => {
+            if looks_like_slow_thinking_model(model) {
+                return Err(TranslateError::Config(format!(
+                    "模型 {model} 为慢思考模型，请选择非思考极速模型"
+                )));
+            }
+        }
+    }
+    Ok(payload)
 }
 
 fn microsoft_lang(code: &str) -> &'static str {
