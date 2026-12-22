@@ -444,9 +444,9 @@ impl AppView {
                 request_id,
                 snapshot,
             ),
-            msg @ (Msg::StorageUsage { .. }
-            | Msg::StorageSafeCleanDone { .. }
-            | Msg::StorageReleaseDone { .. }) => self.handle_storage_message(msg, cx),
+            msg @ (Msg::StorageUsage { .. } | Msg::StorageSafeCleanDone { .. }) => {
+                self.handle_storage_message(msg, cx)
+            }
             msg @ (Msg::Opened(..)
             | Msg::Query { .. }
             | Msg::ExternalSearchResults { .. }

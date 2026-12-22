@@ -276,7 +276,7 @@ impl AppView {
             vec![size_row, div().child(labels_row)],
         );
 
-        // ---- 3. 磁盘空间（方案 A：构成明细 + 安全清理 + 释放本地视频 + 回收站） ----
+        // ---- 3. 磁盘空间（方案 A：构成明细 + 安全清理 + 回收站） ----
         let storage = self.storage_usage.clone();
         let breakdown_open = self.storage.breakdown_open;
         let clean_pending = self.storage.clean_pending();
@@ -438,51 +438,6 @@ impl AppView {
                     Some(clean_desc),
                     clean_btn,
                 ));
-
-                // ---- 释放本地视频（二次确认，仅网页剪藏下载的离线视频） ----
-                let release_count = r.releasable_videos.len();
-                let release_bytes = r.releasable_video_bytes();
-                let release_key = "set:store:release-videos";
-                let release_hover = self.hover_value(release_key);
-                let release_enabled = release_count > 0;
-                let mut release_btn = button_shell(
-                    &s,
-                    release_key,
-                    SettingsButtonKind::Secondary,
-                    release_hover,
-                    release_enabled,
-                )
-                .child(crate::i18n::t("释放本地视频"));
-                if release_enabled {
-                    release_btn = release_btn
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                            this.set_hover_target(release_key, if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.open_storage_release_confirm(cx);
-                        }));
-                }
-                let release_desc = if release_count > 0 {
-                    crate::i18n::tf(
-                        "可释放 {count} 个网页剪藏离线视频（{bytes}）；本地导入原片、实况伴生与共享引用受保护",
-                        &[
-                            ("count", release_count.to_string()),
-                            ("bytes", video_intake::bytes_label(release_bytes)),
-                        ],
-                    )
-                } else {
-                    crate::i18n::t(
-                        "仅网页剪藏下载的视频可释放；本地导入原片、实况伴生与共享引用受保护",
-                    )
-                    .to_string()
-                };
-                space_rows.push(setting_row(
-                    &s,
-                    crate::i18n::t("释放本地视频"),
-                    Some(release_desc),
-                    release_btn,
-                ));
             }
             _ => {
                 let text = if self.storage_pending {
@@ -611,22 +566,6 @@ impl AppView {
         let confirm_focused = confirm.confirm_focused;
 
         let (title, body, ok_label, busy_label) = match &confirm.kind {
-            StorageConfirmKind::ReleaseVideos { targets, bytes, .. } => {
-                let title = crate::i18n::t("释放本地视频？").to_string();
-                let body = crate::i18n::tf(
-                    "将释放 {count} 个网页剪藏下载的离线视频，共 {bytes}。条目、封面、正文、高亮、笔记与原链接会保留，仅删除本地视频文件，之后需重新联网下载才能离线播放。本地导入原片、实况伴生与共享引用不受影响。",
-                    &[
-                        ("count", targets.len().to_string()),
-                        ("bytes", video_intake::bytes_label(*bytes)),
-                    ],
-                );
-                (
-                    title,
-                    body,
-                    crate::i18n::t("释放本地视频").to_string(),
-                    crate::i18n::t("正在释放…").to_string(),
-                )
-            }
             StorageConfirmKind::EmptyTrash { snapshot, .. } => {
                 let title = crate::i18n::t("清空回收站？").to_string();
                 let body = match snapshot.as_ref() {

@@ -4,22 +4,10 @@ use super::*;
 use crate::api::{SafeCleanOutcome, TrashSnapshot};
 use std::sync::Arc;
 
-fn release_confirm() -> StorageConfirm {
-    StorageConfirm::release_videos(
-        7,
-        vec![VideoReleaseTarget {
-            item_id: "cap_01JTEST000000000000000001".to_string(),
-            video_id: "v1".to_string(),
-        }],
-        1024,
-    )
-}
-
 fn empty_trash_confirm(snapshot: Option<TrashSnapshot>) -> StorageConfirm {
     let mut confirm = StorageConfirm::empty_trash("lib_stamp".to_string(), 9);
-    if let StorageConfirmKind::EmptyTrash { snapshot: slot, .. } = &mut confirm.kind {
-        *slot = snapshot.map(Arc::new);
-    }
+    let StorageConfirmKind::EmptyTrash { snapshot: slot, .. } = &mut confirm.kind;
+    *slot = snapshot.map(Arc::new);
     confirm
 }
 
@@ -36,32 +24,32 @@ fn trash_snapshot(count: usize) -> TrashSnapshot {
 
 #[::core::prelude::v1::test]
 fn dangerous_confirm_defaults_to_cancel_and_enter_never_deletes() {
-    let release = release_confirm();
-    assert!(!release.confirm_focused, "危险确认默认聚焦取消");
-    assert!(release.can_confirm(), "已锁定目标集合时确认按钮可用");
+    let locked = empty_trash_confirm(Some(trash_snapshot(2)));
+    assert!(!locked.confirm_focused, "危险确认默认聚焦取消");
+    assert!(locked.can_confirm(), "已锁定目标集合时确认按钮可用");
     assert_eq!(
-        storage_confirm_key_action("enter", false, false, &release),
+        storage_confirm_key_action("enter", false, false, &locked),
         StorageConfirmKeyAction::Cancel
     );
     assert_eq!(
-        storage_confirm_key_action("space", false, false, &release),
+        storage_confirm_key_action("space", false, false, &locked),
         StorageConfirmKeyAction::Cancel
     );
     assert_eq!(
-        storage_confirm_key_action("escape", false, false, &release),
+        storage_confirm_key_action("escape", false, false, &locked),
         StorageConfirmKeyAction::Cancel
     );
     assert_eq!(
-        storage_confirm_key_action("tab", false, false, &release),
+        storage_confirm_key_action("tab", false, false, &locked),
         StorageConfirmKeyAction::ToggleFocus
     );
     assert_eq!(
-        storage_confirm_key_action("left", false, false, &release),
+        storage_confirm_key_action("left", false, false, &locked),
         StorageConfirmKeyAction::ToggleFocus
     );
 
     // 只有用户明确切到确认按钮后，Enter 才会执行。
-    let mut focused = release_confirm();
+    let mut focused = empty_trash_confirm(Some(trash_snapshot(2)));
     focused.confirm_focused = true;
     assert_eq!(
         storage_confirm_key_action("enter", false, false, &focused),
@@ -114,7 +102,7 @@ fn empty_trash_confirm_requires_locked_snapshot_before_confirming() {
 
 #[::core::prelude::v1::test]
 fn busy_confirm_swallows_escape_and_enter() {
-    let mut confirm = release_confirm();
+    let mut confirm = empty_trash_confirm(Some(trash_snapshot(2)));
     confirm.busy = true;
     confirm.confirm_focused = true;
     assert!(!confirm.can_confirm(), "在途时禁止重复执行");
@@ -205,7 +193,6 @@ fn storage_ui_never_wires_main_thumbnail_wipe_or_unsafe_delete() {
         "自动管理",
         "资料库记录",
         "安全清理",
-        "释放本地视频",
         "清空回收站",
         "独立统计，不计入上方总量",
         "部分目录未完全统计（已达扫描上限），以上数值为已扫描部分",
@@ -213,6 +200,11 @@ fn storage_ui_never_wires_main_thumbnail_wipe_or_unsafe_delete() {
     ] {
         assert!(settings_src.contains(needle), "设置页缺少：{needle}");
     }
-    // 明确不做方案 B「管理大文件」抽屉。
+    // 明确不做方案 B「管理大文件」抽屉，也不再提供「释放本地视频」入口。
     assert!(!settings_src.contains("管理大文件"));
+    assert!(!settings_src.contains("释放本地视频"));
+    assert!(!actions_src.contains("open_storage_release_confirm"));
+    assert!(!actions_src.contains("StorageReleaseVideos"));
+    let state_src = include_str!("../../src/state/storage.rs");
+    assert!(!state_src.contains("ReleaseVideos"));
 }
