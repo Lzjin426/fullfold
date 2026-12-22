@@ -147,7 +147,10 @@ describe('X 剪藏质量：长串与截断', () => {
     expect(article.xMeta?.notice).toContain('30 条上限');
     expect(article.xMeta?.notice).toContain('前 30 条');
 
-    expect(article.markdown.startsWith('**1 / 30**')).toBe(true);
+    // 元信息行位于标题下方（Markdown 顶部），序号正文紧随其后。
+    const metaAt = article.markdown.indexOf('作者：Alice (@alice)');
+    expect(metaAt).toBeGreaterThanOrEqual(0);
+    expect(article.markdown.indexOf('**1 / 30**')).toBeGreaterThan(metaAt);
     expect(article.markdown).toContain('**30 / 30**');
     expect(article.markdown.split('\n\n---\n\n')).toHaveLength(X_THREAD_MAX);
     expectOrder(article.markdown, [
@@ -304,7 +307,12 @@ describe('X 剪藏质量：长文章', () => {
     expect(article.xMeta).toMatchObject({ kind: 'article', count: 1, truncated: false });
 
     const markdown = article.markdown;
-    expect(markdown.startsWith(`![](${X_ARTICLE_COVER})`)).toBe(true);
+    // 元信息行位于标题下方，封面与正文紧随其后。
+    const metaAt = markdown.indexOf('作者：Alice (@alice)');
+    const coverAt = markdown.indexOf(`![](${X_ARTICLE_COVER})`);
+    expect(metaAt).toBeGreaterThanOrEqual(0);
+    expect(coverAt).toBeGreaterThan(metaAt);
+    expect(coverAt).toBeLessThan(markdown.indexOf('开篇段落：把长文章完整收进本地。'));
     expect(markdownImageTargets(markdown)).toEqual([
       X_ARTICLE_COVER,
       ...X_ARTICLE_IMAGES,

@@ -55,6 +55,8 @@ import { LAZY_IMAGE_ATTRS } from './lazyAttrs';
 import { platformFromUrl } from './video';
 import { buildSnapshotDocument } from './snapshot';
 import { warmPageForSnapshot } from './snapshotSweep';
+import { extractArticleMeta, mergeArticleMeta, type ArticleMeta } from './articleMeta';
+import { applyArticleMeta, enhanceSnapshotHtml } from './articleMetaFormat';
 import { findAdapter } from './sites/registry';
 import { hasPendingZhihuMath } from './sites/zhihu';
 import {
@@ -815,7 +817,10 @@ function attachXSnapshot(
       truncated: article.xMeta?.truncated ?? false,
     });
     if (snapshot) {
-      attachSnapshotDocument(article, snapshot.html, snapshot.images, snapshot.backgroundImages);
+      attachSnapshotDocument(article, snapshot.html, snapshot.images, snapshot.backgroundImages, {
+        includeMeta: false,
+        includeTags: false,
+      });
     }
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
@@ -1445,7 +1450,19 @@ function extractFromPreparedDocument(
   heroImage?: BgImagePromotion | null,
   videos?: readonly InlineVideoCandidate[],
 ): ArticleExtraction {
-  const result = runDefuddleOnDocument(preparedDoc, pageUrl, pageTitle, replacements, heroImage, videos);
+  const pageMeta = extractArticleMeta(liveDoc, {
+    title: pageTitle,
+    site: hostnameOf(pageUrl),
+  });
+  const result = runDefuddleOnDocument(
+    preparedDoc,
+    pageUrl,
+    pageTitle,
+    replacements,
+    heroImage,
+    videos,
+    pageMeta,
+  );
   if (result.ok) {
     applyOriginalImageFallbacks(
       result.article,
@@ -1495,8 +1512,12 @@ export async function extractArticleFromHtml(
     // 先记下原始文档的元素候选（链接原图 / srcset 全列表），再补水懒加载并清掉
     // 冲突的 srcset，保证正文主图与降级候选来自同一套共享规则。
     const records = collectDocumentImageCandidates(doc, pageUrl);
+    const pageMeta = extractArticleMeta(doc, {
+      title: pageTitle,
+      site: hostnameOf(pageUrl),
+    });
     hydrateLazyImagesInRoot(doc, pageUrl);
-    const result = runDefuddleOnDocument(doc, pageUrl, pageTitle);
+    const result = runDefuddleOnDocument(doc, pageUrl, pageTitle, undefined, null, [], pageMeta);
     if (result.ok) {
       applyOriginalImageFallbacks(result.article, records, pageUrl);
       attachTemplate(result.article, doc, pageUrl);
@@ -1555,9 +1576,14 @@ export function attachSnapshotDocument(
   html: string,
   images: string[],
   backgroundImages: string[] = [],
+  options: { includeMeta?: boolean; includeTags?: boolean } = {},
 ): ExtractedArticle {
   if (!html || !html.trim()) return article;
-  article.snapshotHtml = html;
+  article.snapshotHtml = enhanceSnapshotHtml(html, article.markdown, {
+    includeMeta: options.includeMeta !== false,
+    includeTags: options.includeTags !== false,
+    existingTagSelector: '.note-tags',
+  });
   const merged: string[] = [];
   const mergedBackground: string[] = [];
   const accepted = (url: string): boolean =>
@@ -1803,6 +1829,7 @@ function runDefuddleOnDocument(
   replacements?: ReadonlyMap<string, string>,
   pageHeroImage?: BgImagePromotion | null,
   videoCandidates: readonly InlineVideoCandidate[] = [],
+  pageMeta: ArticleMeta | null = null,
 ): ArticleExtraction {
   // 在 Defuddle 之前解析文档基准 URL 并采集 <main> 内紧跟主 </article> 的文末相关推荐/延伸阅读块，
   // 避免 Defuddle 只保留 <article> 时遗漏 “You might also enjoy / 您可能也会喜欢” 等延伸阅读列表。
@@ -1910,10 +1937,28 @@ function runDefuddleOnDocument(
     videos.find((video) => video.poster)?.poster ??
     null;
 
+  const baseMeta = metadataFromDefuddle(result, pageUrl, pageTitle);
+  let author = baseMeta.author;
+  let publishedAt = baseMeta.published_at;
+  if (pageMeta) {
+    const merged = mergeArticleMeta(pageMeta, {
+      author: baseMeta.author,
+      publishedAt: baseMeta.published_at,
+    });
+    const holder = { markdown, text };
+    applyArticleMeta(holder, merged, { metaPosition: 'after-heading' });
+    markdown = holder.markdown;
+    text = holder.text;
+    if (merged.authors.length > 0) author = merged.authors.join('、');
+    if (merged.publishedAt) publishedAt = merged.publishedAt;
+  }
+
   return {
     ok: true,
     article: {
-      ...metadataFromDefuddle(result, pageUrl, pageTitle),
+      ...baseMeta,
+      author,
+      published_at: publishedAt,
       excerpt: clean(result.description),
       cover,
       markdown,

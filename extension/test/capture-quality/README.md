@@ -1,12 +1,12 @@
 # 剪藏质量离线样本库（X / 小红书 / 多站点 / 首批 17 站与特殊工况，含 main 第二批合并回归）
 
-基线：`bfdab58`（2026-12-18 首阶段 X / 小红书）。2026-12-23 扩展首批 17 个公开站点（4 大类）与特殊工况，并合入 `origin/main` 第二批站点（`github.ts`/`githubUrl.ts` 统一 GitHub 适配器、知乎页内按钮、Pinterest 等）。覆盖 Fullfold 浏览器扩展的 X、小红书、少数派、掘金、CSDN、B 站（视频与 opus）、Unsplash、微博、知乎、微信公众号、YouTube 通用路径，以及 data.nlr.gov、arXiv（`/abs/` 与 `/html/`）、Nature、维基百科、GitHub（复用 main `githubSiteAdapter`）、MDN、Substack、Medium、21st.dev。样本均为合成、去隐私化最小 DOM / 主世界状态；离线自动检查在 jsdom 中运行，真扩展入口联调在隔离 headless Chromium 中经本地样本服务器进入隔离桥与临时图库，网页快照布局对照在 headless Chromium 中同视口比较原页与快照。三条验证线及独立布局门禁都不访问真实站点、不读取真实账户、不把截图或私人数据写入 git。
+基线：`bfdab58`（2026-12-18 首阶段 X / 小红书）。2026-12-23 扩展首批 17 个公开站点（4 大类）与特殊工况，并合入 `origin/main` 第二批站点与最新提取元数据改动（`github.ts`/`githubUrl.ts` 统一 GitHub 适配器、知乎页内按钮、Pinterest、关键词/话题/作者/引用与阅读器信息样式）。覆盖 Fullfold 浏览器扩展的 X、小红书、少数派、掘金、CSDN、B 站（视频与 opus）、Unsplash、微博、知乎、微信公众号、YouTube 通用路径，以及 data.nlr.gov、arXiv（`/abs/` 与 `/html/`）、Nature、维基百科、GitHub（复用 main `githubSiteAdapter`）、MDN、Substack、Medium、21st.dev。样本均为合成、去隐私化最小 DOM / 主世界状态；离线自动检查在 jsdom 中运行，真扩展入口联调在隔离 headless Chromium 中经本地样本服务器进入隔离桥与临时图库，网页快照布局对照在 headless Chromium 中同视口比较原页与快照。三条验证线及独立布局门禁都不访问真实站点、不读取真实账户、不把截图或私人数据写入 git。
 
 ## 三条验证线与快照布局硬门禁
 
 | 验证线 | 含义 | 入口 | 当前状态（2026-12-23） |
 |---|---|---|---|
-| 离线自动检查 | 合成最小样本 + Vitest 断言，覆盖正文、作者、媒体顺序、快照、特殊工况与载荷 | `./test/capture-quality/run.sh`（等价 `./node_modules/.bin/vitest run test/capture-quality`，随 `npm test` / `check.py --dev` 运行） | 8 文件 / 54 用例全通过；`vitest run --maxWorkers=4` 全量 86 文件通过、1 文件跳过（989 用例通过、1 跳过） |
+| 离线自动检查 | 合成最小样本 + Vitest 断言，覆盖正文、作者、媒体顺序、快照、特殊工况与载荷 | `./test/capture-quality/run.sh`（等价 `./node_modules/.bin/vitest run test/capture-quality`，随 `npm test` / `check.py --dev` 运行） | 8 文件 / 54 用例全通过；`vitest run --maxWorkers=4` 全量 88 文件通过、1 文件跳过（1009 用例通过、1 跳过） |
 | 网页快照布局硬门禁（独立脚本） | headless Chromium 同视口比较「原网页 vs 网页快照」的 `body` 宽度、主容器宽度/居中偏移，并校验 print 样式不泄漏到屏幕态 | `node test/capture-quality/snapshot-layout.mjs`（需 Node.js ≥ 22 内置 WebSocket；本机 Windows Chrome 已实跑 3/3；不随 `--dev` 默认运行） | 3/3 通过，Δbody/Δmain/Δcenter 均为 0px；无浏览器/缺 Node 条件时退出码 2；启动失败与 `finally` 清理浏览器子进程 |
 | 真扩展入口本地样本链路 | 当前工作树真实扩展构建 + popup 主按钮 + 后台保存任务 + 隔离桥与临时图库；页面与图片由本地服务器提供 | `node --experimental-strip-types extension/test/capture-quality/real-entry.e2e.mjs`（macOS `sandbox-exec` 隔离路径，在仓库根执行） | 2026-12-20 基线 10/10 通过；本轮未改 X / 小红书提取且 Windows 主机无 `sandbox-exec` / 未构建 dist 与桥，未重跑，**不是实网核对** |
 | 实网核对 | 真站样本；必须先在授权清单登记授权与隐私复核，单独执行 | `real-network-authorized.json`（离线测试不读取、不执行） | `enabled: false`、`samples: []`，已执行 0 个；清单仅保留 `pendingMinimalSamples` |

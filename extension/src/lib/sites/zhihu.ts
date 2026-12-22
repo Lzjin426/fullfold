@@ -14,6 +14,8 @@ import { t, tf } from '../i18n';
  */
 import Defuddle from 'defuddle/full';
 import type { ArticleExtraction, ExtractedArticle } from '../article';
+import { extractArticleMeta } from '../articleMeta';
+import { applyArticleMeta } from '../articleMetaFormat';
 import type { CollectedPageImage } from '../collect';
 import { attachSiteSnapshot } from './socialSnapshot';
 import { buildZhihuSnapshotDocument } from './zhihuSnapshot';
@@ -816,14 +818,6 @@ function plainMarkdown(content: ZhihuContent): string {
   return parts.join('\n').trim();
 }
 
-function zhihuMetaMarkdown(content: ZhihuContent): string {
-  const lines: string[] = [];
-  if (content.author) lines.push(`> 作者：${content.author}`);
-  if (content.columnName) lines.push(`> 专栏：${content.columnName}`);
-  if (content.topics.length > 0) lines.push(`> 话题：${content.topics.join('、')}`);
-  return lines.join('\n');
-}
-
 export function renderZhihuArticle(
   doc: Document,
   pageUrl: string,
@@ -833,12 +827,10 @@ export function renderZhihuArticle(
   const built = defuddleContent(doc, base, content);
   let markdown = built.markdown;
   if (!markdown) markdown = plainMarkdown(content);
-  const meta = zhihuMetaMarkdown(content);
-  if (meta) markdown = [meta, markdown].filter(Boolean).join('\n\n');
   const text = markdown.replace(/!\[[^\]]*\]\([^)]*\)/g, ' ').replace(/[#>*_`]/g, ' ').replace(/\s+/g, ' ').trim();
   const publishedAt =
     content.kind === 'column' ? content.publishedAt : content.answers[0]?.publishedAt ?? null;
-  return {
+  const article: ExtractedArticle = {
     title: content.title || t('知乎'),
     author: content.author,
     ...(content.authorAvatarUrl ? { authorAvatarUrl: content.authorAvatarUrl } : {}),
@@ -853,6 +845,25 @@ export function renderZhihuArticle(
     wordCount: markdown.length,
     sourceUrl: cleanZhihuUrl(pageUrl),
   };
+  // 作者 / 专栏 / 话题全部复用 parseZhihuContent 中 zhihuTopics 等单一真相源，
+  // 只经 applyArticleMeta 落盘一次：标题下轻元信息行 + 文末 #话题。
+  const standardMeta = extractArticleMeta(doc, {
+    title: content.title,
+    site: 'zhihu.com',
+    author: content.author,
+    publishedAt,
+    columnName: content.columnName,
+    topics: content.topics,
+    includeKeywords: false,
+    includeCitation: false,
+    includeRelTags: false,
+  });
+  applyArticleMeta(article, standardMeta, {
+    metaPosition: 'after-heading',
+    includeKeywords: false,
+    includeCitation: false,
+  });
+  return article;
 }
 
 function collectZhihuImageUrls(doc: Document, pageUrl: string, content: ZhihuContent): string[] {

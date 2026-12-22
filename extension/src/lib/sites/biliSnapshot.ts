@@ -73,6 +73,8 @@ export const BILI_SNAPSHOT_NOISE = [
   '.bili-dyn-up-list',
   '.bili-dyn-my-info',
   '.bili-dyn-topic-panel',
+  // 话题改由文末微胶囊统一呈现，避免原页话题块与注入胶囊重复。
+  '.opus-module-topic',
   '.bili-dyn-item__footer',
   '.side-toolbar',
   '.bili-opus-view__right',

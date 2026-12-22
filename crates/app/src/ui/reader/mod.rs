@@ -604,6 +604,7 @@ pub(crate) use image_corners::*;
 mod image_resize;
 pub(crate) mod hidden_blocks;
 mod reader_style;
+mod source_info;
 mod reader_typography;
 mod article_head;
 pub(crate) mod head_block;

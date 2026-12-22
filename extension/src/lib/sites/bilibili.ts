@@ -5,6 +5,8 @@ import { t, tf } from '../i18n';
  * 正文原位输出 `<video data-ff-id>` + 简介，绝不落入通用 Defuddle 抓出一堆脏导航。
  */
 import type { ArticleExtraction, ExtractedArticle } from '../article';
+import { extractArticleMeta } from '../articleMeta';
+import { applyArticleMeta } from '../articleMetaFormat';
 import type { CollectedPageImage } from '../collect';
 import type { ExtractedVideo } from '../inlineVideo';
 import { isHttpMediaUrl, videoTag } from '../inlineVideo';
@@ -158,6 +160,31 @@ const BILI_EXCLUDED =
   'bili-comments, .comment, .comment-wrapper, #comment, #commentapp, .rec-list, .recommend-list-v1, ' +
   // 专栏浮动目录不是正文：即使新布局把它塞进正文容器，也不能进入纯净阅读。
   '.opus-toc, .opus-toc--expanded, .opus-toc__panel';
+
+/** 话题标签：opus 的 `.opus-module-topic`、专栏/视频标签链接；逐链接优先，容器纯文本兜底。 */
+function biliTopics(doc: Document): string[] {
+  const out: string[] = [];
+  const push = (raw: string): void => {
+    const text = raw.replace(/^#+/, '').replace(/#+$/, '').trim();
+    if (!text || text.length > 60) return;
+    for (const part of text.split(/\s*#\s*|\s*·\s*/)) {
+      const value = part.trim();
+      if (value) out.push(value);
+    }
+  };
+  for (const anchor of Array.from(
+    doc.querySelectorAll('.opus-module-topic a, .tag-link, .video-tag a, .tag-list a'),
+  )) {
+    if (anchor.closest(BILI_EXCLUDED)) continue;
+    push(textOf(anchor));
+  }
+  for (const el of Array.from(doc.querySelectorAll('.opus-module-topic, .video-tag'))) {
+    if (el.closest(BILI_EXCLUDED)) continue;
+    if (el.querySelector('a')) continue;
+    push(textOf(el));
+  }
+  return out;
+}
 
 /** 按选择器优先级逐个查询：querySelector 逗号列表会按文档顺序命中，祖先外壳会抢先。 */
 function firstInPriority(doc: Document, selectors: string[]): Element | null {
@@ -434,7 +461,7 @@ function renderVideoPage(
   };
   const markdown = [videoTag({ id: 'v1', poster }), desc].filter(Boolean).join('\n\n').trim();
   const authorAvatarUrl = biliAuthorAvatar(doc);
-  return {
+  const article: ExtractedArticle = {
     title: title || t('哔哩哔哩视频'),
     author,
     ...(authorAvatarUrl ? { authorAvatarUrl } : {}),
@@ -450,6 +477,22 @@ function renderVideoPage(
     wordCount: markdown.length,
     sourceUrl: cleanVideoCanonical(url),
   };
+  const meta = extractArticleMeta(doc, {
+    title: article.title,
+    site: 'bilibili.com',
+    author,
+    publishedAt,
+    includeKeywords: false,
+    includeCitation: false,
+    includeRelTags: false,
+    topicSource: biliTopics,
+  });
+  applyArticleMeta(article, meta, {
+    metaPosition: 'prepend',
+    includeKeywords: false,
+    includeCitation: false,
+  });
+  return article;
 }
 
 function renderArticlePage(
@@ -467,11 +510,12 @@ function renderArticlePage(
   if (!markdown) return null;
   const excerpt = markdown.replace(/!\[[^\]]*\]\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
   const authorAvatarUrl = biliAuthorAvatar(doc);
-  return {
+  const publishedAt = biliPublishedAt(doc, mainWorld);
+  const article: ExtractedArticle = {
     title,
     author,
     ...(authorAvatarUrl ? { authorAvatarUrl } : {}),
-    published_at: biliPublishedAt(doc, mainWorld),
+    published_at: publishedAt,
     excerpt: excerpt.slice(0, 120) || null,
     site: 'bilibili.com',
     cover: images[0] ?? null,
@@ -482,6 +526,22 @@ function renderArticlePage(
     wordCount: markdown.length,
     sourceUrl: cleanCanonical(url),
   };
+  const meta = extractArticleMeta(doc, {
+    title,
+    site: 'bilibili.com',
+    author,
+    publishedAt,
+    includeKeywords: false,
+    includeCitation: false,
+    includeRelTags: false,
+    topicSource: biliTopics,
+  });
+  applyArticleMeta(article, meta, {
+    metaPosition: 'prepend',
+    includeKeywords: false,
+    includeCitation: false,
+  });
+  return article;
 }
 
 export function renderBiliArticle(

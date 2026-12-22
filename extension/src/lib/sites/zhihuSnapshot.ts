@@ -112,9 +112,10 @@ export function buildZhihuSnapshotDocument(
   }
   if (blocks.length === 0) return null;
 
+  // 话题统一交给快照尾部 #话题 微胶囊（由最终 Markdown 注入），这里只留专栏名，
+  // 避免同一份话题在快照头部与尾部重复出现。
   const metaParts: string[] = [];
   if (content.columnName) metaParts.push(`专栏：${content.columnName}`);
-  if (content.topics.length > 0) metaParts.push(`话题：${content.topics.join('、')}`);
   const metaHtml =
     metaParts.length > 0
       ? `<p class="fullfold-zhihu-meta">${escapeSnapshotHtml(metaParts.join(' · '))}</p>`

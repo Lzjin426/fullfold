@@ -37,6 +37,14 @@ const sspaiConfig: ArticleSiteConfig = {
     '.author-avatar img',
   ],
   dateFromDoc: jsonLdPublishedDate,
+  topicSelectors: [
+    '.article__main__tag',
+    '.article__main__tags a',
+    '.article__tags a',
+    '.article-header-tags a',
+    '.tag-list a',
+    'a[rel~="tag"]',
+  ],
   imageSources: ['src', 'data-original'],
   cleanContent: (root) => {
     removeSnapshotNodes(root, ['.article__update__wrapper', '.article__main__header']);
@@ -47,6 +55,9 @@ const sspaiConfig: ArticleSiteConfig = {
     '[style*="cdn-static.sspai.com"]',
     '.ss__custom__header__wrapper',
     '.ss__custom__footer__wrapper',
+    '.article__main__tags',
+    '.article__main__tag',
+    '.article__tags',
     '.app_toolbar',
     '.article__bar__wrapper',
     '.article__bar__actions',
