@@ -321,7 +321,25 @@ function elementBackgroundUrls(el: Element, base: string): string[] {
   return urls;
 }
 
+function mediaTextOf(media: MediaList | string | null | undefined): string {
+  const text = typeof media === 'string' ? media : (media?.mediaText ?? '');
+  return text.trim();
+}
+
+/** 空、`all`、`screen` 对屏幕无条件生效；其余（含 `print`、条件查询）必须进 `@media`。 */
+function isUnconditionalMedia(mediaText: string): boolean {
+  const normalized = mediaText.trim().toLowerCase();
+  return normalized === '' || normalized === 'all' || normalized === 'screen';
+}
+
+function wrapMedia(mediaText: string, css: string): string {
+  if (!css.trim()) return '';
+  if (isUnconditionalMedia(mediaText)) return css;
+  return `@media ${mediaText} {\n${css}\n}`;
+}
+
 function rulesOf(sheet: CSSStyleSheet, base: string, depth: number): string | null {
+  if (sheet.disabled === true) return '';
   let rules: CSSRuleList;
   try {
     rules = sheet.cssRules;
@@ -332,11 +350,14 @@ function rulesOf(sheet: CSSStyleSheet, base: string, depth: number): string | nu
   const parts: string[] = [];
   for (const rule of Array.from(rules)) {
     if (rule.type === CSSRule.IMPORT_RULE && depth < 4) {
-      const imported = (rule as CSSImportRule).styleSheet;
+      const importRule = rule as CSSImportRule;
+      const imported = importRule.styleSheet;
       if (imported) {
         const inner = rulesOf(imported, imported.href || base, depth + 1);
         if (inner !== null) {
-          parts.push(inner);
+          // 导入规则自己的媒体条件与导入样式表自身的 media 都要保留。
+          const wrapped = wrapMedia(mediaTextOf(importRule.media), inner);
+          if (wrapped) parts.push(wrapped);
           continue;
         }
       }
@@ -351,7 +372,7 @@ function rulesOf(sheet: CSSStyleSheet, base: string, depth: number): string | nu
     if (/@font-face/i.test(text) && text.length > 2048 && /data:/i.test(text)) continue;
     parts.push(rewriteCssUrls(text, base));
   }
-  return parts.join('\n');
+  return wrapMedia(mediaTextOf(sheet.media), parts.join('\n'));
 }
 
 /**
@@ -486,7 +507,8 @@ export function buildSnapshotDocument(
   // 避免未使用的图标雪碧图挤占 500 张名额。
   const cssBackgroundImages: string[] = [];
   const bundledHrefs = new Set<string>();
-  let readableInlineSheets = 0;
+  const bundledInlineNodes = new Set<Node>();
+  let unattributedInlineSheets = 0;
   const pushCss = (text: string): void => {
     const trimmed = text.trim();
     if (!trimmed || cssSeen.has(trimmed)) return;
@@ -502,6 +524,8 @@ export function buildSnapshotDocument(
     }
   };
   for (const sheet of Array.from(doc.styleSheets)) {
+    // 禁用样式表不参与渲染：不合并、不记入任何“已打包”计数，克隆节点原样保留。
+    if (sheet.disabled === true) continue;
     const text = rulesOf(sheet, sheet.href || base, 0);
     if (text === null) {
       if (sheet.href) blockedStylesheets.push(sheet.href);
@@ -512,8 +536,10 @@ export function buildSnapshotDocument(
       // 空规则表可能只是「还没加载完」：留在 <link> 里当在线回退，
       // 否则离线快照会连带丢失整张样式表。
       if (readable) bundledHrefs.add(sheet.href);
+    } else if (sheet.ownerNode) {
+      bundledInlineNodes.add(sheet.ownerNode);
     } else {
-      readableInlineSheets += 1;
+      unattributedInlineSheets += 1;
     }
     pushCss(text);
   }
@@ -525,11 +551,26 @@ export function buildSnapshotDocument(
   }
 
   const cloneHead = clone.head ?? clone.querySelector('head');
-  // 已打包的内联样式从克隆里移除，避免重复；jsdom 等环境下无法按节点身份匹配，
-  // 因此按「可读内联样式表数量」顺序消费 `<style>` 节点。
-  let inlineBudget = readableInlineSheets;
-  for (const node of Array.from(clone.querySelectorAll('style'))) {
-    if (inlineBudget > 0) {
+  // 已打包的内联样式从克隆里移除，避免重复。按活页面节点身份精确匹配，
+  // 避免被跳过的 disabled <style> 被按顺序误删；缺失 ownerNode 的引擎/测试替身
+  // 退回按「可读内联样式表数量」顺序消费。限定在克隆建立时的子树内精确移除，
+  // 同时兼容组合式快照（未建立 liveByClone 时按文档顺序对齐）。
+  const cloneStyles = Array.from(clone.querySelectorAll('style'));
+  const liveStyles = Array.from(doc.querySelectorAll('style')).filter(
+    (el) => !el.closest(`[${SWEEP_OVERLAY_ATTR}]`),
+  );
+  const alignedStyles = cloneStyles.length === liveStyles.length;
+  let inlineBudget = unattributedInlineSheets;
+  for (let i = 0; i < cloneStyles.length; i += 1) {
+    const node = cloneStyles[i];
+    const live = liveByClone.get(node) ?? (alignedStyles ? liveStyles[i] : undefined);
+    if (live && bundledInlineNodes.has(live)) {
+      node.remove();
+      continue;
+    }
+    // 样式表缺少 ownerNode（旧引擎/测试替身）时无法按身份匹配，退回按数量顺序
+    // 消费；disabled 样式不消费，避免误删被跳过的禁用样式表。
+    if (inlineBudget > 0 && !(live && (live as HTMLStyleElement).sheet?.disabled)) {
       node.remove();
       inlineBudget -= 1;
     }
