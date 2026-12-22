@@ -302,6 +302,8 @@ pub(crate) struct ImageViewerState {
     /// 处于「适应」基准态：视口变化时保持适应并居中。
     pub fit_locked: bool,
     pub gesture: GestureState,
+    /// 透明图预览「切反色底」会话状态（默认跟随主题；切图/重开查看器复位）。
+    pub checkerboard: crate::ui::checkerboard::CheckerboardToggle,
     /// 画布实测矩形回写槽（canvas prepaint 写入）。
     pub bounds: Rc<Cell<Option<ViewerRect>>>,
 }
@@ -315,6 +317,7 @@ impl ImageViewerState {
             dragged: false,
             fit_locked: true,
             gesture: GestureState::default(),
+            checkerboard: Default::default(),
             bounds: Rc::new(Cell::new(None)),
         }
     }
@@ -325,6 +328,17 @@ impl ImageViewerState {
         self.drag = None;
         self.dragged = false;
         self.fit_locked = true;
+        self.checkerboard.reset();
+    }
+
+    /// 当前透明图预览是否使用深色棋盘格（默认跟随应用主题，点击「切反色底」后反转）。
+    pub(crate) fn checkerboard_is_dark(&self, theme_is_dark: bool) -> bool {
+        self.checkerboard.scheme_is_dark(theme_is_dark)
+    }
+
+    /// 「切反色底」：在浅色清透棋盘格与深色低对比棋盘格之间切换。
+    pub(crate) fn toggle_checkerboard(&mut self) {
+        self.checkerboard.toggle();
     }
 
     /// 切图复位（`preview_step`）：清空缩放/平移/拖拽，但保留进行中的 GestureState

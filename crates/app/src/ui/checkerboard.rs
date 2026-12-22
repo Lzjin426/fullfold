@@ -1,11 +1,44 @@
-//! 透明图预览棋盘格共享绘制原语：低对比柔和棋盘格 + 圆角安全裁切。
+//! 透明图预览棋盘格共享原语：方案 A 锁定配色、圆角安全裁切与「切反色底」状态机。
 
 use gpui_kit::*;
 
-/// 透明图预览专属低对比柔和棋盘格衬底：铺满父容器并裁圆角，垫在透明图像层之后。
-/// 仅由详情 / 快看 / 独立对照窗的图像区域调用，网格卡片使用 `palette::thumb_grid_surface`。
-pub(crate) fn checkerboard_backdrop(is_dark: bool, radius: f32) -> AnyElement {
-    let (base, alt) = crate::palette::checkerboard_colors(is_dark);
+/// 透明图「切反色底」会话状态：默认跟随应用主题，点击一次反转，再点切回。
+/// 切换图片（`reset_for_step`）与重开/关闭查看器（`reset_all` / 新建状态）都复位到默认。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CheckerboardToggle {
+    inverted: bool,
+}
+
+impl CheckerboardToggle {
+    pub(crate) fn is_inverted(self) -> bool {
+        self.inverted
+    }
+
+    pub(crate) fn toggle(&mut self) {
+        self.inverted = !self.inverted;
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.inverted = false;
+    }
+
+    /// 当前生效的棋盘格方案是否取深色：默认跟随主题，反色后取反。
+    pub(crate) fn scheme_is_dark(self, theme_is_dark: bool) -> bool {
+        theme_is_dark ^ self.inverted
+    }
+}
+
+/// 「切反色底」按钮仅在当前查看的是透明图时出现。
+pub(crate) fn checkerboard_toggle_visible(image_transparent: bool) -> bool {
+    image_transparent
+}
+
+/// 透明图预览棋盘格衬底：铺满父容器并裁圆角，垫在透明图像层之后。
+/// 仅由详情 / 快看 / 独立对照窗（及单图灯箱）的图像区域调用；
+/// 网格卡片使用 `palette::thumb_grid_surface` 与 `thumb_grid_border`。
+/// `scheme_is_dark` 为当前生效的棋盘格方案（应用主题经 `CheckerboardToggle` 反色后）。
+pub(crate) fn checkerboard_backdrop(scheme_is_dark: bool, radius: f32) -> AnyElement {
+    let scheme = crate::palette::checkerboard_scheme(scheme_is_dark);
     let cell = crate::palette::CHECKERBOARD_CELL_PX;
     div()
         .absolute()
@@ -15,7 +48,7 @@ pub(crate) fn checkerboard_backdrop(is_dark: bool, radius: f32) -> AnyElement {
             canvas(
                 |_, _, _| (),
                 move |bounds, _, window, _| {
-                    paint_checkerboard(bounds, window, base, alt, cell, radius);
+                    paint_checkerboard(bounds, window, scheme.base, scheme.alt, cell, radius);
                 },
             )
             .absolute()
