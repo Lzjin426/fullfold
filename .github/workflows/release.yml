@@ -96,6 +96,83 @@ jobs:
       - name: Release verify rules
         run: python3 scripts/release_verify.py --self-test
 
+      - name: Artifact & online verify rules
+        run: |
+          python3 scripts/artifact_verify.py --self-test
+          python3 scripts/release_online_verify.py --self-test
+
+      - name: Release website / README sync preflight
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
+        run: python3 scripts/release_online_verify.py --tag "$TAG" --check-repo-sync
+
+  matrix:
+    name: Cross-feature Matrix Gate (CI-safe)
+    needs: [meta, hygiene]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        run: rustc --version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: extension/package-lock.json
+
+      - name: Install matrix dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-pil
+          npm ci --prefix extension
+
+      - name: Matrix rule self-test
+        run: python3 tools/harness/matrix.py --self-test
+
+      - name: Run 5-dimension matrix, core regressions & perf redlines
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
+        run: python3 tools/harness/matrix.py --all --ci-safe
+
+  matrix-windows:
+    name: Real GUI Matrix Gate (Windows, strict)
+    needs: [meta, hygiene]
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        run: rustc --version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: extension/package-lock.json
+
+      - name: Install matrix dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pillow
+          npm ci --prefix extension
+
+      - name: Strict real GUI matrix (matrix 1/2/3 + core + perf + layout)
+        shell: pwsh
+        run: |
+          python tools/harness/matrix.py --build-devtools --all --gui --allow-focus-steal --strict --out "${{ runner.temp }}/fullfold-matrix-windows"
+
   ci:
     name: Cross-platform CI
     needs: [meta, hygiene]
@@ -298,7 +375,7 @@ jobs:
     name: Publish GitHub Release
     # 任一端测试、打包失败或卫生检查未通过都不发布，杜绝缺包半成品；
     # extension 在仅桌面版本发布时被有意跳过，此时仍继续发布桌面产物。
-    needs: [meta, hygiene, ci, extension, macos, windows, linux]
+    needs: [meta, hygiene, matrix, matrix-windows, ci, extension, macos, windows, linux]
     if: ${{ always() && !failure() && !cancelled() }}
     runs-on: ubuntu-latest
     permissions:
@@ -400,3 +477,26 @@ jobs:
           gh release view "${TAG}" --json assets --jq '.assets[].name' | grep -qx "SHA256SUMS.txt"
           gh release edit "${TAG}" --draft=false
           echo "Published ${TAG} after draft asset verification."
+
+  verify-published:
+    name: Verify Published Release Online
+    needs: [meta, hygiene, publish]
+    if: ${{ needs.publish.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Online release verification (assets, SHA256SUMS, website, README)
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
+          EXTENSION_RELEASE: ${{ needs.hygiene.outputs.extension_release }}
+        run: |
+          set -euo pipefail
+          args=(--tag "${TAG}" --online --website website/index.html --check-repo-sync)
+          if [ "${EXTENSION_RELEASE}" = "true" ]; then
+            args+=(--require-extension)
+          fi
+          python3 scripts/release_online_verify.py "${args[@]}"

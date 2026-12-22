@@ -1,0 +1,24 @@
+# 核心回归 3（矩阵 2）：真实量级多图夹具下剪藏↔图库中段切换、连续 10 篇多图、大图快看。
+# 真实运行需 fullfold 夹具库（tools/harness/fixtures.py --generate <仓库外目录>）与真窗口抓帧；
+# 断言：保护项淘汰次数增量 = 0、切回图库首帧滚动偏移 = 目标偏移、连续抓帧无全白/空白帧。
+windows
+resize 1360 840
+wait 500
+wheel 0 -1200 at 880 460
+wait 350
+shot cache-mid-gallery
+key secondary-1
+wait 350
+shot cache-mid-clips
+key secondary-2
+wait 80
+shot cache-return-first-frame
+wait 300
+shot cache-return-settled
+key space
+wait 300
+shot cache-hero-quicklook
+key escape
+wait 200
+bench cache-flicker
+quit

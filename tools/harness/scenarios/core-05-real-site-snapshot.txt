@@ -1,0 +1,13 @@
+# 核心回归 5（矩阵 4）：真实站点剪藏与离线快照同视口对照 + print 样式隔离。
+# 离线/CI 主路径由 headless Chromium（tools/harness/layout_compare.mjs）执行；
+# 真机路径在 Fullfold 中打开含快照文章，切换纯净/快照视图并截图核对版心与图片加载。
+windows
+resize 1360 840
+wait 500
+click 700 420
+wait 400
+shot core-05-snapshot
+key escape
+wait 200
+bench real-site-snapshot
+quit

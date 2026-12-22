@@ -7,8 +7,6 @@
 
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
-
 /// 生成引用时的图库信息。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AiLibraryRef {
@@ -183,17 +181,35 @@ pub fn cli_prefix(library: &AiLibraryRef) -> String {
     }
 }
 
+/// Unix 毫秒 → UTC `(年, 月)`，纯整数算法（不依赖 chrono，wasm 与桌面端共用）。
+fn utc_year_month(added_at_ms: i64) -> (i64, u32) {
+    // 与 chrono `DateTime::from_timestamp_millis` 越界回退 epoch 的行为保持一致。
+    if !(-8_210_266_876_799_999..=8_210_266_876_799_999).contains(&added_at_ms) {
+        return (1970, 1);
+    }
+    let days = added_at_ms.div_euclid(1000).div_euclid(86_400);
+    // Howard Hinnant civil_from_days 算法：无时区/闰年特判。
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if month <= 2 { y + 1 } else { y }, month as u32)
+}
+
 /// 条目规范目录：`<根>/YYYY/YYYY-MM/<id>`；回收站条目位于 `<meta>/trash/<id>`。
 pub fn item_dir_path(library: &AiLibraryRef, added_at_ms: i64, id: &str, trashed: bool) -> PathBuf {
     if trashed {
         return crate::meta_dir(&library.root).join("trash").join(id);
     }
-    let dt = DateTime::<Utc>::from_timestamp_millis(added_at_ms)
-        .unwrap_or_else(|| DateTime::<Utc>::from_timestamp(0, 0).expect("epoch 有效"));
+    let (year, month) = utc_year_month(added_at_ms);
     library
         .root
-        .join(format!("{:04}", dt.format("%Y")))
-        .join(format!("{}", dt.format("%Y-%m")))
+        .join(format!("{year:04}"))
+        .join(format!("{year:04}-{month:02}"))
         .join(id)
 }
 
@@ -470,5 +486,17 @@ mod tests {
         assert!(slash(&text).contains("路径: /lib/"));
         assert_eq!(url_site("https://www.example.com:8443/a/b"), Some("example.com".into()));
         assert_eq!(url_site("not a url"), None);
+    }
+
+    #[test]
+    fn item_dir_path_uses_utc_calendar_without_chrono_dependency() {
+        assert_eq!(utc_year_month(0), (1970, 1));
+        assert_eq!(utc_year_month(-1), (1969, 12));
+        assert_eq!(utc_year_month(1_798_029_296_000), (2026, 12));
+        assert_eq!(utc_year_month(1_709_251_199_999), (2024, 2));
+        assert_eq!(utc_year_month(i64::MAX), (1970, 1));
+        let lib = AiLibraryRef::new("/lib", true);
+        let dir = item_dir_path(&lib, 1_704_067_200_000, "cap_1", false);
+        assert!(slash(&dir.display().to_string()).ends_with("/lib/2024/2024-01/cap_1"));
     }
 }

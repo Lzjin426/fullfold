@@ -134,7 +134,14 @@ impl AppView {
             // 直接归零，绝不走 `scroll_to_item(Top)`：首帧 0×0 视口会把
             // Top 算成 Nearest 并留下 -800 的永久偏移（网页 iframe 尤甚）。
             // 新空间 Query 尚未落地时 offset 为 0 占位，不消费待恢复位置。
+            #[cfg(feature = "devtools")]
+            let restore_target = self.collection.pending_scroll_restore;
             self.collection.apply_layout_rebuild_scroll_offset();
+            #[cfg(feature = "devtools")]
+            if let Some(target) = restore_target {
+                let top = (-self.collection.list_handle.offset().y.as_f32()).max(0.0);
+                self.devtools_hub.scroll_restore = Some((target, top));
+            }
         }
     }
 
@@ -349,7 +356,9 @@ impl AppView {
             quiet_versions: self.quiet_integration.quiet_versions.is_some(),
             find_bar: clip.is_some_and(|c| c.find.open && c.view_mode == ui::reader_pane::ReaderViewMode::Clean),
             toc_open: clip.is_some_and(|c| c.toc_open()),
-            anno_overlay: self.annotation_drawer_visible(),
+            // 原位视频播放中打开标注面板不得拆掉播放器：视频单例继续存活，
+            // 仅非视频/快照场景把批注抽屉当作整层遮挡处理。
+            anno_overlay: self.annotation_drawer_visible() && !mode_video,
         }
     }
 

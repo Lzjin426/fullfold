@@ -1,0 +1,82 @@
+{
+  "schema_version": 1,
+  "description": "Fullfold 矩阵 2/核心回归性能红线：基准值 + 跨平台/CI 容差。effective = base 按容差放宽，避免慢机器/慢 CI 误伤，同时拦截断崖式退化。",
+  "reference_platform": "darwin",
+  "platform_tolerance_pct": {
+    "darwin": 10,
+    "win32": 25,
+    "linux": 30
+  },
+  "ci_extra_tolerance_pct": 25,
+  "modes": {
+    "smoke": {
+      "startup_warm_open_ms": {
+        "max": 100,
+        "unit": "ms",
+        "required": true,
+        "source": "tools/perf open.warm_ms"
+      },
+      "filter_query_p95_ms": {
+        "max": 600,
+        "unit": "ms",
+        "required": true,
+        "source": "tools/perf query.*.p95_ms 最大值"
+      },
+      "frame_interval_p95_ms": {
+        "max": 40,
+        "unit": "ms",
+        "required": false,
+        "source": "FRAME_DT 日志 / harness 帧间隔采样"
+      },
+      "scroll_response_p95_ms": {
+        "max": 160,
+        "unit": "ms",
+        "required": false,
+        "source": "列表滚动后状态稳定耗时"
+      },
+      "article_first_open_ms": {
+        "max": 30000,
+        "unit": "ms",
+        "required": false,
+        "source": "tools/perf scene.reader-scroll.article_first_open_ms"
+      }
+    },
+    "full": {
+      "startup_warm_open_ms": {
+        "max": 50,
+        "unit": "ms",
+        "required": true,
+        "source": "tools/perf open.warm_ms"
+      },
+      "filter_query_p95_ms": {
+        "max": 300,
+        "unit": "ms",
+        "required": true,
+        "source": "tools/perf query.*.p95_ms 最大值"
+      },
+      "frame_interval_p95_ms": {
+        "max": 34,
+        "unit": "ms",
+        "required": false,
+        "source": "FRAME_DT 日志 / harness 帧间隔采样"
+      },
+      "scroll_response_p95_ms": {
+        "max": 120,
+        "unit": "ms",
+        "required": false,
+        "source": "列表滚动后状态稳定耗时"
+      },
+      "article_first_open_ms": {
+        "max": 15000,
+        "unit": "ms",
+        "required": false,
+        "source": "tools/perf scene.reader-scroll.article_first_open_ms"
+      }
+    }
+  },
+  "calibration": {
+    "basis": "对齐 tools/perf/thresholds.json 的 smoke/full 基线（open.warm_ms 100/50、query p95 600/300、scene.reader-scroll.article_first_open_ms 30000/15000）并保留 2–3 倍机器余量；平台/CI 叠乘收敛到 ≤1.56x（win32 25% + CI 25%），避免过松放过断崖式退化。",
+    "nightly": "夜间闭环/发版流程可传 tools/perf 产出的 metrics.json：python tools/harness/matrix.py --all --ci-safe --perf-report <metrics.json> --report <harness-report.json> --strict",
+    "informational": "frame_interval_p95_ms / scroll_response_p95_ms / article_first_open_ms 在 smoke 档为非必需缺测 skip；显式传入报告时必需项缺测判 fail。"
+  }
+}

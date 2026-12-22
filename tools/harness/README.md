@@ -1,192 +1,124 @@
-# Fullfold 无焦点 GUI 测试脚手架（Phase 1）
+# Fullfold 无焦点 GUI 自动化测试脚手架（Phase 2：5 维交叉矩阵与发版前门禁）
 
-对标 Quiet 四层本地自动化验证体系的**第一层最小落地**：给 debug 版 `fullfold` 打开
-gpui-kit 进程内 `driver`，用纯文本剧本通过 stdin 驱动真实窗口并收集每步 JSON 应答。
-**Phase 1 只交付特性开关、30 分钟 Spike 结论与最小脚手架**；固定测试时钟、逐像素
-`compare.py`、6 条回归剧本与性能套件分别留待 Phase 2 / Phase 3。
+Phase 2 在 Phase 1（`run.py` 真机剧本、环境隔离）之上交付可运行的 **5 维交叉矩阵 + 6 条核心回归 + 性能红线 + 发版前/后门禁**，并且区分「契约/夹具自测」与「真机矩阵通过」：
+
+- **矩阵 1/2/3 真机执行**：`tools/harness/gui_matrix.py` 驱动带 `devtools` 探针的真实 `fullfold` 窗口，覆盖焦点回流、视频播放中交互、顶栏坐标锁、高分辨率多图夹具缓存/滚动、8 组合 × 9 场景几何与真实截图。
+- **矩阵 4 真实样本**：`extension/test/capture-quality/matrix4-export.test.ts` 用生产扩展提取 + 快照清洗代码把真实离线样本（含真实 `<link rel="stylesheet" media="print">`）导出到仓库外目录，再由 headless Chromium 在同视口对照原页与快照；平台组合壳快照只抽查 sanitize，不做整页布局相等比较。
+- **矩阵 5 故障注入 + 老图库升级**：扩展 `vitest` 故障路径与 `legacy_upgrade_baseline` 真实执行。
+- **性能红线**：`thresholds.json` + `perf_gate.py`，阈值对齐 `tools/perf/thresholds.json` 并收紧平台/CI 叠乘；显式报告无效/缺必需指标直接失败，未传报告为 informational 可选跳过且不计入通过。
+- **统一门禁**：`scripts/check.py --matrix`（CI-safe 夹具/真实无 GUI 契约）、`--full --gui --allow-focus-steal`（严格真机 + 全量）、`.github/workflows/release.yml` 的 `matrix`（CI-safe）、`matrix-windows`（Windows 严格真机）与 `verify-published`（发版后线上验真）。
+- **发版验真接入**：`scripts/release_online_verify.py --check-repo-sync` 在发版前阻断 README/官网版本漂移；发布后 `--online [--require-extension] --website website/index.html` 校验下载链接、SHA256SUMS、官网与中英 README 同步。当前官网 v0.1.7 快照未改动，发版前需先按发布清单更新官网。
 
 ## 文件布局
 
 | 路径 | 作用 |
 |---|---|
-| `tools/harness/run.py` | 剧本解析、干跑展开、隔离库复制、环境隔离、stdin 驱动与报告落盘 |
-| `tools/harness/scenarios/smoke.txt` | 最小冒烟剧本（窗口查询 → 缩放 → 截图 → 点击滚轮 → 指针采样 → 退出） |
-| `tools/harness/tests/test_harness.py` | 纯 Python 自测（不启动 GUI） |
-| `shared-mock/`（仓库根） | 内置共享轻样本库；存在时 `run.py` 自动优先使用，缺失时回退自动生成的极小临时库 |
+| `tools/harness/gui_matrix.py` | 真机 GUI 矩阵执行器：隔离会话启动、devtools 状态等待/命令驱动、真实 Unicode 键盘/截图；Windows 复用 `scripts/smoke_gui.py`，macOS 夜间路径使用 Swift 找窗 + `screencapture` + `osascript` |
+| `tools/harness/matrix.py` | 5 维矩阵 + 核心回归 + 性能红线统一入口；`--gui`、`--allow-focus-steal`、`--build-devtools`、`--strict`、`--perf-report`、`--report`、`--online` |
+| `tools/harness/matrix_lib.py` | 平台能力探测、仓库外证据目录、子进程隔离 env、结果模型（`real`/`contract`/`fixture`、`partial`、可选/必需 skip）与 JSON/Markdown 报告 |
+| `tools/harness/matrix_catalog.py` | 矩阵/核心回归/几何场景/故障注入/布局视口清单单一真相源 |
+| `tools/harness/assertions.py` | 顶栏坐标锁（按信息栏分组）、焦点回流、视频交互、缓存零淘汰、滚动首帧恢复、几何规则、主题 luma、布局与 print 隔离断言 |
+| `tools/harness/sample_states.py` | 合成 devtools 状态样本与正反例注入（契约自测） |
+| `tools/harness/fixtures.py` | 高分辨率多图夹具（16 图库 + 12 篇多图文章含小红书/公众号样本、视频文章、实况照片、3600×2400 大图、预置高亮）、空库夹具、空白帧检测与布局夹具（Pillow + 标准库） |
+| `tools/harness/layout_compare.mjs` | 无第三方依赖的 headless Chromium CDP 脚本：本地 HTTP 服务加载导出样本，同视口比对 body/主容器宽度、居中偏移与 `media=print` 隔离 |
+| `tools/harness/perf_gate.py` / `thresholds.json` | 性能阈值加载、平台/CI 容差、报告与 perf 指标提取、评估和自测 |
+| `tools/harness/scenarios/` | `smoke.txt` + `core-01..06` 六条核心回归剧本 |
+| `tools/harness/tests/` | 纯 Python 自测（不启动 GUI、不联网） |
+| `extension/test/capture-quality/matrix4-export.test.ts` | 矩阵 4 真实样本生产提取 + sanitize 导出（`FULLFOLD_MATRIX4_OUT` 指向仓库外目录） |
+| `scripts/release_online_verify.py` | 发版前 `--check-repo-sync` / 发版后 `--online` 验真（纯标准库） |
+| `crates/app/src/devtools/{commands_matrix.rs,matrix_probe.rs}` | 真机矩阵专用 devtools 命令（滚动/搜索/目录/预览/菜单）与探针（缓存保护淘汰、首帧滚动恢复、渲染材质/主题、焦点文本） |
 
-## 构建（仅开发 / 测试）
-
-`crates/app/Cargo.toml` 新增非默认特性：
-
-```toml
-gpui-driver = ["gpui-kit/driver"]
-```
-
-它不在 `default = []` 中，且 `gpui-kit` 的 `driver` 只在 **同时满足** `driver` feature、
-debug 构建（`debug_assertions`）与 `GPUI_KIT_DRIVER=stdin|socket:<path>` 时启动，
-release 构建会直接忽略该环境变量。
-
-```bash
-cargo check -p fullfold-app --features gpui-driver --locked
-cargo check -p fullfold-app --locked            # 默认 features 不受影响
-cargo build -p fullfold-app --features devtools,gpui-driver --locked
-```
-
-说明：`gpui-kit/driver` 会启用 gpui-kit 的 `test-support`，因此 `Cargo.lock` 需要新增
-一批测试依赖条目（criterion / proptest / perf-event2 等，新增 49 个包，无既有依赖版本
-变化）。这些包只在开启 `gpui-driver` 时进入编译图，默认与发布构建不会编译它们。
-
-## 用法
+## 统一入口与结果语义
 
 ```bash
-# 纯 Python 自测（Windows 宿主可直接跑）
-python tools/harness/run.py --self-test
+# 快速契约/夹具/无 GUI 真实项（不启动真窗口；真机项显式 skipped/partial，不假绿）
+python tools/harness/matrix.py --all --ci-safe
+python scripts/check.py --matrix
 
-# 只展开剧本干跑，不创建目录、不启动 GUI
-python tools/harness/run.py --plan tools/harness/scenarios/smoke.txt
+# 真机矩阵（Windows 隔离桌面/VM 或 macOS 夜间闭环；debug devtools 可自动构建）
+python tools/harness/matrix.py --all --gui --allow-focus-steal --build-devtools --strict
+python scripts/check.py --matrix --gui --allow-focus-steal
 
-# 真实运行（macOS；或 VM 内的 Windows / Linux）
-python tools/harness/run.py --scenario tools/harness/scenarios/smoke.txt \
-  --library <干净示例库> --out <仓库外证据目录> \
-  --devtools "space=gallery;open=first"
+# 发版前全量：--full 默认 --strict；未传 --gui 时 Windows 必需真机项按缺测失败
+python scripts/check.py --full --gui --allow-focus-steal --perf-report <metrics.json>
 
-# 在独立 Windows VM / Windows Sandbox 内显式允许前台窗口
-python tools/harness/run.py --scenario tools/harness/scenarios/smoke.txt \
-  --allow-focus-steal --out <仓库外证据目录>
+# 单个矩阵 / 规则自测
+python tools/harness/matrix.py --matrix 1,2,3,core --gui --allow-focus-steal --binary target/debug/fullfold.exe
+python tools/harness/matrix.py --self-test
+python tools/harness/perf_gate.py --self-test
+python tools/harness/fixtures.py --self-test
 ```
 
-常用选项：
+状态语义：
+- 检查项带 `kind`：`real`（真机/真实运行）、`contract`（契约自测）、`fixture`（夹具/注册表预检）；报告明确区分，契约通过不计作真机通过。
+- 矩阵状态：全通过 `pass`；有必需/可选跳过但无失败 `partial`；有失败 `fail`；全跳过 `skip`。
+- `--strict`：任一必需项 `fail`/缺测 `skip`/`partial`（含必需跳过）判失败；仅「平台可选跳过」（如 iCloud 授权、未启用在线授权）允许并列入报告，不计入通过。
+- 未传 `--perf-report` / `--report` 时 `perf.metrics` 为 informational 可选跳过并明确提示；显式传入但文件不存在、JSON 非法、缺必需指标或空 metrics 均判失败。
+- 退出码：`0` 无失败（非 strict 允许 skip）；`1` 有失败或 strict 必需缺测；`2` 用法/环境错误。报告默认写入仓库外 `fullfold-evidence/matrix/`；`--out` 指向仓库内会被拒绝。
 
-| 选项 | 说明 |
-|---|---|
-| `--library <path>` | 指定干净示例库源目录（只复制到临时目录，绝不写回源目录） |
-| `--binary <path>` | debug 版 `fullfold` 路径；缺省读 `CARGO_TARGET_DIR` 或 `cargo metadata` 的 target 目录 |
-| `--out <dir>` | 截图、`report.json` 输出目录；缺省 `<系统临时目录>/fullfold-harness/reports/<UTC>-<剧本名>` |
-| `--devtools <spec>` | 传入 `FULLFOLD_DEVTOOLS`（需 `devtools` 特性） |
-| `--driver-size WxH` | `GPUI_KIT_DRIVER_SIZE`，默认 `1000x720` |
-| `--timeout <秒>` | 单步等待 JSON 应答的超时，默认 20 秒 |
-| `--allow-focus-steal` | 允许在无后台免焦点平台（Windows / Linux，通常为 VM 内）启动真实窗口 |
-| `--keep-work` | 保留隔离工作目录便于排查；默认结束即清理 |
-| `--quiet` | 不打印 `start` / `report` 事件行 |
+### CI / 发版接入
 
-## 剧本协议
+- `.github/workflows/ci.yml`：卫生 job 安装 `python3-pil` 后运行 `matrix.py --self-test`；扩展 `npm test` 覆盖新增真实样本导出测试。
+- `.github/workflows/release.yml`：
+  - `hygiene` 增加 `release_online_verify.py --tag "$TAG" --check-repo-sync`（官网/README 未同步明确阻断，官网 v0.1.7 快照未改）；
+  - `matrix`（ubuntu-latest）保持 CI-safe 契约/夹具/真实无 GUI 项（报告为 partial）；
+  - 新增 `matrix-windows`（windows-2022）：`matrix.py --build-devtools --all --gui --allow-focus-steal --strict`，Windows 必需真机 matrix1/2/3/core 不得 skip；纳入 `publish.needs`；
+  - 发布后新增 `verify-published`：`release_online_verify.py --tag "$TAG" --online --website website/index.html --check-repo-sync`，扩展发版时追加 `--require-extension`；失败标红。
 
-逐行命令，空行与 `#` 开头为注释；每步打印一行 JSON 记录并写入 `report.json`。
-未覆盖的命令输出为非 0 退出码；截图在无离屏渲染的平台上返回 `ok:false` 但不会中止后续步骤。
+## 5 维矩阵与真机覆盖
 
-脚手架层命令：
+| 矩阵 | 真实运行路径 | 能力缺失/平台专属 |
+|---|---|---|
+| 矩阵 1 跨功能状态交叉 | 真机 `gui_matrix._run_focus_session`（快照视图→新建文件夹中文输入+真实 Esc；实况照片快看→Ctrl+F 搜索英文；原位视频播放→切回文章标注备注中文）；`_run_video_topbar_session`（视频播放中 `···` 菜单/标注面板/正文滚动与进度单调，菜单/标注/滚动/信息栏反复开关顶栏坐标锁） | 必须显式 `--gui` 且平台/触点允许；否则显式 required skip |
+| 矩阵 2 真实量级缓存与闪烁 | 真机高分辨率多图夹具（16 图库 + 12 篇多图文章含 3 篇小红书/3 篇公众号样本、本地视频、实况照片、3600×2400 大图）；图库中段滚动→切剪藏→切回首帧 `restore` 探针与当前偏移；连续 10 篇多图正文滚动+帧抓取；大图快看；缓存保护项淘汰=0；空白帧检测 | iCloud 快看需 macOS Photos 授权 → 可选 skip 并列入清单 |
+| 矩阵 3 几何与主题适配 | 真机 8 组合（1040/1440 × light/dark × glass/solid）× 场景：gallery、clips-reader、snapshot、date-filter、annotation-panel、video-menu、settings-disk-space、empty-two-pane（独立空库、禁用开发样例自动补种）；真实截图非空白、theme/luma/render 材质校验；iCloud 详情顶栏跳过并列出 | iCloud 详情顶栏需 macOS Photos 授权与真实图库 → 可选 skip；Linux 无桌面截图能力 → 显式 skip |
+| 矩阵 4 真实网站剪藏与快照 | 注册表检查（`live-urls.json` ≥17 条/≥4 类平台/字段完整；`scenarios.ts` ≥20 场景且测试文件存在；授权清单结构完整且 `offlineResults=false`）；真实 `snapshotMedia.test.ts`；`matrix4-export.test.ts` 走生产提取+sanitize 导出 11 组真实样本（含真实 `<link media=print>` 样本）到仓库外；headless Chromium 对 9 组整页可对照样本做同视口 body/主容器宽度/居中偏移（≤2px，隐藏滚动条占位）与打印态隔离（print-link 样本打印主宽 640）；知乎/微博平台组合壳快照只做 sanitize 抽查 | `--online` 且授权清单 `enabled=true` 且有样本时按样本执行 `run-live-urls.mjs --only <id>`；未授权/未传 `--online` 显式 skip（未传为可选，`--online` 下未授权为必需缺测） |
+| 矩阵 5 故障与异常注入 | 契约源检查 + 11 个老图库夹具预检 + 6 个用例真实执行（5 组扩展故障 `vitest` + `cargo test --profile quick --locked -p fullfold-core --test legacy_upgrade_baseline`） | 无（需要 `npm ci` 与 cargo） |
 
-| 命令 | 说明 |
-|---|---|
-| `shot [name]` | 解析为 `screenshot <out>/<name>.png`；省略名称时自动 `shot-01.png`。`out` 含空白、单/双引号时按 gpui-kit driver 的 tokenize 规则用双引号包裹并转义 `\` 与 `"`；含换行等控制字符的路径在干跑与真实启动前直接拒绝 |
-| `wheel DX DY` | 用最近一次 `click` / `move` 应答中的坐标发送 `scroll X Y DX DY pixel` |
-| `wheel DX DY at X Y` | 在指定窗口逻辑坐标滚动 |
-| `wheel DX DY at <selector>` | 在元素（`id:` / `label:` / `role:`）处滚动 |
-| `pointers [label]` | 只读采样系统指针与前台窗口（Windows：`GetCursorPos` / `GetForegroundWindow`；macOS：CoreGraphics + osascript） |
-| `bench [label]` | 记录相对起点与上一步的耗时标记；正式性能门禁在 Phase 3 |
+6 条核心回归 `core-01..06` 与矩阵 1-5 一一映射：`core-01..04` 在 `--gui` 下复用对应真机执行结果（缺失时显式 required skip，strict 失败）；`core-05` 组合矩阵 4 的真实导出/布局/打印单测结果；`core-06` 组合矩阵 5 的真实 vitest 与老图库升级结果。
 
-透传 gpui-kit driver 命令：`windows`、`resize W H`、`click <x y | selector>`、
-`type [delay=ms] <text>`、`key <keys>`、`wait MS`、`frame [N]`、`appearance light|dark`、
-`foreground on|off`、`find`、`move`、`down`、`up`、`drag`、`scroll`、`target`、
-`record`、`screenshot`、`quit`。真实运行要求剧本包含 `quit` 或 `key cmd-q` / `key secondary-q`，
-保证应用优雅退出；若进程需要被脚手架强制终止（`killed=true`）或退出码异常，报告写入
-`failure` 且脚手架返回非 0。
+## 性能红线
 
-注意：**不要设置 `FULLFOLD_PERF`**。它会让 `boot_perf` 把 `BOOT` / `OPENED` / `BRIDGE` /
-`LIST` / `READY` / `FRAME_DT` 等日志写到 stdout，与驱动 JSON 应答交错；`run.py` 已主动
-剔除该变量，并在读取应答时忽略非 JSON 日志行。开发版本身跳过自动更新检查。
+`tools/harness/thresholds.json` 单一阈值源，`perf_gate.py` 提取与评估：
 
-## 隔离规则（硬红线）
+| 指标 | smoke 上限 | full 上限 | 来源 |
+|---|---|---|---|
+| `startup_warm_open_ms` | 100 ms | 50 ms | `tools/perf` `open.warm_ms` 或 `BOOT` |
+| `filter_query_p95_ms` | 600 ms | 300 ms | `tools/perf` 各 `query.*.p95_ms` 最大值 |
+| `frame_interval_p95_ms`（非必需） | 40 ms | 34 ms | harness 报告 `FRAME_DT`/`bench` |
+| `scroll_response_p95_ms`（非必需） | 160 ms | 120 ms | harness `bench` 步骤耗时 |
+| `article_first_open_ms`（非必需） | 30000 ms | 15000 ms | `tools/perf` `scene.reader-scroll.article_first_open_ms` |
 
-- 每次真实运行在系统临时目录创建 `fullfold-harness-work-*` 工作区；
-  `APPDATA`、`LOCALAPPDATA`、`HOME`、`USERPROFILE`、`XDG_*`、`TEMP`/`TMP`/`TMPDIR`、
-  `FULLFOLD_LOG_DIR` 全部重定向到工作区内；继承的 `FULLFOLD_DEMO_LIB` /
-  `FULLFOLD_DEVTOOLS` / `GPUI_KIT_DRIVER_FOREGROUND` / `FULLFOLD_QUIET_CLI` /
-  `FULLFOLD_OBSIDIAN_CLI` / `FULLFOLD_STAGE_DIR` / `FULLFOLD_APPLE_SYNTHETIC_DIR` /
-  `FULLFOLD_ENGINES_DIR` / `FULLFOLD_FEEDBACK_ENDPOINT` / `FULLFOLD_WEBVIEW_LOG`
-  等敏感变量一律剔除，并显式设置 `FULLFOLD_QUIET_CLI=off`、`FULLFOLD_OBSIDIAN_CLI=off`
-  以禁用宿主外部 CLI。
-- 示例库来源优先级：`--library` > 仓库根 `shared-mock/` > 自动生成极小临时库
-  （仅 `.fullfold/library.json`）。复制时排除 `bridge.json`（配对 token）、`index.db*`、
-  `cache/`、`staging/`；源目录不被写入。
-- 运行前 `assert_isolated_env` 校验所有路径都在工作区内、未设置 `FULLFOLD_PERF` /
-  `FULLFOLD_STAGE_DIR` / `FULLFOLD_APPLE_SYNTHETIC_DIR` / `FULLFOLD_ENGINES_DIR` /
-  `FULLFOLD_FEEDBACK_ENDPOINT` / `FULLFOLD_WEBVIEW_LOG`，且 `FULLFOLD_QUIET_CLI=off`、
-  `FULLFOLD_OBSIDIAN_CLI=off`。
-- 截图与报告默认写到系统临时目录，绝不进 git；`--out` 请指向仓库外目录。
+- 平台容差：`darwin` +10%、`win32` +25%、`linux` +30%；CI 环境额外 +25%（最大叠乘 1.5625x，避免过松放过断崖式退化）；阈值依据见 `thresholds.json` 的 `calibration`，对齐 `tools/perf/thresholds.json` 现有基线并保留 2–3 倍机器余量。
+- 显式传入 `--perf-report` 时必须含 `startup_warm_open_ms` 与 `filter_query_p95_ms`；显式传入 `--report` 解析失败/无指标由 `evaluate` 必需缺测判失败；仅未传任何报告时为 informational 可选跳过（报告 partial + 明确提示，不计入通过）。
+- 夜间/发版：`python tools/harness/matrix.py --all --ci-safe --perf-report <tools/perf metrics.json> --report <harness report.json> --strict`（或 `scripts/check.py --full --gui --allow-focus-steal --perf-report ...`）。
 
-## 平台边界
+## 真机运行前提与隔离
 
-| 平台 | 后台无焦点 | 离屏截图 | driver 传输 | 结论 |
-|---|---|---|---|---|
-| macOS | 是（`NSApplicationActivationPolicyProhibited`） | 是（Metal） | stdin / socket | Phase 1 目标主路径；本机 Windows 尚未实测 |
-| Linux | 否（driver 不切后台策略） | 是（WGPU / lavapipe） | stdin / socket | 需无头或可让出焦点环境，默认受 `--allow-focus-steal` 护栏 |
-| Windows | 否 | 否（无离屏渲染器） | 仅 stdin | **必须在独立 VM / Windows Sandbox 内运行**；宿主机默认拒绝启动 |
+- 隔离：每个会话独立工作目录，重定向 `APPDATA` / `LOCALAPPDATA` / `HOME` / `USERPROFILE` / `TEMP` / `TMP` / `FULLFOLD_LOG_DIR` 与 `FULLFOLD_DEMO_LIB`，绝不读写真实图库与正式设置目录；证据/截图写入 `--out`（仓库外）；夹具库生成在系统临时目录并拒绝仓库内路径。
+- 空库夹具预置 `.fullfold/dev-samples.json`（version 1 / items []），避免开发版自动补种开发样例污染空态。
+- Windows：在隔离桌面/VM 使用 `--gui --allow-focus-steal --build-devtools`（或显式 `--binary`）；脚本会置前真实窗口并注入真实 Unicode 键盘/鼠标事件。勿在用户正在使用的桌面循环弹窗。
+- macOS 夜间闭环：Swift 辅助找窗/置前 + `screencapture` + `osascript`（需「辅助功能」与「屏幕录制」授权）；iCloud 详情/AI 授权相关场景为可选 skip 并输出清单，待夜间闭环补真机。
+- Linux：无桌面截图/焦点能力时 matrix1/2/3 真机项显式 skip（strict 下失败），不伪装通过。
 
-`--allow-focus-steal` 未显式传入时，Windows / Linux 真实运行会以退出码 2 拒绝启动，
-避免在用户桌面上弹窗抢焦点；`--plan` 干跑不受平台限制。
+## 本机验证记录（Windows 11 x64，2026-12-23 返修改动）
 
-## Phase 1 当前验证到哪一步
+- 真实 debug 构建：`cargo build -p fullfold-app --features devtools --locked` 成功。
+- 真机矩阵（隔离夹具库，仓库外输出；`python tools/harness/matrix.py --all --gui --allow-focus-steal --strict --binary target/debug/fullfold.exe` 退出码 0，必需跳过 0 / 可选平台跳过 6）：
+  - matrix1：`pass`（3 个检查项，focus 3/3 步真实中英文输入、视频播放中菜单/标注/滚动进度单调不归零、顶栏坐标锁信息栏/标注/视频状态全 0px）。
+  - matrix2：`partial`（36 项通过 / 1 项平台可选 iCloud 跳过；高分辨率夹具 3600×2400、中段滚动 520px 切回首帧 `restore first_top=520`、10/10 篇多图正文滚动、缓存保护项淘汰 0、9 张真实截图无空白帧）。
+  - matrix3：`partial`（80 项通过 / 1 项平台可选 iCloud 跳过；8 组合 × 8 可运行场景真实截图与几何、空态独立库 total=0、浅/深色真实截图像素亮度差通过）。
+  - matrix4：`partial`（5 个检查项通过 / 1 项未授权在线可选跳过；11 组真实样本生产导出、9 组同视口布局一致、真实 `<link media=print>` 样本屏幕态隔离 + 打印态 640px）。
+  - matrix5：`pass`（5 组扩展故障 vitest + 老图库升级 cargo 真实执行，9 个检查项通过）。
+  - core-regressions：`partial`（core-01/02/05/06 真实通过，core-03/04 复用真机结果并各带 1 项平台可选 iCloud 跳过；2 项契约自测单独标记 `kind=contract`）。
+  - perf-redlines：`partial`（配置校验通过；未采集真机 perf 报告时 `perf.metrics` 为 informational 可选跳过并明确提示）。
+- 自测：`matrix.py --self-test` 28 项通过（含 perf_gate 17 项规则自测、阻断 4 正反例：显式缺失/非法 JSON/缺必需指标/空 metrics 失败、未传可选跳过、报告父目录自动创建、分类聚合与可选 skip 语义）。
+- 扩展：`npm test` 85 文件通过 / 970 tests 通过（1 skipped），含新增 `matrix4-export.test.ts`。
+- 其他门禁：`check.py --dev`、`--matrix`、`scripts/hygiene.py`、`layers.py`、`payload_limits.py`、`version_assets.py --check`、`macos_release_gate.py --self-test`、`release_features.py --self-test`、`release_online_verify.py --self-test`、YAML 解析、`bash -n` 均通过。
 
-已在本机（Windows 11 x64，Rust 1.100.1）完成：
+### 尚需平台/外部环境验证
 
-1. `cargo check -p fullfold-app --features gpui-driver --locked` 通过；debug 构建
-   `devtools,gpui-driver` 通过。
-2. 一次有界、非循环的隔离 Spike（临时 `APPDATA`/`LOCALAPPDATA`/`HOME`/`USERPROFILE`、
-   临时图库副本、`GPUI_KIT_DRIVER=stdin`、`GPUI_KIT_DRIVER_SIZE=1000x720`，依次发送
-   `windows` / `resize 1080 800` / `windows` / `screenshot` / `click 620 400` / `wait 500` /
-   `screenshot` / `quit`，90 秒硬超时）实测三项硬指标：
-   - **前台应用**：发生变化。启动前宿主前台窗口 pid `11812`（空标题），启动后变为
-     `Fullfold Dev [DEV]`（pid `34428`），退出后恢复 pid `11812`。Windows 会抢前台。
-   - **系统指针**：未移动。启动前、每次命令后与退出后 `GetCursorPos` 均为
-     `(1469, 601)`。
-   - **离屏 PNG**：不可用。两份 `screenshot` 目标文件均未生成，符合 gpui-kit 文档
-     “Windows 没有离屏渲染器”的结论。
-   - 附带事实：应用日志正常写入隔离 `FULLFOLD_LOG_DIR` 并识别临时图库；
-     `FULLFOLD_PERF=1` 会污染 stdout 行协议（已在脚手架中规避）。
-   - 限制：首轮 Spike 采集脚本受上述日志噪声交错影响，未保留逐条 JSON 应答原文；
-     进程以退出码 1 结束（驱动检测到至少一条命令 `ok:false`）。因此 Windows 上
-     “`screenshot` 返回 `ok:false` 的原文”与真实 `click` 行为需在 Windows VM /
-     Sandbox 复测确认，本报告不宣称 Windows 驱动完整链路已通过。
-3. 脚手架自测：`python tools/harness/run.py --self-test` 35 项纯 Python 用例通过
-   （含含空格/引号/反斜杠/中文 `out_dir` 的协议行编码往返与宿主环境隔离）；
-   `python tools/harness/run.py --plan tools/harness/scenarios/smoke.txt` 干跑通过。
-
-## 未验证项与下一步
-
-- **macOS 真机**：在 Mac 上实跑同一剧本，核验前台应用未变、指针未动、离屏 PNG 完整；
-  这是 Phase 1 硬门槛的剩余部分。
-- **Windows VM / Sandbox**：验证 `devtools + gpui-driver` 在 guest 内可驱动真实交互，
-  并核验 `screenshot` 的预期失败原文与 `click`/`resize` 行为。
-- **Phase 2**：固定动效测试时钟、`compare.py` 逐像素差异、6 条核心回归剧本、仓库根
-  `shared-mock/` 示例库（含图文剪藏/视频/多图/标注/浅深色偏好）与 57 个 rect 探针几何断言。
-- **Phase 3**：`tools/perf/suite.py` + `baseline.json`（启动、滚动掉帧、内存回收）与夜间回归。
-
-## 发布安全自查清单（须在后续批次接入门禁）
-
-当前主控已核对，下列路径均**不会**启用 `gpui-driver`：
-
-- `crates/app/Cargo.toml`：`default = []`，`gpui-driver` 仅是非默认特性；
-- `.github/workflows/release.yml`：`cargo build --profile dist --locked -p fullfold-app -p fullfold-cli`，
-  无 `--features` / `--all-features`；
-- `scripts/package_release.sh`、`scripts/package_windows.ps1`、`scripts/build_app.sh`：
-  同样只传显式包列表，无 `--all-features`；
-- `.github/workflows/ci.yml`：未启用 `gpui-driver`；
-- `scripts/build_web_demo.sh` 注释已明确禁止 `--all-features`。
-
-后续批次建议在 `scripts/check.py` 或发版门禁中固化以下断言（本任务不改
-`scripts/hygiene.py` 与 `scripts/check.py`）：
-
-1. 静态：`crates/app/Cargo.toml` 的 `default` 不含 `gpui-driver`，打包/发版脚本不出现
-   `--all-features`，app 构建不出现 `--features gpui-driver`。
-2. 依赖图：默认特性下 `cargo tree -p fullfold-app -e features --locked` 不含
-   `gpui-kit feature "driver"`（及 `test-support`）。
-3. 运行时兜底：release 二进制即使带 `GPUI_KIT_DRIVER=stdin` 也不会进入 driver
-   （gpui-kit 在非 `debug_assertions` 下直接忽略并打印提示）。
-
-本地自查命令：
-
-```bash
-cargo tree -p fullfold-app -e features --locked | grep -i "gpui-kit feature \"driver\"" && echo BAD || echo OK
-grep -rn -- "--all-features\|--features.*gpui-driver" scripts .github/workflows packaging || true
-```
+- macOS 夜间闭环：矩阵 1/2/3 真机截图与焦点输入（含 iCloud 详情/AI 授权场景）；当前在 Windows 上以可运行路径 + 可选 skip 显式记录。
+- 授权真实站点在线核对：`--online` 已按 `real-network-authorized.json` 实现真实遍历路径；当前清单 `enabled=false / samples=[]`，因此明确 skipped（`--online` 下按必需缺测处理）。
+- 真机性能报告：本机未采集 `tools/perf` `metrics.json`；`perf.metrics` 报告为 informational 可选跳过，需夜间/发版传入真实报告。
+- 实际发版后线上验真：`release_online_verify.py --online` 需真实 GitHub Release 与已同步官网（当前 `website/index.html` 桌面直链为 v0.1.7 快照，`--check-repo-sync` 会阻断发版直至同步官网）。

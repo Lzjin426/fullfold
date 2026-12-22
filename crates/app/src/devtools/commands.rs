@@ -9,7 +9,7 @@ pub(super) fn apply_command(
     window: &mut gpui_kit::Window,
     cx: &mut Context<AppView>,
 ) -> bool {
-    let mut acted = false;
+    let mut acted = super::commands_matrix::apply_matrix_command(app, pairs, window, cx);
     app.devtools_hub.action_error = None;
     for (key, value) in pairs {
         match key.as_str() {

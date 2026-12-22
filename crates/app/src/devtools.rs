@@ -58,6 +58,8 @@ pub(crate) struct DevHub {
     /// devtools 观测筛选浮层内部真实滚动偏移；不参与生产交互。
     pub popup_scroll: gpui_kit::ScrollHandle,
     pub action_error: Option<String>,
+    /// 最近一次切回空间/导航首帧滚动恢复探针：(目标偏移, 首帧实际偏移)。
+    pub scroll_restore: Option<(f32, f32)>,
     last_seq: u64,
     write_scheduled: bool,
     write_wanted: bool,
@@ -71,6 +73,7 @@ impl Default for DevHub {
             rects: RectSlots::default(),
             popup_scroll: gpui_kit::ScrollHandle::new(),
             action_error: None,
+            scroll_restore: None,
             last_seq: 0,
             write_scheduled: false,
             write_wanted: false,
@@ -93,14 +96,15 @@ pub(crate) fn touch_state(app: &mut AppView, cx: &mut Context<AppView>) {
         cx.background_executor()
             .timer(Duration::from_millis(80))
             .await;
-        let _ = this.update(cx, |app, _| {
+        let _ = this.update(cx, |app, cx| {
             app.devtools_hub.write_scheduled = false;
             if !app.devtools_hub.write_wanted {
                 return;
             }
             app.devtools_hub.write_wanted = false;
             if let Some(path) = app.devtools_hub.state_path.clone() {
-                write_state_at(&path, app, "live", "");
+                let probe = matrix_probe::snapshot(app, cx);
+                write_state_at(&path, app, "live", "", probe);
             }
         });
     });
@@ -603,7 +607,8 @@ pub(crate) fn apply_after_list(
         let path = PathBuf::from(state);
         let path_for_live = path.clone();
         app.devtools_hub.state_path = Some(path.clone());
-        write_state_at(&path, app, "applied", &opened);
+        let applied_probe = matrix_probe::snapshot(app, cx);
+        write_state_at(&path, app, "applied", &opened, applied_probe);
         let delay = value(&spec, "state_delay_ms")
             .and_then(|v| v.parse::<u64>().ok())
             .unwrap_or(1500);
@@ -614,10 +619,11 @@ pub(crate) fn apply_after_list(
             cx.background_executor()
                 .timer(Duration::from_millis(delay))
                 .await;
-            let _ = this.update(cx, |app, _| {
+            let _ = this.update(cx, |app, cx| {
                 // settled 只在启动阶段写一次；真实交互后的状态由 touch_state 节流续写。
                 settled_timer.store(true, std::sync::atomic::Ordering::SeqCst);
-                write_state_at(&path, app, "settled", &settled_opened);
+                let probe = matrix_probe::snapshot(app, cx);
+                write_state_at(&path, app, "settled", &settled_opened, probe);
             });
         });
         task.detach();
@@ -631,13 +637,14 @@ pub(crate) fn apply_after_list(
                     .timer(Duration::from_millis(240))
                     .await;
                 let alive = this
-                    .update(cx, |app, _| {
+                    .update(cx, |app, cx| {
                         let phase = if settled.load(std::sync::atomic::Ordering::SeqCst) {
                             "settled"
                         } else {
                             "live"
                         };
-                        write_state_at(&live_path, app, phase, &live_opened);
+                        let probe = matrix_probe::snapshot(app, cx);
+                        write_state_at(&live_path, app, phase, &live_opened, probe);
                     })
                     .is_ok();
                 if !alive {
@@ -711,10 +718,12 @@ fn start_command_watch(window: &mut Window, cx: &mut Context<AppView>) {
 mod commands;
 mod commands_export;
 mod commands_external;
+mod commands_matrix;
 mod commands_video;
 mod clipboard_prompt;
 mod context_name;
 mod eagle_dev;
+mod matrix_probe;
 mod rects;
 mod search_extra;
 mod state;
