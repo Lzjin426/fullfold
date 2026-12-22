@@ -9,7 +9,7 @@ use std::time::Duration;
 use super::pipeline::{TranslateError, TranslationProvider};
 use super::{
     normalize_target_lang, target_lang_english_name, AiPreset, DeeplPlan, EngineKind, FreeChannel,
-    TranslationSecrets, TranslationSettings,
+    SelectionTranslation, TermGloss, TranslationSecrets, TranslationSettings,
 };
 
 /// 生产环境各引擎端点（测试可替换为本地 Mock 服务）。
@@ -38,26 +38,6 @@ impl Default for EngineEndpoints {
             deepl_pro: "https://api.deepl.com/v2/translate".to_string(),
         }
     }
-}
-
-/// 划词轻译结果。
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct SelectionTranslation {
-    /// 目标语言代码。
-    pub target_lang: String,
-    /// 语境译文。
-    pub translation: String,
-    /// 可选术语简释（AI 引擎可返回）。
-    pub terms: Vec<TermGloss>,
-}
-
-/// 术语简释条目。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TermGloss {
-    /// 术语。
-    pub term: String,
-    /// 简释。
-    pub gloss: String,
 }
 
 /// 真实 HTTP 翻译提供方。

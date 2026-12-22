@@ -12,14 +12,14 @@ use fullfold_core::{
 };
 use fullfold_core::config::settings::AppSettings;
 use fullfold_core::translate::engine::{
-    test_connection, EngineEndpoints, HttpProvider, SelectionTranslation,
+    test_connection, EngineEndpoints, HttpProvider,
 };
 use fullfold_core::translate::pipeline::{
     run_pipeline, PipelineRequest, TranslateError, TranslationCacheBackend, TranslationProvider,
 };
 use fullfold_core::translate::{
     append_bilingual_markdown, content_hash, extract_blocks, plan_batches, visible_block_ids_for_range,
-    AiPreset, ArticleBlock, TranslationKey, TranslationMode, TranslationRecord,
+    AiPreset, ArticleBlock, SelectionTranslation, TranslationKey, TranslationMode, TranslationRecord,
     TranslationSecrets, TranslationSettings, TARGET_LANGUAGES,
 };
 use fullfold_core::Fullfold;

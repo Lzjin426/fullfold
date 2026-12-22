@@ -295,6 +295,26 @@ pub fn target_lang_english_name(code: &str) -> &'static str {
     }
 }
 
+/// 划词轻译结果。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelectionTranslation {
+    /// 目标语言代码。
+    pub target_lang: String,
+    /// 语境译文。
+    pub translation: String,
+    /// 可选术语简释（AI 引擎可返回）。
+    pub terms: Vec<TermGloss>,
+}
+
+/// 术语简释条目。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermGloss {
+    /// 术语。
+    pub term: String,
+    /// 简释。
+    pub gloss: String,
+}
+
 /// 翻译偏好（持久化在 `settings.json`；不含任何密钥）。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
