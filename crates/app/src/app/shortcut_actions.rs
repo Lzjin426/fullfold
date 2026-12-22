@@ -596,6 +596,12 @@ impl AppView {
                 }
                 true
             }
+            "quick_jump.open" => {
+                if !self.any_input_composing(cx) {
+                    self.open_quick_jump(window, cx);
+                }
+                true
+            }
             "search.find" => {
                 if self.reader_find_available() {
                     self.open_reader_find(window, cx);

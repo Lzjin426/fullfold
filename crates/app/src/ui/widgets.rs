@@ -577,6 +577,16 @@ pub(crate) fn popup_shadow(is_dark: bool) -> Vec<BoxShadow> {
     ]
 }
 
+/// 轻量浮层外壳：共用菜单底色、1px 描边与弹窗弥散阴影，调用方补尺寸/圆角/内容。
+pub(crate) fn floating_surface(p: &Palette, radius: f32) -> Div {
+    div()
+        .rounded(px(radius))
+        .bg(crate::palette::menu_surface(p))
+        .border_1()
+        .border_color(p.border)
+        .shadow(popup_shadow(p.is_dark))
+}
+
 /// 已选条件条上的统一芯片外壳：22px 高轻胶囊，调用方补图标/文字/删除 ×。
 pub(crate) fn condition_chip(p: &Palette, key: impl Into<String>) -> Stateful<Div> {
     div()

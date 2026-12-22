@@ -16,6 +16,7 @@ mod dict_dialog;
 mod dict_feedback;
 mod dict_inspector;
 mod dict_media;
+mod dict_quick_jump;
 mod dict_reader;
 mod dict_settings;
 mod dict_sidebar;
@@ -46,6 +47,7 @@ const TABLES: &[&[(&str, &str)]] = &[
     dict_dialog::ENTRIES,
     dict_feedback::ENTRIES,
     dict_inspector::ENTRIES,
+    dict_quick_jump::ENTRIES,
     dict_media::ENTRIES,
     dict_reader::ENTRIES,
     dict_settings::ENTRIES,

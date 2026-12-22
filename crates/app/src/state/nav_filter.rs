@@ -159,6 +159,10 @@ pub(crate) struct NavFilterState {
     pub(crate) panel_move_pending: Option<ui::search_panel::PendingFolderMove>,
     /// 从搜索面板跳转命中后保留的返回状态（查询、筛选、预览与稳定命中）。
     pub(crate) last_search_return: Option<ui::search_panel::SearchReturnState>,
+    /// ⌘J 全局快捷跳转浮层（打开时独占按键，关闭归还焦点）。
+    pub(crate) quick_jump: Option<ui::quick_jump::QuickJumpOverlay>,
+    /// ⌘J「最近去过」：按图库维度持久化，最多 5 条。
+    pub(crate) quick_jump_recents: state::quick_jump::QuickJumpRecents,
 }
 
 impl NavFilterState {
@@ -184,6 +188,8 @@ impl NavFilterState {
         self.search_text.clear();
         self.last_search_return = None;
         self.search_panel = None;
+        // 换库：旧库浮层关闭；最近去过按库隔离保存在 recents 映射中。
+        self.quick_jump = None;
         self.pending_panel_open = None;
         self.pending_panel_find = None;
         self.pending_panel_highlight = None;

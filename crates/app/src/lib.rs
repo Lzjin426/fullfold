@@ -762,5 +762,9 @@ mod flicker_space_switch_tests;
 mod disk_space_ui_tests;
 
 #[cfg(test)]
+#[path = "../tests/unit/quick_jump_tests.rs"]
+mod quick_jump_tests;
+
+#[cfg(test)]
 #[path = "../tests/unit/wasm_safety_tests.rs"]
 mod wasm_safety_tests;

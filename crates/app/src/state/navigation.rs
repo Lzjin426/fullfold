@@ -36,7 +36,7 @@ pub(crate) struct MarqueeDrag;
 // ---------- 基础枚举 ----------
 
 /// 顶层工作空间：彻底分离「网页剪藏（三栏阅读）」与「图库（瀑布流素材库）」。
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum AppSpace {
     Clips,
     Gallery,
@@ -101,7 +101,7 @@ impl ViewMode {
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum NavSel {
     All,
     Unread,

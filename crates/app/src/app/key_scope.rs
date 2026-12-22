@@ -323,6 +323,7 @@ pub(crate) fn command_mutates_library(id: &str) -> bool {
 
 const READONLY_ALLOWED: &[&str] = &[
     "search.panel",
+    "quick_jump.open",
     "search.find",
     "panel.sidebar",
     "panel.inspector",

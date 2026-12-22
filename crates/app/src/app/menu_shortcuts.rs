@@ -12,6 +12,7 @@ impl AppView {
             || self.media_notes.editor.is_some()
             || self.clip_images.pick.is_some()
             || self.navigation.search_panel.is_some()
+            || self.navigation.quick_jump.is_some()
             || self.navigation.popup.is_some()
             || self.navigation.context_menu.is_some()
             || self.image_adopt_flow.snapshot_menu.is_some()
