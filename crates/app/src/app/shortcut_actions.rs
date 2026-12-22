@@ -498,6 +498,10 @@ impl AppView {
                 }
                 true
             }
+            "item.copy_ai" => {
+                self.copy_for_ai_current(cx);
+                true
+            }
             "item.paste" => {
                 if self.reader_scope_open() || self.quiet_gallery_active() {
                     return true;

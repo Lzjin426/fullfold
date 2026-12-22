@@ -172,6 +172,9 @@ pub struct AppSettings {
     pub clipboard_image_prompt: bool,
     /// 命令行总开关（与 `fullfold-cli` 共用，默认关闭）。
     pub cli_enabled: bool,
+    /// 允许 Agent 写入资料库（默认关闭：仅只读检索 / 看图 / 读正文与批注）。
+    /// 即使开启也永不开放清空回收站或删除图库，外部只读库始终只读。
+    pub cli_write_enabled: bool,
     /// 兼容旧版 `settings.json` 的历史字段（设置页已不暴露开关）；
     /// 启动时仍静默检查一次新版本，仅在软件内温和提醒。
     pub auto_check_updates: bool,
@@ -271,6 +274,7 @@ impl Default for AppSettings {
             sidebar_show_tags: true,
             clipboard_image_prompt: true,
             cli_enabled: false,
+            cli_write_enabled: false,
             auto_check_updates: true,
             telemetry_enabled: true,
             apple_photos_data_saver: false,
@@ -488,6 +492,7 @@ mod io_impl {
         sidebar_show_tags: bool,
         clipboard_image_prompt: bool,
         cli_enabled: bool,
+        cli_write_enabled: bool,
         auto_check_updates: bool,
         telemetry_enabled: bool,
         apple_photos_data_saver: bool,
@@ -548,6 +553,7 @@ mod io_impl {
                 sidebar_show_tags: d.sidebar_show_tags,
                 clipboard_image_prompt: d.clipboard_image_prompt,
                 cli_enabled: d.cli_enabled,
+                cli_write_enabled: d.cli_write_enabled,
                 auto_check_updates: d.auto_check_updates,
                 telemetry_enabled: d.telemetry_enabled,
                 apple_photos_data_saver: d.apple_photos_data_saver,
@@ -735,6 +741,9 @@ mod io_impl {
         if let Some(v) = get_bool("cli_enabled") {
             s.cli_enabled = v;
         }
+        if let Some(v) = get_bool("cli_write_enabled") {
+            s.cli_write_enabled = v;
+        }
         if let Some(v) = get_bool("auto_check_updates") {
             s.auto_check_updates = v;
         }
@@ -852,6 +861,7 @@ mod io_impl {
                 sidebar_show_tags: raw.sidebar_show_tags,
                 clipboard_image_prompt: raw.clipboard_image_prompt,
                 cli_enabled: raw.cli_enabled,
+                cli_write_enabled: raw.cli_write_enabled,
                 auto_check_updates: raw.auto_check_updates,
                 telemetry_enabled: raw.telemetry_enabled,
                 apple_photos_data_saver: raw.apple_photos_data_saver,

@@ -112,6 +112,9 @@ impl AppView {
                 && self.window_controls.settings_tab != Some(SettingsTab::Extension);
             if tab == SettingsTab::Agent && self.window_controls.settings_tab != Some(tab) {
                 self.cli_bin_cache = None;
+                self.window_controls.agent.advanced_open = false;
+                self.window_controls.agent.confirm_write = false;
+                self.enter_agent_settings(cx);
             }
             if tab == SettingsTab::Advanced
                 && self.window_controls.settings_tab != Some(SettingsTab::Advanced)

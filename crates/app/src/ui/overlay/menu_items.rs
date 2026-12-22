@@ -417,6 +417,45 @@ impl AppView {
                         }));
                         panel.push(item, menu_metrics::ROW_H);
                     }
+                    MenuEntry::CopyAi => {
+                        let ids = sel_ids.clone();
+                        let key = "ctx:copy-ai";
+                        let shortcut = command_combo_label("item.copy_ai");
+                        let item = menu_item(
+                            key,
+                            IconName::Sparkles,
+                            crate::i18n::t("复制给 AI"),
+                            Some(shortcut.as_str()),
+                            false,
+                            &p,
+                            self.hover_value(key),
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.close_context_menu();
+                            this.copy_ai_selection(&ids, cx);
+                        }));
+                        panel.push(item, menu_metrics::ROW_H);
+                    }
+                    MenuEntry::CopyFilePath => {
+                        let ids = sel_ids.clone();
+                        let key = "ctx:copy-path";
+                        let item = menu_item(
+                            key,
+                            IconName::FolderOpen,
+                            crate::i18n::t("复制文件路径"),
+                            None,
+                            false,
+                            &p,
+                            self.hover_value(key),
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.close_context_menu();
+                            this.copy_item_file_paths(&ids, cx);
+                        }));
+                        panel.push(item, menu_metrics::ROW_H);
+                    }
                     MenuEntry::Copy(label) => {
                         let ids = sel_ids.clone();
                         let copy_article = primary_kind == Some(ItemKind::Article) && n == 1;

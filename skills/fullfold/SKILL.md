@@ -30,8 +30,10 @@ Add it to `PATH` or call it by absolute path. `docs/AGENT_INSTALL.md` in the
 repository has the full install and skill-link steps.
 
 **The command line is off by default.** If a command exits with code 5 and
-says 命令行工具已在设置中关闭, ask the user to open **Fullfold → Settings** and
-turn on 命令行工具. Do not edit the settings file behind their back.
+says 命令行工具已在设置中关闭, ask the user to open **Fullfold → Settings →
+Agent** and click 一键安装并配置. Do not edit the settings file behind their
+back. Even when enabled, the CLI is read-only unless the user turns on
+「允许 Agent 写入资料库」; write commands then fail with `cli_write_disabled`.
 
 ## Commands
 
@@ -53,13 +55,14 @@ fullfold-cli guide                               the whole guide
 ```
 
 Filters: `--space clips|gallery|all`, `--status inbox|filed|archived|trashed`,
-`--folder ID|NAME`, `--tag NAME`, `--color '#RRGGBB'`, `--favorite`,
+`--folder ID|NAME`, `--folder-id ID`, `--tag NAME`, `--color '#RRGGBB'`, `--favorite`,
 `--unread`, `--sort`, `--limit` (max 500), `--offset`.
 Global: `--library PATH`, `--json`.
 
 Every command takes `--json` (single-line JSON, `"ok": true`). Errors go to
 stderr, also as JSON, with a stable exit code: 0 ok, 2 usage, 3 library,
-4 not found, 5 disabled, 6 unsupported.
+4 not found, 5 disabled or write not allowed (`cli_write_disabled`), 6 unsupported.
+There is no delete-item, purge or empty-trash CLI command on purpose.
 
 ## Working in someone's library
 

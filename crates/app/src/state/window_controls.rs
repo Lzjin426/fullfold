@@ -1,8 +1,55 @@
 //! Settings, shortcut, and window-bound state.
 
+use crate::platform::agent_setup::{AgentEnvInfo, StepState, STEP_COUNT};
 use crate::*;
 
+/// 设置 › Agent 技能页的界面状态（探测结果、三步进度、写权限确认与手动指引折叠）。
+pub(crate) struct AgentUiState {
+    /// 是否已至少探测过一次本机环境。
+    pub(crate) probed: bool,
+    /// 最近一次环境探测结果（工具徽标 / skillsbase / CLI / 技能安装）。
+    pub(crate) env: AgentEnvInfo,
+    /// 三个安装步骤的当前显示状态。
+    pub(crate) steps: [StepState; STEP_COUNT],
+    /// 正在后台配置（一键安装 / 重试）。
+    pub(crate) busy: bool,
+    /// 正在后台重新自检。
+    pub(crate) checking: bool,
+    /// 当前失败步骤索引。
+    pub(crate) failed_step: Option<usize>,
+    /// 失败原因（清晰可读）。
+    pub(crate) failure: Option<String>,
+    /// 是否展开底部「手动命令与高级路径」。
+    pub(crate) advanced_open: bool,
+    /// 开启写入前的温和确认条是否展开。
+    pub(crate) confirm_write: bool,
+    /// 最近一次自检是否已就绪。
+    pub(crate) ready: bool,
+    /// 自检返回的图库路径。
+    pub(crate) library_path: Option<String>,
+}
+
+impl Default for AgentUiState {
+    fn default() -> Self {
+        Self {
+            probed: false,
+            env: AgentEnvInfo::default(),
+            steps: std::array::from_fn(|_| StepState::Pending),
+            busy: false,
+            checking: false,
+            failed_step: None,
+            failure: None,
+            advanced_open: false,
+            confirm_write: false,
+            ready: false,
+            library_path: None,
+        }
+    }
+}
+
 pub(crate) struct WindowControlsState {
+    /// 设置 › Agent 技能页状态。
+    pub(crate) agent: AgentUiState,
     /// 统一「设置」弹窗当前页签；`None` 表示关闭。
     pub(crate) settings_tab: Option<ui::settings_modal::SettingsTab>,
     /// 设置 → 通用：界面语言下拉面板是否展开。

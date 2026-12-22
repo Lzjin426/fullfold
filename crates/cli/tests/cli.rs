@@ -36,6 +36,7 @@ impl Fixture {
             serde_json::json!({
                 "last": library.display().to_string(),
                 "cli_enabled": enabled,
+                "cli_write_enabled": enabled,
             })
             .to_string(),
         )
@@ -515,6 +516,7 @@ fn legacy_tuxia_library_opens() {
         serde_json::json!({
             "last": library.display().to_string(),
             "cli_enabled": true,
+            "cli_write_enabled": true,
         })
         .to_string(),
     )

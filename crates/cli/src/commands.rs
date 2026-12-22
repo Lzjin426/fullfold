@@ -174,6 +174,7 @@ struct ListOptions {
     space: Option<ScopeFilter>,
     status: Option<StatusSelect>,
     folders: Vec<String>,
+    folder_ids: Vec<String>,
     tags: Vec<String>,
     colors: Vec<String>,
     favorite: bool,
@@ -205,6 +206,7 @@ fn list(backend: &Fullfold, json: bool, mut rest: Rest, is_search: bool) -> Resu
                 options.status = Some(parse_status(&value, is_search)?);
             }
             "--folder" => options.folders.push(rest.value("--folder")?),
+            "--folder-id" => options.folder_ids.push(rest.value("--folder-id")?),
             "--tag" => options.tags.push(rest.value("--tag")?),
             "--color" => options.colors.push(rest.value("--color")?),
             "--favorite" => options.favorite = true,
@@ -261,6 +263,14 @@ fn list(backend: &Fullfold, json: bool, mut rest: Rest, is_search: bool) -> Resu
     };
     for spec in &options.folders {
         filter.folders.push(resolve_folder(backend, &all_folders, spec)?);
+    }
+    for id in &options.folder_ids {
+        if !all_folders.iter().any(|folder| folder.id == *id) {
+            return Err(CliError::NotFound(format!(
+                "找不到文件夹：{id}（用 fullfold-cli folder list 查看）"
+            )));
+        }
+        filter.folders.push(id.clone());
     }
 
     let page = match options.status {
@@ -1619,6 +1629,21 @@ pub fn library_read_only(command: &str, args: &[String]) -> bool {
             args.first().map(String::as_str),
             Some("create" | "rename" | "color" | "delete" | "add" | "remove")
         ),
+        // 引擎安装会下载/写入本机文件，按写操作拦截；status 仍只读。
+        "video-engines" => !args.iter().any(|arg| arg == "install"),
+        // 开发版样例：--status 只读；缺省 --seed 与 --reset 均写库，按最后一个动作生效。
+        #[cfg(fullfold_dev_edition)]
+        "dev-samples" => {
+            let mut read_only = false;
+            for arg in args {
+                match arg.as_str() {
+                    "--status" => read_only = true,
+                    "--seed" | "--reset" => read_only = false,
+                    _ => {}
+                }
+            }
+            read_only
+        }
         _ => true,
     }
 }

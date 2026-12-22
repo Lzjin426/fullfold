@@ -1,3 +1,4 @@
+mod agent_actions;
 mod animation;
 pub(crate) mod apple_activation;
 mod apple_auto;
@@ -10,6 +11,7 @@ mod clip_images;
 pub(crate) mod clipboard_prompt;
 mod cold_cache;
 mod context_menu_flow;
+mod copy_for_ai_actions;
 mod crash_actions;
 pub(crate) mod exit_controller;
 pub(crate) mod exit_guard;

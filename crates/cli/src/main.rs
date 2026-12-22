@@ -67,20 +67,21 @@ fn run(argv: Vec<String>) -> Result<()> {
         return Ok(());
     }
 
-    // 开发版测试样例：仅开发版构建编入；正式版按未知命令报错。
-    #[cfg(fullfold_dev_edition)]
-    if command == "dev-samples" {
-        let settings = settings::load(globals.config.as_deref());
-        let library = commands::open_library(globals.library, &settings, false)?;
-        return dev_samples_command::run(command_args, &library, globals.json);
-    }
     let settings = settings::load(globals.config.as_deref());
     fullfold_core::net::set_proxy_config(settings.proxy_config());
     if !settings.cli_enabled {
         return Err(CliError::Disabled);
     }
     let read_only = commands::library_read_only(&command, &command_args);
+    if !read_only && !settings.cli_write_enabled {
+        return Err(CliError::WriteDisabled);
+    }
     let backend = commands::open_library(globals.library, &settings, read_only)?;
+    // 开发版测试样例：仅开发版构建编入；正式版按未知命令报错。与普通命令共用开关与写闸门。
+    #[cfg(fullfold_dev_edition)]
+    if command == "dev-samples" {
+        return dev_samples_command::run(command_args, &backend, globals.json);
+    }
     commands::run(&command, command_args, &backend, globals.json)
 }
 
