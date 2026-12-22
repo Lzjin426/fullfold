@@ -6,6 +6,8 @@ use super::*;
 
 use crate::ui::metrics::{SPACE_2, SPACE_4};
 
+/// 阅读器顶栏高度：顶栏永远全宽通栏、原地不动，右侧标注面板/抽屉一律从这条底线以下开始。
+pub(crate) const READER_HEADER_H: f32 = 52.0;
 /// 顶栏左右基础内边距与间距档位。
 pub(crate) const HEADER_PAD_NORMAL: f32 = 14.0;
 pub(crate) const HEADER_PAD_COMPACT: f32 = 8.0;
@@ -44,7 +46,7 @@ pub(crate) enum ViewToggleMode {
 pub(crate) struct ReaderHeaderPlan {
     /// 左内边距（含 macOS 专注态交通灯避让后的有效值）。
     pub pad_l: f32,
-    /// 右内边距基础值（不含窗口控制区避让；含随文边注头部时的滚动条槽）。
+    /// 右内边距基础值（不含窗口控制区避让）。
     pub pad_r_base: f32,
     pub gap: f32,
     pub btn_w: f32,
@@ -55,9 +57,18 @@ pub(crate) struct ReaderHeaderPlan {
     /// 分段控件整体宽度（Hidden 时为 0）。
     pub view_toggle_w: f32,
     pub show_update_badge: bool,
-    pub margin_header: bool,
     /// 顶栏全部固定元素 + 内边距 + 间距的总宽度（不含弹性空白，理论值）。
     pub total_w: f32,
+}
+
+/// 顶栏右侧工具按钮的窗口逻辑矩形（渲染槽位与回归测试共用同一份计划几何）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct HeaderToolRect<'a> {
+    pub key: &'a str,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
 }
 
 impl ReaderHeaderPlan {
@@ -73,9 +84,6 @@ impl ReaderHeaderPlan {
     /// 目标工具按钮右缘到阅读面板右缘的距离，用作悬停气泡 / 归档确认的 `right` 锚点。
     pub(crate) fn tooltip_offset(&self, tools: &[&str], target: &str, controls_avoid: f32) -> f32 {
         let mut offset = self.pad_r_base + controls_avoid.max(0.0);
-        if self.margin_header {
-            offset += super::annotations::layout::MARGIN_NOTE_W + self.gap;
-        }
         if self.show_update_badge {
             offset += HEADER_UPDATE_BADGE_W + self.gap;
         }
@@ -90,6 +98,30 @@ impl ReaderHeaderPlan {
         }
         offset
     }
+
+    /// 右侧工具按钮（不含更新圆徽）在窗口内的真实槽位矩形；与 `tooltip_offset` 同源。
+    pub(crate) fn right_cluster_rects<'a>(
+        &self,
+        pane_w: f32,
+        tools: &'a [&'a str],
+        controls_avoid: f32,
+    ) -> Vec<HeaderToolRect<'a>> {
+        let mut right = pane_w - self.pad_r_base - controls_avoid.max(0.0);
+        if self.show_update_badge {
+            right -= HEADER_UPDATE_BADGE_W + self.gap;
+        }
+        let h = crate::ui::metrics::TOOLBAR_PILL_BTN_H;
+        let y = (READER_HEADER_H - h) * 0.5;
+        let mut out: Vec<HeaderToolRect<'a>> = Vec::with_capacity(tools.len());
+        for key in tools.iter().rev() {
+            let w = self.slot_width(key);
+            right -= w;
+            out.push(HeaderToolRect { key: *key, x: right, y, w, h });
+            right -= self.gap;
+        }
+        out.reverse();
+        out
+    }
 }
 
 /// 顶栏排版的输入：全部来自当前渲染上下文（纯数据，便于单测）。
@@ -99,8 +131,6 @@ pub(crate) struct ReaderHeaderInput<'a> {
     pub focus_mac: bool,
     /// 右侧窗口控制区需要避让的宽度。
     pub controls_avoid: f32,
-    /// 宽窗随文边注头部占据顶栏右侧（宽 264 + 间距）。
-    pub margin_header: bool,
     /// 当前实际渲染的右侧工具（从左到右）。
     pub tools: &'a [&'a str],
     /// 当前语言下的「标注 (N)」胶囊文案。
@@ -112,6 +142,108 @@ pub(crate) struct ReaderHeaderInput<'a> {
     pub show_view_toggle: bool,
     /// 侧栏收起 / 专注模式时是否可能渲染更新圆徽。
     pub has_update_badge: bool,
+}
+
+/// 阅读器顶栏 + 右侧标注面板的统一布局输入（全部来自当前渲染上下文纯数据）。
+pub(crate) struct ReaderChromeInput<'a> {
+    pub header: ReaderHeaderInput<'a>,
+    pub annotations_open: bool,
+    pub reader_show_annotations: bool,
+    pub clean_article_highlights: bool,
+    pub find_open: bool,
+    pub typography_open: bool,
+    pub reader_max_w: f32,
+    pub side_pad: f32,
+    pub viewport_h: f32,
+    /// 面板/顶条分隔线语义色（来自当前 Palette.divider）。
+    pub divider: Hsla,
+}
+
+impl<'a> ReaderChromeInput<'a> {
+    /// 从真实阅读器状态构造统一布局输入（生产渲染与回归测试共用同一入口）。
+    pub(crate) fn from_reader_state(
+        header: ReaderHeaderInput<'a>,
+        clip: Option<&ClipReaderState>,
+        reader_show_annotations: bool,
+        reader_max_w: f32,
+        viewport_h: f32,
+        divider: Hsla,
+    ) -> Self {
+        let clean_article_highlights = clip.is_some_and(|c| {
+            c.view_mode == ReaderViewMode::Clean
+                && c.item.as_ref().is_some_and(|item| {
+                    item.kind == ItemKind::Article && !item.highlights.is_empty()
+                })
+        });
+        let pane_w = header.pane_w;
+        Self {
+            header,
+            annotations_open: clip.is_some_and(|c| c.annotations_open),
+            reader_show_annotations,
+            clean_article_highlights,
+            find_open: clip.is_some_and(|c| c.find.open),
+            typography_open: clip.is_some_and(|c| c.typography_open),
+            reader_max_w,
+            side_pad: super::reader_side_pad(pane_w),
+            viewport_h,
+            divider,
+        }
+    }
+}
+
+/// 宽屏右侧标注面板计划（仅随文边注面板形态出现）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct MarginPanelPlan {
+    pub geometry: super::annotations::layout::MarginPanelGeometry,
+    pub divider: Hsla,
+}
+
+/// 阅读器顶栏 + 面板形态的统一结果：pane 渲染与回归测试共用同一生产入口。
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ReaderChromePlan<'a> {
+    pub header: ReaderHeaderPlan,
+    pub right_tools: Vec<HeaderToolRect<'a>>,
+    pub margin_panel: Option<MarginPanelPlan>,
+    pub margin_notes_visible: bool,
+}
+
+/// 一次算清顶栏计划、右侧按钮真实矩形与宽屏标注面板形态/几何。
+/// 顶栏只消费 `header`；标注面板是否出现由 `annotations_open` 与宽窄 fit 决定，绝不回写顶栏。
+pub(crate) fn plan_reader_chrome<'a>(input: &ReaderChromeInput<'a>) -> ReaderChromePlan<'a> {
+    let header = plan_reader_header(&input.header);
+    let right_tools = header.right_cluster_rects(
+        input.header.pane_w,
+        input.header.tools,
+        input.header.controls_avoid,
+    );
+    let margin_notes_visible = input.reader_show_annotations
+        && input.clean_article_highlights
+        && input.annotations_open
+        && super::annotations::layout::margin_notes_fit(
+            input.header.pane_w,
+            input.reader_max_w,
+            input.side_pad,
+        );
+    let margin_panel = if super::annotations::layout::margin_layer_should_render(
+        margin_notes_visible,
+        input.find_open,
+        input.typography_open,
+    ) {
+        let geometry =
+            super::annotations::layout::margin_panel_geometry(input.header.pane_w, input.viewport_h);
+        (geometry.rect.h > 0.5 && geometry.rect.w > 0.5).then_some(MarginPanelPlan {
+            geometry,
+            divider: input.divider,
+        })
+    } else {
+        None
+    };
+    ReaderChromePlan {
+        header,
+        right_tools,
+        margin_panel,
+        margin_notes_visible,
+    }
 }
 
 struct Tier {
@@ -181,31 +313,20 @@ fn candidate_total(
     } else {
         0.0
     };
-    let margin_w = if input.margin_header {
-        super::annotations::layout::MARGIN_NOTE_W
-    } else {
-        0.0
-    };
     let badge_w = if show_badge { HEADER_UPDATE_BADGE_W } else { 0.0 };
-    let widths = tier.btn_w + toggle_w + tools_w + badge_w + margin_w;
+    let widths = tier.btn_w + toggle_w + tools_w + badge_w;
     let children = 1 // 专注按钮
         + usize::from(toggle_shown)
         + 1 // 中间拖窗弹性区
         + input.tools.len()
-        + usize::from(show_badge)
-        + usize::from(input.margin_header);
+        + usize::from(show_badge);
     let gaps = children.saturating_sub(1) as f32 * tier.gap;
     let pad_l = if input.focus_mac {
         crate::MAC_TRAFFIC_LIGHT_SAFE_W
     } else {
         tier.pad
     };
-    let pad_r = if input.margin_header {
-        super::annotations::layout::SCROLLBAR_GUTTER
-    } else {
-        tier.pad
-    };
-    pad_l + pad_r + input.controls_avoid.max(0.0) + widths + gaps
+    pad_l + tier.pad + input.controls_avoid.max(0.0) + widths + gaps
 }
 
 /// 计算当前面板宽度下的顶栏档位：先保文字与更新圆徽，再逐档压缩间距/按钮/分段标签，
@@ -274,11 +395,7 @@ pub(crate) fn plan_reader_header(input: &ReaderHeaderInput<'_>) -> ReaderHeaderP
                     } else {
                         tier.pad
                     },
-                    pad_r_base: if input.margin_header {
-                        super::annotations::layout::SCROLLBAR_GUTTER
-                    } else {
-                        tier.pad
-                    },
+                    pad_r_base: tier.pad,
                     gap: tier.gap,
                     btn_w: tier.btn_w,
                     annotation_mode: tier.annotation,
@@ -290,7 +407,6 @@ pub(crate) fn plan_reader_header(input: &ReaderHeaderInput<'_>) -> ReaderHeaderP
                     view_toggle: effective_toggle,
                     view_toggle_w: toggle_w,
                     show_update_badge: show_badge,
-                    margin_header: input.margin_header,
                     total_w,
                 };
                 if total_w <= input.pane_w + 0.01 {
@@ -311,7 +427,6 @@ pub(crate) fn plan_reader_header(input: &ReaderHeaderInput<'_>) -> ReaderHeaderP
         view_toggle: ViewToggleMode::Hidden,
         view_toggle_w: 0.0,
         show_update_badge: false,
-        margin_header: input.margin_header,
         total_w: 0.0,
     })
 }

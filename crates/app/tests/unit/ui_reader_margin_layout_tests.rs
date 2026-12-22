@@ -303,3 +303,77 @@ fn annotation_floaters_use_real_bounds_and_computed_heights_not_fixed_numbers() 
     );
     assert!(clipped.placed.max_height.is_some());
 }
+
+#[::core::prelude::v1::test]
+fn margin_panel_starts_below_header_clears_head_and_keeps_scrollbar_gutter() {
+    use super::{
+        layout_margin_cards, margin_card_left, margin_notes_fit, margin_panel_geometry, MarginCard,
+        MARGIN_NOTE_W, MARGIN_PANEL_PAD_L, MARGIN_PANEL_PAD_R, MARGIN_PANEL_W, MARGIN_SAFE_Y,
+        PANEL_HEAD_H, SCROLLBAR_GUTTER,
+    };
+    use crate::ui::reader_pane::header_layout::READER_HEADER_H;
+    use crate::ui::reader_pane::READER_BOTTOM_BAR_H;
+
+    // 面板宽度只含左内边距 + 卡片宽；右侧 16px 滚动条槽必须完整留在面板外。
+    assert_eq!(MARGIN_PANEL_W, MARGIN_PANEL_PAD_L + MARGIN_NOTE_W);
+    assert!(MARGIN_PANEL_PAD_L + MARGIN_PANEL_PAD_R < MARGIN_PANEL_W);
+    for (pane_w, viewport_h) in [
+        (292.0_f32, 720.0_f32),
+        (300.0, 720.0),
+        (600.0, 720.0),
+        (1040.0, 600.0),
+        (1168.0, 900.0),
+        (1392.0, 720.0),
+    ] {
+        let geo = margin_panel_geometry(pane_w, viewport_h);
+        let scrollbar_slot_left = pane_w - SCROLLBAR_GUTTER;
+        // 顶边严格在顶栏底线以下，底边止于底部归类栏上缘。
+        assert_eq!(geo.rect.y, READER_HEADER_H);
+        assert_eq!(geo.head_bottom, READER_HEADER_H + PANEL_HEAD_H);
+        assert_eq!(geo.cards_top, geo.head_bottom + MARGIN_SAFE_Y);
+        assert!(geo.cards_top > READER_HEADER_H);
+        assert!((geo.rect.bottom() - (viewport_h - READER_BOTTOM_BAR_H)).abs() < 0.01);
+        // 面板右缘绝不进入右侧 16px 原生滚动条槽区间 [pane_w - 16, pane_w]。
+        assert!(
+            geo.rect.right() <= scrollbar_slot_left + 0.01,
+            "pane={pane_w} panel 侵入滚动条槽: {:?}",
+            geo.rect
+        );
+        assert!((geo.rect.right() - scrollbar_slot_left).abs() < 0.01, "面板右缘贴齐滚动条槽左缘");
+        assert!(geo.rect.x >= 0.0 && geo.rect.x + geo.rect.w <= pane_w + 0.01);
+        // 卡片左缘仍与 margin_card_left 同源（含面板左内边距），左缘在面板内部。
+        let card_left_local = margin_card_left(0.0, pane_w);
+        assert!((geo.rect.x + MARGIN_PANEL_PAD_L - card_left_local).abs() < 0.01);
+        assert!((margin_card_left(460.0, pane_w) - 460.0 - card_left_local).abs() < 0.01);
+        assert!(geo.rect.x <= card_left_local && card_left_local + MARGIN_NOTE_W <= geo.rect.right() + 0.01);
+        assert!((card_left_local + MARGIN_NOTE_W - geo.rect.right()).abs() < 0.01);
+        // 顶条左右内边距均落在面板内部（不越出到滚动条槽）。
+        assert!(MARGIN_PANEL_PAD_L > 0.0 && MARGIN_PANEL_PAD_R > 0.0);
+        assert!(MARGIN_PANEL_PAD_L + MARGIN_PANEL_PAD_R < geo.rect.w);
+        assert!(geo.rect.right() - MARGIN_PANEL_PAD_R > geo.rect.x + MARGIN_PANEL_PAD_L);
+
+        let bottom = geo.rect.bottom() - MARGIN_SAFE_Y;
+        // 正文锚点落在面板顶条区域时，卡片夹到顶条下方：顶端无异常空白且绝不压住顶条。
+        let top_anchor = [MarginCard {
+            index: 0,
+            anchor: READER_HEADER_H + 4.0,
+            height: 80.0,
+        }];
+        let placed = layout_margin_cards(&top_anchor, None, geo.cards_top, bottom, 10.0);
+        assert_eq!(placed[0].1, geo.cards_top);
+        assert!(placed[0].1 >= geo.head_bottom);
+        // 锚点在视口内较下方时保留「跟随正文锚点」语义，但永远从面板顶条之下起始。
+        let lower_anchor = geo.cards_top + 120.0;
+        let lower = [MarginCard {
+            index: 1,
+            anchor: lower_anchor,
+            height: 80.0,
+        }];
+        let placed_lower = layout_margin_cards(&lower, None, geo.cards_top, bottom, 10.0);
+        assert!((placed_lower[0].1 - (lower_anchor - 4.0)).abs() < 0.01);
+        assert!(placed_lower[0].1 >= geo.head_bottom);
+    }
+    // 宽窗/窄窗阈值：窄窗不分配宽屏面板（由抽屉/行侧标记承接）。
+    assert!(margin_notes_fit(1168.0, 740.0, 28.0));
+    assert!(!margin_notes_fit(900.0, 740.0, 28.0));
+}

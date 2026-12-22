@@ -576,7 +576,6 @@ fn reader_header_plan_localizes_annotations_pill_and_anchors_tooltips() {
         pane_w,
         focus_mac: false,
         controls_avoid: 0.0,
-        margin_header: false,
         tools: &tools,
         annotations_label: label,
         clean_label: "Clean",

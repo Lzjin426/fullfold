@@ -385,7 +385,6 @@ mod tests {
             pane_w,
             focus_mac: false,
             controls_avoid,
-            margin_header: false,
             tools: &tools,
             annotations_label: "标注 (3)",
             clean_label: "纯净阅读",

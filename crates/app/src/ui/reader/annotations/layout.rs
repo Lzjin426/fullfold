@@ -1,13 +1,22 @@
 //! Quiet 风格随文边注的几何、防重叠纵向推挤与窄窗右侧抽屉（纯函数，便于单测）。
 //!
-//! 与正文共用画布底色，不加竖分隔线、不新开整高右栏；空间足够时边注贴在
-//! 右侧留白并保持正文列宽不变；放不下时默认收拢为行侧标记，按需从右侧滑出
-//! 抽屉，绝不把标注堆到正文底部。
+//! 宽屏面板只在阅读顶栏底线以下的内容区展开、左缘 1px 语义分隔线；面板本体止于
+//! 右侧 16px 原生滚动条槽之前，滚动条槽完全留在面板外、不被遮挡或拦截。空间足够时
+//! 边注贴在右侧留白并保持正文列宽不变；放不下时默认收拢为行侧标记，按需从右侧
+//! 滑出抽屉，绝不把标注堆到正文底部。
 
 use super::*;
 
 /// 单张边注卡宽度（对齐参考 03 右侧留白边注尺度）。
 pub(crate) const MARGIN_NOTE_W: f32 = 264.0;
+/// 右侧标注面板顶条高度（宽屏随文边注面板与窄窗抽屉共用）。
+pub(crate) const PANEL_HEAD_H: f32 = 44.0;
+/// 宽屏标注面板左侧内边距：1px 分隔线与卡片之间留出呼吸间距。
+pub(crate) const MARGIN_PANEL_PAD_L: f32 = 12.0;
+/// 宽屏标注面板顶条右侧内边距（保持在面板内部，不越出到滚动条槽）。
+pub(crate) const MARGIN_PANEL_PAD_R: f32 = 12.0;
+/// 宽屏标注面板总宽 = 左内边距 + 卡片宽；右侧 16px 滚动条槽留在面板外。
+pub(crate) const MARGIN_PANEL_W: f32 = MARGIN_PANEL_PAD_L + MARGIN_NOTE_W;
 /// 正文右缘与卡片左缘的呼吸间距。
 pub(crate) const MARGIN_GAP: f32 = 24.0;
 /// 预留给 TextView 贴右缘原生滚动条，绝不遮挡拖动。
@@ -86,6 +95,30 @@ pub(crate) fn annotation_fold_marks_visible(
 /// 边注卡在窗口里的左缘。
 pub(crate) fn margin_card_left(pane_left: f32, pane_w: f32) -> f32 {
     pane_left + (pane_w - SCROLLBAR_GUTTER - MARGIN_NOTE_W).max(0.0)
+}
+
+/// 宽屏右侧标注面板几何（相对阅读面板左上角）：顶边严格在顶栏底线以下，底边到归类栏上缘。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct MarginPanelGeometry {
+    pub rect: crate::overlay_pos::Rect,
+    /// 面板顶条底边（相对阅读面板顶）。
+    pub head_bottom: f32,
+    /// 边注卡区可用顶边（面板顶条下方留安全线，绝不与顶条重叠）。
+    pub cards_top: f32,
+}
+
+pub(crate) fn margin_panel_geometry(pane_w: f32, viewport_h: f32) -> MarginPanelGeometry {
+    let top = crate::ui::reader_pane::header_layout::READER_HEADER_H;
+    let bottom = (viewport_h - crate::ui::reader_pane::READER_BOTTOM_BAR_H).max(top);
+    // 面板右缘止于原生滚动条槽左侧：16px 滚动条槽保持透明且不被面板拦截。
+    let right = (pane_w - SCROLLBAR_GUTTER).max(0.0);
+    let width = MARGIN_PANEL_W.min(right);
+    let left = (right - width).max(0.0);
+    MarginPanelGeometry {
+        rect: crate::overlay_pos::Rect::new(left, top, width, (bottom - top).max(0.0)),
+        head_bottom: top + PANEL_HEAD_H,
+        cards_top: top + PANEL_HEAD_H + MARGIN_SAFE_Y,
+    }
 }
 
 /// 窄窗行侧折叠标记左缘：按真实阅读面板宽夹紧，标记（约 20px）不越过 pane 右缘。

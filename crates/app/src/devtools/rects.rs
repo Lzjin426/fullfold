@@ -56,6 +56,8 @@ pub(crate) struct RectSlots {
     pub reader_article_col: RectSlot,
     /// 右侧划词标注抽屉整体（开合、宽度恒定与并排/浮层取证）。
     pub reader_anno_drawer: RectSlot,
+    /// 宽屏随文边注面板整体（顶栏底线以下展开与左侧分隔线取证）。
+    pub reader_anno_panel: RectSlot,
     /// 浮动目录第一条标题行（用于真实点击跳转）。
     pub toc_first_item: RectSlot,
     /// 图库第一张卡片（用于真实拖拽框选）。
@@ -146,6 +148,19 @@ pub(crate) fn rect_json(slot: &RectSlot) -> serde_json::Value {
         Some([x, y, w, h]) => serde_json::json!([x, y, w, h]),
         None => serde_json::Value::Null,
     }
+}
+
+/// 读取可见缩略图/按钮探针槽位并序列化为 `[x, y, w, h]`；未测量返回 `null`。
+pub(crate) fn tile_rect_json(
+    registry: &crate::ui::shared::tile_rects::TileRectRegistry,
+    key: &str,
+    viewport_w: f32,
+    viewport_h: f32,
+) -> serde_json::Value {
+    registry
+        .get_visible(key, viewport_w, viewport_h)
+        .map(|r| serde_json::json!([r.x, r.y, r.w, r.h]))
+        .unwrap_or(serde_json::Value::Null)
 }
 
 /// 内容盒宽度探针：作为普通流内 0 高子元素，量到的是父元素去掉内边距后的宽度

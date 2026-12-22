@@ -142,6 +142,8 @@ fn reader_column_pads(pane_w: f32, content_max_w: f32, side_pad: f32) -> (f32, f
 
 /// 窄于该宽度时按紧凑档给刻度条留对称侧距（不再为目录卡预留左槽）。
 const COMPACT_PANE_W: f32 = 780.0;
+/// 阅读器底部快捷归类栏高度（与 `bottom.rs` 实渲染高度同源）。
+pub(crate) const READER_BOTTOM_BAR_H: f32 = 38.0;
 /// 紧凑档对称侧距（刻度条贴在左缘 28px 内）。
 const COMPACT_SIDE_PAD: f32 = 32.0;
 /// 常规档左右内边距（右侧 28 为滚动条让位，见 `reader_column_pads`）。
