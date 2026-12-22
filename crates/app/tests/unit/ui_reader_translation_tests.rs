@@ -309,3 +309,106 @@ fn clear_reader_translation_cancels_inflight_and_wipes_memory() {
     assert!(tr.visible_items.is_none());
     assert_eq!(tr.status, TranslationStatus::Idle);
 }
+
+#[::core::prelude::v1::test]
+fn translation_retry_single_failed_block_preserves_other_failures_and_markers() {
+    use fullfold_core::translate::{extract_blocks, TranslationSettings};
+    use crate::state::translation::{ReaderTranslationState, TranslationStatus};
+    use std::collections::HashMap;
+
+    let md = "Alpha paragraph one.\n\nBeta paragraph two.\n\nGamma paragraph three.";
+    let blocks = extract_blocks(md);
+    let ids: Vec<String> = blocks.iter().map(|b| b.id.clone()).collect();
+    assert!(ids.len() >= 3);
+    let (first, second) = (ids[0].clone(), ids[1].clone());
+
+    // 只挑出被点击的单个可译块；无效 ID / 不可译块拒绝重试。
+    let only = crate::app::translation_helpers::retry_request_blocks(&blocks, &first).unwrap();
+    assert_eq!(only.len(), 1);
+    assert_eq!(only[0].id, first);
+    assert!(crate::app::translation_helpers::retry_request_blocks(&blocks, "b999").is_none());
+    let code_md = "Intro paragraph.\n\n```rust\nfn main() {}\n```\n";
+    let code_blocks = extract_blocks(code_md);
+    let code_id = code_blocks
+        .iter()
+        .find(|b| !b.translatable)
+        .unwrap()
+        .id
+        .clone();
+    assert!(crate::app::translation_helpers::retry_request_blocks(&code_blocks, &code_id).is_none());
+
+    let mut tr = ReaderTranslationState::default();
+    tr.reset_for_clip("clip_retry", md, &TranslationSettings::default());
+    tr.failed.insert(first.clone(), "HTTP 500".into());
+    tr.failed.insert(second.clone(), "HTTP 500".into());
+    tr.status = TranslationStatus::Ready;
+
+    // 重试首个失败块：只移除它自己的失败标记，另一个失败块保持可见可再点。
+    assert!(tr.begin_block_retry(&first));
+    assert!(!tr.failed.contains_key(&first));
+    assert_eq!(tr.failed.get(&second).map(String::as_str), Some("HTTP 500"));
+    assert_eq!(tr.retry_block_id.as_deref(), Some(first.as_str()));
+    assert!(!tr.begin_block_retry(&second), "同一时刻仅允许一个单块重试");
+    assert_eq!(tr.failed.get(&second).map(String::as_str), Some("HTTP 500"));
+
+    // 成功合并后：目标块译文就位，其余失败块仍保留。
+    tr.apply_batch(&[first.clone()], &["译文一".into()]);
+    tr.finish_block_retry(&first, &[], None);
+    assert_eq!(tr.translations.get(&first).map(String::as_str), Some("译文一"));
+    assert!(tr.retry_block_id.is_none());
+    assert_eq!(tr.failed.get(&second).map(String::as_str), Some("HTTP 500"));
+    assert!(tr.status == TranslationStatus::Ready);
+
+    // 双语渲染：目标块显示译文块，其余失败块仍显示可重试标记。
+    let translations: &HashMap<String, String> = &tr.translations;
+    let input = super::translation_blocks::TranslationDisplayInput {
+        blocks: &tr.blocks,
+        translations,
+        failed: &tr.failed,
+        mode: fullfold_core::translate::TranslationMode::Bilingual,
+    };
+    let (display, _map, _toc) = crate::AppView::build_reader_display_translated(None, md, false, &input);
+    assert!(display.contains(&format!("<!--ff-tr:{first}:")), "{display}");
+    assert!(display.contains(&format!("<!--ff-tr-err:{second}-->")), "{display}");
+    let parsed_err = super::translation_blocks::parse_translation_comment(&format!(
+        "<!--ff-tr-err:{second}-->"
+    ))
+    .unwrap();
+    assert!(parsed_err.failed && parsed_err.block_id == second);
+    assert_eq!(tr.failed.len(), 1);
+
+    // 重试第二个失败块失败：失败提示恢复，目标块原译文不受影响。
+    assert!(tr.begin_block_retry(&second));
+    assert!(!tr.failed.contains_key(&second));
+    tr.apply_batch_error(&[second.clone()], "HTTP 502");
+    tr.finish_block_retry(&second, &[(vec![second.clone()], "HTTP 502".into())], None);
+    assert_eq!(tr.failed.get(&second).map(String::as_str), Some("HTTP 502"));
+    assert_eq!(tr.translations.get(&first).map(String::as_str), Some("译文一"));
+    assert!(tr.retry_block_id.is_none());
+
+    // 再次重试成功：仅剩的失败标记被移除，所有译文就位。
+    assert!(tr.begin_block_retry(&second));
+    tr.apply_batch(&[second.clone()], &["译文二".into()]);
+    tr.finish_block_retry(&second, &[], None);
+    assert!(tr.failed.is_empty());
+    assert_eq!(tr.translations.get(&second).map(String::as_str), Some("译文二"));
+    assert_eq!(tr.blocks.iter().filter(|b| b.translatable).count(), blocks.iter().filter(|b| b.translatable).count());
+}
+
+#[::core::prelude::v1::test]
+fn translation_retry_whole_run_error_restores_failed_marker_without_clearing_others() {
+    use fullfold_core::translate::{extract_blocks, TranslationSettings};
+    let md = "First paragraph.\n\nSecond paragraph.";
+    let blocks = extract_blocks(md);
+    let first = blocks[0].id.clone();
+    let second = blocks[1].id.clone();
+    let mut tr = crate::state::translation::ReaderTranslationState::default();
+    tr.reset_for_clip("clip_retry_err", md, &TranslationSettings::default());
+    tr.failed.insert(first.clone(), "旧错误".into());
+    tr.failed.insert(second.clone(), "保留错误".into());
+    assert!(tr.begin_block_retry(&first));
+    tr.finish_block_retry(&first, &[], Some("尚无网络"));
+    assert_eq!(tr.failed.get(&first).map(String::as_str), Some("尚无网络"));
+    assert_eq!(tr.failed.get(&second).map(String::as_str), Some("保留错误"));
+    assert!(tr.retry_block_id.is_none());
+}

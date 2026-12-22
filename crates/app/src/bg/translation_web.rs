@@ -109,6 +109,7 @@ mod tests {
                     settings: Default::default(),
                     secrets: Default::default(),
                     cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    retry_block_id: None,
                 },
             },
             &tx

@@ -26,6 +26,8 @@ pub struct TranslationRunRequest {
     pub secrets: TranslationSecrets,
     /// 取消令牌：切文章/切库/清缓存/重新翻译时置位，管线每批前与写缓存前校验。
     pub cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// 单块失败原地重试的目标块 ID（仅请求该块，不触碰其它失败块）。
+    pub retry_block_id: Option<String>,
 }
 
 /// 全文翻译任务结束摘要。
