@@ -60,6 +60,11 @@ impl PairState {
         Instant::now() >= self.expires_at
     }
 
+    /// 立即令当前配对码过期（测试用，避免依赖真实时间与 sleep）。
+    pub(crate) fn expire_now(&mut self) {
+        self.expires_at = Instant::now();
+    }
+
     /// 清除「已连接」残留状态，但保留当前配对码与有效期。
     pub(crate) fn reset_used(&mut self) {
         self.used = false;

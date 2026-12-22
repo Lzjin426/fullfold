@@ -755,8 +755,7 @@ fn revoke_does_not_resurrect_expired_pair_code() {
     let config = BridgeConfig::new("123456", tx, status)
         .with_bind_addr(SocketAddr::from(([127, 0, 0, 1], 0)))
         .with_extension_reports_path(reports_file)
-        .with_token_path(token_path)
-        .with_pair_code_ttl(Duration::from_millis(40));
+        .with_token_path(token_path);
     let handle = start(config).expect("启动桥失败");
     let addr = handle.addr();
     let chrome_token = pair_browser_token(addr, "123456", "chrome");
@@ -764,7 +763,8 @@ fn revoke_does_not_resurrect_expired_pair_code() {
     let edge_token = pair_browser_token(addr, "654321", "edge");
     assert_eq!(report(addr, &chrome_token, "chrome", "0.2.12"), 200);
     assert_eq!(report(addr, &edge_token, "edge", "0.2.12"), 200);
-    thread::sleep(Duration::from_millis(80));
+    // 确定性令配对码过期，避免慢机器上固定毫秒 TTL 抢配对窗口造成抖动。
+    handle.expire_pair_code_for_test();
     assert!(handle.revoke_browser_tokens("chrome").expect("断开应成功"));
     assert!(
         handle.pair_code().used,

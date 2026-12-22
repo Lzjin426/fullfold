@@ -430,6 +430,16 @@ impl BridgeHandle {
         Ok(())
     }
 
+    /// 测试专用：立即把当前配对码标记为已过期，用于确定性验证过期语义。
+    #[doc(hidden)]
+    pub fn expire_pair_code_for_test(&self) {
+        let mut pair = self
+            .pair
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        pair.expire_now();
+    }
+
     /// 当前库状态。
     pub fn status(&self) -> BridgeStatus {
         self.status.status()
