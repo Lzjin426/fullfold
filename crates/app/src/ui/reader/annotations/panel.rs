@@ -1,8 +1,8 @@
-//! 标注层的轻量页内控件：顶栏「标注 (N)」头部与窄窗右侧滑出抽屉。
+//! 标注层的轻量页内控件：宽屏右侧随文边注面板与窄窗右侧滑出抽屉。
 //!
-//! 宽屏卡片直接贴在正文右侧留白（见 `margin.rs`）；窄窗与网页快照用右侧抽屉
-//! 承接全部卡片，带轻遮罩与独立滚动，保留改色、编辑、删除、复制、定位、草稿、
-//! 未锚定仅快照与长文滚动能力，绝不堆到正文底部。
+//! 宽屏卡片直接贴在正文右侧留白（见 `margin.rs`），面板头部与左侧 1px 分隔线
+//! 只在顶栏底线以下展开；窄窗与网页快照用右侧抽屉承接全部卡片，带轻遮罩与独立
+//! 滚动，保留改色、编辑、删除、复制、定位、草稿、未锚定仅快照与长文滚动能力。
 
 use crate::palette::Palette;
 use gpui_kit::component::scroll::Scrollbar;
@@ -66,45 +66,118 @@ struct DrawerRow {
 }
 
 impl AppView {
-    /// 宽屏随文边注的轻量页内头部：嵌在阅读顶栏右侧，与边注卡同列同宽、无独立外壳。
-    pub(crate) fn render_annotation_margin_header(
+    /// 右侧标注面板共用顶条：标题+计数/草稿、复制全部、关闭。
+    /// 位于顶栏底线以下的内容区，不与顶栏「标注 (N)」入口同一行撞车。
+    #[allow(clippy::too_many_arguments)]
+    fn render_annotation_panel_head(
         &mut self,
-        item: &Item,
+        count: usize,
+        draft_count: usize,
+        copy_id: &'static str,
+        close_id: &'static str,
+        pad_l: f32,
+        pad_r: f32,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> Div {
         let p = self.palette;
-        let lib_root = self.current_library_root();
-        let live_edit = self.active_editing_note_snapshot(cx);
-        let live_ref = live_edit.as_ref().map(|(id, t)| (id.as_str(), t.as_str()));
-        let draft_count = self
-            .annotation_drafts
-            .count_for_article(&lib_root, &item.id, &item.highlights, live_ref);
-        let count = item.highlights.len();
-        let p_copy = p;
         h_flex()
-            .id("anno:margin-head")
-            .w(px(super::layout::MARGIN_NOTE_W))
-            .h_full()
+            .h(px(super::layout::PANEL_HEAD_H))
+            .w_full()
             .flex_shrink_0()
-            .items_center()
+            .pl(px(pad_l))
+            .pr(px(pad_r))
             .gap(px(5.))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .items_center()
+            .border_b_1()
+            .border_color(p.divider)
             .children(head_title_and_count(count, draft_count, &p))
             .child(div().flex_1())
             .child(
-                panel_head_icon("anno:margin-copy", IconName::Copy, &p_copy).on_click(
+                panel_head_icon(copy_id, IconName::Copy, &p).on_click(
                     cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.copy_all_highlights_md(cx);
                     }),
                 ),
             )
             .child(
-                panel_head_icon("anno:margin-close", IconName::X, &p_copy).on_click(
+                panel_head_icon(close_id, IconName::X, &p).on_click(
                     cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.set_reader_annotations_visible(false, cx);
                     }),
                 ),
             )
+    }
+
+    /// 宽屏随文边注面板外壳：只在顶栏底线以下的内容区展开，左缘 1px 语义分隔线，
+    /// 内部顶条与窄窗抽屉同源；卡片由根层边注层按正文锚点绘制在顶条下方。
+    pub(crate) fn render_annotation_margin_panel(
+        &mut self,
+        item: &Item,
+        pane_w: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let p = self.palette;
+        if !self.settings.reader_show_annotations {
+            return None;
+        }
+        let (visible, find_open, typography_open) = {
+            let clip = self.clip_reader.as_ref()?;
+            (
+                clip.view_mode == ReaderViewMode::Clean
+                    && item.kind == ItemKind::Article
+                    && !item.highlights.is_empty(),
+                clip.find.open,
+                clip.typography_open,
+            )
+        };
+        if !visible
+            || !super::layout::margin_layer_should_render(true, find_open, typography_open)
+        {
+            return None;
+        }
+        let geo = super::layout::margin_panel_geometry(pane_w, self.viewport_h);
+        if geo.rect.h <= 0.5 || geo.rect.w <= 0.5 {
+            return None;
+        }
+        let lib_root = self.current_library_root();
+        let live_edit = self.active_editing_note_snapshot(cx);
+        let live_ref = live_edit.as_ref().map(|(id, t)| (id.as_str(), t.as_str()));
+        let draft_count = self.annotation_drafts.count_for_article(
+            &lib_root,
+            &item.id,
+            &item.highlights,
+            live_ref,
+        );
+        let head = self.render_annotation_panel_head(
+            item.highlights.len(),
+            draft_count,
+            "anno:margin-copy",
+            "anno:margin-close",
+            super::layout::MARGIN_PANEL_PAD_L,
+            super::layout::SCROLLBAR_GUTTER,
+            cx,
+        );
+        let mut panel = v_flex()
+            .id("anno:margin-panel")
+            .absolute()
+            .left(px(geo.rect.x))
+            .top(px(geo.rect.y))
+            .w(px(geo.rect.w))
+            .h(px(geo.rect.h))
+            .border_l_1()
+            .border_color(p.divider)
+            .bg(p.canvas)
+            .occlude()
+            .overflow_hidden()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(head);
+        #[cfg(feature = "devtools")]
+        {
+            panel = panel.child(crate::devtools::rect_probe(
+                self.devtools_hub.rects.reader_anno_panel.clone(),
+            ));
+        }
+        Some(panel.into_any_element())
     }
 
     /// 窄窗右侧滑出抽屉：覆盖正文右侧 + 轻遮罩，点击外部或 Esc 关闭。
@@ -117,6 +190,7 @@ impl AppView {
         let p = self.palette;
         let pane_w = self.reader_pane_base_width();
         let drawer_w = super::layout::annotation_drawer_width(pane_w);
+        const HEAD_H: f32 = super::layout::PANEL_HEAD_H;
         let now = Instant::now();
         let reduce_motion = cx.reduce_motion() || !crate::motion::ui_motion_enabled();
         let progress = {
@@ -138,7 +212,6 @@ impl AppView {
                 clip.anno_drawer_anim.value(now).clamp(0.0, 1.0)
             }
         };
-        const HEAD_H: f32 = 44.0;
         let lib_root = self.current_library_root();
         let live_edit = self.active_editing_note_snapshot(cx);
         let live_ref = live_edit.as_ref().map(|(id, t)| (id.as_str(), t.as_str()));
@@ -147,31 +220,15 @@ impl AppView {
             .count_for_article(&lib_root, &item.id, &item.highlights, live_ref);
         let count = item.highlights.len();
 
-        let head = h_flex()
-            .h(px(HEAD_H))
-            .w_full()
-            .flex_shrink_0()
-            .px(px(16.))
-            .gap(px(5.))
-            .items_center()
-            .border_b_1()
-            .border_color(p.divider)
-            .children(head_title_and_count(count, draft_count, &p))
-            .child(div().flex_1())
-            .child(
-                panel_head_icon("anno:drawer-copy", IconName::Copy, &p).on_click(
-                    cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.copy_all_highlights_md(cx);
-                    }),
-                ),
-            )
-            .child(
-                panel_head_icon("anno:drawer-close", IconName::X, &p).on_click(
-                    cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.set_reader_annotations_visible(false, cx);
-                    }),
-                ),
-            );
+        let head = self.render_annotation_panel_head(
+            count,
+            draft_count,
+            "anno:drawer-copy",
+            "anno:drawer-close",
+            16.0,
+            16.0,
+            cx,
+        );
 
         let mut rows: Vec<DrawerRow> = Vec::new();
         let mut active_id: Option<String> = None;
@@ -235,7 +292,12 @@ impl AppView {
         }
 
         // 估算内容高度并给激活卡做一次自动滚入（不每帧打断用户手动滚动）。
-        let list_h = (self.viewport_h - 52.0 - 72.0 - HEAD_H - 20.0).max(120.0);
+        let list_h = (self.viewport_h
+            - crate::ui::reader_pane::header_layout::READER_HEADER_H
+            - READER_BOTTOM_BAR_H
+            - HEAD_H
+            - 20.0)
+            .max(120.0);
         let mut y = 10.0_f32;
         let mut active_top: Option<f32> = None;
         let mut active_h = 0.0_f32;

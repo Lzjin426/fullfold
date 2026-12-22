@@ -145,7 +145,7 @@ impl AppView {
 
         let mut bar = h_flex()
             .relative()
-            .h(px(38.))
+            .h(px(READER_BOTTOM_BAR_H))
             .child(crate::ui::shared::tile_rects::tile_rect_probe(&self.navigation.tile_rects, "rp:bottom".into()))
             .px(px(16.))
             .gap(px(10.))

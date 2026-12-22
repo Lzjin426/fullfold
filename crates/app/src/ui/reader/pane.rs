@@ -168,7 +168,6 @@ impl AppView {
             pane_w: pane_w_base,
             focus_mac: focus_mode && mac,
             controls_avoid,
-            margin_header: margin_notes_on,
             tools: &tools,
             annotations_label: &annotations_label,
             clean_label: &clean_label,
@@ -187,7 +186,7 @@ impl AppView {
         // ---------- 顶部 52px 工具栏：统一纯图标，低频操作收进「··· 更多」 ----------
         let mut header = h_flex()
             .relative()
-            .h(px(52.))
+            .h(px(header_layout::READER_HEADER_H))
             .pl(px(header_plan.pad_l))
             .gap(px(header_plan.gap))
             .flex_shrink_0()
@@ -212,6 +211,8 @@ impl AppView {
                 None,
                 header_plan.btn_w,
             )
+            .relative()
+            .child(crate::ui::shared::tile_rects::tile_rect_probe(&self.navigation.tile_rects, "rp:focus".into()))
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                 this.set_hover_target("rp:focus", if *h { 1. } else { 0. });
                 if *h {
@@ -266,6 +267,8 @@ impl AppView {
                     None,
                     header_plan.btn_w,
                 )
+                .relative()
+                .child(crate::ui::shared::tile_rects::tile_rect_probe(&self.navigation.tile_rects, "rp:find".into()))
                 .track_focus(&self.reader_find_focus)
                 .border_1()
                 .border_color(crate::palette::transparent())
@@ -363,6 +366,8 @@ impl AppView {
                 None,
                 header_plan.btn_w,
             )
+            .relative()
+            .child(crate::ui::shared::tile_rects::tile_rect_probe(&self.navigation.tile_rects, "rp:archive".into()))
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                 this.set_hover_target("rp:archive", if *h { 1. } else { 0. });
                 if *h {
@@ -439,6 +444,8 @@ impl AppView {
                 None,
                 header_plan.btn_w,
             )
+            .relative()
+            .child(crate::ui::shared::tile_rects::tile_rect_probe(&self.navigation.tile_rects, "rp:inspector".into()))
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                 this.set_hover_target("rp:inspector", if *h { 1. } else { 0. });
                 if *h {
@@ -474,11 +481,6 @@ impl AppView {
             }
         }
 
-        if margin_notes_on
-            && let Some(item) = item_opt.as_ref()
-        {
-            header = header.child(self.render_annotation_margin_header(item, cx));
-        }
         #[cfg(feature = "devtools")]
         {
             header = header.child(crate::devtools::rect_probe(
@@ -486,7 +488,7 @@ impl AppView {
             ));
         }
         // 视频放大灯箱打开时隐藏底层顶栏按钮，避免与灯箱右上关闭键重叠。
-        if self.video.lightbox.is_some() { header = div().h(px(52.)).w_full().flex_shrink_0().bg(p.canvas); }
+        if self.video.lightbox.is_some() { header = div().h(px(header_layout::READER_HEADER_H)).w_full().flex_shrink_0().bg(p.canvas); }
         outer = outer.child(header);
         // 活跃原位视频播放期原生子窗口存在：顶栏气泡同样收在 52px 顶栏带内。
         let video_mode = !snapshot_mode
@@ -624,6 +626,14 @@ impl AppView {
 
         outer = outer.child(main_row);
 
+        // 宽屏标注面板只在顶栏底线以下的内容区展开；顶栏永远全宽通栏、原地不动。
+        if margin_notes_on
+            && let Some(item) = item_opt.as_ref()
+            && let Some(panel) = self.render_annotation_margin_panel(item, pane_w_base, cx)
+        {
+            outer = outer.child(panel);
+        }
+
         // 页内查找条：悬浮在阅读区右上角，绝对定位不挤动正文版面。
         if let Some(find_bar) = self.render_reader_find_bar(false, cx) {
             outer = outer.child(find_bar);
@@ -635,7 +645,7 @@ impl AppView {
             outer = outer.child(
                 div()
                     .absolute()
-                    .top(px(52.))
+                    .top(px(header_layout::READER_HEADER_H))
                     .left_0()
                     .right_0()
                     .h(px(2.))
@@ -657,10 +667,11 @@ impl AppView {
             } else {
                 (pane_w_base - offset - slot_w).max(0.0)
             };
-            let anchor = crate::overlay_pos::Rect::new(anchor_x, 0.0, slot_w.max(1.0), 52.0);
+            let anchor =
+                crate::overlay_pos::Rect::new(anchor_x, 0.0, slot_w.max(1.0), header_layout::READER_HEADER_H);
             let native_avoid = snapshot_mode || video_mode;
             let usable_h = if native_avoid {
-                52.0 + crate::overlay_pos::SAFE_MARGIN
+                header_layout::READER_HEADER_H + crate::overlay_pos::SAFE_MARGIN
             } else {
                 self.viewport_h.max(1.0)
             };

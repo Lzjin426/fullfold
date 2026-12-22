@@ -39,7 +39,7 @@ impl AppView {
             .clip_reader
             .as_ref()
             .is_some_and(|c| c.annotations_open);
-        let mut btn = if plan.annotation_mode == AnnotationToggleMode::Icon {
+        let btn = if plan.annotation_mode == AnnotationToggleMode::Icon {
             let badge = (hl_count > 0).then(|| format!("{hl_count}"));
             self.reader_tool_btn(
                 "rp:annotations",
@@ -83,6 +83,12 @@ impl AppView {
                         .child(annotations_label.to_string()),
                 )
         };
+        let btn = btn.relative().child(
+            crate::ui::shared::tile_rects::tile_rect_probe(
+                &self.navigation.tile_rects,
+                "rp:annotations".into(),
+            ),
+        );
         Some(
             btn.on_hover(cx.listener(|this, h: &bool, _, cx| {
                 this.set_hover_target("rp:annotations", if *h { 1. } else { 0. });
@@ -238,10 +244,11 @@ impl AppView {
     pub(super) fn reader_view_rect(&self) -> crate::overlay_pos::Rect {
         let (pane_w, _, _, _, pane_x0) = self.reader_pane_geometry();
         let probe = self.video.scroll_rect_probe.get();
+        let header_h = crate::ui::reader_pane::header_layout::READER_HEADER_H;
         let (y, h) = if probe.size.1 > 2.0 {
             (probe.origin.1, probe.size.1)
         } else {
-            (52.0, (self.viewport_h - 52.0 - 72.0).max(1.0))
+            (header_h, (self.viewport_h - header_h - 72.0).max(1.0))
         };
         crate::overlay_pos::Rect::new(pane_x0, y, pane_w, h)
     }
@@ -322,13 +329,13 @@ impl AppView {
         let active_id = editing_id.clone().or_else(|| clip.active_hl_id.clone());
         let hovered_id = clip.hovered_hl_id.clone();
         let palette_id = clip.anno_palette_id.clone();
+        let panel_geo = margin_layout::margin_panel_geometry(pane_w, self.viewport_h);
         let reader_view = self.reader_view_rect();
-        let view_top = (reader_view.y + MARGIN_SAFE_Y).max(reader_view.y + 8.0);
+        // 卡片区从内容区面板顶条下方起始：不与顶栏/面板顶条重叠；锚点仍按正文真实行框跟随。
+        let view_top = (reader_view.y + MARGIN_SAFE_Y).max(panel_geo.cards_top);
         let view_bottom = (reader_view.y + reader_view.h - MARGIN_SAFE_Y)
-            .min(reader_view.y + reader_view.h);
-        if view_bottom <= view_top {
-            return None;
-        }
+            .min(panel_geo.rect.bottom() - MARGIN_SAFE_Y)
+            .max(view_top);
 
         let unanchored_rows: Vec<(AnnotationView, bool, bool, f32)> = unanchored
             .into_iter()
@@ -565,7 +572,8 @@ impl AppView {
                 continue;
             };
             let top = bounds.top().as_f32();
-            if top < 52.0 || top > self.viewport_h - 60.0 {
+            let header_h = crate::ui::reader_pane::header_layout::READER_HEADER_H;
+            if top < header_h || top > self.viewport_h - 60.0 {
                 continue;
             }
             if let Some((_, group)) = groups.iter_mut().find(|(y, _)| (y - top).abs() < 4.0) {
