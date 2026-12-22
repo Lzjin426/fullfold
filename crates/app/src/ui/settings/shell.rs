@@ -1,7 +1,6 @@
 //! Settings shell.
 
 use gpui_kit::component::input::Escape;
-
 use super::*;
 use crate::palette::{alpha_mul, mix};
 

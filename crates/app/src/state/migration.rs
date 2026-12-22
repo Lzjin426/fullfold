@@ -203,7 +203,11 @@ impl MigrationState {
 
     /// 打开迁移弹窗（指定方向，默认保留既有路径与选项设置）。
     pub(crate) fn open_modal(&mut self, mode: MigrationMode, library_gen: u64) {
-        if !self.scanning && !self.running {
+        // 同一图库、同一方向重新打开时保留上一轮预检 / 结果（设置页「最近任务 → 打开」不清空）。
+        if !self.scanning
+            && !self.running
+            && (mode != self.mode || library_gen != self.library_gen)
+        {
             self.reset_run();
         }
         self.open = true;
@@ -444,7 +448,7 @@ impl MigrationState {
             MigrationMode::Import => {
                 !scan.insufficient_space && self.source_path.is_some() && scan.media_files > 0
             }
-            MigrationMode::Export => self.dest_path.is_some(),
+            MigrationMode::Export => !scan.insufficient_space && self.dest_path.is_some(),
         }
     }
 

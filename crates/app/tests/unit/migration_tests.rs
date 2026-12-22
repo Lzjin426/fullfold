@@ -230,3 +230,67 @@ fn migration_scope_blocks_background_shortcuts() {
     let export = crate::ui::settings_modal::settings_tab("migration");
     assert_eq!(export, Some(crate::ui::settings_modal::SettingsTab::Migration));
 }
+
+#[test]
+fn migration_export_insufficient_space_blocks_primary_action() {
+    let mut st = MigrationState::new();
+    st.open_modal(MigrationMode::Export, 1);
+    st.set_dest_path(Some(std::path::PathBuf::from("/tmp/out")));
+    let cancel = Arc::new(AtomicBool::new(false));
+    st.begin_scan(1, cancel);
+    let mut scan = sample_scan();
+    scan.insufficient_space = true;
+    st.apply_scan(1, scan.clone());
+    assert!(!st.primary_enabled(), "导出磁盘空间不足必须拦截开始");
+    scan.insufficient_space = false;
+    let cancel = Arc::new(AtomicBool::new(false));
+    st.begin_scan(2, cancel);
+    st.apply_scan(2, scan);
+    assert!(st.primary_enabled());
+}
+
+#[test]
+fn migration_reopen_preserves_result_and_settings_share_source_state() {
+    let mut st = MigrationState::new();
+    st.open_modal(MigrationMode::Import, 1);
+    st.set_source_path(Some(std::path::PathBuf::from("/tmp/src")));
+    let cancel = Arc::new(AtomicBool::new(false));
+    st.begin_scan(1, cancel);
+    st.apply_scan(1, sample_scan());
+    let flag = Arc::new(AtomicBool::new(false));
+    st.begin_run(2, flag);
+    st.apply_result(2, sample_result());
+    assert_eq!(st.stage, MigrationStage::Done);
+    // 设置页「最近任务 → 打开」复开弹窗不得清空上一轮结果。
+    st.open = false;
+    st.open_modal(MigrationMode::Import, 1);
+    assert_eq!(st.stage, MigrationStage::Done);
+    assert!(st.result.is_some());
+    // 设置分区来源切换走同一 MigrationState / 同一字形状态机。
+    st.set_source(MigrationSource::Eagle);
+    assert_eq!(st.source, MigrationSource::Eagle);
+    assert_eq!(st.source.label(), "Eagle");
+    assert_eq!(
+        crate::state::migration::migration_ribbon_layout(true).1[1]
+            - crate::state::migration::migration_ribbon_layout(true).1[0],
+        MIGRATION_RIBBON_GAP + MIGRATION_RIBBON_TILE
+    );
+    // 切方向才会重置预检与结果。
+    st.open_modal(MigrationMode::Export, 1);
+    assert_eq!(st.stage, MigrationStage::Setup);
+    assert!(st.result.is_none());
+}
+
+#[test]
+fn settings_migration_section_reuses_shared_source_ribbon_component() {
+    let settings_src = include_str!("../../src/ui/migration/settings.rs");
+    assert!(
+        settings_src.contains("render_migration_source_ribbon(&mig_style, cx)"),
+        "设置分区必须复用弹窗的来源切换轨组件"
+    );
+    assert!(
+        settings_src.contains("MigrationStyle::for_palette(&p)"),
+        "设置分区必须复用同一迁移视觉 token"
+    );
+    assert!(!settings_src.contains("import_folder_btn"));
+}

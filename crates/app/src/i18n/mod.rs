@@ -246,13 +246,19 @@ mod tests {
         let mut missing = Vec::new();
         for file in files {
             let text = std::fs::read_to_string(&file).unwrap_or_default();
-            for marker in ["crate::i18n::t(\"", "crate::i18n::tf(\""] {
+            for marker in ["crate::i18n::t(", "crate::i18n::tf("] {
                 let mut rest = text.as_str();
                 while let Some(pos) = rest.find(marker) {
                     rest = &rest[pos + marker.len()..];
+                    // 容忍 `t(` 与字符串字面量之间的空白、换行与注释。
+                    let trimmed = rest.trim_start();
+                    let Some(after_quote) = trimmed.strip_prefix('"') else {
+                        continue;
+                    };
                     let mut end = 0;
                     let mut escaped = false;
-                    for (i, c) in rest.char_indices() {
+                    let mut closed = false;
+                    for (i, c) in after_quote.char_indices() {
                         if escaped {
                             escaped = false;
                             continue;
@@ -261,14 +267,18 @@ mod tests {
                             escaped = true;
                         } else if c == '"' {
                             end = i;
+                            closed = true;
                             break;
                         }
                     }
-                    let key = unescape(&rest[..end]);
+                    if !closed {
+                        continue;
+                    }
+                    let key = unescape(&after_quote[..end]);
                     if !has_key(&key) {
                         missing.push(format!("{}: {key}", file.display()));
                     }
-                    rest = &rest[end..];
+                    rest = &after_quote[end + 1..];
                 }
             }
         }

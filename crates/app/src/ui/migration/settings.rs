@@ -1,12 +1,13 @@
 //! 「设置 → 图库迁移与导出」分区：当前资料库摘要 + 导入 / 导出入口（与弹窗共用同一状态机）。
 
-use gpui_kit::component::v_flex;
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::AppView;
 use crate::bg::Job;
 use crate::state::migration::{MigrationMode, MigrationSource};
+use crate::ui::migration::style::MigrationStyle;
 use crate::ui::settings_modal::{
     SECTION_GAP, SettingsStyle, button_shell, muted_note, section, setting_row, small_button,
 };
@@ -83,31 +84,54 @@ impl AppView {
         }
         let lib_section = section(crate::i18n::t("当前资料库"), &s, lib_rows);
 
-        let import_folder_btn = {
-            let key = "set:mig:import-folder";
-            let hover = self.hover_value(key);
-            small_button(&s, key, crate::i18n::t("导入…"), hover)
-                .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                    this.set_hover_target(key, if *h { 1. } else { 0. });
-                    cx.notify();
-                }))
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.open_migration_modal(MigrationMode::Import, window, cx);
-                    this.migration.set_source(MigrationSource::Folder);
-                    cx.notify();
-                }))
+        let source = self.migration.source;
+        let mig_style = MigrationStyle::for_palette(&p);
+        let import_ribbon = self.render_migration_source_ribbon(&mig_style, cx);
+        let source_control = h_flex()
+            .items_center()
+            .gap(px(8.))
+            .child(import_ribbon)
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(mig_style.text2)
+                    .child(crate::i18n::t(source.label())),
+            );
+        let source_row = setting_row(
+            &s,
+            crate::i18n::t("导入来源"),
+            Some(crate::i18n::t("文件夹保留多层结构；Eagle 保留标签、备注、链接与评分").to_string()),
+            source_control,
+        );
+        let (import_title, import_desc, import_btn_label, import_btn_key) = match source {
+            MigrationSource::Folder => (
+                crate::i18n::t("从多层文件夹导入"),
+                crate::i18n::t(
+                    "还原多层目录结构 · 流式复制并计算 SHA-256 · 自动去重 · 原文件只读",
+                ),
+                crate::i18n::t("导入…"),
+                "set:mig:import-folder",
+            ),
+            MigrationSource::Eagle => (
+                crate::i18n::t("Eagle 一键迁入"),
+                crate::i18n::t(
+                    "保留文件夹树、标签、备注、来源链接与评分 · 默认跳过回收站 · 原图库只读",
+                ),
+                crate::i18n::t("迁入…"),
+                "set:mig:import-eagle",
+            ),
         };
-        let import_eagle_btn = {
-            let key = "set:mig:import-eagle";
+        let import_btn = {
+            let key = import_btn_key;
             let hover = self.hover_value(key);
-            small_button(&s, key, crate::i18n::t("迁入…"), hover)
+            small_button(&s, key, import_btn_label, hover)
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                     this.set_hover_target(key, if *h { 1. } else { 0. });
                     cx.notify();
                 }))
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                     this.open_migration_modal(MigrationMode::Import, window, cx);
-                    this.migration.set_source(MigrationSource::Eagle);
                     cx.notify();
                 }))
         };
@@ -115,21 +139,12 @@ impl AppView {
             crate::i18n::t("导入素材"),
             &s,
             vec![
+                source_row,
                 setting_row(
                     &s,
-                    crate::i18n::t("从多层文件夹导入"),
-                    Some(crate::i18n::t(
-                        "还原多层目录结构 · 流式复制并计算 SHA-256 · 自动去重 · 原文件只读",
-                    ).to_string()),
-                    import_folder_btn,
-                ),
-                setting_row(
-                    &s,
-                    crate::i18n::t("Eagle 一键迁入"),
-                    Some(crate::i18n::t(
-                        "保留文件夹树、标签、备注、来源链接与评分 · 默认跳过回收站 · 原图库只读",
-                    ).to_string()),
-                    import_eagle_btn,
+                    import_title,
+                    Some(import_desc.to_string()),
+                    import_btn,
                 ),
             ],
         );

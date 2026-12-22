@@ -14,7 +14,6 @@ use crate::fake::FakeBackend;
 #[cfg(not(target_family = "wasm"))]
 use crate::quiet_cli;
 use crate::quiet_cli::{QuietFolder, QuietLibrary};
-
 #[doc(hidden)]
 pub mod quiet_sync;
 pub(crate) use quiet_sync::quiet_doc_cli_args;
@@ -798,5 +797,4 @@ mod tests {
             force: false,
         }));
     }
-
 }

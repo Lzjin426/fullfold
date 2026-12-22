@@ -1,5 +1,4 @@
 pub(super) const ENTRIES: &[(&str, &str)] = &[
-    ("复制给 AI 引用", "Copy AI reference"),
     ("\n---\n\n## Quiet 批注（", "\n---\n\n## Quiet notes ("),
     ("\n批注：{}\n", "\nNotes: {0}\n"),
     (" · 其中 {linked_count} 篇已关联将跳过", " · {linked_count} linked will be skipped"),
@@ -205,4 +204,7 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("1. 点上方「下载最新离线压缩包」并解压（无需 Node.js）", "1. Click “Download latest offline ZIP” above and unzip it (no Node.js required)"),
     ("2. 打开 Chrome / Edge 扩展管理页，开启「开发者模式」并点「加载已解压的扩展程序」", "2. Open the Chrome / Edge extensions page, enable Developer mode, and click “Load unpacked”"),
     ("3. 选择解压后的 Fullfold 扩展文件夹；点工具栏图标后按提示连接，或填入上方 6 位配对码", "3. Select the unzipped Fullfold extension folder; click the toolbar icon to connect, or enter the 6-digit pairing code above"),
+    ("添加「{name}」", "Add \"{name}\""),
+    ("读取本地条目失败，已暂停 Quiet 同步：{}", "Failed to read local items; Quiet sync paused: {}"),
+    ("读取本地条目失败，已暂停 Quiet 批注同步：{}", "Failed to read local items; Quiet annotation sync paused: {}"),
 ];
