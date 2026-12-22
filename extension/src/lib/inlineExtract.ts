@@ -49,6 +49,7 @@ import { wechatSiteAdapter } from './sites/wechat';
 import {
   parseZhihuInlineContent,
   renderZhihuArticle,
+  zhihuLoginRestricted,
   zhihuPageKind,
 } from './sites/zhihu';
 import { buildZhihuSnapshotDocument } from './sites/zhihuSnapshot';
@@ -703,7 +704,9 @@ function extractZhihuInline(
   if (!content) {
     return {
       ok: false,
-      error: t('没能读取到知乎正文，请等页面加载完成后再试。'),
+      error: zhihuLoginRestricted(doc)
+        ? t('请先登录知乎并打开具体问题或回答后再剪藏。')
+        : t('没能读取到知乎正文，请等页面加载完成后再试。'),
     };
   }
   const article = renderZhihuArticle(doc, pageUrl, content);

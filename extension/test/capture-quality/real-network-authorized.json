@@ -18,12 +18,12 @@
   ],
   "samples": [],
   "audit": {
-    "auditedAt": "2026-12-18",
-    "scope": "当前 capture-quality-x-xhs 工作树与仓库文档/测试",
+    "auditedAt": "2026-12-23",
+    "scope": "capture-quality 首批 17 站与特殊工况扩展（当前离线样本、公开网址清单与布局脚本）；Substack/Medium/21st 在 live-urls 仅标 smoke-only 站点首页冒烟",
     "authorizedSamples": 0,
     "reusablePublicSamplesFound": false,
     "liveChecksExecuted": 0,
-    "note": "未在范围内发现已登记授权或可复用的两站公开样本；未访问真实站点、私人账号或抓取未授权内容。"
+    "note": "首批 17 站与特殊工况仅登记公开 URL 清单与去隐私化离线样本；Substack/Medium/21st 的 live-urls 条目仅为 smoke-only 首页可达性冒烟，不覆盖文章/组件适配器，不冒充实网核对；未访问真实站点、私人账号或抓取未授权内容，授权清单仍为空。"
   },
   "pendingMinimalSamples": [
     {
@@ -108,6 +108,124 @@
         "xhs-login-restricted"
       ],
       "minimumSample": "公开无登录访问时出现登录墙的页面，且页面可含上一篇残留主世界状态；严禁登录私人账号或读取 Cookie。",
+      "authorizationStatus": "pending"
+    },
+    {
+      "id": "pending-public-nlr-print",
+      "platform": "data.nlr.gov",
+      "scenarioIds": [
+        "public-nlr-submission",
+        "special-print-stylesheet"
+      ],
+      "minimumSample": "公开无登录的 data.nlr.gov/submissions/45 页面，含屏幕/打印样式、表格、关键词与 DOI；授权后保存证据到仓库外。",
+      "authorizationStatus": "pending"
+    },
+    {
+      "id": "pending-arxiv-paper",
+      "platform": "arXiv",
+      "scenarioIds": [
+        "public-arxiv-paper"
+      ],
+      "minimumSample": "公开无登录 arXiv 论文页：优先 /abs/（#abs-outer 元数据表、blockquote.abstract、citation_* meta），另补 /html/ 正文页；含多作者、摘要、图表、代码与参考文献 DOI。",
+      "authorizationStatus": "pending"
+    },
+    {
+      "id": "pending-nature-article",
+      "platform": "Nature",
+      "scenarioIds": [
+        "public-nature-article"
+      ],
+      "minimumSample": "公开 Nature 论文页（优先开放获取），含多作者（DOM 或 citation_author meta）、日期（DOM 或 citation_publication_date meta）、摘要、图表、代码与参考文献/Cite DOI。",
+      "authorizationStatus": "pending"
+    },
+    {
+      "id": "pending-wikipedia-article",
+      "platform": "Wikipedia",
+      "scenarioIds": [
+        "public-wikipedia-article"
+      ],
+      "minimumSample": "公开维基百科条目页，含信息框、正文、图表、代码、参考资料 DOI 与导航噪音。",
+      "authorizationStatus": "pending"
+    },
+    {
+      "id": "pending-github-readme",
+      "platform": "GitHub",
+      "scenarioIds": [
+        "public-github-readme"
+      ],
+      "minimumSample": "公开 GitHub 仓库 README 页与公开 Issue 页，含列表、代码、表格、引用、图片、Issue 评论与站点侧栏/页脚。",
+      "authorizationStatus": "pending"
+    },
+    {
+      "id": "pending-mdn-doc",
+      "platform": "MDN",
+      "scenarioIds": [
+        "public-mdn-doc"
+      ],
+      "minimumSample": "公开 MDN 文档页（Fetch API 等），含代码、表格、图片与页头/侧栏/翻页噪音。",
+      "authorizationStatus": "pending"
+    },
+    {
+      "id": "pending-substack-post",
+      "platform": "Substack",
+      "scenarioIds": [
+        "public-substack-post"
+      ],
+      "minimumSample": "公开 Substack 单篇 /p/ 通讯（无付费墙/无登录），含图、代码、引用、表格与订阅/评论噪音；目前 live-urls 仅登记 smoke-only 首页，不能作为适配器核对。",
+      "authorizationStatus": "pending"
+    },
+    {
+      "id": "pending-medium-story",
+      "platform": "Medium",
+      "scenarioIds": [
+        "public-medium-story"
+      ],
+      "minimumSample": "公开 Medium 单篇 /@author/slug 长文（无会员墙/无登录），含富文本、图、代码、表格与分享/推荐噪音；目前 live-urls 仅登记 smoke-only About 页，不能作为适配器核对。",
+      "authorizationStatus": "pending"
+    },
+    {
+      "id": "pending-21st-component",
+      "platform": "21st.dev",
+      "scenarioIds": [
+        "public-21st-component"
+      ],
+      "minimumSample": "公开 21st.dev 组件详情页 /community/components/<author>/<slug>[/<variant>]，含标题/作者/描述/标签/预览/代码/安装命令/提示与站点侧栏/相关推荐；目前 live-urls 仅登记 smoke-only 首页，不能作为适配器核对。",
+      "authorizationStatus": "pending"
+    },
+    {
+      "id": "pending-chrome-translate",
+      "platform": "多站点",
+      "scenarioIds": [
+        "special-chrome-translate"
+      ],
+      "minimumSample": "由授权公开页面在本机 Chrome 开启网页翻译后手工核验；不把浏览器登录态、翻译缓存或截图写入 git。",
+      "authorizationStatus": "pending"
+    },
+    {
+      "id": "pending-long-table-carousel",
+      "platform": "data.nlr.gov / 公开图库",
+      "scenarioIds": [
+        "special-long-table-carousel"
+      ],
+      "minimumSample": "公开长表格 + 多图轮播页；优先授权公开数据报告页，不修改线上内容或绕过登录。",
+      "authorizationStatus": "pending"
+    },
+    {
+      "id": "pending-zhihu-login-wall",
+      "platform": "知乎",
+      "scenarioIds": [
+        "special-zhihu-login-restricted"
+      ],
+      "minimumSample": "无登录访问即出现登录墙的公开知乎页面；严禁登录私人账号或读取 Cookie。",
+      "authorizationStatus": "pending"
+    },
+    {
+      "id": "pending-wechat-hotlink-failure",
+      "platform": "微信公众号",
+      "scenarioIds": [
+        "special-hotlink-partial-failure"
+      ],
+      "minimumSample": "公开无登录公众号文章页；防盗链失败由授权范围内可控阻断单张图请求或单独授权的破图样本触发，不修改线上内容。",
       "authorizationStatus": "pending"
     }
   ]

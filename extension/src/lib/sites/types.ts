@@ -18,7 +18,15 @@ export type SiteId =
   | 'sspai'
   | 'juejin'
   | 'csdn'
-  | 'github';
+  | 'github'
+  | 'nlr'
+  | 'arxiv'
+  | 'nature'
+  | 'wikipedia'
+  | 'mdn'
+  | 'substack'
+  | 'medium'
+  | 'twentyfirst';
 
 export interface SiteToggleSpec {
   prefKey: string;

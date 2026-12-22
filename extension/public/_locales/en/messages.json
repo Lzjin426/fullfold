@@ -2468,6 +2468,30 @@
     "inlineXSnapshotFailed": {
         "message": "[fullfold] Failed to capture X snapshot, saved clean reading only: {0}"
     },
+    "siteNlrLabel": {
+        "message": "National Open Data Platform",
+        "description": "Site adapter label for data.nlr.gov submissions"
+    },
+    "siteWikipediaLabel": {
+        "message": "Wikipedia",
+        "description": "Site adapter label for Wikipedia articles"
+    },
+    "siteMdnLabel": {
+        "message": "MDN",
+        "description": "Site adapter label for MDN Web Docs"
+    },
+    "siteMediumLabel": {
+        "message": "Medium",
+        "description": "Site adapter label for Medium stories"
+    },
+    "zhihuLoginProbeHint": {
+        "message": "Haven't read the Zhihu content yet. Sign in and wait for the page to load before clipping.",
+        "description": "Zhihu probe hint when a login wall blocks the page"
+    },
+    "zhihuLoginRestrictedError": {
+        "message": "Sign in to Zhihu and open a specific question or answer before clipping.",
+        "description": "Zhihu extraction error when a login wall blocks content"
+    },
     "ms2_01": {
         "message": "Clip repository to Fullfold",
         "description": "Multisite batch 5"

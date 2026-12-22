@@ -143,6 +143,102 @@
         "不崩溃",
         "无文字简介时正文为空属已知边界"
       ]
+    },
+    {
+      "id": "nlr-submission-print",
+      "platform": "nlr",
+      "url": "https://data.nlr.gov/submissions/45",
+      "check": [
+        "标题/作者/日期与表格/关键词/DOI 正文",
+        "print 样式不压窄屏幕版面（配合 snapshot-layout 脚本）",
+        "推荐与评论噪音隔离"
+      ]
+    },
+    {
+      "id": "arxiv-paper",
+      "platform": "arxiv",
+      "url": "https://arxiv.org/abs/1706.03762",
+      "check": [
+        "标题/多作者/日期/摘要",
+        "图/表/代码缩进与参考文献 DOI",
+        "导航与 HTML 转换提示隔离"
+      ]
+    },
+    {
+      "id": "nature-article",
+      "platform": "nature",
+      "url": "https://www.nature.com/articles/s41586-021-03819-2",
+      "check": [
+        "标题/多作者/日期/摘要",
+        "图表/代码缩进与参考文献/Cite DOI",
+        "分享/侧栏/推荐噪音隔离"
+      ]
+    },
+    {
+      "id": "wikipedia-article",
+      "platform": "wikipedia",
+      "url": "https://en.wikipedia.org/wiki/Web_scraping",
+      "check": [
+        "标题/修改日期/信息框与正文",
+        "图/表/代码与参考资料 DOI",
+        "编辑链接/导航框/分类/侧栏隔离"
+      ]
+    },
+    {
+      "id": "github-readme",
+      "platform": "github",
+      "url": "https://github.com/microsoft/TypeScript",
+      "check": [
+        "README 标题/作者/日期",
+        "列表/代码缩进/表格/引用/图片",
+        "站点头/侧栏/页脚隔离"
+      ]
+    },
+    {
+      "id": "mdn-doc",
+      "platform": "mdn",
+      "url": "https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API",
+      "check": [
+        "标题/修改日期/正文",
+        "代码/表格/图片与规范段",
+        "页头/侧栏/翻页/页脚隔离"
+      ]
+    },
+    {
+      "id": "substack-home-smoke",
+      "platform": "substack",
+      "url": "https://on.substack.com/",
+      "smokeOnly": true,
+      "adapterCoverage": false,
+      "check": [
+        "smoke-only：仅站点首页可达性冒烟，不覆盖 Substack 单篇 /p/ 适配器",
+        "文章正文/图/代码/引用/表格由 public-substack-post 离线样本覆盖",
+        "公开单篇 /p/ URL 待授权后替换此条并恢复适配器核对"
+      ]
+    },
+    {
+      "id": "medium-about-smoke",
+      "platform": "medium",
+      "url": "https://medium.com/about",
+      "smokeOnly": true,
+      "adapterCoverage": false,
+      "check": [
+        "smoke-only：仅 Medium About 页可达性冒烟，不覆盖 Medium 文章适配器",
+        "文章富文本/图/代码/表格由 public-medium-story 离线样本覆盖",
+        "公开单篇 /@author/slug URL 待授权后替换此条并恢复适配器核对"
+      ]
+    },
+    {
+      "id": "21st-home-smoke",
+      "platform": "twentyfirst",
+      "url": "https://21st.dev/",
+      "smokeOnly": true,
+      "adapterCoverage": false,
+      "check": [
+        "smoke-only：仅 21st.dev 首页可达性冒烟，不覆盖组件详情适配器",
+        "组件描述/关键词/预览/代码/安装命令由 public-21st-component 离线样本覆盖",
+        "公开 /community/components/<author>/<slug> URL 待授权后替换此条并恢复适配器核对"
+      ]
     }
   ],
   "omitted": [
@@ -157,6 +253,14 @@
     {
       "platform": "feishu",
       "reason": "公开文档通常要求登录，且该协作域名属于门禁私有域名，不写入公开网址清单。"
+    },
+    {
+      "platform": "chrome-translate",
+      "reason": "Chrome 网页翻译依赖本机浏览器翻译状态，无法由公开 URL 清单稳定复现；由 special.quality.test.ts 的 translated-ltr/font/flex-br 离线样本与 snapshot-layout 的 chrome-translate 用例覆盖。"
+    },
+    {
+      "platform": "login-hotlink",
+      "reason": "登录受限与防盗链失败态需要私人登录态、短时效图床令牌或可控 403 响应，均不写入公开清单；由 special-zhihu-login-restricted / special-hotlink-partial-failure 离线样本与既有 xhs-login-restricted、common-partial-success 覆盖。"
     }
   ]
 }

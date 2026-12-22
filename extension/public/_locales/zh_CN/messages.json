@@ -2468,6 +2468,30 @@
     "inlineXSnapshotFailed": {
         "message": "[fullfold] X 页内快照生成失败，仅保留纯净阅读：{0}"
     },
+    "siteNlrLabel": {
+        "message": "国家数据开放平台",
+        "description": "Site adapter label for data.nlr.gov submissions"
+    },
+    "siteWikipediaLabel": {
+        "message": "维基百科",
+        "description": "Site adapter label for Wikipedia articles"
+    },
+    "siteMdnLabel": {
+        "message": "MDN",
+        "description": "Site adapter label for MDN Web Docs"
+    },
+    "siteMediumLabel": {
+        "message": "Medium",
+        "description": "Site adapter label for Medium stories"
+    },
+    "zhihuLoginProbeHint": {
+        "message": "还没读取到知乎正文，请先登录并等待页面加载完成后再剪藏。",
+        "description": "Zhihu probe hint when a login wall blocks the page"
+    },
+    "zhihuLoginRestrictedError": {
+        "message": "请先登录知乎并打开具体问题或回答后再剪藏。",
+        "description": "Zhihu extraction error when a login wall blocks content"
+    },
     "ms2_01": {
         "message": "剪藏仓库到 Fullfold",
         "description": "Multisite batch 5"
