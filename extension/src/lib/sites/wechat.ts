@@ -12,6 +12,8 @@ import { t, tf } from '../i18n';
  */
 import Defuddle from 'defuddle/full';
 import type { ArticleExtraction, ExtractedArticle } from '../article';
+import { extractArticleMeta } from '../articleMeta';
+import { applyArticleMeta, enhanceSnapshotHtml } from '../articleMetaFormat';
 import type { CollectedPageImage } from '../collect';
 import { isWechatImageHost, upgradeImageUrl } from '../imageFetch';
 import { buildSnapshotDocument } from '../snapshot';
@@ -1077,7 +1079,23 @@ export const wechatSiteAdapter: SiteAdapter = {
       if (post.images.length === 0 && !post.desc) {
         return { ok: false, error: t('没能读取到图片帖内容，请等页面加载完成后再试。') };
       }
-      return { ok: true, article: renderPicturePost(post, meta.sourceUrl) };
+      const article = renderPicturePost(post, meta.sourceUrl);
+      const pageMeta = extractArticleMeta(doc, {
+        title: article.title,
+        site: 'mp.weixin.qq.com',
+        author: post.author ?? meta.author,
+        publishedAt: post.publishedAt ?? meta.publishedAt,
+        includeKeywords: false,
+        includeCitation: false,
+        includeRelTags: false,
+      });
+      applyArticleMeta(article, pageMeta, {
+        metaPosition: 'prepend',
+        includeKeywords: false,
+        includeCitation: false,
+        includeTags: false,
+      });
+      return { ok: true, article };
     }
     if (!doc.querySelector('#js_content')) {
       return { ok: false, error: t('没能读取到公众号正文，请等页面加载完成后再试。') };
@@ -1095,7 +1113,29 @@ export const wechatSiteAdapter: SiteAdapter = {
     } catch {
       // 快照失败不影响正文剪藏（与通用路径一致）。
     }
-    return { ok: true, article: renderLongArticle(meta, content, snapshotHtml, snapshotImages) };
+    const article = renderLongArticle(meta, content, snapshotHtml, snapshotImages);
+    const pageMeta = extractArticleMeta(doc, {
+      title: meta.title,
+      site: 'mp.weixin.qq.com',
+      author: meta.author,
+      publishedAt: meta.publishedAt,
+      includeKeywords: false,
+      includeCitation: false,
+      includeRelTags: false,
+      topicSelectors: ['#js_tags a', '.js_tag', '#js_content a.js_tag'],
+    });
+    applyArticleMeta(article, pageMeta, {
+      metaPosition: 'prepend',
+      includeKeywords: false,
+      includeCitation: false,
+    });
+    if (article.snapshotHtml) {
+      article.snapshotHtml = enhanceSnapshotHtml(article.snapshotHtml, article.markdown, {
+        includeMeta: false,
+        existingTagSelector: '.note-tags',
+      });
+    }
+    return { ok: true, article };
   },
   collectImages: async (doc, _win, url, options): Promise<SiteCollectedImages | null> => {
     if (!isWechatUrl(url)) return null;

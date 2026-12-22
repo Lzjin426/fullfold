@@ -168,7 +168,7 @@ describe('多站点离线质量：B 站视频与 opus / Unsplash', () => {
     expect(article.videos).toHaveLength(1);
   });
 
-  it('B 站 opus：正文只取内容容器，标题/作者/话题/版权条/投币弹窗全部隔离', async () => {
+  it('B 站 opus：正文只取内容容器，标题/版权条/投币弹窗隔离，作者与话题归位', async () => {
     const article = expectArticle(
       await extractMultisite(buildBilibiliOpusPage(), MULTISITE_URLS.bilibiliOpus),
     );
@@ -179,7 +179,10 @@ describe('多站点离线质量：B 站视频与 opus / Unsplash', () => {
     expect(article.markdown).toContain('示例 opus 正文段落。');
     expect(article.markdown).toContain(BILI_OPUS_CONTENT_IMAGE);
     expect(article.markdown).toContain('第二段示例正文。');
-    expectAbsent(article.markdown, ['示例 opus 标题', 'alice', '示例话题', '本文为我原创', 'example-coin']);
+    // v0.1.9：作者/日期进入轻元信息行，话题落在文末 #话题；标题/版权条/投币仍隔离。
+    expect(article.markdown).toContain('作者：alice');
+    expect(article.markdown.trimEnd().endsWith('#示例话题')).toBe(true);
+    expectAbsent(article.markdown, ['示例 opus 标题', '本文为我原创', 'example-coin']);
     expect(article.inlineImages).toContain(BILI_OPUS_CONTENT_IMAGE);
   });
 

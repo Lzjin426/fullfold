@@ -156,6 +156,9 @@ impl AppView {
                 content_w,
                 social_slots,
             ))
+            .plugin(source_info::MetaLinePlugin::new(weak.clone()))
+            .plugin(source_info::KeywordsLinePlugin::new(weak.clone()))
+            .plugin(source_info::CitationBlockPlugin::new(weak.clone()))
             .plugin(reader_style::TagLinePlugin::new(weak.clone()))
             .plugin(reader_style::ReaderLinkCardPlugin::new(
                 resolver.clone(),

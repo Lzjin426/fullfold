@@ -10,6 +10,8 @@ import { t, tf } from '../i18n';
  */
 import Defuddle from 'defuddle/full';
 import type { ArticleExtraction, ExtractedArticle } from '../article';
+import { extractArticleMeta } from '../articleMeta';
+import { applyArticleMeta } from '../articleMetaFormat';
 import type { CollectedPageImage } from '../collect';
 import { isJunkImageUrl } from '../imageJunk';
 import { buildSnapshotDocument, type SnapshotDocument } from '../snapshot';
@@ -36,6 +38,8 @@ export interface ArticleSiteConfig {
   dateFallbackSelectors?: string[];
   /** 结构化数据等自定义取时间方式（优先于 dateSelector）。 */
   dateFromDoc?: (doc: Document) => string | null;
+  /** 站内话题/标签选择器（落到文末 #话题 行与快照微胶囊）。 */
+  topicSelectors?: string[];
   /** 图片真实地址属性优先级（会跳过 data:/blob: 占位）。 */
   imageSources: string[];
   /** 站内正文清洗：在图片绝对化之前执行（代码块重建、行内 UI 剔除等）。 */
@@ -345,7 +349,7 @@ function renderArticleSiteArticle(
     .replace(/[#>*_`]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  return {
+  const article: ExtractedArticle = {
     title: parsed.title,
     author: parsed.author,
     published_at: parsed.publishedAt,
@@ -360,6 +364,15 @@ function renderArticleSiteArticle(
     sourceUrl: cleanArticleSiteUrl(pageUrl),
     ...(parsed.authorAvatarUrl ? { authorAvatarUrl: parsed.authorAvatarUrl } : {}),
   };
+  const meta = extractArticleMeta(doc, {
+    title: parsed.title,
+    site: config.siteName,
+    author: parsed.author,
+    publishedAt: parsed.publishedAt,
+    topicSelectors: config.topicSelectors,
+  });
+  applyArticleMeta(article, meta, { metaPosition: 'prepend' });
+  return article;
 }
 
 /** 主栏离线快照：沿用整页克隆与图片绝对化，只剔导航/侧栏/评论/推荐流。 */

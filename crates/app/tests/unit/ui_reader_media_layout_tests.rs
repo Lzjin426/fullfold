@@ -7,6 +7,7 @@ use gpui_kit::component::text::markdown_ast::Node;
 use super::IndentMap;
 use super::hidden_blocks::hidden_group_rewrites;
 use super::reader_style::{TAG_LINE_FONT_PX, is_tag_line_text, parse_link_card};
+use super::source_info::{is_meta_line_text, parse_citation_block, parse_keywords_line};
 use crate::ui::reader_video_group::{VIDEO_GROUP_GAP_PX, VideoRunClaim, build_video_run_index};
 
 /// 与 `IndentMap` 相同：把连续视频后续项替换为隐藏注释。
@@ -138,6 +139,52 @@ fn trailing_tag_line_is_detected_with_secondary_font_size() {
     assert!(!is_tag_line_text("#话题 普通文字"));
     assert!(!is_tag_line_text("正文里的 #话题"));
     assert!(TAG_LINE_FONT_PX <= 14.0);
+}
+
+#[::core::prelude::v1::test]
+fn meta_line_detects_author_org_dates_and_rejects_prose() {
+    assert!(is_meta_line_text(
+        "作者：乔纳森·凯勒、沃伦·罗布 · 机构：国家可再生能源实验室 · 发布：2016-02-02 · 更新：2026-05-22"
+    ));
+    assert!(is_meta_line_text("作者：Alice (@alice) · 发布：2026-12-06T09:00:00Z"));
+    // 公众号作者值自身带 ` · `，仍能识别。
+    assert!(is_meta_line_text("作者：张三 · 测试公众号 · 发布：2026-12-01"));
+    assert!(!is_meta_line_text("这是正文里的作者：张三，不是元信息行。"));
+    assert!(!is_meta_line_text("我们讨论了发布：2026-01-01 的计划"));
+    assert!(!is_meta_line_text("作者：张三。这是一段正文。"));
+}
+
+#[::core::prelude::v1::test]
+fn keywords_line_parses_capsules_and_rejects_body_prose() {
+    let zh = parse_keywords_line("关键词：GRC · 西北贸易中心 · 科罗拉多州").expect("中文关键词行");
+    assert_eq!(zh.label, "关键词");
+    assert_eq!(zh.items, vec!["GRC", "西北贸易中心", "科罗拉多州"]);
+    let en = parse_keywords_line("Keywords: caching · pagination").expect("英文关键词行");
+    assert_eq!(en.label, "Keywords");
+    assert_eq!(en.items, vec!["caching", "pagination"]);
+    assert!(parse_keywords_line("关键词：").is_none());
+    assert!(parse_keywords_line("本文的关键词：缓存与分页").is_none());
+    assert!(parse_keywords_line("普通正文段落").is_none());
+}
+
+#[::core::prelude::v1::test]
+fn citation_block_parses_dataset_quote_and_rejects_other_blocks() {
+    let citation = concat!(
+        "> **引用此数据集**\n",
+        ">\n",
+        "> Keller, Jonathan 和 Wallen Robb. 2016. “变速箱可靠性协作第三阶段变速箱 2 测试”. NLR 数据目录。DOI：10.7799/1254154。\n",
+    );
+    let parsed = parse_citation_block(citation).expect("引用块应命中");
+    assert_eq!(parsed.label, "引用此数据集");
+    assert!(parsed.body.contains("DOI：10.7799/1254154"));
+    let cite = parse_citation_block("> **Cite this dataset**\n>\n> Alice. 2025. Example. DOI：10.1234/abc。")
+        .expect("英文引用块应命中");
+    assert_eq!(cite.label, "Cite this dataset");
+    // 引用推文、外链卡片与普通引用不得被误认成来源引用块。
+    assert!(parse_citation_block("> **引用 Author (@handle)** · 2026-12-05 · [查看原帖](https://x.com/a/status/1)\n> 引用正文").is_none());
+    assert!(parse_citation_block("> **anoma.ly**\n> **[Title](https://anoma.ly/)**").is_none());
+    assert!(parse_citation_block("> 普通引用\n> 第二行").is_none());
+    assert!(parse_citation_block("> **引用此数据集**\n>").is_none());
 }
 
 #[::core::prelude::v1::test]

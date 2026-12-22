@@ -664,11 +664,8 @@ describe('文末相关推荐块保留与防污染', () => {
         markup: `<div class="category-list"><ul><li><a href="/topics-a">Topic Alpha</a></li><li><a href="/topics-b">Topic Beta</a></li></ul></div>`,
         forbidden: 'Topic Alpha',
       },
-      {
-        name: 'rel="tag" 标签列表',
-        markup: `<div class="wrap"><ul><li><a href="/essays/craft" rel="tag">Craftsmanship</a></li><li><a href="/essays/tools" rel="tag">Thinking Tools</a></li></ul></div>`,
-        forbidden: 'Craftsmanship',
-      },
+      // v0.1.9 起 rel="tag" 作为通用标准层关键词收录进文末「来源信息」，
+      // 不再当尾部噪声丢弃（由 articleMetadata.test.ts 覆盖）。
       {
         name: '多语言 hreflang 切换',
         markup: `<div class="wrap"><p>其他语言</p><ul><li><a href="/fr/post" hreflang="fr">Version française</a></li><li><a href="/ja/post" hreflang="ja">日本語版</a></li></ul></div>`,

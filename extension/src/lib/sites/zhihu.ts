@@ -14,6 +14,8 @@ import { t, tf } from '../i18n';
  */
 import Defuddle from 'defuddle/full';
 import type { ArticleExtraction, ExtractedArticle } from '../article';
+import { extractArticleMeta } from '../articleMeta';
+import { applyArticleMeta } from '../articleMetaFormat';
 import type { CollectedPageImage } from '../collect';
 import { attachSiteSnapshot } from './socialSnapshot';
 import { buildZhihuSnapshotDocument } from './zhihuSnapshot';
@@ -729,7 +731,7 @@ function renderZhihuArticle(
   const text = markdown.replace(/!\[[^\]]*\]\([^)]*\)/g, ' ').replace(/[#>*_`]/g, ' ').replace(/\s+/g, ' ').trim();
   const publishedAt =
     content.kind === 'column' ? content.publishedAt : content.answers[0]?.publishedAt ?? null;
-  return {
+  const article: ExtractedArticle = {
     title: content.title || t('知乎'),
     author: content.author,
     ...(content.authorAvatarUrl ? { authorAvatarUrl: content.authorAvatarUrl } : {}),
@@ -744,6 +746,27 @@ function renderZhihuArticle(
     wordCount: markdown.length,
     sourceUrl: cleanZhihuUrl(pageUrl),
   };
+  const meta = extractArticleMeta(doc, {
+    title: content.title,
+    site: 'zhihu.com',
+    author: content.author,
+    publishedAt,
+    includeKeywords: false,
+    includeCitation: false,
+    includeRelTags: false,
+    topicSelectors: [
+      '.QuestionHeader-topics a',
+      '.Post-topics a',
+      '.Post-topics .TopicLink',
+      '.QuestionHeader-topics .TopicLink',
+    ],
+  });
+  applyArticleMeta(article, meta, {
+    metaPosition: 'after-heading',
+    includeKeywords: false,
+    includeCitation: false,
+  });
+  return article;
 }
 
 function collectZhihuImageUrls(doc: Document, pageUrl: string, content: ZhihuContent): string[] {

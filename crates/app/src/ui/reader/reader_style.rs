@@ -1,17 +1,19 @@
-//! 纯净阅读排版显示层：引用块样式、外链卡片、文末话题行。
+//! 纯净阅读排版显示层：引用块样式、外链卡片、文末话题行、来源信息与元信息行。
 //!
 //! 只接管显示层渲染，不改写 `content.md`；旧剪藏 Markdown 原样命中同一套规则。
+
 
 use gpui_kit::component::text::{
     MarkdownNode, MarkdownParseContext, MarkdownPlugin, markdown_ast,
 };
 use gpui_kit::*;
-use gpui_kit::component::v_flex;
+use gpui_kit::component::{h_flex, v_flex};
 
-use crate::palette::{
-    Palette, RADIUS_CARD, RADIUS_CONTROL, alpha_mul, inner_border_radius,
+use crate::palette::{Palette, RADIUS_CARD, RADIUS_CONTROL, RADIUS_PILL, alpha_mul, inner_border_radius};
+use crate::ui::metrics::{
+    SPACE_12, SPACE_4, SPACE_6, SPACE_8, TEXT_BODY, TEXT_CAPTION, TEXT_TITLE_M,
 };
-use crate::ui::metrics::{SPACE_12, SPACE_4, SPACE_6, SPACE_8, TEXT_BODY, TEXT_CAPTION, TEXT_TITLE_M};
+use crate::ui::widgets::with_hairline_border;
 
 use super::logic::resolve_link_url;
 
@@ -30,7 +32,7 @@ pub(crate) struct LinkCardData {
 }
 
 /// 剥掉行首 `>` 引用标记（可嵌套，至多吃一个空格）。
-fn strip_quote_line(line: &str) -> Option<&str> {
+pub(super) fn strip_quote_line(line: &str) -> Option<&str> {
     let mut rest = line.trim_start();
     let mut had = false;
     while let Some(next) = rest.strip_prefix('>') {
@@ -40,7 +42,7 @@ fn strip_quote_line(line: &str) -> Option<&str> {
     had.then_some(rest.trim())
 }
 
-fn strip_bold(text: &str) -> Option<&str> {
+pub(super) fn strip_bold(text: &str) -> Option<&str> {
     text.strip_prefix("**")?.strip_suffix("**")
 }
 
@@ -312,7 +314,7 @@ fn paragraph_plain_text(node: &markdown_ast::Node) -> Option<String> {
     Some(out)
 }
 
-/// 文末话题行插件：13px 次级色弱化，仍保留原文与偏移。
+/// 文末话题行插件：淡灰微胶囊弱化，仍保留原文与偏移。
 pub(crate) struct TagLinePlugin {
     weak: WeakEntity<crate::AppView>,
 }
@@ -366,13 +368,25 @@ impl MarkdownPlugin for TagLinePlugin {
             .upgrade()
             .map(|entity| entity.read(cx).palette)
             .unwrap_or_else(Palette::light);
-        div()
+        let mut row = h_flex()
             .w_full()
-            .pt(px(TAG_LINE_SPACING_PX))
-            .text_size(px(TAG_LINE_FONT_PX))
-            .line_height(relative(1.5))
-            .text_color(p.text_secondary)
-            .child(data.text.clone())
-            .into_any_element()
+            .flex_wrap()
+            .items_center()
+            .gap(px(SPACE_6))
+            .pt(px(TAG_LINE_SPACING_PX));
+        for token in data.text.split_whitespace() {
+            row = row.child(
+                with_hairline_border(div(), p.divider)
+                    .px(px(10.))
+                    .py(px(2.))
+                    .rounded(px(RADIUS_PILL))
+                    .bg(alpha_mul(p.subtle, 0.85))
+                    .text_size(px(TEXT_CAPTION))
+                    .line_height(relative(1.5))
+                    .text_color(p.text_secondary)
+                    .child(token.to_string()),
+            );
+        }
+        row.into_any_element()
     }
 }
