@@ -2,6 +2,7 @@
 import { bilibiliSiteAdapter } from './bilibili';
 import { csdnSiteAdapter } from './csdn';
 import { feishuSiteAdapter } from './feishu';
+import { githubSiteAdapter } from './github';
 import { juejinSiteAdapter } from './juejin';
 import { pinterestSiteAdapter } from './pinterest';
 import { sspaiSiteAdapter } from './sspai';
@@ -26,6 +27,7 @@ export const SITE_ADAPTERS: SiteAdapter[] = [
   sspaiSiteAdapter,
   juejinSiteAdapter,
   csdnSiteAdapter,
+  githubSiteAdapter,
 ];
 
 export function findAdapter(url: string): SiteAdapter | null {

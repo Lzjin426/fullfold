@@ -30,6 +30,8 @@ pub struct OcclusionInput {
     pub is_video: bool,
     pub welcome: bool,
     pub settings: bool,
+    /// 图库迁移 / 整库导出弹窗。
+    pub migration_dialog: bool,
     pub quiet_dialog: bool,
     pub dialog: bool,
     pub overlay: bool,
@@ -84,6 +86,7 @@ pub fn should_show_webview(input: &OcclusionInput) -> bool {
     }
     !(input.welcome
         || input.settings
+        || input.migration_dialog
         || input.quiet_dialog
         || input.dialog
         || input.overlay

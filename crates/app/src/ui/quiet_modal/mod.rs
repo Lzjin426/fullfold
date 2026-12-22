@@ -489,7 +489,7 @@ mod relink;
 mod targets;
 mod theme;
 pub(crate) use obsidian::{ExportTarget, ObsidianExportState};
-use theme::ExportStyle;
+pub(crate) use theme::ExportStyle;
 pub(crate) use theme::note_brand_colors;
 
 #[cfg(test)]

@@ -258,3 +258,35 @@ cargo build --release --locked -p fullfold-app
 - **归档条目不参与**：可见 9,767/10,000，与产品「全部」语义一致；如需全量口径需另测。
 - **本地桥 HTTP 传输/配对未单独计时**：指标 4 覆盖桥收到载荷后的核心入库管线，局域网与协议开销（毫秒级）未计入。
 - 未验证：Linux、其它刷新率与缩放档位、真实用户万级库、GPU 侧掉帧归因（macOS 基线见上）。
+
+
+## v0.1.9 迁移 / 导出 / 滚动新基准（对应设计文档 3.4）
+
+`crates/core/examples/perf_bench.rs` 在保留 `gen --items N` 旧行为的基础上新增可组合夹具参数：
+
+```bash
+# 万级图库夹具：10k 图片 + 1k 文章（其中 1k 长文）+ 每篇 4 张内联图 + 1000 张基础素材
+cargo run --release --locked -p fullfold-core --example perf_bench -- gen <dir> \
+  --images 10000 --articles 1000 --long-articles 1000 --inline-images 4 --base-images 1000
+```
+
+| 新基准 | 命令 | 口径 |
+|---|---|---|
+| 多层文件夹导入 | `perf_bench folder-import <work> --count 10000 --json out.json` | 自动生成 4 条嵌套目录夹具；分别计时只读预检 `scan_ms` 与流式复制+SHA-256+入库 `import_ms`，报告峰值 RSS |
+| Eagle 元数据迁移 | `perf_bench eagle-import <work> --count 10000 --json out.json` | 生成合成 `.library`（12 分类 × 3 子目录、标签/备注/链接/星级）；预检与一键全量迁入计时，报告峰值 RSS |
+| 整库无锁定导出 | `perf_bench export <library> --dest <out> [--zip] --json out.json` | 只读打开库，计时预检与导出（原始层 + Markdown + manifest + checksums + README）；导出后强制 `verify_checksums` 100% 校验，Windows 用 `GetProcessMemoryInfo` 读取峰值 RSS 并报告 `< 300 MiB` 预算（`within_budget`） |
+| 图库滚动与搜索响应（核心分页基线） | `perf_bench scroll <library> --steps 600 --page 60 --reps 20 --json out.json` | 以真实 `Backend::query` 逐页模拟图库瀑布流滚动，另测 `Filter{text}` 与 `search_groups` 搜索 P50/P95；真实窗口鼠标滚轮帧率仍由上方 `tools/perf/run.py` 的 `gallery-scroll` 场景负责 |
+
+### 本地小规模实测（quick profile，非 release；仅验证夹具与命令可运行）
+
+2026-12-22 在本机临时目录运行（证据在仓库外，已清理前仅保留命令输出）：
+
+| 项 | 规模 | 实测 |
+|---|---|---|
+| `gen` 新夹具参数 | 92 条 = 80 图 + 12 篇文章（4 长文 + 24 内联图），12 基础图 | 生成 0.95 s；image_bytes 3,987,081；article_bytes 894,753 |
+| `folder-import` | 120 张嵌套目录图片 | scan 55.1 ms；import 3,585.9 ms（29.88 ms/张）；峰值 RSS 13.0 MB |
+| `eagle-import` | 120 个 Eagle 素材（49 个文件夹） | fixture 710.3 ms；scan 127.5 ms；import 2,253.2 ms（18.78 ms/项）；峰值 RSS 13.7 MB |
+| `export` | 92 条目 / 327 文件 / 8,000,140 B / 92 篇 Markdown | scan 26.1 ms；export 697.6 ms；`verify_checksums` 326/326 通过；峰值 RSS 12.8 MB（< 300 MB 预算） |
+| `scroll` | 78 张图库素材，120 步 × 24 条 | 滚动 P50 0.17 ms / P95 0.19 ms / Max 0.24 ms；`海边日落` 过滤 P50 0.80 ms / P95 1.11 ms；`search_groups` 海边日落 P50 1.56 ms、风景 P50 3.22 ms；峰值 RSS 17.7 MB |
+
+**未运行项**：受本地时间与磁盘写入量限制，完整 10k 文件夹导入、10k Eagle 迁入、10k+1k 导出与 10k 图库滚动未在本分支本地执行；对应夹具与命令已就绪，`export` 的峰值内存预算检查会直接输出 `within_budget`，供完整基准或发版前全量验证复跑。

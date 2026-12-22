@@ -178,19 +178,19 @@ impl AppView {
         let mut results = v_flex().w_full();
         if groups.is_empty() {
             results = results.child(
-                div()
-                    .w_full()
-                    .h(px(44.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(12.))
-                    .text_color(p.text_tertiary)
-                    .child(if tab.is_emoji() {
-                        crate::i18n::t("没有匹配的 Emoji")
+                crate::ui::empty_state::empty_compact_hint(
+                    if tab.is_emoji() {
+                        crate::i18n::t("没有匹配的 Emoji").to_string()
                     } else {
-                        crate::i18n::t("没有匹配的图标")
-                    }),
+                        crate::i18n::t("没有匹配的图标").to_string()
+                    },
+                    p.text_tertiary,
+                )
+                .w_full()
+                .h(px(44.))
+                .flex()
+                .items_center()
+                .justify_center(),
             );
         } else {
             for (group, entries) in groups {

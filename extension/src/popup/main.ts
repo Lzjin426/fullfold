@@ -50,7 +50,16 @@ import type { BridgeEdition } from '../lib/edition';
 import { shouldShowSiteToggle } from '../lib/selection';
 import type { SiteProbeResult } from '../lib/sites/types';
 import { X_THREAD_PREF_KEY, type XPageKind } from '../lib/x';
-import { DRAG_SAVE_ENABLED_KEY, dragSaveEnabledFrom } from '../lib/contentSettings';
+import {
+  DRAG_SAVE_ENABLED_KEY,
+  INLINE_SAVE_ENABLED_KEY,
+  INLINE_SETTING_KEYS,
+  INLINE_SITE_ENABLED_KEYS,
+  dragSaveEnabledFrom,
+  inlineSettingsFrom,
+  type InlineSettings,
+} from '../lib/contentSettings';
+import type { InlineSite } from '../lib/inlineClip';
 import {
   MSG_FULLFOLD_CAPTURE,
   MSG_OPEN_GALLERY,
@@ -149,6 +158,8 @@ interface State {
   showPairCode: boolean;
   /** 网页内拖拽存原图 / Alt+右键秒存开关。 */
   dragSaveEnabled: boolean;
+  /** 页内一键按钮总开关 + 三站分站开关（默认全开）。 */
+  inlineSettings: InlineSettings;
   /** 右上角齿轮收纳抽屉是否展开（默认收起）。 */
   drawerOpen: boolean;
   /** 断开连接二次确认层是否可见。 */
@@ -196,6 +207,7 @@ const state: State = {
   pairPollTimer: null,
   showPairCode: false,
   dragSaveEnabled: true,
+  inlineSettings: inlineSettingsFrom({}),
   drawerOpen: false,
   disconnectConfirmOpen: false,
   preview: null,
@@ -270,6 +282,15 @@ const els = {
   pickViewAll: el<HTMLButtonElement>('pick-view-all'),
   dragSaveRow: el<HTMLDivElement>('drag-save-row'),
   dragSaveToggle: el<HTMLButtonElement>('drag-save-toggle'),
+  inlineSaveToggle: el<HTMLButtonElement>('inline-save-toggle'),
+  inlineSaveXToggle: el<HTMLButtonElement>('inline-save-x-toggle'),
+  inlineSaveUnsplashToggle: el<HTMLButtonElement>('inline-save-unsplash-toggle'),
+  inlineSaveXhsToggle: el<HTMLButtonElement>('inline-save-xiaohongshu-toggle'),
+  inlineSaveGithubToggle: el<HTMLButtonElement>('inline-save-github-toggle'),
+  inlineSavePinterestToggle: el<HTMLButtonElement>('inline-save-pinterest-toggle'),
+  inlineSaveBilibiliToggle: el<HTMLButtonElement>('inline-save-bilibili-toggle'),
+  inlineSaveWechatToggle: el<HTMLButtonElement>('inline-save-wechat-toggle'),
+  inlineSaveZhihuToggle: el<HTMLButtonElement>('inline-save-zhihu-toggle'),
   destName: el<HTMLSpanElement>('dest-name'),
   closePopupBtn: el<HTMLButtonElement>('close-popup-btn'),
   articleView: el<HTMLDivElement>('article-view'),
@@ -1009,6 +1030,39 @@ function updateControls(): void {
   els.dragSaveToggle.disabled = pairMode || state.busy || pickSaving();
   els.dragSaveToggle.classList.toggle('on', state.dragSaveEnabled);
   els.dragSaveToggle.setAttribute('aria-checked', String(state.dragSaveEnabled));
+
+  const inlineLocked = pairMode || state.busy || pickSaving();
+  const inlineSiteLocked = inlineLocked || !state.inlineSettings.enabled;
+  const syncInlineSwitch = (button: HTMLButtonElement, checked: boolean, disabled: boolean): void => {
+    button.disabled = disabled;
+    button.classList.toggle('on', checked);
+    button.setAttribute('aria-checked', String(checked));
+  };
+  syncInlineSwitch(els.inlineSaveToggle, state.inlineSettings.enabled, inlineLocked);
+  syncInlineSwitch(els.inlineSaveXToggle, state.inlineSettings.sites.x, inlineSiteLocked);
+  syncInlineSwitch(
+    els.inlineSaveUnsplashToggle,
+    state.inlineSettings.sites.unsplash,
+    inlineSiteLocked,
+  );
+  syncInlineSwitch(
+    els.inlineSaveXhsToggle,
+    state.inlineSettings.sites.xiaohongshu,
+    inlineSiteLocked,
+  );
+  syncInlineSwitch(els.inlineSaveGithubToggle, state.inlineSettings.sites.github, inlineSiteLocked);
+  syncInlineSwitch(
+    els.inlineSavePinterestToggle,
+    state.inlineSettings.sites.pinterest,
+    inlineSiteLocked,
+  );
+  syncInlineSwitch(
+    els.inlineSaveBilibiliToggle,
+    state.inlineSettings.sites.bilibili,
+    inlineSiteLocked,
+  );
+  syncInlineSwitch(els.inlineSaveWechatToggle, state.inlineSettings.sites.wechat, inlineSiteLocked);
+  syncInlineSwitch(els.inlineSaveZhihuToggle, state.inlineSettings.sites.zhihu, inlineSiteLocked);
 
   // 唯一主操作按钮：按真实连接态切换语义与真实可用的动作。
   // 普通离线（not_running）仍可保存进离线队列；连接出错（error）则变成「重新检测」。
@@ -1981,6 +2035,26 @@ function toggleDragSave(): void {
     .catch(() => undefined);
 }
 
+function toggleInlineMaster(): void {
+  state.inlineSettings = { ...state.inlineSettings, enabled: !state.inlineSettings.enabled };
+  void chrome.storage.local
+    .set({ [INLINE_SAVE_ENABLED_KEY]: state.inlineSettings.enabled })
+    .catch(() => undefined);
+  updateControls();
+}
+
+function toggleInlineSite(site: InlineSite): void {
+  const next = !state.inlineSettings.sites[site];
+  state.inlineSettings = {
+    ...state.inlineSettings,
+    sites: { ...state.inlineSettings.sites, [site]: next },
+  };
+  void chrome.storage.local
+    .set({ [INLINE_SITE_ENABLED_KEYS[site]]: next })
+    .catch(() => undefined);
+  updateControls();
+}
+
 /* ------------------------------------------------------------------ */
 /* 文章保存任务                                                         */
 /* ------------------------------------------------------------------ */
@@ -2339,6 +2413,15 @@ function bindEvents(): void {
     renderPagePreview();
   });
   els.dragSaveToggle.addEventListener('click', toggleDragSave);
+  els.inlineSaveToggle.addEventListener('click', toggleInlineMaster);
+  els.inlineSaveXToggle.addEventListener('click', () => toggleInlineSite('x'));
+  els.inlineSaveUnsplashToggle.addEventListener('click', () => toggleInlineSite('unsplash'));
+  els.inlineSaveXhsToggle.addEventListener('click', () => toggleInlineSite('xiaohongshu'));
+  els.inlineSaveGithubToggle.addEventListener('click', () => toggleInlineSite('github'));
+  els.inlineSavePinterestToggle.addEventListener('click', () => toggleInlineSite('pinterest'));
+  els.inlineSaveBilibiliToggle.addEventListener('click', () => toggleInlineSite('bilibili'));
+  els.inlineSaveWechatToggle.addEventListener('click', () => toggleInlineSite('wechat'));
+  els.inlineSaveZhihuToggle.addEventListener('click', () => toggleInlineSite('zhihu'));
   els.saveArticleBtn.addEventListener('click', () => {
     if (state.conn === 'error') void recheck();
     else if (state.conn === 'unpaired') void handlePairRequest();
@@ -2371,11 +2454,12 @@ async function init(): Promise<void> {
   state.pageUrl = state.tab?.url ?? '';
   state.pageTitle = state.tab?.title ?? '';
   const storedSettings = await chrome.storage.local
-    .get([VIDEO_AUTO_SESSION_KEY, DRAG_SAVE_ENABLED_KEY])
+    .get([VIDEO_AUTO_SESSION_KEY, DRAG_SAVE_ENABLED_KEY, ...INLINE_SETTING_KEYS])
     .catch(() => ({}));
   const settingsRecord = storedSettings as Record<string, unknown>;
   els.videoSessionEnabled.checked = settingsRecord[VIDEO_AUTO_SESSION_KEY] !== false;
   state.dragSaveEnabled = dragSaveEnabledFrom(settingsRecord[DRAG_SAVE_ENABLED_KEY]);
+  state.inlineSettings = inlineSettingsFrom(settingsRecord);
 
   renderLayout();
   renderAll();

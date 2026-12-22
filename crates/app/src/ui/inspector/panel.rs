@@ -59,7 +59,7 @@ impl AppView {
                 crate::i18n::t("信息").to_string()
             };
             let mut header = h_flex()
-                .h(px(52.))
+                .h(px(metrics::TOP_HEADER_H))
                 .px(px(16.))
                 .gap(px(6.))
                 .when(crate::platform::caps().window_controls_on_right, |d| {
@@ -114,17 +114,14 @@ impl AppView {
         }
 
         if self.collection.selection.is_empty() {
-            col = col.child(
-                v_flex()
-                    .pt(px(40.))
-                    .gap(px(metrics::SPACE_8))
-                    .items_center()
-                    .child(icon_el(IconName::FolderOpen, metrics::ICON_EMPTY, p.text_tertiary))
-                    .text_size(px(metrics::TEXT_BODY))
-                    .text_color(p.text_tertiary)
-                    .child(crate::i18n::t("选择素材以查看详细信息")),
-            );
-            outer = outer.child(self.wrap_inspector_column(col));
+            outer = outer.child(crate::ui::empty_state::empty_page_fill(
+                &p,
+                crate::ui::empty_state::empty_icon_glyph(IconName::FolderOpen, &p),
+                crate::i18n::t("选择素材以查看详细信息").to_string(),
+                crate::i18n::t("在左侧选择一项，查看预览、标签与来源。").to_string(),
+                p.text_secondary,
+                None,
+            ));
             return outer;
         }
 
@@ -567,7 +564,7 @@ impl AppView {
                         if ready {
                             crate::i18n::t("播放视频")
                         } else {
-                            crate::i18n::t("下载视频")
+                            crate::i18n::t("离线下载")
                         },
                         false,
                     )

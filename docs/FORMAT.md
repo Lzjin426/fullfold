@@ -49,14 +49,19 @@
 - 当前版本常量：`ITEM_SCHEMA_VERSION = 1`（图片/文章写入）、`VIDEO_ITEM_SCHEMA_VERSION = 2`（视频剪藏写入）、`MAX_ITEM_SCHEMA_VERSION = 2`。缺失 `schema_version` 按 1 读取；单条 `> 2` 返回 `CoreError::Unsupported` 并拒绝打开/重建索引，绝不降级误读；普通损坏或暂不可读条目按第 5、8 节跳过并保留重试。
 - **必填字段**：`id`（`cap_` + 26 位 ULID 风格小写串）、`title`、`added_at`（RFC3339，目录路径由它推导）、`original_filename`、`ext`、`bytes`、`width`、`height`、`sha256`。
 - **常用字段与默认值**（缺省均兼容旧库零迁移）：
-  - 组织：`kind`（`image`｜`article`｜`video`，非法/缺失按 `image`）、`status`（`inbox`｜`filed`｜`archived`，缺失按 `filed`）、`note`、`tags`（小写去重排序）、`folders`（`FolderId` 数组，自动去重）、`favorite`、`read`、`read_progress`（0.0–1.0）、`deleted_at`（RFC3339 或 null）。
+  - 组织：`kind`（`image`｜`article`｜`video`，非法/缺失按 `image`）、`status`（`inbox`｜`filed`｜`archived`，缺失按 `filed`）、`note`、`tags`（小写去重排序）、`folders`（`FolderId` 数组，自动去重）、`favorite`、`read`、`read_progress`（0.0–1.0）、`deleted_at`（RFC3339 或 null）、`updated_at`（RFC3339 UTC，最近一次用户可见写入时间，旧条目缺省）、`rev`（`u64`，每次用户可见写入 `+1`，缺省 0 不落盘）。所有用户可见写入（含 `Patch`、批量导入、文件夹/标签/评分/标注保存）统一经 `write_item_json` 的 touch 入口更新 `updated_at`/`rev`，供 v0.1.10 云同步比对。
   - 媒体：`palette`（最多 8 个 `#RRGGBB`）、`palette_version`（0=旧算法，后台回填当前版本）、`source_path`、`source_url`、`author`、`published_at`、`excerpt`、`reading_min`、`duration_ms`、`expected_bytes`、`platform`、`media_url`、`video_file`、`videos[]`、`cover`、`cover_derived`（true 表示 `cover` 是视频 poster 的内容寻址派生文件 `files/cover-<sha256前12>.<ext>`，重抓随 poster 更新并清理旧派生文件）、`inline_images[]`（`path`/`width`/`height`，宽高必须为真实像素）、`image_widths`（正文图片宽度百分比）、`render`、`site_icon`、`author_avatar`、`exif`（相机参数兜底）。
   - 标注与质量：`highlights[]`（字节偏移 `start`/`end`、`quote`、8 色 `color`、`style`、`note`、`created_at`、`prefix`/`suffix`）、`image_notes[]`（`x`/`y` 归一化 0.01–0.99、`text` ≤ 800 字）、`video_notes[]`（`video_id` 缺省归 `v0`、`at_ms`、`text`）、`rating`（0 不落盘，1–5；写入 >5 拒绝，读取钳制到 5）、`sources[]`（`ItemSourceRef{library_id,article_id,dest}`）、`failed_images[]`、`failed_images_dismissed`。
-  - 视频（schema 2）：`videos[]` 是真相源，每条含 `id`（`v1`…，旧条目合成 `v0`）、`source_key`（`platform:origin+pathname`，优先 `media_url`、否则 `poster`；旧条目缺省）、`page_url`、`media_url`、`platform`、`poster`、`file`、`duration_ms`、`width`、`height`、`bytes`、`expected_bytes`、`is_gif`；无 `videos` 的旧视频条目由 `Item::effective_videos` 按单槽字段合成 `v0`（沿用 `files/original.mp4` 兼容槽）。秒存只写封面与元数据，不自动下载。
+  - 视频（schema 2）：`videos[]` 是真相源，每条含 `id`（`v1`…，旧条目合成 `v0`）、`source_key`（`platform:origin+pathname`，优先 `media_url`、否则 `poster`；旧条目缺省）、`page_url`、`media_url`、`platform`、`poster`、`file`、`duration_ms`、`width`、`height`、`bytes`、`expected_bytes`、`is_gif`，以及可选内容身份 `content_sha256`（下载完成时对完整视频文件流式计算的全量 SHA-256）与 `content_bytes`（完整文件字节数，均 `#[serde(default)]`，旧库缺省按 `None` 读取）；无 `videos` 的旧视频条目由 `Item::effective_videos` 按单槽字段合成 `v0`（沿用 `files/original.mp4` 兼容槽），其内容身份回退条目级 `item.sha256` / `item.bytes`（本地 `bytes` 为 0 时 `content_bytes` 为 `None`）；释放旧单槽时先把身份固化到 `videos[0]` 再把本地 `item.bytes` 归零，历史摘要与字节数不丢。秒存只写封面与元数据，不自动下载。释放离线视频只清理本地文件并把 `file` 置空、本地 `bytes` 归零，**绝不清空** `content_sha256` / `content_bytes`、封面、正文、标注、笔记与原链接，保证后续可核对与重新下载。扫描与释放对 `item.json` 记录的本地视频路径一律先做相对路径与视频扩展名校验，再读取文件元数据，越界/非法路径不会触发库外 `stat`。
   - 实况照片：可选 `is_live_photo`（缺省 false）与 `live_photo_video`（如 `files/live.mov`）；维护打开库时会把旧版拆分的「静态图 + `#live-video` 伴生条目」合并为一条并备份索引（只读打开跳过迁移）。
   - Quiet 关联（仅文章）：可选 `quiet_doc{library,library_path,path,last_rev,last_synced_at,synced_note_ids[],pending[],pending_remote_rev,comment_ids{},excluded_note_ids[]}`，不提升 schema；`pending[]` 最多 500 条。
   - 模板：可选 `template`（购物/选型/表格剪藏模板，缺省按普通正文）。
   - 未知字段：保留在 `extra` 中写回。
+- **字段归属（v0.1.10 云同步预留）**：`item.json`（含 `videos[]` 每项）所有字段必须在 `model::ITEM_FIELD_OWNERSHIP` / `ITEM_VIDEO_FIELD_OWNERSHIP` 显式归入四类之一，并由模型归属守卫测试校验穷尽；新增字段必须同时补归属表与测试。
+  - **内容事实**：条目内容本身与跨设备一致的事实——`id`、`title`、`note`、`kind`、`added_at`、`original_filename`、`ext`、`bytes`、`width`、`height`、`sha256`、`source_url`、`author`、`published_at`、`excerpt`、`reading_min`、`duration_ms`、`platform`、`media_url`、`expected_bytes`、`videos`（除 `file`）、`cover`、`cover_derived`、`inline_images`、`image_widths`、`site_icon`、`author_avatar`、`render`、`highlights`、`image_notes`、`video_notes`、`failed_images`、`failed_images_dismissed`、`deleted_at`、`exif`、`sources`、`template`、`is_live_photo`、`live_photo_video`，以及 `schema_version`/`id` 等身份字段。
+  - **共享元数据**：随库同步的组织与版本元信息——`tags`、`folders`、`favorite`、`status`、`read`、`read_progress`、`updated_at`、`rev`、`rating`、`extra`（未知字段按共享元数据保守保留）。
+  - **设备本地状态**：不随云同步扩散的本机指针——`source_path`（本机绝对来源路径）、`quiet_doc`（本机 Quiet 库关联）、`video_file` 与 `videos[].file`（本机已下载文件槽位）；导出默认脱敏会剔除 `source_path` 与 `quiet_doc`。
+  - **派生缓存**：可由原件重算的数据——`palette`、`palette_version`（主色板及算法版本）。
 - **媒体标注输入边界**：历史 `item.json` 中超过 200 条或 800 字的记录读取时原样返回、不截断不丢弃；只有新增/修改输入才校验上限，纯删除允许清理历史超限项。
 - **文章正文**：`files/content.md` 必填（缺失打开文章返回 `Corrupt`）；`files/snapshot.html` 可选（缺失回退纯净阅读，清洗保留 `<head>`/`<style>`、去脚本）；正文图片引用相对条目目录的 `files/inline/<sha8>.<ext>` 或 `files/cover.<ext>`，尺寸记录在 `inline_images`，封面宽高同时写入条目 `width`/`height`。
 
@@ -100,7 +105,7 @@
 - **正文回填状态**：维护打开的重建保留 `body_backfill_done` 及已建立的 `body_rows` 正文行（已完成时正文全部重建；未完成时从表头扫描并按 `body_rows` 跳过已覆盖条目，回填进度不丢失）；主动 `rescan` 清空副表并重置完成标记/游标重新分批回填。
 - 缩略图缓存：`<meta>/cache/thumbs/v2-<key>-<mtime>-<px>.jpg|png`（`key` 为 sha256 / `vid-<id>` / Quiet 路径哈希；文章卡 512 横幅裁剪追加 `-card512`），`px` 只接受 256/512/1024（就近取整）；不透明图输出 JPEG 质量 80，含真实透明像素的图（PNG/WebP/SVG 等）预乘 alpha 缩放后输出带透明通道的无损 PNG；同名并发请求串行化。版本段 `v2` 使存量黑底旧 `.jpg` 缓存自动失效并按需重生成。同目录 `.by-item/<item_id>-<px>.path` 是带版本的可校验路径索引（`ff-thumb-hint-v3`；库 ID、条目 ID、px、最终缩略图文件名、源文件相对路径/长度/mtime；命中前逐项校验并 `is_file`，失效或损坏即拒绝清理），重抓/换封面/视频下载/删除/换库时清理，随 `thumbs/` 整目录删除重建且有界裁剪。
 - 其它可删缓存：`<meta>/cache/apple-photos/{thumbs,previews}`、`<meta>/cache/video-thumbs`、`<meta>/cache/videos`、`<meta>/cache/external-search.db`（`meta.schema_version = "1"`，外部搜索派生索引）、`<meta>/cache/video-downloads/<条目ID>/<token>/`（视频下载租约与工作区：活跃 `owner.lock` 租约受保护，进程退出后可回收，见第 7 节）。缓存有容量上限（Apple/视频缩略图合计 128 MiB；预览/视频临时合计 512 MiB）并按 mtime 确定性裁剪；`clear_cache` 只清上述可重建目录，并回收非活跃视频下载工作区与临时文件（保留活跃租约）。
-- 设置「磁盘空间」安全清理（与 `clear_cache` 分离）：仅清理 `cache/apple-photos/{thumbs,previews,videos}`、`cache/video-thumbs`、废弃的 `cache/apple-photos/live`、非活跃 `cache/video-downloads/<条目ID>/<token>/` 工作区，以及条目目录（含回收站条目）中不属于活跃租约的 `files/.video-dl*`、`files/.download.lock` 与 `.part`/`.ytdl` 残片；跳过符号链接、`.tmp` 与活跃 `owner.lock` 租约。主图库 `cache/thumbs/` 只读计入 `DiskSpaceReport.library_thumbs_bytes`（标注「自动管理」），不提供设置页清理入口。
+- 设置「磁盘空间」安全清理（与 `clear_cache` 分离）：仅清理 `cache/apple-photos/{thumbs,previews,videos}`、`cache/video-thumbs`、废弃的 `cache/apple-photos/live`、非活跃 `cache/video-downloads/<条目ID>/<token>/` 工作区，以及条目目录（含回收站条目）中不属于活跃租约的 `files/.video-dl*`、`files/.download.lock` 与 `.part`/`.ytdl` 残片；跳过符号链接、`.tmp` 与活跃 `owner.lock` 租约。主图库 `cache/thumbs/` 只读计入 `DiskSpaceReport.library_thumbs_bytes`（标注「自动管理」），不提供设置页清理入口。设置页离线视频一行只展示总占用与「管理视频…」入口，点开独立居中管理弹窗按单条/批量释放；`DiskSpaceReport.offline_videos` 列出所有本地存在的离线视频并标注保护类别（本地导入唯一原片 / 实况伴生视频 / 共享引用 / 来源不明），其中真实实况照片条目不伪造 `videos[]`，由扫描补充 `live_photo_video` 指向的伴生视频并固定 `video_id = "live"` 纳入列表与 `offline_video_bytes()`，受保护项不可选不可释放。旧单条「删除本地视频（仅保留封面）」同样复用保护判定，拒绝删除本地导入原片、实况伴生视频与共享引用。
 - 启动闪退兜底文件（位于日志目录，不进图库）：`running.sentinel` 正常启动写入、正常退出/关窗/系统退出放行删除，残留哨兵或 `last_crash.json` 在下次启动消费并提示；Unix（Linux 使用现有 `libc`，其它 Unix 以原生 FFI）安装 SIGTERM/SIGINT 处理器，只做 async-signal-safe 的 `unlink` 预登记哨兵并重发原信号保留终止语义，正常退出与 `unlink` 幂等并存；`last_crash.json` 由 panic 钩子原子写入且只保留最近一次，仅含 6 个脱敏字段（`app_version` / `os_version` / `thread` / `location` / `sanitized_message` / `timestamp`），不含家目录、绝对路径、用户名、图库标题/路径、文件名、正文或环境变量（路径按整体消费，支持 Windows 盘符/UNC、Unix 绝对路径、`~`、`file://` 等 URI、含空格目录与未知扩展名，仅保留 `crates/...`/`src/...` 相对源码位置）；wasm 网页演示的日志、哨兵与崩溃生命周期全部为 no-op，不调用 `temp_dir`/文件系统；`fullfold.log` 超过 5 MiB 单次轮转为 `fullfold.log.1`。
 - `dev-samples.json`（`schema=1`）：仅开发版样例清单，记录 `version`、`items[]` 与 `video/skipped` 状态，作为重置样例的唯一依据。
 
@@ -116,7 +121,21 @@
 - Quiet 导出含 DocxXML（四色高亮映射与批注清单）与 Markdown 两种形态；资源从 `inline_images`/`cover`/正文引用收集并重命名为 `.assets/…`，不修改条目内原文件。Obsidian 导出为可选目录导入，不改动原图库布局。
 - 实况照片、视频与标注均复用条目目录内相对路径，不新增顶层目录；跨端（桌面 / CLI / Wasm 演示 / 扩展）共享同一 `item.json` 字段语义，Wasm 演示使用内存 `Backend` 不落盘。
 
-## 11. 兼容与演进规则
+## 11. 图库迁移、整库导出与同步预留（v0.1.9 / v0.1.10）
+
+- **共享排除表（`sync_manifest`）**：`PathClass` 分四类——`Truth`（`item.json`、`files/**`、`library.json`、`external-tags.json` 等真相源）、`Derived`（`index.db*`、`cache/**` 等可删重建派生层）、`LocalState`（`staging/**`、回收站/下载锁等本机运行态）、`Secret`（`.fullfold/bridge.json` 等含令牌文件）。`is_excluded_path` 严格排除 `.fullfold/`（含旧 `.tuxia/`）与 `bridge.json`、`index.db*`、缩略图缓存、下载锁（`.download.lock`）、暂存（`staging/`、`cache/`、`thumbs/`）及系统垃圾/临时文件；`scan_tree` 跳过符号链接并按归一化路径确定性排序，全文件 SHA-256 以 2 MiB 流式缓冲计算（禁止整文件读入）。导出包的 `manifest.json` 与 `checksums.sha256` 复用同一扫描与校验函数。
+- **多层文件夹导入**：递归遍历源目录（不跟随符号链接，跳过 `.DS_Store`/`Thumbs.db`/`desktop.ini`/隐藏垃圾与暂存残片），按相对目录幂等创建嵌套文件夹（同名同父复用），2 MiB 流式复制并同时计算 SHA-256，默认跳过重复内容；源目录只读，绝不改写原文件。云占位（macOS `.icloud`、Windows 离线/回忆属性重解析点）与不支持格式温和记入问题明细，不中断整批。取消保留已成功项，不回滚整批。
+- **Eagle 全量迁入**：只读解析 `.library/metadata.json` 文件夹树与 `images/<id>.info/metadata.json`（`name`/`tags`/`folders`/`annotation`/`url`/`star`/`isDeleted`），默认跳过 `isDeleted: true` 回收站条目；在指定或 Eagle 库名根文件夹下还原完整文件夹树，保留标签、备注、来源链接与 1–5 星评分；原件以流式复制 + SHA-256 去重，绝不写入 `.library`。
+- **整库无锁定导出**：导出过程不获取图库写锁、不改写源库；最终包在目标同级临时目录 `.<name>.tmp-<ulid>` 组装完成后原子改名发布（目标非空时自动在目标下新建唯一 `Fullfold-导出-<stamp>` 子目录）。布局：
+  - `library/YYYY/YYYY-MM/<id>/`：原始条目目录（原件与 `files/**`，剔除派生/暂存/锁文件）+ 脱敏 `item.json`（默认剔除本机绝对 `source_path` 与 `quiet_doc`）；
+  - `markdown/<清洗后的文件夹路径>/<清洗后的标题>-<id8>.md`：通用可读层（可关闭），正文/备注/高亮/图片与视频标注齐全，图片与媒体使用相对路径且可直接打开；路径分段跨平台清洗非法字符、Windows 保留名与 260 字符路径上限；
+  - `manifest.json`：`schema = "fullfold-export/1"`、`export_complete: true`、导出时间/生成器、库信息、选项回显、统计、`folders`、扁平 `tags`/`tag_styles`（不硬编码 gallery/clips 分区）、`items[]`（含 `updated_at`/`rev`、`library_dir`/`item_json`/`markdown_path`/`files`）、`files[]`（`SyncEntry` 路径/分类/字节/ SHA-256）与 `warnings`；
+  - `checksums.sha256`：除自身外全部导出文件的 `sha256sum` 兼容清单，可用 `sync_manifest::verify_checksums` 100% 校验；
+  - `README.md`：给人看的导出包说明；
+  - 可选同级 `<导出目录名>.zip`（纯 STORE 无外部依赖，内容与目录一致）。
+  - 取消时清理临时目录与临时 ZIP，不留下半成品；错误同样清理临时产物。
+
+## 11.1 兼容与演进规则
 
 1. 新增可选字段必须 `#[serde(default)]` 且旧库缺省可读；删除/改义字段才提升 `schema_version`。
 2. 更高版本 `item.json` / `library.json` 必须拒读（`Unsupported`），不得静默跳过或覆盖。

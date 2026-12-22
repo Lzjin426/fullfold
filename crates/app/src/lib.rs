@@ -194,6 +194,8 @@ pub(crate) struct AppView {
     pub snapshot_webview: snapshot_webview::SnapshotHost,
     /// Quiet 导出和同步状态。
     pub quiet_integration: state::quiet_integration::QuietIntegrationState,
+    /// 图库迁移与整库导出共享状态（弹窗与设置页共用）。
+    pub migration: state::migration::MigrationState,
 
     /// 导航、筛选与搜索状态。
     pub navigation: state::nav_filter::NavFilterState,
@@ -287,6 +289,12 @@ pub(crate) struct AppView {
     /// 确认类弹窗没有输入框，需要把焦点放到弹窗壳上，Esc/Enter 才能稳定到达。
     pub dialog_focus: FocusHandle,
     pub danger_focus: FocusHandle,
+    /// 设置页「管理视频…」触发按钮与离线视频管理弹窗（含确认层）的焦点句柄。
+    pub manage_videos_focus: FocusHandle,
+    pub video_manager_focus: FocusHandle,
+    pub video_manager_primary_focus: FocusHandle,
+    pub video_manager_cancel_focus: FocusHandle,
+    pub video_manager_danger_focus: FocusHandle,
     focused_once: bool,
 
     pub perf_on: bool,
@@ -450,6 +458,14 @@ impl AppView {
             msg @ (Msg::StorageUsage { .. } | Msg::StorageSafeCleanDone { .. }) => {
                 self.handle_storage_message(msg, cx)
             }
+            msg @ (Msg::MigrationScanDone { .. }
+            | Msg::MigrationProgress { .. }
+            | Msg::MigrationDone { .. }) => self.handle_migration_message(msg, cx),
+            Msg::VideoReleaseDone {
+                stamp,
+                request_id,
+                result,
+            } => self.handle_video_release_done(&stamp, request_id, result, window, cx),
             msg @ (Msg::Opened(..)
             | Msg::Query { .. }
             | Msg::ExternalSearchResults { .. }
@@ -772,11 +788,13 @@ mod disk_space_ui_tests;
 #[cfg(test)]
 #[path = "../tests/unit/quick_jump_tests.rs"]
 mod quick_jump_tests;
-
 #[cfg(test)]
 #[path = "../tests/unit/wasm_safety_tests.rs"]
 mod wasm_safety_tests;
-
 #[cfg(test)]
 #[path = "../tests/unit/waterfall_sidebar_stability_tests.rs"]
 mod waterfall_sidebar_stability_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/migration_tests.rs"]
+mod migration_tests;

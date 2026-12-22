@@ -395,21 +395,17 @@ impl AppView {
                     .items_center()
                     .justify_center()
                     .gap(px(6.))
-                    .child(
-                        div()
-                            .text_size(px(13.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(s.text_strong)
-                            .child(crate::i18n::t("没有找到匹配的快捷键")),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(s.text3)
-                            .child(crate::i18n::t(
-                                "试试搜「归档」「标签」「侧栏」或按键名，按 Esc 清空搜索。",
-                            )),
-                    ),
+                    .child(crate::ui::empty_state::empty_compact_title(
+                        crate::i18n::t("没有找到匹配的快捷键").to_string(),
+                        s.text_strong,
+                    ))
+                    .child(crate::ui::empty_state::empty_compact_hint(
+                        crate::i18n::t(
+                            "试试搜「归档」「标签」「侧栏」或按键名，按 Esc 清空搜索。",
+                        )
+                        .to_string(),
+                        s.text3,
+                    )),
             );
         } else {
             for (group, rows) in groups {

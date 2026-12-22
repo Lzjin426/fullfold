@@ -137,6 +137,9 @@ fn c(v: u32) -> Hsla { rgb(v).into() }
 /// 阅读器视频的恒定暗色舞台，静息封面和原生播放器下方共用。
 pub fn inline_video_stage() -> Hsla { c(0x14161b) }
 
+mod migration;
+pub(crate) use migration::*;
+
 pub fn with_alpha(v: u32, alpha: f32) -> Hsla {
     let mut h: Hsla = rgb(v).into();
     h.a = alpha;

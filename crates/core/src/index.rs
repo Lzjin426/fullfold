@@ -22,6 +22,7 @@ const SCHEMA_VERSION: &str = "14";
 /// 一条扫描结果：条目与是否位于回收站。
 pub(crate) struct ScannedItem {
     pub item: ItemJson,
+    pub dir: std::path::PathBuf,
     pub trashed: bool,
     pub article_text: Option<String>,
     pub clip_slots: Vec<ArticleImageSlot>,
@@ -630,6 +631,20 @@ impl Index {
                 |row| row.get(0),
             )
             .optional()?)
+    }
+
+    /// 当前未删除的图片/视频条目内容 SHA-256 集合（迁移预检去重预估用，只读）。
+    pub(crate) fn active_sha256_set(&self) -> Result<std::collections::BTreeSet<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT sha256 FROM items
+             WHERE deleted_at IS NULL AND kind IN ('image', 'video')",
+        )?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut out = std::collections::BTreeSet::new();
+        for row in rows {
+            out.insert(row?);
+        }
+        Ok(out)
     }
 
     /// 按原图字节 SHA-256 列出图库图片候选（只匹配 `kind='image'`，优先未删除，其次回收站）。
@@ -2448,7 +2463,7 @@ pub(crate) fn scan(root: &Path) -> ScanOutcome {
             Ok(item) => {
                 files.push(file);
                 let (article_text, clip_slots) = scanned_article_data(&item, &dir);
-                items.push(ScannedItem { item, trashed, article_text, clip_slots });
+                items.push(ScannedItem { item, dir: dir.clone(), trashed, article_text, clip_slots });
             }
             Err(_) => failed += 1,
         }

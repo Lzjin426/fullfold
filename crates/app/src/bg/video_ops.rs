@@ -4,6 +4,46 @@ use super::*;
 use std::sync::Condvar;
 use std::time::{Duration, Instant};
 
+/// 收集本次落库条目中尚未就绪的视频槽位，供主线程在设置开启时触发自动下载。
+#[cfg(not(target_family = "wasm"))]
+fn capture_saved_pending_videos(
+    backend: &SharedBackend,
+    report: &fullfold_core::CaptureReport,
+) -> Vec<(ItemId, Vec<String>)> {
+    let root = backend.info().root;
+    let mut seen_items = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    for id in &report.items {
+        if !seen_items.insert(id.clone()) {
+            continue;
+        }
+        let Ok(item) = backend.item(id) else {
+            continue;
+        };
+        let Some(added_at) = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(item.added_at)
+        else {
+            continue;
+        };
+        let dir = root
+            .join(added_at.format("%Y").to_string())
+            .join(added_at.format("%Y-%m").to_string())
+            .join(&item.id);
+        let slots = crate::state::video_capture::unready_video_slot_ids(
+            &item.effective_videos(),
+            |rel| {
+                crate::reader_frames::safe_local_join(&dir, rel).is_some_and(|path| {
+                    std::fs::metadata(path)
+                        .is_ok_and(|meta| meta.is_file() && meta.len() > 0)
+                })
+            },
+        );
+        if !slots.is_empty() {
+            out.push((id.clone(), slots));
+        }
+    }
+    out
+}
+
 /// 「中断并退出」在后台等待活跃下载线程收尾与清理临时文件的上限。
 pub(crate) const VIDEO_ABORT_CLEANUP_TIMEOUT: Duration = Duration::from_millis(1500);
 
@@ -131,11 +171,13 @@ impl Worker {
                                 let mut noop = |_: ImportProgress| {};
                                 let result = backend.save_capture(&payload, &mut noop).map_err(err);
                                 if let Ok(report) = &result {
+                                    let videos = capture_saved_pending_videos(&backend, report);
                                     let _ = tx.send(Msg::CaptureSaved {
                                         library_stamp: backend_stamp,
                                         accepted: report.accepted,
                                         duplicates: report.duplicates,
                                         kind: payload.kind,
+                                        videos,
                                     });
                                 }
                                 let _ = reply.send(result);

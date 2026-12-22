@@ -22,7 +22,6 @@ pub struct EagleFolderNode {
     pub path: String,
     pub children: Vec<EagleFolderNode>,
 }
-
 /// 当前选中的 Eagle 文件夹范围信息（用于筛选栏展示与复验）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EagleFolderScope {
@@ -230,6 +229,7 @@ pub enum Job {
     /// 真实磁盘占用只读统计与安全清理（设置 → 磁盘空间）。
     StorageUsage,
     StorageSafeClean { request_id: u64 },
+    ReleaseOfflineVideos { request_id: u64, targets: Vec<VideoReleaseTarget> },
     /// 生成图库缩略图；`generation` 标识请求代际，换库后旧回包由界面丢弃。
     Thumb { id: ItemId, px: u32, generation: u64 },
     OriginalForPreview(ItemId),
@@ -684,6 +684,8 @@ pub enum Job {
         generation: u64,
     },
     Rescan,
+    /// 图库迁移 / 整库导出任务（详情见 `MigrationJob`）。
+    Migration(MigrationJob),
 }
 
 /// 阅读器视频条目的可播放状态（`ArticleFull` 附带，界面据此决定显示播放器还是下载按钮）。

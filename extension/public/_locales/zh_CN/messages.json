@@ -2380,5 +2380,220 @@
     "zhihuAnswerIdentityUnconfirmed": {
         "message": "没能确认目标回答的身份（可能页面结构变化或回答未加载），请稍后重试。",
         "description": "Offline queue and Zhihu identity recovery"
+    },
+    "inlineSavedToFullfold": {
+        "message": "已保存到 Fullfold",
+        "description": "In-page one-click buttons"
+    },
+    "inlineClipToFullfold": {
+        "message": "剪藏到 Fullfold",
+        "description": "In-page one-click buttons"
+    },
+    "inlineClipNoteToFullfold": {
+        "message": "剪藏笔记到 Fullfold",
+        "description": "In-page one-click buttons"
+    },
+    "inlineSaved": {
+        "message": "已保存",
+        "description": "In-page one-click buttons"
+    },
+    "inlineSavingEllipsis": {
+        "message": "保存中…",
+        "description": "In-page one-click buttons"
+    },
+    "inlineSaveOriginal": {
+        "message": "收原图",
+        "description": "In-page one-click buttons"
+    },
+    "inlineCollapsedHint": {
+        "message": "内容已折叠，请点进原帖后一键收全",
+        "description": "In-page one-click buttons"
+    },
+    "inlinePageChanged": {
+        "message": "页面内容已变化，请刷新页面后重试。",
+        "description": "In-page one-click buttons"
+    },
+    "inlineTweetMissing": {
+        "message": "没有找到可保存的推文内容，请刷新页面后重试。",
+        "description": "In-page one-click buttons"
+    },
+    "inlineUnsplashMissing": {
+        "message": "没有找到可保存的 Unsplash 作品图，请重试。",
+        "description": "In-page one-click buttons"
+    },
+    "inlineXhsMissing": {
+        "message": "没有找到可保存的笔记内容，请重试。",
+        "description": "In-page one-click buttons"
+    },
+    "inlineXhsViewOriginal": {
+        "message": "[在小红书查看原笔记]({0})",
+        "description": "In-page one-click buttons"
+    },
+    "inlineSavedUnsplash": {
+        "message": "已保存无裁切原图",
+        "description": "In-page one-click buttons"
+    },
+    "inlineClippedXhs": {
+        "message": "已剪藏到 Fullfold",
+        "description": "In-page one-click buttons"
+    },
+    "inlineSavedTweet": {
+        "message": "已保存推文",
+        "description": "In-page one-click buttons"
+    },
+    "inlineButtonsOff": {
+        "message": "页内一键按钮已关闭",
+        "description": "In-page one-click buttons"
+    },
+    "inlineButtonsTitle": {
+        "message": "页内一键按钮",
+        "description": "In-page one-click buttons"
+    },
+    "inlineButtonsHint": {
+        "message": "在支持的站点页面内直接显示一键剪藏/收图按钮",
+        "description": "In-page one-click buttons"
+    },
+    "inlineToggleXAria": {
+        "message": "在 X 推文中显示一键剪藏按钮",
+        "description": "In-page one-click buttons"
+    },
+    "inlineToggleUnsplashAria": {
+        "message": "在 Unsplash 页面显示一键收图按钮",
+        "description": "In-page one-click buttons"
+    },
+    "inlineToggleXhsAria": {
+        "message": "在小红书页面显示一键剪藏按钮",
+        "description": "In-page one-click buttons"
+    },
+    "inlineXSnapshotFailed": {
+        "message": "[fullfold] X 页内快照生成失败，仅保留纯净阅读：{0}"
+    },
+    "ms2_01": {
+        "message": "剪藏仓库到 Fullfold",
+        "description": "Multisite batch 5"
+    },
+    "ms2_02": {
+        "message": "剪藏 Issue 到 Fullfold",
+        "description": "Multisite batch 5"
+    },
+    "ms2_03": {
+        "message": "剪藏视频到 Fullfold",
+        "description": "Multisite batch 5"
+    },
+    "ms2_04": {
+        "message": "剪藏公众号文章到 Fullfold",
+        "description": "Multisite batch 5"
+    },
+    "ms2_05": {
+        "message": "剪藏知乎内容到 Fullfold",
+        "description": "Multisite batch 5"
+    },
+    "ms2_06": {
+        "message": "剪藏",
+        "description": "Multisite batch 5"
+    },
+    "ms2_07": {
+        "message": "已保存原图到 Fullfold",
+        "description": "Multisite batch 5"
+    },
+    "ms2_08": {
+        "message": "已保存视频到 Fullfold",
+        "description": "Multisite batch 5"
+    },
+    "ms2_09": {
+        "message": "没有找到可保存的 Pinterest 图片，请重试。",
+        "description": "Multisite batch 5"
+    },
+    "ms2_10": {
+        "message": "当前页面不是 B 站视频页。",
+        "description": "Multisite batch 5"
+    },
+    "ms2_11": {
+        "message": "不是可识别的 GitHub 仓库或 Issue 页面。",
+        "description": "Multisite batch 5"
+    },
+    "ms2_12": {
+        "message": "没能读取到 GitHub 仓库内容，请等页面加载完成后再试。",
+        "description": "Multisite batch 5"
+    },
+    "ms2_13": {
+        "message": "没能读取到 GitHub Issue 内容，请等页面加载完成后再试。",
+        "description": "Multisite batch 5"
+    },
+    "ms2_14": {
+        "message": "已识别：GitHub 仓库",
+        "description": "Multisite batch 5"
+    },
+    "ms2_15": {
+        "message": "已识别：GitHub PR",
+        "description": "Multisite batch 5"
+    },
+    "ms2_16": {
+        "message": "已识别：GitHub Issue",
+        "description": "Multisite batch 5"
+    },
+    "ms2_17": {
+        "message": "仓库元信息、Topics 与 README（保留代码块语言）或 Issue 主帖与评论干净保存。",
+        "description": "Multisite batch 5"
+    },
+    "ms2_18": {
+        "message": "[fullfold] GitHub 快照生成失败，仅保留纯净阅读：{0}",
+        "description": "Multisite batch 5"
+    },
+    "ms2_19": {
+        "message": "已保存 GitHub 页面",
+        "description": "Multisite batch 5"
+    },
+    "ms2_20": {
+        "message": "已保存 Pinterest 图片",
+        "description": "Multisite batch 5"
+    },
+    "ms2_21": {
+        "message": "已保存 B 站视频",
+        "description": "Multisite batch 5"
+    },
+    "ms2_22": {
+        "message": "GitHub 仓库与 Issue",
+        "description": "Multisite batch 5"
+    },
+    "ms2_23": {
+        "message": "在 GitHub 仓库与 Issue 页面显示一键剪藏按钮",
+        "description": "Multisite batch 5"
+    },
+    "ms2_24": {
+        "message": "Pinterest 单图",
+        "description": "Multisite batch 5"
+    },
+    "ms2_25": {
+        "message": "在 Pinterest 单图卡片与详情页显示一键收图按钮",
+        "description": "Multisite batch 5"
+    },
+    "ms2_26": {
+        "message": "在哔哩哔哩视频页显示一键剪藏按钮",
+        "description": "Multisite batch 5"
+    },
+    "ms2_27": {
+        "message": "在微信公众号文章页显示一键剪藏按钮",
+        "description": "Multisite batch 5"
+    },
+    "ms2_28": {
+        "message": "知乎专栏与回答",
+        "description": "Multisite batch 5"
+    },
+    "ms2_29": {
+        "message": "在知乎专栏与回答页显示一键剪藏按钮",
+        "description": "Multisite batch 5"
+    },
+    "ms2_100": {
+        "message": "[在 GitHub 查看仓库]({0})",
+        "description": "Multisite batch 5"
+    },
+    "ms2_101": {
+        "message": "[在 GitHub 查看讨论]({0})",
+        "description": "Multisite batch 5"
+    },
+    "ms2_102": {
+        "message": "[在 Pinterest 查看原图]({0})",
+        "description": "Multisite batch 5"
     }
 }

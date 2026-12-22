@@ -166,7 +166,13 @@ impl AppView {
             return pane
                 .items_center()
                 .justify_center()
-                .child(div().text_size(px(12.5)).text_color(p.text_tertiary).child(crate::i18n::t("选择结果预览")))
+                .child(
+                    crate::ui::empty_state::empty_compact_hint(
+                        crate::i18n::t("选择结果预览").to_string(),
+                        p.text_tertiary,
+                    )
+                    .text_center(),
+                )
                 .into_any_element();
         };
         let fade_key = match &hit {

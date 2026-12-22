@@ -55,7 +55,7 @@ pub(crate) struct SettingsStyle {
 
 impl SettingsStyle {
     /// 仅设置弹窗使用紧凑平面分组，其他复用控件的窗口仍用原配色与留白。
-    pub(super) fn dialog(is_dark: bool) -> Self {
+    pub(crate) fn dialog(is_dark: bool) -> Self {
         let mut s = Self::for_palette(is_dark);
         s.modal_bg = hex(if is_dark { 0x1C1C1E } else { 0xFFFFFF });
         s.rail_bg = super::ambient::settings_rail_ambient_base(is_dark);
