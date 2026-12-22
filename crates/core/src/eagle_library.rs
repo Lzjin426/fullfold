@@ -127,6 +127,8 @@ pub struct EagleAsset {
     pub annotation: String,
     /// Eagle 来源链接（非空时给出）。
     pub url: Option<String>,
+    /// Eagle 星级评分（0 未评分，1..=5 对应一至五星）。
+    pub star: u8,
     /// 是否视频条目。
     pub is_video: bool,
     /// 主文件当前是否可用（存在、普通文件、非符号链接、位于条目目录内）。
@@ -1311,6 +1313,7 @@ fn read_item(
                 .map(str::trim)
                 .filter(|url| !url.is_empty())
                 .map(ToOwned::to_owned),
+            star: u32_field(object, "star").min(5) as u8,
             is_video,
             original_available: original_path.is_some(),
             thumbnail_available: thumbnail_path.is_some(),

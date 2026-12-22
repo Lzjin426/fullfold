@@ -17,6 +17,7 @@ mod dict_dialog;
 mod dict_feedback;
 mod dict_inspector;
 mod dict_media;
+mod dict_migration;
 mod dict_quick_jump;
 mod dict_reader;
 mod dict_settings;
@@ -52,6 +53,7 @@ const TABLES: &[&[(&str, &str)]] = &[
     dict_inspector::ENTRIES,
     dict_quick_jump::ENTRIES,
     dict_media::ENTRIES,
+    dict_migration::ENTRIES,
     dict_reader::ENTRIES,
     dict_settings::ENTRIES,
     dict_sidebar::ENTRIES,
@@ -244,13 +246,19 @@ mod tests {
         let mut missing = Vec::new();
         for file in files {
             let text = std::fs::read_to_string(&file).unwrap_or_default();
-            for marker in ["crate::i18n::t(\"", "crate::i18n::tf(\""] {
+            for marker in ["crate::i18n::t(", "crate::i18n::tf("] {
                 let mut rest = text.as_str();
                 while let Some(pos) = rest.find(marker) {
                     rest = &rest[pos + marker.len()..];
+                    // 容忍 `t(` 与字符串字面量之间的空白、换行与注释。
+                    let trimmed = rest.trim_start();
+                    let Some(after_quote) = trimmed.strip_prefix('"') else {
+                        continue;
+                    };
                     let mut end = 0;
                     let mut escaped = false;
-                    for (i, c) in rest.char_indices() {
+                    let mut closed = false;
+                    for (i, c) in after_quote.char_indices() {
                         if escaped {
                             escaped = false;
                             continue;
@@ -259,14 +267,18 @@ mod tests {
                             escaped = true;
                         } else if c == '"' {
                             end = i;
+                            closed = true;
                             break;
                         }
                     }
-                    let key = unescape(&rest[..end]);
+                    if !closed {
+                        continue;
+                    }
+                    let key = unescape(&after_quote[..end]);
                     if !has_key(&key) {
                         missing.push(format!("{}: {key}", file.display()));
                     }
-                    rest = &rest[end..];
+                    rest = &after_quote[end + 1..];
                 }
             }
         }

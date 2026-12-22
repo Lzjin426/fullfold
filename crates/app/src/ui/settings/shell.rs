@@ -1,7 +1,6 @@
 //! Settings shell.
 
 use gpui_kit::component::input::Escape;
-
 use super::*;
 use crate::palette::{alpha_mul, mix};
 
@@ -308,6 +307,7 @@ impl AppView {
             SettingsTab::Reader => "set:tab:reader",
             SettingsTab::Extension => "set:tab:ext",
             SettingsTab::Storage => "set:tab:storage",
+            SettingsTab::Migration => "set:tab:migration",
             SettingsTab::Connections => "set:tab:conn",
             SettingsTab::Agent => "set:tab:agent",
             SettingsTab::Advanced => "set:tab:adv",
@@ -480,6 +480,7 @@ impl AppView {
             SettingsTab::Shortcuts => self.render_settings_shortcuts(cx),
             SettingsTab::Reader => self.render_settings_reader(cx),
             SettingsTab::Storage => self.render_settings_storage(window, cx),
+            SettingsTab::Migration => self.render_settings_migration(window, cx),
             SettingsTab::Connections => self.render_settings_connections(cx),
             SettingsTab::Agent => self.render_settings_agent(cx),
             SettingsTab::Advanced => self.render_settings_advanced(window, cx),
