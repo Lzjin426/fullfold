@@ -45,7 +45,7 @@ fn folder_export_copies_root_files_images_and_rewrites_paths() {
     let out = dir.path().join("out");
     std::fs::create_dir_all(&out).unwrap();
     let msg = export_obsidian_items_with(
-        &backend, &[id], &out, "", false, false, None, true, None, &mut |_, _, _| {}, &mut |_, _| {},
+        &backend, &[id], &out, "", false, false, None, true, None, None, &mut |_, _, _| {}, &mut |_, _| {},
     )
     .unwrap();
     assert!(!msg.contains("缺失图片"), "{msg}");
@@ -68,7 +68,7 @@ fn folder_export_reports_missing_and_avoids_duplicate_collision() {
     let out = dir.path().join("out");
     std::fs::create_dir_all(&out).unwrap();
     let msg = export_obsidian_items_with(
-        &backend, &[id], &out, "", false, false, None, true, None, &mut |_, _, _| {}, &mut |_, _| {},
+        &backend, &[id], &out, "", false, false, None, true, None, None, &mut |_, _, _| {}, &mut |_, _| {},
     )
     .unwrap();
     assert!(msg.contains("已写 2 张本地图"), "{msg}");
@@ -89,7 +89,7 @@ fn folder_export_distinguishes_remote_links_and_keeps_complete_unchanged() {
     let out = dir.path().join("out");
     std::fs::create_dir_all(&out).unwrap();
     let msg = export_obsidian_items_with(
-        &backend, &[id], &out, "", false, false, None, true, None, &mut |_, _, _| {}, &mut |_, _| {},
+        &backend, &[id], &out, "", false, false, None, true, None, None, &mut |_, _, _| {}, &mut |_, _| {},
     )
     .unwrap();
     assert!(msg.contains("已写 1 张本地图，1 张仅留链接"), "{msg}");
@@ -116,6 +116,7 @@ fn folder_export_keeps_failures_and_image_stats_in_one_notice() {
         false,
         None,
         true,
+        None,
         None,
         &mut |_, _, _| {},
         &mut |_, _| {},

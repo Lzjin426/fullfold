@@ -308,6 +308,7 @@ impl AppView {
             .as_ref()
             .map(|qd| qd.title_input.read(cx).value().to_string())
             .unwrap_or_default();
+        let bilingual = self.settings.translation.export_bilingual.then(|| self.settings.translation.target_lang_code());
         let job = self.quiet_integration.quiet_dialog.as_mut().and_then(|qd| {
             if qd.linked.is_some()
                 || qd.exporting
@@ -345,6 +346,7 @@ impl AppView {
                 open_after: qd.open_after,
                 title_override,
                 plain_folder: false,
+                target_lang: bilingual.clone(),
             })
         });
         if let Some(job) = job {

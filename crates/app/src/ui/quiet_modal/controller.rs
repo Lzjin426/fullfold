@@ -639,7 +639,6 @@ impl AppView {
         }
         cx.notify();
     }
-
     pub fn cancel_quiet_new_folder(&mut self) {
         if let Some(q) = &mut self.quiet_integration.quiet_dialog {
             q.new_folder_input = None;
@@ -693,6 +692,7 @@ impl AppView {
             .quiet_integration.quiet_dialog
             .as_ref()
             .map(|qd| qd.title_input.read(cx).value().to_string());
+        let bilingual = self.settings.translation.export_bilingual.then(|| self.settings.translation.target_lang_code());
         let job = self.quiet_integration.quiet_dialog.as_mut().and_then(|qd| {
             // 已关联状态卡没有「导出」动作，Enter 绝不能误建第二篇文档。
             if qd.linked.is_some() {
@@ -730,6 +730,7 @@ impl AppView {
                 // 单向导出模式：不展示「已关联」状态，历史关联指针也不得静默跳过导出；
                 // 每次都按新建文档导出并覆盖旧指针（底层导入逻辑保持原样）。
                 relink: qd.relink || !QUIET_TWO_WAY_SYNC_ENABLED,
+                target_lang: bilingual.clone(),
             })
         });
         if let Some(j) = job {

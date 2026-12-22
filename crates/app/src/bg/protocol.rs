@@ -325,6 +325,7 @@ pub enum Job {
     QuietExport {
         id: ItemId,
         dest: PathBuf,
+        target_lang: Option<String>,
     },
     /// Quiet CLI：探测 CLI 并列出所有 Quiet 库。
     QuietLoadLibraries,
@@ -404,6 +405,7 @@ pub enum Job {
         cli_library: Option<PathBuf>,
         /// 失联后重新关联：允许覆盖旧关联指针，新建文档并重绑。
         relink: bool,
+        target_lang: Option<String>,
     },
     /// Obsidian 导出：优先官方 CLI，失败/缺失自动回退安全直写。
     ObsidianExport {
@@ -416,6 +418,7 @@ pub enum Job {
         title_override: Option<String>,
         /// 为 `true` 时作为普通自选文件夹导出（Markdown + `assets/`），跳过 Obsidian CLI 与 `.obsidian/`。
         plain_folder: bool,
+        target_lang: Option<String>,
     },
     /// Obsidian 导出：列出库内可存放的子文件夹（只读）。
     ObsidianLoadFolders {
@@ -683,16 +686,21 @@ pub enum Job {
         scope: ScopeFilter,
         generation: u64,
     },
+    TranslationLoad { request_id: u64, key: fullfold_core::translate::TranslationKey },
+    TranslationRun { request_id: u64, request: super::translation_types::TranslationRunRequest },
+    TranslationSelection { request_id: u64, clip_id: ItemId, text: String, context: String, settings: fullfold_core::translate::TranslationSettings, secrets: fullfold_core::translate::TranslationSecrets },
+    TranslationTest { request_id: u64, settings: fullfold_core::translate::TranslationSettings, secrets: fullfold_core::translate::TranslationSecrets },
+    TranslationTitles { request_id: u64, target_lang: String },
+    TranslationCacheInfo { request_id: u64 },
+    TranslationCacheClear { request_id: u64 },
     Rescan,
 }
-
 /// 阅读器视频条目的可播放状态（`ArticleFull` 附带，界面据此决定显示播放器还是下载按钮）。
 #[derive(Debug, Clone)]
 pub struct ReaderVideoState {
     pub ready: bool,
     pub file: Option<PathBuf>,
 }
-
 /// 设置页「视频下载引擎」单行状态。
 #[derive(Debug, Clone)]
 pub struct VideoEngineRow {
@@ -710,14 +718,12 @@ pub struct VideoEngineRow {
     /// 安装包体积（字节）；清单未记录时为 `None`。
     pub bytes: Option<u64>,
 }
-
 /// 设置页「视频下载引擎」整卡状态。
 #[derive(Debug, Clone)]
 pub struct VideoEnginesReport {
     pub dir: PathBuf,
     pub rows: Vec<VideoEngineRow>,
 }
-
 /// 粘贴入口秒存完成的提示数据。
 pub struct VideoIntakeNotice {
     pub id: ItemId,
@@ -727,7 +733,6 @@ pub struct VideoIntakeNotice {
     /// 拖拽松手请求的自动下载：只由 VideoIntakeDone 处理时立即触发一次。
     pub auto_download: bool,
 }
-
 pub use super::protocol_msgs::Msg;
 /// 外部 Folder 图片标签核对结果（仅 `Verified` 允许展示标签）。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -737,14 +742,12 @@ pub enum ExternalTagLookupOutcome {
     Replaced { sha256: String },
     Hidden,
 }
-
 /// 外部 Folder 图片单图标签写入成功后返回的标签与当前内容摘要。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExternalTagWriteResult {
     pub tags: Vec<String>,
     pub sha256: String,
 }
-
 /// 跨文件夹筛选允许访问的已挂载 Folder 来源。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExternalFolderFilterSource {
@@ -752,7 +755,6 @@ pub struct ExternalFolderFilterSource {
     pub source_id: String,
     pub root: PathBuf,
 }
-
 /// 跨文件夹筛选命中项：携带所属仓库/来源根与实际图片元数据。
 #[derive(Clone, Debug)]
 pub struct ExternalFolderFilterHit {
@@ -761,7 +763,6 @@ pub struct ExternalFolderFilterHit {
     pub root: PathBuf,
     pub image: fullfold_core::quiet_gallery::QuietImage,
 }
-
 /// 外部图片搜索来源（侧栏仓库 + 当前扫描根）。
 #[derive(Clone, Debug)]
 pub struct ExternalSearchRepo {
@@ -773,7 +774,6 @@ pub struct ExternalSearchRepo {
     /// 仓库根（用于所属文件夹展示前缀）。
     pub repo_root: PathBuf,
 }
-
 /// 外部导入时待后台核对的标签来源条目：原文件路径 + 标签来源根 + 相对路径。
 #[derive(Clone, Debug)]
 pub struct ExternalImportTagEntry {

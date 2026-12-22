@@ -159,6 +159,7 @@ impl AppView {
             controls_avoid,
             tools: &tools,
             annotations_label: &annotations_label,
+            translate_label: self.translate_button_label(),
             clean_label: &clean_label,
             snapshot_label: &snapshot_label,
             show_view_toggle: is_article && has_snapshot,
@@ -337,6 +338,8 @@ impl AppView {
             );
         }
 
+        if is_article { header = header.child(self.render_reader_translate_button(&header_plan, cx)); }
+
         if let Some(toggle) =
             self.render_margin_toggle(is_article, snapshot_mode, hl_count, &annotations_label, &header_plan, cx)
         {
@@ -493,6 +496,7 @@ impl AppView {
             focus: &focus_tip,
             find: &find_tip,
             typo: &typo_tip,
+            translate: crate::i18n::t("全文翻译"),
             annotations: &annotations_tip,
             archive: &archive_tip,
             inspector: &inspector_tip,
@@ -776,6 +780,7 @@ impl AppView {
         if is_article && typo_open {
             outer = outer.child(self.render_typography_popover(cx));
         }
+        if let Some(menu) = self.render_translate_menu(cx) { outer = outer.child(menu); }
 
         #[cfg(feature = "devtools")]
         {

@@ -241,7 +241,7 @@ impl AppView {
     }
 
     /// 水平取当帧分栏几何（已扣除信息栏弹簧宽度），纵向跟随正文裁切探针。
-    pub(super) fn reader_view_rect(&self) -> crate::overlay_pos::Rect {
+    pub(crate) fn reader_view_rect(&self) -> crate::overlay_pos::Rect {
         let (pane_w, _, _, _, pane_x0) = self.reader_pane_geometry();
         let probe = self.video.scroll_rect_probe.get();
         let header_h = crate::ui::reader_pane::header_layout::READER_HEADER_H;

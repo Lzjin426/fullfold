@@ -34,5 +34,6 @@ pub(crate) mod quiet_integration;
 pub(crate) mod update;
 pub(crate) mod video;
 pub(crate) mod storage;
+pub(crate) mod translation;
 pub(crate) mod crash;
 pub(crate) mod window_controls;

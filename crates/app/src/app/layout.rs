@@ -35,6 +35,15 @@ impl AppView {
     }
 
     pub fn clip_card_height(item: &ItemSummary, avail_w: f32) -> f32 {
+        Self::clip_card_height_with_title(item, avail_w, false)
+    }
+
+    /// 含列表译题行时的卡片高度（无译题时不增加空白）。
+    pub fn clip_card_height_with_title(item: &ItemSummary, avail_w: f32, has_translated_title: bool) -> f32 {
+        Self::clip_card_base_height(item, avail_w) + if has_translated_title { 16.0 } else { 0.0 }
+    }
+
+    fn clip_card_base_height(item: &ItemSummary, avail_w: f32) -> f32 {
         // 视频卡片始终渲染封面区（无封面时给占位与状态徽章）；带视频的网页文章
         // 与纯视频卡片同构（列表用 platform 判定渲染下载徽章），高度模型必须一致。
         let video_like = item.kind == ItemKind::Video
@@ -148,7 +157,8 @@ impl AppView {
         if self.space == AppSpace::Clips {
             rows.push(size(px(self.collection.avail_w), px(self.clips_top_h())));
             for item in self.collection.items.iter() {
-                let h = Self::clip_card_height(item, self.collection.avail_w) + CLIP_CARD_GAP;
+                let has_tr = self.translation.titles.get(&item.id).is_some_and(|t| !t.trim().is_empty());
+                let h = Self::clip_card_height_with_title(item, self.collection.avail_w, has_tr) + CLIP_CARD_GAP;
                 rows.push(size(px(self.collection.avail_w), px(h)));
             }
             rows.push(size(px(self.collection.avail_w), px(16.0)));
@@ -327,7 +337,8 @@ impl AppView {
             quiet_repo_picker: self.quiet.repo_picker.is_some(),
             obsidian_picker: self.quiet.obsidian_picker.is_some(),
             hover_tip,
-            selection_popover: clip.is_some_and(|c| {
+            selection_popover: self.translation.sel.open || self.translation.reader.menu_open
+                || clip.is_some_and(|c| {
                 Self::selection_popover_occludes(c.view_mode, c.pending_sel.is_some())
                     || (c.view_mode == ui::reader_pane::ReaderViewMode::Clean
                         && (c.active_hl_pill_open || c.editing_hl.is_some() || c.peek_hl_id.is_some()))

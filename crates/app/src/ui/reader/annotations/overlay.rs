@@ -98,13 +98,13 @@ fn collect_segments(
 
 /// 端点未绘制时保留缺失信息，不能用可见的中间行冒充首末行。
 #[derive(Debug, PartialEq)]
-pub(super) struct SelectionBounds {
+pub(crate) struct SelectionBounds {
     pub top: Option<f32>,
     pub bottom: Option<f32>,
     pub horizontal: Option<(f32, f32)>,
 }
 
-pub(super) fn selection_bounds(
+pub(crate) fn selection_bounds(
     source: &str,
     range: Range<usize>,
     bounds: impl Fn(usize, CaretAffinity) -> Option<Bounds<Pixels>>,

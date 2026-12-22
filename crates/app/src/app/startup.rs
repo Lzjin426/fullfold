@@ -195,6 +195,7 @@ impl AppView {
             clip_focus_mode: false,
             clip_reader: None,
             annotation_drafts: ui::reader_pane::annotations::drafts::AnnotationDraftStore::default(),
+            translation: state::translation::TranslationState::new(),
             image_adopt_flow: crate::image_adopt::AdoptFlowState::default(),
             rating_flow: crate::app::rating::RatingFlowState::default(),
             clip_images: state::clip_images::ClipImagesState {

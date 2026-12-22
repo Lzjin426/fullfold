@@ -184,6 +184,8 @@ pub(crate) struct AppView {
     pub clip_reader: Option<ui::reader_pane::ClipReaderState>,
     /// 阅读器未提交批注草稿（按资料库/文章/选段隔离，跨切文/切库保留、不静默落盘）。
     pub(crate) annotation_drafts: ui::reader_pane::annotations::drafts::AnnotationDraftStore,
+    /// 全文双语翻译、划词轻译与翻译设置界面状态。
+    pub translation: state::translation::TranslationState,
     /// 正文配图加入图库的跨文章流程状态（库代次隔离 / 待定位条目）。
     pub image_adopt_flow: crate::image_adopt::AdoptFlowState,
     /// 图库评分的在飞请求、逐项最新序号与失败回读状态。
@@ -408,6 +410,14 @@ impl AppView {
 
     fn handle_msg(&mut self, msg: Msg, window: &mut Window, cx: &mut Context<Self>) {
         match msg {
+            msg @ (Msg::TranslationLoaded { .. }
+            | Msg::TranslationBatch { .. }
+            | Msg::TranslationFinished { .. }
+            | Msg::TranslationSelectionDone { .. }
+            | Msg::TranslationTestDone { .. }
+            | Msg::TranslationTitlesLoaded { .. }
+            | Msg::TranslationCacheInfo { .. }
+            | Msg::TranslationCacheCleared { .. }) => self.handle_translation_message(msg, cx),
             #[cfg(all(fullfold_dev_edition, not(target_family = "wasm")))]
             msg @ Msg::DevSamples(..) => self.handle_library_message(msg, window, cx),
             msg @ (Msg::TagDeletePartial { .. } | Msg::ExternalFolderTagCleanupDone { .. }) => {

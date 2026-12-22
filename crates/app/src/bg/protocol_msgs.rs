@@ -597,6 +597,53 @@ pub enum Msg {
     BridgePairRequest {
         request: fullfold_bridge::PairRequestInfo,
     },
+    /// 本地译文缓存读取结果。
+    TranslationLoaded {
+        request_id: u64,
+        key: fullfold_core::translate::TranslationKey,
+        result: std::result::Result<Vec<fullfold_core::translate::TranslationRecord>, String>,
+    },
+    /// 一批译文到达（成功带译文；失败带错误，供原地重试提示）。
+    TranslationBatch {
+        request_id: u64,
+        key: fullfold_core::translate::TranslationKey,
+        block_ids: Vec<String>,
+        translations: Vec<String>,
+        error: Option<String>,
+    },
+    /// 全文翻译任务结束。
+    TranslationFinished {
+        request_id: u64,
+        key: fullfold_core::translate::TranslationKey,
+        result: std::result::Result<TranslationRunSummary, String>,
+    },
+    /// 划词轻译结果。
+    TranslationSelectionDone {
+        request_id: u64,
+        clip_id: ItemId,
+        result: std::result::Result<fullfold_core::translate::SelectionTranslation, String>,
+    },
+    /// 测试连接结果。
+    TranslationTestDone {
+        request_id: u64,
+        result: std::result::Result<String, String>,
+    },
+    /// 剪藏列表译题加载结果。
+    TranslationTitlesLoaded {
+        request_id: u64,
+        target_lang: String,
+        titles: std::collections::HashMap<ItemId, String>,
+    },
+    /// 本地译文缓存占用。
+    TranslationCacheInfo {
+        request_id: u64,
+        result: std::result::Result<u64, String>,
+    },
+    /// 清理译文缓存结果（释放字节）。
+    TranslationCacheCleared {
+        request_id: u64,
+        result: std::result::Result<u64, String>,
+    },
     Notice(String),
     Rescanned(std::result::Result<(), String>),
     /// 正文副表回填结束：`indexed` 为本次回填条数，`ms` 为总耗时。

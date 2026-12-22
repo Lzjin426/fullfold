@@ -49,7 +49,8 @@ impl AppView {
         let (author, date, time) = article_meta_parts(item);
         let capsule = clip_source_site(item.source_url.as_deref())
             .zip(item.source_url.clone());
-        if author.is_none() && date.is_none() && time.is_none() && capsule.is_none() {
+        let tr_status = self.translation_meta_status();
+        if author.is_none() && date.is_none() && time.is_none() && capsule.is_none() && tr_status.is_none() {
             return None;
         }
         let dot_color = alpha_mul(p.border, 0.85);
@@ -155,6 +156,16 @@ impl AppView {
             }));
             row = row.child(btn);
         }
+        if let Some(status) = tr_status {
+            row = row.child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(11.5))
+                    .line_height(relative(1.4))
+                    .text_color(p.text_tertiary)
+                    .child(status),
+            );
+        }
         Some(row)
     }
 
@@ -208,6 +219,24 @@ impl AppView {
                         .font_weight(FontWeight::BOLD)
                         .text_color(p.text)
                         .child(item.title.clone()),
+                );
+            }
+            let title_tr = self
+                .clip_reader
+                .as_ref()
+                .filter(|c| c.id == item.id)
+                .and_then(|_| self.translation.reader.title_translation())
+                .map(str::to_string);
+            if let Some(title_tr) = title_tr {
+                head_box = head_box.child(
+                    div()
+                        .w_full()
+                        .mt(px(2.))
+                        .text_size(px((article_title_px(font_size) * 0.62).clamp(15., 19.)))
+                        .line_height(relative(1.4))
+                        .font_weight(FontWeight::LIGHT)
+                        .text_color(p.text_secondary)
+                        .child(title_tr),
                 );
             }
             if let Some(meta_row) = self.render_article_meta_row(item, p, weak.clone()) {

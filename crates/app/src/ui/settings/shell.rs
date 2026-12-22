@@ -235,6 +235,7 @@ impl AppView {
                 .description_input
                 .as_ref()
                 .is_some_and(|input| input.read(cx).is_composing())
+            || self.translation_inputs_composing(cx)
     }
 
     /// 设置弹窗内统一处理 Esc：供弹窗焦点链（如快捷键搜索框）与根 `handle_key` 共用。
@@ -245,6 +246,9 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let composing = ime_consumed || self.settings_input_composing(cx);
+        if !composing && self.handle_translation_settings_escape(cx) {
+            return;
+        }
         if !composing && self.storage.confirm.is_some() {
             self.cancel_storage_confirm(window, cx);
             return;
@@ -302,6 +306,7 @@ impl AppView {
             SettingsTab::General => "set:tab:gen",
             SettingsTab::Shortcuts => "set:tab:shortcuts",
             SettingsTab::Reader => "set:tab:reader",
+            SettingsTab::Translation => "set:tab:translation",
             SettingsTab::Extension => "set:tab:ext",
             SettingsTab::Storage => "set:tab:storage",
             SettingsTab::Connections => "set:tab:conn",
@@ -475,6 +480,7 @@ impl AppView {
             SettingsTab::General => self.render_settings_general(window, cx),
             SettingsTab::Shortcuts => self.render_settings_shortcuts(cx),
             SettingsTab::Reader => self.render_settings_reader(cx),
+            SettingsTab::Translation => self.render_settings_translation(window, cx),
             SettingsTab::Storage => self.render_settings_storage(window, cx),
             SettingsTab::Connections => self.render_settings_connections(cx),
             SettingsTab::Agent => self.render_settings_agent(cx),
@@ -568,7 +574,7 @@ impl AppView {
                 cx.stop_propagation();
                 if this.window_controls.settings_language_open {
                     this.window_controls.settings_language_open = false;
-                } else {
+                } else if !this.dismiss_translation_settings_overlays() {
                     this.close_settings(window, cx);
                 }
                 cx.notify();

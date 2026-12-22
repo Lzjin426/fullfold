@@ -222,6 +222,7 @@ impl Render for AppView {
             None
         };
         let sel_popover = self.render_annotation_toolbar(cx);
+        let translate_bubble = if is_clips { self.render_selection_translate(cx) } else { None };
         let root_popup = self.render_root_popup(window, cx);
         let export_over_search = crate::ui::search_panel::search_export_overlay_above_search(
             self.navigation.search_panel.is_some(),
@@ -568,6 +569,7 @@ impl Render for AppView {
             .children(annotation_peek)
             .children(annotation_hand)
             .children(sel_popover)
+            .children(translate_bubble)
             .children(root_popup)
             .children(inspector_popover)
             .children(drag)

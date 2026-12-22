@@ -52,6 +52,8 @@ mod apple_worker;
 mod quiet_export_ops;
 mod desktop_ops;
 mod storage_usage_ops;
+#[cfg(not(target_family = "wasm"))] mod translation_ops;
+mod translation_types; pub use translation_types::{TranslationRunRequest, TranslationRunSummary};
 #[cfg(not(target_family = "wasm"))]
 mod external_count;
 #[cfg(not(target_family = "wasm"))]
@@ -272,6 +274,10 @@ impl Worker {
             | Job::AdoptClipImages { .. }) => self.run_library_ops(job),
             job @ Job::ClipImageThumb { .. } => self.run_library_ops(job),
             job @ Job::OpenUrl(..) => self.run_desktop_ops(job),
+            #[cfg(not(target_family = "wasm"))]
+            job @ (Job::TranslationLoad { .. } | Job::TranslationRun { .. }
+            | Job::TranslationSelection { .. } | Job::TranslationTest { .. } | Job::TranslationTitles { .. }
+            | Job::TranslationCacheInfo { .. } | Job::TranslationCacheClear { .. }) => self.run_translation(job),
             #[cfg(not(target_family = "wasm"))]
             job @ Job::OpenPath(..) => self.run_desktop_ops(job),
             #[cfg(not(target_family = "wasm"))]

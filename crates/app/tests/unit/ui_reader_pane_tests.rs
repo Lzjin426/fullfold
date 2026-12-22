@@ -430,13 +430,14 @@ fn reader_tool_slots_skip_absent_typography_buttons() {
         vec!["rp:archive", "rp:more", "rp:inspector"]
     );
     let full = visible_reader_tools(true, true, true);
-    assert_eq!(full.len(), 6);
+    assert_eq!(full.len(), 7);
     assert_eq!(full[0], "rp:find");
     assert_eq!(full[1], "rp:typo");
-    assert_eq!(full[2], "rp:annotations");
-    assert_eq!(full[3], "rp:archive");
-    assert_eq!(full[4], "rp:more");
-    assert_eq!(full[5], "rp:inspector");
+    assert_eq!(full[2], "rp:translate");
+    assert_eq!(full[3], "rp:annotations");
+    assert_eq!(full[4], "rp:archive");
+    assert_eq!(full[5], "rp:more");
+    assert_eq!(full[6], "rp:inspector");
     // 没有标注时不渲染划词标注图标，其余图标相对顺序不变。
     let no_annotations = visible_reader_tools(true, true, false);
     assert!(!no_annotations.contains(&"rp:annotations"));
@@ -1118,9 +1119,9 @@ fn reader_header_plan_fits_min_pane_widths_for_all_locales_and_toggles() {
     use super::header_layout::{
         plan_reader_header, AnnotationToggleMode, ReaderHeaderInput, ViewToggleMode,
     };
-    let zh_tools_full = ["rp:find", "rp:typo", "rp:annotations", "rp:archive", "rp:more", "rp:inspector"];
-    let zh_tools_none = ["rp:find", "rp:typo", "rp:archive", "rp:more", "rp:inspector"];
-    let snapshot_tools = ["rp:typo", "rp:annotations", "rp:archive", "rp:more", "rp:inspector"];
+    let zh_tools_full = ["rp:find", "rp:typo", "rp:translate", "rp:annotations", "rp:archive", "rp:more", "rp:inspector"];
+    let zh_tools_none = ["rp:find", "rp:typo", "rp:translate", "rp:archive", "rp:more", "rp:inspector"];
+    let snapshot_tools = ["rp:typo", "rp:translate", "rp:annotations", "rp:archive", "rp:more", "rp:inspector"];
     let labels = [
         ("标注 (12)", "纯净阅读", "网页快照"),
         ("Highlights (12)", "Clean", "Snapshot"),
@@ -1147,6 +1148,7 @@ fn reader_header_plan_fits_min_pane_widths_for_all_locales_and_toggles() {
                             controls_avoid,
                             tools,
                             annotations_label: label,
+                            translate_label: None,
                             clean_label: clean,
                             snapshot_label: snapshot,
                             show_view_toggle,
@@ -1179,6 +1181,7 @@ fn reader_header_plan_fits_min_pane_widths_for_all_locales_and_toggles() {
         annotations_label: "标注 (12)",
         clean_label: "纯净阅读",
         snapshot_label: "网页快照",
+        translate_label: None,
         show_view_toggle: true,
         has_update_badge: true,
     });
@@ -1193,6 +1196,7 @@ fn reader_header_plan_fits_min_pane_widths_for_all_locales_and_toggles() {
         annotations_label: "Highlights (12)",
         clean_label: "Clean",
         snapshot_label: "Snapshot",
+        translate_label: None,
         show_view_toggle: true,
         has_update_badge: true,
     });
@@ -1265,9 +1269,10 @@ fn production_chrome_snapshot(
     controls_avoid: f32,
 ) -> ChromeSnapshot {
     use super::header_layout::{plan_reader_chrome, ReaderChromeInput, ReaderHeaderInput};
-    static TOOLS: [&str; 6] = [
+    static TOOLS: [&str; 7] = [
         "rp:find",
         "rp:typo",
+        "rp:translate",
         "rp:annotations",
         "rp:archive",
         "rp:more",
@@ -1282,6 +1287,7 @@ fn production_chrome_snapshot(
             annotations_label: "标注 (1)",
             clean_label: "纯净阅读",
             snapshot_label: "网页快照",
+            translate_label: None,
             show_view_toggle: false,
             has_update_badge: false,
         },
@@ -1319,7 +1325,7 @@ fn reader_header_rects_stay_fixed_when_annotation_panel_toggles_across_widths_an
     use super::header_layout::READER_HEADER_H;
     use crate::ui::metrics::TOOLBAR_PILL_BTN_H;
 
-    let tools = ["rp:find", "rp:typo", "rp:annotations", "rp:archive", "rp:more", "rp:inspector"];
+    let tools = ["rp:find", "rp:typo", "rp:translate", "rp:annotations", "rp:archive", "rp:more", "rp:inspector"];
     assert_eq!(visible_reader_tools(true, true, true), tools.to_vec());
     let cases = [
         // (pane_w, controls_avoid, wide margin notes fit)

@@ -38,6 +38,7 @@ pub fn quiet_import(
     library_root: Option<&std::path::Path>,
     cli_library: Option<&std::path::Path>,
     relink: bool,
+    target_lang: Option<&str>,
     progress: &mut dyn FnMut(usize, usize, &str),
 ) -> std::result::Result<String, String> {
     let multi = ids.len() > 1;
@@ -72,8 +73,11 @@ pub fn quiet_import(
         };
         if item.kind != ItemKind::Article {
             // 图片条目没有正文 XML：沿用 Markdown 导入（同名库场景同样透传 cli_library）。
-            let result = backend
-                .export_quiet_markdown(id, include_highlights)
+            let markdown_res = match target_lang {
+                Some(lang) => backend.export_quiet_markdown_bilingual(id, include_highlights, lang),
+                None => backend.export_quiet_markdown(id, include_highlights),
+            };
+            let result = markdown_res
                 .map_err(err)
                 .and_then(|exp| {
                     quiet_cli::export_rich_doc_impl(
@@ -95,7 +99,11 @@ pub fn quiet_import(
             continue;
         }
 
-        let export = match backend.export_quiet_docxml(id, include_highlights) {
+        let export_res = match target_lang {
+            Some(lang) => backend.export_quiet_docxml_bilingual(id, include_highlights, lang),
+            None => backend.export_quiet_docxml(id, include_highlights),
+        };
+        let export = match export_res {
             Ok(export) => export,
             Err(e) => {
                 failed.push((title, err(e)));

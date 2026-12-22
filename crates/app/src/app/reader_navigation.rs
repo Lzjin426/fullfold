@@ -214,9 +214,12 @@ impl AppView {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
+                let target_lang = this.settings.translation.export_bilingual
+                    .then(|| this.settings.translation.target_lang_code());
                 this.bg.send(Job::QuietExport {
                     id: id.clone(),
                     dest,
+                    target_lang,
                 });
                 cx.notify();
             });

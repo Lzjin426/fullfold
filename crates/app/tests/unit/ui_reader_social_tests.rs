@@ -580,6 +580,7 @@ fn reader_header_plan_localizes_annotations_pill_and_anchors_tooltips() {
         annotations_label: label,
         clean_label: "Clean",
         snapshot_label: "Snapshot",
+        translate_label: None,
         show_view_toggle: false,
         has_update_badge: false,
     };

@@ -29,6 +29,7 @@ pub(crate) enum SettingsTab {
     General,
     Shortcuts,
     Reader,
+    Translation,
     Extension,
     Storage,
     Connections,
@@ -45,6 +46,7 @@ pub(crate) fn settings_tab(name: &str) -> Option<SettingsTab> {
         "general" | "appearance" => Some(SettingsTab::General),
         "shortcuts" | "shortcut" | "keys" => Some(SettingsTab::Shortcuts),
         "reader" | "reading" => Some(SettingsTab::Reader),
+        "translation" | "translate" | "ai" => Some(SettingsTab::Translation),
         "connections" | "conn" | "quiet" => Some(SettingsTab::Connections),
         "agent" | "cli" => Some(SettingsTab::Agent),
         "advanced" | "adv" => Some(SettingsTab::Advanced),
@@ -62,6 +64,7 @@ impl SettingsTab {
             SettingsTab::General => crate::i18n::t("通用"),
             SettingsTab::Shortcuts => crate::i18n::t("快捷键"),
             SettingsTab::Reader => crate::i18n::t("阅读器"),
+            SettingsTab::Translation => crate::i18n::t("翻译与 AI"),
             SettingsTab::Extension => crate::i18n::t("浏览器插件"),
             SettingsTab::Storage => crate::i18n::t("存储与数据"),
             SettingsTab::Connections => crate::i18n::t("连接"),
@@ -78,6 +81,7 @@ impl SettingsTab {
             SettingsTab::General => IconName::SlidersHorizontal,
             SettingsTab::Shortcuts => IconName::Keyboard,
             SettingsTab::Reader => IconName::BookOpen,
+            SettingsTab::Translation => IconName::Languages,
             SettingsTab::Extension => IconName::Globe,
             SettingsTab::Storage => IconName::HardDrive,
             SettingsTab::Connections => IconName::Link,
@@ -100,10 +104,11 @@ pub(crate) fn settings_height(viewport_h: f32) -> f32 {
     (viewport_h - 72.).clamp(280., SETTINGS_MODAL_MAX_H)
 }
 
-const SETTINGS_TABS: [SettingsTab; 11] = [
+const SETTINGS_TABS: [SettingsTab; 12] = [
     SettingsTab::General,
     SettingsTab::Shortcuts,
     SettingsTab::Reader,
+    SettingsTab::Translation,
     SettingsTab::Extension,
     SettingsTab::Storage,
     SettingsTab::Connections,
@@ -224,6 +229,8 @@ mod shell;
 mod shortcuts;
 mod storage;
 mod style;
+mod translation;
+mod translation_prefs;
 mod video;
 
 pub(crate) use rows::{
@@ -363,8 +370,9 @@ mod tests {
         assert_eq!(SETTINGS_TABS[0], SettingsTab::General);
         assert_eq!(SETTINGS_TABS[1], SettingsTab::Shortcuts);
         assert_eq!(SETTINGS_TABS[2], SettingsTab::Reader);
+        assert_eq!(SETTINGS_TABS[3], SettingsTab::Translation);
         assert_eq!(
-            SETTINGS_TABS[5..7],
+            SETTINGS_TABS[6..8],
             [SettingsTab::Connections, SettingsTab::Agent]
         );
         for (i, tab) in SETTINGS_TABS.iter().enumerate() {
