@@ -155,8 +155,6 @@ pub(crate) struct ReaderChromeInput<'a> {
     pub reader_max_w: f32,
     pub side_pad: f32,
     pub viewport_h: f32,
-    /// 面板/顶条分隔线语义色（来自当前 Palette.divider）。
-    pub divider: Hsla,
 }
 
 impl<'a> ReaderChromeInput<'a> {
@@ -167,7 +165,6 @@ impl<'a> ReaderChromeInput<'a> {
         reader_show_annotations: bool,
         reader_max_w: f32,
         viewport_h: f32,
-        divider: Hsla,
     ) -> Self {
         let clean_article_highlights = clip.is_some_and(|c| {
             c.view_mode == ReaderViewMode::Clean
@@ -186,7 +183,6 @@ impl<'a> ReaderChromeInput<'a> {
             reader_max_w,
             side_pad: super::reader_side_pad(pane_w),
             viewport_h,
-            divider,
         }
     }
 }
@@ -195,7 +191,6 @@ impl<'a> ReaderChromeInput<'a> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct MarginPanelPlan {
     pub geometry: super::annotations::layout::MarginPanelGeometry,
-    pub divider: Hsla,
 }
 
 /// 阅读器顶栏 + 面板形态的统一结果：pane 渲染与回归测试共用同一生产入口。
@@ -231,10 +226,7 @@ pub(crate) fn plan_reader_chrome<'a>(input: &ReaderChromeInput<'a>) -> ReaderChr
     ) {
         let geometry =
             super::annotations::layout::margin_panel_geometry(input.header.pane_w, input.viewport_h);
-        (geometry.rect.h > 0.5 && geometry.rect.w > 0.5).then_some(MarginPanelPlan {
-            geometry,
-            divider: input.divider,
-        })
+        (geometry.rect.h > 0.5 && geometry.rect.w > 0.5).then_some(MarginPanelPlan { geometry })
     } else {
         None
     };

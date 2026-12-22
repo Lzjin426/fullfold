@@ -743,12 +743,17 @@ fn annotation_panel_head_is_draft_only_and_header_build_ignores_annotation_state
     assert!(head_slice.contains("draft_count"));
     assert!(head_slice.contains("条草稿"));
     assert!(head_slice.contains("copy_id") && head_slice.contains("close_id"));
-    assert!(head_slice.contains("border_color(divider)"));
+    assert!(
+        !head_slice.contains("border_b_1") && !head_slice.contains("divider"),
+        "顶条必须轻巧无框浮动，不得有 1px 横分割线或 divider 参数"
+    );
 
-    // 宽屏面板壳与抽屉都使用语义分隔线 token；面板几何在顶栏底线以下、滚动条槽留在面板外。
-    assert!(panel.contains(".border_l_1()"));
-    assert!(panel.contains(".border_color(panel_plan.divider)"));
-    assert!(panel.contains("p.divider"));
+    // 宽屏面板与抽屉均无边框/无分割线；面板透明融入画布，几何在顶栏底线以下、滚动条槽留在面板外。
+    assert!(
+        !panel.contains(".border_l_1()") && !panel.contains("border_color(divider)"),
+        "标注面板/抽屉不得再加左侧竖线或 divider 参数"
+    );
+    assert!(!panel.contains("panel_plan.divider") && !panel.contains("p.divider"));
     assert!(panel.contains("MARGIN_PANEL_PAD_R"));
     assert!(layout.contains("let right = (pane_w - SCROLLBAR_GUTTER).max(0.0);"));
     assert!(layout.contains("pub(crate) const MARGIN_PANEL_W: f32 = MARGIN_PANEL_PAD_L + MARGIN_NOTE_W;"));
@@ -762,8 +767,29 @@ fn annotation_panel_head_is_draft_only_and_header_build_ignores_annotation_state
         .map(|i| shell_start + i)
         .unwrap_or(panel.len());
     let shell = &panel[shell_start..shell_end];
-    assert!(shell.contains(".border_color(panel_plan.divider)"));
-    assert!(!shell.contains("0x"), "面板分隔线/底色必须走 Palette token");
+    assert!(!shell.contains(".border_l_1()"), "宽屏面板壳不得有左侧竖线");
+    assert!(!shell.contains(".bg(p.canvas)"), "宽屏面板壳必须透明融入阅读画布");
+    assert!(!shell.contains(".border_color"), "宽屏面板壳不得带描边/分割线");
+    assert!(shell.contains(".occlude()"), "面板仍只拦截自身范围点击");
+    assert!(!shell.contains("0x"), "面板必须走 Palette token，不得写私有色值");
+
+    // 窄窗抽屉保留抬起底色 + 柔和阴影的浮层质感，但去掉左边线与顶条横线。
+    let drawer_start = panel.find("pub(crate) fn render_annotation_drawer").expect("drawer fn");
+    let drawer = &panel[drawer_start..];
+    assert!(drawer.contains(".bg(p.raised)"));
+    assert!(drawer.contains(".shadow(popup_shadow(p.is_dark))"));
+    assert!(!drawer.contains(".border_l_1()"), "窄窗抽屉不得有左侧竖线");
+    assert!(!drawer.contains(".border_b_1()"), "抽屉顶条不得有横分割线");
+
+    // 卡片全量浮动阴影：静置与高亮卡都带共享 pill_shadow，不再是仅 highlighted 才投影。
+    let card = src("annotations/card.rs");
+    assert!(card.contains(".shadow(pill_shadow(is_dark))"), "卡片必须常驻柔和浮动阴影");
+    assert!(!card.contains("card = card.shadow("), "阴影不得再只挂在 highlighted 分支上");
+    assert!(card.contains(".rounded(px(11.))"), "卡片保持圆角");
+    assert!(!card.contains("0x"), "卡片颜色必须走 Palette token");
+
+    // 面板计划不再携带已废弃的分隔线色。
+    assert!(!header.contains("divider"), "ReaderChrome 计划不得再携带分隔线 token");
 
     // 顶栏工具 rect 探针齐全（供真窗口取证）。
     for key in ["rp:focus", "rp:find", "rp:annotations", "rp:archive", "rp:inspector"] {
