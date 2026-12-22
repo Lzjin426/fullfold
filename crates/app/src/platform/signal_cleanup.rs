@@ -43,7 +43,78 @@ mod imp {
         pub(super) const SIGINT: c_int = libc::SIGINT;
     }
 
-    #[cfg(all(unix, not(target_os = "linux"), not(target_family = "wasm")))]
+    /// Apple（macOS/iOS）手写 ABI，字段与常量核对自本地 cargo registry 的
+    /// `libc` crate `src/unix/bsd/apple/mod.rs` 与 `src/unix/bsd/mod.rs`：
+    /// `struct sigaction { sighandler_t sa_sigaction; sigset_t sa_mask; c_int sa_flags; }`，
+    /// `sigset_t = u32`，`sighandler_t = size_t`，`SA_NODEFER = 0x0010`。
+    #[cfg(target_vendor = "apple")]
+    mod sys {
+        use core::ffi::{c_char, c_int};
+
+        type SigSet = u32;
+        type SigHandler = usize;
+
+        const SIG_DFL: SigHandler = 0;
+        const SA_NODEFER: c_int = 0x0010;
+
+        #[repr(C)]
+        struct SigAction {
+            sa_sigaction: SigHandler,
+            sa_mask: SigSet,
+            sa_flags: c_int,
+        }
+
+        unsafe extern "C" {
+            fn sigaction(sig: c_int, act: *const SigAction, oldact: *mut SigAction) -> c_int;
+            #[link_name = "unlink"]
+            fn c_unlink(path: *const c_char) -> c_int;
+            fn raise(sig: c_int) -> c_int;
+        }
+
+        pub(super) fn install(sig: c_int, handler: extern "C" fn(c_int)) -> bool {
+            let action = SigAction {
+                sa_sigaction: handler as SigHandler,
+                sa_mask: 0,
+                sa_flags: SA_NODEFER,
+            };
+            unsafe { sigaction(sig, &action, core::ptr::null_mut()) == 0 }
+        }
+        pub(super) fn unlink(path: *const c_char) {
+            unsafe {
+                let _ = c_unlink(path);
+            }
+        }
+        pub(super) fn reset_default(sig: c_int) {
+            let action = SigAction {
+                sa_sigaction: SIG_DFL,
+                sa_mask: 0,
+                sa_flags: 0,
+            };
+            unsafe {
+                let _ = sigaction(sig, &action, core::ptr::null_mut());
+            }
+        }
+        pub(super) fn raise_current(sig: c_int) {
+            // SA_NODEFER 保证处理器执行期间该信号不被阻塞，恢复默认处置后立即终止。
+            unsafe {
+                let _ = raise(sig);
+            }
+        }
+        pub(super) fn raise_test(sig: c_int) {
+            unsafe {
+                let _ = raise(sig);
+            }
+        }
+        pub(super) const SIGTERM: c_int = 15;
+        pub(super) const SIGINT: c_int = 2;
+    }
+
+    #[cfg(all(
+        unix,
+        not(target_os = "linux"),
+        not(target_vendor = "apple"),
+        not(target_family = "wasm")
+    ))]
     mod sys {
         use core::ffi::{c_char, c_int};
 
