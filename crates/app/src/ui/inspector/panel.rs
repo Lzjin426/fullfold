@@ -118,7 +118,7 @@ impl AppView {
                 &p,
                 crate::ui::empty_state::empty_icon_glyph(IconName::FolderOpen, &p),
                 crate::i18n::t("选择素材以查看详细信息").to_string(),
-                crate::i18n::t("在左侧选择一项，这里会显示预览、标签与来源。").to_string(),
+                crate::i18n::t("在左侧选择一项，查看预览、标签与来源。").to_string(),
                 p.text_secondary,
                 None,
             ));
