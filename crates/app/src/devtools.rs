@@ -185,6 +185,7 @@ fn settings_tab_name(tab: crate::ui::settings_modal::SettingsTab) -> &'static st
         SettingsTab::Reader => "reader",
         SettingsTab::Storage => "storage",
         SettingsTab::Migration => "migration",
+        SettingsTab::Translation => "translation",
         SettingsTab::Connections => "connections",
         SettingsTab::Agent => "agent",
         SettingsTab::Advanced => "advanced",

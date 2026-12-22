@@ -108,7 +108,7 @@ pub(crate) fn settings_height(viewport_h: f32) -> f32 {
     (viewport_h - 72.).clamp(280., SETTINGS_MODAL_MAX_H)
 }
 
-const SETTINGS_TABS: [SettingsTab; 13] = [
+pub(crate) const SETTINGS_TABS: [SettingsTab; 13] = [
     SettingsTab::General,
     SettingsTab::Shortcuts,
     SettingsTab::Reader,
