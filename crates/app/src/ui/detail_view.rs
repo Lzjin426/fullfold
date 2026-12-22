@@ -37,17 +37,28 @@ impl AppView {
         match state {
             PreviewAssetState::Ready { path, underlay } => {
                 let mut card = div().relative().size_full();
-                // 仅 JPEG/BMP 等不透明格式在解码前保留 512 缩略图底垫；
-                // PNG/WebP 等透明图不再常驻底垫，避免原图就绪后透出模糊底（P2-1）。
-                if let Some(underlay) = crate::underlay_visible(&path, underlay.clone()) {
+                // 底垫直接复用主池已就绪 512 位图句柄（不在 reader 池按路径冷解码）；
+                // 真主图一旦就绪立即原子撤底垫，PNG/WebP 等透明图不再透出模糊底。
+                let main_ready = self
+                    .library
+                    .reader_image_cache
+                    .read(cx)
+                    .ready_image(&path)
+                    .is_some();
+                let main_cache = self.library.image_cache.clone();
+                let underlay_plan = crate::preview_underlay_plan(
+                    main_ready,
+                    underlay.as_deref(),
+                    &main_cache.read(cx),
+                );
+                if let crate::PreviewUnderlayPlan::MainPool(image) = underlay_plan {
                     card = card.child(
-                        crate::ui::widgets::asset_img(underlay)
+                        img(image)
                             .absolute()
                             .inset_0()
                             .size_full()
                             .rounded(px(radius))
-                            .object_fit(ObjectFit::Contain)
-                            .image_cache(&self.library.reader_image_cache),
+                            .object_fit(ObjectFit::Contain),
                     );
                 }
                 let animated = crate::ui::animated_image::animated_or_none(
@@ -93,18 +104,28 @@ impl AppView {
                     }
                 }
             }
-            PreviewAssetState::Underlay(path) => div()
-                .relative()
-                .size_full()
-                .child(
-                    crate::ui::widgets::asset_img(path)
+            PreviewAssetState::Underlay(path) => {
+                let main_cache = self.library.image_cache.clone();
+                let ready = main_cache.read(cx).ready_image(&path);
+                let layer: AnyElement = match ready {
+                    Some(image) => img(image)
                         .absolute()
                         .inset_0()
                         .size_full()
                         .rounded(px(radius))
                         .object_fit(ObjectFit::Contain)
-                        .image_cache(&self.library.reader_image_cache),
-                ),
+                        .into_any_element(),
+                    None => crate::ui::widgets::asset_img(path.as_path())
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .rounded(px(radius))
+                        .object_fit(ObjectFit::Contain)
+                        .image_cache(&main_cache)
+                        .into_any_element(),
+                };
+                div().relative().size_full().child(layer)
+            }
             PreviewAssetState::Loading => v_flex()
                 .size_full()
                 .items_center()
@@ -268,7 +289,7 @@ impl AppView {
                     cx,
                 ))
         } else {
-            let asset = self.preview_asset_state(index);
+            let asset = self.preview_asset_state(index, cx);
             self.hold_preview_asset(&asset, cx);
             self.hold_preview_prev_texture(fx.prev_texture.as_deref(), cx);
             let reveal_card = reveal.clone();

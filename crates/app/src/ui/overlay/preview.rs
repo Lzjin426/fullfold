@@ -38,7 +38,7 @@ impl AppView {
         let asset = if is_video {
             crate::PreviewAssetState::Placeholder
         } else {
-            let asset = self.preview_asset_state(index);
+            let asset = self.preview_asset_state(index, cx);
             self.hold_preview_asset(&asset, cx);
             asset
         };

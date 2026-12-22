@@ -24,7 +24,7 @@ impl AppView {
             .overlay
             .as_ref()
             .map(|ov| ov.quicklook_glass.ctrl_rect.clone());
-        let asset = self.preview_asset_state(index);
+        let asset = self.preview_asset_state(index, cx);
         self.hold_preview_asset(&asset, cx);
         self.hold_preview_prev_texture(fx.prev_texture.as_deref(), cx);
         let shown_image = self.preview_shown_image_rect();
