@@ -5,10 +5,12 @@ use std::path::PathBuf;
 use crate::PreviewAssetState;
 use crate::state::quiet::ApplePreviewPhase;
 use crate::state::quiet::AppleAllowedIndex;
-use crate::platform::apple_photos::{
+use crate::platform::apple_photos::ThumbOutcome;
+use crate::platform::apple_photos::preview_cache::{
     expected_preview_max_dim, expected_preview_target_max_dim, jpeg_dimensions,
     preview_cache_reusable, reuse_or_discard_preview_cache,
 };
+use crate::platform::apple_photos::synthetic_preview::preview_jpeg;
 
 fn temp_case(name: &str) -> PathBuf {
     let unique = format!(
@@ -252,6 +254,9 @@ fn small_original_preview_cache_reuses_original_size_without_rebuild_loop() {
     assert_eq!(expected_preview_target_max_dim(1, 1), 1);
     assert_eq!(expected_preview_target_max_dim(0, 0), 1024);
     assert_eq!(expected_preview_target_max_dim(800, 0), 1024);
+    assert_eq!(expected_preview_target_max_dim(0, 2000), 1024);
+    assert_eq!(expected_preview_target_max_dim(0, 8000), 1024);
+    assert_eq!(expected_preview_target_max_dim(2000, 0), 1024);
     assert_eq!(expected_preview_target_max_dim(4032, 3024), 4032);
     assert_eq!(expected_preview_target_max_dim(3024, 4032), 4032);
     assert_eq!(expected_preview_target_max_dim(4096, 3024), 4096);
@@ -365,47 +370,73 @@ fn request_or_reuse_small_original_preview_stays_ready_without_new_request() {
 }
 
 #[::core::prelude::v1::test]
-fn invalid_original_dimensions_share_generation_target_and_reuse_without_loop() {
+fn generated_previews_match_target_and_reuse_next_frame_across_dimension_matrix() {
     use crate::state::quiet::{ApplePhotosState, ApplePreviewRequestAction as Action};
 
-    for (index, (width, height)) in [(0u32, 0u32), (0, 800), (800, 0)].into_iter().enumerate() {
-        // 0/无效尺寸：生成目标回退旧默认规则 1024，而不是被调用方改写成 1×1 后生成 16px。
-        assert_eq!(expected_preview_target_max_dim(width, height), 1024);
-        assert_eq!(
-            expected_preview_target_max_dim(width, height),
-            expected_preview_max_dim(width, height),
-            "0/无效原图尺寸必须保持原 1024 默认规则"
-        );
+    let cases: [(u32, u32); 9] = [
+        (0, 0),
+        (0, 800),
+        (800, 0),
+        (0, 2000),
+        (0, 8000),
+        (2000, 0),
+        (1, 1),
+        (800, 600),
+        (4032, 3024),
+    ];
+    for (index, (width, height)) in cases.into_iter().enumerate() {
+        let expected = expected_preview_target_max_dim(width, height);
+        if width == 0 || height == 0 {
+            assert_eq!(
+                expected, 1024,
+                "任一维为 0 必须统一回退默认 1024 目标，不得取另一维大值"
+            );
+        } else {
+            assert_eq!(
+                expected,
+                expected_preview_max_dim(width, height).min(width.max(height)),
+                "正尺寸目标边不得超过原图最长边"
+            );
+        }
 
-        let base = temp_case(&format!("invalid-dims-{index}"));
+        let base = temp_case(&format!("generated-matrix-{index}"));
         let dest = base.join("previews").join("asset.jpg");
         std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
-        let local_id = format!("A/L0/INVALID{index}");
-        let mut state = ApplePhotosState::default();
-        match state.request_or_reuse_preview(&local_id, &dest, width, height, false, false) {
+        let local_id = format!("SYN/LOCAL/{index:04}");
+
+        // 请求路径保留原始 0/无效尺寸（不得改成 1×1）/compare 同源透传。
+        let mut send_state = ApplePhotosState::default();
+        match send_state.request_or_reuse_preview(&local_id, &dest, width, height, false, false) {
             Action::Send {
                 width: sent_w,
                 height: sent_h,
                 ..
-            } => {
-                assert_eq!(
-                    (sent_w, sent_h),
-                    (width, height),
-                    "预览请求必须保留原始 0/无效尺寸，不得悄悄改成 1×1 再生成 16px"
-                );
-                // 生成端与校验端共用同一目标：首次生成的文件必能通过 reuse。
-                assert_eq!(
-                    expected_preview_target_max_dim(sent_w, sent_h),
-                    expected_preview_target_max_dim(width, height),
-                    "生成目标必须等于校验期望，避免永远无法复用"
-                );
-            }
+            } => assert_eq!(
+                (sent_w, sent_h),
+                (width, height),
+                "预览请求必须保留原始尺寸，不得悄悄改成 1×1 再生成 16px"
+            ),
             other => panic!("无缓存应发起预览请求：{other:?}"),
         }
 
-        // 按生成目标落盘一份合法预览（1024×768），模拟后台 Ready 后下一帧稳定复用。
-        let target = expected_preview_target_max_dim(width, height);
-        write_jpeg(&dest, target, target * 3 / 4);
+        // 真实调用合成生成函数落盘，验证输出最长边达成校验期望。
+        let bytes = match preview_jpeg(&local_id, width, height, None) {
+            ThumbOutcome::Ready(bytes) => bytes,
+            other => panic!("合成预览生成必须成功：{other:?}"),
+        };
+        std::fs::write(&dest, &bytes).expect("write generated preview");
+        let (fw, fh) = jpeg_dimensions(&dest).expect("generated preview must be jpeg");
+        let long_edge = fw.max(fh);
+        assert!(
+            long_edge as f64 >= expected as f64 * 0.95,
+            "生成文件 {fw}x{fh} 最长边 {long_edge} 未达期望目标 {expected} 的 95%"
+        );
+        assert!(
+            preview_cache_reusable(&dest, width, height),
+            "实际生成文件必须能通过复用校验，否则会循环删除重建"
+        );
+
+        // 模拟后台 Ready 落态：下一帧复用且不重发请求。
         let mut ready_state = ApplePhotosState::default();
         ready_state
             .previews
@@ -415,9 +446,9 @@ fn invalid_original_dimensions_share_generation_target_and_reuse_without_loop() 
                 assert_eq!(path, dest);
                 assert!(from_ready);
             }
-            other => panic!("0/无效尺寸的默认规则预览必须复用，不得循环重建：{other:?}"),
+            other => panic!("真实生成预览必须复用，不得循环重建：{other:?}"),
         }
-        assert!(dest.is_file(), "复用不得删除预览文件");
+        assert!(dest.is_file(), "复用不得删除真实生成的预览文件");
         assert_eq!(
             ready_state.previews.get(&local_id),
             Some(&ApplePreviewPhase::Ready(dest.clone())),
@@ -438,21 +469,13 @@ fn invalid_original_dimensions_share_generation_target_and_reuse_without_loop() 
         assert_eq!(ready_state.preview_generation, generation);
         assert!(dest.is_file());
 
-        // 旧 512×384 低清文件仍拒复用并删除重建。
-        write_jpeg(&dest, 512, 384);
-        assert!(!preview_cache_reusable(&dest, width, height));
-        assert!(!reuse_or_discard_preview_cache(&dest, width, height));
-        assert!(!dest.is_file());
+        // 期望目标 > 538 时，512×384 旧低清文件仍拒复用并删除重建。
+        if expected > 538 {
+            write_jpeg(&dest, 512, 384);
+            assert!(!preview_cache_reusable(&dest, width, height));
+            assert!(!reuse_or_discard_preview_cache(&dest, width, height));
+            assert!(!dest.is_file());
+        }
         let _ = std::fs::remove_dir_all(base);
     }
-
-    // 4032×3024 达标大图预览可复用（旧低清已在上一测试覆盖拒复用）。
-    let base = temp_case("large-valid");
-    let path = base.join("previews").join("large.jpg");
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    write_jpeg(&path, 4032, 3024);
-    assert!(preview_cache_reusable(&path, 4032, 3024));
-    assert!(reuse_or_discard_preview_cache(&path, 4032, 3024));
-    assert!(path.is_file());
-    let _ = std::fs::remove_dir_all(base);
 }

@@ -205,7 +205,7 @@ mod app {
                 );
                 return (compare_apple_asset(&phase, thumb), phase, cancel);
             }
-            if crate::platform::apple_photos::reuse_or_discard_preview_cache(
+            if crate::platform::apple_photos::preview_cache::reuse_or_discard_preview_cache(
                 &dest,
                 image.width,
                 image.height,
@@ -356,7 +356,7 @@ mod app {
                 );
                 return;
             }
-            if crate::platform::apple_photos::reuse_or_discard_preview_cache(
+            if crate::platform::apple_photos::preview_cache::reuse_or_discard_preview_cache(
                 &dest, width, height,
             ) {
                 let phase = CompareApplePhase::Ready(dest.clone());

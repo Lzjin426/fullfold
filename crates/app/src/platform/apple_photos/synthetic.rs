@@ -14,9 +14,7 @@ use std::sync::{Mutex, OnceLock};
 use fullfold_core::apple_photos::{
     ApplePhotoAlbum, ApplePhotoAlbumsSnapshot, ApplePhotoAsset, PhotoPermission,
 };
-use image::codecs::jpeg::JpegEncoder;
-use image::{ExtendedColorType, ImageEncoder};
-
+use super::synthetic_preview::synth_jpeg;
 use super::{FETCH_CANCELED_ERROR, ThumbOutcome};
 
 const BASE_MS: i64 = 1_797_465_600_000;
@@ -206,30 +204,7 @@ pub(crate) fn auto_thumb_jpeg(
     }
 }
 
-pub(crate) fn preview_jpeg(
-    local_id: &str,
-    width: u32,
-    height: u32,
-    cancel: Option<Arc<AtomicBool>>,
-) -> ThumbOutcome {
-    if cancel.as_deref().is_some_and(|flag| flag.load(Ordering::Relaxed)) {
-        return ThumbOutcome::Canceled;
-    }
-    // 生成目标与 preview_cache_reusable 共用 expected_preview_target_max_dim：
-    // 有效尺寸按原图（小原图不放大）；0/无效尺寸回退默认 1024 目标并取有效源尺寸。
-    let source = if width > 0 && height > 0 {
-        (width, height)
-    } else {
-        parse_index(local_id)
-            .map(|index| DIMS[index % DIMS.len()])
-            .unwrap_or((1200, 900))
-    };
-    let target_long = super::expected_preview_target_max_dim(width, height);
-    match synth_jpeg(local_id, source.0, source.1, target_long) {
-        Some(bytes) => ThumbOutcome::Ready(bytes),
-        None => ThumbOutcome::Failed("合成预览编码失败".into()),
-    }
-}
+pub(crate) use super::synthetic_preview::preview_jpeg;
 
 pub(crate) fn transcode_photo_jpeg(
     local_id: &str,
@@ -255,45 +230,6 @@ fn ready_thumb(local_id: &str, px: u32) -> ThumbOutcome {
         Some(bytes) => ThumbOutcome::Ready(bytes),
         None => ThumbOutcome::Failed("合成缩略图编码失败".into()),
     }
-}
-
-fn scaled_size(width: u32, height: u32, target_long: u32) -> (u32, u32) {
-    let width = width.max(1);
-    let height = height.max(1);
-    let target = target_long.clamp(16, 4096);
-    let long = width.max(height);
-    if long <= target {
-        return (width, height);
-    }
-    let sw = (u64::from(width) * u64::from(target) / u64::from(long)).max(1) as u32;
-    let sh = (u64::from(height) * u64::from(target) / u64::from(long)).max(1) as u32;
-    (sw.min(target.max(1)), sh.min(target.max(1)))
-}
-
-fn synth_jpeg(local_id: &str, width: u32, height: u32, target_long: u32) -> Option<Vec<u8>> {
-    let (w, h) = scaled_size(width, height, target_long);
-    let mut hash = 2_166_136_261u32;
-    for byte in local_id.bytes() {
-        hash ^= u32::from(byte);
-        hash = hash.wrapping_mul(16_777_619);
-    }
-    let red = 70 + (hash & 0x7f) as u8;
-    let green = 70 + ((hash >> 8) & 0x7f) as u8;
-    let blue = 70 + ((hash >> 16) & 0x7f) as u8;
-    let mut image = image::RgbImage::from_pixel(w, h, image::Rgb([red, green, blue]));
-    if w > 2 && h > 2 {
-        let marker = image::Rgb([255u8.saturating_sub(red), 255 - green.min(180), 40]);
-        for y in 0..(h / 12).max(1).min(h) {
-            for x in 0..(w / 12).max(1).min(w) {
-                image.put_pixel(x, y, marker);
-            }
-        }
-    }
-    let mut bytes = Vec::new();
-    JpegEncoder::new_with_quality(&mut bytes, 86)
-        .write_image(image.as_raw(), w, h, ExtendedColorType::Rgb8)
-        .ok()?;
-    Some(bytes)
 }
 
 fn write_samples(dir: &Path, assets: &[ApplePhotoAsset]) {

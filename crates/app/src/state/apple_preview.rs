@@ -131,7 +131,7 @@ impl ApplePhotosState {
         if let Some(ApplePreviewPhase::Ready(path)) = self.previews.get(local_id).cloned()
             && path.is_file()
         {
-            if crate::platform::apple_photos::reuse_or_discard_preview_cache(
+            if crate::platform::apple_photos::preview_cache::reuse_or_discard_preview_cache(
                 &path, width, height,
             ) {
                 return ApplePreviewRequestAction::Reuse {
@@ -143,7 +143,7 @@ impl ApplePhotosState {
             self.previews.remove(local_id);
         }
         if dest.is_file()
-            && crate::platform::apple_photos::reuse_or_discard_preview_cache(
+            && crate::platform::apple_photos::preview_cache::reuse_or_discard_preview_cache(
                 dest, width, height,
             )
         {

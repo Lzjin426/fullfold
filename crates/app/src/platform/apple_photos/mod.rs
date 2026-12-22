@@ -9,11 +9,7 @@ use std::sync::atomic::AtomicBool;
 use fullfold_core::apple_photos::{ApplePhotoAlbumsSnapshot, ApplePhotoAsset, PhotoPermission};
 
 mod media_kind;
-mod preview_cache;
-pub(crate) use preview_cache::{
-    expected_preview_max_dim, expected_preview_target_max_dim, jpeg_dimensions,
-    preview_cache_reusable, reuse_or_discard_preview_cache,
-};
+pub(crate) mod preview_cache;
 pub(crate) use media_kind::{
     AnimatedOriginalAction, AnimatedOriginalKind, LivePhotoImportPlan, PHOTO_SUBTYPE_LIVE,
     PHOTO_SUBTYPE_SCREENSHOT, classify_animated_original, is_live_photo_subtypes,
@@ -33,6 +29,8 @@ mod macos_live_view;
 mod macos_image;
 #[cfg(feature = "devtools")]
 mod synthetic;
+#[cfg(any(feature = "devtools", test))]
+pub(crate) mod synthetic_preview;
 
 pub(crate) use live_view::{AppleLiveLoadOutcome, AppleLivePhotoView, AppleLiveViewEvent};
 
@@ -150,7 +148,7 @@ pub(crate) fn preview_cache_path(cache_root: &std::path::Path, local_id: &str) -
 ///
 /// 哈希写入文件名避免把 untrusted localIdentifier 续进路径，路径整体必须与统一公式一致，
 /// 拒绝任意本地路径与 `..` 穿越写法。内容是否达到当前分辨率要求另由
-/// [`preview_cache_reusable`] 校验，两者组合使用保证新旧预览逻辑一致。
+/// [`preview_cache::preview_cache_reusable`] 校验，两者组合使用保证新旧预览逻辑一致。
 pub(crate) fn is_preview_cache_path(
     cache_root: &std::path::Path,
     local_id: &str,

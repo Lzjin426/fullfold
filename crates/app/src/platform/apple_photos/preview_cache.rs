@@ -1,20 +1,27 @@
 //! Apple 高清预览缓存文件的分辨率校验与最小 JPEG 头解析（跨平台纯文件头逻辑）。
 
-/// 高清预览请求的最大边上限：与 macOS PhotoKit `preview_jpeg` 的 `max_dim` 规则一致
-/// （`width.max(height).max(1024).min(4096)`）。
+/// 预览目标默认最长边（原图尺寸缺失/无效时的兜底目标）。
+pub(crate) const DEFAULT_PREVIEW_TARGET_MAX_DIM: u32 = 1024;
+/// 预览目标最长边上限。
+pub(crate) const MAX_PREVIEW_TARGET_MAX_DIM: u32 = 4096;
+
+/// 未考虑原图尺寸时的预览目标规则（下限 1024、上限 4096）。
 pub(crate) fn expected_preview_max_dim(width: u32, height: u32) -> u32 {
-    width.max(height).max(1024).min(4096)
+    width
+        .max(height)
+        .max(DEFAULT_PREVIEW_TARGET_MAX_DIM)
+        .min(MAX_PREVIEW_TARGET_MAX_DIM)
 }
 
-/// 预览缓存可达成的期望最长边：PhotoKit / 合成预览都不会放大小原图，因此目标边
-/// 不得超过原图最长边（`width.max(height)`）；原图尺寸为 0/无效时沿用原规则。
+/// 预览生成与校验共用的期望最长边：
+/// - 有效正尺寸：PhotoKit / 合成预览都不会放大小原图，目标边不得超过原图最长边；
+/// - 任一维为 0/无效：统一回退默认目标 1024（不能拿另一维的大值当目标，否则生成端
+///   无法达成、校验端会循环删除重建）。
 pub(crate) fn expected_preview_target_max_dim(width: u32, height: u32) -> u32 {
-    let target = expected_preview_max_dim(width, height);
     if width == 0 || height == 0 {
-        target
-    } else {
-        target.min(width.max(height))
+        return DEFAULT_PREVIEW_TARGET_MAX_DIM;
     }
+    expected_preview_max_dim(width, height).min(width.max(height))
 }
 
 /// 最小 JPEG 尺寸读取（只顺序读取 SOF 段，不整文件解码、不引入额外依赖）。
