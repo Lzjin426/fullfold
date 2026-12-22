@@ -93,7 +93,7 @@ fn unix_signal_cleanup_is_wired_and_async_signal_safe() {
     let handler = between(
         &cleanup,
         "extern \"C\" fn handle_terminate_signal",
-        "pub(super) fn raise_for_test",
+        "fn raise_for_test",
     );
     for needed in ["SENTINEL_PATH.load", "sys::unlink", "reset_default", "raise_current"] {
         assert!(handler.contains(needed), "信号处理器缺少：{needed}");

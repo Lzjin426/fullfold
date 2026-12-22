@@ -51,7 +51,8 @@ mod imp {
 
         unsafe extern "C" {
             fn signal(sig: c_int, handler: SigHandler) -> SigHandler;
-            fn unlink(path: *const c_char) -> c_int;
+            #[link_name = "unlink"]
+            fn c_unlink(path: *const c_char) -> c_int;
             fn raise(sig: c_int) -> c_int;
             fn kill(pid: c_int, sig: c_int) -> c_int;
             fn getpid() -> c_int;
@@ -65,7 +66,7 @@ mod imp {
         }
         pub(super) fn unlink(path: *const c_char) {
             unsafe {
-                let _ = unlink(path);
+                let _ = c_unlink(path);
             }
         }
         pub(super) fn reset_default(sig: c_int) {
@@ -90,7 +91,7 @@ mod imp {
     static SENTINEL_PATH: AtomicPtr<c_char> = AtomicPtr::new(std::ptr::null_mut());
     static INSTALLED: AtomicBool = AtomicBool::new(false);
 
-    pub(super) fn set_sentinel_path(path: &Path) {
+    pub(crate) fn set_sentinel_path(path: &Path) {
         let Ok(cpath) = CString::new(path.as_os_str().as_bytes()) else {
             return;
         };
@@ -102,7 +103,7 @@ mod imp {
         install();
     }
 
-    pub(super) fn clear_sentinel_path() {
+    pub(crate) fn clear_sentinel_path() {
         let old = SENTINEL_PATH.swap(std::ptr::null_mut(), Ordering::AcqRel);
         let _ = old;
     }
@@ -125,11 +126,11 @@ mod imp {
         sys::raise_current(sig);
     }
 
-    pub(super) fn raise_for_test(sig: c_int) {
+    pub(crate) fn raise_for_test(sig: c_int) {
         sys::raise_test(sig);
     }
 
-    pub(super) const SIGTERM_NUM: c_int = sys::SIGTERM;
+    pub(crate) const SIGTERM_NUM: c_int = sys::SIGTERM;
 }
 
 #[cfg(all(unix, not(target_family = "wasm")))]
