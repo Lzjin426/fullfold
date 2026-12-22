@@ -286,6 +286,11 @@ const els = {
   inlineSaveXToggle: el<HTMLButtonElement>('inline-save-x-toggle'),
   inlineSaveUnsplashToggle: el<HTMLButtonElement>('inline-save-unsplash-toggle'),
   inlineSaveXhsToggle: el<HTMLButtonElement>('inline-save-xiaohongshu-toggle'),
+  inlineSaveGithubToggle: el<HTMLButtonElement>('inline-save-github-toggle'),
+  inlineSavePinterestToggle: el<HTMLButtonElement>('inline-save-pinterest-toggle'),
+  inlineSaveBilibiliToggle: el<HTMLButtonElement>('inline-save-bilibili-toggle'),
+  inlineSaveWechatToggle: el<HTMLButtonElement>('inline-save-wechat-toggle'),
+  inlineSaveZhihuToggle: el<HTMLButtonElement>('inline-save-zhihu-toggle'),
   destName: el<HTMLSpanElement>('dest-name'),
   closePopupBtn: el<HTMLButtonElement>('close-popup-btn'),
   articleView: el<HTMLDivElement>('article-view'),
@@ -1045,6 +1050,19 @@ function updateControls(): void {
     state.inlineSettings.sites.xiaohongshu,
     inlineSiteLocked,
   );
+  syncInlineSwitch(els.inlineSaveGithubToggle, state.inlineSettings.sites.github, inlineSiteLocked);
+  syncInlineSwitch(
+    els.inlineSavePinterestToggle,
+    state.inlineSettings.sites.pinterest,
+    inlineSiteLocked,
+  );
+  syncInlineSwitch(
+    els.inlineSaveBilibiliToggle,
+    state.inlineSettings.sites.bilibili,
+    inlineSiteLocked,
+  );
+  syncInlineSwitch(els.inlineSaveWechatToggle, state.inlineSettings.sites.wechat, inlineSiteLocked);
+  syncInlineSwitch(els.inlineSaveZhihuToggle, state.inlineSettings.sites.zhihu, inlineSiteLocked);
 
   // 唯一主操作按钮：按真实连接态切换语义与真实可用的动作。
   // 普通离线（not_running）仍可保存进离线队列；连接出错（error）则变成「重新检测」。
@@ -2399,6 +2417,11 @@ function bindEvents(): void {
   els.inlineSaveXToggle.addEventListener('click', () => toggleInlineSite('x'));
   els.inlineSaveUnsplashToggle.addEventListener('click', () => toggleInlineSite('unsplash'));
   els.inlineSaveXhsToggle.addEventListener('click', () => toggleInlineSite('xiaohongshu'));
+  els.inlineSaveGithubToggle.addEventListener('click', () => toggleInlineSite('github'));
+  els.inlineSavePinterestToggle.addEventListener('click', () => toggleInlineSite('pinterest'));
+  els.inlineSaveBilibiliToggle.addEventListener('click', () => toggleInlineSite('bilibili'));
+  els.inlineSaveWechatToggle.addEventListener('click', () => toggleInlineSite('wechat'));
+  els.inlineSaveZhihuToggle.addEventListener('click', () => toggleInlineSite('zhihu'));
   els.saveArticleBtn.addEventListener('click', () => {
     if (state.conn === 'error') void recheck();
     else if (state.conn === 'unpaired') void handlePairRequest();

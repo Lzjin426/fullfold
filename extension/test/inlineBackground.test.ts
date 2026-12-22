@@ -262,7 +262,7 @@ describe('后台页内一键消息 handleInlineCaptureMessage', () => {
     });
   });
 
-  it('三站各自只接受匹配的站点类型并生成相同定向任务', async () => {
+  it('各站各自只接受匹配的站点类型并生成相同定向任务', async () => {
     const fn = await boot();
     mocks.runSaveTask.mockResolvedValue({
       type: 'save-finish',
@@ -282,6 +282,14 @@ describe('后台页内一键消息 handleInlineCaptureMessage', () => {
       { url: 'https://unsplash.com/s/photos/mountain', site: 'unsplash', kind: 'unsplash-card', token: 'ff-u-2' },
       { url: 'https://www.xiaohongshu.com/explore/64f1a2b3c4d5e6f708091a2b', site: 'xiaohongshu', kind: 'xhs-note', token: 'ff-x-1' },
       { url: 'https://www.xiaohongshu.com/explore', site: 'xiaohongshu', kind: 'xhs-card', token: 'ff-x-2' },
+      { url: 'https://github.com/alice/fullfold-demo', site: 'github', kind: 'github-repo', token: 'ff-g-1' },
+      { url: 'https://github.com/alice/fullfold-demo/issues/42', site: 'github', kind: 'github-issue', token: 'ff-g-2' },
+      { url: 'https://www.pinterest.com/pin/111/', site: 'pinterest', kind: 'pinterest-pin', token: 'ff-p-1' },
+      { url: 'https://www.pinterest.com/alice/board/', site: 'pinterest', kind: 'pinterest-card', token: 'ff-p-2' },
+      { url: 'https://www.bilibili.com/video/BV1Example0001', site: 'bilibili', kind: 'bili-video', token: 'ff-b-1' },
+      { url: 'https://mp.weixin.qq.com/s/exampleArticleToken', site: 'wechat', kind: 'wechat-article', token: 'ff-w-1' },
+      { url: 'https://zhuanlan.zhihu.com/p/654321', site: 'zhihu', kind: 'zhihu-article', token: 'ff-z-1' },
+      { url: 'https://www.zhihu.com/question/123/answer/456', site: 'zhihu', kind: 'zhihu-article', token: 'ff-z-2' },
     ];
     for (const item of cases) {
       const reply = await send(

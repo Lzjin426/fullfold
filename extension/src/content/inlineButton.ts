@@ -9,6 +9,7 @@ import {
   inlineButtonLabel,
   inlineButtonTextLabel,
   inlineSpinnerSvg,
+  inlineVariantShowsLabel,
   type InlineButtonState,
   type InlineButtonVariant,
   type InlineCaptureKind,
@@ -100,8 +101,83 @@ const BASE_CSS = `
   --ff-cut: #191919;
   --ff-focus: #63a8ff;
 }
+:host([data-fullfold-inline="github"]) {
+  --ff-fg: #57606a;
+  --ff-brand: #0969da;
+  --ff-hover-bg: rgba(9, 105, 218, 0.1);
+  --ff-cut: #ffffff;
+  --ff-focus: #0969da;
+  --ff-border: #d0d7de;
+  --ff-bg: #f6f8fa;
+}
+:host([data-fullfold-inline="github"][data-ff-theme="dark"]) {
+  --ff-fg: #c9d1d9;
+  --ff-brand: #58a6ff;
+  --ff-hover-bg: rgba(56, 139, 253, 0.18);
+  --ff-cut: #0d1117;
+  --ff-focus: #58a6ff;
+  --ff-border: #30363d;
+  --ff-bg: #21262d;
+}
+:host([data-fullfold-inline="pinterest"]) {
+  --ff-fg: #5f5f5f;
+  --ff-brand: #e60023;
+  --ff-hover-bg: rgba(230, 0, 35, 0.1);
+  --ff-cut: #ffffff;
+  --ff-focus: #e60023;
+}
+:host([data-fullfold-inline="pinterest"][data-ff-theme="dark"]) {
+  --ff-fg: #e6e6e6;
+  --ff-brand: #ff4d6d;
+  --ff-hover-bg: rgba(255, 77, 109, 0.16);
+  --ff-cut: #191919;
+  --ff-focus: #ff4d6d;
+}
+:host([data-fullfold-inline="bilibili"]) {
+  --ff-fg: #61666d;
+  --ff-brand: #00aeec;
+  --ff-hover-bg: rgba(0, 174, 236, 0.12);
+  --ff-cut: #ffffff;
+  --ff-focus: #00aeec;
+}
+:host([data-fullfold-inline="bilibili"][data-ff-theme="dark"]) {
+  --ff-fg: #a8adb5;
+  --ff-brand: #33c1f0;
+  --ff-hover-bg: rgba(51, 193, 240, 0.16);
+  --ff-cut: #18191c;
+  --ff-focus: #33c1f0;
+}
+:host([data-fullfold-inline="wechat"]) {
+  --ff-fg: #8c8c8c;
+  --ff-brand: #07c160;
+  --ff-hover-bg: rgba(7, 193, 96, 0.12);
+  --ff-cut: #ffffff;
+  --ff-focus: #07c160;
+}
+:host([data-fullfold-inline="wechat"][data-ff-theme="dark"]) {
+  --ff-fg: #a0a0a0;
+  --ff-brand: #2ad07a;
+  --ff-hover-bg: rgba(42, 208, 122, 0.16);
+  --ff-cut: #191919;
+  --ff-focus: #2ad07a;
+}
+:host([data-fullfold-inline="zhihu"]) {
+  --ff-fg: #8590a6;
+  --ff-brand: #056de8;
+  --ff-hover-bg: rgba(5, 109, 232, 0.1);
+  --ff-cut: #ffffff;
+  --ff-focus: #056de8;
+}
+:host([data-fullfold-inline="zhihu"][data-ff-theme="dark"]) {
+  --ff-fg: #9aa4b2;
+  --ff-brand: #3c92ff;
+  --ff-hover-bg: rgba(60, 146, 255, 0.16);
+  --ff-cut: #1a1a1a;
+  --ff-focus: #3c92ff;
+}
 :host([data-fullfold-inline="unsplash"][data-ff-variant="corner"]),
-:host([data-fullfold-inline="unsplash"][data-ff-variant="detail"]) {
+:host([data-fullfold-inline="unsplash"][data-ff-variant="detail"]),
+:host([data-fullfold-inline="pinterest"][data-ff-variant="corner"]) {
   --ff-saved-bg: var(--ff-hover-bg);
 }
 :host([data-ff-visible="false"]) {
@@ -177,8 +253,7 @@ const BASE_CSS = `
   padding: 0 10px;
   border-radius: 10px;
 }
-:host([data-fullfold-inline-kind="unsplash-card"][data-ff-visible="false"]) .ff-inline-btn,
-:host([data-fullfold-inline-kind="xhs-card"][data-ff-visible="false"]) .ff-inline-btn {
+:host([data-ff-variant="corner"][data-ff-visible="false"]) .ff-inline-btn {
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
@@ -209,6 +284,63 @@ const BASE_CSS = `
 :host([data-ff-variant="xhs-toolbar"]) .ff-mark {
   width: 24px;
   height: 24px;
+}
+:host([data-ff-variant="github-action"]) .ff-inline-btn {
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  border-radius: 6px;
+  border: 1px solid var(--ff-border);
+  background: var(--ff-bg);
+  color: var(--ff-fg);
+}
+:host([data-ff-variant="github-action"]) .ff-inline-btn:hover:not(:disabled),
+:host([data-ff-variant="github-action"]) .ff-inline-btn:focus-visible,
+:host([data-ff-variant="github-action"]) .ff-inline-btn[data-state="saved"] {
+  color: var(--ff-brand);
+  border-color: var(--ff-brand);
+  background: var(--ff-hover-bg);
+}
+:host([data-ff-variant="github-action"]) .ff-mark {
+  width: 16px;
+  height: 16px;
+}
+:host([data-ff-variant="bili-action"]) .ff-inline-btn {
+  width: auto;
+  min-width: 34px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 6px;
+  gap: 6px;
+  font-size: 13px;
+}
+:host([data-ff-variant="bili-action"]) .ff-mark {
+  width: 20px;
+  height: 20px;
+}
+:host([data-ff-variant="wechat-meta"]) .ff-inline-btn {
+  width: 26px;
+  height: 26px;
+  min-width: 26px;
+  opacity: 0.72;
+}
+:host([data-ff-variant="wechat-meta"]) .ff-inline-btn:hover:not(:disabled),
+:host([data-ff-variant="wechat-meta"]) .ff-inline-btn:focus-visible,
+:host([data-ff-variant="wechat-meta"]) .ff-inline-btn[data-state="saved"] {
+  opacity: 1;
+}
+:host([data-ff-variant="wechat-meta"]) .ff-mark {
+  width: 16px;
+  height: 16px;
+}
+:host([data-ff-variant="zhihu-action"]) .ff-inline-btn {
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
+}
+:host([data-ff-variant="zhihu-action"]) .ff-mark {
+  width: 20px;
+  height: 20px;
 }
 .ff-spinner {
   display: none;
@@ -275,6 +407,30 @@ function hostLayoutCss(variant: InlineButtonVariant): string {
         'margin:0 4px!important;padding:0!important;border:0!important;background:none!important;' +
         'position:static!important;float:none!important;'
       );
+    case 'github-action':
+      return (
+        'display:inline-flex!important;align-items:center!important;justify-content:center!important;' +
+        'flex:0 0 auto!important;margin:0 0 0 4px!important;padding:0!important;border:0!important;' +
+        'background:none!important;position:static!important;float:none!important;vertical-align:middle!important;'
+      );
+    case 'bili-action':
+      return (
+        'display:inline-flex!important;align-items:center!important;justify-content:center!important;' +
+        'flex:0 0 auto!important;margin:0 0 0 8px!important;padding:0!important;border:0!important;' +
+        'background:none!important;position:static!important;float:none!important;vertical-align:middle!important;'
+      );
+    case 'wechat-meta':
+      return (
+        'display:inline-flex!important;align-items:center!important;justify-content:center!important;' +
+        'flex:0 0 auto!important;margin:0 0 0 8px!important;padding:0!important;border:0!important;' +
+        'background:none!important;position:static!important;float:none!important;vertical-align:middle!important;'
+      );
+    case 'zhihu-action':
+      return (
+        'display:inline-flex!important;align-items:center!important;justify-content:center!important;' +
+        'flex:0 0 auto!important;margin:0 4px!important;padding:0!important;border:0!important;' +
+        'background:none!important;position:static!important;float:none!important;vertical-align:middle!important;'
+      );
     case 'xhs-toolbar':
     default:
       return (
@@ -309,7 +465,7 @@ export function createInlineButton(options: InlineButtonOptions): InlineButtonHa
   button.innerHTML =
     inlineBrandMarkSvg() +
     inlineSpinnerSvg() +
-    (variant === 'detail' ? '<span class="ff-label"></span>' : '');
+    (inlineVariantShowsLabel(variant) ? '<span class="ff-label"></span>' : '');
   shadow.append(style, button);
 
   let currentState: InlineButtonState = 'idle';
@@ -323,7 +479,7 @@ export function createInlineButton(options: InlineButtonOptions): InlineButtonHa
     button.title = label;
     button.setAttribute('aria-busy', currentState === 'busy' ? 'true' : 'false');
     const labelEl = button.querySelector<HTMLSpanElement>('.ff-label');
-    if (labelEl) labelEl.textContent = inlineButtonTextLabel(currentState);
+    if (labelEl) labelEl.textContent = inlineButtonTextLabel(currentState, variant);
   };
 
   const handleClick = (event: MouseEvent): void => {

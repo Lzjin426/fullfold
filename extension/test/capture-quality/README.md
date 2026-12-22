@@ -41,6 +41,7 @@
 - `real-network-authorized.json`：实网样本授权清单（当前 `enabled: false`、`samples: []`；含核对结论与最小待授权样本需求）。
 - `run.sh`：只跑本目录离线定向检查的脚本。
 - `multisite-fixtures.ts`：多站点去隐私化最小离线样本库（结构/类名/懒加载字段/主世界状态/噪音来自真实采样，文本与链接全部为 alice/bob/example 占位）。
+- `multisite2-fixtures.ts`：第 5 批 5 站（GitHub 仓库/Issue、Pinterest 单图卡片/详情、B 站视频、微信公众号文章、知乎专栏/回答）去隐私化最小样本；`multisite2Exams.test.ts` 承载三道黑盒考卷，`multisite2.test.ts` 覆盖 5 站页内按钮与定向提取。
 - `multisite.quality.test.ts`：多站点离线断言（少数派 / 掘金 / CSDN / B 站视频与 opus / Unsplash / 微博 / 通用技术博客 / 知乎 / 微信公众号 / YouTube 通用路径）。
 - `live-urls.json`：公开可访问的实网复跑网址清单（不含 Cookie、Token、私人协作域名或私人账号凭据）。
 - `run-live-urls.mjs`：一键抓取公开清单 → 提取体检（默认）/ 推送隔离 Fullfold Dev 库（`--push-dev`）。
