@@ -67,6 +67,7 @@ describe('X 页内一键提取', () => {
               <img src="https://pbs.twimg.com/media/Quoted?format=jpg&name=small" alt="引用图">
             </div>
           </div>
+          <span data-fullfold-inline-host="x" data-fullfold-inline-kind="x-tweet"></span>
         </article>
         <div data-testid="sidebarColumn"><article data-testid="tweet"><div data-testid="tweetText">侧栏推荐</div></article></div>
       </main>`);
@@ -103,6 +104,7 @@ describe('X 页内一键提取', () => {
     expect(article.inlineImages.join(' ')).not.toContain('profile_images');
     expect(article.snapshotHtml ?? '').toContain('第二条推文正文');
     expect(article.snapshotHtml ?? '').not.toContain('第一条推文正文');
+    expect(article.snapshotHtml ?? '').not.toContain('data-fullfold-inline-host');
   });
 
   it('折叠长帖优先尝试展开；展开失败时明确提示且不返回半截正文', async () => {
@@ -277,6 +279,7 @@ describe('小红书页内一键提取', () => {
     const doc = parse(`
       <div class="note-detail-mask">
         <div class="note-container" id="note">
+          <span data-fullfold-inline-host="xiaohongshu" data-fullfold-inline-kind="xhs-note"></span>
           <div class="media-container">
             <div class="swiper-slide"><img src="https://sns-webpic-qc.xhscdn.com/low-wm.jpg?imageView2/2/w/800&watermark=1"></div>
           </div>
@@ -326,6 +329,7 @@ describe('小红书页内一键提取', () => {
       'https://sns-webpic-qc.xhscdn.com/photo/second.jpg',
     ]);
     expect(article.imageMeta?.[liveImage]).toMatchObject({ liveVideoUrl: liveVideo });
+    expect(article.snapshotHtml ?? '').not.toContain('data-fullfold-inline-host');
     const payload = buildArticlePayload(
       sourceFromPage(article.sourceUrl ?? NOTE_URL, '周末去山里'),
       article,
@@ -371,5 +375,93 @@ describe('小红书页内一键提取', () => {
     expect(article.markdown).toContain('京都的慢早晨');
     expect(article.markdown).toContain('阿梨在路上');
     expect(article.inlineImages.join(' ')).not.toContain('other.jpg');
+  });
+
+  it('瀑布流卡片：读到视频/实况直链时写入 videos 与 live_video_url，无直链标记不伪造', async () => {
+    const videoCardUrl = `https://www.xiaohongshu.com/explore/${NOTE_ID}`;
+    const doc = parse(`
+      <div class="feeds-container">
+        <section class="note-item" id="video-card">
+          <a class="cover" href="/explore/${NOTE_ID}">
+            <video src="https://sns-video-hw.xhscdn.com/stream/card-h264.mp4"
+              poster="https://sns-webpic-qc.xhscdn.com/card/poster.jpg?imageView2/2/w/800&watermark=1"></video>
+          </a>
+          <div class="footer"><span class="title">视频卡片</span><span class="author"><span class="name">阿梨</span></span></div>
+        </section>
+        <section class="note-item" id="live-card">
+          <a class="cover" href="/explore/${NOTE_ID}">
+            <img data-live-video-url="https://sns-video-hw.xhscdn.com/stream/live-card.mp4"
+              src="https://sns-webpic-qc.xhscdn.com/card/live.jpg?imageView2/2/w/800&watermark=1" alt="实况">
+          </a>
+          <div class="footer"><span class="title">实况卡片</span></div>
+        </section>
+        <section class="note-item" id="marker-only-card">
+          <a class="cover" href="/explore/${NOTE_ID}">
+            <img src="https://sns-webpic-qc.xhscdn.com/card/no-live.jpg" alt="仅标记">
+          </a>
+          <span class="live-photo"></span>
+          <div class="footer"><span class="title">仅标记卡片</span></div>
+        </section>
+      </div>`);
+
+    const videoResult = await runInlineExtraction(doc, window, {
+      site: 'xiaohongshu',
+      kind: 'xhs-card',
+      selector: '#video-card',
+      pageUrl: 'https://www.xiaohongshu.com/explore',
+      pageTitle: '小红书',
+    });
+    expect(videoResult.ok).toBe(true);
+    if (!videoResult.ok) return;
+    const videoArticle = videoResult.article;
+    expect(videoArticle.videos).toHaveLength(1);
+    expect(videoArticle.videos?.[0]).toMatchObject({
+      id: 'v1',
+      pageUrl: videoCardUrl,
+      mediaUrl: 'https://sns-video-hw.xhscdn.com/stream/card-h264.mp4',
+      poster: 'https://sns-webpic-qc.xhscdn.com/card/poster.jpg',
+      platform: 'xiaohongshu',
+    });
+    expect(videoArticle.inlineImages).toEqual([
+      'https://sns-webpic-qc.xhscdn.com/card/poster.jpg',
+    ]);
+
+    const liveResult = await runInlineExtraction(doc, window, {
+      site: 'xiaohongshu',
+      kind: 'xhs-card',
+      selector: '#live-card',
+      pageUrl: 'https://www.xiaohongshu.com/explore',
+      pageTitle: '小红书',
+    });
+    expect(liveResult.ok).toBe(true);
+    if (!liveResult.ok) return;
+    const liveArticle = liveResult.article;
+    const liveImage = liveArticle.inlineImages[0]!;
+    expect(liveArticle.imageMeta?.[liveImage]).toMatchObject({
+      sourceUrl: videoCardUrl,
+      liveVideoUrl: 'https://sns-video-hw.xhscdn.com/stream/live-card.mp4',
+    });
+    const livePayload = buildArticlePayload(
+      sourceFromPage(liveArticle.sourceUrl ?? videoCardUrl, '实况卡片'),
+      liveArticle,
+    );
+    expect(livePayload.images[0]).toMatchObject({
+      url: liveImage,
+      live_video_url: 'https://sns-video-hw.xhscdn.com/stream/live-card.mp4',
+    });
+
+    // 只有 live-photo 样式标记、DOM 没有直链时不能编造 live_video_url。
+    const markerResult = await runInlineExtraction(doc, window, {
+      site: 'xiaohongshu',
+      kind: 'xhs-card',
+      selector: '#marker-only-card',
+      pageUrl: 'https://www.xiaohongshu.com/explore',
+      pageTitle: '小红书',
+    });
+    expect(markerResult.ok).toBe(true);
+    if (!markerResult.ok) return;
+    const markerImage = markerResult.article.inlineImages[0]!;
+    expect(markerResult.article.imageMeta?.[markerImage]?.liveVideoUrl).toBeUndefined();
+    expect(markerResult.article.videos).toBeUndefined();
   });
 });

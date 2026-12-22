@@ -313,8 +313,8 @@ async function executeSaveTask(task: SaveTask): Promise<SaveFinish | null> {
   };
   try {
     const result = await runSaveTask(task, hooks);
-    const savedId = result.savedIds?.[0];
-    if (result.outcome === 'saved' && savedId) {
+    const savedId = result?.savedIds?.[0];
+    if (result?.outcome === 'saved' && savedId) {
       await chrome.storage.local
         .set({ [LAST_SAVED_KEY]: { id: savedId, at: Date.now(), label: task.label } })
         .catch(() => undefined);

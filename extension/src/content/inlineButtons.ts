@@ -28,6 +28,7 @@ import { withHardTimeout } from '../lib/timeout';
 import { classifyCaptureError } from '../lib/captureThrottle';
 import { createInlineButton, type InlineButtonHandle } from './inlineButton';
 import { showToast } from './ui';
+import { unsplashPageKind } from '../lib/sites/unsplashUrl';
 
 export interface InstallInlineOptions {
   /** 是否自行监听 chrome.storage.onChanged（content/index 统一总线时传 false）。 */
@@ -81,6 +82,7 @@ const XHS_ACTION_BAR_SELECTORS = [
 
 let installed = false;
 let initialUrl: string | null = null;
+let installLocationHref = '';
 let listeningStorage = false;
 let rawSettings: Record<string, unknown> = {};
 let settings: InlineSettings = inlineSettingsFrom({});
@@ -96,11 +98,16 @@ const handleKeys = new WeakMap<InlineButtonHandle, string>();
 const handleCleanups = new WeakMap<InlineButtonHandle, () => void>();
 
 function currentUrl(): string {
-  if (initialUrl) return initialUrl;
   try {
-    return typeof location !== 'undefined' ? location.href : '';
+    const live = typeof location !== 'undefined' ? location.href : '';
+    if (initialUrl) {
+      // 真实 SPA 地址切换（或测试里模拟导航）优先于安装时的覆盖地址，前提仍是受支持站点。
+      if (live && live !== installLocationHref && detectInlineSite(live)) return live;
+      return initialUrl;
+    }
+    return live;
   } catch {
-    return '';
+    return initialUrl ?? '';
   }
 }
 
@@ -200,9 +207,15 @@ function mutationRelevant(record: MutationRecord, site: InlineSite): boolean {
       }
     } else if (site === 'unsplash') {
       if (
-        el.matches('figure, main, [role="dialog"], [data-testid="photos-route"]') ||
-        el.querySelector('figure, [data-testid="photos-route"]') ||
-        targetEl?.closest('figure, main, [role="dialog"], [data-testid="photos-route"]')
+        el.matches(
+          'figure, main, [role="dialog"], .photo-modal, [data-testid="photo-modal"], [data-testid="photos-route"]',
+        ) ||
+        el.querySelector(
+          'figure, [role="dialog"], .photo-modal, [data-testid="photo-modal"], [data-testid="photos-route"]',
+        ) ||
+        targetEl?.closest(
+          'figure, main, [role="dialog"], .photo-modal, [data-testid="photo-modal"], [data-testid="photos-route"]',
+        )
       ) {
         return true;
       }
@@ -327,6 +340,33 @@ function removeStrayHostsIn(root: Element, keep?: Element): void {
   }
 }
 
+/** key 变化（SPA 同节点换下一张照片/下一则笔记/虚拟列表复用）时重置已保存态并清掉旧令牌。 */
+function resetHandleKey(handle: InlineButtonHandle, target: Element, key: string): boolean {
+  if (handleKeys.get(handle) === key) return false;
+  handle.setState('idle');
+  handleKeys.set(handle, key);
+  if (target.hasAttribute('data-fullfold-inline-target')) {
+    target.removeAttribute('data-fullfold-inline-target');
+  }
+  return true;
+}
+
+/** 详情类按钮全页最多保留 1 个：scope 切换/离开详情时回收旧句柄与 scope 外残留宿主。 */
+function removeDetailHandles(kind: InlineCaptureKind, keep?: InlineButtonHandle): void {
+  for (const handle of Array.from(liveHandles)) {
+    if (handle.kind !== kind || handle === keep) continue;
+    disposeHandle(handle);
+  }
+  for (const host of Array.from(
+    document.querySelectorAll(`[data-fullfold-inline-host][data-fullfold-inline-kind="${kind}"]`),
+  )) {
+    if (keep && host === keep.host) continue;
+    // keep 所在 scope 内的其余孤儿交给 removeStrayHostsIn；scope 外一律清掉。
+    if (keep && keep.target.contains(host)) continue;
+    host.remove();
+  }
+}
+
 function savedToastFor(site: InlineSite): string {
   if (site === 'x') return t('已保存到 Fullfold');
   if (site === 'unsplash') return t('已保存无裁切原图');
@@ -360,6 +400,11 @@ async function triggerInlineCapture(handle: InlineButtonHandle): Promise<void> {
   handle.setState('busy');
   handle.setVisible(true);
   handle.setTheme(currentTheme(handle.site));
+  // 目标 key 或令牌已经切换（SPA 下一张照片 / 下一则笔记 / 虚拟列表复用）时，旧回包不得串到新目标。
+  const keyAtStart = handleKeys.get(handle);
+  const ownsRequest = (): boolean =>
+    target.getAttribute('data-fullfold-inline-target') === token &&
+    (keyAtStart === undefined || handleKeys.get(handle) === keyAtStart);
   let keepBusyOnCorner = false;
   try {
     const sent = await withHardTimeout<ActionResult | undefined>(
@@ -374,6 +419,7 @@ async function triggerInlineCapture(handle: InlineButtonHandle): Promise<void> {
         }) as Promise<ActionResult | undefined>,
       SAVE_REQUEST_TIMEOUT_MS,
     );
+    if (!ownsRequest()) return;
     if (sent.timedOut) {
       handle.setState('idle');
       showToast(t('这次保存等待超时，桌面端可能正忙。稍等几秒后可以重试。'), {
@@ -417,6 +463,7 @@ async function triggerInlineCapture(handle: InlineButtonHandle): Promise<void> {
     handle.setState('idle');
     showToast(errorToastDetail(result), { error: true, durationMs: 4800, closable: true });
   } catch (error) {
+    if (!ownsRequest()) return;
     handle.setState('idle');
     const kind = classifyCaptureError(error);
     const message =
@@ -427,10 +474,9 @@ async function triggerInlineCapture(handle: InlineButtonHandle): Promise<void> {
           : t('保存失败，请重试');
     showToast(message, { error: true, durationMs: 4800, closable: true });
   } finally {
-    if (target.getAttribute('data-fullfold-inline-target') === token) {
-      target.removeAttribute('data-fullfold-inline-target');
-    }
-    if (handle.state() === 'busy') handle.setState('idle');
+    const ownsMarker = target.getAttribute('data-fullfold-inline-target') === token;
+    if (ownsMarker) target.removeAttribute('data-fullfold-inline-target');
+    if (ownsMarker && handle.state() === 'busy') handle.setState('idle');
     if (!keepBusyOnCorner && handle.host.isConnected && handle.host.getAttribute('data-fullfold-inline-kind')?.endsWith('-card')) {
       // 悬停移开后由卡片监听决定；错误/取消时若指针已离开，下一帧隐藏。
       if (!handle.host.parentElement?.matches(':hover')) handle.setVisible(false);
@@ -521,10 +567,7 @@ function scanX(): void {
         article.append(existing.host);
       }
       const key = xTweetDomKey(article, currentUrl());
-      if (handleKeys.get(existing) !== key) {
-        existing.setState('idle');
-        handleKeys.set(existing, key);
-      }
+      resetHandleKey(existing, article, key);
       existing.setTheme(theme);
       continue;
     }
@@ -538,41 +581,65 @@ function scanX(): void {
 /* Unsplash                                                            */
 /* ------------------------------------------------------------------ */
 
-function unsplashUrlKind(url: string): 'photo' | 'gallery' | null {
+/** 取 URL 里的照片 ID（兼容 slug 尾缀与 /zh/、/premium_photo/ 前缀）。 */
+function unsplashPhotoIdFromUrl(raw: string, base = 'https://unsplash.com'): string | null {
   try {
-    const u = new URL(url);
-    if (!/(^|\.)unsplash\.com$/i.test(u.hostname)) return null;
-    if (/\/s\/photos\//i.test(u.pathname) || /^\/t\//i.test(u.pathname) || /\/@[^/]+/.test(u.pathname) || /\/collections\//i.test(u.pathname)) {
-      return 'gallery';
-    }
-    if (/^\/photos\/[^/]+/i.test(u.pathname) || /^\/premium_photo\//i.test(u.pathname)) {
-      return 'photo';
-    }
+    const u = new URL(raw, base);
+    const match =
+      u.pathname.match(/\/(?:photos|premium_photos?)\/([^/?#]+)/i) ??
+      u.pathname.match(/(?:^|\/)premium_photo(?:s)?[-_]([^/?#]+)/i);
+    if (!match?.[1]) return null;
+    const segment = decodeURIComponent(match[1]);
+    const tail = segment.match(/-([A-Za-z0-9_-]{6,})$/);
+    return (tail?.[1] ?? segment).toLowerCase();
   } catch {
-    // ignore
+    return null;
   }
-  return null;
 }
 
-function hasUnsplashImage(root: Element): boolean {
+const UNSPLASH_CARD_MARKER_SELECTOR =
+  '[data-testid="asset-grid-masonry-figure"], [data-testid="asset-grid-masonry-img"], ' +
+  '[data-masonryposition], [data-testid*="related"], [data-testid*="sponsored"], [class*="sponsored"]';
+
+/** 是否作品主图：排除头像/占位/广告/卡片，以及指向别的照片页的缩略图链接。 */
+function isUnsplashWorkImage(img: Element, pageUrl: string): boolean {
+  if (img.closest('header, nav, footer, [role="navigation"], a[href^="/@"]')) return false;
+  if (img.closest(UNSPLASH_CARD_MARKER_SELECTOR)) return false;
+  const raw = `${img.getAttribute('src') ?? ''} ${img.getAttribute('srcset') ?? ''} ${img.getAttribute('data-src') ?? ''}`;
+  if (!/(images\.unsplash\.com|plus\.unsplash\.com)/i.test(raw)) return false;
+  if (/profile-|placeholder|avatar/i.test(raw)) return false;
+  const link = img.closest('a[href*="/photos/"], a[href*="/premium_photo"]');
+  if (link) {
+    const href = link.getAttribute('href') ?? '';
+    const linkedId = unsplashPhotoIdFromUrl(href, pageUrl);
+    const currentId = unsplashPhotoIdFromUrl(pageUrl);
+    if (linkedId && currentId ? linkedId !== currentId : /\/(?:photos|premium_photo)/i.test(href)) return false;
+  }
+  return true;
+}
+
+function hasUnsplashWorkImage(root: Element, pageUrl: string): boolean {
   return Array.from(root.querySelectorAll('img')).some((img) =>
-    /images\.unsplash\.com|plus\.unsplash\.com/i.test(
-      `${img.getAttribute('src') ?? ''} ${img.getAttribute('srcset') ?? ''}`,
-    ),
+    isUnsplashWorkImage(img, pageUrl),
   );
 }
 
-function unsplashPhotoScope(doc: Document): Element | null {
+/**
+ * 只认真正的照片容器：含作品图的 photo-modal/dialog，或含当前主图的 photos-route / main。
+ * 照片详情 DOM 尚未水合时返回 null，绝不退回 body/header/搜索列表提前注入。
+ */
+function unsplashPhotoScope(doc: Document, pageUrl: string): Element | null {
   for (const modal of Array.from(
-    doc.querySelectorAll('[data-testid="photo-modal"], [role="dialog"]'),
+    doc.querySelectorAll('[data-testid="photo-modal"], [role="dialog"], .photo-modal'),
   )) {
-    if (hasUnsplashImage(modal)) return modal;
+    if (hasUnsplashWorkImage(modal, pageUrl)) return modal;
   }
-  const route = doc.querySelector('[data-testid="photos-route"]');
-  if (route) return route;
+  for (const route of Array.from(doc.querySelectorAll('[data-testid="photos-route"]'))) {
+    if (hasUnsplashWorkImage(route, pageUrl)) return route;
+  }
   const main = doc.querySelector('main');
-  if (main && hasUnsplashImage(main)) return main;
-  return doc.body;
+  if (main && hasUnsplashWorkImage(main, pageUrl)) return main;
+  return null;
 }
 
 function findUnsplashDownloadAnchor(scope: Element): Element | null {
@@ -602,7 +669,11 @@ function ensureCardRelative(card: Element): void {
   }
   if (position && position !== 'static') return;
   if (el.style.position && el.style.position !== 'static') return;
-  if (card.hasAttribute('data-fullfold-inline-card')) return;
+  if (card.hasAttribute('data-fullfold-inline-card')) {
+    // React 重写 style 后属性仍在：按原记录恢复 relative，不覆盖原位置值。
+    el.style.position = 'relative';
+    return;
+  }
   card.setAttribute('data-fullfold-inline-card', '1');
   card.setAttribute('data-fullfold-inline-prev-pos', el.style.position || '');
   el.style.position = 'relative';
@@ -692,7 +763,7 @@ function createCornerHandle(
   registerHandle(handle, key, cleanup);
 }
 
-function createUnsplashDetailHandle(scope: Element, anchor: Element | null): void {
+function createUnsplashDetailHandle(scope: Element, anchor: Element | null, key: string): void {
   const site: InlineSite = 'unsplash';
   const kind: InlineCaptureKind = 'unsplash-photo';
   const handle = createInlineButton({
@@ -711,37 +782,52 @@ function createUnsplashDetailHandle(scope: Element, anchor: Element | null): voi
     else if (scope.firstChild) scope.insertBefore(handle.host, scope.firstChild);
     else scope.append(handle.host);
   }
-  registerHandle(handle, `photo:${currentUrl().split('#')[0]}`);
+  registerHandle(handle, key);
+}
+
+function unsplashPhotoKey(): string {
+  return `photo:${currentUrl().split('#')[0]}`;
 }
 
 function scanUnsplash(): void {
-  const kind = unsplashUrlKind(currentUrl());
-  if (!kind) return;
+  const kind = unsplashPageKind(currentUrl());
+  if (!kind) {
+    removeDetailHandles('unsplash-photo');
+    return;
+  }
   const theme = currentTheme('unsplash');
   if (kind === 'photo') {
-    const scope = unsplashPhotoScope(document);
-    if (!scope) return;
+    const scope = unsplashPhotoScope(document, currentUrl());
+    if (!scope) {
+      // 真实照片容器尚未出现：不向 body/header/搜索列表兜底注入。
+      removeDetailHandles('unsplash-photo');
+      return;
+    }
+    const key = unsplashPhotoKey();
     const existing = targetHandles.get(scope);
-    if (existing && existing.host.isConnected) {
+    if (existing && existing.kind === 'unsplash-photo' && existing.host.isConnected) {
+      removeDetailHandles('unsplash-photo', existing);
       removeStrayHostsIn(scope, existing.host);
+      resetHandleKey(existing, scope, key);
       existing.setTheme(theme);
     } else {
       if (existing) disposeHandle(existing);
+      removeDetailHandles('unsplash-photo');
       removeStrayHostsIn(scope);
-      createUnsplashDetailHandle(scope, findUnsplashDownloadAnchor(scope));
+      createUnsplashDetailHandle(scope, findUnsplashDownloadAnchor(scope), key);
     }
     return;
   }
+  // 图集 / 合集：详情按钮不应残留；逐卡注入并复核 relative 定位。
+  removeDetailHandles('unsplash-photo');
   for (const fig of Array.from(document.querySelectorAll(X_UNSPLASH_CARD_SELECTOR))) {
     if (!isUnsplashCardFigure(fig)) continue;
     const existing = targetHandles.get(fig);
     if (existing && existing.host.isConnected) {
       removeStrayHostsIn(fig, existing.host);
+      ensureCardRelative(fig);
       const key = cardDomKey(fig, currentUrl());
-      if (handleKeys.get(existing) !== key) {
-        existing.setState('idle');
-        handleKeys.set(existing, key);
-      }
+      resetHandleKey(existing, fig, key);
       existing.setTheme(theme);
       continue;
     }
@@ -827,17 +913,24 @@ function isXhsCard(card: Element): boolean {
 function scanXhs(): void {
   const theme = currentTheme('xiaohongshu');
   const noteId = xhsNoteIdFromPageUrl(currentUrl());
-  const scope = xhsNoteScope(document);
+  const scope = noteId ? xhsNoteScope(document) : null;
   if (noteId && scope) {
+    const key = `note:${noteId}`;
     const existing = targetHandles.get(scope);
-    if (existing && existing.host.isConnected) {
+    if (existing && existing.kind === 'xhs-note' && existing.host.isConnected) {
+      removeDetailHandles('xhs-note', existing);
       removeStrayHostsIn(scope, existing.host);
+      resetHandleKey(existing, scope, key);
       existing.setTheme(theme);
     } else {
       if (existing) disposeHandle(existing);
+      removeDetailHandles('xhs-note');
       removeStrayHostsIn(scope);
       createXhsDetailHandle(scope, noteId);
     }
+  } else {
+    // 非笔记详情或容器未就绪：清掉旧详情按钮，避免上一则笔记按钮残留。
+    removeDetailHandles('xhs-note');
   }
   // 列表/瀑布流卡片始终注入（详情弹层打开时底页卡片返回后仍可用）。
   const rawCards = Array.from(document.querySelectorAll(XHS_CARD_SELECTOR));
@@ -847,11 +940,9 @@ function scanXhs(): void {
     const existing = targetHandles.get(card);
     if (existing && existing.host.isConnected) {
       removeStrayHostsIn(card, existing.host);
+      ensureCardRelative(card);
       const key = cardDomKey(card, currentUrl());
-      if (handleKeys.get(existing) !== key) {
-        existing.setState('idle');
-        handleKeys.set(existing, key);
-      }
+      resetHandleKey(existing, card, key);
       existing.setTheme(theme);
       continue;
     }
@@ -878,9 +969,10 @@ function scanNow(): void {
   else scanXhs();
 }
 
-/** 立即同步扫描（供测试/设置变更时调用，不等待 rAF）。 */
-export function scanInlineButtons(): void {
+/** 立即同步扫描（供测试/设置变更/SPA 地址切换时调用，不等待 rAF）。 */
+export function scanInlineButtons(urlOverride?: string): void {
   if (!installed) return;
+  if (typeof urlOverride === 'string' && urlOverride) initialUrl = urlOverride;
   scanNow();
 }
 
@@ -888,6 +980,11 @@ export async function installInlineButtons(options: InstallInlineOptions = {}): 
   if (installed) return;
   installed = true;
   initialUrl = typeof options.url === 'string' ? options.url : null;
+  try {
+    installLocationHref = typeof location !== 'undefined' ? location.href : '';
+  } catch {
+    installLocationHref = '';
+  }
   listeningStorage = options.listenStorage !== false;
   if (listeningStorage) {
     try {
@@ -926,6 +1023,7 @@ export function uninstallInlineButtons(): void {
   stopObservers();
   removeAllHandles();
   initialUrl = null;
+  installLocationHref = '';
   rawSettings = {};
   settings = inlineSettingsFrom({});
   tokenSeq = 0;

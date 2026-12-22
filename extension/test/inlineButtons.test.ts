@@ -35,6 +35,7 @@ import {
 
 const sent: Array<Record<string, unknown>> = [];
 let stored: Record<string, unknown> = {};
+let storageListeners: Set<(...args: unknown[]) => void> = new Set();
 let sendReply:
   | Record<string, unknown>
   | ((message: Record<string, unknown>) => Record<string, unknown> | Promise<Record<string, unknown>>) = {
@@ -68,7 +69,10 @@ function installChrome(): void {
           Object.assign(stored, values);
         },
       },
-      onChanged: { addListener: () => undefined, removeListener: () => undefined },
+      onChanged: {
+        addListener: (fn: (...args: unknown[]) => void) => storageListeners.add(fn),
+        removeListener: (fn: (...args: unknown[]) => void) => storageListeners.delete(fn),
+      },
     },
   });
 }
@@ -126,6 +130,7 @@ function flush(): Promise<void> {
 beforeEach(() => {
   sent.length = 0;
   stored = {};
+  storageListeners = new Set();
   sendReply = { ok: true, outcome: 'saved' };
   sendGate = null;
   document.head.innerHTML = '';
@@ -457,6 +462,148 @@ describe('Unsplash 与小红书注入', () => {
     expect(markedCard).toBe(fig);
   });
 
+  it('Unsplash 详情页真实容器未出现不注入；容器出现或切换后始终仅 1 个且位置正确', async () => {
+    document.body.innerHTML = `
+      <header><img src="https://images.unsplash.com/photo-logo-brand?w=200" alt="logo"></header>
+      <main id="search-main">
+        <figure data-testid="asset-grid-masonry-figure" id="old-card">
+          <a href="/photos/other-OTHERID12345"><img src="https://images.unsplash.com/photo-other?w=800" alt="other"></a>
+        </figure>
+      </main>
+      <div role="dialog" id="cookie-dialog"><p>Cookie 同意</p></div>`;
+    await installInlineButtons({
+      listenStorage: false,
+      url: 'https://unsplash.com/photos/snow-Bkci_8qcdvQ',
+    });
+    // 没有真实照片容器：不向 header / body / 搜索列表注入。
+    expect(hosts()).toHaveLength(0);
+    scanInlineButtons();
+    expect(hosts()).toHaveLength(0);
+
+    const modal = document.createElement('div');
+    modal.setAttribute('data-testid', 'photo-modal');
+    modal.innerHTML = `
+      <div class="tools"><button data-act="down">Download</button></div>
+      <img src="https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?w=1600" alt="Snow">`;
+    document.body.append(modal);
+    await vi.waitFor(() => expect(hosts()).toHaveLength(1));
+    const firstHost = hosts()[0]!;
+    expect(firstHost.closest('[data-testid="photo-modal"]')).toBe(modal);
+    expect(firstHost.getAttribute('data-fullfold-inline-kind')).toBe('unsplash-photo');
+    expect(firstHost.nextElementSibling?.getAttribute('data-act')).toBe('down');
+
+    // 旧容器仍 connected，但新 scope 出现：旧 handle 必须回收，不能残留 2 个按钮。
+    const nextModal = document.createElement('div');
+    nextModal.setAttribute('data-testid', 'photo-modal');
+    nextModal.innerHTML = `
+      <div class="tools"><button data-act="down">Download next</button></div>
+      <img src="https://images.unsplash.com/photo-next-ABCDEF?w=1600" alt="Next">`;
+    document.body.insertBefore(nextModal, modal);
+    scanInlineButtons();
+    expect(hosts()).toHaveLength(1);
+    const nextHost = hosts()[0]!;
+    expect(nextHost.closest('[data-testid="photo-modal"]')).toBe(nextModal);
+    expect(nextHost.nextElementSibling?.textContent).toContain('Download next');
+    expect(modal.querySelector('[data-fullfold-inline-host]')).toBeNull();
+
+    nextModal.remove();
+    scanInlineButtons();
+    expect(hosts()).toHaveLength(1);
+    expect(hosts()[0]!.closest('[data-testid="photo-modal"]')).toBe(modal);
+
+    modal.remove();
+    scanInlineButtons();
+    expect(hosts()).toHaveLength(0);
+  });
+
+  it('Unsplash 详情页同一容器切换下一张照片：saved 重置 idle，点击保存新目标', async () => {
+    document.body.innerHTML = `
+      <div data-testid="photo-modal" id="photo-modal">
+        <div class="tools"><button data-act="down">Download</button></div>
+        <img id="main-photo" src="https://images.unsplash.com/photo-a-AAAAAA?w=1600" alt="A">
+      </div>`;
+    await installInlineButtons({
+      listenStorage: false,
+      url: 'https://unsplash.com/photos/first-AAAAAA',
+    });
+    const host = hosts()[0]!;
+    buttonOf(host).click();
+    await vi.waitFor(() => expect(host.getAttribute('data-ff-state')).toBe('saved'));
+    expect(host.shadowRoot!.textContent).toContain('已保存');
+    sent.length = 0;
+
+    // 同一 scope 节点切换到下一张照片（SPA 原地换内容）：key 变化必须清掉上一张的已保存态。
+    document.querySelector('#main-photo')!.setAttribute(
+      'src',
+      'https://images.unsplash.com/photo-b-BBBBBB?w=1600',
+    );
+    scanInlineButtons('https://unsplash.com/photos/second-BBBBBB');
+    expect(hosts()).toHaveLength(1);
+    expect(hosts()[0]).toBe(host);
+    expect(host.getAttribute('data-ff-state')).toBe('idle');
+    expect(host.shadowRoot!.textContent).toContain('收原图');
+
+    let marked: Element | null = null;
+    sendReply = (message) => {
+      marked = document.querySelector('[data-fullfold-inline-target]');
+      return { ok: true, outcome: 'saved', received: message.pageUrl };
+    };
+    buttonOf(host).click();
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatchObject({
+      type: MSG_INLINE_CAPTURE,
+      site: 'unsplash',
+      kind: 'unsplash-photo',
+      pageUrl: 'https://unsplash.com/photos/second-BBBBBB',
+    });
+    expect(marked).toBe(document.querySelector('#photo-modal'));
+    await vi.waitFor(() => expect(host.getAttribute('data-ff-state')).toBe('saved'));
+  });
+
+  it('本地化 /zh/photos 与 /premium_photo/ 详情页正常注入；unsplash 首页不识别', async () => {
+    expect(detectInlineSite('https://unsplash.com/zh/photos/snow-Bkci_8qcdvQ')).toBe('unsplash');
+    expect(detectInlineSite('https://unsplash.com/premium_photo/premium-ABCDEF')).toBe('unsplash');
+    expect(detectInlineSite('https://unsplash.com/premium_photo-ABCDEF')).toBe('unsplash');
+    expect(detectInlineSite('https://unsplash.com/')).toBeNull();
+
+    for (const url of [
+      'https://unsplash.com/zh/photos/snow-Bkci_8qcdvQ',
+      'https://unsplash.com/premium_photo/premium-ABCDEF',
+    ]) {
+      uninstallInlineButtons();
+      document.getElementById('fullfold-content-root')?.remove();
+      document.body.innerHTML = `
+        <main data-testid="photos-route">
+          <div class="tools"><button data-act="down">Download</button></div>
+          <img src="https://images.unsplash.com/photo-premium-ABCDEF?w=2000" alt="Localized">
+        </main>`;
+      await installInlineButtons({ listenStorage: false, url });
+      expect(hosts()).toHaveLength(1);
+      expect(hosts()[0]!.getAttribute('data-fullfold-inline-kind')).toBe('unsplash-photo');
+      expect(hosts()[0]!.parentElement?.classList.contains('tools')).toBe(true);
+    }
+  });
+
+  it('Unsplash 卡片在 React 重写 style 后重新扫描恢复 relative 定位且不叠加按钮', async () => {
+    document.body.innerHTML = `
+      <main>
+        <figure data-testid="asset-grid-masonry-figure" id="fig-a">
+          <a href="/photos/a-9P5xjNzkoGU"><img src="https://images.unsplash.com/photo-a-9P5xjNzkoGU?w=800" alt="A"></a>
+        </figure>
+      </main>`;
+    await installInlineButtons({
+      listenStorage: false,
+      url: 'https://unsplash.com/s/photos/mountain',
+    });
+    const fig = document.querySelector<HTMLElement>('#fig-a')!;
+    expect(fig.style.position).toBe('relative');
+    expect(hosts()).toHaveLength(1);
+    fig.style.position = '';
+    scanInlineButtons();
+    expect(fig.style.position).toBe('relative');
+    expect(hosts()).toHaveLength(1);
+  });
+
   it('小红书详情页收藏星标右侧与瀑布流卡片悬停注入', async () => {
     const NOTE_ID = '64f1a2b3c4d5e6f708091a2b';
     document.body.innerHTML = `
@@ -526,6 +673,67 @@ describe('Unsplash 与小红书注入', () => {
     expect(sent[1]).toMatchObject({ type: MSG_INLINE_CAPTURE, site: 'xiaohongshu', kind: 'xhs-card' });
     expect(markedCard).toBe(card);
   });
+
+  it('小红书详情页同一容器切换下一则笔记：saved 重置 idle，点击保存新目标；scope 切换仅留 1 个', async () => {
+    const OLD_ID = '64f1a2b3c4d5e6f708091a2b';
+    const NEW_ID = '64f1a2b3c4d5e6f708091a2c';
+    document.body.innerHTML = `
+      <div class="note-detail-mask">
+        <div class="note-container" id="note">
+          <div id="detail-title">旧笔记</div>
+          <div class="row actions">
+            <button data-act="star" title="收藏">收藏</button>
+          </div>
+        </div>
+      </div>`;
+    await installInlineButtons({
+      listenStorage: false,
+      url: `https://www.xiaohongshu.com/explore/${OLD_ID}`,
+    });
+    const host = hosts()[0]!;
+    expect(host.getAttribute('data-fullfold-inline-kind')).toBe('xhs-note');
+    buttonOf(host).click();
+    await vi.waitFor(() => expect(host.getAttribute('data-ff-state')).toBe('saved'));
+    sent.length = 0;
+
+    // 同一容器节点换到下一则笔记（URL 的 noteId 变化）：必须清掉上一则的已保存态。
+    scanInlineButtons(`https://www.xiaohongshu.com/explore/${NEW_ID}`);
+    expect(hosts()).toHaveLength(1);
+    expect(hosts()[0]).toBe(host);
+    expect(host.getAttribute('data-ff-state')).toBe('idle');
+
+    let marked: Element | null = null;
+    sendReply = (message) => {
+      marked = document.querySelector('[data-fullfold-inline-target]');
+      return { ok: true, outcome: 'saved', received: message.pageUrl };
+    };
+    buttonOf(host).click();
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatchObject({
+      type: MSG_INLINE_CAPTURE,
+      site: 'xiaohongshu',
+      kind: 'xhs-note',
+      pageUrl: `https://www.xiaohongshu.com/explore/${NEW_ID}`,
+    });
+    expect(marked).toBe(document.querySelector('#note'));
+    await vi.waitFor(() => expect(host.getAttribute('data-ff-state')).toBe('saved'));
+
+    // 详情容器切换（旧容器仍 connected）：旧 handle 回收，只剩新容器内 1 个按钮。
+    const nextMask = document.createElement('div');
+    nextMask.className = 'note-detail-mask';
+    const nextNote = document.createElement('div');
+    nextNote.className = 'note-container';
+    nextNote.id = 'note-next';
+    nextNote.innerHTML = `
+      <div id="detail-title">新容器笔记</div>
+      <div class="row actions"><button data-act="star" title="收藏">收藏</button></div>`;
+    nextMask.append(nextNote);
+    document.body.prepend(nextMask);
+    scanInlineButtons(`https://www.xiaohongshu.com/explore/${NEW_ID}`);
+    expect(hosts()).toHaveLength(1);
+    expect(hosts()[0]!.closest('#note-next')).toBe(nextNote);
+    expect(document.querySelector('#note [data-fullfold-inline-host]')).toBeNull();
+  });
 });
 
 describe('页内一键按钮设置开关', () => {
@@ -549,6 +757,37 @@ describe('页内一键按钮设置开关', () => {
       unsplash: false,
       xiaohongshu: true,
     });
+  });
+
+  it('默认安装真实注册 chrome.storage.onChanged，开关变化立即移除/恢复注入 DOM，卸载后解绑', async () => {
+    xHome();
+    await installInlineButtons({ url: 'https://x.com/home' });
+    expect(hosts()).toHaveLength(2);
+    expect(storageListeners.size).toBe(1);
+    const listener = [...storageListeners][0]!;
+
+    listener(
+      {
+        [INLINE_SITE_ENABLED_KEYS.x]: { oldValue: true, newValue: false },
+      },
+      'local',
+    );
+    expect(hosts()).toHaveLength(0);
+    listener(
+      {
+        [INLINE_SITE_ENABLED_KEYS.x]: { oldValue: false, newValue: true },
+      },
+      'local',
+    );
+    await vi.waitFor(() => expect(hosts()).toHaveLength(2));
+    // 其它存储键或 session 区域变化不误触页内按钮。
+    listener({ 'Fullfold.bridgeToken': { newValue: 'x' } }, 'local');
+    listener({ [INLINE_SAVE_ENABLED_KEY]: { newValue: false } }, 'session');
+    expect(hosts()).toHaveLength(2);
+
+    uninstallInlineButtons();
+    expect(storageListeners.size).toBe(0);
+    expect(hosts()).toHaveLength(0);
   });
 
   it('总开关关闭立即移除已注入 DOM，重开立即恢复；分站关闭只移除对应站点', async () => {

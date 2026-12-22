@@ -31,6 +31,7 @@ import {
   type UnsplashExif,
   type UnsplashItem,
 } from './sites/unsplash';
+import { isHttpMediaUrl, type ExtractedVideo } from './inlineVideo';
 import {
   parseXhsNote,
   upgradeXiaohongshuImageUrl,
@@ -452,6 +453,7 @@ function extractXhsCard(target: Element | null, pageUrl: string): InlineExtracti
 
   const images: string[] = [];
   const seen = new Set<string>();
+  const liveVideoByImage: Record<string, string> = {};
   for (const rawImg of Array.from(target.querySelectorAll('img'))) {
     const img = rawImg as HTMLImageElement;
     const raw =
@@ -467,14 +469,59 @@ function extractXhsCard(target: Element | null, pageUrl: string): InlineExtracti
     if (!/^https?:\/\//i.test(upgraded) || seen.has(upgraded)) continue;
     seen.add(upgraded);
     images.push(upgraded);
+    const liveRaw =
+      img.getAttribute('data-live-video-url') ||
+      img.getAttribute('data-live-video') ||
+      img.closest('[data-live-video-url]')?.getAttribute('data-live-video-url') ||
+      '';
+    const liveUrl = liveRaw ? absoluteHttpUrl(liveRaw, pageUrl) : null;
+    if (liveUrl && isHttpMediaUrl(liveUrl)) liveVideoByImage[upgraded] = liveUrl.trim();
   }
+
+  // 卡片若直接带视频/实况标记：能从 DOM 读到直链就记录；只有标记没有直链时不伪造。
+  const videoEl = target.querySelector('video');
+  const videoUrlEl = target.querySelector('[data-video-url], [data-video-src]');
+  const rawVideo =
+    videoEl?.getAttribute('src') ||
+    videoEl?.currentSrc ||
+    videoEl?.querySelector('source')?.getAttribute('src') ||
+    videoUrlEl?.getAttribute('data-video-url') ||
+    videoUrlEl?.getAttribute('data-video-src') ||
+    '';
+  const videoMediaUrl = isHttpMediaUrl(rawVideo) ? rawVideo.trim() : undefined;
+  const rawPoster = videoEl?.getAttribute('poster') ?? '';
+  const videoPoster = isHttpMediaUrl(rawPoster)
+    ? upgradeXiaohongshuImageUrl(rawPoster.trim())
+    : null;
+  if (videoPoster && !seen.has(videoPoster)) {
+    seen.add(videoPoster);
+    images.push(videoPoster);
+  }
+  const hasVideoMarker = Boolean(
+    videoEl ||
+      videoMediaUrl ||
+      target.querySelector(
+        '.play-icon, .video-icon, [class*="video-icon"], [class*="play-icon"], [data-note-type="video"], [data-type="video"]',
+      ),
+  );
+  const videos: ExtractedVideo[] | undefined = hasVideoMarker
+    ? [
+        {
+          id: 'v1',
+          pageUrl: sourceUrl,
+          ...(videoMediaUrl ? { mediaUrl: videoMediaUrl } : {}),
+          ...(videoPoster ? { poster: videoPoster } : images[0] ? { poster: images[0] } : {}),
+          platform: 'xiaohongshu',
+        },
+      ]
+    : undefined;
 
   const tags: string[] = [];
   for (const tagEl of Array.from(target.querySelectorAll('.tag, #hash-tag, [class*="tag"]'))) {
     const name = textOf(tagEl).replace(/^#+/, '').trim();
     if (name && !tags.includes(name)) tags.push(name);
   }
-  if (!title && images.length === 0 && !desc) {
+  if (!title && images.length === 0 && !desc && !videos) {
     return { ok: false, error: t('没有找到可保存的笔记内容，请重试。') };
   }
 
@@ -488,7 +535,11 @@ function extractXhsCard(target: Element | null, pageUrl: string): InlineExtracti
   const markdown = lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
   const imageMeta: ExtractedArticle['imageMeta'] = {};
   for (const image of images) {
-    imageMeta[image] = { sourceUrl, ...(author ? { author } : {}) };
+    imageMeta[image] = {
+      sourceUrl,
+      ...(author ? { author } : {}),
+      ...(liveVideoByImage[image] ? { liveVideoUrl: liveVideoByImage[image] } : {}),
+    };
   }
   const article: ExtractedArticle = {
     title,
@@ -496,11 +547,12 @@ function extractXhsCard(target: Element | null, pageUrl: string): InlineExtracti
     published_at: null,
     excerpt: desc.slice(0, 120) || null,
     site: 'xiaohongshu.com',
-    cover: images[0] ?? null,
+    cover: images[0] ?? videoPoster ?? null,
     markdown,
     html: '',
     text: markdown,
     inlineImages: images,
+    ...(videos ? { videos } : {}),
     wordCount: markdown.length,
     sourceUrl,
     ...(images.length > 0 ? { imageMeta } : {}),

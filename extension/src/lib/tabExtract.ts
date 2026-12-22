@@ -156,24 +156,20 @@ export async function extractInlineArticleFromTab(
   const mainWorld = request.pageUrl
     ? await readSiteMainWorld(tabId, request.pageUrl)
     : null;
+  let missingApi = false;
   try {
+    // 注入函数会被序列化到页面上下文执行：不得引用外层 i18n/模块变量，只返回结果或 null。
     const [run] = await chrome.scripting.executeScript({
       target: { tabId },
       func: (args: InlineExtractionInput) => {
         const api = (globalThis as unknown as ExtractorGlobal).__FULLFOLD_EXTRACTOR__;
-        if (!api?.extractInlineTarget) {
-          return {
-            url: args.pageUrl,
-            title: args.pageTitle ?? '',
-            iconCandidates: [],
-            extraction: { ok: false as const, error: t('页面提取脚本未能初始化，请刷新页面后重试。') },
-          };
-        }
+        if (!api?.extractInlineTarget) return null;
         return api.extractInlineTarget(args);
       },
       args: [{ ...request, siteMainWorld: mainWorld }],
     });
     if (run?.result) return run.result as LivePageExtractOutput;
+    missingApi = run?.result === null;
   } catch {
     // 页面跳转/受保护页面统一回落到可读错误。
   }
@@ -181,7 +177,12 @@ export async function extractInlineArticleFromTab(
     url: request.pageUrl,
     title: request.pageTitle ?? '',
     iconCandidates: [],
-    extraction: { ok: false, error: t('页面内容已变化，请刷新页面后重试。') },
+    extraction: {
+      ok: false,
+      error: missingApi
+        ? t('页面提取脚本未能初始化，请刷新页面后重试。')
+        : t('页面内容已变化，请刷新页面后重试。'),
+    },
   };
 }
 

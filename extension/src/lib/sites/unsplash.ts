@@ -9,8 +9,10 @@ import type { ArticleExtraction, ExtractedArticle } from '../article';
 import type { CollectedPageImage } from '../collect';
 import { upgradeImageUrl } from '../imageFetch';
 import type { SiteAdapter, SiteCollectedImages, SiteProbeResult } from './types';
+import { unsplashPageKind, type UnsplashPageKind } from './unsplashUrl';
 
-export type UnsplashPageKind = 'photo' | 'collection' | 'gallery';
+export { unsplashPageKind };
+export type { UnsplashPageKind };
 
 export interface UnsplashItem {
   url: string;
@@ -30,33 +32,11 @@ export interface UnsplashExif {
   focal: string | null;
 }
 
-const PHOTO_PATH_RE = /^\/photos\/[^/]+/;
 const PROFILE_IMAGE_RE = /\/profile-|placeholder|avatar/i;
 /// 照片页 Related 瀑布流/推荐位：即使没有 masonry 标记也不能当主图。
 const RELATED_PHOTO_SELECTOR =
   '[data-testid="asset-grid-masonry-figure"], [data-testid="asset-grid-masonry-img"], [data-masonryposition], [data-testid*="related"], [data-testid*="sponsored"]';
 const PHOTO_TOKEN_RE = /photo-[A-Za-z0-9]+-[A-Za-z0-9]+/;
-
-export function unsplashPageKind(url: string): UnsplashPageKind | null {
-  try {
-    const u = new URL(url);
-    if (!/(^|\.)unsplash\.com$/i.test(u.hostname)) return null;
-    // 多语言前缀：/zh/s/photos/mountain、/zh/@name 也要识别为图集。
-    if (
-      /\/s\/photos\//.test(u.pathname) ||
-      /^\/t\//.test(u.pathname) ||
-      /\/@[^/]+/.test(u.pathname)
-    ) {
-      return 'gallery';
-    }
-    if (/\/collections\//.test(u.pathname)) return 'collection';
-    // 兼容 /zh/照片/ 一类本地化前缀：只要路径里出现 /photos/<id> 即照片详情。
-    if (PHOTO_PATH_RE.test(u.pathname) || /\/photos\/[^/]+/i.test(u.pathname)) return 'photo';
-  } catch {
-    // ignore
-  }
-  return null;
-}
 
 function isUnsplashImage(raw: string): boolean {
   try {

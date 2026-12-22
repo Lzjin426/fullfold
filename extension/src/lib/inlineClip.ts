@@ -5,6 +5,7 @@
  * - 纯函数无 DOM 写入，供 content script、弹窗与单测共用。
  */
 import { t } from './i18n';
+import { unsplashPageKind } from './sites/unsplashUrl';
 
 export type InlineSite = 'x' | 'unsplash' | 'xiaohongshu';
 export type InlineCaptureKind =
@@ -52,17 +53,8 @@ export function detectInlineSite(url: string): InlineSite | null {
   try {
     const u = new URL(url);
     if (isXHost(u.hostname)) return 'x';
-    if (/(^|\.)unsplash\.com$/i.test(u.hostname)) {
-      if (
-        /\/s\/photos\//.test(u.pathname) ||
-        /^\/t\//.test(u.pathname) ||
-        /\/@[^/]+/.test(u.pathname) ||
-        /\/photos\/[^/]+/i.test(u.pathname) ||
-        /\/collections\//.test(u.pathname)
-      ) {
-        return 'unsplash';
-      }
-      return null;
+    if (/(?:^|\.)unsplash\.com$/i.test(u.hostname)) {
+      return unsplashPageKind(url) ? 'unsplash' : null;
     }
     if (/(^|\.)xiaohongshu\.com$/i.test(u.hostname)) return 'xiaohongshu';
   } catch {
