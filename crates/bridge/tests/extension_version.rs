@@ -755,9 +755,7 @@ fn revoke_does_not_resurrect_expired_pair_code() {
     let config = BridgeConfig::new("123456", tx, status)
         .with_bind_addr(SocketAddr::from(([127, 0, 0, 1], 0)))
         .with_extension_reports_path(reports_file)
-        .with_token_path(token_path)
-        // 初始配对要连两次本机 HTTP；给足余量，避免负载高的 macOS runner 把正常配对拖过期。
-        .with_pair_code_ttl(Duration::from_secs(2));
+        .with_token_path(token_path);
     let handle = start(config).expect("启动桥失败");
     let addr = handle.addr();
     let chrome_token = pair_browser_token(addr, "123456", "chrome");
@@ -765,8 +763,8 @@ fn revoke_does_not_resurrect_expired_pair_code() {
     let edge_token = pair_browser_token(addr, "654321", "edge");
     assert_eq!(report(addr, &chrome_token, "chrome", "0.2.12"), 200);
     assert_eq!(report(addr, &edge_token, "edge", "0.2.12"), 200);
-    // 配对成功后 PairCodeState 的 expires_in 固定为 0，不能拿它判断过期；按 TTL 等够再断开。
-    thread::sleep(Duration::from_millis(2200));
+    // 确定性令配对码过期，避免慢机器上固定毫秒 TTL 抢配对窗口造成抖动。
+    handle.expire_pair_code_for_test();
     assert!(handle.revoke_browser_tokens("chrome").expect("断开应成功"));
     assert!(
         handle.pair_code().used,
