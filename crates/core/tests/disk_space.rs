@@ -154,7 +154,7 @@ fn fixture() -> Fixture {
     );
     write_bytes(&local_video, "files/videos/v1.mp4", 150);
 
-    // 5. 实况照片伴生视频。
+    // 5. 实况照片伴生视频（生产形状：kind=image、无 videos[]，仅 live_photo_video）。
     let live_id = item_id(5);
     let live = write_item(
         &root,
@@ -163,8 +163,7 @@ fn fixture() -> Fixture {
             "kind": "image",
             "source_url": "https://example.com/live/1",
             "is_live_photo": true,
-            "live_photo_video": "files/live.mov",
-            "videos": [video_slot("v1", "files/live.mov", 80)]
+            "live_photo_video": "files/live.mov"
         }),
     );
     write_bytes(&live, "files/live.mov", 80);
@@ -360,6 +359,14 @@ fn scan_breaks_down_categories_and_excludes_trash_from_total() {
         Some(VideoProtection::SharedReference)
     );
     assert_eq!(report.offline_video_bytes(), 100 + 150 + 80 + 70 + 60 + 45);
+    let live_entry = report
+        .offline_videos
+        .iter()
+        .find(|entry| entry.item_id == f.live_id)
+        .expect("真实形态实况伴生视频必须进入离线视频管理列表");
+    assert_eq!(live_entry.video_id, "live");
+    assert_eq!(live_entry.protection, Some(VideoProtection::LiveCompanion));
+    assert_eq!(live_entry.bytes, 80);
     let clip_entry = report
         .offline_videos
         .iter()
@@ -438,10 +445,9 @@ fn release_offline_videos_skips_excluded_and_preserves_item_metadata() {
     )
     .unwrap();
     let backend = Fullfold::open(&f.root).unwrap();
-    let targets: Vec<VideoReleaseTarget> = [
+    let mut targets: Vec<VideoReleaseTarget> = [
         &f.clip_id,
         &f.local_video_id,
-        &f.live_id,
         &f.shared_id,
         &f.unknown_id,
         &f.hardlink_id,
@@ -452,6 +458,11 @@ fn release_offline_videos_skips_excluded_and_preserves_item_metadata() {
         video_id: "v1".to_string(),
     })
     .collect();
+    // 实况伴生视频用专属不可释放的 video_id 尝试释放，必须被跳过且文件保留。
+    targets.push(VideoReleaseTarget {
+        item_id: f.live_id.clone(),
+        video_id: "live".to_string(),
+    });
     let outcome = backend.release_offline_videos(&targets).unwrap();
     assert_eq!(outcome.released_count, 1);
     assert_eq!(outcome.released_bytes, 100);
@@ -509,6 +520,7 @@ fn release_legacy_single_slot_video_works_and_rejects_duplicate_targets() {
             "source_url": "https://example.com/legacy-video",
             "platform": "generic",
             "title": "旧单槽",
+            "bytes": 55,
             "cover": "files/poster.jpg",
             "note": "保留笔记"
         }),
@@ -521,6 +533,11 @@ fn release_legacy_single_slot_video_works_and_rejects_duplicate_targets() {
     assert_eq!(report.releasable_videos.len(), 1);
     assert_eq!(report.releasable_videos[0].video_id, "v0");
     assert_eq!(report.releasable_videos[0].bytes, 55);
+    let before = backend.item(&id).unwrap();
+    let synthesized = before.effective_videos();
+    assert_eq!(synthesized[0].id, "v0");
+    assert_eq!(synthesized[0].content_sha256, Some("a".repeat(64)));
+    assert_eq!(synthesized[0].content_bytes, Some(55));
 
     let target = VideoReleaseTarget {
         item_id: id.clone(),
@@ -537,6 +554,12 @@ fn release_legacy_single_slot_video_works_and_rejects_duplicate_targets() {
     let item = backend.item(&id).unwrap();
     assert_eq!(item.note, "保留笔记");
     assert_eq!(item.cover.as_deref(), Some("files/poster.jpg"));
+    let released = item.effective_videos();
+    assert_eq!(released[0].id, "v0");
+    assert_eq!(released[0].file, None);
+    assert_eq!(released[0].bytes, 0);
+    assert_eq!(released[0].content_sha256, Some("a".repeat(64)));
+    assert_eq!(released[0].content_bytes, Some(55), "旧单槽释放后内容字节数保留");
 }
 
 #[test]
@@ -611,4 +634,56 @@ fn legacy_item_without_content_identity_fields_reads_as_none() {
     assert_eq!(outcome.released_count, 1);
     assert_eq!(outcome.released_bytes, 42);
     assert!(!dir.join("files/videos/v1.mp4").exists());
+}
+
+
+#[test]
+fn single_delete_reuses_protection_for_original_shared_and_live_videos() {
+    let f = fixture();
+    let backend = Fullfold::open(&f.root).unwrap();
+    for id in [&f.local_video_id, &f.shared_id, &f.hardlink_id, &f.live_id] {
+        let error = backend
+            .delete_video_file(id, None)
+            .expect_err("受保护视频不得经旧单条删除路径清理");
+        assert!(error.to_string().contains("拒绝"), "{id}: {error}");
+    }
+    assert!(item_dir(&f.root, &f.local_video_id).join("files/videos/v1.mp4").is_file());
+    assert!(item_dir(&f.root, &f.shared_id).join("files/videos/v1.mp4").is_file());
+    assert!(item_dir(&f.root, &f.hardlink_id).join("files/videos/v1.mp4").is_file());
+    assert!(item_dir(&f.root, &f.live_id).join("files/live.mov").is_file());
+    // 网页剪藏离线视频仍可按旧单条路径释放。
+    let deleted = backend.delete_video_file(&f.clip_id, None).unwrap();
+    assert_eq!(deleted.video_id, "v1");
+    assert!(!item_dir(&f.root, &f.clip_id).join("files/videos/v1.mp4").exists());
+}
+
+#[test]
+fn scan_rejects_malicious_video_paths_before_statting_outside_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("library");
+    let outside = root.join("2026/2026-12/outside.mp4");
+    std::fs::create_dir_all(outside.parent().unwrap()).unwrap();
+    std::fs::write(&outside, vec![b'x'; 48]).unwrap();
+    let id = item_id(88);
+    let dir = write_item(
+        &root,
+        &id,
+        json!({
+            "kind": "video",
+            "source_url": "https://example.com/traversal",
+            "platform": "generic",
+            "videos": [video_slot("v1", "../outside.mp4", 48)]
+        }),
+    );
+    let backend = Fullfold::open(&root).unwrap();
+    let report = backend.disk_space_report().unwrap();
+    assert!(
+        report.offline_videos.is_empty(),
+        "越界视频路径不得进入离线视频列表：{:?}",
+        report.offline_videos
+    );
+    assert!(outside.is_file(), "库外文件绝不能被扫描删除或改写");
+    assert_eq!(std::fs::metadata(&outside).unwrap().len(), 48);
+    // 目录内不存在的伪装路径也不应被误认为槽位。
+    let _ = dir;
 }

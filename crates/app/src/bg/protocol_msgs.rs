@@ -509,6 +509,8 @@ pub enum Msg {
         accepted: usize,
         duplicates: usize,
         kind: CaptureKind,
+        /// 新落库条目中尚未就绪的视频槽位（用于开启「剪藏时自动离线下载」后按需触发）。
+        videos: Vec<(ItemId, Vec<String>)>,
     },
     /// 检测到旧剪藏有更新或触发重抓：弹出差异与批注保留询问弹窗让用户选择覆盖或新建。
     RecapturePrompt {

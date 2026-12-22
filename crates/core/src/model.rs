@@ -467,6 +467,16 @@ pub(crate) fn effective_videos(item: &ItemJson, video_json_present: bool) -> Vec
     {
         return Vec::new();
     }
+    // 旧无 videos[] 单槽视频以条目级 item.sha256 / item.bytes 作为内容身份。
+    let (legacy_sha, legacy_bytes) = if item.kind == ItemKind::Video {
+        let sha = item.sha256.trim();
+        (
+            (!sha.is_empty()).then(|| sha.to_string()),
+            (item.bytes > 0).then_some(item.bytes),
+        )
+    } else {
+        (None, None)
+    };
     vec![ItemVideo {
         id: "v0".to_string(),
         source_key: None,
@@ -479,8 +489,8 @@ pub(crate) fn effective_videos(item: &ItemJson, video_json_present: bool) -> Vec
         width: item.width,
         height: item.height,
         bytes: item.bytes,
-        content_sha256: None,
-        content_bytes: None,
+        content_sha256: legacy_sha,
+        content_bytes: legacy_bytes,
         expected_bytes: item.expected_bytes,
         is_gif: false,
     }]

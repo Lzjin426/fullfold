@@ -209,7 +209,14 @@ fn date_and_batch_copy_are_pure_and_stable() {
         .unwrap()
         .timestamp_millis();
     assert_eq!(date_label(ms), "12 月 17 日");
-    assert_eq!(date_label(0), date_label(0));
+    assert_eq!(date_label(0), "", "缺失时间不得显示 1970-01-01 假日期");
+    assert_eq!(date_label(-1), "", "无效时间不得显示假日期");
+    let jan = Local
+        .with_ymd_and_hms(2026, 1, 5, 12, 0, 0)
+        .single()
+        .unwrap()
+        .timestamp_millis();
+    assert_eq!(date_label(jan), "1 月 5 日", "月/日不保留前导 0");
     let summary = selected_summary_label(2, 1_572_864);
     assert!(summary.contains('2'), "{summary}");
     assert!(summary.contains("1.5 MB"), "{summary}");

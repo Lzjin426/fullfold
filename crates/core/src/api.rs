@@ -895,6 +895,16 @@ impl Item {
         if self.kind != ItemKind::Video && self.platform.is_none() && self.video_file.is_none() {
             return Vec::new();
         }
+        // 旧无 videos[] 单槽视频以条目级 sha256 / bytes 作为内容身份。
+        let (legacy_sha, legacy_bytes) = if self.kind == ItemKind::Video {
+            let sha = self.sha256.trim();
+            (
+                (!sha.is_empty()).then(|| sha.to_string()),
+                (self.bytes > 0).then_some(self.bytes),
+            )
+        } else {
+            (None, None)
+        };
         vec![ItemVideo {
             id: "v0".to_string(),
             source_key: None,
@@ -907,8 +917,8 @@ impl Item {
             width: self.width,
             height: self.height,
             bytes: self.bytes,
-            content_sha256: None,
-            content_bytes: None,
+            content_sha256: legacy_sha,
+            content_bytes: legacy_bytes,
             expected_bytes: self.expected_bytes,
             is_gif: false,
         }]

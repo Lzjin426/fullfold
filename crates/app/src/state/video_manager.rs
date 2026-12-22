@@ -388,17 +388,20 @@ pub(crate) fn source_label(entry: &OfflineVideoEntry) -> String {
     crate::i18n::t("网页").to_string()
 }
 
-/// 添加日期短文案：`12 月 17 日`。
+/// 添加日期短文案：中文 `12 月 17 日`，英文 `Dec 17`；缺失/无效时间返回空串。
 pub(crate) fn date_label(ms: i64) -> String {
-    use chrono::{Local, TimeZone};
+    use chrono::{Datelike, Local, TimeZone};
+    if ms <= 0 {
+        return String::new();
+    }
     let Some(dt) = Local.timestamp_millis_opt(ms).single() else {
         return String::new();
     };
-    format!(
-        "{} 月 {} 日",
-        dt.format("%m"),
-        dt.format("%d").to_string().trim_start_matches('0')
-    )
+    if crate::i18n::lang() == crate::i18n::Lang::En {
+        format!("{} {}", dt.format("%b"), dt.day())
+    } else {
+        format!("{} 月 {} 日", dt.month(), dt.day())
+    }
 }
 
 /// 顶部概览：已选与可释放体积。

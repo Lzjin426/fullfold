@@ -226,6 +226,7 @@ impl AppView {
                 accepted,
                 duplicates,
                 kind,
+                videos,
             } => {
                 if self.lib.as_ref().map(crate::bg::library_stamp) != Some(library_stamp) {
                     return;
@@ -245,6 +246,7 @@ impl AppView {
                 self.refresh_stats();
                 self.request_query(false);
                 self.refresh_clip_images_if_active(cx);
+                self.auto_download_captured_videos(videos, cx);
             }
             Msg::RecapturePrompt {
                 library_stamp,

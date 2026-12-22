@@ -172,8 +172,7 @@ impl AppView {
             self.window_controls.settings_ext_manual_open = false;
             self.window_controls.settings_ext_disconnect = None;
             self.window_controls.settings_conn_manage = None;
-            self.storage.confirm = None;
-            self.storage.video_manager.close();
+            self.storage.confirm = None; self.storage.video_manager.close();
         }
         self.open_settings(tab, cx);
         if self.window_controls.settings_tab != Some(tab) {
@@ -199,8 +198,7 @@ impl AppView {
     pub fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // 关闭设置绝不能刷新配对码：用户常常只是回来拿一次码/看一眼状态，
         // 一开一关就让浏览器里还没填的码失效，是过去配对反复失败的主因。
-        self.storage.confirm = None;
-        self.storage.video_manager.close();
+        self.storage.confirm = None; self.storage.video_manager.close();
         clear_settings_close_state(
             &mut self.window_controls.settings_tab,
             &mut self.window_controls.settings_language_open,
@@ -674,9 +672,7 @@ impl AppView {
         if self.storage.confirm.is_some() {
             overlay = overlay.child(self.render_storage_confirm_modal(&s, cx));
         }
-        if self.storage.video_manager.open {
-            overlay = overlay.child(self.render_video_manager_modal(window, cx));
-        }
+        if self.storage.video_manager.open { overlay = overlay.child(self.render_video_manager_modal(window, cx)); }
         Some(overlay)
     }
 

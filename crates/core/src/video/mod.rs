@@ -1090,6 +1090,14 @@ impl Fullfold {
             };
             let rel_opt = slot_file.or(fallback_file);
             if let Some(rel) = rel_opt {
+                let mut check_slot = item.videos[ix].clone();
+                if check_slot.file.is_none() {
+                    check_slot.file = Some(rel.clone());
+                }
+                if let Some(protection) = video_release_exclusion(&located.dir, &item, &check_slot) {
+                    let _ = self.finish_mutation(was_dirty);
+                    return Err(protected_video_delete_error(protection));
+                }
                 removed_rel = Some(rel.clone());
                 match remove_safe_video_file(&located.dir, &rel) {
                     Ok(bytes) => freed = bytes,
@@ -1122,6 +1130,15 @@ impl Fullfold {
                 .video_file
                 .clone()
                 .unwrap_or_else(|| "files/original.mp4".to_string());
+            let mut check_slot = effective_videos(&item, located.dir.join("video.json").is_file())
+                .into_iter()
+                .next()
+                .unwrap_or_default();
+            check_slot.file = Some(rel.clone());
+            if let Some(protection) = video_release_exclusion(&located.dir, &item, &check_slot) {
+                let _ = self.finish_mutation(was_dirty);
+                return Err(protected_video_delete_error(protection));
+            }
             match remove_safe_video_file(&located.dir, &rel) {
                 Ok(bytes) => freed = bytes,
                 Err(error) => {
@@ -1131,6 +1148,21 @@ impl Fullfold {
             }
             item.video_file = None;
             if item.kind == crate::api::ItemKind::Video {
+                // 旧单槽释放前先把内容身份固化到 v0，避免本地 bytes 归零时丢失历史字节数。
+                let legacy_sha = item.sha256.trim();
+                item.videos = vec![crate::api::ItemVideo {
+                    id: deleted_video_id.clone(),
+                    page_url: item.source_url.clone().unwrap_or_default(),
+                    platform: item.platform.clone().unwrap_or_default(),
+                    poster: item.cover.clone(),
+                    duration_ms: item.duration_ms,
+                    width: item.width,
+                    height: item.height,
+                    content_sha256: (!legacy_sha.is_empty()).then(|| legacy_sha.to_string()),
+                    content_bytes: (item.bytes > 0).then_some(item.bytes),
+                    expected_bytes: item.expected_bytes,
+                    ..Default::default()
+                }];
                 item.bytes = 0;
             }
         }
@@ -1341,6 +1373,19 @@ pub(crate) fn video_release_exclusion(
     None
 }
 
+/// 受保护视频被旧单条「删除本地视频」路径请求删除时的统一拒绝错误。
+#[cfg(not(target_family = "wasm"))]
+fn protected_video_delete_error(protection: crate::api::VideoProtection) -> crate::api::CoreError {
+    use crate::api::VideoProtection;
+    let reason = match protection {
+        VideoProtection::LocalOriginal => "本地导入唯一原片",
+        VideoProtection::LiveCompanion => "实况伴生视频",
+        VideoProtection::SharedReference => "共享引用文件",
+        VideoProtection::UnknownOrigin => "来源不明视频",
+    };
+    crate::api::CoreError::Unsupported(format!("拒绝删除受保护的本地视频（{reason}）"))
+}
+
 /// 允许通过「删除本地视频」清理的媒体扩展名（大小写不敏感）。
 #[cfg(not(target_family = "wasm"))]
 const DELETABLE_VIDEO_EXTENSIONS: &[&str] = &[
@@ -1360,7 +1405,7 @@ fn is_deletable_video_extension(ext: &std::ffi::OsStr) -> bool {
 /// 严格校验 `item.json` 中记录的相对视频路径：仅允许 `Component::Normal`，
 /// 拒绝绝对路径、`..`、`.`、盘符前缀、反斜杠与空路径，且扩展名必须是视频媒体。
 #[cfg(not(target_family = "wasm"))]
-fn validate_video_relative_path(rel: &str) -> crate::api::Result<PathBuf> {
+pub(crate) fn validate_video_relative_path(rel: &str) -> crate::api::Result<PathBuf> {
     use crate::api::CoreError;
     use std::path::Component;
     let trimmed = rel.trim();
