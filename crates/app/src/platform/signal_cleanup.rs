@@ -14,6 +14,8 @@ mod imp {
 
     #[cfg(target_os = "linux")]
     mod sys {
+        use std::ffi::c_int;
+
         pub(super) fn install(sig: c_int, handler: extern "C" fn(c_int)) -> bool {
             unsafe {
                 libc::signal(sig, handler as libc::sighandler_t) != libc::SIG_ERR
