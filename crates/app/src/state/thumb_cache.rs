@@ -55,15 +55,14 @@ const THUMB_CAP_512: usize = 20_000;
 const THUMB_CAP_1024: usize = 48;
 
 /// 缩略图路径索引目录（位于 `cache/thumbs/` 下）：由后台在生成成功后写入
-/// `<item_id>-<px>.path`，记录带版本的可验证元数据（库 ID、条目 ID、px、最终 jpg 文件名、
+/// `<item_id>-<px>.path`，记录带版本的可验证元数据（库 ID、条目 ID、px、最终缩略图文件名、
 /// 源文件相对路径 + 大小 + mtime）。界面命中前逐项校验并 `is_file`，失效/损坏/跨库/越界
 /// 直接拒绝并清理，回退正常缩略图请求；整目录可随 `thumbs/` 删除重建。
 pub(crate) const THUMB_HINT_DIR: &str = ".by-item";
-const THUMB_HINT_HEADER: &str = "ff-thumb-hint-v2";
+const THUMB_HINT_HEADER: &str = "ff-thumb-hint-v3";
 const THUMB_HINT_MAX: usize = 20_000;
 const THUMB_HINT_PRUNE_EVERY: usize = 512;
 const THUMB_HINT_SCAN_MAX: usize = 32_000;
-const THUMB_PX_SIZES: [u32; 3] = [256, 512, 1024];
 const THUMB_HINT_SIZES: [u32; 4] = [128, 256, 512, 1024];
 static HINT_WRITES: AtomicUsize = AtomicUsize::new(0);
 
@@ -77,13 +76,6 @@ fn safe_hint_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-}
-
-fn normalized_thumb_px(px: u32) -> u32 {
-    THUMB_PX_SIZES
-        .into_iter()
-        .min_by_key(|size| size.abs_diff(px))
-        .unwrap_or(512)
 }
 
 fn thumb_hint_path(thumbs_dir: &Path, id: &str, px: u32) -> Option<PathBuf> {
@@ -131,43 +123,26 @@ fn source_path_from_relative(root: &Path, relative: &str) -> Option<PathBuf> {
     Some(path)
 }
 
-/// 校验最终缓存文件名确实是 core `thumb::cache_path` 对当前条目/尺寸产出的名字：
-/// `<key>-<mtime>-<norm_px>.jpg`（文章卡片裁剪额外允许 `-card512`，仅 512）；
+/// 校验最终缓存文件名确实是 core 对当前条目/尺寸产出的新版名字：
+/// `v2-<key>-<mtime>-<norm_px>.jpg|png`（文章卡片裁剪额外允许 `-card512`，仅 512）；
 /// 返回文件名内的源 mtime，供与源文件当前 mtime 交叉校验。
 fn hint_target_mtime(file: &str, id: &str, px: u32) -> Option<i64> {
-    if file.is_empty()
-        || !file.ends_with(".jpg")
-        || file.contains('/')
-        || file.contains('\\')
-        || file.contains(':')
-        || file.contains(['\n', '\r'])
-    {
-        return None;
-    }
-    let stem = file.strip_suffix(".jpg")?;
-    let norm = normalized_thumb_px(px);
-    let (base, card_crop) = match stem.strip_suffix("-card512") {
-        Some(base) => (base, true),
-        None => (stem, false),
-    };
-    if card_crop && norm != 512 {
-        return None;
-    }
-    let base = base.strip_suffix(&format!("-{norm}"))?;
-    let (key, mtime) = base.rsplit_once('-')?;
-    if mtime.is_empty() || !mtime.bytes().all(|b| b.is_ascii_digit()) {
+    let parsed = fullfold_core::thumb_names::decode(file)?;
+    let norm = fullfold_core::thumb_names::normalize_px(px);
+    if parsed.px != norm || (parsed.card_crop && norm != 512) {
         return None;
     }
     let vid_key = format!("vid-{id}");
-    let valid_key = key == vid_key
-        || (key.len() == 64
-            && key
+    let valid_key = parsed.key == vid_key
+        || (parsed.key.len() == 64
+            && parsed
+                .key
                 .bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
     if !valid_key {
         return None;
     }
-    mtime.parse::<i64>().ok()
+    Some(parsed.mtime)
 }
 
 struct ThumbHintRecord {
@@ -421,13 +396,14 @@ pub(crate) fn prune_thumb_hints(thumbs_dir: &Path, max_entries: usize) {
     }
 }
 
-/// 该路径是否是 Gallery 网格共用规格（512）的缩略图缓存文件。
+/// 该路径是否是 Gallery 网格共用规格（512）的新版缩略图缓存文件（jpg/png 均可）。
 pub(crate) fn is_gallery_grid_thumb_path(path: &Path, thumbs_dir: &Path) -> bool {
     path.parent() == Some(thumbs_dir)
         && path
             .file_name()
             .and_then(|name| name.to_str())
-            .is_some_and(|name| name.contains("-512"))
+            .and_then(fullfold_core::thumb_names::decode)
+            .is_some_and(|parsed| parsed.px == 512)
 }
 
 /// 释放队列过滤：与 Gallery 网格共享/正在保留区里的路径一律跳过，交给 LRU 自然回收。

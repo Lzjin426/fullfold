@@ -394,8 +394,14 @@ fn article_card_cover(backend: &SharedBackend, id: &ItemId, px: u32, path: &Path
     if !is_article_cover {
         return path.clone();
     }
+    // 与源缩略图保持同一扩展名：透明封面是 PNG，裁剪后仍须保留 alpha。
+    let ext = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .filter(|ext| matches!(*ext, "jpg" | "png"))
+        .unwrap_or("jpg");
     let out = path.with_file_name(format!(
-        "{}-card512.jpg",
+        "{}-card512.{ext}",
         path.file_stem()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| "cover".into())

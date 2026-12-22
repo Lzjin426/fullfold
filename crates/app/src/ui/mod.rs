@@ -2,6 +2,7 @@ pub(crate) mod reader_video_group;
 pub(crate) mod animated_image;
 pub(crate) mod apple_icon;
 pub mod card_exit;
+pub(crate) mod checkerboard;
 pub(crate) mod clipboard_prompt;
 pub mod compare_window;
 pub mod content;

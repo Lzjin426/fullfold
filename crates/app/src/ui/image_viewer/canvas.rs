@@ -76,6 +76,20 @@ impl AppView {
             }
             ViewerAsset::Preview(_) => mix(config.placeholder_colors.0, config.placeholder_colors.1, 0.25),
         };
+        let image_transparent = match &config.asset {
+            ViewerAsset::Preview(asset) => {
+                crate::transparency::preview_asset_has_transparency(asset)
+            }
+            ViewerAsset::Path { path, fallback } => {
+                if crate::animated_images::needs_static_fallback(path) {
+                    fallback
+                        .as_deref()
+                        .is_some_and(crate::transparency::path_may_have_transparency)
+                } else {
+                    crate::transparency::path_may_have_transparency(path)
+                }
+            }
+        };
 
         // 绝对定位坐标：中心对齐 + pan，绝不进入 flex 主轴参与压缩。
         let x = (vp.rect.w - content_w) * 0.5 + pan.0 + config.image_offset_x;
@@ -108,6 +122,9 @@ impl AppView {
             .when(shadow, |d| d.shadow(crate::ui::widgets::popup_shadow(p.is_dark)))
             .when_some(config.image_border, |d, border| {
                 d.border_1().border_color(border)
+            })
+            .when(image_transparent, |d| {
+                d.child(crate::ui::widgets::checkerboard_backdrop(p.is_dark, radius))
             })
             .child(inner);
 

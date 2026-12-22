@@ -119,6 +119,36 @@ impl PlatformCaps {
 }
 
 /// 返回当前编译目标的平台能力快照。
+/// Windows 真实内核 build 号（RtlGetVersion 不受应用清单兼容层影响）。
+#[cfg(target_os = "windows")]
+pub(crate) fn windows_build_number() -> u32 {
+    #[repr(C)]
+    struct RtlOsVersionInfoW {
+        dw_os_version_info_size: u32,
+        dw_major_version: u32,
+        dw_minor_version: u32,
+        dw_build_number: u32,
+        dw_platform_id: u32,
+        sz_csd_version: [u16; 128],
+    }
+
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn RtlGetVersion(info: *mut RtlOsVersionInfoW) -> i32;
+    }
+
+    let mut info = RtlOsVersionInfoW {
+        dw_os_version_info_size: std::mem::size_of::<RtlOsVersionInfoW>() as u32,
+        dw_major_version: 0,
+        dw_minor_version: 0,
+        dw_build_number: 0,
+        dw_platform_id: 0,
+        sz_csd_version: [0; 128],
+    };
+    let status = unsafe { RtlGetVersion(&mut info) };
+    if status == 0 { info.dw_build_number } else { 0 }
+}
+
 pub(crate) const fn caps() -> PlatformCaps {
     PlatformCaps::for_target_full(
         cfg!(target_os = "macos"),
@@ -263,8 +293,9 @@ pub(crate) fn dir_has_entries(dir: &std::path::Path) -> bool {
 
 /// 只读列出资料库已缓存缩略图里最近的 `limit` 张（供切库卡片封面，最多叠 2 张）。
 ///
-/// 只读取 `<图库>/.fullfold/cache/thumbs/*.jpg`，绝不创建目录或生成缩略图；
-/// 同一源文件的不同尺寸只取一张；目录不存在 / 不可读或网页演示环境返回空。
+/// 只读取 `<图库>/.fullfold/cache/thumbs/v2-*.jpg|png`，绝不创建目录或生成缩略图；
+/// 旧版无版本段的黑底缓存不参与；同一源文件的不同尺寸/格式只取一张；
+/// 目录不存在 / 不可读或网页演示环境返回空。
 pub(crate) fn cached_library_thumb_samples(
     root: &std::path::Path,
     limit: usize,
@@ -283,33 +314,28 @@ pub(crate) fn cached_library_thumb_samples(
         let Ok(entries) = std::fs::read_dir(&dir) else {
             return Vec::new();
         };
-        let mut files: Vec<(std::time::SystemTime, PathBuf)> = entries
+        let mut files: Vec<(std::time::SystemTime, String, PathBuf)> = entries
             .flatten()
             .filter_map(|entry| {
                 let path = entry.path();
-                if path.extension().and_then(|e| e.to_str()) != Some("jpg") {
-                    return None;
-                }
+                let file_name = path.file_name().and_then(|name| name.to_str())?;
+                let parsed = fullfold_core::thumb_names::decode(file_name)?;
                 let meta = entry.metadata().ok()?;
                 if !meta.is_file() {
                     return None;
                 }
                 Some((
                     meta.modified().unwrap_or(std::time::UNIX_EPOCH),
+                    parsed.key,
                     path,
                 ))
             })
             .collect();
-        files.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        files.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.cmp(&b.2)));
         let mut seen = std::collections::HashSet::new();
         let mut out = Vec::with_capacity(limit.min(files.len()));
-        for (_, path) in files {
-            let stem = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or_default();
-            // 文件名 `<key>-<mtime>-<px>.jpg`：去掉末尾两段即源键，避免同图多尺寸重复入封面。
-            let key = stem.rsplitn(3, '-').nth(2).unwrap_or(stem).to_string();
+        for (_, key, path) in files {
+            // 同一源键不同尺寸 / jpg 与 png 只取一张，避免同图重复入封面。
             if !seen.insert(key) {
                 continue;
             }

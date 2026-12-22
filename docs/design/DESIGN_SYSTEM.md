@@ -47,6 +47,7 @@ Fullfold 的主角是收藏的内容。浏览时先看见素材，阅读时先�
 ## 表面、颜色与光
 
 - 浅色画布干净明亮，深色画布用深炭。侧栏与检查器退后，正文与素材保留最大对比。
+- 透明图展示：网格 / Quiet 外部图库卡片直接落在 `palette::thumb_grid_surface` 的干净柔和中性底上（不铺棋盘格）；详情 / 快看 / 独立对照窗仅在透明图图像区域后垫 `palette::checkerboard_colors` 低对比柔和棋盘格（共享原语 `ui/checkerboard.rs::checkerboard_backdrop`，单格 `CHECKERBOARD_CELL_PX`），确保浅/深色下黑线稿与白线稿都可辨。
 - 浅色弹窗外壳呈柔和中性灰，白卡承载同组信息。暖感来自低反差和漫射光，勿另加米黄滤色。
 - SettingsStyle 浅色壳 #F6F6F7、卡 #FFFFFF，深色壳 #1E1E20、卡 #29292C。导出面板另查 `ui/quiet_modal/theme.rs`，按实际使用的表面角色取色。
 - 同一对象的字段共卡分行，能独立选择的对象分卡。提示、开关和辅助入口可直接放壳上。

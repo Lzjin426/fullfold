@@ -59,6 +59,8 @@ impl AppView {
         let layer = self.thumb_slot_plan(&id, thumb.as_deref(), cx);
         let fade = self.card_fade(&id, layer.reveal_ready);
         let presentation = &layer.presentation;
+        let transparent_thumb = crate::transparency::thumb_shows_transparent_surface(thumb.as_deref());
+        let grid_surface = crate::palette::thumb_grid_surface(p.is_dark);
         let drag_payload = if item.origin.is_some() {
             DragItems { ids: Vec::new() }
         } else {
@@ -127,7 +129,9 @@ impl AppView {
                 .relative()
                 .size_full()
                 .rounded(px(inner_radius))
-                .when(!has_cover || layer.show_backdrop, |d| d.bg(placeholder_bg))
+                .when(!has_cover || layer.show_backdrop || transparent_thumb, |d| {
+                    d.bg(if transparent_thumb { grid_surface } else { placeholder_bg })
+                })
                 .when(!selected, |d| d.border_1().border_color(p.card_border))
                 .overflow_hidden()
                 .children(if has_cover {
@@ -180,7 +184,9 @@ impl AppView {
                 .relative()
                 .size_full()
                 .rounded(px(inner_radius))
-                .when(layer.show_backdrop, |d| d.bg(placeholder_bg))
+                .when(layer.show_backdrop || transparent_thumb, |d| {
+                    d.bg(if transparent_thumb { grid_surface } else { placeholder_bg })
+                })
                 .when(!selected, |d| d.border_1().border_color(p.card_border))
                 .overflow_hidden()
                 .children(crate::ui::thumb_layers::layered_thumb(
@@ -459,6 +465,7 @@ impl AppView {
         let layer = self.thumb_slot_plan(&id, thumb.as_deref(), cx);
         let fade = self.card_fade(&id, layer.reveal_ready);
         let presentation = &layer.presentation;
+        let transparent_thumb = crate::transparency::thumb_shows_transparent_surface(thumb.as_deref());
         let drag_payload = if item.origin.is_some() {
             DragItems { ids: Vec::new() }
         } else {
@@ -513,7 +520,13 @@ impl AppView {
                     .w(px(34.))
                     .h(px(34.))
                     .rounded(px(6.))
-                    .when(layer.show_backdrop, |d| d.bg(thumb_color))
+                    .when(layer.show_backdrop || transparent_thumb, |d| {
+                        d.bg(if transparent_thumb {
+                            crate::palette::thumb_grid_surface(p.is_dark)
+                        } else {
+                            thumb_color
+                        })
+                    })
                     .border_1()
                     .border_color(p.card_border)
                     .overflow_hidden()
