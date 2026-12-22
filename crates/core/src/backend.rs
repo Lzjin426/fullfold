@@ -3443,7 +3443,7 @@ impl Fullfold {
                     let (relative, original_rel) = captured_image_paths(is_cover, &downloaded);
                     if let Some(original_rel) = original_rel.as_deref() {
                         let original_path = stage_root.join(original_rel);
-                        atomic_write(&original_path, &downloaded.bytes)?;
+                        write_staged_media(&original_path, original_rel, &downloaded.bytes)?;
                     }
                     if original_rel.is_none() {
                         rename_legacy_png_cover(
@@ -3454,13 +3454,12 @@ impl Fullfold {
                         );
                     }
                     let path = stage_root.join(&relative);
-                    // 暂存区已复制旧文件；重抓拿到的新字节必须覆盖同名旧资源（如换封面）。
                     let payload_bytes = downloaded
                         .render
                         .as_ref()
                         .map(|render| render.png.as_slice())
                         .unwrap_or(downloaded.bytes.as_slice());
-                    atomic_write(&path, payload_bytes)?;
+                    write_staged_media(&path, &relative, payload_bytes)?;
                     let (display_w, display_h) = downloaded
                         .render
                         .as_ref()
@@ -5275,6 +5274,21 @@ fn captured_image_paths(
     } else {
         (format!("files/inline/{sha8}.{}", downloaded.ext), None)
     }
+}
+
+/// 写入暂存区的媒体文件：已有同名文件且字节一致时直接复用（保留硬链接与共享原件）；
+/// 内容寻址路径（`files/inline/<sha8>.*`）遇到异内容同名文件绝不覆盖，留给采纳校验判为不可用；
+/// 固定封面路径（`files/cover.*`）才允许用本次抓取的新字节替换。
+fn write_staged_media(path: &Path, relative: &str, bytes: &[u8]) -> Result<()> {
+    if path.is_file() {
+        if fs::read(path).is_ok_and(|existing| existing == bytes) {
+            return Ok(());
+        }
+        if relative.starts_with("files/inline/") {
+            return Ok(());
+        }
+    }
+    atomic_write(path, bytes)
 }
 
 /// 强制重抓旧版固定命名 `files/cover.png` 的 PNG 文章时，若旧封面与新抓取字节

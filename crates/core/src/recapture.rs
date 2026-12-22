@@ -535,7 +535,7 @@ pub(crate) fn backup_article_before_overwrite(
     }
     let files = item_dir.join("files");
     if files.is_dir() {
-        copy_tree(&files, &dir.join("files"))?;
+        copy_tree_independent(&files, &dir.join("files"))?;
         let content_md = files.join("content.md");
         if content_md.is_file() {
             // 保持旧布局：根目录也留一份 content.md 便于恢复与既有测试读取。
@@ -567,6 +567,27 @@ pub(crate) fn backup_article_before_overwrite(
     }
 
     Ok(dir)
+}
+
+/// 备份用的独立拷贝：逐文件复制字节，不共享硬链接，避免改变原文件的链接计数或让后续写入影响备份。
+#[cfg(not(target_family = "wasm"))]
+fn copy_tree_independent(
+    src: &std::path::Path,
+    dst: &std::path::Path,
+) -> std::io::Result<()> {
+    use std::fs;
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_tree_independent(&from, &to)?;
+        } else {
+            fs::copy(&from, &to)?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(not(target_family = "wasm"))]
