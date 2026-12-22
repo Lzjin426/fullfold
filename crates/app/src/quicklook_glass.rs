@@ -180,6 +180,11 @@ mod imp {
         ptr::null_mut()
     }
 
+    /// 纯展示虚化层绝不接收键盘焦点，避免遮挡隐藏时 firstResponder 被原生层占走。
+    extern "C" fn blur_accepts_first_responder(_: &Object, _: Sel) -> objc::runtime::BOOL {
+        NO
+    }
+
     fn blur_view_class() -> Option<&'static Class> {
         static CLASS: OnceLock<Option<&'static Class>> = OnceLock::new();
         *CLASS.get_or_init(|| {
@@ -188,11 +193,16 @@ mod imp {
                 return Some(existing);
             }
             let mut decl = ClassDecl::new("FullfoldQuicklookBlurView", superclass)?;
-            // SAFETY: 签名与 `NSView.hitTest:` 一致（NSPoint 为两个 CGFloat）。
+            // SAFETY: 签名与 `NSView.hitTest:` / `NSResponder.acceptsFirstResponder` 一致。
             unsafe {
                 decl.add_method(
                     sel!(hitTest:),
                     blur_hit_test as extern "C" fn(&Object, Sel, NSPoint) -> *mut Object,
+                );
+                decl.add_method(
+                    sel!(acceptsFirstResponder),
+                    blur_accepts_first_responder
+                        as extern "C" fn(&Object, Sel) -> objc::runtime::BOOL,
                 );
             }
             Some(decl.register())
@@ -230,6 +240,8 @@ mod imp {
 
     struct Views {
         view: *mut Object,
+        /// 所属 GPUI 视图：移除前若焦点在虚化层内则归还给它。
+        gpui: *mut Object,
         frame: (f64, f64, f64, f64),
         /// 最近一次应用到原生遮罩的视图尺寸与保护孔。
         mask_key: Option<MaskKey>,
@@ -245,6 +257,7 @@ mod imp {
     impl Drop for Views {
         fn drop(&mut self) {
             unsafe {
+                crate::platform::give_up_focus_from_view(self.view, self.gpui);
                 let _: () = msg_send![self.view, removeFromSuperview];
                 let _: () = msg_send![self.view, release];
             }
@@ -545,6 +558,7 @@ mod imp {
                     configure_layer(layer);
                     *slot = Some(Views {
                         view,
+                        gpui,
                         frame: (0.0, 0.0, 0.0, 0.0),
                         mask_key: None,
                         alpha: -1.0,

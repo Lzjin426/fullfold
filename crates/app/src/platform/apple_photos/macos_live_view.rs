@@ -306,6 +306,7 @@ struct Host {
     events: async_channel::Receiver<AppleLiveViewEvent>,
     view: Option<*mut Object>,
     parent: usize,
+    gpui: usize,
     shared_raw: usize,
     request_id: i32,
     pending_block: Option<LivePhotoResultBlock>,
@@ -322,6 +323,7 @@ impl Host {
             events: rx,
             view: None,
             parent: 0,
+            gpui: 0,
             shared_raw: 0,
             request_id: 0,
             pending_block: None,
@@ -582,7 +584,7 @@ impl Host {
                     let _: () = msg_send![view, removeFromSuperview];
                     let _: () = msg_send![parent, addSubview: view positioned: NS_SUBVIEW_POSITIONED_ABOVE relativeTo: gpui];
                 }
-                self.parent = parent as usize;
+                self.parent = parent as usize; self.gpui = gpui as usize;
                 self.frame_key = None;
             }
             return Some(view);
@@ -602,13 +604,12 @@ impl Host {
                 *obj.get_mut_ivar::<usize>("ff_token") = 0;
             }
             self.shared_raw = shared_raw;
-            let _: () = msg_send![view, setWantsLayer: YES];
-            let _: () = msg_send![view, setHidden: YES];
+            let _: () = msg_send![view, setWantsLayer: YES]; let _: () = msg_send![view, setHidden: YES];
             let _: () = msg_send![parent, addSubview: view positioned: NS_SUBVIEW_POSITIONED_ABOVE relativeTo: gpui];
             view
         };
         self.view = Some(view);
-        self.parent = parent as usize;
+        self.parent = parent as usize; self.gpui = gpui as usize;
         self.hidden = true;
         self.frame_key = None;
         Some(view)
@@ -629,12 +630,9 @@ impl Host {
         };
         let gpui = handle.ns_view.as_ptr() as *mut Object;
         let base: CGRect = unsafe { msg_send![gpui, frame] };
-        let x = rect.0 as f64;
-        let y = rect.1 as f64;
-        let w = rect.2.max(1.0) as f64;
-        let h = rect.3.max(1.0) as f64;
-        let origin_x = base.origin.x + x;
-        let origin_y = base.origin.y + base.size.height - y - h;
+        let (x, y) = (rect.0 as f64, rect.1 as f64);
+        let (w, h) = (rect.2.max(1.0) as f64, rect.3.max(1.0) as f64);
+        let (origin_x, origin_y) = (base.origin.x + x, base.origin.y + base.size.height - y - h);
         let radius = radius.max(0.0) as f64;
         let key = (origin_x, origin_y, w, h, radius);
         if self.frame_key == Some(key) {
@@ -658,8 +656,8 @@ impl Drop for Host {
         self.stop();
         if let Some(view) = self.view.take() {
             unsafe {
-                let _: () = msg_send![view, setDelegate: ptr::null_mut::<Object>()];
-                let _: () = msg_send![view, removeFromSuperview];
+                crate::platform::give_up_focus_from_view(view, self.gpui as *mut Object);
+                let _: () = msg_send![view, setDelegate: ptr::null_mut::<Object>()]; let _: () = msg_send![view, removeFromSuperview];
                 if self.shared_raw != 0 {
                     let _ = Arc::from_raw(self.shared_raw as *const Shared);
                     self.shared_raw = 0;
@@ -701,6 +699,7 @@ fn live_photo_view_class() -> Option<&'static Class> {
         }
         unsafe {
             decl.add_method(sel!(hitTest:), hit_test as extern "C" fn(&Object, Sel, NSPoint) -> *mut Object);
+            decl.add_method(sel!(acceptsFirstResponder), accepts_first_responder as extern "C" fn(&Object, Sel) -> objc::runtime::BOOL);
             decl.add_method(sel!(livePhotoView:didEndPlaybackWithStyle:), did_end_playback as extern "C" fn(&Object, Sel, *mut Object, isize));
             decl.add_method(sel!(livePhotoView:willBeginPlaybackWithStyle:), will_begin_playback as extern "C" fn(&Object, Sel, *mut Object, isize));
         }
@@ -713,6 +712,7 @@ extern "C" fn hit_test(_: &Object, _: Sel, _: NSPoint) -> *mut Object {
     ptr::null_mut()
 }
 
+extern "C" fn accepts_first_responder(_: &Object, _: Sel) -> objc::runtime::BOOL { NO }
 extern "C" fn did_end_playback(this: &Object, _: Sel, _view: *mut Object, _style: isize) {
     unsafe {
         let raw = *this.get_ivar::<usize>("ff_shared");

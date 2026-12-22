@@ -164,7 +164,6 @@ pub struct SnapshotFrame {
     pub scale: f32,
     /// `None` = 原生完整显示；`Some(rects)` = 仅保留这些绝对逻辑矩形（空 = 隐藏）。
     pub clip_rects: Option<Vec<(f64, f64, f64, f64)>>,
-    pub release_focus: bool,
 }
 
 impl Default for SnapshotFrame {
@@ -182,7 +181,6 @@ impl Default for SnapshotFrame {
             size: (0.0, 0.0),
             scale: 1.0,
             clip_rects: None,
-            release_focus: false,
         }
     }
 }
@@ -232,7 +230,6 @@ pub struct SnapshotHost {
     backdrop: (u8, u8, u8),
     idle_since: Option<Instant>,
     sheltered: bool,
-    focus_return_pending: bool,
     reap_wakeup_due: bool,
     annotation_sig: Option<String>,
     adopt_sig: Option<String>,
@@ -273,7 +270,6 @@ impl SnapshotHost {
             backdrop: (255, 255, 255),
             idle_since: None,
             sheltered: false,
-            focus_return_pending: false,
             reap_wakeup_due: false,
             annotation_sig: None,
             adopt_sig: None,
@@ -340,6 +336,7 @@ impl SnapshotHost {
                         let _ = live.eval(pause_video_js());
                     }
                     let _ = live.set_visible(false);
+                    let _ = live.focus_parent();
                     let _ = live.load("about:blank");
                     self.idle_since = Some(Instant::now());
                     self.reap_wakeup_due = true;
@@ -523,7 +520,6 @@ impl SnapshotHost {
                 physical,
                 safe_scale,
                 effective_visible,
-                &mut self.focus_return_pending,
             );
         }
         actions
@@ -645,6 +641,7 @@ impl SnapshotHost {
             if self.mounted_video.is_some() {
                 let _ = live.eval(pause_video_js());
             }
+            let _ = live.focus_parent();
         }
         if let Some(live) = self.live.take() {
             drop(live);
@@ -666,7 +663,6 @@ impl SnapshotHost {
         self.sheltered = false;
         self.annotation_sig = None;
         self.adopt_sig = None;
-        self.focus_return_pending = false;
     }
 
     #[doc(hidden)]

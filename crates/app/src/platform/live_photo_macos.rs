@@ -13,7 +13,7 @@ use block2::RcBlock;
 use core_graphics::geometry::{CGPoint, CGRect, CGSize};
 use gpui_kit::Window;
 use objc::declare::ClassDecl;
-use objc::runtime::{Class, Object, Sel, YES};
+use objc::runtime::{Class, Object, Sel, NO, YES};
 use objc::{class, msg_send, sel, sel_impl};
 use objc2_foundation::NSString;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -122,6 +122,8 @@ struct Host {
     observed_item: *mut Object,
     observer_block: Option<RcBlock<dyn Fn(*mut std::ffi::c_void)>>,
     parent: usize,
+    /// 所属 GPUI 视图：移除前若焦点在实况视频视图内则归还给它。
+    gpui: usize,
     hidden: bool,
     frame_state: FrameApplyState,
     layer_generation: u64,
@@ -144,6 +146,7 @@ impl Host {
             observed_item: ptr::null_mut(),
             observer_block: None,
             parent: 0,
+            gpui: 0,
             hidden: true,
             frame_state: FrameApplyState::default(),
             layer_generation: 0,
@@ -366,6 +369,7 @@ impl Host {
                     let _: () = msg_send![parent, addSubview: view positioned: NS_SUBVIEW_POSITIONED_ABOVE relativeTo: gpui];
                 }
                 self.parent = parent as usize;
+                self.gpui = gpui as usize;
                 self.frame_state.reset();
             }
             return Some(view);
@@ -385,6 +389,7 @@ impl Host {
         };
         self.view = Some(view);
         self.parent = parent as usize;
+        self.gpui = gpui as usize;
         self.hidden = true;
         self.frame_state.reset();
         Some(view)
@@ -442,6 +447,7 @@ impl Drop for Host {
         self.teardown_player();
         if let Some(view) = self.view.take() {
             unsafe {
+                crate::platform::give_up_focus_from_view(view, self.gpui as *mut Object);
                 let _: () = msg_send![view, removeFromSuperview];
                 let _: () = msg_send![view, release];
             }
@@ -478,6 +484,10 @@ fn video_view_class() -> Option<&'static Class> {
                 sel!(hitTest:),
                 hit_test as extern "C" fn(&Object, Sel, NSPoint) -> *mut Object,
             );
+            decl.add_method(
+                sel!(acceptsFirstResponder),
+                accepts_first_responder as extern "C" fn(&Object, Sel) -> objc::runtime::BOOL,
+            );
         }
         Some(decl.register())
     })
@@ -486,6 +496,11 @@ fn video_view_class() -> Option<&'static Class> {
 /// 鼠标事件原样穿透给 GPUI（缩放/拖拽/切图/关闭按钮继续生效）。
 extern "C" fn hit_test(_: &Object, _: Sel, _: NSPoint) -> *mut Object {
     ptr::null_mut()
+}
+
+/// 纯展示实况视频视图绝不接收键盘焦点，避免抢占 GPUI 文本输入。
+extern "C" fn accepts_first_responder(_: &Object, _: Sel) -> objc::runtime::BOOL {
+    NO
 }
 
 /// 供 AppView / 对照窗持有的本地实况视频宿主。

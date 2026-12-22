@@ -3269,7 +3269,6 @@ fn video_ready_signal_required_for_controls_and_invalidated_on_page_change() {
             size: (640.0, 360.0),
             scale: 1.0,
             clip_rects: None,
-            release_focus: false,
         }
     }
     let ready_msg = |generation: u64| {
