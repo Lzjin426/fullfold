@@ -6,15 +6,40 @@
  */
 import { t } from './i18n';
 import { unsplashPageKind } from './sites/unsplashUrl';
+import { githubPageKind } from './sites/githubUrl';
+import { isWechatUrl } from './sites/wechatUrl';
 
-export type InlineSite = 'x' | 'unsplash' | 'xiaohongshu';
+export type InlineSite =
+  | 'x'
+  | 'unsplash'
+  | 'xiaohongshu'
+  | 'github'
+  | 'pinterest'
+  | 'bilibili'
+  | 'wechat'
+  | 'zhihu';
 export type InlineCaptureKind =
   | 'x-tweet'
   | 'unsplash-photo'
   | 'unsplash-card'
   | 'xhs-note'
-  | 'xhs-card';
-export type InlineButtonVariant = 'x-action' | 'corner' | 'detail' | 'xhs-toolbar';
+  | 'xhs-card'
+  | 'github-repo'
+  | 'github-issue'
+  | 'pinterest-pin'
+  | 'pinterest-card'
+  | 'bili-video'
+  | 'wechat-article'
+  | 'zhihu-article';
+export type InlineButtonVariant =
+  | 'x-action'
+  | 'corner'
+  | 'detail'
+  | 'xhs-toolbar'
+  | 'github-action'
+  | 'bili-action'
+  | 'wechat-meta'
+  | 'zhihu-action';
 export type InlineButtonState = 'idle' | 'busy' | 'saved';
 export type InlineTheme = 'light' | 'dim' | 'black' | 'dark';
 
@@ -26,11 +51,25 @@ export const INLINE_BRAND_CREASE_D =
 /** 轻加载态旋转弧线（与原型 wait 图标同路径）。 */
 export const INLINE_SPINNER_D = 'M21 12a9 9 0 1 1-9-9';
 
-export const INLINE_SITE_ORDER: readonly InlineSite[] = ['x', 'unsplash', 'xiaohongshu'];
+export const INLINE_SITE_ORDER: readonly InlineSite[] = [
+  'x',
+  'unsplash',
+  'xiaohongshu',
+  'github',
+  'pinterest',
+  'bilibili',
+  'wechat',
+  'zhihu',
+];
 
 export function inlineSiteOfKind(kind: InlineCaptureKind): InlineSite {
   if (kind === 'x-tweet') return 'x';
   if (kind === 'unsplash-photo' || kind === 'unsplash-card') return 'unsplash';
+  if (kind === 'github-repo' || kind === 'github-issue') return 'github';
+  if (kind === 'pinterest-pin' || kind === 'pinterest-card') return 'pinterest';
+  if (kind === 'bili-video') return 'bilibili';
+  if (kind === 'wechat-article') return 'wechat';
+  if (kind === 'zhihu-article') return 'zhihu';
   return 'xiaohongshu';
 }
 
@@ -41,6 +80,11 @@ export function isInlineKindForSite(kind: InlineCaptureKind, site: InlineSite): 
 export function inlineVariantFor(site: InlineSite, kind: InlineCaptureKind): InlineButtonVariant {
   if (site === 'x') return 'x-action';
   if (site === 'unsplash') return kind === 'unsplash-card' ? 'corner' : 'detail';
+  if (site === 'github') return 'github-action';
+  if (site === 'pinterest') return 'corner';
+  if (site === 'bilibili') return 'bili-action';
+  if (site === 'wechat') return 'wechat-meta';
+  if (site === 'zhihu') return 'zhihu-action';
   return kind === 'xhs-card' ? 'corner' : 'xhs-toolbar';
 }
 
@@ -48,7 +92,23 @@ function isXHost(hostname: string): boolean {
   return /^(?:www\.|mobile\.|pro\.)?(?:x|twitter)\.com$/i.test(hostname);
 }
 
-/** 三站 URL 识别（与站点适配器同口径，但保持 content script 轻量无需引入提取模块）。 */
+/** 轻量知乎内容页判定：与 zhihu.ts 的 zhihuPageKind 同口径，避免 content 包拖入提取器。 */
+function isZhihuInlineContentUrl(u: URL): boolean {
+  const host = u.hostname.toLowerCase();
+  if (host === 'zhuanlan.zhihu.com') return /^\/p\/\d+/.test(u.pathname);
+  if (host !== 'www.zhihu.com') return false;
+  return /^\/question\/\d+/.test(u.pathname);
+}
+
+/** 轻量 B 站视频页判定：只认 /video/BV* 或 /video/av*，专栏/动态/番剧不注入。 */
+function isBilibiliVideoUrl(u: URL): boolean {
+  return (
+    /(?:^|\.)bilibili\.com$/i.test(u.hostname) &&
+    /^\/video\/(?:BV[0-9A-Za-z]+|av\d+)/i.test(u.pathname)
+  );
+}
+
+/** 全站 URL 识别（与站点适配器同口径，但保持 content script 轻量无需引入提取模块）。 */
 export function detectInlineSite(url: string): InlineSite | null {
   try {
     const u = new URL(url);
@@ -57,6 +117,11 @@ export function detectInlineSite(url: string): InlineSite | null {
       return unsplashPageKind(url) ? 'unsplash' : null;
     }
     if (/(^|\.)xiaohongshu\.com$/i.test(u.hostname)) return 'xiaohongshu';
+    if (githubPageKind(url)) return 'github';
+    if (/(^|\.)pinterest\.[a-z]{2,3}(?:\.[a-z]{2})?$/i.test(u.hostname)) return 'pinterest';
+    if (isBilibiliVideoUrl(u)) return 'bilibili';
+    if (isWechatUrl(url)) return 'wechat';
+    if (isZhihuInlineContentUrl(u)) return 'zhihu';
   } catch {
     // 非法 URL 不属于任何站点。
   }
@@ -99,20 +164,27 @@ export function inlineButtonLabel(
   if (state === 'saved') return t('已保存到 Fullfold');
   if (state === 'busy') return t('正在保存到 Fullfold…');
   if (site === 'x') return t('剪藏到 Fullfold');
-  if (site === 'unsplash') return t('保存原图到 Fullfold');
+  if (site === 'unsplash' || site === 'pinterest') return t('保存原图到 Fullfold');
+  if (site === 'github') {
+    return kind === 'github-repo' ? t('剪藏仓库到 Fullfold') : t('剪藏 Issue 到 Fullfold');
+  }
+  if (site === 'bilibili') return t('剪藏视频到 Fullfold');
+  if (site === 'wechat') return t('剪藏公众号文章到 Fullfold');
+  if (site === 'zhihu') return t('剪藏知乎内容到 Fullfold');
   return kind === 'xhs-card' ? t('剪藏笔记到 Fullfold') : t('剪藏到 Fullfold');
 }
 
-/** 详情页按钮可见文字（与原型 `.tools .save` 的「收原图 / 已保存」一致）。 */
-export function inlineButtonTextLabel(state: InlineButtonState): string {
+/** 详情页按钮可见文字（与原型 `.tools .save` 的「收原图 / 已保存」一致；B 站操作栏显示「剪藏」）。 */
+export function inlineButtonTextLabel(state: InlineButtonState, variant?: InlineButtonVariant): string {
   if (state === 'saved') return t('已保存');
   if (state === 'busy') return t('保存中…');
+  if (variant === 'bili-action') return t('剪藏');
   return t('收原图');
 }
 
-/** 只有 Unsplash 详情页的横向胶囊按钮显示文字标签（悬停角标/操作栏图标仅图标）。 */
+/** 只有横向胶囊按钮（Unsplash 详情 / B 站操作栏）显示文字标签，悬停角标与图标按钮仅图标。 */
 export function inlineVariantShowsLabel(variant: InlineButtonVariant): boolean {
-  return variant === 'detail';
+  return variant === 'detail' || variant === 'bili-action';
 }
 
 function parseRgb(raw: string): { r: number; g: number; b: number; a: number } | null {
@@ -245,7 +317,7 @@ export function xTweetDomKey(article: Element, baseUrl: string): string {
 /** Unsplash / 小红书卡片 key：优先作品/笔记链接，缺失时退化为主图 + 标题。 */
 export function cardDomKey(card: Element, baseUrl: string): string {
   const anchor = card.querySelector(
-    'a[href*="/photos/"], a[href*="/explore/"], a[href*="/discovery/item/"], a[href*="/user/profile/"]',
+    'a[href*="/photos/"], a[href*="/pin/"], a[href*="/explore/"], a[href*="/discovery/item/"], a[href*="/user/profile/"]',
   );
   const raw = anchor?.getAttribute('href');
   if (raw) {
