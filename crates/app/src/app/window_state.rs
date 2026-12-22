@@ -293,10 +293,9 @@ impl AppView {
         // 条件是单一状态：切空间一并清空（芯片条随之消失，不会出现不可清除的空列表）。
         self.navigation.conds.clear();
         // 两个空间都回到各自的偏好状态；切空间不写偏好。
-        self.chrome.inspector_state.switch_space(next);
-        self.chrome
-            .inspector_spring
-            .set(self.chrome.inspector_state.target_width());
+        // 首帧用目标空间的分栏宽度排版，避免网格在检查器展开途中重新分列。
+        let inspector_limit = self.inspector_limit();
+        self.chrome.switch_space(next, inspector_limit);
         // 同步换数据：只恢复新空间自己的上次列表（键不一致就为空），
         // 首帧绝不把上一空间 Clips 卡片画进 Gallery 行；后台 Query 到达后再 diff 合并。
         let next_query_key = {
