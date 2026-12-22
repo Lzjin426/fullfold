@@ -17,8 +17,9 @@ use crate::api::{
     ItemId, ItemKind, ItemStatus, ItemVideo, LibraryInfo, Page, Patch, QuietApplyOutcome,
     QuietDoc, QuietExport, QuietLinkedItem, QuietMarkdownExport, QuietNoteReport,
     QuietVersion, Result, ScopeFilter, SearchGroups, Sort, TagCount,
-    normalize_folder_color,
+    normalize_folder_color, normalize_tag_color, normalize_tag_name,
 };
+use crate::icon_style::{IconSpec, normalize_icon_spec, sanitize_icon_spec};
 use crate::article;
 use crate::capture;
 use crate::index::{self, Index, IndexedRow};
@@ -1711,8 +1712,15 @@ impl Backend for Fullfold {
                 out.push(TagCount {
                     name: saved,
                     count: 0,
+                    icon: None,
+                    color: None,
                 });
             }
+        }
+        for tag in &mut out {
+            let (icon, color) = library.effective_tag_style(&tag.name);
+            tag.icon = icon;
+            tag.color = color;
         }
         out.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
         Ok(out)
@@ -1747,6 +1755,22 @@ impl Backend for Fullfold {
         self.update_library(&guard.disk, |seen, next| {
             if check_tag_membership(seen, next, scope, &normalized, false)? {
                 next.tags_mut_for_scope(scope).retain(|tag| tag != &normalized);
+            }
+            // 删除保留墓碑：标签不再出现在任何空间的已存标签列表时，给已有样式打墓碑而非物理删除。
+            let still_saved = next
+                .clip_tags
+                .iter()
+                .chain(next.gallery_tags.iter())
+                .any(|tag| tag == &normalized);
+            if !still_saved
+                && let Some(record) = next.tag_styles.get_mut(&normalized)
+                && record.deleted_at.is_none()
+            {
+                let now = now_ms();
+                record.deleted_at = Some(now);
+                record.updated_at = Some(now);
+                record.icon = None;
+                record.color = None;
             }
             Ok(())
         })?;
@@ -1799,6 +1823,9 @@ impl Backend for Fullfold {
                 parent: parent.cloned(),
                 scope: effective_scope,
                 color: None,
+                icon: None,
+                updated_at: Some(now_ms()),
+                deleted_at: None,
                 extra: Default::default(),
             };
             next.folders.push(record.clone());
@@ -1809,6 +1836,7 @@ impl Backend for Fullfold {
             name: record.name,
             parent: record.parent,
             color: record.color,
+            icon: sanitize_icon_spec(record.icon.as_ref()),
             item_count: 0,
         })
     }
@@ -1819,7 +1847,10 @@ impl Backend for Fullfold {
         let record = self.update_library(&guard.disk, |seen, next| {
             check_folder_field(seen, next, id, |record| &record.name, &name)?;
             let record = next.folder_mut(id).expect("刚刚确认文件夹存在");
-            record.name = name;
+            if record.name != name {
+                record.name = name;
+                record.updated_at = Some(now_ms());
+            }
             Ok(record.clone())
         })?;
         Ok(Folder {
@@ -1827,6 +1858,7 @@ impl Backend for Fullfold {
             name: record.name,
             parent: record.parent,
             color: record.color,
+            icon: sanitize_icon_spec(record.icon.as_ref()),
             item_count: self.folder_count(id)?,
         })
     }
@@ -1837,7 +1869,10 @@ impl Backend for Fullfold {
         let record = self.update_library(&guard.disk, |seen, next| {
             check_folder_field(seen, next, id, |record| &record.color, &color)?;
             let record = next.folder_mut(id).expect("刚刚确认文件夹存在");
-            record.color = color;
+            if record.color != color {
+                record.color = color;
+                record.updated_at = Some(now_ms());
+            }
             Ok(record.clone())
         })?;
         Ok(Folder {
@@ -1845,7 +1880,75 @@ impl Backend for Fullfold {
             name: record.name,
             parent: record.parent,
             color: record.color,
+            icon: sanitize_icon_spec(record.icon.as_ref()),
             item_count: self.folder_count(id)?,
+        })
+    }
+
+    fn set_folder_style(
+        &self,
+        id: &FolderId,
+        icon: Option<&IconSpec>,
+        color: Option<&str>,
+    ) -> Result<Folder> {
+        let guard = self.write_guard()?;
+        let icon = normalize_icon_spec(icon)?;
+        let color = normalize_folder_color(color)?;
+        let record = self.update_library(&guard.disk, |seen, next| {
+            check_folder_field(seen, next, id, |record| &record.icon, &icon)?;
+            check_folder_field(seen, next, id, |record| &record.color, &color)?;
+            let record = next.folder_mut(id).expect("刚刚确认文件夹存在");
+            if record.icon != icon || record.color != color {
+                record.icon = icon;
+                record.color = color;
+                record.updated_at = Some(now_ms());
+            }
+            Ok(record.clone())
+        })?;
+        Ok(Folder {
+            id: record.id,
+            name: record.name,
+            parent: record.parent,
+            color: record.color,
+            icon: sanitize_icon_spec(record.icon.as_ref()),
+            item_count: self.folder_count(id)?,
+        })
+    }
+
+    fn set_tag_style(
+        &self,
+        name: &str,
+        _scope: ScopeFilter,
+        icon: Option<&IconSpec>,
+        color: Option<&str>,
+    ) -> Result<()> {
+        let guard = self.write_guard()?;
+        let normalized = normalize_tag_name(name)
+            .ok_or_else(|| CoreError::Unsupported("标签名不能为空".to_string()))?;
+        let icon = normalize_icon_spec(icon)?;
+        let color = normalize_tag_color(color)?;
+        self.update_library(&guard.disk, |_, next| {
+            let current = next.tag_styles.get(&normalized).cloned();
+            match &current {
+                None if icon.is_none() && color.is_none() => return Ok(()),
+                Some(record)
+                    if record.icon == icon
+                        && record.color == color
+                        && record.deleted_at.is_none() =>
+                {
+                    return Ok(());
+                }
+                _ => {}
+            }
+            let record = next.tag_styles.entry(normalized).or_default();
+            if record.id.is_none() {
+                record.id = Some(new_id("tag"));
+            }
+            record.icon = icon;
+            record.color = color;
+            record.deleted_at = None;
+            record.updated_at = Some(now_ms());
+            Ok(())
         })
     }
 
@@ -1917,7 +2020,10 @@ impl Backend for Fullfold {
                 }
             }
             let record = next.folder_mut(id).expect("刚刚确认文件夹存在");
-            record.parent = new_parent;
+            if record.parent != new_parent {
+                record.parent = new_parent;
+                record.updated_at = Some(now_ms());
+            }
             Ok(record.clone())
         })?;
         Ok(Folder {
@@ -1925,6 +2031,7 @@ impl Backend for Fullfold {
             name: record.name,
             parent: record.parent,
             color: record.color,
+            icon: sanitize_icon_spec(record.icon.as_ref()),
             item_count: self.folder_count(id)?,
         })
     }

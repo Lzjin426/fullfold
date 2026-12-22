@@ -96,6 +96,7 @@ struct DemoData {
     /// 已本地化的离线快照伪路径；网页端没有内嵌 WebView 时退回浏览器新标签页。
     snapshots: HashMap<ItemId, PathBuf>,
     extra_tags: [Vec<String>; 2],
+    tag_styles: std::collections::BTreeMap<String, (Option<IconSpec>, Option<String>)>,
     next_folder: u64,
     /// 这份内存数据对应的界面语言；与 `i18n::lang()` 不一致时惰性重建。
     lang: Lang,
@@ -238,6 +239,7 @@ impl DemoBackend {
 }
 
 mod backend;
+mod style;
 mod storage_ops;
 mod builtin;
 mod builtin_en;
@@ -255,4 +257,10 @@ pub(crate) fn is_demo_asset_path(path: &Path) -> bool {
         || raw.starts_with("demo-assets\\")
         || raw.starts_with("http://")
         || raw.starts_with("https://")
+}
+
+/// 标签计数附带已保存的自定义图标与颜色（演示库内存样式表）。
+pub(super) fn demo_tag_count_with_style(data: &DemoData, name: String, count: usize) -> TagCount {
+    let (icon, color) = data.tag_styles.get(&name).cloned().unwrap_or((None, None));
+    TagCount { name, count, icon, color }
 }

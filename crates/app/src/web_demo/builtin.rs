@@ -707,6 +707,7 @@ fn build_folders(lang: Lang) -> Vec<DemoFolder> {
                 name: if lang == Lang::En { *name_en } else { *name_zh }.to_string(),
                 parent: parent.map(str::to_string),
                 color: None,
+                icon: None,
                 item_count: 0,
             },
             scope: *scope,
@@ -727,6 +728,7 @@ pub(super) fn build_data(now: i64, base: &str, lang: Lang) -> super::DemoData {
         thumb_files: HashMap::new(),
         snapshots: HashMap::new(),
         extra_tags: [Vec::new(), Vec::new()],
+        tag_styles: Default::default(),
         next_folder: 7,
         lang,
     }

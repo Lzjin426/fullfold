@@ -163,6 +163,7 @@ impl Render for AppView {
                 || self.modal.dialog.is_some()
                 || self.navigation.search_panel.is_some()
                 || self.navigation.inspector_popover.is_some()
+                || self.navigation.icon_picker.is_some()
                 || self.interaction.editing.is_some()
                 || self.interaction.tag_picker_open
                 || self.interaction.folder_picker_open
@@ -234,6 +235,7 @@ impl Render for AppView {
             self.render_inspector_popover(window, cx)
         };
         let ctx_menu = self.render_context_menu(window, cx);
+        let icon_picker = self.render_icon_picker(window, cx);
         let overlay = self.render_overlay(window, cx);
         let snapshot_image = self.render_image_preview(window, cx);
         let reader = self.render_reader(window, cx);
@@ -568,6 +570,7 @@ impl Render for AppView {
             .children(overlay)
             .children(snapshot_image)
             .children(ctx_menu)
+            .children(icon_picker)
             .children(reader)
             .children(settings_dlg)
             .children(quiet_dlg)

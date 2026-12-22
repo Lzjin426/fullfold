@@ -1283,6 +1283,8 @@ impl Index {
             Ok(TagCount {
                 name: row.get(0)?,
                 count: row.get::<_, i64>(1)? as usize,
+                icon: None,
+                color: None,
             })
         })?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)

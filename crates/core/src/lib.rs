@@ -9,6 +9,7 @@
 #![deny(missing_docs)]
 
 mod api;
+pub mod icon_style;
 pub mod color;
 pub mod config;
 pub mod highlight;
@@ -24,6 +25,7 @@ pub mod thumb_names;
 pub mod telemetry;
 
 pub use api::*;
+pub use icon_style::*;
 pub use template::*;
 
 /// 开发版测试样例播种（FULLFOLD_DEV_EDITION=1 编译期启用，正式版完全剔除）。

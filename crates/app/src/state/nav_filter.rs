@@ -106,6 +106,8 @@ pub(crate) struct NavFilterState {
     pub(crate) inline_folder: Option<crate::ui::sidebar::folder_edit::InlineFolderEdit>,
     /// 信息栏局部锚定弹层（场景 20/64 标签编辑、场景 13 已选列表）。
     pub(crate) inspector_popover: Option<crate::ui::inspector::popovers::InspectorPopover>,
+    /// 侧栏文件夹 / 标签图标选择浮层（方案 A 紧凑锚定浮层）。
+    pub(crate) icon_picker: Option<crate::state::icon_picker::IconPickerState>,
     /// 阅读排版按钮最近一次点击的窗口横坐标，用于 `render_typography_popover` 真实锚定。
     pub(crate) typo_anchor_x: Option<f32>,
     /// 阅读顶栏「排版 / 更多」按钮右缘到阅读面板右缘的偏移（与 `ReaderHeaderPlan`
@@ -168,6 +170,7 @@ impl NavFilterState {
         self.context_menu_parent = None;
         self.context_menu_focus_restore = false;
         self.inspector_popover = None;
+        self.icon_picker = None;
         self.inline_folder = None;
     }
 
@@ -192,6 +195,7 @@ impl NavFilterState {
         self.panel_move_pending = None;
         self.inline_folder = None;
         self.inspector_popover = None;
+        self.icon_picker = None;
         self.typo_anchor_x = None;
         self.reader_typo_right_inset = 0.0;
         self.reader_more_right_inset = 0.0;

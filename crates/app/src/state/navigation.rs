@@ -63,9 +63,13 @@ impl AppSpace {
     }
 }
 
-/// 落盘失败后的补偿任务：改色是唯一先改 UI 再写盘的操作，失败时必须重拉文件夹校正乐观值。
+/// 落盘失败后的补偿任务：改色/改图标是仅有的先改 UI 再写盘的操作，失败时必须重拉校正乐观值。
 pub(crate) fn folder_resync_job_after_failure(what: &str, scope: ScopeFilter) -> Option<Job> {
-    (what == "set_folder_color").then_some(Job::Folders(Some(scope)))
+    match what {
+        "set_folder_color" | "set_folder_style" => Some(Job::Folders(Some(scope))),
+        "set_tag_style" => Some(Job::Tags(Some(scope))),
+        _ => None,
+    }
 }
 
 /// 文件夹图标色：优先自定义色，找不到文件夹时按 id 哈希回退。
@@ -184,6 +188,7 @@ mod scroll_key_tests {
             name: id.into(),
             parent: None,
             color: None,
+            icon: None,
             item_count: 0,
         }
     }

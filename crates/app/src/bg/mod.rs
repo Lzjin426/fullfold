@@ -235,6 +235,9 @@ impl Worker {
             | Job::ExternalTagCounts { .. }) => self.run_external_search_ops(job),
             job @ Job::RenameFolder { .. } => self.run_library_ops(job),
             job @ Job::SetFolderColor { .. } => self.run_library_ops(job),
+            job @ (Job::SetFolderStyle { .. } | Job::SetTagStyle { .. }) => {
+                self.run_library_ops(job)
+            }
             job @ Job::DeleteFolder(..) => self.run_library_ops(job),
             job @ Job::DeleteEmptyFolder { .. } => self.run_library_ops(job),
             job @ Job::PatchTagBatch { .. } => self.run_library_ops(job),

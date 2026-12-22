@@ -72,6 +72,17 @@ impl AppView {
             crate::platform::caps(),
             &self.settings.shortcut_overrides,
         );
+        if self.navigation.icon_picker.is_some()
+            && key == "tab"
+            && !mods.platform
+            && !mods.control
+            && !mods.alt
+            && !self.any_input_composing(cx)
+        {
+            self.cycle_icon_picker_focus(window, cx, mods.shift);
+            cx.stop_propagation();
+            return true;
+        }
         if (self.navigation.popup.is_some() || self.navigation.context_menu.is_some())
             && !self.quiet_gallery_active()
             && key == "tab"

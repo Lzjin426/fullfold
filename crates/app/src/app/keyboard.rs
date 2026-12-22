@@ -444,6 +444,12 @@ impl AppView {
             }
         }
 
+        // 0.68 侧栏文件夹 / 标签图标浮层：顶层浮层，Esc 收起并还焦，其余键不穿透。
+        if self.navigation.icon_picker.is_some() {
+            self.handle_icon_picker_key(key, mods, ev, window, cx);
+            return;
+        }
+
         // 0.7 弹出菜单 / 右键菜单 / 筛选调色板：顶层浮层吞掉全部修饰键与后台命令。
         if self.navigation.popup.is_some()
             || self.navigation.context_menu.is_some()

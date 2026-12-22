@@ -211,6 +211,11 @@ impl AppView {
                 return true;
             }
         }
+        if let Some(picker) = &self.navigation.icon_picker {
+            if picker.search.read(cx).is_composing() || picker.custom.read(cx).is_composing() {
+                return true;
+            }
+        }
         if let Some((input, _)) = &self.navigation.filter_picker.hex_input {
             if input.read(cx).is_composing() {
                 return true;
