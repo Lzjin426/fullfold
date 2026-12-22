@@ -30,7 +30,6 @@ impl AppView {
         let key = format!("tile:{id}");
         let selected = self.collection.selection.iter().any(|s| s == &id);
         let hover = self.hover_value(&key);
-        let fade = self.card_fade(&id);
 
         // 安全读取色板（修复全透明 PNG 色板为空时直接 Panic 的致命 Bug）
         let base = item
@@ -60,6 +59,7 @@ impl AppView {
         if let Some(path) = &thumb {
             self.note_gallery_thumb_path(path);
         }
+        let fade = self.card_fade(&id, thumb.is_some());
         let drag_payload = if item.origin.is_some() {
             DragItems { ids: Vec::new() }
         } else {
@@ -453,6 +453,7 @@ impl AppView {
         if let Some(path) = &thumb {
             self.note_gallery_thumb_path(path);
         }
+        let fade = self.card_fade(&id, thumb.is_some());
         let drag_payload = if item.origin.is_some() {
             DragItems { ids: Vec::new() }
         } else {

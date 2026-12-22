@@ -175,10 +175,12 @@ impl AppView {
                                     self.collection.sel_items.clear();
                                 }
                             }
-                            // 同 id 同布局的刷新不重建行；只有列表结构变化或滚动恢复等待本批查询落地才重置布局。
-                            let restore_due = self.collection.scroll_restore_due(generation);
-                            if list_change == crate::state::collection::ListChange::Relayout
-                                || restore_due
+                            // 同 id 同布局的刷新不重建行；只有列表结构变化或滚动恢复仍未消费才重置布局。
+                            // 偏移已就位（如空间快照命中首帧已恢复）时，即使 Query 回包为
+                            // Unchanged 也绝不二次重建整表。
+                            if self
+                                .collection
+                                .query_needs_layout_reset(generation, list_change)
                             {
                                 self.collection.layout_sig = (255, 0, 0, 0, false);
                             }
@@ -262,7 +264,7 @@ impl AppView {
                                                 ov.item_id = Some(id.clone());
                                             }
                                         } else {
-                                            self.open_preview(ix);
+                                            self.open_preview(ix, cx);
                                             if let Some(ov) = &mut self.modal.overlay {
                                                 ov.mode = mode;
                                                 ov.item_id = Some(id.clone());
@@ -280,7 +282,7 @@ impl AppView {
                                         }
                                     }
                                     None => {
-                                        self.dismiss_preview_immediately();
+                                        self.dismiss_preview_immediately(cx);
                                         self.collection.selection.clear();
                                         self.collection.anchor_ix = None;
                                         self.collection.sel_item = None;

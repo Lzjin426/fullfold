@@ -63,10 +63,12 @@ impl AppView {
     }
 
     /// 为新 (空间, 导航) 准备滚动恢复点：新列表落地后由 `sync_layout` 消费。
+    /// 同时清掉上一次查询等待臂，由调用方按是否命中空间快照决定是否重新等待。
     pub(crate) fn prepare_scroll_restore(&mut self) {
         let key = (self.space, nav_scroll_key(&self.navigation.nav));
         self.collection.pending_scroll_restore =
             Some(self.collection.scroll_memory.get(&key).copied().unwrap_or(0.0));
+        self.collection.scroll_restore_query_gen = None;
     }
 
     pub(crate) fn sync_layout(&mut self) {
@@ -119,20 +121,11 @@ impl AppView {
             self.collection.avail_w = avail;
             self.collection.tile_w = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).max(110.0);
             self.rebuild_rows();
-            if self.collection.reset_scroll_pending {
-                if self.collection.scroll_restore_ready() {
-                    // 直接归零，绝不走 `scroll_to_item(Top)`：首帧 0×0 视口会把
-                    // Top 算成 Nearest 并留下 -800 的永久偏移（网页 iframe 尤甚）。
-                    let offset = reset_offset(self.collection.pending_scroll_restore.take());
-                    self.collection.list_handle.set_offset(offset);
-                    self.collection.reset_scroll_pending = false;
-                    self.collection.scroll_restore_query_gen = None;
-                } else {
-                    // 新空间 Query 尚未落地：先停在顶部占位，不消费待恢复位置，
-                    // 避免在旧 rows 上夹取/跳动；查询落地重建 rows 后再恢复。
-                    self.collection.list_handle.set_offset(reset_offset(None));
-                }
-            }
+            // 空间快照命中时首帧直接落到保存偏移，绝不先回顶闪画顶部行；
+            // 直接归零，绝不走 `scroll_to_item(Top)`：首帧 0×0 视口会把
+            // Top 算成 Nearest 并留下 -800 的永久偏移（网页 iframe 尤甚）。
+            // 新空间 Query 尚未落地时 offset 为 0 占位，不消费待恢复位置。
+            self.collection.apply_layout_rebuild_scroll_offset();
         }
     }
 
@@ -142,8 +135,9 @@ impl AppView {
     }
 
     pub(crate) fn rebuild_rows(&mut self) {
-        // 记录本次布局所依据的不可变 items 快照；之后原地改写 items 不会污染 diff 基线。
-        self.collection.layout_items = self.collection.items.clone();
+        // 记录本次布局所依据的紧凑布局快照；不再共享 items Rc，原地已读/补丁零深拷贝。
+        self.collection.layout_items =
+            crate::state::collection::layout_snapshot(&self.collection.items);
         let n = self.collection.items.len();
         let gap = GRID_GAP;
         let top_h = TOP_SAFE_H + self.top_banner_extra();

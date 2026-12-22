@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use crate::api::{ItemKind, ItemSummary};
 use crate::state::collection::{
-    CollectionState, ListChange, apply_list_update, diff_items_rc, list_change,
+    CollectionState, ListChange, apply_list_update, diff_items_rc, layout_snapshot, list_change,
 };
 
 fn summary(id: &str, kind: ItemKind) -> ItemSummary {
@@ -139,7 +139,8 @@ fn layout_diff_uses_last_rebuilt_snapshot_despite_in_place_item_mutation() {
     // 随后 Query 回包带来相同的新宽高；diff 必须对照上次 rebuild_rows 的不可变快照判定
     // Relayout，而不是对照已被原地改写的 collection.items 误判为 Unchanged/ContentOnly。
     let old_item = summary("cap_video", ItemKind::Video);
-    let basis = Rc::new(vec![old_item.clone()]);
+    let basis = layout_snapshot(&[old_item.clone()]);
+    let old_full = Rc::new(vec![old_item.clone()]);
     let mut mutated = old_item;
     mutated.width = 1920;
     mutated.height = 1080;
@@ -158,21 +159,22 @@ fn layout_diff_uses_last_rebuilt_snapshot_despite_in_place_item_mutation() {
     assert!(Rc::ptr_eq(&display, &live), "展示内容与 live 一致时仍复用旧 Rc");
 
     // 首帧布局重建后快照更新为新尺寸；后续同 id 无变化回包复用 Rc 且不重建行。
-    let rebuilt_basis = display.clone();
+    let rebuilt_basis = layout_snapshot(&display);
+    let rebuilt_full = display.clone();
     let same = (*display).clone();
     let (display2, change2) =
         apply_list_update(&display, &rebuilt_basis, same, crate::AppSpace::Gallery);
     assert_eq!(change2, ListChange::Unchanged);
     assert!(Rc::ptr_eq(&display2, &display));
-    assert!(Rc::ptr_eq(&display2, &rebuilt_basis));
+    assert!(Rc::ptr_eq(&display2, &rebuilt_full));
 
     // 对照旧基线直接比较也会识别宽高变化；同内容仍为 Unchanged。
     assert_eq!(
-        list_change(&basis, &display2, crate::AppSpace::Gallery),
+        list_change(&old_full, &display2, crate::AppSpace::Gallery),
         ListChange::Relayout
     );
     assert_eq!(
-        list_change(&rebuilt_basis, &display2, crate::AppSpace::Gallery),
+        list_change(&rebuilt_full, &display2, crate::AppSpace::Gallery),
         ListChange::Unchanged
     );
 }
