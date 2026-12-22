@@ -20,6 +20,7 @@ mod dict_reader;
 mod dict_settings;
 mod dict_sidebar;
 mod dict_shell;
+mod dict_video_manager;
 mod dict_whats_new;
 
 /// 生效语言。`ZhCn` 为默认（探测失败也回退简体中文）。
@@ -51,6 +52,7 @@ const TABLES: &[&[(&str, &str)]] = &[
     dict_settings::ENTRIES,
     dict_sidebar::ENTRIES,
     dict_shell::ENTRIES,
+    dict_video_manager::ENTRIES,
     dict_whats_new::ENTRIES,
 ];
 

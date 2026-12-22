@@ -9,6 +9,7 @@ pub(crate) mod geometry;
 pub(crate) mod inline_chrome;
 pub(crate) mod labels;
 pub(crate) mod lightbox;
+pub(crate) mod offline_pill;
 pub(crate) mod orb_render;
 pub(crate) mod orb_state;
 pub(crate) mod poster;

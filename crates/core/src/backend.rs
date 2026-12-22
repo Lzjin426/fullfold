@@ -2653,6 +2653,8 @@ impl Fullfold {
                 width,
                 height,
                 bytes: bytes.len() as u64,
+                content_sha256: None,
+                content_bytes: None,
                 expected_bytes: None,
                 is_gif: false,
             }],
@@ -4392,6 +4394,8 @@ fn prepare_videos(
             width,
             height,
             bytes: 0,
+            content_sha256: None,
+            content_bytes: None,
             expected_bytes: payload.expected_bytes,
             is_gif: payload.is_gif,
         });
@@ -4667,6 +4671,8 @@ fn attach_video_metadata(
                 width: payload.width.unwrap_or(0),
                 height: payload.height.unwrap_or(0),
                 bytes: 0,
+                content_sha256: None,
+                content_bytes: None,
                 expected_bytes: payload.expected_bytes,
                 is_gif: payload.is_gif,
             })

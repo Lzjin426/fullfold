@@ -352,16 +352,13 @@ impl AppView {
                             if item.kind == ItemKind::Video {
                                 let remaining: u64 = item.videos.iter().map(|v| v.bytes).sum();
                                 item.bytes = remaining;
-                                if !any_left_in_clip {
-                                    item.sha256.clear();
-                                }
+                                // 内容身份（item.sha256 / videos[].content_sha256 / content_bytes）释放时永不清空。
                                 clip_remaining_bytes = Some(remaining);
                             }
                         } else {
                             item.video_file = None;
                             if item.kind == ItemKind::Video {
                                 item.bytes = 0;
-                                item.sha256.clear();
                                 clip_remaining_bytes = Some(0);
                             }
                         }
@@ -461,7 +458,8 @@ impl AppView {
                 if !notice.duplicate {
                     crate::telemetry::increment("clip_save");
                 }
-                let auto_download = notice.auto_download;
+                let auto_download =
+                    notice.auto_download || self.settings.video_auto_download_on_clip;
                 let intake_id = notice.id.clone();
                 let suffix = notice
                     .expected_bytes

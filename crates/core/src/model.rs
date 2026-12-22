@@ -476,6 +476,8 @@ pub(crate) fn effective_videos(item: &ItemJson, video_json_present: bool) -> Vec
         width: item.width,
         height: item.height,
         bytes: item.bytes,
+        content_sha256: None,
+        content_bytes: None,
         expected_bytes: item.expected_bytes,
         is_gif: false,
     }]

@@ -570,16 +570,18 @@ fn render_video_block(
         let avid = vid.clone();
         let ready_file_for_fallback = snap.ready_file.clone();
         let stage_group: SharedString = format!("rv:grp:{aid}:{avid}").into();
-        let circle_btn = div()
-            .w(px(46.)).h(px(46.)).rounded(px(23.))
-            .bg(hsla(0., 0., 0., 0.53)).border_1().border_color(hsla(0., 0., 1., 0.20))
-            .group_hover(stage_group.clone(), |s| s.bg(hsla(0., 0., 0., 0.74)))
-            .flex().items_center().justify_center()
-            .child(if ready {
-                div().pl(px(2.)).child(icon_el(IconName::Play, 23., hsla(0., 0., 1., 0.96)))
-            } else {
-                div().child(icon_el(IconName::Download, 21., hsla(0., 0., 1., 0.96)))
-            });
+        let circle_btn = if ready {
+            div()
+                .w(px(46.)).h(px(46.)).rounded(px(23.))
+                .bg(hsla(0., 0., 0., 0.53)).border_1().border_color(hsla(0., 0., 1., 0.20))
+                .group_hover(stage_group.clone(), |s| s.bg(hsla(0., 0., 0., 0.74)))
+                .flex().items_center().justify_center()
+                .child(div().pl(px(2.)).child(icon_el(IconName::Play, 23., hsla(0., 0., 1., 0.96))))
+                .into_any_element()
+        } else {
+            // 按需下载：明确标注「离线下载」，点击才按需落盘。
+            crate::ui::video::offline_pill::render_offline_download_pill(stage_group.clone())
+        };
         let center = v_flex()
             .absolute().inset_0().items_center().justify_center().child(circle_btn);
         stage = stage

@@ -8,7 +8,9 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::api::{DiskSpaceReport, ItemKind, ItemVideo, ReleasableVideo, Result, SafeCleanOutcome};
+use crate::api::{
+    DiskSpaceReport, ItemKind, ItemVideo, OfflineVideoEntry, ReleasableVideo, Result, SafeCleanOutcome,
+};
 use crate::model::{read_item_json, ItemJson};
 use crate::storage_usage::STORAGE_USAGE_MAX_ENTRIES;
 use crate::video::{
@@ -104,6 +106,11 @@ pub fn scan(root: &Path, meta: &Path) -> DiskSpaceReport {
     scan_content_root(root, meta, &mut budget, &mut report, &mut releasable);
     scan_meta(meta, &mut budget, &mut report);
     report.releasable_videos = releasable;
+    report.offline_videos.sort_by(|left, right| {
+        left.item_id
+            .cmp(&right.item_id)
+            .then_with(|| left.video_id.cmp(&right.video_id))
+    });
     report.total_bytes = report
         .clipped_video_bytes
         .saturating_add(report.web_clip_bytes)
@@ -244,35 +251,81 @@ fn scan_item_dir(
         local_media =
             item.kind != ItemKind::Article && (non_empty(item.source_path.as_deref()) || !web_origin);
         web_clip_item = !local_media;
+        let mut entries: Vec<OfflineVideoEntry> = Vec::new();
         for slot in &slots {
-            if let Some(rel) = slot
+            let Some(rel) = slot
                 .file
                 .as_deref()
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
-            {
-                slot_files.push((rel.replace('\\', "/"), slot.clone()));
+                .map(|value| value.replace('\\', "/"))
+            else {
+                continue;
+            };
+            slot_files.push((rel.clone(), slot.clone()));
+            let Ok(meta) = std::fs::symlink_metadata(dir.join(&rel)) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                continue;
             }
-            if web_origin
-                && video_release_exclusion(dir, item, slot).is_none()
-                && let Some(rel) = slot
-                    .file
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
+            let bytes = meta.len();
+            if bytes == 0 {
+                continue;
+            }
+            let protection = video_release_exclusion(dir, item, slot);
+            let platform = if !slot.platform.trim().is_empty() {
+                slot.platform.trim().to_string()
+            } else if let Some(platform) = item
+                .platform
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
             {
-                let bytes = std::fs::symlink_metadata(dir.join(rel))
-                    .map(|m| m.len())
-                    .unwrap_or(0);
-                if bytes > 0 {
-                    releasable.push(ReleasableVideo {
-                        item_id: item.id.clone(),
-                        video_id: slot.id.clone(),
-                        bytes,
-                    });
-                }
+                platform.to_string()
+            } else if !slot.page_url.trim().is_empty() {
+                crate::video::detect_platform(&slot.page_url).unwrap_or_default()
+            } else {
+                item.source_url
+                    .as_deref()
+                    .and_then(crate::video::detect_platform)
+                    .unwrap_or_default()
+            };
+            let page_url = if !slot.page_url.trim().is_empty() {
+                slot.page_url.trim().to_string()
+            } else {
+                item.source_url.clone().unwrap_or_default()
+            };
+            let poster = slot
+                .poster
+                .clone()
+                .filter(|path| !path.trim().is_empty())
+                .or_else(|| item.cover.clone().filter(|path| !path.trim().is_empty()));
+            entries.push(OfflineVideoEntry {
+                item_id: item.id.clone(),
+                video_id: slot.id.clone(),
+                title: item.title.clone(),
+                platform,
+                page_url,
+                bytes,
+                duration_ms: if slot.duration_ms > 0 {
+                    slot.duration_ms
+                } else {
+                    item.duration_ms
+                },
+                added_at_ms: crate::util::rfc3339_to_ms(&item.added_at).unwrap_or(0),
+                poster,
+                protection,
+            });
+            if web_origin && protection.is_none() {
+                releasable.push(ReleasableVideo {
+                    item_id: item.id.clone(),
+                    video_id: slot.id.clone(),
+                    bytes,
+                });
             }
         }
+        report.offline_videos.extend(entries);
     }
     let mut partial_bytes = 0u64;
     walk_item_files(

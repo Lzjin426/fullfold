@@ -135,7 +135,7 @@ pub(crate) fn build_inline_video_menu_plan(
     } else {
         main.push(row(
             InlineVideoMenuAction::Download,
-            crate::i18n::t("下载到本地").to_string(),
+            crate::i18n::t("离线下载").to_string(),
         ));
     }
     if has_source_url {

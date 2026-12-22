@@ -393,6 +393,13 @@ fn video_download_upgrades_entry_to_playable() {
     let item = backend.item(&id).unwrap();
     assert_eq!(item.bytes, 65_536);
     assert_eq!(item.sha256, summary.sha256);
+    assert_eq!(item.videos.len(), 1);
+    assert_eq!(
+        item.videos[0].content_sha256.as_deref(),
+        Some(summary.sha256.as_str()),
+        "下载完成必须写入完整内容身份 SHA-256"
+    );
+    assert_eq!(item.videos[0].content_bytes, Some(65_536));
     assert_eq!(item.duration_ms, 10_000);
     assert_eq!(backend.original_path(&id).unwrap(), video_path);
     let state = backend.video_state(&id).unwrap();
@@ -719,6 +726,18 @@ fn article_video_keeps_markdown_and_upgrades_without_changing_article_identity()
     assert_eq!(after.bytes, before.bytes);
     assert_eq!(after.ext, "md");
     assert!(backend.video_state(id).unwrap().ready);
+    assert_eq!(
+        after.videos[0].content_bytes,
+        Some(65_536),
+        "文章内嵌视频下载同样写入内容身份字节数"
+    );
+    assert!(
+        after.videos[0]
+            .content_sha256
+            .as_deref()
+            .is_some_and(|sha| sha.len() == 64),
+        "文章内嵌视频下载同样流式计算完整 SHA-256"
+    );
     payload.refresh = false;
     let duplicate = backend.save_capture(&payload, &mut |_| {}).unwrap();
     assert_eq!(duplicate.duplicates, 1);

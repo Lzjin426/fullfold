@@ -567,7 +567,7 @@ impl AppView {
                         if ready {
                             crate::i18n::t("播放视频")
                         } else {
-                            crate::i18n::t("下载视频")
+                            crate::i18n::t("离线下载")
                         },
                         false,
                     )

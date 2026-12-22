@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use fullfold_core::{
-    Backend, DiskSpaceReport, Fullfold, VideoReleaseTarget,
+    Backend, DiskSpaceReport, Fullfold, VideoProtection, VideoReleaseTarget,
 };
 use serde_json::json;
 
@@ -118,6 +118,7 @@ fn fixture() -> Fixture {
             "source_url": "https://x.com/alice/status/1",
             "platform": "x",
             "title": "离线视频",
+            "duration_ms": 12_500,
             "note": "视频笔记",
             "cover": "files/cover.jpg",
             "highlights": [{ "id": "hl_1", "start": 0, "end": 2, "quote": "重点", "note": "保留", "color": "yellow", "created_at": 1 }],
@@ -327,6 +328,48 @@ fn scan_breaks_down_categories_and_excludes_trash_from_total() {
             && v.item_id != f.unknown_id
             && v.item_id != f.hardlink_id
     }));
+
+    // 管理弹窗数据：本机视频全部列出，并给出保护分类（可释放为 None）。
+    let protection_of = |id: &str| {
+        report
+            .offline_videos
+            .iter()
+            .find(|entry| entry.item_id == id)
+            .and_then(|entry| entry.protection)
+    };
+    assert_eq!(report.offline_videos.len(), 6);
+    assert_eq!(protection_of(&f.clip_id), None);
+    assert_eq!(
+        protection_of(&f.local_video_id),
+        Some(VideoProtection::LocalOriginal)
+    );
+    assert_eq!(
+        protection_of(&f.live_id),
+        Some(VideoProtection::LiveCompanion)
+    );
+    assert_eq!(
+        protection_of(&f.shared_id),
+        Some(VideoProtection::SharedReference)
+    );
+    assert_eq!(
+        protection_of(&f.unknown_id),
+        Some(VideoProtection::UnknownOrigin)
+    );
+    assert_eq!(
+        protection_of(&f.hardlink_id),
+        Some(VideoProtection::SharedReference)
+    );
+    assert_eq!(report.offline_video_bytes(), 100 + 150 + 80 + 70 + 60 + 45);
+    let clip_entry = report
+        .offline_videos
+        .iter()
+        .find(|entry| entry.item_id == f.clip_id)
+        .unwrap();
+    assert_eq!(clip_entry.title, "离线视频");
+    assert_eq!(clip_entry.platform, "x");
+    assert_eq!(clip_entry.bytes, 100);
+    assert_eq!(clip_entry.duration_ms, 12_500);
+    assert_eq!(clip_entry.added_at_ms, 1_796_083_200_000);
 }
 
 #[test]
@@ -384,6 +427,16 @@ fn safe_clean_only_touches_whitelisted_caches_and_skips_active_leases() {
 #[test]
 fn release_offline_videos_skips_excluded_and_preserves_item_metadata() {
     let f = fixture();
+    let clip_dir = item_dir(&f.root, &f.clip_id);
+    let mut clip_json: serde_json::Value =
+        serde_json::from_slice(&fs::read(clip_dir.join("item.json")).unwrap()).unwrap();
+    clip_json["videos"][0]["content_sha256"] = json!("c".repeat(64));
+    clip_json["videos"][0]["content_bytes"] = json!(100);
+    fs::write(
+        clip_dir.join("item.json"),
+        serde_json::to_vec_pretty(&clip_json).unwrap(),
+    )
+    .unwrap();
     let backend = Fullfold::open(&f.root).unwrap();
     let targets: Vec<VideoReleaseTarget> = [
         &f.clip_id,
@@ -404,6 +457,13 @@ fn release_offline_videos_skips_excluded_and_preserves_item_metadata() {
     assert_eq!(outcome.released_bytes, 100);
     assert_eq!(outcome.skipped_ineligible, 5);
     assert_eq!(outcome.failed, 0, "err={:?}", outcome.error);
+    assert_eq!(
+        outcome.released_targets,
+        vec![VideoReleaseTarget {
+            item_id: f.clip_id.clone(),
+            video_id: "v1".to_string(),
+        }]
+    );
 
     // 合格网页剪藏视频文件已删除，但条目、封面、正文、高亮、笔记、原链接全部保留。
     let clip_dir = item_dir(&f.root, &f.clip_id);
@@ -417,6 +477,10 @@ fn release_offline_videos_skips_excluded_and_preserves_item_metadata() {
     assert_eq!(item.highlights.len(), 1);
     assert_eq!(item.videos[0].file, None);
     assert_eq!(item.videos[0].bytes, 0);
+    // 存储预留：释放只清本地文件与本地字节，内容身份（完整 SHA-256 / 字节数）永不清空。
+    assert_eq!(item.videos[0].content_sha256, Some("c".repeat(64)));
+    assert_eq!(item.videos[0].content_bytes, Some(100));
+    assert_eq!(item.sha256, "a".repeat(64), "条目级内容摘要同样保留");
 
     // 所有被排除的本地原片/实况/共享/来源不明文件必须原样保留。
     assert!(item_dir(&f.root, &f.local_video_id).join("files/videos/v1.mp4").is_file());
@@ -510,4 +574,41 @@ fn safe_clean_skips_item_partials_while_download_lease_is_active() {
     assert!(partial.is_file(), "活跃下载的 .part 残片不得删除");
     assert!(owner.is_file());
     drop(lease);
+}
+
+#[test]
+fn legacy_item_without_content_identity_fields_reads_as_none() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("library");
+    let id = item_id(77);
+    let dir = write_item(
+        &root,
+        &id,
+        json!({
+            "kind": "video",
+            "source_url": "https://example.com/legacy/77",
+            "platform": "generic",
+            "title": "旧库视频",
+            "videos": [video_slot("v1", "files/videos/v1.mp4", 42)]
+        }),
+    );
+    write_bytes(&dir, "files/videos/v1.mp4", 42);
+    let backend = Fullfold::open(&root).unwrap();
+    let item = backend.item(&id).unwrap();
+    assert_eq!(item.videos.len(), 1);
+    assert_eq!(item.videos[0].content_sha256, None);
+    assert_eq!(item.videos[0].content_bytes, None);
+    // 旧条目仍可正常扫描并释放（按可释放缓存归类）。
+    let report = backend.disk_space_report().unwrap();
+    assert_eq!(report.offline_videos.len(), 1);
+    assert_eq!(report.offline_videos[0].protection, None);
+    let outcome = backend
+        .release_offline_videos(&[VideoReleaseTarget {
+            item_id: id.clone(),
+            video_id: "v1".to_string(),
+        }])
+        .unwrap();
+    assert_eq!(outcome.released_count, 1);
+    assert_eq!(outcome.released_bytes, 42);
+    assert!(!dir.join("files/videos/v1.mp4").exists());
 }

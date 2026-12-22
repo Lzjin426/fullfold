@@ -157,6 +157,12 @@ pub enum Msg {
         request_id: u64,
         result: std::result::Result<SafeCleanOutcome, String>,
     },
+    /// 离线视频释放完成：按请求号匹配，携带实际释放目标与失败原因。
+    VideoReleaseDone {
+        stamp: String,
+        request_id: u64,
+        result: std::result::Result<VideoReleaseOutcome, String>,
+    },
     Thumb {
         id: ItemId,
         px: u32,

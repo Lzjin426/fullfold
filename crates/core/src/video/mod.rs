@@ -402,6 +402,8 @@ impl Fullfold {
             width,
             height,
             bytes: 0,
+            content_sha256: None,
+            content_bytes: None,
             expected_bytes: request.expected_bytes,
             is_gif: false,
         }];
@@ -633,7 +635,7 @@ impl Fullfold {
         if located.trashed {
             return Err(VideoError::Other("条目在回收站，先恢复再下载".to_string()));
         }
-        let item = read_item_json(&located.dir)?;
+        let mut item = read_item_json(&located.dir)?;
         let videos = effective_videos(&item, located.dir.join("video.json").is_file());
         if videos.is_empty() {
             return Err(VideoError::Unsupported(format!("条目 {id} 不是视频")));
@@ -657,15 +659,40 @@ impl Fullfold {
             let bytes = std::fs::metadata(&target_path)
                 .map(|meta| meta.len())
                 .unwrap_or(target.bytes);
-            let sha256 = if item.kind == crate::api::ItemKind::Video {
-                if !item.sha256.is_empty() && bytes == item.bytes {
-                    item.sha256.clone()
-                } else {
-                    sha256_file(&target_path)?.1
-                }
+            // 内容身份（完整 SHA-256 与字节数）：已有可信值直接复用，否则流式计算。
+            let content_sha256 = if target
+                .content_sha256
+                .as_deref()
+                .is_some_and(|sha| !sha.is_empty())
+                && target.content_bytes == Some(bytes)
+            {
+                target.content_sha256.clone().unwrap_or_default()
+            } else if item.kind == crate::api::ItemKind::Video
+                && !item.sha256.is_empty()
+                && bytes == item.bytes
+            {
+                item.sha256.clone()
             } else {
-                String::new()
+                sha256_file(&target_path)?.1
             };
+            // 旧版本已下载但尚未记录内容身份的条目：顺手补齐写回，不触发重新下载。
+            let mut identity_backfilled = false;
+            if !item.videos.is_empty()
+                && let Some(slot) = item.videos.iter_mut().find(|video| video.id == target.id)
+                && (slot.content_sha256.as_deref() != Some(content_sha256.as_str())
+                    || slot.content_bytes != Some(bytes))
+            {
+                slot.content_sha256 = Some(content_sha256.clone());
+                slot.content_bytes = Some(bytes);
+                identity_backfilled = true;
+            }
+            if identity_backfilled {
+                let was_dirty = self.mark_dirty()?;
+                write_item_json(&located.dir, &item)?;
+                self.db()?.update_fields(&item, false)?;
+                self.finish_mutation(was_dirty)?;
+            }
+            let sha256 = content_sha256;
             let (poster_rel, cover_rel) = download_poster_metadata(&located.dir, &item, &target.id);
             return Ok(VideoDownloadSummary {
                 video_id: target.id.clone(),
@@ -752,15 +779,9 @@ impl Fullfold {
                 return Err(VideoError::Cancelled);
             }
             download_lock.ensure_owner()?;
-            let bytes = std::fs::metadata(&downloaded.path)
-                .map_err(crate::api::CoreError::from)?
-                .len();
-            // 文章内嵌视频跳过整文件 SHA-256 扫描。
-            let sha256 = if item.kind == crate::api::ItemKind::Video {
-                sha256_file(&downloaded.path)?.1
-            } else {
-                String::new()
-            };
+            // 下载完成即流式计算完整 SHA-256 与字节数，作为跨版本不变的内容身份。
+            let (bytes, content_sha256) = sha256_file(&downloaded.path)?;
+            let sha256 = content_sha256;
             let known_duration_ms = if downloaded.info.duration_ms > 0 {
                 downloaded.info.duration_ms
             } else if target.duration_ms > 0 {
@@ -883,6 +904,8 @@ impl Fullfold {
                     video.height = height;
                 }
                 video.bytes = bytes;
+                video.content_sha256 = Some(sha256.clone());
+                video.content_bytes = Some(bytes);
                 if let Some(poster_rel) = &poster {
                     video.poster = Some(poster_rel.clone());
                 }
@@ -1007,6 +1030,12 @@ impl Fullfold {
                 Ok(deleted) => {
                     outcome.released_bytes = outcome.released_bytes.saturating_add(deleted.freed_bytes);
                     outcome.released_count += 1;
+                    outcome
+                        .released_targets
+                        .push(crate::api::VideoReleaseTarget {
+                            item_id: target.item_id.clone(),
+                            video_id: video_id.to_string(),
+                        });
                 }
                 Err(error) => {
                     outcome.failed += 1;
@@ -1081,9 +1110,6 @@ impl Fullfold {
             }
             if item.kind == crate::api::ItemKind::Video {
                 item.bytes = item.videos.iter().map(|v| v.bytes).sum();
-                if item.video_file.is_none() {
-                    item.sha256.clear();
-                }
             }
         } else {
             let legacy_id = effective_videos(&item, located.dir.join("video.json").is_file())
@@ -1106,7 +1132,6 @@ impl Fullfold {
             item.video_file = None;
             if item.kind == crate::api::ItemKind::Video {
                 item.bytes = 0;
-                item.sha256.clear();
             }
         }
 
@@ -1242,7 +1267,7 @@ fn windows_link_count(path: &std::path::Path) -> Option<u32> {
     (ok != 0).then_some(info.number_of_links)
 }
 
-/// 返回视频槽位不允许被「释放本地视频」删除的原因；`None` 表示可释放。
+/// 返回视频槽位不允许被「释放本地视频」删除的保护类别；`None` 表示可释放。
 ///
 /// 严格排除：本地导入原片（有 `source_path`）、实况伴生视频（实况标记或 `live.*` 路径）、
 /// 共享引用（`sources[]` 非空或文件存在多个硬链接）、来源不明（无任何网页来源字段）。
@@ -1251,9 +1276,10 @@ pub(crate) fn video_release_exclusion(
     item_dir: &std::path::Path,
     item: &ItemJson,
     slot: &ItemVideo,
-) -> Option<&'static str> {
+) -> Option<crate::api::VideoProtection> {
+    use crate::api::VideoProtection;
     if item.is_live_photo {
-        return Some("实况照片伴生视频不可释放");
+        return Some(VideoProtection::LiveCompanion);
     }
     let Some(rel) = slot
         .file
@@ -1261,7 +1287,7 @@ pub(crate) fn video_release_exclusion(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return Some("视频文件不存在");
+        return Some(VideoProtection::UnknownOrigin);
     };
     if item.live_photo_video.as_deref().map(str::trim) == Some(rel)
         || std::path::Path::new(rel)
@@ -1269,14 +1295,14 @@ pub(crate) fn video_release_exclusion(
             .and_then(|name| name.to_str())
             .is_some_and(|name| name.to_ascii_lowercase().starts_with("live."))
     {
-        return Some("实况照片伴生视频不可释放");
+        return Some(VideoProtection::LiveCompanion);
     }
     if item
         .source_path
         .as_deref()
         .is_some_and(|path| !path.trim().is_empty())
     {
-        return Some("本地导入原片不可释放");
+        return Some(VideoProtection::LocalOriginal);
     }
     let has_origin = [
         item.source_url.as_deref(),
@@ -1290,27 +1316,27 @@ pub(crate) fn video_release_exclusion(
     .flatten()
     .any(|value| !value.trim().is_empty());
     if !has_origin {
-        return Some("来源不明视频不可释放");
+        return Some(VideoProtection::UnknownOrigin);
     }
     if !item.sources.is_empty() {
-        return Some("共享引用视频不可释放");
+        return Some(VideoProtection::SharedReference);
     }
     let rel_path = match validate_video_relative_path(rel) {
         Ok(path) => path,
-        Err(_) => return Some("非法视频路径"),
+        Err(_) => return Some(VideoProtection::UnknownOrigin),
     };
     let candidate = item_dir.join(&rel_path);
     let Ok(meta) = std::fs::symlink_metadata(&candidate) else {
-        return Some("视频文件不存在");
+        return Some(VideoProtection::UnknownOrigin);
     };
     if meta.file_type().is_symlink() || !meta.is_file() {
-        return Some("非法视频文件");
+        return Some(VideoProtection::UnknownOrigin);
     }
     if meta.len() == 0 {
-        return Some("视频文件为空");
+        return Some(VideoProtection::UnknownOrigin);
     }
     if has_multiple_hardlinks(&candidate, &meta) {
-        return Some("共享引用视频不可释放");
+        return Some(VideoProtection::SharedReference);
     }
     None
 }
