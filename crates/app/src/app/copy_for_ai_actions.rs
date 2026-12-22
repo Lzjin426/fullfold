@@ -61,6 +61,12 @@ impl AppView {
         crate::i18n::tf("已复制 {} 项引用给 AI", &[("0", total.to_string())])
     }
 
+    /// 快捷键命令 `item.copy_ai` 的分发入口。
+    pub(crate) fn dispatch_copy_ai_shortcut(&mut self, cx: &mut Context<Self>) -> bool {
+        self.copy_for_ai_current(cx);
+        true
+    }
+
     /// 快捷键 / 菜单：复制当前上下文的 AI 引用（剪藏阅读器 > 只读图库 > 图库选区 / 预览）。
     pub(crate) fn copy_for_ai_current(&mut self, cx: &mut Context<Self>) {
         if self.reader_scope_open() && self.clip_reader.is_some() {
