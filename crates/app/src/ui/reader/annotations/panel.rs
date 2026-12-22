@@ -1,7 +1,7 @@
-//! 标注层的轻量页内控件：宽屏右侧随文边注面板与窄窗右侧滑出抽屉。
+//! 标注层的轻量页内控件：宽屏右侧随文浮动边注面板与窄窗右侧滑出抽屉。
 //!
-//! 宽屏卡片直接贴在正文右侧留白（见 `margin.rs`），面板头部与左侧 1px 分隔线
-//! 只在顶栏底线以下展开；窄窗与网页快照用右侧抽屉承接全部卡片，带轻遮罩与独立
+//! 宽屏面板无边框、无分割线、透明融入画布，顶条只在顶栏底线以下展开，卡片自带
+//! 圆角与柔和浮动阴影；窄窗与网页快照用右侧抽屉承接全部卡片，带轻遮罩与独立
 //! 滚动，保留改色、编辑、删除、复制、定位、草稿、未锚定仅快照与长文滚动能力。
 
 use crate::palette::Palette;
@@ -34,8 +34,8 @@ struct DrawerRow {
 }
 
 impl AppView {
-    /// 右侧标注面板共用顶条：仅草稿计数（如有）+ 复制全部 / 关闭。
-    /// 不输出「标注 (N)」——计数由顶栏唯一入口承担，面板顶条与顶栏不撞车。
+    /// 右侧标注面板共用顶条：仅草稿计数（如有）+ 复制全部 / 关闭，无边框无底线，
+    /// 轻巧浮在右上角。不输出「标注 (N)」——计数由顶栏唯一入口承担，面板顶条与顶栏不撞车。
     #[allow(clippy::too_many_arguments)]
     fn render_annotation_panel_head(
         &mut self,
@@ -44,7 +44,6 @@ impl AppView {
         close_id: &'static str,
         pad_l: f32,
         pad_r: f32,
-        divider: Hsla,
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette;
@@ -55,9 +54,7 @@ impl AppView {
             .pl(px(pad_l))
             .pr(px(pad_r))
             .gap(px(5.))
-            .items_center()
-            .border_b_1()
-            .border_color(divider);
+            .items_center();
         if draft_count > 0 {
             head = head.child(
                 div()
@@ -87,15 +84,14 @@ impl AppView {
             )
     }
 
-    /// 宽屏随文边注面板外壳：只在顶栏底线以下的内容区展开，左缘 1px 语义分隔线，
-    /// 内部顶条与窄窗抽屉同源；卡片由根层边注层按正文锚点绘制在顶条下方。
+    /// 宽屏随文边注面板外壳：只在顶栏底线以下的内容区展开，无边框、无分割线、
+    /// 透明融入阅读画布，内部顶条与窄窗抽屉同源；卡片由根层边注层按正文锚点绘制在顶条下方。
     pub(crate) fn render_annotation_margin_panel(
         &mut self,
         item: &Item,
         panel_plan: &crate::ui::reader_pane::header_layout::MarginPanelPlan,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let p = self.palette;
         let geo = panel_plan.geometry;
         if geo.rect.h <= 0.5 || geo.rect.w <= 0.5 {
             return None;
@@ -115,7 +111,6 @@ impl AppView {
             "anno:margin-close",
             super::layout::MARGIN_PANEL_PAD_L,
             super::layout::MARGIN_PANEL_PAD_R,
-            panel_plan.divider,
             cx,
         );
         let mut panel = v_flex()
@@ -125,9 +120,6 @@ impl AppView {
             .top(px(geo.rect.y))
             .w(px(geo.rect.w))
             .h(px(geo.rect.h))
-            .border_l_1()
-            .border_color(panel_plan.divider)
-            .bg(p.canvas)
             .occlude()
             .overflow_hidden()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -141,7 +133,8 @@ impl AppView {
         Some(panel.into_any_element())
     }
 
-    /// 窄窗右侧滑出抽屉：覆盖正文右侧 + 轻遮罩，点击外部或 Esc 关闭。
+    /// 窄窗右侧滑出抽屉：覆盖正文右侧 + 轻遮罩，无左边线，以抬起底色与柔和阴影
+    /// 保持克制浮动浮层质感；点击外部或 Esc 关闭。
     /// 返回 `None` 表示当前不在抽屉形态（宽窗已有随文边注或非纯净文章）。
     pub(crate) fn render_annotation_drawer(
         &mut self,
@@ -186,7 +179,6 @@ impl AppView {
             "anno:drawer-close",
             16.0,
             16.0,
-            p.divider,
             cx,
         );
 
@@ -395,8 +387,6 @@ impl AppView {
             .right(px(-slide))
             .w(px(drawer_w))
             .bg(p.raised)
-            .border_l_1()
-            .border_color(p.divider)
             .shadow(popup_shadow(p.is_dark))
             .occlude()
             .overflow_hidden()

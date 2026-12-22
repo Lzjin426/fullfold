@@ -37,7 +37,6 @@ impl AppView {
             self.settings.reader_show_annotations,
             self.reader_max_w(),
             self.viewport_h,
-            self.palette.divider,
         );
         header_layout::plan_reader_chrome(&input)
     }

@@ -1261,7 +1261,6 @@ struct ChromeSnapshot {
 /// 从真实 `ClipReaderState` 计算顶栏与面板几何（与 pane.rs 渲染同一调用链）。
 fn production_chrome_snapshot(
     clip: &ClipReaderState,
-    palette: &crate::palette::Palette,
     pane_w: f32,
     controls_avoid: f32,
 ) -> ChromeSnapshot {
@@ -1290,7 +1289,6 @@ fn production_chrome_snapshot(
         true,
         740.0,
         900.0,
-        palette.divider,
     );
     let plan = plan_reader_chrome(&input);
     ChromeSnapshot {
@@ -1319,12 +1317,10 @@ fn clean_article_clip(annotations_open: bool) -> ClipReaderState {
 fn reader_header_rects_stay_fixed_when_annotation_panel_toggles_across_widths_and_themes() {
     use super::annotations::layout::{MARGIN_NOTE_W, MARGIN_PANEL_PAD_L, SCROLLBAR_GUTTER};
     use super::header_layout::READER_HEADER_H;
-    use crate::palette::Palette;
     use crate::ui::metrics::TOOLBAR_PILL_BTN_H;
 
     let tools = ["rp:find", "rp:typo", "rp:annotations", "rp:archive", "rp:more", "rp:inspector"];
     assert_eq!(visible_reader_tools(true, true, true), tools.to_vec());
-    let palettes = [Palette::light(), Palette::dark()];
     let cases = [
         // (pane_w, controls_avoid, wide margin notes fit)
         (1392.0_f32, 0.0_f32, true),
@@ -1341,12 +1337,11 @@ fn reader_header_rects_stay_fixed_when_annotation_panel_toggles_across_widths_an
             "pane={pane_w} 应走对应的宽屏边注/窄窗抽屉形态"
         );
         let mut panel_geometries = Vec::new();
-        let mut panel_dividers = Vec::new();
-        for palette in &palettes {
+        for _theme in 0..2 {
             let closed_clip = clean_article_clip(false);
             let open_clip = clean_article_clip(true);
-            let closed = production_chrome_snapshot(&closed_clip, palette, pane_w, controls_avoid);
-            let open = production_chrome_snapshot(&open_clip, palette, pane_w, controls_avoid);
+            let closed = production_chrome_snapshot(&closed_clip, pane_w, controls_avoid);
+            let open = production_chrome_snapshot(&open_clip, pane_w, controls_avoid);
 
             // 同一生产入口在 annotations_open=false/true 两态：顶栏计划与 rp:* 按钮几何逐项零位移。
             assert_eq!(closed.header, open.header, "开关标注栏不得改变顶栏档位/内边距/槽宽");
@@ -1379,10 +1374,7 @@ fn reader_header_rects_stay_fixed_when_annotation_panel_toggles_across_widths_an
                     (rect.x + MARGIN_PANEL_PAD_L - (pane_w - SCROLLBAR_GUTTER - MARGIN_NOTE_W)).abs()
                         < 0.01
                 );
-                assert_eq!(panel.divider, palette.divider, "分隔线取当前 Palette.divider");
-                assert!(panel.divider.a > 0.0);
                 panel_geometries.push(panel.geometry);
-                panel_dividers.push(panel.divider);
             } else {
                 assert!(open.margin_panel.is_none(), "窄窗不得渲染宽屏面板");
                 assert!(!open.margin_notes_visible);
@@ -1391,17 +1383,14 @@ fn reader_header_rects_stay_fixed_when_annotation_panel_toggles_across_widths_an
             // 查找条打开时面板让位，但顶栏仍零位移。
             let mut find_clip = clean_article_clip(true);
             find_clip.find.open = true;
-            let hidden = production_chrome_snapshot(&find_clip, palette, pane_w, controls_avoid);
+            let hidden = production_chrome_snapshot(&find_clip, pane_w, controls_avoid);
             assert!(hidden.margin_panel.is_none());
             assert_eq!(hidden.header, open.header);
             assert_eq!(hidden.tools, open.tools);
         }
         if wide_fits {
             assert_eq!(panel_geometries.len(), 2);
-            assert_eq!(panel_geometries[0], panel_geometries[1], "浅深色几何结果一致");
-            assert_eq!(panel_dividers[0], palettes[0].divider);
-            assert_eq!(panel_dividers[1], palettes[1].divider);
-            assert_ne!(panel_dividers[0], panel_dividers[1], "浅深色分隔线 token 均经生产计划输出");
+            assert_eq!(panel_geometries[0], panel_geometries[1], "几何结果稳定一致");
         }
     }
 }
@@ -1409,9 +1398,7 @@ fn reader_header_rects_stay_fixed_when_annotation_panel_toggles_across_widths_an
 #[::core::prelude::v1::test]
 fn inspector_toggle_translates_toolbar_with_pane_and_annotation_close_adds_no_shift() {
     use crate::overlay_pos::pane_width;
-    use crate::palette::Palette;
 
-    let palette = Palette::light();
     let vw = 2000.0_f32;
     let sidebar = 224.0_f32;
     let feed = 336.0_f32;
@@ -1424,9 +1411,9 @@ fn inspector_toggle_translates_toolbar_with_pane_and_annotation_close_adds_no_sh
 
     let clip_open = clean_article_clip(true);
     let clip_closed = clean_article_clip(false);
-    let closed = production_chrome_snapshot(&clip_closed, &palette, panel_closed, 0.0);
-    let open_before_close = production_chrome_snapshot(&clip_open, &palette, panel_open, 0.0);
-    let open_after_close = production_chrome_snapshot(&clip_closed, &palette, panel_open, 0.0);
+    let closed = production_chrome_snapshot(&clip_closed, panel_closed, 0.0);
+    let open_before_close = production_chrome_snapshot(&clip_open, panel_open, 0.0);
+    let open_after_close = production_chrome_snapshot(&clip_closed, panel_open, 0.0);
 
     // 信息栏并排展开：阅读区净宽按全局布局减少 inspector 宽，右簇仍贴阅读区右缘。
     let closed_right = {
@@ -1450,8 +1437,8 @@ fn inspector_toggle_translates_toolbar_with_pane_and_annotation_close_adds_no_sh
     // Windows 贴右缘窗口键避让随信息栏展开归零：右簇与阅读区右缘始终同源。
     let controls_closed = crate::WINDOW_CONTROLS_W;
     let controls_open = (crate::WINDOW_CONTROLS_W - inspector).max(0.0);
-    let win_closed = production_chrome_snapshot(&clip_closed, &palette, panel_closed, controls_closed);
-    let win_open = production_chrome_snapshot(&clip_open, &palette, panel_open, controls_open);
+    let win_closed = production_chrome_snapshot(&clip_closed, panel_closed, controls_closed);
+    let win_open = production_chrome_snapshot(&clip_open, panel_open, controls_open);
     let wc = {
         let t = win_closed.tools.last().unwrap();
         t.1 + t.3

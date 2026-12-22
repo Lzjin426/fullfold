@@ -131,6 +131,7 @@ impl AppView {
             .bg(p.raised)
             .border_1()
             .border_color(border)
+            .shadow(pill_shadow(is_dark))
             .overflow_hidden()
             .occlude()
             .cursor_pointer()
@@ -169,10 +170,6 @@ impl AppView {
                     }
                 }),
             );
-        if highlighted {
-            card = card.shadow(pill_shadow(is_dark));
-        }
-
         // 引文：左侧 2px 色竖条 + 完整换行（不再单行/两行截断）。
         card = card.child(
             div()
