@@ -14,6 +14,7 @@ pub(crate) mod media_probe;
 pub(crate) mod process;
 pub(crate) mod quit_guard;
 pub(crate) mod shell;
+pub(crate) mod signal_cleanup;
 #[doc(hidden)]
 pub mod webview;
 

@@ -567,10 +567,8 @@ fn scan_video_downloads(dir: &Path, budget: &mut Budget, report: &mut DiskSpaceR
                 continue;
             }
             let name = workdir.file_name();
-            let active = name
-                .to_str()
-                .is_some_and(is_download_token)
-                && matches!(download_owner_active(&path), Ok(true));
+            let active = name.to_str().is_some_and(is_download_token)
+                && !matches!(download_owner_active(&path), Ok(false));
             let bytes = subtree_bytes(&path, budget);
             if active {
                 report.library_records_bytes = report.library_records_bytes.saturating_add(bytes);
@@ -725,10 +723,8 @@ fn clean_video_download_cache(meta: &Path, outcome: &mut SafeCleanOutcome) {
             }
             let path = workdir.path();
             let name = workdir.file_name();
-            let active = name
-                .to_str()
-                .is_some_and(is_download_token)
-                && matches!(download_owner_active(&path), Ok(true));
+            let active = name.to_str().is_some_and(is_download_token)
+                && !matches!(download_owner_active(&path), Ok(false));
             if active {
                 outcome.skipped_active += 1;
                 remaining += 1;

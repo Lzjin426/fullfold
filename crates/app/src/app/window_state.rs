@@ -32,6 +32,7 @@ impl AppView {
             self.persist_window_bounds(saved);
         }
         self.close_all_compare_windows(cx);
+        #[cfg(not(target_family = "wasm"))]
         crash_report::end_session(&logging::log_dir());
     }
 

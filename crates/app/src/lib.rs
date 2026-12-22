@@ -21,6 +21,7 @@ mod clipboard;
 mod clipboard_image;
 mod clipboard_text;
 mod crash_report;
+mod crash_scrub;
 mod color_space;
 #[cfg(feature = "devtools")]
 mod devtools;
@@ -759,3 +760,7 @@ mod flicker_space_switch_tests;
 #[cfg(test)]
 #[path = "../tests/unit/disk_space_ui_tests.rs"]
 mod disk_space_ui_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/wasm_safety_tests.rs"]
+mod wasm_safety_tests;

@@ -496,6 +496,7 @@ impl AppView {
     pub(crate) fn finalize_app_quit_cleanup(&mut self) {
         self.cancel_apple_auto_requests();
         self.flush_pending_window_bounds();
+        #[cfg(not(target_family = "wasm"))]
         crate::crash_report::end_session(&crate::logging::log_dir());
     }
 

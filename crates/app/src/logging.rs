@@ -11,23 +11,30 @@
 //! - Linux/其它 Unix：`$XDG_STATE_HOME/<目录名>/logs`，缺省 `~/.local/state/<目录名>/logs`。
 
 use std::ffi::OsString;
+#[cfg(not(target_family = "wasm"))]
 use std::fs::{self, File, OpenOptions};
+#[cfg(not(target_family = "wasm"))]
 use std::io::Write;
+#[cfg(not(target_family = "wasm"))]
 use std::panic::{self, PanicHookInfo};
 use std::path::{Path, PathBuf};
+#[cfg(not(target_family = "wasm"))]
 use std::sync::{Mutex, OnceLock};
 use web_time::{SystemTime, UNIX_EPOCH};
 
 /// 单个日志文件大小上限：超过后轮转为 `fullfold.log.1`（仅保留一份旧日志）。
 pub(crate) const LOG_MAX_BYTES: u64 = 5 * 1024 * 1024;
 
+#[cfg(not(target_family = "wasm"))]
 struct Logger {
     path: PathBuf,
     file: Option<File>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 static LOGGER: OnceLock<Mutex<Logger>> = OnceLock::new();
 
+#[cfg(not(target_family = "wasm"))]
 fn rotated_log_path(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
     name.push(".1");
@@ -35,6 +42,7 @@ fn rotated_log_path(path: &Path) -> PathBuf {
 }
 
 /// 日志超过 `max_bytes` 时单次轮转到 `fullfold.log.1`；返回是否发生轮转。
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn rotate_log_at(path: &Path, max_bytes: u64) -> std::io::Result<bool> {
     let len = match fs::metadata(path) {
         Ok(meta) => meta.len(),
@@ -52,7 +60,12 @@ pub(crate) fn rotate_log_at(path: &Path, max_bytes: u64) -> std::io::Result<bool
     Ok(true)
 }
 
+/// wasm 网页演示没有本地日志目录与文件系统，日志入口为纯 no-op。
+#[cfg(target_family = "wasm")]
+pub(crate) fn line(_level: &str, _message: &str) {}
+
 /// 写一行日志；初始化失败时静默丢弃（日志不能反过来拖垮启动）。
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn line(level: &str, message: &str) {
     let Some(logger) = LOGGER.get() else {
         return;
@@ -78,7 +91,12 @@ pub(crate) fn line(level: &str, message: &str) {
     }
 }
 
+/// wasm 网页演示不安装文件日志与进程 panic 落盘钩子。
+#[cfg(target_family = "wasm")]
+pub(crate) fn install() {}
+
 /// 在进程最早阶段安装日志与 panic 钩子；重复调用无副作用。
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn install() {
     if LOGGER.get().is_some() {
         return;
@@ -101,7 +119,14 @@ pub(crate) fn install() {
     );
 }
 
+/// wasm 网页演示没有文件系统路径，返回空路径且绝不调用 `std::env::temp_dir()`。
+#[cfg(target_family = "wasm")]
+pub(crate) fn resolve_dir(_explicit: Option<OsString>) -> PathBuf {
+    PathBuf::new()
+}
+
 /// 解析日志目录：显式覆盖 > 平台默认目录 > 临时目录。
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn resolve_dir(explicit: Option<OsString>) -> PathBuf {
     if let Some(dir) = explicit.filter(|value| !value.is_empty()) {
         return PathBuf::from(dir);
@@ -123,7 +148,14 @@ pub(crate) fn resolve_dir(explicit: Option<OsString>) -> PathBuf {
     )
 }
 
+/// wasm 下日志目录为空路径，不读取环境变量也不触达文件系统。
+#[cfg(target_family = "wasm")]
+pub(crate) fn log_dir() -> PathBuf {
+    PathBuf::new()
+}
+
 /// 当前生效的日志目录（供界面「打开日志文件夹」使用）。
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn log_dir() -> PathBuf {
     resolve_dir(std::env::var_os("FULLFOLD_LOG_DIR"))
 }
@@ -172,6 +204,7 @@ fn default_dir_for(
 }
 
 /// 创建目录、追加打开 `fullfold.log`，并安装全局 logger。
+#[cfg(not(target_family = "wasm"))]
 fn init_at(dir: &Path) -> std::io::Result<PathBuf> {
     fs::create_dir_all(dir)?;
     let path = dir.join("fullfold.log");
@@ -184,6 +217,7 @@ fn init_at(dir: &Path) -> std::io::Result<PathBuf> {
     Ok(path)
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn install_panic_hook(path: PathBuf) {
     let previous = panic::take_hook();
     panic::set_hook(Box::new(move |info| {
@@ -197,6 +231,7 @@ fn install_panic_hook(path: PathBuf) {
 }
 
 /// 把 panic 的线程名、位置与载荷追加到指定日志文件。
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn append_panic(path: &Path, info: &PanicHookInfo<'_>) {
     let _ = rotate_log_at(path, LOG_MAX_BYTES);
     let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) else {
@@ -205,6 +240,7 @@ pub(crate) fn append_panic(path: &Path, info: &PanicHookInfo<'_>) {
     let _ = append_line(&mut file, "PANIC", &panic_entry(info));
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn panic_entry(info: &PanicHookInfo<'_>) -> String {
     let thread = std::thread::current();
     let name = thread.name().unwrap_or("<unnamed>");
@@ -216,6 +252,7 @@ fn panic_entry(info: &PanicHookInfo<'_>) -> String {
     format!("thread={name} at {location}: {payload}")
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn panic_payload(info: &PanicHookInfo<'_>) -> String {
     if let Some(text) = info.payload().downcast_ref::<&str>() {
         (*text).to_string()
@@ -226,6 +263,7 @@ fn panic_payload(info: &PanicHookInfo<'_>) -> String {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn append_line(file: &mut File, level: &str, message: &str) -> std::io::Result<()> {
     writeln!(
         file,

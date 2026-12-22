@@ -968,6 +968,10 @@ impl Fullfold {
             }
             let located = match self.locate(&target.item_id) {
                 Ok(located) => located,
+                Err(crate::api::CoreError::NotFound(_)) => {
+                    outcome.skipped_ineligible += 1;
+                    continue;
+                }
                 Err(error) => {
                     outcome.failed += 1;
                     if outcome.error.is_none() {
@@ -1884,7 +1888,7 @@ pub(crate) fn item_has_active_download(
         for entry in entries.flatten() {
             if entry.file_type().is_ok_and(|kind| kind.is_dir())
                 && entry.file_name().to_str().is_some_and(is_download_token)
-                && matches!(download_owner_active(&entry.path()), Ok(true))
+                && !matches!(download_owner_active(&entry.path()), Ok(false))
             {
                 return true;
             }
@@ -1902,7 +1906,7 @@ pub(crate) fn item_has_active_download(
                     .is_some_and(is_download_token);
             if is_workdir
                 && entry.file_type().is_ok_and(|kind| kind.is_dir())
-                && matches!(download_owner_active(&entry.path()), Ok(true))
+                && !matches!(download_owner_active(&entry.path()), Ok(false))
             {
                 return true;
             }

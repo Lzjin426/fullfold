@@ -298,3 +298,104 @@ fn submit_crash_success_failure_and_offline_are_reported_without_local_tracking(
     assert!(actions.contains("default_feedback_api"));
     assert!(actions.contains("crash_notice_send"));
 }
+
+#[::core::prelude::v1::test]
+fn sanitize_message_scrubs_unknown_extensions_space_dirs_uris_and_tilde_paths() {
+    let ctx = scrub_ctx();
+    let cases = [
+        (
+            "读取 C:\\Users\\alice\\Pictures\\secret.db 失败",
+            vec!["alice", "Users", "Pictures", "secret.db"],
+        ),
+        (
+            "读取 C:\\Users\\alice\\My Secret Folder\\unknown.xyz 失败",
+            vec!["alice", "My Secret Folder", "unknown.xyz"],
+        ),
+        (
+            "读取 C:\\Users\\alice\\my secret folder\\file.bin 失败",
+            vec!["alice", "my secret", "folder", "file.bin"],
+        ),
+        (
+            "打开 /Users/alice/Library/Application Support/Fullfold/My Vault/secret.db 失败",
+            vec!["alice", "Application Support", "My Vault", "secret.db"],
+        ),
+        (
+            "读取 /home/alice/Downloads/archive.tar.gz 失败",
+            vec!["alice", "Downloads", "archive.tar.gz"],
+        ),
+        (
+            "读取 /private/var/folders/ab/cd/My Private File.weird 失败",
+            vec!["private/var", "My Private File", "File.weird"],
+        ),
+        (
+            "读取 ~/Documents/Secret Files/notes.unknown 失败",
+            vec!["Documents", "Secret Files", "notes.unknown"],
+        ),
+        (
+            "读取 at~/.ssh/id_rsa 失败",
+            vec!["id_rsa", ".ssh"],
+        ),
+        (
+            "打开 file:///Users/alice/My%20Vault/secret.db 失败",
+            vec!["alice", "Users", "My%20Vault", "secret.db", "file://"],
+        ),
+        (
+            "读取 <path>\\Pictures\\secret.db 失败",
+            vec!["Pictures", "secret.db", "\\\\"],
+        ),
+        (
+            "图库 D:\\Fullfold\\Library\\2026\\cap_1\\item.json 无法打开",
+            vec!["Fullfold", "Library", "item.json", "cap_1"],
+        ),
+        (
+            "失败：/Users/alice/a.xyz，/home/alice/b.unknown；~/c.weird。",
+            vec!["alice", "a.xyz", "b.unknown", "c.weird"],
+        ),
+    ];
+    for (raw, leaks) in cases {
+        let out = sanitize_message(raw, &ctx);
+        assert!(out.contains("<path>"), "必须产生路径占位：raw={raw} out={out}");
+        assert!(out.contains("失败") || out.contains("打开") || out.contains("无法打开"), "应保留非敏感正文：out={out}");
+        for leak in leaks {
+            assert!(!out.contains(leak), "脱敏残留 {leak}: raw={raw} out={out}");
+        }
+        assert!(!out.contains("alice"), "用户名不得残留：out={out}");
+    }
+}
+
+#[::core::prelude::v1::test]
+fn sanitize_message_scrubs_chinese_usernames_titles_and_keeps_relative_source() {
+    let ctx = ScrubContext {
+        home_paths: vec!["D:\\Data\\王小美".to_string()],
+        user_names: vec!["王小美".to_string(), "私密图库".to_string()],
+        extra_paths: Vec::new(),
+    };
+    let raw = "用户 王小美 读取 D:\\Data\\王小美\\图片\\秘密.db 失败；\
+打开图库 私密图库 失败；源码 crates/app/src/ui/foo.rs:12:3 仍保留；独立 secret.db 也清理";
+    let out = sanitize_message(raw, &ctx);
+    for leak in ["王小美", "图片", "秘密.db", "私密图库", "secret.db", "Data"] {
+        assert!(!out.contains(leak), "脱敏残留 {leak}: {out}");
+    }
+    assert!(out.contains("<user>"), "out={out}");
+    assert!(out.contains("<path>"), "out={out}");
+    assert!(out.contains("crates/app/src/ui/foo.rs:12:3"), "必须保留相对源码位置：{out}");
+    let standalone = sanitize_message("文件 secret.db 无法读取", &ctx);
+    assert!(!standalone.contains("secret.db"), "out={standalone}");
+    assert!(standalone.contains("<file>"), "out={standalone}");
+}
+
+#[::core::prelude::v1::test]
+fn library_title_registration_is_scrubbed_from_runtime_context() {
+    set_library_path(Some(std::path::PathBuf::from("/example/private-vault-root")));
+    set_library_title(Some("Private Vault Title".to_string()));
+    let ctx = current_scrub_context();
+    let out = sanitize_message(
+        "打开图库 Private Vault Title 失败 /example/private-vault-root/2026/a.unknown",
+        &ctx,
+    );
+    assert!(!out.contains("Private Vault Title"), "out={out}");
+    assert!(!out.contains("private-vault-root"), "out={out}");
+    assert!(!out.contains("a.unknown"), "out={out}");
+    set_library_title(None);
+    set_library_path(None);
+}

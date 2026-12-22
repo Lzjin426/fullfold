@@ -30,6 +30,7 @@ mod keyboard_search;
 pub(crate) mod key_scope;
 mod layout;
 mod library;
+mod log_actions;
 mod live_photo;
 pub(crate) mod media_notes;
 pub(crate) mod media_notes_overlay;

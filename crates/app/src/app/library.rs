@@ -90,7 +90,11 @@ impl AppView {
         self.storage_usage = None;
         self.storage_pending = false;
         self.storage = state::storage::StorageUiState::default();
-        crash_report::set_library_path(Some(info.root.clone()));
+        #[cfg(not(target_family = "wasm"))]
+        {
+            crash_report::set_library_path(Some(info.root.clone()));
+            crash_report::set_library_title(Some(info.name.clone()));
+        }
         self.collection.reset_for_library();
         self.modal.reset_for_library();
         self.settle_exit_for_library_switch(cx);
