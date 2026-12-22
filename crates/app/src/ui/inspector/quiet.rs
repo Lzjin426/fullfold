@@ -80,7 +80,7 @@ impl AppView {
                 &p,
                 crate::ui::empty_state::empty_icon_glyph(IconName::Images, &p),
                 crate::i18n::t("选择图片以查看详细信息").to_string(),
-                crate::i18n::t("在左侧选择一张图片，这里会显示预览、尺寸与来源。").to_string(),
+                crate::i18n::t("在左侧选择一张图片，查看预览、尺寸与来源。").to_string(),
                 p.text_secondary,
                 None,
             )
