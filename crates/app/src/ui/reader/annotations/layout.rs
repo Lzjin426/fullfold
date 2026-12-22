@@ -9,11 +9,9 @@ use super::*;
 
 /// 单张边注卡宽度（对齐参考 03 右侧留白边注尺度）。
 pub(crate) const MARGIN_NOTE_W: f32 = 264.0;
-/// 右侧标注面板顶条高度（宽屏随文边注面板与窄窗抽屉共用）。
-pub(crate) const PANEL_HEAD_H: f32 = 44.0;
-/// 宽屏标注面板左侧内边距：面板左缘与浮动卡片之间留出呼吸间距。
+/// 宽屏标注面板左侧内边距：面板左缘与浮动卡片/空态提示之间留出呼吸间距。
 pub(crate) const MARGIN_PANEL_PAD_L: f32 = 12.0;
-/// 宽屏标注面板顶条右侧内边距（保持在面板内部，不越出到滚动条槽）。
+/// 宽屏标注面板右侧内边距（保持在面板内部，不越出到滚动条槽）。
 pub(crate) const MARGIN_PANEL_PAD_R: f32 = 12.0;
 /// 宽屏标注面板总宽 = 左内边距 + 卡片宽；右侧 16px 滚动条槽留在面板外。
 pub(crate) const MARGIN_PANEL_W: f32 = MARGIN_PANEL_PAD_L + MARGIN_NOTE_W;
@@ -101,9 +99,7 @@ pub(crate) fn margin_card_left(pane_left: f32, pane_w: f32) -> f32 {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct MarginPanelGeometry {
     pub rect: crate::overlay_pos::Rect,
-    /// 面板顶条底边（相对阅读面板顶）。
-    pub head_bottom: f32,
-    /// 边注卡区可用顶边（面板顶条下方留安全线，绝不与顶条重叠）。
+    /// 边注卡区/空态提示可用顶边（顶栏底线下方留安全线，无子顶条占位）。
     pub cards_top: f32,
 }
 
@@ -116,8 +112,7 @@ pub(crate) fn margin_panel_geometry(pane_w: f32, viewport_h: f32) -> MarginPanel
     let left = (right - width).max(0.0);
     MarginPanelGeometry {
         rect: crate::overlay_pos::Rect::new(left, top, width, (bottom - top).max(0.0)),
-        head_bottom: top + PANEL_HEAD_H,
-        cards_top: top + PANEL_HEAD_H + MARGIN_SAFE_Y,
+        cards_top: top + MARGIN_SAFE_Y,
     }
 }
 

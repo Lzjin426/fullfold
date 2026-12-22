@@ -103,7 +103,6 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let p = self.palette;
-        let is_dark = p.is_dark;
         let hl_id = view.id.clone();
         let note = view.note.clone();
         let note_for_edit = note.clone();
@@ -131,7 +130,6 @@ impl AppView {
             .bg(p.raised)
             .border_1()
             .border_color(border)
-            .shadow(pill_shadow(is_dark))
             .overflow_hidden()
             .occlude()
             .cursor_pointer()

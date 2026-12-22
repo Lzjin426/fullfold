@@ -158,6 +158,8 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("在列表中筛选全部", "Filter all in list"),
     ("在剪藏中筛选全部", "Filter all in clips"),
     ("在图像中筛选全部", "Filter all in images"),
+    ("在左侧选中文字，即可高亮并添加批注", "Select text on the left to highlight it and add a note."),
+    ("复制全部标注", "Copy all highlights"),
     ("在左侧正文中拖动选中任意文字，松手即可选择颜色高亮并添加批注。", "Drag to select text in the article on the left, then pick a color and add a note."),
     ("在库根目录新建子文件夹", "New subfolder in library root"),
     ("在文件夹中显示", "Show in folder"),

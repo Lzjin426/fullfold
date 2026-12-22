@@ -1,29 +1,15 @@
 //! 标注层的轻量页内控件：宽屏右侧随文浮动边注面板与窄窗右侧滑出抽屉。
 //!
-//! 宽屏面板无边框、无分割线、透明融入画布，顶条只在顶栏底线以下展开，卡片自带
-//! 圆角与柔和浮动阴影；窄窗与网页快照用右侧抽屉承接全部卡片，带轻遮罩与独立
-//! 滚动，保留改色、编辑、删除、复制、定位、草稿、未锚定仅快照与长文滚动能力。
+//! 宽屏面板无边框、无分割线、无子顶条、透明融入画布；卡片仅保留圆角与细描边，
+//! 无外扩阴影，0 标注时只在留白上方轻放一句淡灰提示。窄窗与网页快照用右侧抽屉
+//! 承接全部卡片，带轻遮罩与独立滚动；关闭走阅读顶栏「标注 (N)」按钮，复制全部在
+//! 「··· 更多」菜单。
 
-use crate::palette::Palette;
 use gpui_kit::component::scroll::Scrollbar;
 
 use super::drafts;
 use super::layout::{estimate_card_height, estimate_unanchored_height};
 use super::*;
-
-fn panel_head_icon(id: &'static str, icon: IconName, p: &Palette) -> Stateful<Div> {
-    div()
-        .id(id)
-        .w(px(24.))
-        .h(px(24.))
-        .rounded(px(crate::palette::RADIUS_CHIP))
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .hover(|s| s.bg(p.hover))
-        .child(icon_el(icon, 14., p.text_secondary))
-}
 
 struct DrawerRow {
     view: AnnotationView,
@@ -34,85 +20,20 @@ struct DrawerRow {
 }
 
 impl AppView {
-    /// 右侧标注面板共用顶条：仅草稿计数（如有）+ 复制全部 / 关闭，无边框无底线，
-    /// 轻巧浮在右上角。不输出「标注 (N)」——计数由顶栏唯一入口承担，面板顶条与顶栏不撞车。
-    #[allow(clippy::too_many_arguments)]
-    fn render_annotation_panel_head(
-        &mut self,
-        draft_count: usize,
-        copy_id: &'static str,
-        close_id: &'static str,
-        pad_l: f32,
-        pad_r: f32,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let p = self.palette;
-        let mut head = h_flex()
-            .h(px(super::layout::PANEL_HEAD_H))
-            .w_full()
-            .flex_shrink_0()
-            .pl(px(pad_l))
-            .pr(px(pad_r))
-            .gap(px(5.))
-            .items_center();
-        if draft_count > 0 {
-            head = head.child(
-                div()
-                    .min_w(px(0.))
-                    .text_size(px(11.))
-                    .text_color(p.text_tertiary)
-                    .child(crate::i18n::tf(
-                        "{n} 条草稿",
-                        &[("n", draft_count.to_string())],
-                    )),
-            );
-        }
-        head.child(div().flex_1())
-            .child(
-                panel_head_icon(copy_id, IconName::Copy, &p).on_click(
-                    cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.copy_all_highlights_md(cx);
-                    }),
-                ),
-            )
-            .child(
-                panel_head_icon(close_id, IconName::X, &p).on_click(
-                    cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.set_reader_annotations_visible(false, cx);
-                    }),
-                ),
-            )
-    }
-
     /// 宽屏随文边注面板外壳：只在顶栏底线以下的内容区展开，无边框、无分割线、
-    /// 透明融入阅读画布，内部顶条与窄窗抽屉同源；卡片由根层边注层按正文锚点绘制在顶条下方。
+    /// 无子顶条、透明融入阅读画布；卡片由根层边注层按正文锚点绘制。
+    /// 0 条标注时只在留白上方轻放一句淡灰提示，不显示重复标题或孤立图标。
     pub(crate) fn render_annotation_margin_panel(
         &mut self,
         item: &Item,
         panel_plan: &crate::ui::reader_pane::header_layout::MarginPanelPlan,
-        cx: &mut Context<Self>,
+        _cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let geo = panel_plan.geometry;
         if geo.rect.h <= 0.5 || geo.rect.w <= 0.5 {
             return None;
         }
-        let lib_root = self.current_library_root();
-        let live_edit = self.active_editing_note_snapshot(cx);
-        let live_ref = live_edit.as_ref().map(|(id, t)| (id.as_str(), t.as_str()));
-        let draft_count = self.annotation_drafts.count_for_article(
-            &lib_root,
-            &item.id,
-            &item.highlights,
-            live_ref,
-        );
-        let head = self.render_annotation_panel_head(
-            draft_count,
-            "anno:margin-copy",
-            "anno:margin-close",
-            super::layout::MARGIN_PANEL_PAD_L,
-            super::layout::MARGIN_PANEL_PAD_R,
-            cx,
-        );
+        let p = self.palette;
         let mut panel = v_flex()
             .id("anno:margin-panel")
             .absolute()
@@ -122,8 +43,20 @@ impl AppView {
             .h(px(geo.rect.h))
             .occlude()
             .overflow_hidden()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(head);
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        if item.highlights.is_empty() {
+            panel = panel.child(
+                div()
+                    .w_full()
+                    .pt(px(super::layout::MARGIN_SAFE_Y))
+                    .pl(px(super::layout::MARGIN_PANEL_PAD_L))
+                    .pr(px(super::layout::MARGIN_PANEL_PAD_R))
+                    .text_size(px(12.))
+                    .line_height(relative(1.6))
+                    .text_color(p.text_tertiary)
+                    .child(crate::i18n::t("在左侧选中文字，即可高亮并添加批注")),
+            );
+        }
         #[cfg(feature = "devtools")]
         {
             panel = panel.child(crate::devtools::rect_probe(
@@ -144,7 +77,6 @@ impl AppView {
         let p = self.palette;
         let pane_w = self.reader_pane_base_width();
         let drawer_w = super::layout::annotation_drawer_width(pane_w);
-        const HEAD_H: f32 = super::layout::PANEL_HEAD_H;
         let now = Instant::now();
         let reduce_motion = cx.reduce_motion() || !crate::motion::ui_motion_enabled();
         let progress = {
@@ -168,19 +100,6 @@ impl AppView {
         };
         let lib_root = self.current_library_root();
         let live_edit = self.active_editing_note_snapshot(cx);
-        let live_ref = live_edit.as_ref().map(|(id, t)| (id.as_str(), t.as_str()));
-        let draft_count = self
-            .annotation_drafts
-            .count_for_article(&lib_root, &item.id, &item.highlights, live_ref);
-
-        let head = self.render_annotation_panel_head(
-            draft_count,
-            "anno:drawer-copy",
-            "anno:drawer-close",
-            16.0,
-            16.0,
-            cx,
-        );
 
         let mut rows: Vec<DrawerRow> = Vec::new();
         let mut active_id: Option<String> = None;
@@ -247,7 +166,6 @@ impl AppView {
         let list_h = (self.viewport_h
             - crate::ui::reader_pane::header_layout::READER_HEADER_H
             - READER_BOTTOM_BAR_H
-            - HEAD_H
             - 20.0)
             .max(120.0);
         let mut y = 10.0_f32;
@@ -307,9 +225,7 @@ impl AppView {
                     .text_size(px(12.))
                     .line_height(relative(1.6))
                     .text_color(p.text_tertiary)
-                    .child(crate::i18n::t(
-                        "在左侧正文中拖动选中任意文字，松手即可选择颜色高亮并添加批注。",
-                    )),
+                    .child(crate::i18n::t("在左侧选中文字，即可高亮并添加批注")),
             );
         } else {
             let unanchored_count = rows.iter().filter(|r| r.unanchored).count();
@@ -365,10 +281,7 @@ impl AppView {
         let slide = super::layout::annotation_drawer_slide_offset(drawer_w, progress);
         let scrim_alpha =
             super::layout::annotation_drawer_scrim_alpha(p.is_dark) * progress;
-        let scrim = crate::ui::shared::modal_shell::backdrop(crate::palette::with_alpha(
-            0x000000,
-            scrim_alpha,
-        ))
+        let scrim = crate::ui::shared::modal_shell::backdrop(hsla(0., 0., 0., scrim_alpha))
         .id("anno:drawer-scrim")
         .occlude()
         .on_mouse_down(
@@ -391,7 +304,6 @@ impl AppView {
             .occlude()
             .overflow_hidden()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(head)
             .child(list_wrap);
         #[cfg(feature = "devtools")]
         {
