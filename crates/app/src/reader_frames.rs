@@ -24,6 +24,12 @@ use pulldown_cmark::{Event, Parser, Tag};
 const STATIC_DISPLAY_THRESHOLD: u32 = 2048;
 /// 阅读用副本的最大边。
 const DISPLAY_MAX_EDGE: u32 = 1600;
+/// 社交图集底部迷你缩略图条的最大边（48×36 展示槽位的 2x 显示足够，绝不加载完整原图）。
+pub(crate) const SOCIAL_THUMB_MAX_EDGE: u32 = 128;
+/// 阅读用 JPEG 副本质量。
+const DISPLAY_JPEG_QUALITY: u8 = 84;
+/// 社交图集迷你缩略图 JPEG 质量。
+const SOCIAL_THUMB_JPEG_QUALITY: u8 = 82;
 /// 远程图片占位图（浅灰卡片）的文件名。
 const REMOTE_PLACEHOLDER: &str = "remote-placeholder.jpg";
 /// 远程图片占位图的固定像素尺寸（与 `ensure_remote_placeholder` 保持一致）。
@@ -302,23 +308,22 @@ fn write_atomic(dest: &Path, bytes: &[u8]) -> bool {
     true
 }
 
-/// 生成（或复用）阅读用静态图：动图取首帧、静态大图整图缩放，统一落成 ≤1600px JPEG。
-/// 解码失败返回 `None`，调用方回退原图。
+/// 把源图首帧缩放到最长边不超过 `max_edge`，叠到浅色底后编码为 JPEG 写入 `dest`。
+/// 只解首帧（多帧格式也只读第一帧）；解码失败返回 `false`。
 #[cfg(not(target_family = "wasm"))]
-fn ensure_static_frame(source: &Path, cache_dir: &Path) -> Option<PathBuf> {
-    let dest = frame_cache_path(cache_dir, source)?;
-    if dest.is_file() {
-        return Some(dest);
-    }
-    // 只解首帧（多帧格式也只读第一帧），再缩放到阅读区合适的尺寸。
-    let reader = ImageReader::open(source).ok()?.with_guessed_format().ok()?;
-    let image = reader.decode().ok()?;
-    let image = if image.width().max(image.height()) > DISPLAY_MAX_EDGE {
-        image.thumbnail(DISPLAY_MAX_EDGE, DISPLAY_MAX_EDGE)
+fn encode_scaled_jpeg(source: &Path, dest: &Path, max_edge: u32, quality: u8) -> bool {
+    let Ok(reader) = ImageReader::open(source).and_then(|reader| reader.with_guessed_format()) else {
+        return false;
+    };
+    let Ok(image) = reader.decode() else {
+        return false;
+    };
+    let image = if image.width().max(image.height()) > max_edge {
+        image.thumbnail(max_edge, max_edge)
     } else {
         image
     };
-    // 动图常带透明区：先叠到浅色阅读底，避免 JPEG 把透明压成纯黑。
+    // 动图/透明图常带透明区：先叠到浅色底，避免 JPEG 把透明压成纯黑。
     let rgba: RgbaImage = image.to_rgba8();
     let mut canvas = RgbaImage::from_pixel(
         rgba.width(),
@@ -328,16 +333,143 @@ fn ensure_static_frame(source: &Path, cache_dir: &Path) -> Option<PathBuf> {
     image::imageops::overlay(&mut canvas, &rgba, 0, 0);
     let rgb = DynamicImage::ImageRgba8(canvas).to_rgb8();
     let mut bytes = Vec::new();
-    JpegEncoder::new_with_quality(&mut bytes, 84)
+    if JpegEncoder::new_with_quality(&mut bytes, quality)
         .write_image(
             rgb.as_raw(),
             rgb.width(),
             rgb.height(),
             ExtendedColorType::Rgb8,
         )
-        .ok()?;
-    std::fs::create_dir_all(cache_dir).ok()?;
-    write_atomic(&dest, &bytes).then_some(dest)
+        .is_err()
+    {
+        return false;
+    }
+    let Some(parent) = dest.parent() else {
+        return false;
+    };
+    if std::fs::create_dir_all(parent).is_err() {
+        return false;
+    }
+    write_atomic(dest, &bytes)
+}
+
+/// 生成（或复用）阅读用静态图：动图取首帧、静态大图整图缩放，统一落成 ≤1600px JPEG。
+/// 解码失败返回 `None`，调用方回退原图。
+#[cfg(not(target_family = "wasm"))]
+fn ensure_static_frame(source: &Path, cache_dir: &Path) -> Option<PathBuf> {
+    let dest = frame_cache_path(cache_dir, source)?;
+    if dest.is_file() {
+        return Some(dest);
+    }
+    encode_scaled_jpeg(source, &dest, DISPLAY_MAX_EDGE, DISPLAY_JPEG_QUALITY).then_some(dest)
+}
+
+/// 社交图集迷你缩略图缓存路径：与阅读用副本共用源文件哈希/mtime/长度键，
+/// 额外带 `-thumb128` 尺寸后缀，源图更新后自动换新。
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn social_thumb_cache_path(cache_dir: &Path, source: &Path) -> Option<PathBuf> {
+    let base = frame_cache_path(cache_dir, source)?;
+    let stem = base.file_stem()?.to_str()?;
+    Some(cache_dir.join(format!(
+        "{stem}-thumb{}.jpg",
+        SOCIAL_THUMB_MAX_EDGE
+    )))
+}
+
+/// 生成或复用社交图集迷你缩略图（≤128px 静态首帧 JPEG），供 48×36 槽位解码，
+/// 绝不把每个 slot 的完整原图解码进显存。
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn ensure_social_thumb(source: &Path, cache_dir: &Path) -> Option<PathBuf> {
+    let dest = social_thumb_cache_path(cache_dir, source)?;
+    if dest.is_file() {
+        return Some(dest);
+    }
+    encode_scaled_jpeg(
+        source,
+        &dest,
+        SOCIAL_THUMB_MAX_EDGE,
+        SOCIAL_THUMB_JPEG_QUALITY,
+    )
+    .then_some(dest)
+}
+
+/// 社交图集迷你缩略图规划结果。
+pub(crate) enum SocialThumbPlan {
+    Ready(HashMap<String, PathBuf>),
+    Pending,
+}
+
+/// 规划社交图集迷你缩略图：已落盘缓存直接复用；任一本地槽位需要现解码则返回
+/// `Pending` 交给后台线程生成，避免首帧在 UI 线程解码整张原图。
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn plan_social_thumbs(
+    dests: &[String],
+    dir: &Path,
+    cache_dir: &Path,
+) -> SocialThumbPlan {
+    let mut thumbs = HashMap::new();
+    let mut pending = false;
+    for dest in dests {
+        let Some(source) = safe_local_image_path(dir, dest) else {
+            continue;
+        };
+        if !source.is_file() {
+            continue;
+        }
+        match social_thumb_cache_path(cache_dir, &source) {
+            Some(cached) if cached.is_file() => {
+                thumbs.insert(dest.clone(), cached);
+            }
+            Some(_) => pending = true,
+            None => {}
+        }
+    }
+    if pending {
+        SocialThumbPlan::Pending
+    } else {
+        SocialThumbPlan::Ready(thumbs)
+    }
+}
+
+/// 后台生成社交图集迷你缩略图（含已缓存项直接复用）。
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn hydrate_social_thumbs(
+    dests: &[String],
+    dir: &Path,
+    cache_dir: &Path,
+) -> HashMap<String, PathBuf> {
+    let mut thumbs = HashMap::new();
+    for dest in dests {
+        let Some(source) = safe_local_image_path(dir, dest) else {
+            continue;
+        };
+        if !source.is_file() {
+            continue;
+        }
+        if let Some(thumb) = ensure_social_thumb(&source, cache_dir) {
+            thumbs.insert(dest.clone(), thumb);
+        }
+    }
+    thumbs
+}
+
+/// 网页演示不做本地磁盘缩略图预处理。
+#[cfg(target_family = "wasm")]
+pub(crate) fn plan_social_thumbs(
+    _dests: &[String],
+    _dir: &Path,
+    _cache_dir: &Path,
+) -> SocialThumbPlan {
+    SocialThumbPlan::Ready(HashMap::new())
+}
+
+#[cfg(target_family = "wasm")]
+pub(crate) fn hydrate_social_thumbs(
+    _dests: &[String],
+    _dir: &Path,
+    _cache_dir: &Path,
+) -> HashMap<String, PathBuf> {
+    HashMap::new()
 }
 
 /// 一次载入的图片预处理计划。

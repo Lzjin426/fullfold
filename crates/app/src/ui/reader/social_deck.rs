@@ -225,6 +225,7 @@ impl MarkdownPlugin for SocialDeckPlugin {
             active_ix,
             dir,
             overrides,
+            social_thumbs,
             focused_dest,
             source_url,
             item_id,
@@ -251,6 +252,7 @@ impl MarkdownPlugin for SocialDeckPlugin {
                 active_ix,
                 clip.dir.clone(),
                 clip.image_overrides.clone(),
+                clip.social_thumbs.clone(),
                 clip.focused_image_dest.clone(),
                 item.source_url.clone(),
                 item.id.clone(),
@@ -449,8 +451,14 @@ impl MarkdownPlugin for SocialDeckPlugin {
                 });
             match slot {
                 SocialMediaSlot::Local { dest, .. } => {
+                    // 底部 48×36 迷你缩略图只解码后台生成的 ≤128px 静态缓存图；
+                    // 绝不把每个 slot 的完整原图解码塞进共享缓存，未就绪时给占位。
+                    let source: ImageSource = match social_thumbs.get(dest) {
+                        Some(path) if path.is_file() => ImageSource::from(path.clone()),
+                        _ => crate::ui::animated_image::placeholder_image_source(),
+                    };
                     tile = tile.child(
-                        img(crate::reader_images::safe_static_source(&resolver, dest))
+                        img(source)
                             .size_full()
                             .object_fit(ObjectFit::Cover)
                             .rounded(px(r_inner)),

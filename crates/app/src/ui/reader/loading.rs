@@ -132,6 +132,7 @@ impl AppView {
         markdown: Option<String>,
         image_overrides: HashMap<String, PathBuf>,
         image_dimensions: HashMap<String, (u32, u32)>,
+        social_thumbs: HashMap<String, PathBuf>,
         error: Option<String>,
         video: Option<crate::bg::ReaderVideoState>,
         cx: &mut Context<Self>,
@@ -157,6 +158,7 @@ impl AppView {
         clip.video = video;
         clip.image_overrides = image_overrides;
         clip.image_dimensions = image_dimensions;
+        clip.social_thumbs = social_thumbs;
         clip.tv_extensions = None;
         clip.ext_width = None;
         clip.error = error;
@@ -282,6 +284,7 @@ impl AppView {
                 Some(note_md),
                 HashMap::new(),
                 HashMap::new(),
+                HashMap::new(),
                 None,
                 video,
                 cx,
@@ -300,6 +303,7 @@ impl AppView {
                 dir,
                 snapshot,
                 None,
+                HashMap::new(),
                 HashMap::new(),
                 HashMap::new(),
                 None,
@@ -322,6 +326,7 @@ impl AppView {
                     None,
                     HashMap::new(),
                     HashMap::new(),
+                    HashMap::new(),
                     Some(e),
                     video,
                     cx,
@@ -338,6 +343,7 @@ impl AppView {
                     dir,
                     snapshot,
                     None,
+                    HashMap::new(),
                     HashMap::new(),
                     HashMap::new(),
                     None,
@@ -372,8 +378,15 @@ impl AppView {
                     &dir,
                     &cache,
                 );
-                if reader_wait_frames(&plan) {
-                    // 有动图首帧 / 超大静态图要解码：保留上一篇展示，后台处理完再原子切换。
+                let social_dests = super::social::social_local_dests(&item, &markdown);
+                let thumbs_plan =
+                    crate::reader_frames::plan_social_thumbs(&social_dests, &dir, &cache);
+                let social_pending = matches!(
+                    thumbs_plan,
+                    crate::reader_frames::SocialThumbPlan::Pending
+                );
+                if reader_wait_frames(&plan) || social_pending {
+                    // 有动图首帧 / 超大静态图 / 迷你看板缩略图要解码：保留上一篇展示，后台处理完再原子切换。
                     self.start_reader_frames(
                         id,
                         item,
@@ -381,6 +394,7 @@ impl AppView {
                         cache,
                         markdown,
                         template_images,
+                        social_dests,
                         known_image_paths,
                         snapshot,
                         video,
@@ -392,6 +406,10 @@ impl AppView {
                         Some(&dir),
                         &known_image_paths,
                     );
+                    let social_thumbs = match thumbs_plan {
+                        crate::reader_frames::SocialThumbPlan::Ready(map) => map,
+                        crate::reader_frames::SocialThumbPlan::Pending => HashMap::new(),
+                    };
                     if self.commit_reader_article(
                         id,
                         item,
@@ -400,6 +418,7 @@ impl AppView {
                         Some(markdown),
                         overrides,
                         dims,
+                        social_thumbs,
                         None,
                         video,
                         cx,
@@ -423,6 +442,7 @@ impl AppView {
                     Some(markdown),
                     HashMap::new(),
                     dims,
+                    HashMap::new(),
                     None,
                     video,
                     cx,
@@ -445,7 +465,6 @@ impl AppView {
 
     /// 后台生成正文图片预处理映射，完成后回到 UI 线程原子提交并重建 TextView。
     #[allow(clippy::too_many_arguments)]
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn start_reader_frames(
         &mut self,
         id: ItemId,
@@ -454,6 +473,7 @@ impl AppView {
         cache: PathBuf,
         markdown: String,
         template_images: Vec<String>,
+        social_dests: Vec<String>,
         known_image_paths: std::collections::HashSet<String>,
         snapshot: Option<PathBuf>,
         video: Option<crate::bg::ReaderVideoState>,
@@ -465,11 +485,17 @@ impl AppView {
             let dir_for_bg = dir.clone();
             let cache_for_bg = cache.clone();
             let template_for_bg = template_images.clone();
-            let (frames, dims) = bg
+            let social_for_bg = social_dests.clone();
+            let (frames, social_thumbs, dims) = bg
                 .spawn(async move {
                     let frames = crate::reader_frames::hydrate_with_extra_images(
                         &md_for_bg,
                         &template_for_bg,
+                        &dir_for_bg,
+                        &cache_for_bg,
+                    );
+                    let social_thumbs = crate::reader_frames::hydrate_social_thumbs(
+                        &social_for_bg,
                         &dir_for_bg,
                         &cache_for_bg,
                     );
@@ -478,7 +504,7 @@ impl AppView {
                         Some(&dir_for_bg),
                         &known_image_paths,
                     );
-                    (frames, dims)
+                    (frames, social_thumbs, dims)
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
@@ -493,6 +519,7 @@ impl AppView {
                     Some(markdown),
                     frames,
                     dims,
+                    social_thumbs,
                     None,
                     video,
                     cx,
