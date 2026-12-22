@@ -1249,40 +1249,87 @@ fn annotation_click_keeps_body_in_place_and_delete_restores_exact_legacy_mark() 
     }
 }
 
-#[::core::prelude::v1::test]
-fn reader_header_rects_stay_fixed_when_annotation_panel_toggles_across_widths_and_themes() {
-    use super::header_layout::{
-        plan_reader_header, ReaderHeaderInput, HEADER_BTN_SMALL, READER_HEADER_H,
-    };
-    use crate::palette::Palette;
-    use crate::ui::metrics::TOOLBAR_PILL_BTN_H;
+#[derive(Debug, PartialEq)]
+struct ChromeSnapshot {
+    header: super::header_layout::ReaderHeaderPlan,
+    tools: Vec<(String, f32, f32, f32, f32)>,
+    margin_panel: Option<super::header_layout::MarginPanelPlan>,
+    margin_notes_visible: bool,
+}
 
-    let tools = ["rp:find", "rp:typo", "rp:annotations", "rp:archive", "rp:more", "rp:inspector"];
-    assert_eq!(visible_reader_tools(true, true, true), tools.to_vec());
-    // 浅/深色只换 Palette token；几何必须完全一致，分隔线取语义 token 而非色值魔数。
-    let light = Palette::light();
-    let dark = Palette::dark();
-    assert!(light.divider.a > 0.0 && dark.divider.a > 0.0);
-    assert_ne!(light.divider, dark.divider);
-
-    let make_plan = |pane_w: f32, controls_avoid: f32| {
-        plan_reader_header(&ReaderHeaderInput {
+/// 通过生产入口 `ReaderChromeInput::from_reader_state` + `plan_reader_chrome`
+/// 从真实 `ClipReaderState` 计算顶栏与面板几何（与 pane.rs 渲染同一调用链）。
+fn production_chrome_snapshot(
+    clip: &ClipReaderState,
+    palette: &crate::palette::Palette,
+    pane_w: f32,
+    controls_avoid: f32,
+) -> ChromeSnapshot {
+    use super::header_layout::{plan_reader_chrome, ReaderChromeInput, ReaderHeaderInput};
+    static TOOLS: [&str; 6] = [
+        "rp:find",
+        "rp:typo",
+        "rp:annotations",
+        "rp:archive",
+        "rp:more",
+        "rp:inspector",
+    ];
+    let input = ReaderChromeInput::from_reader_state(
+        ReaderHeaderInput {
             pane_w,
             focus_mac: false,
             controls_avoid,
-            tools: &tools,
+            tools: &TOOLS,
             annotations_label: "标注 (1)",
             clean_label: "纯净阅读",
             snapshot_label: "网页快照",
             show_view_toggle: false,
             has_update_badge: false,
-        })
-    };
+        },
+        Some(clip),
+        true,
+        740.0,
+        900.0,
+        palette.divider,
+    );
+    let plan = plan_reader_chrome(&input);
+    ChromeSnapshot {
+        header: plan.header,
+        tools: plan
+            .right_tools
+            .into_iter()
+            .map(|r| (r.key.to_string(), r.x, r.y, r.w, r.h))
+            .collect(),
+        margin_panel: plan.margin_panel,
+        margin_notes_visible: plan.margin_notes_visible,
+    }
+}
 
+fn clean_article_clip(annotations_open: bool) -> ClipReaderState {
+    let mut clip = ClipReaderState::loading("article".into());
+    let mut item = bare_item("article");
+    item.highlights = vec![hl("h1")];
+    clip.item = Some(item);
+    clip.view_mode = ReaderViewMode::Clean;
+    clip.annotations_open = annotations_open;
+    clip
+}
+
+#[::core::prelude::v1::test]
+fn reader_header_rects_stay_fixed_when_annotation_panel_toggles_across_widths_and_themes() {
+    use super::annotations::layout::{MARGIN_NOTE_W, MARGIN_PANEL_PAD_L, SCROLLBAR_GUTTER};
+    use super::header_layout::READER_HEADER_H;
+    use crate::palette::Palette;
+    use crate::ui::metrics::TOOLBAR_PILL_BTN_H;
+
+    let tools = ["rp:find", "rp:typo", "rp:annotations", "rp:archive", "rp:more", "rp:inspector"];
+    assert_eq!(visible_reader_tools(true, true, true), tools.to_vec());
+    let palettes = [Palette::light(), Palette::dark()];
     let cases = [
         // (pane_w, controls_avoid, wide margin notes fit)
-        (1200.0_f32, 0.0_f32, true),
-        (1392.0, 0.0, true),
+        (1392.0_f32, 0.0_f32, true),
+        (1200.0, 0.0, true),
+        (1036.0, 0.0, true),
         (900.0, 0.0, false),
         (360.0, 124.0, false),
         (300.0, 0.0, false),
@@ -1293,83 +1340,129 @@ fn reader_header_rects_stay_fixed_when_annotation_panel_toggles_across_widths_an
             wide_fits,
             "pane={pane_w} 应走对应的宽屏边注/窄窗抽屉形态"
         );
-        for _palette in [&light, &dark] {
-            // 点选顶栏「标注 (N)」只改 ClipReaderState.annotations_open，不进入 header plan 输入。
-            let mut clip = ClipReaderState::loading("article".into());
-            let mut item = bare_item("article");
-            item.highlights = vec![hl("h1")];
-            clip.item = Some(item);
-            let closed_plan = make_plan(pane_w, controls_avoid);
-            let closed_rects = closed_plan.right_cluster_rects(pane_w, &tools, controls_avoid);
+        let mut panel_geometries = Vec::new();
+        let mut panel_dividers = Vec::new();
+        for palette in &palettes {
+            let closed_clip = clean_article_clip(false);
+            let open_clip = clean_article_clip(true);
+            let closed = production_chrome_snapshot(&closed_clip, palette, pane_w, controls_avoid);
+            let open = production_chrome_snapshot(&open_clip, palette, pane_w, controls_avoid);
 
-            clip.annotations_open = true;
-            assert!(clip.annotations_open, "打开标注面板后下一帧状态");
-            let open_plan = make_plan(pane_w, controls_avoid);
-            let open_rects = open_plan.right_cluster_rects(pane_w, &tools, controls_avoid);
-            assert_eq!(closed_plan, open_plan, "开关标注栏不得改变顶栏档位/内边距/槽宽");
-            assert_eq!(closed_rects, open_rects, "开关标注栏后右侧按钮 X/Y/宽高必须零位移");
-            for (tool, rect) in tools.iter().zip(open_rects.iter()) {
-                assert_eq!(rect.key, *tool);
-                assert!((rect.y - (READER_HEADER_H - TOOLBAR_PILL_BTN_H) * 0.5).abs() < 0.01);
-                assert!((rect.h - TOOLBAR_PILL_BTN_H).abs() < 0.01);
-                assert!(rect.x >= 0.0 && rect.x + rect.w <= pane_w + 0.01, "{tool} 越界: {rect:?}");
+            // 同一生产入口在 annotations_open=false/true 两态：顶栏计划与 rp:* 按钮几何逐项零位移。
+            assert_eq!(closed.header, open.header, "开关标注栏不得改变顶栏档位/内边距/槽宽");
+            assert_eq!(closed.tools, open.tools, "开关标注栏后 rp:* 按钮 X/Y/宽高必须零位移");
+            assert!(open.header.total_w <= pane_w + 0.01);
+            assert_eq!(open.tools.len(), tools.len());
+            for (ix, (key, x, y, w, h)) in open.tools.iter().enumerate() {
+                assert_eq!(key, tools[ix]);
+                assert!((*y - (READER_HEADER_H - TOOLBAR_PILL_BTN_H) * 0.5).abs() < 0.01);
+                assert!((*h - TOOLBAR_PILL_BTN_H).abs() < 0.01);
+                assert!(*x >= 0.0 && *x + *w <= pane_w + 0.01, "{key} 越界");
             }
-            assert!(open_plan.total_w <= pane_w + 0.01, "pane={pane_w} total={}", open_plan.total_w);
-            assert!(open_plan.btn_w >= HEADER_BTN_SMALL);
-            let last = open_rects.last().expect("inspector slot");
-            assert!((last.x + last.w - (pane_w - open_plan.pad_r_base - controls_avoid)).abs() < 0.01);
+            let last = open.tools.last().unwrap();
+            assert!((last.1 + last.3 - (pane_w - open.header.pad_r_base - controls_avoid)).abs() < 0.01);
+
+            // 面板几何只在「展开 + 宽屏 fit」时由生产函数给出；关闭/窄窗恒为 None。
+            assert!(closed.margin_panel.is_none());
+            assert!(!closed.margin_notes_visible);
+            if wide_fits {
+                let panel = open.margin_panel.expect("宽屏展开应绘制边注面板");
+                assert!(open.margin_notes_visible);
+                let rect = panel.geometry.rect;
+                assert_eq!(rect.y, READER_HEADER_H, "面板顶边必须落在顶栏底线");
+                assert!(rect.y >= READER_HEADER_H, "面板不得与顶栏 band 相交");
+                assert!(panel.geometry.head_bottom > READER_HEADER_H);
+                assert!(rect.h > 0.0 && rect.w > 0.0);
+                // 面板右缘不得进入原生滚动条槽；卡片左缘仍与 margin_card_left 同源。
+                assert!(rect.right() <= pane_w - SCROLLBAR_GUTTER + 0.01);
+                assert!(
+                    (rect.x + MARGIN_PANEL_PAD_L - (pane_w - SCROLLBAR_GUTTER - MARGIN_NOTE_W)).abs()
+                        < 0.01
+                );
+                assert_eq!(panel.divider, palette.divider, "分隔线取当前 Palette.divider");
+                assert!(panel.divider.a > 0.0);
+                panel_geometries.push(panel.geometry);
+                panel_dividers.push(panel.divider);
+            } else {
+                assert!(open.margin_panel.is_none(), "窄窗不得渲染宽屏面板");
+                assert!(!open.margin_notes_visible);
+            }
+
+            // 查找条打开时面板让位，但顶栏仍零位移。
+            let mut find_clip = clean_article_clip(true);
+            find_clip.find.open = true;
+            let hidden = production_chrome_snapshot(&find_clip, palette, pane_w, controls_avoid);
+            assert!(hidden.margin_panel.is_none());
+            assert_eq!(hidden.header, open.header);
+            assert_eq!(hidden.tools, open.tools);
+        }
+        if wide_fits {
+            assert_eq!(panel_geometries.len(), 2);
+            assert_eq!(panel_geometries[0], panel_geometries[1], "浅深色几何结果一致");
+            assert_eq!(panel_dividers[0], palettes[0].divider);
+            assert_eq!(panel_dividers[1], palettes[1].divider);
+            assert_ne!(panel_dividers[0], panel_dividers[1], "浅深色分隔线 token 均经生产计划输出");
         }
     }
 }
 
 #[::core::prelude::v1::test]
 fn inspector_toggle_translates_toolbar_with_pane_and_annotation_close_adds_no_shift() {
-    use super::header_layout::{plan_reader_header, ReaderHeaderInput};
     use crate::overlay_pos::pane_width;
+    use crate::palette::Palette;
 
-    let tools = ["rp:find", "rp:typo", "rp:annotations", "rp:archive", "rp:more", "rp:inspector"];
-    let vw = 1440.0_f32;
+    let palette = Palette::light();
+    let vw = 2000.0_f32;
     let sidebar = 224.0_f32;
     let feed = 336.0_f32;
     let inspector = 308.0_f32;
     let panel_closed = pane_width(vw, sidebar, feed, 0.0);
     let panel_open = pane_width(vw, sidebar, feed, inspector);
     assert!(panel_open < panel_closed);
-    let plan_for = |pane_w: f32, controls_avoid: f32| {
-        let plan = plan_reader_header(&ReaderHeaderInput {
-            pane_w,
-            focus_mac: false,
-            controls_avoid,
-            tools: &tools,
-            annotations_label: "标注 (1)",
-            clean_label: "纯净阅读",
-            snapshot_label: "网页快照",
-            show_view_toggle: false,
-            has_update_badge: false,
-        });
-        let rects = plan.right_cluster_rects(pane_w, &tools, controls_avoid);
-        (plan, rects)
+    assert!(super::annotations::layout::margin_notes_fit(panel_closed, 740.0, 28.0));
+    assert!(super::annotations::layout::margin_notes_fit(panel_open, 740.0, 28.0));
+
+    let clip_open = clean_article_clip(true);
+    let clip_closed = clean_article_clip(false);
+    let closed = production_chrome_snapshot(&clip_closed, &palette, panel_closed, 0.0);
+    let open_before_close = production_chrome_snapshot(&clip_open, &palette, panel_open, 0.0);
+    let open_after_close = production_chrome_snapshot(&clip_closed, &palette, panel_open, 0.0);
+
+    // 信息栏并排展开：阅读区净宽按全局布局减少 inspector 宽，右簇仍贴阅读区右缘。
+    let closed_right = {
+        let t = closed.tools.last().unwrap();
+        t.1 + t.3
     };
-    // 信息栏并排展开：阅读区净宽按全局布局减少 inspector 宽，右簇仍贴阅读区右缘、
-    // 无额外顶栏预订（与既有 smoke 场景 15 的顶栏随面板左移契约一致）。
-    let (closed_plan, closed_rects) = plan_for(panel_closed, 0.0);
-    let (open_plan, open_rects) = plan_for(panel_open, 0.0);
-    let closed_right = closed_rects.last().unwrap().x + closed_rects.last().unwrap().w;
-    let open_right = open_rects.last().unwrap().x + open_rects.last().unwrap().w;
-    assert!((closed_right - (panel_closed - closed_plan.pad_r_base)).abs() < 0.01);
-    assert!((open_right - (panel_open - open_plan.pad_r_base)).abs() < 0.01);
+    let open_right = {
+        let t = open_before_close.tools.last().unwrap();
+        t.1 + t.3
+    };
+    assert!((closed_right - (panel_closed - closed.header.pad_r_base)).abs() < 0.01);
+    assert!((open_right - (panel_open - open_before_close.header.pad_r_base)).abs() < 0.01);
     assert!(((closed_right - open_right) - inspector).abs() < 0.01);
-    assert!(open_plan.total_w <= panel_open + 0.01, "信息栏展开后顶栏仍不溢出");
-    // 展开信息栏会顺带收起标注面板；该状态切换不再改顶栏任何槽位。
-    let (again_plan, again_rects) = plan_for(panel_open, 0.0);
-    assert_eq!(open_plan, again_plan);
-    assert_eq!(open_rects, again_rects);
+
+    // 展开信息栏会顺带收起标注面板：面板由 Some→None，但同净宽下顶栏与按钮仍零位移。
+    assert!(open_before_close.margin_panel.is_some());
+    assert!(open_after_close.margin_panel.is_none());
+    assert_eq!(open_before_close.header, open_after_close.header);
+    assert_eq!(open_before_close.tools, open_after_close.tools);
+
     // Windows 贴右缘窗口键避让随信息栏展开归零：右簇与阅读区右缘始终同源。
     let controls_closed = crate::WINDOW_CONTROLS_W;
     let controls_open = (crate::WINDOW_CONTROLS_W - inspector).max(0.0);
-    let (_, win_closed) = plan_for(panel_closed, controls_closed);
-    let (_, win_open) = plan_for(panel_open, controls_open);
-    let win_closed_right = win_closed.last().unwrap().x + win_closed.last().unwrap().w;
-    let win_open_right = win_open.last().unwrap().x + win_open.last().unwrap().w;
-    assert!(((win_closed_right - win_open_right) - (panel_closed - panel_open - controls_closed + controls_open)).abs() < 0.01);
+    let win_closed = production_chrome_snapshot(&clip_closed, &palette, panel_closed, controls_closed);
+    let win_open = production_chrome_snapshot(&clip_open, &palette, panel_open, controls_open);
+    let wc = {
+        let t = win_closed.tools.last().unwrap();
+        t.1 + t.3
+    };
+    let wo = {
+        let t = win_open.tools.last().unwrap();
+        t.1 + t.3
+    };
+    assert!((wc - (panel_closed - win_closed.header.pad_r_base - controls_closed)).abs() < 0.01);
+    assert!((wo - (panel_open - win_open.header.pad_r_base - controls_open)).abs() < 0.01);
+    assert!(
+        ((wc - wo) - (panel_closed - panel_open - controls_closed + controls_open)).abs() < 0.01
+    );
 }

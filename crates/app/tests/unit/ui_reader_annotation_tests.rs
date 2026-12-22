@@ -674,7 +674,7 @@ fn annotation_hover_wait_only_resets_when_intent_changes() {
 }
 
 #[::core::prelude::v1::test]
-fn annotation_panel_head_lives_below_header_with_semantic_divider_and_no_duplicate_header_row() {
+fn annotation_panel_head_is_draft_only_and_header_build_ignores_annotation_state() {
     let src = |rel: &str| {
         std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -689,25 +689,71 @@ fn annotation_panel_head_lives_below_header_with_semantic_divider_and_no_duplica
     let margin = src("annotations/margin.rs");
     let layout = src("annotations/layout.rs");
 
-    // 顶栏永远全宽通栏：不再把宽屏标注面板头部作为 header 子项追加，也不再有 margin_header 布局字段。
-    assert!(!pane.contains("render_annotation_margin_header"), "顶栏不得再嵌入标注面板头部");
-    assert!(!pane.contains("margin_header"), "顶栏计划不得再为标注头部预留宽度/档位");
+    // 结构守卫（直击原始回归）：顶栏构建片段不得出现任何标注状态/面板渲染。
+    let header_start = pane.find("let mut header = h_flex()").expect("header builder");
+    let header_end = pane[header_start..]
+        .find("outer = outer.child(header);")
+        .map(|i| header_start + i)
+        .expect("header append");
+    let header_slice = &pane[header_start..header_end];
+    for forbidden in [
+        "annotations_open",
+        "margin_notes_on",
+        "annotations::",
+        "render_annotation_margin",
+        "margin_panel",
+    ] {
+        assert!(!header_slice.contains(forbidden), "顶栏构建不得依赖标注状态: {forbidden}");
+    }
+    // 宽屏面板在 main_row（顶栏下方内容区）之后挂载；顶栏与面板计划来自统一生产入口。
+    let main_row_ix = pane.find("outer = outer.child(main_row);").expect("main_row append");
+    let panel_call_ix = pane.find("render_annotation_margin_panel(").expect("panel call");
+    assert!(panel_call_ix > main_row_ix, "宽屏面板必须在顶栏/正文行之后挂载");
+    assert!(pane.contains("self.reader_chrome_plan("), "顶栏与面板计划必须走统一生产入口");
+    assert!(!pane.contains("render_annotation_margin_header"));
+    assert!(!pane.contains("margin_header"));
     assert!(header.contains("pub(crate) const READER_HEADER_H: f32 = 52.0;"));
+
+    // ReaderHeaderInput 不得回流出 margin/panel 槽位字段；生产计划函数必须消费 annotations_open 与面板几何。
+    let input_start = header.find("pub(crate) struct ReaderHeaderInput").expect("input struct");
+    let input_end = header[input_start..]
+        .find("\n}")
+        .map(|i| input_start + i + 2)
+        .expect("input struct end");
+    let input_struct = &header[input_start..input_end];
+    assert!(!input_struct.contains("margin"), "ReaderHeaderInput 不得含 margin 面板槽位字段");
+    assert!(!input_struct.contains("panel"), "ReaderHeaderInput 不得含 panel 槽位字段");
     assert!(!header.contains("margin_header"));
-    // 宽屏面板在内容区渲染，且顶条统一复用共享 helper；抽屉/宽屏都不在顶栏行内。
-    assert!(pane.contains("render_annotation_margin_panel"));
-    assert!(panel.contains("render_annotation_panel_head"));
-    assert!(panel.contains("fn render_annotation_margin_panel"));
+    let plan_ix = header.find("pub(crate) fn plan_reader_chrome").expect("plan fn");
+    let plan_slice = &header[plan_ix..];
+    assert!(plan_slice.contains("input.annotations_open"));
+    assert!(plan_slice.contains("margin_panel_geometry"));
+    assert!(header.contains("from_reader_state"));
+
+    // 面板顶条只保留草稿计数（如有）+ 复制全部/关闭，不再输出「标注 (N)」或重复标题。
+    assert!(!panel.contains("标注 ({n})"), "面板源码不得再输出「标注 (N)」");
+    assert!(!panel.contains("head_title_and_count"));
+    let head_start = panel.find("fn render_annotation_panel_head").expect("head fn");
+    let head_end = panel[head_start + 1..]
+        .find("\n    /// ")
+        .map(|i| head_start + 1 + i)
+        .expect("head fn end");
+    let head_slice = &panel[head_start..head_end];
+    assert!(!head_slice.contains("标注"), "顶条 helper 不得输出重复标题「标注」");
+    assert!(head_slice.contains("draft_count"));
+    assert!(head_slice.contains("条草稿"));
+    assert!(head_slice.contains("copy_id") && head_slice.contains("close_id"));
+    assert!(head_slice.contains("border_color(divider)"));
+
+    // 宽屏面板壳与抽屉都使用语义分隔线 token；面板几何在顶栏底线以下、滚动条槽留在面板外。
     assert!(panel.contains(".border_l_1()"));
-    assert!(panel.matches(".border_color(p.divider)").count() >= 2, "宽屏面板与抽屉都须用语义分隔线 token");
-    assert!(!panel.contains("render_annotation_margin_header"));
-    // 面板几何从顶栏底线之下起步，卡片区从顶条下方开始。
-    assert!(layout.contains("margin_panel_geometry"));
+    assert!(panel.contains(".border_color(panel_plan.divider)"));
+    assert!(panel.contains("p.divider"));
+    assert!(panel.contains("MARGIN_PANEL_PAD_R"));
+    assert!(layout.contains("let right = (pane_w - SCROLLBAR_GUTTER).max(0.0);"));
+    assert!(layout.contains("pub(crate) const MARGIN_PANEL_W: f32 = MARGIN_PANEL_PAD_L + MARGIN_NOTE_W;"));
     assert!(layout.contains("PANEL_HEAD_H"));
-    assert!(layout.contains("READER_HEADER_H"));
     assert!(margin.contains("panel_geo.cards_top"));
-    assert!(margin.contains("margin_panel_geometry"));
-    // 宽屏面板外壳代码段内不写死颜色魔数。
     let shell_start = panel
         .find("pub(crate) fn render_annotation_margin_panel")
         .expect("margin panel fn");
@@ -716,8 +762,10 @@ fn annotation_panel_head_lives_below_header_with_semantic_divider_and_no_duplica
         .map(|i| shell_start + i)
         .unwrap_or(panel.len());
     let shell = &panel[shell_start..shell_end];
+    assert!(shell.contains(".border_color(panel_plan.divider)"));
     assert!(!shell.contains("0x"), "面板分隔线/底色必须走 Palette token");
-    // 顶栏工具 rect 探针齐全（供真窗口取证），且仅作为按钮子探针存在。
+
+    // 顶栏工具 rect 探针齐全（供真窗口取证）。
     for key in ["rp:focus", "rp:find", "rp:annotations", "rp:archive", "rp:inspector"] {
         assert!(
             pane.contains(key) || margin.contains(key),
