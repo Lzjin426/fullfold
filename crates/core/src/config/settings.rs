@@ -221,6 +221,9 @@ pub struct AppSettings {
     pub video_muted: bool,
     /// 视频播放器记忆倍速（百分比整数：75 / 100 / 125 / 150 / 200，默认 100）。
     pub video_playback_rate_x100: u16,
+    /// 剪藏视频时自动离线下载并落盘；默认关闭（只轻存封面、标题、正文与原链接）。
+    #[serde(default)]
+    pub video_auto_download_on_clip: bool,
     /// 用户自定义快捷键覆盖：命令稳定 ID → 平台无关和弦（如 `mod+shift+k`）；缺省为空。
     #[serde(default)]
     pub shortcut_overrides: BTreeMap<String, String>,
@@ -299,6 +302,7 @@ impl Default for AppSettings {
             video_volume: 75,
             video_muted: false,
             video_playback_rate_x100: 100,
+            video_auto_download_on_clip: false,
             shortcut_overrides: BTreeMap::new(),
             translation: TranslationSettings::default(),
         }
@@ -530,6 +534,7 @@ mod io_impl {
         video_volume: u8,
         video_muted: bool,
         video_playback_rate_x100: u16,
+        video_auto_download_on_clip: bool,
         shortcut_overrides: BTreeMap<String, String>,
         translation: TranslationSettings,
     }
@@ -592,6 +597,7 @@ mod io_impl {
                 video_volume: d.video_volume,
                 video_muted: d.video_muted,
                 video_playback_rate_x100: d.video_playback_rate_x100,
+                video_auto_download_on_clip: d.video_auto_download_on_clip,
                 shortcut_overrides: d.shortcut_overrides,
                 translation: d.translation,
             }
@@ -809,6 +815,9 @@ mod io_impl {
         if let Some(v) = get_u32("video_playback_rate_x100") {
             s.video_playback_rate_x100 = v.min(u16::MAX as u32) as u16;
         }
+        if let Some(v) = get_bool("video_auto_download_on_clip") {
+            s.video_auto_download_on_clip = v;
+        }
         if let Some(map) = obj.get("shortcut_overrides").and_then(Value::as_object) {
             for (id, chord) in map {
                 if let Some(chord) = chord.as_str() {
@@ -906,6 +915,7 @@ mod io_impl {
                 video_volume: raw.video_volume,
                 video_muted: raw.video_muted,
                 video_playback_rate_x100: raw.video_playback_rate_x100,
+                video_auto_download_on_clip: raw.video_auto_download_on_clip,
                 shortcut_overrides: raw.shortcut_overrides,
                 translation: raw.translation,
             };
@@ -1407,5 +1417,27 @@ mod tests {
             assert!(raw.contains(&format!(r#""global_capture_hotkey":{value}"#)));
             assert_eq!(load_from(&file).global_capture_hotkey, value);
         }
+    }
+
+    #[test]
+    fn video_auto_download_defaults_off_and_roundtrips() {
+        let old = parse_settings_json(r#"{"theme":"light"}"#);
+        assert!(
+            !old.video_auto_download_on_clip,
+            "旧库缺省必须默认关闭自动离线下载"
+        );
+        assert!(!AppSettings::default().video_auto_download_on_clip);
+        let lenient =
+            parse_settings_json(r#"{"video_auto_download_on_clip":"yes","theme":"dark"}"#);
+        assert!(!lenient.video_auto_download_on_clip);
+        assert_eq!(lenient.theme, "dark");
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let mut custom = AppSettings::default();
+        custom.video_auto_download_on_clip = true;
+        save_to(&file, &custom).unwrap();
+        let raw = fs::read_to_string(&file).unwrap();
+        assert!(raw.contains(r#""video_auto_download_on_clip":true"#));
+        assert!(load_from(&file).video_auto_download_on_clip);
     }
 }

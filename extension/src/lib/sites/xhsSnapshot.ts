@@ -54,6 +54,7 @@ export const XHS_SNAPSHOT_NOISE = [
   '.ad-container',
   '.advertise',
   '.swiper-slide-duplicate',
+  '[data-fullfold-inline-host]',
 ];
 
 /** 视频笔记的播放器容器：不直接删，统一换成高清视频封面卡，避免视频位置留白。 */

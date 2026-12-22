@@ -381,3 +381,236 @@ export const pinterestSiteAdapter: SiteAdapter = {
     };
   },
 };
+
+/* ------------------------------------------------------------------ */
+/* 页内一键收原图（单张 pin，严禁整板批量）                              */
+/* ------------------------------------------------------------------ */
+
+export interface PinterestPinCandidate {
+  image: string;
+  sourceUrl: string;
+  title: string;
+  description: string;
+  author: string | null;
+  alt: string;
+}
+
+interface PinterestImageCandidate {
+  url: string;
+  score: number;
+  order: number;
+}
+
+function pinterestImageScore(raw: string, upgraded: string, descriptor = ''): number {
+  let score = 100;
+  if (/\/originals\//i.test(raw) || /\/originals\//i.test(upgraded)) score = 1_000_000;
+  else {
+    const match = raw.match(/\/(\d+)x(?:_RS)?\//i);
+    if (match?.[1]) score = Number.parseInt(match[1], 10) || 100;
+  }
+  const width = descriptor.match(/(\d+)w/i);
+  const density = descriptor.match(/([\d.]+)x/i);
+  if (width?.[1]) score += Number.parseInt(width[1], 10);
+  else if (density?.[1]) score += Math.round(Number.parseFloat(density[1]) * 1000);
+  return score;
+}
+
+function isPinterestRelatedImage(img: Element): boolean {
+  return Boolean(
+    img.closest(
+      '[data-testid="related-pins"], [data-testid*="related" i], [data-testid*="recommend" i], [class*="related" i], header, nav, footer',
+    ),
+  );
+}
+
+function collectPinterestImageCandidates(root: ParentNode, base: string): PinterestImageCandidate[] {
+  const out: PinterestImageCandidate[] = [];
+  let order = 0;
+  const push = (raw: string | null | undefined, descriptor = ''): void => {
+    const value = (raw ?? '').trim();
+    if (!value || /^(data:|blob:|javascript:)/i.test(value)) return;
+    const resolved = absoluteUrl(value, base);
+    if (!/^https?:/i.test(resolved)) return;
+    if (isPinterestJunkUrl(resolved)) return;
+    const upgraded = upgradePinterestImageUrl(resolved);
+    out.push({
+      url: upgraded,
+      score: pinterestImageScore(resolved, upgraded, descriptor),
+      order: order++,
+    });
+  };
+  for (const img of Array.from(root.querySelectorAll('img'))) {
+    if (isPinterestRelatedImage(img)) continue;
+    for (const attr of ['src', 'data-src', 'data-original', 'data-lazy-src']) {
+      push(img.getAttribute(attr));
+    }
+    for (const attr of ['srcset', 'data-srcset']) {
+      const srcset = img.getAttribute(attr);
+      if (!srcset) continue;
+      for (const part of srcset.split(',')) {
+        const pieces = part.trim().split(/\s+/);
+        if (pieces[0]) push(pieces[0], pieces[1] ?? '');
+      }
+    }
+  }
+  for (const source of Array.from(root.querySelectorAll('source[srcset], source[data-srcset]'))) {
+    if (isPinterestRelatedImage(source)) continue;
+    const srcset = source.getAttribute('srcset') ?? source.getAttribute('data-srcset') ?? '';
+    for (const part of srcset.split(',')) {
+      const pieces = part.trim().split(/\s+/);
+      if (pieces[0]) push(pieces[0], pieces[1] ?? '');
+    }
+  }
+  return out;
+}
+
+/** 在候选里挑最高清原图：显式 /originals/ 优先，其次按尺寸目录/srcset 描述符，最后按 DOM 顺序。 */
+function pickPinterestImage(root: ParentNode, base: string): string | null {
+  const candidates = collectPinterestImageCandidates(root, base);
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => b.score - a.score || a.order - b.order);
+  return candidates[0]!.url;
+}
+
+function pinterestPinLink(root: Element, base: string): string | null {
+  const anchor = root.matches('a[href*="/pin/"]')
+    ? root
+    : root.querySelector('a[href*="/pin/"]');
+  const raw = anchor?.getAttribute('href') ?? '';
+  if (raw) {
+    const resolved = absoluteUrl(raw, base);
+    if (/^https?:\/\//i.test(resolved) && /\/pin\/\d+/i.test(resolved)) {
+      return cleanPinterestUrl(resolved);
+    }
+  }
+  const holder = root.matches('[data-pin-id]') ? root : root.querySelector('[data-pin-id]');
+  const pinId = holder?.getAttribute('data-pin-id')?.trim();
+  if (pinId && /^\d+$/.test(pinId)) return `https://www.pinterest.com/pin/${pinId}/`;
+  return null;
+}
+
+function pinterestCardText(root: Element, selectors: string[]): string {
+  for (const selector of selectors) {
+    for (const el of Array.from(root.querySelectorAll(selector))) {
+      if (isPinterestRelatedImage(el)) continue;
+      const value = textOf(el);
+      if (value) return value;
+    }
+  }
+  return '';
+}
+
+/** 单张卡片（列表 / 图板 / 首页）解析：只读传入的那张卡片节点。 */
+export function parsePinterestCard(card: Element, pageUrl: string): PinterestPinCandidate | null {
+  // 相对 pin 链接与图片一律按来源页地址补全，不能落到 jsdom/空白文档的 baseURI。
+  const base = pageUrl || 'https://www.pinterest.com/';
+  const image = pickPinterestImage(card, base);
+  if (!image) return null;
+  const sourceUrl = pinterestPinLink(card, base) ?? cleanPinterestUrl(pageUrl);
+  const firstImg = Array.from(card.querySelectorAll('img')).find((img) => !isPinterestRelatedImage(img));
+  const alt = (firstImg?.getAttribute('alt') ?? '').trim();
+  const title =
+    pinterestCardText(card, [
+      '[data-testid="pin-title"]',
+      '.pin-title',
+      '[data-testid*="title" i]',
+      '[aria-label]',
+    ]) || alt;
+  const description = pinterestCardText(card, [
+    '[data-testid="pin-description"]',
+    '[data-testid*="description" i]',
+    '.pin-description',
+    '.richPinDescription',
+  ]);
+  const author =
+    pinterestCardText(card, [
+      '[data-testid="creator-profile-name"]',
+      '[data-testid="pin-author"]',
+      '.creator',
+      '[class*="creator" i]',
+    ]).replace(/^@+/, '') || null;
+  return {
+    image,
+    sourceUrl,
+    title: title || t('Pinterest 图片'),
+    description,
+    author,
+    alt,
+  };
+}
+
+/** pin 详情页：只读主图容器，排除相关推荐与头像。 */
+export function parsePinterestPinDetail(doc: Document, pageUrl: string): PinterestPinCandidate | null {
+  const base = doc.baseURI && doc.baseURI !== 'about:blank' ? doc.baseURI : pageUrl;
+  const scope =
+    doc.querySelector(
+      '[data-testid="pin-closeup"], [data-testid="closeup"], [data-testid="pin-closeup-image"], [data-testid="closeup-image"]',
+    ) ?? doc.querySelector('main') ?? doc;
+  let image = pickPinterestImage(scope, base);
+  if (!image) {
+    const og = metaContent(doc, 'meta[property="og:image"]');
+    if (og) {
+      const resolved = absoluteUrl(og, base);
+      if (!isPinterestJunkUrl(resolved)) image = upgradePinterestImageUrl(resolved);
+    }
+  }
+  if (!image) return null;
+  const title =
+    textOf(doc.querySelector('h1')) ||
+    metaContent(doc, 'meta[property="og:title"]') ||
+    doc.title.replace(/\s*[-|]\s*Pinterest\s*$/i, '').trim() ||
+    t('Pinterest 图片');
+  const description =
+    textOf(
+      doc.querySelector(
+        '[data-testid="truncated-description"], [data-testid="pin-closeup-description"], [data-testid="closeup-description"], [data-testid*="description" i]',
+      ),
+    ) || metaContent(doc, 'meta[property="og:description"]');
+  const author =
+    textOf(
+      doc.querySelector(
+        '[data-testid="creator-profile-name"], [data-testid="creator-profile-link"] span, [data-testid="pin-author"]',
+      ),
+    ).replace(/^@+/, '') || null;
+  const firstImg = scope.querySelector('img');
+  const alt = (firstImg?.getAttribute('alt') ?? '').trim();
+  return {
+    image,
+    sourceUrl: cleanPinterestUrl(pageUrl),
+    title,
+    description,
+    author,
+    alt,
+  };
+}
+
+/** 把单张 pin 候选组装成标准文章条目：原图 + 来源链接 + 单图元数据。 */
+export function buildPinterestPinArticle(candidate: PinterestPinCandidate): ExtractedArticle {
+  const title = candidate.title || candidate.alt || t('Pinterest 图片');
+  const lines: string[] = [];
+  if (candidate.description) lines.push(candidate.description, '');
+  lines.push(`![${candidate.alt || title}](${candidate.image})`, '');
+  if (candidate.author) lines.push(tf('作者：{0}', candidate.author), '');
+  lines.push(tf('[在 Pinterest 查看原图]({0})', candidate.sourceUrl));
+  const markdown = lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  return {
+    title,
+    author: candidate.author,
+    published_at: null,
+    excerpt: (candidate.description || title).slice(0, 120) || null,
+    site: 'pinterest.com',
+    cover: candidate.image,
+    markdown,
+    html: '',
+    text: markdown,
+    inlineImages: [candidate.image],
+    wordCount: markdown.length,
+    sourceUrl: candidate.sourceUrl,
+    imageMeta: {
+      [candidate.image]: {
+        sourceUrl: candidate.sourceUrl,
+        ...(candidate.author ? { author: candidate.author } : {}),
+      },
+    },
+  };
+}

@@ -60,7 +60,6 @@
     "ui/detail_view.rs:render_detail_view:R6.stroke": 1,
     "ui/detail_view/legacy_quiet.rs:render_legacy_quiet_detail_view:R6.stroke": 1,
     "ui/empty_state.rs:icon_glyph:R6.stroke": 2,
-    "ui/empty_state.rs:mini_cards_glyph:R6.stroke": 3,
     "ui/image_pick.rs:render_image_pick_sheet:R6.color:0x000000": 1,
     "ui/image_pick.rs:render_image_pick_sheet:R6.stroke": 2,
     "ui/image_viewer/canvas.rs:render_image_viewer_canvas:R6.stroke": 1,

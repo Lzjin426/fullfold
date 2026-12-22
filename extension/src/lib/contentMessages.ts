@@ -3,6 +3,7 @@
  */
 import type { CollectedPageImage } from './collect';
 import type { CaptureOptions } from './payload';
+import type { InlineCaptureKind, InlineSite } from './inlineClip';
 
 /** popup → content：ping 判断内容脚本是否已就绪。 */
 export const MSG_CONTENT_PING = 'fullfold-content-ping';
@@ -20,6 +21,18 @@ export const MSG_SAVE_PAGE_VIDEO = 'fullfold-save-page-video';
 export const MSG_GALLERY_SAVE = 'fullfold-gallery-save';
 /** content → background：保存截图 data URL 到图库。 */
 export const MSG_SAVE_SCREENSHOT = 'fullfold-save-screenshot';
+/** content → background：页内一键按钮触发定向剪藏 / 收原图。 */
+export const MSG_INLINE_CAPTURE = 'fullfold-inline-capture';
+
+export interface InlineCaptureMessage {
+  type: typeof MSG_INLINE_CAPTURE;
+  site: InlineSite;
+  kind: InlineCaptureKind;
+  /** 点击瞬间打在目标节点上的短令牌（background 用属性选择器定位同一节点）。 */
+  token: string;
+  pageUrl?: string;
+  pageTitle?: string;
+}
 
 export type ScreenshotMode = 'region';
 

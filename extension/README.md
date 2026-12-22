@@ -4,7 +4,8 @@ Manifest V3 + TypeScript + Vite 的 Chromium（Chrome / Edge / Arc / Brave / Dia
 
 ## 核心能力
 
-- **12+ 站点活 DOM 深度剪藏**：在 `src/lib/sites/registry.ts` 按 URL 路由至 12 个专项站点适配器（Unsplash、小红书、哔哩哔哩、X / Twitter、微信公众号、知乎、微博、Pinterest、飞书文档、少数派、掘金、CSDN），采集正文、原图、站点图标与完整离线快照；未命中站点自动回退 [Defuddle](https://github.com/kepano/defuddle) 通用提取。
+- **13 个专项站点活 DOM 深度剪藏**：在 `src/lib/sites/registry.ts` 按 URL 路由至 13 个专项站点适配器（Unsplash、小红书、哔哩哔哩、X / Twitter、微信公众号、知乎、微博、Pinterest、飞书文档、少数派、掘金、CSDN、GitHub），采集正文、原图、站点图标与完整离线快照；GitHub 仓库页保留 README 代码块语言与配图，Issue / PR 页按楼层保留主帖与评论并剔除导航/侧栏；未命中站点自动回退 [Defuddle](https://github.com/kepano/defuddle) 通用提取。
+- **页内一键按钮（8 站，分站开关）**：X、Unsplash、小红书、GitHub、Pinterest（仅单图悬停收 `/originals/` 原图，不做整板批量）、哔哩哔哩视频（按需视频登记，不默认强拖）、微信公众号文章（懒加载原图完整落盘）与知乎专栏/回答页复用 Fullfold 正式原标单色线稿 SVG，仅在悬停或正文页低调呈现；弹窗齿轮抽屉内提供总开关与分站开关，关闭后即时移除/不再注入且持久化。
 - **反防盗链原图直拉**：在浏览器上下文内继承 Cookie、UA 与 `Referer`（配合 `declarativeNetRequest`）拉取图片字节并转 Base64 送往桌面端；AVIF / HEIC 经 `OffscreenCanvas` 自动转 PNG；页面批量存图上限 50 张，文章内联图片上限 500 张。
 - **快捷键与离线队列**：支持 `Alt+Shift+S` 一键剪藏当前网页与快照、右键「保存原图到 Fullfold」/「剪藏网页」、弹窗内选文件夹与标签；桌面端未启动时写入本地离线队列并在恢复连接后自动同步（`alarms` + `notifications` 提示）。
 - **原图直存与区域截图**：网页内按住图片拖向视口右上角（紧贴插件图标下方）的磨砂接收区，或按住 `Alt` 右键图片秒存高清原图（自动解析 `srcset`/懒加载/公众号/X/小红书/微博/Unsplash 等原图规则，并沿用登录态抓取）；支持区域自由框选截图（纯自由拉框、复制或存入 Fullfold）。弹窗采用极简命令菜单式布局：唯一主按钮「剪藏当前网页」+「区域截图」「挑选本页图片」「拖拽存原图」三行命令，拖拽开关直露在主面板右侧；文件夹、标签与站点规则收在右上角齿轮抽屉里（默认收起）。

@@ -1,0 +1,393 @@
+//! 离线视频管理弹窗状态与纯函数回归（由 `state/video_manager.rs` 挂载）。
+
+use super::*;
+use crate::api::{OfflineVideoEntry, VideoProtection, VideoReleaseOutcome, VideoReleaseTarget};
+use std::collections::BTreeSet;
+use std::time::Duration;
+
+fn entry(
+    item_id: &str,
+    video_id: &str,
+    platform: &str,
+    bytes: u64,
+    added_at_ms: i64,
+    protection: Option<VideoProtection>,
+) -> OfflineVideoEntry {
+    OfflineVideoEntry {
+        item_id: item_id.to_string(),
+        video_id: video_id.to_string(),
+        title: format!("视频 {item_id}"),
+        platform: platform.to_string(),
+        page_url: "https://x.com/alice/status/1".to_string(),
+        bytes,
+        duration_ms: 62_000,
+        added_at_ms,
+        poster: Some(format!("files/videos/{video_id}.jpg")),
+        protection,
+    }
+}
+
+fn sample_entries() -> Vec<OfflineVideoEntry> {
+    vec![
+        entry("clip_a", "v1", "x", 300, 1_000, None),
+        entry("clip_b", "v1", "bilibili", 100, 5_000, None),
+        entry(
+            "local",
+            "v1",
+            "",
+            500,
+            3_000,
+            Some(VideoProtection::LocalOriginal),
+        ),
+        entry(
+            "live",
+            "v1",
+            "",
+            50,
+            2_000,
+            Some(VideoProtection::LiveCompanion),
+        ),
+        entry(
+            "shared",
+            "v1",
+            "",
+            400,
+            4_000,
+            Some(VideoProtection::SharedReference),
+        ),
+    ]
+}
+
+fn confirm() -> VideoReleaseConfirm {
+    VideoReleaseConfirm {
+        stamp: "lib|root".to_string(),
+        request_id: 1,
+        targets: vec![VideoReleaseTarget {
+            item_id: "clip_a".to_string(),
+            video_id: "v1".to_string(),
+        }],
+        bytes: 300,
+        single_title: None,
+        confirm_focused: false,
+        busy: false,
+        error: None,
+    }
+}
+
+#[::core::prelude::v1::test]
+fn filters_separate_releasable_cache_from_protected_videos() {
+    let entries = sample_entries();
+    assert_eq!(filter_entries(&entries, VideoManagerFilter::All).len(), 5);
+    let releasable: Vec<_> = filter_entries(&entries, VideoManagerFilter::Releasable)
+        .into_iter()
+        .map(|entry| entry.item_id.as_str())
+        .collect();
+    assert_eq!(releasable, vec!["clip_a", "clip_b"]);
+    let protected: Vec<_> = filter_entries(&entries, VideoManagerFilter::Protected)
+        .into_iter()
+        .map(|entry| entry.protection.unwrap())
+        .collect();
+    assert_eq!(
+        protected,
+        vec![
+            VideoProtection::LocalOriginal,
+            VideoProtection::LiveCompanion,
+            VideoProtection::SharedReference,
+        ]
+    );
+    assert!(selectable_keys(&entries, VideoManagerFilter::Protected).is_empty());
+    assert_eq!(
+        selectable_keys(&entries, VideoManagerFilter::Releasable).len(),
+        2
+    );
+    assert_eq!(selectable_keys(&entries, VideoManagerFilter::All).len(), 2);
+}
+
+#[::core::prelude::v1::test]
+fn sorts_by_size_desc_and_time_desc_deterministically() {
+    let entries = sample_entries();
+    let size_order: Vec<_> = visible_entries(
+        &entries,
+        VideoManagerFilter::All,
+        VideoManagerSort::SizeDesc,
+    )
+    .into_iter()
+    .map(|entry| entry.item_id)
+    .collect();
+    assert_eq!(
+        size_order,
+        vec!["local", "shared", "clip_a", "clip_b", "live"]
+    );
+    let time_order: Vec<_> = visible_entries(
+        &entries,
+        VideoManagerFilter::All,
+        VideoManagerSort::TimeDesc,
+    )
+    .into_iter()
+    .map(|entry| entry.item_id)
+    .collect();
+    assert_eq!(
+        time_order,
+        vec!["clip_b", "shared", "local", "live", "clip_a"]
+    );
+    assert_eq!(
+        VideoManagerSort::SizeDesc.toggled(),
+        VideoManagerSort::TimeDesc
+    );
+    assert_eq!(
+        VideoManagerSort::TimeDesc.toggled(),
+        VideoManagerSort::SizeDesc
+    );
+}
+
+#[::core::prelude::v1::test]
+fn selection_stats_and_targets_never_include_protected_or_stale_keys() {
+    let entries = sample_entries();
+    let mut selected = BTreeSet::new();
+    selected.insert(video_key("clip_a", "v1"));
+    selected.insert(video_key("clip_b", "v1"));
+    // 即使选择集合被污染，受保护与已消失目标也绝不进入统计或执行集合。
+    selected.insert(video_key("local", "v1"));
+    selected.insert(video_key("live", "v1"));
+    selected.insert(video_key("shared", "v1"));
+    selected.insert(video_key("missing", "v1"));
+    let (count, bytes) = selected_stats(&entries, &selected);
+    assert_eq!(count, 2);
+    assert_eq!(bytes, 400);
+
+    let keys: Vec<VideoKey> = selected.into_iter().collect();
+    let (targets, target_bytes) = resolve_release_targets(&entries, &keys);
+    assert_eq!(targets.len(), 2);
+    assert_eq!(target_bytes, 400);
+    assert!(
+        targets
+            .iter()
+            .all(|target| target.item_id.starts_with("clip_"))
+    );
+
+    // 重复键只产生一次目标，保持与当前报告一致的字节数。
+    let dup = vec![video_key("clip_a", "v1"), video_key("clip_a", "v1")];
+    let (targets, bytes) = resolve_release_targets(&entries, &dup);
+    assert_eq!(targets.len(), 1);
+    assert_eq!(bytes, 300);
+}
+
+#[::core::prelude::v1::test]
+fn protection_and_source_labels_cover_protected_categories() {
+    assert_eq!(
+        protection_label(VideoProtection::LocalOriginal),
+        crate::i18n::t("本地导入唯一原片")
+    );
+    assert_eq!(
+        protection_label(VideoProtection::LiveCompanion),
+        crate::i18n::t("实况伴生视频")
+    );
+    assert_eq!(
+        protection_label(VideoProtection::SharedReference),
+        crate::i18n::t("共享引用文件")
+    );
+    let entries = sample_entries();
+    assert_eq!(source_label(&entries[0]), "X");
+    assert_eq!(
+        source_label(&entries[1]),
+        fullfold_core::sites::video_platform_display_name("bilibili").unwrap()
+    );
+    assert_eq!(
+        source_label(&entries[2]),
+        crate::i18n::t("本地导入唯一原片")
+    );
+    assert_eq!(source_label(&entries[3]), crate::i18n::t("实况伴生视频"));
+    assert_eq!(source_label(&entries[4]), crate::i18n::t("共享引用文件"));
+}
+
+#[::core::prelude::v1::test]
+fn date_and_batch_copy_are_pure_and_stable() {
+    use chrono::{Local, TimeZone};
+    let ms = Local
+        .with_ymd_and_hms(2026, 12, 17, 12, 0, 0)
+        .single()
+        .unwrap()
+        .timestamp_millis();
+    assert_eq!(date_label(ms), "12 月 17 日");
+    assert_eq!(date_label(0), "", "缺失时间不得显示 1970-01-01 假日期");
+    assert_eq!(date_label(-1), "", "无效时间不得显示假日期");
+    let jan = Local
+        .with_ymd_and_hms(2026, 1, 5, 12, 0, 0)
+        .single()
+        .unwrap()
+        .timestamp_millis();
+    assert_eq!(date_label(jan), "1 月 5 日", "月/日不保留前导 0");
+    let summary = selected_summary_label(2, 1_572_864);
+    assert!(summary.contains('2'), "{summary}");
+    assert!(summary.contains("1.5 MB"), "{summary}");
+    let batch = batch_release_label(2, 1_572_864);
+    assert!(batch.contains('2'), "{batch}");
+    assert!(batch.contains("1.5 MB"), "{batch}");
+    let title = release_confirm_title(1);
+    let body = release_confirm_body(1, 300);
+    assert!(body.contains("300 B"), "{body}");
+    assert!(title.contains('1'), "{title}");
+    assert!(!release_confirm_ok_label(2).is_empty());
+}
+
+#[::core::prelude::v1::test]
+fn release_notices_report_real_outcomes_and_failures() {
+    let ok = VideoReleaseOutcome {
+        released_bytes: 1_572_864,
+        released_count: 2,
+        released_targets: Vec::new(),
+        ..Default::default()
+    };
+    let text = release_success_notice(&ok);
+    assert!(text.contains('2'), "{text}");
+    assert!(text.contains("1.5 MB"), "{text}");
+    assert!(!text.contains("失败"), "{text}");
+
+    let partial = VideoReleaseOutcome {
+        released_bytes: 1_048_576,
+        released_count: 1,
+        failed: 1,
+        error: Some("locked".to_string()),
+        ..Default::default()
+    };
+    let text = release_success_notice(&partial);
+    assert!(text.contains("locked"), "{text}");
+    assert!(text.contains('1'), "{text}");
+
+    let failed = VideoReleaseOutcome {
+        failed: 1,
+        error: Some("占用中".to_string()),
+        ..Default::default()
+    };
+    let text = release_success_notice(&failed);
+    assert!(text.contains("占用中"), "{text}");
+    assert!(release_failure_notice("boom").contains("boom"));
+}
+
+#[::core::prelude::v1::test]
+fn release_confirm_defaults_to_cancel_and_enter_never_deletes() {
+    let locked = confirm();
+    assert!(!locked.confirm_focused, "危险确认默认聚焦取消");
+    assert!(locked.can_confirm());
+    assert_eq!(
+        video_manager_confirm_key_action("enter", false, false, &locked),
+        VideoManagerConfirmKeyAction::Cancel
+    );
+    assert_eq!(
+        video_manager_confirm_key_action("space", false, false, &locked),
+        VideoManagerConfirmKeyAction::Cancel
+    );
+    assert_eq!(
+        video_manager_confirm_key_action("escape", false, false, &locked),
+        VideoManagerConfirmKeyAction::Cancel
+    );
+    assert_eq!(
+        video_manager_confirm_key_action("tab", false, false, &locked),
+        VideoManagerConfirmKeyAction::ToggleFocus
+    );
+    assert_eq!(
+        video_manager_confirm_key_action("shift-tab", false, false, &locked),
+        VideoManagerConfirmKeyAction::ToggleFocus
+    );
+    let mut focused = confirm();
+    focused.confirm_focused = true;
+    assert_eq!(
+        video_manager_confirm_key_action("enter", false, false, &focused),
+        VideoManagerConfirmKeyAction::Confirm
+    );
+    assert_eq!(
+        video_manager_confirm_key_action("enter", true, false, &focused),
+        VideoManagerConfirmKeyAction::Ignore
+    );
+    assert_eq!(
+        video_manager_confirm_key_action("enter", false, true, &focused),
+        VideoManagerConfirmKeyAction::Ignore
+    );
+    let mut busy = focused.clone();
+    busy.busy = true;
+    assert!(!busy.can_confirm());
+    assert_eq!(
+        video_manager_confirm_key_action("enter", false, false, &busy),
+        VideoManagerConfirmKeyAction::Ignore
+    );
+    assert_eq!(
+        video_manager_confirm_key_action("escape", false, false, &busy),
+        VideoManagerConfirmKeyAction::Ignore
+    );
+}
+
+#[::core::prelude::v1::test]
+fn manager_keys_close_on_escape_cycle_tab_and_never_release_on_enter() {
+    assert_eq!(
+        video_manager_key_action("escape", false, false),
+        VideoManagerKeyAction::CloseManager
+    );
+    assert_eq!(
+        video_manager_key_action("tab", false, false),
+        VideoManagerKeyAction::CycleFocus
+    );
+    assert_eq!(
+        video_manager_key_action("shift-tab", false, false),
+        VideoManagerKeyAction::CycleFocus
+    );
+    assert_eq!(
+        video_manager_key_action("enter", false, false),
+        VideoManagerKeyAction::Ignore
+    );
+    assert_eq!(
+        video_manager_key_action("escape", false, true),
+        VideoManagerKeyAction::Ignore
+    );
+    assert_eq!(
+        video_manager_key_action("escape", true, false),
+        VideoManagerKeyAction::Ignore
+    );
+}
+
+#[::core::prelude::v1::test]
+fn removal_animation_fades_and_shifts_then_finishes() {
+    let entries = sample_entries();
+    let target = VideoReleaseTarget {
+        item_id: "clip_a".to_string(),
+        video_id: "v1".to_string(),
+    };
+    let mut state = VideoManagerState::default();
+    let start = Instant::now();
+    state.begin_removing(&entries, std::slice::from_ref(&target), start);
+    assert!(state.has_removing());
+    let (opacity, shift) = state.removal_visual("clip_a", "v1", start).unwrap();
+    assert!((opacity - 1.0).abs() < 1e-4);
+    assert!(shift.abs() < 1e-4);
+    let mid = start + Duration::from_millis(90);
+    let (opacity, shift) = state.removal_visual("clip_a", "v1", mid).unwrap();
+    assert!(opacity < 1.0 && opacity > 0.0);
+    assert!(shift > 0.0 && shift <= VIDEO_REMOVE_SHIFT_PX);
+    let done = state.step_removals(start + Duration::from_millis(VIDEO_REMOVE_FADE_MS), false);
+    assert_eq!(done.len(), 1);
+    assert_eq!(done[0].bytes, 300);
+    assert!(!state.has_removing());
+    assert!(
+        state
+            .removal_visual("clip_a", "v1", done[0].started)
+            .is_none()
+    );
+
+    state.begin_removing(&entries, std::slice::from_ref(&target), start);
+    let immediate = state.step_removals(start, true);
+    assert_eq!(immediate.len(), 1);
+    assert!(!state.has_removing());
+}
+
+#[::core::prelude::v1::test]
+fn state_close_clears_confirm_and_selection_but_keeps_pending_request() {
+    let mut state = VideoManagerState::default();
+    state.open_fresh();
+    state.selected.insert(video_key("clip_a", "v1"));
+    state.confirm = Some(confirm());
+    state.pending_request_id = Some(7);
+    state.close();
+    assert!(!state.open);
+    assert!(state.confirm.is_none());
+    assert!(state.selected.is_empty());
+    assert_eq!(state.pending_request_id, Some(7));
+}

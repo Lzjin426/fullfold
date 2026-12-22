@@ -243,6 +243,7 @@ impl Render for AppView {
         let reader = self.render_reader(window, cx);
         let settings_dlg = self.render_settings_modal(window, cx);
         let quiet_dlg = self.render_quiet_export_dialog(window, cx);
+        let migration_dlg = self.render_migration_dialog(window, cx);
         let quiet_versions_dlg = self.render_quiet_versions_dialog(window, cx);
         let quiet_repo_picker = self.render_quiet_repo_picker(window, cx);
         let obsidian_picker = self.render_obsidian_picker(window, cx);
@@ -534,6 +535,18 @@ impl Render for AppView {
                     cx.stop_propagation();
                     return;
                 }
+                if this.migration.open {
+                    if !ev.is_held {
+                        this.handle_migration_key(
+                            ev.keystroke.key.as_str(),
+                            ev.keystroke.modifiers.shift,
+                            window,
+                            cx,
+                        );
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
                 if ev.keystroke.key == "escape" && this.cancel_compare_drag(window, cx) {
                     cx.stop_propagation();
                     return;
@@ -582,6 +595,7 @@ impl Render for AppView {
             .children(reader)
             .children(settings_dlg)
             .children(quiet_dlg)
+            .children(migration_dlg)
             .children(quiet_versions_dlg)
             .children(quiet_repo_picker)
             .children(obsidian_picker)

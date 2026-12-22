@@ -273,7 +273,7 @@ impl AppView {
                         let label = if primary_video_ready {
                             crate::i18n::t("重新下载视频")
                         } else {
-                            crate::i18n::t("下载视频")
+                            crate::i18n::t("离线下载")
                         };
                         let item = menu_item(
                             key,

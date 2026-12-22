@@ -1,7 +1,6 @@
 //! Settings shell.
 
 use gpui_kit::component::input::Escape;
-
 use super::*;
 use crate::palette::{alpha_mul, mix};
 
@@ -172,7 +171,7 @@ impl AppView {
             self.window_controls.settings_ext_manual_open = false;
             self.window_controls.settings_ext_disconnect = None;
             self.window_controls.settings_conn_manage = None;
-            self.storage.confirm = None;
+            self.storage.confirm = None; self.storage.video_manager.close();
         }
         self.open_settings(tab, cx);
         if self.window_controls.settings_tab != Some(tab) {
@@ -198,7 +197,7 @@ impl AppView {
     pub fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // 关闭设置绝不能刷新配对码：用户常常只是回来拿一次码/看一眼状态，
         // 一开一关就让浏览器里还没填的码失效，是过去配对反复失败的主因。
-        self.storage.confirm = None;
+        self.storage.confirm = None; self.storage.video_manager.close();
         clear_settings_close_state(
             &mut self.window_controls.settings_tab,
             &mut self.window_controls.settings_language_open,
@@ -246,6 +245,10 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let composing = ime_consumed || self.settings_input_composing(cx);
+        if !composing && self.storage.video_manager.open {
+            self.close_video_manager(window, cx);
+            return;
+        }
         if !composing && self.handle_translation_settings_escape(cx) {
             return;
         }
@@ -309,6 +312,7 @@ impl AppView {
             SettingsTab::Translation => "set:tab:translation",
             SettingsTab::Extension => "set:tab:ext",
             SettingsTab::Storage => "set:tab:storage",
+            SettingsTab::Migration => "set:tab:migration",
             SettingsTab::Connections => "set:tab:conn",
             SettingsTab::Agent => "set:tab:agent",
             SettingsTab::Advanced => "set:tab:adv",
@@ -482,6 +486,7 @@ impl AppView {
             SettingsTab::Reader => self.render_settings_reader(cx),
             SettingsTab::Translation => self.render_settings_translation(window, cx),
             SettingsTab::Storage => self.render_settings_storage(window, cx),
+            SettingsTab::Migration => self.render_settings_migration(window, cx),
             SettingsTab::Connections => self.render_settings_connections(cx),
             SettingsTab::Agent => self.render_settings_agent(cx),
             SettingsTab::Advanced => self.render_settings_advanced(window, cx),
@@ -609,6 +614,11 @@ impl AppView {
             // 设置内搜索框或代理输入框拿到焦点时，Esc / ⌘, 沿焦点链先到这一层：
             // 吞掉事件避免与根 handle_key 双重触发，并复用同一套关闭逻辑。
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if this.storage.video_manager.open {
+                    cx.stop_propagation();
+                    this.handle_video_manager_key(ev, window, cx);
+                    return;
+                }
                 if this.storage.confirm.is_some() {
                     cx.stop_propagation();
                     this.handle_storage_confirm_key(ev, window, cx);
@@ -669,6 +679,7 @@ impl AppView {
         if self.storage.confirm.is_some() {
             overlay = overlay.child(self.render_storage_confirm_modal(&s, cx));
         }
+        if self.storage.video_manager.open { overlay = overlay.child(self.render_video_manager_modal(window, cx)); }
         Some(overlay)
     }
 

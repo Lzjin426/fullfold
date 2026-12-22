@@ -204,6 +204,7 @@ impl AppView {
             },
             snapshot_webview: snapshot_webview::SnapshotHost::new(),
             quiet_integration: state::quiet_integration::QuietIntegrationState::new(),
+            migration: state::migration::MigrationState::new(),
             navigation: state::nav_filter::NavFilterState {
             nav: NavSel::All, sort: settings.sort_value(), view_mode, tile_scale,
             popup: None,
@@ -428,8 +429,8 @@ impl AppView {
             reader_find_focus: cx.focus_handle(),
             inspector_focus: cx.focus_handle(),
             inspector_focus_scroll: ScrollHandle::new(),
-            dialog_focus: cx.focus_handle(),
-            danger_focus: cx.focus_handle(),
+            dialog_focus: cx.focus_handle(), danger_focus: cx.focus_handle(),
+            manage_videos_focus: cx.focus_handle(), video_manager_focus: cx.focus_handle(), video_manager_primary_focus: cx.focus_handle(), video_manager_cancel_focus: cx.focus_handle(), video_manager_danger_focus: cx.focus_handle(),
             focused_once: false,
             perf_on: std::env::var("FULLFOLD_PERF").is_ok(),
             frame_dts: VecDeque::with_capacity(240),

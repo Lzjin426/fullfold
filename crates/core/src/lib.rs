@@ -74,6 +74,16 @@ mod model;
 #[cfg(not(target_family = "wasm"))]
 pub mod obsidian_export;
 #[cfg(not(target_family = "wasm"))]
+pub mod sync_manifest;
+#[cfg(not(target_family = "wasm"))]
+pub mod folder_import;
+#[cfg(not(target_family = "wasm"))]
+pub mod eagle_migration;
+#[cfg(not(target_family = "wasm"))]
+pub mod library_export;
+#[cfg(not(target_family = "wasm"))]
+mod zip_store;
+#[cfg(not(target_family = "wasm"))]
 mod palette;
 #[cfg(not(target_family = "wasm"))]
 mod quiet_md;

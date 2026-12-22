@@ -2380,5 +2380,220 @@
     "zhihuAnswerIdentityUnconfirmed": {
         "message": "Could not confirm the target answer's identity (the page structure may have changed or the answer has not loaded). Please try again later.",
         "description": "Offline queue and Zhihu identity recovery"
+    },
+    "inlineSavedToFullfold": {
+        "message": "Saved to Fullfold",
+        "description": "In-page one-click buttons"
+    },
+    "inlineClipToFullfold": {
+        "message": "Clip to Fullfold",
+        "description": "In-page one-click buttons"
+    },
+    "inlineClipNoteToFullfold": {
+        "message": "Clip note to Fullfold",
+        "description": "In-page one-click buttons"
+    },
+    "inlineSaved": {
+        "message": "Saved",
+        "description": "In-page one-click buttons"
+    },
+    "inlineSavingEllipsis": {
+        "message": "Saving…",
+        "description": "In-page one-click buttons"
+    },
+    "inlineSaveOriginal": {
+        "message": "Save original",
+        "description": "In-page one-click buttons"
+    },
+    "inlineCollapsedHint": {
+        "message": "Content is collapsed. Open the original post, then clip it in one click.",
+        "description": "In-page one-click buttons"
+    },
+    "inlinePageChanged": {
+        "message": "The page content changed. Refresh the page and try again.",
+        "description": "In-page one-click buttons"
+    },
+    "inlineTweetMissing": {
+        "message": "No saveable post content was found. Refresh the page and try again.",
+        "description": "In-page one-click buttons"
+    },
+    "inlineUnsplashMissing": {
+        "message": "No saveable Unsplash photo was found. Please try again.",
+        "description": "In-page one-click buttons"
+    },
+    "inlineXhsMissing": {
+        "message": "No saveable note content was found. Please try again.",
+        "description": "In-page one-click buttons"
+    },
+    "inlineXhsViewOriginal": {
+        "message": "[View original note on Xiaohongshu]({0})",
+        "description": "In-page one-click buttons"
+    },
+    "inlineSavedUnsplash": {
+        "message": "Full-resolution original saved",
+        "description": "In-page one-click buttons"
+    },
+    "inlineClippedXhs": {
+        "message": "Clipped to Fullfold",
+        "description": "In-page one-click buttons"
+    },
+    "inlineSavedTweet": {
+        "message": "Post saved",
+        "description": "In-page one-click buttons"
+    },
+    "inlineButtonsOff": {
+        "message": "In-page one-click buttons are turned off",
+        "description": "In-page one-click buttons"
+    },
+    "inlineButtonsTitle": {
+        "message": "In-page one-click buttons",
+        "description": "In-page one-click buttons"
+    },
+    "inlineButtonsHint": {
+        "message": "Show one-click clip/save buttons directly on supported pages",
+        "description": "In-page one-click buttons"
+    },
+    "inlineToggleXAria": {
+        "message": "Show the one-click clip button on X posts",
+        "description": "In-page one-click buttons"
+    },
+    "inlineToggleUnsplashAria": {
+        "message": "Show the one-click save button on Unsplash pages",
+        "description": "In-page one-click buttons"
+    },
+    "inlineToggleXhsAria": {
+        "message": "Show the one-click clip button on Xiaohongshu pages",
+        "description": "In-page one-click buttons"
+    },
+    "inlineXSnapshotFailed": {
+        "message": "[fullfold] Failed to capture X snapshot, saved clean reading only: {0}"
+    },
+    "ms2_01": {
+        "message": "Clip repository to Fullfold",
+        "description": "Multisite batch 5"
+    },
+    "ms2_02": {
+        "message": "Clip issue to Fullfold",
+        "description": "Multisite batch 5"
+    },
+    "ms2_03": {
+        "message": "Clip video to Fullfold",
+        "description": "Multisite batch 5"
+    },
+    "ms2_04": {
+        "message": "Clip WeChat article to Fullfold",
+        "description": "Multisite batch 5"
+    },
+    "ms2_05": {
+        "message": "Clip Zhihu content to Fullfold",
+        "description": "Multisite batch 5"
+    },
+    "ms2_06": {
+        "message": "Clip",
+        "description": "Multisite batch 5"
+    },
+    "ms2_07": {
+        "message": "Original image saved to Fullfold",
+        "description": "Multisite batch 5"
+    },
+    "ms2_08": {
+        "message": "Video saved to Fullfold",
+        "description": "Multisite batch 5"
+    },
+    "ms2_09": {
+        "message": "No Pinterest image found to save. Please try again.",
+        "description": "Multisite batch 5"
+    },
+    "ms2_10": {
+        "message": "This page is not a Bilibili video page.",
+        "description": "Multisite batch 5"
+    },
+    "ms2_11": {
+        "message": "Not a recognized GitHub repository or issue page.",
+        "description": "Multisite batch 5"
+    },
+    "ms2_12": {
+        "message": "Could not read the GitHub repository. Wait for the page to finish loading and try again.",
+        "description": "Multisite batch 5"
+    },
+    "ms2_13": {
+        "message": "Could not read the GitHub issue. Wait for the page to finish loading and try again.",
+        "description": "Multisite batch 5"
+    },
+    "ms2_14": {
+        "message": "Detected: GitHub repository",
+        "description": "Multisite batch 5"
+    },
+    "ms2_15": {
+        "message": "Detected: GitHub PR",
+        "description": "Multisite batch 5"
+    },
+    "ms2_16": {
+        "message": "Detected: GitHub issue",
+        "description": "Multisite batch 5"
+    },
+    "ms2_17": {
+        "message": "Saves repository metadata, topics and README (with code languages) or the issue body and comments cleanly.",
+        "description": "Multisite batch 5"
+    },
+    "ms2_18": {
+        "message": "[fullfold] Failed to capture GitHub snapshot, saved clean reading only: {0}",
+        "description": "Multisite batch 5"
+    },
+    "ms2_19": {
+        "message": "GitHub page saved",
+        "description": "Multisite batch 5"
+    },
+    "ms2_20": {
+        "message": "Pinterest image saved",
+        "description": "Multisite batch 5"
+    },
+    "ms2_21": {
+        "message": "Bilibili video saved",
+        "description": "Multisite batch 5"
+    },
+    "ms2_22": {
+        "message": "GitHub repositories & issues",
+        "description": "Multisite batch 5"
+    },
+    "ms2_23": {
+        "message": "Show the one-click clip button on GitHub repositories and issues",
+        "description": "Multisite batch 5"
+    },
+    "ms2_24": {
+        "message": "Pinterest single pins",
+        "description": "Multisite batch 5"
+    },
+    "ms2_25": {
+        "message": "Show the one-click save button on Pinterest pins",
+        "description": "Multisite batch 5"
+    },
+    "ms2_26": {
+        "message": "Show the one-click clip button on Bilibili video pages",
+        "description": "Multisite batch 5"
+    },
+    "ms2_27": {
+        "message": "Show the one-click clip button on WeChat article pages",
+        "description": "Multisite batch 5"
+    },
+    "ms2_28": {
+        "message": "Zhihu columns & answers",
+        "description": "Multisite batch 5"
+    },
+    "ms2_29": {
+        "message": "Show the one-click clip button on Zhihu columns and answers",
+        "description": "Multisite batch 5"
+    },
+    "ms2_100": {
+        "message": "[View repository on GitHub]({0})",
+        "description": "Multisite batch 5"
+    },
+    "ms2_101": {
+        "message": "[View discussion on GitHub]({0})",
+        "description": "Multisite batch 5"
+    },
+    "ms2_102": {
+        "message": "[View original on Pinterest]({0})",
+        "description": "Multisite batch 5"
     }
 }

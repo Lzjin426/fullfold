@@ -54,15 +54,23 @@ import {
   MSG_CAPTURE_VISIBLE,
   MSG_CONTENT_PING,
   MSG_GALLERY_SAVE,
+  MSG_INLINE_CAPTURE,
   MSG_SAVE_PAGE_IMAGE,
   MSG_SAVE_PAGE_VIDEO,
   MSG_SAVE_SCREENSHOT,
   type ActionResult,
   type GallerySaveMessage,
+  type InlineCaptureMessage,
   type SavePageImageMessage,
   type SavePageVideoMessage,
   type SaveScreenshotMessage,
 } from './lib/contentMessages';
+import {
+  INLINE_SETTING_KEYS,
+  inlineSettingsFrom,
+  inlineSiteEnabled,
+} from './lib/contentSettings';
+import { detectInlineSite, isInlineKindForSite } from './lib/inlineClip';
 import { describeFailure } from './lib/errors';
 import { editionOf } from './lib/edition';
 import { SWEEP_OVERLAY_MESSAGE } from './lib/snapshotSweep';
@@ -223,6 +231,17 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
     respondWhenSettled(handleSaveScreenshot(msg as SaveScreenshotMessage, sender), sendResponse);
     return true;
   }
+  if (
+    typeof msg === 'object' &&
+    msg !== null &&
+    (msg as { type?: string }).type === MSG_INLINE_CAPTURE
+  ) {
+    respondWhenSettled(
+      handleInlineCaptureMessage(msg as InlineCaptureMessage, sender),
+      sendResponse,
+    );
+    return true;
+  }
   if (typeof msg === 'object' && msg !== null && (msg as { type?: string }).type === 'save-task') {
     const task = (msg as { task?: SaveTask }).task;
     if (isSaveTask(task) && !runningTasks.has(task.taskId)) {
@@ -294,8 +313,8 @@ async function executeSaveTask(task: SaveTask): Promise<SaveFinish | null> {
   };
   try {
     const result = await runSaveTask(task, hooks);
-    const savedId = result.savedIds?.[0];
-    if (result.outcome === 'saved' && savedId) {
+    const savedId = result?.savedIds?.[0];
+    if (result?.outcome === 'saved' && savedId) {
       await chrome.storage.local
         .set({ [LAST_SAVED_KEY]: { id: savedId, at: Date.now(), label: task.label } })
         .catch(() => undefined);
@@ -1174,6 +1193,109 @@ async function handleSavePageImageMessage(
     void fail(captureFailureNotice(reason), tf('存图失败：{0}', reason), tabId).catch(() => undefined);
     return { ok: false, outcome: 'failed', message: reason };
   }
+}
+
+/** 页内一键按钮：只提取被点击的目标节点，页面内自行展示 loading/结果提示。 */
+const INLINE_TOKEN_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+async function handleInlineCaptureMessage(
+  msg: InlineCaptureMessage,
+  sender: chrome.runtime.MessageSender,
+): Promise<ActionResult> {
+  const tabId = sender.tab?.id;
+  const pageUrl = sender.tab?.url || msg.pageUrl || '';
+  if (typeof tabId !== 'number' || !isCapturablePage(pageUrl)) {
+    return { ok: false, outcome: 'failed', message: t('当前页面不支持剪藏') };
+  }
+  const site = detectInlineSite(pageUrl);
+  if (!site || site !== msg.site || !isInlineKindForSite(msg.kind, msg.site)) {
+    return { ok: false, outcome: 'failed', message: t('当前页面不支持剪藏') };
+  }
+  if (typeof msg.token !== 'string' || !INLINE_TOKEN_RE.test(msg.token)) {
+    return { ok: false, outcome: 'failed', message: t('页面内容已变化，请刷新页面后重试。') };
+  }
+  const stored = await chrome.storage.local
+    .get(Array.from(INLINE_SETTING_KEYS))
+    .catch(() => ({}) as Record<string, unknown>);
+  const settings = inlineSettingsFrom(stored as Record<string, unknown>);
+  if (!inlineSiteEnabled(settings, site)) {
+    return { ok: false, outcome: 'failed', message: t('页内一键按钮已关闭') };
+  }
+  const label =
+    site === 'x'
+      ? t('已保存推文')
+      : site === 'unsplash'
+        ? t('已保存 Unsplash 作品')
+        : site === 'xiaohongshu'
+          ? t('已保存小红书笔记')
+          : site === 'github'
+            ? t('已保存 GitHub 页面')
+            : site === 'pinterest'
+              ? t('已保存 Pinterest 图片')
+              : site === 'bilibili'
+                ? t('已保存 B 站视频')
+                : site === 'wechat'
+                  ? t('已保存公众号文章')
+                  : t('已保存知乎内容');
+  const task: ArticleSaveTask = {
+    taskId: `inline-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    kind: 'article',
+    tabId,
+    pageUrl,
+    pageTitle: sender.tab?.title || msg.pageTitle || '',
+    label,
+    options: {},
+    expandThread: false,
+    prefs: {},
+    inline: {
+      site,
+      kind: msg.kind,
+      selector: `[data-fullfold-inline-target="${msg.token}"]`,
+    },
+    silentNotice: true,
+  };
+  runningTasks.set(task.taskId, { cancelled: false });
+  const finish = await executeSaveTask(task);
+  if (!finish) return { ok: false, outcome: 'failed', message: t('保存失败，请重试') };
+  const degradedFields = finish.degraded
+    ? { degraded: true as const, ...(finish.note ? { note: finish.note } : {}) }
+    : {};
+  if (finish.outcome === 'saved') {
+    const duplicate = finish.duplicate === true;
+    return {
+      ok: true,
+      outcome: duplicate ? 'exists' : 'saved',
+      title: finish.title,
+      detail: finish.detail,
+      ...degradedFields,
+    };
+  }
+  if (finish.outcome === 'queued') {
+    return {
+      ok: true,
+      outcome: 'queued',
+      title: finish.title,
+      detail: finish.detail,
+      ...degradedFields,
+    };
+  }
+  if (finish.outcome === 'unknown') {
+    return {
+      ok: false,
+      outcome: 'unknown',
+      detail: finish.detail || t('桌面端没有确认保存结果，请稍后重试。'),
+      ...degradedFields,
+    };
+  }
+  if (finish.outcome === 'cancelled') {
+    return { ok: false, outcome: 'cancelled', detail: finish.detail || t('已取消保存') };
+  }
+  return {
+    ok: false,
+    outcome: 'failed',
+    detail: finish.detail || t('保存失败，请重试'),
+    ...degradedFields,
+  };
 }
 
 /** content script 画廊：把用户勾选的原图批量交给统一后台图片任务。 */

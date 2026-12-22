@@ -410,6 +410,7 @@ impl AppView {
             && self.lib.is_some();
         active |= self.presentation.loading.tick(now, can_show_skeleton);
         active |= self.presentation.card_exit.step(now);
+        active |= self.tick_video_manager_removals(now, cx);
         if let Some((due, clear, generation)) = self.presentation.deferred_query {
             if now >= due {
                 self.presentation.deferred_query = None;

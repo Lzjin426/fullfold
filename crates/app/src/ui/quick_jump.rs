@@ -204,24 +204,19 @@ impl AppView {
         }
 
         let body: AnyElement = if query_active && view.rows.is_empty() {
-            v_flex()
-                .w_full()
-                .px(px(20.))
-                .py(px(26.))
-                .items_center()
-                .gap(px(6.))
-                .child(icon_el(IconName::Search, metrics::ICON_EMPTY, p.text_tertiary))
-                .child(
-                    t_body()
-                        .text_color(p.text_secondary)
-                        .child(crate::i18n::t("没有匹配的目的地")),
-                )
-                .child(
-                    t_caption()
-                        .text_color(p.text_tertiary)
-                        .child(crate::i18n::t("试试输入拼音首字母，如 lw、jgsj")),
-                )
-                .into_any_element()
+            crate::ui::empty_state::empty_compact_state(
+                &p,
+                Some(crate::ui::empty_state::empty_compact_glyph(
+                    IconName::Search,
+                    &p,
+                )),
+                Some(crate::i18n::t("没有匹配的目的地").to_string()),
+                Some(crate::i18n::t("试试输入拼音首字母，如 lw、jgsj").to_string()),
+            )
+            .w_full()
+            .px(px(20.))
+            .py(px(26.))
+            .into_any_element()
         } else {
             div()
                 .id("quick-jump:body")

@@ -31,8 +31,8 @@ pub enum EmptyStateSize {
 /// 图示类型。全部用 GPUI 几何块或单色图标绘制，颜色取主题柔灰。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EmptyGlyph {
-    /// 微缩卡片线框（首次空库）
-    MiniCards,
+    /// 图片（首次空库）
+    Images,
     /// 打开的书本线稿（剪藏空库）
     BookOpen,
     /// 柔灰勾选（收件箱清空）
@@ -157,7 +157,7 @@ impl EmptyStateSpec {
                     if clips {
                         EmptyGlyph::BookOpen
                     } else {
-                        EmptyGlyph::MiniCards
+                        EmptyGlyph::Images
                     },
                     crate::i18n::tf("还没有{kind_label}", &[("kind_label", format!("{}", kind_label))]),
                     if clips {
@@ -306,6 +306,8 @@ pub(crate) const PAGE_EMPTY_DESC_SIZE: f32 = 12.5;
 pub(crate) const PAGE_EMPTY_COPY_GAP: f32 = 5.0;
 pub(crate) const PAGE_EMPTY_LIFT: f32 = 44.0;
 pub(crate) const PAGE_EMPTY_BTN_GAP: f32 = 14.0;
+/// 主栏顶栏带高度（工具栏 / 阅读顶栏 / 信息栏头共用）：页面级空态扣除 header 后居中。
+pub(crate) const PAGE_EMPTY_HEADER_H: f32 = crate::ui::metrics::TOP_HEADER_H;
 
 /// 空态文案区（标题 + 说明）：统一字号、行高与间距的唯一真相源。
 pub(crate) fn empty_text_block(
@@ -317,26 +319,31 @@ pub(crate) fn empty_text_block(
     desc_size: f32,
     gap: f32,
 ) -> Div {
-    v_flex()
+    let mut block = v_flex()
         .items_center()
         .gap(px(gap))
         .min_w(px(0.))
-        .max_w(px(360.))
-        .child(
+        .max_w(px(360.));
+    if !title.trim().is_empty() {
+        block = block.child(
             div()
                 .text_size(px(title_size))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(title_color)
                 .child(title),
-        )
-        .child(
+        );
+    }
+    if !description.trim().is_empty() {
+        block = block.child(
             div()
                 .text_size(px(desc_size))
                 .line_height(relative(1.45))
                 .text_color(p.text_tertiary)
                 .text_center()
                 .child(description),
-        )
+        );
+    }
+    block
 }
 
 /// 整页空状态文案区：以 Page 档位的一组共享参数调用 [`empty_text_block`]。
@@ -372,98 +379,30 @@ pub(crate) fn empty_center_frame(lift: f32, inner: Div) -> Div {
 
 /// 列表空态与阅读区占位共用的整页空状态主体（图示 + 文案）。
 pub(crate) fn empty_page_body(glyph: Div, text: Div) -> Div {
-    empty_center_frame(
-        PAGE_EMPTY_LIFT,
-        v_flex()
-            .items_center()
-            .gap(px(PAGE_EMPTY_GLYPH_GAP))
-            .child(glyph)
-            .child(text),
+    empty_page_frame(
+        PAGE_EMPTY_HEADER_H,
+        PAGE_EMPTY_GLYPH_BOX,
+        glyph,
+        text,
     )
 }
 
 /// 空态图示统一容器：柔和圆角底框 + 线性图标，列表与阅读区共用同一视觉语言。
 pub(crate) fn empty_icon_glyph(name: IconName, p: &Palette) -> Div {
-    icon_glyph(name, p, 1.0, false)
+    empty_page_glyph(name, false, p)
+}
+
+/// 页面级空态图示高度唯一入口：所有场景统一 44×44 共享底框，不再有自绘特例。
+pub(crate) fn page_empty_glyph_height(_spec: &EmptyStateSpec) -> f32 {
+    PAGE_EMPTY_GLYPH_BOX
+}
+
+/// 页面级图示（可切告警配色）：供外部仓库/筛选/错误态复用同一底框配方。
+pub(crate) fn empty_page_glyph(name: IconName, warning: bool, p: &Palette) -> Div {
+    icon_glyph(name, p, 1.0, warning)
 }
 
 // ---------- 图示 ----------
-
-fn mini_cards_glyph(p: &Palette, scale: f32) -> Div {
-    // 暗色下同一组柔灰需要更高一点的不透明度，否则线框会融进背景。
-    let line = alpha_mul(p.text_tertiary, if p.is_dark { 0.34 } else { 0.16 });
-    let back = alpha_mul(p.text_tertiary, if p.is_dark { 0.12 } else { 0.05 });
-    let front_bg = if p.is_dark {
-        mix(p.raised, p.text_tertiary, 0.08)
-    } else {
-        p.subtle
-    };
-    let tint = mix(front_bg, p.accent, if p.is_dark { 0.18 } else { 0.10 });
-    div()
-        .relative()
-        .w(px(96. * scale))
-        .h(px(64. * scale))
-        .child(
-            div()
-                .absolute()
-                .left(px(6. * scale))
-                .top(px(4. * scale))
-                .w(px(56. * scale))
-                .h(px(42. * scale))
-                .rounded(px(7. * scale))
-                .bg(back)
-                .border_1()
-                .border_color(alpha_mul(line, 0.7)),
-        )
-        .child(
-            div()
-                .absolute()
-                .right(px(4. * scale))
-                .top(px(12. * scale))
-                .w(px(54. * scale))
-                .h(px(43. * scale))
-                .rounded(px(7. * scale))
-                .bg(back)
-                .border_1()
-                .border_color(alpha_mul(line, 0.85)),
-        )
-        .child(
-            div()
-                .absolute()
-                .left(px(22. * scale))
-                .top(px(17. * scale))
-                .w(px(60. * scale))
-                .h(px(45. * scale))
-                .rounded(px(7. * scale))
-                .bg(front_bg)
-                .border_1()
-                .border_color(line)
-                .p(px(6. * scale))
-                .child(
-                    div()
-                        .w_full()
-                        .h(px(23. * scale))
-                        .rounded(px(4. * scale))
-                        .bg(tint),
-                )
-                .child(
-                    div()
-                        .mt(px(5. * scale))
-                        .w(px(30. * scale))
-                        .h(px(3. * scale))
-                        .rounded(px(1.5))
-                        .bg(alpha_mul(p.text_tertiary, 0.30)),
-                )
-                .child(
-                    div()
-                        .mt(px(3. * scale))
-                        .w(px(20. * scale))
-                        .h(px(3. * scale))
-                        .rounded(px(1.5))
-                        .bg(alpha_mul(p.text_tertiary, 0.18)),
-                ),
-        )
-}
 
 fn icon_glyph(name: IconName, p: &Palette, scale: f32, warning: bool) -> Div {
     let (bg, fg) = if warning {
@@ -501,24 +440,30 @@ fn icon_glyph(name: IconName, p: &Palette, scale: f32, warning: bool) -> Div {
         )
 }
 
+/// 图示类型到共享线性图标的唯一映射：所有变体都走同一 [`icon_glyph`] 底框容器。
+fn glyph_icon(glyph: EmptyGlyph) -> (IconName, bool) {
+    match glyph {
+        EmptyGlyph::Images => (IconName::Images, false),
+        EmptyGlyph::BookOpen => (IconName::BookOpen, false),
+        EmptyGlyph::Check => (IconName::CircleCheck, false),
+        EmptyGlyph::Trash => (IconName::Trash, false),
+        EmptyGlyph::Search => (IconName::Search, false),
+        EmptyGlyph::Folder => (IconName::Folder, false),
+        EmptyGlyph::Tag => (IconName::Tag, false),
+        EmptyGlyph::Archive => (IconName::Archive, false),
+        EmptyGlyph::Warning => (IconName::Info, true),
+        EmptyGlyph::Sparkle => (IconName::BookOpen, false),
+    }
+}
+
 fn glyph(spec: &EmptyStateSpec, p: &Palette) -> Div {
     let scale = match spec.size {
         EmptyStateSize::Page => 1.0,
         EmptyStateSize::Card => 0.74,
         EmptyStateSize::Row => 0.52,
     };
-    match spec.glyph {
-        EmptyGlyph::MiniCards => mini_cards_glyph(p, scale),
-        EmptyGlyph::BookOpen => icon_glyph(IconName::BookOpen, p, scale, false),
-        EmptyGlyph::Check => icon_glyph(IconName::CircleCheck, p, scale, false),
-        EmptyGlyph::Trash => icon_glyph(IconName::Trash, p, scale, false),
-        EmptyGlyph::Search => icon_glyph(IconName::Search, p, scale, false),
-        EmptyGlyph::Folder => icon_glyph(IconName::Folder, p, scale, false),
-        EmptyGlyph::Tag => icon_glyph(IconName::Tag, p, scale, false),
-        EmptyGlyph::Archive => icon_glyph(IconName::Archive, p, scale, false),
-        EmptyGlyph::Warning => icon_glyph(IconName::Info, p, scale, true),
-        EmptyGlyph::Sparkle => icon_glyph(IconName::BookOpen, p, scale, false),
-    }
+    let (name, warning) = glyph_icon(spec.glyph);
+    icon_glyph(name, p, scale, warning)
 }
 
 // ---------- 按钮 ----------
@@ -679,6 +624,15 @@ pub fn render_empty_state(
         EmptyStateSize::Card => 6.0,
         EmptyStateSize::Row => 0.0,
     };
+    if spec.size == EmptyStateSize::Page {
+        return empty_page_frame(
+            PAGE_EMPTY_HEADER_H,
+            page_empty_glyph_height(spec),
+            glyph(spec, p),
+            text,
+        );
+    }
+
     let inner = match spec.size {
         EmptyStateSize::Row => h_flex()
             .items_center()
@@ -694,6 +648,21 @@ pub fn render_empty_state(
 
     empty_center_frame(lift, inner)
 }
+
+#[path = "empty_state_page.rs"]
+mod page;
+pub(crate) use page::{
+    empty_page_fill, empty_page_frame, empty_page_state, empty_region_glyph_center_y,
+    page_empty_content_rect, page_empty_glyph_center_y,
+};
+
+#[path = "empty_state_compact.rs"]
+mod compact;
+pub(crate) use compact::{
+    empty_compact_glyph, empty_compact_glyph_custom, empty_compact_hint, empty_compact_state,
+    empty_compact_title, COMPACT_EMPTY_DESC_SIZE, COMPACT_EMPTY_GAP, COMPACT_EMPTY_LINE_HEIGHT,
+    COMPACT_EMPTY_TITLE_SIZE,
+};
 
 #[cfg(test)]
 #[path = "../../tests/unit/ui_empty_state_tests.rs"]

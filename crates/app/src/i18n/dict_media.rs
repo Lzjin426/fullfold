@@ -140,4 +140,5 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("更多操作", "More actions"),
     ("选择缩放比例", "Choose zoom level"),
     ("原始像素 1:1", "Actual pixels 1:1"),
+    ("切反色底", "Toggle contrast background"),
 ];

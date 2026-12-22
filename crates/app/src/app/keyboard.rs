@@ -187,8 +187,20 @@ impl AppView {
             return;
         }
 
+        // 0.0 图库迁移与整库导出弹窗：模态锁住背景，Tab 只在层内循环，Esc 先取消运行中任务或关闭。
+        if self.migration.open {
+            if !ev.is_held {
+                self.handle_migration_key(key, mods.shift, window, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
         // 0. 设置弹窗（含快捷键动作切换关闭）；录制态由根捕获层处理，这里兜底。
         if self.window_controls.settings_tab.is_some() {
+            if self.storage.video_manager.open {
+                self.handle_video_manager_key(ev, window, cx);
+                return;
+            }
             if self.storage.confirm.is_some() {
                 self.handle_storage_confirm_key(ev, window, cx);
                 return;

@@ -3,6 +3,7 @@ import type { LivePageExtractOutput } from '../src/extract-page';
 import {
   collectImagesFromTab,
   extractArticleFromTab,
+  extractInlineArticleFromTab,
   isCapturablePage,
   probeSiteInTab,
   probeXPage,
@@ -158,6 +159,59 @@ describe('标签页提取调用器（tabExtract）', () => {
 
     executeScript.mockRejectedValue(new Error('protected'));
     expect(await probeSiteInTab(2, BILI_ARTICLE)).toBeNull();
+  });
+
+  it('extractInlineArticleFromTab：注入函数序列化后无外层依赖，缺失 API 时回包本地化错误文案', async () => {
+    type FuncOptions = { files?: string[]; func?: (...args: unknown[]) => unknown; args?: unknown[] };
+    const runSerialized = (options: FuncOptions): unknown => {
+      // 模拟 executeScript 序列化：函数只保留自身源码，拿不到模块里的 t()/ExtractorGlobal。
+      const runner = new Function(`return (${String(options.func)})(arguments[0]);`);
+      return runner(options.args?.[0]);
+    };
+    const request = {
+      site: 'x' as const,
+      kind: 'x-tweet' as const,
+      selector: '[data-fullfold-inline-target="ff-abc"]',
+      pageUrl: 'https://x.com/home',
+      pageTitle: 'Home / X',
+    };
+
+    const globals = globalThis as unknown as { __FULLFOLD_EXTRACTOR__?: unknown };
+    const previous = globals.__FULLFOLD_EXTRACTOR__;
+    try {
+      delete globals.__FULLFOLD_EXTRACTOR__;
+      mockChrome(async (options) => {
+        const opts = options as FuncOptions;
+        if (isInject(options)) return [{ result: undefined }];
+        return [{ result: await runSerialized(opts) }];
+      });
+      const missing = await extractInlineArticleFromTab(1, request);
+      expect(missing.extraction).toMatchObject({
+        ok: false,
+        error: '页面提取脚本未能初始化，请刷新页面后重试。',
+      });
+
+      const extracted = {
+        url: 'https://x.com/alice/status/1',
+        title: 'Alice',
+        iconCandidates: [],
+        extraction: { ok: true, article: { title: 'Alice', markdown: '正文', inlineImages: [] } },
+      };
+      globals.__FULLFOLD_EXTRACTOR__ = {
+        extractInlineTarget: async (args: unknown) => {
+          expect(args).toMatchObject({
+            ...request,
+            siteMainWorld: null,
+          });
+          return extracted;
+        },
+      };
+      const ok = await extractInlineArticleFromTab(1, request);
+      expect(ok).toEqual(extracted);
+    } finally {
+      if (previous === undefined) delete globals.__FULLFOLD_EXTRACTOR__;
+      else globals.__FULLFOLD_EXTRACTOR__ = previous;
+    }
   });
 
   it('extractArticleFromTab：onProgress 轮询页面状态，提取完成后停止', async () => {

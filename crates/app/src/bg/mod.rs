@@ -14,7 +14,6 @@ use crate::fake::FakeBackend;
 #[cfg(not(target_family = "wasm"))]
 use crate::quiet_cli;
 use crate::quiet_cli::{QuietFolder, QuietLibrary};
-
 #[doc(hidden)]
 pub mod quiet_sync;
 pub(crate) use quiet_sync::quiet_doc_cli_args;
@@ -25,10 +24,12 @@ pub type SharedBackend = Arc<dyn Backend + Send + Sync>;
 
 mod protocol;
 mod protocol_msgs;
+mod protocol_migration;
 mod capture_identity;
 pub use capture_identity::*;
 pub use protocol::*;
 pub use protocol_msgs::TrashReview;
+pub use protocol_migration::*;
 mod library_ops;
 mod library_style_ops;
 mod trash_ops;
@@ -64,6 +65,8 @@ mod video_ops;
 mod video_bridge_ops;
 #[cfg(not(target_family = "wasm"))]
 mod recapture_ops;
+#[cfg(not(target_family = "wasm"))]
+mod migration_ops;
 
 /// 需要竖裁时返回 (top, height)；横向封面返回 None。
 #[cfg(not(target_family = "wasm"))]
@@ -248,7 +251,11 @@ impl Worker {
             job @ Job::PatchTagBatch { .. } => self.run_library_ops(job),
             job @ Job::MoveFolder { .. } => self.run_library_ops(job),
             job @ Job::ImportInto { .. } => self.run_library_ops(job),
-            job @ (Job::StorageUsage | Job::StorageSafeClean { .. }) => self.run_storage_ops(job),
+            #[cfg(not(target_family = "wasm"))]
+            job @ Job::Migration(_) => self.run_migration_ops(job),
+            job @ (Job::StorageUsage
+            | Job::StorageSafeClean { .. }
+            | Job::ReleaseOfflineVideos { .. }) => self.run_storage_ops(job),
             job @ Job::Thumb { .. } => self.run_library_ops(job),
             job @ (Job::OriginalForPreview(..) | Job::OriginalForDrag(..)) => self.run_library_ops(job),
             job @ Job::CopyItems(..) => self.run_desktop_ops(job),
@@ -796,5 +803,4 @@ mod tests {
             force: false,
         }));
     }
-
 }
