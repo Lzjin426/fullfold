@@ -98,6 +98,9 @@ impl AppView {
                 .thumbs
                 .thumb(image, flat_ix, &root, &self.bg, 512, eagle)
         };
+        if let Some(path) = &thumb {
+            self.note_quiet_thumb_path(path);
+        }
         let has_thumb = thumb.is_some();
         let failed = self.quiet.thumbs.failed(&(thumb_key.clone(), 512));
         let apple_image = is_apple && !is_video;
@@ -456,6 +459,9 @@ impl AppView {
                 .thumbs
                 .thumb(&image, flat_ix, &root, &self.bg, 256, eagle)
         };
+        if let Some(path) = &thumb {
+            self.note_quiet_thumb_path(path);
+        }
         let has_thumb = thumb.is_some();
         let failed = self.quiet.thumbs.failed(&(thumb_key.clone(), 256));
         let apple_image = is_apple && !is_video;

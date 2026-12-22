@@ -69,7 +69,9 @@ impl AppView {
         let shadow = config.image_shadow && !overflowing && !oversized;
 
         let image_bg = match &config.asset {
-            ViewerAsset::Preview(PreviewAssetState::Ready { .. }) | ViewerAsset::Path { .. } => {
+            ViewerAsset::Preview(PreviewAssetState::Ready { .. })
+            | ViewerAsset::Preview(PreviewAssetState::Underlay(_))
+            | ViewerAsset::Path { .. } => {
                 crate::palette::transparent()
             }
             ViewerAsset::Preview(_) => mix(config.placeholder_colors.0, config.placeholder_colors.1, 0.25),
@@ -78,7 +80,7 @@ impl AppView {
         // 绝对定位坐标：中心对齐 + pan，绝不进入 flex 主轴参与压缩。
         let x = (vp.rect.w - content_w) * 0.5 + pan.0 + config.image_offset_x;
         let y = (vp.rect.h - content_h) * 0.5 + pan.1;
-        let cache = self.library.image_cache.clone();
+        let cache = self.library.reader_image_cache.clone();
         let inner: AnyElement = match config.asset {
             ViewerAsset::Preview(asset) => self
                 .preview_asset_card(asset, radius, config.reveal.clone(), &config.id, window, cx)

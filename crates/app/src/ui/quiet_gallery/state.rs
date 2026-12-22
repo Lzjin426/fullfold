@@ -70,7 +70,7 @@ impl AppView {
             self.quiet.loaded_repo = None;
             self.quiet.apple.active = false;
             self.quiet.scan_generation = self.quiet.scan_generation.wrapping_add(1);
-            self.quiet.flat = Rc::new(Vec::new());
+            self.quiet.set_flat(Rc::new(Vec::new()));
             self.quiet.owners = Rc::new(HashMap::new());
             self.quiet.memory.remove(repo_id);
             self.quiet.external_tags.clear();
@@ -430,7 +430,7 @@ impl AppView {
                     self.show_notice(crate::i18n::tf("刷新外部仓库失败：{message}", &[("message", format!("{}", message))]));
                 } else {
                     self.quiet.root = None;
-                    self.quiet.flat = Rc::new(Vec::new());
+                    self.quiet.set_flat(Rc::new(Vec::new()));
                     self.quiet.owners = Rc::new(HashMap::new());
                     self.quiet.selection.clear();
                     self.quiet.anchor_rel = None;

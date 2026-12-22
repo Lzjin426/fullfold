@@ -118,7 +118,7 @@ impl AppView {
                     .inset_0()
                     .size_full()
                     .object_fit(ObjectFit::Contain)
-                    .image_cache(&self.library.image_cache)
+                    .image_cache(&self.library.reader_image_cache)
                     .opacity(prev_a),
             );
         }

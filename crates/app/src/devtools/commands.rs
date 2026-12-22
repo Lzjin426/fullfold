@@ -715,7 +715,7 @@ pub(super) fn apply_command(
                     }
                     "quicklook" | "quick" | "space" => {
                         if let Some(ix) = super::preview_target(app) {
-                            app.open_preview(ix);
+                            app.open_preview(ix, cx);
                             cx.notify();
                             acted = true;
                         }

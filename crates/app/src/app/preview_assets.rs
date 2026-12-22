@@ -81,26 +81,39 @@ impl AppView {
         }
     }
 
-    /// 钉住当前预览正在显示的主图库原图；退出/切图由 `release_preview_image` 释放。
+    /// 钉住当前预览正在显示的主图：主图库原图、Quiet 本地原图、Apple 高清预览
+    /// `previews/<hash>.jpg` 一律钉在阅读器/预览缓存里，不因来源不同而漏钉。
+    /// 仅排除真正交由 `animated_images` 有界播放器管理的可解码动图原件；
+    /// 当前没有可显示的主图（加载态底垫/占位）时立即解除旧钉住，绝不留旧 pin。
     pub(crate) fn hold_preview_asset(&self, asset: &PreviewAssetState, cx: &mut Context<Self>) {
-        let PreviewAssetState::Ready { path, .. } = asset else {
-            return;
+        let path = match asset {
+            PreviewAssetState::Ready { path, .. } => Some(path),
+            _ => None,
         };
-        // 真正动图原件走 `animated_images` 帧预算与纹理管理，不进静态缩略缓存；
-        // 静态 WebP 等仍按普通图片 pin 住 1024 缩略图/原件。
-        if matches!(
-            crate::animated_images::cached_animated_probe(path).map(|probe| probe.state),
-            Some(crate::media_sniff::AnimationState::Animated(_))
-        ) {
-            return;
+        let cache = self.library.reader_image_cache.clone();
+        let pin = path.filter(|path| {
+            // 真正可解码动图走 `animated_images` 帧预算与纹理管理，不进静态图缓存；
+            // 静态 WebP / AVIF 首帧等仍按普通图片钉住当前显示路径。
+            !matches!(
+                crate::animated_images::cached_animated_probe(path).map(|probe| probe.state),
+                Some(crate::media_sniff::AnimationState::Animated(kind)) if kind.is_decodable()
+            )
+        });
+        match pin {
+            Some(path) => {
+                let resource = Resource::Path(path.clone().into());
+                cache.update(cx, |cache, _| cache.pin_visible(&resource));
+            }
+            None => {
+                cache.update(cx, |cache, _| cache.unpin_visible());
+            }
         }
-        if !self.library.orig_cache.values().any(|original| original == path) {
-            return;
-        }
-        let resource = Resource::Path(path.clone().into());
-        self.library
-            .image_cache
-            .update(cx, |cache, _| cache.pin_visible(&resource));
+    }
+
+    /// 显式解除当前预览主图钉住（关闭 / 立即关闭 / 切图 / 切空间出口统一调用）。
+    pub(crate) fn unpin_preview_visible(&self, cx: &mut Context<Self>) {
+        let cache = self.library.reader_image_cache.clone();
+        cache.update(cx, |cache, _| cache.unpin_visible());
     }
 
     /// 真动图：原件就绪则交有界动图播放器；原件未到前先展示 1024 静态首帧。
@@ -227,3 +240,45 @@ impl AppView {
     }
 
 }
+
+/// Apple 照片预览状态映射（纯函数，便于单测）：只有高清预览 Ready 才走 `Ready` 主图；
+/// 加载/离线/失败/取消阶段若已有 512 缩略图，只作为明确 `Underlay` 底垫呈现，
+/// 绝不把低清缩略图冒充高清主图 `Ready.path`。
+pub(crate) fn apple_preview_asset_state(
+    phase: Option<crate::state::quiet::ApplePreviewPhase>,
+    thumb: Option<PathBuf>,
+) -> PreviewAssetState {
+    use crate::state::quiet::ApplePreviewPhase;
+    match phase {
+        Some(ApplePreviewPhase::Ready(path)) => {
+            let underlay = thumb.filter(|preview| preview != &path);
+            PreviewAssetState::Ready { path, underlay }
+        }
+        Some(ApplePreviewPhase::Loading) | None => match thumb {
+            Some(path) => PreviewAssetState::Underlay(path),
+            None => PreviewAssetState::Loading,
+        },
+        Some(ApplePreviewPhase::CloudOnly) => match thumb {
+            Some(path) => PreviewAssetState::Underlay(path),
+            None => PreviewAssetState::Missing(
+                crate::i18n::t(crate::app::CLOUD_OFFLINE_MESSAGE).to_string(),
+            ),
+        },
+        Some(ApplePreviewPhase::Failed(message)) => match thumb {
+            Some(path) => PreviewAssetState::Underlay(path),
+            None => PreviewAssetState::Missing(message),
+        },
+        Some(ApplePreviewPhase::Canceled) => match thumb {
+            Some(path) => PreviewAssetState::Underlay(path),
+            None => PreviewAssetState::Missing(crate::i18n::t("加载已取消").to_string()),
+        },
+        Some(ApplePreviewPhase::Idle) => match thumb {
+            Some(path) => PreviewAssetState::Underlay(path),
+            None => PreviewAssetState::Loading,
+        },
+    }
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/apple_preview_asset_tests.rs"]
+mod tests;

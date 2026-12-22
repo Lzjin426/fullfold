@@ -205,7 +205,11 @@ mod app {
                 );
                 return (compare_apple_asset(&phase, thumb), phase, cancel);
             }
-            if dest.is_file() {
+            if crate::platform::apple_photos::preview_cache::reuse_or_discard_preview_cache(
+                &dest,
+                image.width,
+                image.height,
+            ) {
                 let phase = CompareApplePhase::Ready(dest.clone());
                 let cancel = self.compare_windows.apple.put_phase(
                     key,
@@ -226,8 +230,8 @@ mod app {
             );
             self.bg.send(Job::ApplePhotosPreview {
                 local_id,
-                width: image.width.max(1),
-                height: image.height.max(1),
+                width: image.width,
+                height: image.height,
                 dest,
                 generation: start.generation,
                 cancel: start.cancel_flag,
@@ -352,7 +356,9 @@ mod app {
                 );
                 return;
             }
-            if dest.is_file() {
+            if crate::platform::apple_photos::preview_cache::reuse_or_discard_preview_cache(
+                &dest, width, height,
+            ) {
                 let phase = CompareApplePhase::Ready(dest.clone());
                 let _ = self.compare_windows.apple.put_phase(
                     key,
@@ -379,8 +385,8 @@ mod app {
             );
             self.bg.send(Job::ApplePhotosPreview {
                 local_id,
-                width: width.max(1),
-                height: height.max(1),
+                width,
+                height,
                 dest,
                 generation: start.generation,
                 cancel: start.cancel_flag,

@@ -71,18 +71,26 @@ impl AppView {
     }
 
     /// 能拿到 window 的预览入口：先抓当前软件画面，再打开 QuickLook。
-    pub fn open_preview_with_window(&mut self, ix: usize, window: &mut Window) {
+    pub fn open_preview_with_window(
+        &mut self,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let backdrop = quicklook_blur::capture(window);
-        self.open_preview(ix);
+        self.open_preview(ix, cx);
         self.replace_quicklook_backdrop(backdrop);
     }
 
-    pub fn open_preview(&mut self, ix: usize) {
+    pub fn open_preview(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.clear_quicklook_backdrop();
         if self.collection.items.is_empty() {
             return;
         }
         self.dismiss_transient_overlays();
+        // 打开覆盖层属于表面切换：清空旧表面可见保护区并解除旧主图钉住。
+        self.clear_protected_thumb_paths(cx);
+        self.unpin_preview_visible(cx);
         self.collection.space_hold_opened_at = None;
         let idx = ix.min(self.collection.items.len() - 1);
         let key = self

@@ -353,7 +353,7 @@ impl AppView {
             self.set_space(AppSpace::Clips, window, cx);
         }
         self.flush_editing(cx);
-        self.dismiss_preview_immediately();
+        self.dismiss_preview_immediately(cx);
         self.navigation.context_menu = None;
         self.navigation.popup = None;
         self.navigation.nav = NavSel::All;

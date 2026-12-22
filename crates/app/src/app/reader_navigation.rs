@@ -368,7 +368,7 @@ impl AppView {
         };
         // 记下旧视图的滚动位置，新视图落地后自动恢复上次位置。
         self.remember_current_scroll();
-        self.dismiss_preview_immediately();
+        self.dismiss_preview_immediately(cx);
         self.collection.hovered_gallery_item = None;
         self.navigation.context_menu = None;
         self.break_view_motion();
@@ -400,6 +400,8 @@ impl AppView {
             self.quiet.remember_active_snapshot();
         }
         self.navigation.nav = nav;
+        // 切换导航/QuietRepo 属于表面切换：旧保护区立刻清零，下一帧按新表面可见行重建。
+        self.clear_protected_thumb_paths(cx);
         if opening_external_vault {
             crate::telemetry::increment("external_vault_open");
         }

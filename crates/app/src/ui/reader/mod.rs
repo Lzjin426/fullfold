@@ -244,6 +244,8 @@ pub(crate) struct ClipReaderState {
     pub image_overrides: HashMap<String, PathBuf>,
     /// 正文图片缺失尺寸的文件头探测兜底（本地图片真实像素 + 远程占位图 640×360）。
     pub image_dimensions: HashMap<String, (u32, u32)>,
+    /// 社交图集底部迷你缩略图映射（dest -> ≤128px 缓存 JPEG），后台预生成。
+    pub social_thumbs: HashMap<String, PathBuf>,
     /// 正在拖拽调宽的正文图片（根层鼠标事件驱动、即时预览）。
     pub image_width_drag: Option<ImageWidthDrag>,
     /// 调宽松手后的百分比轻提示（短暂淡出）。
@@ -527,6 +529,7 @@ impl ClipReaderState {
             hl_sync_pending: false,
             image_overrides: HashMap::new(),
             image_dimensions: HashMap::new(),
+            social_thumbs: HashMap::new(),
             image_width_drag: None,
             image_width_hint: None,
             image_hover_target: None,

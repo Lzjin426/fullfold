@@ -146,6 +146,9 @@ impl AppView {
         } else {
             None
         };
+        if let Some(path) = &thumb {
+            self.note_clip_feed_thumb_path(path);
+        }
         // 视频卡片四态所需快照：下载中 / 失败 / 已下载，均来自后台消息维护的界面态。
         let is_video = item.kind == ItemKind::Video
             || (item.kind == ItemKind::Article && item.platform.is_some());
@@ -505,16 +508,11 @@ impl AppView {
         div().w_full().pb(px(CLIP_CARD_GAP)).child(card)
     }
 
-    pub(super) fn card_fade(&mut self, id: &str) -> f32 {
-        if self.presentation.thumb_faded.contains(id) {
-            1.0
-        } else {
-            *self
-                .presentation
-                .thumb_fade
-                .entry(id.to_string())
-                .or_insert(0.0)
-        }
+    /// 卡片封面透明度：已命中缓存缩略图或刚从空间快照恢复的列表直接满不透明，
+    /// 跳过 0→1 淡入，避免恢复帧整屏闪入；只有真正新出现且尚无缩略图的条目才淡入。
+    pub(super) fn card_fade(&mut self, id: &str, thumb_ready: bool) -> f32 {
+        let restored = self.presentation.is_restored_list(&self.collection.items);
+        self.presentation.card_fade(id, thumb_ready, restored)
     }
 
     pub(super) fn make_drag_payload(&self, id: &str) -> DragItems {

@@ -28,6 +28,75 @@ pub(crate) fn query_key_for(filter: &Filter, sort: Sort) -> String {
     format!("{filter:?}|{sort:?}")
 }
 
+/// 紧凑布局快照项：只保存行高/布局模型真正依赖的字段，不再与 `collection.items`
+/// 共享整份 `Rc<Vec<ItemSummary>>`，避免已读状态等原地改写触发整列深拷贝。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LayoutItem {
+    pub(crate) id: String,
+    pub(crate) kind: ItemKind,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) has_cover: bool,
+    pub(crate) has_platform: bool,
+    pub(crate) has_excerpt: bool,
+}
+
+impl LayoutItem {
+    pub(crate) fn from_summary(item: &ItemSummary) -> Self {
+        Self {
+            id: item.id.clone(),
+            kind: item.kind,
+            width: item.width,
+            height: item.height,
+            has_cover: item.has_cover,
+            has_platform: item.platform.is_some(),
+            has_excerpt: item
+                .excerpt
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|s| !s.is_empty()),
+        }
+    }
+
+    fn matches_summary(&self, next: &ItemSummary, space: AppSpace) -> bool {
+        layout_fields_match(
+            (&self.id, self.kind, self.width, self.height, self.has_cover, self.has_platform, self.has_excerpt),
+            next,
+            space,
+        )
+    }
+}
+
+/// 构造列表布局快照（紧凑字段副本）。
+pub(crate) fn layout_snapshot(items: &[ItemSummary]) -> Rc<Vec<LayoutItem>> {
+    Rc::new(items.iter().map(LayoutItem::from_summary).collect())
+}
+
+fn layout_fields_match(
+    prev: (&str, ItemKind, u32, u32, bool, bool, bool),
+    next: &ItemSummary,
+    space: AppSpace,
+) -> bool {
+    let (id, kind, width, height, has_cover, has_platform, has_excerpt) = prev;
+    if id != next.id {
+        return false;
+    }
+    let next_excerpt = next
+        .excerpt
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+    if space == AppSpace::Clips {
+        // 剪藏卡片高度由类型 / 封面 / 平台视频 / 摘要存在性决定。
+        return kind == next.kind
+            && has_cover == next.has_cover
+            && has_platform == next.platform.is_some()
+            && has_excerpt == next_excerpt;
+    }
+    // 图库瀑布流按宽高算卡片高；方格/列表行高与条目细节无关。
+    kind == next.kind && width == next.width && height == next.height
+}
+
 /// 行高模型是否依赖这些字段（仅此范围内变化可免重建行）。
 fn same_layout_model(prev: &ItemSummary, next: &ItemSummary, space: AppSpace) -> bool {
     if prev.id != next.id {
@@ -92,20 +161,47 @@ pub(crate) fn diff_items_rc(
 }
 
 /// 应用新列表：展示列表可原地复用旧 `Rc`（内容相同），但布局变化必须对照
-/// **上次重建行时的不可变快照** `layout_basis`，防止原地改写后的 items 掩盖宽高变化。
+/// **上次重建行时的紧凑布局快照** `layout_basis`，防止原地改写后的 items 掩盖宽高变化。
 pub(crate) fn apply_list_update(
     display: &Rc<Vec<ItemSummary>>,
-    layout_basis: &Rc<Vec<ItemSummary>>,
+    layout_basis: &Rc<Vec<LayoutItem>>,
     next: Vec<ItemSummary>,
     space: AppSpace,
 ) -> (Rc<Vec<ItemSummary>>, ListChange) {
-    let change = list_change(layout_basis.as_slice(), &next, space);
-    let display = if display.as_slice() == next.as_slice() {
+    let layout_same = layout_basis.len() == next.len()
+        && layout_basis
+            .iter()
+            .zip(next.iter())
+            .all(|(prev, item)| prev.matches_summary(item, space));
+    let same_content = display.as_slice() == next.as_slice();
+    let change = if !layout_same {
+        ListChange::Relayout
+    } else if same_content {
+        ListChange::Unchanged
+    } else {
+        ListChange::ContentOnly
+    };
+    let display = if same_content {
         display.clone()
     } else {
         Rc::new(next)
     };
     (display, change)
+}
+
+/// 把若干条目的已读状态原地写回列表：`layout_items` 已改为紧凑快照后不再共享
+/// 整份 items，唯一持有时 `Rc::make_mut` 零深拷贝。
+pub(crate) fn mark_items_read(items: &mut Rc<Vec<ItemSummary>>, ids: &[ItemId], read: bool) {
+    if ids.is_empty() {
+        return;
+    }
+    let wanted: HashSet<&str> = ids.iter().map(String::as_str).collect();
+    let list = Rc::make_mut(items);
+    for item in list.iter_mut() {
+        if wanted.contains(item.id.as_str()) {
+            item.read = read;
+        }
+    }
 }
 
 pub(crate) struct CollectionState {
@@ -153,8 +249,8 @@ pub(crate) struct CollectionState {
     pub(crate) scroll_memory: HashMap<(AppSpace, String), f32>,
     /// 下一次列表换血后要恢复的滚动偏移；`None` = 按旧语义回到顶部。
     pub(crate) pending_scroll_restore: Option<f32>,
-    /// 上一次 `rebuild_rows` 时使用的 items 不可变快照（布局 diff 基线）。
-    pub(crate) layout_items: Rc<Vec<ItemSummary>>,
+    /// 上一次 `rebuild_rows` 时使用的紧凑布局快照（布局 diff 基线，不持有 items Rc）。
+    pub(crate) layout_items: Rc<Vec<LayoutItem>>,
     /// 按空间缓存的上一份内部列表：切空间同步换数据，绝不把上一空间条目画进新空间。
     pub(crate) space_lists: HashMap<AppSpace, SpaceListSnapshot>,
     /// 最近一次发出的查询键（与 query_gen 同步推进）。
@@ -251,6 +347,49 @@ impl CollectionState {
     pub(crate) fn scroll_restore_ready(&self) -> bool {
         self.scroll_restore_query_gen
             .is_none_or(|generation| self.applied_query_gen == generation)
+    }
+
+    /// 取走待恢复滚动偏移（`Some(pending)` 表示已就绪并同步收敛状态机；
+    /// `None` 表示仍需继续等待查询落地）。返回 `Some(None)` 代表直接回顶。
+    pub(crate) fn take_scroll_restore_if_ready(&mut self) -> Option<Option<f32>> {
+        if !self.scroll_restore_ready() {
+            return None;
+        }
+        let pending = self.pending_scroll_restore.take();
+        self.reset_scroll_pending = false;
+        self.scroll_restore_query_gen = None;
+        Some(pending)
+    }
+
+    /// 滚动偏移是否已经就位并消费完恢复状态（Query 回包据此避免二次重建）。
+    pub(crate) fn scroll_restore_settled(&self) -> bool {
+        !self.reset_scroll_pending && self.scroll_restore_query_gen.is_none()
+    }
+
+    /// 布局重建后消费滚动恢复：返回本帧应写入 `list_handle` 的偏移；
+    /// 空间快照命中时首帧直接落到保存偏移，绝不先写 0 偏移闪画顶部行。
+    pub(crate) fn take_layout_rebuild_scroll_offset(&mut self) -> Option<Point<Pixels>> {
+        if !self.reset_scroll_pending {
+            return None;
+        }
+        match self.take_scroll_restore_if_ready() {
+            Some(pending) => Some(crate::masonry::reset_offset(pending)),
+            None => Some(crate::masonry::reset_offset(None)),
+        }
+    }
+
+    /// 布局重建后消费并直接应用到列表滚动句柄：空间快照命中时首帧一次落到保存偏移，
+    /// 不经过 0 偏移的中间帧。
+    pub(crate) fn apply_layout_rebuild_scroll_offset(&mut self) {
+        if let Some(offset) = self.take_layout_rebuild_scroll_offset() {
+            self.list_handle.set_offset(offset);
+        }
+    }
+
+    /// 查询回包是否需要重置 layout_sig 重建行：列表结构变化，或滚动恢复仍未消费。
+    pub(crate) fn query_needs_layout_reset(&self, generation: u64, change: ListChange) -> bool {
+        change == ListChange::Relayout
+            || (self.scroll_restore_due(generation) && !self.scroll_restore_settled())
     }
 
     /// 待恢复滚动位置是否应在本次查询落地后立即消费。

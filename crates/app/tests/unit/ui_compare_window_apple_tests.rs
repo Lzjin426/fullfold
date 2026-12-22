@@ -343,11 +343,8 @@ fn apple_notice_assets_and_retry_flags_cover_all_states() {
         PreviewAssetState::Loading
     ));
     match compare_apple_asset(&CompareApplePhase::Loading, Some(thumb.clone())) {
-        PreviewAssetState::Ready { path, underlay } => {
-            assert_eq!(path, thumb);
-            assert!(underlay.is_none());
-        }
-        other => panic!("加载中有缩略图应先铺缩略图：{other:?}"),
+        PreviewAssetState::Underlay(path) => assert_eq!(path, thumb),
+        other => panic!("加载中有缩略图只能作底垫，不得冒充 Ready：{other:?}"),
     }
     match compare_apple_asset(&CompareApplePhase::CloudOnly, None) {
         PreviewAssetState::Missing(message) => {
@@ -383,8 +380,8 @@ fn apple_notice_assets_and_retry_flags_cover_all_states() {
         &CompareApplePhase::Failed("boom".to_string()),
         Some(thumb.clone()),
     ) {
-        PreviewAssetState::Ready { path, .. } => assert_eq!(path, thumb),
-        other => panic!("失败时保留已有缩略图作底：{other:?}"),
+        PreviewAssetState::Underlay(path) => assert_eq!(path, thumb),
+        other => panic!("失败时低清缩略图只作底垫，不得冒充 Ready：{other:?}"),
     }
 }
 

@@ -13,6 +13,11 @@ use super::{
 };
 
 impl QuietThumbCache {
+    /// 只读查询、不刷新 LRU 顺序：供可见缩略图保护区按当前视口精确登记。
+    pub(crate) fn peek(&self, key: &(PathBuf, u32)) -> Option<PathBuf> {
+        self.entries.get(key).cloned()
+    }
+
     /// 取消平铺下标落在窗口外的排队请求（在途任务与固定请求不受影响）。
     pub(crate) fn cancel_outside(&mut self, from: usize, to: usize) {
         if !self.queue.is_empty() {

@@ -337,3 +337,60 @@ fn same_file_name_in_different_items_gets_distinct_cache_paths() {
     assert_ne!(pa, pb, "同名文件属于不同条目时缓存键不能撞车");
     let _ = std::fs::remove_dir_all(base);
 }
+
+#[::core::prelude::v1::test]
+#[cfg(not(target_family = "wasm"))]
+fn social_deck_thumbnails_are_bounded_128px_and_cached_without_touching_originals() {
+    let base = temp_case("social-thumb");
+    let dir = base.join("files");
+    let cache = base.join("cache");
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let big = dir.join("huge-photo.jpg");
+    write_jpeg(&big, 1200, 800);
+    let original_bytes = std::fs::read(&big).expect("read original");
+    let dest = "huge-photo.jpg".to_string();
+
+    // 规划阶段只查缓存，不在 UI 线程解码原图。
+    assert!(matches!(
+        super::plan_social_thumbs(std::slice::from_ref(&dest), &dir, &cache),
+        super::SocialThumbPlan::Pending
+    ));
+    let thumbs = super::hydrate_social_thumbs(std::slice::from_ref(&dest), &dir, &cache);
+    let thumb = thumbs.get(&dest).expect("social thumb mapping");
+    assert_ne!(thumb, &big, "迷你缩略图必须是缓存副本，不得直接给原图");
+    assert!(
+        thumb.to_string_lossy().contains("-thumb128.jpg"),
+        "缩略图缓存名应带 128 尺寸后缀: {thumb:?}"
+    );
+    let decoded = image::open(thumb).expect("decode social thumb");
+    assert!(
+        decoded.width().max(decoded.height()) <= super::SOCIAL_THUMB_MAX_EDGE,
+        "social 缩略图最长边超过 128px: {}x{}",
+        decoded.width(),
+        decoded.height()
+    );
+    assert!(decoded.width() > 0 && decoded.height() > 0);
+    assert_eq!(std::fs::read(&big).expect("read original after"), original_bytes);
+
+    // 缓存命中后规划直接 Ready，不再需要后台解码。
+    match super::plan_social_thumbs(&[dest.clone()], &dir, &cache) {
+        super::SocialThumbPlan::Ready(map) => assert_eq!(map.get(&dest), Some(thumb)),
+        super::SocialThumbPlan::Pending => panic!("已生成缩略图仍被判 Pending"),
+    }
+
+    // 动图也必须安全取静态首帧缩略图。
+    let gif = dir.join("anim.gif");
+    let frames = vec![
+        image::RgbaImage::from_pixel(600, 450, image::Rgba([200, 40, 40, 255])),
+        image::RgbaImage::from_pixel(600, 450, image::Rgba([40, 40, 200, 255])),
+    ];
+    write_gif(&gif, &frames);
+    let anim_thumb = super::ensure_social_thumb(&gif, &cache).expect("gif social thumb");
+    let decoded = image::open(&anim_thumb).expect("decode gif thumb");
+    assert!(decoded.width().max(decoded.height()) <= super::SOCIAL_THUMB_MAX_EDGE);
+
+    // 路径穿越目标被忽略，不读不受信路径。
+    let evil = super::hydrate_social_thumbs(&["../outside.jpg".to_string()], &dir, &cache);
+    assert!(evil.is_empty());
+    let _ = std::fs::remove_dir_all(base);
+}

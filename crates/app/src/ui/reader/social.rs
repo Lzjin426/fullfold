@@ -80,6 +80,24 @@ pub(crate) fn social_deck_marker(item: &Item, markdown: &str) -> &'static str {
     }
 }
 
+/// 图集本地槽位目标列表（仅 X / 小红书且槽位 ≥2 时非空），供后台预生成迷你缩略图。
+pub(crate) fn social_local_dests(item: &Item, markdown: &str) -> Vec<String> {
+    if detect_social_kind(item).is_none() {
+        return Vec::new();
+    }
+    let slots = collect_social_media_slots(item, markdown);
+    if slots.len() < 2 {
+        return Vec::new();
+    }
+    slots
+        .into_iter()
+        .filter_map(|slot| match slot {
+            SocialMediaSlot::Local { dest, .. } => Some(dest),
+            SocialMediaSlot::Missing { .. } => None,
+        })
+        .collect()
+}
+
 /// 识别是否属于 X 短帖/连续帖或小红书笔记（排除 X Articles 长文章）。
 pub(crate) fn detect_social_kind(item: &Item) -> Option<SocialKind> {
     if is_x_tweet_source(item) {

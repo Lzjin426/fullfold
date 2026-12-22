@@ -181,6 +181,7 @@ impl AppView {
             library: state::library::LibraryState {
             thumbs: ThumbCache::default(),
             image_cache: cx.new(|_| image_cache::BudgetedImageCache::new(image_cache::IMAGE_BUDGET_BYTES)),
+            reader_image_cache: cx.new(|_| image_cache::BudgetedImageCache::with_limits(image_cache::READER_IMAGE_BUDGET_BYTES, image_cache::READER_IMAGE_ENTRY_CAP)),
             pending_image_releases: Vec::new(), deferred_image_releases: Vec::new(),
             pending_backdrop_releases: Vec::new(),
             orig_cache: HashMap::new(),
@@ -278,6 +279,7 @@ impl AppView {
             hover: HashMap::new(),
             thumb_fade: HashMap::new(),
             thumb_faded: HashSet::new(),
+            restored_thumb_fade_ptr: None,
             roll_total: RollingNumber::new(0),
             view_fade: Tween::new(1.0),
             space_slide: Tween::new(if space == AppSpace::Clips { 0.0 } else { 1.0 }),
@@ -334,6 +336,7 @@ impl AppView {
                 loaded_repo: None,
                 scan_generation: 0,
                 flat: Rc::new(Vec::new()),
+                flat_revision: 0,
                 repo_picker: None,
                 obsidian_picker: None,
                 scan_ms: 0,

@@ -47,7 +47,7 @@ impl AppView {
                             .size_full()
                             .rounded(px(radius))
                             .object_fit(ObjectFit::Contain)
-                            .image_cache(&self.library.image_cache),
+                            .image_cache(&self.library.reader_image_cache),
                     );
                 }
                 let animated = crate::ui::animated_image::animated_or_none(
@@ -84,7 +84,7 @@ impl AppView {
                                     .size_full()
                                     .rounded(px(radius))
                                     .object_fit(ObjectFit::Contain)
-                                    .image_cache(&self.library.image_cache),
+                                    .image_cache(&self.library.reader_image_cache),
                             )
                         } else {
                             // 无安全静态首帧时留空，绝不把动图/未知容器原件直连 `img()`。
@@ -93,6 +93,18 @@ impl AppView {
                     }
                 }
             }
+            PreviewAssetState::Underlay(path) => div()
+                .relative()
+                .size_full()
+                .child(
+                    crate::ui::widgets::asset_img(path)
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .rounded(px(radius))
+                        .object_fit(ObjectFit::Contain)
+                        .image_cache(&self.library.reader_image_cache),
+                ),
             PreviewAssetState::Loading => v_flex()
                 .size_full()
                 .items_center()
@@ -205,6 +217,7 @@ impl AppView {
         let total = self.preview_len();
         if total == 0 {
             self.modal.overlay = None;
+            self.unpin_preview_visible(cx);
             return div();
         }
         let index = index.min(total - 1);
@@ -308,7 +321,7 @@ impl AppView {
                         .inset_0()
                         .size_full()
                         .object_fit(ObjectFit::Contain)
-                        .image_cache(&self.library.image_cache)
+                        .image_cache(&self.library.reader_image_cache)
                         .opacity(prev_a),
                 );
             }

@@ -630,7 +630,7 @@ impl AppView {
             return;
         }
         if self.modal.overlay.is_some() {
-            self.dismiss_preview_immediately();
+            self.dismiss_preview_immediately(cx);
         }
         self.request_locate_gallery_item(item_id, cx);
     }
@@ -641,7 +641,7 @@ impl AppView {
             return;
         };
         if self.modal.overlay.is_some() {
-            self.dismiss_preview_immediately();
+            self.dismiss_preview_immediately(cx);
         }
         self.image_adopt_flow.pending_gallery_locate = Some((library_root, id, false));
         cx.notify();
@@ -665,7 +665,7 @@ impl AppView {
             return;
         }
         if self.modal.overlay.is_some() {
-            self.dismiss_preview_immediately();
+            self.dismiss_preview_immediately(cx);
         }
         self.image_adopt_flow.pending_gallery_locate = Some((library_root, id, true));
         self.leave_clip_images_view();

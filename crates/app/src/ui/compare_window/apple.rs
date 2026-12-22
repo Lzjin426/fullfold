@@ -218,17 +218,11 @@ pub(crate) fn compare_apple_asset(
             path: path.clone(),
         },
         CompareApplePhase::Loading => match thumb {
-            Some(path) => PreviewAssetState::Ready {
-                path,
-                underlay: None,
-            },
+            Some(path) => PreviewAssetState::Underlay(path),
             None => PreviewAssetState::Loading,
         },
         _ => match thumb {
-            Some(path) => PreviewAssetState::Ready {
-                path,
-                underlay: None,
-            },
+            Some(path) => PreviewAssetState::Underlay(path),
             None => PreviewAssetState::Missing(
                 compare_apple_notice(phase)
                     .map(|notice| crate::i18n::t(notice.title_key).to_string())
