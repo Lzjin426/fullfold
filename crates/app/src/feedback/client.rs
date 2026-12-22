@@ -41,6 +41,21 @@ pub(crate) fn build_multipart_body(request: &CreateFeedbackRequest, boundary: &s
     out
 }
 
+/// 判断 endpoint 是否指向回环主机（`127.0.0.1` / `localhost` / `::1`）。
+pub(crate) fn is_loopback_base(base: &str) -> bool {
+    let Some((_, rest)) = base.trim().split_once("://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = authority.rsplit('@').next().unwrap_or(authority);
+    let host = if let Some(stripped) = authority.strip_prefix('[') {
+        stripped.split(']').next().unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1"
+}
+
 fn parse_error_code(body: &str) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(body).ok()?;
     value
@@ -79,14 +94,16 @@ impl FeedbackClient {
         if !endpoint_allowed(&base) {
             return Err(FeedbackError::NotConfigured);
         }
-        Ok(Self {
-            base,
-            agent: fullfold_core::net::agent_with_timeouts(
-                Duration::from_secs(15),
-                Duration::from_secs(60),
-                2,
-            ),
-        })
+        let connect = Duration::from_secs(15);
+        let read = Duration::from_secs(60);
+        // 回环地址（本地 mock / 本机服务）必须直连：系统或手动代理会把本地请求
+        // 劫持到代理端口，导致并行测试或本机联调偶发 Network 失败。
+        let agent = if is_loopback_base(&base) {
+            fullfold_core::net::direct_agent_with_timeouts(connect, read, 2)
+        } else {
+            fullfold_core::net::agent_with_timeouts(connect, read, 2)
+        };
+        Ok(Self { base, agent })
     }
 
     fn url(&self, path: &str) -> String {
