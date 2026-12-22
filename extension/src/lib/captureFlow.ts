@@ -73,6 +73,24 @@ export async function deliverCapture(
   return delivered.outcome;
 }
 
+/**
+ * 提示层只是旁路通知：先保证保存结果稳定返回/回包，不被页面脚本阻塞、也不把提示异常
+ * 变成未捕获拒绝。失败分支同样先回包，用户仍会在浮条/状态里看到真实结果。
+ */
+function announceNonBlocking(
+  deps: DeliverDeps,
+  notice: Notice,
+  message: string,
+  ok: boolean,
+  tabId: number | null,
+): void {
+  try {
+    void Promise.resolve(deps.announce(notice, message, ok, tabId)).catch(() => undefined);
+  } catch {
+    // announce 同步抛错也不能影响保存结果返回。
+  }
+}
+
 async function queueOfflineOrFail(
   payload: CapturePayload,
   label: string,
@@ -89,12 +107,12 @@ async function queueOfflineOrFail(
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     const reason = detail || t('离线暂存失败：本地存储空间不足，请先打开桌面端或清理空间后重试。');
-    await deps.announce(captureFailureNotice(reason), reason, false, tabId);
+    announceNonBlocking(deps, captureFailureNotice(reason), reason, false, tabId);
     return { outcome: 'failed', error: reason };
   }
   const notice = offlineQueuedNotice(count);
   if (queuedNote) notice.sub = `${notice.sub} ${queuedNote}`;
-  await deps.announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, tabId);
+  announceNonBlocking(deps, notice, `${notice.title}：${notice.sub ?? ''}`, false, tabId);
   return {
     outcome: 'queued',
     ...(initialNotes.length > 0 ? { degraded: true, note: initialNotes.join(' ') } : {}),
@@ -118,7 +136,7 @@ export async function deliverCaptureWithReport(
   const limitIssue = deps.checkLimits(payload);
   if (limitIssue) {
     const reason = describeFailure(limitIssue).message;
-    await deps.announce(captureFailureNotice(reason), reason, false, tabId);
+    announceNonBlocking(deps, captureFailureNotice(reason), reason, false, tabId);
     return { outcome: 'failed', error: reason };
   }
 
@@ -128,7 +146,7 @@ export async function deliverCaptureWithReport(
     const token = await deps.loadToken();
     if (!token) {
       const notice = unpairedNotice();
-      await deps.announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, tabId);
+      announceNonBlocking(deps, notice, `${notice.title}：${notice.sub ?? ''}`, false, tabId);
       return { outcome: 'failed', error: notice.sub || notice.title };
     }
     return queueOfflineOrFail(payload, label, tabId, deps, queuedNote, requestId, initialNotes);
@@ -138,7 +156,7 @@ export async function deliverCaptureWithReport(
   const token = await deps.loadToken(edition);
   if (!token) {
     const notice = unpairedNotice();
-    await deps.announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, tabId);
+    announceNonBlocking(deps, notice, `${notice.title}：${notice.sub ?? ''}`, false, tabId);
     return { outcome: 'failed', error: notice.sub || notice.title };
   }
 
@@ -161,11 +179,11 @@ export async function deliverCaptureWithReport(
     if (result.code === 'unauthorized') {
       await deps.clearToken(edition, token);
       const notice = unpairedNotice();
-      await deps.announce(notice, `${notice.title}：${notice.sub ?? ''}`, false, tabId);
+      announceNonBlocking(deps, notice, `${notice.title}：${notice.sub ?? ''}`, false, tabId);
       return { outcome: 'failed', error: notice.sub || notice.title };
     }
     const reason = describeFailure(result.message).message;
-    await deps.announce(captureFailureNotice(reason), reason, false, tabId);
+    announceNonBlocking(deps, captureFailureNotice(reason), reason, false, tabId);
     return { outcome: 'failed', error: reason };
   }
 
@@ -177,12 +195,13 @@ export async function deliverCaptureWithReport(
         report.failed.find((item) => typeof item?.reason === 'string' && item.reason.trim())?.reason.trim()
       : '';
     const reason = rawReason ? describeFailure(rawReason).message : t('保存失败，请重试');
-    await deps.announce(captureFailureNotice(reason), reason, false, tabId);
+    announceNonBlocking(deps, captureFailureNotice(reason), reason, false, tabId);
     return { outcome: 'failed', report, error: reason };
   }
   if (reportOutcome === 'unknown') {
     const reason = t('桌面端没有确认保存结果，请稍后重试。');
-    await deps.announce(
+    announceNonBlocking(
+      deps,
       { kind: 'warn', title: t('保存结果未确认'), sub: reason },
       reason,
       false,
@@ -193,14 +212,21 @@ export async function deliverCaptureWithReport(
   if (reportOutcome === 'exists') {
     const detail = `${t('内容已经在库里，没有重复保存。')}${baseDegradationNote ? ` ${baseDegradationNote}` : ''}`;
     if (options.deferSuccess) return { outcome: 'exists', report, ...baseDegradedFields };
-    await deps.announce(captureSuccessNotice(t('已在库中'), detail), `${label}：${detail}`, true, tabId);
+    announceNonBlocking(
+      deps,
+      captureSuccessNotice(t('已在库中'), detail),
+      `${label}：${detail}`,
+      true,
+      tabId,
+    );
     return { outcome: 'exists', report, ...baseDegradedFields };
   }
   if (options.deferSuccess) return { outcome: 'saved', report, ...savedDegradedFields };
   const detail = `${captureReportMessage(label, report!)}。${savedDegradationNote ? ` ${savedDegradationNote}` : ''}`;
   const noticeSub = tf('{0}，可在桌面端收件箱查看。', captureReportCounts(report!, ' · '));
   // tabId 必须透传：否则原网页上 sticky 的「正在保存」提示不会被结果覆盖。
-  await deps.announce(
+  announceNonBlocking(
+    deps,
     captureSuccessNotice(label, savedDegradationNote ? `${noticeSub} ${savedDegradationNote}` : noticeSub),
     detail,
     true,

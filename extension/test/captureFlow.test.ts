@@ -207,4 +207,44 @@ describe('deliverCapture：后台保存投递', () => {
       expect(result.outcome).toBe(expected);
     }
   });
+
+  it('announce 永久悬空不阻塞成功/失败/离线结果回包', async () => {
+    const hanging = vi.fn(() => new Promise<void>(() => undefined));
+    const success = makeDeps({ announce: hanging });
+    const saved = await deliverCaptureWithReport(payload, '已存入 Fullfold', 42, success.deps);
+    expect(saved.outcome).toBe('saved');
+    expect(hanging).toHaveBeenCalledTimes(1);
+
+    const failed = makeDeps({
+      announce: hanging,
+      sendCapture: async () => ({ ok: true, report: { accepted: 0, duplicates: 0, failed: [{ url: 'u', reason: 'x' }], items: [] } }),
+    });
+    const failedResult = await deliverCaptureWithReport(payload, '已存入 Fullfold', 42, failed.deps);
+    expect(failedResult.outcome).toBe('failed');
+    expect(hanging).toHaveBeenCalledTimes(2);
+
+    const queued = makeDeps({ announce: hanging, probeBridge: async () => ({ ok: false }) });
+    const queuedResult = await deliverCaptureWithReport(payload, '已保存文章', 7, queued.deps);
+    expect(queuedResult.outcome).toBe('queued');
+    expect(hanging).toHaveBeenCalledTimes(3);
+  });
+
+  it('announce 同步抛错或异步拒绝都不影响结果且不产生未捕获拒绝', async () => {
+    const syncThrow = (() => {
+      throw new Error('announce sync boom');
+    }) as unknown as DeliverDeps['announce'];
+    const syncDeps = makeDeps({ announce: syncThrow });
+    await expect(deliverCaptureWithReport(payload, '已存入 Fullfold', 42, syncDeps.deps)).resolves.toMatchObject({
+      outcome: 'saved',
+    });
+
+    const rejectAnnounce = vi.fn(async () => {
+      throw new Error('announce async boom');
+    });
+    const rejectDeps = makeDeps({ announce: rejectAnnounce });
+    await expect(deliverCaptureWithReport(payload, '已存入 Fullfold', 42, rejectDeps.deps)).resolves.toMatchObject({
+      outcome: 'saved',
+    });
+    expect(rejectAnnounce).toHaveBeenCalledTimes(1);
+  });
 });

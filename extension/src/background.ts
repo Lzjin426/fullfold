@@ -47,6 +47,7 @@ import { SESSION_TTL_SECONDS, runSaveTask } from './lib/saveTasks';
 import type { ArticleSaveTask, ImagesSaveTask, SaveFinish, SaveTask } from './lib/saveTasks';
 import { captureFailureNotice, captureSuccessNotice, noticeBadge, notifyCapture, offlineQueuedNotice, savingNotice, unpairedNotice } from './lib/notify';
 import type { Notice } from './lib/notify';
+import { withHardTimeout } from './lib/timeout';
 import { deliverCaptureWithReport } from './lib/captureFlow';
 import type { DeliverResult } from './lib/captureFlow';
 import {
@@ -77,6 +78,36 @@ import { VIDEO_SESSION_PLATFORMS } from './lib/types';
 
 const OFFLINE_ALARM = 'fullfold-flush-offline';
 const UNSUPPORTED_PAGE_ERROR = t('当前页面不支持保存文章（仅支持 http/https 网页）。');
+/** 登录态说明注入框自身 30s 自动取消，外层再加 1s 兜底防止页面脚本阻塞永不回包。 */
+const CONSENT_INJECT_TIMEOUT_MS = 31_000;
+/** Cookie 读取通常毫秒级；异常挂起时按未读取到登录态继续登记。 */
+const COOKIE_COLLECT_TIMEOUT_MS = 5_000;
+
+/** 保证每个消息只回一次包，且通道已断时不抛异常。 */
+function respondOnce(sendResponse: (value: unknown) => void): (value: unknown) => void {
+  let responded = false;
+  return (value) => {
+    if (responded) return;
+    responded = true;
+    try {
+      sendResponse(value);
+    } catch {
+      // 发起页已关闭或消息通道已断开：忽略。
+    }
+  };
+}
+
+/** 异步处理器无论成功失败都必须稳定回包一次。 */
+function respondWhenSettled(
+  work: Promise<unknown>,
+  sendResponse: (value: unknown) => void,
+): void {
+  const reply = respondOnce(sendResponse);
+  void work.then(
+    (result) => reply(result),
+    () => reply({ ok: false }),
+  );
+}
 
 let menuChain: Promise<void> = Promise.resolve();
 
@@ -157,9 +188,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
       (msg as { documentToken: string }).documentToken
         ? (msg as { documentToken: string }).documentToken
         : undefined;
-    void captureVisibleFrame(sender, documentToken)
-      .then((res) => sendResponse(res))
-      .catch(() => sendResponse({ ok: false }));
+    respondWhenSettled(captureVisibleFrame(sender, documentToken), sendResponse);
     return true;
   }
   if (
@@ -167,9 +196,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
     msg !== null &&
     (msg as { type?: string }).type === MSG_SAVE_PAGE_IMAGE
   ) {
-    void handleSavePageImageMessage(msg as SavePageImageMessage, sender)
-      .then((res) => sendResponse(res))
-      .catch(() => sendResponse({ ok: false }));
+    respondWhenSettled(handleSavePageImageMessage(msg as SavePageImageMessage, sender), sendResponse);
     return true;
   }
   if (
@@ -177,9 +204,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
     msg !== null &&
     (msg as { type?: string }).type === MSG_SAVE_PAGE_VIDEO
   ) {
-    void handleSavePageVideoMessage(msg as SavePageVideoMessage, sender)
-      .then((res) => sendResponse(res))
-      .catch(() => sendResponse({ ok: false }));
+    respondWhenSettled(handleSavePageVideoMessage(msg as SavePageVideoMessage, sender), sendResponse);
     return true;
   }
   if (
@@ -187,9 +212,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
     msg !== null &&
     (msg as { type?: string }).type === MSG_GALLERY_SAVE
   ) {
-    void handleGallerySave(msg as GallerySaveMessage, sender)
-      .then((res) => sendResponse(res))
-      .catch(() => sendResponse({ ok: false }));
+    respondWhenSettled(handleGallerySave(msg as GallerySaveMessage, sender), sendResponse);
     return true;
   }
   if (
@@ -197,9 +220,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
     msg !== null &&
     (msg as { type?: string }).type === MSG_SAVE_SCREENSHOT
   ) {
-    void handleSaveScreenshot(msg as SaveScreenshotMessage, sender)
-      .then((res) => sendResponse(res))
-      .catch(() => sendResponse({ ok: false }));
+    respondWhenSettled(handleSaveScreenshot(msg as SaveScreenshotMessage, sender), sendResponse);
     return true;
   }
   if (typeof msg === 'object' && msg !== null && (msg as { type?: string }).type === 'save-task') {
@@ -959,12 +980,17 @@ async function askVideoCookieConsent(
 ): Promise<boolean> {
   if (typeof tabId !== 'number') return false;
   try {
-    const [injection] = await chrome.scripting.executeScript({
-      target: { tabId },
-      func: showVideoCookieConsent,
-      args: [videoCookieConsentCopy(pageUrl, platform)],
-    });
-    const agreed = injection?.result === true;
+    const injected = await withHardTimeout(
+      () =>
+        chrome.scripting.executeScript({
+          target: { tabId },
+          func: showVideoCookieConsent,
+          args: [videoCookieConsentCopy(pageUrl, platform)],
+        }),
+      CONSENT_INJECT_TIMEOUT_MS,
+    );
+    if (injected.timedOut) return false;
+    const agreed = injected.value[0]?.result === true;
     if (agreed) await saveVideoCookieConsent();
     return agreed;
   } catch {
@@ -1144,7 +1170,8 @@ async function handleSavePageImageMessage(
     return singleSaveActionResult(delivered);
   } catch (error) {
     const reason = describeFailure(error).message;
-    await fail(captureFailureNotice(reason), tf('存图失败：{0}', reason), tabId);
+    // 失败提示旁路发出，绝不阻塞结果回包给浮条。
+    void fail(captureFailureNotice(reason), tf('存图失败：{0}', reason), tabId).catch(() => undefined);
     return { ok: false, outcome: 'failed', message: reason };
   }
 }
@@ -1375,7 +1402,12 @@ async function transferVideoSession(
   platform: VideoPlatform,
 ): Promise<boolean> {
   if (!isHttpUrl(pageUrl)) return false;
-  const cookies = await collectPlatformCookies(platform, pageUrl);
+  const collected = await withHardTimeout(
+    () => collectPlatformCookies(platform, pageUrl),
+    COOKIE_COLLECT_TIMEOUT_MS,
+  );
+  if (collected.timedOut) return false;
+  const cookies = collected.value;
   const header = buildPrioritizedCookieHeader(cookies, platform);
   const structured = buildStructuredCookies(cookies, platform);
   if (!header && structured.length === 0) return false;

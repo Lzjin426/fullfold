@@ -1,4 +1,5 @@
 import { t, tf } from './i18n';
+import { withHardTimeout } from './timeout';
 /**
  * 后台保存（右键菜单 / Alt+Shift+S / 离线队列同步）时的用户提示。
  *
@@ -32,6 +33,10 @@ export interface BadgeState {
 
 export const TOAST_HOST_ID = 'fullfold-capture-toast-host';
 const NOTIFICATION_ID = 'fullfold-capture-status';
+/** 页内注入不得卡住调用方（如保存回包）：脚本阻塞时短超时后降级系统通知。 */
+const NOTIFY_INJECT_TIMEOUT_MS = 3_000;
+const NOTIFY_CLEAR_TIMEOUT_MS = 1_000;
+const NOTIFY_CREATE_TIMEOUT_MS = 2_000;
 
 /* ------------------------------------------------------------------ */
 /* 文案：统一在这里生成，页面内 Toast 与系统通知共用                     */
@@ -247,24 +252,34 @@ async function activeHttpTabId(): Promise<number | null> {
 
 async function systemNotify(notice: Notice): Promise<boolean> {
   const chromeApi = api();
-  if (!chromeApi?.notifications?.create) return false;
+  const notifications = chromeApi?.notifications;
+  if (!notifications?.create) return false;
   try {
-    const icon = chromeApi.runtime?.getURL ? chromeApi.runtime.getURL('icons/128.png') : 'icons/128.png';
-    if (chromeApi.notifications.clear) {
+    const icon = chromeApi?.runtime?.getURL ? chromeApi.runtime.getURL('icons/128.png') : 'icons/128.png';
+    if (notifications.clear) {
       try {
-        await chromeApi.notifications.clear(NOTIFICATION_ID);
+        await withHardTimeout(
+          () => Promise.resolve(notifications.clear!(NOTIFICATION_ID)),
+          NOTIFY_CLEAR_TIMEOUT_MS,
+        );
       } catch {
         /* 清除旧通知失败不影响新建 */
       }
     }
-    await chromeApi.notifications.create(NOTIFICATION_ID, {
-      type: 'basic',
-      iconUrl: icon,
-      title: notice.title,
-      message: notice.sub ?? notice.title,
-      isClickable: false,
-    });
-    return true;
+    const created = await withHardTimeout(
+      () =>
+        Promise.resolve(
+          notifications.create(NOTIFICATION_ID, {
+            type: 'basic',
+            iconUrl: icon,
+            title: notice.title,
+            message: notice.sub ?? notice.title,
+            isClickable: false,
+          }),
+        ),
+      NOTIFY_CREATE_TIMEOUT_MS,
+    );
+    return !created.timedOut;
   } catch {
     return false;
   }
@@ -280,28 +295,39 @@ export async function notifyCapture(
 ): Promise<NotifyResult> {
   const chromeApi = api();
   const tabId = options.tabId !== undefined ? options.tabId : await activeHttpTabId();
+  const scripting = chromeApi?.scripting;
 
-  if (!options.forceSystem && tabId != null && chromeApi?.scripting?.executeScript) {
+  if (!options.forceSystem && tabId != null && scripting?.executeScript) {
+    let injectError: string | undefined;
     try {
-      const results = await chromeApi.scripting.executeScript({
-        target: { tabId },
-        func: showInPageToast,
-        args: [
-          {
-            kind: notice.kind,
-            title: notice.title,
-            sub: notice.sub,
-            sticky: notice.sticky,
-            closeLabel: t('关闭'),
-          },
-        ],
-      });
-      if (Array.isArray(results) && results.length > 0) return { mode: 'toast' };
+      const injected = await withHardTimeout(
+        () =>
+          scripting.executeScript({
+            target: { tabId },
+            func: showInPageToast,
+            args: [
+              {
+                kind: notice.kind,
+                title: notice.title,
+                sub: notice.sub,
+                sticky: notice.sticky,
+                closeLabel: t('关闭'),
+              },
+            ],
+          }),
+        NOTIFY_INJECT_TIMEOUT_MS,
+      );
+      if (!injected.timedOut && Array.isArray(injected.value) && injected.value.length > 0) {
+        return { mode: 'toast' };
+      }
+      if (injected.timedOut) injectError = 'toast inject timeout';
     } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      if (await systemNotify(notice)) return { mode: 'system', error: reason };
-      return { mode: 'none', error: reason };
+      injectError = error instanceof Error ? error.message : String(error);
     }
+    if (await systemNotify(notice)) {
+      return injectError ? { mode: 'system', error: injectError } : { mode: 'system' };
+    }
+    return injectError ? { mode: 'none', error: injectError } : { mode: 'none' };
   }
 
   if (await systemNotify(notice)) return { mode: 'system' };
