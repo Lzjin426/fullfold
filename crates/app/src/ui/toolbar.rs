@@ -523,7 +523,7 @@ impl AppView {
             // 检查器一键开关：展开时高亮，点击直接切换，不再弹二级菜单。
             // 图标用 PanelRight，与左侧侧栏 PanelLeft 左右对称。
             // 剪藏空间不再放这里：开关位于阅读栏顶栏右侧（方案 A）。
-            let inspector_btn = self
+            let mut inspector_btn = self
                 .pill_inner_btn_tipped(
                     "tb:inspector",
                     IconName::PanelRight,
@@ -550,6 +550,12 @@ impl AppView {
                     this.toggle_inspector();
                     cx.notify();
                 }));
+            #[cfg(feature = "devtools")]
+            {
+                inspector_btn = inspector_btn.child(crate::devtools::rect_probe(
+                    self.devtools_hub.rects.inspector_toggle.clone(),
+                ));
+            }
             if self.quiet_gallery_active() {
                 // 外部只读源：Folder 复用筛选入口做跨文件夹标签筛选，Eagle 复用同一入口浏览可见文件夹；
                 // 其它外部源只保留刷新 + 信息栏开关，绝不改主图库筛选。

@@ -201,7 +201,8 @@ export const BILIBILI_VIDEO_MAIN_WORLD = {
 export function buildBilibiliVideoPage(): string {
   return page(
     '示例视频标题_哔哩哔哩_bilibili',
-    `<meta name="author" content="alice">
+    `<style>html,body{margin:0;padding:0}</style>
+     <meta name="author" content="alice">
      <meta property="og:image" content="${BILI_VIDEO_COVER}">
      <meta property="og:title" content="示例视频标题_哔哩哔哩_bilibili">`,
     `
@@ -235,7 +236,8 @@ export const BILI_OPUS_AVATAR = 'https://i1.hdslb.com/bfs/face/example-opus-alic
 export function buildBilibiliOpusPage(): string {
   return page(
     '示例 opus 标题 - 哔哩哔哩',
-    `<meta property="og:title" content="示例 opus 标题 - 哔哩哔哩">`,
+    `<style>html,body{margin:0;padding:0}</style>
+     <meta property="og:title" content="示例 opus 标题 - 哔哩哔哩">`,
     `
     <div class="opus-detail">
       <div class="bili-opus-view">
@@ -425,5 +427,21 @@ export function buildYoutubePage(): string {
       <link itemprop="name" content="Alice">
     </span>
     <div id="player"><iframe width="560" height="315" src="https://www.youtube.com/embed/exampleVideo1" title="YouTube video player" frameborder="0" allowfullscreen=""></iframe></div>`,
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* 真实 `<link rel="stylesheet" media="print">` 打印样式样本            */
+/* ------------------------------------------------------------------ */
+
+export const PRINT_LINK_CSS = 'main.article{max-width:640px}.layout{max-width:640px;padding:0}';
+
+export function buildPrintLinkPage(): string {
+  const href = `data:text/css;charset=utf-8,${encodeURIComponent(PRINT_LINK_CSS)}`;
+  return page(
+    '真实 link media=print 布局样本',
+    `<style>.layout{max-width:960px;margin:0 auto;padding:24px 16px}main.article{max-width:760px;margin:0 auto}body{margin:0}</style>
+     <link rel="stylesheet" media="print" href="${href}">`,
+    `<div class="layout"><main class="article"><h1>真实打印链接样本</h1><p>正文段落，用于同视口对照屏幕宽度与打印样式隔离。</p><p>第二段正文继续校验居中偏移与 body 宽度一致。</p></main></div>`,
   );
 }

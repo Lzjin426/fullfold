@@ -33,7 +33,15 @@ class FixtureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="fullfold-matrix-test-") as tmp:
             lib = Path(tmp) / "lib"
             manifest = fixtures.generate_fixture_library(lib, small=True)
-            self.assertEqual(manifest["totals"]["items"], len(manifest["gallery"]) + len(manifest["articles"]) + 1)
+            self.assertEqual(
+                manifest["totals"]["items"],
+                len(manifest["gallery"]) + len(manifest["articles"]) + 2,
+                "含 hero 与实况照片两张额外条目",
+            )
+            self.assertTrue(manifest["video_article"])
+            self.assertTrue(manifest["live"]["id"])
+            self.assertGreaterEqual(len(manifest["samples"]["xiaohongshu"]), 1)
+            self.assertGreaterEqual(len(manifest["samples"]["wechat"]), 1)
             self.assertEqual(len(list(lib.rglob("item.json"))), manifest["totals"]["items"])
             meta = json.loads((lib / ".fullfold" / "library.json").read_text(encoding="utf-8"))
             self.assertEqual(meta["id"], "lib_matrix_fixture")
@@ -311,8 +319,105 @@ class LibAndCliTests(unittest.TestCase):
         covered = {m for item in matrix.catalog.CORE_REGRESSIONS for m in item["covers"]}
         self.assertEqual(covered, {"matrix1", "matrix2", "matrix3", "matrix4", "matrix5"})
 
+    def _perf_ctx(self, *, perf_report=None, report=None, ci_safe=False):
+        from types import SimpleNamespace
+
+        args = SimpleNamespace(
+            perf_report=perf_report,
+            report=report,
+            perf_mode="smoke",
+            ci_safe=ci_safe,
+        )
+        caps = SimpleNamespace(platform="darwin")
+        ctx = SimpleNamespace(args=args, caps=caps, work_dir=Path(tempfile.gettempdir()))
+        return ctx
+
+    def test_perf_explicit_report_errors_fail_and_unset_is_optional_skip(self):
+        with tempfile.TemporaryDirectory(prefix="fullfold-matrix-test-") as tmp:
+            tmp_path = Path(tmp)
+            # 1) 未传任何报告：仅 informational skip（不得假绿 required 缺测失败，也不能计为通过）
+            unset = matrix.run_perf(self._perf_ctx())
+            metrics = next(c for c in unset.checks if c.id == "perf.metrics")
+            self.assertEqual(metrics.status, "skip")
+            self.assertEqual(metrics.required_skips, 0)
+            self.assertEqual(metrics.optional_skips, 1)
+            self.assertFalse(unset.required_failed)
+            # 2) 显式缺失 --perf-report：直接 fail
+            missing = matrix.run_perf(self._perf_ctx(perf_report=str(tmp_path / "missing.json")))
+            self.assertTrue(any(c.status == "fail" for c in missing.checks))
+            # 3) 显式非法 JSON：fail 而不是 skip
+            bad_json = tmp_path / "bad.json"
+            bad_json.write_text("{not json", encoding="utf-8")
+            bad = matrix.run_perf(self._perf_ctx(perf_report=str(bad_json)))
+            self.assertTrue(any(c.status == "fail" for c in bad.checks))
+            # 4) 显式 perf 报告缺必需指标：fail
+            partial = tmp_path / "partial.json"
+            partial.write_text(json.dumps({"metrics": {"open.warm_ms": {"value": 30}}}), encoding="utf-8")
+            partial_res = matrix.run_perf(self._perf_ctx(perf_report=str(partial)))
+            self.assertTrue(any(c.status == "fail" for c in partial_res.checks))
+            # 5) 显式 --report 缺失：fail
+            missing_report = matrix.run_perf(self._perf_ctx(report=str(tmp_path / "missing-report.json")))
+            self.assertTrue(any(c.status == "fail" for c in missing_report.checks))
+            # 6) 显式 --report 空 metrics：evaluate 必需缺测 -> fail
+            empty_report = tmp_path / "empty-report.json"
+            empty_report.write_text(json.dumps({"metrics": {}}), encoding="utf-8")
+            empty_res = matrix.run_perf(self._perf_ctx(report=str(empty_report)))
+            self.assertTrue(any(c.status == "fail" for c in empty_res.checks))
+            # 7) 显式 --report 含必需指标正例 -> pass
+            good_report = tmp_path / "good-report.json"
+            good_report.write_text(
+                json.dumps({"metrics": {"startup_warm_open_ms": 30, "filter_query_p95_ms": 60}}),
+                encoding="utf-8",
+            )
+            good = matrix.run_perf(self._perf_ctx(report=str(good_report)))
+            metrics_good = next(c for c in good.checks if c.id == "perf.metrics")
+            self.assertEqual(metrics_good.status, "partial", metrics_good.detail)
+            self.assertEqual(metrics_good.required_skips, 0)
+            self.assertGreater(metrics_good.optional_skips, 0)
+            self.assertFalse(any(f.status == "fail" for f in metrics_good.findings))
+
+    def test_write_report_creates_missing_parent_dirs(self):
+        with tempfile.TemporaryDirectory(prefix="fullfold-matrix-test-") as tmp:
+            result = matrix_lib.MatrixResult("matrix1", "测试矩阵", "desc")
+            result.add(matrix_lib.CheckResult("c1", "检查", "pass", 1, "ok"))
+            out_dir = Path(tmp) / "a" / "b" / "report"
+            summary = matrix_lib.write_report(
+                out_dir,
+                [result],
+                {"argv": [], "capabilities": {}},
+            )
+            self.assertTrue((out_dir / "matrix-report.json").is_file())
+            self.assertTrue((out_dir / "matrix-report.md").is_file())
+            self.assertEqual(summary["overall"]["status"], "pass")
+
+    def test_optional_skip_partial_is_not_required_failure(self):
+        result = matrix_lib.MatrixResult("matrix3", "几何矩阵", "desc")
+        optional = matrix_lib.finding("icloud", "iCloud 详情", None, "需 macOS 授权", optional=True)
+        result.add(matrix._findings_check("real", "真机", [matrix_lib.finding("ok", "通过", True), optional]))
+        self.assertEqual(result.status, "partial")
+        self.assertFalse(result.required_failed)
+        required = matrix_lib.finding("gui", "真机缺失", None, "未运行 --gui")
+        required_result = matrix_lib.MatrixResult("matrix1", "矩阵1", "desc")
+        required_result.add(matrix._findings_check("real", "真机", [required]))
+        self.assertEqual(required_result.status, "skip")
+        self.assertTrue(required_result.required_failed)
+
     def test_perf_gate_self_test(self):
         self.assertEqual(perf_gate.self_test(), 0)
+
+    def test_matrix_contract_registry_and_real_gates_are_distinct(self):
+        # 契约自测检查必须标记为 contract/fixture，真机检查标记为 real；不把契约通过混作真机通过。
+        c = matrix._matrix1_contracts()
+        self.assertEqual(c.kind, "contract")
+        r = matrix._matrix4_registry_check(
+            type(
+                "Ctx",
+                (),
+                {"args": type("A", (), {"small_fixtures": True})(), "caps": None, "work_dir": Path(tempfile.gettempdir())},
+            )()
+        )
+        self.assertEqual(r.kind, "fixture")
+        self.assertEqual(r.status, "pass", r.detail)
 
 
 if __name__ == "__main__":

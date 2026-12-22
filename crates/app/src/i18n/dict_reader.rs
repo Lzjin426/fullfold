@@ -301,5 +301,4 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("原有多个文件夹，选择后将只保留一个", "Previously in multiple folders; choosing one keeps only that folder"),
     ("原有多个文件夹，操作后将只保留一个或清空为未分类", "Previously in multiple folders; this action keeps one folder or clears to uncategorized"),
     ("归入文件夹…", "Move to folder…"),
-    ("切反色底", "Switch to inverted background"),
 ];

@@ -390,7 +390,16 @@ impl AppView {
                         .top(px(top_y))
                         .mt(px(frame.translate_y))
                         .opacity(frame.alpha)
-                        .child(card),
+                        .child(card)
+                        .when(matches!(kind, PopupKind::Filter), |el| {
+                            #[cfg(feature = "devtools")]
+                            {
+                                if let Some(probe) = crate::ui::video::dev_probe("filter_popup") {
+                                    return el.child(probe);
+                                }
+                            }
+                            el
+                        }),
                 ),
         )
     }

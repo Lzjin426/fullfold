@@ -57,6 +57,12 @@ jobs:
           python3 scripts/artifact_verify.py --self-test
           python3 scripts/release_online_verify.py --self-test
 
+      - name: Install matrix self-test dependencies
+        run: sudo apt-get update && sudo apt-get install -y python3-pil
+
+      - name: Matrix rules self-test
+        run: python3 tools/harness/matrix.py --self-test
+
       - name: Release checklist rules
         run: python3 scripts/release_checklist.py --self-test
 

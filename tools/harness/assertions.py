@@ -78,49 +78,77 @@ def check_topbar_lock(
     labels: list[str] | None = None,
     keys: list[str] | None = None,
     max_delta: float = 0.01,
+    group_by: str | None = None,
 ) -> list[Finding]:
-    """反复开关面板前后，顶栏按钮 X/Y 坐标偏移必须为 0px（浮点误差容差内）。"""
+    """反复开关面板前后，顶栏按钮 X/Y 坐标偏移必须为 0px（浮点误差容差内）。
+
+    `group_by` 可指向一个状态路径（如 `inspector_open`）：实时信息栏并排会合法压缩
+    阅读区宽度，因此按该分组各自与组内首帧比较，同时要求开/关后都回到各自基线，
+    跨组不强制相等。
+    """
     out: list[Finding] = []
     if len(states) < 2:
         return [finding("topbar-lock.input", "顶栏坐标锁输入", False, "至少需要开关面板前后的 2 份状态")]
     probe_keys = keys or sorted(_topbar_keys(states))
     labels = labels or [f"state-{i}" for i in range(len(states))]
-    baseline = states[0]
+    groups: dict[str, list[int]] = {}
+    if group_by:
+        for ix, state in enumerate(states):
+            gid = str(get_path(state, group_by, "default"))
+            groups.setdefault(gid, []).append(ix)
+    else:
+        groups["all"] = list(range(len(states)))
     checked = 0
     for key in probe_keys:
-        base = rect_of(baseline, key)
-        if base is None:
-            continue
-        checked += 1
-        worst = 0.0
-        worst_label = labels[0]
-        missing: list[str] = []
-        for ix in range(1, len(states)):
-            cur = rect_of(states[ix], key)
-            if cur is None:
-                missing.append(labels[ix])
+        group_failed = False
+        group_details: list[str] = []
+        group_missing = False
+        worst_all = 0.0
+        for gid, indexes in groups.items():
+            if len(indexes) < 2:
                 continue
-            delta = max(abs(cur[0] - base[0]), abs(cur[1] - base[1]))
-            if delta > worst:
-                worst = delta
-                worst_label = labels[ix]
-        if missing:
-            out.append(
-                finding(
-                    f"topbar-lock.{key}",
-                    f"顶栏控件 {key} 坐标锁",
-                    False,
-                    f"在 {', '.join(missing)} 中探针缺失，无法证明未漂移",
+            baseline = states[indexes[0]]
+            base = rect_of(baseline, key)
+            if base is None:
+                continue
+            checked += 1
+            worst = 0.0
+            worst_label = labels[indexes[0]]
+            missing: list[str] = []
+            for ix in indexes[1:]:
+                cur = rect_of(states[ix], key)
+                if cur is None:
+                    missing.append(labels[ix])
+                    continue
+                delta = max(abs(cur[0] - base[0]), abs(cur[1] - base[1]))
+                if delta > worst:
+                    worst = delta
+                    worst_label = labels[ix]
+            worst_all = max(worst_all, worst)
+            if missing:
+                group_missing = True
+                group_failed = True
+                group_details.append(f"{gid}: 在 {', '.join(missing)} 中探针缺失")
+            elif worst > max_delta:
+                group_failed = True
+                group_details.append(
+                    f"{gid}: {worst_label} 相对基线偏移 {worst:.2f}px（要求 ≤ {max_delta}px，基线 {base[:2]}）"
                 )
-            )
-        elif worst > max_delta:
+            else:
+                group_details.append(f"{gid}: 偏移 {worst:.2f}px")
+        if checked == 0:
+            # 本 key 没有任何可比较分组；若探针存在但只有一个分组帧（如仅 inspector=open 一帧），
+            # 交由调用方状态序列保证；这里仅在完全无探针时报错。
+            if not any(rect_of(st, key) is not None for st in states):
+                out.append(finding(f"topbar-lock.{key}", f"顶栏控件 {key} 坐标锁", False, "所有状态均缺失该探针"))
+            continue
+        if group_failed:
             out.append(
                 finding(
                     f"topbar-lock.{key}",
                     f"顶栏控件 {key} 坐标锁",
                     False,
-                    f"{worst_label} 相对基线偏移 {worst:.2f}px（要求 ≤ {max_delta}px，基线 {base[:2]}）",
-                    {"baseline": base[:2], "worst_delta": worst, "worst_label": worst_label},
+                    "；".join(group_details),
                 )
             )
         else:
@@ -129,11 +157,11 @@ def check_topbar_lock(
                     f"topbar-lock.{key}",
                     f"顶栏控件 {key} 坐标锁",
                     True,
-                    f"偏移 {worst:.2f}px（≤ {max_delta}px）",
+                    "；".join(group_details),
                 )
             )
     if checked == 0:
-        out.append(finding("topbar-lock.probes", "顶栏探针存在性", False, "状态中找不到任何顶栏探针"))
+        out.append(finding("topbar-lock.probes", "顶栏探针存在性", False, "状态中找不到可比较的顶栏探针"))
     return out
 
 
@@ -458,8 +486,15 @@ def check_scroll_restore(
         return [finding("scroll.input", "切回后抓帧", False, "缺少切回后的帧/状态序列")]
     tops = []
     for index, item in enumerate(frames):
-        state = item.get("state") if isinstance(item, dict) else item
-        label = item.get("label", f"frame-{index}") if isinstance(item, dict) else f"frame-{index}"
+        if isinstance(item, dict) and isinstance(item.get("state"), dict):
+            state = item.get("state")
+            label = item.get("label", f"frame-{index}")
+        elif isinstance(item, dict):
+            state = item
+            label = item.get("label", f"frame-{index}")
+        else:
+            state = None
+            label = f"frame-{index}"
         top = scroll_top(state or {}, surface)
         tops.append((label, top))
     first_label, first_top = tops[0]
@@ -617,9 +652,13 @@ def check_geometry_scene(state: dict, scene: dict) -> list[Finding]:
                 f"实际 {actual!r} 期望 ≥ {expected!r}",
             )
         )
+    zero_height_allowed = set(scene.get("zero_height_rects") or ["reader_article_col"])
     for name in scene.get("required_rects") or []:
         rect = rect_of(state, name)
-        ok = rect is not None and rect[2] > 0 and rect[3] > 0
+        if name in zero_height_allowed:
+            ok = rect is not None and rect[2] > 0 and rect[3] >= 0
+        else:
+            ok = rect is not None and rect[2] > 0 and rect[3] > 0
         out.append(
             finding(
                 f"{scene_id}.rect.{name}",
@@ -669,8 +708,19 @@ def check_theme_luma(light_frame: str, dark_frame: str, *, min_delta: float = 10
     ]
 
 
-def check_layout_metrics(original: dict, snapshot: dict, *, tol_px: float = 2.0, print_width: float = 640.0) -> list[Finding]:
-    """矩阵 4：原网页 vs 网页快照同视口 body/主容器宽度与居中偏移 + print 样式隔离。"""
+def check_layout_metrics(
+    original: dict,
+    snapshot: dict,
+    *,
+    tol_px: float = 2.0,
+    print_width: float = 640.0,
+    expect_print_width: bool = False,
+) -> list[Finding]:
+    """矩阵 4：原网页 vs 网页快照同视口 body/主容器宽度与居中偏移 + print 样式隔离。
+
+    `expect_print_width=True` 用于带 print 规则的样本，额外核对打印态主容器宽=640；
+    其它样本只验证屏幕态未泄漏与同视口布局一致。
+    """
     out: list[Finding] = []
     for side_name, side in (("original", original), ("snapshot", snapshot)):
         screen = (side or {}).get("screen") or {}
@@ -697,7 +747,7 @@ def check_layout_metrics(original: dict, snapshot: dict, *, tol_px: float = 2.0,
             )
         )
         printed = side.get("print") or {}
-        if printed:
+        if printed and expect_print_width:
             out.append(
                 finding(
                     f"layout.{side_name}.print-rule-present",

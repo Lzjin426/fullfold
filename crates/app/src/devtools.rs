@@ -58,6 +58,8 @@ pub(crate) struct DevHub {
     /// devtools 观测筛选浮层内部真实滚动偏移；不参与生产交互。
     pub popup_scroll: gpui_kit::ScrollHandle,
     pub action_error: Option<String>,
+    /// 最近一次切回空间/导航首帧滚动恢复探针：(目标偏移, 首帧实际偏移)。
+    pub scroll_restore: Option<(f32, f32)>,
     last_seq: u64,
     write_scheduled: bool,
     write_wanted: bool,
@@ -71,6 +73,7 @@ impl Default for DevHub {
             rects: RectSlots::default(),
             popup_scroll: gpui_kit::ScrollHandle::new(),
             action_error: None,
+            scroll_restore: None,
             last_seq: 0,
             write_scheduled: false,
             write_wanted: false,
@@ -714,6 +717,7 @@ fn start_command_watch(window: &mut Window, cx: &mut Context<AppView>) {
 mod commands;
 mod commands_export;
 mod commands_external;
+mod commands_matrix;
 mod commands_video;
 mod clipboard_prompt;
 mod context_name;

@@ -288,35 +288,50 @@ class Finding:
     status: str  # pass | fail | skip
     detail: str = ""
     data: dict | None = None
+    optional: bool = False  # 平台专属/授权缺失的可选跳过（不算必需项失败）
 
     def to_dict(self) -> dict:
         out = {"id": self.id, "title": self.title, "status": self.status, "detail": self.detail}
+        if self.optional:
+            out["optional"] = True
         if self.data is not None:
             out["data"] = self.data
         return out
 
 
-def finding(id_: str, title: str, ok: bool | None, detail: str = "", data: dict | None = None) -> Finding:
+def finding(
+    id_: str,
+    title: str,
+    ok: bool | None,
+    detail: str = "",
+    data: dict | None = None,
+    *,
+    optional: bool = False,
+) -> Finding:
     status = "skip" if ok is None else ("pass" if ok else "fail")
-    return Finding(id_, title, status, detail, data)
+    return Finding(id_, title, status, detail, data, optional)
 
 
 @dataclass
 class CheckResult:
     id: str
     title: str
-    status: str  # pass | fail | skip
+    status: str  # pass | fail | skip | partial
     duration_ms: int = 0
     detail: str = ""
     findings: list[Finding] = field(default_factory=list)
     data: dict | None = None
     reason: str = ""
+    kind: str = "real"  # real（真机/真实运行）| contract（契约自测）| fixture（夹具/预检）
+    optional_skips: int = 0
+    required_skips: int = 0
 
     def to_dict(self) -> dict:
         out = {
             "id": self.id,
             "title": self.title,
             "status": self.status,
+            "kind": self.kind,
             "duration_ms": self.duration_ms,
             "detail": self.detail,
         }
@@ -324,6 +339,10 @@ class CheckResult:
             out["reason"] = self.reason
         if self.findings:
             out["findings"] = [f.to_dict() for f in self.findings]
+        if self.optional_skips:
+            out["optional_skips"] = self.optional_skips
+        if self.required_skips:
+            out["required_skips"] = self.required_skips
         if self.data is not None:
             out["data"] = self.data
         return out
@@ -348,10 +367,22 @@ class MatrixResult:
         statuses = [c.status for c in self.checks]
         if any(s == "fail" for s in statuses):
             return "fail"
-        if not statuses or all(s == "skip" for s in statuses):
+        if not statuses:
             return "skip"
-        # 有通过项时：若全部通过则为 pass；允许部分 skip（平台能力缺项）但明确记录。
+        if all(s == "skip" for s in statuses):
+            return "skip"
+        if any(s in ("skip", "partial") for s in statuses):
+            return "partial"
         return "pass"
+
+    @property
+    def required_failed(self) -> bool:
+        return any(
+            c.status == "fail"
+            or (c.status in ("skip", "partial") and c.required_skips > 0)
+            or (c.status == "skip" and c.required_skips == 0 and not c.optional_skips)
+            for c in self.checks
+        )
 
     def to_dict(self) -> dict:
         return {
@@ -465,8 +496,25 @@ def check_from_command(
     )
 
 
-def skip(check_id: str, title: str, reason: str) -> CheckResult:
-    return CheckResult(check_id, title, "skip", 0, reason, reason=reason)
+def skip(
+    check_id: str,
+    title: str,
+    reason: str,
+    *,
+    optional: bool = False,
+    kind: str = "real",
+) -> CheckResult:
+    return CheckResult(
+        check_id,
+        title,
+        "skip",
+        0,
+        reason,
+        reason=reason,
+        kind=kind,
+        optional_skips=1 if optional else 0,
+        required_skips=0 if optional else 1,
+    )
 
 
 def temp_work(prefix: str = "fullfold-matrix-work-") -> Path:
@@ -485,22 +533,32 @@ def write_report(out_dir: Path, results: list[MatrixResult], meta: dict) -> dict
     """写出 matrix-report.json / matrix-report.md（必须在仓库外）。"""
     out_dir = safe_out_dir(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    if any(r.status == "fail" for r in results):
+        overall_status = "fail"
+    elif any(r.status == "partial" for r in results):
+        overall_status = "partial"
+    elif any(r.status == "pass" for r in results):
+        overall_status = "pass"
+    else:
+        overall_status = "skip"
     summary = {
         "schema_version": 1,
         "generated_at": now_iso(),
         "meta": meta,
         "overall": {
-            "status": (
-                "fail"
-                if any(r.status == "fail" for r in results)
-                else ("pass" if any(r.status == "pass" for r in results) else "skip")
-            ),
+            "status": overall_status,
             "pass": sum(1 for r in results if r.status == "pass"),
+            "partial": sum(1 for r in results if r.status == "partial"),
             "fail": sum(1 for r in results if r.status == "fail"),
             "skip": sum(1 for r in results if r.status == "skip"),
             "checks_pass": sum(1 for r in results for c in r.checks if c.status == "pass"),
+            "checks_partial": sum(1 for r in results for c in r.checks if c.status == "partial"),
             "checks_fail": sum(1 for r in results for c in r.checks if c.status == "fail"),
             "checks_skip": sum(1 for r in results for c in r.checks if c.status == "skip"),
+            "checks_real": sum(1 for r in results for c in r.checks if c.kind == "real"),
+            "checks_contract": sum(1 for r in results for c in r.checks if c.kind != "real"),
+            "optional_skips": sum(c.optional_skips for r in results for c in r.checks),
+            "required_skips": sum(c.required_skips for r in results for c in r.checks),
         },
         "matrices": [r.to_dict() for r in results],
     }
@@ -520,14 +578,23 @@ def render_markdown(summary: dict) -> str:
     if caps.get("notes"):
         for note in caps["notes"]:
             lines.append(f"- 能力说明：{note}")
+    ov = summary.get("overall", {})
     lines.append(
-        f"- 汇总：通过 {summary['overall']['pass']} / 失败 {summary['overall']['fail']} / "
-        f"跳过 {summary['overall']['skip']}（检查项：通过 {summary['overall']['checks_pass']} / "
-        f"失败 {summary['overall']['checks_fail']} / 跳过 {summary['overall']['checks_skip']}）"
+        f"- 汇总：通过 {ov.get('pass', 0)} / 部分 {ov.get('partial', 0)} / "
+        f"失败 {ov.get('fail', 0)} / 跳过 {ov.get('skip', 0)}"
+        f"（检查项：真机/真实 {ov.get('checks_real', 0)} / 契约自测 {ov.get('checks_contract', 0)}；"
+        f"通过 {ov.get('checks_pass', 0)} / 部分 {ov.get('checks_partial', 0)} / "
+        f"失败 {ov.get('checks_fail', 0)} / 跳过 {ov.get('checks_skip', 0)}；"
+        f"必需跳过 {ov.get('required_skips', 0)} / 可选平台跳过 {ov.get('optional_skips', 0)}）"
     )
     lines.append("")
     for matrix in summary["matrices"]:
-        mark = {"pass": "✅ 通过", "fail": "❌ 失败", "skip": "⏭️ 跳过"}.get(matrix["status"], matrix["status"])
+        mark = {
+            "pass": "✅ 真机/真实通过",
+            "partial": "⚠️ 部分通过（含未执行/跳过）",
+            "fail": "❌ 失败",
+            "skip": "⏭️ 跳过",
+        }.get(matrix["status"], matrix["status"])
         lines.append(f"## {matrix['id']} · {matrix['title']} — {mark}")
         if matrix.get("description"):
             lines.append("")
@@ -541,15 +608,24 @@ def render_markdown(summary: dict) -> str:
             for req in matrix["skipped_requirements"]:
                 lines.append(f"- {req}")
         lines.append("")
-        lines.append("| 检查项 | 状态 | 耗时 | 说明 |")
-        lines.append("|---|---|---|---|")
+        lines.append("| 检查项 | 类型 | 状态 | 耗时 | 说明 |")
+        lines.append("|---|---|---|---|---|")
         for check in matrix.get("checks", []):
-            mark = {"pass": "通过", "fail": "失败", "skip": "跳过"}.get(check["status"], check["status"])
+            mark = {"pass": "通过", "partial": "部分", "fail": "失败", "skip": "跳过"}.get(
+                check["status"], check["status"]
+            )
+            kind = {"real": "真机/真实", "contract": "契约自测", "fixture": "夹具/预检"}.get(
+                check.get("kind", "real"), check.get("kind", "real")
+            )
             detail = (check.get("detail") or "").replace("|", "\\|").replace("\n", " ")[:300]
-            lines.append(f"| `{check['id']}` · {check['title']} | {mark} | {check.get('duration_ms', 0)}ms | {detail} |")
+            lines.append(
+                f"| `{check['id']}` · {check['title']} | {kind} | {mark} | {check.get('duration_ms', 0)}ms | {detail} |"
+            )
             for f in check.get("findings", []):
                 fmark = {"pass": "✓", "fail": "✗", "skip": "⏭"}.get(f["status"], f["status"])
+                if f.get("optional"):
+                    fmark += "(可选)"
                 fdetail = (f.get("detail") or "").replace("|", "\\|").replace("\n", " ")[:260]
-                lines.append(f"| ↳ `{f['id']}` {f['title']} | {fmark} | | {fdetail} |")
+                lines.append(f"| ↳ `{f['id']}` {f['title']} | | {fmark} | | {fdetail} |")
         lines.append("")
     return "\n".join(lines).rstrip() + "\n"

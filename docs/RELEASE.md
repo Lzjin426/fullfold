@@ -15,7 +15,9 @@
 ## 2. 前置检查（本地）
 
 ```sh
-python3 scripts/check.py --full                     # 全量自检（含扩展、wasm 门禁、成品自检）
+python3 scripts/check.py --full                     # 全量自检（含严格矩阵、扩展、wasm 门禁、成品自检）
+python3 scripts/check.py --full --gui --allow-focus-steal   # 隔离桌面/VM 上运行必需真机矩阵（Windows 必需）
+python3 scripts/release_online_verify.py --tag vx.y.z --check-repo-sync  # 发版前阻断官网/README 版本漂移
 python3 scripts/layers.py                           # 分层依赖门禁
 python3 scripts/release_features.py                 # 发版特性白名单 + --locked 检查
 python3 scripts/release_verify.py --self-test       # 成品校验规则自测
@@ -87,19 +89,20 @@ python3 scripts/release_verify.py --tag vx.y.z --dist release-assets \
 
 ## 5. GitHub Release 流程
 
-`.github/workflows/release.yml` 负责：`hygiene`（卫生、分层、发版特性白名单、样本库、成品规则自测）→ `ci.yml` 三端全量 → 各平台编译打包 → `publish`（拉取完整 tag 历史并透传 `FULLFOLD_FEEDBACK_ENDPOINT` 仓库变量）：
+`.github/workflows/release.yml` 负责：`hygiene`（卫生、分层、发版特性白名单、样本库、成品规则自测、**官网/README 同步预检**）→ `matrix`（CI-safe 契约/夹具/无 GUI 真实项）与 `matrix-windows`（Windows 严格真机矩阵，构建 debug devtools 并运行 `--all --gui --allow-focus-steal --strict`）→ `ci.yml` 三端全量 → 各平台编译打包 → `publish`（拉取完整 tag 历史并透传 `FULLFOLD_FEEDBACK_ENDPOINT` 仓库变量）→ `verify-published`（发布后线上验真）：
 
-1. 下载全部 artifacts 到 `release-assets/`，生成 `SHA256SUMS.txt` 与中英双语 release notes。
-2. 运行 `scripts/release_verify.py --profile dist --platforms all [--require-extension] --notes-file ...`（含扩展升号红线与按覆盖值计算的反馈地址校验）；失败则中止，不创建 Release。
-3. 以 `--draft` 创建/更新 GitHub Release 并上传资产。
-4. 核对远端资产清单与本地 `release-assets/` 完全一致且包含 `SHA256SUMS.txt`。
-5. 全部通过后 `gh release edit <tag> --draft=false` 公开。
+1. `hygiene` 运行 `python3 scripts/release_online_verify.py --tag "$TAG" --check-repo-sync`：官网 `website/index.html` 下载直链或中英 README 最新版本与 tag 不一致时直接阻断发版；发版清单必须先更新官网/README（当前仓库官网仍为 v0.1.7 快照，正式发版前需按清单同步）。
+2. `matrix-windows` 以 `--strict` 执行真机矩阵 1/2/3 + core + perf + 矩阵 4 真实样本导出/headless 布局/故障注入/老图库升级；Windows 可运行的必需真机项不得 skip（`--strict` 下必需缺测即失败），只有 iCloud 授权 / 未启用在线授权等平台可选跳过计入报告清单。
+3. `publish` 下载全部 artifacts 到 `release-assets/`，生成 `SHA256SUMS.txt` 与中英双语 release notes，并运行 `scripts/release_verify.py --profile dist --platforms all [--require-extension] --notes-file ...`（含扩展升号红线与按覆盖值计算的反馈地址校验）；失败则中止，不创建 Release。
+4. 以 `--draft` 创建/更新 GitHub Release 并上传资产，核对远端资产清单与本地 `release-assets/` 完全一致且包含 `SHA256SUMS.txt`，全部通过后 `gh release edit <tag> --draft=false` 公开。
+5. `verify-published` 在公开后运行 `python3 scripts/release_online_verify.py --tag "$TAG" --online --website website/index.html --check-repo-sync`（扩展发版时追加 `--require-extension`）：联网验证各平台下载链接 HTTP 200/字节数、`SHA256SUMS.txt` 覆盖且校验和非空、官网入口版本与中英 README 同步；任一项失败标红阻断，需发布补丁或回滚处理。
 
 手动复核：
 
 ```sh
 gh release view vx.y.z --json isDraft,assets --jq '{draft: .isDraft, assets: [.assets[].name]}'
 gh release download vx.y.z --pattern SHA256SUMS.txt --dir /tmp/fullfold-sums
+python3 scripts/release_online_verify.py --tag vx.y.z --online --website website/index.html [--require-extension] --check-repo-sync
 ```
 
 ## 6. 回滚与应急

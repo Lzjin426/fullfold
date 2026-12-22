@@ -60,7 +60,7 @@ class FixtureSpec:
 
     @property
     def article_count(self) -> int:
-        return 2 if self.small else 6
+        return 3 if self.small else 12
 
     @property
     def inline_per_article(self) -> int:
@@ -185,20 +185,46 @@ def _item_dir(root: Path, added_at: str, item_id: str) -> Path:
     return root / added_at[:4] / added_at[:7] / item_id
 
 
-def generate_fixture_library(dest: Path, *, small: bool = False, seed: int = DEFAULT_SEED) -> dict:
-    """在仓库外目录生成确定性高分辨多图夹具库，返回清单（id/尺寸/哈希）。"""
-    dest = dest.resolve()
-    if is_inside_repo(dest):
-        raise FixtureError(f"夹具目录必须在仓库外：{dest}")
-    if dest.exists() and any(dest.iterdir()):
-        raise FixtureError(f"目标目录必须为空或不存在：{dest}")
-    spec = FixtureSpec(small=small)
-    meta = dest / ".fullfold"
-    meta.mkdir(parents=True, exist_ok=True)
-    folders = [
-        {"id": "fld_mx_gallery", "name": "矩阵图库", "parent": None, "scope": "gallery", "color": "#2F7CF6"},
-        {"id": "fld_mx_clips", "name": "矩阵剪藏", "parent": None, "scope": "clips", "color": "#F2994A"},
-    ]
+def _article_profile(ax: int, *, small: bool) -> dict:
+    """按序号分配真实站点样本轮廓：小红书/公众号各至少 3 篇（小夹具各 1 篇）。"""
+    if small:
+        names = ("generic", "xiaohongshu", "wechat")
+        kind = names[ax % len(names)]
+    elif ax < 6:
+        kind = "generic"
+    elif ax < 9:
+        kind = "xiaohongshu"
+    else:
+        kind = "wechat"
+    if kind == "xiaohongshu":
+        return {
+            "kind": kind,
+            "platform": "xiaohongshu",
+            "title": f"小红书多图笔记夹具 {ax + 1}",
+            "source_url": f"https://www.xiaohongshu.com/explore/matrix-fixture-{ax:03d}",
+            "tags": ["矩阵夹具", "matrix-fixture", "小红书"],
+            "lead": "小红书多图笔记正文，用于真实站点样本挂载与滚动量级验证。",
+        }
+    if kind == "wechat":
+        return {
+            "kind": kind,
+            "platform": "wechat",
+            "title": f"公众号多图文章夹具 {ax + 1}",
+            "source_url": f"https://mp.weixin.qq.com/s/matrix-fixture-{ax:03d}",
+            "tags": ["矩阵夹具", "matrix-fixture", "公众号"],
+            "lead": "公众号多图文章正文，用于真实站点样本挂载与滚动量级验证。",
+        }
+    return {
+        "kind": kind,
+        "platform": "generic",
+        "title": f"多图剪藏夹具 {ax + 1}",
+        "source_url": f"https://example.com/matrix-fixture/article-{ax}",
+        "tags": ["矩阵夹具", "matrix-fixture"],
+        "lead": "合成多图文章，用于缓存保护与连续剪藏场景。",
+    }
+
+
+def _write_library_json(meta: Path, *, folders: list[dict]) -> None:
     (meta / "library.json").write_text(
         json.dumps(
             {
@@ -216,6 +242,59 @@ def generate_fixture_library(dest: Path, *, small: bool = False, seed: int = DEF
         + "\n",
         encoding="utf-8",
     )
+
+
+def generate_empty_library(dest: Path) -> dict:
+    """生成仓库外空图库（矩阵 3 空态双栏场景）。"""
+    dest = dest.resolve()
+    if is_inside_repo(dest):
+        raise FixtureError(f"空库目录必须在仓库外：{dest}")
+    if dest.exists() and any(dest.iterdir()):
+        raise FixtureError(f"空库目标目录必须为空或不存在：{dest}")
+    meta = dest / ".fullfold"
+    meta.mkdir(parents=True, exist_ok=True)
+    _write_library_json(
+        meta,
+        folders=[
+            {"id": "fld_mx_gallery", "name": "矩阵图库", "parent": None, "scope": "gallery", "color": "#2F7CF6"},
+            {"id": "fld_mx_clips", "name": "矩阵剪藏", "parent": None, "scope": "clips", "color": "#F2994A"},
+        ],
+    )
+    # 开发版空库会自动补种开发样例；预置空清单让自动种子判定为 UpToDate，保持真正空态。
+    (meta / "dev-samples.json").write_text(
+        json.dumps(
+            {
+                "schema": 1,
+                "version": 1,
+                "created_at": "2026-12-23T00:00:00.000Z",
+                "items": [],
+                "video": "skipped-no-ffmpeg",
+                "skipped": [],
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return {"schema_version": 1, "library": str(dest), "empty": True, "totals": {"items": 0}}
+
+
+def generate_fixture_library(dest: Path, *, small: bool = False, seed: int = DEFAULT_SEED) -> dict:
+    """在仓库外目录生成确定性高分辨多图夹具库，返回清单（id/尺寸/哈希）。"""
+    dest = dest.resolve()
+    if is_inside_repo(dest):
+        raise FixtureError(f"夹具目录必须在仓库外：{dest}")
+    if dest.exists() and any(dest.iterdir()):
+        raise FixtureError(f"目标目录必须为空或不存在：{dest}")
+    spec = FixtureSpec(small=small)
+    meta = dest / ".fullfold"
+    meta.mkdir(parents=True, exist_ok=True)
+    folders = [
+        {"id": "fld_mx_gallery", "name": "矩阵图库", "parent": None, "scope": "gallery", "color": "#2F7CF6"},
+        {"id": "fld_mx_clips", "name": "矩阵剪藏", "parent": None, "scope": "clips", "color": "#F2994A"},
+    ]
+    _write_library_json(meta, folders=folders)
     manifest: dict = {
         "schema_version": 1,
         "small": small,
@@ -223,6 +302,9 @@ def generate_fixture_library(dest: Path, *, small: bool = False, seed: int = DEF
         "gallery": [],
         "articles": [],
         "hero": None,
+        "live": None,
+        "video_article": None,
+        "samples": {"xiaohongshu": [], "wechat": [], "generic": [], "video": []},
     }
     sizes = spec.gallery_sizes
     for ix in range(spec.gallery_count):
@@ -247,12 +329,39 @@ def generate_fixture_library(dest: Path, *, small: bool = False, seed: int = DEF
         manifest["gallery"].append({"id": item_id, "width": width, "height": height, "bytes": len(data)})
 
     inline_w, inline_h = spec.inline_size
+    sample_video_src = ROOT / "website" / "media" / "aegean.mp4"
     for ax in range(spec.article_count):
         item_id = f"cap_mx_article_{ax:03d}"
+        profile = _article_profile(ax, small=small)
         added = f"2026-11-{(ax % 20) + 1:02d}T10:{ax % 60:02d}:00.000Z"
         folder = _item_dir(dest, added, item_id)
         inline_entries = []
-        md_lines = [f"# 多图剪藏夹具 {ax + 1}", "", "合成多图文章，用于缓存保护与连续剪藏场景。", ""]
+        md_lines = [f"# {profile['title']}", ""]
+        html_parts = [
+            "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">",
+            f"<title>{profile['title']}</title>",
+            "<style>body{margin:24px auto;max-width:760px;font-family:system-ui,sans-serif}",
+            "img,video{max-width:100%;height:auto;display:block;margin:16px auto}</style>",
+            f"</head><body><article><h1>{profile['title']}</h1>",
+        ]
+        video_count = 0
+        if ax == 0:
+            # 真实本地视频夹具（视频置于正文顶部，保证视口内挂载播放）。
+            if not sample_video_src.is_file():
+                raise FixtureError(f"缺少示例视频素材：{sample_video_src}")
+            mp4 = sample_video_src.read_bytes()
+            poster = _render_pattern(640, 360, seed + 7000, "jpg")
+            _write_bytes(folder / "files" / "videos" / "v1.mp4", mp4)
+            _write_bytes(folder / "files" / "videos" / "v1.jpg", poster)
+            md_lines.extend([
+                '<video data-ff-id="v1" poster="files/videos/v1.jpg" controls></video>',
+                "",
+            ])
+            html_parts.append(
+                '<video data-ff-id="v1" src="videos/v1.mp4" poster="videos/v1.jpg" controls></video>'
+            )
+            video_count = 1
+        md_lines.extend([profile["lead"], ""])
         for img_ix in range(spec.inline_per_article):
             data = _render_pattern(inline_w, inline_h, seed + 1000 + ax * 31 + img_ix, "jpg")
             rel = f"files/inline/img-{img_ix:02d}.jpg"
@@ -261,26 +370,27 @@ def generate_fixture_library(dest: Path, *, small: bool = False, seed: int = DEF
             md_lines.extend([f"## 配图 {img_ix + 1}", f"![合成配图 {img_ix + 1}]({rel})", ""])
         md = "\n".join(md_lines).encode("utf-8")
         _write_bytes(folder / "files" / "content.md", md)
-        html = (
-            "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
-            f"<title>多图剪藏夹具 {ax + 1}</title>"
-            "<style>body{margin:24px auto;max-width:760px;font-family:system-ui,sans-serif}"
-            "img{max-width:100%;height:auto;display:block;margin:16px auto}</style>"
-            f"</head><body><article><h1>多图剪藏夹具 {ax + 1}</h1>"
-            + "".join(
-                f"<figure><img src=\"{e['path']}\" width=\"{e['width']}\" height=\"{e['height']}\"></figure>"
+        html_parts.append(
+            "".join(
+                "<figure><img src=\"{rel}\" width=\"{w}\" height=\"{h}\"></figure>".format(
+                    rel=e["path"][6:] if e["path"].startswith("files/") else e["path"],
+                    w=e["width"],
+                    h=e["height"],
+                )
                 for e in inline_entries
             )
-            + "</article></body></html>"
         )
+        html_parts.append("</article></body></html>")
+        html = "".join(html_parts)
         _write_bytes(folder / "files" / "snapshot.html", html.encode("utf-8"))
         item = _base_item(
             item_id,
-            f"多图剪藏夹具 {ax + 1}",
+            profile["title"],
             "article",
             added,
-            source_url=f"https://example.com/matrix-fixture/article-{ax}",
+            source_url=profile["source_url"],
             excerpt="合成多图剪藏样本",
+            tags=profile["tags"],
         )
         item.update(
             bytes=len(md),
@@ -288,17 +398,51 @@ def generate_fixture_library(dest: Path, *, small: bool = False, seed: int = DEF
             folders=["fld_mx_clips"],
             inline_images=inline_entries,
             reading_min=1,
+            highlights=[
+                {
+                    "id": f"hl_mx_{ax:03d}_1",
+                    "start": 0,
+                    "end": 0,
+                    "quote": "合成多图文章" if profile["kind"] == "generic" else profile["lead"][:8],
+                    "color": "yellow",
+                    "note": "",
+                    "created_at": 1,
+                }
+            ],
         )
+        if video_count:
+            item["videos"] = [
+                {
+                    "id": "v1",
+                    "page_url": profile["source_url"],
+                    "platform": "generic",
+                    "poster": "files/videos/v1.jpg",
+                    "file": "files/videos/v1.mp4",
+                    "duration_ms": 24000,
+                    "width": 640,
+                    "height": 360,
+                    "bytes": (folder / "files" / "videos" / "v1.mp4").stat().st_size,
+                    "content_sha256": hashlib.sha256(
+                        (folder / "files" / "videos" / "v1.mp4").read_bytes()
+                    ).hexdigest(),
+                }
+            ]
+            manifest["video_article"] = item_id
+            manifest["samples"]["video"].append(item_id)
         item["cover"] = inline_entries[0]["path"]
         (folder / "item.json").write_text(json.dumps(item, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        manifest["articles"].append(
-            {
-                "id": item_id,
-                "inline_count": len(inline_entries),
-                "inline_width": inline_w,
-                "inline_height": inline_h,
-            }
-        )
+        entry = {
+            "id": item_id,
+            "inline_count": len(inline_entries),
+            "inline_width": inline_w,
+            "inline_height": inline_h,
+            "sample_kind": profile["kind"],
+            "platform": profile["platform"],
+            "source_url": profile["source_url"],
+            "video": bool(video_count),
+        }
+        manifest["articles"].append(entry)
+        manifest["samples"][profile["kind"]].append(item_id)
 
     hero_w, hero_h = spec.hero_size
     hero_data = _render_pattern(hero_w, hero_h, seed + 9000, "jpg")
@@ -318,9 +462,33 @@ def generate_fixture_library(dest: Path, *, small: bool = False, seed: int = DEF
     )
     (hero_folder / "item.json").write_text(json.dumps(hero, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     manifest["hero"] = {"id": hero_id, "width": hero_w, "height": hero_h, "bytes": len(hero_data)}
+    # 实况照片样本（图片 + 伴生视频；Windows 走静态帧，macOS 夜间可真播放）。
+    live_id = "cap_mx_live_000"
+    live_added = "2026-12-22T12:30:00.000Z"
+    live_folder = _item_dir(dest, live_added, live_id)
+    live_w, live_h = 1400, 1050
+    live_data = _render_pattern(live_w, live_h, seed + 9100, "jpg")
+    _write_bytes(live_folder / "files" / "original.jpg", live_data)
+    if sample_video_src.is_file():
+        live_bytes = sample_video_src.read_bytes()
+        _write_bytes(live_folder / "files" / "live.mov", live_bytes)
+    live = _base_item(live_id, "实况照片夹具 1400x1050", "image", live_added)
+    live.update(
+        width=live_w,
+        height=live_h,
+        bytes=len(live_data),
+        sha256=hashlib.sha256(live_data).hexdigest(),
+        folders=["fld_mx_gallery"],
+        original_filename="matrix-live.jpg",
+        note="实况照片样本（静态首帧 + 伴生视频）",
+        is_live_photo=True,
+        live_photo_video="files/live.mov",
+    )
+    (live_folder / "item.json").write_text(json.dumps(live, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    manifest["live"] = {"id": live_id, "width": live_w, "height": live_h, "has_video": True}
     manifest["totals"] = {
-        "items": len(manifest["gallery"]) + len(manifest["articles"]) + 1,
-        "images": len(manifest["gallery"]) + len(manifest["articles"]) * spec.inline_per_article + 1,
+        "items": len(manifest["gallery"]) + len(manifest["articles"]) + 2,
+        "images": len(manifest["gallery"]) + len(manifest["articles"]) * spec.inline_per_article + 2,
     }
     return manifest
 
@@ -526,6 +694,10 @@ def _self_test() -> int:
         expect("旋转图片像素差异可检出", diff["ok"] and diff["changed_ratio"] > 0)
         same = diff_images(first, first)
         expect("相同图片零差异", same["ok"] and same["changed_ratio"] == 0)
+        expect("夹具含视频文章/实况照片/真实站点样本", bool(manifest["video_article"]) and bool(manifest["live"]) and len(manifest["samples"]["xiaohongshu"]) >= 1 and len(manifest["samples"]["wechat"]) >= 1)
+        expect("每篇文章预置可见高亮", all(json.loads((p).read_text(encoding="utf-8")).get("highlights") for p in lib.rglob("cap_mx_article_*/item.json")))
+        empty = generate_empty_library(tmp_path / "empty-lib")
+        expect("空库夹具生成", empty["empty"] and (tmp_path / "empty-lib" / ".fullfold" / "library.json").is_file())
         layouts = generate_layout_fixtures(tmp_path / "layout")
         expect("布局夹具成对生成", len(layouts) == 2 and all(Path(x["original"]).is_file() for x in layouts))
         try:
@@ -545,6 +717,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--generate", type=Path, help="生成高分辨率多图夹具库到仓库外目录")
     parser.add_argument("--small", action="store_true", help="生成小尺寸夹具（自测/快速检查）")
     parser.add_argument("--layout", type=Path, help="生成矩阵 4 原页/快照布局夹具")
+    parser.add_argument("--empty", type=Path, help="生成空图库夹具（矩阵 3 空态双栏）")
     parser.add_argument("--analyze-frames", nargs="+", type=Path, help="分析连续帧是否含全白/空白帧")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args(argv)
@@ -556,6 +729,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.layout:
         print(json.dumps(generate_layout_fixtures(args.layout), ensure_ascii=False, indent=2))
+        return 0
+    if args.empty:
+        print(json.dumps(generate_empty_library(args.empty), ensure_ascii=False, indent=2))
         return 0
     if args.analyze_frames:
         result = analyze_sequence(args.analyze_frames)

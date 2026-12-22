@@ -86,6 +86,7 @@ const chromeArgs = [
   '--no-first-run',
   '--no-default-browser-check',
   '--disable-gpu',
+  '--hide-scrollbars',
   '--disable-extensions',
   '--disable-background-networking',
   '--disable-component-update',
@@ -254,6 +255,8 @@ try {
   const sessionId = attached.sessionId;
   await send('Page.enable', {}, sessionId);
   await send('Runtime.enable', {}, sessionId);
+  // 同视口对照不把「页面是否够长触发滚动条」算进 body/主容器宽度：隐藏滚动条占位。
+  await send('Emulation.setScrollbarsHidden', { hidden: true }, sessionId);
   const viewport = manifest[0]?.viewport || { width: 1280, height: 900 };
   for (const pair of manifest) {
     const originalUrl = `http://127.0.0.1:${port}/${pair.id}/original.html`;

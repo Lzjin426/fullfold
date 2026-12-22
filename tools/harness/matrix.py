@@ -9,11 +9,11 @@
   python tools/harness/matrix.py --self-test
 
 平台能力：
-  - Windows / Linux：CI-safe 检查（扩展故障注入、老图库升级、headless Chromium 布局对照、
-    夹具与断言契约、自测）实跑；真实 GUI 交互场景需要隔离 Windows VM 或显式
-    `--allow-focus-steal --binary <debug fullfold>`，否则明确标记 skipped（不假绿）。
-  - macOS（夜间闭环）：无焦点真窗口可跑矩阵 1/2/3 的真机场景与截图；本入口预留
-    `--gui` 真机执行路径并输出明确的 skipped 清单。
+  - 默认 CI-safe：扩展故障注入、老图库升级、真实样本导出 + headless Chromium 布局对照、
+    夹具与断言契约、自测实跑；未显式 `--gui` 时真机项显式 required skip/partial（不假绿）。
+  - 真机（Windows 隔离桌面/VM 或 macOS 夜间闭环）：显式 `--gui --allow-focus-steal
+    --build-devtools`（或 `--binary <debug devtools fullfold>`）驱动 `gui_matrix.py`
+    真实窗口，覆盖矩阵 1/2/3 与 core-01..04；`--strict` 下必需真机项缺测即失败。
 报告与夹具默认写入系统临时目录（仓库外）；`--out` 指向仓库内会被拒绝。
 退出码：0 无失败（skipped 在 --strict 下视为失败），1 有失败，2 用法/环境错误。
 """
@@ -76,14 +76,11 @@ def _load_run_module():
 
 
 def load_gui_matrix():
-    """真机 GUI 运行器可选加载；未交付时返回明确缺口说明而不是抛异常。"""
+    """加载真机 GUI 运行器；缺失时返回明确缺口说明而不是抛异常。"""
     try:
         import gui_matrix  # type: ignore
-    except ImportError:
-        return None, (
-            "真机 GUI 运行器 gui_matrix.py 未交付（需 macOS 夜间闭环或隔离 VM "
-            "补跑：--gui --binary <debug fullfold> --strict）"
-        )
+    except ImportError as exc:
+        return None, f"真机 GUI 运行器 gui_matrix.py 加载失败：{exc}"
     return gui_matrix, None
 
 
@@ -107,23 +104,49 @@ class Ctx:
 # ---------------------------------------------------------------------------
 
 
-def _findings_check(check_id: str, title: str, findings: list[Finding], *, started: float = 0.0) -> CheckResult:
+def _findings_check(
+    check_id: str,
+    title: str,
+    findings: list[Finding],
+    *,
+    started: float = 0.0,
+    kind: str = "real",
+) -> CheckResult:
     fails = [f for f in findings if f.status == "fail"]
     passes = [f for f in findings if f.status == "pass"]
     skips = [f for f in findings if f.status == "skip"]
+    required_skips = [f for f in skips if not f.optional]
+    optional_skips = [f for f in skips if f.optional]
     if fails:
         status = "fail"
         detail = f"{len(passes)} 项通过 / {len(fails)} 项失败 / {len(skips)} 项跳过；" + "；".join(
             f"{f.id}: {f.detail}" for f in fails[:4]
         )
     elif passes:
-        status = "pass"
-        detail = f"{len(passes)} 项通过" + (f" / {len(skips)} 项跳过" if skips else "")
+        if required_skips:
+            status = "partial"
+            detail = f"{len(passes)} 项通过 / {len(required_skips)} 项必需跳过 / {len(optional_skips)} 项可选跳过"
+        elif optional_skips:
+            status = "partial"
+            detail = f"{len(passes)} 项通过 / {len(optional_skips)} 项平台可选跳过（不计入通过）"
+        else:
+            status = "pass"
+            detail = f"{len(passes)} 项通过"
     else:
         status = "skip"
         detail = skips[0].detail if skips else "无检查项"
     duration = int((time.monotonic() - started) * 1000) if started else 0
-    return CheckResult(check_id, title, status, duration, detail, findings=findings)
+    return CheckResult(
+        check_id,
+        title,
+        status,
+        duration,
+        detail,
+        findings=findings,
+        kind=kind,
+        optional_skips=len(optional_skips),
+        required_skips=len(required_skips),
+    )
 
 
 def _scenario_parse_check(scenario_names: list[str]) -> CheckResult:
@@ -148,7 +171,7 @@ def _scenario_parse_check(scenario_names: list[str]) -> CheckResult:
                 f"{len(steps)} 步，含优雅退出：{graceful}",
             )
         )
-    return _findings_check("scenarios.parse", "剧本语法与优雅退出校验", findings)
+    return _findings_check("scenarios.parse", "剧本语法与优雅退出校验（契约自测）", findings, kind="contract")
 
 
 # ---------------------------------------------------------------------------
@@ -237,7 +260,7 @@ def _matrix1_contracts() -> CheckResult:
             "注入 1px 偏移后正确判失败" if any(f.status == "fail" for f in bad_lock) else "未检出注入缺陷",
         )
     )
-    return _findings_check("m1.assertion-contracts", "矩阵 1 断言契约（正例 + 缺陷注入反例）", findings)
+    return _findings_check("m1.assertion-contracts", "矩阵 1 断言契约（正例 + 缺陷注入反例）", findings, kind="contract")
 
 
 def run_matrix1(ctx: Ctx) -> MatrixResult:
@@ -249,10 +272,6 @@ def run_matrix1(ctx: Ctx) -> MatrixResult:
         started_at=now_iso(),
     )
     watch = Stopwatch()
-    result.skipped_requirements = [
-        "原生子视图（网页快照/原位视频/实况）→ 中英文输入法回流：需 macOS 夜间真机或隔离 Windows VM 真键盘（gpui-driver + devtools 调试构建）",
-        "视频播放中段点 ··· 菜单 / 开关标注面板 / 滚动正文：需真实视频媒体与真窗口状态采集（macOS 夜间闭环）",
-    ]
     result.add(_scenario_parse_check(["core-01-focus-return.txt", "core-02-video-interaction.txt"]))
     result.add(_matrix1_contracts())
     gui_finding: list[Finding] = []
@@ -260,18 +279,30 @@ def run_matrix1(ctx: Ctx) -> MatrixResult:
         load_gui_matrix() if ctx.args.gui and ctx.caps.gui_ready else (None, None)
     )
     if gui_module is not None:
+        result.skipped_requirements = []
         try:
             gui_finding = gui_module.run_matrix1_gui(ctx)
         except Exception as exc:  # noqa: BLE001
             gui_finding = [finding("m1.gui", "矩阵 1 真机 GUI 执行", False, f"真机执行异常：{exc}")]
-        result.add(_findings_check("m1.gui", "矩阵 1 真机场景（快照/视频/实况返回 + 焦点/视频/顶栏）", gui_finding))
+        result.add(
+            _findings_check(
+                "m1.gui",
+                "矩阵 1 真机矩阵（快照/视频/实况返回 + 焦点/视频/顶栏，真机截图与探针）",
+                gui_finding,
+                kind="real",
+            )
+        )
     else:
+        result.skipped_requirements = [
+            "原生子视图（网页快照/原位视频/实况）→ 中英文输入法回流：需真机（--gui --allow-focus-steal --binary <debug devtools fullfold> 或 macOS 夜间闭环）",
+            "视频播放中段点 ··· 菜单 / 开关标注面板 / 滚动正文不中断：需真实视频媒体与真窗口状态采集（真机 GUI 路径）",
+        ]
         if ctx.args.gui and ctx.caps.gui_ready:
             reason = gui_gap or "真机 GUI 运行器不可用"
         elif not ctx.caps.gui_ready:
             reason = "本机不满足真机 GUI 前置：" + "；".join(ctx.caps.notes)
         else:
-            reason = "未显式传入 --gui（避免在用户桌面弹窗；请用 macOS 夜间闭环或隔离 VM 加 --gui）"
+            reason = "未显式传入 --gui（避免在用户桌面弹窗；请用隔离 Windows VM 或 macOS 夜间闭环加 --gui）"
         result.add(skip("m1.gui-focus", "原生子视图返回后中英文输入成功", reason))
         result.add(skip("m1.gui-video", "视频播放中菜单/标注/滚动不中断 + 不被视频遮挡", reason))
         result.add(skip("m1.gui-topbar-lock", "反复开关面板顶栏按钮 X/Y 偏移 = 0px", reason))
@@ -329,7 +360,7 @@ def _matrix2_contracts() -> CheckResult:
             "注入首帧 0 偏移后正确判失败" if any(f.status == "fail" for f in bad_scroll) else "未检出注入缺陷",
         )
     )
-    return _findings_check("m2.assertion-contracts", "矩阵 2 断言契约（缓存淘汰/首帧偏移正反例）", findings)
+    return _findings_check("m2.assertion-contracts", "矩阵 2 断言契约（缓存淘汰/首帧偏移正反例）", findings, kind="contract")
 
 
 def _fixture_check(ctx: Ctx) -> CheckResult:
@@ -387,7 +418,7 @@ def _fixture_check(ctx: Ctx) -> CheckResult:
         )
     )
     # 夹具与 state 合成图片生成在同一目录（均仓库外）；保留给后续真机/人工复跑。
-    return _findings_check("m2.fixtures", "高分辨率多图夹具生成与空白帧检测", findings, started=time.monotonic() - watch.elapsed_ms() / 1000.0)
+    return _findings_check("m2.fixtures", "高分辨率多图夹具生成与空白帧检测（夹具预检）", findings, started=time.monotonic() - watch.elapsed_ms() / 1000.0, kind="fixture")
 
 
 def run_matrix2(ctx: Ctx) -> MatrixResult:
@@ -399,35 +430,60 @@ def run_matrix2(ctx: Ctx) -> MatrixResult:
         started_at=now_iso(),
     )
     watch = Stopwatch()
-    result.skipped_requirements = [
-        "真实量级缓存/闪烁真机断言（剪藏↔图库中段切换、连续 10 篇多图、大图/iCloud 快看）需真窗口滚动与连续抓帧（macOS 夜间闭环/隔离 Windows VM）",
-    ]
     result.add(_scenario_parse_check(["core-03-cache-flicker.txt"]))
     result.add(_matrix2_contracts())
     result.add(_fixture_check(ctx))
-    result.add(
-        skip(
-            "m2.gui-switch",
-            "剪藏 ↔ 图库中段切换首帧滚动偏移 = 目标偏移",
-            "真窗口滚动与首帧抓帧需 macOS 夜间闭环/隔离 VM（夹具已生成、断言已就绪；当前不假绿）"
-            if not (ctx.args.gui and ctx.caps.gui_ready)
-            else "真机 GUI 运行器在 macOS 夜间闭环执行首帧抓帧（当前环境未启用）",
-        )
+    gui_module, gui_gap = (
+        load_gui_matrix() if ctx.args.gui and ctx.caps.gui_ready else (None, None)
     )
-    result.add(
-        skip(
-            "m2.gui-ten-clips",
-            "连续 10 篇多图剪藏保护项淘汰 = 0 且无空白帧",
-            "需要真窗口读取 matrix.cache 探针与连续截图；CI-safe 仅验证夹具/探针契约",
+    if gui_module is not None:
+        result.skipped_requirements = ["大图 / iCloud 快看中的 iCloud 分支需 macOS Photos 授权（显式可选 skip）"]
+        try:
+            findings = gui_module.run_matrix2_gui(ctx)
+        except Exception as exc:  # noqa: BLE001
+            findings = [finding("m2.gui", "矩阵 2 真机 GUI 执行", False, f"真机执行异常：{exc}")]
+        result.add(
+            _findings_check(
+                "m2.gui",
+                "矩阵 2 真机矩阵（高分辨率多图夹具 + 中段切换 + 10 篇多图 + 大图快看）",
+                findings,
+                kind="real",
+            )
         )
-    )
-    result.add(
-        skip(
-            "m2.gui-hero-quicklook",
-            "大图 / iCloud 快看无空白帧与保护项淘汰",
-            "大图预览与 iCloud 快看需真机（macOS 夜间闭环）",
+    else:
+        result.skipped_requirements = [
+            "真实量级缓存/闪烁真机断言（剪藏↔图库中段切换、连续 10 篇多图、大图/iCloud 快看）需真窗口滚动与连续抓帧（--gui 真机或 macOS 夜间闭环）",
+        ]
+        if ctx.args.gui and ctx.caps.gui_ready:
+            reason = gui_gap or "真机 GUI 运行器不可用"
+        elif not ctx.caps.gui_ready:
+            reason = "本机不满足真机 GUI 前置：" + "；".join(ctx.caps.notes)
+        else:
+            reason = "未显式传入 --gui（避免在用户桌面弹窗；请用隔离 Windows VM 或 macOS 夜间闭环加 --gui）"
+        result.add(
+            skip(
+                "m2.gui-switch",
+                "剪藏 ↔ 图库中段切换首帧滚动偏移 = 目标偏移",
+                reason,
+                kind="real",
+            )
         )
-    )
+        result.add(
+            skip(
+                "m2.gui-ten-clips",
+                "连续 10 篇多图剪藏保护项淘汰 = 0 且无空白帧",
+                reason,
+                kind="real",
+            )
+        )
+        result.add(
+            skip(
+                "m2.gui-hero-quicklook",
+                "大图 / iCloud 快看无空白帧与保护项淘汰",
+                reason,
+                kind="real",
+            )
+        )
     result.duration_ms = watch.elapsed_ms()
     return result
 
@@ -508,7 +564,7 @@ def _matrix3_contracts() -> CheckResult:
             "注入面板右溢出后判失败" if any(f.status == "fail" for f in anno_fail) else "未检出注入缺陷",
         )
     )
-    return _findings_check("m3.contracts", "矩阵 3 几何规则契约（8 组合 × 9 场景 + 缺陷注入）", findings)
+    return _findings_check("m3.contracts", "矩阵 3 几何规则契约（8 组合 × 9 场景 + 缺陷注入，契约自测）", findings, kind="contract")
 
 
 def run_matrix3(ctx: Ctx) -> MatrixResult:
@@ -520,10 +576,6 @@ def run_matrix3(ctx: Ctx) -> MatrixResult:
         started_at=now_iso(),
     )
     watch = Stopwatch()
-    result.skipped_requirements = [
-        "真机 8 组合 × 9 场景截图与探针采集：需 macOS 夜间闭环或隔离 Windows VM（--gui --binary <debug fullfold>）",
-        "iCloud 详情顶栏：需 macOS Photos 授权与真实图库（夜间闭环）",
-    ]
     result.add(_scenario_parse_check(["core-04-geometry-theme.txt"]))
     result.add(_matrix3_contracts())
     combos = [c["id"] for c in catalog.geometry_combos()]
@@ -540,23 +592,35 @@ def run_matrix3(ctx: Ctx) -> MatrixResult:
         draw.rectangle((20, 20, 140, 80), fill=fg)
         image.save(path)
     luma_findings = assertions.check_theme_luma(str(light_png), str(dark_png))
-    result.add(_findings_check("m3.theme-luma-contract", "浅色/深色截图亮度差断言契约", luma_findings))
+    result.add(_findings_check("m3.theme-luma-contract", "浅色/深色截图亮度差断言契约（合成图自测）", luma_findings, kind="contract"))
     gui_module, gui_gap = (
         load_gui_matrix() if ctx.args.gui and ctx.caps.gui_ready else (None, None)
     )
     if gui_module is not None:
+        result.skipped_requirements = ["iCloud 详情顶栏：需 macOS Photos 授权与真实图库（平台可选 skip，计入清单）"]
         try:
             gui_findings = gui_module.run_matrix3_gui(ctx)
         except Exception as exc:  # noqa: BLE001
             gui_findings = [finding("m3.gui", "矩阵 3 真机几何巡检", False, f"真机执行异常：{exc}")]
-        result.add(_findings_check("m3.gui", "矩阵 3 真机 8 组合 × 9 场景几何遍历", gui_findings))
+        result.add(
+            _findings_check(
+                "m3.gui",
+                "矩阵 3 真机矩阵（8 组合 × 9 场景几何/主题/材质 + 真实截图，iCloud 可选 skip）",
+                gui_findings,
+                kind="real",
+            )
+        )
     else:
+        result.skipped_requirements = [
+            "真机 8 组合 × 9 场景截图与探针采集：需真机（--gui --allow-focus-steal --binary <debug devtools fullfold> 或 macOS 夜间闭环）",
+            "iCloud 详情顶栏：需 macOS Photos 授权与真实图库（平台可选 skip）",
+        ]
         if ctx.args.gui and ctx.caps.gui_ready:
             reason = gui_gap or "真机 GUI 运行器不可用"
         elif not ctx.caps.gui_ready:
             reason = "本机不满足真机 GUI 前置：" + "；".join(ctx.caps.notes)
         else:
-            reason = "未显式传入 --gui（避免打扰桌面；请用 macOS 夜间闭环或隔离 VM）"
+            reason = "未显式传入 --gui（避免打扰桌面；请用隔离 Windows VM 或 macOS 夜间闭环）"
         result.add(
             skip(
                 "m3.gui-sweep",
@@ -590,51 +654,107 @@ def _matrix4_registry_check(ctx: Ctx) -> CheckResult:
     )
     live_count = 0
     live_platforms: set[str] = set()
+    live_problem: list[str] = []
     if live_path.is_file():
         try:
             live = json.loads(live_path.read_text(encoding="utf-8"))
             urls = live.get("urls") or []
             live_count = len(urls)
-            live_platforms = {str(item.get("platform", "")) for item in urls}
+            ids: set[str] = set()
+            urls_seen: set[str] = set()
+            for item in urls:
+                uid = str(item.get("id") or "")
+                url = str(item.get("url") or "")
+                platform = str(item.get("platform") or "")
+                checks = item.get("check") or []
+                if not uid or uid in ids:
+                    live_problem.append(f"id 重复/缺失：{uid!r}")
+                ids.add(uid)
+                if not re.match(r"^https?://", url) or url in urls_seen:
+                    live_problem.append(f"url 非法/重复：{url!r}")
+                urls_seen.add(url)
+                if not platform:
+                    live_problem.append(f"{uid} 缺少 platform")
+                else:
+                    live_platforms.add(platform)
+                if not isinstance(checks, list) or not checks:
+                    live_problem.append(f"{uid} 缺少 check 清单")
         except ValueError as exc:
             findings.append(finding("m4.registry.live-json", "live-urls.json 可解析", False, str(exc)))
     findings.append(
         finding(
             "m4.registry.live-list",
-            "公开真实站点清单可用（≥10 站）",
-            live_count >= 10,
-            f"{live_count} 条，覆盖平台：{', '.join(sorted(live_platforms))}",
+            "公开真实站点清单可用（17+ 站点、≥4 类平台、字段完整）",
+            live_count >= 17 and len(live_platforms) >= 4 and not live_problem,
+            f"{live_count} 条，覆盖 {len(live_platforms)} 类平台：{', '.join(sorted(live_platforms))}"
+            + (f"；问题：{'；'.join(live_problem[:4])}" if live_problem else ""),
         )
     )
     scenario_count = 0
+    scenario_platforms: set[str] = set()
+    scenario_tests: set[str] = set()
+    scenario_ids: list[str] = []
     if scenarios_path.is_file():
-        scenario_count = len(re.findall(r"\bid:\s*'[^']+'", scenarios_path.read_text(encoding="utf-8")))
+        text = scenarios_path.read_text(encoding="utf-8")
+        scenario_ids = re.findall(r"\bid:\s*'([^']+)'", text)
+        scenario_count = len(scenario_ids)
+        scenario_platforms = set(re.findall(r"\bplatform:\s*'([^']+)'", text))
+        scenario_tests = set(re.findall(r"\btestFile:\s*'([^']+)'", text))
+        if re.search(r"\bnetwork:\s*true", text):
+            findings.append(finding("m4.registry.scenario-network", "离线场景不联网", False, "scenarios.ts 出现 network: true"))
+    missing_tests = sorted(t for t in scenario_tests if not (quality_dir / t).is_file())
     findings.append(
         finding(
             "m4.registry.scenarios",
-            "capture-quality 离线场景清单（≥20 个）",
-            scenario_count >= 20,
-            f"scenarios.ts 登记 {scenario_count} 个场景",
+            "capture-quality 离线真实场景清单（≥20 个、≥4 类平台、测试文件齐全）",
+            scenario_count >= 20
+            and len(set(scenario_ids)) == scenario_count
+            and len(scenario_platforms) >= 4
+            and not missing_tests,
+            f"scenarios.ts 登记 {scenario_count} 个场景/{len(scenario_platforms)} 类平台：{', '.join(sorted(scenario_platforms))}"
+            + (f"；缺失测试文件：{', '.join(missing_tests)}" if missing_tests else ""),
         )
     )
     if auth_path.is_file():
         try:
             auth = json.loads(auth_path.read_text(encoding="utf-8"))
+            required = auth.get("requiredSampleFields") or []
+            samples = auth.get("samples")
+            sample_problems: list[str] = []
+            if isinstance(samples, list):
+                for sample in samples:
+                    if not isinstance(sample, dict):
+                        sample_problems.append("sample 非对象")
+                        continue
+                    missing = [field for field in required if field not in sample]
+                    if missing:
+                        sample_problems.append(f"缺少字段 {', '.join(missing)}")
+                    authorization = sample.get("authorization") or {}
+                    if authorization.get("approved") is not True:
+                        sample_problems.append(f"{sample.get('id')} 未 approved")
+                    if not str(sample.get("screenshotLocationOutsideGit") or "").startswith("outside-git"):
+                        sample_problems.append(f"{sample.get('id')} 截图必须标记在 git 外")
             findings.append(
                 finding(
                     "m4.registry.authorization",
-                    "真实站点授权清单结构完整",
-                    isinstance(auth.get("samples"), list) and "enabled" in auth,
-                    f"enabled={auth.get('enabled')} samples={len(auth.get('samples') or [])}",
+                    "真实站点授权清单结构完整（离线不读取）",
+                    isinstance(samples, list)
+                    and "enabled" in auth
+                    and auth.get("offlineResults") is False
+                    and len(required) >= 8
+                    and not str(auth.get("policy", "")).count("离线") == 0
+                    and not sample_problems,
+                    f"enabled={auth.get('enabled')} samples={len(samples or [])} requiredFields={len(required)}"
+                    + (f"；问题：{'；'.join(sample_problems[:3])}" if sample_problems else ""),
                 )
             )
         except ValueError as exc:
             findings.append(finding("m4.registry.authorized-json", "real-network-authorized.json 可解析", False, str(exc)))
-    return _findings_check("m4.registry", "真实网站测试库接口与清单", findings)
+    return _findings_check("m4.registry", "真实网站测试库接口与清单（注册表预检）", findings, kind="fixture")
 
 
-def _vitest_run(ctx: Ctx, test_files: list[str], *, timeout: float = 180.0) -> dict:
-    env = isolated_child_env(ctx.sub_work("vitest-env"))
+def _vitest_run(ctx: Ctx, test_files: list[str], *, timeout: float = 180.0, extra_env: dict | None = None) -> dict:
+    env = isolated_child_env(ctx.sub_work("vitest-env"), extra=extra_env)
     argv = ctx.caps.vitest + ["run", *test_files]
     return run_command(argv, cwd=EXTENSION_DIR, env=env, timeout=timeout)
 
@@ -645,6 +765,7 @@ def _matrix4_snapshot_media_check(ctx: Ctx) -> CheckResult:
             "m4.snapshot-media-vitest",
             "扩展离线快照 print 样式隔离单测（snapshotMedia.test.ts）",
             "extension/node_modules 缺失（需 cd extension && npm ci）",
+            kind="real",
         )
     res = _vitest_run(ctx, [catalog.SNAPSHOT_MEDIA_TEST], timeout=120)
     check = check_from_command(
@@ -652,27 +773,185 @@ def _matrix4_snapshot_media_check(ctx: Ctx) -> CheckResult:
         "扩展离线快照 print 样式隔离单测（snapshotMedia.test.ts）",
         res,
     )
+    check.kind = "real"
     check.detail = "打印样式保留在 @media print 内、不泄漏屏幕态（真实扩展代码单测）" if check.status == "pass" else check.detail
     return check
 
 
+MATRIX4_EXPORT_TEST = "test/capture-quality/matrix4-export.test.ts"
+MATRIX4_PRINT_PAIR = "real-link-media-print"
+
+
+def _matrix4_export_check(ctx: Ctx) -> CheckResult:
+    watch = Stopwatch()
+    if not ctx.caps.vitest:
+        return skip(
+            "m4.export-real",
+            "真实扩展样本提取 + sanitize 快照导出（生产代码 → 仓库外目录）",
+            "extension/node_modules 缺失（需 cd extension && npm ci）",
+            kind="real",
+        )
+    export_dir = ctx.sub_work("m4-export")
+    if export_dir.exists():
+        shutil.rmtree(export_dir)
+    res = _vitest_run(
+        ctx,
+        [MATRIX4_EXPORT_TEST],
+        timeout=180,
+        extra_env={"FULLFOLD_MATRIX4_OUT": str(export_dir)},
+    )
+    findings: list[Finding] = [
+        finding(
+            "m4.export.vitest",
+            "生产提取+快照清洗 vitest 导出执行",
+            res.get("returncode") == 0 and not res.get("timed_out"),
+            f"exit={res.get('returncode')} timeout={res.get('timed_out')} stderr={tail(res.get('stderr', ''), 300)}",
+            {"stdout_tail": tail(res.get("stdout", ""), 800), "stderr_tail": tail(res.get("stderr", ""), 800)},
+        )
+    ]
+    manifest_path = export_dir / "manifest.json"
+    if not manifest_path.is_file():
+        findings.append(
+            finding(
+                "m4.export.manifest",
+                "真实样本导出清单生成",
+                False,
+                f"未找到 {manifest_path}（需先 cd extension && npm ci）",
+            )
+        )
+        return _findings_check(
+            "m4.export-real",
+            "真实扩展样本提取 + sanitize 快照导出（生产代码 → 仓库外目录）",
+            findings,
+            started=time.monotonic() - watch.elapsed_ms() / 1000.0,
+            kind="real",
+        )
+    try:
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        pairs = data.get("pairs") or []
+    except ValueError as exc:
+        findings.append(finding("m4.export.manifest", "真实样本导出清单解析", False, str(exc)))
+        pairs = []
+    platforms = {str(p.get("platform")) for p in pairs if p.get("platform")}
+    files_ok = True
+    snapshot_marker_ok = True
+    outside_repo_ok = True
+    print_pair_ok = False
+    for pair in pairs:
+        orig = Path(str(pair.get("original") or ""))
+        snap = Path(str(pair.get("snapshot") or ""))
+        if not orig.is_file() or not snap.is_file():
+            files_ok = False
+            continue
+        if is_inside_repo(orig) or is_inside_repo(snap):
+            outside_repo_ok = False
+        try:
+            snap_text = snap.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            snapshot_marker_ok = False
+            continue
+        if "data-fullfold-snapshot" not in snap_text:
+            snapshot_marker_ok = False
+        if pair.get("id") == MATRIX4_PRINT_PAIR:
+            orig_text = orig.read_text(encoding="utf-8", errors="replace")
+            print_pair_ok = (
+                'media="print"' in orig_text
+                and "@media print" in snap_text
+                and 'media="print"' not in snap_text
+            )
+    findings.append(
+        finding(
+            "m4.export.pairs",
+            "真实样本对导出（≥8 组、≥4 类平台、仓库外、生产 sanitize 标记）",
+            len(pairs) >= 8
+            and len(platforms) >= 4
+            and files_ok
+            and snapshot_marker_ok
+            and outside_repo_ok,
+            f"{len(pairs)} 组，{len(platforms)} 类平台：{', '.join(sorted(platforms))}；"
+            f"files={files_ok} marker={snapshot_marker_ok} outsideRepo={outside_repo_ok}",
+        )
+    )
+    findings.append(
+        finding(
+            "m4.export.link-print",
+            "真实 `<link rel=stylesheet media=print>` 样本经生产清洗收进 @media print",
+            print_pair_ok,
+            f"样本 {MATRIX4_PRINT_PAIR}：原页保留 link、快照含 @media print 且无屏幕态 link 泄漏={print_pair_ok}",
+        )
+    )
+    setattr(ctx, "_m4_export_manifest", manifest_path)
+    return _findings_check(
+        "m4.export-real",
+        "真实扩展样本提取 + sanitize 快照导出（生产代码 → 仓库外目录）",
+        findings,
+        started=time.monotonic() - watch.elapsed_ms() / 1000.0,
+        kind="real",
+    )
+
+
 def _matrix4_layout_check(ctx: Ctx) -> CheckResult:
     watch = Stopwatch()
+    export_manifest = getattr(ctx, "_m4_export_manifest", None)
     if not ctx.caps.headless_browser or not ctx.caps.node:
         return skip(
             "m4.layout-headless",
-            "headless Chromium 同视口原网页 vs 快照布局对照",
+            "headless Chromium 同视口原网页 vs 真实 sanitize 快照布局对照",
             "未发现 Chrome/Edge/Chromium 或 node（无法执行同视口对照）",
+            kind="real",
         )
-    layout_dir = ctx.sub_work("layout-fixtures")
+    if not export_manifest or not Path(export_manifest).is_file():
+        return skip(
+            "m4.layout-headless",
+            "headless Chromium 同视口原网页 vs 真实 sanitize 快照布局对照",
+            "缺少真实样本导出清单（矩阵 4 导出检查未产出；不会退回合成夹具自比）",
+            kind="real",
+        )
+    try:
+        exported = json.loads(Path(export_manifest).read_text(encoding="utf-8"))
+        pairs = exported.get("pairs") or []
+    except ValueError as exc:
+        return CheckResult(
+            "m4.layout-headless",
+            "headless Chromium 同视口原网页 vs 真实 sanitize 快照布局对照",
+            "fail",
+            watch.elapsed_ms(),
+            f"真实样本导出清单解析失败：{exc}",
+            kind="real",
+        )
+    if not pairs:
+        return CheckResult(
+            "m4.layout-headless",
+            "headless Chromium 同视口原网页 vs 真实 sanitize 快照布局对照",
+            "fail",
+            watch.elapsed_ms(),
+            "真实样本导出清单为空",
+            kind="real",
+        )
+    layout_dir = ctx.sub_work("layout-real")
     if layout_dir.exists():
         shutil.rmtree(layout_dir)
-    pairs = fixtures.generate_layout_fixtures(layout_dir)
+    layout_dir.mkdir(parents=True, exist_ok=True)
     viewport = catalog.LAYOUT_VIEWPORT
+    prepared = []
     for pair in pairs:
-        pair["viewport"] = viewport
+        if pair.get("layout_comparable") is False:
+            continue
+        item = dict(pair)
+        item["viewport"] = viewport
+        item["expect_print_width"] = item.get("id") == MATRIX4_PRINT_PAIR
+        prepared.append(item)
+    if not prepared:
+        return CheckResult(
+            "m4.layout-headless",
+            "headless Chromium 同视口原网页 vs 真实 sanitize 快照布局对照",
+            "fail",
+            watch.elapsed_ms(),
+            "真实样本中缺少可做同视口整页布局对照的快照（全部为平台组合壳）",
+            kind="real",
+        )
     manifest_path = layout_dir / "manifest.json"
-    manifest_path.write_text(json.dumps(pairs, ensure_ascii=False, indent=2), encoding="utf-8")
+    manifest_path.write_text(json.dumps(prepared, ensure_ascii=False, indent=2), encoding="utf-8")
     out_path = layout_dir / "layout-result.json"
     script = HARNESS_DIR / "layout_compare.mjs"
     res = run_command(
@@ -682,7 +961,7 @@ def _matrix4_layout_check(ctx: Ctx) -> CheckResult:
             ctx.sub_work("layout-env"),
             extra={"FULLFOLD_HOST_HOME": os.environ.get("USERPROFILE") or os.environ.get("HOME") or str(Path.home())},
         ),
-        timeout=120,
+        timeout=180,
     )
     findings: list[Finding] = []
     if res.get("timed_out") or res.get("returncode") != 0 or not out_path.is_file():
@@ -694,30 +973,179 @@ def _matrix4_layout_check(ctx: Ctx) -> CheckResult:
                 f"退出码 {res.get('returncode')} timeout={res.get('timed_out')} stderr={tail(res.get('stderr', ''), 400)}",
             )
         )
-        return _findings_check("m4.layout-headless", "headless Chromium 同视口布局对照", findings, started=time.monotonic() - watch.elapsed_ms() / 1000.0)
+        return _findings_check(
+            "m4.layout-headless",
+            "headless Chromium 同视口原网页 vs 真实 sanitize 快照布局对照",
+            findings,
+            started=time.monotonic() - watch.elapsed_ms() / 1000.0,
+            kind="real",
+        )
     try:
         report = json.loads(out_path.read_text(encoding="utf-8"))
     except ValueError as exc:
         findings.append(finding("m4.layout.json", "布局对照结果解析", False, str(exc)))
-        return _findings_check("m4.layout-headless", "headless Chromium 同视口布局对照", findings, started=time.monotonic() - watch.elapsed_ms() / 1000.0)
+        return _findings_check(
+            "m4.layout-headless",
+            "headless Chromium 同视口原网页 vs 真实 sanitize 快照布局对照",
+            findings,
+            started=time.monotonic() - watch.elapsed_ms() / 1000.0,
+            kind="real",
+        )
     if not report.get("ok"):
         findings.append(finding("m4.layout.run", "headless Chromium 正常完成", False, str(report.get("error"))))
-        return _findings_check("m4.layout-headless", "headless Chromium 同视口布局对照", findings, started=time.monotonic() - watch.elapsed_ms() / 1000.0)
+        return _findings_check(
+            "m4.layout-headless",
+            "headless Chromium 同视口原网页 vs 真实 sanitize 快照布局对照",
+            findings,
+            started=time.monotonic() - watch.elapsed_ms() / 1000.0,
+            kind="real",
+        )
+    result_pairs = report.get("pairs") or []
     findings.append(
         finding(
             "m4.layout.run",
-            "headless Chromium 同视口对照完成",
-            True,
-            f"browser={Path(report.get('browser', '')).name} 对照 {len(report.get('pairs') or [])} 组，"
-            f"viewport={viewport['width']}x{viewport['height']}",
+            "headless Chromium 同视口真实样本对照完成",
+            len(result_pairs) == len(prepared),
+            f"browser={Path(report.get('browser', '')).name} 对照 {len(result_pairs)}/{len(prepared)} 组整页可对照真实样本"
+            f"（共导出 {len(pairs)} 组，平台组合壳样本仅做 sanitize 抽查），viewport={viewport['width']}x{viewport['height']}",
         )
     )
-    for pair in report.get("pairs") or []:
-        pair_findings = assertions.check_layout_metrics(pair.get("original") or {}, pair.get("snapshot") or {})
-        for item in pair_findings:
-            item.id = f"{pair.get('id')}.{item.id}"
-            findings.append(item)
-    return _findings_check("m4.layout-headless", "headless Chromium 同视口布局对照", findings, started=time.monotonic() - watch.elapsed_ms() / 1000.0)
+    by_id = {str(p.get("id")): p for p in prepared}
+    for pair in result_pairs:
+        pair_id = str(pair.get("id"))
+        expect_print = bool((by_id.get(pair_id) or {}).get("expect_print_width"))
+        pair_findings = assertions.check_layout_metrics(
+            pair.get("original") or {},
+            pair.get("snapshot") or {},
+            expect_print_width=expect_print,
+        )
+        fails = [item for item in pair_findings if item.status == "fail"]
+        findings.append(
+            finding(
+                f"m4.layout.pair.{pair_id}",
+                f"真实样本 {pair_id} 原页 vs 快照同视口一致 + print 不泄漏",
+                not fails,
+                "；".join(f"{item.title}: {item.detail}" for item in fails[:3])
+                if fails
+                else f"{len(pair_findings)} 项布局指标通过"
+                + ("（含打印态 640px）" if expect_print else ""),
+                {"failures": [item.to_dict() for item in fails], "original": (pair.get("original") or {}).get("screen"), "snapshot": (pair.get("snapshot") or {}).get("screen")},
+            )
+        )
+    return _findings_check(
+        "m4.layout-headless",
+        "headless Chromium 同视口原网页 vs 真实 sanitize 快照布局对照",
+        findings,
+        started=time.monotonic() - watch.elapsed_ms() / 1000.0,
+        kind="real",
+    )
+
+
+def _matrix4_online_check(ctx: Ctx) -> CheckResult:
+    auth_path = ROOT / catalog.AUTHORIZED_SAMPLES_FILE
+    auth_summary = "授权清单不存在"
+    enabled = False
+    samples: list = []
+    required: list = []
+    if auth_path.is_file():
+        try:
+            auth = json.loads(auth_path.read_text(encoding="utf-8"))
+            samples = auth.get("samples") or []
+            enabled = bool(auth.get("enabled"))
+            required = auth.get("requiredSampleFields") or []
+            auth_summary = f"enabled={enabled} samples={len(samples)}"
+        except ValueError as exc:
+            auth_summary = f"授权清单解析失败：{exc}"
+    if not ctx.args.online:
+        return skip(
+            "m4.real-sites-online",
+            "公开真实站点在线原页 vs 快照核对",
+            f"未传 --online（默认不联网；{auth_summary}）；离线真实样本导出与同视口对照已执行",
+            optional=True,
+            kind="real",
+        )
+    if not enabled or not samples:
+        return skip(
+            "m4.real-sites-online",
+            "公开真实站点在线原页 vs 快照核对",
+            f"--online 已请求但未获授权或授权样本为空（{auth_summary}）：明确 skipped，不伪装通过",
+            kind="real",
+        )
+    if not ctx.caps.node:
+        return CheckResult(
+            "m4.real-sites-online",
+            "公开真实站点在线原页 vs 快照核对",
+            "fail",
+            0,
+            "已授权但缺少 node，无法执行 run-live-urls.mjs",
+            kind="real",
+        )
+    script = EXTENSION_DIR / "test" / "capture-quality" / "run-live-urls.mjs"
+    if not script.is_file():
+        return CheckResult(
+            "m4.real-sites-online",
+            "公开真实站点在线原页 vs 快照核对",
+            "fail",
+            0,
+            f"缺少在线遍历脚本：{script}",
+            kind="real",
+        )
+    live_path = ROOT / catalog.LIVE_URLS_FILE
+    live_ids: set[str] = set()
+    live_urls: set[str] = set()
+    if live_path.is_file():
+        try:
+            live = json.loads(live_path.read_text(encoding="utf-8"))
+            for item in live.get("urls") or []:
+                if item.get("id"):
+                    live_ids.add(str(item["id"]))
+                if item.get("url"):
+                    live_urls.add(str(item["url"]))
+        except ValueError:
+            pass
+    findings: list[Finding] = []
+    for sample in samples:
+        if not isinstance(sample, dict):
+            findings.append(finding("m4.online.sample", "授权样本结构", False, "样本非对象"))
+            continue
+        missing = [field for field in required if field not in sample]
+        authorization = sample.get("authorization") or {}
+        sample_id = str(sample.get("id") or "unknown")
+        live_id = str(sample.get("liveUrlId") or sample_id)
+        in_live = live_id in live_ids or str(sample.get("publicUrl") or "") in live_urls
+        valid = not missing and authorization.get("approved") is True and in_live
+        findings.append(
+            finding(
+                f"m4.online.auth.{sample_id}",
+                f"授权样本 {sample_id} 字段/授权/网址登记",
+                valid,
+                f"missing={missing} approved={authorization.get('approved')} liveUrl={live_id} in_live={in_live}",
+            )
+        )
+        if not valid:
+            continue
+        out_dir = ctx.sub_work(f"m4-online-{re.sub(r'[^A-Za-z0-9_.-]', '_', live_id)}")
+        if out_dir.exists():
+            shutil.rmtree(out_dir)
+        env = isolated_child_env(
+            ctx.sub_work(f"m4-online-env-{re.sub(r'[^A-Za-z0-9_.-]', '_', live_id)}"),
+            extra={"FULLFOLD_ONLINE_AUTHORIZED": "1"},
+        )
+        res = run_command(
+            [ctx.caps.node, str(script), "--only", live_id, "--out", str(out_dir)],
+            cwd=EXTENSION_DIR,
+            env=env,
+            timeout=240,
+        )
+        findings.append(
+            finding(
+                f"m4.online.run.{sample_id}",
+                f"真实站点在线遍历 {live_id}（授权清单驱动）",
+                res.get("returncode") == 0 and not res.get("timed_out"),
+                f"exit={res.get('returncode')} timeout={res.get('timed_out')} stdout={tail(res.get('stdout', ''), 260)} stderr={tail(res.get('stderr', ''), 260)}",
+            )
+        )
+    return _findings_check("m4.real-sites-online", "公开真实站点在线原页 vs 快照核对（授权清单）", findings, kind="real")
 
 
 def run_matrix4(ctx: Ctx) -> MatrixResult:
@@ -729,40 +1157,15 @@ def run_matrix4(ctx: Ctx) -> MatrixResult:
         started_at=now_iso(),
     )
     watch = Stopwatch()
-    result.skipped_requirements = [
-        "17+ 公开真实站点在线逐一核对：需授权清单 enabled + 外部浏览器/网络环境（--online 与 run-live-urls.mjs）",
-    ]
     result.add(_scenario_parse_check(["core-05-real-site-snapshot.txt"]))
     result.add(_matrix4_registry_check(ctx))
     result.add(_matrix4_snapshot_media_check(ctx))
+    result.add(_matrix4_export_check(ctx))
     result.add(_matrix4_layout_check(ctx))
-    auth_path = ROOT / catalog.AUTHORIZED_SAMPLES_FILE
-    auth_summary = "授权清单不存在"
-    online_ready = False
-    if auth_path.is_file():
-        try:
-            auth = json.loads(auth_path.read_text(encoding="utf-8"))
-            samples = auth.get("samples") or []
-            online_ready = bool(ctx.args.online and auth.get("enabled") and samples)
-            auth_summary = f"enabled={auth.get('enabled')} samples={len(samples)}"
-        except ValueError:
-            pass
-    if online_ready:
-        result.add(
-            skip(
-                "m4.real-sites-online",
-                "公开真实站点在线原页 vs 快照核对",
-                "授权清单已启用，但本矩阵门禁不主动联网抓取真实站点；请经 extension/test/capture-quality/run-live-urls.mjs 单独执行（外部浏览器环境）",
-            )
-        )
-    else:
-        result.add(
-            skip(
-                "m4.real-sites-online",
-                "公开真实站点在线原页 vs 快照核对",
-                f"真实站点核对需授权与外部浏览器环境（{auth_summary}）；离线夹具 + 真实扩展 print 单测已覆盖同视口/屏幕态隔离",
-            )
-        )
+    result.add(_matrix4_online_check(ctx))
+    result.skipped_requirements = [
+        "公开真实站点在线遍历：授权清单 enabled=false/samples=[]，未访问网络；授权后传 --online 执行 run-live-urls.mjs",
+    ]
     result.duration_ms = watch.elapsed_ms()
     return result
 
@@ -798,7 +1201,7 @@ def _matrix5_source_contract() -> CheckResult:
                 "关键断言齐全" if not missing else f"缺少关键字：{', '.join(missing)}",
             )
         )
-    return _findings_check("m5.test-contracts", "故障注入测试契约覆盖检查（浮条硬超时 / Esc / × / 不误报成功）", findings)
+    return _findings_check("m5.test-contracts", "故障注入测试契约覆盖检查（浮条硬超时 / Esc / × / 不误报成功，契约自测）", findings, kind="contract")
 
 
 def _matrix5_legacy_fixture_preflight(ctx: Ctx) -> CheckResult:
@@ -848,7 +1251,7 @@ def _matrix5_legacy_fixture_preflight(ctx: Ctx) -> CheckResult:
                 f"复制 {len(before)} 个文件，源夹具字节未变",
             )
         )
-    return _findings_check("m5.legacy-fixtures", "老图库升级夹具完整性预检", findings)
+    return _findings_check("m5.legacy-fixtures", "老图库升级夹具完整性预检", findings, kind="fixture")
 
 
 def _matrix5_extension_case(ctx: Ctx, case: dict) -> CheckResult:
@@ -857,10 +1260,12 @@ def _matrix5_extension_case(ctx: Ctx, case: dict) -> CheckResult:
             f"m5.{case['id']}",
             case["title"],
             "extension/node_modules 缺失（需 cd extension && npm ci 后运行失败注入回归）",
+            kind="real",
         )
     res = _vitest_run(ctx, case["tests"], timeout=180)
     check = check_from_command(f"m5.{case['id']}", case["title"], res)
-    check.detail = case["assertion"] if check.status == "pass" else f"{check.detail}；{check.detail}"
+    check.kind = "real"
+    check.detail = case["assertion"] if check.status == "pass" else f"{check.detail}；{case['assertion']}"
     m = re.search(r"Tests\s+(\d+)\s+passed", res.get("stdout", "") + res.get("stderr", ""))
     if m:
         check.detail = f"{check.detail}（{m.group(1)} 个用例通过）"
@@ -904,6 +1309,7 @@ def _matrix5_legacy_upgrade(ctx: Ctx) -> CheckResult:
         res,
         ok_detail="v6/v9/v12/v13/v14 与 6 类异常夹具升级后真相源字节不变、索引升到当前 schema",
     )
+    check.kind = "real"
     if check.status == "pass":
         m = re.search(r"(\d+)\s+passed", res.get("stdout", "") + res.get("stderr", ""))
         if m:
@@ -935,6 +1341,41 @@ def run_matrix5(ctx: Ctx) -> MatrixResult:
 # ---------------------------------------------------------------------------
 # 核心 6 条回归 + 性能红线
 # ---------------------------------------------------------------------------
+
+
+def _cached_matrix_result(ctx: Ctx, key: str, runner) -> MatrixResult:
+    cache = getattr(ctx, "_computed", None)
+    if cache is None:
+        cache = {}
+        setattr(ctx, "_computed", cache)
+    if key not in cache:
+        cache[key] = runner(ctx)
+    return cache[key]
+
+
+def _combine_real_checks(check_id: str, title: str, checks: list[CheckResult]) -> CheckResult:
+    fails = [c for c in checks if c.status == "fail"]
+    partials = [c for c in checks if c.status in ("partial", "skip")]
+    passes = [c for c in checks if c.status == "pass"]
+    optional_skips = sum(c.optional_skips for c in checks)
+    required_skips = sum(c.required_skips for c in checks)
+    if fails:
+        status = "fail"
+    elif partials:
+        status = "partial" if passes else "skip"
+    else:
+        status = "pass"
+    detail = "；".join(f"{c.id}:{c.status}({c.detail[:120]})" for c in checks)
+    return CheckResult(
+        check_id,
+        title,
+        status,
+        0,
+        detail,
+        kind="real",
+        optional_skips=optional_skips,
+        required_skips=required_skips,
+    )
 
 
 def run_core(ctx: Ctx) -> MatrixResult:
@@ -969,23 +1410,84 @@ def run_core(ctx: Ctx) -> MatrixResult:
         )
     )
     result.add(_scenario_parse_check([item["scenario"] for item in catalog.CORE_REGRESSIONS]))
-    result.add(_findings_check("core.catalog", "核心 6 条回归清单与覆盖", findings))
-    if ctx.args.gui and ctx.caps.gui_ready:
-        result.add(
-            skip(
-                "core.gui-driver",
-                "核心回归真机剧本执行（run.py / macOS 夜间）",
-                "真机执行需 macOS 夜间或隔离 Windows VM 的 gpui-driver 调试构建；当前主机仅验证剧本与断言",
+    result.add(
+        _findings_check(
+            "core.catalog",
+            "核心 6 条回归清单与覆盖（契约自测）",
+            findings,
+            kind="contract",
+        )
+    )
+    gui_module, gui_gap = (
+        load_gui_matrix() if ctx.args.gui and ctx.caps.gui_ready else (None, None)
+    )
+
+    def gui_core(core_id: str, title: str, attr: str) -> CheckResult:
+        if gui_module is None:
+            if ctx.args.gui and ctx.caps.gui_ready:
+                reason = gui_gap or "真机 GUI 运行器不可用"
+            elif not ctx.caps.gui_ready:
+                reason = "本机不满足真机 GUI 前置：" + "；".join(ctx.caps.notes)
+            else:
+                reason = "未显式传入 --gui，核心真机回归未执行（--strict 下计必需缺测）"
+            return skip(core_id, title, reason, kind="real")
+        try:
+            fn = getattr(gui_module, attr)
+            executed = fn(ctx)
+        except Exception as exc:  # noqa: BLE001
+            return CheckResult(core_id, title, "fail", 0, f"真机执行异常：{exc}", kind="real")
+        return _findings_check(core_id, title, executed, kind="real")
+
+    result.add(gui_core("core-01-focus-return", "核心回归 1 真机：原生子视图返回后中英文输入成功", "run_core01_gui"))
+    result.add(gui_core("core-02-video-interaction", "核心回归 2 真机：视频播放中菜单/标注/滚动不中断 + 顶栏坐标锁", "run_core02_gui"))
+    result.add(gui_core("core-03-cache-flicker", "核心回归 3 真机：真实量级缓存保护与切回零闪回", "run_core03_gui"))
+    result.add(gui_core("core-04-geometry-theme", "核心回归 4 真机：双窗宽 × 明暗 × 玻璃/实色几何无截断错位", "run_core04_gui"))
+
+    m4 = _cached_matrix_result(ctx, "matrix4", run_matrix4)
+    m4_ids = ["m4.export-real", "m4.layout-headless", "m4.snapshot-media-vitest"]
+    m4_checks = [c for c in m4.checks if c.id in m4_ids]
+    missing_m4 = [cid for cid in m4_ids if not any(c.id == cid for c in m4_checks)]
+    if missing_m4:
+        m4_checks.append(
+            CheckResult(
+                "core-05-real",
+                "核心回归 5 缺少真实检查项",
+                "fail",
+                0,
+                f"缺少：{', '.join(missing_m4)}",
+                kind="real",
             )
         )
-    else:
-        result.add(
-            skip(
-                "core.gui-driver",
-                "核心回归真机剧本执行（run.py / macOS 夜间）",
-                "本机不执行真机 GUI（" + "；".join(ctx.caps.notes) + "）",
+    result.add(
+        _combine_real_checks(
+            "core-05-real-site-snapshot",
+            "核心回归 5 真实执行：扩展真实样本快照导出 + headless 同视口布局对照 + print 隔离单测",
+            m4_checks,
+        )
+    )
+
+    m5 = _cached_matrix_result(ctx, "matrix5", run_matrix5)
+    m5_ids = [f"m5.{case['id']}" for case in catalog.FAULT_INJECTION_CASES]
+    m5_checks = [c for c in m5.checks if c.id in m5_ids]
+    missing_m5 = [cid for cid in m5_ids if not any(c.id == cid for c in m5_checks)]
+    if missing_m5:
+        m5_checks.append(
+            CheckResult(
+                "core-06-real",
+                "核心回归 6 缺少真实检查项",
+                "fail",
+                0,
+                f"缺少：{', '.join(missing_m5)}",
+                kind="real",
             )
         )
+    result.add(
+        _combine_real_checks(
+            "core-06-faults-legacy-upgrade",
+            "核心回归 6 真实执行：扩展故障注入 vitest + 老图库升级 legacy_upgrade_baseline",
+            m5_checks,
+        )
+    )
     result.duration_ms = watch.elapsed_ms()
     return result
 
@@ -1020,57 +1522,100 @@ def run_perf(ctx: Ctx) -> MatrixResult:
             data={"limits": limits, "environment": env},
         )
     )
-    metrics: dict[str, float] = {}
-    findings: list[Finding] = []
-    if ctx.args.perf_report:
-        path = Path(ctx.args.perf_report)
-        if not path.is_file():
-            findings.append(finding("perf.report", "tools/perf metrics.json", False, f"文件不存在：{path}"))
-        else:
-            try:
-                metrics = perf_gate.metrics_from_perf_report(json.loads(path.read_text(encoding="utf-8")))
-            except ValueError as exc:
-                findings.append(finding("perf.report", "tools/perf metrics.json", False, f"解析失败：{exc}"))
-    if ctx.args.report:
-        path = Path(ctx.args.report)
-        if path.is_file():
-            try:
-                metrics = perf_gate.merge_metrics(
-                    metrics, perf_gate.metrics_from_harness_report(json.loads(path.read_text(encoding="utf-8")))
-                )
-            except ValueError as exc:
-                findings.append(finding("perf.matrix-report", "矩阵报告 metrics", False, f"解析失败：{exc}"))
-    if metrics:
-        evaluated = perf_gate.evaluate(
-            metrics,
-            config,
-            mode=ctx.args.perf_mode,
-            platform=ctx.caps.platform,
-            ci=ctx.args.ci_safe,
-        )
-        for row in evaluated["rows"]:
-            findings.append(
-                finding(
-                    f"perf.{row['metric']}",
-                    row["metric"],
-                    None if row["status"] == "skip" else row["status"] == "pass",
-                    f"实测 {row['value']} 限值 {row['limit'].get('max', row['limit'].get('min'))}"
-                    if row["value"] is not None
-                    else f"缺测（{row['status']}）",
-                )
-            )
-        result.add(_findings_check("perf.metrics", "性能红线实测评估", findings))
-    else:
+    explicit_perf = ctx.args.perf_report is not None
+    explicit_report = ctx.args.report is not None
+    if not explicit_perf and not explicit_report:
         result.add(
             skip(
                 "perf.metrics",
                 "性能红线实测评估",
-                "未提供 --perf-report（tools/perf metrics.json）或 --report；真机帧间隔/启动/滚动指标需在真机基准或带 FULLFOLD_PERF 的矩阵运行中采集",
+                "未显式传入 --perf-report 或 --report：本挡只校验阈值配置；真机帧间隔/启动/滚动样本需在夜间/发版流程带报告重跑。"
+                "此项按 informational 可选跳过明确标记（不计入通过，也不冒充实测达标）",
+                optional=True,
+                kind="real",
             )
         )
+        result.duration_ms = watch.elapsed_ms()
+        return result
+
+    metrics: dict[str, float] = {}
+    findings: list[Finding] = []
+    load_failed = False
+
+    def load_report(raw_path: str, label: str, extractor, *, required_metrics: list[str] | None = None) -> None:
+        nonlocal metrics, load_failed
+        path = Path(raw_path)
+        if not path.is_file():
+            findings.append(finding(f"perf.{label}", f"{label} 报告文件", False, f"显式传入但文件不存在：{path}"))
+            load_failed = True
+            return
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            findings.append(finding(f"perf.{label}", f"{label} 报告解析", False, f"解析失败：{exc}"))
+            load_failed = True
+            return
+        if not isinstance(data, dict):
+            findings.append(finding(f"perf.{label}", f"{label} 报告格式", False, "顶层必须为 JSON 对象"))
+            load_failed = True
+            return
+        extracted = extractor(data)
+        if required_metrics:
+            missing = [key for key in required_metrics if key not in extracted]
+            if missing:
+                findings.append(
+                    finding(
+                        f"perf.{label}",
+                        f"{label} 报告指标",
+                        False,
+                        f"显式报告缺少必需指标：{', '.join(missing)}",
+                    )
+                )
+                load_failed = True
+        metrics = perf_gate.merge_metrics(metrics, extracted)
+
+    if explicit_perf:
+        load_report(
+            ctx.args.perf_report,
+            "perf-report",
+            perf_gate.metrics_from_perf_report,
+            required_metrics=["startup_warm_open_ms", "filter_query_p95_ms"],
+        )
+    if explicit_report:
+        load_report(ctx.args.report, "matrix-report", perf_gate.metrics_from_harness_report)
+
+    if load_failed:
+        result.add(_findings_check("perf.metrics", "性能红线实测评估", findings, kind="real"))
+        result.duration_ms = watch.elapsed_ms()
+        return result
+
+    evaluated = perf_gate.evaluate(
+        metrics,
+        config,
+        mode=ctx.args.perf_mode,
+        platform=ctx.caps.platform,
+        ci=ctx.args.ci_safe,
+    )
+    for row in evaluated["rows"]:
+        status = row["status"]
+        if status == "missing":
+            ok: bool | None = False
+            detail = f"必需指标缺测（缺测即失败；实测样本 {len(metrics)} 项）"
+        elif status == "skip":
+            ok = None
+            detail = "非必需指标缺测（informational 可选跳过，不计入通过）"
+            findings.append(
+                finding(f"perf.{row['metric']}", row["metric"], ok, detail, optional=True)
+            )
+            continue
+        else:
+            ok = status == "pass"
+            bound = row["limit"].get("max", row["limit"].get("min"))
+            detail = f"实测 {row['value']} 限值 {bound}"
+        findings.append(finding(f"perf.{row['metric']}", row["metric"], ok, detail))
+    result.add(_findings_check("perf.metrics", "性能红线实测评估", findings, kind="real"))
     result.duration_ms = watch.elapsed_ms()
     return result
-
 
 # ---------------------------------------------------------------------------
 # CLI
@@ -1121,15 +1666,38 @@ def _select_matrices(raw: list[str] | None) -> list[str]:
     return out
 
 
+def _build_devtools_binary() -> dict:
+    """按需构建 debug devtools 版 fullfold（release_features 禁止 workflow 写 feature 开关，统一收口在此）。"""
+    cargo = shutil.which("cargo") or "cargo"
+    host_home = os.environ.get("USERPROFILE") or os.environ.get("HOME") or str(Path.home())
+    env = isolated_child_env(
+        temp_work(prefix="fullfold-matrix-build-"),
+        extra={"HOME": host_home, "USERPROFILE": host_home},
+    )
+    argv = [cargo, "build", "-p", "fullfold-app", "--features", "devtools", "--locked"]
+    return run_command(argv, cwd=ROOT, env=env, timeout=1800.0)
+
+
 def run_matrix_all(args: argparse.Namespace) -> int:
     out_dir = safe_out_dir(Path(args.out) if args.out else None)
     work_dir = temp_work()
+    build_result: dict | None = None
+    if getattr(args, "build_devtools", False):
+        build_result = _build_devtools_binary()
+        if build_result.get("returncode") != 0:
+            print(
+                f"构建 debug devtools fullfold 失败：exit={build_result.get('returncode')} "
+                f"{tail(build_result.get('stderr', ''), 600)}",
+                file=sys.stderr,
+            )
+            return 2
     caps = detect_capabilities(
         binary=Path(args.binary) if args.binary else None,
         allow_focus_steal=bool(args.allow_focus_steal),
         browser=args.browser,
     )
     ctx = Ctx(args=args, caps=caps, out_dir=out_dir, work_dir=work_dir)
+    setattr(ctx, "_computed", {})
     selected = _select_matrices(args.matrix)
     runners = {
         "matrix1": run_matrix1,
@@ -1142,12 +1710,17 @@ def run_matrix_all(args: argparse.Namespace) -> int:
     }
     results: list[MatrixResult] = []
     try:
+        computed = getattr(ctx, "_computed")
         for key in selected:
-            try:
-                matrix = runners[key](ctx)
-            except Exception as exc:  # noqa: BLE001 - 单个矩阵异常不能掩盖其它矩阵
-                matrix = MatrixResult(key, key, "矩阵执行异常")
-                matrix.add(CheckResult(f"{key}.exception", "矩阵执行", "fail", 0, str(exc)))
+            if key in computed:
+                matrix = computed[key]
+            else:
+                try:
+                    matrix = runners[key](ctx)
+                except Exception as exc:  # noqa: BLE001 - 单个矩阵异常不能掩盖其它矩阵
+                    matrix = MatrixResult(key, key, "矩阵执行异常")
+                    matrix.add(CheckResult(f"{key}.exception", "矩阵执行", "fail", 0, str(exc), kind="real"))
+                computed[key] = matrix
             results.append(matrix)
         meta = {
             "argv": sys.argv[1:],
@@ -1158,6 +1731,7 @@ def run_matrix_all(args: argparse.Namespace) -> int:
             "capabilities": caps.to_dict(),
             "fixture_small": bool(args.small_fixtures),
             "out_dir": str(out_dir),
+            "build_devtools": None if build_result is None else build_result.get("returncode"),
         }
         summary = write_report(out_dir, results, meta)
         print(f"矩阵报告：{out_dir / 'matrix-report.md'}")
@@ -1165,21 +1739,34 @@ def run_matrix_all(args: argparse.Namespace) -> int:
         for matrix in results:
             counts = {
                 status: sum(1 for c in matrix.checks if c.status == status)
-                for status in ("pass", "fail", "skip")
+                for status in ("pass", "partial", "fail", "skip")
             }
             print(
-                f"  {matrix.id:16} {matrix.status:4}  pass={counts['pass']} fail={counts['fail']} skip={counts['skip']}"
+                f"  {matrix.id:16} {matrix.status:7}  pass={counts['pass']} partial={counts['partial']} "
+                f"fail={counts['fail']} skip={counts['skip']}"
             )
             for check in matrix.checks:
-                if check.status in ("fail", "skip"):
-                    print(f"      [{check.status}] {check.id}: {check.detail}")
+                if check.status in ("fail", "skip", "partial"):
+                    print(f"      [{check.status}] {check.id} ({check.kind}): {check.detail}")
         total_fail = summary["overall"]["checks_fail"]
-        total_skip = summary["overall"]["checks_skip"]
         if total_fail:
             return 1
-        if args.strict and total_skip:
-            print(f"--strict：存在 {total_skip} 项 skipped，视为失败", file=sys.stderr)
-            return 1
+        if args.strict:
+            required_failed = [m for m in results if m.required_failed]
+            if required_failed:
+                detail = "；".join(
+                    f"{m.id}:"
+                    + ",".join(
+                        c.id
+                        for c in m.checks
+                        if c.status == "fail"
+                        or (c.status in ("skip", "partial") and c.required_skips > 0)
+                        or (c.status == "skip" and c.required_skips == 0 and not c.optional_skips)
+                    )
+                    for m in required_failed
+                )
+                print(f"--strict：存在必需真机/真实检查未执行或未通过：{detail}", file=sys.stderr)
+                return 1
         return 0
     finally:
         if args.keep_work or args.keep_fixtures:
@@ -1205,6 +1792,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--ci-safe", action="store_true", help="CI-safe 模式（附加 CI 性能容差，不改变跳过语义）")
     parser.add_argument("--strict", action="store_true", help="skipped 也视为失败（Mac 夜间全量闭环用）")
     parser.add_argument("--gui", action="store_true", help="显式允许真机 GUI 检查（需二进制与平台前提）")
+    parser.add_argument("--build-devtools", action="store_true", help="先构建 debug devtools 版 fullfold（隔离环境，供真机矩阵）")
     parser.add_argument("--allow-focus-steal", action="store_true", help="Windows/Linux 隔离 VM 内允许前台窗口")
     parser.add_argument("--binary", help="debug 版 fullfold 路径（devtools,gpui-driver）")
     parser.add_argument("--browser", help="headless Chromium 可执行文件路径（默认探测 Chrome/Edge）")

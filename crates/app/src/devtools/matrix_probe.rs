@@ -83,6 +83,15 @@ pub(super) fn snapshot(app: &AppView, cx: &mut Context<AppView>) -> Value {
             "quiet_top": app.quiet.scroll_top(),
             "quiet_pending_y": app.quiet.pending_scroll_y,
             "reader_top": app.clip_reader.as_ref().and_then(|c| c.last_scroll_top),
+            "restore": app.devtools_hub.scroll_restore.map(|(target, first_top)| {
+                json!({ "target": target, "first_top": first_top })
+            }),
+        },
+        "render": {
+            "glass": crate::palette::glass_enabled(),
+            "translucent_glass": crate::palette::translucent_glass(),
+            "glass_supported": crate::palette::platform_glass_supported(),
+            "theme": app.theme_pref.as_str(),
         },
         "focus": {
             "search": app.navigation.search_focused,

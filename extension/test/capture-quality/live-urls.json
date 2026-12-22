@@ -143,6 +143,36 @@
         "不崩溃",
         "无文字简介时正文为空属已知边界"
       ]
+    },
+    {
+      "id": "github-rust-release",
+      "platform": "github",
+      "url": "https://github.com/rust-lang/rust/releases/tag/1.90.0",
+      "check": [
+        "标题/仓库元信息",
+        "发行说明正文与链接",
+        "页面导航/侧栏噪音"
+      ]
+    },
+    {
+      "id": "mdn-html-overview",
+      "platform": "generic",
+      "url": "https://developer.mozilla.org/en-US/docs/Web/HTML",
+      "check": [
+        "文档标题与目录",
+        "正文与代码示例",
+        "侧栏/页脚噪音"
+      ]
+    },
+    {
+      "id": "rust-book-ch01",
+      "platform": "generic",
+      "url": "https://doc.rust-lang.org/book/ch01-00-getting-started.html",
+      "check": [
+        "书籍章节正文",
+        "代码块与链接",
+        "前后章导航噪音"
+      ]
     }
   ],
   "omitted": [

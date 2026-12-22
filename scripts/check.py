@@ -328,10 +328,38 @@ class Runner:
             self.run("扩展构建", npm + ["run", "build"], cwd=EXTENSION)
             self.run("扩展 ↔ 真桌面桥联调", npm + ["run", "test:real-bridge"], cwd=EXTENSION)
 
-    def run_matrix_gate(self) -> None:
+    def run_matrix_gate(
+        self,
+        *,
+        strict: bool = False,
+        gui: bool = False,
+        allow_focus_steal: bool = False,
+        perf_report: str | None = None,
+    ) -> None:
+        cmd = python_cmd() + ["tools/harness/matrix.py", "--all", "--ci-safe"]
+        if strict:
+            cmd.append("--strict")
+        if gui:
+            cmd += ["--gui", "--build-devtools"]
+            if allow_focus_steal:
+                cmd.append("--allow-focus-steal")
+        if perf_report:
+            cmd += ["--perf-report", perf_report]
+        if strict and not perf_report:
+            print(
+                "注意：未传 --perf-report，矩阵性能红线仅按 informational 可选跳过提示，"
+                "不代表真机性能实测通过；夜间/发版请附带 tools/perf 产出的 metrics.json。"
+            )
+        if strict and not gui and sys.platform == "win32":
+            print(
+                "注意：Windows --full/--strict 需要真机矩阵；未传 --gui 时 matrix1/2/3/core 真机项将按必需缺测失败。"
+                "请在隔离桌面/VM 中加 --gui --allow-focus-steal。"
+            )
         self.run(
-            "统一发版前矩阵门禁（5 维交叉矩阵 + 核心回归 + 性能红线，CI-safe）",
-            python_cmd() + ["tools/harness/matrix.py", "--all", "--ci-safe"],
+            "统一发版前矩阵门禁（5 维交叉矩阵 + 核心回归 + 性能红线，"
+            + ("严格真机/" if strict else "CI-safe 契约/夹具/真实无 GUI、")
+            + "明细见报告）",
+            cmd,
         )
 
     def check_artifacts(self) -> None:
@@ -359,11 +387,21 @@ class Runner:
 
 def run_checks(runner: Runner, mode: str) -> None:
     if mode == "matrix":
-        runner.run_matrix_gate()
+        runner.run_matrix_gate(
+            strict=bool(getattr(runner, "matrix_strict", False)),
+            gui=bool(getattr(runner, "matrix_gui", False)),
+            allow_focus_steal=bool(getattr(runner, "allow_focus_steal", False)),
+            perf_report=getattr(runner, "perf_report", None),
+        )
         return
     runner.run_light_checks()
     if mode == "full":
-        runner.run_matrix_gate()
+        runner.run_matrix_gate(
+            strict=True,
+            gui=bool(getattr(runner, "matrix_gui", False)),
+            allow_focus_steal=bool(getattr(runner, "allow_focus_steal", False)),
+            perf_report=getattr(runner, "perf_report", None),
+        )
         runner.run("Rust 全量测试", ["cargo", "test", "--workspace", "--locked"])
         # 网页演示是发版资产：完整体检必须证明最新 main 仍能编出 wasm。
         if wasm_target_installed():
@@ -413,6 +451,10 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--fast", action="store_true", help="--dev 的兼容别名")
     parser.add_argument("--install", action="store_true", help="缺少 node_modules 时先 npm ci")
     parser.add_argument("--skip-extension", action="store_true", help="跳过扩展测试与构建")
+    parser.add_argument("--gui", action="store_true", help="矩阵门禁启动真机 GUI（隔离桌面/VM；构建 debug devtools 并跑矩阵 1/2/3/core）")
+    parser.add_argument("--allow-focus-steal", action="store_true", help="Windows 真机矩阵允许窗口置前（仅在隔离桌面/VM 使用）")
+    parser.add_argument("--strict", action="store_true", help="矩阵门禁启用 --strict（--full 默认启用）")
+    parser.add_argument("--perf-report", help="传给矩阵门禁的 tools/perf metrics.json 路径")
     args = parser.parse_args(argv)
 
     dev_mode = args.dev or args.fast
@@ -430,6 +472,10 @@ def main(argv: list[str]) -> int:
         print(f"检测到 %TEMP% 含空格，子进程改用无空格临时目录：{work_temp}")
 
     runner = Runner(env, install=args.install, skip_extension=args.skip_extension)
+    runner.matrix_gui = bool(args.gui)
+    runner.allow_focus_steal = bool(args.allow_focus_steal)
+    runner.matrix_strict = bool(args.strict)
+    runner.perf_report = args.perf_report
     started = time.time()
     try:
         run_checks(runner, mode)
