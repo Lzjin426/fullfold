@@ -125,6 +125,7 @@ impl AppView {
             pair_prompt_open: self.pair_prompt_modal_open(),
             recapture_open: !self.modal.recapture_queue.is_empty(),
             settings_open: self.window_controls.settings_tab.is_some(),
+            migration_dialog_open: self.migration.open,
             welcome_open: self.welcome.is_some(),
             quiet_dialog_open: self.quiet_integration.quiet_dialog.is_some(),
             quiet_versions_open: self.quiet_integration.quiet_versions.is_some(),

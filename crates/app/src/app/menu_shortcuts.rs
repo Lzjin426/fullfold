@@ -17,6 +17,7 @@ impl AppView {
             || self.navigation.context_menu.is_some()
             || self.image_adopt_flow.snapshot_menu.is_some()
             || self.quiet_integration.quiet_dialog.is_some()
+            || self.migration.open
             || self.quiet.apple.arrange_menu_open
             || self.quiet.apple.filter_menu_open
             || self.quiet.apple.album_picker_open

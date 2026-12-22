@@ -20,6 +20,14 @@ use fullfold_core::{
     Backend, CaptureArticle, CaptureKind, CapturePayload, CaptureSource, Filter, FolderId,
     Fullfold, ImportSource, ItemKind, ScopeFilter, Sort,
 };
+#[cfg(not(target_family = "wasm"))]
+use fullfold_core::folder_import::{EagleImportOptions, FolderImportOptions, MigrationPhase};
+#[cfg(not(target_family = "wasm"))]
+use fullfold_core::library_export::LibraryExportOptions;
+#[cfg(not(target_family = "wasm"))]
+use fullfold_core::sync_manifest;
+#[cfg(not(target_family = "wasm"))]
+use std::sync::atomic::AtomicBool;
 use image::codecs::jpeg::JpegEncoder;
 use image::{ExtendedColorType, ImageEncoder, RgbImage};
 
@@ -267,17 +275,47 @@ fn article_html(title: &str, excerpt: &str) -> String {
 struct GenStats {
     images: usize,
     articles: usize,
+    long_articles: usize,
+    inline_images: usize,
+    base_images: usize,
     image_bytes: u64,
     article_bytes: u64,
 }
 
-fn generate(root: &Path, items: usize, seed: u64) -> GenStats {
+#[derive(Debug, Clone)]
+struct GenConfig {
+    images: usize,
+    articles: usize,
+    long_articles: usize,
+    inline_images: usize,
+    base_images: usize,
+    legacy_shape: bool,
+}
+
+impl GenConfig {
+    fn from_items(items: usize) -> Self {
+        Self {
+            images: items.div_ceil(2),
+            articles: items / 2,
+            long_articles: 0,
+            inline_images: 0,
+            base_images: 200,
+            legacy_shape: true,
+        }
+    }
+}
+
+fn generate(root: &Path, config: &GenConfig, seed: u64) -> GenStats {
+    let total = config.images + config.articles;
+    assert!(total > 0, "gen 至少需要 1 张图片或 1 篇文章");
+    assert!(config.long_articles <= config.articles, "--long-articles 不能超过 --articles");
     if root.exists() {
         fs::remove_dir_all(root).expect("清理旧合成库失败");
     }
     fs::create_dir_all(root).expect("创建合成库失败");
     let assets = root.join(".fullfold").join("perf-assets");
-    let bases = make_base_images(&assets, 200);
+    let base_count = config.base_images.max(1);
+    let bases = make_base_images(&assets, base_count);
 
     let backend = Fullfold::open(root).expect("打开合成库失败");
     let mut gallery_folders = Vec::new();
@@ -303,19 +341,37 @@ fn generate(root: &Path, items: usize, seed: u64) -> GenStats {
     let gallery_tags = ["风景", "旅行", "城市", "人像", "夜景"];
     let clip_tags = ["技术", "设计", "阅读", "效率", "AI"];
     let base_ms = (Utc::now() - Duration::days(900)).timestamp_millis();
-    let step_ms = ((1000.0 * 86_400_000.0) / items as f64) as i64;
+    let step_ms = ((1000.0 * 86_400_000.0) / total as f64) as i64;
     let mut rng = Rng(seed);
     let mut stats = GenStats {
         images: 0,
         articles: 0,
+        long_articles: 0,
+        inline_images: 0,
+        base_images: base_count,
         image_bytes: 0,
         article_bytes: 0,
     };
+    let mut used_images = 0usize;
+    let mut used_articles = 0usize;
+    let mut long_remaining = config.long_articles;
 
-    for index in 0..items {
-        let added = base_ms + (items as i64 - index as i64) * step_ms;
-        // 索引 0 为最新图片（图库首项），索引 1 为 200KB 长文（剪藏首项，阅读滚动实测用）。
-        let is_article = index % 2 == 1;
+    for index in 0..total {
+        let added = base_ms + (total as i64 - index as i64) * step_ms;
+        // 索引 0 为最新图片（图库首项），索引 1 为最新文章（剪藏首项，阅读滚动实测用）；
+        // 显式指定数量时，两类先交替占满较少一方，剩余位置由较多一方补齐。
+        let is_article = if used_articles >= config.articles {
+            false
+        } else if used_images >= config.images {
+            true
+        } else {
+            index % 2 == 1
+        };
+        if is_article {
+            used_articles += 1;
+        } else {
+            used_images += 1;
+        }
         let id = format!("cap_{index:026}");
         let added_dt = Utc.timestamp_millis_opt(added).single().unwrap();
         let dir = root
@@ -336,16 +392,37 @@ fn generate(root: &Path, items: usize, seed: u64) -> GenStats {
         };
 
         if is_article {
-            let long = match index {
-                1 => 200 * 1024,
-                3 => 1024 * 1024,
-                5 | 7 => 200 * 1024,
-                9 | 11 | 13 => 50 * 1024,
-                _ => 3 * 1024 + rng.below(9 * 1024),
+            let long = if config.legacy_shape {
+                match index {
+                    1 => 200 * 1024,
+                    3 => 1024 * 1024,
+                    5 | 7 => 200 * 1024,
+                    9 | 11 | 13 => 50 * 1024,
+                    _ => 3 * 1024 + rng.below(9 * 1024),
+                }
+            } else if long_remaining > 0 {
+                long_remaining -= 1;
+                stats.long_articles += 1;
+                200 * 1024
+            } else {
+                3 * 1024 + rng.below(9 * 1024)
             };
-            let (markdown, highlights, excerpt) = build_article(&mut rng, long, index);
+            let (mut markdown, highlights, excerpt) = build_article(&mut rng, long, index);
             let cover_name = "files/cover.jpg";
             link_or_copy(&base.path, &files.join("cover.jpg"));
+            let mut inline_json = Vec::new();
+            for k in 0..config.inline_images {
+                let inline_base = &bases[(index + k) % bases.len()];
+                let rel = format!("files/inline/inline_{k}.jpg");
+                link_or_copy(&inline_base.path, &files.join("inline").join(format!("inline_{k}.jpg")));
+                markdown.push_str(&format!("\n\n![正文配图 {k}]({rel})\n"));
+                inline_json.push(serde_json::json!({
+                    "path": rel,
+                    "width": inline_base.width,
+                    "height": inline_base.height,
+                }));
+                stats.inline_images += 1;
+            }
             fs::write(files.join("content.md"), markdown.as_bytes()).expect("写入正文失败");
             let title = format!("网页剪藏样本 {index:05} · 海边日落 sunset");
             fs::write(
@@ -393,6 +470,7 @@ fn generate(root: &Path, items: usize, seed: u64) -> GenStats {
                 "excerpt": excerpt,
                 "reading_min": reading_min,
                 "cover": cover_name,
+                "inline_images": inline_json,
                 "read": index % 4 == 0,
                 "read_progress": if index % 4 == 0 { 0.6 } else { 0.0 },
                 "highlights": highlights,
@@ -662,16 +740,47 @@ fn ingest_bench(backend: &Fullfold, images: usize) -> serde_json::Value {
 
 fn cmd_gen(args: &[String]) {
     let root = PathBuf::from(args.get(1).expect("缺少库目录"));
-    let items = arg_usize(args, "--items", 10_000);
+    let explicit = args.iter().any(|arg| {
+        arg == "--images"
+            || arg == "--articles"
+            || arg == "--long-articles"
+            || arg == "--inline-images"
+            || arg == "--base-images"
+    });
+    let config = if explicit {
+        let images = arg_usize(args, "--images", 0);
+        let articles = arg_usize(args, "--articles", 0);
+        if images == 0 && articles == 0 {
+            GenConfig::from_items(arg_usize(args, "--items", 10_000))
+        } else {
+            let long_articles = arg_usize(args, "--long-articles", 0).min(articles);
+            let inline_images = arg_usize(args, "--inline-images", 0);
+            let base_images = arg_usize(args, "--base-images", images.max(1).min(1000));
+            GenConfig {
+                images,
+                articles,
+                long_articles,
+                inline_images,
+                base_images,
+                legacy_shape: false,
+            }
+        }
+    } else {
+        GenConfig::from_items(arg_usize(args, "--items", 10_000))
+    };
+    let items = config.images + config.articles;
     let started = Instant::now();
-    let stats = generate(&root, items, 0x5eed_1234);
+    let stats = generate(&root, &config, 0x5eed_1234);
     let elapsed = started.elapsed().as_secs_f64();
     let total_bytes: u64 = walk_bytes(&root);
     println!(
-        "GEN items={} images={} articles={} image_bytes={} article_bytes={} total_bytes={} elapsed={elapsed:.2}s root={}",
+        "GEN items={} images={} articles={} long_articles={} inline_images={} base_images={} image_bytes={} article_bytes={} total_bytes={} elapsed={elapsed:.2}s root={}",
         items,
         stats.images,
         stats.articles,
+        stats.long_articles,
+        stats.inline_images,
+        stats.base_images,
         stats.image_bytes,
         stats.article_bytes,
         total_bytes,
@@ -681,6 +790,9 @@ fn cmd_gen(args: &[String]) {
         "items": items,
         "images": stats.images,
         "articles": stats.articles,
+        "long_articles": stats.long_articles,
+        "inline_images": stats.inline_images,
+        "base_images": stats.base_images,
         "image_bytes": stats.image_bytes,
         "article_bytes": stats.article_bytes,
         "total_bytes": total_bytes,
@@ -1499,6 +1611,468 @@ fn cmd_storage(args: &[String]) {
     }
 }
 
+// ---------- 迁移 / 导出 / 滚动新基准（文档 3.4） ----------
+
+#[cfg(windows)]
+fn peak_rss_bytes() -> Option<u64> {
+    #[repr(C)]
+    struct ProcessMemoryCounters {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set_size: usize,
+        working_set_size: usize,
+        quota_peak_paged_pool_usage: usize,
+        quota_paged_pool_usage: usize,
+        quota_peak_non_paged_pool_usage: usize,
+        quota_non_paged_pool_usage: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+    }
+    #[link(name = "psapi")]
+    unsafe extern "system" {
+        fn GetProcessMemoryInfo(
+            process: *mut core::ffi::c_void,
+            counters: *mut ProcessMemoryCounters,
+            cb: u32,
+        ) -> i32;
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> *mut core::ffi::c_void;
+    }
+    let mut counters: ProcessMemoryCounters = unsafe { std::mem::zeroed() };
+    counters.cb = std::mem::size_of::<ProcessMemoryCounters>() as u32;
+    let ok = unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb) };
+    (ok != 0).then_some(counters.peak_working_set_size as u64)
+}
+
+#[cfg(target_os = "linux")]
+fn peak_rss_bytes() -> Option<u64> {
+    let status = fs::read_to_string("/proc/self/status").ok()?;
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("VmHWM:") {
+            let kb = rest.split_whitespace().next()?.parse::<u64>().ok()?;
+            return Some(kb * 1024);
+        }
+    }
+    None
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn peak_rss_bytes() -> Option<u64> {
+    None
+}
+
+fn rss_mb(bytes: Option<u64>) -> Option<f64> {
+    bytes.map(|b| b as f64 / (1024.0 * 1024.0))
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn generate_folder_fixture(source: &Path, count: usize) -> usize {
+    if source.exists() {
+        fs::remove_dir_all(source).expect("清理旧导入源失败");
+    }
+    let shards = ["旅行/日本/京都", "设计/海报", "自然/山脉/雪线", "城市/夜景"];
+    let mut created = 0usize;
+    for i in 0..count {
+        let shard = shards[i % shards.len()];
+        let dir = source.join(shard);
+        fs::create_dir_all(&dir).expect("创建导入源目录失败");
+        let img = make_gradient(160, 120, 0xf01d_0000 + i as u64);
+        let bytes = encode_jpeg(&img);
+        fs::write(dir.join(format!("素材_{i:05}.jpg")), bytes).expect("写入导入源文件失败");
+        created += 1;
+    }
+    created
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn cmd_folder_import(args: &[String]) {
+    let work = PathBuf::from(args.get(1).expect("缺少工作目录"));
+    let count = arg_usize(args, "--count", arg_usize(args, "--items", 1000));
+    let json_path = arg_value(args, "--json").map(PathBuf::from);
+    let source = arg_value(args, "--source")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| work.join("source"));
+    let fixture_ms = if arg_value(args, "--source").is_some() {
+        0.0
+    } else {
+        let started = Instant::now();
+        let n = generate_folder_fixture(&source, count);
+        assert_eq!(n, count);
+        started.elapsed().as_secs_f64() * 1000.0
+    };
+    let library = arg_value(args, "--library")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| work.join("library"));
+    if library.exists() {
+        fs::remove_dir_all(&library).expect("清理旧导入基准库失败");
+    }
+    fs::create_dir_all(&library).expect("创建导入基准库失败");
+    let backend = Fullfold::open(&library).expect("打开导入基准库失败");
+    let cancel = AtomicBool::new(false);
+
+    let started = Instant::now();
+    let scan = backend
+        .scan_folder_import(&source, &cancel, &mut |_| {})
+        .expect("文件夹导入预检失败");
+    let scan_ms = started.elapsed().as_secs_f64() * 1000.0;
+
+    let started = Instant::now();
+    let mut last_phase = MigrationPhase::Scanning;
+    let report = backend
+        .import_folder_tree(&FolderImportOptions::new(&source), &cancel, &mut |p| {
+            last_phase = p.phase;
+        })
+        .expect("文件夹批量导入失败");
+    let import_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let peak = peak_rss_bytes();
+    assert!(!report.canceled);
+    assert_eq!(report.imported, scan.media_files, "预检与导入数量不一致");
+    assert_eq!(last_phase, MigrationPhase::Done);
+    drop(backend);
+
+    let mb = rss_mb(peak);
+    println!(
+        "FOLDER_IMPORT files={} fixture_ms={fixture_ms:.1} scan_ms={scan_ms:.1} import_ms={import_ms:.1} per_file_ms={:.2} imported={} duplicate={} failed={} folders={} rss_mb={:.1}",
+        count,
+        import_ms / report.imported.max(1) as f64,
+        report.imported,
+        report.skipped_duplicates,
+        report.failed,
+        report.folders_created,
+        mb.unwrap_or(0.0)
+    );
+    let out = serde_json::json!({
+        "files": count,
+        "fixture_ms": fixture_ms,
+        "scan_ms": scan_ms,
+        "import_ms": import_ms,
+        "per_file_ms": import_ms / report.imported.max(1) as f64,
+        "imported": report.imported,
+        "skipped_duplicates": report.skipped_duplicates,
+        "failed": report.failed,
+        "folders_created": report.folders_created,
+        "peak_rss_bytes": peak,
+        "peak_rss_mb": mb,
+    });
+    if let Some(path) = json_path {
+        fs::write(path, serde_json::to_string_pretty(&out).unwrap()).expect("写 JSON 失败");
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn generate_eagle_fixture(root: &Path, count: usize) -> usize {
+    if root.exists() {
+        fs::remove_dir_all(root).expect("清理旧 Eagle 样本失败");
+    }
+    fs::create_dir_all(root.join("images")).expect("创建 Eagle 样本目录失败");
+    let folders: Vec<serde_json::Value> = (0..12)
+        .map(|i| {
+            let children: Vec<serde_json::Value> = (0..3)
+                .map(|j| {
+                    serde_json::json!({
+                        "id": format!("F_{i}_{j}"),
+                        "name": format!("目录 {i}-{j}"),
+                        "children": []
+                    })
+                })
+                .collect();
+            serde_json::json!({
+                "id": format!("F_{i}"),
+                "name": format!("分类 {i}"),
+                "children": children,
+                "password": ""
+            })
+        })
+        .collect();
+    fs::write(
+        root.join("metadata.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "applicationVersion": "4.0.0",
+            "folders": folders
+        }))
+        .unwrap(),
+    )
+    .expect("写入 Eagle 根元数据失败");
+    let tags = ["旅行", "设计", "摄影", "夜景", "素材"];
+    let mut created = 0usize;
+    for i in 0..count {
+        let id = format!("ID{i:06}");
+        let dir = root.join("images").join(format!("{id}.info"));
+        fs::create_dir_all(&dir).expect("创建 Eagle 条目目录失败");
+        let img = make_gradient(160, 120, 0xea91_0000u64.wrapping_add(i as u64));
+        let bytes = encode_jpeg(&img);
+        let name = format!("素材_{i:05}");
+        fs::write(dir.join(format!("{name}.jpg")), &bytes).expect("写入 Eagle 原图失败");
+        fs::write(dir.join(format!("{name}_thumbnail.jpg")), &bytes).expect("写入 Eagle 缩略图失败");
+        let metadata = serde_json::json!({
+            "id": id,
+            "name": name,
+            "ext": "jpg",
+            "width": 160,
+            "height": 120,
+            "tags": [tags[i % tags.len()]],
+            "folders": [format!("F_{}_{}", i % 12, i % 3)],
+            "annotation": if i % 5 == 0 { "迁移基准备注" } else { "" },
+            "url": format!("https://bench.example.com/eagle/{i:06}"),
+            "star": (i % 5) as u8 + 1,
+            "isDeleted": false
+        });
+        fs::write(
+            dir.join("metadata.json"),
+            serde_json::to_vec_pretty(&metadata).unwrap(),
+        )
+        .expect("写入 Eagle 元数据失败");
+        created += 1;
+    }
+    created
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn cmd_eagle_import(args: &[String]) {
+    let work = PathBuf::from(args.get(1).expect("缺少工作目录"));
+    let count = arg_usize(args, "--count", arg_usize(args, "--items", 1000));
+    let json_path = arg_value(args, "--json").map(PathBuf::from);
+    let source = arg_value(args, "--source")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| work.join("EagleBench.library"));
+    let fixture_ms = if arg_value(args, "--source").is_some() {
+        0.0
+    } else {
+        let started = Instant::now();
+        assert_eq!(generate_eagle_fixture(&source, count), count);
+        started.elapsed().as_secs_f64() * 1000.0
+    };
+    let library = arg_value(args, "--library")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| work.join("eagle-library"));
+    if library.exists() {
+        fs::remove_dir_all(&library).expect("清理旧 Eagle 迁入库失败");
+    }
+    fs::create_dir_all(&library).expect("创建 Eagle 迁入库失败");
+    let backend = Fullfold::open(&library).expect("打开 Eagle 迁入库失败");
+    let cancel = AtomicBool::new(false);
+
+    let started = Instant::now();
+    let scan = backend
+        .scan_eagle_import(&source, &cancel, &mut |_| {})
+        .expect("Eagle 迁入预检失败");
+    let scan_ms = started.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(scan.media_files, count);
+
+    let started = Instant::now();
+    let report = backend
+        .import_eagle_library(&EagleImportOptions::new(&source), &cancel, &mut |_| {})
+        .expect("Eagle 全量迁入失败");
+    let import_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let peak = peak_rss_bytes();
+    assert!(!report.canceled);
+    assert_eq!(report.imported, count, "Eagle 全部素材应迁入");
+    drop(backend);
+    let mb = rss_mb(peak);
+    println!(
+        "EAGLE_IMPORT items={} fixture_ms={fixture_ms:.1} scan_ms={scan_ms:.1} import_ms={import_ms:.1} per_item_ms={:.2} imported={} folders={} rss_mb={:.1}",
+        count,
+        import_ms / count.max(1) as f64,
+        report.imported,
+        report.folders_created,
+        mb.unwrap_or(0.0)
+    );
+    let out = serde_json::json!({
+        "items": count,
+        "fixture_ms": fixture_ms,
+        "scan_ms": scan_ms,
+        "import_ms": import_ms,
+        "per_item_ms": import_ms / count.max(1) as f64,
+        "imported": report.imported,
+        "skipped_duplicates": report.skipped_duplicates,
+        "skipped_deleted": report.skipped_deleted,
+        "failed": report.failed,
+        "folders_created": report.folders_created,
+        "peak_rss_bytes": peak,
+        "peak_rss_mb": mb,
+    });
+    if let Some(path) = json_path {
+        fs::write(path, serde_json::to_string_pretty(&out).unwrap()).expect("写 JSON 失败");
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn cmd_export(args: &[String]) {
+    let library = PathBuf::from(args.get(1).expect("缺少库目录"));
+    let dest = arg_value(args, "--dest")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            library
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join("export-bench")
+        });
+    let json_path = arg_value(args, "--json").map(PathBuf::from);
+    let markdown = !args.iter().any(|a| a == "--no-markdown");
+    let redact = !args.iter().any(|a| a == "--no-redact");
+    let zip = args.iter().any(|a| a == "--zip");
+    if dest.exists() {
+        fs::remove_dir_all(&dest).ok();
+    }
+    let backend = Fullfold::open_read_only(&library).expect("只读打开库失败");
+    let started = Instant::now();
+    let scan = backend
+        .scan_library_export(&dest, markdown)
+        .expect("整库导出预检失败");
+    let scan_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let options = LibraryExportOptions {
+        markdown,
+        redact_local_paths: redact,
+        zip,
+    };
+    let cancel = AtomicBool::new(false);
+    let started = Instant::now();
+    let report = backend
+        .export_library(&dest, &options, &cancel, &mut |_| {})
+        .expect("整库导出失败");
+    let export_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let peak = peak_rss_bytes();
+    assert!(!report.canceled, "导出不应被取消");
+    assert_eq!(report.items, scan.items);
+    assert!(report.checksums_written);
+    let checksums = fs::read_to_string(report.output_dir.join("checksums.sha256"))
+        .expect("读取校验清单失败");
+    let verified = sync_manifest::verify_checksums(&report.output_dir, &checksums)
+        .expect("校验导出包失败");
+    assert!(verified.is_ok(), "导出包校验失败：{verified:?}");
+    let budget = 300u64 * 1024 * 1024;
+    let mb = rss_mb(peak);
+    println!(
+        "EXPORT items={} files={} bytes={} markdown_files={} scan_ms={scan_ms:.1} export_ms={export_ms:.1} verify={} checked={} peak_rss_mb={:.1} budget_mb=300 within_budget={}",
+        report.items,
+        report.files,
+        report.bytes,
+        report.markdown_files,
+        verified.is_ok(),
+        verified.checked,
+        mb.unwrap_or(0.0),
+        peak.map(|p| p < budget).unwrap_or(false)
+    );
+    let out = serde_json::json!({
+        "items": report.items,
+        "files": report.files,
+        "bytes": report.bytes,
+        "markdown_files": report.markdown_files,
+        "scan_ms": scan_ms,
+        "export_ms": export_ms,
+        "total_ms": scan_ms + export_ms,
+        "checksums_ok": verified.is_ok(),
+        "checksums_checked": verified.checked,
+        "peak_rss_bytes": peak,
+        "peak_rss_mb": mb,
+        "budget_bytes": budget,
+        "within_budget": peak.map(|p| p < budget).unwrap_or(false),
+        "options": {"markdown": markdown, "redact": redact, "zip": zip},
+    });
+    if let Some(path) = json_path {
+        fs::write(path, serde_json::to_string_pretty(&out).unwrap()).expect("写 JSON 失败");
+    }
+    drop(backend);
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn cmd_scroll(args: &[String]) {
+    let root = PathBuf::from(args.get(1).expect("缺少库目录"));
+    let steps = arg_usize(args, "--steps", 200);
+    let page = arg_usize(args, "--page", 60).max(1);
+    let reps = arg_usize(args, "--reps", 20).max(1);
+    let json_path = arg_value(args, "--json").map(PathBuf::from);
+    let backend = Fullfold::open(&root).expect("打开库失败");
+    let filter = Filter {
+        scope: Some(ScopeFilter::Gallery),
+        ..Filter::default()
+    };
+    let total = backend
+        .query(&filter, Sort::AddedDesc, 0, 1)
+        .expect("统计图库条数失败")
+        .total;
+    assert!(total > 0, "图库为空，无法测滚动");
+    let max_offset = total.saturating_sub(page);
+    let mut samples = Vec::with_capacity(steps);
+    for step in 0..steps {
+        let offset = if max_offset == 0 { 0 } else { (step * page) % (max_offset + 1) };
+        let started = Instant::now();
+        let result = backend
+            .query(&filter, Sort::AddedDesc, offset, page)
+            .expect("滚动分页查询失败");
+        samples.push(started.elapsed().as_secs_f64() * 1000.0);
+        black_box(result);
+    }
+    let (scroll_p50, scroll_p95, scroll_max, scroll_avg) = stats(&mut samples);
+
+    let mut search_results = Vec::new();
+    for (name, filter, text) in [
+        (
+            "filter_海边日落",
+            Filter { text: "海边日落".into(), ..Filter::default() },
+            "",
+        ),
+        ("groups_海边日落", Filter::default(), "海边日落"),
+        ("groups_风景", Filter::default(), "风景"),
+    ] {
+        for _ in 0..2 {
+            if text.is_empty() {
+                black_box(backend.query(&filter, Sort::AddedDesc, 0, page).expect("搜索预热失败"));
+            } else {
+                black_box(backend.search_groups(text, None, 24).expect("分组搜索预热失败"));
+            }
+        }
+        let mut samples = Vec::with_capacity(reps);
+        for _ in 0..reps {
+            let started = Instant::now();
+            if text.is_empty() {
+                black_box(backend.query(&filter, Sort::AddedDesc, 0, page).expect("搜索失败"));
+            } else {
+                black_box(backend.search_groups(text, None, 24).expect("分组搜索失败"));
+            }
+            samples.push(started.elapsed().as_secs_f64() * 1000.0);
+        }
+        let (p50, p95, max, avg) = stats(&mut samples);
+        println!("SCROLL_SEARCH {name} p50={p50:.2}ms p95={p95:.2}ms max={max:.2}ms");
+        search_results.push(serde_json::json!({
+            "name": name,
+            "p50_ms": p50,
+            "p95_ms": p95,
+            "max_ms": max,
+            "avg_ms": avg,
+        }));
+    }
+    let peak = peak_rss_bytes();
+    println!(
+        "GALLERY_SCROLL items={} steps={} page={} p50={scroll_p50:.2}ms p95={scroll_p95:.2}ms max={scroll_max:.2}ms avg={scroll_avg:.2}ms rss_mb={:.1}",
+        total,
+        steps,
+        page,
+        rss_mb(peak).unwrap_or(0.0)
+    );
+    let out = serde_json::json!({
+        "gallery_items": total,
+        "steps": steps,
+        "page": page,
+        "scroll": {
+            "p50_ms": scroll_p50,
+            "p95_ms": scroll_p95,
+            "max_ms": scroll_max,
+            "avg_ms": scroll_avg,
+        },
+        "search": search_results,
+        "peak_rss_bytes": peak,
+        "peak_rss_mb": rss_mb(peak),
+        "note": "核心分页滚动与搜索基线；真实窗口滚轮帧率见 tools/perf/run.py 的 gallery-scroll 场景",
+    });
+    if let Some(path) = json_path {
+        fs::write(path, serde_json::to_string_pretty(&out).unwrap()).expect("写 JSON 失败");
+    }
+    drop(backend);
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -1507,9 +2081,17 @@ fn main() {
         Some("warm-thumbs") => cmd_warm_thumbs(&args),
         Some("body-backfill") => cmd_body_backfill(&args),
         Some("storage") => cmd_storage(&args),
+        #[cfg(not(target_family = "wasm"))]
+        Some("folder-import") => cmd_folder_import(&args),
+        #[cfg(not(target_family = "wasm"))]
+        Some("eagle-import") => cmd_eagle_import(&args),
+        #[cfg(not(target_family = "wasm"))]
+        Some("export") => cmd_export(&args),
+        #[cfg(not(target_family = "wasm"))]
+        Some("scroll") => cmd_scroll(&args),
         _ => {
             eprintln!(
-                "用法：perf_bench <gen|core|warm-thumbs|body-backfill|storage> <库目录> [--items N] [--reps N] [--ingest-images N] [--quiet-dir DIR] [--quiet-images N] [--trash-dir DIR] [--reset] [--json out.json]"
+                "用法：perf_bench <gen|core|warm-thumbs|body-backfill|storage|folder-import|eagle-import|export|scroll> <目录> [--items N] [--images N --articles N --long-articles N --inline-images N --base-images N] [--count N] [--source DIR] [--dest DIR] [--steps N] [--page N] [--reps N] [--ingest-images N] [--quiet-dir DIR] [--quiet-images N] [--trash-dir DIR] [--reset] [--json out.json]"
             );
             std::process::exit(2);
         }

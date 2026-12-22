@@ -184,6 +184,7 @@ fn settings_tab_name(tab: crate::ui::settings_modal::SettingsTab) -> &'static st
         SettingsTab::Shortcuts => "shortcuts",
         SettingsTab::Reader => "reader",
         SettingsTab::Storage => "storage",
+        SettingsTab::Migration => "migration",
         SettingsTab::Connections => "connections",
         SettingsTab::Agent => "agent",
         SettingsTab::Advanced => "advanced",
@@ -734,6 +735,15 @@ mod tests {
                 super::settings_tab_name(super::settings_tab(alias).unwrap()),
                 "agent"
             );
+        }
+    }
+
+    #[test]
+    fn all_settings_tabs_round_trip_through_devtools_names() {
+        use crate::ui::settings_modal::SETTINGS_TABS;
+        for tab in SETTINGS_TABS {
+            let name = super::settings_tab_name(tab);
+            assert_eq!(super::settings_tab(name), Some(tab), "页签别名不可往返: {name}");
         }
     }
 

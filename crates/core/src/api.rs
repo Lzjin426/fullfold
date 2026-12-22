@@ -1934,6 +1934,80 @@ pub trait Backend {
         ))
     }
 
+    /// 本地多层文件夹导入预检（只读扫描文件数/体积/重复预估/磁盘空间）。
+    #[cfg(not(target_family = "wasm"))]
+    fn scan_folder_import(
+        &self,
+        _source_root: &std::path::Path,
+        _cancel: &std::sync::atomic::AtomicBool,
+        _progress: &mut dyn FnMut(&str),
+    ) -> Result<crate::folder_import::FolderScan> {
+        Err(CoreError::Unsupported(
+            "当前后端不支持文件夹导入预检".to_string(),
+        ))
+    }
+
+    /// Eagle 图库只读预检（元数据、可见素材数与重复预估）。
+    #[cfg(not(target_family = "wasm"))]
+    fn scan_eagle_import(
+        &self,
+        _library_root: &std::path::Path,
+        _cancel: &std::sync::atomic::AtomicBool,
+        _progress: &mut dyn FnMut(&str),
+    ) -> Result<crate::folder_import::EagleScan> {
+        Err(CoreError::Unsupported(
+            "当前后端不支持 Eagle 迁入预检".to_string(),
+        ))
+    }
+
+    /// 多层文件夹批量导入（保留相对目录、流式复制、SHA-256 去重、可取消）。
+    #[cfg(not(target_family = "wasm"))]
+    fn import_folder_tree(
+        &self,
+        _options: &crate::folder_import::FolderImportOptions,
+        _cancel: &std::sync::atomic::AtomicBool,
+        _progress: &mut dyn FnMut(crate::folder_import::MigrationProgress),
+    ) -> Result<crate::folder_import::MigrationReport> {
+        Err(CoreError::Unsupported(
+            "当前后端不支持文件夹批量导入".to_string(),
+        ))
+    }
+
+    /// Eagle 图库一键全量迁入（原件 + 文件夹树 + 标签/备注/来源链接/评分）。
+    #[cfg(not(target_family = "wasm"))]
+    fn import_eagle_library(
+        &self,
+        _options: &crate::folder_import::EagleImportOptions,
+        _cancel: &std::sync::atomic::AtomicBool,
+        _progress: &mut dyn FnMut(crate::folder_import::MigrationProgress),
+    ) -> Result<crate::folder_import::MigrationReport> {
+        Err(CoreError::Unsupported(
+            "当前后端不支持 Eagle 全量迁入".to_string(),
+        ))
+    }
+
+    /// 整库无锁定导出预检（活跃条目、预计文件数/体积与目标磁盘空间）。
+    #[cfg(not(target_family = "wasm"))]
+    fn scan_library_export(&self, _dest: &std::path::Path, _markdown: bool) -> Result<crate::library_export::ExportScan> {
+        Err(CoreError::Unsupported(
+            "当前后端不支持整库导出预检".to_string(),
+        ))
+    }
+
+    /// 整库无锁定导出（原始无损层 + 可选 Markdown 层 + manifest + checksums + README + 可选 ZIP）。
+    #[cfg(not(target_family = "wasm"))]
+    fn export_library(
+        &self,
+        _dest: &std::path::Path,
+        _options: &crate::library_export::LibraryExportOptions,
+        _cancel: &std::sync::atomic::AtomicBool,
+        _progress: &mut dyn FnMut(crate::folder_import::MigrationProgress),
+    ) -> Result<crate::library_export::LibraryExportReport> {
+        Err(CoreError::Unsupported(
+            "当前后端不支持整库导出".to_string(),
+        ))
+    }
+
     /// 开发版测试样例：播种（清单齐全时零写入）。仅开发版构建存在。
     #[cfg(all(fullfold_dev_edition, not(target_family = "wasm")))]
     fn dev_samples_seed(

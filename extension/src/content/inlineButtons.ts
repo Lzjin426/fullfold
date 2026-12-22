@@ -29,6 +29,8 @@ import { classifyCaptureError } from '../lib/captureThrottle';
 import { createInlineButton, type InlineButtonHandle } from './inlineButton';
 import { showToast } from './ui';
 import { unsplashPageKind } from '../lib/sites/unsplashUrl';
+import { githubPageKind } from '../lib/sites/githubUrl';
+import { isWechatUrl } from '../lib/sites/wechatUrl';
 
 export interface InstallInlineOptions {
   /** 是否自行监听 chrome.storage.onChanged（content/index 统一总线时传 false）。 */
@@ -219,18 +221,68 @@ function mutationRelevant(record: MutationRecord, site: InlineSite): boolean {
       ) {
         return true;
       }
-    } else if (
-      el.matches(
-        '.note-item, .note-container, .feeds-container, .note-detail-mask, #noteContainer, .actions, .interact-container',
-      ) ||
-      el.querySelector(
-        '.note-item, .note-container, .note-detail-mask, .actions, .interact-container, #noteContainer',
-      ) ||
-      targetEl?.closest(
-        '.note-item, .note-container, .feeds-container, .note-detail-mask, #noteContainer, .actions, .interact-container',
-      )
-    ) {
-      return true;
+    } else if (site === 'xiaohongshu') {
+      if (
+        el.matches(
+          '.note-item, .note-container, .feeds-container, .note-detail-mask, #noteContainer, .actions, .interact-container',
+        ) ||
+        el.querySelector(
+          '.note-item, .note-container, .note-detail-mask, .actions, .interact-container, #noteContainer',
+        ) ||
+        targetEl?.closest(
+          '.note-item, .note-container, .feeds-container, .note-detail-mask, #noteContainer, .actions, .interact-container',
+        )
+      ) {
+        return true;
+      }
+    } else if (site === 'github') {
+      if (
+        el.matches(
+          '#repository-container-header, .pagehead-actions, .gh-header-actions, #partial-discussion-header, #readme, main',
+        ) ||
+        el.querySelector(
+          '#repository-container-header, .pagehead-actions, .gh-header-actions, #partial-discussion-header, #readme',
+        ) ||
+        targetEl?.closest('#repository-container-header, #partial-discussion-header, main')
+      ) {
+        return true;
+      }
+    } else if (site === 'pinterest') {
+      if (
+        el.matches(
+          '[data-testid="pin"], [data-testid="pin-card"], [data-testid="pin-closeup"], [data-testid="closeup"], [data-testid="grid"], .PinCard, main',
+        ) ||
+        el.querySelector(
+          '[data-testid="pin"], [data-testid="pin-card"], [data-testid="pin-closeup"], [data-testid="closeup"], [data-testid="grid"]',
+        ) ||
+        targetEl?.closest('[data-testid="pin"], [data-testid="pin-closeup"], [data-testid="closeup"], [data-testid="grid"], main')
+      ) {
+        return true;
+      }
+    } else if (site === 'bilibili') {
+      if (
+        el.matches('.video-toolbar-left, .video-toolbar, .video-operations, .toolbar-left, main') ||
+        el.querySelector('.video-toolbar-left, .video-toolbar, .video-operations, .toolbar-left') ||
+        targetEl?.closest('.video-toolbar-left, .video-toolbar, .video-operations, .toolbar-left')
+      ) {
+        return true;
+      }
+    } else if (site === 'wechat') {
+      if (
+        el.matches('.rich_media_meta_list, #activity-name, #js_article, #img-content, #js_content') ||
+        el.querySelector('.rich_media_meta_list, #activity-name, #js_article, #js_content') ||
+        targetEl?.closest('.rich_media_meta_list, #js_article, #img-content')
+      ) {
+        return true;
+      }
+    } else if (site === 'zhihu') {
+      if (
+        el.matches('.Post-Header, .Post-Author, .AnswerItem, .ContentItem-actions, .RichText, main') ||
+        el.querySelector('.Post-Header, .Post-Author, .AnswerItem, .ContentItem-actions, .RichText') ||
+        targetEl?.closest('.Post-Header, .AnswerItem, .ContentItem-actions, main')
+      ) {
+        return true;
+      }
     }
   }
   return false;
@@ -370,6 +422,8 @@ function removeDetailHandles(kind: InlineCaptureKind, keep?: InlineButtonHandle)
 function savedToastFor(site: InlineSite): string {
   if (site === 'x') return t('已保存到 Fullfold');
   if (site === 'unsplash') return t('已保存无裁切原图');
+  if (site === 'pinterest') return t('已保存原图到 Fullfold');
+  if (site === 'bilibili') return t('已保存视频到 Fullfold');
   return t('已剪藏到 Fullfold');
 }
 
@@ -477,8 +531,8 @@ async function triggerInlineCapture(handle: InlineButtonHandle): Promise<void> {
     const ownsMarker = target.getAttribute('data-fullfold-inline-target') === token;
     if (ownsMarker) target.removeAttribute('data-fullfold-inline-target');
     if (ownsMarker && handle.state() === 'busy') handle.setState('idle');
-    if (!keepBusyOnCorner && handle.host.isConnected && handle.host.getAttribute('data-fullfold-inline-kind')?.endsWith('-card')) {
-      // 悬停移开后由卡片监听决定；错误/取消时若指针已离开，下一帧隐藏。
+    if (!keepBusyOnCorner && handle.host.isConnected && handle.variant === 'corner') {
+      // 悬停移开后由卡片监听决定；错误/取消时若指针已离开，隐藏角标。
       if (!handle.host.parentElement?.matches(':hover')) handle.setVisible(false);
     }
   }
@@ -953,6 +1007,322 @@ function scanXhs(): void {
 }
 
 /* ------------------------------------------------------------------ */
+/* GitHub                                                              */
+/* ------------------------------------------------------------------ */
+
+function cleanInlineUrl(url: string): string {
+  try {
+    const u = new URL(url);
+    u.search = '';
+    u.hash = '';
+    return u.href;
+  } catch {
+    return url.split(/[?#]/)[0] ?? url;
+  }
+}
+
+function createActionHandle(
+  site: InlineSite,
+  kind: InlineCaptureKind,
+  target: Element,
+  key: string,
+  mount: (host: HTMLSpanElement) => void,
+): void {
+  const handle = createInlineButton({
+    site,
+    kind,
+    variant: inlineVariantFor(site, kind),
+    target,
+    theme: currentTheme(site),
+    onClick: (h) => triggerInlineCapture(h),
+  });
+  mount(handle.host);
+  registerHandle(handle, key);
+}
+
+function syncActionHandle(
+  site: InlineSite,
+  kind: InlineCaptureKind,
+  target: Element,
+  key: string,
+  mount: (host: HTMLSpanElement) => void,
+  container: Element,
+): void {
+  const theme = currentTheme(site);
+  const existing = targetHandles.get(target);
+  if (existing && existing.kind === kind && existing.host.isConnected) {
+    removeStrayHostsIn(container, existing.host);
+    if (!container.contains(existing.host)) mount(existing.host);
+    resetHandleKey(existing, target, key);
+    existing.setTheme(theme);
+    return;
+  }
+  if (existing) disposeHandle(existing);
+  removeStrayHostsIn(container);
+  createActionHandle(site, kind, target, key, mount);
+}
+
+function scanGithub(): void {
+  const url = currentUrl();
+  const kind = githubPageKind(url);
+  if (!kind) return;
+  if (kind === 'repo') {
+    const bar = document.querySelector(
+      '#repository-container-header .pagehead-actions, ul.pagehead-actions, .pagehead-actions, [data-testid="repo-header-actions"]',
+    );
+    if (!bar) return;
+    syncActionHandle(
+      'github',
+      'github-repo',
+      bar,
+      `github-repo:${cleanInlineUrl(url)}`,
+      (host) => bar.append(host),
+      bar,
+    );
+    return;
+  }
+  const bar =
+    document.querySelector(
+      '.gh-header-actions, #partial-discussion-header .gh-header-actions, [data-testid="issue-header-actions"]',
+    ) ?? document.querySelector('#partial-discussion-header, .gh-header, main');
+  if (!bar) return;
+  syncActionHandle(
+    'github',
+    'github-issue',
+    bar,
+    `github-issue:${cleanInlineUrl(url)}`,
+    (host) => bar.append(host),
+    bar,
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Pinterest（单图悬停收原图，严禁整板批量）                             */
+/* ------------------------------------------------------------------ */
+
+const PINTEREST_CARD_SELECTORS =
+  '[data-testid="pin"], [data-testid="pin-card"], .PinCard, [data-grid-item]';
+
+function isPinterestInlineCard(card: Element, all: Element[]): boolean {
+  if (
+    card.closest(
+      'header, nav, footer, [data-testid="related-pins"], [data-testid*="related" i], [data-testid="pin-closeup"], [data-testid="closeup"]',
+    )
+  ) {
+    return false;
+  }
+  if (all.some((other) => other !== card && card.contains(other))) return false;
+  if (!card.querySelector('a[href*="/pin/"], [data-pin-id]')) return false;
+  return Array.from(card.querySelectorAll('img')).some((img) => {
+    const raw = `${img.getAttribute('src') ?? ''} ${img.getAttribute('data-src') ?? ''} ${img.getAttribute('srcset') ?? ''}`;
+    return /pinimg\.com/i.test(raw) && !/\/avatars?\//i.test(raw) && !/\/75x75/i.test(raw);
+  });
+}
+
+function scanPinterest(): void {
+  const url = currentUrl();
+  const theme = currentTheme('pinterest');
+  const closeup = document.querySelector('[data-testid="pin-closeup"], [data-testid="closeup"]');
+  if (closeup) {
+    const key = `pinterest-pin:${cleanInlineUrl(url)}`;
+    const existing = targetHandles.get(closeup);
+    if (existing && existing.kind === 'pinterest-pin' && existing.host.isConnected) {
+      removeStrayHostsIn(closeup, existing.host);
+      ensureCardRelative(closeup);
+      resetHandleKey(existing, closeup, key);
+      existing.setTheme(theme);
+    } else {
+      if (existing) disposeHandle(existing);
+      removeStrayHostsIn(closeup);
+      createCornerHandle(closeup, 'pinterest', 'pinterest-pin', key);
+    }
+  }
+  const rawCards = Array.from(document.querySelectorAll(PINTEREST_CARD_SELECTORS));
+  for (const card of rawCards) {
+    if (!isPinterestInlineCard(card, rawCards)) continue;
+    const existing = targetHandles.get(card);
+    if (existing && existing.kind === 'pinterest-card' && existing.host.isConnected) {
+      removeStrayHostsIn(card, existing.host);
+      ensureCardRelative(card);
+      const key = cardDomKey(card, url);
+      resetHandleKey(existing, card, key);
+      existing.setTheme(theme);
+      continue;
+    }
+    if (existing) disposeHandle(existing);
+    removeStrayHostsIn(card);
+    createCornerHandle(card, 'pinterest', 'pinterest-card', cardDomKey(card, url));
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* B 站视频页                                                           */
+/* ------------------------------------------------------------------ */
+
+function isBilibiliVideoInlineUrl(url: string): boolean {
+  try {
+    const u = new URL(url);
+    return (
+      /(?:^|\.)bilibili\.com$/i.test(u.hostname) &&
+      /^\/video\/(?:BV[0-9A-Za-z]+|av\d+)/i.test(u.pathname)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function scanBilibili(): void {
+  const url = currentUrl();
+  if (!isBilibiliVideoInlineUrl(url)) return;
+  const bar = document.querySelector(
+    '.video-toolbar-left, .video-toolbar .toolbar-left, #arc_toolbar_report .video-toolbar-left, .video-operations, .video-toolbar, [class*="video-toolbar-left"]',
+  );
+  if (!bar) return;
+  syncActionHandle(
+    'bilibili',
+    'bili-video',
+    bar,
+    `bili-video:${cleanInlineUrl(url)}`,
+    (host) => bar.append(host),
+    bar,
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* 微信公众号文章                                                       */
+/* ------------------------------------------------------------------ */
+
+function scanWechat(): void {
+  const url = currentUrl();
+  if (!isWechatUrl(url)) return;
+  const metaList = document.querySelector('.rich_media_meta_list');
+  const title = document.querySelector(
+    '#activity-name, #js_image_content .rich_media_title, .rich_media_title',
+  );
+  const target = metaList ?? title?.parentElement ?? null;
+  if (!target) return;
+  const mount = (host: HTMLSpanElement): void => {
+    if (metaList) {
+      const publish = metaList.querySelector('#publish_time');
+      if (publish?.parentElement === metaList) metaList.insertBefore(host, publish.nextSibling);
+      else metaList.append(host);
+      return;
+    }
+    if (title?.parentElement) title.parentElement.insertBefore(host, title.nextSibling);
+    else target.append(host);
+  };
+  syncActionHandle(
+    'wechat',
+    'wechat-article',
+    target,
+    `wechat:${cleanInlineUrl(url)}`,
+    mount,
+    target,
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* 知乎专栏与回答                                                       */
+/* ------------------------------------------------------------------ */
+
+function zhihuInlinePageKind(url: string): 'column' | 'answer' | 'question' | null {
+  try {
+    const u = new URL(url);
+    const host = u.hostname.toLowerCase();
+    if (host === 'zhuanlan.zhihu.com') return /^\/p\/\d+/.test(u.pathname) ? 'column' : null;
+    if (host !== 'www.zhihu.com') return null;
+    if (!/^\/question\/\d+/.test(u.pathname)) return null;
+    return /\/answer\/\d+/.test(u.pathname) ? 'answer' : 'question';
+  } catch {
+    return null;
+  }
+}
+
+function zhihuAnswerIdFromUrl(url: string): string | null {
+  const match = url.match(/\/answer\/(\d+)/);
+  return match?.[1] ?? null;
+}
+
+function zhihuAnswerItemId(item: Element): string | null {
+  for (const attr of ['itemid', 'data-answer-id', 'data-aid', 'data-id', 'name', 'id']) {
+    const raw = (item.getAttribute(attr) ?? '').trim();
+    const match = raw.match(/^(?:answer[-_]?)?(\d+)$/i);
+    if (match?.[1]) return match[1];
+  }
+  return null;
+}
+
+function scanZhihu(): void {
+  const url = currentUrl();
+  const kind = zhihuInlinePageKind(url);
+  if (!kind) return;
+  if (kind === 'column') {
+    const header =
+      document.querySelector('.Post-Header, .Post-Main .Post-Header, article .Post-Header') ??
+      document.querySelector('.Post-Main, article');
+    if (!header) return;
+    const mount = (host: HTMLSpanElement): void => {
+      const author = header.querySelector('.Post-Author');
+      if (author) author.append(host);
+      else header.append(host);
+    };
+    syncActionHandle(
+      'zhihu',
+      'zhihu-article',
+      header,
+      `zhihu-column:${cleanInlineUrl(url)}`,
+      mount,
+      header,
+    );
+    return;
+  }
+  const answerId = kind === 'answer' ? zhihuAnswerIdFromUrl(url) : null;
+  const rawItems = Array.from(
+    document.querySelectorAll('.List-item.AnswerItem, .AnswerItem, [itemid]'),
+  ).filter((item) => {
+    if (
+      item.closest(
+        '.QuestionRichText, .Comments-container, .Comment, .Recommendations, .Recommendation, .Question-sideColumn, .Pc-feedAd',
+      )
+    ) {
+      return false;
+    }
+    return Boolean(item.querySelector('.RichText'));
+  });
+  const items = rawItems.filter(
+    (item) =>
+      !rawItems.some(
+        (other) =>
+          other !== item &&
+          other.contains(item) &&
+          other.matches('.List-item.AnswerItem, .AnswerItem'),
+      ),
+  );
+  for (const item of items) {
+    const itemId = zhihuAnswerItemId(item);
+    if (answerId && itemId !== answerId && (itemId !== null || items.length > 1)) continue;
+    const actionBar = item.querySelector('.ContentItem-actions, .RichContent-actions');
+    const mount = (host: HTMLSpanElement): void => {
+      if (actionBar) {
+        actionBar.append(host);
+        return;
+      }
+      const author = item.querySelector('.AuthorInfo');
+      if (author?.parentElement) author.parentElement.insertBefore(host, author.nextSibling);
+      else item.append(host);
+    };
+    syncActionHandle(
+      'zhihu',
+      'zhihu-article',
+      item,
+      `zhihu-answer:${itemId ?? cleanInlineUrl(url)}`,
+      mount,
+      item,
+    );
+  }
+}
+
+/* ------------------------------------------------------------------ */
 /* 扫描 / 安装生命周期                                                   */
 /* ------------------------------------------------------------------ */
 
@@ -966,7 +1336,12 @@ function scanNow(): void {
   pruneHandles();
   if (site === 'x') scanX();
   else if (site === 'unsplash') scanUnsplash();
-  else scanXhs();
+  else if (site === 'xiaohongshu') scanXhs();
+  else if (site === 'github') scanGithub();
+  else if (site === 'pinterest') scanPinterest();
+  else if (site === 'bilibili') scanBilibili();
+  else if (site === 'wechat') scanWechat();
+  else scanZhihu();
 }
 
 /** 立即同步扫描（供测试/设置变更/SPA 地址切换时调用，不等待 rAF）。 */

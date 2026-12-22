@@ -18,6 +18,7 @@ pub mod inspector;
 pub mod media_notes;
 pub mod media_notes_panel;
 pub mod menu;
+pub mod migration;
 pub mod metrics;
 pub mod notifications;
 pub mod obsidian_picker;

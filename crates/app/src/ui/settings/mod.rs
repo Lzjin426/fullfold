@@ -31,6 +31,7 @@ pub(crate) enum SettingsTab {
     Reader,
     Extension,
     Storage,
+    Migration,
     Connections,
     Agent,
     Advanced,
@@ -50,6 +51,7 @@ pub(crate) fn settings_tab(name: &str) -> Option<SettingsTab> {
         "advanced" | "adv" => Some(SettingsTab::Advanced),
         "guide" | "help" | "usage" => Some(SettingsTab::Guide),
         "storage" | "data" => Some(SettingsTab::Storage),
+        "migration" | "migrate" | "export" | "import" => Some(SettingsTab::Migration),
         "feedback" | "opinion" | "report" => Some(SettingsTab::Feedback),
         "about" | "update" | "updates" => Some(SettingsTab::About),
         _ => None,
@@ -64,6 +66,7 @@ impl SettingsTab {
             SettingsTab::Reader => crate::i18n::t("阅读器"),
             SettingsTab::Extension => crate::i18n::t("浏览器插件"),
             SettingsTab::Storage => crate::i18n::t("存储与数据"),
+            SettingsTab::Migration => crate::i18n::t("图库迁移与导出"),
             SettingsTab::Connections => crate::i18n::t("连接"),
             SettingsTab::Agent => "Agent",
             SettingsTab::Advanced => crate::i18n::t("高级"),
@@ -80,6 +83,7 @@ impl SettingsTab {
             SettingsTab::Reader => IconName::BookOpen,
             SettingsTab::Extension => IconName::Globe,
             SettingsTab::Storage => IconName::HardDrive,
+            SettingsTab::Migration => IconName::FolderInput,
             SettingsTab::Connections => IconName::Link,
             SettingsTab::Agent => IconName::Terminal,
             SettingsTab::Advanced => IconName::Wrench,
@@ -100,12 +104,13 @@ pub(crate) fn settings_height(viewport_h: f32) -> f32 {
     (viewport_h - 72.).clamp(280., SETTINGS_MODAL_MAX_H)
 }
 
-const SETTINGS_TABS: [SettingsTab; 11] = [
+const SETTINGS_TABS: [SettingsTab; 12] = [
     SettingsTab::General,
     SettingsTab::Shortcuts,
     SettingsTab::Reader,
     SettingsTab::Extension,
     SettingsTab::Storage,
+    SettingsTab::Migration,
     SettingsTab::Connections,
     SettingsTab::Agent,
     SettingsTab::Advanced,
@@ -229,8 +234,9 @@ mod video_manager;
 mod video_manager_confirm;
 
 pub(crate) use rows::{
-    CONTROL_H, CONTROL_RADIUS, SettingsButtonKind, button_shell, group_surface, ink_switch,
-    neutral_seg, neutral_seg_option,
+    CONTROL_H, CONTROL_RADIUS, SECTION_GAP, SettingsButtonKind, button_shell, group_surface,
+    ink_switch, muted_note, neutral_seg, neutral_seg_option, row_info, section, setting_row,
+    small_button,
 };
 pub(crate) use style::SettingsStyle;
 
@@ -365,10 +371,12 @@ mod tests {
         assert_eq!(SETTINGS_TABS[0], SettingsTab::General);
         assert_eq!(SETTINGS_TABS[1], SettingsTab::Shortcuts);
         assert_eq!(SETTINGS_TABS[2], SettingsTab::Reader);
+        assert_eq!(SETTINGS_TABS[5], SettingsTab::Migration);
         assert_eq!(
-            SETTINGS_TABS[5..7],
+            SETTINGS_TABS[6..8],
             [SettingsTab::Connections, SettingsTab::Agent]
         );
+        assert_eq!(SettingsTab::Migration.label(), "图库迁移与导出");
         for (i, tab) in SETTINGS_TABS.iter().enumerate() {
             assert!(!SETTINGS_TABS[..i].contains(tab));
         }

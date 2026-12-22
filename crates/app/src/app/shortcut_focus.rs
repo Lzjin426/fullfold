@@ -27,6 +27,7 @@ impl AppView {
             crate::app::key_scope::KeyScope::TextEntry(_)
                 | crate::app::key_scope::KeyScope::Overlay(_)
         ) || self.window_controls.settings_tab.is_some()
+            || self.migration.open
             || self.video.close_guard_open
             || self.video.lightbox.is_some()
             || self.welcome.is_some()

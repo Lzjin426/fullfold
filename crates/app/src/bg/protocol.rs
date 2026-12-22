@@ -684,6 +684,8 @@ pub enum Job {
         generation: u64,
     },
     Rescan,
+    /// 图库迁移 / 整库导出任务（详情见 `MigrationJob`）。
+    Migration(MigrationJob),
 }
 
 /// 阅读器视频条目的可播放状态（`ArticleFull` 附带，界面据此决定显示播放器还是下载按钮）。

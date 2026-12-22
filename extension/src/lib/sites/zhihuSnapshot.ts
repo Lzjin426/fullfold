@@ -51,6 +51,7 @@ const ZHIHU_SNAPSHOT_EXTRA_CSS = `
 .fullfold-snapshot .QuestionHeader-title{font-size:24px;line-height:1.4;font-weight:700;margin:0 0 10px}
 .fullfold-snapshot .QuestionRichText{font-size:15px;line-height:1.75;color:var(--ff-muted);margin:0 0 8px}
 .fullfold-snapshot .Post-Title{font-size:24px;line-height:1.4;font-weight:700;margin:0 0 12px}
+.fullfold-snapshot .fullfold-zhihu-meta{margin:0 0 14px;font-size:13px;color:var(--ff-muted)}
 .fullfold-snapshot .AnswerItem{padding:18px 0;border-top:1px solid var(--ff-border)}
 .fullfold-snapshot .AnswerItem:first-of-type{border-top:0;padding-top:0}
 .fullfold-snapshot .AuthorInfo{display:flex;align-items:baseline;gap:10px;margin:0 0 8px}
@@ -111,12 +112,20 @@ export function buildZhihuSnapshotDocument(
   }
   if (blocks.length === 0) return null;
 
+  const metaParts: string[] = [];
+  if (content.columnName) metaParts.push(`专栏：${content.columnName}`);
+  if (content.topics.length > 0) metaParts.push(`话题：${content.topics.join('、')}`);
+  const metaHtml =
+    metaParts.length > 0
+      ? `<p class="fullfold-zhihu-meta">${escapeSnapshotHtml(metaParts.join(' · '))}</p>`
+      : '';
+
   const bodyInner =
     content.kind === 'column'
       ? `<article class="Post">${
           content.title ? `<h1 class="Post-Title">${escapeSnapshotHtml(content.title)}</h1>` : ''
-        }${blocks.join('')}</article>`
-      : blocks.join('');
+        }${metaHtml}${blocks.join('')}</article>`
+      : `${metaHtml}${blocks.join('')}`;
 
   const bodyHtml = buildSnapshotShell({
     site: t('知乎'),

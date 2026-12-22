@@ -42,6 +42,8 @@ use crate::util::{
 
 mod adopt_image;
 mod clip_images;
+mod export;
+mod migration;
 
 pub(crate) struct WriteTxn<'a> {
     disk: LibraryTxn<'a>,
@@ -1082,6 +1084,62 @@ impl Backend for Fullfold {
         progress: &mut dyn FnMut(ImportProgress),
     ) -> Result<ImportReport> {
         self.import_inner(sources, Some(cancel), progress)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn scan_folder_import(
+        &self,
+        source_root: &Path,
+        cancel: &std::sync::atomic::AtomicBool,
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<crate::folder_import::FolderScan> {
+        Fullfold::scan_folder_import(self, source_root, cancel, progress)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn scan_eagle_import(
+        &self,
+        library_root: &Path,
+        cancel: &std::sync::atomic::AtomicBool,
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<crate::folder_import::EagleScan> {
+        Fullfold::scan_eagle_import(self, library_root, cancel, progress)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn import_folder_tree(
+        &self,
+        options: &crate::folder_import::FolderImportOptions,
+        cancel: &std::sync::atomic::AtomicBool,
+        progress: &mut dyn FnMut(crate::folder_import::MigrationProgress),
+    ) -> Result<crate::folder_import::MigrationReport> {
+        Fullfold::import_folder_tree(self, options, cancel, progress)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn import_eagle_library(
+        &self,
+        options: &crate::folder_import::EagleImportOptions,
+        cancel: &std::sync::atomic::AtomicBool,
+        progress: &mut dyn FnMut(crate::folder_import::MigrationProgress),
+    ) -> Result<crate::folder_import::MigrationReport> {
+        Fullfold::import_eagle_library(self, options, cancel, progress)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn scan_library_export(&self, dest: &Path, markdown: bool) -> Result<crate::library_export::ExportScan> {
+        Fullfold::scan_library_export(self, dest, markdown)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn export_library(
+        &self,
+        dest: &Path,
+        options: &crate::library_export::LibraryExportOptions,
+        cancel: &std::sync::atomic::AtomicBool,
+        progress: &mut dyn FnMut(crate::folder_import::MigrationProgress),
+    ) -> Result<crate::library_export::LibraryExportReport> {
+        Fullfold::export_library(self, dest, options, cancel, progress)
     }
 
     fn cache_usage(&self) -> Result<CacheUsage> {
@@ -2787,6 +2845,8 @@ impl Fullfold {
             template: None,
             is_live_photo: false,
             live_photo_video: None,
+            updated_at: None,
+            rev: 0,
             extra: Default::default(),
         };
         let mut moved = false;
@@ -3113,6 +3173,8 @@ impl Fullfold {
             template: None,
             is_live_photo: false,
             live_photo_video: None,
+            updated_at: None,
+            rev: 0,
             extra: Default::default(),
         };
 
@@ -3359,6 +3421,8 @@ impl Fullfold {
             is_live_photo: live_video.is_some(),
             live_photo_video: live_video
                 .map(|live| crate::live_photo::live_video_rel(&live.ext)),
+            updated_at: None,
+            rev: 0,
             extra: Default::default(),
         };
 
@@ -4281,6 +4345,8 @@ impl Fullfold {
                 template,
                 is_live_photo: false,
                 live_photo_video: None,
+                updated_at: None,
+                rev: 0,
                 extra: Default::default(),
             };
 
@@ -5021,7 +5087,7 @@ fn quiet_image_export_meta(
     (widths, dims)
 }
 
-fn format_ext(format: ImageFormat) -> Option<&'static str> {
+pub(crate) fn format_ext(format: ImageFormat) -> Option<&'static str> {
     match format {
         ImageFormat::Jpeg => Some("jpg"),
         ImageFormat::Png => Some("png"),
@@ -5034,14 +5100,14 @@ fn format_ext(format: ImageFormat) -> Option<&'static str> {
     }
 }
 
-fn is_supported_ext(ext: &str) -> bool {
+pub(crate) fn is_supported_ext(ext: &str) -> bool {
     matches!(
         ext.to_lowercase().as_str(),
         "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "ico" | "svg"
     )
 }
 
-fn is_known_unsupported(ext: &str) -> bool {
+pub(crate) fn is_known_unsupported(ext: &str) -> bool {
     matches!(
         ext.to_lowercase().as_str(),
         "heic"
@@ -5096,7 +5162,7 @@ fn collect_dir(dir: &Path, work: &mut Vec<Work>, failed: &mut Vec<(String, Strin
     }
 }
 
-fn title_from(filename: &str, fallback: &str) -> String {
+pub(crate) fn title_from(filename: &str, fallback: &str) -> String {
     let stem = Path::new(filename)
         .file_stem()
         .and_then(|stem| stem.to_str())
@@ -5106,7 +5172,7 @@ fn title_from(filename: &str, fallback: &str) -> String {
     stem.to_string()
 }
 
-fn set_mtime(path: &Path, mtime_ms: i64) {
+pub(crate) fn set_mtime(path: &Path, mtime_ms: i64) {
     let Ok(file) = fs::OpenOptions::new().write(true).open(path) else {
         return;
     };

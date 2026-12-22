@@ -150,7 +150,7 @@ pub(crate) fn status_dot_label(s: &SettingsStyle, label: impl Into<String>, ok: 
 }
 
 /// 设置分组：次文字标题 + 卡片面块；组内各行以极淡 1px 线隔开，行内左右留白由卡片统一提供。
-pub(super) fn section(label: &str, s: &SettingsStyle, rows: Vec<Div>) -> Div {
+pub(crate) fn section(label: &str, s: &SettingsStyle, rows: Vec<Div>) -> Div {
     v_flex().gap(px(5.)).child(group_label(label, s)).child(group_rows(s, rows))
 }
 

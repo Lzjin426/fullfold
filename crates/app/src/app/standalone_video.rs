@@ -59,6 +59,7 @@ impl AppView {
             is_video: true,
             welcome: self.welcome.is_some(),
             settings: self.window_controls.settings_tab.is_some(),
+            migration_dialog: self.migration.open,
             quiet_dialog: self.quiet_integration.quiet_dialog.is_some(),
             dialog: self.modal.dialog.is_some() || self.video.close_guard_open,
             overlay: false,

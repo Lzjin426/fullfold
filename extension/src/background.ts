@@ -1226,7 +1226,17 @@ async function handleInlineCaptureMessage(
       ? t('已保存推文')
       : site === 'unsplash'
         ? t('已保存 Unsplash 作品')
-        : t('已保存小红书笔记');
+        : site === 'xiaohongshu'
+          ? t('已保存小红书笔记')
+          : site === 'github'
+            ? t('已保存 GitHub 页面')
+            : site === 'pinterest'
+              ? t('已保存 Pinterest 图片')
+              : site === 'bilibili'
+                ? t('已保存 B 站视频')
+                : site === 'wechat'
+                  ? t('已保存公众号文章')
+                  : t('已保存知乎内容');
   const task: ArticleSaveTask = {
     taskId: `inline-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     kind: 'article',
