@@ -30,6 +30,7 @@ pub use capture_identity::*;
 pub use protocol::*;
 pub use protocol_msgs::TrashReview;
 mod library_ops;
+mod library_style_ops;
 mod trash_ops;
 mod patch_tag_batch;
 pub(crate) mod media_notes_ops;
