@@ -31,9 +31,13 @@ pub(crate) enum CaptureError {
     Wait(io::Error),
 }
 
+/// 供需要跨模块构造并交给 [`run_command_capture`] 的调用方使用的命令类型别名。
+#[cfg(not(target_family = "wasm"))]
+pub(crate) type ProcessCommand = Command;
+
 /// 创建已配置好平台默认标志（Windows 下自动 `CREATE_NO_WINDOW`）的 `Command`。
 #[cfg(not(target_family = "wasm"))]
-pub(crate) fn new_command(program: impl AsRef<OsStr>) -> Command {
+pub(crate) fn new_command(program: impl AsRef<OsStr>) -> ProcessCommand {
     #[allow(unused_mut)]
     let mut cmd = Command::new(program);
     #[cfg(target_os = "windows")]

@@ -32,7 +32,7 @@ fn write_mock_cli(dir: &Path) -> PathBuf {
         let src = dir.join("mock_cli.rs");
         fs::write(
             &src,
-            "fn main() {\n    println!(\"{{\\\"ok\\\":true,\\\"library\\\":{{\\\"path\\\":\\\"C:/temp/test-lib\\\",\\\"name\\\":\\\"Test\\\",\\\"id\\\":\\\"lib_test\\\"}}}}\");\n}\n",
+            "fn main() {\n    println!(\"{{\\\"ok\\\":true,\\\"library\\\":{{\\\"path\\\":\\\"C:/Users/alice/Documents/Fullfold\\\",\\\"name\\\":\\\"Test\\\",\\\"id\\\":\\\"lib_test\\\"}}}}\");\n}\n",
         )
         .unwrap();
         let status = std::process::Command::new("rustc")
@@ -55,7 +55,7 @@ fn write_mock_cli(dir: &Path) -> PathBuf {
         let path = dir.join("fullfold-cli");
         fs::write(
             &path,
-            "#!/bin/sh\necho '{\"ok\":true,\"library\":{\"path\":\"/tmp/test-lib\",\"name\":\"Test\",\"id\":\"lib_test\"}}'\n",
+            "#!/bin/sh\necho '{\"ok\":true,\"library\":{\"path\":\"/Users/alice/Documents/Fullfold\",\"name\":\"Test\",\"id\":\"lib_test\"}}'\n",
         )
         .unwrap();
         let mut perms = fs::metadata(&path).unwrap().permissions();
@@ -337,10 +337,10 @@ fn link_dir(target: &Path, link: &Path) {
 
 #[cfg(windows)]
 fn mock_library_path() -> &'static str {
-    "C:/temp/test-lib"
+    "C:/Users/alice/Documents/Fullfold"
 }
 
 #[cfg(unix)]
 fn mock_library_path() -> &'static str {
-    "/tmp/test-lib"
+    "/Users/alice/Documents/Fullfold"
 }
