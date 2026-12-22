@@ -163,6 +163,8 @@ pub(crate) struct NavFilterState {
     pub(crate) quick_jump: Option<ui::quick_jump::QuickJumpOverlay>,
     /// ⌘J「最近去过」：按图库维度持久化，最多 5 条。
     pub(crate) quick_jump_recents: state::quick_jump::QuickJumpRecents,
+    /// ⌘J 全作用域目的地缓存（Gallery + Clips），随统计刷新同步更新。
+    pub(crate) quick_jump_destinations: state::quick_jump::QuickJumpDestinationState,
 }
 
 impl NavFilterState {
@@ -190,6 +192,7 @@ impl NavFilterState {
         self.search_panel = None;
         // 换库：旧库浮层关闭；最近去过按库隔离保存在 recents 映射中。
         self.quick_jump = None;
+        self.quick_jump_destinations.reset();
         self.pending_panel_open = None;
         self.pending_panel_find = None;
         self.pending_panel_highlight = None;

@@ -206,7 +206,9 @@ impl Worker {
             job @ Job::Counts(..) => self.run_library_ops(job),
             job @ Job::ApplePhotosImportedIds { .. } => self.run_library_ops(job),
             job @ Job::Tags(..) => self.run_library_ops(job),
-            job @ (Job::Folders(..) | Job::GalleryDestinations { .. }) => self.run_library_ops(job),
+            job @ (Job::Folders(..)
+            | Job::GalleryDestinations { .. }
+            | Job::QuickJumpDestinations { .. }) => self.run_library_ops(job),
             job @ Job::Item { .. } => self.run_library_ops(job),
             job @ Job::SearchPreviewDetail { .. } => self.run_library_ops(job),
             job @ Job::Items(..) => self.run_library_ops(job),

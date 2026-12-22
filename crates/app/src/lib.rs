@@ -456,6 +456,7 @@ impl AppView {
             | Msg::Counts(..)
             | Msg::Tags(..)
             | Msg::Folders(..)
+            | Msg::QuickJumpDestinations { .. }
             | Msg::Item { .. }
             | Msg::SearchPreviewDetail { .. }
             | Msg::ArticleMeta { .. }

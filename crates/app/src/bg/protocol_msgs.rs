@@ -41,6 +41,11 @@ pub enum Msg {
     Tags(std::result::Result<Vec<TagCount>, String>),
     Folders(std::result::Result<Vec<Folder>, String>),
     GalleryDestinations { stamp: String, request_id: u64, result: std::result::Result<Vec<Folder>, String> },
+    QuickJumpDestinations {
+        library_stamp: String,
+        request_id: u64,
+        result: std::result::Result<crate::state::quick_jump::JumpDestinations, String>,
+    },
     /// 新建文件夹成功回包：携带真实 `Folder`（含 id）与所属库路径，供安全撤回使用。
     FolderCreated {
         library_root: PathBuf,

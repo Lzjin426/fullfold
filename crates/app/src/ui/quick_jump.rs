@@ -61,7 +61,7 @@ fn target_icon(target: &JumpTarget, selected: bool, p: &Palette, app_folders: &[
         p.accent
     } else {
         match target {
-            JumpTarget::Folder(id) => crate::folder_tint_for(app_folders, id),
+            JumpTarget::Folder { id, .. } => crate::folder_tint_for(app_folders, id),
             _ => p.text_secondary,
         }
     };
@@ -69,8 +69,8 @@ fn target_icon(target: &JumpTarget, selected: bool, p: &Palette, app_folders: &[
         JumpTarget::Inbox => IconName::Inbox,
         JumpTarget::All => IconName::BookOpen,
         JumpTarget::Archived => IconName::Archive,
-        JumpTarget::Folder(_) => IconName::Folder,
-        JumpTarget::Tag(_) => IconName::Tag,
+        JumpTarget::Folder { .. } => IconName::Folder,
+        JumpTarget::Tag { .. } => IconName::Tag,
         JumpTarget::Repo(_) => IconName::Globe,
         JumpTarget::Space(AppSpace::Gallery) => IconName::Images,
         JumpTarget::Space(AppSpace::Clips) => IconName::Image,
@@ -263,7 +263,7 @@ impl AppView {
             .child(sep(&p))
             .child(footer);
 
-        let scrim = crate::ui::shared::modal_shell::scrim_alpha(p.is_dark) * 0.7;
+        let scrim = crate::ui::shared::modal_shell::scrim_alpha(p.is_dark);
         let overlay = crate::ui::shared::modal_shell::frame()
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .on_mouse_down(

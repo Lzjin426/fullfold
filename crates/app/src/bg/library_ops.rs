@@ -94,6 +94,13 @@ impl Worker {
                     .and_then(|b| b.folders_for(Some(ScopeFilter::Gallery)).map_err(err));
                 let _ = self.tx.send(Msg::GalleryDestinations { stamp, request_id, result });
             }
+            Job::QuickJumpDestinations { library_stamp, request_id } => {
+                let result = self.backend.as_ref()
+                    .filter(|b| backend_library_stamp(b) == library_stamp)
+                    .ok_or_else(|| crate::i18n::t("资料库已切换").to_string())
+                    .and_then(|b| crate::state::quick_jump::collect_jump_destinations(b.as_ref()));
+                let _ = self.tx.send(Msg::QuickJumpDestinations { library_stamp, request_id, result });
+            }
             Job::Folders(scope) => {
                 let r = match &self.backend {
                     Some(b) => b.folders_for(scope).map_err(err),

@@ -61,6 +61,12 @@ impl AppSpace {
             AppSpace::Gallery => ScopeFilter::Gallery,
         }
     }
+    pub fn from_scope(scope: ScopeFilter) -> Self {
+        match scope {
+            ScopeFilter::Clips => AppSpace::Clips,
+            ScopeFilter::Gallery => AppSpace::Gallery,
+        }
+    }
 }
 
 /// 落盘失败后的补偿任务：改色是唯一先改 UI 再写盘的操作，失败时必须重拉文件夹校正乐观值。

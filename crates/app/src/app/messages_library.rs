@@ -362,8 +362,20 @@ impl AppView {
                     }
                 }
             }
-            Msg::Counts(Ok(c)) => {
-                let inbox = c.inbox;
+            Msg::QuickJumpDestinations {
+                library_stamp,
+                request_id,
+                result,
+            } => {
+                if self
+                    .navigation
+                    .quick_jump_destinations
+                    .accept(&library_stamp, request_id, result)
+                {
+                    cx.notify();
+                }
+            }
+            Msg::Counts(Ok(c)) => {                let inbox = c.inbox;
                 self.collection.counts = c;
                 if let Ok(mut st) = self.bridge_status.lock() {
                     st.inbox = inbox;

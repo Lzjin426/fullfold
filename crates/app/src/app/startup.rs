@@ -235,6 +235,7 @@ impl AppView {
             pending_panel_open: None, pending_panel_find: None, pending_panel_highlight: None,
             panel_recents: Vec::new(), panel_recent_opened: Vec::new(), panel_move_pending: None, last_search_return: None,
             quick_jump: None, quick_jump_recents: state::quick_jump::load_persisted(),
+            quick_jump_destinations: state::quick_jump::QuickJumpDestinationState::default(),
             },
             external_search: state::external_search::ExternalSearchState::default(),
             collection: state::collection::CollectionState {

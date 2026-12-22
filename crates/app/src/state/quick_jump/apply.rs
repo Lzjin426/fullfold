@@ -1,7 +1,6 @@
 //! ⌘J 目的地 → 工作区视图的纯函数解析：只计算最终空间 / 导航 / 条件，
 //! 不持有也不修改选中条目、历史撤销栈或任何图库数据。
 
-use crate::api::Folder;
 use crate::state::navigation::{AppSpace, Conditions, NavSel, resolve_nav_target};
 
 use super::catalog::JumpTarget;
@@ -15,67 +14,68 @@ pub(crate) struct JumpResolution {
 }
 
 /// 解析跳转目标：
-/// - 文件夹与外部仓库属于图像空间，从剪藏模式跳转会切换到图像空间并清空旧筛选；
-/// - 标签作为独立筛选视图激活（清空旧条件后只保留该标签）；
+/// - 文件夹与标签落地到目的地自身所属空间（跨空间时清空旧筛选），不依赖当前空间目录校验；
+/// - 外部仓库固定属于图像空间，跨空间时清空旧筛选；
 /// - 核心视图沿用侧栏语义保留已有条件；
 /// - 模式切换只改空间并清空旧筛选。
-/// 目标在当前文件夹集合中失效时返回 `None`（目录已回收该目标时不会误跳）。
 pub(crate) fn resolve_jump_view(
     target: &JumpTarget,
     current_space: AppSpace,
     current_conds: &Conditions,
-    folders: &[Folder],
 ) -> Option<JumpResolution> {
-    let mut conds = current_conds.clone();
     match target {
         JumpTarget::Inbox => Some(JumpResolution {
             space: current_space,
-            nav: resolve_nav_target(NavSel::Inbox, &mut conds),
-            conds,
+            nav: NavSel::Inbox,
+            conds: current_conds.clone(),
         }),
         JumpTarget::All => Some(JumpResolution {
             space: current_space,
-            nav: resolve_nav_target(NavSel::All, &mut conds),
-            conds,
+            nav: NavSel::All,
+            conds: current_conds.clone(),
         }),
         JumpTarget::Archived => Some(JumpResolution {
             space: current_space,
-            nav: resolve_nav_target(NavSel::Archived, &mut conds),
-            conds,
+            nav: NavSel::Archived,
+            conds: current_conds.clone(),
         }),
-        JumpTarget::Folder(id) => {
-            if !folders.iter().any(|folder| &folder.id == id) {
+        JumpTarget::Folder { id, space } => {
+            if id.trim().is_empty() {
                 return None;
             }
-            if current_space != AppSpace::Gallery {
-                conds = Conditions::default();
-            }
+            let mut conds = if *space == current_space {
+                current_conds.clone()
+            } else {
+                Conditions::default()
+            };
             let nav = resolve_nav_target(NavSel::Folder(id.clone()), &mut conds);
             Some(JumpResolution {
-                space: AppSpace::Gallery,
+                space: *space,
                 nav,
                 conds,
             })
         }
-        JumpTarget::Tag(name) => {
+        JumpTarget::Tag { name, space } => {
             if name.trim().is_empty() {
                 return None;
             }
             let mut conds = Conditions::default();
             conds.tags.push(name.clone());
             Some(JumpResolution {
-                space: current_space,
+                space: *space,
                 nav: NavSel::All,
                 conds,
             })
         }
         JumpTarget::Repo(id) => {
-            if id.is_empty() {
+            if id.trim().is_empty() {
                 return None;
             }
-            if current_space != AppSpace::Gallery {
-                conds = Conditions::default();
-            }
+            let conds = if current_space == AppSpace::Gallery {
+                current_conds.clone()
+            } else {
+                Conditions::default()
+            };
             Some(JumpResolution {
                 space: AppSpace::Gallery,
                 nav: NavSel::QuietRepo(id.clone()),
@@ -91,5 +91,29 @@ pub(crate) fn resolve_jump_view(
                 Conditions::default()
             },
         }),
+    }
+}
+
+/// 工作区跳转落地的共享生产状态机：AppView 与回归测试通过同一入口推进
+/// 空间 / 导航 / 条件，避免测试自写替代实现或各分支语义漂移。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct JumpWorkspaceState {
+    pub space: AppSpace,
+    pub nav: NavSel,
+    pub conds: Conditions,
+}
+
+impl JumpWorkspaceState {
+    pub(crate) fn new(space: AppSpace, nav: NavSel, conds: Conditions) -> Self {
+        Self { space, nav, conds }
+    }
+
+    /// 解析并落地一个目的地；目标无效时返回 `None` 且不改状态。
+    pub(crate) fn apply(&mut self, target: &JumpTarget) -> Option<JumpResolution> {
+        let resolution = resolve_jump_view(target, self.space, &self.conds)?;
+        self.space = resolution.space;
+        self.nav = resolution.nav.clone();
+        self.conds = resolution.conds.clone();
+        Some(resolution)
     }
 }

@@ -2,11 +2,29 @@
 
 use crate::keymap::{self, Chord, KeyMods};
 use crate::state::quick_jump::{
-    JumpCatalog, JumpRepo, JumpSources, JumpTarget, QuickJumpController, QuickJumpRecents,
-    resolve_jump_view,
+    JumpCatalog, JumpDestinations, JumpRepo, JumpTarget, JumpWorkspaceState, QuickJumpController,
+    QuickJumpRecents,
 };
 use crate::ui::quick_jump::{QuickJumpOverlay, quick_jump_layout};
 use crate::*;
+
+/// ⌘J 全作用域目录构建（AppView 与回归测试共用同一生产入口）。
+pub(crate) fn build_quick_jump_catalog(
+    destinations: &JumpDestinations,
+    repos: &[JumpRepo],
+) -> JumpCatalog {
+    JumpCatalog::from_destinations(destinations, repos)
+}
+
+/// 最近去过的库键：优先使用稳定库 id，避免路径大小写/别名拆裂；旧数据/空 id 才退回路径。
+pub(crate) fn quick_jump_library_key_for(lib: &LibraryInfo) -> String {
+    let id = lib.id.trim();
+    if id.is_empty() {
+        lib.root.to_string_lossy().into_owned()
+    } else {
+        id.to_string()
+    }
+}
 
 /// 全局快捷跳转快捷键判定结果（纯逻辑，供捕获层与回归测试共用）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,11 +70,13 @@ impl AppView {
     fn quick_jump_library_key(&self) -> String {
         self.lib
             .as_ref()
-            .map(|lib| lib.root.to_string_lossy().into_owned())
+            .map(quick_jump_library_key_for)
             .unwrap_or_default()
     }
 
-    fn build_quick_jump_catalog(&self) -> JumpCatalog {
+    /// 打开浮层时构建全作用域目录：优先使用后台缓存的两空间目录，
+    /// 缓存未就绪时才回退到当前空间的实时内存状态。
+    fn build_quick_jump_catalog_from_state(&self) -> JumpCatalog {
         let mut tags: Vec<String> = self
             .collection
             .tags
@@ -71,6 +91,18 @@ impl AppView {
                 .map(|tag| tag.name.clone())
                 .collect();
         }
+        let destinations = self
+            .lib
+            .as_ref()
+            .and_then(|lib| {
+                self.navigation
+                    .quick_jump_destinations
+                    .for_library(&crate::bg::library_stamp(lib))
+            })
+            .cloned()
+            .unwrap_or_else(|| {
+                JumpDestinations::live_only(self.space, &self.collection.folders, &tags)
+            });
         let repos: Vec<JumpRepo> = self
             .quiet
             .repos
@@ -113,11 +145,7 @@ impl AppView {
                 }
             })
             .collect();
-        JumpCatalog::build(&JumpSources {
-            folders: &self.collection.folders,
-            tags: &tags,
-            repos: &repos,
-        })
+        build_quick_jump_catalog(&destinations, &repos)
     }
 
     pub(crate) fn save_quick_jump_recents(&self) {
@@ -138,7 +166,7 @@ impl AppView {
         if self.navigation.quick_jump.is_some() || self.video.close_guard_open {
             return;
         }
-        let catalog = self.build_quick_jump_catalog();
+        let catalog = self.build_quick_jump_catalog_from_state();
         let library_key = self.quick_jump_library_key();
         if !library_key.is_empty() {
             let pruned = self
@@ -318,38 +346,26 @@ impl AppView {
     }
 
     /// 落地一个目的地：只切空间 / 导航 / 筛选，不修改任何选中条目或图库数据。
+    /// 与纯状态机 `JumpWorkspaceState` 共用同一落地结果，避免各目标分支另算语义。
     fn apply_quick_jump_target(
         &mut self,
         target: &JumpTarget,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(resolution) = resolve_jump_view(
-            target,
+        let mut workspace = JumpWorkspaceState::new(
             self.space,
-            &self.navigation.conds,
-            &self.collection.folders,
-        ) else {
+            self.navigation.nav.clone(),
+            self.navigation.conds.clone(),
+        );
+        let Some(resolution) = workspace.apply(target) else {
             return false;
         };
         if resolution.space != self.space {
             self.set_space(resolution.space, window, cx);
         }
-        match target {
-            JumpTarget::Inbox => self.set_nav(NavSel::Inbox, window, cx),
-            JumpTarget::All => self.set_nav(NavSel::All, window, cx),
-            JumpTarget::Archived => self.set_nav(NavSel::Archived, window, cx),
-            JumpTarget::Folder(id) => {
-                self.set_nav(NavSel::Folder(id.clone()), window, cx);
-            }
-            JumpTarget::Tag(name) => {
-                // 目的地标签必须激活而不是把已选标签反向关掉。
-                self.navigation.conds = Conditions::default();
-                self.set_nav(NavSel::Tag(name.clone()), window, cx);
-            }
-            JumpTarget::Repo(id) => self.set_nav(NavSel::QuietRepo(id.clone()), window, cx),
-            JumpTarget::Space(_) => {}
-        }
+        self.navigation.conds = resolution.conds.clone();
+        self.set_nav(resolution.nav, window, cx);
         true
     }
 }

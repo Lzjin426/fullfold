@@ -3,13 +3,17 @@
 
 mod apply;
 mod catalog;
+mod destinations;
 mod pinyin;
 mod recents;
 mod session;
 
-pub(crate) use apply::resolve_jump_view;
-#[allow(unused_imports)]
+pub(crate) use apply::{JumpResolution, JumpWorkspaceState, resolve_jump_view};
 pub(crate) use catalog::{JumpCatalog, JumpKind, JumpRepo, JumpSources, JumpTarget};
+pub(crate) use destinations::{
+    JumpDestinations, QuickJumpDestinationState, ScopeFolder, ScopeTag,
+    collect_jump_destinations,
+};
 pub(crate) use recents::{QuickJumpRecents, load_persisted};
 #[allow(unused_imports)]
 pub(crate) use session::{
