@@ -31,8 +31,8 @@ pub enum EmptyStateSize {
 /// 图示类型。全部用 GPUI 几何块或单色图标绘制，颜色取主题柔灰。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EmptyGlyph {
-    /// 微缩卡片线框（首次空库）
-    MiniCards,
+    /// 图片（首次空库）
+    Images,
     /// 打开的书本线稿（剪藏空库）
     BookOpen,
     /// 柔灰勾选（收件箱清空）
@@ -157,7 +157,7 @@ impl EmptyStateSpec {
                     if clips {
                         EmptyGlyph::BookOpen
                     } else {
-                        EmptyGlyph::MiniCards
+                        EmptyGlyph::Images
                     },
                     crate::i18n::tf("还没有{kind_label}", &[("kind_label", format!("{}", kind_label))]),
                     if clips {
@@ -392,88 +392,17 @@ pub(crate) fn empty_icon_glyph(name: IconName, p: &Palette) -> Div {
     empty_page_glyph(name, false, p)
 }
 
+/// 页面级空态图示高度唯一入口：所有场景统一 44×44 共享底框，不再有自绘特例。
+pub(crate) fn page_empty_glyph_height(_spec: &EmptyStateSpec) -> f32 {
+    PAGE_EMPTY_GLYPH_BOX
+}
+
 /// 页面级图示（可切告警配色）：供外部仓库/筛选/错误态复用同一底框配方。
 pub(crate) fn empty_page_glyph(name: IconName, warning: bool, p: &Palette) -> Div {
     icon_glyph(name, p, 1.0, warning)
 }
 
 // ---------- 图示 ----------
-
-fn mini_cards_glyph(p: &Palette, scale: f32) -> Div {
-    // 暗色下同一组柔灰需要更高一点的不透明度，否则线框会融进背景。
-    let line = alpha_mul(p.text_tertiary, if p.is_dark { 0.34 } else { 0.16 });
-    let back = alpha_mul(p.text_tertiary, if p.is_dark { 0.12 } else { 0.05 });
-    let front_bg = if p.is_dark {
-        mix(p.raised, p.text_tertiary, 0.08)
-    } else {
-        p.subtle
-    };
-    let tint = mix(front_bg, p.accent, if p.is_dark { 0.18 } else { 0.10 });
-    div()
-        .relative()
-        .w(px(96. * scale))
-        .h(px(64. * scale))
-        .child(
-            div()
-                .absolute()
-                .left(px(6. * scale))
-                .top(px(4. * scale))
-                .w(px(56. * scale))
-                .h(px(42. * scale))
-                .rounded(px(7. * scale))
-                .bg(back)
-                .border_1()
-                .border_color(alpha_mul(line, 0.7)),
-        )
-        .child(
-            div()
-                .absolute()
-                .right(px(4. * scale))
-                .top(px(12. * scale))
-                .w(px(54. * scale))
-                .h(px(43. * scale))
-                .rounded(px(7. * scale))
-                .bg(back)
-                .border_1()
-                .border_color(alpha_mul(line, 0.85)),
-        )
-        .child(
-            div()
-                .absolute()
-                .left(px(22. * scale))
-                .top(px(17. * scale))
-                .w(px(60. * scale))
-                .h(px(45. * scale))
-                .rounded(px(7. * scale))
-                .bg(front_bg)
-                .border_1()
-                .border_color(line)
-                .p(px(6. * scale))
-                .child(
-                    div()
-                        .w_full()
-                        .h(px(23. * scale))
-                        .rounded(px(4. * scale))
-                        .bg(tint),
-                )
-                .child(
-                    div()
-                        .mt(px(5. * scale))
-                        .w(px(30. * scale))
-                        .h(px(3. * scale))
-                        .rounded(px(1.5))
-                        .bg(alpha_mul(p.text_tertiary, 0.30)),
-                )
-                .child(
-                    div()
-                        .mt(px(3. * scale))
-                        .w(px(20. * scale))
-                        .h(px(3. * scale))
-                        .rounded(px(1.5))
-                        .bg(alpha_mul(p.text_tertiary, 0.18)),
-                ),
-        )
-}
 
 fn icon_glyph(name: IconName, p: &Palette, scale: f32, warning: bool) -> Div {
     let (bg, fg) = if warning {
@@ -511,24 +440,30 @@ fn icon_glyph(name: IconName, p: &Palette, scale: f32, warning: bool) -> Div {
         )
 }
 
+/// 图示类型到共享线性图标的唯一映射：所有变体都走同一 [`icon_glyph`] 底框容器。
+fn glyph_icon(glyph: EmptyGlyph) -> (IconName, bool) {
+    match glyph {
+        EmptyGlyph::Images => (IconName::Images, false),
+        EmptyGlyph::BookOpen => (IconName::BookOpen, false),
+        EmptyGlyph::Check => (IconName::CircleCheck, false),
+        EmptyGlyph::Trash => (IconName::Trash, false),
+        EmptyGlyph::Search => (IconName::Search, false),
+        EmptyGlyph::Folder => (IconName::Folder, false),
+        EmptyGlyph::Tag => (IconName::Tag, false),
+        EmptyGlyph::Archive => (IconName::Archive, false),
+        EmptyGlyph::Warning => (IconName::Info, true),
+        EmptyGlyph::Sparkle => (IconName::BookOpen, false),
+    }
+}
+
 fn glyph(spec: &EmptyStateSpec, p: &Palette) -> Div {
     let scale = match spec.size {
         EmptyStateSize::Page => 1.0,
         EmptyStateSize::Card => 0.74,
         EmptyStateSize::Row => 0.52,
     };
-    match spec.glyph {
-        EmptyGlyph::MiniCards => mini_cards_glyph(p, scale),
-        EmptyGlyph::BookOpen => icon_glyph(IconName::BookOpen, p, scale, false),
-        EmptyGlyph::Check => icon_glyph(IconName::CircleCheck, p, scale, false),
-        EmptyGlyph::Trash => icon_glyph(IconName::Trash, p, scale, false),
-        EmptyGlyph::Search => icon_glyph(IconName::Search, p, scale, false),
-        EmptyGlyph::Folder => icon_glyph(IconName::Folder, p, scale, false),
-        EmptyGlyph::Tag => icon_glyph(IconName::Tag, p, scale, false),
-        EmptyGlyph::Archive => icon_glyph(IconName::Archive, p, scale, false),
-        EmptyGlyph::Warning => icon_glyph(IconName::Info, p, scale, true),
-        EmptyGlyph::Sparkle => icon_glyph(IconName::BookOpen, p, scale, false),
-    }
+    let (name, warning) = glyph_icon(spec.glyph);
+    icon_glyph(name, p, scale, warning)
 }
 
 // ---------- 按钮 ----------
@@ -690,12 +625,12 @@ pub fn render_empty_state(
         EmptyStateSize::Row => 0.0,
     };
     if spec.size == EmptyStateSize::Page {
-        let glyph_h = if spec.glyph == EmptyGlyph::MiniCards {
-            64.0
-        } else {
-            PAGE_EMPTY_GLYPH_BOX
-        };
-        return empty_page_frame(PAGE_EMPTY_HEADER_H, glyph_h, glyph(spec, p), text);
+        return empty_page_frame(
+            PAGE_EMPTY_HEADER_H,
+            page_empty_glyph_height(spec),
+            glyph(spec, p),
+            text,
+        );
     }
 
     let inner = match spec.size {
