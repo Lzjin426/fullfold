@@ -309,8 +309,14 @@ impl AppView {
 
 impl AppView {
     pub(crate) fn image_zoom_controls(&mut self, index: usize, total: usize, quicklook: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let p = self.palette;
         let fit = self.overlay_is_fit();
         let actual = self.overlay_is_actual();
+        // 仅当前查看的是透明图时提供「切反色底」；非透明图/动图回退静态首帧按同一判定。
+        let image_transparent = {
+            let asset = self.preview_asset_state(index, cx);
+            crate::transparency::preview_asset_has_transparency(&asset)
+        };
         let zoom_text = self
             .viewer_viewport(crate::ui::image_viewer::ViewerSurface::Overlay)
             .map(|vp| {
@@ -484,6 +490,78 @@ impl AppView {
                         cx.notify();
                     })),
             );
+        if crate::ui::checkerboard::checkerboard_toggle_visible(image_transparent) {
+            let toggle_key = "preview:checkerboard";
+            let toggle_hover = self.hover_value(toggle_key);
+            let inverted = self.overlay_checkerboard_inverted();
+            let toggle_btn = div()
+                .id(toggle_key)
+                .relative()
+                .w(px(24.))
+                .h(px(30.))
+                .rounded(px(7.))
+                .bg(hsla(
+                    0.,
+                    0.,
+                    1.,
+                    if inverted { 0.20 } else { 0.12 * toggle_hover },
+                ))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .focusable()
+                .tab_index(0)
+                .focus_visible(|s| s.bg(hsla(0., 0., 1., 0.24)))
+                .aria_label(crate::i18n::t("切反色底"))
+                .child(crate::ui::widgets::checkerboard_toggle_icon(
+                    15.,
+                    crate::palette::checkerboard_toggle_ring(true),
+                ))
+                .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                    this.set_hover_target(toggle_key, if *h { 1. } else { 0. });
+                    if *h {
+                        this.tip_enter("preview", toggle_key);
+                    } else {
+                        this.tip_leave("preview", toggle_key);
+                    }
+                    cx.notify();
+                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                        this.tip_press("preview", toggle_key);
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
+                    if ev.is_held {
+                        return;
+                    }
+                    if matches!(ev.keystroke.key.as_str(), "enter" | "return" | "space") {
+                        cx.stop_propagation();
+                        this.toggle_overlay_checkerboard();
+                        cx.notify();
+                    }
+                }))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_overlay_checkerboard();
+                    cx.notify();
+                }));
+            let toggle_btn = with_icon_tip(
+                toggle_btn,
+                &p,
+                self.active_tip(),
+                toggle_key,
+                crate::ui::tooltip::TipPlacement::AboveLeft,
+                crate::i18n::t("切反色底"),
+                None,
+            );
+            ctrl = ctrl
+                .child(div().w(px(1.)).h(px(15.)).bg(capsule_sep))
+                .child(toggle_btn);
+        }
         ctrl
     }
 }

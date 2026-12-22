@@ -205,6 +205,28 @@ impl AppView {
         };
         let inspector_open = !self.chrome.inspector_state.collapsed();
 
+        // 1. 复制给 AI（详情 / 快看当前对象，一级直出）
+        panel.block();
+        {
+            let key = "detail-more:copy-ai";
+            let shortcut = command_combo_label("item.copy_ai");
+            let row = menu_item(
+                key,
+                IconName::Sparkles,
+                crate::i18n::t("复制给 AI"),
+                Some(shortcut.as_str()),
+                false,
+                &p,
+                self.hover_value(key),
+                cx,
+            )
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.close_context_menu();
+                this.copy_ai_detail_preview(cx);
+            }));
+            panel.push(row, menu_metrics::ROW_H);
+        }
+
         // 2. 文件与辅助能力
         let mut actions: Vec<(&str, IconName, String, Option<String>, bool, u8)> = Vec::new();
         if item_id.is_some() {

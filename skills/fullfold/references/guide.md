@@ -9,10 +9,13 @@ Fullfold 是本地优先的网页剪藏与图片素材库。`fullfold-cli` 直�
 
 1. 确认命令存在：`fullfold-cli --version`（Windows 为 `fullfold-cli.exe`）。
 2. 确认图库可用：`fullfold-cli status`。
-3. 如果提示「命令行工具已在设置中关闭」，请让用户在 **Fullfold → 设置** 中打开
-   「命令行工具」。安全默认是关闭的。
+3. 如果提示「命令行工具已在设置中关闭」，请让用户在 **Fullfold → 设置 → Agent**
+   中点击「一键安装并配置」（或打开命令行工具）。默认只允许只读检索；
+   写命令会返回 `cli_write_disabled`，需用户明确开启「允许 Agent 写入资料库」。
+   永不尝试绕过权限或在设置文件里改开关。
 4. 图库路径默认取 Fullfold 设置里的当前库（`last`）。多库或用测试库时显式传
-   `--library <路径>`，或用环境变量 `FULLFOLD_LIBRARY`。
+   `--library <路径>`，或用环境变量 `FULLFOLD_LIBRARY`。引用文本里给出的
+   `fullfold-cli --library ...` 命令应原样执行，避免查错库。
 
 设置文件位置（一般不用手动改）：
 
@@ -76,6 +79,8 @@ fullfold-cli search "本地优先 设计" --space clips --tag 灵感 --json
 - `--space clips|gallery|all`：网页剪藏 / 图库 / 全部。
 - `--status inbox|filed|archived|trashed`：`filed` 严格表示已整理（不含收件箱）。
 - `--folder <id|名称>`：可重复，含子文件夹。
+- `--folder-id <fld_…>`：按文件夹 ID 精确筛选（可重复，含子文件夹）；
+  不同父目录下的同名文件夹请优先用该参数，避免 `--folder 名称` 查串或报重名。
 - `--tag <名称>`：可重复，需同时满足。
 - `--color '#RRGGBB'`：按主色筛选，可重复。
 - `--favorite`、`--unread`。
@@ -132,6 +137,7 @@ fullfold-cli video-intake <url>             # 秒存：只存封面与元数据�
 fullfold-cli video-download <id>            # 手动下载并原地升级为可离线播放
 ```
 
+- `video-engines install` 会下载并写入本机引擎文件，属于写操作；关闭写入权限时会被拒绝，`video-engines status` 仍只读。
 - 支持普通网页、X、微博、小红书；视频剪藏进入「网页剪藏」空间，不进图库。
 - 下载只能由用户手动、单条触发：不批量、不追更；检测到 DRM / 会员内容会明确拒绝。
 - 下载用临时文件 + 原子改名落盘；失败保留卡片，可重试；`--cookie` 只传给本次
@@ -179,6 +185,7 @@ fullfold-cli export-quiet cap_… --out ./导出 --format xml
   图片复制到同目录并改成相对文件名。
 - `xml`：DocxXML 富文本文档，图片放 `<目录>/.assets/`。
 - 不覆盖已有文件，重名自动加 `-2`、`-3`。
+- 开发版构建另有 `dev-samples`（播种 / 重置样例）：`--status` 只读，缺省 `--seed` 与 `--reset` 写库并同样受写入权限闸门约束。
 
 ## 7. 输出与退出码
 

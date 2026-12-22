@@ -234,9 +234,9 @@ fn nav_tag_merges_into_external_query_tags() {
 #[test]
 fn tag_counts_add_external_verified_counts_without_affecting_internal_baseline() {
     let base = vec![
-        TagCount { name: "蓝调".into(), count: 4 },
-        TagCount { name: "极简".into(), count: 3 },
-        TagCount { name: "配色".into(), count: 3 },
+        TagCount { name: "蓝调".into(), count: 4, icon: None, color: None },
+        TagCount { name: "极简".into(), count: 3, icon: None, color: None },
+        TagCount { name: "配色".into(), count: 3, icon: None, color: None },
     ];
     let mut external = HashMap::new();
     external.insert("蓝调".to_string(), 3usize);
@@ -331,8 +331,8 @@ fn external_total_uses_page_total_and_handles_filter_space_and_stale_rounds() {
 #[test]
 fn tag_counts_follow_space_and_clips_never_mix_external() {
     let base = vec![
-        TagCount { name: "蓝调".into(), count: 4 },
-        TagCount { name: "极简".into(), count: 3 },
+        TagCount { name: "蓝调".into(), count: 4, icon: None, color: None },
+        TagCount { name: "极简".into(), count: 3, icon: None, color: None },
     ];
     let mut external = HashMap::new();
     external.insert("蓝调".to_string(), 3usize);

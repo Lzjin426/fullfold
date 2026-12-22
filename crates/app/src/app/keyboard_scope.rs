@@ -155,6 +155,7 @@ impl AppView {
             inspector_editing: self.interaction.editing.is_some(),
             inspector_popover,
             inspector_popover_tags,
+            icon_picker_open: self.navigation.icon_picker.is_some(),
             filter_hex_focused: self.navigation.filter_picker.hex_focused,
             apple_date_jump: self.quiet.apple.date_jump_open,
             apple_menu_open: self.quiet.apple.arrange_menu_open
@@ -282,6 +283,10 @@ impl AppView {
         }) = &self.navigation.inspector_popover
         {
             ime_esc_consumed.set(false);
+        }
+        if let Some(picker) = &self.navigation.icon_picker {
+            picker.ime_esc_consumed.set(false);
+            picker.ime_enter_consumed.set(false);
         }
         if let Some(clip) = &self.clip_reader {
             clip.find.ime_key_consumed.set(false);

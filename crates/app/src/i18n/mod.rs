@@ -10,12 +10,14 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::OnceLock;
 
+mod dict_agent;
 mod dict_common;
 mod dict_content;
 mod dict_dialog;
 mod dict_feedback;
 mod dict_inspector;
 mod dict_media;
+mod dict_quick_jump;
 mod dict_reader;
 mod dict_settings;
 mod dict_sidebar;
@@ -42,11 +44,13 @@ impl Lang {
 static ACTIVE: AtomicU8 = AtomicU8::new(0);
 
 const TABLES: &[&[(&str, &str)]] = &[
+    dict_agent::ENTRIES,
     dict_common::ENTRIES,
     dict_content::ENTRIES,
     dict_dialog::ENTRIES,
     dict_feedback::ENTRIES,
     dict_inspector::ENTRIES,
+    dict_quick_jump::ENTRIES,
     dict_media::ENTRIES,
     dict_reader::ENTRIES,
     dict_settings::ENTRIES,

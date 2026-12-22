@@ -328,6 +328,7 @@ mod tests {
                 name: "B 项目".into(),
                 parent: None,
                 color: None,
+                icon: None,
                 item_count: 0,
             },
             crate::api::Folder {
@@ -335,6 +336,7 @@ mod tests {
                 name: "A 目录".into(),
                 parent: None,
                 color: None,
+                icon: None,
                 item_count: 0,
             },
             crate::api::Folder {
@@ -342,6 +344,7 @@ mod tests {
                 name: "子文件夹".into(),
                 parent: Some("b".into()),
                 color: None,
+                icon: None,
                 item_count: 0,
             },
         ];

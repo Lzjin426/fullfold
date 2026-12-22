@@ -15,6 +15,18 @@ fn failed_ops_only_resync_folders_for_color_changes() {
 }
 
 #[test]
+fn failed_style_ops_resync_folders_and_tags() {
+    assert!(matches!(
+        folder_resync_job_after_failure("set_folder_style", ScopeFilter::Gallery),
+        Some(Job::Folders(Some(ScopeFilter::Gallery)))
+    ));
+    assert!(matches!(
+        folder_resync_job_after_failure("set_tag_style", ScopeFilter::Clips),
+        Some(Job::Tags(Some(ScopeFilter::Clips)))
+    ));
+}
+
+#[test]
 fn folder_tint_for_uses_custom_color_and_hash_fallback() {
     use crate::palette::{folder_color, hex_to_hsla};
     use gpui_kit::Hsla;
@@ -25,6 +37,7 @@ fn folder_tint_for_uses_custom_color_and_hash_fallback() {
             name: id.to_string(),
             parent: None,
             color: color.map(str::to_string),
+            icon: None,
             item_count: 0,
         }
     }

@@ -187,6 +187,8 @@ impl AppView {
                     if let Some(id) = self.overlay_copy_target() {
                         self.bg.send(Job::CopyItems(vec![id]));
                     }
+                } else if matched == Some("item.copy_ai") {
+                    self.copy_ai_detail_preview(cx);
                 } else if matched == Some("item.trash") {
                     if self.preview_source() == PreviewSource::Gallery {
                         self.delete_current_preview_item(cx);
@@ -243,6 +245,8 @@ impl AppView {
                     if let Some(id) = self.overlay_copy_target() {
                         self.bg.send(Job::CopyItems(vec![id]));
                     }
+                } else if matched == Some("item.copy_ai") {
+                    self.copy_ai_detail_preview(cx);
                 } else if matched == Some("item.trash") {
                     if self.preview_source() == PreviewSource::Gallery {
                         self.delete_current_preview_item(cx);

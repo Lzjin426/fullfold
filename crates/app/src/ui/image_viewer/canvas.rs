@@ -90,6 +90,13 @@ impl AppView {
                 }
             }
         };
+        let checkerboard_dark = self.viewer_checkerboard_dark(surface, p.is_dark);
+        // 透明图使用方案 A 棋盘格外沿 1px 边框，不再叠加业务卡片的通用描边。
+        let image_border = if image_transparent {
+            None
+        } else {
+            config.image_border
+        };
 
         // 绝对定位坐标：中心对齐 + pan，绝不进入 flex 主轴参与压缩。
         let x = (vp.rect.w - content_w) * 0.5 + pan.0 + config.image_offset_x;
@@ -120,13 +127,22 @@ impl AppView {
             .bg(image_bg)
             .overflow_hidden()
             .when(shadow, |d| d.shadow(crate::ui::widgets::popup_shadow(p.is_dark)))
-            .when_some(config.image_border, |d, border| {
+            .when_some(image_border, |d, border| {
                 d.border_1().border_color(border)
             })
             .when(image_transparent, |d| {
-                d.child(crate::ui::widgets::checkerboard_backdrop(p.is_dark, radius))
+                d.child(crate::ui::widgets::checkerboard_backdrop(
+                    checkerboard_dark,
+                    radius,
+                ))
             })
-            .child(inner);
+            .child(inner)
+            .when(image_transparent, |d| {
+                d.child(crate::ui::widgets::checkerboard_edge_overlay(
+                    checkerboard_dark,
+                    radius,
+                ))
+            });
 
         // 窗口级拖拽承接 + 实测 bounds 探针。
         let weak = cx.weak_entity();

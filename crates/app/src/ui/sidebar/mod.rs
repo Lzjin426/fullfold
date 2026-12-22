@@ -734,6 +734,7 @@ mod tests;
 
 mod apple_sidebar;
 pub(crate) mod folder_edit;
+pub(crate) mod icon_picker;
 mod navigation;
 mod navigation_focus;
 mod updates;

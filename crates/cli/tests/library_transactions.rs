@@ -60,7 +60,7 @@ fn cli_queries_preserve_staging_and_independent_cli_writes_survive_a_stale_backe
     let config = temp.path().join("settings.json");
     fs::write(
         &config,
-        json!({"cli_enabled": true, "last": root}).to_string(),
+        json!({"cli_enabled": true, "cli_write_enabled": true, "last": root}).to_string(),
     )
     .unwrap();
     let cli = |args: &[&str]| {

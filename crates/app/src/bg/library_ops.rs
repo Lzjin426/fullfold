@@ -94,6 +94,13 @@ impl Worker {
                     .and_then(|b| b.folders_for(Some(ScopeFilter::Gallery)).map_err(err));
                 let _ = self.tx.send(Msg::GalleryDestinations { stamp, request_id, result });
             }
+            Job::QuickJumpDestinations { library_stamp, request_id } => {
+                let result = self.backend.as_ref()
+                    .filter(|b| backend_library_stamp(b) == library_stamp)
+                    .ok_or_else(|| crate::i18n::t("资料库已切换").to_string())
+                    .and_then(|b| crate::state::quick_jump::collect_jump_destinations(b.as_ref()));
+                let _ = self.tx.send(Msg::QuickJumpDestinations { library_stamp, request_id, result });
+            }
             Job::Folders(scope) => {
                 let r = match &self.backend {
                     Some(b) => b.folders_for(scope).map_err(err),
@@ -446,19 +453,9 @@ impl Worker {
                     result,
                 });
             }
-            Job::SetFolderColor { id, color } => {
-                let result = match &self.backend {
-                    Some(b) => b
-                        .set_folder_color(&id, color.as_deref())
-                        .map(|_| ())
-                        .map_err(err),
-                    None => Err(crate::i18n::t("尚未打开储存库").into()),
-                };
-                let _ = self.tx.send(Msg::OpDone {
-                    what: "set_folder_color",
-                    result,
-                });
-            }
+            Job::SetFolderColor { id, color } => self.set_folder_color(id, color),
+            Job::SetFolderStyle { id, icon, color } => self.set_folder_style(id, icon, color),
+            Job::SetTagStyle { name, scope, icon, color } => self.set_tag_style(name, scope, icon, color),
             Job::DeleteFolder(id) => {
                 let result = match &self.backend {
                     Some(b) => b.delete_folder(&id).map_err(err),

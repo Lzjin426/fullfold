@@ -9,6 +9,7 @@ fn folder(id: &str, name: &str, parent: Option<&str>) -> Folder {
         name: name.to_string(),
         parent: parent.map(str::to_string),
         color: None,
+        icon: None,
         item_count: 0,
     }
 }
@@ -17,6 +18,8 @@ fn tag(name: &str) -> TagCount {
     TagCount {
         name: name.to_string(),
         count: 1,
+        icon: None,
+        color: None,
     }
 }
 

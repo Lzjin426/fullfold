@@ -49,6 +49,7 @@ pub use filters::{
     classify_color_hex, item_has_color, item_site_bucket, matches_time, now_ms,
 };
 use model::panel_tab_direction;
+pub(crate) use model::SEARCH_PANEL_TOP_ANCHOR;
 pub use model::{
     PanelScope, PanelSourceFilter, PanelType, PanelViewState, RecentOpenedEntry, SearchReturnHit,
     SearchReturnState, count_panel_sources, count_panel_types, effective_panel_query,

@@ -18,6 +18,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette;
+        let header_h = crate::ui::empty_state::PAGE_EMPTY_HEADER_H;
         let apple_active = self.is_apple_repo_active();
         if !apple_active {
             // iCloud 时间线使用自己的虚拟行模型，绝不再按普通 Quiet 网格全量排版。
@@ -41,29 +42,35 @@ impl AppView {
         } else {
             let content = match &self.quiet.phase {
                 QuietGalleryPhase::Hidden => quiet_center_state(
+                    header_h,
                     IconName::FolderSearch,
                     crate::i18n::t("还没有挂载外部仓库"),
                     crate::i18n::t(
                         "点侧栏「外部仓库」右侧的 +，选择 Quiet 仓库、Obsidian 仓库、Eagle 图库或本机文件夹。",
                     ),
                     &p,
+                    None,
                 ),
                 QuietGalleryPhase::Loading => self.render_quiet_loading(),
                 QuietGalleryPhase::Paused => self.render_quiet_paused(cx),
                 QuietGalleryPhase::Error(message) => quiet_center_state(
+                    header_h,
                     IconName::TriangleAlert,
                     crate::i18n::t("这个外部仓库暂时不可用"),
                     message.as_str(),
                     &p,
+                    None,
                 ),
                 QuietGalleryPhase::Ready(_) => {
                     let filter = &self.quiet.folder_filter;
                     if filter.active() && !filter.results_applied && filter.pending {
                         quiet_center_state(
+                            header_h,
                             IconName::Loader,
                             crate::i18n::t("正在跨文件夹筛选…"),
                             "",
                             &p,
+                            None,
                         )
                     } else if filter.active() && self.quiet.flat.is_empty() {
                         let (hint, detail) = if filter.eagle_folder.is_some() {
@@ -81,7 +88,7 @@ impl AppView {
                                 ),
                             )
                         };
-                        quiet_center_state(IconName::ListFilter, hint, detail, &p)
+                        quiet_center_state(header_h, IconName::ListFilter, hint, detail, &p, None)
                     } else if self.quiet.flat.is_empty() {
                         let (hint, detail) = match self.active_quiet_repo().map(|repo| repo.kind) {
                             Some(fullfold_core::config::settings::ExternalRepoKind::Quiet) => (
@@ -105,7 +112,7 @@ impl AppView {
                                 crate::i18n::t("换一个含图片的目录，或点右上角刷新重新扫描。"),
                             ),
                         };
-                        quiet_center_state(IconName::Images, hint, detail, &p)
+                        quiet_center_state(header_h, IconName::Images, hint, detail, &p, None)
                     } else {
                         self.render_quiet_grid(cx)
                     }
@@ -206,32 +213,16 @@ impl AppView {
                     this.request_quiet_repo_refresh(&id);
                 }
                 cx.notify();
-            }));
-        v_flex()
-            .flex_1()
-            .items_center()
-            .justify_center()
-            .gap(px(10.))
-            .child(icon_el(IconName::CirclePause, 28., p.text_tertiary))
-            .child(
-                div()
-                    .text_size(px(metrics::TEXT_TITLE_M))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(p.text)
-                    .child(crate::i18n::t("已暂停扫描")),
-            )
-            .child(
-                div()
-                    .max_w(px(430.))
-                    .text_center()
-                    .text_size(px(metrics::TEXT_CAPTION))
-                    .line_height(relative(metrics::LH_BODY))
-                    .text_color(p.text_tertiary)
-                    .child(crate::i18n::t(
-                        "这个外部仓库很大，扫描已按你的操作暂停；随时可以继续。",
-                    )),
-            )
-            .child(retry)
+            }))
+            .into_any_element();
+        quiet_center_state(
+            crate::ui::empty_state::PAGE_EMPTY_HEADER_H,
+            IconName::CirclePause,
+            crate::i18n::t("已暂停扫描"),
+            crate::i18n::t("这个外部仓库很大，扫描已按你的操作暂停；随时可以继续。"),
+            &p,
+            Some(retry),
+        )
     }
 
     pub(super) fn render_quiet_grid(&mut self, cx: &mut Context<Self>) -> Div {

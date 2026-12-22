@@ -158,7 +158,12 @@ impl AppView {
         let scope = Some(self.space.scope());
         self.bg.send(Job::Counts(scope));
         self.bg.send(Job::Tags(scope));
-        self.bg.send(Job::Folders(scope)); self.maybe_refresh_apple_imported();
+        self.bg.send(Job::Folders(scope));
+        if let Some(library_stamp) = self.lib.as_ref().map(crate::bg::library_stamp) {
+            let request_id = self.navigation.quick_jump_destinations.next_request(&library_stamp);
+            self.bg.send(Job::QuickJumpDestinations { library_stamp, request_id });
+        }
+        self.maybe_refresh_apple_imported();
     }
 
     pub fn start_import_into(&mut self, sources: Vec<ImportSource>, folder: Option<FolderId>) {

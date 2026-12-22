@@ -31,9 +31,13 @@ pub(crate) enum CaptureError {
     Wait(io::Error),
 }
 
+/// 供需要跨模块构造并交给 [`run_command_capture`] 的调用方使用的命令类型别名。
+#[cfg(not(target_family = "wasm"))]
+pub(crate) type ProcessCommand = Command;
+
 /// 创建已配置好平台默认标志（Windows 下自动 `CREATE_NO_WINDOW`）的 `Command`。
 #[cfg(not(target_family = "wasm"))]
-pub(crate) fn new_command(program: impl AsRef<OsStr>) -> Command {
+pub(crate) fn new_command(program: impl AsRef<OsStr>) -> ProcessCommand {
     #[allow(unused_mut)]
     let mut cmd = Command::new(program);
     #[cfg(target_os = "windows")]
@@ -95,9 +99,18 @@ pub(crate) fn run_capture_in(
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
-    cmd.args(args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    cmd.args(args);
+    run_command_capture(cmd, stdin_data, timeout)
+}
+
+/// 对已配置好的命令（含环境变量、原始参数或工作目录）带超时捕获输出。
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn run_command_capture(
+    mut cmd: Command,
+    stdin_data: Option<&[u8]>,
+    timeout: Duration,
+) -> Result<CapturedOutput, CaptureError> {
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     if stdin_data.is_some() {
         cmd.stdin(Stdio::piped());
     } else {

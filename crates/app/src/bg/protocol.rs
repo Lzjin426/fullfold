@@ -142,7 +142,6 @@ pub struct AppleImportItem {
 /// 重试清理外部关联的结果结论：Cleaned 真清理；Stale 旧删除/已重建/切库等被拒且未写盘。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TagCleanupOutcome { Cleaned, Stale }
-
 pub enum Job {
     Open { path: PathBuf },
     SetFake,
@@ -155,6 +154,7 @@ pub enum Job {
     Tags(Option<ScopeFilter>),
     Folders(Option<ScopeFilter>),
     GalleryDestinations { stamp: String, request_id: u64 },
+    QuickJumpDestinations { library_stamp: String, request_id: u64 },
     Item { id: ItemId, want_exif: bool },
     SearchPreviewDetail { id: ItemId, library_gen: u64, request_id: u64 },
     Items(Vec<ItemId>),
@@ -201,14 +201,12 @@ pub enum Job {
         name: String,
         scope: ScopeFilter,
     },
-    RenameFolder {
-        id: FolderId,
-        name: String,
-    },
-    SetFolderColor {
-        id: FolderId,
-        color: Option<String>,
-    },
+    RenameFolder { id: FolderId, name: String },
+    SetFolderColor { id: FolderId, color: Option<String> },
+    /// 设置文件夹图标与颜色（图标仅内置线性图标或单个 Emoji；`None` 恢复默认）。
+    SetFolderStyle { id: FolderId, icon: Option<IconSpec>, color: Option<String> },
+    /// 设置标签图标与颜色（`None` 恢复默认 `#` 与中性灰）。
+    SetTagStyle { name: String, scope: ScopeFilter, icon: Option<IconSpec>, color: Option<String> },
     DeleteFolder(FolderId),
     /// 仅在同库、文件夹仍存在、条数为 0 且无任何子目录时删除（用于安全撤回新建文件夹）。
     DeleteEmptyFolder { id: FolderId, library_root: PathBuf },

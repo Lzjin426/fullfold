@@ -10,6 +10,9 @@ use crate::api::{
     CoreError, Folder, FolderId, Highlight, ImageNote, InlineImage, Item, ItemId, ItemKind,
     ItemStatus, ItemVideo, Result, ScopeFilter, VideoNote,
 };
+use crate::icon_style::{
+    deserialize_icon_opt, IconSpec, TagStyleRecord, migrate_tag_styles,
+};
 use crate::template::ClipTemplate;
 use crate::util::{atomic_write_json, ms_to_rfc3339, new_id, normalize_tags, rfc3339_to_ms};
 
@@ -568,6 +571,10 @@ pub(crate) struct LibraryJson {
     pub clip_tags: Vec<String>,
     #[serde(default)]
     pub gallery_tags: Vec<String>,
+    /// 标签自定义图标与颜色（键为归一化标签名）。旧库缺省为空表；
+    /// 每项带 `updated_at` / 可选 `id`（`tag_<ULID>`）与 `deleted_at` 墓碑，供 v0.1.10 云同步合并。
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub tag_styles: std::collections::BTreeMap<String, TagStyleRecord>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub pending_folder_cleanup: std::collections::BTreeMap<FolderId, PendingFolderCleanup>,
     #[serde(flatten, default)]
@@ -596,6 +603,19 @@ pub(crate) struct FolderRecord {
     /// 自定义图标颜色 `#RRGGBB`；`None` 表示默认石板灰。
     #[serde(default)]
     pub color: Option<String>,
+    /// 自定义线性图标或 Emoji；`None` 表示默认文件夹图标。
+    #[serde(
+        default,
+        deserialize_with = "deserialize_icon_opt",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub icon: Option<IconSpec>,
+    /// 最近修改时间（unix 毫秒）；旧库缺省为 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<i64>,
+    /// 删除墓碑时间（unix 毫秒）；预留给云同步，非空记录在读取时视为已删除。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted_at: Option<i64>,
     #[serde(flatten, default)]
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
@@ -618,6 +638,7 @@ impl LibraryJson {
             folders: Vec::new(),
             clip_tags: Vec::new(),
             gallery_tags: Vec::new(),
+            tag_styles: Default::default(),
             pending_folder_cleanup: Default::default(),
             extra: Default::default(),
         }
@@ -646,12 +667,25 @@ impl LibraryJson {
         }
     }
 
+    /// 某标签的有效样式 `(icon, color)`；墓碑或缺失返回 `(None, None)`。
+    pub(crate) fn effective_tag_style(&self, name: &str) -> (Option<IconSpec>, Option<String>) {
+        let key = crate::api::normalize_tag_name(name).unwrap_or_else(|| name.to_string());
+        let Some(record) = self.tag_styles.get(&key) else {
+            return (None, None);
+        };
+        (record.effective_icon(), record.effective_color())
+    }
+
     pub(crate) fn folder(&self, id: &str) -> Option<&FolderRecord> {
-        self.folders.iter().find(|folder| folder.id == id)
+        self.folders
+            .iter()
+            .find(|folder| folder.id == id && folder.deleted_at.is_none())
     }
 
     pub(crate) fn folder_mut(&mut self, id: &str) -> Option<&mut FolderRecord> {
-        self.folders.iter_mut().find(|folder| folder.id == id)
+        self.folders
+            .iter_mut()
+            .find(|folder| folder.id == id && folder.deleted_at.is_none())
     }
 
     /// 某文件夹及其全部后代 ID。
@@ -662,7 +696,10 @@ impl LibraryJson {
             let current = out[cursor].clone();
             cursor += 1;
             for folder in &self.folders {
-                if folder.parent.as_deref() == Some(current.as_str()) && !out.contains(&folder.id) {
+                if folder.deleted_at.is_none()
+                    && folder.parent.as_deref() == Some(current.as_str())
+                    && !out.contains(&folder.id)
+                {
                     out.push(folder.id.clone());
                 }
             }
@@ -695,12 +732,14 @@ impl LibraryJson {
         let mut folders: Vec<Folder> = self
             .folders
             .iter()
+            .filter(|record| record.deleted_at.is_none())
             .filter(|record| scope.map(|s| record.scope == s).unwrap_or(true))
             .map(|record| Folder {
                 id: record.id.clone(),
                 name: record.name.clone(),
                 parent: record.parent.clone(),
                 color: record.color.clone(),
+                icon: crate::icon_style::sanitize_icon_spec(record.icon.as_ref()),
                 item_count: counts
                     .iter()
                     .find(|(id, _)| id == &record.id)
@@ -731,16 +770,25 @@ pub(crate) fn read_library(path: &Path) -> Result<LibraryJson> {
             LIBRARY_SCHEMA_VERSION
         )));
     }
-    // 修复父链缺失/自指的脏数据，避免文件夹树死循环。
-    let ids: std::collections::BTreeSet<FolderId> =
-        library.folders.iter().map(|f| f.id.clone()).collect();
+    // 修复父链缺失/自指的脏数据，避免文件夹树死循环；墓碑文件夹不参与父链。
+    let ids: std::collections::BTreeSet<FolderId> = library
+        .folders
+        .iter()
+        .filter(|f| f.deleted_at.is_none())
+        .map(|f| f.id.clone())
+        .collect();
     for folder in &mut library.folders {
+        if folder.deleted_at.is_some() {
+            continue;
+        }
         if let Some(parent) = &folder.parent {
             if parent == &folder.id || !ids.contains(parent) {
                 folder.parent = None;
             }
         }
     }
+    // 归一化并迁移标签样式（旧库缺省为空表；坏值降级，墓碑保留）。
+    library.tag_styles = migrate_tag_styles(&library.tag_styles);
     Ok(library)
 }
 

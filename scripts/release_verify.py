@@ -175,8 +175,66 @@ def extract_expected_endpoints(root: Path = ROOT) -> tuple[dict[str, str], list[
     return endpoints, errors
 
 
+# x86_64 macOS 在 dist 优化下把 URL 等长字面量拆成多条 8 字节 movabs 立即数，
+# 块与块之间夹着指令操作码，连续字节扫描会假阴性。
+ENDPOINT_CHUNK_SIZE = 8
+# 至少需要 2 个完整块（needle >= 16 字节）才启用分块回退；单块匹配近似于任意
+# 8 字节碰巧出现，阈值过低会放大假阳性。
+MIN_ENDPOINT_CHUNKS = 2
+
+
+def chunked_needle_parts(needle: bytes) -> list[bytes] | None:
+    """把 needle 切成完整的 8 字节块供分块回退匹配；不满足安全前提返回 None。
+
+    只取完整 8 字节块，不足 8 字节的尾部剔除：短块熵低、易在无关二进制里碰巧命中，
+    且 movabs 立即数本身按 8 字节对齐存放，完整块已覆盖 URL 主体。若去重后的完整块
+    少于 2 个（needle 过短或高度重复），回退不可靠，返回 None 保持原判定。
+    """
+    if len(needle) < ENDPOINT_CHUNK_SIZE * MIN_ENDPOINT_CHUNKS:
+        return None
+    parts: list[bytes] = []
+    for offset in range(0, len(needle) - ENDPOINT_CHUNK_SIZE + 1, ENDPOINT_CHUNK_SIZE):
+        part = needle[offset:offset + ENDPOINT_CHUNK_SIZE]
+        if part not in parts:
+            parts.append(part)
+    if len(parts) < MIN_ENDPOINT_CHUNKS:
+        return None
+    return parts
+
+
+def _missing_after_chunk_scan(
+    path: Path, candidates: dict[bytes, list[bytes]]
+) -> set[bytes]:
+    """流式检查候选 needle 的全部 8 字节块是否都出现；返回仍缺失的 needle。"""
+    remaining = {needle: set(parts) for needle, parts in candidates.items()}
+    overlap = ENDPOINT_CHUNK_SIZE - 1
+    tail = b""
+    with path.open("rb") as handle:
+        while True:
+            chunk = handle.read(1 << 20)
+            if not chunk:
+                break
+            window = tail + chunk
+            for needle in list(remaining):
+                parts = remaining[needle]
+                for part in list(parts):
+                    if part in window:
+                        parts.discard(part)
+                if not parts:
+                    del remaining[needle]
+            if not remaining:
+                break
+            tail = window[-overlap:] if overlap else b""
+    return set(remaining)
+
+
 def file_contains_all(path: Path, needles: list[bytes]) -> tuple[list[bytes], list[bytes]]:
-    """流式检查二进制是否包含全部字节串；返回 (找到, 缺失)。"""
+    """流式检查二进制是否包含全部字节串；返回 (找到, 缺失)。
+
+    先做连续字节扫描；对连续扫描未命中的 needle，若满足 chunked_needle_parts 的安全
+    前提，则回退到「全部完整 8 字节块都出现」的分块匹配（兼容 x86_64 macOS 的分块
+    字面量）；缺任一块、或过短不可安全分块时仍判缺失。
+    """
     if not needles:
         return [], []
     remaining = set(needles)
@@ -194,6 +252,15 @@ def file_contains_all(path: Path, needles: list[bytes]) -> tuple[list[bytes], li
             if not remaining:
                 break
             tail = window[-overlap:] if overlap else b""
+    if remaining:
+        candidates: dict[bytes, list[bytes]] = {}
+        for needle in remaining:
+            parts = chunked_needle_parts(needle)
+            if parts is not None:
+                candidates[needle] = parts
+        if candidates:
+            still_missing = _missing_after_chunk_scan(path, candidates)
+            remaining -= set(candidates) - still_missing
     found = [item for item in needles if item not in remaining]
     missing = [item for item in needles if item in remaining]
     return found, missing
@@ -722,6 +789,89 @@ def self_test() -> int:
         missing_one["missing"] = "https://example.com/not-present"
         expect("二进制缺少端点被拦截", bool(verify_binary_endpoints(binary, missing_one)))
         expect("二进制不存在被拦截", bool(verify_binary_endpoints(tmp_path / "nope", fake_endpoints)))
+
+        # x86_64 macOS 分块字面量：URL 被编译成多条 8 字节立即数，块间夹指令操作码。
+        chunked_url = "https://downloads.fullfold.xyz/updates/latest.json"
+        chunked_bytes = chunked_url.encode("utf-8")
+        full_chunks = [
+            chunked_bytes[index:index + ENDPOINT_CHUNK_SIZE]
+            for index in range(0, len(chunked_bytes), ENDPOINT_CHUNK_SIZE)
+            if len(chunked_bytes[index:index + ENDPOINT_CHUNK_SIZE]) == ENDPOINT_CHUNK_SIZE
+        ]
+        separators = (b"\x48\xb8", b"\x49\xba\x0f\x1f", b"\x66\x90\x48\x8d")
+
+        def chunked_binary(name: str, parts: list[bytes]) -> Path:
+            target = tmp_path / name
+            target.write_bytes(
+                b"\x00ELF"
+                + b"".join(
+                    part + separators[index % len(separators)]
+                    for index, part in enumerate(parts)
+                )
+            )
+            return target
+
+        chunked_ok = chunked_binary("fullfold-x86_64-chunked.bin", full_chunks)
+        expect(
+            "分块夹具：至少 2 个完整 8 字节块且连续扫描必失败",
+            len(full_chunks) >= MIN_ENDPOINT_CHUNKS
+            and chunked_bytes not in chunked_ok.read_bytes(),
+        )
+        expect(
+            "x86_64 分块字面量全部 8 字节块命中放行",
+            not verify_binary_endpoints(chunked_ok, {"chunked": chunked_url}),
+        )
+        found_chunked, missing_chunked = file_contains_all(chunked_ok, [chunked_bytes])
+        expect(
+            "file_contains_all 分块回退返回找到而非缺失",
+            found_chunked == [chunked_bytes] and not missing_chunked,
+        )
+        chunked_missing = chunked_binary(
+            "fullfold-x86_64-missing.bin",
+            [part for index, part in enumerate(full_chunks) if index != 2],
+        )
+        chunked_missing_errors = verify_binary_endpoints(
+            chunked_missing, {"chunked": chunked_url}
+        )
+        expect(
+            "分块字面量缺少任一 8 字节块仍被拦截",
+            len(chunked_missing_errors) == 1
+            and "缺少关键线上地址（chunked）" in chunked_missing_errors[0],
+        )
+
+        short_url = "https://a.io/x"
+        expect("短 URL 夹具少于 2 个完整块", len(short_url.encode("utf-8")) < 16)
+        short_contig = tmp_path / "short-contig.bin"
+        short_contig.write_bytes(b"\x00" + short_url.encode("utf-8") + b"\x00")
+        expect(
+            "短 URL 连续出现正常放行（不回归）",
+            not verify_binary_endpoints(short_contig, {"short": short_url}),
+        )
+        short_split = tmp_path / "short-split.bin"
+        short_split.write_bytes(b"\x00https://\x48\xb8a.io/x\x00")
+        expect(
+            "短 URL 分块不足 2 个完整块不启用回退仍拦截",
+            bool(verify_binary_endpoints(short_split, {"short": short_url})),
+        )
+
+        unrelated = tmp_path / "unrelated.bin"
+        unrelated.write_bytes(b"\x00" + full_chunks[0] + b"\x00" * 64)
+        expect(
+            "无关二进制仅命中单个完整块不误放行",
+            bool(verify_binary_endpoints(unrelated, {"chunked": chunked_url})),
+        )
+        nine_bytes = b"abcdefgh!"
+        nine_binary = tmp_path / "nine.bin"
+        nine_binary.write_bytes(b"abcdefgh\x00\xff!")
+        expect(
+            "9 字节字面量不因 8+1 极短分块误放行",
+            chunked_needle_parts(nine_bytes) is None
+            and bool(
+                verify_binary_endpoints(
+                    nine_binary, {"nine": nine_bytes.decode("ascii")}
+                )
+            ),
+        )
 
         # 二进制角色：app 全部地址，cli 只要求 crates/core/ 自动推导的子集
         fake_sources = (

@@ -30,6 +30,7 @@ pub use capture_identity::*;
 pub use protocol::*;
 pub use protocol_msgs::TrashReview;
 mod library_ops;
+mod library_style_ops;
 mod trash_ops;
 mod patch_tag_batch;
 pub(crate) mod media_notes_ops;
@@ -206,7 +207,9 @@ impl Worker {
             job @ Job::Counts(..) => self.run_library_ops(job),
             job @ Job::ApplePhotosImportedIds { .. } => self.run_library_ops(job),
             job @ Job::Tags(..) => self.run_library_ops(job),
-            job @ (Job::Folders(..) | Job::GalleryDestinations { .. }) => self.run_library_ops(job),
+            job @ (Job::Folders(..)
+            | Job::GalleryDestinations { .. }
+            | Job::QuickJumpDestinations { .. }) => self.run_library_ops(job),
             job @ Job::Item { .. } => self.run_library_ops(job),
             job @ Job::SearchPreviewDetail { .. } => self.run_library_ops(job),
             job @ Job::Items(..) => self.run_library_ops(job),
@@ -235,6 +238,9 @@ impl Worker {
             | Job::ExternalTagCounts { .. }) => self.run_external_search_ops(job),
             job @ Job::RenameFolder { .. } => self.run_library_ops(job),
             job @ Job::SetFolderColor { .. } => self.run_library_ops(job),
+            job @ (Job::SetFolderStyle { .. } | Job::SetTagStyle { .. }) => {
+                self.run_library_ops(job)
+            }
             job @ Job::DeleteFolder(..) => self.run_library_ops(job),
             job @ Job::DeleteEmptyFolder { .. } => self.run_library_ops(job),
             job @ Job::PatchTagBatch { .. } => self.run_library_ops(job),

@@ -47,6 +47,7 @@ pub(crate) enum BlockKind {
 pub(crate) enum OverlayKind {
     Menu,
     InspectorPopover,
+    IconPicker,
     AppleMenu,
     Picker,
     ArchiveConfirm,
@@ -116,6 +117,7 @@ pub(crate) struct ScopeInputs {
     pub inspector_editing: bool,
     pub inspector_popover: bool,
     pub inspector_popover_tags: bool,
+    pub icon_picker_open: bool,
     pub filter_hex_focused: bool,
     pub apple_date_jump: bool,
     pub apple_menu_open: bool,
@@ -162,6 +164,7 @@ impl Default for ScopeInputs {
             inspector_editing: false,
             inspector_popover: false,
             inspector_popover_tags: false,
+            icon_picker_open: false,
             filter_hex_focused: false,
             apple_date_jump: false,
             apple_menu_open: false,
@@ -269,6 +272,9 @@ impl ScopeInputs {
             return KeyScope::TextEntry(ReaderFind);
         }
         // 顶层浮层/菜单：吞掉修饰键组合，只留 Esc 与菜单内导航。
+        if self.icon_picker_open {
+            return KeyScope::Overlay(IconPicker);
+        }
         if self.inspector_popover {
             return KeyScope::Overlay(InspectorPopover);
         }
@@ -323,6 +329,7 @@ pub(crate) fn command_mutates_library(id: &str) -> bool {
 
 const READONLY_ALLOWED: &[&str] = &[
     "search.panel",
+    "quick_jump.open",
     "search.find",
     "panel.sidebar",
     "panel.inspector",
@@ -333,6 +340,7 @@ const READONLY_ALLOWED: &[&str] = &[
     "view.zoom_reset",
     "settings.open",
     "shortcuts.open",
+    "item.copy_ai",
     "list.page_down",
     "list.page_up",
     "list.home",
@@ -347,7 +355,10 @@ pub(crate) fn command_allowed_in(scope: KeyScope, spec: &CommandSpec) -> bool {
         KeyScope::ReadOnlyGallery(_) => READONLY_ALLOWED.contains(&spec.id),
         KeyScope::Preview => {
             matches!(spec.scope, S::Preview | S::Global)
-                || matches!(spec.id, "item.copy" | "item.trash" | "panel.inspector" | "shortcuts.open")
+                || matches!(
+                    spec.id,
+                    "item.copy" | "item.copy_ai" | "item.trash" | "panel.inspector" | "shortcuts.open"
+                )
         }
         KeyScope::Library => {
             matches!(spec.scope, S::Library | S::Global)
@@ -358,6 +369,7 @@ pub(crate) fn command_allowed_in(scope: KeyScope, spec: &CommandSpec) -> bool {
                 || matches!(
                     spec.id,
                     "item.copy"
+                        | "item.copy_ai"
                         | "item.select_all"
                         | "item.undo"
                         | "item.redo"

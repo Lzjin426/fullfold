@@ -10,6 +10,9 @@
 /// 新建资料库与导出表单保持相同的行高。
 pub const DIALOG_FORM_ROW_H: f32 = 46.0;
 
+/// 主栏顶栏高度（工具栏 / 阅读顶栏 / 信息栏头共用）：页面级空态据此扣除顶栏带。
+pub const TOP_HEADER_H: f32 = 52.0;
+
 /// 间距阶梯（逻辑像素）。
 pub const SPACE_2: f32 = 2.0;
 /// 分段槽外边框宽度：滑块 / 内段圆角做同心推导时必须与内边距一起扣除。
@@ -146,6 +149,43 @@ pub mod menu {
     pub const SWATCH_GAP: f32 = 3.0;
     /// 色板行左右内边距（V9 padding 4px 3px）。
     pub const SWATCH_PAD_X: f32 = 3.0;
+}
+
+/// 文件夹 / 标签图标浮层（方案 A 紧凑锚定浮层）共享几何。
+pub mod icon_picker {
+    /// 浮层标准宽度（窄窗按视口安全宽收缩）。
+    pub const WIDTH: f32 = 288.0;
+    /// 浮层内边距。
+    pub const PAD: f32 = 12.0;
+    /// 顶部 `[ 图标 | Emoji ]` + 「恢复默认」控制行高度。
+    pub const TOP_ROW_H: f32 = 30.0;
+    /// 搜索框高度与上间距。
+    pub const SEARCH_H: f32 = 30.0;
+    pub const SEARCH_MT: f32 = 10.0;
+    /// 线性图标页签的 8 色色点行高度与上间距。
+    pub const COLOR_ROW_H: f32 = 34.0;
+    pub const COLOR_ROW_MT: f32 = 4.0;
+    /// 色点命中区与圆点直径。
+    pub const DOT_HIT: f32 = 22.0;
+    pub const DOT: f32 = 15.0;
+    /// 图标格尺寸（与侧栏行高 31px 对齐）。
+    pub const PICK_W: f32 = 32.0;
+    pub const PICK_H: f32 = 31.0;
+    /// 图标行距。
+    pub const PICK_ROW_GAP: f32 = 2.0;
+    /// 分组标题高度与上、下间距。
+    pub const GROUP_LABEL_H: f32 = 22.0;
+    pub const GROUP_TOP_GAP: f32 = 8.0;
+    pub const GROUP_BOTTOM_GAP: f32 = 3.0;
+    /// 浮层内图标与 Emoji 的字号。
+    pub const ICON_SIZE: f32 = 18.0;
+    pub const EMOJI_SIZE: f32 = 18.0;
+    /// 侧栏行内 Emoji 字号（在 31px 行高内与 16px 线性图标光学对齐）。
+    pub const SIDEBAR_EMOJI_SIZE: f32 = 15.0;
+    /// 自定义 Emoji 输入区。
+    pub const CUSTOM_TOP_GAP: f32 = 8.0;
+    pub const CUSTOM_ROW_H: f32 = 30.0;
+    pub const CUSTOM_ERROR_H: f32 = 16.0;
 }
 
 #[cfg(test)]

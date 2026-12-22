@@ -67,6 +67,8 @@ pub(crate) struct CompareWindowView {
 
 #[path = "view_apple.rs"]
 mod view_apple;
+#[path = "checkerboard_toggle.rs"]
+mod checkerboard_toggle;
 
 /// 当前主题对应的界面色板（跟随全局 Theme 自动切换）。
 fn current_palette(cx: &App) -> Palette {
@@ -376,28 +378,21 @@ impl CompareWindowView {
                         .text_color(p.text_tertiary)
                         .child(crate::i18n::t("正在加载原图…")),
                 ),
-            PreviewAssetState::Missing(reason) => v_flex()
-                .size_full()
-                .items_center()
-                .justify_center()
-                .gap(px(8.))
-                .px(px(18.))
-                .child(icon_el(IconName::CircleAlert, 24., p.text_tertiary))
-                .child(
-                    div()
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(p.text)
-                        .child(crate::i18n::t("原图文件丢失")),
-                )
-                .child(
-                    div()
-                        .max_w(px(320.))
-                        .text_size(px(11.5))
-                        .text_color(p.text_tertiary)
-                        .text_center()
-                        .child(reason.clone()),
+            PreviewAssetState::Missing(reason) => div().size_full().relative().child(
+                crate::ui::empty_state::empty_page_state(
+                    p,
+                    0.0,
+                    crate::ui::empty_state::empty_page_glyph(
+                        IconName::TriangleAlert,
+                        true,
+                        p,
+                    ),
+                    crate::i18n::t("原图文件丢失").to_string(),
+                    reason.clone(),
+                    p.text_secondary,
+                    None,
                 ),
+            ),
             PreviewAssetState::Placeholder => v_flex()
                 .size_full()
                 .items_center()
@@ -532,6 +527,8 @@ impl CompareWindowView {
                 cx.notify();
             }));
 
+        let toggle_btn = self.render_checkerboard_toggle(p, cx);
+
         let close_hovered = hover == Some("compare:close");
         let close_btn = Self::capsule_icon_button("compare:close", close_hovered, p)
             .when(close_hovered, |d| d.bg(alpha_mul(p.danger, 0.14)))
@@ -566,6 +563,7 @@ impl CompareWindowView {
             .child(pin_btn)
             .child(fit_btn)
             .child(actual_btn)
+            .children(toggle_btn)
             .child(close_btn)
     }
 
@@ -702,6 +700,7 @@ impl Render for CompareWindowView {
 
         let image_transparent =
             crate::transparency::preview_asset_has_transparency(&self.asset);
+        let checkerboard_dark = self.viewer.checkerboard_is_dark(p.is_dark);
         let image_box = div()
             .absolute()
             .left(px(x))
@@ -709,9 +708,12 @@ impl Render for CompareWindowView {
             .w(px(content_w))
             .h(px(content_h))
             .when(image_transparent, |d| {
-                d.child(crate::ui::widgets::checkerboard_backdrop(p.is_dark, 0.0))
+                d.child(crate::ui::widgets::checkerboard_backdrop(checkerboard_dark, 0.0))
             })
-            .child(self.render_image_state(&p, cx));
+            .child(self.render_image_state(&p, cx))
+            .when(image_transparent, |d| {
+                d.child(crate::ui::widgets::checkerboard_edge_overlay(checkerboard_dark, 0.0))
+            });
 
         // 顶部透明拖拽热区：去掉通栏顶条后仍可按住窗口顶部自由拖动整窗。
         let top_drag_strip = div()

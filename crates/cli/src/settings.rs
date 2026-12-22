@@ -14,6 +14,8 @@ pub const LIBRARY_ENV: &str = "FULLFOLD_LIBRARY";
 pub struct Settings {
     /// 命令行总开关；缺省 false。
     pub cli_enabled: bool,
+    /// 允许 Agent 写入资料库；缺省 false（仅只读）。
+    pub cli_write_enabled: bool,
     /// 上次打开的图库（`last` 字段）。
     pub library: Option<PathBuf>,
     /// 实际读取的设置文件路径。
@@ -39,6 +41,7 @@ pub fn load(override_path: Option<&Path>) -> Settings {
     let app = fullfold_core::config::settings::parse_settings_json(&text);
     Settings {
         cli_enabled: app.cli_enabled,
+        cli_write_enabled: app.cli_write_enabled,
         library: app.last.clone().map(PathBuf::from),
         config_path: Some(path),
         app,

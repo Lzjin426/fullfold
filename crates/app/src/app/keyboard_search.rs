@@ -113,6 +113,11 @@ impl AppView {
         if self.navigation.search.read(cx).is_composing() {
             return true;
         }
+        if let Some(overlay) = &self.navigation.quick_jump {
+            if overlay.input.read(cx).is_composing() {
+                return true;
+            }
+        }
         if let Some(panel) = &self.navigation.search_panel {
             if panel.input.read(cx).is_composing() {
                 return true;
@@ -211,6 +216,11 @@ impl AppView {
                 return true;
             }
         }
+        if let Some(picker) = &self.navigation.icon_picker {
+            if picker.search.read(cx).is_composing() || picker.custom.read(cx).is_composing() {
+                return true;
+            }
+        }
         if let Some((input, _)) = &self.navigation.filter_picker.hex_input {
             if input.read(cx).is_composing() {
                 return true;
@@ -276,7 +286,9 @@ impl AppView {
             mods,
             crate::platform::caps().is_macos,
             self.navigation.search_panel.is_some(),
-            self.window_controls.settings_tab.is_some() || self.video.close_guard_open,
+            self.window_controls.settings_tab.is_some()
+                || self.video.close_guard_open
+                || self.navigation.quick_jump.is_some(),
             self.any_input_composing(cx),
         );
         match action {

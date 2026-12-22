@@ -21,7 +21,7 @@ pub const RECENT_OPENED_KEEP: usize = 5;
 pub fn estimate_search_recents_height(recents: &[String], opened: usize, width: f32) -> f32 {
     let mut h = 8.0 + 10.0 + RECENTS_HEADER_H;
     if recents.is_empty() {
-        h += 40.0;
+        h += 46.0;
     } else {
         let avail = (width - 20.0 - 14.0).max(120.0);
         let widths: Vec<f32> = recents
@@ -33,7 +33,7 @@ pub fn estimate_search_recents_height(recents: &[String], opened: usize, width: 
     h += RECENTS_HEADER_NEXT_H;
     let shown = opened.min(RECENT_OPENED_SHOW);
     if shown == 0 {
-        h += 44.0;
+        h += 46.0;
     } else {
         h += shown as f32 * 62.0 + 4.0;
     }
@@ -175,12 +175,12 @@ impl AppView {
         );
         if recents.is_empty() {
             col = col.child(
-                div()
-                    .px(px(8.))
-                    .py(px(14.))
-                    .text_size(px(12.))
-                    .text_color(p.text_tertiary)
-                    .child(crate::i18n::t("暂无最近搜索")),
+                crate::ui::empty_state::empty_compact_hint(
+                    crate::i18n::t("暂无最近搜索").to_string(),
+                    p.text_tertiary,
+                )
+                .px(px(8.))
+                .py(px(14.)),
             );
         } else {
             let mut chips = h_flex().flex_wrap().gap(px(RECENT_CHIP_GAP)).px(px(7.)).py(px(9.));
@@ -227,12 +227,12 @@ impl AppView {
         );
         if opened.is_empty() {
             col = col.child(
-                div()
-                    .px(px(8.))
-                    .py(px(14.))
-                    .text_size(px(12.))
-                    .text_color(p.text_tertiary)
-                    .child(crate::i18n::t("暂无最近打开")),
+                crate::ui::empty_state::empty_compact_hint(
+                    crate::i18n::t("暂无最近打开").to_string(),
+                    p.text_tertiary,
+                )
+                .px(px(8.))
+                .py(px(14.)),
             );
         } else {
             for (ix, entry) in opened.into_iter().enumerate() {

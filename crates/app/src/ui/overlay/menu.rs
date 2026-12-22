@@ -57,6 +57,26 @@ impl AppView {
                 for block in tag_menu_plan() {
                     menu.block();
                     for entry in block {
+                        if entry == MenuEntry::CopyAi {
+                            let tag_name = name.clone();
+                            let key = "ctx:t:copy-ai";
+                            let shortcut = command_combo_label("item.copy_ai");
+                            let item = menu_item(
+                                key,
+                                IconName::Sparkles,
+                                crate::i18n::t("复制给 AI"),
+                                Some(shortcut.as_str()),
+                                false,
+                                &p,
+                                self.hover_value(key),
+                                cx,
+                            )
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.close_context_menu();
+                                this.copy_ai_tag(&tag_name, cx);
+                            }));
+                            menu.push(item, menu_metrics::ROW_H);
+                        }
                         if entry == MenuEntry::DeleteTag {
                             let tag_name = name.clone();
                             let key = "ctx:t:del";
@@ -156,6 +176,27 @@ impl AppView {
                         ),
                     menu_metrics::SECTION_H,
                 );
+                let ai_key = "ctx:qg-copy-ai";
+                let ai_shortcut = command_combo_label("item.copy_ai");
+                let ai_item = menu_item(
+                    ai_key,
+                    IconName::Sparkles,
+                    crate::i18n::t("复制给 AI"),
+                    Some(ai_shortcut.as_str()),
+                    false,
+                    &p,
+                    self.hover_value(ai_key),
+                    cx,
+                )
+                .on_click(cx.listener({
+                    let abs = abs.clone();
+                    let name = name.clone();
+                    move |this, _: &ClickEvent, _, cx| {
+                        this.close_context_menu();
+                        this.copy_ai_readonly_path(abs.clone(), name.clone(), cx);
+                    }
+                }));
+                menu.push(ai_item, menu_metrics::ROW_H);
                 let compare_key = "ctx:qg-compare";
                 let compare_item = menu_item(
                     compare_key,
@@ -268,6 +309,27 @@ impl AppView {
                         ),
                     menu_metrics::SECTION_H,
                 );
+                let apple_ai_key = "ctx:apple-copy-ai";
+                let apple_ai_shortcut = command_combo_label("item.copy_ai");
+                let apple_ai_item = menu_item(
+                    apple_ai_key,
+                    IconName::Sparkles,
+                    crate::i18n::t("复制给 AI"),
+                    Some(apple_ai_shortcut.as_str()),
+                    false,
+                    &p,
+                    self.hover_value(apple_ai_key),
+                    cx,
+                )
+                .on_click(cx.listener({
+                    let local_id = local_id.clone();
+                    let name = name.clone();
+                    move |this, _: &ClickEvent, _, cx| {
+                        this.close_context_menu();
+                        this.copy_ai_apple_image(local_id.clone(), name.clone(), cx);
+                    }
+                }));
+                menu.push(apple_ai_item, menu_metrics::ROW_H);
                 menu.block();
                 menu.push(
                     menu_section(crate::i18n::t("导入到图库"), &p),
@@ -348,6 +410,24 @@ impl AppView {
                         ),
                     menu_metrics::SECTION_H,
                 );
+                menu.block();
+                let batch_ai_key = "ctx:qg-batch-copy-ai";
+                let batch_ai_shortcut = command_combo_label("item.copy_ai");
+                let batch_ai = menu_item(
+                    batch_ai_key,
+                    IconName::Sparkles,
+                    crate::i18n::t("复制给 AI"),
+                    Some(batch_ai_shortcut.as_str()),
+                    false,
+                    &p,
+                    self.hover_value(batch_ai_key),
+                    cx,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.close_context_menu();
+                    this.copy_ai_quiet_selection(cx);
+                }));
+                menu.push(batch_ai, menu_metrics::ROW_H);
                 menu.block();
                 menu.push(menu_section(crate::i18n::t("批量导入到图库"), &p), menu_metrics::SECTION_H);
                 let key = "ctx:qg-batch-inbox";

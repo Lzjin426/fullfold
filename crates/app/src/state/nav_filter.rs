@@ -106,6 +106,8 @@ pub(crate) struct NavFilterState {
     pub(crate) inline_folder: Option<crate::ui::sidebar::folder_edit::InlineFolderEdit>,
     /// 信息栏局部锚定弹层（场景 20/64 标签编辑、场景 13 已选列表）。
     pub(crate) inspector_popover: Option<crate::ui::inspector::popovers::InspectorPopover>,
+    /// 侧栏文件夹 / 标签图标选择浮层（方案 A 紧凑锚定浮层）。
+    pub(crate) icon_picker: Option<crate::state::icon_picker::IconPickerState>,
     /// 阅读排版按钮最近一次点击的窗口横坐标，用于 `render_typography_popover` 真实锚定。
     pub(crate) typo_anchor_x: Option<f32>,
     /// 阅读顶栏「排版 / 更多」按钮右缘到阅读面板右缘的偏移（与 `ReaderHeaderPlan`
@@ -159,6 +161,12 @@ pub(crate) struct NavFilterState {
     pub(crate) panel_move_pending: Option<ui::search_panel::PendingFolderMove>,
     /// 从搜索面板跳转命中后保留的返回状态（查询、筛选、预览与稳定命中）。
     pub(crate) last_search_return: Option<ui::search_panel::SearchReturnState>,
+    /// ⌘J 全局快捷跳转浮层（打开时独占按键，关闭归还焦点）。
+    pub(crate) quick_jump: Option<ui::quick_jump::QuickJumpOverlay>,
+    /// ⌘J「最近去过」：按图库维度持久化，最多 5 条。
+    pub(crate) quick_jump_recents: state::quick_jump::QuickJumpRecents,
+    /// ⌘J 全作用域目的地缓存（Gallery + Clips），随统计刷新同步更新。
+    pub(crate) quick_jump_destinations: state::quick_jump::QuickJumpDestinationState,
 }
 
 impl NavFilterState {
@@ -168,6 +176,7 @@ impl NavFilterState {
         self.context_menu_parent = None;
         self.context_menu_focus_restore = false;
         self.inspector_popover = None;
+        self.icon_picker = None;
         self.inline_folder = None;
     }
 
@@ -184,6 +193,9 @@ impl NavFilterState {
         self.search_text.clear();
         self.last_search_return = None;
         self.search_panel = None;
+        // 换库：旧库浮层关闭；最近去过按库隔离保存在 recents 映射中。
+        self.quick_jump = None;
+        self.quick_jump_destinations.reset();
         self.pending_panel_open = None;
         self.pending_panel_find = None;
         self.pending_panel_highlight = None;
@@ -192,6 +204,7 @@ impl NavFilterState {
         self.panel_move_pending = None;
         self.inline_folder = None;
         self.inspector_popover = None;
+        self.icon_picker = None;
         self.typo_anchor_x = None;
         self.reader_typo_right_inset = 0.0;
         self.reader_more_right_inset = 0.0;

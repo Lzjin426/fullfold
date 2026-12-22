@@ -34,6 +34,10 @@ pub(crate) enum MenuEntry {
     QuietExport(String),
     ObsidianExport(String),
     MediaExport(String),
+    /// 一键复制 AI 引用（图片 / 剪藏 / 文件夹 / 标签 / 外部只读图库）。
+    CopyAi,
+    /// 复制真实文件路径（单图 / 多选）。
+    CopyFilePath,
     Copy(String),
     CopyUrl,
     Reveal,
@@ -89,7 +93,7 @@ fn copy_label(sel: &SelectionSummary) -> String {
     } else if sel.articles == 1 {
         crate::i18n::t("复制正文").into()
     } else {
-        crate::i18n::t("复制原图").into()
+        crate::i18n::t("复制图片").into()
     }
 }
 
@@ -148,11 +152,13 @@ pub(crate) fn item_menu_plan(
         return vec![vec![MenuEntry::Restore], vec![MenuEntry::Purge]];
     }
 
-    // 多选图片：复制 N 张 / 导出… ─ 编辑标签 / 移至文件夹… ─ 移入回收站。
+    // 多选图片：全部复制动作一级直出 ─ 导出… ─ 编辑标签 / 移至文件夹… ─ 移入回收站。
     if !single && sel.images == sel.total && primary == Some(ItemKind::Image) && !in_trash {
         return vec![
             vec![
+                MenuEntry::CopyAi,
                 MenuEntry::Copy(crate::i18n::tf("复制 {} 张", &[("0", format!("{}", sel.total))])),
+                MenuEntry::CopyFilePath,
                 MenuEntry::MediaExport(crate::i18n::t("导出…").into()),
             ],
             vec![
@@ -164,13 +170,18 @@ pub(crate) fn item_menu_plan(
     }
 
     // 单张图片（非回收站）：① 快速查看 / 打开详情 / 独立对照窗
-    // ② 导出… / 编辑标签 / 重命名 / 移到文件夹… / 归档 / 更多… ③ 移入回收站。
-    // 旧辅助操作收进「更多」二级菜单，不静默删除。
+    // ② 复制给 AI / 复制图片 / 复制文件路径（一级直出）
+    // ③ 导出… / 编辑标签 / 重命名 / 移到文件夹… / 归档 / 更多… ④ 移入回收站。
     if single && primary == Some(ItemKind::Image) && !in_trash {
         let open = vec![
             MenuEntry::Open(ItemKind::Image),
             MenuEntry::OpenDetail,
             MenuEntry::CompareWindow,
+        ];
+        let copy = vec![
+            MenuEntry::CopyAi,
+            MenuEntry::Copy(copy_label(sel)),
+            MenuEntry::CopyFilePath,
         ];
         let organize = vec![
             MenuEntry::MediaExport(crate::i18n::t("导出…").into()),
@@ -188,7 +199,7 @@ pub(crate) fn item_menu_plan(
             MenuEntry::More,
         ];
         let danger = vec![MenuEntry::Trash(trash_label(sel.total))];
-        return vec![open, organize, danger];
+        return vec![open, copy, organize, danger];
     }
 
     // 视频条目专用菜单：下载 / 系统播放器 / 原网页 / 复制链接，绝不出现图片类导出。
@@ -200,7 +211,7 @@ pub(crate) fn item_menu_plan(
         if primary_url.is_some() {
             open.push(MenuEntry::OpenUrl);
         }
-        let mut copy = Vec::new();
+        let mut copy = vec![MenuEntry::CopyAi];
         if primary_url.is_some() {
             copy.push(MenuEntry::CopyUrl);
         }
@@ -239,8 +250,8 @@ pub(crate) fn item_menu_plan(
         open.push(MenuEntry::MediaExport(label));
     }
 
-    // ④ 复制 → ⑤ 系统定位
-    let mut copy = vec![MenuEntry::Copy(copy_label(sel))];
+    // ④ 复制（CopyAi / 复制 / 路径）→ ⑤ 系统定位
+    let mut copy = vec![MenuEntry::CopyAi, MenuEntry::Copy(copy_label(sel))];
     if single && primary_url.is_some() {
         copy.push(MenuEntry::CopyUrl);
     }
@@ -297,6 +308,7 @@ pub(crate) fn folder_menu_plan(is_child: bool) -> Vec<Vec<MenuEntry>> {
         actions.push(MenuEntry::MoveToRoot);
     }
     vec![
+        vec![MenuEntry::CopyAi],
         vec![MenuEntry::FolderColor],
         actions,
         vec![MenuEntry::DeleteFolder],
@@ -309,7 +321,7 @@ pub(crate) fn folder_more_menu_plan() -> Vec<Vec<MenuEntry>> {
 }
 
 pub(crate) fn tag_menu_plan() -> Vec<Vec<MenuEntry>> {
-    vec![vec![MenuEntry::DeleteTag]]
+    vec![vec![MenuEntry::CopyAi], vec![MenuEntry::DeleteTag]]
 }
 
 pub(crate) fn trash_nav_menu_plan() -> Vec<Vec<MenuEntry>> {

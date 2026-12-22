@@ -540,7 +540,7 @@ mod destination_tests {
     #[::core::prelude::v1::test]
     fn same_name_destinations_remain_id_bound() {
         let make = |id: &str, parent: Option<&str>| Folder {
-            id: id.into(), name: "A".into(), parent: parent.map(String::from), color: None, item_count: 0,
+            id: id.into(), name: "A".into(), parent: parent.map(String::from), color: None, icon: None, item_count: 0,
         };
         let choices = folder_choices(&[make("root", None), make("child", Some("root"))]);
         assert_eq!(choices[1], ("child".into(), "A / A".into()));

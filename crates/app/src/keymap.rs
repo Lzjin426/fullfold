@@ -87,6 +87,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
     cmd("nav.next_list", Organize, "下一条 / 下一张（J 键）", Library, "j", true),
     cmd("item.select_all", Organize, "全选当前列表", Library, "mod+a", true),
     cmd("item.copy", Organize, "复制选中内容或图片", Library, "mod+c", true),
+    cmd("item.copy_ai", Organize, "复制给 AI 引用", Library, "mod+shift+c", true),
     cmd("item.paste", Organize, "粘贴剪贴板图片或链接", Library, "mod+v", true),
     cmd("item.tag", Organize, "快速打标签", Library, "t", true),
     cmd("item.folder", Organize, "归入文件夹", Library, "m", true),
@@ -106,6 +107,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
     cmd("list.end", Organize, "跳到列表末尾", Library, "end", false),
     // 视图与通用
     cmd("search.panel", General, "应用内搜索（标题与正文）", Global, "mod+k", true),
+    cmd("quick_jump.open", Organize, "全局快捷跳转", Global, "mod+j", true),
     cmd("search.find", General, "页内查找或聚焦搜索", Global, "mod+f", true),
     cmd("panel.sidebar", General, "收起 / 展开侧栏", Global, "mod+\\", true),
     cmd("panel.inspector", General, "开关右侧信息栏", Global, "mod+i", true),

@@ -498,6 +498,7 @@ impl AppView {
                 }
                 true
             }
+            "item.copy_ai" => self.dispatch_copy_ai_shortcut(cx),
             "item.paste" => {
                 if self.reader_scope_open() || self.quiet_gallery_active() {
                     return true;
@@ -508,12 +509,8 @@ impl AppView {
                 }
                 true
             }
-            "item.tag" => {
-                self.open_picker_for_selection(true, cx);
-                true
-            }
-            "item.folder" => {
-                self.open_picker_for_selection(false, cx);
+            "item.tag" | "item.folder" => {
+                self.open_picker_for_selection(id == "item.tag", cx);
                 true
             }
             "item.archive" => {
@@ -593,6 +590,12 @@ impl AppView {
             "search.panel" => {
                 if !self.any_input_composing(cx) {
                     self.open_search_panel(window, cx);
+                }
+                true
+            }
+            "quick_jump.open" => {
+                if !self.any_input_composing(cx) {
+                    self.open_quick_jump(window, cx);
                 }
                 true
             }
@@ -756,11 +759,7 @@ impl AppView {
         {
             return;
         }
-        let next = if clip.view_mode == ReaderViewMode::Snapshot {
-            ReaderViewMode::Clean
-        } else {
-            ReaderViewMode::Snapshot
-        };
+        let next = if clip.view_mode == ReaderViewMode::Snapshot { ReaderViewMode::Clean } else { ReaderViewMode::Snapshot };
         self.set_reader_view_mode(next, cx);
     }
 

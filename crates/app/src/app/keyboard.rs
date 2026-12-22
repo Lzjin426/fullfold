@@ -174,6 +174,12 @@ impl AppView {
             return;
         }
 
+        // 0.07 ⌘J 全局快捷跳转浮层：顶层输入态，按键由浮层统一裁决。
+        if self.navigation.quick_jump.is_some() {
+            self.handle_quick_jump_key(ev, window, cx);
+            return;
+        }
+
         // 0. Ctrl+K 全局搜索面板：模态吞掉其余按键；shell 的 capture 已先处理导航键，
         // 这里兜底防止漏键触发主界面快捷键。
         if self.navigation.search_panel.is_some() {
@@ -446,6 +452,12 @@ impl AppView {
                 }
                 return;
             }
+        }
+
+        // 0.68 侧栏文件夹 / 标签图标浮层：顶层浮层，Esc 收起并还焦，其余键不穿透。
+        if self.navigation.icon_picker.is_some() {
+            self.handle_icon_picker_key(key, mods, ev, window, cx);
+            return;
         }
 
         // 0.7 弹出菜单 / 右键菜单 / 筛选调色板：顶层浮层吞掉全部修饰键与后台命令。

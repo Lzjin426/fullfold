@@ -486,7 +486,15 @@ impl Backend for FakeBackend {
         }
         let mut v: Vec<TagCount> = map
             .into_iter()
-            .map(|(name, count)| TagCount { name, count })
+            .map(|(name, count)| {
+                let style = data.tag_styles.get(&name);
+                TagCount {
+                    name,
+                    count,
+                    icon: style.and_then(|(icon, _)| icon.clone()),
+                    color: style.and_then(|(_, color)| color.clone()),
+                }
+            })
             .collect();
         v.sort_by(|a, b| b.count.cmp(&a.count).then(a.name.cmp(&b.name)));
         Ok(v)
@@ -514,6 +522,7 @@ impl Backend for FakeBackend {
             name: name.to_string(),
             parent: parent.cloned(),
             color: None,
+            icon: None,
             item_count: 0,
         };
         data.folders.push(folder.clone());
@@ -541,6 +550,45 @@ impl Backend for FakeBackend {
             .ok_or_else(|| CoreError::NotFound(id.clone()))?;
         folder.color = color;
         Ok(folder.clone())
+    }
+
+    fn set_folder_style(
+        &self,
+        id: &FolderId,
+        icon: Option<&IconSpec>,
+        color: Option<&str>,
+    ) -> Result<Folder> {
+        let icon = normalize_icon_spec(icon)?;
+        let color = normalize_folder_color(color)?;
+        let mut data = self.data.lock().unwrap();
+        let folder = data
+            .folders
+            .iter_mut()
+            .find(|f| &f.id == id)
+            .ok_or_else(|| CoreError::NotFound(id.clone()))?;
+        folder.icon = icon;
+        folder.color = color;
+        Ok(folder.clone())
+    }
+
+    fn set_tag_style(
+        &self,
+        name: &str,
+        _scope: ScopeFilter,
+        icon: Option<&IconSpec>,
+        color: Option<&str>,
+    ) -> Result<()> {
+        let normalized = normalize_tag_name(name)
+            .ok_or_else(|| CoreError::Unsupported("标签名不能为空".to_string()))?;
+        let icon = normalize_icon_spec(icon)?;
+        let color = normalize_tag_color(color)?;
+        let mut data = self.data.lock().unwrap();
+        if icon.is_none() && color.is_none() {
+            data.tag_styles.remove(&normalized);
+        } else {
+            data.tag_styles.insert(normalized, (icon, color));
+        }
+        Ok(())
     }
 
     fn delete_folder(&self, id: &FolderId) -> Result<()> {

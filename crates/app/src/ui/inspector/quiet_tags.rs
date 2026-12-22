@@ -552,12 +552,12 @@ impl AppView {
             let tags = self.collection.tags.clone();
             if tags.is_empty() {
                 picker = picker.child(
-                    div()
-                        .px(px(metrics::menu::ROW_PAD_X))
-                        .py(px(metrics::menu::SEP_PAD_Y))
-                        .text_size(px(11.5))
-                        .text_color(p.text_tertiary)
-                        .child(crate::i18n::t("当前图库还没有标签，请在主图库新建后再添加")),
+                    crate::ui::empty_state::empty_compact_hint(
+                        crate::i18n::t("当前图库还没有标签，请在主图库新建后再添加").to_string(),
+                        p.text_tertiary,
+                    )
+                    .px(px(metrics::menu::ROW_PAD_X))
+                    .py(px(metrics::menu::SEP_PAD_Y)),
                 );
             } else {
                 let mut list = v_flex().id("qitag-pick-scroll").gap(px(metrics::menu::ITEM_GAP));

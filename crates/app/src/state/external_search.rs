@@ -418,6 +418,8 @@ pub(crate) fn merge_tag_counts(
             out.push(TagCount {
                 name: name.clone(),
                 count: *count,
+                icon: None,
+                color: None,
             });
         }
     }

@@ -10,8 +10,6 @@ use crate::ui::menu::{
 };
 
 const MENU_WIDTH: f32 = 264.;
-const DATE_WIDTH: f32 = 336.;
-const RECENT_MONTHS: usize = 24;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HeaderAction {
@@ -28,17 +26,12 @@ enum HeaderAction {
     Recent,
     Imported,
     Clear,
-    AllDates,
-    Years,
-    Year(i32),
-    Month(i32, u32),
 }
 
 enum Entry {
     Heading(String),
     Separator,
     Row(HeaderAction, IconName, String, Option<bool>),
-    Range,
 }
 
 impl ApplePhotosState {
@@ -209,53 +202,6 @@ impl ApplePhotosState {
         entries
     }
 
-    fn date_entries(&self, anchor: Option<(i32, u32, u32)>) -> Vec<Entry> {
-        use Entry::*;
-        let all = self.date_from.is_none()
-            && self.date_to.is_none()
-            && self.scope_year.is_none()
-            && self.scope_month.is_none();
-        let mut entries = vec![
-            Row(
-                HeaderAction::AllDates,
-                IconName::Calendar,
-                t("全部日期").into(),
-                Some(all),
-            ),
-            Row(
-                HeaderAction::Years,
-                IconName::ChevronLeft,
-                t("返回年份视图").into(),
-                None,
-            ),
-        ];
-        if let Some(year) = self
-            .scope_year
-            .or(self.scope_month.map(|d| d.0))
-            .or(anchor.map(|d| d.0))
-        {
-            entries.push(Row(
-                HeaderAction::Year(year),
-                IconName::LayoutGrid,
-                crate::i18n::tf("{year}年", &[("year", year.to_string())]),
-                None,
-            ));
-        }
-        entries.push(Range);
-        let months = self.timeline.year_months();
-        if !months.is_empty() {
-            entries.push(Heading(t("跳转日期").into()));
-            for &(y, m, _) in months.iter().take(RECENT_MONTHS) {
-                entries.push(Row(
-                    HeaderAction::Month(y, m),
-                    IconName::Calendar,
-                    month_label(y, m, false),
-                    Some(self.scope_month == Some((y, m))),
-                ));
-            }
-        }
-        entries
-    }
 }
 
 impl AppView {
@@ -344,24 +290,6 @@ impl AppView {
                 self.clear_apple_header_filters(window, cx);
                 trigger.focus(window, cx);
             }
-            AllDates => self.clear_apple_date_scope(Some(window), cx),
-            Years => {
-                a.date_mode = AppleDateMode::Year;
-                a.scope_year = None;
-                a.scope_month = None;
-            }
-            Year(y) => {
-                a.date_mode = AppleDateMode::Month;
-                a.scope_year = Some(y);
-                a.scope_month = None;
-            }
-            Month(y, m) => {
-                self.clear_apple_date_scope(Some(window), cx);
-                self.quiet.apple.date_mode = AppleDateMode::Day;
-                self.quiet.apple.scope_year = Some(y);
-                self.quiet.apple.scope_month = Some((y, m));
-                self.quiet.pending_scroll_y = Some(0.);
-            }
         }
         cx.notify();
     }
@@ -374,10 +302,12 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (AnyElement, MenuKeys) {
+        if kind == HeaderMenu::Date {
+            return self.build_apple_date_picker(trigger, window, cx);
+        }
         let p = self.palette;
         let a = &self.quiet.apple;
         let entries = match kind {
-            HeaderMenu::Date => a.date_entries(self.apple_header_anchor_ymd()),
             HeaderMenu::Filter => {
                 let mut entries = vec![];
                 a.filter_entries(&mut entries);
@@ -388,12 +318,9 @@ impl AppView {
                 self.settings.apple_photos_data_saver,
                 self.space == crate::AppSpace::Gallery,
             ),
+            HeaderMenu::Date => unreachable!("date picker returned above"),
         };
-        let width = if kind == HeaderMenu::Date {
-            DATE_WIDTH
-        } else {
-            MENU_WIDTH
-        };
+        let width = MENU_WIDTH;
         let width =
             width.min(window.viewport_size().width.as_f32() - 2. * crate::overlay_pos::SAFE_MARGIN);
         let max_h = (self.viewport_h
@@ -409,6 +336,7 @@ impl AppView {
         let mut keys = MenuKeys {
             rows: Vec::new(),
             scroll,
+            grid: None,
         };
         let mut body = v_flex()
             .id(format!("{id}:items"))
@@ -419,22 +347,6 @@ impl AppView {
             match entry {
                 Entry::Heading(label) => body = body.child(menu_section(label, &p)),
                 Entry::Separator => body = body.child(menu_sep(&p)),
-                Entry::Range => {
-                    for input in [&a.date_from_input, &a.date_to_input].into_iter().flatten() {
-                        keys.rows.push((input.read(cx).focus_handle(cx), index));
-                    }
-                    let target = trigger.clone();
-                    body = body.child(
-                        self.render_apple_date_range_bar(cx)
-                            .flex_shrink_0()
-                            .id("apple:range:panel")
-                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                if !this.quiet.apple.date_jump_open {
-                                    target.focus(window, cx);
-                                }
-                            })),
-                    );
-                }
                 Entry::Row(action, icon, label, checked) => {
                     let key = format!("apple:menu:{action:?}");
                     let hover = self.hover_value(&key);

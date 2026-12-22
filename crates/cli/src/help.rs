@@ -37,8 +37,9 @@ Fullfold 命令行 —— 不启动桌面程序也能读写本地图库
   fullfold-cli read cap_01j9x2k4m8q0r3s5t7v9w1y3z4 --max-chars 8000
   fullfold-cli import ./notes.md --tag 阅读清单 --folder 待读
 
-注意：命令行默认关闭，需先在 Fullfold 设置中打开「命令行工具」。
-退出码：0 成功 / 1 运行错误 / 2 用法 / 3 图库不可用 / 4 找不到 / 5 命令行已关闭 / 6 不支持
+注意：命令行默认关闭，需先在 Fullfold 设置中打开「命令行工具」；默认只读，
+写命令需另外开启「允许 Agent 写入资料库」。不提供任何不可逆删除命令。
+退出码：0 成功 / 1 运行错误 / 2 用法 / 3 图库不可用 / 4 找不到 / 5 命令行已关闭或未允许写入 / 6 不支持
 ";
 
 pub fn for_command(command: &str) -> Option<&'static str> {
@@ -57,6 +58,7 @@ pub fn for_command(command: &str) -> Option<&'static str> {
   --space <clips|gallery|all>     空间：网页剪藏 / 图库 / 全部（默认 all）
   --status <inbox|filed|archived|trashed>  状态（默认不含归档与回收站）
   --folder <id|名称>              文件夹（可重复；含子文件夹）
+  --folder-id <fld_…>             按文件夹 ID 精确筛选（可重复；含子文件夹，避免同名查串）
   --tag <名称>                    标签（可重复，需同时满足）
   --color <#RRGGBB>               主色（可重复）
   --favorite                      只看收藏

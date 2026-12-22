@@ -23,6 +23,7 @@ mod clipboard_text;
 mod crash_report;
 mod crash_scrub;
 mod color_space;
+mod copy_for_ai;
 #[cfg(feature = "devtools")]
 mod devtools;
 mod edition;
@@ -33,6 +34,7 @@ mod fake;
 mod feedback;
 mod hotkey;
 mod hover_intent;
+mod icon_catalog;
 #[doc(hidden)]
 pub mod i18n;
 mod image_adopt;
@@ -468,6 +470,7 @@ impl AppView {
             | Msg::Counts(..)
             | Msg::Tags(..)
             | Msg::Folders(..)
+            | Msg::QuickJumpDestinations { .. }
             | Msg::Item { .. }
             | Msg::SearchPreviewDetail { .. }
             | Msg::ArticleMeta { .. }
@@ -754,6 +757,10 @@ mod drag_ghost_tests;
 mod folder_color_tests;
 
 #[cfg(test)]
+#[path = "../tests/unit/icon_picker_tests.rs"]
+mod icon_picker_tests;
+
+#[cfg(test)]
 #[path = "../tests/unit/lib_conditions_tests.rs"]
 mod conditions_tests;
 
@@ -772,6 +779,10 @@ mod flicker_space_switch_tests;
 #[cfg(test)]
 #[path = "../tests/unit/disk_space_ui_tests.rs"]
 mod disk_space_ui_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/quick_jump_tests.rs"]
+mod quick_jump_tests;
 
 #[cfg(test)]
 #[path = "../tests/unit/wasm_safety_tests.rs"]
