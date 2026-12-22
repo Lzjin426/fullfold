@@ -141,6 +141,13 @@ pub(crate) fn build_payload(
     })
 }
 
+/// 保留默认上报地址字面量供发版成品自检直接检出；避免 LTO 把字面量折叠进立即数。
+#[cfg(not(target_family = "wasm"))]
+#[used]
+#[unsafe(no_mangle)]
+pub static FULLFOLD_TELEMETRY_ENDPOINT_ANCHOR: &str =
+    fullfold_core::telemetry::DEFAULT_ENDPOINT;
+
 /// 上报地址：环境变量 `FULLFOLD_TELEMETRY_ENDPOINT` 优先，否则默认自有域名。
 #[cfg(not(target_family = "wasm"))]
 pub fn endpoint_url() -> String {
