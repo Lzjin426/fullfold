@@ -306,6 +306,8 @@ pub(crate) const PAGE_EMPTY_DESC_SIZE: f32 = 12.5;
 pub(crate) const PAGE_EMPTY_COPY_GAP: f32 = 5.0;
 pub(crate) const PAGE_EMPTY_LIFT: f32 = 44.0;
 pub(crate) const PAGE_EMPTY_BTN_GAP: f32 = 14.0;
+/// 主栏顶栏带高度（工具栏 / 阅读顶栏 / 信息栏头共用）：页面级空态扣除 header 后居中。
+pub(crate) const PAGE_EMPTY_HEADER_H: f32 = crate::ui::metrics::TOP_HEADER_H;
 
 /// 空态文案区（标题 + 说明）：统一字号、行高与间距的唯一真相源。
 pub(crate) fn empty_text_block(
@@ -317,26 +319,31 @@ pub(crate) fn empty_text_block(
     desc_size: f32,
     gap: f32,
 ) -> Div {
-    v_flex()
+    let mut block = v_flex()
         .items_center()
         .gap(px(gap))
         .min_w(px(0.))
-        .max_w(px(360.))
-        .child(
+        .max_w(px(360.));
+    if !title.trim().is_empty() {
+        block = block.child(
             div()
                 .text_size(px(title_size))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(title_color)
                 .child(title),
-        )
-        .child(
+        );
+    }
+    if !description.trim().is_empty() {
+        block = block.child(
             div()
                 .text_size(px(desc_size))
                 .line_height(relative(1.45))
                 .text_color(p.text_tertiary)
                 .text_center()
                 .child(description),
-        )
+        );
+    }
+    block
 }
 
 /// 整页空状态文案区：以 Page 档位的一组共享参数调用 [`empty_text_block`]。
@@ -372,19 +379,22 @@ pub(crate) fn empty_center_frame(lift: f32, inner: Div) -> Div {
 
 /// 列表空态与阅读区占位共用的整页空状态主体（图示 + 文案）。
 pub(crate) fn empty_page_body(glyph: Div, text: Div) -> Div {
-    empty_center_frame(
-        PAGE_EMPTY_LIFT,
-        v_flex()
-            .items_center()
-            .gap(px(PAGE_EMPTY_GLYPH_GAP))
-            .child(glyph)
-            .child(text),
+    empty_page_frame(
+        PAGE_EMPTY_HEADER_H,
+        PAGE_EMPTY_GLYPH_BOX,
+        glyph,
+        text,
     )
 }
 
 /// 空态图示统一容器：柔和圆角底框 + 线性图标，列表与阅读区共用同一视觉语言。
 pub(crate) fn empty_icon_glyph(name: IconName, p: &Palette) -> Div {
-    icon_glyph(name, p, 1.0, false)
+    empty_page_glyph(name, false, p)
+}
+
+/// 页面级图示（可切告警配色）：供外部仓库/筛选/错误态复用同一底框配方。
+pub(crate) fn empty_page_glyph(name: IconName, warning: bool, p: &Palette) -> Div {
+    icon_glyph(name, p, 1.0, warning)
 }
 
 // ---------- 图示 ----------
@@ -679,6 +689,15 @@ pub fn render_empty_state(
         EmptyStateSize::Card => 6.0,
         EmptyStateSize::Row => 0.0,
     };
+    if spec.size == EmptyStateSize::Page {
+        let glyph_h = if spec.glyph == EmptyGlyph::MiniCards {
+            64.0
+        } else {
+            PAGE_EMPTY_GLYPH_BOX
+        };
+        return empty_page_frame(PAGE_EMPTY_HEADER_H, glyph_h, glyph(spec, p), text);
+    }
+
     let inner = match spec.size {
         EmptyStateSize::Row => h_flex()
             .items_center()
@@ -694,6 +713,21 @@ pub fn render_empty_state(
 
     empty_center_frame(lift, inner)
 }
+
+#[path = "empty_state_page.rs"]
+mod page;
+pub(crate) use page::{
+    empty_page_fill, empty_page_frame, empty_page_state, empty_region_glyph_center_y,
+    page_empty_content_rect, page_empty_glyph_center_y,
+};
+
+#[path = "empty_state_compact.rs"]
+mod compact;
+pub(crate) use compact::{
+    empty_compact_glyph, empty_compact_glyph_custom, empty_compact_hint, empty_compact_state,
+    empty_compact_title, COMPACT_EMPTY_DESC_SIZE, COMPACT_EMPTY_GAP, COMPACT_EMPTY_LINE_HEIGHT,
+    COMPACT_EMPTY_TITLE_SIZE,
+};
 
 #[cfg(test)]
 #[path = "../../tests/unit/ui_empty_state_tests.rs"]

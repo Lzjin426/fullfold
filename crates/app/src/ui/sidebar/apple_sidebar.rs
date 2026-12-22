@@ -229,13 +229,13 @@ impl AppView {
         let rows = self.quiet.apple_album_rows();
         if rows.is_empty() {
             out.push(
-                div()
-                    .pl(px(34.))
-                    .py(px(4.))
-                    .text_size(px(11.5))
-                    .text_color(p.text_tertiary)
-                    .child(crate::i18n::t("当前授权范围内没有相簿"))
-                    .into_any_element(),
+                crate::ui::empty_state::empty_compact_hint(
+                    crate::i18n::t("当前授权范围内没有相簿").to_string(),
+                    p.text_tertiary,
+                )
+                .pl(px(34.))
+                .py(px(4.))
+                .into_any_element(),
             );
             return out;
         }
