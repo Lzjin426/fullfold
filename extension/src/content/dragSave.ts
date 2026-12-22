@@ -37,6 +37,7 @@ import {
   setBrandThumbSource,
 } from './brandIcon';
 import { createBrandIcon, ensureShadowRoot, removeEmptyShadowUi, showToast } from './ui';
+import { withHardTimeout } from '../lib/timeout';
 
 interface SaveOutcome {
   ok: boolean;
@@ -55,11 +56,14 @@ const FEEDBACK_DONE_MS = 1600;
 const FEEDBACK_QUEUED_MS = 3000;
 const FEEDBACK_ERROR_MS = 4200;
 const DRAG_GHOST_HOTSPOT = 22;
+/** chrome.runtime.sendMessage 的硬超时：防止后台无响应或 SW 回收导致保存态永久悬空。 */
+export const SAVE_REQUEST_TIMEOUT_MS = 28_000;
 
 let enabled = true;
 let state: DragState = initialDragState();
 type DraggedImage = ExtractedImageInfo & { kind: 'image' };
 type DraggedItem = DraggedImage | VideoDragInfo;
+type PendingToken = object;
 
 let dragged: DraggedItem | null = null;
 let draggedThumbUrl = '';
@@ -72,11 +76,15 @@ let layout: DropTargetLayout | null = null;
 let pointerStart: { x: number; y: number } | null = null;
 let ghostEl: HTMLDivElement | null = null;
 let saving = false;
+/** 当前保存中的类型与 dragged 解耦：松手后 dragend 清空 dragged 仍能准确显示视频/图片文案。 */
+let savingKind: DraggedItem['kind'] | null = null;
 let feedback: DockFeedback | null = null;
 let hideTimer: ReturnType<typeof setTimeout> | undefined;
 let saveSeq = 0;
 let installed = false;
-const pendingSaveUrls = new Set<string>();
+/** 正在进行的保存占位：key → 本次请求的独占令牌，过期请求不得删掉新请求的占位。 */
+const pendingSaveUrls = new Map<string, PendingToken>();
+let activeSave: { key: string; token: PendingToken } | null = null;
 
 const onStorageChanged = (
   changes: Record<string, chrome.storage.StorageChange>,
@@ -111,7 +119,13 @@ function buildDock(): HTMLDivElement {
   const title = document.createElement('div');
   title.className = 'ff-dock-title';
   title.textContent = t('存入 Fullfold');
-  dock.append(icon, title);
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'ff-dock-close';
+  close.setAttribute('aria-label', t('关闭'));
+  close.textContent = '×';
+  close.addEventListener('click', onDockCloseClick);
+  dock.append(icon, title, close);
   dockIconEl = icon;
   dockTitleEl = title;
   return dock;
@@ -136,7 +150,7 @@ function applyDockVisual(): void {
     dockTitleEl.textContent = feedback.text;
   } else if (saving) {
     setBrandIconSource(dockIconEl);
-    dockTitleEl.textContent = video ? t('正在提交视频…') : t('正在保存原图…');
+    dockTitleEl.textContent = savingKind === 'video' ? t('正在提交视频…') : t('正在保存原图…');
   } else if (hot) {
     const thumb = video
       ? draggedThumbUrl || video.poster || ''
@@ -219,6 +233,7 @@ function scheduleDockFade(delayMs: number): void {
     hideTimer = undefined;
     feedback = null;
     saving = false;
+    savingKind = null;
     hideDock({ animated: true });
   }, delayMs);
 }
@@ -292,54 +307,73 @@ function armVideoDraggable(event: PointerEvent): void {
   video.setAttribute('draggable', 'true');
 }
 
-async function requestSaveImage(info: ExtractedImageInfo): Promise<SaveOutcome> {
-  if (pendingSaveUrls.has(info.url)) {
-    return { ok: false, message: t('这张图片正在保存，请稍候。') };
-  }
-  pendingSaveUrls.add(info.url);
-  try {
-    const result = (await chrome.runtime.sendMessage({
-      type: MSG_SAVE_PAGE_IMAGE,
-      url: info.url,
-      pageUrl: location.href,
-      pageTitle: document.title,
-      ...(info.fallbackUrls && info.fallbackUrls.length > 0
-        ? { fallbackUrls: info.fallbackUrls }
-        : {}),
-      alt: info.alt,
-      caption: info.caption,
-      width: info.width,
-      height: info.height,
-    })) as ActionResult | undefined;
-    return outcomeFromResult(result);
-  } catch (error) {
-    return saveErrorOutcome(error);
-  } finally {
-    pendingSaveUrls.delete(info.url);
-  }
+function pendingKeyOf(info: DraggedItem): string {
+  return info.kind === 'video' ? info.key : info.url;
 }
 
-async function requestSaveVideo(info: VideoDragInfo): Promise<SaveOutcome> {
-  if (pendingSaveUrls.has(info.key)) {
-    return { ok: false, message: t('这条视频正在提交，请稍候。') };
+function acquirePending(key: string): PendingToken | null {
+  if (pendingSaveUrls.has(key)) return null;
+  const token: PendingToken = {};
+  pendingSaveUrls.set(key, token);
+  return token;
+}
+
+function releasePending(key: string, token: PendingToken): void {
+  // 仅当占位仍属于本次请求时删除：过期请求不得清掉后来同 key 的新保存。
+  if (pendingSaveUrls.get(key) === token) pendingSaveUrls.delete(key);
+}
+
+/** 取消当前保存：递增序号使在途回包过期，并立即释放本次去重占位。 */
+function abandonActiveSave(): void {
+  saveSeq += 1;
+  if (activeSave) {
+    releasePending(activeSave.key, activeSave.token);
+    activeSave = null;
   }
-  pendingSaveUrls.add(info.key);
+  saving = false;
+  savingKind = null;
+}
+
+/** 带硬超时的统一保存请求；无论成功、失败、超时都在 finally 释放本次占位。 */
+async function requestSave(info: DraggedItem, token: PendingToken): Promise<SaveOutcome> {
+  const key = pendingKeyOf(info);
   try {
-    const result = (await chrome.runtime.sendMessage({
-      type: MSG_SAVE_PAGE_VIDEO,
-      pageUrl: info.pageUrl,
-      pageTitle: document.title,
-      title: info.title || document.title,
-      ...(info.mediaUrl ? { mediaUrl: info.mediaUrl } : {}),
-      ...(info.poster ? { poster: info.poster } : {}),
-      ...(info.width ? { width: info.width } : {}),
-      ...(info.height ? { height: info.height } : {}),
-    })) as ActionResult | undefined;
-    return outcomeFromResult(result);
+    const sent = await withHardTimeout<ActionResult | undefined>(
+      () =>
+        (info.kind === 'video'
+          ? chrome.runtime.sendMessage({
+              type: MSG_SAVE_PAGE_VIDEO,
+              pageUrl: info.pageUrl,
+              pageTitle: document.title,
+              title: info.title || document.title,
+              ...(info.mediaUrl ? { mediaUrl: info.mediaUrl } : {}),
+              ...(info.poster ? { poster: info.poster } : {}),
+              ...(info.width ? { width: info.width } : {}),
+              ...(info.height ? { height: info.height } : {}),
+            })
+          : chrome.runtime.sendMessage({
+              type: MSG_SAVE_PAGE_IMAGE,
+              url: info.url,
+              pageUrl: location.href,
+              pageTitle: document.title,
+              ...(info.fallbackUrls && info.fallbackUrls.length > 0
+                ? { fallbackUrls: info.fallbackUrls }
+                : {}),
+              alt: info.alt,
+              caption: info.caption,
+              width: info.width,
+              height: info.height,
+            })) as Promise<ActionResult | undefined>,
+      SAVE_REQUEST_TIMEOUT_MS,
+    );
+    if (sent.timedOut) {
+      return { ok: false, message: t('这次保存等待超时，桌面端可能正忙。稍等几秒后可以重试。') };
+    }
+    return outcomeFromResult(sent.value);
   } catch (error) {
     return saveErrorOutcome(error);
   } finally {
-    pendingSaveUrls.delete(info.key);
+    releasePending(key, token);
   }
 }
 
@@ -377,19 +411,42 @@ function saveErrorOutcome(error: unknown): SaveOutcome {
   return { ok: false, message: t('保存失败，请重试') };
 }
 
-function requestSave(info: DraggedItem): Promise<SaveOutcome> {
-  return info.kind === 'video' ? requestSaveVideo(info) : requestSaveImage(info);
-}
-
 /** 拖拽松手后：接收区就地展示保存中 → 成功/失败，再轻淡收起。 */
 async function saveDraggedInDock(info: DraggedItem): Promise<void> {
   const id = ++saveSeq;
   saving = true;
+  savingKind = info.kind;
   feedback = null;
   applyDockVisual();
-  const result = await requestSave(info);
+
+  const key = pendingKeyOf(info);
+  const token = acquirePending(key);
+  let result: SaveOutcome;
+  if (!token) {
+    result = {
+      ok: false,
+      message:
+        info.kind === 'video'
+          ? t('这条视频正在提交，请稍候。')
+          : t('这张图片正在保存，请稍候。'),
+    };
+  } else {
+    activeSave = { key, token };
+    try {
+      result = await requestSave(info, token);
+    } catch {
+      result = { ok: false, message: t('保存失败，请重试') };
+    } finally {
+      if (activeSave?.token === token) activeSave = null;
+      if (id === saveSeq) {
+        saving = false;
+        savingKind = null;
+      }
+    }
+  }
   if (id !== saveSeq) return;
   saving = false;
+  savingKind = null;
   let next: DockFeedback;
   const degradedNote = result.ok && result.degraded && result.note ? result.note : '';
   const note = result.ok && result.note ? result.note : '';
@@ -429,9 +486,18 @@ async function saveImageWithToast(
   anchor?: { x: number; y: number },
 ): Promise<void> {
   // 同一张图还在保存中：保留第一张提示等待结果，不重复发请求也不顶掉原提示。
-  if (pendingSaveUrls.has(info.url)) return;
-  const toast = showToast(t('正在获取高清原图…'), { anchor, durationMs: 0 });
-  const result = await requestSave({ kind: 'image', ...info });
+  const token = acquirePending(info.url);
+  if (!token) return;
+  let toast: ReturnType<typeof showToast> | null = null;
+  let result: SaveOutcome;
+  try {
+    toast = showToast(t('正在获取高清原图…'), { anchor, durationMs: 0 });
+    result = await requestSave({ kind: 'image', ...info }, token);
+  } catch {
+    releasePending(info.url, token);
+    result = { ok: false, message: t('保存失败，请重试') };
+  }
+  if (!toast) return;
   const note = result.ok && result.degraded && result.note ? result.note : '';
   if (result.ok && result.outcome === 'queued') {
     const base = t('已暂存，打开 Fullfold 后自动存入');
@@ -480,6 +546,25 @@ function cancelActiveDrag(): void {
   feedback = null;
   restoreArmedDraggable();
   hideDock();
+}
+
+/** 保存中/反馈态由用户主动收起（Esc 或关闭按钮）：立即释放占位，在途回包按过期忽略。 */
+function dismissDock(): void {
+  clearHideTimer();
+  abandonActiveSave();
+  feedback = null;
+  state = reduceDragState(state, { type: 'cancel' });
+  dragged = null;
+  restoreArmedDraggable();
+  hideDock();
+}
+
+function onDockCloseClick(event: MouseEvent): void {
+  event.preventDefault();
+  event.stopPropagation();
+  event.stopImmediatePropagation();
+  if (!saving && !feedback) return;
+  dismissDock();
 }
 
 function completeDrop(event: DragEvent): void {
@@ -587,8 +672,7 @@ function onDragStart(event: DragEvent): void {
   }
   const start = pointerStart ?? { x: event.clientX || 0, y: event.clientY || 0 };
   pointerStart = null;
-  saveSeq += 1;
-  saving = false;
+  abandonActiveSave();
   feedback = null;
   dragged = info;
   draggedThumbUrl = thumbnailUrlOf(info);
@@ -624,11 +708,15 @@ function onDragEnd(): void {
 
 function onKeyDown(event: KeyboardEvent): void {
   if (event.key !== 'Escape' || !enabled) return;
-  if (feedback && dockEl) {
-    hideDock();
+  if (saving || (feedback && dockEl)) {
+    // 保存中/反馈态 Esc 立刻收起，不把按键透传给网页输入框或页面快捷键。
+    event.preventDefault();
+    event.stopPropagation();
+    event.stopImmediatePropagation();
+    dismissDock();
     return;
   }
-  if (saving || !dockVisible(state)) return;
+  if (!dockVisible(state)) return;
   cancelActiveDrag();
 }
 
@@ -658,8 +746,7 @@ function onContextMenu(event: MouseEvent): void {
 export function setDragSaveEnabled(next: boolean): void {
   enabled = next;
   if (!enabled) {
-    saveSeq += 1;
-    saving = false;
+    abandonActiveSave();
     feedback = null;
     state = reduceDragState(state, { type: 'cancel' });
     dragged = null;
@@ -716,8 +803,7 @@ export function uninstallDragSave(): void {
   window.removeEventListener('blur', onWindowBlur);
   window.removeEventListener('resize', onViewportChange);
   window.removeEventListener('scroll', onViewportChange, true);
-  saveSeq += 1;
-  saving = false;
+  abandonActiveSave();
   feedback = null;
   state = initialDragState();
   dragged = null;
