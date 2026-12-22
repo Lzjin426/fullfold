@@ -110,12 +110,12 @@ impl AppView {
         if self.collection.tags.is_empty() {
             menu.block();
             menu.push(
-                div()
-                    .px(px(menu_metrics::ROW_PAD_X))
-                    .pb(px(6.))
-                    .text_size(px(11.5))
-                    .text_color(p.text_tertiary)
-                    .child(crate::i18n::t("当前图库还没有标签，请在主图库新建后再筛选")),
+                crate::ui::empty_state::empty_compact_hint(
+                    crate::i18n::t("当前图库还没有标签，请在主图库新建后再筛选").to_string(),
+                    p.text_tertiary,
+                )
+                .px(px(menu_metrics::ROW_PAD_X))
+                .pb(px(6.)),
                 26.0,
             );
             return;
@@ -277,12 +277,12 @@ impl AppView {
         if rows.is_empty() {
             menu.block();
             menu.push(
-                div()
-                    .px(px(menu_metrics::ROW_PAD_X))
-                    .py(px(6.))
-                    .text_size(px(11.5))
-                    .text_color(p.text_tertiary)
-                    .child(crate::i18n::t("这个 Eagle 图库还没有可见文件夹")),
+                crate::ui::empty_state::empty_compact_hint(
+                    crate::i18n::t("这个 Eagle 图库还没有可见文件夹").to_string(),
+                    p.text_tertiary,
+                )
+                .px(px(menu_metrics::ROW_PAD_X))
+                .py(px(6.)),
                 28.0,
             );
             return;

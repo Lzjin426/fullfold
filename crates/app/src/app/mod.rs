@@ -74,6 +74,7 @@ pub(crate) mod undo_actions;
 mod update;
 pub(crate) mod update_restart;
 mod video_actions;
+mod video_manager;
 mod window_render;
 mod window_state;
 

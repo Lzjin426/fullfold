@@ -528,13 +528,10 @@ pub(super) fn pop_loading(s: &ExportStyle, text: &str) -> Div {
 }
 
 pub(super) fn pop_empty(s: &ExportStyle, text: &str) -> Div {
-    div()
+    crate::ui::empty_state::empty_compact_hint(text.to_string(), s.text3)
         .w_full()
         .p(px(10.))
         .text_center()
-        .text_size(px(11.5))
-        .text_color(s.text3)
-        .child(text.to_string())
 }
 
 /// Monochrome ink switch matching the primary CTA (export dialog only).

@@ -8,12 +8,16 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::api::{DiskSpaceReport, ItemKind, ItemVideo, ReleasableVideo, Result, SafeCleanOutcome};
+use crate::api::{
+    DiskSpaceReport, ItemKind, ItemVideo, OfflineVideoEntry, ReleasableVideo, Result, SafeCleanOutcome,
+    VideoProtection,
+};
 use crate::model::{read_item_json, ItemJson};
 use crate::storage_usage::STORAGE_USAGE_MAX_ENTRIES;
 use crate::video::{
     download_owner_active, is_download_token, item_has_active_download, release_slots,
-    video_release_exclusion, DOWNLOAD_LOCK_FILE, DOWNLOAD_WORKDIR_PREFIX, LEGACY_DOWNLOAD_WORKDIR,
+    validate_video_relative_path, video_release_exclusion, DOWNLOAD_LOCK_FILE,
+    DOWNLOAD_WORKDIR_PREFIX, LEGACY_DOWNLOAD_WORKDIR,
 };
 
 const MAX_DEPTH: usize = 8;
@@ -104,6 +108,11 @@ pub fn scan(root: &Path, meta: &Path) -> DiskSpaceReport {
     scan_content_root(root, meta, &mut budget, &mut report, &mut releasable);
     scan_meta(meta, &mut budget, &mut report);
     report.releasable_videos = releasable;
+    report.offline_videos.sort_by(|left, right| {
+        left.item_id
+            .cmp(&right.item_id)
+            .then_with(|| left.video_id.cmp(&right.video_id))
+    });
     report.total_bytes = report
         .clipped_video_bytes
         .saturating_add(report.web_clip_bytes)
@@ -235,7 +244,7 @@ fn scan_item_dir(
     releasable: &mut Vec<ReleasableVideo>,
 ) {
     let parsed = read_item_json(dir).ok();
-    let mut slot_files: Vec<(String, ItemVideo)> = Vec::new();
+    let mut slot_files: Vec<String> = Vec::new();
     let mut local_media = false;
     let mut web_clip_item = false;
     if let Some(item) = &parsed {
@@ -244,35 +253,127 @@ fn scan_item_dir(
         local_media =
             item.kind != ItemKind::Article && (non_empty(item.source_path.as_deref()) || !web_origin);
         web_clip_item = !local_media;
+        let mut entries: Vec<OfflineVideoEntry> = Vec::new();
         for slot in &slots {
-            if let Some(rel) = slot
+            let Some(rel) = slot
                 .file
                 .as_deref()
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
-            {
-                slot_files.push((rel.replace('\\', "/"), slot.clone()));
+                .map(|value| value.replace('\\', "/"))
+            else {
+                continue;
+            };
+            // 先校验相对路径组件与扩展名，恶意/损坏 item.json 不能诱导越界 stat。
+            if validate_video_relative_path(&rel).is_err() {
+                continue;
             }
-            if web_origin
-                && video_release_exclusion(dir, item, slot).is_none()
-                && let Some(rel) = slot
-                    .file
+            slot_files.push(rel.clone());
+            let Ok(meta) = std::fs::symlink_metadata(dir.join(&rel)) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                continue;
+            }
+            let bytes = meta.len();
+            if bytes == 0 {
+                continue;
+            }
+            let protection = video_release_exclusion(dir, item, slot);
+            let platform = if !slot.platform.trim().is_empty() {
+                slot.platform.trim().to_string()
+            } else if let Some(platform) = item
+                .platform
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                platform.to_string()
+            } else if !slot.page_url.trim().is_empty() {
+                crate::video::detect_platform(&slot.page_url).unwrap_or_default()
+            } else {
+                item.source_url
+                    .as_deref()
+                    .and_then(crate::video::detect_platform)
+                    .unwrap_or_default()
+            };
+            let page_url = if !slot.page_url.trim().is_empty() {
+                slot.page_url.trim().to_string()
+            } else {
+                item.source_url.clone().unwrap_or_default()
+            };
+            let poster = slot
+                .poster
+                .clone()
+                .filter(|path| !path.trim().is_empty())
+                .or_else(|| item.cover.clone().filter(|path| !path.trim().is_empty()));
+            entries.push(OfflineVideoEntry {
+                item_id: item.id.clone(),
+                video_id: slot.id.clone(),
+                title: item.title.clone(),
+                platform,
+                page_url,
+                bytes,
+                duration_ms: if slot.duration_ms > 0 {
+                    slot.duration_ms
+                } else {
+                    item.duration_ms
+                },
+                added_at_ms: crate::util::rfc3339_to_ms(&item.added_at).unwrap_or(0),
+                poster,
+                protection,
+            });
+            if web_origin && protection.is_none() {
+                releasable.push(ReleasableVideo {
+                    item_id: item.id.clone(),
+                    video_id: slot.id.clone(),
+                    bytes,
+                });
+            }
+        }
+        // 实况照片伴生视频：生产条目是 kind=image 且 videos[] 为空，只有 live_photo_video；
+        // 复用单槽路径校验与保护类别，video_id 固定为不参与释放解析的 `live`。
+        if let Some(raw) = item.live_photo_video.as_deref() {
+            let rel = raw.trim().replace('\\', "/");
+            if !rel.is_empty()
+                && validate_video_relative_path(&rel).is_ok()
+                && !slot_files.iter().any(|existing| existing == &rel)
+                && let Ok(meta) = std::fs::symlink_metadata(dir.join(&rel))
+                && !meta.file_type().is_symlink()
+                && meta.is_file()
+                && meta.len() > 0
+            {
+                slot_files.push(rel);
+                let platform = item
+                    .platform
                     .as_deref()
                     .map(str::trim)
                     .filter(|value| !value.is_empty())
-            {
-                let bytes = std::fs::symlink_metadata(dir.join(rel))
-                    .map(|m| m.len())
-                    .unwrap_or(0);
-                if bytes > 0 {
-                    releasable.push(ReleasableVideo {
-                        item_id: item.id.clone(),
-                        video_id: slot.id.clone(),
-                        bytes,
-                    });
-                }
+                    .map(str::to_string)
+                    .or_else(|| {
+                        item.source_url
+                            .as_deref()
+                            .and_then(crate::video::detect_platform)
+                    })
+                    .unwrap_or_default();
+                entries.push(OfflineVideoEntry {
+                    item_id: item.id.clone(),
+                    video_id: "live".to_string(),
+                    title: item.title.clone(),
+                    platform,
+                    page_url: item.source_url.clone().unwrap_or_default(),
+                    bytes: meta.len(),
+                    duration_ms: item.duration_ms,
+                    added_at_ms: crate::util::rfc3339_to_ms(&item.added_at).unwrap_or(0),
+                    poster: item
+                        .cover
+                        .clone()
+                        .filter(|path| !path.trim().is_empty()),
+                    protection: Some(VideoProtection::LiveCompanion),
+                });
             }
         }
+        report.offline_videos.extend(entries);
     }
     let mut partial_bytes = 0u64;
     walk_item_files(
@@ -305,7 +406,7 @@ fn walk_item_files(
     depth: usize,
     budget: &mut Budget,
     report: &mut DiskSpaceReport,
-    slot_files: &[(String, ItemVideo)],
+    slot_files: &[String],
     local_media: bool,
     web_clip_item: bool,
     partial_bytes: &mut u64,
@@ -360,7 +461,7 @@ fn walk_item_files(
                 *partial_bytes = partial_bytes.saturating_add(bytes);
                 continue;
             }
-            let is_video_slot = slot_files.iter().any(|(slot_rel, _)| *slot_rel == rel);
+            let is_video_slot = slot_files.iter().any(|slot_rel| slot_rel == &rel);
             if is_video_slot && !local_media {
                 report.clipped_video_bytes = report.clipped_video_bytes.saturating_add(bytes);
             } else if local_media {

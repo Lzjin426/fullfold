@@ -58,6 +58,8 @@ export interface XSnapshotInput {
 }
 
 const X_SLICE_SELECTORS = [
+  // 页内一键剪藏按钮的宿主（Shadow DOM 克隆后只剩空壳）：绝不残留在离线快照。
+  '[data-fullfold-inline-host]',
   // 屏幕朗读标题（含整条推文全文）：离线快照里再留一遍只会重复显示正文。
   'h1.sr-only',
   'h1[class*="sr-only"]',

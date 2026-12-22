@@ -136,12 +136,12 @@ impl AppView {
         }
         if tree.is_empty() {
             picker = picker.child(
-                div()
-                    .px(px(metrics::menu::ROW_PAD_X))
-                    .py(px(metrics::SPACE_6))
-                    .text_size(px(metrics::TEXT_CAPTION))
-                    .text_color(p.text_tertiary)
-                    .child(crate::i18n::t("暂无文件夹，可在左侧栏新建")),
+                crate::ui::empty_state::empty_compact_hint(
+                    crate::i18n::t("暂无文件夹，可在左侧栏新建").to_string(),
+                    p.text_tertiary,
+                )
+                .px(px(metrics::menu::ROW_PAD_X))
+                .py(px(metrics::SPACE_6)),
             );
         } else {
             let mut list = v_flex()

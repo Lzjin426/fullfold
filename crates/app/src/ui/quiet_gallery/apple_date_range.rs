@@ -216,15 +216,15 @@ impl AppView {
             && !self.quiet.apple.hide_screenshots && !self.quiet.apple.recently_added_only && !self.quiet.apple.imported_only {
             IconName::Images
         } else { IconName::ListFilter };
-        quiet_center_state(icon, title, detail, &p).child(
-            div().id("apple:range:empty-clear").mt(px(4.)).px(px(12.)).py(px(5.)).rounded(px(crate::palette::RADIUS_CHIP))
-                .cursor_pointer()
-                .text_size(px(12.)).text_color(p.text_secondary).hover(|h| h.bg(p.hover).text_color(p.text))
-                .child(crate::i18n::t("清除筛选"))
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.clear_apple_date_range(Some(window), cx);
-                    cx.notify();
-                })),
-        )
+        let clear = div().id("apple:range:empty-clear").mt(px(4.)).px(px(12.)).py(px(5.)).rounded(px(crate::palette::RADIUS_CHIP))
+            .cursor_pointer()
+            .text_size(px(12.)).text_color(p.text_secondary).hover(|h| h.bg(p.hover).text_color(p.text))
+            .child(crate::i18n::t("清除筛选"))
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.clear_apple_date_range(Some(window), cx);
+                cx.notify();
+            }))
+            .into_any_element();
+        quiet_center_state(0.0, icon, title, detail, &p, Some(clear))
     }
 }

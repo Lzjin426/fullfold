@@ -28,14 +28,16 @@ impl AppView {
             } else {
                 crate::i18n::t("正在检查照片访问权限…")
             };
-            quiet_center_state(IconName::Loader, title, "", &p).into_any_element()
+            quiet_center_state(0.0, IconName::Loader, title, "", &p, None).into_any_element()
         } else {
             match phase {
                 QuietGalleryPhase::Loading => quiet_center_state(
+                    0.0,
                     IconName::Loader,
                     crate::i18n::t("正在读取 iCloud 照片…"),
                     "",
                     &p,
+                    None,
                 )
                 .into_any_element(),
                 QuietGalleryPhase::Error(message) => {
@@ -55,12 +57,13 @@ impl AppView {
                         this.refresh_apple_photos_status(cx);
                     }));
                     quiet_center_state(
+                        0.0,
                         IconName::TriangleAlert,
                         crate::i18n::t("iCloud 照片暂时无法读取"),
                         message.as_str(),
                         &p,
+                        Some(retry.into_any_element()),
                     )
-                    .child(retry)
                     .into_any_element()
                 }
                 QuietGalleryPhase::Ready(_) if self.quiet.apple.permission.can_read() => {
@@ -90,19 +93,22 @@ impl AppView {
                                 cx.notify();
                             }));
                             quiet_center_state(
+                                0.0,
                                 IconName::TriangleAlert,
                                 crate::i18n::t("最近添加"),
                                 err.as_str(),
                                 &p,
+                                Some(retry.into_any_element()),
                             )
-                            .child(retry)
                             .into_any_element()
                         } else {
                             quiet_center_state(
+                                0.0,
                                 IconName::Loader,
                                 crate::i18n::t("正在读取「最近添加」…"),
                                 "",
                                 &p,
+                                None,
                             )
                             .into_any_element()
                         }
@@ -314,6 +320,6 @@ impl AppView {
                 crate::i18n::t("请确认照片位于这台 Mac 的系统照片图库，再点右上角刷新。"),
             ),
         };
-        quiet_center_state(IconName::Images, hint, detail, &p)
+        quiet_center_state(0.0, IconName::Images, hint, detail, &p, None)
     }
 }

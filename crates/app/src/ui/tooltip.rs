@@ -229,6 +229,22 @@ pub(crate) fn with_icon_tip(
     }
 }
 
+/// 由调用方自行维护显隐状态的纯图标提示气泡（独立对照窗等无全局 HoverIntent 的宿主）。
+/// 气泡绘制仍复用同一 `icon_hover_tip_at`，不在业务页另造气泡。
+pub(crate) fn with_icon_tip_visible(
+    btn: Stateful<Div>,
+    p: &Palette,
+    visible: bool,
+    label: &str,
+    placement: TipPlacement,
+) -> Stateful<Div> {
+    if visible {
+        btn.child(icon_hover_tip_at(p, label, None, placement))
+    } else {
+        btn
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{HOVER_TIP_PRIORITY, TipAnchor, TipPlacement};

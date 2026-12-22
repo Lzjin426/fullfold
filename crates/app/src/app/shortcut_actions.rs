@@ -494,10 +494,7 @@ impl AppView {
                 }
                 true
             }
-            "item.copy_ai" => {
-                self.copy_for_ai_current(cx);
-                true
-            }
+            "item.copy_ai" => self.dispatch_copy_ai_shortcut(cx),
             "item.paste" => {
                 if self.reader_scope_open() || self.quiet_gallery_active() {
                     return true;
@@ -508,12 +505,8 @@ impl AppView {
                 }
                 true
             }
-            "item.tag" => {
-                self.open_picker_for_selection(true, cx);
-                true
-            }
-            "item.folder" => {
-                self.open_picker_for_selection(false, cx);
+            "item.tag" | "item.folder" => {
+                self.open_picker_for_selection(id == "item.tag", cx);
                 true
             }
             "item.archive" => {
@@ -762,11 +755,7 @@ impl AppView {
         {
             return;
         }
-        let next = if clip.view_mode == ReaderViewMode::Snapshot {
-            ReaderViewMode::Clean
-        } else {
-            ReaderViewMode::Snapshot
-        };
+        let next = if clip.view_mode == ReaderViewMode::Snapshot { ReaderViewMode::Clean } else { ReaderViewMode::Snapshot };
         self.set_reader_view_mode(next, cx);
     }
 

@@ -230,6 +230,8 @@ mod shortcuts;
 mod storage;
 mod style;
 mod video;
+mod video_manager;
+mod video_manager_confirm;
 
 pub(crate) use rows::{
     CONTROL_H, CONTROL_RADIUS, SECTION_GAP, SettingsButtonKind, button_shell, group_surface,

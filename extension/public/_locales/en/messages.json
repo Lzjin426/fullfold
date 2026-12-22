@@ -2380,5 +2380,92 @@
     "zhihuAnswerIdentityUnconfirmed": {
         "message": "Could not confirm the target answer's identity (the page structure may have changed or the answer has not loaded). Please try again later.",
         "description": "Offline queue and Zhihu identity recovery"
+    },
+    "inlineSavedToFullfold": {
+        "message": "Saved to Fullfold",
+        "description": "In-page one-click buttons"
+    },
+    "inlineClipToFullfold": {
+        "message": "Clip to Fullfold",
+        "description": "In-page one-click buttons"
+    },
+    "inlineClipNoteToFullfold": {
+        "message": "Clip note to Fullfold",
+        "description": "In-page one-click buttons"
+    },
+    "inlineSaved": {
+        "message": "Saved",
+        "description": "In-page one-click buttons"
+    },
+    "inlineSavingEllipsis": {
+        "message": "Saving…",
+        "description": "In-page one-click buttons"
+    },
+    "inlineSaveOriginal": {
+        "message": "Save original",
+        "description": "In-page one-click buttons"
+    },
+    "inlineCollapsedHint": {
+        "message": "Content is collapsed. Open the original post, then clip it in one click.",
+        "description": "In-page one-click buttons"
+    },
+    "inlinePageChanged": {
+        "message": "The page content changed. Refresh the page and try again.",
+        "description": "In-page one-click buttons"
+    },
+    "inlineTweetMissing": {
+        "message": "No saveable post content was found. Refresh the page and try again.",
+        "description": "In-page one-click buttons"
+    },
+    "inlineUnsplashMissing": {
+        "message": "No saveable Unsplash photo was found. Please try again.",
+        "description": "In-page one-click buttons"
+    },
+    "inlineXhsMissing": {
+        "message": "No saveable note content was found. Please try again.",
+        "description": "In-page one-click buttons"
+    },
+    "inlineXhsViewOriginal": {
+        "message": "[View original note on Xiaohongshu]({0})",
+        "description": "In-page one-click buttons"
+    },
+    "inlineSavedUnsplash": {
+        "message": "Full-resolution original saved",
+        "description": "In-page one-click buttons"
+    },
+    "inlineClippedXhs": {
+        "message": "Clipped to Fullfold",
+        "description": "In-page one-click buttons"
+    },
+    "inlineSavedTweet": {
+        "message": "Post saved",
+        "description": "In-page one-click buttons"
+    },
+    "inlineButtonsOff": {
+        "message": "In-page one-click buttons are turned off",
+        "description": "In-page one-click buttons"
+    },
+    "inlineButtonsTitle": {
+        "message": "In-page one-click buttons",
+        "description": "In-page one-click buttons"
+    },
+    "inlineButtonsHint": {
+        "message": "Show one-click clip/save buttons directly on supported pages",
+        "description": "In-page one-click buttons"
+    },
+    "inlineToggleXAria": {
+        "message": "Show the one-click clip button on X posts",
+        "description": "In-page one-click buttons"
+    },
+    "inlineToggleUnsplashAria": {
+        "message": "Show the one-click save button on Unsplash pages",
+        "description": "In-page one-click buttons"
+    },
+    "inlineToggleXhsAria": {
+        "message": "Show the one-click clip button on Xiaohongshu pages",
+        "description": "In-page one-click buttons"
+    },
+    "inlineXSnapshotFailed": {
+        "message": "[fullfold] Failed to capture X snapshot, saved clean reading only: {0}"
     }
 }

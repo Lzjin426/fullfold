@@ -533,6 +533,12 @@ pub struct ItemVideo {
     /// 已下载文件的字节数；未下载为 0。
     #[serde(default)]
     pub bytes: u64,
+    /// 视频内容身份的完整 SHA-256（小写十六进制）；下载完成写入，释放本地缓存永不清空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_sha256: Option<String>,
+    /// 视频内容身份的字节数；下载完成写入，释放本地缓存永不清空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_bytes: Option<u64>,
     /// 站点元数据给出的预计体积（字节）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_bytes: Option<u64>,
@@ -889,6 +895,16 @@ impl Item {
         if self.kind != ItemKind::Video && self.platform.is_none() && self.video_file.is_none() {
             return Vec::new();
         }
+        // 旧无 videos[] 单槽视频以条目级 sha256 / bytes 作为内容身份。
+        let (legacy_sha, legacy_bytes) = if self.kind == ItemKind::Video {
+            let sha = self.sha256.trim();
+            (
+                (!sha.is_empty()).then(|| sha.to_string()),
+                (self.bytes > 0).then_some(self.bytes),
+            )
+        } else {
+            (None, None)
+        };
         vec![ItemVideo {
             id: "v0".to_string(),
             source_key: None,
@@ -901,6 +917,8 @@ impl Item {
             width: self.width,
             height: self.height,
             bytes: self.bytes,
+            content_sha256: legacy_sha,
+            content_bytes: legacy_bytes,
             expected_bytes: self.expected_bytes,
             is_gif: false,
         }]
@@ -1558,6 +1576,44 @@ pub struct ReleasableVideo {
     pub bytes: u64,
 }
 
+/// 本地视频不可释放的保护类别；`None` 表示可释放的网页剪藏离线缓存。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VideoProtection {
+    /// 本地导入的唯一原片（条目带 `source_path`）。
+    LocalOriginal,
+    /// 实况照片伴生视频（`is_live_photo` / `live_photo_video` / `files/live.*`）。
+    LiveCompanion,
+    /// 共享引用文件（条目带 `sources[]` 或多个硬链接）。
+    SharedReference,
+    /// 来源不明或文件状态异常，保守按不可释放处理。
+    UnknownOrigin,
+}
+
+/// 「离线视频管理」弹窗中的一条本机视频（含可释放缓存与受保护原片/实况/共享文件）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OfflineVideoEntry {
+    /// 所属条目 ID。
+    pub item_id: ItemId,
+    /// 条目内视频槽位 ID（如 `v0` / `v1`）。
+    pub video_id: String,
+    /// 剪藏标题。
+    pub title: String,
+    /// 来源平台标识（`x` / `bilibili` / `xiaohongshu` / `weibo` / `generic` 等）。
+    pub platform: String,
+    /// 视频原页或条目来源页，用于站点名兜底。
+    pub page_url: String,
+    /// 本地视频文件实际字节数。
+    pub bytes: u64,
+    /// 时长（毫秒）。
+    pub duration_ms: u64,
+    /// 条目添加时间（unix 毫秒）。
+    pub added_at_ms: i64,
+    /// 视频专属封面相对条目目录的路径（如 `files/videos/v1.jpg`）；无封面为 `None`。
+    pub poster: Option<String>,
+    /// 保护类别；`None` 表示可释放缓存。
+    pub protection: Option<VideoProtection>,
+}
+
 /// 设置 → 磁盘空间：空间构成明细（方案 A，只读统计；回收站独立展示且不计入合计）。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DiskSpaceReport {
@@ -1587,12 +1643,22 @@ pub struct DiskSpaceReport {
     pub truncated: bool,
     /// 可经二次确认释放的网页剪藏离线视频列表（严格排除本地原片/实况/共享/来源不明）。
     pub releasable_videos: Vec<ReleasableVideo>,
+    /// 离线视频管理弹窗的全部本机视频（含受保护条目，用于逐条展示与保护锁标）。
+    pub offline_videos: Vec<OfflineVideoEntry>,
 }
 
 impl DiskSpaceReport {
     /// 可释放离线视频的合计字节数。
     pub fn releasable_video_bytes(&self) -> u64 {
         self.releasable_videos
+            .iter()
+            .map(|video| video.bytes)
+            .fold(0u64, u64::saturating_add)
+    }
+
+    /// 离线视频管理弹窗内的全部本机视频占用合计（可释放 + 受保护）。
+    pub fn offline_video_bytes(&self) -> u64 {
+        self.offline_videos
             .iter()
             .map(|video| video.bytes)
             .fold(0u64, u64::saturating_add)
@@ -1636,6 +1702,8 @@ pub struct VideoReleaseOutcome {
     pub failed: usize,
     /// 首个错误原因（如有）。
     pub error: Option<String>,
+    /// 实际成功释放的目标槽位列表（界面据此即时移除对应行与刷新）。
+    pub released_targets: Vec<VideoReleaseTarget>,
 }
 
 #[derive(Debug, Clone, Default)]

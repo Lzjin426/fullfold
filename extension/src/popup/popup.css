@@ -1410,6 +1410,32 @@ body.unsupported-page .ext-body {
   white-space: nowrap;
 }
 
+.inline-save-block {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.inline-save-hint {
+  color: var(--faint);
+  font-size: 11px;
+  line-height: 1.45;
+  padding: 0 2px 4px;
+}
+
+.inline-save-sites {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  margin: 2px 0 0 8px;
+  padding-left: 8px;
+  border-left: 1px solid var(--line);
+}
+
+.inline-site-row {
+  min-height: 27px;
+}
+
 .site-panel .opt-label {
   flex: 1;
 }

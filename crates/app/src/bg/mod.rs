@@ -252,7 +252,9 @@ impl Worker {
             job @ Job::ImportInto { .. } => self.run_library_ops(job),
             #[cfg(not(target_family = "wasm"))]
             job @ Job::Migration(_) => self.run_migration_ops(job),
-            job @ (Job::StorageUsage | Job::StorageSafeClean { .. }) => self.run_storage_ops(job),
+            job @ (Job::StorageUsage
+            | Job::StorageSafeClean { .. }
+            | Job::ReleaseOfflineVideos { .. }) => self.run_storage_ops(job),
             job @ Job::Thumb { .. } => self.run_library_ops(job),
             job @ (Job::OriginalForPreview(..) | Job::OriginalForDrag(..)) => self.run_library_ops(job),
             job @ Job::CopyItems(..) => self.run_desktop_ops(job),

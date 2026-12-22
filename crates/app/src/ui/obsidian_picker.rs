@@ -138,29 +138,22 @@ impl AppView {
                     ),
             );
         } else if vaults.is_empty() {
+            let p = self.palette;
+            let glyph = crate::ui::empty_state::empty_compact_glyph_custom(
+                obsidian_icon(15., p.text_tertiary).into_any_element(),
+                &p,
+            );
             body = body.child(
                 v_flex()
                     .h(px(150.))
                     .items_center()
                     .justify_center()
-                    .gap(px(8.))
-                    .child(obsidian_icon(26., s.text3))
-                    .child(
-                        div()
-                            .text_size(px(metrics::TEXT_BODY))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(s.text_strong)
-                            .child(crate::i18n::t("没有发现本机 Obsidian 库")),
-                    )
-                    .child(
-                        div()
-                            .max_w(px(380.))
-                            .text_center()
-                            .text_size(px(metrics::TEXT_CAPTION))
-                            .line_height(relative(metrics::LH_BODY))
-                            .text_color(s.text3)
-                            .child(crate::i18n::t("请先在 Obsidian 中打开一个库，或直接手动选择库文件夹。")),
-                    ),
+                    .child(crate::ui::empty_state::empty_compact_state(
+                        &p,
+                        Some(glyph),
+                        Some(crate::i18n::t("没有发现本机 Obsidian 库").to_string()),
+                        Some(crate::i18n::t("请先在 Obsidian 中打开一个库，或直接手动选择库文件夹。").to_string()),
+                    )),
             );
         } else {
             let mut list = v_flex().w_full().gap(px(2.));

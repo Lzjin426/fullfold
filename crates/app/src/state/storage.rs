@@ -65,6 +65,8 @@ pub(crate) struct StorageUiState {
     pub clean_request_id: Option<u64>,
     /// 当前危险二次确认。
     pub confirm: Option<StorageConfirm>,
+    /// 离线视频管理弹窗（方案 A）状态。
+    pub video_manager: super::video_manager::VideoManagerState,
 }
 
 impl StorageUiState {

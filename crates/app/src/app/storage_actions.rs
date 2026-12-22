@@ -19,7 +19,7 @@ impl AppView {
         cx.notify();
     }
 
-    fn force_request_storage_usage(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn force_request_storage_usage(&mut self, cx: &mut Context<Self>) {
         self.storage_pending = false;
         self.request_storage_usage(cx);
     }
@@ -29,7 +29,7 @@ impl AppView {
         cx.notify();
     }
 
-    fn current_library_stamp(&self) -> Option<String> {
+    pub(crate) fn current_library_stamp(&self) -> Option<String> {
         self.lib.as_ref().map(crate::bg::library_stamp)
     }
 
@@ -222,7 +222,11 @@ impl AppView {
                 if self.current_library_stamp().as_deref() == Some(stamp.as_str())
                     && let Ok(report) = result
                 {
-                    self.storage_usage = Some(report);
+                    if self.storage.video_manager.has_removing() {
+                        self.storage.video_manager.deferred_report = Some(report);
+                    } else {
+                        self.apply_video_manager_report(report);
+                    }
                 }
                 cx.notify();
             }

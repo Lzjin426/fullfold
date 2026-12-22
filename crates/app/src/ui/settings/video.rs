@@ -24,6 +24,32 @@ impl AppView {
             |hover: f32| ghost_button(&s, "set:conn:vg-recheck", crate::i18n::t("重新检测"), hover);
 
         let mut rows: Vec<Div> = Vec::new();
+        // 按需下载开关：默认关闭，只轻存封面/标题/正文/原视频链接；开启后剪藏时自动落盘。
+        let auto_on = self.settings.video_auto_download_on_clip;
+        rows.push(
+            div().child(
+                setting_row_clickable_custom(
+                    &s,
+                    "set:conn:vg-auto-download",
+                    app_row_info_icon(
+                        &s,
+                        IconName::Download,
+                        crate::i18n::t("剪藏时自动离线下载"),
+                        [crate::i18n::t(
+                            "默认关闭：剪藏视频只保存封面、标题、正文与原视频链接，需要时再手动离线下载",
+                        )
+                        .to_string()],
+                    ),
+                    ink_switch(&s, auto_on),
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.settings.video_auto_download_on_clip =
+                        !this.settings.video_auto_download_on_clip;
+                    this.save_preferences();
+                    cx.notify();
+                })),
+            ),
+        );
 
         match self.video.engines.clone() {
             None => {

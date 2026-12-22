@@ -30,7 +30,7 @@ impl AppView {
             crate::i18n::t("信息").to_string()
         };
         let mut header = h_flex()
-            .h(px(52.))
+            .h(px(metrics::TOP_HEADER_H))
             .px(px(16.))
             .gap(px(6.))
             .when(crate::platform::caps().window_controls_on_right, |d| {
@@ -75,24 +75,30 @@ impl AppView {
             .min_h(px(0.))
             .overflow_y_scrollbar();
 
+        let empty_inspector = || {
+            crate::ui::empty_state::empty_page_fill(
+                &p,
+                crate::ui::empty_state::empty_icon_glyph(IconName::Images, &p),
+                crate::i18n::t("选择图片以查看详细信息").to_string(),
+                crate::i18n::t("在左侧选择一张图片，查看预览、尺寸与来源。").to_string(),
+                p.text_secondary,
+                None,
+            )
+        };
         if selected == 0 {
             self.quiet.external_tags.clear();
             if crate::ui::quiet_gallery_view::apple_limited_hint_visible(
                 self.is_apple_repo_active(),
                 self.quiet.apple.permission,
             ) {
-                outer = outer.child(div().px(px(16.)).child(self.apple_limited_access_hint(cx)));
+                outer = outer.child(
+                    div()
+                        .px(px(16.))
+                        .flex_shrink_0()
+                        .child(self.apple_limited_access_hint(cx)),
+                );
             }
-            col = col.child(
-                div()
-                    .pt(px(40.))
-                    .flex()
-                    .justify_center()
-                    .text_size(px(metrics::TEXT_BODY))
-                    .text_color(p.text_tertiary)
-                    .child(crate::i18n::t("选择图片以查看详细信息")),
-            );
-            return outer.child(col);
+            return outer.child(empty_inspector());
         }
 
         let selected_indices = self.quiet.selected_indices();
@@ -112,7 +118,7 @@ impl AppView {
             .collect();
         if items.is_empty() {
             self.quiet.external_tags.clear();
-            return outer.child(col);
+            return outer.child(empty_inspector());
         }
         let selected = items.len();
 

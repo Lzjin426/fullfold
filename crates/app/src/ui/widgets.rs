@@ -45,6 +45,48 @@ pub(crate) fn rounded_asset_img(
 }
 
 pub(crate) use crate::ui::checkerboard::checkerboard_backdrop;
+
+/// 透明图棋盘格外沿 1px 极淡边框：浅/深按当前生效的棋盘格方案取色，覆盖在图像层之上。
+pub(crate) fn checkerboard_edge_overlay(scheme_is_dark: bool, radius: f32) -> Div {
+    div()
+        .absolute()
+        .inset_0()
+        .rounded(px(radius))
+        .border_1()
+        .border_color(crate::palette::checkerboard_scheme(scheme_is_dark).border)
+}
+
+/// 透明图「切反色底」小图标：半白半黑圆点（左浅右深），配 1px 对比外环保证深浅主题清晰。
+pub(crate) fn checkerboard_toggle_icon(size: f32, ring: Hsla) -> Div {
+    let light = crate::palette::checkerboard_scheme(false).base;
+    let dark = crate::palette::checkerboard_scheme(true).base;
+    div()
+        .flex_shrink_0()
+        .w(px(size))
+        .h(px(size))
+        .rounded(px(crate::palette::RADIUS_PILL))
+        .border_1()
+        .border_color(ring)
+        .overflow_hidden()
+        .flex()
+        .flex_row()
+        .child(div().flex_1().h_full().bg(light))
+        .child(div().flex_1().h_full().bg(dark))
+}
+
+/// 共享 1px 极淡描边配方：给卡片/缩略图外壳加边而不在业务页手写 border 链。
+pub(crate) fn with_hairline_border(d: Div, color: Hsla) -> Div {
+    d.border_1().border_color(color)
+}
+
+/// 透明图卡片锁定底 + 1px 极淡边框（外部图库列表缩略图等共用）。
+pub(crate) fn transparent_card_surface(d: Div, is_dark: bool) -> Div {
+    with_hairline_border(
+        d.bg(crate::palette::thumb_grid_surface(is_dark)),
+        crate::palette::thumb_grid_border(is_dark),
+    )
+}
+
 pub(crate) fn icon_el(name: IconName, size: f32, color: Hsla) -> impl IntoElement {
     div()
         .flex()

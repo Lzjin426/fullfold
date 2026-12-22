@@ -266,11 +266,11 @@ impl AppView {
             }
             if folders.is_empty() {
                 pop = pop.child(
-                    div()
-                        .p(px(8.))
-                        .text_size(px(12.))
-                        .text_color(p.text_tertiary)
-                        .child(crate::i18n::t("暂无文件夹，可在左侧栏新建")),
+                    crate::ui::empty_state::empty_compact_hint(
+                        crate::i18n::t("暂无文件夹，可在左侧栏新建").to_string(),
+                        p.text_tertiary,
+                    )
+                    .p(px(8.)),
                 );
             } else {
                 for f in folders {
