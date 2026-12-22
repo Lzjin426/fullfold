@@ -390,7 +390,6 @@ fn video_mode_visibility_and_player_page() {
         size: (640.0, 360.0),
         scale: 1.0,
         clip_rects: None,
-        release_focus: false,
     };
     let job = host.sync(&frame).create.expect("视频模式应请求创建");
     assert!(
@@ -459,7 +458,6 @@ fn occluded_video_first_mount_and_reload_defer_autoplay_until_unoccluded() {
         size: (640.0, 360.0),
         scale: 1.0,
         clip_rects: None,
-        release_focus: false,
     };
 
     // 宿主实跑：遮挡态首次挂载完全不创建 WebView；解除遮挡后才下发播放页创建任务。
@@ -679,7 +677,6 @@ fn frame_snapshot(item: &str) -> SnapshotFrame {
         size: (640.0, 480.0),
         scale: 1.0,
         clip_rects: None,
-        release_focus: false,
     }
 }
 
@@ -823,7 +820,6 @@ fn host_never_creates_before_measuring() {
         size: (0.0, 0.0),
         scale: 1.0,
         clip_rects: None,
-        release_focus: false,
     };
     assert!(host.sync(&frame).create.is_none(), "0×0 不该创建 WebView");
     assert_eq!(host.state(), SnapshotState::Idle);

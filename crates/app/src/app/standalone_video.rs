@@ -166,7 +166,6 @@ impl AppView {
             size: (w as f64, h as f64),
             scale: if scale > 0.0 { scale } else { 1.0 },
             clip_rects,
-            release_focus: self.modal.image_preview.is_some(),
         };
         let canvas = self.palette.canvas.to_rgb();
         self.snapshot_webview.set_backdrop_color((

@@ -566,7 +566,6 @@ impl AppView {
             mode_snapshot,
             video: video_page,
             occluded,
-            release_focus: self.modal.image_preview.is_some(),
             destroy: destroy || background.as_os_str().is_empty(),
             // 与 files_root 同源：都以正在展示的条目为准，切条目过渡期不会拿
             // 新 item_id 配旧 files_root。

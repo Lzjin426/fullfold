@@ -10,6 +10,7 @@ pub(crate) mod locale;
 pub(crate) mod live_photo;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos_cg;
+mod macos_focus;
 pub(crate) mod media_probe;
 pub(crate) mod process;
 pub(crate) mod quit_guard;
@@ -19,6 +20,9 @@ pub(crate) mod signal_cleanup;
 pub mod webview;
 
 pub(crate) use caps::{caps, PlatformCaps};
+pub(crate) use macos_focus::ensure_gpui_first_responder;
+#[cfg(target_os = "macos")]
+pub(crate) use macos_focus::give_up_focus_from_view;
 
 pub(crate) mod shortcut_window;
 pub(crate) mod system_info;

@@ -48,6 +48,39 @@ impl NativeWebView for Live {
     }
 
     fn focus_parent(&self) -> Result<(), String> {
+        use objc::runtime::{BOOL, NO};
+        use objc::{class, msg_send, sel, sel_impl};
+        use wry::WebViewExtMacOS;
+
+        let wk = self.webview.webview();
+        let wk_ptr: *mut Object = (&*wk as *const _) as *mut Object;
+        let host = self.clip_host.get() as *mut Object;
+        let anchor = if host.is_null() { wk_ptr } else { host };
+        let window: *mut Object = unsafe { msg_send![anchor, window] };
+        if window.is_null() {
+            return Ok(());
+        }
+        // 只在 firstResponder 为本 WebView（或其命中宿主）子树或空落到 NSWindow 本身时
+        // 归还焦点，避免误抢 GPUI 输入框或其他原生视图的焦点。
+        let owns_focus = unsafe {
+            let responder: *mut Object = msg_send![window, firstResponder];
+            if responder.is_null() || responder == window {
+                true
+            } else if responder == anchor {
+                true
+            } else {
+                let is_view: BOOL = msg_send![responder, isKindOfClass: class!(NSView)];
+                if is_view == NO {
+                    false
+                } else {
+                    let inside: BOOL = msg_send![responder, isDescendantOf: anchor];
+                    inside != NO
+                }
+            }
+        };
+        if !owns_focus {
+            return Ok(());
+        }
         self.webview.focus_parent().map_err(|e| e.to_string())
     }
 
@@ -450,12 +483,19 @@ impl Drop for Live {
         use wry::WebViewExtMacOS;
 
         let host = self.clip_host.get() as *mut Object;
-        if host.is_null() {
-            return;
-        }
         let wk = self.webview.webview();
         let wk_ptr: *mut Object = (&*wk as *const _) as *mut Object;
+        if host.is_null() {
+            let gpui: *mut Object = unsafe { msg_send![wk_ptr, superview] };
+            unsafe {
+                crate::platform::give_up_focus_from_view(wk_ptr, gpui);
+            }
+            return;
+        }
+        let gpui: *mut Object = unsafe { msg_send![host, superview] };
         unsafe {
+            // 移除视图前归还焦点：AppKit 不会替被移除的第一响应者找回 GPUIView。
+            crate::platform::give_up_focus_from_view(host, gpui);
             let obj = &mut *(host as *const Object as *mut Object);
             let old = std::mem::replace(obj.get_mut_ivar::<usize>("ff_hits"), 0);
             if old != 0 {
