@@ -157,11 +157,6 @@ pub enum Msg {
         request_id: u64,
         result: std::result::Result<SafeCleanOutcome, String>,
     },
-    StorageReleaseDone {
-        stamp: String,
-        request_id: u64,
-        result: std::result::Result<VideoReleaseOutcome, String>,
-    },
     Thumb {
         id: ItemId,
         px: u32,

@@ -229,9 +229,9 @@ pub enum Job {
         /// Eagle 只读来源条目：后台在最终读取前复用核心校验复核可见性与当前合法普通原图。
         eagle_checks: Vec<EagleOriginalCheck>,
     },
-    /// 真实磁盘占用只读统计；安全清理与离线视频释放（设置 → 磁盘空间）。
+    /// 真实磁盘占用只读统计与安全清理（设置 → 磁盘空间）。
     StorageUsage,
-    StorageSafeClean { request_id: u64 }, StorageReleaseVideos { request_id: u64, targets: Vec<VideoReleaseTarget> },
+    StorageSafeClean { request_id: u64 },
     /// 生成图库缩略图；`generation` 标识请求代际，换库后旧回包由界面丢弃。
     Thumb { id: ItemId, px: u32, generation: u64 },
     OriginalForPreview(ItemId),

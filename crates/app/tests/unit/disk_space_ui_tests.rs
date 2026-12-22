@@ -7,7 +7,6 @@ fn settings_storage_page_renders_plan_a_breakdown_and_safe_clean_actions() {
         "render_storage_confirm_modal",
         "set:store:breakdown",
         "set:store:clean",
-        "set:store:release-videos",
         "set:store:empty-trash",
         "set:store:logs",
         "render_settings_storage",
@@ -18,6 +17,10 @@ fn settings_storage_page_renders_plan_a_breakdown_and_safe_clean_actions() {
     }
     // 诊断日志仍只打开日志文件夹，不计入图库占用。
     assert!(!src.contains("logs_bytes"));
+    // v0.1.8 起移除「释放本地视频」整行入口，仅保留明细与安全清理。
+    assert!(!src.contains("set:store:release-videos"));
+    assert!(!src.contains("释放本地视频"));
+    assert!(!src.contains("open_storage_release_confirm"));
 }
 
 #[::core::prelude::v1::test]

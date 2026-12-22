@@ -1,9 +1,6 @@
-//! 「设置 → 磁盘空间」交互动作：刷新统计、安全清理、释放本地视频与设置内清空回收站确认。
+//! 「设置 → 磁盘空间」交互动作：刷新统计、安全清理与设置内清空回收站确认。
 
-use crate::api::{
-    DiskSpaceReport, ItemId, SafeCleanOutcome, TrashSnapshot, VideoReleaseOutcome,
-    VideoReleaseTarget,
-};
+use crate::api::{DiskSpaceReport, ItemId, SafeCleanOutcome, TrashSnapshot};
 use crate::bg::{Job, Msg, TrashReview};
 use crate::state::storage::{
     safe_clean_notice, storage_confirm_key_action, StorageConfirm, StorageConfirmKeyAction,
@@ -44,32 +41,6 @@ impl AppView {
         let request_id = crate::bg::next_recapture_request_id();
         self.storage.clean_request_id = Some(request_id);
         self.bg.send(Job::StorageSafeClean { request_id });
-        cx.notify();
-    }
-
-    /// 打开「释放本地视频」二次确认：锁定本次扫描出的可释放目标集合。
-    pub(crate) fn open_storage_release_confirm(&mut self, cx: &mut Context<Self>) {
-        let Some(report) = &self.storage_usage else {
-            return;
-        };
-        if report.releasable_videos.is_empty() {
-            self.show_notice(crate::i18n::t("没有可释放的网页剪藏离线视频").into());
-            cx.notify();
-            return;
-        }
-        let targets: Vec<VideoReleaseTarget> = report
-            .releasable_videos
-            .iter()
-            .map(|video| VideoReleaseTarget {
-                item_id: video.item_id.clone(),
-                video_id: video.video_id.clone(),
-            })
-            .collect();
-        let bytes = report.releasable_video_bytes();
-        let request_id = crate::bg::next_recapture_request_id();
-        self.storage.confirm = Some(StorageConfirm::release_videos(
-            request_id, targets, bytes,
-        ));
         cx.notify();
     }
 
@@ -116,17 +87,6 @@ impl AppView {
             return;
         }
         match confirm.kind.clone() {
-            StorageConfirmKind::ReleaseVideos {
-                request_id,
-                targets,
-                ..
-            } => {
-                if let Some(confirm) = self.storage.confirm.as_mut() {
-                    confirm.busy = true;
-                    confirm.error = None;
-                }
-                self.bg.send(Job::StorageReleaseVideos { request_id, targets });
-            }
             StorageConfirmKind::EmptyTrash {
                 stamp,
                 request_id,
@@ -238,25 +198,23 @@ impl AppView {
                 self.force_request_storage_usage(cx);
             }
             Ok(TrashReview::Review(next)) => {
-                if let StorageConfirmKind::EmptyTrash { snapshot, .. } = &mut confirm.kind {
-                    if snapshot.is_some() {
-                        confirm.error = Some(crate::i18n::t("回收站已变化，请重新确认").into());
-                    }
-                    *snapshot = Some(std::sync::Arc::new(next.clone()));
+                let StorageConfirmKind::EmptyTrash { snapshot, .. } = &mut confirm.kind;
+                if snapshot.is_some() {
+                    confirm.error = Some(crate::i18n::t("回收站已变化，请重新确认").into());
                 }
+                *snapshot = Some(std::sync::Arc::new(next.clone()));
             }
             Err(error) => {
-                if let StorageConfirmKind::EmptyTrash { snapshot, .. } = &mut confirm.kind {
-                    *snapshot = None;
-                    confirm.error = Some(error.clone());
-                }
+                let StorageConfirmKind::EmptyTrash { snapshot, .. } = &mut confirm.kind;
+                *snapshot = None;
+                confirm.error = Some(error.clone());
             }
         }
         cx.notify();
         true
     }
 
-    /// 后台磁盘空间消息统一入口（扫描 / 安全清理 / 释放视频）。
+    /// 后台磁盘空间消息统一入口（扫描 / 安全清理）。
     pub(crate) fn handle_storage_message(&mut self, msg: Msg, cx: &mut Context<Self>) {
         match msg {
             Msg::StorageUsage { stamp, result } => {
@@ -307,99 +265,8 @@ impl AppView {
                 }
                 cx.notify();
             }
-            Msg::StorageReleaseDone {
-                stamp,
-                request_id,
-                result,
-            } => {
-                let matches_confirm = self.storage.confirm.as_ref().is_some_and(|confirm| {
-                    matches!(
-                        &confirm.kind,
-                        StorageConfirmKind::ReleaseVideos {
-                            request_id: active,
-                            ..
-                        } if *active == request_id
-                    )
-                });
-                if !matches_confirm {
-                    return;
-                }
-                if self.current_library_stamp().as_deref() != Some(stamp.as_str()) {
-                    self.storage.confirm = None;
-                    cx.notify();
-                    return;
-                }
-                match result {
-                    Ok(outcome) => {
-                        self.storage.confirm = None;
-                        self.apply_video_release_outcome(outcome, cx);
-                        self.force_request_storage_usage(cx);
-                    }
-                    Err(error) => {
-                        if let Some(confirm) = self.storage.confirm.as_mut() {
-                            confirm.busy = false;
-                            confirm.error = Some(error);
-                        }
-                    }
-                }
-                cx.notify();
-            }
             _ => {}
         }
-    }
-
-    fn apply_video_release_outcome(
-        &mut self,
-        outcome: VideoReleaseOutcome,
-        cx: &mut Context<Self>,
-    ) {
-        let freed = crate::video_intake::bytes_label(outcome.released_bytes);
-        if outcome.released_count > 0 && outcome.failed == 0 {
-            self.show_notice(crate::i18n::tf(
-                "已释放 {count} 个离线视频（{bytes}），条目、封面与正文已保留",
-                &[
-                    ("count", outcome.released_count.to_string()),
-                    ("bytes", freed.clone()),
-                ],
-            ));
-        } else if outcome.released_count > 0 && outcome.failed > 0 {
-            self.notify_important(
-                "video-release-partial",
-                crate::i18n::t("部分离线视频未能释放"),
-                crate::i18n::tf(
-                    "已释放 {count} 个（{bytes}），{failed} 个未能删除：{error}",
-                    &[
-                        ("count", outcome.released_count.to_string()),
-                        ("bytes", freed.clone()),
-                        ("failed", outcome.failed.to_string()),
-                        ("error", outcome.error.clone().unwrap_or_default()),
-                    ],
-                ),
-                true,
-                None,
-            );
-        } else if outcome.released_count == 0 && outcome.failed > 0 {
-            self.notify_important(
-                "video-release-failed",
-                crate::i18n::t("释放本地视频失败"),
-                outcome.error.clone().unwrap_or_else(|| {
-                    crate::i18n::t("没有视频被删除，请稍后重试").to_string()
-                }),
-                true,
-                None,
-            );
-        } else if outcome.skipped_ineligible > 0 {
-            self.show_notice(
-                crate::i18n::t("复核后没有可释放的网页剪藏离线视频").into(),
-            );
-        } else {
-            self.show_notice(crate::i18n::t("没有可释放的离线视频").into());
-        }
-        if outcome.released_count > 0 {
-            self.request_query(true);
-            self.refresh_stats();
-        }
-        cx.notify();
     }
 
     /// 供测试/状态辅助：当前扫描报告。

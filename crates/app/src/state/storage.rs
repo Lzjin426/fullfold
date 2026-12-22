@@ -2,17 +2,11 @@
 
 use std::sync::Arc;
 
-use crate::api::{SafeCleanOutcome, TrashSnapshot, VideoReleaseTarget};
+use crate::api::{SafeCleanOutcome, TrashSnapshot};
 
 /// 设置页内的危险二次确认类型（默认聚焦取消，回车不误删）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum StorageConfirmKind {
-    /// 释放网页剪藏下载的离线视频（目标集合在打开确认时锁定）。
-    ReleaseVideos {
-        request_id: u64,
-        targets: Vec<VideoReleaseTarget>,
-        bytes: u64,
-    },
     /// 清空回收站（先取整库快照，确认时提交锁定快照并锁内复核）。
     EmptyTrash {
         stamp: String,
@@ -31,23 +25,6 @@ pub(crate) struct StorageConfirm {
 }
 
 impl StorageConfirm {
-    pub(crate) fn release_videos(
-        request_id: u64,
-        targets: Vec<VideoReleaseTarget>,
-        bytes: u64,
-    ) -> Self {
-        Self {
-            kind: StorageConfirmKind::ReleaseVideos {
-                request_id,
-                targets,
-                bytes,
-            },
-            confirm_focused: false,
-            busy: false,
-            error: None,
-        }
-    }
-
     pub(crate) fn empty_trash(stamp: String, request_id: u64) -> Self {
         Self {
             kind: StorageConfirmKind::EmptyTrash {
@@ -66,7 +43,6 @@ impl StorageConfirm {
             return false;
         }
         match &self.kind {
-            StorageConfirmKind::ReleaseVideos { targets, .. } => !targets.is_empty(),
             StorageConfirmKind::EmptyTrash { snapshot, .. } => snapshot
                 .as_ref()
                 .is_some_and(|snapshot| !snapshot.is_empty()),
@@ -75,8 +51,7 @@ impl StorageConfirm {
 
     pub(crate) fn request_id(&self) -> u64 {
         match &self.kind {
-            StorageConfirmKind::ReleaseVideos { request_id, .. }
-            | StorageConfirmKind::EmptyTrash { request_id, .. } => *request_id,
+            StorageConfirmKind::EmptyTrash { request_id, .. } => *request_id,
         }
     }
 }
