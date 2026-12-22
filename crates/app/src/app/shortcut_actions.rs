@@ -7,7 +7,6 @@ use std::collections::BTreeMap;
 
 use crate::keymap::{self, Chord, KeyMods, PendingConflict};
 use crate::*;
-
 #[cfg(not(target_family = "wasm"))]
 pub(super) fn install_system_hotkeys(cx: &mut App, settings: &Settings) {
     use crate::hotkey::{Runtime, SEARCH, VISIBILITY};
@@ -63,14 +62,12 @@ pub(super) fn install_system_hotkeys(cx: &mut App, settings: &Settings) {
     })
     .detach();
 }
-
 /// 旧文章阅读叠层的快捷键动作：Esc 关闭；复制走 `item.copy` 的当前生效绑定。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ReaderOverlayAction {
     Close,
     Copy,
 }
-
 /// 纯判定：阅读叠层按键 → 动作（跟随 `item.copy` 自定义改键）。
 pub(crate) fn reader_overlay_action(
     key: &str,
@@ -86,7 +83,6 @@ pub(crate) fn reader_overlay_action(
         _ => None,
     }
 }
-
 impl AppView {
     pub(crate) fn shortcut_override_map(&self) -> &BTreeMap<String, String> {
         &self.settings.shortcut_overrides
