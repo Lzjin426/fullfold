@@ -13,7 +13,7 @@ on:
         description: 'Release tag to build (must match Cargo.toml version)'
         required: true
         # 默认值必须与 workspace 版本一致：scripts/version_assets.py --check 强校验，--set 同步。
-        default: 'v0.1.7'
+        default: 'v0.1.8'
 
 permissions:
   contents: read
@@ -337,12 +337,12 @@ jobs:
           cat > ../release-notes.md <<EOF
           ## Fullfold ${TAG} · 更新亮点 / What's New
 
-          - **实况照片原位播放 / Live Photos play in place**：在 Mac iCloud 照片大图点 Live 原位播放。 / Click Live on a photo in Mac iCloud Photos to play it right in place.
-          - **视频放大标注 / Annotate videos in the enlarged view**：放大视频里可直接标注，编辑时自动暂停、完成后继续播放。 / Annotate right in the enlarged video; playback pauses while editing and resumes when you finish.
-          - **意见反馈更顺手 / Easier feedback**：可拖拽或点选图片，自动附带版本与系统信息，并追踪官方回复。 / Drag or pick images, attach version and system info automatically, and follow official replies.
-          - **剪贴板图片提示 / Clipboard image prompt**：复制图片后切回即询问加入收件箱，识别更准且失败可重试。 / Return to Fullfold after copying an image to add it to Inbox, with more reliable detection and retry on failure.
-          - **界面精简与红绿灯 / Simpler interface & traffic lights**：阅读器与设置更精简，Mac 恢复液态玻璃红绿灯，菜单不再错位。 / Reader and Settings are streamlined, Mac brings back the Liquid Glass traffic lights, and menus no longer land in the wrong place.
-          - **其他 / Other**：修复旧图库升级与多处稳定性小问题。 / Fixes older library upgrades and several stability issues.
+          - **新增「磁盘空间」与闪退上报 / Disk Space & Crash Reporting**：设置里看清占用并安全清理，异常闪退重开可一键反馈。 / See storage usage and safely clear temporary files in Settings, or send an optional report after an unexpected crash.
+          - **阅读器标注更顺手 / Cleaner Reader Annotations**：划线纯下划线不遮字且可撤回，侧栏无框浮动不挤顶栏。 / Underline-only highlights never cover text and support undo, while the floating sidebar no longer shifts the toolbar.
+          - **iCloud 详情更清晰 / Streamlined iCloud Details**：顶栏精简为6个入口，可拖出对照窗，「来自剪藏」前置。 / The detail bar is down to 6 actions and supports drag-out comparison windows, with “From Clip” up front.
+          - **解决切空间闪图与视频打断 / No More Grid Flicker or Video Interruptions**：剪藏切回图库不闪动，实况更清晰，视频菜单不再停播。 / Switching from Clips to Gallery no longer flickers, Live Photos preview sharper, and opening video menus keeps playback running.
+          - **修复 macOS 更新与输入异常 / Fixed macOS Update Hang & Input Issues**：解决更新卡死，看快照后无法打字、候选框错位。 / Fixed update hangs and typing/IME candidate window misplacement after viewing snapshots.
+          - **其他 / Other**：优化插件剪藏与商店一键安装，修复快看按钮重叠等小问题。 / Improved extension clipping and in-app store links, plus fixes for QuickLook button overlap and other small issues.
 
           ### Downloads / 下载
           - **macOS (Apple Silicon)**: \`Fullfold-${TAG}-macos-arm64.dmg\`

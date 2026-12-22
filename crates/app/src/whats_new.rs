@@ -115,6 +115,18 @@ pub const RELEASES_URL: &str = "https://github.com/Lzjin426/fullfold/releases";
 /// `scripts/release_checklist.py` 与 `sh scripts/check.sh` 会自动核对。
 pub const RELEASES: &[Release] = &[
     Release {
+        version: "0.1.8",
+        card: None,
+        highlights: &[
+            Highlight { title: "新增「磁盘空间」与闪退上报", detail: "设置里看清占用并安全清理，异常闪退重开可一键反馈。", kind: Some(ChangeKind::New) },
+            Highlight { title: "阅读器标注更顺手", detail: "划线纯下划线不遮字且可撤回，侧栏无框浮动不挤顶栏。", kind: Some(ChangeKind::Improved) },
+            Highlight { title: "iCloud 详情更清晰", detail: "顶栏精简为6个入口，可拖出对照窗，「来自剪藏」前置。", kind: Some(ChangeKind::Improved) },
+            Highlight { title: "解决切空间闪图与视频打断", detail: "剪藏切回图库不闪动，实况更清晰，视频菜单不再停播。", kind: Some(ChangeKind::Fixed) },
+            Highlight { title: "修复 macOS 更新与输入异常", detail: "解决更新卡死，看快照后无法打字、候选框错位。", kind: Some(ChangeKind::Fixed) },
+            Highlight { title: "其他", detail: "优化插件剪藏与商店一键安装，修复快看按钮重叠等小问题。", kind: Some(ChangeKind::Fixed) },
+        ],
+    },
+    Release {
         version: "0.1.7",
         card: None,
         highlights: &[

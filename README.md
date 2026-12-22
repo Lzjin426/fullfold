@@ -52,13 +52,13 @@
 - **Dedicated site adapters**: Zhihu questions / answers / columns, Weibo posts, Pinterest pins & boards, Sspai, Juejin and CSDN articles, and Feishu docs each get a tailored extractor that brings back full text, original-resolution images, and complete offline snapshots.
 - **Site icons & broader formats**: Every clip records the site icon for cards and the inspector; inline SVG is rasterized on capture, and SVG / TIFF / BMP / ICO originals are stored with PNG derivatives.
 - **Clipboard image prompt**: Copy an image and switch back to Fullfold; a compact top-right prompt offers to add it to Inbox. Detection is more reliable, and a failed add can be retried. Toggle it in **Settings → General → Clipboard**.
-- **Zero-friction workflow**: Pair once via a 6-digit code in **Settings → Browser Extension** (`Cmd+,` on macOS / `Ctrl+,` on Windows), then clip via popup, context menu, or `Alt+Shift+S`, with an automatic offline retry queue when the desktop app is closed.
+- **Zero-friction workflow**: Install in one click from the Chrome Web Store or Edge Add-ons in **Settings → Browser Extension** (`Cmd+,` on macOS / `Ctrl+,` on Windows), or pair once via a 6-digit code, then clip via popup, context menu, or `Alt+Shift+S`, with an automatic offline retry queue when the desktop app is closed.
 
 ### Read
 
 - **Three-pane resizable workspace**: Sunken Liquid Glass sidebar (and native Windows 11 22H2+ Acrylic), compact full-bleed cover-card feed, and persistent Markdown reader with draggable splitters that remember your widths.
 - **Clean Reading & embedded Web Snapshot**: Toggle seamlessly between distraction-free Markdown (with built-in KaTeX inline/block math typesetting) and a native embedded offline web snapshot (`WKWebView` on macOS, `WebView2` on Windows) that lazy-loads on demand and reclaims memory automatically when idle.
-- **Zero-jump floating highlights & annotations**: Select text anywhere in an article to pop up a compact two-tier floating pill (8 highlight colors, note editor, copy) without shifting a single pixel of text. Review and jump to annotations from the right-hand drawer, or search across highlight quotes and notes.
+- **Zero-jump floating highlights & annotations**: Select text anywhere in an article to pop up a compact two-tier floating pill (8 highlight colors, note editor, copy) without shifting a single pixel of text. Underline-only highlights never cover text and support undo, and the floating right-hand panel jumps back to the source without shifting the reader toolbar; search covers highlight quotes and notes.
 - **Video notes & enlarged annotations**: Save timestamped notes while watching, or annotate directly in the enlarged video view: playback pauses while editing and resumes when you finish.
 - **Focused typography**: Tune font size (`Cmd/Ctrl +` / `-` / `0`), line height, and column width in the reader or **Settings → Reader**, jump back to the original URL (`O`), or copy dual-format Markdown + HTML.
 - **Stable long-form scrolling**: Inline images reserve their exact place from the dimensions recorded at capture, so decoding never shifts blocks or your scroll position.
@@ -78,7 +78,7 @@
 - **One-click export to Quiet.md**: Detects your local `quiet` CLI, lets you search or create target folders across Quiet libraries, optionally prepends your highlights & notes, normalizes inline/linked/spaced image paths automatically, and imports native Quiet rich documents (`.xml` + `.assets/`).
 - **Bundled `fullfold-cli` & AI Skill**: Ships a standalone CLI inside the app bundle for headless search, read, import, tagging, and Quiet export — ready for AI agents without opening the GUI.
 - **Feedback with trackable replies**: In **Settings → Feedback**, submit bug reports or suggestions with up to three images by dragging or picking files. App and OS versions are attached automatically (no library content, clip text, local paths, or logs), and submissions stay on this device so you can follow their status and official replies, with times shown in local time.
-- **Streamlined Settings (`Cmd+,` / `Ctrl+,`) & Verified Updates**: Manage browser extension pairing, translucent glass, Light / Dark / System appearance, reader typography with live preview, Agent/CLI access, external connections, and SHA-256 verified in-app updates from one cleaner dialog.
+- **Streamlined Settings (`Cmd+,` / `Ctrl+,`) & Verified Updates**: Manage browser extension pairing and one-click Chrome / Edge store install, translucent glass, Light / Dark / System appearance, reader typography with live preview, Agent/CLI access, external connections, and SHA-256 verified in-app updates from one cleaner dialog. Check storage usage and safely clear temporary files, or send an optional crash summary (version, OS, and error location only) after reopening following a crash.
 
 ## Performance
 
@@ -180,13 +180,13 @@ The server code, schema, and tests are open source in [`services/telemetry-worke
 
 ## Recent updates
 
-- **0.1.7** (Dec 21, 2026)
-  - **Live Photos play in place.** Click Live on a photo in Mac iCloud Photos to play it right in place.
-  - **Annotate videos in the enlarged view.** Annotate right in the enlarged video; playback pauses while editing and resumes when you finish.
-  - **Easier feedback.** Drag or pick images, attach version and system info automatically, and follow official replies.
-  - **Clipboard image prompt.** Return to Fullfold after copying an image to add it to Inbox, with more reliable detection and retry on failure.
-  - **Simpler interface & traffic lights.** Reader and Settings are streamlined, Mac brings back the Liquid Glass traffic lights, and menus no longer land in the wrong place.
-  - **Other.** Fixes older library upgrades and several stability issues.
+- **0.1.8** (Dec 22, 2026)
+  - **Disk Space & Crash Reporting.** See storage usage and safely clear temporary files in Settings, or send an optional report after an unexpected crash.
+  - **Cleaner Reader Annotations.** Underline-only highlights never cover text and support undo, while the floating sidebar no longer shifts the toolbar.
+  - **Streamlined iCloud Details.** The detail bar is down to 6 actions and supports drag-out comparison windows, with “From Clip” up front.
+  - **No More Grid Flicker or Video Interruptions.** Switching from Clips to Gallery no longer flickers, Live Photos preview sharper, and opening video menus keeps playback running.
+  - **Fixed macOS Update Hang & Input Issues.** Fixed update hangs and typing/IME candidate window misplacement after viewing snapshots.
+  - **Other.** Improved extension clipping and in-app store links, plus fixes for QuickLook button overlap and other small issues.
 
 All past updates are on [Releases](https://github.com/Lzjin426/fullfold/releases).
 
