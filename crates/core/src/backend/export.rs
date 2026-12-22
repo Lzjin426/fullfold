@@ -19,7 +19,7 @@ use crate::folder_import::{
 use crate::library_export::{
     EXPORT_MARKDOWN_DIR, EXPORT_README_NAME, ExportScan, LibraryExportOptions,
     LibraryExportReport, MarkdownLinks, export_item_rel_dir, export_readme,
-    render_markdown_document, sanitize_path_segment, short_id8,
+    render_markdown_document, sanitize_path_segment, short_id8, valid_export_item_id,
 };
 use crate::model::{FolderRecord, ItemJson, LibraryJson};
 use crate::sync_manifest::{self, CHECKSUMS_FILE_NAME, MANIFEST_FILE_NAME, PathClass, SyncEntry};
@@ -145,11 +145,23 @@ impl Fullfold {
             if scanned_item.trashed || scanned_item.item.deleted_at.is_some() {
                 continue;
             }
+            let dir_name = scanned_item
+                .dir
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default();
+            if !valid_export_item_id(&scanned_item.item.id) || dir_name != scanned_item.item.id {
+                warnings.push(format!(
+                    "条目 {} 的 ID 非法或与目录不一致，已跳过",
+                    scanned_item.item.id
+                ));
+                continue;
+            }
             let Some(added_at_ms) = rfc3339_to_ms(&scanned_item.item.added_at) else {
                 warnings.push(format!("条目 {} 的 added_at 无效，已跳过", scanned_item.item.id));
                 continue;
             };
-            let dir = item_dir(&self.root, added_at_ms, &scanned_item.item.id);
+            let dir = scanned_item.dir;
             if !dir.is_dir() {
                 warnings.push(format!("条目 {} 的目录缺失，已跳过", scanned_item.item.id));
                 continue;
@@ -179,8 +191,6 @@ impl Fullfold {
             })
             .collect();
         let mut per_folder: BTreeMap<String, usize> = BTreeMap::new();
-        let mut total_files = 0usize;
-        let mut total_bytes = 0u64;
         for item in &items {
             let segments = primary_folder_segments(&library, &item.json);
             let key = if segments.is_empty() {
@@ -189,18 +199,9 @@ impl Fullfold {
                 segments.join(" / ")
             };
             *per_folder.entry(key).or_insert(0) += 1;
-            let (files, bytes) = count_item_export_files(&item.dir);
-            total_files += files.saturating_sub(1); // 原 item.json 由脱敏副本替代
-            total_bytes = total_bytes.saturating_add(bytes);
-            total_files += 1; // 脱敏 item.json
-            if markdown {
-                total_files += 1;
-                total_bytes = total_bytes.saturating_add(2048);
-            }
         }
-        // README + manifest + checksums。
-        total_files += 3;
-        total_bytes = total_bytes.saturating_add(64 * 1024);
+        let (total_files, total_bytes, required_bytes) =
+            estimate_export_requirement(&items, markdown);
         let mut folders: Vec<ScanFolderLine> = per_folder
             .into_iter()
             .map(|(name, count)| ScanFolderLine { name, count })
@@ -211,9 +212,8 @@ impl Fullfold {
                 count: 0,
             });
         }
-        let required_bytes = total_bytes.saturating_add(16 * 1024 * 1024);
         let free_bytes = available_disk_space(dest);
-        let insufficient_space = free_bytes.is_some_and(|free| free < required_bytes);
+        let insufficient_space = export_space_shortfall(required_bytes, free_bytes).is_some();
         if let Some(reason) = target_conflict_reason(dest) {
             push_issue(&mut issues, "", reason);
         }
@@ -246,6 +246,9 @@ impl Fullfold {
         for warning in warnings {
             push_issue(&mut issues, "", warning);
         }
+        // 写入临时目录前再次校验磁盘空间，避免 UI 预检被绕过时落盘到一半才失败。
+        let (_, _, required_bytes) = estimate_export_requirement(&items, options.markdown);
+        ensure_export_disk_space(required_bytes, available_disk_space(dest))?;
         let (final_dir, temp_dir, replace_empty_dir) = prepare_export_paths(dest)?;
         let cleanup_temp = |dir: &Path| {
             let _ = fs::remove_dir_all(dir);
@@ -593,6 +596,42 @@ impl Fullfold {
     }
 }
 
+fn estimate_export_requirement(items: &[ExportItem], markdown: bool) -> (usize, u64, u64) {
+    let mut total_files = 0usize;
+    let mut total_bytes = 0u64;
+    for item in items {
+        let (files, bytes) = count_item_export_files(&item.dir);
+        total_files += files.saturating_sub(1); // 原 item.json 由脱敏副本替代
+        total_bytes = total_bytes.saturating_add(bytes);
+        total_files += 1; // 脱敏 item.json
+        if markdown {
+            total_files += 1;
+            total_bytes = total_bytes.saturating_add(2048);
+        }
+    }
+    // README + manifest + checksums。
+    total_files += 3;
+    total_bytes = total_bytes.saturating_add(64 * 1024);
+    let required_bytes = total_bytes.saturating_add(16 * 1024 * 1024);
+    (total_files, total_bytes, required_bytes)
+}
+
+fn export_space_shortfall(required_bytes: u64, free_bytes: Option<u64>) -> Option<String> {
+    let free = free_bytes?;
+    (free < required_bytes).then(|| {
+        format!(
+            "目标磁盘空间不足：需要 {required_bytes} 字节，可用 {free} 字节。请清理空间后重试。"
+        )
+    })
+}
+
+fn ensure_export_disk_space(required_bytes: u64, free_bytes: Option<u64>) -> Result<()> {
+    match export_space_shortfall(required_bytes, free_bytes) {
+        Some(reason) => Err(CoreError::Unsupported(reason)),
+        None => Ok(()),
+    }
+}
+
 fn canceled_export_report(
     output_dir: PathBuf,
     started: Instant,
@@ -927,5 +966,20 @@ fn build_markdown_path(library: &LibraryJson, item: &ItemJson) -> (String, Strin
             format!("{dir_rel}/{title}-{id8}.md"),
             dir_rel,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn export_space_check_rejects_insufficient_disk() {
+        assert!(export_space_shortfall(1000, Some(999)).is_some());
+        assert!(export_space_shortfall(1000, Some(1000)).is_none());
+        assert!(export_space_shortfall(1000, None).is_none());
+        let err = ensure_export_disk_space(1000, Some(10)).unwrap_err();
+        assert!(format!("{err}").contains("磁盘空间不足"), "unexpected error: {err}");
+        assert!(ensure_export_disk_space(1000, Some(2000)).is_ok());
     }
 }

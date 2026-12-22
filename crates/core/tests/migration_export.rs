@@ -765,3 +765,92 @@ fn export_scan_and_unsupported_backend_error_paths_are_safe() {
     let missing = base.path().join("missing-folder");
     assert!(backend.scan_folder_import(&missing, &cancel, &mut |_| {}).is_err());
 }
+
+#[test]
+fn folder_import_skip_duplicates_false_merges_into_new_folder_without_deadlock() {
+    let source = tempdir().unwrap();
+    let red = tiny_png([200, 30, 30]);
+    write_file(&source.path().join("a/first.png"), &red);
+    write_file(&source.path().join("b/dup.png"), &red);
+    let lib = tempdir().unwrap();
+    let backend = Fullfold::open(lib.path()).unwrap();
+    let mut options = FolderImportOptions::new(source.path());
+    options.skip_duplicates = false;
+    let cancel = AtomicBool::new(false);
+    let report = backend
+        .import_folder_tree(&options, &cancel, &mut |_| {})
+        .unwrap();
+    assert!(!report.canceled);
+    assert_eq!(report.imported, 1);
+    assert_eq!(report.skipped_duplicates, 1);
+    assert_eq!(report.folders_created, 2, "a 与 b 都应创建");
+    let item = find_item_by_title(&backend, "first");
+    let mut names = folder_names(&backend, &item.folders);
+    names.sort();
+    assert_eq!(names, vec!["a", "b"], "重复项仍应合并新目录关联");
+}
+
+#[test]
+fn available_disk_space_handles_relative_missing_path() {
+    let probe = Path::new("__fullfold_missing_relative_export_target__");
+    assert!(!probe.exists());
+    let free = fullfold_core::folder_import::available_disk_space(probe);
+    assert!(free.is_some(), "相对且尚不存在的目标应向上找到当前工作目录所在卷");
+}
+
+#[test]
+fn export_skips_malicious_item_id_without_writing_outside_temp_dir() {
+    let src = tempdir().unwrap();
+    let file = src.path().join("a.png");
+    write_file(&file, &tiny_png([5, 6, 7]));
+    let lib = tempdir().unwrap();
+    let backend = Fullfold::open(lib.path()).unwrap();
+    let imported = backend
+        .import(vec![ImportSource::Paths(vec![file])], &mut |_| {})
+        .unwrap();
+    let id = imported.imported_ids[0].clone();
+    let item_path = backend.original_path(&id).unwrap();
+    let item_dir = item_path.ancestors().nth(2).unwrap().to_path_buf();
+    let malicious_dir = lib.path().join("cap_bad");
+    fs::rename(&item_dir, &malicious_dir).unwrap();
+    let json_path = malicious_dir.join("item.json");
+    let mut value: Value = serde_json::from_slice(&fs::read(&json_path).unwrap()).unwrap();
+    value["id"] = json!("../../../../escape");
+    fs::write(&json_path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+
+    let dest_base = tempdir().unwrap();
+    let dest = dest_base.path().join("a/b/out");
+    let scan = backend.scan_library_export(&dest, true).unwrap();
+    assert_eq!(scan.items, 0, "非法 ID 条目必须跳过");
+    assert!(
+        scan.issues
+            .iter()
+            .any(|issue| issue.reason.contains("ID 非法")),
+        "应记录跳过告警：{:?}",
+        scan.issues
+    );
+    let report = backend
+        .export_library(
+            &dest,
+            &LibraryExportOptions::default(),
+            &AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(report.items, 0);
+    assert!(
+        report
+            .issues
+            .iter()
+            .any(|issue| issue.reason.contains("ID 非法"))
+    );
+    assert!(!dest_base.path().join("a/b/escape").exists(), "不得穿越写出临时目录");
+    let mut found = Vec::new();
+    for entry in walkdir::WalkDir::new(dest_base.path()) {
+        let entry = entry.unwrap();
+        if entry.file_name().to_string_lossy().contains("escape") {
+            found.push(entry.path().to_path_buf());
+        }
+    }
+    assert!(found.is_empty(), "任何层级都不得出现穿越目标：{found:?}");
+}

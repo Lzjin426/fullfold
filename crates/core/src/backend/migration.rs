@@ -567,12 +567,11 @@ impl Fullfold {
         &self,
         existing_id: &str,
         incoming: &IncomingMedia,
-        planner: &mut FolderPlanner,
+        folders: &[FolderId],
     ) -> Result<()> {
         if incoming.skip_duplicates {
             return Ok(());
         }
-        let folders = self.resolve_folder_target(&incoming.folder_target, planner)?;
         let located = self.locate(existing_id)?;
         if located.trashed {
             return Ok(());
@@ -580,8 +579,8 @@ impl Fullfold {
         let mut item = read_item_json(&located.dir)?;
         let mut changed = false;
         for folder in folders {
-            if !item.folders.contains(&folder) {
-                item.folders.push(folder);
+            if !item.folders.contains(folder) {
+                item.folders.push(folder.clone());
                 changed = true;
             }
         }
@@ -665,8 +664,14 @@ impl Fullfold {
         // 先做一次无锁重复探测：重复项无需解码，也不必创建文件夹。
         let existing_before = { self.db()?.find_by_sha(&sha256)? };
         if let Some(existing) = existing_before {
+            // 文件夹解析可能创建目录并获取写锁；必须在获取本次条目写锁之前完成。
+            let folders = if incoming.skip_duplicates {
+                Vec::new()
+            } else {
+                self.resolve_folder_target(&incoming.folder_target, planner)?
+            };
             let _guard = self.write_guard()?;
-            self.merge_duplicate_metadata(&existing, &incoming, planner)?;
+            self.merge_duplicate_metadata(&existing, &incoming, &folders)?;
             return Ok(StreamOutcome::Duplicate);
         }
         let is_video = crate::quiet_gallery::is_video_ext(&ext_raw);
@@ -712,7 +717,7 @@ impl Fullfold {
         let guard = self.write_guard()?;
         let existing_after = { self.db()?.find_by_sha(&sha256)? };
         if let Some(existing) = existing_after {
-            self.merge_duplicate_metadata(&existing, &incoming, planner)?;
+            self.merge_duplicate_metadata(&existing, &incoming, &folders)?;
             drop(guard);
             return Ok(StreamOutcome::Duplicate);
         }
@@ -761,6 +766,8 @@ impl Fullfold {
                     width,
                     height,
                     bytes,
+                    content_sha256: Some(sha256.clone()),
+                    content_bytes: Some(bytes),
                     expected_bytes: None,
                     is_gif: false,
                 }],

@@ -22,6 +22,7 @@ const SCHEMA_VERSION: &str = "14";
 /// 一条扫描结果：条目与是否位于回收站。
 pub(crate) struct ScannedItem {
     pub item: ItemJson,
+    pub dir: std::path::PathBuf,
     pub trashed: bool,
     pub article_text: Option<String>,
     pub clip_slots: Vec<ArticleImageSlot>,
@@ -2462,7 +2463,7 @@ pub(crate) fn scan(root: &Path) -> ScanOutcome {
             Ok(item) => {
                 files.push(file);
                 let (article_text, clip_slots) = scanned_article_data(&item, &dir);
-                items.push(ScannedItem { item, trashed, article_text, clip_slots });
+                items.push(ScannedItem { item, dir: dir.clone(), trashed, article_text, clip_slots });
             }
             Err(_) => failed += 1,
         }

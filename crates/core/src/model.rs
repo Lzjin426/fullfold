@@ -934,6 +934,8 @@ pub(crate) const ITEM_VIDEO_FIELD_OWNERSHIP: &[(&str, FieldOwnership)] = &[
     ("width", FieldOwnership::ContentFact),
     ("height", FieldOwnership::ContentFact),
     ("bytes", FieldOwnership::ContentFact),
+    ("content_sha256", FieldOwnership::ContentFact),
+    ("content_bytes", FieldOwnership::ContentFact),
     ("expected_bytes", FieldOwnership::ContentFact),
     ("is_gif", FieldOwnership::ContentFact),
 ];
@@ -1037,11 +1039,13 @@ mod ownership_tests {
         let video: ItemVideo = serde_json::from_value(serde_json::json!({ "id": "v0", "page_url": "" })).unwrap();
         let ItemVideo {
             id: _, source_key: _, page_url: _, media_url: _, platform: _, poster: _, file: _,
-            duration_ms: _, width: _, height: _, bytes: _, expected_bytes: _, is_gif: _,
+            duration_ms: _, width: _, height: _, bytes: _, content_sha256: _, content_bytes: _,
+            expected_bytes: _, is_gif: _,
         } = video;
         let fields = [
             "id", "source_key", "page_url", "media_url", "platform", "poster", "file",
-            "duration_ms", "width", "height", "bytes", "expected_bytes", "is_gif",
+            "duration_ms", "width", "height", "bytes", "content_sha256", "content_bytes",
+            "expected_bytes", "is_gif",
         ];
         let mut classified: Vec<&str> =
             ITEM_VIDEO_FIELD_OWNERSHIP.iter().map(|(name, _)| *name).collect();

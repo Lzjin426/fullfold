@@ -498,13 +498,16 @@ pub fn scan_folder(
 
 /// 目标路径所在卷可用字节数；平台无法取得时返回 `None`。
 pub fn available_disk_space(target: &Path) -> Option<u64> {
-    let mut probe = target.to_path_buf();
+    // 相对路径（尤其是尚不存在的单段路径）先转为绝对路径，避免 parent() 得到空路径后提前失败。
+    let mut probe = std::path::absolute(target).ok()?;
     loop {
         if probe.exists() {
             break;
         }
         match probe.parent() {
-            Some(parent) if parent != probe => probe = parent.to_path_buf(),
+            Some(parent) if !parent.as_os_str().is_empty() && parent != probe => {
+                probe = parent.to_path_buf();
+            }
             _ => return None,
         }
     }

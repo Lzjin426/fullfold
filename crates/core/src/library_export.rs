@@ -395,6 +395,32 @@ pub fn export_readme(library_name: &str) -> String {
     )
 }
 
+/// 导出条目 ID 白名单：`cap_` 前缀 + 非空 ASCII 字母/数字/下划线，杜绝路径分隔符或 `..`。
+pub fn valid_export_item_id(id: &str) -> bool {
+    id.strip_prefix("cap_").is_some_and(|rest| {
+        !rest.is_empty()
+            && rest.len() <= 60
+            && rest.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    })
+}
+
+/** 防御性路径片段：非法 ID 绝不允许进入导出相对路径。 */
+fn safe_export_item_segment(id: &str) -> String {
+    if valid_export_item_id(id) {
+        return id.to_string();
+    }
+    let cleaned: String = id
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+        .take(40)
+        .collect();
+    if cleaned.is_empty() {
+        "invalid_item_id".to_string()
+    } else {
+        format!("invalid_{cleaned}")
+    }
+}
+
 /// 把绝对添加时间转为条目导出年月路径（`YYYY/YYYY-MM/<id>`）。
 pub(crate) fn export_item_rel_dir(added_at_ms: i64, id: &str) -> String {
     let dt = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(added_at_ms)
@@ -404,7 +430,7 @@ pub(crate) fn export_item_rel_dir(added_at_ms: i64, id: &str) -> String {
         crate::library_export::EXPORT_LIBRARY_DIR,
         dt.format("%Y"),
         dt.format("%Y-%m"),
-        id
+        safe_export_item_segment(id)
     )
 }
 
@@ -455,5 +481,22 @@ mod tests {
             export_item_rel_dir(ms, "cap_abc"),
             "library/2026/2026-12/cap_abc"
         );
+    }
+
+    #[test]
+    fn invalid_export_item_ids_cannot_traverse_paths() {
+        assert!(!valid_export_item_id("../../x"));
+        assert!(!valid_export_item_id("/etc/passwd"));
+        assert!(!valid_export_item_id("cap_a/b"));
+        assert!(!valid_export_item_id("cap_a..b"));
+        assert!(!valid_export_item_id("cap_"));
+        assert!(valid_export_item_id("cap_0123456789abcdefghjkmnpqr"));
+        let ms = chrono::DateTime::parse_from_rfc3339("2026-12-22T10:00:00Z")
+            .unwrap()
+            .timestamp_millis();
+        let rel = export_item_rel_dir(ms, "../../escape");
+        assert!(!rel.contains(".."));
+        assert!(!rel.contains('\\'));
+        assert_eq!(rel.split('/').count(), 4);
     }
 }
