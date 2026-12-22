@@ -18,6 +18,8 @@ use web_time::Instant;
 pub(crate) const FILMSTRIP_RADIUS: usize = 24;
 
 mod logic;
+mod icloud_header;
+mod icloud_header_menu;
 pub(crate) use logic::*;
 
 impl AppView {
@@ -218,7 +220,11 @@ impl AppView {
         let reveal = self.preview_reveal_target(index);
 
         let detail_h = self.viewport_h.max(300.0);
-        let canvas_h = (detail_h - 76.0).max(120.0);
+        // iCloud 照片（Apple 静态图片）使用已拍板的看图顶栏；其余来源沿用统一沉浸详情。
+        let icloud_header = self.icloud_detail_header_applies(index);
+        let header_h = if icloud_header { ICLOUD_DETAIL_BAR_H } else { 0.0 };
+        let canvas_h = (detail_h - header_h - 76.0).max(120.0);
+        let header = icloud_header.then(|| self.render_icloud_detail_header(index, total, window, cx));
 
         let stage_bg = if p.is_dark {
             mix(p.canvas, p.raised, 0.55)
@@ -308,8 +314,8 @@ impl AppView {
             }
             c = c.child(inner);
             if let (Some(rect), Some(fly_asset)) = (fly_rect, fly_asset) {
-                // 详情已无顶栏：舞台原点从工作区顶部 0 起算，首帧飞行落点不再偏移 52px。
-                let origin = (self.chrome.sidebar_spring.value.max(0.0), 0.0);
+                // 画面舞台紧随顶栏：iCloud 顶栏 52px，其余来源无顶栏从 0 起算。
+                let origin = (self.chrome.sidebar_spring.value.max(0.0), header_h);
                 c = c.child(self.render_preview_fly_layer(
                     fly_asset,
                     rect,
@@ -467,6 +473,20 @@ impl AppView {
                     .items_center()
                     .child(next_btn),
             );
+
+        if icloud_header {
+            let dismiss = self.render_icloud_header_dismiss_layer(cx);
+            return v_flex()
+                .relative()
+                .flex_1()
+                .min_w(px(0.))
+                .h(px(detail_h))
+                .bg(p.canvas)
+                .children(header)
+                .child(canvas)
+                .child(strip_row)
+                .children(dismiss);
+        }
 
         let caps = crate::platform::caps();
         let inspector_open = !self.chrome.inspector_state.collapsed();

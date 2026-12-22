@@ -342,6 +342,8 @@ impl AppView {
             prev_asset: None,
             quicklook_glass: Default::default(),
             preview_quiet_guard: None,
+            detail_header_menu: None,
+            detail_header_menu_focus: None,
             last_switch_at: None,
         };
         st.anim.retarget(
@@ -394,6 +396,8 @@ impl AppView {
             ov.origin_item_key = None;
             ov.anim.jump(1.0);
             ov.index = next;
+            ov.detail_header_menu = None;
+            ov.detail_header_menu_focus = None;
             ov.viewer.reset_for_step();
             if immediate {
                 ov.switch_x.jump(0.0);
@@ -428,6 +432,8 @@ impl AppView {
             ov.anim.jump(1.0);
             ov.index = candidate;
             ov.item_id = self.collection.items.get(candidate).map(|item| item.id.clone());
+            ov.detail_header_menu = None;
+            ov.detail_header_menu_focus = None;
             ov.viewer.reset_for_step();
             if immediate {
                 ov.switch_x.jump(0.0);

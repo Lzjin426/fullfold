@@ -21,7 +21,7 @@ pub(crate) enum AppleLiveSurface {
     Detail,
 }
 
-fn live_action_label(phase: &AppleLivePhase) -> &'static str {
+pub(crate) fn live_action_label(phase: &AppleLivePhase) -> &'static str {
     match phase {
         AppleLivePhase::Idle => crate::i18n::t("点击播放实况"),
         AppleLivePhase::Preparing => crate::i18n::t("正在加载实况…"),

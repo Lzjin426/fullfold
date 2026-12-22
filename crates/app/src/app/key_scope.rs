@@ -108,6 +108,8 @@ pub(crate) struct ScopeInputs {
     pub media_panel_target: bool,
     pub image_preview: bool,
     pub preview_overlay: bool,
+    /// iCloud 照片详情顶栏下拉菜单展开：顶层浮层先于预览接键，Esc 只关菜单。
+    pub detail_header_menu_open: bool,
     pub legacy_reader: bool,
     pub search_focused: bool,
     pub inline_folder: bool,
@@ -153,6 +155,7 @@ impl Default for ScopeInputs {
             media_panel_target: false,
             image_preview: false,
             preview_overlay: false,
+            detail_header_menu_open: false,
             legacy_reader: false,
             search_focused: false,
             inline_folder: false,
@@ -229,6 +232,10 @@ impl ScopeInputs {
         }
         if self.video_lightbox {
             return KeyScope::Blocked(VideoLightbox);
+        }
+        // 详情顶栏下拉菜单是预览层之上的顶层浮层：Esc/导航先归它，绝不穿透关详情或切图。
+        if self.detail_header_menu_open {
+            return KeyScope::Overlay(Menu);
         }
         if self.image_preview || self.preview_overlay || self.legacy_reader {
             return KeyScope::Preview;

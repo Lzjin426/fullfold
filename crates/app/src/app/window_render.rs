@@ -346,9 +346,21 @@ impl Render for AppView {
             .text_size(px(13.))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                cx.listener(|this, _: &MouseDownEvent, window, cx| {
                     if this.apple_any_menu_open() {
                         this.close_apple_menus();
+                        cx.notify();
+                    }
+                    if this.detail_header_menu().is_some() {
+                        let focus = this
+                            .modal
+                            .overlay
+                            .as_ref()
+                            .and_then(|ov| ov.detail_header_menu_focus.clone());
+                        this.close_detail_header_menu();
+                        if let Some(focus) = focus {
+                            focus.focus(window, cx);
+                        }
                         cx.notify();
                     }
                 }),

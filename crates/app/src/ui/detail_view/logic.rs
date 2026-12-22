@@ -11,17 +11,223 @@ pub(crate) fn detail_toolbar_pads(
     sidebar_w: f32,
     inspector_open: bool,
 ) -> (f32, f32) {
+    detail_toolbar_pads_with(
+        is_mac,
+        controls_on_right,
+        sidebar_w,
+        inspector_open,
+        14.0,
+    )
+}
+
+/// 同 `detail_toolbar_pads`，但正常留白由调用方按容器宽度传入（iCloud 顶栏宽/窄窗 16/10）。
+pub(crate) fn detail_toolbar_pads_with(
+    is_mac: bool,
+    controls_on_right: bool,
+    sidebar_w: f32,
+    inspector_open: bool,
+    base_pad: f32,
+) -> (f32, f32) {
     let left = if is_mac {
-        (crate::MAC_TRAFFIC_LIGHT_SAFE_W - sidebar_w.max(0.0)).max(14.0)
+        (crate::MAC_TRAFFIC_LIGHT_SAFE_W - sidebar_w.max(0.0)).max(base_pad)
     } else {
-        14.0
+        base_pad
     };
     let right = if controls_on_right && !inspector_open {
-        crate::WINDOW_CONTROLS_W
+        crate::WINDOW_CONTROLS_W.max(base_pad)
     } else {
-        14.0
+        base_pad
     };
     (left, right)
+}
+
+// ---------- iCloud 照片详情顶栏（改后方案 1:1 规约） ----------
+
+/// 顶栏高度（原型 `.bar.new { height: 52px }`，含底部分隔线）。
+pub(crate) const ICLOUD_DETAIL_BAR_H: f32 = 52.0;
+/// 宽窗左右留白与窄窗留白（原型 `padding: 0 16px` / `@container(max-width:430px) 10px`）。
+pub(crate) const ICLOUD_DETAIL_PAD_X: f32 = 16.0;
+pub(crate) const ICLOUD_DETAIL_PAD_X_COMPACT: f32 = 10.0;
+/// 倍率按钮宽度（原型 70 / 58）。
+pub(crate) const ICLOUD_DETAIL_RATIO_W: f32 = 70.0;
+pub(crate) const ICLOUD_DETAIL_RATIO_W_COMPACT: f32 = 58.0;
+/// 容器宽度收纳断点（与原型 `@container` 600 / 430 / 340 一一对应）。
+pub(crate) const ICLOUD_DETAIL_TOOLS_BREAKPOINT: f32 = 600.0;
+pub(crate) const ICLOUD_DETAIL_COMPACT_BREAKPOINT: f32 = 430.0;
+pub(crate) const ICLOUD_DETAIL_HIDE_TITLE_BREAKPOINT: f32 = 340.0;
+/// 下拉菜单宽度（原型 `.pop { width: 182px }`）。
+pub(crate) const ICLOUD_DETAIL_MENU_W: f32 = 182.0;
+/// 标题与计数排印（对齐原型 13.5 / 11.5 与 3A 前详情标题口径）。
+pub(crate) const ICLOUD_DETAIL_TITLE_FONT: f32 = 13.5;
+pub(crate) const ICLOUD_DETAIL_COUNT_FONT: f32 = 11.5;
+/// 分组与标题间距（原型 6 / 4，左侧 12 / 6 / 0，标题与计数 8）。
+pub(crate) const ICLOUD_DETAIL_GAP: f32 = 6.0;
+pub(crate) const ICLOUD_DETAIL_GAP_TIGHT: f32 = 4.0;
+pub(crate) const ICLOUD_DETAIL_LEFT_GAP: f32 = 12.0;
+pub(crate) const ICLOUD_DETAIL_LEFT_GAP_MID: f32 = 6.0;
+pub(crate) const ICLOUD_DETAIL_TITLE_GAP: f32 = 8.0;
+/// 实况加载中按钮透明度（与快看实况按钮同口径）。
+pub(crate) const ICLOUD_LIVE_PREPARING_OPACITY: f32 = 0.78;
+
+/// 顶栏容器宽度规划结果：纯函数，渲染与回归共用。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct IcloudDetailHeaderLayout {
+    pub pad_x: f32,
+    /// 左/中/右三组之间的间距。
+    pub gap: f32,
+    /// 返回钮与标题区之间的间距。
+    pub left_gap: f32,
+    /// 标题与计数之间的间距。
+    pub title_gap: f32,
+    pub ratio_w: f32,
+    /// 隐藏工具组并把工具收进「更多」菜单。
+    pub collapse_tools: bool,
+    /// 隐藏计数（可为标题让出宽度）。
+    pub hide_count: bool,
+    /// 连标题也隐藏，只保留返回/缩放/质量与信息栏。
+    pub hide_title: bool,
+}
+
+/// 按中栏净宽规划 iCloud 详情顶栏（等价原型 container query 600 / 430 / 340）。
+pub(crate) fn plan_icloud_detail_header(usable_w: f32) -> IcloudDetailHeaderLayout {
+    let collapse_tools = usable_w <= ICLOUD_DETAIL_TOOLS_BREAKPOINT;
+    let compact = usable_w <= ICLOUD_DETAIL_COMPACT_BREAKPOINT;
+    let hide_title = usable_w <= ICLOUD_DETAIL_HIDE_TITLE_BREAKPOINT;
+    IcloudDetailHeaderLayout {
+        pad_x: if compact {
+            ICLOUD_DETAIL_PAD_X_COMPACT
+        } else {
+            ICLOUD_DETAIL_PAD_X
+        },
+        gap: if hide_title {
+            ICLOUD_DETAIL_GAP_TIGHT
+        } else {
+            ICLOUD_DETAIL_GAP
+        },
+        left_gap: if hide_title {
+            0.0
+        } else if collapse_tools {
+            ICLOUD_DETAIL_LEFT_GAP_MID
+        } else {
+            ICLOUD_DETAIL_LEFT_GAP
+        },
+        title_gap: ICLOUD_DETAIL_TITLE_GAP,
+        ratio_w: if compact {
+            ICLOUD_DETAIL_RATIO_W_COMPACT
+        } else {
+            ICLOUD_DETAIL_RATIO_W
+        },
+        collapse_tools,
+        hide_count: compact,
+        hide_title,
+    }
+}
+
+/// 详情顶栏工具项：宽窗直接出现在胶囊组，窄窗整体收进「更多」菜单，信息栏始终可见。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum IcloudDetailTool {
+    Live,
+    Compare,
+    Reveal,
+    Info,
+}
+
+/// 按可用能力与是否窄窗计算工具落位（`(inline_group, more_menu)`），保证每项恰好出现一次。
+pub(crate) fn icloud_detail_tool_placement(
+    collapse_tools: bool,
+    has_live: bool,
+    has_reveal: bool,
+) -> (Vec<IcloudDetailTool>, Vec<IcloudDetailTool>) {
+    let mut tools = Vec::with_capacity(3);
+    if has_live {
+        tools.push(IcloudDetailTool::Live);
+    }
+    tools.push(IcloudDetailTool::Compare);
+    if has_reveal {
+        tools.push(IcloudDetailTool::Reveal);
+    }
+    if collapse_tools {
+        (vec![IcloudDetailTool::Info], tools)
+    } else {
+        tools.push(IcloudDetailTool::Info);
+        (tools, Vec::new())
+    }
+}
+
+/// 详情顶栏下拉菜单的按键裁决（纯函数，真实分发与回归共用）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DetailMenuKeyAction {
+    /// Esc：只收菜单并还焦触发钮，绝不关闭详情。
+    CloseMenu,
+    PrevRow,
+    NextRow,
+    /// Enter / Space：激活当前聚焦菜单行。
+    Activate,
+    /// 命中预览缩放快捷键（0 / 1 等）：关闭菜单还焦后交回全局预览快捷键。
+    PassThroughShortcut,
+    Swallow,
+}
+
+pub(crate) fn detail_menu_key_action(
+    key: &str,
+    mods: crate::keymap::KeyMods,
+    held: bool,
+    composing: bool,
+    matches_preview_zoom_shortcut: bool,
+) -> DetailMenuKeyAction {
+    if composing {
+        return DetailMenuKeyAction::Swallow;
+    }
+    if key == "tab" && !mods.control && !mods.platform && !mods.alt {
+        return if mods.shift {
+            DetailMenuKeyAction::PrevRow
+        } else {
+            DetailMenuKeyAction::NextRow
+        };
+    }
+    let modified = mods.control || mods.platform || mods.alt || mods.shift;
+    if modified {
+        return DetailMenuKeyAction::Swallow;
+    }
+    match key {
+        "escape" if !held => DetailMenuKeyAction::CloseMenu,
+        "up" | "left" => DetailMenuKeyAction::PrevRow,
+        "down" | "right" => DetailMenuKeyAction::NextRow,
+        "enter" | "return" | "space" => {
+            if held {
+                DetailMenuKeyAction::Swallow
+            } else {
+                DetailMenuKeyAction::Activate
+            }
+        }
+        _ if !held && matches_preview_zoom_shortcut => DetailMenuKeyAction::PassThroughShortcut,
+        _ => DetailMenuKeyAction::Swallow,
+    }
+}
+
+/// 缩放减/加按钮启用态：减在「适应」基准态禁用；加到达查看器上限时禁用。
+pub(crate) fn icloud_zoom_controls_state(
+    is_fit: bool,
+    scale: f32,
+    max_scale: f32,
+) -> (bool, bool) {
+    let can_zoom_out = !is_fit;
+    let can_zoom_in = scale.is_finite() && scale + 1e-4 < max_scale;
+    (can_zoom_out, can_zoom_in)
+}
+
+/// 焦点在倍率/更多触发钮上时，Enter / Space 打开菜单（未带修饰键、未按住）。
+pub(crate) fn detail_trigger_opens_menu(
+    key: &str,
+    mods: crate::keymap::KeyMods,
+    held: bool,
+    composing: bool,
+) -> bool {
+    if composing || held {
+        return false;
+    }
+    let modified = mods.control || mods.platform || mods.alt || mods.shift;
+    !modified && matches!(key, "enter" | "return" | "space")
 }
 
 /// 空格按下时的目标动作。
@@ -145,3 +351,7 @@ pub(crate) fn filmstrip_scroll_step(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../../../tests/unit/ui_icloud_header_logic_tests.rs"]
+mod icloud_header_logic_tests;
