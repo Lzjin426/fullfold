@@ -31,6 +31,7 @@ pub(crate) mod keyboard_scope;
 mod keyboard_search;
 pub(crate) mod key_scope;
 mod layout;
+mod layout_cards;
 mod library;
 mod log_actions;
 mod live_photo;
