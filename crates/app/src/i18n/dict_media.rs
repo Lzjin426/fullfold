@@ -136,4 +136,8 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("无法请求实况照片", "Could not request the Live Photo."),
     ("实况伴生视频缺失", "The companion video for this Live Photo is missing."),
     ("当前平台不支持实况照片播放", "Live Photo playback is not supported on this platform."),
+    ("返回照片库", "Back to Library"),
+    ("更多操作", "More actions"),
+    ("选择缩放比例", "Choose zoom level"),
+    ("原始像素 1:1", "Actual pixels 1:1"),
 ];

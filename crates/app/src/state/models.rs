@@ -300,6 +300,15 @@ pub(crate) enum PreviewMode {
     Detail,
 }
 
+/// iCloud 照片详情顶栏当前展开的下拉菜单（逐层 Esc 只关闭这一层）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DetailHeaderMenu {
+    /// 倍率选择（适应窗口 / 原始像素 1:1）。
+    Zoom,
+    /// 窄窗收纳后的照片工具（实况 / 独立对照窗 / 文件夹）。
+    Tools,
+}
+
 /// 预览内容来源：主图库条目，或 Quiet 只读仓库的平铺图片序列。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum PreviewSource {
@@ -405,6 +414,10 @@ pub(crate) struct PreviewState {
     pub quicklook_glass: crate::quicklook_glass::ImageGlassState,
     /// Eagle 预览最终读取点的实时校验缓存（按索索引/根/相对路径复用，切图即重新校验）。
     pub preview_quiet_guard: Option<PreviewQuietGuard>,
+    /// iCloud 照片详情顶栏当前展开的下拉菜单；切图 / 关详情 / 外点即清空。
+    pub detail_header_menu: Option<DetailHeaderMenu>,
+    /// 当前菜单触发钮焦点句柄：Esc / 外点关闭时还焦。
+    pub detail_header_menu_focus: Option<FocusHandle>,
 }
 
 /// 一次 Eagle 预览目标的核心原图校验结果（仅在当前预览索引与路径匹配时复用）。

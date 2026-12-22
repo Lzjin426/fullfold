@@ -126,6 +126,50 @@ impl AppView {
         }
         match mode {
             PreviewMode::Detail => {
+                // iCloud 顶栏下拉菜单是详情之上的顶层浮层：Esc 只收菜单并还焦触发钮；
+                // 缩放快捷键关闭菜单后照常生效；其余按键一律停在菜单层，不穿透切图/关详情。
+                if self.detail_header_menu().is_some() {
+                    if key == "escape" && !ev.is_held && !mods.alt && !mods.shift {
+                        let focus = self
+                            .modal
+                            .overlay
+                            .as_ref()
+                            .and_then(|ov| ov.detail_header_menu_focus.clone());
+                        self.close_detail_header_menu();
+                        if let Some(focus) = focus {
+                            focus.focus(window, cx);
+                        }
+                        cx.stop_propagation();
+                        cx.notify();
+                        return true;
+                    }
+                    let zoom_shortcut = !cmd && !mods.alt && !mods.shift
+                        && [
+                            "view.zoom_in",
+                            "view.zoom_out",
+                            "view.zoom_reset",
+                            "gallery.zoom_in",
+                            "gallery.zoom_out",
+                            "gallery.actual",
+                            "gallery.fit",
+                        ]
+                        .iter()
+                        .any(|id| self.shortcut_matches(id, key, mods));
+                    if !zoom_shortcut {
+                        cx.stop_propagation();
+                        cx.notify();
+                        return true;
+                    }
+                    let focus = self
+                        .modal
+                        .overlay
+                        .as_ref()
+                        .and_then(|ov| ov.detail_header_menu_focus.clone());
+                    self.close_detail_header_menu();
+                    if let Some(focus) = focus {
+                        focus.focus(window, cx);
+                    }
+                }
                 if let Some(action) = self.preview_zoom_action(key, mods) {
                     match action {
                         PreviewZoomKey::In => self.overlay_zoom_step(true),

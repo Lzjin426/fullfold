@@ -122,6 +122,8 @@ impl AppView {
             prev_asset: None,
             quicklook_glass: Default::default(),
             preview_quiet_guard: None,
+            detail_header_menu: None,
+            detail_header_menu_focus: None,
             last_switch_at: None,
         };
         if let Some(it) = self.collection.items.get(idx) {

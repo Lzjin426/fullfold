@@ -46,22 +46,131 @@ pub(crate) fn menu_item<V: MenuHost>(
     } else {
         mix(p.text_secondary, p.accent, hover)
     };
-    let item = menu_item_base(
+    menu_item_with_icon(
         key,
         icon_el(icon, m::ICON, icon_fg).into_any_element(),
         label,
+        shortcut,
         danger,
         p,
         hover,
         cx,
-    );
+    )
+}
+
+/// 自定义图标菜单行（实况动效标识等共享菜单壳，几何/悬停/焦点与 `menu_item` 同源）。
+pub(crate) fn menu_item_with_icon<V: MenuHost>(
+    key: &str,
+    icon: AnyElement,
+    label: impl Into<String>,
+    shortcut: Option<&str>,
+    danger: bool,
+    p: &Palette,
+    hover: f32,
+    cx: &mut Context<V>,
+) -> Stateful<Div> {
+    let item = menu_item_base(key, icon, label, danger, p, hover, cx);
+    menu_item_shortcut(item, shortcut, p)
+}
+
+/// 无图标文字菜单行（倍率选择等短菜单）：主文案 + 可选快捷键，复用同一行高与焦点语义。
+pub(crate) fn menu_text_item<V: MenuHost>(
+    key: &str,
+    label: impl Into<String>,
+    shortcut: Option<&str>,
+    p: &Palette,
+    hover: f32,
+    cx: &mut Context<V>,
+) -> Stateful<Div> {
+    let key_s = key.to_string();
+    let fg = mix(p.text, p.accent, hover);
+    let bg = alpha_mul(p.accent_soft, hover);
+    let item = h_flex()
+        .id(key_s.clone())
+        .flex_shrink_0()
+        .h(px(m::ROW_H))
+        .px(px(m::ROW_PAD_X))
+        .rounded(px(m::ROW_RADIUS))
+        .bg(bg)
+        .items_center()
+        .cursor_pointer()
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .text_size(px(m::FONT))
+                .text_color(fg)
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(label.into()),
+        )
+        .focusable()
+        .tab_index(0)
+        .focus_visible(move |s| s.bg(alpha_mul(p.accent_soft, 0.9)))
+        .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+            this.set_menu_hover(&key_s, if *h { 1. } else { 0. });
+            cx.notify();
+        }));
+    menu_item_shortcut(item, shortcut, p)
+}
+
+fn menu_item_shortcut(item: Stateful<Div>, shortcut: Option<&str>, p: &Palette) -> Stateful<Div> {
     item.children(shortcut.map(|sc| {
         div()
             .flex_shrink_0()
+            .ml(px(m::ICON_GAP))
             .text_size(px(m::SHORTCUT_FONT))
             .text_color(p.text_tertiary)
             .child(sc.to_string())
     }))
+}
+
+/// 按钮下拉锚定纯几何：取触发钮本帧真实矩形，经 `overlay_pos::place` 贴边定位/翻侧/回拉。
+pub(crate) fn button_menu_position(
+    bounds: Bounds<Pixels>,
+    panel_size: Size<Pixels>,
+    viewport: Size<Pixels>,
+) -> crate::overlay_pos::Placed {
+    let button = crate::overlay_pos::Rect::new(
+        bounds.origin.x.as_f32(),
+        bounds.origin.y.as_f32(),
+        bounds.size.width.as_f32(),
+        bounds.size.height.as_f32(),
+    );
+    crate::overlay_pos::place(
+        button,
+        (panel_size.width.as_f32(), panel_size.height.as_f32()),
+        crate::overlay_pos::Rect::new(
+            0.,
+            0.,
+            viewport.width.as_f32(),
+            viewport.height.as_f32(),
+        ),
+        crate::overlay_pos::Side::Bottom,
+    )
+}
+
+/// 把已构建面板延迟绘制到触发钮的真实矩形下方（按钮与面板同属一个 `relative()` 包装层）。
+pub(crate) fn anchored_menu(mut panel: AnyElement) -> Deferred {
+    // 延迟到外层完成布局之后。canvas 铺满真实触发器，本帧直接取尺寸，无上帧缓存。
+    deferred(
+        canvas(
+            move |bounds, window, cx| {
+                let size = panel.layout_as_root(
+                    size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
+                    window,
+                    cx,
+                );
+                let pos = button_menu_position(bounds, size, window.viewport_size());
+                panel.prepaint_at(point(px(pos.x), px(pos.y)), window, cx);
+                panel
+            },
+            |_, mut panel, window, cx| panel.paint(window, cx),
+        )
+        .absolute()
+        .inset_0(),
+    )
 }
 
 /// Obsidian 导出菜单行：使用与导出弹窗 / 侧栏一致的黑曜石晶体线稿。

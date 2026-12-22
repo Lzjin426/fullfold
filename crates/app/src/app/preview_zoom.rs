@@ -63,8 +63,12 @@ impl AppView {
     /// 详情画布未测量前的兜底矩形（首帧后由 canvas 探针回写真实 bounds）。
     fn detail_canvas_rect(&self) -> ViewerRect {
         let detail_h = self.viewport_h.max(300.0);
-        let top = 0.0;
-        let canvas_h = (detail_h - 76.0).max(120.0);
+        let top = if self.icloud_detail_header_active() {
+            crate::ui::detail_view::ICLOUD_DETAIL_BAR_H
+        } else {
+            0.0
+        };
+        let canvas_h = (detail_h - top - 76.0).max(120.0);
         let canvas_w = self.collection.content_w.max(240.0);
         let sidebar_w = self.chrome.sidebar_spring.value.max(0.0);
         ViewerRect::new(sidebar_w, top, canvas_w, canvas_h)

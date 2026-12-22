@@ -144,6 +144,11 @@ impl AppView {
             media_panel_target: self.media_notes.panel_target.is_some(),
             image_preview: self.modal.image_preview.is_some(),
             preview_overlay: self.modal.overlay.is_some(),
+            detail_header_menu_open: self
+                .modal
+                .overlay
+                .as_ref()
+                .is_some_and(|ov| ov.detail_header_menu.is_some()),
             legacy_reader: self.reader.is_some(),
             search_focused: self.navigation.search_focused,
             inline_folder: self.navigation.inline_folder.is_some(),
