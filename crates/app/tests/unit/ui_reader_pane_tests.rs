@@ -1315,7 +1315,7 @@ fn clean_article_clip(annotations_open: bool) -> ClipReaderState {
 
 #[::core::prelude::v1::test]
 fn reader_header_rects_stay_fixed_when_annotation_panel_toggles_across_widths_and_themes() {
-    use super::annotations::layout::{MARGIN_NOTE_W, MARGIN_PANEL_PAD_L, SCROLLBAR_GUTTER};
+    use super::annotations::layout::{MARGIN_NOTE_W, MARGIN_PANEL_PAD_L, MARGIN_SAFE_Y, SCROLLBAR_GUTTER};
     use super::header_layout::READER_HEADER_H;
     use crate::ui::metrics::TOOLBAR_PILL_BTN_H;
 
@@ -1366,7 +1366,11 @@ fn reader_header_rects_stay_fixed_when_annotation_panel_toggles_across_widths_an
                 let rect = panel.geometry.rect;
                 assert_eq!(rect.y, READER_HEADER_H, "面板顶边必须落在顶栏底线");
                 assert!(rect.y >= READER_HEADER_H, "面板不得与顶栏 band 相交");
-                assert!(panel.geometry.head_bottom > READER_HEADER_H);
+                assert_eq!(
+                    panel.geometry.cards_top,
+                    READER_HEADER_H + MARGIN_SAFE_Y,
+                    "无子顶条占位，卡片/提示从顶栏下安全线起始"
+                );
                 assert!(rect.h > 0.0 && rect.w > 0.0);
                 // 面板右缘不得进入原生滚动条槽；卡片左缘仍与 margin_card_left 同源。
                 assert!(rect.right() <= pane_w - SCROLLBAR_GUTTER + 0.01);
@@ -1452,4 +1456,39 @@ fn inspector_toggle_translates_toolbar_with_pane_and_annotation_close_adds_no_sh
     assert!(
         ((wc - wo) - (panel_closed - panel_open - controls_closed + controls_open)).abs() < 0.01
     );
+}
+
+
+#[::core::prelude::v1::test]
+fn wide_zero_highlights_uses_transparent_margin_panel_and_narrow_keeps_drawer() {
+    use super::annotations::layout::{annotation_drawer_needed, MARGIN_SAFE_Y, SCROLLBAR_GUTTER};
+    use super::header_layout::READER_HEADER_H;
+
+    // 宽屏 0 标注与 N 标注共用透明留白面板：不弹抽屉遮罩，右缘止于 pane_w-16，无子顶条占位。
+    let mut zero = clean_article_clip(true);
+    zero.item.as_mut().unwrap().highlights.clear();
+    for pane_w in [1392.0_f32, 1200.0] {
+        let snap = production_chrome_snapshot(&zero, pane_w, 0.0);
+        assert!(snap.margin_notes_visible, "宽屏 0 标注展开态仍走边注面板");
+        let panel = snap.margin_panel.expect("宽屏 0 标注应绘制透明留白面板");
+        assert_eq!(panel.geometry.rect.y, READER_HEADER_H);
+        assert_eq!(panel.geometry.cards_top, READER_HEADER_H + MARGIN_SAFE_Y);
+        assert!((panel.geometry.rect.right() - (pane_w - SCROLLBAR_GUTTER)).abs() < 0.01);
+        assert!(
+            !annotation_drawer_needed(true, true, false, snap.margin_notes_visible),
+            "宽屏 0 标注不得渲染抽屉/灰暗遮罩"
+        );
+    }
+    // 关闭标注层时宽屏同样不绘制面板。
+    let mut closed = clean_article_clip(false);
+    closed.item.as_mut().unwrap().highlights.clear();
+    let closed_snap = production_chrome_snapshot(&closed, 1392.0, 0.0);
+    assert!(closed_snap.margin_panel.is_none());
+    assert!(!closed_snap.margin_notes_visible);
+
+    // 窄屏真实放不下时仍由抽屉承接（0 标注同样）。
+    let narrow = production_chrome_snapshot(&zero, 800.0, 0.0);
+    assert!(!narrow.margin_notes_visible);
+    assert!(narrow.margin_panel.is_none());
+    assert!(annotation_drawer_needed(true, true, false, narrow.margin_notes_visible));
 }

@@ -211,6 +211,8 @@ fn new_annotation_i18n_keys_have_english_translations() {
         "草稿 · {0}",
         "{n} 条草稿",
         "划词标注",
+        "复制全部标注",
+        "在左侧选中文字，即可高亮并添加批注",
     ] {
         let en = crate::i18n::t(zh);
         assert_ne!(en, zh, "缺少英文译文：{zh}");
@@ -599,8 +601,8 @@ fn wide_zero_highlight_drawer_shares_one_visibility_state_with_esc() {
     let wide_fits = margin_notes_fit(1800.0, 740.0, 28.0);
     assert!(wide_fits);
     assert!(!annotation_drawer_needed(true, true, false, true));
-    // 宽窗 0 标注 / 切到无标注文章：margin_notes_visible=false → 打开态渲染空抽屉，
-    // pane 与 Esc 共用同一判定，因此 Esc / 遮罩 / 关闭都能收起；关闭后即不再渲染。
+    // 纯函数兜底：margin_visible=false 时（窄窗）打开态由抽屉承接；宽窗 0 标注的真实
+    // 状态计算已改为 margin_notes_visible_for 恒不含 highlights 条件（见下方源码守卫）。
     assert!(annotation_drawer_needed(true, true, false, false));
     assert!(!annotation_drawer_needed(false, true, false, false));
     // 窄窗有/无标注都由抽屉承接；关闭时不渲染。
@@ -627,6 +629,32 @@ fn wide_zero_highlight_drawer_shares_one_visibility_state_with_esc() {
     assert!(body.contains("margin_notes_visible_for"), "Esc 判定必须与宽屏边注同源");
     assert!(body.contains("annotation_drawer_needed"));
     assert!(!body.contains("margin_notes_fit_here()"), "不得再用与渲染不一致的 fit 判定");
+
+    // 宽屏 0 标注与 N 标注统一走透明留白面板：宽屏可见性不得再按 highlights 数量分裂。
+    let vis_ix = margin
+        .find("pub(crate) fn margin_notes_visible_for")
+        .expect("margin visible fn");
+    let vis_tail = &margin[vis_ix..];
+    let vis_end = vis_tail[1..]
+        .find("\n    /// ")
+        .or_else(|| vis_tail[1..].find("\n    }\n"))
+        .map(|i| i + 1)
+        .unwrap_or(vis_tail.len());
+    let vis_body = &vis_tail[..vis_end];
+    assert!(
+        !vis_body.contains("highlights.is_empty()"),
+        "宽屏 0 标注不得因无高点而退回抽屉"
+    );
+    let header = src("header_layout.rs");
+    let clean_ix = header
+        .find("let clean_article = clip.is_some_and")
+        .expect("clean article gate");
+    let clean_tail = &header[clean_ix..];
+    let clean_end = clean_tail.find("});").map(|i| i + 3).unwrap_or(clean_tail.len());
+    assert!(
+        !clean_tail[..clean_end].contains("highlights.is_empty()"),
+        "宽屏面板形态不得按标注数量分裂"
+    );
 
     // 抽屉内「定位」：必须先收起抽屉遮罩，再滚动正文并保持激活强调，不能再调用会重开抽屉的激活路径。
     let card = src("annotations/card.rs");
@@ -674,7 +702,7 @@ fn annotation_hover_wait_only_resets_when_intent_changes() {
 }
 
 #[::core::prelude::v1::test]
-fn annotation_panel_head_is_draft_only_and_header_build_ignores_annotation_state() {
+fn annotation_panel_has_no_subheader_and_header_build_ignores_annotation_state() {
     let src = |rel: &str| {
         std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -730,23 +758,23 @@ fn annotation_panel_head_is_draft_only_and_header_build_ignores_annotation_state
     assert!(plan_slice.contains("margin_panel_geometry"));
     assert!(header.contains("from_reader_state"));
 
-    // 面板顶条只保留草稿计数（如有）+ 复制全部/关闭，不再输出「标注 (N)」或重复标题。
+    // 标注区整条移除右上角孤立 ❐/× 子顶栏：面板与抽屉都不再有顶条 helper/按钮/草稿占位。
     assert!(!panel.contains("标注 ({n})"), "面板源码不得再输出「标注 (N)」");
     assert!(!panel.contains("head_title_and_count"));
-    let head_start = panel.find("fn render_annotation_panel_head").expect("head fn");
-    let head_end = panel[head_start + 1..]
-        .find("\n    /// ")
-        .map(|i| head_start + 1 + i)
-        .expect("head fn end");
-    let head_slice = &panel[head_start..head_end];
-    assert!(!head_slice.contains("标注"), "顶条 helper 不得输出重复标题「标注」");
-    assert!(head_slice.contains("draft_count"));
-    assert!(head_slice.contains("条草稿"));
-    assert!(head_slice.contains("copy_id") && head_slice.contains("close_id"));
+    assert!(!panel.contains("render_annotation_panel_head"), "不得再保留面板子顶条 helper");
+    assert!(!panel.contains("panel_head_icon"), "不得再保留子顶栏图标按钮");
+    assert!(!panel.contains("anno:margin-copy") && !panel.contains("anno:margin-close"));
+    assert!(!panel.contains("anno:drawer-copy") && !panel.contains("anno:drawer-close"));
+    assert!(!panel.contains("IconName::Copy") && !panel.contains("IconName::X"));
+    assert!(!panel.contains("条草稿"), "不再保留孤立的草稿计数子顶条");
+    assert!(!panel.contains("PANEL_HEAD_H"), "不再预留 44px 子顶条高度");
     assert!(
-        !head_slice.contains("border_b_1") && !head_slice.contains("divider"),
-        "顶条必须轻巧无框浮动，不得有 1px 横分割线或 divider 参数"
+        panel.contains("在左侧选中文字，即可高亮并添加批注"),
+        "0 标注宽屏留白需轻放淡灰提示"
     );
+    assert!(panel.contains("item.highlights.is_empty()"), "空态提示仅在 0 标注时显示");
+    assert!(panel.contains(".text_color(p.text_tertiary)"), "空态提示走语义淡灰");
+    assert!(!panel.contains("divider") && !panel.contains("border_b_1"));
 
     // 宽屏面板与抽屉均无边框/无分割线；面板透明融入画布，几何在顶栏底线以下、滚动条槽留在面板外。
     assert!(
@@ -757,7 +785,11 @@ fn annotation_panel_head_is_draft_only_and_header_build_ignores_annotation_state
     assert!(panel.contains("MARGIN_PANEL_PAD_R"));
     assert!(layout.contains("let right = (pane_w - SCROLLBAR_GUTTER).max(0.0);"));
     assert!(layout.contains("pub(crate) const MARGIN_PANEL_W: f32 = MARGIN_PANEL_PAD_L + MARGIN_NOTE_W;"));
-    assert!(layout.contains("PANEL_HEAD_H"));
+    assert!(!layout.contains("PANEL_HEAD_H"), "布局不再保留子顶条高度常量");
+    assert!(
+        layout.contains("cards_top: top + MARGIN_SAFE_Y"),
+        "卡片/提示从顶栏下安全线直接起始"
+    );
     assert!(margin.contains("panel_geo.cards_top"));
     let shell_start = panel
         .find("pub(crate) fn render_annotation_margin_panel")
@@ -771,20 +803,29 @@ fn annotation_panel_head_is_draft_only_and_header_build_ignores_annotation_state
     assert!(!shell.contains(".bg(p.canvas)"), "宽屏面板壳必须透明融入阅读画布");
     assert!(!shell.contains(".border_color"), "宽屏面板壳不得带描边/分割线");
     assert!(shell.contains(".occlude()"), "面板仍只拦截自身范围点击");
+    assert!(!shell.contains(".shadow("), "宽屏面板壳透明无阴影");
+    assert!(!shell.contains(".border_b_1()"), "宽屏面板壳不得有顶条横线");
     assert!(!shell.contains("0x"), "面板必须走 Palette token，不得写私有色值");
 
-    // 窄窗抽屉保留抬起底色 + 柔和阴影的浮层质感，但去掉左边线与顶条横线。
+    // 窄窗抽屉保留抬起底色 + 柔和阴影的浮层质感，但无左竖线、无顶条横线、无子顶栏。
     let drawer_start = panel.find("pub(crate) fn render_annotation_drawer").expect("drawer fn");
     let drawer = &panel[drawer_start..];
     assert!(drawer.contains(".bg(p.raised)"));
     assert!(drawer.contains(".shadow(popup_shadow(p.is_dark))"));
     assert!(!drawer.contains(".border_l_1()"), "窄窗抽屉不得有左侧竖线");
-    assert!(!drawer.contains(".border_b_1()"), "抽屉顶条不得有横分割线");
+    assert!(!drawer.contains(".border_b_1()"), "抽屉不得有横分割线");
+    assert!(!drawer.contains(".child(head)"), "抽屉不得再挂子顶栏");
+    assert!(!drawer.contains("render_annotation_panel_head"));
+    assert!(!drawer.contains("anno:drawer-copy") && !drawer.contains("anno:drawer-close"));
+    assert!(drawer.contains("在左侧选中文字，即可高亮并添加批注"), "0 标注抽屉显示空态提示");
 
-    // 卡片全量浮动阴影：静置与高亮卡都带共享 pill_shadow，不再是仅 highlighted 才投影。
+    // 卡片无外扩阴影：圆角 + p.raised 底色 + border_1 细描边（高亮描边走 mix），不再挂 pill_shadow/shadow。
     let card = src("annotations/card.rs");
-    assert!(card.contains(".shadow(pill_shadow(is_dark))"), "卡片必须常驻柔和浮动阴影");
-    assert!(!card.contains("card = card.shadow("), "阴影不得再只挂在 highlighted 分支上");
+    assert!(!card.contains("pill_shadow"), "标注卡片不得使用 pill_shadow");
+    assert!(!card.contains(".shadow("), "标注卡片不得挂常驻或高亮外扩阴影");
+    assert!(card.contains(".border_1()"), "卡片保持 1px 细描边");
+    assert!(card.contains(".bg(p.raised)"), "卡片保持抬起底色");
+    assert!(card.contains("mix(p.border, dot, 0.30)"), "高亮时保留描边混色");
     assert!(card.contains(".rounded(px(11.))"), "卡片保持圆角");
     assert!(!card.contains("0x"), "卡片颜色必须走 Palette token");
 
@@ -799,3 +840,23 @@ fn annotation_panel_head_is_draft_only_and_header_build_ignores_annotation_state
         );
     }
 }
+
+
+#[::core::prelude::v1::test]
+fn copy_all_highlights_lives_in_reader_more_menu() {
+    use crate::ui::content::reader_more_copy_highlights_visible;
+    assert!(reader_more_copy_highlights_visible(true, true));
+    assert!(!reader_more_copy_highlights_visible(true, false), "0 标注不占菜单位");
+    assert!(!reader_more_copy_highlights_visible(false, true), "非文章不提供复制全部标注");
+    let more = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/ui/content/reader_more.rs"),
+    )
+    .expect("read reader_more");
+    assert!(more.contains("复制全部标注"), "更多菜单需提供「复制全部标注」");
+    assert!(more.contains("this.copy_all_highlights_md(cx)"), "复用现有复制全部标注实现");
+    assert!(more.contains("reader_more_copy_highlights_visible"));
+    // 旧子顶栏的复制/关闭回调已清理，能力不丢失。
+    assert!(!more.contains("anno:margin-copy") && !more.contains("anno:drawer-copy"));
+}
+

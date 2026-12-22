@@ -82,6 +82,11 @@ enum ReaderMoreEntry {
     CopyHtml,
 }
 
+/// 「复制全部标注」只在文章且确有标注时出现；快照/非文章/0 标注不占菜单位。
+pub(crate) fn reader_more_copy_highlights_visible(is_article: bool, has_highlights: bool) -> bool {
+    is_article && has_highlights
+}
+
 fn reader_more_entries(has_origin: bool, has_snapshot: bool) -> Vec<ReaderMoreEntry> {
     let mut entries = Vec::with_capacity(4);
     if has_origin {

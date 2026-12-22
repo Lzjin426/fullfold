@@ -149,7 +149,7 @@ pub(crate) struct ReaderChromeInput<'a> {
     pub header: ReaderHeaderInput<'a>,
     pub annotations_open: bool,
     pub reader_show_annotations: bool,
-    pub clean_article_highlights: bool,
+    pub clean_article: bool,
     pub find_open: bool,
     pub typography_open: bool,
     pub reader_max_w: f32,
@@ -166,18 +166,19 @@ impl<'a> ReaderChromeInput<'a> {
         reader_max_w: f32,
         viewport_h: f32,
     ) -> Self {
-        let clean_article_highlights = clip.is_some_and(|c| {
+        // 0 条标注与 N 条标注同走宽屏透明留白面板，不再把「无标注」判成窄窗抽屉。
+        let clean_article = clip.is_some_and(|c| {
             c.view_mode == ReaderViewMode::Clean
-                && c.item.as_ref().is_some_and(|item| {
-                    item.kind == ItemKind::Article && !item.highlights.is_empty()
-                })
+                && c.item
+                    .as_ref()
+                    .is_some_and(|item| item.kind == ItemKind::Article)
         });
         let pane_w = header.pane_w;
         Self {
             header,
             annotations_open: clip.is_some_and(|c| c.annotations_open),
             reader_show_annotations,
-            clean_article_highlights,
+            clean_article,
             find_open: clip.is_some_and(|c| c.find.open),
             typography_open: clip.is_some_and(|c| c.typography_open),
             reader_max_w,
@@ -212,7 +213,7 @@ pub(crate) fn plan_reader_chrome<'a>(input: &ReaderChromeInput<'a>) -> ReaderChr
         input.header.controls_avoid,
     );
     let margin_notes_visible = input.reader_show_annotations
-        && input.clean_article_highlights
+        && input.clean_article
         && input.annotations_open
         && super::annotations::layout::margin_notes_fit(
             input.header.pane_w,

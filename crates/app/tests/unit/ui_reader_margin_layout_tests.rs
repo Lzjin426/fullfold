@@ -309,7 +309,7 @@ fn margin_panel_starts_below_header_clears_head_and_keeps_scrollbar_gutter() {
     use super::{
         layout_margin_cards, margin_card_left, margin_notes_fit, margin_panel_geometry, MarginCard,
         MARGIN_NOTE_W, MARGIN_PANEL_PAD_L, MARGIN_PANEL_PAD_R, MARGIN_PANEL_W, MARGIN_SAFE_Y,
-        PANEL_HEAD_H, SCROLLBAR_GUTTER,
+        SCROLLBAR_GUTTER,
     };
     use crate::ui::reader_pane::header_layout::READER_HEADER_H;
     use crate::ui::reader_pane::READER_BOTTOM_BAR_H;
@@ -327,11 +327,10 @@ fn margin_panel_starts_below_header_clears_head_and_keeps_scrollbar_gutter() {
     ] {
         let geo = margin_panel_geometry(pane_w, viewport_h);
         let scrollbar_slot_left = pane_w - SCROLLBAR_GUTTER;
-        // 顶边严格在顶栏底线以下，底边止于底部归类栏上缘。
+        // 顶边严格在顶栏底线以下，底边止于底部归类栏上缘；无子顶条占位，卡片/提示直接顶到安全线。
         assert_eq!(geo.rect.y, READER_HEADER_H);
-        assert_eq!(geo.head_bottom, READER_HEADER_H + PANEL_HEAD_H);
-        assert_eq!(geo.cards_top, geo.head_bottom + MARGIN_SAFE_Y);
-        assert!(geo.cards_top > READER_HEADER_H);
+        assert_eq!(geo.cards_top, READER_HEADER_H + MARGIN_SAFE_Y);
+        assert!(geo.cards_top - READER_HEADER_H < 16.0, "不再保留 44px 子顶条空白");
         assert!((geo.rect.bottom() - (viewport_h - READER_BOTTOM_BAR_H)).abs() < 0.01);
         // 面板右缘绝不进入右侧 16px 原生滚动条槽区间 [pane_w - 16, pane_w]。
         assert!(
@@ -353,16 +352,16 @@ fn margin_panel_starts_below_header_clears_head_and_keeps_scrollbar_gutter() {
         assert!(geo.rect.right() - MARGIN_PANEL_PAD_R > geo.rect.x + MARGIN_PANEL_PAD_L);
 
         let bottom = geo.rect.bottom() - MARGIN_SAFE_Y;
-        // 正文锚点落在面板顶条区域时，卡片夹到顶条下方：顶端无异常空白且绝不压住顶条。
+        // 正文锚点贴近顶栏时，卡片夹到安全线下方：顶端无异常空白且绝不压住顶栏。
         let top_anchor = [MarginCard {
             index: 0,
-            anchor: READER_HEADER_H + 4.0,
+            anchor: READER_HEADER_H + 2.0,
             height: 80.0,
         }];
         let placed = layout_margin_cards(&top_anchor, None, geo.cards_top, bottom, 10.0);
         assert_eq!(placed[0].1, geo.cards_top);
-        assert!(placed[0].1 >= geo.head_bottom);
-        // 锚点在视口内较下方时保留「跟随正文锚点」语义，但永远从面板顶条之下起始。
+        assert!(placed[0].1 >= geo.rect.y);
+        // 锚点在视口内较下方时保留「跟随正文锚点」语义，但永远从顶栏下安全线起始。
         let lower_anchor = geo.cards_top + 120.0;
         let lower = [MarginCard {
             index: 1,
@@ -371,7 +370,7 @@ fn margin_panel_starts_below_header_clears_head_and_keeps_scrollbar_gutter() {
         }];
         let placed_lower = layout_margin_cards(&lower, None, geo.cards_top, bottom, 10.0);
         assert!((placed_lower[0].1 - (lower_anchor - 4.0)).abs() < 0.01);
-        assert!(placed_lower[0].1 >= geo.head_bottom);
+        assert!(placed_lower[0].1 >= geo.cards_top - 0.01);
     }
     // 宽窗/窄窗阈值：窄窗不分配宽屏面板（由抽屉/行侧标记承接）。
     assert!(margin_notes_fit(1168.0, 740.0, 28.0));

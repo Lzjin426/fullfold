@@ -192,9 +192,9 @@ impl AppView {
         cx.notify();
     }
 
-    /// 右侧标注抽屉当前是否真正渲染（pane 渲染与 Esc / 遮罩 / 关闭按钮共用同一判定）。
-    /// 与宽屏边注互斥：`margin_notes_visible_for` 为真时走边注，否则（窄窗或宽窗
-    /// 无标注/切到无标注文章）打开态显示可关闭的抽屉；切回有标注的宽窗后自动恢复边注。
+    /// 右侧标注抽屉当前是否真正渲染（pane 渲染与 Esc / 遮罩 / 关闭共用同一判定）。
+    /// 与宽屏边注互斥：`margin_notes_visible_for` 为真时走透明留白边注面板（含 0 标注），
+    /// 仅窄窗放不下时打开态才显示可关闭的抽屉；切回宽窗后自动恢复边注。
     pub(crate) fn annotation_drawer_visible(&self) -> bool {
         if self.space != crate::AppSpace::Clips || !self.settings.reader_show_annotations {
             return false;
@@ -222,7 +222,8 @@ impl AppView {
         margin_layout::margin_notes_fit(pane_w, self.reader_max_w(), reader_side_pad(pane_w))
     }
 
-    /// 当前是否展示随文边注：标注层已打开、纯净阅读、有标注且右侧留白放得下。
+    /// 当前是否展示随文边注：标注层已打开、纯净阅读且右侧留白放得下。
+    /// 0 条标注同样走宽屏透明留白面板（显示淡灰提示），绝不退化成灰暗遮罩 + 白底抽屉。
     pub(crate) fn margin_notes_visible_for(&self, pane_w: f32) -> bool {
         if !self.settings.reader_show_annotations {
             return false;
@@ -236,7 +237,6 @@ impl AppView {
         item.kind == ItemKind::Article
             && clip.view_mode == ReaderViewMode::Clean
             && clip.annotations_open
-            && !item.highlights.is_empty()
             && margin_layout::margin_notes_fit(pane_w, self.reader_max_w(), reader_side_pad(pane_w))
     }
 

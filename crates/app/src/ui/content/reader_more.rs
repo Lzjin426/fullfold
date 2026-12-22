@@ -125,6 +125,33 @@ impl AppView {
             };
             menu.push(row, menu_metrics::ROW_H);
         }
+        // 复制全部标注：旧标注面板子顶条已移除，能力统一收进「··· 更多」菜单。
+        {
+            let (is_article, has_highlights) = self
+                .clip_reader
+                .as_ref()
+                .and_then(|c| c.item.as_ref())
+                .map(|it| (it.kind == ItemKind::Article, !it.highlights.is_empty()))
+                .unwrap_or((false, false));
+            if reader_more_copy_highlights_visible(is_article, has_highlights) {
+                let key = "pop:reader:copy-highlights";
+                let row = menu_item(
+                    key,
+                    IconName::Highlighter,
+                    crate::i18n::t("复制全部标注"),
+                    None,
+                    false,
+                    &p,
+                    self.hover_value(key),
+                    cx,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.close_popup();
+                    this.copy_all_highlights_md(cx);
+                }));
+                menu.push(row, menu_metrics::ROW_H);
+            }
+        }
         // 既有 Quiet 双向同步版本历史：只在已关联且功能开启时显示，不新增通用版本历史。
         let linked = self
             .clip_reader
