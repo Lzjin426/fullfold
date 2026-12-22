@@ -737,25 +737,43 @@ describe('Unsplash 与小红书注入', () => {
 });
 
 describe('页内一键按钮设置开关', () => {
-  it('默认总开关与三站开关开启；单站关闭可独立判定', () => {
+  it('默认总开关与八站开关开启；单站关闭可独立判定', () => {
     const defaults = inlineSettingsFrom({});
     expect(defaults).toEqual({
       enabled: true,
-      sites: { x: true, unsplash: true, xiaohongshu: true },
+      sites: {
+        x: true,
+        unsplash: true,
+        xiaohongshu: true,
+        github: true,
+        pinterest: true,
+        bilibili: true,
+        wechat: true,
+        zhihu: true,
+      },
     });
     expect(inlineSiteEnabled(defaults, 'x')).toBe(true);
+    expect(inlineSiteEnabled(defaults, 'github')).toBe(true);
+    expect(inlineSiteEnabled(defaults, 'zhihu')).toBe(true);
     const offX = inlineSettingsFrom({ [INLINE_SITE_ENABLED_KEYS.x]: false });
     expect(offX.enabled).toBe(true);
     expect(inlineSiteEnabled(offX, 'x')).toBe(false);
     expect(inlineSiteEnabled(offX, 'unsplash')).toBe(true);
     expect(inlineSiteEnabled(offX, 'xiaohongshu')).toBe(true);
+    expect(inlineSiteEnabled(offX, 'github')).toBe(true);
     const offAll = inlineSettingsFrom({ [INLINE_SAVE_ENABLED_KEY]: false });
     expect(offAll.enabled).toBe(false);
     expect(inlineSiteEnabled(offAll, 'x')).toBe(false);
+    expect(inlineSiteEnabled(offAll, 'github')).toBe(false);
     expect(inlineSettingsFrom({ [INLINE_SITE_ENABLED_KEYS.x]: false, [INLINE_SITE_ENABLED_KEYS.unsplash]: false }).sites).toEqual({
       x: false,
       unsplash: false,
       xiaohongshu: true,
+      github: true,
+      pinterest: true,
+      bilibili: true,
+      wechat: true,
+      zhihu: true,
     });
   });
 
@@ -857,7 +875,7 @@ describe('页内一键按钮设置开关', () => {
     );
   });
 
-  it('popup 设置抽屉包含总开关与 X / Unsplash / 小红书分站开关', () => {
+  it('popup 设置抽屉包含总开关与八站分站开关', () => {
     const root = existsSync(resolve(process.cwd(), 'public/_locales'))
       ? process.cwd()
       : resolve(process.cwd(), 'extension');
@@ -868,6 +886,11 @@ describe('页内一键按钮设置开关', () => {
       'inline-save-x-toggle',
       'inline-save-unsplash-toggle',
       'inline-save-xiaohongshu-toggle',
+      'inline-save-github-toggle',
+      'inline-save-pinterest-toggle',
+      'inline-save-bilibili-toggle',
+      'inline-save-wechat-toggle',
+      'inline-save-zhihu-toggle',
     ]) {
       const match = drawer.match(new RegExp(`<button[^>]*id="${id}"[^>]*>`));
       expect(match, `缺少 ${id}`).not.toBeNull();
@@ -878,6 +901,11 @@ describe('页内一键按钮设置开关', () => {
     expect(drawer).toContain('X 推文');
     expect(drawer).toContain('Unsplash 照片');
     expect(drawer).toContain('小红书笔记');
+    expect(drawer).toContain('GitHub 仓库与 Issue');
+    expect(drawer).toContain('Pinterest 单图');
+    expect(drawer).toContain('哔哩哔哩视频');
+    expect(drawer).toContain('微信公众号文章');
+    expect(drawer).toContain('知乎专栏与回答');
     const manifest = JSON.parse(readFileSync(resolve(root, 'public/manifest.json'), 'utf8')) as {
       permissions: string[];
     };

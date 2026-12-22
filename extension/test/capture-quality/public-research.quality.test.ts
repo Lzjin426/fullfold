@@ -14,6 +14,10 @@ import {
   markdownImageTargets,
 } from './helpers';
 import {
+  ARXIV_ABS_COMMENTS,
+  ARXIV_ABS_SUBJECT,
+  ARXIV_ABS_TEXT,
+  ARXIV_ABS_TITLE,
   ARXIV_AUTHORS,
   ARXIV_DATE,
   ARXIV_DOI,
@@ -36,6 +40,7 @@ import {
   WIKI_IMAGE,
   WIKI_PUBLISHED,
   WIKI_TITLE,
+  buildArxivAbsPage,
   buildArxivPage,
   buildNaturePage,
   buildNlrSubmissionPage,
@@ -145,9 +150,11 @@ describe('科研/政府门户：data.nlr.gov/submissions/45', () => {
   });
 });
 
-describe('科研门户：arXiv 论文页', () => {
+describe('科研门户：arXiv /html/ 全文页（ar5iv 结构）', () => {
   it('标题/多作者/日期/摘要/图表/代码缩进与 DOI 引用保留，导航与转换提示隔离', async () => {
-    const article = expectArticle(await extractResearch(buildArxivPage(), RESEARCH_URLS.arxiv));
+    const article = expectArticle(
+      await extractResearch(buildArxivPage(), RESEARCH_URLS.arxivHtml),
+    );
     expect(article.title).toBe(ARXIV_TITLE);
     expect(article.author).toBe(ARXIV_AUTHORS);
     expect(article.published_at).toBe(ARXIV_DATE);
@@ -188,9 +195,62 @@ describe('科研门户：arXiv 论文页', () => {
   });
 });
 
+describe('科研门户：arXiv /abs/ 真实摘要页（阻断 1 回归）', () => {
+  it('Title/Authors/Abstract 描述符剥离，多作者/日期/Subjects/DOI 与正文完整，下载服务与提交历史隔离', async () => {
+    const article = expectArticle(
+      await extractResearch(buildArxivAbsPage(), RESEARCH_URLS.arxivAbs),
+    );
+    expect(article.title).toBe(ARXIV_ABS_TITLE);
+    expect(article.author).toBe(ARXIV_AUTHORS);
+    expect(article.published_at).toBe(ARXIV_DATE);
+    expect(article.markdown).toContain(ARXIV_ABS_TEXT);
+    expect(article.markdown).toContain(ARXIV_ABS_COMMENTS);
+    expect(article.markdown).toContain(ARXIV_ABS_SUBJECT);
+    expect(article.markdown).toContain(ARXIV_DOI);
+    expect(article.markdown).toContain('Subjects:');
+    expect(article.markdown).toContain('Cite as:');
+    expectAbsent(article.markdown, [
+      'Title:',
+      'Authors:',
+      'Abstract:',
+      'Download PDF',
+      'Other Formats',
+      'Submission history',
+      'From: Alice',
+      'Back to arXiv',
+      'About arXiv',
+      '示例页脚',
+    ]);
+    expect(article.inlineImages).toEqual([]);
+    const snapshot = article.snapshotHtml ?? '';
+    expect(snapshot).toContain(ARXIV_ABS_TITLE);
+    expect(snapshot).toContain(ARXIV_DOI);
+    const snapshotBody = snapshotOf(snapshot).body;
+    expect(snapshotBody.querySelector('.extra-services')).toBeNull();
+    expect(snapshotBody.querySelector('.submission-history')).toBeNull();
+    expect(snapshotBody.querySelector('.arxiv-header')).toBeNull();
+    expect(snapshotBody.querySelector('.arxiv-footer')).toBeNull();
+  });
+
+  it('abs 页缺 .authors 链接时从多条 meta citation_author 的 content 回退出全部作者', async () => {
+    const article = expectArticle(
+      await extractResearch(
+        buildArxivAbsPage({ omitAuthorLinks: true }),
+        RESEARCH_URLS.arxivAbs,
+      ),
+    );
+    expect(article.author).toBe(ARXIV_AUTHORS);
+    expect(article.title).toBe(ARXIV_ABS_TITLE);
+    expect(article.published_at).toBe(ARXIV_DATE);
+    expect(article.markdown).toContain(ARXIV_ABS_TEXT);
+  });
+});
+
 describe('期刊：Nature 论文页', () => {
   it('多作者/日期/摘要/图表/代码缩进与参考文献 DOI 保留，分享与推荐隔离', async () => {
-    const article = expectArticle(await extractResearch(buildNaturePage(), RESEARCH_URLS.nature));
+    const article = expectArticle(
+      await extractResearch(buildNaturePage(), RESEARCH_URLS.nature),
+    );
     expect(article.title).toBe(NATURE_TITLE);
     expect(article.author).toBe(NATURE_AUTHORS);
     expect(article.published_at).toBe(NATURE_PUBLISHED);
@@ -216,6 +276,18 @@ describe('期刊：Nature 论文页', () => {
     expect(snapshotBody.querySelector('.c-article-sidebar')).toBeNull();
     expect(snapshotBody.querySelector('.c-footer')).toBeNull();
     expectImagesListed(snapshot, article.inlineImages);
+  });
+
+  it('缺作者链接与 time 节点时从 meta citation_author / citation_publication_date 回退全部作者与日期', async () => {
+    const article = expectArticle(
+      await extractResearch(
+        buildNaturePage({ omitAuthorLinks: true, omitTime: true }),
+        RESEARCH_URLS.nature,
+      ),
+    );
+    expect(article.author).toBe(NATURE_AUTHORS);
+    expect(article.published_at).toBe(NATURE_PUBLISHED);
+    expect(article.markdown).toContain('合成摘要');
   });
 });
 

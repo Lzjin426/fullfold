@@ -24,6 +24,8 @@ export interface ArticleSiteConfig {
   /** 正文容器选择器，按优先级取第一个有文字的。 */
   contentSelectors: string[];
   titleSelectors: string[];
+  /** 非标题标签结构（如 arXiv `Title:` 描述符）的自定义标题提取，优先于 titleSelectors。 */
+  titleFromDoc?: (doc: Document) => string | null;
   /** 作者头像候选（img 或其容器）；只取 http(s) 头像地址。 */
   avatarSelectors?: string[];
   /** doc.title / og:title 兜底时剥掉的站点后缀。 */
@@ -163,8 +165,23 @@ function stripTitleSuffix(title: string, suffixes?: RegExp[]): string {
   return value;
 }
 
-/** 标题：页面内标题 > og:title > doc.title（剥站点后缀）。 */
+/** 多个 `<meta name="…">` 的 content 列表（citation_author 等多作者 meta 必须读属性而非 textContent）。 */
+export function collectMetaContents(doc: Document, selector: string, joiner = ', '): string | null {
+  const seen = new Set<string>();
+  const values: string[] = [];
+  for (const meta of Array.from(doc.querySelectorAll(selector))) {
+    const value = (meta.getAttribute('content') ?? '').trim();
+    if (!value || seen.has(value)) continue;
+    seen.add(value);
+    values.push(value);
+  }
+  return values.length > 0 ? values.join(joiner) : null;
+}
+
+/** 标题：自定义标题 > 页面内标题 > og:title > doc.title（剥站点后缀）。 */
 export function pickArticleTitle(doc: Document, config: ArticleSiteConfig): string {
+  const custom = config.titleFromDoc?.(doc)?.trim();
+  if (custom) return stripTitleSuffix(custom, config.titleSuffixes);
   for (const selector of config.titleSelectors) {
     const value = textOf(doc.querySelector(selector));
     if (value) return stripTitleSuffix(value, config.titleSuffixes);

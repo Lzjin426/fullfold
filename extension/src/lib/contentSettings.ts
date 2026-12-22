@@ -4,18 +4,28 @@ import type { InlineSite } from './inlineClip';
 /** 网页内「拖拽存原图 / Alt+右键秒存」开关，默认开启。 */
 export const DRAG_SAVE_ENABLED_KEY = 'Fullfold.dragSaveEnabled';
 
-/** 页内一键按钮总开关 + 三站分站开关，默认全部开启。 */
+/** 页内一键按钮总开关 + 分站开关（8 站），默认全部开启。 */
 export const INLINE_SAVE_ENABLED_KEY = 'Fullfold.inlineSaveEnabled';
 export const INLINE_SITE_ENABLED_KEYS: Record<InlineSite, string> = {
   x: 'Fullfold.inlineSave.xEnabled',
   unsplash: 'Fullfold.inlineSave.unsplashEnabled',
   xiaohongshu: 'Fullfold.inlineSave.xiaohongshuEnabled',
+  github: 'Fullfold.inlineSave.githubEnabled',
+  pinterest: 'Fullfold.inlineSave.pinterestEnabled',
+  bilibili: 'Fullfold.inlineSave.bilibiliEnabled',
+  wechat: 'Fullfold.inlineSave.wechatEnabled',
+  zhihu: 'Fullfold.inlineSave.zhihuEnabled',
 };
 export const INLINE_SETTING_KEYS = [
   INLINE_SAVE_ENABLED_KEY,
   INLINE_SITE_ENABLED_KEYS.x,
   INLINE_SITE_ENABLED_KEYS.unsplash,
   INLINE_SITE_ENABLED_KEYS.xiaohongshu,
+  INLINE_SITE_ENABLED_KEYS.github,
+  INLINE_SITE_ENABLED_KEYS.pinterest,
+  INLINE_SITE_ENABLED_KEYS.bilibili,
+  INLINE_SITE_ENABLED_KEYS.wechat,
+  INLINE_SITE_ENABLED_KEYS.zhihu,
 ] as const;
 
 export interface InlineSettings {
@@ -36,6 +46,11 @@ export function inlineSettingsFrom(raw: Record<string, unknown> | null | undefin
       x: record[INLINE_SITE_ENABLED_KEYS.x] !== false,
       unsplash: record[INLINE_SITE_ENABLED_KEYS.unsplash] !== false,
       xiaohongshu: record[INLINE_SITE_ENABLED_KEYS.xiaohongshu] !== false,
+      github: record[INLINE_SITE_ENABLED_KEYS.github] !== false,
+      pinterest: record[INLINE_SITE_ENABLED_KEYS.pinterest] !== false,
+      bilibili: record[INLINE_SITE_ENABLED_KEYS.bilibili] !== false,
+      wechat: record[INLINE_SITE_ENABLED_KEYS.wechat] !== false,
+      zhihu: record[INLINE_SITE_ENABLED_KEYS.zhihu] !== false,
     },
   };
 }

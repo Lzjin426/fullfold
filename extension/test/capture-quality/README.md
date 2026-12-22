@@ -1,13 +1,13 @@
-# 剪藏质量离线样本库（X / 小红书 / 多站点 / 首批 17 站与特殊工况）
+# 剪藏质量离线样本库（X / 小红书 / 多站点 / 首批 17 站与特殊工况，含 main 第二批合并回归）
 
-基线：`bfdab58`（2026-12-18 首阶段 X / 小红书）。2026-12-23 扩展首批 17 个公开站点（4 大类）与 4 类特殊工况；覆盖 Fullfold 浏览器扩展的 X、小红书、少数派、掘金、CSDN、B 站（视频与 opus）、Unsplash、微博、知乎、微信公众号、YouTube 通用路径，以及新增的 data.nlr.gov、arXiv、Nature、维基百科、GitHub、MDN、Substack、Medium、21st.dev。样本均为合成、去隐私化最小 DOM / 主世界状态；离线自动检查在 jsdom 中运行，真扩展入口联调在隔离 headless Chromium 中经本地样本服务器进入隔离桥与临时图库，网页快照布局对照在 headless Chromium 中同视口比较原页与快照。三条验证线及独立布局门禁都不访问真实站点、不读取真实账户、不把截图或私人数据写入 git。
+基线：`bfdab58`（2026-12-18 首阶段 X / 小红书）。2026-12-23 扩展首批 17 个公开站点（4 大类）与特殊工况，并合入 `origin/main` 第二批站点（`github.ts`/`githubUrl.ts` 统一 GitHub 适配器、知乎页内按钮、Pinterest 等）。覆盖 Fullfold 浏览器扩展的 X、小红书、少数派、掘金、CSDN、B 站（视频与 opus）、Unsplash、微博、知乎、微信公众号、YouTube 通用路径，以及 data.nlr.gov、arXiv（`/abs/` 与 `/html/`）、Nature、维基百科、GitHub（复用 main `githubSiteAdapter`）、MDN、Substack、Medium、21st.dev。样本均为合成、去隐私化最小 DOM / 主世界状态；离线自动检查在 jsdom 中运行，真扩展入口联调在隔离 headless Chromium 中经本地样本服务器进入隔离桥与临时图库，网页快照布局对照在 headless Chromium 中同视口比较原页与快照。三条验证线及独立布局门禁都不访问真实站点、不读取真实账户、不把截图或私人数据写入 git。
 
 ## 三条验证线与快照布局硬门禁
 
 | 验证线 | 含义 | 入口 | 当前状态（2026-12-23） |
 |---|---|---|---|
-| 离线自动检查 | 合成最小样本 + Vitest 断言，覆盖正文、作者、媒体顺序、快照、特殊工况与载荷 | `./test/capture-quality/run.sh`（等价 `./node_modules/.bin/vitest run test/capture-quality`，随 `npm test` / `check.py --dev` 运行） | 8 文件 / 48 用例全通过；另有 `npm test` 全量单测通过 |
-| 网页快照布局硬门禁（独立脚本） | headless Chromium 同视口比较「原网页 vs 网页快照」的 `body` 宽度、主容器宽度/居中偏移，并校验 print 样式不泄漏到屏幕态 | `node test/capture-quality/snapshot-layout.mjs`（本机 Windows Chrome 已实跑 3/3；不随 `--dev` 默认运行） | 3/3 通过，Δbody/Δmain/Δcenter 均为 0px；无浏览器时退出码 2 |
+| 离线自动检查 | 合成最小样本 + Vitest 断言，覆盖正文、作者、媒体顺序、快照、特殊工况与载荷 | `./test/capture-quality/run.sh`（等价 `./node_modules/.bin/vitest run test/capture-quality`，随 `npm test` / `check.py --dev` 运行） | 8 文件 / 54 用例全通过；`vitest run --maxWorkers=4` 全量 86 文件通过、1 文件跳过（989 用例通过、1 跳过） |
+| 网页快照布局硬门禁（独立脚本） | headless Chromium 同视口比较「原网页 vs 网页快照」的 `body` 宽度、主容器宽度/居中偏移，并校验 print 样式不泄漏到屏幕态 | `node test/capture-quality/snapshot-layout.mjs`（需 Node.js ≥ 22 内置 WebSocket；本机 Windows Chrome 已实跑 3/3；不随 `--dev` 默认运行） | 3/3 通过，Δbody/Δmain/Δcenter 均为 0px；无浏览器/缺 Node 条件时退出码 2；启动失败与 `finally` 清理浏览器子进程 |
 | 真扩展入口本地样本链路 | 当前工作树真实扩展构建 + popup 主按钮 + 后台保存任务 + 隔离桥与临时图库；页面与图片由本地服务器提供 | `node --experimental-strip-types extension/test/capture-quality/real-entry.e2e.mjs`（macOS `sandbox-exec` 隔离路径，在仓库根执行） | 2026-12-20 基线 10/10 通过；本轮未改 X / 小红书提取且 Windows 主机无 `sandbox-exec` / 未构建 dist 与桥，未重跑，**不是实网核对** |
 | 实网核对 | 真站样本；必须先在授权清单登记授权与隐私复核，单独执行 | `real-network-authorized.json`（离线测试不读取、不执行） | `enabled: false`、`samples: []`，已执行 0 个；清单仅保留 `pendingMinimalSamples` |
 
@@ -28,7 +28,7 @@
 | 中文高频内容站 | 少数派 | `multisite-sspai-article` | `multisite.quality.test.ts` |
 | 中文高频内容站 | 掘金 | `multisite-juejin-article` | `multisite.quality.test.ts` |
 | 技术 / 海外 / 灵感图库 | X | `x-single-multi-image`、`x-thread-truncation`、`x-quote-media-attribution`、`x-article-longform` | `x-fixtures.ts` / `x.quality.test.ts` |
-| 技术 / 海外 / 灵感图库 | GitHub | `public-github-readme` | `public-publishing-fixtures.ts` / `public-publishing.quality.test.ts` |
+| 技术 / 海外 / 灵感图库 | GitHub | `public-github-readme` | 复用 main `multisite2-fixtures.ts` / `public-publishing.quality.test.ts`（`githubSiteAdapter` 单一真相源） |
 | 技术 / 海外 / 灵感图库 | MDN | `public-mdn-doc` | 同上 |
 | 技术 / 海外 / 灵感图库 | Substack | `public-substack-post`、`special-chrome-translate` | 同上、`special.quality.test.ts` |
 | 技术 / 海外 / 灵感图库 | Medium | `public-medium-story` | 同上 |
@@ -40,19 +40,19 @@
 | 场景 ID | 平台 | 离线样本 | 离线检查重点 |
 |---|---|---|---|
 | `public-nlr-submission` | data.nlr.gov | 合成提交页：screen/print 样式、表格、关键词、DOI、两图 | 标题/作者/日期、表格行/关键词/DOI 正文完整、推荐与评论隔离、print 规则只进 `@media print` |
-| `public-arxiv-paper` | arXiv | 合成论文页：多作者、摘要、图/表、代码、参考文献 DOI | 多作者/日期、表格与代码缩进、DOI 引用、导航与转换提示隔离 |
-| `public-nature-article` | Nature | 合成论文页：多作者、摘要/图表/代码、References/Cite DOI | 多作者/日期、正文/表格/代码缩进、DOI 引用、分享/侧栏/页脚隔离 |
-| `public-wikipedia-article` | 维基百科 | 合成 Vector 2022 条目页：信息框、正文、图/表/代码、参考 DOI、编辑链接/导航框 | 标题/修改日期、正文与参考 DOI、编辑链接/导航框/分类/侧栏/页脚隔离 |
-| `public-github-readme` | GitHub | 合成仓库 README：列表/代码/表格/引用/图片与站点头/侧栏/页脚 | README 正文顺序、代码缩进/表格/图片、站点外壳隔离 |
+| `public-arxiv-paper` | arXiv | 双布局：真实 `/abs/` DOM（`#abs-outer`/`.metatable`/`blockquote.abstract` + `citation_*` meta）与 `/html/` ar5iv `.ltx_document` | `/abs/` 优先与 `/html/` 均支持；多作者（含 meta content 兜底）/日期/摘要、Comments/Subjects/DOI、表格与代码缩进、导航与转换提示隔离 |
+| `public-nature-article` | Nature | 合成论文页：作者/时间 DOM 与仅 `citation_*` meta 兜底两种形态、摘要/图表/代码、References/Cite DOI | 多作者/日期（含 meta content/日期兜底）、正文/表格/代码缩进、DOI 引用、分享/侧栏/页脚隔离 |
+| `public-wikipedia-article` | 维基百科 | 合成 Vector 2022 条目页：信息框、正文、图/表/代码、参考 DOI、编辑链接/导航框；另含畸形 `%` 编码 URL | 标题/修改日期（含 meta/lastmod 兜底）、正文与参考 DOI、编辑链接/导航框/分类/侧栏/页脚隔离；畸形 URL 返回 null 且 `findAdapter` 不抛错 |
+| `public-github-readme` | GitHub | 复用 main `multisite2-fixtures.ts`：仓库 README（`fullfold-demo`）+ Issue 讨论 | 单一 `githubSiteAdapter`/`githubUrl` 路由（保留词与路由边界由 `sites.test.ts` 锁定）、README 正文顺序/表格/图片、Issue 主帖/评论、站点外壳隔离 |
 | `public-mdn-doc` | MDN | 合成 Fetch API 文档：规范/示例/表格/图片与页头/侧栏/翻页噪音 | 正文与代码/表格/图片完整、页头/侧栏/翻页/页脚隔离 |
 | `public-substack-post` | Substack | 合成通讯文章：正文/图/代码/引用/表格与订阅组件/评论 | 正文与媒体顺序、代码缩进、订阅/评论/页脚隔离 |
 | `public-medium-story` | Medium | 合成 Medium 长文：富文本/图/代码/表格与分享/相关推荐/站点头 | 富文本与代码/表格/图片、分享/相关推荐/站点头隔离 |
-| `public-21st-component` | 21st.dev | 合成组件详情：描述/标签/预览/代码/安装/提示与站点侧栏/相关推荐 | 描述与关键词保留、预览/代码/安装/提示完整、侧栏/相关推荐/头像隔离 |
+| `public-21st-component` | 21st.dev | 合成组件详情：描述/标签/预览/代码/安装/提示与站点侧栏/相关推荐，含可选第三段 variant 路径 | 描述与关键词保留、预览/代码/安装/提示完整、`/community/components/<author>/<slug>[/<variant>]` 路由、侧栏/相关推荐/头像隔离 |
 | `special-chrome-translate` | Substack / 通用 | 已翻译 DOM：`html.translated-ltr`、`<font>` 壳、flex 内 `<br>`、译文标题/代码 | 译文标题/段落/代码缩进不重复不丢句、font 壳与评论噪音隔离（适配器与通用路径） |
 | `special-print-stylesheet` | data.nlr.gov / 通用 | `style media=print`、`@media print`、`link media=print` 与屏幕样式 | print 规则全部包进 `@media print` 或保留 link `media="print"`、屏幕顶层不压窄、jsdom 不烘焙 print 底色 |
 | `special-long-table-carousel` | data.nlr.gov | 30 行数据表 + 5 张轮播原图 + 缩略图/控制条/评论 | 30 行表格顺序完整、5 张轮播原图顺序准确、缩略图/控制条/评论隔离 |
-| `special-zhihu-login-restricted` | 知乎 | 知乎登录墙：登录弹窗/侧栏插图 + 无正文 | probe 与提取给出明确登录提示、不产出正文/图片/快照 |
-| `special-hotlink-partial-failure` | 微信公众号 | 防盗链多图页 + 桌面端部分失败报告（accepted=2, failed=1, 403） | Referer 与 `tp=webp` 降级候选、部分成功判 saved、逐项失败原因与重试集合清晰 |
+| `special-zhihu-login-restricted` | 知乎 | 知乎登录墙：登录弹窗/侧栏插图 + 无正文 | probe、内容脚本提取与页内一键按钮（`runInlineExtraction`）都给出明确登录提示、不产出正文/图片/快照 |
+| `special-hotlink-partial-failure` | 微信公众号 | 防盗链多图页 + 本地 mock fetch 403（不联网）贯通 `enrichPayloadWithImageBytes` → 部分失败报告（accepted=2, failed=1, 403） | Referer 与 `tp=webp` 降级候选、真实图像抓取链路本地 403、部分成功判 saved、逐项失败原因与重试集合清晰 |
 
 ## 原有 X / 小红书场景矩阵
 
@@ -70,7 +70,47 @@
 | `common-payload-contract` | 共同 | X 四图单帖 + 小红书多图笔记 | 正文/作者/媒体顺序一致、快照图片全在下载清单、载荷角色与来源元数据 | 待授权 |
 | `common-partial-success` | 共同 | 两平台实际载荷 + `accepted > 0` 且 `failed > 0` 的入库报告 | 部分成功判 `saved`、计数文案、失败明细保留、不走离线队列 | 待授权 |
 
-## 原有通用多站点场景矩阵
+## 文件
+
+- `scenarios.ts`：场景清单与状态（单一事实源）。
+- `x-fixtures.ts` / `xhs-fixtures.ts`：去隐私化最小样本与导出预期值。
+- `helpers.ts`：加载 DOM、提取、Markdown/快照图片顺序等共用断言。
+- `x.quality.test.ts`：X 四个场景。
+- `xiaohongshu.quality.test.ts`：小红书五个场景。
+- `common.quality.test.ts`：清单/实网隔离、共同载荷与快照契约、部分成功。
+- `real-entry.e2e.mjs`：真扩展入口本地样本联调脚本（隔离 headless Chromium + 隔离桥/临时图库；落盘证据保留每场景真实 `item.json`、输出哈希与隐私审计）。
+- `privacy-identifiers.mjs` / `privacy-identifiers.quality.test.ts`：从运行环境与工作树路径动态提取本机用户标识（安全小写与字面匹配，不硬编码用户名），覆盖落盘 `item.json` 与证据文本两处隐私检测的离线合成检查。
+- `real-network-authorized.json`：实网样本授权清单（当前 `enabled: false`、`samples: []`；含核对结论与最小待授权样本需求）。
+- `run.sh`：只跑本目录离线定向检查的脚本。
+- `multisite-fixtures.ts`：多站点去隐私化最小离线样本库（结构/类名/懒加载字段/主世界状态/噪音来自真实采样，文本与链接全部为 alice/bob/example 占位）。
+- `multisite2-fixtures.ts`：第 5 批 5 站（GitHub 仓库/Issue、Pinterest 单图卡片/详情、B 站视频、微信公众号文章、知乎专栏/回答）去隐私化最小样本；`multisite2Exams.test.ts` 承载三道黑盒考卷，`multisite2.test.ts` 覆盖 5 站页内按钮与定向提取。
+- `multisite.quality.test.ts`：多站点离线断言（少数派 / 掘金 / CSDN / B 站视频与 opus / Unsplash / 微博 / 通用技术博客 / 知乎 / 微信公众号 / YouTube 通用路径）。
+- `live-urls.json`：公开可访问的实网复跑网址清单（不含 Cookie、Token、私人协作域名或私人账号凭据）。
+- `run-live-urls.mjs`：一键抓取公开清单 → 提取体检（默认）/ 推送隔离 Fullfold Dev 库（`--push-dev`）。
+
+## 重跑定向检查
+
+```bash
+cd extension
+npm ci   # 仅首次缺少 extension/node_modules 时需要
+./test/capture-quality/run.sh
+# 等价命令：./node_modules/.bin/vitest run test/capture-quality
+```
+
+不修改 `package.json`（属于版本/脚本文件），因此不新增 npm script；脚本只调用现有 Vitest。
+
+## 多站点离线样本库与公开网址一键复跑
+
+### 平时离线回归（不联网，随 npm test / CI 自动跑）
+
+```bash
+cd extension
+./test/capture-quality/run.sh
+# 只看多站点样本：
+./node_modules/.bin/vitest run test/capture-quality/multisite.quality.test.ts
+```
+
+多站点离线样本场景（`scenarios.ts` 同样登记，`offlineCheck: automated-vitest`、`network: false`）：
 
 | 场景 ID | 平台 | 离线检查重点 |
 |---|---|---|
@@ -90,21 +130,21 @@
 
 - `scenarios.ts`：场景清单与状态（单一事实源）。
 - `x-fixtures.ts` / `xhs-fixtures.ts`、`multisite-fixtures.ts`：X / 小红书 / 既有 11 个多站点场景的去隐私化最小样本与导出预期值。
-- `public-research-fixtures.ts` / `public-publishing-fixtures.ts`：首批 9 个公开站点的去隐私化最小样本（data.nlr.gov、arXiv、Nature、维基百科、GitHub、MDN、Substack、Medium、21st.dev）。
+- `public-research-fixtures.ts` / `public-publishing-fixtures.ts`：首批公开站点的去隐私化最小样本（data.nlr.gov、arXiv `/abs/` 与 `/html/`、Nature、维基百科、MDN、Substack、Medium、21st.dev；GitHub 复用 main `multisite2-fixtures.ts` 与 `githubSiteAdapter`，不再维护重复 GitHub 夹具）。
 - `special-fixtures.ts`：4 类特殊工况（Chrome 翻译后 DOM、print 样式页、长表格 + 多图轮播、知乎登录墙、微信防盗链图与部分失败）的离线样本。
 - `helpers.ts`：加载 DOM、提取、Markdown/快照图片顺序等共用断言。
 - `x.quality.test.ts` / `xiaohongshu.quality.test.ts`：X 四场景 / 小红书五场景。
 - `common.quality.test.ts`：清单/实网隔离、共同载荷与快照契约、部分成功。
 - `multisite.quality.test.ts`：既有通用多站点离线断言。
-- `public-research.quality.test.ts` / `public-publishing.quality.test.ts`：首批 9 个公开站点的离线断言。
+- `public-research.quality.test.ts` / `public-publishing.quality.test.ts`：首批公开站点的离线断言（9 个独立夹具站 + 复用 main GitHub 仓库/Issue 夹具）。
 - `special.quality.test.ts`：特殊工况离线断言（含 `snapshot.ts` print 兜底泄漏回归）。
 - `layout-fixtures.mjs`：快照布局对照用例（自包含原页 HTML，本地资源）。
 - `snapshot-layout.mjs`：headless Chromium 同视口布局度量对照脚本（独立硬门禁，不随 `--dev` 默认运行）。
 - `real-entry.e2e.mjs`：真扩展入口本地样本联调脚本（macOS 隔离 headless Chromium + 隔离桥/临时图库；落盘证据保留每场景真实 `item.json`、输出哈希与隐私审计）。
 - `privacy-identifiers.mjs` / `privacy-identifiers.quality.test.ts`：运行环境与工作树路径隐私检测的离线合成检查。
-- `real-network-authorized.json`：实网样本授权清单（`enabled: false`、`samples: []`；新增首批站点与特殊工况的最小待授权画像）。
+- `real-network-authorized.json`：实网样本授权清单（`enabled: false`、`samples: []`；登记首批站点与特殊工况的最小待授权画像，注明 live-urls 中 Substack/Medium/21st 仅 smoke-only 不代表适配器覆盖）。
 - `run.sh`：只跑本目录离线定向检查的脚本（自动纳入本目录所有 `*.test.ts`）。
-- `live-urls.json`：公开可访问的实网复跑网址清单（新增首批 9 站公开页面；不含 Cookie、Token、私人协作域名或账号凭据）。
+- `live-urls.json`：公开可访问的实网复跑网址清单（新增站点公开 URL；Substack/Medium/21st 显式标注 `smokeOnly: true`/`adapterCoverage: false` 仅首页冒烟，不冒充分篇适配器覆盖；不含 Cookie、Token、私人协作域名或账号凭据）。
 - `run-live-urls.mjs`：一键抓取公开清单 → 提取体检（默认）/ 推送隔离 Fullfold Dev 库（`--push-dev`）。
 
 ## 重跑离线定向检查
@@ -147,12 +187,12 @@ node test/capture-quality/snapshot-layout.mjs --json "$TEMP/fullfold-snapshot-la
 ## 新增站点适配器与特殊工况实现
 
 - `crates` 未改动；仅扩展侧新增/扩展 `extension/src/lib/sites/`：
-  - `researchSites.ts`：`data.nlr.gov`、arXiv、Nature、维基百科；严格按 URL 内容页匹配，支持多作者（`authorFromDoc` / `collectAuthorNames`）、日期、DOI/表格/代码/图与快照噪音隔离。
-  - `devSites.ts`：GitHub README、MDN、21st.dev；保留组件描述与关键词（把被 Defuddle 误判为落地页 hero 的摘要区改成中性容器）、代码/安装命令/预览，隔离站点外壳。
+  - `researchSites.ts`：`data.nlr.gov`、arXiv（`/abs/` 优先 + `/html/`）、Nature、维基百科；严格按 URL 内容页匹配，支持多作者（`authorFromDoc` / `collectAuthorNames` / `collectMetaContents` 读取 meta `content`）、日期/摘要/DOI/表格/代码/图与快照噪音隔离；arXiv `/abs/` 保留 Comments/Subjects/DOI 并剥离 Title:/Abstract: 描述标签；维基百科 `decodeURIComponent` 异常安全返回 null。
+  - `devSites.ts`：仅 MDN 与 21st.dev（移除重复 GitHub 适配器，GitHub 统一使用 main `github.ts`/`githubUrl.ts`）；保留组件描述与关键词（把被 Defuddle 误判为落地页 hero 的摘要区改成中性容器）、代码/安装命令/预览，隔离站点外壳；21st.dev 支持可选第三段 variant 路径。
   - `publishingSites.ts`：Substack、Medium；保留正文/图/代码/表格/引用，隔离订阅组件、评论、分享条、相关推荐。
-  - `articleSite.ts`：新增可选 `authorFromDoc` 与 `collectAuthorNames` 辅助，不改变既有站点默认行为。
-  - `zhihu.ts`：无正文且命中登录弹窗/提示时，probe 与提取给出明确登录提示并拒绝产出正文/图片/快照；中英文案已同步 `public/_locales/`。
-  - `snapshot.ts`：`baseStyleFallback` 在无 `matchMedia` 的环境（jsdom）跳过计算样式兜底，避免把 print 规则误当屏幕底色烘焙进快照；真实浏览器行为不变，回归在 `special.quality.test.ts`。
+  - `articleSite.ts`：新增可选 `authorFromDoc`、`titleFromDoc`、`collectAuthorNames`、`collectMetaContents` 辅助，不改变既有站点默认行为。
+  - `zhihu.ts` / `inlineExtract.ts`：无正文且命中登录弹窗/提示时，probe、内容提取与页内按钮提取均给出明确登录提示并拒绝产出正文/图片/快照；中英文案已同步 `public/_locales/`，6 条新增文案说明均为站点特定描述（非泛化占位）。
+  - `snapshot.ts`：`baseStyleFallback` 在无 `matchMedia` 的环境（jsdom）跳过计算样式兜底，避免把 print 规则误当屏幕底色烘焙进快照；真实浏览器行为不变，`special.quality.test.ts` 通过注入假 `matchMedia` 锁定真实浏览器分支。
 - 载荷限额真相源未改动；本轮未改弹窗 UI、未升扩展版本基线。
 
 ## 一键跑公开网址清单（抓取 → 提取体检）
@@ -168,7 +208,7 @@ node test/capture-quality/run-live-urls.mjs --only nlr-submission-print
 node test/capture-quality/run-live-urls.mjs --out "$TEMP/fullfold-live-check"
 ```
 
-- 2026-12-23 清单新增：`nlr-submission-print`、`arxiv-paper`、`nature-article`、`wikipedia-article`、`github-readme`、`mdn-doc`、`substack-post`、`medium-story`、`21st-component`；仅公开 URL，不含 Cookie/Token/私人链接。
+- 2026-12-23 清单新增：`nlr-submission-print`、`arxiv-paper`、`nature-article`、`wikipedia-article`、`github-readme`、`mdn-doc`，以及显式 `smokeOnly: true`/`adapterCoverage: false` 的 `substack-home-smoke`、`medium-about-smoke`、`21st-home-smoke`（首页可达性冒烟，不验证单篇/组件适配器，待授权公开样本后替换）；仅公开 URL，不含 Cookie/Token/私人链接。
 - 遇到验证码、登录墙或反爬提示会标记 `skipped-gated` 并继续下一条，**不点击、不绕过、不等待验证**。
 - 输出目录默认是系统临时目录且强制位于仓库外，验收后可直接删除；不要把真实抓取产物提交进 git。
 - 小红书笔记详情需要短时效分享参数、Pinterest 首屏常跳登录页、飞书公开文档通常需登录且属门禁私有协作域名，均未收录公开清单（见 `live-urls.json.omitted`）；Chrome 网页翻译与登录受限/防盗链失败态依赖本机状态或可控失败，也不写入公开清单，改由离线样本与布局脚本覆盖。
@@ -244,7 +284,7 @@ node --experimental-strip-types extension/test/capture-quality/real-entry.e2e.mj
 
 ## 实网样本授权核对与最小待授权清单
 
-**本轮核对结论（2026-12-23）**：`real-network-authorized.json` 仍为 `enabled: false`、`samples: []`；离线测试与布局脚本均不读取或执行授权清单，不访问真实站点、私人账号或 Cookie。首批 17 站与特殊工况仅在 `live-urls.json` 登记公开 URL / 公开页面，并在 `pendingMinimalSamples` 登记最小待授权画像；实网核对执行数为 0，全部场景仍为 `pending-authorization`。
+**本轮核对结论（2026-12-23）**：`real-network-authorized.json` 仍为 `enabled: false`、`samples: []`；离线测试与布局脚本均不读取或执行授权清单，不访问真实站点、私人账号或 Cookie。首批 17 站与特殊工况仅在 `live-urls.json` 登记公开 URL / 公开页面（其中 Substack/Medium/21st 仅 `smokeOnly` 首页冒烟，不冒充分篇适配器覆盖），并在 `pendingMinimalSamples` 登记最小待授权画像；实网核对执行数为 0，全部场景仍为 `pending-authorization`。
 
 离线目录下不放任何真实链接或截图。后续需要实网核对时：
 
@@ -260,18 +300,27 @@ node --experimental-strip-types extension/test/capture-quality/real-entry.e2e.mj
 ### 离线自动检查（2026-12-23，Windows）
 
 - 命令：`cd extension && ./test/capture-quality/run.sh`（等价 `vitest run test/capture-quality`）。
-- 结果：**8 个测试文件、48 个用例全部通过**（含原有 X / 小红书 / 多站点 32 例 + 新增公开站 9 例 + 特殊工况 7 例；其中 print 兜底泄漏有独立回归用例）；耗时约 3.0 秒。
-- 全量单测：`cd extension && npm test` 通过；类型检查 `npm run typecheck` 通过；仓库卫生 `python scripts/hygiene.py` 通过；版本一致性 `python scripts/extension_version.py` 通过（未升扩展版本基线、未改载荷限额真相源）。
+- 结果：**8 个测试文件、54 个用例全部通过**（2026-12-23 盲审修复后；含原有 X / 小红书 / 多站点 + 合并 main 第二批测试 + 新增公开站与特殊工况；print 兜底泄漏、假 `matchMedia` 真分支、知乎页内登录墙、本地 mock fetch 403 贯通均有独立回归用例）；耗时约 3.7 秒。
+- 全量单测：`cd extension && ./node_modules/.bin/vitest run --maxWorkers=4` 通过（86 文件通过、1 文件跳过；989 用例通过、1 跳过）；类型检查 `npm run typecheck` 通过；`npm run build`（dev 0.2.12）与 `npm run build:release`（release 0.2.12，未升号）通过；仓库卫生 `python scripts/hygiene.py` 通过；`python scripts/payload_limits.py`、`python scripts/extension_version.py` 与 `python scripts/check.py --dev` 通过（未升扩展版本基线、未改载荷限额真相源）。
 - 范围：仅离线合成样本与本地布局夹具；未访问真实站点、私人账号或正式库/桥。
 
-### 快照布局硬门禁（2026-12-23，本机 Windows Chrome）
+### 快照布局硬门禁（2026-12-23，本机 Windows Chrome，Node v24.11.1）
 
 - 命令：`cd extension && node test/capture-quality/snapshot-layout.mjs`。
 - 结果：3/3 通过（`print-stylesheet`、`long-table-carousel`、`chrome-translate`），Δbody/Δmain/Δcenter 均为 0px，print 屏幕标记色保持 `rgb(16, 185, 129)`；退出码 0。
-- 环境缺失验证：`FULLFOLD_CHROME=/no/such/chrome` 退出码 2，输出明确环境缺失说明，未执行布局对照。
+- 环境缺失验证：`FULLFOLD_CHROME=/no/such/chrome` 退出码 2，输出明确环境缺失说明，未执行布局对照；脚本启动浏览器前检查全局 `WebSocket`（Node ≥ 22），等待 DevTools 超时/启动失败会终止已启动的浏览器子进程（Windows `taskkill /T /F`），`finally` 统一清理。
 - 证据：无仓库内落盘；临时 Chrome profile 与 Vite 缓存均在系统临时目录并已清理。
+
+### 盲审阻断修复与测试结果（2026-12-23 合并 `origin/main` 后）
+
+- 阻断 1（arXiv）：拆分为真实 `/abs/` DOM 与 `/html/` ar5iv 两套夹具；`/abs/` 优先匹配并解析 `#abs-outer`/`.metatable`/`blockquote.abstract`、`citation_author/title/date` meta；修复 `collectMetaContents` 读取 meta `content` 实现多作者兜底；新增 Nature 仅 meta 兜底测试。
+- 阻断 2（GitHub）：删除我方重复的 `devSites.ts` GitHub 适配器与假夹具，统一复用 main `github.ts`/`githubUrl.ts` 单一真相源；质量测试改用 `multisite2-fixtures.ts` 的仓库 README 与 Issue 样本；`sites.test.ts` 补齐 `/blog/x`、`/dashboard/x`、`/gist/alice`、`/alice/repo` 等路由与保留词断言。
+- 阻断 3（维基百科）：`decodeURIComponent` 捕获异常返回 null，`findAdapter` 对单个适配器 `matchUrl` 抛错做容错跳过；新增畸形百分号 URL 不崩溃测试。
+- 非阻断项：`live-urls.json` 中 Substack/Medium/21st 显式改为 `smokeOnly: true`/`adapterCoverage: false` 并更新 ID/说明；`snapshot-layout.mjs` 补浏览器子进程清理与 Node ≥ 22 检查；`special.quality.test.ts` 补假 `matchMedia` 真实分支回归、知乎页内按钮登录墙文案、本地 mock fetch 403 端到端部分失败链路；6 条 locale 描述改为站点特定说明；21st.dev 支持可选 variant 第三段；补充 Nature/维基百科 meta 选择器与文档说明（未做真实站点联网核对）。
+- 合并 `origin/main` 冲突：手工合并 `registry.ts`（21 个适配器各一次、GitHub 走 main 适配器、`findAdapter` 容错）、`types.ts`（补齐站点联合类型）、中英 locale（保留我方 6 条站点描述与 main 第二批 `ms2_*` 文案）、`extension/README.md` 与 `capture-quality/README.md`；`inlineExtract.ts`/`zhihu.ts` 合并后页内按钮登录墙路径返回明确登录文案。
 
 ### 真扩展入口本地样本联调
 
-- 本轮未重跑：脚本依赖 macOS `sandbox-exec` 隔离且当前 Windows worktree 未构建 `extension/dist` / `bridge_harness`；沿用 2026-12-20 记录 10/10 通过。本轮改动未触及 X / 小红书提取逻辑（仅 `snapshot.ts` 增加无 `matchMedia` 环境跳过计算样式兜底、`zhihu.ts` 登录墙提示与新增站点适配器），X / 小红书离线用例保持通过。
+- 本轮未重跑：脚本依赖 macOS `sandbox-exec` 隔离且当前 Windows worktree 未构建 `bridge_harness`；沿用 2026-12-20 记录 10/10 通过。本轮改动未触及 X / 小红书核心提取逻辑（`snapshot.ts` 增加无 `matchMedia` 环境跳过计算样式兜底、`zhihu.ts` 登录墙提示与新增/合并站点适配器），X / 小红书离线用例保持通过。
 - 后续需在 macOS 主机按上节命令重建并复跑，验证真实扩展入口链路仍为 10/10。
+- 未验证点：所有真站（含 arXiv `/abs/`、Nature、维基百科、Substack、Medium、21st.dev、GitHub 仓库/Issue）的实时 DOM 与样式均未联网核对；Nature/维基百科真实页面 meta 选择器仅按公开页面常见结构修正，需授权样本后复核；Chrome 网页翻译真机手工核验未执行。

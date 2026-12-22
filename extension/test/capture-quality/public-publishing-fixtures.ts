@@ -15,64 +15,11 @@ ${head}
 }
 
 export const PUBLISHING_URLS = {
-  github: 'https://github.com/alice/example-repo',
   mdn: 'https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API',
   substack: 'https://alice.substack.com/p/example-post',
   medium: 'https://medium.com/@alice/example-story-1234567890ab',
   twentyfirst: 'https://21st.dev/community/components/alice/glow-card',
 } as const;
-
-/* ------------------------------------------------------------------ */
-/* GitHub README 页                                                    */
-/* ------------------------------------------------------------------ */
-
-export const GITHUB_TITLE = '示例仓库';
-export const GITHUB_AUTHOR = 'alice';
-export const GITHUB_PUBLISHED = '2026-12-01';
-export const GITHUB_IMAGE =
-  'https://raw.githubusercontent.com/alice/example-repo/main/docs/arch.png';
-
-export function buildGithubPage(): string {
-  return doc(
-    `GitHub - alice/example-repo: ${GITHUB_TITLE}`,
-    `<meta property="og:title" content="alice/example-repo">
-<style>
-  .repository-content { max-width: 1012px; margin: 0 auto; padding: 24px; }
-  .Layout { display: block; }
-  .Layout-sidebar { max-width: 1012px; margin: 16px auto; }
-</style>`,
-    `<header class="AppHeader"><nav><a href="/">GitHub</a><a href="/pulls">Pull requests</a><a href="/issues">Issues</a></nav></header>
-<div class="repo-header">
-  <strong itemprop="name"><a href="/alice/example-repo">example-repo</a></strong>
-  <a class="repo-owner" href="/alice">${GITHUB_AUTHOR}</a>
-  <relative-time class="commit-date" datetime="${GITHUB_PUBLISHED}T08:00:00Z">Dec 1, 2026</relative-time>
-</div>
-<div class="Layout">
-  <main class="repository-content">
-    <article class="markdown-body entry-content container-lg">
-      <h1>${GITHUB_TITLE}</h1>
-      <p>这是一个用于离线样本校验的合成仓库说明。</p>
-      <ul><li>要点一：保留 README 标题</li><li>要点二：保留代码缩进与表格</li></ul>
-      <pre><code class="language-ts">export function add(a: number, b: number) {
-  return a + b;
-}</code></pre>
-      <table>
-        <thead><tr><th>命令</th><th>说明</th></tr></thead>
-        <tbody><tr><td>npm test</td><td>运行测试</td></tr><tr><td>npm run build</td><td>构建产物</td></tr></tbody>
-      </table>
-      <p><img src="${GITHUB_IMAGE}" alt="架构图" width="720" height="360"></p>
-      <blockquote><p>引用说明：README 里的引用块应保留。</p></blockquote>
-    </article>
-  </main>
-  <aside class="Layout-sidebar">
-    <h2>About</h2>
-    <p>示例仓库描述：Readme 与代码示例。</p>
-    <a href="/alice/example-repo/stargazers">Stars 12</a>
-  </aside>
-</div>
-<footer class="footer">GitHub footer 示例</footer>`,
-  );
-}
 
 /* ------------------------------------------------------------------ */
 /* MDN 文档页                                                          */

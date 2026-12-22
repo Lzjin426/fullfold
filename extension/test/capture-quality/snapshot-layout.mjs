@@ -16,7 +16,9 @@
  *   # 输出 JSON（建议写到仓库外临时目录）：
  *   node test/capture-quality/snapshot-layout.mjs --json /tmp/fullfold-snapshot-layout.json
  *
- * 退出码：0 全部通过；1 布局断言失败；2 环境缺失（找不到浏览器 / 无法加载快照构建器）。
+ * 环境要求：Node.js ≥ 22（使用内置全局 WebSocket 连接 CDP；缺省会以退出码 2 明确报环境缺失），
+ * 以及本机已安装 Chrome / Edge / Chromium。
+ * 退出码：0 全部通过；1 布局断言失败；2 环境缺失（找不到浏览器 / Node 版本不足 / 无法加载快照构建器）。
  * 本脚本不属于离线 Vitest 套件，不随 npm test / check.py --dev 默认运行，不访问真实站点。
  */
 import { spawn, spawnSync } from 'node:child_process';
@@ -244,6 +246,29 @@ async function prepareCases(routes, origin, snapshotBuilder) {
 /* Headless Chromium + CDP                                             */
 /* ------------------------------------------------------------------ */
 
+function terminateProcess(proc) {
+  if (!proc || proc.exitCode !== null) return;
+  try {
+    if (process.platform === 'win32') {
+      spawnSync('taskkill', ['/pid', String(proc.pid), '/T', '/F'], {
+        stdio: 'ignore',
+      });
+    } else {
+      proc.kill('SIGTERM');
+      const timer = setTimeout(() => {
+        try {
+          if (proc.exitCode === null) proc.kill('SIGKILL');
+        } catch {
+          // ignore
+        }
+      }, 2000);
+      timer.unref?.();
+    }
+  } catch {
+    // ignore
+  }
+}
+
 async function launchBrowser(browserPath, tmpRoot) {
   const profileDir = path.join(tmpRoot, 'chrome-profile');
   const args = [
@@ -273,32 +298,48 @@ async function launchBrowser(browserPath, tmpRoot) {
   proc.stderr.on('data', (chunk) => {
     stderr += chunk.toString('utf8');
   });
-  const wsUrl = await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      cleanup();
-      reject(new Error(`等待浏览器 DevTools 超时：${stderr.slice(-1000)}`));
-    }, BROWSER_TIMEOUT_MS);
-    const onData = () => {
-      const match = /DevTools listening on (ws:\/\/\S+)/.exec(stderr);
-      if (match) {
+  let wsUrl;
+  try {
+    wsUrl = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        cleanup();
+        // 超时必须杀掉已启动的浏览器子进程（及 Windows 进程树），否则会在 finally 之前泄漏。
+        terminateProcess(proc);
+        reject(new Error(`等待浏览器 DevTools 超时：${stderr.slice(-1000)}`));
+      }, BROWSER_TIMEOUT_MS);
+      const onData = () => {
+        const match = /DevTools listening on (ws:\/\/\S+)/.exec(stderr);
+        if (match) {
+          clearTimeout(timer);
+          cleanup();
+          resolve(match[1]);
+        }
+      };
+      const onExit = (code) => {
         clearTimeout(timer);
         cleanup();
-        resolve(match[1]);
-      }
-    };
-    const onExit = (code) => {
-      clearTimeout(timer);
-      cleanup();
-      reject(new Error(`浏览器提前退出（code=${code}）：${stderr.slice(-1000)}`));
-    };
-    const cleanup = () => {
-      proc.stderr.off('data', onData);
-      proc.off('exit', onExit);
-    };
-    proc.stderr.on('data', onData);
-    proc.once('exit', onExit);
-    onData();
-  });
+        reject(new Error(`浏览器提前退出（code=${code}）：${stderr.slice(-1000)}`));
+      };
+      const onError = (error) => {
+        clearTimeout(timer);
+        cleanup();
+        terminateProcess(proc);
+        reject(new Error(`无法启动浏览器：${error instanceof Error ? error.message : String(error)}`));
+      };
+      const cleanup = () => {
+        proc.stderr.off('data', onData);
+        proc.off('exit', onExit);
+        proc.off('error', onError);
+      };
+      proc.stderr.on('data', onData);
+      proc.once('exit', onExit);
+      proc.once('error', onError);
+      onData();
+    });
+  } catch (error) {
+    terminateProcess(proc);
+    throw error;
+  }
   return { proc, wsUrl, stderr: () => stderr };
 }
 
@@ -512,6 +553,12 @@ async function main() {
     );
     return;
   }
+  if (typeof WebSocket !== 'function') {
+    failEnv(
+      `当前 Node.js ${process.version} 没有内置全局 WebSocket；请升级到 Node.js ≥ 22 后重跑。`,
+    );
+    return;
+  }
 
   const tmpRoot = await mkdtemp(path.join(os.tmpdir(), 'ff-snapshot-layout-'));
   let vite = null;
@@ -622,19 +669,7 @@ async function main() {
     } catch {
       // ignore
     }
-    if (browser?.proc && browser.proc.exitCode === null) {
-      try {
-        if (process.platform === 'win32') {
-          spawnSync('taskkill', ['/pid', String(browser.proc.pid), '/T', '/F'], {
-            stdio: 'ignore',
-          });
-        } else {
-          browser.proc.kill('SIGTERM');
-        }
-      } catch {
-        // ignore
-      }
-    }
+    terminateProcess(browser?.proc);
     await sleep(100);
     if (vite) {
       try {

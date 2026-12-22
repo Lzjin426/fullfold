@@ -37,6 +37,23 @@ import {
   upgradeXiaohongshuImageUrl,
   xiaohongshuSiteAdapter,
 } from './sites/xiaohongshu';
+import { renderGithubArticle } from './sites/github';
+import {
+  buildPinterestPinArticle,
+  isPinterestUrl,
+  parsePinterestCard,
+  parsePinterestPinDetail,
+} from './sites/pinterest';
+import { bilibiliSiteAdapter, biliPageKind } from './sites/bilibili';
+import { wechatSiteAdapter } from './sites/wechat';
+import {
+  parseZhihuInlineContent,
+  renderZhihuArticle,
+  zhihuLoginRestricted,
+  zhihuPageKind,
+} from './sites/zhihu';
+import { buildZhihuSnapshotDocument } from './sites/zhihuSnapshot';
+import { attachSiteSnapshot } from './sites/socialSnapshot';
 
 export const INLINE_X_COLLAPSED_MESSAGE = t('内容已折叠，请点进原帖后一键收全');
 
@@ -601,6 +618,113 @@ async function extractXhsDetail(
 }
 
 /* ------------------------------------------------------------------ */
+/* GitHub / Pinterest / B 站 / 公众号 / 知乎                            */
+/* ------------------------------------------------------------------ */
+
+function extractGithubInline(doc: Document, pageUrl: string): InlineExtractionResult {
+  const extraction = renderGithubArticle(doc, pageUrl);
+  if (!extraction.ok) return { ok: false, error: extraction.error };
+  const article = extraction.article;
+  return {
+    ok: true,
+    article,
+    url: article.sourceUrl ?? pageUrl,
+    title: article.title,
+  };
+}
+
+function extractPinterestInline(
+  target: Element | null,
+  doc: Document,
+  pageUrl: string,
+  kind: 'pinterest-pin' | 'pinterest-card',
+): InlineExtractionResult {
+  if (!isPinterestUrl(pageUrl)) return { ok: false, error: t('当前页面不支持保存图片') };
+  const candidate =
+    kind === 'pinterest-card'
+      ? target
+        ? parsePinterestCard(target, pageUrl)
+        : null
+      : parsePinterestPinDetail(doc, pageUrl);
+  if (!candidate) {
+    return { ok: false, error: t('没有找到可保存的 Pinterest 图片，请重试。') };
+  }
+  const article = buildPinterestPinArticle(candidate);
+  return { ok: true, article, url: article.sourceUrl ?? pageUrl, title: article.title };
+}
+
+async function extractBilibiliInline(
+  doc: Document,
+  win: Window,
+  pageUrl: string,
+  mainWorld?: Record<string, unknown> | null,
+): Promise<InlineExtractionResult> {
+  if (biliPageKind(pageUrl) !== 'video') {
+    return { ok: false, error: t('当前页面不是 B 站视频页。') };
+  }
+  const extraction = await bilibiliSiteAdapter.extractArticle(doc, win, pageUrl, {
+    mainWorld: mainWorld ?? null,
+  });
+  if (!extraction.ok) return { ok: false, error: extraction.error };
+  const article = extraction.article;
+  return {
+    ok: true,
+    article,
+    url: article.sourceUrl ?? pageUrl,
+    title: article.title,
+  };
+}
+
+async function extractWechatInline(
+  doc: Document,
+  win: Window,
+  pageUrl: string,
+  mainWorld?: Record<string, unknown> | null,
+): Promise<InlineExtractionResult> {
+  const extraction = await wechatSiteAdapter.extractArticle(doc, win, pageUrl, {
+    mainWorld: mainWorld ?? null,
+  });
+  if (!extraction.ok) return { ok: false, error: extraction.error };
+  const article = extraction.article;
+  return {
+    ok: true,
+    article,
+    url: article.sourceUrl ?? pageUrl,
+    title: article.title,
+  };
+}
+
+function extractZhihuInline(
+  target: Element | null,
+  doc: Document,
+  pageUrl: string,
+): InlineExtractionResult {
+  if (!zhihuPageKind(pageUrl)) return { ok: false, error: t('当前页面不支持剪藏') };
+  const content = parseZhihuInlineContent(doc, pageUrl, target);
+  if (!content) {
+    return {
+      ok: false,
+      error: zhihuLoginRestricted(doc)
+        ? t('请先登录知乎并打开具体问题或回答后再剪藏。')
+        : t('没能读取到知乎正文，请等页面加载完成后再试。'),
+    };
+  }
+  const article = renderZhihuArticle(doc, pageUrl, content);
+  try {
+    attachSiteSnapshot(article, buildZhihuSnapshotDocument(doc, pageUrl, content));
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    console.warn(tf('[fullfold] 知乎快照生成失败，仅保留纯净阅读：{0}', detail));
+  }
+  return {
+    ok: true,
+    article,
+    url: article.sourceUrl ?? pageUrl,
+    title: article.title,
+  };
+}
+
+/* ------------------------------------------------------------------ */
 /* 入口                                                                 */
 /* ------------------------------------------------------------------ */
 
@@ -637,6 +761,23 @@ export async function runInlineExtraction(
     case 'xhs-card':
       if (input.site !== 'xiaohongshu') return { ok: false, error: t('当前页面不支持剪藏') };
       return extractXhsCard(target, pageUrl);
+    case 'github-repo':
+    case 'github-issue':
+      if (input.site !== 'github') return { ok: false, error: t('当前页面不支持剪藏') };
+      return extractGithubInline(doc, pageUrl);
+    case 'pinterest-pin':
+    case 'pinterest-card':
+      if (input.site !== 'pinterest') return { ok: false, error: t('当前页面不支持保存图片') };
+      return extractPinterestInline(target, doc, pageUrl, input.kind);
+    case 'bili-video':
+      if (input.site !== 'bilibili') return { ok: false, error: t('当前页面不支持剪藏') };
+      return extractBilibiliInline(doc, win, pageUrl, input.siteMainWorld);
+    case 'wechat-article':
+      if (input.site !== 'wechat') return { ok: false, error: t('当前页面不支持剪藏') };
+      return extractWechatInline(doc, win, pageUrl, input.siteMainWorld);
+    case 'zhihu-article':
+      if (input.site !== 'zhihu') return { ok: false, error: t('当前页面不支持剪藏') };
+      return extractZhihuInline(target, doc, pageUrl);
     default:
       return { ok: false, error: t('当前页面不支持剪藏') };
   }

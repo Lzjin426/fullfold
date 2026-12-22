@@ -19,11 +19,11 @@
   "samples": [],
   "audit": {
     "auditedAt": "2026-12-23",
-    "scope": "capture-quality 首批 17 站与特殊工况扩展（当前离线样本、公开网址清单与布局脚本）",
+    "scope": "capture-quality 首批 17 站与特殊工况扩展（当前离线样本、公开网址清单与布局脚本）；Substack/Medium/21st 在 live-urls 仅标 smoke-only 站点首页冒烟",
     "authorizedSamples": 0,
     "reusablePublicSamplesFound": false,
     "liveChecksExecuted": 0,
-    "note": "首批 17 站与特殊工况仅登记公开 URL 清单与去隐私化离线样本；未访问真实站点、私人账号或抓取未授权内容，授权清单仍为空。"
+    "note": "首批 17 站与特殊工况仅登记公开 URL 清单与去隐私化离线样本；Substack/Medium/21st 的 live-urls 条目仅为 smoke-only 首页可达性冒烟，不覆盖文章/组件适配器，不冒充实网核对；未访问真实站点、私人账号或抓取未授权内容，授权清单仍为空。"
   },
   "pendingMinimalSamples": [
     {
@@ -126,7 +126,7 @@
       "scenarioIds": [
         "public-arxiv-paper"
       ],
-      "minimumSample": "公开无登录 arXiv 论文页，含多作者、摘要、图表、代码与参考文献 DOI。",
+      "minimumSample": "公开无登录 arXiv 论文页：优先 /abs/（#abs-outer 元数据表、blockquote.abstract、citation_* meta），另补 /html/ 正文页；含多作者、摘要、图表、代码与参考文献 DOI。",
       "authorizationStatus": "pending"
     },
     {
@@ -135,7 +135,7 @@
       "scenarioIds": [
         "public-nature-article"
       ],
-      "minimumSample": "公开 Nature 论文页（优先开放获取），含多作者、摘要、图表、代码与参考文献/Cite DOI。",
+      "minimumSample": "公开 Nature 论文页（优先开放获取），含多作者（DOM 或 citation_author meta）、日期（DOM 或 citation_publication_date meta）、摘要、图表、代码与参考文献/Cite DOI。",
       "authorizationStatus": "pending"
     },
     {
@@ -153,7 +153,7 @@
       "scenarioIds": [
         "public-github-readme"
       ],
-      "minimumSample": "公开 GitHub 仓库 README 页，含列表、代码、表格、引用、图片与站点侧栏/页脚。",
+      "minimumSample": "公开 GitHub 仓库 README 页与公开 Issue 页，含列表、代码、表格、引用、图片、Issue 评论与站点侧栏/页脚。",
       "authorizationStatus": "pending"
     },
     {
@@ -171,7 +171,7 @@
       "scenarioIds": [
         "public-substack-post"
       ],
-      "minimumSample": "公开 Substack 单篇通讯（无付费墙/无登录），含图、代码、引用、表格与订阅/评论噪音。",
+      "minimumSample": "公开 Substack 单篇 /p/ 通讯（无付费墙/无登录），含图、代码、引用、表格与订阅/评论噪音；目前 live-urls 仅登记 smoke-only 首页，不能作为适配器核对。",
       "authorizationStatus": "pending"
     },
     {
@@ -180,7 +180,7 @@
       "scenarioIds": [
         "public-medium-story"
       ],
-      "minimumSample": "公开 Medium 单篇长文（无会员墙/无登录），含富文本、图、代码、表格与分享/推荐噪音。",
+      "minimumSample": "公开 Medium 单篇 /@author/slug 长文（无会员墙/无登录），含富文本、图、代码、表格与分享/推荐噪音；目前 live-urls 仅登记 smoke-only About 页，不能作为适配器核对。",
       "authorizationStatus": "pending"
     },
     {
@@ -189,7 +189,7 @@
       "scenarioIds": [
         "public-21st-component"
       ],
-      "minimumSample": "公开 21st.dev 组件详情页，含标题/作者/描述/标签/预览/代码/安装命令/提示与站点侧栏/相关推荐。",
+      "minimumSample": "公开 21st.dev 组件详情页 /community/components/<author>/<slug>[/<variant>]，含标题/作者/描述/标签/预览/代码/安装命令/提示与站点侧栏/相关推荐；目前 live-urls 仅登记 smoke-only 首页，不能作为适配器核对。",
       "authorizationStatus": "pending"
     },
     {

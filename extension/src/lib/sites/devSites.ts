@@ -1,6 +1,7 @@
 /**
- * 技术 / 开发文档 / 组件灵感站适配器：GitHub README、MDN 文档、21st.dev 组件页。
+ * 技术文档 / 组件灵感站适配器：MDN 文档与 21st.dev 组件页。
  * 正文取真实语义容器，代码缩进、表格与图片顺序交给统一 articleSite 管线。
+ * GitHub 由 `github.ts` 专项适配器统一接管（仓库 / Issue / PR 与页内按钮共用单一真相源）。
  */
 import { t } from '../i18n';
 import {
@@ -11,90 +12,15 @@ import {
 } from './articleSite';
 import { removeSnapshotNodes } from './socialSnapshot';
 
-function parsedUrl(url: string): URL | null {
+function hostEndsWith(url: string, domain: string): URL | null {
   try {
-    return new URL(url);
+    const u = new URL(url);
+    const host = u.hostname.toLowerCase();
+    return host === domain || host.endsWith(`.${domain}`) ? u : null;
   } catch {
     return null;
   }
 }
-
-function hostEndsWith(url: string, domain: string): URL | null {
-  const u = parsedUrl(url);
-  if (!u) return null;
-  const host = u.hostname.toLowerCase();
-  return host === domain || host.endsWith(`.${domain}`) ? u : null;
-}
-
-/* ------------------------------------------------------------------ */
-/* GitHub README / Markdown 文件页                                     */
-/* ------------------------------------------------------------------ */
-
-const GITHUB_RESERVED_ROOTS = new Set([
-  'settings',
-  'notifications',
-  'explore',
-  'marketplace',
-  'pulls',
-  'issues',
-  'login',
-  'join',
-  'signup',
-  'search',
-  'topics',
-  'trending',
-  'collections',
-  'events',
-  'sponsors',
-  'new',
-  'organizations',
-  'orgs',
-  'users',
-  'apps',
-  'features',
-  'enterprise',
-  'pricing',
-  'security',
-  'customer-stories',
-  'readme',
-  'about',
-  'site',
-  'contact',
-  'copilot',
-  'codespaces',
-  'account',
-  'sessions',
-]);
-
-export function isGithubReadmeUrl(url: string): boolean {
-  const u = hostEndsWith(url, 'github.com');
-  if (!u) return false;
-  const repoMatch = /^\/([^/]+)\/([^/]+)\/?$/.exec(u.pathname);
-  if (repoMatch && !GITHUB_RESERVED_ROOTS.has(repoMatch[1]!.toLowerCase())) return true;
-  // 只接管仓库首页（README）与 blob Markdown 文件；issue / PR / 搜索页回退通用路径。
-  return /^\/[^/]+\/[^/]+\/blob\/[^/]+\/.+\.mdx?$/i.test(u.pathname);
-}
-
-const githubConfig: ArticleSiteConfig = {
-  id: 'github',
-  siteLabel: 'GitHub',
-  siteName: 'github.com',
-  contentSelectors: ['.markdown-body', 'article.markdown-body'],
-  titleSelectors: ['.markdown-body h1', 'h1'],
-  titleSuffixes: [/\s*[-_–|]\s*GitHub\s*$/i],
-  authorSelectors: ['.repo-owner', '[itemprop="author"] a', '[data-hovercard-type="user"]'],
-  avatarSelectors: ['.repo-owner img', '.author-avatar img'],
-  dateSelector: 'relative-time',
-  dateAttr: 'datetime',
-  imageSources: ['src', 'data-canonical-src', 'data-src'],
-  cleanContent: (root) => {
-    // README 标题锚点（# 链接）不是正文；保留代码、表格、引用与图片。
-    for (const anchor of Array.from(root.querySelectorAll('a.anchor, a.octicon-link'))) anchor.remove();
-  },
-  snapshotNoise: ['.AppHeader', '.repo-header', '.Layout-sidebar', '.footer', '.file-navigation', '.Box-header'],
-};
-
-export const githubSiteAdapter = makeArticleSiteAdapter(githubConfig, isGithubReadmeUrl);
 
 /* ------------------------------------------------------------------ */
 /* MDN Web Docs                                                        */
@@ -150,7 +76,8 @@ export const mdnSiteAdapter = makeArticleSiteAdapter(mdnConfig, isMdnDocUrl);
 
 export function isTwentyFirstComponentUrl(url: string): boolean {
   const u = hostEndsWith(url, '21st.dev');
-  return !!u && /^\/community\/components\/[^/]+\/[^/]+\/?$/.test(u.pathname);
+  // 组件详情路径可带第三段 variant（如 /community/components/<author>/<slug>/<variant>）。
+  return !!u && /^\/community\/components\/[^/]+\/[^/]+(?:\/[^/]+)?\/?$/.test(u.pathname);
 }
 
 const twentyFirstConfig: ArticleSiteConfig = {
@@ -190,7 +117,6 @@ export const twentyFirstSiteAdapter = makeArticleSiteAdapter(
 
 /** 供其它模块复用的站点标签。 */
 export const DEV_SITE_LABELS = {
-  github: 'GitHub',
   mdn: t('MDN'),
   twentyfirst: '21st.dev',
 } as const;

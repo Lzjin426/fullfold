@@ -16,8 +16,8 @@ ${head}
 
 export const RESEARCH_URLS = {
   nlr: 'https://data.nlr.gov/submissions/45',
-  nlrPrint: 'https://data.nlr.gov/submissions/46',
-  arxiv: 'https://arxiv.org/abs/2601.00001',
+  arxivAbs: 'https://arxiv.org/abs/2601.00001',
+  arxivHtml: 'https://arxiv.org/html/2601.00001',
   nature: 'https://www.nature.com/articles/s41586-026-00001-0',
   wikipedia: 'https://en.wikipedia.org/wiki/Web_scraping',
 } as const;
@@ -129,14 +129,19 @@ export function buildNlrSubmissionPage(): string {
 }
 
 /* ------------------------------------------------------------------ */
-/* arXiv 论文页（ar5iv 风格 HTML）                                     */
+/* arXiv：真实 /abs/ 摘要页 + /html/ ar5iv 风格全文                      */
 /* ------------------------------------------------------------------ */
 
 export const ARXIV_TITLE = '示例论文：可复现的剪藏排版';
+export const ARXIV_ABS_TITLE = '示例预印本：从 abs 摘要页提取元数据与正文';
 export const ARXIV_AUTHORS = 'Alice, Bob';
 export const ARXIV_DATE = '2026-12-01';
 export const ARXIV_DOI = '10.48550/arXiv.2601.00001';
 export const ARXIV_FIGURE = 'https://arxiv.org/html/2601.00001/example-fig1.png';
+export const ARXIV_ABS_TEXT =
+  '这是真实的 abs 页摘要正文：覆盖问题定义、方法与结论，必须完整保留。';
+export const ARXIV_ABS_COMMENTS = '12 pages, 3 figures';
+export const ARXIV_ABS_SUBJECT = 'Computational Linguistics (cs.CL)';
 
 export function buildArxivPage(): string {
   return doc(
@@ -191,6 +196,57 @@ export function buildArxivPage(): string {
   );
 }
 
+/** 真实 arXiv `/abs/<id>` 页面结构：标题/作者/摘要/Subjects/DOI 都在 abs 区与 meta 里。 */
+export function buildArxivAbsPage(options: { omitAuthorLinks?: boolean } = {}): string {
+  const authors = options.omitAuthorLinks
+    ? ''
+    : `<div class="authors"><span class="descriptor">Authors:</span><a href="/search?searchtype=author&amp;query=Alice">Alice</a>, <a href="/search?searchtype=author&amp;query=Bob">Bob</a></div>`;
+  return doc(
+    `[2601.00001] ${ARXIV_ABS_TITLE}`,
+    `<meta name="citation_title" content="${ARXIV_ABS_TITLE}">
+<meta name="citation_author" content="Alice">
+<meta name="citation_author" content="Bob">
+<meta name="citation_date" content="2026/12/01">
+<meta name="citation_doi" content="${ARXIV_DOI}">
+<meta name="citation_abstract" content="${ARXIV_ABS_TEXT}">`,
+    `<header class="arxiv-header"><nav><a href="/">Back to arXiv</a></nav></header>
+<div id="abs-outer">
+  <div class="extra-services">
+    <h2>Download</h2>
+    <a href="/pdf/2601.00001">Download PDF</a>
+    <a href="/format/2601.00001">Other Formats</a>
+    <div class="abs-license">License: CC BY 4.0</div>
+  </div>
+  <div class="leftcolumn">
+    <div class="arxiv-identifier">arXiv:2601.00001 [cs.CL]</div>
+    <h1 class="title mathjax"><span class="descriptor">Title:</span>${ARXIV_ABS_TITLE}</h1>
+    ${authors}
+    <div class="dateline">Submitted on 1 Dec 2026</div>
+    <blockquote class="abstract mathjax">
+      <span class="descriptor">Abstract:</span>${ARXIV_ABS_TEXT}
+    </blockquote>
+    <div class="metatable">
+      <table class="tablecell">
+        <tbody>
+          <tr><td class="tablecell label">Comments:</td><td class="tablecell comments">${ARXIV_ABS_COMMENTS}</td></tr>
+          <tr><td class="tablecell label">Subjects:</td><td class="tablecell subjects"><span class="primary-subject">${ARXIV_ABS_SUBJECT}</span></td></tr>
+          <tr><td class="tablecell label">Cite as:</td><td class="tablecell arxiv-identifier">arXiv:2601.00001 [cs.CL]</td></tr>
+          <tr><td class="tablecell label">DOI:</td><td class="tablecell doi"><a href="https://doi.org/${ARXIV_DOI}">${ARXIV_DOI}</a></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="submission-history">
+      <h2>Submission history</h2>
+      <p>From: Alice [view email]</p>
+      <p>[v1] Thu, 1 Dec 2026 08:00:00 UTC (1,024 KB)</p>
+    </div>
+  </div>
+</div>
+<footer class="arxiv-footer"><p>About arXiv · 示例页脚</p></footer>`,
+    'lang="en"',
+  );
+}
+
 /* ------------------------------------------------------------------ */
 /* Nature 论文页                                                       */
 /* ------------------------------------------------------------------ */
@@ -202,7 +258,16 @@ export const NATURE_DOI = '10.1038/s41586-026-00001-0';
 export const NATURE_FIGURE =
   'https://media.springernature.com/full/springer-static/image/art%3Aexample/fig1.png';
 
-export function buildNaturePage(): string {
+export function buildNaturePage(options: { omitAuthorLinks?: boolean; omitTime?: boolean } = {}): string {
+  const authorList = options.omitAuthorLinks
+    ? ''
+    : `<ul class="c-article-author-list">
+      <li class="c-article-author-list__item"><a data-test="author-name" href="/alice">Alice</a></li>
+      <li class="c-article-author-list__item"><a data-test="author-name" href="/bob">Bob</a></li>
+    </ul>`;
+  const timeEl = options.omitTime
+    ? ''
+    : `<time datetime="${NATURE_PUBLISHED}T08:00:00Z">Published: 01 December 2026</time>`;
   return doc(
     `${NATURE_TITLE} | Nature`,
     `<meta name="citation_title" content="${NATURE_TITLE}">
@@ -219,12 +284,9 @@ export function buildNaturePage(): string {
 <main class="c-article-main">
   <article class="c-article">
     <h1 class="c-article-title">${NATURE_TITLE}</h1>
-    <ul class="c-article-author-list">
-      <li class="c-article-author-list__item"><a data-test="author-name" href="/alice">Alice</a></li>
-      <li class="c-article-author-list__item"><a data-test="author-name" href="/bob">Bob</a></li>
-    </ul>
+    ${authorList}
     <div class="c-article-info">
-      <time datetime="${NATURE_PUBLISHED}T08:00:00Z">Published: 01 December 2026</time>
+      ${timeEl}
       <a data-test="doi" href="https://doi.org/${NATURE_DOI}">https://doi.org/${NATURE_DOI}</a>
     </div>
     <div class="c-article-body">

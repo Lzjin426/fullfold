@@ -43,7 +43,12 @@ import {
 } from './special-fixtures';
 import { extractArticleFromLiveDocumentAsync } from '../../src/lib/article';
 import { deliverCaptureWithReport, type DeliverDeps } from '../../src/lib/captureFlow';
-import { fallbackImageUrlCandidates, refererForImage } from '../../src/lib/imageFetch';
+import {
+  enrichPayloadWithImageBytes,
+  fallbackImageUrlCandidates,
+  refererForImage,
+} from '../../src/lib/imageFetch';
+import { runInlineExtraction } from '../../src/lib/inlineExtract';
 import { partialSaveDetail, planImagesSaveResult } from '../../src/lib/partialSave';
 import { zhihuLoginRestricted, zhihuSiteAdapter } from '../../src/lib/sites/zhihu';
 import { buildSnapshotDocument } from '../../src/lib/snapshot';
@@ -165,6 +170,35 @@ describe('特殊工况：print 样式页（media=print / @media print / link）'
     expect(top).not.toMatch(/body\s*\{[^}]*width:\s*620px/);
     expect(css).toMatch(/@media print\s*\{[\s\S]*width:\s*620px/);
   });
+
+  it('注入假 matchMedia 时锁定真实浏览器分支：保留计算样式 html/body 兜底', () => {
+    const doc = loadPage(`<!doctype html><html><head>
+      <style>body{background:rgb(1, 2, 3);color:rgb(4, 5, 6);font-family:serif}</style>
+      </head><body><p>正文</p></body></html>`);
+    const without = buildSnapshotDocument(doc, 'https://example.org/matchmedia');
+    expect(snapshotCss(without.html)).not.toMatch(/html\{background-color:/);
+    const win = doc.defaultView as (Window & { matchMedia?: unknown }) | null;
+    expect(win).not.toBeNull();
+    if (!win) return;
+    const originalMatchMedia = Object.getOwnPropertyDescriptor(win, 'matchMedia');
+    Object.defineProperty(win, 'matchMedia', {
+      configurable: true,
+      value: () => ({ matches: false, media: '', addListener: () => undefined, removeListener: () => undefined }),
+    });
+    try {
+      const withFake = buildSnapshotDocument(doc, 'https://example.org/matchmedia');
+      const css = snapshotCss(withFake.html);
+      expect(css).toMatch(/html\{background-color:/);
+      expect(css).toMatch(/body\{background-color:rgb\(1, 2, 3\)/);
+      expect(css).toMatch(/body\{[^}]*color:rgb\(4, 5, 6\)/);
+    } finally {
+      if (originalMatchMedia) {
+        Object.defineProperty(win, 'matchMedia', originalMatchMedia);
+      } else {
+        delete (win as { matchMedia?: unknown }).matchMedia;
+      }
+    }
+  });
 });
 
 describe('特殊工况：长表格 + 多图轮播', () => {
@@ -221,6 +255,17 @@ describe('特殊工况：登录受限清晰提示', () => {
     expect(result.error).toBe(ZHIHU_LOGIN_ERROR);
     expect(doc.querySelectorAll('img').length).toBeGreaterThan(0);
     expect('snapshotHtml' in result).toBe(false);
+
+    // 页内一键按钮路径也走同一登录墙明确提示，而不是泛化空文文案。
+    const inline = await runInlineExtraction(doc, window, {
+      site: 'zhihu',
+      kind: 'zhihu-article',
+      selector: '.signFlowModal',
+      pageUrl: SPECIAL_URLS.zhihuLogin,
+      pageTitle: '示例问题标题 - 知乎',
+    });
+    expect(inline.ok).toBe(false);
+    if (!inline.ok) expect(inline.error).toBe(ZHIHU_LOGIN_ERROR);
   });
 });
 
@@ -291,5 +336,86 @@ describe('特殊工况：防盗链图片与部分失败反馈', () => {
     expect(announced).toHaveLength(1);
     expect(announced[0]).toMatchObject({ ok: true, tabId: 42 });
     expect(announced[0].message).toBe('已保存文章：新增 2，失败 1。');
+  });
+
+  it('本地 mock fetch 403 贯通：真实抓取 2 成功 1 失败 → 部分失败报告 → 可重试明细', async () => {
+    const article = expectArticle(
+      await extractSpecial(buildWechatHotlinkPage(), SPECIAL_URLS.wechatHotlink),
+    );
+    const payload = buildPayload(article, SPECIAL_URLS.wechatHotlink, HOTLINK_PAGE_TITLE);
+    const fetchCalls: string[] = [];
+    const pngBytes = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+    ]);
+    const mockFetch = (async (input: RequestInfo | URL) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      fetchCalls.push(url);
+      if (url.includes('hotlink-three')) return new Response('', { status: 403 });
+      return new Response(pngBytes, {
+        status: 200,
+        headers: { 'content-type': 'image/png' },
+      });
+    }) as typeof fetch;
+
+    const enriched = await enrichPayloadWithImageBytes(
+      payload,
+      SPECIAL_URLS.wechatHotlink,
+      undefined,
+      { fetch: mockFetch },
+    );
+    // payload 图集 = 封面图 + 3 张正文图；只有第 3 张正文图被本地 mock 403。
+    const inlineOffset = payload.images.findIndex((image) => image.url === HOTLINK_IMAGES[0]);
+    expect(inlineOffset).toBeGreaterThanOrEqual(0);
+    expect(enriched.total).toBe(payload.images.length);
+    expect(enriched.localized).toBe(payload.images.length - 1);
+    expect(enriched.failed).toEqual([{ url: HOTLINK_IMAGES[2], reason: 'http_403' }]);
+    expect(fetchCalls).toEqual(
+      expect.arrayContaining([HOTLINK_IMAGES[0], HOTLINK_IMAGES[1], HOTLINK_IMAGES[2], `${HOTLINK_IMAGES[2]}&tp=webp`]),
+    );
+    expect(enriched.payload.images[inlineOffset]?.data_base64).toMatch(/^data:image\/png;base64,/);
+    expect(enriched.payload.images[inlineOffset + 1]?.data_base64).toMatch(/^data:image\/png;base64,/);
+    expect(enriched.payload.images[inlineOffset + 2]?.data_base64).toBeUndefined();
+
+    const report: CaptureReport = {
+      accepted: 2,
+      duplicates: 0,
+      failed: enriched.failed,
+      items: ['wechat-item-1'],
+    };
+    const attempted = article.inlineImages.map((url) => ({
+      url,
+      alt: '',
+      caption: '',
+      width: 720,
+      height: 360,
+    }));
+    const plan = planImagesSaveResult(attempted, report);
+    expect(plan.kind).toBe('partial');
+    expect(plan.failedCount).toBe(1);
+    expect(plan.unsavedCount).toBe(1);
+    expect(plan.retryable).toBe(true);
+    expect(plan.retryImages.map((image) => image.url)).toEqual([HOTLINK_IMAGES[2]]);
+    expect(plan.reason).toBe('原网页拒绝了这次图片访问（可能需要登录或稍后再试）');
+
+    const announced: Array<{ message: string; ok: boolean; tabId: number | null }> = [];
+    const deps: DeliverDeps = {
+      loadToken: async () => 'token-1',
+      probeBridge: async () => ({ ok: true, port: 47800 }),
+      sendCapture: async () => ({ ok: true, report }),
+      enqueueOffline: vi.fn(async () => 1),
+      afterQueue: async () => undefined,
+      clearToken: async () => undefined,
+      checkLimits: () => null,
+      announce: async (_notice, message, ok, tabId) => {
+        announced.push({ message, ok, tabId });
+      },
+    };
+    const delivered = await deliverCaptureWithReport(enriched.payload, '已保存文章', 7, deps);
+    expect(delivered.outcome).toBe('saved');
+    expect(delivered.report?.failed).toEqual(enriched.failed);
+    expect(announced[0]?.message).toBe('已保存文章：新增 2，失败 1。');
+    // 说明：弹窗部分失败卡片的“稍后/重试”可关闭交互由既有 popup.test.ts 覆盖，
+    // 本用例锁定离线抓取 → 403 部分失败报告 → 可重试明细与保存文案的完整数据链路。
   });
 });

@@ -14,10 +14,6 @@ import {
   markdownImageTargets,
 } from './helpers';
 import {
-  GITHUB_AUTHOR,
-  GITHUB_IMAGE,
-  GITHUB_PUBLISHED,
-  GITHUB_TITLE,
   MDN_IMAGE,
   MDN_PUBLISHED,
   MDN_TITLE,
@@ -34,12 +30,17 @@ import {
   TWENTYFIRST_PREVIEW,
   TWENTYFIRST_PUBLISHED,
   TWENTYFIRST_TITLE,
-  buildGithubPage,
   buildMdnPage,
   buildMediumPage,
   buildSubstackPage,
   buildTwentyFirstPage,
 } from './public-publishing-fixtures';
+import {
+  GITHUB_README_IMAGE,
+  MULTISITE2_URLS,
+  buildGithubIssuePage,
+  buildGithubRepoPage,
+} from './multisite2-fixtures';
 import { extractArticleFromLiveDocumentAsync } from '../../src/lib/article';
 
 async function extractPublishing(html: string, url: string) {
@@ -51,36 +52,73 @@ function snapshotOf(html: string): Document {
   return new DOMParser().parseFromString(html, 'text/html');
 }
 
-describe('技术站：GitHub README', () => {
-  it('标题/作者/日期/代码缩进/表格/引用/图片齐全，站点导航、侧栏与页脚隔离', async () => {
-    const article = expectArticle(await extractPublishing(buildGithubPage(), PUBLISHING_URLS.github));
-    expect(article.title).toBe(GITHUB_TITLE);
-    expect(article.author).toBe(GITHUB_AUTHOR);
-    expect(article.published_at).toBe(GITHUB_PUBLISHED);
-    expect(article.markdown).toContain('这是一个用于离线样本校验的合成仓库说明。');
-    expect(article.markdown).toContain('要点一：保留 README 标题');
-    expect(article.markdown).toContain('export function add(a: number, b: number) {\n  return a + b;\n}');
-    expect(article.markdown).toContain('npm test');
-    expect(article.markdown).toContain('运行测试');
-    expect(article.markdown).toContain('引用说明：README 里的引用块应保留。');
-    expect(article.markdown).toContain(GITHUB_IMAGE);
+describe('技术站：GitHub 仓库 README（复用 main githubSiteAdapter 与真实页结构）', () => {
+  it('标题/作者/Topics/Star/语言与 README 代码/表格/引用/图片完整，导航、侧栏与页脚隔离', async () => {
+    const article = expectArticle(
+      await extractPublishing(buildGithubRepoPage(), MULTISITE2_URLS.githubRepo),
+    );
+    expect(article.title).toBe('fullfold-demo');
+    expect(article.author).toBe('alice');
+    expect(article.published_at).toBeNull();
+    expect(article.sourceUrl).toBe(MULTISITE2_URLS.githubRepo);
+    expect(article.excerpt ?? '').toContain('本地优先的示例剪藏工具');
+    expect(article.markdown).toContain('仓库：alice/fullfold-demo');
+    expect(article.markdown).toContain('Topics：clipper, rust');
+    expect(article.markdown).toContain('Stars：12.3k');
+    expect(article.markdown).toContain('语言：TypeScript');
+    expect(article.markdown).toContain('本地优先的示例剪藏工具');
+    expect(article.markdown).toContain('## 安装');
+    expect(article.markdown).toContain('```shell');
+    expect(article.markdown).toContain('npm install fullfold-demo');
+    expect(article.markdown).toContain('```ts');
+    expect(article.markdown).toContain('const app = createApp({ local: true });');
+    expect(article.markdown).toContain('console.log(app);');
+    expect(article.markdown).toContain('- 本地优先');
+    expect(article.markdown).toContain('> 不联网也能用。');
+    expect(article.markdown).toContain(GITHUB_README_IMAGE);
     expectAbsent(article.markdown, [
-      'Pull requests',
-      'Issues',
-      'About',
-      'Stars 12',
-      'GitHub footer',
+      '顶部导航',
+      '侧栏推荐内容',
+      'Report repository',
+      '相关推荐仓库',
+      '页脚杂讯',
+      '复制代码',
     ]);
-    expect(article.inlineImages).toEqual([GITHUB_IMAGE]);
-    expect(article.sourceUrl).toBe(PUBLISHING_URLS.github);
+    expect(article.inlineImages).toContain(GITHUB_README_IMAGE);
+    expect(article.inlineImages).not.toContain('https://github.com/social-card.png');
     const snapshot = article.snapshotHtml ?? '';
-    expect(snapshot).toContain(GITHUB_TITLE);
-    const body = snapshotOf(snapshot).body;
-    expect(body.querySelector('.AppHeader')).toBeNull();
-    expect(body.querySelector('.Layout-sidebar')).toBeNull();
-    expect(body.querySelector('.footer')).toBeNull();
-    expectAbsent(body.textContent ?? '', ['Pull requests', 'Stars 12']);
+    expect(snapshot).toContain('fullfold-demo');
+    expect(snapshot).toContain(GITHUB_README_IMAGE);
+    expectAbsent(snapshot, ['顶部导航', '侧栏推荐内容', '相关推荐仓库', '页脚杂讯']);
     expectImagesListed(snapshot, article.inlineImages);
+  });
+
+  it('GitHub Issue 页：主帖与评论按楼层保留，不串楼且隔离侧栏/页脚/发布操作（main 真实结构）', async () => {
+    const article = expectArticle(
+      await extractPublishing(buildGithubIssuePage(), MULTISITE2_URLS.githubIssue),
+    );
+    expect(article.title).toBe('示例 Issue：离线快照丢失代码高亮');
+    expect(article.sourceUrl).toBe(MULTISITE2_URLS.githubIssue);
+    expect(article.markdown).toContain('主帖第一段：复现步骤。');
+    expect(article.markdown).toContain('```bash');
+    expect(article.markdown).toContain('fullfold-cli export --format md');
+    expect(article.markdown).toContain('评论一：我这边也复现了');
+    expect(article.markdown).toContain('评论二：修复已在 PR #43 合并。');
+    expect(article.author).toBe('alice');
+    expect(article.published_at).toBe('2026-12-01');
+    expectAbsent(article.markdown, [
+      '顶部导航',
+      '侧栏指派信息',
+      '相关推荐 Issue 噪声',
+      '页脚噪声',
+      '评论编辑器占位',
+      'New issue',
+      'Subscribe',
+    ]);
+    const snapshot = article.snapshotHtml ?? '';
+    expect(snapshot).toContain('主帖第一段：复现步骤。');
+    expect(snapshot).toContain('评论二：修复已在 PR #43 合并。');
+    expectAbsent(snapshot, ['顶部导航', '侧栏指派信息', '页脚噪声']);
   });
 });
 

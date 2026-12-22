@@ -2470,26 +2470,154 @@
     },
     "siteNlrLabel": {
         "message": "国家数据开放平台",
-        "description": "Site adapter labels / Zhihu login wall"
+        "description": "Site adapter label for data.nlr.gov submissions"
     },
     "siteWikipediaLabel": {
         "message": "维基百科",
-        "description": "Site adapter labels / Zhihu login wall"
+        "description": "Site adapter label for Wikipedia articles"
     },
     "siteMdnLabel": {
         "message": "MDN",
-        "description": "Site adapter labels / Zhihu login wall"
+        "description": "Site adapter label for MDN Web Docs"
     },
     "siteMediumLabel": {
         "message": "Medium",
-        "description": "Site adapter labels / Zhihu login wall"
+        "description": "Site adapter label for Medium stories"
     },
     "zhihuLoginProbeHint": {
         "message": "还没读取到知乎正文，请先登录并等待页面加载完成后再剪藏。",
-        "description": "Site adapter labels / Zhihu login wall"
+        "description": "Zhihu probe hint when a login wall blocks the page"
     },
     "zhihuLoginRestrictedError": {
         "message": "请先登录知乎并打开具体问题或回答后再剪藏。",
-        "description": "Site adapter labels / Zhihu login wall"
+        "description": "Zhihu extraction error when a login wall blocks content"
+    },
+    "ms2_01": {
+        "message": "剪藏仓库到 Fullfold",
+        "description": "Multisite batch 5"
+    },
+    "ms2_02": {
+        "message": "剪藏 Issue 到 Fullfold",
+        "description": "Multisite batch 5"
+    },
+    "ms2_03": {
+        "message": "剪藏视频到 Fullfold",
+        "description": "Multisite batch 5"
+    },
+    "ms2_04": {
+        "message": "剪藏公众号文章到 Fullfold",
+        "description": "Multisite batch 5"
+    },
+    "ms2_05": {
+        "message": "剪藏知乎内容到 Fullfold",
+        "description": "Multisite batch 5"
+    },
+    "ms2_06": {
+        "message": "剪藏",
+        "description": "Multisite batch 5"
+    },
+    "ms2_07": {
+        "message": "已保存原图到 Fullfold",
+        "description": "Multisite batch 5"
+    },
+    "ms2_08": {
+        "message": "已保存视频到 Fullfold",
+        "description": "Multisite batch 5"
+    },
+    "ms2_09": {
+        "message": "没有找到可保存的 Pinterest 图片，请重试。",
+        "description": "Multisite batch 5"
+    },
+    "ms2_10": {
+        "message": "当前页面不是 B 站视频页。",
+        "description": "Multisite batch 5"
+    },
+    "ms2_11": {
+        "message": "不是可识别的 GitHub 仓库或 Issue 页面。",
+        "description": "Multisite batch 5"
+    },
+    "ms2_12": {
+        "message": "没能读取到 GitHub 仓库内容，请等页面加载完成后再试。",
+        "description": "Multisite batch 5"
+    },
+    "ms2_13": {
+        "message": "没能读取到 GitHub Issue 内容，请等页面加载完成后再试。",
+        "description": "Multisite batch 5"
+    },
+    "ms2_14": {
+        "message": "已识别：GitHub 仓库",
+        "description": "Multisite batch 5"
+    },
+    "ms2_15": {
+        "message": "已识别：GitHub PR",
+        "description": "Multisite batch 5"
+    },
+    "ms2_16": {
+        "message": "已识别：GitHub Issue",
+        "description": "Multisite batch 5"
+    },
+    "ms2_17": {
+        "message": "仓库元信息、Topics 与 README（保留代码块语言）或 Issue 主帖与评论干净保存。",
+        "description": "Multisite batch 5"
+    },
+    "ms2_18": {
+        "message": "[fullfold] GitHub 快照生成失败，仅保留纯净阅读：{0}",
+        "description": "Multisite batch 5"
+    },
+    "ms2_19": {
+        "message": "已保存 GitHub 页面",
+        "description": "Multisite batch 5"
+    },
+    "ms2_20": {
+        "message": "已保存 Pinterest 图片",
+        "description": "Multisite batch 5"
+    },
+    "ms2_21": {
+        "message": "已保存 B 站视频",
+        "description": "Multisite batch 5"
+    },
+    "ms2_22": {
+        "message": "GitHub 仓库与 Issue",
+        "description": "Multisite batch 5"
+    },
+    "ms2_23": {
+        "message": "在 GitHub 仓库与 Issue 页面显示一键剪藏按钮",
+        "description": "Multisite batch 5"
+    },
+    "ms2_24": {
+        "message": "Pinterest 单图",
+        "description": "Multisite batch 5"
+    },
+    "ms2_25": {
+        "message": "在 Pinterest 单图卡片与详情页显示一键收图按钮",
+        "description": "Multisite batch 5"
+    },
+    "ms2_26": {
+        "message": "在哔哩哔哩视频页显示一键剪藏按钮",
+        "description": "Multisite batch 5"
+    },
+    "ms2_27": {
+        "message": "在微信公众号文章页显示一键剪藏按钮",
+        "description": "Multisite batch 5"
+    },
+    "ms2_28": {
+        "message": "知乎专栏与回答",
+        "description": "Multisite batch 5"
+    },
+    "ms2_29": {
+        "message": "在知乎专栏与回答页显示一键剪藏按钮",
+        "description": "Multisite batch 5"
+    },
+    "ms2_100": {
+        "message": "[在 GitHub 查看仓库]({0})",
+        "description": "Multisite batch 5"
+    },
+    "ms2_101": {
+        "message": "[在 GitHub 查看讨论]({0})",
+        "description": "Multisite batch 5"
+    },
+    "ms2_102": {
+        "message": "[在 Pinterest 查看原图]({0})",
+        "description": "Multisite batch 5"
     }
 }

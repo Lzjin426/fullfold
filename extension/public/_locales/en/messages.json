@@ -2470,26 +2470,154 @@
     },
     "siteNlrLabel": {
         "message": "National Open Data Platform",
-        "description": "Site adapter labels / Zhihu login wall"
+        "description": "Site adapter label for data.nlr.gov submissions"
     },
     "siteWikipediaLabel": {
         "message": "Wikipedia",
-        "description": "Site adapter labels / Zhihu login wall"
+        "description": "Site adapter label for Wikipedia articles"
     },
     "siteMdnLabel": {
         "message": "MDN",
-        "description": "Site adapter labels / Zhihu login wall"
+        "description": "Site adapter label for MDN Web Docs"
     },
     "siteMediumLabel": {
         "message": "Medium",
-        "description": "Site adapter labels / Zhihu login wall"
+        "description": "Site adapter label for Medium stories"
     },
     "zhihuLoginProbeHint": {
         "message": "Haven't read the Zhihu content yet. Sign in and wait for the page to load before clipping.",
-        "description": "Site adapter labels / Zhihu login wall"
+        "description": "Zhihu probe hint when a login wall blocks the page"
     },
     "zhihuLoginRestrictedError": {
         "message": "Sign in to Zhihu and open a specific question or answer before clipping.",
-        "description": "Site adapter labels / Zhihu login wall"
+        "description": "Zhihu extraction error when a login wall blocks content"
+    },
+    "ms2_01": {
+        "message": "Clip repository to Fullfold",
+        "description": "Multisite batch 5"
+    },
+    "ms2_02": {
+        "message": "Clip issue to Fullfold",
+        "description": "Multisite batch 5"
+    },
+    "ms2_03": {
+        "message": "Clip video to Fullfold",
+        "description": "Multisite batch 5"
+    },
+    "ms2_04": {
+        "message": "Clip WeChat article to Fullfold",
+        "description": "Multisite batch 5"
+    },
+    "ms2_05": {
+        "message": "Clip Zhihu content to Fullfold",
+        "description": "Multisite batch 5"
+    },
+    "ms2_06": {
+        "message": "Clip",
+        "description": "Multisite batch 5"
+    },
+    "ms2_07": {
+        "message": "Original image saved to Fullfold",
+        "description": "Multisite batch 5"
+    },
+    "ms2_08": {
+        "message": "Video saved to Fullfold",
+        "description": "Multisite batch 5"
+    },
+    "ms2_09": {
+        "message": "No Pinterest image found to save. Please try again.",
+        "description": "Multisite batch 5"
+    },
+    "ms2_10": {
+        "message": "This page is not a Bilibili video page.",
+        "description": "Multisite batch 5"
+    },
+    "ms2_11": {
+        "message": "Not a recognized GitHub repository or issue page.",
+        "description": "Multisite batch 5"
+    },
+    "ms2_12": {
+        "message": "Could not read the GitHub repository. Wait for the page to finish loading and try again.",
+        "description": "Multisite batch 5"
+    },
+    "ms2_13": {
+        "message": "Could not read the GitHub issue. Wait for the page to finish loading and try again.",
+        "description": "Multisite batch 5"
+    },
+    "ms2_14": {
+        "message": "Detected: GitHub repository",
+        "description": "Multisite batch 5"
+    },
+    "ms2_15": {
+        "message": "Detected: GitHub PR",
+        "description": "Multisite batch 5"
+    },
+    "ms2_16": {
+        "message": "Detected: GitHub issue",
+        "description": "Multisite batch 5"
+    },
+    "ms2_17": {
+        "message": "Saves repository metadata, topics and README (with code languages) or the issue body and comments cleanly.",
+        "description": "Multisite batch 5"
+    },
+    "ms2_18": {
+        "message": "[fullfold] Failed to capture GitHub snapshot, saved clean reading only: {0}",
+        "description": "Multisite batch 5"
+    },
+    "ms2_19": {
+        "message": "GitHub page saved",
+        "description": "Multisite batch 5"
+    },
+    "ms2_20": {
+        "message": "Pinterest image saved",
+        "description": "Multisite batch 5"
+    },
+    "ms2_21": {
+        "message": "Bilibili video saved",
+        "description": "Multisite batch 5"
+    },
+    "ms2_22": {
+        "message": "GitHub repositories & issues",
+        "description": "Multisite batch 5"
+    },
+    "ms2_23": {
+        "message": "Show the one-click clip button on GitHub repositories and issues",
+        "description": "Multisite batch 5"
+    },
+    "ms2_24": {
+        "message": "Pinterest single pins",
+        "description": "Multisite batch 5"
+    },
+    "ms2_25": {
+        "message": "Show the one-click save button on Pinterest pins",
+        "description": "Multisite batch 5"
+    },
+    "ms2_26": {
+        "message": "Show the one-click clip button on Bilibili video pages",
+        "description": "Multisite batch 5"
+    },
+    "ms2_27": {
+        "message": "Show the one-click clip button on WeChat article pages",
+        "description": "Multisite batch 5"
+    },
+    "ms2_28": {
+        "message": "Zhihu columns & answers",
+        "description": "Multisite batch 5"
+    },
+    "ms2_29": {
+        "message": "Show the one-click clip button on Zhihu columns and answers",
+        "description": "Multisite batch 5"
+    },
+    "ms2_100": {
+        "message": "[View repository on GitHub]({0})",
+        "description": "Multisite batch 5"
+    },
+    "ms2_101": {
+        "message": "[View discussion on GitHub]({0})",
+        "description": "Multisite batch 5"
+    },
+    "ms2_102": {
+        "message": "[View original on Pinterest]({0})",
+        "description": "Multisite batch 5"
     }
 }

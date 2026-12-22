@@ -205,33 +205,39 @@
       ]
     },
     {
-      "id": "substack-post",
+      "id": "substack-home-smoke",
       "platform": "substack",
       "url": "https://on.substack.com/",
+      "smokeOnly": true,
+      "adapterCoverage": false,
       "check": [
-        "公开 Substack 通讯页面（单篇 /p/ 样本待授权后登记）",
-        "正文/图/代码/引用/表格",
-        "订阅组件/评论/页脚隔离"
+        "smoke-only：仅站点首页可达性冒烟，不覆盖 Substack 单篇 /p/ 适配器",
+        "文章正文/图/代码/引用/表格由 public-substack-post 离线样本覆盖",
+        "公开单篇 /p/ URL 待授权后替换此条并恢复适配器核对"
       ]
     },
     {
-      "id": "medium-story",
+      "id": "medium-about-smoke",
       "platform": "medium",
       "url": "https://medium.com/about",
+      "smokeOnly": true,
+      "adapterCoverage": false,
       "check": [
-        "公开 Medium 页面（单篇 /@author/slug 样本待授权后登记）",
-        "富文本/图/代码/表格",
-        "分享/相关推荐/站点头隔离"
+        "smoke-only：仅 Medium About 页可达性冒烟，不覆盖 Medium 文章适配器",
+        "文章富文本/图/代码/表格由 public-medium-story 离线样本覆盖",
+        "公开单篇 /@author/slug URL 待授权后替换此条并恢复适配器核对"
       ]
     },
     {
-      "id": "21st-component",
+      "id": "21st-home-smoke",
       "platform": "twentyfirst",
       "url": "https://21st.dev/",
+      "smokeOnly": true,
+      "adapterCoverage": false,
       "check": [
-        "公开 21st.dev 页面（组件详情样本待授权后登记）",
-        "描述/关键词/预览/代码/安装命令",
-        "站点侧栏/相关推荐/头像噪音隔离"
+        "smoke-only：仅 21st.dev 首页可达性冒烟，不覆盖组件详情适配器",
+        "组件描述/关键词/预览/代码/安装命令由 public-21st-component 离线样本覆盖",
+        "公开 /community/components/<author>/<slug> URL 待授权后替换此条并恢复适配器核对"
       ]
     }
   ],

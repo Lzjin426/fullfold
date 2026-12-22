@@ -447,6 +447,10 @@ export interface ZhihuContent {
   /** 问题描述（.QuestionRichText）。 */
   detail: Element | null;
   answers: ZhihuAnswerBlock[];
+  /** 问题 / 专栏话题标签（页面上可见的 Tag 文本）。 */
+  topics: string[];
+  /** 专栏名（专栏页或回答所属专栏）。 */
+  columnName: string | null;
 }
 
 function zhihuAvatarUrl(scope: Element | null, base: string): string | null {
@@ -497,6 +501,45 @@ function answerRichTextCandidates(doc: Document): Element[] {
   );
 }
 
+/** 话题标签：只读问题/专栏头部的话题区，避免把推荐流里的标签一起收进来。 */
+export function zhihuTopics(doc: Document): string[] {
+  const out: string[] = [];
+  const scopes = Array.from(
+    doc.querySelectorAll('.Post-Topics, .QuestionHeader-topics, .QuestionTopic, .TopicList'),
+  );
+  for (const scope of scopes) {
+    for (const el of Array.from(
+      scope.querySelectorAll('.Tag-content, .Tag, a[href*="/topic/"]'),
+    )) {
+      const value = textOf(el).replace(/^#/, '').trim();
+      if (value && !out.includes(value)) out.push(value);
+    }
+  }
+  return out;
+}
+
+/** 专栏名：只认主栏专栏头部/专栏信息区，排除侧栏与推荐流，缺失返回 null。 */
+export function zhihuColumnName(doc: Document, scope?: Element | null): string | null {
+  const mainScope = doc.querySelector('.Post-Header, .Post-Main, .QuestionHeader, main');
+  for (const root of [scope ?? null, mainScope].filter(Boolean) as Element[]) {
+    for (const selector of [
+      '.ColumnInfo-title',
+      '.Post-ColumnInfo .ColumnInfo-title',
+      '.ColumnHeader-title',
+      '.Post-Header .ColumnInfo-title',
+    ]) {
+      for (const el of Array.from(root.querySelectorAll(selector))) {
+        if (el.closest('.Recommendations, .Recommendation, .Question-sideColumn, .GlobalSideBar, aside')) {
+          continue;
+        }
+        const value = textOf(el);
+        if (value) return value;
+      }
+    }
+  }
+  return null;
+}
+
 /** 解析问题页 / 回答页 / 专栏正文模型；找不到正文或单条回答无法确认身份返回 null。 */
 export function parseZhihuContent(doc: Document, pageUrl: string): ZhihuContent | null {
   const kind = zhihuPageKind(pageUrl);
@@ -526,6 +569,8 @@ export function parseZhihuContent(doc: Document, pageUrl: string): ZhihuContent 
       publishedAt,
       detail: null,
       answers: [{ author, authorAvatarUrl, publishedAt, content }],
+      topics: zhihuTopics(doc),
+      columnName: zhihuColumnName(doc),
     };
   }
 
@@ -611,6 +656,52 @@ export function parseZhihuContent(doc: Document, pageUrl: string): ZhihuContent 
     publishedAt: answers[0]?.publishedAt ?? null,
     detail: doc.querySelector('.QuestionRichText .RichText, .QuestionRichText'),
     answers,
+    topics: zhihuTopics(doc),
+    columnName: zhihuColumnName(doc),
+  };
+}
+
+/**
+ * 页内一键按钮定向解析：回答页只取被点击的那条回答（含问题标题/描述/话题），
+ * 专栏页复用整篇专栏解析；绝不把相邻回答或推荐流混进来。
+ */
+export function parseZhihuInlineContent(
+  doc: Document,
+  pageUrl: string,
+  target: Element | null,
+): ZhihuContent | null {
+  const kind = zhihuPageKind(pageUrl);
+  if (!kind) return null;
+  if (kind === 'column') return parseZhihuContent(doc, pageUrl);
+  const container =
+    (target?.closest('.AnswerItem, [itemid]') as Element | null) ?? target;
+  if (!container) return null;
+  const content = container.matches('.RichText')
+    ? container
+    : container.querySelector('.RichText');
+  if (!content) return null;
+  if (
+    content.closest(
+      '.QuestionRichText, .Comments-container, .Comment, .Recommendations, .Recommendation, .Pc-feedAd',
+    )
+  ) {
+    return null;
+  }
+  const base = doc.baseURI || pageUrl;
+  const author = textOf(container.querySelector('.AuthorInfo-name')) || null;
+  const authorAvatarUrl = zhihuAvatarUrl(container.querySelector('.AuthorInfo') ?? container, base);
+  const publishedAt = zhihuDate(textOf(container.querySelector('.ContentItem-time')));
+  const title = zhihuTitle(doc, t('知乎'));
+  return {
+    kind: kind === 'question' ? 'question' : 'answer',
+    title: title || t('知乎'),
+    author,
+    authorAvatarUrl,
+    publishedAt,
+    detail: doc.querySelector('.QuestionRichText .RichText, .QuestionRichText'),
+    answers: [{ author, authorAvatarUrl, publishedAt, content }],
+    topics: zhihuTopics(doc),
+    columnName: zhihuColumnName(doc, container),
   };
 }
 
@@ -725,7 +816,15 @@ function plainMarkdown(content: ZhihuContent): string {
   return parts.join('\n').trim();
 }
 
-function renderZhihuArticle(
+function zhihuMetaMarkdown(content: ZhihuContent): string {
+  const lines: string[] = [];
+  if (content.author) lines.push(`> 作者：${content.author}`);
+  if (content.columnName) lines.push(`> 专栏：${content.columnName}`);
+  if (content.topics.length > 0) lines.push(`> 话题：${content.topics.join('、')}`);
+  return lines.join('\n');
+}
+
+export function renderZhihuArticle(
   doc: Document,
   pageUrl: string,
   content: ZhihuContent,
@@ -734,6 +833,8 @@ function renderZhihuArticle(
   const built = defuddleContent(doc, base, content);
   let markdown = built.markdown;
   if (!markdown) markdown = plainMarkdown(content);
+  const meta = zhihuMetaMarkdown(content);
+  if (meta) markdown = [meta, markdown].filter(Boolean).join('\n\n');
   const text = markdown.replace(/!\[[^\]]*\]\([^)]*\)/g, ' ').replace(/[#>*_`]/g, ' ').replace(/\s+/g, ' ').trim();
   const publishedAt =
     content.kind === 'column' ? content.publishedAt : content.answers[0]?.publishedAt ?? null;
