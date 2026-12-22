@@ -501,6 +501,16 @@ mod transport {
         configured_agent(&super::proxy_config(), connect, read, redirects)
     }
 
+    /// 强制直连的 Agent（忽略进程级/系统代理）：回环地址与本地 mock 专用，
+    /// 避免本机系统代理把 `127.0.0.1` 流量劫持到外部代理端口。
+    pub fn direct_agent_with_timeouts(
+        connect: Duration,
+        read: Duration,
+        redirects: u32,
+    ) -> ureq::Agent {
+        configured_agent(&super::ProxyConfig::direct(), connect, read, redirects)
+    }
+
     fn configured_agent(config: &super::ProxyConfig, connect: Duration, read: Duration, redirects: u32) -> ureq::Agent {
         let resolved = super::resolve(config);
         let mut builder = ureq::AgentBuilder::new()
@@ -538,8 +548,8 @@ mod transport {
 
 #[cfg(not(target_family = "wasm"))]
 pub use transport::{
-    agent, agent_with_redirects, agent_with_timeouts, probe_config, probe_connectivity, ytdlp_proxy,
-    CONNECT_TIMEOUT, READ_TIMEOUT,
+    agent, agent_with_redirects, agent_with_timeouts, direct_agent_with_timeouts, probe_config,
+    probe_connectivity, ytdlp_proxy, CONNECT_TIMEOUT, READ_TIMEOUT,
 };
 
 #[cfg(test)]

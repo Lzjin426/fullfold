@@ -740,7 +740,7 @@ mod client;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use client::default_feedback_api;
 #[cfg(all(test, not(target_family = "wasm")))]
-pub(crate) use client::{FeedbackClient, build_multipart_body};
+pub(crate) use client::{FeedbackClient, build_multipart_body, is_loopback_base};
 
 #[cfg(test)]
 #[path = "../../tests/unit/feedback_tests.rs"]

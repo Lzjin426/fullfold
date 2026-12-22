@@ -22,6 +22,15 @@ fn signal_cleanup_handler_uses_only_signal_safe_operations() {
     assert!(source.contains("sys::SIGINT"));
     assert!(source.contains("clear_sentinel_path"));
     assert!(source.contains("set_sentinel_path"));
+    // macOS 等 Apple Unix 必须用 sigaction + SA_NODEFER 安装处理器，避免
+    // 处理器内重发 SIGTERM 仍被阻塞而延迟投递，控制流走到 exit(97)。
+    assert!(source.contains("target_vendor = \"apple\""));
+    assert!(source.contains("SA_NODEFER"));
+    assert!(source.contains("const SA_NODEFER: c_int = 0x0010;"));
+    assert!(source.contains("fn sigaction(sig: c_int, act: *const SigAction"));
+    assert!(source.contains("sa_sigaction: SigHandler"));
+    assert!(source.contains("sa_mask: SigSet"));
+    assert!(source.contains("sa_flags: c_int"));
 }
 
 #[cfg(not(all(unix, not(target_family = "wasm"))))]

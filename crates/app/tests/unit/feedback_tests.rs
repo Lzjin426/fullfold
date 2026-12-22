@@ -378,13 +378,20 @@ impl MockServer {
                 let stream = loop {
                     match listener.accept() {
                         Ok((stream, _)) => break stream,
-                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        // EINTR 等被中断的 accept 直接重试；其它瞬时错误（如
+                        // ECONNABORTED）也继续等，直到 deadline 才退出，避免并行
+                        // 测试下 mock 线程提前退出导致客户端映射成 Network。
+                        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
+                            if Instant::now() >= deadline {
+                                return;
+                            }
+                        }
+                        Err(_) => {
                             if Instant::now() >= deadline {
                                 return;
                             }
                             std::thread::sleep(Duration::from_millis(5));
                         }
-                        Err(_) => return,
                     }
                 };
                 handle_connection(stream, &response, &recorded);
@@ -455,6 +462,32 @@ fn handle_connection(
     let _ = stream.write_all(header.as_bytes());
     let _ = stream.write_all(&response.body);
     let _ = stream.flush();
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn loopback_base_detection_covers_loopback_forms_and_rejects_remote_hosts() {
+    for base in [
+        "http://127.0.0.1:4321",
+        "http://localhost:9000",
+        "https://localhost",
+        "http://[::1]:8080",
+        "http://user@127.0.0.1:80",
+    ] {
+        assert!(is_loopback_base(base), "{base} 应识别为回环地址");
+    }
+    for base in [
+        "https://feedback-api.fullfold.xyz",
+        "http://example.com",
+        "http://127.0.0.1.evil.example:80",
+        "http://localhost.example.com",
+        "not-a-url",
+    ] {
+        assert!(!is_loopback_base(base), "{base} 不应识别为回环地址");
+    }
+    let source = include_str!("../../src/feedback/client.rs");
+    assert!(source.contains("direct_agent_with_timeouts"));
+    assert!(source.contains("is_loopback_base(&base)"));
 }
 
 #[cfg(not(target_family = "wasm"))]
