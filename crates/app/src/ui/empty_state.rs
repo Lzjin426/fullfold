@@ -191,7 +191,12 @@ impl EmptyStateSpec {
             EmptyScene::TrashEmpty => (
                 EmptyGlyph::Trash,
                 crate::i18n::t("回收站是空的").to_string(),
-                crate::i18n::t("移入回收站的图片会显示在这里。").to_string(),
+                crate::i18n::t(if ctx.space == AppSpace::Clips {
+                    "移入回收站的剪藏会显示在这里。"
+                } else {
+                    "移入回收站的图片会显示在这里。"
+                })
+                .to_string(),
                 None,
                 None,
                 false,
@@ -290,6 +295,98 @@ impl EmptyStateSpec {
     }
 }
 
+// ---------- 共享整页空状态几何 ----------
+
+/// 整页空状态共享几何：中栏列表与阅读区占位共用同一套尺寸与基线，
+/// 避免双栏空态因图示底框或上移量不同而上下错位。
+pub(crate) const PAGE_EMPTY_GLYPH_BOX: f32 = 44.0;
+pub(crate) const PAGE_EMPTY_GLYPH_GAP: f32 = 14.0;
+pub(crate) const PAGE_EMPTY_TITLE_SIZE: f32 = 15.0;
+pub(crate) const PAGE_EMPTY_DESC_SIZE: f32 = 12.5;
+pub(crate) const PAGE_EMPTY_COPY_GAP: f32 = 5.0;
+pub(crate) const PAGE_EMPTY_LIFT: f32 = 44.0;
+pub(crate) const PAGE_EMPTY_BTN_GAP: f32 = 14.0;
+
+/// 空态文案区（标题 + 说明）：统一字号、行高与间距的唯一真相源。
+pub(crate) fn empty_text_block(
+    p: &Palette,
+    title: String,
+    description: String,
+    title_color: Hsla,
+    title_size: f32,
+    desc_size: f32,
+    gap: f32,
+) -> Div {
+    v_flex()
+        .items_center()
+        .gap(px(gap))
+        .min_w(px(0.))
+        .max_w(px(360.))
+        .child(
+            div()
+                .text_size(px(title_size))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(title_color)
+                .child(title),
+        )
+        .child(
+            div()
+                .text_size(px(desc_size))
+                .line_height(relative(1.45))
+                .text_color(p.text_tertiary)
+                .text_center()
+                .child(description),
+        )
+}
+
+/// 整页空状态文案区：以 Page 档位的一组共享参数调用 [`empty_text_block`]。
+pub(crate) fn empty_page_text(
+    p: &Palette,
+    title: String,
+    description: String,
+    title_color: Hsla,
+) -> Div {
+    empty_text_block(
+        p,
+        title,
+        description,
+        title_color,
+        PAGE_EMPTY_TITLE_SIZE,
+        PAGE_EMPTY_DESC_SIZE,
+        PAGE_EMPTY_COPY_GAP,
+    )
+}
+
+/// 整页空状态居中容器：铺满所在栏，以同一内容区顶边为基准居中并统一上移。
+pub(crate) fn empty_center_frame(lift: f32, inner: Div) -> Div {
+    div()
+        .absolute()
+        .inset_0()
+        .px(px(20.))
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .child(div().relative().top(px(-lift)).child(inner))
+}
+
+/// 列表空态与阅读区占位共用的整页空状态主体（图示 + 文案）。
+pub(crate) fn empty_page_body(glyph: Div, text: Div) -> Div {
+    empty_center_frame(
+        PAGE_EMPTY_LIFT,
+        v_flex()
+            .items_center()
+            .gap(px(PAGE_EMPTY_GLYPH_GAP))
+            .child(glyph)
+            .child(text),
+    )
+}
+
+/// 空态图示统一容器：柔和圆角底框 + 线性图标，列表与阅读区共用同一视觉语言。
+pub(crate) fn empty_icon_glyph(name: IconName, p: &Palette) -> Div {
+    icon_glyph(name, p, 1.0, false)
+}
+
 // ---------- 图示 ----------
 
 fn mini_cards_glyph(p: &Palette, scale: f32) -> Div {
@@ -382,8 +479,8 @@ fn icon_glyph(name: IconName, p: &Palette, scale: f32, warning: bool) -> Div {
     };
     div()
         .relative()
-        .w(px(44. * scale))
-        .h(px(44. * scale))
+        .w(px(PAGE_EMPTY_GLYPH_BOX * scale))
+        .h(px(PAGE_EMPTY_GLYPH_BOX * scale))
         .rounded(px(14. * scale))
         .bg(bg)
         .border_1()
@@ -412,17 +509,7 @@ fn glyph(spec: &EmptyStateSpec, p: &Palette) -> Div {
     };
     match spec.glyph {
         EmptyGlyph::MiniCards => mini_cards_glyph(p, scale),
-        EmptyGlyph::BookOpen => div()
-            .flex()
-            .items_center()
-            .justify_center()
-            .w(px(44. * scale))
-            .h(px(44. * scale))
-            .child(icon_el(
-                IconName::BookOpen,
-                29. * scale,
-                alpha_mul(p.text_tertiary, 0.92),
-            )),
+        EmptyGlyph::BookOpen => icon_glyph(IconName::BookOpen, p, scale, false),
         EmptyGlyph::Check => icon_glyph(IconName::CircleCheck, p, scale, false),
         EmptyGlyph::Trash => icon_glyph(IconName::Trash, p, scale, false),
         EmptyGlyph::Search => icon_glyph(IconName::Search, p, scale, false),
@@ -546,35 +633,30 @@ pub fn render_empty_state(
     cx: &mut Context<AppView>,
 ) -> Div {
     let (title_size, desc_size, glyph_gap, btn_gap) = match spec.size {
-        EmptyStateSize::Page => (15.0, 12.5, 14.0, 14.0),
+        EmptyStateSize::Page => (
+            PAGE_EMPTY_TITLE_SIZE,
+            PAGE_EMPTY_DESC_SIZE,
+            PAGE_EMPTY_GLYPH_GAP,
+            PAGE_EMPTY_BTN_GAP,
+        ),
         EmptyStateSize::Card => (13.0, 11.5, 10.0, 10.0),
         EmptyStateSize::Row => (12.5, 11.5, 8.0, 8.0),
     };
 
-    let mut text = v_flex()
-        .items_center()
-        .gap(px(5.))
-        .min_w(px(0.))
-        .max_w(px(360.))
-        .child(
-            div()
-                .text_size(px(title_size))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(if spec.scene == EmptyScene::FirstRun {
-                    p.text
-                } else {
-                    p.text_secondary
-                })
-                .child(spec.title.clone()),
-        )
-        .child(
-            div()
-                .text_size(px(desc_size))
-                .line_height(relative(1.45))
-                .text_color(p.text_tertiary)
-                .text_center()
-                .child(spec.description.clone()),
-        );
+    let title_color = if spec.scene == EmptyScene::FirstRun {
+        p.text
+    } else {
+        p.text_secondary
+    };
+    let mut text = empty_text_block(
+        p,
+        spec.title.clone(),
+        spec.description.clone(),
+        title_color,
+        title_size,
+        desc_size,
+        PAGE_EMPTY_COPY_GAP,
+    );
 
     let mut actions = h_flex().gap(px(6.)).flex_wrap().justify_center();
     if spec.primary.is_some() || spec.secondary.is_some() {
@@ -591,9 +673,9 @@ pub fn render_empty_state(
         text = text.child(actions);
     }
 
-    // 大面板：垂直居中后整体上移约 6%，落在视觉 40% 附近。
+    // 大面板：垂直居中后整体上移约 6%，落在视觉 40% 附近；与阅读区占位共用同一上移量。
     let lift = match spec.size {
-        EmptyStateSize::Page => 44.0,
+        EmptyStateSize::Page => PAGE_EMPTY_LIFT,
         EmptyStateSize::Card => 6.0,
         EmptyStateSize::Row => 0.0,
     };
@@ -610,189 +692,9 @@ pub fn render_empty_state(
             .child(text),
     };
 
-    div()
-        .absolute()
-        .inset_0()
-        .px(px(20.))
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .child(div().relative().top(px(-lift)).child(inner))
+    empty_center_frame(lift, inner)
 }
 
 #[cfg(test)]
-mod tests {
-    // 父模块 `use gpui_kit::*` 会引入 gpui 的 `test` 宏，测试模块改用显式导入。
-    use super::{classify_empty_state, EmptyContext, EmptyGlyph, EmptyScene, EmptyStateSpec};
-    use crate::{AppSpace, NavSel};
-
-    fn ctx<'a>(
-        nav: &'a NavSel,
-        total: usize,
-        search: &'a str,
-        filters: usize,
-        error: Option<&'a str>,
-    ) -> EmptyContext<'a> {
-        EmptyContext {
-            space: AppSpace::Gallery,
-            nav,
-            total_in_space: total,
-            search_text: search,
-            filter_count: filters,
-            load_error: error,
-        }
-    }
-
-    #[test]
-    fn load_error_wins_over_everything() {
-        let c = ctx(&NavSel::Inbox, 12, "cat", 2, Some("io error"));
-        assert_eq!(classify_empty_state(&c), EmptyScene::LoadError);
-    }
-
-    #[test]
-    fn filters_and_search_are_no_results() {
-        let c = ctx(&NavSel::Inbox, 12, "", 1, None);
-        assert_eq!(classify_empty_state(&c), EmptyScene::NoResults);
-        let c = ctx(&NavSel::All, 12, "  云海  ", 0, None);
-        assert_eq!(classify_empty_state(&c), EmptyScene::NoResults);
-    }
-
-    #[test]
-    fn first_run_needs_empty_library_and_no_filters() {
-        let c = ctx(&NavSel::All, 0, "", 0, None);
-        assert_eq!(classify_empty_state(&c), EmptyScene::FirstRun);
-        let c = ctx(&NavSel::Inbox, 0, "", 0, None);
-        assert_eq!(classify_empty_state(&c), EmptyScene::FirstRun);
-    }
-
-    #[test]
-    fn inbox_clear_only_when_library_has_content() {
-        let c = ctx(&NavSel::Inbox, 9, "", 0, None);
-        assert_eq!(classify_empty_state(&c), EmptyScene::InboxClear);
-    }
-
-    #[test]
-    fn inbox_clear_copy_matches_space() {
-        // 剪藏页不再写「新截图和拖进来的内容」；剪藏与图像各说各的收件内容。
-        let clips = EmptyContext {
-            space: AppSpace::Clips,
-            nav: &NavSel::Inbox,
-            total_in_space: 9,
-            search_text: "",
-            filter_count: 0,
-            load_error: None,
-        };
-        let spec = EmptyStateSpec::page(classify_empty_state(&clips), &clips);
-        assert!(spec.description.contains("剪藏的文章"), "{}", spec.description);
-        assert!(!spec.description.contains("截图"), "{}", spec.description);
-        let gallery = ctx(&NavSel::Inbox, 9, "", 0, None);
-        let spec = EmptyStateSpec::page(classify_empty_state(&gallery), &gallery);
-        assert!(spec.description.contains("导入的图片"), "{}", spec.description);
-        assert!(!spec.description.contains("截图"), "{}", spec.description);
-    }
-
-    #[test]
-    fn trash_empty_is_scoped_to_trash() {
-        let c = ctx(&NavSel::Trash, 9, "", 0, None);
-        assert_eq!(classify_empty_state(&c), EmptyScene::TrashEmpty);
-        let c = ctx(&NavSel::Trash, 0, "", 0, None);
-        assert_eq!(classify_empty_state(&c), EmptyScene::TrashEmpty);
-    }
-
-    #[test]
-    fn folder_tag_archive_get_their_own_scenes() {
-        let folder = NavSel::Folder("f1".into());
-        let tag = NavSel::Tag("灵感".into());
-        assert_eq!(
-            classify_empty_state(&ctx(&folder, 10, "", 0, None)),
-            EmptyScene::EmptyFolder
-        );
-        assert_eq!(
-            classify_empty_state(&ctx(&tag, 10, "", 0, None)),
-            EmptyScene::EmptyTag
-        );
-        assert_eq!(
-            classify_empty_state(&ctx(&NavSel::Archived, 10, "", 0, None)),
-            EmptyScene::EmptyArchive
-        );
-    }
-
-    #[test]
-    fn generic_nav_falls_back() {
-        let c = ctx(&NavSel::Unread, 10, "", 0, None);
-        assert_eq!(classify_empty_state(&c), EmptyScene::Generic);
-    }
-
-    #[test]
-    fn first_run_has_primary_and_secondary() {
-        let c = ctx(&NavSel::All, 0, "", 0, None);
-        let scene = classify_empty_state(&c);
-        let spec = EmptyStateSpec::page(scene, &c);
-        assert_eq!(spec.primary, Some("导入本地图片"));
-        assert_eq!(spec.secondary, Some("连接浏览器插件"));
-        assert!(spec.primary_imports);
-        assert!(!spec.primary_connect);
-    }
-
-    #[test]
-    fn clips_first_run_uses_connect_as_primary() {
-        let c = EmptyContext {
-            space: AppSpace::Clips,
-            nav: &NavSel::All,
-            total_in_space: 0,
-            search_text: "",
-            filter_count: 0,
-            load_error: None,
-        };
-        let spec = EmptyStateSpec::page(classify_empty_state(&c), &c);
-        assert_eq!(spec.primary, Some("连接浏览器插件"));
-        assert!(spec.primary_connect);
-        assert!(!spec.primary_imports);
-        assert!(spec.secondary.is_none());
-        assert!(!spec.description.contains("导入本地图片"));
-        // 场景 58：book-open 线稿 + 「还没有剪藏」+ 「连接浏览器插件，保存第一篇网页。」
-        assert_eq!(spec.glyph, EmptyGlyph::BookOpen);
-        assert_eq!(spec.title, "还没有剪藏");
-        assert_eq!(spec.description, "连接浏览器插件，保存第一篇网页。");
-    }
-
-    #[test]
-    fn inbox_and_trash_have_no_buttons() {
-        let c = ctx(&NavSel::Inbox, 5, "", 0, None);
-        let spec = EmptyStateSpec::page(classify_empty_state(&c), &c);
-        assert!(spec.primary.is_none() && spec.secondary.is_none());
-        let c = ctx(&NavSel::Trash, 5, "", 0, None);
-        let spec = EmptyStateSpec::page(classify_empty_state(&c), &c);
-        assert!(spec.primary.is_none() && spec.secondary.is_none());
-    }
-
-    #[test]
-    fn no_results_mentions_search_term_and_offers_clear() {
-        let c = ctx(&NavSel::All, 8, "海边 日落", 1, None);
-        let spec = EmptyStateSpec::page(classify_empty_state(&c), &c);
-        assert!(spec.title.contains("海边 日落"));
-        assert_eq!(spec.secondary, Some("清空搜索和筛选"));
-        assert!(spec.primary.is_none());
-    }
-
-    #[test]
-    fn no_placeholder_language_like_temporarily_no_data() {
-        for scene in [
-            EmptyScene::FirstRun,
-            EmptyScene::InboxClear,
-            EmptyScene::TrashEmpty,
-            EmptyScene::NoResults,
-            EmptyScene::EmptyFolder,
-            EmptyScene::EmptyTag,
-            EmptyScene::EmptyArchive,
-            EmptyScene::LoadError,
-            EmptyScene::Generic,
-        ] {
-            let c = ctx(&NavSel::All, 0, "", 0, None);
-            let spec = EmptyStateSpec::page(scene, &c);
-            assert!(!spec.title.contains("暂无数据"));
-            assert!(!spec.description.contains("暂无数据"));
-        }
-    }
-}
+#[path = "../../tests/unit/ui_empty_state_tests.rs"]
+mod tests;

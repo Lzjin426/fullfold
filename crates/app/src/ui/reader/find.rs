@@ -33,6 +33,35 @@ pub(crate) fn reader_find_bar_layout(pane_w: f32) -> (f32, f32) {
     (width, right)
 }
 
+/// 快照模式查找条浮层在原生 WebView 上的裁剪挖洞矩形（窗口逻辑坐标）：
+/// 查找条悬浮在阅读区顶栏下方 8px、距右缘 16px（窄窗收紧），挖洞恰好覆盖条本身，
+/// 让 GPUI 浮层不被原生子窗口盖住，页面其余区域保持原位显示。
+pub(crate) fn snapshot_find_clip_excludes(
+    host: (f32, f32, f32, f32),
+    find_open: bool,
+) -> Vec<(f64, f64, f64, f64)> {
+    if !find_open {
+        return Vec::new();
+    }
+    let (x, y, w, h) = host;
+    if !x.is_finite() || !y.is_finite() || !w.is_finite() || !h.is_finite() || w < 2.0 || h < 2.0 {
+        return Vec::new();
+    }
+    let (bar_w, bar_right) = reader_find_bar_layout(w);
+    let bar_top = FIND_BAR_TOP - crate::ui::reader_pane::header_layout::READER_HEADER_H;
+    let left = (x + w - bar_right - bar_w).clamp(x, x + w);
+    let right = (x + w - bar_right).clamp(x, x + w);
+    let top = (y + bar_top).clamp(y, y + h);
+    let bottom = (y + bar_top + FIND_BAR_H).clamp(y, y + h);
+    if right > left && bottom > top {
+        vec![
+            (left as f64, top as f64, (right - left) as f64, (bottom - top) as f64),
+        ]
+    } else {
+        Vec::new()
+    }
+}
+
 /// 阅读面板的实时宽度（与 `window_render` 的三栏 flex 布局同源）：
 /// 扣掉侧栏 / 剪藏列表 / 信息栏后的剩余宽度，但不低于面板自身 min_w——
 /// 信息栏并排展开时为 300，否则 360（`pane.rs` 的 `min_w`）。
@@ -538,11 +567,7 @@ impl AppView {
 
     /// 悬浮查找条：搜索图标 + 输入框 + 命中计数 + 上/下一条 + 关闭。
     /// 随文边注在查找打开期间暂时让位（正文留白不变），查找条始终不被卡片遮挡。
-    pub(super) fn render_reader_find_bar(
-        &mut self,
-        inline: bool,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    pub(super) fn render_reader_find_bar(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = self.palette;
         let clip = self.clip_reader.as_ref()?;
         // 异步切条目 / 加载失败后可能留下半截状态：当前已不是「已打开文章」时
@@ -550,11 +575,7 @@ impl AppView {
         if !clip.find.open || !self.reader_find_available() {
             return None;
         }
-        // 纯净阅读悬浮在阅读区右上角；网页快照嵌在报头行右侧（原生 WebView 之上不会盖住它）。
-        let snapshot_mode = clip.view_mode == ReaderViewMode::Snapshot;
-        if snapshot_mode != inline {
-            return None;
-        }
+        // 纯净阅读与网页快照共用阅读区右上角悬浮位置；快照由原生 WebView 裁剪区挖洞让位。
         let input = clip.find.input.clone()?;
         let count_label = clip.find.run.count_label();
         let active_tip = self.active_tip();
@@ -633,18 +654,12 @@ impl AppView {
             }));
 
         let mut bar = h_flex().id("rfind:bar");
-        bar = if inline {
-            bar.flex_1()
-                .min_w(px(0.))
-                .max_w(px(FIND_BAR_W))
-                .h(px(FIND_BAR_H))
-        } else {
-            bar.absolute()
-                .top(px(FIND_BAR_TOP))
-                .right(px(bar_right))
-                .w(px(bar_w))
-                .h(px(FIND_BAR_H))
-        };
+        bar = bar
+            .absolute()
+            .top(px(FIND_BAR_TOP))
+            .right(px(bar_right))
+            .w(px(bar_w))
+            .h(px(FIND_BAR_H));
         bar = bar
             .pl(px(10.))
             .pr(px(5.))

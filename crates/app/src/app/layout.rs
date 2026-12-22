@@ -566,6 +566,10 @@ impl AppView {
 
         let (x, y, w, h, scale) = active_bounds
             .unwrap_or_else(|| self.snapshot_webview.viewport_sink().get());
+        // 快照查找条浮在内容区右上角：打开时从原生 WebView 裁剪区挖洞，避免被盖住。
+        if active_clip.is_none() && mode_snapshot {
+            active_clip = self.snapshot_find_clip_rects((x, y, w, h));
+        }
 
         // 没有快照且无活跃原位视频 / 未打开阅读器 / 离开剪藏空间：立即销毁子进程。
         let destroy = !(self.space == AppSpace::Clips
