@@ -140,53 +140,43 @@ impl AppView {
                 )
                 .into(),
             PreviewAssetState::Missing(reason) => {
-                let mut card = v_flex()
-                    .size_full()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(8.))
-                    .px(px(18.))
-                    .child(icon_el(IconName::CircleAlert, 24., p.text_tertiary))
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text)
-                            .child(crate::i18n::t("原图文件丢失")),
-                    )
-                    .child(
-                        div()
-                            .max_w(px(320.))
-                            .text_size(px(11.5))
-                            .text_color(p.text_tertiary)
-                            .text_center()
-                            .child(reason),
-                    );
-                if let Some(target) = reveal {
-                    card = card.child(
-                        div()
-                            .id("preview:locate")
-                            .mt(px(2.))
-                            .h(px(28.))
-                            .px(px(10.))
-                            .rounded(px(7.))
-                            .bg(p.subtle)
-                            .border_1()
-                            .border_color(p.border)
-                            .flex()
-                            .items_center()
-                            .gap(px(5.))
-                            .cursor_pointer()
-                            .text_size(px(11.5))
-                            .text_color(p.text_secondary)
-                            .child(icon_el(IconName::FolderOpen, 12., p.text_secondary))
-                            .child(crate::i18n::t("定位文件"))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, _| {
-                                this.reveal_preview_target(target.clone());
-                            })),
-                    );
-                }
-                card.into()
+                let action = reveal.map(|target| {
+                    div()
+                        .id("preview:locate")
+                        .h(px(28.))
+                        .px(px(10.))
+                        .rounded(px(7.))
+                        .bg(p.subtle)
+                        .border_1()
+                        .border_color(p.border)
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .cursor_pointer()
+                        .text_size(px(11.5))
+                        .text_color(p.text_secondary)
+                        .child(icon_el(IconName::FolderOpen, 12., p.text_secondary))
+                        .child(crate::i18n::t("定位文件"))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, _| {
+                            this.reveal_preview_target(target.clone());
+                        }))
+                        .into_any_element()
+                });
+                div().size_full().relative().child(
+                    crate::ui::empty_state::empty_page_state(
+                        &p,
+                        0.0,
+                        crate::ui::empty_state::empty_page_glyph(
+                            IconName::TriangleAlert,
+                            true,
+                            &p,
+                        ),
+                        crate::i18n::t("原图文件丢失").to_string(),
+                        reason,
+                        p.text_secondary,
+                        action,
+                    ),
+                )
             }
             PreviewAssetState::Placeholder => v_flex()
                 .size_full()

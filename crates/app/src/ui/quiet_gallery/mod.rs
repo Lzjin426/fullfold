@@ -690,29 +690,27 @@ pub(crate) use layout::{
 #[cfg(test)]
 pub(crate) use layout::{quiet_card_h, QuietMasonry};
 
-fn quiet_center_state(icon: IconName, title: &str, hint: &str, p: &crate::palette::Palette) -> Div {
-    v_flex()
-        .flex_1()
-        .items_center()
-        .justify_center()
-        .gap(px(8.))
-        .child(icon_el(icon, 28., p.text_tertiary))
-        .child(
-            div()
-                .text_size(px(metrics::TEXT_TITLE_M))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(p.text)
-                .child(title.to_string()),
-        )
-        .child(
-            div()
-                .max_w(px(420.))
-                .text_center()
-                .text_size(px(metrics::TEXT_CAPTION))
-                .line_height(relative(metrics::LH_BODY))
-                .text_color(p.text_tertiary)
-                .child(hint.to_string()),
-        )
+fn quiet_center_state(
+    header_h: f32,
+    icon: IconName,
+    title: &str,
+    hint: &str,
+    p: &crate::palette::Palette,
+    action: Option<AnyElement>,
+) -> Div {
+    let warning = matches!(icon, IconName::TriangleAlert);
+    let glyph = crate::ui::empty_state::empty_page_glyph(icon, warning, p);
+    div().relative().flex_1().min_h(px(0.)).w_full().child(
+        crate::ui::empty_state::empty_page_state(
+            p,
+            header_h,
+            glyph,
+            title.to_string(),
+            hint.to_string(),
+            p.text_secondary,
+            action,
+        ),
+    )
 }
 
 /// 侧栏河马图标的转正进度：选中态恒为 1；否则取悬停补间（0..=1）。

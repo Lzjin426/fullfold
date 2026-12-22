@@ -86,5 +86,6 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ),
     ("复制图片", "Copy image"),
     ("复制给 AI", "Copy for AI"),
+    ("复制给 AI 引用", "Copy reference for AI"),
     ("复制文件路径", "Copy file path"),
 ];

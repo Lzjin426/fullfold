@@ -51,8 +51,8 @@ impl AppView {
                     .pt(px(super::layout::MARGIN_SAFE_Y))
                     .pl(px(super::layout::MARGIN_PANEL_PAD_L))
                     .pr(px(super::layout::MARGIN_PANEL_PAD_R))
-                    .text_size(px(12.))
-                    .line_height(relative(1.6))
+                    .text_size(px(crate::ui::empty_state::COMPACT_EMPTY_DESC_SIZE))
+                    .line_height(relative(crate::ui::empty_state::COMPACT_EMPTY_LINE_HEIGHT))
                     .text_color(p.text_tertiary)
                     .child(crate::i18n::t("在左侧选中文字，即可高亮并添加批注")),
             );
@@ -217,17 +217,8 @@ impl AppView {
             .pt(px(10.))
             .pb(px(16.))
             .gap(px(10.));
-        if rows.is_empty() {
-            content_col = content_col.child(
-                div()
-                    .pt(px(12.))
-                    .px(px(4.))
-                    .text_size(px(12.))
-                    .line_height(relative(1.6))
-                    .text_color(p.text_tertiary)
-                    .child(crate::i18n::t("在左侧选中文字，即可高亮并添加批注")),
-            );
-        } else {
+        let empty_rows = rows.is_empty();
+        if !empty_rows {
             let unanchored_count = rows.iter().filter(|r| r.unanchored).count();
             let mut unanchored_header_shown = false;
             for row in rows {
@@ -273,9 +264,23 @@ impl AppView {
             .track_scroll(&list_scroll)
             .child(content_col);
         let mut list_wrap = div().relative().w_full().flex_1().min_h(px(0.));
-        list_wrap = list_wrap.child(scroller);
-        if can_scroll {
-            list_wrap = list_wrap.child(Scrollbar::vertical(&list_scroll).viewport_from_layout());
+        if empty_rows {
+            list_wrap = list_wrap.child(crate::ui::empty_state::empty_page_frame(
+                0.0,
+                crate::ui::empty_state::PAGE_EMPTY_GLYPH_BOX,
+                crate::ui::empty_state::empty_icon_glyph(IconName::Highlighter, &p),
+                crate::ui::empty_state::empty_page_text(
+                    &p,
+                    crate::i18n::t("当前文章还没有高亮标注").to_string(),
+                    crate::i18n::t("在左侧选中文字，即可高亮并添加批注").to_string(),
+                    p.text_secondary,
+                ),
+            ));
+        } else {
+            list_wrap = list_wrap.child(scroller);
+            if can_scroll {
+                list_wrap = list_wrap.child(Scrollbar::vertical(&list_scroll).viewport_from_layout());
+            }
         }
 
         let slide = super::layout::annotation_drawer_slide_offset(drawer_w, progress);

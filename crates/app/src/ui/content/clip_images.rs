@@ -43,7 +43,7 @@ impl AppView {
                 window,
                 cx,
                 &p,
-                IconName::Image,
+                IconName::TriangleAlert,
                 crate::i18n::t("读取剪藏配图失败"),
                 Some(crate::error_copy::humanize(&error)),
                 "retry",
@@ -192,7 +192,7 @@ impl AppView {
         h_flex()
             .relative()
             .flex_shrink_0()
-            .h(px(52.))
+            .h(px(metrics::TOP_HEADER_H))
             .px(px(16.))
             .gap(px(10.))
             .items_center()
@@ -358,42 +358,25 @@ impl AppView {
         detail: Option<String>,
         action: &'static str,
     ) -> AnyElement {
-        let mut col = v_flex()
-            .flex_1()
-            .w_full()
-            .items_center()
-            .justify_center()
-            .gap(px(8.))
-            .pt(px(48.))
-            .child(icon_el(icon, 30., p.text_tertiary))
-            .child(
-                div()
-                    .text_size(px(14.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(p.text_secondary)
-                    .child(title.to_string()),
-            );
-        if let Some(detail) = detail.filter(|d| !d.is_empty()) {
-            col = col.child(
-                div()
-                    .max_w(px(360.))
-                    .text_size(px(12.))
-                    .text_color(p.text_tertiary)
-                    .text_align(TextAlign::Center)
-                    .child(detail),
-            );
-        }
-        if action == "retry" {
-            col = col.child(self.clip_images_text_btn(
-                "clip-img:retry",
-                crate::i18n::t("重试"),
-                false,
-                cx,
-                |this, cx| this.request_clip_images(true, true, cx),
-            ));
+        let glyph = crate::ui::empty_state::empty_page_glyph(
+            icon,
+            matches!(icon, IconName::TriangleAlert),
+            p,
+        );
+        let action_el: Option<AnyElement> = if action == "retry" {
+            Some(
+                self.clip_images_text_btn(
+                    "clip-img:retry",
+                    crate::i18n::t("重试"),
+                    false,
+                    cx,
+                    |this, cx| this.request_clip_images(true, true, cx),
+                )
+                .into_any_element(),
+            )
         } else if action == "clear" {
             let search = self.clip_images.search.clone();
-            col = col.child(
+            Some(
                 text_button(
                     p,
                     "clip-img:clear-filters",
@@ -419,10 +402,21 @@ impl AppView {
                         input.update(cx, |state, cx| state.set_value("", window, cx));
                     }
                     cx.notify();
-                })),
-            );
-        }
-        col.into_any_element()
+                }))
+                .into_any_element(),
+            )
+        } else {
+            None
+        };
+        crate::ui::empty_state::empty_page_fill(
+            p,
+            glyph,
+            title.to_string(),
+            detail.unwrap_or_default(),
+            p.text_secondary,
+            action_el,
+        )
+        .into_any_element()
     }
 
     pub(super) fn clip_images_text_btn(

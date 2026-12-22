@@ -542,12 +542,10 @@ impl AppView {
             .gap(px(frame::SEARCH_EMPTY_GAP))
             .items_center()
             .justify_center()
-            .child(
-                div()
-                    .text_size(px(12.5))
-                    .text_color(p.text_tertiary)
-                    .child(crate::i18n::t("没有符合条件的结果")),
-            )
+            .child(crate::ui::empty_state::empty_compact_title(
+                crate::i18n::t("没有符合条件的结果").to_string(),
+                p.text_secondary,
+            ))
             .child(
                 h_flex()
                     .id("sp:empty:clear")

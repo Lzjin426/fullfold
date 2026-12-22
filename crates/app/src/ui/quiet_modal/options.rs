@@ -441,12 +441,10 @@ impl AppView {
                 }
                 panel = panel.child(rows);
             } else if !link_query_empty {
-                panel = panel.child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(p.text_tertiary)
-                        .child(crate::i18n::t("没有找到匹配的文档")),
-                );
+                panel = panel.child(crate::ui::empty_state::empty_compact_hint(
+                    crate::i18n::t("没有找到匹配的文档").to_string(),
+                    p.text_tertiary,
+                ));
             }
             body = body.child(panel);
         }
