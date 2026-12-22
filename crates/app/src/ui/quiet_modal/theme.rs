@@ -20,7 +20,7 @@ fn shadow(color: Hsla, x: f32, y: f32, blur: f32, spread: f32) -> BoxShadow {
 }
 
 #[derive(Clone)]
-pub(super) struct ExportStyle {
+pub(crate) struct ExportStyle {
     pub is_dark: bool,
     pub modal_bg: Hsla,
     pub tile_bg: Hsla,
@@ -58,7 +58,7 @@ pub(crate) fn note_brand_colors(dark: bool) -> (Hsla, Hsla) {
 }
 
 impl ExportStyle {
-    pub(super) fn for_palette(is_dark: bool) -> Self {
+    pub(crate) fn for_palette(is_dark: bool) -> Self {
         let (quiet, obsidian) = note_brand_colors(is_dark);
         let style = crate::ui::settings_modal::SettingsStyle::for_palette(is_dark);
         if is_dark {

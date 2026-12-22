@@ -1,4 +1,5 @@
 pub(super) const ENTRIES: &[(&str, &str)] = &[
+    ("复制给 AI 引用", "Copy AI reference"),
     ("\n---\n\n## Quiet 批注（", "\n---\n\n## Quiet notes ("),
     ("\n批注：{}\n", "\nNotes: {0}\n"),
     (" · 其中 {linked_count} 篇已关联将跳过", " · {linked_count} linked will be skipped"),

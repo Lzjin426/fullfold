@@ -203,6 +203,7 @@ impl AppView {
             },
             snapshot_webview: snapshot_webview::SnapshotHost::new(),
             quiet_integration: state::quiet_integration::QuietIntegrationState::new(),
+            migration: state::migration::MigrationState::new(),
             navigation: state::nav_filter::NavFilterState {
             nav: NavSel::All, sort: settings.sort_value(), view_mode, tile_scale,
             popup: None,

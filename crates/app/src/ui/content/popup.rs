@@ -261,6 +261,33 @@ impl AppView {
                     ));
                     menu.push(row, menu_metrics::ROW_H);
                 }
+                {
+                    let key = "pop:import:migrate";
+                    let hover = self.hover_value(key);
+                    let row = menu_item(
+                        key,
+                        IconName::FolderInput,
+                        crate::i18n::t("图库迁移…"),
+                        None,
+                        false,
+                        &p,
+                        hover,
+                        cx,
+                    )
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target("pop:import:migrate", if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.close_popup();
+                        this.open_migration_modal(
+                            crate::state::migration::MigrationMode::Import,
+                            window,
+                            cx,
+                        );
+                    }));
+                    menu.push(row, menu_metrics::ROW_H);
+                }
             }
             PopupKind::ReaderMore => self.fill_reader_more_menu(&mut menu, window, cx),
         }

@@ -45,6 +45,7 @@ pub(crate) mod video_ipc_pump;
 mod menu_shortcuts;
 mod messages_activity;
 mod messages_library;
+mod messages_migration;
 mod messages_obsidian;
 mod messages_quiet;
 mod messages_video;

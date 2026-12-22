@@ -597,6 +597,24 @@ pub enum Msg {
     BridgePairRequest {
         request: fullfold_bridge::PairRequestInfo,
     },
+    /// 迁移 / 导出预检完成（迟到回包按请求号与库代次丢弃）。
+    MigrationScanDone {
+        request_id: u64,
+        library_gen: u64,
+        result: std::result::Result<crate::state::migration::MigrationScanView, String>,
+    },
+    /// 迁移 / 导出进度。
+    MigrationProgress {
+        request_id: u64,
+        library_gen: u64,
+        progress: crate::state::migration::MigrationProgressView,
+    },
+    /// 迁移 / 导出完成（取消时 `result.canceled = true`）。
+    MigrationDone {
+        request_id: u64,
+        library_gen: u64,
+        result: std::result::Result<crate::state::migration::MigrationResultView, String>,
+    },
     Notice(String),
     Rescanned(std::result::Result<(), String>),
     /// 正文副表回填结束：`indexed` 为本次回填条数，`ms` 为总耗时。

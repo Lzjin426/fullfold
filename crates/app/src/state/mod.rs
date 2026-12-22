@@ -9,6 +9,7 @@ pub(crate) mod space_switch;
 pub(crate) mod library;
 pub(crate) mod media_notes;
 pub(crate) mod media_notes_queue;
+pub(crate) mod migration;
 pub(crate) mod modal;
 pub(crate) mod dialog_kind;
 pub(crate) use dialog_kind::DialogKind;

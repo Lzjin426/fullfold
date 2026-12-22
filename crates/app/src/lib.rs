@@ -194,6 +194,8 @@ pub(crate) struct AppView {
     pub snapshot_webview: snapshot_webview::SnapshotHost,
     /// Quiet 导出和同步状态。
     pub quiet_integration: state::quiet_integration::QuietIntegrationState,
+    /// 图库迁移与整库导出共享状态（弹窗与设置页共用）。
+    pub migration: state::migration::MigrationState,
 
     /// 导航、筛选与搜索状态。
     pub navigation: state::nav_filter::NavFilterState,
@@ -450,6 +452,9 @@ impl AppView {
             msg @ (Msg::StorageUsage { .. } | Msg::StorageSafeCleanDone { .. }) => {
                 self.handle_storage_message(msg, cx)
             }
+            msg @ (Msg::MigrationScanDone { .. }
+            | Msg::MigrationProgress { .. }
+            | Msg::MigrationDone { .. }) => self.handle_migration_message(msg, cx),
             msg @ (Msg::Opened(..)
             | Msg::Query { .. }
             | Msg::ExternalSearchResults { .. }
@@ -780,3 +785,7 @@ mod wasm_safety_tests;
 #[cfg(test)]
 #[path = "../tests/unit/waterfall_sidebar_stability_tests.rs"]
 mod waterfall_sidebar_stability_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/migration_tests.rs"]
+mod migration_tests;
