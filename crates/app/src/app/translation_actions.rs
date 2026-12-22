@@ -353,6 +353,71 @@ impl AppView {
         })() else {
             return;
         };
+        // 重建前把旧展示滚动位置换算成原文稳定字节锚；同文章连续重建沿用首个锚点，
+        // 避免异步解析尚未提交时重复换算错位。
+        let clip_id = self.clip_reader.as_ref().map(|c| c.id.clone());
+        let anchor_input = clip_id.as_ref().and_then(|clip_id| {
+            use super::translation_helpers::{
+                ScrollAnchor, SourceByteAnchor, display_fingerprint,
+                source_anchor_from_display_scroll,
+            };
+            let clip = self.clip_reader.as_ref()?;
+            if let Some(existing) = self
+                .translation
+                .reader
+                .pending_scroll
+                .as_ref()
+                .filter(|p| {
+                    &p.clip_id == clip_id
+                        && clip
+                            .display_markdown
+                            .as_deref()
+                            .is_some_and(|d| display_fingerprint(d) == p.expected_display_hash)
+                })
+            {
+                return Some((
+                    SourceByteAnchor {
+                        offset: existing.source_offset,
+                        prefer_collapsed_match: existing.prefer_collapsed_match,
+                    },
+                    existing.offset_in_item,
+                ));
+            }
+            if self.translation.reader.clip_id.as_deref() != Some(clip.id.as_str()) {
+                return None;
+            }
+            let old_display = clip.display_markdown.as_deref()?;
+            let tv = clip.tv_state.as_ref()?;
+            let list = tv.read(cx).list_state();
+            let top = list.logical_scroll_top();
+            let height = list
+                .bounds_for_item(top.item_ix)
+                .map(|bounds| bounds.size.height.as_f32());
+            let scroll = ScrollAnchor {
+                item_ix: top.item_ix,
+                offset_in_item: top.offset_in_item.as_f32(),
+            };
+            source_anchor_from_display_scroll(old_display, &clip.indent_map, scroll, height)
+                .map(|source| (source, scroll.offset_in_item))
+        });
+        let pending_scroll = clip_id.as_ref().and_then(|clip_id| {
+            let (source, offset_in_item) = anchor_input?;
+            let target = super::translation_helpers::resolve_display_scroll_target(
+                &display,
+                &indent_map,
+                source,
+                offset_in_item,
+            )?;
+            Some(crate::state::translation::PendingTranslationScroll {
+                clip_id: clip_id.clone(),
+                source_offset: source.offset,
+                prefer_collapsed_match: source.prefer_collapsed_match,
+                item_ix: target.item_ix,
+                offset_in_item: target.offset_in_item,
+                expected_display_hash: super::translation_helpers::display_fingerprint(&display),
+                expected_block_count: target.block_count,
+            })
+        });
         if let Some(tv) = tv {
             if let Some(clip) = &mut self.clip_reader {
                 clip.display_markdown = Some(display.clone());
@@ -365,12 +430,70 @@ impl AppView {
                 }
                 clip.hl_sync_pending = true;
             }
+            self.translation.reader.pending_scroll = pending_scroll;
             tv.update(cx, |state, cx| state.set_text(&display, cx));
             self.sync_clip_highlights(cx);
             cx.notify();
         } else {
+            self.translation.reader.pending_scroll = None;
             self.rebuild_clip_text_view(cx);
         }
+    }
+
+    /// 正文渲染前消费译文重建滚动锚：等新展示文本提交后再恢复同一原文块位置。
+    pub(crate) fn consume_pending_translation_scroll(&mut self, cx: &mut Context<Self>) {
+        let Some(pending) = self.translation.reader.pending_scroll.clone() else {
+            return;
+        };
+        let state = self.clip_reader.as_ref().map(|clip| {
+            (
+                clip.id.clone(),
+                clip.display_markdown.clone(),
+                clip.tv_state.clone(),
+            )
+        });
+        let Some((clip_id, display, tv)) = state else {
+            self.translation.reader.pending_scroll = None;
+            return;
+        };
+        if clip_id != pending.clip_id
+            || display.as_deref().is_none_or(|d| {
+                super::translation_helpers::display_fingerprint(d) != pending.expected_display_hash
+            })
+        {
+            self.translation.reader.pending_scroll = None;
+            return;
+        }
+        let (Some(display), Some(tv)) = (display, tv) else {
+            self.translation.reader.pending_scroll = None;
+            return;
+        };
+        let rendered_matches = tv.read(cx).rendered_text().source() == display;
+        if !rendered_matches {
+            return;
+        }
+        let count = pending.expected_block_count;
+        if count == 0 {
+            self.translation.reader.pending_scroll = None;
+            return;
+        }
+        let item_ix = pending.item_ix.min(count - 1);
+        let offset = if pending.offset_in_item.is_finite() {
+            gpui_kit::px(pending.offset_in_item.max(0.0))
+        } else {
+            gpui_kit::px(0.)
+        };
+        let list = tv.read(cx).list_state().clone();
+        if list.item_count() != count {
+            list.reset(count);
+        }
+        list.scroll_to(gpui_kit::ListOffset {
+            item_ix,
+            offset_in_item: offset,
+        });
+        // 新块高度未测时让列表按真实高度夹取块内偏移，避免长段偏移越过短译文块。
+        list.remeasure_items(0..count);
+        self.translation.reader.pending_scroll = None;
     }
 
     /// 请求刷新剪藏列表译题（带缓存标记避免重复；按当前目标语言与引擎取）。

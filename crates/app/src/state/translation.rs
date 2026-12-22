@@ -34,6 +34,23 @@ impl TranslationStatus {
     }
 }
 
+/// 译文展示重建后的滚动恢复目标：等新展示文本提交到 TextView 后由正文渲染消费一次。
+#[derive(Clone, Debug, PartialEq)]
+pub struct PendingTranslationScroll {
+    /// 归属文章 ID；切文章后不沿用旧锚点。
+    pub clip_id: String,
+    /// 原文稳定字节锚（连续重建时沿用同一锚点）。
+    pub source_offset: usize,
+    /// 旧锚是否来自译文/领首辅助块。
+    pub prefer_collapsed_match: bool,
+    /// 新展示 Markdown 顶层块下标与块内像素偏移。
+    pub item_ix: usize,
+    pub offset_in_item: f32,
+    /// 目标展示串指纹与顶层块数。
+    pub expected_display_hash: u64,
+    pub expected_block_count: usize,
+}
+
 /// 当前打开文章的翻译数据与模式。
 #[derive(Clone, Debug)]
 pub struct ReaderTranslationState {
@@ -75,6 +92,8 @@ pub struct ReaderTranslationState {
     pub cancel: Option<Arc<AtomicBool>>,
     /// 当前视口覆盖的展示列表 item 区间（由滚动事件更新）。
     pub visible_items: Option<(usize, usize)>,
+    /// 译文重建待恢复的滚动锚（新展示提交后消费一次）。
+    pub pending_scroll: Option<PendingTranslationScroll>,
 }
 
 impl Default for ReaderTranslationState {
@@ -100,6 +119,7 @@ impl Default for ReaderTranslationState {
             pending_auto_start: false,
             cancel: None,
             visible_items: None,
+            pending_scroll: None,
         }
     }
 }
@@ -151,6 +171,7 @@ impl ReaderTranslationState {
         self.has_any = false;
         self.pending_auto_start = false;
         self.visible_items = None;
+        self.pending_scroll = None;
     }
 
     /// 标题译文。
