@@ -473,11 +473,6 @@ impl Render for AppView {
             .size_full()
             .relative()
             .child(compare_drag_watcher)
-            .capture_any_mouse_down(|_, window, _| {
-                // macOS：点击主界面任意 GPUI 区域时，把被 WKWebView / NSWindow 占走的键盘焦点
-                // 归还 GPUIView；原生子视图内点击不经过 GPUI，不会被误抢。
-                crate::platform::ensure_gpui_first_responder(window);
-            })
             .track_focus(&focus)
             .capture_action::<Escape>(cx.listener(|this, _: &Escape, window, cx| {
                 let composing = this.any_input_composing(cx);

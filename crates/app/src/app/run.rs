@@ -24,6 +24,8 @@ pub fn run_desktop() {
     // （正式版 `fullfold` 不变，开发版 `fullfold-dev` 完全隔离）。
     let edition = edition::current();
     let app = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
+    // macOS 焦点守卫在 app 运行期常驻，退出时由 Drop 移除；其它平台为空桩。
+    let _focus_monitor_guard = crate::platform::focus_monitor_guard();
 
     // macOS：最小化 / ⌘H / 关窗后点 Dock 图标（或再次双击 .app）由系统发
     // applicationShouldHandleReopen，gpui-pre 只在应用注册 on_reopen 后才通告。
@@ -34,6 +36,7 @@ pub fn run_desktop() {
     crate::platform::quit_guard::install_platform_quit_hook();
 
     app.run(move |cx| {
+        crate::platform::install_focus_monitor();
         crate::platform::quit_guard::register_runtime(cx.to_async());
         cx.intercept_keystrokes(|event, window, cx| {
             crate::app::exit_guard::intercept_app_quit_keystroke(event, window, cx);

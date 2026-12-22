@@ -20,7 +20,7 @@ pub(crate) mod signal_cleanup;
 pub mod webview;
 
 pub(crate) use caps::{caps, PlatformCaps};
-pub(crate) use macos_focus::ensure_gpui_first_responder;
+pub(crate) use macos_focus::{focus_monitor_guard, install_focus_monitor};
 #[cfg(target_os = "macos")]
 pub(crate) use macos_focus::give_up_focus_from_view;
 
