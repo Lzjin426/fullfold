@@ -319,13 +319,13 @@ fn inspector_empty_states_use_shared_page_primitives() {
     assert!(panel.contains("empty_page_fill("), "普通信息栏空态必须走共享页面级空态");
     assert!(panel.contains("empty_icon_glyph(IconName::FolderOpen"));
     assert!(panel.contains("选择素材以查看详细信息"));
-    assert!(panel.contains("在左侧选择一项，这里会显示预览、标签与来源。"));
+    assert!(panel.contains("在左侧选择一项，查看预览、标签与来源。"));
     assert!(panel.contains("metrics::TOP_HEADER_H"), "信息栏头高度必须走共享顶栏高度");
     assert!(!quiet.contains(".pt(px(40.))"), "Quiet 信息栏空态不得再挂在内容顶部");
     assert!(quiet.contains("empty_page_fill("), "Quiet 信息栏空态必须走共享页面级空态");
     assert!(quiet.contains("empty_icon_glyph(IconName::Images"));
     assert!(quiet.contains("选择图片以查看详细信息"));
-    assert!(quiet.contains("在左侧选择一张图片，这里会显示预览、尺寸与来源。"));
+    assert!(quiet.contains("在左侧选择一张图片，查看预览、尺寸与来源。"));
     assert!(quiet.contains("metrics::TOP_HEADER_H"), "Quiet 信息栏头高度必须走共享顶栏高度");
 }
 
@@ -352,8 +352,8 @@ fn inspector_and_compact_empty_copy_have_en_translations() {
     for zh in [
         "选择素材以查看详细信息",
         "选择图片以查看详细信息",
-        "在左侧选择一项，这里会显示预览、标签与来源。",
-        "在左侧选择一张图片，这里会显示预览、尺寸与来源。",
+        "在左侧选择一项，查看预览、标签与来源。",
+        "在左侧选择一张图片，查看预览、尺寸与来源。",
         "在左侧选中文字，即可高亮并添加批注",
         "当前文章还没有高亮标注",
         "还没有挂载外部仓库",
