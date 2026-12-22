@@ -6,10 +6,160 @@
 
 use gpui_kit::{Point, Pixels, point, px};
 
-use crate::{CardPos, MASONRY_BAND};
+use crate::{BOTTOM_SAFE_H, CardPos, GRID_GAP, GRID_PAD_X, MASONRY_BAND};
 
 /// 卡片底边与带边界的浮点余量。
 const BAND_EPS: f32 = 0.01;
+
+/// 瀑布流单卡最小/最大高度（主图库与 Quiet 共用口径）。
+pub(crate) const WATERFALL_MIN_H: f32 = 84.0;
+pub(crate) const WATERFALL_MAX_H: f32 = 1200.0;
+/// 选列用的规范化参考列宽：列归属只随 (列数, 纵横比) 变化，与实际列宽解耦，
+/// 避免同列数下像素取整抖动翻转列高排序。取默认 tile 目标宽为单一参考值。
+pub(crate) const WATERFALL_REF_W: f32 =
+    fullfold_core::config::typography::TILE_SCALE_DEFAULT as f32;
+
+/// 图库/Quiet 共用的列数公式：按目标列宽四舍五入，受最小列宽限制并夹在 2..=9。
+pub(crate) fn grid_columns(avail: f32, gap: f32, tile_scale: f32) -> usize {
+    let target = tile_scale.clamp(140.0, 360.0);
+    let ideal = ((avail + gap) / (target + gap)).round() as usize;
+    let max_by_min_w = ((avail + gap) / (135.0 + gap)).floor().max(1.0) as usize;
+    ideal.min(max_by_min_w).clamp(2, 9)
+}
+
+/// 给定列数下的单列宽度（与 Quiet 同道公式）。
+pub(crate) fn grid_tile_w(avail: f32, cols: usize, gap: f32) -> f32 {
+    ((avail - gap * (cols as f32 - 1.0)) / cols.max(1) as f32).max(110.0)
+}
+
+/// 图库网格的纯计算结果（列数、列宽与可用宽度）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct GridMetrics {
+    pub content_w: f32,
+    pub avail_w: f32,
+    pub cols: usize,
+    pub tile_w: f32,
+}
+
+/// 图库中心区宽度 → 网格列数、列宽：主图库与 Quiet 共用同一口径。
+/// `mode`：0=瀑布流、1=行、2=列表。
+pub(crate) fn gallery_grid_metrics(
+    window_width: f32,
+    sidebar_w: f32,
+    inspector_w: f32,
+    mode: u8,
+    tile_scale: f32,
+) -> GridMetrics {
+    let content_w = (window_width - sidebar_w - inspector_w).max(240.0);
+    let avail_w = (content_w - GRID_PAD_X * 2.0).max(160.0);
+    let cols = if mode >= 2 {
+        1
+    } else {
+        grid_columns(avail_w, GRID_GAP, tile_scale)
+    };
+    let tile_w = grid_tile_w(avail_w, cols, GRID_GAP);
+    GridMetrics {
+        content_w,
+        avail_w,
+        cols,
+        tile_w,
+    }
+}
+
+/// 布局使用的侧栏宽度：剪藏保持逐帧弹簧宽度跟手；图库在侧栏收起/展开动画期间
+/// 直接按目标宽度排版（与切空间按目标信息栏宽度同源），禁止中间帧反复跨列数阈值重排。
+pub(crate) fn layout_sidebar_width(is_clips: bool, spring_value: f32, spring_target: f32) -> f32 {
+    if is_clips {
+        spring_value.max(0.0)
+    } else {
+        spring_target.max(0.0)
+    }
+}
+
+/// 单卡宽高比（宽/高），尺寸缺失时退化为 1（与主图库 `tile_h` 同口径）。
+pub(crate) fn card_aspect(width: u32, height: u32) -> f32 {
+    width.max(1) as f32 / height.max(1) as f32
+}
+
+/// 瀑布流卡片像素高度：按真实纵横比换算，夹在 84..=1200（主图库与 Quiet 共用）。
+pub(crate) fn waterfall_card_height(aspect: f32, tile_w: f32) -> f32 {
+    let aspect = if aspect.is_finite() && aspect > 0.0 {
+        aspect
+    } else {
+        1.0
+    };
+    (tile_w / aspect.max(0.06)).round().clamp(WATERFALL_MIN_H, WATERFALL_MAX_H)
+}
+
+/// 瀑布流选列唯一真相源：按规范化参考列宽与真实纵横比逐张放最矮列（主图库、Quiet、
+/// iCloud 瀑布流共用）。同一列数下，任意实际列宽得到完全相同的列归属。
+pub(crate) fn assign_waterfall_columns(
+    aspects: &[f32],
+    cols: usize,
+    reference_w: f32,
+    gap: f32,
+    min_h: f32,
+    max_h: f32,
+) -> Vec<usize> {
+    let cols = cols.max(1);
+    let mut heights = vec![0.0_f32; cols];
+    let mut assigned = Vec::with_capacity(aspects.len());
+    for &aspect in aspects {
+        let mut c = 0usize;
+        for k in 1..cols {
+            if heights[k] < heights[c] {
+                c = k;
+            }
+        }
+        let aspect = if aspect.is_finite() && aspect > 0.0 {
+            aspect
+        } else {
+            1.0
+        };
+        heights[c] += (reference_w / aspect).clamp(min_h, max_h) + gap;
+        assigned.push(c);
+    }
+    assigned
+}
+
+/// 一次瀑布流排版结果：卡片位置与含底部安全区的总高度。
+pub(crate) struct WaterfallLayout {
+    pub cards: Vec<CardPos>,
+    pub total_h: f32,
+}
+
+/// 真瀑布流：列归属走规范化参考宽度（同列数零跳列），实际坐标与像素高度按当前列宽落盘。
+pub(crate) fn waterfall_cards(
+    aspects: &[f32],
+    cols: usize,
+    tile_w: f32,
+    top_h: f32,
+    gap: f32,
+) -> WaterfallLayout {
+    let cols = cols.max(1);
+    let assigned = assign_waterfall_columns(
+        aspects,
+        cols,
+        WATERFALL_REF_W,
+        gap,
+        WATERFALL_MIN_H,
+        WATERFALL_MAX_H,
+    );
+    let mut heights = vec![top_h; cols];
+    let mut cards: Vec<CardPos> = Vec::with_capacity(aspects.len());
+    for (ix, (&aspect, &c)) in aspects.iter().zip(&assigned).enumerate() {
+        let h = waterfall_card_height(aspect, tile_w);
+        cards.push(CardPos {
+            ix,
+            x: c as f32 * (tile_w + gap),
+            y: heights[c],
+            h,
+        });
+        heights[c] += h + gap;
+    }
+    let total = heights.iter().cloned().fold(top_h, f32::max) + BOTTOM_SAFE_H;
+    WaterfallLayout { cards, total_h: total }
+}
 
 /// 按内容总高度计算物理带数量。
 pub(crate) fn band_count(total_h: f32) -> usize {

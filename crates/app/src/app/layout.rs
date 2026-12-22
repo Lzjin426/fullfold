@@ -74,26 +74,13 @@ impl AppView {
     pub(crate) fn sync_layout(&mut self) {
         let is_clips = self.space == AppSpace::Clips;
         let window_width = self.viewport_w;
-        let sb = self.chrome.sidebar_spring.value.max(0.0);
+        let sb = crate::masonry::layout_sidebar_width(
+            is_clips,
+            self.chrome.sidebar_spring.value,
+            self.chrome.sidebar_spring.target,
+        );
         // 剪藏的信息栏与图库一样是并排分栏：展开时挤压阅读区，而不是悬浮遮挡。
         let insp = self.chrome.inspector_spring.value.max(0.0);
-        let content_w = if is_clips {
-            if self.clip_focus_mode {
-                0.0
-            } else {
-                // macOS 收起侧栏时，红绿灯 + 展开钮 + 标题 + 按钮组需要至少 300px 防裁切
-                let min_feed = self.feed_min_width();
-                // 信息栏展开时先压缩列表、再压缩阅读区，避免阅读区跌破可读宽度。
-                let max_feed = (window_width - sb - insp - super::pane_resize::READER_MIN).max(min_feed);
-                self.chrome.clip_feed_w
-                    .clamp(min_feed, CLIP_FEED_MAX_W.min(max_feed))
-            }
-        } else {
-            (window_width - sb - insp).max(240.0)
-        };
-        let pad_x = if is_clips { CLIP_PAD_X } else { GRID_PAD_X };
-        let edge = if is_clips { CLIP_CARD_EDGE_GUTTER } else { 0.0 };
-        let avail = (content_w - pad_x * 2.0 - edge).max(160.0);
         let mode = if is_clips {
             3u8
         } else {
@@ -103,14 +90,28 @@ impl AppView {
                 ViewMode::List => 2u8,
             }
         };
-        let gap = GRID_GAP;
-        let target_w = self.navigation.tile_scale.clamp(140.0, 360.0);
-        let cols = if mode >= 2 {
-            1
+        let (content_w, avail, cols, tile_w) = if is_clips {
+            let content_w = if self.clip_focus_mode {
+                0.0
+            } else {
+                // macOS 收起侧栏时，红绿灯 + 展开钮 + 标题 + 按钮组需要至少 300px 防裁切
+                let min_feed = self.feed_min_width();
+                // 信息栏展开时先压缩列表、再压缩阅读区，避免阅读区跌破可读宽度。
+                let max_feed = (window_width - sb - insp - super::pane_resize::READER_MIN).max(min_feed);
+                self.chrome.clip_feed_w
+                    .clamp(min_feed, CLIP_FEED_MAX_W.min(max_feed))
+            };
+            let avail = (content_w - CLIP_PAD_X * 2.0 - CLIP_CARD_EDGE_GUTTER).max(160.0);
+            (content_w, avail, 1usize, crate::masonry::grid_tile_w(avail, 1, GRID_GAP))
         } else {
-            let ideal = ((avail + gap) / (target_w + gap)).round() as usize;
-            let max_by_min_w = ((avail + gap) / (135.0 + gap)).floor().max(1.0) as usize;
-            ideal.min(max_by_min_w).clamp(2, 9)
+            let m = crate::masonry::gallery_grid_metrics(
+                window_width,
+                sb,
+                insp,
+                mode,
+                self.navigation.tile_scale,
+            );
+            (m.content_w, m.avail_w, m.cols, m.tile_w)
         };
         self.collection.content_w = content_w;
         let banner = self.has_top_banner();
@@ -119,7 +120,7 @@ impl AppView {
             self.collection.layout_sig = sig;
             self.collection.cols = cols;
             self.collection.avail_w = avail;
-            self.collection.tile_w = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).max(110.0);
+            self.collection.tile_w = tile_w;
             self.rebuild_rows();
             // 空间快照命中时首帧直接落到保存偏移，绝不先回顶闪画顶部行；
             // 直接归零，绝不走 `scroll_to_item(Top)`：首帧 0×0 视口会把
@@ -130,8 +131,10 @@ impl AppView {
     }
 
     pub fn tile_h(&self, s: &ItemSummary) -> f32 {
-        let aspect = s.width.max(1) as f32 / s.height.max(1) as f32;
-        (self.collection.tile_w / aspect.max(0.06)).round().clamp(84.0, 1200.0)
+        crate::masonry::waterfall_card_height(
+            crate::masonry::card_aspect(s.width, s.height),
+            self.collection.tile_w,
+        )
     }
 
     pub(crate) fn rebuild_rows(&mut self) {
@@ -181,25 +184,21 @@ impl AppView {
             }
             ViewMode::Waterfall => {
                 let cols = self.collection.cols.max(1);
-                let mut heights = vec![top_h; cols];
-                let mut cards: Vec<CardPos> = Vec::with_capacity(n);
-                for (ix, item) in self.collection.items.iter().enumerate() {
-                    let mut c = 0usize;
-                    for k in 1..cols {
-                        if heights[k] < heights[c] {
-                            c = k;
-                        }
-                    }
-                    let h = self.tile_h(item);
-                    cards.push(CardPos {
-                        ix,
-                        x: c as f32 * (self.collection.tile_w + gap),
-                        y: heights[c],
-                        h,
-                    });
-                    heights[c] += h + gap;
-                }
-                let total = heights.iter().cloned().fold(top_h, f32::max) + BOTTOM_SAFE_H;
+                let aspects: Vec<f32> = self
+                    .collection
+                    .items
+                    .iter()
+                    .map(|item| crate::masonry::card_aspect(item.width, item.height))
+                    .collect();
+                let layout = crate::masonry::waterfall_cards(
+                    &aspects,
+                    cols,
+                    self.collection.tile_w,
+                    top_h,
+                    gap,
+                );
+                let cards = layout.cards;
+                let total = layout.total_h;
                 let count = band_count(total);
                 let bands = band_buckets(&cards, count);
                 self.collection.mason_h = total;
