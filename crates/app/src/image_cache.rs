@@ -51,10 +51,10 @@ pub(crate) const READER_IMAGE_ENTRY_CAP: usize = 200;
 pub(crate) const COLD_SHRINK_BUDGET_BYTES: usize = 24 * 1024 * 1024;
 /// 冷缓存收缩后的条目上限（与低水位配合，防止极小图撑满条数）。
 pub(crate) const COLD_SHRINK_ENTRY_CAP: usize = 120;
-/// Gallery 回访保留集条数上限：覆盖主图库首屏约 16~32 张，绝不无限 pin。
-pub(crate) const GALLERY_REVISIT_MAX_ENTRIES: usize = 32;
-/// Gallery 回访保留集字节上限：从主预算内划出额度，总字节仍受 72/64 MiB 上限约束。
-pub(crate) const GALLERY_REVISIT_MAX_BYTES: usize = 24 * 1024 * 1024;
+/// Gallery 回访保留集条数上限：覆盖主图库宽屏首屏 32~48 张，绝不无限 pin。
+pub(crate) const GALLERY_REVISIT_MAX_ENTRIES: usize = 48;
+/// Gallery 回访保留集字节上限：按 48 张 512 RGBA 缩略图预留，仍受主预算 72/64 MiB 约束。
+pub(crate) const GALLERY_REVISIT_MAX_BYTES: usize = 48 * 1024 * 1024;
 
 /// 只读就绪查询结果：不触发加载、不解码、不刷新 LRU。
 #[derive(Clone, Debug)]

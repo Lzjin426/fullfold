@@ -146,7 +146,8 @@ impl AppView {
         } else {
             None
         };
-        let presentation = self.thumb_slot_presentation(&id, thumb.as_deref(), cx);
+        let layer = self.thumb_slot_plan(&id, thumb.as_deref(), cx);
+        let presentation = &layer.presentation;
         // 视频卡片四态所需快照：下载中 / 失败 / 已下载，均来自后台消息维护的界面态。
         let is_video = item.kind == ItemKind::Video
             || (item.kind == ItemKind::Article && item.platform.is_some());
@@ -280,7 +281,7 @@ impl AppView {
                 .flex_shrink_0()
                 .relative()
                 // 位图真就绪才撤占位底色；冷路径/失败保留稳定底色，绝不漏空洞。
-                .when(!presentation.current_ready, |d| d.bg(cover_bg))
+                .when(layer.show_backdrop, |d| d.bg(cover_bg))
                 .rounded_t(px(inner_border_radius(RADIUS_BUTTON, 1.0)))
                 .overflow_hidden()
                 .child(crate::ui::shared::tile_rects::tile_rect_probe(
@@ -302,7 +303,7 @@ impl AppView {
             } else {
                 cover = cover.children(crate::ui::thumb_layers::layered_thumb(
                     thumb.as_deref(),
-                    &presentation,
+                    presentation,
                     &self.library.image_cache,
                     inner_border_radius(RADIUS_BUTTON, 1.0),
                     true,

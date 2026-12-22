@@ -149,17 +149,17 @@ impl AppView {
         } else {
             inner_border_radius(radius, 1.0)
         };
-        let ready_image = self.quiet_ready_image(thumb.as_deref(), cx);
-        let ready = ready_image.is_some();
-        let animate = self.presentation.quiet_card_fade.should_animate(
-            &rel,
-            thumb.as_deref(),
-            ready,
-            crate::Instant::now(),
-        );
+        let visual = {
+            let cache = self.library.image_cache.read(cx);
+            crate::state::presentation::quiet_card_fade_plan(
+                &mut self.presentation.quiet_card_fade,
+                &rel, thumb.as_deref(), &cache, crate::Instant::now(),
+            )
+        };
+        let ready = visual.ready_image.is_some();
         let thumb_layer = crate::ui::thumb_layers::quiet_thumb(
             thumb.as_deref(),
-            ready_image,
+            visual.ready_image,
             &self.library.image_cache,
             media_radius,
             if is_apple && self.quiet.apple.layout_mode != AppleLayoutMode::Square {
@@ -168,7 +168,7 @@ impl AppView {
                 ObjectFit::Cover
             },
             &rel,
-            animate,
+            visual.animate_fade,
         );
 
         let inner = div()
@@ -523,22 +523,22 @@ impl AppView {
         let list_w = self.collection.content_w;
         let show_rel = list_w >= 680.0;
         let show_date = list_w >= 520.0;
-        let ready_image = self.quiet_ready_image(thumb.as_deref(), cx);
-        let ready = ready_image.is_some();
-        let animate = self.presentation.quiet_card_fade.should_animate(
-            &rel,
-            thumb.as_deref(),
-            ready,
-            crate::Instant::now(),
-        );
+        let visual = {
+            let cache = self.library.image_cache.read(cx);
+            crate::state::presentation::quiet_card_fade_plan(
+                &mut self.presentation.quiet_card_fade,
+                &rel, thumb.as_deref(), &cache, crate::Instant::now(),
+            )
+        };
+        let ready = visual.ready_image.is_some();
         let thumb_layer = crate::ui::thumb_layers::quiet_thumb(
             thumb.as_deref(),
-            ready_image,
+            visual.ready_image,
             &self.library.image_cache,
             5.0,
             ObjectFit::Cover,
             &rel,
-            animate,
+            visual.animate_fade,
         );
         let mut row = h_flex()
             .id(key.clone())

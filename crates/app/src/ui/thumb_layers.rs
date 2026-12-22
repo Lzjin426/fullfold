@@ -33,6 +33,29 @@ fn styled_thumb(image: Img, radius: f32, top_only: bool, fit: &ObjectFit) -> Img
     }
 }
 
+
+/// 卡片/列表真实渲染决策计划：占位底色与淡入跳过只认位图就绪状态，绝不按路径存在与否判断。
+#[derive(Clone, Debug)]
+pub(crate) struct ThumbLayerPlan {
+    pub(crate) presentation: ThumbPresentation,
+    pub(crate) show_backdrop: bool,
+    pub(crate) reveal_ready: bool,
+}
+
+/// `tiles.rs`/`rows.rs` 共用生产决策函数：构造真实就绪计划，冷/失败保持底色，就绪当帧直出不淡入。
+pub(crate) fn thumb_layer_plan(
+    thumb: Option<&Path>,
+    cache: &BudgetedImageCache,
+    previous: Option<&Path>,
+) -> ThumbLayerPlan {
+    let presentation = cache.thumb_presentation(thumb, previous);
+    ThumbLayerPlan {
+        show_backdrop: !presentation.current_ready,
+        reveal_ready: presentation.reveal_ready(),
+        presentation,
+    }
+}
+
 /// 主图库/剪藏卡片缩略图内容层（父容器需 `relative` 且有确定尺寸）。
 /// 顺序：同图旧就绪位图（垫底过渡）→ 当前就绪位图 → 冷路径异步 `<img>`（触发加载）。
 pub(crate) fn layered_thumb(
@@ -102,35 +125,26 @@ pub(crate) fn quiet_thumb(
 }
 
 impl AppView {
-    /// 只读查询当前缩略图就绪态并维护「最近真就绪路径」用于同图旧位图过渡。
-    pub(crate) fn thumb_slot_presentation(
+    /// 只读查询当前缩略图就绪计划并维护「最近真就绪路径」用于同图旧位图过渡。
+    pub(crate) fn thumb_slot_plan(
         &mut self,
         id: &str,
         thumb: Option<&Path>,
         cx: &App,
-    ) -> ThumbPresentation {
+    ) -> ThumbLayerPlan {
         let previous = self.presentation.thumb_displayed_path.get(id).cloned();
-        let presentation = self
-            .library
-            .image_cache
-            .read(cx)
-            .thumb_presentation(thumb, previous.as_deref());
-        if presentation.current_ready
+        let plan = thumb_layer_plan(
+            thumb,
+            &self.library.image_cache.read(cx),
+            previous.as_deref(),
+        );
+        if plan.presentation.current_ready
             && let Some(path) = thumb
         {
             self.presentation
                 .thumb_displayed_path
                 .insert(id.to_string(), path.to_path_buf());
         }
-        presentation
-    }
-
-    /// Quiet/外部库卡片只读查询主池已就绪位图句柄（不触发加载）。
-    pub(crate) fn quiet_ready_image(
-        &self,
-        path: Option<&Path>,
-        cx: &App,
-    ) -> Option<Arc<RenderImage>> {
-        path.and_then(|path| self.library.image_cache.read(cx).ready_image(path))
+        plan
     }
 }

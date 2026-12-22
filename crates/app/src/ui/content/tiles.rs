@@ -56,8 +56,9 @@ impl AppView {
         } else {
             self.thumb_for(&id, 512)
         };
-        let presentation = self.thumb_slot_presentation(&id, thumb.as_deref(), cx);
-        let fade = self.card_fade(&id, presentation.reveal_ready());
+        let layer = self.thumb_slot_plan(&id, thumb.as_deref(), cx);
+        let fade = self.card_fade(&id, layer.reveal_ready);
+        let presentation = &layer.presentation;
         let drag_payload = if item.origin.is_some() {
             DragItems { ids: Vec::new() }
         } else {
@@ -126,13 +127,13 @@ impl AppView {
                 .relative()
                 .size_full()
                 .rounded(px(inner_radius))
-                .when(!has_cover || !presentation.current_ready, |d| d.bg(placeholder_bg))
+                .when(!has_cover || layer.show_backdrop, |d| d.bg(placeholder_bg))
                 .when(!selected, |d| d.border_1().border_color(p.card_border))
                 .overflow_hidden()
                 .children(if has_cover {
                     crate::ui::thumb_layers::layered_thumb(
                         thumb.as_deref(),
-                        &presentation,
+                        presentation,
                         &self.library.image_cache,
                         media_radius,
                         false,
@@ -179,12 +180,12 @@ impl AppView {
                 .relative()
                 .size_full()
                 .rounded(px(inner_radius))
-                .when(thumb.is_none() || !presentation.current_ready, |d| d.bg(placeholder_bg))
+                .when(layer.show_backdrop, |d| d.bg(placeholder_bg))
                 .when(!selected, |d| d.border_1().border_color(p.card_border))
                 .overflow_hidden()
                 .children(crate::ui::thumb_layers::layered_thumb(
                     thumb.as_deref(),
-                    &presentation,
+                    presentation,
                     &self.library.image_cache,
                     media_radius,
                     false,
@@ -455,8 +456,9 @@ impl AppView {
         } else {
             self.thumb_for(&id, 512)
         };
-        let presentation = self.thumb_slot_presentation(&id, thumb.as_deref(), cx);
-        let fade = self.card_fade(&id, presentation.reveal_ready());
+        let layer = self.thumb_slot_plan(&id, thumb.as_deref(), cx);
+        let fade = self.card_fade(&id, layer.reveal_ready);
+        let presentation = &layer.presentation;
         let drag_payload = if item.origin.is_some() {
             DragItems { ids: Vec::new() }
         } else {
@@ -511,13 +513,13 @@ impl AppView {
                     .w(px(34.))
                     .h(px(34.))
                     .rounded(px(6.))
-                    .when(thumb.is_none() || !presentation.current_ready, |d| d.bg(thumb_color))
+                    .when(layer.show_backdrop, |d| d.bg(thumb_color))
                     .border_1()
                     .border_color(p.card_border)
                     .overflow_hidden()
                     .children(crate::ui::thumb_layers::layered_thumb(
                         thumb.as_deref(),
-                        &presentation,
+                        presentation,
                         &self.library.image_cache,
                         inner_border_radius(6.0, 1.0),
                         false,

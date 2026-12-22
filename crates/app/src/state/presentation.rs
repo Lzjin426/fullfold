@@ -64,6 +64,30 @@ impl QuietCardFadeTracker {
     }
 }
 
+
+/// Quiet/外部库卡片真实渲染计划：同键+路径版本淡入记账与主池只读就绪句柄查询一体。
+pub(crate) struct QuietCardVisual {
+    pub(crate) ready_image: Option<Arc<RenderImage>>,
+    pub(crate) animate_fade: bool,
+}
+
+/// `quiet_card`/`render_quiet_list_row` 共用生产决策函数：只读主池，未就绪不淡入，
+/// 首画（业务键+路径版本）播放一次 160ms，热图复挂直接满 alpha。
+pub(crate) fn quiet_card_fade_plan(
+    tracker: &mut QuietCardFadeTracker,
+    business_key: &str,
+    path: Option<&std::path::Path>,
+    cache: &crate::image_cache::BudgetedImageCache,
+    now: Instant,
+) -> QuietCardVisual {
+    let ready_image = path.and_then(|path| cache.ready_image(path));
+    let animate_fade = tracker.should_animate(business_key, path, ready_image.is_some(), now);
+    QuietCardVisual {
+        ready_image,
+        animate_fade,
+    }
+}
+
 pub(crate) struct PresentationState {
     pub(crate) last_frame: Instant,
     pub(crate) hover: HashMap<String, (f32, f32)>,

@@ -37,20 +37,20 @@ impl AppView {
         match state {
             PreviewAssetState::Ready { path, underlay } => {
                 let mut card = div().relative().size_full();
-                // 底垫直接复用主池已就绪 512 位图句柄（不在 reader 池按路径冷解码）；
-                // 真主图一旦就绪立即原子撤底垫，PNG/WebP 等透明图不再透出模糊底。
-                let main_ready = self
-                    .library
-                    .reader_image_cache
-                    .read(cx)
-                    .ready_image(&path)
-                    .is_some();
-                let main_cache = self.library.image_cache.clone();
-                let underlay_plan = crate::preview_underlay_plan(
-                    main_ready,
-                    underlay.as_deref(),
-                    &main_cache.read(cx),
-                );
+                // 底垫规划与 preview_asset_card 共用：动图主图/真主图就绪/透明格式一律不挂底垫；
+                // 仅不透明静态图复用主池热图 Arc，只读查 reader 池，不在 reader 池冷解码底垫。
+                let animated_player = crate::animated_images::is_decodable_animated_path(&path);
+                let underlay_plan = {
+                    let reader = self.library.reader_image_cache.read(cx);
+                    let main_cache = self.library.image_cache.read(cx);
+                    crate::preview_card_underlay_plan(
+                        &path,
+                        underlay.as_deref(),
+                        animated_player,
+                        &reader,
+                        &main_cache,
+                    )
+                };
                 if let crate::PreviewUnderlayPlan::MainPool(image) = underlay_plan {
                     card = card.child(
                         img(image)
@@ -61,12 +61,13 @@ impl AppView {
                             .object_fit(ObjectFit::Contain),
                     );
                 }
+                let animated_fallback = if animated_player { None } else { underlay.clone() };
                 let animated = crate::ui::animated_image::animated_or_none(
                     window,
                     cx,
                     &format!("{slot_tag}:{}", path.display()),
                     Some(path.clone()),
-                    underlay.clone(),
+                    animated_fallback,
                     ObjectFit::Contain,
                     radius,
                     true,

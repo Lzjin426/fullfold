@@ -47,6 +47,7 @@ pub mod skeleton;
 pub mod toolbar;
 pub(crate) mod toolbar_chips;
 pub(crate) mod thumb_layers;
+pub(crate) mod visible_range_probe;
 mod tooltip;
 pub mod update_badge;
 pub mod video;
