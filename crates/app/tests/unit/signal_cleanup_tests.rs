@@ -9,7 +9,7 @@ fn signal_cleanup_handler_uses_only_signal_safe_operations() {
         .find("extern \"C\" fn handle_terminate_signal")
         .expect("缺少信号处理器");
     let end = source[start..]
-        .find("pub(super) fn raise_for_test")
+        .find("fn raise_for_test")
         .expect("缺少测试辅助函数")
         + start;
     let handler = &source[start..end];
