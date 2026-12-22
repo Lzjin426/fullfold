@@ -15,6 +15,7 @@ import {
 import { detectXPageKind, type XPageKind, type XProgress } from './lib/x';
 import { collectPageImages, type CollectOptions, type CollectPageImagesResult } from './lib/collect';
 import { findAdapter } from './lib/sites/registry';
+import { runInlineExtraction, type InlineExtractionInput } from './lib/inlineExtract';
 import type { SiteProbeResult } from './lib/sites/types';
 import { collectIconCandidates } from './lib/siteIcon';
 
@@ -51,6 +52,33 @@ export function extractCurrentPageAsync(options: LiveXOptions = {}): Promise<Liv
     iconCandidates: collectIconCandidates(document, location.href),
     extraction,
   }));
+}
+
+/** 页内一键按钮定向提取：只解析被点目标（X 当前推文 / Unsplash 卡片或详情 / 小红书笔记或卡片）。 */
+export async function extractInlineTarget(
+  input: InlineExtractionInput,
+): Promise<LivePageExtractOutput> {
+  const pageUrl = input.pageUrl || location.href;
+  const pageTitle = input.pageTitle || document.title;
+  const result = await runInlineExtraction(document, window, {
+    ...input,
+    pageUrl,
+    pageTitle,
+  });
+  if (!result.ok) {
+    return {
+      url: pageUrl,
+      title: pageTitle,
+      iconCandidates: [],
+      extraction: { ok: false, error: result.error },
+    };
+  }
+  return {
+    url: result.url || pageUrl,
+    title: result.title || pageTitle,
+    iconCandidates: collectIconCandidates(document, location.href),
+    extraction: { ok: true, article: result.article },
+  };
 }
 
 /** 统一站点探测：不滚动、不点击，优先用主世界只读快照辅助识别。 */

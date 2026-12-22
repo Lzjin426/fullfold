@@ -80,6 +80,12 @@ export interface ArticlePayloadImage {
   data_base64?: string;
   preview_data_base64?: string;
   fallback_urls?: string[];
+  /** 单图级作者（如 Unsplash 瀑布流卡片/详情页摄影师）。 */
+  author?: string | null;
+  /** 单图级原页链接（如该照片详情页）。 */
+  source_url?: string | null;
+  /** 来源页面里读到的拍摄参数（Unsplash 等）。 */
+  exif?: CaptureExif | null;
   /** 实况照片伴生短视频直链（缺省表示普通图片）。 */
   live_video_url?: string;
   /** 实况照片伴生短视频内联字节（data URL 或裸 Base64）。 */

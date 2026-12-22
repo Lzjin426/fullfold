@@ -114,6 +114,16 @@ export interface ExtractedArticle {
   authorAvatarUrl?: string | null;
   /** 每张正文/封面图（按主 URL 索引）的原图失败后可用候选（仍只允许 http/https）。 */
   imageFallbacks?: Record<string, string[]>;
+  /** 每张正文/封面图（按主 URL 索引）的单图元数据：作者/原页/EXIF/实况伴生视频。 */
+  imageMeta?: Record<
+    string,
+    {
+      author?: string | null;
+      sourceUrl?: string | null;
+      exif?: import('./types').CaptureExif | null;
+      liveVideoUrl?: string | null;
+    }
+  >;
   /** 可选三类网页模板（购物 / 选型 / 表格）；缺证据时不设置。 */
   template?: ClipTemplate;
 }

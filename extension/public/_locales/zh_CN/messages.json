@@ -2380,5 +2380,92 @@
     "zhihuAnswerIdentityUnconfirmed": {
         "message": "没能确认目标回答的身份（可能页面结构变化或回答未加载），请稍后重试。",
         "description": "Offline queue and Zhihu identity recovery"
+    },
+    "inlineSavedToFullfold": {
+        "message": "已保存到 Fullfold",
+        "description": "In-page one-click buttons"
+    },
+    "inlineClipToFullfold": {
+        "message": "剪藏到 Fullfold",
+        "description": "In-page one-click buttons"
+    },
+    "inlineClipNoteToFullfold": {
+        "message": "剪藏笔记到 Fullfold",
+        "description": "In-page one-click buttons"
+    },
+    "inlineSaved": {
+        "message": "已保存",
+        "description": "In-page one-click buttons"
+    },
+    "inlineSavingEllipsis": {
+        "message": "保存中…",
+        "description": "In-page one-click buttons"
+    },
+    "inlineSaveOriginal": {
+        "message": "收原图",
+        "description": "In-page one-click buttons"
+    },
+    "inlineCollapsedHint": {
+        "message": "内容已折叠，请点进原帖后一键收全",
+        "description": "In-page one-click buttons"
+    },
+    "inlinePageChanged": {
+        "message": "页面内容已变化，请刷新页面后重试。",
+        "description": "In-page one-click buttons"
+    },
+    "inlineTweetMissing": {
+        "message": "没有找到可保存的推文内容，请刷新页面后重试。",
+        "description": "In-page one-click buttons"
+    },
+    "inlineUnsplashMissing": {
+        "message": "没有找到可保存的 Unsplash 作品图，请重试。",
+        "description": "In-page one-click buttons"
+    },
+    "inlineXhsMissing": {
+        "message": "没有找到可保存的笔记内容，请重试。",
+        "description": "In-page one-click buttons"
+    },
+    "inlineXhsViewOriginal": {
+        "message": "[在小红书查看原笔记]({0})",
+        "description": "In-page one-click buttons"
+    },
+    "inlineSavedUnsplash": {
+        "message": "已保存无裁切原图",
+        "description": "In-page one-click buttons"
+    },
+    "inlineClippedXhs": {
+        "message": "已剪藏到 Fullfold",
+        "description": "In-page one-click buttons"
+    },
+    "inlineSavedTweet": {
+        "message": "已保存推文",
+        "description": "In-page one-click buttons"
+    },
+    "inlineButtonsOff": {
+        "message": "页内一键按钮已关闭",
+        "description": "In-page one-click buttons"
+    },
+    "inlineButtonsTitle": {
+        "message": "页内一键按钮",
+        "description": "In-page one-click buttons"
+    },
+    "inlineButtonsHint": {
+        "message": "在支持的站点页面内直接显示一键剪藏/收图按钮",
+        "description": "In-page one-click buttons"
+    },
+    "inlineToggleXAria": {
+        "message": "在 X 推文中显示一键剪藏按钮",
+        "description": "In-page one-click buttons"
+    },
+    "inlineToggleUnsplashAria": {
+        "message": "在 Unsplash 页面显示一键收图按钮",
+        "description": "In-page one-click buttons"
+    },
+    "inlineToggleXhsAria": {
+        "message": "在小红书页面显示一键剪藏按钮",
+        "description": "In-page one-click buttons"
+    },
+    "inlineXSnapshotFailed": {
+        "message": "[fullfold] X 页内快照生成失败，仅保留纯净阅读：{0}"
     }
 }

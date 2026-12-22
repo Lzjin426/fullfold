@@ -677,6 +677,62 @@ describe('弹窗：中性 v9 单一弹窗', () => {
     await vi.waitFor(() => expect(control.captureCalls).toBeGreaterThanOrEqual(1), { timeout: 5000 });
   });
 
+  it('设置抽屉页内一键按钮总开关与三站开关持久化并联动禁用态', async () => {
+    const control = newControl();
+    await loadPopup(control);
+    click('settings-toggle');
+    const master = document.getElementById('inline-save-toggle') as HTMLButtonElement;
+    const x = document.getElementById('inline-save-x-toggle') as HTMLButtonElement;
+    const unsplash = document.getElementById('inline-save-unsplash-toggle') as HTMLButtonElement;
+    const xhs = document.getElementById('inline-save-xiaohongshu-toggle') as HTMLButtonElement;
+    expect(master.getAttribute('aria-checked')).toBe('true');
+    expect([x, unsplash, xhs].every((btn) => btn.getAttribute('aria-checked') === 'true')).toBe(true);
+    expect([x, unsplash, xhs].every((btn) => btn.disabled === false)).toBe(true);
+
+    master.click();
+    await vi.waitFor(async () => {
+      expect(await readStorage('Fullfold.inlineSaveEnabled')).toBe(false);
+    });
+    expect(master.getAttribute('aria-checked')).toBe('false');
+    expect([x, unsplash, xhs].every((btn) => btn.disabled === true)).toBe(true);
+    // 总开关关闭时点击被禁用的分站按钮不会改写分站设置。
+    x.click();
+    expect(await readStorage('Fullfold.inlineSave.xEnabled')).toBeUndefined();
+
+    master.click();
+    await vi.waitFor(async () => {
+      expect(await readStorage('Fullfold.inlineSaveEnabled')).toBe(true);
+    });
+    expect([x, unsplash, xhs].every((btn) => btn.disabled === false)).toBe(true);
+    x.click();
+    await vi.waitFor(async () => {
+      expect(await readStorage('Fullfold.inlineSave.xEnabled')).toBe(false);
+    });
+    expect(x.getAttribute('aria-checked')).toBe('false');
+    expect(unsplash.getAttribute('aria-checked')).toBe('true');
+    expect(xhs.getAttribute('aria-checked')).toBe('true');
+
+    const reopened = newControl({
+      storageSeed: {
+        'Fullfold.inlineSaveEnabled': true,
+        'Fullfold.inlineSave.unsplashEnabled': false,
+      },
+    });
+    await loadPopup(reopened);
+    click('settings-toggle');
+    expect(
+      (document.getElementById('inline-save-toggle') as HTMLButtonElement).getAttribute('aria-checked'),
+    ).toBe('true');
+    expect(
+      (document.getElementById('inline-save-unsplash-toggle') as HTMLButtonElement).getAttribute(
+        'aria-checked',
+      ),
+    ).toBe('false');
+    expect(
+      (document.getElementById('inline-save-x-toggle') as HTMLButtonElement).getAttribute('aria-checked'),
+    ).toBe('true');
+  });
+
   it('主面板的拖拽存原图开关会持久化到 chrome.storage.local', async () => {
     const control = newControl();
     await loadPopup(control);

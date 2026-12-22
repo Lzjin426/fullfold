@@ -33,7 +33,8 @@ import {
   saveVideoCookieConsent,
   VIDEO_AUTO_SESSION_KEY,
 } from './session';
-import { extractArticleFromTab } from './tabExtract';
+import { extractArticleFromTab, extractInlineArticleFromTab } from './tabExtract';
+import type { InlineCaptureKind, InlineSite } from './inlineClip';
 import type { CapturePayload, CaptureReport, VideoCapturePayload, VideoPlatform } from './types';
 import { VIDEO_SESSION_PLATFORMS } from './types';
 import { editionOf } from './edition';
@@ -85,6 +86,12 @@ export interface ArticleSaveTask extends SaveTaskBase {
   kind: 'article';
   expandThread: boolean;
   prefs: Record<string, boolean>;
+  /** 页内一键按钮定向提取目标（只解析当前推文/卡片/笔记，不扫整页）。 */
+  inline?: {
+    site: InlineSite;
+    kind: InlineCaptureKind;
+    selector: string;
+  };
 }
 
 export interface ImagesSaveTask extends SaveTaskBase {
@@ -306,17 +313,25 @@ async function runArticleTask(task: ArticleSaveTask, hooks: SaveTaskHooks): Prom
   );
   // 视频采集与正文提取合二为一：不再在提取前盲跑全页 collectPageVideo，
   // 视频（含纯视频推文）由各站点在正文作用域内原位产出 `extracted.videos`。
-  const page = await extractArticleFromTab(
-    task.tabId,
-    { expandThread: task.expandThread, pageUrl: task.pageUrl, prefs: task.prefs },
-    (stage) => {
-      if (stage.stage === 'expand') {
-        progress(hooks, task, t('正在展开折叠的长帖…'), t('只在本机解析页面，滚完会自动回到原来的阅读位置。'));
-      } else if (stage.stage === 'collect') {
-        progress(hooks, task, tf('正在补齐同作者长串…已收 {0} 条', stage.count));
-      }
-    },
-  );
+  const page = task.inline
+    ? await extractInlineArticleFromTab(task.tabId, {
+        site: task.inline.site,
+        kind: task.inline.kind,
+        selector: task.inline.selector,
+        pageUrl: task.pageUrl,
+        pageTitle: task.pageTitle,
+      })
+    : await extractArticleFromTab(
+        task.tabId,
+        { expandThread: task.expandThread, pageUrl: task.pageUrl, prefs: task.prefs },
+        (stage) => {
+          if (stage.stage === 'expand') {
+            progress(hooks, task, t('正在展开折叠的长帖…'), t('只在本机解析页面，滚完会自动回到原来的阅读位置。'));
+          } else if (stage.stage === 'collect') {
+            progress(hooks, task, tf('正在补齐同作者长串…已收 {0} 条', stage.count));
+          }
+        },
+      );
   if (!page.extraction.ok) {
     return finish(hooks, task, {
       outcome: 'failed',
