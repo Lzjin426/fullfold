@@ -329,21 +329,12 @@ impl SyncEngine {
                 (Some(index), sha, size, file, vid)
             }
             None => {
-                let no_content_sha_in_videos = videos.map_or(true, |array| {
-                    array.is_empty()
-                });
-                let has_legacy_video_slot = obj
-                    .get("video_file")
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|file| !file.trim().is_empty());
-                if !kind_is_video && !has_legacy_video_slot {
+                // 顶层 sha256 只对旧单槽视频条目（kind=video 且无 videos[]）才是视频内容
+                // 身份；文章/图片等条目的顶层 sha256 是正文或原图哈希，绝不能当视频下载。
+                if !kind_is_video {
                     return Ok(None);
                 }
-                if !no_content_sha_in_videos
-                    && videos.is_some_and(|array| {
-                        array.iter().any(|v| v.get("content_sha256").is_some())
-                    })
-                {
+                if videos.is_some_and(|array| !array.is_empty()) {
                     return Ok(None);
                 }
                 let Some(sha) = obj
@@ -357,22 +348,7 @@ impl SyncEngine {
                     .get("bytes")
                     .and_then(|v| v.as_u64())
                     .filter(|bytes| *bytes > 0);
-                let index = videos
-                    .filter(|array| !array.is_empty())
-                    .map(|_| 0usize);
-                let vid = index
-                    .and_then(|i| videos.and_then(|array| array.get(i)))
-                    .and_then(|video| video.get("id"))
-                    .and_then(|v| v.as_str())
-                    .map(sanitize_video_id)
-                    .unwrap_or_else(|| "v0".to_string());
-                let file = index
-                    .and_then(|i| videos.and_then(|array| array.get(i)))
-                    .and_then(|video| video.get("file"))
-                    .and_then(|v| v.as_str())
-                    .filter(|file| !file.trim().is_empty())
-                    .map(str::to_string);
-                (index, sha.to_string(), size, file, vid)
+                (None, sha.to_string(), size, None, "v0".to_string())
             }
         };
         let (video_index, sha, expected_size, video_file_slot, vid) = candidate;

@@ -1445,3 +1445,118 @@ fn sync_blackbox_state_isolated_outside_library() {
     }
     assert!(roots.iter().all(|rel| !rel.contains("conflict")));
 }
+
+// ---------------------------------------------------------------- 9. 按需下载：正文哈希不得冒充视频
+
+#[test]
+fn sync_blackbox_on_demand_article_never_uses_content_hash_as_video() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("a");
+    let config = tmp.path().join("config_a");
+    let remote = MemoryRemote::new();
+    let id = {
+        let backend = Fullfold::open(&root).unwrap();
+        capture_article(&backend, "普通文章", BASE_TEXT)
+    };
+    let dir = item_dir(&root, &id);
+    let content_sha = sha256_hex(BASE_TEXT.as_bytes());
+    let original_video = b"legit-legacy-video-bytes".to_vec();
+    fs::write(dir.join("files/original.mp4"), &original_video).unwrap();
+    let item_path = dir.join("item.json");
+    let mut value = read_json(&item_path).unwrap();
+    assert_eq!(value["sha256"], serde_json::json!(content_sha));
+    let object = value.as_object_mut().unwrap();
+    object.insert(
+        "video_file".into(),
+        serde_json::json!("files/original.mp4"),
+    );
+    object.remove("videos");
+    write_json(&item_path, &value);
+    let item_before = fs::read(&item_path).unwrap();
+
+    let engine = engine(&root, &config, "A");
+    let out = engine.sync_once(&remote, NOW).unwrap();
+    assert_eq!(out.status, SyncOutcomeStatus::Uploaded { seq: 1 });
+    // 远端该 blob 键正是 article 顶层 sha256，内容却是 Markdown 正文。
+    assert_eq!(
+        remote
+            .stored_key(&ObjectKey::Blob(content_sha.clone()))
+            .expect("远端应已上传正文对象"),
+        BASE_TEXT.as_bytes()
+    );
+
+    let result = engine
+        .download_video_on_demand(&remote, &id, NOW + 100)
+        .unwrap();
+    assert!(result.is_none(), "article 不得拿正文哈希当视频身份");
+    assert_eq!(
+        fs::read(dir.join("files/original.mp4")).unwrap(),
+        original_video,
+        "已有视频文件不得被正文覆盖"
+    );
+    assert_eq!(
+        fs::read(&item_path).unwrap(),
+        item_before,
+        "找不到视频内容身份时不得改写 item.json"
+    );
+    let mut leftovers = Vec::new();
+    walk_files(&root, &root, &mut leftovers);
+    for rel in &leftovers {
+        let text = rel.to_string_lossy().to_string();
+        assert!(
+            !text.contains("sync-") && !text.contains(".part"),
+            "残留临时文件：{text}"
+        );
+    }
+}
+
+#[test]
+fn sync_blackbox_on_demand_legacy_video_single_slot_succeeds() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("v");
+    let config = tmp.path().join("config_v");
+    let remote = MemoryRemote::new();
+    let id = {
+        let backend = Fullfold::open(&root).unwrap();
+        import_png(&backend, "seed.png", [3, 3, 3, 255])
+    };
+    let dir = item_dir(&root, &id);
+    let video_bytes = b"legacy-single-slot-video-bytes".to_vec();
+    let video_sha = sha256_hex(&video_bytes);
+    fs::write(dir.join("files/original.mp4"), &video_bytes).unwrap();
+    let item_path = dir.join("item.json");
+    let mut value = read_json(&item_path).unwrap();
+    let object = value.as_object_mut().unwrap();
+    object.insert("kind".into(), serde_json::json!("video"));
+    object.insert(
+        "video_file".into(),
+        serde_json::json!("files/original.mp4"),
+    );
+    object.insert("sha256".into(), serde_json::json!(video_sha));
+    object.insert("bytes".into(), serde_json::json!(video_bytes.len() as u64));
+    object.remove("videos");
+    write_json(&item_path, &value);
+
+    let engine = engine(&root, &config, "V");
+    engine.set_options(true, false, true).unwrap();
+    let out = engine.sync_once(&remote, NOW).unwrap();
+    assert_eq!(out.status, SyncOutcomeStatus::Uploaded { seq: 1 });
+    assert_eq!(
+        remote
+            .stored_key(&ObjectKey::Blob(video_sha.clone()))
+            .expect("旧单槽视频应上传为 blob"),
+        video_bytes
+    );
+
+    // 本地视频缺失后按需下载：kind=video 且无 videos[] 的旧单槽词条允许顶层 sha256 回退。
+    fs::remove_file(dir.join("files/original.mp4")).unwrap();
+    let downloaded = engine
+        .download_video_on_demand(&remote, &id, NOW + 100)
+        .unwrap()
+        .expect("legacy kind=video 单槽条目应下载成功");
+    assert_eq!(downloaded, dir.join("files/original.mp4"));
+    assert_eq!(fs::read(&downloaded).unwrap(), video_bytes);
+    let item_after = read_json(&item_path).unwrap();
+    assert_eq!(item_after["video_file"], "files/original.mp4");
+    assert!(item_after.get("videos").is_none());
+}
