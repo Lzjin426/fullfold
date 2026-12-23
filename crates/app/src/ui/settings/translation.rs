@@ -37,15 +37,19 @@ fn radio_dot(p: &Palette, s: &SettingsStyle, active: bool) -> Div {
     })
 }
 
+/// 设置表单左侧标签列宽与标签/控件间距（标签下辅助链接按同列对齐）。
+const FIELD_LABEL_W: f32 = 92.;
+const FIELD_GAP: f32 = 9.;
+
 fn field_line(label: &str, s: &SettingsStyle, control: impl IntoElement) -> Div {
     h_flex()
         .w_full()
         .items_center()
-        .gap(px(9.))
+        .gap(px(FIELD_GAP))
         .py(px(5.))
         .child(
             div()
-                .w(px(92.))
+                .w(px(FIELD_LABEL_W))
                 .flex_shrink_0()
                 .text_size(px(12.))
                 .text_color(s.text2)
@@ -545,7 +549,7 @@ impl AppView {
             let (deepl_link_label, deepl_link_url) = deepl_api_key_link();
             let deepl_get_key = h_flex()
                 .w_full()
-                .pl(px(101.))
+                .pl(px(FIELD_LABEL_W + FIELD_GAP))
                 .pb(px(2.))
                 .child(
                     div()
