@@ -107,11 +107,12 @@ pub(super) fn app_row_info(
             .child(title.into()),
     );
     for desc in descs {
+        // 说明文字允许完整折行显示，绝不半行截断或被右侧开关压住；行高随内容自适应。
         col = col.child(
             div()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
+                .w_full()
+                .min_w(px(0.))
+                .whitespace_normal()
                 .text_size(px(11.5))
                 .line_height(relative(1.36))
                 .text_color(s.text2)
@@ -190,11 +191,12 @@ pub(crate) fn row_info_lines(
             .child(title.into()),
     );
     for desc in descs {
+        // 说明文字允许完整折行显示，绝不半行截断或被右侧控件压住；行高随内容自适应。
         info = info.child(
             div()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
+                .w_full()
+                .min_w(px(0.))
+                .whitespace_normal()
                 .text_size(px(11.5))
                 .line_height(relative(1.36))
                 .text_color(s.text2)
@@ -213,15 +215,18 @@ fn row_control(ctl: impl IntoElement) -> Div {
 }
 
 /// 单行设置项：左信息、右控件；分隔线由 `section` 在行间统一内缩插入。
+/// 左侧说明容器强制 `flex_1 + min_w_0`（父级同约束），右侧控件 `flex_shrink_0`，避免开关压字。
 pub(super) fn setting_row_custom(_s: &SettingsStyle, info: Div, ctl: impl IntoElement) -> Div {
     h_flex()
         .relative()
+        .w_full()
+        .min_w(px(0.))
         .items_center()
         .justify_between()
         .gap(px(9.))
         .min_h(px(ROW_MIN_H))
         .py(px(9.))
-        .child(info)
+        .child(info.flex_1().min_w(px(0.)))
         .child(row_control(ctl))
 }
 
@@ -235,13 +240,15 @@ pub(super) fn setting_row_clickable_custom(
     h_flex()
         .id(id.to_string())
         .relative()
+        .w_full()
+        .min_w(px(0.))
         .cursor_pointer()
         .items_center()
         .justify_between()
         .gap(px(9.))
         .min_h(px(ROW_MIN_H))
         .py(px(9.))
-        .child(info)
+        .child(info.flex_1().min_w(px(0.)))
         .child(row_control(ctl))
 }
 
@@ -511,3 +518,7 @@ pub(crate) fn muted_note(s: &SettingsStyle, text: impl Into<String>) -> Div {
         .text_color(s.text2)
         .child(text.into())
 }
+
+#[cfg(test)]
+#[path = "../../../tests/unit/settings_row_layout_tests.rs"]
+mod settings_row_layout_tests;

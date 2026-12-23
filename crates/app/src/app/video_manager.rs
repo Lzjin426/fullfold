@@ -5,7 +5,8 @@ use std::collections::BTreeSet;
 use crate::api::{DiskSpaceReport, ItemId, VideoReleaseOutcome, VideoReleaseTarget};
 use crate::state::video_manager::{
     PendingVideoRemoval, VideoKey, VideoManagerConfirmKeyAction, VideoManagerKeyAction,
-    VideoReleaseConfirm, release_confirm_body, release_confirm_ok_label, release_confirm_title,
+    VideoReleaseConfirm, direct_video_delete_confirm, execute_direct_video_delete,
+    release_confirm_body, release_confirm_ok_label, release_confirm_title,
     release_failure_notice, release_success_notice, resolve_release_targets, selected_stats,
     video_key, video_manager_confirm_key_action, video_manager_key_action,
 };
@@ -149,7 +150,38 @@ impl AppView {
             confirm_focused: false,
             busy: false,
             error: None,
+            direct: None,
         });
+        self.video_manager_cancel_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// 右键菜单 / 阅读器内联菜单「删除本地视频（仅保留封面）」共用入口：
+    /// 只打开离线视频管理的同一确认态（默认聚焦取消），确认前绝不调用删除。
+    pub(crate) fn open_direct_video_delete_confirm(
+        &mut self,
+        item_id: String,
+        video_id: Option<String>,
+        bytes: u64,
+        single_title: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.storage.video_manager.release_pending() || self.storage.video_manager.confirm_open()
+        {
+            return;
+        }
+        let Some(stamp) = self.current_library_stamp() else {
+            return;
+        };
+        self.storage.video_manager.error = None;
+        self.storage.video_manager.confirm = Some(direct_video_delete_confirm(
+            stamp,
+            item_id,
+            video_id,
+            bytes,
+            single_title,
+        ));
         self.video_manager_cancel_focus.focus(window, cx);
         cx.notify();
     }
@@ -198,13 +230,20 @@ impl AppView {
         self.storage.video_manager.confirm = None;
         if self.storage.video_manager.open {
             self.video_manager_focus.focus(window, cx);
+        } else {
+            self.grid_focus.focus(window, cx);
         }
         cx.notify();
     }
 
     /// 确认层主操作：再次核对目标集合与当前报告一致后提交后台释放。
-    pub(crate) fn execute_video_release_confirm(&mut self, cx: &mut Context<Self>) {
-        let Some(confirm) = self.storage.video_manager.confirm.as_ref() else {
+    /// 右键/内联菜单直删入口复用同一确认态，确认后统一走 `delete_local_video_keep_poster` 回调。
+    pub(crate) fn execute_video_release_confirm(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(confirm) = self.storage.video_manager.confirm.clone() else {
             return;
         };
         if !confirm.can_confirm() || self.storage.video_manager.release_pending() {
@@ -215,6 +254,18 @@ impl AppView {
             if let Some(confirm) = self.storage.video_manager.confirm.as_mut() {
                 confirm.error = Some(crate::i18n::t("资料库已切换，请重新打开确认").to_string());
                 confirm.confirm_focused = false;
+            }
+            cx.notify();
+            return;
+        }
+        if confirm.direct.is_some() {
+            self.storage.video_manager.confirm = None;
+            self.storage.video_manager.error = None;
+            let _ = execute_direct_video_delete(&confirm, |item_id, video_id| {
+                self.delete_local_video_keep_poster(item_id, video_id, cx);
+            });
+            if !self.storage.video_manager.open {
+                self.grid_focus.focus(window, cx);
             }
             cx.notify();
             return;
@@ -255,6 +306,53 @@ impl AppView {
         cx.notify();
     }
 
+    /// 确认层按键统一处理（管理弹窗内与右键/内联菜单直删确认共用）。
+    pub(crate) fn handle_video_release_confirm_key(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(confirm) = self.storage.video_manager.confirm.clone() else {
+            return false;
+        };
+        let mods = ev.keystroke.modifiers;
+        let raw_key = ev.keystroke.key.as_str();
+        let key = if mods.shift && raw_key == "tab" {
+            "shift-tab"
+        } else {
+            raw_key
+        };
+        let has_modifier = mods.control || mods.platform || mods.alt;
+        match video_manager_confirm_key_action(key, ev.is_held, has_modifier, &confirm) {
+            VideoManagerConfirmKeyAction::Ignore => {}
+            VideoManagerConfirmKeyAction::Cancel => self.cancel_video_release_confirm(window, cx),
+            VideoManagerConfirmKeyAction::ToggleFocus => {
+                if let Some(confirm) = self.storage.video_manager.confirm.as_mut()
+                    && !confirm.busy
+                {
+                    confirm.confirm_focused = !confirm.confirm_focused;
+                }
+                let focused_danger = self
+                    .storage
+                    .video_manager
+                    .confirm
+                    .as_ref()
+                    .is_some_and(|confirm| confirm.confirm_focused);
+                if focused_danger {
+                    self.video_manager_danger_focus.focus(window, cx);
+                } else {
+                    self.video_manager_cancel_focus.focus(window, cx);
+                }
+            }
+            VideoManagerConfirmKeyAction::Confirm => {
+                self.execute_video_release_confirm(window, cx);
+            }
+        }
+        cx.notify();
+        true
+    }
+
     /// 管理弹窗（含确认层）的按键统一入口：Esc 只退最顶层，Tab 留在层内，回车不误删。
     pub(crate) fn handle_video_manager_key(
         &mut self,
@@ -270,35 +368,8 @@ impl AppView {
             raw_key
         };
         let has_modifier = mods.control || mods.platform || mods.alt;
-        if let Some(confirm) = self.storage.video_manager.confirm.clone() {
-            match video_manager_confirm_key_action(key, ev.is_held, has_modifier, &confirm) {
-                VideoManagerConfirmKeyAction::Ignore => {}
-                VideoManagerConfirmKeyAction::Cancel => {
-                    self.cancel_video_release_confirm(window, cx)
-                }
-                VideoManagerConfirmKeyAction::ToggleFocus => {
-                    if let Some(confirm) = self.storage.video_manager.confirm.as_mut()
-                        && !confirm.busy
-                    {
-                        confirm.confirm_focused = !confirm.confirm_focused;
-                    }
-                    let focused_danger = self
-                        .storage
-                        .video_manager
-                        .confirm
-                        .as_ref()
-                        .is_some_and(|confirm| confirm.confirm_focused);
-                    if focused_danger {
-                        self.video_manager_danger_focus.focus(window, cx);
-                    } else {
-                        self.video_manager_cancel_focus.focus(window, cx);
-                    }
-                }
-                VideoManagerConfirmKeyAction::Confirm => {
-                    self.execute_video_release_confirm(cx);
-                }
-            }
-            cx.notify();
+        if self.storage.video_manager.confirm.is_some() {
+            self.handle_video_release_confirm_key(ev, window, cx);
             return;
         }
         match video_manager_key_action(key, ev.is_held, has_modifier) {

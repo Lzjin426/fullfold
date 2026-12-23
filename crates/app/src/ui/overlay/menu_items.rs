@@ -314,6 +314,16 @@ impl AppView {
                     }
                     MenuEntry::TrimVideoFile => {
                         let pid = primary_id.clone();
+                        let (video_id, measured_bytes) = self.local_video_delete_summary(&pid);
+                        let bytes = if measured_bytes > 0 {
+                            measured_bytes
+                        } else {
+                            primary
+                                .as_ref()
+                                .map(|item| item.expected_bytes.unwrap_or(item.bytes))
+                                .unwrap_or(0)
+                        };
+                        let title = primary.as_ref().map(|item| item.title.clone());
                         let key = "ctx:video-trim";
                         let item = menu_item(
                             key,
@@ -325,9 +335,16 @@ impl AppView {
                             self.hover_value(key),
                             cx,
                         )
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             this.close_context_menu();
-                            this.delete_local_video_keep_poster(pid.clone(), None, cx);
+                            this.open_direct_video_delete_confirm(
+                                pid.clone(),
+                                video_id.clone(),
+                                bytes,
+                                title.clone(),
+                                window,
+                                cx,
+                            );
                         }));
                         panel.push(item, menu_metrics::ROW_H);
                     }

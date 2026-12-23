@@ -27,7 +27,9 @@ pub(crate) fn intercept_app_quit_keystroke(
     let blocked_by_other_ui = main
         .view
         .read_with(cx, |view, _| {
-            view.video.close_guard_open || view.window_controls.shortcut_recording.is_some()
+            view.video.close_guard_open
+                || view.exit.draft_guard_open()
+                || view.window_controls.shortcut_recording.is_some()
         })
         .unwrap_or(true);
     if blocked_by_other_ui {

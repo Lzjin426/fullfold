@@ -434,6 +434,42 @@ impl AppView {
         tile
     }
 
+    /// 列表视图轻量列头：名称 / 尺寸 / 大小 / 日期，列数与宽度与 `list_row` 同源对齐。
+    pub(super) fn list_header(&self) -> Div {
+        let p = self.palette;
+        let mut row = h_flex()
+            .w_full()
+            .h(px(LIST_HEADER_H))
+            .px(px(LIST_PAD_X))
+            .gap(px(LIST_COL_GAP))
+            .items_center()
+            .child(div().w(px(LIST_THUMB_W)).flex_shrink_0());
+        for (label, width) in list_columns() {
+            let cell = div()
+                .whitespace_nowrap()
+                .text_size(px(metrics::TEXT_CAPTION))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(p.text_tertiary)
+                .child(label);
+            row = row.child(match width {
+                // 日期列固定完整宽度（单行不折行）；尺寸/大小列窄窗可收缩省略，标题弹性占满。
+                Some(w) if w >= LIST_DATE_W => cell.w(px(w)).flex_shrink_0(),
+                Some(w) => cell
+                    .w(px(w))
+                    .min_w(px(0.))
+                    .overflow_hidden()
+                    .text_ellipsis(),
+                None => cell.flex_1().min_w(px(0.)),
+            });
+        }
+        v_flex()
+            .w_full()
+            .h_full()
+            .justify_end()
+            .child(row)
+            .child(div().mx(px(LIST_PAD_X)).h(px(1.)).bg(p.divider))
+    }
+
     pub(super) fn list_row(
         &mut self,
         ix: usize,
@@ -513,17 +549,18 @@ impl AppView {
             .opacity(exit.opacity)
             .w_full()
             .h(px(46.))
-            .px(px(10.))
+            .px(px(LIST_PAD_X))
             .rounded(px(crate::palette::RADIUS_CONTROL))
-            .gap(px(12.))
+            .gap(px(LIST_COL_GAP))
             .items_center()
             .bg(bg)
             .cursor_pointer()
             .child(
                 div()
                     .relative()
-                    .w(px(34.))
-                    .h(px(34.))
+                    .w(px(LIST_THUMB_W))
+                    .h(px(LIST_THUMB_W))
+                    .flex_shrink_0()
                     .rounded(px(6.))
                     .when(layer.show_backdrop || transparent_thumb, |d| {
                         d.bg(if transparent_thumb {
@@ -568,6 +605,7 @@ impl AppView {
                 div()
                     .flex_1()
                     .min_w(px(0.))
+                    .whitespace_nowrap()
                     .text_size(px(13.))
                     .when(selected, |d| d.font_weight(FontWeight::MEDIUM))
                     .text_color(p.text)
@@ -576,21 +614,31 @@ impl AppView {
             )
             .child(
                 div()
-                    .w(px(104.))
+                    .w(px(LIST_DIMS_W))
+                    .min_w(px(0.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
                     .text_size(px(12.))
                     .text_color(p.text_tertiary)
                     .child(dims_label),
             )
             .child(
                 div()
-                    .w(px(76.))
+                    .w(px(LIST_SIZE_W))
+                    .min_w(px(0.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
                     .text_size(px(12.))
                     .text_color(p.text_tertiary)
                     .child(fmt_size(item.bytes)),
             )
             .child(
                 div()
-                    .w(px(88.))
+                    .flex_shrink_0()
+                    .w(px(LIST_DATE_W))
+                    .whitespace_nowrap()
                     .text_size(px(12.))
                     .text_color(p.text_tertiary)
                     .child(fmt_date_cn(item.added_at)),
@@ -665,3 +713,7 @@ mod tests {
         assert!(!tile_size_badge_visible(true, true));
     }
 }
+
+#[cfg(test)]
+#[path = "../../../tests/unit/list_view_tests.rs"]
+mod list_view_tests;

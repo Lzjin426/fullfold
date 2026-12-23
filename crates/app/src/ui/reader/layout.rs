@@ -190,16 +190,14 @@ impl AppView {
             self.settings.reader_line_height,
         ) as f32)
             / 100.0;
-        let translation_color = if self.settings.translation.text_style == "same" {
-            self.palette.text
-        } else {
-            self.palette.text_secondary
-        };
+        let translation_style = super::translation_blocks::TranslationTextStyle::from_setting(
+            &self.settings.translation.text_style,
+        );
         let translation_plugin = super::translation_blocks::ReaderTranslationPlugin::new(
             weak.clone(),
             body_px,
             line_height,
-            translation_color,
+            translation_style,
         );
         let extensions = extensions.plugin(translation_plugin);
         let extensions = crate::ui::reader_blocks::register_reader_blocks(

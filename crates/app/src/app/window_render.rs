@@ -254,6 +254,8 @@ impl Render for AppView {
         let media_notes_panel = self.render_media_notes_panel(cx);
         let media_notes_editor = self.render_media_notes_editor(cx);
         let video_close_guard = self.render_video_close_guard(cx);
+        let video_release_confirm = self.render_video_release_confirm_overlay(cx);
+        let exit_draft_guard = self.render_exit_draft_guard(cx);
         let video_orb = self.render_video_download_orb(cx);
         let search_panel = self.render_search_panel(window, cx);
         let quick_jump = self.render_quick_jump(window, cx);
@@ -530,6 +532,15 @@ impl Render for AppView {
                     cx.stop_propagation();
                     return;
                 }
+                // 退出草稿确认层与右键/内联本地视频删除确认层：模态锁住背景，按键只在层内消费。
+                if this.exit.draft_guard_open()
+                    || (this.storage.video_manager.confirm.is_some()
+                        && !this.storage.video_manager.open)
+                {
+                    this.handle_key(ev, window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.pair_prompt_modal_open() || !this.modal.recapture_queue.is_empty() {
                     this.handle_key(ev, window, cx);
                     cx.stop_propagation();
@@ -610,6 +621,8 @@ impl Render for AppView {
             .children(media_notes_editor)
             .children(recapture_dialog)
             .children(video_close_guard)
+            .children(video_release_confirm)
+            .children(exit_draft_guard)
             .children(window_controls)
             .children(compare_drag_hint);
         outer

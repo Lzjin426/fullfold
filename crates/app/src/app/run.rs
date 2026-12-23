@@ -120,34 +120,89 @@ pub(crate) fn handle_windows_session_end(cx: &mut App) -> bool {
         .unwrap_or(false)
 }
 
-/// 原生应用菜单「退出」：有主窗时走 AppView 统一退出保护（未保存草稿/下载等待可取消），
-/// 无主窗（已关窗到 Dock）时才直接退出。等待或阻止时置前主窗，保证提示/重试卡可见。
+/// 原生应用菜单「退出」：先排到本次 effect flush 之后，再走主窗统一退出保护或直接退出。
+///
+/// 原生菜单全局 action 在窗口活跃时由 GPUI `Window::dispatch_action` 延后到该窗口的
+/// `window.update` 内派发；此刻窗口已从 App 窗口表取走，同步 `handle.update` 只会得到
+/// `window not found` 并静默丢失。`cx.defer` 在本次 effect flush 的下一拍执行，窗口已归位。
 pub(crate) fn request_app_quit_from_menu(cx: &mut App) {
-    let Some(main) = main_window(cx) else {
-        crate::platform::quit_guard::request_app_terminate(cx);
-        return;
-    };
-    let _ = main.handle.update(cx, |_, window, cx| {
-        let _ = main.view.update(cx, |view, cx| {
-            view.request_app_quit(window, cx);
+    cx.defer(|cx| {
+        let Some(main) = main_window(cx) else {
+            crate::platform::quit_guard::request_app_terminate(cx);
+            return;
+        };
+        let _ = main.handle.update(cx, |_, window, cx| {
+            let _ = main.view.update(cx, |view, cx| {
+                view.request_app_quit(window, cx);
+            });
+            crate::platform::shortcut_window::set_main_window_visible(window, cx, true, None);
         });
-        crate::platform::shortcut_window::set_main_window_visible(window, cx, true, None);
     });
 }
 
 /// 原生应用菜单（macOS）触发的命令：窗口关闭到 Dock 时先重建主窗再执行。
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MainMenuCommand {
     OpenSettings(crate::ui::settings_modal::SettingsTab),
     CheckUpdates,
 }
 
-/// 把菜单命令交给主窗口：已有主窗直接执行并置前；没有主窗时重建后执行。
-pub(crate) fn dispatch_main_menu_command(cx: &mut App, command: MainMenuCommand) {
-    if let Some(main) = main_window(cx) {
-        apply_main_menu_command(cx, main, command);
-        return;
+/// 菜单命令落到 AppView 的纯映射：确定要打开的设置页与是否发起手动检查。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct MainMenuEffect {
+    pub open_settings: Option<crate::ui::settings_modal::SettingsTab>,
+    pub manual_update_check: bool,
+}
+
+pub(crate) fn main_menu_effect(command: MainMenuCommand) -> MainMenuEffect {
+    match command {
+        MainMenuCommand::OpenSettings(tab) => MainMenuEffect {
+            open_settings: Some(tab),
+            manual_update_check: false,
+        },
+        MainMenuCommand::CheckUpdates => MainMenuEffect {
+            open_settings: Some(crate::ui::settings_modal::SettingsTab::About),
+            manual_update_check: true,
+        },
     }
+}
+
+/// 原生菜单命令进入主窗 update 的时机计划。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MainMenuDispatchPlan {
+    /// 已有主窗：等本次 effect flush（窗口归位）后再进主窗执行，绝不套娃 update 同窗。
+    DeferThenApplyToWindow,
+    /// 无主窗（关窗到 Dock）：重建主窗完成后执行。
+    ReopenThenApply,
+}
+
+pub(crate) fn plan_main_menu_dispatch(has_main_window: bool) -> MainMenuDispatchPlan {
+    if has_main_window {
+        MainMenuDispatchPlan::DeferThenApplyToWindow
+    } else {
+        MainMenuDispatchPlan::ReopenThenApply
+    }
+}
+
+/// 把菜单命令交给主窗口：已有主窗时延后一拍执行；没有主窗时重建后执行。
+pub(crate) fn dispatch_main_menu_command(cx: &mut App, command: MainMenuCommand) {
+    match plan_main_menu_dispatch(main_window(cx).is_some()) {
+        MainMenuDispatchPlan::DeferThenApplyToWindow => {
+            cx.defer(move |cx| {
+                if let Some(main) = main_window(cx) {
+                    apply_main_menu_command(cx, main, command);
+                } else {
+                    reopen_then_apply_main_menu_command(cx, command);
+                }
+            });
+        }
+        MainMenuDispatchPlan::ReopenThenApply => {
+            reopen_then_apply_main_menu_command(cx, command);
+        }
+    }
+}
+
+fn reopen_then_apply_main_menu_command(cx: &mut App, command: MainMenuCommand) {
     let opened = open_main_window(cx);
     cx.spawn(async move |cx| {
         if opened.await.is_err() {
@@ -163,21 +218,22 @@ pub(crate) fn dispatch_main_menu_command(cx: &mut App, command: MainMenuCommand)
 }
 
 fn apply_main_menu_command(cx: &mut App, main: MainWindow, command: MainMenuCommand) {
-    let _ = main.handle.update(cx, |_, window, cx| {
+    let effect = main_menu_effect(command);
+    let result = main.handle.update(cx, |_, window, cx| {
         let _ = main.view.update(cx, |view, cx| {
-            match command {
-                MainMenuCommand::OpenSettings(tab) => {
-                    view.open_settings(tab, cx);
-                }
-                MainMenuCommand::CheckUpdates => {
-                    view.open_settings(crate::ui::settings_modal::SettingsTab::About, cx);
-                    view.check_updates(true, false, cx);
-                }
+            if let Some(tab) = effect.open_settings {
+                view.open_settings(tab, cx);
+            }
+            if effect.manual_update_check {
+                view.check_updates(true, false, cx);
             }
             // 从 Dock / 后台隐藏状态点击菜单打开设置时，恢复并置前主窗。
             crate::platform::shortcut_window::set_main_window_visible(window, cx, true, None);
         });
     });
+    if let Err(error) = result {
+        crate::logging::line("warn", &format!("main menu command dropped: {error}"));
+    }
 }
 
 /// 打开主窗口（首次启动与 macOS 关窗后点 Dock 重开共用）。
@@ -330,3 +386,7 @@ pub(super) fn open_main_window_with_focus(
         result.map(|_| ())
     })
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/menu_update_tests.rs"]
+mod menu_update_tests;

@@ -293,7 +293,7 @@ pub(crate) struct AppView {
     pub video_manager_focus: FocusHandle,
     pub video_manager_primary_focus: FocusHandle,
     pub video_manager_cancel_focus: FocusHandle,
-    pub video_manager_danger_focus: FocusHandle,
+    pub video_manager_danger_focus: FocusHandle, pub exit_draft_return_focus: FocusHandle, pub exit_draft_discard_focus: FocusHandle,
     focused_once: bool,
 
     pub perf_on: bool,

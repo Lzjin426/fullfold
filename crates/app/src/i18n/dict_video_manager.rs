@@ -14,8 +14,8 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("时间最新", "Newest first"),
     ("全选可释放项", "Select all releasable"),
     (
-        "仅删除本地离线视频文件，保留网页剪藏正文与原链接，随时可重新下载",
-        "Only local offline video files are deleted. Article text and the original link stay intact and can be downloaded again anytime.",
+        "仅删除本地离线视频文件，保留封面、网页剪藏正文与原链接，随时可重新下载",
+        "Only local offline video files are deleted. Covers, article text and the original link stay intact and can be downloaded again anytime.",
     ),
     ("暂无本地离线视频", "No local offline videos"),
     ("可释放缓存已清空", "No releasable cache left"),
@@ -42,8 +42,8 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
         "Release local cache for {count} selected videos?",
     ),
     (
-        "将释放 {count} 个视频 · 省出 {bytes}。仅删除本地离线视频文件，保留网页剪藏正文与原链接，随时可重新下载。",
-        "Release {count} videos · free {bytes}. Only local offline video files are deleted; article text and the original link are kept and can be downloaded again anytime.",
+        "将释放 {count} 个视频 · 省出 {bytes}。仅删除本地离线视频文件，保留封面、网页剪藏正文与原链接，随时可重新下载。",
+        "Release {count} videos · free {bytes}. Only local offline video files are deleted; covers, article text and the original link are kept and can be downloaded again anytime.",
     ),
     (
         "已释放 {count} 个视频（省出 {bytes}）· 网页剪藏已保留",

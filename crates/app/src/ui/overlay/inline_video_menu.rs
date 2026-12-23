@@ -309,6 +309,7 @@ impl AppView {
         video_id: String,
         file_path: Option<PathBuf>,
         source_url: Option<String>,
+        bytes: u64,
         cx: &mut Context<Self>,
     ) {
         let p = self.palette;
@@ -405,12 +406,20 @@ impl AppView {
                     }
                     InlineVideoMenuAction::Trim => {
                         let (id, vid) = (item_id.clone(), video_id.clone());
-                        item.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        let title = self.video_item_title(&item_id);
+                        item.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             this.close_context_menu();
                             if stops_playback {
                                 this.stop_inline_video_for_action(&id, &vid, cx);
                             }
-                            this.delete_local_video_keep_poster(id.clone(), Some(vid.clone()), cx);
+                            this.open_direct_video_delete_confirm(
+                                id.clone(),
+                                Some(vid.clone()),
+                                bytes,
+                                Some(title.clone()),
+                                window,
+                                cx,
+                            );
                         }))
                     }
                 };

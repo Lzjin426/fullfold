@@ -671,7 +671,7 @@ impl AppView {
                 ready: _,
                 file_path,
                 source_url,
-                bytes: _,
+                bytes,
             } => {
                 if let Some(plan) = inline_plan.as_ref() {
                     self.build_inline_video_menu(
@@ -681,6 +681,7 @@ impl AppView {
                         video_id,
                         file_path,
                         source_url,
+                        bytes,
                         cx,
                     );
                 }

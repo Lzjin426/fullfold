@@ -12,6 +12,7 @@ pub mod detail_view;
 pub mod dialog;
 pub mod empty_clips;
 pub mod empty_state;
+pub(crate) mod exit_draft_guard;
 pub mod image_pick;
 pub mod image_viewer;
 pub mod inspector;

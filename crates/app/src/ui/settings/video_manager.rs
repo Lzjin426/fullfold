@@ -399,7 +399,7 @@ impl AppView {
                 .line_height(relative(1.4))
                 .text_color(s.text2)
                 .child(crate::i18n::t(
-                    "仅删除本地离线视频文件，保留网页剪藏正文与原链接，随时可重新下载",
+                    "仅删除本地离线视频文件，保留封面、网页剪藏正文与原链接，随时可重新下载",
                 )),
         );
         let mut bottom = v_flex()

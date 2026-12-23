@@ -201,6 +201,7 @@ impl AppView {
             ExitOutcome::AllowedNow => self.start_authorized_update_restart(cx),
             ExitOutcome::Waiting
             | ExitOutcome::BlockedUnsavedDrafts
+            | ExitOutcome::ConfirmDiscardAnnotationDrafts
             | ExitOutcome::BlockedLibrarySwitch => {}
         }
         cx.notify();

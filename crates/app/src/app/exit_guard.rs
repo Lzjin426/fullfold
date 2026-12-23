@@ -23,8 +23,8 @@ pub(crate) const EXIT_NOTICE_KEY: &str = "media-note-exit";
 pub(crate) const EXIT_MEDIA_WAIT_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(crate) use crate::app::exit_controller::{
-    ExitBlockers, ExitController, ExitDecision, ExitGate, ExitIntent, ExitProgress, ExitTrigger,
-    PendingExit,
+    ExitBlockers, ExitController, ExitDecision, ExitDraftGuardKeyAction, ExitGate, ExitIntent,
+    ExitProgress, ExitTrigger, PendingExit, exit_draft_guard_key_action,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,6 +32,8 @@ pub(crate) enum ExitOutcome {
     AllowedNow,
     Waiting,
     BlockedUnsavedDrafts,
+    /// 阅读器未提交批注草稿：已弹出「返回保存 / 放弃草稿并退出」确认层。
+    ConfirmDiscardAnnotationDrafts,
     BlockedLibrarySwitch,
 }
 
@@ -47,6 +49,7 @@ enum ExitCancelReason {
 impl AppView {
     fn exit_blockers(&self) -> ExitBlockers {
         ExitBlockers::from_states(&self.video, &self.media_notes)
+            .with_annotation_drafts(self.annotation_drafts.has_drafts())
     }
 
     /// 所有可控退出入口统一经过这里：先同步当前编辑框文字，再交协调器裁决。
@@ -73,6 +76,7 @@ impl AppView {
         }
         // 必须先同步编辑框里尚未写回草稿的最新文字（含未提交内容），再判断是否有草稿。
         self.sync_media_note_editor_text(cx);
+        self.sync_active_annotation_draft(cx);
         // 灯箱页内浮层有未同步输入时，先向页面发冲刷握手并等待 ACK（带超时），绝不直接放行退出。
         if !self.ensure_video_overlay_flush_started(cx) {
             self.notify_important(
@@ -102,6 +106,10 @@ impl AppView {
                 );
                 cx.notify();
                 ExitOutcome::BlockedUnsavedDrafts
+            }
+            ExitDecision::ConfirmDiscardAnnotationDrafts { .. } => {
+                self.open_exit_draft_guard(window, cx);
+                ExitOutcome::ConfirmDiscardAnnotationDrafts
             }
             ExitDecision::BlockedLibrarySwitch { .. } => {
                 self.notify_important(
@@ -248,6 +256,9 @@ impl AppView {
             ExitProgress::CancelUnsavedDrafts(pending) => {
                 self.cancel_pending_exit(pending, ExitCancelReason::UnsavedDrafts, cx)
             }
+            ExitProgress::ConfirmDiscardAnnotationDrafts(_pending) => {
+                self.open_exit_draft_guard(window, cx);
+            }
             ExitProgress::CancelLibrarySwitch(pending) => {
                 self.cancel_pending_exit(pending, ExitCancelReason::LibrarySwitch, cx)
             }
@@ -280,6 +291,9 @@ impl AppView {
             ExitProgress::Complete(pending) => self.complete_pending_exit(pending, window, cx),
             ExitProgress::CancelUnsavedDrafts(pending) => {
                 self.cancel_pending_exit(pending, ExitCancelReason::UnsavedDrafts, cx)
+            }
+            ExitProgress::ConfirmDiscardAnnotationDrafts(_pending) => {
+                self.open_exit_draft_guard(window, cx);
             }
             ExitProgress::CancelLibrarySwitch(pending) => {
                 self.cancel_pending_exit(pending, ExitCancelReason::LibrarySwitch, cx)
@@ -443,6 +457,7 @@ impl AppView {
             },
             ExitOutcome::Waiting
             | ExitOutcome::BlockedUnsavedDrafts
+            | ExitOutcome::ConfirmDiscardAnnotationDrafts
             | ExitOutcome::BlockedLibrarySwitch => {}
         }
         cx.notify();
@@ -457,6 +472,7 @@ impl AppView {
             }
             ExitOutcome::Waiting
             | ExitOutcome::BlockedUnsavedDrafts
+            | ExitOutcome::ConfirmDiscardAnnotationDrafts
             | ExitOutcome::BlockedLibrarySwitch => {}
         }
         cx.notify();
@@ -482,9 +498,9 @@ impl AppView {
                 PlatformTerminateDecision::Allow
             }
             ExitOutcome::Waiting => PlatformTerminateDecision::Defer,
-            ExitOutcome::BlockedUnsavedDrafts | ExitOutcome::BlockedLibrarySwitch => {
-                PlatformTerminateDecision::Cancel
-            }
+            ExitOutcome::BlockedUnsavedDrafts
+            | ExitOutcome::ConfirmDiscardAnnotationDrafts
+            | ExitOutcome::BlockedLibrarySwitch => PlatformTerminateDecision::Cancel,
         };
         if decision != PlatformTerminateDecision::Allow {
             // 从 Dock / 系统菜单触发时应用可能被隐藏或最小化：把主窗置前，保证保护弹窗与重试卡可见。
@@ -519,9 +535,100 @@ impl AppView {
         self.request_app_quit(window, cx);
         true
     }
+    /// 批注草稿退出确认层：默认聚焦安全项「返回保存」，锁住背景直到用户明确选择。
+    pub(crate) fn open_exit_draft_guard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_transient_overlays();
+        self.exit.set_draft_guard_confirm_focus(false);
+        self.exit_draft_return_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// 「返回保存」/点击遮罩：关闭确认层，保留草稿并把焦点还给编辑框或主网格。
+    pub(crate) fn cancel_exit_draft_guard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.exit.cancel_draft_guard().is_none() {
+            return;
+        }
+        self.restore_focus_after_draft_guard(window, cx);
+        cx.notify();
+    }
+
+    /// 「放弃草稿并退出」：仅确认放弃才清空未提交批注草稿并重走统一退出闸门。
+    pub(crate) fn confirm_exit_draft_guard_discard(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(_intent) = self.exit.take_draft_guard_discard() else {
+            return;
+        };
+        self.annotation_drafts.clear_all();
+        if let Some(clip) = &mut self.clip_reader {
+            clip.hl_note_cancel = true;
+            clip.editing_hl = None;
+            clip.peek_hl_id = None;
+        }
+        self.sync_clip_highlights(cx);
+        // 仍保留 retry_intent；重走统一闸门继续处理下载/媒体队列等其余保护。
+        self.retry_exit_from_notice(window, cx);
+        cx.notify();
+    }
+
+    /// 批注草稿退出确认层的按键统一入口：Esc/默认回车=返回保存，Tab 仅在两项间切换。
+    pub(crate) fn handle_exit_draft_guard_key(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.exit.draft_guard_open() {
+            return;
+        }
+        let mods = ev.keystroke.modifiers;
+        let raw_key = ev.keystroke.key.as_str();
+        let key = if mods.shift && raw_key == "tab" {
+            "shift-tab"
+        } else {
+            raw_key
+        };
+        let has_modifier = mods.control || mods.platform || mods.alt;
+        match exit_draft_guard_key_action(
+            key,
+            ev.is_held,
+            has_modifier,
+            self.exit.draft_guard_confirm_focused(),
+        ) {
+            ExitDraftGuardKeyAction::Ignore => {}
+            ExitDraftGuardKeyAction::ReturnToSave => self.cancel_exit_draft_guard(window, cx),
+            ExitDraftGuardKeyAction::ToggleFocus => {
+                self.exit.toggle_draft_guard_confirm_focus();
+                if self.exit.draft_guard_confirm_focused() {
+                    self.exit_draft_discard_focus.focus(window, cx);
+                } else {
+                    self.exit_draft_return_focus.focus(window, cx);
+                }
+                cx.notify();
+            }
+            ExitDraftGuardKeyAction::DiscardAndExit => {
+                self.confirm_exit_draft_guard_discard(window, cx)
+            }
+        }
+    }
+
+    fn restore_focus_after_draft_guard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((_, input, _)) = self
+            .clip_reader
+            .as_ref()
+            .and_then(|clip| clip.editing_hl.as_ref())
+        {
+            let handle = input.read(cx).focus_handle(cx);
+            handle.focus(window, cx);
+        } else {
+            self.grid_focus.focus(window, cx);
+        }
+    }
 }
 
-/// 仅系统正常终止会话需要回复 AppKit：完成回复 YES、失败/取消回复 NO。
+/// 仅系统正常终止会话需要回复 AppKit：完成回复 YES、失败/取消回复 NO。/// 仅系统正常终止会话需要回复 AppKit：完成回复 YES、失败/取消回复 NO。
 pub(crate) fn termination_reply_for(trigger: ExitTrigger, allow: bool) -> Option<bool> {
     (trigger == ExitTrigger::PlatformTermination).then_some(allow)
 }
