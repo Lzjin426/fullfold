@@ -138,8 +138,8 @@ jobs:
       fail-fast: false
       matrix:
         # macOS 测试不依赖 macOS 26 SDK（液态玻璃为运行时 Class::get 查找），
-        # 跑机器池宽裕的 macos-15；正式 dmg 由 Mac 本机 package_release.sh 打包。
-        os: [ubuntu-22.04, windows-2022, macos-15]
+        # 跑 macos-15-intel（macos-15 arm64 池容量紧张，排队 15 分钟会被 GitHub 取消）；正式 dmg 由 Mac 本机 package_release.sh 打包。
+        os: [ubuntu-22.04, windows-2022, macos-15-intel]
     steps:
       - uses: actions/checkout@v4
 
