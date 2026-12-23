@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use super::preview_fallback_for;
+use super::{image_preview_step_index, preview_fallback_for};
 
 #[::core::prelude::v1::test]
 fn reader_image_preview_fallback_uses_trimmed_dest_override() {
@@ -17,3 +17,17 @@ fn reader_image_preview_fallback_uses_trimmed_dest_override() {
     assert_eq!(preview_fallback_for(&overrides, "files/inline/missing.gif"), None);
 }
 
+
+#[::core::prelude::v1::test]
+fn image_preview_step_wraps_like_quicklook() {
+    // 与快看 preview_step 一致：首尾环绕，单图 / 越界 / 空序列不切。
+    assert_eq!(image_preview_step_index(0, 3, 1), Some(1));
+    assert_eq!(image_preview_step_index(1, 3, 1), Some(2));
+    assert_eq!(image_preview_step_index(2, 3, 1), Some(0));
+    assert_eq!(image_preview_step_index(0, 3, -1), Some(2));
+    assert_eq!(image_preview_step_index(2, 3, -1), Some(1));
+    assert_eq!(image_preview_step_index(0, 1, 1), None);
+    assert_eq!(image_preview_step_index(0, 0, -1), None);
+    assert_eq!(image_preview_step_index(3, 3, 1), None);
+    assert_eq!(image_preview_step_index(1, 3, 0), None);
+}

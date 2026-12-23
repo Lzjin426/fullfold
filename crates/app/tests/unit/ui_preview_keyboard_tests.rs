@@ -1,7 +1,8 @@
 use super::{
-    preview_copy_allowed, preview_list_refresh_applies, preview_should_consume, preview_zoom_key,
-    PreviewZoomKey,
+    image_preview_arrow_step, preview_copy_allowed, preview_list_refresh_applies,
+    preview_should_consume, preview_zoom_key, PreviewZoomKey,
 };
+use crate::keymap::KeyMods;
 use crate::PreviewSource;
 
 #[::core::prelude::v1::test]
@@ -39,4 +40,23 @@ fn zoom_shortcuts_support_cmd_equals_minus_and_actual_key_everywhere() {
     assert_eq!(preview_zoom_key("0", false), Some(PreviewZoomKey::ResetFit));
     assert_eq!(preview_zoom_key("0", true), Some(PreviewZoomKey::ToggleActual));
     assert_eq!(preview_zoom_key("escape", false), None);
+}
+
+#[::core::prelude::v1::test]
+fn image_preview_arrows_switch_only_on_bare_left_right() {
+    let bare = KeyMods::default();
+    assert_eq!(image_preview_arrow_step("left", bare), Some(-1));
+    assert_eq!(image_preview_arrow_step("right", bare), Some(1));
+    assert_eq!(image_preview_arrow_step("up", bare), None);
+    assert_eq!(image_preview_arrow_step("down", bare), None);
+    assert_eq!(image_preview_arrow_step("escape", bare), None);
+    for mods in [
+        KeyMods { shift: true, ..bare },
+        KeyMods { alt: true, ..bare },
+        KeyMods { control: true, ..bare },
+        KeyMods { platform: true, ..bare },
+    ] {
+        assert_eq!(image_preview_arrow_step("left", mods), None);
+        assert_eq!(image_preview_arrow_step("right", mods), None);
+    }
 }

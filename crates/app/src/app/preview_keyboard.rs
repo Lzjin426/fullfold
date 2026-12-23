@@ -23,6 +23,21 @@ pub(crate) fn preview_should_consume(closing: bool) -> bool {
     !closing
 }
 
+/// 正文图片灯箱方向键映射：仅裸 ←/→ 切同篇上一张/下一张，带修饰键不抢键。
+pub(crate) fn image_preview_arrow_step(
+    key: &str,
+    mods: crate::keymap::KeyMods,
+) -> Option<isize> {
+    if mods.control || mods.platform || mods.alt || mods.shift {
+        return None;
+    }
+    match key {
+        "left" => Some(-1),
+        "right" => Some(1),
+        _ => None,
+    }
+}
+
 /// 三处入口统一的缩放命令语义：映射自 `keymap` 生效绑定（含自定义改键）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PreviewZoomKey {
@@ -82,7 +97,12 @@ impl AppView {
             if !preview_should_consume(st.closing) {
                 return false;
             }
-            if let Some(action) = self.preview_zoom_action(key, mods) {
+            if let Some(step) = image_preview_arrow_step(
+                key,
+                crate::keymap::KeyMods::from_gpui(mods),
+            ) {
+                self.image_preview_step(step, cx);
+            } else if let Some(action) = self.preview_zoom_action(key, mods) {
                 match action {
                     PreviewZoomKey::In => self.image_preview_zoom_step(true),
                     PreviewZoomKey::Out => self.image_preview_zoom_step(false),

@@ -607,3 +607,54 @@ fn reader_header_plan_localizes_annotations_pill_and_anchors_tooltips() {
     let zh_find = zh_plan.tooltip_offset(&tools, "rp:find", 0.0);
     assert!(find - zh_find > 20.0, "英文胶囊槽位更宽，左侧提示锚点应同步右移");
 }
+
+#[::core::prelude::v1::test]
+fn article_media_dests_follow_x_deck_order_and_skip_missing() {
+    let mut item = sample_item("tweet", Some("https://x.com/alice/status/321"));
+    item.failed_images = vec!["https://cdn.example.com/2.jpg".into()];
+    let md = concat!(
+        "正文\n\n",
+        "![](files/inline/a.jpg)\n\n",
+        "![](https://cdn.example.com/2.jpg)\n\n",
+        "![](files/inline/b.jpg)\n\n",
+        "> ![](files/inline/quote.jpg)\n\n",
+        "![](files/inline/a.jpg)"
+    );
+    // 图集本地槽位按原序在前，缺失远程占位跳过、重复目标去重；图集外正文图随后补入。
+    assert_eq!(
+        article_media_dests(&item, md),
+        vec![
+            "files/inline/a.jpg".to_string(),
+            "files/inline/b.jpg".to_string(),
+            "files/inline/quote.jpg".to_string(),
+        ]
+    );
+}
+
+#[::core::prelude::v1::test]
+fn article_media_dests_fall_back_to_inline_images_without_markdown_images() {
+    let mut item = sample_item("tweet", Some("https://x.com/alice/status/322"));
+    item.inline_images = vec![
+        InlineImage { path: "files/a.png".into(), width: 800, height: 600 },
+        InlineImage { path: "files/b.png".into(), width: 800, height: 600 },
+    ];
+    assert_eq!(
+        article_media_dests(&item, "纯文字正文"),
+        vec!["files/a.png".to_string(), "files/b.png".to_string()]
+    );
+}
+
+#[::core::prelude::v1::test]
+fn article_media_dests_keep_regular_article_markdown_order() {
+    let item = sample_item("blog", Some("https://example.com/posts/1"));
+    let md = "段落 ![一](files/inline/a.jpg)\n\n![](https://example.com/remote.jpg)\n\n![](files/inline/b.jpg)";
+    assert_eq!(
+        article_media_dests(&item, md),
+        vec!["files/inline/a.jpg".to_string(), "files/inline/b.jpg".to_string()]
+    );
+    let single = sample_item("tweet", Some("https://x.com/alice/status/323"));
+    assert_eq!(
+        article_media_dests(&single, "![](files/only.jpg)"),
+        vec!["files/only.jpg".to_string()]
+    );
+}

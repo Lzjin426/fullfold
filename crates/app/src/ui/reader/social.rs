@@ -272,6 +272,56 @@ fn collect_top_level_image_paragraphs(markdown: &str) -> (Vec<String>, HashSet<S
     (out, all_keys)
 }
 
+/// 同篇笔记可打开灯箱的本地图片目标（按正文呈现顺序）：
+/// - X / 小红书多图先取顶部社交图集里的本地槽位（跳过缺失远程占位）；
+/// - 再按 Markdown 出现顺序补充图集外仍可点击的本地图片（如引用/卡片图）；
+/// - 正文解析不到本地图片时回退 `item.inline_images`（旧条目/无图正文）。
+pub(crate) fn article_media_dests(item: &Item, markdown: &str) -> Vec<String> {
+    fn push_dest(out: &mut Vec<String>, seen: &mut HashSet<String>, raw: &str) {
+        if !is_local_image_dest(raw) {
+            return;
+        }
+        let key = canonical_dest_key(raw);
+        if key.is_empty() || !seen.insert(key) {
+            return;
+        }
+        out.push(raw.trim().to_string());
+    }
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    if detect_social_kind(item).is_some() {
+        let slots = collect_social_media_slots(item, markdown);
+        if slots.len() >= 2 {
+            for slot in &slots {
+                if let SocialMediaSlot::Local { dest, .. } = slot {
+                    push_dest(&mut out, &mut seen, dest);
+                }
+            }
+        }
+    }
+    let mut options = markdown::ParseOptions::gfm();
+    options.constructs.math_text = true;
+    options.constructs.math_flow = true;
+    let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        markdown::to_mdast(markdown, &options)
+    }))
+    .ok()
+    .and_then(|result| result.ok());
+    if let Some(node) = parsed.as_ref() {
+        let mut urls = Vec::new();
+        collect_md_images(node, &mut urls);
+        for url in &urls {
+            push_dest(&mut out, &mut seen, url);
+        }
+    }
+    if out.is_empty() {
+        for image in &item.inline_images {
+            push_dest(&mut out, &mut seen, &image.path);
+        }
+    }
+    out
+}
+
 /// 按正文出现顺序收集本地已存图片与未能保存的远程占位图片。
 pub(crate) fn collect_social_media_slots(item: &Item, markdown: &str) -> Vec<SocialMediaSlot> {
     let mut slots = Vec::new();

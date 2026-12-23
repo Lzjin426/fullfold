@@ -642,7 +642,7 @@ mod toolbar;
 mod pane;
 mod snapshot;
 mod article;
-mod social;
+pub(crate) mod social;
 mod social_deck;
 mod toc;
 mod clip_images_bar;
