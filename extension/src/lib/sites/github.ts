@@ -66,18 +66,51 @@ function dedupe(values: string[]): string[] {
   return out;
 }
 
+const MONTHS: Record<string, string> = {
+  jan: '01',
+  feb: '02',
+  mar: '03',
+  apr: '04',
+  may: '05',
+  jun: '06',
+  jul: '07',
+  aug: '08',
+  sep: '09',
+  oct: '10',
+  nov: '11',
+  dec: '12',
+};
+
 function dateOnly(raw: string | null | undefined): string | null {
   const value = (raw ?? '').trim();
   if (!value) return null;
-  const match = value.match(/(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
-  if (!match) return null;
-  return `${match[1]}-${match[2]!.padStart(2, '0')}-${match[3]!.padStart(2, '0')}`;
+  const iso = value.match(/(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+  if (iso) return `${iso[1]}-${iso[2]!.padStart(2, '0')}-${iso[3]!.padStart(2, '0')}`;
+  const mdy = value.match(/\b([A-Za-z]{3,})[a-z]*\.?\s+(\d{1,2}),?\s+(\d{4})\b/);
+  if (mdy) {
+    const month = MONTHS[mdy[1]!.slice(0, 3).toLowerCase()];
+    if (month) return `${mdy[3]}-${month}-${mdy[2]!.padStart(2, '0')}`;
+  }
+  const dmy = value.match(/\b(\d{1,2})\s+([A-Za-z]{3,})[a-z]*\.?\s+(\d{4})\b/);
+  if (dmy) {
+    const month = MONTHS[dmy[2]!.slice(0, 3).toLowerCase()];
+    if (month) return `${dmy[3]}-${month}-${dmy[1]!.padStart(2, '0')}`;
+  }
+  return null;
 }
 
 function stripIssueTitleSuffix(raw: string): string {
-  return raw
-    .replace(/\s*·\s*(?:Issue|Pull Request)\s*#\d+\s*$/i, '')
+  const value = (raw ?? '').trim();
+  if (!value) return '';
+  // OG 标题形态：`<title> by <display-author> · Pull Request #42 · owner/repo`
+  // 只去掉末尾整段作者/编号后缀，正文主题里的普通 " by " 保持原样。
+  const withAuthor = value.match(
+    /^(.*\S)\s+by\s+[^·]+?\s*·\s*(?:Pull Request|Issue)\s*#\d+(?:\s*·\s*.*)?$/i,
+  );
+  if (withAuthor?.[1]) return withAuthor[1].trim();
+  return value
     .replace(/\s*·\s*(?:alice|bob|[A-Za-z0-9_.-]+)\/[A-Za-z0-9_.-]+\s*$/i, '')
+    .replace(/\s*·\s*(?:Issue|Pull Request)\s*#\d+\s*$/i, '')
     .trim();
 }
 
@@ -100,6 +133,8 @@ export interface GithubRepoContent {
 
 function repoTitle(doc: Document, ref: GithubRepoRef): string {
   for (const selector of [
+    '[data-testid="repo-name-link"]',
+    '#repo-title-component [itemprop="name"] a',
     '#repository-container-header strong[itemprop="name"] a',
     'strong[itemprop="name"] a',
     '[itemprop="name"] a',
@@ -111,13 +146,31 @@ function repoTitle(doc: Document, ref: GithubRepoRef): string {
   return ref.repo;
 }
 
+function ownerFromRepoHref(href: string | null | undefined): string | null {
+  const match = (href ?? '').match(/^\/([^/]+)\/[^/]+/);
+  if (!match?.[1]) return null;
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return match[1];
+  }
+}
+
 function repoOwner(doc: Document, ref: GithubRepoRef): string {
+  // 仓库 owner 以标题链接/URL 为准，绝不从提交记录里抓第一个用户链接（那是最新提交 bot）。
+  const titleLink = doc.querySelector(
+    '[data-testid="repo-name-link"], #repo-title-component [itemprop="name"] a, #repository-container-header strong[itemprop="name"] a',
+  );
+  const fromTitle = ownerFromRepoHref(titleLink?.getAttribute('href'));
+  if (fromTitle) return fromTitle;
   for (const selector of [
     '#repository-container-header [itemprop="author"] a',
-    '[itemprop="author"] a',
-    'a[data-hovercard-type="user"]',
+    '#repository-container-header [itemprop="author"]',
+    '#repo-title-component img[alt]',
   ]) {
-    const value = textOf(doc.querySelector(selector)).replace(/^@/, '');
+    const el = doc.querySelector(selector);
+    const raw = selector.endsWith('img[alt]') ? (el?.getAttribute('alt') ?? '') : textOf(el);
+    const value = raw.replace(/^@/, '').trim();
     if (value && !value.includes('/')) return value;
   }
   return ref.owner;
@@ -129,19 +182,24 @@ function repoDescription(doc: Document): string {
     '.repo-description',
     '#repository-container-header p.f4',
     'p.f4.my-3',
+    '[class*="sidebarSection"] p[class*="description"]',
+    'p[class*="description__"]',
   ]) {
     const value = textOf(doc.querySelector(selector));
     if (value) return value;
   }
   const og = metaContent(doc, 'meta[property="og:description"]');
-  return og.replace(/\s*Contribute to .* development by creating an account on GitHub\.?$/i, '').trim();
+  return og
+    .replace(/\s*Contribute to .* development by creating an account on GitHub\.?$/i, '')
+    .replace(/\s+-\s+[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\s*$/, '')
+    .trim();
 }
 
 function repoTopics(doc: Document): string[] {
   const topics: string[] = [];
   for (const el of Array.from(
     doc.querySelectorAll(
-      'a.topic-tag, [data-testid="topic-tag"], .topic-tag, .Topics a, [data-octo-dimensions="topic"]',
+      '[data-component="TopicTag"], a[href^="/topics/"], a.topic-tag, [data-testid="topic-tag"], .topic-tag, .Topics a, [data-octo-dimensions="topic"]',
     ),
   )) {
     const value = textOf(el).replace(/^#/, '');
@@ -151,6 +209,11 @@ function repoTopics(doc: Document): string[] {
 }
 
 function repoStars(doc: Document): string | null {
+  const newCounter = doc.querySelector(
+    '[data-testid="star-button"] [data-component="CounterLabel"], [data-testid="star-button"] [class*="CounterLabel"]',
+  );
+  const newText = textOf(newCounter);
+  if (newText) return newText;
   const el = doc.querySelector(
     '#repo-stars-counter-star, [data-testid="repository-star-button"] .Counter, a[href$="/stargazers"] .Counter',
   );
@@ -162,12 +225,15 @@ function repoStars(doc: Document): string | null {
 
 function repoLanguage(doc: Document): string | null {
   for (const selector of [
+    '[class*="languageList"] [itemprop="keywords"]',
+    '[class*="languageList"] [class*="languageName"]',
+    'ul[class*="languageList"] a',
     '[itemprop="programmingLanguage"]',
     '.repo-language-color + span',
     '.BorderGrid-cell .repo-language-color + span',
     'span[itemprop="programmingLanguage"]',
   ]) {
-    const value = textOf(doc.querySelector(selector));
+    const value = textOf(doc.querySelector(selector)).replace(/\s+[\d.]+%$/, '');
     if (value) return value;
   }
   return null;
@@ -213,6 +279,7 @@ export function parseGithubRepoContent(doc: Document, pageUrl: string): GithubRe
 function renderRepoMarkdown(content: GithubRepoContent): string {
   const lines: string[] = [`# ${content.title}`, ''];
   const meta: string[] = [`仓库：${content.ref.owner}/${content.ref.repo}`];
+  if (content.author) meta.push(`作者：${content.author}`);
   if (content.stars) meta.push(`Stars：${content.stars}`);
   if (content.language) meta.push(`语言：${content.language}`);
   if (content.topics.length > 0) meta.push(`Topics：${content.topics.join(', ')}`);
@@ -302,11 +369,16 @@ const GITHUB_ISSUE_NOISE =
 function issueTitle(doc: Document, ref: GithubDiscussionRef): string {
   for (const selector of [
     '[data-testid="issue-title"]',
+    '[data-testid="pull-request-title"]',
+    '[data-telemetry-action="pull_requests.header.region"] h1 [class*="markdownTitle"]',
+    '[data-telemetry-action="pull_requests.header.region"] h1 [data-component="Text"]',
+    '[data-component="PageHeader"] h1 [class*="markdownTitle"]',
+    '[data-component="PageHeader"] h1 [data-component="Text"]',
     'bdi.js-issue-title',
     '.js-issue-title',
     '.gh-header-title bdi',
   ]) {
-    const value = textOf(doc.querySelector(selector));
+    const value = stripIssueTitleSuffix(textOf(doc.querySelector(selector)));
     if (value) return value;
   }
   const header = textOf(doc.querySelector('.gh-header-title'));
@@ -330,6 +402,7 @@ function commentBodyRoot(candidate: Element): Element | null {
     '[data-testid="comment-body"]',
     '[data-testid="issue-body"] .comment-body',
     '.comment-body',
+    '[data-testid="markdown-body"]',
     '.markdown-body',
   ]) {
     const found = candidate.querySelector(selector);
@@ -340,19 +413,64 @@ function commentBodyRoot(candidate: Element): Element | null {
   return null;
 }
 
+function authorHasBotBadge(el: Element): boolean {
+  if (/\[bot\]/i.test(el.textContent ?? '')) return true;
+  const href = el.getAttribute('href') ?? '';
+  if (/^(?:https?:\/\/github\.com)?\/apps\//i.test(href)) return true;
+  let scope: Element | null = el.parentElement;
+  for (let depth = 0; scope && depth < 2; depth += 1, scope = scope.parentElement) {
+    for (const label of Array.from(scope.querySelectorAll('.Label, [data-component="Label"], [class*="Label"]'))) {
+      if (label === el || el.contains(label) || label.contains(el)) continue;
+      if (/^bot$/i.test(textOf(label))) return true;
+    }
+  }
+  return false;
+}
+
+function normalizeAuthor(el: Element, raw: string): string {
+  const value = raw.replace(/\s+/g, ' ').trim().replace(/^@/, '');
+  if (!value) return '';
+  if (/\[bot\]$/i.test(value)) return value;
+  if (authorHasBotBadge(el)) return `${value}[bot]`;
+  const href = el.getAttribute('href') ?? el.closest('a[href]')?.getAttribute('href') ?? '';
+  try {
+    const url = new URL(href, 'https://github.com');
+    if (url.hostname === 'github.com') {
+      const match = url.pathname.match(/^\/([^/]+)\/?$/);
+      if (match?.[1] && !/^apps$/i.test(match[1]) && /\([^()]+\)\s*$/.test(value)) {
+        // React 作者头部显示 "显示名 (login)"，落盘统一取 login；旧 DOM 的 .author 本身就是 login。
+        return match[1];
+      }
+    }
+  } catch {
+    // 非绝对路径等异常忽略，回退显示名。
+  }
+  return value;
+}
+
 function commentAuthor(candidate: Element, body: Element): string | null {
-  const header = candidate.querySelector('.timeline-comment-header, .comment-header, header') ?? candidate;
+  const header =
+    candidate.querySelector(
+      '.timeline-comment-header, .comment-header, [data-testid="comment-header"], header',
+    ) ?? candidate;
   for (const selector of [
-    'a.author',
-    '.author',
+    '[data-testid="issue-body-header-author"]',
     '[data-testid="issue-author"]',
     '[data-testid="comment-author"]',
+    '[data-testid="comment-subject-author"]',
+    'a[class*="AuthorName"]',
+    '.AuthorName',
+    'a.author',
+    '.author',
     '[data-rel="author"]',
     '.author-name',
   ]) {
     for (const el of Array.from(header.querySelectorAll(selector))) {
       if (body.contains(el)) continue;
-      const value = textOf(el).replace(/^@/, '');
+      const raw = textOf(el);
+      if (!raw) continue;
+      const anchor = el.tagName === 'A' ? el : el.closest('a[href]');
+      const value = normalizeAuthor(anchor ?? el, raw);
       if (value) return value;
     }
   }
@@ -374,7 +492,7 @@ function issueCommentCandidates(doc: Document): Element[] {
     doc;
   const all = Array.from(
     scope.querySelectorAll(
-      '.js-comment-container, .timeline-comment, [data-testid="issue-body"], [data-testid="issue-comment"]',
+      '.js-comment-container, .timeline-comment, [data-testid="issue-body"], [data-testid="issue-comment"], [data-testid^="comment-viewer-outer-box-"]',
     ),
   ).filter((el) => {
     if (el.closest(GITHUB_ISSUE_NOISE)) return false;
@@ -383,7 +501,9 @@ function issueCommentCandidates(doc: Document): Element[] {
   });
   // 结构化楼层容器优先（同时包住作者头部与正文）；只有没有楼层容器时才退回 data-testid。
   const containers = all.filter((el) =>
-    el.matches('.js-comment-container, .timeline-comment'),
+    el.matches(
+      '.js-comment-container, .timeline-comment, [data-testid="issue-body"], [data-testid^="comment-viewer-outer-box-"]',
+    ),
   );
   const raw = containers.length > 0 ? containers : all;
   // 外层容器包内层时保留外层，避免丢掉作者头部或把同一楼拆成两条。

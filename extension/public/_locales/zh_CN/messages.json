@@ -2620,6 +2620,10 @@
         "message": "[在 Pinterest 查看原图]({0})",
         "description": "Multisite batch 5"
     },
+    "ms2_103": {
+        "message": "剪藏 PR 到 Fullfold",
+        "description": "Multisite batch 5"
+    },
     "settingsBack": {
         "message": "返回",
         "description": "Back to main panel from settings"

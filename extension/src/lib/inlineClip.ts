@@ -26,6 +26,7 @@ export type InlineCaptureKind =
   | 'xhs-card'
   | 'github-repo'
   | 'github-issue'
+  | 'github-pr'
   | 'pinterest-pin'
   | 'pinterest-card'
   | 'bili-video'
@@ -65,7 +66,7 @@ export const INLINE_SITE_ORDER: readonly InlineSite[] = [
 export function inlineSiteOfKind(kind: InlineCaptureKind): InlineSite {
   if (kind === 'x-tweet') return 'x';
   if (kind === 'unsplash-photo' || kind === 'unsplash-card') return 'unsplash';
-  if (kind === 'github-repo' || kind === 'github-issue') return 'github';
+  if (kind === 'github-repo' || kind === 'github-issue' || kind === 'github-pr') return 'github';
   if (kind === 'pinterest-pin' || kind === 'pinterest-card') return 'pinterest';
   if (kind === 'bili-video') return 'bilibili';
   if (kind === 'wechat-article') return 'wechat';
@@ -166,7 +167,9 @@ export function inlineButtonLabel(
   if (site === 'x') return t('剪藏到 Fullfold');
   if (site === 'unsplash' || site === 'pinterest') return t('保存原图到 Fullfold');
   if (site === 'github') {
-    return kind === 'github-repo' ? t('剪藏仓库到 Fullfold') : t('剪藏 Issue 到 Fullfold');
+    if (kind === 'github-repo') return t('剪藏仓库到 Fullfold');
+    if (kind === 'github-pr') return t('剪藏 PR 到 Fullfold');
+    return t('剪藏 Issue 到 Fullfold');
   }
   if (site === 'bilibili') return t('剪藏视频到 Fullfold');
   if (site === 'wechat') return t('剪藏公众号文章到 Fullfold');
