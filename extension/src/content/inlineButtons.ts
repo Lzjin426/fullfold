@@ -41,7 +41,8 @@ export interface InstallInlineOptions {
 
 type StorageChangeLike = { oldValue?: unknown; newValue?: unknown } | undefined;
 
-const X_QUOTE_SELECTOR = '[data-testid="quoteTweet"], [data-testid*="quote" i]';
+const X_QUOTE_SELECTOR =
+  '[data-testid="quoteTweet"], [data-testid*="quote" i], [role="link"]';
 const X_SIDEBAR_SELECTOR =
   'aside, header, footer, [role="complementary"], [role="navigation"], ' +
   '[data-testid="sidebarColumn"], [data-testid*="sidebar" i]';
@@ -59,6 +60,12 @@ const X_BOOKMARK_SELECTORS = [
   'button[aria-label="取消书签"]',
   '[role="button"][aria-label="书签"]',
 ];
+/**
+ * 新版 X 的书签按钮 aria-label 会带计数（如「104 次加入书签。加入书签」/「0 次加入书签。加入书签」
+ * 与英文「104 Bookmarks. Bookmark」），各语言也不统一；按语义关键字匹配并放行书签图标兜底。
+ */
+const X_BOOKMARK_LABEL_RE =
+  /bookmark|书签|書籤|ブックマーク|북마크|lesezeichen|marque-page|segnalibro|marcador|закладк|yer imi|bladwijzer|zakładk|dấu trang|บุ๊กมาร์ก|إشارة مرجعية|बुकमार्क/i;
 const X_UNSPLASH_CARD_SELECTOR = 'figure';
 const XHS_CARD_SELECTOR =
   '.feeds-container .note-item, .feeds-page .note-item, section.note-item, .note-item, .note-card, .masonry-item';
@@ -567,13 +574,52 @@ function findXTweetElements(doc: Document): Element[] {
   );
 }
 
+function isXQuoteControl(el: Element, article: Element): boolean {
+  const quote = el.closest(X_QUOTE_SELECTOR);
+  return Boolean(quote && article.contains(quote));
+}
+
+const X_BOOKMARK_CONTROL_SELECTOR = 'button, [role="button"]';
+
+function isXBookmarkLabel(label: string | null | undefined): boolean {
+  return X_BOOKMARK_LABEL_RE.test((label ?? '').replace(/\s+/g, ' ').trim());
+}
+
+function isXBookmarkIconControl(el: Element): boolean {
+  for (const icon of Array.from(el.querySelectorAll('use'))) {
+    const href = icon.getAttribute('href') ?? icon.getAttribute('xlink:href') ?? '';
+    if (/bookmark/i.test(href)) return true;
+  }
+  return false;
+}
+
+function xBookmarkAllowed(el: Element, article: Element): boolean {
+  if (!article.contains(el)) return false;
+  if (isXQuoteControl(el, article)) return false;
+  if (el.closest(X_SIDEBAR_SELECTOR) || el.closest(X_TRANSLATION_SELECTOR)) return false;
+  return true;
+}
+
 function findXBookmark(article: Element): Element | null {
+  // 旧版 testid 与精确 aria-label 优先，保持既有行为。
   for (const selector of X_BOOKMARK_SELECTORS) {
     for (const el of Array.from(article.querySelectorAll(selector))) {
-      const quote = el.closest(X_QUOTE_SELECTOR);
-      if (quote && article.contains(quote)) continue;
+      if (!xBookmarkAllowed(el, article)) continue;
       return el;
     }
+  }
+  // 新版计数 aria-label（`N 次加入书签。加入书签`）与其它语言：按语义关键字匹配按钮。
+  for (const el of Array.from(article.querySelectorAll(`${X_BOOKMARK_CONTROL_SELECTOR}[aria-label]`))) {
+    if (!xBookmarkAllowed(el, article)) continue;
+    if (isXBookmarkLabel(el.getAttribute('aria-label'))) return el;
+  }
+  // 语言无关兜底：书签按钮内的图标（use href 含 bookmark）。
+  for (const icon of Array.from(article.querySelectorAll('use'))) {
+    const href = icon.getAttribute('href') ?? icon.getAttribute('xlink:href') ?? '';
+    if (!/bookmark/i.test(href)) continue;
+    const control = icon.closest(X_BOOKMARK_CONTROL_SELECTOR);
+    if (!control || !xBookmarkAllowed(control, article)) continue;
+    if (isXBookmarkIconControl(control)) return control;
   }
   return null;
 }
