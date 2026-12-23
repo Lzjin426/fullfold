@@ -325,10 +325,15 @@ impl AppView {
                         };
                         let title = primary.as_ref().map(|item| item.title.clone());
                         let key = "ctx:video-trim";
+                        let trim_label = crate::i18n::t("删除本地视频（仅保留封面）");
+                        panel.note_content_width(crate::ui::menu::menu_item_content_width(
+                            trim_label,
+                            None,
+                        ));
                         let item = menu_item(
                             key,
                             IconName::Trash,
-                            crate::i18n::t("删除本地视频（仅保留封面）"),
+                            trim_label,
                             None,
                             true,
                             &p,

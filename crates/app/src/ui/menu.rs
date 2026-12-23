@@ -447,6 +447,8 @@ struct MenuBlock {
 pub(crate) struct MenuPanel {
     id: &'static str,
     width: f32,
+    /// 已推入行的自然内容宽度最大值（供自适应菜单按同源 fit 规则放宽）。
+    content_width: f32,
     max_height: Option<f32>,
     surface: Option<Hsla>,
     blocks: Vec<MenuBlock>,
@@ -456,6 +458,7 @@ pub(crate) fn menu_panel(id: &'static str, width: f32) -> MenuPanel {
     MenuPanel {
         id,
         width,
+        content_width: 0.0,
         max_height: None,
         surface: None,
         blocks: Vec::new(),
@@ -486,6 +489,30 @@ impl MenuPanel {
             children: Vec::new(),
             heights: Vec::new(),
         });
+    }
+
+    /// 登记一行的自然内容宽度（`menu_item_content_width`），供 `fit_content_width` 放宽面板。
+    pub(crate) fn note_content_width(&mut self, content_width: f32) {
+        if content_width.is_finite() && content_width > self.content_width {
+            self.content_width = content_width;
+        }
+    }
+
+    /// 按已登记内容宽度放宽面板到 `fitted_menu_width`，不低于初始宽度（最小 204 / CopyAi fit），
+    /// 并按视口安全宽夹紧。
+    pub(crate) fn fit_content_width(&mut self, viewport_w: f32) {
+        if self.content_width > 0.0 {
+            let available =
+                (viewport_w - crate::overlay_pos::SAFE_MARGIN * 2.0).max(1.0);
+            let max_w = m::MAX_WIDTH.min(available);
+            self.width = fitted_menu_width(self.content_width, viewport_w)
+                .max(self.width)
+                .min(max_w);
+        }
+    }
+
+    pub(crate) fn width(&self) -> f32 {
+        self.width
     }
 
     /// 追加一个子元素，并登记它的预估高度。
@@ -667,6 +694,33 @@ pub(crate) fn fitted_menu_width(content_width: f32, viewport_w: f32) -> f32 {
     let max_w = m::MAX_WIDTH.min(available);
     let min_w = m::WIDTH.min(max_w);
     (content_width + m::PANEL_PAD * 2.0 + m::FIT_PAD).clamp(min_w, max_w)
+}
+
+/// 右键菜单实际 builder 是否渲染「复制给 Agent」行：
+/// Item（回收站分支除外）、DetailMore、Folder（色板浮层除外）、Tag、QuietImage、
+/// AppleImage、QuietBatch。ItemMore / FolderMore 的计划只含低频动作，不含 CopyAi。
+pub(crate) fn context_menu_has_copy_ai(kind: &crate::ContextMenuKind) -> bool {
+    use crate::ContextMenuKind::*;
+    matches!(
+        kind,
+        Item(_)
+            | DetailMore
+            | Folder { .. }
+            | Tag(_)
+            | QuietImage { .. }
+            | AppleImage { .. }
+            | QuietBatch { .. }
+    )
+}
+
+/// 「复制给 Agent」行所需菜单宽度：按当前平台真实快捷键与文案 fit，
+/// 不低于 V9 最小宽度 `WIDTH`，并按视口安全宽夹紧（Mac 短快捷键仍保持 204）。
+pub(crate) fn copy_ai_menu_width(shortcut: &str, viewport_w: f32) -> f32 {
+    let content = menu_item_content_width(
+        crate::i18n::t("复制给 Agent"),
+        Some(shortcut),
+    );
+    fitted_menu_width(content, viewport_w)
 }
 
 /// 面板预估总高：与 `MenuPanel::est_height` 共用同一规则，纯布局计划与渲染同源。

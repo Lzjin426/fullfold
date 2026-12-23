@@ -3,8 +3,9 @@
 //! - 网格/外部图库缩略图由 core 决定格式：只有含真实透明像素的源图才输出 `.png`
 //!   （不透明图继续 `.jpg`），因此直接按缩略图扩展名判定、零额外磁盘 IO；
 //!   Quiet 的 SVG 原图直接交给 GPUI，也纳入透明候选。
-//! - 详情/快看/对照窗展示原图或派生图：按文件头嗅探 PNG/WebP 等是否带 alpha 通道，
-//!   并以文件指纹（长度 + mtime）缓存；不透明图即便文件带 alpha 通道也会被自身遮住。
+//! - 详情/快看/对照窗展示原图或派生图：按文件头嗅探 PNG/WebP/GIF 等是否带 alpha 通道，
+//!   并以文件指纹（长度 + mtime）缓存；Loading / Placeholder 只在源文件可读时按同一
+//!   文件头判定，虚拟/不可读路径绝不凭扩展名误铺棋盘格。
 
 use std::path::Path;
 
@@ -17,36 +18,48 @@ pub(crate) fn thumb_shows_transparent_surface(path: Option<&Path>) -> bool {
 }
 
 /// 预览路径是否可能包含透明像素（按文件头判定，带指纹缓存）。
+/// 虚拟演示路径与不可读文件没有真实透明像素线索，绝不凭扩展名误铺棋盘格。
 pub(crate) fn path_may_have_transparency(path: &Path) -> bool {
-    let ext = extension_lower(path).unwrap_or_default();
+    if crate::media_sniff::is_demo_asset_path(path) {
+        return demo_asset_may_have_transparency(path);
+    }
+    probe_path_may_have_transparency(path).unwrap_or(false)
+}
+
+/// 读取真实文件头判定透明可能性：可读返回 `Some(明确结论)`；
+/// 虚拟路径 / 文件不可读 / wasm 无文件系统返回 `None`。
+pub(crate) fn probe_path_may_have_transparency(path: &Path) -> Option<bool> {
     #[cfg(target_family = "wasm")]
     {
         let _ = path;
-        ext_may_be_transparent(&ext)
+        None
     }
     #[cfg(not(target_family = "wasm"))]
     {
-        #[cfg(test)]
-        if crate::web_demo::is_demo_asset_path(path) {
-            return ext_may_be_transparent(&ext);
+        if crate::media_sniff::is_demo_asset_path(path) {
+            return None;
         }
-        let Some(stamp) = crate::animated_images::FileStamp::of(path) else {
-            return ext_may_be_transparent(&ext);
-        };
+        let stamp = crate::animated_images::FileStamp::of(path)?;
         if let Some(verdict) = cached_probe_get(path, stamp) {
-            return verdict;
+            return Some(verdict);
         }
-        let Some(head) = crate::media_sniff::read_head(path) else {
-            return ext_may_be_transparent(&ext);
-        };
+        let head = crate::media_sniff::read_head(path)?;
+        let ext = extension_lower(path).unwrap_or_default();
         let verdict = probe_bytes(&head, &ext);
         cached_probe_put(path, stamp, verdict);
-        verdict
+        Some(verdict)
     }
 }
 
+/// 网页演示虚拟素材路径（`demo-assets/…` 与远程 URL）：内置与外置精选清单只有
+/// 不透明 jpg/webp/png 摄影图，无法本地读头时仅 SVG 仍按矢量透明候选处理。
+fn demo_asset_may_have_transparency(path: &Path) -> bool {
+    extension_lower(path).is_some_and(|ext| ext == "svg")
+}
+
 /// 预览资源状态（Ready / Underlay）当前实际显示的图像是否应垫棋盘格。
-/// 无法直接显示而回退到静态首帧时以真实显示的资源判定；Loading / Missing / Placeholder 不垫。
+/// 无法直接显示而回退到静态首帧时以真实显示的资源判定；Loading / Missing / Placeholder
+/// 在此入口不垫，需带源路径走 [`preview_asset_has_transparency_with_source`]。
 pub(crate) fn preview_asset_has_transparency(asset: &PreviewAssetState) -> bool {
     match asset {
         PreviewAssetState::Ready { path, underlay } => {
@@ -63,17 +76,18 @@ pub(crate) fn preview_asset_has_transparency(asset: &PreviewAssetState) -> bool 
     }
 }
 
-/// 预览全阶段透明判定：Ready/Underlay 以真实文件头/显示资源为准；
-/// Loading / Placeholder 尚无实际路径时按条目原始扩展名判定「候选透明」，
-/// 让透明图从打开第一帧就铺方案 A 棋盘格，绝不先露黑 palette 占位底。
-pub(crate) fn preview_asset_has_transparency_with_source_ext(
+/// 预览全阶段透明判定：Ready/Underlay 以真实显示资源文件头为准；
+/// Loading / Placeholder 仅当条目源文件可读时按真实文件头嗅探，
+/// 让透明图从打开第一帧就铺方案 A 棋盘格，不透明 PNG/WebP 与
+/// 虚拟/不可读路径保持原 palette 占位底，不凭扩展名一刀切。
+pub(crate) fn preview_asset_has_transparency_with_source(
     asset: &PreviewAssetState,
-    source_ext: Option<&str>,
+    source_path: Option<&Path>,
 ) -> bool {
     match asset {
-        PreviewAssetState::Loading | PreviewAssetState::Placeholder => source_ext
-            .map(|ext| ext.trim().trim_start_matches('.').to_ascii_lowercase())
-            .is_some_and(|ext| ext_may_be_transparent(&ext)),
+        PreviewAssetState::Loading | PreviewAssetState::Placeholder => source_path
+            .and_then(probe_path_may_have_transparency)
+            .unwrap_or(false),
         _ => preview_asset_has_transparency(asset),
     }
 }
@@ -92,7 +106,7 @@ pub(crate) fn ext_may_be_transparent(ext: &str) -> bool {
 }
 
 /// 仅凭文件头判定透明可能性：PNG 看 IHDR alpha 通道或 `tRNS`，WebP 看 VP8X/ALPH/VP8L，
-/// GIF/SVG 直接视为可能透明（不透明像素会盖住棋盘格）。
+/// GIF 解析图像块前是否声明透明色，SVG 作为矢量按透明候选；无明确线索时不猜透明。
 fn probe_bytes(bytes: &[u8], ext: &str) -> bool {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         return png_may_have_alpha(bytes);
@@ -101,12 +115,80 @@ fn probe_bytes(bytes: &[u8], ext: &str) -> bool {
         return webp_may_have_alpha(bytes);
     }
     if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        return true;
+        return gif_may_have_alpha(bytes);
     }
     if ext == "svg" || bytes_look_like_svg(bytes) {
         return true;
     }
-    ext_may_be_transparent(ext)
+    // AVIF 透明需解析 HEIF 辅助项；文件头探测暂保守视为候选。
+    ext == "avif"
+}
+
+/// GIF 图形控制扩展的透明色标志位（bit0）声明了透明像素；解析到结尾无声明即不透明。
+fn gif_may_have_alpha(bytes: &[u8]) -> bool {
+    if bytes.len() < 13 {
+        return true;
+    }
+    let packed = bytes[10];
+    let mut pos = 13usize;
+    if packed & 0x80 != 0 {
+        let table_len = 3usize * (1usize << ((packed & 0x07) as usize + 1));
+        pos = pos.saturating_add(table_len);
+    }
+    let skip_sub_blocks = |mut p: usize| -> Option<usize> {
+        loop {
+            let len = *bytes.get(p)? as usize;
+            p += 1;
+            if len == 0 {
+                return Some(p);
+            }
+            p = p.checked_add(len)?;
+            if p > bytes.len() {
+                return None;
+            }
+        }
+    };
+    let mut saw_frame = false;
+    while pos < bytes.len() {
+        match bytes[pos] {
+            0x3B => return false,
+            0x21 => {
+                let Some(&label) = bytes.get(pos + 1) else {
+                    return true;
+                };
+                if label == 0xF9 {
+                    if let Some(flags) = bytes.get(pos + 3)
+                        && flags & 0x01 != 0
+                    {
+                        return true;
+                    }
+                }
+                let Some(next) = skip_sub_blocks(pos + 2) else {
+                    return true;
+                };
+                pos = next;
+            }
+            0x2C => {
+                saw_frame = true;
+                let Some(&img_packed) = bytes.get(pos + 9) else {
+                    return true;
+                };
+                let mut next = pos + 10;
+                if img_packed & 0x80 != 0 {
+                    let table_len = 3usize * (1usize << ((img_packed & 0x07) as usize + 1));
+                    next = next.saturating_add(table_len);
+                }
+                // LZW 最小码长 1 字节后接图像数据子块。
+                let Some(after_image) = skip_sub_blocks(next + 1) else {
+                    return true;
+                };
+                pos = after_image;
+            }
+            _ => return true,
+        }
+    }
+    // 头部截断无法定论：已见帧按不透明处理，否则保守视为候选。
+    !saw_frame
 }
 
 fn bytes_look_like_svg(bytes: &[u8]) -> bool {
@@ -272,6 +354,12 @@ fn cached_probe_put(
     cache.order.push_back(path.to_path_buf());
 }
 
+/// 单测夹具写盘入口（非 UI 模块，避免 UI 层直接落盘的边界门禁误伤测试代码）。
+#[cfg(test)]
+pub(crate) fn write_test_file(path: &Path, bytes: &[u8]) {
+    std::fs::write(path, bytes).unwrap();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -315,8 +403,24 @@ mod tests {
         out
     }
 
+    fn gif_bytes(transparent: bool) -> Vec<u8> {
+        let mut b = Vec::new();
+        b.extend_from_slice(b"GIF89a");
+        b.extend_from_slice(&[1, 0, 1, 0, 0x80, 0, 0]);
+        b.extend_from_slice(&[0, 0, 0, 255, 255, 255]);
+        if transparent {
+            b.extend_from_slice(&[0x21, 0xF9, 0x04, 0x01, 0, 0, 0, 0]);
+        }
+        b.push(0x2C);
+        b.extend_from_slice(&[0, 0, 0, 0, 1, 0, 1, 0, 0]);
+        b.push(2);
+        b.extend_from_slice(&[2, 0x44, 0x01, 0]);
+        b.push(0x3B);
+        b
+    }
+
     #[test]
-    fn png_and_webp_headers_detect_alpha_channel() {
+    fn png_webp_gif_headers_detect_alpha_channel() {
         assert!(probe_bytes(&png_rgba(0), "png"));
         assert!(probe_bytes(&png_rgba(128), "png"));
         // 带 alpha 通道但完全不透明的 PNG 仍视为可能有透明（不透明图自身会盖住棋盘格）。
@@ -326,6 +430,9 @@ mod tests {
         assert!(!probe_bytes(&webp_rgb(), "webp"), "无 alpha 通道的 VP8L 不应误判带 alpha");
         assert!(!probe_bytes(&[0xFF, 0xD8, 0xFF, 0xE0], "jpg"));
         assert!(probe_bytes(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>", "svg"));
+        assert!(probe_bytes(&gif_bytes(true), "gif"), "声明透明色的 GIF 应视为透明");
+        assert!(!probe_bytes(&gif_bytes(false), "gif"), "无透明色声明的 GIF 不应误判");
+        assert!(!probe_bytes(b"", "png"), "空文件/截断不凭扩展名猜透明");
     }
 
     #[test]
@@ -367,46 +474,62 @@ mod tests {
     }
 
     #[test]
-    fn loading_and_placeholder_guess_transparency_from_source_ext() {
-        for ext in ["png", "PNG", ".webp", "gif", "apng", "svg", "avif"] {
-            assert!(
-                preview_asset_has_transparency_with_source_ext(
-                    &PreviewAssetState::Loading,
-                    Some(ext)
-                ),
-                "Loading 阶段 {ext} 应视为候选透明"
-            );
-            assert!(
-                preview_asset_has_transparency_with_source_ext(
-                    &PreviewAssetState::Placeholder,
-                    Some(ext)
-                ),
-                "Placeholder 阶段 {ext} 应视为候选透明"
-            );
+    fn loading_and_placeholder_sniff_real_source_and_skip_virtual_paths() {
+        let dir = std::env::temp_dir().join(format!(
+            "fullfold-transparency-loading-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let files = [
+            ("transparent.png", png_rgba(0), true),
+            ("opaque.png", png_rgb(), false),
+            ("transparent.webp", webp_rgba(128), true),
+            ("opaque.webp", webp_rgb(), false),
+        ];
+        for (name, bytes, expected) in files {
+            let path = dir.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            for state in [PreviewAssetState::Loading, PreviewAssetState::Placeholder] {
+                assert_eq!(
+                    preview_asset_has_transparency_with_source(&state, Some(&path)),
+                    expected,
+                    "{name} 必须按真实文件头判定透明（不得按扩展名一刀切）"
+                );
+            }
         }
-        for ext in ["jpg", "jpeg", "bmp", "tiff", "webm", ""] {
-            assert!(!preview_asset_has_transparency_with_source_ext(
-                &PreviewAssetState::Loading,
-                Some(ext)
-            ));
-            assert!(!preview_asset_has_transparency_with_source_ext(
-                &PreviewAssetState::Placeholder,
-                Some(ext)
-            ));
+        // 虚拟/不可读路径没有真实透明线索：不得凭 png/webp 等扩展名误铺棋盘格。
+        for raw in [
+            "demo-assets/showcase/web/web_01_cobalt_fold.webp",
+            "demo-assets/showcase/gallery_amber_dune.png",
+            "https://example.com/demo.png",
+            "/nonexistent/opaque.webp",
+        ] {
+            let path = Path::new(raw);
+            for state in [PreviewAssetState::Loading, PreviewAssetState::Placeholder] {
+                assert!(
+                    !preview_asset_has_transparency_with_source(&state, Some(path)),
+                    "{raw} 无透明线索不得铺棋盘格"
+                );
+            }
         }
-        assert!(!preview_asset_has_transparency_with_source_ext(
+        assert!(!preview_asset_has_transparency_with_source(
             &PreviewAssetState::Loading,
             None
         ));
-        assert!(!preview_asset_has_transparency_with_source_ext(
+        assert!(!preview_asset_has_transparency_with_source(
             &PreviewAssetState::Placeholder,
             None
         ));
-        // Missing 仍走缺失兜底，不因源格式提示误铺棋盘格。
-        assert!(!preview_asset_has_transparency_with_source_ext(
+        assert!(!path_may_have_transparency(Path::new(
+            "demo-assets/showcase/web/web_01_cobalt_fold.webp"
+        )));
+        // Missing 仍走缺失兜底，不因可读源路径误铺棋盘格。
+        assert!(!preview_asset_has_transparency_with_source(
             &PreviewAssetState::Missing("gone".into()),
-            Some("png")
+            Some(&dir.join("transparent.png"))
         ));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

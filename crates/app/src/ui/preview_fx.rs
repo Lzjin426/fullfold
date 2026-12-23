@@ -362,24 +362,53 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn fly_backdrop_decision_covers_loading_transparent_candidates_and_locked_colors() {
-        use crate::transparency::preview_asset_has_transparency_with_source_ext;
-        assert!(preview_asset_has_transparency_with_source_ext(
+    fn fly_backdrop_decision_is_same_source_as_canvas_and_keeps_locked_colors() {
+        use crate::transparency::preview_asset_has_transparency_with_source;
+        use image::codecs::png::PngEncoder;
+        use image::{ExtendedColorType, ImageEncoder, Rgb, RgbImage, Rgba, RgbaImage};
+        let dir = tempfile::tempdir().unwrap();
+        let transparent = dir.path().join("fly-t.png");
+        let opaque = dir.path().join("fly-o.png");
+        let mut rgba_bytes = Vec::new();
+        let rgba = RgbaImage::from_pixel(4, 4, Rgba([255, 0, 0, 0]));
+        PngEncoder::new(&mut rgba_bytes)
+            .write_image(rgba.as_raw(), 4, 4, ExtendedColorType::Rgba8)
+            .unwrap();
+        crate::transparency::write_test_file(&transparent, &rgba_bytes);
+        let mut rgb_bytes = Vec::new();
+        let rgb = RgbImage::from_pixel(4, 4, Rgb([10, 20, 30]));
+        PngEncoder::new(&mut rgb_bytes)
+            .write_image(rgb.as_raw(), 4, 4, ExtendedColorType::Rgb8)
+            .unwrap();
+        crate::transparency::write_test_file(&opaque, &rgb_bytes);
+        assert!(preview_asset_has_transparency_with_source(
             &PreviewAssetState::Loading,
-            Some("png")
+            Some(&transparent)
         ));
-        assert!(preview_asset_has_transparency_with_source_ext(
+        assert!(preview_asset_has_transparency_with_source(
+            &PreviewAssetState::Placeholder,
+            Some(&transparent)
+        ));
+        assert!(!preview_asset_has_transparency_with_source(
             &PreviewAssetState::Loading,
-            Some("gif")
+            Some(&opaque)
         ));
-        assert!(!preview_asset_has_transparency_with_source_ext(
-            &PreviewAssetState::Loading,
-            Some("jpg")
+        assert!(!preview_asset_has_transparency_with_source(
+            &PreviewAssetState::Placeholder,
+            Some(&opaque)
         ));
-        assert!(!preview_asset_has_transparency_with_source_ext(
+        assert!(!preview_asset_has_transparency_with_source(
             &PreviewAssetState::Loading,
             None
         ));
+        // 飞入层调用的 `preview_asset_transparent` 必须与画布同源传入真实源路径。
+        let preview_assets = include_str!("../app/preview_assets.rs");
+        let prod = preview_assets
+            .split_once("pub(crate) fn preview_asset_transparent")
+            .expect("preview_asset_transparent")
+            .1;
+        assert!(prod.contains("preview_source_path()"));
+        assert!(prod.contains("preview_asset_has_transparency_with_source("));
         // 方案 A 锁定棋盘格色值回归：浅 #FFFFFF/#ECEEF1，深 #1E1F22/#292B30。
         let light = crate::palette::checkerboard_scheme(false);
         assert_eq!(light.base, crate::palette::hex_to_hsla("#FFFFFF"));

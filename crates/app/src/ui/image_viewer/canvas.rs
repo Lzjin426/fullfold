@@ -35,15 +35,14 @@ pub(crate) struct PreviewBackdropPlan {
 }
 
 /// 计算预览资源背景方案（纯函数，便于单测）。
+/// `source_path` 为 Loading / Placeholder 阶段可读源文件（虚拟/不可读路径传 None 不猜透明）。
 pub(crate) fn preview_backdrop_plan(
     asset: &PreviewAssetState,
-    source_ext: Option<&str>,
+    source_path: Option<&std::path::Path>,
     placeholder_mix: Hsla,
 ) -> PreviewBackdropPlan {
-    let transparent = crate::transparency::preview_asset_has_transparency_with_source_ext(
-        asset,
-        source_ext,
-    );
+    let transparent =
+        crate::transparency::preview_asset_has_transparency_with_source(asset, source_path);
     let placeholder_bg = match asset {
         PreviewAssetState::Ready { .. } | PreviewAssetState::Underlay(_) => None,
         PreviewAssetState::Loading | PreviewAssetState::Placeholder | PreviewAssetState::Missing(_) => {
@@ -106,8 +105,8 @@ impl AppView {
             mix(config.placeholder_colors.0, config.placeholder_colors.1, 0.25);
         let preview_plan = match &config.asset {
             ViewerAsset::Preview(asset) => {
-                let source_ext = self.preview_source_ext();
-                preview_backdrop_plan(asset, source_ext.as_deref(), placeholder_mix)
+                let source_path = self.preview_source_path();
+                preview_backdrop_plan(asset, source_path.as_deref(), placeholder_mix)
             }
             ViewerAsset::Path { .. } => PreviewBackdropPlan {
                 checkerboard: false,
@@ -377,6 +376,52 @@ fn ready_path_card(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use image::codecs::png::PngEncoder;
+    use image::codecs::webp::WebPEncoder;
+    use image::{ExtendedColorType, ImageEncoder, Rgb, RgbImage, Rgba, RgbaImage};
+    use std::path::{Path, PathBuf};
+
+    fn png_rgba(alpha: u8) -> Vec<u8> {
+        let img = RgbaImage::from_pixel(4, 4, Rgba([255, 0, 0, alpha]));
+        let mut out = Vec::new();
+        PngEncoder::new(&mut out)
+            .write_image(img.as_raw(), 4, 4, ExtendedColorType::Rgba8)
+            .unwrap();
+        out
+    }
+
+    fn png_rgb() -> Vec<u8> {
+        let img = RgbImage::from_pixel(4, 4, Rgb([10, 20, 30]));
+        let mut out = Vec::new();
+        PngEncoder::new(&mut out)
+            .write_image(img.as_raw(), 4, 4, ExtendedColorType::Rgb8)
+            .unwrap();
+        out
+    }
+
+    fn webp_rgba(alpha: u8) -> Vec<u8> {
+        let img = RgbaImage::from_pixel(4, 4, Rgba([10, 20, 30, alpha]));
+        let mut out = Vec::new();
+        WebPEncoder::new_lossless(&mut out)
+            .write_image(img.as_raw(), 4, 4, ExtendedColorType::Rgba8)
+            .unwrap();
+        out
+    }
+
+    fn webp_rgb() -> Vec<u8> {
+        let img = RgbImage::from_pixel(4, 4, Rgb([10, 20, 30]));
+        let mut out = Vec::new();
+        WebPEncoder::new_lossless(&mut out)
+            .write_image(img.as_raw(), 4, 4, ExtendedColorType::Rgb8)
+            .unwrap();
+        out
+    }
+
+    fn write_file(dir: &Path, name: &str, bytes: &[u8]) -> PathBuf {
+        let path = dir.join(name);
+        crate::transparency::write_test_file(&path, bytes);
+        path
+    }
 
     #[::core::prelude::v1::test]
     fn transparent_loading_canvas_uses_checkerboard_and_no_dark_palette_placeholder() {
@@ -387,8 +432,12 @@ mod tests {
             "透明 Loading/Placeholder 画布背景必须走统一背景方案（不得沿用黑 palette 占位底）"
         );
         assert!(
-            prod.contains("preview_asset_has_transparency_with_source_ext"),
-            "Loading 阶段必须按条目原始格式判定候选透明"
+            prod.contains("preview_asset_has_transparency_with_source("),
+            "Loading 阶段必须按真实源文件头判定透明线索"
+        );
+        assert!(
+            prod.contains("preview_source_path()"),
+            "画布必须传入当前预览条目的真实源路径"
         );
         let body = prod.split_once("fn render_image_viewer_canvas").unwrap().1;
         assert!(body.contains("checkerboard_backdrop("));
@@ -396,49 +445,71 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn transparent_loading_plan_uses_checkerboard_and_never_black_palette_placeholder() {
+    fn loading_and_placeholder_plan_uses_real_file_alpha_not_extension() {
+        let dir = tempfile::tempdir().unwrap();
+        let transparent_png = write_file(dir.path(), "t.png", &png_rgba(0));
+        let opaque_png = write_file(dir.path(), "o.png", &png_rgb());
+        let transparent_webp = write_file(dir.path(), "t.webp", &webp_rgba(128));
+        let opaque_webp = write_file(dir.path(), "o.webp", &webp_rgb());
         let black_palette = gpui_kit::hsla(0., 0., 0., 1.);
-        for ext in ["png", "gif", "apng", "webp"] {
+
+        for state in [PreviewAssetState::Loading, PreviewAssetState::Placeholder] {
+            for path in [&transparent_png, &transparent_webp] {
+                let plan = preview_backdrop_plan(&state, Some(path), black_palette);
+                assert!(plan.checkerboard, "透明图 {:?} 必须垫棋盘格", path.file_name());
+                assert_eq!(plan.placeholder_bg, None, "透明图不得铺 palette 占位底");
+            }
+            for path in [&opaque_png, &opaque_webp] {
+                let plan = preview_backdrop_plan(&state, Some(path), black_palette);
+                assert!(
+                    !plan.checkerboard,
+                    "不透明 PNG/WebP 不得误判为透明: {:?}",
+                    path.file_name()
+                );
+                assert_eq!(
+                    plan.placeholder_bg,
+                    Some(black_palette),
+                    "不透明图 Loading/Placeholder 保持原占位底"
+                );
+            }
+        }
+
+        // 虚拟/不可读路径不凭扩展名误铺棋盘格（含 web_demo 占位场景）。
+        for virtual_path in [
+            Path::new("demo-assets/showcase/web/web_01_cobalt_fold.webp"),
+            Path::new("https://example.com/demo.png"),
+            Path::new("/nonexistent/opaque.png"),
+        ] {
             let plan = preview_backdrop_plan(
-                &PreviewAssetState::Loading,
-                Some(ext),
+                &PreviewAssetState::Placeholder,
+                Some(virtual_path),
                 black_palette,
             );
-            assert!(plan.checkerboard, "透明候选 {ext} 在 Loading 必须垫棋盘格");
-            assert_eq!(plan.placeholder_bg, None, "透明候选不得铺黑 palette 占位底");
+            assert!(!plan.checkerboard, "{virtual_path:?} 无透明线索不得铺棋盘格");
+            assert_eq!(plan.placeholder_bg, Some(black_palette));
         }
-        for ext in ["jpg", "jpeg", "bmp"] {
-            let plan = preview_backdrop_plan(
-                &PreviewAssetState::Loading,
-                Some(ext),
-                black_palette,
-            );
-            assert!(!plan.checkerboard);
-            assert_eq!(
-                plan.placeholder_bg,
-                Some(black_palette),
-                "非透明图 Loading 保持原占位底"
-            );
-        }
-        let none_ext =
+        let none =
             preview_backdrop_plan(&PreviewAssetState::Loading, None, black_palette);
-        assert!(!none_ext.checkerboard);
-        assert_eq!(none_ext.placeholder_bg, Some(black_palette));
+        assert!(!none.checkerboard);
+        assert_eq!(none.placeholder_bg, Some(black_palette));
 
-        let placeholder_png = preview_backdrop_plan(
-            &PreviewAssetState::Placeholder,
-            Some("png"),
-            black_palette,
-        );
-        assert!(placeholder_png.checkerboard);
-        assert_eq!(placeholder_png.placeholder_bg, None);
-
-        let ready_opaque = preview_backdrop_plan(
+        // 就绪图按真实显示资源文件头；背景保持透明（非占位底）。
+        let ready_transparent = preview_backdrop_plan(
             &PreviewAssetState::Ready {
-                path: std::path::PathBuf::from("/nonexistent/opaque.jpg"),
+                path: transparent_png,
                 underlay: None,
             },
-            Some("png"),
+            None,
+            black_palette,
+        );
+        assert!(ready_transparent.checkerboard);
+        assert_eq!(ready_transparent.placeholder_bg, None);
+        let ready_opaque = preview_backdrop_plan(
+            &PreviewAssetState::Ready {
+                path: opaque_png,
+                underlay: None,
+            },
+            None,
             black_palette,
         );
         assert!(!ready_opaque.checkerboard);
