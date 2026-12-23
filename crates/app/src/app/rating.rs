@@ -525,6 +525,9 @@ impl AppView {
         for (id, rating) in &reconciled.updates {
             self.set_displayed_rating(id, *rating);
         }
+        if reconciled.saved > 0 || !reconciled.confirmed_updates.is_empty() {
+            cloud_note_local_change!(self, cx);
+        }
         if latest_ids.is_empty() {
             cx.notify();
             return;

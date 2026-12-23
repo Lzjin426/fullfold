@@ -56,6 +56,8 @@ pub enum CloudFailureKind {
     Transient,
     /// 其它配置或数据错误：展示人话，不自动重试。
     Other,
+    /// 本机取消（切库/退出/断开）：不是失败，不写状态、不阻塞自动调度。
+    Cancelled,
 }
 
 impl CloudFailureKind {
@@ -65,6 +67,7 @@ impl CloudFailureKind {
             Self::Quota => "quota",
             Self::Transient => "transient",
             Self::Other => "other",
+            Self::Cancelled => "cancelled",
         }
     }
 
@@ -74,6 +77,7 @@ impl CloudFailureKind {
             "quota" => Some(Self::Quota),
             "transient" => Some(Self::Transient),
             "other" => Some(Self::Other),
+            "cancelled" => Some(Self::Cancelled),
             _ => None,
         }
     }
@@ -171,7 +175,7 @@ pub fn derive_status(input: &CloudStatusInput<'_>) -> CloudSyncStatus {
             CloudFailureKind::Auth => return CloudSyncStatus::AuthExpired,
             CloudFailureKind::Quota => return CloudSyncStatus::QuotaFull,
             CloudFailureKind::Other => return CloudSyncStatus::Error(failure.message.clone()),
-            CloudFailureKind::Transient => {}
+            CloudFailureKind::Cancelled | CloudFailureKind::Transient => {}
         }
     }
     if input.open_conflicts > 0 {
@@ -247,7 +251,7 @@ pub fn classify_remote_error(backend: SyncBackend, error: &RemoteError) -> Cloud
             retryable: true,
         },
         RemoteErrorKind::Cancelled => CloudFailure {
-            kind: CloudFailureKind::Other,
+            kind: CloudFailureKind::Cancelled,
             message,
             retryable: false,
         },
@@ -257,6 +261,24 @@ pub fn classify_remote_error(backend: SyncBackend, error: &RemoteError) -> Cloud
             retryable: false,
         },
     }
+}
+
+/// 本机取消的通用人话文案；取消结果按此识别并整体丢弃。
+pub const CANCELLED_MESSAGE: &str = "同步已取消。";
+
+/// 远端错误是否只是本机取消。
+pub fn is_cancelled_remote_error(error: &RemoteError) -> bool {
+    matches!(error.kind, RemoteErrorKind::Cancelled)
+}
+
+/// 同步错误是否只是本机取消（不是失败，不写错误/退避）。
+pub fn is_cancelled_sync_error(error: &SyncError) -> bool {
+    matches!(error, SyncError::Remote(remote) if is_cancelled_remote_error(remote))
+}
+
+/// 失败对象是否只是本机取消。
+pub fn is_cancelled_failure(failure: &CloudFailure) -> bool {
+    failure.kind == CloudFailureKind::Cancelled
 }
 
 /// 同步重试退避策略（与核心默认一致：2s 起，2 倍增长，封顶 5 分钟，±20% 抖动）。

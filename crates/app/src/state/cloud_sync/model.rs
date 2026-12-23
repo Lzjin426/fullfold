@@ -185,10 +185,12 @@ impl CloudSyncState {
             && self.enabled
             && !self.paused
             && !self.syncing
-            && self
-                .last_failure
-                .as_ref()
-                .is_none_or(|failure| failure.kind == CloudFailureKind::Transient)
+            && self.last_failure.as_ref().is_none_or(|failure| {
+                matches!(
+                    failure.kind,
+                    CloudFailureKind::Transient | CloudFailureKind::Cancelled
+                )
+            })
             && !self.backoff_active(now_ms)
     }
 
@@ -202,10 +204,12 @@ impl CloudSyncState {
         self.connected()
             && self.enabled
             && !self.paused
-            && self
-                .last_failure
-                .as_ref()
-                .is_none_or(|failure| failure.kind == CloudFailureKind::Transient)
+            && self.last_failure.as_ref().is_none_or(|failure| {
+                matches!(
+                    failure.kind,
+                    CloudFailureKind::Transient | CloudFailureKind::Cancelled
+                )
+            })
     }
 
     /// 重新计算展示状态与 `busy`。
@@ -237,9 +241,20 @@ impl CloudSyncState {
         self.last_sync_summary = snapshot.last_sync_summary;
         self.recent_log = snapshot.recent_log;
         self.open_conflicts = snapshot.open_conflicts;
-        self.last_failure = snapshot.last_failure;
-        self.backoff_until = snapshot.backoff_until_ms;
-        self.backoff_attempts = snapshot.backoff_attempts;
+        let cancelled_failure = snapshot
+            .last_failure
+            .as_ref()
+            .is_some_and(|failure| failure.kind == CloudFailureKind::Cancelled);
+        self.last_failure = snapshot
+            .last_failure
+            .filter(|failure| failure.kind != CloudFailureKind::Cancelled);
+        if cancelled_failure {
+            self.backoff_until = None;
+            self.backoff_attempts = 0;
+        } else {
+            self.backoff_until = snapshot.backoff_until_ms;
+            self.backoff_attempts = snapshot.backoff_attempts;
+        }
         // `syncing` 只由派发入口与同步收尾触发维护，普通刷新快照不覆盖在飞标记。
         let _ = snapshot.syncing;
         self.next_tick_at_ms = None;
@@ -526,9 +541,14 @@ impl CloudSyncState {
             self.last_foreground_sync_ms = Some(now_ms);
             return Some(CloudForegroundAction::RetryNow);
         }
-        if self.last_failure.is_some() {
+        if self
+            .last_failure
+            .as_ref()
+            .is_some_and(|failure| failure.kind != CloudFailureKind::Cancelled)
+        {
             return None;
         }
+        self.last_failure = None;
         let gap_ok = self
             .last_foreground_sync_ms
             .is_none_or(|last| now_ms.saturating_sub(last) >= FOREGROUND_TRIGGER_MIN_GAP_MS);

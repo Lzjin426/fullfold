@@ -22,6 +22,7 @@ impl AppView {
                 let ok = result.is_ok();
                 self.handle_obsidian_export_done(result);
                 if ok {
+                    cloud_note_local_change!(self, cx);
                     if let Some(id) = self.clip_reader.as_ref().map(|clip| clip.id.clone()) {
                         self.bg.send(Job::Item {
                             id,

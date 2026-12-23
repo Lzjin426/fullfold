@@ -533,7 +533,7 @@ impl AppView {
                 failed,
                 error,
             } => {
-                let changed = !deleted.is_empty() && error.is_none();
+                let changed = !deleted.is_empty();
                 if empty_trash {
                     self.handle_empty_trash_done_outcome(library_root, deleted, failed, error, cx);
                 } else {

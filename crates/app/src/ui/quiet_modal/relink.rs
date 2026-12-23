@@ -268,6 +268,7 @@ impl AppView {
         &mut self,
         id: ItemId,
         result: std::result::Result<crate::api::Item, String>,
+        cx: &mut Context<Self>,
     ) {
         let Some(q) = &mut self.quiet_integration.quiet_dialog else {
             return;
@@ -291,6 +292,7 @@ impl AppView {
         self.quiet_integration.clear_item_sync_status(&id);
         self.apply_quiet_doc(&id, item.quiet_doc.clone());
         self.show_notice(crate::i18n::t("已重新关联到 Quiet 文档").to_string());
+        cloud_note_local_change!(self, cx);
     }
 }
 

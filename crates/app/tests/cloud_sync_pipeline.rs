@@ -5,28 +5,29 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use fullfold_app::bg::cloud_sync::{
     backoff_seed, build_remote, cloud_secret_account, conflict_detail, connection_path,
-    delete_connection, derive_status, disconnect, history, load_connection, next_backoff_until,
-    refresh, resolve_conflict, resolve_conflict_and_sync, save_connection, save_connection_and_sync,
+    delete_connection, derive_status, disconnect, download_video, history, load_connection,
+    next_backoff_until, read_persisted_failure, refresh, resolve_conflict,
+    resolve_conflict_and_sync, restore_version, save_connection, save_connection_and_sync,
     set_options, sidebar_indicator, sync_now, test_connection, tick, undo_resolution_and_refresh,
     CloudBackendKind, CloudConnectionConfig, CloudContextFactory, CloudFailure, CloudFailureKind,
-    CloudLibraryTarget,
-    CloudForegroundAction, CloudMsgSink, CloudScheduler, CloudSecret, CloudStatusInput,
-    CloudSyncContext, CloudSyncOutcomeKind, CloudSyncSnapshot, CloudSyncState, CloudSyncStatus,
-    CloudSyncTrigger, CloudSyncUpdate, RemoteFactory,
+    CloudForegroundAction, CloudLibraryTarget, CloudMsgSink, CloudScheduler, CloudSecret,
+    CloudStatusInput, CloudSyncContext, CloudSyncOutcomeKind, CloudSyncSnapshot, CloudSyncState,
+    CloudSyncStatus, CloudSyncTrigger, CloudSyncUpdate, RemoteFactory, CANCELLED_MESSAGE,
 };
 use fullfold_app::bg::cloud_sync_msgs::{CloudSyncJob, CloudSyncMsg};
 use fullfold_app::bg::Msg;
 use fullfold_app::platform::secrets::{CloudSecretStore, InMemorySecretStore, SecretStore};
 use fullfold_core::config::edition::Edition;
 use fullfold_core::sync::{
-    BackoffPolicy, ConflictChoice, ConflictRecordDraft, MemoryRemote, RemoteError, RemoteErrorKind,
-    SyncBackend, SyncEngine, SyncOutcomeStatus, SyncPaths, SyncRemote,
+    BackoffPolicy, ConflictChoice, ConflictRecordDraft, LibrarySyncState, MemoryRemote,
+    RemoteError, RemoteErrorKind, SyncBackend, SyncEngine, SyncOutcomeStatus, SyncPaths,
+    SyncRemote,
 };
 use fullfold_core::{
     Backend, CaptureArticle, CaptureKind, CapturePayload, CaptureSource, Fullfold,
@@ -1165,39 +1166,45 @@ struct SlowRemote {
     gate: Arc<Gate>,
 }
 
+impl SlowRemote {
+    fn gated<T>(&self, op: impl FnOnce(&MemoryRemote) -> Result<T, RemoteError>) -> Result<T, RemoteError> {
+        self.gate.enter_and_block();
+        op(self.inner.as_ref())
+    }
+}
+
 impl SyncRemote for SlowRemote {
     fn test_connection(&self) -> Result<(), RemoteError> {
-        self.inner.test_connection()
+        self.gated(|inner| inner.test_connection())
     }
     fn get_head(&self) -> Result<Option<fullfold_core::sync::HeadRef>, RemoteError> {
-        self.gate.enter_and_block();
-        self.inner.get_head()
+        self.gated(|inner| inner.get_head())
     }
     fn put_head(
         &self,
         expected: Option<&fullfold_core::sync::HeadRef>,
         new: &fullfold_core::sync::Head,
     ) -> Result<fullfold_core::sync::HeadRef, RemoteError> {
-        self.inner.put_head(expected, new)
+        self.gated(|inner| inner.put_head(expected, new))
     }
     fn object_exists(&self, key: &fullfold_core::sync::ObjectKey) -> Result<bool, RemoteError> {
-        self.inner.object_exists(key)
+        self.gated(|inner| inner.object_exists(key))
     }
     fn get_object(
         &self,
         key: &fullfold_core::sync::ObjectKey,
     ) -> Result<Option<Vec<u8>>, RemoteError> {
-        self.inner.get_object(key)
+        self.gated(|inner| inner.get_object(key))
     }
     fn put_object(
         &self,
         key: &fullfold_core::sync::ObjectKey,
         bytes: &[u8],
     ) -> Result<(), RemoteError> {
-        self.inner.put_object(key, bytes)
+        self.gated(|inner| inner.put_object(key, bytes))
     }
     fn delete_object(&self, key: &fullfold_core::sync::ObjectKey) -> Result<(), RemoteError> {
-        self.inner.delete_object(key)
+        self.gated(|inner| inner.delete_object(key))
     }
 }
 
@@ -1599,4 +1606,441 @@ fn disconnect_secret_delete_failure_reports_error_and_remains_retryable() {
     assert!(store.load(&account).unwrap().is_none());
     let state = state_of(&ctx);
     assert!(!state.sync_enabled);
+}
+
+// ---------------------------------------------------------------- 7. 定向复核回归（本地改动钩子 & 取消不污染）
+
+fn app_source(rel: &str) -> String {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    fs::read_to_string(root.join(rel)).unwrap_or_else(|e| panic!("读取 {rel} 失败：{e}"))
+}
+
+fn assert_hook_in_window(file: &str, start: &str, end: &str, hook: &str) {
+    let src = app_source(file);
+    let begin = src
+        .find(start)
+        .unwrap_or_else(|| panic!("{file} 找不到起点 {start:?}"));
+    let rest = &src[begin + start.len()..];
+    let stop = if end.is_empty() {
+        src.len()
+    } else {
+        rest.find(end)
+            .map(|ix| begin + start.len() + ix)
+            .unwrap_or(src.len())
+    };
+    let window = &src[begin..stop];
+    assert!(
+        window.contains(hook),
+        "{file}: {start:?}..{end:?} 未调用 {hook}"
+    );
+}
+
+#[test]
+fn truth_mutation_paths_trigger_cloud_local_change_hook() {
+    let hook = "cloud_note_local_change!";
+    // 剪藏 / 导入 / patch / 回收站 / 文件夹 / 标签 / 评分 / 标注 / 视频 / 静默后台落盘
+    for (file, start, end) in [
+        ("app/messages_activity.rs", "Msg::QuietDone(result)", "Msg::QuietLibraries(res)"),
+        ("app/messages_activity.rs", "Msg::QuietCliDone(res)", "msg @ (Msg::QuietSyncItem"),
+        ("app/messages_activity.rs", "Msg::CaptureSaved {", "Msg::RecapturePrompt {"),
+        ("app/messages_activity.rs", "Msg::ImportDone(result)", "Msg::Thumb {"),
+        ("app/messages_activity.rs", "Msg::PaletteBackfillDone", "_ => unreachable!(\"message dispatched to wrong handler\")"),
+        ("app/messages_activity.rs", "Msg::Patched {", "Msg::TrashRestoreDone {"),
+        ("app/messages_activity.rs", "Msg::OpDone { what, result }", "Msg::ImportProgress(p)"),
+        ("app/messages_quiet.rs", "Msg::QuietSyncItem", "Msg::QuietScanDone"),
+        ("app/messages_quiet.rs", "Msg::QuietNotesPushed", "Msg::QuietUnlinked"),
+        ("app/messages_quiet.rs", "Msg::QuietUnlinked", "Msg::QuietVersions"),
+        ("app/messages_quiet.rs", "Msg::QuietVersionRestored", "Msg::QuietRemoteApplied"),
+        ("app/messages_quiet.rs", "Msg::QuietRemoteApplied", "_ => unreachable!(\"message dispatched to wrong handler\")"),
+        ("app/messages_obsidian.rs", "Msg::ObsidianExportDone(result)", "Msg::ObsidianFolders"),
+        ("app/messages_migration.rs", "Msg::MigrationDone", "Err(error) => self.migration.apply_run_failed"),
+        ("ui/quiet_modal/relink.rs", "pub fn handle_quiet_doc_linked", "#[cfg(test)]"),
+        ("app/rating.rs", "pub(crate) fn apply_rating_saved", "/// 当前选中条目里是否有评分未确认项"),
+        ("ui/overlay/recapture_dialog.rs", "pub(crate) fn handle_recapture_applied", "pub(crate) fn dismiss_recapture_prompt"),
+        ("app/messages_video.rs", "pub(crate) fn handle_video_download_done", "pub(crate) fn handle_video_file_deleted"),
+        ("app/messages_video.rs", "pub(crate) fn handle_video_intake_done", "pub(crate) fn auto_download_captured_videos"),
+        ("app/video_manager.rs", "pub(crate) fn handle_video_release_done", "/// 确认层展示文案"),
+        ("app/clip_images.rs", "pub(crate) fn apply_clip_images_adopted", "pub(crate) fn refresh_clip_images_if_active"),
+        ("app/messages_library.rs", "Msg::ArticleImageAdopted", "Msg::ArticleImageRestored"),
+        ("app/messages_library.rs", "Msg::ArticleImageRestored", "_ => unreachable!(\"message dispatched to wrong handler\")"),
+        ("app/messages_library.rs", "Msg::DevSamples(result)", "Msg::RatingSaved"),
+        ("app/item_actions_trash.rs", "pub(crate) fn handle_trash_restore_done", ""),
+        ("app/clipboard_prompt.rs", "pub(crate) fn finish_clipboard_prompt_import", "pub(crate) fn reset_clipboard_prompt_for_library"),
+        ("app/media_notes_persist.rs", "pub(crate) fn handle_media_notes_patched", "/// 从提醒卡定位已保存"),
+        ("lib.rs", "Msg::FolderCreated", "Msg::FolderUndoDone"),
+        ("lib.rs", "Msg::FolderUndoDone", "Msg::TagBatchDone"),
+        ("lib.rs", "Msg::TagBatchDone", "Msg::GalleryDestinations"),
+        ("lib.rs", "Msg::TrashOpDone", "msg @ (Msg::OpDone"),
+        ("ui/inspector/quiet_tags.rs", "ExternalFolderTagsEdited", "ExternalFolderTagsFiltered"),
+        ("ui/inspector/tag_cleanup_actions.rs", "TagDeletePartial", "ExternalFolderTagCleanupDone"),
+    ] {
+        assert_hook_in_window(file, start, end, hook);
+    }
+    // 钩子确实进入 pending 并安排防抖同步。
+    let sync_src = app_source("app/cloud_sync.rs");
+    let note_start = sync_src.find("pub(crate) fn cloud_sync_note_local_change").unwrap();
+    let note_end = sync_src[note_start..]
+        .find("fn cloud_sync_schedule_debounce")
+        .map(|ix| note_start + ix)
+        .unwrap_or(sync_src.len());
+    assert!(sync_src[note_start..note_end].contains("cloud_sync_schedule_debounce"));
+    let debounce_start = sync_src.find("fn cloud_sync_schedule_debounce").unwrap();
+    let debounce_end = sync_src[debounce_start..]
+        .find("fn cloud_sync_dispatch_sync")
+        .map(|ix| debounce_start + ix)
+        .unwrap_or(sync_src.len());
+    let debounce = &sync_src[debounce_start..debounce_end];
+    assert!(debounce.contains("next_debounce_token"));
+    assert!(debounce.contains("should_flush_local_change"));
+    assert!(debounce.contains("cloud_now_ms"));
+}
+
+#[test]
+fn note_local_change_marks_pending_and_debounced_flush_dispatches() {
+    let mut state = CloudSyncState::new();
+    state.reset_for_library(Some("lib_hook".to_string()));
+    let generation = state.library_gen;
+    state.apply_update(
+        update_with(generation, Some(s3_config("钩子")), CloudSyncTrigger::Refresh),
+        NOW,
+    );
+    assert!(state.note_local_change());
+    assert!(state.pending_local_change);
+    assert_eq!(state.status, CloudSyncStatus::OfflineStaged);
+    let change_generation = state.local_change_generation;
+    assert!(state.should_flush_local_change(
+        change_generation,
+        NOW + fullfold_app::bg::cloud_sync::LOCAL_CHANGE_DEBOUNCE_MS as i64
+    ));
+    assert!(state.mark_sync_started(generation, false));
+    let mut synced = update_with(generation, Some(s3_config("钩子")), CloudSyncTrigger::AutoSync);
+    synced.outcome = Some(fullfold_app::bg::cloud_sync::CloudSyncOutcomeSummary {
+        kind: CloudSyncOutcomeKind::Uploaded,
+        summary: "已上传".to_string(),
+        seq: Some(1),
+        conflicts: 0,
+    });
+    assert!(state.apply_update(synced, NOW + 1_600));
+    assert!(!state.pending_local_change);
+    assert_eq!(state.status, CloudSyncStatus::Synced);
+}
+
+struct AlwaysCancelledRemote;
+
+impl SyncRemote for AlwaysCancelledRemote {
+    fn test_connection(&self) -> Result<(), RemoteError> {
+        Err(RemoteError::new(RemoteErrorKind::Cancelled))
+    }
+    fn get_head(&self) -> Result<Option<fullfold_core::sync::HeadRef>, RemoteError> {
+        Err(RemoteError::new(RemoteErrorKind::Cancelled))
+    }
+    fn put_head(
+        &self,
+        _: Option<&fullfold_core::sync::HeadRef>,
+        _: &fullfold_core::sync::Head,
+    ) -> Result<fullfold_core::sync::HeadRef, RemoteError> {
+        Err(RemoteError::new(RemoteErrorKind::Cancelled))
+    }
+    fn object_exists(&self, _: &fullfold_core::sync::ObjectKey) -> Result<bool, RemoteError> {
+        Err(RemoteError::new(RemoteErrorKind::Cancelled))
+    }
+    fn get_object(
+        &self,
+        _: &fullfold_core::sync::ObjectKey,
+    ) -> Result<Option<Vec<u8>>, RemoteError> {
+        Err(RemoteError::new(RemoteErrorKind::Cancelled))
+    }
+    fn put_object(&self, _: &fullfold_core::sync::ObjectKey, _: &[u8]) -> Result<(), RemoteError> {
+        Err(RemoteError::new(RemoteErrorKind::Cancelled))
+    }
+    fn delete_object(&self, _: &fullfold_core::sync::ObjectKey) -> Result<(), RemoteError> {
+        Err(RemoteError::new(RemoteErrorKind::Cancelled))
+    }
+}
+
+fn cancelled_ctx_fixture(tmp: &Path) -> (CloudSyncContext, CloudConnectionConfig, CloudSecret, String) {
+    let root = tmp.join("library");
+    let config_dir = tmp.join("config");
+    let backend = Fullfold::open(&root).unwrap();
+    capture_article(&backend, "取消测试", BASE_TEXT);
+    let library_id = backend.info().id;
+    let store = Arc::new(InMemorySecretStore::new());
+    let config = s3_config("取消测试");
+    let secret = CloudSecret::s3("alice-key", "secret-value");
+    save_connection(&config_dir, &library_id, &config).unwrap();
+    let account = cloud_secret_account(Edition::Dev, &library_id, &config.id());
+    store
+        .save(&account, &secret.to_store_string().unwrap())
+        .unwrap();
+    let cancelled_factory: RemoteFactory = Arc::new(|_, _| Ok(Box::new(AlwaysCancelledRemote)));
+    let ctx = CloudSyncContext::new(
+        root,
+        config_dir.clone(),
+        library_id.clone(),
+        1,
+        Edition::Dev,
+        "取消设备",
+        store,
+        cancelled_factory,
+    );
+    let paths = SyncPaths::for_library(&config_dir, &library_id);
+    let mut state = LibrarySyncState::new(library_id.clone());
+    state.sync_enabled = true;
+    state.backup_done = true;
+    paths.save_state(&state).unwrap();
+    (ctx, config, secret, library_id)
+}
+
+#[test]
+fn cancelled_results_do_not_write_failure_backoff_or_touch_state() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (ctx, config, secret, library_id) = cancelled_ctx_fixture(tmp.path());
+    let state_path = SyncPaths::for_library(&ctx.config_dir, &library_id).state_path();
+    let before = fs::read(&state_path).unwrap();
+
+    // sync / history / restore / download / test 全部把取消视为取消，不写失败/退避/状态。
+    let synced = sync_now(&ctx, true, CloudSyncTrigger::ManualSync, NOW);
+    assert!(synced.snapshot.last_failure.is_none());
+    assert!(synced.snapshot.backoff_until_ms.is_none());
+    assert_eq!(synced.snapshot.backoff_attempts, 0);
+    assert_eq!(fs::read(&state_path).unwrap(), before);
+
+    assert_eq!(
+        history(&ctx, true, NOW).unwrap_err(),
+        CANCELLED_MESSAGE
+    );
+    assert_eq!(fs::read(&state_path).unwrap(), before);
+
+    let commit = "a".repeat(64);
+    let (restore_update, restore_result) = restore_version(&ctx, &commit, NOW);
+    assert_eq!(restore_result.unwrap_err(), CANCELLED_MESSAGE);
+    assert!(restore_update.snapshot.last_failure.is_none());
+    assert!(restore_update.snapshot.backoff_until_ms.is_none());
+    assert_eq!(fs::read(&state_path).unwrap(), before);
+
+    assert_eq!(
+        test_connection(&ctx, &config, &secret).unwrap_err(),
+        CANCELLED_MESSAGE
+    );
+
+    // 显式取消阈值：download / resolve / undo / conflict detail 同样直接取消、不落盘。
+    let cancelled = ctx.clone().with_cancel(Arc::new(AtomicBool::new(true)));
+    assert_eq!(
+        download_video(&cancelled, "item_any", NOW).unwrap_err(),
+        CANCELLED_MESSAGE
+    );
+    assert_eq!(
+        conflict_detail(&cancelled, "cf_any").unwrap_err(),
+        CANCELLED_MESSAGE
+    );
+    let (undo_result, undo_update) =
+        undo_resolution_and_refresh(&cancelled, "token", NOW);
+    assert_eq!(undo_result.unwrap_err(), CANCELLED_MESSAGE);
+    assert!(undo_update.is_none());
+    let (resolve_result, resolve_update) = resolve_conflict_and_sync(
+        &cancelled,
+        "cf_any",
+        ConflictChoice::KeepBoth,
+        NOW,
+    );
+    assert_eq!(resolve_result.unwrap_err(), CANCELLED_MESSAGE);
+    assert!(resolve_update.is_none());
+    assert_eq!(fs::read(&state_path).unwrap(), before);
+}
+
+#[test]
+fn scheduler_cancel_restore_and_sync_leaves_no_failure_state_and_drops_stale_messages() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root_a = tmp.path().join("lib_a");
+    let root_b = tmp.path().join("lib_b");
+    let config_a = tmp.path().join("cfg_a");
+    let config_b = tmp.path().join("cfg_b");
+    {
+        let backend_a = Fullfold::open(&root_a).unwrap();
+        capture_article(&backend_a, "A", BASE_TEXT);
+    }
+    let backend_b = Fullfold::open(&root_b).unwrap();
+    capture_article(&backend_b, "B", BASE_TEXT);
+    let lib_a = Fullfold::open(&root_a).unwrap().info().id;
+    let lib_b = backend_b.info().id;
+    let store_a = Arc::new(InMemorySecretStore::new());
+    let store_b = Arc::new(InMemorySecretStore::new());
+    let config = s3_config("取消调度");
+    let secret = CloudSecret::s3("alice-key", "secret-value");
+    let remote_a = Arc::new(MemoryRemote::new());
+    let remote_b = Arc::new(MemoryRemote::new());
+    let ctx_a = connected_ctx(
+        root_a.clone(),
+        config_a.clone(),
+        lib_a.clone(),
+        1,
+        store_a.clone(),
+        remote_a.clone(),
+        Arc::new(AtomicUsize::new(0)),
+    );
+    save_connection_and_sync(&ctx_a, &config, &secret, false, NOW).unwrap();
+    let ctx_b = connected_ctx(
+        root_b.clone(),
+        config_b.clone(),
+        lib_b.clone(),
+        2,
+        store_b.clone(),
+        remote_b.clone(),
+        Arc::new(AtomicUsize::new(0)),
+    );
+    save_connection_and_sync(&ctx_b, &config, &secret, false, NOW).unwrap();
+    let commit = state_of(&ctx_a).last_head.unwrap().commit;
+    let state_a_path = SyncPaths::for_library(&config_a, &lib_a).state_path();
+    let state_a_before = fs::read(&state_a_path).unwrap();
+
+    let make_factory = |gate: Arc<Gate>| -> CloudContextFactory {
+        let root_a = root_a.clone();
+        let config_a = config_a.clone();
+        let lib_a = lib_a.clone();
+        let root_b = root_b.clone();
+        let config_b = config_b.clone();
+        let lib_b = lib_b.clone();
+        let store_a = store_a.clone();
+        let store_b = store_b.clone();
+        let remote_a = remote_a.clone();
+        let remote_b = remote_b.clone();
+        Arc::new(move |target: CloudLibraryTarget| {
+            if target.library_id == lib_a {
+                let inner = remote_a.clone();
+                let gate = gate.clone();
+                let slow: RemoteFactory = Arc::new(move |_, _| {
+                    Ok(Box::new(SlowRemote {
+                        inner: inner.clone(),
+                        gate: gate.clone(),
+                    }))
+                });
+                Ok(CloudSyncContext::new(
+                    root_a.clone(),
+                    config_a.clone(),
+                    lib_a.clone(),
+                    target.library_gen,
+                    Edition::Dev,
+                    "设备A",
+                    store_a.clone(),
+                    slow,
+                ))
+            } else {
+                Ok(CloudSyncContext::new(
+                    root_b.clone(),
+                    config_b.clone(),
+                    lib_b.clone(),
+                    target.library_gen,
+                    Edition::Dev,
+                    "设备B",
+                    store_b.clone(),
+                    factory_for(remote_b.clone(), Arc::new(AtomicUsize::new(0))),
+                ))
+            }
+        })
+    };
+
+    // 切库取消在途 restore_version：旧库状态不被写坏，新库同步立即完成，旧回包丢弃。
+    let gate = Arc::new(Gate::default());
+    let buf = Arc::new(SinkBuf::default());
+    let out = buf.clone();
+    let sink: CloudMsgSink = Arc::new(move |msg| out.push(msg));
+    let mut scheduler = CloudScheduler::new(make_factory(gate.clone()), sink)
+        .with_shutdown_wait(Duration::from_millis(200));
+    let target_a = CloudLibraryTarget {
+        library_gen: 1,
+        root: root_a.clone(),
+        library_id: lib_a.clone(),
+    };
+    let target_b = CloudLibraryTarget {
+        library_gen: 2,
+        root: root_b.clone(),
+        library_id: lib_b.clone(),
+    };
+    scheduler.submit(CloudSyncJob::CloudSyncRestoreVersion {
+        target: target_a.clone(),
+        commit: commit.clone(),
+    });
+    assert!(gate.wait_entered(Duration::from_secs(2)), "restore 应阻塞在远端读取");
+    scheduler.submit(CloudSyncJob::CloudSyncSyncNow {
+        target: target_b.clone(),
+    });
+    assert!(buf.wait_snapshot_gen(2, Duration::from_secs(2)), "新库同步应立即完成");
+    gate.release();
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(buf.snapshot_count(1), 0, "取消的旧库 restore 结果必须丢弃");
+    assert_eq!(fs::read(&state_a_path).unwrap(), state_a_before, "取消不得写旧库状态");
+    let state_a = state_of(&ctx_a);
+    assert!(state_a.last_error.is_none());
+    assert_eq!(state_a.last_head.as_ref().map(|h| h.commit.as_str()), Some(commit.as_str()));
+    let (failure, backoff, attempts) = read_persisted_failure(&state_a);
+    assert!(failure.is_none() && backoff.is_none() && attempts == 0);
+    let state_b = state_of(&ctx_b);
+    assert!(state_b.last_error.is_none());
+    assert!(state_b.last_sync_ms.is_some());
+    assert_ne!(state_b.last_sync_ms, Some(NOW), "新库应完成自己的同步");
+    scheduler.shutdown(Duration::from_millis(200));
+
+    // 退出取消在途 sync：同样不产生失败/退避，也不回传旧结果。
+    let gate2 = Arc::new(Gate::default());
+    let buf2 = Arc::new(SinkBuf::default());
+    let out2 = buf2.clone();
+    let sink2: CloudMsgSink = Arc::new(move |msg| out2.push(msg));
+    let mut scheduler2 = CloudScheduler::new(make_factory(gate2.clone()), sink2)
+        .with_shutdown_wait(Duration::from_millis(120));
+    scheduler2.submit(CloudSyncJob::CloudSyncSyncNow {
+        target: target_a.clone(),
+    });
+    assert!(gate2.wait_entered(Duration::from_secs(2)), "sync 应阻塞在远端请求");
+    scheduler2.shutdown(Duration::from_millis(120));
+    gate2.release();
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(buf2.snapshot_count(1), 0, "退出取消的 sync 结果必须丢弃");
+    assert_eq!(fs::read(&state_a_path).unwrap(), state_a_before, "退出取消不得写失败或状态");
+    let state_a = state_of(&ctx_a);
+    assert!(state_a.last_error.is_none());
+    let (failure, backoff, attempts) = read_persisted_failure(&state_a);
+    assert!(failure.is_none() && backoff.is_none() && attempts == 0);
+}
+
+#[test]
+fn cancelled_failure_kind_does_not_show_error_or_block_auto_schedule() {
+    let mut state = CloudSyncState::new();
+    state.reset_for_library(Some("lib_cancel".to_string()));
+    let generation = state.library_gen;
+    state.apply_update(
+        update_with(generation, Some(s3_config("取消状态")), CloudSyncTrigger::Refresh),
+        NOW,
+    );
+    let mut update = update_with(generation, Some(s3_config("取消状态")), CloudSyncTrigger::AutoSync);
+    update.snapshot.last_failure = Some(CloudFailure {
+        kind: CloudFailureKind::Cancelled,
+        message: CANCELLED_MESSAGE.to_string(),
+        retryable: false,
+    });
+    update.snapshot.backoff_until_ms = Some(NOW + 30_000);
+    update.snapshot.backoff_attempts = 2;
+    assert!(state.apply_update(update, NOW));
+    assert!(state.last_failure.is_none(), "取消失败不得进入界面失败态");
+    assert_eq!(state.backoff_until, None);
+    assert_eq!(state.backoff_attempts, 0);
+    assert_eq!(state.status, CloudSyncStatus::Synced);
+    assert!(state.can_auto_request(NOW));
+    let cancelled = resolve_conflict_and_sync(
+        &CloudSyncContext::new(
+            PathBuf::from("x"),
+            PathBuf::from("y"),
+            "lib_cancel".to_string(),
+            1,
+            Edition::Dev,
+            "设备",
+            Arc::new(InMemorySecretStore::new()),
+            Arc::new(|_, _| Ok(Box::new(AlwaysCancelledRemote))),
+        )
+        .with_cancel(Arc::new(AtomicBool::new(true))),
+        "cf",
+        ConflictChoice::KeepBoth,
+        NOW,
+    );
+    assert_eq!(cancelled.0.unwrap_err(), CANCELLED_MESSAGE);
+    assert!(cancelled.1.is_none());
 }

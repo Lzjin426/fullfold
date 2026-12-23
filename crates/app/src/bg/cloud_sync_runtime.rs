@@ -22,7 +22,7 @@ use super::cloud_sync_msgs::{CloudSyncJob, CloudSyncMsg};
 use super::{cloud_sync, Msg};
 use crate::state::cloud_sync::{
     cloud_now_ms, CloudFailure, CloudLibraryTarget, CloudSyncOutcomeKind, CloudSyncOutcomeSummary,
-    CloudSyncSnapshot, CloudSyncTrigger, CloudSyncUpdate,
+    CloudSyncSnapshot, CloudSyncTrigger, CloudSyncUpdate, CANCELLED_MESSAGE,
 };
 use cloud_sync::CloudSyncContext;
 
@@ -107,16 +107,6 @@ pub(super) fn wrap_cancellable(
     cancel: Arc<AtomicBool>,
 ) -> Box<dyn SyncRemote> {
     Box::new(CancellableRemote { inner, cancel })
-}
-
-/// 该错误是否只是本机取消（不是同步失败，不写错误/退避）。
-pub(super) fn is_cancelled_sync_error(error: &fullfold_core::sync::SyncError) -> bool {
-    matches!(
-        error,
-        fullfold_core::sync::SyncError::Remote(RemoteError {
-            kind: RemoteErrorKind::Cancelled
-        })
-    )
 }
 
 /// 关闭/暂停等零网络结果摘要。
@@ -316,6 +306,14 @@ fn retire_lane(lane: &mut Lane) {
 
 fn is_cancelled(cancel: &AtomicBool) -> bool {
     cancel.load(Ordering::SeqCst)
+}
+
+/// 任务结果是否是本机取消：取消结果整体丢弃，不回传界面、不触发失败状态。
+fn is_cancelled_result<T>(result: &Result<T, String>) -> bool {
+    result
+        .as_ref()
+        .err()
+        .is_some_and(|message| message == CANCELLED_MESSAGE)
 }
 
 fn send_if_current(cancel: &AtomicBool, sink: &CloudMsgSink, msg: Msg) {
@@ -519,6 +517,9 @@ fn execute_job(
         }
         CloudSyncJob::CloudSyncTest { config, secret, .. } => {
             let result = cloud_sync::test_connection(&ctx, &config, &secret);
+            if is_cancelled_result(&result) || ctx.is_cancelled() {
+                return;
+            }
             send_if_current(
                 cancel,
                 sink,
@@ -561,11 +562,17 @@ fn execute_job(
         CloudSyncJob::CloudSyncSyncNow { .. } => {
             let update =
                 cloud_sync::sync_now(&ctx, true, CloudSyncTrigger::ManualSync, cloud_now_ms());
+            if ctx.is_cancelled() {
+                return;
+            }
             send_update(cancel, sink, update);
         }
         CloudSyncJob::CloudSyncTick { foreground, .. } => {
             let _ = foreground;
             let update = cloud_sync::tick(&ctx, false, false, cloud_now_ms());
+            if ctx.is_cancelled() {
+                return;
+            }
             send_update(cancel, sink, update);
         }
         CloudSyncJob::CloudSyncAutoTick {
@@ -577,6 +584,9 @@ fn execute_job(
             let _ = foreground;
             let update =
                 cloud_sync::tick(&ctx, pending_local_change, force_full, cloud_now_ms());
+            if ctx.is_cancelled() {
+                return;
+            }
             send_update(cancel, sink, update);
         }
         CloudSyncJob::CloudSyncSetOptions {
@@ -608,6 +618,9 @@ fn execute_job(
         }
         CloudSyncJob::CloudSyncConflictDetail { id, .. } => {
             let result = cloud_sync::conflict_detail(&ctx, &id);
+            if is_cancelled_result(&result) || ctx.is_cancelled() {
+                return;
+            }
             send_if_current(
                 cancel,
                 sink,
@@ -621,6 +634,9 @@ fn execute_job(
         CloudSyncJob::CloudSyncResolveConflict { id, choice, .. } => {
             let (result, update) =
                 cloud_sync::resolve_conflict_and_sync(&ctx, &id, choice, cloud_now_ms());
+            if is_cancelled_result(&result) || ctx.is_cancelled() {
+                return;
+            }
             send_if_current(
                 cancel,
                 sink,
@@ -637,6 +653,9 @@ fn execute_job(
         CloudSyncJob::CloudSyncUndoResolution { token, .. } => {
             let (result, update) =
                 cloud_sync::undo_resolution_and_refresh(&ctx, &token, cloud_now_ms());
+            if is_cancelled_result(&result) || ctx.is_cancelled() {
+                return;
+            }
             send_if_current(
                 cancel,
                 sink,
@@ -652,6 +671,9 @@ fn execute_job(
         }
         CloudSyncJob::CloudSyncHistory { remote, .. } => {
             let result = cloud_sync::history(&ctx, remote, cloud_now_ms());
+            if is_cancelled_result(&result) || ctx.is_cancelled() {
+                return;
+            }
             send_if_current(
                 cancel,
                 sink,
@@ -665,6 +687,9 @@ fn execute_job(
         CloudSyncJob::CloudSyncRestoreVersion { commit, .. } => {
             let (update, result) =
                 cloud_sync::restore_version(&ctx, &commit, cloud_now_ms());
+            if is_cancelled_result(&result) || ctx.is_cancelled() {
+                return;
+            }
             send_if_current(
                 cancel,
                 sink,
@@ -678,6 +703,9 @@ fn execute_job(
         }
         CloudSyncJob::CloudSyncDownloadVideo { item_id, .. } => {
             let result = cloud_sync::download_video(&ctx, &item_id, cloud_now_ms());
+            if is_cancelled_result(&result) || ctx.is_cancelled() {
+                return;
+            }
             send_if_current(
                 cancel,
                 sink,

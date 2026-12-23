@@ -12,9 +12,8 @@ use std::sync::Arc;
 
 use fullfold_core::config::edition::Edition;
 use fullfold_core::sync::{
-    ConflictRecordDraft, LibrarySyncState, RemoteError, RemoteErrorKind, S3Config, S3Remote,
-    SyncBackend, SyncEngine, SyncError, SyncOutcomeStatus, SyncPaths, SyncRemote, WebDavConfig,
-    WebDavRemote,
+    LibrarySyncState, RemoteError, RemoteErrorKind, S3Config, S3Remote, SyncBackend, SyncEngine,
+    SyncError, SyncOutcomeStatus, SyncPaths, SyncRemote, WebDavConfig, WebDavRemote,
 };
 
 use crate::platform::secrets::{CloudSecretStore, SecretStore};
@@ -22,8 +21,10 @@ pub use crate::state::cloud_sync::*;
 pub use super::cloud_sync_runtime::{
     CloudContextFactory, CloudMsgSink, CloudScheduler, CLOUD_SHUTDOWN_WAIT,
 };
-pub(super) use super::cloud_sync_runtime::{
-    is_cancelled_sync_error, no_network_outcome, outcome_summary,
+pub(super) use super::cloud_sync_runtime::{no_network_outcome, outcome_summary};
+pub use super::cloud_sync_more::{refresh, refresh_with_trigger};
+pub(super) use super::cloud_sync_more::{
+    clear_failure_record, record_failure_record, save_bundle_state, update_from_bundle,
 };
 
 /// 远端构造器：生产环境按配置构造真实 S3/WebDAV；测试注入内存假远端。
@@ -199,124 +200,6 @@ pub(super) fn describe_sync_error(backend: SyncBackend, error: &SyncError) -> St
     }
 }
 
-/// 读取状态、冲突与持久化的失败/退避信息。
-struct StateBundle {
-    state: LibrarySyncState,
-    conflicts: Vec<ConflictRecordDraft>,
-    failure: Option<CloudFailure>,
-    backoff_until_ms: Option<i64>,
-    backoff_attempts: u32,
-}
-
-fn load_bundle(ctx: &CloudSyncContext) -> StateBundle {
-    let paths = ctx.paths();
-    let state = paths
-        .load_state()
-        .unwrap_or_else(|_| LibrarySyncState::new(ctx.library_id.clone()));
-    let mut conflicts: Vec<ConflictRecordDraft> = paths
-        .list_conflicts()
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|path| std::fs::read(path).ok())
-        .filter_map(|bytes| serde_json::from_slice::<ConflictRecordDraft>(&bytes).ok())
-        .collect();
-    conflicts.sort_by(|a, b| {
-        a.created_ms
-            .cmp(&b.created_ms)
-            .then_with(|| a.id.cmp(&b.id))
-    });
-    let (failure, backoff_until_ms, backoff_attempts) = read_persisted_failure(&state);
-    StateBundle {
-        state,
-        conflicts,
-        failure,
-        backoff_until_ms,
-        backoff_attempts,
-    }
-}
-
-fn snapshot_from_bundle(
-    ctx: &CloudSyncContext,
-    connection: Option<CloudConnectionConfig>,
-    bundle: StateBundle,
-    syncing: bool,
-) -> CloudSyncSnapshot {
-    CloudSyncSnapshot {
-        library_gen: ctx.library_gen,
-        library_id: ctx.library_id.clone(),
-        connection,
-        enabled: bundle.state.sync_enabled,
-        paused: bundle.state.paused,
-        sync_videos: bundle.state.sync_videos,
-        last_sync_ms: bundle.state.last_sync_ms,
-        last_sync_summary: bundle.state.last_sync_summary.clone(),
-        last_error: bundle.state.last_error.clone(),
-        recent_log: bundle.state.log.clone(),
-        open_conflicts: bundle.conflicts,
-        syncing,
-        last_failure: bundle.failure,
-        backoff_until_ms: bundle.backoff_until_ms,
-        backoff_attempts: bundle.backoff_attempts,
-    }
-}
-
-pub(super) fn update_from_bundle(
-    ctx: &CloudSyncContext,
-    connection: Option<CloudConnectionConfig>,
-    trigger: CloudSyncTrigger,
-    outcome: Option<CloudSyncOutcomeSummary>,
-) -> CloudSyncUpdate {
-    let bundle = load_bundle(ctx);
-    CloudSyncUpdate {
-        snapshot: snapshot_from_bundle(ctx, connection, bundle, false),
-        outcome,
-        trigger,
-    }
-}
-
-fn save_bundle_state(ctx: &CloudSyncContext, state: &LibrarySyncState) {
-    let _ = ctx.paths().save_state(state);
-}
-
-pub(super) fn clear_failure_record(ctx: &CloudSyncContext) {
-    let paths = ctx.paths();
-    if let Ok(mut state) = paths.load_state() {
-        state.last_error = None;
-        write_persisted_failure(&mut state, None, None, 0);
-        save_bundle_state(ctx, &state);
-    }
-}
-
-pub(super) fn record_failure_record(
-    ctx: &CloudSyncContext,
-    failure: &CloudFailure,
-    backoff_until_ms: Option<i64>,
-    attempts: u32,
-) {
-    let paths = ctx.paths();
-    let mut state = paths
-        .load_state()
-        .unwrap_or_else(|_| LibrarySyncState::new(ctx.library_id.clone()));
-    state.last_error = Some(failure.message.clone());
-    write_persisted_failure(&mut state, Some(failure), backoff_until_ms, attempts);
-    save_bundle_state(ctx, &state);
-}
-
-/// 刷新当前库连接/状态/日志/冲突（零网络请求）。
-pub fn refresh(ctx: &CloudSyncContext, now_ms: i64) -> CloudSyncUpdate {
-    refresh_with_trigger(ctx, CloudSyncTrigger::Refresh, now_ms)
-}
-
-/// 刷新并指定触发来源。
-pub fn refresh_with_trigger(
-    ctx: &CloudSyncContext,
-    trigger: CloudSyncTrigger,
-    _now_ms: i64,
-) -> CloudSyncUpdate {
-    let connection = load_connection(&ctx.config_dir, &ctx.library_id);
-    update_from_bundle(ctx, connection, trigger, None)
-}
-
 pub(super) fn load_secret_for(
     ctx: &CloudSyncContext,
     connection: &CloudConnectionConfig,
@@ -347,6 +230,13 @@ pub(super) fn build_remote_checked(
     connection: &CloudConnectionConfig,
     secret: &CloudSecret,
 ) -> Result<Box<dyn SyncRemote>, CloudFailure> {
+    if ctx.is_cancelled() {
+        return Err(CloudFailure {
+            kind: CloudFailureKind::Cancelled,
+            message: CANCELLED_MESSAGE.to_string(),
+            retryable: false,
+        });
+    }
     connection
         .validate()
         .map_err(|message| CloudFailure {
@@ -355,8 +245,19 @@ pub(super) fn build_remote_checked(
             retryable: false,
         })?;
     let backend = connection.kind().sync_backend();
-    let inner = (ctx.remote_factory)(connection, secret)
-        .map_err(|error| classify_remote_error(backend, &error))?;
+    let inner = match (ctx.remote_factory)(connection, secret) {
+        Ok(inner) => inner,
+        Err(error) => {
+            if ctx.is_cancelled() || is_cancelled_remote_error(&error) {
+                return Err(CloudFailure {
+                    kind: CloudFailureKind::Cancelled,
+                    message: CANCELLED_MESSAGE.to_string(),
+                    retryable: false,
+                });
+            }
+            return Err(classify_remote_error(backend, &error));
+        }
+    };
     Ok(super::cloud_sync_runtime::wrap_cancellable(
         inner,
         ctx.cancel.clone(),
@@ -373,14 +274,20 @@ pub fn test_connection(
     config: &CloudConnectionConfig,
     secret: &CloudSecret,
 ) -> Result<String, String> {
+    if ctx.is_cancelled() {
+        return Err(CANCELLED_MESSAGE.to_string());
+    }
     config.validate()?;
     secret.validate_for(config.kind())?;
     let remote = build_remote_checked(ctx, config, secret)
         .map_err(|failure| failure.message)?;
     let backend = config.kind().sync_backend();
-    remote
-        .test_connection()
-        .map_err(|error| error.human_message_for(backend))?;
+    if let Err(error) = remote.test_connection() {
+        if ctx.is_cancelled() || is_cancelled_remote_error(&error) {
+            return Err(CANCELLED_MESSAGE.to_string());
+        }
+        return Err(error.human_message_for(backend));
+    }
     Ok("连接成功，可以开始同步了。".to_string())
 }
 
@@ -497,6 +404,14 @@ fn prepare_remote(
     trigger: CloudSyncTrigger,
     now_ms: i64,
 ) -> Result<(Box<dyn SyncRemote>, SyncEngine), CloudSyncUpdate> {
+    if ctx.is_cancelled() {
+        return Err(update_from_bundle(
+            ctx,
+            Some(connection.clone()),
+            trigger,
+            None,
+        ));
+    }
     let secret = match load_secret_for(ctx, connection) {
         Ok(secret) => secret,
         Err(failure) => {
@@ -524,8 +439,10 @@ fn prepare_remote(
     let engine = match open_engine(ctx) {
         Ok(engine) => engine,
         Err(error) => {
-            let failure = CloudFailure::other(error.human_message());
-            record_failure_record(ctx, &failure, None, 0);
+            if !ctx.is_cancelled() {
+                let failure = CloudFailure::other(error.human_message());
+                record_failure_record(ctx, &failure, None, 0);
+            }
             return Err(update_from_bundle(
                 ctx,
                 Some(connection.clone()),
@@ -554,6 +471,9 @@ fn run_sync_engine(
     let backend = connection.kind().sync_backend();
     match engine.sync_once(remote, now_ms) {
         Ok(outcome) => {
+            if ctx.is_cancelled() {
+                return update_from_bundle(ctx, Some(connection), trigger, None);
+            }
             if matches!(
                 outcome.status,
                 SyncOutcomeStatus::Disabled | SyncOutcomeStatus::Paused
@@ -600,6 +520,9 @@ fn sync_with_connection(
     trigger: CloudSyncTrigger,
     now_ms: i64,
 ) -> CloudSyncUpdate {
+    if ctx.is_cancelled() {
+        return update_from_bundle(ctx, Some(connection), trigger, None);
+    }
     if let Err(update) = sync_guard_update(ctx, connection.clone(), trigger, manual, now_ms) {
         return update;
     }
@@ -631,6 +554,9 @@ pub fn tick(
     let Some(connection) = load_connection(&ctx.config_dir, &ctx.library_id) else {
         return update_from_bundle(ctx, None, trigger, None);
     };
+    if ctx.is_cancelled() {
+        return update_from_bundle(ctx, Some(connection), trigger, None);
+    }
     if pending_local_change || force_full {
         return sync_with_connection(ctx, connection, false, trigger, now_ms);
     }
@@ -646,6 +572,9 @@ pub fn tick(
         Ok(Some(remote_head))
             if state.last_head.as_ref() == Some(&remote_head) =>
         {
+            if ctx.is_cancelled() {
+                return update_from_bundle(ctx, Some(connection), trigger, None);
+            }
             state.last_sync_ms = Some(now_ms);
             state.last_sync_summary = Some("已是最新".to_string());
             state.last_error = None;
