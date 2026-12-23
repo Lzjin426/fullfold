@@ -46,7 +46,7 @@ pub(crate) fn web_silent_job(job: &Job) -> bool {
 /// 网页演示的 Worker：把需要桌面能力的 Job 统一答复为友好提示。
 #[cfg(target_family = "wasm")]
 impl Worker {
-    fn run_web(&mut self, job: &Job) -> bool {
+    pub(super) fn run_web(&mut self, job: &Job) -> bool {
         let web_quiet = crate::i18n::t("网页演示版不支持导出到 Quiet（演示专注图库与阅读体验）");
         // 后台静默任务直接 no-op：绝不能落到下面的兜底分支弹「该操作不可用」。
         if web_silent_job(job) {
