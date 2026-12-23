@@ -25,7 +25,7 @@ use crate::util::new_ulid;
 /// 头部条件写冲突时单次 `sync_once` 的最大重试次数。
 pub const MAX_HEAD_CAS_ATTEMPTS: usize = 5;
 /// 头部冲突重试耗尽后的用户文案。
-const CONFLICT_EXHAUSTED_MESSAGE: &str = "远端头部持续变化，请稍后重试";
+pub(crate) const CONFLICT_EXHAUSTED_MESSAGE: &str = "远端头部持续变化，请稍后重试";
 
 /// 单次同步的结果分类。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +45,11 @@ pub enum SyncOutcomeStatus {
     /// 合并了双方改动并上传新提交。
     Merged {
         /// 新提交序号。
+        seq: u64,
+    },
+    /// 恢复到某个历史版本并创建了新提交（历史旧提交保留）。
+    Restored {
+        /// 恢复产生的新提交序号。
         seq: u64,
     },
     /// 同步开关关闭（零远端请求）。
@@ -86,20 +91,20 @@ pub struct SyncEngine {
     library_id: String,
 }
 
-struct FinishInfo<'a> {
-    head_commit: &'a str,
-    seq: u64,
-    tree_sha: &'a str,
-    snapshot: &'a Snapshot,
-    history_commit: &'a Commit,
-    summary: &'a str,
-    uploaded_items: usize,
-    downloaded_items: usize,
-    uploaded_files: usize,
-    downloaded_files: usize,
-    conflicts: usize,
-    append_log: bool,
-    write_cache: bool,
+pub(crate) struct FinishInfo<'a> {
+    pub(crate) head_commit: &'a str,
+    pub(crate) seq: u64,
+    pub(crate) tree_sha: &'a str,
+    pub(crate) snapshot: &'a Snapshot,
+    pub(crate) history_commit: &'a Commit,
+    pub(crate) summary: &'a str,
+    pub(crate) uploaded_items: usize,
+    pub(crate) downloaded_items: usize,
+    pub(crate) uploaded_files: usize,
+    pub(crate) downloaded_files: usize,
+    pub(crate) conflicts: usize,
+    pub(crate) append_log: bool,
+    pub(crate) write_cache: bool,
 }
 
 impl SyncEngine {
@@ -190,7 +195,7 @@ impl SyncEngine {
         }
     }
 
-    fn record_error(
+    pub(crate) fn record_error(
         &self,
         state: &mut LibrarySyncState,
         error: &SyncError,
@@ -701,7 +706,7 @@ impl SyncEngine {
         })
     }
 
-    fn finish_success(
+    pub(crate) fn finish_success(
         &self,
         state: &LibrarySyncState,
         now_ms: i64,

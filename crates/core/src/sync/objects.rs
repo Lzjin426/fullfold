@@ -185,7 +185,7 @@ pub(crate) fn download_entry_bytes(
     Ok(out)
 }
 
-fn install_temp(temp: &Path, dest: &Path) -> Result<(), SyncError> {
+pub(crate) fn install_temp(temp: &Path, dest: &Path) -> Result<(), SyncError> {
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent)?;
     }

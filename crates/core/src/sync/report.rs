@@ -116,6 +116,7 @@ pub(crate) fn build_summary(
         SyncOutcomeStatus::Merged { .. } => format!(
             "{hhmm} 已合并 {name} 的更新并上传：{uploaded_items} 个条目、{uploaded_files} 个文件{extra}"
         ),
+        SyncOutcomeStatus::Restored { .. } => "已恢复到所选版本".to_string(),
         SyncOutcomeStatus::Disabled => "同步已关闭".to_string(),
         SyncOutcomeStatus::Paused => "同步已暂停".to_string(),
     }

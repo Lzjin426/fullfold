@@ -466,6 +466,28 @@ impl SyncPaths {
         self.library_dir().join("conflicts")
     }
 
+    /// `<library_dir>/conflicts/resolved/`。
+    pub fn resolved_conflicts_dir(&self) -> PathBuf {
+        self.conflicts_dir().join("resolved")
+    }
+
+    /// `<library_dir>/conflicts/undo/`。
+    pub fn undo_dir(&self) -> PathBuf {
+        self.conflicts_dir().join("undo")
+    }
+
+    /// 某条已解决冲突的路径（`conflicts/resolved/<id>.json`）。
+    pub fn resolved_conflict_path(&self, id: &str) -> PathBuf {
+        self.resolved_conflicts_dir()
+            .join(format!("{}.json", sanitize_file_id(id)))
+    }
+
+    /// 某条撤销记录的路径（`conflicts/undo/<token>.json`）。
+    pub fn undo_path(&self, token: &str) -> PathBuf {
+        self.undo_dir()
+            .join(format!("{}.json", sanitize_file_id(token)))
+    }
+
     /// `<library_dir>/backups/`。
     pub fn backups_dir(&self) -> PathBuf {
         self.library_dir().join("backups")
