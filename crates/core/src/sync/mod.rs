@@ -7,6 +7,8 @@
 //!   条件写头部与同源重定向保护）；
 //! - [`selfhost`]：自部署云同步服务端（Cloudflare Worker）适配、配对/初始化 API
 //!   与连接密钥脱敏；
+//! - [`cloudflare_deploy`]：Cloudflare 一键自部署客户端（API 编排、内嵌 Worker
+//!   模块上传、检查点幂等续跑、暂停/取消与错误脱敏）；
 //! - [`fake_remote`]：测试/演练用内存假服务端；
 //! - [`state`]：库外本地同步状态、首次备份、同步日志/历史与错误类型；
 //! - [`snapshot`]：本机 Truth 快照、脱敏、视频开关与落盘应用；
@@ -19,6 +21,7 @@
 
 mod backoff;
 mod baseline;
+pub mod cloudflare_deploy;
 mod conflict;
 pub mod engine;
 pub mod fake_remote;
@@ -36,6 +39,14 @@ mod video;
 pub mod webdav;
 
 pub use backoff::BackoffPolicy;
+pub use cloudflare_deploy::{
+    cloudflare_deploy, cloudflare_deploy_resumable, embedded_worker_modules, generate_setup_token,
+    CloudflareAccount, CloudflareDeployConfig, DeployCheckpoint, DeployControl, DeployError,
+    DeployErrorKind, DeployFailure, DeployOptions, DeployOutcome, DeployProgress, DeployStep,
+    CLOUDFLARE_API_BASE, DEFAULT_COMPATIBILITY_DATE, DEFAULT_D1_NAME, DEFAULT_QUOTA_DO_BYTES,
+    DEFAULT_QUOTA_R2_BYTES, DEFAULT_R2_BUCKET_NAME, DEFAULT_WORKER_NAME,
+    DEFAULT_WORKER_SUBDOMAIN_PREFIX, READINESS_TIMEOUT_MS,
+};
 pub use conflict::{
     ConflictChoice, ConflictDetail, ConflictResolution, VersionEntry, UNDO_WINDOW_MS,
 };
