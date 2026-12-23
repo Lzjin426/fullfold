@@ -12,7 +12,7 @@
       --built target/release/fullfold-cli \
       --bundled "dist/Fullfold Dev.app/Contents/MacOS/fullfold-cli" \
       --needle fullfold-dev --needle "Fullfold Dev"
-  python3 scripts/artifact_verify.py --bundled <最终已 strip 二进制> --skip-hash \
+  python3 scripts/artifact_verify.py --bundled-only --bundled <最终已 strip 二进制> \
       --needle fullfold-dev --needle "Fullfold Dev"
   python3 scripts/artifact_verify.py --clean <陈旧中间产物路径> [...]
   python3 scripts/artifact_verify.py --self-test
@@ -23,7 +23,9 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -173,19 +175,26 @@ def verify_many(
     labels: list[str] | None = None,
     needles: list[str] | None = None,
     skip_hash: bool = False,
+    bundled_only: bool = False,
     require_executable: bool = False,
 ) -> dict:
-    if len(built_paths) != len(bundled_paths):
-        raise VerifyError(f"--built 与 --bundled 数量必须一致（{len(built_paths)} != {len(bundled_paths)}）")
+    if bundled_only:
+        if built_paths:
+            raise VerifyError("--bundled-only 不能与 --built 同时使用")
+    elif len(built_paths) != len(bundled_paths):
+        raise VerifyError(
+            f"--built 与 --bundled 数量必须一致（{len(built_paths)} != {len(bundled_paths)}）；"
+            "只校验 bundled（如 strip 后阶段）请用 --bundled-only"
+        )
     results: list[dict] = []
     for ix, bundled in enumerate(bundled_paths):
-        built = None if skip_hash else built_paths[ix]
+        built = None if (skip_hash or bundled_only) else built_paths[ix]
         label = labels[ix] if labels and ix < len(labels) else Path(bundled).name
         item = verify_binary_pair(
             built,
             bundled,
             needles=needles,
-            skip_hash=skip_hash,
+            skip_hash=skip_hash or bundled_only,
             require_executable=require_executable,
         )
         item["label"] = label
@@ -240,6 +249,48 @@ def self_test() -> int:
         except VerifyError:
             expect("数量不一致被拒", True)
 
+        def run_cli(argv: list[str]) -> tuple[int, str, str]:
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = main(argv)
+            return code, out.getvalue(), err.getvalue()
+
+        # 回归：旧写法 --skip-hash --bundled 但不传 --built 曾绕过 main 预检后在 verify_many
+        # 撞上数量不一致（build_app.sh 夜间 Mac 构建 EXIT=2）。现在必须明确报错并指向 --bundled-only。
+        code, _out, err = run_cli(["--skip-hash", "--bundled", str(bundled), "--needle", "fullfold-dev"])
+        expect(
+            "旧写法 skip-hash 不带 built 明确报数量不一致并要求成对/--bundled-only",
+            code == 2 and "数量必须一致" in err and "--bundled-only" in err,
+        )
+        code, _out, err = run_cli(
+            ["--bundled-only", "--bundled", str(bundled), "--needle", "fullfold-dev", "--skip-hash"]
+        )
+        expect("新契约 --bundled-only 校验关键字符串通过", code == 0)
+        code, _out, _err = run_cli(["--bundled-only", "--bundled", str(bundled), "--needle", "never"])
+        expect("新契约 --bundled-only 缺关键字符串失败", code == 1)
+        code, _out, err = run_cli(
+            ["--bundled-only", "--built", str(built), "--bundled", str(bundled)]
+        )
+        expect(
+            "新契约 --bundled-only 与 --built 互斥被拒",
+            code == 2 and "--bundled-only" in err and "--built" in err,
+        )
+        # 原有成对严格校验不回退（无论是否加 --skip-hash）。
+        code, _out, err = run_cli(["--built", str(built), "--bundled", str(bundled), "--bundled", str(bundled)])
+        expect(
+            "成对模式 built/bundled 数量不一致仍被拒",
+            code == 2 and "数量必须一致" in err,
+        )
+        code, _out, err = run_cli(
+            ["--built", str(built), "--bundled", str(bundled), "--skip-hash", "--bundled", str(bundled)]
+        )
+        expect(
+            "成对模式 skip-hash 数量不一致仍被拒",
+            code == 2 and "数量必须一致" in err,
+        )
+        code, _out, _err = run_cli(["--built", str(built), "--bundled", str(bundled), "--needle", "fullfold-dev"])
+        expect("成对模式 built/bundled 一致通过", code == 0)
+
         # 清理陈旧中间产物
         stale_dir = root / "stale.verify-tmp"
         stale_dir.mkdir()
@@ -281,7 +332,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--bundled", action="append", default=[], help="打入 .app/安装包的产物（可重复）")
     parser.add_argument("--label", action="append", default=[], help="对应标签（可选，可重复）")
     parser.add_argument("--needle", action="append", default=[], help="必须编入二进制的关键字符串/符号（可重复）")
-    parser.add_argument("--skip-hash", action="store_true", help="只校验 bundled 的关键字符串/可执行性（如 strip 后阶段）")
+    parser.add_argument(
+        "--skip-hash",
+        action="store_true",
+        help="只校验 bundled 的关键字符串/可执行性（需与 --built 成对；不可配对时用 --bundled-only）",
+    )
+    parser.add_argument(
+        "--bundled-only",
+        action="store_true",
+        help="显式只校验 --bundled（不与 --built 成对；如 strip 后阶段），跳过哈希",
+    )
     parser.add_argument("--require-executable", action="store_true", help="检查 POSIX 可执行权限")
     parser.add_argument("--clean", nargs="+", default=[], metavar="PATH", help="清理陈旧中间产物路径")
     parser.add_argument("--json", action="store_true", help="输出 JSON")
@@ -300,10 +360,13 @@ def main(argv: list[str] | None = None) -> int:
         code = 0
         if args.bundled:
             built_paths = [Path(item) for item in args.built]
-            if not args.skip_hash and len(built_paths) != len(args.bundled):
+            if args.bundled_only and built_paths:
+                raise VerifyError("--bundled-only 不能与 --built 同时使用")
+            if not args.bundled_only and len(built_paths) != len(args.bundled):
                 raise VerifyError(
                     f"--built 与 --bundled 数量必须一致（{len(built_paths)} != {len(args.bundled)}）；"
-                    "strip 后阶段请加 --skip-hash"
+                    "只校验 bundled（如 strip 后阶段）请用 --bundled-only（显式不成对）；"
+                    "否则请成对传入 --built"
                 )
             verify = verify_many(
                 built_paths,
@@ -311,6 +374,7 @@ def main(argv: list[str] | None = None) -> int:
                 labels=args.label,
                 needles=args.needle,
                 skip_hash=args.skip_hash,
+                bundled_only=args.bundled_only,
                 require_executable=args.require_executable,
             )
             report.update(verify)

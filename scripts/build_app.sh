@@ -148,7 +148,7 @@ done
 # strip / 签名前校验关键配置确已编入主二进制（开发版身份与独立配置目录），
 # 防止拿着正式版或旧内核误当 Fullfold Dev 测试。
 python3 "$ROOT/scripts/artifact_verify.py" \
-    --skip-hash \
+    --bundled-only \
     --bundled "$APP/Contents/MacOS/$EXECUTABLE" \
     --label "$EXECUTABLE (dev identity)" \
     --needle fullfold-dev --needle "Fullfold Dev" \
