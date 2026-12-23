@@ -245,12 +245,14 @@ function mutationRelevant(record: MutationRecord, site: InlineSite): boolean {
     } else if (site === 'github') {
       if (
         el.matches(
-          '#repository-container-header, .pagehead-actions, .gh-header-actions, #partial-discussion-header, #readme, main',
+          '#repository-container-header, .pagehead-actions, [data-testid="repo-header-actions"], .gh-header-actions, #partial-discussion-header, [data-testid="issue-header"], [data-telemetry-action="pull_requests.header.region"], [data-component="PageHeader"], #readme, main',
         ) ||
         el.querySelector(
-          '#repository-container-header, .pagehead-actions, .gh-header-actions, #partial-discussion-header, #readme',
+          '#repository-container-header, .pagehead-actions, [data-testid="repo-header-actions"], .gh-header-actions, #partial-discussion-header, [data-testid="issue-header"], [data-telemetry-action="pull_requests.header.region"], [data-component="PageHeader"], #readme',
         ) ||
-        targetEl?.closest('#repository-container-header, #partial-discussion-header, main')
+        targetEl?.closest(
+          '#repository-container-header, #partial-discussion-header, [data-testid="issue-header"], [data-telemetry-action="pull_requests.header.region"], [data-component="PageHeader"]',
+        )
       ) {
         return true;
       }
@@ -1108,6 +1110,50 @@ function syncActionHandle(
   createActionHandle(site, kind, target, key, mount);
 }
 
+function actionSlotHidden(el: Element): boolean {
+  let node: Element | null = el;
+  while (node && node !== document.body) {
+    if (node.hasAttribute('hidden')) return true;
+    const cls = typeof node.className === 'string' ? node.className : '';
+    if (/(^|\s)(?:d-none|hide|hidden)(?:\s|$)/.test(cls)) return true;
+    node = node.parentElement;
+  }
+  return false;
+}
+
+/** Issue / PR 头部操作区：旧 DOM `.gh-header-actions` 优先，其次新 React PageHeader 动作/头部区域。 */
+function githubDiscussionHeaderBar(kind: 'issue' | 'pr'): Element | null {
+  const legacy = document.querySelector(
+    '.gh-header-actions, #partial-discussion-header .gh-header-actions, [data-testid="issue-header-actions"]',
+  );
+  if (legacy) return legacy;
+  if (kind === 'issue') {
+    const header = document.querySelector('[data-testid="issue-header"]');
+    if (!header) return null;
+    for (const selector of [
+      '[data-component="PH_Actions"] [class*="menuActionsContainer"]',
+      '[data-component="PH_Actions"]',
+      '[data-component="PageHeader.ContextAreaActions"] [class*="menuActionsContainer"]',
+      '[data-component="PageHeader.ContextAreaActions"]',
+    ]) {
+      for (const el of Array.from(header.querySelectorAll(selector))) {
+        if (!actionSlotHidden(el)) return el;
+      }
+    }
+    return null;
+  }
+  const region = document.querySelector('[data-telemetry-action="pull_requests.header.region"]');
+  const header = region?.querySelector('[data-component="PageHeader"]') ?? region;
+  if (!header) return null;
+  const actions = header.querySelector('[data-component="PH_Actions"]');
+  if (actions && !actionSlotHidden(actions)) return actions;
+  const right = header.querySelector('[data-component="PH_Navigation"] [class*="rightContentWrapper"]');
+  if (right) return right;
+  const description = header.querySelector('[data-component="PageHeader.Description"]');
+  if (description) return description;
+  return header;
+}
+
 function scanGithub(): void {
   const url = currentUrl();
   const kind = githubPageKind(url);
@@ -1127,16 +1173,15 @@ function scanGithub(): void {
     );
     return;
   }
-  const bar =
-    document.querySelector(
-      '.gh-header-actions, #partial-discussion-header .gh-header-actions, [data-testid="issue-header-actions"]',
-    ) ?? document.querySelector('#partial-discussion-header, .gh-header, main');
+  // 新 React 页面没有 .gh-header-actions 时绝不回退到 <main> 末尾误注入。
+  const bar = githubDiscussionHeaderBar(kind);
   if (!bar) return;
+  const captureKind = kind === 'pr' ? 'github-pr' : 'github-issue';
   syncActionHandle(
     'github',
-    'github-issue',
+    captureKind,
     bar,
-    `github-issue:${cleanInlineUrl(url)}`,
+    `${captureKind}:${cleanInlineUrl(url)}`,
     (host) => bar.append(host),
     bar,
   );

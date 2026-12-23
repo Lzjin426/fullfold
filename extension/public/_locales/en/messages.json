@@ -2620,6 +2620,10 @@
         "message": "[View original on Pinterest]({0})",
         "description": "Multisite batch 5"
     },
+    "ms2_103": {
+        "message": "Clip PR to Fullfold",
+        "description": "Multisite batch 5"
+    },
     "settingsBack": {
         "message": "Back",
         "description": "Back to main panel from settings"

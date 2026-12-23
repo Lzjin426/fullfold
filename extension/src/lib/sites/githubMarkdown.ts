@@ -36,7 +36,21 @@ const BLOCK_TAGS = new Set([
   'h4',
   'h5',
   'h6',
+  // GitHub 新 Markdown 渲染在表格外包一层自定义元素（<markdown-accessiblity-table>），
+  // 旧评论外壳也会用 <task-lists>; 不按块容器处理会把整张表压平成一行。
+  'markdown-accessiblity-table',
+  'task-lists',
 ]);
+
+/** 未知自定义元素里若包着块级内容，也必须按块容器递归渲染（否则表格会被 inline 压平）。 */
+function containsBlockElement(el: Element): boolean {
+  for (const child of Array.from(el.children)) {
+    const tag = child.tagName.toLowerCase();
+    if (BLOCK_TAGS.has(tag) || tag === 'li' || tag === 'summary') return true;
+    if (containsBlockElement(child)) return true;
+  }
+  return false;
+}
 
 function resolveLinkUrl(raw: string | null | undefined, base: string): string | null {
   const value = (raw ?? '').trim();
@@ -177,6 +191,16 @@ function trimBlankLines(lines: string[]): string {
     .trim();
 }
 
+/** 同一段落/单元格内的行内节点必须直接拼接（<p>a<strong>b</strong>c</p> → abc），不能逐节点换行。 */
+function inlineChildren(nodes: Node[], base: string, images: string[]): string {
+  return nodes
+    .map((node) => inlineMarkdown(node, base, images))
+    .join('')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 function indentLines(text: string, prefix: string): string {
   return text
     .split('\n')
@@ -215,9 +239,7 @@ function tableMarkdown(table: Element, base: string, images: string[]): string {
   if (rows.length === 0) return '';
   const cells = (row: Element): string[] =>
     Array.from(row.querySelectorAll('th, td')).map((cell) =>
-      trimBlankLines(
-        Array.from(cell.childNodes).map((child) => inlineMarkdown(child, base, images)),
-      ).replace(/\n+/g, ' '),
+      inlineChildren(Array.from(cell.childNodes), base, images).replace(/\n+/g, ' '),
     );
   const header = cells(rows[0]!);
   const body = rows.slice(1).map(cells);
@@ -237,9 +259,7 @@ function renderElement(el: Element, base: string, images: string[]): string {
   const tag = el.tagName.toLowerCase();
   if (/^h[1-6]$/.test(tag)) {
     const level = Number(tag[1]);
-    const text = trimBlankLines(
-      Array.from(el.childNodes).map((child) => inlineMarkdown(child, base, images)),
-    ).replace(/\n+/g, ' ');
+    const text = inlineChildren(Array.from(el.childNodes), base, images).replace(/\n+/g, ' ');
     return text ? `${'#'.repeat(level)} ${text}` : '';
   }
   if (tag === 'pre') {
@@ -259,9 +279,7 @@ function renderElement(el: Element, base: string, images: string[]): string {
     const parts: string[] = [];
     for (const child of Array.from(el.children)) {
       if (child.tagName.toLowerCase() === 'figcaption') {
-        const caption = trimBlankLines(
-          Array.from(child.childNodes).map((node) => inlineMarkdown(node, base, images)),
-        );
+        const caption = inlineChildren(Array.from(child.childNodes), base, images);
         if (caption) parts.push(`*${caption.replace(/\n+/g, ' ')}*`);
       } else {
         const rendered = renderElement(child, base, images);
@@ -278,10 +296,7 @@ function renderElement(el: Element, base: string, images: string[]): string {
     if (hasBlockChild || tag === 'details') return renderBlocks(el, base, images);
   }
   if (tag === 'p' || tag === 'summary' || tag === 'li' || tag === 'dd' || tag === 'dt') {
-    const text = trimBlankLines(
-      Array.from(el.childNodes).map((child) => inlineMarkdown(child, base, images)),
-    );
-    return text;
+    return inlineChildren(Array.from(el.childNodes), base, images);
   }
   if (tag === 'img') {
     return inlineMarkdown(el, base, images);
@@ -294,9 +309,7 @@ function renderBlocks(root: Element, base: string, images: string[]): string {
   let inlineBuffer: Node[] = [];
   const flushInline = (): void => {
     if (inlineBuffer.length === 0) return;
-    const text = trimBlankLines(
-      inlineBuffer.map((node) => inlineMarkdown(node, base, images)),
-    );
+    const text = inlineChildren(inlineBuffer, base, images);
     inlineBuffer = [];
     if (text) blocks.push(text);
   };
@@ -305,7 +318,13 @@ function renderBlocks(root: Element, base: string, images: string[]): string {
       const el = node as Element;
       if (el.matches(SKIP_SELECTOR)) continue;
       const tag = el.tagName.toLowerCase();
-      if (BLOCK_TAGS.has(tag) || tag === 'li' || tag === 'summary' || tag === 'img') {
+      if (
+        BLOCK_TAGS.has(tag) ||
+        tag === 'li' ||
+        tag === 'summary' ||
+        tag === 'img' ||
+        (tag.includes('-') && containsBlockElement(el))
+      ) {
         if (tag === 'img') {
           inlineBuffer.push(el);
           continue;

@@ -753,6 +753,7 @@ export async function runInlineExtraction(
       return extractXhsCard(target, pageUrl);
     case 'github-repo':
     case 'github-issue':
+    case 'github-pr':
       if (input.site !== 'github') return { ok: false, error: t('当前页面不支持剪藏') };
       return extractGithubInline(doc, pageUrl);
     case 'pinterest-pin':
