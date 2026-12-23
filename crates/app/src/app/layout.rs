@@ -157,7 +157,15 @@ impl AppView {
         }
         match self.navigation.view_mode {
             ViewMode::List => {
-                rows.push(size(px(self.collection.avail_w), px(top_h)));
+                let header = crate::ui::content::list_header_visible(
+                    n,
+                    ViewMode::List,
+                    self.space,
+                );
+                rows.push(size(
+                    px(self.collection.avail_w),
+                    px(crate::ui::content::list_header_row_height(top_h, header)),
+                ));
                 for _ in 0..n {
                     rows.push(size(px(self.collection.avail_w), px(48.0)));
                 }

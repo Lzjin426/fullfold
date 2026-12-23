@@ -55,6 +55,16 @@ pub(crate) fn list_header_visible(item_count: usize, mode: ViewMode, space: AppS
     item_count > 0 && mode == ViewMode::List && space == AppSpace::Gallery
 }
 
+/// 列表虚拟列表首行（顶部安全区 + 列头）占用的高度：列头必须排在悬浮顶栏之下，
+/// 不能复用仅有 `TOP_SAFE_H` 的空白占位行（否则会被顶栏遮住）。
+pub(crate) fn list_header_row_height(top_h: f32, header_visible: bool) -> f32 {
+    if header_visible {
+        top_h + LIST_HEADER_H
+    } else {
+        top_h
+    }
+}
+
 /// 主色快捷色带：9 段柔和彩色 + 白 / 灰 / 黑 3 段中性色。
 ///
 /// 色值刻意避开荧光感（比 Tailwind 500 更柔），连续拼接后仍耐看；
@@ -633,6 +643,16 @@ impl AppView {
             return Vec::new();
         }
         let top_h = TOP_SAFE_H + self.top_banner_extra();
+        let list_header = list_header_visible(
+            self.collection.items.len(),
+            self.navigation.view_mode,
+            self.space,
+        );
+        let top_h = if self.navigation.view_mode == ViewMode::List {
+            list_header_row_height(top_h, list_header)
+        } else {
+            top_h
+        };
         let layout = MarqueeLayout {
             mode: self.navigation.view_mode,
             cols: self.collection.cols,

@@ -2,7 +2,7 @@
 
 use crate::ui::content::{
     LIST_COL_GAP, LIST_DATE_W, LIST_DIMS_W, LIST_HEADER_H, LIST_PAD_X, LIST_SIZE_W, LIST_THUMB_W,
-    list_columns, list_header_visible,
+    list_columns, list_header_row_height, list_header_visible,
 };
 use crate::{AppSpace, ViewMode};
 
@@ -70,7 +70,13 @@ fn list_header_hidden_for_empty_list_and_other_modes() {
     assert!(!list_header_visible(5, ViewMode::Rows, AppSpace::Gallery));
     assert!(!list_header_visible(5, ViewMode::Waterfall, AppSpace::Gallery));
     assert!(!list_header_visible(5, ViewMode::List, AppSpace::Clips));
-    // 旧虚拟列表几何：列表每行槽位高度保持不变（列头复用顶部安全区行，不改行高）。
+    // 首行必须为「顶部安全区 + 列头」分配高度，列头才不会被悬浮顶栏遮住；数据行槽仍为 48px。
+    assert_eq!(list_header_row_height(56.0, true), 56.0 + LIST_HEADER_H);
+    assert_eq!(list_header_row_height(56.0, false), 56.0);
     let rows = include_str!("../../src/app/layout.rs");
-    assert!(rows.contains("px(48.0)"), "列表行槽高度保持 48px 不变");
+    assert!(rows.contains("px(48.0)"), "列表数据行槽高度保持 48px 不变");
+    assert!(
+        rows.contains("list_header_row_height"),
+        "虚拟列表必须按 list_header_row_height 为首行/列头分配高度"
+    );
 }
