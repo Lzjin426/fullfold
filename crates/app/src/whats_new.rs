@@ -114,6 +114,7 @@ pub const RELEASES_URL: &str = "https://github.com/Lzjin426/fullfold/releases";
 /// 内置版本亮点。发版前必须为 `Cargo.toml` 的当前版本补一条，
 /// `scripts/release_checklist.py` 与 `sh scripts/check.sh` 会自动核对。
 pub const RELEASES: &[Release] = &[
+    Release { version: "0.1.9", card: None, highlights: &[Highlight { title: "全文双语翻译与划词轻译", detail: "阅读器并排对照全文翻译，选中词句即可轻译。", kind: Some(ChangeKind::New) }, Highlight { title: "页内一键剪藏", detail: "在 X、Unsplash 与小红书直接剪藏，更多站点提取更完整。", kind: Some(ChangeKind::New) }, Highlight { title: "批量导入与整库导出", detail: "文件夹导入保留多层目录，支持 Eagle 迁移与无锁定导出。", kind: Some(ChangeKind::New) }, Highlight { title: "快捷跳转与图标", detail: "按 ⌘J 用拼音直达文件夹和标签，可给文件夹与标签设图标。", kind: Some(ChangeKind::New) }, Highlight { title: "离线视频管理", detail: "可逐条查看与管理离线视频并释放空间，iCloud 日期筛选更顺手。", kind: Some(ChangeKind::New) }, Highlight { title: "其他", detail: "修复灯箱方向键切图、侧栏长图跳动与网页快照顶部留白等问题。", kind: Some(ChangeKind::Fixed) },] },
     Release {
         version: "0.1.8",
         card: None,

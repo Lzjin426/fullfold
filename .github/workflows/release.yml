@@ -21,7 +21,7 @@ on:
         description: 'Release tag to build / verify (must match Cargo.toml version)'
         required: true
         # 默认值必须与 workspace 版本一致：scripts/version_assets.py --check 强校验，--set 同步。
-        default: 'v0.1.8'
+        default: 'v0.1.9'
       verify_published:
         description: 'Only run post-publish online verification for the given tag (skip all builds/tests)'
         type: boolean
