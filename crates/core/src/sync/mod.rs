@@ -5,6 +5,8 @@
 //! - [`s3`]：S3 兼容对象存储的 SigV4 实现（条件写头部、错误人话分类）；
 //! - [`webdav`]：WebDAV（坚果云 / Nextcloud / 群晖等）适配（Basic 认证、限频、
 //!   条件写头部与同源重定向保护）；
+//! - [`selfhost`]：自部署云同步服务端（Cloudflare Worker）适配、配对/初始化 API
+//!   与连接密钥脱敏；
 //! - [`fake_remote`]：测试/演练用内存假服务端；
 //! - [`state`]：库外本地同步状态、首次备份、同步日志/历史与错误类型；
 //! - [`snapshot`]：本机 Truth 快照、脱敏、视频开关与落盘应用；
@@ -27,6 +29,7 @@ pub mod protocol;
 mod report;
 pub mod remote;
 pub mod s3;
+pub mod selfhost;
 pub mod snapshot;
 pub mod state;
 mod video;
@@ -42,6 +45,10 @@ pub use merge::*;
 pub use protocol::*;
 pub use remote::{HeadRef, RemoteError, RemoteErrorKind, SyncBackend, SyncRemote};
 pub use s3::{S3Config, S3Remote};
+pub use selfhost::{
+    classify_selfhost_error, selfhost_health, selfhost_pair, selfhost_setup, HealthInfo,
+    PairingCode, SelfHostConfig, SelfHostedRemote, SELFHOST_PROTOCOL,
+};
 pub use snapshot::*;
 pub use state::*;
 pub use webdav::{WebDavConfig, WebDavRemote};
