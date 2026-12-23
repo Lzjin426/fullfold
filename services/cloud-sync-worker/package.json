@@ -1,0 +1,10 @@
+{
+  "name": "fullfold-cloud-sync-worker",
+  "private": true,
+  "version": "0.1.10",
+  "description": "Fullfold 自部署云同步服务端（Cloudflare Worker + D1 + Durable Objects + 可选 R2）",
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  }
+}
