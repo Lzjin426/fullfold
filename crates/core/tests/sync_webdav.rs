@@ -940,6 +940,85 @@ fn sync_webdav_put_head_gives_up_after_two_unconditional_writes() {
     assert_eq!(unconditional, 2);
 }
 
+#[test]
+fn sync_webdav_put_head_readback_get_failure_propagates_without_second_put() {
+    let head_puts = |stub: &Stub| {
+        stub.requests()
+            .into_iter()
+            .filter(|request| request.method == "PUT" && request.target.ends_with("/head.json"))
+            .count()
+    };
+    let unconditional_head_puts = |stub: &Stub| {
+        stub.requests()
+            .into_iter()
+            .filter(|request| {
+                request.method == "PUT"
+                    && request.target.ends_with("/head.json")
+                    && !request.headers.contains_key("if-match")
+                    && !request.headers.contains_key("if-none-match")
+            })
+            .count()
+    };
+
+    // expected=None 无条件回退：写后回读不一致，随后的确认 GET 失败必须原样返回，
+    // 不能把失败当成 head 不存在而再次无条件 PUT 覆盖并发写入。
+    let stub = Stub::start(StubConfig {
+        reject_conditional_status: Some(501),
+        ..StubConfig::default()
+    });
+    let remote = stub.remote("/Fullfold");
+    let other = sample_head(77);
+    stub.push_override("GET", "/head.json", 404, vec![], vec![]);
+    stub.push_override(
+        "GET",
+        "/head.json",
+        200,
+        vec![("ETag", "\"etag-other\"")],
+        other.to_json_bytes(),
+    );
+    stub.push_override("GET", "/head.json", 503, vec![], vec![]);
+    let err = remote.put_head(None, &sample_head(1)).unwrap_err();
+    assert_eq!(err.kind, RemoteErrorKind::Server { status: 503 });
+    // 1 次条件 PUT（被 501 拒绝）+ 1 次无条件 PUT；确认 GET 失败后不得再无条件 PUT。
+    assert_eq!(head_puts(&stub), 2, "确认 GET 失败后不得再次无条件 PUT");
+    assert_eq!(unconditional_head_puts(&stub), 1);
+
+    // expected=Some 路径：回读不一致后的确认 GET 返回 401 时返回 Auth，而非 Conflict{None}。
+    let stub = Stub::start(StubConfig::default());
+    let remote = stub.remote("/Fullfold");
+    let head1 = sample_head(1);
+    let ref1 = remote.put_head(None, &head1).unwrap();
+    let head1_body = head1.to_json_bytes();
+    let other_body = other.to_json_bytes();
+    stub.push_override(
+        "GET",
+        "/head.json",
+        200,
+        vec![("ETag", "\"etag-other\"")],
+        other_body.clone(),
+    );
+    stub.push_override(
+        "GET",
+        "/head.json",
+        200,
+        vec![("ETag", "\"etag-checked\"")],
+        head1_body,
+    );
+    stub.push_override(
+        "GET",
+        "/head.json",
+        200,
+        vec![("ETag", "\"etag-other\"")],
+        other_body,
+    );
+    stub.push_override("GET", "/head.json", 401, vec![], vec![]);
+    let err = remote.put_head(Some(&ref1), &sample_head(2)).unwrap_err();
+    assert_eq!(err.kind, RemoteErrorKind::Auth);
+    // 初始创建 1 次 + 条件 PUT 1 次 + 无条件 PUT 1 次；确认 GET 失败后不再有第二次无条件 PUT。
+    assert_eq!(head_puts(&stub), 3, "确认 GET 失败后不得再次无条件 PUT");
+    assert_eq!(unconditional_head_puts(&stub), 1);
+}
+
 // ---------------------------------------------------------------- 错误分类与探测
 
 #[test]

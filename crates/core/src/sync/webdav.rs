@@ -674,7 +674,8 @@ impl WebDavRemote {
                     });
                 }
                 ReadbackOutcome::Mismatch => {
-                    let after = self.fetch_head().ok().flatten();
+                    // 读失败必须原样返回对应错误，绝不能当成 head 不存在而再次无条件覆盖。
+                    let after = self.fetch_head()?;
                     last_current = after.clone();
                     cached_current = Some(after);
                 }
