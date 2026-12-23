@@ -4,7 +4,7 @@
 //! - 左侧导航底色不在此定义：统一取自 `palette::glass_panel` 和 `translucent_glass` 开关，
 //!   与主页、外部图库侧栏共用同一份中性磨砂玻璃，关闭透明后统一回落实底 `palette.sidebar`。
 
-use crate::palette::with_alpha;
+use crate::palette::{Palette, with_alpha};
 use gpui_kit::*;
 
 fn hex(v: u32) -> Hsla {
@@ -151,6 +151,96 @@ impl SettingsStyle {
                     shadow(with_alpha(0x000000, 0.03), 0., 1., 2., 0.),
                 ],
                 seg_thumb_shadow: vec![shadow(with_alpha(0x000000, 0.09), 0., 1., 2., 0.)],
+            }
+        }
+    }
+}
+
+/// 离线视频管理弹窗（方案 A「原生清单」）专用视觉令牌：色值与原型 1:1 对齐，
+/// 其他设置页继续使用 `SettingsStyle`，互不影响。
+#[derive(Clone)]
+pub(crate) struct VideoManagerStyle {
+    pub is_dark: bool,
+    /// 弹窗外壳底：浅 #F6F6F7 / 深 #1E1E20。
+    pub shell: Hsla,
+    /// 列表卡与确认层内小卡：浅 #FFFFFF / 深 #29292C。
+    pub card: Hsla,
+    /// 主文字：浅 #1D1D1F / 深 #F5F5F7。
+    pub primary: Hsla,
+    /// 副文字：浅 #707078 / 深 #A6A6AD。
+    pub sub: Hsla,
+    /// 次文字：浅 #4E4E55 / 深 #C4C4CA。
+    pub secondary: Hsla,
+    pub divider: Hsla,
+    pub hover: Hsla,
+    pub accent: Hsla,
+    pub accent_border: Hsla,
+    pub danger: Hsla,
+    pub danger_hover: Hsla,
+    pub selected_bg: Hsla,
+    pub ink: Hsla,
+    pub ink_hover: Hsla,
+    pub ink_fg: Hsla,
+    pub thumb_bg: Hsla,
+    pub badge_bg: Hsla,
+    pub badge_fg: Hsla,
+    pub dialog_shadow: Vec<BoxShadow>,
+    pub popover_shadow: Vec<BoxShadow>,
+    pub segment_shadow: Vec<BoxShadow>,
+}
+
+impl VideoManagerStyle {
+    pub(crate) fn new(p: &Palette) -> Self {
+        let base = SettingsStyle::dialog(p.is_dark);
+        if p.is_dark {
+            Self {
+                is_dark: true,
+                shell: hex(0x1E1E20),
+                card: hex(0x29292C),
+                primary: hex(0xF5F5F7),
+                sub: hex(0xA6A6AD),
+                secondary: hex(0xC4C4CA),
+                divider: p.divider,
+                hover: p.hover,
+                accent: p.accent,
+                accent_border: with_alpha(0x409CFF, 0.23),
+                danger: p.danger,
+                danger_hover: hex(0xFF7075),
+                selected_bg: with_alpha(0x409CFF, 0.15),
+                ink: hex(0xF5F5F7),
+                ink_hover: hex(0xFFFFFF),
+                ink_fg: hex(0x29292C),
+                thumb_bg: hex(0x343437),
+                badge_bg: with_alpha(0x101014, 0.72),
+                badge_fg: white(),
+                dialog_shadow: base.dialog_shadow.clone(),
+                popover_shadow: base.popover_shadow.clone(),
+                segment_shadow: base.seg_thumb_shadow.clone(),
+            }
+        } else {
+            Self {
+                is_dark: false,
+                shell: hex(0xF6F6F7),
+                card: hex(0xFFFFFF),
+                primary: hex(0x1D1D1F),
+                sub: hex(0x707078),
+                secondary: hex(0x4E4E55),
+                divider: p.divider,
+                hover: p.hover,
+                accent: p.accent,
+                accent_border: with_alpha(0x2F7CF6, 0.23),
+                danger: p.danger,
+                danger_hover: hex(0xF05A5E),
+                selected_bg: with_alpha(0x2F7CF6, 0.083),
+                ink: hex(0x1D1D1F),
+                ink_hover: hex(0x303034),
+                ink_fg: hex(0xFFFFFF),
+                thumb_bg: hex(0xF0F0F2),
+                badge_bg: with_alpha(0x101014, 0.72),
+                badge_fg: white(),
+                dialog_shadow: base.dialog_shadow.clone(),
+                popover_shadow: base.popover_shadow.clone(),
+                segment_shadow: base.seg_thumb_shadow.clone(),
             }
         }
     }

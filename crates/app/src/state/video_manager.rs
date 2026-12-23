@@ -59,6 +59,20 @@ impl VideoManagerSort {
     }
 }
 
+/// 排序按钮文案：体积最大 / 最新（英文 Newest）。
+pub(crate) fn sort_label(sort: VideoManagerSort) -> &'static str {
+    match sort {
+        VideoManagerSort::SizeDesc => crate::i18n::t("体积最大"),
+        VideoManagerSort::TimeDesc => {
+            if crate::i18n::lang() == crate::i18n::Lang::En {
+                "Newest"
+            } else {
+                "最新"
+            }
+        }
+    }
+}
+
 /// 直接入口（右键菜单 / 阅读器内联菜单「删除本地视频（仅保留封面）」）的确认目标。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DirectVideoReleaseConfirm {
@@ -117,6 +131,10 @@ pub(crate) struct VideoManagerState {
     pub deferred_report: Option<DiskSpaceReport>,
     /// 弹窗内联错误（清晰可读，不阻塞继续操作）。
     pub error: Option<String>,
+    /// 底部 ⓘ 说明浮层是否被点击固定展开。
+    pub info_open: bool,
+    /// 底部 ⓘ 说明浮层是否因悬停显示。
+    pub info_hovered: bool,
 }
 
 impl VideoManagerState {
@@ -125,6 +143,8 @@ impl VideoManagerState {
         self.selected.clear();
         self.confirm = None;
         self.error = None;
+        self.info_open = false;
+        self.info_hovered = false;
     }
 
     pub(crate) fn close(&mut self) {
@@ -132,6 +152,8 @@ impl VideoManagerState {
         self.selected.clear();
         self.confirm = None;
         self.error = None;
+        self.info_open = false;
+        self.info_hovered = false;
     }
 
     pub(crate) fn confirm_open(&self) -> bool {
@@ -257,6 +279,108 @@ pub(crate) fn visible_entries(
     out
 }
 
+/// 当前筛选下可全选集合的勾选/半选视图。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SelectionSummary {
+    pub selectable: usize,
+    pub selected: usize,
+    pub all_selected: bool,
+    pub partial: bool,
+}
+
+/// 计算当前筛选下的全选/半选状态（只统计仍可释放且可见的条目）。
+pub(crate) fn selection_summary(
+    entries: &[OfflineVideoEntry],
+    filter: VideoManagerFilter,
+    selected: &BTreeSet<VideoKey>,
+) -> SelectionSummary {
+    let keys = selectable_keys(entries, filter);
+    let total = keys.len();
+    let chosen = keys.iter().filter(|key| selected.contains(*key)).count();
+    SelectionSummary {
+        selectable: total,
+        selected: chosen,
+        all_selected: total > 0 && chosen == total,
+        partial: chosen > 0 && chosen < total,
+    }
+}
+
+/// 切换单条释放勾选；受保护、已消失或在途释放期间一律忽略。
+pub(crate) fn toggle_selection(
+    selected: &mut BTreeSet<VideoKey>,
+    entries: &[OfflineVideoEntry],
+    key: &VideoKey,
+    pending: bool,
+) -> bool {
+    if pending {
+        return false;
+    }
+    let releasable = entries.iter().any(|entry| {
+        entry.protection.is_none() && entry.item_id == key.0 && entry.video_id == key.1
+    });
+    if !releasable {
+        return false;
+    }
+    if !selected.remove(key) {
+        selected.insert(key.clone());
+    }
+    true
+}
+
+/// 全选/取消当前筛选下全部可释放项（受保护筛选下为空操作）。
+pub(crate) fn toggle_select_all(
+    selected: &mut BTreeSet<VideoKey>,
+    entries: &[OfflineVideoEntry],
+    filter: VideoManagerFilter,
+    pending: bool,
+) -> bool {
+    if pending {
+        return false;
+    }
+    let keys = selectable_keys(entries, filter);
+    if keys.is_empty() {
+        return false;
+    }
+    let all_selected = keys.iter().all(|key| selected.contains(key));
+    for key in keys {
+        if all_selected {
+            selected.remove(&key);
+        } else {
+            selected.insert(key);
+        }
+    }
+    true
+}
+
+/// 空列表的安静空态文案与是否提供「查看全部」入口。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct EmptyStateCopy {
+    pub message: &'static str,
+    pub show_view_all: bool,
+}
+
+pub(crate) fn empty_state_copy(filter: VideoManagerFilter) -> EmptyStateCopy {
+    match filter {
+        VideoManagerFilter::All => EmptyStateCopy {
+            message: crate::i18n::t("暂无本地离线视频"),
+            show_view_all: false,
+        },
+        VideoManagerFilter::Releasable => EmptyStateCopy {
+            message: crate::i18n::t("可释放缓存已清空"),
+            show_view_all: true,
+        },
+        VideoManagerFilter::Protected => EmptyStateCopy {
+            message: crate::i18n::t("暂无受保护视频"),
+            show_view_all: false,
+        },
+    }
+}
+
+/// 底部 ⓘ 说明浮层文案（悬停/聚焦浮出，不常驻页面）。
+pub(crate) fn info_popover_copy() -> &'static str {
+    crate::i18n::t("仅删除本地离线视频文件，保留网页剪藏正文与原链接，随时可重新下载")
+}
+
 /// 当前筛选下可被全选的键（受保护筛选下恒为空）。
 pub(crate) fn selectable_keys(
     entries: &[OfflineVideoEntry],
@@ -371,7 +495,7 @@ pub(crate) fn release_failure_notice(error: &str) -> String {
     crate::i18n::tf("释放失败：{err}", &[("err", error.to_string())])
 }
 
-/// 受保护类别的界面文案（与锁标「受保护 · 不可释放」配套显示）。
+/// 受保护类别的界面文案（列表状态列固定显示「受保护」，来源/元信息可复用类别名）。
 pub(crate) fn protection_label(protection: VideoProtection) -> &'static str {
     match protection {
         VideoProtection::LocalOriginal => crate::i18n::t("本地导入唯一原片"),
@@ -426,14 +550,8 @@ pub(crate) fn selected_summary_label(count: usize, bytes: u64) -> String {
 }
 
 /// 底部批量主按钮文案。
-pub(crate) fn batch_release_label(count: usize, bytes: u64) -> String {
-    crate::i18n::tf(
-        "释放已选 {count} 个视频（省出 {bytes}）",
-        &[
-            ("count", count.to_string()),
-            ("bytes", crate::video_intake::bytes_label(bytes)),
-        ],
-    )
+pub(crate) fn release_selected_label() -> &'static str {
+    crate::i18n::t("释放已选")
 }
 
 /// 构造右键菜单 / 阅读器内联菜单「删除本地视频」共用的确认态（默认聚焦取消）。
@@ -473,36 +591,34 @@ pub(crate) fn execute_direct_video_delete(
     true
 }
 
-/// 单条/批量释放确认层标题。
-pub(crate) fn release_confirm_title(count: usize) -> String {
+/// 单条/批量释放确认层标题（单条带标题时使用「释放「标题」的本地缓存？」）。
+pub(crate) fn release_confirm_title(count: usize, single_title: Option<&str>) -> String {
     if count == 1 {
-        crate::i18n::t("释放这 1 个视频的本地缓存？").to_string()
-    } else {
-        crate::i18n::tf(
-            "释放已选 {count} 个视频的本地缓存？",
-            &[("count", count.to_string())],
-        )
+        if let Some(title) = single_title.map(str::trim).filter(|title| !title.is_empty()) {
+            return crate::i18n::tf(
+                "释放「{title}」的本地缓存？",
+                &[("title", title.to_string())],
+            );
+        }
+        return crate::i18n::t("释放这 1 个视频的本地缓存？").to_string();
     }
+    crate::i18n::tf(
+        "释放已选 {count} 个视频的本地缓存？",
+        &[("count", count.to_string())],
+    )
 }
 
-/// 单条/批量释放确认层正文：明确数量、体积与保留范围。
-pub(crate) fn release_confirm_body(count: usize, bytes: u64) -> String {
+/// 单条/批量释放确认层正文：明确可省体积与保留范围。
+pub(crate) fn release_confirm_body(bytes: u64) -> String {
     crate::i18n::tf(
-        "将释放 {count} 个视频 · 省出 {bytes}。仅删除本地离线视频文件，保留封面、网页剪藏正文与原链接，随时可重新下载。",
-        &[
-            ("count", count.to_string()),
-            ("bytes", crate::video_intake::bytes_label(bytes)),
-        ],
+        "可省出 {bytes}。仅删除本地离线视频文件，保留封面、网页剪藏正文与原链接，随时可重新下载。",
+        &[("bytes", crate::video_intake::bytes_label(bytes))],
     )
 }
 
 /// 确认层主按钮文案。
 pub(crate) fn release_confirm_ok_label(count: usize) -> String {
-    if count == 1 {
-        crate::i18n::t("释放缓存").to_string()
-    } else {
-        crate::i18n::tf("释放 {count} 个视频", &[("count", count.to_string())])
-    }
+    crate::i18n::tf("释放 {count} 个视频", &[("count", count.to_string())])
 }
 
 /// 确认层按键裁决（默认聚焦取消，回车不误删）。

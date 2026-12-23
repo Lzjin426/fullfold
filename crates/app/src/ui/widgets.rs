@@ -79,9 +79,8 @@ pub(crate) fn with_hairline_border(d: Div, color: Hsla) -> Div {
     d.border_1().border_color(color)
 }
 
-/// 共享 1px 描边配方（保留交互状态）：供已挂 id / 监听器的元素补边。
-pub(crate) fn with_hairline_border_stateful(d: Stateful<Div>, color: Hsla) -> Stateful<Div> {
-    d.border_1().border_color(color)
+/// 保留状态元素（id / 点击 / 焦点）的 1px 描边配方，语义同 `with_hairline_border`。
+pub(crate) fn with_hairline_border_stateful<S: Styled>(d: S, color: Hsla) -> S {    d.border_1().border_color(color)
 }
 
 /// 透明图卡片锁定底 + 1px 极淡边框（外部图库列表缩略图等共用）。

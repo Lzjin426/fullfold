@@ -294,12 +294,16 @@ impl AppView {
             })
             .unwrap_or(0);
         let manage_hover = self.hover_value("set:store:manage-videos");
-        let manage_btn = small_button(
+        let manage_btn = button_shell(
             &s,
             "set:store:manage-videos",
-            crate::i18n::t("管理视频…"),
+            SettingsButtonKind::Secondary,
             manage_hover,
+            true,
         )
+        .h(px(32.))
+        .rounded(px(crate::palette::RADIUS_BUTTON))
+        .child(crate::i18n::t("管理视频…"))
         .track_focus(&self.manage_videos_focus)
         .on_hover(cx.listener(|this, h: &bool, _, cx| {
             this.set_hover_target("set:store:manage-videos", if *h { 1. } else { 0. });

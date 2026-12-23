@@ -38,11 +38,15 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         self.storage.video_manager.filter = filter;
+        self.storage.video_manager.info_open = false;
+        self.storage.video_manager.info_hovered = false;
         cx.notify();
     }
 
     pub(crate) fn toggle_video_manager_sort(&mut self, cx: &mut Context<Self>) {
         self.storage.video_manager.sort = self.storage.video_manager.sort.toggled();
+        self.storage.video_manager.info_open = false;
+        self.storage.video_manager.info_hovered = false;
         cx.notify();
     }
 
@@ -53,49 +57,45 @@ impl AppView {
         video_id: String,
         cx: &mut Context<Self>,
     ) {
-        if self.storage.video_manager.release_pending() {
-            return;
-        }
-        let releasable = self.storage_usage.as_ref().is_some_and(|report| {
-            report.offline_videos.iter().any(|entry| {
-                entry.item_id == item_id && entry.video_id == video_id && entry.protection.is_none()
-            })
-        });
-        if !releasable {
-            return;
-        }
+        let pending = self.storage.video_manager.release_pending();
+        let entries = self
+            .storage_usage
+            .as_ref()
+            .map(|report| report.offline_videos.as_slice())
+            .unwrap_or(&[]);
         let key = video_key(&item_id, &video_id);
-        if !self.storage.video_manager.selected.remove(&key) {
-            self.storage.video_manager.selected.insert(key);
+        if !crate::state::video_manager::toggle_selection(
+            &mut self.storage.video_manager.selected,
+            entries,
+            &key,
+            pending,
+        ) {
+            return;
         }
+        self.storage.video_manager.info_open = false;
+        self.storage.video_manager.info_hovered = false;
         cx.notify();
     }
 
     /// 全选/取消当前筛选下可见的可释放视频（受保护筛选下为空操作）。
     pub(crate) fn toggle_video_manager_select_all(&mut self, cx: &mut Context<Self>) {
-        if self.storage.video_manager.release_pending() {
+        let pending = self.storage.video_manager.release_pending();
+        let filter = self.storage.video_manager.filter;
+        let entries = self
+            .storage_usage
+            .as_ref()
+            .map(|report| report.offline_videos.as_slice())
+            .unwrap_or(&[]);
+        if !crate::state::video_manager::toggle_select_all(
+            &mut self.storage.video_manager.selected,
+            entries,
+            filter,
+            pending,
+        ) {
             return;
         }
-        let Some(report) = self.storage_usage.as_ref() else {
-            return;
-        };
-        let keys = crate::state::video_manager::selectable_keys(
-            &report.offline_videos,
-            self.storage.video_manager.filter,
-        );
-        if keys.is_empty() {
-            return;
-        }
-        let all_selected = keys
-            .iter()
-            .all(|key| self.storage.video_manager.selected.contains(key));
-        for key in keys {
-            if all_selected {
-                self.storage.video_manager.selected.remove(&key);
-            } else {
-                self.storage.video_manager.selected.insert(key);
-            }
-        }
+        self.storage.video_manager.info_open = false;
+        self.storage.video_manager.info_hovered = false;
         cx.notify();
     }
 
@@ -141,6 +141,8 @@ impl AppView {
             None
         };
         self.storage.video_manager.error = None;
+        self.storage.video_manager.info_open = false;
+        self.storage.video_manager.info_hovered = false;
         self.storage.video_manager.confirm = Some(VideoReleaseConfirm {
             stamp,
             request_id: 0,
@@ -524,8 +526,8 @@ impl AppView {
     ) -> (String, String, String) {
         let count = confirm.targets.len();
         (
-            release_confirm_title(count),
-            release_confirm_body(count, confirm.bytes),
+            release_confirm_title(count, confirm.single_title.as_deref()),
+            release_confirm_body(confirm.bytes),
             release_confirm_ok_label(count),
         )
     }

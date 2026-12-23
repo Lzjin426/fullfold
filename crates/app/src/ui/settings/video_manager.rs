@@ -1,19 +1,25 @@
-//! 设置 › 磁盘空间 ›「管理视频…」独立居中管理弹窗（方案 A）。
+//! 设置 › 磁盘空间 ›「管理视频…」独立居中管理弹窗（方案 A「原生清单」）。
 //!
-//! 顶部统计 + 筛选/排序工具条、视频行（缩略图/时长/标题/来源/大小/保护锁标/释放按钮）、
-//! 底部悬浮批量操作条，以及默认聚焦取消的释放确认层。
+//! 头部统计 + 筛选/排序工具条 + 原生清单卡片（真实封面、勾选框/锁、释放按钮）
+//! + 底部批量操作条（全选/ⓘ 浮层/释放已选）与默认聚焦取消的释放确认层。
 
-use super::rows::*;
+use super::style::VideoManagerStyle;
+use super::video_manager_row::{
+    VmCheckboxState, render_manager_row, row_hover_key, vm_checkbox,
+};
 use super::*;
 
-use crate::api::OfflineVideoEntry;
-use crate::palette::{RADIUS_CONTROL, RADIUS_DIALOG, RADIUS_PILL, inner_border_radius};
+use crate::palette::{
+    RADIUS_BUTTON, RADIUS_CARD, RADIUS_CONTROL, RADIUS_DIALOG, RADIUS_POPOVER, alpha_mul, mix,
+    transparent,
+};
 use crate::state::video_manager::{
-    VideoManagerFilter, VideoManagerSort, batch_release_label, date_label,
-    selectable_keys, selected_stats, selected_summary_label, source_label, visible_entries,
+    VideoManagerFilter, VideoManagerOutsideDownAction, empty_state_copy, info_popover_copy,
+    release_selected_label, selected_stats, selected_summary_label, selection_summary, sort_label,
+    video_manager_outside_down_action, visible_entries,
 };
 use crate::ui::shared::modal_shell;
-use crate::ui::widgets::{asset_img, checkbox_visual, icon_el};
+use crate::ui::widgets::{icon_el, with_hairline_border, with_hairline_border_stateful};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::prelude::FluentBuilder;
@@ -27,7 +33,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette;
-        let s = SettingsStyle::dialog(p.is_dark);
+        let vm = VideoManagerStyle::new(&p);
         let report = self.storage_usage.clone().unwrap_or_default();
         let entries = report.offline_videos.clone();
         let filter = self.storage.video_manager.filter;
@@ -55,17 +61,15 @@ impl AppView {
             self.video_manager_focus.focus(window, cx);
         }
 
-        let dialog_w = 800.0_f32.min((self.viewport_w - 32.0).max(320.0));
-        let dialog_h = (self.viewport_h * 0.86)
-            .clamp(280.0, 660.0)
-            .min((self.viewport_h - 24.0).max(240.0));
-        let compact = dialog_w < 560.0;
-        let pad = if compact { 12.0 } else { 20.0 };
-        let thumb_w = if compact { 68.0 } else { 88.0 };
-        let thumb_h = if compact { 40.0 } else { 50.0 };
-        let lock_w = if compact { 108.0 } else { 128.0 };
-        let release_w = if compact { 72.0 } else { 84.0 };
-        let size_w = if compact { 58.0 } else { 72.0 };
+        let compact = self.viewport_w - 24.0 < 560.0;
+        let avail_w = (self.viewport_w - 24.0).max(240.0);
+        let dialog_w = if compact {
+            504.0_f32.min(avail_w)
+        } else {
+            800.0_f32.min(avail_w)
+        };
+        let dialog_h = 660.0_f32.min((self.viewport_h - 24.0).max(200.0));
+        let pad = 20.0;
 
         let visible = visible_entries(&entries, filter, sort);
         let thumbs: Vec<Option<std::path::PathBuf>> = visible
@@ -80,6 +84,12 @@ impl AppView {
                     .removal_visual(&entry.item_id, &entry.video_id, now)
             })
             .collect();
+        let hovers: Vec<f32> = visible
+            .iter()
+            .map(|entry| {
+                self.hover_value(&row_hover_key(&entry.item_id, &entry.video_id))
+            })
+            .collect();
         let removing_keys: std::collections::BTreeSet<(String, String)> = self
             .storage
             .video_manager
@@ -90,82 +100,99 @@ impl AppView {
 
         let (selected_count, selected_bytes) = selected_stats(&entries, &selected);
         let total_bytes = report.offline_video_bytes();
-        let visible_selectable = selectable_keys(&entries, filter);
-        let visible_selected = visible_selectable
-            .iter()
-            .filter(|key| selected.contains(*key))
-            .count();
-        let all_visible_selected =
-            !visible_selectable.is_empty() && visible_selected == visible_selectable.len();
-        let partial_visible = visible_selected > 0 && !all_visible_selected;
+        let selection = selection_summary(&entries, filter, &selected);
 
-        // ---- 顶部工具条 ----
-        let title = crate::i18n::tf(
-            "离线视频 · {count}",
-            &[("count", entries.len().to_string())],
-        );
-        let subtitle = format!(
-            "{}　{}",
-            selected_summary_label(selected_count, selected_bytes),
-            crate::i18n::tf(
-                "本地占用 {bytes}",
-                &[("bytes", crate::video_intake::bytes_label(total_bytes))],
-            ),
-        );
-        let header = h_flex()
-            .flex_shrink_0()
-            .items_start()
-            .justify_between()
-            .gap(px(10.))
-            .px(px(pad))
-            .pt(px(16.))
-            .pb(px(10.))
+        // ---- 头部：线性视频图标 + 标题（数字/· 用 sub 色）+ 本地占用 + 圆形关闭 ----
+        let title_left = h_flex()
+            .flex_1()
+            .min_w(px(0.))
+            .items_center()
+            .gap(px(8.))
+            .child(icon_el(IconName::Video, 20., vm.primary))
             .child(
-                v_flex()
-                    .flex_1()
+                h_flex()
                     .min_w(px(0.))
-                    .gap(px(3.))
+                    .items_center()
                     .child(
                         div()
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .text_size(px(if compact { 16. } else { 17. }))
+                            .text_size(px(17.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(s.text_strong)
-                            .child(title),
+                            .text_color(vm.primary)
+                            .child(crate::i18n::t("离线视频")),
                     )
                     .child(
                         div()
-                            .overflow_hidden()
+                            .flex_shrink_0()
                             .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_size(px(if compact { 11. } else { 12. }))
-                            .text_color(s.text2)
-                            .child(subtitle),
+                            .text_size(px(17.))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(vm.sub)
+                            .child(format!(" · {}", entries.len())),
                     ),
-            )
+            );
+        let close_hover = self.hover_value("vm:close");
+        let close_btn = div()
+            .id("vm:close")
+            .flex_shrink_0()
+            .w(px(28.))
+            .h(px(28.))
+            .rounded(px(crate::palette::RADIUS_PILL))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .bg(alpha_mul(vm.hover, close_hover))
+            .child(icon_el(
+                IconName::X,
+                15.,
+                mix(vm.secondary, vm.primary, close_hover),
+            ))
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                this.set_hover_target("vm:close", if *hovered { 1. } else { 0. });
+                cx.notify();
+            }))
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                this.close_video_manager(window, cx);
+            }));
+        let header = h_flex()
+            .flex_shrink_0()
+            .items_center()
+            .justify_between()
+            .gap(px(10.))
+            .px(px(pad))
+            .pt(px(18.))
+            .pb(px(14.))
+            .child(title_left)
             .child(
-                div()
-                    .id("vm:close")
+                h_flex()
                     .flex_shrink_0()
-                    .w(px(26.))
-                    .h(px(26.))
-                    .rounded(px(RADIUS_CONTROL))
-                    .flex()
                     .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .hover(|d| d.bg(s.hover))
-                    .child(icon_el(IconName::X, 14., s.text2))
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        cx.stop_propagation();
-                        this.close_video_manager(window, cx);
-                    })),
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .whitespace_nowrap()
+                            .text_size(px(12.))
+                            .text_color(vm.sub)
+                            .child(crate::i18n::tf(
+                                "本地占用 {bytes}",
+                                &[("bytes", crate::video_intake::bytes_label(total_bytes))],
+                            )),
+                    )
+                    .child(close_btn),
             );
 
-        // 筛选胶囊 + 排序切换
-        let mut filter_group = h_flex().flex_1().min_w(px(0.)).items_center().gap(px(4.));
+        // ---- 工具行：筛选分段 + 排序切换 ----
+        let mut seg_group = h_flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(2.))
+            .p(px(2.))
+            .rounded(px(crate::palette::RADIUS_TROUGH))
+            .bg(vm.hover);
         for (ix, (item_filter, label)) in [
             (VideoManagerFilter::All, crate::i18n::t("全部")),
             (VideoManagerFilter::Releasable, crate::i18n::t("可释放缓存")),
@@ -178,159 +205,266 @@ impl AppView {
         .enumerate()
         {
             let active = filter == item_filter;
-            let pill = div()
+            let primary = vm.primary;
+            let seg = div()
                 .id(format!("vm:filter:{ix}"))
                 .flex_shrink_0()
                 .h(px(26.))
-                .px(px(if compact { 8. } else { 10. }))
-                .rounded(px(RADIUS_PILL))
+                .px(px(if compact { 9. } else { 13. }))
+                .rounded(px(RADIUS_CONTROL))
                 .flex()
                 .items_center()
                 .justify_center()
                 .whitespace_nowrap()
                 .cursor_pointer()
-                .bg(if active {
-                    p.accent_soft
-                } else {
-                    crate::palette::transparent()
-                })
-                .text_size(px(if compact { 11. } else { 11.5 }))
+                .bg(if active { vm.card } else { transparent() })
+                .when(active, |d| d.shadow(vm.segment_shadow.clone()))
+                .text_size(px(if compact { 11.5 } else { 12. }))
                 .font_weight(if active {
-                    FontWeight::SEMIBOLD
+                    FontWeight::MEDIUM
                 } else {
                     FontWeight::NORMAL
                 })
-                .text_color(if active { p.accent } else { s.text2 })
-                .when(!active, |d| d.hover(|h| h.bg(s.hover)))
+                .text_color(if active { vm.primary } else { vm.secondary })
+                .when(!active, |d| d.hover(move |h| h.text_color(primary)))
                 .child(label)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     cx.stop_propagation();
                     this.set_video_manager_filter(item_filter, cx);
                 }));
-            filter_group = filter_group.child(pill);
+            seg_group = seg_group.child(seg);
         }
-        let sort_key = "vm:sort";
-        let sort_hover = self.hover_value(sort_key);
-        let sort_label = match sort {
-            VideoManagerSort::SizeDesc => crate::i18n::t("体积最大"),
-            VideoManagerSort::TimeDesc => crate::i18n::t("时间最新"),
-        };
-        let sort_btn = button_shell(
-            &s,
-            sort_key,
-            SettingsButtonKind::Secondary,
-            sort_hover,
-            true,
-        )
-        .flex_shrink_0()
-        .gap(px(5.))
-        .px(px(if compact { 8. } else { 10. }))
-        .child(icon_el(IconName::ArrowUpDown, 11., s.text3))
-        .child(
-            div()
-                .whitespace_nowrap()
-                .text_size(px(if compact { 11. } else { 11.5 }))
-                .child(sort_label),
-        )
-        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-            this.set_hover_target("vm:sort", if *hovered { 1. } else { 0. });
-            cx.notify();
-        }))
-        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-            cx.stop_propagation();
-            this.toggle_video_manager_sort(cx);
-        }));
+
+        let sort_hover = self.hover_value("vm:sort");
+        let sort_text = sort_label(sort);
+        let sort_btn = div()
+            .id("vm:sort")
+            .flex_shrink_0()
+            .h(px(26.))
+            .px(px(4.))
+            .rounded(px(RADIUS_CONTROL))
+            .flex()
+            .items_center()
+            .gap(px(if compact { 4. } else { 5. }))
+            .cursor_pointer()
+            .bg(alpha_mul(vm.hover, sort_hover))
+            .text_color(mix(vm.secondary, vm.primary, sort_hover))
+            .child(icon_el(
+                IconName::ArrowDownWideNarrow,
+                15.,
+                mix(vm.secondary, vm.primary, sort_hover),
+            ))
+            .child(
+                div()
+                    .whitespace_nowrap()
+                    .text_size(px(if compact { 12. } else { 12.5 }))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(sort_text),
+            )
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                this.set_hover_target("vm:sort", if *hovered { 1. } else { 0. });
+                cx.notify();
+            }))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                this.toggle_video_manager_sort(cx);
+            }));
         let tools = h_flex()
             .flex_shrink_0()
             .items_center()
             .justify_between()
             .gap(px(8.))
             .px(px(pad))
-            .pb(px(10.))
-            .child(filter_group)
+            .pb(px(14.))
+            .child(seg_group)
             .child(sort_btn);
 
-        // ---- 视频列表 ----
+        // ---- 列表：卡片 + 行/分割线或安静空态 ----
+        let (empty_message, empty_show_all) = {
+            let copy = empty_state_copy(filter);
+            (copy.message, copy.show_view_all)
+        };
         let mut list = v_flex()
             .id("vm:list")
             .flex_1()
             .min_h(px(0.))
-            .overflow_y_scrollbar()
-            .py(px(2.));
+            .overflow_y_scrollbar();
         if visible.is_empty() {
-            let empty_text = match filter {
-                VideoManagerFilter::All => crate::i18n::t("暂无本地离线视频"),
-                VideoManagerFilter::Releasable => crate::i18n::t("可释放缓存已清空"),
-                VideoManagerFilter::Protected => crate::i18n::t("暂无受保护视频"),
-            };
-            list = list.child(
-                v_flex()
-                    .w_full()
-                    .items_center()
-                    .justify_center()
-                    .py(px(if compact { 36. } else { 56. }))
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .text_color(s.text2)
-                            .child(empty_text),
-                    ),
-            );
+            let mut empty = v_flex()
+                .flex_1()
+                .w_full()
+                .items_center()
+                .justify_center()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(vm.sub)
+                        .child(empty_message),
+                );
+            if empty_show_all {
+                let view_all = with_hairline_border_stateful(
+                    div()
+                        .id("vm:view-all")
+                        .h(px(28.))
+                        .px(px(12.))
+                        .rounded(px(RADIUS_CONTROL))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(vm.card)
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(vm.primary)
+                        .child(crate::i18n::t("查看全部")),
+                    vm.divider,
+                )
+                .cursor_pointer()
+                .hover(|h| h.opacity(0.85))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.set_video_manager_filter(VideoManagerFilter::All, cx);
+                }));
+                empty = empty.child(view_all);
+            }
+            list = list.child(empty);
         } else {
             for (ix, entry) in visible.iter().enumerate() {
                 if ix > 0 {
-                    list = list.child(div().w_full().h(px(1.)).flex_shrink_0().bg(s.divider));
+                    list = list.child(
+                        div().w_full().pl(px(44.)).pr(px(16.)).child(
+                            div().w_full().h(px(1.)).flex_shrink_0().bg(vm.divider),
+                        ),
+                    );
                 }
                 let key = (entry.item_id.clone(), entry.video_id.clone());
-                let is_selected = selected.contains(&key);
-                let is_removing = removing_keys.contains(&key);
                 list = list.child(render_manager_row(
-                    &s,
-                    &p,
+                    &vm,
                     entry,
                     thumbs[ix].as_deref(),
-                    is_selected,
+                    selected.contains(&key),
+                    hovers[ix],
+                    visuals[ix].unwrap_or((1.0, 0.0)),
+                    removing_keys.contains(&key),
+                    pending,
+                    ix == 0,
+                    ix + 1 == visible.len(),
                     compact,
-                    visual(visuals[ix]),
-                    is_removing,
-                    pad,
-                    thumb_w,
-                    thumb_h,
-                    lock_w,
-                    release_w,
-                    size_w,
                     cx,
                 ));
             }
         }
+        let card = with_hairline_border(
+            v_flex()
+                .flex_1()
+                .min_h(px(0.))
+                .w_full()
+                .rounded(px(RADIUS_CARD))
+                .bg(vm.card)
+                .child(list),
+            vm.divider,
+        );
+        let list_area = v_flex()
+            .flex_1()
+            .min_h(px(0.))
+            .px(px(pad))
+            .child(card);
 
-        // ---- 底部悬浮批量操作条 ----
-        let checkbox_box = if partial_visible {
-            checkbox_visual(false, &p).child(icon_el(IconName::Minus, 10., p.accent))
+        // ---- 底部操作条：全选 + ⓘ 浮层 + 已选统计 + 释放已选 ----
+        let select_state = if selection.partial {
+            VmCheckboxState::Partial
+        } else if selection.all_selected {
+            VmCheckboxState::Checked
         } else {
-            checkbox_visual(all_visible_selected, &p)
+            VmCheckboxState::Unchecked
         };
+        let select_enabled = selection.selectable > 0 && !pending;
+        let info_hover = self.hover_value("vm:info");
+        let info_open = self.storage.video_manager.info_open
+            || self.storage.video_manager.info_hovered;
+        let info_btn = div()
+            .id("vm:info")
+            .flex_shrink_0()
+            .w(px(16.))
+            .h(px(16.))
+            .rounded(px(crate::palette::RADIUS_PILL))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .focusable()
+            .tab_index(0)
+            .when(info_open, |d| d.bg(alpha_mul(vm.hover, 1.2)))
+            .child(icon_el(
+                IconName::Info,
+                14.,
+                mix(vm.sub, vm.primary, info_hover),
+            ))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                this.set_hover_target("vm:info", if *hovered { 1. } else { 0. });
+                this.storage.video_manager.info_hovered = *hovered;
+                cx.notify();
+            }))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                this.storage.video_manager.info_open = !this.storage.video_manager.info_open;
+                cx.notify();
+            }));
+        let mut info_wrap = div().relative().flex_shrink_0().child(info_btn);
+        if info_open {
+            let info_w = 310.0_f32.min((dialog_w - 2.0 * pad - 150.0).max(220.0));
+            let popover = with_hairline_border_stateful(
+                v_flex()
+                    .id("vm:info-popover")
+                    .absolute()
+                    .bottom(px(30.))
+                    .left(px(-12.))
+                    .w(px(info_w))
+                    .p(px(14.))
+                    .rounded(px(RADIUS_POPOVER))
+                    .bg(vm.card)
+                    .shadow(vm.popover_shadow.clone())
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_scroll(|_, _, cx| cx.stop_propagation()),
+                vm.divider,
+            )
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .line_height(relative(1.7))
+                    .text_color(vm.secondary)
+                    .child(info_popover_copy()),
+            );
+            info_wrap = info_wrap.child(deferred(popover).with_priority(2));
+        }
+
+        let footer_gap = if compact { 5.0 } else { 8.0 };
+        let select_label_size = if compact { 12. } else { 13. };
+        let select_label = h_flex()
+            .items_center()
+            .gap(px(footer_gap))
+            .when(!select_enabled, |d| d.opacity(0.45))
+            .child(vm_checkbox(&vm, select_state))
+            .child(
+                div()
+                    .whitespace_nowrap()
+                    .text_size(px(select_label_size))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(vm.primary)
+                    .child(crate::i18n::t("全选可释放项")),
+            );
         let mut select_all = h_flex()
             .id("vm:pick-all")
             .flex_shrink_0()
             .items_center()
-            .gap(px(6.))
-            .child(checkbox_box);
-        let selectable_empty = visible_selectable.is_empty();
-        let select_csv = if selectable_empty { 0.45 } else { 1.0 };
-        select_all = select_all
-            .opacity(select_csv)
-            .when(!selectable_empty && !pending, |d| {
-                d.cursor_pointer().hover(|h| h.opacity(0.8))
-            })
-            .child(
-                div()
-                    .whitespace_nowrap()
-                    .text_size(px(if compact { 11. } else { 11.5 }))
-                    .text_color(s.text2)
-                    .child(crate::i18n::t("全选可释放项")),
-            );
-        if !selectable_empty && !pending {
+            .gap(px(footer_gap))
+            .when(select_enabled, |d| d.cursor_pointer())
+            .child(select_label)
+            .child(info_wrap);
+        if select_enabled {
             select_all = select_all.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 cx.stop_propagation();
                 this.toggle_video_manager_select_all(cx);
@@ -340,30 +474,37 @@ impl AppView {
         let primary_key = "vm:release-selected";
         let primary_hover = self.hover_value(primary_key);
         let primary_enabled = selected_count > 0 && !pending;
-        let batch_label = batch_release_label(selected_count, selected_bytes);
         let primary_focused = self.video_manager_primary_focus.is_focused(window);
-        let mut primary_btn = button_shell(
-            &s,
-            primary_key,
-            SettingsButtonKind::Primary,
-            if primary_enabled { primary_hover } else { 0.0 },
-            primary_enabled,
-        )
-        .track_focus(&self.video_manager_primary_focus)
-        .when(primary_focused && primary_enabled, |b| {
-            b.shadow(crate::ui::shared::pill::focus_ring(p.accent))
-        })
-        .child(
-            div()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .child(batch_label.clone()),
-        );
+        let primary_bg = if primary_enabled {
+            mix(vm.ink, vm.ink_hover, primary_hover)
+        } else {
+            vm.hover
+        };
+        let primary_fg = if primary_enabled { vm.ink_fg } else { vm.sub };
+        let mut primary_btn = div()
+            .id(primary_key)
+            .flex_shrink_0()
+            .h(px(32.))
+            .px(px(if compact { 10. } else { 13. }))
+            .rounded(px(RADIUS_BUTTON))
+            .flex()
+            .items_center()
+            .justify_center()
+            .track_focus(&self.video_manager_primary_focus)
+            .bg(primary_bg)
+            .text_size(px(if compact { 12. } else { 12.5 }))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(primary_fg)
+            .whitespace_nowrap()
+            .child(release_selected_label());
+        if primary_focused && primary_enabled {
+            primary_btn = primary_btn.shadow(crate::ui::shared::pill::focus_ring(vm.accent));
+        }
         if primary_enabled {
             primary_btn = primary_btn
+                .cursor_pointer()
                 .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                    this.set_hover_target("vm:release-selected", if *hovered { 1. } else { 0. });
+                    this.set_hover_target(primary_key, if *hovered { 1. } else { 0. });
                     cx.notify();
                 }))
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -371,80 +512,79 @@ impl AppView {
                     this.open_video_release_confirm_batch(window, cx);
                 }));
         }
-        if compact {
-            primary_btn = primary_btn.flex_1().min_w(px(0.));
-        }
+
         let footer_row = h_flex()
             .w_full()
             .items_center()
             .justify_between()
             .gap(px(8.))
             .px(px(pad))
-            .pt(px(10.))
-            .pb(px(8.))
+            .pt(px(16.))
+            .pb(px(16.))
             .child(select_all)
             .child(
                 h_flex()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .justify_end()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap(px(if compact { 8. } else { 12. }))
+                    .child(
+                        div()
+                            .whitespace_nowrap()
+                            .text_size(px(if compact { 11. } else { 12. }))
+                            .text_color(vm.sub)
+                            .child(selected_summary_label(selected_count, selected_bytes)),
+                    )
                     .child(primary_btn),
             );
-        let note = div().px(px(pad)).pb(px(12.)).child(
-            div()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_size(px(if compact { 10.5 } else { 11. }))
-                .line_height(relative(1.4))
-                .text_color(s.text2)
-                .child(crate::i18n::t(
-                    "仅删除本地离线视频文件，保留封面、网页剪藏正文与原链接，随时可重新下载",
-                )),
-        );
-        let mut bottom = v_flex()
-            .flex_shrink_0()
-            .w_full()
-            .child(div().w_full().h(px(1.)).flex_shrink_0().bg(s.divider))
-            .child(footer_row);
+
+        let mut footer = v_flex().flex_shrink_0().w_full();
         if let Some(error) = manager_error.filter(|error| confirm.is_none() && !error.is_empty()) {
-            bottom = bottom.child(
+            footer = footer.child(
                 div()
                     .px(px(pad))
-                    .pb(px(6.))
+                    .pt(px(10.))
                     .text_size(px(11.5))
                     .line_height(relative(1.45))
-                    .text_color(p.danger)
+                    .text_color(vm.danger)
                     .child(error),
             );
         }
-        bottom = bottom.child(note);
+        footer = footer.child(footer_row);
 
         let card = v_flex()
             .relative()
             .w(px(dialog_w))
             .h(px(dialog_h))
             .rounded(px(RADIUS_DIALOG))
-            .bg(s.modal_bg)
-            .shadow(s.dialog_shadow.clone())
+            .bg(vm.shell)
+            .shadow(vm.dialog_shadow.clone())
             .track_focus(&self.video_manager_focus)
             .occlude()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    if this.storage.video_manager.info_open
+                        || this.storage.video_manager.info_hovered
+                    {
+                        this.storage.video_manager.info_open = false;
+                        this.storage.video_manager.info_hovered = false;
+                        cx.notify();
+                    }
+                }),
+            )
             .on_mouse_move(|_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(header)
             .child(tools)
-            .child(list)
-            .child(bottom);
+            .child(list_area)
+            .child(footer);
 
         let mut root = modal_shell::frame()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    use crate::state::video_manager::{
-                        VideoManagerOutsideDownAction, video_manager_outside_down_action,
-                    };
                     match video_manager_outside_down_action(
                         this.storage.video_manager.release_pending(),
                         this.storage.video_manager.confirm.is_some(),
@@ -464,225 +604,15 @@ impl AppView {
                 0.,
                 0.,
                 0.,
-                modal_shell::scrim_alpha(s.is_dark),
+                modal_shell::scrim_alpha(vm.is_dark),
             )))
             .child(modal_shell::centered().child(card));
 
         if let Some(confirm) = confirm {
-            root = root.child(self.render_video_release_confirm(&s, &p, &confirm, compact, cx));
+            let confirm_overlay =
+                self.render_video_release_confirm(&vm, &p, &confirm, cx);
+            root = root.child(confirm_overlay);
         }
         root
     }
-}
-
-fn visual(value: Option<(f32, f32)>) -> (f32, f32) {
-    value.unwrap_or((1.0, 0.0))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_manager_row(
-    s: &SettingsStyle,
-    p: &crate::palette::Palette,
-    entry: &OfflineVideoEntry,
-    thumb: Option<&std::path::Path>,
-    selected: bool,
-    compact: bool,
-    visual: (f32, f32),
-    is_removing: bool,
-    pad: f32,
-    thumb_w: f32,
-    thumb_h: f32,
-    lock_w: f32,
-    release_w: f32,
-    size_w: f32,
-    cx: &mut Context<AppView>,
-) -> Div {
-    let releasable = entry.protection.is_none();
-    let item_id = entry.item_id.clone();
-    let video_id = entry.video_id.clone();
-    let pick_id = item_id.clone();
-    let pick_vid = video_id.clone();
-    let release_id = item_id.clone();
-    let release_vid = video_id.clone();
-
-    let checkbox = div()
-        .id(format!("vm:pick:{item_id}:{video_id}"))
-        .flex_shrink_0()
-        .w(px(18.))
-        .h(px(18.))
-        .flex()
-        .items_center()
-        .justify_center();
-    let checkbox = if releasable && !is_removing {
-        checkbox
-            .cursor_pointer()
-            .hover(|d| d.opacity(0.8))
-            .child(checkbox_visual(selected, p))
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                cx.stop_propagation();
-                this.toggle_video_manager_selection(pick_id.clone(), pick_vid.clone(), cx);
-            }))
-    } else {
-        checkbox.opacity(0.38).child(checkbox_visual(false, p))
-    };
-
-    let mut thumb_box = div()
-        .relative()
-        .flex_shrink_0()
-        .w(px(thumb_w))
-        .h(px(thumb_h))
-        .rounded(px(inner_border_radius(RADIUS_CONTROL, 1.0)))
-        .bg(p.subtle);
-    if let Some(path) = thumb {
-        thumb_box = thumb_box.child(
-            asset_img(path)
-                .size_full()
-                .rounded(px(inner_border_radius(RADIUS_CONTROL, 1.0)))
-                .object_fit(ObjectFit::Cover),
-        );
-    } else {
-        thumb_box = thumb_box.child(
-            div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icon_el(IconName::Video, 20., p.text_tertiary)),
-        );
-    }
-    if entry.duration_ms > 0 {
-        thumb_box = thumb_box.child(
-            div()
-                .absolute()
-                .right(px(4.))
-                .bottom(px(4.))
-                .px(px(5.))
-                .py(px(1.5))
-                .rounded(px(RADIUS_PILL))
-                .bg(hsla(0., 0., 0., 0.62))
-                .text_size(px(9.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(hsla(0., 0., 1., 0.96))
-                .whitespace_nowrap()
-                .child(crate::ui::video::labels::clock_ms(entry.duration_ms)),
-        );
-    }
-
-    let meta = {
-        let date = date_label(entry.added_at_ms);
-        if date.is_empty() {
-            source_label(entry)
-        } else {
-            format!("{} · {}", source_label(entry), date)
-        }
-    };
-    let title = if entry.title.trim().is_empty() {
-        crate::i18n::t("未命名视频").to_string()
-    } else {
-        entry.title.clone()
-    };
-    let title_div = div()
-        .w_full()
-        .overflow_hidden()
-        .whitespace_nowrap()
-        .text_ellipsis()
-        .text_size(px(if compact { 12.5 } else { 13. }))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(p.text)
-        .child(title);
-    let meta_div = div()
-        .w_full()
-        .overflow_hidden()
-        .whitespace_nowrap()
-        .text_ellipsis()
-        .text_size(px(if compact { 10.5 } else { 11.5 }))
-        .text_color(p.text_tertiary)
-        .child(meta);
-
-    let size_div = div()
-        .flex_shrink_0()
-        .w(px(size_w))
-        .text_right()
-        .whitespace_nowrap()
-        .text_size(px(if compact { 11. } else { 12. }))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(s.text2)
-        .child(crate::video_intake::bytes_label(entry.bytes));
-
-    let action = if entry.protection.is_some() {
-        h_flex()
-            .flex_shrink_0()
-            .w(px(lock_w))
-            .items_center()
-            .justify_end()
-            .gap(px(4.))
-            .text_color(s.text3)
-            .child(icon_el(IconName::Lock, 11., s.text3))
-            .child(
-                div()
-                    .whitespace_nowrap()
-                    .text_size(px(if compact { 10. } else { 11. }))
-                    .child(crate::i18n::t("受保护 · 不可释放")),
-            )
-            .into_any_element()
-    } else {
-        let button = button_shell(
-            s,
-            &format!("vm:release:{item_id}:{video_id}"),
-            SettingsButtonKind::Secondary,
-            0.0,
-            !is_removing,
-        )
-        .w(px(release_w))
-        .px(px(0.))
-        .hover(|d| d.opacity(0.86))
-        .child(
-            div()
-                .whitespace_nowrap()
-                .text_size(px(if compact { 11. } else { 11.5 }))
-                .child(crate::i18n::t("释放缓存")),
-        );
-        let button = if is_removing {
-            button
-        } else {
-            button.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                cx.stop_propagation();
-                this.open_video_release_confirm_single(
-                    release_id.clone(),
-                    release_vid.clone(),
-                    window,
-                    cx,
-                );
-            }))
-        };
-        h_flex()
-            .flex_shrink_0()
-            .w(px(lock_w))
-            .justify_end()
-            .child(button)
-            .into_any_element()
-    };
-
-    let row = h_flex()
-        .w_full()
-        .relative()
-        .items_center()
-        .gap(px(if compact { 8. } else { 10. }))
-        .px(px(pad))
-        .py(px(if compact { 8. } else { 10. }))
-        .opacity(visual.0)
-        .left(px(visual.1))
-        .child(checkbox)
-        .child(thumb_box)
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w(px(0.))
-                .gap(px(2.))
-                .child(title_div)
-                .child(meta_div),
-        )
-        .child(size_div)
-        .child(action);
-    row
 }
