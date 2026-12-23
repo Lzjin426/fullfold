@@ -3766,6 +3766,12 @@ impl Fullfold {
         let video_payloads = payload.effective_videos();
         let poster_urls = video_poster_urls(&video_payloads);
         let mut poster_bytes: HashMap<String, capture::DownloadedImage> = HashMap::new();
+        // 同一内容只落盘一次：封面、快照重复图按 SHA 复用首个文件。
+        let mut saved_images_by_sha: HashMap<String, (String, u32, u32)> = HashMap::new();
+        // 视频封面只在与本次已落盘图片同一 URL 且同一内容时复用，避免另存一份重复字节。
+        let mut saved_image_urls: HashMap<String, (String, u32, u32, String)> = HashMap::new();
+        let mut cover_exif: Option<crate::model::ItemExif> = None;
+        let mut fallback_exif: Option<crate::model::ItemExif> = None;
         for (idx, image) in payload.images.iter().enumerate() {
             let key = capture_image_key(idx, image);
             let outcome = resolved
@@ -3803,6 +3809,15 @@ impl Fullfold {
                         }
                         inline_data_count += 1;
                     }
+                    if let Some(exif) = image.exif.as_ref() {
+                        let converted = crate::model::ItemExif::from_api(exif);
+                        if !converted.is_empty() {
+                            if image.role.eq_ignore_ascii_case("cover") && cover_exif.is_none() {
+                                cover_exif = Some(converted.clone());
+                            }
+                            fallback_exif.get_or_insert(converted);
+                        }
+                    }
                     // 视频专属封面借道浏览器取字节：正文没以图片语法引用时不留冗余文件。
                     if let Some((raw_key, normalized_key)) =
                         matched_poster_keys(&poster_urls, &image.url)
@@ -3818,6 +3833,50 @@ impl Fullfold {
                         }
                     }
                     let is_cover = image.role.eq_ignore_ascii_case("cover") && cover.is_none();
+                    // 快照或不同 URL 变体抓到同一字节时不重复保存，直接映射到首个文件。
+                    if let Some((existing_rel, width, height)) =
+                        saved_images_by_sha.get(&downloaded.sha256).cloned()
+                    {
+                        add_capture_mapping(&mut mapping, source_url, &image.url, &existing_rel);
+                        for fallback in &image.fallback_urls {
+                            let fallback = fallback.trim();
+                            if !fallback.is_empty() && fallback != image.url.trim() {
+                                add_capture_mapping(
+                                    &mut mapping,
+                                    source_url,
+                                    fallback,
+                                    &existing_rel,
+                                );
+                            }
+                        }
+                        if is_cover && cover.is_none() {
+                            cover = Some((existing_rel.clone(), width, height, downloaded.palette.clone()));
+                        }
+                        record_saved_image_url(
+                            &mut saved_image_urls,
+                            source_url,
+                            &image.url,
+                            &existing_rel,
+                            width,
+                            height,
+                            &downloaded.sha256,
+                        );
+                        for fallback in &image.fallback_urls {
+                            let fallback = fallback.trim();
+                            if !fallback.is_empty() && fallback != image.url.trim() {
+                                record_saved_image_url(
+                                    &mut saved_image_urls,
+                                    source_url,
+                                    fallback,
+                                    &existing_rel,
+                                    width,
+                                    height,
+                                    &downloaded.sha256,
+                                );
+                            }
+                        }
+                        continue;
+                    }
                     let (relative, original_rel) = captured_image_paths(is_cover, &downloaded);
                     if let Some(original_rel) = original_rel.as_deref() {
                         let original_path = stage_root.join(original_rel);
@@ -3843,11 +3902,32 @@ impl Fullfold {
                         .as_ref()
                         .map(|render| (render.width, render.height))
                         .unwrap_or((downloaded.width, downloaded.height));
+                    saved_images_by_sha
+                        .entry(downloaded.sha256.clone())
+                        .or_insert_with(|| (relative.clone(), display_w, display_h));
+                    record_saved_image_url(
+                        &mut saved_image_urls,
+                        source_url,
+                        &image.url,
+                        &relative,
+                        display_w,
+                        display_h,
+                        &downloaded.sha256,
+                    );
                     add_capture_mapping(&mut mapping, source_url, &image.url, &relative);
                     for fallback in &image.fallback_urls {
                         let fallback = fallback.trim();
                         if !fallback.is_empty() && fallback != image.url.trim() {
                             add_capture_mapping(&mut mapping, source_url, fallback, &relative);
+                            record_saved_image_url(
+                                &mut saved_image_urls,
+                                source_url,
+                                fallback,
+                                &relative,
+                                display_w,
+                                display_h,
+                                &downloaded.sha256,
+                            );
                         }
                     }
                     // 正文引用到的图（含被正文引用的封面）写入尺寸表；仅作列表封面的图
@@ -3887,6 +3967,7 @@ impl Fullfold {
             &poster_bytes,
             resolved,
             &rewritten,
+            &saved_image_urls,
         )?;
         // 先把已有本地下载状态与封面并回来，再用合并后的本地 poster 重写正文。
         carry_over_existing_videos(&located.dir, &item, &mut prepared.videos);
@@ -4008,6 +4089,9 @@ impl Fullfold {
         }
         if let Some(published) = clean_option(payload.source.published_at.as_deref()) {
             item.published_at = Some(published);
+        }
+        if let Some(exif) = cover_exif.or(fallback_exif) {
+            item.exif = Some(exif);
         }
         let videos = prepared.videos;
         if !videos.is_empty() {
@@ -4309,6 +4393,12 @@ impl Fullfold {
             let video_payloads = payload.effective_videos();
             let poster_urls = video_poster_urls(&video_payloads);
             let mut poster_bytes: HashMap<String, capture::DownloadedImage> = HashMap::new();
+            // 同一内容只落盘一次：封面、快照重复图按 SHA 复用首个文件。
+            let mut saved_images_by_sha: HashMap<String, (String, u32, u32)> = HashMap::new();
+            // 视频封面只在与本次已落盘图片同一 URL 且同一内容时复用，避免另存一份重复字节。
+            let mut saved_image_urls: HashMap<String, (String, u32, u32, String)> = HashMap::new();
+            let mut cover_exif: Option<crate::model::ItemExif> = None;
+            let mut fallback_exif: Option<crate::model::ItemExif> = None;
             for (idx, image) in payload.images.iter().enumerate() {
                 let key = capture_image_key(idx, image);
                 let outcome = resolved
@@ -4351,6 +4441,15 @@ impl Fullfold {
                             }
                             inline_data_count += 1;
                         }
+                        if let Some(exif) = image.exif.as_ref() {
+                            let converted = crate::model::ItemExif::from_api(exif);
+                            if !converted.is_empty() {
+                                if image.role.eq_ignore_ascii_case("cover") && cover_exif.is_none() {
+                                    cover_exif = Some(converted.clone());
+                                }
+                                fallback_exif.get_or_insert(converted);
+                            }
+                        }
                         // 视频专属封面借道浏览器取字节：正文没以图片语法引用时不留冗余文件。
                         if let Some((raw_key, normalized_key)) =
                             matched_poster_keys(&poster_urls, &image.url)
@@ -4369,6 +4468,50 @@ impl Fullfold {
                             }
                         }
                         let is_cover = image.role.eq_ignore_ascii_case("cover") && cover.is_none();
+                        // 快照或不同 URL 变体抓到同一字节时不重复保存，直接映射到首个文件。
+                        if let Some((existing_rel, width, height)) =
+                            saved_images_by_sha.get(&downloaded.sha256).cloned()
+                        {
+                            add_capture_mapping(&mut mapping, source_url, &image.url, &existing_rel);
+                            for fallback in &image.fallback_urls {
+                                let fallback = fallback.trim();
+                                if !fallback.is_empty() && fallback != image.url.trim() {
+                                    add_capture_mapping(
+                                        &mut mapping,
+                                        source_url,
+                                        fallback,
+                                        &existing_rel,
+                                    );
+                                }
+                            }
+                            if is_cover && cover.is_none() {
+                                cover = Some((existing_rel.clone(), width, height, downloaded.palette.clone()));
+                            }
+                            record_saved_image_url(
+                                &mut saved_image_urls,
+                                source_url,
+                                &image.url,
+                                &existing_rel,
+                                width,
+                                height,
+                                &downloaded.sha256,
+                            );
+                            for fallback in &image.fallback_urls {
+                                let fallback = fallback.trim();
+                                if !fallback.is_empty() && fallback != image.url.trim() {
+                                    record_saved_image_url(
+                                        &mut saved_image_urls,
+                                        source_url,
+                                        fallback,
+                                        &existing_rel,
+                                        width,
+                                        height,
+                                        &downloaded.sha256,
+                                    );
+                                }
+                            }
+                            continue;
+                        }
                         let (relative, original_rel) = captured_image_paths(is_cover, &downloaded);
                         if let Some(original_rel) = original_rel.as_deref() {
                             // 派生 PNG 供展示；原文件按原扩展名另存，保留数据真相。
@@ -4391,11 +4534,32 @@ impl Fullfold {
                             .as_ref()
                             .map(|render| (render.width, render.height))
                             .unwrap_or((downloaded.width, downloaded.height));
+                        saved_images_by_sha
+                            .entry(downloaded.sha256.clone())
+                            .or_insert_with(|| (relative.clone(), display_w, display_h));
+                        record_saved_image_url(
+                            &mut saved_image_urls,
+                            source_url,
+                            &image.url,
+                            &relative,
+                            display_w,
+                            display_h,
+                            &downloaded.sha256,
+                        );
                         add_capture_mapping(&mut mapping, source_url, &image.url, &relative);
                         for fallback in &image.fallback_urls {
                             let fallback = fallback.trim();
                             if !fallback.is_empty() && fallback != image.url.trim() {
                                 add_capture_mapping(&mut mapping, source_url, fallback, &relative);
+                                record_saved_image_url(
+                                    &mut saved_image_urls,
+                                    source_url,
+                                    fallback,
+                                    &relative,
+                                    display_w,
+                                    display_h,
+                                    &downloaded.sha256,
+                                );
                             }
                         }
                         // 正文引用到的图（含被正文引用的封面）写入尺寸表；仅作列表封面的图
@@ -4441,6 +4605,7 @@ impl Fullfold {
                 &poster_bytes,
                 resolved,
                 &rewritten,
+                &saved_image_urls,
             )?;
             let rewritten = prepared.markdown.clone();
             // 来源没有正文 HTML（提取失败、旧版扩展或平台未生成快照）时，
@@ -4550,7 +4715,7 @@ impl Fullfold {
                 failed_images,
                 failed_images_dismissed: false,
                 deleted_at: None,
-                exif: None,
+                exif: cover_exif.or(fallback_exif),
                 quiet_doc: None,
                 rating: 0,
                 sources: Vec::new(),
@@ -4701,6 +4866,7 @@ fn prepare_videos(
     poster_bytes: &HashMap<String, capture::DownloadedImage>,
     resolved: &HashMap<String, DownloadResult>,
     markdown: &str,
+    saved_image_urls: &HashMap<String, (String, u32, u32, String)>,
 ) -> Result<PreparedVideos> {
     let mut videos = Vec::new();
     let mut first_poster: Option<VideoPoster> = None;
@@ -4712,31 +4878,57 @@ fn prepare_videos(
             if page.is_empty() { source_url } else { page }
         }
         .to_string();
-        let poster = resolve_video_poster(payload, poster_bytes, resolved).map(|image| {
-            let (relative, bytes, width, height) = match &image.render {
-                Some(render) => (
-                    format!("files/videos/{id}.png"),
-                    render.png.as_slice(),
-                    render.width,
-                    render.height,
-                ),
-                None => (
-                    format!("files/videos/{id}.{}", image.ext),
-                    image.bytes.as_slice(),
-                    image.width,
-                    image.height,
-                ),
-            };
-            (VideoPoster { relative, width, height, palette: image.palette.clone() }, bytes.to_vec())
-        });
+        let poster = resolve_video_poster(payload, poster_bytes, resolved).map(
+            |image| -> (VideoPoster, Option<Vec<u8>>) {
+                // 同一封面 URL 且同一内容已作为文章封面/配图落盘时直接复用，不再复制一份。
+                let reused = payload
+                    .poster
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|url| !url.is_empty())
+                    .and_then(|url| lookup_saved_image_url(saved_image_urls, url))
+                    .filter(|(_, _, _, sha)| sha == &image.sha256);
+                if let Some((relative, width, height, _)) = reused {
+                    return (
+                        VideoPoster {
+                            relative,
+                            width,
+                            height,
+                            palette: image.palette.clone(),
+                        },
+                        None,
+                    );
+                }
+                let (relative, bytes, width, height) = match &image.render {
+                    Some(render) => (
+                        format!("files/videos/{id}.png"),
+                        render.png.as_slice(),
+                        render.width,
+                        render.height,
+                    ),
+                    None => (
+                        format!("files/videos/{id}.{}", image.ext),
+                        image.bytes.as_slice(),
+                        image.width,
+                        image.height,
+                    ),
+                };
+                (
+                    VideoPoster { relative, width, height, palette: image.palette.clone() },
+                    Some(bytes.to_vec()),
+                )
+            },
+        );
         let poster = match poster {
             Some((poster, bytes)) => {
-                let path = dir.join(&poster.relative);
-                if let Some(parent) = path.parent() {
-                    fs::create_dir_all(parent)?;
+                if let Some(bytes) = bytes {
+                    let path = dir.join(&poster.relative);
+                    if let Some(parent) = path.parent() {
+                        fs::create_dir_all(parent)?;
+                    }
+                    // 本次抓到的封面必须覆盖旧派生文件，避免「新尺寸配旧图」。
+                    atomic_write(&path, &bytes)?;
                 }
-                // 本次抓到的封面必须覆盖旧派生文件，避免「新尺寸配旧图」。
-                atomic_write(&path, &bytes)?;
                 markdown = article::rewrite_video_poster(&markdown, &id, &poster.relative);
                 Some(poster)
             }
@@ -5735,6 +5927,40 @@ fn capture_image_key(index: usize, image: &CaptureImage) -> String {
     } else {
         format!("url:{}", image.url)
     }
+}
+
+/// 记录本次已落盘图片的 URL 别名，供视频封面在同 URL 同内容时就地复用。
+fn record_saved_image_url(
+    saved: &mut HashMap<String, (String, u32, u32, String)>,
+    base: &str,
+    remote: &str,
+    relative: &str,
+    width: u32,
+    height: u32,
+    sha256: &str,
+) {
+    for key in [
+        remote.to_string(),
+        article::normalize_url(Some(remote)),
+        article::resolve_url(base, remote),
+    ] {
+        if !key.is_empty() {
+            saved.insert(
+                key,
+                (relative.to_string(), width, height, sha256.to_string()),
+            );
+        }
+    }
+}
+
+fn lookup_saved_image_url(
+    saved: &HashMap<String, (String, u32, u32, String)>,
+    url: &str,
+) -> Option<(String, u32, u32, String)> {
+    saved
+        .get(url)
+        .or_else(|| saved.get(&article::normalize_url(Some(url))))
+        .cloned()
 }
 
 fn add_capture_mapping(

@@ -432,7 +432,7 @@ function savedToastFor(site: InlineSite): string {
   if (site === 'x') return t('已保存到 Fullfold');
   if (site === 'unsplash') return t('已保存无裁切原图');
   if (site === 'pinterest') return t('已保存原图到 Fullfold');
-  if (site === 'bilibili') return t('已保存视频到 Fullfold');
+  if (site === 'bilibili') return t('已登记视频信息与封面到 Fullfold（视频未下载）');
   return t('已剪藏到 Fullfold');
 }
 

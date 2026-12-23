@@ -2521,7 +2521,7 @@
         "description": "Multisite batch 5"
     },
     "ms2_08": {
-        "message": "Video saved to Fullfold",
+        "message": "Video info and cover registered to Fullfold (video not downloaded)",
         "description": "Multisite batch 5"
     },
     "ms2_09": {
@@ -2573,7 +2573,7 @@
         "description": "Multisite batch 5"
     },
     "ms2_21": {
-        "message": "Bilibili video saved",
+        "message": "Bilibili video info registered",
         "description": "Multisite batch 5"
     },
     "ms2_22": {
@@ -2623,6 +2623,18 @@
     "ms2_103": {
         "message": "Clip PR to Fullfold",
         "description": "Multisite batch 5"
+    },
+    "biliVideoRegisteredState": {
+        "message": "Registered",
+        "description": "Bilibili video registration"
+    },
+    "biliVideoRegisteredTo": {
+        "message": "Registered to Fullfold",
+        "description": "Bilibili video registration"
+    },
+    "biliVideoPendingDownloadNote": {
+        "message": "The video file has not been downloaded and cannot play offline yet; download it on demand in the desktop app.",
+        "description": "Bilibili video registration"
     },
     "settingsBack": {
         "message": "Back",

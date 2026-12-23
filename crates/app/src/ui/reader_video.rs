@@ -206,9 +206,12 @@ pub(crate) fn resolve_playable_video_file(
     video: &ItemVideo,
     clip_video: Option<&crate::bg::ReaderVideoState>,
 ) -> Option<PathBuf> {
+    let playable = |path: &Path| {
+        path.is_file() && std::fs::metadata(path).is_ok_and(|meta| meta.len() > 0)
+    };
     if let (Some(d), Some(rel)) = (dir, video.file.as_deref())
         && let Some(abs) = crate::reader_frames::safe_local_join(d, rel)
-        && abs.is_file()
+        && playable(&abs)
     {
         return Some(abs);
     }
@@ -217,7 +220,7 @@ pub(crate) fn resolve_playable_video_file(
         return clip_video
             .filter(|v| v.ready)
             .and_then(|v| v.file.as_ref())
-            .filter(|p| p.is_file())
+            .filter(|p| playable(p))
             .cloned();
     }
     None

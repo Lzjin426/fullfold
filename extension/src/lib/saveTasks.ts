@@ -453,10 +453,19 @@ async function runArticleTask(task: ArticleSaveTask, hooks: SaveTaskHooks): Prom
   if (imagesSaved > 0) parts.push(tf('图片 {0}', imagesSaved));
   if (imagesFailed > 0) parts.push(tf('图片失败 {0}', imagesFailed));
   if (overflow) parts.push(overflow);
-  const detail = tf('{0}，已写入 Fullfold。', parts.join(t('，'))) + (degradationNote ? ` ${degradationNote}` : '');
-  const announceText = degradationNote
-    ? tf('{0}：{1}', task.label, `${parts.join(t('，'))}；${degradationNote}`)
-    : tf('{0}：{1}', task.label, parts.join(t('，')));
+  const videoNote =
+    (payload.videos?.length ?? 0) > 0
+      ? t('视频文件尚未下载，暂不能离线播放；可在桌面端按需下载。')
+      : '';
+  const detail =
+    tf('{0}，已写入 Fullfold。', parts.join(t('，'))) +
+    (degradationNote ? ` ${degradationNote}` : '') +
+    (videoNote ? ` ${videoNote}` : '');
+  const announceText =
+    (degradationNote
+      ? tf('{0}：{1}', task.label, `${parts.join(t('，'))}；${degradationNote}`)
+      : tf('{0}：{1}', task.label, parts.join(t('，')))) +
+    (videoNote ? `；${videoNote}` : '');
   await hooks.announce(captureSuccessNotice(task.label, detail), announceText, true, task.tabId);
   return finish(hooks, task, {
     outcome: 'saved',

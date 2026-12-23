@@ -194,7 +194,7 @@ describe('多站点离线质量：B 站视频与 opus / Unsplash', () => {
     const article = expectArticle(
       await extractMultisite(buildUnsplashPage(), MULTISITE_URLS.unsplash),
     );
-    expect(article.title).toBe('山间清晨的示例照片');
+    expect(article.title).toBe('示例照片标题');
     expect(article.author).toBe('Alice');
     expect(article.authorAvatarUrl).toBe(UNSPLASH_AVATAR);
     expect(article.markdown).toContain('山间清晨的示例照片');
@@ -203,7 +203,12 @@ describe('多站点离线质量：B 站视频与 opus / Unsplash', () => {
     expect(article.inlineImages).toHaveLength(1);
     expect(article.inlineImages[0]).toContain('photo-example-main');
     expect(article.cover).toContain('photo-example-main');
-    expect(Boolean(article.snapshotHtml || article.html)).toBe(false);
+    // 单图页也要生成本地离线快照，且只保留当前主图，不带推荐区与头像。
+    const snapshot = article.snapshotHtml ?? '';
+    expect(snapshot).toContain('<html');
+    expect(snapshot).toContain('示例照片标题');
+    expect(snapshot).toContain('photo-example-main');
+    expectAbsent(snapshot, ['photo-example-related', '相关推荐']);
   });
 });
 

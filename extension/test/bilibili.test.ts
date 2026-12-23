@@ -9,6 +9,7 @@ import {
 import { bilibiliSiteAdapter } from '../src/lib/sites/bilibili';
 import { readMainWorldState } from '../src/lib/sites/mainWorld';
 import { findAdapter } from '../src/lib/sites/registry';
+import { inlineButtonLabel, inlineButtonTextLabel } from '../src/lib/inlineClip';
 
 const VIDEO_URL = 'https://www.bilibili.com/video/BV1xx411c7mD?spm_id_from=333.999';
 const BANGUMI_URL = 'https://www.bilibili.com/bangumi/play/ep123456';
@@ -396,5 +397,71 @@ describe('B 站分 P 地址规范化（审计 #17）', () => {
       expect(result.article.sourceUrl).toBe('https://www.bilibili.com/video/BV1xx411c7mD');
       expect(result.article.videos?.[0]?.pageUrl).toBe('https://www.bilibili.com/video/BV1xx411c7mD');
     }
+  });
+});
+
+describe('B 站视频登记状态与快照封面去重回归', () => {
+  const VIDEO_URL = 'https://www.bilibili.com/video/BV1pgUrztETz/';
+  const VIDEO_STATE = {
+    videoData: {
+      bvid: 'BV1pgUrztETz',
+      title: '根本没有这样的复联😭【复联5平行宇宙】',
+      pic: 'https://i1.hdslb.com/bfs/archive/fca0c3ce.jpg@1280w_720h.webp',
+      desc: '比原片好看系列',
+      pubdate: 1797921862,
+      duration: 158,
+      dimension: { width: 1920, height: 1080, rotate: 0 },
+      owner: { mid: 1, name: '茶咩cc' },
+    },
+  };
+
+  it('视频页只登记元数据与封面：不虚构媒体直链，快照剔除隐藏分享图', () => {
+    document.body.innerHTML = `
+      <div id="app">
+        <img id="wxwork-share-pic" src="//i1.hdslb.com/bfs/archive/fca0c3ce-share.jpg@1280w_720h.webp">
+        <div class="video-info-title"><h1 class="video-title">根本没有这样的复联😭【复联5平行宇宙】</h1></div>
+        <div class="up-name">茶咩cc</div>
+        <div class="desc-info-text">比原片好看系列</div>
+        <div class="video-share-popover">
+          <div class="video-capture">
+            <img class="video-capture-img" src="//i1.hdslb.com/bfs/archive/fca0c3ce-share.jpg@1280w_720h.webp">
+          </div>
+        </div>
+        <div class="video-toolbar-left"><span>12.3万</span></div>
+      </div>`;
+    const result = renderBiliArticle(document, VIDEO_URL, 'video', { video: VIDEO_STATE.videoData });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const article = result.article;
+    expect(article.title).toBe('根本没有这样的复联😭【复联5平行宇宙】');
+    expect(article.author).toBe('茶咩cc');
+    expect(article.published_at).toBe('2026-12-22');
+    expect(article.cover).toBe('https://i1.hdslb.com/bfs/archive/fca0c3ce.jpg');
+    // 登记型视频：只有封面与元数据，正文原位标签无媒体直链。
+    expect(article.videos).toHaveLength(1);
+    expect(article.videos?.[0]).toMatchObject({
+      id: 'v1',
+      pageUrl: VIDEO_URL,
+      platform: 'bilibili',
+      poster: 'https://i1.hdslb.com/bfs/archive/fca0c3ce.jpg',
+      durationMs: 158_000,
+    });
+    expect(article.videos?.[0]?.mediaUrl).toBeUndefined();
+    expect(article.markdown).toContain(
+      '<video data-ff-id="v1" poster="https://i1.hdslb.com/bfs/archive/fca0c3ce.jpg"></video>',
+    );
+    // 隐藏分享图与分享浮层不再进快照，也不再进配图下载清单。
+    const html = article.snapshotHtml ?? '';
+    expect(html).not.toContain('fca0c3ce-share.jpg');
+    expect(html).not.toContain('wxwork-share-pic');
+    expect(html).not.toContain('video-share-popover');
+    expect(article.inlineImages.some((url) => url.includes('fca0c3ce-share.jpg'))).toBe(false);
+  });
+
+  it('B 站页内按钮已保存态文案明确是「已登记」而非已下载视频', () => {
+    expect(inlineButtonLabel('bilibili', 'bili-video', 'saved')).toBe('已登记到 Fullfold');
+    expect(inlineButtonTextLabel('saved', 'bili-action')).toBe('已登记');
+    expect(inlineButtonLabel('unsplash', 'unsplash-photo', 'saved')).toBe('已保存到 Fullfold');
+    expect(inlineButtonTextLabel('saved', 'detail')).toBe('已保存');
   });
 });

@@ -1233,7 +1233,7 @@ async function handleInlineCaptureMessage(
             : site === 'pinterest'
               ? t('已保存 Pinterest 图片')
               : site === 'bilibili'
-                ? t('已保存 B 站视频')
+                ? t('已登记 B 站视频信息')
                 : site === 'wechat'
                   ? t('已保存公众号文章')
                   : t('已保存知乎内容');

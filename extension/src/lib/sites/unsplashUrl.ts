@@ -14,6 +14,13 @@ const COLLECTION_RE = /(?:^|\/)collections(?:\/|$)/i;
 const PHOTO_PATH_RE = /(?:^|\/)(?:photos|premium_photo|premium_photos)\/[^/]+/i;
 const PREMIUM_FLAT_RE = /(?:^|\/)premium_photo(?:s)?[-_][^/]+/i;
 
+/** 照片页里的主作品 token（`photo-<id>-<hash>`），用于跨 URL 变体识别同一张作品。 */
+const PHOTO_TOKEN_RE = /photo-[A-Za-z0-9]+-[A-Za-z0-9]+/;
+
+export function unsplashPhotoToken(url: string): string | null {
+  return url.match(PHOTO_TOKEN_RE)?.[0] ?? null;
+}
+
 export function unsplashPageKind(url: string): UnsplashPageKind | null {
   try {
     const u = new URL(url);

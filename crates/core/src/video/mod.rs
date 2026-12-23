@@ -579,15 +579,19 @@ impl Fullfold {
                 "条目 {id} 不是视频"
             )));
         }
+        let readable_video_file = |path: &std::path::Path| {
+            std::fs::metadata(path)
+                .is_ok_and(|meta| meta.is_file() && meta.len() > 0)
+        };
         let file = videos
             .iter()
             .filter_map(|video| video.file.as_deref())
             .map(|relative| located.dir.join(relative))
-            .find(|path| path.is_file())
+            .find(|path| readable_video_file(path))
             .or_else(|| {
                 // 历史条目可能只有 files/original.mp4 而没有 video_file 指针。
                 let legacy = located.dir.join("files").join("original.mp4");
-                legacy.is_file().then_some(legacy)
+                readable_video_file(&legacy).then_some(legacy)
             });
         let bytes = file.as_ref().and_then(|path| std::fs::metadata(path).ok()).map(|meta| meta.len()).unwrap_or(0);
         Ok(VideoState {
@@ -657,7 +661,11 @@ impl Fullfold {
             format!("files/videos/{}.mp4", target.id)
         };
         let target_path = located.dir.join(&target_rel);
-        if !options.force && target_path.is_file() {
+        // 空文件/0 字节不是已下载视频：继续走下载覆盖，不能当作可播放或已保存。
+        if !options.force
+            && target_path.is_file()
+            && std::fs::metadata(&target_path).is_ok_and(|meta| meta.len() > 0)
+        {
             let bytes = std::fs::metadata(&target_path)
                 .map(|meta| meta.len())
                 .unwrap_or(target.bytes);
