@@ -211,6 +211,43 @@ impl AppView {
             .unwrap_or_else(|| "v0".to_string())
     }
 
+    /// 右键菜单「删除本地视频（仅保留封面）」确认层展示用的槽位与体积摘要：
+    /// 优先取当前阅读器已加载条目（精确槽位与字节），其次已加载选中条目，最后回退摘要。
+    pub(crate) fn local_video_delete_summary(&self, item_id: &str) -> (Option<String>, u64) {
+        if let Some(clip) = self
+            .clip_reader
+            .as_ref()
+            .filter(|c| c.item.as_ref().is_some_and(|i| i.id == item_id))
+            && let Some(item) = clip.item.as_ref()
+        {
+            let dir = clip.dir.as_deref();
+            if let Some((video_id, bytes)) = item.effective_videos().into_iter().find_map(|v| {
+                crate::ui::reader_video::resolve_playable_video_file(
+                    dir,
+                    item,
+                    &v,
+                    clip.video.as_ref(),
+                )
+                .is_some()
+                .then(|| (v.id.clone(), v.bytes))
+            }) {
+                return (Some(video_id), bytes);
+            }
+        }
+        if let Some(item) = self
+            .collection
+            .sel_items
+            .iter()
+            .find(|item| item.id == item_id)
+            && let Some(v) = item.effective_videos().into_iter().find(|v| {
+                v.file.as_deref().is_some_and(|f| !f.trim().is_empty())
+            })
+        {
+            return (Some(v.id), v.bytes);
+        }
+        (None, 0)
+    }
+
     /// 删除指定本地视频本体但完整保留封面、正文与来源链接（释放磁盘空间）。
     pub(crate) fn delete_local_video_keep_poster(
         &mut self,

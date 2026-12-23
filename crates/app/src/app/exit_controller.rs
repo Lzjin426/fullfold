@@ -44,6 +44,8 @@ pub(crate) struct ExitBlockers {
     pub downloads_need_guard: bool,
     pub overlay_flush_pending: bool,
     pub unsaved_drafts: bool,
+    /// 阅读器未提交批注草稿（走「返回保存 / 放弃草稿并退出」确认层）。
+    pub annotation_drafts: bool,
     pub pending_media_ops: bool,
     pub library_switch_in_flight: bool,
 }
@@ -57,9 +59,16 @@ impl ExitBlockers {
             overlay_flush_pending: media.video_overlay_flush_barrier_pending(),
             unsaved_drafts:
                 crate::app::media_notes_switch::media_notes_has_unsaved_drafts(media),
+            annotation_drafts: false,
             pending_media_ops: media.has_pending_ops(),
             library_switch_in_flight: media.library_switch_in_flight,
         }
+    }
+
+    /// 合并阅读器批注草稿总数检查（`AppView::exit_blockers` 统一调用）。
+    pub(crate) fn with_annotation_drafts(mut self, has_drafts: bool) -> Self {
+        self.annotation_drafts = has_drafts;
+        self
     }
 
     pub(crate) fn has_any(self) -> bool {
@@ -67,6 +76,7 @@ impl ExitBlockers {
             || self.downloads_need_guard
             || self.overlay_flush_pending
             || self.unsaved_drafts
+            || self.annotation_drafts
             || self.pending_media_ops
             || self.library_switch_in_flight
     }
@@ -85,6 +95,10 @@ pub(crate) enum ExitDecision {
     BlockedUnsavedDrafts {
         retry_intent: ExitIntent,
     },
+    /// 阅读器未提交批注草稿：等待用户选择「返回保存」或「放弃草稿并退出」。
+    ConfirmDiscardAnnotationDrafts {
+        retry_intent: ExitIntent,
+    },
     BlockedLibrarySwitch {
         retry_intent: ExitIntent,
     },
@@ -101,8 +115,41 @@ pub(crate) enum ExitProgress {
     },
     Complete(PendingExit),
     CancelUnsavedDrafts(PendingExit),
+    ConfirmDiscardAnnotationDrafts(PendingExit),
     CancelLibrarySwitch(PendingExit),
     MediaFailed(PendingExit),
+}
+
+/// 批注草稿退出确认层的按键裁决（默认聚焦「返回保存」，回车不误弃稿）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ExitDraftGuardKeyAction {
+    Ignore,
+    ReturnToSave,
+    ToggleFocus,
+    DiscardAndExit,
+}
+
+pub(crate) fn exit_draft_guard_key_action(
+    key: &str,
+    is_held: bool,
+    has_modifier: bool,
+    confirm_focused: bool,
+) -> ExitDraftGuardKeyAction {
+    if is_held || has_modifier {
+        return ExitDraftGuardKeyAction::Ignore;
+    }
+    match key {
+        "escape" => ExitDraftGuardKeyAction::ReturnToSave,
+        "tab" | "left" | "right" | "shift-tab" => ExitDraftGuardKeyAction::ToggleFocus,
+        "enter" | "return" | "space" => {
+            if confirm_focused {
+                ExitDraftGuardKeyAction::DiscardAndExit
+            } else {
+                ExitDraftGuardKeyAction::ReturnToSave
+            }
+        }
+        _ => ExitDraftGuardKeyAction::Ignore,
+    }
 }
 
 /// 纯状态退出协调器（无 GPUI 窗口依赖，真实路径与隔离回归共用）。
@@ -115,6 +162,10 @@ pub(crate) struct ExitController {
     next_watchdog: u64,
     /// 是否有待回复的系统正常终止请求：每个请求从 Defer 到最终只消费一次。
     platform_reply_pending: bool,
+    /// 批注草稿退出确认层是否打开。
+    draft_guard: bool,
+    /// 确认层危险按钮是否聚焦（默认 false，安全停在「返回保存」）。
+    draft_guard_confirm_focused: bool,
 }
 
 impl ExitController {
@@ -164,6 +215,48 @@ impl ExitController {
         self.gate = None;
         self.watchdog_token = None;
         self.retry_intent = Some(intent);
+        self.draft_guard = false;
+        self.draft_guard_confirm_focused = false;
+    }
+
+    pub(crate) fn draft_guard_open(&self) -> bool {
+        self.draft_guard
+    }
+
+    pub(crate) fn draft_guard_confirm_focused(&self) -> bool {
+        self.draft_guard_confirm_focused
+    }
+
+    pub(crate) fn toggle_draft_guard_confirm_focus(&mut self) {
+        if self.draft_guard {
+            self.draft_guard_confirm_focused = !self.draft_guard_confirm_focused;
+        }
+    }
+
+    pub(crate) fn set_draft_guard_confirm_focus(&mut self, focused: bool) {
+        if self.draft_guard {
+            self.draft_guard_confirm_focused = focused;
+        }
+    }
+
+    /// 「返回保存」：关闭确认层，草稿原样保留，取消退出且不留重试入口。
+    pub(crate) fn cancel_draft_guard(&mut self) -> Option<ExitIntent> {
+        if !self.draft_guard {
+            return None;
+        }
+        self.draft_guard = false;
+        self.draft_guard_confirm_focused = false;
+        self.retry_intent.take()
+    }
+
+    /// 「放弃草稿并退出」：关闭确认层并返回待继续的退出意图（调用方清空草稿后重走统一闸门）。
+    pub(crate) fn take_draft_guard_discard(&mut self) -> Option<ExitIntent> {
+        if !self.draft_guard {
+            return None;
+        }
+        self.draft_guard = false;
+        self.draft_guard_confirm_focused = false;
+        self.retry_intent
     }
 
     pub(crate) fn request(
@@ -228,6 +321,13 @@ impl ExitController {
             }
             return wait_gate(ExitGate::WaitDownloads);
         }
+        if blockers.annotation_drafts {
+            // 未提交批注草稿：弹出安全确认层（返回保存 / 放弃草稿并退出），绝不静默丢弃。
+            self.block_with_retry(intent);
+            self.draft_guard = true;
+            self.draft_guard_confirm_focused = false;
+            return ExitDecision::ConfirmDiscardAnnotationDrafts { retry_intent: intent };
+        }
         if blockers.unsaved_drafts {
             // 未提交草稿绝不擅自保存为正式笔记：取消退出、保留草稿并留下重试入口。
             self.block_with_retry(intent);
@@ -249,6 +349,8 @@ impl ExitController {
         self.gate = None;
         self.watchdog_token = None;
         self.retry_intent = None;
+        self.draft_guard = false;
+        self.draft_guard_confirm_focused = false;
         ExitDecision::AllowNow
     }
 
@@ -257,6 +359,8 @@ impl ExitController {
         self.gate = Some(gate);
         self.retry_intent = None;
         self.watchdog_token = None;
+        self.draft_guard = false;
+        self.draft_guard_confirm_focused = false;
     }
 
     /// 某个等待条件变化后重新评估当前 pending 退出。
@@ -283,6 +387,15 @@ impl ExitController {
         }
         if blockers.downloads_need_guard {
             return self.advance_to_gate(pending, ExitGate::WaitDownloads, false);
+        }
+        if blockers.annotation_drafts {
+            self.pending = None;
+            self.gate = None;
+            self.watchdog_token = None;
+            self.retry_intent = Some(pending.intent);
+            self.draft_guard = true;
+            self.draft_guard_confirm_focused = false;
+            return ExitProgress::ConfirmDiscardAnnotationDrafts(pending);
         }
         if blockers.unsaved_drafts {
             self.pending = None;
@@ -351,6 +464,8 @@ impl ExitController {
         self.gate = None;
         self.watchdog_token = None;
         self.retry_intent = Some(pending.intent);
+        self.draft_guard = false;
+        self.draft_guard_confirm_focused = false;
         Some(pending)
     }
 
@@ -360,6 +475,8 @@ impl ExitController {
         self.gate = None;
         self.watchdog_token = None;
         self.retry_intent = None;
+        self.draft_guard = false;
+        self.draft_guard_confirm_focused = false;
         Some(pending)
     }
 
@@ -373,3 +490,7 @@ impl ExitController {
         self.cancel_with_retry()
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/exit_annotation_draft_tests.rs"]
+mod exit_annotation_draft_tests;

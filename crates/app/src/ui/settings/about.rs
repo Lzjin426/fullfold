@@ -188,13 +188,21 @@ impl AppView {
 
         match &state {
             UpdateState::Idle if dev => {
-                info = info.child(
-                    div()
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(s.text)
-                        .child(crate::i18n::t("开发版不参与更新")),
-                );
+                info = info
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(s.text)
+                            .child(crate::i18n::t("开发版不参与更新")),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .line_height(relative(1.4))
+                            .text_color(s.text2)
+                            .child(crate::i18n::t(crate::edition::DEV_UPDATE_DISABLED)),
+                    );
             }
             UpdateState::Idle => {
                 info = info

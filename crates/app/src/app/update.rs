@@ -2,6 +2,50 @@
 
 use crate::*;
 
+/// 检查更新前闸门分类（纯状态，跨平台单测覆盖；手动点击绝不静默吞掉）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UpdateCheckGate {
+    Proceed,
+    /// 开发版不参与应用内更新。
+    DevDisabled,
+    /// 已在检查 / 下载 / 校验 / 安装中。
+    AlreadyBusy,
+    /// 正在退出（有退出等待会话）。
+    ExitPending,
+    /// 正在安装更新或等待重启。
+    RestartActive,
+}
+
+pub(crate) fn update_check_gate(
+    dev: bool,
+    status_busy: bool,
+    exit_pending: bool,
+    restart_active: bool,
+) -> UpdateCheckGate {
+    if dev {
+        UpdateCheckGate::DevDisabled
+    } else if status_busy {
+        UpdateCheckGate::AlreadyBusy
+    } else if exit_pending {
+        UpdateCheckGate::ExitPending
+    } else if restart_active {
+        UpdateCheckGate::RestartActive
+    } else {
+        UpdateCheckGate::Proceed
+    }
+}
+
+/// 手动检查被闸门拦下时的可见反馈文案；`None` 表示继续发起真实更新检查。
+pub(crate) fn manual_update_check_notice(gate: UpdateCheckGate) -> Option<&'static str> {
+    match gate {
+        UpdateCheckGate::Proceed => None,
+        UpdateCheckGate::DevDisabled => Some(crate::edition::DEV_UPDATE_DISABLED),
+        UpdateCheckGate::AlreadyBusy => Some("正在检查或更新中，请稍候…"),
+        UpdateCheckGate::ExitPending => Some("正在退出，已暂停检查更新"),
+        UpdateCheckGate::RestartActive => Some("正在安装更新，请稍候…"),
+    }
+}
+
 impl AppView {
     /// 启动时静默检查一次新版本（仅在软件内温和提醒，绝不静默下载或安装）：
     /// 开发版永远跳过；性能基准模式 / 10 分钟防抖未到期也跳过。
@@ -44,18 +88,20 @@ impl AppView {
     /// `force_download` 供「重试安装」使用：安装包已被清理时强制重新下载。
     #[cfg(not(target_family = "wasm"))]
     pub fn check_updates(&mut self, manual: bool, force_download: bool, cx: &mut Context<Self>) {
-        // 开发版不参与应用内更新：正式版安装包会覆盖本机开发版，也容易误报「有新版本」。
-        if crate::edition::current().is_dev() {
+        let gate = update_check_gate(
+            crate::edition::current().is_dev(),
+            self.updates.status.is_busy(),
+            self.exit.has_pending(),
+            self.update_restart.is_active(),
+        );
+        if gate != UpdateCheckGate::Proceed {
+            // 自动检查保持安静；用户手动点击（含原生菜单）必须给出可见反馈，绝不静默返回。
             if manual {
-                self.show_notice(crate::edition::DEV_UPDATE_DISABLED.into());
+                if let Some(notice) = manual_update_check_notice(gate) {
+                    self.show_notice(crate::i18n::t(notice).to_string());
+                }
                 cx.notify();
             }
-            return;
-        }
-        if self.updates.status.is_busy()
-            || self.exit.has_pending()
-            || self.update_restart.is_active()
-        {
             return;
         }
         let Some(target) = update::Target::current() else {

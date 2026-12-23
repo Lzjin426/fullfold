@@ -8,6 +8,21 @@ use crate::ui::shared::modal_shell;
 use gpui_kit::prelude::FluentBuilder;
 
 impl AppView {
+    /// 右键菜单 / 阅读器内联菜单直删确认：复用管理弹窗的同一确认层组件，
+    /// 管理弹窗关闭时在窗口根层绘制。
+    pub(crate) fn render_video_release_confirm_overlay(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        if self.storage.video_manager.open {
+            return None;
+        }
+        let confirm = self.storage.video_manager.confirm.clone()?;
+        let p = self.palette;
+        let s = SettingsStyle::dialog(p.is_dark);
+        Some(self.render_video_release_confirm(&s, &p, &confirm, false, cx))
+    }
+
     pub(super) fn render_video_release_confirm(
         &mut self,
         s: &SettingsStyle,
@@ -68,9 +83,9 @@ impl AppView {
                     this.set_hover_target(ok_key, if *hovered { 1. } else { 0. });
                     cx.notify();
                 }))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                     cx.stop_propagation();
-                    this.execute_video_release_confirm(cx);
+                    this.execute_video_release_confirm(window, cx);
                 }));
             confirm_focus_ring(confirm_focused, s, btn)
         } else {

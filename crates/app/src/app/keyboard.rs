@@ -77,6 +77,22 @@ impl AppView {
             return;
         }
 
+        // 0.005 阅读器未提交批注草稿退出确认层：Esc/默认回车=返回保存，Tab 仅在两项间切换。
+        if self.exit.draft_guard_open() {
+            self.handle_exit_draft_guard_key(ev, window, cx);
+            cx.stop_propagation();
+            return;
+        }
+
+        // 0.006 右键/阅读器内联菜单的本地视频删除确认层（与管理弹窗共用确认态）：
+        // Esc 取消不删文件，默认回车聚焦取消，Tab 在取消/确认间切换。
+        if self.storage.video_manager.confirm.is_some() && !self.storage.video_manager.open {
+            if self.handle_video_release_confirm_key(ev, window, cx) {
+                cx.stop_propagation();
+                return;
+            }
+        }
+
         // 0.01 macOS ⌘Q：先于编辑框/弹窗路由，统一同步草稿并异步排空保存（可取消、可重试）。
         if self.handle_app_quit_shortcut(ev, window, cx) {
             return;

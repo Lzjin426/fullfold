@@ -327,12 +327,44 @@ fn render_retry_control(
         .into_any_element()
 }
 
+/// 译文文字样式（`same` 与正文同色，`secondary` 用该主题副文字色）。
+///
+/// 单一真相源：颜色在渲染时从当前 `Palette` 解析，绝不缓存浅色副色跨主题复用。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TranslationTextStyle {
+    Secondary,
+    Same,
+}
+
+impl TranslationTextStyle {
+    pub(crate) fn from_setting(raw: &str) -> Self {
+        if raw == "same" {
+            Self::Same
+        } else {
+            Self::Secondary
+        }
+    }
+
+    pub(crate) fn resolve(self, palette: &Palette) -> Hsla {
+        match self {
+            Self::Secondary => palette.text_secondary,
+            Self::Same => palette.text,
+        }
+    }
+}
+
+/// 从主题调色板解析译文文字色（深色画布用深色 `text_secondary` `#A6A6AD`，
+/// 浅色用浅色 `text_secondary` `#4E4E55`，均不裸写色值）。
+pub(crate) fn translation_text_color(palette: &Palette, style: TranslationTextStyle) -> Hsla {
+    style.resolve(palette)
+}
+
 /// 正文译文块插件（按当前主题/字号渲染副色译文）。
 pub(crate) struct ReaderTranslationPlugin {
     weak: WeakEntity<AppView>,
     body_px: f32,
     line_height: f32,
-    text_color: Hsla,
+    text_style: TranslationTextStyle,
 }
 
 impl ReaderTranslationPlugin {
@@ -340,13 +372,13 @@ impl ReaderTranslationPlugin {
         weak: WeakEntity<AppView>,
         body_px: f32,
         line_height: f32,
-        text_color: Hsla,
+        text_style: TranslationTextStyle,
     ) -> Self {
         Self {
             weak,
             body_px,
             line_height,
-            text_color,
+            text_style,
         }
     }
 }
@@ -383,7 +415,14 @@ impl MarkdownPlugin for ReaderTranslationPlugin {
         };
         let body_px = self.body_px;
         let line_height = self.line_height;
-        let text_color = self.text_color;
+        // 每帧从当前 AppView.palette 解析译文色：主题切换后无需重建 TextView 扩展，
+        // 深色画布绝不沿用浅色副色 `#4E4E55`。
+        let palette = self
+            .weak
+            .upgrade()
+            .map(|entity| entity.read(cx).palette)
+            .unwrap_or_else(Palette::light);
+        let text_color = translation_text_color(&palette, self.text_style);
         if data.failed {
             let label = crate::i18n::t("翻译失败 · 重试");
             return div()
@@ -394,16 +433,11 @@ impl MarkdownPlugin for ReaderTranslationPlugin {
                     data.block_id.clone(),
                     self.weak.clone(),
                     label,
-                    cx.theme().muted_foreground,
+                    palette.text_secondary,
                     (body_px * 0.86).clamp(11., 14.),
                 ))
                 .into_any_element();
         }
-        let palette = self
-            .weak
-            .upgrade()
-            .map(|entity| entity.read(cx).palette)
-            .unwrap_or_else(Palette::light);
         let link_color = cx.theme().link;
         let font_px = (body_px * 0.96).max(12.);
         let markdown = sanitized_translation_markdown(&data.text);
@@ -608,3 +642,7 @@ mod tests {
         assert!(body.contains("app.translation_retry_block(block_id, cx)"));
     }
 }
+
+#[cfg(test)]
+#[path = "../../../tests/unit/translation_contrast_tests.rs"]
+mod translation_contrast_tests;

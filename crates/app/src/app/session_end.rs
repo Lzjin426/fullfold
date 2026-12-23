@@ -12,9 +12,11 @@ impl AppView {
             return true;
         }
         self.sync_media_note_editor_text(cx);
+        self.sync_active_annotation_draft(cx);
         // 页内浮层正在编辑时先请求冲刷；系统结束会话不等待异步回包，仍会因屏障而阻止退出。
         let _ = self.ensure_video_overlay_flush_started(cx);
-        let blockers = ExitBlockers::from_states(&self.video, &self.media_notes);
+        let blockers = ExitBlockers::from_states(&self.video, &self.media_notes)
+            .with_annotation_drafts(self.annotation_drafts.has_drafts());
         if !blockers.has_any() {
             #[cfg(not(target_family = "wasm"))]
             crate::crash_report::end_session(&crate::logging::log_dir());

@@ -104,7 +104,7 @@ fn video_manager_modal_reuses_shell_and_defaults_confirm_to_cancel() {
     let state = include_str!("../../src/state/video_manager.rs");
     for needle in [
         "受保护 · 不可释放",
-        "仅删除本地离线视频文件，保留网页剪藏正文与原链接，随时可重新下载",
+        "仅删除本地离线视频文件，保留封面、网页剪藏正文与原链接，随时可重新下载",
         "release_pending()",
         "removal_visual",
         "modal_shell::frame()",

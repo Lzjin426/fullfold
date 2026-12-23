@@ -30,6 +30,31 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use web_time::Instant;
 
+/// 列表视图列宽与间距（行与列头共用的单一真相源）。
+pub(crate) const LIST_DATE_W: f32 = 116.0;
+pub(crate) const LIST_DIMS_W: f32 = 104.0;
+pub(crate) const LIST_SIZE_W: f32 = 76.0;
+pub(crate) const LIST_THUMB_W: f32 = 34.0;
+pub(crate) const LIST_PAD_X: f32 = 10.0;
+pub(crate) const LIST_COL_GAP: f32 = 12.0;
+/// 列表列头高度（轻量一行，不参与虚拟列表行高）。
+pub(crate) const LIST_HEADER_H: f32 = 28.0;
+
+/// 列表列头定义（顺序与数据行列严格一致）：`(label, width)`，`None` 为占满剩余宽度的名称列。
+pub(crate) fn list_columns() -> [(&'static str, Option<f32>); 4] {
+    [
+        (crate::i18n::t("名称"), None),
+        (crate::i18n::t("尺寸"), Some(LIST_DIMS_W)),
+        (crate::i18n::t("大小"), Some(LIST_SIZE_W)),
+        (crate::i18n::t("日期"), Some(LIST_DATE_W)),
+    ]
+}
+
+/// 列表列头显示条件：仅图库列表视图且有数据时渲染（空列表不渲染列头）。
+pub(crate) fn list_header_visible(item_count: usize, mode: ViewMode, space: AppSpace) -> bool {
+    item_count > 0 && mode == ViewMode::List && space == AppSpace::Gallery
+}
+
 /// 主色快捷色带：9 段柔和彩色 + 白 / 灰 / 黑 3 段中性色。
 ///
 /// 色值刻意避开荧光感（比 Tailwind 500 更柔），连续拼接后仍耐看；

@@ -40,7 +40,15 @@ impl AppView {
         for row_ix in range {
             match mode {
                 ViewMode::List => {
-                    if row_ix == 0 || row_ix + 1 >= total_rows {
+                    if row_ix == 0 {
+                        if list_header_visible(self.collection.items.len(), mode, self.space) {
+                            out.push(self.list_header().into_any_element());
+                        } else {
+                            out.push(div().size_full().into_any_element());
+                        }
+                        continue;
+                    }
+                    if row_ix + 1 >= total_rows {
                         out.push(div().size_full().into_any_element());
                         continue;
                     }

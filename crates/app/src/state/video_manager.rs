@@ -59,6 +59,14 @@ impl VideoManagerSort {
     }
 }
 
+/// 直接入口（右键菜单 / 阅读器内联菜单「删除本地视频（仅保留封面）」）的确认目标。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DirectVideoReleaseConfirm {
+    pub item_id: String,
+    /// 指定视频槽位；`None` 沿用条目首条已下载视频。
+    pub video_id: Option<String>,
+}
+
 /// 释放前的二次确认层（默认聚焦取消，回车不误删；确认所示数量/体积与执行集合一致）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct VideoReleaseConfirm {
@@ -74,6 +82,8 @@ pub(crate) struct VideoReleaseConfirm {
     pub confirm_focused: bool,
     pub busy: bool,
     pub error: Option<String>,
+    /// 直接入口目标；`None` 表示来自「离线视频管理」弹窗（按报告集合释放）。
+    pub direct: Option<DirectVideoReleaseConfirm>,
 }
 
 impl VideoReleaseConfirm {
@@ -426,6 +436,43 @@ pub(crate) fn batch_release_label(count: usize, bytes: u64) -> String {
     )
 }
 
+/// 构造右键菜单 / 阅读器内联菜单「删除本地视频」共用的确认态（默认聚焦取消）。
+pub(crate) fn direct_video_delete_confirm(
+    stamp: String,
+    item_id: String,
+    video_id: Option<String>,
+    bytes: u64,
+    single_title: Option<String>,
+) -> VideoReleaseConfirm {
+    VideoReleaseConfirm {
+        stamp,
+        request_id: 0,
+        targets: vec![VideoReleaseTarget {
+            item_id: item_id.clone(),
+            video_id: video_id.clone().unwrap_or_default(),
+        }],
+        bytes,
+        single_title,
+        confirm_focused: false,
+        busy: false,
+        error: None,
+        direct: Some(DirectVideoReleaseConfirm { item_id, video_id }),
+    }
+}
+
+/// 直接入口（右键 / 内联菜单）确认后的唯一执行回调：只有确认态带 `direct` 时才调用删除。
+/// 返回 `true` 表示已执行删除，`false` 表示该确认并非直接入口（不应删文件）。
+pub(crate) fn execute_direct_video_delete(
+    confirm: &VideoReleaseConfirm,
+    delete: impl FnOnce(String, Option<String>),
+) -> bool {
+    let Some(direct) = confirm.direct.as_ref() else {
+        return false;
+    };
+    delete(direct.item_id.clone(), direct.video_id.clone());
+    true
+}
+
 /// 单条/批量释放确认层标题。
 pub(crate) fn release_confirm_title(count: usize) -> String {
     if count == 1 {
@@ -441,7 +488,7 @@ pub(crate) fn release_confirm_title(count: usize) -> String {
 /// 单条/批量释放确认层正文：明确数量、体积与保留范围。
 pub(crate) fn release_confirm_body(count: usize, bytes: u64) -> String {
     crate::i18n::tf(
-        "将释放 {count} 个视频 · 省出 {bytes}。仅删除本地离线视频文件，保留网页剪藏正文与原链接，随时可重新下载。",
+        "将释放 {count} 个视频 · 省出 {bytes}。仅删除本地离线视频文件，保留封面、网页剪藏正文与原链接，随时可重新下载。",
         &[
             ("count", count.to_string()),
             ("bytes", crate::video_intake::bytes_label(bytes)),

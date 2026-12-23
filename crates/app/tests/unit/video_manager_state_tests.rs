@@ -71,6 +71,7 @@ fn confirm() -> VideoReleaseConfirm {
         confirm_focused: false,
         busy: false,
         error: None,
+        direct: None,
     }
 }
 
@@ -390,4 +391,105 @@ fn state_close_clears_confirm_and_selection_but_keeps_pending_request() {
     assert!(state.confirm.is_none());
     assert!(state.selected.is_empty());
     assert_eq!(state.pending_request_id, Some(7));
+}
+
+#[::core::prelude::v1::test]
+fn direct_video_delete_confirm_opens_without_deleting_until_confirmed() {
+    use std::cell::Cell;
+
+    // 右键菜单与内联菜单共用的直删确认态：默认聚焦取消，明确展示体积与标题。
+    let confirm = direct_video_delete_confirm(
+        "lib|root".to_string(),
+        "clip_a".to_string(),
+        Some("v1".to_string()),
+        240_857_907,
+        Some("示例视频".to_string()),
+    );
+    assert!(!confirm.confirm_focused, "默认聚焦取消");
+    assert!(confirm.can_confirm());
+    assert_eq!(confirm.bytes, 240_857_907);
+    assert_eq!(confirm.targets.len(), 1);
+    assert_eq!(
+        confirm.direct,
+        Some(DirectVideoReleaseConfirm {
+            item_id: "clip_a".to_string(),
+            video_id: Some("v1".to_string()),
+        })
+    );
+
+    // 取消 / Esc / 默认回车：都不触发删除（只关闭确认层）。
+    assert_eq!(
+        video_manager_confirm_key_action("escape", false, false, &confirm),
+        VideoManagerConfirmKeyAction::Cancel
+    );
+    assert_eq!(
+        video_manager_confirm_key_action("enter", false, false, &confirm),
+        VideoManagerConfirmKeyAction::Cancel
+    );
+    assert_eq!(
+        video_manager_confirm_key_action("space", false, false, &confirm),
+        VideoManagerConfirmKeyAction::Cancel
+    );
+    let calls = Cell::new(0usize);
+    assert!(execute_direct_video_delete(&confirm, |_, _| {
+        calls.set(calls.get() + 1);
+    }));
+    assert_eq!(calls.get(), 1, "确认后的直接执行走同一删除回调");
+
+    // 管理弹窗来源的确认（无 direct）绝不误走直删回调。
+    let manager = confirm_without_direct();
+    let mut manager_calls = 0usize;
+    assert!(!execute_direct_video_delete(&manager, |_, _| {
+        manager_calls += 1;
+    }));
+    assert_eq!(manager_calls, 0);
+
+    // 只有焦点切到危险按钮后的确认才真正执行删除，并原样传回同一回调参数。
+    let mut focused = confirm.clone();
+    focused.confirm_focused = true;
+    assert_eq!(
+        video_manager_confirm_key_action("enter", false, false, &focused),
+        VideoManagerConfirmKeyAction::Confirm
+    );
+    let mut captured: Option<(String, Option<String>)> = None;
+    assert!(execute_direct_video_delete(&focused, |item_id, video_id| {
+        captured = Some((item_id, video_id));
+    }));
+    assert_eq!(
+        captured,
+        Some(("clip_a".to_string(), Some("v1".to_string())))
+    );
+}
+
+fn confirm_without_direct() -> VideoReleaseConfirm {
+    let mut c = confirm();
+    c.direct = None;
+    c
+}
+
+#[::core::prelude::v1::test]
+fn context_and_inline_menus_route_trim_to_confirm_not_direct_delete() {
+    fn read(rel: &str) -> String {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join(rel);
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+    }
+    let menu_items = read("ui/overlay/menu_items.rs");
+    let inline_menu = read("ui/overlay/inline_video_menu.rs");
+    for (name, src) in [("menu_items", &menu_items), ("inline_video_menu", &inline_menu)] {
+        assert!(
+            src.contains("open_direct_video_delete_confirm("),
+            "{name} 必须走共享确认态"
+        );
+        assert!(
+            !src.contains("delete_local_video_keep_poster("),
+            "{name} 不得一点即删，必须经确认层"
+        );
+    }
+    let video_manager = read("app/video_manager.rs");
+    assert!(video_manager.contains("execute_direct_video_delete("));
+    assert!(video_manager.contains("self.delete_local_video_keep_poster(item_id, video_id, cx);"));
+    // 右键与内联菜单原始入口都仍保留「删除本地视频（仅保留封面）」语义。
+    assert!(menu_items.contains("删除本地视频（仅保留封面）"));
 }

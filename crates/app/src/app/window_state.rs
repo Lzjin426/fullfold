@@ -20,6 +20,7 @@ impl AppView {
             }
             crate::app::exit_guard::ExitOutcome::Waiting
             | crate::app::exit_guard::ExitOutcome::BlockedUnsavedDrafts
+            | crate::app::exit_guard::ExitOutcome::ConfirmDiscardAnnotationDrafts
             | crate::app::exit_guard::ExitOutcome::BlockedLibrarySwitch => false,
         }
     }

@@ -64,6 +64,23 @@ impl AnnotationDraftStore {
             .is_some()
     }
 
+    /// 是否存在未提交批注草稿（含「清空已保存批注但尚未提交」的空串草稿）。
+    pub(crate) fn has_drafts(&self) -> bool {
+        !self.entries.is_empty()
+    }
+
+    /// 未提交批注草稿条数（退出确认层展示真实数量）。
+    pub(crate) fn draft_count(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// 用户明确选择「放弃草稿并退出」：清空全部未提交批注草稿，返回清掉的条数。
+    pub(crate) fn clear_all(&mut self) -> usize {
+        let count = self.entries.len();
+        self.entries.clear();
+        count
+    }
+
     /// 解析某条标注的当前生效文本：`(文本, 是否为未提交草稿)`。
     pub(crate) fn resolve_with_live<'a>(
         &'a self,
@@ -374,6 +391,14 @@ impl AppView {
             return;
         };
         self.stash_annotation_draft_for(&hl_id, text, cx);
+    }
+
+    /// 退出/关窗闸门前把当前活跃编辑框内容同步进草稿表（不关闭编辑框，取消退出仍可继续输入）。
+    pub(crate) fn sync_active_annotation_draft(&mut self, cx: &mut Context<Self>) {
+        let Some((hl_id, text)) = self.active_editing_note_snapshot(cx) else {
+            return;
+        };
+        self.update_annotation_draft_live(&hl_id, text, cx);
     }
 
     /// 清除当前库指定文章下某条标注的未提交草稿。
