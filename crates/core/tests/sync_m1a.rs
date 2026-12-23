@@ -8,7 +8,7 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use fullfold_core::net::direct_agent_with_timeouts;
 use fullfold_core::sync::{
@@ -320,11 +320,21 @@ impl Stub {
             thread::spawn(move || {
                 while !stop.load(Ordering::SeqCst) {
                     match listener.accept() {
-                        Ok((stream, _)) => handle_connection(stream, &state),
+                        Ok((stream, _)) => {
+                            // 每连接独立线程：单个慢/半开连接不能卡住后续请求，
+                            // 并发请求下也不会互相串行阻塞。
+                            let state = state.clone();
+                            thread::spawn(move || handle_connection(stream, &state));
+                        }
                         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                             thread::sleep(Duration::from_millis(2));
                         }
-                        Err(_) => break,
+                        Err(error) if is_transient_accept_error(&error) => {
+                            // Windows 并发负载下可能返回连接被重置/中止等瞬时错误，
+                            // 短退避继续监听而不是让 stub 线程静默退出。
+                            thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(_) => thread::sleep(Duration::from_millis(10)),
                     }
                 }
             })
@@ -406,7 +416,63 @@ fn xml_error(code: &str) -> Vec<u8> {
     .into_bytes()
 }
 
+fn is_transient_accept_error(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::Interrupted
+            | std::io::ErrorKind::ConnectionAborted
+            | std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::ConnectionRefused
+            | std::io::ErrorKind::TimedOut
+            | std::io::ErrorKind::WouldBlock
+    )
+}
+
+/// 读取一段数据；兼容阻塞流上偶发的非致命错误（`Interrupted`/`WouldBlock`）。
+/// 返回 `Ok(0)` 表示对端关闭，返回 `Err(())` 表示阻塞超时或连接失败。
+fn read_chunk(stream: &mut TcpStream, temp: &mut [u8]) -> Result<usize, ()> {
+    let started = Instant::now();
+    loop {
+        match stream.read(temp) {
+            Ok(read) => return Ok(read),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                // Windows 上 accept 出的套接字可能继承监听套接字的非阻塞属性；
+                // handle_connection 里已切回阻塞，这里再兜底等待可读，并用本地
+                // 截止时间兜住 `SO_RCVTIMEO` 返回的 WouldBlock。
+                if started.elapsed() >= Duration::from_secs(5) {
+                    return Err(());
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+            Err(_) => return Err(()),
+        }
+    }
+}
+
+fn write_all_best_effort(stream: &mut TcpStream, data: &[u8]) {
+    let started = Instant::now();
+    let mut written = 0;
+    while written < data.len() {
+        match stream.write(&data[written..]) {
+            Ok(0) => return,
+            Ok(count) => written += count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                if started.elapsed() >= Duration::from_secs(5) {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+            Err(_) => return,
+        }
+    }
+}
+
 fn handle_connection(mut stream: TcpStream, state: &Arc<Mutex<StubState>>) {
+    // Windows 的 accept 会继承监听套接字的非阻塞模式，这里显式恢复阻塞读，
+    // 否则请求字节尚未到齐时首读会直接 WouldBlock 并提前关闭连接。
+    let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
     let mut buffer = Vec::new();
@@ -415,8 +481,8 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<Mutex<StubState>>) {
         if let Some(pos) = find_subslice(&buffer, b"\r\n\r\n") {
             break pos;
         }
-        match stream.read(&mut temp) {
-            Ok(0) | Err(_) => return,
+        match read_chunk(&mut stream, &mut temp) {
+            Ok(0) | Err(()) => return,
             Ok(read) => buffer.extend_from_slice(&temp[..read]),
         }
     };
@@ -440,8 +506,8 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<Mutex<StubState>>) {
         .unwrap_or(0);
     let mut body = buffer[header_end + 4..].to_vec();
     while body.len() < content_length {
-        match stream.read(&mut temp) {
-            Ok(0) | Err(_) => break,
+        match read_chunk(&mut stream, &mut temp) {
+            Ok(0) | Err(()) => break,
             Ok(read) => body.extend_from_slice(&temp[..read]),
         }
     }
@@ -478,8 +544,8 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<Mutex<StubState>>) {
         out.push_str(&format!("{name}: {value}\r\n"));
     }
     out.push_str("\r\n");
-    let _ = stream.write_all(out.as_bytes());
-    let _ = stream.write_all(&response_body);
+    write_all_best_effort(&mut stream, out.as_bytes());
+    write_all_best_effort(&mut stream, &response_body);
     let _ = stream.flush();
 }
 
@@ -852,14 +918,31 @@ fn sync_s3_error_classification_and_integrity() {
         RemoteErrorKind::Protocol(_)
     ));
 
-    // 连接被直接关闭 → Network
+    // 连接被直接关闭 → Network（accept 循环同样兼容 Windows 瞬时错误与继承非阻塞属性）
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
     let addr = listener.local_addr().unwrap();
-    let join = thread::spawn(move || {
-        if let Ok((stream, _)) = listener.accept() {
-            drop(stream);
-        }
-    });
+    let stop = Arc::new(AtomicBool::new(false));
+    let join = {
+        let stop = stop.clone();
+        thread::spawn(move || {
+            while !stop.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        drop(stream);
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(2));
+                    }
+                    Err(error) if is_transient_accept_error(&error) => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => thread::sleep(Duration::from_millis(10)),
+                }
+            }
+        })
+    };
     let dead = S3Remote::with_agent(
         S3Config::new(
             format!("http://{addr}"),
@@ -873,6 +956,7 @@ fn sync_s3_error_classification_and_integrity() {
     let err = dead.test_connection().unwrap_err();
     assert_eq!(err.kind, RemoteErrorKind::Network);
     assert_eq!(err.human_message(), "网络不通，请检查 Endpoint 地址。");
+    stop.store(true, Ordering::SeqCst);
     let _ = join.join();
 }
 
