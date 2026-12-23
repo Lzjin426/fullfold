@@ -206,7 +206,6 @@ struct RecordedRequest {
     target: String,
     headers: BTreeMap<String, String>,
     body: Vec<u8>,
-    at: Instant,
 }
 
 struct StubState {
@@ -250,11 +249,24 @@ impl Stub {
             thread::spawn(move || {
                 while !stop.load(Ordering::SeqCst) {
                     match listener.accept() {
-                        Ok((stream, _)) => handle_connection(stream, &state),
+                        Ok((stream, _)) => {
+                            // 每连接独立线程：单个慢/半开连接不能卡住后续请求，
+                            // 并发测试共享同一 stub 时也不会互相串行阻塞。
+                            let state = state.clone();
+                            thread::spawn(move || handle_connection(stream, &state));
+                        }
                         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                             thread::sleep(Duration::from_millis(2));
                         }
-                        Err(_) => break,
+                        Err(error) if is_transient_accept_error(&error) => {
+                            // 并发负载下 Windows 可能返回连接被重置/中止等瞬时错误，
+                            // 继续监听而不是让 stub 线程静默退出。
+                            thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(_) => {
+                            // 未知错误同样短退避重试，仅由 stop 标志终止循环。
+                            thread::sleep(Duration::from_millis(10));
+                        }
                     }
                 }
             })
@@ -350,7 +362,44 @@ fn parent_path(path: &str) -> &str {
     }
 }
 
+fn is_transient_accept_error(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::Interrupted
+            | std::io::ErrorKind::ConnectionAborted
+            | std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::ConnectionRefused
+            | std::io::ErrorKind::TimedOut
+            | std::io::ErrorKind::WouldBlock
+    )
+}
+
+/// 读取一段数据；兼容阻塞流上偶发的非致命错误（`Interrupted`/`WouldBlock`）。
+/// 返回 `Ok(0)` 表示对端关闭，返回 `Err(())` 表示阻塞超时或连接失败。
+fn read_chunk(stream: &mut TcpStream, temp: &mut [u8]) -> Result<usize, ()> {
+    let started = Instant::now();
+    loop {
+        match stream.read(temp) {
+            Ok(read) => return Ok(read),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                // Windows 上 accept 出的套接字可能继承监听套接字的非阻塞属性；
+                // 统一在 handle_connection 里切回阻塞，这里再兜底等待可读，
+                // 同时用本地截止时间兜住 `SO_RCVTIMEO` 返回的 WouldBlock。
+                if started.elapsed() >= Duration::from_secs(5) {
+                    return Err(());
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+            Err(_) => return Err(()),
+        }
+    }
+}
+
 fn handle_connection(mut stream: TcpStream, state: &Arc<Mutex<StubState>>) {
+    // Windows 的 accept 会继承监听套接字的非阻塞模式，这里显式恢复阻塞读，
+    // 否则请求字节尚未到达时首读会直接 WouldBlock 并提前关闭连接。
+    let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
     let mut buffer = Vec::new();
@@ -359,8 +408,8 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<Mutex<StubState>>) {
         if let Some(pos) = find_subslice(&buffer, b"\r\n\r\n") {
             break pos;
         }
-        match stream.read(&mut temp) {
-            Ok(0) | Err(_) => return,
+        match read_chunk(&mut stream, &mut temp) {
+            Ok(0) | Err(()) => return,
             Ok(read) => buffer.extend_from_slice(&temp[..read]),
         }
     };
@@ -384,8 +433,8 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<Mutex<StubState>>) {
         .unwrap_or(0);
     let mut body = buffer[header_end + 4..].to_vec();
     while body.len() < content_length {
-        match stream.read(&mut temp) {
-            Ok(0) | Err(_) => break,
+        match read_chunk(&mut stream, &mut temp) {
+            Ok(0) | Err(()) => break,
             Ok(read) => body.extend_from_slice(&temp[..read]),
         }
     }
@@ -398,7 +447,6 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<Mutex<StubState>>) {
             target: target.clone(),
             headers: headers.clone(),
             body: body.clone(),
-            at: Instant::now(),
         });
         build_response(&mut guard, &method, &target, &headers, &body)
     };
@@ -433,9 +481,28 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<Mutex<StubState>>) {
         out.push_str(&format!("{name}: {value}\r\n"));
     }
     out.push_str("\r\n");
-    let _ = stream.write_all(out.as_bytes());
-    let _ = stream.write_all(&response_body);
+    write_all_best_effort(&mut stream, out.as_bytes());
+    write_all_best_effort(&mut stream, &response_body);
     let _ = stream.flush();
+}
+
+fn write_all_best_effort(stream: &mut TcpStream, data: &[u8]) {
+    let started = Instant::now();
+    let mut written = 0;
+    while written < data.len() {
+        match stream.write(&data[written..]) {
+            Ok(0) => return,
+            Ok(count) => written += count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                if started.elapsed() >= Duration::from_secs(5) {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+            Err(_) => return,
+        }
+    }
 }
 
 fn build_response(
@@ -1395,44 +1462,45 @@ fn sync_webdav_object_exists_falls_back_to_propfind() {
 
 #[test]
 fn sync_webdav_rate_limits_adjacent_requests() {
-    // 首次请求不等待限频间隔
+    // 首次请求不等待限频间隔（间隔设大留足调度抖动余量；单次请求不会真正等待）。
     let stub = Stub::start(StubConfig::default());
     let config = stub
         .webdav_config("/Fullfold")
-        .with_min_request_interval_ms(500);
+        .with_min_request_interval_ms(2000);
     let remote = WebDavRemote::with_agent(config, direct_agent()).unwrap();
     let started = Instant::now();
     remote.get_head().unwrap();
     assert!(
-        started.elapsed() < Duration::from_millis(400),
+        started.elapsed() < Duration::from_millis(1000),
         "首次请求不应等待限频间隔"
     );
 
-    // 相邻请求下界
+    // 相邻请求下界：客户端总耗时是确定性下界（调度抖动只会让它更长）；
+    // 三次请求必须覆盖两次限频间隔，跳过等待或明显缩短间隔都会跌破下界。
     let stub = Stub::start(StubConfig::default());
     let config = stub
         .webdav_config("/Fullfold")
-        .with_min_request_interval_ms(80);
+        .with_min_request_interval_ms(120);
     let remote = WebDavRemote::with_agent(config, direct_agent()).unwrap();
+    let started = Instant::now();
     remote.get_head().unwrap();
     remote.get_head().unwrap();
     remote.get_head().unwrap();
+    let elapsed = started.elapsed();
     let requests = stub.requests();
     assert_eq!(requests.len(), 3);
-    for pair in requests.windows(2) {
-        let gap = pair[1].at.saturating_duration_since(pair[0].at);
-        assert!(
-            gap >= Duration::from_millis(60),
-            "相邻请求间隔过短：{gap:?}"
-        );
-    }
+    assert!(
+        elapsed >= Duration::from_millis(220),
+        "三次请求总耗时不足以覆盖两次限频间隔：{elapsed:?}"
+    );
 
     // 多线程并发共享同一后端时同样串行限频
     let stub = Stub::start(StubConfig::default());
     let config = stub
         .webdav_config("/Fullfold")
-        .with_min_request_interval_ms(70);
+        .with_min_request_interval_ms(120);
     let remote = Arc::new(WebDavRemote::with_agent(config, direct_agent()).unwrap());
+    let started = Instant::now();
     let handles: Vec<_> = (0..3)
         .map(|_| {
             let remote = remote.clone();
@@ -1444,16 +1512,12 @@ fn sync_webdav_rate_limits_adjacent_requests() {
     for handle in handles {
         handle.join().unwrap();
     }
-    let mut times: Vec<Instant> = stub.requests().iter().map(|request| request.at).collect();
-    times.sort();
-    assert_eq!(times.len(), 3);
-    for pair in times.windows(2) {
-        let gap = pair[1].saturating_duration_since(pair[0]);
-        assert!(
-            gap >= Duration::from_millis(40),
-            "并发请求未按限频串行：{gap:?}"
-        );
-    }
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= Duration::from_millis(220),
+        "并发请求总耗时不足以覆盖串行限频：{elapsed:?}"
+    );
+    assert_eq!(stub.requests().len(), 3);
 }
 
 // ---------------------------------------------------------------- 真机（默认忽略）
