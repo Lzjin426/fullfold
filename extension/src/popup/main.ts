@@ -160,8 +160,10 @@ interface State {
   dragSaveEnabled: boolean;
   /** 页内一键按钮总开关 + 三站分站开关（默认全开）。 */
   inlineSettings: InlineSettings;
-  /** 右上角齿轮收纳抽屉是否展开（默认收起）。 */
+  /** 右上角齿轮是否切入设置子视图（整页隐藏主面板，返回时恢复）。 */
   drawerOpen: boolean;
+  /** 进入设置子视图前主面板滚动位置，返回时还原。 */
+  mainScrollTop: number;
   /** 断开连接二次确认层是否可见。 */
   disconnectConfirmOpen: boolean;
   /** 轻量读取到的当前页真实预览信息（可能尚未就绪或为空）。 */
@@ -209,6 +211,7 @@ const state: State = {
   dragSaveEnabled: true,
   inlineSettings: inlineSettingsFrom({}),
   drawerOpen: false,
+  mainScrollTop: 0,
   disconnectConfirmOpen: false,
   preview: null,
   pick: {
@@ -248,10 +251,13 @@ const els = {
   pairCodeWrap: el<HTMLDivElement>('pair-code-wrap'),
   pairCode: el<HTMLInputElement>('pair-code'),
   pairBtn: el<HTMLButtonElement>('pair-btn'),
+  extBody: el<HTMLDivElement>('ext-body'),
   mainContent: el<HTMLDivElement>('main-content'),
   articlePane: el<HTMLElement>('article-pane'),
   commandList: el<HTMLDivElement>('command-list'),
-  settingsDrawer: el<HTMLDivElement>('settings-drawer'),
+  settingsDrawer: el<HTMLElement>('settings-drawer'),
+  settingsScroll: el<HTMLDivElement>('settings-scroll'),
+  settingsBackBtn: el<HTMLButtonElement>('settings-back-btn'),
   sitePanel: el<HTMLElement>('site-panel'),
   siteProgress: el<HTMLDivElement>('site-progress'),
   siteProgressFill: el<HTMLDivElement>('site-progress-fill'),
@@ -832,10 +838,14 @@ function renderLayout(): void {
   if (state.pick.expanded && !canPick()) state.pick.expanded = false;
   document.body.classList.toggle('unsupported-page', state.conn === 'unsupported');
   if (pairMode || !state.token) state.disconnectConfirmOpen = false;
+  // 未配对 / 不支持页面不能停留在设置子视图，强制退回主面板。
+  const settingsOpen = state.drawerOpen && showMain && !pairMode;
+  if (!settingsOpen) state.drawerOpen = false;
   document.body.classList.toggle('pair-mode', pairMode);
   document.body.classList.toggle('error-mode', errorMode);
-  els.mainContent.classList.toggle('hidden', !showMain);
-  els.bottomBar.classList.toggle('hidden', !showMain);
+  document.body.classList.toggle('settings-mode', settingsOpen);
+  els.mainContent.classList.toggle('hidden', !showMain || settingsOpen);
+  els.bottomBar.classList.toggle('hidden', !showMain || settingsOpen);
   els.pairPanel.classList.toggle('hidden', !pairMode);
   els.articleView.classList.toggle('hidden', pairMode);
   els.fieldsGroup.classList.toggle('hidden', pairMode || errorMode);
@@ -846,9 +856,28 @@ function renderLayout(): void {
   els.dragSaveRow.classList.toggle('hidden', pairMode || errorMode);
   // 连接出错只保留顶部一处错误提示，库名旁不再重复状态；主按钮即为「重新检测」。
   els.recheckBtn.classList.toggle('hidden', errorMode);
-  els.settingsDrawer.classList.toggle('hidden', pairMode || !state.drawerOpen);
-  els.settingsToggle.setAttribute('aria-expanded', String(state.drawerOpen && !pairMode));
-  els.settingsToggle.classList.toggle('active', state.drawerOpen && !pairMode);
+  els.settingsDrawer.classList.toggle('hidden', !settingsOpen);
+  els.settingsToggle.setAttribute('aria-expanded', String(settingsOpen));
+  els.settingsToggle.classList.toggle('active', settingsOpen);
+}
+
+/** 整页切入设置子视图：记住主面板滚动位置，隐藏主面板与底栏。 */
+function openSettings(): void {
+  if (state.conn === 'unpaired' || state.conn === 'unsupported' || state.drawerOpen) return;
+  state.mainScrollTop = els.extBody.scrollTop;
+  state.drawerOpen = true;
+  els.settingsScroll.scrollTop = 0;
+  renderLayout();
+  els.settingsBackBtn.focus({ preventScroll: true });
+}
+
+/** 返回主面板：恢复进入设置前的滚动位置，焦点回到齿轮入口。 */
+function closeSettings(): void {
+  if (!state.drawerOpen) return;
+  state.drawerOpen = false;
+  renderLayout();
+  els.extBody.scrollTop = state.mainScrollTop;
+  els.settingsToggle.focus({ preventScroll: true });
 }
 
 function pairCtaLabel(): string {
@@ -2322,6 +2351,11 @@ function onGlobalKeydown(event: KeyboardEvent): void {
     }
     return;
   }
+  if (event.key === 'Escape' && state.drawerOpen) {
+    event.preventDefault();
+    closeSettings();
+    return;
+  }
   if (event.key !== 'Enter') return;
   if (event.isComposing || event.keyCode === 229) return;
   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -2331,6 +2365,8 @@ function onGlobalKeydown(event: KeyboardEvent): void {
   if (tag === 'button' || tag === 'select' || tag === 'a' || tag === 'textarea') return;
   if (target?.isContentEditable) return;
   if (state.busy) return;
+  // 设置子视图覆盖主面板时，回车只作用于设置内控件，不触发背后的剪藏/配对动作。
+  if (state.drawerOpen) return;
 
   if (state.conn === 'unpaired') {
     event.preventDefault();
@@ -2380,9 +2416,10 @@ function bindEvents(): void {
   els.flushOfflineBtn.addEventListener('click', () => void handleFlushOffline());
   els.settingsToggle.addEventListener('click', () => {
     if (state.conn === 'unpaired' || state.conn === 'unsupported') return;
-    state.drawerOpen = !state.drawerOpen;
-    renderLayout();
+    if (state.drawerOpen) closeSettings();
+    else openSettings();
   });
+  els.settingsBackBtn.addEventListener('click', closeSettings);
   els.shotRegion.addEventListener('click', () => void handleScreenshot());
   els.openGallery.addEventListener('click', toggleQuickPick);
   els.pickAll.addEventListener('click', () => {

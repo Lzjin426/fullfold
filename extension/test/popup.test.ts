@@ -553,6 +553,77 @@ describe('弹窗：中性 v9 单一弹窗', () => {
     expect(drawer.classList.contains('hidden')).toBe(true);
   });
 
+  it('点齿轮整页切入设置子视图，返回/齿轮/Esc 恢复主面板与滚动位置', async () => {
+    const control = newControl();
+    await loadPopup(control);
+    const main = document.getElementById('main-content')!;
+    const settings = document.getElementById('settings-drawer')!;
+    const bottom = document.getElementById('bottom-bar')!;
+    const extBody = document.getElementById('ext-body')!;
+    const back = document.getElementById('settings-back-btn') as HTMLButtonElement;
+    expect(back).not.toBeNull();
+    expect(back.getAttribute('aria-label')).toBe('返回');
+    expect(settings.querySelector('.settings-head')?.textContent).toContain('返回');
+    expect(settings.querySelector('.settings-title')?.textContent).toBe('设置');
+    expect(document.getElementById('settings-scroll')).not.toBeNull();
+    expect(main.classList.contains('hidden')).toBe(false);
+    expect(settings.classList.contains('hidden')).toBe(true);
+
+    // 总开关、八站分站开关与「断开连接」都挂在设置子视图内，随整页切换可见。
+    const inlineBlock = document.getElementById('inline-save-block')!;
+    expect(settings.contains(inlineBlock)).toBe(true);
+    for (const id of [
+      'inline-save-toggle',
+      'inline-save-x-toggle',
+      'inline-save-unsplash-toggle',
+      'inline-save-xiaohongshu-toggle',
+      'inline-save-github-toggle',
+      'inline-save-pinterest-toggle',
+      'inline-save-bilibili-toggle',
+      'inline-save-wechat-toggle',
+      'inline-save-zhihu-toggle',
+      'unpair-btn',
+    ]) {
+      expect(settings.contains(document.getElementById(id)), id).toBe(true);
+    }
+    // 「页内一键按钮」标题只保留一处，不再重复副标题。
+    const inlineTitles = Array.from(
+      inlineBlock.querySelectorAll('.drawer-caption, .opt-label'),
+    ).filter((node) => node.textContent?.trim() === '页内一键按钮');
+    expect(inlineTitles).toHaveLength(1);
+    expect(inlineBlock.textContent?.match(/页内一键按钮/g) ?? []).toHaveLength(1);
+
+    extBody.scrollTop = 180;
+    click('settings-toggle');
+    expect(main.classList.contains('hidden')).toBe(true);
+    expect(bottom.classList.contains('hidden')).toBe(true);
+    expect(settings.classList.contains('hidden')).toBe(false);
+    expect(document.body.classList.contains('settings-mode')).toBe(true);
+    expect(document.getElementById('settings-toggle')?.getAttribute('aria-expanded')).toBe('true');
+    expect(document.activeElement).toBe(back);
+
+    // 返回按钮：恢复主面板、底栏与滚动位置，焦点回到齿轮。
+    click('settings-back-btn');
+    expect(main.classList.contains('hidden')).toBe(false);
+    expect(bottom.classList.contains('hidden')).toBe(false);
+    expect(settings.classList.contains('hidden')).toBe(true);
+    expect(document.body.classList.contains('settings-mode')).toBe(false);
+    expect(extBody.scrollTop).toBe(180);
+    expect(document.activeElement).toBe(document.getElementById('settings-toggle'));
+
+    // 再点齿轮也能收起；Esc 只退设置子视图。
+    click('settings-toggle');
+    expect(settings.classList.contains('hidden')).toBe(false);
+    click('settings-toggle');
+    expect(settings.classList.contains('hidden')).toBe(true);
+    click('settings-toggle');
+    document.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+    );
+    expect(settings.classList.contains('hidden')).toBe(true);
+    expect(main.classList.contains('hidden')).toBe(false);
+  });
+
   it('顶栏关闭按钮可收起弹窗，设置与关闭入口都有可读标签', async () => {
     const closeSpy = vi.spyOn(window, 'close').mockImplementation(() => undefined);
     const control = newControl();

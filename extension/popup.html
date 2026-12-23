@@ -181,166 +181,188 @@
               </div>
             </div>
 
-            <!-- 默认收起的紧凑收纳抽屉：点右上角小齿轮才展开 -->
-            <div id="settings-drawer" class="drawer hidden" aria-label="设置" data-i18n-aria-label="设置">
-              <div class="drawer-block">
-                <div class="drawer-caption" data-i18n="常用标签">常用标签</div>
-                <div id="tag-chips" class="chips" role="group" aria-label="常用标签" data-i18n-aria-label="常用标签"></div>
-              </div>
-              <div id="site-panel" class="site-panel hidden" aria-label="站点专项剪藏" data-i18n-aria-label="站点专项剪藏">
-                <div id="site-progress" class="site-progress hidden">
-                  <div id="site-progress-fill" class="site-progress-fill" style="width: 0%"></div>
-                </div>
-                <div id="site-toggle-row" class="drawer-row opt-row hidden">
-                  <span id="site-toggle-label" class="opt-label" data-i18n="自动展开长串（最多 30 条）">自动展开长串（最多 30 条）</span>
-                  <button
-                    id="site-toggle"
-                    class="switch on"
-                    type="button"
-                    role="switch"
-                    aria-checked="true"
-                    aria-label="自动展开长串（最多 30 条）"
-                    data-i18n-aria-label="自动展开长串（最多 30 条）"
-                  ></button>
-                </div>
-                <label id="video-session-setting" class="drawer-row opt-row hidden">
-                  <span class="opt-label" data-i18n="附带视频并暂借登录态（仅内存 30 分钟）">附带视频并暂借登录态（仅内存 30 分钟）</span>
-                  <span class="switch-wrap">
-                    <input id="video-session-enabled" class="switch-native" type="checkbox" checked />
-                    <span class="switch-track" aria-hidden="true"></span>
-                  </span>
-                </label>
-              </div>
-              <div id="inline-save-block" class="drawer-block inline-save-block">
-                <div class="drawer-caption" data-i18n="页内一键按钮">页内一键按钮</div>
-                <div class="inline-save-hint" data-i18n="在支持的站点页面内直接显示一键剪藏/收图按钮">在支持的站点页面内直接显示一键剪藏/收图按钮</div>
-                <div class="drawer-row opt-row">
-                  <span class="opt-label" data-i18n="页内一键按钮">页内一键按钮</span>
-                  <button
-                    id="inline-save-toggle"
-                    class="switch on"
-                    type="button"
-                    role="switch"
-                    aria-checked="true"
-                    aria-label="页内一键按钮"
-                    data-i18n-aria-label="页内一键按钮"
-                  ></button>
-                </div>
-                <div class="inline-save-sites">
-                  <div class="drawer-row opt-row inline-site-row">
-                    <span class="opt-label" data-i18n="X 推文">X 推文</span>
-                    <button
-                      id="inline-save-x-toggle"
-                      class="switch on"
-                      type="button"
-                      role="switch"
-                      aria-checked="true"
-                      aria-label="在 X 推文中显示一键剪藏按钮"
-                      data-i18n-aria-label="在 X 推文中显示一键剪藏按钮"
-                    ></button>
-                  </div>
-                  <div class="drawer-row opt-row inline-site-row">
-                    <span class="opt-label" data-i18n="Unsplash 照片">Unsplash 照片</span>
-                    <button
-                      id="inline-save-unsplash-toggle"
-                      class="switch on"
-                      type="button"
-                      role="switch"
-                      aria-checked="true"
-                      aria-label="在 Unsplash 页面显示一键收图按钮"
-                      data-i18n-aria-label="在 Unsplash 页面显示一键收图按钮"
-                    ></button>
-                  </div>
-                  <div class="drawer-row opt-row inline-site-row">
-                    <span class="opt-label" data-i18n="小红书笔记">小红书笔记</span>
-                    <button
-                      id="inline-save-xiaohongshu-toggle"
-                      class="switch on"
-                      type="button"
-                      role="switch"
-                      aria-checked="true"
-                      aria-label="在小红书页面显示一键剪藏按钮"
-                      data-i18n-aria-label="在小红书页面显示一键剪藏按钮"
-                    ></button>
-                  </div>
-                  <div class="drawer-row opt-row inline-site-row">
-                    <span class="opt-label" data-i18n="GitHub 仓库与 Issue">GitHub 仓库与 Issue</span>
-                    <button
-                      id="inline-save-github-toggle"
-                      class="switch on"
-                      type="button"
-                      role="switch"
-                      aria-checked="true"
-                      aria-label="在 GitHub 仓库与 Issue 页面显示一键剪藏按钮"
-                      data-i18n-aria-label="在 GitHub 仓库与 Issue 页面显示一键剪藏按钮"
-                    ></button>
-                  </div>
-                  <div class="drawer-row opt-row inline-site-row">
-                    <span class="opt-label" data-i18n="Pinterest 单图">Pinterest 单图</span>
-                    <button
-                      id="inline-save-pinterest-toggle"
-                      class="switch on"
-                      type="button"
-                      role="switch"
-                      aria-checked="true"
-                      aria-label="在 Pinterest 单图卡片与详情页显示一键收图按钮"
-                      data-i18n-aria-label="在 Pinterest 单图卡片与详情页显示一键收图按钮"
-                    ></button>
-                  </div>
-                  <div class="drawer-row opt-row inline-site-row">
-                    <span class="opt-label" data-i18n="哔哩哔哩视频">哔哩哔哩视频</span>
-                    <button
-                      id="inline-save-bilibili-toggle"
-                      class="switch on"
-                      type="button"
-                      role="switch"
-                      aria-checked="true"
-                      aria-label="在哔哩哔哩视频页显示一键剪藏按钮"
-                      data-i18n-aria-label="在哔哩哔哩视频页显示一键剪藏按钮"
-                    ></button>
-                  </div>
-                  <div class="drawer-row opt-row inline-site-row">
-                    <span class="opt-label" data-i18n="微信公众号文章">微信公众号文章</span>
-                    <button
-                      id="inline-save-wechat-toggle"
-                      class="switch on"
-                      type="button"
-                      role="switch"
-                      aria-checked="true"
-                      aria-label="在微信公众号文章页显示一键剪藏按钮"
-                      data-i18n-aria-label="在微信公众号文章页显示一键剪藏按钮"
-                    ></button>
-                  </div>
-                  <div class="drawer-row opt-row inline-site-row">
-                    <span class="opt-label" data-i18n="知乎专栏与回答">知乎专栏与回答</span>
-                    <button
-                      id="inline-save-zhihu-toggle"
-                      class="switch on"
-                      type="button"
-                      role="switch"
-                      aria-checked="true"
-                      aria-label="在知乎专栏与回答页显示一键剪藏按钮"
-                      data-i18n-aria-label="在知乎专栏与回答页显示一键剪藏按钮"
-                    ></button>
-                  </div>
-                </div>
-              </div>
-              <div id="offline-row" class="drawer-row hidden">
-                <span id="offline-label" class="opt-label"></span>
-                <button id="flush-offline-btn" class="mini-btn" type="button" data-i18n="立即同步">立即同步</button>
-              </div>
-              <button
-                id="unpair-btn"
-                class="link-btn unpair-link hidden"
-                type="button"
-                title="断开当前浏览器与 Fullfold 的配对"
-                data-i18n-title="断开当前浏览器与 Fullfold 的配对"
-              >
-                <span data-i18n="断开连接">断开连接</span>
-              </button>
-            </div>
           </section>
         </div>
+
+        <!-- 设置子视图：点右上角齿轮整页切入，主面板隐藏，返回恢复主面板与滚动位置 -->
+        <section
+          id="settings-drawer"
+          class="drawer settings-view hidden"
+          aria-label="设置"
+          data-i18n-aria-label="设置"
+        >
+          <div class="settings-head">
+            <button
+              id="settings-back-btn"
+              class="back-btn"
+              type="button"
+              aria-label="返回"
+              data-i18n-aria-label="返回"
+              title="返回"
+              data-i18n-title="返回"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+              <span data-i18n="返回">返回</span>
+            </button>
+            <span class="settings-title" data-i18n="设置">设置</span>
+          </div>
+          <div id="settings-scroll" class="settings-scroll">
+            <div class="drawer-block">
+              <div class="drawer-caption" data-i18n="常用标签">常用标签</div>
+              <div id="tag-chips" class="chips" role="group" aria-label="常用标签" data-i18n-aria-label="常用标签"></div>
+            </div>
+            <div id="site-panel" class="site-panel hidden" aria-label="站点专项剪藏" data-i18n-aria-label="站点专项剪藏">
+              <div id="site-progress" class="site-progress hidden">
+                <div id="site-progress-fill" class="site-progress-fill" style="width: 0%"></div>
+              </div>
+              <div id="site-toggle-row" class="drawer-row opt-row hidden">
+                <span id="site-toggle-label" class="opt-label" data-i18n="自动展开长串（最多 30 条）">自动展开长串（最多 30 条）</span>
+                <button
+                  id="site-toggle"
+                  class="switch on"
+                  type="button"
+                  role="switch"
+                  aria-checked="true"
+                  aria-label="自动展开长串（最多 30 条）"
+                  data-i18n-aria-label="自动展开长串（最多 30 条）"
+                ></button>
+              </div>
+              <label id="video-session-setting" class="drawer-row opt-row hidden">
+                <span class="opt-label" data-i18n="附带视频并暂借登录态（仅内存 30 分钟）">附带视频并暂借登录态（仅内存 30 分钟）</span>
+                <span class="switch-wrap">
+                  <input id="video-session-enabled" class="switch-native" type="checkbox" checked />
+                  <span class="switch-track" aria-hidden="true"></span>
+                </span>
+              </label>
+            </div>
+            <div id="inline-save-block" class="drawer-block inline-save-block">
+              <div class="drawer-row opt-row">
+                <span class="opt-label" data-i18n="页内一键按钮">页内一键按钮</span>
+                <button
+                  id="inline-save-toggle"
+                  class="switch on"
+                  type="button"
+                  role="switch"
+                  aria-checked="true"
+                  aria-label="页内一键按钮"
+                  data-i18n-aria-label="页内一键按钮"
+                ></button>
+              </div>
+              <div class="inline-save-hint" data-i18n="在支持的站点页面内直接显示一键剪藏/收图按钮">在支持的站点页面内直接显示一键剪藏/收图按钮</div>
+              <div class="inline-save-sites">
+                <div class="drawer-row opt-row inline-site-row">
+                  <span class="opt-label" data-i18n="X 推文">X 推文</span>
+                  <button
+                    id="inline-save-x-toggle"
+                    class="switch on"
+                    type="button"
+                    role="switch"
+                    aria-checked="true"
+                    aria-label="在 X 推文中显示一键剪藏按钮"
+                    data-i18n-aria-label="在 X 推文中显示一键剪藏按钮"
+                  ></button>
+                </div>
+                <div class="drawer-row opt-row inline-site-row">
+                  <span class="opt-label" data-i18n="Unsplash 照片">Unsplash 照片</span>
+                  <button
+                    id="inline-save-unsplash-toggle"
+                    class="switch on"
+                    type="button"
+                    role="switch"
+                    aria-checked="true"
+                    aria-label="在 Unsplash 页面显示一键收图按钮"
+                    data-i18n-aria-label="在 Unsplash 页面显示一键收图按钮"
+                  ></button>
+                </div>
+                <div class="drawer-row opt-row inline-site-row">
+                  <span class="opt-label" data-i18n="小红书笔记">小红书笔记</span>
+                  <button
+                    id="inline-save-xiaohongshu-toggle"
+                    class="switch on"
+                    type="button"
+                    role="switch"
+                    aria-checked="true"
+                    aria-label="在小红书页面显示一键剪藏按钮"
+                    data-i18n-aria-label="在小红书页面显示一键剪藏按钮"
+                  ></button>
+                </div>
+                <div class="drawer-row opt-row inline-site-row">
+                  <span class="opt-label" data-i18n="GitHub 仓库与 Issue">GitHub 仓库与 Issue</span>
+                  <button
+                    id="inline-save-github-toggle"
+                    class="switch on"
+                    type="button"
+                    role="switch"
+                    aria-checked="true"
+                    aria-label="在 GitHub 仓库与 Issue 页面显示一键剪藏按钮"
+                    data-i18n-aria-label="在 GitHub 仓库与 Issue 页面显示一键剪藏按钮"
+                  ></button>
+                </div>
+                <div class="drawer-row opt-row inline-site-row">
+                  <span class="opt-label" data-i18n="Pinterest 单图">Pinterest 单图</span>
+                  <button
+                    id="inline-save-pinterest-toggle"
+                    class="switch on"
+                    type="button"
+                    role="switch"
+                    aria-checked="true"
+                    aria-label="在 Pinterest 单图卡片与详情页显示一键收图按钮"
+                    data-i18n-aria-label="在 Pinterest 单图卡片与详情页显示一键收图按钮"
+                  ></button>
+                </div>
+                <div class="drawer-row opt-row inline-site-row">
+                  <span class="opt-label" data-i18n="哔哩哔哩视频">哔哩哔哩视频</span>
+                  <button
+                    id="inline-save-bilibili-toggle"
+                    class="switch on"
+                    type="button"
+                    role="switch"
+                    aria-checked="true"
+                    aria-label="在哔哩哔哩视频页显示一键剪藏按钮"
+                    data-i18n-aria-label="在哔哩哔哩视频页显示一键剪藏按钮"
+                  ></button>
+                </div>
+                <div class="drawer-row opt-row inline-site-row">
+                  <span class="opt-label" data-i18n="微信公众号文章">微信公众号文章</span>
+                  <button
+                    id="inline-save-wechat-toggle"
+                    class="switch on"
+                    type="button"
+                    role="switch"
+                    aria-checked="true"
+                    aria-label="在微信公众号文章页显示一键剪藏按钮"
+                    data-i18n-aria-label="在微信公众号文章页显示一键剪藏按钮"
+                  ></button>
+                </div>
+                <div class="drawer-row opt-row inline-site-row">
+                  <span class="opt-label" data-i18n="知乎专栏与回答">知乎专栏与回答</span>
+                  <button
+                    id="inline-save-zhihu-toggle"
+                    class="switch on"
+                    type="button"
+                    role="switch"
+                    aria-checked="true"
+                    aria-label="在知乎专栏与回答页显示一键剪藏按钮"
+                    data-i18n-aria-label="在知乎专栏与回答页显示一键剪藏按钮"
+                  ></button>
+                </div>
+              </div>
+            </div>
+            <div id="offline-row" class="drawer-row hidden">
+              <span id="offline-label" class="opt-label"></span>
+              <button id="flush-offline-btn" class="mini-btn" type="button" data-i18n="立即同步">立即同步</button>
+            </div>
+            <button
+              id="unpair-btn"
+              class="link-btn unpair-link hidden"
+              type="button"
+              title="断开当前浏览器与 Fullfold 的配对"
+              data-i18n-title="断开当前浏览器与 Fullfold 的配对"
+            >
+              <span data-i18n="断开连接">断开连接</span>
+            </button>
+          </div>
+        </section>
       </div>
 
       <!-- 底栏：区域截图与唯一主操作（剪藏当前网页 / 展开快选时切为「保存 N 张图片」）并排固定 -->
