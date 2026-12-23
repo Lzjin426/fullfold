@@ -76,6 +76,17 @@ pub enum RemoteErrorKind {
     ClockSkew,
 }
 
+/// 同步后端类型；用于按后端选择 [`RemoteError::human_message_for`] 的人话文案。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncBackend {
+    /// S3 兼容对象存储。
+    S3,
+    /// WebDAV（坚果云 / Nextcloud / 群晖等）。
+    WebDav,
+    /// 自建中转（后续里程碑）。
+    SelfHosted,
+}
+
 /// 远端操作错误。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteError {
@@ -125,6 +136,69 @@ impl RemoteError {
             RemoteErrorKind::ClockSkew => {
                 "本机时间与服务器相差过大，请校准系统时间后重试。".to_string()
             }
+        }
+    }
+
+    /// 按后端返回面向用户的中文人话文案；不包含任何密钥、令牌或内部认证头。
+    ///
+    /// [`SyncBackend::S3`] 与 [`Self::human_message`] 完全等价；WebDAV 使用账号/
+    /// 应用密码、目录写入权限与服务器地址等专属文案；自建中转使用连接密钥与
+    /// 配对码占位文案。
+    pub fn human_message_for(&self, backend: SyncBackend) -> String {
+        match backend {
+            SyncBackend::S3 => self.human_message(),
+            SyncBackend::WebDav => match &self.kind {
+                RemoteErrorKind::Auth => "认证失败，请核对账号和应用密码。".to_string(),
+                RemoteErrorKind::BucketNotFound => {
+                    "找不到同步目录，请检查 WebDAV 地址并确认目录可用。".to_string()
+                }
+                RemoteErrorKind::Permission => "没有写入权限，请换一个目录。".to_string(),
+                RemoteErrorKind::Network => "地址不可达，请检查 WebDAV 地址。".to_string(),
+                RemoteErrorKind::RateLimited { .. } => {
+                    "请求过于频繁，请稍后再试。".to_string()
+                }
+                RemoteErrorKind::QuotaExceeded => {
+                    "存储空间已满，释放一些空间后再试。".to_string()
+                }
+                RemoteErrorKind::Conflict { .. } => {
+                    "云端数据已被其他设备更新，请重新同步。".to_string()
+                }
+                RemoteErrorKind::Server { status } => {
+                    format!("WebDAV 服务暂时不可用（HTTP {status}），请稍后重试。")
+                }
+                RemoteErrorKind::Protocol(message) => format!("云端协议异常：{message}"),
+                RemoteErrorKind::Io(message) => format!("读写数据失败：{message}"),
+                RemoteErrorKind::Config(message) => message.clone(),
+                RemoteErrorKind::ClockSkew => {
+                    "本机时间与服务器相差过大，请校准系统时间后重试。".to_string()
+                }
+            },
+            SyncBackend::SelfHosted => match &self.kind {
+                RemoteErrorKind::Auth => "连接密钥无效，请重新复制。".to_string(),
+                RemoteErrorKind::BucketNotFound => "无法访问服务器，请检查地址。".to_string(),
+                RemoteErrorKind::Permission => {
+                    "配对码已过期，请在已连接的电脑上重新生成。".to_string()
+                }
+                RemoteErrorKind::Network => "无法访问服务器，请检查地址。".to_string(),
+                RemoteErrorKind::RateLimited { .. } => {
+                    "请求过于频繁，请稍后再试。".to_string()
+                }
+                RemoteErrorKind::QuotaExceeded => {
+                    "服务器存储空间不足，请清理后重试。".to_string()
+                }
+                RemoteErrorKind::Conflict { .. } => {
+                    "数据已被其他设备更新，请重新同步。".to_string()
+                }
+                RemoteErrorKind::Server { status } => {
+                    format!("服务器暂时不可用（HTTP {status}），请稍后重试。")
+                }
+                RemoteErrorKind::Protocol(message) => format!("服务器响应异常：{message}"),
+                RemoteErrorKind::Io(message) => format!("读写数据失败：{message}"),
+                RemoteErrorKind::Config(message) => message.clone(),
+                RemoteErrorKind::ClockSkew => {
+                    "本机时间与服务器相差过大，请校准系统时间后重试。".to_string()
+                }
+            },
         }
     }
 
