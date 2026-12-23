@@ -88,7 +88,27 @@ export function buildMdnModernPage(): string {
   #content { max-width: 1440px; }
   .content-section { max-width: 760px; }
 </style>`,
-    `<header class="page-header"><nav><a href="/en-US/">References</a><a href="/en-US/docs/Web/JavaScript">JavaScript</a></nav></header>
+    `<div class="page-layout__banner" data-scheme="">
+  <mdn-placement-top></mdn-placement-top>
+</div>
+<header class="page-layout__header">
+  <nav class="navigation" data-scheme="" data-open="false">
+    <div class="navigation__logo">MDN</div>
+    <div class="navigation__menu">
+      <nav class="menu">
+        <div class="menu__tab" data-section="html"><span class="menu__panel">Get to know MDN better 站点菜单噪声</span></div>
+        <div class="menu__tab" data-section="css"><span>HTML 站点菜单噪声</span></div>
+      </nav>
+    </div>
+    <mdn-search-modal id="mdn-search"></mdn-search-modal>
+  </nav>
+</header>
+<div class="breadcrumbs-bar" data-scheme="">
+  <mdn-toggle-sidebar></mdn-toggle-sidebar>
+  <span>面包屑导航噪声</span>
+</div>
+<div class="page-layout__main">
+<div class="layout__2-sidebars-inline reference-layout">
 <main id="content" tabindex="-1" class="layout__content">
   <div class="layout__header reference-layout__header">
     <mdn-survey>调查问卷噪声不应进入正文</mdn-survey>
@@ -138,7 +158,23 @@ const data = await response.json();</code></pre>
     </section>
   </div>
 </main>
-<footer class="page-footer">MDN 页脚噪声</footer>`,
+<aside class="layout__left-sidebar" id="main-sidebar">
+  <nav class="left-sidebar">
+    <div class="left-sidebar__header"><h2>左侧导航噪声：Fetch API</h2></div>
+    <div class="left-sidebar__content">
+      <a href="/en-US/docs/Web/API/Fetch_API">Guides</a>
+      <a href="/en-US/docs/Web/API/Using_Fetch">Using the Fetch API</a>
+    </div>
+  </nav>
+</aside>
+</div>
+</div>
+<div class="page-layout__footer">
+  <footer class="footer">
+    <div class="footer__mdn">Mozilla careers / Portions of this content 页脚噪声</div>
+  </footer>
+  <mdn-placement-bottom></mdn-placement-bottom>
+</div>`,
   );
 }
 

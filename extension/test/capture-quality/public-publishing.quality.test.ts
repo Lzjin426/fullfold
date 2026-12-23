@@ -189,18 +189,104 @@ describe('技术文档：MDN（真实 `main#content.layout__content` 结构）',
       'Enable JavaScript to view this browser compatibility table.',
       'MDN 页脚噪声',
       'References',
+      'Get to know MDN better',
+      'HTML 站点菜单噪声',
+      '面包屑导航噪声',
+      '左侧导航噪声',
+      'Using the Fetch API',
+      'Mozilla careers',
+      'Portions of this content',
     ]);
     expect(article.inlineImages).toEqual([MDN_IMAGE]);
     const snapshot = article.snapshotHtml ?? '';
     expect(snapshot).toContain(MDN_TITLE);
     expect(snapshot).toContain('Fetch Standard');
+    expect(snapshot).toContain('const response = await fetch(url);');
+    expect(snapshot).toContain('Window.fetch()');
+    expectAbsent(snapshot, [
+      'Get to know MDN better',
+      'HTML 站点菜单噪声',
+      '面包屑导航噪声',
+      '左侧导航噪声',
+      'Using the Fetch API',
+      'Mozilla careers',
+      'Portions of this content',
+    ]);
     const body = snapshotOf(snapshot).body;
     expect(body.querySelector('main#content')).not.toBeNull();
+    expect(body.querySelector('main#content table.standard-table')).not.toBeNull();
+    expect(body.querySelector('main#content .heading-anchor')).not.toBeNull();
+    // 真实页站点外壳：顶部横幅、header 巨菜单、左侧导航、面包屑、页脚全部剔除。
+    expect(body.querySelector('.page-layout__banner')).toBeNull();
+    expect(body.querySelector('mdn-placement-top')).toBeNull();
+    expect(body.querySelector('.page-layout__header')).toBeNull();
+    expect(body.querySelector('nav.navigation')).toBeNull();
+    expect(body.querySelector('.navigation__menu')).toBeNull();
+    expect(body.querySelector('nav.menu')).toBeNull();
+    expect(body.querySelector('mdn-search-modal')).toBeNull();
+    expect(body.querySelector('.breadcrumbs-bar')).toBeNull();
+    expect(body.querySelector('mdn-toggle-sidebar')).toBeNull();
+    expect(body.querySelector('aside.layout__left-sidebar')).toBeNull();
+    expect(body.querySelector('#main-sidebar')).toBeNull();
+    expect(body.querySelector('nav.left-sidebar')).toBeNull();
+    expect(body.querySelector('.page-layout__footer')).toBeNull();
+    expect(body.querySelector('footer.footer')).toBeNull();
+    expect(body.querySelector('mdn-placement-bottom')).toBeNull();
     expect(body.querySelector('.layout__right-sidebar')).toBeNull();
     expect(body.querySelector('mdn-survey')).toBeNull();
     expect(body.querySelector('mdn-compat-table-lazy')).toBeNull();
     expect(body.querySelector('.article-footer')).toBeNull();
     expect(body.querySelector('.page-footer')).toBeNull();
+    expectImagesListed(snapshot, article.inlineImages);
+  });
+
+  it('真实页站点外壳（header 巨菜单/左侧栏/页脚）不进快照，正文/表格/链接/代码保留', async () => {
+    const html = buildMdnModernPage();
+    // 真实 MDN DOM 为 `header.page-layout__header` + `.navigation/.menu`、
+    // `aside.layout__left-sidebar#main-sidebar`、`footer.footer` 外层。
+    expect(html).toContain('<header class="page-layout__header">');
+    expect(html).toContain('<nav class="navigation"');
+    expect(html).toContain('<nav class="menu">');
+    expect(html).toContain('<aside class="layout__left-sidebar" id="main-sidebar">');
+    expect(html).toContain('<footer class="footer">');
+    const article = expectArticle(await extractPublishing(html, PUBLISHING_URLS.mdn));
+    const snapshot = article.snapshotHtml ?? '';
+    const body = snapshotOf(snapshot).body;
+    for (const chrome of [
+      '.page-layout__header',
+      'nav.navigation',
+      '.navigation__menu',
+      'nav.menu',
+      '.breadcrumbs-bar',
+      'aside.layout__left-sidebar',
+      '#main-sidebar',
+      'nav.left-sidebar',
+      '.page-layout__footer',
+      'footer.footer',
+      '.page-layout__banner',
+    ]) {
+      expect(body.querySelector(chrome), chrome).toBeNull();
+    }
+    const main = body.querySelector('main#content');
+    expect(main).not.toBeNull();
+    expect(main?.querySelector('h1')?.textContent).toContain(MDN_TITLE);
+    expect(main?.querySelector('h2#concepts_and_usage')?.textContent).toContain(
+      'Concepts and usage',
+    );
+    expect(main?.querySelector('pre code')?.textContent).toContain(
+      'const response = await fetch(url);',
+    );
+    expect(main?.querySelector('table.standard-table')).not.toBeNull();
+    expect(main?.querySelector('a[href="/en-US/docs/Web/API/Request"]')?.textContent).toContain(
+      'Request',
+    );
+    expect(main?.querySelector('a[href="https://fetch.spec.whatwg.org/"]')?.textContent).toContain(
+      'Fetch Standard',
+    );
+    expect(article.markdown).toContain('Concepts and usage');
+    expect(article.markdown).toContain('const response = await fetch(url);');
+    expect(article.markdown).toContain('Fetch Standard');
+    expect(article.markdown).toContain('/en-US/docs/Web/API/Request');
     expectImagesListed(snapshot, article.inlineImages);
   });
 });
