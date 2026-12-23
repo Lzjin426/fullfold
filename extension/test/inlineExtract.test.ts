@@ -13,7 +13,7 @@ import {
   isXTweetCollapsed,
   runInlineExtraction,
 } from '../src/lib/inlineExtract';
-import { buildArticlePayload, sourceFromPage } from '../src/lib/payload';
+import { buildArticlePayload, buildExtractedArticlePayload, sourceFromPage } from '../src/lib/payload';
 
 function parse(html: string): Document {
   return new DOMParser().parseFromString(
@@ -463,5 +463,57 @@ describe('小红书页内一键提取', () => {
     const markerImage = markerResult.article.inlineImages[0]!;
     expect(markerResult.article.imageMeta?.[markerImage]?.liveVideoUrl).toBeUndefined();
     expect(markerResult.article.videos).toBeUndefined();
+  });
+});
+
+describe('X 页内一键提取：新版回复完整标题、日期与内容/快照一致', () => {
+  it('12月11日 回复：title 不截断，published_at 与 content.md / 快照一致', async () => {
+    const id = (((BigInt(Date.parse('2026-12-11T09:44:17.899Z')) - 1288834974657n) << 22n) + 12345n).toString();
+    const fullText =
+      'It seem Duet build with native Swift and Webview instead of Electron like Claude Desktop, ' +
+      'it just slow and buggy, even some text render blurry. Claude Desktop just so good, ' +
+      'is this because of Electron or something else entirely ?';
+    const doc = parse(`
+      <main>
+        <div class="max-w-[var(--x-timeline-max-width,600px)]">
+          <div role="article" data-navigation-stop id="reply-target"
+            aria-labelledby="r-author r-time r-text">
+            <article role="none">
+              <div id="r-author"><a href="/alice"><span>Alice</span></a><a href="/alice"><span>@alice</span></a></div>
+              <a id="r-time" href="/alice/status/${id}">12月11日</a>
+              <div id="r-text"><span class="max-w-full text-[length:inherit]">${fullText}</span></div>
+            </article>
+            <div role="group" class="actions">
+              <div class="slot"><button aria-label="回复">回复</button></div>
+              <div class="slot"><button aria-label="0 次加入书签。加入书签">书签</button></div>
+              <div class="slot"><button aria-label="分享">分享</button></div>
+            </div>
+          </div>
+        </div>
+      </main>`);
+    const selector = mark(doc, '#reply-target');
+    const url = `https://x.com/alice/status/${id}`;
+    const result = await runInlineExtraction(doc, window, {
+      site: 'x',
+      kind: 'x-tweet',
+      selector,
+      pageUrl: url,
+      pageTitle: 'X',
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const article = result.article;
+    expect(article.title).toBe(fullText);
+    expect(article.title.length).toBeGreaterThan(80);
+    expect(article.title).not.toContain('…');
+    expect(article.published_at).toBe('2026-12-11');
+    expect(article.markdown).toContain('发布：2026-12-11');
+    expect(article.markdown).toContain(fullText);
+    expect(article.snapshotHtml ?? '').toContain(fullText);
+    expect(article.snapshotHtml ?? '').toContain('2026-12-11');
+    expect(article.snapshotHtml ?? '').not.toContain('data-fullfold-inline-host');
+    const payload = buildExtractedArticlePayload(article, { url, title: 'X' }, {});
+    expect(payload.source.published_at).toBe('2026-12-11');
+    expect(payload.source.title).toBe(fullText);
   });
 });

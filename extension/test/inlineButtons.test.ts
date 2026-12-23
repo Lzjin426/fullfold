@@ -922,3 +922,145 @@ describe('页内一键按钮设置开关', () => {
     ]);
   });
 });
+
+describe('X 新版 focal / 回复：计数 aria-label 书签与多语言稳健注入', () => {
+  function snowflake(statusIdTimeIso: string): string {
+    const ms = BigInt(Date.parse(statusIdTimeIso)) - 1288834974657n;
+    return ((ms << 22n) + 12345n).toString();
+  }
+
+  function newLayoutTweet(options: {
+    id: string;
+    label: string;
+    timeText: string;
+    text: string;
+    icon?: string;
+    quoteBookmark?: boolean;
+  }): string {
+    const icon = options.icon ?? '';
+    return `
+      <div role="article" data-navigation-stop id="tweet-${options.id}"
+        aria-labelledby="id-${options.id}-author id-${options.id}-time id-${options.id}-text">
+        <article role="none">
+          <div id="id-${options.id}-author">
+            <a href="/alice"><span>Alice</span></a><a href="/alice"><span>@alice</span></a>
+          </div>
+          <a id="id-${options.id}-time" href="/alice/status/${options.id}">${options.timeText}</a>
+          <div id="id-${options.id}-text"><span class="max-w-full text-[length:inherit]">${options.text}</span></div>
+        </article>
+        ${
+          options.quoteBookmark
+            ? `<div data-testid="quoteTweet" id="quote-${options.id}">
+                <div data-testid="tweetText">引用推文正文</div>
+                <button aria-label="Bookmark">引用书签</button>
+              </div>`
+            : ''
+        }
+        <div role="group" class="actions">
+          <div class="slot"><button aria-label="回复">回复</button></div>
+          <div class="slot"><button aria-label="喜欢">喜欢</button></div>
+          <div class="slot"><button aria-label="${options.label}">${icon}</button></div>
+          <div class="slot"><button aria-label="分享">分享</button></div>
+        </div>
+      </div>`;
+  }
+
+  it('主推文 104/0 次书签、英文与图标兜底各自注入到对应行动栏书签前，不误注入引用/侧栏/无关按钮', async () => {
+    const mainId = snowflake('2026-12-11T09:34:05.000Z');
+    document.body.innerHTML = `
+      <main>
+        <div class="max-w-[var(--x-timeline-max-width,600px)]" id="timeline">
+          ${newLayoutTweet({
+            id: mainId,
+            label: '104 次加入书签。加入书签',
+            timeText: '17:34 · 2026年12月11日',
+            text: '焦点主推文正文',
+            quoteBookmark: true,
+          })}
+          ${newLayoutTweet({
+            id: 'reply-zero',
+            label: '0 次加入书签。加入书签',
+            timeText: '12月11日',
+            text: '回复零书签正文',
+          })}
+          ${newLayoutTweet({
+            id: 'reply-en',
+            label: '104 Bookmarks. Bookmark',
+            timeText: 'Dec 11',
+            text: '英文回复正文',
+          })}
+          ${newLayoutTweet({
+            id: 'reply-ja',
+            label: '104 件のブックマーク。ブックマーク',
+            timeText: '12月11日',
+            text: '日文回复正文',
+          })}
+          ${newLayoutTweet({
+            id: 'reply-icon',
+            label: '保存',
+            timeText: '12月11日',
+            text: '仅书签图标兜底',
+            icon: '<svg viewBox="0 0 24 24"><use href="#icon-bookmark"></use></svg>',
+          })}
+        </div>
+        <aside aria-label="推荐">
+          ${newLayoutTweet({
+            id: 'sidebar-1',
+            label: '104 次加入书签。加入书签',
+            timeText: '12月11日',
+            text: '侧栏推荐不应注入',
+          })}
+        </aside>
+        <div class="unrelated-card"><button aria-label="104 次加入书签。加入书签">无关卡片按钮</button></div>
+      </main>`;
+
+    await installInlineButtons({
+      listenStorage: false,
+      url: `https://x.com/alice/status/${mainId}`,
+    });
+
+    const articles = Array.from(document.querySelectorAll<HTMLElement>('#timeline > [role="article"]'));
+    expect(articles).toHaveLength(5);
+    expect(hosts()).toHaveLength(5);
+    for (const article of articles) {
+      expect(article.querySelectorAll('[data-fullfold-inline-host]')).toHaveLength(1);
+      const group = article.querySelector('.actions')!;
+      const host = article.querySelector<HTMLElement>('[data-fullfold-inline-host]')!;
+      const slots = Array.from(group.children);
+      const bookmarkSlot = Array.from(group.querySelectorAll<HTMLButtonElement>('button')).find(
+        (button) => button.getAttribute('aria-label') !== '回复' &&
+          button.getAttribute('aria-label') !== '喜欢' &&
+          button.getAttribute('aria-label') !== '分享',
+      )!.parentElement!;
+      expect(group.contains(host)).toBe(true);
+      expect(slots.indexOf(host)).toBe(slots.indexOf(bookmarkSlot) - 1);
+      expect(host.nextElementSibling).toBe(bookmarkSlot);
+    }
+    // 引用推内的书签、侧栏推文与无关卡片按钮都不注入，且主帖仅 1 个按钮。
+    const main = document.getElementById(`tweet-${mainId}`)!;
+    expect(main.querySelector('[data-testid="quoteTweet"] [data-fullfold-inline-host]')).toBeNull();
+    expect(main.querySelector('[data-testid="quoteTweet"]')!.querySelectorAll('[data-fullfold-inline-host]')).toHaveLength(0);
+    expect(document.querySelector('aside [data-fullfold-inline-host]')).toBeNull();
+    expect(document.querySelector('.unrelated-card [data-fullfold-inline-host]')).toBeNull();
+
+    scanInlineButtons();
+    expect(hosts()).toHaveLength(5);
+    for (const article of articles) {
+      expect(article.querySelectorAll('[data-fullfold-inline-host]')).toHaveLength(1);
+    }
+
+    // 点击主推文按钮只标记主推文节点并进入已保存态。
+    let marker: Element | null = null;
+    sendReply = () => {
+      marker = document.querySelector('[data-fullfold-inline-target]');
+      return { ok: true, outcome: 'saved' };
+    };
+    const mainHost = main.querySelector<HTMLElement>('[data-fullfold-inline-host]')!;
+    buttonOf(mainHost).click();
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    await vi.waitFor(() => expect(mainHost.getAttribute('data-ff-state')).toBe('saved'));
+    expect(marker).toBe(main);
+    expect(document.querySelectorAll('[data-fullfold-inline-target]')).toHaveLength(0);
+    expect(shadowToastText()).toContain('已保存到 Fullfold');
+  });
+});

@@ -347,11 +347,15 @@ export function buildXSnapshotDocument(
     .join('');
   // 长文章读视图自带大标题与作者行，外壳只留站点与来源，避免同一标题出现两次。
   const selfTitled = input.kind === 'article' && slices.some((html) => /twitter-article-title/.test(html));
+  // 头部日期统一成条目同样的 YYYY-MM-DD（content.md 元信息行与 item.json 日期前缀一致）。
+  const rawDate = (input.publishedAt ?? '').trim();
+  const dateMatch = rawDate.match(/^(\d{4}-\d{2}-\d{2})(?:[T\s].*)?$/);
+  const publishedAt = dateMatch ? dateMatch[1] : rawDate || null;
   const bodyHtml = buildSnapshotShell({
     site: input.kind === 'article' ? t('X 长文章') : 'X',
     title: input.title || t('X 推文'),
     author: input.author,
-    publishedAt: input.publishedAt,
+    publishedAt,
     sourceUrl: input.sourceUrl,
     bodyHtml: notice + body,
     footNote: t('由 Fullfold 保存的离线网页快照 · 内容版权归原作者所有'),

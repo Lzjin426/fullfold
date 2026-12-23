@@ -1359,16 +1359,53 @@ function isValidYmd(year: number, month: number, day: number): boolean {
   );
 }
 
+const X_SNOWFLAKE_EPOCH_MS = 1288834974657n;
+
+/** X status ID 是 Snowflake：解码出精确 UTC 时间；非现代数字 ID 或越界返回 null。 */
+function xSnowflakeTime(statusId: string | null | undefined): Date | null {
+  const digits = (statusId ?? '').trim();
+  if (!/^\d{15,20}$/.test(digits)) return null;
+  try {
+    const ms = Number((BigInt(digits) >> 22n) + X_SNOWFLAKE_EPOCH_MS);
+    if (!Number.isFinite(ms)) return null;
+    const date = new Date(ms);
+    if (Number.isNaN(date.getTime())) return null;
+    const year = date.getUTCFullYear();
+    if (year < 2010 || year > new Date().getUTCFullYear() + 1) return null;
+    return date;
+  } catch {
+    return null;
+  }
+}
+
+/** 展示日期缺年份时（同一年回复只显示「12月11日」/「Dec 11」），用推文自身 Snowflake 的本地年份补齐。 */
+function xSnowflakeReferenceYear(statusId: string | null | undefined): number | null {
+  const date = xSnowflakeTime(statusId);
+  return date ? date.getFullYear() : null;
+}
+
+export interface XDisplayTimeOptions {
+  /** 展示文本未含年份时的参考年份（由推文 statusId 的 Snowflake 本地时间推导）。 */
+  referenceYear?: number | null;
+}
+
 /**
  * 把新版 X 展示时间（如 `1:47 PM · Dec 20, 2026`、`2026年12月20日 下午1:47`、
  * `2026年12月20日 午後1:47`、`2026년 12월 20일 오후 1:47`）解析成 ISO 字符串；
- * 已带 `datetime` 的标准 ISO 原样返回。年缺失、日期/时间越界或非法文本稳妥返回 null。
+ * 已带 `datetime` 的标准 ISO 原样返回。页面只显示日期（无时间）时返回 `YYYY-MM-DD`。
+ * 年缺失时可借助 `referenceYear`（Snowflake 解码）补齐，否则稳妥返回 null。
  * 展示时间按浏览器本地时区解释（X 正是按观众本地时区显示）。
  */
-export function parseXDisplayTime(raw: string | null | undefined): string | null {
+export function parseXDisplayTime(
+  raw: string | null | undefined,
+  options: XDisplayTimeOptions = {},
+): string | null {
   if (!raw) return null;
   const value = raw.replace(/[\u00a0\u202f]/g, ' ').replace(/\s+/g, ' ').trim();
   if (!value) return null;
+  const ref = options.referenceYear;
+  const referenceYear =
+    typeof ref === 'number' && Number.isInteger(ref) && ref >= 2006 && ref <= 2100 ? ref : null;
   // `<time datetime>` / 已有 ISO 时间：校验真实日期后原样保留，避免无故改写毫秒与 Z 格式。
   const isoDateTime = value.match(/^(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}/);
   if (isoDateTime) {
@@ -1384,28 +1421,27 @@ export function parseXDisplayTime(raw: string | null | undefined): string | null
   let month: number | null = null;
   let day: number | null = null;
   const english = value.match(
-    /\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+(\d{1,2}),?\s+(\d{4})\b/i,
+    /\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+(\d{1,2})(?:,?\s+(\d{4}))?\b/i,
   );
   if (english) {
     month = X_MONTHS[english[1].slice(0, 3).toLowerCase()] ?? X_MONTHS[english[1].toLowerCase()] ?? null;
     day = Number(english[2]);
-    year = Number(english[3]);
+    year = english[3] ? Number(english[3]) : referenceYear;
   } else {
     const dayFirst = value.match(
-      /\b(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?,?\s+(\d{4})\b/i,
+      /\b(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?(?:,?\s+(\d{4}))?\b/i,
     );
     if (dayFirst) {
       day = Number(dayFirst[1]);
       month = X_MONTHS[dayFirst[2].slice(0, 3).toLowerCase()] ?? X_MONTHS[dayFirst[2].toLowerCase()] ?? null;
-      year = Number(dayFirst[3]);
+      year = dayFirst[3] ? Number(dayFirst[3]) : referenceYear;
     } else {
-      // 中/日/韩日期都必须有明确年份：`12月20日` 这类无年份展示无法确定是哪一年，直接返回 null。
+      // 中/日/韩日期缺年份时（同一年回复只显示「12月11日」）用推文自身 Snowflake 年份补齐，绝不瞎猜当前年。
       const cjk = value.match(
         /(?:(\d{4})\s*(?:年|년)\s*)?(\d{1,2})\s*(?:月|월)\s*(\d{1,2})\s*(?:日|일)/,
       );
       if (cjk) {
-        if (!cjk[1]) return null;
-        year = Number(cjk[1]);
+        year = cjk[1] ? Number(cjk[1]) : referenceYear;
         month = Number(cjk[2]);
         day = Number(cjk[3]);
       }
@@ -1446,7 +1482,12 @@ export function parseXDisplayTime(raw: string | null | undefined): string | null
       hour = rawHour;
     }
   }
-  const date = new Date(year, month - 1, day, hasTime ? hour : 0, hasTime ? minute : 0, 0, 0);
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  if (!hasTime) {
+    // 页面只给日期时写纯日期，避免本地午夜转 UTC 后跨天导致 content.md / item.json 日期错位。
+    return `${year}-${pad(month)}-${pad(day)}`;
+  }
+  const date = new Date(year, month - 1, day, hour, minute, 0, 0);
   if (
     Number.isNaN(date.getTime()) ||
     date.getFullYear() !== year ||
@@ -1556,13 +1597,22 @@ function xTimeInfo(
   const inTimeRegion = (el: Element): boolean =>
     Boolean(timeRegion && (timeRegion === el || timeRegion.contains(el)));
   const preferred = preferredHandle?.replace(/^@/, '').toLowerCase() ?? null;
+  const publishedAtFor = (raw: string, statusId: string | null): string | null =>
+    parseXDisplayTime(raw, { referenceYear: xSnowflakeReferenceYear(statusId) });
+  const statusIdOf = (el: Element | null): string | null => {
+    if (!el) return null;
+    const link =
+      (el.matches('a[href*="/status/"]') ? el : el.closest('a[href*="/status/"]')) ??
+      el.querySelector('a[href*="/status/"]');
+    return statusHrefInfo(link?.getAttribute('href')).statusId;
+  };
   const anchorInfos = Array.from(root.querySelectorAll('a[href*="/status/"]'))
     .filter(allowed)
     .map((anchor) => {
       const href = anchor.getAttribute('href') ?? '';
       const parsed = statusHrefInfo(href);
       const rawTime = anchorTimeValue(anchor);
-      const publishedAt = parseXDisplayTime(rawTime);
+      const publishedAt = publishedAtFor(rawTime, parsed.statusId);
       return { anchor, statusId: parsed.statusId, handle: parsed.handle, publishedAt };
     });
   // 只按当前推文节点自身的 status 链接排序：绝不拿 baseUrl 的主帖 statusId 计分，
@@ -1589,7 +1639,6 @@ function xTimeInfo(
   const timeEl = Array.from(root.querySelectorAll('time[datetime]')).find(allowed) ?? null;
   if (timeEl) {
     const attr = timeEl.getAttribute('datetime') ?? '';
-    const publishedAt = attr ? parseXDisplayTime(attr) : parseXDisplayTime(text(timeEl));
     const ownAnchor = timeEl.closest('a[href*="/status/"]');
     const ownAllowed = ownAnchor && root.contains(ownAnchor) && allowed(ownAnchor) ? ownAnchor : null;
     const linked = ownAllowed
@@ -1601,6 +1650,9 @@ function xTimeInfo(
       null;
     const chosen = linked ?? fallback;
     const ownStatus = statusHrefInfo(ownAllowed?.getAttribute('href'));
+    const publishedAt = attr
+      ? parseXDisplayTime(attr)
+      : publishedAtFor(text(timeEl), chosen?.statusId ?? ownStatus.statusId ?? statusIdOf(timeEl));
     return {
       publishedAt,
       statusId: chosen?.statusId ?? ownStatus.statusId,
@@ -1612,7 +1664,7 @@ function xTimeInfo(
   let publishedAt = chosen?.publishedAt ?? null;
   if (!publishedAt && timeRegion) {
     const label = timeRegion.getAttribute('aria-label') ?? text(timeRegion);
-    publishedAt = parseXDisplayTime(label);
+    publishedAt = publishedAtFor(label, statusIdOf(timeRegion) ?? chosen?.statusId ?? null);
   }
   return {
     publishedAt,
@@ -2694,7 +2746,7 @@ function titleFromTweets(tweets: XTweet[], pageTitle: string): string {
   const first = tweets.find((tweet) => tweet.text)?.text ?? '';
   const line = first.split('\n').find((item) => item.trim()) ?? '';
   const plain = markdownToPlain(line).replace(/\s+/g, ' ').trim();
-  if (plain) return plain.length > 80 ? `${plain.slice(0, 78)}…` : plain;
+  if (plain) return plain;
   const fallback = pageTitle.replace(/\s*\/\s*X\s*$/i, '').trim();
   return fallback || t('X 推文');
 }

@@ -2386,3 +2386,104 @@ describe('X 剪藏：回复区与推荐卡片不得误判为引用推文', () =>
     expect(mobile.quote?.text).not.toContain('Viewer');
   });
 });
+
+describe('复核回归：X 新版 focal / 回复完整标题、日期与快照一致', () => {
+  function snowflake(statusIdTimeIso: string): string {
+    const ms = BigInt(Date.parse(statusIdTimeIso)) - 1288834974657n;
+    return ((ms << 22n) + 12345n).toString();
+  }
+  const fullReplyText =
+    'It seem Duet build with native Swift and Webview instead of Electron like Claude Desktop, ' +
+    'it just slow and buggy, even some text render blurry. Claude Desktop just so good, ' +
+    'is this because of Electron or something else entirely ?';
+  const mainId = snowflake('2026-12-11T09:34:05.000Z');
+  const replyId = snowflake('2026-12-11T09:44:17.899Z');
+
+  it('页面无年份的 12月11日 按推文 Snowflake 年份补全，英文 Dec 11 同样稳健', () => {
+    expect(parseXDisplayTime('12月11日')).toBeNull();
+    expect(parseXDisplayTime('12月11日', { referenceYear: 2026 })).toBe('2026-12-11');
+    expect(parseXDisplayTime('Dec 11', { referenceYear: 2026 })).toBe('2026-12-11');
+    expect(parseXDisplayTime('11 Dec', { referenceYear: 2026 })).toBe('2026-12-11');
+    expect(parseXDisplayTime('2026年12月11日')).toBe('2026-12-11');
+    const doc = parse(`
+      <main><div class="max-w-[var(--x-timeline-max-width,600px)]">
+        ${newTimelineTweet({
+          prefix: 'older',
+          id: snowflake('2025-03-05T12:00:00.000Z'),
+          textHtml: '旧年份回复正文',
+          timeText: '3月5日',
+          replyText: 'Replying to @alice',
+        })}
+      </div></main>`);
+    const tweet = parseXTweet(xTweetArticles(doc)[0]!, 'https://x.com/alice/status/1')!;
+    expect(tweet.publishedAt).toBe('2025-03-05');
+  });
+
+  it('主帖带时间时完整解析，标题超过 78 字不再截断加省略号，正文/快照日期一致', () => {
+    const doc = parse(`
+      <main><div class="max-w-[var(--x-timeline-max-width,600px)]">
+        ${newTimelineTweet({
+          prefix: 'main',
+          id: mainId,
+          textHtml: fullReplyText,
+          timeText: '17:34 · 2026年12月11日',
+          replyText: '',
+        })}
+      </div></main>`);
+    const article = extractXFromDocument(`https://x.com/alice/status/${mainId}`, 'X', doc)!;
+    const expectedAt = localIso(2026, 12, 11, 17, 34);
+    expect(article.published_at).toBe(expectedAt);
+    expect(article.title).toBe(fullReplyText);
+    expect(article.title.length).toBeGreaterThan(80);
+    expect(article.title).not.toContain('…');
+    expect(article.markdown).toContain(fullReplyText);
+    expect(article.markdown).not.toContain('发布：null');
+    const date = expectedAt.slice(0, 10);
+    expect(article.markdown).toContain(`发布：${date}`);
+    const slice = captureXTweetSlice(xTweetArticles(doc)[0]!, `https://x.com/alice/status/${mainId}`)!;
+    const snapshot = buildXSnapshotDocument(doc, `https://x.com/alice/status/${mainId}`, {
+      kind: 'post',
+      slices: [slice.html],
+      title: article.title,
+      author: article.author,
+      publishedAt: article.published_at,
+      sourceUrl: `https://x.com/alice/status/${mainId}`,
+    })!;
+    expect(snapshot.html).toContain(fullReplyText);
+    expect(snapshot.html).toContain(date);
+    expect(snapshot.html).not.toContain('…');
+  });
+
+  it('回复的 12月11日 / Dec 11 解析为 2026-12-11，content.md 与快照标题/日期和 item 一致', () => {
+    for (const timeText of ['12月11日', 'Dec 11']) {
+      const doc = parse(`
+        <main><div class="max-w-[var(--x-timeline-max-width,600px)]">
+          ${newTimelineTweet({
+            prefix: 'reply',
+            id: replyId,
+            textHtml: fullReplyText,
+            timeText,
+            replyText: 'Replying to @alice',
+          })}
+        </div></main>`);
+      const url = `https://x.com/alice/status/${replyId}`;
+      const article = extractXFromDocument(url, 'X', doc)!;
+      expect(article.published_at).toBe('2026-12-11');
+      expect(article.title).toBe(fullReplyText);
+      expect(article.title).not.toContain('…');
+      expect(article.markdown).toContain('发布：2026-12-11');
+      expect(article.markdown).toContain(fullReplyText);
+      const slice = captureXTweetSlice(xTweetArticles(doc)[0]!, url)!;
+      const snapshot = buildXSnapshotDocument(doc, url, {
+        kind: 'post',
+        slices: [slice.html],
+        title: article.title,
+        author: article.author,
+        publishedAt: article.published_at,
+        sourceUrl: url,
+      })!;
+      expect(snapshot.html).toContain(fullReplyText);
+      expect(snapshot.html).toContain('2026-12-11');
+    }
+  });
+});
