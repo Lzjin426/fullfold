@@ -9,7 +9,8 @@ import type { ArticleExtraction, ExtractedArticle } from '../article';
 import type { CollectedPageImage } from '../collect';
 import { upgradeImageUrl } from '../imageFetch';
 import type { SiteAdapter, SiteCollectedImages, SiteProbeResult } from './types';
-import { unsplashPageKind, type UnsplashPageKind } from './unsplashUrl';
+import { unsplashPageKind, unsplashPhotoToken, type UnsplashPageKind } from './unsplashUrl';
+import { attachUnsplashSnapshot } from './unsplashSnapshot';
 
 export { unsplashPageKind };
 export type { UnsplashPageKind };
@@ -36,7 +37,6 @@ const PROFILE_IMAGE_RE = /\/profile-|placeholder|avatar/i;
 /// 照片页 Related 瀑布流/推荐位：即使没有 masonry 标记也不能当主图。
 const RELATED_PHOTO_SELECTOR =
   '[data-testid="asset-grid-masonry-figure"], [data-testid="asset-grid-masonry-img"], [data-masonryposition], [data-testid*="related"], [data-testid*="sponsored"]';
-const PHOTO_TOKEN_RE = /photo-[A-Za-z0-9]+-[A-Za-z0-9]+/;
 
 function isUnsplashImage(raw: string): boolean {
   try {
@@ -112,7 +112,202 @@ function samePhotoPage(pageUrl: string, candidate: string): boolean {
 }
 
 function photoToken(url: string): string | null {
-  return url.match(PHOTO_TOKEN_RE)?.[0] ?? null;
+  return unsplashPhotoToken(url);
+}
+
+const EN_MONTHS: Record<string, number> = {
+  january: 1,
+  jan: 1,
+  february: 2,
+  feb: 2,
+  march: 3,
+  mar: 3,
+  april: 4,
+  apr: 4,
+  may: 5,
+  june: 6,
+  jun: 6,
+  july: 7,
+  jul: 7,
+  august: 8,
+  aug: 8,
+  september: 9,
+  sep: 9,
+  sept: 9,
+  october: 10,
+  oct: 10,
+  november: 11,
+  nov: 11,
+  december: 12,
+  dec: 12,
+};
+
+function validYmd(year: number, month: number, day: number): string | null {
+  if (!Number.isInteger(year) || year < 1800 || year > 2200) return null;
+  if (!Number.isInteger(month) || month < 1 || month > 12) return null;
+  if (!Number.isInteger(day) || day < 1 || day > 31) return null;
+  const check = new Date(Date.UTC(year, month - 1, day));
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+/** ISO / 中文 / 英文月份日期文本 → `YYYY-MM-DD`。 */
+export function normalizeUnsplashDate(raw: string): string | null {
+  const text = raw.replace(/\s+/g, ' ').trim();
+  if (!text) return null;
+  let match = text.match(/(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
+  if (match) return validYmd(Number(match[1]), Number(match[2]), Number(match[3]));
+  match = text.match(/(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/);
+  if (match) return validYmd(Number(match[1]), Number(match[2]), Number(match[3]));
+  match = text.match(/([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})/);
+  if (match) {
+    const month = EN_MONTHS[match[1].toLowerCase()];
+    if (month) return validYmd(Number(match[3]), month, Number(match[2]));
+  }
+  match = text.match(/(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]{3,9})\.?,?\s+(\d{4})/);
+  if (match) {
+    const month = EN_MONTHS[match[2].toLowerCase()];
+    if (month) return validYmd(Number(match[3]), month, Number(match[1]));
+  }
+  return null;
+}
+
+/** 页面可见文本里的发布日期（`Published on June 9, 2017` 等）。 */
+function publishedFromDom(scope: Element): string | null {
+  const text = textOf(scope);
+  const patterns = [
+    /Published\s+on\s+([A-Za-z]{3,9}\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4})/i,
+    /Published\s+on\s+(\d{1,2}\s+[A-Za-z]{3,9}\.?,?\s+\d{4})/i,
+    /(?:发布于|发表于|上传于)\s*(\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日|\d{4}[-/.]\d{1,2}[-/.]\d{1,2})/,
+  ];
+  for (const pattern of patterns) {
+    const match = text.match(pattern);
+    const date = match ? normalizeUnsplashDate(match[1]) : null;
+    if (date) return date;
+  }
+  for (const time of Array.from(scope.querySelectorAll('time[datetime]'))) {
+    const date = normalizeUnsplashDate(time.getAttribute('datetime') ?? '');
+    if (date) return date;
+  }
+  return null;
+}
+
+/** JSON-LD 里当前作品的发布日期；Modal 复用底页旧数据时按页面归属排除。 */
+function publishedFromJsonLd(doc: Document, pageUrl: string): string | null {
+  for (const node of Array.from(doc.querySelectorAll('script[type="application/ld+json"]'))) {
+    let data: unknown;
+    try {
+      data = JSON.parse(node.textContent ?? '');
+    } catch {
+      continue;
+    }
+    const roots: unknown[] = Array.isArray(data) ? data : [data];
+    for (const root of roots) {
+      const graph = (root as Record<string, unknown> | null)?.['@graph'];
+      const entries: unknown[] = Array.isArray(graph) ? graph : [root];
+      for (const entry of entries) {
+        if (!entry || typeof entry !== 'object') continue;
+        const obj = entry as Record<string, unknown>;
+        if (obj['@type'] !== 'ImageObject') continue;
+        const license = typeof obj.acquireLicensePage === 'string' ? obj.acquireLicensePage : '';
+        const page = typeof obj.url === 'string' ? obj.url : '';
+        if (license && !samePhotoPage(pageUrl, license)) continue;
+        if (!license && page && /\/photos\//.test(page) && !samePhotoPage(pageUrl, page)) continue;
+        for (const key of ['datePublished', 'uploadDate', 'dateCreated']) {
+          const value = obj[key];
+          if (typeof value !== 'string') continue;
+          const date = normalizeUnsplashDate(value);
+          if (date) return date;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function metaPublishedAt(doc: Document): string | null {
+  for (const selector of [
+    'meta[property="article:published_time"]',
+    'meta[property="og:published_time"]',
+    'meta[itemprop="datePublished"]',
+    'meta[name="date"]',
+  ]) {
+    const date = normalizeUnsplashDate(
+      doc.querySelector(selector)?.getAttribute('content') ?? '',
+    );
+    if (date) return date;
+  }
+  return null;
+}
+
+/** 内联状态里的 `created_at` / `published_at`；优先当前作品 ID 附近的记录。 */
+function publishedFromScripts(doc: Document, pageUrl: string): string | null {
+  const pageId = photoIdFromPage(pageUrl);
+  let fallback: string | null = null;
+  const re = /"(?:created_at|published_at|upload_date|uploadDate|datePublished)"\s*:\s*"([^"]+)"/g;
+  for (const script of Array.from(doc.querySelectorAll('script'))) {
+    const text = script.textContent ?? '';
+    if (!/(?:created_at|published_at|upload_date|uploadDate|datePublished)/.test(text)) continue;
+    const normalized = unescapeJsonish(text.replace(/\\"/g, '"'));
+    re.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = re.exec(normalized))) {
+      const date = normalizeUnsplashDate(match[1]);
+      if (!date) continue;
+      if (pageId) {
+        const context = normalized.slice(Math.max(0, match.index - 6000), match.index + 200);
+        if (context.includes(pageId)) return date;
+      }
+      fallback ??= date;
+    }
+  }
+  return fallback;
+}
+
+/** 照片页发布日期：可见文本 → JSON-LD → meta → 内联状态。 */
+export function parseUnsplashPublishedAt(
+  doc: Document,
+  pageUrl: string,
+  scope: Element = mainScope(doc),
+): string | null {
+  const domDate =
+    publishedFromDom(scope) ?? (scope !== doc.body ? publishedFromDom(doc.body) : null);
+  return (
+    domDate ??
+    publishedFromJsonLd(doc, pageUrl) ??
+    metaPublishedAt(doc) ??
+    publishedFromScripts(doc, pageUrl)
+  );
+}
+
+/** 页面标题/主标题：优先 h1 与清洗后的 document.title，绝不先拿小写图片 alt。 */
+function unsplashTitle(doc: Document, scope: Element, alt: string): string {
+  const clean = (raw: string): string =>
+    raw
+      .replace(/\s*[-|–—]\s*Free\s+Photo\s+on\s+Unsplash\s*$/i, '')
+      .replace(/\s*[-|–—]\s*Unsplash\s*$/i, '')
+      .replace(/\s*\|\s*Unsplash\s*$/i, '')
+      .trim();
+  const usable = (value: string): boolean =>
+    Boolean(value) &&
+    !/^(?:unsplash|beautiful free images.*)$/i.test(value) &&
+    !/^photo by .+ on unsplash$/i.test(value);
+  const h1 = textOf(scope.querySelector('h1')) || textOf(doc.querySelector('main h1'));
+  const docTitle = clean(doc.title ?? '');
+  const ogTitle = clean(
+    doc.querySelector('meta[property="og:title"]')?.getAttribute('content') ?? '',
+  );
+  if (h1 && usable(h1) && h1.toLowerCase() !== alt.toLowerCase()) return h1;
+  if (usable(docTitle)) return docTitle;
+  if (usable(ogTitle)) return ogTitle;
+  if (h1 && usable(h1)) return h1;
+  return alt || docTitle || ogTitle || doc.title || t('Unsplash 照片');
 }
 
 interface PhotoJsonLd {
@@ -265,17 +460,47 @@ function photoExifFromScripts(doc: Document, pageUrl: string): RawPhotoExif | nu
   return fallback;
 }
 
+/** 去掉 SVG 无障碍 `<desc>` 文本后的可见文字，避免把 `<desc>Camera</desc>` 当成相机名。 */
+function textWithoutSvg(el: Element): string {
+  const clone = el.cloneNode(true) as Element;
+  clone.querySelectorAll('svg, desc, script, style').forEach((node) => node.remove());
+  return textOf(clone);
+}
+
+function cameraValueOf(raw: string): string | null {
+  const text = raw.replace(/\s+/g, ' ').trim().replace(/^camera\s*[:：]?\s*/i, '');
+  if (!text || text.length > 80) return null;
+  if (/^camera$/i.test(text)) return null;
+  if (/^(?:published\s+on|info|share|download|free to use)\b/i.test(text)) return null;
+  return text;
+}
+
 /** 照片详情里的相机行（图标 `<desc>Camera</desc>` 后的文字）作为兜底。 */
 function photoCameraFromDom(scope: Element): string | null {
   for (const desc of Array.from(scope.querySelectorAll('desc'))) {
     if ((desc.textContent ?? '').trim().toLowerCase() !== 'camera') continue;
-    const container = desc.closest('[class*="individualDetail"]') ?? desc.parentElement;
-    // textContent 会带上 SVG 里的 `<desc>Camera</desc>` 无障碍文本，去掉后再用。
-    const text = (container?.textContent ?? '')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .replace(/^camera\s+/i, '');
-    if (text && text.length <= 80) return text;
+    // 从 svg 自身逐层向上找最近的「含真实文字」的行容器：既兼容新布局把 desc
+    // 挂在 svg 下，也避免一步跳到整块详情面板把别的字段（日期/地点）当成相机名。
+    let node: Element | null = desc.closest('svg') ?? desc.parentElement;
+    for (let depth = 0; node && depth < 8 && node !== scope; depth += 1, node = node.parentElement) {
+      const value = cameraValueOf(textWithoutSvg(node));
+      if (value) return value;
+      const rawText = textWithoutSvg(node);
+      if (rawText.length > 200) break;
+    }
+  }
+  // 兼容没有 `<desc>` 图标的详情行：叶子文本要么是「Camera: VALUE」，要么紧跟值节点。
+  for (const el of Array.from(scope.querySelectorAll('*'))) {
+    if (el.children.length > 0 || el.closest('svg')) continue;
+    const raw = textOf(el);
+    if (!/^camera\b/i.test(raw)) continue;
+    const inline = cameraValueOf(raw);
+    if (inline) return inline;
+    const next = el.nextElementSibling;
+    if (next) {
+      const sibling = cameraValueOf(textWithoutSvg(next));
+      if (sibling) return sibling;
+    }
   }
   return null;
 }
@@ -327,7 +552,12 @@ export function parseUnsplashExif(
 ): UnsplashExif | null {
   if (unsplashPageKind(pageUrl) !== 'photo') return null;
   const raw = photoExifFromScripts(doc, pageUrl);
-  const camera = cameraFromMakeModel(raw?.make ?? null, raw?.model ?? null) ?? photoCameraFromDom(scope);
+  const domCamera =
+    photoCameraFromDom(scope) ?? (scope !== doc.body ? photoCameraFromDom(doc.body) : null);
+  const rawCamera =
+    cameraFromMakeModel(raw?.make ?? null, raw?.model ?? null) ?? domCamera;
+  const camera =
+    rawCamera && !/^(?:camera|unknown)$/i.test(rawCamera.trim()) ? rawCamera.trim() : null;
   const exif: UnsplashExif = {
     camera,
     lens: null,
@@ -510,6 +740,7 @@ export function parseUnsplash(doc: Document, pageUrl: string): {
   author: string | null;
   authorAvatarUrl: string | null;
   description: string;
+  publishedAt: string | null;
   exif: UnsplashExif | null;
 } | null {
   const kind = unsplashPageKind(pageUrl);
@@ -548,11 +779,7 @@ export function parseUnsplash(doc: Document, pageUrl: string): {
       }
     }
     if (!best) return null;
-    const ogTitle = doc
-      .querySelector('meta[property="og:title"]')
-      ?.getAttribute('content')
-      ?.trim();
-    const title = textOf(scope.querySelector('h1')) || best.alt || ogTitle || doc.title || t('Unsplash 照片');
+    const title = unsplashTitle(doc, scope, best.alt);
     // Modal 弹层是 pushState 打开的，og:url 仍是搜索页/首页；照片原页以当前地址为准。
     const canonical = cleanPageUrl(pageUrl);
     // JSON-LD/header/og 都没有时退回主图卡片里的作者，三者对空值都不占位。
@@ -564,6 +791,7 @@ export function parseUnsplash(doc: Document, pageUrl: string): {
       author: resolvedAuthor,
       authorAvatarUrl: authorAvatarFromScope(scope, pageUrl),
       description: textOf(scope.querySelector('figcaption, [data-testid="photo-description"]')),
+      publishedAt: parseUnsplashPublishedAt(doc, pageUrl, scope),
       exif: parseUnsplashExif(doc, pageUrl, scope),
     };
   }
@@ -590,15 +818,20 @@ export function parseUnsplash(doc: Document, pageUrl: string): {
   return {
     kind,
     items,
-    title: textOf(scope.querySelector('h1')) || doc.title || 'Unsplash',
+    title: unsplashTitle(doc, scope, ''),
     author: null,
     authorAvatarUrl: null,
     description: '',
+    publishedAt: null,
     exif: null,
   };
 }
 
-function renderArticle(parsed: NonNullable<ReturnType<typeof parseUnsplash>>, pageUrl: string): ExtractedArticle {
+function renderArticle(
+  parsed: NonNullable<ReturnType<typeof parseUnsplash>>,
+  pageUrl: string,
+  doc: Document,
+): ExtractedArticle {
   const lines: string[] = [];
   for (const item of parsed.items) {
     lines.push(`![${item.alt || parsed.title}](${item.url})`, '');
@@ -607,10 +840,20 @@ function renderArticle(parsed: NonNullable<ReturnType<typeof parseUnsplash>>, pa
   if (parsed.description) lines.push(parsed.description, '');
   lines.push(tf('[在 Unsplash 查看原页]({0})', parsed.items[0]?.sourceUrl ?? pageUrl));
   const markdown = lines.join('\n').trim();
-  return {
+  const imageMeta: NonNullable<ExtractedArticle['imageMeta']> = {};
+  for (const item of parsed.items) {
+    const sourceUrl = item.sourceUrl ?? pageUrl;
+    const author = item.author ?? parsed.author;
+    imageMeta[item.url] = {
+      ...(author ? { author } : {}),
+      sourceUrl,
+      ...(parsed.kind === 'photo' && parsed.exif ? { exif: parsed.exif } : {}),
+    };
+  }
+  const article: ExtractedArticle = {
     title: parsed.title,
     author: parsed.author,
-    published_at: null,
+    published_at: parsed.publishedAt,
     excerpt: parsed.description || null,
     site: 'unsplash.com',
     cover: parsed.items[0]?.url ?? null,
@@ -620,8 +863,15 @@ function renderArticle(parsed: NonNullable<ReturnType<typeof parseUnsplash>>, pa
     inlineImages: parsed.items.map((item) => item.url),
     wordCount: markdown.length,
     sourceUrl: parsed.items[0]?.sourceUrl ?? pageUrl,
+    imageMeta,
     ...(parsed.authorAvatarUrl ? { authorAvatarUrl: parsed.authorAvatarUrl } : {}),
   };
+  const mainPhoto = parsed.items[0]?.url;
+  // 单图页同样保留离线网页快照；图集页没有单一主作品，不伪造单图快照。
+  if (parsed.kind === 'photo' && mainPhoto) {
+    attachUnsplashSnapshot(article, doc, pageUrl, mainPhoto);
+  }
+  return article;
 }
 
 export const unsplashSiteAdapter: SiteAdapter = {
@@ -658,7 +908,7 @@ export const unsplashSiteAdapter: SiteAdapter = {
     if (!parsed || parsed.items.length === 0) {
       return { ok: false, error: t('没有找到 Unsplash 作品图，请打开具体照片或图集后重试。') };
     }
-    return { ok: true, article: renderArticle(parsed, url) };
+    return { ok: true, article: renderArticle(parsed, url, doc) };
   },
   collectImages: async (doc, _win, url): Promise<SiteCollectedImages | null> => {
     const parsed = parseUnsplash(doc, url);

@@ -3,9 +3,11 @@ import { describe, expect, it } from 'vitest';
 import {
   parseUnsplash,
   parseUnsplashExif,
+  parseUnsplashPublishedAt,
   unsplashPageKind,
   unsplashSiteAdapter,
 } from '../src/lib/sites/unsplash';
+import { runInlineExtraction } from '../src/lib/inlineExtract';
 import { unsplashFallbackUrls, upgradeImageUrl } from '../src/lib/imageFetch';
 
 function setBody(html: string): void {
@@ -304,5 +306,127 @@ describe('Unsplash 适配', () => {
       iso: null,
       focal: '23 mm',
     });
+  });
+});
+
+describe('Unsplash 单图页标题/日期/EXIF/快照回归', () => {
+  const PAGE_URL = 'https://unsplash.com/photos/landscape-photography-of-mountains-OUtc-eJ9fHw';
+  const MAIN_PHOTO =
+    'https://images.unsplash.com/photo-1496966996439-9ac6f5ef56e2?ixid=NHwxMjA3fDA%3D&ixlib=rb-4.1.0&q=95';
+  const REAL_PAGE = `
+    <div data-testid="photos-route">
+      <header>
+        <a href="/@aleksdahlberg"><img alt="Go to Aleks Dahlberg's profile" src="https://images.unsplash.com/profile-123?w=64"></a>
+        <a href="/@aleksdahlberg">Aleks Dahlberg</a>
+      </header>
+      <main>
+        <h1>Jagged dark mountain peaks with snow</h1>
+        <figure>
+          <img alt="landscape photography of mountains" width="3872" height="2592"
+            srcset="https://images.unsplash.com/photo-1496966996439-9ac6f5ef56e2?ixid=NHwxMjA3fDA%3D&ixlib=rb-4.1.0&w=800 800w,
+                    https://images.unsplash.com/photo-1496966996439-9ac6f5ef56e2?ixid=NHwxMjA3fDA%3D&ixlib=rb-4.1.0&w=3872 3872w">
+        </figure>
+        <div class="photo-info">
+          <p>Morning light on the monoliths.</p>
+          <div class="date-row"><span>Published on June 9, 2017</span></div>
+          <div class="detailRow">
+            <svg><desc>Camera</desc></svg><span>NIKON CORPORATION, NIKON 1 V1</span>
+          </div>
+        </div>
+        <figure data-testid="asset-grid-masonry-figure" data-masonryposition="1">
+          <a href="/photos/other-photo-RSFKjV9y2wM">
+            <img src="https://images.unsplash.com/photo-1111111111111-aaaaaaaaaaaa?w=3000">
+          </a>
+        </figure>
+      </main>
+    </div>`;
+
+  it('标题取页面主标题而非小写 alt，解析可见发布日期与相机型号', async () => {
+    document.head.innerHTML =
+      '<title>Jagged dark mountain peaks with snow - Free Photo on Unsplash</title>';
+    setBody(REAL_PAGE);
+    try {
+      const parsed = parseUnsplash(document, PAGE_URL);
+      expect(parsed?.title).toBe('Jagged dark mountain peaks with snow');
+      expect(parsed?.title).not.toBe('landscape photography of mountains');
+      expect(parsed?.publishedAt).toBe('2017-06-09');
+      expect(parseUnsplashPublishedAt(document, PAGE_URL)).toBe('2017-06-09');
+      expect(parsed?.exif?.camera).toBe('NIKON CORPORATION, NIKON 1 V1');
+      expect(parsed?.items).toHaveLength(1);
+      expect(parsed?.items[0]?.url).toBe(MAIN_PHOTO);
+      expect(parsed?.author).toBe('Aleks Dahlberg');
+
+      const result = await unsplashSiteAdapter.extractArticle(document, window, PAGE_URL, {});
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.article.title).toBe('Jagged dark mountain peaks with snow');
+      expect(result.article.author).toBe('Aleks Dahlberg');
+      expect(result.article.published_at).toBe('2017-06-09');
+      expect(result.article.cover).toBe(MAIN_PHOTO);
+      expect(result.article.imageMeta?.[MAIN_PHOTO]?.exif?.camera).toBe(
+        'NIKON CORPORATION, NIKON 1 V1',
+      );
+
+      // 单图页也要有离线快照，只保留当前主图，不带推荐瀑布流或头像。
+      const html = result.article.snapshotHtml ?? '';
+      expect(html).toContain('<html');
+      expect(html).toContain('Jagged dark mountain peaks with snow');
+      expect(html).toContain('Published on June 9, 2017');
+      expect(html).toContain('photo-1496966996439-9ac6f5ef56e2');
+      expect(html).not.toContain('photo-1111111111111');
+      expect(html).not.toContain('profile-123');
+      expect(result.article.inlineImages).toEqual([MAIN_PHOTO]);
+    } finally {
+      document.head.innerHTML = '';
+      setBody('');
+    }
+  });
+
+  it('页内一键 Unsplash 详情同样落盘日期、EXIF 与快照', async () => {
+    document.head.innerHTML =
+      '<title>Jagged dark mountain peaks with snow - Free Photo on Unsplash</title>';
+    setBody(REAL_PAGE);
+    try {
+      const result = await runInlineExtraction(document, window, {
+        site: 'unsplash',
+        kind: 'unsplash-photo',
+        selector: '[data-testid="photos-route"]',
+        pageUrl: PAGE_URL,
+        pageTitle: document.title,
+      });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.article.title).toBe('Jagged dark mountain peaks with snow');
+      expect(result.article.author).toBe('Aleks Dahlberg');
+      expect(result.article.published_at).toBe('2017-06-09');
+      expect(result.article.imageMeta?.[MAIN_PHOTO]?.exif).toEqual({
+        camera: 'NIKON CORPORATION, NIKON 1 V1',
+        lens: null,
+        aperture: null,
+        shutter: null,
+        iso: null,
+        focal: null,
+      });
+      expect(result.article.snapshotHtml ?? '').toContain('Jagged dark mountain peaks with snow');
+      expect(result.article.inlineImages).toEqual([MAIN_PHOTO]);
+    } finally {
+      document.head.innerHTML = '';
+      setBody('');
+    }
+  });
+
+  it('只有 Camera 标签没有值时不把「Camera」误当相机名', () => {
+    document.head.innerHTML = '';
+    setBody(`
+      <main data-testid="photos-route">
+        <img width="4000" height="3000" src="https://images.unsplash.com/photo-nocam-ABCDEFGHIJK?w=2000">
+        <div class="detailRow"><svg><desc>Camera</desc></svg></div>
+      </main>`);
+    try {
+      const parsed = parseUnsplash(document, 'https://unsplash.com/photos/nocam-ABCDEFGHIJK');
+      expect(parsed?.exif).toBeNull();
+    } finally {
+      setBody('');
+    }
   });
 });

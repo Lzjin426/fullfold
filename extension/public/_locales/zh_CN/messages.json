@@ -2521,7 +2521,7 @@
         "description": "Multisite batch 5"
     },
     "ms2_08": {
-        "message": "已保存视频到 Fullfold",
+        "message": "已登记视频信息与封面到 Fullfold（视频未下载）",
         "description": "Multisite batch 5"
     },
     "ms2_09": {
@@ -2573,7 +2573,7 @@
         "description": "Multisite batch 5"
     },
     "ms2_21": {
-        "message": "已保存 B 站视频",
+        "message": "已登记 B 站视频信息",
         "description": "Multisite batch 5"
     },
     "ms2_22": {
@@ -2623,6 +2623,18 @@
     "ms2_103": {
         "message": "剪藏 PR 到 Fullfold",
         "description": "Multisite batch 5"
+    },
+    "biliVideoRegisteredState": {
+        "message": "已登记",
+        "description": "Bilibili video registration"
+    },
+    "biliVideoRegisteredTo": {
+        "message": "已登记到 Fullfold",
+        "description": "Bilibili video registration"
+    },
+    "biliVideoPendingDownloadNote": {
+        "message": "视频文件尚未下载，暂不能离线播放；可在桌面端按需下载。",
+        "description": "Bilibili video registration"
     },
     "settingsBack": {
         "message": "返回",

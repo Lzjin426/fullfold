@@ -162,7 +162,9 @@ export function inlineButtonLabel(
   kind: InlineCaptureKind,
   state: InlineButtonState,
 ): string {
-  if (state === 'saved') return t('已保存到 Fullfold');
+  if (state === 'saved') {
+    return site === 'bilibili' ? t('已登记到 Fullfold') : t('已保存到 Fullfold');
+  }
   if (state === 'busy') return t('正在保存到 Fullfold…');
   if (site === 'x') return t('剪藏到 Fullfold');
   if (site === 'unsplash' || site === 'pinterest') return t('保存原图到 Fullfold');
@@ -179,7 +181,7 @@ export function inlineButtonLabel(
 
 /** 详情页按钮可见文字（与原型 `.tools .save` 的「收原图 / 已保存」一致；B 站操作栏显示「剪藏」）。 */
 export function inlineButtonTextLabel(state: InlineButtonState, variant?: InlineButtonVariant): string {
-  if (state === 'saved') return t('已保存');
+  if (state === 'saved') return variant === 'bili-action' ? t('已登记') : t('已保存');
   if (state === 'busy') return t('保存中…');
   if (variant === 'bili-action') return t('剪藏');
   return t('收原图');

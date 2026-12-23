@@ -84,6 +84,12 @@ export const BILI_SNAPSHOT_NOISE = [
   '.opus-toc--expanded',
   '.opus-toc__panel',
   '.opus-toc__entry',
+  // 隐藏分享浮层/分享图与页面共用视频封面：留着会把同一张封面重复下载进正文。
+  '#wxwork-share-pic',
+  '.video-share-popover',
+  '.video-share-dropdown',
+  '.video-capture',
+  '.video-capture-img',
 ];
 
 /** 专栏 / 动态留一个正文主容器；其余动态条目（信息流）全部剔除。 */

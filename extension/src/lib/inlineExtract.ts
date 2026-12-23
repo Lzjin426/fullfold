@@ -31,6 +31,7 @@ import {
   type UnsplashExif,
   type UnsplashItem,
 } from './sites/unsplash';
+import { attachUnsplashSnapshot } from './sites/unsplashSnapshot';
 import { isHttpMediaUrl, type ExtractedVideo } from './inlineVideo';
 import {
   parseXhsNote,
@@ -350,11 +351,12 @@ function buildUnsplashArticle(input: {
   title: string;
   author: string | null;
   description: string;
+  publishedAt: string | null;
   exif: UnsplashExif | null;
   sourceUrl: string;
   authorAvatarUrl?: string | null;
 }): ExtractedArticle {
-  const { item, title, author, description, exif, sourceUrl } = input;
+  const { item, title, author, description, publishedAt, exif, sourceUrl } = input;
   const lines: string[] = [];
   lines.push(`![${item.alt || title}](${item.url})`, '');
   if (author) lines.push(tf('> 摄影师：{0}', author), '');
@@ -371,7 +373,7 @@ function buildUnsplashArticle(input: {
   return {
     title,
     author,
-    published_at: null,
+    published_at: publishedAt,
     excerpt: description || null,
     site: 'unsplash.com',
     cover: item.url,
@@ -399,10 +401,12 @@ function extractUnsplashDetail(doc: Document, pageUrl: string): InlineExtraction
     title,
     author: parsed.author ?? item.author,
     description: parsed.description,
+    publishedAt: parsed.publishedAt,
     exif: parsed.exif,
     sourceUrl,
     authorAvatarUrl: parsed.authorAvatarUrl,
   });
+  attachUnsplashSnapshot(article, doc, pageUrl, item.url);
   return { ok: true, article, url: sourceUrl, title };
 }
 
@@ -420,6 +424,7 @@ function extractUnsplashCard(
     title,
     author: item.author,
     description: '',
+    publishedAt: null,
     exif: null,
     sourceUrl,
   });
