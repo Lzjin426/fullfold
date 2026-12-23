@@ -4,7 +4,9 @@
 
 use std::path::PathBuf;
 
-use fullfold_core::sync::{ConflictChoice, ConflictDetail, ConflictResolution, VersionEntry};
+use fullfold_core::sync::{
+    ConflictChoice, ConflictDetail, ConflictResolution, HealthInfo, PairingCode, VersionEntry,
+};
 
 use crate::state::cloud_sync::{
     CloudConnectionConfig, CloudLibraryTarget, CloudSecret, CloudSyncUpdate,
@@ -130,6 +132,41 @@ pub enum CloudSyncJob {
         /// 条目 ID。
         item_id: String,
     },
+    /// 探测自部署服务端健康状态（`GET /v1/health`，无需鉴权、不写状态）。
+    CloudSyncSelfHostedHealth {
+        /// 图库目标（代次隔离）。
+        target: CloudLibraryTarget,
+        /// 服务根地址。
+        url: String,
+    },
+    /// 用一次性配对码从已连接的自部署服务端换取连接密钥（成功仅经内存回传）。
+    CloudSyncSelfHostedPair {
+        /// 图库目标（代次隔离）。
+        target: CloudLibraryTarget,
+        /// 服务根地址。
+        url: String,
+        /// 一次性配对码（`qp_`，仅内存传递，绝不落盘/记录）。
+        pairing_code: String,
+    },
+    /// 首次初始化自部署服务端（部署向导用；部署令牌仅内存传递，绝不落盘/记录）。
+    CloudSyncSelfHostedSetup {
+        /// 图库目标（代次隔离）。
+        target: CloudLibraryTarget,
+        /// 服务根地址。
+        url: String,
+        /// 部署令牌（`X-Setup-Token`，仅内存传递）。
+        setup_token: String,
+    },
+    /// 为当前已连接的自部署服务端生成一次性配对码。
+    CloudSyncCreatePairingCode {
+        /// 图库目标（代次隔离）。
+        target: CloudLibraryTarget,
+    },
+    /// 显式读取当前自部署连接密钥（仅用户主动操作时调用）。
+    CloudSyncRevealConnectionKey {
+        /// 图库目标（代次隔离）。
+        target: CloudLibraryTarget,
+    },
 }
 
 impl CloudSyncJob {
@@ -151,7 +188,12 @@ impl CloudSyncJob {
             | Self::CloudSyncUndoResolution { target, .. }
             | Self::CloudSyncHistory { target, .. }
             | Self::CloudSyncRestoreVersion { target, .. }
-            | Self::CloudSyncDownloadVideo { target, .. } => target,
+            | Self::CloudSyncDownloadVideo { target, .. }
+            | Self::CloudSyncSelfHostedHealth { target, .. }
+            | Self::CloudSyncSelfHostedPair { target, .. }
+            | Self::CloudSyncSelfHostedSetup { target, .. }
+            | Self::CloudSyncCreatePairingCode { target }
+            | Self::CloudSyncRevealConnectionKey { target } => target,
         }
     }
 }
@@ -220,5 +262,46 @@ pub enum CloudSyncMsg {
         item_id: String,
         /// 本地路径（或错误）。
         result: Result<Option<PathBuf>, String>,
+    },
+    /// 自部署服务健康检查结果（成功携带 `ok/service/protocol/storage`）。
+    CloudSyncSelfHostedHealth {
+        /// 库代次。
+        library_gen: u64,
+        /// 检查的服务根地址。
+        url: String,
+        /// 健康信息或人话错误。
+        result: Result<HealthInfo, String>,
+    },
+    /// 配对结果：成功返回连接密钥（仅由调用方写入系统凭据存储，不落非密文件/状态）。
+    CloudSyncSelfHostedPair {
+        /// 库代次。
+        library_gen: u64,
+        /// 配对的服务根地址。
+        url: String,
+        /// 连接密钥或人话错误。
+        result: Result<String, String>,
+    },
+    /// 首次初始化结果：成功返回连接密钥（成功不保留部署令牌）。
+    CloudSyncSelfHostedSetup {
+        /// 库代次。
+        library_gen: u64,
+        /// 初始化后的服务根地址。
+        url: String,
+        /// 连接密钥或人话错误。
+        result: Result<String, String>,
+    },
+    /// 生成一次性配对码结果。
+    CloudSyncCreatePairingCode {
+        /// 库代次。
+        library_gen: u64,
+        /// 配对码（含过期时间）或人话错误。
+        result: Result<PairingCode, String>,
+    },
+    /// 显式揭示连接密钥结果（仅内存回传）。
+    CloudSyncRevealConnectionKey {
+        /// 库代次。
+        library_gen: u64,
+        /// 连接密钥明文或人话错误。
+        result: Result<String, String>,
     },
 }

@@ -82,6 +82,8 @@ mod cloud_sync_more;
 mod cloud_sync_ops;
 #[cfg(not(target_family = "wasm"))]
 mod cloud_sync_runtime;
+#[cfg(not(target_family = "wasm"))]
+mod cloud_sync_selfhost;
 
 /// 需要竖裁时返回 (top, height)；横向封面返回 None。
 #[cfg(not(target_family = "wasm"))]

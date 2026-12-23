@@ -481,9 +481,13 @@ fn read_shared_library(root: &Path) -> Result<SharedLibrary, SyncError> {
         .get("name")
         .and_then(|v| v.as_str())
         .ok_or_else(|| SyncError::Invalid("library.json 缺少 name".to_string()))?;
-    let mut inner = object.clone();
-    inner.remove("revision");
-    inner.remove("pending_folder_cleanup");
+    // 过滤而不是 `remove`：启用 `serde_json/preserve_order` 时 `Map::remove` 会
+    // swap-remove 并打乱键顺序，导致同一份库元数据在合并前后哈希漂移、永不收敛到「已是最新」。
+    let mut inner: serde_json::Map<String, serde_json::Value> = object
+        .iter()
+        .filter(|(key, _)| key.as_str() != "revision" && key.as_str() != "pending_folder_cleanup")
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
     inner.insert(
         "schema_version".to_string(),
         serde_json::Value::from(

@@ -13,9 +13,10 @@ use super::cloud_sync::{
 };
 use crate::state::cloud_sync::{
     backoff_seed, classify_sync_error, is_cancelled_failure, is_cancelled_sync_error,
-    load_connection, next_backoff_until, read_persisted_failure, write_persisted_failure,
-    CloudConnectionConfig, CloudFailure, CloudSyncOutcomeSummary, CloudSyncSnapshot,
-    CloudSyncTrigger, CloudSyncUpdate, CANCELLED_MESSAGE,
+    load_connection, next_backoff_until, read_persisted_failure, secret_key_hint,
+    write_persisted_failure, CloudBackendKind, CloudConnectionConfig, CloudFailure,
+    CloudSyncOutcomeSummary, CloudSyncSnapshot, CloudSyncTrigger, CloudSyncUpdate,
+    CANCELLED_MESSAGE,
 };
 
 /// 读取状态、冲突与持久化的失败/退避信息。
@@ -60,10 +61,20 @@ fn snapshot_from_bundle(
     bundle: StateBundle,
     syncing: bool,
 ) -> CloudSyncSnapshot {
+    // 仅自部署连接计算脱敏尾号；读取失败不影响快照，明文密钥绝不进入快照。
+    let key_hint = connection.as_ref().and_then(|conn| {
+        if conn.kind() != CloudBackendKind::SelfHosted || ctx.is_cancelled() {
+            return None;
+        }
+        load_secret_for(ctx, conn)
+            .ok()
+            .and_then(|secret| secret_key_hint(&secret))
+    });
     CloudSyncSnapshot {
         library_gen: ctx.library_gen,
         library_id: ctx.library_id.clone(),
         connection,
+        key_hint,
         enabled: bundle.state.sync_enabled,
         paused: bundle.state.paused,
         sync_videos: bundle.state.sync_videos,

@@ -46,8 +46,9 @@ pub use protocol::*;
 pub use remote::{HeadRef, RemoteError, RemoteErrorKind, SyncBackend, SyncRemote};
 pub use s3::{S3Config, S3Remote};
 pub use selfhost::{
-    classify_selfhost_error, selfhost_health, selfhost_pair, selfhost_setup, HealthInfo,
-    PairingCode, SelfHostConfig, SelfHostedRemote, SELFHOST_PROTOCOL,
+    classify_selfhost_error, selfhost_health, selfhost_pair, selfhost_setup,
+    selfhost_setup_with_code, HealthInfo, PairingCode, SelfHostConfig, SelfHostSetupFailure,
+    SelfHostedRemote, SELFHOST_PROTOCOL,
 };
 pub use snapshot::*;
 pub use state::*;

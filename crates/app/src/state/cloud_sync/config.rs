@@ -246,6 +246,22 @@ impl CloudConnectionConfig {
         }
     }
 
+    /// 归一化非密配置：自部署地址去首尾空白与末尾 `/`；其它后端保持不变。
+    pub fn normalized(self) -> Self {
+        match self {
+            Self::SelfHosted {
+                id,
+                label,
+                endpoint,
+            } => Self::SelfHosted {
+                id,
+                label,
+                endpoint: endpoint.trim().trim_end_matches('/').to_string(),
+            },
+            other => other,
+        }
+    }
+
     /// 校验非密配置字段（不含密钥）；错误文案可直接展示给用户。
     pub fn validate(&self) -> Result<(), String> {
         if self.id().trim().is_empty() {
@@ -271,7 +287,7 @@ impl CloudConnectionConfig {
                 }
                 Ok(())
             }
-            Self::SelfHosted { endpoint, .. } => validate_http_base(endpoint, "服务器地址"),
+            Self::SelfHosted { endpoint, .. } => validate_self_hosted_endpoint(endpoint),
         }
     }
 
@@ -404,6 +420,30 @@ fn redact_url_userinfo(raw: &str) -> String {
     trimmed.to_string()
 }
 
+/// 自部署服务地址校验：http(s)、主机非空、无 userinfo/查询参数/锚点/空白字符。
+fn validate_self_hosted_endpoint(raw: &str) -> Result<(), String> {
+    let trimmed = raw.trim();
+    validate_http_base(trimmed, "服务器地址")?;
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("服务器地址不能包含空白或控制字符。".to_string());
+    }
+    let after_scheme = trimmed
+        .find("://")
+        .map(|index| &trimmed[index + 3..])
+        .unwrap_or("");
+    if after_scheme.contains('?') {
+        return Err("服务器地址不能带查询参数。".to_string());
+    }
+    if after_scheme.contains('#') {
+        return Err("服务器地址不能带锚点。".to_string());
+    }
+    let authority = after_scheme.split('/').next().unwrap_or("");
+    if authority.is_empty() {
+        return Err("服务器地址缺少有效主机名。".to_string());
+    }
+    Ok(())
+}
+
 fn validate_http_base(raw: &str, field: &str) -> Result<(), String> {
     let trimmed = raw.trim();
     let lower = trimmed.to_ascii_lowercase();
@@ -503,8 +543,12 @@ impl CloudSecret {
                 Ok(())
             }
             Self::SelfHosted { connection_key } => {
-                if connection_key.trim().is_empty() {
+                let trimmed = connection_key.trim();
+                if trimmed.is_empty() {
                     return Err("请填写连接密钥。".to_string());
+                }
+                if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+                    return Err("连接密钥不能包含空白或控制字符。".to_string());
                 }
                 Ok(())
             }

@@ -461,6 +461,8 @@ pub struct CloudSyncSnapshot {
     pub library_id: String,
     /// 当前连接配置（未连接为 `None`）。
     pub connection: Option<CloudConnectionConfig>,
+    /// 当前自部署连接密钥的脱敏尾号摘要（其它后端或未连接为 `None`）。
+    pub key_hint: Option<String>,
     /// 核心状态中的同步开关。
     pub enabled: bool,
     /// 核心状态中的暂停开关。

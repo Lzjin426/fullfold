@@ -6,6 +6,7 @@
 
 pub mod config;
 mod model;
+mod selfhost;
 mod status;
 
 #[allow(unused_imports)]
@@ -15,4 +16,5 @@ pub use config::{
     CONNECTION_FILE_NAME, DEFAULT_S3_PREFIX, DEFAULT_S3_REGION, DEFAULT_WEBDAV_DIRECTORY,
 };
 pub use model::*;
+pub use selfhost::*;
 pub use status::*;

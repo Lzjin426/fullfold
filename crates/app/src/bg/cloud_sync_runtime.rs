@@ -340,6 +340,7 @@ fn unavailable_update(
             library_gen: target.library_gen,
             library_id: target.library_id.clone(),
             connection: None,
+            key_hint: None,
             enabled: false,
             paused: false,
             sync_videos: false,
@@ -483,6 +484,15 @@ fn send_unavailable(
                     result: Err(message),
                 }),
             );
+        }
+        CloudSyncJob::CloudSyncSelfHostedHealth { .. }
+        | CloudSyncJob::CloudSyncSelfHostedPair { .. }
+        | CloudSyncJob::CloudSyncSelfHostedSetup { .. }
+        | CloudSyncJob::CloudSyncCreatePairingCode { .. }
+        | CloudSyncJob::CloudSyncRevealConnectionKey { .. } => {
+            if let Some(msg) = cloud_sync::selfhost_unavailable_msg(job, generation, message) {
+                send_if_current(cancel, sink, Msg::CloudSync(msg));
+            }
         }
     }
 }
@@ -715,6 +725,15 @@ fn execute_job(
                     result,
                 }),
             );
+        }
+        job @ (CloudSyncJob::CloudSyncSelfHostedHealth { .. }
+        | CloudSyncJob::CloudSyncSelfHostedPair { .. }
+        | CloudSyncJob::CloudSyncSelfHostedSetup { .. }
+        | CloudSyncJob::CloudSyncCreatePairingCode { .. }
+        | CloudSyncJob::CloudSyncRevealConnectionKey { .. }) => {
+            if let Some(msg) = cloud_sync::execute_selfhost_job(&ctx, &job) {
+                send_if_current(cancel, sink, Msg::CloudSync(msg));
+            }
         }
     }
 }

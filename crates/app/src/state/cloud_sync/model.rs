@@ -4,7 +4,8 @@ use std::time::Duration;
 
 use fullfold_core::sync::{ConflictDetail, ConflictRecordDraft, SyncLogEntry, VersionEntry};
 
-use super::config::CloudConnectionConfig;
+use super::config::{CloudBackendKind, CloudConnectionConfig};
+use super::selfhost::{PairingCodeView, RevealedConnectionKey};
 use super::status::{
     derive_status, deterministic_offset, sidebar_indicator, tick_seed, CloudFailure,
     CloudFailureKind, CloudForegroundAction, CloudSidebarIndicator, CloudStatusInput,
@@ -92,6 +93,16 @@ pub struct CloudSyncState {
     pub local_change_debounce_token: u64,
     /// 定时错峰轮换序号。
     pub timer_epoch: u64,
+    /// 最近一次自部署健康检查结果（仅内存展示）。
+    pub selfhost_health: Option<fullfold_core::sync::HealthInfo>,
+    /// 最近一次自部署操作的人话错误（仅内存）。
+    pub selfhost_error: Option<String>,
+    /// 当前自部署连接密钥的脱敏尾号摘要（如 `qk_••••1a2b`，永不含明文）。
+    pub key_hint: Option<String>,
+    /// 最近一次生成的一次性配对码（仅内存展示，Debug 脱敏）。
+    pub pairing_code: Option<PairingCodeView>,
+    /// 显式「显示连接密钥」后的明文（仅内存、Debug 脱敏；任意快照刷新即清除）。
+    pub revealed_connection_key: Option<RevealedConnectionKey>,
 }
 
 impl Default for CloudSyncState {
@@ -142,6 +153,11 @@ impl CloudSyncState {
             initial_full_sync_pending: true,
             local_change_debounce_token: 0,
             timer_epoch: 0,
+            selfhost_health: None,
+            selfhost_error: None,
+            key_hint: None,
+            pairing_code: None,
+            revealed_connection_key: None,
         }
     }
 
@@ -234,6 +250,15 @@ impl CloudSyncState {
         }
         self.library_id = Some(snapshot.library_id);
         self.connection = snapshot.connection;
+        self.key_hint = snapshot.key_hint;
+        self.revealed_connection_key = None;
+        if self
+            .connection
+            .as_ref()
+            .is_none_or(|connection| connection.kind() != CloudBackendKind::SelfHosted)
+        {
+            self.pairing_code = None;
+        }
         self.enabled = snapshot.enabled;
         self.paused = snapshot.paused;
         self.sync_videos = snapshot.sync_videos;

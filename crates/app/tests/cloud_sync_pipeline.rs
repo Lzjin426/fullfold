@@ -197,6 +197,7 @@ fn snapshot_base(generation: u64, connection: Option<CloudConnectionConfig>) -> 
         library_gen: generation,
         library_id: "lib_test".to_string(),
         connection,
+        key_hint: None,
         enabled: true,
         paused: false,
         sync_videos: false,
@@ -774,14 +775,13 @@ fn connection_test_and_self_hosted_message() {
     assert!(err.contains("密钥"), "{err}");
     assert!(!err.contains("secret-value"));
 
-    // 自部署分支：保留明确人话，不联网、不泄露连接密钥。
-    let self_hosted = CloudConnectionConfig::new_self_hosted("自部署", "https://sync.example.com");
-    let conn_key = CloudSecret::self_hosted("conn-key-123");
-    let err = build_remote(&self_hosted, &conn_key).err().expect("自部署暂未接入");
-    let message = err.human_message_for(SyncBackend::SelfHosted);
-    assert!(message.contains("自部署服务端将在后续版本接入"), "{message}");
-    assert!(!message.contains("conn-key-123"));
+    // 自部署分支：已接入真实远端工厂（工厂构造成功且不泄露连接密钥）；
     // 凭据类型不匹配明确失败。
+    let self_hosted = CloudConnectionConfig::new_self_hosted("自部署", "https://sync.example.com");
+    let conn_key = CloudSecret::self_hosted("qk_example_key_1234");
+    let built = build_remote(&self_hosted, &conn_key).expect("自部署远端应可构造");
+    drop(built);
+    assert!(!format!("{conn_key:?}").contains("qk_example_key_1234"));
     assert!(build_remote(&self_hosted, &secret).is_err());
 }
 

@@ -337,14 +337,24 @@ fn parse_error_envelope(body: &[u8]) -> ParsedError {
     }
 }
 
-/// 状态码 + 服务端错误码的描述片段；只回显受限字符集的短错误码，绝不回显响应体。
-fn status_code_suffix(status: u16, code: &str) -> String {
-    let safe = !code.is_empty()
+/// 服务端错误码是否属于可安全回显的受限字符集。
+fn is_safe_error_code(code: &str) -> bool {
+    !code.is_empty()
         && code.len() <= 64
         && code
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
-    if safe {
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// 从错误响应体提取受限字符集错误码；绝不回显任意响应体文本。
+fn safe_error_code(body: &[u8]) -> Option<String> {
+    let code = parse_error_envelope(body).code;
+    is_safe_error_code(&code).then_some(code)
+}
+
+/// 状态码 + 服务端错误码的描述片段；只回显受限字符集的短错误码，绝不回显响应体。
+fn status_code_suffix(status: u16, code: &str) -> String {
+    if is_safe_error_code(code) {
         format!("HTTP {status}（{code}）")
     } else {
         format!("HTTP {status}")
@@ -690,15 +700,26 @@ pub fn selfhost_health(base_url: &str) -> Result<HealthInfo, RemoteError> {
     fetch_health(&agent, &base)
 }
 
-/// 首次初始化自部署服务（`POST /v1/setup`，`X-Setup-Token` 鉴权），返回仅此时
-/// 可见的 `qk_` 连接密钥。
-///
-/// `403 forbidden` 与 `409 already_initialized` 均映射为 `Permission`（不可重试，
-/// 调用方据此提示服务已完成初始化或令牌错误）；`503 setup_disabled`（无
-/// `Retry-After`）映射为 `Server { 503 }`。部署令牌绝不进入错误文案。
-pub fn selfhost_setup(base_url: &str, setup_token: &str) -> Result<String, RemoteError> {
-    let base = normalize_base_url(base_url)?;
-    let token = normalize_setup_token(setup_token)?;
+/// 初始化失败详情：保留原有 [`RemoteError`] 分类，并附带服务端受限字符集错误码
+///（`forbidden` / `already_initialized` / `setup_disabled` 等），供上层给出精准人话。
+/// 错误码已过滤，绝不包含部署令牌、连接密钥或响应体原文。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelfHostSetupFailure {
+    /// 通用远端错误分类（重试决策与兜底文案）。
+    pub error: RemoteError,
+    /// 服务端错误码（仅安全短码；传输/本地校验失败时为 `None`）。
+    pub code: Option<String>,
+}
+
+/// 首次初始化自部署服务的细分结果：行为与 [`selfhost_setup`] 一致，额外返回安全
+/// 错误码供调用方区分 `forbidden` / `already_initialized` / `setup_disabled`。
+pub fn selfhost_setup_with_code(
+    base_url: &str,
+    setup_token: &str,
+) -> Result<String, SelfHostSetupFailure> {
+    let failure = |error: RemoteError| SelfHostSetupFailure { error, code: None };
+    let base = normalize_base_url(base_url).map_err(failure)?;
+    let token = normalize_setup_token(setup_token).map_err(failure)?;
     let agent = default_agent_for(&base);
     let url = format!("{base}/v1/setup");
     let response = send_request(
@@ -708,11 +729,25 @@ pub fn selfhost_setup(base_url: &str, setup_token: &str) -> Result<String, Remot
         None,
         &[("X-Setup-Token", token.as_str())],
         Some(b""),
-    )?;
+    )
+    .map_err(failure)?;
     if response.status != 200 {
-        return Err(classify_response(&response));
+        return Err(SelfHostSetupFailure {
+            error: classify_response(&response),
+            code: safe_error_code(&response.body),
+        });
     }
-    parse_connection_key_response(&response.body)
+    parse_connection_key_response(&response.body).map_err(failure)
+}
+
+/// 首次初始化自部署服务（`POST /v1/setup`，`X-Setup-Token` 鉴权），返回仅此时
+/// 可见的 `qk_` 连接密钥。
+///
+/// `403 forbidden` 与 `409 already_initialized` 均映射为 `Permission`（不可重试，
+/// 调用方据此提示服务已完成初始化或令牌错误）；`503 setup_disabled`（无
+/// `Retry-After`）映射为 `Server { 503 }`。部署令牌绝不进入错误文案。
+pub fn selfhost_setup(base_url: &str, setup_token: &str) -> Result<String, RemoteError> {
+    selfhost_setup_with_code(base_url, setup_token).map_err(|failure| failure.error)
 }
 
 /// 用一次性配对码换取当前连接密钥（`POST /v1/pair`，无需鉴权）。

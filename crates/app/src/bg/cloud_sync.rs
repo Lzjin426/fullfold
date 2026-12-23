@@ -12,8 +12,9 @@ use std::sync::Arc;
 
 use fullfold_core::config::edition::Edition;
 use fullfold_core::sync::{
-    LibrarySyncState, RemoteError, RemoteErrorKind, S3Config, S3Remote, SyncBackend, SyncEngine,
-    SyncError, SyncOutcomeStatus, SyncPaths, SyncRemote, WebDavConfig, WebDavRemote,
+    LibrarySyncState, RemoteError, RemoteErrorKind, S3Config, S3Remote, SelfHostConfig,
+    SelfHostedRemote, SyncBackend, SyncEngine, SyncError, SyncOutcomeStatus, SyncPaths,
+    SyncRemote, WebDavConfig, WebDavRemote,
 };
 
 use crate::platform::secrets::{CloudSecretStore, SecretStore};
@@ -130,7 +131,7 @@ pub fn default_device_name(edition: Edition) -> String {
     format!("{} ({platform})", edition.app_name())
 }
 
-/// 生产远端构造器：按连接类型构造 S3 / WebDAV；自部署返回明确人话。
+/// 生产远端构造器：按连接类型构造 S3 / WebDAV / 自部署服务端远端。
 pub fn default_remote_factory() -> RemoteFactory {
     Arc::new(build_remote)
 }
@@ -182,11 +183,16 @@ pub fn build_remote(
                 .with_directory(directory.as_str());
             Ok(Box::new(WebDavRemote::new(dav)?))
         }
-        (CloudConnectionConfig::SelfHosted { .. }, CloudSecret::SelfHosted { .. }) => Err(
-            RemoteError::new(RemoteErrorKind::Config(
-                "自部署服务端将在后续版本接入。".to_string(),
-            )),
-        ),
+        (
+            CloudConnectionConfig::SelfHosted { endpoint, .. },
+            CloudSecret::SelfHosted { connection_key },
+        ) => {
+            let config = SelfHostConfig {
+                url: endpoint.clone(),
+                connection_key: connection_key.clone(),
+            };
+            Ok(Box::new(SelfHostedRemote::new(config)?))
+        }
         _ => Err(RemoteError::new(RemoteErrorKind::Config(
             "凭据类型与连接方式不匹配，请重新填写。".to_string(),
         ))),
@@ -303,6 +309,8 @@ pub fn save_connection_and_sync(
     sync_videos: bool,
     now_ms: i64,
 ) -> Result<CloudSyncUpdate, String> {
+    let normalized = (*config).clone().normalized();
+    let config = &normalized;
     config.validate()?;
     secret.validate_for(config.kind())?;
     let new_account = secret_account_for(ctx.edition, &ctx.library_id, config);
@@ -355,7 +363,7 @@ pub fn save_connection_and_sync(
     save_bundle_state(ctx, &state);
     Ok(sync_with_connection(
         ctx,
-        config.clone(),
+        (*config).clone(),
         true,
         CloudSyncTrigger::SaveConnection,
         now_ms,
@@ -719,4 +727,8 @@ pub fn disconnect(ctx: &CloudSyncContext, now_ms: i64) -> CloudSyncUpdate {
 pub use super::cloud_sync_more::{
     conflict_detail, download_video, history, resolve_conflict, resolve_conflict_and_sync,
     restore_version, undo_resolution, undo_resolution_and_refresh,
+};
+pub use super::cloud_sync_selfhost::{
+    create_pairing_code, execute_selfhost_job, reveal_connection_key, selfhost_health,
+    selfhost_pair, selfhost_setup, selfhost_unavailable_msg,
 };

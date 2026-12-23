@@ -248,6 +248,81 @@ impl AppView {
         }
     }
 
+    // ---------- 自部署服务端（M3b 设置页 / M4b2b 部署向导入口） ----------
+
+    /// 探测自部署服务健康状态（`GET /v1/health`；结果写入 `selfhost_health` / `selfhost_error`）。
+    pub(crate) fn cloud_sync_self_hosted_health(&mut self, url: String, cx: &mut Context<Self>) {
+        if let Some(target) = self.cloud_sync_target() {
+            self.cloud_sync.selfhost_error = None;
+            self.bg.send(Job::CloudSync(CloudSyncJob::CloudSyncSelfHostedHealth { target, url }));
+            cx.notify();
+        }
+    }
+
+    /// 用一次性配对码连接已有自部署服务端；成功后自动写入系统凭据存储并建立连接。
+    pub(crate) fn cloud_sync_self_hosted_pair(
+        &mut self,
+        url: String,
+        pairing_code: String,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(target) = self.cloud_sync_target() {
+            self.cloud_sync.selfhost_error = None;
+            self.bg
+                .send(Job::CloudSync(CloudSyncJob::CloudSyncSelfHostedPair {
+                    target,
+                    url,
+                    pairing_code,
+                }));
+            cx.notify();
+        }
+    }
+
+    /// 部署向导首次初始化自部署服务端；成功后自动写入系统凭据存储并建立连接。
+    pub(crate) fn cloud_sync_self_hosted_setup(
+        &mut self,
+        url: String,
+        setup_token: String,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(target) = self.cloud_sync_target() {
+            self.cloud_sync.selfhost_error = None;
+            self.bg
+                .send(Job::CloudSync(CloudSyncJob::CloudSyncSelfHostedSetup {
+                    target,
+                    url,
+                    setup_token,
+                }));
+            cx.notify();
+        }
+    }
+
+    /// 为当前已连接的自部署服务端生成一次性配对码（结果写入 `pairing_code`）。
+    pub(crate) fn cloud_sync_create_pairing_code(&mut self, cx: &mut Context<Self>) {
+        if let Some(target) = self.cloud_sync_target() {
+            self.cloud_sync.selfhost_error = None;
+            self.bg
+                .send(Job::CloudSync(CloudSyncJob::CloudSyncCreatePairingCode { target }));
+            cx.notify();
+        }
+    }
+
+    /// 显式显示当前自部署连接密钥（仅用户操作；下次快照刷新或隐藏即清除）。
+    pub(crate) fn cloud_sync_reveal_connection_key(&mut self, cx: &mut Context<Self>) {
+        if let Some(target) = self.cloud_sync_target() {
+            self.cloud_sync.selfhost_error = None;
+            self.bg
+                .send(Job::CloudSync(CloudSyncJob::CloudSyncRevealConnectionKey { target }));
+            cx.notify();
+        }
+    }
+
+    /// 隐藏已显式显示的连接密钥。
+    pub(crate) fn cloud_sync_hide_revealed_key(&mut self, cx: &mut Context<Self>) {
+        self.cloud_sync.hide_revealed_connection_key();
+        cx.notify();
+    }
+
     // ---------- 本地改动防抖 ----------
 
     /// 任何本地图库写入完成后调用：标记待同步并在约 1.5 秒防抖后自动同步一次。
@@ -458,6 +533,65 @@ impl AppView {
             } => {
                 self.cloud_sync
                     .apply_video_download(library_gen, item_id, result);
+            }
+            CloudSyncMsg::CloudSyncSelfHostedHealth {
+                library_gen,
+                result,
+                ..
+            } => {
+                if self.cloud_sync.apply_selfhost_health(library_gen, result) {
+                    cx.notify();
+                }
+            }
+            CloudSyncMsg::CloudSyncSelfHostedPair {
+                library_gen,
+                url,
+                result,
+            } => match result {
+                Ok(connection_key) => {
+                    if self.cloud_sync.is_current_library(library_gen) {
+                        self.cloud_sync.selfhost_error = None;
+                        let config = CloudConnectionConfig::new_self_hosted("自部署", url);
+                        let secret = CloudSecret::self_hosted(connection_key);
+                        let sync_videos = self.cloud_sync.sync_videos;
+                        self.cloud_sync_save_connection(config, secret, sync_videos, cx);
+                    }
+                }
+                Err(message) => {
+                    if self.cloud_sync.apply_selfhost_error(library_gen, message) {
+                        cx.notify();
+                    }
+                }
+            },
+            CloudSyncMsg::CloudSyncSelfHostedSetup {
+                library_gen,
+                url,
+                result,
+            } => match result {
+                Ok(connection_key) => {
+                    if self.cloud_sync.is_current_library(library_gen) {
+                        self.cloud_sync.selfhost_error = None;
+                        let config = CloudConnectionConfig::new_self_hosted("自部署", url);
+                        let secret = CloudSecret::self_hosted(connection_key);
+                        let sync_videos = self.cloud_sync.sync_videos;
+                        self.cloud_sync_save_connection(config, secret, sync_videos, cx);
+                    }
+                }
+                Err(message) => {
+                    if self.cloud_sync.apply_selfhost_error(library_gen, message) {
+                        cx.notify();
+                    }
+                }
+            },
+            CloudSyncMsg::CloudSyncCreatePairingCode { library_gen, result } => {
+                if self.cloud_sync.apply_pairing_code(library_gen, result) {
+                    cx.notify();
+                }
+            }
+            CloudSyncMsg::CloudSyncRevealConnectionKey { library_gen, result } => {
+                if self.cloud_sync.apply_reveal_connection_key(library_gen, result) {
+                    cx.notify();
+                }
             }
         }
     }
