@@ -14,6 +14,7 @@ import type { SnapshotDocument } from '../snapshot';
 import { buildSnapshotDocument } from '../snapshot';
 import type { XhsNote } from './xiaohongshu';
 import { upgradeXiaohongshuImageUrl } from './xiaohongshu';
+import { cleanXhsUrl, scrubXhsUrlAttributes } from './xhsUrl';
 import {
   SOCIAL_SNAPSHOT_FALLBACK_CSS,
   absolutizeSnapshotLinks,
@@ -175,6 +176,8 @@ export function buildXhsSnapshotDocument(
   note: XhsNote,
 ): SnapshotDocument | null {
   if (!note.title && !note.desc && note.images.length === 0 && !note.video) return null;
+  // 快照里的来源链接、作者主页等一律去掉 xsec_token 等分享令牌。
+  const cleanUrl = cleanXhsUrl(pageUrl);
   // 详情页的笔记主体优先；列表页的 .note-container 卡片绝不能拿来冒充当前笔记。
   const scope =
     doc.querySelector(
@@ -188,18 +191,26 @@ export function buildXhsSnapshotDocument(
   if (scope) {
     const clone = scope.cloneNode(true) as Element;
     removeSnapshotNodes(clone, XHS_SNAPSHOT_NOISE);
+    // 作者头像（常为 120×120 webp）不是笔记正文配图：快照保留作者名，不保留该噪音图。
+    for (const avatar of Array.from(
+      clone.querySelectorAll(
+        'img.avatar-item, .author-wrapper img, .avatar img, .avatar-container img, .avatar-click img',
+      ),
+    )) {
+      avatar.remove();
+    }
     // 视频笔记：先把播放器换成高清封面卡（含壳层撑高清理），再决定轮播区去留。
     if (note.video) {
-      replaceSnapshotVideoPlayers(clone, pageUrl, upgradeXiaohongshuImageUrl, {
+      replaceSnapshotVideoPlayers(clone, cleanUrl, upgradeXiaohongshuImageUrl, {
         caption: t('视频笔记为在线播放，请打开原链接查看'),
-        href: pageUrl,
+        href: cleanUrl,
         extraSelectors: XHS_PLAYER_SELECTORS,
       });
     }
     const carousel = firstCarousel(clone);
     const gallery = images.length > 0 ? galleryHtml(images) : '';
     const videoFigure = note.video
-      ? videoPosterFigure(note.video.poster, { caption: t('视频笔记为在线播放，请打开原链接查看'), href: pageUrl })
+      ? videoPosterFigure(note.video.poster, { caption: t('视频笔记为在线播放，请打开原链接查看'), href: cleanUrl })
       : '';
     if (carousel) {
       if (note.video) {
@@ -237,13 +248,14 @@ export function buildXhsSnapshotDocument(
     }
     // 缺哪块补哪块，然后统一绝对化正文链接；不要拿活文档当临时容器。
     ensureNoteText(clone, note);
-    absolutizeSnapshotLinks(clone, pageUrl);
+    absolutizeSnapshotLinks(clone, cleanUrl);
+    scrubXhsUrlAttributes(clone);
     bodyInner = clone.outerHTML;
   }
 
   if (!bodyInner.trim()) {
     const videoBlock = note.video
-      ? videoPosterFigure(note.video.poster, { caption: t('视频笔记为在线播放，请打开原链接查看'), href: pageUrl })
+      ? videoPosterFigure(note.video.poster, { caption: t('视频笔记为在线播放，请打开原链接查看'), href: cleanUrl })
       : '';
     bodyInner = `<div class="note-container">${noteTextHtml(note)}${videoBlock}${
       images.length > 0 ? galleryHtml(images) : ''
@@ -255,17 +267,19 @@ export function buildXhsSnapshotDocument(
     title: note.title || t('小红书笔记'),
     author: note.author,
     publishedAt: note.publishedAt,
-    sourceUrl: pageUrl,
+    sourceUrl: cleanUrl,
     bodyHtml: bodyInner,
     footNote: t('由 Fullfold 保存的离线网页快照 · 内容版权归原作者所有'),
     minimal: true,
   });
 
-  return buildSnapshotDocument(doc, pageUrl, {
+  return buildSnapshotDocument(doc, cleanUrl, {
     bodyHtml,
     documentTitle: note.title || t('小红书笔记'),
     fallbackCss: `${SOCIAL_SNAPSHOT_FALLBACK_CSS}\n${XHS_SNAPSHOT_EXTRA_CSS}`,
     includeCssBackgrounds: false,
     includeLiveBackgrounds: false,
+    // 整页克隆的 head/link/meta 也可能带分享 token，统一在快照净化阶段去敏。
+    sanitize: (clone) => scrubXhsUrlAttributes(clone),
   });
 }

@@ -119,7 +119,7 @@ function mainWorld(
 
 const SINGLE_ID = '6710a1b2c3d4e5f60718293a';
 export const XHS_SINGLE_URL = `https://www.xiaohongshu.com/explore/${SINGLE_ID}?xsec_source=pc_search&xsec_token=abc`;
-export const XHS_SINGLE_SOURCE_URL = `https://www.xiaohongshu.com/explore/${SINGLE_ID}?xsec_token=abc`;
+export const XHS_SINGLE_SOURCE_URL = `https://www.xiaohongshu.com/explore/${SINGLE_ID}`;
 export const XHS_SINGLE_PAGE_TITLE = '单图笔记 / 小红书';
 export const XHS_SINGLE_TITLE = '单图笔记：周末散步';
 export const XHS_SINGLE_DESC = '第一段正文，单图也要保留完整。\n#散步[话题]# 很简单';
@@ -155,6 +155,7 @@ export function buildXhsSinglePage(): string {
 
 const MULTI_ID = '6710a1b2c3d4e5f60718293b';
 export const XHS_MULTI_URL = `https://www.xiaohongshu.com/explore/${MULTI_ID}?xsec_token=multi`;
+export const XHS_MULTI_SOURCE_URL = `https://www.xiaohongshu.com/explore/${MULTI_ID}`;
 export const XHS_MULTI_PAGE_TITLE = '多图顺序 / 小红书';
 export const XHS_MULTI_TITLE = '多图顺序与缺图';
 export const XHS_MULTI_DESC = '四张有效图按序保留，缺图与重复不占位。\n#样例[话题]#';
@@ -235,6 +236,7 @@ export function buildXhsMultiDomFallbackPage(): string {
 
 const UNTITLED_ID = '6710a1b2c3d4e5f60718293c';
 export const XHS_UNTITLED_URL = `https://www.xiaohongshu.com/explore/${UNTITLED_ID}?xsec_token=untitled`;
+export const XHS_UNTITLED_SOURCE_URL = `https://www.xiaohongshu.com/explore/${UNTITLED_ID}`;
 export const XHS_UNTITLED_PAGE_TITLE = '无标题笔记 / 小红书';
 export const XHS_UNTITLED_DESC =
   '没有标题的笔记，第一行就是开头，也会作为条目标题。\n第二段补充细节，仍留在正文里。\n#无题[话题]#';
@@ -267,7 +269,7 @@ export function buildXhsUntitledPage(): string {
 
 const VIDEO_ID = '6710a1b2c3d4e5f60718293d';
 export const XHS_VIDEO_URL = `https://www.xiaohongshu.com/explore/${VIDEO_ID}?xsec_source=pc_search&xsec_token=video`;
-export const XHS_VIDEO_SOURCE_URL = `https://www.xiaohongshu.com/explore/${VIDEO_ID}?xsec_token=video`;
+export const XHS_VIDEO_SOURCE_URL = `https://www.xiaohongshu.com/explore/${VIDEO_ID}`;
 export const XHS_VIDEO_PAGE_TITLE = '视频笔记 / 小红书';
 export const XHS_VIDEO_TITLE = '视频笔记：现场记录';
 export const XHS_VIDEO_DESC = '视频文案保留，临时播放直链不外传。';

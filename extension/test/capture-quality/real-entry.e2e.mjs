@@ -169,7 +169,13 @@ function withSamplePort(urlString) {
 function cleanXhsUrl(raw) {
   const u = new URL(raw);
   for (const key of Array.from(u.searchParams.keys())) {
-    if (/^(xsec_source|utm_|share_|appuid|apptime|feature)/i.test(key)) u.searchParams.delete(key);
+    if (
+      /^(?:xsec(?:_[a-z0-9]+)?|utm_[a-z0-9_]+|share.*|appuid|apptime|app_share.*|feature|channel_type|parent_page_channel_type|author_share|red_?id|xhsshare|track_id|source|type|from|token|.*_token)$/i.test(
+        key,
+      )
+    ) {
+      u.searchParams.delete(key);
+    }
   }
   return u.href;
 }

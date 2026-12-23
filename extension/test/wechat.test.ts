@@ -802,3 +802,90 @@ describe('公众号摘要噪音回归', () => {
     expect(text).not.toContain('![');
   });
 });
+
+describe('公众号正文图片过滤与顺序（真页回归）', () => {
+  const BODY_IMAGES = [
+    'https://mmbiz.qpic.cn/mmbiz_gif/body1/640?wx_fmt=gif',
+    'https://mmbiz.qpic.cn/mmbiz_png/body2/640?wx_fmt=png',
+    'https://mmbiz.qpic.cn/mmbiz_png/body3/640?wx_fmt=png',
+    'https://mmbiz.qpic.cn/mmbiz_png/body4/640?wx_fmt=png',
+    'https://mmbiz.qpic.cn/mmbiz_png/body5/640?wx_fmt=png',
+    'https://mmbiz.qpic.cn/mmbiz_jpg/body6/640?wx_fmt=jpeg',
+    'https://mmbiz.qpic.cn/mmbiz_gif/body7/640?wx_fmt=gif',
+  ];
+  const COVER = 'https://mmbiz.qpic.cn/mmbiz_jpg/cover-hidden/0?wx_fmt=jpeg';
+  const HTML = `<!doctype html><html><head><meta charset="utf-8">
+    <title>图片过滤 - 微信公众平台</title>
+    <meta property="og:title" content="图片过滤">
+    <meta name="author" content="张三">
+    <meta property="og:image" content="${COVER}">
+    <style>.rich_media_content{padding:12px}</style>
+    </head><body><div id="img-content"><div id="js_article">
+    <h1 id="activity-name">图片过滤</h1>
+    <span id="js_name">测试公众号</span>
+    <a id="js_author_name">张三</a>
+    <em id="publish_time">2026-12-01 10:20</em>
+    <div id="js_content" style="visibility: hidden; opacity: 0;">
+      <p>第一段正文内容，足够长以便稳定提取。</p>
+      <div style="display:none"><img data-src="https://mmbiz.qpic.cn/mmbiz_png/avatar-hidden/0?wx_fmt=png"></div>
+      <p><a href="https://mp.weixin.qq.com/s/demo"><img data-src="https://mmbiz.qpic.cn/mmbiz_gif/body1/640?wx_fmt=gif&amp;wxfrom=5&amp;wx_lazy=1#imgIndex=0" data-w="640"></a></p>
+      <p><img data-src="https://mmbiz.qpic.cn/mmbiz_png/body2/640?wx_fmt=png&amp;wxfrom=5" data-w="640"></p>
+      <section style="visibility: hidden"><img data-src="https://mmbiz.qpic.cn/mmbiz_jpg/guide-hidden/640?wx_fmt=jpeg"></section>
+      <p><img data-src="https://mmbiz.qpic.cn/mmbiz_png/body3/640?wx_fmt=png"></p>
+      <span aria-hidden="true"><img data-src="https://mmbiz.qpic.cn/mmbiz_png/guide2-hidden/0?wx_fmt=png"></span>
+      <p><img data-src="https://mmbiz.qpic.cn/mmbiz_png/body4/640?wx_fmt=png"></p>
+      <div hidden><img data-src="https://mmbiz.qpic.cn/mmbiz_jpg/guide3-hidden/0?wx_fmt=jpeg"></div>
+      <p><img data-src="https://mmbiz.qpic.cn/mmbiz_png/body5/640?wx_fmt=png"></p>
+      <img data-src="https://mmbiz.qpic.cn/mmbiz_gif/spacer/0?wx_fmt=gif" data-w="8" data-h="80" style="display:none">
+      <p><img data-src="https://mmbiz.qpic.cn/mmbiz_jpg/body6/640?wx_fmt=jpeg"></p>
+      <p><img data-src="https://mmbiz.qpic.cn/mmbiz_gif/body7/640?wx_fmt=gif"></p>
+      <p>最后一段正文。</p>
+    </div>
+  </div></div></body></html>`;
+
+  beforeEach(() => {
+    writePage(HTML);
+  });
+
+  it('inlineImages 只含 Markdown 实际引用的 7 张正文图，顺序与格式保留，封面与隐藏 UI 图不入列', async () => {
+    const content = wechatLongContent(document, 'https://mp.weixin.qq.com/s/BodyImages');
+    expect(content.images).toEqual(BODY_IMAGES);
+    expect(content.markdown).not.toContain('avatar-hidden');
+    expect(content.markdown).not.toContain('guide-hidden');
+    expect(content.markdown).not.toContain('guide2-hidden');
+    expect(content.markdown).not.toContain('guide3-hidden');
+    expect(content.markdown).not.toContain('spacer');
+    expect(content.markdown).not.toContain('cover-hidden');
+
+    const result = await wechatSiteAdapter.extractArticle(
+      document,
+      window,
+      'https://mp.weixin.qq.com/s/BodyImages',
+      {},
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const article = result.article;
+    expect(article.inlineImages).toEqual(BODY_IMAGES);
+    expect(article.inlineImages).toHaveLength(7);
+    expect(article.inlineImages).not.toContain(COVER);
+    // GIF/PNG/JPEG 三格式都保留，顺序与正文一致。
+    expect(article.markdown.indexOf(BODY_IMAGES[0]!)).toBeLessThan(article.markdown.indexOf(BODY_IMAGES[6]!));
+    for (const url of BODY_IMAGES) expect(article.markdown).toContain(url);
+    // 快照仍保留页面样式与正文呈现。
+    expect(article.snapshotHtml).toContain('data-fullfold-wechat');
+    expect(article.snapshotHtml).toContain('id="js_content"');
+    expect(article.snapshotHtml).toContain('rich_media_content');
+    expect(article.snapshotHtml).toContain(BODY_IMAGES[0]);
+  });
+
+  it('页面图片清单同样排除隐藏 UI 图与封面', async () => {
+    const collected = await wechatSiteAdapter.collectImages?.(
+      document,
+      window,
+      'https://mp.weixin.qq.com/s/BodyImages',
+      {},
+    );
+    expect(collected?.images.map((image) => image.url)).toEqual(BODY_IMAGES);
+  });
+});

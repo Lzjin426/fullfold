@@ -7,6 +7,7 @@ import {
   xhsNoteId,
   xiaohongshuSiteAdapter,
 } from '../src/lib/sites/xiaohongshu';
+import { buildExtractedArticlePayload } from '../src/lib/payload';
 
 const NOTE_ID = '64f1a2b3c4d5e6f708091a2b';
 const URL = `https://www.xiaohongshu.com/explore/${NOTE_ID}?xsec_token=abc`;
@@ -425,6 +426,153 @@ describe('小红书实况笔记', () => {
       }),
     });
     expect(collected?.images[0]?.liveVideoUrl).toBeUndefined();
+  });
+});
+
+describe('小红书真页缺陷回归：日期/噪音图/URL 去敏', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it('content.md 头部日期与 item.published_at 一致，不被页面其它日期或抓取当天覆盖', async () => {
+    document.head.innerHTML = `<script type="application/ld+json">{"@context":"https://schema.org","@type":"Article","headline":"日期回归","datePublished":"2026-12-23","publisher":{"@type":"Organization","name":"小红书"}}</script>`;
+    document.body.innerHTML = `
+      <div class="note-container">
+        <div class="media-container"><div class="swiper"><div class="swiper-slide" data-swiper-slide-index="0">
+          <img src="https://sns-webpic-qc.xhscdn.com/date-cover.jpg" alt="">
+        </div></div></div>
+        <div class="author-wrapper"><span class="username">阿岚</span></div>
+        <h1 id="detail-title">日期回归</h1>
+        <div id="detail-desc"><span class="note-text">正文内容</span></div>
+        <div class="bottom-container"><span class="date">11-17</span></div>
+        <p>发布日期：2026-12-23</p>
+      </div>`;
+    const world = {
+      noteId: NOTE_ID,
+      entry: {
+        title: '日期回归',
+        desc: '正文内容',
+        user: { nickname: '阿岚' },
+        time: Date.UTC(2026, 10, 17),
+        tagList: [{ name: '追剧' }],
+        imageList: [{ urlDefault: 'https://sns-webpic-qc.xhscdn.com/date-cover.jpg' }],
+      },
+    };
+    const result = await xiaohongshuSiteAdapter.extractArticle(document, window, URL, { mainWorld: world });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.article.published_at).toBe('2026-11-17');
+    expect(result.article.markdown).toContain('发布：2026-11-17');
+    expect(result.article.markdown).not.toContain('2026-12-23');
+    expect(result.article.snapshotHtml ?? '').toContain('11-17');
+  });
+
+  it('页面日期写「今天」也不覆盖主世界已解析的发布日期', () => {
+    document.body.innerHTML = `
+      <div class="note-container">
+        <h1 id="detail-title">日期回归</h1>
+        <div id="detail-desc"><span class="note-text">正文内容</span></div>
+        <div class="bottom-container"><span class="date">今天</span></div>
+      </div>`;
+    const note = parseXhsNote(document, URL, noteState({ time: Date.UTC(2026, 10, 17) }));
+    expect(note?.publishedAt).toBe('2026-11-17');
+  });
+
+  it('快照里的 120×120 头像图与主世界小方图不进入 inlineImages，只保留正文/封面图与顺序', async () => {
+    const cover = 'https://sns-webpic-qc.xhscdn.com/note-cover-1687.webp';
+    const avatar = 'https://sns-webpic-qc.xhscdn.com/avatar-120.webp';
+    document.body.innerHTML = `
+      <div class="note-container">
+        <div class="media-container"><div class="swiper"><div class="swiper-slide" data-swiper-slide-index="0">
+          <img src="${cover}" alt="">
+        </div></div></div>
+        <div class="author-wrapper">
+          <img class="avatar-item" src="${avatar}" style="width:40px;height:40px" alt="">
+          <span class="username">阿岚</span>
+        </div>
+        <h1 id="detail-title">噪音图回归</h1>
+        <div id="detail-desc"><span class="note-text">正文内容</span></div>
+      </div>`;
+    const world = {
+      noteId: NOTE_ID,
+      entry: {
+        title: '噪音图回归',
+        desc: '正文内容',
+        user: { nickname: '阿岚' },
+        time: Date.UTC(2026, 10, 17),
+        tagList: [{ name: '追剧' }],
+        imageList: [
+          { urlDefault: cover, width: 1687, height: 1080 },
+          { urlDefault: avatar, width: 120, height: 120 },
+        ],
+      },
+    };
+    const result = await xiaohongshuSiteAdapter.extractArticle(document, window, URL, { mainWorld: world });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.article.inlineImages).toEqual([cover]);
+    expect(result.article.markdown).toContain(`![](${cover})`);
+    expect(result.article.markdown).not.toContain('avatar-120');
+    expect(result.article.snapshotHtml ?? '').not.toContain('avatar-120');
+  });
+
+  it('DOM 降级过滤 120×120 小方图，只保留正常轮播图', () => {
+    document.body.innerHTML = `
+      <div class="note-container">
+        <h1 id="detail-title">DOM 降级</h1>
+        <div id="detail-desc"><span class="note-text">正文内容</span></div>
+        <div class="media-container"><div class="swiper">
+          <div class="swiper-slide" data-swiper-slide-index="0"><img src="https://sns-webpic-qc.xhscdn.com/dom-cover.webp"></div>
+          <div class="swiper-slide" data-swiper-slide-index="1"><img width="120" height="120" src="https://sns-webpic-qc.xhscdn.com/dom-120.webp"></div>
+        </div></div>
+      </div>`;
+    const note = parseXhsNote(document, URL, null);
+    expect(note?.images).toEqual(['https://sns-webpic-qc.xhscdn.com/dom-cover.webp']);
+  });
+
+  it('source_url 去掉 xsec_token 等分享/跟踪参数并保留可识别笔记 URL，内容与快照不泄漏 token', async () => {
+    const token = 'SECRET_TOKEN_abc123%3D';
+    const rawUrl = `https://www.xiaohongshu.com/explore/${NOTE_ID}?xsec_token=${token}&xsec_source=pc_feed&share_from_user_hidden=true&utm_source=wechat&note_title=中文笔记`;
+    const profileUrl = `https://www.xiaohongshu.com/user/profile/620cb0ec000000001000924d?channel_type=web_explore_feed&xsec_token=${token}&xsec_source=pc_user`;
+    document.body.innerHTML = `
+      <div class="note-container">
+        <div class="media-container"><div class="swiper"><div class="swiper-slide" data-swiper-slide-index="0">
+          <img src="https://sns-webpic-qc.xhscdn.com/url-cover.jpg" alt="">
+        </div></div></div>
+        <div class="author-wrapper"><a href="${profileUrl}"><span class="username">阿岚</span></a></div>
+        <h1 id="detail-title">URL 去敏</h1>
+        <div id="detail-desc"><span class="note-text">正文内容</span></div>
+      </div>`;
+    const world = {
+      noteId: NOTE_ID,
+      entry: {
+        title: 'URL 去敏',
+        desc: '正文内容',
+        user: { nickname: '阿岚' },
+        time: Date.UTC(2026, 10, 17),
+        tagList: [{ name: '追剧' }],
+        imageList: [{ urlDefault: 'https://sns-webpic-qc.xhscdn.com/url-cover.jpg' }],
+      },
+    };
+    const result = await xiaohongshuSiteAdapter.extractArticle(document, window, rawUrl, { mainWorld: world });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const article = result.article;
+    expect(article.sourceUrl).toBe(`https://www.xiaohongshu.com/explore/${NOTE_ID}`);
+    expect(xhsNoteId(article.sourceUrl!)).toBe(NOTE_ID);
+    expect(article.markdown).not.toContain(token);
+    expect(article.sourceUrl).not.toMatch(/xsec_token|share_|utm_/i);
+    const snapshot = article.snapshotHtml ?? '';
+    expect(snapshot).not.toContain('xsec_token');
+    expect(snapshot).not.toContain(token);
+    expect(snapshot).toContain('https://www.xiaohongshu.com/explore/' + NOTE_ID);
+    const payload = buildExtractedArticlePayload(
+      article,
+      { url: rawUrl, title: 'URL 去敏' },
+      {},
+    );
+    expect(payload.source.url).toBe(`https://www.xiaohongshu.com/explore/${NOTE_ID}`);
+    expect(JSON.stringify(payload)).not.toContain('xsec_token');
   });
 });
 });

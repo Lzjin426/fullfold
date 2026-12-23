@@ -483,9 +483,26 @@ function stripCodeLineNumbers(root: Element): void {
   }
 }
 
+const HIDDEN_STYLE_RE =
+  /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0(?:\.0+)?)(?:\s*!important)?\s*(?:;|$)/i;
+
+/** 图片自身或正文内部祖先是否被页面隐藏（作者头像、划线引导、弹层预览等 UI 图）。 */
+function hiddenInsideContent(img: Element, root: Element | null): boolean {
+  let node: Element | null = img;
+  while (node && node !== root) {
+    if (node.hasAttribute('hidden')) return true;
+    if ((node.getAttribute('aria-hidden') ?? '').trim().toLowerCase() === 'true') return true;
+    if (HIDDEN_STYLE_RE.test(node.getAttribute('style') ?? '')) return true;
+    node = node.parentElement;
+  }
+  return false;
+}
+
 function isDecorativeImage(img: Element): boolean {
   if (img.closest(NOISE_SELECTORS.join(','))) return true;
   if (img.closest('#js_author_avatar, .rich_media_meta_list, .profile_container, .author_avatar')) return true;
+  // 只检查正文容器内部（不含 #js_content 自身，页面脚本常给正文根节点挂初始隐藏样式）。
+  if (hiddenInsideContent(img, img.closest('#js_content'))) return true;
   const width = Number(img.getAttribute('data-w') ?? img.getAttribute('width') ?? 0);
   const height = Number(img.getAttribute('data-h') ?? img.getAttribute('height') ?? 0);
   if (width > 0 && width <= 2) return true;
@@ -841,7 +858,7 @@ export function wechatLongContent(doc: Document, pageUrl: string): WechatLongCon
   hydrateImages(content, base);
   replaceMediaCards(content, cleanWechatUrl(pageUrl));
 
-  const images = dedupe(
+  const domImages = dedupe(
     Array.from(content.querySelectorAll('img'))
       .map((img) => (img.getAttribute('src') ?? '').trim())
       .filter((url) => url && !url.startsWith('data:')),
@@ -855,6 +872,7 @@ export function wechatLongContent(doc: Document, pageUrl: string): WechatLongCon
 
   let markdown = '';
   let html = '';
+  let defuddleOk = false;
   try {
     const defuddle = new Defuddle(holder, {
       url: pageUrl,
@@ -869,13 +887,35 @@ export function wechatLongContent(doc: Document, pageUrl: string): WechatLongCon
     const result = defuddle.parse();
     html = (result.content ?? '').trim();
     markdown = tidyMarkdown((result.contentMarkdown ?? '').trim() || textOf(holder.querySelector('#js_content')));
+    defuddleOk = true;
   } catch {
     markdown = tidyMarkdown(textOf(holder.querySelector('#js_content')));
     html = holder.body.innerHTML;
   }
   if (!markdown) markdown = tidyMarkdown(textOf(holder.querySelector('#js_content')));
   if (!html) html = holder.body.innerHTML;
+  // inline_images 只收正文 Markdown 实际引用的图（顺序以 Markdown 为准），
+  // 隐藏 UI/引导图与封面即使出现在 DOM/快照里也不混入正文配图清单。
+  const domSet = new Set(domImages);
+  const images = defuddleOk
+    ? markdownWechatImageUrls(markdown).filter((url) => domSet.has(url))
+    : domImages;
   return { markdown, html, images };
+}
+
+/** 从最终 Markdown 按出现顺序提取图片地址并归一化（跳过 data: 与重复项）。 */
+function markdownWechatImageUrls(markdown: string): string[] {
+  const out: string[] = [];
+  for (const match of markdown.matchAll(/!\[[^\]]*\]\(\s*(?:<([^>\n]+)>|((?:\\.|[^\s)])+))\s*(?:"[^"]*")?\s*\)/g)) {
+    const raw = (match[1] ?? match[2] ?? '').trim();
+    if (!raw) continue;
+    const url = normalizeWechatImageUrl(
+      raw.replace(/^<|>$/g, '').replace(/&amp;/g, '&').replace(/\\([()\\])/g, '$1'),
+    );
+    if (!url || url.startsWith('data:')) continue;
+    out.push(url);
+  }
+  return dedupe(out);
 }
 
 export interface WechatPicturePost {
@@ -973,13 +1013,9 @@ function renderLongArticle(
   meta: WechatMeta,
   content: WechatLongContent,
   snapshotHtml: string,
-  snapshotImages: string[],
 ): ExtractedArticle {
-  // 快照图也用同一套地址归一化，避免正文图与快照图仅因追踪参数不同被下载两次。
-  const inlineImages = dedupe([
-    ...content.images,
-    ...snapshotImages.map(normalizeWechatImageUrl),
-  ]);
+  // 只把正文 Markdown 实际引用的图片交给下载清单；快照里的隐藏 UI/引导图不落盘。
+  const inlineImages = content.images;
   return {
     title: meta.title,
     author: meta.author,
@@ -1105,15 +1141,13 @@ export const wechatSiteAdapter: SiteAdapter = {
       return { ok: false, error: t('没能读取到公众号正文，请等页面加载完成后再试。') };
     }
     let snapshotHtml = '';
-    let snapshotImages: string[] = [];
     try {
       const snapshot = buildSnapshotDocument(doc, url);
       snapshotHtml = snapshot.html;
-      snapshotImages = snapshot.images;
     } catch {
       // 快照失败不影响正文剪藏（与通用路径一致）。
     }
-    const article = renderLongArticle(meta, content, snapshotHtml, snapshotImages);
+    const article = renderLongArticle(meta, content, snapshotHtml);
     const pageMeta = extractArticleMeta(doc, {
       title: meta.title,
       site: 'mp.weixin.qq.com',

@@ -22,6 +22,7 @@ import {
   XHS_MULTI_PAGE_TITLE,
   XHS_MULTI_SKIPPED_TOKENS,
   XHS_MULTI_TITLE,
+  XHS_MULTI_SOURCE_URL,
   XHS_MULTI_URL,
   XHS_SINGLE_CLEAN_DESC,
   XHS_SINGLE_IMAGES,
@@ -34,6 +35,7 @@ import {
   XHS_UNTITLED_CLEAN_DESC,
   XHS_UNTITLED_IMAGE,
   XHS_UNTITLED_TITLE_FALLBACK,
+  XHS_UNTITLED_SOURCE_URL,
   XHS_UNTITLED_URL,
   XHS_VIDEO_BLOB,
   XHS_VIDEO_DESC,
@@ -164,7 +166,7 @@ describe('小红书剪藏质量：多图顺序与缺图', () => {
 
     const payload = buildPayload(article, XHS_MULTI_URL, XHS_MULTI_PAGE_TITLE);
     expect(payload.source).toMatchObject({
-      url: XHS_MULTI_URL,
+      url: XHS_MULTI_SOURCE_URL,
       title: XHS_MULTI_TITLE,
       author: 'Alice',
       published_at: '2024-09-06',
@@ -236,7 +238,7 @@ describe('小红书剪藏质量：无标题', () => {
 
     const payload = buildPayload(article, XHS_UNTITLED_URL, '无标题笔记 / 小红书');
     expect(payload.source).toMatchObject({
-      url: XHS_UNTITLED_URL,
+      url: XHS_UNTITLED_SOURCE_URL,
       title: XHS_UNTITLED_TITLE_FALLBACK,
       author: 'Alice',
       published_at: '2024-09-06',

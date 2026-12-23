@@ -37,6 +37,7 @@ import {
   upgradeXiaohongshuImageUrl,
   xiaohongshuSiteAdapter,
 } from './sites/xiaohongshu';
+import { cleanXhsUrl } from './sites/xhsUrl';
 import { renderGithubArticle } from './sites/github';
 import {
   buildPinterestPinArticle,
@@ -431,18 +432,7 @@ function extractUnsplashCard(
 
 function cleanXhsCardSourceUrl(raw: string, base: string): string | null {
   const absolute = absoluteHttpUrl(raw, base);
-  if (!absolute) return null;
-  try {
-    const url = new URL(absolute);
-    for (const key of Array.from(url.searchParams.keys())) {
-      if (/^(xsec_source|utm_|share_|appuid|apptime|feature)/i.test(key)) {
-        url.searchParams.delete(key);
-      }
-    }
-    return url.href;
-  } catch {
-    return absolute;
-  }
+  return absolute ? cleanXhsUrl(absolute) : null;
 }
 
 function extractXhsCard(target: Element | null, pageUrl: string): InlineExtractionResult {
@@ -453,7 +443,7 @@ function extractXhsCard(target: Element | null, pageUrl: string): InlineExtracti
       'a[href*="/explore/"], a[href*="/discovery/item/"], a[href*="/user/profile/"], a[href]',
     );
   const sourceUrl =
-    cleanXhsCardSourceUrl(link?.getAttribute('href') ?? '', pageUrl) ?? pageUrl;
+    cleanXhsCardSourceUrl(link?.getAttribute('href') ?? '', pageUrl) ?? cleanXhsUrl(pageUrl);
   const titleEl = target.querySelector(
     '.title, .note-title, .footer .title, .caption, [class*="note-title"], [class*="title"]',
   );

@@ -371,7 +371,7 @@ describe('小红书页内一键提取', () => {
     expect(article.author).toBe('阿梨在路上');
     expect(article.inlineImages).toEqual(['https://sns-webpic-qc.xhscdn.com/card/cover.jpg']);
     expect(article.inlineImages[0]).not.toContain('watermark');
-    expect(article.sourceUrl).toBe(`https://www.xiaohongshu.com/explore/${NOTE_ID}?xsec_token=tok`);
+    expect(article.sourceUrl).toBe(`https://www.xiaohongshu.com/explore/${NOTE_ID}`);
     expect(article.markdown).toContain('京都的慢早晨');
     expect(article.markdown).toContain('阿梨在路上');
     expect(article.inlineImages.join(' ')).not.toContain('other.jpg');
