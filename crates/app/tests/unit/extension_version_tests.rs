@@ -41,7 +41,7 @@ fn incompatibility_requires_below_min_compatible_and_never_misreports() {
     assert!(super::is_incompatible(Some("1.0.0"), Some("1.0.1")));
     // 不带版本头的极老插件没有兼容保证，视为不兼容。
     assert!(super::is_incompatible(None, Some("0.2.7")));
-    // 达到兼容线或更新：即使落后内置最新版也不提示，交给商店静默更新。
+    // 达到兼容线或更新：即使落后内置最新版也不提示，不主动催更。
     assert!(!super::is_incompatible(Some("0.2.7"), Some("0.2.7")));
     assert!(!super::is_incompatible(Some("0.2.12"), Some("0.2.7")));
     assert!(!super::is_incompatible(Some("0.3.0"), Some("0.2.7")));
@@ -79,7 +79,7 @@ fn incompatible_browsers_mix_versions_without_masking() {
         ],
         "低于兼容线的浏览器都要提示；仍兼容的 Edge 与安全浏览器不能互相掩盖"
     );
-    // 商店常见滞后版本（低于内置最新版但高于兼容线）不算不兼容。
+    // 发布版常见滞后版本（低于内置最新版但高于兼容线）不算不兼容。
     let bundled = super::bundled_version().expect("内置版本");
     let store_release = super::incompatible_browsers(
         &[report("chrome", Some(super::MIN_COMPATIBLE_VERSION))],
@@ -87,7 +87,7 @@ fn incompatible_browsers_mix_versions_without_masking() {
     );
     assert!(
         store_release.is_empty(),
-        "达到兼容线的商店版不应被内置版本 v{bundled} 催更"
+        "达到兼容线的版本不应被内置版本 v{bundled} 催更"
     );
     // 兼容线不可用 → 一律不报。
     assert!(super::incompatible_browsers(&reports, None).is_empty());
@@ -104,7 +104,7 @@ fn startup_prompt_only_fires_once_per_incompatible_batch() {
     assert_eq!(
         super::startup_prompt(&compatible, Some("0.2.7"), None),
         None,
-        "普通小版本差异交给商店自动更新，不打扰用户"
+        "普通小版本差异不主动催更，不打扰用户"
     );
 
     let reports = vec![report("chrome", Some("0.2.6")), report("edge", Some("0.2.7"))];
@@ -434,18 +434,42 @@ fn bundled_manifest_is_present_and_well_formed() {
     );
     assert!(
         !super::is_incompatible(Some(min), Some(min)),
-        "商店最低兼容版本自身必须可用"
-    );
-    assert!(
-        super::CHROME_WEB_STORE_URL
-            .starts_with("https://chromewebstore.google.com/detail/cpkegbpikkfggldgplgdkjglnjbeemae"),
-        "Chrome 应用商店公开链接必须保持稳定"
-    );
-    assert!(
-        super::EDGE_ADDONS_URL.starts_with(
-            "https://microsoftedge.microsoft.com/addons/detail/fullfold%E6%8D%95%E8%8E%B7/gjgimgfdddeiegflfclcmkbiobaclaie"
-        ),
-        "Edge 加载项商店公开链接必须保持稳定"
+        "最低兼容版本自身必须可用"
     );
     assert!(super::OFFLINE_EXTENSION_ZIP_URL.ends_with(".zip"));
+}
+
+#[test]
+fn extension_sources_carry_no_store_install_links() {
+    fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                rust_files(&path, out);
+            } else if path.extension().and_then(|s| s.to_str()) == Some("rs") {
+                out.push(path);
+            }
+        }
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    rust_files(&root, &mut files);
+    assert!(files.len() > 20, "应扫描到应用源码");
+    let forbidden = [
+        format!("{}{}", "chrome", "webstore"),
+        format!("{}{}", "microsoftedge", ".microsoft.com"),
+        ["CHROME_WEB", "_STORE_URL"].concat(),
+        ["EDGE_", "ADDONS_URL"].concat(),
+    ];
+    let mut hits = Vec::new();
+    for file in files {
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        for token in &forbidden {
+            if text.contains(token) {
+                hits.push(format!("{}: {token}", file.display()));
+            }
+        }
+    }
+    assert!(hits.is_empty(), "应用内不得再暴露扩展市场安装链接：{hits:?}");
 }

@@ -1,7 +1,7 @@
-//! 设置 → 浏览器插件：商店一键安装主入口与折叠的手动安装兜底。
+//! 设置 → 浏览器插件：手动安装说明与离线包入口。
 //!
-//! 主入口并排直达 Chrome 应用商店 / Edge 加载项商店；离线 zip、扩展管理页地址与
-//! 重看教程收进可折叠次要区。正式安装包不再内置扩展目录，因此这里不再提供
+//! 直接展示解压离线 zip、在扩展管理页开启开发者模式并加载的步骤，附离线包下载、
+//! 扩展管理页地址复制与重看教程。正式安装包不再内置扩展目录，因此这里不再提供
 //! 「打开文件夹」死按钮。
 
 use super::rows::*;
@@ -64,129 +64,13 @@ impl AppView {
             }))
     }
 
-    /// 商店主入口 + 折叠的手动安装兜底行（不含清除按钮，由调用方追加到同组）。
+    /// 手动安装说明（不含清除按钮，由调用方追加到同组）。
     pub(super) fn render_extension_install_rows(
         &mut self,
         s: &SettingsStyle,
         cx: &mut Context<Self>,
     ) -> Vec<Div> {
-        let chrome_btn = self.extension_link_button(
-            s,
-            "set:ext:store-chrome",
-            crate::i18n::t("从 Chrome 应用商店安装"),
-            crate::extension_version::CHROME_WEB_STORE_URL,
-            IconName::ExternalLink,
-            SettingsButtonKind::Primary,
-            cx,
-        );
-        let edge_btn = self.extension_link_button(
-            s,
-            "set:ext:store-edge",
-            crate::i18n::t("从 Edge 应用商店安装"),
-            crate::extension_version::EDGE_ADDONS_URL,
-            IconName::ExternalLink,
-            SettingsButtonKind::Primary,
-            cx,
-        );
-        let store_card = v_flex()
-            .px(px(12.))
-            .py(px(10.))
-            .gap(px(8.))
-            .child(
-                div()
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(s.text)
-                    .child(crate::i18n::t("从浏览器扩展商店安装")),
-            )
-            .child(
-                div()
-                    .text_size(px(11.5))
-                    .line_height(relative(1.45))
-                    .text_color(s.text2)
-                    .child(crate::i18n::t(
-                        "一键添加扩展，安装后会自动完成连接；后续小版本更新由商店静默完成。",
-                    )),
-            )
-            .child(
-                h_flex()
-                    .w_full()
-                    .flex_wrap()
-                    .gap(px(6.))
-                    .child(chrome_btn)
-                    .child(edge_btn),
-            )
-            .child(
-                div()
-                    .text_size(px(11.5))
-                    .line_height(relative(1.45))
-                    .text_color(s.text3)
-                    .child(crate::i18n::t(
-                        "如果之前手动加载过旧版扩展，建议先在浏览器扩展页移除旧版，再安装商店版，避免出现两个图标。",
-                    )),
-            );
-
-        let manual_open = self.window_controls.settings_ext_manual_open;
-        let manual_hover = self.hover_value("set:ext:manual-toggle");
-        let manual_header = h_flex()
-            .id("set:ext:manual-toggle")
-            .items_center()
-            .justify_between()
-            .gap(px(8.))
-            .min_h(px(ROW_MIN_H))
-            .px(px(12.))
-            .py(px(9.))
-            .cursor_pointer()
-            .hover(|d| d.bg(s.hover))
-            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                this.set_hover_target("set:ext:manual-toggle", if *h { 1. } else { 0. });
-                cx.notify();
-            }))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.window_controls.settings_ext_manual_open =
-                    !this.window_controls.settings_ext_manual_open;
-                cx.notify();
-            }))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .gap(px(1.))
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(if manual_open || manual_hover > 0.5 {
-                                s.text_strong
-                            } else {
-                                s.text
-                            })
-                            .child(crate::i18n::t("无法访问商店？手动安装")),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(s.text2)
-                            .child(crate::i18n::t("离线压缩包、扩展管理页地址与教程")),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .text_size(px(11.5))
-                    .text_color(s.text2)
-                    .child(if manual_open {
-                        crate::i18n::t("收起 ▴")
-                    } else {
-                        crate::i18n::t("展开 ▾")
-                    }),
-            );
-
-        let mut rows = vec![div().child(store_card), div().child(manual_header)];
-        if manual_open {
-            rows.push(self.render_manual_install_body(s, cx));
-        }
-        rows
+        vec![self.render_manual_install_body(s, cx)]
     }
 
     fn render_manual_install_body(
@@ -239,6 +123,13 @@ impl AppView {
             cx.notify();
         }));
 
+        let intro = div()
+            .text_size(px(11.5))
+            .line_height(relative(1.45))
+            .text_color(s.text3)
+            .child(crate::i18n::t(
+                "按下方步骤手动加载已解压扩展，不会自动修改浏览器。",
+            ));
         let steps = v_flex()
             .gap(px(3.))
             .text_size(px(11.5))
@@ -256,8 +147,9 @@ impl AppView {
 
         v_flex()
             .px(px(12.))
-            .pb(px(10.))
+            .py(px(10.))
             .gap(px(8.))
+            .child(intro)
             .child(steps)
             .child(
                 h_flex()

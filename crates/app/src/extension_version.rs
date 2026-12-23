@@ -3,9 +3,9 @@
 //! 编译期读取 `extension/public/manifest.json` 作为内置最新版本；桥按浏览器记录
 //! 插件实际上报的版本（持久化在配置目录，不涉及用户图库）。
 //!
-//! 桌面端与商店版扩展独立发版：只有低于最低兼容版本的扩展才视为「真正不兼容」并
-//! 主动提示升级；达到最低兼容版本、只是落后内置最新版的普通小版本差异交给商店
-//! 静默自动更新，不在启动、设置页或插件弹窗里反复打扰用户。
+//! 桌面端与扩展独立更新：只有低于最低兼容版本的扩展才视为「真正不兼容」并
+//! 主动提示升级；达到最低兼容版本、只是落后内置最新版的普通小版本差异不主动
+//! 催更，不在启动、设置页或插件弹窗里反复打扰用户。
 
 use std::sync::OnceLock;
 use web_time::SystemTime;
@@ -14,17 +14,11 @@ use fullfold_bridge::ExtensionBrowserReport;
 
 /// 最低兼容插件版本：低于它才视为不兼容，需要提示升级。
 ///
-/// 当前商店已发布 0.2.7，与现有桥协议兼容；仅当桥协议出现破坏性变更、必须要求
-/// 用户升级到新的商店版本时才抬高这个值。普通功能迭代只更新 manifest，不抬它。
+/// 当前最新版本为 0.2.7，与现有桥协议兼容；仅当桥协议出现破坏性变更、必须要求
+/// 用户升级到新版本时才抬高这个值。普通功能迭代只更新 manifest，不抬它。
 pub(crate) const MIN_COMPATIBLE_VERSION: &str = "0.2.7";
 
-/// 浏览器扩展商店公开页（一键安装入口）。
-pub(crate) const CHROME_WEB_STORE_URL: &str =
-    "https://chromewebstore.google.com/detail/cpkegbpikkfggldgplgdkjglnjbeemae";
-/// Edge 加载项商店公开页（一键安装入口）。
-pub(crate) const EDGE_ADDONS_URL: &str =
-    "https://microsoftedge.microsoft.com/addons/detail/fullfold%E6%8D%95%E8%8E%B7/gjgimgfdddeiegflfclcmkbiobaclaie";
-/// 当前已发布的最新离线扩展压缩包（无法访问商店时的手动兜底；与官网下载链接同源）。
+/// 当前已发布的最新离线扩展压缩包（手动加载兜底；与官网下载链接同源）。
 pub(crate) const OFFLINE_EXTENSION_ZIP_URL: &str =
     "https://github.com/Lzjin426/fullfold/releases/download/v0.1.7/fullfold-extension-chromium-v0.1.7.zip";
 
@@ -94,7 +88,7 @@ fn parse_version(version: &str) -> Option<(u64, u64, u64)> {
 /// 已知插件版本是否真正不兼容（低于最低兼容版本）。
 ///
 /// - 带版本且可解析：严格小于最低兼容版本才算不兼容；正常落后内置最新版但仍在
-///   兼容线以上不算，交给商店静默更新。
+///   兼容线以上不算，不主动催更。
 /// - 不带版本头：升级前的极老插件，视为不兼容（与最低兼容版本缺失时不误报）。
 /// - 版本字符串异常：绝不误报。
 pub(crate) fn is_incompatible(known: Option<&str>, min_compatible: Option<&str>) -> bool {

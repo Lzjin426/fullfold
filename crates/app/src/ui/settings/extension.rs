@@ -27,7 +27,7 @@ impl AppView {
         };
         let bundled_extension_version = crate::extension_version::bundled_version();
         let min_compatible = Some(crate::extension_version::MIN_COMPATIBLE_VERSION);
-        // 只有低于最低兼容版本才算真正不兼容；普通小版本差异交给商店静默更新。
+        // 只有低于最低兼容版本才算真正不兼容；普通小版本差异不主动催更。
         let incompatible_browsers = crate::extension_version::incompatible_browsers(
             &reports,
             min_compatible,
@@ -177,24 +177,6 @@ impl AppView {
                     ],
                 ),
             };
-            let chrome_store = self.extension_link_button(
-                &s,
-                "set:ext:update-chrome",
-                crate::i18n::t("Chrome 应用商店"),
-                crate::extension_version::CHROME_WEB_STORE_URL,
-                IconName::ExternalLink,
-                SettingsButtonKind::Secondary,
-                cx,
-            );
-            let edge_store = self.extension_link_button(
-                &s,
-                "set:ext:update-edge",
-                crate::i18n::t("Edge 应用商店"),
-                crate::extension_version::EDGE_ADDONS_URL,
-                IconName::ExternalLink,
-                SettingsButtonKind::Secondary,
-                cx,
-            );
             let offline_zip = self.extension_link_button(
                 &s,
                 "set:ext:update-zip",
@@ -237,13 +219,13 @@ impl AppView {
                             .line_height(relative(1.45))
                             .text_color(s.text2)
                             .child(crate::i18n::t(
-                                "1. 从 Chrome 应用商店或 Edge 应用商店更新 Fullfold",
+                                "1. 点下方「下载最新离线压缩包」并解压（无需 Node.js）",
                             ))
                             .child(crate::i18n::t(
-                                "2. 更新后回到浏览器扩展管理页，确认只保留一个 Fullfold 插件",
+                                "2. 打开 Chrome / Edge 扩展管理页，先移除旧版 Fullfold，再开启「开发者模式」并点「加载已解压的扩展程序」",
                             ))
                             .child(crate::i18n::t(
-                                "3. 若无法访问商店，点下方「下载最新离线压缩包」手动重新加载",
+                                "3. 选择解压后的 Fullfold 扩展文件夹，确认只保留一个 Fullfold 插件",
                             )),
                     )
                     .child(
@@ -251,8 +233,6 @@ impl AppView {
                             .w_full()
                             .flex_wrap()
                             .gap(px(6.))
-                            .child(chrome_store)
-                            .child(edge_store)
                             .child(offline_zip),
                     ),
             ));
@@ -413,7 +393,6 @@ impl AppView {
         }))
         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
             this.window_controls.settings_ext_manage = false;
-            this.window_controls.settings_ext_manual_open = false;
             this.window_controls.settings_ext_disconnect = None;
             cx.notify();
         }));

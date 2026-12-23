@@ -52,7 +52,7 @@
 - **Dedicated site adapters**: Zhihu questions / answers / columns, Weibo posts, Pinterest pins & boards, Sspai, Juejin and CSDN articles, and Feishu docs each get a tailored extractor that brings back full text, original-resolution images, and complete offline snapshots.
 - **Site icons & broader formats**: Every clip records the site icon for cards and the inspector; inline SVG is rasterized on capture, and SVG / TIFF / BMP / ICO originals are stored with PNG derivatives.
 - **Clipboard image prompt**: Copy an image and switch back to Fullfold; a compact top-right prompt offers to add it to Inbox. Detection is more reliable, and a failed add can be retried. Toggle it in **Settings → General → Clipboard**.
-- **Zero-friction workflow**: Install in one click from the Chrome Web Store or Edge Add-ons in **Settings → Browser Extension** (`Cmd+,` on macOS / `Ctrl+,` on Windows), or pair once via a 6-digit code, then clip via popup, context menu, or `Alt+Shift+S`, with an automatic offline retry queue when the desktop app is closed.
+- **Zero-friction workflow**: Pair once via a 6-digit code in **Settings → Browser Extension** (`Cmd+,` on macOS / `Ctrl+,` on Windows), then clip via popup, context menu, or `Alt+Shift+S`, with an automatic offline retry queue when the desktop app is closed.
 
 ### Read
 
@@ -78,7 +78,7 @@
 - **One-click export to Quiet.md**: Detects your local `quiet` CLI, lets you search or create target folders across Quiet libraries, optionally prepends your highlights & notes, normalizes inline/linked/spaced image paths automatically, and imports native Quiet rich documents (`.xml` + `.assets/`).
 - **Bundled `fullfold-cli` & AI Skill**: Ships a standalone CLI inside the app bundle for headless search, read, import, tagging, and Quiet export — ready for AI agents without opening the GUI.
 - **Feedback with trackable replies**: In **Settings → Feedback**, submit bug reports or suggestions with up to three images by dragging or picking files. App and OS versions are attached automatically (no library content, clip text, local paths, or logs), and submissions stay on this device so you can follow their status and official replies, with times shown in local time.
-- **Streamlined Settings (`Cmd+,` / `Ctrl+,`) & Verified Updates**: Manage browser extension pairing and one-click Chrome / Edge store install, translucent glass, Light / Dark / System appearance, reader typography with live preview, Agent/CLI access, external connections, and SHA-256 verified in-app updates from one cleaner dialog. Check storage usage and safely clear temporary files, or send an optional crash summary (version, OS, and error location only) after reopening following a crash.
+- **Streamlined Settings (`Cmd+,` / `Ctrl+,`) & Verified Updates**: Manage browser extension pairing, translucent glass, Light / Dark / System appearance, reader typography with live preview, Agent/CLI access, external connections, and SHA-256 verified in-app updates from one cleaner dialog. Check storage usage and safely clear temporary files, or send an optional crash summary (version, OS, and error location only) after reopening following a crash.
 
 ## Performance
 
@@ -127,9 +127,7 @@ Download the latest packages from the [Fullfold website](https://fullfold.xyz/#d
      > xattr -cr /Applications/Fullfold.app
      > ```
 2. **Browser Extension (Chrome / Edge and other Chromium browsers)**:
-   - **Recommended one-click install**: add Fullfold from the [Chrome Web Store](https://chromewebstore.google.com/detail/cpkegbpikkfggldgplgdkjglnjbeemae) or [Edge Add-ons](https://microsoftedge.microsoft.com/addons/detail/fullfold%E6%8D%95%E8%8E%B7/gjgimgfdddeiegflfclcmkbiobaclaie); the store handles updates automatically.
-   - If you loaded an older extension manually before, remove it on the browser's extensions page first, then install the store version to avoid two icons.
-   - **Can't access the store? Manual install**: unzip `fullfold-extension-chromium-v*.zip` (no Node.js required), open `chrome://extensions` (or `edge://extensions`), enable **Developer mode**, click **Load unpacked**, and select the unzipped `fullfold-extension` folder. Manual installs do not auto-update.
+   - **Manual install**: unzip `fullfold-extension-chromium-v*.zip` (no Node.js required), open `chrome://extensions` (or `edge://extensions`), enable **Developer mode**, click **Load unpacked**, and select the unzipped `fullfold-extension` folder. Manual installs do not auto-update.
 3. **Pair**: In Fullfold, press **`Cmd+,`** on macOS or **`Ctrl+,`** on Windows (or click **⚙** at the bottom-left of the sidebar) → **Browser Extension**, copy the 6-digit pairing code, and paste it into the extension popup.
 
 ### Option B: Build from Source
@@ -186,7 +184,7 @@ The server code, schema, and tests are open source in [`services/telemetry-worke
   - **Streamlined iCloud Details.** The detail bar is down to 6 actions and supports drag-out comparison windows, with “From Clip” up front.
   - **No More Grid Flicker or Video Interruptions.** Switching from Clips to Gallery no longer flickers, Live Photos preview sharper, and opening video menus keeps playback running.
   - **Fixed macOS Update Hang & Input Issues.** Fixed update hangs and typing/IME candidate window misplacement after viewing snapshots.
-  - **Other.** Improved extension clipping and in-app store links, plus fixes for QuickLook button overlap and other small issues.
+  - **Other.** Improved extension clipping, plus fixes for QuickLook button overlap and other small issues.
 
 All past updates are on [Releases](https://github.com/Lzjin426/fullfold/releases).
 

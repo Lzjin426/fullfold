@@ -123,7 +123,7 @@ pub const RELEASES: &[Release] = &[
             Highlight { title: "iCloud 详情更清晰", detail: "顶栏精简为6个入口，可拖出对照窗，「来自剪藏」前置。", kind: Some(ChangeKind::Improved) },
             Highlight { title: "解决切空间闪图与视频打断", detail: "剪藏切回图库不闪动，实况更清晰，视频菜单不再停播。", kind: Some(ChangeKind::Fixed) },
             Highlight { title: "修复 macOS 更新与输入异常", detail: "解决更新卡死，看快照后无法打字、候选框错位。", kind: Some(ChangeKind::Fixed) },
-            Highlight { title: "其他", detail: "优化插件剪藏与商店一键安装，修复快看按钮重叠等小问题。", kind: Some(ChangeKind::Fixed) },
+            Highlight { title: "其他", detail: "优化插件剪藏，修复快看按钮重叠等小问题。", kind: Some(ChangeKind::Fixed) },
         ],
     },
     Release {
