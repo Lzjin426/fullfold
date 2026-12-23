@@ -831,6 +831,7 @@ fn classify_error(
         },
         404 => RemoteErrorKind::BucketNotFound,
         429 => RemoteErrorKind::RateLimited { retry_after },
+        503 if retry_after.is_some() => RemoteErrorKind::RateLimited { retry_after },
         507 => RemoteErrorKind::QuotaExceeded,
         500..=599 => RemoteErrorKind::Server { status },
         _ => {
@@ -1057,6 +1058,28 @@ mod tests {
         assert_eq!(
             classify_error(403, "RequestTimeTooSkewed", None, Phase::Read),
             RemoteErrorKind::ClockSkew
+        );
+        assert_eq!(
+            classify_error(503, "", Some(Duration::from_secs(7)), Phase::Read),
+            RemoteErrorKind::RateLimited {
+                retry_after: Some(Duration::from_secs(7))
+            }
+        );
+        assert_eq!(
+            classify_error(503, "ServiceUnavailable", Some(Duration::from_secs(2)), Phase::Write),
+            RemoteErrorKind::RateLimited {
+                retry_after: Some(Duration::from_secs(2))
+            }
+        );
+        assert_eq!(
+            classify_error(503, "", None, Phase::Read),
+            RemoteErrorKind::Server { status: 503 }
+        );
+        assert_eq!(
+            classify_error(429, "", Some(Duration::from_secs(3)), Phase::Write),
+            RemoteErrorKind::RateLimited {
+                retry_after: Some(Duration::from_secs(3))
+            }
         );
         assert_eq!(classify_error(507, "", None, Phase::Write), RemoteErrorKind::QuotaExceeded);
         assert_eq!(classify_error(500, "", None, Phase::Write), RemoteErrorKind::Server { status: 500 });

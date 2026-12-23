@@ -8,7 +8,9 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
-use crate::sync::protocol::{Head, ObjectKey};
+use crate::sync::protocol::{
+    verify_object, Head, ObjectKey, CHUNK_SIZE_BYTES, CHUNK_THRESHOLD_BYTES,
+};
 use crate::sync::remote::{HeadRef, RemoteError, RemoteErrorKind, SyncRemote};
 
 #[derive(Default)]
@@ -299,13 +301,38 @@ impl SyncRemote for MemoryRemote {
         let mut state = self.lock();
         state.get_object_calls += 1;
         Self::check_faults(&mut state)?;
-        Ok(state.objects.get(&key.relative_path()).cloned())
+        key.validate()
+            .map_err(|error| RemoteError::protocol(error.to_string()))?;
+        let Some(bytes) = state.objects.get(&key.relative_path()).cloned() else {
+            return Ok(None);
+        };
+        verify_object(&bytes, key.sha())
+            .map_err(|error| RemoteError::protocol(error.to_string()))?;
+        Ok(Some(bytes))
     }
 
     fn put_object(&self, key: &ObjectKey, bytes: &[u8]) -> Result<(), RemoteError> {
         let mut state = self.lock();
         state.put_object_calls += 1;
         Self::check_faults(&mut state)?;
+        key.validate()
+            .map_err(|error| RemoteError::protocol(error.to_string()))?;
+        let size = bytes.len() as u64;
+        match key {
+            ObjectKey::Blob(_) if size > CHUNK_THRESHOLD_BYTES => {
+                return Err(RemoteError::protocol(format!(
+                    "Blob 超过 {CHUNK_THRESHOLD_BYTES} 字节上限，应改用分块"
+                )));
+            }
+            ObjectKey::Chunk(_) if size == 0 || size > CHUNK_SIZE_BYTES => {
+                return Err(RemoteError::protocol(format!(
+                    "Chunk 大小非法：{size} 字节"
+                )));
+            }
+            _ => {}
+        }
+        verify_object(bytes, key.sha())
+            .map_err(|error| RemoteError::protocol(error.to_string()))?;
         let relative = key.relative_path();
         if let Some(limit) = state.quota_bytes {
             let existing = state
@@ -386,5 +413,63 @@ mod tests {
         assert_eq!(remote.get_head().unwrap_err().kind, RemoteErrorKind::Network);
         assert_eq!(remote.get_head().unwrap(), None);
         assert_eq!(remote.put_object_calls(), 1);
+    }
+
+    #[test]
+    fn object_integrity_matches_remote_contract() {
+        let remote = MemoryRemote::new();
+        let good = b"good content";
+        let good_key = ObjectKey::Blob(sha256_hex(good));
+        remote.put_object(&good_key, good).unwrap();
+        assert_eq!(remote.get_object(&good_key).unwrap(), Some(good.to_vec()));
+        let logged = remote.put_object_log().len();
+
+        // 错键（格式非法）与内容哈希不匹配
+        let bad_format = ObjectKey::Blob("not-a-sha".to_string());
+        assert!(matches!(
+            remote.put_object(&bad_format, good).unwrap_err().kind,
+            RemoteErrorKind::Protocol(_)
+        ));
+        assert!(matches!(
+            remote.get_object(&bad_format).unwrap_err().kind,
+            RemoteErrorKind::Protocol(_)
+        ));
+        let other_key = ObjectKey::Blob(sha256_hex(b"expected"));
+        assert!(matches!(
+            remote.put_object(&other_key, good).unwrap_err().kind,
+            RemoteErrorKind::Protocol(_)
+        ));
+        assert_eq!(remote.put_object_log().len(), logged);
+
+        // 超限：Blob > 32 MiB、Chunk 为 0 或 > 8 MiB
+        let huge_blob = ObjectKey::Blob(sha256_hex(b"unused"));
+        let big = vec![0u8; CHUNK_THRESHOLD_BYTES as usize + 1];
+        assert!(matches!(
+            remote.put_object(&huge_blob, &big).unwrap_err().kind,
+            RemoteErrorKind::Protocol(_)
+        ));
+        let empty_chunk = ObjectKey::Chunk(sha256_hex(b""));
+        assert!(matches!(
+            remote.put_object(&empty_chunk, b"").unwrap_err().kind,
+            RemoteErrorKind::Protocol(_)
+        ));
+        let big_chunk_bytes = vec![0u8; CHUNK_SIZE_BYTES as usize + 1];
+        let big_chunk = ObjectKey::Chunk(sha256_hex(&big_chunk_bytes));
+        assert!(matches!(
+            remote.put_object(&big_chunk, &big_chunk_bytes).unwrap_err().kind,
+            RemoteErrorKind::Protocol(_)
+        ));
+
+        // 被篡改对象读取 → Protocol
+        remote
+            .state
+            .lock()
+            .unwrap()
+            .objects
+            .insert(good_key.relative_path(), b"tampered".to_vec());
+        assert!(matches!(
+            remote.get_object(&good_key).unwrap_err().kind,
+            RemoteErrorKind::Protocol(_)
+        ));
     }
 }

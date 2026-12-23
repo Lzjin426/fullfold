@@ -817,13 +817,8 @@ fn sync_s3_error_classification_and_integrity() {
         ..StubConfig::default()
     });
     let limited_remote = remote_for(&limited_stub, limited_stub.config("fullfold"));
-    limited_stub.push_override(
-        "GET",
-        "list-type=2",
-        503,
-        vec![("Retry-After", "7")],
-        xml_error("SlowDown"),
-    );
+    // 裸 503（无 S3 XML 错误码）+ Retry-After：不能丢 Retry-After
+    limited_stub.push_override("GET", "list-type=2", 503, vec![("Retry-After", "7")], vec![]);
     let err = limited_remote.test_connection().unwrap_err();
     assert!(err.is_retryable());
     assert_eq!(err.retry_after(), Some(Duration::from_secs(7)));
@@ -832,6 +827,18 @@ fn sync_s3_error_classification_and_integrity() {
         RemoteErrorKind::RateLimited {
             retry_after: Some(delay)
         } if delay == Duration::from_secs(7)
+    ));
+
+    // 裸 429（空体）+ Retry-After
+    limited_stub.push_override("GET", "list-type=2", 429, vec![("Retry-After", "3")], vec![]);
+    let err = limited_remote.test_connection().unwrap_err();
+    assert!(err.is_retryable());
+    assert_eq!(err.retry_after(), Some(Duration::from_secs(3)));
+    assert!(matches!(
+        err.kind,
+        RemoteErrorKind::RateLimited {
+            retry_after: Some(delay)
+        } if delay == Duration::from_secs(3)
     ));
 
     // 读回内容与键哈希不一致 → Protocol
