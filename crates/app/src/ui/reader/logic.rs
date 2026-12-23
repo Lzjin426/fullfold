@@ -313,6 +313,11 @@ impl IndentMap {
                     let marker = translated
                         .map(|text| super::translation_blocks::translation_marker(&block.id, text))
                         .unwrap_or_else(|| super::translation_blocks::translation_error_marker(&block.id));
+                    // 译文/失败标记必须落在原块的列表缩进上下文里：列表项对齐内容列，
+                    // 列表内子块沿用首行前导空白，避免第 0 列注释提前关闭列表把
+                    // 后续 Tab/4 空格缩进子块解析成 IndentedCodeBlock。
+                    let follow_indent = block.continuation_indent();
+                    let replace_prefix = block.replacement_prefix();
                     match tr.mode {
                         fullfold_core::translate::TranslationMode::Original => {}
                         fullfold_core::translate::TranslationMode::Bilingual => {
@@ -320,26 +325,27 @@ impl IndentMap {
                                 tr_events.push((
                                     block.end,
                                     5,
-                                    TrEv::Insert(format!("\n{marker}\n")),
+                                    TrEv::Insert(format!("\n{follow_indent}{marker}\n")),
                                 ));
                             }
                         }
                         fullfold_core::translate::TranslationMode::TranslationOnly => {
                             if translated.is_some() {
+                                // 列表项仅译文替换保留原列表标记，后续缩进子块不失去列表续行身份。
                                 tr_events.push((
                                     block.start,
                                     2,
                                     TrEv::Rewrite {
                                         start: block.start,
                                         end: block.end,
-                                        replacement: format!("{marker}\n"),
+                                        replacement: format!("{replace_prefix}{marker}\n"),
                                     },
                                 ));
                             } else if failed {
                                 tr_events.push((
                                     block.end,
                                     5,
-                                    TrEv::Insert(format!("\n{marker}\n")),
+                                    TrEv::Insert(format!("\n{follow_indent}{marker}\n")),
                                 ));
                             }
                         }

@@ -412,3 +412,816 @@ fn translation_retry_whole_run_error_restores_failed_marker_without_clearing_oth
     assert_eq!(tr.failed.get(&second).map(String::as_str), Some("保留错误"));
     assert!(tr.retry_block_id.is_none());
 }
+
+// ---------- P0 item 234：列表内缩进子块译文不得退化成代码块 ----------
+
+#[derive(Default, Debug)]
+struct TranslationAstDigest {
+    headings: Vec<String>,
+    paragraphs: Vec<String>,
+    code_blocks: usize,
+    tables: usize,
+    math_blocks: usize,
+    lists: usize,
+    list_items: usize,
+    inline_translation_markers: usize,
+    html_blocks: Vec<String>,
+}
+
+fn is_translation_marker_html(block: &str) -> bool {
+    block.starts_with("<!--ff-tr:") || block.starts_with("<!--ff-tr-err:")
+}
+
+fn node_has_translation_marker_html(node: &markdown::mdast::Node) -> bool {
+    use markdown::mdast::Node;
+    match node {
+        Node::Html(html) => html.value.contains("ff-tr"),
+        other => other
+            .children()
+            .is_some_and(|children| children.iter().any(node_has_translation_marker_html)),
+    }
+}
+
+fn ast_node_plain_text(node: &markdown::mdast::Node) -> String {
+    use markdown::mdast::Node;
+    match node {
+        Node::Text(text) => text.value.clone(),
+        Node::InlineCode(code) => code.value.clone(),
+        Node::InlineMath(math) => math.value.clone(),
+        Node::Image(image) => image.alt.clone(),
+        Node::Break(_) => " ".to_string(),
+        other => other
+            .children()
+            .map(|children| children.iter().map(ast_node_plain_text).collect::<String>())
+            .unwrap_or_default(),
+    }
+}
+
+fn walk_translation_ast(node: &markdown::mdast::Node, out: &mut TranslationAstDigest) {
+    use markdown::mdast::Node;
+    match node {
+        Node::Heading(heading) => out.headings.push(
+            heading
+                .children
+                .iter()
+                .map(ast_node_plain_text)
+                .collect::<String>()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" "),
+        ),
+        Node::Paragraph(paragraph) => {
+            if paragraph
+                .children
+                .iter()
+                .any(node_has_translation_marker_html)
+            {
+                out.inline_translation_markers += 1;
+            }
+            let text = paragraph
+                .children
+                .iter()
+                .map(ast_node_plain_text)
+                .collect::<String>()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            if !text.is_empty() {
+                out.paragraphs.push(text);
+            }
+        }
+        Node::Code(_) => out.code_blocks += 1,
+        Node::Table(_) => out.tables += 1,
+        Node::Math(_) => out.math_blocks += 1,
+        Node::List(_) => out.lists += 1,
+        Node::ListItem(_) => out.list_items += 1,
+        Node::Html(html) => out.html_blocks.push(html.value.trim().to_string()),
+        _ => {}
+    }
+    if let Some(children) = node.children() {
+        for child in children {
+            walk_translation_ast(child, out);
+        }
+    }
+}
+
+fn parse_translation_display_ast(markdown_text: &str) -> TranslationAstDigest {
+    let mut options = markdown::ParseOptions::gfm();
+    options.constructs.math_text = true;
+    options.constructs.math_flow = true;
+    let parsed = markdown::to_mdast(markdown_text, &options).expect("display markdown must parse");
+    let mut out = TranslationAstDigest::default();
+    walk_translation_ast(&parsed, &mut out);
+    out
+}
+
+fn list_subblock_fixture(indent: &str, list_marker: &str) -> String {
+    format!(
+        "{list_marker}Dec 14: Announcing release notes with details.\n\n\
+         {indent}### Agentic planning loops\n\
+         {indent}We run one agent per task in parallel.\n\
+         {indent}Cheikh reviews the output.\n\n\
+         ## Closing\n\n\
+         Closing paragraph with stable anchor.\n"
+    )
+}
+
+fn nested_list_subblock_fixture(indent: &str, inner_marker: &str) -> String {
+    format!(
+        "1. Dec 14: Announcing release notes with details.\n\n\
+         {indent}{inner_marker}Nested item with details.\n\n\
+         {indent}{indent}### Deep agentic heading\n\
+         {indent}{indent}Deep paragraph for nested list.\n\n\
+         ## Closing\n\n\
+         Closing paragraph with stable anchor.\n"
+    )
+}
+
+fn all_translations(blocks: &[fullfold_core::translate::ArticleBlock]) -> std::collections::HashMap<String, String> {
+    blocks
+        .iter()
+        .filter(|b| b.translatable)
+        .enumerate()
+        .map(|(ix, b)| (b.id.clone(), format!("中文译文段落 {}", ix + 1)))
+        .collect()
+}
+
+fn assert_list_subblocks_keep_ast(
+    case: &str,
+    display: &str,
+    original: &TranslationAstDigest,
+    expected_toc: &[super::TocEntry],
+    actual_toc: &[super::TocEntry],
+    require_heading: bool,
+    require_paragraph: bool,
+    expect_lists: bool,
+) {
+    let digest = parse_translation_display_ast(display);
+    assert_eq!(
+        digest.code_blocks, 0,
+        "{case}: 译文展示不得把列表内缩进子块解析成代码块\n{display}"
+    );
+    if require_heading {
+        assert!(
+            digest.headings.iter().any(|h| h.to_ascii_lowercase().contains("agentic")),
+            "{case}: 列表内 ### 标题必须仍是 Heading 节点：{:?}\n{display}",
+            digest.headings
+        );
+    }
+    if require_paragraph {
+        assert!(
+            digest.paragraphs.iter().any(|p| p.contains("We run one agent per task") || p.contains("Deep paragraph")),
+            "{case}: 列表内缩进行必须仍是 Paragraph 节点：{:?}\n{display}",
+            digest.paragraphs
+        );
+    }
+    if expect_lists {
+        assert_eq!(
+            digest.lists, original.lists,
+            "{case}: 列表容器数量必须保持：{:?}\n{display}",
+            digest
+        );
+    }
+    assert_eq!(
+        digest.inline_translation_markers, 0,
+        "{case}: 译文注释必须是块级 HTML 节点（插件可解析），不得退化为段落内行内 HTML：{:?}\n{display}",
+        digest.paragraphs
+    );
+    assert!(
+        digest.html_blocks.iter().any(|h| is_translation_marker_html(h)),
+        "{case}: 译文注释应作为块级 Html 节点存在：{:?}\n{display}",
+        digest.html_blocks
+    );
+    assert_eq!(
+        actual_toc, expected_toc,
+        "{case}: 顶层目录 block_ix 不得因译文块插入漂移\n{display}"
+    );
+    let _ = display;
+}
+
+#[::core::prelude::v1::test]
+fn list_indented_subblocks_stay_markdown_headings_and_paragraphs_in_all_modes() {
+    use fullfold_core::translate::{TranslationMode, extract_blocks};
+    use std::collections::HashMap;
+
+    let cases: Vec<(&str, String)> = vec![
+        ("ordered-tab", list_subblock_fixture("\t", "1. ")),
+        ("ordered-4spaces", list_subblock_fixture("    ", "2. ")),
+        ("unordered-tab", list_subblock_fixture("\t", "- ")),
+        ("unordered-4spaces", list_subblock_fixture("    ", "* ")),
+        ("nested-unordered-tab", nested_list_subblock_fixture("\t", "- ")),
+        ("nested-unordered-4spaces", nested_list_subblock_fixture("    ", "- ")),
+        ("nested-ordered-tab", nested_list_subblock_fixture("\t", "1. ")),
+        ("nested-ordered-4spaces", nested_list_subblock_fixture("    ", "1. ")),
+    ];
+
+    for (case, md) in &cases {
+        let original = parse_translation_display_ast(md);
+        assert_eq!(original.code_blocks, 0, "{case}: 原文本不应是代码块\n{md}");
+        assert!(
+            original.headings.iter().any(|h| h.to_ascii_lowercase().contains("agentic")),
+            "{case}: 原文本应含列表内标题：{:?}\n{md}",
+            original.headings
+        );
+        let blocks = extract_blocks(md);
+        let translatable: Vec<_> = blocks.iter().filter(|b| b.translatable).collect();
+        assert!(!translatable.is_empty(), "{case}: 夹具应有可译块");
+        let translations = all_translations(&blocks);
+        let failed: HashMap<String, String> = HashMap::new();
+        let original_toc = crate::AppView::build_reader_display(None, md, false).2;
+        assert!(
+            original_toc.iter().any(|e| e.title == "Closing"),
+            "{case}: 原目录应含顶层 Closing 标题"
+        );
+
+        for indent_on in [false, true] {
+            let indent_label = if indent_on { "indent-on" } else { "indent-off" };
+
+            // 1. 双语：所有块都有译文，原文保留、缩进子块仍在列表内且标题/段落可解析。
+            let input = super::translation_blocks::TranslationDisplayInput {
+                blocks: &blocks,
+                translations: &translations,
+                failed: &failed,
+                mode: TranslationMode::Bilingual,
+            };
+            let (display, map, toc) = crate::AppView::build_reader_display_translated(None, md, indent_on, &input);
+            assert_eq!(
+                display.matches("<!--ff-tr:").count(),
+                translatable.len(),
+                "{case}/{indent_label} bilingual 每个可译块都应插入译文块"
+            );
+            let expected_toc = crate::AppView::build_reader_display(None, md, indent_on).2;
+            assert_list_subblocks_keep_ast(
+                &format!("{case}/{indent_label}/bilingual"),
+                &display,
+                &original,
+                &expected_toc,
+                &toc,
+                true,
+                true,
+                true,
+            );
+            let phrase_start = ["We run one agent per task in parallel.", "Deep paragraph"]
+                .into_iter()
+                .find_map(|needle| md.find(needle))
+                .expect("fixture subblock phrase");
+            let phrase_end = md[phrase_start..]
+                .find('.')
+                .map(|ix| phrase_start + ix + 1)
+                .unwrap_or(md.len());
+            let phrase_range = phrase_start..phrase_end;
+            let phrase_display = map.to_display(phrase_range.clone());
+            assert_eq!(
+                &display[phrase_display.clone()],
+                &md[phrase_range.clone()],
+                "{case}: 子块高亮正向映射零偏差"
+            );
+            assert_eq!(
+                map.to_source(phrase_display),
+                phrase_range,
+                "{case}: 子块高亮反向映射零偏差"
+            );
+
+            // 2. 仅译文：只替换列表项本身（保留列表容器身份），后续 Tab/4 空格子块不能变代码块。
+            let list_block = blocks
+                .iter()
+                .find(|b| b.translatable && b.text.contains("Dec 14"))
+                .expect("list block");
+            let mut partial: HashMap<String, String> = HashMap::new();
+            partial.insert(list_block.id.clone(), "十二月十四日发布说明".to_string());
+            let input = super::translation_blocks::TranslationDisplayInput {
+                blocks: &blocks,
+                translations: &partial,
+                failed: &failed,
+                mode: TranslationMode::TranslationOnly,
+            };
+            let (display, _map, toc) = crate::AppView::build_reader_display_translated(None, md, indent_on, &input);
+            assert!(
+                display.contains(&format!("<!--ff-tr:{}:", list_block.id)),
+                "{case}/{indent_label} 仅译文应替换列表项：\n{display}"
+            );
+            assert_list_subblocks_keep_ast(
+                &format!("{case}/{indent_label}/translation-only-partial"),
+                &display,
+                &original,
+                &expected_toc,
+                &toc,
+                true,
+                true,
+                true,
+            );
+
+            // 3. 仅译文：全量替换时列表容器仍在（后续无缩进子块可依赖时也保持结构镜像）。
+            let input = super::translation_blocks::TranslationDisplayInput {
+                blocks: &blocks,
+                translations: &translations,
+                failed: &failed,
+                mode: TranslationMode::TranslationOnly,
+            };
+            let (display, _map, _toc) = crate::AppView::build_reader_display_translated(None, md, indent_on, &input);
+            assert_eq!(
+                display.matches("<!--ff-tr:").count(),
+                translatable.len(),
+                "{case}/{indent_label} 仅译文全量替换标记数"
+            );
+            let digest = parse_translation_display_ast(&display);
+            assert_eq!(digest.code_blocks, 0, "{case}/{indent_label} 仅译文全量不得出现代码块\n{display}");
+            assert_eq!(
+                digest.lists, original.lists,
+                "{case}/{indent_label} 仅译文全量必须保留列表容器身份\n{display}"
+            );
+
+            // 4. 失败块（双语 + 仅译文两态）：原文保留、错误标记插在列表内，不得把后续缩进子块变代码块。
+            let all_failed: HashMap<String, String> = translatable
+                .iter()
+                .map(|b| (b.id.clone(), "HTTP 500".to_string()))
+                .collect();
+            for mode in [TranslationMode::Bilingual, TranslationMode::TranslationOnly] {
+                let input = super::translation_blocks::TranslationDisplayInput {
+                    blocks: &blocks,
+                    translations: &HashMap::new(),
+                    failed: &all_failed,
+                    mode,
+                };
+                let (display, _map, toc) =
+                    crate::AppView::build_reader_display_translated(None, md, indent_on, &input);
+                assert_eq!(
+                    display.matches("<!--ff-tr-err:").count(),
+                    translatable.len(),
+                    "{case}/{indent_label}/{mode:?} 失败标记数"
+                );
+                assert_list_subblocks_keep_ast(
+                    &format!("{case}/{indent_label}/failed-{mode:?}"),
+                    &display,
+                    &original,
+                    &expected_toc,
+                    &toc,
+                    true,
+                    true,
+                    true,
+                );
+            }
+        }
+    }
+}
+
+#[::core::prelude::v1::test]
+fn list_failed_blocks_retry_keeps_list_container_in_bilingual_and_translation_only() {
+    use fullfold_core::translate::{TranslationMode, TranslationSettings, extract_blocks};
+    use crate::state::translation::ReaderTranslationState;
+
+    let md = list_subblock_fixture("\t", "1. ");
+    let blocks = extract_blocks(&md);
+    let original = parse_translation_display_ast(&md);
+    let expected_toc = crate::AppView::build_reader_display(None, &md, false).2;
+    let list_id = blocks
+        .iter()
+        .find(|b| b.translatable && b.text.contains("Dec 14"))
+        .unwrap()
+        .id
+        .clone();
+    let head_id = blocks
+        .iter()
+        .find(|b| b.translatable && b.text.contains("Agentic planning loops"))
+        .unwrap()
+        .id
+        .clone();
+    let translatable_count = blocks.iter().filter(|b| b.translatable).count();
+
+    let mut tr = ReaderTranslationState::default();
+    tr.reset_for_clip("clip_234_retry", &md, &TranslationSettings::default());
+    for block in tr.blocks.iter().filter(|b| b.translatable) {
+        tr.failed.insert(block.id.clone(), "HTTP 500".to_string());
+    }
+
+    let render = |tr: &ReaderTranslationState, mode: TranslationMode| {
+        let input = super::translation_blocks::TranslationDisplayInput {
+            blocks: &tr.blocks,
+            translations: &tr.translations,
+            failed: &tr.failed,
+            mode,
+        };
+        crate::AppView::build_reader_display_translated(None, &md, false, &input)
+    };
+
+    // 全部失败：两端失败提示标记都留在列表内，后续缩进子块保持 Heading/Paragraph。
+    for mode in [TranslationMode::Bilingual, TranslationMode::TranslationOnly] {
+        let (display, _, toc) = render(&tr, mode);
+        assert_eq!(display.matches("<!--ff-tr-err:").count(), translatable_count);
+        assert_list_subblocks_keep_ast(
+            &format!("all-failed/{mode:?}"),
+            &display,
+            &original,
+            &expected_toc,
+            &toc,
+            true,
+            true,
+            true,
+        );
+    }
+
+    // 重试列表项成功：目标块显示译文，其余失败块保持可重试，缩进子块仍不在代码块里。
+    assert!(tr.begin_block_retry(&list_id));
+    tr.apply_batch(&[list_id.clone()], &["列表项译文".to_string()]);
+    tr.finish_block_retry(&list_id, &[], None);
+    assert_eq!(tr.translations.get(&list_id).map(String::as_str), Some("列表项译文"));
+    assert_eq!(tr.failed.len(), translatable_count - 1);
+    for mode in [TranslationMode::Bilingual, TranslationMode::TranslationOnly] {
+        let (display, _, toc) = render(&tr, mode);
+        assert!(display.contains(&format!("<!--ff-tr:{list_id}:")), "{mode:?}\n{display}");
+        assert_eq!(display.matches("<!--ff-tr-err:").count(), translatable_count - 1);
+        assert_list_subblocks_keep_ast(
+            &format!("list-retried/{mode:?}"),
+            &display,
+            &original,
+            &expected_toc,
+            &toc,
+            true,
+            true,
+            true,
+        );
+    }
+
+    // 重试列表内标题块失败：错误提示恢复在列表内，不破坏结构。
+    assert!(tr.begin_block_retry(&head_id));
+    tr.apply_batch_error(&[head_id.clone()], "HTTP 502");
+    tr.finish_block_retry(&head_id, &[(vec![head_id.clone()], "HTTP 502".into())], None);
+    assert_eq!(tr.failed.get(&head_id).map(String::as_str), Some("HTTP 502"));
+    for mode in [TranslationMode::Bilingual, TranslationMode::TranslationOnly] {
+        let (display, _, toc) = render(&tr, mode);
+        assert!(display.contains(&format!("<!--ff-tr-err:{head_id}-->")), "{mode:?}\n{display}");
+        assert_list_subblocks_keep_ast(
+            &format!("head-retry-failed/{mode:?}"),
+            &display,
+            &original,
+            &expected_toc,
+            &toc,
+            true,
+            true,
+            true,
+        );
+    }
+
+    // 重试列表内标题块成功：标题译文替换/追加后仍无代码块，其余块失败标记仍保留。
+    assert!(tr.begin_block_retry(&head_id));
+    tr.apply_batch(&[head_id.clone()], &["列表内标题译文".to_string()]);
+    tr.finish_block_retry(&head_id, &[], None);
+    assert_eq!(tr.translations.get(&head_id).map(String::as_str), Some("列表内标题译文"));
+    assert_eq!(tr.failed.len(), translatable_count - 2);
+    for mode in [TranslationMode::Bilingual, TranslationMode::TranslationOnly] {
+        let (display, _, toc) = render(&tr, mode);
+        assert!(display.contains(&format!("<!--ff-tr:{head_id}:")), "{mode:?}\n{display}");
+        let digest = parse_translation_display_ast(&display);
+        assert_eq!(digest.code_blocks, 0, "{mode:?}\n{display}");
+        assert_eq!(digest.lists, original.lists, "{mode:?}\n{display}");
+        if mode == TranslationMode::Bilingual {
+            assert!(
+                digest.headings.iter().any(|h| h.contains("Agentic planning loops")),
+                "双语模式原列表内标题仍在：{:?}\n{display}",
+                digest.headings
+            );
+            assert_eq!(toc, expected_toc, "双语模式目录 block_ix 稳定");
+        }
+    }
+}
+
+#[::core::prelude::v1::test]
+fn list_subblock_highlights_annotations_and_scroll_anchor_survive_three_modes() {
+    use fullfold_core::translate::{TranslationMode, block_id_for_range, extract_blocks};
+    use std::collections::HashMap;
+
+    let md = list_subblock_fixture("\t", "1. ");
+    let blocks = extract_blocks(&md);
+    let translations = all_translations(&blocks);
+    let failed: HashMap<String, String> = HashMap::new();
+    let quotes = [
+        ("hl_list", "Announcing release notes"),
+        ("hl_heading", "Agentic planning loops"),
+        ("hl_subparagraph", "We run one agent per task"),
+        ("hl_top", "stable anchor"),
+    ];
+    let sources: Vec<(usize, usize)> = quotes
+        .iter()
+        .map(|(_, quote)| {
+            let start = md.find(quote).unwrap();
+            (start, start + quote.len())
+        })
+        .collect();
+    let highlights: Vec<Highlight> = quotes
+        .iter()
+        .zip(sources.iter())
+        .map(|((id, quote), (start, end))| hl(id, *start, *end, quote, &format!("{id} 边注")))
+        .collect();
+    let expected_blocks: Vec<String> = sources
+        .iter()
+        .map(|(start, end)| block_id_for_range(&blocks, *start, *end).expect("highlight block"))
+        .collect();
+
+    for indent_on in [false, true] {
+        let (original_display, _, expected_toc) =
+            crate::AppView::build_reader_display(None, &md, indent_on);
+        for mode in [
+            TranslationMode::Original,
+            TranslationMode::Bilingual,
+            TranslationMode::TranslationOnly,
+        ] {
+            let input = super::translation_blocks::TranslationDisplayInput {
+                blocks: &blocks,
+                translations: &translations,
+                failed: &failed,
+                mode,
+            };
+            let (display, map, toc) =
+                crate::AppView::build_reader_display_translated(None, &md, indent_on, &input);
+            if mode == TranslationMode::Original {
+                assert_eq!(display, original_display, "原文模式必须与旧输出逐字节一致");
+            }
+            if mode != TranslationMode::TranslationOnly {
+                assert_eq!(toc, expected_toc, "{mode:?} indent={indent_on}: 目录 block_ix 不得漂移");
+            } else {
+                assert!(toc.is_empty(), "{mode:?}: 全量仅译文替换顶层标题后目录为空");
+            }
+            if mode != TranslationMode::Original {
+                let digest = parse_translation_display_ast(&display);
+                assert_eq!(digest.code_blocks, 0, "{mode:?} indent={indent_on}\n{display}");
+                assert_eq!(digest.lists, parse_translation_display_ast(&md).lists);
+            }
+
+            let mut clip = ClipReaderState::loading("clip_234_hl".into());
+            let mut item = super::tests::bare_item("clip_234_hl");
+            item.highlights = highlights.clone();
+            clip.item = Some(item);
+            clip.markdown = Some(md.clone());
+            clip.display_markdown = Some(display.clone());
+            clip.indent_map = map.clone();
+            clip.tv_state = None;
+            let views = super::annotations::annotation_views(&clip);
+            assert_eq!(views.len(), quotes.len(), "{mode:?}: 批注一条都不能丢");
+            for (ix, view) in views.iter().enumerate() {
+                assert_eq!(view.id, quotes[ix].0);
+                let range = view
+                    .display
+                    .clone()
+                    .unwrap_or_else(|| panic!("{mode:?} {} 缺展示区间", view.id));
+                assert!(range.start < range.end && range.end <= display.len());
+                let source_back = map.to_source(range.clone());
+                if mode == TranslationMode::TranslationOnly {
+                    let block = blocks
+                        .iter()
+                        .find(|b| b.id == expected_blocks[ix])
+                        .expect("source block");
+                    assert_eq!(
+                        source_back,
+                        block.start..block.end,
+                        "{mode:?} {} 应映射回原块范围",
+                        view.id
+                    );
+                } else {
+                    assert_eq!(
+                        &display[range.clone()],
+                        quotes[ix].1,
+                        "{mode:?} {} 展示区间文本不得偏移",
+                        view.id
+                    );
+                    assert_eq!(
+                        source_back,
+                        sources[ix].0..sources[ix].1,
+                        "{mode:?} {} 反向映射零偏差",
+                        view.id
+                    );
+                    assert_eq!(
+                        map.to_display(sources[ix].0..sources[ix].1),
+                        range,
+                        "{mode:?} {} 正向映射对称",
+                        view.id
+                    );
+                }
+            }
+
+            // 滚动锚：双语展示上的源字节锚能解析到同文新展示（切到仅译文半量）的有效块。
+            if mode == TranslationMode::Bilingual && !indent_on {
+                let anchor = crate::app::translation_helpers::source_anchor_from_display_scroll(
+                    &display,
+                    &map,
+                    crate::app::translation_helpers::ScrollAnchor {
+                        item_ix: 0,
+                        offset_in_item: 4.0,
+                    },
+                    Some(24.0),
+                )
+                .expect("双语展示应能换算源字节锚");
+                let target = crate::app::translation_helpers::resolve_display_scroll_target(
+                    &display,
+                    &map,
+                    anchor,
+                    4.0,
+                )
+                .expect("源锚应能解析回展示目标");
+                assert!(target.item_ix < target.block_count && target.block_count > 0);
+            }
+        }
+    }
+}
+
+#[::core::prelude::v1::test]
+fn compound_list_article_keeps_single_list_container_and_subblocks_in_all_modes() {
+    use fullfold_core::translate::{TranslationMode, extract_blocks};
+    use std::collections::HashMap;
+
+    let md = r#"# Field Notes on Agentic Engineering and Quiet Reading
+
+Modern reading tools should preserve the author's structure while adding a translation layer.
+
+1. Dec 14: Agentic engineering links and practical notes for long-running coding agents
+
+	### Agentic planning loops in practice
+	We run long-lived agents that plan, edit, and verify real changes in a repository.
+
+	Cheikh Kabbaj writes about tool use, context management, and review habits.
+
+2. Dec 15: Local-first reading tools that respect the source archive
+
+    ### Quiet interfaces for long reading sessions
+    A local-first reader keeps the source markdown and files on disk.
+
+    - Ordered list item with inline code `render_blocks`
+    - Another nested bullet item with a [Markdown guide](https://spec.commonmark.org/)
+    - A third bullet item that mentions `ArticleBlock` and local cache keys
+
+3. Dec 16: Failed blocks and retry behavior in bilingual reading
+
+    ### Keeping annotations anchored
+    Highlights, notes, and reading progress must stay attached to the source text.
+
+## Afterword
+
+After the list, a normal closing paragraph confirms headings and paragraphs still render cleanly.
+"#;
+    let original = parse_translation_display_ast(&md);
+    assert_eq!(original.code_blocks, 0, "夹具原文必须无代码块：{original:?}");
+    assert_eq!(original.lists, 2, "原文应含外层列表 + 嵌套列表：{original:?}");
+    assert_eq!(original.list_items, 6, "原文应含 3 外层 + 3 内层列表项：{original:?}");
+    let blocks = extract_blocks(&md);
+    let translations = all_translations(&blocks);
+    let failed: HashMap<String, String> = HashMap::new();
+    let translatable_count = blocks.iter().filter(|b| b.translatable).count();
+    for indent_on in [false, true] {
+        let (_, _, expected_toc) = crate::AppView::build_reader_display(None, &md, indent_on);
+        // 双语：多列表项保持在同一个外层 List 中，嵌套列表仍在 item 2 内。
+        let input = super::translation_blocks::TranslationDisplayInput {
+            blocks: &blocks,
+            translations: &translations,
+            failed: &failed,
+            mode: TranslationMode::Bilingual,
+        };
+        let (display, map, toc) =
+            crate::AppView::build_reader_display_translated(None, &md, indent_on, &input);
+        let digest = parse_translation_display_ast(&display);
+        assert_eq!(digest.code_blocks, 0, "bilingual indent={indent_on}\n{display}");
+        assert_eq!(digest.lists, original.lists, "bilingual 列表容器数\n{display}");
+        assert_eq!(
+            digest.list_items, original.list_items,
+            "bilingual 列表项/嵌套列表项不得丢失或拆散\n{display}"
+        );
+        assert_eq!(digest.inline_translation_markers, 0, "bilingual 标记须为块级节点");
+        assert_eq!(digest.html_blocks.iter().filter(|h| is_translation_marker_html(h)).count(), translatable_count);
+        let toc_titles = |entries: &[super::TocEntry]| {
+            entries
+                .iter()
+                .map(|e| (e.level, e.title.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(toc_titles(&toc), toc_titles(&expected_toc), "bilingual 目录标题不丢");
+        let expected_afterword_ix = expected_toc
+            .iter()
+            .find(|e| e.title == "Afterword")
+            .unwrap()
+            .block_ix
+            + 2; // 仅顶层 H1 与导语段翻译标记各占 1 个顶层块；列表内标记必须嵌套在列表项内。
+        assert_eq!(
+            toc.iter().find(|e| e.title == "Afterword").unwrap().block_ix,
+            expected_afterword_ix,
+            "bilingual indent={indent_on}: 列表内译文标记不得增加 Afterword 之前的顶层块"
+        );
+        for phrase in [
+            "Agentic planning loops in practice",
+            "Quiet interfaces for long reading sessions",
+            "Keeping annotations anchored",
+            "Afterword",
+        ] {
+            assert_eq!(
+                &display[map.to_display(md.find(phrase).unwrap()..md.find(phrase).unwrap() + phrase.len())],
+                phrase,
+                "bilingual 高亮/标题偏移不得漂移：{phrase}"
+            );
+        }
+        // 仅译文：所有可译块替换后列表容器（外层 + 嵌套）仍在，无代码块。
+        let input = super::translation_blocks::TranslationDisplayInput {
+            blocks: &blocks,
+            translations: &translations,
+            failed: &failed,
+            mode: TranslationMode::TranslationOnly,
+        };
+        let (display, _map, _toc) =
+            crate::AppView::build_reader_display_translated(None, &md, indent_on, &input);
+        let digest = parse_translation_display_ast(&display);
+        assert_eq!(digest.code_blocks, 0, "translation-only indent={indent_on}\n{display}");
+        assert_eq!(digest.lists, original.lists, "translation-only 列表容器数\n{display}");
+        assert_eq!(digest.inline_translation_markers, 0, "translation-only 标记须为块级节点");
+        assert_eq!(display.matches("<!--ff-tr:").count(), translatable_count);
+        // 失败块：双语 + 仅译文都保留原文结构与列表容器，错误标记同为块级 Html。
+        let all_failed: HashMap<String, String> = blocks
+            .iter()
+            .filter(|b| b.translatable)
+            .map(|b| (b.id.clone(), "HTTP 500".to_string()))
+            .collect();
+        for mode in [TranslationMode::Bilingual, TranslationMode::TranslationOnly] {
+            let input = super::translation_blocks::TranslationDisplayInput {
+                blocks: &blocks,
+                translations: &HashMap::new(),
+                failed: &all_failed,
+                mode,
+            };
+            let (display, _map, toc) =
+                crate::AppView::build_reader_display_translated(None, &md, indent_on, &input);
+            let digest = parse_translation_display_ast(&display);
+            assert_eq!(digest.code_blocks, 0, "failed {mode:?} indent={indent_on}\n{display}");
+            assert_eq!(digest.lists, original.lists, "failed {mode:?} 列表容器数\n{display}");
+            assert_eq!(digest.list_items, original.list_items, "failed {mode:?} 列表项数\n{display}");
+            assert_eq!(digest.inline_translation_markers, 0);
+            assert_eq!(digest.html_blocks.iter().filter(|h| h.starts_with("<!--ff-tr-err:")).count(), translatable_count);
+            assert_eq!(toc_titles(&toc), toc_titles(&expected_toc), "failed {mode:?} 目录标题不丢");
+            assert_eq!(
+                toc.iter().find(|e| e.title == "Afterword").unwrap().block_ix,
+                expected_afterword_ix,
+                "failed {mode:?} indent={indent_on}: 列表内失败标记不得增加顶层块"
+            );
+        }
+    }
+}
+
+#[::core::prelude::v1::test]
+fn top_level_paragraph_heading_code_formula_table_translation_does_not_regress() {
+    use fullfold_core::translate::{BlockKind, TranslationMode, extract_blocks};
+    use std::collections::HashMap;
+
+    let md = "# Title Heading\n\nOpening paragraph with words.\n\n```rust\nfn main() { let x = 1; }\n```\n\n$$\na^2 + b^2 = c^2\n$$\n\n| Name | Value |\n| --- | --- |\n| alpha | beta |\n\n> Quoted sentence here.\n\nClosing paragraph.\n";
+    let blocks = extract_blocks(&md);
+    let translatable: Vec<_> = blocks.iter().filter(|b| b.translatable).collect();
+    assert!(blocks.iter().any(|b| b.kind == BlockKind::CodeBlock && !b.translatable));
+    assert!(blocks.iter().any(|b| b.kind == BlockKind::Formula && !b.translatable));
+    assert!(blocks.iter().any(|b| b.text.contains("alpha") && b.translatable));
+    assert!(blocks.iter().any(|b| b.kind == BlockKind::Blockquote && b.translatable));
+    let translations: HashMap<String, String> = translatable
+        .iter()
+        .enumerate()
+        .map(|(ix, b)| (b.id.clone(), format!("顶层译文 {}", ix + 1)))
+        .collect();
+    let failed: HashMap<String, String> = HashMap::new();
+
+    for indent_on in [false, true] {
+        let (_, _, expected_toc) = crate::AppView::build_reader_display(None, &md, indent_on);
+        // 双语：原文结构（标题/段落/代码块/公式/表格/引用）保留，仅追加译文块。
+        let input = super::translation_blocks::TranslationDisplayInput {
+            blocks: &blocks,
+            translations: &translations,
+            failed: &failed,
+            mode: TranslationMode::Bilingual,
+        };
+        let (display, map, toc) =
+            crate::AppView::build_reader_display_translated(None, &md, indent_on, &input);
+        let digest = parse_translation_display_ast(&display);
+        assert_eq!(digest.code_blocks, 1, "代码块必须保留且不翻译\n{display}");
+        assert_eq!(digest.math_blocks, 1, "公式块必须保留\n{display}");
+        assert_eq!(digest.tables, 1, "表格必须保留\n{display}");
+        assert!(digest.headings.iter().any(|h| h == "Title Heading"), "{:?}", digest.headings);
+        assert!(digest.paragraphs.iter().any(|p| p.contains("Opening paragraph with words.")));
+        assert_eq!(toc, expected_toc, "indent={indent_on}: 双语顶层目录 block_ix 稳定");
+        assert_eq!(
+            display.matches("<!--ff-tr:").count(),
+            translatable.len(),
+            "indent={indent_on}: 双语每个可译块插入译文"
+        );
+        let anchor = md.find("Closing paragraph.").unwrap();
+        assert_eq!(
+            &display[map.to_display(anchor..anchor + 18)],
+            "Closing paragraph."
+        );
+
+        // 仅译文：可译块替换为译文标记，代码/公式结构原样保留，表格按既有语义随可译块替换。
+        let input = super::translation_blocks::TranslationDisplayInput {
+            blocks: &blocks,
+            translations: &translations,
+            failed: &failed,
+            mode: TranslationMode::TranslationOnly,
+        };
+        let (display, _map, _toc) =
+            crate::AppView::build_reader_display_translated(None, &md, indent_on, &input);
+        let digest = parse_translation_display_ast(&display);
+        assert_eq!(digest.code_blocks, 1, "仅译文模式代码块仍保留\n{display}");
+        assert_eq!(digest.math_blocks, 1, "仅译文模式公式块仍保留\n{display}");
+        assert_eq!(digest.tables, 0, "顶层表格按既有语义作为可译块被译文替换\n{display}");
+        assert_eq!(display.matches("<!--ff-tr:").count(), translatable.len());
+        assert!(!display.contains("Opening paragraph with words."), "仅译文应替换原段落");
+    }
+}

@@ -50,7 +50,7 @@ pub(crate) struct PendingSelection {
 }
 
 /// 纯净阅读左缘刻度条的一条标题。
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TocEntry {
     /// 标题级别：1 / 2 / 3。
     pub level: u8,
