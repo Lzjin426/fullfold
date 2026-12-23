@@ -551,6 +551,30 @@ pub(crate) fn video_manager_confirm_key_action(
     }
 }
 
+/// 管理弹窗最外层（卡片之外）按下左键时的裁决。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VideoManagerOutsideDownAction {
+    /// 在途释放期间不响应（避免丢失回包/焦点错乱）。
+    Ignore,
+    /// 确认层打开时，点确认层外只取消确认，不关闭管理弹窗。
+    CancelConfirm,
+    /// 无确认层时，点弹窗外遮罩关闭管理弹窗（保留设置页）。
+    CloseManager,
+}
+
+pub(crate) fn video_manager_outside_down_action(
+    pending: bool,
+    confirm_open: bool,
+) -> VideoManagerOutsideDownAction {
+    if pending {
+        VideoManagerOutsideDownAction::Ignore
+    } else if confirm_open {
+        VideoManagerOutsideDownAction::CancelConfirm
+    } else {
+        VideoManagerOutsideDownAction::CloseManager
+    }
+}
+
 /// 管理弹窗顶层（未打开确认层时）按键裁决：Esc 关闭，Tab 留在层内循环，其余吞掉。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum VideoManagerKeyAction {

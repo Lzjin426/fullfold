@@ -442,13 +442,20 @@ impl AppView {
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    if this.storage.video_manager.release_pending() {
-                        return;
-                    }
-                    if this.storage.video_manager.confirm.is_some() {
-                        this.cancel_video_release_confirm(window, cx);
-                    } else {
-                        this.close_video_manager(window, cx);
+                    use crate::state::video_manager::{
+                        VideoManagerOutsideDownAction, video_manager_outside_down_action,
+                    };
+                    match video_manager_outside_down_action(
+                        this.storage.video_manager.release_pending(),
+                        this.storage.video_manager.confirm.is_some(),
+                    ) {
+                        VideoManagerOutsideDownAction::Ignore => {}
+                        VideoManagerOutsideDownAction::CancelConfirm => {
+                            this.cancel_video_release_confirm(window, cx);
+                        }
+                        VideoManagerOutsideDownAction::CloseManager => {
+                            this.close_video_manager(window, cx);
+                        }
                     }
                 }),
             )

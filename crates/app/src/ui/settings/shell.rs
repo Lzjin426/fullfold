@@ -513,14 +513,26 @@ impl AppView {
             .overflow_hidden()
             .shadow(s.dialog_shadow.clone())
             .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                if event.button != MouseButton::Left {
-                    return;
-                }
-                cx.stop_propagation();
-                if this.window_controls.settings_language_open {
-                    this.window_controls.settings_language_open = false;
-                } else if !this.dismiss_translation_settings_overlays() {
-                    this.close_settings(window, cx);
+                use crate::state::storage::{
+                    SettingsOutsideDownAction, settings_outside_down_action,
+                };
+                match settings_outside_down_action(
+                    event.button == MouseButton::Left,
+                    this.storage.video_manager.open,
+                    this.window_controls.settings_language_open,
+                ) {
+                    SettingsOutsideDownAction::Ignore
+                    | SettingsOutsideDownAction::DelegateToVideoManager => return,
+                    SettingsOutsideDownAction::CloseLanguageDropdown => {
+                        cx.stop_propagation();
+                        this.window_controls.settings_language_open = false;
+                    }
+                    SettingsOutsideDownAction::CloseSettingsOrOverlay => {
+                        cx.stop_propagation();
+                        if !this.dismiss_translation_settings_overlays() {
+                            this.close_settings(window, cx);
+                        }
+                    }
                 }
                 cx.notify();
             }))

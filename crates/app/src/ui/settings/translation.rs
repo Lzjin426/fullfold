@@ -10,6 +10,16 @@ use crate::palette::Palette;
 use super::rows::*;
 use super::*;
 
+/// DeepL API Key 官方申请入口（设置 › 翻译与 AI）。
+pub(crate) const DEEPL_API_KEY_URL: &str = "https://www.deepl.com/pro-api";
+/// 申请入口中文源文案；英文译文见 i18n 词典。
+pub(crate) const DEEPL_API_KEY_LINK_LABEL: &str = "去 DeepL 申请 API Key";
+
+/// 申请入口展示文案与打开目标（单一真相源，设置页与回归测试共用）。
+pub(crate) fn deepl_api_key_link() -> (&'static str, &'static str) {
+    (crate::i18n::t(DEEPL_API_KEY_LINK_LABEL), DEEPL_API_KEY_URL)
+}
+
 fn radio_dot(p: &Palette, s: &SettingsStyle, active: bool) -> Div {
     with_hairline_border(
         div()
@@ -532,12 +542,34 @@ impl AppView {
                 );
             }
             let test_row = self.test_connection_row(&s, configured, cx);
+            let (deepl_link_label, deepl_link_url) = deepl_api_key_link();
+            let deepl_get_key = h_flex()
+                .w_full()
+                .pl(px(101.))
+                .pb(px(2.))
+                .child(
+                    div()
+                        .id("set:tr:deepl:get-key")
+                        .cursor_pointer()
+                        .text_size(px(11.5))
+                        .line_height(relative(1.4))
+                        .text_color(p.accent)
+                        .hover(|d| d.underline())
+                        .child(deepl_link_label)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.bg
+                                .send(crate::bg::Job::OpenUrl(deepl_link_url.to_string()));
+                            cx.notify();
+                        })),
+                );
             engine_rows.push(
                 v_flex()
                     .w_full()
                     .pb(px(9.))
                     .gap(px(2.))
                     .child(field_line(crate::i18n::t("API Key"), &s, deepl_input_el))
+                    .child(deepl_get_key)
                     .child(field_line(crate::i18n::t("接口类型"), &s, plan_seg))
                     .child(muted_note(
                         &s,
@@ -719,3 +751,7 @@ impl AppView {
         false
     }
 }
+
+#[cfg(test)]
+#[path = "../../../tests/unit/deepl_api_key_link_tests.rs"]
+mod deepl_api_key_link_tests;

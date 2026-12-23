@@ -145,6 +145,43 @@ pub(crate) fn safe_clean_notice(outcome: &SafeCleanOutcome) -> String {
     )
 }
 
+/// 设置卡片捕获阶段 `on_mouse_down_out`（点外按下）的裁决。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SettingsOutsideDownAction {
+    /// 非左键：不处理也不拦截。
+    Ignore,
+    /// 离线视频管理弹窗叠在设置卡片之上：点击交给管理弹窗自身（卡片/遮罩/确认层）处理，
+    /// 设置页既不关闭也不拦截事件。
+    DelegateToVideoManager,
+    /// 仅收起设置页内的语言下拉。
+    CloseLanguageDropdown,
+    /// 收起翻译页局部浮层；没有浮层时关闭设置弹窗。
+    CloseSettingsOrOverlay,
+}
+
+/// 设置卡片点外关闭的纯判定（便于回归）。
+///
+/// 离线视频管理弹窗是叠在设置卡片之上的独立模态（自带全窗遮罩，卡片尺寸大于设置卡片），
+/// 其卡片边缘的勾选框、筛选/排序、底部批量条、行内释放与遮罩点击都会落在设置卡片外。
+/// 设置卡片的 `on_mouse_down_out` 在捕获阶段先于气泡阶段执行，若不先让位，会直接
+/// `close_settings`（同时关闭管理弹窗），用户点勾选框就会让整个设置页消失。
+pub(crate) fn settings_outside_down_action(
+    button_is_left: bool,
+    video_manager_open: bool,
+    language_open: bool,
+) -> SettingsOutsideDownAction {
+    if !button_is_left {
+        return SettingsOutsideDownAction::Ignore;
+    }
+    if video_manager_open {
+        return SettingsOutsideDownAction::DelegateToVideoManager;
+    }
+    if language_open {
+        return SettingsOutsideDownAction::CloseLanguageDropdown;
+    }
+    SettingsOutsideDownAction::CloseSettingsOrOverlay
+}
+
 /// 回收站行摘要（如 `3 项 · 215.0 MB`）。
 pub(crate) fn trash_usage_summary(count: usize, bytes: u64) -> String {
     if count == 0 {
@@ -162,3 +199,7 @@ pub(crate) fn trash_usage_summary(count: usize, bytes: u64) -> String {
 #[cfg(test)]
 #[path = "../../tests/unit/storage_state_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../../tests/unit/video_manager_overlay_click_tests.rs"]
+mod overlay_click_tests;
