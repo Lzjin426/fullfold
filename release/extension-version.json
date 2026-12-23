@@ -1,5 +1,5 @@
 {
-  "published_version": "0.2.12",
-  "published_source": "GitHub v0.1.7 公开下载包 fullfold-extension-chromium-v0.1.7.zip 已核验，插件版本为 0.2.12。商店送审进度单独记录。",
+  "published_version": "0.2.13",
+  "published_source": "GitHub v0.1.9 公开下载包 fullfold-extension-chromium-v0.1.9.zip 已核验，插件版本为 0.2.13。商店送审进度单独记录。",
   "rule": "扩展独立编号：日常开发、内部构建与普通开发打包保持已发布版本，不升号；只有明确正式发版可 patch +1，禁止跳号、降级或改主/次版本；正式发布后把 published_version 更新为刚发布的版本。开发标记只写入构建产物的 version_name，源 manifest.json 的 version 始终是纯数字。"
 }
