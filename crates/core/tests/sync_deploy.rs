@@ -48,6 +48,8 @@ struct StubConfig {
     d1_databases: Vec<(String, String)>,
     r2_buckets: Vec<String>,
     r2_mode: R2Mode,
+    /// true 时 GET r2/buckets 返回旧式数组 result；默认返回真实 v4 的 result.buckets。
+    r2_list_as_array: bool,
     health_ok: bool,
     service: String,
     protocol: String,
@@ -67,6 +69,7 @@ impl Default for StubConfig {
             d1_databases: Vec::new(),
             r2_buckets: Vec::new(),
             r2_mode: R2Mode::Available,
+            r2_list_as_array: false,
             health_ok: true,
             service: "fullfold-cloud-sync".to_string(),
             protocol: "fullfold-sync/1".to_string(),
@@ -616,7 +619,12 @@ fn build_response(
                         .iter()
                         .map(|name| json!({"name": name}))
                         .collect();
-                    cf_list(Value::Array(items))
+                    if state.config.r2_list_as_array {
+                        cf_list(Value::Array(items))
+                    } else {
+                        // 真实 Cloudflare v4 形状：result: { buckets: [...] }。
+                        cf_list(json!({"buckets": items}))
+                    }
                 }
                 ("POST", ["r2", "buckets"]) => match state.config.r2_mode {
                     R2Mode::ListForbidden | R2Mode::CreateForbidden => {
@@ -1946,4 +1954,342 @@ fn sync_deploy_checkpoint_unknown_fields_and_token_generation() {
     assert!(outcome.checkpoint.worker_uploaded);
     assert!(outcome.checkpoint.setup_done);
     assert_no_secrets(&serde_json::to_string(&outcome.checkpoint).unwrap(), &[]);
+}
+
+// ---------------------------------------------------------------- 8. 盲审回归：检查点 Worker 地址预检
+
+#[test]
+fn sync_deploy_resume_rejects_unsafe_worker_url_without_network() {
+    let stub = Stub::start(StubConfig::default());
+    let config = deploy_config(&stub, false);
+
+    for (worker_url, expected_hint) in [
+        ("http://example.com", "HTTPS"),
+        ("https://example.com/prefix", "路径"),
+        ("https://user:pass@example.com", "用户名"),
+        ("https://example.com/?x=1", "查询"),
+    ] {
+        let mut checkpoint = DeployCheckpoint::default();
+        checkpoint.v = 1;
+        checkpoint.account_id = Some("acc-example-01".to_string());
+        checkpoint.subdomain = Some("fullfold-sync-existing".to_string());
+        checkpoint.worker_url = Some(worker_url.to_string());
+        let (result, progress) = deploy_with_progress(
+            &config,
+            &deploy_options(Some(checkpoint)),
+            &DeployControl::new(),
+        );
+        let failure = result.expect_err("非法检查点 worker_url 必须拒绝");
+        assert!(
+            matches!(failure.error.kind, DeployErrorKind::InvalidConfig(_)),
+            "{worker_url} 应归为 InvalidConfig：{:?}",
+            failure.error
+        );
+        assert!(
+            failure.error.human_message().contains(expected_hint),
+            "{worker_url} 错误人话缺少 {expected_hint}：{}",
+            failure.error.human_message()
+        );
+        assert!(!failure.error.retryable());
+        assert!(
+            stub.requests().is_empty(),
+            "非法检查点不得发起任何网络请求：{worker_url}"
+        );
+        assert!(progress.is_empty());
+        assert_eq!(
+            failure.checkpoint.subdomain.as_deref(),
+            Some("fullfold-sync-existing")
+        );
+        assert_no_secrets(
+            &format!("{:?} {}", failure.error, failure.error.human_message()),
+            &[],
+        );
+    }
+
+    // 无 account_id 时也必须先预检：绝不先调用 verify/accounts。
+    let mut checkpoint = DeployCheckpoint::default();
+    checkpoint.v = 1;
+    checkpoint.subdomain = Some("fullfold-sync-existing".to_string());
+    checkpoint.worker_url = Some("http://example.com".to_string());
+    let failure = cloudflare_deploy_resumable(
+        &config,
+        &deploy_options(Some(checkpoint)),
+        &DeployControl::new(),
+        &mut |_| {},
+    )
+    .expect_err("缺少 account_id 时也应在预检阶段拒绝");
+    assert!(matches!(failure.error.kind, DeployErrorKind::InvalidConfig(_)));
+    assert!(failure.error.human_message().contains("HTTPS"));
+    assert!(stub.requests().is_empty());
+
+    // 回环 http 仍允许（尾部斜杠归一化），并复用已有子域、正常走完初始化。
+    let mut checkpoint = DeployCheckpoint::default();
+    checkpoint.v = 1;
+    checkpoint.subdomain = Some("fullfold-sync-existing".to_string());
+    checkpoint.worker_url = Some(format!("{}/", stub.base_url()));
+    let (result, _) = deploy_with_progress(
+        &config,
+        &deploy_options(Some(checkpoint)),
+        &DeployControl::new(),
+    );
+    let outcome = result.expect("回环 http 检查点应允许并成功");
+    assert_eq!(outcome.worker_url, stub.base_url());
+    assert_eq!(
+        outcome.checkpoint.worker_url.as_deref(),
+        Some(stub.base_url().as_str())
+    );
+    let cf = stub.cf_requests();
+    assert_eq!(
+        count_requests(
+            &cf,
+            "GET",
+            "/client/v4/accounts/acc-example-01/workers/subdomain"
+        ),
+        0,
+        "复用检查点子域时不得查询子域端点"
+    );
+    assert_eq!(
+        count_requests(
+            &cf,
+            "POST",
+            "/client/v4/accounts/acc-example-01/workers/subdomain"
+        ),
+        0,
+        "复用检查点子域时不得创建子域"
+    );
+    assert_eq!(stub.setup_count(), 1);
+    assert_no_secrets(&format!("{:?}", outcome), &[]);
+}
+
+// ---------------------------------------------------------------- 9. 盲审回归：R2 列表形状与认证失败
+
+#[test]
+fn sync_deploy_r2_buckets_object_and_array_shapes_reuse_existing() {
+    // 真实 v4 形状：result: { buckets: [...] }，桶已存在 → 零 POST 创建。
+    let mut stub_config = StubConfig::default();
+    stub_config.storage = "r2".to_string();
+    stub_config.r2_buckets = vec![DEFAULT_R2_BUCKET_NAME.to_string()];
+    let stub = Stub::start(stub_config);
+    let config = deploy_config(&stub, true);
+    let options = deploy_options(None);
+    let (result, progress) = deploy_with_progress(&config, &options, &DeployControl::new());
+    let outcome = result.expect("result.buckets 形状应复用已有桶");
+    assert_eq!(outcome.storage, "r2");
+    assert_eq!(
+        outcome.checkpoint.r2_bucket.as_deref(),
+        Some(DEFAULT_R2_BUCKET_NAME)
+    );
+    assert!(!outcome.checkpoint.r2_fallback);
+    assert!(progress
+        .iter()
+        .any(|event| event.detail.contains("复用已有 R2 存储桶")));
+    let cf = stub.cf_requests();
+    assert_eq!(
+        count_requests(&cf, "GET", "/client/v4/accounts/acc-example-01/r2/buckets"),
+        1
+    );
+    assert_eq!(
+        count_requests(&cf, "POST", "/client/v4/accounts/acc-example-01/r2/buckets"),
+        0,
+        "桶已存在时不得 POST 创建（result.buckets 形状）"
+    );
+    let puts = find_script_put(&cf);
+    let (metadata, _) = script_metadata(puts[0]);
+    assert!(binding(&metadata, "R2_BUCKET").is_some());
+
+    // 兼容旧式数组形状。
+    let mut stub_config = StubConfig::default();
+    stub_config.storage = "r2".to_string();
+    stub_config.r2_buckets = vec![DEFAULT_R2_BUCKET_NAME.to_string()];
+    stub_config.r2_list_as_array = true;
+    let stub = Stub::start(stub_config);
+    let config = deploy_config(&stub, true);
+    let outcome = cloudflare_deploy(&config, &options, &DeployControl::new(), &mut |_| {})
+        .expect("数组形状也应复用已有桶");
+    assert_eq!(outcome.storage, "r2");
+    assert_eq!(
+        outcome.checkpoint.r2_bucket.as_deref(),
+        Some(DEFAULT_R2_BUCKET_NAME)
+    );
+    assert_eq!(
+        count_requests(
+            &stub.cf_requests(),
+            "POST",
+            "/client/v4/accounts/acc-example-01/r2/buckets"
+        ),
+        0,
+        "桶已存在时不得 POST 创建（数组形状）"
+    );
+}
+
+#[test]
+fn sync_deploy_r2_auth_errors_fail_without_fallback_or_setup() {
+    let r2_list = "/client/v4/accounts/acc-example-01/r2/buckets";
+    let options = deploy_options(None);
+
+    // A. 列表 HTTP 401 → TokenInvalid；不回落、不上传 Worker、不调用 setup。
+    let stub = Stub::start(StubConfig::default());
+    stub.push_fault(
+        "GET",
+        r2_list,
+        401,
+        json!({
+            "success": false,
+            "errors": [{"code": 1000, "message": format!("Invalid API Token: {API_TOKEN}")}],
+            "messages": [],
+            "result": null
+        }),
+    );
+    let config = deploy_config(&stub, true);
+    let (result, progress) = deploy_with_progress(&config, &options, &DeployControl::new());
+    let failure = result.expect_err("R2 列表 401 必须失败");
+    assert_eq!(failure.error.kind, DeployErrorKind::TokenInvalid);
+    assert_eq!(failure.error.human_message(), "令牌无效，请重新生成。");
+    assert!(!failure.error.retryable());
+    assert!(!failure.checkpoint.r2_fallback, "认证失败不得标记回落");
+    assert!(failure.checkpoint.r2_bucket.is_none());
+    assert_eq!(stub.setup_count(), 0, "认证失败不得继续 setup");
+    assert!(
+        stub.worker_requests().is_empty(),
+        "认证失败不得触达 Worker 数据面"
+    );
+    assert!(find_script_put(&stub.cf_requests()).is_empty());
+    assert_no_secrets(
+        &format!(
+            "{:?} {} {:?}",
+            failure.error,
+            failure.error.human_message(),
+            progress
+        ),
+        &[],
+    );
+
+    // B. 列表 HTTP 200 success:false + 令牌错误码 10000 → TokenInvalid。
+    let stub = Stub::start(StubConfig::default());
+    stub.push_fault(
+        "GET",
+        r2_list,
+        200,
+        json!({
+            "success": false,
+            "errors": [{"code": 10000, "message": "Authentication error"}],
+            "messages": [],
+            "result": null
+        }),
+    );
+    let config = deploy_config(&stub, true);
+    let failure = cloudflare_deploy_resumable(&config, &options, &DeployControl::new(), &mut |_| {})
+        .expect_err("R2 列表认证错误码必须失败");
+    assert_eq!(failure.error.kind, DeployErrorKind::TokenInvalid);
+    assert!(!failure.checkpoint.r2_fallback);
+    assert_eq!(stub.setup_count(), 0);
+    assert!(stub.worker_requests().is_empty());
+
+    // C. 创建 HTTP 401 → TokenInvalid；不回落、不 setup。
+    let stub = Stub::start(StubConfig::default());
+    stub.push_fault(
+        "POST",
+        r2_list,
+        401,
+        json!({
+            "success": false,
+            "errors": [{"code": 1000, "message": "Invalid API Token"}],
+            "messages": [],
+            "result": null
+        }),
+    );
+    let config = deploy_config(&stub, true);
+    let failure = cloudflare_deploy_resumable(&config, &options, &DeployControl::new(), &mut |_| {})
+        .expect_err("R2 创建 401 必须失败");
+    assert_eq!(failure.error.kind, DeployErrorKind::TokenInvalid);
+    assert!(!failure.checkpoint.r2_fallback);
+    assert!(failure.checkpoint.r2_bucket.is_none());
+    assert_eq!(stub.setup_count(), 0);
+    assert!(stub.worker_requests().is_empty());
+    assert!(find_script_put(&stub.cf_requests()).is_empty());
+
+    // D. 创建 HTTP 400 + 令牌错误码 9109 → TokenInvalid。
+    let stub = Stub::start(StubConfig::default());
+    stub.push_fault(
+        "POST",
+        r2_list,
+        400,
+        json!({
+            "success": false,
+            "errors": [{"code": 9109, "message": "Invalid access token"}],
+            "messages": [],
+            "result": null
+        }),
+    );
+    let config = deploy_config(&stub, true);
+    let failure = cloudflare_deploy_resumable(&config, &options, &DeployControl::new(), &mut |_| {})
+        .expect_err("R2 创建令牌错误码必须失败");
+    assert_eq!(failure.error.kind, DeployErrorKind::TokenInvalid);
+    assert!(!failure.checkpoint.r2_fallback);
+    assert!(failure.checkpoint.r2_bucket.is_none());
+    assert_eq!(stub.setup_count(), 0);
+
+    // E. 已有 previous 桶 + 列表 401 → 失败且不沿用 R2 继续 setup。
+    let mut stub_config = StubConfig::default();
+    stub_config.storage = "r2".to_string();
+    stub_config.d1_databases =
+        vec![("d1-uuid-existing".to_string(), DEFAULT_D1_NAME.to_string())];
+    let stub = Stub::start(stub_config);
+    stub.push_fault(
+        "GET",
+        r2_list,
+        401,
+        json!({
+            "success": false,
+            "errors": [{"code": 1000, "message": "Invalid API Token"}],
+            "messages": [],
+            "result": null
+        }),
+    );
+    let config = deploy_config(&stub, true);
+    let mut checkpoint = DeployCheckpoint::default();
+    checkpoint.v = 1;
+    checkpoint.account_id = Some("acc-example-01".to_string());
+    checkpoint.account_name = Some("Example Account".to_string());
+    checkpoint.subdomain = Some("fullfold-sync-existing".to_string());
+    checkpoint.worker_url = Some(stub.base_url());
+    checkpoint.d1_database_id = Some("d1-uuid-existing".to_string());
+    checkpoint.d1_migrated = true;
+    checkpoint.r2_bucket = Some(DEFAULT_R2_BUCKET_NAME.to_string());
+    let failure = cloudflare_deploy_resumable(
+        &config,
+        &deploy_options(Some(checkpoint)),
+        &DeployControl::new(),
+        &mut |_| {},
+    )
+    .expect_err("已有 previous 桶时列表 401 也必须失败");
+    assert_eq!(failure.error.kind, DeployErrorKind::TokenInvalid);
+    assert!(!failure.checkpoint.r2_fallback);
+    assert_eq!(stub.setup_count(), 0, "不得沿用 previous 桶继续 setup");
+    assert!(stub.worker_requests().is_empty());
+    assert!(find_script_put(&stub.cf_requests()).is_empty());
+    assert!(!stub
+        .cf_requests()
+        .iter()
+        .any(|request| request.path.contains("/workers/subdomain")));
+
+    // F. 非认证的 403（R2 未开通）仍回落 DO 并成功。
+    let stub = Stub::start(StubConfig::default());
+    stub.push_fault(
+        "GET",
+        r2_list,
+        403,
+        json!({
+            "success": false,
+            "errors": [{"code": 10042, "message": "R2 is not enabled"}],
+            "messages": [],
+            "result": null
+        }),
+    );
+    let config = deploy_config(&stub, true);
+    let outcome = cloudflare_deploy(&config, &options, &DeployControl::new(), &mut |_| {})
+        .expect("非认证 403 应回落 DO 并成功");
+    assert_eq!(outcome.storage, "do");
+    assert!(outcome.checkpoint.r2_fallback);
+    assert_eq!(stub.setup_count(), 1);
 }

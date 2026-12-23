@@ -85,8 +85,15 @@ pub(crate) fn normalize_api_base(raw: &str) -> Result<String, String> {
     validate_http_url(raw, "Cloudflare API 地址")
 }
 
-/// 校验并归一化 Worker 基址（测试用回环覆盖地址也必须满足同样的 URL 约束）。
+/// 校验并归一化 Worker 基址：非回环强制 HTTPS、拒绝路径/查询/锚点/userinfo
+/// （测试用回环覆盖地址允许 `http://127.0.0.1:port`，但同样不得带路径或查询）。
 pub(crate) fn normalize_worker_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    let url = Url::parse(trimmed).map_err(|_| "Worker 地址不是合法 URL。".to_string())?;
+    let path = url.path();
+    if !path.is_empty() && path != "/" {
+        return Err("Worker 地址不能带路径。".to_string());
+    }
     validate_http_url(raw, "Worker 地址")
 }
 
@@ -217,6 +224,14 @@ pub(crate) fn is_token_failure(envelope: &CfEnvelope) -> bool {
         || envelope.error_codes.iter().any(|code| is_token_error_code(*code))
 }
 
+/// R2 探测的认证失败判定：HTTP 401 或令牌错误码（1000/10000/9109）。
+///
+/// 403 在 R2 端点通常表示「R2 未开通/无权限」，属于可回落 Blobs DO 的非认证
+/// 失败；只有同时携带令牌错误码才升级为认证失败。
+pub(crate) fn is_r2_auth_failure(envelope: &CfEnvelope) -> bool {
+    envelope.status == 401 || envelope.error_codes.iter().any(|code| is_token_error_code(*code))
+}
+
 /// 错误文本是否提示迁移/类已应用——用于 Worker 重传时去掉 migrations 重试一次。
 pub(crate) fn looks_migration_already_applied(envelope: &CfEnvelope) -> bool {
     envelope.error_texts.iter().any(|text| {
@@ -323,6 +338,19 @@ pub(crate) fn expect_token_active(envelope: &CfEnvelope) -> Result<(), DeployErr
 /// 从数组型 `result` 中取列表（`result` 必须为数组，否则返回空切片）。
 pub(crate) fn result_items(result: &Value) -> &[Value] {
     result.as_array().map(Vec::as_slice).unwrap_or(&[])
+}
+
+/// R2 桶列表形状兼容：真实 Cloudflare v4 返回 `result: { buckets: [...] }`，
+/// 部分兼容端点/旧 stub 返回 `result: [...]`；两种形状都取桶数组。
+pub(crate) fn r2_bucket_items(result: &Value) -> &[Value] {
+    if let Some(items) = result.as_array() {
+        return items;
+    }
+    result
+        .get("buckets")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
 }
 
 /// 读取对象字段的字符串（非字符串为空）。

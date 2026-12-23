@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use super::config::{
-    extract_worker_url, map_connect_error, map_setup_failure, protocol_error, select_account,
-    valid_subdomain, validate, worker_enabled_hint, ValidatedConfig,
+    extract_worker_url, invalid_config, map_connect_error, map_setup_failure, protocol_error,
+    select_account, valid_subdomain, validate, worker_enabled_hint, ValidatedConfig,
 };
 use super::http::{self, CfEnvelope, HttpResponse, MultipartPart};
 use super::worker_files::{self, WORKER_MAIN_MODULE, WORKER_MODULES};
@@ -171,7 +171,26 @@ impl DeployRun<'_> {
         Ok(http::parse_envelope(&response))
     }
 
+    /// 在任何网络请求之前校验续跑检查点中的 Worker 地址，防止被篡改的检查点
+    /// 把健康检查与 `X-Setup-Token` 引向非回环 HTTP/带路径地址。
+    fn preflight_checkpoint(&mut self) -> Result<(), DeployError> {
+        if let Some(raw) = self
+            .checkpoint
+            .worker_url
+            .clone()
+            .filter(|url| !url.trim().is_empty())
+        {
+            let normalized = http::normalize_worker_url(&raw).map_err(invalid_config)?;
+            if self.checkpoint.worker_url.as_deref() != Some(normalized.as_str()) {
+                self.checkpoint.worker_url = Some(normalized);
+                self.touch();
+            }
+        }
+        Ok(())
+    }
+
     fn run(&mut self) -> Result<DeployOutcome, DeployError> {
+        self.preflight_checkpoint()?;
         self.boundary()?;
         if self.checkpoint.setup_done {
             return Err(DeployError::new(
@@ -286,13 +305,18 @@ impl DeployRun<'_> {
             if !valid_subdomain(&subdomain) {
                 return Err(protocol_error("检查点中的 workers.dev 子域格式非法。"));
             }
-            if self
+            if let Some(raw) = self
                 .checkpoint
                 .worker_url
-                .as_deref()
-                .map(|url| url.trim().is_empty())
-                .unwrap_or(true)
+                .clone()
+                .filter(|url| !url.trim().is_empty())
             {
+                let normalized = http::normalize_worker_url(&raw).map_err(invalid_config)?;
+                if self.checkpoint.worker_url.as_deref() != Some(normalized.as_str()) {
+                    self.checkpoint.worker_url = Some(normalized);
+                    self.touch();
+                }
+            } else {
                 self.checkpoint.worker_url = Some(format!(
                     "https://{}.{}.workers.dev",
                     self.config.worker_name, subdomain
@@ -495,8 +519,12 @@ impl DeployRun<'_> {
         let list_path = format!("/accounts/{account_id}/r2/buckets?page=1&per_page=100");
         let list_response = self.api_send("GET", &list_path, None, None)?;
         let list = http::parse_envelope(&list_response);
+        // 认证失败必须中断部署：既不能写 r2_fallback，也不能沿用 previous 桶继续 setup。
+        if http::is_r2_auth_failure(&list) {
+            return Err(http::classify_failure(&list));
+        }
         if list.ok_status && list.parsed && list.success {
-            if http::find_named(http::result_items(&list.result), &name, "name").is_some() {
+            if http::find_named(http::r2_bucket_items(&list.result), &name, "name").is_some() {
                 return self.finish_r2(&name, &format!("复用已有 R2 存储桶：{name}"));
             }
             self.boundary()?;
@@ -505,6 +533,9 @@ impl DeployRun<'_> {
             let create_path = format!("/accounts/{account_id}/r2/buckets");
             let envelope =
                 self.api_envelope("POST", &create_path, Some(&body), Some("application/json"))?;
+            if http::is_r2_auth_failure(&envelope) {
+                return Err(http::classify_failure(&envelope));
+            }
             if envelope.ok_status && envelope.parsed && envelope.success {
                 return self.finish_r2(&name, &format!("已创建 R2 存储桶：{name}"));
             }
