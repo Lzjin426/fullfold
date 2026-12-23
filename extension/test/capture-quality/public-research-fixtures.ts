@@ -129,6 +129,126 @@ export function buildNlrSubmissionPage(): string {
 }
 
 /* ------------------------------------------------------------------ */
+/* data.nlr.gov/submissions/45：真实 NLR Data Catalog（Drupal 11）结构   */
+/* ------------------------------------------------------------------ */
+
+export const NLR_CATALOG_TITLE = '示例数据集：2026 年城市空气质量年度统计';
+export const NLR_CATALOG_AUTHORS = 'Alice Chen, Bob Jones';
+export const NLR_CATALOG_PUBLISHED = '2016-05-02';
+export const NLR_CATALOG_RESOURCE_ROWS: ReadonlyArray<readonly [string, string, string, string]> = [
+  ['示例报告.pdf', '2.1 MB', 'Data', '年度统计报告说明'],
+  ['示例采样.zip', '18.4 MB', 'Archive', '原始采样记录压缩包'],
+  ['示例地图.zip', '7.9 MB', 'Archive', '城市分布与站点地图'],
+];
+export const NLR_CATALOG_KEYWORDS = ['GRC', 'NWTC', 'Gearbox', 'Testing'] as const;
+
+export function buildNlrCatalogPage(): string {
+  const rows = NLR_CATALOG_RESOURCE_ROWS.map(
+    ([name, size, type, description]) => `<tr>
+      <td class="resource-name"><a href="https://data.nlr.gov/system/files/45/${encodeURIComponent(name)}">${name}</a></td>
+      <td class="resource-size">${size}</td>
+      <td class="resource-type">${type}</td>
+      <td class="resource-description">${description}</td>
+      <td class="resource-history"><button type="button" class="btn btn-info btn-sm" data-bs-toggle="modal" data-bs-target="#modal-1">版本</button></td>
+    </tr>`,
+  ).join('\n');
+  const keywordItems = NLR_CATALOG_KEYWORDS.map(
+    (keyword) => `<div class="field__item"><a href="/keywords/${keyword.toLowerCase()}">${keyword}</a></div>`,
+  ).join('');
+  return doc(
+    `${NLR_CATALOG_TITLE} | NLR Data Catalog`,
+    `<style id="nlr-catalog-screen">
+  body { margin: 0; font-family: "Noto Sans", sans-serif; }
+  .dataset-content { max-width: 860px; margin: 0 auto; }
+  .resource-table { width: 100%; border-collapse: collapse; }
+  .resource-table th, .resource-table td { border: 1px solid #d0d5dd; padding: 8px; }
+</style>
+<style id="nlr-catalog-print" media="print">
+  body { width: 640px; margin: 0; }
+  .dataset-content { max-width: 420px; }
+  .site-header, .site-footer { display: none; }
+</style>`,
+    `<header class="site-header">
+  <div class="brand">NLR Data Catalog</div>
+  <nav class="main-navigation" aria-label="Main navigation"><a href="/">Home</a><a href="/browse">Browse</a><a href="/search">Search</a><a href="/faqs">FAQs</a></nav>
+  <div class="user-menu">User account menu · Log in</div>
+</header>
+<div class="page-title-block"><h1 class="title"><span class="field field--name-title field--type-string field--label-hidden">${NLR_CATALOG_TITLE}</span></h1></div>
+<article about="/submissions/45" class="node node--type-dataset node--view-mode-full clearfix">
+  <header class="node__header"></header>
+  <div class="node__content clearfix">
+    <div class="clearfix text-formatted field field--name-field-html-description field--type-text-long field--label-hidden field__item">
+      <p>示例摘要：本数据集汇总 2026 年示例城市空气质量年度统计结果。</p>
+      <figure class="dataset-figure">
+        <img src="${NLR_IMAGE_1}" alt="年度空气质量统计图" width="720" height="360">
+        <figcaption>图 1：示例城市空气质量年度统计。</figcaption>
+      </figure>
+    </div>
+    <div class="field field--name-field-data-resource field--type-entity-reference-revisions field--label-hidden field__items">
+      <div class="field__item">
+        <div class="field--name-field-data-resource">
+          <div class="field--label">17 Data Resources</div>
+          <div class="table-responsive">
+            <table class="resource-table responsive-enabled table table-hover table-striped">
+              <thead><tr><th class="resource-name">Name</th><th class="resource-size">Size</th><th class="resource-type">Type</th><th class="resource-description">Resource Description</th><th class="resource-history">History</th></tr></thead>
+              <tbody>${rows}</tbody>
+            </table>
+          </div>
+        </div>
+        <div class="modal--data-resource modal fade" id="modal-1" tabindex="-1" aria-hidden="true">
+          <div class="modal-dialog modal-lg"><div class="modal-content">
+            <div class="modal-header"><div class="modal-title">Data resource version history</div><button type="button" class="close">×</button></div>
+            <div class="modal-body">
+              <p>版本历史弹窗不应进入正文。</p>
+              <table><thead><tr><th>Version</th><th>Name</th></tr></thead><tbody><tr><td>1</td><td>示例报告.pdf</td></tr></tbody></table>
+            </div>
+          </div></div>
+        </div>
+      </div>
+    </div>
+    <div class="field field--name-field-keywords field--type-entity-reference field--label-above">
+      <div class="field__label">Keywords</div>
+      <div class="field__items">${keywordItems}</div>
+    </div>
+    <div class="field field--name-submitted">
+      <div class="field--label">Submitted</div>
+      <div class="submitted-date"><span class="month">•&nbsp; May &nbsp;•</span> <span class="number">02</span> <span class="year">2016</span></div>
+      <div class="submitted-contact">
+        <div class="submitted-contact-meta-item"><a href="mailto:alice@example.org">alice@example.org</a></div>
+        <div class="submitted-contact-meta-item">303.555.0100</div>
+      </div>
+    </div>
+    <div class="field field--name-field-author-information field--type-entity-reference-revisions field--label-above">
+      <div class="field__label">Author Information</div>
+      <div class="field__items">
+        <div class="field__item"><div class="paragraph paragraph--type--author paragraph--view-mode--default">Alice Chen, Example Research Institute</div></div>
+        <div class="field__item"><div class="paragraph paragraph--type--author paragraph--view-mode--default">Bob Jones, Example Research Institute</div></div>
+      </div>
+    </div>
+    <div class="field field--name-cite-this-dataset">
+      <div class="field--label">Cite This Dataset</div>
+      <blockquote>
+        <span>Chen, Alice, and Bob Jones.</span>
+        <span>2016.</span>
+        <span>"示例数据集：2026 年城市空气质量年度统计."</span>
+        <span>NLR Data Catalog. Golden, CO: National Laboratory of the Rockies.</span>
+        <span>Last updated: May 22, 2026.</span>
+        <span>DOI: ${NLR_DOI}.</span>
+      </blockquote>
+    </div>
+    <div class="field field--name-about-this-dataset">
+      <div class="field__label">About This Dataset</div>
+      <div class="field__item"><div class="field__label">Status</div><div class="field__item">Public</div></div>
+      <div class="field__item"><div class="field__label">License</div><div class="field__item">CC BY 4.0</div></div>
+    </div>
+  </div>
+</article>
+<footer class="site-footer">NLR Data Catalog footer 示例页脚</footer>`,
+    'lang="en"',
+  );
+}
+
+/* ------------------------------------------------------------------ */
 /* arXiv：真实 /abs/ 摘要页 + /html/ ar5iv 风格全文                      */
 /* ------------------------------------------------------------------ */
 
@@ -250,6 +370,56 @@ export function buildArxivAbsPage(options: { omitAuthorLinks?: boolean } = {}): 
 /* ------------------------------------------------------------------ */
 /* Nature 论文页                                                       */
 /* ------------------------------------------------------------------ */
+
+/* ------------------------------------------------------------------ */
+/* arXiv：作者合并规范化去重回归（真实页可见全名 + meta Last, First）     */
+/* ------------------------------------------------------------------ */
+
+export const ARXIV_DUP_FULL_AUTHORS = [
+  'Alice Smith',
+  'Bob Jones',
+  'Carol Lee',
+  'Dave Kim',
+  'Erin Wu',
+  'Frank Lin',
+  'Grace Park',
+  'Henry Zhao',
+] as const;
+export const ARXIV_DUP_FULL_AUTHOR_LIST = ARXIV_DUP_FULL_AUTHORS.join(', ');
+export const ARXIV_DUP_META_AUTHORS = [
+  'Smith, Alice',
+  'Jones, Bob',
+  'Lee, Carol',
+  'Kim, Dave',
+  'Wu, Erin',
+  'Lin, Frank',
+  'Park, Grace',
+  'Zhao, Henry',
+] as const;
+
+export function buildArxivDuplicateAuthorsPage(): string {
+  const links = ARXIV_DUP_FULL_AUTHORS.map(
+    (name) => `<a href="/search/?searchtype=author&amp;query=${encodeURIComponent(name)}">${name}</a>`,
+  ).join(', ');
+  const metas = ARXIV_DUP_META_AUTHORS.map(
+    (name) => `<meta name="citation_author" content="${name}">`,
+  ).join('\n');
+  return doc(
+    `[2601.00002] ${ARXIV_ABS_TITLE}`,
+    `<meta name="citation_title" content="${ARXIV_ABS_TITLE}">
+${metas}
+<meta name="citation_date" content="2026/12/01">`,
+    `<header class="arxiv-header"><nav><a href="/">Back to arXiv</a></nav></header>
+<div class="leftcolumn">
+  <h1 class="title mathjax">Title: ${ARXIV_ABS_TITLE}</h1>
+  <div class="authors">Authors: ${links}</div>
+  <blockquote class="abstract">Abstract: ${ARXIV_ABS_TEXT}</blockquote>
+  <div class="submission-history">Submission history 噪声不应进入正文</div>
+</div>
+<footer class="arxiv-footer">About arXiv 示例页脚</footer>`,
+    'lang="en"',
+  );
+}
 
 export const NATURE_TITLE = '示例论文：真实网页的快照保真';
 export const NATURE_AUTHORS = 'Alice, Bob';

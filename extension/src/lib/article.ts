@@ -90,6 +90,62 @@ import {
   type XTweetSlice,
 } from './sites/xSnapshot';
 
+/* ------------------------------------------------------------------ */
+/* 反爬 / Cloudflare 拦截页识别（不把拦截页保存成假文章）               */
+/* ------------------------------------------------------------------ */
+
+const CHALLENGE_TITLE_RE =
+  /^(?:attention required!?\s*\|?\s*cloudflare|just a moment\.{0,3}|please wait\.{0,3}|sorry, you have been blocked(?:\s*\|\s*cloudflare)?|access denied\s*\|.*(?:used cloudflare|cloudflare)|checking your browser.*|web page blocked|ddos-guard.*)$/i;
+
+const CHALLENGE_TEXT_RE =
+  /(?:sorry, you have been blocked|you are unable to access|attention required!?\s*\|?\s*cloudflare|checking if the site connection is secure|verify you are human|enable javascript and cookies to continue|please enable cookies|performance(?:\s*&| and) security by cloudflare|cloudflare ray id|error 1020|just a moment\.{0,3})/i;
+
+const CHALLENGE_NODE_SELECTOR = [
+  '#challenge-form',
+  '#challenge-error-text',
+  '#challenge-running',
+  '#challenge-stage',
+  '#cf-challenge-running',
+  '#cf-error-details',
+  '.cf-error-details',
+  '#cf-please-wait',
+  '#cf-wrapper',
+  '[id^="cf-chl-widget"]',
+  '[class*="cf-challenge"]',
+  'form[action*="cdn-cgi/challenge-platform"]',
+  'script[src*="challenges.cloudflare.com"]',
+  'script[src*="cdn-cgi/challenge-platform"]',
+  'iframe[src*="challenges.cloudflare.com"]',
+].join(',');
+
+/**
+ * 仅识别明确的 Cloudflare / 反爬挑战与拦截页（标题命中、挑战节点 + 文案或强拦截文案，
+ * 且页面本身很短），正常 Cloudflare 托管的长文章不会命中。
+ */
+export function isBlockedChallengePage(doc: Document): boolean {
+  const title = (doc.title ?? '').replace(/\s+/g, ' ').trim();
+  const bodyText = (doc.body?.textContent ?? '').replace(/\s+/g, ' ').trim();
+  // 正常文章页通常正文较长；拦截页只有提示文案。
+  if (bodyText.length > 6000) return false;
+  if (CHALLENGE_TITLE_RE.test(title)) return true;
+  let challengeScript = false;
+  for (const script of Array.from(doc.querySelectorAll('script'))) {
+    const source = `${script.getAttribute('src') ?? ''} ${script.textContent ?? ''}`;
+    if (/_cf_chl_opt|challenges\.cloudflare\.com|cdn-cgi\/challenge-platform|cf-browser-verification/i.test(source)) {
+      challengeScript = true;
+      break;
+    }
+  }
+  const challengeNode =
+    challengeScript || doc.querySelector(CHALLENGE_NODE_SELECTOR) !== null;
+  if (!challengeNode) return false;
+  return CHALLENGE_TEXT_RE.test(bodyText) || bodyText.length <= 1200;
+}
+
+export function blockedChallengeError(): string {
+  return t('当前页面被网站的反爬/安全验证（Cloudflare）拦截，没有保存任何内容；请在浏览器中完成验证或稍后重试。');
+}
+
 export interface ExtractedArticle {
   title: string;
   author: string | null;
@@ -866,6 +922,7 @@ export async function extractArticleFromLiveDocumentAsync(
   onProgress?: (progress: XProgress) => void,
 ): Promise<ArticleExtraction> {
   const pageUrl = win.location?.href || liveDoc.URL || '';
+  if (isBlockedChallengePage(liveDoc)) return { ok: false, error: blockedChallengeError() };
   const siteAdapter = findAdapter(pageUrl);
   if (siteAdapter && siteAdapter.id !== 'x') {
     // 只有会生成整页快照的公众号长文需要扫页；图片帖/Unsplash/小红书/B 站不扫。
@@ -1412,6 +1469,7 @@ export function extractArticleFromLiveDocument(
 
     const pageUrl = win.location?.href || liveDoc.URL || '';
     const pageTitle = liveDoc.title || '';
+    if (isBlockedChallengePage(liveDoc)) return { ok: false, error: blockedChallengeError() };
 
     // X / Twitter 走专用提取器：拿得到就返回完整 Markdown，拿不到直接给中文兜底提示，
     // 不再退到 Defuddle 生成半截残缺空文。
@@ -1509,6 +1567,7 @@ export async function extractArticleFromHtml(
     }
 
     const doc = new DOMParser().parseFromString(pageHtml, 'text/html');
+    if (isBlockedChallengePage(doc)) return { ok: false, error: blockedChallengeError() };
     // 先记下原始文档的元素候选（链接原图 / srcset 全列表），再补水懒加载并清掉
     // 冲突的 srcset，保证正文主图与降级候选来自同一套共享规则。
     const records = collectDocumentImageCandidates(doc, pageUrl);

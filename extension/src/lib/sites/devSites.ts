@@ -35,8 +35,10 @@ const mdnConfig: ArticleSiteConfig = {
   id: 'mdn',
   siteLabel: 'MDN',
   siteName: 'developer.mozilla.org',
-  contentSelectors: ['.main-page-content', 'article.main-page-content', 'main#content article'],
-  titleSelectors: ['.main-page-content h1', 'h1'],
+  // 旧版 `.main-page-content` 夹具兼容；真实 MDN 为 `main#content.layout__content`
+  //（含 layout__header 首段与 layout__body 各 content-section，侧栏 TOC 在其内）。
+  contentSelectors: ['.main-page-content', 'main#content', 'main.layout__content'],
+  titleSelectors: ['.main-page-content h1', 'main#content h1', 'h1'],
   titleSuffixes: [/\s*[-_–|]\s*MDN Web Docs\s*$/i],
   authorSelectors: ['.page-meta .author'],
   avatarSelectors: [],
@@ -52,6 +54,15 @@ const mdnConfig: ArticleSiteConfig = {
       '.document-toc-container',
       '.page-meta .edit-this-page',
       '.mdn-cta-container',
+      // 真实页面：右侧 TOC、调查条、懒加载兼容表与页脚反馈不进入正文。
+      'mdn-survey',
+      'mdn-placement-sidebar',
+      'aside.layout__right-sidebar',
+      '.layout__right-sidebar',
+      'nav.reference-toc',
+      '.reference-toc',
+      'mdn-compat-table-lazy',
+      '.article-footer',
     ]);
     for (const el of Array.from(root.querySelectorAll('h1'))) el.remove();
   },
@@ -65,6 +76,14 @@ const mdnConfig: ArticleSiteConfig = {
     '.mdn-cta-container',
     '.ad',
     '.ads',
+    'mdn-survey',
+    'mdn-placement-sidebar',
+    'aside.layout__right-sidebar',
+    '.layout__right-sidebar',
+    'nav.reference-toc',
+    '.reference-toc',
+    'mdn-compat-table-lazy',
+    '.article-footer',
   ],
 };
 

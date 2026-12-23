@@ -77,6 +77,72 @@ const data = await response.json();</code></pre>
 }
 
 /* ------------------------------------------------------------------ */
+/* MDN 文档页（真实 `main#content.layout__content` 结构）                */
+/* ------------------------------------------------------------------ */
+
+export function buildMdnModernPage(): string {
+  return doc(
+    `${MDN_TITLE} - Web APIs | MDN`,
+    `<meta name="modified" content="${MDN_PUBLISHED}">
+<style>
+  #content { max-width: 1440px; }
+  .content-section { max-width: 760px; }
+</style>`,
+    `<header class="page-header"><nav><a href="/en-US/">References</a><a href="/en-US/docs/Web/JavaScript">JavaScript</a></nav></header>
+<main id="content" tabindex="-1" class="layout__content">
+  <div class="layout__header reference-layout__header">
+    <mdn-survey>调查问卷噪声不应进入正文</mdn-survey>
+    <h1>${MDN_TITLE}</h1>
+    <section class="content-section">
+      <p>The Fetch API provides an interface for fetching resources across the network.</p>
+    </section>
+  </div>
+  <aside class="layout__right-sidebar reference-layout__toc">
+    <nav class="reference-toc">
+      <h2>In this article</h2>
+      <ul><li><a href="#concepts_and_usage">目录噪声：Concepts and usage</a></li><li><a href="#interfaces">目录噪声：Interfaces</a></li></ul>
+    </nav>
+    <mdn-placement-sidebar>侧栏推广噪声</mdn-placement-sidebar>
+  </aside>
+  <div class="layout__body reference-layout__body">
+    <section class="content-section" aria-labelledby="concepts_and_usage">
+      <h2 id="concepts_and_usage" class="heading"><a class="heading-anchor" href="#concepts_and_usage">Concepts and usage</a></h2>
+      <p>The Fetch API uses <a href="/en-US/docs/Web/API/Request"><code>Request</code></a> and <a href="/en-US/docs/Web/API/Response"><code>Response</code></a> objects.</p>
+      <pre class="brush: js"><code>const response = await fetch(url);
+const data = await response.json();</code></pre>
+      <figure>
+        <img src="${MDN_IMAGE}" alt="Fetch diagram" width="680" height="320">
+        <figcaption>请求与响应流程示意。</figcaption>
+      </figure>
+    </section>
+    <section class="content-section" aria-labelledby="interfaces">
+      <h2 id="interfaces" class="heading"><a class="heading-anchor" href="#interfaces">Interfaces</a></h2>
+      <dl><dt id="window.fetch">Window.fetch()</dt><dd>发起请求并返回 Promise。</dd></dl>
+    </section>
+    <section class="content-section" aria-labelledby="specifications">
+      <h2 id="specifications" class="heading"><a class="heading-anchor" href="#specifications">Specifications</a></h2>
+      <table class="standard-table">
+        <thead><tr><th>Specification</th><th>Status</th></tr></thead>
+        <tbody><tr><td><a href="https://fetch.spec.whatwg.org/">Fetch Standard</a></td><td>Living Standard</td></tr></tbody>
+      </table>
+    </section>
+    <section class="content-section" aria-labelledby="browser_compatibility">
+      <h2 id="browser_compatibility" class="heading"><a class="heading-anchor" href="#browser_compatibility">Browser compatibility</a></h2>
+      <mdn-compat-table-lazy locale="en-US" query="api.fetch"><template shadowrootmode="open"><p><noscript>Enable JavaScript to view this browser compatibility table.</noscript></p></template></mdn-compat-table-lazy>
+    </section>
+    <section class="content-section article-footer">
+      <div class="article-footer__inner">
+        <h2 id="feedback">Feedback</h2>
+        <mdn-content-feedback>Was this page helpful? 反馈噪声</mdn-content-feedback>
+      </div>
+    </section>
+  </div>
+</main>
+<footer class="page-footer">MDN 页脚噪声</footer>`,
+  );
+}
+
+/* ------------------------------------------------------------------ */
 /* Substack 通讯文章                                                   */
 /* ------------------------------------------------------------------ */
 

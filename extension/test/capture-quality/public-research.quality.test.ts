@@ -19,6 +19,9 @@ import {
   ARXIV_ABS_TEXT,
   ARXIV_ABS_TITLE,
   ARXIV_AUTHORS,
+  ARXIV_DUP_FULL_AUTHOR_LIST,
+  ARXIV_DUP_FULL_AUTHORS,
+  ARXIV_DUP_META_AUTHORS,
   ARXIV_DATE,
   ARXIV_DOI,
   ARXIV_FIGURE,
@@ -29,6 +32,11 @@ import {
   NATURE_PUBLISHED,
   NATURE_TITLE,
   NLR_AUTHOR,
+  NLR_CATALOG_AUTHORS,
+  NLR_CATALOG_KEYWORDS,
+  NLR_CATALOG_PUBLISHED,
+  NLR_CATALOG_RESOURCE_ROWS,
+  NLR_CATALOG_TITLE,
   NLR_DOI,
   NLR_IMAGE_1,
   NLR_IMAGE_2,
@@ -41,8 +49,10 @@ import {
   WIKI_PUBLISHED,
   WIKI_TITLE,
   buildArxivAbsPage,
+  buildArxivDuplicateAuthorsPage,
   buildArxivPage,
   buildNaturePage,
+  buildNlrCatalogPage,
   buildNlrSubmissionPage,
   buildWikipediaPage,
 } from './public-research-fixtures';
@@ -147,6 +157,89 @@ describe('科研/政府门户：data.nlr.gov/submissions/45', () => {
     expect(css).toMatch(/@media print\s*\{[\s\S]*width:\s*680px/);
     expect(css).toMatch(/@media print\s*\{[\s\S]*max-width:\s*480px/);
     expect(snapshot.match(/width:\s*680px/g)?.length ?? 0).toBe(1);
+  });
+});
+
+describe('科研/政府门户（真实结构）：data.nlr.gov Drupal 11 NLR Data Catalog', () => {
+  it('真实字段正文/表格/关键词/引用/作者日期与图片齐全，隐藏弹窗、导航、联系方式与页脚隔离', async () => {
+    const article = expectArticle(
+      await extractResearch(buildNlrCatalogPage(), RESEARCH_URLS.nlr),
+    );
+    expect(article.title).toBe(NLR_CATALOG_TITLE);
+    expect(article.author).toBe(NLR_CATALOG_AUTHORS);
+    expect(article.published_at).toBe(NLR_CATALOG_PUBLISHED);
+    expect(article.markdown).toContain('示例摘要：本数据集汇总 2026 年示例城市空气质量年度统计结果。');
+    expect(article.markdown).toContain('图 1：示例城市空气质量年度统计。');
+    for (const row of NLR_CATALOG_RESOURCE_ROWS) {
+      for (const cell of row) expect(article.markdown).toContain(cell);
+    }
+    expect(article.markdown).toContain(`Keywords: ${NLR_CATALOG_KEYWORDS.join(', ')}`);
+    expect(article.markdown).toContain('Author Information');
+    expect(article.markdown).toContain('Alice Chen, Example Research Institute');
+    expect(article.markdown).toContain('Cite This Dataset');
+    expect(article.markdown).toContain('Chen, Alice, and Bob Jones.');
+    expect(article.markdown).toContain(NLR_DOI);
+    expect(article.markdown).toContain('CC BY 4.0');
+    expectOrder(article.markdown, [
+      '示例摘要',
+      '示例报告.pdf',
+      '示例采样.zip',
+      '示例地图.zip',
+      'Keywords',
+      'GRC',
+      'Cite This Dataset',
+      NLR_DOI,
+    ]);
+    expectAbsent(article.markdown, [
+      'Main navigation',
+      'User account menu',
+      'Log in',
+      'Browse',
+      '版本历史弹窗不应进入正文',
+      'Data resource version history',
+      'alice@example.org',
+      '303.555.0100',
+      'NLR Data Catalog footer 示例页脚',
+    ]);
+    expect(article.markdown).not.toMatch(/\|\s*History\s*\|/i);
+    expect(article.inlineImages).toEqual([NLR_IMAGE_1]);
+    expect(article.cover).toBe(NLR_IMAGE_1);
+    expect(markdownImageTargets(article.markdown)).toEqual([NLR_IMAGE_1]);
+
+    const snapshot = article.snapshotHtml ?? '';
+    expect(snapshot).toContain(NLR_CATALOG_TITLE);
+    expect(snapshot).toContain(NLR_DOI);
+    const snapshotBody = snapshotOf(snapshot).body;
+    expect(snapshotBody.querySelector('.modal')).toBeNull();
+    expectImagesListed(snapshot, article.inlineImages);
+    expectAbsent(snapshotBody.textContent ?? '', ['版本历史弹窗不应进入正文']);
+
+    const css = snapshotCss(snapshot);
+    const top = topLevelCss(css);
+    expect(top).toContain('.dataset-content');
+    expect(top).not.toMatch(/width:\s*640px/);
+    expect(top).not.toMatch(/max-width:\s*420px/);
+    expect(css).toMatch(/@media print\s*\{[\s\S]*width:\s*640px/);
+    expect(css).toMatch(/@media print\s*\{[\s\S]*max-width:\s*420px/);
+  });
+});
+
+describe('科研门户：作者规范化去重（arXiv 真实可见全名 + meta Last, First）', () => {
+  it('content.md 头部作者仅保留全名一次，item.author 与顺序不变', async () => {
+    const article = expectArticle(
+      await extractResearch(buildArxivDuplicateAuthorsPage(), RESEARCH_URLS.arxivAbs),
+    );
+    expect(article.title).toBe(ARXIV_ABS_TITLE);
+    expect(article.author).toBe(ARXIV_DUP_FULL_AUTHOR_LIST);
+    expect(article.markdown).toContain(`*作者：${ARXIV_DUP_FULL_AUTHOR_LIST} · 发布：2026-12-01*`);
+    expect(article.markdown.match(/作者：/g)?.length).toBe(1);
+    for (const name of ARXIV_DUP_FULL_AUTHORS) {
+      expect(article.markdown.split(name).length - 1).toBe(1);
+    }
+    for (const reversed of ARXIV_DUP_META_AUTHORS) {
+      expect(article.markdown).not.toContain(reversed);
+    }
+    expect(article.published_at).toBe('2026-12-01');
   });
 });
 

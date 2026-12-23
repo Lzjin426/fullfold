@@ -58,6 +58,16 @@ function englishDateToIso(raw: string): string | null {
   return `${match[3]}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 }
 
+/** 解析英文「月 日 年」（如 Drupal 提交日期 `May 02 2016` / `Last updated: May 22, 2026`）。 */
+function englishMonthDayToIso(raw: string): string | null {
+  const match = /([A-Za-z]{3,9})\.?[^\dA-Za-z]{0,12}(\d{1,2}),?\s+(\d{4})/.exec(raw ?? '');
+  if (!match) return null;
+  const month = ENGLISH_MONTHS[match[1]!.slice(0, 3).toLowerCase()];
+  const day = Number(match[2]);
+  if (!month || day < 1 || day > 31) return null;
+  return `${match[3]}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
 /* ------------------------------------------------------------------ */
 /* data.nlr.gov                                                        */
 /* ------------------------------------------------------------------ */
@@ -67,23 +77,76 @@ export function isNlrSubmissionUrl(url: string): boolean {
   return !!u && /^\/submissions\/\d+\/?$/.test(u.pathname);
 }
 
+function nlrAuthors(doc: Document): string | null {
+  const legacy = textOf(doc.querySelector('.meta-author')).replace(/^作者[：:]\s*/, '');
+  if (legacy) return legacy;
+  // 真实 Drupal 页面：Author Information 段落每个作者一条，首段为姓名、后接机构。
+  const names: string[] = [];
+  for (const paragraph of Array.from(
+    doc.querySelectorAll('.field--name-field-author-information .paragraph--type--author'),
+  )) {
+    const raw = textOf(paragraph);
+    const name = (raw.split(/[,，]/)[0] ?? '').trim();
+    if (name && !names.includes(name)) names.push(name);
+  }
+  return names.length > 0 ? names.slice(0, 8).join(', ') : null;
+}
+
+function nlrDate(doc: Document): string | null {
+  return (
+    englishMonthDayToIso(textOf(doc.querySelector('.field--name-submitted .submitted-date'))) ??
+    jsonLdPublishedDate(doc)
+  );
+}
+
 const nlrConfig: ArticleSiteConfig = {
   id: 'nlr',
-  siteLabel: t('国家数据开放平台'),
+  siteLabel: 'NLR Data Catalog',
   siteName: 'data.nlr.gov',
-  contentSelectors: ['.submission-body', '.submission-detail'],
-  titleSelectors: ['.submission-title', 'h1'],
-  titleSuffixes: [/\s*[-_–|]\s*国家数据开放平台\s*$/],
-  authorSelectors: ['.meta-author', '.submission-meta .meta-author'],
-  authorFromDoc: (doc) =>
-    textOf(doc.querySelector('.meta-author')).replace(/^作者[：:]\s*/, '') || null,
+  // 旧版提交/详情容器优先；真实 NLR Data Catalog 为 Drupal dataset 节点。
+  contentSelectors: [
+    '.submission-body',
+    '.submission-detail',
+    'article.node--type-dataset .node__content',
+    'article.node--type-dataset',
+    '.node__content',
+  ],
+  titleSelectors: ['.submission-title', 'h1.title', 'article h1', 'h1'],
+  titleSuffixes: [
+    /\s*[-_–|]\s*国家数据开放平台\s*$/,
+    /\s*[-_–|]\s*NLR Data Catalog\s*$/i,
+  ],
+  authorSelectors: ['.meta-author'],
+  authorFromDoc: nlrAuthors,
   avatarSelectors: [],
   dateSelector: '.meta-date',
   dateAttr: 'datetime',
-  dateFromDoc: jsonLdPublishedDate,
+  dateFromDoc: nlrDate,
+  topicSelectors: [
+    '.field--name-field-keywords .field__item a',
+    '.submission-tags .tag',
+  ],
   imageSources: ['src', 'data-src', 'data-original'],
   cleanContent: (root) => {
-    // 轮播缩略图/控制条与推荐、评论都不是正文；保留 5 张幻灯片原图。
+    // 真实页关键词是纯链接列表，Defuddle 会当导航链接块剔除：先转成可读文本段落。
+    for (const field of Array.from(root.querySelectorAll('.field--name-field-keywords'))) {
+      const label = textOf(field.querySelector('.field__label')) || 'Keywords';
+      const items = Array.from(field.querySelectorAll('.field__item'))
+        .map((item) => textOf(item))
+        .filter(Boolean);
+      if (items.length === 0) continue;
+      const paragraph = root.ownerDocument.createElement('p');
+      paragraph.textContent = `${label}: ${items.join(', ')}`;
+      field.replaceWith(paragraph);
+    }
+    // Defuddle 的 partial selector 含 `author-info`，会误删真实页的 Author Information 字段；
+    // 换成中性 class 保留作者信息段落（姓名与机构），不改动页面内容。
+    for (const el of Array.from(root.querySelectorAll('.field--name-field-author-information'))) {
+      el.classList.remove('field--name-field-author-information');
+      el.classList.add('ff-contributor-fields');
+    }
+    // 轮播缩略图/控制条与推荐、评论都不是正文；真实页隐藏的数据资源版本弹窗与
+    // 提交人电话/邮箱也不进入正文（快照仍保留整页版面）。
     removeSnapshotNodes(root, [
       '.carousel-thumbnails',
       '.carousel-controls',
@@ -94,10 +157,17 @@ const nlrConfig: ArticleSiteConfig = {
       '.submission-comments',
       '.submission-toolbar',
       '.print-scope-marker',
+      '.modal',
+      '.modal-backdrop',
+      '.submitted-contact',
     ]);
+    // 表格 History 列只有版本弹窗按钮，整列移除避免留下空列与不可用控件。
+    for (const cell of Array.from(root.querySelectorAll('th.resource-history, td.resource-history'))) {
+      cell.remove();
+    }
   },
   snapshotNoise: [
-    // 只剔除评论/推荐/工具条与轮播缩略图；保留页头、侧栏与页脚以维持整页版面测量基线。
+    // 只剔除评论/推荐/工具条、轮播缩略图与隐藏弹窗；页头/侧栏/页脚保留维持整页版面基线。
     '.submission-related',
     '.submission-comments',
     '.submission-toolbar',
@@ -106,6 +176,8 @@ const nlrConfig: ArticleSiteConfig = {
     '.carousel-prev',
     '.carousel-next',
     '.carousel-status',
+    '.modal',
+    '.modal-backdrop',
   ],
 };
 

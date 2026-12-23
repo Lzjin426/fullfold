@@ -2639,5 +2639,9 @@
     "settingsBack": {
         "message": "Back",
         "description": "Back to main panel from settings"
+    },
+    "blockedChallengePage": {
+        "message": "This page was blocked by the site's anti-bot/security check (Cloudflare). Nothing was saved; complete the check in your browser or try again later.",
+        "description": "Cloudflare challenge page"
     }
 }

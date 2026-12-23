@@ -30,6 +30,7 @@ import {
   TWENTYFIRST_PREVIEW,
   TWENTYFIRST_PUBLISHED,
   TWENTYFIRST_TITLE,
+  buildMdnModernPage,
   buildMdnPage,
   buildMediumPage,
   buildSubstackPage,
@@ -148,6 +149,57 @@ describe('技术文档：MDN', () => {
     expect(body.querySelector('.page-header')).toBeNull();
     expect(body.querySelector('.sidebar')).toBeNull();
     expect(body.querySelector('.prev-next')).toBeNull();
+    expect(body.querySelector('.page-footer')).toBeNull();
+    expectImagesListed(snapshot, article.inlineImages);
+  });
+});
+
+describe('技术文档：MDN（真实 `main#content.layout__content` 结构）', () => {
+  it('正文/代码/表格/链接/图片完整，右侧 TOC、调查条、懒加载兼容表与页脚隔离', async () => {
+    const article = expectArticle(await extractPublishing(buildMdnModernPage(), PUBLISHING_URLS.mdn));
+    expect(article.title).toBe(MDN_TITLE);
+    expect(article.published_at).toBe(MDN_PUBLISHED);
+    expect(article.markdown).toContain('The Fetch API provides an interface for fetching resources across the network.');
+    expect(article.markdown).toContain('Concepts and usage');
+    expect(article.markdown).toContain('Request');
+    expect(article.markdown).toContain('Response');
+    expect(article.markdown).toContain('const response = await fetch(url);\nconst data = await response.json();');
+    expect(article.markdown).toContain(MDN_IMAGE);
+    expect(article.markdown).toContain('请求与响应流程示意。');
+    expect(article.markdown).toContain('Interfaces');
+    expect(article.markdown).toContain('Window.fetch()');
+    expect(article.markdown).toContain('Specifications');
+    expect(article.markdown).toContain('Fetch Standard');
+    expectOrder(article.markdown, [
+      'The Fetch API provides an interface',
+      'Concepts and usage',
+      'const response = await fetch(url);',
+      MDN_IMAGE,
+      'Interfaces',
+      'Window.fetch()',
+      'Specifications',
+      'Fetch Standard',
+    ]);
+    expectAbsent(article.markdown, [
+      '调查问卷噪声',
+      '目录噪声',
+      '侧栏推广噪声',
+      'In this article',
+      'Was this page helpful?',
+      'Enable JavaScript to view this browser compatibility table.',
+      'MDN 页脚噪声',
+      'References',
+    ]);
+    expect(article.inlineImages).toEqual([MDN_IMAGE]);
+    const snapshot = article.snapshotHtml ?? '';
+    expect(snapshot).toContain(MDN_TITLE);
+    expect(snapshot).toContain('Fetch Standard');
+    const body = snapshotOf(snapshot).body;
+    expect(body.querySelector('main#content')).not.toBeNull();
+    expect(body.querySelector('.layout__right-sidebar')).toBeNull();
+    expect(body.querySelector('mdn-survey')).toBeNull();
+    expect(body.querySelector('mdn-compat-table-lazy')).toBeNull();
+    expect(body.querySelector('.article-footer')).toBeNull();
     expect(body.querySelector('.page-footer')).toBeNull();
     expectImagesListed(snapshot, article.inlineImages);
   });

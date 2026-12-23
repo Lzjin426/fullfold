@@ -2639,5 +2639,9 @@
     "settingsBack": {
         "message": "返回",
         "description": "Back to main panel from settings"
+    },
+    "blockedChallengePage": {
+        "message": "当前页面被网站的反爬/安全验证（Cloudflare）拦截，没有保存任何内容；请在浏览器中完成验证或稍后重试。",
+        "description": "Cloudflare challenge page"
     }
 }

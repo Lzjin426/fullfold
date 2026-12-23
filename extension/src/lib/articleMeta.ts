@@ -116,6 +116,104 @@ function dedupeStrings(values: string[], limit: number): string[] {
   return out;
 }
 
+/** 去掉变音符号并小写，供作者姓名归一化比较（不改变展示文本）。 */
+function stripDiacritics(value: string): string {
+  return value.normalize('NFKD').replace(/[\u0300-\u036f]/g, '');
+}
+
+/**
+ * 单个作者姓名的比较键：
+ * - 统一大小写 / 音调 / 标点与空白差异（`Aidan N. Gomez` == `Gomez, Aidan N.`）；
+ * - `Last, First [Middle]` 互换为 `First Middle Last`；
+ * - 仅用于去重判断，展示始终保留原始写法。
+ */
+function authorNameKey(raw: string): string {
+  let value = stripDiacritics(collapse(raw)).toLowerCase();
+  const parts = value.split(',').map((part) => part.trim()).filter(Boolean);
+  if (parts.length === 2) value = `${parts[1]} ${parts[0]}`;
+  return value.replace(/[^\p{L}\p{N}]+/gu, ' ').replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * 把作者列表串拆成单个姓名：
+ * - `;` / `；` / `、` / 换行 / ` and ` / `&` 是明确分隔符；
+ * - 逗号串若每段都是单个词（`Vaswani, Ashish, Shazeer, Noam`）按 `Last, First` 成对拆分；
+ * - 若每段都含名与姓（`Ashish Vaswani, Noam Shazeer`）则每段独立；
+ * - 两段且第二段是名（`Gomez, Aidan N.`）按 `Last, First` 还原。
+ */
+function splitAuthorList(raw: string): string[] {
+  const text = collapse(raw);
+  if (!text) return [];
+  let pieces: string[];
+  if (/[;；、\n]/.test(text)) pieces = text.split(/[;；、\n]+/);
+  else if (/\s+(?:and|&)\s+/i.test(text)) pieces = text.split(/\s+(?:and|&)\s+/i);
+  else pieces = [text];
+  const out: string[] = [];
+  for (const piece of pieces) {
+    const trimmed = piece.trim();
+    if (!trimmed) continue;
+    const commaParts = trimmed.split(',').map((part) => part.trim()).filter(Boolean);
+    if (commaParts.length <= 1) {
+      out.push(trimmed);
+      continue;
+    }
+    const wordCounts = commaParts.map((part) => part.split(/\s+/).filter(Boolean).length);
+    if (commaParts.length % 2 === 0 && wordCounts.every((count) => count <= 1)) {
+      for (let i = 0; i < commaParts.length; i += 2) {
+        out.push(`${commaParts[i + 1]} ${commaParts[i]}`);
+      }
+    } else if (wordCounts.every((count) => count >= 2)) {
+      out.push(...commaParts);
+    } else if (commaParts.length === 2) {
+      out.push(`${commaParts[1]} ${commaParts[0]}`);
+    } else {
+      out.push(...commaParts);
+    }
+  }
+  return out;
+}
+
+/**
+ * 作者合并去重：规范化姓名后去重并保持首次出现顺序；组合作者串（适配器给出的
+ * 完整作者名单）登记其包含的每个姓名，后续 `Last, First` 等同人不再重复追加。
+ * 等价姓名优先保留信息更完整的展示形式（无逗号的正常姓名略优先）。
+ */
+function dedupeAuthorNames(values: string[], limit: number): string[] {
+  const out: string[] = [];
+  const indexByKey = new Map<string, number>();
+  const coveredKeys = new Set<string>();
+  for (const raw of values) {
+    if (out.length >= limit) break;
+    const value = collapse(raw);
+    if (!value) continue;
+    const parts = splitAuthorList(value);
+    const partKeys = parts.map((part) => authorNameKey(part)).filter(Boolean);
+    const composite = parts.length > 1;
+    if (composite) {
+      if (partKeys.every((key) => coveredKeys.has(key) || indexByKey.has(key))) continue;
+      const index = out.length;
+      out.push(value);
+      for (const key of partKeys) {
+        if (coveredKeys.has(key)) continue;
+        coveredKeys.add(key);
+        if (!indexByKey.has(key)) indexByKey.set(key, index);
+      }
+      continue;
+    }
+    const key = partKeys[0] ?? authorNameKey(value);
+    if (!key || coveredKeys.has(key)) continue;
+    const existing = indexByKey.get(key);
+    if (existing !== undefined) {
+      const score = (item: string): number => item.length - (item.includes(',') ? 3 : 0);
+      if (score(value) > score(out[existing] ?? '')) out[existing] = value;
+      continue;
+    }
+    indexByKey.set(key, out.length);
+    out.push(value);
+  }
+  return out;
+}
+
 function cleanKeyword(raw: string): string {
   return collapse(raw)
     .replace(/^#+/, '')
@@ -897,7 +995,7 @@ export function extractArticleMeta(doc: Document, options: ArticleMetaOptions = 
       authorList.unshift(explicit);
     }
   }
-  const mergedAuthors = dedupeStrings(authorList, MAX_AUTHORS);
+  const mergedAuthors = dedupeAuthorNames(authorList, MAX_AUTHORS);
   const mergedOrgs = dedupeStrings([...organizations, ...visibleAuthors.organizations], MAX_ORGS);
   const mergedKeywords = dedupeStrings([...keywords, ...metaKeywords, ...semanticKeywords], MAX_KEYWORDS);
 

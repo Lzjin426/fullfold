@@ -231,6 +231,52 @@ describe('弹窗保存任务统一按真实入库报告判定（回归）', () =
     }
   });
 
+  it('Cloudflare 拦截页提取失败：不投递 capture、不排队、不报成功', async () => {
+    installChrome();
+    const captures: Array<Record<string, unknown>> = [];
+    installFetch({ accepted: 1, duplicates: 0, failed: [], items: ['cap_x'] }, captures);
+    const observed: Observed = { notices: [], finishes: [] };
+    let afterQueueCalls = 0;
+    extractArticleFromTab.mockResolvedValue({
+      url: 'https://medium.com/about',
+      title: 'Attention Required! | Cloudflare',
+      iconCandidates: [],
+      extraction: {
+        ok: false as const,
+        error: '当前页面被网站的反爬/安全验证（Cloudflare）拦截，没有保存任何内容；请在浏览器中完成验证或稍后重试。',
+      },
+    });
+    const { runSaveTask } = await import('../src/lib/saveTasks');
+    const finish = await runSaveTask(
+      {
+        taskId: 'task-blocked',
+        kind: 'article',
+        tabId: 1,
+        pageUrl: 'https://medium.com/about',
+        pageTitle: 'Attention Required! | Cloudflare',
+        label: '已保存文章',
+        options: {},
+        expandThread: false,
+        prefs: {},
+      },
+      {
+        ...hooks(observed),
+        afterQueue: async () => {
+          afterQueueCalls += 1;
+        },
+      },
+    );
+    expect(finish.outcome).toBe('failed');
+    expect(finish.title).toBe('没能提取这篇文章');
+    expect(finish.detail).toContain('Cloudflare');
+    expect(finish.savedIds).toBeUndefined();
+    expect(captures).toHaveLength(0);
+    expect(afterQueueCalls).toBe(0);
+    expect(observed.finishes.every((entry) => entry.outcome === 'failed')).toBe(true);
+    expect(observed.notices.some((entry) => entry.ok || entry.notice.kind === 'ok')).toBe(false);
+    expect(observed.notices.some((entry) => entry.notice.kind === 'warn' && entry.message.includes('离线'))).toBe(false);
+  });
+
   it('视频登记 202 仅表示受理：提示已提交，不提前宣称已保存或已登记', async () => {
     const observed: Observed = { notices: [], finishes: [] };
     const captures: Array<Record<string, unknown>> = [];
