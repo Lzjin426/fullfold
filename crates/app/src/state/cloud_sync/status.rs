@@ -595,6 +595,120 @@ pub fn sidebar_indicator(status: &CloudSyncStatus) -> CloudSidebarIndicator {
     }
 }
 
+/// 凭据失效时的状态文案：按后端区分密钥/应用密码。
+pub fn auth_expired_message(kind: Option<super::config::CloudBackendKind>) -> &'static str {
+    match kind {
+        Some(super::config::CloudBackendKind::WebDav) => "应用密码失效，请重新连接",
+        _ => "密钥失效，请重新连接",
+    }
+}
+
+/// 运行态「我的图库」状态行文案（与原型逐条一致）。
+pub fn daily_status_line(
+    status: &CloudSyncStatus,
+    enabled: bool,
+    paused: bool,
+    kind: Option<super::config::CloudBackendKind>,
+) -> String {
+    if !enabled {
+        return "自动同步已关闭".to_string();
+    }
+    if paused {
+        return "已暂停同步".to_string();
+    }
+    match status {
+        CloudSyncStatus::Disabled => "云同步未开启".to_string(),
+        CloudSyncStatus::Paused => "已暂停同步".to_string(),
+        CloudSyncStatus::Synced => "刚刚已同步 · 新改动会自动同步".to_string(),
+        CloudSyncStatus::Syncing => "正在同步改动…".to_string(),
+        CloudSyncStatus::OfflineStaged => "改动已保存在本机，联网后自动同步".to_string(),
+        CloudSyncStatus::QuotaFull => "空间已满，腾出空间后再试".to_string(),
+        CloudSyncStatus::Conflict => "两台电脑修改了同一处批注".to_string(),
+        CloudSyncStatus::AuthExpired => auth_expired_message(kind).to_string(),
+        CloudSyncStatus::Error(message) => message.clone(),
+    }
+}
+
+/// 运行态「同步视频」说明文案（开关两态）。
+pub fn sync_videos_note(on: bool) -> &'static str {
+    if on {
+        "视频原文件也会同步上传，占用存储空间和流量。"
+    } else {
+        "只同步封面、标题和元数据。另一台电脑会显示封面，可随时按需下载视频。"
+    }
+}
+
+/// 运行态主操作（随状态切换）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloudDailyPrimaryAction {
+    /// 立即同步；`enabled` 为 false 时（同步中）禁用。
+    SyncNow {
+        /// 是否可点。
+        enabled: bool,
+    },
+    /// 空间已满时重新检查。
+    RecheckQuota,
+    /// 凭据失效时更新凭据。
+    RepairCredentials,
+    /// 离线冲突时查看冲突。
+    ViewConflict,
+}
+
+/// 运行态可用操作集合。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CloudDailyActions {
+    /// 状态对应的主操作（关闭/暂停时为空）。
+    pub primary: Option<CloudDailyPrimaryAction>,
+    /// 暂停/继续按钮文案；关闭时为空。
+    pub toggle_pause_label: Option<&'static str>,
+}
+
+/// 运行态操作映射：关闭无操作；暂停只显示继续同步；其余按状态给主操作 + 暂停同步。
+pub fn daily_actions(
+    status: &CloudSyncStatus,
+    enabled: bool,
+    paused: bool,
+) -> CloudDailyActions {
+    if !enabled {
+        return CloudDailyActions {
+            primary: None,
+            toggle_pause_label: None,
+        };
+    }
+    if paused {
+        return CloudDailyActions {
+            primary: None,
+            toggle_pause_label: Some("继续同步"),
+        };
+    }
+    let primary = match status {
+        CloudSyncStatus::QuotaFull => CloudDailyPrimaryAction::RecheckQuota,
+        CloudSyncStatus::Conflict => CloudDailyPrimaryAction::ViewConflict,
+        CloudSyncStatus::AuthExpired => CloudDailyPrimaryAction::RepairCredentials,
+        CloudSyncStatus::Syncing => CloudDailyPrimaryAction::SyncNow { enabled: false },
+        _ => CloudDailyPrimaryAction::SyncNow { enabled: true },
+    };
+    CloudDailyActions {
+        primary: Some(primary),
+        toggle_pause_label: Some("暂停同步"),
+    }
+}
+
+/// 侧栏云同步图标悬停提示（正常态仅悬停显示「已同步 · 刚刚」）。
+pub fn sidebar_tooltip(status: &CloudSyncStatus) -> &'static str {
+    match status {
+        CloudSyncStatus::Disabled => "云同步未开启",
+        CloudSyncStatus::Paused => "同步已暂停",
+        CloudSyncStatus::Synced => "已同步 · 刚刚",
+        CloudSyncStatus::Syncing => "正在同步",
+        CloudSyncStatus::OfflineStaged => "有改动待同步",
+        CloudSyncStatus::QuotaFull => "云端空间已满",
+        CloudSyncStatus::Conflict => "有冲突待处理",
+        CloudSyncStatus::AuthExpired => "需要重新连接",
+        CloudSyncStatus::Error(_) => "同步出错",
+    }
+}
+
 /// 确定性区间取值（供定时错峰与测试）。
 pub fn deterministic_offset(seed: u64, min_ms: u64, max_ms: u64) -> u64 {
     if max_ms <= min_ms {

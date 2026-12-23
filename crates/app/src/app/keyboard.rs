@@ -221,6 +221,10 @@ impl AppView {
                 self.handle_storage_confirm_key(ev, window, cx);
                 return;
             }
+            #[cfg(not(target_family = "wasm"))]
+            if self.handle_cloud_sync_modal_key(ev, window, cx) {
+                return;
+            }
             if self.window_controls.shortcut_recording.is_some()
                 || self.window_controls.shortcut_conflict.is_some()
                 || self.window_controls.shortcut_recording_error.is_some()

@@ -167,6 +167,13 @@ pub enum CloudSyncJob {
         /// 图库目标（代次隔离）。
         target: CloudLibraryTarget,
     },
+    /// 部署向导启动自部署部署（部署令牌仅内存传递，绝不落盘/记录；M4b2b 接真实部署）。
+    CloudSyncDeploy {
+        /// 图库目标（代次隔离）。
+        target: CloudLibraryTarget,
+        /// Cloudflare API 令牌（仅内存传递，绝不落盘/记录）。
+        token: String,
+    },
 }
 
 impl CloudSyncJob {
@@ -193,7 +200,8 @@ impl CloudSyncJob {
             | Self::CloudSyncSelfHostedPair { target, .. }
             | Self::CloudSyncSelfHostedSetup { target, .. }
             | Self::CloudSyncCreatePairingCode { target }
-            | Self::CloudSyncRevealConnectionKey { target } => target,
+            | Self::CloudSyncRevealConnectionKey { target }
+            | Self::CloudSyncDeploy { target, .. } => target,
         }
     }
 }
@@ -303,5 +311,12 @@ pub enum CloudSyncMsg {
         library_gen: u64,
         /// 连接密钥明文或人话错误。
         result: Result<String, String>,
+    },
+    /// 部署向导启动结果（M4b2b 接入真实部署前返回明确占位错误）。
+    CloudSyncDeploy {
+        /// 库代次。
+        library_gen: u64,
+        /// 部署启动结果或人话错误（绝不回显令牌）。
+        result: Result<(), String>,
     },
 }

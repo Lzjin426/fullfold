@@ -32,6 +32,7 @@ pub(crate) enum SettingsTab {
     Translation,
     Extension,
     Storage,
+    CloudSync,
     Migration,
     Connections,
     Agent,
@@ -53,6 +54,7 @@ pub(crate) fn settings_tab(name: &str) -> Option<SettingsTab> {
         "advanced" | "adv" => Some(SettingsTab::Advanced),
         "guide" | "help" | "usage" => Some(SettingsTab::Guide),
         "storage" | "data" => Some(SettingsTab::Storage),
+        "cloud" | "cloud-sync" | "sync" => Some(SettingsTab::CloudSync),
         "migration" | "migrate" | "export" | "import" => Some(SettingsTab::Migration),
         "feedback" | "opinion" | "report" => Some(SettingsTab::Feedback),
         "about" | "update" | "updates" => Some(SettingsTab::About),
@@ -69,6 +71,7 @@ impl SettingsTab {
             SettingsTab::Translation => crate::i18n::t("翻译与 AI"),
             SettingsTab::Extension => crate::i18n::t("浏览器插件"),
             SettingsTab::Storage => crate::i18n::t("存储与数据"),
+            SettingsTab::CloudSync => crate::i18n::t("云同步"),
             SettingsTab::Migration => crate::i18n::t("导入与导出"),
             SettingsTab::Connections => crate::i18n::t("连接"),
             SettingsTab::Agent => "Agent",
@@ -87,6 +90,7 @@ impl SettingsTab {
             SettingsTab::Translation => IconName::Languages,
             SettingsTab::Extension => IconName::Globe,
             SettingsTab::Storage => IconName::HardDrive,
+            SettingsTab::CloudSync => IconName::CloudSync,
             SettingsTab::Migration => IconName::FolderInput,
             SettingsTab::Connections => IconName::Link,
             SettingsTab::Agent => IconName::Terminal,
@@ -108,13 +112,14 @@ pub(crate) fn settings_height(viewport_h: f32) -> f32 {
     (viewport_h - 72.).clamp(280., SETTINGS_MODAL_MAX_H)
 }
 
-pub(crate) const SETTINGS_TABS: [SettingsTab; 13] = [
+pub(crate) const SETTINGS_TABS: [SettingsTab; 14] = [
     SettingsTab::General,
     SettingsTab::Shortcuts,
     SettingsTab::Reader,
     SettingsTab::Translation,
     SettingsTab::Extension,
     SettingsTab::Storage,
+    SettingsTab::CloudSync,
     SettingsTab::Migration,
     SettingsTab::Connections,
     SettingsTab::Agent,
@@ -170,6 +175,38 @@ pub(crate) fn proxy_mode_phase(mode: fullfold_core::net::ProxyMode) -> f32 {
     }
 }
 
+impl AppView {
+    /// 设置页头标题与右侧附加动作（云同步场景随场景变化并可能带「返回当前存储」）。
+    pub(crate) fn settings_page_header(
+        &mut self,
+        tab: SettingsTab,
+        cx: &mut Context<Self>,
+    ) -> (String, Option<AnyElement>) {
+        #[cfg(not(target_family = "wasm"))]
+        if tab == SettingsTab::CloudSync {
+            return (
+                self.cloud_sync_page_title().to_string(),
+                self.render_cloud_sync_header_action(cx),
+            );
+        }
+        let _ = cx;
+        (tab.label().to_string(), None)
+    }
+
+    /// 设置 › 云同步正文（网页演示不开放设置，返回空占位）。
+    fn cloud_tab_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.render_settings_cloud_sync(window, cx)
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = (window, cx);
+            v_flex()
+        }
+    }
+}
+
 pub(crate) fn reveal_in_file_manager(path: &Path) {
     let _ = crate::platform::shell::open_path(path);
 }
@@ -217,6 +254,8 @@ fn find_fullfold_cli() -> Option<PathBuf> {
 mod about;
 mod about_more;
 mod advanced;
+#[cfg(not(target_family = "wasm"))]
+mod cloud_sync;
 mod agent;
 mod ambient;
 mod connections;
@@ -262,6 +301,7 @@ mod tests {
     };
     use super::{
         SETTINGS_TABS, SettingsTab, proxy_mode_phase, reader_font_phase, settings_seg_phases,
+        settings_tab,
     };
     use crate::{AppSpace, ThemePref};
     use fullfold_core::net::ProxyMode;
@@ -345,6 +385,10 @@ mod tests {
             settings_tab_focus_action(Some(SettingsTab::General), SettingsTab::Reader),
             SettingsTabFocusAction::KeepCurrent
         );
+        assert_eq!(
+            settings_tab_focus_action(Some(SettingsTab::CloudSync), SettingsTab::General),
+            SettingsTabFocusAction::RestoreGridFocus
+        );
     }
 
     #[test]
@@ -382,11 +426,16 @@ mod tests {
         assert_eq!(SETTINGS_TABS[1], SettingsTab::Shortcuts);
         assert_eq!(SETTINGS_TABS[2], SettingsTab::Reader);
         assert_eq!(SETTINGS_TABS[3], SettingsTab::Translation);
-        assert_eq!(SETTINGS_TABS[6], SettingsTab::Migration);
+        assert_eq!(SETTINGS_TABS[6], SettingsTab::CloudSync);
+        assert_eq!(SETTINGS_TABS[7], SettingsTab::Migration);
         assert_eq!(
-            SETTINGS_TABS[7..9],
+            SETTINGS_TABS[8..10],
             [SettingsTab::Connections, SettingsTab::Agent]
         );
+        for alias in ["cloud", "cloud-sync", "sync"] {
+            assert_eq!(settings_tab(alias), Some(SettingsTab::CloudSync));
+        }
+        assert_eq!(SettingsTab::CloudSync.label(), "云同步");
         assert_eq!(SettingsTab::Migration.label(), "导入与导出");
         for (i, tab) in SETTINGS_TABS.iter().enumerate() {
             assert!(!SETTINGS_TABS[..i].contains(tab));

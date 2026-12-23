@@ -8,6 +8,7 @@ pub mod config;
 mod model;
 mod selfhost;
 mod status;
+mod ui;
 
 #[allow(unused_imports)]
 pub use config::{
@@ -18,3 +19,4 @@ pub use config::{
 pub use model::*;
 pub use selfhost::*;
 pub use status::*;
+pub use ui::*;

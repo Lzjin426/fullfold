@@ -376,7 +376,7 @@ impl AppView {
             bridge_error: None,
             apple_zoom_slider,
             window_controls: state::window_controls::WindowControlsState {
-            agent: state::window_controls::AgentUiState::default(), settings_tab: None, settings_language_open: false,
+            agent: state::window_controls::AgentUiState::default(), settings_tab: None, settings_language_open: false, #[cfg(not(target_family = "wasm"))] cloud_sync_ui: state::cloud_sync::CloudSyncUiState::new(), #[cfg(not(target_family = "wasm"))] cloud_sync_inputs: None,
             shortcut_query: String::new(), shortcut_search,
             settings_ime_esc_consumed: std::rc::Rc::new(std::cell::Cell::new(false)),
             ime_key_consumed: std::rc::Rc::new(std::cell::Cell::new(false)),

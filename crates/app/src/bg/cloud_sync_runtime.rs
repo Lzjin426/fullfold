@@ -494,6 +494,16 @@ fn send_unavailable(
                 send_if_current(cancel, sink, Msg::CloudSync(msg));
             }
         }
+        CloudSyncJob::CloudSyncDeploy { .. } => {
+            send_if_current(
+                cancel,
+                sink,
+                Msg::CloudSync(CloudSyncMsg::CloudSyncDeploy {
+                    library_gen: generation,
+                    result: Err(message),
+                }),
+            );
+        }
     }
 }
 
@@ -722,6 +732,20 @@ fn execute_job(
                 Msg::CloudSync(CloudSyncMsg::CloudSyncVideoDownload {
                     library_gen: generation,
                     item_id,
+                    result,
+                }),
+            );
+        }
+        CloudSyncJob::CloudSyncDeploy { token, .. } => {
+            let result = cloud_sync::start_deploy(&token);
+            if ctx.is_cancelled() {
+                return;
+            }
+            send_if_current(
+                cancel,
+                sink,
+                Msg::CloudSync(CloudSyncMsg::CloudSyncDeploy {
+                    library_gen: generation,
                     result,
                 }),
             );

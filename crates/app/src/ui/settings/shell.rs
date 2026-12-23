@@ -89,6 +89,7 @@ impl AppView {
                 // 进入反馈页才读取本机编号列表并刷新一次远端状态（无常驻轮询）。
                 self.feedback_enter(cx);
             }
+            self.cloud_sync_on_settings_open(tab, cx);
             self.window_controls.settings_tab = Some(tab);
             cx.notify();
         }
@@ -135,6 +136,8 @@ impl AppView {
     pub fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // 关闭设置绝不能刷新配对码：用户常常只是回来拿一次码/看一眼状态，
         // 一开一关就让浏览器里还没填的码失效，是过去配对反复失败的主因。
+        #[cfg(not(target_family = "wasm"))]
+        self.cloud_sync_leave_settings();
         self.storage.confirm = None; self.storage.video_manager.close();
         clear_settings_close_state(
             &mut self.window_controls.settings_tab,
@@ -157,6 +160,10 @@ impl AppView {
 
     /// 设置内任一输入框是否正在 IME 组字。
     fn settings_input_composing(&self, cx: &App) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        if self.cloud_sync_inputs_composing(cx) {
+            return true;
+        }
         self.window_controls.shortcut_search.read(cx).is_composing()
             || self
                 .proxy_host_input
@@ -184,6 +191,10 @@ impl AppView {
         let composing = ime_consumed || self.settings_input_composing(cx);
         if !composing && self.storage.video_manager.open {
             self.close_video_manager(window, cx);
+            return;
+        }
+        #[cfg(not(target_family = "wasm"))]
+        if !composing && self.handle_cloud_sync_escape(window, cx) {
             return;
         }
         if !composing && self.handle_translation_settings_escape(cx) {
@@ -249,6 +260,7 @@ impl AppView {
             SettingsTab::Translation => "set:tab:translation",
             SettingsTab::Extension => "set:tab:ext",
             SettingsTab::Storage => "set:tab:storage",
+            SettingsTab::CloudSync => "set:tab:cloud",
             SettingsTab::Migration => "set:tab:migration",
             SettingsTab::Connections => "set:tab:conn",
             SettingsTab::Agent => "set:tab:agent",
@@ -423,6 +435,7 @@ impl AppView {
             SettingsTab::Reader => self.render_settings_reader(cx),
             SettingsTab::Translation => self.render_settings_translation(window, cx),
             SettingsTab::Storage => self.render_settings_storage(window, cx),
+            SettingsTab::CloudSync => self.cloud_tab_body(window, cx),
             SettingsTab::Migration => self.render_settings_migration(window, cx),
             SettingsTab::Connections => self.render_settings_connections(cx),
             SettingsTab::Agent => self.render_settings_agent(cx),
@@ -433,6 +446,7 @@ impl AppView {
         };
 
         let close_hover = self.hover_value("set:close");
+        let (page_title, header_action) = self.settings_page_header(active_tab, cx);
         let right_pane = v_flex()
             .flex_1()
             .min_w(px(0.))
@@ -461,8 +475,9 @@ impl AppView {
                             .text_size(px(15.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(s.text_strong)
-                            .child(active_tab.label()),
+                            .child(page_title),
                     )
+                    .when_some(header_action, |d, action| d.child(action))
                     .child(
                         div()
                             .id("set:close")
@@ -540,13 +555,22 @@ impl AppView {
         let proxy_host_input = self.proxy_host_input.clone();
         let proxy_port_input = self.proxy_port_input.clone();
         let feedback_input = self.feedback.description_input.clone();
+        #[cfg(not(target_family = "wasm"))]
+        let cloud_inputs = self.cloud_sync_input_entities();
         let ime_esc_consumed = self.window_controls.settings_ime_esc_consumed.clone();
         let mut overlay = crate::ui::shared::modal_shell::frame()
             // GPUI 先派发 Escape action，再派发 key_down：输入框组字态下的 Esc
             // 会先被 InputState unmark，到 key_down 时 is_composing 已变 false，
             // 因此在 action capture 阶段提前记下，避免误清搜索词或误关设置。
             .capture_action::<Escape>(move |_, _, cx| {
-                let composing = shortcut_input.read(cx).is_composing()
+                #[cfg(not(target_family = "wasm"))]
+                let cloud_composing = cloud_inputs
+                    .iter()
+                    .any(|input| input.read(cx).is_composing());
+                #[cfg(target_family = "wasm")]
+                let cloud_composing = false;
+                let composing = cloud_composing
+                    || shortcut_input.read(cx).is_composing()
                     || proxy_host_input
                         .as_ref()
                         .is_some_and(|input| input.read(cx).is_composing())
@@ -571,6 +595,11 @@ impl AppView {
                 if this.storage.confirm.is_some() {
                     cx.stop_propagation();
                     this.handle_storage_confirm_key(ev, window, cx);
+                    return;
+                }
+                #[cfg(not(target_family = "wasm"))]
+                if this.handle_cloud_sync_modal_key(ev, window, cx) {
+                    cx.stop_propagation();
                     return;
                 }
                 if this.window_controls.shortcut_recording.is_some()
@@ -629,6 +658,10 @@ impl AppView {
             overlay = overlay.child(self.render_storage_confirm_modal(&s, cx));
         }
         if self.storage.video_manager.open { overlay = overlay.child(self.render_video_manager_modal(window, cx)); }
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(cloud_overlay) = self.render_cloud_sync_overlays(cx) {
+            overlay = overlay.child(cloud_overlay);
+        }
         Some(overlay)
     }
 

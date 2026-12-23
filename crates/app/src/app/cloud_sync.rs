@@ -28,6 +28,7 @@ impl AppView {
     /// 图库打开/切换后启动云同步：重置代次、取消旧定时器并发起本地刷新。
     pub(crate) fn cloud_sync_start_for_library(&mut self, library_id: String) {
         self.cloud_sync.reset_for_library(Some(library_id));
+        self.cloud_sync_reset_ui_for_library();
         if let Some(target) = self.cloud_sync_target() {
             self.cloud_sync.library_gen = target.library_gen;
             self.bg.send(Job::CloudSync(CloudSyncJob::CloudSyncRefresh { target }));
@@ -45,6 +46,11 @@ impl AppView {
     /// M3b 用：侧栏状态点数据。
     pub(crate) fn cloud_sidebar_indicator(&self) -> crate::state::cloud_sync::CloudSidebarIndicator {
         self.cloud_sync.sidebar_indicator()
+    }
+
+    /// 当前是否有可派发云同步任务的真实图库（测试/fake 后端为否）。
+    pub(crate) fn cloud_sync_available(&self) -> bool {
+        self.cloud_sync_target().is_some()
     }
 
     // ---------- M3b/M3c 可调用的派发入口 ----------
@@ -323,6 +329,18 @@ impl AppView {
         cx.notify();
     }
 
+    /// 启动自部署部署向导（M4b2b 接入真实 Cloudflare 部署前返回明确占位错误）。
+    pub(crate) fn cloud_sync_start_deploy(&mut self, token: String, cx: &mut Context<Self>) {
+        let Some(target) = self.cloud_sync_target() else {
+            return;
+        };
+        self.bg.send(Job::CloudSync(CloudSyncJob::CloudSyncDeploy {
+            target,
+            token,
+        }));
+        cx.notify();
+    }
+
     // ---------- 本地改动防抖 ----------
 
     /// 任何本地图库写入完成后调用：标记待同步并在约 1.5 秒防抖后自动同步一次。
@@ -465,6 +483,7 @@ impl AppView {
                 if !applied {
                     return;
                 }
+                self.cloud_sync_after_snapshot(trigger, cx);
                 if trigger == CloudSyncTrigger::Disconnect && !self.cloud_sync.connected() {
                     self.cloud_sync.stop_timers();
                 }
@@ -488,7 +507,10 @@ impl AppView {
                 library_gen,
                 result,
             } => {
-                self.cloud_sync.apply_test_result(library_gen, result);
+                let ui_result = result.clone();
+                if self.cloud_sync.apply_test_result(library_gen, result) {
+                    self.cloud_sync_after_test_result(&ui_result, cx);
+                }
             }
             CloudSyncMsg::CloudSyncConflictDetail {
                 library_gen,
@@ -539,7 +561,9 @@ impl AppView {
                 result,
                 ..
             } => {
+                let ui_result = result.clone();
                 if self.cloud_sync.apply_selfhost_health(library_gen, result) {
+                    self.cloud_sync_after_health_result(&ui_result, cx);
                     cx.notify();
                 }
             }
@@ -558,7 +582,8 @@ impl AppView {
                     }
                 }
                 Err(message) => {
-                    if self.cloud_sync.apply_selfhost_error(library_gen, message) {
+                    if self.cloud_sync.apply_selfhost_error(library_gen, message.clone()) {
+                        self.cloud_sync_after_pair_error(message, cx);
                         cx.notify();
                     }
                 }
@@ -584,12 +609,22 @@ impl AppView {
                 }
             },
             CloudSyncMsg::CloudSyncCreatePairingCode { library_gen, result } => {
+                let ok = result.is_ok();
                 if self.cloud_sync.apply_pairing_code(library_gen, result) {
+                    self.cloud_sync_after_pairing_code(ok, cx);
                     cx.notify();
                 }
             }
             CloudSyncMsg::CloudSyncRevealConnectionKey { library_gen, result } => {
+                let ok = result.is_ok();
                 if self.cloud_sync.apply_reveal_connection_key(library_gen, result) {
+                    self.cloud_sync_after_reveal_key(ok, cx);
+                    cx.notify();
+                }
+            }
+            CloudSyncMsg::CloudSyncDeploy { library_gen, result } => {
+                if self.cloud_sync.is_current_library(library_gen) {
+                    self.cloud_sync_after_deploy_result(result, cx);
                     cx.notify();
                 }
             }
