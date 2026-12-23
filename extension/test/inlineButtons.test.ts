@@ -604,6 +604,287 @@ describe('Unsplash 与小红书注入', () => {
     expect(hosts()).toHaveLength(1);
   });
 
+  it('中文详情页顶部操作排：只有中文文案/aria 也能注入到「下载」旁，不落到 header 末尾', async () => {
+    document.body.innerHTML = `
+      <main data-testid="photos-route">
+        <header class="photo-header">
+          <div class="actions">
+            <button type="button" aria-label="收藏"><svg aria-hidden="true"></svg></button>
+            <button type="button" aria-label="添加到收藏夹">+</button>
+            <button type="button">编辑图像</button>
+            <div class="download-split">
+              <button type="button">下载</button>
+              <button type="button" aria-label="选择下载尺寸">▾</button>
+            </div>
+          </div>
+        </header>
+        <img src="https://images.unsplash.com/photo-detail-OUtc-eJ9fHw?w=2000" alt="山">
+      </main>`;
+    await installInlineButtons({
+      listenStorage: false,
+      url: 'https://unsplash.com/photos/landscape-photography-of-mountains-OUtc-eJ9fHw',
+    });
+    const host = hosts()[0]!;
+    expect(hosts()).toHaveLength(1);
+    expect(host.getAttribute('data-fullfold-inline-kind')).toBe('unsplash-photo');
+    expect(host.parentElement?.className).toBe('download-split');
+    expect(host.nextElementSibling?.textContent).toBe('下载');
+    expect(host.closest('header')?.contains(host)).toBe(true);
+    expect(host.parentElement?.className).not.toContain('photo-header');
+    // 点击保存仍走既有 Unsplash 详情 payload。
+    buttonOf(host).click();
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatchObject({
+      type: MSG_INLINE_CAPTURE,
+      site: 'unsplash',
+      kind: 'unsplash-photo',
+      pageUrl: 'https://unsplash.com/photos/landscape-photography-of-mountains-OUtc-eJ9fHw',
+    });
+    await vi.waitFor(() => expect(host.getAttribute('data-ff-state')).toBe('saved'));
+  });
+
+  it('中文详情页仅 aria-label（下载图片/下载原图）与多语言下载语义均能定位', async () => {
+    const cases = [
+      { aria: '下载图片', label: 'zh-图片' },
+      { aria: '下载原图', label: 'zh-原图' },
+      { aria: 'Télécharger', label: 'fr' },
+      { aria: 'Descargar imagen', label: 'es' },
+      { aria: 'Herunterladen', label: 'de' },
+    ];
+    for (const item of cases) {
+      uninstallInlineButtons();
+      document.getElementById('fullfold-content-root')?.remove();
+      document.body.innerHTML = `
+        <main data-testid="photos-route">
+          <header class="photo-header">
+            <div class="actions">
+              <button type="button" aria-label="收藏">★</button>
+              <button type="button">编辑图像</button>
+              <button type="button" class="dl" aria-label="${item.aria}"><svg aria-hidden="true"></svg></button>
+            </div>
+          </header>
+          <img src="https://images.unsplash.com/photo-detail-OUtc-eJ9fHw?w=2000" alt="山">
+        </main>`;
+      await installInlineButtons({
+        listenStorage: false,
+        url: 'https://unsplash.com/photos/landscape-photography-of-mountains-OUtc-eJ9fHw',
+      });
+      const host = hosts()[0];
+      expect(host, item.label).toBeDefined();
+      expect(hosts()).toHaveLength(1);
+      expect(host!.nextElementSibling?.getAttribute('aria-label'), item.label).toBe(item.aria);
+      expect(host!.parentElement?.className).toBe('actions');
+    }
+  });
+
+  it('中文详情页下载按钮仅 SVG 图标（无文本/aria/title/testid/href）时按操作排结构注入', async () => {
+    document.body.innerHTML = `
+      <main data-testid="photos-route">
+        <header class="photo-header">
+          <div class="actions">
+            <button type="button" aria-label="收藏">★</button>
+            <button type="button" aria-label="添加到收藏夹">+</button>
+            <button type="button">编辑图像</button>
+            <div class="download-split">
+              <button type="button" class="icon-download"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12"></path></svg></button>
+              <button type="button" aria-label="选择下载尺寸">▾</button>
+            </div>
+          </div>
+        </header>
+        <img src="https://images.unsplash.com/photo-detail-OUtc-eJ9fHw?w=2000" alt="山">
+      </main>`;
+    await installInlineButtons({
+      listenStorage: false,
+      url: 'https://unsplash.com/photos/landscape-photography-of-mountains-OUtc-eJ9fHw',
+    });
+    const host = hosts()[0]!;
+    expect(hosts()).toHaveLength(1);
+    expect(host.parentElement?.className).toBe('download-split');
+    expect(host.nextElementSibling?.className).toBe('icon-download');
+    expect(host.closest('.actions')).not.toBeNull();
+  });
+
+  it('中文详情页仅 SVG 图标且无尺寸下拉时，从「编辑图像」结构定位下载按钮', async () => {
+    document.body.innerHTML = `
+      <main data-testid="photos-route">
+        <header class="photo-header">
+          <div class="actions">
+            <button type="button" aria-label="收藏">★</button>
+            <button type="button">编辑图像</button>
+            <button type="button" class="icon-download"><svg viewBox="0 0 24 24" aria-hidden="true"></svg></button>
+          </div>
+        </header>
+        <img src="https://images.unsplash.com/photo-detail-OUtc-eJ9fHw?w=2000" alt="山">
+      </main>`;
+    await installInlineButtons({
+      listenStorage: false,
+      url: 'https://unsplash.com/photos/landscape-photography-of-mountains-OUtc-eJ9fHw',
+    });
+    const host = hosts()[0]!;
+    expect(hosts()).toHaveLength(1);
+    expect(host.parentElement?.className).toBe('actions');
+    expect(host.nextElementSibling?.className).toBe('icon-download');
+  });
+
+  it('导航/页脚/相关照片卡片的下载链接不被误选，中文主下载按钮优先', async () => {
+    document.body.innerHTML = `
+      <main data-testid="photos-route">
+        <nav><a href="/download">下载应用</a></nav>
+        <figure data-testid="asset-grid-masonry-figure">
+          <a href="/photos/other-OTHERID12345/download?force=true" aria-label="下载" data-testid="non-sponsored-photo-download-button">相关下载</a>
+          <img src="https://images.unsplash.com/photo-other-OTHERID12345?w=800" alt="相关">
+        </figure>
+        <header class="photo-header">
+          <div class="actions">
+            <button type="button" aria-label="收藏">★</button>
+            <button type="button">编辑图像</button>
+            <button type="button" class="main-dl" aria-label="下载">下载</button>
+          </div>
+        </header>
+        <img src="https://images.unsplash.com/photo-detail-OUtc-eJ9fHw?w=2000" alt="山">
+        <footer><a href="/download">Download</a></footer>
+      </main>`;
+    await installInlineButtons({
+      listenStorage: false,
+      url: 'https://unsplash.com/photos/landscape-photography-of-mountains-OUtc-eJ9fHw',
+    });
+    const host = hosts()[0]!;
+    expect(hosts()).toHaveLength(1);
+    expect(host.parentElement?.className).toBe('actions');
+    expect(host.nextElementSibling?.className).toBe('main-dl');
+    expect(host.closest('nav')).toBeNull();
+    expect(host.closest('footer')).toBeNull();
+    expect(host.closest('figure')).toBeNull();
+  });
+
+  it('旧版英文锚点仍优先命中；真实动作排未出现时不向 header/主图首尾乱塞', async () => {
+    document.body.innerHTML = `
+      <main data-testid="photos-route">
+        <header class="site-header"><nav><a href="/download">Download app</a></nav></header>
+        <img src="https://images.unsplash.com/photo-detail-OUtc-eJ9fHw?w=2000" alt="山">
+      </main>`;
+    await installInlineButtons({
+      listenStorage: false,
+      url: 'https://unsplash.com/photos/landscape-photography-of-mountains-OUtc-eJ9fHw',
+    });
+    expect(hosts()).toHaveLength(0);
+    scanInlineButtons();
+    expect(hosts()).toHaveLength(0);
+
+    // 动作排水合后才注入到 Download free 左侧（旧版英文锚点保持原行为）。
+    const header = document.querySelector<HTMLElement>('.site-header')!;
+    const actions = document.createElement('div');
+    actions.className = 'actions';
+    actions.innerHTML = `
+      <button type="button">Edit image</button>
+      <button type="button" data-act="down" class="download">Download free</button>`;
+    header.insertAdjacentElement('afterend', actions);
+    await vi.waitFor(() => expect(hosts()).toHaveLength(1));
+    const host = hosts()[0]!;
+    expect(host.parentElement).toBe(actions);
+    expect(host.nextElementSibling?.textContent).toBe('Download free');
+  });
+
+  it('水合：主图 src 与中文操作排后到时经 MutationObserver 补齐，且不重复注入', async () => {
+    document.body.innerHTML = `
+      <main data-testid="photos-route">
+        <header class="photo-header"><div class="actions"></div></header>
+        <img id="main-photo" alt="山">
+      </main>`;
+    await installInlineButtons({
+      listenStorage: false,
+      url: 'https://unsplash.com/photos/landscape-photography-of-mountains-OUtc-eJ9fHw',
+    });
+    expect(hosts()).toHaveLength(0);
+
+    // 先水合中文操作排（此时主图无 Unsplash src，scope 还不成立）。
+    const actions = document.querySelector<HTMLElement>('.actions')!;
+    actions.innerHTML = `
+      <button type="button" aria-label="收藏">★</button>
+      <button type="button">编辑图像</button>
+      <button type="button" class="main-dl">下载</button>`;
+    await flush();
+    scanInlineButtons();
+    expect(hosts()).toHaveLength(0);
+
+    // 主图通过 src 属性水合（非 childList）：仍需重扫注入。
+    const img = document.getElementById('main-photo') as HTMLImageElement;
+    img.setAttribute('src', 'https://images.unsplash.com/photo-detail-OUtc-eJ9fHw?w=2000');
+    await vi.waitFor(() => expect(hosts()).toHaveLength(1));
+    expect(hosts()[0]!.parentElement).toBe(actions);
+    expect(hosts()[0]!.nextElementSibling?.className).toBe('main-dl');
+
+    // 多次无关 mutation / 重渲染同一操作排：始终仅 1 个 host，仍贴在下载前。
+    actions.insertAdjacentHTML('beforeend', '<button type="button">分享</button>');
+    actions.insertAdjacentHTML('beforeend', '<button type="button">信息</button>');
+    await flush();
+    scanInlineButtons();
+    expect(hosts()).toHaveLength(1);
+    expect(hosts()[0]!.nextElementSibling?.className).toBe('main-dl');
+
+    // 下载按钮被 React 替换后重排到新位置：唯一 host 跟着移动，不残留旧位置。
+    const oldBtn = actions.querySelector('.main-dl')!;
+    oldBtn.remove();
+    const newBtn = document.createElement('button');
+    newBtn.type = 'button';
+    newBtn.className = 'main-dl-v2';
+    newBtn.textContent = '下载原图';
+    actions.prepend(newBtn);
+    await vi.waitFor(() => expect(hosts()[0]!.nextElementSibling).toBe(newBtn));
+    expect(hosts()).toHaveLength(1);
+    expect(actions.querySelectorAll('[data-fullfold-inline-host]').length).toBe(1);
+  });
+
+  it('SPA 切换下一张中文照片：key 重置且单一 host 不残留，切换图集后回收详情按钮', async () => {
+    document.body.innerHTML = `
+      <main data-testid="photos-route">
+        <header class="photo-header">
+          <div class="actions">
+            <button type="button" aria-label="收藏">★</button>
+            <button type="button">编辑图像</button>
+            <button type="button" class="dl-a">下载</button>
+          </div>
+        </header>
+        <img id="main-photo" src="https://images.unsplash.com/photo-a-AAAAAA?w=2000" alt="A">
+      </main>`;
+    await installInlineButtons({
+      listenStorage: false,
+      url: 'https://unsplash.com/photos/first-AAAAAA',
+    });
+    const host = hosts()[0]!;
+    buttonOf(host).click();
+    await vi.waitFor(() => expect(host.getAttribute('data-ff-state')).toBe('saved'));
+    sent.length = 0;
+    expect(host.nextElementSibling?.className).toBe('dl-a');
+
+    // SPA 切换：同一 scope 原地换图 + 新操作排（中文），key 变化重置已保存态。
+    const img = document.getElementById('main-photo')!;
+    img.setAttribute('src', 'https://images.unsplash.com/photo-b-BBBBBB?w=2000');
+    const actions = document.querySelector<HTMLElement>('.actions')!;
+    actions.innerHTML = `
+      <button type="button" aria-label="收藏">★</button>
+      <button type="button">编辑图像</button>
+      <button type="button" class="dl-b">下载</button>`;
+    scanInlineButtons('https://unsplash.com/photos/second-BBBBBB');
+    expect(hosts()).toHaveLength(1);
+    expect(hosts()[0]!.getAttribute('data-ff-state')).toBe('idle');
+    expect(hosts()[0]!.nextElementSibling?.className).toBe('dl-b');
+    expect(actions.querySelectorAll('[data-fullfold-inline-host]').length).toBe(1);
+
+    buttonOf(hosts()[0]!).click();
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatchObject({
+      type: MSG_INLINE_CAPTURE,
+      site: 'unsplash',
+      kind: 'unsplash-photo',
+      pageUrl: 'https://unsplash.com/photos/second-BBBBBB',
+    });
+
+    // 切到图集：详情按钮必须回收，不残留旧 host。
+    scanInlineButtons('https://unsplash.com/s/photos/mountain');
+    expect(hosts().filter((h) => h.getAttribute('data-fullfold-inline-kind') === 'unsplash-photo')).toHaveLength(0);
+  });
+
   it('小红书详情页收藏星标右侧与瀑布流卡片悬停注入', async () => {
     const NOTE_ID = '64f1a2b3c4d5e6f708091a2b';
     document.body.innerHTML = `

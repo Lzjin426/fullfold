@@ -189,6 +189,22 @@ function scheduleScan(): void {
 }
 
 function mutationRelevant(record: MutationRecord, site: InlineSite): boolean {
+  if (record.type === 'attributes') {
+    if (site !== 'unsplash') return false;
+    const el = record.target.nodeType === 1 ? (record.target as Element) : null;
+    if (!el) return false;
+    const attr = record.attributeName ?? '';
+    if (/^(?:src|srcset|data-src)$/i.test(attr)) {
+      // 懒加载/水合只改 img.src/srcset 时也必须重扫，否则照片容器一直不成立。
+      if (!el.matches('img')) return false;
+      return Boolean(
+        el.closest(
+          'main, [data-testid="photos-route"], [role="dialog"], .photo-modal, [data-testid="photo-modal"], figure',
+        ),
+      );
+    }
+    return /^(?:aria-label|title|href|data-testid)$/i.test(attr);
+  }
   if (record.type !== 'childList') return false;
   const added = Array.from(record.addedNodes);
   const removed = Array.from(record.removedNodes);
@@ -220,7 +236,7 @@ function mutationRelevant(record: MutationRecord, site: InlineSite): boolean {
           'figure, main, [role="dialog"], .photo-modal, [data-testid="photo-modal"], [data-testid="photos-route"]',
         ) ||
         el.querySelector(
-          'figure, [role="dialog"], .photo-modal, [data-testid="photo-modal"], [data-testid="photos-route"]',
+          'figure, main, [role="dialog"], .photo-modal, [data-testid="photo-modal"], [data-testid="photos-route"]',
         ) ||
         targetEl?.closest(
           'figure, main, [role="dialog"], .photo-modal, [data-testid="photo-modal"], [data-testid="photos-route"]',
@@ -311,6 +327,9 @@ function ensureObservers(): void {
     childObserver.observe(document.documentElement ?? document, {
       childList: true,
       subtree: true,
+      // 仅 Unsplash 的 mutationRelevant 会消费属性变化（懒加载 src、翻译/水合后的 aria/title/href）。
+      attributes: true,
+      attributeFilter: ['src', 'srcset', 'data-src', 'aria-label', 'title', 'href', 'data-testid'],
     });
   }
   if (!themeObserver) {
@@ -692,8 +711,12 @@ function unsplashPhotoIdFromUrl(raw: string, base = 'https://unsplash.com'): str
       u.pathname.match(/(?:^|\/)premium_photo(?:s)?[-_]([^/?#]+)/i);
     if (!match?.[1]) return null;
     const segment = decodeURIComponent(match[1]);
-    const tail = segment.match(/-([A-Za-z0-9_-]{6,})$/);
-    return (tail?.[1] ?? segment).toLowerCase();
+    // Unsplash 照片 ID 固定 11 位且本身可能含连字符（如 OUtc-eJ9fHw）；先匹配尾部 11 位，
+    // 再兼容旧测试/短 ID，避免把整段 slug 误当作品 ID。
+    const tail =
+      segment.match(/-([A-Za-z0-9_-]{11})$/)?.[1] ??
+      segment.match(/-([A-Za-z0-9_-]{6,})$/)?.[1];
+    return (tail ?? segment).toLowerCase();
   } catch {
     return null;
   }
@@ -707,7 +730,10 @@ const UNSPLASH_CARD_MARKER_SELECTOR =
 function isUnsplashWorkImage(img: Element, pageUrl: string): boolean {
   if (img.closest('header, nav, footer, [role="navigation"], a[href^="/@"]')) return false;
   if (img.closest(UNSPLASH_CARD_MARKER_SELECTOR)) return false;
-  const raw = `${img.getAttribute('src') ?? ''} ${img.getAttribute('srcset') ?? ''} ${img.getAttribute('data-src') ?? ''}`;
+  const pictureSource = img.closest('picture')?.querySelector('source[srcset], source[data-srcset]');
+  const raw =
+    `${img.getAttribute('src') ?? ''} ${img.getAttribute('srcset') ?? ''} ${img.getAttribute('data-src') ?? ''} ` +
+    `${pictureSource?.getAttribute('srcset') ?? ''} ${pictureSource?.getAttribute('data-srcset') ?? ''}`;
   if (!/(images\.unsplash\.com|plus\.unsplash\.com)/i.test(raw)) return false;
   if (/profile-|placeholder|avatar/i.test(raw)) return false;
   const link = img.closest('a[href*="/photos/"], a[href*="/premium_photo"]');
@@ -744,21 +770,267 @@ function unsplashPhotoScope(doc: Document, pageUrl: string): Element | null {
   return null;
 }
 
-function findUnsplashDownloadAnchor(scope: Element): Element | null {
-  const selectors = [
-    'button[data-act="down"]',
-    'button.download',
-    'button[title*="Download" i]',
-    'a[href*="/download"]',
-    '[data-testid*="download" i]',
-  ];
-  for (const selector of selectors) {
-    const found = Array.from(scope.querySelectorAll(selector)).find(
-      (el) => !el.closest('header [role="navigation"]'),
-    );
-    if (found) return found;
+type UnsplashActionRole = 'download' | 'download-size' | 'bookmark' | 'collection' | 'edit';
+
+/** 顶部站点导航 / 页脚 / 相关推荐与瀑布流卡片里的下载链接绝不能当详情页主按钮锚点。 */
+const UNSPLASH_NON_ACTION_SELECTOR =
+  'nav, [role="navigation"], footer, aside, figure, ' +
+  '[data-testid*="asset-grid" i], [data-testid*="related" i], [data-testid*="sponsored" i], ' +
+  '[class*="sponsored" i], [data-masonryposition], [class*="masonry" i]';
+
+const UNSPLASH_LEGACY_ANCHOR_SELECTOR =
+  'button[data-act="down"], button.download, button[title*="Download" i], a[href*="/download"], [data-testid*="download" i]';
+
+const UNSPLASH_DOWNLOAD_RE =
+  /(?:\bdownload\b|下载|下載|ダウンロード|다운로드|t[ée]l[ée]charger|descargar|herunterladen|scaricare|baixar|скачать|unduh)/i;
+const UNSPLASH_BOOKMARK_RE =
+  /(?:\bbookmark\b|\bsave\b|收藏|书签|書籤|ブックマーク|북마크|guardar|enregistrer|merken|salvare|speichern|salvar|сохранить)/i;
+const UNSPLASH_COLLECTION_RE =
+  /(?:add\s+to\s+collection|\bcollection\b|收藏夹|收藏夾|添加到收藏|加入收藏|コレクション|컬렉션|colecci[óo]n|sammlung)/i;
+const UNSPLASH_EDIT_RE =
+  /(?:edit\s+(?:image|photo)|编辑图像|编辑图片|編輯圖像|編輯圖片|modifier|editar|bearbeiten|modifica|rediger|編集|편집|изменить)/i;
+
+function unsplashControlText(el: Element): string {
+  const parts: string[] = [];
+  const push = (value: string | null | undefined): void => {
+    const text = (value ?? '').replace(/\s+/g, ' ').trim();
+    if (text && !parts.includes(text)) parts.push(text);
+  };
+  push(el.getAttribute('aria-label'));
+  push(el.getAttribute('title'));
+  push(el.getAttribute('data-testid'));
+  push(el.getAttribute('data-act'));
+  push(el.getAttribute('href'));
+  push(el.textContent);
+  const labelled = el.querySelector('svg title, [aria-label], [title], [data-testid]');
+  if (labelled) {
+    push(labelled.getAttribute('aria-label'));
+    push(labelled.getAttribute('title'));
+    push(labelled.getAttribute('data-testid'));
+    push(labelled.textContent);
   }
+  return parts.join(' | ');
+}
+
+function isUnsplashDownloadHistoryControl(el: Element): boolean {
+  const raw = unsplashControlText(el);
+  return /(?:download\s*history|history.{0,12}download|(?:下载|下載).{0,6}(?:历史|記錄|记录)|(?:历史|记录).{0,6}(?:下载|下載)|ダウンロード履歴|다운로드\s*(?:기록|내역)|historial.{0,12}descarga|historique.{0,12}t[ée]l[ée]chargement)/i.test(
+    raw,
+  );
+}
+
+function isUnsplashDownloadSizeControl(el: Element): boolean {
+  const raw = unsplashControlText(el);
+  return (
+    /(?:choose|select|pick).{0,16}download|download.{0,16}(?:size|quality|resolution)/i.test(raw) ||
+    /(?:下载|下載).{0,8}(?:尺寸|大小|质量|品質|分辨率|解析度)/.test(raw) ||
+    /(?:尺寸|大小|质量|品質).{0,8}(?:下载|下載)/.test(raw) ||
+    /(?:ダウンロード).{0,6}(?:サイズ|画質)|(?:サイズ|画質).{0,6}ダウンロード/.test(raw) ||
+    /(?:다운로드).{0,6}(?:크기|품질)|(?:크기|품질).{0,6}다운로드/.test(raw) ||
+    /(?:tama(?:ñ|n)o|taille|gr[öo](?:ß|ss)e|dimensione|tamanho|размер).{0,16}(?:descarga|t[ée]l[ée]chargement|download|herunterladen|scarica|baixar|скач)/i.test(
+      raw,
+    )
+  );
+}
+
+function unsplashActionRole(el: Element): UnsplashActionRole | null {
+  if (isUnsplashDownloadHistoryControl(el)) return null;
+  if (isUnsplashDownloadSizeControl(el)) return 'download-size';
+  const raw = unsplashControlText(el);
+  const testid = el.getAttribute('data-testid') ?? '';
+  const href = el.getAttribute('href') ?? '';
+  if (
+    el.matches('button[data-act="down"], button.download') ||
+    /download/i.test(testid) ||
+    /\/download(?:[?#/]|$)/i.test(href) ||
+    UNSPLASH_DOWNLOAD_RE.test(raw)
+  ) {
+    return 'download';
+  }
+  if (UNSPLASH_EDIT_RE.test(raw)) return 'edit';
+  if (UNSPLASH_COLLECTION_RE.test(raw)) return 'collection';
+  if (UNSPLASH_BOOKMARK_RE.test(raw)) return 'bookmark';
   return null;
+}
+
+function unsplashHrefPhotoIdMatches(href: string, pageUrl: string): boolean | null {
+  const hrefId = unsplashPhotoIdFromUrl(href, pageUrl);
+  const pageId = unsplashPhotoIdFromUrl(pageUrl);
+  if (!hrefId || !pageId) return null;
+  return hrefId === pageId;
+}
+
+function unsplashActionControls(scope: Element): Element[] {
+  return Array.from(scope.querySelectorAll('button, a[href], [role="button"]')).filter(
+    (el) => !el.closest(UNSPLASH_NON_ACTION_SELECTOR),
+  );
+}
+
+interface UnsplashActionRow {
+  row: Element;
+  controls: Element[];
+  sizeTrigger: Element | null;
+  editControl: Element | null;
+}
+
+/** 找屋顶式照片动作排：同时包含收藏/编辑/下载等多个动作的最近公共容器（不是站点 header/body）。 */
+function findUnsplashActionRow(
+  scope: Element,
+  controls: Element[],
+  roles: Map<Element, UnsplashActionRole | null>,
+): UnsplashActionRow | null {
+  const actionControls = controls.filter((el) => roles.get(el));
+  const candidates = new Map<Element, number>();
+  for (const control of actionControls) {
+    let cur = control.parentElement;
+    let depth = 1;
+    while (cur && cur !== scope && depth <= 7) {
+      if (!candidates.has(cur)) candidates.set(cur, depth);
+      cur = cur.parentElement;
+      depth += 1;
+    }
+  }
+  let best: { row: Element; score: number } | null = null;
+  for (const [candidate, depth] of candidates) {
+    if (
+      candidate.matches(
+        'body, html, main, [data-testid="photos-route"], [role="dialog"], .photo-modal, [data-testid="photo-modal"], nav, footer, aside',
+      )
+    ) {
+      continue;
+    }
+    if (candidate.querySelector('nav, footer')) continue;
+    const inside = controls.filter((el) => candidate.contains(el));
+    const roleSet = new Set<UnsplashActionRole>();
+    for (const el of inside) {
+      const role = roles.get(el);
+      if (role) roleSet.add(role);
+    }
+    const companion =
+      roleSet.has('bookmark') || roleSet.has('collection') || roleSet.has('edit');
+    if (!companion || roleSet.size < 2) continue;
+    const interactiveCount = candidate.querySelectorAll('button, a[href], [role="button"]').length;
+    let score =
+      roleSet.size * 10 +
+      (roleSet.has('download') ? 20 : 0) +
+      (roleSet.has('download-size') ? 8 : 0) -
+      interactiveCount * 0.5 -
+      depth * 2;
+    if (score > (best?.score ?? -Infinity)) best = { row: candidate, score };
+  }
+  let row: Element | null = best?.row ?? null;
+  if (!row) {
+    // 兼容旧版动作排容器（.tools / photo-actions），但必须先排除导航、页脚与卡片。
+    for (const known of Array.from(scope.querySelectorAll('.tools, [data-testid="photo-actions"]'))) {
+      if (known.closest(UNSPLASH_NON_ACTION_SELECTOR)) continue;
+      if (!known.querySelector('button, a[href], [role="button"]')) continue;
+      row = known;
+      break;
+    }
+  }
+  if (!row) return null;
+  const rowControls = controls.filter((el) => row.contains(el));
+  return {
+    row,
+    controls: rowControls,
+    sizeTrigger: rowControls.find((el) => roles.get(el) === 'download-size') ?? null,
+    editControl: rowControls.find((el) => roles.get(el) === 'edit') ?? null,
+  };
+}
+
+function pickUnsplashDownloadControl(
+  controls: Element[],
+  roles: Map<Element, UnsplashActionRole | null>,
+  row: Element | null,
+  pageUrl: string,
+): Element | null {
+  let best: { el: Element; score: number } | null = null;
+  for (const el of controls) {
+    if (roles.get(el) !== 'download') continue;
+    const href = el.getAttribute('href') ?? '';
+    if (/\/download(?:[?#/]|$)/i.test(href)) {
+      // 相关照片卡片的 /photos/<other-id>/download 不得误当当前主图下载按钮。
+      if (unsplashHrefPhotoIdMatches(href, pageUrl) === false) continue;
+    }
+    let score = 100;
+    if (el.matches(UNSPLASH_LEGACY_ANCHOR_SELECTOR)) score += 20;
+    if (/\/download(?:[?#/]|$)/i.test(href)) {
+      const matched = unsplashHrefPhotoIdMatches(href, pageUrl);
+      score += matched === true ? 40 : matched === null ? 5 : -120;
+    }
+    if (el.getAttribute('data-act') === 'down' || el.classList.contains('download')) score += 15;
+    if (row && row.contains(el)) score += 30;
+    try {
+      const rect = el.getBoundingClientRect();
+      if (rect.height > 0) {
+        if (rect.top >= 0 && rect.top < 360) score += 15;
+        else if (rect.top > 900) score -= 15;
+      }
+    } catch {
+      // 非真实布局环境（jsdom）没有几何信息，按 DOM 结构与语义排序即可。
+    }
+    if (!best || score > best.score) best = { el, score };
+  }
+  return best?.el ?? null;
+}
+
+interface UnsplashPlacement {
+  row: Element | null;
+  anchor: Element | null;
+  before: Element | null;
+  appendTo: Element | null;
+}
+
+function findUnsplashPlacement(scope: Element, pageUrl: string): UnsplashPlacement | null {
+  const controls = unsplashActionControls(scope);
+  const roles = new Map<Element, UnsplashActionRole | null>();
+  for (const el of controls) roles.set(el, unsplashActionRole(el));
+  const rowInfo = findUnsplashActionRow(scope, controls, roles);
+  const row = rowInfo?.row ?? null;
+  const anchor = pickUnsplashDownloadControl(controls, roles, row, pageUrl);
+  if (anchor) return { row, anchor, before: anchor, appendTo: null };
+  if (!rowInfo) return null;
+  // 下载按钮只有图标（无文案/aria/title/testid/href）：借助同一操作排里的尺寸下拉或编辑按钮。
+  if (rowInfo.sizeTrigger) {
+    let prev: Element | null = rowInfo.sizeTrigger.previousElementSibling;
+    while (prev && !prev.matches('button, a[href], [role="button"]')) {
+      if (prev.querySelector('button, a[href], [role="button"]')) break;
+      prev = prev.previousElementSibling;
+    }
+    if (prev) {
+      const prevRole = roles.get(prev);
+      if (!prevRole || prevRole === 'download' || prevRole === 'download-size') {
+        return { row, anchor: null, before: prev, appendTo: null };
+      }
+    }
+    return { row, anchor: null, before: rowInfo.sizeTrigger, appendTo: null };
+  }
+  if (rowInfo.editControl) {
+    const next = rowInfo.editControl.nextElementSibling;
+    if (next) return { row, anchor: null, before: next, appendTo: null };
+  }
+  return { row, anchor: null, before: null, appendTo: rowInfo.row };
+}
+
+function mountUnsplashDetailHost(host: HTMLElement, placement: UnsplashPlacement): void {
+  const anchorParent = placement.anchor?.parentElement ?? null;
+  if (placement.anchor && anchorParent) {
+    if (host.parentElement !== anchorParent || host.nextElementSibling !== placement.anchor) {
+      anchorParent.insertBefore(host, placement.anchor);
+    }
+    return;
+  }
+  const beforeParent = placement.before?.parentElement ?? null;
+  if (placement.before && beforeParent) {
+    if (host.parentElement !== beforeParent || host.nextElementSibling !== placement.before) {
+      beforeParent.insertBefore(host, placement.before);
+    }
+    return;
+  }
+  const target = placement.appendTo ?? placement.row;
+  if (target && (host.parentElement !== target || target.lastElementChild !== host)) {
+    target.append(host);
+  }
 }
 
 function ensureCardRelative(card: Element): void {
@@ -865,7 +1137,11 @@ function createCornerHandle(
   registerHandle(handle, key, cleanup);
 }
 
-function createUnsplashDetailHandle(scope: Element, anchor: Element | null, key: string): void {
+function createUnsplashDetailHandle(
+  scope: Element,
+  placement: UnsplashPlacement,
+  key: string,
+): void {
   const site: InlineSite = 'unsplash';
   const kind: InlineCaptureKind = 'unsplash-photo';
   const handle = createInlineButton({
@@ -876,14 +1152,7 @@ function createUnsplashDetailHandle(scope: Element, anchor: Element | null, key:
     theme: currentTheme(site),
     onClick: (h) => triggerInlineCapture(h),
   });
-  if (anchor?.parentElement) {
-    anchor.parentElement.insertBefore(handle.host, anchor);
-  } else {
-    const container = scope.querySelector('.tools, [data-testid="photo-actions"], header');
-    if (container) container.append(handle.host);
-    else if (scope.firstChild) scope.insertBefore(handle.host, scope.firstChild);
-    else scope.append(handle.host);
-  }
+  mountUnsplashDetailHost(handle.host, placement);
   registerHandle(handle, key);
 }
 
@@ -899,24 +1168,29 @@ function scanUnsplash(): void {
   }
   const theme = currentTheme('unsplash');
   if (kind === 'photo') {
-    const scope = unsplashPhotoScope(document, currentUrl());
+    const pageUrl = currentUrl();
+    const scope = unsplashPhotoScope(document, pageUrl);
     if (!scope) {
       // 真实照片容器尚未出现：不向 body/header/搜索列表兜底注入。
       removeDetailHandles('unsplash-photo');
       return;
     }
     const key = unsplashPhotoKey();
+    const placement = findUnsplashPlacement(scope, pageUrl);
     const existing = targetHandles.get(scope);
     if (existing && existing.kind === 'unsplash-photo' && existing.host.isConnected) {
       removeDetailHandles('unsplash-photo', existing);
       removeStrayHostsIn(scope, existing.host);
       resetHandleKey(existing, scope, key);
       existing.setTheme(theme);
+      // 水合/React 重渲染后锚点或动作排可能换位置：已有 host 也要跟随到新锚点，避免残留旧处。
+      if (placement) mountUnsplashDetailHost(existing.host, placement);
     } else {
       if (existing) disposeHandle(existing);
       removeDetailHandles('unsplash-photo');
       removeStrayHostsIn(scope);
-      createUnsplashDetailHandle(scope, findUnsplashDownloadAnchor(scope), key);
+      // 动作排/下载锚点尚未水合时继续等待 MutationObserver 重扫，绝不向 header 或 scope 首尾乱塞。
+      if (placement) createUnsplashDetailHandle(scope, placement, key);
     }
     return;
   }
