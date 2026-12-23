@@ -1,6 +1,9 @@
 //! S3 兼容对象存储后端：AWS Signature Version 4 + `ureq`。
 //!
-//! 统一走 [`crate::net::agent`] 以继承进程代理与超时；支持 path-style（MinIO /
+//! 非回环 endpoint 统一走 [`crate::net::agent`] 以继承进程代理与超时；回环
+//! endpoint（`127.0.0.1` / `localhost` / `::1`，如本地 MinIO 与测试 stub）改用
+//! [`crate::net::direct_agent_with_timeouts`] 强制直连，避免系统代理劫持。支持
+//! path-style（MinIO /
 //! 本地 / IP / 显式端口）与 virtual-host（Cloudflare R2、OSS、COS 等）两种寻址。
 //! 对象写入前校验键哈希与大小，头部写入优先使用条件头（`If-Match` /
 //! `If-None-Match: *`），服务端不支持时退化为无条件 PUT + 回读校验。
@@ -252,10 +255,36 @@ fn is_success(status: u16) -> bool {
     (200..300).contains(&status)
 }
 
+/// 判定 endpoint 主机是否为回环（`127.0.0.1` / `::1` / `localhost`，忽略大小写）。
+/// 非法 URL 返回 `false`，由后续校验给出配置错误。
+fn is_loopback_endpoint(raw: &str) -> bool {
+    let Ok(url) = Url::parse(raw.trim()) else {
+        return false;
+    };
+    match url.host() {
+        Some(Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
+        Some(Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
+}
+
 impl S3Remote {
-    /// 按配置构造后端，使用 [`crate::net::agent`]（继承代理与超时）。
+    /// 按配置构造后端：非回环 endpoint 使用 [`crate::net::agent`]（继承代理与
+    /// 超时）；回环 endpoint（`127.0.0.1`、`::1`、`localhost`，忽略大小写，
+    /// 如本地 MinIO）使用 [`crate::net::direct_agent_with_timeouts`] 强制直连，
+    /// 避免系统代理劫持本地服务或测试 stub。
     pub fn new(config: S3Config) -> Result<Self, RemoteError> {
-        Self::with_agent(config, crate::net::agent())
+        let agent = if is_loopback_endpoint(&config.endpoint) {
+            crate::net::direct_agent_with_timeouts(
+                crate::net::CONNECT_TIMEOUT,
+                crate::net::READ_TIMEOUT,
+                3,
+            )
+        } else {
+            crate::net::agent()
+        };
+        Self::with_agent(config, agent)
     }
 
     /// 使用调用方提供的 `ureq::Agent` 构造（测试回环直连或自定义超时用）。
@@ -847,6 +876,25 @@ fn classify_error(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loopback_endpoint_detection_is_case_insensitive() {
+        for endpoint in [
+            "http://127.0.0.1:9000",
+            "http://LOCALHOST:9000",
+            "https://[::1]:9000",
+        ] {
+            assert!(is_loopback_endpoint(endpoint), "{endpoint} 应判定为回环");
+        }
+        for endpoint in [
+            "https://s3.example.com",
+            "http://192.168.1.2:9000",
+            "not a url",
+            "",
+        ] {
+            assert!(!is_loopback_endpoint(endpoint), "{endpoint} 不应判定为回环");
+        }
+    }
 
     #[test]
     fn sigv4_matches_aws_get_object_example() {

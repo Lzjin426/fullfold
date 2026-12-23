@@ -4,8 +4,10 @@
 //! `<directory>/o|t|m|c|i/<sha>`。认证使用 Basic（应用密码），凭证只存在内存中；
 //! 默认禁用自动重定向并仅手动跟随同源跳转，绝不把 `Authorization` 发往其它主机。
 //!
-//! 所有请求经 [`crate::net::agent_with_redirects`] 继承进程代理与超时，并由内置
-//! 限频器串行化，保证相邻请求间隔不少于 `min_request_interval_ms`（默认 350ms，
+//! 非回环地址的所有请求经 [`crate::net::agent_with_redirects`] 继承进程代理与
+//! 超时；回环地址（`127.0.0.1` / `localhost` / `::1`）改用
+//! [`crate::net::direct_agent_with_timeouts`] 强制直连，避免系统代理劫持本地
+//! 服务与测试 stub。所有请求由内置限频器串行化，保证相邻请求间隔不少于 `min_request_interval_ms`（默认 350ms，
 //! 适配坚果云等限频服务）。本版按对象粒度幂等 PUT：不做目录列举缓存或多文件
 //! 合并，大文件分块续传由「对象级幂等 PUT + 引擎按 `object_exists` 跳过已完成
 //! 分块」自然满足。
@@ -16,7 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use url::{Position, Url};
+use url::{Host, Position, Url};
 
 use crate::sync::protocol::{
     verify_object, Head, ObjectKey, CHUNK_SIZE_BYTES, CHUNK_THRESHOLD_BYTES, HEAD_FILE_NAME,
@@ -204,6 +206,20 @@ fn normalize_directory(raw: &str) -> Result<String, RemoteError> {
     Ok(format!("/{}", segments.join("/")))
 }
 
+/// 判定配置 URL 的主机是否为回环（`127.0.0.1` / `::1` / `localhost`，忽略大小写）。
+/// 非法 URL 返回 `false`，由后续校验给出配置错误。
+fn is_loopback_url(raw: &str) -> bool {
+    let Ok(url) = Url::parse(raw.trim()) else {
+        return false;
+    };
+    match url.host() {
+        Some(Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
+        Some(Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
+}
+
 /// 校验并解析 base URL，返回 `(origin, base_path)`。
 fn parse_base_url(raw: &str) -> Result<(Url, String, String), RemoteError> {
     if raw.is_empty() {
@@ -375,10 +391,22 @@ fn head_matches_expected(current: Option<&HeadRef>, expected: Option<&HeadRef>) 
 }
 
 impl WebDavRemote {
-    /// 按配置构造后端，使用 [`crate::net::agent_with_redirects`]（禁自动重定向，
-    /// 由本后端仅跟随同源跳转，继承进程代理与超时）。
+    /// 按配置构造后端：非回环地址使用 [`crate::net::agent_with_redirects`]
+    /// （禁自动重定向，继承进程代理与超时）；回环地址（`127.0.0.1`、`::1`、
+    /// `localhost`，忽略大小写）使用 [`crate::net::direct_agent_with_timeouts`]
+    /// 强制直连，避免系统代理劫持本地服务或测试 stub。重定向仍由本后端仅手动
+    /// 跟随同源跳转。
     pub fn new(config: WebDavConfig) -> Result<Self, RemoteError> {
-        Self::with_agent(config, crate::net::agent_with_redirects(0))
+        let agent = if is_loopback_url(&config.url) {
+            crate::net::direct_agent_with_timeouts(
+                crate::net::CONNECT_TIMEOUT,
+                crate::net::READ_TIMEOUT,
+                0,
+            )
+        } else {
+            crate::net::agent_with_redirects(0)
+        };
+        Self::with_agent(config, agent)
     }
 
     /// 使用调用方提供的 `ureq::Agent` 构造（测试回环直连或自定义超时用；调用方
@@ -878,6 +906,25 @@ impl SyncRemote for WebDavRemote {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loopback_host_detection_is_case_insensitive() {
+        for url in [
+            "http://127.0.0.1:8080/dav",
+            "http://LOCALHOST/dav",
+            "https://[::1]:8443/dav",
+        ] {
+            assert!(is_loopback_url(url), "{url} 应判定为回环");
+        }
+        for url in [
+            "https://cloud.example/dav",
+            "http://192.168.1.2/dav",
+            "not a url",
+            "",
+        ] {
+            assert!(!is_loopback_url(url), "{url} 不应判定为回环");
+        }
+    }
 
     #[test]
     fn base64_and_etag_helpers() {

@@ -887,6 +887,16 @@ fn sync_s3_get_head_rejects_corrupt_json() {
     ));
 }
 
+#[test]
+fn sync_s3_loopback_default_agent_bypasses_process_proxy() {
+    // 默认构造（非注入 Agent）必须对回环 endpoint 强制直连：即使宿主机设置了
+    // HTTP(S)_PROXY，请求也不能被转发到外部代理端口。
+    let stub = Stub::start(StubConfig::default());
+    let remote = S3Remote::new(stub.config("fullfold")).expect("构造 S3Remote");
+    assert!(remote.get_head().expect("get_head").is_none());
+    assert_eq!(stub.requests().len(), 1);
+}
+
 // ---------------------------------------------------------------- 真机 MinIO（默认忽略）
 
 #[test]

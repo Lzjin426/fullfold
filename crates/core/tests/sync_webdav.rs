@@ -889,6 +889,18 @@ fn sync_webdav_redirects_follow_same_origin_only() {
 }
 
 #[test]
+fn sync_webdav_loopback_default_agent_bypasses_process_proxy() {
+    // 默认构造（非注入 Agent）必须对回环地址强制直连：即使宿主机设置了
+    // HTTP(S)_PROXY，请求也不能被转发到外部代理端口。
+    let stub = Stub::start(StubConfig::default());
+    let head = sample_head(1);
+    stub.put_raw("/Fullfold/head.json", &head.to_json_bytes());
+    let remote = WebDavRemote::new(stub.webdav_config("/Fullfold")).expect("构造 WebDavRemote");
+    let fetched = remote.get_head().expect("get_head").expect("head");
+    assert_eq!(fetched.head, head);
+}
+
+#[test]
 fn sync_webdav_put_head_gives_up_after_two_unconditional_writes() {
     let stub = Stub::start(StubConfig::default());
     let remote = stub.remote("/Fullfold");
