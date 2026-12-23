@@ -240,6 +240,7 @@ mod translation_prefs;
 mod video;
 mod video_manager;
 mod video_manager_confirm;
+mod video_manager_row;
 
 pub(crate) use rows::{
     CONTROL_H, CONTROL_RADIUS, SECTION_GAP, SettingsButtonKind, button_shell, group_surface,

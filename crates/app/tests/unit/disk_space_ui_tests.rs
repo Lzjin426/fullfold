@@ -100,11 +100,11 @@ fn settings_storage_offline_video_row_is_light_entry_to_manager_modal() {
 #[::core::prelude::v1::test]
 fn video_manager_modal_reuses_shell_and_defaults_confirm_to_cancel() {
     let modal = include_str!("../../src/ui/settings/video_manager.rs");
+    let row = include_str!("../../src/ui/settings/video_manager_row.rs");
     let confirm = include_str!("../../src/ui/settings/video_manager_confirm.rs");
     let state = include_str!("../../src/state/video_manager.rs");
     for needle in [
-        "受保护 · 不可释放",
-        "仅删除本地离线视频文件，保留封面、网页剪藏正文与原链接，随时可重新下载",
+        "info_popover_copy()",
         "release_pending()",
         "removal_visual",
         "modal_shell::frame()",
@@ -117,6 +117,15 @@ fn video_manager_modal_reuses_shell_and_defaults_confirm_to_cancel() {
         assert!(modal.contains(needle), "管理弹窗缺少：{needle}");
     }
     for needle in [
+        "受保护",
+        "释放缓存",
+        "asset_img(",
+        "with_hairline_border",
+        "vm_checkbox(",
+    ] {
+        assert!(row.contains(needle), "清单行缺少：{needle}");
+    }
+    for needle in [
         "modal_shell::frame()",
         "modal_shell::backdrop(",
         "modal_shell::centered()",
@@ -125,7 +134,7 @@ fn video_manager_modal_reuses_shell_and_defaults_confirm_to_cancel() {
         "confirm_focus_ring(confirm_focused",
         "track_focus(&self.video_manager_cancel_focus)",
         "track_focus(&self.video_manager_danger_focus)",
-        "SettingsButtonKind::Danger",
+        "vm.danger",
         "cancel_video_release_confirm",
         "execute_video_release_confirm",
     ] {

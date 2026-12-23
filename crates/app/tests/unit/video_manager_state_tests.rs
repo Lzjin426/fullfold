@@ -221,14 +221,129 @@ fn date_and_batch_copy_are_pure_and_stable() {
     let summary = selected_summary_label(2, 1_572_864);
     assert!(summary.contains('2'), "{summary}");
     assert!(summary.contains("1.5 MB"), "{summary}");
-    let batch = batch_release_label(2, 1_572_864);
-    assert!(batch.contains('2'), "{batch}");
-    assert!(batch.contains("1.5 MB"), "{batch}");
-    let title = release_confirm_title(1);
-    let body = release_confirm_body(1, 300);
+    assert_eq!(release_selected_label(), crate::i18n::t("释放已选"));
+    let single = release_confirm_title(1, Some("示例视频"));
+    assert!(single.contains("示例视频"), "{single}");
+    let single_untitled = release_confirm_title(1, None);
+    assert!(single_untitled.contains('1'), "{single_untitled}");
+    let batch_title = release_confirm_title(2, None);
+    assert!(batch_title.contains('2'), "{batch_title}");
+    let body = release_confirm_body(300);
     assert!(body.contains("300 B"), "{body}");
-    assert!(title.contains('1'), "{title}");
-    assert!(!release_confirm_ok_label(2).is_empty());
+    assert!(body.contains("封面"), "{body}");
+    assert!(release_confirm_ok_label(2).contains('2'));
+}
+
+#[::core::prelude::v1::test]
+fn selection_toggle_covers_single_select_all_partial_and_protected() {
+    let entries = sample_entries();
+    let mut selected = BTreeSet::new();
+    let summary = selection_summary(&entries, VideoManagerFilter::All, &selected);
+    assert_eq!(
+        summary,
+        SelectionSummary {
+            selectable: 2,
+            selected: 0,
+            all_selected: false,
+            partial: false,
+        }
+    );
+
+    // 单条勾选 -> 半选；受保护行与不存在键绝不可选。
+    let clip_a = video_key("clip_a", "v1");
+    assert!(toggle_selection(&mut selected, &entries, &clip_a, false));
+    assert!(selected.contains(&clip_a));
+    assert!(!toggle_selection(
+        &mut selected,
+        &entries,
+        &video_key("local", "v1"),
+        false
+    ));
+    assert!(!toggle_selection(
+        &mut selected,
+        &entries,
+        &video_key("missing", "v1"),
+        false
+    ));
+    assert_eq!(selected.len(), 1, "受保护行与不存在键不得进入选择集");
+    let summary = selection_summary(&entries, VideoManagerFilter::All, &selected);
+    assert_eq!(summary.selected, 1);
+    assert!(summary.partial && !summary.all_selected);
+
+    // 全选当前筛选：补全另一条可释放项 -> 全选而非部分。
+    assert!(toggle_select_all(
+        &mut selected,
+        &entries,
+        VideoManagerFilter::All,
+        false
+    ));
+    let summary = selection_summary(&entries, VideoManagerFilter::All, &selected);
+    assert_eq!(summary.selected, 2);
+    assert!(summary.all_selected && !summary.partial);
+
+    // 再次全选 = 取消全部可释放项。
+    assert!(toggle_select_all(
+        &mut selected,
+        &entries,
+        VideoManagerFilter::Releasable,
+        false
+    ));
+    assert!(selected.is_empty());
+
+    // 受保护筛选下无全选目标；在途释放期间全部忽略。
+    assert!(!toggle_select_all(
+        &mut selected,
+        &entries,
+        VideoManagerFilter::Protected,
+        false
+    ));
+    assert!(!toggle_select_all(
+        &mut selected,
+        &entries,
+        VideoManagerFilter::All,
+        true
+    ));
+    assert!(selected.is_empty());
+
+    // 已选后再次点击单条 = 取消选中；在途释放期间单条也不可切换。
+    assert!(toggle_selection(&mut selected, &entries, &clip_a, false));
+    assert!(!toggle_selection(&mut selected, &entries, &clip_a, true));
+    assert!(selected.contains(&clip_a));
+    assert!(toggle_selection(&mut selected, &entries, &clip_a, false));
+    assert!(!selected.contains(&clip_a));
+}
+
+#[::core::prelude::v1::test]
+fn empty_states_and_info_popover_copy_are_complete() {
+    let all = empty_state_copy(VideoManagerFilter::All);
+    assert_eq!(all.message, crate::i18n::t("暂无本地离线视频"));
+    assert!(!all.show_view_all);
+
+    let releasable = empty_state_copy(VideoManagerFilter::Releasable);
+    assert_eq!(releasable.message, crate::i18n::t("可释放缓存已清空"));
+    assert!(releasable.show_view_all, "可释放清空后应提供「查看全部」");
+
+    let protected = empty_state_copy(VideoManagerFilter::Protected);
+    assert_eq!(protected.message, crate::i18n::t("暂无受保护视频"));
+    assert!(!protected.show_view_all);
+
+    let info = info_popover_copy();
+    assert!(info.contains("仅删除本地离线视频文件"), "{info}");
+    assert!(info.contains("保留网页剪藏正文与原链接"), "{info}");
+    assert!(!info.contains("封面"), "底部说明浮层不重复确认层长说明");
+    // 新增 key 中英同步。
+    let en = crate::i18n::translate_for(crate::i18n::Lang::En, info);
+    assert_ne!(en, info, "说明浮层文案必须有英文译文");
+    let single = crate::i18n::translate_for(
+        crate::i18n::Lang::En,
+        "释放「{title}」的本地缓存？",
+    );
+    assert!(single.contains("{title}"), "{single}");
+    let selected_label = crate::i18n::translate_for(
+        crate::i18n::Lang::En,
+        "释放已选",
+    );
+    assert_eq!(selected_label, "Release selected");
 }
 
 #[::core::prelude::v1::test]
