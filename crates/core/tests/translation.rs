@@ -566,7 +566,7 @@ fn engine_protocols_and_free_fallback_work_over_http() {
         .unwrap();
     assert_eq!(out, vec!["微软译文0", "微软译文1"]);
 
-    // 自动通道：微软鉴权失败时真实回退 Google。
+    // 自动通道：优先 Google，Google 可用时绝不白撞微软鉴权地址。
     let server_fail_ms = MockServer::start(|path, headers, body| {
         if path.starts_with("/ms/") {
             (500, "{}".to_string())
@@ -580,7 +580,7 @@ fn engine_protocols_and_free_fallback_work_over_http() {
         s
     };
     let provider = HttpProvider::with_endpoints(
-        settings_auto,
+        settings_auto.clone(),
         TranslationSecrets::default(),
         server_fail_ms.endpoints(),
     );
@@ -593,8 +593,38 @@ fn engine_protocols_and_free_fallback_work_over_http() {
         .iter()
         .map(|(p, _, _)| p.clone())
         .collect();
-    assert!(paths.iter().any(|p| p.starts_with("/ms/auth")));
+    assert!(
+        !paths.iter().any(|p| p.starts_with("/ms/")),
+        "Auto 模式下 Google 成功时不应请求微软通道: {paths:?}"
+    );
     assert!(paths.iter().any(|p| p.starts_with("/google")));
+
+    // 自动通道：Google 失败时真实回退微软通道。
+    let server_fail_google = MockServer::start(|path, headers, body| {
+        if path.starts_with("/google") {
+            (400, "bad request".to_string())
+        } else if path.starts_with("/ms/") {
+            mock_routes(path, headers, body)
+        } else {
+            (404, "{}".to_string())
+        }
+    });
+    let provider = HttpProvider::with_endpoints(
+        settings_auto,
+        TranslationSecrets::default(),
+        server_fail_google.endpoints(),
+    );
+    let out = provider.translate_batch(&["Hello".into()]).unwrap();
+    assert_eq!(out, vec!["微软译文0"]);
+    let paths: Vec<String> = server_fail_google
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(p, _, _)| p.clone())
+        .collect();
+    assert!(paths.iter().any(|p| p.starts_with("/google")));
+    assert!(paths.iter().any(|p| p.starts_with("/ms/auth")));
 
     // DeepL 协议（Free / Pro 端点 + 表单 text 批量）。
     let mut deepl_settings = TranslationSettings::default();

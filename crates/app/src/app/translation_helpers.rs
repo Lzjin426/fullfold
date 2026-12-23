@@ -9,6 +9,45 @@ use fullfold_core::translate::{
 use crate::state::translation::{ReaderTranslationState, TranslationStatus};
 use crate::ui::reader_pane::IndentMap;
 
+/// 翻译失败的人话原因分类（不直接暴露上游响应片段）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TranslationFailureKind {
+    Busy,
+    Auth,
+    Config,
+    Unavailable,
+}
+
+/// 把底层翻译错误归类为简短人话原因，供顶部状态/hover 提示展示。
+pub(crate) fn translation_failure_kind(error: &str) -> TranslationFailureKind {
+    let lower = error.to_ascii_lowercase();
+    let has = |needles: &[&str]| needles.iter().any(|needle| lower.contains(needle));
+    if has(&["配置缺失", "尚未配置", "为空", "config"]) {
+        return TranslationFailureKind::Config;
+    }
+    if has(&["鉴权", "401", "403", "unauthorized", "forbidden"]) {
+        return TranslationFailureKind::Auth;
+    }
+    if has(&[
+        "429", "500", "502", "503", "504", "timeout", "timed out", "超时", "网络错误",
+        "server error", "too many requests", "繁忙",
+    ]) {
+        return TranslationFailureKind::Busy;
+    }
+    TranslationFailureKind::Unavailable
+}
+
+/// 简短人话原因文案（不改变正文排版，仅用于顶部状态/悬停提示）。
+pub(crate) fn friendly_translation_failure(error: &str) -> String {
+    match translation_failure_kind(error) {
+        TranslationFailureKind::Busy => crate::i18n::t("翻译服务暂时繁忙，稍后重试"),
+        TranslationFailureKind::Auth => crate::i18n::t("翻译服务鉴权失败，请检查 API Key"),
+        TranslationFailureKind::Config => crate::i18n::t("翻译服务配置不完整，请先完成设置"),
+        TranslationFailureKind::Unavailable => crate::i18n::t("翻译暂时不可用，稍后重试"),
+    }
+    .to_string()
+}
+
 /// 设置页切换引擎/预设/目标语言后重载当前文章缓存：只读本地缓存，保持 Idle，
 /// 绝不设置 `pending_auto_start` 或自动发起网络请求（只有显式点译/开启自动翻译才请求）。
 pub(crate) fn reset_reader_for_settings(
@@ -415,4 +454,28 @@ mod tests {
         assert_eq!(target.offset_in_item, 0.0);
         assert_ne!(display_fingerprint(md), display_fingerprint("Changed.\n"));
     }
+    #[test]
+    fn failure_reason_maps_transport_errors_to_human_kinds() {
+        assert_eq!(
+            translation_failure_kind("网络错误：Google 通道失败（接口返回 500：<html>Error 500</html>）"),
+            TranslationFailureKind::Busy
+        );
+        assert_eq!(
+            translation_failure_kind("网络错误：request timeout"),
+            TranslationFailureKind::Busy
+        );
+        assert_eq!(
+            translation_failure_kind("鉴权失败：HTTP 401 Invalid key"),
+            TranslationFailureKind::Auth
+        );
+        assert_eq!(
+            translation_failure_kind("配置缺失：尚未配置 DeepL API Key"),
+            TranslationFailureKind::Config
+        );
+        assert_eq!(
+            translation_failure_kind("响应解析失败：Google 响应缺少片段数组"),
+            TranslationFailureKind::Unavailable
+        );
+    }
+
 }

@@ -26,6 +26,40 @@ pub(crate) enum ViewerAsset {
     },
 }
 
+/// 画布底垫方案：透明候选（含 Loading/Placeholder）铺方案 A 棋盘格且不铺 palette 占位底；
+/// 非透明 Loading/Placeholder 保持原占位底色；就绪图背景透明。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PreviewBackdropPlan {
+    pub checkerboard: bool,
+    pub placeholder_bg: Option<Hsla>,
+}
+
+/// 计算预览资源背景方案（纯函数，便于单测）。
+pub(crate) fn preview_backdrop_plan(
+    asset: &PreviewAssetState,
+    source_ext: Option<&str>,
+    placeholder_mix: Hsla,
+) -> PreviewBackdropPlan {
+    let transparent = crate::transparency::preview_asset_has_transparency_with_source_ext(
+        asset,
+        source_ext,
+    );
+    let placeholder_bg = match asset {
+        PreviewAssetState::Ready { .. } | PreviewAssetState::Underlay(_) => None,
+        PreviewAssetState::Loading | PreviewAssetState::Placeholder | PreviewAssetState::Missing(_) => {
+            if transparent {
+                None
+            } else {
+                Some(placeholder_mix)
+            }
+        }
+    };
+    PreviewBackdropPlan {
+        checkerboard: transparent,
+        placeholder_bg,
+    }
+}
+
 /// 一次画布渲染的配置（由各入口按自身卡片/容器语义填充）。
 pub(crate) struct ImageViewerCanvas {
     pub id: &'static str,
@@ -68,18 +102,30 @@ impl AppView {
         let radius = if overflowing { 0.0 } else { config.image_radius };
         let shadow = config.image_shadow && !overflowing && !oversized;
 
+        let placeholder_mix =
+            mix(config.placeholder_colors.0, config.placeholder_colors.1, 0.25);
+        let preview_plan = match &config.asset {
+            ViewerAsset::Preview(asset) => {
+                let source_ext = self.preview_source_ext();
+                preview_backdrop_plan(asset, source_ext.as_deref(), placeholder_mix)
+            }
+            ViewerAsset::Path { .. } => PreviewBackdropPlan {
+                checkerboard: false,
+                placeholder_bg: None,
+            },
+        };
         let image_bg = match &config.asset {
             ViewerAsset::Preview(PreviewAssetState::Ready { .. })
             | ViewerAsset::Preview(PreviewAssetState::Underlay(_))
             | ViewerAsset::Path { .. } => {
                 crate::palette::transparent()
             }
-            ViewerAsset::Preview(_) => mix(config.placeholder_colors.0, config.placeholder_colors.1, 0.25),
+            ViewerAsset::Preview(_) => preview_plan
+                .placeholder_bg
+                .unwrap_or_else(crate::palette::transparent),
         };
         let image_transparent = match &config.asset {
-            ViewerAsset::Preview(asset) => {
-                crate::transparency::preview_asset_has_transparency(asset)
-            }
+            ViewerAsset::Preview(_) => preview_plan.checkerboard,
             ViewerAsset::Path { path, fallback } => {
                 if crate::animated_images::needs_static_fallback(path) {
                     fallback
@@ -326,4 +372,76 @@ fn ready_path_card(
             .object_fit(ObjectFit::Contain)
             .image_cache(cache),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn transparent_loading_canvas_uses_checkerboard_and_no_dark_palette_placeholder() {
+        let src = include_str!("canvas.rs");
+        let prod = src.split("\n#[cfg(test)]").next().unwrap();
+        assert!(
+            prod.contains("preview_backdrop_plan("),
+            "透明 Loading/Placeholder 画布背景必须走统一背景方案（不得沿用黑 palette 占位底）"
+        );
+        assert!(
+            prod.contains("preview_asset_has_transparency_with_source_ext"),
+            "Loading 阶段必须按条目原始格式判定候选透明"
+        );
+        let body = prod.split_once("fn render_image_viewer_canvas").unwrap().1;
+        assert!(body.contains("checkerboard_backdrop("));
+        assert!(body.contains("checkerboard_edge_overlay("));
+    }
+
+    #[::core::prelude::v1::test]
+    fn transparent_loading_plan_uses_checkerboard_and_never_black_palette_placeholder() {
+        let black_palette = gpui_kit::hsla(0., 0., 0., 1.);
+        for ext in ["png", "gif", "apng", "webp"] {
+            let plan = preview_backdrop_plan(
+                &PreviewAssetState::Loading,
+                Some(ext),
+                black_palette,
+            );
+            assert!(plan.checkerboard, "透明候选 {ext} 在 Loading 必须垫棋盘格");
+            assert_eq!(plan.placeholder_bg, None, "透明候选不得铺黑 palette 占位底");
+        }
+        for ext in ["jpg", "jpeg", "bmp"] {
+            let plan = preview_backdrop_plan(
+                &PreviewAssetState::Loading,
+                Some(ext),
+                black_palette,
+            );
+            assert!(!plan.checkerboard);
+            assert_eq!(
+                plan.placeholder_bg,
+                Some(black_palette),
+                "非透明图 Loading 保持原占位底"
+            );
+        }
+        let none_ext =
+            preview_backdrop_plan(&PreviewAssetState::Loading, None, black_palette);
+        assert!(!none_ext.checkerboard);
+        assert_eq!(none_ext.placeholder_bg, Some(black_palette));
+
+        let placeholder_png = preview_backdrop_plan(
+            &PreviewAssetState::Placeholder,
+            Some("png"),
+            black_palette,
+        );
+        assert!(placeholder_png.checkerboard);
+        assert_eq!(placeholder_png.placeholder_bg, None);
+
+        let ready_opaque = preview_backdrop_plan(
+            &PreviewAssetState::Ready {
+                path: std::path::PathBuf::from("/nonexistent/opaque.jpg"),
+                underlay: None,
+            },
+            Some("png"),
+            black_palette,
+        );
+        assert!(!ready_opaque.checkerboard);
+        assert_eq!(ready_opaque.placeholder_bg, None, "就绪图背景保持透明");
+    }
 }

@@ -401,6 +401,169 @@ fn deepl_omits_source_lang_and_uses_free_or_pro_endpoint() {
 }
 
 #[test]
+fn auto_free_prefers_google_and_never_hits_broken_microsoft_auth_when_google_works() {
+    let auth_hits = Arc::new(AtomicUsize::new(0));
+    let google_hits = Arc::new(AtomicUsize::new(0));
+    let auth_hits_c = auth_hits.clone();
+    let google_hits_c = google_hits.clone();
+    let server = MiniServer::start(move |path, _h, _body| {
+        if path.starts_with("/ms/auth") {
+            auth_hits_c.fetch_add(1, Ordering::SeqCst);
+            return (404, "Not Found".to_string());
+        }
+        if path.starts_with("/google") {
+            google_hits_c.fetch_add(1, Ordering::SeqCst);
+            return (200, r#"[[["谷歌译文","x",null,null,10]],null,"en"]"#.to_string());
+        }
+        (500, "{}".to_string())
+    });
+    let mut settings = TranslationSettings::default();
+    settings.engine = "free".into();
+    settings.free_channel = "auto".into();
+    let provider = HttpProvider::with_endpoints(settings, TranslationSecrets::default(), server.endpoints());
+    let out = provider.translate_batch(&["Hello".into()]).unwrap();
+    assert_eq!(out, vec!["谷歌译文"]);
+    assert_eq!(
+        auth_hits.load(Ordering::SeqCst),
+        0,
+        "Auto 模式下 Google 可用时绝不能再先撞失效的微软鉴权 404"
+    );
+    assert!(google_hits.load(Ordering::SeqCst) >= 1);
+}
+
+#[test]
+fn google_free_channel_retries_transient_500_and_succeeds_on_third_attempt() {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let attempts_c = attempts.clone();
+    let server = MiniServer::start(move |path, _h, _body| {
+        if path.starts_with("/google") {
+            let n = attempts_c.fetch_add(1, Ordering::SeqCst) + 1;
+            if n <= 2 {
+                return (500, "<html>Error 500 (Server Error)!!1</html>".to_string());
+            }
+            return (200, r#"[[["重试成功","x",null,null,10]],null,"en"]"#.to_string());
+        }
+        (404, "{}".to_string())
+    });
+    let mut settings = TranslationSettings::default();
+    settings.engine = "free".into();
+    settings.free_channel = "google".into();
+    let provider = HttpProvider::with_endpoints(settings, TranslationSecrets::default(), server.endpoints());
+    let out = provider.translate_batch(&["Hello".into()]).unwrap();
+    assert_eq!(out, vec!["重试成功"]);
+    assert_eq!(attempts.load(Ordering::SeqCst), 3, "前两次 500 应触发短退避重试并第三次成功");
+}
+
+#[test]
+fn google_free_channel_does_not_retry_non_429_client_errors() {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let attempts_c = attempts.clone();
+    let server = MiniServer::start(move |path, _h, _body| {
+        if path.starts_with("/google") {
+            attempts_c.fetch_add(1, Ordering::SeqCst);
+            return (400, "bad request".to_string());
+        }
+        (404, "{}".to_string())
+    });
+    let mut settings = TranslationSettings::default();
+    settings.engine = "free".into();
+    settings.free_channel = "google".into();
+    let provider = HttpProvider::with_endpoints(settings, TranslationSecrets::default(), server.endpoints());
+    let err = provider.translate_batch(&["Hello".into()]).unwrap_err();
+    assert!(matches!(err, TranslateError::Http(400, _)), "{err}");
+    assert_eq!(attempts.load(Ordering::SeqCst), 1, "4xx（429 除外）不得重试");
+}
+
+#[test]
+fn pipeline_isolates_persistent_segment_failure_in_free_google_batch_and_retry_merges() {
+    let failing = Arc::new(AtomicBool::new(true));
+    let failing_c = failing.clone();
+    let google_requests = Arc::new(AtomicUsize::new(0));
+    let google_requests_c = google_requests.clone();
+    let server = MiniServer::start(move |path, _h, _body| {
+        if path.starts_with("/google") {
+            google_requests_c.fetch_add(1, Ordering::SeqCst);
+            if failing_c.load(Ordering::SeqCst) && path.contains("SEG2") {
+                return (500, "<html>Error 500 (Server Error)!!1</html>".to_string());
+            }
+            return (200, r#"[[["谷歌译文","x",null,null,10]],null,"en"]"#.to_string());
+        }
+        (404, "{}".to_string())
+    });
+    let md = "First paragraph alpha.\n\nSEG2 second paragraph.\n\nThird paragraph gamma.\n\nFourth paragraph delta.\n";
+    let blocks = extract_blocks(md);
+    let seg2 = blocks
+        .iter()
+        .find(|b| b.text.contains("SEG2"))
+        .map(|b| b.id.clone())
+        .expect("SEG2 block");
+    let mut settings = TranslationSettings::default();
+    settings.engine = "free".into();
+    settings.free_channel = "google".into();
+    let provider = HttpProvider::with_endpoints(settings, TranslationSecrets::default(), server.endpoints());
+    let cache = MemCache::default();
+    let req = PipelineRequest {
+        key: TranslationKey {
+            clip_id: "clip_seg".into(),
+            content_hash: content_hash(md),
+            target_lang: "zh-CN".into(),
+            engine_key: "free".into(),
+        },
+        blocks: blocks.clone(),
+        title: None,
+        visible_block_ids: blocks.iter().map(|b| b.id.clone()).collect(),
+        batch_size: 4,
+        concurrency: 2,
+        force_refresh: false,
+    };
+    let outcome = run_pipeline_cancellable(&req, &provider, &cache, None, &|_| {}).unwrap();
+    assert_eq!(outcome.translations.len(), 3, "其余 3 段必须成功译出并落盘");
+    assert_eq!(outcome.failed_block_ids, vec![seg2.clone()], "仅第 2 段标失败");
+    assert_eq!(outcome.failed_batches.len(), 1);
+    assert_eq!(outcome.failed_batches[0].0, vec![seg2.clone()]);
+    let cached = cache.load_translations(&req.key).unwrap();
+    assert_eq!(cached.len(), 3);
+    assert!(!cached.contains_key(&seg2));
+
+    // 恢复 200 后重试：只请求缺失的第 2 段并成功合入。
+    failing.store(false, Ordering::SeqCst);
+    let before_retry = google_requests.load(Ordering::SeqCst);
+    let retry_outcome = run_pipeline_cancellable(&req, &provider, &cache, None, &|_| {}).unwrap();
+    assert!(retry_outcome.failed_batches.is_empty());
+    assert_eq!(retry_outcome.translations.len(), 4);
+    assert_eq!(cache.load_translations(&req.key).unwrap().len(), 4);
+    assert_eq!(
+        google_requests.load(Ordering::SeqCst) - before_retry,
+        1,
+        "重试只应请求缺失的那一段"
+    );
+}
+
+#[test]
+fn microsoft_auth_404_is_negatively_cached_for_the_session() {
+    let auth_hits = Arc::new(AtomicUsize::new(0));
+    let auth_hits_c = auth_hits.clone();
+    let server = MiniServer::start(move |path, _h, _body| {
+        if path.starts_with("/ms/auth") {
+            auth_hits_c.fetch_add(1, Ordering::SeqCst);
+            return (404, "Not Found".to_string());
+        }
+        (500, "{}".to_string())
+    });
+    let mut settings = TranslationSettings::default();
+    settings.engine = "free".into();
+    settings.free_channel = "microsoft".into();
+    let provider = HttpProvider::with_endpoints(settings, TranslationSecrets::default(), server.endpoints());
+    assert!(provider.translate_batch(&["One".into()]).is_err());
+    assert!(provider.translate_batch(&["Two".into()]).is_err());
+    assert_eq!(
+        auth_hits.load(Ordering::SeqCst),
+        1,
+        "微软鉴权 404 应在会话内负缓存，后续批次不再重复撞地址"
+    );
+}
+
+#[test]
 fn microsoft_token_reused_across_batches_and_response_limits_and_base_url_guarded() {
     let server = MiniServer::start(|path, _h, body| {
         if path.starts_with("/huge") {

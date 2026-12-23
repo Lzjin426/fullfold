@@ -234,6 +234,8 @@ impl AppView {
     }
 
     /// 构造飞行中的图片层（实图保持自身宽高比，控件不在该节点内）。
+    /// 透明图（含 Loading/Placeholder 候选透明）与画布同源判定，先垫方案 A 棋盘格
+    /// 与外沿描边，飞入期间透明像素不露暗底。
     pub(crate) fn render_preview_fly_layer(
         &mut self,
         asset: PreviewAssetState,
@@ -247,6 +249,10 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette;
+        let transparent = self.preview_asset_transparent(&asset);
+        let checkerboard_dark =
+            self.viewer_checkerboard_dark(ViewerSurface::Overlay, p.is_dark);
+        let border = if transparent { None } else { border };
         let content = self.preview_asset_card(asset, radius, None, "preview_fly", window, cx);
         div()
             .absolute()
@@ -258,7 +264,19 @@ impl AppView {
             .opacity(opacity.clamp(0.0, 1.0))
             .when(shadow, |d| d.shadow(crate::ui::widgets::popup_shadow(p.is_dark)))
             .when_some(border, |d, color| d.border_1().border_color(color))
+            .when(transparent, |d| {
+                d.child(crate::ui::widgets::checkerboard_backdrop(
+                    checkerboard_dark,
+                    radius,
+                ))
+            })
             .child(content)
+            .when(transparent, |d| {
+                d.child(crate::ui::widgets::checkerboard_edge_overlay(
+                    checkerboard_dark,
+                    radius,
+                ))
+            })
     }
 }
 
@@ -325,5 +343,49 @@ mod tests {
         assert!(!preview_texture_releasable(&p, Some(&p), None));
         assert!(!preview_texture_releasable(&p, Some(&q), Some(&p)));
         assert!(preview_texture_releasable(&p, None, Some(&q)));
+    }
+
+    #[::core::prelude::v1::test]
+    fn fly_layer_lays_checkerboard_backdrop_and_edge_overlay_for_transparent_assets() {
+        let src = include_str!("preview_fx.rs");
+        let prod = src.split("\n#[cfg(test)]").next().unwrap();
+        let fly = prod
+            .split_once("pub(crate) fn render_preview_fly_layer")
+            .expect("render_preview_fly_layer")
+            .1;
+        assert!(fly.contains("checkerboard_backdrop("), "飞入层必须垫棋盘格衬底");
+        assert!(fly.contains("checkerboard_edge_overlay("), "飞入层必须叠加棋盘格外沿描边");
+        assert!(
+            fly.contains("preview_asset_transparent("),
+            "飞入层必须按与画布一致的透明判定决定棋盘格"
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn fly_backdrop_decision_covers_loading_transparent_candidates_and_locked_colors() {
+        use crate::transparency::preview_asset_has_transparency_with_source_ext;
+        assert!(preview_asset_has_transparency_with_source_ext(
+            &PreviewAssetState::Loading,
+            Some("png")
+        ));
+        assert!(preview_asset_has_transparency_with_source_ext(
+            &PreviewAssetState::Loading,
+            Some("gif")
+        ));
+        assert!(!preview_asset_has_transparency_with_source_ext(
+            &PreviewAssetState::Loading,
+            Some("jpg")
+        ));
+        assert!(!preview_asset_has_transparency_with_source_ext(
+            &PreviewAssetState::Loading,
+            None
+        ));
+        // 方案 A 锁定棋盘格色值回归：浅 #FFFFFF/#ECEEF1，深 #1E1F22/#292B30。
+        let light = crate::palette::checkerboard_scheme(false);
+        assert_eq!(light.base, crate::palette::hex_to_hsla("#FFFFFF"));
+        assert_eq!(light.alt, crate::palette::hex_to_hsla("#ECEEF1"));
+        let dark = crate::palette::checkerboard_scheme(true);
+        assert_eq!(dark.base, crate::palette::hex_to_hsla("#1E1F22"));
+        assert_eq!(dark.alt, crate::palette::hex_to_hsla("#292B30"));
     }
 }

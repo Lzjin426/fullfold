@@ -478,15 +478,12 @@ impl AppView {
             crate::state::translation::TranslationStatus::LoadingCache => {
                 Some(crate::i18n::t("正在读取本地译文…").to_string())
             }
-            crate::state::translation::TranslationStatus::Ready => {
-                if tr.has_translations() {
-                    Some(crate::i18n::t("已本地缓存 · 离线秒开").to_string())
-                } else {
-                    None
-                }
-            }
             _ => {
-                if tr.has_translations() && tr.failed.is_empty() {
+                if let Some(err) = tr.failed.values().next() {
+                    Some(crate::app::translation_helpers::friendly_translation_failure(err))
+                } else if let crate::state::translation::TranslationStatus::Failed(err) = &tr.status {
+                    Some(crate::app::translation_helpers::friendly_translation_failure(err))
+                } else if tr.has_translations() {
                     Some(crate::i18n::t("已本地缓存 · 离线秒开").to_string())
                 } else {
                     None

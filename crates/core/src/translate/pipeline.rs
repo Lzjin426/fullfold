@@ -64,6 +64,23 @@ impl TranslateError {
 pub trait TranslationProvider: Send + Sync {
     /// 批量翻译；返回数量必须与 `texts` 一致。
     fn translate_batch(&self, texts: &[String]) -> Result<Vec<String>, TranslateError>;
+
+    /// 逐段翻译结果（用于按段隔离失败）。
+    /// 默认整批同成败；免费机翻按段独立请求，可只让持续失败的段落报错。
+    fn translate_batch_split(&self, texts: &[String]) -> Vec<Result<String, TranslateError>> {
+        match self.translate_batch(texts) {
+            Ok(out) if out.len() == texts.len() => out.into_iter().map(Ok).collect(),
+            Ok(out) => {
+                let err = TranslateError::Parse(format!(
+                    "译文数量不匹配：期望 {}，实际 {}",
+                    texts.len(),
+                    out.len()
+                ));
+                (0..texts.len()).map(|_| Err(err.clone())).collect()
+            }
+            Err(err) => (0..texts.len()).map(|_| Err(err.clone())).collect(),
+        }
+    }
 }
 
 /// 翻译缓存后端（SQLite 或内存实现）。
@@ -262,31 +279,18 @@ pub fn run_pipeline_cancellable(
             let Some(batch) = ordered.get(order) else {
                 return;
             };
-            match result {
-                Ok(mut translated) => {
-                    if translated.len() != batch.block_ids.len() {
-                        let err = TranslateError::Parse(format!(
-                            "译文数量不匹配：期望 {}，实际 {}",
-                            batch.block_ids.len(),
-                            translated.len()
-                        ));
-                        outcome.failed_batches.push((batch.block_ids.clone(), err.to_string()));
-                        outcome.failed_block_ids.extend(batch.block_ids.iter().cloned());
-                        on_event(BatchEvent {
-                            block_ids: batch.block_ids.clone(),
-                            translations: Vec::new(),
-                            error: Some(err.to_string()),
-                        });
-                        return;
-                    }
-                    let mut rows: Vec<TranslationCacheRow> =
-                        Vec::with_capacity(batch.block_ids.len());
-                    for (id, text) in batch.block_ids.iter().zip(translated.iter_mut()) {
-                        let Some(item) = item_by_id.get(id.as_str()) else {
-                            continue;
-                        };
+            let mut rows: Vec<TranslationCacheRow> = Vec::new();
+            let mut ok_ids: Vec<String> = Vec::new();
+            let mut ok_translations: Vec<String> = Vec::new();
+            let mut fail_ids: Vec<String> = Vec::new();
+            let mut fail_error: Option<String> = None;
+            for (id, result) in batch.block_ids.iter().zip(result.into_iter()) {
+                let Some(item) = item_by_id.get(id.as_str()) else {
+                    continue;
+                };
+                match result {
+                    Ok(text) => {
                         let restored = restore_inline_code(text.trim(), &item.saved_code);
-                        *text = restored.clone();
                         outcome.translations.insert(id.clone(), restored.clone());
                         if item.is_title {
                             outcome.title_translation = Some(restored.clone());
@@ -296,41 +300,52 @@ pub fn run_pipeline_cancellable(
                             item_id: id.clone(),
                             source_hash: text_hash(&item.source_text),
                             source_text: item.source_text.clone(),
-                            translated_text: restored,
+                            translated_text: restored.clone(),
                         });
+                        ok_ids.push(id.clone());
+                        ok_translations.push(restored);
                     }
-                    // 写缓存前再次校验取消：清缓存/切文章/新任务已启动时绝不回写旧结果。
-                    if is_cancelled(cancel) {
-                        cancelled_in_wave = true;
-                        return;
-                    }
-                    if let Err(err) = cache.save_translations(&request.key, &rows) {
-                        on_event(BatchEvent {
-                            block_ids: batch.block_ids.clone(),
-                            translations: translated.clone(),
-                            error: Some(format!("写入缓存失败：{err}")),
-                        });
-                    } else {
-                        on_event(BatchEvent {
-                            block_ids: batch.block_ids.clone(),
-                            translations: translated.clone(),
-                            error: None,
-                        });
+                    Err(err) => {
+                        fail_ids.push(id.clone());
+                        if fail_error.is_none() {
+                            fail_error = Some(err.to_string());
+                        }
                     }
                 }
-                Err(err) => {
-                    outcome
-                        .failed_batches
-                        .push((batch.block_ids.clone(), err.to_string()));
-                    outcome
-                        .failed_block_ids
-                        .extend(batch.block_ids.iter().cloned());
+            }
+            if !rows.is_empty() {
+                // 写缓存前再次校验取消：清缓存/切文章/新任务已启动时绝不回写旧结果。
+                if is_cancelled(cancel) {
+                    cancelled_in_wave = true;
+                    return;
+                }
+                if let Err(err) = cache.save_translations(&request.key, &rows) {
                     on_event(BatchEvent {
-                        block_ids: batch.block_ids.clone(),
-                        translations: Vec::new(),
-                        error: Some(err.to_string()),
+                        block_ids: ok_ids.clone(),
+                        translations: ok_translations.clone(),
+                        error: Some(format!("写入缓存失败：{err}")),
+                    });
+                } else {
+                    on_event(BatchEvent {
+                        block_ids: ok_ids,
+                        translations: ok_translations,
+                        error: None,
                     });
                 }
+            }
+            if !fail_ids.is_empty() {
+                let err = fail_error.unwrap_or_else(|| "翻译失败".to_string());
+                outcome
+                    .failed_batches
+                    .push((fail_ids.clone(), err.clone()));
+                outcome
+                    .failed_block_ids
+                    .extend(fail_ids.iter().cloned());
+                on_event(BatchEvent {
+                    block_ids: fail_ids,
+                    translations: Vec::new(),
+                    error: Some(err),
+                });
             }
         });
         if cancelled_in_wave || is_cancelled(cancel) {
@@ -348,14 +363,14 @@ fn run_wave(
     concurrency: usize,
     provider: &dyn TranslationProvider,
     cancel: Option<&AtomicBool>,
-    mut on_result: impl FnMut(usize, Result<Vec<String>, TranslateError>),
+    mut on_result: impl FnMut(usize, Vec<Result<String, TranslateError>>),
 ) {
     if wave.is_empty() {
         return;
     }
     let workers = concurrency.clamp(1, 8).min(wave.len()).max(1);
     let queue: Mutex<VecDeque<usize>> = Mutex::new((0..wave.len()).collect());
-    let (tx, rx) = std::sync::mpsc::channel::<(usize, Result<Vec<String>, TranslateError>)>();
+    let (tx, rx) = std::sync::mpsc::channel::<(usize, Vec<Result<String, TranslateError>>)>();
     std::thread::scope(|scope| {
         for _ in 0..workers {
             let queue = &queue;
@@ -375,16 +390,26 @@ fn run_wave(
                     break;
                 }
                 let batch = wave[wave_ix];
-                let result = provider.translate_batch(&batch.texts);
-                let _ = tx.send((batch.order, result));
+                let results = provider.translate_batch_split(&batch.texts);
+                let results = if results.len() == batch.texts.len() {
+                    results
+                } else {
+                    let err = TranslateError::Parse(format!(
+                        "译文数量不匹配：期望 {}，实际 {}",
+                        batch.texts.len(),
+                        results.len()
+                    ));
+                    (0..batch.texts.len()).map(|_| Err(err.clone())).collect()
+                };
+                let _ = tx.send((batch.order, results));
             });
         }
         drop(tx);
-        for (order, result) in rx {
+        for (order, results) in rx {
             if is_cancelled(cancel) {
                 continue;
             }
-            on_result(order, result);
+            on_result(order, results);
         }
     });
 }

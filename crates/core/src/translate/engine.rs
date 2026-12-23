@@ -1,6 +1,6 @@
 //! 三档极速翻译引擎的纯 Rust HTTP 实现（ureq，Windows / macOS 行为一致）。
 //!
-//! - 免费极速机翻：微软 Edge 翻译通道优先，失败自动回退 Google 免费通道；
+//! - 免费极速机翻：Google 免费通道优先（当前实测可用），失败自动回退微软 Edge 通道；
 //! - DeepL API：Free / Pro 官方接口；
 //! - AI 大模型：OpenAI 兼容 `/chat/completions`，7 家预设默认非思考极速模型。
 
@@ -42,6 +42,20 @@ impl Default for EngineEndpoints {
     }
 }
 
+/// 免费通道短退避重试：最多重试 3 次（200ms → 500ms → 1s，带轻微抖动）。
+const FREE_RETRY_DELAYS_MS: [u64; 3] = [200, 500, 1000];
+/// 微软鉴权令牌有效期（约 8 分钟内跨批次复用）。
+const MS_TOKEN_TTL: Duration = Duration::from_secs(8 * 60);
+/// 微软鉴权失败负缓存时长：会话内不再重复撞已失效的鉴权地址。
+const MS_AUTH_NEGATIVE_TTL: Duration = Duration::from_secs(8 * 60);
+
+/// 微软免费通道鉴权缓存状态。
+enum MsAuthState {
+    Empty,
+    Token { token: String, fetched_at: Instant },
+    Unavailable { until: Instant, reason: TranslateError },
+}
+
 /// 真实 HTTP 翻译提供方。
 pub struct HttpProvider {
     settings: TranslationSettings,
@@ -50,7 +64,7 @@ pub struct HttpProvider {
     connect_timeout: Duration,
     read_timeout: Duration,
     /// 微软免费通道鉴权令牌缓存（约 8 分钟内跨批次复用，避免每批重复取令牌）。
-    ms_token: Mutex<Option<(String, Instant)>>,
+    ms_token: Mutex<MsAuthState>,
 }
 
 impl HttpProvider {
@@ -71,7 +85,7 @@ impl HttpProvider {
             endpoints,
             connect_timeout: Duration::from_secs(10),
             read_timeout: Duration::from_secs(25),
-            ms_token: Mutex::new(None),
+            ms_token: Mutex::new(MsAuthState::Empty),
         }
     }
 
@@ -97,44 +111,155 @@ impl HttpProvider {
 
     fn translate_free(&self, texts: &[String]) -> Result<Vec<String>, TranslateError> {
         let channel = FreeChannel::from_wire(&self.settings.free_channel);
-        match channel {
+        let result = match channel {
             FreeChannel::Microsoft => self.translate_microsoft(texts),
             FreeChannel::Google => self.translate_google(texts),
-            FreeChannel::Auto => match self.translate_microsoft(texts) {
+            FreeChannel::Auto => match self.translate_google(texts) {
                 Ok(out) => Ok(out),
-                Err(ms_err) => match self.translate_google(texts) {
+                Err(google_err) => match self.translate_microsoft(texts) {
                     Ok(out) => Ok(out),
-                    Err(google_err) => Err(TranslateError::Network(format!(
-                        "微软通道失败（{ms_err}）；Google 通道失败（{google_err}）"
+                    Err(ms_err) => Err(TranslateError::Network(format!(
+                        "Google 通道失败（{google_err}）；微软通道失败（{ms_err}）"
                     ))),
                 },
             },
+        };
+        if let Err(err) = &result {
+            self.log_free_failure(err);
+        }
+        result
+    }
+
+    /// 免费通道逐段翻译（每段独立请求/独立失败，不让整批陪葬）。
+    fn translate_free_split(&self, texts: &[String]) -> Vec<Result<String, TranslateError>> {
+        let channel = FreeChannel::from_wire(&self.settings.free_channel);
+        let results = match channel {
+            FreeChannel::Microsoft => {
+                uniform_split_results(self.translate_microsoft(texts), texts.len())
+            }
+            FreeChannel::Google => self.translate_google_split(texts),
+            FreeChannel::Auto => self.translate_free_auto_split(texts),
+        };
+        let failures: Vec<&TranslateError> =
+            results.iter().filter_map(|result| result.as_ref().err()).collect();
+        if let Some(first) = failures.first() {
+            self.log_free_failure(&TranslateError::Network(format!(
+                "{} 段翻译失败，首个原因：{first}",
+                failures.len()
+            )));
+        }
+        results
+    }
+
+    /// Auto：先按段走 Google；仅对失败段回退微软整批。
+    fn translate_free_auto_split(&self, texts: &[String]) -> Vec<Result<String, TranslateError>> {
+        let mut results = self.translate_google_split(texts);
+        let failed_indices: Vec<usize> = results
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, result)| result.is_err().then_some(ix))
+            .collect();
+        if failed_indices.is_empty() {
+            return results;
+        }
+        let failed_texts: Vec<String> = failed_indices
+            .iter()
+            .map(|&ix| texts[ix].clone())
+            .collect();
+        match self.translate_microsoft(&failed_texts) {
+            Ok(ms_out) if ms_out.len() == failed_texts.len() => {
+                for (slot, translated) in failed_indices.into_iter().zip(ms_out) {
+                    results[slot] = Ok(translated);
+                }
+            }
+            Ok(out) => {
+                let ms_err = TranslateError::Parse(format!(
+                    "微软译文数量不匹配：期望 {}，实际 {}",
+                    failed_texts.len(),
+                    out.len()
+                ));
+                merge_auto_errors(&mut results, &failed_indices, &ms_err);
+            }
+            Err(ms_err) => merge_auto_errors(&mut results, &failed_indices, &ms_err),
+        }
+        results
+    }
+
+    /// 免费通道最终失败时记录一条脱敏错误摘要（绝不输出任何 Key）。
+    fn log_free_failure(&self, summary: &TranslateError) {
+        let raw = format!("免费翻译通道失败：{summary}").replace(['\n', '\r'], " ");
+        let redacted = super::redact_text(&raw, &self.secrets.all_values());
+        eprintln!("[fullfold-translate] {redacted}");
+    }
+
+    /// 免费通道可重试操作：网络/超时/429/5xx 最多 3 次短退避重试，4xx（除 429）不重试。
+    fn free_retry<T>(
+        &self,
+        mut operation: impl FnMut() -> Result<T, TranslateError>,
+    ) -> Result<T, TranslateError> {
+        let mut attempt = 0usize;
+        loop {
+            match operation() {
+                Ok(value) => return Ok(value),
+                Err(err) if err.is_retryable() && attempt < FREE_RETRY_DELAYS_MS.len() => {
+                    let delay_ms = free_retry_delay_ms(attempt);
+                    attempt += 1;
+                    std::thread::sleep(Duration::from_millis(delay_ms));
+                }
+                Err(err) => return Err(err),
+            }
         }
     }
 
     fn microsoft_token(&self) -> Result<String, TranslateError> {
+        let now = Instant::now();
         if let Ok(guard) = self.ms_token.lock() {
-            if let Some((token, fetched_at)) = guard.as_ref() {
-                if !token.is_empty() && fetched_at.elapsed() < Duration::from_secs(8 * 60) {
+            match &*guard {
+                MsAuthState::Token { token, fetched_at }
+                    if !token.is_empty() && fetched_at.elapsed() < MS_TOKEN_TTL =>
+                {
                     return Ok(token.clone());
                 }
+                MsAuthState::Unavailable { until, reason } if *until > now => {
+                    return Err(reason.clone());
+                }
+                _ => {}
             }
         }
-        let agent = self.agent(&self.endpoints.free_ms_auth);
-        let auth_resp = agent
-            .get(&self.endpoints.free_ms_auth)
-            .set("User-Agent", crate::capture::BROWSER_UA)
-            .call()
-            .map_err(map_transport_error)?;
-        let token = read_body(auth_resp)?;
-        let token = token.trim().trim_matches('"').to_string();
-        if token.is_empty() {
-            return Err(TranslateError::Auth("微软翻译令牌为空".to_string()));
+        let fetched = self.free_retry(|| {
+            let agent = self.agent(&self.endpoints.free_ms_auth);
+            let auth_resp = agent
+                .get(&self.endpoints.free_ms_auth)
+                .set("User-Agent", crate::capture::BROWSER_UA)
+                .call()
+                .map_err(map_transport_error)?;
+            let token = read_body(auth_resp)?;
+            let token = token.trim().trim_matches('"').to_string();
+            if token.is_empty() {
+                return Err(TranslateError::Auth("微软翻译令牌为空".to_string()));
+            }
+            Ok(token)
+        });
+        match fetched {
+            Ok(token) => {
+                if let Ok(mut guard) = self.ms_token.lock() {
+                    *guard = MsAuthState::Token {
+                        token: token.clone(),
+                        fetched_at: Instant::now(),
+                    };
+                }
+                Ok(token)
+            }
+            Err(err) => {
+                if let Ok(mut guard) = self.ms_token.lock() {
+                    *guard = MsAuthState::Unavailable {
+                        until: Instant::now() + MS_AUTH_NEGATIVE_TTL,
+                        reason: err.clone(),
+                    };
+                }
+                Err(err)
+            }
         }
-        if let Ok(mut guard) = self.ms_token.lock() {
-            *guard = Some((token.clone(), Instant::now()));
-        }
-        Ok(token)
     }
 
     fn translate_microsoft(&self, texts: &[String]) -> Result<Vec<String>, TranslateError> {
@@ -151,15 +276,17 @@ impl HttpProvider {
         let body = serde_json::to_string(&payload)
             .map_err(|e| TranslateError::Parse(e.to_string()))?;
         let agent = self.agent(&url);
-        let resp = agent
-            .post(&url)
-            .set("User-Agent", crate::capture::BROWSER_UA)
-            .set("Authorization", &format!("Bearer {token}"))
-            .set("Content-Type", "application/json")
-            .send_string(&body)
-            .map_err(map_transport_error)?;
-        let raw = read_body(resp)?;
-        parse_microsoft_response(&raw, texts.len())
+        self.free_retry(|| {
+            let resp = agent
+                .post(&url)
+                .set("User-Agent", crate::capture::BROWSER_UA)
+                .set("Authorization", &format!("Bearer {token}"))
+                .set("Content-Type", "application/json")
+                .send_string(&body)
+                .map_err(map_transport_error)?;
+            let raw = read_body(resp)?;
+            parse_microsoft_response(&raw, texts.len())
+        })
     }
 
     fn translate_google(&self, texts: &[String]) -> Result<Vec<String>, TranslateError> {
@@ -167,23 +294,43 @@ impl HttpProvider {
         let agent = self.agent(&self.endpoints.free_google);
         let mut out = Vec::with_capacity(texts.len());
         for text in texts {
-            let mut serializer = url::form_urlencoded::Serializer::new(String::new());
-            serializer
-                .append_pair("client", "gtx")
-                .append_pair("sl", "auto")
-                .append_pair("tl", tl)
-                .append_pair("dt", "t")
-                .append_pair("q", text);
-            let url = format!("{}?{}", self.endpoints.free_google, serializer.finish());
+            out.push(self.translate_google_one(&agent, tl, text)?);
+        }
+        Ok(out)
+    }
+
+    fn translate_google_split(&self, texts: &[String]) -> Vec<Result<String, TranslateError>> {
+        let tl = google_lang(&self.settings.target_lang_code());
+        let agent = self.agent(&self.endpoints.free_google);
+        texts
+            .iter()
+            .map(|text| self.translate_google_one(&agent, tl, text))
+            .collect()
+    }
+
+    fn translate_google_one(
+        &self,
+        agent: &ureq::Agent,
+        tl: &str,
+        text: &str,
+    ) -> Result<String, TranslateError> {
+        let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+        serializer
+            .append_pair("client", "gtx")
+            .append_pair("sl", "auto")
+            .append_pair("tl", tl)
+            .append_pair("dt", "t")
+            .append_pair("q", text);
+        let url = format!("{}?{}", self.endpoints.free_google, serializer.finish());
+        self.free_retry(|| {
             let resp = agent
                 .get(&url)
                 .set("User-Agent", crate::capture::BROWSER_UA)
                 .call()
                 .map_err(map_transport_error)?;
             let raw = read_body(resp)?;
-            out.push(parse_google_response(&raw)?);
-        }
-        Ok(out)
+            parse_google_response(&raw)
+        })
     }
 
     fn translate_deepl(&self, texts: &[String]) -> Result<Vec<String>, TranslateError> {
@@ -340,6 +487,18 @@ impl TranslationProvider for HttpProvider {
             EngineKind::Ai => self.translate_ai(texts),
         }
     }
+
+    fn translate_batch_split(&self, texts: &[String]) -> Vec<Result<String, TranslateError>> {
+        if texts.is_empty() {
+            return Vec::new();
+        }
+        match self.settings.engine_kind() {
+            EngineKind::Free => self.translate_free_split(texts),
+            EngineKind::Deepl | EngineKind::Ai => {
+                uniform_split_results(self.translate_batch(texts), texts.len())
+            }
+        }
+    }
 }
 
 /// 测试连接：真实发一次最小请求，返回可展示的成功说明。
@@ -373,6 +532,52 @@ pub fn test_connection(
         }
     };
     Ok(format!("连接成功 · {detail} · {sample}"))
+}
+
+/// 免费通道重试延迟（毫秒）：200ms → 500ms → 1s，带 ±20% 抖动避免并发齐步重试。
+fn free_retry_delay_ms(attempt: usize) -> u64 {
+    let base = FREE_RETRY_DELAYS_MS[attempt.min(FREE_RETRY_DELAYS_MS.len() - 1)];
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    let percent = 80 + (nanos % 41) as u64;
+    (base * percent / 100).max(1)
+}
+
+/// 把整批翻译结果展开为逐段结果（成功同上，失败整批同因）。
+fn uniform_split_results(
+    result: Result<Vec<String>, TranslateError>,
+    expected: usize,
+) -> Vec<Result<String, TranslateError>> {
+    match result {
+        Ok(out) if out.len() == expected => out.into_iter().map(Ok).collect(),
+        Ok(out) => {
+            let err = TranslateError::Parse(format!(
+                "译文数量不匹配：期望 {expected}，实际 {}",
+                out.len()
+            ));
+            (0..expected).map(|_| Err(err.clone())).collect()
+        }
+        Err(err) => (0..expected).map(|_| Err(err.clone())).collect(),
+    }
+}
+
+/// Auto 模式下 Google 失败段回退微软也失败时，合并两条通道原因便于诊断。
+fn merge_auto_errors(
+    results: &mut [Result<String, TranslateError>],
+    failed_indices: &[usize],
+    ms_err: &TranslateError,
+) {
+    for &slot in failed_indices {
+        let msg = match &results[slot] {
+            Err(google_err) => {
+                format!("Google 通道失败（{google_err}）；微软通道失败（{ms_err}）")
+            }
+            Ok(_) => continue,
+        };
+        results[slot] = Err(TranslateError::Network(msg));
+    }
 }
 
 fn map_transport_error(error: ureq::Error) -> TranslateError {
