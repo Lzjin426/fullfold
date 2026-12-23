@@ -208,12 +208,20 @@ impl AppView {
         focus_pending: bool,
         adopt_dest: Option<String>,
     ) {
+        let initial_slide = ImagePreviewSlide {
+            path: path.clone(),
+            fallback: fallback.clone(),
+            img_size,
+            adopt_dest: adopt_dest.clone(),
+        };
         let mut st = ImagePreview {
             anchor,
             adopt_dest,
             img_size,
             path,
             fallback,
+            slides: vec![initial_slide],
+            slide_ix: 0,
             viewer: crate::ui::image_viewer::ImageViewerState::new(),
             anim: Tween::new(0.0),
             closing: false,
@@ -268,6 +276,7 @@ impl AppView {
         };
         let known = self.clean_image_dims_for_dest(dest);
         let fallback = preview_fallback_for(&clip.image_overrides, dest);
+        let slides = self.reader_preview_slides(dest);
         self.open_reader_image_preview_state(
             ImagePreviewAnchor::Reader {
                 item_id,
@@ -279,6 +288,88 @@ impl AppView {
             Some(crate::image_adopt::canonical_dest_key(dest)),
             cx,
         );
+        if let Some((slides, ix)) = slides
+            && let Some(st) = &mut self.modal.image_preview
+        {
+            let slide = slides[ix].clone();
+            st.path = slide.path;
+            st.fallback = slide.fallback;
+            st.img_size = slide.img_size;
+            st.adopt_dest = slide.adopt_dest;
+            st.slides = slides;
+            st.slide_ix = ix;
+        }
+    }
+
+    /// 解析同篇正文可切换的图片序列：顺序来自 `article_media_dests`，
+    /// 每项复用点击入口同一套路径/回退/尺寸/入库目标解析，保证切图与点开一致。
+    fn reader_preview_slides(&self, current_dest: &str) -> Option<(Vec<ImagePreviewSlide>, usize)> {
+        let clip = self.clip_reader.as_ref()?;
+        let item = clip.item.as_ref()?;
+        let dests = crate::ui::reader_pane::social::article_media_dests(
+            item,
+            clip.markdown.as_deref().unwrap_or(""),
+        );
+        if dests.len() < 2 {
+            return None;
+        }
+        let resolver = crate::reader_images::ReaderImageResolver::new(
+            clip.dir.clone(),
+            clip.image_overrides.clone(),
+        );
+        let wanted = crate::image_adopt::canonical_dest_key(current_dest);
+        let mut slides = Vec::with_capacity(dests.len());
+        let mut current_ix = None;
+        for dest in &dests {
+            let Some(path) = crate::reader_images::clickable_image_path(&resolver, dest) else {
+                continue;
+            };
+            if crate::image_adopt::canonical_dest_key(dest) == wanted {
+                current_ix = Some(slides.len());
+            }
+            let img_size = self.clean_image_dims_for_dest(dest).or_else(|| {
+                if cfg!(target_family = "wasm") {
+                    None
+                } else {
+                    preview_pixel_size(&path)
+                }
+            });
+            slides.push(ImagePreviewSlide {
+                path,
+                fallback: preview_fallback_for(&clip.image_overrides, dest),
+                img_size,
+                adopt_dest: Some(crate::image_adopt::canonical_dest_key(dest)),
+            });
+        }
+        let ix = current_ix?;
+        (slides.len() > 1).then_some((slides, ix))
+    }
+
+    /// 同篇正文图片灯箱按 ←/→ 循环切换（首尾环绕，与快看 `preview_step` 一致）；
+    /// 单图或关闭淡出期不处理。返回是否发生切换。
+    pub(crate) fn image_preview_step(&mut self, delta: isize, cx: &mut Context<Self>) -> bool {
+        let Some(st) = &mut self.modal.image_preview else {
+            return false;
+        };
+        if st.closing {
+            return false;
+        }
+        let Some(next) = image_preview_step_index(st.slide_ix, st.slides.len(), delta) else {
+            return false;
+        };
+        st.slide_ix = next;
+        let slide = st.slides[next].clone();
+        st.path = slide.path;
+        st.fallback = slide.fallback;
+        st.img_size = slide.img_size;
+        st.adopt_dest = slide.adopt_dest;
+        st.viewer.reset_for_step();
+        #[cfg(feature = "devtools")]
+        {
+            self.dev_dirty = true;
+        }
+        cx.notify();
+        true
     }
 
     /// 旧版文章阅读叠层（`self.reader`）正文插图点击入口。
@@ -385,6 +476,15 @@ impl AppView {
             }))
     }
 
+}
+
+/// 图片灯箱循环切图下标：与快看一致首尾环绕；单图/越界/空序列返回 `None`。
+pub(crate) fn image_preview_step_index(current: usize, len: usize, delta: isize) -> Option<usize> {
+    if len <= 1 || delta == 0 || current >= len {
+        return None;
+    }
+    let step = delta.signum();
+    Some(((current as isize + step).rem_euclid(len as isize)) as usize)
 }
 
 /// 纯净阅读图片灯箱的静态首帧回退路径（来自阅读器预处理映射）。

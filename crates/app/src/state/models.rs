@@ -504,7 +504,16 @@ pub(crate) enum ImagePreviewAnchor {
     ReaderOverlay { item_id: ItemId },
 }
 
-/// 单图灯箱状态（点图打开；缩放/拖动/Esc 关闭；不做上一张/下一张）。
+/// 灯箱可切换的同篇正文图片项（与当前展示字段同源）。
+#[derive(Clone)]
+pub(crate) struct ImagePreviewSlide {
+    pub path: PathBuf,
+    pub fallback: Option<PathBuf>,
+    pub img_size: Option<(f32, f32)>,
+    pub adopt_dest: Option<String>,
+}
+
+/// 正文图片灯箱状态（点图打开；缩放/拖动/Esc 关闭；同篇多图 ←/→ 循环切换）。
 pub(crate) struct ImagePreview {
     /// 打开时所在的宿主；宿主失效后灯箱立即关闭。
     pub anchor: ImagePreviewAnchor,
@@ -515,6 +524,10 @@ pub(crate) struct ImagePreview {
     pub fallback: Option<PathBuf>,
     /// 打开时读出的原始像素宽高；SVG 等解不出尺寸时按适配框等比展示。
     pub img_size: Option<(f32, f32)>,
+    /// 同篇笔记可切换图片序列（按正文呈现顺序；单图仅含当前项）。
+    pub slides: Vec<ImagePreviewSlide>,
+    /// 当前展示在 `slides` 中的下标。
+    pub slide_ix: usize,
     /// 统一图片查看器状态（缩放/平移/拖拽/手势与实测视口）。
     pub viewer: crate::ui::image_viewer::ImageViewerState,
     pub anim: Tween,
