@@ -830,6 +830,7 @@ fn end_to_end_bidirectional_sync_with_local_quiet_if_installed() {
         Some(&lib_dir),
         Some(&lib_dir),
         false,
+        None,
         &mut |_, _, _| {},
     )
     .expect("真实导出应成功");
@@ -1243,6 +1244,7 @@ fn real_quiet_cli_handles_leading_dash_args_and_two_same_name_libraries() {
         Some(&lib_b),
         Some(&lib_b),
         false,
+        None,
         &mut |_, _, _| {},
     )
     .expect("导出到第二个同名库 lib_b 应成功");
@@ -1343,6 +1345,7 @@ fn real_quiet_cli_restore_version_converges_both_sides_end_to_end() {
         Some(&lib_dir),
         Some(&lib_dir),
         false,
+        None,
         &mut |_, _, _| {},
     )
     .expect("导出应成功");

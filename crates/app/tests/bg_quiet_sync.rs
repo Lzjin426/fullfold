@@ -38,6 +38,7 @@ fn run_quiet_import(
         library_root,
         cli_library,
         relink,
+        None,
         &mut |_, _, _| {},
     )
 }
