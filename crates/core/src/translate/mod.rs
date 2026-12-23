@@ -837,6 +837,87 @@ pub struct ArticleBlock {
     pub text: String,
     /// 是否进入翻译请求。
     pub translatable: bool,
+    /// 块首行前导空白（Tab/空格原样）；旧缓存缺省为空。
+    #[serde(default)]
+    pub indent_prefix: String,
+    /// 块首行是列表项时的完整列表现前缀（前导空白 + 列表标记到内容列，如 `1. `、
+    /// `\t- `）；非列表项为空。旧缓存缺省为空。
+    #[serde(default)]
+    pub list_marker: String,
+}
+
+impl ArticleBlock {
+    /// 展示层在此块之后追加译文/失败标记行时应使用的缩进：
+    /// 列表项定位到内容列（等宽空格），其余块沿用首行前导空白，避免第 0 列注释提前关闭列表。
+    pub fn continuation_indent(&self) -> String {
+        if self.list_marker.is_empty() {
+            return self.indent_prefix.clone();
+        }
+        " ".repeat(visual_columns(&self.list_marker))
+    }
+
+    /// 仅译文模式替换原块时保留容器身份的前缀：列表项保留原列表标记，其余沿用首行前导空白。
+    pub fn replacement_prefix(&self) -> String {
+        if self.list_marker.is_empty() {
+            self.indent_prefix.clone()
+        } else {
+            self.list_marker.clone()
+        }
+    }
+}
+
+/// 前导空白（空格/Tab）原样切片。
+fn leading_whitespace(line: &str) -> &str {
+    let trimmed = line.trim_start_matches([' ', '\t']);
+    &line[..line.len() - trimmed.len()]
+}
+
+/// 按 4 列制表位计算显示列宽，用于把等宽前缀换算成等宽空格缩进。
+fn visual_columns(text: &str) -> usize {
+    text.chars().fold(0usize, |col, ch| {
+        if ch == '\t' {
+            (col / 4 + 1) * 4
+        } else {
+            col + 1
+        }
+    })
+}
+
+/// 列表项行首前缀（前导空白 + 列表标记 + 内容列空白）；非列表项返回 `None`。
+/// 沿用 `list_marker` 的列表识别范围，内容列空白按 CommonMark（1-4 列计入，更多只计 1 列）。
+fn list_item_prefix(line: &str) -> Option<String> {
+    let indent = leading_whitespace(line);
+    let trimmed = &line[indent.len()..];
+    let token_len = if trimmed.starts_with("- ") || trimmed.starts_with("* ") || trimmed.starts_with("+ ") {
+        1
+    } else {
+        let digits = trimmed.chars().take_while(|c| c.is_ascii_digit()).count();
+        if digits > 0 && trimmed[digits..].starts_with(". ") {
+            digits + 1
+        } else {
+            return None;
+        }
+    };
+    let after = &trimmed[token_len..];
+    let token_end_col = visual_columns(indent) + visual_columns(&trimmed[..token_len]);
+    let mut ws_bytes = 0usize;
+    let mut ws_cols = 0usize;
+    let mut col = token_end_col;
+    for ch in after.chars().take_while(|c| *c == ' ' || *c == '\t') {
+        let next = if ch == '\t' { (col / 4 + 1) * 4 } else { col + 1 };
+        ws_cols += next - col;
+        col = next;
+        ws_bytes += ch.len_utf8();
+        if ws_cols > 4 {
+            break;
+        }
+    }
+    let spacer = if (1..=4).contains(&ws_cols) {
+        &after[..ws_bytes]
+    } else {
+        " "
+    };
+    Some(format!("{indent}{}{spacer}", &trimmed[..token_len]))
 }
 
 /// 计算正文内容哈希（sha256 hex），缓存键与导出共用。
@@ -1102,19 +1183,28 @@ pub fn extract_blocks(markdown: &str) -> Vec<ArticleBlock> {
     let lines = line_spans(markdown);
     let mut blocks: Vec<ArticleBlock> = Vec::new();
     let mut i = 0usize;
-    let push_block =
-        |blocks: &mut Vec<ArticleBlock>, start: usize, end: usize, kind: BlockKind, text: String, translatable: bool| {
-            let index = blocks.len();
-            blocks.push(ArticleBlock {
-                id: format!("b{index}"),
-                index,
-                start,
-                end,
-                kind,
-                text,
-                translatable,
-            });
-        };
+    let push_block = |blocks: &mut Vec<ArticleBlock>,
+                      start: usize,
+                      end: usize,
+                      kind: BlockKind,
+                      text: String,
+                      translatable: bool,
+                      first_line: &str| {
+        let index = blocks.len();
+        let indent_prefix = leading_whitespace(first_line).to_string();
+        let list_marker = list_item_prefix(first_line).unwrap_or_default();
+        blocks.push(ArticleBlock {
+            id: format!("b{index}"),
+            index,
+            start,
+            end,
+            kind,
+            text,
+            translatable,
+            indent_prefix,
+            list_marker,
+        });
+    };
     while i < lines.len() {
         let (line_start, line_end, raw_line) = lines[i];
         if raw_line.trim().is_empty() {
@@ -1142,6 +1232,7 @@ pub fn extract_blocks(markdown: &str) -> Vec<ArticleBlock> {
                 BlockKind::CodeBlock,
                 String::new(),
                 false,
+                raw_line,
             );
             i = j;
             continue;
@@ -1172,6 +1263,7 @@ pub fn extract_blocks(markdown: &str) -> Vec<ArticleBlock> {
                 BlockKind::Formula,
                 String::new(),
                 false,
+                raw_line,
             );
             i = j;
             continue;
@@ -1192,6 +1284,7 @@ pub fn extract_blocks(markdown: &str) -> Vec<ArticleBlock> {
                 BlockKind::Html,
                 String::new(),
                 false,
+                raw_line,
             );
             i = j;
             continue;
@@ -1241,6 +1334,7 @@ pub fn extract_blocks(markdown: &str) -> Vec<ArticleBlock> {
             kind,
             text,
             translatable,
+            raw_line,
         );
         i = j;
     }
@@ -1672,5 +1766,41 @@ mod tests {
         assert!(out.contains("```\ncode\n```"));
         assert!(!out.contains("不该出现"));
         assert!(out.contains("Second paragraph.\n\n第二段。"));
+    }
+
+    #[test]
+    fn extracts_list_indent_context_and_old_block_json_deserializes() {
+        let md = "1. First item text.\n\n\t### Nested heading\n\tNested paragraph.\n\n- Outer item\n\n\t- Inner item\n\n\t\t### Deep heading\n";
+        let blocks = extract_blocks(md);
+        let first = blocks.iter().find(|b| b.text.contains("First item")).unwrap();
+        assert_eq!(first.indent_prefix, "");
+        assert_eq!(first.list_marker, "1. ");
+        assert_eq!(first.continuation_indent(), "   ");
+        assert_eq!(first.replacement_prefix(), "1. ");
+        let nested_heading = blocks.iter().find(|b| b.text.contains("Nested heading")).unwrap();
+        assert_eq!(nested_heading.indent_prefix, "\t");
+        assert_eq!(nested_heading.list_marker, "");
+        assert_eq!(nested_heading.continuation_indent(), "\t");
+        assert_eq!(nested_heading.replacement_prefix(), "\t");
+        let outer = blocks.iter().find(|b| b.text.contains("Outer item")).unwrap();
+        assert_eq!(outer.list_marker, "- ");
+        let inner = blocks.iter().find(|b| b.text.contains("Inner item")).unwrap();
+        assert_eq!(inner.indent_prefix, "\t");
+        assert_eq!(inner.list_marker, "\t- ");
+        assert_eq!(inner.continuation_indent(), "      ");
+        assert_eq!(inner.replacement_prefix(), "\t- ");
+        let four_spaces = extract_blocks("2. Ordered item.\n\n    Paragraph under item.\n");
+        let sub = four_spaces.iter().find(|b| b.text.contains("Paragraph under")).unwrap();
+        assert_eq!(sub.indent_prefix, "    ");
+        assert_eq!(sub.list_marker, "");
+
+        // 旧缓存/导出没有新字段：serde default 回退为空，不因新增字段反序列化失败。
+        let old_json = r#"{"id":"b0","index":0,"start":0,"end":8,"kind":"paragraph","text":"Hello.","translatable":true}"#;
+        let old: ArticleBlock = serde_json::from_str(old_json).expect("legacy block json");
+        assert!(old.indent_prefix.is_empty() && old.list_marker.is_empty());
+        assert_eq!(old.continuation_indent(), "");
+        assert_eq!(old.replacement_prefix(), "");
+        let roundtrip: ArticleBlock = serde_json::from_str(&serde_json::to_string(&inner).unwrap()).unwrap();
+        assert_eq!(roundtrip, *inner);
     }
 }
