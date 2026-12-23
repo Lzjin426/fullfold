@@ -91,12 +91,20 @@ function cleanDesc(desc: string): string {
     .trim();
 }
 
+/** 小红书页面与笔记时间行都按北京时间（UTC+08:00）展示日期。 */
+const XHS_UTC_OFFSET_MS = 8 * 60 * 60 * 1000;
+
+function xhsDateFromMs(ms: number): string {
+  return new Date(ms + XHS_UTC_OFFSET_MS).toISOString().slice(0, 10);
+}
+
 function dateFromMs(value: unknown): string | null {
   const ms = Number(value);
   if (!Number.isFinite(ms) || ms <= 0) return null;
   const date = new Date(ms);
   if (Number.isNaN(date.getTime())) return null;
-  return date.toISOString().slice(0, 10);
+  // 不能按 UTC 切日期：北京时间 00:00–08:00 发布的笔记会因此早一天。
+  return xhsDateFromMs(ms);
 }
 
 function imageUrlFromStateEntry(raw: unknown): string | null {
@@ -457,7 +465,7 @@ function domFallbackNote(doc: Document, pageUrl: string): XhsNote | null {
   if (dateMatch) {
     publishedAt = `${dateMatch[1]}-${dateMatch[2].padStart(2, '0')}-${dateMatch[3].padStart(2, '0')}`;
   } else if (/今天/.test(dateText)) {
-    publishedAt = new Date().toISOString().slice(0, 10);
+    publishedAt = xhsDateFromMs(Date.now());
   }
   return {
     noteId,
@@ -629,6 +637,9 @@ export const xiaohongshuSiteAdapter: SiteAdapter = {
     // content.md 头部日期必须与 item.published_at / 快照真实发布日期一致，
     // 不允许页面其它区域的日期或抓取当天兜底覆盖已解析的笔记发布日期。
     meta.publishedAt = note.publishedAt;
+    // 小红书笔记没有可信的更新日期：页面/JSON-LD 的 dateModified 常是采集当天或渲染日，
+    // 不写「更新」字段，避免把采集日伪装成编辑日期。
+    meta.modifiedAt = null;
     applyArticleMeta(article, meta, {
       metaPosition: 'prepend',
       includeKeywords: false,

@@ -467,6 +467,67 @@ describe('小红书真页缺陷回归：日期/噪音图/URL 去敏', () => {
     expect(result.article.snapshotHtml ?? '').toContain('11-17');
   });
 
+  it('UTC 跨日仍按笔记本地 +08:00 取发布日，不早一天', async () => {
+    // 2026-09-24 18:24:54 UTC === 2026-09-25 02:24:54 +08:00，页面显示 09-25。
+    const crossing = Date.UTC(2026, 8, 24, 18, 24, 54);
+    document.body.innerHTML = `
+      <div class="note-container">
+        <div class="media-container"><div class="swiper"><div class="swiper-slide" data-swiper-slide-index="0">
+          <img src="https://sns-webpic-qc.xhscdn.com/tz-cover.webp" alt="">
+        </div></div></div>
+        <div class="author-wrapper"><span class="username">阿岚</span></div>
+        <h1 id="detail-title">跨日回归</h1>
+        <div id="detail-desc"><span class="note-text">正文内容</span></div>
+        <div class="bottom-container"><span class="date">09-25</span></div>
+      </div>`;
+    const result = await xiaohongshuSiteAdapter.extractArticle(document, window, URL, {
+      mainWorld: noteState({
+        title: '跨日回归',
+        desc: '正文内容',
+        time: crossing,
+        tagList: [{ name: '跨日' }],
+        imageList: [{ urlDefault: 'https://sns-webpic-qc.xhscdn.com/tz-cover.webp' }],
+      }),
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.article.published_at).toBe('2026-09-25');
+    expect(result.article.markdown).toContain('发布：2026-09-25');
+    expect(result.article.markdown).not.toContain('2026-09-24');
+    expect(result.article.snapshotHtml ?? '').toContain('09-25');
+  });
+
+  it('页面无真实更新日期时，不把采集日/dateModified 写成「更新」字段', async () => {
+    document.head.innerHTML = `<script type="application/ld+json">{"@context":"https://schema.org","@type":"Article","headline":"无更新日期回归","datePublished":"2026-12-23","dateModified":"2026-12-23","publisher":{"@type":"Organization","name":"小红书"}}</script>`;
+    document.body.innerHTML = `
+      <div class="note-container">
+        <div class="media-container"><div class="swiper"><div class="swiper-slide" data-swiper-slide-index="0">
+          <img src="https://sns-webpic-qc.xhscdn.com/update-cover.webp" alt="">
+        </div></div></div>
+        <div class="author-wrapper"><span class="username">阿岚</span></div>
+        <h1 id="detail-title">无更新日期回归</h1>
+        <div id="detail-desc"><span class="note-text">正文内容</span></div>
+      </div>
+      <p>更新：2026-12-23</p>`;
+    const result = await xiaohongshuSiteAdapter.extractArticle(document, window, URL, {
+      mainWorld: noteState({
+        title: '无更新日期回归',
+        desc: '正文内容',
+        time: Date.UTC(2026, 8, 24, 18, 24, 54),
+        tagList: [{ name: '回归' }],
+        imageList: [{ urlDefault: 'https://sns-webpic-qc.xhscdn.com/update-cover.webp' }],
+      }),
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.article.published_at).toBe('2026-09-25');
+    expect(result.article.markdown).toContain('*作者：阿岚 · 机构：小红书 · 发布：2026-09-25*');
+    expect(result.article.markdown).not.toContain('更新');
+    expect(result.article.markdown).not.toContain('2026-12-23');
+    expect(result.article.snapshotHtml ?? '').not.toContain('2026-12-23');
+    document.head.innerHTML = '';
+  });
+
   it('页面日期写「今天」也不覆盖主世界已解析的发布日期', () => {
     document.body.innerHTML = `
       <div class="note-container">
