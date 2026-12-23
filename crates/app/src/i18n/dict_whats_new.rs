@@ -181,7 +181,7 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("修复 macOS 更新与输入异常", "Fixed macOS Update Hang & Input Issues"),
     ("解决更新卡死，看快照后无法打字、候选框错位。", "Fixed update hangs and typing/IME candidate window misplacement after viewing snapshots."),
     ("其他", "Other"),
-    ("优化插件剪藏与商店一键安装，修复快看按钮重叠等小问题。", "Improved extension clipping and in-app store links, plus fixes for QuickLook button overlap and other small issues."),
+    ("优化插件剪藏，修复快看按钮重叠等小问题。", "Improved extension clipping, plus fixes for QuickLook button overlap and other small issues."),
     ("实况照片原位播放", "Live Photos play in place"),
     ("在 Mac iCloud 照片大图点 Live 原位播放。", "Click Live on a photo in Mac iCloud Photos to play it right in place."),
     ("视频放大标注", "Annotate videos in the enlarged view"),

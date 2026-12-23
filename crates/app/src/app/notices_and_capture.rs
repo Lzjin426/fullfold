@@ -20,7 +20,7 @@ impl AppView {
 
     /// 重要异常 / 不可忽略反馈：右上角持久通知卡，绝不自动消失。
     /// 启动提示：仅当任一浏览器插件低于最低兼容版本时弹一枚可关闭轻提示（点击进
-    /// 「设置 → 浏览器插件」）；普通小版本差异交给商店静默更新。同一批只提示一次。
+    /// 「设置 → 浏览器插件」）；普通小版本差异不主动催更。同一批只提示一次。
     pub(crate) fn maybe_show_extension_update_hint(&mut self) {
         // 演示 / 性能基准 / 假后端保持安静，与「新版本亮点」的既有逻辑一致。
         if self.is_fake || self.perf_on || self.showcase_scene.is_some() {
@@ -43,7 +43,7 @@ impl AppView {
             "extension-update",
             crate::i18n::t("浏览器插件需要更新"),
             crate::i18n::tf(
-                "{summary} 低于最低兼容版本 v{min}，请从浏览器扩展商店更新；无法访问商店时可手动下载离线包。",
+                "{summary} 低于最低兼容版本 v{min}，请下载离线包并手动重新加载；打开「设置 → 浏览器插件」查看步骤。",
                 &[("summary", format!("{}", summary)), ("min", min_compatible.to_string())],
             ),
             false,

@@ -1,8 +1,8 @@
 //! 首次建库后的浏览器扩展引导、跳过与设置内重看教程。
 //!
 //! 复用 `Welcome` 悬浮卡片壳、`settings_modal` 视觉原语、真实扩展目录与
-//! `fullfold-bridge` 配对状态；Chrome / Edge 主推应用商店一键安装，离线 zip
-//! 与本地解压加载作为无法访问商店时的手动兜底，不模拟连接。
+//! `fullfold-bridge` 配对状态；按浏览器展示离线 zip 下载与本地解压加载步骤，
+//! 不模拟连接。
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{h_flex, v_flex};
@@ -62,20 +62,6 @@ impl GuideBrowser {
             Self::Edge => Some("edge://extensions"),
             Self::Brave => Some("brave://extensions"),
             Self::Other => None,
-        }
-    }
-
-    fn store_install(self) -> Option<(&'static str, &'static str)> {
-        match self {
-            Self::Chrome => Some((
-                crate::extension_version::CHROME_WEB_STORE_URL,
-                "从 Chrome 应用商店安装",
-            )),
-            Self::Edge => Some((
-                crate::extension_version::EDGE_ADDONS_URL,
-                "从 Edge 应用商店安装",
-            )),
-            _ => None,
         }
     }
 }
@@ -700,34 +686,8 @@ impl AppView {
                 None,
             ));
 
-        let store_block = browser.store_install().map(|(url, label)| {
-            let btn = self
-                .guide_btn(
-                    "extg:store-install",
-                    crate::i18n::t(label),
-                    SettingsButtonKind::Primary,
-                    Some(IconName::ExternalLink),
-                    None,
-                    cx,
-                )
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.bg.send(Job::OpenUrl(url.to_string()));
-                    cx.notify();
-                }));
-            v_flex()
-                .w_full()
-                .gap(px(6.))
-                .child(btn)
-                .child(Self::guide_hint(
-                    s,
-                    crate::i18n::t("安装后会自动完成连接；后续更新由商店静默完成。"),
-                ))
-        });
-
         let hint_text = if browser == GuideBrowser::Other {
             crate::i18n::t("适用于支持加载本地扩展的 Chromium 浏览器（如 Arc）。")
-        } else if browser.store_install().is_some() {
-            crate::i18n::t("无法访问商店时再按下方手动安装；手动安装不会自动更新。")
         } else {
             crate::i18n::t("按下方步骤手动加载已解压扩展，不会自动修改浏览器。")
         };
@@ -758,14 +718,9 @@ impl AppView {
                 })),
             );
 
-        let mut column = v_flex().w_full().gap(px(10.));
-        if let Some(block) = store_block {
-            column = column.child(block).child(Self::guide_hint(
-                s,
-                crate::i18n::t("或按下方方式手动安装"),
-            ));
-        }
-        column
+        v_flex()
+            .w_full()
+            .gap(px(10.))
             .child(steps_box)
             .child(Self::guide_hint(s, hint_text))
             .child(foot)

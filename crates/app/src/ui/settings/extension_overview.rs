@@ -115,7 +115,7 @@ impl AppView {
 
         let version_desc = match bundled {
             Some(v) => crate::i18n::tf(
-                "内置最新 v{v} · 兼容线 v{min}（小版本差异由商店自动更新）",
+                "内置最新 v{v} · 兼容线 v{min}",
                 &[("v", format!("{}", v)), ("min", min_compatible.to_string())],
             ),
             None => crate::i18n::t("未找到随应用分发的插件").to_string(),
@@ -164,7 +164,7 @@ impl AppView {
             .child(muted_note(
                 &s,
                 crate::i18n::t(
-                    "商店安装入口、配对码、浏览器记录与安装教程在「管理」；普通小版本差异由商店自动更新，仅不兼容版本才提醒。",
+                    "配对码、浏览器记录、版本提醒与安装教程已收进「管理」，状态均来自真实探测。",
                 ),
             ))
     }

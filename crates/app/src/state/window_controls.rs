@@ -71,8 +71,6 @@ pub(crate) struct WindowControlsState {
     pub(crate) shortcut_conflict: Option<crate::keymap::PendingConflict>,
     /// 设置 → 快捷键：录制被拒时的原地提示（i18n 键，如全局热键缺少修饰键）。
     pub(crate) shortcut_recording_error: Option<&'static str>,
-    /// 设置 → 浏览器插件：是否展开「无法访问商店？手动安装」次要区。
-    pub(crate) settings_ext_manual_open: bool,
     /// 设置 → 浏览器插件：是否展开「管理」子视图（配对码 / 记录 / 安装）。
     pub(crate) settings_ext_manage: bool,
     /// 设置 → 浏览器插件：等待二次确认断开的浏览器标识。
