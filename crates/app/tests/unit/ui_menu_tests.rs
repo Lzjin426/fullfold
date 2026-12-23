@@ -558,3 +558,101 @@ fn copy_agent_menu_rename_and_decorative_menu_lines_removed() {
     assert!(!crate::i18n::has_key("只复制到 Fullfold 图库，不会改动系统相册"));
     assert!(!crate::i18n::has_key("iCloud 照片 · {name}"));
 }
+
+#[::core::prelude::v1::test]
+fn copy_ai_menu_width_fits_windows_long_shortcut_and_clamps_narrow_viewport() {
+    let label = crate::i18n::t("复制给 Agent");
+    let shortcut = "Ctrl+Shift+C";
+    let content = menu_item_content_width(label, Some(shortcut));
+    let width = copy_ai_menu_width(shortcut, 1280.0);
+    assert!(
+        width > m::WIDTH,
+        "Windows 长快捷键必须放宽菜单，不能停在 204: {width} vs {content}"
+    );
+    assert!(
+        width >= content + m::PANEL_PAD * 2.0 + m::FIT_PAD - 0.01,
+        "菜单宽度必须完整容纳文案 + 快捷键 + 内边距: {width} vs {content}"
+    );
+    assert!(
+        width - m::PANEL_PAD * 2.0 >= content,
+        "面板内行宽必须容纳整行内容，不得省略成「复制给 A...」"
+    );
+    // Mac 短快捷键仍保持 V9 最小宽度 204，不破坏 Quiet 导入树形缩进原型。
+    for short in ["⌘⇧C", "⇧⌘C"] {
+        assert_eq!(
+            copy_ai_menu_width(short, 1280.0),
+            m::WIDTH,
+            "短快捷键 {short} 不应撑宽最小宽度"
+        );
+    }
+    // 窄视口按安全宽夹紧，绝不溢出两侧。
+    for viewport_w in [360.0, 300.0, 200.0, 120.0] {
+        let clamped = copy_ai_menu_width(shortcut, viewport_w);
+        let safe_w = (viewport_w - crate::overlay_pos::SAFE_MARGIN * 2.0).max(1.0);
+        assert!(
+            clamped <= safe_w + 0.01,
+            "窄视口 {viewport_w}: {clamped} > {safe_w}"
+        );
+        assert!(clamped <= m::MAX_WIDTH);
+    }
+}
+
+#[::core::prelude::v1::test]
+fn only_copy_ai_context_menus_use_fitted_width() {
+    use crate::ContextMenuKind;
+    assert!(context_menu_has_copy_ai(&ContextMenuKind::Item("a".into())));
+    assert!(context_menu_has_copy_ai(&ContextMenuKind::DetailMore));
+    assert!(context_menu_has_copy_ai(&ContextMenuKind::Folder {
+        id: "f".into(),
+        name: "文件夹".into(),
+    }));
+    assert!(context_menu_has_copy_ai(&ContextMenuKind::Tag("t".into())));
+    assert!(context_menu_has_copy_ai(&ContextMenuKind::QuietImage {
+        abs: std::path::PathBuf::from("demo-assets/a.webp"),
+        name: "a".into(),
+    }));
+    assert!(context_menu_has_copy_ai(&ContextMenuKind::AppleImage {
+        local_id: "l".into(),
+        name: "a".into(),
+        is_video: false,
+    }));
+    assert!(context_menu_has_copy_ai(&ContextMenuKind::QuietBatch { keys: vec![] }));
+    // 实际 builder 不含 CopyAi 的菜单不应用 fit 宽度。
+    assert!(!context_menu_has_copy_ai(&ContextMenuKind::ItemMore("a".into())));
+    assert!(!context_menu_has_copy_ai(&ContextMenuKind::FolderMore {
+        id: "f".into(),
+        name: "文件夹".into(),
+    }));
+    assert!(!context_menu_has_copy_ai(&ContextMenuKind::TrashNav));
+    let menu_src = include_str!("../../src/ui/overlay/menu.rs");
+    assert!(
+        menu_src.contains("copy_ai_menu_width(") && menu_src.contains("context_menu_has_copy_ai("),
+        "右键菜单渲染必须按 CopyAi 真实内容 fit 宽度"
+    );
+}
+
+#[::core::prelude::v1::test]
+fn long_legacy_label_widens_copy_ai_menu_via_same_fit_rule() {
+    let label = crate::i18n::t("删除本地视频（仅保留封面）");
+    let content = menu_item_content_width(label, None);
+    let mut panel = menu_panel("ctx-test", m::WIDTH);
+    panel.note_content_width(content);
+    panel.fit_content_width(1280.0);
+    assert!(
+        panel.width() > m::WIDTH,
+        "长文案应自然放宽菜单，不改文案: {label}"
+    );
+    assert!(
+        panel.width() >= content + m::PANEL_PAD * 2.0 + m::FIT_PAD - 0.01,
+        "放宽后的面板宽度必须容纳完整长文案"
+    );
+    let mut narrow = menu_panel("ctx-narrow", m::WIDTH);
+    narrow.note_content_width(1000.0);
+    narrow.fit_content_width(220.0);
+    let safe_w = 220.0 - crate::overlay_pos::SAFE_MARGIN * 2.0;
+    assert!(
+        narrow.width() <= safe_w + 0.01,
+        "窄视口必须夹紧到安全宽: {} > {safe_w}",
+        narrow.width()
+    );
+}

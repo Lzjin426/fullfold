@@ -558,6 +558,148 @@ pub fn redact_text(input: &str, secrets: &[String]) -> String {
     // OpenAI / Anthropic / OpenRouter 等 sk- 前缀密钥（避免仓库密钥门禁误报，动态构造前缀）。
     let sk_prefix = ["s", "k", "-"].concat();
     out = redact_prefixed_token(&out, &sk_prefix, 16);
+    // URL query 可能直接携带被翻译正文（如 Google 免费通道 `q=...`）或令牌，日志/错误兜底剥离。
+    out = strip_url_queries(&out);
+    out = strip_bare_query_pairs(&out);
+    out = redact_sensitive_assignments(&out);
+    out
+}
+
+/// 去掉 http(s) URL 的 `?query` / `#fragment` 部分，仅保留 scheme/host/path 便于诊断。
+fn strip_url_queries(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = find_http_url_start(rest) {
+        out.push_str(&rest[..start]);
+        let url = &rest[start..];
+        let end = url_token_end(url);
+        let token = &url[..end];
+        let cut = token.find(['?', '#']).unwrap_or(token.len());
+        out.push_str(&token[..cut]);
+        rest = &url[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn find_http_url_start(text: &str) -> Option<usize> {
+    let lower = text.to_ascii_lowercase();
+    lower
+        .find("https://")
+        .into_iter()
+        .chain(lower.find("http://"))
+        .min()
+}
+
+fn url_token_end(url: &str) -> usize {
+    let mut end = 0usize;
+    while end < url.len() {
+        let ch = url[end..].chars().next().unwrap();
+        if ch.is_whitespace()
+            || matches!(ch, '"' | '\'' | '<' | '>' | ')' | ']' | '}' | ',' | ';')
+        {
+            break;
+        }
+        if ch == ':' {
+            let after = &url[end + ch.len_utf8()..];
+            if after.is_empty() || after.chars().next().is_some_and(char::is_whitespace) {
+                break;
+            }
+        }
+        end += ch.len_utf8();
+    }
+    end
+}
+
+/// 兜底剥离未带 scheme 的 `?a=b&c=d` / `&q=...` 查询串片段。
+fn strip_bare_query_pairs(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(pos) = rest.find(['?', '&']) {
+        out.push_str(&rest[..pos]);
+        let suffix = &rest[pos..];
+        let token_len = suffix
+            .char_indices()
+            .find(|(_, c)| {
+                c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ')' | ']' | '}' | ',' | ';')
+            })
+            .map(|(ix, _)| ix)
+            .unwrap_or(suffix.len());
+        let tail = suffix.get(1..token_len).unwrap_or("");
+        if looks_like_query_pair(tail) {
+            rest = &suffix[token_len..];
+        } else {
+            let ch = suffix.chars().next().unwrap();
+            out.push(ch);
+            rest = &suffix[ch.len_utf8()..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn looks_like_query_pair(token: &str) -> bool {
+    let Some((key, value)) = token.split_once('=') else {
+        return false;
+    };
+    if key.is_empty() || value.is_empty() {
+        return false;
+    }
+    key.chars().all(|c| {
+        c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '%' | '.' | '[' | ']')
+    })
+}
+
+/// 兜底抹掉单独出现的正文/密钥参数赋值（如 `q=...`、`text=...`、`key=...`）。
+fn redact_sensitive_assignments(input: &str) -> String {
+    const KEYS: &[&str] = &[
+        "q",
+        "text",
+        "query",
+        "source_text",
+        "api_key",
+        "apikey",
+        "key",
+        "token",
+        "access_token",
+        "refresh_token",
+        "secret",
+        "password",
+        "pwd",
+    ];
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(eq) = rest.find('=') {
+        let before = &rest[..eq];
+        let key_start = before
+            .rfind(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')))
+            .map(|ix| ix + before[ix..].chars().next().map(char::len_utf8).unwrap_or(1))
+            .unwrap_or(0);
+        let key = &before[key_start..];
+        let boundary_ok = key_start == 0
+            || before[..key_start]
+                .chars()
+                .next_back()
+                .is_some_and(|c| !c.is_ascii_alphanumeric() && c != '_');
+        let after = &rest[eq + 1..];
+        let value_len = after
+            .char_indices()
+            .find(|(_, c)| {
+                c.is_whitespace()
+                    || matches!(c, '"' | '\'' | '<' | '>' | ')' | ']' | '}' | ',' | ';' | '&')
+            })
+            .map(|(ix, _)| ix)
+            .unwrap_or(after.len());
+        if boundary_ok && KEYS.contains(&key) && value_len > 0 {
+            out.push_str(&before[..key_start]);
+            out.push_str(REDACTED);
+            rest = &after[value_len..];
+        } else {
+            out.push_str(&rest[..eq + 1]);
+            rest = after;
+        }
+    }
+    out.push_str(rest);
     out
 }
 
@@ -1462,6 +1604,21 @@ mod tests {
         assert!(!redacted.contains("tok_abcdefgh12345678"));
         assert!(!redacted.contains(fake_deepl));
         assert!(redacted.contains(REDACTED));
+    }
+
+    #[test]
+    fn redaction_strips_url_queries_and_query_like_assignments() {
+        let raw = "GET https://translate.googleapis.com/translate_a/single?client=gtx&q=private-paragraph-xyz: Network Error";
+        let redacted = redact_text(raw, &[]);
+        assert!(!redacted.contains("private-paragraph-xyz"));
+        assert!(!redacted.contains("q="));
+        assert!(!redacted.contains("client=gtx"));
+        assert!(redacted.contains("https://translate.googleapis.com/translate_a/single"));
+        let bare = redact_text("?foo=bar&text=secret-body-text", &[]);
+        assert!(!bare.contains("foo=bar"));
+        assert!(!bare.contains("secret-body-text"));
+        let plain = redact_text("翻译失败：连接超时，请稍后重试", &[]);
+        assert_eq!(plain, "翻译失败：连接超时，请稍后重试");
     }
 
     #[test]

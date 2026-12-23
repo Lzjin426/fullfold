@@ -35,21 +35,92 @@ impl AppView {
         })
     }
 
-    /// 当前预览条目的原始扩展名（供 Loading / Placeholder 阶段判定候选透明格式）。
-    pub(crate) fn preview_source_ext(&self) -> Option<String> {
+    /// 当前预览条目的真实源文件路径（供 Loading / Placeholder 阶段嗅探透明线索，
+    /// 只做路径拼装/存在性检查，不发起后台任务）。
+    pub(crate) fn preview_source_path(&self) -> Option<PathBuf> {
         let ix = self.modal.overlay.as_ref()?.index;
         match self.preview_source() {
-            PreviewSource::Gallery => self.collection.items.get(ix).map(|item| item.ext.clone()),
-            PreviewSource::Quiet => self.quiet.flat.get(ix).map(|image| image.ext()),
+            PreviewSource::Gallery => {
+                let item = self.collection.items.get(ix)?;
+                self.gallery_preview_source_path(item)
+            }
+            PreviewSource::Quiet => {
+                let image = self.quiet.flat.get(ix)?;
+                // Apple 照片源在系统相册内，无本地文件可嗅探（不凭扩展名猜透明）。
+                if image.is_apple_photo() {
+                    return None;
+                }
+                let root = self.quiet.item_root(ix)?;
+                Some(image.abs_path(&root))
+            }
         }
     }
 
-    /// 预览资产是否应垫方案 A 棋盘格：Ready / Underlay 按真实文件头，
-    /// Loading / Placeholder 按条目原始格式候选，从第一帧避免黑底占位。
+    /// 图库条目的本地显示源路径：与 core `display_source` 同序尝试派生 render、
+    /// 原图与封面/首帧；虚拟/示范库不可读时返回 `None`。
+    #[cfg(not(target_family = "wasm"))]
+    fn gallery_preview_source_path(&self, item: &ItemSummary) -> Option<PathBuf> {
+        if self.fake_backend {
+            return None;
+        }
+        let dir = self.library_item_dir(item)?;
+        let files = dir.join("files");
+        if item.kind == ItemKind::Image {
+            let render = files.join("render.png");
+            if render.is_file() {
+                return Some(render);
+            }
+            let ext = item.ext.trim().trim_start_matches('.').to_ascii_lowercase();
+            if !ext.is_empty() {
+                let original = files.join(format!("original.{ext}"));
+                if original.is_file() {
+                    return Some(original);
+                }
+            }
+            let mut first: Option<PathBuf> = None;
+            for entry in std::fs::read_dir(&files).ok()?.flatten() {
+                let path = entry.path();
+                if !path.is_file() {
+                    continue;
+                }
+                let stem = path.file_stem().and_then(|s| s.to_str());
+                if stem == Some("original") {
+                    return Some(path);
+                }
+                if stem != Some("poster") && first.is_none() {
+                    first = Some(path);
+                }
+            }
+            return first;
+        }
+        for rel in [
+            "files/cover.png",
+            "files/cover.jpg",
+            "files/cover.jpeg",
+            "files/cover.webp",
+            "files/poster.jpg",
+            "files/poster.png",
+            "files/poster.webp",
+        ] {
+            let path = dir.join(rel);
+            if path.is_file() {
+                return Some(path);
+            }
+        }
+        None
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn gallery_preview_source_path(&self, _item: &ItemSummary) -> Option<PathBuf> {
+        None
+    }
+
+    /// 预览资产是否应垫方案 A 棋盘格：Ready / Underlay 按显示资源真实文件头，
+    /// Loading / Placeholder 按可读源文件真实文件头（虚拟/不可读路径不猜透明）。
     pub(crate) fn preview_asset_transparent(&self, asset: &PreviewAssetState) -> bool {
-        crate::transparency::preview_asset_has_transparency_with_source_ext(
+        crate::transparency::preview_asset_has_transparency_with_source(
             asset,
-            self.preview_source_ext().as_deref(),
+            self.preview_source_path().as_deref(),
         )
     }
 
@@ -397,10 +468,7 @@ mod fallback_tests {
             other => panic!("仅有 512 时必须首屏 Ready，实际 {other:?}"),
         }
         assert!(
-            crate::transparency::preview_asset_has_transparency_with_source_ext(
-                &ready_512,
-                Some("gif")
-            ),
+            crate::transparency::preview_asset_has_transparency_with_source(&ready_512, None),
             "透明 GIF 仅有 512 首帧缩略图时首屏必须铺棋盘格"
         );
         match animated_thumb_choice(Some(p1024.clone()), Some(p512.clone()), false) {

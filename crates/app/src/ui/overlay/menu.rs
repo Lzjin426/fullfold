@@ -67,9 +67,24 @@ impl AppView {
                 (self.viewport_w, self.viewport_h),
             )
         });
-        let menu_w = inline_plan
-            .as_ref()
-            .map_or(menu_metrics::WIDTH, |plan| plan.width);
+        let has_copy_ai = inline_plan.is_none()
+            && crate::ui::menu::context_menu_has_copy_ai(&cm.kind)
+            && !matches!(
+                &cm.kind,
+                ContextMenuKind::Item(_) if self.navigation.nav == NavSel::Trash
+            )
+            && !matches!(
+                &cm.kind,
+                ContextMenuKind::Folder { name, .. } if is_folder_color_popover_name(name)
+            );
+        let mut menu_w = match &inline_plan {
+            Some(plan) => plan.width,
+            None if has_copy_ai => crate::ui::menu::copy_ai_menu_width(
+                &command_combo_label("item.copy_ai"),
+                self.viewport_w,
+            ),
+            None => menu_metrics::WIDTH,
+        };
         // 先按内容建菜单，再用真实预估高度定位；只有预估高度超过可用高度才限高滚动。
         let mut menu = menu_panel("ctx-menu", menu_w);
         let button = super::toolbar_menu::button_anchor(&cm.kind);
@@ -250,10 +265,15 @@ impl AppView {
                 }));
                 menu.push(ai_item, menu_metrics::ROW_H);
                 let compare_key = "ctx:qg-compare";
+                let compare_label = crate::i18n::t("在独立对照窗中打开");
+                menu.note_content_width(crate::ui::menu::menu_item_content_width(
+                    compare_label,
+                    None,
+                ));
                 let compare_item = menu_item(
                     compare_key,
                     IconName::AppWindow,
-                    crate::i18n::t("在独立对照窗中打开"),
+                    compare_label,
                     None,
                     false,
                     &p,
@@ -618,6 +638,13 @@ impl AppView {
                     );
                 }
             }
+        }
+
+        // 长文案行（如「删除本地视频（仅保留封面）」）按同一 fit 规则自然放宽，
+        // 仅 CopyAi 菜单生效；最小宽度与视口安全宽仍由 `fitted_menu_width` 约束。
+        if has_copy_ai {
+            menu.fit_content_width(self.viewport_w);
+            menu_w = menu.width();
         }
 
         let (placed_x, placed_y, max_h) = if let Some(layout) = inline_layout {

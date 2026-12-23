@@ -185,11 +185,10 @@ impl HttpProvider {
         results
     }
 
-    /// 免费通道最终失败时记录一条脱敏错误摘要（绝不输出任何 Key）。
+    /// 免费通道最终失败时记录一条脱敏错误摘要（绝不输出任何 Key / 正文 query）。
     fn log_free_failure(&self, summary: &TranslateError) {
-        let raw = format!("免费翻译通道失败：{summary}").replace(['\n', '\r'], " ");
-        let redacted = super::redact_text(&raw, &self.secrets.all_values());
-        eprintln!("[fullfold-translate] {redacted}");
+        let line = free_failure_log_line(summary, &self.secrets.all_values());
+        eprintln!("[fullfold-translate] {line}");
     }
 
     /// 免费通道可重试操作：网络/超时/429/5xx 最多 3 次短退避重试，4xx（除 429）不重试。
@@ -580,11 +579,45 @@ fn merge_auto_errors(
     }
 }
 
+/// 免费通道失败日志行（纯函数，便于断言脱敏结果）：单行化 + 统一脱敏（Key / URL query）。
+fn free_failure_log_line(summary: &TranslateError, secrets: &[String]) -> String {
+    let raw = format!("免费翻译通道失败：{summary}").replace(['\n', '\r'], " ");
+    super::redact_text(&raw, secrets)
+}
+
+/// ureq Transport 错误的安全中文类别：不输出 URL（避免 Google `q=` 正文进错误/日志）。
+fn transport_kind_label(kind: ureq::ErrorKind) -> &'static str {
+    use ureq::ErrorKind;
+    match kind {
+        ErrorKind::Dns => "域名解析失败",
+        ErrorKind::ConnectionFailed => "连接失败",
+        ErrorKind::Io => "网络连接中断或超时",
+        ErrorKind::TooManyRedirects => "重定向次数过多",
+        ErrorKind::BadStatus => "响应状态行异常",
+        ErrorKind::BadHeader => "响应头异常",
+        ErrorKind::InvalidUrl => "请求地址无效",
+        ErrorKind::UnknownScheme => "不支持的协议",
+        ErrorKind::InsecureRequestHttpsOnly => "仅允许 HTTPS 请求",
+        ErrorKind::InvalidProxyUrl => "代理地址无效",
+        ErrorKind::ProxyConnect => "代理连接失败",
+        ErrorKind::ProxyUnauthorized => "代理鉴权失败",
+        ErrorKind::HTTP => "HTTP 状态异常",
+    }
+}
+
+/// 仅保留可诊断的简短原因（不经 `Transport::Display`，避免把完整 URL/query 带出）。
+fn sanitize_transport_detail(message: &str) -> String {
+    let single_line = message.replace(['\n', '\r'], " ");
+    let redacted = super::redact_text(single_line.trim(), &[]);
+    redacted.chars().take(160).collect()
+}
+
 fn map_transport_error(error: ureq::Error) -> TranslateError {
     match error {
         ureq::Error::Status(code, response) => {
             let body = read_body(response).unwrap_or_default();
             let snippet: String = body.chars().take(240).collect();
+            let snippet = super::redact_text(&snippet, &[]);
             if code == 401 || code == 403 {
                 TranslateError::Auth(format!("HTTP {code} {snippet}"))
             } else {
@@ -592,7 +625,16 @@ fn map_transport_error(error: ureq::Error) -> TranslateError {
             }
         }
         ureq::Error::Transport(transport) => {
-            TranslateError::Network(transport.to_string())
+            let kind = transport_kind_label(transport.kind());
+            let detail = transport
+                .message()
+                .map(sanitize_transport_detail)
+                .filter(|value| !value.is_empty());
+            let message = match detail {
+                Some(detail) => format!("{kind}（{detail}）"),
+                None => kind.to_string(),
+            };
+            TranslateError::Network(message)
         }
     }
 }
@@ -909,4 +951,136 @@ fn parse_selection_json(content: &str) -> Option<SelectionTranslation> {
         translation,
         terms,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    /// 本地故障服务器：`drop_immediately` 立即断开连接（制造 Transport 错误），
+    /// 否则挂起不回包（制造读超时）。
+    struct FaultServer {
+        url: String,
+        stop: Arc<AtomicBool>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl FaultServer {
+        fn start(drop_immediately: bool) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let addr = listener.local_addr().unwrap();
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_thread = stop.clone();
+            let handle = std::thread::spawn(move || {
+                let mut held: Vec<TcpStream> = Vec::new();
+                while !stop_thread.load(Ordering::Relaxed) {
+                    match listener.accept() {
+                        Ok((stream, _)) => {
+                            if drop_immediately {
+                                drop(stream);
+                            } else {
+                                held.push(stream);
+                            }
+                        }
+                        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(2));
+                        }
+                        Err(_) => break,
+                    }
+                }
+                drop(held);
+            });
+            Self {
+                url: format!("http://{addr}"),
+                stop,
+                handle: Some(handle),
+            }
+        }
+    }
+
+    impl Drop for FaultServer {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    fn fault_endpoints(url: &str) -> EngineEndpoints {
+        EngineEndpoints {
+            free_ms_auth: format!("{url}/ms/auth"),
+            free_ms_translate: format!("{url}/ms/translate"),
+            free_google: format!("{url}/google"),
+            deepl_free: format!("{url}/deepl/free"),
+            deepl_pro: format!("{url}/deepl/pro"),
+        }
+    }
+
+    #[test]
+    fn transport_failure_never_leaks_paragraph_query_in_error_or_log() {
+        const SECRET: &str = "SECRET_PARAGRAPH_ZTX";
+        let secrets = {
+            let mut s = TranslationSecrets::default();
+            s.deepl_key = "deepl-fake-key-for-test".into();
+            s.set_ai_key(AiPreset::DeepSeek, "test-secret-key-value-xyz".into());
+            s
+        };
+        for drop_immediately in [true, false] {
+            let server = FaultServer::start(drop_immediately);
+            let mut settings = TranslationSettings::default();
+            settings.engine = "free".into();
+            settings.free_channel = "google".into();
+            let provider = HttpProvider::with_endpoints(
+                settings,
+                secrets.clone(),
+                fault_endpoints(&server.url),
+            )
+            .with_timeouts(Duration::from_millis(150), Duration::from_millis(200));
+            let err = provider
+                .translate_batch(&[format!("{SECRET} 这是一段需要翻译的正文")])
+                .unwrap_err();
+            let display = err.to_string();
+            assert!(
+                display.contains("网络错误"),
+                "错误仍须可诊断：{display}"
+            );
+            assert!(
+                display.contains("连接") || display.contains("超时"),
+                "错误应保留连接失败/超时语义：{display}"
+            );
+            for leaked in [SECRET, "q=", "client=gtx", "translate_a/single?"] {
+                assert!(
+                    !display.contains(leaked),
+                    "错误消息不得泄漏 {leaked:?}：{display}"
+                );
+            }
+            let log = free_failure_log_line(&err, &secrets.all_values());
+            assert!(log.starts_with("免费翻译通道失败："), "{log}");
+            for leaked in [SECRET, "q=", "client=gtx", "deepl-fake-key-for-test", "test-secret-key-value-xyz"] {
+                assert!(
+                    !log.contains(leaked),
+                    "脱敏日志不得泄漏 {leaked:?}：{log}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn redact_text_strips_url_query_fallback_from_legacy_display() {
+        let raw = "免费翻译通道失败：https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=zh-CN&q=LEGACY_BODY_ZTX: Connection Failed";
+        let redacted = super::super::redact_text(raw, &[]);
+        assert!(!redacted.contains("LEGACY_BODY_ZTX"), "{redacted}");
+        assert!(!redacted.contains("q="), "{redacted}");
+        assert!(!redacted.contains("client=gtx"), "{redacted}");
+        assert!(redacted.contains("translate.googleapis.com/translate_a/single"), "{redacted}");
+        let bare = super::super::redact_text("q=BARE_SECRET_ZTX&tl=zh-CN", &[]);
+        assert!(!bare.contains("BARE_SECRET_ZTX"), "{bare}");
+        assert!(!bare.contains("q="), "{bare}");
+    }
 }

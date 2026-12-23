@@ -54,6 +54,16 @@ pub(crate) fn is_animated_image_file(path: &Path, ext: &str) -> bool {
     !matches!(animation_state_file(path, ext), AnimationState::Static)
 }
 
+/// 虚拟演示素材路径（`demo-assets/…` 伪路径或 http(s) 远程 URL）：
+/// 本地磁盘没有对应文件，不能拿去做文件头嗅探（全仓唯一定义）。
+pub(crate) fn is_demo_asset_path(path: &Path) -> bool {
+    let raw = path.to_string_lossy();
+    raw.starts_with("demo-assets/")
+        || raw.starts_with("demo-assets\\")
+        || raw.starts_with("http://")
+        || raw.starts_with("https://")
+}
+
 /// 读取文件头（最多 [`HEAD_BYTES`]），失败返回 `None`。
 pub(crate) fn read_head(path: &Path) -> Option<Vec<u8>> {
     use std::io::Read;
@@ -142,7 +152,7 @@ pub(crate) fn animation_state_file(path: &Path, ext: &str) -> AnimationState {
         return AnimationState::Static;
     }
     #[cfg(all(not(target_family = "wasm"), test))]
-    if crate::web_demo::is_demo_asset_path(path) {
+    if is_demo_asset_path(path) {
         return AnimationState::Static;
     }
     match read_head(path) {
