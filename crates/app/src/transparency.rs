@@ -63,13 +63,28 @@ pub(crate) fn preview_asset_has_transparency(asset: &PreviewAssetState) -> bool 
     }
 }
 
+/// 预览全阶段透明判定：Ready/Underlay 以真实文件头/显示资源为准；
+/// Loading / Placeholder 尚无实际路径时按条目原始扩展名判定「候选透明」，
+/// 让透明图从打开第一帧就铺方案 A 棋盘格，绝不先露黑 palette 占位底。
+pub(crate) fn preview_asset_has_transparency_with_source_ext(
+    asset: &PreviewAssetState,
+    source_ext: Option<&str>,
+) -> bool {
+    match asset {
+        PreviewAssetState::Loading | PreviewAssetState::Placeholder => source_ext
+            .map(|ext| ext.trim().trim_start_matches('.').to_ascii_lowercase())
+            .is_some_and(|ext| ext_may_be_transparent(&ext)),
+        _ => preview_asset_has_transparency(asset),
+    }
+}
+
 fn extension_lower(path: &Path) -> Option<String> {
     path.extension()
         .and_then(|ext| ext.to_str())
         .map(str::to_ascii_lowercase)
 }
 
-fn ext_may_be_transparent(ext: &str) -> bool {
+pub(crate) fn ext_may_be_transparent(ext: &str) -> bool {
     matches!(
         ext,
         "png" | "apng" | "webp" | "gif" | "svg" | "avif"
@@ -349,6 +364,49 @@ mod tests {
         assert!(!preview_asset_has_transparency(&PreviewAssetState::Loading));
         assert!(!preview_asset_has_transparency(&PreviewAssetState::Placeholder));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn loading_and_placeholder_guess_transparency_from_source_ext() {
+        for ext in ["png", "PNG", ".webp", "gif", "apng", "svg", "avif"] {
+            assert!(
+                preview_asset_has_transparency_with_source_ext(
+                    &PreviewAssetState::Loading,
+                    Some(ext)
+                ),
+                "Loading 阶段 {ext} 应视为候选透明"
+            );
+            assert!(
+                preview_asset_has_transparency_with_source_ext(
+                    &PreviewAssetState::Placeholder,
+                    Some(ext)
+                ),
+                "Placeholder 阶段 {ext} 应视为候选透明"
+            );
+        }
+        for ext in ["jpg", "jpeg", "bmp", "tiff", "webm", ""] {
+            assert!(!preview_asset_has_transparency_with_source_ext(
+                &PreviewAssetState::Loading,
+                Some(ext)
+            ));
+            assert!(!preview_asset_has_transparency_with_source_ext(
+                &PreviewAssetState::Placeholder,
+                Some(ext)
+            ));
+        }
+        assert!(!preview_asset_has_transparency_with_source_ext(
+            &PreviewAssetState::Loading,
+            None
+        ));
+        assert!(!preview_asset_has_transparency_with_source_ext(
+            &PreviewAssetState::Placeholder,
+            None
+        ));
+        // Missing 仍走缺失兜底，不因源格式提示误铺棋盘格。
+        assert!(!preview_asset_has_transparency_with_source_ext(
+            &PreviewAssetState::Missing("gone".into()),
+            Some("png")
+        ));
     }
 }
 

@@ -16,7 +16,11 @@ impl AppView {
             return Some(path);
         }
         if crate::media_sniff::ext_is_always_animated(&ext) {
-            return self.library.thumbs.get(&id, 1024);
+            return self
+                .library
+                .thumbs
+                .get(&id, 1024)
+                .or_else(|| self.library.thumbs.get(&id, 512));
         }
         if crate::media_sniff::ext_needs_sniff(&ext) {
             // 原图未到：WebP/AVIF 先展示缩略图，原图到达后再按文件头定夺。
@@ -29,6 +33,24 @@ impl AppView {
         self.library.orig_cache.get(&id).cloned().or_else(|| {
             self.library.thumbs.get(&id, 512)
         })
+    }
+
+    /// 当前预览条目的原始扩展名（供 Loading / Placeholder 阶段判定候选透明格式）。
+    pub(crate) fn preview_source_ext(&self) -> Option<String> {
+        let ix = self.modal.overlay.as_ref()?.index;
+        match self.preview_source() {
+            PreviewSource::Gallery => self.collection.items.get(ix).map(|item| item.ext.clone()),
+            PreviewSource::Quiet => self.quiet.flat.get(ix).map(|image| image.ext()),
+        }
+    }
+
+    /// 预览资产是否应垫方案 A 棋盘格：Ready / Underlay 按真实文件头，
+    /// Loading / Placeholder 按条目原始格式候选，从第一帧避免黑底占位。
+    pub(crate) fn preview_asset_transparent(&self, asset: &PreviewAssetState) -> bool {
+        crate::transparency::preview_asset_has_transparency_with_source_ext(
+            asset,
+            self.preview_source_ext().as_deref(),
+        )
     }
 
     /// 静态图走原图；动图原件就绪后交有界播放器，未到前先展示静态缩略图。
@@ -133,13 +155,13 @@ impl AppView {
                 return ready_preview_state(path, None, true, &cache);
             }
         }
-        if let Some(path) = self.thumb_for(id, 1024) {
-            return PreviewAssetState::Ready { path, underlay: None };
-        }
-        if self.library.thumbs.failed(id, 1024) {
-            return PreviewAssetState::Missing(crate::i18n::t("动图首帧缩略图生成失败").into());
-        }
-        PreviewAssetState::Loading
+        let thumb_1024 = self.thumb_for(id, 1024);
+        let thumb_512 = if thumb_1024.is_some() {
+            None
+        } else {
+            self.thumb_for(id, 512)
+        };
+        animated_thumb_choice(thumb_1024, thumb_512, self.library.thumbs.failed(id, 1024))
     }
 
     /// Quiet 图片预览资源：静态格式直接用原图，动图与 GPUI 不一定能解码的格式用静态缩略图。
@@ -245,6 +267,24 @@ impl AppView {
 
 }
 
+/// 动图首帧缩略图选择（纯函数）：1024 就绪优先，其次用已就绪 512 兜底，避免长时间 Loading。
+pub(crate) fn animated_thumb_choice(
+    thumb_1024: Option<PathBuf>,
+    thumb_512: Option<PathBuf>,
+    failed_1024: bool,
+) -> PreviewAssetState {
+    if let Some(path) = thumb_1024 {
+        return PreviewAssetState::Ready { path, underlay: None };
+    }
+    if let Some(path) = thumb_512 {
+        return PreviewAssetState::Ready { path, underlay: None };
+    }
+    if failed_1024 {
+        return PreviewAssetState::Missing(crate::i18n::t("动图首帧缩略图生成失败").into());
+    }
+    PreviewAssetState::Loading
+}
+
 /// Apple 照片预览状态映射（纯函数，便于单测）：只有高清预览 Ready 才走 `Ready` 主图；
 /// 加载/离线/失败/取消阶段若已有 512 缩略图，只作为明确 `Underlay` 底垫呈现，
 /// 绝不把低清缩略图冒充高清主图 `Ready.path`。
@@ -286,3 +326,99 @@ pub(crate) fn apple_preview_asset_state(
 #[cfg(test)]
 #[path = "../../tests/unit/apple_preview_asset_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod fallback_tests {
+    #[::core::prelude::v1::test]
+    fn animated_preview_prefers_ready_512_thumb_without_waiting_for_1024() {
+        let src = include_str!("preview_assets.rs");
+        let prod = src.split("\n#[cfg(test)]").next().unwrap();
+        let path_fn = prod
+            .split_once("fn preview_image_path")
+            .expect("preview_image_path")
+            .1
+            .split_once("fn preview_asset_state")
+            .expect("preview_asset_state")
+            .0;
+        let animated_branch = path_fn
+            .split_once("ext_is_always_animated")
+            .expect("always animated branch")
+            .1
+            .split_once("if crate::media_sniff::ext_needs_sniff")
+            .expect("needs sniff branch")
+            .0;
+        assert!(
+            animated_branch.contains("get(&id, 1024)")
+                && animated_branch.contains("get(&id, 512)"),
+            "GIF/APNG 路径必须在 1024 未就绪时回退已就绪 512 缩略图"
+        );
+        let anim_fn = prod
+            .split_once("fn animated_preview_state")
+            .expect("animated_preview_state")
+            .1;
+        let anim_fn = anim_fn
+            .split_once("fn quiet_preview_asset_state")
+            .map(|(head, _)| head)
+            .unwrap_or(anim_fn);
+        assert!(
+            anim_fn.contains("thumb_for(id, 1024)")
+                && anim_fn.contains("thumb_for(id, 512)"),
+            "动图预览 1024 未生成时必须先用就绪 512 缩略图 Ready 兜底"
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn animated_thumb_choice_returns_ready_for_512_without_1024() {
+        use std::path::PathBuf;
+        use image::ImageEncoder;
+        use super::animated_thumb_choice;
+        use crate::PreviewAssetState;
+        let dir = std::env::temp_dir().join(format!(
+            "fullfold-anim-fallback-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p512 = dir.join("anim-512.png");
+        let p1024 = dir.join("anim-1024.png");
+        // 透明动图首帧缩略图为带 alpha 的 PNG（core `thumb::ensure` 对透明图输出 PNG）。
+        let img = image::RgbaImage::from_pixel(4, 4, image::Rgba([0, 0, 0, 0]));
+        let mut bytes = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut bytes)
+            .write_image(img.as_raw(), 4, 4, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        std::fs::write(&p512, bytes).unwrap();
+        let ready_512 = animated_thumb_choice(None, Some(p512.clone()), false);
+        match &ready_512 {
+            PreviewAssetState::Ready { path, underlay } => {
+                assert_eq!(path, &p512);
+                assert!(underlay.is_none(), "动图静态首帧不挂常驻底垫");
+            }
+            other => panic!("仅有 512 时必须首屏 Ready，实际 {other:?}"),
+        }
+        assert!(
+            crate::transparency::preview_asset_has_transparency_with_source_ext(
+                &ready_512,
+                Some("gif")
+            ),
+            "透明 GIF 仅有 512 首帧缩略图时首屏必须铺棋盘格"
+        );
+        match animated_thumb_choice(Some(p1024.clone()), Some(p512.clone()), false) {
+            PreviewAssetState::Ready { path, .. } => assert_eq!(path, p1024),
+            other => panic!("1024 就绪时应优先 1024，实际 {other:?}"),
+        }
+        match animated_thumb_choice(None, Some(p512.clone()), true) {
+            PreviewAssetState::Ready { path, .. } => assert_eq!(path, p512),
+            other => panic!("1024 失败但 512 已就绪时仍应显示 512，实际 {other:?}"),
+        }
+        assert!(matches!(
+            animated_thumb_choice(None, None, true),
+            PreviewAssetState::Missing(_)
+        ));
+        assert!(matches!(
+            animated_thumb_choice(None, None, false),
+            PreviewAssetState::Loading
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

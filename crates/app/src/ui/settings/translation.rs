@@ -440,7 +440,7 @@ impl AppView {
 
         // ---------- 分组 1：默认翻译引擎 ----------
         let mut engine_rows: Vec<Div> = Vec::new();
-        let free_desc = crate::i18n::t("免配置、开箱即用；微软 Edge 与 Google 免费通道自动回退").to_string();
+        let free_desc = crate::i18n::t("免配置、开箱即用；Google 与微软 Edge 免费通道自动回退").to_string();
         let deepl_desc = crate::i18n::t("自带 DeepL API Key，术语与长句更稳定").to_string();
         let ai_desc = crate::i18n::t("OpenAI 兼容接口：DeepSeek / OpenAI / Gemini / 本地 Ollama 等").to_string();
         engine_rows.push(div().child(self.engine_radio_row(
@@ -454,7 +454,7 @@ impl AppView {
         if kind == EngineKind::Free {
             let channel = FreeChannel::from_wire(&settings.free_channel);
             let label = match channel {
-                FreeChannel::Auto => crate::i18n::t("自动（微软优先，失败回退 Google）"),
+                FreeChannel::Auto => crate::i18n::t("自动（Google 优先，失败回退微软）"),
                 FreeChannel::Microsoft => "Microsoft Edge",
                 FreeChannel::Google => "Google",
             };
@@ -464,7 +464,7 @@ impl AppView {
                     (
                         c.as_str().to_string(),
                         match c {
-                            FreeChannel::Auto => crate::i18n::t("自动（微软优先，失败回退 Google）"),
+                            FreeChannel::Auto => crate::i18n::t("自动（Google 优先，失败回退微软）"),
                             FreeChannel::Microsoft => "Microsoft Edge",
                             FreeChannel::Google => "Google",
                         }

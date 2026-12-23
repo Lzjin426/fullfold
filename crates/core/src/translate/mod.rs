@@ -93,7 +93,7 @@ impl EngineKind {
 /// 免费极速机翻通道。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FreeChannel {
-    /// 自动：优先微软 Edge，失败回退 Google。
+    /// 自动：优先 Google 免费通道（当前可用），失败回退微软 Edge。
     #[default]
     Auto,
     /// 仅微软 Edge 翻译通道。
@@ -415,9 +415,15 @@ impl TranslationSettings {
         }
     }
 
-    /// 并发路数（1..=8）。
+    /// 并发路数（1..=8）。免费极速机翻降低并发以减少公共通道 429/5xx 突发；
+    /// AI / DeepL 保留用户配置的并发路数不变。
     pub fn concurrency(&self) -> usize {
-        self.ai_concurrency.clamp(1, 8) as usize
+        let configured = self.ai_concurrency.clamp(1, 8) as usize;
+        if self.engine_kind() == EngineKind::Free {
+            configured.min(FREE_CONCURRENCY_CAP)
+        } else {
+            configured
+        }
     }
 
     /// 诊断导出/日志用的脱敏 JSON（本结构本身不含密钥，仍显式移除可能的键名）。
@@ -1208,6 +1214,9 @@ pub const TITLE_BLOCK_ID: &str = "__title__";
 /// 默认每批段落数（3–5 段一组）。
 pub const DEFAULT_BATCH_SIZE: usize = 4;
 
+/// 免费极速机翻默认并发上限（公共免费通道并发突发易触发 5xx，降到 1–2 路）。
+pub const FREE_CONCURRENCY_CAP: usize = 2;
+
 /// 规划翻译批次：每 3–5 段一组，覆盖视口的批次排在最前，其余按原文顺序随后。
 pub fn plan_batches(
     blocks: &[ArticleBlock],
@@ -1474,6 +1483,23 @@ mod tests {
         }
         assert!(!AiPreset::Ollama.needs_api_key());
         assert!(AiPreset::DeepSeek.needs_api_key());
+    }
+
+    #[test]
+    fn free_engine_concurrency_is_capped_while_ai_keeps_configured_value() {
+        let mut s = TranslationSettings::default();
+        assert_eq!(s.engine_kind(), EngineKind::Free);
+        let free_default = s.concurrency();
+        assert!(
+            (1..=2).contains(&free_default),
+            "免费引擎默认并发必须 ≤2，实际 {free_default}"
+        );
+        s.ai_concurrency = 8;
+        assert!(s.concurrency() <= 2, "免费引擎即使配置 8 也必须钳制到 ≤2");
+        s.engine = "ai".into();
+        assert_eq!(s.concurrency(), 8, "AI 大模型并发配置保持不变");
+        s.engine = "deepl".into();
+        assert_eq!(s.concurrency(), 8, "DeepL 并发配置保持不变");
     }
 
     #[test]
