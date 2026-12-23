@@ -56,3 +56,20 @@ fn deepl_settings_renders_link_via_external_browser_job() {
         "申请链接应紧邻 API Key 行、位于接口类型之前"
     );
 }
+
+#[::core::prelude::v1::test]
+fn translation_field_label_column_width_uses_language_value() {
+    assert_eq!(FIELD_GAP, 8.0);
+    assert_eq!(field_label_width(Lang::ZhCn), 56.0);
+    assert_eq!(field_label_width(Lang::En), 80.0);
+    let src = include_str!("../../src/ui/settings/translation.rs");
+    for needle in [
+        "field_label_width_now()",
+        "field_control_inset()",
+        ".pl(px(field_control_inset()))",
+        "gap(px(FIELD_GAP))",
+    ] {
+        assert!(src.contains(needle), "标签列对齐接线缺失：{needle}");
+    }
+    assert!(!src.contains("FIELD_LABEL_W"), "不得保留写死的中文旧标签列宽");
+}

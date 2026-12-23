@@ -37,9 +37,25 @@ fn radio_dot(p: &Palette, s: &SettingsStyle, active: bool) -> Div {
     })
 }
 
-/// 设置表单左侧标签列宽与标签/控件间距（标签下辅助链接按同列对齐）。
-const FIELD_LABEL_W: f32 = 92.;
-const FIELD_GAP: f32 = 9.;
+/// 设置表单标签列与控件间距（8 属于设计间距档）。
+pub(crate) const FIELD_GAP: f32 = 8.;
+
+/// 设置表单标签列宽：按当前语言最长标签定宽（中文 56 / 英文 80），避免短标签留大片死空白。
+pub(crate) fn field_label_width(lang: crate::i18n::Lang) -> f32 {
+    match lang {
+        crate::i18n::Lang::En => 80.0,
+        _ => 56.0,
+    }
+}
+
+fn field_label_width_now() -> f32 {
+    field_label_width(crate::i18n::lang())
+}
+
+/// 标签列 + 间距，供辅助链接与测试连接行与控件左缘对齐。
+fn field_control_inset() -> f32 {
+    field_label_width_now() + FIELD_GAP
+}
 
 fn field_line(label: &str, s: &SettingsStyle, control: impl IntoElement) -> Div {
     h_flex()
@@ -49,7 +65,7 @@ fn field_line(label: &str, s: &SettingsStyle, control: impl IntoElement) -> Div 
         .py(px(5.))
         .child(
             div()
-                .w(px(FIELD_LABEL_W))
+                .w(px(field_label_width_now()))
                 .flex_shrink_0()
                 .text_size(px(12.))
                 .text_color(s.text2)
@@ -222,7 +238,8 @@ impl AppView {
         let mut row = h_flex()
             .w_full()
             .items_center()
-            .gap(px(9.))
+            .gap(px(FIELD_GAP))
+            .pl(px(field_control_inset()))
             .pt(px(6.))
             .child(
                 small_button(
@@ -549,7 +566,7 @@ impl AppView {
             let (deepl_link_label, deepl_link_url) = deepl_api_key_link();
             let deepl_get_key = h_flex()
                 .w_full()
-                .pl(px(FIELD_LABEL_W + FIELD_GAP))
+                .pl(px(field_control_inset()))
                 .pb(px(2.))
                 .child(
                     div()

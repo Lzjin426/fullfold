@@ -78,7 +78,7 @@ impl AppView {
 
     #[cfg(target_family = "wasm")]
     fn start_migration_scan(&mut self, cx: &mut Context<Self>) {
-        self.show_notice(crate::i18n::t("网页演示版不支持本地迁移与整库导出").to_string());
+        self.show_notice(crate::i18n::t("网页演示版不支持本地导入与整库导出").to_string());
         cx.notify();
     }
 
@@ -124,7 +124,7 @@ impl AppView {
 
     #[cfg(target_family = "wasm")]
     fn start_migration_work(&mut self, cx: &mut Context<Self>) {
-        self.show_notice(crate::i18n::t("网页演示版不支持本地迁移与整库导出").to_string());
+        self.show_notice(crate::i18n::t("网页演示版不支持本地导入与整库导出").to_string());
         cx.notify();
     }
 

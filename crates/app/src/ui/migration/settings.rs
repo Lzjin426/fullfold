@@ -114,11 +114,11 @@ impl AppView {
                 "set:mig:import-folder",
             ),
             MigrationSource::Eagle => (
-                crate::i18n::t("Eagle 一键迁入"),
+                crate::i18n::t("从 Eagle 导入"),
                 crate::i18n::t(
                     "保留文件夹树、标签、备注、来源链接与评分 · 默认跳过回收站 · 原图库只读",
                 ),
-                crate::i18n::t("迁入…"),
+                crate::i18n::t("导入…"),
                 "set:mig:import-eagle",
             ),
         };
@@ -178,7 +178,7 @@ impl AppView {
         let promise = muted_note(
             &s,
             crate::i18n::t(
-                "导出包绝不包含 .fullfold、索引、缓存、暂存或本机令牌；默认剔除本机绝对来源路径。迁移与导出全程只读源目录，不修改原文件。",
+                "导出包绝不包含 .fullfold、索引、缓存、暂存或本机令牌；默认剔除本机绝对来源路径。导入与导出全程只读源目录，不修改原文件。",
             ),
         );
 

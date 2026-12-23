@@ -267,7 +267,7 @@ impl AppView {
                     let row = menu_item(
                         key,
                         IconName::FolderInput,
-                        crate::i18n::t("图库迁移…"),
+                        crate::i18n::t("导入与导出…"),
                         None,
                         false,
                         &p,

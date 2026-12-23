@@ -39,7 +39,7 @@ impl AppView {
         // ---- 顶部标题与关闭 ----
         let close_hover = self.hover_value("mig:close");
         let subtitle = match mode {
-            MigrationMode::Import => crate::i18n::t("多层文件夹与 Eagle 一键迁入"),
+            MigrationMode::Import => crate::i18n::t("从文件夹或 Eagle 导入"),
             MigrationMode::Export => crate::i18n::t("原始文件 + 可读 Markdown，整库带走"),
         };
         let header = h_flex()
@@ -61,7 +61,7 @@ impl AppView {
                             .text_size(px(15.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(style.text)
-                            .child(crate::i18n::t("图库迁移")),
+                            .child(crate::i18n::t("导入与导出")),
                     )
                     .child(
                         div()
@@ -197,7 +197,7 @@ impl AppView {
                     MigrationAction::Again,
                     "mig:again",
                     if mode == MigrationMode::Import {
-                        crate::i18n::t("再迁一次")
+                        crate::i18n::t("再导入一次")
                     } else {
                         crate::i18n::t("再导出一次")
                     },
@@ -227,7 +227,7 @@ impl AppView {
                 ));
                 let primary_label = match (mode, self.migration.source) {
                     (MigrationMode::Import, MigrationSource::Eagle) => {
-                        crate::i18n::t("开始迁入")
+                        crate::i18n::t("开始导入")
                     }
                     (MigrationMode::Import, MigrationSource::Folder) => {
                         crate::i18n::t("开始导入")

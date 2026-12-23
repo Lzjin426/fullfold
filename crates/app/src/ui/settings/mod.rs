@@ -69,7 +69,7 @@ impl SettingsTab {
             SettingsTab::Translation => crate::i18n::t("翻译与 AI"),
             SettingsTab::Extension => crate::i18n::t("浏览器插件"),
             SettingsTab::Storage => crate::i18n::t("存储与数据"),
-            SettingsTab::Migration => crate::i18n::t("图库迁移与导出"),
+            SettingsTab::Migration => crate::i18n::t("导入与导出"),
             SettingsTab::Connections => crate::i18n::t("连接"),
             SettingsTab::Agent => "Agent",
             SettingsTab::Advanced => crate::i18n::t("高级"),
@@ -387,7 +387,7 @@ mod tests {
             SETTINGS_TABS[7..9],
             [SettingsTab::Connections, SettingsTab::Agent]
         );
-        assert_eq!(SettingsTab::Migration.label(), "图库迁移与导出");
+        assert_eq!(SettingsTab::Migration.label(), "导入与导出");
         for (i, tab) in SETTINGS_TABS.iter().enumerate() {
             assert!(!SETTINGS_TABS[..i].contains(tab));
         }

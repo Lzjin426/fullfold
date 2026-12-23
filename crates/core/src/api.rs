@@ -1956,7 +1956,7 @@ pub trait Backend {
         _progress: &mut dyn FnMut(&str),
     ) -> Result<crate::folder_import::EagleScan> {
         Err(CoreError::Unsupported(
-            "当前后端不支持 Eagle 迁入预检".to_string(),
+            "当前后端不支持从 Eagle 导入预检".to_string(),
         ))
     }
 
@@ -1982,7 +1982,7 @@ pub trait Backend {
         _progress: &mut dyn FnMut(crate::folder_import::MigrationProgress),
     ) -> Result<crate::folder_import::MigrationReport> {
         Err(CoreError::Unsupported(
-            "当前后端不支持 Eagle 全量迁入".to_string(),
+            "当前后端不支持从 Eagle 导入".to_string(),
         ))
     }
 
