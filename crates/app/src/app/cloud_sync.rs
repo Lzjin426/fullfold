@@ -1,0 +1,446 @@
+//! 云同步界面接线（M3a）：任务派发、消息应用、定时/防抖/前台触发与代次隔离。
+//!
+#![allow(dead_code)] // 派发/读取入口供 M3b 设置页与 M3c 冲突/历史 UI 消费。
+//!
+//! 这里不画任何设置页或阅读器 UI（M3b/M3c 消费 `cloud_sync` 状态与下列方法）；
+//! 正常同步静默进行，不弹窗；所有联网都在 `bg` 云同步线程。
+
+use crate::bg::cloud_sync_msgs::{CloudSyncJob, CloudSyncMsg};
+use crate::state::cloud_sync::{
+    cloud_now_ms, CloudConnectionConfig, CloudForegroundAction, CloudLibraryTarget, CloudSecret,
+    CloudSyncStatus, CloudSyncTrigger, TestFeedback, LOCAL_CHANGE_DEBOUNCE_MS,
+};
+use crate::*;
+
+impl AppView {
+    fn cloud_sync_target(&self) -> Option<CloudLibraryTarget> {
+        if self.fake_backend {
+            return None;
+        }
+        let lib = self.lib.as_ref()?;
+        Some(CloudLibraryTarget {
+            library_gen: self.cloud_sync.library_gen,
+            root: lib.root.clone(),
+            library_id: lib.id.clone(),
+        })
+    }
+
+    /// 图库打开/切换后启动云同步：重置代次、取消旧定时器并发起本地刷新。
+    pub(crate) fn cloud_sync_start_for_library(&mut self, library_id: String) {
+        self.cloud_sync.reset_for_library(Some(library_id));
+        if let Some(target) = self.cloud_sync_target() {
+            self.cloud_sync.library_gen = target.library_gen;
+            self.bg.send(Job::CloudSync(CloudSyncJob::CloudSyncRefresh { target }));
+        }
+    }
+
+    /// 退出/关窗前停止定时检查（旧计时回调立即失效）。
+    pub(crate) fn cloud_sync_prepare_exit(&mut self) {
+        self.cloud_sync.stop_timers();
+    }
+
+    /// M3b 用：侧栏状态点数据。
+    pub(crate) fn cloud_sidebar_indicator(&self) -> crate::state::cloud_sync::CloudSidebarIndicator {
+        self.cloud_sync.sidebar_indicator()
+    }
+
+    // ---------- M3b/M3c 可调用的派发入口 ----------
+
+    /// 刷新当前库连接/状态/日志/冲突（零网络请求）。
+    pub(crate) fn cloud_sync_refresh(&mut self, cx: &mut Context<Self>) {
+        if let Some(target) = self.cloud_sync_target() {
+            self.bg.send(Job::CloudSync(CloudSyncJob::CloudSyncRefresh { target }));
+            cx.notify();
+        }
+    }
+
+    /// 测试连接（基础地址、密钥、权限；结果写入 `test_feedback`）。
+    pub(crate) fn cloud_sync_test_connection(
+        &mut self,
+        config: CloudConnectionConfig,
+        secret: CloudSecret,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(target) = self.cloud_sync_target() else {
+            return;
+        };
+        let generation = target.library_gen;
+        if !self.cloud_sync.mark_test_started(generation) {
+            return;
+        }
+        self.bg.send(Job::CloudSync(CloudSyncJob::CloudSyncTest {
+            target,
+            config,
+            secret,
+        }));
+        cx.notify();
+    }
+
+    /// 保存连接配置与系统凭据，并立即触发首次/后续同步。
+    pub(crate) fn cloud_sync_save_connection(
+        &mut self,
+        config: CloudConnectionConfig,
+        secret: CloudSecret,
+        sync_videos: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(target) = self.cloud_sync_target() else {
+            return;
+        };
+        let generation = target.library_gen;
+        if !self.cloud_sync.mark_sync_started(generation, true) {
+            return;
+        }
+        self.cloud_sync.test_feedback = None;
+        self.cloud_sync.recompute_status();
+        self.bg.send(Job::CloudSync(CloudSyncJob::CloudSyncSaveConnection {
+            target,
+            config,
+            secret,
+            sync_videos,
+        }));
+        cx.notify();
+    }
+
+    /// 手动立即同步（尊重暂停；重置退避立即尝试）。
+    pub(crate) fn cloud_sync_sync_now(&mut self, cx: &mut Context<Self>) {
+        if !self.cloud_sync.can_manual_sync() {
+            return;
+        }
+        self.cloud_sync_dispatch_sync(cx, true);
+    }
+
+    /// 修改同步开关 / 暂停 / 视频开关（关闭或暂停后零网络请求；切换后按需同步）。
+    pub(crate) fn cloud_sync_set_options(
+        &mut self,
+        enabled: bool,
+        paused: bool,
+        sync_videos: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(target) = self.cloud_sync_target() else {
+            return;
+        };
+        let generation = target.library_gen;
+        let changed = enabled != self.cloud_sync.enabled
+            || paused != self.cloud_sync.paused
+            || sync_videos != self.cloud_sync.sync_videos;
+        let will_sync = changed
+            && enabled
+            && !paused
+            && self.cloud_sync.connection.is_some()
+            && self.cloud_sync.is_current_library(generation);
+        self.cloud_sync.enabled = enabled;
+        self.cloud_sync.paused = paused;
+        self.cloud_sync.sync_videos = sync_videos;
+        if will_sync {
+            let _ = self.cloud_sync.mark_sync_started(generation, true);
+        } else if !enabled || paused {
+            self.cloud_sync.syncing = false;
+        }
+        if !enabled || paused {
+            self.cloud_sync.stop_timers();
+        }
+        self.cloud_sync.recompute_status();
+        self.bg.send(Job::CloudSync(CloudSyncJob::CloudSyncSetOptions {
+            target,
+            enabled,
+            paused,
+            sync_videos,
+        }));
+        cx.notify();
+    }
+
+    /// 断开连接（删除本地连接配置与系统凭据，保留图库与云端数据）。
+    pub(crate) fn cloud_sync_disconnect(&mut self, cx: &mut Context<Self>) {
+        let Some(target) = self.cloud_sync_target() else {
+            return;
+        };
+        self.cloud_sync.stop_timers();
+        self.bg.send(Job::CloudSync(CloudSyncJob::CloudSyncDisconnect { target }));
+        cx.notify();
+    }
+
+    /// 仅刷新待处理冲突列表。
+    pub(crate) fn cloud_sync_request_conflicts(&mut self, cx: &mut Context<Self>) {
+        if let Some(target) = self.cloud_sync_target() {
+            self.bg.send(Job::CloudSync(CloudSyncJob::CloudSyncConflicts { target }));
+            cx.notify();
+        }
+    }
+
+    /// 读取一条冲突详情（记录全文 + 词级差异，M3c 冲突卡用）。
+    pub(crate) fn cloud_sync_request_conflict_detail(
+        &mut self,
+        id: String,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(target) = self.cloud_sync_target() {
+            self.cloud_sync.last_conflict_error = None;
+            self.bg.send(Job::CloudSync(CloudSyncJob::CloudSyncConflictDetail {
+                target,
+                id,
+            }));
+            cx.notify();
+        }
+    }
+
+    /// 解决冲突并触发同步收敛。
+    pub(crate) fn cloud_sync_resolve_conflict(
+        &mut self,
+        id: String,
+        choice: fullfold_core::sync::ConflictChoice,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(target) = self.cloud_sync_target() {
+            self.cloud_sync.last_conflict_error = None;
+            self.bg.send(Job::CloudSync(CloudSyncJob::CloudSyncResolveConflict {
+                target,
+                id,
+                choice,
+            }));
+            cx.notify();
+        }
+    }
+
+    /// 撤销 10 秒内的冲突解决。
+    pub(crate) fn cloud_sync_undo_resolution(&mut self, token: String, cx: &mut Context<Self>) {
+        if let Some(target) = self.cloud_sync_target() {
+            self.bg.send(Job::CloudSync(CloudSyncJob::CloudSyncUndoResolution { target, token }));
+            cx.notify();
+        }
+    }
+
+    /// 读取版本历史（`remote = true` 走远端提交链；`false` 仅本地索引）。
+    pub(crate) fn cloud_sync_request_history(&mut self, remote: bool, cx: &mut Context<Self>) {
+        let Some(target) = self.cloud_sync_target() else {
+            return;
+        };
+        let generation = target.library_gen;
+        if !self.cloud_sync.mark_history_started(generation) {
+            return;
+        }
+        self.bg.send(Job::CloudSync(CloudSyncJob::CloudSyncHistory { target, remote }));
+        cx.notify();
+    }
+
+    /// 恢复到指定历史版本（写新提交，保留旧历史）。
+    pub(crate) fn cloud_sync_restore_version(&mut self, commit: String, cx: &mut Context<Self>) {
+        let Some(target) = self.cloud_sync_target() else {
+            return;
+        };
+        let generation = target.library_gen;
+        if !self.cloud_sync.mark_sync_started(generation, true) {
+            return;
+        }
+        self.bg.send(Job::CloudSync(CloudSyncJob::CloudSyncRestoreVersion { target, commit }));
+        cx.notify();
+    }
+
+    /// 按需下载指定条目的视频原文件。
+    pub(crate) fn cloud_sync_download_video(&mut self, item_id: String, cx: &mut Context<Self>) {
+        if let Some(target) = self.cloud_sync_target() {
+            self.bg.send(Job::CloudSync(CloudSyncJob::CloudSyncDownloadVideo { target, item_id }));
+            cx.notify();
+        }
+    }
+
+    // ---------- 本地改动防抖 ----------
+
+    /// 任何本地图库写入完成后调用：标记待同步并在约 1.5 秒防抖后自动同步一次。
+    pub(crate) fn cloud_sync_note_local_change(&mut self, cx: &mut Context<Self>) {
+        if self.fake_backend || self.lib.is_none() {
+            return;
+        }
+        if !self.cloud_sync.note_local_change() {
+            cx.notify();
+            return;
+        }
+        let generation = self.cloud_sync.local_change_generation;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(LOCAL_CHANGE_DEBOUNCE_MS))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let now = cloud_now_ms();
+                if this.cloud_sync.should_flush_local_change(generation, now) {
+                    this.cloud_sync_dispatch_sync(cx, false);
+                }
+            });
+        })
+        .detach();
+    }
+
+    // ---------- 定时 / 前台触发 ----------
+
+    fn cloud_sync_dispatch_sync(&mut self, cx: &mut Context<Self>, manual: bool) -> bool {
+        let now = cloud_now_ms();
+        let Some(target) = self.cloud_sync_target() else {
+            return false;
+        };
+        let generation = target.library_gen;
+        let allowed = if manual {
+            self.cloud_sync.can_manual_sync()
+        } else {
+            self.cloud_sync.can_auto_request(now)
+        };
+        if !allowed || !self.cloud_sync.mark_sync_started(generation, manual) {
+            return false;
+        }
+        if manual {
+            self.bg.send(Job::CloudSync(CloudSyncJob::CloudSyncSyncNow { target }));
+        } else {
+            self.bg.send(Job::CloudSync(CloudSyncJob::CloudSyncTick {
+                target,
+                foreground: self.cloud_sync.foreground,
+            }));
+        }
+        cx.notify();
+        true
+    }
+
+    /// 重新安排下一次轻量检查；不满足定时条件时停止（不保留常驻轮询）。
+    fn cloud_sync_reschedule_timer(&mut self, cx: &mut Context<Self>) {
+        let now = cloud_now_ms();
+        let generation = self.cloud_sync.timer_generation_bump();
+        let Some(delay_ms) = self.cloud_sync.next_tick_delay_ms(now) else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(delay_ms))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.cloud_sync.timer_generation == generation {
+                    this.cloud_sync_timer_fired(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn cloud_sync_timer_fired(&mut self, cx: &mut Context<Self>) {
+        let now = cloud_now_ms();
+        if self.cloud_sync.tick_due(now) {
+            self.cloud_sync_dispatch_sync(cx, false);
+        }
+        self.cloud_sync_reschedule_timer(cx);
+    }
+
+    /// 窗口回前台/应用激活：触发一次同步；上次为网络错误时清退避立即补同步。
+    pub(crate) fn cloud_sync_on_foreground(&mut self, cx: &mut Context<Self>) {
+        let now = cloud_now_ms();
+        match self.cloud_sync.take_foreground_action(now) {
+            Some(CloudForegroundAction::RetryNow) => {
+                self.cloud_sync_dispatch_sync(cx, true);
+            }
+            Some(CloudForegroundAction::SyncNow) => {
+                self.cloud_sync_dispatch_sync(cx, false);
+            }
+            None => {}
+        }
+        self.cloud_sync_reschedule_timer(cx);
+        cx.notify();
+    }
+
+    /// 窗口失活/最小化：放慢定时检查（后台间隔），不主动发起请求。
+    pub(crate) fn cloud_sync_on_background(&mut self, cx: &mut Context<Self>) {
+        self.cloud_sync.set_foreground(false);
+        self.cloud_sync_reschedule_timer(cx);
+    }
+
+    // ---------- 消息处理 ----------
+
+    pub(crate) fn handle_cloud_sync_message(
+        &mut self,
+        msg: CloudSyncMsg,
+        cx: &mut Context<Self>,
+    ) {
+        match msg {
+            CloudSyncMsg::CloudSyncSnapshot(update) => {
+                let trigger = update.trigger;
+                let first_refresh =
+                    trigger == CloudSyncTrigger::Refresh && !self.cloud_sync.initial_refresh_done;
+                let applied = self.cloud_sync.apply_update(update, cloud_now_ms());
+                if !applied {
+                    return;
+                }
+                if trigger == CloudSyncTrigger::Disconnect {
+                    self.cloud_sync.stop_timers();
+                }
+                if first_refresh
+                    && self.cloud_sync.connected()
+                    && self.cloud_sync.enabled
+                    && !self.cloud_sync.paused
+                    && !self.cloud_sync.syncing
+                {
+                    self.cloud_sync_dispatch_sync(cx, false);
+                }
+                self.cloud_sync_reschedule_timer(cx);
+            }
+            CloudSyncMsg::CloudSyncTestResult {
+                library_gen,
+                result,
+            } => {
+                self.cloud_sync.apply_test_result(library_gen, result);
+            }
+            CloudSyncMsg::CloudSyncConflictDetail {
+                library_gen,
+                result,
+                ..
+            } => {
+                self.cloud_sync.apply_conflict_detail(library_gen, result);
+            }
+            CloudSyncMsg::CloudSyncResolveResult {
+                library_gen,
+                result,
+                ..
+            } => {
+                self.cloud_sync.apply_resolve_result(library_gen, result);
+            }
+            CloudSyncMsg::CloudSyncUndoResult {
+                library_gen,
+                result,
+                ..
+            } => {
+                self.cloud_sync.apply_undo_result(library_gen, result);
+            }
+            CloudSyncMsg::CloudSyncHistory {
+                library_gen,
+                result,
+                ..
+            } => {
+                self.cloud_sync.apply_history(library_gen, result);
+            }
+            CloudSyncMsg::CloudSyncRestoreResult {
+                library_gen,
+                commit,
+                result,
+            } => {
+                self.cloud_sync
+                    .apply_restore_result(library_gen, commit, result);
+            }
+            CloudSyncMsg::CloudSyncVideoDownload {
+                library_gen,
+                item_id,
+                result,
+            } => {
+                self.cloud_sync
+                    .apply_video_download(library_gen, item_id, result);
+            }
+        }
+    }
+
+    /// 供调试/测试读取当前状态名的辅助（不参与渲染）。
+    #[allow(dead_code)]
+    pub(crate) fn cloud_sync_status(&self) -> &CloudSyncStatus {
+        &self.cloud_sync.status
+    }
+
+    /// 供测试构造失败反馈的最小入口。
+    #[allow(dead_code)]
+    pub(crate) fn cloud_sync_set_feedback(&mut self, feedback: Option<TestFeedback>) {
+        self.cloud_sync.test_feedback = feedback;
+    }
+}

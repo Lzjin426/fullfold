@@ -29,6 +29,13 @@ impl AppView {
         self.quiet.apple.cancel_album_request();
     }
 
+    /// 退出前统一停掉后台自动任务（自动补图队列与云同步定时检查）。
+    pub(crate) fn prepare_app_quit(&mut self, _cx: &mut Context<Self>) {
+        self.cancel_apple_auto_requests();
+        #[cfg(not(target_family = "wasm"))]
+        self.cloud_sync_prepare_exit();
+    }
+
     /// 用当前真实 UI 状态构造自动补图流程上下文；只在闭包执行期间借用相关状态。
     fn apple_auto_run<R>(&mut self, f: impl FnOnce(&mut AppleAutoRuntime<'_>) -> R) -> R {
         let root = self.quiet.root.clone().unwrap_or_else(|| PathBuf::from("/"));

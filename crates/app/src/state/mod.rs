@@ -37,6 +37,8 @@ pub(crate) mod video;
 pub(crate) mod video_capture;
 pub(crate) mod storage;
 pub(crate) mod translation;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) mod cloud_sync;
 pub(crate) mod crash;
 pub(crate) mod video_manager;
 pub(crate) mod window_controls;

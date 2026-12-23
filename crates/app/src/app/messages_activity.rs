@@ -246,6 +246,7 @@ impl AppView {
                 self.refresh_stats();
                 self.request_query(false);
                 self.refresh_clip_images_if_active(cx);
+                if accepted > 0 { cloud_note_local_change!(self, cx); }
                 self.auto_download_captured_videos(videos, cx);
             }
             Msg::RecapturePrompt {
@@ -495,6 +496,7 @@ impl AppView {
                         self.defer_query_after_exit();
                     }
                     self.refresh_clip_images_if_active(cx);
+                    cloud_note_local_change!(self, cx);
                 }
                 Err(e) => self.notify_important(
                     "patch-failed",
@@ -525,6 +527,7 @@ impl AppView {
             Msg::OpDone { what, result } => match result {
                 Ok(()) => {
                     self.refresh_stats();
+                    cloud_note_local_change!(self, cx);
                     self.refresh_clip_images_after_op(what, cx);
                     match what {
                         "trash" => {
@@ -695,6 +698,7 @@ impl AppView {
                         }
                         self.refresh_stats();
                         self.request_query(false);
+                        cloud_note_local_change!(self, cx);
                     }
                     Err(e) => {
                         self.notify_important(

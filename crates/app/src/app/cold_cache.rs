@@ -14,9 +14,11 @@ impl AppView {
         self.handle_clipboard_prompt_activation(window, cx);
         if window.is_window_active() {
             self.library.cold_shrink.on_active();
+            self.cloud_sync_on_foreground(cx);
             return;
         }
         // 窗口失活 / 切后台：立刻撤销自动补图队列与在途任务，不偷偷继续联网。
+        self.cloud_sync_on_background(cx);
         self.cancel_apple_auto_requests();
         let Some(generation) = self.library.cold_shrink.on_inactive(Instant::now()) else {
             return;

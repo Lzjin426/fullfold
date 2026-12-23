@@ -33,6 +33,7 @@ impl AppView {
         else {
             return;
         };
+        let changed = !succeeded.is_empty();
         if what == "trash" || pending.kind == crate::state::modal::TrashOpKind::Trash {
             if !succeeded.is_empty() {
                 for id in &succeeded {
@@ -109,6 +110,7 @@ impl AppView {
                 ));
             }
         }
+        if changed { cloud_note_local_change!(self, cx); }
         cx.notify();
     }
 

@@ -196,6 +196,8 @@ impl AppView {
             clip_reader: None,
             annotation_drafts: ui::reader_pane::annotations::drafts::AnnotationDraftStore::default(),
             translation: state::translation::TranslationState::new(),
+            #[cfg(not(target_family = "wasm"))]
+            cloud_sync: state::cloud_sync::CloudSyncState::new(),
             image_adopt_flow: crate::image_adopt::AdoptFlowState::default(),
             rating_flow: crate::app::rating::RatingFlowState::default(),
             clip_images: state::clip_images::ClipImagesState {
@@ -499,8 +501,8 @@ impl AppView {
         }));
         // `on_app_quit` 在 GPUI shutdown 中执行且已不可取消（仅 200ms 预算），只做即时清理；
         // 媒体标注排空与取消/重试统一在进入这里之前由退出协调器与平台终止钩子完成。
-        subs.push(cx.on_app_quit(|this, _cx| {
-            this.cancel_apple_auto_requests();
+        subs.push(cx.on_app_quit(|this, cx| {
+            this.prepare_app_quit(cx);
             this.flush_pending_window_bounds();
             #[cfg(not(target_family = "wasm"))]
             crash_report::end_session(&logging::log_dir());
@@ -795,6 +797,4 @@ impl AppView {
         app.maybe_show_crash_notice(cx);
         app
     }
-
-
 }

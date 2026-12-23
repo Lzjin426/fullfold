@@ -1,0 +1,548 @@
+//! 云同步界面状态模型（`CloudSyncState`）与快照/更新类型。
+
+use std::time::Duration;
+
+use fullfold_core::sync::{ConflictDetail, ConflictRecordDraft, SyncLogEntry, VersionEntry};
+
+use super::config::CloudConnectionConfig;
+use super::status::{
+    derive_status, deterministic_offset, sidebar_indicator, tick_seed, CloudFailure,
+    CloudFailureKind, CloudForegroundAction, CloudSidebarIndicator, CloudStatusInput,
+    CloudSyncOutcomeSummary, CloudSyncStatus, CloudSyncTrigger, CloudSyncUpdate, TestFeedback,
+    BACKGROUND_TICK_MAX_MS, BACKGROUND_TICK_MIN_MS, FOREGROUND_TICK_MAX_MS, FOREGROUND_TICK_MIN_MS,
+    FOREGROUND_TRIGGER_MIN_GAP_MS,
+};
+
+/// 界面侧云同步状态（挂在 `AppView.cloud_sync`，M3b/M3c 直接读取）。
+#[derive(Clone, Debug)]
+pub struct CloudSyncState {
+    /// 当前图库云同步代次（0 表示尚未绑定图库）。
+    pub library_gen: u64,
+    /// 当前图库 ID。
+    pub library_id: Option<String>,
+    /// 当前连接配置（未连接为空）。
+    pub connection: Option<CloudConnectionConfig>,
+    /// 当前展示状态。
+    pub status: CloudSyncStatus,
+    /// 最近一次同步摘要。
+    pub last_sync_summary: Option<String>,
+    /// 最近一次成功同步时间。
+    pub last_sync_ms: Option<i64>,
+    /// 最近同步日志。
+    pub recent_log: Vec<SyncLogEntry>,
+    /// 待处理冲突草稿。
+    pub open_conflicts: Vec<ConflictRecordDraft>,
+    /// 是否同步视频原文件。
+    pub sync_videos: bool,
+    /// 自动同步开关。
+    pub enabled: bool,
+    /// 用户暂停开关。
+    pub paused: bool,
+    /// 任意云同步后台操作是否在飞。
+    pub busy: bool,
+    /// 连接测试反馈。
+    pub test_feedback: Option<TestFeedback>,
+    /// 是否有本地改动尚未同步成功。
+    pub pending_local_change: bool,
+    /// 退避截止时间（Unix 毫秒）。
+    pub backoff_until: Option<i64>,
+    /// 连续退避次数。
+    pub backoff_attempts: u32,
+    /// 最近一次失败（成功清空）。
+    pub last_failure: Option<CloudFailure>,
+    /// 最近一次同步结果摘要。
+    pub last_outcome: Option<CloudSyncOutcomeSummary>,
+    /// 版本历史（M3c 弹窗用）。
+    pub history: Vec<VersionEntry>,
+    /// 版本历史是否加载中。
+    pub history_loading: bool,
+    /// 版本历史加载错误。
+    pub history_error: Option<String>,
+    /// 当前读取到的冲突详情（词级差异，M3c 冲突卡用）。
+    pub conflict_detail: Option<ConflictDetail>,
+    /// 最近一次冲突解决结果（含撤销令牌，M3c 撤销条用）。
+    pub last_conflict_resolution: Option<fullfold_core::sync::ConflictResolution>,
+    /// 最近一次冲突操作（解决/撤销）的错误。
+    pub last_conflict_error: Option<String>,
+    /// 最近一次按需下载视频结果。
+    pub last_video_download: Option<(String, Result<Option<std::path::PathBuf>, String>)>,
+    /// 最近一次恢复历史版本结果（提交哈希 + 摘要/错误）。
+    pub last_restore_result: Option<(String, Result<String, String>)>,
+    /// 同步请求是否在飞（状态机输入）。
+    pub syncing: bool,
+    /// 连接测试是否在飞。
+    pub testing: bool,
+    /// 是否处于前台（决定定时检查间隔）。
+    pub foreground: bool,
+    /// 定时器代次（旧计时回调失效）。
+    pub timer_generation: u64,
+    /// 下一次轻量检查时间（Unix 毫秒）。
+    pub next_tick_at_ms: Option<i64>,
+    /// 本地改动序号（每次记改动递增）。
+    pub local_change_generation: u64,
+    /// 最近一次派发同步时已包含的本地改动序号。
+    pub last_dispatched_change_gen: u64,
+    /// 上次前台触发同步时间（节流）。
+    pub last_foreground_sync_ms: Option<i64>,
+    /// 本次建库后是否已完成首次本地刷新。
+    pub initial_refresh_done: bool,
+    /// 定时错峰轮换序号。
+    pub timer_epoch: u64,
+}
+
+impl Default for CloudSyncState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CloudSyncState {
+    /// 构造未绑定图库的空状态。
+    pub fn new() -> Self {
+        Self {
+            library_gen: 0,
+            library_id: None,
+            connection: None,
+            status: CloudSyncStatus::Disabled,
+            last_sync_summary: None,
+            last_sync_ms: None,
+            recent_log: Vec::new(),
+            open_conflicts: Vec::new(),
+            sync_videos: false,
+            enabled: true,
+            paused: false,
+            busy: false,
+            test_feedback: None,
+            pending_local_change: false,
+            backoff_until: None,
+            backoff_attempts: 0,
+            last_failure: None,
+            last_outcome: None,
+            history: Vec::new(),
+            history_loading: false,
+            history_error: None,
+            conflict_detail: None,
+            last_conflict_resolution: None,
+            last_conflict_error: None,
+            last_video_download: None,
+            last_restore_result: None,
+            syncing: false,
+            testing: false,
+            foreground: true,
+            timer_generation: 0,
+            next_tick_at_ms: None,
+            local_change_generation: 0,
+            last_dispatched_change_gen: 0,
+            last_foreground_sync_ms: None,
+            initial_refresh_done: false,
+            timer_epoch: 0,
+        }
+    }
+
+    /// 换库/打开图库时重置：代次递增，旧回包与旧计时/防抖回调一律失效。
+    pub fn reset_for_library(&mut self, library_id: Option<String>) {
+        let next_gen = self.library_gen.wrapping_add(1).max(1);
+        let foreground = self.foreground;
+        let timer_generation = self.timer_generation.wrapping_add(1).max(1);
+        let local_change_generation = self.local_change_generation.wrapping_add(1).max(1);
+        *self = Self::new();
+        self.library_gen = next_gen;
+        self.library_id = library_id;
+        self.foreground = foreground;
+        self.timer_epoch = next_gen;
+        self.timer_generation = timer_generation;
+        self.local_change_generation = local_change_generation;
+        self.last_dispatched_change_gen = 0;
+        self.recompute_status();
+    }
+
+    /// 回包/任务是否属于当前库代次。
+    pub fn is_current_library(&self, library_gen: u64) -> bool {
+        self.library_gen != 0 && library_gen == self.library_gen
+    }
+
+    /// 是否已保存连接。
+    pub fn connected(&self) -> bool {
+        self.connection.is_some()
+    }
+
+    /// 退避是否尚未到期。
+    pub fn backoff_active(&self, now_ms: i64) -> bool {
+        self.backoff_until.is_some_and(|until| now_ms < until)
+    }
+
+    /// 是否允许自动发起网络同步（已连接、已启用、未暂停、非同步中、无阻塞失败、退避已过）。
+    pub fn can_auto_request(&self, now_ms: i64) -> bool {
+        self.connected()
+            && self.enabled
+            && !self.paused
+            && !self.syncing
+            && self
+                .last_failure
+                .as_ref()
+                .is_none_or(|failure| failure.kind == CloudFailureKind::Transient)
+            && !self.backoff_active(now_ms)
+    }
+
+    /// 是否允许手动立即同步（连接、启用、未暂停、未在同步；手动忽略退避）。
+    pub fn can_manual_sync(&self) -> bool {
+        self.connected() && self.enabled && !self.paused && !self.syncing
+    }
+
+    /// 定时检查是否应继续运行（已连接、启用、未暂停、无阻塞/配置类失败）。
+    pub fn timer_eligible(&self) -> bool {
+        self.connected()
+            && self.enabled
+            && !self.paused
+            && self
+                .last_failure
+                .as_ref()
+                .is_none_or(|failure| failure.kind == CloudFailureKind::Transient)
+    }
+
+    /// 重新计算展示状态与 `busy`。
+    pub fn recompute_status(&mut self) {
+        self.busy = self.syncing || self.testing || self.history_loading;
+        self.status = derive_status(&CloudStatusInput {
+            connected: self.connected(),
+            enabled: self.enabled,
+            paused: self.paused,
+            syncing: self.syncing,
+            open_conflicts: self.open_conflicts.len(),
+            pending_local_change: self.pending_local_change,
+            last_failure: self.last_failure.as_ref(),
+        });
+    }
+
+    /// 应用后台快照；代次不匹配返回 `false` 并忽略。
+    pub fn apply_update(&mut self, update: CloudSyncUpdate, _now_ms: i64) -> bool {
+        let snapshot = update.snapshot;
+        if !self.is_current_library(snapshot.library_gen) {
+            return false;
+        }
+        self.library_id = Some(snapshot.library_id);
+        self.connection = snapshot.connection;
+        self.enabled = snapshot.enabled;
+        self.paused = snapshot.paused;
+        self.sync_videos = snapshot.sync_videos;
+        self.last_sync_ms = snapshot.last_sync_ms;
+        self.last_sync_summary = snapshot.last_sync_summary;
+        self.recent_log = snapshot.recent_log;
+        self.open_conflicts = snapshot.open_conflicts;
+        self.last_failure = snapshot.last_failure;
+        self.backoff_until = snapshot.backoff_until_ms;
+        self.backoff_attempts = snapshot.backoff_attempts;
+        // `syncing` 只由派发入口与同步收尾触发维护，普通刷新快照不覆盖在飞标记。
+        let _ = snapshot.syncing;
+        self.next_tick_at_ms = None;
+        let success_sync = update.outcome.is_some() && self.last_failure.is_none();
+        if let Some(outcome) = update.outcome {
+            self.last_outcome = Some(outcome);
+        }
+        match update.trigger {
+            CloudSyncTrigger::ManualSync
+            | CloudSyncTrigger::AutoSync
+            | CloudSyncTrigger::SaveConnection
+            | CloudSyncTrigger::SetOptions
+            | CloudSyncTrigger::Disconnect
+            | CloudSyncTrigger::ResolveConflict
+            | CloudSyncTrigger::RestoreVersion => {
+                self.syncing = false;
+            }
+            CloudSyncTrigger::Refresh
+            | CloudSyncTrigger::Conflicts
+            | CloudSyncTrigger::UndoResolution => {}
+        }
+        if update.trigger == CloudSyncTrigger::Refresh {
+            self.initial_refresh_done = true;
+        }
+        if success_sync && self.last_dispatched_change_gen == self.local_change_generation {
+            self.pending_local_change = false;
+        }
+        if self.connection.is_none() {
+            self.pending_local_change = false;
+            self.backoff_until = None;
+            self.backoff_attempts = 0;
+        }
+        self.recompute_status();
+        true
+    }
+
+    /// 标记一次同步请求已派发（进入 Syncing；手动重置退避）。
+    pub fn mark_sync_started(&mut self, library_gen: u64, manual: bool) -> bool {
+        if !self.is_current_library(library_gen) {
+            return false;
+        }
+        self.syncing = true;
+        self.last_dispatched_change_gen = self.local_change_generation;
+        if manual {
+            self.backoff_until = None;
+        }
+        self.recompute_status();
+        true
+    }
+
+    /// 标记开始连接测试。
+    pub fn mark_test_started(&mut self, library_gen: u64) -> bool {
+        if !self.is_current_library(library_gen) {
+            return false;
+        }
+        self.testing = true;
+        self.test_feedback = None;
+        self.recompute_status();
+        true
+    }
+
+    /// 应用连接测试结果。
+    pub fn apply_test_result(
+        &mut self,
+        library_gen: u64,
+        result: Result<String, String>,
+    ) -> bool {
+        if !self.is_current_library(library_gen) {
+            return false;
+        }
+        self.testing = false;
+        self.test_feedback = Some(match result {
+            Ok(message) => TestFeedback { ok: true, message },
+            Err(message) => TestFeedback { ok: false, message },
+        });
+        self.recompute_status();
+        true
+    }
+
+    /// 标记开始加载版本历史。
+    pub fn mark_history_started(&mut self, library_gen: u64) -> bool {
+        if !self.is_current_library(library_gen) {
+            return false;
+        }
+        self.history_loading = true;
+        self.history_error = None;
+        self.recompute_status();
+        true
+    }
+
+    /// 应用版本历史结果。
+    pub fn apply_history(
+        &mut self,
+        library_gen: u64,
+        result: Result<Vec<VersionEntry>, String>,
+    ) -> bool {
+        if !self.is_current_library(library_gen) {
+            return false;
+        }
+        self.history_loading = false;
+        match result {
+            Ok(entries) => {
+                self.history = entries;
+                self.history_error = None;
+            }
+            Err(message) => {
+                self.history_error = Some(message);
+            }
+        }
+        self.recompute_status();
+        true
+    }
+
+    /// 应用冲突详情结果（只接受当前库代次）。
+    pub fn apply_conflict_detail(
+        &mut self,
+        library_gen: u64,
+        result: Result<Option<ConflictDetail>, String>,
+    ) -> bool {
+        if !self.is_current_library(library_gen) {
+            return false;
+        }
+        match result {
+            Ok(detail) => {
+                self.conflict_detail = detail;
+                self.last_conflict_error = None;
+            }
+            Err(message) => self.last_conflict_error = Some(message),
+        }
+        true
+    }
+
+    /// 应用冲突解决结果。
+    pub fn apply_resolve_result(
+        &mut self,
+        library_gen: u64,
+        result: Result<fullfold_core::sync::ConflictResolution, String>,
+    ) -> bool {
+        if !self.is_current_library(library_gen) {
+            return false;
+        }
+        match result {
+            Ok(resolution) => {
+                self.last_conflict_resolution = Some(resolution);
+                self.last_conflict_error = None;
+            }
+            Err(message) => {
+                self.last_conflict_error = Some(message);
+            }
+        }
+        true
+    }
+
+    /// 应用撤销冲突解决结果。
+    pub fn apply_undo_result(&mut self, library_gen: u64, result: Result<bool, String>) -> bool {
+        if !self.is_current_library(library_gen) {
+            return false;
+        }
+        match result {
+            Ok(done) => {
+                if done {
+                    self.last_conflict_resolution = None;
+                }
+                self.last_conflict_error = None;
+            }
+            Err(message) => self.last_conflict_error = Some(message),
+        }
+        true
+    }
+
+    /// 应用恢复历史版本结果。
+    pub fn apply_restore_result(
+        &mut self,
+        library_gen: u64,
+        commit: String,
+        result: Result<String, String>,
+    ) -> bool {
+        if !self.is_current_library(library_gen) {
+            return false;
+        }
+        self.last_restore_result = Some((commit, result));
+        true
+    }
+
+    /// 应用按需下载视频结果。
+    pub fn apply_video_download(
+        &mut self,
+        library_gen: u64,
+        item_id: String,
+        result: Result<Option<std::path::PathBuf>, String>,
+    ) -> bool {
+        if !self.is_current_library(library_gen) {
+            return false;
+        }
+        self.last_video_download = Some((item_id, result));
+        true
+    }
+
+    /// 记录一次本地数据变更：更新待同步标记；返回是否应立即安排防抖同步。
+    pub fn note_local_change(&mut self) -> bool {
+        if !self.connected() || !self.enabled {
+            return false;
+        }
+        self.pending_local_change = true;
+        self.local_change_generation = self.local_change_generation.wrapping_add(1).max(1);
+        self.next_tick_at_ms = None;
+        self.recompute_status();
+        !self.paused
+    }
+
+    /// 防抖到期：本次改动仍是最新、仍待同步且允许自动请求时才放行。
+    pub fn should_flush_local_change(&self, generation: u64, now_ms: i64) -> bool {
+        generation == self.local_change_generation
+            && self.pending_local_change
+            && self.can_auto_request(now_ms)
+    }
+
+    /// 更新前台状态并在变化时重置定时计划。
+    pub fn set_foreground(&mut self, foreground: bool) {
+        if self.foreground != foreground {
+            self.foreground = foreground;
+            self.next_tick_at_ms = None;
+        }
+    }
+
+    /// 回前台/应用激活：返回应立即执行的动作；网络类失败会清退避并立即补同步。
+    pub fn take_foreground_action(&mut self, now_ms: i64) -> Option<CloudForegroundAction> {
+        self.set_foreground(true);
+        if !self.connected() || !self.enabled || self.paused || self.syncing {
+            return None;
+        }
+        if self
+            .last_failure
+            .as_ref()
+            .is_some_and(|failure| failure.kind == CloudFailureKind::Transient)
+        {
+            self.backoff_until = None;
+            self.last_foreground_sync_ms = Some(now_ms);
+            return Some(CloudForegroundAction::RetryNow);
+        }
+        if self.last_failure.is_some() {
+            return None;
+        }
+        let gap_ok = self
+            .last_foreground_sync_ms
+            .is_none_or(|last| now_ms.saturating_sub(last) >= FOREGROUND_TRIGGER_MIN_GAP_MS);
+        if gap_ok && !self.backoff_active(now_ms) {
+            self.last_foreground_sync_ms = Some(now_ms);
+            Some(CloudForegroundAction::SyncNow)
+        } else {
+            None
+        }
+    }
+
+    /// 定时轻量检查：返回下一次等待时长；不满足条件返回 `None`（停止定时）。
+    pub fn next_tick_delay_ms(&mut self, now_ms: i64) -> Option<u64> {
+        if !self.timer_eligible() {
+            self.next_tick_at_ms = None;
+            return None;
+        }
+        let due = match self.next_tick_at_ms {
+            Some(due) => due,
+            None => {
+                let seed = tick_seed(self.library_id.as_deref().unwrap_or(""), self.timer_epoch);
+                let interval = if self.foreground {
+                    deterministic_offset(seed, FOREGROUND_TICK_MIN_MS, FOREGROUND_TICK_MAX_MS)
+                } else {
+                    deterministic_offset(seed, BACKGROUND_TICK_MIN_MS, BACKGROUND_TICK_MAX_MS)
+                };
+                let due = now_ms.saturating_add(interval as i64);
+                self.next_tick_at_ms = Some(due);
+                due
+            }
+        };
+        Some((due - now_ms).max(1_000) as u64)
+    }
+
+    /// 定时器触发：到期且允许自动同步返回 `true` 并清空计划。
+    pub fn tick_due(&mut self, now_ms: i64) -> bool {
+        let Some(due) = self.next_tick_at_ms else {
+            return false;
+        };
+        if now_ms < due {
+            return false;
+        }
+        self.next_tick_at_ms = None;
+        self.can_auto_request(now_ms)
+    }
+
+    /// 定时器到期但不发送网络请求时，仍推进下一次检查时间。
+    pub fn timer_generation_bump(&mut self) -> u64 {
+        self.timer_generation = self.timer_generation.wrapping_add(1).max(1);
+        self.timer_generation
+    }
+
+    /// 退出/关闭时停止定时检查（使旧回调失效）。
+    pub fn stop_timers(&mut self) {
+        self.timer_generation = self.timer_generation.wrapping_add(1).max(1);
+        self.next_tick_at_ms = None;
+    }
+
+    /// M3b 用：当前状态的侧栏状态点数据。
+    pub fn sidebar_indicator(&self) -> CloudSidebarIndicator {
+        sidebar_indicator(&self.status)
+    }
+
+    /// 供测试/界面读取的退避剩余时长。
+    pub fn backoff_remaining(&self, now_ms: i64) -> Option<Duration> {
+        self.backoff_until
+            .map(|until| until.saturating_sub(now_ms))
+            .filter(|ms| *ms > 0)
+            .map(|ms| Duration::from_millis(ms as u64))
+    }
+}
