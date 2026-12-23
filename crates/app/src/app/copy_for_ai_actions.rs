@@ -1,4 +1,4 @@
-//! 一键「复制给 AI」动作：从图库 / 剪藏阅读器 / 文件夹 / 标签 / 外部只读图库
+//! 一键「复制给 Agent」动作：从图库 / 剪藏阅读器 / 文件夹 / 标签 / 外部只读图库
 //! 生成引用文本、写入剪贴板并弹出底部轻 Toast。
 
 use crate::copy_for_ai::{
@@ -34,31 +34,31 @@ impl AppView {
         cx.notify();
     }
 
-    fn copy_ai_notice_for_internal(summary: CopyAiSummary, primary: Option<&AiItemRef>) -> String {
+    pub(crate) fn copy_ai_notice_for_internal(summary: CopyAiSummary, primary: Option<&AiItemRef>) -> String {
         let total = summary.images + summary.clips + summary.readonly;
         if summary.readonly == total && total > 0 {
             return crate::i18n::tf(
-                "已复制 {} 项只读图片引用给 AI",
+                "已复制 {} 项只读图片引用给 Agent",
                 &[("0", total.to_string())],
             );
         }
         if summary.images == total && total > 0 {
             return crate::i18n::tf(
-                "已复制 {} 项图片引用给 AI",
+                "已复制 {} 项图片引用给 Agent",
                 &[("0", total.to_string())],
             );
         }
         if summary.clips == total && total > 0 {
             if total == 1 {
-                return crate::i18n::t("已复制剪藏引用给 AI").to_string();
+                return crate::i18n::t("已复制剪藏引用给 Agent").to_string();
             }
             return crate::i18n::tf(
-                "已复制 {} 项剪藏引用给 AI",
+                "已复制 {} 项剪藏引用给 Agent",
                 &[("0", total.to_string())],
             );
         }
         let _ = primary;
-        crate::i18n::tf("已复制 {} 项引用给 AI", &[("0", total.to_string())])
+        crate::i18n::tf("已复制 {} 项引用给 Agent", &[("0", total.to_string())])
     }
 
     /// 快捷键命令 `item.copy_ai` 的分发入口。
@@ -172,7 +172,7 @@ impl AppView {
         let name = folder.map(|folder| folder.name.clone()).unwrap_or_else(|| name.to_string());
         let text = fullfold_core::ai_ref::folder_reference(&library, id, &name, count);
         let notice = crate::i18n::tf(
-            "已复制文件夹「{name}」引用给 AI",
+            "已复制文件夹「{name}」引用给 Agent",
             &[("name", name)],
         );
         self.copy_ai_text(text, notice, cx);
@@ -198,7 +198,7 @@ impl AppView {
             })
             .unwrap_or(0);
         let text = format_tag(&library, name, count);
-        let notice = crate::i18n::tf("已复制标签「{name}」引用给 AI", &[("name", name.to_string())]);
+        let notice = crate::i18n::tf("已复制标签「{name}」引用给 Agent", &[("name", name.to_string())]);
         self.copy_ai_text(text, notice, cx);
     }
 
@@ -215,7 +215,7 @@ impl AppView {
             .unwrap_or((fullfold_core::config::settings::ExternalRepoKind::Folder, None));
         let image = read_only_ref_from_path(kind, repo_name.as_deref(), name, Some(path));
         let text = format_read_only(&image);
-        let notice = crate::i18n::t("已复制只读图片引用给 AI").to_string();
+        let notice = crate::i18n::t("已复制只读图片引用给 Agent").to_string();
         self.copy_ai_text(text, notice, cx);
     }
 
@@ -229,7 +229,7 @@ impl AppView {
         let repo_name = self.active_quiet_repo().map(|repo| repo.name.clone());
         let image = apple_readonly_ref(repo_name.as_deref(), name, local_id);
         let text = format_read_only(&image);
-        let notice = crate::i18n::t("已复制只读图片引用给 AI").to_string();
+        let notice = crate::i18n::t("已复制只读图片引用给 Agent").to_string();
         self.copy_ai_text(text, notice, cx);
     }
 
@@ -331,7 +331,7 @@ impl AppView {
                 let text = format_read_only(&image);
                 self.copy_ai_text(
                     text,
-                    crate::i18n::t("已复制只读图片引用给 AI").to_string(),
+                    crate::i18n::t("已复制只读图片引用给 Agent").to_string(),
                     cx,
                 );
             }

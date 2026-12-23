@@ -4,7 +4,7 @@ use super::*;
 use crate::ContextMenu;
 
 impl AppView {
-    /// 文件夹右键菜单（V9 文件夹稿）：顶部色板 → 重命名 / 新建文件夹 / 移至根目录 → 危险删除。
+    /// 文件夹右键菜单（V9 文件夹稿）：顶部色板 → 更改图标 / 重命名 / 新建文件夹 / 移至根目录 → 危险删除。
     pub(super) fn build_folder_context_menu(
         &mut self,
         panel: &mut MenuPanel,
@@ -33,7 +33,7 @@ impl AppView {
                         let item = menu_item(
                             key,
                             IconName::Sparkles,
-                            crate::i18n::t("复制给 AI"),
+                            crate::i18n::t("复制给 Agent"),
                             Some(shortcut.as_str()),
                             false,
                             &p,
@@ -44,6 +44,33 @@ impl AppView {
                             this.close_context_menu();
                             this.copy_ai_folder(&id_copy, &name_copy, cx);
                         }));
+                        panel.push(item, menu_metrics::ROW_H);
+                    }
+                    MenuEntry::ChangeIcon => {
+                        let id_icon = id.clone();
+                        let key = "ctx:f:icon";
+                        let item = menu_item(
+                            key,
+                            IconName::Palette,
+                            crate::i18n::t("更改图标…"),
+                            None,
+                            false,
+                            &p,
+                            self.hover_value(key),
+                            cx,
+                        )
+                        .on_click(cx.listener(
+                            move |this, _: &ClickEvent, window, cx| {
+                                this.close_context_menu();
+                                this.open_icon_picker(
+                                    crate::state::icon_picker::IconPickerTarget::Folder(
+                                        id_icon.clone(),
+                                    ),
+                                    window,
+                                    cx,
+                                );
+                            },
+                        ));
                         panel.push(item, menu_metrics::ROW_H);
                     }
                     MenuEntry::RenameFolder => {

@@ -79,6 +79,11 @@ pub(crate) fn with_hairline_border(d: Div, color: Hsla) -> Div {
     d.border_1().border_color(color)
 }
 
+/// 共享 1px 描边配方（保留交互状态）：供已挂 id / 监听器的元素补边。
+pub(crate) fn with_hairline_border_stateful(d: Stateful<Div>, color: Hsla) -> Stateful<Div> {
+    d.border_1().border_color(color)
+}
+
 /// 透明图卡片锁定底 + 1px 极淡边框（外部图库列表缩略图等共用）。
 pub(crate) fn transparent_card_surface(d: Div, is_dark: bool) -> Div {
     with_hairline_border(

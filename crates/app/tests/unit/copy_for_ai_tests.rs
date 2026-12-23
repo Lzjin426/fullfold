@@ -305,7 +305,7 @@ fn menu_entry_copy_ai_is_first_level_everywhere() {
         false,
     );
     let flat: Vec<&MenuEntry> = single.iter().flatten().collect();
-    assert!(flat.contains(&&MenuEntry::CopyAi), "单图一级菜单必须有复制给 AI");
+    assert!(flat.contains(&&MenuEntry::CopyAi), "单图一级菜单必须有复制给 Agent");
     assert!(
         flat.contains(&&MenuEntry::Copy("复制图片".into())),
         "单图一级菜单必须有复制图片：{flat:?}"
@@ -334,4 +334,79 @@ fn menu_entry_copy_ai_is_first_level_everywhere() {
     assert!(folder_menu_plan(false)[0].contains(&MenuEntry::CopyAi));
     assert!(folder_menu_plan(true)[0].contains(&MenuEntry::CopyAi));
     assert!(tag_menu_plan()[0].contains(&MenuEntry::CopyAi));
+}
+
+
+#[test]
+fn copy_agent_rename_and_new_buttons_reuse_existing_actions_and_toast() {
+    // 快捷键与展示文案统一为 Agent，和弦不变。
+    let spec = keymap::find_command("item.copy_ai").expect("item.copy_ai 命令已声明");
+    assert_eq!(spec.default_chord, "mod+shift+c");
+    assert_eq!(spec.label, "复制给 Agent 引用");
+    assert_eq!(
+        crate::i18n::translate_for(crate::i18n::Lang::En, "复制给 Agent"),
+        "Copy for Agent"
+    );
+    assert_eq!(
+        crate::i18n::translate_for(crate::i18n::Lang::En, "复制给 Agent 引用"),
+        "Copy reference for Agent"
+    );
+    assert_eq!(
+        crate::i18n::translate_for(crate::i18n::Lang::En, "更改图标…"),
+        "Change Icon…"
+    );
+    assert_eq!(
+        crate::i18n::translate_for(crate::i18n::Lang::En, "更改图标"),
+        "Change Icon"
+    );
+
+    // 既有 Toast 文案同步为 Agent，新按钮复用同一动作与 Toast。
+    let summary = CopyAiSummary {
+        images: 1,
+        ..Default::default()
+    };
+    let toast = crate::AppView::copy_ai_notice_for_internal(summary, None);
+    assert_eq!(toast, "已复制 1 项图片引用给 Agent");
+
+    // a) 详情沉浸顶栏：「…」左侧 Sparkles 圆钮，同 detail_circle_button 规格，tooltip + 原动作。
+    let detail = include_str!("../../src/ui/detail_view.rs");
+    assert!(detail.contains("detail:copy-agent"));
+    assert!(detail.contains("IconName::Sparkles"));
+    assert!(detail.contains("command_combo_label(\"item.copy_ai\")"));
+    assert!(detail.contains("this.copy_ai_detail_preview(cx)"));
+    assert!(detail.contains("with_icon_tip("));
+    assert!(detail.contains("floating_controls.child(ai_btn).child(more_btn)"));
+
+    // b) 空格快看右上角：关闭钮左侧同款 Sparkles 圆钮（间距 8）。
+    let quicklook = include_str!("../../src/ui/overlay/quicklook_image.rs");
+    assert!(quicklook.contains("ql:copy-agent"));
+    assert!(quicklook.contains("IconName::Sparkles"));
+    assert!(quicklook.contains("QUICKLOOK_IMAGE_AGENT_GAP"));
+    assert!(quicklook.contains("this.copy_ai_detail_preview(cx)"));
+    assert!(quicklook.contains("with_icon_tip("));
+    let overlay_mod = include_str!("../../src/ui/overlay/mod.rs");
+    assert!(overlay_mod.contains("pub(crate) const QUICKLOOK_IMAGE_AGENT_GAP: f32 = 8.0;"));
+
+    // c) 右侧信息栏：复制/导出排下方独占第二行全宽按钮（单选 + 多选）。
+    let image_panel = include_str!("../../src/ui/inspector/image_panel.rs");
+    assert!(image_panel.contains("insp:act:copy-agent"));
+    assert!(image_panel.contains("multi:copy-agent"));
+    assert!(image_panel.contains("this.copy_ai_selection(&[id_agent.clone()], cx)"));
+    assert!(image_panel.contains("this.copy_ai_selection(&ids_agent, cx)"));
+    assert!(image_panel.contains(".child(row)\n            .child(agent_btn)"));
+    assert!(image_panel.contains("wrap = wrap.child(agent_btn);"));
+    assert!(image_panel.contains("crate::i18n::t(\"复制给 Agent\")"));
+
+    // d) 各处菜单文案保留快捷键显示（读取同一 item.copy_ai 命令）。
+    for src in [
+        include_str!("../../src/ui/overlay/menu.rs"),
+        include_str!("../../src/ui/overlay/menu_items.rs"),
+        include_str!("../../src/ui/overlay/menu_folder.rs"),
+        include_str!("../../src/ui/overlay/menu_more.rs"),
+        include_str!("../../src/ui/content/reader_more.rs"),
+    ] {
+        assert!(!src.contains(concat!("复制给 ", "AI")));
+        assert!(src.contains("复制给 Agent"));
+        assert!(src.contains("command_combo_label(\"item.copy_ai\")") || src.contains("\"item.copy_ai\""));
+    }
 }

@@ -134,3 +134,19 @@ fn catalog_matches_core_whitelist_and_searches_bilingual() {
     assert!(icon_catalog::grouped_entries("zzzz-no-match").is_empty());
     assert_eq!(icon_catalog::grouped_entries("").len(), 4);
 }
+
+#[test]
+fn sidebar_icon_tooltip_dwell_shows_after_250ms() {
+    use crate::hover_intent::{EnterAction, HoverIntent, ICON_DWELL};
+    use web_time::Instant;
+    let t0 = Instant::now();
+    let mut hi = HoverIntent::new();
+    assert_eq!(
+        hi.enter_with_dwell("sidebar-icon", "nav:folder-icon:a", t0, ICON_DWELL),
+        EnterAction::Wait
+    );
+    assert!(!hi.tick(t0 + std::time::Duration::from_millis(249)));
+    assert!(!hi.is_open("nav:folder-icon:a"));
+    assert!(hi.tick(t0 + std::time::Duration::from_millis(250)));
+    assert!(hi.is_open("nav:folder-icon:a"));
+}

@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 use crate::palette::{alpha_mul, hex_to_hsla, inner_border_radius, mix};
-use crate::ui::widgets::{icon_el, pill_shadow, popup_shadow};
+use crate::ui::widgets::{TipPlacement, icon_el, pill_shadow, popup_shadow, with_icon_tip};
 use crate::{AppView, ContextMenu, ContextMenuKind, PreviewAssetState, PreviewMode, PreviewReveal, PreviewSource};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{h_flex, v_flex};
@@ -527,7 +527,7 @@ impl AppView {
             inspector_open,
         );
         let more_btn = self
-            .detail_circle_button("detail:more", IconName::Ellipsis, cx)
+            .detail_circle_button("detail:more", IconName::Ellipsis, None, cx)
             .relative()
             .child(crate::ui::shared::tile_rects::tile_rect_probe(&self.navigation.tile_rects, "detail:more".into()))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -539,7 +539,7 @@ impl AppView {
                 cx.notify();
             }));
         let close_btn = self
-            .detail_circle_button("detail:close", IconName::X, cx)
+            .detail_circle_button("detail:close", IconName::X, None, cx)
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.close_preview();
                 this.grid_focus.focus(window, cx);
@@ -560,10 +560,22 @@ impl AppView {
         if let Some(live_btn) = self.render_apple_live_toolbar_button(index, cx) {
             floating_controls = floating_controls.child(live_btn);
         }
-        let mut floating_controls = floating_controls.child(more_btn);
+        let ai_shortcut = crate::ui::shortcuts::command_combo_label("item.copy_ai");
+        let ai_btn = self
+            .detail_circle_button(
+                "detail:copy-agent",
+                IconName::Sparkles,
+                Some((crate::i18n::t("复制给 Agent"), ai_shortcut)),
+                cx,
+            )
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                this.copy_ai_detail_preview(cx);
+            }));
+        let mut floating_controls = floating_controls.child(ai_btn).child(more_btn);
         if self.collection.content_w >= crate::ui::overlay::DETAIL_INSPECTOR_MIN_W {
             floating_controls = floating_controls.child(self.detail_circle_button("detail:inspector",
-                if inspector_open { IconName::PanelRight } else { IconName::PanelRightClose }, cx)
+                if inspector_open { IconName::PanelRight } else { IconName::PanelRightClose }, None, cx)
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.toggle_inspector();
                     cx.notify();
@@ -632,16 +644,21 @@ impl AppView {
             }))
     }
 
+    /// 详情圆形按钮：可附带共享悬停提示（label + 平台化快捷键）。
     fn detail_circle_button(
         &self,
         key: &'static str,
         icon: IconName,
+        tip: Option<(&'static str, String)>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let p = self.palette;
         let hover = self.hover_value(key);
-        div()
+        let tip_label = tip.as_ref().map(|(label, _)| *label);
+        let tip_shortcut = tip.as_ref().map(|(_, shortcut)| shortcut.clone());
+        let btn = div()
             .id(key)
+            .relative()
             .w(px(34.))
             .h(px(34.))
             .rounded_full()
@@ -660,8 +677,36 @@ impl AppView {
             .child(icon_el(icon, 15., mix(p.text_secondary, p.text, hover)))
             .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                 this.set_hover_target(key, if *h { 1. } else { 0. });
+                if tip_label.is_some() {
+                    if *h {
+                        this.tip_enter("detail", key);
+                    } else {
+                        this.tip_leave("detail", key);
+                    }
+                }
                 cx.notify();
             }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                    if tip_label.is_some() {
+                        this.tip_press("detail", key);
+                    }
+                    cx.notify();
+                }),
+            );
+        match tip_label {
+            Some(label) => with_icon_tip(
+                btn,
+                &p,
+                self.active_tip(),
+                key,
+                TipPlacement::BelowRight,
+                label,
+                tip_shortcut.as_deref(),
+            ),
+            None => btn,
+        }
     }
 
 }

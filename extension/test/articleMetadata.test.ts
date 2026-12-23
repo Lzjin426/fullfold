@@ -3,7 +3,7 @@
  * 通用标准层元数据提取（v0.1.9）：JSON-LD（Dataset / ScholarlyArticle / Article）、
  * meta keywords / article:tag、rel=tag、语义关键词区块与引用信息。
  *
- * 断言全部落盘在 Markdown 里（可被全文搜索 / 导出 / 复制给 AI），快照也带对应结构；
+ * 断言全部落盘在 Markdown 里（可被全文搜索 / 导出 / 复制给 Agent），快照也带对应结构；
  * 无关导航、推荐流与侧栏不得混入，且不改写或依赖侧栏标签系统。
  */
 import { describe, expect, it } from 'vitest';

@@ -35,10 +35,12 @@ impl AppView {
 
     fn render_image_actions(&self, item_id: ItemId, cx: &mut Context<Self>) -> Div {
         let id_copy = item_id.clone();
-        let id_exp = item_id;
-        h_flex()
+        let id_exp = item_id.clone();
+        let id_agent = item_id;
+        let row = h_flex()
             .gap(px(INSP_ACTION_GAP))
             .flex_shrink_0()
+            .w_full()
             .child(
                 self.insp_action_btn("insp:act:copy", IconName::Copy, crate::i18n::t("复制"), false)
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
@@ -69,14 +71,37 @@ impl AppView {
                             cx,
                         );
                     })),
+            );
+        let agent_btn = self
+            .insp_action_btn(
+                "insp:act:copy-agent",
+                IconName::Sparkles,
+                crate::i18n::t("复制给 Agent"),
+                false,
             )
+            .flex_none()
+            .w_full()
+            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.set_hover_target("insp:act:copy-agent", if *h { 1. } else { 0. });
+                cx.notify();
+            }))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.copy_ai_selection(&[id_agent.clone()], cx);
+            }));
+        v_flex()
+            .w_full()
+            .flex_shrink_0()
+            .gap(px(INSP_ACTION_GAP))
+            .child(row)
+            .child(agent_btn)
     }
 
     pub(super) fn render_multi_actions(&self, cx: &mut Context<Self>) -> Div {
-        let mut wrap = v_flex().gap(px(INSP_ACTION_GAP)).flex_shrink_0();
+        let mut wrap = v_flex().gap(px(INSP_ACTION_GAP)).flex_shrink_0().w_full();
         let ids = self.collection.selection.clone();
         let ids_copy = ids.clone();
         let ids_exp = ids.clone();
+        let ids_agent = ids.clone();
         let n_status = self.collection.selection.len();
         let mut actions = vec![
             self.insp_action_btn("multi:copy", IconName::Copy, crate::i18n::t("复制"), false)
@@ -175,6 +200,23 @@ impl AppView {
         for row in wrapped_action_rows(actions, self.chrome.inspector_spring.value) {
             wrap = wrap.child(row);
         }
+        let agent_btn = self
+            .insp_action_btn(
+                "multi:copy-agent",
+                IconName::Sparkles,
+                crate::i18n::t("复制给 Agent"),
+                false,
+            )
+            .flex_none()
+            .w_full()
+            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.set_hover_target("multi:copy-agent", if *h { 1. } else { 0. });
+                cx.notify();
+            }))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.copy_ai_selection(&ids_agent, cx);
+            }));
+        wrap = wrap.child(agent_btn);
         wrap
     }
 

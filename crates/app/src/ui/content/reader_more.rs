@@ -62,7 +62,7 @@ impl AppView {
             let row = menu_item(
                 key,
                 IconName::Sparkles,
-                crate::i18n::t("复制给 AI"),
+                crate::i18n::t("复制给 Agent"),
                 Some(shortcut.as_str()),
                 false,
                 &p,

@@ -26,7 +26,7 @@ fn labels(plan: &[Vec<MenuEntry>]) -> Vec<String> {
             | MenuEntry::ObsidianExport(label)
             | MenuEntry::MediaExport(label) => label.clone(),
             MenuEntry::Copy(label) => label.clone(),
-            MenuEntry::CopyAi => "复制给 AI".into(),
+            MenuEntry::CopyAi => "复制给 Agent".into(),
             MenuEntry::CopyFilePath => "复制文件路径".into(),
             MenuEntry::CopyUrl => "复制原网页链接".into(),
             MenuEntry::Reveal => "在访达中显示".into(),
@@ -39,6 +39,7 @@ fn labels(plan: &[Vec<MenuEntry>]) -> Vec<String> {
             MenuEntry::NewSubfolder => "新建文件夹".into(),
             MenuEntry::RenameFolder => "重命名".into(),
             MenuEntry::FolderColor => "文件夹颜色".into(),
+            MenuEntry::ChangeIcon => "更改图标…".into(),
             MenuEntry::MoveToRoot => "移至根目录".into(),
             MenuEntry::DeleteFolder => "删除文件夹".into(),
             MenuEntry::DeleteTag => "删除标签…".into(),
@@ -84,7 +85,7 @@ fn mixed_multi_select_menu_is_independent_of_primary_card() {
             "导出 3 项到 Quiet…",
             "导出 3 项到 Obsidian…",
             "导出 2 张原图…",
-            "复制给 AI",
+            "复制给 Agent",
             "复制 3 个文件路径",
             "移至文件夹…",
             "移入回收站 (3)",
@@ -128,7 +129,7 @@ fn single_image_menu_follows_v9_hierarchy_and_keeps_legacy_actions() {
             "快速查看",
             "打开详情",
             "独立对照窗",
-            "复制给 AI",
+            "复制给 Agent",
             "复制图片",
             "复制文件路径",
             "导出…",
@@ -194,7 +195,7 @@ fn multi_image_menu_uses_v9_batch_layout_and_has_edit_tags() {
     assert_eq!(
         labels(&plan),
         vec![
-            "复制给 AI",
+            "复制给 Agent",
             "复制 3 张",
             "复制文件路径",
             "导出…",
@@ -233,7 +234,7 @@ fn video_item_menu_has_download_play_and_link_without_image_export() {
             "下载视频",
             "用系统播放器打开",
             "跳回原网页",
-            "复制给 AI",
+            "复制给 Agent",
             "复制原网页链接",
             "移到文件夹…",
             "移入回收站",
@@ -273,24 +274,25 @@ fn folder_menu_follows_v9_palette_first_then_actions_then_delete() {
         vec![
             vec![MenuEntry::CopyAi],
             vec![MenuEntry::FolderColor],
-            vec![MenuEntry::RenameFolder, MenuEntry::NewSubfolder],
+            vec![MenuEntry::ChangeIcon, MenuEntry::RenameFolder, MenuEntry::NewSubfolder],
             vec![MenuEntry::DeleteFolder],
         ],
-        "复制给 AI 一级置顶，色板次之，重命名/新建文件夹居中，删除单独一组"
+        "复制给 Agent 一级置顶，色板次之，更改图标在重命名前，删除单独一组"
     );
     let child = folder_menu_plan(true);
     assert_eq!(
         child[2],
         vec![
+            MenuEntry::ChangeIcon,
             MenuEntry::RenameFolder,
             MenuEntry::NewSubfolder,
             MenuEntry::MoveToRoot,
         ],
-        "子文件夹主层保持 复制给 AI → 8 色板 → 重命名/新建 → 移至根目录 → 删除"
+        "子文件夹主层保持 复制给 Agent → 8 色板 → 更改图标/重命名/新建 → 移至根目录 → 删除"
     );
     assert_eq!(
         labels(&child),
-        vec!["复制给 AI", "文件夹颜色", "重命名", "新建文件夹", "移至根目录", "删除文件夹"]
+        vec!["复制给 Agent", "文件夹颜色", "更改图标…", "重命名", "新建文件夹", "移至根目录", "删除文件夹"]
     );
     assert_eq!(
         labels(&folder_more_menu_plan()),
@@ -424,4 +426,135 @@ fn short_lists_report_natural_height() {
         53.0,
         "第三枚换行：两行 24 + 5 行距"
     );
+}
+
+#[::core::prelude::v1::test]
+fn quiet_import_folder_choices_are_structured_and_three_entries_share_renderer() {
+    use crate::ui::overlay::quiet_import_folder_choices;
+    let folders = vec![
+        crate::api::Folder {
+            id: "root".into(),
+            name: "根目录".into(),
+            parent: None,
+            color: None,
+            icon: None,
+            item_count: 0,
+        },
+        crate::api::Folder {
+            id: "child".into(),
+            name: "子文件夹".into(),
+            parent: Some("root".into()),
+            color: None,
+            icon: None,
+            item_count: 0,
+        },
+        crate::api::Folder {
+            id: "grand".into(),
+            name: "孙文件夹".into(),
+            parent: Some("child".into()),
+            color: None,
+            icon: None,
+            item_count: 0,
+        },
+    ];
+    let choices = quiet_import_folder_choices(&folders);
+    assert_eq!(
+        choices
+            .iter()
+            .map(|c| (c.id.as_str(), c.name.as_str(), c.depth))
+            .collect::<Vec<_>>(),
+        vec![
+            ("root", "根目录", 0),
+            ("child", "子文件夹", 1),
+            ("grand", "孙文件夹", 2),
+        ],
+        "结构化条目：子级名称与原名完全相等、depth 按层级递增"
+    );
+    // 三个入口（QuietImage / AppleImage / QuietBatch）共用同一树形渲染 helper。
+    let menu_src = include_str!("../../src/ui/overlay/menu.rs");
+    assert_eq!(
+        menu_src.matches("self.push_quiet_import_folders(").count(),
+        3,
+        "三个 Quiet 导入入口必须共用同一渲染 helper"
+    );
+    for prefix in ["\"ctx:qg-folder\"", "\"ctx:apple-folder\"", "\"ctx:qg-batch-folder\""] {
+        assert!(menu_src.contains(prefix), "缺少入口：{prefix}");
+    }
+    assert!(!menu_src.contains("　"), "菜单文案不得再拼全角空格缩进");
+    let tree_src = include_str!("../../src/ui/menu.rs");
+    assert!(tree_src.contains("pub(crate) fn menu_item_tree"));
+    assert!(tree_src.contains("m::TREE_INDENT"));
+    assert!(tree_src.contains("m::TREE_GUIDE_W"));
+}
+
+#[::core::prelude::v1::test]
+fn folder_and_tag_menus_place_change_icon_after_palette_before_rename() {
+    let folder = folder_menu_plan(true);
+    let folder_labels = labels(&folder);
+    let color_ix = folder_labels.iter().position(|l| l == "文件夹颜色").unwrap();
+    let icon_ix = folder_labels.iter().position(|l| l == "更改图标…").unwrap();
+    let rename_ix = folder_labels.iter().position(|l| l == "重命名").unwrap();
+    assert!(color_ix < icon_ix && icon_ix < rename_ix, "{folder_labels:?}");
+
+    let tag = tag_menu_plan();
+    assert_eq!(
+        tag,
+        vec![
+            vec![MenuEntry::CopyAi],
+            vec![MenuEntry::ChangeIcon],
+            vec![MenuEntry::DeleteTag],
+        ]
+    );
+    assert_eq!(
+        labels(&tag),
+        vec!["复制给 Agent", "更改图标…", "删除标签…"]
+    );
+
+    // 右键入口：关闭菜单并打开原图标浮层，Folder / Tag 映射正确。
+    let folder_src = include_str!("../../src/ui/overlay/menu_folder.rs");
+    assert!(folder_src.contains("MenuEntry::ChangeIcon"));
+    assert!(folder_src.contains("IconName::Palette"));
+    assert!(folder_src.contains("crate::i18n::t(\"更改图标…\")"));
+    assert!(folder_src.contains("this.close_context_menu();"));
+    assert!(folder_src.contains("IconPickerTarget::Folder("));
+    assert!(folder_src.contains("this.open_icon_picker("));
+    let menu_src = include_str!("../../src/ui/overlay/menu.rs");
+    assert!(menu_src.contains("MenuEntry::ChangeIcon"));
+    assert!(menu_src.contains("IconName::Palette"));
+    assert!(menu_src.contains("IconPickerTarget::Tag("));
+    // 只读外部库菜单不受影响：QuietRepo 分支不提供图标修改入口。
+    let quiet_repo = menu_src
+        .split_once("ContextMenuKind::QuietRepo")
+        .map(|(_, rest)| rest)
+        .unwrap_or("");
+    assert!(!quiet_repo.contains("open_icon_picker"));
+    assert!(!quiet_repo.contains("ChangeIcon"));
+}
+
+#[::core::prelude::v1::test]
+fn copy_agent_menu_rename_and_decorative_menu_lines_removed() {
+    for (name, src) in [
+        ("overlay/menu.rs", include_str!("../../src/ui/overlay/menu.rs")),
+        ("overlay/menu_items.rs", include_str!("../../src/ui/overlay/menu_items.rs")),
+        ("overlay/menu_folder.rs", include_str!("../../src/ui/overlay/menu_folder.rs")),
+        ("overlay/menu_more.rs", include_str!("../../src/ui/overlay/menu_more.rs")),
+        ("content/reader_more.rs", include_str!("../../src/ui/content/reader_more.rs")),
+    ] {
+        assert!(!src.contains(concat!("复制给 ", "AI")), "{name} 仍残留旧文案");
+        assert!(src.contains("复制给 Agent"), "{name} 缺少新文案");
+    }
+    let menu_src = include_str!("../../src/ui/overlay/menu.rs");
+    for banned in [
+        "iCloud 照片视频 · {name}",
+        "iCloud 照片 · {name}",
+        "只复制到 Fullfold 图库，不会改动系统相册",
+        "已选 {} 张",
+    ] {
+        assert!(!menu_src.contains(banned), "装饰性弱化小字应删除：{banned}");
+    }
+    for kept in ["导入到图库", "收件箱（默认）", "批量导入到图库", "复制给 Agent"] {
+        assert!(menu_src.contains(kept), "正常菜单项必须保留：{kept}");
+    }
+    assert!(!crate::i18n::has_key("只复制到 Fullfold 图库，不会改动系统相册"));
+    assert!(!crate::i18n::has_key("iCloud 照片 · {name}"));
 }

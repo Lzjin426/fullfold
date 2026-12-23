@@ -1,6 +1,6 @@
     use super::{
-        SIDEBAR_ICON_SLOT, SIDEBAR_ROW_GAP, SIDEBAR_ROW_PAD, bottom_bar_library_width,
-        should_open_trash_nav_menu,
+        SIDEBAR_ICON_HIT, SIDEBAR_ICON_HIT_INSET, SIDEBAR_ICON_SLOT, SIDEBAR_ROW_GAP,
+        SIDEBAR_ROW_PAD, bottom_bar_library_width, should_open_trash_nav_menu,
     };
 
     #[::core::prelude::v1::test]
@@ -68,4 +68,24 @@
             local_switcher_placement(None, 372.0, 500.0, 1280.0, 800.0),
             (12.0, 16.0, 500.0)
         );
+    }
+
+    #[::core::prelude::v1::test]
+    fn folder_and_tag_icon_slots_widen_hit_area_without_moving_text_axis() {
+        // 命中区扩到 22×22，但视觉仍占 16px 轴线：负边距抵消，文字左缘不变。
+        assert_eq!(SIDEBAR_ICON_HIT, 22.0);
+        assert_eq!(SIDEBAR_ICON_HIT_INSET, 3.0);
+        assert_eq!(SIDEBAR_ICON_HIT - 2.0 * SIDEBAR_ICON_HIT_INSET, SIDEBAR_ICON_SLOT);
+        assert_eq!(text_left(0.0), 34.0);
+        // 原左键入口保留：两处图标槽均左键打开原图标浮层并带 250ms 轻提示。
+        let src = include_str!("../../src/ui/sidebar/icon_picker.rs");
+        assert_eq!(src.matches("this.open_icon_picker(").count(), 2);
+        assert!(src.contains("IconPickerTarget::Folder("));
+        assert!(src.contains("IconPickerTarget::Tag("));
+        assert!(src.contains("SIDEBAR_ICON_HIT"));
+        assert!(src.contains("crate::hover_intent::ICON_DWELL"));
+        assert!(src.contains("crate::i18n::t(\"更改图标\")"));
+        assert!(src.contains("with_icon_tip("));
+        assert!(src.contains("alpha_mul(p.accent_soft, hover)"));
+        assert!(src.contains("alpha_mul(p.accent, hover * 0.38)"));
     }

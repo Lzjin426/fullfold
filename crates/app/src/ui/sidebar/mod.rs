@@ -29,6 +29,9 @@ const CLIPS_SYSTEM_NAVS: [(&str, IconName, NavSel); 3] = [
 /// 侧栏行统一左内边距、图标槽与图标/文字间距；三组行共用同一套轴线。
 const SIDEBAR_ROW_PAD: f32 = 10.0;
 const SIDEBAR_ICON_SLOT: f32 = metrics::ICON_TOOLBAR;
+/// 文件夹 / 标签图标槽命中区边长：视觉仍占 16px 轴线，命中与悬停胶囊扩到 22×22。
+const SIDEBAR_ICON_HIT: f32 = 22.0;
+const SIDEBAR_ICON_HIT_INSET: f32 = (SIDEBAR_ICON_HIT - SIDEBAR_ICON_SLOT) / 2.0;
 const SIDEBAR_ROW_GAP: f32 = metrics::SPACE_8;
 
 /// 空回收站不弹出没有条目的右键空壳。
