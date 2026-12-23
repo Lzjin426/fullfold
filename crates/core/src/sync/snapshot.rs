@@ -455,6 +455,109 @@ pub fn sanitize_item_json(raw: &serde_json::Value) -> serde_json::Value {
     serde_json::Value::Object(out)
 }
 
+/// 共享库元数据的规范字段顺序（`merge_library` 输出与本地快照必须逐字节一致）。
+pub(crate) const CANONICAL_LIBRARY_FIELDS: [&str; 7] = [
+    "schema_version",
+    "id",
+    "name",
+    "folders",
+    "clip_tags",
+    "gallery_tags",
+    "tag_styles",
+];
+/// 仅存于本机 `library.json`、永不进入共享库文档的字段。
+pub(crate) const LOCAL_LIBRARY_FIELDS: [&str; 2] = ["revision", "pending_folder_cleanup"];
+
+fn canonical_library_folders(value: Option<&serde_json::Value>) -> Vec<serde_json::Value> {
+    let Some(items) = value.and_then(serde_json::Value::as_array) else {
+        return Vec::new();
+    };
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        if seen.insert(crate::sync::merge::element_key(item)) {
+            out.push(item.clone());
+        }
+    }
+    out
+}
+
+fn canonical_library_tags(value: Option<&serde_json::Value>) -> Vec<serde_json::Value> {
+    let Some(items) = value.and_then(serde_json::Value::as_array) else {
+        return Vec::new();
+    };
+    let tags: BTreeSet<String> = items
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .map(str::to_string)
+        .collect();
+    tags.into_iter().map(serde_json::Value::String).collect()
+}
+
+fn canonical_library_tag_styles(
+    value: Option<&serde_json::Value>,
+) -> serde_json::Map<String, serde_json::Value> {
+    let Some(object) = value.and_then(serde_json::Value::as_object) else {
+        return serde_json::Map::new();
+    };
+    let keys: BTreeSet<&String> = object.keys().collect();
+    let mut out = serde_json::Map::new();
+    for key in keys {
+        out.insert(key.clone(), object[key].clone());
+    }
+    out
+}
+
+/// 按固定规范顺序重建共享库 `library` 对象，保证本地快照与合并输出逐字节一致：
+/// `schema_version` → `id` → `name` → `folders` → `clip_tags` → `gallery_tags` →
+/// `tag_styles` → 未知 extra（按字典序）。`folders` 按元素键去重保序；标签集合去重
+/// 升序；`tag_styles` 键升序；本机专属字段永不进入共享文档。即使启用
+/// `serde_json/preserve_order` 也不会随输入键序漂移。
+pub(crate) fn canonicalize_shared_library(
+    raw: &serde_json::Map<String, serde_json::Value>,
+) -> serde_json::Map<String, serde_json::Value> {
+    let mut inner = serde_json::Map::new();
+    inner.insert(
+        "schema_version".to_string(),
+        raw.get("schema_version")
+            .cloned()
+            .unwrap_or_else(|| serde_json::Value::from(1)),
+    );
+    if let Some(id) = raw.get("id") {
+        inner.insert("id".to_string(), id.clone());
+    }
+    if let Some(name) = raw.get("name") {
+        inner.insert("name".to_string(), name.clone());
+    }
+    inner.insert(
+        "folders".to_string(),
+        serde_json::Value::Array(canonical_library_folders(raw.get("folders"))),
+    );
+    inner.insert(
+        "clip_tags".to_string(),
+        serde_json::Value::Array(canonical_library_tags(raw.get("clip_tags"))),
+    );
+    inner.insert(
+        "gallery_tags".to_string(),
+        serde_json::Value::Array(canonical_library_tags(raw.get("gallery_tags"))),
+    );
+    inner.insert(
+        "tag_styles".to_string(),
+        serde_json::Value::Object(canonical_library_tag_styles(raw.get("tag_styles"))),
+    );
+    let extra_keys: BTreeSet<&String> = raw
+        .keys()
+        .filter(|key| {
+            !CANONICAL_LIBRARY_FIELDS.contains(&key.as_str())
+                && !LOCAL_LIBRARY_FIELDS.contains(&key.as_str())
+        })
+        .collect();
+    for key in extra_keys {
+        inner.insert(key.clone(), raw[key].clone());
+    }
+    inner
+}
+
 /// 从原始 `library.json` 生成共享库文档（移除 `revision` 与 `pending_folder_cleanup`）。
 fn read_shared_library(root: &Path) -> Result<SharedLibrary, SyncError> {
     let path = crate::meta_dir(root).join("library.json");
@@ -481,14 +584,16 @@ fn read_shared_library(root: &Path) -> Result<SharedLibrary, SyncError> {
         .get("name")
         .and_then(|v| v.as_str())
         .ok_or_else(|| SyncError::Invalid("library.json 缺少 name".to_string()))?;
-    // 过滤而不是 `remove`：启用 `serde_json/preserve_order` 时 `Map::remove` 会
-    // swap-remove 并打乱键顺序，导致同一份库元数据在合并前后哈希漂移、永不收敛到「已是最新」。
-    let mut inner: serde_json::Map<String, serde_json::Value> = object
-        .iter()
-        .filter(|(key, _)| key.as_str() != "revision" && key.as_str() != "pending_folder_cleanup")
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect();
-    inner.insert(
+    // 规范化输入后按统一 canonical 顺序重建：未知 extra 与 tag_styles 位置必须与
+    // `merge_library` 逐字节一致（启用 `serde_json/preserve_order` 时尤其关键）。
+    let mut raw = serde_json::Map::new();
+    for (key, value) in object {
+        if LOCAL_LIBRARY_FIELDS.contains(&key.as_str()) {
+            continue;
+        }
+        raw.insert(key.clone(), value.clone());
+    }
+    raw.insert(
         "schema_version".to_string(),
         serde_json::Value::from(
             object
@@ -497,22 +602,12 @@ fn read_shared_library(root: &Path) -> Result<SharedLibrary, SyncError> {
                 .unwrap_or(1),
         ),
     );
-    inner.insert("id".to_string(), serde_json::Value::String(id.to_string()));
-    inner.insert(
+    raw.insert("id".to_string(), serde_json::Value::String(id.to_string()));
+    raw.insert(
         "name".to_string(),
         serde_json::Value::String(name.to_string()),
     );
-    for field in ["folders", "clip_tags", "gallery_tags"] {
-        if !inner.get(field).is_some_and(|v| v.is_array()) {
-            inner.insert(field.to_string(), serde_json::Value::Array(Vec::new()));
-        }
-    }
-    if !inner.get("tag_styles").is_some_and(|v| v.is_object()) {
-        inner.insert(
-            "tag_styles".to_string(),
-            serde_json::Value::Object(serde_json::Map::new()),
-        );
-    }
+    let inner = canonicalize_shared_library(&raw);
     let doc = serde_json::json!({
         "v": OBJECT_VERSION,
         "library": serde_json::Value::Object(inner),

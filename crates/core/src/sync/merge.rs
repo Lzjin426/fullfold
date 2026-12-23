@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::sync::protocol::{sha256_hex, TreeEntry, OBJECT_VERSION};
 use crate::sync::snapshot::{
-    canonicalize_tombstones, sanitize_item_json, ItemTombstone, SharedItem, SharedLibrary,
-    Snapshot,
+    canonicalize_shared_library, canonicalize_tombstones, sanitize_item_json, ItemTombstone,
+    SharedItem, SharedLibrary, Snapshot, CANONICAL_LIBRARY_FIELDS, LOCAL_LIBRARY_FIELDS,
 };
 use crate::sync::state::{
     SyncError, CONFLICT_MIN_CHANGED_BLOCKS, CONFLICT_OFFLINE_GAP_MS, TOMBSTONE_RETENTION_DAYS,
@@ -802,7 +802,7 @@ fn merge_deleted_field(
     chosen.cloned()
 }
 
-fn element_key(value: &serde_json::Value) -> String {
+pub(crate) fn element_key(value: &serde_json::Value) -> String {
     if let Some(object) = value.as_object() {
         if let Some(id) = object.get("id").and_then(|v| v.as_str()) {
             if !id.trim().is_empty() {
@@ -1376,23 +1376,15 @@ fn merge_library(
         serde_json::Value::Object(merged_styles),
     );
 
-    // 其余字段（未知 extra）：三方标量合并，本机优先。
-    let handled = [
-        "schema_version",
-        "id",
-        "name",
-        "folders",
-        "clip_tags",
-        "gallery_tags",
-        "tag_styles",
-        "revision",
-        "pending_folder_cleanup",
-    ];
+    // 其余字段（未知 extra）：三方标量合并，本机优先；按字典序排在规范字段之后。
     let other_keys: BTreeSet<&String> = base_obj
         .keys()
         .chain(ours_obj.keys())
         .chain(theirs_obj.keys())
-        .filter(|key| !handled.contains(&key.as_str()))
+        .filter(|key| {
+            !CANONICAL_LIBRARY_FIELDS.contains(&key.as_str())
+                && !LOCAL_LIBRARY_FIELDS.contains(&key.as_str())
+        })
         .collect();
     for key in other_keys {
         if let Some(value) = merge_scalar_ours_wins(
@@ -1405,6 +1397,8 @@ fn merge_library(
     }
     let _ = empty_array;
 
+    // 与本地快照共用同一 canonical 顺序，确保逐字节一致、合并后能收敛到「已是最新」。
+    let inner = canonicalize_shared_library(&inner);
     let doc = serde_json::json!({
         "v": OBJECT_VERSION,
         "library": serde_json::Value::Object(inner),

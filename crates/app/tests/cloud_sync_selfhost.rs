@@ -28,7 +28,9 @@ use fullfold_app::bg::Msg;
 use fullfold_app::platform::secrets::{InMemorySecretStore, SecretStore};
 use fullfold_core::config::edition::Edition;
 use fullfold_core::sync::{
-    HealthInfo, PairingCode, RemoteError, RemoteErrorKind, SyncBackend, SELFHOST_PROTOCOL,
+    Commit, HealthInfo, MemoryRemote, ObjectKey, PairingCode, RemoteError, RemoteErrorKind,
+    Snapshot, SnapshotOptions, SyncBackend, SyncEngine, SyncOutcomeStatus, SyncRemote, Tree,
+    SELFHOST_PROTOCOL,
 };
 use fullfold_core::{
     Backend, CaptureArticle, CaptureKind, CapturePayload, CaptureSource, Filter, Fullfold, Sort,
@@ -238,6 +240,17 @@ fn capture_article(backend: &Fullfold, title: &str, markdown: &str) -> String {
         .expect("捕获文章");
     assert!(report.failed.is_empty(), "捕获失败：{:?}", report.failed);
     report.items[0].clone()
+}
+
+fn edit_library_file(root: &Path, extra_key: &str, extra_value: serde_json::Value) {
+    let path = root.join(".fullfold").join("library.json");
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).expect("读取 library.json")).unwrap();
+    value
+        .as_object_mut()
+        .unwrap()
+        .insert(extra_key.to_string(), extra_value);
+    fs::write(&path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
 }
 
 fn find_item_dirs(root: &Path, out: &mut Vec<PathBuf>) {
@@ -963,4 +976,84 @@ fn cloud_sync_selfhost_state_mapping_and_redaction() {
         &CloudSecret::s3("alice", "secret"),
     )
     .is_err());
+}
+
+// ---------------------------------------------------------------- 5. 库元数据 canonical 顺序回归
+
+#[test]
+fn cloud_sync_library_extra_field_merge_converges_up_to_date() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root_a = tmp.path().join("lib_a");
+    let root_b = tmp.path().join("lib_b");
+    let config_a = tmp.path().join("cfg_a");
+    let config_b = tmp.path().join("cfg_b");
+    {
+        let backend = Fullfold::open(&root_a).unwrap();
+        capture_article(&backend, "库元数据合并文章", BASE_TEXT);
+    }
+    // 未知 extra 字段 + 空 tag_styles（正常库 skip_serializing 不写出）。
+    edit_library_file(&root_a, "legacy_extra", serde_json::json!({"keep": true}));
+    let raw_lib: serde_json::Value =
+        serde_json::from_slice(&fs::read(root_a.join(".fullfold").join("library.json")).unwrap())
+            .unwrap();
+    assert!(
+        raw_lib.get("tag_styles").is_none(),
+        "前提：本地 library.json 未写出空 tag_styles"
+    );
+    assert_eq!(raw_lib["legacy_extra"], serde_json::json!({"keep": true}));
+
+    let remote = MemoryRemote::new();
+    let engine_a = SyncEngine::open(&root_a, &config_a, "设备A").unwrap();
+    let out_a = engine_a.sync_once(&remote, NOW).unwrap();
+    assert_eq!(out_a.status, SyncOutcomeStatus::Uploaded { seq: 1 });
+
+    // 第二台设备本地无条目，首次同步应直接复用远端树（不得因库元数据键序生成多余提交）。
+    clone_library_shell(&root_a, &root_b);
+    let engine_b = SyncEngine::open(&root_b, &config_b, "设备B").unwrap();
+    let out_b = engine_b.sync_once(&remote, NOW + 100).unwrap();
+    assert_eq!(
+        out_b.status,
+        SyncOutcomeStatus::Downloaded { seq: 1 },
+        "合并输出必须与本地快照 canonical 字节一致"
+    );
+    let head = remote.get_head().unwrap().expect("远端应有头部");
+    assert_eq!(head.head.seq, 1, "不得产生额外合并提交");
+
+    // 合并落盘后重新快照：库元数据字节与远端树中的 meta/library.json 完全一致。
+    let after_b = Snapshot::from_library(&root_b, &SnapshotOptions::default()).unwrap();
+    let commit_bytes = remote
+        .get_object(&ObjectKey::Commit(head.head.commit.clone()))
+        .unwrap()
+        .expect("远端 commit 对象");
+    let commit = Commit::parse(&commit_bytes).unwrap();
+    let tree_bytes = remote
+        .get_object(&ObjectKey::Tree(commit.tree.clone()))
+        .unwrap()
+        .expect("远端 tree 对象");
+    let tree = Tree::parse(&tree_bytes).unwrap();
+    let library_entry = tree
+        .entries
+        .iter()
+        .find(|entry| entry.path == "meta/library.json")
+        .expect("树应含 meta/library.json");
+    let remote_library = remote
+        .get_object(&ObjectKey::Blob(library_entry.sha.clone()))
+        .unwrap()
+        .expect("远端库元数据对象");
+    assert_eq!(after_b.library.bytes, remote_library);
+    assert_eq!(after_b.tree_sha, commit.tree);
+
+    // 二次同步：两台设备都返回 UpToDate，且不追加同步日志。
+    let log_len_b = engine_b.load_state().unwrap().log.len();
+    let out_b2 = engine_b.sync_once(&remote, NOW + 200).unwrap();
+    assert_eq!(out_b2.status, SyncOutcomeStatus::UpToDate);
+    let state_b = engine_b.load_state().unwrap();
+    assert_eq!(state_b.log.len(), log_len_b, "UpToDate 不得追加同步日志");
+    assert_eq!(state_b.last_head.as_ref().map(|saved| saved.seq), Some(1));
+
+    let log_len_a = engine_a.load_state().unwrap().log.len();
+    let out_a2 = engine_a.sync_once(&remote, NOW + 300).unwrap();
+    assert_eq!(out_a2.status, SyncOutcomeStatus::UpToDate);
+    let state_a = engine_a.load_state().unwrap();
+    assert_eq!(state_a.log.len(), log_len_a, "设备 A 也不得追加同步日志");
 }
