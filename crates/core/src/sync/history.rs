@@ -164,7 +164,9 @@ impl SyncEngine {
         let mut state = self.load_state()?;
         let result = self.restore_version_inner(remote, commit, now_ms, &mut state);
         if let Err(error) = &result {
-            let _ = self.record_error(&mut state, error);
+            if !super::engine::is_cancelled_error(error) {
+                let _ = self.record_error(&mut state, error);
+            }
         }
         result
     }

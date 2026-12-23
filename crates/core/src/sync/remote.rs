@@ -74,6 +74,8 @@ pub enum RemoteErrorKind {
     Config(String),
     /// 本机时钟与服务端偏差过大（RequestTimeTooSkewed）。
     ClockSkew,
+    /// 本次同步已被本机取消（切库/退出/断开连接），不是远端故障。
+    Cancelled,
 }
 
 /// 同步后端类型；用于按后端选择 [`RemoteError::human_message_for`] 的人话文案。
@@ -136,6 +138,7 @@ impl RemoteError {
             RemoteErrorKind::ClockSkew => {
                 "本机时间与服务器相差过大，请校准系统时间后重试。".to_string()
             }
+            RemoteErrorKind::Cancelled => "同步已取消。".to_string(),
         }
     }
 
@@ -172,6 +175,7 @@ impl RemoteError {
                 RemoteErrorKind::ClockSkew => {
                     "本机时间与服务器相差过大，请校准系统时间后重试。".to_string()
                 }
+                RemoteErrorKind::Cancelled => "同步已取消。".to_string(),
             },
             SyncBackend::SelfHosted => match &self.kind {
                 RemoteErrorKind::Auth => "连接密钥无效，请重新复制。".to_string(),
@@ -198,6 +202,7 @@ impl RemoteError {
                 RemoteErrorKind::ClockSkew => {
                     "本机时间与服务器相差过大，请校准系统时间后重试。".to_string()
                 }
+                RemoteErrorKind::Cancelled => "同步已取消。".to_string(),
             },
         }
     }
@@ -235,6 +240,11 @@ impl std::error::Error for RemoteError {}
 /// 对象键不可变且按内容寻址；只有 `head.json` 可变，且只能通过 [`Self::put_head`]
 /// 的条件写更新。
 pub trait SyncRemote: Send + Sync {
+    /// 本机是否已请求取消当前同步（包装适配器覆写；默认永不取消）。
+    fn is_cancelled(&self) -> bool {
+        false
+    }
+
     /// 校验配置、凭证与读写权限；失败时返回能区分密钥/桶名/权限/网络的人话错误。
     fn test_connection(&self) -> Result<(), RemoteError>;
 

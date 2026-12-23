@@ -165,6 +165,26 @@ impl SyncEngine {
         self.paths.load_state()
     }
 
+    /// 轻量只读检查远端头部：只读取本地状态并调用一次 `remote.get_head()`，
+    /// 不做 `Snapshot::from_library` 全库扫描，也不下载/上传任何对象。
+    pub fn remote_head(
+        &self,
+        remote: &dyn SyncRemote,
+    ) -> Result<Option<SavedHead>, SyncError> {
+        let _state = self.load_state()?;
+        if remote.is_cancelled() {
+            return Err(SyncError::Remote(RemoteError::new(RemoteErrorKind::Cancelled)));
+        }
+        let head = remote.get_head()?;
+        if remote.is_cancelled() {
+            return Err(SyncError::Remote(RemoteError::new(RemoteErrorKind::Cancelled)));
+        }
+        Ok(head.map(|head_ref| SavedHead {
+            commit: head_ref.head.commit,
+            seq: head_ref.head.seq,
+        }))
+    }
+
     /// 更新并原子保存同步开关（设置页使用）。
     pub fn set_options(
         &self,
@@ -223,6 +243,9 @@ impl SyncEngine {
         if state.paused {
             return Ok(Self::empty_outcome(SyncOutcomeStatus::Paused, "同步已暂停"));
         }
+        if remote.is_cancelled() {
+            return Err(SyncError::Remote(RemoteError::new(RemoteErrorKind::Cancelled)));
+        }
         self.paths.ensure_dirs()?;
         if !state.backup_done {
             match create_first_backup(&self.root, &self.paths, now_ms) {
@@ -231,7 +254,9 @@ impl SyncEngine {
                     self.paths.save_state(&state)?;
                 }
                 Err(error) => {
-                    let _ = self.record_error(&mut state, &error);
+                    if !is_cancelled_error(&error) {
+                        let _ = self.record_error(&mut state, &error);
+                    }
                     return Err(error);
                 }
             }
@@ -242,7 +267,9 @@ impl SyncEngine {
                 Ok(outcome) => return Ok(outcome),
                 Err(error) if is_head_conflict(&error) => continue,
                 Err(error) => {
-                    let _ = self.record_error(&mut state, &error);
+                    if !is_cancelled_error(&error) {
+                        let _ = self.record_error(&mut state, &error);
+                    }
                     return Err(error);
                 }
             }
@@ -259,6 +286,9 @@ impl SyncEngine {
         state: &LibrarySyncState,
         stats: &mut TransferStats,
     ) -> Result<SyncOutcome, SyncError> {
+        if remote.is_cancelled() {
+            return Err(SyncError::Remote(RemoteError::new(RemoteErrorKind::Cancelled)));
+        }
         let local = Snapshot::from_library(
             &self.root,
             &SnapshotOptions {
@@ -761,6 +791,16 @@ impl SyncEngine {
         next.last_sync_summary = Some(info.summary.to_string());
         self.paths.save_state(&next)
     }
+}
+
+/// 取消不是同步失败：不写入 `last_error`、不触发退避。
+pub(crate) fn is_cancelled_error(error: &SyncError) -> bool {
+    matches!(
+        error,
+        SyncError::Remote(RemoteError {
+            kind: RemoteErrorKind::Cancelled
+        })
+    )
 }
 
 fn is_head_conflict(error: &SyncError) -> bool {

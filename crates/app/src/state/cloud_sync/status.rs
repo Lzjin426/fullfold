@@ -246,6 +246,11 @@ pub fn classify_remote_error(backend: SyncBackend, error: &RemoteError) -> Cloud
             message,
             retryable: true,
         },
+        RemoteErrorKind::Cancelled => CloudFailure {
+            kind: CloudFailureKind::Other,
+            message,
+            retryable: false,
+        },
         _ => CloudFailure {
             kind: CloudFailureKind::Other,
             message,

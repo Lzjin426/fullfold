@@ -7,17 +7,24 @@
 #![cfg(not(target_family = "wasm"))]
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use fullfold_core::config::edition::Edition;
 use fullfold_core::sync::{
     ConflictRecordDraft, LibrarySyncState, RemoteError, RemoteErrorKind, S3Config, S3Remote,
-    SyncBackend, SyncEngine, SyncError, SyncOutcome, SyncOutcomeStatus, SyncPaths, SyncRemote,
-    WebDavConfig, WebDavRemote,
+    SyncBackend, SyncEngine, SyncError, SyncOutcomeStatus, SyncPaths, SyncRemote, WebDavConfig,
+    WebDavRemote,
 };
 
 use crate::platform::secrets::{CloudSecretStore, SecretStore};
 pub use crate::state::cloud_sync::*;
+pub use super::cloud_sync_runtime::{
+    CloudContextFactory, CloudMsgSink, CloudScheduler, CLOUD_SHUTDOWN_WAIT,
+};
+pub(super) use super::cloud_sync_runtime::{
+    is_cancelled_sync_error, no_network_outcome, outcome_summary,
+};
 
 /// 远端构造器：生产环境按配置构造真实 S3/WebDAV；测试注入内存假远端。
 pub type RemoteFactory = Arc<
@@ -45,6 +52,8 @@ pub struct CloudSyncContext {
     pub store: Arc<dyn SecretStore>,
     /// 远端构造器。
     pub remote_factory: RemoteFactory,
+    /// 本次运行取消标记（切库/断开/退出时置位；包装远端在每次操作前后检查）。
+    pub cancel: Arc<AtomicBool>,
 }
 
 impl CloudSyncContext {
@@ -68,7 +77,19 @@ impl CloudSyncContext {
             device_name: device_name.into(),
             store,
             remote_factory,
+            cancel: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// 绑定外部取消标记（后台运行器同一库代次共享一个标记）。
+    pub fn with_cancel(mut self, cancel: Arc<AtomicBool>) -> Self {
+        self.cancel = cancel;
+        self
+    }
+
+    /// 当前取消标记是否已置位。
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel.load(Ordering::SeqCst)
     }
 
     /// 生产构造：从当前身份解析配置目录、系统凭据存储与真实远端构造器。
@@ -85,6 +106,7 @@ impl CloudSyncContext {
             device_name: default_device_name(edition),
             store: Arc::new(CloudSecretStore::new()),
             remote_factory: default_remote_factory(),
+            cancel: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -295,33 +317,6 @@ pub fn refresh_with_trigger(
     update_from_bundle(ctx, connection, trigger, None)
 }
 
-pub(super) fn outcome_summary(status: &SyncOutcomeStatus, outcome: &SyncOutcome) -> CloudSyncOutcomeSummary {
-    let kind = match status {
-        SyncOutcomeStatus::UpToDate => CloudSyncOutcomeKind::UpToDate,
-        SyncOutcomeStatus::Uploaded { .. } => CloudSyncOutcomeKind::Uploaded,
-        SyncOutcomeStatus::Downloaded { .. } => CloudSyncOutcomeKind::Downloaded,
-        SyncOutcomeStatus::Merged { .. } => CloudSyncOutcomeKind::Merged,
-        SyncOutcomeStatus::Restored { .. } => CloudSyncOutcomeKind::Restored,
-        SyncOutcomeStatus::Disabled => CloudSyncOutcomeKind::Disabled,
-        SyncOutcomeStatus::Paused => CloudSyncOutcomeKind::Paused,
-    };
-    CloudSyncOutcomeSummary {
-        kind,
-        summary: outcome.summary.clone(),
-        seq: outcome.seq,
-        conflicts: outcome.conflicts.len(),
-    }
-}
-
-fn no_network_outcome(kind: CloudSyncOutcomeKind, summary: &str) -> CloudSyncOutcomeSummary {
-    CloudSyncOutcomeSummary {
-        kind,
-        summary: summary.to_string(),
-        seq: None,
-        conflicts: 0,
-    }
-}
-
 pub(super) fn load_secret_for(
     ctx: &CloudSyncContext,
     connection: &CloudConnectionConfig,
@@ -360,8 +355,12 @@ pub(super) fn build_remote_checked(
             retryable: false,
         })?;
     let backend = connection.kind().sync_backend();
-    (ctx.remote_factory)(connection, secret)
-        .map_err(|error| classify_remote_error(backend, &error))
+    let inner = (ctx.remote_factory)(connection, secret)
+        .map_err(|error| classify_remote_error(backend, &error))?;
+    Ok(super::cloud_sync_runtime::wrap_cancellable(
+        inner,
+        ctx.cancel.clone(),
+    ))
 }
 
 pub(super) fn open_engine(ctx: &CloudSyncContext) -> Result<SyncEngine, SyncError> {
@@ -386,6 +385,9 @@ pub fn test_connection(
 }
 
 /// 保存连接（非密配置 + 系统凭据存储）并触发首次/立即同步。
+///
+/// 写入顺序保证旧连接不丢：先写新凭据 → 删除旧连接凭据（失败则回滚新凭据并保留旧连接）
+/// → 最后原子写 `connection.json`（失败则清理新凭据并尽量恢复旧凭据）。
 #[allow(clippy::too_many_arguments)]
 pub fn save_connection_and_sync(
     ctx: &CloudSyncContext,
@@ -396,12 +398,43 @@ pub fn save_connection_and_sync(
 ) -> Result<CloudSyncUpdate, String> {
     config.validate()?;
     secret.validate_for(config.kind())?;
-    let account = secret_account_for(ctx.edition, &ctx.library_id, config);
+    let new_account = secret_account_for(ctx.edition, &ctx.library_id, config);
     let encoded = secret.to_store_string()?;
-    save_connection(&ctx.config_dir, &ctx.library_id, config)?;
-    if let Err(error) = ctx.store.save(&account, &encoded) {
-        let _ = delete_connection(&ctx.config_dir, &ctx.library_id);
+    let old_connection = load_connection(&ctx.config_dir, &ctx.library_id);
+    let old_account = old_connection
+        .as_ref()
+        .map(|old| secret_account_for(ctx.edition, &ctx.library_id, old));
+    let same_account = old_account.as_deref() == Some(new_account.as_str());
+    let old_raw = old_account
+        .as_ref()
+        .and_then(|account| ctx.store.load(account).ok().flatten());
+    if let Err(error) = ctx.store.save(&new_account, &encoded) {
         return Err(format!("保存云同步凭据失败：{error}"));
+    }
+    let mut old_secret_removed = false;
+    if let Some(old_account) = old_account.as_deref() {
+        if !same_account {
+            if let Err(error) = ctx.store.delete(old_account) {
+                let _ = ctx.store.delete(&new_account);
+                return Err(format!(
+                    "删除旧连接凭据失败：{error}（已保留原连接，请重试）"
+                ));
+            }
+            old_secret_removed = true;
+        }
+    }
+    if let Err(error) = save_connection(&ctx.config_dir, &ctx.library_id, config) {
+        let _ = ctx.store.delete(&new_account);
+        if same_account {
+            if let Some(raw) = old_raw.as_deref() {
+                let _ = ctx.store.save(&new_account, raw);
+            }
+        } else if old_secret_removed {
+            if let (Some(old_account), Some(raw)) = (old_account.as_deref(), old_raw.as_deref()) {
+                let _ = ctx.store.save(old_account, raw);
+            }
+        }
+        return Err(format!("保存连接配置失败：{error}"));
     }
     let paths = ctx.paths();
     let mut state = paths
@@ -422,52 +455,70 @@ pub fn save_connection_and_sync(
     ))
 }
 
-fn sync_with_connection(
+fn sync_guard_update(
     ctx: &CloudSyncContext,
     connection: CloudConnectionConfig,
-    manual: bool,
     trigger: CloudSyncTrigger,
+    manual: bool,
     now_ms: i64,
-) -> CloudSyncUpdate {
-    let paths = ctx.paths();
-    let state = paths
+) -> Result<LibrarySyncState, CloudSyncUpdate> {
+    let state = ctx
+        .paths()
         .load_state()
         .unwrap_or_else(|_| LibrarySyncState::new(ctx.library_id.clone()));
     if !state.sync_enabled {
-        return update_from_bundle(
+        return Err(update_from_bundle(
             ctx,
             Some(connection),
             trigger,
             Some(no_network_outcome(CloudSyncOutcomeKind::Disabled, "同步已关闭")),
-        );
+        ));
     }
     if state.paused {
-        return update_from_bundle(
+        return Err(update_from_bundle(
             ctx,
             Some(connection),
             trigger,
             Some(no_network_outcome(CloudSyncOutcomeKind::Paused, "同步已暂停")),
-        );
+        ));
     }
     if !manual {
         let (_, backoff_until, _) = read_persisted_failure(&state);
         if backoff_until.is_some_and(|until| now_ms < until) {
-            return update_from_bundle(ctx, Some(connection), trigger, None);
+            return Err(update_from_bundle(ctx, Some(connection), trigger, None));
         }
     }
-    let secret = match load_secret_for(ctx, &connection) {
+    Ok(state)
+}
+
+fn prepare_remote(
+    ctx: &CloudSyncContext,
+    connection: &CloudConnectionConfig,
+    trigger: CloudSyncTrigger,
+    now_ms: i64,
+) -> Result<(Box<dyn SyncRemote>, SyncEngine), CloudSyncUpdate> {
+    let secret = match load_secret_for(ctx, connection) {
         Ok(secret) => secret,
         Err(failure) => {
             record_failure_record(ctx, &failure, None, 0);
-            return update_from_bundle(ctx, Some(connection), trigger, None);
+            return Err(update_from_bundle(
+                ctx,
+                Some(connection.clone()),
+                trigger,
+                None,
+            ));
         }
     };
-    let backend = connection.kind().sync_backend();
-    let remote = match build_remote_checked(ctx, &connection, &secret) {
+    let remote = match build_remote_checked(ctx, connection, &secret) {
         Ok(remote) => remote,
         Err(failure) => {
             record_failure_record(ctx, &failure, None, 0);
-            return update_from_bundle(ctx, Some(connection), trigger, None);
+            return Err(update_from_bundle(
+                ctx,
+                Some(connection.clone()),
+                trigger,
+                None,
+            ));
         }
     };
     let engine = match open_engine(ctx) {
@@ -475,10 +526,33 @@ fn sync_with_connection(
         Err(error) => {
             let failure = CloudFailure::other(error.human_message());
             record_failure_record(ctx, &failure, None, 0);
-            return update_from_bundle(ctx, Some(connection), trigger, None);
+            return Err(update_from_bundle(
+                ctx,
+                Some(connection.clone()),
+                trigger,
+                None,
+            ));
         }
     };
-    match engine.sync_once(remote.as_ref(), now_ms) {
+    let _ = now_ms;
+    Ok((remote, engine))
+}
+
+fn run_sync_engine(
+    ctx: &CloudSyncContext,
+    connection: CloudConnectionConfig,
+    manual: bool,
+    trigger: CloudSyncTrigger,
+    now_ms: i64,
+    remote: &dyn SyncRemote,
+    engine: &SyncEngine,
+) -> CloudSyncUpdate {
+    let previous_state = ctx
+        .paths()
+        .load_state()
+        .unwrap_or_else(|_| LibrarySyncState::new(ctx.library_id.clone()));
+    let backend = connection.kind().sync_backend();
+    match engine.sync_once(remote, now_ms) {
         Ok(outcome) => {
             if matches!(
                 outcome.status,
@@ -496,13 +570,115 @@ fn sync_with_connection(
             update_from_bundle(ctx, Some(connection), trigger, Some(summary))
         }
         Err(error) => {
+            if is_cancelled_sync_error(&error) {
+                return update_from_bundle(ctx, Some(connection), trigger, None);
+            }
             let failure = classify_sync_error(backend, &error);
             let (backoff_until_ms, attempts) = if failure.retryable {
                 let previous = if manual {
                     0
                 } else {
-                    read_persisted_failure(&state).2
+                    read_persisted_failure(&previous_state).2
                 };
+                let seed = backoff_seed(&ctx.library_id, previous);
+                let (until, attempts) =
+                    next_backoff_until(now_ms, previous, Some(&error), seed);
+                (Some(until), attempts)
+            } else {
+                (None, 0)
+            };
+            record_failure_record(ctx, &failure, backoff_until_ms, attempts);
+            update_from_bundle(ctx, Some(connection), trigger, None)
+        }
+    }
+}
+
+fn sync_with_connection(
+    ctx: &CloudSyncContext,
+    connection: CloudConnectionConfig,
+    manual: bool,
+    trigger: CloudSyncTrigger,
+    now_ms: i64,
+) -> CloudSyncUpdate {
+    if let Err(update) = sync_guard_update(ctx, connection.clone(), trigger, manual, now_ms) {
+        return update;
+    }
+    let (remote, engine) = match prepare_remote(ctx, &connection, trigger, now_ms) {
+        Ok(pair) => pair,
+        Err(update) => return update,
+    };
+    run_sync_engine(
+        ctx,
+        connection,
+        manual,
+        trigger,
+        now_ms,
+        remote.as_ref(),
+        &engine,
+    )
+}
+
+/// 自动/定时 tick：没有待同步本地改动时先做轻量只读 head 检查，不扫描图库、不占 busy；
+/// 远端 head 与本地 `state.last_head` 相同直接更新检查时间/状态；不同或存在待同步
+/// 本地改动时才走全量 `sync_once`。
+pub fn tick(
+    ctx: &CloudSyncContext,
+    pending_local_change: bool,
+    force_full: bool,
+    now_ms: i64,
+) -> CloudSyncUpdate {
+    let trigger = CloudSyncTrigger::AutoSync;
+    let Some(connection) = load_connection(&ctx.config_dir, &ctx.library_id) else {
+        return update_from_bundle(ctx, None, trigger, None);
+    };
+    if pending_local_change || force_full {
+        return sync_with_connection(ctx, connection, false, trigger, now_ms);
+    }
+    let mut state = match sync_guard_update(ctx, connection.clone(), trigger, false, now_ms) {
+        Ok(state) => state,
+        Err(update) => return update,
+    };
+    let (remote, engine) = match prepare_remote(ctx, &connection, trigger, now_ms) {
+        Ok(pair) => pair,
+        Err(update) => return update,
+    };
+    match engine.remote_head(remote.as_ref()) {
+        Ok(Some(remote_head))
+            if state.last_head.as_ref() == Some(&remote_head) =>
+        {
+            state.last_sync_ms = Some(now_ms);
+            state.last_sync_summary = Some("已是最新".to_string());
+            state.last_error = None;
+            write_persisted_failure(&mut state, None, None, 0);
+            save_bundle_state(ctx, &state);
+            let outcome = CloudSyncOutcomeSummary {
+                kind: CloudSyncOutcomeKind::UpToDate,
+                summary: "已是最新".to_string(),
+                seq: Some(remote_head.seq),
+                conflicts: 0,
+            };
+            update_from_bundle(ctx, Some(connection), trigger, Some(outcome))
+        }
+        Ok(remote_head) => {
+            let _ = remote_head;
+            run_sync_engine(
+                ctx,
+                connection,
+                false,
+                trigger,
+                now_ms,
+                remote.as_ref(),
+                &engine,
+            )
+        }
+        Err(error) => {
+            if is_cancelled_sync_error(&error) {
+                return update_from_bundle(ctx, Some(connection), trigger, None);
+            }
+            let backend = connection.kind().sync_backend();
+            let failure = classify_sync_error(backend, &error);
+            let (backoff_until_ms, attempts) = if failure.retryable {
+                let previous = read_persisted_failure(&state).2;
                 let seed = backoff_seed(&ctx.library_id, previous);
                 let (until, attempts) =
                     next_backoff_until(now_ms, previous, Some(&error), seed);
@@ -563,14 +739,43 @@ pub fn set_options(
     update_from_bundle(ctx, connection, CloudSyncTrigger::SetOptions, None)
 }
 
-/// 断开连接：删除 connection.json 与系统凭据，保留图库与云端数据。
+/// 断开连接：先删系统凭据，成功后再删 connection.json 并关闭同步；任一步失败都
+/// 如实记录人话错误并保留可重试状态，绝不出现「配置已删但凭据残留且无提示」。
 pub fn disconnect(ctx: &CloudSyncContext, now_ms: i64) -> CloudSyncUpdate {
     let connection = load_connection(&ctx.config_dir, &ctx.library_id);
-    if let Some(connection) = &connection {
-        let account = secret_account_for(ctx.edition, &ctx.library_id, connection);
-        let _ = ctx.store.delete(&account);
+    if let Some(connection) = connection {
+        let account = secret_account_for(ctx.edition, &ctx.library_id, &connection);
+        if let Err(error) = ctx.store.delete(&account) {
+            let failure = CloudFailure {
+                kind: CloudFailureKind::Other,
+                message: format!("删除系统凭据失败：{error}。连接仍保留，请重试断开。"),
+                retryable: true,
+            };
+            record_failure_record(ctx, &failure, None, 0);
+            return update_from_bundle(
+                ctx,
+                Some(connection),
+                CloudSyncTrigger::Disconnect,
+                None,
+            );
+        }
+        if let Err(error) = delete_connection(&ctx.config_dir, &ctx.library_id) {
+            let failure = CloudFailure {
+                kind: CloudFailureKind::Other,
+                message: format!(
+                    "已删除系统凭据，但删除本地连接配置失败：{error}。请重试断开。"
+                ),
+                retryable: true,
+            };
+            record_failure_record(ctx, &failure, None, 0);
+            return update_from_bundle(
+                ctx,
+                Some(connection),
+                CloudSyncTrigger::Disconnect,
+                None,
+            );
+        }
     }
-    let _ = delete_connection(&ctx.config_dir, &ctx.library_id);
     let paths = ctx.paths();
     if let Ok(mut state) = paths.load_state() {
         state.sync_enabled = false;

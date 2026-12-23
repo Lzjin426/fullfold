@@ -1594,3 +1594,112 @@ fn sync_baseline_missing_object_downgrades_to_first_merge() {
     assert!(has_item_dir(&root_b, &id2));
     let _ = id2;
 }
+
+// ---------------------------------------------------------------- 轻量 head 检查与取消
+
+#[test]
+fn remote_head_only_reads_head_without_scan_or_mutation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("lib");
+    let config = tmp.path().join("config");
+    let now = 1_800_000_000_000_i64;
+    {
+        let backend = Fullfold::open(&root).unwrap();
+        capture_article(&backend, "head", "P1\n\nP2");
+    }
+    let mut remote = MemoryRemote::new();
+    let engine = engine(&root, &config, "A");
+
+    // 远端尚无 head：只请求一次 get_head，不下载对象。
+    assert_eq!(engine.remote_head(&remote).unwrap(), None);
+    assert_eq!(remote.get_head_calls(), 1);
+    assert_eq!(remote.get_object_calls(), 0);
+    assert_eq!(remote.put_object_calls(), 0);
+    assert_eq!(remote.put_head_calls(), 0);
+
+    // 首次同步后远端 head 与本地 last_head 一致；轻量检查只增加一次 get_head。
+    engine.sync_once(&remote, now).unwrap();
+    let state_before = engine.load_state().unwrap();
+    let head_before = remote.get_head_calls();
+    let objects_before = remote.get_object_calls();
+    let puts_before = remote.put_object_calls();
+    let heads_put_before = remote.put_head_calls();
+    let checked = engine.remote_head(&remote).unwrap().expect("远端应存在 head");
+    assert_eq!(Some(&checked), state_before.last_head.as_ref());
+    assert_eq!(remote.get_head_calls(), head_before + 1);
+    assert_eq!(remote.get_object_calls(), objects_before);
+    assert_eq!(remote.put_object_calls(), puts_before);
+    assert_eq!(remote.put_head_calls(), heads_put_before);
+    // 只读检查不修改本地状态（检查时间由调用方更新）。
+    let state_after = engine.load_state().unwrap();
+    assert_eq!(state_after.last_head, state_before.last_head);
+    assert_eq!(state_after.last_sync_ms, state_before.last_sync_ms);
+    assert_eq!(state_after.log.len(), state_before.log.len());
+
+    // 远端 head 变化后返回值随之变化。
+    {
+        let backend = Fullfold::open(&root).unwrap();
+        capture_article(&backend, "changed", "P1\n\nP2\n\nP3");
+    }
+    engine.sync_once(&remote, now + 100).unwrap();
+    let checked_again = engine.remote_head(&remote).unwrap().unwrap();
+    assert_ne!(checked_again, checked);
+}
+
+struct CancelledRemote;
+
+impl SyncRemote for CancelledRemote {
+    fn is_cancelled(&self) -> bool {
+        true
+    }
+    fn test_connection(&self) -> Result<(), RemoteError> {
+        Err(RemoteError::new(RemoteErrorKind::Cancelled))
+    }
+    fn get_head(&self) -> Result<Option<HeadRef>, RemoteError> {
+        Err(RemoteError::new(RemoteErrorKind::Cancelled))
+    }
+    fn put_head(&self, _: Option<&HeadRef>, _: &Head) -> Result<HeadRef, RemoteError> {
+        Err(RemoteError::new(RemoteErrorKind::Cancelled))
+    }
+    fn object_exists(&self, _: &ObjectKey) -> Result<bool, RemoteError> {
+        Err(RemoteError::new(RemoteErrorKind::Cancelled))
+    }
+    fn get_object(&self, _: &ObjectKey) -> Result<Option<Vec<u8>>, RemoteError> {
+        Err(RemoteError::new(RemoteErrorKind::Cancelled))
+    }
+    fn put_object(&self, _: &ObjectKey, _: &[u8]) -> Result<(), RemoteError> {
+        Err(RemoteError::new(RemoteErrorKind::Cancelled))
+    }
+    fn delete_object(&self, _: &ObjectKey) -> Result<(), RemoteError> {
+        Err(RemoteError::new(RemoteErrorKind::Cancelled))
+    }
+}
+
+#[test]
+fn cancellation_is_not_recorded_as_sync_failure() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("lib");
+    let config = tmp.path().join("config");
+    {
+        let backend = Fullfold::open(&root).unwrap();
+        capture_article(&backend, "cancel", "P1");
+    }
+    let engine = engine(&root, &config, "A");
+    let error = engine.sync_once(&CancelledRemote, 1_800_000_000_000).unwrap_err();
+    assert!(matches!(
+        error,
+        SyncError::Remote(RemoteError {
+            kind: RemoteErrorKind::Cancelled
+        })
+    ));
+    let state = engine.load_state().unwrap();
+    assert!(state.last_error.is_none());
+    assert!(state.last_head.is_none());
+    let error = engine.remote_head(&CancelledRemote).unwrap_err();
+    assert!(matches!(
+        error,
+        SyncError::Remote(RemoteError {
+            kind: RemoteErrorKind::Cancelled
+        })
+    ));
+}

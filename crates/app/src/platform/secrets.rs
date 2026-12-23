@@ -2,9 +2,8 @@
 //!
 //! - Windows：系统「凭据管理器」（`CredWriteW`/`CredReadW`/`CredDeleteW`，通用凭据，
 //!   本机持久化；磁盘上由 DPAPI 保护，应用不落明文）；
-//! - macOS：系统钥匙串（经 [`super::process::run_capture`] 调用 `security` CLI；
-//!   密码以 `-w` 参数传给系统工具，这是该 CLI 的唯一非交互写法，属平台限制，
-//!   本模块不记录命令行、不打印密钥）；
+//! - macOS：系统钥匙串（经 `security-framework` 直接调用 Keychain `SecItem*` API；
+//!   密钥只作为内存字节传递给系统调用，不进入命令行参数、环境变量或临时文件）；
 //! - Linux / 其它 Unix：`<config_dir>/sync/secret-<hash>.json`，权限收紧到 `0600`
 //!   （平台限制：文件权限只防其他用户，不提供系统级密钥链保护）；
 //! - 测试可注入 [`InMemorySecretStore`]。
@@ -15,7 +14,7 @@ use std::fmt;
 
 use fullfold_core::config::edition::Edition;
 
-/// 系统钥匙串中的服务名（macOS `security` CLI 用）。
+/// 系统钥匙串中的服务名（macOS Keychain generic password service）。
 pub const CLOUD_SECRET_SERVICE: &str = "fullfold.cloud-sync";
 
 /// 生成凭据账户名：`fullfold.cloud-sync.<edition>.<library_id>.<connection_id>`。
@@ -252,85 +251,43 @@ mod sys {
 
 #[cfg(target_os = "macos")]
 mod sys {
-    use std::time::Duration;
+    use security_framework::base::Error as SecurityError;
+    use security_framework::passwords::{
+        delete_generic_password, generic_password, set_generic_password, PasswordOptions,
+    };
 
-    use super::super::process::{run_capture, CaptureError};
+    /// `errSecItemNotFound`：钥匙串中不存在对应条目。
+    const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
 
-    const TIMEOUT: Duration = Duration::from_secs(10);
-
-    fn run(args: &[&str]) -> Result<(bool, String, String), String> {
-        let output = run_capture("security", args, None, TIMEOUT)
-            .map_err(|error| match error {
-                CaptureError::Timeout(_) => "访问系统钥匙串超时".to_string(),
-                _ => "无法访问系统钥匙串".to_string(),
-            })?;
-        Ok((
-            output.status.success(),
-            String::from_utf8_lossy(&output.stdout).to_string(),
-            String::from_utf8_lossy(&output.stderr).to_string(),
-        ))
-    }
-
-    fn not_found(stderr: &str) -> bool {
-        let lower = stderr.to_ascii_lowercase();
-        lower.contains("could not be found") || lower.contains("item not found")
+    fn is_not_found(error: &SecurityError) -> bool {
+        error.code() == ERR_SEC_ITEM_NOT_FOUND
     }
 
     pub(super) fn save(account: &str, value: &str) -> Result<(), String> {
-        // 平台限制：`security add-generic-password` 没有 stdin 传入密码的稳定非交互
-        // 方式，只能把值放在 `-w` 参数里交给系统工具；本进程不记录命令、不打印错误
-        // 参数。后续里程碑可评估引入钥匙串 FFI 替换该调用。
-        let (ok, _stdout, _stderr) = run(&[
-            "add-generic-password",
-            "-U",
-            "-a",
-            account,
-            "-s",
-            super::CLOUD_SECRET_SERVICE,
-            "-w",
-            value,
-        ])?;
-        if ok {
-            Ok(())
-        } else {
-            Err("写入系统钥匙串失败，请检查钥匙串访问权限".to_string())
-        }
+        // 直接调用 Keychain API（SecItemAdd/SecItemUpdate）：密钥只经内存字节传入，
+        // 绝不进入进程参数、环境变量或临时文件，也不记录错误详情中的任何凭据。
+        set_generic_password(super::CLOUD_SECRET_SERVICE, account, value.as_bytes())
+            .map_err(|error| {
+                format!("写入系统钥匙串失败（错误码 {}）", error.code())
+            })
     }
 
     pub(super) fn load(account: &str) -> Result<Option<String>, String> {
-        let (ok, stdout, stderr) = run(&[
-            "find-generic-password",
-            "-a",
-            account,
-            "-s",
-            super::CLOUD_SECRET_SERVICE,
-            "-w",
-        ])?;
-        if ok {
-            let mut value = stdout;
-            while value.ends_with(['\n', '\r']) {
-                value.pop();
-            }
-            Ok(Some(value))
-        } else if not_found(&stderr) {
-            Ok(None)
-        } else {
-            Err("读取系统钥匙串失败，请检查钥匙串访问权限".to_string())
+        let options = PasswordOptions::new_generic_password(super::CLOUD_SECRET_SERVICE, account);
+        match generic_password(options) {
+            Ok(bytes) => String::from_utf8(bytes)
+                .map(Some)
+                .map_err(|_| "系统钥匙串凭据内容已损坏，请重新保存连接信息".to_string()),
+            Err(error) if is_not_found(&error) => Ok(None),
+            Err(error) => Err(format!("读取系统钥匙串失败（错误码 {}）", error.code())),
         }
     }
 
     pub(super) fn delete(account: &str) -> Result<(), String> {
-        let (ok, _stdout, stderr) = run(&[
-            "delete-generic-password",
-            "-a",
-            account,
-            "-s",
-            super::CLOUD_SECRET_SERVICE,
-        ])?;
-        if ok || not_found(&stderr) {
-            Ok(())
-        } else {
-            Err("删除系统钥匙串条目失败".to_string())
+        match delete_generic_password(super::CLOUD_SECRET_SERVICE, account) {
+            Ok(()) => Ok(()),
+            Err(error) if is_not_found(&error) => Ok(()),
+            Err(error) => Err(format!("删除系统钥匙串条目失败（错误码 {}）", error.code())),
         }
     }
 }

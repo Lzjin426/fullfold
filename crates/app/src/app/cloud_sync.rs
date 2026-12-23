@@ -34,9 +34,12 @@ impl AppView {
         }
     }
 
-    /// 退出/关窗前停止定时检查（旧计时回调立即失效）。
+    /// 退出/关窗前停止定时检查并取消后台在飞同步（有界等待旧线程退出）。
     pub(crate) fn cloud_sync_prepare_exit(&mut self) {
         self.cloud_sync.stop_timers();
+        if let Some(target) = self.cloud_sync_target() {
+            self.bg.send(Job::CloudSync(CloudSyncJob::CloudSyncStop { target }));
+        }
     }
 
     /// M3b 用：侧栏状态点数据。
@@ -256,15 +259,23 @@ impl AppView {
             cx.notify();
             return;
         }
-        let generation = self.cloud_sync.local_change_generation;
         cx.notify();
+        self.cloud_sync_schedule_debounce(cx, LOCAL_CHANGE_DEBOUNCE_MS);
+    }
+
+    /// 安排一次本地改动防抖回调；新令牌会使旧回调失效。
+    fn cloud_sync_schedule_debounce(&mut self, cx: &mut Context<Self>, delay_ms: u64) {
+        let token = self.cloud_sync.next_debounce_token();
+        let generation = self.cloud_sync.local_change_generation;
         cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(Duration::from_millis(LOCAL_CHANGE_DEBOUNCE_MS))
+                .timer(Duration::from_millis(delay_ms))
                 .await;
             let _ = this.update(cx, |this, cx| {
                 let now = cloud_now_ms();
-                if this.cloud_sync.should_flush_local_change(generation, now) {
+                if this.cloud_sync.debounce_token_matches(token)
+                    && this.cloud_sync.should_flush_local_change(generation, now)
+                {
                     this.cloud_sync_dispatch_sync(cx, false);
                 }
             });
@@ -285,11 +296,24 @@ impl AppView {
         } else {
             self.cloud_sync.can_auto_request(now)
         };
-        if !allowed || !self.cloud_sync.mark_sync_started(generation, manual) {
+        let pending_local_change = self.cloud_sync.pending_local_change;
+        let force_full = self.cloud_sync.initial_full_sync_pending;
+        let full = manual || pending_local_change || force_full;
+        if !allowed {
+            return false;
+        }
+        if full && !self.cloud_sync.mark_sync_started(generation, manual) {
             return false;
         }
         if manual {
             self.bg.send(Job::CloudSync(CloudSyncJob::CloudSyncSyncNow { target }));
+        } else if full {
+            self.bg.send(Job::CloudSync(CloudSyncJob::CloudSyncAutoTick {
+                target,
+                foreground: self.cloud_sync.foreground,
+                pending_local_change,
+                force_full,
+            }));
         } else {
             self.bg.send(Job::CloudSync(CloudSyncJob::CloudSyncTick {
                 target,
@@ -366,16 +390,22 @@ impl AppView {
                 if !applied {
                     return;
                 }
-                if trigger == CloudSyncTrigger::Disconnect {
+                if trigger == CloudSyncTrigger::Disconnect && !self.cloud_sync.connected() {
                     self.cloud_sync.stop_timers();
                 }
+                let mut dispatched = false;
                 if first_refresh
                     && self.cloud_sync.connected()
                     && self.cloud_sync.enabled
                     && !self.cloud_sync.paused
                     && !self.cloud_sync.syncing
                 {
-                    self.cloud_sync_dispatch_sync(cx, false);
+                    dispatched = self.cloud_sync_dispatch_sync(cx, false);
+                }
+                if !dispatched {
+                    if let Some(delay) = self.cloud_sync.followup_delay_ms(cloud_now_ms()) {
+                        self.cloud_sync_schedule_debounce(cx, delay);
+                    }
                 }
                 self.cloud_sync_reschedule_timer(cx);
             }

@@ -10,7 +10,7 @@ use super::status::{
     CloudFailureKind, CloudForegroundAction, CloudSidebarIndicator, CloudStatusInput,
     CloudSyncOutcomeSummary, CloudSyncStatus, CloudSyncTrigger, CloudSyncUpdate, TestFeedback,
     BACKGROUND_TICK_MAX_MS, BACKGROUND_TICK_MIN_MS, FOREGROUND_TICK_MAX_MS, FOREGROUND_TICK_MIN_MS,
-    FOREGROUND_TRIGGER_MIN_GAP_MS,
+    FOREGROUND_TRIGGER_MIN_GAP_MS, LOCAL_CHANGE_DEBOUNCE_MS,
 };
 
 /// 界面侧云同步状态（挂在 `AppView.cloud_sync`，M3b/M3c 直接读取）。
@@ -86,6 +86,10 @@ pub struct CloudSyncState {
     pub last_foreground_sync_ms: Option<i64>,
     /// 本次建库后是否已完成首次本地刷新。
     pub initial_refresh_done: bool,
+    /// 本次建库后是否尚未完成首次全量同步（启动后首次自动同步做一次全量追赶）。
+    pub initial_full_sync_pending: bool,
+    /// 本地改动防抖令牌（旧防抖回调失效）。
+    pub local_change_debounce_token: u64,
     /// 定时错峰轮换序号。
     pub timer_epoch: u64,
 }
@@ -135,6 +139,8 @@ impl CloudSyncState {
             last_dispatched_change_gen: 0,
             last_foreground_sync_ms: None,
             initial_refresh_done: false,
+            initial_full_sync_pending: true,
+            local_change_debounce_token: 0,
             timer_epoch: 0,
         }
     }
@@ -145,6 +151,7 @@ impl CloudSyncState {
         let foreground = self.foreground;
         let timer_generation = self.timer_generation.wrapping_add(1).max(1);
         let local_change_generation = self.local_change_generation.wrapping_add(1).max(1);
+        let local_change_debounce_token = self.local_change_debounce_token.wrapping_add(1).max(1);
         *self = Self::new();
         self.library_gen = next_gen;
         self.library_id = library_id;
@@ -152,6 +159,7 @@ impl CloudSyncState {
         self.timer_epoch = next_gen;
         self.timer_generation = timer_generation;
         self.local_change_generation = local_change_generation;
+        self.local_change_debounce_token = local_change_debounce_token;
         self.last_dispatched_change_gen = 0;
         self.recompute_status();
     }
@@ -256,8 +264,11 @@ impl CloudSyncState {
         if update.trigger == CloudSyncTrigger::Refresh {
             self.initial_refresh_done = true;
         }
-        if success_sync && self.last_dispatched_change_gen == self.local_change_generation {
-            self.pending_local_change = false;
+        if success_sync {
+            self.initial_full_sync_pending = false;
+            if self.last_dispatched_change_gen == self.local_change_generation {
+                self.pending_local_change = false;
+            }
         }
         if self.connection.is_none() {
             self.pending_local_change = false;
@@ -447,6 +458,49 @@ impl CloudSyncState {
         generation == self.local_change_generation
             && self.pending_local_change
             && self.can_auto_request(now_ms)
+    }
+
+    /// 生成新的本地改动防抖令牌（旧回调凭令牌失效）。
+    pub fn next_debounce_token(&mut self) -> u64 {
+        self.local_change_debounce_token = self.local_change_debounce_token.wrapping_add(1).max(1);
+        self.local_change_debounce_token
+    }
+
+    /// 防抖令牌是否仍有效。
+    pub fn debounce_token_matches(&self, token: u64) -> bool {
+        self.local_change_debounce_token == token
+    }
+
+    /// 同步收尾后是否需要安排后续同步，以及延迟多久：
+    /// - 成功后仍存在未被本次派发覆盖的本地改动 → 短防抖（约 1.5 秒）立即补同步；
+    /// - 可重试失败且仍有待同步改动 → 等退避到期后再试（不早于短防抖）；
+    /// - 不可重试失败保持 pending，不自动打网络。
+    pub fn followup_delay_ms(&self, now_ms: i64) -> Option<u64> {
+        if !self.connected()
+            || !self.enabled
+            || self.paused
+            || self.syncing
+            || !self.pending_local_change
+        {
+            return None;
+        }
+        match &self.last_failure {
+            None => {
+                if self.local_change_generation > self.last_dispatched_change_gen {
+                    Some(LOCAL_CHANGE_DEBOUNCE_MS)
+                } else {
+                    None
+                }
+            }
+            Some(failure) if failure.retryable => {
+                let remaining = self
+                    .backoff_until
+                    .map(|until| until.saturating_sub(now_ms))
+                    .unwrap_or(LOCAL_CHANGE_DEBOUNCE_MS as i64);
+                Some(remaining.max(LOCAL_CHANGE_DEBOUNCE_MS as i64) as u64)
+            }
+            Some(_) => None,
+        }
     }
 
     /// 更新前台状态并在变化时重置定时计划。

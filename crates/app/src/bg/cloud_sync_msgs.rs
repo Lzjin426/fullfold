@@ -42,12 +42,28 @@ pub enum CloudSyncJob {
         /// 图库目标。
         target: CloudLibraryTarget,
     },
-    /// 定时/防抖自动同步（退避未到不请求）。
+    /// 定时轻量检查（退避未到不请求；只检查远端 head，不扫描本地图库）。
     CloudSyncTick {
         /// 图库目标。
         target: CloudLibraryTarget,
         /// 是否前台触发（仅用于诊断与测试）。
         foreground: bool,
+    },
+    /// 自动同步（带待同步改动/启动全量标记；有改动时走全量同步）。
+    CloudSyncAutoTick {
+        /// 图库目标。
+        target: CloudLibraryTarget,
+        /// 是否前台触发（仅用于诊断与测试）。
+        foreground: bool,
+        /// 是否有待同步本地改动（有则直接走全量同步）。
+        pending_local_change: bool,
+        /// 是否强制全量（启动后首次自动追赶）。
+        force_full: bool,
+    },
+    /// 退出时停止后台同步：取消在飞任务并有界等待线程退出。
+    CloudSyncStop {
+        /// 图库目标。
+        target: CloudLibraryTarget,
     },
     /// 修改同步开关 / 暂停 / 视频开关。
     CloudSyncSetOptions {
@@ -125,6 +141,8 @@ impl CloudSyncJob {
             | Self::CloudSyncSaveConnection { target, .. }
             | Self::CloudSyncSyncNow { target }
             | Self::CloudSyncTick { target, .. }
+            | Self::CloudSyncAutoTick { target, .. }
+            | Self::CloudSyncStop { target }
             | Self::CloudSyncSetOptions { target, .. }
             | Self::CloudSyncDisconnect { target }
             | Self::CloudSyncConflicts { target }

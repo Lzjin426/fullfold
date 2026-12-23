@@ -6,24 +6,27 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use fullfold_app::bg::cloud_sync::{
     backoff_seed, build_remote, cloud_secret_account, conflict_detail, connection_path,
     delete_connection, derive_status, disconnect, history, load_connection, next_backoff_until,
     refresh, resolve_conflict, resolve_conflict_and_sync, save_connection, save_connection_and_sync,
-    set_options, sidebar_indicator, sync_now, test_connection, undo_resolution_and_refresh,
-    CloudBackendKind, CloudConnectionConfig, CloudFailure, CloudFailureKind, CloudForegroundAction,
-    CloudSecret, CloudStatusInput, CloudSyncContext, CloudSyncOutcomeKind,
-    CloudSyncSnapshot, CloudSyncState, CloudSyncStatus, CloudSyncTrigger, CloudSyncUpdate,
-    RemoteFactory,
+    set_options, sidebar_indicator, sync_now, test_connection, tick, undo_resolution_and_refresh,
+    CloudBackendKind, CloudConnectionConfig, CloudContextFactory, CloudFailure, CloudFailureKind,
+    CloudLibraryTarget,
+    CloudForegroundAction, CloudMsgSink, CloudScheduler, CloudSecret, CloudStatusInput,
+    CloudSyncContext, CloudSyncOutcomeKind, CloudSyncSnapshot, CloudSyncState, CloudSyncStatus,
+    CloudSyncTrigger, CloudSyncUpdate, RemoteFactory,
 };
+use fullfold_app::bg::cloud_sync_msgs::{CloudSyncJob, CloudSyncMsg};
+use fullfold_app::bg::Msg;
 use fullfold_app::platform::secrets::{CloudSecretStore, InMemorySecretStore, SecretStore};
 use fullfold_core::config::edition::Edition;
 use fullfold_core::sync::{
     BackoffPolicy, ConflictChoice, ConflictRecordDraft, MemoryRemote, RemoteError, RemoteErrorKind,
-    SyncBackend, SyncEngine, SyncOutcomeStatus, SyncRemote,
+    SyncBackend, SyncEngine, SyncOutcomeStatus, SyncPaths, SyncRemote,
 };
 use fullfold_core::{
     Backend, CaptureArticle, CaptureKind, CapturePayload, CaptureSource, Fullfold,
@@ -907,4 +910,693 @@ fn conflict_resolve_undo_and_sync_converge_via_runner() {
     );
     assert!(restore_result.is_ok(), "{restore_result:?}");
     assert!(restore_update.outcome.is_some());
+}
+
+// ---------------------------------------------------------------- 6. 盲审阻断回归
+
+fn state_of(ctx: &CloudSyncContext) -> fullfold_core::sync::LibrarySyncState {
+    SyncPaths::for_library(&ctx.config_dir, &ctx.library_id)
+        .load_state()
+        .unwrap()
+}
+
+fn connected_ctx(
+    root: PathBuf,
+    config_dir: PathBuf,
+    library_id: String,
+    generation: u64,
+    store: Arc<dyn SecretStore>,
+    remote: Arc<MemoryRemote>,
+    calls: Arc<AtomicUsize>,
+) -> CloudSyncContext {
+    CloudSyncContext::new(
+        root,
+        config_dir,
+        library_id,
+        generation,
+        Edition::Dev,
+        "测试设备",
+        store,
+        factory_for(remote, calls),
+    )
+}
+
+#[test]
+fn idle_tick_checks_only_remote_head_and_head_change_triggers_full_sync() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("library");
+    let root_b = tmp.path().join("library_b");
+    let config_dir = tmp.path().join("config");
+    let config_dir_b = tmp.path().join("config_b");
+    let backend = Fullfold::open(&root).unwrap();
+    capture_article(&backend, "本地条目", BASE_TEXT);
+    let library_id = backend.info().id;
+    let remote = Arc::new(MemoryRemote::new());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let store = Arc::new(InMemorySecretStore::new());
+    let ctx = connected_ctx(
+        root.clone(),
+        config_dir.clone(),
+        library_id.clone(),
+        1,
+        store.clone(),
+        remote.clone(),
+        calls.clone(),
+    );
+    let config = s3_config("空闲 tick");
+    let secret = CloudSecret::s3("alice-key", "secret-value");
+    save_connection_and_sync(&ctx, &config, &secret, false, NOW).unwrap();
+    let state_a = state_of(&ctx);
+    let head_before = state_a.last_head.clone().expect("初始同步应保存 last_head");
+    let log_len = state_a.log.len();
+
+    // 空闲 tick：仅 1 次轻量 get_head，不下载/上传对象、不触发全量同步。
+    let remote_gets = remote.get_object_calls();
+    let remote_puts = remote.put_object_calls();
+    let head_calls = remote.get_head_calls();
+    let head_puts = remote.put_head_calls();
+    let idle = tick(&ctx, false, false, NOW + 100);
+    assert_eq!(idle.snapshot.library_gen, 1);
+    assert_eq!(idle.snapshot.last_sync_ms, Some(NOW + 100));
+    assert_eq!(
+        idle.outcome.as_ref().map(|o| o.kind),
+        Some(CloudSyncOutcomeKind::UpToDate)
+    );
+    assert_eq!(remote.get_head_calls(), head_calls + 1, "空闲 tick 只发一次 head 请求");
+    assert_eq!(remote.get_object_calls(), remote_gets, "空闲 tick 不得全量扫描/下载");
+    assert_eq!(remote.put_object_calls(), remote_puts);
+    assert_eq!(remote.put_head_calls(), head_puts);
+    let state_idle = state_of(&ctx);
+    assert_eq!(state_idle.log.len(), log_len, "空闲检查不追加同步日志");
+    assert_eq!(state_idle.last_head, Some(head_before.clone()));
+    assert_eq!(state_idle.last_sync_ms, Some(NOW + 100));
+    // 轻量 tick 回包不标记 syncing/busy。
+    let mut ui_state = CloudSyncState::new();
+    ui_state.reset_for_library(Some(library_id.clone()));
+    ui_state.library_gen = 1;
+    assert!(ui_state.apply_update(idle, NOW + 100));
+    assert!(!ui_state.busy);
+    assert_eq!(ui_state.status, CloudSyncStatus::Synced);
+
+    // 另一台设备推送新提交 → 远端 head 变化。
+    clone_library_shell(&root, &root_b);
+    let backend_b = Fullfold::open(&root_b).unwrap();
+    let new_item = capture_article(&backend_b, "远端新条目", BASE_TEXT);
+    let remote_b = remote.clone();
+    let store_b = Arc::new(InMemorySecretStore::new());
+    let calls_b = Arc::new(AtomicUsize::new(0));
+    let ctx_b = connected_ctx(
+        root_b.clone(),
+        config_dir_b.clone(),
+        library_id.clone(),
+        9,
+        store_b.clone(),
+        remote_b.clone(),
+        calls_b.clone(),
+    );
+    save_connection(&config_dir_b, &library_id, &config).unwrap();
+    let account_b = cloud_secret_account(Edition::Dev, &library_id, config.id());
+    store_b
+        .save(&account_b, &secret.to_store_string().unwrap())
+        .unwrap();
+    let pushed = sync_now(&ctx_b, true, CloudSyncTrigger::ManualSync, NOW + 150);
+    assert!(pushed.outcome.is_some());
+    let head_after_b = state_of(&ctx_b).last_head.unwrap();
+    assert_ne!(head_after_b, head_before);
+
+    // A 的轻量 tick 发现 head 不同 → 走全量同步拉取新条目。
+    let gets_before_change = remote.get_object_calls();
+    let changed = tick(&ctx, false, false, NOW + 200);
+    assert!(remote.get_object_calls() > gets_before_change, "head 变化应触发全量同步");
+    assert!(changed.outcome.is_some());
+    let state_changed = state_of(&ctx);
+    assert_eq!(state_changed.last_head, Some(head_after_b));
+    item_dir(&root, &new_item);
+    assert!(calls.load(Ordering::SeqCst) >= 3);
+}
+
+#[test]
+fn local_changes_during_inflight_sync_schedule_followup_and_failure_keeps_pending() {
+    let mut state = CloudSyncState::new();
+    state.reset_for_library(Some("lib_dirty".to_string()));
+    let generation = state.library_gen;
+    let connection = Some(s3_config("脏改动"));
+    state.apply_update(
+        update_with(generation, connection.clone(), CloudSyncTrigger::Refresh),
+        NOW,
+    );
+
+    // 同步在飞期间连续两次本地改动：不被丢弃，完成后再安排短防抖补同步。
+    assert!(state.mark_sync_started(generation, false));
+    assert!(state.note_local_change());
+    assert!(state.note_local_change());
+    let dirty_generation = state.local_change_generation;
+    let mut completed = update_with(generation, connection.clone(), CloudSyncTrigger::AutoSync);
+    completed.outcome = Some(fullfold_app::bg::cloud_sync::CloudSyncOutcomeSummary {
+        kind: CloudSyncOutcomeKind::Uploaded,
+        summary: "已上传旧代次".to_string(),
+        seq: Some(1),
+        conflicts: 0,
+    });
+    assert!(state.apply_update(completed, NOW));
+    assert!(!state.syncing);
+    assert!(state.pending_local_change, "未覆盖最新改动的成功回包不得清 pending");
+    assert_eq!(
+        state.followup_delay_ms(NOW),
+        Some(fullfold_app::bg::cloud_sync::LOCAL_CHANGE_DEBOUNCE_MS)
+    );
+    assert!(!state.should_flush_local_change(dirty_generation - 1, NOW));
+    // 后续合并同步覆盖最新改动后才清 pending。
+    assert!(state.mark_sync_started(generation, false));
+    assert_eq!(state.last_dispatched_change_gen, dirty_generation);
+    let mut followup = update_with(generation, connection.clone(), CloudSyncTrigger::AutoSync);
+    followup.outcome = Some(fullfold_app::bg::cloud_sync::CloudSyncOutcomeSummary {
+        kind: CloudSyncOutcomeKind::Uploaded,
+        summary: "已补传最新改动".to_string(),
+        seq: Some(2),
+        conflicts: 0,
+    });
+    assert!(state.apply_update(followup, NOW + 2_000));
+    assert!(!state.pending_local_change);
+    assert_eq!(state.followup_delay_ms(NOW + 2_000), None);
+
+    // 同步期间失败：pending 保留，按退避到期安排重试（不早于短防抖）。
+    assert!(state.mark_sync_started(generation, false));
+    assert!(state.note_local_change());
+    let failed_generation = state.local_change_generation;
+    let mut failed = update_with(generation, connection.clone(), CloudSyncTrigger::AutoSync);
+    failed.snapshot.last_failure = Some(CloudFailure {
+        kind: CloudFailureKind::Transient,
+        message: "网络不通".to_string(),
+        retryable: true,
+    });
+    failed.snapshot.backoff_until_ms = Some(NOW + 10_000);
+    assert!(state.apply_update(failed, NOW));
+    assert!(state.pending_local_change);
+    assert_eq!(state.followup_delay_ms(NOW), Some(10_000));
+    assert_eq!(state.followup_delay_ms(NOW + 8_000), Some(2_000));
+    assert_eq!(
+        state.followup_delay_ms(NOW + 9_500),
+        Some(fullfold_app::bg::cloud_sync::LOCAL_CHANGE_DEBOUNCE_MS)
+    );
+    assert!(!state.should_flush_local_change(failed_generation, NOW + 9_000));
+    assert!(state.should_flush_local_change(failed_generation, NOW + 10_000));
+    assert!(state.mark_sync_started(generation, false));
+    let mut recovered = update_with(generation, connection.clone(), CloudSyncTrigger::AutoSync);
+    recovered.outcome = Some(fullfold_app::bg::cloud_sync::CloudSyncOutcomeSummary {
+        kind: CloudSyncOutcomeKind::Uploaded,
+        summary: "重试成功".to_string(),
+        seq: Some(3),
+        conflicts: 0,
+    });
+    assert!(state.apply_update(recovered, NOW + 10_500));
+    assert!(!state.pending_local_change);
+
+    // 不可重试失败：pending 保留但不自动打网络。
+    state.mark_sync_started(generation, false);
+    assert!(state.note_local_change());
+    let mut auth_failed = update_with(generation, connection, CloudSyncTrigger::AutoSync);
+    auth_failed.snapshot.last_failure = Some(CloudFailure::auth("密钥失效"));
+    assert!(state.apply_update(auth_failed, NOW + 11_000));
+    assert!(state.pending_local_change);
+    assert_eq!(state.followup_delay_ms(NOW + 11_000), None);
+}
+
+// 模拟慢远端：进入 get_head 后阻塞，直到测试放行。
+#[derive(Default)]
+struct Gate {
+    state: Mutex<(bool, bool)>,
+    cv: Condvar,
+}
+
+impl Gate {
+    fn wait_entered(&self, timeout: Duration) -> bool {
+        let mut state = self.state.lock().unwrap();
+        let deadline = Instant::now() + timeout;
+        while !state.0 {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            let (guard, _) = self.cv.wait_timeout(state, remaining).unwrap();
+            state = guard;
+        }
+        true
+    }
+
+    fn enter_and_block(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.0 = true;
+        self.cv.notify_all();
+        while !state.1 {
+            state = self.cv.wait(state).unwrap();
+        }
+    }
+
+    fn release(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.1 = true;
+        self.cv.notify_all();
+    }
+}
+
+struct SlowRemote {
+    inner: Arc<MemoryRemote>,
+    gate: Arc<Gate>,
+}
+
+impl SyncRemote for SlowRemote {
+    fn test_connection(&self) -> Result<(), RemoteError> {
+        self.inner.test_connection()
+    }
+    fn get_head(&self) -> Result<Option<fullfold_core::sync::HeadRef>, RemoteError> {
+        self.gate.enter_and_block();
+        self.inner.get_head()
+    }
+    fn put_head(
+        &self,
+        expected: Option<&fullfold_core::sync::HeadRef>,
+        new: &fullfold_core::sync::Head,
+    ) -> Result<fullfold_core::sync::HeadRef, RemoteError> {
+        self.inner.put_head(expected, new)
+    }
+    fn object_exists(&self, key: &fullfold_core::sync::ObjectKey) -> Result<bool, RemoteError> {
+        self.inner.object_exists(key)
+    }
+    fn get_object(
+        &self,
+        key: &fullfold_core::sync::ObjectKey,
+    ) -> Result<Option<Vec<u8>>, RemoteError> {
+        self.inner.get_object(key)
+    }
+    fn put_object(
+        &self,
+        key: &fullfold_core::sync::ObjectKey,
+        bytes: &[u8],
+    ) -> Result<(), RemoteError> {
+        self.inner.put_object(key, bytes)
+    }
+    fn delete_object(&self, key: &fullfold_core::sync::ObjectKey) -> Result<(), RemoteError> {
+        self.inner.delete_object(key)
+    }
+}
+
+#[derive(Default)]
+struct SinkBuf {
+    msgs: Mutex<Vec<Msg>>,
+    cv: Condvar,
+}
+
+impl SinkBuf {
+    fn push(&self, msg: Msg) {
+        self.msgs.lock().unwrap().push(msg);
+        self.cv.notify_all();
+    }
+
+    fn wait_snapshot_gen(&self, generation: u64, timeout: Duration) -> bool {
+        let mut msgs = self.msgs.lock().unwrap();
+        let deadline = Instant::now() + timeout;
+        loop {
+            let found = msgs.iter().any(|msg| match msg {
+                Msg::CloudSync(CloudSyncMsg::CloudSyncSnapshot(update)) => {
+                    update.snapshot.library_gen == generation
+                }
+                _ => false,
+            });
+            if found {
+                return true;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            let (guard, _) = self.cv.wait_timeout(msgs, remaining).unwrap();
+            msgs = guard;
+        }
+    }
+
+    fn snapshot_count(&self, generation: u64) -> usize {
+        self.msgs
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|msg| match msg {
+                Msg::CloudSync(CloudSyncMsg::CloudSyncSnapshot(update)) => {
+                    update.snapshot.library_gen == generation
+                }
+                _ => false,
+            })
+            .count()
+    }
+}
+
+struct SharedTargets {
+    root_a: PathBuf,
+    root_b: PathBuf,
+    config_a: PathBuf,
+    config_b: PathBuf,
+    lib_a: String,
+    lib_b: String,
+    store_a: Arc<InMemorySecretStore>,
+    store_b: Arc<InMemorySecretStore>,
+    config: CloudConnectionConfig,
+    secret: CloudSecret,
+}
+
+fn prepare_two_libraries(tmp: &Path) -> SharedTargets {
+    let root_a = tmp.join("lib_a");
+    let root_b = tmp.join("lib_b");
+    let config_a = tmp.join("cfg_a");
+    let config_b = tmp.join("cfg_b");
+    let backend_a = Fullfold::open(&root_a).unwrap();
+    capture_article(&backend_a, "A", BASE_TEXT);
+    let lib_a = backend_a.info().id;
+    let backend_b = Fullfold::open(&root_b).unwrap();
+    capture_article(&backend_b, "B", BASE_TEXT);
+    let lib_b = backend_b.info().id;
+    let store_a = Arc::new(InMemorySecretStore::new());
+    let store_b = Arc::new(InMemorySecretStore::new());
+    let config = s3_config("调度测试");
+    let secret = CloudSecret::s3("alice-key", "secret-value");
+    let remote_a = Arc::new(MemoryRemote::new());
+    let remote_b = Arc::new(MemoryRemote::new());
+    let ctx_a = connected_ctx(
+        root_a.clone(),
+        config_a.clone(),
+        lib_a.clone(),
+        1,
+        store_a.clone(),
+        remote_a,
+        Arc::new(AtomicUsize::new(0)),
+    );
+    save_connection_and_sync(&ctx_a, &config, &secret, false, NOW).unwrap();
+    let ctx_b = connected_ctx(
+        root_b.clone(),
+        config_b.clone(),
+        lib_b.clone(),
+        2,
+        store_b.clone(),
+        remote_b,
+        Arc::new(AtomicUsize::new(0)),
+    );
+    save_connection_and_sync(&ctx_b, &config, &secret, false, NOW).unwrap();
+    SharedTargets {
+        root_a,
+        root_b,
+        config_a,
+        config_b,
+        lib_a,
+        lib_b,
+        store_a,
+        store_b,
+        config,
+        secret,
+    }
+}
+
+fn scheduler_factory(
+    targets: &SharedTargets,
+    gate_a: Arc<Gate>,
+) -> (CloudContextFactory, Arc<SinkBuf>) {
+    let root_a = targets.root_a.clone();
+    let root_b = targets.root_b.clone();
+    let config_a = targets.config_a.clone();
+    let config_b = targets.config_b.clone();
+    let lib_a = targets.lib_a.clone();
+    let lib_b = targets.lib_b.clone();
+    let store_a = targets.store_a.clone();
+    let store_b = targets.store_b.clone();
+    let factory: CloudContextFactory = Arc::new(move |target| {
+        if target.library_id == lib_a {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let inner = Arc::new(MemoryRemote::new());
+            let gate = gate_a.clone();
+            let slow_factory: RemoteFactory = Arc::new(move |_, _| {
+                Ok(Box::new(SlowRemote {
+                    inner: inner.clone(),
+                    gate: gate.clone(),
+                }))
+            });
+            Ok(CloudSyncContext::new(
+                root_a.clone(),
+                config_a.clone(),
+                lib_a.clone(),
+                target.library_gen,
+                Edition::Dev,
+                "设备A",
+                store_a.clone(),
+                slow_factory,
+            ))
+        } else {
+            Ok(CloudSyncContext::new(
+                root_b.clone(),
+                config_b.clone(),
+                lib_b.clone(),
+                target.library_gen,
+                Edition::Dev,
+                "设备B",
+                store_b.clone(),
+                factory_for(Arc::new(MemoryRemote::new()), Arc::new(AtomicUsize::new(0))),
+            ))
+        }
+    });
+    let buf = Arc::new(SinkBuf::default());
+    (factory, buf)
+}
+
+#[test]
+fn scheduler_switch_cancels_blocked_old_task_and_runs_new_library_immediately() {
+    let tmp = tempfile::tempdir().unwrap();
+    let targets = prepare_two_libraries(tmp.path());
+    let gate = Arc::new(Gate::default());
+    let (factory, buf) = scheduler_factory(&targets, gate.clone());
+    let sink_buf = buf.clone();
+    let sink: CloudMsgSink = Arc::new(move |msg| sink_buf.push(msg));
+    let mut scheduler = CloudScheduler::new(factory, sink).with_shutdown_wait(Duration::from_millis(200));
+    let target_a = CloudLibraryTarget {
+        library_gen: 1,
+        root: targets.root_a.clone(),
+        library_id: targets.lib_a.clone(),
+    };
+    let target_b = CloudLibraryTarget {
+        library_gen: 2,
+        root: targets.root_b.clone(),
+        library_id: targets.lib_b.clone(),
+    };
+    scheduler.submit(CloudSyncJob::CloudSyncSyncNow { target: target_a });
+    assert!(gate.wait_entered(Duration::from_secs(2)), "旧库任务应阻塞在远端请求");
+    // 切库：新库任务立即执行，不被旧库阻塞请求挡住。
+    scheduler.submit(CloudSyncJob::CloudSyncSyncNow {
+        target: target_b.clone(),
+    });
+    assert!(
+        buf.wait_snapshot_gen(2, Duration::from_secs(2)),
+        "新库同步应立即完成，不被旧线程阻塞"
+    );
+    assert_eq!(scheduler.active_generation(), Some(2));
+    // 放行旧请求：取消标记生效，旧代次结果不回传。
+    gate.release();
+    std::thread::sleep(Duration::from_millis(80));
+    assert_eq!(
+        buf.snapshot_count(1),
+        0,
+        "被取消的旧代次任务不得回传快照消息"
+    );
+    scheduler.shutdown(Duration::from_millis(300));
+}
+
+#[test]
+fn scheduler_shutdown_is_bounded_when_remote_blocks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let targets = prepare_two_libraries(tmp.path());
+    let gate = Arc::new(Gate::default());
+    let (factory, _buf) = scheduler_factory(&targets, gate.clone());
+    let sink: CloudMsgSink = Arc::new(|_msg| {});
+    let mut scheduler = CloudScheduler::new(factory, sink);
+    scheduler.submit(CloudSyncJob::CloudSyncSyncNow {
+        target: CloudLibraryTarget {
+            library_gen: 1,
+            root: targets.root_a.clone(),
+            library_id: targets.lib_a.clone(),
+        },
+    });
+    assert!(gate.wait_entered(Duration::from_secs(2)));
+    let started = Instant::now();
+    scheduler.shutdown(Duration::from_millis(120));
+    let elapsed = started.elapsed();
+    assert!(elapsed < Duration::from_secs(1), "退出等待必须有界：{elapsed:?}");
+    gate.release();
+    std::thread::sleep(Duration::from_millis(60));
+}
+
+struct FaultyStore {
+    inner: InMemorySecretStore,
+    fail_save: Mutex<Option<String>>,
+    fail_delete: Mutex<Option<String>>,
+}
+
+impl FaultyStore {
+    fn new() -> Self {
+        Self {
+            inner: InMemorySecretStore::new(),
+            fail_save: Mutex::new(None),
+            fail_delete: Mutex::new(None),
+        }
+    }
+    fn set_fail_save(&self, account: Option<String>) {
+        *self.fail_save.lock().unwrap() = account;
+    }
+    fn set_fail_delete(&self, account: Option<String>) {
+        *self.fail_delete.lock().unwrap() = account;
+    }
+}
+
+impl SecretStore for FaultyStore {
+    fn save(&self, account: &str, value: &str) -> Result<(), String> {
+        if self.fail_save.lock().unwrap().as_deref() == Some(account) {
+            return Err("模拟系统凭据写入失败".to_string());
+        }
+        self.inner.save(account, value)
+    }
+    fn load(&self, account: &str) -> Result<Option<String>, String> {
+        self.inner.load(account)
+    }
+    fn delete(&self, account: &str) -> Result<(), String> {
+        if self.fail_delete.lock().unwrap().as_deref() == Some(account) {
+            return Err("模拟系统凭据删除失败".to_string());
+        }
+        self.inner.delete(account)
+    }
+}
+
+#[test]
+fn save_connection_secret_failure_keeps_old_connection_and_reconnect_deletes_old_secret() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("library");
+    let config_dir = tmp.path().join("config");
+    let backend = Fullfold::open(&root).unwrap();
+    capture_article(&backend, "保存一致性", BASE_TEXT);
+    let library_id = backend.info().id;
+    let remote = Arc::new(MemoryRemote::new());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let store = Arc::new(FaultyStore::new());
+    let ctx = connected_ctx(
+        root,
+        config_dir.clone(),
+        library_id.clone(),
+        1,
+        store.clone(),
+        remote,
+        calls,
+    );
+    let old_config = CloudConnectionConfig::new_s3("旧连接", "https://s3.example.com", "bucket-old", "auto", "old");
+    let old_secret = CloudSecret::s3("old-key", "old-secret");
+    let old_account = cloud_secret_account(Edition::Dev, &library_id, old_config.id());
+    save_connection(&config_dir, &library_id, &old_config).unwrap();
+    store
+        .inner
+        .save(&old_account, &old_secret.to_store_string().unwrap())
+        .unwrap();
+
+    // 写入新密钥失败：旧配置与旧密钥保持完好。
+    let new_config = CloudConnectionConfig::new_s3("新连接", "https://s3.example.com", "bucket-new", "auto", "new");
+    let new_secret = CloudSecret::s3("new-key", "new-secret");
+    let new_account = cloud_secret_account(Edition::Dev, &library_id, new_config.id());
+    store.set_fail_save(Some(new_account.clone()));
+    let err = save_connection_and_sync(&ctx, &new_config, &new_secret, false, NOW).unwrap_err();
+    assert!(err.contains("保存云同步凭据失败"), "{err}");
+    assert!(!err.contains("new-secret"), "{err}");
+    assert_eq!(load_connection(&config_dir, &library_id), Some(old_config.clone()));
+    assert_eq!(
+        store.load(&old_account).unwrap(),
+        Some(old_secret.to_store_string().unwrap())
+    );
+    assert!(store.load(&new_account).unwrap().is_none());
+    store.set_fail_save(None);
+
+    // 删除旧密钥失败：回滚新密钥、保留旧连接与旧密钥，可重试。
+    store.set_fail_delete(Some(old_account.clone()));
+    let err = save_connection_and_sync(&ctx, &new_config, &new_secret, false, NOW + 10)
+        .unwrap_err();
+    assert!(err.contains("删除旧连接凭据失败"), "{err}");
+    assert_eq!(load_connection(&config_dir, &library_id), Some(old_config.clone()));
+    assert!(store.load(&old_account).unwrap().is_some());
+    assert!(
+        store.load(&new_account).unwrap().is_none(),
+        "删除旧凭据失败时应清理刚写入的新凭据"
+    );
+    store.set_fail_delete(None);
+
+    // 重连成功：新配置/新密钥生效，旧密钥被删除。
+    let saved = save_connection_and_sync(&ctx, &new_config, &new_secret, false, NOW + 20).unwrap();
+    assert_eq!(saved.snapshot.connection.as_ref().map(|c| c.id()), Some(new_config.id()));
+    assert_eq!(
+        load_connection(&config_dir, &library_id).as_ref().map(|c| c.id()),
+        Some(new_config.id())
+    );
+    assert!(store.load(&old_account).unwrap().is_none(), "重连后旧密钥必须删除");
+    assert_eq!(
+        store.load(&new_account).unwrap(),
+        Some(new_secret.to_store_string().unwrap())
+    );
+}
+
+#[test]
+fn disconnect_secret_delete_failure_reports_error_and_remains_retryable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("library");
+    let config_dir = tmp.path().join("config");
+    let backend = Fullfold::open(&root).unwrap();
+    capture_article(&backend, "断开重试", BASE_TEXT);
+    let library_id = backend.info().id;
+    let remote = Arc::new(MemoryRemote::new());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let store = Arc::new(FaultyStore::new());
+    let ctx = connected_ctx(
+        root,
+        config_dir.clone(),
+        library_id.clone(),
+        1,
+        store.clone(),
+        remote,
+        calls,
+    );
+    let config = s3_config("断开测试");
+    let secret = CloudSecret::s3("alice-key", "secret-value");
+    save_connection(&config_dir, &library_id, &config).unwrap();
+    let account = cloud_secret_account(Edition::Dev, &library_id, config.id());
+    store
+        .inner
+        .save(&account, &secret.to_store_string().unwrap())
+        .unwrap();
+
+    // 删除凭据失败：不得删除配置，如实返回人话错误，连接仍保留可重试。
+    store.set_fail_delete(Some(account.clone()));
+    let failed = disconnect(&ctx, NOW + 10);
+    assert!(
+        failed.snapshot.connection.is_some(),
+        "凭据删除失败时不应删除连接配置"
+    );
+    assert_eq!(load_connection(&config_dir, &library_id), Some(config.clone()));
+    assert!(store.load(&account).unwrap().is_some());
+    let failure = failed.snapshot.last_failure.clone().expect("应如实报告失败状态");
+    assert_eq!(failure.kind, CloudFailureKind::Other);
+    assert!(failure.message.contains("删除系统凭据失败"), "{}", failure.message);
+    assert!(failure.message.contains("重试"), "{}", failure.message);
+    let mut ui_state = CloudSyncState::new();
+    ui_state.reset_for_library(Some(library_id.clone()));
+    ui_state.library_gen = 1;
+    assert!(ui_state.apply_update(failed, NOW + 10));
+    assert!(ui_state.connected(), "失败后界面仍显示已连接以便重试");
+    assert!(matches!(ui_state.status, CloudSyncStatus::Error(_)));
+
+    // 清掉故障后再次断开：清理配置与凭据并关闭同步。
+    store.set_fail_delete(None);
+    let done = disconnect(&ctx, NOW + 20);
+    assert!(done.snapshot.connection.is_none());
+    assert!(done.snapshot.last_failure.is_none());
+    assert!(!connection_path(&config_dir, &library_id).exists());
+    assert!(store.load(&account).unwrap().is_none());
+    let state = state_of(&ctx);
+    assert!(!state.sync_enabled);
 }
