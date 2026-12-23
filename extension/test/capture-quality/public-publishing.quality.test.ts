@@ -25,6 +25,9 @@ import {
   SUBSTACK_AUTHOR,
   SUBSTACK_IMAGE,
   SUBSTACK_PUBLISHED,
+  SUBSTACK_REAL_AUTHOR,
+  SUBSTACK_REAL_PUBLISHED,
+  SUBSTACK_REAL_TITLE,
   SUBSTACK_TITLE,
   TWENTYFIRST_AUTHOR,
   TWENTYFIRST_PREVIEW,
@@ -34,6 +37,7 @@ import {
   buildMdnPage,
   buildMediumPage,
   buildSubstackPage,
+  buildSubstackRealPage,
   buildTwentyFirstPage,
 } from './public-publishing-fixtures';
 import {
@@ -329,6 +333,29 @@ describe('海外通讯：Substack', () => {
     expect(body.querySelector('.comments')).toBeNull();
     expect(body.querySelector('.footer')).toBeNull();
     expectImagesListed(snapshot, article.inlineImages);
+  });
+
+  it('真实哈希类名页面：无 .post-author 时从 meta author 取作者，正文/日期/快照不受影响', async () => {
+    const article = expectArticle(
+      await extractPublishing(buildSubstackRealPage('meta'), PUBLISHING_URLS.substack),
+    );
+    expect(article.title).toBe(SUBSTACK_REAL_TITLE);
+    expect(article.author).toBe(SUBSTACK_REAL_AUTHOR);
+    expect(article.published_at).toBe(SUBSTACK_REAL_PUBLISHED);
+    expect(article.markdown).toContain('真实 Substack 页面把作者放在 meta 标签');
+    expect(article.markdown).toContain('第二段正文应保持可读');
+    expectAbsent(article.markdown, ['Subscribe to On Substack', '分享与点赞']);
+    const snapshot = article.snapshotHtml ?? '';
+    expect(snapshot).toContain(SUBSTACK_REAL_TITLE);
+    expect(snapshotOf(snapshot).body.querySelector('.subscribe-widget')).toBeNull();
+  });
+
+  it('无 meta author 时回退 JSON-LD author，不把订阅组件当作者', async () => {
+    const article = expectArticle(
+      await extractPublishing(buildSubstackRealPage('jsonld'), PUBLISHING_URLS.substack),
+    );
+    expect(article.author).toBe(SUBSTACK_REAL_AUTHOR);
+    expect(article.published_at).toBe(SUBSTACK_REAL_PUBLISHED);
   });
 });
 

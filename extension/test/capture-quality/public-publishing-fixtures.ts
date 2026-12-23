@@ -226,6 +226,39 @@ export function buildSubstackPage(): string {
   );
 }
 
+export const SUBSTACK_REAL_AUTHOR = 'bob';
+export const SUBSTACK_REAL_TITLE = '真实结构通讯：作者字段在 meta';
+export const SUBSTACK_REAL_PUBLISHED = '2026-12-04';
+
+/**
+ * 真实 Substack 文章页结构：pencraft 哈希类名，没有 `.post-author` 可见节点，
+ * 作者来自 `<meta name="author">`（或 JSON-LD）。
+ */
+export function buildSubstackRealPage(variant: 'meta' | 'jsonld' = 'meta'): string {
+  const authorHead =
+    variant === 'meta'
+      ? `<meta name="author" content="${SUBSTACK_REAL_AUTHOR}">`
+      : `<script type="application/ld+json">{"@context":"https://schema.org","@type":"NewsArticle","author":{"@type":"Person","name":"${SUBSTACK_REAL_AUTHOR}"}}</script>`;
+  return doc(
+    SUBSTACK_REAL_TITLE,
+    authorHead,
+    `<div id="main">
+  <article class="post">
+    <div class="post-header">
+      <h1 class="post-title">${SUBSTACK_REAL_TITLE}</h1>
+      <div class="post-meta"><time datetime="${SUBSTACK_REAL_PUBLISHED}T10:00:00Z">Dec 4, 2026</time></div>
+    </div>
+    <div class="available-content"><div class="body markup">
+      <p>真实 Substack 页面把作者放在 meta 标签，可见区只有哈希类名。</p>
+      <p>第二段正文应保持可读。</p>
+    </div></div>
+    <div class="subscribe-widget"><p>Subscribe to On Substack</p></div>
+    <div class="post-footer"><p>分享与点赞</p></div>
+  </article>
+</div>`,
+  );
+}
+
 /* ------------------------------------------------------------------ */
 /* Medium 长文                                                         */
 /* ------------------------------------------------------------------ */
