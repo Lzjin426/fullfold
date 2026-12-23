@@ -355,6 +355,7 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("管理翻译引擎…", "Manage translation engines…"),
     ("粘贴 API Key（仅保存在本机）", "Paste API key (stored locally only)"),
     ("粘贴 DeepL API Key", "Paste DeepL API key"),
+    ("去 DeepL 申请 API Key", "Get a DeepL API key"),
     ("翻译与 AI", "Translation & AI"),
     ("翻译失败 · 重试", "Translation failed · Retry"),
     ("翻译失败：{err}", "Translation failed: {err}"),
