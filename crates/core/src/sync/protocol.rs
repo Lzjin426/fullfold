@@ -1,9 +1,11 @@
 //! 云同步协议对象模型（v0.1.10 M1 冻结契约）。
 //!
 //! 对象全部不可变、按内容寻址：原始字节对象（blob / chunk）的 id 是原始字节的
-//! SHA-256，JSON 对象（tree / commit / file index）的 id 是规范 JSON 字节的
-//! SHA-256。规范 JSON 固定为 `serde_json::to_vec` 紧凑输出，字段顺序由结构体
-//! 定义决定，禁止让 `HashMap` 的迭代顺序进入规范字节。
+//! SHA-256，tree / commit 的 id 是规范 JSON 字节的 SHA-256；大文件清单
+//! `FileIndex` 以整文件 SHA-256 作为对象键（`i/<文件 sha256>`，与树条目对齐，
+//! 接收方可直接按条目定位清单），其内部 `sha256` 字段必须等于键哈希。规范 JSON
+//! 固定为 `serde_json::to_vec` 紧凑输出，字段顺序由结构体定义决定，禁止让
+//! `HashMap` 的迭代顺序进入规范字节。
 //!
 //! 本模块只处理「对象长什么样、怎么序列化、怎么校验」；同步范围、元数据筛选与
 //! 合并策略留给后续 M1b。
@@ -175,6 +177,32 @@ pub fn verify_object(bytes: &[u8], expected_sha: &str) -> Result<(), ProtocolErr
     }
 }
 
+/// 按对象键语义校验对象字节。
+///
+/// `Blob` / `Chunk` / `Tree` / `Commit` 仍要求内容哈希等于键内哈希；`FileIndex`
+/// 以整文件 SHA-256 作为键（与树条目 `sha` 对齐，供接收方按 `i/<文件sha>` 直接
+/// 定位清单），因此校验其规范 JSON、内部分块清单与 `sha256` 字段等于键内哈希。
+pub fn verify_object_for_key(key: &ObjectKey, bytes: &[u8]) -> Result<(), ProtocolError> {
+    match key {
+        ObjectKey::FileIndex(expected) => {
+            let index = FileIndex::parse(bytes)?;
+            if index.canonical_bytes() != bytes {
+                return Err(ProtocolError::InvalidField(
+                    "FileIndex 必须使用规范 JSON 字节".to_string(),
+                ));
+            }
+            if index.sha256 != *expected {
+                return Err(ProtocolError::HashMismatch {
+                    expected: expected.clone(),
+                    actual: index.sha256,
+                });
+            }
+            Ok(())
+        }
+        _ => verify_object(bytes, key.sha()),
+    }
+}
+
 fn hex_lower(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
@@ -213,7 +241,7 @@ pub enum ObjectKey {
     Blob(String),
     /// 大文件分块原始字节：`c/<sha256>`。
     Chunk(String),
-    /// 大文件清单 JSON：`i/<sha256>`。
+    /// 大文件清单 JSON：`i/<整文件 sha256>`。
     FileIndex(String),
     /// 树对象 JSON：`t/<sha256>`。
     Tree(String),
@@ -992,6 +1020,36 @@ mod tests {
             },
         ]);
         assert!(bad.is_err());
+    }
+
+    #[test]
+    fn file_index_object_is_keyed_by_whole_file_sha() {
+        let chunk = ChunkSpec {
+            sha: sample_sha(5),
+            size: CHUNK_SIZE_BYTES,
+        };
+        let tail = ChunkSpec {
+            sha: sample_sha(6),
+            size: 10,
+        };
+        let file_sha = sample_sha(7);
+        let index = FileIndex::new(
+            file_sha.clone(),
+            CHUNK_SIZE_BYTES + 10,
+            vec![chunk, tail],
+        )
+        .unwrap();
+        let bytes = index.canonical_bytes();
+        let key = ObjectKey::FileIndex(file_sha);
+        assert!(verify_object_for_key(&key, &bytes).is_ok());
+        // 键哈希与清单 sha256 不一致必须拒绝。
+        assert!(matches!(
+            verify_object_for_key(&ObjectKey::FileIndex(sample_sha(8)), &bytes),
+            Err(ProtocolError::HashMismatch { .. })
+        ));
+        // 非规范 JSON 字节必须拒绝。
+        let pretty = serde_json::to_vec_pretty(&index).unwrap();
+        assert!(verify_object_for_key(&key, &pretty).is_err());
     }
 
     #[test]

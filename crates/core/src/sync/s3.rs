@@ -17,7 +17,7 @@ use sha2::Sha256;
 use url::{Host, Url};
 
 use crate::sync::protocol::{
-    sha256_hex, verify_object, Head, ObjectKey, CHUNK_SIZE_BYTES, CHUNK_THRESHOLD_BYTES,
+    sha256_hex, verify_object_for_key, Head, ObjectKey, CHUNK_SIZE_BYTES, CHUNK_THRESHOLD_BYTES,
     HEAD_FILE_NAME,
 };
 use crate::sync::remote::{HeadRef, RemoteError, RemoteErrorKind, SyncRemote};
@@ -595,7 +595,7 @@ impl SyncRemote for S3Remote {
         if !is_success(response.status) {
             return Err(http_error(&response, Phase::Read));
         }
-        verify_object(&response.body, key.sha())
+        verify_object_for_key(key, &response.body)
             .map_err(|error| RemoteError::protocol(error.to_string()))?;
         Ok(Some(response.body))
     }
@@ -627,7 +627,7 @@ impl SyncRemote for S3Remote {
                 }
             }
         }
-        verify_object(bytes, key.sha())
+        verify_object_for_key(key, bytes)
             .map_err(|error| RemoteError::protocol(error.to_string()))?;
         let response = self.send(
             "PUT",

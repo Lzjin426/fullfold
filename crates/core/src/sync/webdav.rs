@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use url::{Host, Position, Url};
 
 use crate::sync::protocol::{
-    verify_object, Head, ObjectKey, CHUNK_SIZE_BYTES, CHUNK_THRESHOLD_BYTES, HEAD_FILE_NAME,
+    verify_object_for_key, Head, ObjectKey, CHUNK_SIZE_BYTES, CHUNK_THRESHOLD_BYTES, HEAD_FILE_NAME,
 };
 use crate::sync::remote::{HeadRef, RemoteError, RemoteErrorKind, SyncRemote};
 
@@ -842,7 +842,7 @@ impl SyncRemote for WebDavRemote {
         match response.status {
             404 | 410 => Ok(None),
             status if is_success(status) => {
-                verify_object(&response.body, key.sha())
+                verify_object_for_key(key, &response.body)
                     .map_err(|error| RemoteError::protocol(error.to_string()))?;
                 Ok(Some(response.body))
             }
@@ -874,7 +874,7 @@ impl SyncRemote for WebDavRemote {
             }
             _ => {}
         }
-        verify_object(bytes, key.sha())
+        verify_object_for_key(key, bytes)
             .map_err(|error| RemoteError::protocol(error.to_string()))?;
         self.ensure_collections()?;
         let url = self.object_url(key)?;

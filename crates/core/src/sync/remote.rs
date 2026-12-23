@@ -123,7 +123,7 @@ impl RemoteError {
                 }
                 None => "云端服务暂时限流，请稍后重试。".to_string(),
             },
-            RemoteErrorKind::QuotaExceeded => "云端存储空间不足，请清理云端数据后重试。".to_string(),
+            RemoteErrorKind::QuotaExceeded => "云端存储空间已满，请清理云端数据后重试。".to_string(),
             RemoteErrorKind::Conflict { .. } => {
                 "云端数据已被其他设备更新，请重新同步。".to_string()
             }

@@ -1741,6 +1741,40 @@ pub fn merge_snapshots(
         }
     }
 
+    // 改方胜：一侧整条目被删、另一侧修改并保留条目时，把保留方仍在且基线曾有的
+    // 目录内资产一并保留，避免条目复活后原图/附件丢失。
+    for (id, merged_item) in &merged_items {
+        let _ = merged_item;
+        let ours_has = ours.items.contains_key(id);
+        let theirs_has = theirs.items.contains_key(id);
+        if ours_has == theirs_has {
+            continue;
+        }
+        let (source, source_item_path) = if ours_has {
+            (ours, ours.items[id].path.as_str())
+        } else {
+            (theirs, theirs.items[id].path.as_str())
+        };
+        let Some(dir) = source_item_path.strip_suffix("/item.json") else {
+            continue;
+        };
+        if dir.is_empty() {
+            continue;
+        }
+        let prefix = format!("{dir}/");
+        let Some(base_snapshot) = base else {
+            continue;
+        };
+        for (path, entry) in &source.assets {
+            if !path.starts_with(&prefix) || merged_assets.contains_key(path) {
+                continue;
+            }
+            if base_snapshot.assets.contains_key(path) {
+                merged_assets.insert(path.clone(), entry.clone());
+            }
+        }
+    }
+
     // ---------------- 库元数据合并 ----------------
     let (merged_library, library_changed) =
         merge_library(base.map(|snapshot| &snapshot.library), &ours.library, &theirs.library)?;

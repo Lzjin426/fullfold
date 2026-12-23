@@ -8,19 +8,28 @@
 //! - [`fake_remote`]：测试/演练用内存假服务端；
 //! - [`state`]：库外本地同步状态、首次备份、同步日志/历史与错误类型；
 //! - [`snapshot`]：本机 Truth 快照、脱敏、视频开关与落盘应用；
-//! - [`merge`]：资产/条目/正文块/库元数据/墓碑三方合并与词级差异。
+//! - [`merge`]：资产/条目/正文块/库元数据/墓碑三方合并与词级差异；
+//! - [`engine`]：同步引擎编排（上传/下载/分块续传/头部 CAS/状态缓存/日志/退避）。
 //!
 //! 本模块不依赖 GPUI/界面，也不在 wasm 构建中编译。
 
+mod backoff;
+mod baseline;
+pub mod engine;
 pub mod fake_remote;
 pub mod merge;
+mod objects;
 pub mod protocol;
+mod report;
 pub mod remote;
 pub mod s3;
 pub mod snapshot;
 pub mod state;
+mod video;
 pub mod webdav;
 
+pub use backoff::BackoffPolicy;
+pub use engine::{SyncEngine, SyncOutcome, SyncOutcomeStatus, MAX_HEAD_CAS_ATTEMPTS};
 pub use fake_remote::MemoryRemote;
 pub use merge::*;
 pub use protocol::*;

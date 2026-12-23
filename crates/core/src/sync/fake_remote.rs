@@ -9,7 +9,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use crate::sync::protocol::{
-    verify_object, Head, ObjectKey, CHUNK_SIZE_BYTES, CHUNK_THRESHOLD_BYTES,
+    verify_object_for_key, Head, ObjectKey, CHUNK_SIZE_BYTES, CHUNK_THRESHOLD_BYTES,
 };
 use crate::sync::remote::{HeadRef, RemoteError, RemoteErrorKind, SyncRemote};
 
@@ -306,7 +306,7 @@ impl SyncRemote for MemoryRemote {
         let Some(bytes) = state.objects.get(&key.relative_path()).cloned() else {
             return Ok(None);
         };
-        verify_object(&bytes, key.sha())
+        verify_object_for_key(key, &bytes)
             .map_err(|error| RemoteError::protocol(error.to_string()))?;
         Ok(Some(bytes))
     }
@@ -331,7 +331,7 @@ impl SyncRemote for MemoryRemote {
             }
             _ => {}
         }
-        verify_object(bytes, key.sha())
+        verify_object_for_key(key, bytes)
             .map_err(|error| RemoteError::protocol(error.to_string()))?;
         let relative = key.relative_path();
         if let Some(limit) = state.quota_bytes {
