@@ -3,6 +3,50 @@
 use super::*;
 
 impl AppView {
+    /// Quiet 图库三个入口（QuietImage / AppleImage / QuietBatch）共用的文件夹树行渲染：
+    /// 统一按结构化 `(id, name, depth)` 走 `menu_item_tree`，缩进不进入文案。
+    fn push_quiet_import_folders<F>(
+        &mut self,
+        menu: &mut MenuPanel,
+        key_prefix: &str,
+        cx: &mut Context<Self>,
+        on_pick: F,
+    ) where
+        F: Fn(&mut Self, crate::api::FolderId, &mut Context<Self>) + Clone + 'static,
+    {
+        for (ix, choice) in
+            quiet_import_folder_choices(&self.collection.folders).into_iter().enumerate()
+        {
+            let key = format!("{key_prefix}:{ix}");
+            let folder_id = choice.id.clone();
+            #[allow(unused_mut)]
+            let mut item = menu_item_tree(
+                &key,
+                IconName::Folder,
+                choice.name,
+                choice.depth,
+                &self.palette,
+                self.hover_value(&key),
+                cx,
+            )
+            .on_click(cx.listener({
+                let on_pick = on_pick.clone();
+                let folder_id = folder_id.clone();
+                move |this, _: &ClickEvent, _, cx| {
+                    this.close_context_menu();
+                    on_pick(this, folder_id.clone(), cx);
+                }
+            }));
+            #[cfg(feature = "devtools")]
+            if key_prefix == "ctx:qg-folder" && ix == 0 {
+                item = item.child(crate::devtools::rect_probe(
+                    self.devtools_hub.rects.quiet_import_folder_first.clone(),
+                ));
+            }
+            menu.push(item, menu_metrics::ROW_H);
+        }
+    }
+
     pub fn render_context_menu(
         &mut self,
         _window: &mut Window,
@@ -64,7 +108,7 @@ impl AppView {
                             let item = menu_item(
                                 key,
                                 IconName::Sparkles,
-                                crate::i18n::t("复制给 AI"),
+                                crate::i18n::t("复制给 Agent"),
                                 Some(shortcut.as_str()),
                                 false,
                                 &p,
@@ -75,6 +119,33 @@ impl AppView {
                                 this.close_context_menu();
                                 this.copy_ai_tag(&tag_name, cx);
                             }));
+                            menu.push(item, menu_metrics::ROW_H);
+                        }
+                        if entry == MenuEntry::ChangeIcon {
+                            let tag_name = name.clone();
+                            let key = "ctx:t:icon";
+                            let item = menu_item(
+                                key,
+                                IconName::Palette,
+                                crate::i18n::t("更改图标…"),
+                                None,
+                                false,
+                                &p,
+                                self.hover_value(key),
+                                cx,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _: &ClickEvent, window, cx| {
+                                    this.close_context_menu();
+                                    this.open_icon_picker(
+                                        crate::state::icon_picker::IconPickerTarget::Tag(
+                                            tag_name.clone(),
+                                        ),
+                                        window,
+                                        cx,
+                                    );
+                                },
+                            ));
                             menu.push(item, menu_metrics::ROW_H);
                         }
                         if entry == MenuEntry::DeleteTag {
@@ -157,31 +228,12 @@ impl AppView {
                 }
             }
             ContextMenuKind::QuietImage { abs, name } => {
-                // 文件名一行（弱化标题），下面直接给「导入到图库」的目标文件夹。
-                menu.block();
-                menu.push(
-                    div()
-                        .px(px(menu_metrics::ROW_PAD_X))
-                        .flex()
-                        .items_center()
-                        .child(
-                            div()
-                                .min_w(px(0.))
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .text_size(px(metrics::TEXT_CAPTION))
-                                .text_color(p.text_tertiary)
-                                .child(name.clone()),
-                        ),
-                    menu_metrics::SECTION_H,
-                );
                 let ai_key = "ctx:qg-copy-ai";
                 let ai_shortcut = command_combo_label("item.copy_ai");
                 let ai_item = menu_item(
                     ai_key,
                     IconName::Sparkles,
-                    crate::i18n::t("复制给 AI"),
+                    crate::i18n::t("复制给 Agent"),
                     Some(ai_shortcut.as_str()),
                     false,
                     &p,
@@ -252,69 +304,22 @@ impl AppView {
                     ));
                 }
                 menu.push(inbox, menu_metrics::ROW_H);
-                for (ix, (folder_id, label)) in
-                    quiet_import_folder_choices(&self.collection.folders).into_iter().enumerate()
-                {
-                    let key = format!("ctx:qg-folder:{ix}");
-                    let mut item = menu_item(
-                        key.as_str(),
-                        IconName::Folder,
-                        label,
-                        None,
-                        false,
-                        &p,
-                        self.hover_value(&key),
-                        cx,
-                    )
-                    .on_click(cx.listener({
-                        let abs = abs.clone();
-                        move |this, _: &ClickEvent, _, cx| {
-                            this.close_context_menu();
-                            this.import_quiet_image(abs.clone(), Some(folder_id.clone()), cx);
-                        }
-                    }));
-                    #[cfg(feature = "devtools")]
-                    if ix == 0 {
-                        item = item.child(crate::devtools::rect_probe(
-                            self.devtools_hub.rects.quiet_import_folder_first.clone(),
-                        ));
-                    }
-                    menu.push(item, menu_metrics::ROW_H);
-                }
+                let abs_pick = abs.clone();
+                self.push_quiet_import_folders(&mut menu, "ctx:qg-folder", cx, move |this, folder_id, cx| {
+                    this.import_quiet_image(abs_pick.clone(), Some(folder_id), cx);
+                });
             }
             ContextMenuKind::AppleImage {
                 local_id,
                 name,
-                is_video,
+                is_video: _,
             } => {
-                menu.block();
-                menu.push(
-                    div()
-                        .px(px(menu_metrics::ROW_PAD_X))
-                        .flex()
-                        .items_center()
-                        .child(
-                            div()
-                                .min_w(px(0.))
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .text_size(px(metrics::TEXT_CAPTION))
-                                .text_color(p.text_tertiary)
-                                .child(if is_video {
-                                    crate::i18n::tf("iCloud 照片视频 · {name}", &[("name", name.clone())])
-                                } else {
-                                    crate::i18n::tf("iCloud 照片 · {name}", &[("name", name.clone())])
-                                }),
-                        ),
-                    menu_metrics::SECTION_H,
-                );
                 let apple_ai_key = "ctx:apple-copy-ai";
                 let apple_ai_shortcut = command_combo_label("item.copy_ai");
                 let apple_ai_item = menu_item(
                     apple_ai_key,
                     IconName::Sparkles,
-                    crate::i18n::t("复制给 AI"),
+                    crate::i18n::t("复制给 Agent"),
                     Some(apple_ai_shortcut.as_str()),
                     false,
                     &p,
@@ -356,67 +361,19 @@ impl AppView {
                     })),
                     menu_metrics::ROW_H,
                 );
-                for (ix, (folder_id, label)) in
-                    quiet_import_folder_choices(&self.collection.folders).into_iter().enumerate()
-                {
-                    let key = format!("ctx:apple-folder:{ix}");
-                    menu.push(
-                        menu_item(
-                            key.as_str(),
-                            IconName::Folder,
-                            label,
-                            None,
-                            false,
-                            &p,
-                            self.hover_value(&key),
-                            cx,
-                        )
-                        .on_click(cx.listener({
-                            let local_id = local_id.clone();
-                            move |this, _: &ClickEvent, _, cx| {
-                                this.close_context_menu();
-                                this.import_apple_by_local_id(&local_id, Some(folder_id.clone()), cx);
-                            }
-                        })),
-                        menu_metrics::ROW_H,
-                    );
-                }
-                menu.push(
-                    div()
-                        .px(px(menu_metrics::ROW_PAD_X))
-                        .pt(px(2.))
-                        .text_size(px(10.5))
-                        .text_color(p.text_tertiary)
-                        .child(crate::i18n::t("只复制到 Fullfold 图库，不会改动系统相册")),
-                    22.0,
-                );
+                let local_pick = local_id.clone();
+                self.push_quiet_import_folders(&mut menu, "ctx:apple-folder", cx, move |this, folder_id, cx| {
+                    this.import_apple_by_local_id(&local_pick, Some(folder_id), cx);
+                });
             }
             ContextMenuKind::QuietBatch { keys } => {
-                menu.block();
-                menu.push(
-                    div()
-                        .px(px(menu_metrics::ROW_PAD_X))
-                        .flex()
-                        .items_center()
-                        .child(
-                            div()
-                                .min_w(px(0.))
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .text_size(px(metrics::TEXT_CAPTION))
-                                .text_color(p.text_tertiary)
-                                .child(crate::i18n::tf("已选 {} 张", &[("0", format!("{}", keys.len()))])),
-                        ),
-                    menu_metrics::SECTION_H,
-                );
                 menu.block();
                 let batch_ai_key = "ctx:qg-batch-copy-ai";
                 let batch_ai_shortcut = command_combo_label("item.copy_ai");
                 let batch_ai = menu_item(
                     batch_ai_key,
                     IconName::Sparkles,
-                    crate::i18n::t("复制给 AI"),
+                    crate::i18n::t("复制给 Agent"),
                     Some(batch_ai_shortcut.as_str()),
                     false,
                     &p,
@@ -451,35 +408,10 @@ impl AppView {
                     })),
                     menu_metrics::ROW_H,
                 );
-                for (ix, (folder_id, label)) in
-                    quiet_import_folder_choices(&self.collection.folders).into_iter().enumerate()
-                {
-                    let key = format!("ctx:qg-batch-folder:{ix}");
-                    menu.push(
-                        menu_item(
-                            key.as_str(),
-                            IconName::Folder,
-                            label,
-                            None,
-                            false,
-                            &p,
-                            self.hover_value(&key),
-                            cx,
-                        )
-                        .on_click(cx.listener({
-                            let keys = keys.clone();
-                            move |this, _: &ClickEvent, _, cx| {
-                                this.close_context_menu();
-                                this.import_quiet_selection(
-                                    keys.clone(),
-                                    Some(folder_id.clone()),
-                                    cx,
-                                );
-                            }
-                        })),
-                        menu_metrics::ROW_H,
-                    );
-                }
+                let keys_pick = keys.clone();
+                self.push_quiet_import_folders(&mut menu, "ctx:qg-batch-folder", cx, move |this, folder_id, cx| {
+                    this.import_quiet_selection(keys_pick.clone(), Some(folder_id), cx);
+                });
             }
             ContextMenuKind::MediaImageNote { item_id, x, y } => {
                 let target = crate::state::media_notes::MediaNoteTarget::image(item_id.clone());

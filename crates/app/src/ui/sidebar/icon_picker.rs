@@ -78,9 +78,11 @@ pub(super) fn sidebar_tag_glyph(
     icon: Option<&IconSpec>,
     color: Option<&str>,
     selected: bool,
+    hover: f32,
     p: &crate::palette::Palette,
 ) -> AnyElement {
-    let tint = crate::palette::folder_tint(color, "");
+    let base = crate::palette::folder_tint(color, "");
+    let tint = crate::palette::mix(base, p.text, 0.22 * hover);
     match icon {
         Some(IconSpec {
             kind: IconKind::Line,
@@ -98,7 +100,7 @@ pub(super) fn sidebar_tag_glyph(
             } else if selected {
                 p.text
             } else {
-                crate::palette::sidebar_section_text(p)
+                crate::palette::mix(crate::palette::sidebar_section_text(p), p.text, 0.22 * hover)
             };
             icon_el(IconName::Hash, metrics::ICON_ROW, hash_color).into_any_element()
         }
@@ -149,33 +151,61 @@ impl AppView {
     ) -> Stateful<Div> {
         let p = self.palette;
         let key = format!("nav:folder-icon:{id}");
+        let tip_key = key.clone();
         let hover = self.hover_value(&key);
         let key_hover = key.clone();
         let id_owned = id.to_string();
-        div()
+        let glyph_tint = mix(tint, p.text, 0.22 * hover);
+        let slot = div()
             .id(key)
-            .w(px(SIDEBAR_ICON_SLOT))
-            .h(px(22.))
+            .relative()
+            .w(px(SIDEBAR_ICON_HIT))
+            .h(px(SIDEBAR_ICON_HIT))
+            .ml(px(-SIDEBAR_ICON_HIT_INSET))
+            .mr(px(-SIDEBAR_ICON_HIT_INSET))
             .flex_shrink_0()
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(4.))
-            .bg(alpha_mul(p.hover, hover))
+            .rounded(px(crate::palette::RADIUS_PILL))
+            .bg(alpha_mul(p.accent_soft, hover))
             .cursor_pointer()
-            .child(sidebar_folder_glyph(icon, tint))
-            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                this.set_hover_target(&key_hover, if *h { 1. } else { 0. });
-                cx.notify();
+            .child(sidebar_folder_glyph(icon, glyph_tint))
+            .on_hover(cx.listener({
+                let key_hover = key_hover.clone();
+                move |this, h: &bool, _, cx| {
+                    this.set_hover_target(&key_hover, if *h { 1. } else { 0. });
+                    if *h {
+                        this.tip_enter_with_dwell(
+                            "sidebar-icon",
+                            &key_hover,
+                            crate::hover_intent::ICON_DWELL,
+                        );
+                    } else {
+                        this.tip_leave("sidebar-icon", &key_hover);
+                    }
+                    cx.notify();
+                }
             }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
+                    this.tip_press("sidebar-icon", &key_hover);
                     this.open_icon_picker(IconPickerTarget::Folder(id_owned.clone()), window, cx);
                 }),
             )
-            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.stop_propagation()))
+            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.stop_propagation()));
+        let slot = with_hairline_border_stateful(slot, alpha_mul(p.accent, hover * 0.38));
+        with_icon_tip(
+            slot,
+            &p,
+            self.active_tip(),
+            &tip_key,
+            TipPlacement::BelowLeft,
+            crate::i18n::t("更改图标"),
+            None,
+        )
     }
 
     /// 侧栏标签行图标槽：左键打开图标浮层（不触发整行切换标签）。
@@ -189,33 +219,60 @@ impl AppView {
     ) -> Stateful<Div> {
         let p = self.palette;
         let key = format!("nav:tag-icon:{name}");
+        let tip_key = key.clone();
         let hover = self.hover_value(&key);
         let key_hover = key.clone();
         let name_owned = name.to_string();
-        div()
+        let slot = div()
             .id(key)
-            .w(px(SIDEBAR_ICON_SLOT))
-            .h(px(22.))
+            .relative()
+            .w(px(SIDEBAR_ICON_HIT))
+            .h(px(SIDEBAR_ICON_HIT))
+            .ml(px(-SIDEBAR_ICON_HIT_INSET))
+            .mr(px(-SIDEBAR_ICON_HIT_INSET))
             .flex_shrink_0()
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(4.))
-            .bg(alpha_mul(p.hover, hover))
+            .rounded(px(crate::palette::RADIUS_PILL))
+            .bg(alpha_mul(p.accent_soft, hover))
             .cursor_pointer()
-            .child(sidebar_tag_glyph(icon, color, selected, &p))
-            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                this.set_hover_target(&key_hover, if *h { 1. } else { 0. });
-                cx.notify();
+            .child(sidebar_tag_glyph(icon, color, selected, hover, &p))
+            .on_hover(cx.listener({
+                let key_hover = key_hover.clone();
+                move |this, h: &bool, _, cx| {
+                    this.set_hover_target(&key_hover, if *h { 1. } else { 0. });
+                    if *h {
+                        this.tip_enter_with_dwell(
+                            "sidebar-icon",
+                            &key_hover,
+                            crate::hover_intent::ICON_DWELL,
+                        );
+                    } else {
+                        this.tip_leave("sidebar-icon", &key_hover);
+                    }
+                    cx.notify();
+                }
             }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
+                    this.tip_press("sidebar-icon", &key_hover);
                     this.open_icon_picker(IconPickerTarget::Tag(name_owned.clone()), window, cx);
                 }),
             )
-            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.stop_propagation()))
+            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.stop_propagation()));
+        let slot = with_hairline_border_stateful(slot, alpha_mul(p.accent, hover * 0.38));
+        with_icon_tip(
+            slot,
+            &p,
+            self.active_tip(),
+            &tip_key,
+            TipPlacement::BelowLeft,
+            crate::i18n::t("更改图标"),
+            None,
+        )
     }
 
     /// 打开图标浮层：锚定目标行原地弹出，按当前图标种类决定初始页签。

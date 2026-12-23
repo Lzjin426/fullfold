@@ -14,7 +14,7 @@ use crate::palette::{
 use crate::ui::dialog::{dialog_meta, dialog_validate_for_state, DialogValidation};
 use crate::PreviewSource;
 use crate::ui::menu::{
-    folder_menu_plan, folder_more_menu_plan, item_menu_plan, item_more_menu_plan, menu_folder_list, menu_item, menu_panel, menu_section,
+    folder_menu_plan, folder_more_menu_plan, item_menu_plan, item_more_menu_plan, menu_folder_list, menu_item, menu_item_tree, menu_panel, menu_section,
     open_label, tag_menu_plan, trash_nav_menu_plan, MenuEntry, MenuPanel, SelectionSummary,
 };
 use crate::ui::metrics::{self, menu as menu_metrics};
@@ -48,6 +48,8 @@ pub(crate) fn quicklook_image_scrim_alpha(alpha: f32) -> f32 {
 /// 图片快看控件几何（逻辑像素）：渲染与原生虚化保护区共用同一份尺寸。
 pub(crate) const QUICKLOOK_IMAGE_CLOSE_INSET: f32 = 20.0;
 pub(crate) const QUICKLOOK_IMAGE_CLOSE_SIZE: f32 = 34.0;
+/// 快看右上角「复制给 Agent」与关闭钮之间的间距。
+pub(crate) const QUICKLOOK_IMAGE_AGENT_GAP: f32 = 8.0;
 
 /// 图片快看右上角关闭键的实际右内缩：窗口控制按钮在右侧时整体左移避让。
 pub(crate) fn quicklook_close_right_inset() -> f32 {
@@ -137,6 +139,17 @@ pub(crate) fn image_quicklook_glass_holes(
             QUICKLOOK_IMAGE_RADIUS,
         ));
     }
+    holes.push(BlurHole::rounded(
+        viewport_w
+            - quicklook_close_right_inset()
+            - QUICKLOOK_IMAGE_CLOSE_SIZE
+            - QUICKLOOK_IMAGE_AGENT_GAP
+            - QUICKLOOK_IMAGE_CLOSE_SIZE,
+        QUICKLOOK_IMAGE_CLOSE_INSET,
+        QUICKLOOK_IMAGE_CLOSE_SIZE,
+        QUICKLOOK_IMAGE_CLOSE_SIZE,
+        QUICKLOOK_IMAGE_CLOSE_SIZE * 0.5,
+    ));
     holes
 }
 
@@ -230,15 +243,24 @@ pub(crate) fn copyable_source_url(n: usize, source_url: Option<&str>) -> Option<
     }
 }
 
-/// Quiet 图库「导入到图库」菜单的文件夹清单：按父子树展开，层级用全角空格缩进。
+/// Quiet 图库「导入到图库」菜单的文件夹条目：结构化 `(id, name, depth)`，
+/// 名称保持原样，层级缩进由菜单行渲染（`menu_item_tree`）负责，绝不拼进文案。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct QuietImportFolderChoice {
+    pub(crate) id: crate::api::FolderId,
+    pub(crate) name: String,
+    pub(crate) depth: usize,
+}
+
+/// Quiet 图库「导入到图库」菜单的文件夹清单：按父子树展开，同级按名称排序。
 pub(crate) fn quiet_import_folder_choices(
     folders: &[crate::api::Folder],
-) -> Vec<(crate::api::FolderId, String)> {
+) -> Vec<QuietImportFolderChoice> {
     fn walk(
         folders: &[crate::api::Folder],
         parent: Option<&str>,
         depth: usize,
-        out: &mut Vec<(crate::api::FolderId, String)>,
+        out: &mut Vec<QuietImportFolderChoice>,
     ) {
         let mut children: Vec<&crate::api::Folder> = folders
             .iter()
@@ -246,10 +268,11 @@ pub(crate) fn quiet_import_folder_choices(
             .collect();
         children.sort_by(|a, b| crate::ui::widgets::nat_cmp(&a.name, &b.name));
         for folder in children {
-            out.push((
-                folder.id.clone(),
-                format!("{}{}", "　".repeat(depth), folder.name),
-            ));
+            out.push(QuietImportFolderChoice {
+                id: folder.id.clone(),
+                name: folder.name.clone(),
+                depth,
+            });
             walk(folders, Some(folder.id.as_str()), depth + 1, out);
         }
     }
@@ -321,7 +344,7 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn quiet_import_folder_choices_walk_tree_and_indent() {
-        // 「导入到图库」菜单：按父子树展开、同级按名称排序、子级用全角空格缩进。
+        // 「导入到图库」菜单：按父子树展开、同级按名称排序；名称保持原名、层级结构化返回。
         let folders = vec![
             crate::api::Folder {
                 id: "b".into(),
@@ -349,12 +372,16 @@ mod tests {
             },
         ];
         let choices = super::quiet_import_folder_choices(&folders);
-        let labels: Vec<String> = choices.iter().map(|(_, l)| l.clone()).collect();
+        let rows: Vec<(&str, &str, usize)> = choices
+            .iter()
+            .map(|c| (c.id.as_str(), c.name.as_str(), c.depth))
+            .collect();
         assert_eq!(
-            labels,
-            vec!["A 目录".to_string(), "B 项目".to_string(), "　子文件夹".to_string()]
+            rows,
+            vec![("a", "A 目录", 0), ("b", "B 项目", 0), ("b1", "子文件夹", 1)]
         );
-        assert_eq!(choices[2].0, "b1");
+        assert_eq!(choices[2].name, "子文件夹", "子级名称必须与原名完全相等");
+        assert!(!choices[2].name.contains('　'), "名称里绝不拼全角空格缩进");
     }
 
     #[::core::prelude::v1::test]
@@ -369,7 +396,7 @@ mod tests {
         let image = crate::overlay_pos::Rect::new(100.0, 80.0, 800.0, 600.0);
         let ctrl = crate::ui::image_viewer::ViewerRect::new(810.0, 1023.0, 260.0, 40.0);
         let holes = image_quicklook_glass_holes(1920.0, 1080.0, 11, Some(image), Some(ctrl));
-        assert_eq!(holes.len(), 5, "主图 + 关闭 + 左右切图 + 底部胶囊");
+        assert_eq!(holes.len(), 6, "主图 + 关闭 + 左右切图 + 底部胶囊 + 复制给 Agent");
         assert_eq!(
             holes[0],
             crate::quicklook_glass::BlurHole::rounded(
@@ -384,12 +411,23 @@ mod tests {
         assert_eq!(holes[2], crate::quicklook_glass::BlurHole::rounded(1868.0, 523.0, 34.0, 34.0, 17.0));
         assert_eq!(holes[3], crate::quicklook_glass::BlurHole::rounded(810.0, 1023.0, 260.0, 40.0, 12.0));
         assert_eq!(holes[4], crate::quicklook_glass::BlurHole::rounded(100.0, 80.0, 800.0, 600.0, 5.0));
+        assert_eq!(
+            holes[5],
+            crate::quicklook_glass::BlurHole::rounded(
+                1920.0 - quicklook_close_right_inset() - 34.0 - 8.0 - 34.0,
+                20.0,
+                34.0,
+                34.0,
+                17.0
+            )
+        );
         // 单图时不生成左右切图孔；胶囊未实测前按居中保守区域保护。
         let single = image_quicklook_glass_holes(1360.0, 860.0, 1, None, None);
-        assert_eq!(single.len(), 2);
+        assert_eq!(single.len(), 3);
         assert_eq!(single[0].x, 1360.0 - quicklook_close_right_inset() - 34.0);
         assert_eq!(single[1].w, 220.0);
         assert!((single[1].x - (1360.0 - 220.0) * 0.5).abs() < 0.01);
+        assert_eq!(single[2].x, 1360.0 - quicklook_close_right_inset() - 34.0 - 8.0 - 34.0);
     }
 
     #[::core::prelude::v1::test]

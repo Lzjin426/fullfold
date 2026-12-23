@@ -164,9 +164,6 @@ impl AppView {
         let close_btn = div()
             .id("ql:close")
             .occlude()
-            .absolute()
-            .top(px(QUICKLOOK_IMAGE_CLOSE_INSET))
-            .right(px(close_right))
             .w(px(QUICKLOOK_IMAGE_CLOSE_SIZE))
             .h(px(QUICKLOOK_IMAGE_CLOSE_SIZE))
             .rounded(px(QUICKLOOK_IMAGE_CLOSE_SIZE * 0.5))
@@ -187,6 +184,60 @@ impl AppView {
                 cx.notify();
             }));
 
+        let agent_key = "ql:copy-agent";
+        let agent_hover = self.hover_value(agent_key);
+        let agent_shortcut = command_combo_label("item.copy_ai");
+        let agent_btn = div()
+            .id(agent_key)
+            .relative()
+            .occlude()
+            .w(px(QUICKLOOK_IMAGE_CLOSE_SIZE))
+            .h(px(QUICKLOOK_IMAGE_CLOSE_SIZE))
+            .rounded(px(QUICKLOOK_IMAGE_CLOSE_SIZE * 0.5))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .bg(circle_bg(agent_hover))
+            .child(icon_el(IconName::Sparkles, 15., circle_fg))
+            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.set_hover_target(agent_key, if *h { 1. } else { 0. });
+                if *h {
+                    this.tip_enter("preview", agent_key);
+                } else {
+                    this.tip_leave("preview", agent_key);
+                }
+                cx.notify();
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    this.tip_press("preview", agent_key);
+                    cx.notify();
+                }),
+            )
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                this.copy_ai_detail_preview(cx);
+            }));
+        let agent_btn = with_icon_tip(
+            agent_btn,
+            &self.palette,
+            self.active_tip(),
+            agent_key,
+            TipPlacement::BelowRight,
+            crate::i18n::t("复制给 Agent"),
+            Some(agent_shortcut.as_str()),
+        );
+        let top_right_controls = h_flex()
+            .absolute()
+            .top(px(QUICKLOOK_IMAGE_CLOSE_INSET))
+            .right(px(close_right))
+            .gap(px(QUICKLOOK_IMAGE_AGENT_GAP))
+            .items_center()
+            .child(agent_btn)
+            .child(close_btn);
+
         let mut overlay = div()
             .absolute()
             .inset_0()
@@ -202,7 +253,7 @@ impl AppView {
             )
             .child(background)
             .child(stage)
-            .child(close_btn);
+            .child(top_right_controls);
         if total > 1 {
             let prev_hover = self.hover_value("ql:prev");
             let next_hover = self.hover_value("ql:next");

@@ -50,6 +50,8 @@ pub(crate) enum MenuEntry {
     NewSubfolder,
     RenameFolder,
     FolderColor,
+    /// 打开文件夹 / 标签图标浮层（右键菜单：色板之后、重命名之前）。
+    ChangeIcon,
     MoveToRoot,
     DeleteFolder,
     DeleteTag,
@@ -170,7 +172,7 @@ pub(crate) fn item_menu_plan(
     }
 
     // 单张图片（非回收站）：① 快速查看 / 打开详情 / 独立对照窗
-    // ② 复制给 AI / 复制图片 / 复制文件路径（一级直出）
+    // ② 复制给 Agent / 复制图片 / 复制文件路径（一级直出）
     // ③ 导出… / 编辑标签 / 重命名 / 移到文件夹… / 归档 / 更多… ④ 移入回收站。
     if single && primary == Some(ItemKind::Image) && !in_trash {
         let open = vec![
@@ -300,10 +302,10 @@ pub(crate) fn item_more_menu_plan(
     vec![exports, links]
 }
 
-/// 文件夹右键菜单（V9 文件夹稿）：顶部色板 → 重命名 / 新建文件夹（子文件夹可移至根目录）
+/// 文件夹右键菜单（V9 文件夹稿）：顶部色板 → 更改图标 / 重命名 / 新建文件夹（子文件夹可移至根目录）
 /// → 删除文件夹（单独一组并用 danger 色）。
 pub(crate) fn folder_menu_plan(is_child: bool) -> Vec<Vec<MenuEntry>> {
-    let mut actions = vec![MenuEntry::RenameFolder, MenuEntry::NewSubfolder];
+    let mut actions = vec![MenuEntry::ChangeIcon, MenuEntry::RenameFolder, MenuEntry::NewSubfolder];
     if is_child {
         actions.push(MenuEntry::MoveToRoot);
     }
@@ -321,7 +323,11 @@ pub(crate) fn folder_more_menu_plan() -> Vec<Vec<MenuEntry>> {
 }
 
 pub(crate) fn tag_menu_plan() -> Vec<Vec<MenuEntry>> {
-    vec![vec![MenuEntry::CopyAi], vec![MenuEntry::DeleteTag]]
+    vec![
+        vec![MenuEntry::CopyAi],
+        vec![MenuEntry::ChangeIcon],
+        vec![MenuEntry::DeleteTag],
+    ]
 }
 
 pub(crate) fn trash_nav_menu_plan() -> Vec<Vec<MenuEntry>> {

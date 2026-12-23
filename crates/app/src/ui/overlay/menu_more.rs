@@ -205,7 +205,7 @@ impl AppView {
         };
         let inspector_open = !self.chrome.inspector_state.collapsed();
 
-        // 1. 复制给 AI（详情 / 快看当前对象，一级直出）
+        // 1. 复制给 Agent（详情 / 快看当前对象，一级直出）
         panel.block();
         {
             let key = "detail-more:copy-ai";
@@ -213,7 +213,7 @@ impl AppView {
             let row = menu_item(
                 key,
                 IconName::Sparkles,
-                crate::i18n::t("复制给 AI"),
+                crate::i18n::t("复制给 Agent"),
                 Some(shortcut.as_str()),
                 false,
                 &p,

@@ -149,6 +149,14 @@ pub mod menu {
     pub const SWATCH_GAP: f32 = 3.0;
     /// 色板行左右内边距（V9 padding 4px 3px）。
     pub const SWATCH_PAD_X: f32 = 3.0;
+    /// 树形菜单子级每级内容缩进（图标与文案一起右移）。
+    pub const TREE_INDENT: f32 = 16.0;
+    /// 树形菜单引导线宽度。
+    pub const TREE_GUIDE_W: f32 = 1.0;
+    /// 树形菜单引导线相对该级行左缘的横向偏移（对齐父级 15px 图标中线）。
+    pub const TREE_GUIDE_OFFSET: f32 = 7.5;
+    /// 树形菜单引导线上下内缩。
+    pub const TREE_GUIDE_INSET_Y: f32 = 4.0;
 }
 
 /// 文件夹 / 标签图标浮层（方案 A 紧凑锚定浮层）共享几何。
@@ -212,5 +220,7 @@ mod tests {
         assert_eq!(menu::FOLDER_MAX_ROWS, 5);
         assert_eq!(menu::SWATCH_ROW_H, 30.0);
         assert_eq!(menu::SWATCH_DOT, 15.0);
+        assert_eq!(menu::TREE_INDENT, 16.0);
+        assert_eq!(menu::TREE_GUIDE_W, 1.0);
     }
 }

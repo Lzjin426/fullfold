@@ -105,6 +105,10 @@ impl AppView {
         self.hover_intent.enter(group, key, Instant::now());
     }
 
+    pub fn tip_enter_with_dwell(&mut self, group: &str, key: &str, dwell: std::time::Duration) {
+        self.hover_intent.enter_with_dwell(group, key, Instant::now(), dwell);
+    }
+
     /// 纯图标顶栏：指针离开一个触发器。
     pub fn tip_leave(&mut self, group: &str, key: &str) {
         self.hover_intent.leave(group, key, Instant::now());

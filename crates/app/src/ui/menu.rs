@@ -58,6 +58,30 @@ pub(crate) fn menu_item<V: MenuHost>(
     )
 }
 
+/// 带树形层级的菜单行（文件夹树）：子级整行内容（图标+文字）每级右移 16px，
+/// 左侧按祖先层级画 1px 极浅引导线；hover/焦点/圆角与普通菜单行同源。
+pub(crate) fn menu_item_tree<V: MenuHost>(
+    key: &str,
+    icon: IconName,
+    label: impl Into<String>,
+    depth: usize,
+    p: &Palette,
+    hover: f32,
+    cx: &mut Context<V>,
+) -> Stateful<Div> {
+    let icon_fg = mix(p.text_secondary, p.accent, hover);
+    menu_item_base_indented(
+        key,
+        icon_el(icon, m::ICON, icon_fg).into_any_element(),
+        label,
+        false,
+        p,
+        hover,
+        cx,
+        depth,
+    )
+}
+
 /// 自定义图标菜单行（实况动效标识等共享菜单壳，几何/悬停/焦点与 `menu_item` 同源）。
 pub(crate) fn menu_item_with_icon<V: MenuHost>(
     key: &str,
@@ -271,6 +295,19 @@ fn menu_item_base<V: MenuHost>(
     hover: f32,
     cx: &mut Context<V>,
 ) -> Stateful<Div> {
+    menu_item_base_indented(key, icon, label, danger, p, hover, cx, 0)
+}
+
+fn menu_item_base_indented<V: MenuHost>(
+    key: &str,
+    icon: AnyElement,
+    label: impl Into<String>,
+    danger: bool,
+    p: &Palette,
+    hover: f32,
+    cx: &mut Context<V>,
+    depth: usize,
+) -> Stateful<Div> {
     // V9 主稿：普通项悬停走选中蓝底 + 蓝字/蓝图标；危险项保持红字、中性悬停底。
     let fg = if danger {
         p.danger
@@ -283,17 +320,31 @@ fn menu_item_base<V: MenuHost>(
         alpha_mul(p.accent_soft, hover)
     };
     let key_s = key.to_string();
-    h_flex()
+    let indent = depth as f32 * m::TREE_INDENT;
+    let mut item = h_flex()
         .id(key_s.clone())
+        .relative()
         .flex_shrink_0()
         .h(px(m::ROW_H))
-        .px(px(m::ROW_PAD_X))
+        .pl(px(m::ROW_PAD_X + indent))
+        .pr(px(m::ROW_PAD_X))
         .gap(px(m::ICON_GAP))
         .rounded(px(m::ROW_RADIUS))
         .bg(bg)
         .items_center()
-        .cursor_pointer()
-        .child(icon)
+        .cursor_pointer();
+    for level in 0..depth {
+        item = item.child(
+            div()
+                .absolute()
+                .left(px(m::ROW_PAD_X + level as f32 * m::TREE_INDENT + m::TREE_GUIDE_OFFSET))
+                .top(px(m::TREE_GUIDE_INSET_Y))
+                .bottom(px(m::TREE_GUIDE_INSET_Y))
+                .w(px(m::TREE_GUIDE_W))
+                .bg(p.divider),
+        );
+    }
+    item.child(icon)
         .focusable()
         .tab_index(0)
         .focus_visible(move |s| {

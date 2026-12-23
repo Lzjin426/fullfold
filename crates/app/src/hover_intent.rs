@@ -15,6 +15,8 @@ use web_time::Instant;
 
 /// 首次悬停的等待时长。
 pub const DWELL: Duration = Duration::from_millis(500);
+/// 侧栏图标槽等轻量提示的等待时长（约 250ms）。
+pub const ICON_DWELL: Duration = Duration::from_millis(250);
 /// 离开后的立即重开宽限期。
 pub const GRACE: Duration = Duration::from_millis(400);
 
@@ -54,7 +56,7 @@ impl<'a> ActiveHoverTip<'a> {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct HoverIntent {
     group: Option<String>,
     key: Option<String>,
@@ -63,6 +65,23 @@ pub struct HoverIntent {
     grace_group: Option<String>,
     grace_until: Option<Instant>,
     suppressed: Option<(String, String)>,
+    /// 当前触发器首次弹出前的等待时长（默认 [`DWELL`]，图标槽可传 [`ICON_DWELL`]）。
+    dwell: Duration,
+}
+
+impl Default for HoverIntent {
+    fn default() -> Self {
+        Self {
+            group: None,
+            key: None,
+            entered_at: None,
+            open: None,
+            grace_group: None,
+            grace_until: None,
+            suppressed: None,
+            dwell: DWELL,
+        }
+    }
 }
 
 impl HoverIntent {
@@ -72,6 +91,17 @@ impl HoverIntent {
 
     /// 指针进入 `group` 中的 `key`。返回上层应立即显示还是开始等待。
     pub fn enter(&mut self, group: &str, key: &str, now: Instant) -> EnterAction {
+        self.enter_with_dwell(group, key, now, DWELL)
+    }
+
+    /// 与 [`enter`](Self::enter) 相同，但可指定首次悬停等待时长（如图标槽 250ms）。
+    pub fn enter_with_dwell(
+        &mut self,
+        group: &str,
+        key: &str,
+        now: Instant,
+        dwell: Duration,
+    ) -> EnterAction {
         // 指针换到别的触发器时，旧触发器的「按下静默」自动失效。
         if self
             .suppressed
@@ -86,6 +116,7 @@ impl HoverIntent {
             self.group = Some(group.to_string());
             self.key = Some(key.to_string());
             self.entered_at = Some(now);
+            self.dwell = dwell;
         }
 
         // 跨组进入：上一组的提示不能挂在别处继续显示。
@@ -181,7 +212,7 @@ impl HoverIntent {
         {
             return false;
         }
-        if now.saturating_duration_since(at) >= DWELL {
+        if now.saturating_duration_since(at) >= self.dwell {
             self.open = Some((group.clone(), key.clone()));
             return true;
         }
