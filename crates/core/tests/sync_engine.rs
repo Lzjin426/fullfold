@@ -205,7 +205,7 @@ fn walk_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
 // ---------------------------------------------------------------- 1. 初始推送与新设备接入
 
 #[test]
-fn initial_push_and_new_device_pull_then_up_to_date() {
+fn sync_initial_push_and_new_device_pull_then_up_to_date() {
     let tmp = tempfile::tempdir().unwrap();
     let root_a = tmp.path().join("a");
     let root_b = tmp.path().join("b");
@@ -297,7 +297,7 @@ fn initial_push_and_new_device_pull_then_up_to_date() {
 // ---------------------------------------------------------------- 2. 单边编辑
 
 #[test]
-fn single_side_edit_propagates_and_other_device_then_up_to_date() {
+fn sync_single_side_edit_propagates_and_other_device_then_up_to_date() {
     let tmp = tempfile::tempdir().unwrap();
     let root_a = tmp.path().join("a");
     let root_b = tmp.path().join("b");
@@ -349,7 +349,7 @@ fn single_side_edit_propagates_and_other_device_then_up_to_date() {
 // ---------------------------------------------------------------- 3. 双方改不同字段
 
 #[test]
-fn both_sides_edit_merge_cleanly_and_preserve_device_local_fields() {
+fn sync_both_sides_edit_merge_cleanly_and_preserve_device_local_fields() {
     let tmp = tempfile::tempdir().unwrap();
     let root_a = tmp.path().join("a");
     let root_b = tmp.path().join("b");
@@ -463,7 +463,7 @@ fn both_sides_edit_merge_cleanly_and_preserve_device_local_fields() {
 // ---------------------------------------------------------------- 4. 删除防复活
 
 #[test]
-fn delete_stays_deleted_unless_other_device_modified() {
+fn sync_delete_stays_deleted_unless_other_device_modified() {
     let tmp = tempfile::tempdir().unwrap();
     let root_a = tmp.path().join("a");
     let root_b = tmp.path().join("b");
@@ -542,7 +542,7 @@ fn delete_stays_deleted_unless_other_device_modified() {
 // ---------------------------------------------------------------- 5. 视频开关与释放
 
 #[test]
-fn video_toggle_release_and_off_device_never_download_video() {
+fn sync_video_toggle_release_and_off_device_never_download_video() {
     let tmp = tempfile::tempdir().unwrap();
     let root_a = tmp.path().join("a");
     let root_b = tmp.path().join("b");
@@ -601,6 +601,11 @@ fn video_toggle_release_and_off_device_never_download_video() {
     let b_video = item_dir(&root_b, &id).join("files/videos/v1.mp4");
     assert!(b_video.is_file());
     assert_eq!(sha256_hex(&fs::read(&b_video).unwrap()), video_sha);
+    let log_b = engine_b.load_state().unwrap().log.len();
+    let out_b2b = engine_b.sync_once(&remote, now + 320).unwrap();
+    assert_eq!(out_b2b.status, SyncOutcomeStatus::UpToDate);
+    assert_eq!(out_b2b.report, None);
+    assert_eq!(engine_b.load_state().unwrap().log.len(), log_b);
 
     // A 释放本地视频文件（保留元数据与 content_sha256）后同步：远端与树仍保留视频。
     fs::remove_file(item_dir(&root_a, &id).join("files/videos/v1.mp4")).unwrap();
@@ -631,6 +636,39 @@ fn video_toggle_release_and_off_device_never_download_video() {
     assert!(dir_c.join("files/videos/v1.jpg").is_file());
     assert!(!dir_c.join("files/videos/v1.mp4").is_file());
     assert_eq!(remote.head().unwrap().head.seq, 2);
+    let report_c = out_c.report.as_ref().unwrap();
+    assert!(
+        !report_c.added_assets.contains(&video_rel),
+        "未下载的云端视频不应计入 added_assets：{:?}",
+        report_c.added_assets
+    );
+
+    // 关闭视频的新设备再次同步：视频剥离后已是最新，不重复 merge/apply/日志。
+    let state_c = engine_c.load_state().unwrap();
+    let log_before = state_c.log.len();
+    let put_before = remote.put_head_calls();
+    let head_before = remote.head().unwrap().head.commit.clone();
+    let out_c2 = engine_c.sync_once(&remote, now + 700).unwrap();
+    assert_eq!(out_c2.status, SyncOutcomeStatus::UpToDate);
+    assert_eq!(out_c2.report, None);
+    assert_eq!(out_c2.head_commit.as_deref(), Some(head_before.as_str()));
+    assert_eq!(out_c2.seq, Some(2));
+    assert_eq!(out_c2.uploaded_objects, 0);
+    assert_eq!(out_c2.downloaded_objects, 0);
+    assert_eq!(out_c2.summary, "已是最新");
+    assert_eq!(remote.head().unwrap().head.seq, 2);
+    assert_eq!(remote.put_head_calls(), put_before);
+    let state_c2 = engine_c.load_state().unwrap();
+    assert_eq!(state_c2.log.len(), log_before);
+    assert!(!dir_c.join("files/videos/v1.mp4").is_file(), "关闭开关不得生成视频文件");
+    let head_tree = tree_of_head(&remote);
+    let head_tree_sha = head_tree.sha();
+    assert_eq!(state_c2.baseline_tree.as_deref(), Some(head_tree_sha.as_str()));
+    let cache = read_json(&engine_c.paths().cache_dir().join("baseline.json")).unwrap();
+    assert!(
+        cache["assets"].as_object().unwrap().contains_key(&video_rel),
+        "命中快速路径也要用完整远端快照写 baseline 缓存"
+    );
 }
 
 // ---------------------------------------------------------------- 6. 分块续传
@@ -642,7 +680,7 @@ fn big_chunk_bytes(offset: u64, len: usize) -> Vec<u8> {
 }
 
 #[test]
-fn chunked_upload_resumes_only_missing_chunks_and_peer_downloads() {
+fn sync_chunked_upload_resumes_only_missing_chunks_and_peer_downloads() {
     let tmp = tempfile::tempdir().unwrap();
     let root_a = tmp.path().join("a");
     let root_b = tmp.path().join("b");
@@ -735,7 +773,7 @@ fn chunked_upload_resumes_only_missing_chunks_and_peer_downloads() {
 // ---------------------------------------------------------------- 7. 隐私红线
 
 #[test]
-fn remote_objects_never_leak_private_or_local_state() {
+fn sync_remote_objects_never_leak_private_or_local_state() {
     let tmp = tempfile::tempdir().unwrap();
     let root_a = tmp.path().join("a");
     let config_a = tmp.path().join("config_a");
@@ -832,7 +870,7 @@ fn remote_objects_never_leak_private_or_local_state() {
 // ---------------------------------------------------------------- 8. 配额满
 
 #[test]
-fn quota_exceeded_reports_human_message_and_recovers() {
+fn sync_quota_exceeded_reports_human_message_and_recovers() {
     let tmp = tempfile::tempdir().unwrap();
     let root_a = tmp.path().join("a");
     let config_a = tmp.path().join("config_a");
@@ -883,7 +921,7 @@ fn quota_exceeded_reports_human_message_and_recovers() {
 // ---------------------------------------------------------------- 9. 凭据失效自愈
 
 #[test]
-fn auth_failure_records_error_and_next_remote_recovers() {
+fn sync_auth_failure_records_error_and_next_remote_recovers() {
     let tmp = tempfile::tempdir().unwrap();
     let root_a = tmp.path().join("a");
     let config_a = tmp.path().join("config_a");
@@ -921,7 +959,7 @@ fn auth_failure_records_error_and_next_remote_recovers() {
 // ---------------------------------------------------------------- 10. 头部并发冲突
 
 #[test]
-fn head_conflict_retries_remerge_and_keeps_both_commits() {
+fn sync_head_conflict_retries_remerge_and_keeps_both_commits() {
     let tmp = tempfile::tempdir().unwrap();
     let root_a = tmp.path().join("a");
     let root_b = tmp.path().join("b");
@@ -1008,7 +1046,7 @@ fn head_conflict_retries_remerge_and_keeps_both_commits() {
 // ---------------------------------------------------------------- 11. 首次备份与日志
 
 #[test]
-fn first_backup_is_lightweight_and_log_history_recorded() {
+fn sync_first_backup_is_lightweight_and_log_history_recorded() {
     let tmp = tempfile::tempdir().unwrap();
     let root_a = tmp.path().join("a");
     let config_a = tmp.path().join("config_a");
@@ -1099,7 +1137,7 @@ fn first_backup_is_lightweight_and_log_history_recorded() {
 // ---------------------------------------------------------------- 12. 暂停/关闭
 
 #[test]
-fn disable_and_pause_issue_zero_remote_calls_and_options_persist() {
+fn sync_disable_and_pause_issue_zero_remote_calls_and_options_persist() {
     let tmp = tempfile::tempdir().unwrap();
     let root_a = tmp.path().join("a");
     let config_a = tmp.path().join("config_a");
@@ -1145,7 +1183,7 @@ fn disable_and_pause_issue_zero_remote_calls_and_options_persist() {
 // ---------------------------------------------------------------- 13. 退避策略
 
 #[test]
-fn backoff_policy_grows_caps_jitters_and_respects_retry_after() {
+fn sync_backoff_policy_grows_caps_jitters_and_respects_retry_after() {
     let defaults = BackoffPolicy::default();
     assert_eq!(defaults.base_ms, 2000);
     assert_eq!(defaults.max_ms, 300_000);
@@ -1221,7 +1259,7 @@ fn backoff_policy_grows_caps_jitters_and_respects_retry_after() {
 // ---------------------------------------------------------------- 14. 基线缓存损坏回退
 
 #[test]
-fn corrupt_baseline_cache_falls_back_to_remote_and_rewrites_cache() {
+fn sync_corrupt_baseline_cache_falls_back_to_remote_and_rewrites_cache() {
     let tmp = tempfile::tempdir().unwrap();
     let root_a = tmp.path().join("a");
     let root_b = tmp.path().join("b");
@@ -1299,7 +1337,7 @@ fn corrupt_baseline_cache_falls_back_to_remote_and_rewrites_cache() {
 // ---------------------------------------------------------------- 15. 冲突草稿落库外
 
 #[test]
-fn body_conflict_drafts_are_written_outside_library() {
+fn sync_body_conflict_drafts_are_written_outside_library() {
     let tmp = tempfile::tempdir().unwrap();
     let root_a = tmp.path().join("a");
     let root_b = tmp.path().join("b");
@@ -1369,4 +1407,190 @@ fn body_conflict_drafts_are_written_outside_library() {
     // 冲突时主版本保留本机正文。
     let b_content = fs::read_to_string(item_dir(&root_b, &id).join("files/content.md")).unwrap();
     assert_eq!(b_content, "B1\n\nB2\n\nB3\n\nB4\n");
+}
+
+
+// ---------------------------------------------------------------- 16. 基线重建错误分级
+
+struct FailKeyOnceRemote<'a> {
+    inner: &'a MemoryRemote,
+    target: ObjectKey,
+    error: RemoteError,
+    fired: std::sync::Mutex<bool>,
+}
+
+impl<'a> FailKeyOnceRemote<'a> {
+    fn new(inner: &'a MemoryRemote, target: ObjectKey, error: RemoteError) -> Self {
+        Self {
+            inner,
+            target,
+            error,
+            fired: std::sync::Mutex::new(false),
+        }
+    }
+}
+
+impl SyncRemote for FailKeyOnceRemote<'_> {
+    fn test_connection(&self) -> Result<(), RemoteError> {
+        self.inner.test_connection()
+    }
+    fn get_head(&self) -> Result<Option<HeadRef>, RemoteError> {
+        self.inner.get_head()
+    }
+    fn put_head(&self, expected: Option<&HeadRef>, new: &Head) -> Result<HeadRef, RemoteError> {
+        self.inner.put_head(expected, new)
+    }
+    fn object_exists(&self, key: &ObjectKey) -> Result<bool, RemoteError> {
+        self.inner.object_exists(key)
+    }
+    fn get_object(&self, key: &ObjectKey) -> Result<Option<Vec<u8>>, RemoteError> {
+        if key == &self.target {
+            let mut fired = self.fired.lock().unwrap();
+            if !*fired {
+                *fired = true;
+                return Err(self.error.clone());
+            }
+        }
+        self.inner.get_object(key)
+    }
+    fn put_object(&self, key: &ObjectKey, bytes: &[u8]) -> Result<(), RemoteError> {
+        self.inner.put_object(key, bytes)
+    }
+    fn delete_object(&self, key: &ObjectKey) -> Result<(), RemoteError> {
+        self.inner.delete_object(key)
+    }
+}
+
+#[test]
+fn sync_baseline_rebuild_transient_error_propagates_without_resurrection() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root_a = tmp.path().join("a");
+    let root_b = tmp.path().join("b");
+    let config_a = tmp.path().join("config_a");
+    let config_b = tmp.path().join("config_b");
+    let now = 1_800_000_000_000_i64;
+    let remote = MemoryRemote::new();
+
+    let (id1, id2) = {
+        let backend = Fullfold::open(&root_a).unwrap();
+        let id1 = import_png(&backend, "one.png", [21, 22, 23, 255]);
+        let id2 = import_png(&backend, "two.png", [24, 25, 26, 255]);
+        (id1, id2)
+    };
+    let engine_a = engine(&root_a, &config_a, "A");
+    engine_a.sync_once(&remote, now).unwrap();
+    let head_seq1 = remote.head().unwrap().head;
+    clone_library_shell(&root_a, &root_b);
+    let engine_b = engine(&root_b, &config_b, "B");
+    engine_b.sync_once(&remote, now + 100).unwrap();
+
+    // A 删除条目 1 并上传 seq 2。
+    {
+        let backend = Fullfold::open(&root_a).unwrap();
+        backend.trash(&[id1.clone()]).unwrap();
+    }
+    engine_a.sync_once(&remote, now + 200).unwrap();
+    let head_seq2 = remote.head().unwrap().head;
+    assert_eq!(head_seq2.seq, 2);
+
+    // B 的基线缓存按设计可删；重建旧基线 commit 时遇瞬时网络错误。
+    let cache_path = engine_b.paths().cache_dir().join("baseline.json");
+    fs::remove_file(&cache_path).unwrap();
+    let state_before = engine_b.load_state().unwrap();
+    assert_eq!(state_before.baseline_commit.as_deref(), Some(head_seq1.commit.as_str()));
+    let put_before = remote.put_head_calls();
+    let failing = FailKeyOnceRemote::new(
+        &remote,
+        ObjectKey::Commit(head_seq1.commit.clone()),
+        RemoteError::new(RemoteErrorKind::Network),
+    );
+    let error = engine_b.sync_once(&failing, now + 300).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            SyncError::Remote(RemoteError {
+                kind: RemoteErrorKind::Network
+            })
+        ),
+        "瞬时网络错误必须透传：{error:?}"
+    );
+    let state_after = engine_b.load_state().unwrap();
+    assert!(
+        state_after
+            .last_error
+            .as_deref()
+            .is_some_and(|message| message.contains("网络")),
+        "last_error={:?}",
+        state_after.last_error
+    );
+    assert_eq!(
+        state_after.baseline_commit.as_deref(),
+        Some(head_seq1.commit.as_str()),
+        "失败必须保留旧 baseline"
+    );
+    assert_eq!(state_after.last_head.as_ref().unwrap().seq, 1);
+    assert_eq!(state_after.log.len(), state_before.log.len());
+    assert_eq!(remote.put_head_calls(), put_before, "不得产生新提交");
+    assert_eq!(remote.head().unwrap().head.commit, head_seq2.commit);
+    assert!(has_item_dir(&root_b, &id1), "失败发生在应用前，本地未改动");
+
+    // 下一次正常同步成功应用远端删除，条目 1 不再存在。
+    let out_b = engine_b.sync_once(&remote, now + 400).unwrap();
+    assert!(matches!(
+        out_b.status,
+        SyncOutcomeStatus::Downloaded { .. } | SyncOutcomeStatus::Merged { .. }
+    ));
+    assert!(!has_item_dir(&root_b, &id1));
+    assert!(has_item_dir(&root_b, &id2));
+    assert_eq!(engine_b.load_state().unwrap().last_error, None);
+}
+
+#[test]
+fn sync_baseline_missing_object_downgrades_to_first_merge() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root_a = tmp.path().join("a");
+    let root_b = tmp.path().join("b");
+    let config_a = tmp.path().join("config_a");
+    let config_b = tmp.path().join("config_b");
+    let now = 1_800_000_000_000_i64;
+    let remote = MemoryRemote::new();
+
+    let (id1, id2) = {
+        let backend = Fullfold::open(&root_a).unwrap();
+        let id1 = import_png(&backend, "one.png", [31, 32, 33, 255]);
+        let id2 = import_png(&backend, "two.png", [34, 35, 36, 255]);
+        (id1, id2)
+    };
+    let engine_a = engine(&root_a, &config_a, "A");
+    engine_a.sync_once(&remote, now).unwrap();
+    let head_seq1 = remote.head().unwrap().head;
+    clone_library_shell(&root_a, &root_b);
+    let engine_b = engine(&root_b, &config_b, "B");
+    engine_b.sync_once(&remote, now + 100).unwrap();
+
+    {
+        let backend = Fullfold::open(&root_a).unwrap();
+        backend.trash(&[id1.clone()]).unwrap();
+    }
+    engine_a.sync_once(&remote, now + 200).unwrap();
+
+    // 基线缓存损坏且基线 commit 对象确实缺失 → 只有这种情形才降级 base=None。
+    fs::write(engine_b.paths().cache_dir().join("baseline.json"), b"{broken").unwrap();
+    remote
+        .delete_object(&ObjectKey::Commit(head_seq1.commit.clone()))
+        .unwrap();
+    let out_b = engine_b.sync_once(&remote, now + 300).unwrap();
+    assert!(matches!(
+        out_b.status,
+        SyncOutcomeStatus::Merged { .. } | SyncOutcomeStatus::Downloaded { .. }
+    ));
+    assert!(
+        out_b.summary.contains("基线不可用") || out_b.summary.contains("已按首次合并"),
+        "summary={}",
+        out_b.summary
+    );
+    assert_eq!(engine_b.load_state().unwrap().last_error, None);
+    assert!(has_item_dir(&root_b, &id1));
+    assert!(has_item_dir(&root_b, &id2));
+    let _ = id2;
 }

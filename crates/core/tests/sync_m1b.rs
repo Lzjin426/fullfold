@@ -234,7 +234,7 @@ fn add_video_refs(root: &Path, id: &str, video_rel: &str) {
 // ---------------------------------------------------------------- 1. 快照脱敏与确定性
 
 #[test]
-fn snapshot_only_contains_truth_and_strips_device_local_fields() {
+fn sync_snapshot_only_contains_truth_and_strips_device_local_fields() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("library");
     let backend = Fullfold::open(&root).unwrap();
@@ -359,7 +359,7 @@ fn snapshot_only_contains_truth_and_strips_device_local_fields() {
 // ---------------------------------------------------------------- 2. 视频开关
 
 #[test]
-fn video_toggle_controls_original_but_keeps_cover_and_metadata() {
+fn sync_video_toggle_controls_original_but_keeps_cover_and_metadata() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("library");
     let backend = Fullfold::open(&root).unwrap();
@@ -389,7 +389,7 @@ fn video_toggle_controls_original_but_keeps_cover_and_metadata() {
 // ---------------------------------------------------------------- 3. 三方合并
 
 #[test]
-fn merge_assets_items_library_and_tombstones_three_way() {
+fn sync_merge_assets_items_library_and_tombstones_three_way() {
     let tmp = tempfile::tempdir().unwrap();
     let base_root = tmp.path().join("base");
     let ids;
@@ -795,7 +795,7 @@ fn make_variant(
 }
 
 #[test]
-fn body_merge_clean_overlap_later_wins_and_true_conflict() {
+fn sync_body_merge_clean_overlap_later_wins_and_true_conflict() {
     let tmp = tempfile::tempdir().unwrap();
     let base_md = "P1\n\nP2\n\nP3\n\nP4\n";
     let (base_root, id, base_snap) = setup_article_base(tmp.path(), base_md);
@@ -959,7 +959,7 @@ fn body_merge_clean_overlap_later_wins_and_true_conflict() {
 // ---------------------------------------------------------------- 5. 落盘应用
 
 #[test]
-fn apply_to_library_writes_deletes_preserves_local_and_is_idempotent() {
+fn sync_apply_to_library_writes_deletes_preserves_local_and_is_idempotent() {
     let tmp = tempfile::tempdir().unwrap();
     let base_root = tmp.path().join("base");
     let ids;
@@ -1149,7 +1149,7 @@ fn apply_to_library_writes_deletes_preserves_local_and_is_idempotent() {
 // ---------------------------------------------------------------- 6. 库外状态与首次备份
 
 #[test]
-fn state_device_backup_live_outside_library_and_are_idempotent() {
+fn sync_state_device_backup_live_outside_library_and_are_idempotent() {
     let tmp = tempfile::tempdir().unwrap();
     let config = tmp.path().join("config");
     let library_root = tmp.path().join("library");
@@ -1432,13 +1432,13 @@ fn run_apply_migration_case(preexisting_target_dir: bool) {
 }
 
 #[test]
-fn apply_migrates_item_directory_before_assets_and_preserves_local_fields() {
+fn sync_apply_migrates_item_directory_before_assets_and_preserves_local_fields() {
     run_apply_migration_case(false);
     run_apply_migration_case(true);
 }
 
 #[test]
-fn apply_writes_shared_library_unknown_extra_and_keeps_snapshots_idempotent() {
+fn sync_apply_writes_shared_library_unknown_extra_and_keeps_snapshots_idempotent() {
     let tmp = tempfile::tempdir().unwrap();
     let base_root = tmp.path().join("base");
     {

@@ -349,10 +349,58 @@ impl SyncEngine {
         } else {
             None
         };
+        let theirs_from_cache = cached_head.is_some();
         let theirs = match cached_head {
             Some(snapshot) => snapshot,
             None => objects::build_remote_snapshot(remote, &tree, &commit.tree, stats)?,
         };
+        let mut video_paths = collect_video_paths(&local, Some(&self.root));
+        video_paths.extend(collect_video_paths(&theirs, None));
+
+        // 视频关闭时本地树天然不含云端视频：对远端做同样的视频剥离后再比较，
+        // 命中即 UpToDate；用完整远端快照写 baseline 缓存/状态，不落盘、不追加日志。
+        if !state.sync_videos {
+            let theirs_for_compare = strip_video_assets(&theirs, &video_paths)?;
+            if local.tree_sha == theirs_for_compare.tree_sha {
+                let summary = "已是最新".to_string();
+                let status = SyncOutcomeStatus::UpToDate;
+                let needs_baseline = state.baseline_commit.as_deref()
+                    != Some(head_ref.head.commit.as_str())
+                    || state.baseline_tree.as_deref() != Some(commit.tree.as_str());
+                let cache_missing = !self.paths.cache_dir().join("baseline.json").is_file();
+                self.finish_success(
+                    state,
+                    now_ms,
+                    FinishInfo {
+                        head_commit: &head_ref.head.commit,
+                        seq: head_ref.head.seq,
+                        tree_sha: &commit.tree,
+                        snapshot: &theirs,
+                        history_commit: &commit,
+                        summary: &summary,
+                        uploaded_items: 0,
+                        downloaded_items: 0,
+                        uploaded_files: 0,
+                        downloaded_files: 0,
+                        conflicts: 0,
+                        append_log: false,
+                        write_cache: needs_baseline || cache_missing || !theirs_from_cache,
+                    },
+                )?;
+                return Ok(SyncOutcome {
+                    status,
+                    head_commit: Some(head_ref.head.commit),
+                    seq: Some(head_ref.head.seq),
+                    uploaded_objects: 0,
+                    downloaded_objects: 0,
+                    uploaded_bytes: 0,
+                    downloaded_bytes: 0,
+                    report: None,
+                    conflicts: Vec::new(),
+                    summary,
+                });
+            }
+        }
 
         let mut base_missing_note = false;
         let base: Option<Snapshot> = match state.baseline_commit.as_deref() {
@@ -369,10 +417,11 @@ impl SyncEngine {
                     match objects::rebuild_baseline_from_remote(remote, baseline_commit, stats)
                     {
                         Ok(snapshot) => Some(snapshot),
-                        Err(_) => {
+                        Err(error) if is_baseline_missing_or_corrupt(&error) => {
                             base_missing_note = true;
                             None
                         }
+                        Err(error) => return Err(error),
                     }
                 }
             }
@@ -380,8 +429,6 @@ impl SyncEngine {
         };
 
         // ---------------- 视频原文件保护 ----------------
-        let mut video_paths = collect_video_paths(&local, Some(&self.root));
-        video_paths.extend(collect_video_paths(&theirs, None));
         if let Some(base) = &base {
             video_paths.extend(collect_video_paths(base, None));
         }
@@ -437,8 +484,22 @@ impl SyncEngine {
             }
         }
         merged_snap.rebuild_tree()?;
+        let apply_target = build_apply_target(
+            &merged_snap,
+            &local,
+            &video_paths,
+            state.sync_videos,
+            &self.root,
+        )?;
         let mut report = merged0.report;
-        recompute_asset_report(&mut report, &local, &merged_snap);
+        // 报告按实际落盘目标统计；视频关闭时未下载/未应用的视频不列入资产变更。
+        let mut report_view = apply_target.clone();
+        if !state.sync_videos {
+            for path in &video_paths {
+                report_view.assets.remove(path);
+            }
+        }
+        recompute_asset_report(&mut report, &local, &report_view);
 
         let mut conflicts = Vec::new();
         for draft in &report.conflicts {
@@ -491,13 +552,6 @@ impl SyncEngine {
         }
 
         // ---------------- 应用本地 ----------------
-        let apply_target = build_apply_target(
-            &merged_snap,
-            &local,
-            &video_paths,
-            state.sync_videos,
-            &self.root,
-        )?;
         let staging = objects::staging_path(&self.root, &new_ulid());
         let apply_result = {
             let content_files = &merged_snap.content_files;
@@ -711,5 +765,15 @@ fn is_head_conflict(error: &SyncError) -> bool {
             kind: RemoteErrorKind::Conflict { .. }
         })
     )
+}
+
+/// 基线重建仅在基线对象确实缺失或内容损坏时降级 `base=None`；瞬时远端/本地
+/// IO 错误必须透传，避免按首次合并把已删条目复活。
+fn is_baseline_missing_or_corrupt(error: &SyncError) -> bool {
+    match error {
+        SyncError::Protocol(_) | SyncError::Json(_) | SyncError::Invalid(_) => true,
+        SyncError::Remote(remote) => matches!(remote.kind, RemoteErrorKind::Protocol(_)),
+        _ => false,
+    }
 }
 
