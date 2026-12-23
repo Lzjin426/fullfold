@@ -3850,9 +3850,11 @@ impl Fullfold {
                             add_capture_mapping(&mut mapping, source_url, fallback, &relative);
                         }
                     }
-                    // 凡是落盘并进入 mapping 的图片都有真实宽高：封面图同样必须写入尺寸表，
-                    // 否则阅读器会给它留巨型白边。
-                    if !inline_images.iter().any(|saved| saved.path == relative) {
+                    // 正文引用到的图（含被正文引用的封面）写入尺寸表；仅作列表封面的图
+                    // 已由 item.cover 记录，不重复混进 inline_images。
+                    let keep_inline = !is_cover
+                        || cover_referenced_in_markdown(&article.markdown, image);
+                    if keep_inline && !inline_images.iter().any(|saved| saved.path == relative) {
                         inline_images.push(crate::model::ItemInlineImage {
                             path: relative.clone(),
                             width: display_w,
@@ -4396,9 +4398,14 @@ impl Fullfold {
                                 add_capture_mapping(&mut mapping, source_url, fallback, &relative);
                             }
                         }
-                        // 凡是落盘并进入 mapping 的图片都有真实宽高：封面图同样必须写入尺寸表，
-                        // 否则阅读器会给它留巨型白边。
-                        if !inline_images.iter().any(|saved| saved.path == relative) {
+                        // 正文引用到的图（含被正文引用的封面）写入尺寸表；仅作列表封面的图
+                        // 已由 item.cover 记录，不重复混进 inline_images。
+                        let keep_inline = !is_cover
+                            || cover_referenced_in_markdown(
+                                &article_for_closure.markdown,
+                                image,
+                            );
+                        if keep_inline && !inline_images.iter().any(|saved| saved.path == relative) {
                             inline_images.push(crate::model::ItemInlineImage {
                                 path: relative.clone(),
                                 width: display_w,
@@ -5057,6 +5064,15 @@ fn attach_video_metadata(
             .collect();
     }
     Ok(())
+}
+
+/// 封面图是否被正文 Markdown（主地址或任一降级候选）实际引用。
+fn cover_referenced_in_markdown(markdown: &str, image: &crate::api::CaptureImage) -> bool {
+    markdown_references_image(markdown, &image.url)
+        || image
+            .fallback_urls
+            .iter()
+            .any(|fallback| markdown_references_image(markdown, fallback))
 }
 
 /// 正文是否以真正的 Markdown 图片语法引用了该 URL（原样或规范化后全等）。

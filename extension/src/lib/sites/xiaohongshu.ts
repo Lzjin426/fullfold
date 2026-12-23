@@ -17,6 +17,7 @@ import type { SiteAdapter, SiteCollectedImages, SiteProbeResult } from './types'
 import { attachSiteSnapshot } from './socialSnapshot';
 import { buildXhsSnapshotDocument } from './xhsSnapshot';
 import { upgradeXiaohongshuImageUrl } from '../imageResolve';
+import { cleanXhsUrl } from './xhsUrl';
 
 export { upgradeXiaohongshuImageUrl };
 
@@ -114,10 +115,24 @@ function imageUrlFromStateEntry(raw: unknown): string | null {
   return typeof url === 'string' && url.trim() ? upgradeXiaohongshuImageUrl(url.trim()) : null;
 }
 
+/** 120×120 这类小方图是页面头像/装饰资源，不是笔记正文轮播图。 */
+function isTinyStateImageEntry(raw: unknown): boolean {
+  const image = (raw ?? {}) as Record<string, unknown>;
+  const infoList = Array.isArray(image.infoList) ? image.infoList : [];
+  const dft = infoList.find((candidate) => {
+    const scene = (candidate as Record<string, unknown>).imageScene;
+    return typeof scene === 'string' && scene.toUpperCase() === 'WB_DFT';
+  }) as Record<string, unknown> | undefined;
+  const width = Number(image.width ?? dft?.width ?? 0);
+  const height = Number(image.height ?? dft?.height ?? 0);
+  return width > 0 && height > 0 && width <= 120 && height <= 120;
+}
+
 function imagesFromState(note: Record<string, unknown>): string[] {
   const list = Array.isArray(note.imageList) ? note.imageList : [];
   const out: string[] = [];
   for (const raw of list) {
+    if (isTinyStateImageEntry(raw)) continue;
     const url = imageUrlFromStateEntry(raw);
     if (url) out.push(url);
   }
@@ -394,7 +409,9 @@ function domFallbackNote(doc: Document, pageUrl: string): XhsNote | null {
     const raw = (img as HTMLImageElement).currentSrc || img.getAttribute('src') || '';
     if (!raw || /avatar/i.test(raw)) continue;
     const width = Number(img.getAttribute('width') ?? 0);
+    const height = Number(img.getAttribute('height') ?? 0);
     if (width && width < 120) continue;
+    if (width > 0 && width <= 120 && height > 0 && height <= 120) continue;
     const url = upgradeXiaohongshuImageUrl(raw);
     if (!seen.has(url)) {
       seen.add(url);
@@ -472,16 +489,8 @@ export function parseXhsNote(
   return note;
 }
 
-function cleanSourceUrl(raw: string): string {
-  try {
-    const u = new URL(raw);
-    for (const key of Array.from(u.searchParams.keys())) {
-      if (/^(xsec_source|utm_|share_|appuid|apptime|feature)/i.test(key)) u.searchParams.delete(key);
-    }
-    return u.href;
-  } catch {
-    return raw;
-  }
+export function cleanSourceUrl(raw: string): string {
+  return cleanXhsUrl(raw);
 }
 
 /** 原文单换行保留为 Markdown 硬换行（行尾两个空格）；空行前不附多余空格。 */
@@ -617,14 +626,22 @@ export const xiaohongshuSiteAdapter: SiteAdapter = {
       includeCitation: false,
       includeRelTags: false,
     });
+    // content.md 头部日期必须与 item.published_at / 快照真实发布日期一致，
+    // 不允许页面其它区域的日期或抓取当天兜底覆盖已解析的笔记发布日期。
+    meta.publishedAt = note.publishedAt;
     applyArticleMeta(article, meta, {
       metaPosition: 'prepend',
       includeKeywords: false,
       includeCitation: false,
       includeTags: false,
     });
+    const cleanUrl = cleanSourceUrl(url);
     try {
-      attachSiteSnapshot(article, buildXhsSnapshotDocument(doc, url, note));
+      attachSiteSnapshot(article, buildXhsSnapshotDocument(doc, cleanUrl, note));
+      // 只保留正文/封面所需图片（按笔记轮播原顺序）；快照里的头像/120×120 噪音图不落盘。
+      const allowed = new Set<string>(note.images);
+      if (note.video?.poster) allowed.add(note.video.poster);
+      article.inlineImages = article.inlineImages.filter((imageUrl) => allowed.has(imageUrl));
     } catch (error) {
       // 快照失败只影响「网页快照」视图，纯净阅读与存图照旧。
       const detail = error instanceof Error ? error.message : String(error);

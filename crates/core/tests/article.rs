@@ -1376,3 +1376,75 @@ fn recapture_preview_overwrite_with_backup_reanchor_and_create_new() {
     assert_eq!(repeat.duplicates, 1, "覆盖后二次相同剪藏必须命中 sha256 去重");
     assert_eq!(repeat.accepted, 0);
 }
+
+fn base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let b = [
+            chunk[0],
+            chunk.get(1).copied().unwrap_or(0),
+            chunk.get(2).copied().unwrap_or(0),
+        ];
+        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
+        out.push(TABLE[(n >> 18) as usize & 63] as char);
+        out.push(TABLE[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 { TABLE[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
+/// 封面只作列表封面、正文 Markdown 未引用时，不得再混入 inline_images 尺寸表。
+#[test]
+fn unreferenced_cover_stays_out_of_inline_images() {
+    let tmp = tempfile::tempdir().unwrap();
+    let library = tmp.path().join("library");
+    let backend = Fullfold::open(&library).unwrap();
+    let cover = png(24, 18, [220, 30, 30, 255]);
+    let inline = png(12, 12, [30, 180, 30, 255]);
+    let payload = CapturePayload {
+        video: None,
+        refresh: false,
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: "https://example.com/wechat-like".to_string(),
+            title: "封面不入正文尺寸表".to_string(),
+            site: "example.com".to_string(),
+            ..Default::default()
+        },
+        images: vec![
+            CaptureImage {
+                url: "https://example.com/cover.png".to_string(),
+                role: "cover".to_string(),
+                data_base64: Some(format!("data:image/png;base64,{}", base64(&cover))),
+                ..Default::default()
+            },
+            CaptureImage {
+                url: "https://example.com/inline.png".to_string(),
+                role: "inline".to_string(),
+                data_base64: Some(format!("data:image/png;base64,{}", base64(&inline))),
+                ..Default::default()
+            },
+        ],
+        article: Some(CaptureArticle {
+            markdown: "正文段落\n\n![正文图](https://example.com/inline.png)\n".to_string(),
+            html: "<!doctype html><html><body><p>正文段落</p><img src=\"https://example.com/inline.png\"></body></html>".to_string(),
+            text: "正文段落".to_string(),
+            reading_min: 1,
+            template: None,
+        }),
+        ..Default::default()
+    };
+    let report = backend.save_capture(&payload, &mut |_| {}).expect("文章捕获");
+    assert_eq!(report.accepted, 1, "{report:?}");
+    let item = backend.item(&report.items[0]).unwrap();
+    assert!(item.cover.is_some(), "封面文件仍应正常保存");
+    assert_eq!(item.inline_images.len(), 1, "{:?}", item.inline_images);
+    assert!(
+        item.inline_images[0].path.starts_with("files/inline/"),
+        "未引用的封面不得进入 inline_images：{:?}",
+        item.inline_images
+    );
+}

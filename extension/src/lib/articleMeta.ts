@@ -916,7 +916,11 @@ export function extractArticleMeta(doc: Document, options: ArticleMetaOptions = 
   meta.organizations = mergedOrgs;
   meta.columnName = options.columnName ? collapse(options.columnName).slice(0, 80) || null : null;
   meta.keywords = mergedKeywords;
-  meta.publishedAt = publishableDate(publishedAt) ?? options.publishedAt ?? null;
+  // 适配器已解析出的发布日期优先：DOM 其它区域/脚本里的日期不能覆盖它。
+  meta.publishedAt =
+    (options.publishedAt ? publishableDate(options.publishedAt) ?? options.publishedAt : null) ??
+    publishableDate(publishedAt) ??
+    null;
   meta.submittedAt = submittedAt;
   meta.modifiedAt = modifiedAt;
   meta.citation = extractCitation
