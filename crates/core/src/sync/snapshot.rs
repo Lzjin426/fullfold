@@ -696,14 +696,38 @@ fn apply_shared_library(
             .cloned()
             .unwrap_or_else(|| serde_json::Value::String(String::new())),
     )?;
+    // 共享文档中的未知字段（未来版本字段）并入本地 extra；本机专属字段绝不写入。
+    const KNOWN_SHARED_KEYS: &[&str] = &[
+        "schema_version",
+        "id",
+        "name",
+        "folders",
+        "clip_tags",
+        "gallery_tags",
+        "tag_styles",
+    ];
+    let target_extra: serde_json::Map<String, serde_json::Value> = inner
+        .iter()
+        .filter(|(key, _)| {
+            !KNOWN_SHARED_KEYS.contains(&key.as_str())
+                && key.as_str() != "revision"
+                && key.as_str() != "pending_folder_cleanup"
+        })
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
 
     let txn = crate::library_txn::LibraryTxn::begin(&path)?;
     let mut seen = crate::model::read_library(&path)?;
+    let mut merged_extra = seen.extra.clone();
+    for (key, value) in &target_extra {
+        merged_extra.insert(key.clone(), value.clone());
+    }
     let changed = seen.name != name
         || seen.folders != folders
         || seen.clip_tags != clip_tags
         || seen.gallery_tags != gallery_tags
-        || seen.tag_styles != tag_styles;
+        || seen.tag_styles != tag_styles
+        || seen.extra != merged_extra;
     if !changed {
         return Ok(false);
     }
@@ -713,9 +737,63 @@ fn apply_shared_library(
         next.clip_tags = clip_tags.clone();
         next.gallery_tags = gallery_tags.clone();
         next.tag_styles = tag_styles.clone();
+        next.extra = merged_extra.clone();
         Ok(())
     })?;
     Ok(true)
+}
+
+fn move_path_entry(src: &Path, dst: &Path) -> Result<(), SyncError> {
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    if src.is_dir() {
+        crate::util::move_dir(src, dst)?;
+        return Ok(());
+    }
+    if fs::rename(src, dst).is_err() {
+        fs::copy(src, dst)?;
+        fs::remove_file(src)?;
+    }
+    Ok(())
+}
+
+/// 把已存在的旧条目目录内容并入已存在的目标目录（不覆盖目标已有文件，跳过顶层 item.json）。
+fn merge_dir_into(src: &Path, dst: &Path, skip_root_item_json: bool) -> Result<(), SyncError> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if skip_root_item_json && name == "item.json" {
+            continue;
+        }
+        let from = entry.path();
+        let to = dst.join(&name);
+        let is_dir = entry.file_type()?.is_dir();
+        if is_dir {
+            if !to.exists() {
+                move_path_entry(&from, &to)?;
+            } else if to.is_dir() {
+                merge_dir_into(&from, &to, false)?;
+            }
+            // 目标同名非目录：保留目标，旧目录残留稍后随旧根目录清理。
+        } else if !to.exists() {
+            move_path_entry(&from, &to)?;
+        }
+    }
+    Ok(())
+}
+
+fn remap_live_path(path: &str, remapped: &[(String, String)]) -> String {
+    for (old, new) in remapped {
+        if path == old {
+            return new.clone();
+        }
+        if let Some(rest) = path.strip_prefix(old).and_then(|rest| rest.strip_prefix('/')) {
+            return format!("{new}/{rest}");
+        }
+    }
+    path.to_string()
 }
 
 /// 把目标快照落盘到本地图库。
@@ -724,12 +802,13 @@ fn apply_shared_library(
 ///   不存在但 `local.assets` 中存在的路径删除本地文件；`local.excluded_video_paths`
 ///   与 `target.excluded_video_paths` 内的路径、`.fullfold/` 与未在 `local.assets`
 ///   中的本机文件永不被删除。
-/// - 条目：按稳定 ID 匹配本地目录；用目标共享字段替换并保留本地设备本地字段
-///   （`source_path`、`quiet_doc`、`video_file`、`palette`、`palette_version`、
+/// - 条目：按稳定 ID 匹配本地目录；路径变化时在资产写入之前先迁移旧目录（目标目录
+///   已存在时把旧目录内容并入并清理旧目录），用目标共享字段替换并保留本地设备本地
+///   字段（`source_path`、`quiet_doc`、`video_file`、`palette`、`palette_version`、
 ///   `videos[].file`），原子写回且不触发 touch；本地有而目标没有的条目先核对
 ///   `item.json.id` 匹配再删除整个条目目录。
-/// - 库元数据：与磁盘 `library.json` 共享字段不同时经 `LibraryTxn` 写回，保留
-///   `pending_folder_cleanup`、`revision` 递增规则与未知字段。
+/// - 库元数据：与磁盘 `library.json` 共享字段不同时经 `LibraryTxn` 写回；目标共享
+///   文档中的未知字段并入 `extra`，保留 `pending_folder_cleanup` 与 `revision` 递增规则。
 /// - 幂等：同一 `target` 重复应用不产生额外变化。
 pub fn apply_to_library(
     root: &Path,
@@ -739,6 +818,56 @@ pub fn apply_to_library(
 ) -> Result<ApplyReport, SyncError> {
     fs::create_dir_all(root)?;
     let mut report = ApplyReport::default();
+
+    // ---------------- 条目目录迁移与条目写入（必须先于资产写入） ----------------
+    // 资产写循环会提前创建目标目录；若条目路径变化，必须先把旧目录迁到目标路径并读取
+    // 本地 item.json，否则目标目录先被资产创建会导致 rename 永不执行、设备本地字段丢失
+    // 与旧目录资产误删。
+    let local_dirs: BTreeMap<String, String> = local
+        .items
+        .values()
+        .filter_map(|item| item_dir_rel(item).ok().map(|dir| (item.id.clone(), dir)))
+        .collect();
+    let mut remapped_dirs: Vec<(String, String)> = Vec::new();
+    for (id, target_item) in &target.items {
+        let target_dir_rel = item_dir_rel(target_item)?;
+        let target_dir = root.join(&target_dir_rel);
+        let mut local_value: Option<serde_json::Value> = None;
+        if let Some(local_dir_rel) = local_dirs.get(id) {
+            if local_dir_rel != &target_dir_rel {
+                let old_dir = root.join(local_dir_rel);
+                if old_dir.is_dir() {
+                    local_value = read_json_file(&old_dir.join("item.json"));
+                    if !target_dir.exists() {
+                        move_path_entry(&old_dir, &target_dir)?;
+                    } else {
+                        merge_dir_into(&old_dir, &target_dir, true)?;
+                        fs::remove_dir_all(&old_dir)?;
+                        if let Some(parent) = old_dir.parent() {
+                            prune_empty_parents(root, parent.to_path_buf());
+                        }
+                    }
+                    remapped_dirs.push((local_dir_rel.clone(), target_dir_rel.clone()));
+                } else if target_dir.is_dir() {
+                    local_value = read_json_file(&target_dir.join("item.json"));
+                }
+            } else if target_dir.is_dir() {
+                local_value = read_json_file(&target_dir.join("item.json"));
+            }
+        } else if target_dir.is_dir() {
+            local_value = read_json_file(&target_dir.join("item.json"));
+        }
+        let mut merged = target_item.json.clone();
+        preserve_device_local_fields(&mut merged, local_value.as_ref());
+        let bytes = serde_json::to_vec(&merged)?;
+        let item_path = target_dir.join("item.json");
+        let existing = fs::read(&item_path).ok();
+        if existing.as_deref() != Some(bytes.as_slice()) {
+            fs::create_dir_all(&target_dir)?;
+            atomic_write(&item_path, &bytes)?;
+            report.written_items += 1;
+        }
+    }
 
     // ---------------- 资产写入 ----------------
     for (path, entry) in &target.assets {
@@ -770,65 +899,28 @@ pub fn apply_to_library(
 
     // ---------------- 资产删除 ----------------
     for path in local.assets.keys() {
-        if target.assets.contains_key(path) {
+        let live_path = remap_live_path(path, &remapped_dirs);
+        if target.assets.contains_key(path) || target.assets.contains_key(&live_path) {
             continue;
         }
         if local.excluded_video_paths.contains(path)
             || target.excluded_video_paths.contains(path)
+            || local.excluded_video_paths.contains(&live_path)
+            || target.excluded_video_paths.contains(&live_path)
         {
             continue;
         }
-        if is_excluded_path(path) {
+        if is_excluded_path(path) || is_excluded_path(&live_path) {
             continue;
         }
-        validate_rel_for_fs(path)?;
-        let dest = root.join(path);
+        validate_rel_for_fs(&live_path)?;
+        let dest = root.join(&live_path);
         if dest.is_file() {
             fs::remove_file(&dest)?;
             report.deleted_assets += 1;
             if let Some(parent) = dest.parent() {
                 prune_empty_parents(root, parent.to_path_buf());
             }
-        }
-    }
-
-    // ---------------- 条目写入 ----------------
-    let local_dirs: BTreeMap<String, String> = local
-        .items
-        .values()
-        .filter_map(|item| item_dir_rel(item).ok().map(|dir| (item.id.clone(), dir)))
-        .collect();
-    for (id, target_item) in &target.items {
-        let target_dir_rel = item_dir_rel(target_item)?;
-        let target_dir = root.join(&target_dir_rel);
-        let mut local_value: Option<serde_json::Value> = None;
-        if let Some(local_dir_rel) = local_dirs.get(id) {
-            if local_dir_rel != &target_dir_rel {
-                let old_dir = root.join(local_dir_rel);
-                if old_dir.is_dir() && !target_dir.exists() {
-                    if let Some(parent) = target_dir.parent() {
-                        fs::create_dir_all(parent)?;
-                    }
-                    if fs::rename(&old_dir, &target_dir).is_err() {
-                        return Err(SyncError::Io(format!(
-                            "条目目录迁移失败：{local_dir_rel} → {target_dir_rel}"
-                        )));
-                    }
-                }
-            }
-        }
-        if let Some(value) = read_json_file(&target_dir.join("item.json")) {
-            local_value = Some(value);
-        }
-        let mut merged = target_item.json.clone();
-        preserve_device_local_fields(&mut merged, local_value.as_ref());
-        let bytes = serde_json::to_vec(&merged)?;
-        let item_path = target_dir.join("item.json");
-        let existing = fs::read(&item_path).ok();
-        if existing.as_deref() != Some(bytes.as_slice()) {
-            fs::create_dir_all(&target_dir)?;
-            atomic_write(&item_path, &bytes)?;
-            report.written_items += 1;
         }
     }
 

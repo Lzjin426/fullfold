@@ -1283,3 +1283,241 @@ fn state_device_backup_live_outside_library_and_are_idempotent() {
     assert_eq!(backups.len(), 1);
     assert_eq!(all_relative_paths(&library_root), before);
 }
+
+// ---------------------------------------------------------------- 7. 盲审阻断回归
+
+fn run_apply_migration_case(preexisting_target_dir: bool) {
+    let tmp = tempfile::tempdir().unwrap();
+    let base_root = tmp.path().join("base");
+    let id;
+    {
+        let backend = Fullfold::open(&base_root).unwrap();
+        id = import_png(&backend, "move.png", [12, 34, 56, 255]);
+        drop(backend);
+        let dir = item_dir(&base_root, &id);
+        fs::write(dir.join("files/keep.txt"), b"keep-local").unwrap();
+    }
+    let local_root = tmp.path().join("local");
+    let remote_root = tmp.path().join("remote");
+    copy_dir_all(&base_root, &local_root);
+    copy_dir_all(&base_root, &remote_root);
+
+    // 本机侧：设备本地字段与本地视频引用。
+    {
+        let backend = Fullfold::open(&local_root).unwrap();
+        backend
+            .patch(
+                &id,
+                &Patch {
+                    source_path: Some("/Users/alice/local/move.png".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        drop(backend);
+    }
+    add_video_refs(&local_root, &id, "files/videos/v0.mp4");
+    {
+        let path = item_dir(&local_root, &id).join("item.json");
+        let mut value = read_json(&path).unwrap();
+        let object = value.as_object_mut().unwrap();
+        object.insert("palette".into(), serde_json::json!(["#ff0000"]));
+        object.insert("palette_version".into(), serde_json::json!(3));
+        object.insert(
+            "quiet_doc".into(),
+            serde_json::json!({"library": "doc", "path": "move.md"}),
+        );
+        write_json(&path, &value);
+    }
+    let old_dir_rel = rel_item_dir(&local_root, &id);
+    let local_snap = snapshot(&local_root, false, Vec::new());
+
+    // 远端侧：条目目录移到另一路径 B，改标题并新增资产。
+    let new_dir_rel = format!("2024/2024-01/{id}");
+    let remote_old = item_dir(&remote_root, &id);
+    let remote_new = remote_root.join(&new_dir_rel);
+    fs::create_dir_all(remote_new.parent().unwrap()).unwrap();
+    fs::rename(&remote_old, &remote_new).unwrap();
+    {
+        let path = remote_new.join("item.json");
+        let mut value = read_json(&path).unwrap();
+        let object = value.as_object_mut().unwrap();
+        object.insert("title".into(), serde_json::json!("迁移后标题"));
+        object.insert("updated_at".into(), serde_json::json!("2026-06-01T00:00:00.000Z"));
+        object.insert("rev".into(), serde_json::json!(5));
+        write_json(&path, &value);
+    }
+    fs::write(remote_new.join("files/added.txt"), b"added-remote").unwrap();
+    add_video_refs(&remote_root, &id, "files/videos/v0.mp4");
+    let target = snapshot(&remote_root, false, Vec::new());
+    assert_ne!(old_dir_rel, new_dir_rel);
+    assert_eq!(
+        local_snap.items[&id].path,
+        format!("{old_dir_rel}/item.json")
+    );
+    assert_eq!(target.items[&id].path, format!("{new_dir_rel}/item.json"));
+
+    let precreated_marker = local_root.join(&new_dir_rel).join("files/pre.txt");
+    if preexisting_target_dir {
+        // 模拟目标目录已被之前的中断落盘提前创建（只含一个目标外文件）。
+        fs::create_dir_all(precreated_marker.parent().unwrap()).unwrap();
+        fs::write(&precreated_marker, b"pre-existing").unwrap();
+    }
+
+    let mut fetch = |entry: &TreeEntry, dest: &Path| -> Result<(), SyncError> {
+        let source = remote_root.join(&entry.path);
+        fs::copy(&source, dest)?;
+        Ok(())
+    };
+    let report = apply_to_library(&local_root, &target, &local_snap, &mut fetch).unwrap();
+    assert_eq!(report.written_items, 1, "条目应写到目标路径");
+    assert_eq!(report.removed_items, 0);
+    assert_eq!(report.deleted_assets, 0, "迁移后的本地资产不得被误删");
+    assert_eq!(report.written_assets, 1, "只应新增 added.txt");
+
+    // 旧目录清理、无双目录。
+    assert!(!local_root.join(&old_dir_rel).exists(), "旧目录必须清理");
+    let mut dirs = Vec::new();
+    find_item_dirs(&local_root, &mut dirs);
+    let matching: Vec<_> = dirs
+        .iter()
+        .filter(|dir| {
+            read_json(&dir.join("item.json"))
+                .map(|v| v["id"] == serde_json::json!(id))
+                .unwrap_or(false)
+        })
+        .collect();
+    assert_eq!(matching.len(), 1, "不得出现同 id 双目录");
+
+    // 资产齐全。
+    let new_dir = local_root.join(&new_dir_rel);
+    for rel in [
+        "item.json",
+        "files/original.png",
+        "files/keep.txt",
+        "files/videos/v1.jpg",
+        "files/videos/v0.mp4",
+        "files/added.txt",
+    ] {
+        assert!(new_dir.join(rel).is_file(), "目标目录缺少 {rel}");
+    }
+    assert_eq!(
+        fs::read(new_dir.join("files/added.txt")).unwrap(),
+        b"added-remote"
+    );
+    if preexisting_target_dir {
+        assert!(precreated_marker.is_file(), "目标目录既有文件应保留");
+    }
+
+    // 设备本地字段全部保留，共享字段取合并结果。
+    let applied = read_json(&new_dir.join("item.json")).unwrap();
+    assert_eq!(applied["title"], "迁移后标题");
+    assert_eq!(applied["source_path"], "/Users/alice/local/move.png");
+    assert_eq!(applied["quiet_doc"]["path"], "move.md");
+    assert_eq!(applied["palette"], serde_json::json!(["#ff0000"]));
+    assert_eq!(applied["palette_version"], 3);
+    assert_eq!(applied["video_file"], "files/videos/v0.mp4");
+    assert_eq!(applied["videos"][0]["file"], "files/videos/v0.mp4");
+    assert_eq!(applied["updated_at"], target.items[&id].json["updated_at"]);
+    assert_eq!(applied["rev"], 5);
+
+    // 重复 apply 幂等（与旧 local 快照一起重放）。
+    let mut fetch_again = |entry: &TreeEntry, _dest: &Path| -> Result<(), SyncError> {
+        panic!("重复应用不应再下载 {}", entry.path);
+    };
+    let second = apply_to_library(&local_root, &target, &local_snap, &mut fetch_again).unwrap();
+    assert_eq!(second, ApplyReport::default());
+    let applied_again = read_json(&new_dir.join("item.json")).unwrap();
+    assert_eq!(applied_again, applied);
+}
+
+#[test]
+fn apply_migrates_item_directory_before_assets_and_preserves_local_fields() {
+    run_apply_migration_case(false);
+    run_apply_migration_case(true);
+}
+
+#[test]
+fn apply_writes_shared_library_unknown_extra_and_keeps_snapshots_idempotent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base_root = tmp.path().join("base");
+    {
+        let backend = Fullfold::open(&base_root).unwrap();
+        let _ = import_png(&backend, "extra.png", [8, 9, 10, 255]);
+        let _ = backend.create_folder("工作", None).unwrap();
+    }
+    let base_snap = snapshot(&base_root, false, Vec::new());
+    let local_root = tmp.path().join("local");
+    let remote_root = tmp.path().join("remote");
+    copy_dir_all(&base_root, &local_root);
+    copy_dir_all(&base_root, &remote_root);
+
+    edit_library(&local_root, |lib| {
+        let object = lib.as_object_mut().unwrap();
+        object.insert("local_only".into(), serde_json::json!("keep-local"));
+        object.insert(
+            "pending_folder_cleanup".into(),
+            serde_json::json!({"fld_x": {"folders": ["fld_x"], "items": []}}),
+        );
+    });
+    edit_library(&remote_root, |lib| {
+        lib.as_object_mut().unwrap().insert(
+            "group_tags".into(),
+            serde_json::json!(["g1", "g2"]),
+        );
+    });
+    let local_snap = snapshot(&local_root, false, Vec::new());
+    let remote_snap = snapshot(&remote_root, false, Vec::new());
+    let ctx = MergeContext::new(1_800_000_000_000, "dev_local", "dev_remote", vec![]);
+    let merged =
+        merge_snapshots(Some(&base_snap), &local_snap, &remote_snap, &ctx).unwrap();
+    assert_eq!(
+        merged.snapshot.library.json["library"]["group_tags"],
+        serde_json::json!(["g1", "g2"])
+    );
+    assert_eq!(
+        merged.snapshot.library.json["library"]["local_only"],
+        serde_json::json!("keep-local")
+    );
+
+    // 应用前本地库没有远端未知字段。
+    let before = read_json(&local_root.join(".fullfold/library.json")).unwrap();
+    assert!(before.get("group_tags").is_none());
+
+    let mut fetch = |entry: &TreeEntry, _dest: &Path| -> Result<(), SyncError> {
+        panic!("不应下载资产 {}", entry.path);
+    };
+    let report =
+        apply_to_library(&local_root, &merged.snapshot, &local_snap, &mut fetch).unwrap();
+    assert!(report.library_updated);
+    assert_eq!(report.written_assets, 0);
+    assert_eq!(report.deleted_assets, 0);
+
+    let after = read_json(&local_root.join(".fullfold/library.json")).unwrap();
+    assert_eq!(after["group_tags"], serde_json::json!(["g1", "g2"]));
+    assert_eq!(after["local_only"], serde_json::json!("keep-local"));
+    assert!(
+        after.get("pending_folder_cleanup").is_some(),
+        "本机专属字段必须保留"
+    );
+    assert!(after["revision"].as_u64().unwrap() > 0);
+
+    // 重新快照：未知字段仍在，共享库文档字节与目标完全一致。
+    let after_first = snapshot(&local_root, false, Vec::new());
+    assert_eq!(
+        after_first.library.json["library"]["group_tags"],
+        serde_json::json!(["g1", "g2"])
+    );
+    assert_eq!(after_first.library.bytes, merged.snapshot.library.bytes);
+
+    // 第二次 apply 幂等，两次快照字节一致。
+    let mut fetch_again = |entry: &TreeEntry, _dest: &Path| -> Result<(), SyncError> {
+        panic!("重复应用不应下载资产 {}", entry.path);
+    };
+    let second =
+        apply_to_library(&local_root, &merged.snapshot, &local_snap, &mut fetch_again).unwrap();
+    assert_eq!(second, ApplyReport::default());
+    let after_second = snapshot(&local_root, false, Vec::new());
+    assert_eq!(after_second.library.bytes, after_first.library.bytes);
+    assert_eq!(after_second.tree_sha, after_first.tree_sha);
+}
