@@ -1413,7 +1413,9 @@ fn macos_native_frame_and_mask_conversion_keep_top_bar_and_bottom_edge_flush() {
     assert_eq!(parent_frame_origin_y(100.0, 50.0, 800.0, true), 100.0);
     assert_eq!(parent_frame_origin_y(100.0, 50.0, 800.0, false), 650.0);
 
-    // mask 子层换算必须跟随承载视图 NSView 的 isFlipped，不能再假定 bottom-origin。
+    // 纯几何两分支：true 保持顶部原点（y 原样），false 按 bottom-up 翻转。
+    // 注意 macOS 真窗实测：mask 子层始终按 bottom-up 解释（宿主视图 isFlipped 与
+    // layer.isGeometryFlipped 即使为 true 也一样），所以 macos.rs 固定传 false。
     assert_eq!(
         layer_mask_piece_frame((0, 0, 1360, 765), 2.0, 382.5, true),
         (0.0, 0.0, 680.0, 382.5)
@@ -1424,7 +1426,7 @@ fn macos_native_frame_and_mask_conversion_keep_top_bar_and_bottom_edge_flush() {
     assert_eq!(
         layer_mask_piece_frame((0, 80, 1360, 685), 2.0, 382.5, false),
         (0.0, 0.0, 680.0, 342.5),
-        "未翻转 layer 的可见带应贴底而非贴顶"
+        "bottom-up 翻转后顶部裁剪带落到底部"
     );
     assert_eq!(
         layer_mask_piece_frame((0, 0, 1360, 400), 2.0, 382.5, true),
@@ -1433,6 +1435,12 @@ fn macos_native_frame_and_mask_conversion_keep_top_bar_and_bottom_edge_flush() {
     assert_eq!(
         layer_mask_piece_frame((0, 0, 1360, 400), 2.0, 382.5, false),
         (0.0, 182.5, 680.0, 200.0)
+    );
+    // 真窗菜单挖洞：物理 (403,0,496,380) 在 scale=2、宿主高 382.5 时按 bottom-up
+    // 落到 y=192.5（而非 y=0），即窗口顶部菜单区域，不再镜像到底部。
+    assert_eq!(
+        layer_mask_piece_frame((403, 0, 496, 380), 2.0, 382.5, false),
+        (201.5, 192.5, 248.0, 190.0)
     );
 
     // 正文上滚越过顶栏：裁剪交集顶边 = 滚动视口顶栏下沿 52，绝不把 mask 伸进顶部栏。
@@ -1468,12 +1476,13 @@ fn macos_native_frame_and_mask_conversion_keep_top_bar_and_bottom_edge_flush() {
     .expect("部分可见必须下发裁剪");
     assert_eq!(local, vec![(0, 240, 1320, 525)]);
     let host_h = physical.3 as f64 / 2.0;
+    // 两分支纯几何：true 贴近顶部（旧假设），false 贴近底部（macOS 实际路径）。
     let flipped = layer_mask_piece_frame(local[0], 2.0, host_h, true);
     assert_eq!(flipped, (0.0, 120.0, 660.0, 262.5));
     assert_eq!(
         flipped.1 + flipped.3,
         host_h,
-        "mask 底边必须与控制条顶边/舞台底边严格重合，无底部漏条"
+        "true 分支底边与 frame 底边重合"
     );
     let unflipped = layer_mask_piece_frame(local[0], 2.0, host_h, false);
     assert_eq!(unflipped, (0.0, 0.0, 660.0, 262.5));

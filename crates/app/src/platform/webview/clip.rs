@@ -120,8 +120,9 @@ pub fn parent_frame_origin_y(
 }
 
 /// 物理裁剪矩形（相对 WebView 左上角、物理像素）换算为 CALayer mask 子层 frame（点）。
-/// `layer_flipped` 由调用方传入承载视图 NSView 的 `isFlipped`（不是 `CALayer.isGeometryFlipped`）：
-/// 翻转视图的子层沿用左上原点，否则换算成左下原点。
+/// 真窗实测 macOS mask 子层按 bottom-up 解释（即使承载视图 `isFlipped` 与
+/// `layer.isGeometryFlipped` 均为 true），故 macOS 调用方固定传 `false`，
+/// 用 `y = layer_height - y - h` 显式翻转；参数保留供纯几何回归覆盖两条分支。
 #[doc(hidden)]
 pub fn layer_mask_piece_frame(
     rect: (i32, i32, u32, u32),

@@ -1053,8 +1053,9 @@ fn macos_webview_clip_visibility_and_overlay_occlusion_wiring_stays_single_sourc
     assert!(layout.contains("anno_overlay: self.annotation_drawer_visible()"));
     assert!(panel.contains("clipboard_prompt_exclude_rect"));
     assert!(clip.contains("clipboard_prompt_exclude_rect"));
-    // macOS 原生层：视觉裁剪落在自建命中宿主层、按父视图 isFlipped 换算，
-    // 隐藏时同时收起宿主与 WKWebView，并把子层裁在 frame 内避免底部漏条。
+    // macOS 原生层：视觉裁剪落在自建命中宿主层，setGeometryFlipped 沿用视图 isFlipped，
+    // 但 mask 子层 frame 实测按 bottom-up 解释，故固定走 layer_mask_piece_frame(..., false)
+    // 翻转 y；隐藏时同时收起宿主与 WKWebView，并把子层裁在 frame 内避免底部漏条。
     for marker in [
         "setMasksToBounds: YES",
         "setGeometryFlipped:",
@@ -1066,6 +1067,10 @@ fn macos_webview_clip_visibility_and_overlay_occlusion_wiring_stays_single_sourc
     ] {
         assert!(macos.contains(marker), "macOS 裁剪/隐藏实现缺少：{marker}");
     }
+    assert!(
+        macos.contains("bounds.size.height,\n                        false,"),
+        "macOS mask 子层 frame 必须固定传 false 按 bottom-up 翻转 y"
+    );
     assert!(!macos.contains("isGeometryFlipped];"), "不得用 CALayer.isGeometryFlipped 决定 mask 方向");
     assert!(!macos.contains("geometryFlipped];"), "不得调用不存在的 geometryFlipped getter");
 }

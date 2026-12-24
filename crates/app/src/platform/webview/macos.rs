@@ -554,8 +554,10 @@ fn set_webview_clip(
         // 无论是否还有 mask，宿主层都必须把子层裁在自身 frame 内，防止边缘泄漏。
         let _: () = msg_send![ptr, setMasksToBounds: YES];
         let bounds: CgRect = msg_send![ptr, bounds];
-        // mask 子层坐标方向跟随父 NSView 的 `isFlipped`，不能用 `CALayer.isGeometryFlipped`：
-        // AppKit 宿主视图翻转后该属性仍为 NO，而子层实际按左上原点布局。
+        // 真窗实测（macOS）：等价翻转视图的 isFlipped 与 layer.isGeometryFlipped 均为 true，
+        // 但 mask.geometryFlipped=YES 下 piece.y=0 仍落到底部——mask 子层按 bottom-up 解释。
+        // 保留现有 setGeometryFlipped 调用；子层 frame 固定走 layer_mask_piece_frame(..., false)，
+        // 用 y = layer_height - local_y - h 显式把「相对 WebView 顶部」的物理矩形翻成 bottom-up。
         let anchor = if host.is_null() { wk_ptr } else { host };
         let view_flipped: BOOL = msg_send![anchor, isFlipped];
         (ptr, bounds, view_flipped == YES)
@@ -575,11 +577,14 @@ fn set_webview_clip(
                     if piece.is_null() {
                         continue;
                     }
+                    // 实测 AppKit mask 子层按 bottom-up 解释（即使宿主层 isGeometryFlipped /
+                    // 视图 isFlipped 为 true），统一传 false 把「相对 WebView 顶部」的物理矩形
+                    // 换算成 bottom-up 子层 frame。
                     let (x, y, w, h) = super::clip::layer_mask_piece_frame(
                         rect,
                         scale as f32,
                         bounds.size.height,
-                        flipped,
+                        false,
                     );
                     let frame = CgRect {
                         origin: CgPoint { x, y },
