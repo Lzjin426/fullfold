@@ -1,19 +1,19 @@
 # Android v1 暂停交接（PAUSE-HANDOFF）
 
-暂停时间：2026-12-24 14:04 +0800（Fullstop 指示：立即暂停安卓开发，电脑要用，等方案侧通知再恢复）。
+暂停时间：2026-12-24 14:04 +0800（产品负责人指示：立即暂停安卓开发，电脑要用，等方案侧通知再恢复）。
 
 ## 当前分支与提交
-- 主工作树：`C:/Users/Full stop/orca/workspaces/fullfold/android-v1`，分支 `feat/android-v1`（基于 `origin/main` = `2b17ef85`）。
+- 主工作树：`C:/Users/alice/orca/workspaces/fullfold/android-v1`，分支 `feat/android-v1`（基于 `origin/main` = `2b17ef85`）。
 - 最近提交：
   - `8d0d35c3` `wip(android): pause batch 2 v3 IA and read-only contract refactor`（本地，未 push，**未编译验证**）
   - `8c14b81e` `feat(android): scaffold read-only Compose shell with demo library`（13:43:43 已 push 至 `origin/feat/android-v1`）
-- 旁路 worktree（保留勿删）：`C:/Users/Full stop/orca/workspaces/fullfold/android-ffi-spike`，分支 `feat/android-ffi-spike`（基于 `origin/feat/v0110-cloud-sync` = `98a21bef`），最近提交 `547e0093`（本地，未 push）。未改动 `v0110-cloud-sync` worktree 与 main。
-- 两 worktree 工作区均干净，无未提交/未跟踪半成品；截图与日志等证据均在仓库外 `C:/Users/Full stop/AppData/Roaming/orca/chat-scratch/a9df5197069c61a5f25315d0bb9c2c0c/android-evidence/`。
+- 旁路 worktree（保留勿删）：`C:/Users/alice/orca/workspaces/fullfold/android-ffi-spike`，分支 `feat/android-ffi-spike`（基于 `origin/feat/v0110-cloud-sync` = `98a21bef`），最近提交 `547e0093`（本地，未 push）。未改动 `v0110-cloud-sync` worktree 与 main。
+- 两 worktree 工作区均干净，无未提交/未跟踪半成品；截图与日志等证据均在仓库外 `C:/Users/alice/AppData/Roaming/orca/chat-scratch/a9df5197069c61a5f25315d0bb9c2c0c/android-evidence/`。
 
 ## 已完成并验证
 1. 开发环境（证据 `android-evidence/env/`）：
-   - Android Studio 2026.2.3.7 解压至 `C:\Users\Full stop\AppData\Local\Programs\AndroidStudio`（内置 JBR OpenJDK 25.0.4.1，已设用户级 `JAVA_HOME`/`ANDROID_HOME`）。
-   - SDK：`C:\Users\Full stop\AppData\Local\Android\Sdk`；platform-tools 37.0.3、emulator 37.3.10.0、platforms 35/36.1/37.2、build-tools 37.0.0/36.1.0、system-images `android-35;google_apis;x86_64` rev9。
+   - Android Studio 2026.2.3.7 解压至 `C:\Users\alice\AppData\Local\Programs\AndroidStudio`（内置 JBR OpenJDK 25.0.4.1，已设用户级 `JAVA_HOME`/`ANDROID_HOME`）。
+   - SDK：`C:\Users\alice\AppData\Local\Android\Sdk`；platform-tools 37.0.3、emulator 37.3.10.0、platforms 35/36.1/37.2、build-tools 37.0.0/36.1.0、system-images `android-35;google_apis;x86_64` rev9。
    - WHPX(10.0.22631) 实测可用；AVD：`ff_phone`（pixel_7 1080×2400@420，2048M）、`ff_tablet`（pixel_tablet 2560×1600@320，3072M），数据盘各 4096M；headless 参数 `-no-snapshot -gpu swiftshader_indirect -no-boot-anim -no-window`；已验证双 AVD 同时在线与真实桌面截图（phone 1.37MB / tablet 2.88MB / tablet-portrait 3.03MB）。
    - 已知环境坑：API 36/36.1/37.2 的 google_apis 镜像触发上游 `ReadColorBufferDma` 断言，SurfaceFlinger 循环崩溃、screencap 失效；已删除这三套镜像，仅保留 API 35 稳定镜像。`extras;google;Android_Emulator_Hypervisor_Driver` 已从官方源下架（WHPX 可用，不阻塞）。
 2. M0 脚手架（`8c14b81e`，76 文件仅 `android/`）：Kotlin + Compose 只读壳，包名 `com.lzjin.fullfold`，版本 0.1.0，minSdk 29 / compileSdk 37.2 / targetSdk 37；AGP 9.5.3、Gradle 9.6.0、Kotlin 2.2.20、Compose BOM 2026.12.00。浅深主题 token（浅 #FFFFFF/#F4F4F6/#2F7CF6；深 #141416/#1C1C1E/#409CFF；圆角 20/12/10/9/8）、`LibraryRepository`/`DemoLibraryRepository`、演示库 28 图库项（4 文件夹/3 视频/8 收藏）+ 5 篇合成剪藏（8 处只读批注）+ 32 个展示素材；页面：图库/看图（缩放/切图/只读信息）/剪藏/阅读器（只读高亮批注）/搜索/设置 + 手机四项底栏 + 平板 240dp 侧栏。
@@ -37,6 +37,6 @@
 ## 恢复时第一步
 1. 等方案侧明确通知再开工，不自动继续。
 2. 启动双 AVD（API 35 镜像）：
-   `JAVA_HOME=C:/Users/Full stop/AppData/Local/Programs/AndroidStudio/jbr ANDROID_HOME=C:/Users/Full stop/AppData/Local/Android/Sdk ANDROID_AVD_HOME=C:/Users/Full stop/.android/avd "$ANDROID_HOME/emulator/emulator.exe" -avd ff_phone -port 5554 -no-snapshot -gpu swiftshader_indirect -no-boot-anim -no-window &`（平板 `-avd ff_tablet -port 5556`）。
+   `JAVA_HOME=C:/Users/alice/AppData/Local/Programs/AndroidStudio/jbr ANDROID_HOME=C:/Users/alice/AppData/Local/Android/Sdk ANDROID_AVD_HOME=C:/Users/alice/.android/avd "$ANDROID_HOME/emulator/emulator.exe" -avd ff_phone -port 5554 -no-snapshot -gpu swiftshader_indirect -no-boot-anim -no-window &`（平板 `-avd ff_tablet -port 5556`）。
 3. 在 `android-v1` 先编译验证 `8d0d35c3`：`JAVA_HOME=... ./gradlew.bat testDebugUnitTest assembleDebug --no-daemon`（修复后补 `TECH_PLAN.md`/`README.md`），再派 medium 档 worker 双 AVD 实拍对照 v3；验证通过后按规则 push `feat/android-v1`（不 push main，合入等方案侧确认）。
 4. 同步续作 `android-ffi-spike` 的 arm64/体积与取消/超时验证，并回写 `TECH_PLAN.md`。

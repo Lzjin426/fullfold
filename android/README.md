@@ -24,15 +24,15 @@ Fullfold 的 Android 只读首版：Kotlin + Jetpack Compose，一个模块同�
 
 | 项 | 取值 |
 |---|---|
-| Android Studio | `C:/Users/Full stop/AppData/Local/Programs/AndroidStudio`（2026.2.3.7） |
-| JDK (`JAVA_HOME`) | `C:/Users/Full stop/AppData/Local/Programs/AndroidStudio/jbr`（内置 JBR OpenJDK 25.0.4.1） |
-| Android SDK (`ANDROID_HOME`) | `C:/Users/Full stop/AppData/Local/Android/Sdk` |
-| adb | `C:/Users/Full stop/AppData/Local/Android/Sdk/platform-tools/adb.exe` |
-| emulator | `C:/Users/Full stop/AppData/Local/Android/Sdk/emulator/emulator.exe` |
+| Android Studio | `C:/Users/alice/AppData/Local/Programs/AndroidStudio`（2026.2.3.7） |
+| JDK (`JAVA_HOME`) | `C:/Users/alice/AppData/Local/Programs/AndroidStudio/jbr`（内置 JBR OpenJDK 25.0.4.1） |
+| Android SDK (`ANDROID_HOME`) | `C:/Users/alice/AppData/Local/Android/Sdk` |
+| adb | `C:/Users/alice/AppData/Local/Android/Sdk/platform-tools/adb.exe` |
+| emulator | `C:/Users/alice/AppData/Local/Android/Sdk/emulator/emulator.exe` |
 | Gradle | Wrapper 9.6.0（`android/gradlew.bat`，勿改 `Cargo.lock` 或手升版本） |
 | AGP / Kotlin / Compose BOM | 9.5.3 / 2.2.20 / 2026.12.00 |
 | 应用 | 包名 `com.lzjin.fullfold`，`versionName 0.1.0`，`versionCode 1`，`minSdk 29`，`compileSdk 37.2`（minor 2），`targetSdk 37`，build-tools `37.0.0` |
-| AVD 配置目录 | `C:/Users/Full stop/.android/avd` |
+| AVD 配置目录 | `C:/Users/alice/.android/avd` |
 
 `local.properties`（`sdk.dir=...`）已 gitignore，不入库；`build/`、`.gradle/`、`*.apk` 同样不入库。
 
@@ -42,8 +42,8 @@ Fullfold 的 Android 只读首版：Kotlin + Jetpack Compose，一个模块同�
 
 ```bash
 cd android
-JAVA_HOME="C:/Users/Full stop/AppData/Local/Programs/AndroidStudio/jbr" \
-ANDROID_HOME="C:/Users/Full stop/AppData/Local/Android/Sdk" \
+JAVA_HOME="C:/Users/alice/AppData/Local/Programs/AndroidStudio/jbr" \
+ANDROID_HOME="C:/Users/alice/AppData/Local/Android/Sdk" \
 ./gradlew.bat testDebugUnitTest assembleDebug assembleRelease --no-daemon
 ```
 
@@ -65,9 +65,9 @@ ANDROID_HOME="C:/Users/Full stop/AppData/Local/Android/Sdk" \
 启动参数（无窗口 headless；需要肉眼交互时去掉 `-no-window`）：
 
 ```bash
-JAVA_HOME="C:/Users/Full stop/AppData/Local/Programs/AndroidStudio/jbr" \
-ANDROID_HOME="C:/Users/Full stop/AppData/Local/Android/Sdk" \
-ANDROID_AVD_HOME="C:/Users/Full stop/.android/avd" \
+JAVA_HOME="C:/Users/alice/AppData/Local/Programs/AndroidStudio/jbr" \
+ANDROID_HOME="C:/Users/alice/AppData/Local/Android/Sdk" \
+ANDROID_AVD_HOME="C:/Users/alice/.android/avd" \
 "$ANDROID_HOME/emulator/emulator.exe" -avd ff_phone -port 5554 \
   -no-snapshot -gpu swiftshader_indirect -no-boot-anim -no-window &
 
@@ -79,7 +79,7 @@ ANDROID_AVD_HOME="C:/Users/Full stop/.android/avd" \
 安装与启动：
 
 ```bash
-ADB="C:/Users/Full stop/AppData/Local/Android/Sdk/platform-tools/adb.exe"
+ADB="C:/Users/alice/AppData/Local/Android/Sdk/platform-tools/adb.exe"
 "$ADB" -s emulator-5554 install -r --no-streaming app/build/outputs/apk/debug/app-debug.apk
 "$ADB" -s emulator-5554 shell am start -W -n com.lzjin.fullfold/.MainActivity
 "$ADB" -s emulator-5554 exec-out screencap -p > phone.png

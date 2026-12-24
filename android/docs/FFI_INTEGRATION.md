@@ -38,8 +38,8 @@ FFI 连接本机测试服务需要 `android.permission.INTERNET`（普通权限�
 
 ```bash
 cd "<spike-worktree>"   # feat/android-ffi-spike
-ANDROID_HOME="C:/Users/Full stop/AppData/Local/Android/Sdk" \
-ANDROID_NDK_HOME="C:/Users/Full stop/AppData/Local/Android/Sdk/ndk/29.0.14206865" \
+ANDROID_HOME="C:/Users/alice/AppData/Local/Android/Sdk" \
+ANDROID_NDK_HOME="C:/Users/alice/AppData/Local/Android/Sdk/ndk/29.0.14206865" \
 bash android/scripts/build_rust.sh all
 ```
 

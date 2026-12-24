@@ -15,8 +15,8 @@
 
 ```bash
 cd android
-JAVA_HOME="C:/Users/Full stop/AppData/Local/Programs/AndroidStudio/jbr" \
-ANDROID_HOME="C:/Users/Full stop/AppData/Local/Android/Sdk" \
+JAVA_HOME="C:/Users/alice/AppData/Local/Programs/AndroidStudio/jbr" \
+ANDROID_HOME="C:/Users/alice/AppData/Local/Android/Sdk" \
 ./gradlew.bat testDebugUnitTest assembleDebug assembleRelease --no-daemon
 
 # 依赖树（release 运行时）

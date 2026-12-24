@@ -15,7 +15,7 @@
 | 依赖树体积瓶颈 | **已验证（拆解与符号级估算）**；对照构建**待验证** | `cargo tree` 显示 `fullfold-core` 带入 rusqlite/image/resvg/usvg 等，但 LTO + `--gc-sections` 后 **SQLite/image/resvg 实际 0 符号**（stripped `.so` 原始字节命中 0）；真实瓶颈是 **TLS 栈（rustls+ring+webpki）**，占 `.so` 符号字节 **42.8%（x86_64）/ 39.5%（arm64-v8a）**；主 app release 中 **assets 占 50.5%**（其中随包合成演示图 2,819,032 B，占 50.4%），**dex 占 41.0%**（单 dex 2.30 MB） | `FFI_SPIKE.md` §8.2；`M2_SIZE_BASELINE.md` §3–§5；`android-evidence/m2-batch4-spike/INDEX.md` §3；`android-evidence/m2-app-release/INDEX.md` |
 | 取消/超时/杀进程/续拉 | **已验证（语义与边界）**；可中断传输**待 M2/M3 实现** | 取消为协作式 `AtomicBool`：慢请求下 `Cancelled` 于 **1206 ms** 返回（≤ 当前请求超时，非立即中断）；超时在 `timeout_ms=600` 下 **607 ms** 返回 `TimedOut`。在途 `force-stop` 不产生半成品或 `.part`，已有旧成品保持不变；续拉为**从 `head.json` 全量重拉**（无断点续传），请求数回到 11（目录）或 13（目录 + 媒体） | `FFI_SPIKE.md` §3.3、§8.1；`android-evidence/m2-batch4-spike/INDEX.md` §2 |
 | 10k 目录/缩略图请求数、字节数、峰值内存 | **已验证（合成样本 + 估算）**；真实限速网络/WebDAV 与 arm64 真机**待测** | 10k 样本：tree 3,120,149 B / 20,001 条目；10,000 份 `item.json` 6,228,096 B；树内媒体即 128×128 缩略图（256 唯一 PNG，669,252 B）。宿主首屏（绑定 + `fetch_catalog(0,8)`）**11 请求 / 3,125,532 B**；全库扫描 **10,003 请求 / 9,348,702 B**（12.2 s 短连接 / 7.2 s keep-alive）；8 张缩略图 **16 请求**（每条 `item.json` + 媒体）。宿主峰值工作集 **24.68 MB**（+17.70 MB）；设备 PSS：API 35 16 KB 机 +7,130 KB，API 29 机 +18,918 KB（keep-alive 路径）。100/350 ms RTT 外推见 §2.3 | `FFI_SPIKE.md` §7.1–§7.5；`android-evidence/m2-catalog/INDEX.md`；`android-evidence/m2-batch4-spike/INDEX.md` §1 |
-| 只读权限与目录/预览来源的兼容决定 | **证据已足够定性；正式方案/优先级待决策** | 只读侧：本地测试服务仅 GET/HEAD、写方法 405，证明的是**客户端行为**，不是服务端权限；现有云同步协议树不含缩略图、目录需逐条 `item.json`。数据已足以证明「逐条 GET 不可行」「缩略图须独立对象」「目录/树需分片或压缩」，但**具体协议与兼容路径、服务端只读凭据方案需方案侧/Fullstop 决策**（见 §3） | `FFI_SPIKE.md` §2、§7.2–§7.6、§8.2；`android/docs/TECH_PLAN.md` §6；`review.md` §1–§2 |
+| 只读权限与目录/预览来源的兼容决定 | **证据已足够定性；正式方案/优先级待决策** | 只读侧：本地测试服务仅 GET/HEAD、写方法 405，证明的是**客户端行为**，不是服务端权限；现有云同步协议树不含缩略图、目录需逐条 `item.json`。数据已足以证明「逐条 GET 不可行」「缩略图须独立对象」「目录/树需分片或压缩」，但**具体协议与兼容路径、服务端只读凭据方案需方案侧/产品负责人 决策**（见 §3） | `FFI_SPIKE.md` §2、§7.2–§7.6、§8.2；`android/docs/TECH_PLAN.md` §6；`review.md` §1–§2 |
 
 ## 2. 关键实测数字汇总
 
@@ -80,17 +80,17 @@
 6. **体积瓶颈不是 SQLite/image/resvg**：它们已是 0 符号，不要以「减包」为由误删 core 能力；真正可裁的是 TLS 栈（42.8% / 39.5% 符号）与 ABI 数量。
 7. **强杀安全成立**：校验全部通过后才写 `.part` 并原子改名，杀进程不留半成品、不破坏旧成品；但续拉是整对象/整目录重拉，无字节级断点续传。孤儿 `.part` 仅在写临时文件到改名之间的微秒窗口可能出现，可在启动时清理。
 
-### 3.2 待决事项清单（按优先级，供方案侧 / Fullstop 决策）
+### 3.2 待决事项清单（按优先级，供方案侧 / 产品负责人 决策）
 
 | 优先级 | 待决事项 | 证据现状 | 建议方向 / 需谁定 |
 |---|---|---|---|
-| P0（M3 阻断） | **目录元数据方案**：摘要并入 tree / 独立 manifest / 分片对象；tree 是否压缩或按年月分片 | 10k tree 3.12 MB、逐条 `item.json` 已证不可行；`Head/Tree` 严格拒绝未知字段 | 方案侧出协议设计 + 旧库降级路径（限量分批显示并明示「目录仍在同步，搜索仅含已就绪条目」）；Fullstop 定是否接受协议扩展/发布范围。**另立需求，不在本批** |
+| P0（M3 阻断） | **目录元数据方案**：摘要并入 tree / 独立 manifest / 分片对象；tree 是否压缩或按年月分片 | 10k tree 3.12 MB、逐条 `item.json` 已证不可行；`Head/Tree` 严格拒绝未知字段 | 方案侧出协议设计 + 旧库降级路径（限量分批显示并明示「目录仍在同步，搜索仅含已就绪条目」）；产品负责人 定是否接受协议扩展/发布范围。**另立需求，不在本批** |
 | P0（M3 阻断） | **缩略图独立对象 + 确定性路径 + 客户端缓存** | 现协议 `cache/thumbs` 不参与同步；取一张图 2 请求 | 方案侧定对象布局与受限尺寸预览对象；与目录方案一起验收 |
 | P0（M3 阻断） | **手机真只读凭据**（服务端强制只读、可撤销） | 现有 S3/WebDAV 探测含写；Cloudflare 配对码换共享密钥；测试服务 405 只证明客户端只读 | Worker 发放按库限定的只读凭据，测试验证服务端拒写删；**另立需求，不在本批**；本报告只列依赖关系 |
 | P1 | **连接复用、并发 2–4 与单请求超时策略** | 串行 11 请求首屏；4 s 超时对 3.12 MB tree 偏紧 | 明确 keep-alive 契约、单请求超时与重试/截断处理；评估 item/媒体并发 2–4 下的校验与取消语义 |
 | P1 | **可中断传输** | `cancel()` 协作式，响应 ≤ 当前请求超时 | 若要求大对象秒级取消，改为分块读 + 取消句柄，或降低单对象超时 |
-| P1 | **TLS 栈与 ABI 范围取舍** | TLS 占 `.so` 符号 42.8%（x86_64）/ 39.5%（arm64）；收口 TLS feature 估算省约 0.9–1.2 MB/ABI；拆分 `sync/protocol` 为独立 crate 不直接减小 `.so` 但缩短构建、收敛依赖；ABI 拆分每设备省约 2.88–3.13 MB | 方案侧/Fullstop 决策：是否保留 rustls+ring、是否用平台 TLS（需 Android 实测信任根/私有 CA）、是否仅发 arm64-v8a 或用 App Bundle 按 ABI 拆分；`panic=abort` 为需评审备选 |
-| P1 | **正式签名、Baseline Profile、演示图裁剪** | 当前 release 为 debug 签名；主 app assets 演示图 2,819,032 B 占 APK 50.4%；默认 baseline.prof 仅 6.3 KB | 方案侧/Fullstop：定正式 keystore 与签名校验清单、是否本批做 Baseline Profile、演示图转 WebP/降采样或 M3 接远端库后整体移除（可降至约 2.7 MB） |
+| P1 | **TLS 栈与 ABI 范围取舍** | TLS 占 `.so` 符号 42.8%（x86_64）/ 39.5%（arm64）；收口 TLS feature 估算省约 0.9–1.2 MB/ABI；拆分 `sync/protocol` 为独立 crate 不直接减小 `.so` 但缩短构建、收敛依赖；ABI 拆分每设备省约 2.88–3.13 MB | 方案侧/产品负责人 决策：是否保留 rustls+ring、是否用平台 TLS（需 Android 实测信任根/私有 CA）、是否仅发 arm64-v8a 或用 App Bundle 按 ABI 拆分；`panic=abort` 为需评审备选 |
+| P1 | **正式签名、Baseline Profile、演示图裁剪** | 当前 release 为 debug 签名；主 app assets 演示图 2,819,032 B 占 APK 50.4%；默认 baseline.prof 仅 6.3 KB | 方案侧/产品负责人：定正式 keystore 与签名校验清单、是否本批做 Baseline Profile、演示图转 WebP/降采样或 M3 接远端库后整体移除（可降至约 2.7 MB） |
 | P2 | **外部真机复核** | 仅 x86_64 AVD；arm64 未运行；真实 API 29 设备未验；真实 WebDAV/限速未测 | 派真机/外部验收：arm64 真机（含 16 KB 页）、真实 API 29 设备大响应、真实 WebDAV 限速与 100/350 ms RTT 替换估算 |
 
 ### 3.3 与 M3 的衔接
