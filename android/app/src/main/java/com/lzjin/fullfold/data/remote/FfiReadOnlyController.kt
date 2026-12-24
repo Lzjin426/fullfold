@@ -411,13 +411,13 @@ class FfiReadOnlyController(
         _state.update { it.copy(log = emptyList()) }
     }
 
-    /** 离开页面：递增 generation、取消在途协程并关闭会话，迟到结果一律丢弃。 */
+    /** 离开页面：递增 generation、取消在途协程、关闭会话并恢复初始状态（再进入时页面从干净状态开始）。 */
     fun onLeave() {
         generation.incrementAndGet()
         activeJob?.cancel()
         activeJob = null
         releaseActive()
-        _state.update { it.copy(busy = false) }
+        _state.value = FfiReadOnlyState(config = config, pageSize = pageSize)
     }
 
     /** 彻底释放（ViewModel 清理时调用）。 */

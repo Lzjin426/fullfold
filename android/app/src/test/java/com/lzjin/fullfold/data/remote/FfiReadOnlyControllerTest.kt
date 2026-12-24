@@ -310,6 +310,34 @@ class FfiReadOnlyControllerTest {
     }
 
     @Test
+    fun leaveResetsStateSoReentryStartsClean() = runTest {
+        val source = FakeSource(
+            config = RemoteReadConfig(),
+            catalog = { _, _ -> throw RemoteReadException(RemoteReadError.Timeout("request timed out")) },
+            media = { id, dir -> FfiReadOnlySourceTest.sampleMedia(id, dir) },
+        )
+        val controller = newController { source }
+        controller.runTimeoutTest()
+        advanceUntilIdle()
+        assertNotNull(controller.state.value.error)
+        assertTrue(controller.state.value.log.isNotEmpty())
+
+        controller.onLeave()
+        val state = controller.state.value
+        assertFalse(state.busy)
+        assertNull(state.page)
+        assertTrue(state.items.isEmpty())
+        assertNull(state.selectedItemId)
+        assertNull(state.media)
+        assertNull(state.mediaVerifiedLocally)
+        assertNull(state.error)
+        assertFalse(state.errorExpected)
+        assertNull(state.lastAction)
+        assertTrue(state.log.isEmpty())
+        assertEquals(controller.pageSize, state.pageSize)
+    }
+
+    @Test
     fun openMediaVerifiesLocalShaAndReusesSessionForSelectedItem() = runTest {
         val dir = Files.createTempDirectory("ffi-media-test").toFile()
         try {
