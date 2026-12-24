@@ -93,3 +93,53 @@ adb -s emulator-5554 shell am start -W -n com.lzjin.fullfold.spike/.MainActivity
 - **取消可中断性**：见 3.3，如 M2 对大对象取消延迟敏感，需改为可中断传输。
 - **`.so` 裁剪**：`fullfold-core` 整库编入导致单 ABI stripped 仍约 2.6–2.9 MiB；裁剪点 = 拆分 `sync/protocol` 为无 SQLite/图片/渲染器依赖的独立 crate，去掉 bundled SQLite、resvg/usvg、image、rustls/ring（本地测试仅用 http；后续 TLS 需求单独评估）。
 - 证据索引：`android-evidence/ffi-spike/INDEX.md`（本文件所有数字与截图对应的文件名）。
+
+## 6. M2 环境基线（API 29 + 16KB 页）
+
+> 证据与清单：仓库外 `android-evidence/m2-env/INDEX.md`（日志、截图、UI dump、readelf/zipalign 输出，不入 git）。采集时间 2026-12-24 18:44–18:52（UTC+8）。
+
+### 6.1 系统镜像与 AVD
+
+| AVD | 端口 | 系统镜像包（sdkmanager） | rev | 设备参数 |
+|---|---|---|---|---|
+| `ff_api29` | 5558 | `system-images;android-29;google_apis;x86_64` | 13 | pixel_7 轮廓，x86_64，1080×2400@420，RAM 2048M，data 6 GiB |
+| `ff_16k` | 5560 | `system-images;android-35;google_apis_ps16k;x86_64` | 5 | 同上（pixel_7，RAM 2048M，data 6 GiB） |
+
+- 启动参数：`emulator -avd <name> -port <5558|5560> -no-snapshot -gpu swiftshader_indirect -no-boot-anim -no-window`；约 18:46:50 启动，`sys.boot_completed=1` 分别于 18:47:08（约 18s）与 18:47:22（约 32s）。
+- 未使用/未触碰既有 `emulator-5554`（ff_phone）与 `emulator-5556`（ff_tablet）。
+
+### 6.2 环境实测
+
+| 项 | `emulator-5558`（ff_api29） | `emulator-5560`（ff_16k） |
+|---|---|---|
+| `ro.build.version.sdk` / release | 29 / 10 | 35 / 15 |
+| build fingerprint | `google/sdk_gphone_x86_64/generic_x86_64:10/QSR1.211112.011/13135432:userdebug/dev-keys` | `google/sdk_gphone16k_x86_64/emu64xa16k:15/AE3A.240806.043/12960925:userdebug/dev-keys` |
+| 页大小实测 | `getconf PAGE_SIZE` = 4096 | `getconf PAGE_SIZE` = **16384**；`ro.product.cpu.pagesize.max=16384` |
+| 屏幕/密度 | 1080×2400 / 420 | 1080×2400 / 420 |
+
+### 6.3 16KB 对齐核查（NDK 29 `llvm-readelf -l` / build-tools 37.0.0 `zipalign`）
+
+| 产物 | `LOAD` 段数 | 各段 `Align` | 结论 |
+|---|---|---|---|
+| `jniLibs/x86_64/libfullfold_android_ffi.so` | 4 | 全部 `0x4000` | 通过 |
+| `jniLibs/arm64-v8a/libfullfold_android_ffi.so` | 4 | 全部 `0x4000` | 通过 |
+| APK 内 `lib/{x86_64,arm64-v8a}/libjnidispatch.so`（JNA 5.17.0） | 2 | 全部 `0x4000` | 通过 |
+| APK 内 `lib/{x86_64,arm64-v8a}/libandroidx.graphics.path.so` | 3 | 全部 `0x4000` | 通过 |
+| `app-release.apk`（7,860,960 B）`zipalign -c -P 16 -v 4` | — | 6 个 `.so` 全部 `(OK)`，`Verification successful`（exit 0） | 通过 |
+
+- 本分支 `android/scripts/build_rust.sh` 已注入 `-C link-arg=-Wl,-z,max-page-size=16384`，FFI `.so` 与 JNA 原生库原生满足 16KB 页，**无需改动代码**。
+
+### 6.4 上机实测（release APK，x86_64）
+
+- 安装：两台 `adb install -r app-release.apk` 均 `Success`。
+- 冷启动（`am start -W`，`LaunchState: COLD`）：5558 `TotalTime=879ms / WaitTime=888ms`；5560 首次 `1008ms / 1019ms`，`am force-stop` 后重跑 `316ms / 318ms`。
+- 读取目录（点击「读取目录」）：两台均返回 `head.seq=1`、`commit=cb0ba5ca…`、`tree=8a747eac…`、`entries=5 · items=2 · page=2`、`requests=5`，两条条目（中文/英文样本）均显示「已校验 ✓」，页面 `elapsed`：5558 = **63ms**，5560 = **2461ms**（16KB 镜像 x86_64 上 5 次短连接约 500ms/次）。
+- 日志：清空日志后应用运行期间两台 `logcat -b crash` 为空、`FATAL EXCEPTION|ANR in` 命中 0 条。16KB 镜像启动后前 1 分钟存在系统组件崩溃（`nexuslauncher` SIGSEGV、GMS `lowpool[1]`、DeviceDoctor），与本应用无关；期间本应用进程存活、界面正常。
+- 现象备注：`ff_16k` 首次启动后单次 `input tap` 数次未触发点击（同一坐标后来多点/重新前台后正常，且同期系统设置页点击正常），判断为启动后系统繁忙期的输入时序问题而非应用问题。测试服务（端口 8787）验证后已停止。
+- AVD 状态：`emulator-5558` 与 `emulator-5560` 测试完成后保持运行，供后续 worker 复用。
+
+### 6.5 未决项
+
+- arm64 真机运行未验（同第 5 节）。
+- 16KB 镜像仅验证 x86_64 页大小与目录读取；arm64 16KB 设备/镜像上的 FFI + JNA 运行与媒体落盘仍待验。
+- 16KB 镜像上 5 次短连接首屏耗时（2461ms）显著高于 API 29（63ms），M2/M3 若以 16KB 设备为目标需评估连接复用或请求合并。
