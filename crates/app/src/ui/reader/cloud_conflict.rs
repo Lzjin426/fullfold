@@ -599,7 +599,11 @@ impl AppView {
         }
         let card = with_hairline_border(card, p.border);
         #[cfg(feature = "devtools")]
-        let card = card.relative().child(crate::devtools::rect_probe(self.devtools_hub.rects.conflict_card.clone()));
+        let card = div()
+            .relative()
+            .w_full()
+            .child(card)
+            .child(crate::devtools::rect_probe(self.devtools_hub.rects.conflict_card.clone()));
         card
     }
 
