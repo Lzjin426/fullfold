@@ -5,6 +5,10 @@ import androidx.lifecycle.viewModelScope
 import com.lzjin.fullfold.data.ClipArticle
 import com.lzjin.fullfold.data.ClipFilter
 import com.lzjin.fullfold.data.ClipSummary
+import com.lzjin.fullfold.data.CloudProvider
+import com.lzjin.fullfold.data.CloudSyncController
+import com.lzjin.fullfold.data.CloudSyncState
+import com.lzjin.fullfold.data.DemoCloudSyncController
 import com.lzjin.fullfold.data.DemoImageLoader
 import com.lzjin.fullfold.data.DemoLibraryRepository
 import com.lzjin.fullfold.data.FilterSelection
@@ -15,6 +19,7 @@ import com.lzjin.fullfold.data.LibraryRepository
 import com.lzjin.fullfold.data.SearchResults
 import com.lzjin.fullfold.data.SearchScope
 import com.lzjin.fullfold.data.StatusView
+import com.lzjin.fullfold.data.SyncStatus
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -30,6 +35,10 @@ class MainViewModel : ViewModel() {
 
     private val repository: LibraryRepository = DemoLibraryRepository()
     private val pageSize: Int = LibraryRepository.DEFAULT_PAGE_SIZE
+    private val cloudSync: CloudSyncController = DemoCloudSyncController(viewModelScope)
+
+    /** 云同步演示状态（未连接/首次同步进度/6 态/部署向导），由控制器持有并随 ViewModel 存活。 */
+    val cloudSyncState: StateFlow<CloudSyncState> = cloudSync.state
 
     private val _selectedTab = MutableStateFlow(AppTab.CLIPS)
     val selectedTab: StateFlow<AppTab> = _selectedTab.asStateFlow()
@@ -220,10 +229,127 @@ class MainViewModel : ViewModel() {
         _overlay.value = null
     }
 
-    /** 返回键：先关最顶层详情，再从其他一级页回到剪藏（默认落地页）；在剪藏根页返回 false 交给系统。 */
+    // ---------- 云同步流程（全屏覆盖层，本地模拟） ----------
+
+    fun openConnectWelcome() {
+        _overlay.value = OverlayRoute.ConnectWelcome
+    }
+
+    fun openChooseStorage() {
+        _overlay.value = OverlayRoute.ChooseStorage
+    }
+
+    fun openProviderForm(provider: CloudProvider) {
+        val connected = cloudSync.state.value.isConnected
+        _overlay.value = OverlayRoute.ProviderForm(provider = provider, changing = connected)
+    }
+
+    fun openChangeStorage() {
+        _overlay.value = OverlayRoute.ChooseStorage
+    }
+
+    fun openCloudflareDeploy() {
+        val connected = cloudSync.state.value.isConnected
+        _overlay.value = OverlayRoute.CloudflareDeploy(changing = connected)
+    }
+
+    fun openCredentialUpdate() {
+        val provider = cloudSync.state.value.connection?.provider ?: return
+        _overlay.value = OverlayRoute.ProviderForm(
+            provider = provider,
+            changing = false,
+            updatingCredentials = true,
+        )
+    }
+
+    fun openDisconnectConfirm() {
+        if (!cloudSync.state.value.isConnected) return
+        _overlay.value = OverlayRoute.DisconnectConfirm
+    }
+
+    /** 表单保存：首次连接/更换存储 → 首次同步进度页。 */
+    fun connectProvider(provider: CloudProvider) {
+        cloudSync.connect(provider)
+        _overlay.value = OverlayRoute.FirstSync
+    }
+
+    /** 凭据失效后更新凭据保存成功 → 回到设置并恢复已同步。 */
+    fun completeCredentialUpdate(provider: CloudProvider) {
+        cloudSync.completeCredentialUpdate(provider)
+        _overlay.value = null
+    }
+
+    /** 断开确认：清除连接回未连接，关闭覆盖层回设置。 */
+    fun confirmDisconnect() {
+        cloudSync.disconnect()
+        _overlay.value = null
+    }
+
+    fun syncNow() = cloudSync.syncNow()
+
+    fun recheckSync() = cloudSync.recheck()
+
+    fun setDemoSyncStatus(status: SyncStatus) = cloudSync.setDemoStatus(status)
+
+    fun startDeploy() = cloudSync.startDeploy()
+
+    fun pauseDeploy() = cloudSync.pauseDeploy()
+
+    fun resumeDeploy() = cloudSync.resumeDeploy()
+
+    fun retryDeploy() = cloudSync.retryDeploy()
+
+    fun setDeploySimulateFailure(fail: Boolean) = cloudSync.setDeploySimulateFailure(fail)
+
+    fun exitDeploy() = cloudSync.exitDeploy()
+
+    /** 部署向导成功页「配对并同步」：等价于 Cloudflare 表单保存成功。 */
+    fun pairCloudflareAndSync() {
+        cloudSync.connect(CloudProvider.CLOUDFLARE)
+        _overlay.value = OverlayRoute.FirstSync
+    }
+
+    /** 首次同步页离开：进度由控制器继续。 */
+    fun leaveFirstSync(openGallery: Boolean) {
+        if (openGallery) _selectedTab.value = AppTab.GALLERY
+        _overlay.value = null
+    }
+
+    /** 返回键：先关最顶层详情/流程，再从其他一级页回到剪藏（默认落地页）；在剪藏根页返回 false 交给系统。 */
     fun handleBack(): Boolean {
-        if (_overlay.value != null) {
-            closeOverlay()
+        val current = _overlay.value
+        if (current != null) {
+            when (current) {
+                is OverlayRoute.Viewer, is OverlayRoute.Reader,
+                is OverlayRoute.ConnectWelcome,
+                is OverlayRoute.FirstSync,
+                is OverlayRoute.DisconnectConfirm,
+                -> _overlay.value = null
+
+                is OverlayRoute.ChooseStorage -> {
+                    _overlay.value = if (cloudSync.state.value.isConnected) {
+                        null
+                    } else {
+                        OverlayRoute.ConnectWelcome
+                    }
+                }
+
+                is OverlayRoute.ProviderForm -> {
+                    _overlay.value = if (current.updatingCredentials) {
+                        null
+                    } else {
+                        OverlayRoute.ChooseStorage
+                    }
+                }
+
+                is OverlayRoute.CloudflareDeploy -> {
+                    cloudSync.exitDeploy()
+                    _overlay.value = OverlayRoute.ProviderForm(
+                        provider = CloudProvider.CLOUDFLARE,
+                        changing = current.changing,
+                    )
+                }
+            }
             return true
         }
         if (_selectedTab.value != AppTab.CLIPS) {

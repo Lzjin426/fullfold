@@ -55,6 +55,7 @@ import com.composables.icons.lucide.Sparkles
 import com.composables.icons.lucide.X
 import com.lzjin.fullfold.R
 import com.lzjin.fullfold.SearchUiState
+import com.lzjin.fullfold.data.CloudSyncState
 import com.lzjin.fullfold.data.GalleryItem
 import com.lzjin.fullfold.data.SearchResults
 import com.lzjin.fullfold.data.SearchScope
@@ -65,12 +66,14 @@ import com.lzjin.fullfold.ui.components.FfChip
 import com.lzjin.fullfold.ui.components.GalleryTile
 import com.lzjin.fullfold.ui.components.LoadingState
 import com.lzjin.fullfold.ui.components.TopBar
+import com.lzjin.fullfold.ui.sync.HomeSyncBanner
 import com.lzjin.fullfold.ui.theme.FullfoldTheme
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SearchScreen(
     wideLayout: Boolean,
+    syncState: CloudSyncState,
     state: SearchUiState,
     onQueryChange: (String) -> Unit,
     onScopeChange: (SearchScope) -> Unit,
@@ -96,6 +99,11 @@ fun SearchScreen(
             TopBar(
                 title = stringResource(R.string.search_title),
                 horizontalPadding = horizontalPadding,
+            )
+
+            HomeSyncBanner(
+                state = syncState,
+                modifier = Modifier.padding(horizontal = horizontalPadding, vertical = 4.dp),
             )
 
             Column(

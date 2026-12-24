@@ -56,9 +56,11 @@ import com.composables.icons.lucide.Trash
 import com.composables.icons.lucide.WifiOff
 import com.lzjin.fullfold.BuildConfig
 import com.lzjin.fullfold.R
+import com.lzjin.fullfold.data.CloudSyncState
 import com.lzjin.fullfold.data.DEFAULT_CACHE_LIMIT_BYTES
 import com.lzjin.fullfold.data.LibraryKind
 import com.lzjin.fullfold.data.LibraryMeta
+import com.lzjin.fullfold.data.SyncStatus
 import com.lzjin.fullfold.ui.components.FfButton
 import com.lzjin.fullfold.ui.components.FfButtonStyle
 import com.lzjin.fullfold.ui.components.FfCard
@@ -76,7 +78,15 @@ fun SettingsScreen(
     darkTheme: Boolean,
     meta: LibraryMeta?,
     cacheCleared: Boolean,
+    syncState: CloudSyncState,
     onClearCache: () -> Unit,
+    onConnectCloud: () -> Unit,
+    onChangeStorage: () -> Unit,
+    onDisconnect: () -> Unit,
+    onSyncNow: () -> Unit,
+    onRecheck: () -> Unit,
+    onUpdateCredentials: () -> Unit,
+    onSetDemoStatus: (SyncStatus) -> Unit,
 ) {
     val colors = FullfoldTheme.colors
     BoxWithConstraints(
@@ -89,6 +99,7 @@ fun SettingsScreen(
         // 平板横屏两列首屏高度有限：收紧纵向节奏，保证「清理演示缓存」卡片完整露出。
         val compactTwoColumn = twoColumn && maxWidth > maxHeight
         val columnSpacing = if (compactTwoColumn) 10.dp else 14.dp
+        val connected = syncState.isConnected
 
         Column(modifier = Modifier.fillMaxSize()) {
             TopBar(
@@ -124,18 +135,38 @@ fun SettingsScreen(
                                 verticalArrangement = Arrangement.spacedBy(columnSpacing),
                             ) {
                                 AppearanceCard(darkTheme = darkTheme, compact = compactTwoColumn)
-                                SyncCard(compact = compactTwoColumn)
-                                CacheCard(
-                                    meta = meta,
-                                    cacheCleared = cacheCleared,
-                                    onClearCache = onClearCache,
+                                SyncSection(
+                                    syncState = syncState,
                                     compact = compactTwoColumn,
+                                    onConnectCloud = onConnectCloud,
+                                    onSyncNow = onSyncNow,
+                                    onRecheck = onRecheck,
+                                    onUpdateCredentials = onUpdateCredentials,
+                                    onSetDemoStatus = onSetDemoStatus,
                                 )
                             }
                             Column(
                                 modifier = Modifier.weight(1f),
                                 verticalArrangement = Arrangement.spacedBy(columnSpacing),
                             ) {
+                                // 缓存卡固定右列首位：加同步卡后平板横屏首屏仍完整露出「清理演示缓存」。
+                                CacheCard(
+                                    meta = meta,
+                                    cacheCleared = cacheCleared,
+                                    onClearCache = onClearCache,
+                                    compact = compactTwoColumn,
+                                )
+                                CurrentStorageCard(
+                                    syncState = syncState,
+                                    compact = compactTwoColumn,
+                                    onConnect = onConnectCloud,
+                                    onChangeStorage = onChangeStorage,
+                                    onDisconnect = onDisconnect,
+                                )
+                                if (connected) {
+                                    SyncScopeCard(compact = compactTwoColumn)
+                                    RecentSyncCard(compact = compactTwoColumn)
+                                }
                                 AboutCard(compact = compactTwoColumn)
                                 ReadOnlyCard(meta = meta, compact = compactTwoColumn)
                             }
@@ -148,7 +179,26 @@ fun SettingsScreen(
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
                             AppearanceCard(darkTheme = darkTheme)
-                            SyncCard()
+                            SyncSection(
+                                syncState = syncState,
+                                compact = false,
+                                onConnectCloud = onConnectCloud,
+                                onSyncNow = onSyncNow,
+                                onRecheck = onRecheck,
+                                onUpdateCredentials = onUpdateCredentials,
+                                onSetDemoStatus = onSetDemoStatus,
+                            )
+                            CurrentStorageCard(
+                                syncState = syncState,
+                                compact = false,
+                                onConnect = onConnectCloud,
+                                onChangeStorage = onChangeStorage,
+                                onDisconnect = onDisconnect,
+                            )
+                            if (connected) {
+                                SyncScopeCard(compact = false)
+                                RecentSyncCard(compact = false)
+                            }
                             CacheCard(
                                 meta = meta,
                                 cacheCleared = cacheCleared,
@@ -165,7 +215,34 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun SettingsCard(
+private fun SyncSection(
+    syncState: CloudSyncState,
+    compact: Boolean,
+    onConnectCloud: () -> Unit,
+    onSyncNow: () -> Unit,
+    onRecheck: () -> Unit,
+    onUpdateCredentials: () -> Unit,
+    onSetDemoStatus: (SyncStatus) -> Unit,
+) {
+    if (syncState.isConnected) {
+        SyncCardConnected(
+            syncState = syncState,
+            compact = compact,
+            onSyncNow = onSyncNow,
+            onRecheck = onRecheck,
+            onUpdateCredentials = onUpdateCredentials,
+            onSetDemoStatus = onSetDemoStatus,
+        )
+    } else {
+        SyncCardUnconnected(
+            compact = compact,
+            onConnect = onConnectCloud,
+        )
+    }
+}
+
+@Composable
+internal fun SettingsCard(
     icon: ImageVector,
     title: String,
     modifier: Modifier = Modifier,
@@ -442,65 +519,6 @@ private fun ThemePreviewTile(
                     maxLines = 1,
                 )
             }
-        }
-    }
-}
-
-@Composable
-private fun SyncCard(compact: Boolean = false) {
-    val colors = FullfoldTheme.colors
-    val radii = FullfoldTheme.radii
-    SettingsCard(
-        icon = Lucide.Cloud,
-        title = stringResource(R.string.settings_sync_title),
-        compact = compact,
-        trailing = {
-            StatusPill(
-                text = stringResource(R.string.settings_sync_status),
-                showDot = true,
-            )
-        },
-    ) {
-        Text(
-            text = stringResource(R.string.settings_sync_body),
-            style = FullfoldTheme.type.bodyCompact,
-            color = colors.textSecondary,
-        )
-        Spacer(Modifier.height(if (compact) 8.dp else 12.dp))
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(radii.controlShape)
-                .background(colors.surfaceSecondary)
-                .padding(horizontal = 11.dp, vertical = if (compact) 8.dp else 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                imageVector = Lucide.WifiOff,
-                contentDescription = null,
-                tint = colors.textTertiary,
-                modifier = Modifier.size(16.dp),
-            )
-            Spacer(Modifier.width(9.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(R.string.settings_sync_state_label),
-                    style = FullfoldTheme.type.caption,
-                    color = colors.textSecondary,
-                )
-                Spacer(Modifier.height(1.dp))
-                Text(
-                    text = stringResource(R.string.settings_sync_placeholder),
-                    style = FullfoldTheme.type.label,
-                    color = colors.textPrimary,
-                )
-            }
-            Icon(
-                imageVector = Lucide.Lock,
-                contentDescription = null,
-                tint = colors.textTertiary,
-                modifier = Modifier.size(14.dp),
-            )
         }
     }
 }
@@ -838,7 +856,7 @@ private fun ReadOnlyFeature(text: String) {
 }
 
 @Composable
-private fun StatusPill(
+internal fun StatusPill(
     text: String,
     modifier: Modifier = Modifier,
     showDot: Boolean = false,

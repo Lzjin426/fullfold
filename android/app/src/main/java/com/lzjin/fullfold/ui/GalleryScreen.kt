@@ -38,6 +38,7 @@ import com.composables.icons.lucide.Tag
 import com.composables.icons.lucide.Trash2
 import com.lzjin.fullfold.PagedListState
 import com.lzjin.fullfold.R
+import com.lzjin.fullfold.data.CloudSyncState
 import com.lzjin.fullfold.data.FilterSelection
 import com.lzjin.fullfold.data.GalleryFilter
 import com.lzjin.fullfold.data.GalleryItem
@@ -50,6 +51,7 @@ import com.lzjin.fullfold.ui.components.LoadingState
 import com.lzjin.fullfold.ui.components.PagerFooter
 import com.lzjin.fullfold.ui.components.ReadOnlyTrashNotice
 import com.lzjin.fullfold.ui.components.TopBar
+import com.lzjin.fullfold.ui.sync.HomeSyncBanner
 import com.lzjin.fullfold.ui.theme.FullfoldTheme
 
 private data class EmptyCopy(
@@ -62,6 +64,7 @@ private data class EmptyCopy(
 @Composable
 fun GalleryScreen(
     wideLayout: Boolean,
+    syncState: CloudSyncState,
     state: PagedListState<GalleryItem>,
     meta: LibraryMeta?,
     filter: GalleryFilter,
@@ -125,6 +128,11 @@ fun GalleryScreen(
                         tint = colors.textPrimary,
                     )
                 },
+            )
+
+            HomeSyncBanner(
+                state = syncState,
+                modifier = Modifier.padding(horizontal = gridPadding, vertical = 4.dp),
             )
 
             if (!wideLayout) {

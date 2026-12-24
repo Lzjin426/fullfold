@@ -32,6 +32,8 @@ import androidx.core.view.WindowCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.lzjin.fullfold.data.ClipFilter
 import com.lzjin.fullfold.data.ClipSummary
+import com.lzjin.fullfold.data.CloudProvider
+import com.lzjin.fullfold.data.CloudSyncState
 import com.lzjin.fullfold.data.GalleryFilter
 import com.lzjin.fullfold.data.GalleryItem
 import com.lzjin.fullfold.data.LibraryMeta
@@ -45,6 +47,12 @@ import com.lzjin.fullfold.ui.SearchScreen
 import com.lzjin.fullfold.ui.SettingsScreen
 import com.lzjin.fullfold.ui.Sidebar
 import com.lzjin.fullfold.ui.WideLayoutBreakpoint
+import com.lzjin.fullfold.ui.sync.ChooseStorageScreen
+import com.lzjin.fullfold.ui.sync.CloudflareDeployScreen
+import com.lzjin.fullfold.ui.sync.ConnectWelcomeScreen
+import com.lzjin.fullfold.ui.sync.DisconnectConfirmScreen
+import com.lzjin.fullfold.ui.sync.FirstSyncScreen
+import com.lzjin.fullfold.ui.sync.ProviderFormScreen
 import com.lzjin.fullfold.ui.theme.FullfoldTheme
 
 @OptIn(ExperimentalComposeUiApi::class)
@@ -63,6 +71,7 @@ fun FullfoldApp(viewModel: MainViewModel = viewModel()) {
         val selectedClipId by viewModel.selectedClipId.collectAsState()
         val searchState by viewModel.searchState.collectAsState()
         val cacheCleared by viewModel.cacheCleared.collectAsState()
+        val syncState by viewModel.cloudSyncState.collectAsState()
 
         val keyboardController = LocalSoftwareKeyboardController.current
         val focusManager = LocalFocusManager.current
@@ -103,6 +112,59 @@ fun FullfoldApp(viewModel: MainViewModel = viewModel()) {
                         clipId = currentOverlay.clipId,
                         viewModel = viewModel,
                         onBack = viewModel::closeOverlay,
+                    )
+
+                    is OverlayRoute.ConnectWelcome -> ConnectWelcomeScreen(
+                        onBack = viewModel::closeOverlay,
+                        onConnect = viewModel::openChooseStorage,
+                    )
+
+                    is OverlayRoute.ChooseStorage -> ChooseStorageScreen(
+                        connected = syncState.isConnected,
+                        onBack = viewModel::handleBack,
+                        onSelectProvider = viewModel::openProviderForm,
+                    )
+
+                    is OverlayRoute.ProviderForm -> ProviderFormScreen(
+                        provider = currentOverlay.provider,
+                        updatingCredentials = currentOverlay.updatingCredentials,
+                        onBack = viewModel::handleBack,
+                        onOpenDeploy = if (currentOverlay.provider == CloudProvider.CLOUDFLARE) {
+                            viewModel::openCloudflareDeploy
+                        } else {
+                            null
+                        },
+                        onSave = {
+                            if (currentOverlay.updatingCredentials) {
+                                viewModel.completeCredentialUpdate(currentOverlay.provider)
+                            } else {
+                                viewModel.connectProvider(currentOverlay.provider)
+                            }
+                        },
+                    )
+
+                    is OverlayRoute.CloudflareDeploy -> CloudflareDeployScreen(
+                        syncState = syncState,
+                        onBack = viewModel::handleBack,
+                        onStart = viewModel::startDeploy,
+                        onPause = viewModel::pauseDeploy,
+                        onResume = viewModel::resumeDeploy,
+                        onRetry = viewModel::retryDeploy,
+                        onSetSimulateFailure = viewModel::setDeploySimulateFailure,
+                        onExit = viewModel::exitDeploy,
+                        onPairAndSync = viewModel::pairCloudflareAndSync,
+                    )
+
+                    is OverlayRoute.FirstSync -> FirstSyncScreen(
+                        syncState = syncState,
+                        onBack = { viewModel.leaveFirstSync(openGallery = false) },
+                        onLeave = viewModel::leaveFirstSync,
+                    )
+
+                    is OverlayRoute.DisconnectConfirm -> DisconnectConfirmScreen(
+                        onBack = viewModel::closeOverlay,
+                        onCancel = viewModel::closeOverlay,
+                        onConfirm = viewModel::confirmDisconnect,
                     )
                 }
             } else if (wideLayout) {
@@ -145,6 +207,7 @@ fun FullfoldApp(viewModel: MainViewModel = viewModel()) {
                             selectedClipId = selectedClipId,
                             searchState = searchState,
                             cacheCleared = cacheCleared,
+                            syncState = syncState,
                         )
                     }
                 }
@@ -180,6 +243,7 @@ fun FullfoldApp(viewModel: MainViewModel = viewModel()) {
                             selectedClipId = selectedClipId,
                             searchState = searchState,
                             cacheCleared = cacheCleared,
+                            syncState = syncState,
                         )
                     }
                 }
@@ -203,11 +267,13 @@ private fun TabContent(
     selectedClipId: String?,
     searchState: SearchUiState,
     cacheCleared: Boolean,
+    syncState: CloudSyncState,
 ) {
     stateHolder.SaveableStateProvider(tab.name) {
         when (tab) {
             AppTab.CLIPS -> ClipsScreen(
                 wideLayout = wideLayout,
+                syncState = syncState,
                 state = clipsState,
                 meta = meta,
                 filter = clipsFilter,
@@ -228,6 +294,7 @@ private fun TabContent(
 
             AppTab.GALLERY -> GalleryScreen(
                 wideLayout = wideLayout,
+                syncState = syncState,
                 state = galleryState,
                 meta = meta,
                 filter = galleryFilter,
@@ -239,6 +306,7 @@ private fun TabContent(
 
             AppTab.SEARCH -> SearchScreen(
                 wideLayout = wideLayout,
+                syncState = syncState,
                 state = searchState,
                 onQueryChange = viewModel::updateSearchQuery,
                 onScopeChange = viewModel::updateSearchScope,
@@ -251,7 +319,15 @@ private fun TabContent(
                 darkTheme = darkTheme,
                 meta = meta,
                 cacheCleared = cacheCleared,
+                syncState = syncState,
                 onClearCache = viewModel::clearDemoCache,
+                onConnectCloud = viewModel::openConnectWelcome,
+                onChangeStorage = viewModel::openChangeStorage,
+                onDisconnect = viewModel::openDisconnectConfirm,
+                onSyncNow = viewModel::syncNow,
+                onRecheck = viewModel::recheckSync,
+                onUpdateCredentials = viewModel::openCredentialUpdate,
+                onSetDemoStatus = viewModel::setDemoSyncStatus,
             )
         }
     }

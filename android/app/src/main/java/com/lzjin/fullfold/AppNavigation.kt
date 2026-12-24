@@ -1,5 +1,6 @@
 package com.lzjin.fullfold
 
+import com.lzjin.fullfold.data.CloudProvider
 import com.lzjin.fullfold.data.SearchResults
 import com.lzjin.fullfold.data.SearchScope
 
@@ -14,6 +15,28 @@ sealed interface OverlayRoute {
     data class Viewer(val itemIds: List<String>, val startIndex: Int) : OverlayRoute
 
     data class Reader(val clipId: String) : OverlayRoute
+
+    /** 首次连接欢迎页。 */
+    data object ConnectWelcome : OverlayRoute
+
+    /** 选择存储：未连接为首次接入，已连接为更换存储。 */
+    data object ChooseStorage : OverlayRoute
+
+    /** 存储表单：changing 表示更换存储，updatingCredentials 表示凭据失效后更新。 */
+    data class ProviderForm(
+        val provider: CloudProvider,
+        val changing: Boolean = false,
+        val updatingCredentials: Boolean = false,
+    ) : OverlayRoute
+
+    /** Cloudflare 一键自部署向导。 */
+    data class CloudflareDeploy(val changing: Boolean = false) : OverlayRoute
+
+    /** 首次同步进度页。 */
+    data object FirstSync : OverlayRoute
+
+    /** 断开连接确认页。 */
+    data object DisconnectConfirm : OverlayRoute
 }
 
 /** 分页列表界面状态：只追加数据层返回的页，不在界面层重新排序或过滤。 */

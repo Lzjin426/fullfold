@@ -39,6 +39,7 @@ import com.lzjin.fullfold.PagedListState
 import com.lzjin.fullfold.R
 import com.lzjin.fullfold.data.ClipFilter
 import com.lzjin.fullfold.data.ClipSummary
+import com.lzjin.fullfold.data.CloudSyncState
 import com.lzjin.fullfold.data.FilterSelection
 import com.lzjin.fullfold.data.LibraryMeta
 import com.lzjin.fullfold.data.StatusView
@@ -49,6 +50,7 @@ import com.lzjin.fullfold.ui.components.LoadingState
 import com.lzjin.fullfold.ui.components.PagerFooter
 import com.lzjin.fullfold.ui.components.ReadOnlyTrashNotice
 import com.lzjin.fullfold.ui.components.TopBar
+import com.lzjin.fullfold.ui.sync.HomeSyncBanner
 import com.lzjin.fullfold.ui.theme.FullfoldTheme
 
 private data class ClipEmptyCopy(
@@ -64,6 +66,7 @@ private data class ClipEmptyCopy(
 @Composable
 fun ClipsScreen(
     wideLayout: Boolean,
+    syncState: CloudSyncState,
     state: PagedListState<ClipSummary>,
     meta: LibraryMeta?,
     filter: ClipFilter,
@@ -78,6 +81,7 @@ fun ClipsScreen(
     val colors = FullfoldTheme.colors
     if (!wideLayout) {
         ClipListPane(
+            syncState = syncState,
             state = state,
             meta = meta,
             filter = filter,
@@ -95,6 +99,7 @@ fun ClipsScreen(
 
     Row(modifier = Modifier.fillMaxSize()) {
         ClipListPane(
+            syncState = syncState,
             state = state,
             meta = meta,
             filter = filter,
@@ -136,6 +141,7 @@ fun ClipsScreen(
 
 @Composable
 private fun ClipListPane(
+    syncState: CloudSyncState,
     state: PagedListState<ClipSummary>,
     meta: LibraryMeta?,
     filter: ClipFilter,
@@ -183,6 +189,16 @@ private fun ClipListPane(
                         tint = colors.textPrimary,
                     )
                 },
+            )
+
+            HomeSyncBanner(
+                state = syncState,
+                modifier = Modifier.padding(
+                    start = listHorizontal,
+                    end = listHorizontal,
+                    top = 4.dp,
+                    bottom = 2.dp,
+                ),
             )
 
             if (showInlineFilters) {
