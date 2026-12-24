@@ -55,6 +55,10 @@
 - **arm64 待验证**：`aarch64-linux-android` 构建与 `.so`/release/strip APK 体积、取消/超时上机截图待 spike 回执；`fullfold-core` 整库编入导致 `.so` 偏大，后续裁剪点为拆分无 SQLite/图片/渲染依赖的协议层，去掉 bundled SQLite、resvg/usvg、image、TLS 依赖（TLS 需求另行评估）。
 - **延迟观察**：每条新连接在模拟器端口转发下约 500 ms，2 条目即 5 次请求约 2.5 s——印证「每对象一条 GET」的成本，M2/M3 必须据此核算请求数与首屏耗时。
 
+### 4.1 W16 预集成（`feat/android-v1`）
+
+主分支已预集成只读数据层契约与 FFI 适配器（[`FFI_INTEGRATION.md`](FFI_INTEGRATION.md)）：`RemoteReadOnlySource` 纯 Kotlin 契约 + `FfiReadOnlySource`（UniFFI→`RemoteReadError` 精确映射、`.so` 缺失降级 `Unavailable`）+ `FfiReadOnlyController`（分页追加、generation 防过期、媒体落盘与本地 SHA 复核、超时/取消/异常测试）+ 设置「演示与模拟」入口的只读验证页；`.so` 由 spike 分支构建后本地注入（不入库），生成的 Kotlin 绑定源码入库；Gradle 加 JNA 5.17.0 AAR 与 NDK 29 `abiFilters`，R8 保留 `uniffi.**`/`com.sun.jna.**`（带 `{ *; }`）并已在 release 实测；新增 `INTERNET` 权限与仅限 `10.0.2.2/127.0.0.1/localhost` 的明文网络安全配置。JVM 单测 50/50 通过（新增 27），emulator-5554 实测分页（5 条/3 页）、媒体校验解码、超时/取消/异常与 release R8 均通过。M3 协议与云端只读凭据到位后替换 `sourceFactory` 适配器即可，页面与控制器不变。
+
 ## 5. 移动端同步触发与缓存分层
 
 > 以下为 M2/M3 接入远端只读库时的契约；首版 M0/M1 不触发网络。

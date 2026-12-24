@@ -47,6 +47,7 @@ import com.lzjin.fullfold.ui.SearchScreen
 import com.lzjin.fullfold.ui.SettingsScreen
 import com.lzjin.fullfold.ui.Sidebar
 import com.lzjin.fullfold.ui.WideLayoutBreakpoint
+import com.lzjin.fullfold.ui.ffi.FfiReadOnlyScreen
 import com.lzjin.fullfold.ui.sync.ChooseStorageScreen
 import com.lzjin.fullfold.ui.sync.CloudflareDeployScreen
 import com.lzjin.fullfold.ui.sync.ConnectWelcomeScreen
@@ -73,6 +74,7 @@ fun FullfoldApp(viewModel: MainViewModel = viewModel()) {
         val cacheCleared by viewModel.cacheCleared.collectAsState()
         val demoEmptyPreview by viewModel.demoEmptyPreview.collectAsState()
         val syncState by viewModel.cloudSyncState.collectAsState()
+        val ffiState by viewModel.ffiReadOnlyState.collectAsState()
 
         val keyboardController = LocalSoftwareKeyboardController.current
         val focusManager = LocalFocusManager.current
@@ -166,6 +168,19 @@ fun FullfoldApp(viewModel: MainViewModel = viewModel()) {
                         onBack = viewModel::closeOverlay,
                         onCancel = viewModel::closeOverlay,
                         onConfirm = viewModel::confirmDisconnect,
+                    )
+
+                    is OverlayRoute.FfiReadOnly -> FfiReadOnlyScreen(
+                        state = ffiState,
+                        onBack = viewModel::closeFfiReadOnly,
+                        onReadCatalog = viewModel::ffiReadCatalog,
+                        onLoadNext = viewModel::ffiLoadNextPage,
+                        onSelectItem = viewModel::ffiSelectItem,
+                        onOpenMedia = viewModel::ffiOpenMedia,
+                        onTimeoutTest = viewModel::ffiTimeoutTest,
+                        onCancelTest = viewModel::ffiCancelTest,
+                        onErrorTest = viewModel::ffiErrorTest,
+                        onClearLog = viewModel::ffiClearLog,
                     )
                 }
             } else if (wideLayout) {
@@ -334,6 +349,7 @@ private fun TabContent(
                 onRecheck = viewModel::recheckSync,
                 onUpdateCredentials = viewModel::openCredentialUpdate,
                 onSetDemoStatus = viewModel::setDemoSyncStatus,
+                onOpenFfiReadOnly = viewModel::openFfiReadOnly,
             )
         }
     }

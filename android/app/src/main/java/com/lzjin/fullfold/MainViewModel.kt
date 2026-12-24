@@ -22,6 +22,8 @@ import com.lzjin.fullfold.data.SearchResults
 import com.lzjin.fullfold.data.SearchScope
 import com.lzjin.fullfold.data.StatusView
 import com.lzjin.fullfold.data.SyncStatus
+import com.lzjin.fullfold.data.remote.FfiReadOnlyController
+import com.lzjin.fullfold.data.remote.FfiReadOnlyState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -45,6 +47,10 @@ class MainViewModel : ViewModel() {
     private val repository: LibraryRepository = DemoLibraryRepository()
     private val pageSize: Int = LibraryRepository.DEFAULT_PAGE_SIZE
     private val cloudSync: CloudSyncController = DemoCloudSyncController(viewModelScope)
+
+    /** FFI 只读链路（预集成）：仅连本机只读测试服务，不接真实云端；M3 以真实适配器替换。 */
+    private val ffiReadOnly: FfiReadOnlyController = FfiReadOnlyController(viewModelScope)
+    val ffiReadOnlyState: StateFlow<FfiReadOnlyState> = ffiReadOnly.state
 
     /** 云同步演示状态（未连接/首次同步进度/6 态/部署向导），由控制器持有并随 ViewModel 存活。 */
     val cloudSyncState: StateFlow<CloudSyncState> = cloudSync.state
@@ -334,6 +340,33 @@ class MainViewModel : ViewModel() {
         _overlay.value = null
     }
 
+    // ---------- FFI 只读链路（预集成，本地测试服务） ----------
+
+    fun openFfiReadOnly() {
+        _overlay.value = OverlayRoute.FfiReadOnly
+    }
+
+    fun closeFfiReadOnly() {
+        ffiReadOnly.onLeave()
+        _overlay.value = null
+    }
+
+    fun ffiReadCatalog() = ffiReadOnly.loadCatalog()
+
+    fun ffiLoadNextPage() = ffiReadOnly.loadNextPage()
+
+    fun ffiSelectItem(itemId: String) = ffiReadOnly.selectItem(itemId)
+
+    fun ffiOpenMedia(destDir: String) = ffiReadOnly.openSelectedMedia(destDir)
+
+    fun ffiTimeoutTest() = ffiReadOnly.runTimeoutTest()
+
+    fun ffiCancelTest() = ffiReadOnly.runCancelTest()
+
+    fun ffiErrorTest() = ffiReadOnly.runErrorTest()
+
+    fun ffiClearLog() = ffiReadOnly.clearLog()
+
     fun syncNow() = cloudSync.syncNow()
 
     fun recheckSync() = cloudSync.recheck()
@@ -397,6 +430,11 @@ class MainViewModel : ViewModel() {
                         provider = CloudProvider.CLOUDFLARE,
                         changing = current.changing,
                     )
+                }
+
+                is OverlayRoute.FfiReadOnly -> {
+                    ffiReadOnly.onLeave()
+                    _overlay.value = null
                 }
             }
             return true
@@ -465,5 +503,10 @@ class MainViewModel : ViewModel() {
     fun clearDemoCache() {
         DemoImageLoader.clear()
         _cacheCleared.value = true
+    }
+
+    override fun onCleared() {
+        ffiReadOnly.dispose()
+        super.onCleared()
     }
 }

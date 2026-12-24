@@ -25,6 +25,7 @@ import com.composables.icons.lucide.HardDrive
 import com.composables.icons.lucide.Images
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.RefreshCw
+import com.composables.icons.lucide.Server
 import com.lzjin.fullfold.DemoEmptyPreview
 import com.lzjin.fullfold.R
 import com.lzjin.fullfold.data.CloudSyncState
@@ -38,12 +39,13 @@ import com.lzjin.fullfold.ui.sync.SyncStatusBadge
 import com.lzjin.fullfold.ui.sync.providerIcon
 import com.lzjin.fullfold.ui.theme.FullfoldTheme
 
-/** 设置页演示与模拟卡：空图库/空剪藏空态预览（仅演示，走正常空态代码路径，不删除演示数据）。 */
+/** 设置页演示与模拟卡：空图库/空剪藏空态预览（仅演示，走正常空态代码路径，不删除演示数据）+ FFI 只读链路入口。 */
 @Composable
 internal fun DemoEmptyCard(
     preview: DemoEmptyPreview,
     compact: Boolean,
     onSelect: (DemoEmptyPreview) -> Unit,
+    onOpenFfiReadOnly: () -> Unit,
 ) {
     SettingsCard(
         icon = Lucide.Images,
@@ -60,6 +62,22 @@ internal fun DemoEmptyCard(
             selectedIndex = DemoEmptyPreview.entries.indexOf(preview),
             onSelect = { index -> onSelect(DemoEmptyPreview.entries[index]) },
             note = stringResource(R.string.settings_demo_empty_note),
+        )
+        Spacer(Modifier.height(if (compact) 8.dp else 12.dp))
+        FfHorizontalDivider()
+        Spacer(Modifier.height(if (compact) 8.dp else 10.dp))
+        Text(
+            text = stringResource(R.string.ffi_entry_note),
+            style = FullfoldTheme.type.caption,
+            color = FullfoldTheme.colors.textSecondary,
+        )
+        Spacer(Modifier.height(if (compact) 7.dp else 9.dp))
+        FfButton(
+            text = stringResource(R.string.ffi_entry_button),
+            onClick = onOpenFfiReadOnly,
+            modifier = Modifier.fillMaxWidth(),
+            style = FfButtonStyle.Secondary,
+            leadingIcon = Lucide.Server,
         )
     }
 }

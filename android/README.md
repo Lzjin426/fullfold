@@ -10,6 +10,7 @@ Fullfold 的 Android 只读首版：Kotlin + Jetpack Compose，一个模块同�
 | [`docs/PAUSE-HANDOFF.md`](docs/PAUSE-HANDOFF.md) | 2026-12-24 暂停交接记录（历史现场，最新状态以 `TECH_PLAN.md` 为准） |
 | [`docs/M2_SIZE_BASELINE.md`](docs/M2_SIZE_BASELINE.md) | M2 主 app release 构建体积/依赖拆解与双机冷启动基线（R8 release 5.58 MB vs debug 43.93 MB、冒烟结论、正式签名待办） |
 | [`docs/M2_REPORT.md`](docs/M2_REPORT.md) | **M2 收口报告**：逐项验收结论、关键实测数字汇总（x86_64/arm64 构建、API 29/16 KB 启动与对齐、体积/冷启动、取消/超时/杀进程/续拉、10k 请求/字节/内存）、M3 待决事项与复现入口 |
+| [`docs/FFI_INTEGRATION.md`](docs/FFI_INTEGRATION.md) | **FFI 只读链路预集成**：纯 Kotlin 契约 `RemoteReadOnlySource`、`FfiReadOnlySource` 适配器与降级、`FfiReadOnlyController`、设置页入口的只读验证页、`.so` 本地注入/绑定入库、R8 保留规则、本地测试服务与 5554 实测数字、M3 替换路径 |
 | 旁路分支 `feat/android-ffi-spike` 的 `android/docs/FFI_SPIKE.md` | Rust UniFFI 只读最小链路实测（x86_64 已通；arm64 待补） |
 
 ## 只读范围
@@ -49,6 +50,7 @@ ANDROID_HOME="C:/Users/Full stop/AppData/Local/Android/Sdk" \
 - 产物：`android/app/build/outputs/apk/debug/app-debug.apk`、`android/app/build/outputs/apk/release/app-release.apk`。
 - 单测报告：`android/app/build/reports/tests/testDebugUnitTest/index.html`。
 - 2026-12-24 W14 实测：`testDebugUnitTest + assembleDebug + assembleRelease` 成功，22/22 单测通过、0 编译警告；debug APK 43,212,298 字节，sha256 `e43582c0c452a2cfbf9d0ce39f318eb9d242d7ff8ffae16dce1e554aaf559d99`（体积随代码变化，以当次构建为准）。
+- 2026-12-24 W16（FFI 只读链路预集成）：`testDebugUnitTest` **50/50** 通过（既有 23 + 新增 27）；`assembleDebug` + `assembleRelease` 成功。debug APK 51,003,492 B，release APK 11,630,401 B（双 ABI `.so` + JNA 合计约 6.0 MB 原生库；release R8 已实测 JNA/UniFFI 可用）；详见 [`docs/FFI_INTEGRATION.md`](docs/FFI_INTEGRATION.md)。
 - **release 构建**：已启用 R8（`isMinifyEnabled`/`isShrinkResources`，规则见 `app/proguard-rules.pro`）。**正式签名尚未配置**，release 暂复用 debug 签名仅用于模拟器基线测量，不得对外分发。2026-12-24 W14（演示图与图标 WebP 瘦身后）：release APK **5,313,545 字节**，sha256 `f43afaf5b990f1cc5a480e9a749cb6cfa1a571b1832f0856bb99217b27500099`；W13 同源 WebP 前为 5,845,612 字节（净减 532,067 字节 / -9.1%）。M2 早期基线 5,577,944 字节（sha256 `3bb141ab…`，构建于 W13 之前）；双机冷启动 712 ms（手机）/ 875.5 ms（平板），冒烟无 FATAL/ANR。拆解、WebP 前后字节与结论见 [`docs/M2_SIZE_BASELINE.md`](docs/M2_SIZE_BASELINE.md)。
 
 ## 模拟器（双 AVD）
@@ -94,8 +96,11 @@ android/
 ├── app/src/main/java/com/lzjin/fullfold/
 │   ├── MainActivity.kt / FullfoldApp.kt / AppNavigation.kt / MainViewModel.kt
 │   ├── data/            # LibraryRepository 契约、Models、Demo* 合成演示库、图片解码
-│   └── ui/              # AppShell/Sidebar、Clips/Gallery/Search/Settings、
+│   │   └── remote/      # 远端只读契约/FFI 适配器/FfiReadOnlyController（预集成）
+│   ├── ui/              # AppShell/Sidebar、Clips/Gallery/Search/Settings、
+│   │   └── ffi/         # FfiReadOnlyScreen（设置 → 演示与模拟入口）
 │                        # Reader/ImageViewer/FilterPanel、components/、theme/
+│   └── uniffi/fullfold_android_ffi/  # build_rust.sh 生成的 Kotlin 绑定（入库；.so 不入库）
 ├── app/src/main/res/    # strings.xml（默认中文）、values-en、颜色/主题、图标
 ├── app/src/main/assets/demo/images/   # 随包合成展示素材
 ├── app/src/test/java/com/lzjin/fullfold/data/DemoLibraryRepositoryTest.kt

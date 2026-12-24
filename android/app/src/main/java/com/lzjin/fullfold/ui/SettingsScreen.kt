@@ -91,6 +91,7 @@ fun SettingsScreen(
     onRecheck: () -> Unit,
     onUpdateCredentials: () -> Unit,
     onSetDemoStatus: (SyncStatus) -> Unit,
+    onOpenFfiReadOnly: () -> Unit,
 ) {
     val colors = FullfoldTheme.colors
     BoxWithConstraints(
@@ -153,6 +154,7 @@ fun SettingsScreen(
                                     preview = demoEmptyPreview,
                                     compact = compactTwoColumn,
                                     onSelect = onSetDemoEmptyPreview,
+                                    onOpenFfiReadOnly = onOpenFfiReadOnly,
                                 )
                             }
                             Column(
@@ -218,6 +220,7 @@ fun SettingsScreen(
                                 preview = demoEmptyPreview,
                                 compact = false,
                                 onSelect = onSetDemoEmptyPreview,
+                                onOpenFfiReadOnly = onOpenFfiReadOnly,
                             )
                             AboutCard()
                             ReadOnlyCard(meta = meta)

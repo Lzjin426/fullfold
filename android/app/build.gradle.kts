@@ -8,6 +8,8 @@ android {
     compileSdk = 37
     compileSdkMinor = 2
     buildToolsVersion = "37.0.0"
+    // NDK 29 lets AGP strip jniLibs .so with llvm-strip (matches build_rust.sh toolchain).
+    ndkVersion = "29.0.14206865"
 
     defaultConfig {
         applicationId = "com.lzjin.fullfold"
@@ -15,6 +17,11 @@ android {
         targetSdk = 37
         versionCode = 1
         versionName = "0.1.0"
+        // Local FFI pre-integration builds x86_64 (emulator) + arm64-v8a (device).
+        // Formal release may drop to arm64-only once ABI/size decisions land (see docs/FFI_INTEGRATION.md).
+        ndk {
+            abiFilters += listOf("x86_64", "arm64-v8a")
+        }
     }
 
     buildTypes {
@@ -45,6 +52,10 @@ android {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
+        jniLibs {
+            // UniFFI/JNA dlopen .so directly from the APK; keep them uncompressed and page-aligned.
+            useLegacyPackaging = false
+        }
     }
 }
 
@@ -58,6 +69,8 @@ dependencies {
     implementation(libs.androidx.compose.foundation)
     implementation(libs.androidx.compose.material3)
     implementation(libs.kotlinx.coroutines.android)
+    // UniFFI 0.33 generated bindings (uniffi.fullfold_android_ffi) run on JNA direct mapping.
+    implementation(libs.jna) { artifact { type = "aar" } }
     implementation(libs.icons.lucide) {
         exclude(group = "org.jetbrains.compose.foundation", module = "foundation")
     }

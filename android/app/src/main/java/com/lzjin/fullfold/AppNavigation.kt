@@ -37,6 +37,9 @@ sealed interface OverlayRoute {
 
     /** 断开连接确认页。 */
     data object DisconnectConfirm : OverlayRoute
+
+    /** FFI 只读链路（预集成）：仅连接本机只读测试服务，不访问真实云端。 */
+    data object FfiReadOnly : OverlayRoute
 }
 
 /** 分页列表界面状态：只追加数据层返回的页，不在界面层重新排序或过滤。 */

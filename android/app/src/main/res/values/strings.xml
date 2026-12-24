@@ -345,4 +345,82 @@
     <string name="disconnect_body">本机将停止同步。本机和云端已有的内容都会保留。</string>
     <string name="disconnect_confirm">断开连接</string>
     <string name="disconnect_cancel">取消</string>
+
+    <!-- FFI 只读链路预集成（仅连接本机只读测试服务，不访问真实云端） -->
+    <string name="ffi_entry_note">预集成：经 Rust FFI 读取本机只读测试服务，不接真实云端。</string>
+    <string name="ffi_entry_button">FFI 只读链路（本地测试服务）</string>
+    <string name="ffi_title">FFI 只读链路</string>
+    <string name="ffi_subtitle">Rust fullfold-core 只读协议 · UniFFI → Kotlin/Compose</string>
+    <string name="ffi_badge">FFI 预集成</string>
+    <string name="ffi_local_note">仅连接本机只读测试服务，不访问真实云端</string>
+    <string name="ffi_config_title">当前配置</string>
+    <string name="ffi_config_line">baseUrl=%1$s · prefix=%2$s · timeoutMs=%3$d · pageSize=%4$d</string>
+    <string name="ffi_btn_read">读取目录</string>
+    <string name="ffi_btn_next">下一页</string>
+    <string name="ffi_btn_media">打开媒体</string>
+    <string name="ffi_btn_timeout">超时测试</string>
+    <string name="ffi_btn_cancel">取消测试</string>
+    <string name="ffi_btn_error">异常测试</string>
+    <string name="ffi_busy">后台线程执行中（Rust 阻塞调用，不占主线程）…</string>
+    <string name="ffi_error_expected">符合预期：%1$s</string>
+    <string name="ffi_error_unexpected">错误：%1$s</string>
+    <string name="ffi_err_not_found">未找到（NotFound）</string>
+    <string name="ffi_err_network">网络错误（Network）</string>
+    <string name="ffi_err_timeout">超时（TimedOut）</string>
+    <string name="ffi_err_cancelled">已取消（Cancelled）</string>
+    <string name="ffi_err_protocol">协议错误（Protocol）</string>
+    <string name="ffi_err_invalid_config">配置无效（InvalidConfig）</string>
+    <string name="ffi_err_io">本机读写错误（Io）</string>
+    <string name="ffi_err_unavailable">FFI 不可用（Unavailable）</string>
+    <string name="ffi_catalog_title">已校验提交（一次读取绑定）</string>
+    <string name="ffi_meta_head">head.seq=%1$d · headId=%2$s</string>
+    <string name="ffi_meta_commit">commit=%1$s…</string>
+    <string name="ffi_meta_tree">tree=%1$s…</string>
+    <string name="ffi_meta_counts">entries=%1$d · items=%2$d · offset=%3$d · pageSize=%4$d</string>
+    <string name="ffi_meta_loaded">已加载 %1$d / %2$d 条 · requests=%3$d · elapsed=%4$dms</string>
+    <string name="ffi_catalog_verify_note">目录条目均来自哈希校验通过的 item.json</string>
+    <string name="ffi_verified_badge">已校验 ✓</string>
+    <string name="ffi_verified_ok">校验通过 ✓</string>
+    <string name="ffi_unverified">未校验</string>
+    <string name="ffi_item_line">id=%1$s · kind=%2$s · %3$dB</string>
+    <string name="ffi_item_path">path=%1$s</string>
+    <string name="ffi_item_sha">item.json sha=%1$s…</string>
+    <string name="ffi_item_source">source=%1$s</string>
+    <string name="ffi_item_open_hint">点按选中；再点「打开媒体」经 FFI 校验落盘并显示图片</string>
+    <string name="ffi_media_title">媒体已落盘并校验</string>
+    <string name="ffi_image_desc">从本地测试服务读取并校验落盘的图片</string>
+    <string name="ffi_decoding">解码中…</string>
+    <string name="ffi_decode_failed">BitmapFactory 解码失败</string>
+    <string name="ffi_media_meta">item=%1$s · %2$dB · %3$s</string>
+    <string name="ffi_media_sha">sha256=%1$s（%2$s）</string>
+    <string name="ffi_media_local">本地 SHA-256 复核：%1$s</string>
+    <string name="ffi_local_ok">通过 ✓</string>
+    <string name="ffi_local_mismatch">不一致</string>
+    <string name="ffi_media_path">file=%1$s</string>
+    <string name="ffi_media_requests">requests=%1$d · elapsed=%2$dms</string>
+    <string name="ffi_log_title">运行日志（Rust FFI）</string>
+    <string name="ffi_log_clear">清空</string>
+    <string name="ffi_log_empty">尚无日志</string>
+    <string name="ffi_log_read_start">读取目录：</string>
+    <string name="ffi_log_read_ok">目录成功：</string>
+    <string name="ffi_log_read_failed">目录失败：</string>
+    <string name="ffi_log_next_start">加载下一页：</string>
+    <string name="ffi_log_next_ok">下一页成功：</string>
+    <string name="ffi_log_next_failed">下一页失败：</string>
+    <string name="ffi_log_next_out_of_range">无更多页，跳过下一页请求：</string>
+    <string name="ffi_log_media_start">打开媒体：</string>
+    <string name="ffi_log_media_ok">媒体成功：</string>
+    <string name="ffi_log_media_failed">媒体失败：</string>
+    <string name="ffi_log_timeout_start">超时测试：</string>
+    <string name="ffi_log_timeout_ok">超时测试通过：</string>
+    <string name="ffi_log_timeout_unexpected">超时测试未通过：</string>
+    <string name="ffi_log_cancel_start">取消测试：</string>
+    <string name="ffi_log_cancel_called">已调用 cancel()：</string>
+    <string name="ffi_log_cancel_ok">取消测试通过：</string>
+    <string name="ffi_log_cancel_unexpected">取消测试未通过：</string>
+    <string name="ffi_log_error_start">异常测试：</string>
+    <string name="ffi_log_error_matched">异常测试符合预期：</string>
+    <string name="ffi_log_error_unexpected">异常测试不符合预期：</string>
+    <string name="ffi_log_stale_dropped">丢弃过期任务结果：</string>
+    <string name="ffi_log_left_page">离开页面，已取消在途任务：</string>
 </resources>

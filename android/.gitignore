@@ -11,3 +11,6 @@ captures/
 *.apk
 *.aab
 *.hprof
+
+# FFI native libraries injected locally from build_rust.sh (never committed; rebuilt per machine)
+app/src/main/jniLibs/
