@@ -57,7 +57,7 @@
   - Quiet 关联（仅文章）：可选 `quiet_doc{library,library_path,path,last_rev,last_synced_at,synced_note_ids[],pending[],pending_remote_rev,comment_ids{},excluded_note_ids[]}`，不提升 schema；`pending[]` 最多 500 条。
   - 模板：可选 `template`（购物/选型/表格剪藏模板，缺省按普通正文）。
   - 未知字段：保留在 `extra` 中写回。
-- **字段归属（v0.1.10 云同步预留）**：`item.json`（含 `videos[]` 每项）所有字段必须在 `model::ITEM_FIELD_OWNERSHIP` / `ITEM_VIDEO_FIELD_OWNERSHIP` 显式归入四类之一，并由模型归属守卫测试校验穷尽；新增字段必须同时补归属表与测试。
+- **字段归属（v0.1.10 云同步）**：`item.json`（含 `videos[]` 每项）所有字段必须在 `model::ITEM_FIELD_OWNERSHIP` / `ITEM_VIDEO_FIELD_OWNERSHIP` 显式归入四类之一，并由模型归属守卫测试校验穷尽；新增字段必须同时补归属表与测试。
   - **内容事实**：条目内容本身与跨设备一致的事实——`id`、`title`、`note`、`kind`、`added_at`、`original_filename`、`ext`、`bytes`、`width`、`height`、`sha256`、`source_url`、`author`、`published_at`、`excerpt`、`reading_min`、`duration_ms`、`platform`、`media_url`、`expected_bytes`、`videos`（除 `file`）、`cover`、`cover_derived`、`inline_images`、`image_widths`、`site_icon`、`author_avatar`、`render`、`highlights`、`image_notes`、`video_notes`、`failed_images`、`failed_images_dismissed`、`deleted_at`、`exif`、`sources`、`template`、`is_live_photo`、`live_photo_video`，以及 `schema_version`/`id` 等身份字段。
   - **共享元数据**：随库同步的组织与版本元信息——`tags`、`folders`、`favorite`、`status`、`read`、`read_progress`、`updated_at`、`rev`、`rating`、`extra`（未知字段按共享元数据保守保留）。
   - **设备本地状态**：不随云同步扩散的本机指针——`source_path`（本机绝对来源路径）、`quiet_doc`（本机 Quiet 库关联）、`video_file` 与 `videos[].file`（本机已下载文件槽位）；导出默认脱敏会剔除 `source_path` 与 `quiet_doc`。
@@ -71,8 +71,8 @@
 - 字段：`schema_version`、`revision`（`u64`，缺省 0，每次实际写入提交 `+1`）、`id`（`lib_…`）、`name`、`folders[]`（`id`、`name`、`parent`、`scope`=`gallery`|`clips`、`color`=`#RRGGBB` 或 null、可选 `icon`、可选 `updated_at` 与 `deleted_at`（unix 毫秒），外加未知字段 `extra`）、`clip_tags[]`、`gallery_tags[]`、`tag_styles`（可选映射，`#[serde(default)]` 且空表不落盘）、`pending_folder_cleanup`（可选，`#[serde(default)]` 且空表不落盘，键为被删除文件夹 ID，值为 `{folders:[FolderId], items:[[ItemId, added_at_ms]]}`，记录待清理文件夹子树与受影响条目，旧库缺省为空、向后兼容），未知顶层字段保留在 `extra`。读取时自动修复缺失/自指的 `parent`，写回时保留其它字段。
 - **自定义文件夹 / 标签图标（方案 A，v0.1.9 起）**：
   - 图标只存 `{"kind":"line"|"emoji","value":"..."}`，绝不存任意文件路径或 base64。`line` 的 `value` 必须在内置 42 颗线性图标白名单 `LINE_ICON_IDS` 内；`emoji` 必须是单个合法 Emoji（支持 ZWJ 组合、肤色修饰、区域旗帜、标签旗帜与键帽，拒绝 ASCII、多 Emoji 连写与超长输入）。非法图标/颜色读取时降级忽略，写入入口校验拒绝。
-  - 文件夹：`folders[].icon` 可选（缺省/`null` 为默认文件夹线性图标）；`folders[].color` 沿用 `#RRGGBB`（缺省/`null` 为默认石板灰）。`folders[].updated_at` 与 `deleted_at` 为预留的同步时间戳/墓碑字段（`#[serde(default)]`，缺省不落盘）；读取与列表输出跳过 `deleted_at` 非空的墓碑文件夹，旧库缺字段无缝兼容。
-  - 标签：`tag_styles` 为以归一化标签名为键的映射，值 `{id?, icon?, color?, updated_at?, deleted_at?}`（全部 `#[serde(default)]`，可选字段缺省不落盘）。`id` 预留为 `tag_<ULID>`（首次写入样式时生成并保持稳定），`updated_at`/`deleted_at` 为 unix 毫秒；删除标签不再被任何空间引用时写入墓碑（清空 `icon`/`color`、记录 `deleted_at`/`updated_at`）而不是物理删除记录。`item.json` 的 `tags` 仍为字符串数组，存储形态不变；未设置样式的标签保持默认 `#` 与中性灰。
+  - 文件夹：`folders[].icon` 可选（缺省/`null` 为默认文件夹线性图标）；`folders[].color` 沿用 `#RRGGBB`（缺省/`null` 为默认石板灰）。`folders[].updated_at` 与 `deleted_at` 为同步用时间戳/墓碑字段（`#[serde(default)]`，缺省不落盘）；读取与列表输出跳过 `deleted_at` 非空的墓碑文件夹，旧库缺字段无缝兼容。
+  - 标签：`tag_styles` 为以归一化标签名为键的映射，值 `{id?, icon?, color?, updated_at?, deleted_at?}`（全部 `#[serde(default)]`，可选字段缺省不落盘）。`id` 为 `tag_<ULID>`（首次写入样式时生成并保持稳定），`updated_at`/`deleted_at` 为 unix 毫秒；删除标签不再被任何空间引用时写入墓碑（清空 `icon`/`color`、记录 `deleted_at`/`updated_at`）而不是物理删除记录。`item.json` 的 `tags` 仍为字符串数组，存储形态不变；未设置样式的标签保持默认 `#` 与中性灰。
   - 纯函数合并/迁移（`fullfold_core::icon_style`）：`migrate_tag_styles` 归一键名、降级非法 icon/color、保留墓碑；`merge_tag_styles(local, remote)` 先迁移两侧再逐键合并，同一键按较新 `updated_at` 胜出（时间相同墓碑优先，再按规范 JSON 字典序确定性取大，结果与输入顺序无关），删除墓碑永不物理丢失。
 - **统一图库锁与跨进程写事务（`library_txn.rs`）**：条目、`library.json` 元数据与索引维护共用 `<meta>/index.db-library.lock`（位于可删重建的 `index.db-*` 派生前缀下，不进真相源快照；锁文件长期保留，进程退出自动释放）。写路径固定锁顺序：实例写锁 → 图库锁 `index.db-library.lock` → 若旧 `<meta>/library.lock` 已存在则兼容获取 → 随后才访问内存元数据与索引；旧 `library.lock` 仅兼容保留，新代码不创建。所有入口（桌面端/CLI/核心库）修改 `library.json` 时从磁盘最新版本重放，并在 `library.id` 变化、磁盘 `revision` 回退、同一字段/文件夹子树/标签被并发修改时返回 `CoreError::Locked`，不覆盖并发写入；仅内容实际变化时提交并递增 `revision`。维护打开在打开阶段即获取该锁（锁文件不存在时创建），`open_read_only` 不创建任何锁文件。
 - **文件夹删除与清理续作**：删除文件夹在写事务内把整个子树从 `folders[]` 移除，并把 `{folders, items}` 登记到 `pending_folder_cleanup[id]`，随后逐条清理条目的 `folders` 引用并更新/删除索引行。条目目录已缺失视为已清理（删除残留索引行）；条目暂不可读写或损坏时保留在待办中，后续维护打开或对同一 ID 重试删除会继续清理；全部完成后移除待办并清理索引中的文件夹分配。清理条目失败不阻断图库打开。
@@ -121,9 +121,9 @@
 - Quiet 导出含 DocxXML（四色高亮映射与批注清单）与 Markdown 两种形态；资源从 `inline_images`/`cover`/正文引用收集并重命名为 `.assets/…`，不修改条目内原文件。Obsidian 导出为可选目录导入，不改动原图库布局。
 - 实况照片、视频与标注均复用条目目录内相对路径，不新增顶层目录；跨端（桌面 / CLI / Wasm 演示 / 扩展）共享同一 `item.json` 字段语义，Wasm 演示使用内存 `Backend` 不落盘。
 
-## 11. 图库迁移、整库导出与同步预留（v0.1.9 / v0.1.10）
+## 11. 图库迁移、整库导出与同步清单（v0.1.9 / v0.1.10）
 
-- **共享排除表（`sync_manifest`）**：`PathClass` 分四类——`Truth`（`item.json`、`files/**`、`library.json`、`external-tags.json` 等真相源）、`Derived`（`index.db*`、`cache/**` 等可删重建派生层）、`LocalState`（`staging/**`、回收站/下载锁等本机运行态）、`Secret`（`.fullfold/bridge.json` 等含令牌文件）。`is_excluded_path` 严格排除 `.fullfold/`（含旧 `.tuxia/`）与 `bridge.json`、`index.db*`、缩略图缓存、下载锁（`.download.lock`）、暂存（`staging/`、`cache/`、`thumbs/`）及系统垃圾/临时文件；`scan_tree` 跳过符号链接并按归一化路径确定性排序，全文件 SHA-256 以 2 MiB 流式缓冲计算（禁止整文件读入）。导出包的 `manifest.json` 与 `checksums.sha256` 复用同一扫描与校验函数。
+- **共享排除表（`sync_manifest`）**：`PathClass` 分四类——`Truth`（`item.json`、`files/**`、`library.json`、`external-tags.json` 等真相源）、`Derived`（`index.db*`、`cache/**` 等可删重建派生层）、`LocalState`（`staging/**`、回收站/下载锁等本机运行态）、`Secret`（`.fullfold/bridge.json` 等含令牌文件）。`external-tags.json` 虽分类为 `Truth`，但物理位于 `.fullfold/` 下，按排除规则不进入导出包、也不参与云同步。`is_excluded_path` 严格排除 `.fullfold/`（含旧 `.tuxia/`）与 `bridge.json`、`index.db*`、缩略图缓存、下载锁（`.download.lock`）、暂存（`staging/`、`cache/`、`thumbs/`）及系统垃圾/临时文件；`scan_tree` 跳过符号链接并按归一化路径确定性排序，全文件 SHA-256 以 2 MiB 流式缓冲计算（禁止整文件读入）。导出包的 `manifest.json` 与 `checksums.sha256` 复用同一扫描与校验函数。
 - **多层文件夹导入**：递归遍历源目录（不跟随符号链接，跳过 `.DS_Store`/`Thumbs.db`/`desktop.ini`/隐藏垃圾与暂存残片），按相对目录幂等创建嵌套文件夹（同名同父复用），2 MiB 流式复制并同时计算 SHA-256，默认跳过重复内容；源目录只读，绝不改写原文件。云占位（macOS `.icloud`、Windows 离线/回忆属性重解析点）与不支持格式温和记入问题明细，不中断整批。取消保留已成功项，不回滚整批。
 - **Eagle 全量迁入**：只读解析 `.library/metadata.json` 文件夹树与 `images/<id>.info/metadata.json`（`name`/`tags`/`folders`/`annotation`/`url`/`star`/`isDeleted`），默认跳过 `isDeleted: true` 回收站条目；在指定或 Eagle 库名根文件夹下还原完整文件夹树，保留标签、备注、来源链接与 1–5 星评分；原件以流式复制 + SHA-256 去重，绝不写入 `.library`。
 - **整库无锁定导出**：导出过程不获取图库写锁、不改写源库；最终包在目标同级临时目录 `.<name>.tmp-<ulid>` 组装完成后原子改名发布（目标非空时自动在目标下新建唯一 `Fullfold-导出-<stamp>` 子目录）。布局：
@@ -147,3 +147,90 @@
 - **重抓原子提交**：覆盖式重抓先在同一卷的 `.fullfold/recapture-stage-<stamp>/` 组装并校验完整新版本（含旧 `files/` 副本与新资源/正文/快照/元数据），校验通过后以目录切换提交；`.fullfold/recapture.journal` 与 `.recapture-prev-<stamp>/` 保留上一版指针，备份包含完整 `files/` 与 `record.json`。journal（`format: 2`）记录待提交 `content.md` 与 `item.json` 的哈希（`content_sha256` / `item_sha256`）及 `had_old_files`；恢复时只有两者都与当前文件一致才判定已提交，缺判据的旧 journal 保守按未提交回滚。回滚失败（删除/改名失败或 `files` 非目录）保留 journal、prev 与 stage 供下次重试，成功或确认已提交后才删除 journal。维护打开自动回滚未完成交换，只读打开不动任何文件；提交后的正文与摘要重建搜索索引。
 - **视频稳定身份**：扩展生成 `videos[].source_key`（见 `item.json`）；核心重抓按 `source_key` 匹配旧视频，旧条目无 `source_key` 时才回退规范化 `media_url`。无法匹配的旧视频保留旧 ID、文件与 notes；未知新视频分配不冲突的新 `vN`，并单遍重写正文 `<video data-ff-id>`；顺序只决定排版。
 - **实况照片迁移**：完整原条目先备份到 `.fullfold/backups/live-photo-migration-<stamp>/`（含 `record.json`），旧视频目录移入同备份的 `legacy/<id>/` 后再合并；备注按内容与身份逐条合并，冲突保留不丢，记录可支持重跑。旧版已入库且超过 24MB 的伴生视频跳过迁移并保留原拆分条目与文件（可诊断告警），迁移内部失败也不会阻断图库打开；新导入仍执行 24MB 上限校验并回报部分失败。
+
+## 13. 云同步本机状态与自部署检查点（v0.1.10）
+
+> 源码真相源：`crates/core/src/sync/{state,snapshot,protocol,engine,conflict,history,video,merge,remote,selfhost,cloudflare_deploy}.rs`、`crates/app/src/state/cloud_sync/config.rs`、`crates/app/src/platform/secrets.rs`、`crates/app/src/bg/cloud_sync_deploy*.rs`；协议跨端真相源：`services/cloud-sync-worker/shared/protocol.json`（与 Rust `protocol.rs` 常量、字段顺序、规范 JSON 一致）。
+
+### 13.1 状态根与 Edition 隔离
+
+- 云同步全部本机状态位于 **`<config_dir>/sync/`**，`<config_dir>` 随 `Edition` 解析（正式版与 `Fullfold Dev` 的配置目录天然隔离，另有各自日志/端口段）；**状态根位于图库目录之外，绝不向图库写入同步状态、连接配置、密钥、检查点或备份**。同步对图库只按合并结果经暂存与原子改名写共享真源（`item.json`、`files/**`、`library.json`），不写 `.fullfold/` 下的同步专有文件。
+
+```text
+<config_dir>/sync/
+  device.json                                   # 本机稳定设备身份（dev_<26位ULID>）
+  libraries/<library_id>/
+    state.json                                  # 该图库同步开关、基线、日志、历史与墓碑
+    deploy-checkpoint.json                      # Cloudflare 一键部署检查点（非密，按图库隔离）
+    connection.json                             # 非密连接配置（S3/WebDAV/自部署）
+    conflicts/<id>.json                         # 待处理开放冲突草稿
+    conflicts/resolved/<id>.json                # 已解决冲突全文（核对/追溯）
+    conflicts/undo/<token>.json                 # 10 秒撤销所需原始字节与副本路径
+    backups/first-<created_ms>/**               # 首次开启同步前的本机元数据备份
+    cache/baseline.json                         # 基线快照缓存（可删可重建）
+```
+
+| 路径 | 用途 | 可删性 / 不可删边界 |
+|---|---|---|
+| `device.json` | 设备身份 `{v:1,id,name,created_ms}`；首次按 `fallback_name` 创建后幂等复用 | **不应手删**：删除后下次同步会生成新设备 ID，被其他设备视为新设备（影响墓碑 `seen_by`、活跃设备与历史设备归属） |
+| `libraries/<library_id>/state.json` | `LibrarySyncState`：`sync_enabled`（默认开）、`paused`、`sync_videos`（默认关）、`last_head`、`baseline_commit`/`baseline_tree`、`last_sync_ms`/`last_sync_summary`/`last_error`、`backup_done`、`log`（最多 50 条）、`history`（30 天内）、`tombstones`；未知字段原样保留 | **不应手删**：缺失会回退默认状态，丢失墓碑（可能导致已删条目复活）、历史索引与 `backup_done`，下次同步重建基线并重新执行首次备份检查（已有备份幂等复用） |
+| `libraries/<library_id>/conflicts/<id>.json` | 待处理冲突草稿（双方文本、词级差异来源、条目定位） | **不应手删**：属于未处理用户冲突证据；丢失后冲突不可再从本机恢复 |
+| `libraries/<library_id>/conflicts/resolved/<id>.json` | 已解决冲突全文 | 用户状态/审计记录，非缓存，不应手删 |
+| `libraries/<library_id>/conflicts/undo/<token>.json` | 10 秒撤销记录（含原 `item.json`、`content.md` 字节与 `KeepBoth` 副本路径） | 由解决/撤销流程管理；过期或已用由流程清理，不应手删 |
+| `libraries/<library_id>/backups/first-<created_ms>/` | 首次开启同步前备份：全部条目目录的 `item.json`（保持相对路径）、`<meta>/library.json` 与 `manifest.json`（相对路径 → SHA-256/字节数、条目数、总字节、创建时间）；不复制图片、视频、缓存、索引与任何密钥；已完成过则幂等复用现有备份 | **不应手删**（回滚兜底）；不自动清理 |
+| `libraries/<library_id>/cache/baseline.json` | 基线快照缓存（v1，含提交/树哈希、资产、条目、库元数据、墓碑与正文） | **可删可重建**：缺失、损坏或哈希不匹配时回退远端按基线提交重建 |
+| `libraries/<library_id>/connection.json` | 非密连接配置（v1）：连接 ID、标签、S3 端点/桶/区域/前缀、WebDAV 地址/同步目录或自部署端点 | **不应手删**：断开连接必须由应用先删系统凭据、成功后再删本文件并关闭同步 |
+| `libraries/<library_id>/deploy-checkpoint.json` | 自部署检查点（非密，v1，按图库隔离）：账号 ID/展示名、workers.dev 子域、D1 uuid、R2 桶/回落标记、Worker 上传/子域/URL、迁移完成位、`setup_done`、更新时间与未知扩展字段 | 仅在放弃续跑时可忽略/删除；成功后由应用自动删除；损坏或版本不符会被忽略（可重新开始） |
+
+### 13.2 密钥与自部署待保存结果边界
+
+- 密钥只存系统凭据库，**绝不进入图库、`connection.json`、`deploy-checkpoint.json`、日志、错误文案或 `Debug` 输出**：
+  - Windows：系统「凭据管理器」（通用凭据，DPAPI 保护）；
+  - macOS：系统钥匙串（Keychain `SecItem*`，密钥仅内存字节传入）；
+  - Linux / 其它 Unix：`<config_dir>/sync/secret-<hash>.json`，权限收紧 `0600`（文件权限兜底，非系统级密钥链）。
+- 凭据账户名为 `fullfold.cloud-sync.<edition>.<library_id>.<connection_id>`，保存 S3/WebDAV/自部署连接密钥（自部署为 `qk_...`）；`Debug` 与错误均为脱敏文案。
+- 一键自部署成功但本地连接保存失败时，待保存结果（`worker_url`、`connection_key`、`storage`）写入系统凭据库临时条目 `fullfold.cloud-sync.<edition>.<library_id>.deploy-pending`（仅此处与内存持有明文）；退出或切库保留该临时条目与检查点供续跑，重试只重跑「写系统凭据 → 原子写 `connection.json` → 触发同步」保存事务，不再请求 Cloudflare，避免命中 `already_initialized`。
+
+### 13.3 云端对象、协议版本与分块阈值
+
+- 协议标识 `fullfold-sync/1`，`PROTOCOL_VERSION = 1`、`OBJECT_VERSION = 1`、`COMMIT_FORMAT_VERSION = 1`、`COMMIT_APP = "fullfold/0.1.10"`、`enc = "none"`；跨端冻结契约同时登记在 `services/cloud-sync-worker/shared/protocol.json` 与 `shared/vectors.json`（Rust 测试读取同一向量逐字节对齐）。
+- 远端对象键（相对同步 prefix，全部不可变、按内容寻址；仅 `head.json` 可变且只经条件写更新）：
+  - Blob `o/<sha256>`：小文件原始字节，哈希等于键；
+  - Chunk `c/<sha256>`：大文件分块原始字节（1 B–8 MiB），哈希等于键；
+  - FileIndex `i/<整文件 sha256>`：大文件分块清单（规范 JSON，`kind=chunked`，内部 `sha256` 等于键，非尾块 8 MiB、尾块 1–8 MiB、总和等于 `size`）；
+  - Tree `t/<sha256>`：目录树规范 JSON（条目 `{path,sha,size,chunked}` 按路径 UTF-8 字节升序严格无重复，`chunked == (size > 32 MiB)`）；
+  - Commit `m/<sha256>`：提交规范 JSON（`v,seq,tree,parents,device,device_name,time_ms,message,enc,app,format`）；
+  - 头部 `head.json`（`v,seq,commit,head_id,updated_ms,device`），写入须满足 `expected_etag == 当前 head_id` 且 `seq == 当前 seq + 1`；首次创建 `expected_etag = null` 且 `seq = 1`；新提交 `parents` 必须包含当前头提交。
+- 规范 JSON 固定为紧凑 UTF-8（`serde_json::to_vec` 字段顺序、无空白、无未知字段），禁止 `HashMap` 顺序进入规范字节；相对路径为非空 POSIX 路径，禁止前导/尾随 `/`、反斜杠、NUL、Windows 盘符与 `.`/`..` 段。
+- 分块与限额常量（以 `crates/core/src/sync/protocol.rs` 与 `shared/protocol.json` 为准）：分块阈值 `CHUNK_THRESHOLD_BYTES = 32 MiB`，分块大小 `CHUNK_SIZE_BYTES = 8 MiB`，单文件上限 `MAX_FILE_BYTES = 1 GiB`，单批上传建议上限 32 MiB / 64 个对象；单对象请求体上限 32 MiB。
+
+### 13.4 自有服务端 `/v1/*` 契约（自部署 Worker）
+
+服务端为 Node 24 可直接运行与测试的零运行时依赖 Workers + D1 + Durable Objects（`AccountDO`/`LibraryDO`/`BlobsDO`）+ 可选私有 R2，只做对象信封、哈希与 CAS 校验并原样存储字节，不解析 Fullfold 业务 JSON，不写 `console` 日志、不采集 IP/UA，错误体固定为 `{"error":{"code","message"}}`（限流附带 `error.retry_after_ms` 与 `Retry-After`）。
+
+| 方法与路径 | 鉴权 | 语义 |
+|---|---|---|
+| `GET /v1/health` | 无 | `200 {ok,service:"fullfold-cloud-sync",protocol:"fullfold-sync/1",storage:"r2"\|"do"}` |
+| `POST /v1/setup` | `X-Setup-Token == SETUP_TOKEN` | 仅首次成功：生成账号/库并返回 `qk_` 连接密钥（明文只返回这一次）；之后 `409 already_initialized`；错令牌 `403 forbidden`，未配置 `503 setup_disabled` |
+| `POST /v1/pairing-codes` | `Bearer qk_...` | 生成一次性 `qp_` 配对码（24 随机字节），`201 {code,expires_at_ms}`；TTL 10 分钟、单次使用、每账号最多 8 个活跃码，超限 `429 too_many_pairing_codes`（带 `Retry-After`）；服务端只存哈希 |
+| `POST /v1/pair` | 无 | 提交 `{"code":"qp_..."}`，原子校验并消费后返回当前 `qk_` 明文；过期 `401 pair_expired`、已用/未知/格式错 `401 pair_invalid`、服务端无法派生 `503 pair_unavailable`（不消耗配对码）；并发消费同一码仅一个成功 |
+| `GET /v1/head` | `Bearer qk_...` | `200 {head,etag}`；尚未建头 `404 no_head` |
+| `PUT /v1/head` | `Bearer qk_...` | 条件写 CAS（`If-Match` 优先于 body 的 `expected_etag`；两者都缺按冲突处理）；成功 `200 {etag}`；`409 conflict`（顶层附当前 `current`）、`409 invalid_parent`、`422 invalid_head`；`LibraryDO` 串行事务内校验 `m/` 与 `t/` 存在且信封合法、`commit.seq == head.seq`，原子更新头并追加提交日志 |
+| `HEAD/GET/PUT/DELETE /v1/objects/{kind}/{sha256}` | `Bearer qk_...` | `kind ∈ o,c,i,t,m` 且 sha 为 64 位小写十六进制；`PUT` 首次 `201`、幂等 `200`，校验信封并记配额（超限 `507 quota_exceeded`，超 32 MiB `413 too_large`，非法 `422 invalid_object`）；`GET` 原始字节；`HEAD` 返回长度与 ETag；`DELETE` 幂等并释放配额；无对象列举或 GC 端点 |
+
+- `qk_` 由 `HKDF-SHA256(SETUP_TOKEN, salt="fullfold-sync/qk-derive/v1", info=account_id)` 派生 32 字节，服务端只持久化 `SHA-256(qk_)` 与配对码哈希。`SETUP_TOKEN` 须为 ≥32 字节随机值且部署期间保持稳定：**轮换或删除后，新 `/v1/pair` 返回 `503 pair_unavailable` 且不消耗配对码，但既有 `qk_` 仍按存储哈希校验有效；初始 `/v1/setup` 不可重复（`409 already_initialized`），重新初始化不可能**。
+- 存储模式：绑定 `R2_BUCKET` 时使用 R2（键 `accounts/{account_id}/objects/{prefix}/{sha256}`），否则回落 `BlobsDO`（512 KiB 分片，键 `{prefix}/{sha256}`）；默认配额 DO 4 GiB / R2 9 GiB（可由 `QUOTA_DO_BYTES` / `QUOTA_R2_BYTES` 覆盖），按账号下不同对象键去重记账、幂等重传不重复计费、删除释放。D1 仅作最终一致的目录投影（写失败忽略），同步正确性、配额与 CAS 不依赖 D1。
+
+### 13.5 同步、合并、冲突、历史与备份不变量
+
+- **同步范围**：只同步 `sync_manifest::is_excluded_path` 之外的 Truth 文件；`.fullfold/`（含旧 `.tuxia/`）、`index.db*`、缓存/缩略图、暂存、下载锁、`bridge.json` 与系统垃圾一律排除。因此 **`<meta>/external-tags.json` 不进入云同步**。`item.json` 脱敏为共享文档（按第 3 节字段归属剥离设备本地 `source_path`/`quiet_doc`/`video_file`/`videos[].file` 与派生 `palette`/`palette_version`）；`library.json` 规范化为虚拟路径 `meta/library.json`（移除本机 `revision` 与 `pending_folder_cleanup`）；墓碑写入 `meta/tombstones.json`。
+- **开关与暂停**：`sync_enabled=false` 或 `paused=true` 时零远端请求（分别返回 `Disabled` / `Paused`）；取消（切库/退出/断开）视为 `Cancelled`，不写入 `last_error`、不触发退避。
+- **首次备份**：首次执行同步（`backup_done=false`）前先创建 `backups/first-<created_ms>/` 本机元数据备份，失败则中止本次同步且不标记完成；备份幂等，不复制原件、缓存、索引或密钥。
+- **头部 CAS 与重试**：`put_head` 冲突时重读远端并重新合并，单次 `sync_once` 最多 `MAX_HEAD_CAS_ATTEMPTS = 5` 次，耗尽返回 `SyncError::Conflict`；不支持条件写的后端必须写后回读校验，绝不静默覆盖其他设备的更新。
+- **三方合并与冲突草稿**：以「本机为 ours、远端为 theirs、上次基线为 base」自动合并资产、条目/字段、正文块、库元数据与墓碑；只有离线分叉超过 `CONFLICT_OFFLINE_GAP_MS`（5 分钟）且双方相对基线各改动至少 `CONFLICT_MIN_CHANGED_BLOCKS`（3 个正文块）才生成冲突草稿，其余走自动合并（单边改动取改方、删改相遇改方胜、双方同改按 `updated_at` 较新者胜，文件夹/标签按 `updated_at` 优先逐项合并、标签样式同时间墓碑优先）。
+- **冲突解决与 10 秒撤销**：冲突记录、已解决记录与撤销记录全部在库外 `conflicts/`。解决三选一：`KeepLocal`（保留本机正文，只推进时间戳与 `rev`）、`UseTheirs`（原子写回对端正文并更新 Markdown 主文件 `sha256`/`bytes`）、`KeepBoth`（本机留在 `content.md`，对端写入 `files/content (2).md` 等不覆盖副本）；解决只写本地与库外状态、不联网，下次同步自动推送收敛。撤销窗口 `UNDO_WINDOW_MS = 10_000`，成功撤销恢复原 `item.json`/`content.md`、删除 `KeepBoth` 副本并令冲突重新开放；过期、未知或已用令牌返回 `Ok(false)`，过期记录顺带清理。
+- **版本历史与恢复**：沿远端提交父链回溯（设扫描上限防环），返回近 `VERSION_HISTORY_RETENTION_DAYS = 30` 天内最多 200 条（当前头提交始终包含并标记），本地 `state.history` 也按 30 天裁剪；`version_article_preview` 只读不写盘、不改状态。恢复到旧版本会先校验提交/树对象，再以当前头为父经 CAS 写**新提交**并把目标树按同步规则落盘，旧提交与历史全部保留，不重写远端历史。
+- **同步视频开关**：`state.sync_videos` 默认关闭。关闭时本机视频原件（`video_file` / `videos[].file` 引用及 `files/videos/`、`files/original.<视频扩展名>`）不进入本机快照、不上传也不下载落盘，落盘阶段保护本机已有视频不被删除；封面、元数据、正文与实况伴生视频（`files/live.*`）仍同步。开启后视频原件随快照同步。恢复历史版本遵循同一规则。
+- **删除墓碑**：条目永久删除登记 `ItemTombstone{id,purged_at_ms,device,seen_by[]}`，跨端合并取最大删除时间、合并去重 `seen_by`；仅当距删除时间满 `TOMBSTONE_RETENTION_DAYS = 30` 天且全部活跃设备（本机、当前头提交设备、历史索引设备、墓碑设备与 `seen_by`）都已见过时才清理；存活条目取消同名墓碑，对端修改过的条目胜出并撤销墓碑。
+- **基线缓存降级**：`cache/baseline.json` 缺失/损坏/不匹配时从远端基线提交重建；仅基线对象确实缺失或内容损坏才降级为无基线合并，瞬时远端或本地 IO 错误必须透传，避免把已删条目误判为首次合并而复活。
+- **本机状态脱敏与文案**：`SyncError`、`RemoteError`、`DeployError` 与各类 `Debug` 输出均不含密钥/令牌/认证头；面向用户文案按 S3、WebDAV、自部署后端分别映射（重试判定见 `docs/CORE-API.md`）。

@@ -1152,6 +1152,7 @@ fn reader_header_plan_fits_min_pane_widths_for_all_locales_and_toggles() {
                             clean_label: clean,
                             snapshot_label: snapshot,
                             show_view_toggle,
+                            history_label: None,
                             has_update_badge,
                         });
                         assert!(
@@ -1183,6 +1184,7 @@ fn reader_header_plan_fits_min_pane_widths_for_all_locales_and_toggles() {
         snapshot_label: "网页快照",
         translate_label: None,
         show_view_toggle: true,
+        history_label: None,
         has_update_badge: true,
     });
     assert_eq!(wide_zh.annotation_mode, AnnotationToggleMode::Text);
@@ -1198,6 +1200,7 @@ fn reader_header_plan_fits_min_pane_widths_for_all_locales_and_toggles() {
         snapshot_label: "Snapshot",
         translate_label: None,
         show_view_toggle: true,
+        history_label: None,
         has_update_badge: true,
     });
     assert_eq!(wide_en.annotation_mode, AnnotationToggleMode::Text);
@@ -1289,6 +1292,7 @@ fn production_chrome_snapshot(
             snapshot_label: "网页快照",
             translate_label: None,
             show_view_toggle: false,
+            history_label: None,
             has_update_badge: false,
         },
         Some(clip),

@@ -8,6 +8,8 @@ Fullfold 是本地优先的「网页剪藏 + 素材图库」跨平台应用（Ru
 | 路径 | 职责 |
 |---|---|
 | `crates/core/` | 核心库 `fullfold-core`：库目录、`item.json`、SQLite/FTS5、缩略图、捕获入库、Quiet 导出。**严禁依赖 GPUI/界面。** |
+| `crates/core/src/sync/` | 云同步核心（v0.1.10）：内容寻址协议对象与分块、S3/WebDAV/自部署远端适配、同步引擎与三方合并、冲突/10 秒撤销、版本历史、首次备份、视频开关与 Cloudflare 一键自部署客户端；库外状态与密钥边界见 `docs/FORMAT.md` 第 13 节。**严禁依赖 GPUI/界面，wasm 不编译。** |
+| `services/cloud-sync-worker/` | 自部署云同步服务端（Cloudflare Workers + D1 + Durable Objects + 可选 R2，Node 24 零运行时依赖）：`/v1/*` 端点、一次性 setup 与配对、head CAS、对象信封/配额；与客户端共享 `shared/protocol.json` + `shared/vectors.json`。 |
 | `crates/app/` | 桌面端 `fullfold-app`（GPUI，`fullfold`）：三栏界面、阅读器/快照、`bg/` 异步执行器、`platform/` 跨端进程与壳层隔离。 |
 | `crates/app/src/ui/` | 共享原语见 `shared/{pill,modal_shell,tile_rects}.rs`、`settings/{style,rows}.rs`、`tooltip.rs`，规范见 `docs/design/`。 |
 | `crates/bridge/` | 本地 HTTP 桥 `fullfold-bridge`：配对、鉴权、v4 协议与载荷限额；扩展与桌面端唯一通道。 |

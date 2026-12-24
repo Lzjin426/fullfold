@@ -229,6 +229,9 @@ pub fn warning_fg(is_dark: bool) -> Hsla { if is_dark { c(0xFBBF24) } else { c(0
 pub fn warning_link(is_dark: bool) -> Hsla { if is_dark { c(0xFCD34D) } else { c(0x92400E) } }
 pub fn warning_soft(is_dark: bool) -> Hsla { alpha_mul(c(0xF59E0B), if is_dark { 0.16 } else { 0.12 }) }
 pub fn warning_hover(is_dark: bool) -> Hsla { alpha_mul(c(0xB45309), if is_dark { 0.24 } else { 0.14 }) }
+// 云同步冲突卡/撤销条/历史弹窗令牌：提示卡底、实底、signal 柔底与词级差异高亮（底, 字）。
+pub fn cloud_notice_bg(is_dark: bool) -> Hsla { if is_dark { c(0x202023) } else { c(0xF8F8F9) } } pub fn cloud_card_bg(is_dark: bool) -> Hsla { if is_dark { c(0x29292C) } else { c(0xFFFFFF) } } pub fn cloud_signal_bg(is_dark: bool) -> Hsla { alpha_mul(c(0xF59E0B), if is_dark { 0.16 } else { 0.11 }) }
+pub fn cloud_mark_ours(is_dark: bool) -> (Hsla, Hsla) { if is_dark { (with_alpha(0x22C55E, 0.165), c(0x9BE9B7)) } else { (with_alpha(0x16A34A, 0.11), c(0x16643B)) } } pub fn cloud_mark_theirs(is_dark: bool) -> (Hsla, Hsla) { if is_dark { (with_alpha(0xFF5A5F, 0.157), c(0xFFB8BA)) } else { (with_alpha(0xE5484D, 0.094), c(0xA2353E)) } }
 // ---------- 液态玻璃（Liquid Glass）视觉系统（对齐 Quiet.md 下沉式透明侧栏） ----------
 
 /// Windows 11 22H2（build 22621）起才启用原生 Acrylic 玻璃；

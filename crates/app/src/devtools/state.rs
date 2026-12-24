@@ -409,7 +409,7 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
                 "dragging": p.viewer.drag.is_some(),
             })
         }),
-        "quiet_gallery": quiet_gallery_json(app),
+        "quiet_gallery": quiet_gallery_json(app), "cloud_sync": super::cloud_scene::state_json(app),
         "quiet_motion": {
             "hover": app.presentation.quiet_motion_hold.hover.as_ref().map(|(_, p)| *p).unwrap_or_else(|| {
                 app.presentation.quiet_hover_tweens
@@ -753,7 +753,7 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
             "quiet_xml": rect_json(&rects.quiet_xml),
             "quiet_close": rect_json(&rects.quiet_close),
             "notice_action": rect_json(&rects.notice_action),
-            "notice_close": rect_json(&rects.notice_close),
+            "notice_close": rect_json(&rects.notice_close), "cloud_page": rect_json(&rects.cloud_page), "conflict_card": rect_json(&rects.conflict_card), "conflict_toggle_diff": rect_json(&rects.conflict_toggle_diff), "conflict_choose_local": rect_json(&rects.conflict_choose_local), "conflict_choose_theirs": rect_json(&rects.conflict_choose_theirs), "conflict_choose_both": rect_json(&rects.conflict_choose_both), "conflict_undo": rect_json(&rects.conflict_undo), "history_modal": rect_json(&rects.history_modal), "history_restore_btn": rect_json(&rects.history_restore_btn), "history_close_btn": rect_json(&rects.history_close_btn),
         },
         "video_tasks": super::state_video::video_tasks_json(app),
         "named_rects": named_rects_json(),        "dev_action_error": app.devtools_hub.action_error,

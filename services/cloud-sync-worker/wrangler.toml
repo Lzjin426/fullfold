@@ -1,0 +1,59 @@
+# Fullfold 自部署云同步 Worker（Cloudflare Workers + D1 + Durable Objects + 可选 R2）
+#
+# 部署前准备（本文件只落仓库，不包含任何真实账号、域名或密钥）：
+#   1. wrangler d1 create fullfold-cloud-sync
+#      把输出里的 database_id 替换下方占位值；用
+#      `wrangler d1 migrations apply fullfold-cloud-sync --remote` 应用 migrations/0001_init.sql。
+#   2. 生成至少 32 字节随机 SETUP_TOKEN（例如 `openssl rand -hex 32`，绝不入库），
+#      用 `wrangler secret put SETUP_TOKEN` 写入 Worker Secret。
+#      连接密钥 qk_ 由 SETUP_TOKEN 与随机 account_id 经 HKDF-SHA256 派生，服务端只存哈希；
+#      部署后请保持 SETUP_TOKEN 稳定（更换后 /v1/pair 无法重新签发 qk_，已有 qk_ 仍可用）。
+#   3. 可选对象存储 R2：创建私有桶后取消下方 [[r2_buckets]] 注释并替换真实桶名。
+#      未绑定 R2_BUCKET 时自动回落到 Blobs Durable Object（SQLite 分片存储）。
+#   4. 确认自有域名已托管在同一 Cloudflare 账号，取消 routes 注释替换实际子域后执行
+#      `npx wrangler deploy`。不要启用 workers.dev 或公开 R2 桶。
+#
+# 隐私约定：Worker 不写 console 日志，不读取/持久化 IP 与原始 UA；
+# 服务端不理解 Fullfold 业务 scope，只校验对象信封与内容哈希，原样存储字节。
+
+name = "fullfold-cloud-sync"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+workers_dev = false
+
+# 自有域名（避免大陆无法访问 workers.dev）。部署前替换并取消注释。
+# routes = [
+#   { pattern = "sync-api.example.com", custom_domain = true }
+# ]
+
+[vars]
+# 配额默认：无 R2（Blobs DO）4 GiB，启用 R2 9 GiB；可用同名 env 覆盖。
+QUOTA_DO_BYTES = 4294967296
+QUOTA_R2_BYTES = 9663676416
+
+[[d1_databases]]
+binding = "DB"
+database_name = "fullfold-cloud-sync"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+[[durable_objects.bindings]]
+name = "LIBRARY"
+class_name = "LibraryDO"
+
+[[durable_objects.bindings]]
+name = "ACCOUNT"
+class_name = "AccountDO"
+
+[[durable_objects.bindings]]
+name = "BLOBS"
+class_name = "BlobsDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["LibraryDO", "AccountDO", "BlobsDO"]
+
+# 可选：R2 私有桶。绑定 R2_BUCKET 时对象存 R2，未绑定时回落到 Blobs DO。
+# [[r2_buckets]]
+# binding = "R2_BUCKET"
+# bucket_name = "fullfold-cloud-sync-objects"

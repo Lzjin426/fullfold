@@ -211,6 +211,7 @@ pub(crate) struct ClipReaderState {
     pub margin_unanchored_scroll: ScrollHandle,
     /// 上一次将激活边注卡自动滚入视野时的标注 ID（避免每帧把用户手动滚动拉回）。
     pub margin_scrolled_active_id: Option<String>,
+    pub pending_scroll_restore: Option<(usize, f32)>, // 云同步重载后恢复滚动锚 (块下标, 块内像素)
     /// 窄窗标注抽屉的滚动句柄与上次自动定位的标注 ID。
     pub anno_sheet_scroll: ScrollHandle,
     pub anno_sheet_scrolled_active_id: Option<String>,
@@ -510,7 +511,7 @@ impl ClipReaderState {
             margin_visible: false,
             margin_anchored_scroll: ScrollHandle::new(),
             margin_unanchored_scroll: ScrollHandle::new(),
-            margin_scrolled_active_id: None,
+            margin_scrolled_active_id: None, pending_scroll_restore: None,
             anno_sheet_scroll: ScrollHandle::new(),
             anno_sheet_scrolled_active_id: None,
             anno_drawer_anim: crate::motion::Tween::new(0.0),
@@ -639,7 +640,7 @@ mod layout;
 mod highlights;
 pub(crate) mod header_layout;
 mod toolbar;
-mod pane;
+mod pane; #[cfg(not(target_family = "wasm"))] mod cloud_conflict; mod cloud_history_ui;
 mod snapshot;
 mod article;
 pub(crate) mod social;

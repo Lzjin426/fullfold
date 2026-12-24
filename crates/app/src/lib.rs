@@ -10,6 +10,9 @@
 //! 平台只读能力（文件系统、SQLite、原生 WebView、自动更新、本地桥）在
 //! `target_family = "wasm"` 下替换为内存实现或安全空桩，界面代码两侧一致。
 
+macro_rules! cloud_note_local_change {
+    ($app:expr, $cx:expr) => { #[cfg(not(target_family = "wasm"))] $app.cloud_sync_note_local_change($cx); };
+}
 mod api;
 mod animated_images;
 mod app;
@@ -184,6 +187,9 @@ pub(crate) struct AppView {
     /// 阅读器未提交批注草稿（按资料库/文章/选段隔离，跨切文/切库保留、不静默落盘）。
     pub(crate) annotation_drafts: ui::reader_pane::annotations::drafts::AnnotationDraftStore,
     pub translation: state::translation::TranslationState,
+    /// 云同步状态（M3a 后台管线；设置页/阅读器 UI 由后续里程碑消费）。
+    #[cfg(not(target_family = "wasm"))]
+    pub cloud_sync: state::cloud_sync::CloudSyncState,
     /// 正文配图加入图库的跨文章流程状态（库代次隔离 / 待定位条目）。
     pub image_adopt_flow: crate::image_adopt::AdoptFlowState,
     /// 图库评分的在飞请求、逐项最新序号与失败回读状态。
@@ -294,6 +300,8 @@ pub(crate) struct AppView {
     pub video_manager_primary_focus: FocusHandle,
     pub video_manager_cancel_focus: FocusHandle,
     pub video_manager_danger_focus: FocusHandle, pub exit_draft_return_focus: FocusHandle, pub exit_draft_discard_focus: FocusHandle,
+    /// 云同步版本历史弹窗（M3c）与触发按钮焦点句柄：抓焦、Tab 层内循环与关闭还焦。
+    pub cloud_history_focus_close: FocusHandle, pub cloud_history_focus_restore: FocusHandle, pub cloud_history_focus_list: FocusHandle, pub cloud_history_reader_focus: FocusHandle, pub cloud_history_settings_focus: FocusHandle,
     focused_once: bool,
 
     pub perf_on: bool,
@@ -415,6 +423,7 @@ impl AppView {
 
     fn handle_msg(&mut self, msg: Msg, window: &mut Window, cx: &mut Context<Self>) {
         match msg {
+            #[cfg(not(target_family = "wasm"))] Msg::CloudSync(msg) => self.handle_cloud_sync_message(msg, cx),
             msg @ (Msg::TranslationLoaded { .. } | Msg::TranslationBatch { .. } | Msg::TranslationFinished { .. } | Msg::TranslationSelectionDone { .. } | Msg::TranslationTestDone { .. } | Msg::TranslationTitlesLoaded { .. } | Msg::TranslationCacheInfo { .. } | Msg::TranslationCacheCleared { .. }) => self.handle_translation_message(msg, cx),
             #[cfg(all(fullfold_dev_edition, not(target_family = "wasm")))]
             msg @ Msg::DevSamples(..) => self.handle_library_message(msg, window, cx),
@@ -490,14 +499,18 @@ impl AppView {
                 library_root,
                 result,
             } => {
+                let changed = result.is_ok();
                 self.handle_folder_created(library_root, result, cx);
+                if changed { cloud_note_local_change!(self, cx); }
             }
             Msg::FolderUndoDone {
                 id,
                 library_root,
                 result,
             } => {
+                let changed = result.is_ok();
                 self.handle_folder_undo_done(id, library_root, result, cx);
+                if changed { cloud_note_local_change!(self, cx); }
             }
             Msg::TagBatchDone {
                 batch_id,
@@ -505,7 +518,9 @@ impl AppView {
                 succeeded,
                 failed,
             } => {
+                let changed = !succeeded.is_empty();
                 self.handle_tag_batch_done(batch_id, library_root, succeeded, failed, cx);
+                if changed { cloud_note_local_change!(self, cx); }
             }
             Msg::GalleryDestinations { stamp, request_id, result } => {
                 self.receive_batch_folders(stamp, request_id, result, cx);
@@ -520,11 +535,13 @@ impl AppView {
                 failed,
                 error,
             } => {
+                let changed = !deleted.is_empty();
                 if empty_trash {
                     self.handle_empty_trash_done_outcome(library_root, deleted, failed, error, cx);
                 } else {
                     self.handle_purge_done(library_root, deleted, failed, error, cx);
                 }
+                if changed { cloud_note_local_change!(self, cx); }
             }
             msg @ (Msg::OpDone { .. } | Msg::TrashRestoreDone { .. }) => {
                 self.handle_activity_message(msg, window, cx)
@@ -645,26 +662,6 @@ fn absolutize_markdown_images(markdown: &str, dir: &std::path::Path) -> String {
         .replace("src='files/", &format!("src='{base}/files/"))
 }
 
-fn platform_font_family() -> &'static str {
-    #[cfg(target_os = "macos")]
-    {
-        ".AppleSystemUIFont"
-    }
-    #[cfg(target_os = "windows")]
-    {
-        "Segoe UI Variable"
-    }
-    #[cfg(target_family = "wasm")]
-    {
-        // 随演示包分发的 Inter；CJK 由浏览器 Canvas 文本回退绘制。
-        "Inter"
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows", target_family = "wasm")))]
-    {
-        "sans-serif"
-    }
-}
-
 fn apply_theme(pref: ThemePref, cx: &mut App) {
     match pref {
         ThemePref::Light => Theme::change(ThemeMode::Light, None, cx),
@@ -675,7 +672,7 @@ fn apply_theme(pref: ThemePref, cx: &mut App) {
     #[cfg(target_family = "wasm")]
     crate::web::sync_page_theme(p.is_dark);
     Theme::update(cx, |t| {
-        t.font_family = platform_font_family().into();
+        t.font_family = app::platform_font_family().into();
         t.font_size = px(13.);
         // macOS 原生液态玻璃与网页真透明演示下，gpui-component 的 RootPlugin 用
         // `t.colors.background` 铺满整窗；必须设为透明才能让底层系统玻璃 /

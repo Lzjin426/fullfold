@@ -671,6 +671,9 @@ pub enum Msg {
         library_gen: u64,
         result: std::result::Result<crate::state::migration::MigrationResultView, String>,
     },
+    /// 云同步后台回传（界面按库代次丢弃旧回包）。
+    #[cfg(not(target_family = "wasm"))]
+    CloudSync(super::cloud_sync_msgs::CloudSyncMsg),
     Notice(String),
     Rescanned(std::result::Result<(), String>),
     /// 正文副表回填结束：`indexed` 为本次回填条数，`ms` 为总耗时。

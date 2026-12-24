@@ -118,6 +118,8 @@ impl AppView {
             input.update(cx, |state, cx| state.set_value("", window, cx));
         }
         self.quiet_integration.reset_for_library();
+        #[cfg(not(target_family = "wasm"))]
+        self.cloud_sync_start_for_library(info.id.clone());
         self.migration.invalidate_library(self.library.library_generation);
         self.video.reset_for_library();
         self.window_controls.reset_for_library();

@@ -154,6 +154,7 @@ impl AppView {
                 self.clipboard_prompt.cancel_preparing();
                 self.clipboard_prompt.prompt = None;
                 self.refresh_stats();
+                cloud_note_local_change!(self, cx);
                 self.enter_gallery_inbox(window, cx);
                 self.show_notice(crate::i18n::t("已加入收件箱").into());
                 cx.notify();

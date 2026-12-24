@@ -76,6 +76,8 @@ pub mod obsidian_export;
 #[cfg(not(target_family = "wasm"))]
 pub mod sync_manifest;
 #[cfg(not(target_family = "wasm"))]
+pub mod sync;
+#[cfg(not(target_family = "wasm"))]
 pub mod folder_import;
 #[cfg(not(target_family = "wasm"))]
 pub mod eagle_migration;

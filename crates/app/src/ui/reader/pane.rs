@@ -18,7 +18,7 @@ impl AppView {
             // 切文章 / 关闭阅读时由 tick_animations 释放旧纹理。
             .image_cache(self.library.reader_image_cache.clone());
 
-        let Some(_clip_id) = self.clip_reader.as_ref().map(|c| c.id.clone()) else {
+        let Some(clip_id) = self.clip_reader.as_ref().map(|c| c.id.clone()) else {
             // 场景 58：剪藏空库主区引导 —— book-open + 「还没有剪藏」+ 说明 + 主按钮。
             let clips_empty = self.space == crate::AppSpace::Clips
                 && self.collection.counts.all == 0
@@ -152,7 +152,7 @@ impl AppView {
             (crate::WINDOW_CONTROLS_W - self.chrome.inspector_spring.value.max(0.0)).max(0.0)
         };
 
-        let tools = visible_reader_tools(is_article, find_visible, annotations_visible);
+        let (tools, history_label) = super::cloud_history_ui::reader_header_tools(is_article, find_visible, annotations_visible, self.cloud_history_header_available(is_article));
         let chrome_plan = self.reader_chrome_plan(header_layout::ReaderHeaderInput {
             pane_w: pane_w_base,
             focus_mac: focus_mode && mac,
@@ -163,6 +163,7 @@ impl AppView {
             clean_label: &clean_label,
             snapshot_label: &snapshot_label,
             show_view_toggle: is_article && has_snapshot,
+            history_label: (!history_label.is_empty()).then_some(history_label.as_str()),
             has_update_badge: (self.chrome.sidebar_collapsed || focus_mode)
                 && crate::update::badge_model(&self.updates.status).is_some(),
         });
@@ -464,6 +465,8 @@ impl AppView {
             ));
         }
         header = header.child(inspector_btn);
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(btn) = self.render_reader_cloud_history_btn(header_plan.show_history, header_plan.history_w, &history_label, cx) { header = header.child(btn); }
         // 侧栏收起（或专注阅读隐藏侧栏）时，20px 更新圆徽无缝接管到主窗口顶栏最右。
         if header_plan.show_update_badge {
             if let Some(badge) = self.render_update_badge(
@@ -501,6 +504,7 @@ impl AppView {
             archive: &archive_tip,
             inspector: &inspector_tip,
             more: &more_tip,
+            history: &history_label,
         };
         let hover_tip = self.reader_hover_tip(
             &tools,
@@ -618,7 +622,7 @@ impl AppView {
         {
             main_row = main_row.child(layer);
         }
-
+        main_row = self.attach_reader_cloud_undo_receipt(main_row, &clip_id, pane_w_base, cx);
         outer = outer.child(main_row);
 
         // 宽屏标注面板只在顶栏底线以下的内容区展开；顶栏永远全宽通栏、原地不动。
