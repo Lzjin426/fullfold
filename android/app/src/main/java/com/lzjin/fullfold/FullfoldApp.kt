@@ -16,10 +16,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -38,6 +40,7 @@ import com.lzjin.fullfold.data.GalleryFilter
 import com.lzjin.fullfold.data.GalleryItem
 import com.lzjin.fullfold.data.LibraryMeta
 import com.lzjin.fullfold.data.cache.CacheStats
+import com.lzjin.fullfold.data.remote.RemoteRepoState
 import com.lzjin.fullfold.ui.BottomNavBar
 import com.lzjin.fullfold.ui.ClipsScreen
 import com.lzjin.fullfold.ui.GalleryScreen
@@ -48,6 +51,7 @@ import com.lzjin.fullfold.ui.SearchScreen
 import com.lzjin.fullfold.ui.SettingsScreen
 import com.lzjin.fullfold.ui.Sidebar
 import com.lzjin.fullfold.ui.WideLayoutBreakpoint
+import com.lzjin.fullfold.ui.components.LocalRemotePreviewProvider
 import com.lzjin.fullfold.ui.ffi.FfiReadOnlyScreen
 import com.lzjin.fullfold.ui.sync.ChooseStorageScreen
 import com.lzjin.fullfold.ui.sync.CloudflareDeployScreen
@@ -77,6 +81,10 @@ fun FullfoldApp(viewModel: MainViewModel = viewModel()) {
         val demoEmptyPreview by viewModel.demoEmptyPreview.collectAsState()
         val syncState by viewModel.cloudSyncState.collectAsState()
         val ffiState by viewModel.ffiReadOnlyState.collectAsState()
+        val remoteState by viewModel.remoteState.collectAsState()
+        val remotePreviewProvider: suspend (String) -> ByteArray? = remember(viewModel) {
+            { uri -> viewModel.loadRemotePreview(uri) }
+        }
 
         val keyboardController = LocalSoftwareKeyboardController.current
         val focusManager = LocalFocusManager.current
@@ -104,6 +112,7 @@ fun FullfoldApp(viewModel: MainViewModel = viewModel()) {
         ) {
             val wideLayout = maxWidth >= WideLayoutBreakpoint
 
+            CompositionLocalProvider(LocalRemotePreviewProvider provides remotePreviewProvider) {
             val currentOverlay = overlay
             if (currentOverlay != null) {
                 when (currentOverlay) {
@@ -228,6 +237,7 @@ fun FullfoldApp(viewModel: MainViewModel = viewModel()) {
                             cacheStats = cacheStats,
                             demoEmptyPreview = demoEmptyPreview,
                             syncState = syncState,
+                            remoteState = remoteState,
                         )
                     }
                 }
@@ -266,9 +276,11 @@ fun FullfoldApp(viewModel: MainViewModel = viewModel()) {
                             cacheStats = cacheStats,
                             demoEmptyPreview = demoEmptyPreview,
                             syncState = syncState,
+                            remoteState = remoteState,
                         )
                     }
                 }
+            }
             }
         }
     }
@@ -292,6 +304,7 @@ private fun TabContent(
     cacheStats: CacheStats?,
     demoEmptyPreview: DemoEmptyPreview,
     syncState: CloudSyncState,
+    remoteState: RemoteRepoState,
 ) {
     stateHolder.SaveableStateProvider(tab.name) {
         when (tab) {
@@ -345,6 +358,7 @@ private fun TabContent(
                 cacheCleared = cacheCleared,
                 cacheStats = cacheStats,
                 syncState = syncState,
+                remoteState = remoteState,
                 demoEmptyPreview = demoEmptyPreview,
                 onClearCache = viewModel::clearDemoCache,
                 onSetDemoEmptyPreview = viewModel::setDemoEmptyPreview,
@@ -356,6 +370,10 @@ private fun TabContent(
                 onUpdateCredentials = viewModel::openCredentialUpdate,
                 onSetDemoStatus = viewModel::setDemoSyncStatus,
                 onOpenFfiReadOnly = viewModel::openFfiReadOnly,
+                onRemoteConnect = viewModel::remoteConnect,
+                onRemoteDisconnect = viewModel::remoteDisconnect,
+                onRemoteRefresh = viewModel::remoteRefresh,
+                onRemoteCancel = viewModel::remoteCancel,
             )
         }
     }

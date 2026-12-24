@@ -12,6 +12,27 @@ import java.time.Instant
 import java.time.ZoneOffset
 import java.util.Locale
 
+/** 远端条目资源稳定 URI（唯一真相源）：`remote-preview://<sha256>` / `remote-item://<id>`。 */
+object RemoteAssetUri {
+    const val PREVIEW_PREFIX: String = "remote-preview://"
+    const val ITEM_PREFIX: String = "remote-item://"
+
+    fun isRemote(uri: String): Boolean =
+        uri.startsWith(PREVIEW_PREFIX) || uri.startsWith(ITEM_PREFIX)
+
+    fun previewSha(uri: String): String? {
+        val trimmed = uri.trim()
+        if (!trimmed.startsWith(PREVIEW_PREFIX)) return null
+        return trimmed.removePrefix(PREVIEW_PREFIX).trim().takeIf { it.isNotEmpty() }
+    }
+
+    fun itemId(uri: String): String? {
+        val trimmed = uri.trim()
+        if (!trimmed.startsWith(ITEM_PREFIX)) return null
+        return trimmed.removePrefix(ITEM_PREFIX).trim().takeIf { it.isNotEmpty() }
+    }
+}
+
 /** 领域映射结果：图库条目或剪藏摘要。 */
 internal sealed interface RemoteDomainEntry {
     val id: String
@@ -69,10 +90,11 @@ internal object RemoteCatalogMapper {
     }
 
     fun previewUri(item: RemoteMobileCatalogItem): String =
-        item.preview?.let { "remote-preview://${it.sha256}" } ?: ""
+        item.preview?.let { "${RemoteAssetUri.PREVIEW_PREFIX}${it.sha256}" } ?: ""
 
     fun itemStableUri(item: RemoteMobileCatalogItem): String =
-        item.preview?.let { "remote-preview://${it.sha256}" } ?: "remote-item://${item.id}"
+        item.preview?.let { "${RemoteAssetUri.PREVIEW_PREFIX}${it.sha256}" }
+            ?: "${RemoteAssetUri.ITEM_PREFIX}${item.id}"
 
     fun previewFormat(item: RemoteMobileCatalogItem): String =
         item.preview?.format?.lowercase(Locale.ROOT).orEmpty()
@@ -178,7 +200,7 @@ internal object RemoteCatalogMapper {
                 GalleryItem(
                     id = record.itemId,
                     title = record.title,
-                    assetPath = "remote-item://${record.itemId}",
+                    assetPath = "${RemoteAssetUri.ITEM_PREFIX}${record.itemId}",
                     width = 0,
                     height = 0,
                     folderId = record.folderId,

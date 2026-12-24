@@ -27,8 +27,15 @@ import com.lzjin.fullfold.data.cache.CacheRepository
 import com.lzjin.fullfold.data.cache.CacheStats
 import com.lzjin.fullfold.data.cache.DemoCacheRepository
 import com.lzjin.fullfold.data.cache.LocalCacheStore
+import com.lzjin.fullfold.data.RemoteImageLoader
+import com.lzjin.fullfold.data.remote.AndroidRemoteConnectionStore
 import com.lzjin.fullfold.data.remote.FfiReadOnlyController
 import com.lzjin.fullfold.data.remote.FfiReadOnlyState
+import com.lzjin.fullfold.data.remote.RemoteLibraryRepository
+import com.lzjin.fullfold.data.remote.RemoteRepoState
+import com.lzjin.fullfold.data.remote.RemoteRepoStatus
+import com.lzjin.fullfold.data.remote.WorkerRemoteClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -54,7 +61,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val demoCache: CacheRepository = DemoCacheRepository(cacheStore)
     val cacheStats: StateFlow<CacheStats> = demoCache.stats
 
-    private val repository: LibraryRepository = DemoLibraryRepository(demoCache)
+    private val demoRepository: LibraryRepository = DemoLibraryRepository(demoCache)
+
+    /** M3 远程只读仓库：共享同一 [cacheStore]（L0/L2 互通），连接凭据独立存 `fullfold-remote-sync`。 */
+    private val remoteRepository: RemoteLibraryRepository = RemoteLibraryRepository(
+        workerClient = WorkerRemoteClient(),
+        connectionStore = AndroidRemoteConnectionStore(application),
+        cacheStore = cacheStore,
+    )
+    val remoteState: StateFlow<RemoteRepoState> = remoteRepository.state
+
+    /** 当前生效的数据源：演示库或远端只读目录；切换只影响列表/元信息/搜索/详情读取。 */
+    private var activeRepository: LibraryRepository = demoRepository
+    private var activeIsRemote: Boolean = false
+
     private val pageSize: Int = LibraryRepository.DEFAULT_PAGE_SIZE
     private val cloudSync: CloudSyncController = DemoCloudSyncController(viewModelScope)
 
@@ -99,19 +119,85 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val demoEmptyPreview: StateFlow<DemoEmptyPreview> = _demoEmptyPreview.asStateFlow()
     private var baseMeta: LibraryMeta? = null
 
+    private var metaJob: Job? = null
     private var galleryJob: Job? = null
     private var galleryMoreJob: Job? = null
     private var clipsJob: Job? = null
     private var clipsMoreJob: Job? = null
     private var searchJob: Job? = null
+    private var lastRemoteSyncMs: Long? = null
+    private var lastRemoteCacheStats: CacheStats? = null
 
     init {
+        startMetaCollector()
         viewModelScope.launch {
-            repository.observeLibraryMeta().collect {
-                baseMeta = it
+            remoteRepository.state.collect { state -> applyRemoteState(state) }
+        }
+        reloadGallery()
+        reloadClips()
+        // 已保存连接（含离线 L0 缓存）自动刷新一次；离线失败由仓库保留缓存状态，不崩溃。
+        if (remoteRepository.state.value.libraryId != null) {
+            viewModelScope.launch {
+                try {
+                    remoteRepository.refresh()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // 错误已映射进 remoteState.error；保持当前缓存视图。
+                }
+            }
+        }
+    }
+
+    private fun startMetaCollector() {
+        metaJob?.cancel()
+        val repo = activeRepository
+        metaJob = viewModelScope.launch {
+            repo.observeLibraryMeta().collect { meta ->
+                if (activeRepository !== repo) return@collect
+                baseMeta = meta
                 publishMeta()
             }
         }
+    }
+
+    /** 远端状态变化 → 选择活动仓库（连接中保留旧视图；断连/无目录回演示库）+ 刷新列表/缓存角标。 */
+    private fun applyRemoteState(state: RemoteRepoState) {
+        val desiredRemote: Boolean? = when (state.status) {
+            RemoteRepoStatus.CONNECTING -> null
+            RemoteRepoStatus.DISCONNECTED -> false
+            RemoteRepoStatus.ERROR -> state.itemCount > 0
+            RemoteRepoStatus.CONNECTED_CATALOG,
+            RemoteRepoStatus.CONNECTED_TREE_FALLBACK,
+            RemoteRepoStatus.OFFLINE_CACHE,
+            -> true
+        }
+        if (desiredRemote != null && desiredRemote != activeIsRemote) {
+            switchRepository(remote = desiredRemote)
+            lastRemoteSyncMs = state.lastSyncMs
+            lastRemoteCacheStats = state.cacheStats
+            return
+        }
+        if (!activeIsRemote) return
+        val syncChanged = state.lastSyncMs != null && state.lastSyncMs != lastRemoteSyncMs
+        val statsChanged = state.cacheStats != lastRemoteCacheStats
+        if (state.lastSyncMs != null) lastRemoteSyncMs = state.lastSyncMs
+        lastRemoteCacheStats = state.cacheStats
+        if (syncChanged || statsChanged) {
+            reloadGallery(quiet = true)
+            reloadClips(quiet = true)
+        }
+    }
+
+    private fun switchRepository(remote: Boolean) {
+        activeIsRemote = remote
+        activeRepository = if (remote) remoteRepository else demoRepository
+        RemoteImageLoader.clear()
+        baseMeta = null
+        _meta.value = null
+        startMetaCollector()
+        _selectedClipId.value = null
+        clearSearch()
         reloadGallery()
         reloadClips()
     }
@@ -127,10 +213,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun publishMeta() {
         val base = baseMeta ?: return
-        _meta.value = when (_demoEmptyPreview.value) {
-            DemoEmptyPreview.NONE -> base
-            DemoEmptyPreview.GALLERY -> base.copy(gallery = base.gallery.emptied())
-            DemoEmptyPreview.CLIPS -> base.copy(clips = base.clips.emptied())
+        _meta.value = if (activeIsRemote) {
+            base
+        } else {
+            when (_demoEmptyPreview.value) {
+                DemoEmptyPreview.NONE -> base
+                DemoEmptyPreview.GALLERY -> base.copy(gallery = base.gallery.emptied())
+                DemoEmptyPreview.CLIPS -> base.copy(clips = base.clips.emptied())
+            }
         }
     }
 
@@ -166,11 +256,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (state.loading || state.loadingMore || !state.hasMore) return
         val filter = _galleryFilter.value
         val offset = state.shown
+        val repo = activeRepository
         _gallery.update { it.copy(loadingMore = true) }
         galleryMoreJob?.cancel()
         galleryMoreJob = viewModelScope.launch {
-            val page = repository.pageGallery(filter, offset = offset, limit = pageSize)
-            if (_galleryFilter.value != filter) return@launch
+            val page = repo.pageGallery(filter, offset = offset, limit = pageSize)
+            if (_galleryFilter.value != filter || activeRepository !== repo) return@launch
             val current = _gallery.value
             val known = current.items.mapTo(HashSet()) { it.id }
             val merged = current.items + page.items.filter { it.id !in known }
@@ -182,18 +273,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun reloadGallery() {
+    private fun reloadGallery(quiet: Boolean = false) {
         galleryJob?.cancel()
         galleryMoreJob?.cancel()
+        val repo = activeRepository
         val filter = _galleryFilter.value
-        _gallery.value = PagedListState(loading = true)
-        if (_demoEmptyPreview.value == DemoEmptyPreview.GALLERY) {
+        val keepItems = quiet && _gallery.value.items.isNotEmpty()
+        if (!keepItems) {
+            _gallery.value = PagedListState(loading = true)
+        }
+        if (repo === demoRepository && _demoEmptyPreview.value == DemoEmptyPreview.GALLERY) {
             _gallery.value = PagedListState(loading = false)
             return
         }
         galleryJob = viewModelScope.launch {
-            val page = repository.pageGallery(filter, offset = 0, limit = pageSize)
-            if (_galleryFilter.value != filter) return@launch
+            val page = repo.pageGallery(filter, offset = 0, limit = pageSize)
+            if (_galleryFilter.value != filter || activeRepository !== repo) return@launch
             _gallery.value = PagedListState(
                 items = page.items,
                 total = page.total,
@@ -224,11 +319,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (state.loading || state.loadingMore || !state.hasMore) return
         val filter = _clipsFilter.value
         val offset = state.shown
+        val repo = activeRepository
         _clips.update { it.copy(loadingMore = true) }
         clipsMoreJob?.cancel()
         clipsMoreJob = viewModelScope.launch {
-            val page = repository.pageClips(filter, offset = offset, limit = pageSize)
-            if (_clipsFilter.value != filter) return@launch
+            val page = repo.pageClips(filter, offset = offset, limit = pageSize)
+            if (_clipsFilter.value != filter || activeRepository !== repo) return@launch
             val current = _clips.value
             val known = current.items.mapTo(HashSet()) { it.id }
             val merged = current.items + page.items.filter { it.id !in known }
@@ -241,19 +337,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun reloadClips() {
+    private fun reloadClips(quiet: Boolean = false) {
         clipsJob?.cancel()
         clipsMoreJob?.cancel()
+        val repo = activeRepository
         val filter = _clipsFilter.value
-        _clips.value = PagedListState(loading = true)
-        _selectedClipId.value = null
-        if (_demoEmptyPreview.value == DemoEmptyPreview.CLIPS) {
+        val keepItems = quiet && _clips.value.items.isNotEmpty()
+        if (!keepItems) {
+            _clips.value = PagedListState(loading = true)
+            _selectedClipId.value = null
+        }
+        if (repo === demoRepository && _demoEmptyPreview.value == DemoEmptyPreview.CLIPS) {
             _clips.value = PagedListState(loading = false)
             return
         }
         clipsJob = viewModelScope.launch {
-            val page = repository.pageClips(filter, offset = 0, limit = pageSize)
-            if (_clipsFilter.value != filter) return@launch
+            val page = repo.pageClips(filter, offset = 0, limit = pageSize)
+            if (_clipsFilter.value != filter || activeRepository !== repo) return@launch
             _clips.value = PagedListState(
                 items = page.items,
                 total = page.total,
@@ -456,9 +556,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return false
     }
 
-    suspend fun loadGalleryItem(id: String): GalleryItem? = repository.galleryItem(id)
+    suspend fun loadGalleryItem(id: String): GalleryItem? = activeRepository.galleryItem(id)
 
-    suspend fun loadClip(id: String): ClipArticle? = repository.clip(id)
+    suspend fun loadClip(id: String): ClipArticle? = activeRepository.clip(id)
+
+    // ---------- 远程只读目录（Worker，M3） ----------
+
+    /** 配对并连接 Worker → 拉取目录；成功后由 remoteState 驱动切到远端仓库。 */
+    fun remoteConnect(baseUrl: String, code: String, label: String?) {
+        if (remoteState.value.busy) return
+        viewModelScope.launch {
+            remoteRepository.connect(
+                baseUrl = baseUrl.trim(),
+                code = code.trim(),
+                label = label?.trim()?.takeIf { it.isNotEmpty() },
+            )
+        }
+    }
+
+    /** 断开：清保存的连接/凭据并关会话，回到演示库（演示数据与缓存不受影响）。 */
+    fun remoteDisconnect() {
+        remoteRepository.cancel()
+        viewModelScope.launch { remoteRepository.disconnect() }
+    }
+
+    /** 显式刷新远端目录（不自动轮询）。 */
+    fun remoteRefresh() {
+        if (remoteState.value.busy) return
+        viewModelScope.launch { remoteRepository.refresh() }
+    }
+
+    /** 协作式取消在途连接/目录/预览请求。 */
+    fun remoteCancel() = remoteRepository.cancel()
+
+    /** 远端预览字节桥（供 AssetImage 经 LocalRemotePreviewProvider 调用）：L2 命中不联网，失败返回 null。 */
+    suspend fun loadRemotePreview(uri: String): ByteArray? = remoteRepository.previewBytesByUri(uri)
 
     // ---------- 搜索（仅已同步元数据） ----------
 
@@ -501,10 +633,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val expectedQuery = query.trim()
+        val repo = activeRepository
         searchJob = viewModelScope.launch {
-            val result: SearchResults = repository.search(query, scope)
+            val result: SearchResults = repo.search(query, scope)
             val latest = _searchState.value
-            if (latest.query.trim() == expectedQuery && latest.scope == scope) {
+            if (activeRepository === repo &&
+                latest.query.trim() == expectedQuery && latest.scope == scope
+            ) {
                 _searchState.value = latest.copy(results = result, loading = false)
             }
         }
@@ -515,12 +650,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         DemoImageLoader.clear()
         demoCache.clearMetadataAndMedia()
         _cacheCleared.value = demoCache.stats.value.totalUsedBytes == 0L
+        remoteRepository.refreshCacheStats()
         reloadGallery()
         reloadClips()
     }
 
     override fun onCleared() {
+        metaJob?.cancel()
         ffiReadOnly.dispose()
+        remoteRepository.close()
         super.onCleared()
     }
 }

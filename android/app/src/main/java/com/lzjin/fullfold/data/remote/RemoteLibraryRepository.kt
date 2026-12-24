@@ -382,6 +382,38 @@ class RemoteLibraryRepository(
         }
     }
 
+    /**
+     * 按资源 URI 读取预览字节（UI 图片桥入口）：
+     * - `remote-preview://<sha256>`：按当前 [itemMetas] 的 `preview.sha256` 找到对应 itemId；
+     * - `remote-item://<id>`：直接使用 itemId（离线冷启动 L0 重建条目走此形式）。
+     * 空串、格式不符、未找到或读取失败一律返回 null（不抛）。
+     */
+    suspend fun previewBytesByUri(uri: String): ByteArray? {
+        val itemId = when {
+            uri.startsWith(RemoteAssetUri.PREVIEW_PREFIX) -> {
+                val sha = RemoteAssetUri.previewSha(uri) ?: return null
+                itemMetas.values.firstOrNull { item ->
+                    item.preview?.sha256?.equals(sha, ignoreCase = true) == true
+                }?.id
+            }
+            uri.startsWith(RemoteAssetUri.ITEM_PREFIX) -> RemoteAssetUri.itemId(uri)
+            else -> null
+        } ?: return null
+        return try {
+            previewBytes(itemId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /** 释放 FFI 会话句柄（不清除已保存连接与本地缓存）；用于 ViewModel 销毁。 */
+    fun close() {
+        workerClient.cancel()
+        workerClient.close()
+    }
+
     /** 外部清理缓存（如设置页清 L1/L2）后可调用，刷新状态流中的缓存统计。 */
     fun refreshCacheStats() {
         _state.update { it.copy(cacheStats = cacheStore.stats()) }

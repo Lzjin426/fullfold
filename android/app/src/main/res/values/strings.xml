@@ -428,4 +428,40 @@
     <string name="ffi_log_error_unexpected">异常测试不符合预期：</string>
     <string name="ffi_log_stale_dropped">丢弃过期任务结果：</string>
     <string name="ffi_log_left_page">离开页面，已取消在途任务：</string>
+
+    <!-- 远程只读目录（Worker，M3） -->
+    <string name="settings_remote_title">远程只读目录（Worker）</string>
+    <string name="settings_remote_desc">使用桌面端生成的一次性配对码连接 Fullfold Worker，只读拉取目录与预览图。</string>
+    <string name="settings_remote_url_label">Worker 地址</string>
+    <string name="settings_remote_url_placeholder">https://your-worker.workers.dev</string>
+    <string name="settings_remote_code_label">配对码</string>
+    <string name="settings_remote_code_placeholder">qp_...</string>
+    <string name="settings_remote_label_label">设备标签（可选）</string>
+    <string name="settings_remote_label_default">Android 设备</string>
+    <string name="settings_remote_connect">连接并同步目录</string>
+    <string name="settings_remote_status_unconnected">未连接</string>
+    <string name="settings_remote_status_error">连接失败</string>
+    <string name="settings_remote_status_connected">已连接 · 目录同步</string>
+    <string name="settings_remote_status_fallback">旧版 Worker · 目录降级</string>
+    <string name="settings_remote_status_offline">离线 · 本地缓存</string>
+    <string name="settings_remote_busy">正在同步目录…</string>
+    <string name="settings_remote_cancel">取消</string>
+    <string name="settings_remote_error_line">%1$s（错误码：%2$s）</string>
+    <string name="settings_remote_offline_error">上次同步失败：%1$s（错误码：%2$s）</string>
+    <string name="settings_remote_readonly_note">只读说明：配对后仅保存只读凭据（qm_ 令牌，本机加密存储），只拉取目录与预览图；不提供编辑、删除或上传入口，可随时断开。</string>
+    <string name="settings_remote_label_row">设备标签</string>
+    <string name="settings_remote_counts_label">目录条目</string>
+    <string name="settings_remote_counts_value">图库 %1$d · 剪藏 %2$d</string>
+    <string name="settings_remote_mode_label">目录模式</string>
+    <string name="settings_remote_mode_catalog">Catalog（完整目录）</string>
+    <string name="settings_remote_mode_fallback">Tree Fallback（降级）</string>
+    <string name="settings_remote_last_sync_label">最近同步</string>
+    <string name="settings_remote_l2_label">L2 预览缓存</string>
+    <string name="settings_remote_l2_value">%1$s / %2$s · %3$d 项</string>
+    <string name="settings_remote_tree_fallback_notice">旧版 Worker 降级：服务端仅返回 tree 最小元数据（无预览尺寸/格式，预览图可能不可用）；建议升级 Worker 后刷新目录。</string>
+    <string name="settings_remote_offline_notice">当前离线：正在展示本地缓存目录与已缓存的预览图；恢复网络后点「重试」重新同步目录。</string>
+    <string name="settings_remote_refresh">刷新目录</string>
+    <string name="settings_remote_retry">重试</string>
+    <string name="settings_remote_disconnect">断开连接</string>
+    <string name="settings_identity_kind_remote">REMOTE 远程只读库</string>
 </resources>

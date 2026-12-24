@@ -950,4 +950,80 @@ class RemoteLibraryRepositoryTest {
         assertEquals(CacheState.CACHED, repo.galleryItem(id(1))!!.cacheState)
         assertEquals(CacheState.UNCACHED, repo.galleryItem(id(2))!!.cacheState)
     }
+
+    @Test
+    fun previewBytesByUriResolvesPreviewAndItemUrisAndHandlesInvalidInputs() = runTest {
+        val fixture = CatalogFixture()
+        val session = fixtureSession(fixture)
+        val cacheStore = LocalCacheStore(rootDir = null)
+        val repo = repositoryFor(clientFor(session), storeWithConnection(), cacheStore)
+        repo.refresh()
+
+        // remote-preview://<sha256> → 按 itemMetas 映射到 itemId → 下载一次并写 L2/更新状态统计。
+        val bytes1 = repo.previewBytesByUri(previewUri(1))
+        assertArrayEquals(fixture.bytesFor(1), bytes1)
+        assertEquals(1, session.previewCalls)
+        assertEquals(CacheState.CACHED, cacheStore.stateOf(id(1)))
+        assertEquals(1, repo.state.value.cacheStats?.l2Entries)
+        assertEquals(fixture.bytesFor(1).size.toLong(), repo.state.value.cacheStats?.l2UsedBytes)
+
+        // L2 命中：preview URI（含大小写不敏感 sha）与 item URI 均不再请求预览。
+        assertArrayEquals(fixture.bytesFor(1), repo.previewBytesByUri(previewUri(1))!!)
+        val upperSha = fixture.item(1).preview!!.sha256.uppercase()
+        assertArrayEquals(fixture.bytesFor(1), repo.previewBytesByUri("remote-preview://$upperSha")!!)
+        assertArrayEquals(fixture.bytesFor(1), repo.previewBytesByUri("remote-item://${id(1)}")!!)
+        assertEquals(1, session.previewCalls)
+
+        // remote-item://<id> 未缓存：走既有 previewBytes 下载并写 L2。
+        assertArrayEquals(fixture.bytesFor(2), repo.previewBytesByUri("remote-item://${id(2)}")!!)
+        assertEquals(2, session.previewCalls)
+        assertEquals(CacheState.CACHED, cacheStore.stateOf(id(2)))
+        assertEquals(2, repo.state.value.cacheStats?.l2Entries)
+
+        // 空/畸形/未知/无预览/非远端 URI：一律 null，不抛、不额外请求。
+        assertNull(repo.previewBytesByUri(""))
+        assertNull(repo.previewBytesByUri("remote-preview://"))
+        assertNull(repo.previewBytesByUri("remote-preview://deadbeef"))
+        assertNull(repo.previewBytesByUri("remote-preview://${"0".repeat(64)}"))
+        assertNull(repo.previewBytesByUri("remote-item://"))
+        assertNull(repo.previewBytesByUri("remote-item://   "))
+        assertNull(repo.previewBytesByUri("remote-item://cap_missing"))
+        assertNull(repo.previewBytesByUri("remote-item://${id(61)}"))
+        assertNull(repo.previewBytesByUri("https://example.invalid/preview.png"))
+        assertNull(repo.previewBytesByUri("demo://image.png"))
+        assertEquals(2, session.previewCalls)
+    }
+
+    @Test
+    fun previewBytesByUriSupportsOfflineColdStartFromCachedL2() = runTest {
+        val fixture = CatalogFixture()
+        val cacheDir = File(tempDir, "uri-disk-cache")
+        val diskStore = LocalCacheStore(rootDir = cacheDir)
+        val online = repositoryFor(clientFor(fixtureSession(fixture)), storeWithConnection(), diskStore)
+        online.refresh()
+        assertArrayEquals(fixture.bytesFor(1), online.previewBytesByUri(previewUri(1))!!)
+        assertEquals(1, diskStore.stats().l2Entries)
+
+        // 冷启动离线：L0 重建条目为 remote-item://<id>，itemMetas 为空；已缓存的 L2 仍可按 item URI 读取。
+        val offlineStore = LocalCacheStore(rootDir = cacheDir)
+        val offlineSession = FakeWorkerSession(
+            itemsProvider = { fixture.items },
+            failCatalog = { FfiException.Network("offline") },
+        )
+        val offline = repositoryFor(clientFor(offlineSession), storeWithConnection(), offlineStore)
+        assertEquals(RemoteRepoStatus.OFFLINE_CACHE, offline.state.value.status)
+        val rebuilt = offline.galleryItem(id(1))!!
+        assertEquals("remote-item://${id(1)}", rebuilt.assetPath)
+        assertEquals(CacheState.CACHED, rebuilt.cacheState)
+        assertArrayEquals(fixture.bytesFor(1), offline.previewBytesByUri(rebuilt.assetPath)!!)
+        assertEquals(0, offlineSession.previewCalls)
+
+        // 未缓存条目离线且无 preview 元数据：null，不发起请求、不抛。
+        assertNull(offline.previewBytesByUri("remote-item://${id(2)}"))
+        assertEquals(0, offlineSession.previewCalls)
+        // 无 itemMetas 时 sha 形式无法映射：null；未知/畸形同样 null。
+        assertNull(offline.previewBytesByUri(previewUri(1)))
+        assertNull(offline.previewBytesByUri("remote-item://unknown"))
+        assertNull(offline.previewBytesByUri("garbage"))
+    }
 }
