@@ -263,6 +263,8 @@ fn sync_memory_remote_full_flow_faults() {
 #[derive(Clone, Default)]
 struct StubConfig {
     reject_conditional: bool,
+    /// 模拟 R2 等对象存储：GET 返回弱 ETag（`W/"<md5>"`），PUT 响应仍为强 ETag。
+    weak_get_etag: bool,
     list_error: Option<(u16, String)>,
     put_object_error: Option<(u16, String)>,
 }
@@ -581,6 +583,11 @@ fn build_response(
         "GET" => match state.objects.get(path) {
             Some(bytes) => {
                 let etag = state.etags.get(path).cloned().unwrap_or_default();
+                let etag = if state.config.weak_get_etag {
+                    format!("W/{etag}")
+                } else {
+                    etag
+                };
                 (200, vec![("ETag".to_string(), etag)], bytes.clone())
             }
             None => (404, vec![], xml_error("NoSuchKey")),
@@ -827,6 +834,64 @@ fn sync_s3_put_head_fallback_when_conditional_rejected() {
     }
     assert_eq!(unconditional_puts(&stub), 2);
     assert_signed_requests(&stub.requests());
+}
+
+#[test]
+fn sync_s3_weak_get_etag_is_normalized_for_if_match() {
+    // 复现 R2：GET head.json 返回弱 ETag `W/"etag-N"`，若原样放进 If-Match
+    // 会被 stub 判为不匹配返回 412；归一化后第二次提交应成功。
+    let stub = Stub::start(StubConfig {
+        weak_get_etag: true,
+        ..StubConfig::default()
+    });
+    let remote = remote_for(&stub, stub.config("fullfold"));
+
+    let head1 = sample_head(1);
+    let ref1 = remote.put_head(None, &head1).unwrap();
+    assert_eq!(ref1.token.as_deref(), Some("\"etag-1\""), "PUT 响应强 ETag 原样保留");
+    let fetched = remote.get_head().unwrap().unwrap();
+    assert_eq!(fetched.head, head1);
+    assert_eq!(
+        fetched.token.as_deref(),
+        Some("\"etag-1\""),
+        "GET 弱 ETag 应去掉 W/ 前缀"
+    );
+
+    let head2 = sample_head(2);
+    let ref2 = remote.put_head(Some(&fetched), &head2).unwrap();
+    assert_eq!(ref2.head, head2);
+    assert_eq!(remote.get_head().unwrap().unwrap().head, head2);
+
+    // 旧状态或自定义 token 即使仍带弱前缀，发送 If-Match 前也要归一化。
+    let stale_weak = fullfold_core::sync::HeadRef {
+        head: head2.clone(),
+        token: Some("  w/\"etag-2\" ".to_string()),
+    };
+    let head3 = sample_head(3);
+    remote.put_head(Some(&stale_weak), &head3).unwrap();
+    assert_eq!(remote.get_head().unwrap().unwrap().head, head3);
+
+    let requests = stub.requests();
+    let if_match_headers: Vec<&String> = requests
+        .iter()
+        .filter(|r| r.method == "PUT" && r.target.ends_with("/head.json"))
+        .filter_map(|r| r.headers.get("if-match"))
+        .collect();
+    assert_eq!(if_match_headers.len(), 2);
+    for value in &if_match_headers {
+        assert!(
+            !value.to_ascii_uppercase().starts_with("W/"),
+            "If-Match 不得携带弱 ETag 前缀: {value}"
+        );
+        assert!(value.starts_with('"') && value.ends_with('"'), "{value}");
+    }
+    assert_eq!(if_match_headers[0], "\"etag-1\"");
+    assert_eq!(if_match_headers[1], "\"etag-2\"");
+    assert!(requests.iter().all(|r| r
+        .headers
+        .get("if-match")
+        .is_none_or(|value| !value.to_ascii_uppercase().starts_with("W/"))));
+    assert_signed_requests(&requests);
 }
 
 #[test]
