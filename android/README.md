@@ -9,6 +9,7 @@ Fullfold 的 Android 只读首版：Kotlin + Jetpack Compose，一个模块同�
 | [`docs/TECH_PLAN.md`](docs/TECH_PLAN.md) | 技术方案：目标与只读范围、架构选型、里程碑与当前状态、UniFFI 最小门面结论、同步触发与缓存分层、M3 阻断、离线/切库契约、v3 验收基准与导航顺序、直装更新、风险 |
 | [`docs/PAUSE-HANDOFF.md`](docs/PAUSE-HANDOFF.md) | 2026-12-24 暂停交接记录（历史现场，最新状态以 `TECH_PLAN.md` 为准） |
 | [`docs/M2_SIZE_BASELINE.md`](docs/M2_SIZE_BASELINE.md) | M2 主 app release 构建体积/依赖拆解与双机冷启动基线（R8 release 5.58 MB vs debug 43.93 MB、冒烟结论、正式签名待办） |
+| [`docs/M2_REPORT.md`](docs/M2_REPORT.md) | **M2 收口报告**：逐项验收结论、关键实测数字汇总（x86_64/arm64 构建、API 29/16 KB 启动与对齐、体积/冷启动、取消/超时/杀进程/续拉、10k 请求/字节/内存）、M3 待决事项与复现入口 |
 | 旁路分支 `feat/android-ffi-spike` 的 `android/docs/FFI_SPIKE.md` | Rust UniFFI 只读最小链路实测（x86_64 已通；arm64 待补） |
 
 ## 只读范围
