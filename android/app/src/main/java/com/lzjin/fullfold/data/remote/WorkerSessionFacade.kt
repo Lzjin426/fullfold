@@ -59,6 +59,24 @@ data class RemotePreviewFile(
     val elapsedMs: Long,
 )
 
+/** 条目目录 `files/` 下的文件元数据（纯 Kotlin，路径相对条目目录，如 `files/inline/a.png`）。 */
+data class RemoteMobileItemFile(
+    val path: String,
+    val sha256: String,
+    val bytes: Long,
+)
+
+/** 条目正文与文件清单（纯 Kotlin；`contentMd` 为 UTF-8 Markdown，`files` 含 `files/content.md`）。 */
+data class RemoteMobileItemContent(
+    val itemId: String,
+    val title: String,
+    val kind: String,
+    val contentMd: String,
+    val contentSha256: String,
+    val contentBytes: Long,
+    val files: List<RemoteMobileItemFile>,
+)
+
 /**
  * Worker 只读会话门面（纯 Kotlin）：让 [WorkerRemoteClient] 与 [RemoteLibraryRepository] 不直接依赖 UniFFI，
  * JVM 单测注入 fake；所有方法为阻塞调用，由调用方切到 IO 线程。
@@ -68,6 +86,12 @@ interface WorkerSessionFacade : AutoCloseable {
 
     /** 按内容哈希读取校验预览并落盘到 [destDir]；失败抛 [RemoteReadException]。 */
     fun fetchPreview(previewSha256: String, expectedBytes: Long, destDir: String): RemotePreviewFile
+
+    /** 按需读取条目正文与 `files/` 清单（只读，不写盘）；失败抛 [RemoteReadException]。 */
+    fun fetchItemContent(itemId: String): RemoteMobileItemContent
+
+    /** 按需下载并校验条目 `files/` 下文件到 `destDir/<itemId>/<relativePath>`；失败抛 [RemoteReadException]。 */
+    fun fetchItemFile(itemId: String, relativePath: String, destDir: String): RemoteMediaFile
 
     fun cancel()
 
@@ -126,6 +150,32 @@ class UniffiWorkerSessionFacade(
     override fun fetchPreview(previewSha256: String, expectedBytes: Long, destDir: String): RemotePreviewFile = try {
         if (expectedBytes < 0L) throw RemoteReadException(RemoteReadError.InvalidConfig("expectedBytes must be >= 0"))
         session.fetchPreview(previewSha256, expectedBytes.toULong(), destDir).toPreviewModel()
+    } catch (e: RemoteReadException) {
+        throw e
+    } catch (e: FfiException) {
+        throw RemoteReadException(mapFfiException(e))
+    }
+
+    override fun fetchItemContent(itemId: String): RemoteMobileItemContent = try {
+        if (!RemoteAssetUri.isSafeItemId(itemId)) {
+            throw RemoteReadException(RemoteReadError.InvalidConfig("invalid itemId"))
+        }
+        session.fetchItemContent(itemId).toModel()
+    } catch (e: RemoteReadException) {
+        throw e
+    } catch (e: FfiException) {
+        throw RemoteReadException(mapFfiException(e))
+    }
+
+    override fun fetchItemFile(itemId: String, relativePath: String, destDir: String): RemoteMediaFile = try {
+        if (!RemoteAssetUri.isSafeItemId(itemId)) {
+            throw RemoteReadException(RemoteReadError.InvalidConfig("invalid itemId"))
+        }
+        if (!RemoteAssetUri.isSafeItemRelativePath(relativePath)) {
+            throw RemoteReadException(RemoteReadError.InvalidConfig("invalid relativePath"))
+        }
+        if (destDir.isBlank()) throw RemoteReadException(RemoteReadError.InvalidConfig("missing destDir"))
+        session.fetchItemFile(itemId, relativePath, destDir).toMediaFileModel()
     } catch (e: RemoteReadException) {
         throw e
     } catch (e: FfiException) {
@@ -224,6 +274,34 @@ private fun ItemSummary.toFallbackItem(): RemoteMobileCatalogItem = RemoteMobile
     sha256 = itemSha256,
     contentSha256 = null,
     preview = null,
+)
+
+private fun uniffi.fullfold_android_ffi.MobileItemFile.toModel(): RemoteMobileItemFile = RemoteMobileItemFile(
+    path = path,
+    sha256 = sha256,
+    bytes = bytes.toLong(),
+)
+
+private fun uniffi.fullfold_android_ffi.MobileItemContent.toModel(): RemoteMobileItemContent =
+    RemoteMobileItemContent(
+        itemId = itemId,
+        title = title,
+        kind = kind,
+        contentMd = contentMd,
+        contentSha256 = contentSha256,
+        contentBytes = contentBytes.toLong(),
+        files = files.map { it.toModel() },
+    )
+
+private fun uniffi.fullfold_android_ffi.MediaFile.toMediaFileModel(): RemoteMediaFile = RemoteMediaFile(
+    itemId = itemId,
+    path = path,
+    sha256 = sha256,
+    bytes = bytes.toLong(),
+    mime = mime,
+    verified = verified,
+    requests = requests.toInt(),
+    elapsedMs = elapsedMs.toLong(),
 )
 
 private fun uniffi.fullfold_android_ffi.MediaFile.toPreviewModel(): RemotePreviewFile = RemotePreviewFile(

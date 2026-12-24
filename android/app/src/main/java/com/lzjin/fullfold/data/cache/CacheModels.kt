@@ -117,4 +117,8 @@ object CacheKeys {
     fun l1Metadata(itemId: String): String = "l1/meta/$itemId"
 
     fun l2Media(itemId: String): String = "l2/media/$itemId"
+
+    /** 远端条目内 `files/` 文件（如正文配图）的稳定 L2 键：`l2/media/file:<itemId>:<relativePath>`。 */
+    fun l2ItemFile(itemId: String, relativePath: String): String =
+        l2Media("file:$itemId:$relativePath")
 }

@@ -1054,4 +1054,300 @@ class RemoteLibraryRepositoryTest {
         assertNull(offline.previewBytesByUri("remote-item://unknown"))
         assertNull(offline.previewBytesByUri("garbage"))
     }
+
+    private fun contentSession(fixture: CatalogFixture) = FakeWorkerSession(
+        itemsProvider = { fixture.items },
+        previewBytesProvider = { sha -> fixture.previewBytes[sha] },
+        contentProvider = { itemId ->
+            fixture.items.firstOrNull { it.id == itemId }?.let { item ->
+                RemoteTestFixtures.itemContent(item.id, item.title)
+            }
+        },
+        itemFileProvider = { itemId, relativePath ->
+            if (relativePath == "files/inline/hero.png") RemoteTestFixtures.heroBytes(itemId) else null
+        },
+    )
+
+    @Test
+    fun clipLoadsContentOnDemandCachesL1AndStaysOfflineReadable() = runTest {
+        val fixture = CatalogFixture()
+        val cacheDir = File(tempDir, "c2b-content-cache")
+        val cacheStore = LocalCacheStore(rootDir = cacheDir)
+        val session = contentSession(fixture)
+        val repo = repositoryFor(clientFor(session), storeWithConnection(), cacheStore)
+        repo.refresh()
+        assertEquals(0, session.contentCalls)
+
+        val title = fixture.item(61).title
+        val article = repo.clip(id(61))!!
+        assertEquals(id(61), article.id)
+        assertEquals(title, article.title)
+        assertEquals(CacheState.CACHED, article.cacheState)
+        assertEquals(1, session.contentCalls)
+        assertEquals(id(61), session.lastContentItemId)
+
+        val firstParagraph = article.blocks.first() as ArticleBlock.Paragraph
+        assertTrue(firstParagraph.runs.single().text.contains(id(61)))
+        val figure = article.blocks.filterIsInstance<ArticleBlock.Figure>().single()
+        assertEquals("remote-item-file://${id(61)}/files/inline/hero.png", figure.assetPath)
+        assertEquals("配图", figure.caption)
+        val heading = article.blocks.filterIsInstance<ArticleBlock.Heading>().single()
+        assertEquals("第一节 · 小节", heading.text)
+        assertTrue(article.blocks.none { it is ArticleBlock.Heading && it.text == title })
+
+        val expectedBytes = RemoteTestFixtures.contentMd(id(61), title).toByteArray(Charsets.UTF_8)
+        val meta = cacheStore.entryMeta(CacheLayer.L1_METADATA, CacheKeys.l1Metadata(id(61)))!!
+        assertEquals(CacheLayer.L1_METADATA, meta.layer)
+        assertEquals("text/markdown", meta.contentType)
+        assertEquals(id(61), meta.itemId)
+        assertEquals(expectedBytes.size.toLong(), meta.bytes)
+        assertEquals(LocalCacheStore.sha256Hex(expectedBytes).lowercase(), meta.sha256.lowercase())
+        val state = repo.state.value
+        assertEquals(RemoteRepoStatus.CONNECTED_CATALOG, state.status)
+        assertEquals(1, state.cacheStats?.l1Entries)
+        assertEquals(expectedBytes.size.toLong(), state.cacheStats?.l1UsedBytes)
+        assertEquals(50, state.galleryCount)
+        assertEquals(23, state.clipCount)
+
+        // 二次读取命中 L1，不再请求网络。
+        val again = repo.clip(id(61))!!
+        assertEquals(1, session.contentCalls)
+        assertEquals(article.blocks, again.blocks)
+
+        // 离线冷启动：同一磁盘缓存下已缓存 L1 正文直接可读，不发起请求。
+        val offlineStore = LocalCacheStore(rootDir = cacheDir)
+        val offlineSession = FakeWorkerSession(
+            itemsProvider = { fixture.items },
+            failCatalog = { FfiException.Network("offline") },
+        )
+        val offline = repositoryFor(clientFor(offlineSession), storeWithConnection(), offlineStore)
+        assertEquals(RemoteRepoStatus.OFFLINE_CACHE, offline.state.value.status)
+        val offlineArticle = offline.clip(id(61))!!
+        assertEquals(0, offlineSession.contentCalls)
+        assertEquals(article.blocks, offlineArticle.blocks)
+        assertEquals(CacheState.CACHED, offlineArticle.cacheState)
+    }
+
+    @Test
+    fun clipKeepsPlaceholderOnContentFailureTamperAndTreeFallback() = runTest {
+        val fixture = CatalogFixture()
+        val failing = FakeWorkerSession(
+            itemsProvider = { fixture.items },
+            failContent = { FfiException.Network("content fetch failed qm_LEAK1234567890abcdef") },
+        )
+        val cacheStore = LocalCacheStore(rootDir = null)
+        val repo = repositoryFor(clientFor(failing), storeWithConnection(), cacheStore)
+        repo.refresh()
+        val placeholder = repo.clip(id(61))!!
+        assertEquals(1, failing.contentCalls)
+        assertEquals(
+            RemoteLibraryRepository.CLIP_BODY_NOT_AVAILABLE,
+            (placeholder.blocks.single() as ArticleBlock.Paragraph).runs.single().text,
+        )
+        assertEquals(CacheState.UNCACHED, placeholder.cacheState)
+        assertNull(cacheStore.entryMeta(CacheLayer.L1_METADATA, CacheKeys.l1Metadata(id(61))))
+        assertEquals(RemoteRepoStatus.CONNECTED_CATALOG, repo.state.value.status)
+        assertEquals(0, repo.state.value.cacheStats?.l1Entries)
+
+        // 内容校验失败（contentSha256 不符）：拒绝写 L1，保持占位。
+        val tampered = FakeWorkerSession(
+            itemsProvider = { fixture.items },
+            contentProvider = { itemId ->
+                val title = fixture.items.first { it.id == itemId }.title
+                RemoteTestFixtures.itemContent(itemId, title).copy(contentSha256 = "0".repeat(64))
+            },
+        )
+        val tamperedStore = LocalCacheStore(rootDir = null)
+        val tamperedRepo = repositoryFor(clientFor(tampered), storeWithConnection(), tamperedStore)
+        tamperedRepo.refresh()
+        val tamperedClip = tamperedRepo.clip(id(61))!!
+        assertEquals(
+            RemoteLibraryRepository.CLIP_BODY_NOT_AVAILABLE,
+            (tamperedClip.blocks.single() as ArticleBlock.Paragraph).runs.single().text,
+        )
+        assertEquals(1, tampered.contentCalls)
+        assertEquals(0, tamperedRepo.state.value.cacheStats?.l1Entries)
+
+        // 旧 Worker tree_fallback：保持占位，不发起正文请求。
+        val fallbackSession = FakeWorkerSession(
+            itemsProvider = { listOf(RemoteTestFixtures.fallbackItem(id(61), "article", "旧库剪藏")) },
+            modeProvider = { MODE_TREE_FALLBACK },
+            contentProvider = { itemId -> RemoteTestFixtures.itemContent(itemId, "旧库剪藏") },
+        )
+        val fallbackRepo = repositoryFor(
+            clientFor(fallbackSession),
+            storeWithConnection(),
+            LocalCacheStore(rootDir = null),
+        )
+        fallbackRepo.refresh()
+        val fallbackClip = fallbackRepo.clip(id(61))!!
+        assertEquals(0, fallbackSession.contentCalls)
+        assertEquals(
+            RemoteLibraryRepository.CLIP_BODY_NOT_AVAILABLE,
+            (fallbackClip.blocks.single() as ArticleBlock.Paragraph).runs.single().text,
+        )
+    }
+
+    @Test
+    fun clipReturnsParsedContentEvenWhenL1BudgetRejectsWrite() = runTest {
+        val fixture = CatalogFixture()
+        val session = contentSession(fixture)
+        val tiny = LocalCacheStore(
+            rootDir = null,
+            policy = CacheBudgetPolicy(
+                totalBytes = 8L,
+                l0MaxBytes = 1024L,
+                l1MaxBytes = 4L,
+                l2MaxBytes = 4L,
+            ),
+        )
+        val repo = repositoryFor(clientFor(session), storeWithConnection(), tiny)
+        repo.refresh()
+        val article = repo.clip(id(61))!!
+        assertEquals(1, session.contentCalls)
+        assertTrue(article.blocks.any { it is ArticleBlock.Figure })
+        assertTrue(article.blocks.any { it is ArticleBlock.Heading })
+        assertNull(tiny.entryMeta(CacheLayer.L1_METADATA, CacheKeys.l1Metadata(id(61))))
+        assertEquals(0, repo.state.value.cacheStats?.l1Entries)
+
+        // L1 未写入：再次读取重新请求并仍返回相同块。
+        val again = repo.clip(id(61))!!
+        assertEquals(2, session.contentCalls)
+        assertEquals(article.blocks, again.blocks)
+    }
+
+    @Test
+    fun itemFileBytesCachesL2HitsFailuresVerifiedAndCleansTempFiles() = runTest {
+        val fixture = CatalogFixture()
+        val cacheDir = File(tempDir, "c2b-file-cache")
+        val cacheStore = LocalCacheStore(rootDir = cacheDir)
+        val session = contentSession(fixture)
+        val repo = repositoryFor(clientFor(session), storeWithConnection(), cacheStore)
+        repo.refresh()
+
+        // 先写入 L1 正文：stateOf(itemId)=CACHED，但不应误当 L2 图片命中。
+        repo.clip(id(61))
+        assertEquals(1, session.contentCalls)
+
+        val hero = RemoteTestFixtures.heroBytes(id(61))
+        val uri = RemoteAssetUri.itemFileUri(id(61), "files/inline/hero.png")
+        assertArrayEquals(hero, repo.previewBytesByUri(uri)!!)
+        assertEquals(1, session.itemFileCalls)
+        assertEquals(id(61), session.lastItemFileItemId)
+        assertEquals("files/inline/hero.png", session.lastItemFileRelativePath)
+        val previewRoot = File(tempDir, "preview-tmp")
+        assertTrue(session.lastItemFileDestDir!!.startsWith(previewRoot.absolutePath))
+
+        val l2Key = CacheKeys.l2ItemFile(id(61), "files/inline/hero.png")
+        assertEquals("l2/media/file:${id(61)}:files/inline/hero.png", l2Key)
+        val meta = cacheStore.entryMeta(CacheLayer.L2_MEDIA, l2Key)!!
+        assertEquals("image/png", meta.contentType)
+        assertEquals(id(61), meta.itemId)
+        assertEquals(hero.size.toLong(), meta.bytes)
+        assertEquals(LocalCacheStore.sha256Hex(hero).lowercase(), meta.sha256.lowercase())
+        val stats = repo.state.value.cacheStats!!
+        assertEquals(1, stats.l2Entries)
+        assertEquals(hero.size.toLong(), stats.l2UsedBytes)
+        assertTrue(previewRoot.listFiles().orEmpty().isEmpty())
+
+        // L2 命中：不再下载，临时目录保持干净。
+        assertArrayEquals(hero, repo.previewBytesByUri(uri)!!)
+        assertEquals(1, session.itemFileCalls)
+        assertTrue(previewRoot.listFiles().orEmpty().isEmpty())
+
+        // 下载失败（NotFound）：null、不写缓存、清理临时目录。
+        val missingUri = RemoteAssetUri.itemFileUri(id(61), "files/inline/missing.png")
+        assertNull(repo.previewBytesByUri(missingUri))
+        assertEquals(2, session.itemFileCalls)
+        assertEquals(1, repo.state.value.cacheStats?.l2Entries)
+        assertNull(cacheStore.entryMeta(CacheLayer.L2_MEDIA, CacheKeys.l2ItemFile(id(61), "files/inline/missing.png")))
+        assertTrue(previewRoot.listFiles().orEmpty().isEmpty())
+
+        // FFI verified=false：拒绝写入 L2。
+        session.verifiedProvider = { false }
+        session.itemFileProvider = { _, path ->
+            when (path) {
+                "files/inline/hero.png" -> hero
+                "files/inline/bad.png" -> ByteArray(20) { 7 }
+                else -> null
+            }
+        }
+        val badUri = RemoteAssetUri.itemFileUri(id(61), "files/inline/bad.png")
+        assertNull(repo.previewBytesByUri(badUri))
+        assertNull(cacheStore.entryMeta(CacheLayer.L2_MEDIA, CacheKeys.l2ItemFile(id(61), "files/inline/bad.png")))
+        assertEquals(1, repo.state.value.cacheStats?.l2Entries)
+        assertTrue(previewRoot.listFiles().orEmpty().isEmpty())
+        session.verifiedProvider = { true }
+
+        // 畸形/越界 URI：直接 null，不触碰 FFI。
+        val callsBefore = session.itemFileCalls
+        assertNull(repo.previewBytesByUri("remote-item-file://"))
+        assertNull(repo.previewBytesByUri("remote-item-file://${id(61)}/../secret.png"))
+        assertNull(repo.previewBytesByUri("remote-item-file://${id(61)}/other/a.png"))
+        assertNull(repo.previewBytesByUri("remote-item-file://${id(61)}/files/../a.png"))
+        assertEquals(callsBefore, session.itemFileCalls)
+
+        // 离线冷启动：已缓存 L2 图片与 L1 正文均可读且不发起请求。
+        val offlineStore = LocalCacheStore(rootDir = cacheDir)
+        val offlineSession = FakeWorkerSession(
+            itemsProvider = { fixture.items },
+            failCatalog = { FfiException.Network("offline") },
+        )
+        val offline = repositoryFor(clientFor(offlineSession), storeWithConnection(), offlineStore)
+        assertEquals(RemoteRepoStatus.OFFLINE_CACHE, offline.state.value.status)
+        assertArrayEquals(hero, offline.previewBytesByUri(uri)!!)
+        assertEquals(0, offlineSession.itemFileCalls)
+        val offlineClip = offline.clip(id(61))!!
+        assertEquals(0, offlineSession.contentCalls)
+        assertTrue(offlineClip.blocks.any { it is ArticleBlock.Figure })
+    }
+
+    @Test
+    fun itemFileL2RespectsSmallBudgetLruEvictionAndRefetches() = runTest {
+        val fixture = CatalogFixture()
+        val session = FakeWorkerSession(
+            itemsProvider = { fixture.items },
+            itemFileProvider = { _, path ->
+                when (path) {
+                    "files/inline/a.png" -> ByteArray(60) { 1 }
+                    "files/inline/b.png" -> ByteArray(60) { 2 }
+                    else -> null
+                }
+            },
+        )
+        val policy = CacheBudgetPolicy(
+            totalBytes = 100L,
+            l0MaxBytes = 4096L,
+            l1MaxBytes = 10L,
+            l2MaxBytes = 90L,
+        )
+        val cacheStore = LocalCacheStore(rootDir = null, policy = policy)
+        val repo = repositoryFor(clientFor(session), storeWithConnection(), cacheStore)
+        repo.refresh()
+        val uriA = RemoteAssetUri.itemFileUri(id(61), "files/inline/a.png")
+        val uriB = RemoteAssetUri.itemFileUri(id(61), "files/inline/b.png")
+        val keyA = CacheKeys.l2ItemFile(id(61), "files/inline/a.png")
+        val keyB = CacheKeys.l2ItemFile(id(61), "files/inline/b.png")
+
+        assertArrayEquals(ByteArray(60) { 1 }, repo.previewBytesByUri(uriA)!!)
+        assertEquals(1, session.itemFileCalls)
+        assertNotNull(cacheStore.entryMeta(CacheLayer.L2_MEDIA, keyA))
+        assertEquals(60L, repo.state.value.cacheStats?.l2UsedBytes)
+
+        // 第二张写入触发 L2 LRU 淘汰 A。
+        assertArrayEquals(ByteArray(60) { 2 }, repo.previewBytesByUri(uriB)!!)
+        assertEquals(2, session.itemFileCalls)
+        assertNull(cacheStore.entryMeta(CacheLayer.L2_MEDIA, keyA))
+        assertNotNull(cacheStore.entryMeta(CacheLayer.L2_MEDIA, keyB))
+        assertEquals(1, repo.state.value.cacheStats?.l2Entries)
+        assertEquals(60L, repo.state.value.cacheStats?.l2UsedBytes)
+
+        // A 再读需重新下载并反向淘汰 B。
+        assertArrayEquals(ByteArray(60) { 1 }, repo.previewBytesByUri(uriA)!!)
+        assertEquals(3, session.itemFileCalls)
+        assertNull(cacheStore.entryMeta(CacheLayer.L2_MEDIA, keyB))
+        assertNotNull(cacheStore.entryMeta(CacheLayer.L2_MEDIA, keyA))
+        assertEquals(1, repo.state.value.cacheStats?.l2Entries)
+        assertEquals(60L, repo.state.value.cacheStats?.l2UsedBytes)
+    }
 }

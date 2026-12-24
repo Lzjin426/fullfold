@@ -39,12 +39,15 @@
     <string name="sidebar_section_search_scope">搜索范围</string>
     <string name="sidebar_section_current_library">当前库</string>
     <string name="sidebar_library_kind">%1$s 演示库 · 只读</string>
+    <string name="sidebar_library_kind_remote">Worker 远程库 · 只读</string>
     <string name="sidebar_identity_id">库 ID</string>
     <string name="sidebar_identity_version">数据版本</string>
     <string name="sidebar_identity_commit">提交</string>
     <string name="sidebar_demo_note">只读演示数据 · 不联网</string>
     <string name="sidebar_sync_title">同步</string>
     <string name="sidebar_sync_unlinked">未连接 · 只读</string>
+    <string name="sidebar_sync_remote_connected">远程只读 · 已连接</string>
+    <string name="sidebar_sync_remote_offline">远程只读 · 离线缓存</string>
     <string name="sidebar_version">版本 %1$s</string>
 
     <!-- 收件箱 / 全部 / 归档 / 回收站与筛选 -->

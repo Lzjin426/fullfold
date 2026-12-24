@@ -12,13 +12,21 @@ import java.time.Instant
 import java.time.ZoneOffset
 import java.util.Locale
 
-/** 远端条目资源稳定 URI（唯一真相源）：`remote-preview://<sha256>` / `remote-item://<id>`。 */
+/**
+ * 远端条目资源稳定 URI（唯一真相源）：
+ * - `remote-preview://<sha256>`：目录预览（按内容哈希）；
+ * - `remote-item://<id>`：无预览条目的占位/离线重建键；
+ * - `remote-item-file://<itemId>/<relativePath>`：条目目录 `files/` 下按需读取的文件（如正文配图）。
+ */
 object RemoteAssetUri {
     const val PREVIEW_PREFIX: String = "remote-preview://"
     const val ITEM_PREFIX: String = "remote-item://"
+    const val ITEM_FILE_PREFIX: String = "remote-item-file://"
 
     fun isRemote(uri: String): Boolean =
-        uri.startsWith(PREVIEW_PREFIX) || uri.startsWith(ITEM_PREFIX)
+        uri.startsWith(PREVIEW_PREFIX) ||
+            uri.startsWith(ITEM_PREFIX) ||
+            uri.startsWith(ITEM_FILE_PREFIX)
 
     fun previewSha(uri: String): String? {
         val trimmed = uri.trim()
@@ -31,6 +39,86 @@ object RemoteAssetUri {
         if (!trimmed.startsWith(ITEM_PREFIX)) return null
         return trimmed.removePrefix(ITEM_PREFIX).trim().takeIf { it.isNotEmpty() }
     }
+
+    /** 生成条目文件 URI：路径逐段百分号编码，itemId 不得含分隔符（由 [isSafeItemId] 约束）。 */
+    fun itemFileUri(itemId: String, relativePath: String): String {
+        val encodedItem = encodePart(itemId)
+        val encodedPath = relativePath.split('/').joinToString("/") { encodePart(it) }
+        return "$ITEM_FILE_PREFIX$encodedItem/$encodedPath"
+    }
+
+    /** 解析条目文件 URI 为 `(itemId, relativePath)`；格式非法、路径越界或不含 `files/` 返回 null。 */
+    fun itemFile(uri: String): Pair<String, String>? {
+        val trimmed = uri.trim()
+        if (!trimmed.startsWith(ITEM_FILE_PREFIX)) return null
+        val rest = trimmed.removePrefix(ITEM_FILE_PREFIX)
+        val slash = rest.indexOf('/')
+        if (slash <= 0) return null
+        val itemId = decodePart(rest.substring(0, slash)) ?: return null
+        if (!isSafeItemId(itemId)) return null
+        val rawRel = rest.substring(slash + 1)
+        if (rawRel.isEmpty()) return null
+        val segments = rawRel.split('/').map { decodePart(it) ?: return null }
+        val relativePath = segments.joinToString("/")
+        if (!isSafeItemRelativePath(relativePath)) return null
+        return itemId to relativePath
+    }
+
+    /** 条目 id 安全约束：非空、无分隔符/空白/控制字符，避免拼路径越界。 */
+    fun isSafeItemId(id: String): Boolean {
+        if (id.isEmpty() || id.length > 256) return false
+        if (id == "." || id == "..") return false
+        return id.none { ch ->
+            ch.isWhitespace() || ch.isISOControl() || ch == '/' || ch == '\\' || ch == ':' ||
+                ch == '?' || ch == '#'
+        }
+    }
+
+    /** 条目内相对路径安全约束：必须 `files/` 开头；拒绝空段、`.`/`..`、反斜杠、冒号与控制字符。 */
+    fun isSafeItemRelativePath(relativePath: String): Boolean {
+        if (relativePath.isEmpty() || relativePath.length > 1024) return false
+        if (!relativePath.startsWith("files/")) return false
+        if (relativePath.any { it == '\\' || it == ':' || it.isISOControl() }) return false
+        return relativePath.split('/').none { it.isEmpty() || it == "." || it == ".." }
+    }
+
+    private fun encodePart(part: String): String = buildString {
+        for (byte in part.toByteArray(Charsets.UTF_8)) {
+            val value = byte.toInt() and 0xFF
+            val ch = value.toChar()
+            if (value < 0x80 && (ch.isLetterOrDigit() || ch == '-' || ch == '_' || ch == '.' || ch == '~')) {
+                append(ch)
+            } else {
+                append('%')
+                append(HEX[value shr 4])
+                append(HEX[value and 0x0F])
+            }
+        }
+    }
+
+    private fun decodePart(part: String): String? {
+        if ('%' !in part) return part
+        val out = java.io.ByteArrayOutputStream(part.length)
+        var i = 0
+        while (i < part.length) {
+            val ch = part[i]
+            if (ch == '%') {
+                if (i + 2 >= part.length) return null
+                val hi = Character.digit(part[i + 1], 16)
+                val lo = Character.digit(part[i + 2], 16)
+                if (hi < 0 || lo < 0) return null
+                out.write((hi shl 4) or lo)
+                i += 3
+            } else {
+                val bytes = ch.toString().toByteArray(Charsets.UTF_8)
+                out.write(bytes, 0, bytes.size)
+                i += 1
+            }
+        }
+        return out.toString(Charsets.UTF_8.name())
+    }
+
+    private const val HEX = "0123456789ABCDEF"
 }
 
 /** 领域映射结果：图库条目或剪藏摘要。 */

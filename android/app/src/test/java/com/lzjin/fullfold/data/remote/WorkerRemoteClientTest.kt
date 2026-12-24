@@ -327,6 +327,145 @@ class WorkerRemoteClientTest {
         client.close()
     }
 
+    @Test
+    fun fetchItemContentMapsModelValidatesAndRedactsErrors() = runTest {
+        val fixture = CatalogFixture()
+        val item = fixture.item(61)
+        val expected = RemoteTestFixtures.itemContent(item.id, item.title)
+        val session = FakeWorkerSession(
+            itemsProvider = { fixture.items },
+            contentProvider = { id -> if (id == item.id) expected else null },
+        )
+        val client = newClient(sessionFactory = { _, _, _ -> session })
+        client.openSession(connection())
+
+        val content = client.fetchItemContent(item.id)
+        assertEquals(expected, content)
+        assertEquals(1, session.contentCalls)
+        assertEquals(item.id, session.lastContentItemId)
+
+        // 未开会话 / 非法 id：不触碰 FFI。
+        try {
+            newClient().fetchItemContent(item.id)
+            fail("expected InvalidConfig")
+        } catch (e: RemoteReadException) {
+            assertTrue(e.error is RemoteReadError.InvalidConfig)
+        }
+        listOf("", "../bad", "a/b", "a b").forEach { bad ->
+            try {
+                client.fetchItemContent(bad)
+                fail("expected InvalidConfig for '$bad'")
+            } catch (e: RemoteReadException) {
+                assertTrue(e.error is RemoteReadError.InvalidConfig)
+            }
+        }
+        assertEquals(1, session.contentCalls)
+
+        // FFI 错误映射并脱敏。
+        session.failContent = {
+            FfiException.Network("fetch failed qm_LEAK1234567890abcdef Bearer qm_LEAK1234567890abcdef")
+        }
+        try {
+            client.fetchItemContent(item.id)
+            fail("expected Network")
+        } catch (e: RemoteReadException) {
+            assertTrue(e.error is RemoteReadError.Network)
+            assertFalse(e.message.orEmpty().contains("qm_LEAK1234567890abcdef"))
+        }
+        session.failContent = { null }
+
+        // 响应 itemId 与请求不符按协议错误拒绝。
+        session.contentProvider = { expected.copy(itemId = "cap_other") }
+        try {
+            client.fetchItemContent(item.id)
+            fail("expected Protocol")
+        } catch (e: RemoteReadException) {
+            assertTrue(e.error is RemoteReadError.Protocol)
+        }
+        client.close()
+    }
+
+    @Test
+    fun fetchItemFileValidatesPathWritesUnderDestDirAndMapsErrors() = runTest {
+        val itemId = RemoteTestFixtures.itemId(61)
+        val hero = RemoteTestFixtures.heroBytes(itemId)
+        val session = FakeWorkerSession(
+            itemsProvider = { emptyList() },
+            itemFileProvider = { id, path ->
+                if (id == itemId && path == "files/inline/hero.png") hero else null
+            },
+        )
+        val client = newClient(sessionFactory = { _, _, _ -> session })
+        client.openSession(connection())
+        val dest = File(tempDir, "item-file-dest")
+
+        val fetched = client.fetchItemFile(itemId, "files/inline/hero.png", dest)
+        assertEquals(itemId, fetched.itemId)
+        assertEquals(itemId, session.lastItemFileItemId)
+        assertEquals("files/inline/hero.png", session.lastItemFileRelativePath)
+        assertEquals(dest.absolutePath, session.lastItemFileDestDir)
+        assertEquals(LocalCacheStore.sha256Hex(hero).lowercase(), fetched.sha256)
+        assertEquals(hero.size.toLong(), fetched.bytes)
+        assertTrue(fetched.verified)
+        val file = File(fetched.path)
+        assertTrue(file.isFile)
+        assertArrayEquals(hero, file.readBytes())
+        assertEquals(1, session.itemFileCalls)
+
+        // 非法相对路径与未开会话：在触碰 FFI 前拒绝。
+        listOf(
+            "",
+            "files/",
+            "files/../secret.png",
+            "files/inline/../secret.png",
+            "files\\inline\\hero.png",
+            "files/inline/a:b.png",
+            "/files/inline/hero.png",
+            "other/inline/hero.png",
+        ).forEach { bad ->
+            try {
+                client.fetchItemFile(itemId, bad, dest)
+                fail("expected InvalidConfig for '$bad'")
+            } catch (e: RemoteReadException) {
+                assertTrue(e.error is RemoteReadError.InvalidConfig)
+            }
+        }
+        try {
+            client.fetchItemFile("../bad", "files/inline/hero.png", dest)
+            fail("expected InvalidConfig")
+        } catch (e: RemoteReadException) {
+            assertTrue(e.error is RemoteReadError.InvalidConfig)
+        }
+        try {
+            newClient().fetchItemFile(itemId, "files/inline/hero.png", dest)
+            fail("expected InvalidConfig")
+        } catch (e: RemoteReadException) {
+            assertTrue(e.error is RemoteReadError.InvalidConfig)
+        }
+        assertEquals(1, session.itemFileCalls)
+
+        // 服务端缺失映射 NotFound。
+        try {
+            client.fetchItemFile(itemId, "files/inline/missing.png", dest)
+            fail("expected NotFound")
+        } catch (e: RemoteReadException) {
+            assertTrue(e.error is RemoteReadError.NotFound)
+        }
+
+        // FFI 失败映射并脱敏。
+        session.failItemFile = { _, _ ->
+            FfiException.Network("file failed qm_LEAK1234567890abcdef Bearer qm_LEAK1234567890abcdef")
+        }
+        try {
+            client.fetchItemFile(itemId, "files/inline/hero.png", dest)
+            fail("expected Network")
+        } catch (e: RemoteReadException) {
+            assertTrue(e.error is RemoteReadError.Network)
+            assertFalse(e.message.orEmpty().contains("qm_LEAK1234567890abcdef"))
+        }
+        client.close()
+    }
+
     private suspend fun assertPairFailure(expectedCode: String, block: suspend () -> Unit) {
         try {
             block()

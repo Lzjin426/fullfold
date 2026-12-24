@@ -29,6 +29,7 @@ import com.lzjin.fullfold.data.cache.LocalCacheStore
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -110,8 +111,10 @@ data class RemoteRepoState(
  *   旧 Worker 自动映射 `tree_fallback` 最小元数据；网络失败回退已有内存条目或 L0 缓存。
  * - 预览：`previewBytes(itemId)` 先命中 L2（`l2/media/<itemId>`），未命中/过期时经
  *   [WorkerRemoteClient.fetchPreview] 校验后写入 [LocalCacheStore]，遵守既有 2 GB/LRU/分层预算。
+ * - 正文：`clip(id)` 先命中有效 L1（`l1/meta/<itemId>`，`text/markdown`），未命中时经
+ *   [WorkerRemoteClient.fetchItemContent] 读取并校验后写入 L1；条目图片（`remote-item-file://`）按需下载写 L2。
  * - 不自动轮询；[refresh] 由调用方显式触发。所有 FFI/持久化调用走 [ioDispatcher]。
- * - 列表/筛选/搜索/分页语义与 `DemoLibraryRepository` 对齐；剪藏详情仅返回元数据占位块（正文后续批次）。
+ * - 列表/筛选/搜索/分页语义与 `DemoLibraryRepository` 对齐；无正文/旧 Worker 时回退元数据占位块。
  */
 class RemoteLibraryRepository(
     private val workerClient: WorkerRemoteClient,
@@ -124,6 +127,7 @@ class RemoteLibraryRepository(
 
     private val operationMutex = Mutex()
     private val refreshGeneration = AtomicInteger(0)
+    private val fileTempSeq = AtomicLong(0L)
 
     @Volatile
     private var galleryItems: List<GalleryItem> = emptyList()
@@ -285,9 +289,14 @@ class RemoteLibraryRepository(
     override suspend fun galleryItem(id: String): GalleryItem? =
         galleryItems.firstOrNull { it.id == id }?.copy(cacheState = cacheStore.stateOf(id))
 
-    /** 剪藏详情：M3 数据层仅有目录元数据，返回占位块明示正文尚未接入（不伪造正文内容）。 */
+    /**
+     * 剪藏详情：优先命中有效且非 STALE 的 L1 正文（`text/markdown`，离线可读）；未命中时按需调用
+     * `fetchItemContent` 读取并校验 `content.md` 后写 L1（预算拒绝仍返回内存结果）。
+     * 旧 Worker/`tree_fallback`、网络或校验失败时保持原有元数据占位块（不伪造正文）。
+     */
     override suspend fun clip(id: String): ClipArticle? {
         val summary = clipSummaries.firstOrNull { it.id == id } ?: return null
+        val blocks = loadClipBlocks(summary.id, summary.title) ?: placeholderClipBlocks()
         return ClipArticle(
             id = summary.id,
             title = summary.title,
@@ -300,12 +309,50 @@ class RemoteLibraryRepository(
             summary = summary.summary,
             tags = summary.tags,
             readingMinutes = summary.readingMinutes,
-            blocks = listOf(ArticleBlock.Paragraph(listOf(TextRun(CLIP_BODY_NOT_AVAILABLE)))),
+            blocks = blocks,
             annotations = emptyList(),
             status = summary.status,
             cacheState = cacheStore.stateOf(summary.id),
         )
     }
+
+    private suspend fun loadClipBlocks(itemId: String, title: String): List<ArticleBlock>? =
+        withContext(ioDispatcher) {
+            val key = CacheKeys.l1Metadata(itemId)
+            cachedValidBytes(CacheLayer.L1_METADATA, key)?.let { bytes ->
+                return@withContext RemoteMarkdownParser.parse(itemId, title, String(bytes, Charsets.UTF_8))
+            }
+            if (_state.value.catalogMode == CatalogMode.TREE_FALLBACK) return@withContext null
+            try {
+                val content = workerClient.fetchItemContent(itemId)
+                val bytes = content.contentMd.toByteArray(Charsets.UTF_8)
+                val expectedSha = content.contentSha256.lowercase(Locale.ROOT)
+                if (content.itemId != itemId ||
+                    !CONTENT_SHA256_RE.matches(expectedSha) ||
+                    content.contentBytes != bytes.size.toLong() ||
+                    LocalCacheStore.sha256Hex(bytes).lowercase(Locale.ROOT) != expectedSha
+                ) {
+                    throw RemoteReadException(RemoteReadError.Protocol("item content verification failed"))
+                }
+                val written = cacheStore.put(
+                    layer = CacheLayer.L1_METADATA,
+                    key = key,
+                    itemId = itemId,
+                    bytes = bytes,
+                    contentType = CONTENT_MARKDOWN_MIME,
+                    generation = cacheStore.generation,
+                )
+                if (written) refreshCacheStats()
+                RemoteMarkdownParser.parse(itemId, title, content.contentMd)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+        }
+
+    private fun placeholderClipBlocks(): List<ArticleBlock> =
+        listOf(ArticleBlock.Paragraph(listOf(TextRun(CLIP_BODY_NOT_AVAILABLE))))
 
     override suspend fun search(query: String, scope: SearchScope): SearchResults {
         val tokens = tokenize(query)
@@ -387,12 +434,24 @@ class RemoteLibraryRepository(
     }
 
     /**
-     * 按资源 URI 读取预览字节（UI 图片桥入口）：
+     * 按资源 URI 读取预览/条目图片字节（UI 图片桥入口）：
      * - `remote-preview://<sha256>`：按当前 [itemMetas] 的 `preview.sha256` 找到对应 itemId；
-     * - `remote-item://<id>`：直接使用 itemId（离线冷启动 L0 重建条目走此形式）。
+     * - `remote-item://<id>`：直接使用 itemId（离线冷启动 L0 重建条目走此形式）；
+     * - `remote-item-file://<itemId>/<relativePath>`：条目 `files/` 文件（正文配图），先命中稳定 L2 键，
+     *   未命中按需下载校验后写 L2，遵守 2 GB/LRU/分层预算。
      * 空串、格式不符、未找到或读取失败一律返回 null（不抛）。
      */
     suspend fun previewBytesByUri(uri: String): ByteArray? {
+        if (uri.trim().startsWith(RemoteAssetUri.ITEM_FILE_PREFIX)) {
+            val (itemId, relativePath) = RemoteAssetUri.itemFile(uri) ?: return null
+            return try {
+                itemFileBytes(itemId, relativePath)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+        }
         val itemId = when {
             uri.startsWith(RemoteAssetUri.PREVIEW_PREFIX) -> {
                 val sha = RemoteAssetUri.previewSha(uri) ?: return null
@@ -410,6 +469,90 @@ class RemoteLibraryRepository(
         } catch (_: Throwable) {
             null
         }
+    }
+
+    /**
+     * 读取条目 `files/` 下文件字节：先查稳定 L2 键（`CacheKeys.l2ItemFile`）且条目有效非 STALE；
+     * 未命中/STALE 经 [WorkerRemoteClient.fetchItemFile] 校验落盘到临时目录，复核字节数/SHA-256 后写 L2，
+     * 无论成功失败都清理临时目录。失败返回 null 且不写缓存。
+     */
+    internal suspend fun itemFileBytes(itemId: String, relativePath: String): ByteArray? {
+        if (!RemoteAssetUri.isSafeItemId(itemId) ||
+            !RemoteAssetUri.isSafeItemRelativePath(relativePath)
+        ) {
+            return null
+        }
+        return withContext(ioDispatcher) { loadItemFileBytes(itemId, relativePath) }
+    }
+
+    private suspend fun loadItemFileBytes(itemId: String, relativePath: String): ByteArray? {
+        val key = CacheKeys.l2ItemFile(itemId, relativePath)
+        cachedValidBytes(CacheLayer.L2_MEDIA, key)?.let { bytes ->
+            refreshCacheStats()
+            return bytes
+        }
+        if (!previewTempDir.isDirectory && !previewTempDir.mkdirs()) {
+            refreshCacheStats()
+            return null
+        }
+        val workDir = File(previewTempDir, "f_${fileTempSeq.incrementAndGet()}")
+        if (!workDir.mkdirs()) {
+            refreshCacheStats()
+            return null
+        }
+        return try {
+            val fetched = workerClient.fetchItemFile(itemId, relativePath, workDir)
+            val rootPath = workDir.canonicalFile.path + File.separator
+            val file = File(fetched.path).canonicalFile
+            if (!file.path.startsWith(rootPath)) {
+                throw RemoteReadException(RemoteReadError.Protocol("item file escaped work dir"))
+            }
+            val bytes = (try {
+                if (file.isFile) file.readBytes() else null
+            } catch (_: Throwable) {
+                null
+            }) ?: throw RemoteReadException(RemoteReadError.Io("item file missing after download"))
+            val actualSha = LocalCacheStore.sha256Hex(bytes).lowercase(Locale.ROOT)
+            if (!fetched.verified ||
+                fetched.bytes != bytes.size.toLong() ||
+                !fetched.sha256.equals(actualSha, ignoreCase = true)
+            ) {
+                throw RemoteReadException(RemoteReadError.Protocol("item file verification failed"))
+            }
+            cacheStore.put(
+                layer = CacheLayer.L2_MEDIA,
+                key = key,
+                itemId = itemId,
+                bytes = bytes,
+                contentType = itemFileContentType(relativePath, fetched.mime),
+                generation = cacheStore.generation,
+            )
+            refreshCacheStats()
+            bytes
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            refreshCacheStats()
+            null
+        } finally {
+            runCatching { workDir.deleteRecursively() }
+        }
+    }
+
+    /** 命中指定层的有效（世代一致且未超 TTL）缓存字节；payload 损坏由 [LocalCacheStore.get] 自愈。 */
+    private fun cachedValidBytes(layer: CacheLayer, key: String): ByteArray? {
+        val meta = cacheStore.entryMeta(layer, key) ?: return null
+        if (meta.generation != cacheStore.generation) return null
+        val ttl = cacheStore.policy.entryTtlMillis
+        if (ttl > 0L && clock() - meta.validatedAtMillis > ttl) return null
+        return cacheStore.get(layer, key)
+    }
+
+    private fun itemFileContentType(relativePath: String, fallbackMime: String): String {
+        val name = relativePath.substringAfterLast('/')
+        val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        if (!MIME_EXT_RE.matches(ext)) return fallbackMime.ifBlank { "application/octet-stream" }
+        return if (ext == "jpg") "image/jpeg" else "image/$ext"
     }
 
     /** 释放 FFI 会话句柄（不清除已保存连接与本地缓存）；用于 ViewModel 销毁。 */
@@ -768,9 +911,13 @@ class RemoteLibraryRepository(
 
         const val CLIP_BODY_NOT_AVAILABLE: String = "正文尚未接入移动端只读目录（后续批次提供）。"
 
+        const val CONTENT_MARKDOWN_MIME: String = "text/markdown"
+
         const val REMOTE_LIBRARY_NAME: String = "远端只读库"
 
         private val WHITESPACE = Regex("\\s+")
+        private val CONTENT_SHA256_RE = Regex("^[0-9a-f]{64}$")
+        private val MIME_EXT_RE = Regex("^[a-z0-9]{1,5}$")
 
         fun defaultPreviewTempDir(): File = File(System.getProperty("java.io.tmpdir"), "fullfold-preview")
 
