@@ -48,7 +48,8 @@ pub(crate) fn media_notes_panel_rect(
     ViewerRect::new(x, y, panel_w, max_h)
 }
 
-pub(super) fn append_bounds_probe(
+/// 实际渲染 bounds 探针：把真实逻辑矩形写回共享槽并安排下一帧重绘。
+pub(crate) fn append_bounds_probe(
     slot: Rc<Cell<Option<ViewerRect>>>,
     weak: WeakEntity<AppView>,
 ) -> impl IntoElement {

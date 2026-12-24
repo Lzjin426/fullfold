@@ -264,7 +264,7 @@ fn exclude_rects_match_menu_geometry_and_clear_when_closed() {
         (menu.pos.x.as_f32(), menu.pos.y.as_f32()),
         (vw, vh),
     );
-    let rects = inline_video_menu_exclude_rects(Some(&menu), Some(&active), vw, vh);
+    let rects = inline_video_menu_exclude_rects(Some(&menu), Some(&active), None, vw, vh);
     assert_eq!(
         rects,
         vec![LogicalRect::new(
@@ -296,7 +296,7 @@ fn exclude_rects_match_menu_geometry_and_clear_when_closed() {
     assert!((remaining + overlap - keep.w * keep.h).abs() < 0.5);
 
     // 关闭菜单后完全不残留。
-    let closed = inline_video_menu_exclude_rects(None, Some(&active), vw, vh);
+    let closed = inline_video_menu_exclude_rects(None, Some(&active), None, vw, vh);
     assert!(closed.is_empty());
     assert_eq!(subtract_logical_rects(keep, &closed), vec![keep]);
 
@@ -308,6 +308,7 @@ fn exclude_rects_match_menu_geometry_and_clear_when_closed() {
     assert!(inline_video_menu_exclude_rects(
         Some(&ordinary),
         Some(&active),
+        None,
         vw,
         vh
     )
@@ -316,7 +317,7 @@ fn exclude_rects_match_menu_geometry_and_clear_when_closed() {
     let idle_menu = inline_menu("cap_v", "v0", false);
     let idle_plan = inline_video_menu_plan_for(Some(&idle_menu), Some(&active), vw).unwrap();
     let idle_rects =
-        inline_video_menu_exclude_rects(Some(&idle_menu), Some(&active), vw, vh);
+        inline_video_menu_exclude_rects(Some(&idle_menu), Some(&active), None, vw, vh);
     let idle_placement = place_inline_video_menu(
         &idle_plan,
         (idle_menu.pos.x.as_f32(), idle_menu.pos.y.as_f32()),
@@ -339,10 +340,136 @@ fn narrow_window_clamps_menu_rect_inside_safe_area() {
     let mut menu = inline_menu("cap_v", "v0", true);
     menu.pos = menu_pos(320.0, 600.0);
     let (vw, vh) = (360.0, 640.0);
-    let rects = inline_video_menu_exclude_rects(Some(&menu), Some(&active), vw, vh);
+    let rects = inline_video_menu_exclude_rects(Some(&menu), Some(&active), None, vw, vh);
     let rect = rects[0];
     assert!(rect.x >= SAFE_MARGIN - 0.01, "{rect:?}");
     assert!(rect.x + rect.w <= vw - SAFE_MARGIN + 0.01, "{rect:?}");
     assert!(rect.y >= SAFE_MARGIN - 0.01, "{rect:?}");
     assert!(rect.y + rect.h <= vh - SAFE_MARGIN + 0.01, "{rect:?}");
+}
+
+#[::core::prelude::v1::test]
+fn measured_menu_bounds_take_priority_and_fallback_clamp() {
+    let active: VideoKey = ("cap_v".to_string(), "v0".to_string());
+    let menu = inline_menu("cap_v", "v0", true);
+    let (vw, vh) = (1280.0, 800.0);
+    let plan = inline_video_menu_plan_for(Some(&menu), Some(&active), vw).unwrap();
+    let placed = place_inline_video_menu(
+        &plan,
+        (menu.pos.x.as_f32(), menu.pos.y.as_f32()),
+        (vw, vh),
+    );
+    let plan_rect = LogicalRect::new(placed.x, placed.y, placed.width, placed.height);
+
+    // 实测 bounds 与计划不同（例如面板 1px 边框带来的高度差）时以实测为准。
+    let measured = LogicalRect::new(placed.x, placed.y, placed.width, placed.height + 2.0);
+    assert_ne!(measured, plan_rect);
+    let rects =
+        inline_video_menu_exclude_rects(Some(&menu), Some(&active), Some(measured), vw, vh);
+    assert_eq!(rects, vec![measured]);
+
+    // 无效 / 零尺寸 / 非有限实测回退计划矩形，不生成畸形洞。
+    for invalid in [
+        LogicalRect::new(measured.x, measured.y, 0.0, measured.h),
+        LogicalRect::new(measured.x, measured.y, measured.w, 0.4),
+        LogicalRect::new(f32::NAN, measured.y, measured.w, measured.h),
+        LogicalRect::new(measured.x, measured.y, f32::INFINITY, measured.h),
+    ] {
+        let rects = inline_video_menu_exclude_rects(
+            Some(&menu),
+            Some(&active),
+            Some(invalid),
+            vw,
+            vh,
+        );
+        assert_eq!(rects, vec![plan_rect], "invalid measured: {invalid:?}");
+    }
+
+    // 部分越界实测夹紧到视口内；完全越界回退计划矩形。
+    let clipped = LogicalRect::new(-10.0, vh - 20.0, 120.0, 60.0);
+    let rects = inline_video_menu_exclude_rects(
+        Some(&menu),
+        Some(&active),
+        Some(clipped),
+        vw,
+        vh,
+    );
+    assert_eq!(
+        rects,
+        vec![LogicalRect::new(0.0, vh - 20.0, 110.0, 20.0)],
+        "越界实测必须夹紧在视口内"
+    );
+    let outside = LogicalRect::new(vw + 50.0, 10.0, 80.0, 80.0);
+    let rects = inline_video_menu_exclude_rects(
+        Some(&menu),
+        Some(&active),
+        Some(outside),
+        vw,
+        vh,
+    );
+    assert_eq!(rects, vec![plan_rect]);
+
+    // 纯函数直接验证：实测优先、无实测回退计划。
+    assert_eq!(
+        inline_video_menu_exclude_rect(Some(measured), plan_rect, vw, vh),
+        measured
+    );
+    assert_eq!(
+        inline_video_menu_exclude_rect(None, plan_rect, vw, vh),
+        plan_rect
+    );
+
+    // 用实测矩形扣洞：裁后片段无残片覆盖菜单且面积守恒。
+    let keep = LogicalRect::new(120.0, 100.0, 640.0, 420.0);
+    let pieces = subtract_logical_rects(keep, &[measured]);
+    for piece in &pieces {
+        assert!(
+            intersect_logical_rects(*piece, measured).is_none(),
+            "裁后片段仍覆盖菜单: {piece:?}"
+        );
+    }
+    let overlap = intersect_logical_rects(keep, measured).map_or(0.0, |r| r.w * r.h);
+    let remaining: f32 = pieces.iter().map(|p| p.w * p.h).sum();
+    assert!((remaining + overlap - keep.w * keep.h).abs() < 0.5);
+}
+
+#[::core::prelude::v1::test]
+fn video_page_backdrop_uses_dark_stage_and_other_pages_follow_canvas() {
+    use crate::palette::{inline_video_stage, with_alpha};
+
+    let stage = inline_video_stage().to_rgb();
+    let expected_stage = (
+        (stage.r * 255.0).round().clamp(0.0, 255.0) as u8,
+        (stage.g * 255.0).round().clamp(0.0, 255.0) as u8,
+        (stage.b * 255.0).round().clamp(0.0, 255.0) as u8,
+    );
+    assert!(
+        expected_stage.0 < 64 && expected_stage.1 < 64 && expected_stage.2 < 64,
+        "视频舞台底必须是暗色: {expected_stage:?}"
+    );
+    let light_canvas = with_alpha(0xFFFFFF, 1.0);
+    let dark_canvas = with_alpha(0x101114, 1.0);
+    // 视频页在浅色/深色主题下都走恒定暗色舞台，不再露画布白底。
+    assert_eq!(
+        crate::snapshot_webview::webview_backdrop_rgb(true, light_canvas),
+        expected_stage
+    );
+    assert_eq!(
+        crate::snapshot_webview::webview_backdrop_rgb(true, dark_canvas),
+        expected_stage
+    );
+    // 非视频页保持跟随画布（浅色白 / 深色深炭黑）。
+    assert_eq!(
+        crate::snapshot_webview::webview_backdrop_rgb(false, light_canvas),
+        (255, 255, 255)
+    );
+    let dark_rgb = dark_canvas.to_rgb();
+    assert_eq!(
+        crate::snapshot_webview::webview_backdrop_rgb(false, dark_canvas),
+        (
+            (dark_rgb.r * 255.0).round().clamp(0.0, 255.0) as u8,
+            (dark_rgb.g * 255.0).round().clamp(0.0, 255.0) as u8,
+            (dark_rgb.b * 255.0).round().clamp(0.0, 255.0) as u8,
+        )
+    );
 }

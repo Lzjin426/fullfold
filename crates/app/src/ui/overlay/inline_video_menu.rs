@@ -244,10 +244,45 @@ pub(crate) fn context_menu_occludes_webview(
     }
 }
 
+/// 原生 WebView 排除矩形：实测 bounds 优先（需有效且与视口有正面积交集），
+/// 否则回退计划落位矩形；结果始终夹紧在视口内，越界/零尺寸不生成畸形洞。
+pub(crate) fn inline_video_menu_exclude_rect(
+    measured: Option<LogicalRect>,
+    plan_placed: LogicalRect,
+    viewport_w: f32,
+    viewport_h: f32,
+) -> LogicalRect {
+    let clamp_to_view = |rect: LogicalRect| -> Option<LogicalRect> {
+        if !(rect.x.is_finite()
+            && rect.y.is_finite()
+            && rect.w.is_finite()
+            && rect.h.is_finite()
+            && rect.w > 0.5
+            && rect.h > 0.5
+            && viewport_w.is_finite()
+            && viewport_h.is_finite())
+        {
+            return None;
+        }
+        let left = rect.x.max(0.0);
+        let top = rect.y.max(0.0);
+        let right = (rect.x + rect.w).min(viewport_w);
+        let bottom = (rect.y + rect.h).min(viewport_h);
+        let clamped = LogicalRect::new(left, top, right - left, bottom - top);
+        (clamped.w > 0.5 && clamped.h > 0.5).then_some(clamped)
+    };
+    measured
+        .and_then(clamp_to_view)
+        .or_else(|| clamp_to_view(plan_placed))
+        .unwrap_or(plan_placed)
+}
+
 /// InlineVideo 菜单在原生层上必须裁掉的矩形；关闭 / 非该菜单时返回空（不残留）。
+/// `measured` 为菜单根容器实测 bounds；首帧未就绪时回退到计划落位。
 pub(crate) fn inline_video_menu_exclude_rects(
     menu: Option<&ContextMenu>,
     active_video: Option<&VideoKey>,
+    measured: Option<LogicalRect>,
     viewport_w: f32,
     viewport_h: f32,
 ) -> Vec<LogicalRect> {
@@ -259,23 +294,33 @@ pub(crate) fn inline_video_menu_exclude_rects(
     };
     let pos = (menu.pos.x.as_f32(), menu.pos.y.as_f32());
     let placed = place_inline_video_menu(&plan, pos, (viewport_w, viewport_h));
-    vec![LogicalRect::new(
-        placed.x,
-        placed.y,
-        placed.width,
-        placed.height,
+    let plan_placed = LogicalRect::new(placed.x, placed.y, placed.width, placed.height);
+    vec![inline_video_menu_exclude_rect(
+        measured,
+        plan_placed,
+        viewport_w,
+        viewport_h,
     )]
 }
 
 impl AppView {
     /// 原生 WebView 需裁掉的 InlineVideo 菜单真实矩形（关闭后自然为空）。
     pub(crate) fn inline_video_menu_exclude_rects(&self) -> Vec<LogicalRect> {
+        let measured = self.video.inline_video_menu_bounds.get().map(|r| {
+            LogicalRect::new(r.x, r.y, r.w, r.h)
+        });
         inline_video_menu_exclude_rects(
             self.navigation.context_menu.as_ref(),
             self.video.active_video.as_ref(),
+            measured,
             self.viewport_w,
             self.viewport_h,
         )
+    }
+
+    /// 菜单切换/关闭时清空实测 bounds，避免上一份菜单的旧矩形被下一帧误用。
+    pub(crate) fn clear_inline_video_menu_bounds(&mut self) {
+        self.video.inline_video_menu_bounds.set(None);
     }
 
     /// 动作语义明确要求停播时，停止当前匹配的原位播放（含灯箱收口）。
