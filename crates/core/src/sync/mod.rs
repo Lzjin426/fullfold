@@ -15,12 +15,15 @@
 //! - [`merge`]：资产/条目/正文块/库元数据/墓碑三方合并与词级差异；
 //! - [`engine`]：同步引擎编排（上传/下载/分块续传/头部 CAS/状态缓存/日志/退避）；
 //! - [`conflict`]：冲突视图、无损解决与 10 秒撤销（记录全部位于库外配置目录）；
-//! - [`history`]：版本历史回溯与「恢复到此版本」（写新提交，不毁旧历史）。
+//! - [`history`]：版本历史回溯与「恢复到此版本」（写新提交，不毁旧历史）；
+//! - [`catalog`]：手机只读目录（manifest/分片规范 JSON、校验、预览引用与图库构建）；
+//! - [`preview`]：catalog 512px 预览图生成（复用缩略图解码/透明检测/缓存）。
 //!
 //! 本模块不依赖 GPUI/界面，也不在 wasm 构建中编译。
 
 mod backoff;
 mod baseline;
+pub mod catalog;
 pub mod cloudflare_deploy;
 mod conflict;
 pub mod engine;
@@ -28,6 +31,7 @@ pub mod fake_remote;
 mod history;
 pub mod merge;
 mod objects;
+pub mod preview;
 pub mod protocol;
 mod report;
 pub mod remote;
@@ -39,6 +43,8 @@ mod video;
 pub mod webdav;
 
 pub use backoff::BackoffPolicy;
+pub use catalog::*;
+pub use preview::*;
 pub use cloudflare_deploy::{
     cloudflare_deploy, cloudflare_deploy_resumable, embedded_worker_modules, generate_setup_token,
     CloudflareAccount, CloudflareDeployConfig, DeployCheckpoint, DeployControl, DeployError,

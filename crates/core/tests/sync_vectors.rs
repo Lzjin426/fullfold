@@ -3,8 +3,13 @@
 //! 防止客户端与服务端契约漂移。
 
 use fullfold_core::sync::{
-    classify_selfhost_error, sha256_hex, verify_object_for_key, Commit, FileIndex, Head, ObjectKey,
-    RemoteError, RemoteErrorKind, SyncBackend, Tree, SELFHOST_PROTOCOL,
+    canonical_manifest_json, canonical_shard_json, catalog_manifest_etag, catalog_manifest_path,
+    catalog_shard_sha256, classify_selfhost_error, parse_catalog_manifest, parse_catalog_shard,
+    sha256_hex, validate_catalog_manifest, validate_catalog_shard, verify_object_for_key, Commit,
+    FileIndex, Head, ObjectKey, RemoteError, RemoteErrorKind, SyncBackend, Tree, CatalogManifest,
+    CatalogPreviewFormat, CatalogShard, CATALOG_PREVIEW_FORMATS,
+    CATALOG_PREVIEW_LONG_EDGE_MAX, CATALOG_PREVIEW_LONG_EDGE_MIN,
+    CATALOG_PREVIEW_TRANSPARENT_FORMATS, CATALOG_VERSION, SELFHOST_PROTOCOL,
 };
 
 const VECTORS_JSON: &str = include_str!("../../../services/cloud-sync-worker/shared/vectors.json");
@@ -204,6 +209,133 @@ fn sync_vectors_objects_match_rust_protocol_types() {
             );
         }
     }
+}
+
+#[test]
+fn sync_vectors_catalog_matches_rust_catalog_types() {
+    let data = vectors();
+    let catalog = field(&data, "catalog", "vectors");
+    let version = field(catalog, "version", "catalog")
+        .as_u64()
+        .expect("catalog.version 必须是整数");
+    assert_eq!(version as u32, CATALOG_VERSION, "catalog.version 不一致");
+
+    let shard: CatalogShard =
+        serde_json::from_value(field(catalog, "shard_value", "catalog").clone())
+            .expect("shard_value 反序列化为 CatalogShard");
+    validate_catalog_shard(&shard, Some("lib_alice")).expect("shard_value 必须通过校验");
+    assert!(
+        validate_catalog_shard(&shard, Some("lib_bob")).is_err(),
+        "shard_value 必须做 library_id 绑定"
+    );
+
+    let shard_text = canonical_shard_json(&shard);
+    assert_eq!(
+        shard_text,
+        str_field(catalog, "shard_canonical_json", "catalog"),
+        "shard 规范 JSON 不一致"
+    );
+    assert_eq!(
+        shard_text.len() as u64,
+        field(catalog, "shard_canonical_bytes", "catalog")
+            .as_u64()
+            .expect("shard_canonical_bytes 必须是整数"),
+        "shard 规范字节数不一致"
+    );
+    let shard_sha = str_field(catalog, "shard_sha256", "catalog");
+    assert_eq!(catalog_shard_sha256(&shard), shard_sha, "shard sha256 不一致");
+    assert_eq!(sha256_hex(shard_text.as_bytes()), shard_sha);
+    assert_eq!(
+        ObjectKey::Blob(shard_sha.to_string()).relative_path(),
+        str_field(catalog, "shard_object_key", "catalog"),
+        "分片对象键必须复用 o/<sha>"
+    );
+    assert_eq!(
+        parse_catalog_shard(shard_text.as_bytes(), Some("lib_alice")).expect("严格解析分片"),
+        shard
+    );
+
+    let manifest: CatalogManifest =
+        serde_json::from_value(field(catalog, "manifest_value", "catalog").clone())
+            .expect("manifest_value 反序列化为 CatalogManifest");
+    validate_catalog_manifest(&manifest, Some("lib_alice")).expect("manifest_value 必须通过校验");
+    assert!(
+        validate_catalog_manifest(&manifest, Some("lib_bob")).is_err(),
+        "manifest 必须做 library_id 绑定"
+    );
+    let manifest_text = canonical_manifest_json(&manifest);
+    assert_eq!(
+        manifest_text,
+        str_field(catalog, "manifest_canonical_json", "catalog"),
+        "manifest 规范 JSON 不一致"
+    );
+    let manifest_sha = str_field(catalog, "manifest_canonical_sha256", "catalog");
+    assert_eq!(sha256_hex(manifest_text.as_bytes()), manifest_sha);
+    let expected_etag = str_field(catalog, "manifest_etag", "catalog");
+    assert_eq!(catalog_manifest_etag(&manifest), expected_etag, "manifest etag 不一致");
+    assert_eq!(expected_etag, manifest_sha, "etag 必须等于规范字节 sha256");
+    assert_eq!(
+        catalog_manifest_path(),
+        str_field(catalog, "manifest_path", "catalog"),
+        "manifest 路径不一致"
+    );
+    assert_eq!(
+        parse_catalog_manifest(manifest_text.as_bytes(), Some("lib_alice")).expect("严格解析清单"),
+        manifest
+    );
+
+    let rules = field(catalog, "preview_rules", "catalog");
+    let formats: Vec<&str> = field(rules, "formats", "preview_rules")
+        .as_array()
+        .expect("preview_rules.formats 必须是数组")
+        .iter()
+        .map(|value| value.as_str().expect("格式必须是字符串"))
+        .collect();
+    assert_eq!(formats, CATALOG_PREVIEW_FORMATS.to_vec(), "预览格式集合不一致");
+    let enum_formats: Vec<&str> = [
+        CatalogPreviewFormat::Webp,
+        CatalogPreviewFormat::Png,
+        CatalogPreviewFormat::Jpeg,
+    ]
+    .iter()
+    .map(|format| format.as_str())
+    .collect();
+    assert_eq!(formats, enum_formats);
+    let transparent: Vec<&str> = field(rules, "transparent_formats", "preview_rules")
+        .as_array()
+        .expect("preview_rules.transparent_formats 必须是数组")
+        .iter()
+        .map(|value| value.as_str().expect("透明格式必须是字符串"))
+        .collect();
+    assert_eq!(transparent, CATALOG_PREVIEW_TRANSPARENT_FORMATS.to_vec());
+    for format in [
+        CatalogPreviewFormat::Webp,
+        CatalogPreviewFormat::Png,
+        CatalogPreviewFormat::Jpeg,
+    ] {
+        assert_eq!(CatalogPreviewFormat::parse(format.as_str()), Some(format));
+        assert_eq!(
+            format.supports_transparency(),
+            transparent.contains(&format.as_str())
+        );
+    }
+    assert_eq!(
+        field(rules, "long_edge_min", "preview_rules")
+            .as_u64()
+            .expect("long_edge_min 必须是整数") as u32,
+        CATALOG_PREVIEW_LONG_EDGE_MIN
+    );
+    assert_eq!(
+        field(rules, "long_edge_max", "preview_rules")
+            .as_u64()
+            .expect("long_edge_max 必须是整数") as u32,
+        CATALOG_PREVIEW_LONG_EDGE_MAX
+    );
+    assert_eq!(
+        field(rules, "no_upscale", "preview_rules").as_bool(),
+        Some(true),
+        "预览不允许放大"
+    );
 }
 
 #[test]
