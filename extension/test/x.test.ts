@@ -459,6 +459,47 @@ describe('折叠长帖展开', () => {
     expect(doc.querySelector('#body')!.textContent).toContain('展开后的完整正文');
     expect(externalClicked).toBe(false);
   });
+
+  it('绝不点击锚点「显示更多」，包括指向本推文的站内链接与无 role 的普通 div', async () => {
+    const doc = parse(`
+      <article data-testid="tweet">
+        <div data-testid="tweetText"><span id="body">短…</span></div>
+        <a id="self" href="/alice/status/1">显示更多</a>
+        <a id="self-role" role="button" href="/alice/status/1">显示更多</a>
+        <a id="external" href="https://example.com/paywall"><button id="nested">显示更多</button></a>
+        <div id="plain" data-testid="tweet-text-show-more-link">显示更多</div>
+      </article>`);
+    const clicks: string[] = [];
+    for (const id of ['self', 'self-role', 'external', 'nested', 'plain']) {
+      doc.querySelector(`#${id}`)!.addEventListener('click', () => clicks.push(id));
+    }
+
+    const env = { scrollY: () => 0, scrollTo: () => undefined, viewportHeight: () => 800, sleep: async () => undefined };
+    const opened = await expandXShowMore([doc.querySelector('article')!], env);
+    expect(opened).toBe(0);
+    expect(clicks).toEqual([]);
+  });
+
+  it('只点击非锚点的 button / [role=button] 展开控件', async () => {
+    const doc = parse(`
+      <article data-testid="tweet">
+        <div data-testid="tweetText"><span id="body">短…</span></div>
+        <div id="role" role="button" data-testid="tweet-text-show-more-link">显示更多</div>
+        <button id="btn">显示更多</button>
+      </article>`);
+    doc.querySelector('#role')!.addEventListener('click', () => {
+      doc.querySelector('#body')!.textContent = '短…展开后更长的正文内容';
+    });
+    let buttonClicks = 0;
+    doc.querySelector('#btn')!.addEventListener('click', () => {
+      buttonClicks += 1;
+    });
+
+    const env = { scrollY: () => 0, scrollTo: () => undefined, viewportHeight: () => 800, sleep: async () => undefined };
+    const opened = await expandXShowMore([doc.querySelector('article')!], env);
+    expect(opened).toBe(1);
+    expect(buttonClicks).toBe(1);
+  });
 });
 
 describe('未登录 / 空页面兜底', () => {
@@ -549,7 +590,7 @@ describe('B2 展开后的完整正文必须保留', () => {
         <div data-testid="User-Name"><span>Alice</span><span>@alice</span></div>
         <a href="/alice/status/1"><time datetime="2026-12-06T09:00:00Z">12月6日</time></a>
         <div data-testid="tweetText"><span id="folded">开头…</span></div>
-        <a data-testid="tweet-text-show-more-link" href="/alice/status/1">显示更多</a>
+        <button type="button" data-testid="tweet-text-show-more-link">显示更多</button>
       </article>`);
     doc.querySelector('[data-testid="tweet-text-show-more-link"]')!.addEventListener('click', () => {
       doc.querySelector('#folded')!.textContent = '开头…这里是展开之后才有的完整正文，后面还有很长一段说明。';
@@ -842,7 +883,7 @@ describe('R2 虚拟滚动下的长串采集', () => {
       <div data-testid="User-Name"><span>${opts.handle ?? 'alice'}</span><span>@${(opts.handle ?? 'alice').replace(/^@/, '')}</span></div>
       <a href="/${(opts.handle ?? 'alice').replace(/^@/, '')}/status/${opts.id}"><time datetime="2026-12-06T09:00:00Z">12月6日</time></a>
       <div data-testid="tweetText"><span id="t-${opts.id}">${opts.text}</span></div>
-      ${opts.fold ? `<a data-testid="tweet-text-show-more-link" href="/alice/status/${opts.id}">显示更多</a>` : ''}
+      ${opts.fold ? `<button type="button" data-testid="tweet-text-show-more-link">显示更多</button>` : ''}
       ${opts.extra ?? ''}
     </article>`;
 

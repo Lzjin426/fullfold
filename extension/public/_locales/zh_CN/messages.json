@@ -2111,6 +2111,22 @@
         "message": "页面里的挑图工具没有响应。请重新打开插件再点一次「挑选本页图片」；若仍失败请刷新页面。",
         "description": "UI text"
     },
+    "u0543": {
+        "message": "浏览器拒绝在当前页面注入提取脚本（权限不足或页面禁止扩展访问），请检查扩展权限或切换到普通网页后重试。",
+        "description": "UI text"
+    },
+    "u0544": {
+        "message": "页面正在刷新或跳转，提取脚本执行被中断，请稍后点「立即重试」。",
+        "description": "UI text"
+    },
+    "u0545": {
+        "message": "页面正在刷新或加载，提取脚本暂未拿到内容，请稍后点「立即重试」。",
+        "description": "UI text"
+    },
+    "u0546": {
+        "message": "提取脚本运行异常，请刷新页面后点「立即重试」。",
+        "description": "UI text"
+    },
     "dragVideo1": {
         "message": "已提交下载",
         "description": "UI text"

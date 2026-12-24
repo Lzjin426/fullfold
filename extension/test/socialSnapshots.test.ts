@@ -77,7 +77,7 @@ function tweetMarkup(input: {
     <div data-testid="User-Name"><span>${handle}</span><span>@${handle}</span></div>
     <a href="/${handle}/status/${input.id}"><time datetime="2026-12-06T09:00:00Z">12月6日</time></a>
     <div data-testid="tweetText">${input.text}</div>
-    ${input.fold ? `<a data-testid="tweet-text-show-more-link" href="/alice/status/${input.id}">显示更多</a>` : ''}
+    ${input.fold ? `<button type="button" data-testid="tweet-text-show-more-link">显示更多</button>` : ''}
     ${input.extra ?? ''}
   </article>`;
 }
