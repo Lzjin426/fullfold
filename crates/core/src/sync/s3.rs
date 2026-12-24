@@ -6,7 +6,8 @@
 //! path-style（MinIO /
 //! 本地 / IP / 显式端口）与 virtual-host（Cloudflare R2、OSS、COS 等）两种寻址。
 //! 对象写入前校验键哈希与大小，头部写入优先使用条件头（`If-Match` /
-//! `If-None-Match: *`），服务端不支持时退化为无条件 PUT + 回读校验。
+//! `If-None-Match: *`），服务端不支持时退化为无条件 PUT + 回读校验；读到的
+//! 弱 ETag（`W/...`）归一化为强 ETag 后再用于 `If-Match`（兼容 R2）。
 
 use std::fmt;
 use std::io::Read;
@@ -252,6 +253,24 @@ struct RawResponse {
 enum Phase {
     Read,
     Write,
+}
+
+/// 将 ETag 归一化为可放进条件头（`If-Match`）的强 ETag 形式：去除首尾空白
+/// 与大小写不敏感的弱校验前缀 `W/`；归一化后为空则返回 `None`。
+///
+/// 真实 R2/S3 兼容端点在 `GET head.json` 上可能返回弱 ETag（`W/"<md5>"`），
+/// 直接把弱 ETag 放进 `If-Match` 会被判定为不匹配并返回 `412`。
+fn normalize_conditional_etag(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let strong = if trimmed
+        .get(..2)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("W/"))
+    {
+        trimmed[2..].trim()
+    } else {
+        trimmed
+    };
+    (!strong.is_empty()).then(|| strong.to_string())
 }
 
 fn is_success(status: u16) -> bool {
@@ -540,7 +559,10 @@ impl SyncRemote for S3Remote {
             .map_err(|error| RemoteError::protocol(error.to_string()))?;
         Ok(Some(HeadRef {
             head,
-            token: response.etag,
+            token: response
+                .etag
+                .as_deref()
+                .and_then(normalize_conditional_etag),
         }))
     }
 
@@ -552,8 +574,9 @@ impl SyncRemote for S3Remote {
             None => Some(("If-None-Match", "*".to_string())),
             Some(current) => current
                 .token
-                .as_ref()
-                .map(|token| ("If-Match", token.clone())),
+                .as_deref()
+                .and_then(normalize_conditional_etag)
+                .map(|token| ("If-Match", token)),
         };
         if let Some((header_name, header_value)) = conditional {
             let headers = [
@@ -567,7 +590,11 @@ impl SyncRemote for S3Remote {
                 return Err(RemoteError::new(RemoteErrorKind::Conflict { current }));
             }
             if is_success(response.status) {
-                if let Some(token) = response.etag {
+                if let Some(token) = response
+                    .etag
+                    .as_deref()
+                    .and_then(normalize_conditional_etag)
+                {
                     return Ok(HeadRef {
                         head: new.clone(),
                         token: Some(token),
@@ -951,6 +978,38 @@ fn classify_error(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normalize_conditional_etag_strips_weak_prefix() {
+        assert_eq!(
+            normalize_conditional_etag("W/\"abc\"").as_deref(),
+            Some("\"abc\"")
+        );
+        assert_eq!(
+            normalize_conditional_etag("w/\"abc\"").as_deref(),
+            Some("\"abc\"")
+        );
+        assert_eq!(
+            normalize_conditional_etag("  W/\"abc\"  ").as_deref(),
+            Some("\"abc\"")
+        );
+        assert_eq!(
+            normalize_conditional_etag(" W/ \"abc\" ").as_deref(),
+            Some("\"abc\"")
+        );
+        assert_eq!(
+            normalize_conditional_etag("\"abc\"").as_deref(),
+            Some("\"abc\"")
+        );
+        assert_eq!(
+            normalize_conditional_etag("  \"abc\"  ").as_deref(),
+            Some("\"abc\"")
+        );
+        assert_eq!(normalize_conditional_etag(""), None);
+        assert_eq!(normalize_conditional_etag("   "), None);
+        assert_eq!(normalize_conditional_etag("W/"), None);
+        assert_eq!(normalize_conditional_etag("w/   "), None);
+    }
 
     #[test]
     fn loopback_endpoint_detection_is_case_insensitive() {
