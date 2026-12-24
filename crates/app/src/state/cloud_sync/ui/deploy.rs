@@ -43,6 +43,8 @@ pub struct DeployProgress {
     pub real_step: Option<u8>,
     /// 库外是否保留可续跑检查点（启动/打开库/暂停/失败后恢复「继续部署」）。
     pub has_checkpoint: bool,
+    /// 是否存在待保存的部署结果（只重跑连接保存事务，不需重新输入令牌/请求 Cloudflare）。
+    pub has_pending_save: bool,
     /// 最近一条真实进度描述（已脱敏；仅内存）。
     pub detail: Option<String>,
 }
@@ -54,6 +56,7 @@ impl Default for DeployProgress {
             status: DeployStatus::Idle,
             real_step: None,
             has_checkpoint: false,
+            has_pending_save: false,
             detail: None,
         }
     }
@@ -90,14 +93,16 @@ impl DeployProgress {
         self.status = DeployStatus::Failed(message.into());
         self.real_step = None;
         self.has_checkpoint = false;
+        self.has_pending_save = false;
         self.detail = None;
     }
 
     /// 修改令牌后清空进度与反馈；若已有可续跑检查点则保留续跑判定。
     pub fn reset_on_token_edit(&mut self) {
-        if self.has_checkpoint {
+        if self.has_checkpoint || self.has_pending_save {
             *self = Self {
-                has_checkpoint: true,
+                has_checkpoint: self.has_checkpoint,
+                has_pending_save: self.has_pending_save,
                 real_step: self.real_step,
                 elapsed_secs: self.elapsed_secs,
                 ..Self::default()
@@ -163,7 +168,7 @@ impl DeployProgress {
 
     /// 主按钮文案：有进度/检查点时显示「继续部署」，否则「开始部署」。
     pub fn primary_label(&self) -> &'static str {
-        if self.elapsed_secs > 0.0 || self.has_checkpoint {
+        if self.elapsed_secs > 0.0 || self.has_checkpoint || self.has_pending_save {
             "继续部署"
         } else {
             "开始部署"
@@ -172,7 +177,7 @@ impl DeployProgress {
 
     /// 主按钮是否可点（输入完整且不在运行中）。
     pub fn can_start(&self, token_non_empty: bool) -> bool {
-        token_non_empty && self.status != DeployStatus::Running
+        (token_non_empty || self.has_pending_save) && self.status != DeployStatus::Running
     }
 
     /// 失败反馈文案。
@@ -190,7 +195,7 @@ impl DeployProgress {
 
     /// 主按钮/启动页是否应走续跑（暂停中或存在库外检查点）。
     pub fn should_resume(&self) -> bool {
-        self.has_checkpoint || self.status == DeployStatus::Paused
+        self.has_checkpoint || self.has_pending_save || self.status == DeployStatus::Paused
     }
 
     /// 初始接入页「一键部署」按钮是否显示「继续部署」。
@@ -221,15 +226,36 @@ impl DeployProgress {
 
     /// 应用后台失败结果（人话错误 + 是否保留检查点）。
     pub fn apply_finished_error(&mut self, message: String, has_checkpoint: bool) {
+        self.apply_finished_error_status(message, has_checkpoint, false);
+    }
+
+    /// 应用后台失败结果（含是否存在待保存部署结果，决定空令牌是否可继续保存）。
+    pub fn apply_finished_error_status(
+        &mut self,
+        message: String,
+        has_checkpoint: bool,
+        pending_save: bool,
+    ) {
         self.fail(message);
         self.has_checkpoint = has_checkpoint;
+        self.has_pending_save = pending_save;
     }
 
     /// 应用库外检查点加载结果（重启/重新进入设置时恢复续跑态）。
     pub fn apply_checkpoint(&mut self, checkpoint: Option<&DeployCheckpoint>) {
+        self.apply_checkpoint_status(checkpoint, false);
+    }
+
+    /// 应用库外检查点加载结果（含系统钥匙串待保存项是否可恢复）。
+    pub fn apply_checkpoint_status(
+        &mut self,
+        checkpoint: Option<&DeployCheckpoint>,
+        pending_save: bool,
+    ) {
         if self.status == DeployStatus::Running {
             return;
         }
+        self.has_pending_save = pending_save;
         match checkpoint {
             Some(checkpoint) => {
                 self.has_checkpoint = true;
@@ -239,8 +265,12 @@ impl DeployProgress {
                 }
             }
             None => {
-                self.has_checkpoint = false;
-                if self.status == DeployStatus::Paused {
+                self.has_checkpoint = pending_save;
+                if pending_save {
+                    if self.status == DeployStatus::Idle {
+                        self.status = DeployStatus::Paused;
+                    }
+                } else if self.status == DeployStatus::Paused {
                     self.status = DeployStatus::Idle;
                     self.real_step = None;
                     self.detail = None;

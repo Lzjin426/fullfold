@@ -411,6 +411,8 @@ pub enum CloudSyncMsg {
         result: Result<DeployFinishedInfo, String>,
         /// 失败后库外是否保留可续跑检查点。
         has_checkpoint: bool,
+        /// 是否保留待保存的部署结果（仅重跑保存事务，不重新请求 Cloudflare）。
+        pending_save: bool,
     },
     /// 库外部署检查点加载结果（供 UI 恢复「继续部署」与暂停态）。
     CloudSyncDeployCheckpoint {
@@ -418,6 +420,8 @@ pub enum CloudSyncMsg {
         library_gen: u64,
         /// 检查点（非密；无或损坏为 None）。
         checkpoint: Option<DeployCheckpoint>,
+        /// 系统钥匙串中是否仍有可恢复的待保存连接结果。
+        pending_save: bool,
     },
 }
 

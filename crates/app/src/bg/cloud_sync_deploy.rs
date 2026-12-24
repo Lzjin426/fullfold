@@ -5,97 +5,47 @@
 //! - API Token、SETUP_TOKEN 与连接密钥只在内存/系统凭据存储流转，绝不进入检查点、
 //!   连接配置、日志、错误文案或 `Debug`；暂停保留 SETUP_TOKEN，成功/失败/取消/切库/
 //!   退出清理内存令牌；
-//! - 成功后复用 [`save_connection_and_sync`] 事务保存连接并触发首次同步，随后清除
-//!   检查点并回发 [`CloudSyncMsg::CloudSyncDeployFinished`] 供界面切到运行态。
+//! - 核心部署成功但连接保存失败时，待保存结果（`worker_url`/`connection_key`）留在
+//!   同库代次共享状态与系统钥匙串临时条目，检查点不删除；重试/重启续跑仅重跑保存事务，
+//!   不再请求 Cloudflare，避免已初始化后的 409 死路。
 
 #![cfg(not(target_family = "wasm"))]
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use fullfold_core::sync::{
     cloudflare_deploy_resumable, generate_setup_token, CloudflareDeployConfig, DeployCheckpoint,
-    DeployControl, DeployErrorKind, DeployFailure, DeployOptions, DeployOutcome, DeployProgress,
-    CLOUDFLARE_API_BASE,
+    DeployControl, DeployOptions, DeployProgress, CLOUDFLARE_API_BASE,
 };
 
 use super::cloud_sync::{
-    save_connection_and_sync, CloudContextFactory, CloudMsgSink, CloudSyncContext,
-    DEPLOY_INVALID_TOKEN_MESSAGE,
+    CloudContextFactory, CloudMsgSink, CloudSyncContext, DEPLOY_INVALID_TOKEN_MESSAGE,
 };
 pub use super::cloud_sync_deploy_checkpoint::{
     checkpoint_has_progress, delete_deploy_checkpoint, deploy_checkpoint_path,
     deploy_error_message, load_deploy_checkpoint, save_deploy_checkpoint,
 };
 use super::cloud_sync_deploy_checkpoint::redact;
-use super::cloud_sync_msgs::{CloudSyncJob, CloudSyncMsg, DeployFinishedInfo};
-use super::Msg;
-use crate::state::cloud_sync::{
-    cloud_now_ms, CloudConnectionConfig, CloudLibraryTarget, CloudSecret, CloudSyncUpdate,
+use super::cloud_sync_deploy_finish::{
+    already_initialized_message, cleanup_pending_artifacts, complete_pending_save,
+    handle_deploy_failure, handle_deploy_success, pending_checkpoint, send_finished, shared_checkpoint,
+    shared_pending,
 };
+use super::cloud_sync_deploy_state::{
+    load_pending_secret, lock, save_pending_secret, DeployShared, PendingSave,
+};
+use super::cloud_sync_msgs::{CloudSyncJob, CloudSyncMsg};
+use super::Msg;
+use crate::state::cloud_sync::{cloud_now_ms, CloudLibraryTarget};
 
 /// 同一步内进度消息最小间隔（毫秒；步骤切换始终放行）。
 const PROGRESS_MIN_INTERVAL_MS: u64 = 200;
 
 // ---------------------------------------------------------------- 共享会话与线程
-
-fn lock(shared: &Mutex<DeployShared>) -> MutexGuard<'_, DeployShared> {
-    shared.lock().unwrap_or_else(|poison| poison.into_inner())
-}
-
-struct DeployShared {
-    next_attempt: u64,
-    current_attempt: u64,
-    library_gen: u64,
-    library_id: String,
-    control: Option<Arc<DeployControl>>,
-    cancel: Option<Arc<AtomicBool>>,
-    api_token: Option<String>,
-    setup_token: Option<String>,
-    checkpoint: Option<DeployCheckpoint>,
-}
-
-impl DeployShared {
-    fn new() -> Self {
-        Self {
-            next_attempt: 0,
-            current_attempt: 0,
-            library_gen: 0,
-            library_id: String::new(),
-            control: None,
-            cancel: None,
-            api_token: None,
-            setup_token: None,
-            checkpoint: None,
-        }
-    }
-
-    fn identity_matches(&self, target: &CloudLibraryTarget) -> bool {
-        self.library_gen != 0
-            && self.library_gen == target.library_gen
-            && self.library_id == target.library_id
-    }
-
-    fn clear_tokens(&mut self) {
-        self.api_token = None;
-        self.setup_token = None;
-        self.checkpoint = None;
-    }
-
-    fn clear_session(&mut self) {
-        self.clear_tokens();
-        self.library_gen = 0;
-        self.library_id.clear();
-    }
-
-    fn cancel_active(&mut self) -> (Option<Arc<DeployControl>>, Option<Arc<AtomicBool>>) {
-        self.current_attempt = 0;
-        (self.control.take(), self.cancel.take())
-    }
-}
 
 fn cancel_pair(control: Option<Arc<DeployControl>>, cancel: Option<Arc<AtomicBool>>) {
     if let Some(control) = control {
@@ -111,54 +61,46 @@ struct DeployThread {
     handle: Option<JoinHandle<()>>,
 }
 
+enum DeployWork {
+    Core {
+        token: String,
+        setup_token: String,
+        previous: Option<DeployCheckpoint>,
+        api_base_override: Option<String>,
+    },
+    Pending(PendingSave),
+}
+
 /// 部署运行时：独立于同步 lane 的部署线程、暂停/取消控制与内存令牌会话。
 pub struct DeployRuntime {
     shared: Arc<Mutex<DeployShared>>,
     threads: Vec<DeployThread>,
-}
-
-impl Default for DeployRuntime {
-    fn default() -> Self {
-        Self::new()
-    }
+    factory: CloudContextFactory,
 }
 
 impl DeployRuntime {
-    /// 构造空部署运行时。
-    pub fn new() -> Self {
+    /// 构造空部署运行时（保留上下文构造器用于取消/切库/重启清理待保存项）。
+    pub fn new(factory: CloudContextFactory) -> Self {
         Self {
             shared: Arc::new(Mutex::new(DeployShared::new())),
             threads: Vec::new(),
+            factory,
         }
     }
 
-    /// 普通同步任务切换图库代次/目标时取消旧部署并清理内存令牌（不触碰库外检查点）。
+    /// 普通同步任务切换图库代次/目标时取消旧部署并清理旧库待保存项与检查点。
     pub fn on_sync_target(&mut self, target: &CloudLibraryTarget) {
         self.on_job_target(target);
         self.reap();
     }
 
     /// 处理部署专属任务（由 [`super::cloud_sync_runtime::CloudScheduler`] 转发）。
-    pub fn handle(
-        &mut self,
-        job: CloudSyncJob,
-        factory: &CloudContextFactory,
-        sink: &CloudMsgSink,
-    ) {
+    pub fn handle(&mut self, job: CloudSyncJob, sink: &CloudMsgSink) {
         self.reap();
         let target = job.target().clone();
         self.on_job_target(&target);
         match job {
-            CloudSyncJob::CloudSyncDeployLoad { target } => {
-                let checkpoint = match factory(target.clone()) {
-                    Ok(ctx) => load_deploy_checkpoint(&ctx.config_dir),
-                    Err(_) => None,
-                };
-                (sink)(Msg::CloudSync(CloudSyncMsg::CloudSyncDeployCheckpoint {
-                    library_gen: target.library_gen,
-                    checkpoint,
-                }));
-            }
+            CloudSyncJob::CloudSyncDeployLoad { target } => self.load_checkpoint(target, sink),
             CloudSyncJob::CloudSyncDeployPause { target } => {
                 let control = {
                     let shared = lock(&self.shared);
@@ -172,19 +114,7 @@ impl DeployRuntime {
                     control.request_pause();
                 }
             }
-            CloudSyncJob::CloudSyncDeployCancel { target } => {
-                let pair = {
-                    let mut shared = lock(&self.shared);
-                    if shared.identity_matches(&target) {
-                        let pair = shared.cancel_active();
-                        shared.clear_tokens();
-                        pair
-                    } else {
-                        (None, None)
-                    }
-                };
-                cancel_pair(pair.0, pair.1);
-            }
+            CloudSyncJob::CloudSyncDeployCancel { target } => self.cancel(&target),
             CloudSyncJob::CloudSyncDeployClearToken { target } => {
                 let mut shared = lock(&self.shared);
                 if shared.identity_matches(&target) {
@@ -202,7 +132,6 @@ impl DeployRuntime {
                     token,
                     api_base_override,
                     previous_checkpoint,
-                    factory,
                     sink,
                 );
             }
@@ -211,13 +140,20 @@ impl DeployRuntime {
                 token,
                 api_base_override,
             } => {
-                self.resume_attempt(target, token, api_base_override, factory, sink);
+                self.resume_attempt(target, token, api_base_override, sink);
             }
             _ => {}
         }
     }
 
-    /// 取消全部部署并清理内存令牌；有界等待线程退出（超时分离，线程已无法再发消息/写盘）。
+    /// 正常退出时清理待保存密钥临时条目与检查点（异常终止后直接重启仍可从钥匙串续跑保存）。
+    pub fn cleanup_on_exit(&mut self, target: &CloudLibraryTarget) {
+        if let Ok(ctx) = (self.factory)(target.clone()) {
+            cleanup_pending_artifacts(&ctx);
+        }
+    }
+
+    /// 取消全部部署并清理内存令牌；有界等待线程退出（磁盘/钥匙串待保存项保留供重启续跑）。
     pub fn shutdown(&mut self, wait: Duration) {
         let pair = {
             let mut shared = lock(&self.shared);
@@ -245,22 +181,85 @@ impl DeployRuntime {
         }
     }
 
+    fn load_checkpoint(&mut self, target: CloudLibraryTarget, sink: &CloudMsgSink) {
+        let (checkpoint, pending_save) = match (self.factory)(target.clone()) {
+            Ok(ctx) => {
+                let mem_checkpoint = shared_checkpoint(&self.shared, &target);
+                let mem_pending = shared_pending(&self.shared, &target);
+                let pending = mem_pending.or_else(|| load_pending_secret(&ctx));
+                let checkpoint = load_deploy_checkpoint(&ctx.config_dir)
+                    .or(mem_checkpoint)
+                    .or_else(|| pending.as_ref().map(|p| pending_checkpoint(None, p)));
+                {
+                    let mut shared = lock(&self.shared);
+                    if shared.current_attempt == 0
+                        && (shared.library_gen == 0 || shared.identity_matches(&target))
+                    {
+                        shared.library_gen = target.library_gen;
+                        shared.library_id = target.library_id.clone();
+                        shared.target = Some(target.clone());
+                        shared.checkpoint = checkpoint.clone();
+                        shared.pending = pending.clone();
+                    }
+                }
+                (checkpoint, pending.is_some())
+            }
+            Err(_) => (None, false),
+        };
+        (sink)(Msg::CloudSync(CloudSyncMsg::CloudSyncDeployCheckpoint {
+            library_gen: target.library_gen,
+            checkpoint,
+            pending_save,
+        }));
+    }
+
+    fn cancel(&mut self, target: &CloudLibraryTarget) {
+        let (pair, cleanup) = {
+            let mut shared = lock(&self.shared);
+            if shared.identity_matches(target) {
+                let pair = shared.cancel_active();
+                shared.clear_tokens();
+                (pair, true)
+            } else if shared.library_gen == 0 {
+                ((None, None), true)
+            } else {
+                ((None, None), false)
+            }
+        };
+        cancel_pair(pair.0, pair.1);
+        if cleanup {
+            if let Ok(ctx) = (self.factory)(target.clone()) {
+                cleanup_pending_artifacts(&ctx);
+            }
+        }
+    }
+
+    fn resolve_pending(&self, ctx: &CloudSyncContext, target: &CloudLibraryTarget) -> Option<PendingSave> {
+        shared_pending(&self.shared, target).or_else(|| load_pending_secret(ctx))
+    }
+
     fn on_job_target(&mut self, target: &CloudLibraryTarget) {
-        let pair = {
+        let (pair, old_target) = {
             let mut shared = lock(&self.shared);
             if shared.library_gen == 0
                 || (shared.library_gen == target.library_gen
                     && shared.library_id == target.library_id)
             {
-                None
+                (None, None)
             } else {
                 let pair = shared.cancel_active();
+                let old_target = shared.target.clone().or_else(|| shared.take_target_for_cleanup());
                 shared.clear_session();
-                Some(pair)
+                (Some(pair), old_target)
             }
         };
         if let Some((control, cancel)) = pair {
             cancel_pair(control, cancel);
+        }
+        if let Some(old_target) = old_target {
+            if let Ok(ctx) = (self.factory)(old_target) {
+                cleanup_pending_artifacts(&ctx);
+            }
         }
     }
 
@@ -279,41 +278,103 @@ impl DeployRuntime {
         self.threads = keep;
     }
 
-    #[allow(clippy::too_many_arguments)]
+    fn begin_pending_save(
+        &mut self,
+        ctx: CloudSyncContext,
+        target: CloudLibraryTarget,
+        pending: PendingSave,
+        sink: &CloudMsgSink,
+    ) {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let control = Arc::new(DeployControl::new());
+        let ctx = ctx.with_cancel(cancel.clone());
+        let old = {
+            let mut shared = lock(&self.shared);
+            shared.cancel_active()
+        };
+        cancel_pair(old.0, old.1);
+        let attempt = {
+            let mut shared = lock(&self.shared);
+            shared.next_attempt = shared.next_attempt.wrapping_add(1).max(1);
+            let attempt = shared.next_attempt;
+            let existing = load_deploy_checkpoint(&ctx.config_dir).or_else(|| {
+                if shared.identity_matches(&target) {
+                    shared.checkpoint.clone()
+                } else {
+                    None
+                }
+            });
+            let checkpoint = pending_checkpoint(existing, &pending);
+            shared.current_attempt = attempt;
+            shared.library_gen = target.library_gen;
+            shared.library_id = target.library_id.clone();
+            shared.target = Some(target.clone());
+            shared.api_token = None;
+            shared.setup_token = None;
+            shared.checkpoint = Some(checkpoint.clone());
+            shared.pending = Some(pending.clone());
+            shared.control = Some(control.clone());
+            shared.cancel = Some(cancel.clone());
+            let _ = save_deploy_checkpoint(&ctx.config_dir, &checkpoint);
+            let _ = save_pending_secret(&ctx, &pending);
+            attempt
+        };
+        self.spawn_thread(
+            ctx,
+            target,
+            attempt,
+            DeployWork::Pending(pending),
+            control,
+            cancel,
+            sink,
+        );
+    }
+
     fn start_attempt(
         &mut self,
         target: CloudLibraryTarget,
         token: String,
         api_base_override: Option<String>,
         previous_checkpoint: Option<DeployCheckpoint>,
-        factory: &CloudContextFactory,
         sink: &CloudMsgSink,
     ) {
         let token = token.trim().to_string();
+        let ctx = match (self.factory)(target.clone()) {
+            Ok(ctx) => ctx,
+            Err(message) => {
+                send_finished(sink, target.library_gen, Err(message), false, false);
+                return;
+            }
+        };
+        if let Some(pending) = self.resolve_pending(&ctx, &target) {
+            self.begin_pending_save(ctx, target, pending, sink);
+            return;
+        }
+        let previous = previous_checkpoint.or_else(|| load_deploy_checkpoint(&ctx.config_dir));
+        if previous.as_ref().is_some_and(|checkpoint| checkpoint.setup_done) {
+            send_finished(
+                sink,
+                target.library_gen,
+                Err(already_initialized_message()),
+                true,
+                false,
+            );
+            return;
+        }
         if token.is_empty() {
-            let has_checkpoint = factory(target.clone())
-                .ok()
-                .is_some_and(|ctx| load_deploy_checkpoint(&ctx.config_dir).is_some());
             send_finished(
                 sink,
                 target.library_gen,
                 Err(DEPLOY_INVALID_TOKEN_MESSAGE.to_string()),
-                has_checkpoint,
+                previous.is_some(),
+                false,
             );
             return;
         }
-        let mut ctx = match factory(target.clone()) {
-            Ok(ctx) => ctx,
-            Err(message) => {
-                send_finished(sink, target.library_gen, Err(message), false);
-                return;
-            }
-        };
-        let previous = previous_checkpoint.or_else(|| load_deploy_checkpoint(&ctx.config_dir));
         let setup_token = generate_setup_token();
         let cancel = Arc::new(AtomicBool::new(false));
         let control = Arc::new(DeployControl::new());
-        ctx = ctx.with_cancel(cancel.clone());
+        let ctx = ctx.with_cancel(cancel.clone());
         let old = {
             let mut shared = lock(&self.shared);
             shared.cancel_active()
@@ -326,9 +387,11 @@ impl DeployRuntime {
             shared.current_attempt = attempt;
             shared.library_gen = target.library_gen;
             shared.library_id = target.library_id.clone();
+            shared.target = Some(target.clone());
             shared.api_token = Some(token.clone());
             shared.setup_token = Some(setup_token.clone());
             shared.checkpoint = previous.clone();
+            shared.pending = None;
             shared.control = Some(control.clone());
             shared.cancel = Some(cancel.clone());
             attempt
@@ -337,10 +400,12 @@ impl DeployRuntime {
             ctx,
             target,
             attempt,
-            token,
-            setup_token,
-            previous,
-            api_base_override,
+            DeployWork::Core {
+                token,
+                setup_token,
+                previous,
+                api_base_override,
+            },
             control,
             cancel,
             sink,
@@ -352,53 +417,65 @@ impl DeployRuntime {
         target: CloudLibraryTarget,
         token: Option<String>,
         api_base_override: Option<String>,
-        factory: &CloudContextFactory,
         sink: &CloudMsgSink,
     ) {
-        let mut ctx = match factory(target.clone()) {
+        let ctx = match (self.factory)(target.clone()) {
             Ok(ctx) => ctx,
             Err(message) => {
-                let has_checkpoint = false;
-                send_finished(sink, target.library_gen, Err(message), has_checkpoint);
+                send_finished(sink, target.library_gen, Err(message), false, false);
                 return;
             }
         };
-        let disk_checkpoint = load_deploy_checkpoint(&ctx.config_dir);
-        let (running, token_resolved, setup_resolved, previous_resolved) = {
+        let running = {
             let shared = lock(&self.shared);
-            let same = shared.identity_matches(&target);
-            if same && shared.current_attempt != 0 {
-                (true, None, None, None)
-            } else {
-                let token = token
-                    .map(|value| value.trim().to_string())
-                    .filter(|value| !value.is_empty())
-                    .or_else(|| if same { shared.api_token.clone() } else { None });
-                (false, token, if same { shared.setup_token.clone() } else { None }, if same {
-                    shared.checkpoint.clone()
-                } else {
-                    None
-                })
-            }
+            shared.identity_matches(&target) && shared.current_attempt != 0
         };
         if running {
             return;
         }
+        if let Some(pending) = self.resolve_pending(&ctx, &target) {
+            self.begin_pending_save(ctx, target, pending, sink);
+            return;
+        }
+        let disk_checkpoint = load_deploy_checkpoint(&ctx.config_dir);
+        let (token_resolved, setup_resolved, previous_resolved) = {
+            let shared = lock(&self.shared);
+            let same = shared.identity_matches(&target);
+            let token = token
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+                .or_else(|| if same { shared.api_token.clone() } else { None });
+            (
+                token,
+                if same { shared.setup_token.clone() } else { None },
+                if same { shared.checkpoint.clone() } else { None },
+            )
+        };
+        let previous = previous_resolved.or(disk_checkpoint);
+        if previous.as_ref().is_some_and(|checkpoint| checkpoint.setup_done) {
+            send_finished(
+                sink,
+                target.library_gen,
+                Err(already_initialized_message()),
+                true,
+                false,
+            );
+            return;
+        }
         let Some(token) = token_resolved else {
-            let has_checkpoint = previous_resolved.is_some() || disk_checkpoint.is_some();
             send_finished(
                 sink,
                 target.library_gen,
                 Err(DEPLOY_INVALID_TOKEN_MESSAGE.to_string()),
-                has_checkpoint,
+                previous.is_some(),
+                false,
             );
             return;
         };
         let setup_token = setup_resolved.unwrap_or_else(generate_setup_token);
-        let previous = previous_resolved.or(disk_checkpoint);
         let cancel = Arc::new(AtomicBool::new(false));
         let control = Arc::new(DeployControl::new());
-        ctx = ctx.with_cancel(cancel.clone());
+        let ctx = ctx.with_cancel(cancel.clone());
         let old = {
             let mut shared = lock(&self.shared);
             shared.cancel_active()
@@ -411,9 +488,11 @@ impl DeployRuntime {
             shared.current_attempt = attempt;
             shared.library_gen = target.library_gen;
             shared.library_id = target.library_id.clone();
+            shared.target = Some(target.clone());
             shared.api_token = Some(token.clone());
             shared.setup_token = Some(setup_token.clone());
             shared.checkpoint = previous.clone();
+            shared.pending = None;
             shared.control = Some(control.clone());
             shared.cancel = Some(cancel.clone());
             attempt
@@ -422,10 +501,12 @@ impl DeployRuntime {
             ctx,
             target,
             attempt,
-            token,
-            setup_token,
-            previous,
-            api_base_override,
+            DeployWork::Core {
+                token,
+                setup_token,
+                previous,
+                api_base_override,
+            },
             control,
             cancel,
             sink,
@@ -438,10 +519,7 @@ impl DeployRuntime {
         ctx: CloudSyncContext,
         target: CloudLibraryTarget,
         attempt: u64,
-        token: String,
-        setup_token: String,
-        previous: Option<DeployCheckpoint>,
-        api_base_override: Option<String>,
+        work: DeployWork,
         control: Arc<DeployControl>,
         cancel: Arc<AtomicBool>,
         sink: &CloudMsgSink,
@@ -449,23 +527,46 @@ impl DeployRuntime {
         let shared = self.shared.clone();
         let thread_sink = sink.clone();
         let library_gen = target.library_gen;
+        let pending_mode = matches!(work, DeployWork::Pending(_));
         let (done_tx, done_rx) = mpsc::channel::<()>();
         let spawned = std::thread::Builder::new()
             .name(format!("fullfold-cloud-deploy-{library_gen}"))
             .spawn(move || {
-                run_deploy(
-                    ctx,
-                    target,
-                    attempt,
-                    token,
-                    setup_token,
-                    previous,
-                    api_base_override,
-                    control,
-                    cancel,
-                    thread_sink,
-                    shared,
-                );
+                match work {
+                    DeployWork::Core {
+                        token,
+                        setup_token,
+                        previous,
+                        api_base_override,
+                    } => run_deploy(
+                        ctx,
+                        target,
+                        attempt,
+                        token,
+                        setup_token,
+                        previous,
+                        api_base_override,
+                        control,
+                        cancel,
+                        thread_sink,
+                        shared,
+                    ),
+                    DeployWork::Pending(pending) => {
+                        let cancelled = control.is_cancelled()
+                            || cancel.load(Ordering::SeqCst)
+                            || ctx.is_cancelled();
+                        complete_pending_save(
+                            &ctx,
+                            &target,
+                            attempt,
+                            &pending,
+                            &[],
+                            &thread_sink,
+                            &shared,
+                            cancelled,
+                        );
+                    }
+                }
                 let _ = done_tx.send(());
             });
         match spawned {
@@ -474,19 +575,30 @@ impl DeployRuntime {
                 handle: Some(handle),
             }),
             Err(_) => {
-                let mut shared = lock(&self.shared);
-                if shared.current_attempt == attempt {
-                    shared.current_attempt = 0;
-                    shared.control = None;
-                    shared.cancel = None;
-                    shared.clear_tokens();
-                }
-                drop(shared);
+                let (has_checkpoint, pending_save) = {
+                    let mut shared = lock(&self.shared);
+                    if shared.current_attempt == attempt {
+                        shared.current_attempt = 0;
+                        shared.control = None;
+                        shared.cancel = None;
+                        if pending_mode {
+                            let has_checkpoint =
+                                shared.pending.is_some() || shared.checkpoint.is_some();
+                            (has_checkpoint, shared.pending.is_some())
+                        } else {
+                            shared.clear_tokens();
+                            (false, false)
+                        }
+                    } else {
+                        (false, false)
+                    }
+                };
                 send_finished(
                     sink,
                     library_gen,
                     Err("无法启动部署线程，请重试。".to_string()),
-                    false,
+                    has_checkpoint,
+                    pending_save,
                 );
             }
         }
@@ -503,19 +615,6 @@ impl Drop for DeployRuntime {
         };
         cancel_pair(pair.0, pair.1);
     }
-}
-
-fn send_finished(
-    sink: &CloudMsgSink,
-    library_gen: u64,
-    result: Result<DeployFinishedInfo, String>,
-    has_checkpoint: bool,
-) {
-    (sink)(Msg::CloudSync(CloudSyncMsg::CloudSyncDeployFinished {
-        library_gen,
-        result,
-        has_checkpoint,
-    }));
 }
 
 // ---------------------------------------------------------------- 部署线程
@@ -593,194 +692,15 @@ fn run_deploy(
             control.is_cancelled() || cancel.load(Ordering::SeqCst) || ctx.is_cancelled();
         match result {
             Ok(outcome) => {
-                handle_success(
+                handle_deploy_success(
                     ctx, target, attempt, outcome, &secrets, &sink, &shared, cancelled,
                 );
             }
             Err(failure) => {
-                handle_failure(
+                handle_deploy_failure(
                     ctx, target, attempt, failure, &secrets, &sink, &shared, cancelled,
                 );
             }
         }
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn handle_success(
-    ctx: CloudSyncContext,
-    target: CloudLibraryTarget,
-    attempt: u64,
-    outcome: DeployOutcome,
-    secrets: &[&str],
-    sink: &CloudMsgSink,
-    shared: &Arc<Mutex<DeployShared>>,
-    cancelled: bool,
-) {
-    let library_gen = target.library_gen;
-    let still_current = {
-        let shared_guard = lock(shared);
-        shared_guard.current_attempt == attempt && !cancelled
-    };
-    if !still_current {
-        let mut shared_guard = lock(shared);
-        if shared_guard.current_attempt == attempt {
-            shared_guard.current_attempt = 0;
-            shared_guard.control = None;
-            shared_guard.cancel = None;
-            shared_guard.clear_tokens();
-        }
-        return;
-    }
-    let DeployOutcome {
-        worker_url,
-        connection_key,
-        storage,
-        ..
-    } = outcome;
-    let sync_videos = ctx
-        .paths()
-        .load_state()
-        .map(|state| state.sync_videos)
-        .unwrap_or(false);
-    let config = CloudConnectionConfig::new_self_hosted("自部署", worker_url.clone()).normalized();
-    let secret = CloudSecret::self_hosted(connection_key.clone());
-    let mut scrub_list = secrets.to_vec();
-    scrub_list.push(connection_key.as_str());
-    let saved = save_connection_and_sync(&ctx, &config, &secret, sync_videos, cloud_now_ms());
-    match saved {
-        Ok(update) => {
-            let finished = {
-                let mut shared_guard = lock(shared);
-                let current = shared_guard.current_attempt == attempt;
-                if current {
-                    shared_guard.current_attempt = 0;
-                    shared_guard.control = None;
-                    shared_guard.cancel = None;
-                    shared_guard.clear_tokens();
-                }
-                current && !ctx.is_cancelled()
-            };
-            let _ = delete_deploy_checkpoint(&ctx.config_dir);
-            if !finished {
-                return;
-            }
-            send_update(sink, update);
-            send_finished(
-                sink,
-                library_gen,
-                Ok(DeployFinishedInfo {
-                    worker_url,
-                    storage,
-                }),
-                false,
-            );
-        }
-        Err(message) => {
-            let message = redact(&message, &scrub_list);
-            let finished = {
-                let mut shared_guard = lock(shared);
-                let current = shared_guard.current_attempt == attempt;
-                if current {
-                    shared_guard.current_attempt = 0;
-                    shared_guard.control = None;
-                    shared_guard.cancel = None;
-                    shared_guard.clear_tokens();
-                }
-                current
-            };
-            let _ = delete_deploy_checkpoint(&ctx.config_dir);
-            if !finished {
-                return;
-            }
-            send_finished(sink, library_gen, Err(message), false);
-        }
-    }
-}
-
-fn handle_failure(
-    ctx: CloudSyncContext,
-    target: CloudLibraryTarget,
-    attempt: u64,
-    failure: DeployFailure,
-    secrets: &[&str],
-    sink: &CloudMsgSink,
-    shared: &Arc<Mutex<DeployShared>>,
-    cancelled: bool,
-) {
-    let library_gen = target.library_gen;
-    let kind = failure.error.kind.clone();
-    if cancelled || matches!(kind, DeployErrorKind::Cancelled) {
-        let pair = {
-            let mut shared_guard = lock(shared);
-            if shared_guard.current_attempt == attempt {
-                let pair = shared_guard.cancel_active();
-                shared_guard.clear_tokens();
-                Some(pair)
-            } else {
-                None
-            }
-        };
-        if let Some((control, cancel)) = pair {
-            cancel_pair(control, cancel);
-        }
-        return;
-    }
-    if matches!(kind, DeployErrorKind::Paused) {
-        // 暂停：先确认仍是当前尝试，再落盘检查点，最后回收槽位并保留内存 SETUP_TOKEN。
-        if lock(shared).current_attempt != attempt {
-            return;
-        }
-        let _ = save_deploy_checkpoint(&ctx.config_dir, &failure.checkpoint);
-        let still_current = {
-            let mut shared_guard = lock(shared);
-            if shared_guard.current_attempt == attempt {
-                shared_guard.current_attempt = 0;
-                shared_guard.control = None;
-                shared_guard.cancel = None;
-                shared_guard.checkpoint = Some(failure.checkpoint.clone());
-                true
-            } else {
-                false
-            }
-        };
-        if !still_current {
-            return;
-        }
-        (sink)(Msg::CloudSync(CloudSyncMsg::CloudSyncDeployPaused {
-            library_gen,
-        }));
-        return;
-    }
-    if lock(shared).current_attempt != attempt {
-        return;
-    }
-    let message = redact(&deploy_error_message(&failure.error), secrets);
-    let has_progress = checkpoint_has_progress(&failure.checkpoint);
-    let has_checkpoint = if has_progress {
-        save_deploy_checkpoint(&ctx.config_dir, &failure.checkpoint).is_ok()
-            || load_deploy_checkpoint(&ctx.config_dir).is_some()
-    } else {
-        load_deploy_checkpoint(&ctx.config_dir).is_some()
-    };
-    let current = {
-        let mut shared_guard = lock(shared);
-        if shared_guard.current_attempt == attempt {
-            shared_guard.current_attempt = 0;
-            shared_guard.control = None;
-            shared_guard.cancel = None;
-            shared_guard.clear_tokens();
-            true
-        } else {
-            false
-        }
-    };
-    if !current {
-        return;
-    }
-    send_finished(sink, library_gen, Err(message), has_checkpoint);
-}
-
-fn send_update(sink: &CloudMsgSink, update: CloudSyncUpdate) {
-    (sink)(Msg::CloudSync(CloudSyncMsg::CloudSyncSnapshot(update)));
 }

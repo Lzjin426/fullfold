@@ -536,7 +536,8 @@ impl AppView {
         else {
             return;
         };
-        if token.is_empty() || self.window_controls.cloud_sync_ui.deploy.is_running() {
+        let deploy = &self.window_controls.cloud_sync_ui.deploy;
+        if deploy.is_running() || (token.is_empty() && !deploy.has_pending_save) {
             return;
         }
         if !self.cloud_sync_available() {

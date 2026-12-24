@@ -23,15 +23,17 @@ impl AppView {
         cx.notify();
     }
 
-    /// 继续暂停/中断后的部署（同会话沿用内存令牌，重启后要求重新输入令牌）。
+    /// 继续暂停/中断后的部署（同会话沿用内存令牌，重启后要求重新输入令牌；
+    /// 空令牌仅在存在待保存结果时允许，后台只重跑连接保存事务）。
     pub(crate) fn cloud_sync_resume_deploy(&mut self, token: String, cx: &mut Context<Self>) {
         let Some(target) = self.cloud_sync_target() else {
             return;
         };
+        let token = token.trim().to_string();
         self.bg
             .send(Job::CloudSync(CloudSyncJob::CloudSyncDeployResume {
                 target,
-                token: Some(token),
+                token: (!token.is_empty()).then_some(token),
                 api_base_override: None,
             }));
         cx.notify();
@@ -135,6 +137,7 @@ impl AppView {
                 library_gen,
                 result,
                 has_checkpoint,
+                pending_save,
             } => {
                 if !self.cloud_sync.is_current_library(library_gen) {
                     return;
@@ -152,7 +155,11 @@ impl AppView {
                     }
                     Err(message) => {
                         let ui = &mut self.window_controls.cloud_sync_ui;
-                        ui.deploy.apply_finished_error(message, has_checkpoint);
+                        ui.deploy.apply_finished_error_status(
+                            message,
+                            has_checkpoint,
+                            pending_save,
+                        );
                         ui.bump_deploy_tick();
                     }
                 }
@@ -161,6 +168,7 @@ impl AppView {
             CloudSyncMsg::CloudSyncDeployCheckpoint {
                 library_gen,
                 checkpoint,
+                pending_save,
             } => {
                 if !self.cloud_sync.is_current_library(library_gen) {
                     return;
@@ -168,7 +176,7 @@ impl AppView {
                 self.window_controls
                     .cloud_sync_ui
                     .deploy
-                    .apply_checkpoint(checkpoint.as_ref());
+                    .apply_checkpoint_status(checkpoint.as_ref(), pending_save);
                 cx.notify();
             }
             _ => {}

@@ -648,6 +648,34 @@ fn cloud_sync_deploy_real_progress_checkpoint_and_resume_state() {
     assert!(!cleared.has_checkpoint);
     assert!(!cleared.shows_resume_on_start());
     assert_eq!(cleared.primary_label(), "开始部署");
+
+    // 保存失败待续跑：空令牌也可点「继续部署」，改令牌不丢待保存标记。
+    let mut pending = DeployProgress::default();
+    pending.apply_finished_error_status(
+        "保存云同步凭据失败：示例错误".to_string(),
+        true,
+        true,
+    );
+    assert!(pending.has_pending_save);
+    assert!(pending.should_resume());
+    assert_eq!(pending.primary_label(), "继续部署");
+    assert!(pending.can_start(false));
+    pending.reset_on_token_edit();
+    assert!(pending.has_pending_save);
+    assert!(pending.should_resume());
+    assert!(pending.can_start(false));
+    pending.start();
+    assert!(pending.is_running());
+    let mut loaded_pending = DeployProgress::default();
+    loaded_pending.apply_checkpoint_status(None, true);
+    assert!(loaded_pending.has_pending_save);
+    assert!(loaded_pending.has_checkpoint);
+    assert!(loaded_pending.should_resume());
+    assert!(loaded_pending.shows_resume_on_start());
+    assert!(loaded_pending.can_start(false));
+    loaded_pending.apply_checkpoint_status(None, false);
+    assert!(!loaded_pending.has_pending_save);
+    assert!(!loaded_pending.can_start(false));
 }
 
 #[test]

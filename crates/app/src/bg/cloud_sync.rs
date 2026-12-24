@@ -733,6 +733,8 @@ pub use super::cloud_sync_deploy::{
     checkpoint_has_progress, delete_deploy_checkpoint, deploy_checkpoint_path,
     deploy_error_message, load_deploy_checkpoint, save_deploy_checkpoint,
 };
+pub use super::cloud_sync_deploy_checkpoint::DEPLOY_ALREADY_INITIALIZED_MESSAGE;
+pub use super::cloud_sync_deploy_state::pending_secret_account_for;
 
 pub use super::cloud_sync_more::{
     conflict_detail, download_video, history, resolve_conflict, resolve_conflict_and_sync,

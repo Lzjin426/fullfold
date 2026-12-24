@@ -18,6 +18,9 @@ use super::cloud_sync::{DEPLOY_INVALID_TOKEN_MESSAGE, DEPLOY_INTERRUPTED_MESSAGE
 pub const DEPLOY_CHECKPOINT_FILE: &str = "deploy-checkpoint.json";
 /// 暂停后保留的续跑错误文案（不展示为失败）。
 const DEPLOY_PAUSED_MESSAGE: &str = "部署已暂停，可稍后继续。";
+/// 服务端已完成初始化且本地没有可恢复的待保存密钥时的明确人话。
+pub const DEPLOY_ALREADY_INITIALIZED_MESSAGE: &str =
+    "服务已完成初始化，请使用已有连接密钥连接。";
 
 // ---------------------------------------------------------------- 检查点持久化
 
@@ -105,7 +108,7 @@ pub fn deploy_error_message(error: &DeployError) -> String {
         DeployErrorKind::Paused => DEPLOY_PAUSED_MESSAGE.to_string(),
         DeployErrorKind::Cancelled => "部署已取消。".to_string(),
         DeployErrorKind::Protocol(code) if code == "already_initialized" => {
-            "服务已完成初始化，请使用已有连接密钥连接。".to_string()
+            DEPLOY_ALREADY_INITIALIZED_MESSAGE.to_string()
         }
         _ => error.human_message(),
     }

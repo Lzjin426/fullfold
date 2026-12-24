@@ -79,6 +79,10 @@ pub mod cloud_sync_deploy;
 #[cfg(not(target_family = "wasm"))]
 mod cloud_sync_deploy_checkpoint;
 #[cfg(not(target_family = "wasm"))]
+mod cloud_sync_deploy_finish;
+#[cfg(not(target_family = "wasm"))]
+mod cloud_sync_deploy_state;
+#[cfg(not(target_family = "wasm"))]
 #[doc(hidden)]
 pub mod cloud_sync_msgs;
 #[cfg(not(target_family = "wasm"))]

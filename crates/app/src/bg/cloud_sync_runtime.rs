@@ -165,12 +165,13 @@ pub struct CloudScheduler {
 impl CloudScheduler {
     /// 构造调度器；首个任务提交时按需启动线程。
     pub fn new(factory: CloudContextFactory, sink: CloudMsgSink) -> Self {
+        let deploy = super::cloud_sync_deploy::DeployRuntime::new(factory.clone());
         Self {
             factory,
             sink,
             lane: None,
             retired: Vec::new(),
-            deploy: super::cloud_sync_deploy::DeployRuntime::new(),
+            deploy,
             shutdown_wait: CLOUD_SHUTDOWN_WAIT,
         }
     }
@@ -190,12 +191,14 @@ impl CloudScheduler {
     pub fn submit(&mut self, job: CloudSyncJob) {
         self.reap_retired();
         if job.is_deploy() {
-            self.deploy.handle(job, &self.factory, &self.sink);
+            self.deploy.handle(job, &self.sink);
             return;
         }
         self.deploy.on_sync_target(job.target());
         if matches!(job, CloudSyncJob::CloudSyncStop { .. }) {
+            let target = job.target().clone();
             self.shutdown(self.shutdown_wait);
+            self.deploy.cleanup_on_exit(&target);
             return;
         }
         let generation = job.target().library_gen;

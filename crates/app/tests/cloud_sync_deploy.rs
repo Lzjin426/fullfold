@@ -24,9 +24,10 @@ use selfhost_stub::{Stub as WorkerStub, StubConfig as WorkerConfig};
 use fullfold_app::bg::cloud_sync::{
     connection_path, default_remote_factory, delete_deploy_checkpoint, deploy_checkpoint_path,
     load_connection, load_deploy_checkpoint, read_persisted_failure, save_connection,
-    save_deploy_checkpoint, secret_account_for, CloudContextFactory, CloudLibraryTarget, CloudMsgSink,
-    CloudScheduler, CloudSecret, CloudSyncContext, CloudSyncOutcomeKind, CloudSyncState,
-    CloudSyncStatus, CloudSyncTrigger, CloudConnectionConfig, DEPLOY_INTERRUPTED_MESSAGE,
+    save_deploy_checkpoint, secret_account_for, pending_secret_account_for, CloudContextFactory,
+    CloudLibraryTarget, CloudMsgSink, CloudScheduler, CloudSecret, CloudSyncContext,
+    CloudSyncOutcomeKind, CloudSyncState, CloudSyncStatus, CloudSyncTrigger,
+    CloudConnectionConfig, DEPLOY_ALREADY_INITIALIZED_MESSAGE, DEPLOY_INTERRUPTED_MESSAGE,
     DEPLOY_INVALID_TOKEN_MESSAGE,
 };
 use fullfold_app::bg::cloud_sync_msgs::{CloudSyncJob, CloudSyncMsg, DeployFinishedInfo};
@@ -165,7 +166,10 @@ fn capture_article(backend: &Fullfold, title: &str, markdown: &str) -> String {
     report.items[0].clone()
 }
 
-fn wait_finished(buf: &SinkBuf, library_gen: u64) -> (Result<DeployFinishedInfo, String>, bool) {
+fn wait_finished(
+    buf: &SinkBuf,
+    library_gen: u64,
+) -> (Result<DeployFinishedInfo, String>, bool, bool) {
     let msg = buf
         .wait_remove(
             |msg| {
@@ -182,8 +186,35 @@ fn wait_finished(buf: &SinkBuf, library_gen: u64) -> (Result<DeployFinishedInfo,
         Msg::CloudSync(CloudSyncMsg::CloudSyncDeployFinished {
             result,
             has_checkpoint,
+            pending_save,
             ..
-        }) => (result, has_checkpoint),
+        }) => (result, has_checkpoint, pending_save),
+        _ => unreachable!(),
+    }
+}
+
+fn wait_checkpoint(
+    buf: &SinkBuf,
+    library_gen: u64,
+) -> (Option<DeployCheckpoint>, bool) {
+    let msg = buf
+        .wait_remove(
+            |msg| {
+                matches!(
+                    msg,
+                    Msg::CloudSync(CloudSyncMsg::CloudSyncDeployCheckpoint { library_gen: generation, .. })
+                        if *generation == library_gen
+                )
+            },
+            WAIT,
+        )
+        .expect("等待部署检查点回包");
+    match msg {
+        Msg::CloudSync(CloudSyncMsg::CloudSyncDeployCheckpoint {
+            checkpoint,
+            pending_save,
+            ..
+        }) => (checkpoint, pending_save),
         _ => unreachable!(),
     }
 }
@@ -408,7 +439,7 @@ fn cloud_sync_deploy_full_flow_saves_connection_triggers_sync_and_clears_checkpo
         api_base_override: Some(cf.base_url()),
         previous_checkpoint: None,
     });
-    let (result, has_checkpoint) = wait_finished(&buf, 1);
+    let (result, has_checkpoint, _pending_save) = wait_finished(&buf, 1);
     let info = result.expect("部署应成功");
     assert!(!has_checkpoint);
     assert_eq!(info.worker_url, worker.base_url());
@@ -647,7 +678,7 @@ fn cloud_sync_deploy_pause_resume_reuses_resources_and_setup_token() {
         token: Some(API_TOKEN.to_string()),
         api_base_override: Some(cf.base_url()),
     });
-    let (result, has_checkpoint) = wait_finished(&buf, 1);
+    let (result, has_checkpoint, _pending_save) = wait_finished(&buf, 1);
     let info = result.expect("续跑应成功");
     assert!(!has_checkpoint);
     assert_eq!(info.worker_url, worker.base_url());
@@ -757,7 +788,7 @@ fn cloud_sync_deploy_network_failure_persists_checkpoint_and_restart_resumes() {
         api_base_override: Some(cf.base_url()),
         previous_checkpoint: None,
     });
-    let (result, has_checkpoint) = wait_finished(&buf, 1);
+    let (result, has_checkpoint, _pending_save) = wait_finished(&buf, 1);
     assert_eq!(result.unwrap_err(), DEPLOY_INTERRUPTED_MESSAGE);
     assert!(has_checkpoint, "网络失败应保留检查点");
     assert_eq!(worker.setup_count(), 0);
@@ -799,7 +830,7 @@ fn cloud_sync_deploy_network_failure_persists_checkpoint_and_restart_resumes() {
         token: Some(API_TOKEN.to_string()),
         api_base_override: Some(cf.base_url()),
     });
-    let (result2, has_checkpoint2) = wait_finished(&buf2, 1);
+    let (result2, has_checkpoint2, _pending_save2) = wait_finished(&buf2, 1);
     let info = result2.expect("重启后续跑应成功");
     assert!(!has_checkpoint2);
     assert_eq!(info.worker_url, worker.base_url());
@@ -888,7 +919,7 @@ fn cloud_sync_deploy_invalid_token_maps_human_error_without_leaking() {
         api_base_override: Some(cf.base_url()),
         previous_checkpoint: None,
     });
-    let (result, has_checkpoint) = wait_finished(&buf, 1);
+    let (result, has_checkpoint, _pending_save) = wait_finished(&buf, 1);
     assert_eq!(result.unwrap_err(), DEPLOY_INVALID_TOKEN_MESSAGE);
     assert!(!has_checkpoint);
     let msgs = buf.take_all();
@@ -1127,7 +1158,7 @@ fn cloud_sync_deploy_replaces_existing_connection_and_preserves_sync_videos() {
         api_base_override: Some(cf.base_url()),
         previous_checkpoint: None,
     });
-    let (result, _) = wait_finished(&buf, 1);
+    let (result, _, _) = wait_finished(&buf, 1);
     let info = result.expect("更换存储部署应成功");
     assert_eq!(info.worker_url, worker.base_url());
 
@@ -1214,8 +1245,55 @@ impl SecretStore for ToggleFailStore {
     }
 }
 
+/// 选择性失败凭据存储：模拟「待保存临时条目可写入钥匙串，但连接凭据写入失败」。
+struct SelectiveFailStore {
+    inner: InMemorySecretStore,
+    fail_save: AtomicBool,
+    allowed_account: Mutex<Option<String>>,
+}
+
+impl SelectiveFailStore {
+    fn new() -> Self {
+        Self {
+            inner: InMemorySecretStore::new(),
+            fail_save: AtomicBool::new(false),
+            allowed_account: Mutex::new(None),
+        }
+    }
+
+    fn set_fail_save(&self, fail: bool) {
+        self.fail_save.store(fail, Ordering::SeqCst);
+    }
+
+    fn set_allowed_account(&self, account: Option<String>) {
+        *self.allowed_account.lock().unwrap() = account;
+    }
+
+    fn accounts(&self) -> Vec<String> {
+        self.inner.accounts()
+    }
+}
+
+impl SecretStore for SelectiveFailStore {
+    fn save(&self, account: &str, value: &str) -> Result<(), String> {
+        let allowed = self.allowed_account.lock().unwrap().clone();
+        if self.fail_save.load(Ordering::SeqCst) && allowed.as_deref() != Some(account) {
+            return Err("示例连接凭据写入失败".to_string());
+        }
+        self.inner.save(account, value)
+    }
+
+    fn load(&self, account: &str) -> Result<Option<String>, String> {
+        self.inner.load(account)
+    }
+
+    fn delete(&self, account: &str) -> Result<(), String> {
+        self.inner.delete(account)
+    }
+}
+
 #[test]
-fn cloud_sync_deploy_save_failure_keeps_old_connection_and_reports_human_error() {
+fn cloud_sync_deploy_save_failure_keeps_pending_result_and_retries_save_only() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("lib");
     let config_dir = tmp.path().join("config");
@@ -1243,10 +1321,11 @@ fn cloud_sync_deploy_save_failure_keeps_old_connection_and_reports_human_error()
         api_base_override: Some(cf.base_url()),
         previous_checkpoint: None,
     });
-    let (result, has_checkpoint) = wait_finished(&buf, 1);
+    let (result, has_checkpoint, pending_save) = wait_finished(&buf, 1);
     let message = result.expect_err("凭据写入失败应返回人话错误");
     assert!(message.contains("保存云同步凭据失败"), "{message}");
-    assert!(!has_checkpoint);
+    assert!(has_checkpoint, "保存失败必须保留检查点");
+    assert!(pending_save, "保存失败必须保留待保存部署结果");
     let setup_token = cf.uploaded_setup_token().unwrap();
     for secret in [
         API_TOKEN,
@@ -1256,18 +1335,25 @@ fn cloud_sync_deploy_save_failure_keeps_old_connection_and_reports_human_error()
     ] {
         assert!(!message.contains(secret), "错误文案不得包含敏感值");
     }
-    // 旧连接与旧凭据保持不变；新连接未落盘；检查点已清理。
+    // 旧连接与旧凭据保持不变；新连接未落盘；检查点保留且已完成初始化。
     assert_eq!(
         load_connection(&config_dir, &library_id),
         Some(old_config.clone())
     );
     assert_eq!(store.accounts(), vec![old_account.clone()]);
     assert!(store.load(&old_account).unwrap().is_some());
-    assert!(!deploy_checkpoint_path(&config_dir).exists());
+    let checkpoint = load_deploy_checkpoint(&config_dir).expect("保存失败必须保留检查点");
+    assert!(checkpoint.setup_done);
+    assert_eq!(
+        checkpoint.worker_url.as_deref(),
+        Some(worker.base_url().as_str())
+    );
     assert_eq!(worker.setup_count(), 1, "部署本身成功但本地保存失败");
-    let msgs = buf.take_all();
+    assert!(!SyncPaths::for_library(&config_dir, &library_id).state_path().exists());
+    let cf_after_deploy = cf.cf_requests().len();
+    let first_msgs = buf.take_all();
     assert_no_secrets_in_msgs(
-        &msgs,
+        &first_msgs,
         &[
             API_TOKEN,
             setup_token.as_str(),
@@ -1282,9 +1368,455 @@ fn cloud_sync_deploy_save_failure_keeps_old_connection_and_reports_human_error()
             setup_token.as_str(),
             worker.connection_key().as_str(),
             "qk_old_example_key_1234",
+            "qk_",
+        ],
+    );
+
+    // 重试：只重跑保存事务，不再请求 Cloudflare / setup，也不命中 409 already_initialized。
+    toggle.set_fail_save(false);
+    scheduler.submit(CloudSyncJob::CloudSyncDeployResume {
+        target: lib_target.clone(),
+        token: Some(API_TOKEN.to_string()),
+        api_base_override: Some(cf.base_url()),
+    });
+    let (result2, has_checkpoint2, pending_save2) = wait_finished(&buf, 1);
+    let info = result2.expect("重试保存应成功连接");
+    assert!(!has_checkpoint2);
+    assert!(!pending_save2);
+    assert_eq!(info.worker_url, worker.base_url());
+    assert_eq!(info.storage, "r2");
+    assert_eq!(
+        cf.cf_requests().len(),
+        cf_after_deploy,
+        "重试保存不得重新请求 Cloudflare"
+    );
+    assert_eq!(worker.setup_count(), 1, "重试不得重新调用首次初始化");
+    let connection = load_connection(&config_dir, &library_id).expect("应保存新连接");
+    assert!(matches!(
+        &connection,
+        CloudConnectionConfig::SelfHosted { endpoint, .. } if endpoint == &worker.base_url()
+    ));
+    let new_account = secret_account_for(Edition::Dev, &library_id, &connection);
+    assert_eq!(store.accounts(), vec![new_account.clone()]);
+    assert_eq!(
+        CloudSecret::from_store_str(&store.load(&new_account).unwrap().unwrap()).unwrap(),
+        CloudSecret::self_hosted(worker.connection_key())
+    );
+    assert_eq!(store.load(&old_account).unwrap(), None, "旧凭据应被替换");
+    assert!(!deploy_checkpoint_path(&config_dir).exists());
+    assert!(worker.head().is_some(), "重试保存成功后应触发首次同步");
+    assert_state_has_no_failure(&config_dir, &library_id);
+    let second_msgs = buf.take_all();
+    assert_no_secrets_in_msgs(
+        &second_msgs,
+        &[
+            API_TOKEN,
+            setup_token.as_str(),
+            worker.connection_key().as_str(),
+            "qk_old_example_key_1234",
+        ],
+    );
+    assert_no_text_in_dir(
+        &config_dir,
+        &[
+            API_TOKEN,
+            setup_token.as_str(),
+            worker.connection_key().as_str(),
+            "qk_old_example_key_1234",
+            "qk_",
         ],
     );
     scheduler.shutdown(Duration::from_millis(400));
+}
+
+#[test]
+fn cloud_sync_deploy_pending_save_survives_restart_and_resumes_without_cloudflare() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("lib");
+    let config_dir = tmp.path().join("config");
+    let backend = Fullfold::open(&root).unwrap();
+    let library_id = backend.info().id;
+    let worker = worker_stub();
+    let cf = cf_stub(&worker.base_url(), R2Mode::Available);
+    let store = Arc::new(SelectiveFailStore::new());
+    let pending_account = pending_secret_account_for(Edition::Dev, &library_id);
+    store.set_allowed_account(Some(pending_account.clone()));
+    store.set_fail_save(true);
+
+    let (mut scheduler, buf) = start_scheduler(config_dir.clone(), store.clone());
+    let lib_target = target(&root, &library_id, 1);
+    scheduler.submit(CloudSyncJob::CloudSyncDeployStart {
+        target: lib_target.clone(),
+        token: API_TOKEN.to_string(),
+        api_base_override: Some(cf.base_url()),
+        previous_checkpoint: None,
+    });
+    let (result, has_checkpoint, pending_save) = wait_finished(&buf, 1);
+    let message = result.expect_err("连接凭据写入失败应返回人话错误");
+    assert!(message.contains("保存云同步凭据失败"), "{message}");
+    assert!(has_checkpoint);
+    assert!(pending_save);
+    let setup_token = cf.uploaded_setup_token().unwrap();
+    for secret in [
+        API_TOKEN,
+        setup_token.as_str(),
+        worker.connection_key().as_str(),
+    ] {
+        assert!(!message.contains(secret), "错误文案不得包含敏感值");
+    }
+    // 待保存密钥仅写入系统钥匙串临时条目；非密检查点在库外。
+    assert_eq!(store.accounts(), vec![pending_account.clone()]);
+    let pending_raw = store
+        .load(&pending_account)
+        .unwrap()
+        .expect("待保存项应写入钥匙串临时条目");
+    assert!(pending_raw.contains(&worker.connection_key()));
+    assert!(!pending_raw.contains(API_TOKEN), "待保存项不得包含 API 令牌");
+    let checkpoint = load_deploy_checkpoint(&config_dir).expect("保存失败后检查点仍在");
+    assert!(checkpoint.setup_done);
+    assert_eq!(
+        checkpoint.worker_url.as_deref(),
+        Some(worker.base_url().as_str())
+    );
+    assert!(!connection_path(&config_dir, &library_id).exists());
+    assert!(!SyncPaths::for_library(&config_dir, &library_id).state_path().exists());
+    assert_eq!(worker.setup_count(), 1);
+    let cf_after_deploy = cf.cf_requests().len();
+    let first_msgs = buf.take_all();
+    assert_no_secrets_in_msgs(
+        &first_msgs,
+        &[
+            API_TOKEN,
+            setup_token.as_str(),
+            worker.connection_key().as_str(),
+        ],
+    );
+    assert_no_text_in_dir(
+        &config_dir,
+        &[
+            API_TOKEN,
+            setup_token.as_str(),
+            worker.connection_key().as_str(),
+            "qk_",
+        ],
+    );
+    assert_no_text_in_dir(
+        &root,
+        &[
+            API_TOKEN,
+            setup_token.as_str(),
+            worker.connection_key().as_str(),
+            "qk_",
+        ],
+    );
+
+    // 模拟进程重启：内存会话丢失，仅剩钥匙串待保存项与检查点。
+    scheduler.shutdown(Duration::from_millis(400));
+    let (mut restarted, buf2) = start_scheduler(config_dir.clone(), store.clone());
+    restarted.submit(CloudSyncJob::CloudSyncDeployLoad {
+        target: lib_target.clone(),
+    });
+    let (loaded_checkpoint, loaded_pending) = wait_checkpoint(&buf2, 1);
+    assert!(loaded_pending, "重启后应从钥匙串找回待保存结果");
+    let loaded_checkpoint = loaded_checkpoint.expect("重启后检查点仍在");
+    assert!(loaded_checkpoint.setup_done);
+    assert_eq!(
+        loaded_checkpoint.worker_url.as_deref(),
+        Some(worker.base_url().as_str())
+    );
+
+    // 重启后不输入令牌，继续部署只重跑保存事务，不重新请求 Cloudflare/setup。
+    store.set_fail_save(false);
+    restarted.submit(CloudSyncJob::CloudSyncDeployResume {
+        target: lib_target.clone(),
+        token: None,
+        api_base_override: Some(cf.base_url()),
+    });
+    let (result2, has_checkpoint2, pending_save2) = wait_finished(&buf2, 1);
+    let info = result2.expect("重启后续跑保存应成功");
+    assert!(!has_checkpoint2);
+    assert!(!pending_save2);
+    assert_eq!(info.worker_url, worker.base_url());
+    assert_eq!(info.storage, "r2");
+    assert_eq!(
+        cf.cf_requests().len(),
+        cf_after_deploy,
+        "续跑保存不得重新请求 Cloudflare"
+    );
+    assert_eq!(worker.setup_count(), 1, "续跑保存不得重新初始化服务");
+    let connection = load_connection(&config_dir, &library_id).expect("连接应已保存");
+    assert!(matches!(
+        &connection,
+        CloudConnectionConfig::SelfHosted { endpoint, .. } if endpoint == &worker.base_url()
+    ));
+    let new_account = secret_account_for(Edition::Dev, &library_id, &connection);
+    assert_eq!(
+        store.accounts(),
+        vec![new_account.clone()],
+        "待保存临时条目与旧凭据应被清理"
+    );
+    assert_eq!(store.load(&pending_account).unwrap(), None);
+    assert_eq!(
+        CloudSecret::from_store_str(&store.load(&new_account).unwrap().unwrap()).unwrap(),
+        CloudSecret::self_hosted(worker.connection_key())
+    );
+    assert!(!deploy_checkpoint_path(&config_dir).exists());
+    assert!(worker.head().is_some(), "保存成功后应触发首次同步");
+    assert_state_has_no_failure(&config_dir, &library_id);
+    let second_msgs = buf2.take_all();
+    assert_no_secrets_in_msgs(
+        &second_msgs,
+        &[
+            API_TOKEN,
+            setup_token.as_str(),
+            worker.connection_key().as_str(),
+        ],
+    );
+    assert_no_text_in_dir(
+        &config_dir,
+        &[
+            API_TOKEN,
+            setup_token.as_str(),
+            worker.connection_key().as_str(),
+            "qk_",
+        ],
+    );
+    restarted.shutdown(Duration::from_millis(400));
+}
+
+#[test]
+fn cloud_sync_deploy_missing_pending_after_restart_reports_already_initialized_without_cloudflare() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("lib");
+    let config_dir = tmp.path().join("config");
+    let backend = Fullfold::open(&root).unwrap();
+    let library_id = backend.info().id;
+    let worker = worker_stub();
+    let cf = cf_stub(&worker.base_url(), R2Mode::Available);
+    let store = Arc::new(SelectiveFailStore::new());
+    let pending_account = pending_secret_account_for(Edition::Dev, &library_id);
+    store.set_allowed_account(Some(pending_account.clone()));
+    store.set_fail_save(true);
+
+    let (mut scheduler, buf) = start_scheduler(config_dir.clone(), store.clone());
+    let lib_target = target(&root, &library_id, 1);
+    scheduler.submit(CloudSyncJob::CloudSyncDeployStart {
+        target: lib_target.clone(),
+        token: API_TOKEN.to_string(),
+        api_base_override: Some(cf.base_url()),
+        previous_checkpoint: None,
+    });
+    let (result, has_checkpoint, pending_save) = wait_finished(&buf, 1);
+    assert!(result.is_err());
+    assert!(has_checkpoint && pending_save);
+    let setup_token = cf.uploaded_setup_token().unwrap();
+    assert_eq!(store.load(&pending_account).unwrap().is_some(), true);
+    assert_eq!(worker.setup_count(), 1);
+    let cf_after_deploy = cf.cf_requests().len();
+    assert_no_secrets_in_msgs(
+        &buf.take_all(),
+        &[
+            API_TOKEN,
+            setup_token.as_str(),
+            worker.connection_key().as_str(),
+        ],
+    );
+
+    // 模拟重启且钥匙串待保存项未能找回（丢失/被清理）：检查点仍标记已完成初始化。
+    scheduler.shutdown(Duration::from_millis(400));
+    store.set_allowed_account(None);
+    store.set_fail_save(false);
+    store.delete(&pending_account).unwrap();
+    let (mut restarted, buf2) = start_scheduler(config_dir.clone(), store.clone());
+    restarted.submit(CloudSyncJob::CloudSyncDeployResume {
+        target: lib_target.clone(),
+        token: Some(API_TOKEN.to_string()),
+        api_base_override: Some(cf.base_url()),
+    });
+    let (result2, has_checkpoint2, pending_save2) = wait_finished(&buf2, 1);
+    let message = result2.expect_err("已初始化且无待保存密钥时应提示人话");
+    assert_eq!(message, DEPLOY_ALREADY_INITIALIZED_MESSAGE);
+    assert!(has_checkpoint2);
+    assert!(!pending_save2);
+    assert_eq!(
+        cf.cf_requests().len(),
+        cf_after_deploy,
+        "不得再请求 Cloudflare 命中 409 already_initialized"
+    );
+    assert_eq!(worker.setup_count(), 1);
+    assert!(!connection_path(&config_dir, &library_id).exists());
+    let checkpoint = load_deploy_checkpoint(&config_dir).expect("检查点仍保留");
+    assert!(checkpoint.setup_done);
+    let msgs = buf2.take_all();
+    assert_no_secrets_in_msgs(
+        &msgs,
+        &[
+            API_TOKEN,
+            setup_token.as_str(),
+            worker.connection_key().as_str(),
+        ],
+    );
+    assert_no_text_in_dir(
+        &config_dir,
+        &[
+            API_TOKEN,
+            setup_token.as_str(),
+            worker.connection_key().as_str(),
+            "qk_",
+        ],
+    );
+    restarted.submit(CloudSyncJob::CloudSyncDeployLoad {
+        target: lib_target.clone(),
+    });
+    let (loaded, pending) = wait_checkpoint(&buf2, 1);
+    assert!(loaded.is_some());
+    assert!(!pending);
+    restarted.shutdown(Duration::from_millis(400));
+}
+
+#[test]
+fn cloud_sync_deploy_cancel_cleans_pending_key_and_checkpoint_after_save_failure() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("lib");
+    let config_dir = tmp.path().join("config");
+    let backend = Fullfold::open(&root).unwrap();
+    let library_id = backend.info().id;
+    let worker = worker_stub();
+    let cf = cf_stub(&worker.base_url(), R2Mode::Available);
+    let store = Arc::new(SelectiveFailStore::new());
+
+    let old_config = CloudConnectionConfig::new_self_hosted("旧自部署", "https://old.example.com");
+    save_connection(&config_dir, &library_id, &old_config).unwrap();
+    let old_account = secret_account_for(Edition::Dev, &library_id, &old_config);
+    let old_secret = CloudSecret::self_hosted("qk_old_cleanup_example");
+    store
+        .save(&old_account, &old_secret.to_store_string().unwrap())
+        .unwrap();
+    let pending_account = pending_secret_account_for(Edition::Dev, &library_id);
+    store.set_allowed_account(Some(pending_account.clone()));
+    store.set_fail_save(true);
+
+    let (mut scheduler, buf) = start_scheduler(config_dir.clone(), store.clone());
+    let lib_target = target(&root, &library_id, 1);
+    scheduler.submit(CloudSyncJob::CloudSyncDeployStart {
+        target: lib_target.clone(),
+        token: API_TOKEN.to_string(),
+        api_base_override: Some(cf.base_url()),
+        previous_checkpoint: None,
+    });
+    let (result, has_checkpoint, pending_save) = wait_finished(&buf, 1);
+    assert!(result.is_err());
+    assert!(has_checkpoint && pending_save);
+    let setup_token = cf.uploaded_setup_token().unwrap();
+    assert!(store.load(&pending_account).unwrap().is_some());
+    assert!(deploy_checkpoint_path(&config_dir).exists());
+
+    // 用户取消：清理待保存密钥临时条目与检查点，不触碰已有连接/凭据。
+    scheduler.submit(CloudSyncJob::CloudSyncDeployCancel {
+        target: lib_target.clone(),
+    });
+    assert_eq!(store.load(&pending_account).unwrap(), None);
+    assert!(!deploy_checkpoint_path(&config_dir).exists());
+    assert_eq!(
+        load_connection(&config_dir, &library_id),
+        Some(old_config.clone())
+    );
+    assert!(store.load(&old_account).unwrap().is_some());
+    assert_eq!(store.accounts(), vec![old_account.clone()]);
+    let cf_after_deploy = cf.cf_requests().len();
+    assert_eq!(worker.setup_count(), 1);
+    assert_eq!(cf.cf_requests().len(), cf_after_deploy);
+    let msgs = buf.take_all();
+    assert_no_secrets_in_msgs(
+        &msgs,
+        &[
+            API_TOKEN,
+            setup_token.as_str(),
+            worker.connection_key().as_str(),
+            "qk_old_cleanup_example",
+        ],
+    );
+    assert_no_text_in_dir(
+        &config_dir,
+        &[
+            API_TOKEN,
+            setup_token.as_str(),
+            worker.connection_key().as_str(),
+            "qk_old_cleanup_example",
+            "qk_",
+        ],
+    );
+    scheduler.submit(CloudSyncJob::CloudSyncDeployLoad {
+        target: lib_target.clone(),
+    });
+    let (loaded, pending) = wait_checkpoint(&buf, 1);
+    assert!(loaded.is_none());
+    assert!(!pending);
+    scheduler.shutdown(Duration::from_millis(400));
+}
+
+#[test]
+fn cloud_sync_deploy_exit_cleans_pending_key_and_checkpoint_after_save_failure() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("lib");
+    let config_dir = tmp.path().join("config");
+    let backend = Fullfold::open(&root).unwrap();
+    let library_id = backend.info().id;
+    let worker = worker_stub();
+    let cf = cf_stub(&worker.base_url(), R2Mode::Available);
+    let store = Arc::new(SelectiveFailStore::new());
+    let pending_account = pending_secret_account_for(Edition::Dev, &library_id);
+    store.set_allowed_account(Some(pending_account.clone()));
+    store.set_fail_save(true);
+
+    let (mut scheduler, buf) = start_scheduler(config_dir.clone(), store.clone());
+    let lib_target = target(&root, &library_id, 1);
+    scheduler.submit(CloudSyncJob::CloudSyncDeployStart {
+        target: lib_target.clone(),
+        token: API_TOKEN.to_string(),
+        api_base_override: Some(cf.base_url()),
+        previous_checkpoint: None,
+    });
+    let (result, has_checkpoint, pending_save) = wait_finished(&buf, 1);
+    let message = result.expect_err("连接凭据写入失败应返回人话错误");
+    let setup_token = cf.uploaded_setup_token().unwrap();
+    assert!(has_checkpoint && pending_save);
+    assert!(store.load(&pending_account).unwrap().is_some());
+    assert!(deploy_checkpoint_path(&config_dir).exists());
+
+    // 退出：清理待保存密钥临时条目与检查点，不泄漏到文件/回包。
+    scheduler.submit(CloudSyncJob::CloudSyncStop {
+        target: lib_target.clone(),
+    });
+    assert_eq!(store.load(&pending_account).unwrap(), None);
+    assert!(!deploy_checkpoint_path(&config_dir).exists());
+    assert!(store.accounts().is_empty());
+    assert!(!connection_path(&config_dir, &library_id).exists());
+    let msgs = buf.take_all();
+    assert_no_secrets_in_msgs(
+        &msgs,
+        &[
+            API_TOKEN,
+            setup_token.as_str(),
+            worker.connection_key().as_str(),
+        ],
+    );
+    assert_no_text_in_dir(
+        &config_dir,
+        &[
+            API_TOKEN,
+            setup_token.as_str(),
+            worker.connection_key().as_str(),
+            "qk_",
+        ],
+    );
+    for secret in [
+        API_TOKEN,
+        setup_token.as_str(),
+        worker.connection_key().as_str(),
+    ] {
+        assert!(!message.contains(secret), "错误文案不得包含敏感值");
+    }
 }
 
 // 防止未使用导入告警（骨架 helper 与新类型显式引用）。
