@@ -455,6 +455,9 @@ impl AppView {
                     .map(|report| report.offline_videos.clone())
                     .unwrap_or_default();
                 self.apply_released_videos_locally(&released, cx);
+                if !released.is_empty() {
+                    cloud_note_local_change!(self, cx);
+                }
                 let immediate = cx.reduce_motion() || !crate::motion::ui_motion_enabled();
                 if !released.is_empty() && !immediate {
                     self.storage

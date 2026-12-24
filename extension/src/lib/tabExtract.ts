@@ -9,6 +9,7 @@ import { t } from './i18n';
  */
 
 import type { LivePageExtractOutput } from '../extract-page';
+import type { ExtractFailureKind } from './article';
 import type { InlineExtractionInput } from './inlineExtract';
 import type { InlineCaptureKind, InlineSite } from './inlineClip';
 import { findAdapter } from './sites/registry';
@@ -47,7 +48,69 @@ export interface XExtractArgs {
   siteMainWorld?: Record<string, unknown> | null;
 }
 
-const PROTECTED_PAGE_ERROR = t('无法在当前页面运行提取脚本（可能是受保护页面）。');
+const RESTRICTED_PAGE_ERROR = t('浏览器内置页、扩展商店、PDF 或空白页受系统限制无法读取，请切换到普通网页再试。');
+const INJECT_REJECTED_ERROR = t('浏览器拒绝在当前页面注入提取脚本（权限不足或页面禁止扩展访问），请检查扩展权限或切换到普通网页后重试。');
+const CONTEXT_LOST_ERROR = t('页面正在刷新或跳转，提取脚本执行被中断，请稍后点「立即重试」。');
+const EMPTY_RESULT_ERROR = t('页面正在刷新或加载，提取脚本暂未拿到内容，请稍后点「立即重试」。');
+const UNKNOWN_EXTRACT_ERROR = t('提取脚本运行异常，请刷新页面后点「立即重试」。');
+
+/** 受限/浏览器禁止注入的站点（扩展商店等）。 */
+const RESTRICTED_WEB_HOSTS = ['chromewebstore.google.com', 'addons.mozilla.org', 'addons.opera.com'];
+const RESTRICTED_ERROR_RE = /(?:chrome:\/\/|chrome-extension:\/\/|edge:\/\/|about:|chromewebstore\.google\.com|addons\.mozilla\.org|extensions gallery|extensions page cannot be scripted)/i;
+const CONTEXT_LOST_ERROR_RE = /(?:frame was removed|frame with id|no frame with id|tab was closed|no tab with id|document was unloaded|execution context|context invalidated|message port closed|receiving end does not exist|back\/forward cache|navigat|cancel(?:l)?ed|destroyed)/i;
+const INJECT_REJECTED_ERROR_RE = /(?:cannot access|must request permission|missing host permission|permission|not allowed|forbidden|denied|cannot inject|cannot be scripted|blocked|activetab)/i;
+
+/** 判断页面是否属于浏览器禁止扩展注入的受限页（非 http/https 或扩展商店）。 */
+export function isRestrictedPageUrl(url: string | undefined): boolean {
+  if (typeof url !== 'string' || url.trim() === '') return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return true;
+  const host = parsed.hostname.toLowerCase();
+  if (RESTRICTED_WEB_HOSTS.includes(host)) return true;
+  if (host === 'chrome.google.com' && parsed.pathname.toLowerCase().startsWith('/webstore')) return true;
+  if (host === 'microsoftedge.microsoft.com' && parsed.pathname.toLowerCase().startsWith('/addons')) return true;
+  return false;
+}
+
+interface ExtractAttemptFailure {
+  kind: ExtractFailureKind;
+  error: string;
+}
+
+/** 把注入/执行阶段抛出的异常归一成可展示的失败类型，不再一律说成受保护页面。 */
+function classifyExtractError(err: unknown, pageUrl?: string): ExtractAttemptFailure {
+  const raw =
+    err instanceof Error
+      ? err.message
+      : typeof err === 'string'
+        ? err
+        : String((err as { message?: unknown } | null | undefined)?.message ?? '');
+  if (isRestrictedPageUrl(pageUrl) || RESTRICTED_ERROR_RE.test(raw)) {
+    return { kind: 'restricted-page', error: RESTRICTED_PAGE_ERROR };
+  }
+  if (CONTEXT_LOST_ERROR_RE.test(raw)) {
+    return { kind: 'context-lost', error: CONTEXT_LOST_ERROR };
+  }
+  if (INJECT_REJECTED_ERROR_RE.test(raw)) {
+    return { kind: 'injection-rejected', error: INJECT_REJECTED_ERROR };
+  }
+  return { kind: 'unknown-error', error: UNKNOWN_EXTRACT_ERROR };
+}
+
+function extractFailure(kind: ExtractFailureKind, error: string, fallback?: { url: string; title: string }): LivePageExtractOutput {
+  return {
+    url: fallback?.url ?? '',
+    title: fallback?.title ?? '',
+    iconCandidates: [],
+    extraction: { ok: false, error, failureKind: kind },
+  };
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -152,7 +215,13 @@ export async function extractInlineArticleFromTab(
   tabId: number,
   request: InlineExtractRequest,
 ): Promise<LivePageExtractOutput> {
-  await injectExtractor(tabId);
+  const fallback = { url: request.pageUrl, title: request.pageTitle ?? '' };
+  try {
+    await injectExtractor(tabId);
+  } catch (err) {
+    const failure = classifyExtractError(err, request.pageUrl);
+    return extractFailure(failure.kind, failure.error, fallback);
+  }
   const mainWorld = request.pageUrl
     ? await readSiteMainWorld(tabId, request.pageUrl)
     : null;
@@ -170,61 +239,68 @@ export async function extractInlineArticleFromTab(
     });
     if (run?.result) return run.result as LivePageExtractOutput;
     missingApi = run?.result === null;
-  } catch {
-    // 页面跳转/受保护页面统一回落到可读错误。
+  } catch (err) {
+    const failure = classifyExtractError(err, request.pageUrl);
+    if (failure.kind !== 'unknown-error') return extractFailure(failure.kind, failure.error, fallback);
   }
-  return {
-    url: request.pageUrl,
-    title: request.pageTitle ?? '',
-    iconCandidates: [],
-    extraction: {
-      ok: false,
-      error: missingApi
-        ? t('页面提取脚本未能初始化，请刷新页面后重试。')
-        : t('页面内容已变化，请刷新页面后重试。'),
-    },
-  };
+  return extractFailure(
+    missingApi ? 'unknown-error' : 'empty-result',
+    missingApi
+      ? t('页面提取脚本未能初始化，请刷新页面后重试。')
+      : t('页面内容已变化，请刷新页面后重试。'),
+    fallback,
+  );
 }
 
-/**
- * 提取当前标签页正文。
- * `onProgress` 在 X 页面上会收到「展开长帖 → 补全长串 → 保存原图与快照 → 完成」四段过程状态。
- */
-export async function extractArticleFromTab(
+interface ArticleAttemptResult {
+  output?: LivePageExtractOutput;
+  failure?: ExtractAttemptFailure;
+}
+
+async function extractArticleAttempt(
   tabId: number,
-  options: XExtractArgs = {},
+  options: XExtractArgs,
   onProgress?: (progress: XProgress) => void,
-): Promise<LivePageExtractOutput> {
-  await injectExtractor(tabId);
+): Promise<ArticleAttemptResult> {
+  try {
+    await injectExtractor(tabId);
+  } catch (err) {
+    return { failure: classifyExtractError(err, options.pageUrl) };
+  }
   const mainWorld = options.pageUrl
     ? await readSiteMainWorld(tabId, options.pageUrl)
     : null;
   const args: XExtractArgs = { ...options, siteMainWorld: mainWorld };
 
-  const pending = chrome.scripting.executeScript({
-    target: { tabId },
-    func: (args: XExtractArgs) => {
-      const api = (globalThis as unknown as ExtractorGlobal).__FULLFOLD_EXTRACTOR__;
-      if (!api) {
-        return {
-          url: location.href,
-          title: document.title,
-          iconCandidates: [],
-          extraction: { ok: false as const, error: t('页面提取脚本未能初始化，请刷新页面后重试。') },
-        };
-      }
-      if (api.extractCurrentPageAsync) return api.extractCurrentPageAsync(args);
-      return api.extractCurrentPage
-        ? api.extractCurrentPage(args)
-        : {
+  let pending: Promise<Array<{ result?: unknown }>>;
+  try {
+    pending = chrome.scripting.executeScript({
+      target: { tabId },
+      func: (args: XExtractArgs) => {
+        const api = (globalThis as unknown as ExtractorGlobal).__FULLFOLD_EXTRACTOR__;
+        if (!api) {
+          return {
             url: location.href,
             title: document.title,
             iconCandidates: [],
             extraction: { ok: false as const, error: t('页面提取脚本未能初始化，请刷新页面后重试。') },
           };
-    },
-    args: [args],
-  });
+        }
+        if (api.extractCurrentPageAsync) return api.extractCurrentPageAsync(args);
+        return api.extractCurrentPage
+          ? api.extractCurrentPage(args)
+          : {
+              url: location.href,
+              title: document.title,
+              iconCandidates: [],
+              extraction: { ok: false as const, error: t('页面提取脚本未能初始化，请刷新页面后重试。') },
+            };
+      },
+      args: [args],
+    });
+  } catch (err) {
+    return { failure: classifyExtractError(err, options.pageUrl) };
+  }
 
   if (onProgress) {
     let finished = false;
@@ -253,15 +329,43 @@ export async function extractArticleFromTab(
     }
   }
 
-  const [run] = await pending;
-  if (!run?.result) {
-    return {
-      url: '',
-      title: '',
-      iconCandidates: [],
-      extraction: { ok: false, error: PROTECTED_PAGE_ERROR },
-    };
+  try {
+    const [run] = await pending;
+    if (!run || run.result === undefined || run.result === null) {
+      return { failure: { kind: 'empty-result', error: EMPTY_RESULT_ERROR } };
+    }
+    return { output: run.result as LivePageExtractOutput };
+  } catch (err) {
+    return { failure: classifyExtractError(err, options.pageUrl) };
   }
-  return run.result as LivePageExtractOutput;
+}
+
+/**
+ * 提取当前标签页正文。
+ * `onProgress` 在 X 页面上会收到「展开长帖 → 补全长串 → 保存原图与快照 → 完成」四段过程状态。
+ * 任何失败（受限页、注入被拒、刷新/跳转导致上下文销毁、空结果、未知异常）都 resolve 成带
+ * `failureKind` 的结构化结果，不向上抛未处理异常。
+ */
+export async function extractArticleFromTab(
+  tabId: number,
+  options: XExtractArgs = {},
+  onProgress?: (progress: XProgress) => void,
+): Promise<LivePageExtractOutput> {
+  if (isRestrictedPageUrl(options.pageUrl)) {
+    return extractFailure('restricted-page', RESTRICTED_PAGE_ERROR);
+  }
+
+  let attempt = await extractArticleAttempt(tabId, options, onProgress);
+  if (attempt.output) return attempt.output;
+
+  // 页面刷新/跳转会销毁执行上下文（X 长帖展开时偶发），安全重试 1 次再定论。
+  if (attempt.failure?.kind === 'empty-result' || attempt.failure?.kind === 'context-lost') {
+    await sleep(250);
+    attempt = await extractArticleAttempt(tabId, options, onProgress);
+    if (attempt.output) return attempt.output;
+  }
+
+  const failure = attempt.failure ?? { kind: 'unknown-error' as const, error: UNKNOWN_EXTRACT_ERROR };
+  return extractFailure(failure.kind, failure.error);
 }
 

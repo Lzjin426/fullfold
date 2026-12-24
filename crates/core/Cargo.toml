@@ -16,6 +16,7 @@ thiserror = "2"
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 ammonia = "4.2"
 chrono = "0.4"
+hmac = "0.12"
 image = { version = "0.25", default-features = false, features = [
     "bmp",
     "gif",

@@ -31,10 +31,11 @@
 
 | 层 | 模块 | 允许依赖 | 禁止 / 约束 |
 |---|---|---|---|
-| L0 核心 | `crates/core` | 纯 Rust/第三方库（wasm 只编译契约类型） | 禁止依赖 `gpui*`、`fullfold-bridge/app/cli/web` 或 `crate::{ui,app,platform,state}` |
+| L0 核心 | `crates/core` | 纯 Rust/第三方库（wasm 只编译契约类型） | 禁止依赖 `gpui*`、`fullfold-bridge/app/cli/web` 或 `crate::{ui,app,platform,state}`；`sync/**` 亦不依赖 GPUI 且不在 wasm 编译 |
 | L1 通道 | `crates/bridge`、`crates/cli` | 只允许依赖 `fullfold-core` | 禁止反向依赖 app/UI；CLI 不得依赖 bridge |
-| L2 桌面端 | `crates/app`：壳层 `platform/`、`bg/`、`state/`、`app/`、`update/`、`feedback/`；界面 `ui/` | 壳层可依赖 `fullfold-core`、`fullfold-bridge`、`gpui-kit` | `ui/**` 只经 `Backend` trait + `bg::Job/Msg` 收发，禁止直接写盘、起进程/联网、持有具体后端或自建 `Bg`、直接持久化设置（历史例外按 `scripts/layers_ratchet.json` 只降不涨） |
+| L2 桌面端 | `crates/app`：壳层 `platform/`、`bg/`、`state/`、`app/`、`update/`、`feedback/`；界面 `ui/` | 壳层可依赖 `fullfold-core`、`fullfold-bridge`、`gpui-kit` | `ui/**` 只经 `Backend` trait + `bg::Job/Msg` 收发，禁止直接写盘、起进程/联网、持有具体后端或自建 `Bg`、直接持久化设置（历史例外按 `scripts/layers_ratchet.json` 只降不涨）；云同步同样由 `bg/cloud_sync*` 后台调用核心 `sync`，`ui/` 只持 `state::cloud_sync` 与发消息 |
 | L3 前端资产 | `crates/web`、`extension/` | `web` 复用 `fullfold-app/core`；扩展只经本地桥 HTTP | `web` 禁止直接依赖 bridge/cli；扩展不直接访问磁盘图库 |
+| 独立服务端 | `services/cloud-sync-worker/` | Node 24 零运行时依赖：Workers + D1 + Durable Objects（可选 R2） | 只按冻结对象信封/哈希/CAS 校验并原样存字节，不解析 Fullfold 业务 JSON；不写日志、不采集 IP/UA；与 Rust 侧共享 `shared/protocol.json` + `shared/vectors.json` |
 
 仓库卫生门禁 `scripts/hygiene.py`（R1–R9）继续负责文件体量棘轮、裸 `Command::new`、`ui/` 平台条件、重复遮罩/域名表、私有视觉样式、假锚点与快捷键测试接线；`scripts/layers.py` 专注跨 crate 依赖方向与 `ui/` 绕过 `Backend`/`bg` 的越界，两者互补不重复。
 
@@ -56,12 +57,19 @@
 5. **跨平台隔离、共享配置与自动更新**
    - `Edition`、`AppSettings`（含 `.tuxia` 正式版迁移）、引擎目录与阅读排版预设统一收口 `crates/core/src/config/`；子进程（Windows 自动 `CREATE_NO_WINDOW`）、系统壳层、平台能力快照（`caps.rs`）与原生 WebView 全部收口 `crates/app/src/platform/`。
    - `update.rs` / `update_install.rs` 负责版本探测、校验下载与平台安装；开发版（`Fullfold Dev`）彻底隔离 `fullfold-dev` 配置/日志/端口并关闭自动更新。
+6. **云同步（v0.1.10，S3 / WebDAV / Cloudflare 自部署）**
+   - 核心 `crates/core/src/sync/**` 负责内容寻址对象协议（`o/`、`c/`、`i/`、`t/`、`m/` + `head.json`）、`SyncRemote` 三后端适配（S3 / WebDAV / 自部署）、`SyncEngine` 快照/三方合并/头部 CAS、冲突与 10 秒撤销、版本历史恢复、首次备份、视频开关、墓碑与 Cloudflare 一键自部署客户端；本机状态、冲突、备份与连接配置全部落在库外 `<config_dir>/sync/`，密钥只进系统凭据库。
+   - 桌面端由 `bg/cloud_sync*` 串行执行同步/部署/冲突/历史任务并回推 `Msg`；`state/cloud_sync/**` 持界面状态模型，`ui/settings/cloud_sync/**`、`ui/reader/cloud_conflict*` 与版本历史弹窗只渲染状态并派发后台任务，不直接联网或持有密钥。
+   - 自部署服务端 `services/cloud-sync-worker/**` 为 Node 24 零运行时依赖的 Cloudflare Workers + D1 + Durable Objects（`AccountDO` 首次 setup/配对/配额、`LibraryDO` 串行 head CAS、`BlobsDO` 无 R2 时分片存储，可选 R2）；Worker 与 Rust 客户端共享 `shared/protocol.json`（协议/限额/端点/错误表）与 `shared/vectors.json`（跨语言规范 JSON 与哈希向量），一键部署会把 Worker 模块与 `protocol.json` 一并内嵌，上传前把 `protocol.json` 内联进 `src/constants.js` 并跳过独立 JSON 模块（Cloudflare raw module 不接受 `application/json`）。
 
 ## 3. Module Map
 
 | 目录 / 模块 | 职责 | 唯一真相源源码 | 按需专题文档 |
 |---|---|---|---|
 | `crates/core/src/` | 数据模型、库目录、SQLite/FTS5、缩略图、捕获、快照清洗、Quiet 导出/图库、视频管线（含下载租约）、回收站一致性、统一图库锁写事务、条目 schema 证据与暂存租约 | `api.rs`、`capture.rs`、`index.rs`、`snapshot.rs`、`library_txn.rs`、`staging.rs`、`video/mod.rs` | `docs/CORE-API.md`、`docs/FORMAT.md` |
+| `crates/core/src/sync/**` | 云同步协议对象与规范 JSON/分块、`SyncRemote` 与 S3/WebDAV/自部署适配、三方合并与冲突/撤销、版本历史、视频开关与墓碑、库外状态/首次备份/基线缓存、Cloudflare 一键自部署客户端 | `sync/{protocol,remote,engine,merge,conflict,history,snapshot,state,video,selfhost,cloudflare_deploy}/`、`sync/{s3,webdav}.rs` | `docs/CORE-API.md`、`docs/FORMAT.md` §13 |
+| `crates/app/src/bg/cloud_sync*`、`app/cloud_sync*`、`state/cloud_sync/**`、`ui/settings/cloud_sync/**`、`ui/reader/cloud_conflict*` | 云同步后台执行/部署续跑/消息、主窗口协调与冲突卡、界面状态模型与设置页/连接表单/配对/部署进度/版本历史弹窗 | `bg/{cloud_sync,cloud_sync_ops,cloud_sync_runtime,cloud_sync_deploy*,cloud_sync_selfhost,cloud_sync_msgs}.rs`、`state/cloud_sync/{config,model,status,selfhost,m3c_state,conflict_view}.rs`、`ui/reader/cloud_conflict*.rs`、`ui/cloud_history.rs` | `docs/CORE-API.md`、`docs/FORMAT.md` §13 |
+| `services/cloud-sync-worker/**` | Cloudflare 自部署云同步服务端：Node 24 零运行时依赖 Workers + D1 + Durable Objects（可选 R2），对象信封/哈希/配额校验、head CAS 与配对鉴权；与客户端共享 `shared/protocol.json` + `shared/vectors.json` | `src/{index,auth,account,head,blobs,objects,errors,constants}.js`、`shared/protocol.json`、`shared/vectors.json`、`wrangler.toml` | `services/cloud-sync-worker/README.md`、`docs/FORMAT.md` §13 |
 | `crates/core/src/sites.rs` | 全仓 Rust 侧平台域名、展示名、防盗链 Referer 与视频平台识别 | `crates/core/src/sites.rs` | `AGENTS.md` |
 | `crates/core/src/config/` | `Edition`、`AppSettings`、配置/引擎目录、阅读排版常量与边界 | `crates/core/src/config/{edition,settings,paths,typography}.rs` | `AGENTS.md` |
 | `crates/bridge/src/` | 127.0.0.1 HTTP 桥、配对鉴权、v4 协议、载荷限额 | `crates/bridge/src/lib.rs`、`video.rs` | `extension/README.md` |
@@ -94,6 +102,7 @@
 | 扩展独立版本与双版本隔离：manifest / package / package-lock 与已发布基线一致，开发构建（`build:dev`）写入开发名称、图标、固定开发公钥与 `version_name`（含产物内容短指纹），正式构建（`build:release`）去除全部开发标记，禁止跳号；`dist-dev` / `dist-release` 快照不入库 | `scripts/extension_version.py` + `scripts/hygiene.py` | 改扩展 & 发版 |
 | `THIRD_PARTY.md` 与 `Cargo.lock` / `package-lock.json` 一致 | `scripts/licences.py --check` | 改依赖 & 发版 |
 | 分层依赖方向与 `ui/` 不绕开 `Backend`/`bg`，历史例外只降不涨 | `scripts/layers.py` + `scripts/layers_ratchet.json` | 每次提交 & 发版（全部三档 `check.py`） |
+| 云同步协议常量/规范 JSON/跨语言向量与服务端契约一致 | `crates/core/tests/sync_vectors.rs`、`crates/core/tests/sync_deploy.rs`、`services/cloud-sync-worker`（`node --test`） | 改 `sync/protocol.rs`、`shared/protocol.json`、`shared/vectors.json` 或 Worker 时 |
 | 发版只启用生产默认特性（`default=[]`，禁 `gpui-driver`/`devtools`/`--all-features`，全部 `--locked`） | `scripts/release_features.py` | `check.py` 全部三档、`release.yml`、CI |
 | 最终二进制包含关键线上地址、发版说明非空含 tag、资产命名/数量与 `SHA256SUMS.txt` 一致 | `scripts/release_verify.py` | 打包脚本、`release_merge.py`、`release_publish.py`、`check.py --full` |
 | 合成轻样本库结构/哈希/体积与中英文覆盖合法 | `scripts/shared_mock.py --check` | `check.py` 全部三档、CI |

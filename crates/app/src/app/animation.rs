@@ -226,6 +226,11 @@ impl AppView {
             }
         }
 
+        // M3c 冲突卡差异展开/收起与解决后卡片退场补间：未播完持续要帧。
+        #[cfg(not(target_family = "wasm"))]
+        if self.cloud_sync.tick_cloud_conflict(now) {
+            active = true;
+        }
         if !self.presentation.view_fade.done(now) {
             active = true;
         }

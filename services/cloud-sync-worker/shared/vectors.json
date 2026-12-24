@@ -1,0 +1,341 @@
+{
+  "protocol": "fullfold-sync/1",
+  "canonical_json_rules": [
+    "UTF-8 bytes, compact JSON (no whitespace), fixed struct field order, reject unknown fields",
+    "Numbers are JSON safe integers; strings match Rust serde_json escaping",
+    "Tree.entries sorted ascending by path UTF-8 bytes (strict, duplicates rejected)",
+    "FileIndex is keyed by whole-file sha256; its sha256 field equals the key sha256",
+    "Tree/Commit/Blob/Chunk object key sha256 equals sha256 of canonical bytes"
+  ],
+  "sha256": [
+    {
+      "name": "empty",
+      "input_utf8": "",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "name": "ascii",
+      "input_utf8": "fullfold sync",
+      "sha256": "c833590b7c92fa82ffa622576b6ff93a03658f8dbcc00e258f1ee252c8856db1"
+    },
+    {
+      "name": "unicode",
+      "input_utf8": "云同步 / Fullfold",
+      "sha256": "440146ca5883f28f1878acd3fbf2c26707d3b702c0d036b46001f8043f1f6ce4"
+    }
+  ],
+  "object_keys": [
+    {
+      "kind": "o",
+      "prefix": "o",
+      "key_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "path": "o/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    {
+      "kind": "c",
+      "prefix": "c",
+      "key_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "path": "c/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    {
+      "kind": "i",
+      "prefix": "i",
+      "key_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "path": "i/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    {
+      "kind": "t",
+      "prefix": "t",
+      "key_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "path": "t/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    {
+      "kind": "m",
+      "prefix": "m",
+      "key_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "path": "m/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    }
+  ],
+  "objects": [
+    {
+      "name": "blob_ascii",
+      "kind": "o",
+      "object_key": "o/c833590b7c92fa82ffa622576b6ff93a03658f8dbcc00e258f1ee252c8856db1",
+      "key_sha256": "c833590b7c92fa82ffa622576b6ff93a03658f8dbcc00e258f1ee252c8856db1",
+      "bytes_utf8": "fullfold sync",
+      "canonical_json": null,
+      "canonical_sha256": "c833590b7c92fa82ffa622576b6ff93a03658f8dbcc00e258f1ee252c8856db1",
+      "canonical_bytes_hex": "66756c6c666f6c642073796e63"
+    },
+    {
+      "name": "chunk_first",
+      "kind": "c",
+      "object_key": "c/139cfa90bd5fa5c1c073d95b6e464b5c12b11e0a95459e0aa9fc104b9844a860",
+      "key_sha256": "139cfa90bd5fa5c1c073d95b6e464b5c12b11e0a95459e0aa9fc104b9844a860",
+      "bytes_utf8": "fullfold-v1-chunk-0",
+      "canonical_json": null,
+      "canonical_sha256": "139cfa90bd5fa5c1c073d95b6e464b5c12b11e0a95459e0aa9fc104b9844a860",
+      "canonical_bytes_hex": "66756c6c666f6c642d76312d6368756e6b2d30"
+    },
+    {
+      "name": "file_index_32mib_plus_10",
+      "kind": "i",
+      "object_key": "i/8c37bc5eea07198be611e9589dda91a8c566a9799ddf9e554d9194c094710041",
+      "key_sha256": "8c37bc5eea07198be611e9589dda91a8c566a9799ddf9e554d9194c094710041",
+      "value": {
+        "v": 1,
+        "kind": "chunked",
+        "sha256": "8c37bc5eea07198be611e9589dda91a8c566a9799ddf9e554d9194c094710041",
+        "size": 33554442,
+        "chunk_size": 8388608,
+        "chunks": [
+          {
+            "sha": "139cfa90bd5fa5c1c073d95b6e464b5c12b11e0a95459e0aa9fc104b9844a860",
+            "size": 8388608
+          },
+          {
+            "sha": "5fac20665dc019b2a8d11b9f9137e9217844305af9f4cde9a5f59351d9449fe4",
+            "size": 8388608
+          },
+          {
+            "sha": "baf58041c600730f53efbd28be8455820b69c99bfdc7ef851e23ca9946ee3d28",
+            "size": 8388608
+          },
+          {
+            "sha": "6fbca200997efccd09f046eb3e6fcf8c7744447bd41b0c35d693dd448f17d773",
+            "size": 8388608
+          },
+          {
+            "sha": "b7de3fa40e4cc63c6ae117003d89cdd1d62b91f8cd25acedb35cd5567c255ea3",
+            "size": 10
+          }
+        ]
+      },
+      "canonical_json": "{\"v\":1,\"kind\":\"chunked\",\"sha256\":\"8c37bc5eea07198be611e9589dda91a8c566a9799ddf9e554d9194c094710041\",\"size\":33554442,\"chunk_size\":8388608,\"chunks\":[{\"sha\":\"139cfa90bd5fa5c1c073d95b6e464b5c12b11e0a95459e0aa9fc104b9844a860\",\"size\":8388608},{\"sha\":\"5fac20665dc019b2a8d11b9f9137e9217844305af9f4cde9a5f59351d9449fe4\",\"size\":8388608},{\"sha\":\"baf58041c600730f53efbd28be8455820b69c99bfdc7ef851e23ca9946ee3d28\",\"size\":8388608},{\"sha\":\"6fbca200997efccd09f046eb3e6fcf8c7744447bd41b0c35d693dd448f17d773\",\"size\":8388608},{\"sha\":\"b7de3fa40e4cc63c6ae117003d89cdd1d62b91f8cd25acedb35cd5567c255ea3\",\"size\":10}]}",
+      "canonical_sha256": "6485a100ae6783325c6266679461e83859ec5550d5cc1cade7335aa5ce522812",
+      "canonical_bytes_hex": "7b2276223a312c226b696e64223a226368756e6b6564222c22736861323536223a2238633337626335656561303731393862653631316539353839646461393161386335363661393739396464663965353534643931393463303934373130303431222c2273697a65223a33333535343434322c226368756e6b5f73697a65223a383338383630382c226368756e6b73223a5b7b22736861223a2231333963666139306264356661356331633037336439356236653436346235633132623131653061393534353965306161396663313034623938343461383630222c2273697a65223a383338383630387d2c7b22736861223a2235666163323036363564633031396232613864313162396639313337653932313738343433303561663966346364653961356635393335316439343439666534222c2273697a65223a383338383630387d2c7b22736861223a2262616635383034316336303037333066353365666264323862653834353538323062363963393962666463376566383531653233636139393436656533643238222c2273697a65223a383338383630387d2c7b22736861223a2236666263613230303939376566636364303966303436656233653666636638633737343434343762643431623063333564363933646434343866313764373733222c2273697a65223a383338383630387d2c7b22736861223a2262376465336661343065346363363363366165313137303033643839636464316436326239316638636432356163656462333563643535363763323535656133222c2273697a65223a31307d5d7d"
+    },
+    {
+      "name": "tree_sorted_utf8",
+      "kind": "t",
+      "object_key": "t/0dfb383fe38e609bb706610651baface3194b7deea3d59ca60aa55cca0a9063e",
+      "key_sha256": "0dfb383fe38e609bb706610651baface3194b7deea3d59ca60aa55cca0a9063e",
+      "value": {
+        "v": 1,
+        "entries": [
+          {
+            "path": "A.txt",
+            "sha": "559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+            "size": 1,
+            "chunked": false
+          },
+          {
+            "path": "a.txt",
+            "sha": "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb",
+            "size": 1,
+            "chunked": false
+          },
+          {
+            "path": "b/二.txt",
+            "sha": "3061c60334b313bda036d626b5f8b27a303e83e4087ea605af0b5c26fa5eb3ca",
+            "size": 7,
+            "chunked": false
+          },
+          {
+            "path": "q/\"引号\".md",
+            "sha": "e1788fcf9c1aec5567f796b259d38dcbc9f08fe30c02c17a70520646c01ef89e",
+            "size": 12,
+            "chunked": false
+          },
+          {
+            "path": "z/一.md",
+            "sha": "1edb107767e3bf32df92fb2bbc85a410615105380b513488840d3128f12c1bf0",
+            "size": 10,
+            "chunked": false
+          }
+        ]
+      },
+      "canonical_json": "{\"v\":1,\"entries\":[{\"path\":\"A.txt\",\"sha\":\"559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd\",\"size\":1,\"chunked\":false},{\"path\":\"a.txt\",\"sha\":\"ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb\",\"size\":1,\"chunked\":false},{\"path\":\"b/二.txt\",\"sha\":\"3061c60334b313bda036d626b5f8b27a303e83e4087ea605af0b5c26fa5eb3ca\",\"size\":7,\"chunked\":false},{\"path\":\"q/\\\"引号\\\".md\",\"sha\":\"e1788fcf9c1aec5567f796b259d38dcbc9f08fe30c02c17a70520646c01ef89e\",\"size\":12,\"chunked\":false},{\"path\":\"z/一.md\",\"sha\":\"1edb107767e3bf32df92fb2bbc85a410615105380b513488840d3128f12c1bf0\",\"size\":10,\"chunked\":false}]}",
+      "canonical_sha256": "0dfb383fe38e609bb706610651baface3194b7deea3d59ca60aa55cca0a9063e",
+      "canonical_bytes_hex": "7b2276223a312c22656e7472696573223a5b7b2270617468223a22412e747874222c22736861223a2235353961656164303832363464353739356433393039373138636464303561626434393537326538346665353535393065656633316138386130386664666664222c2273697a65223a312c226368756e6b6564223a66616c73657d2c7b2270617468223a22612e747874222c22736861223a2263613937383131326361316262646361666163323331623339613233646334646137383665666638313437633465373262393830373738356166656534386262222c2273697a65223a312c226368756e6b6564223a66616c73657d2c7b2270617468223a22622fe4ba8c2e747874222c22736861223a2233303631633630333334623331336264613033366436323662356638623237613330336538336534303837656136303561663062356332366661356562336361222c2273697a65223a372c226368756e6b6564223a66616c73657d2c7b2270617468223a22712f5c22e5bc95e58fb75c222e6d64222c22736861223a2265313738386663663963316165633535363766373936623235396433386463626339663038666533306330326331376137303532303634366330316566383965222c2273697a65223a31322c226368756e6b6564223a66616c73657d2c7b2270617468223a227a2fe4b8802e6d64222c22736861223a2231656462313037373637653362663332646639326662326262633835613431303631353130353338306235313334383838343064333132386631326331626630222c2273697a65223a31302c226368756e6b6564223a66616c73657d5d7d"
+    },
+    {
+      "name": "commit_seq2",
+      "kind": "m",
+      "object_key": "m/595648ef7bb60c96139c28675bfffb9d28f401ab05a3931978c7b08f92852176",
+      "key_sha256": "595648ef7bb60c96139c28675bfffb9d28f401ab05a3931978c7b08f92852176",
+      "value": {
+        "v": 1,
+        "seq": 2,
+        "tree": "0dfb383fe38e609bb706610651baface3194b7deea3d59ca60aa55cca0a9063e",
+        "parents": [
+          "93eee3780555d55da705d8eff8d209dcf8c50857b812232189b152970ff756fd"
+        ],
+        "device": "alice-device",
+        "device_name": "Alice 的电脑",
+        "time_ms": 1700000000000,
+        "message": "同步 2 个条目：\"引号\" 与\n换行",
+        "enc": "none",
+        "app": "fullfold/0.1.10",
+        "format": 1
+      },
+      "canonical_json": "{\"v\":1,\"seq\":2,\"tree\":\"0dfb383fe38e609bb706610651baface3194b7deea3d59ca60aa55cca0a9063e\",\"parents\":[\"93eee3780555d55da705d8eff8d209dcf8c50857b812232189b152970ff756fd\"],\"device\":\"alice-device\",\"device_name\":\"Alice 的电脑\",\"time_ms\":1700000000000,\"message\":\"同步 2 个条目：\\\"引号\\\" 与\\n换行\",\"enc\":\"none\",\"app\":\"fullfold/0.1.10\",\"format\":1}",
+      "canonical_sha256": "595648ef7bb60c96139c28675bfffb9d28f401ab05a3931978c7b08f92852176",
+      "canonical_bytes_hex": "7b2276223a312c22736571223a322c2274726565223a2230646662333833666533386536303962623730363631303635316261666163653331393462376465656133643539636136306161353563636130613930363365222c22706172656e7473223a5b2239336565653337383035353564353564613730356438656666386432303964636638633530383537623831323233323138396231353239373066663735366664225d2c22646576696365223a22616c6963652d646576696365222c226465766963655f6e616d65223a22416c69636520e79a84e794b5e88491222c2274696d655f6d73223a313730303030303030303030302c226d657373616765223a22e5908ce6ada5203220e4b8aae69da1e79baeefbc9a5c22e5bc95e58fb75c2220e4b88e5c6ee68da2e8a18c222c22656e63223a226e6f6e65222c22617070223a2266756c6c666f6c642f302e312e3130222c22666f726d6174223a317d"
+    },
+    {
+      "name": "head_seq2",
+      "kind": "head",
+      "object_key": null,
+      "key_sha256": null,
+      "value": {
+        "v": 1,
+        "seq": 2,
+        "commit": "595648ef7bb60c96139c28675bfffb9d28f401ab05a3931978c7b08f92852176",
+        "head_id": "head-01hzv0110m4a",
+        "updated_ms": 1700000000000,
+        "device": "alice-device"
+      },
+      "canonical_json": "{\"v\":1,\"seq\":2,\"commit\":\"595648ef7bb60c96139c28675bfffb9d28f401ab05a3931978c7b08f92852176\",\"head_id\":\"head-01hzv0110m4a\",\"updated_ms\":1700000000000,\"device\":\"alice-device\"}",
+      "canonical_sha256": "a27392193985948418b86fc7d48e304f8ba2d3753b8d822c67ad6f57ea1537c0",
+      "canonical_bytes_hex": "7b2276223a312c22736571223a322c22636f6d6d6974223a2235393536343865663762623630633936313339633238363735626666666239643238663430316162303561333933313937386337623038663932383532313736222c22686561645f6964223a22686561642d3031687a76303131306d3461222c22757064617465645f6d73223a313730303030303030303030302c22646576696365223a22616c6963652d646576696365227d"
+    }
+  ],
+  "error_classification": {
+    "backend": "self_hosted",
+    "samples": [
+      {
+        "scenario": "unauthorized",
+        "http_status": 401,
+        "code": "unauthorized",
+        "expected_kind": "Auth",
+        "retryable": false,
+        "message": "连接密钥无效，请重新复制。"
+      },
+      {
+        "scenario": "pair_expired",
+        "http_status": 401,
+        "code": "pair_expired",
+        "expected_kind": "Permission",
+        "retryable": false,
+        "message": "配对码已过期，请在已连接的电脑上重新生成。"
+      },
+      {
+        "scenario": "conflict",
+        "http_status": 409,
+        "code": "conflict",
+        "expected_kind": "Conflict",
+        "retryable": true,
+        "message": "数据已被其他设备更新，请重新同步。"
+      },
+      {
+        "scenario": "rate_limited",
+        "http_status": 429,
+        "code": "too_many_pairing_codes",
+        "expected_kind": "RateLimited",
+        "retryable": true,
+        "message": "请求过于频繁，请稍后再试。"
+      },
+      {
+        "scenario": "quota_exceeded",
+        "http_status": 507,
+        "code": "quota_exceeded",
+        "expected_kind": "QuotaExceeded",
+        "retryable": false,
+        "message": "服务器存储空间不足，请清理后重试。"
+      },
+      {
+        "scenario": "server_unavailable",
+        "http_status": 503,
+        "code": "setup_disabled",
+        "expected_kind": "Server",
+        "retryable": true,
+        "message": "服务器暂时不可用（HTTP 503），请稍后重试。"
+      }
+    ]
+  }
+,
+  "catalog": {
+    "version": 1,
+    "shard_value": {
+      "v": 1,
+      "library_id": "lib_alice",
+      "items": [
+        {
+          "id": "cap_01j0000000000000000000000a",
+          "kind": "image",
+          "title": "示例图片",
+          "folders": [
+            "fld_inbox"
+          ],
+          "tags": [
+            "示例"
+          ],
+          "status": "filed",
+          "deleted": false,
+          "added_at_ms": 1700000000000,
+          "updated_at_ms": 1700000001000,
+          "bytes": 1024,
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "content_sha256": null,
+          "preview": {
+            "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "bytes": 256,
+            "w": 320,
+            "h": 240,
+            "format": "webp"
+          }
+        },
+        {
+          "id": "cap_01j0000000000000000000000b",
+          "kind": "article",
+          "title": "示例剪藏",
+          "folders": [],
+          "tags": [],
+          "status": "inbox",
+          "deleted": false,
+          "added_at_ms": 1700000002000,
+          "updated_at_ms": 1700000002000,
+          "bytes": 0,
+          "sha256": null,
+          "content_sha256": null,
+          "preview": null
+        }
+      ]
+    },
+    "shard_canonical_json": "{\"v\":1,\"library_id\":\"lib_alice\",\"items\":[{\"id\":\"cap_01j0000000000000000000000a\",\"kind\":\"image\",\"title\":\"示例图片\",\"folders\":[\"fld_inbox\"],\"tags\":[\"示例\"],\"status\":\"filed\",\"deleted\":false,\"added_at_ms\":1700000000000,\"updated_at_ms\":1700000001000,\"bytes\":1024,\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"content_sha256\":null,\"preview\":{\"sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"bytes\":256,\"w\":320,\"h\":240,\"format\":\"webp\"}},{\"id\":\"cap_01j0000000000000000000000b\",\"kind\":\"article\",\"title\":\"示例剪藏\",\"folders\":[],\"tags\":[],\"status\":\"inbox\",\"deleted\":false,\"added_at_ms\":1700000002000,\"updated_at_ms\":1700000002000,\"bytes\":0,\"sha256\":null,\"content_sha256\":null,\"preview\":null}]}",
+    "shard_canonical_bytes": 751,
+    "shard_sha256": "620ba978ac4c77029f1299078adc28b5baada81c719503383e63bf43dc5bd8c5",
+    "shard_object_key": "o/620ba978ac4c77029f1299078adc28b5baada81c719503383e63bf43dc5bd8c5",
+    "manifest_value": {
+      "v": 1,
+      "library_id": "lib_alice",
+      "item_count": 2,
+      "generated_at_ms": 1700000003000,
+      "shards": [
+        {
+          "sha256": "620ba978ac4c77029f1299078adc28b5baada81c719503383e63bf43dc5bd8c5",
+          "bytes": 751
+        }
+      ]
+    },
+    "manifest_canonical_json": "{\"v\":1,\"library_id\":\"lib_alice\",\"item_count\":2,\"generated_at_ms\":1700000003000,\"shards\":[{\"sha256\":\"620ba978ac4c77029f1299078adc28b5baada81c719503383e63bf43dc5bd8c5\",\"bytes\":751}]}",
+    "manifest_canonical_sha256": "cf1e6d0a1df9e4237b65bda170ce8a7e378664ae3f7218bc9392027da3f17b99",
+    "manifest_etag": "cf1e6d0a1df9e4237b65bda170ce8a7e378664ae3f7218bc9392027da3f17b99",
+    "manifest_path": "catalog/manifest.json",
+    "preview_rules": {
+      "formats": [
+        "webp",
+        "png",
+        "jpeg"
+      ],
+      "transparent_formats": [
+        "webp",
+        "png"
+      ],
+      "long_edge_min": 256,
+      "long_edge_max": 512,
+      "no_upscale": true
+    }
+  }
+}

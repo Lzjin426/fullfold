@@ -615,6 +615,9 @@ impl AppView {
         if let Some((target, draft)) = reopen {
             self.open_draft_editor(target, draft, window, cx);
         }
+        if !failed {
+            cloud_note_local_change!(self, cx);
+        }
         if matched_front {
             self.finish_video_note_overlay_op(request_id, result_error);
         }

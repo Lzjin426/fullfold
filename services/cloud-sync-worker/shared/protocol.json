@@ -1,0 +1,249 @@
+{
+  "protocol": "fullfold-sync/1",
+  "service": "fullfold-cloud-sync",
+  "protocol_version": 1,
+  "object_version": 1,
+  "commit_format": 1,
+  "commit_app": "fullfold/0.1.10",
+  "limits": {
+    "chunk_threshold_bytes": 33554432,
+    "chunk_size_bytes": 8388608,
+    "max_file_bytes": 1073741824,
+    "max_upload_batch_bytes": 33554432,
+    "max_upload_objects": 64,
+    "max_object_bytes": 33554432
+  },
+  "object_keys": {
+    "sha256_pattern": "^[0-9a-f]{64}$",
+    "path_format": "{prefix}/{sha256}",
+    "prefixes": {
+      "blob": "o",
+      "chunk": "c",
+      "file_index": "i",
+      "tree": "t",
+      "commit": "m"
+    },
+    "file_index_key_sha": "whole_file_sha256"
+  },
+  "canonical_json": {
+    "encoding": "utf-8",
+    "compact": true,
+    "whitespace": "none",
+    "key_order": "struct_field_order",
+    "unknown_fields": "reject",
+    "numbers": "safe_integers",
+    "notes": "与 Rust serde_json::to_vec 紧凑输出逐字节一致；禁止 HashMap 顺序进入规范字节。"
+  },
+  "envelopes": {
+    "blob": {
+      "kind": "o",
+      "max_bytes": 33554432,
+      "hash_rule": "sha256(bytes) == key sha256"
+    },
+    "chunk": {
+      "kind": "c",
+      "min_bytes": 1,
+      "max_bytes": 8388608,
+      "hash_rule": "sha256(bytes) == key sha256"
+    },
+    "file_index": {
+      "kind": "i",
+      "version": 1,
+      "kind_value": "chunked",
+      "fields": ["v", "kind", "sha256", "size", "chunk_size", "chunks"],
+      "chunk_fields": ["sha", "size"],
+      "chunk_size_bytes": 8388608,
+      "size_min_exclusive": 33554432,
+      "size_max": 1073741824,
+      "key_sha_field": "sha256",
+      "chunks": "non-empty; non-final chunks exactly 8388608; final 1..8388608; sum == size",
+      "canonical_json": true
+    },
+    "tree": {
+      "kind": "t",
+      "version": 1,
+      "fields": ["v", "entries"],
+      "entry_fields": ["path", "sha", "size", "chunked"],
+      "entries_order": "path ascending by UTF-8 bytes, strict (duplicates rejected)",
+      "chunked_rule": "chunked == (size > 33554432)",
+      "entry_size_max": 1073741824,
+      "path_rule": "relative POSIX path: non-empty, no leading/trailing slash, no backslash, no NUL, no Windows drive prefix, no empty/./.. segment",
+      "hash_rule": "sha256(canonical_bytes) == key sha256",
+      "canonical_json": true
+    },
+    "commit": {
+      "kind": "m",
+      "version": 1,
+      "format": 1,
+      "enc": "none",
+      "fields": ["v", "seq", "tree", "parents", "device", "device_name", "time_ms", "message", "enc", "app", "format"],
+      "seq_min": 1,
+      "device_non_empty": true,
+      "app_non_empty": true,
+      "tree_sha256": true,
+      "parents": "array of sha256 strings (root commit: [])",
+      "hash_rule": "sha256(canonical_bytes) == key sha256",
+      "canonical_json": true
+    }
+  },
+  "head": {
+    "fields": ["v", "seq", "commit", "head_id", "updated_ms", "device"],
+    "version": 1,
+    "seq_min": 1,
+    "head_id_non_empty": true,
+    "device_non_empty": true,
+    "commit_sha256": true,
+    "canonical_json": true
+  },
+  "head_cas": {
+    "create": {"expected_etag": null, "seq": 1},
+    "update": {"expected_etag": "current head_id", "seq": "current seq + 1"},
+    "commit_seq_must_equal_head_seq": true,
+    "commit_object_must_exist_and_validate": true,
+    "tree_object_must_exist_and_validate": true,
+    "commit_tree_must_equal_tree_sha": true,
+    "existing_head_requires_commit_parent": "commit.parents includes current head.commit",
+    "errors": {
+      "cas_mismatch": "409 conflict with top-level current Head or null",
+      "invalid_head": "422 invalid_head",
+      "invalid_parent": "409 invalid_parent"
+    }
+  },
+  "catalog": {
+    "status": "derived_cache_not_source_of_truth",
+    "version": 1,
+    "manifest_path": "catalog/manifest.json",
+    "manifest_fields": ["v", "library_id", "item_count", "generated_at_ms", "shards"],
+    "shard_entry_fields": ["sha256", "bytes"],
+    "max_shards": 4096,
+    "shard_max_bytes": 33554432,
+    "etag_rule": "sha256_hex(canonical_manifest_bytes)",
+    "shard_object_prefix": "o",
+    "shard_version": 1,
+    "shard_fields": ["v", "library_id", "items"],
+    "shard_item_fields": ["id", "kind", "title", "folders", "tags", "status", "deleted", "added_at_ms", "updated_at_ms", "bytes", "sha256", "content_sha256", "preview"],
+    "item_kinds": ["image", "article", "video"],
+    "item_statuses": ["inbox", "filed", "archived"],
+    "preview_fields": ["sha256", "bytes", "w", "h", "format"],
+    "preview_formats": ["webp", "png", "jpeg"],
+    "preview_transparent_formats": ["webp", "png"],
+    "preview_long_edge_min": 256,
+    "preview_long_edge_max": 512,
+    "preview_no_upscale": true,
+    "unknown_fields": "reject",
+    "version_policy": "v==1 strict; unknown v => skip catalog and fall back to head->commit->tree",
+    "cas": {
+      "create": {"expected_etag": null},
+      "update": {"expected_etag": "current etag"},
+      "conflict_status": 409,
+      "conflict_body": "error + current + etag"
+    },
+    "fallback": "any missing/corrupt/unknown-version catalog or old server => head->commit->tree; never blocks main sync"
+  },
+  "pairing": {
+    "connection_key_prefix": "qk_",
+    "connection_key_bytes": 32,
+    "connection_key_derivation": "HKDF-SHA256(SETUP_TOKEN, salt='fullfold-sync/qk-derive/v1', info=account_id, 32 bytes)",
+    "connection_key_storage": "sha256_hex_only",
+    "pairing_code_prefix": "qp_",
+    "pairing_code_random_bytes": 24,
+    "pairing_code_storage": "sha256_hex_only",
+    "pairing_code_ttl_ms": 600000,
+    "max_active_codes_per_account": 8,
+    "single_use": true
+  },
+  "mobile": {
+    "token_prefix": "qm_",
+    "token_bytes": 32,
+    "token_format": "^qm_[A-Za-z0-9_-]{43}$",
+    "token_storage": "sha256_hex_only",
+    "token_id_prefix": "mt_",
+    "token_id_bytes": 16,
+    "token_id_format": "^mt_[A-Za-z0-9_-]{22}$",
+    "scope": "read",
+    "library_bound": true,
+    "max_active_tokens_per_account": 32,
+    "pairing": {
+      "endpoint": "POST /v1/mobile/pair",
+      "consumes": "one-time qp_ code from POST /v1/pairing-codes (same TTL and pool as desktop /v1/pair)",
+      "single_use": true
+    },
+    "readonly_allowlist": [
+      {"method": "GET", "path": "/v1/health"},
+      {"method": "GET", "path": "/v1/catalog"},
+      {"method": "GET", "path": "/v1/head"},
+      {"method": "GET", "path": "/v1/library"},
+      {"method": "HEAD", "path": "/v1/objects/{kind}/{sha256}"},
+      {"method": "GET", "path": "/v1/objects/{kind}/{sha256}"}
+    ],
+    "deny_default": "403 forbidden_readonly for every non-allowlisted route/method",
+    "auth_errors": {
+      "unauthorized": "401 unknown/malformed/missing credential",
+      "token_revoked": "401 known qm_ token revoked (any request)"
+    }
+  },
+  "quota": {
+    "default_do_bytes": 4294967296,
+    "default_r2_bytes": 9663676416,
+    "env_do": "QUOTA_DO_BYTES",
+    "env_r2": "QUOTA_R2_BYTES",
+    "accounting": "sum of distinct stored object bytes per object key",
+    "idempotent_reupload": "no additional accounting",
+    "delete_releases": true,
+    "exceeded_status": 507
+  },
+  "storage": {
+    "modes": ["r2", "do"],
+    "r2_key_format": "accounts/{account_id}/objects/{prefix}/{sha256}",
+    "do_key_format": "{prefix}/{sha256}",
+    "do_segment_bytes": 524288,
+    "selection": "R2_BUCKET binding present => r2, otherwise Blobs DO"
+  },
+  "errors": {
+    "invalid_request": {"status": 400, "message": "invalid request"},
+    "invalid_object_key": {"status": 400, "message": "invalid object key"},
+    "unauthorized": {"status": 401, "message": "unauthorized"},
+    "token_revoked": {"status": 401, "message": "token revoked"},
+    "pair_invalid": {"status": 401, "message": "pair invalid"},
+    "pair_expired": {"status": 401, "message": "pair expired"},
+    "pair_used": {"status": 401, "message": "pair used"},
+    "forbidden": {"status": 403, "message": "forbidden"},
+    "forbidden_readonly": {"status": 403, "message": "forbidden readonly"},
+    "not_found": {"status": 404, "message": "not found"},
+    "no_head": {"status": 404, "message": "no head"},
+    "no_catalog": {"status": 404, "message": "no catalog"},
+    "token_not_found": {"status": 404, "message": "token not found"},
+    "method_not_allowed": {"status": 405, "message": "method not allowed"},
+    "already_initialized": {"status": 409, "message": "already initialized"},
+    "conflict": {"status": 409, "message": "conflict"},
+    "invalid_parent": {"status": 409, "message": "invalid parent"},
+    "too_large": {"status": 413, "message": "too large"},
+    "invalid_head": {"status": 422, "message": "invalid head"},
+    "invalid_catalog": {"status": 422, "message": "invalid catalog"},
+    "invalid_object": {"status": 422, "message": "invalid object"},
+    "too_many_pairing_codes": {"status": 429, "message": "too many pairing codes"},
+    "too_many_mobile_tokens": {"status": 429, "message": "too many mobile tokens"},
+    "storage_error": {"status": 500, "message": "storage error"},
+    "setup_disabled": {"status": 503, "message": "setup disabled"},
+    "pair_unavailable": {"status": 503, "message": "pair unavailable"},
+    "quota_exceeded": {"status": 507, "message": "quota exceeded"}
+  },
+  "endpoints": [
+    {"method": "GET", "path": "/v1/health", "auth": "none", "success": {"status": 200, "body": "{\"ok\":true,\"service\":\"fullfold-cloud-sync\",\"protocol\":\"fullfold-sync/1\",\"storage\":\"r2|do\"}"}},
+    {"method": "POST", "path": "/v1/setup", "auth": "X-Setup-Token == SETUP_TOKEN", "success": {"status": 200, "body": "{\"connection_key\":\"qk_...\"}"}, "errors": ["403 forbidden", "409 already_initialized", "503 setup_disabled"]},
+    {"method": "POST", "path": "/v1/pairing-codes", "auth": "Bearer qk_", "success": {"status": 201, "body": "{\"code\":\"qp_...\",\"expires_at_ms\":<ms>}"}, "errors": ["401 unauthorized", "429 too_many_pairing_codes"]},
+    {"method": "POST", "path": "/v1/pair", "auth": "none", "request": "{\"code\":\"qp_...\"}", "success": {"status": 200, "body": "{\"connection_key\":\"qk_...\"}"}, "errors": ["401 pair_expired", "401 pair_invalid", "503 pair_unavailable"]},
+    {"method": "GET", "path": "/v1/head", "auth": "Bearer qk_", "success": {"status": 200, "body": "{\"head\":<Head>,\"etag\":\"<head_id>\"}"}, "errors": ["401 unauthorized", "404 no_head"]},
+    {"method": "PUT", "path": "/v1/head", "auth": "Bearer qk_", "request": "{\"head\":<Head>,\"expected_etag\":<string|null>} or If-Match", "success": {"status": 200, "body": "{\"etag\":\"<head_id>\"}"}, "errors": ["401 unauthorized", "409 conflict (+current)", "409 invalid_parent", "422 invalid_head"]},
+    {"method": "HEAD", "path": "/v1/objects/{kind}/{sha256}", "auth": "Bearer qk_", "success": {"status": 200, "headers": "Content-Length, ETag"}, "errors": ["400 invalid_object_key", "401 unauthorized", "404"]},
+    {"method": "GET", "path": "/v1/objects/{kind}/{sha256}", "auth": "Bearer qk_", "success": {"status": 200, "headers": "Content-Type: application/octet-stream"}, "errors": ["401 unauthorized", "404 not_found"]},
+    {"method": "PUT", "path": "/v1/objects/{kind}/{sha256}", "auth": "Bearer qk_", "success": {"status": "201 first write / 200 idempotent", "body": "{\"ok\":true,\"etag\":\"<sha256>\"}"}, "errors": ["400 invalid_object_key", "401 unauthorized", "413 too_large", "422 invalid_object", "507 quota_exceeded"]},
+    {"method": "DELETE", "path": "/v1/objects/{kind}/{sha256}", "auth": "Bearer qk_", "success": {"status": 200, "body": "{\"ok\":true}"}, "errors": ["400 invalid_object_key", "401 unauthorized"]},
+    {"method": "GET", "path": "/v1/library", "auth": "Bearer qk_ or Bearer qm_", "success": {"status": 200, "body": "{\"library_id\":\"<lib>\"}"}, "errors": ["401 unauthorized", "401 token_revoked", "405 method_not_allowed"]},
+    {"method": "GET", "path": "/v1/catalog", "auth": "Bearer qk_ or Bearer qm_", "success": {"status": 200, "body": "{\"manifest\":<CatalogManifest>,\"etag\":\"<etag>\"}"}, "errors": ["401 unauthorized", "401 token_revoked", "404 no_catalog"]},
+    {"method": "PUT", "path": "/v1/catalog", "auth": "Bearer qk_", "request": "{\"manifest\":<CatalogManifest>,\"expected_etag\":<string|null>} or If-Match", "success": {"status": 200, "body": "{\"etag\":\"<etag>\"}"}, "errors": ["401 unauthorized", "403 forbidden_readonly", "409 conflict (+current, etag)", "422 invalid_catalog"]},
+    {"method": "POST", "path": "/v1/mobile/pair", "auth": "none", "request": "{\"code\":\"qp_...\",\"label\"?:string}", "success": {"status": 201, "body": "{\"token\":\"qm_...\",\"token_id\":\"mt_...\",\"scope\":\"read\",\"library_id\":\"<lib>\",\"created_at_ms\":<ms>}"}, "errors": ["400 invalid_request", "401 pair_expired", "401 pair_invalid", "401 pair_used", "429 too_many_mobile_tokens"]},
+    {"method": "GET", "path": "/v1/mobile/tokens", "auth": "Bearer qk_", "success": {"status": 200, "body": "{\"tokens\":[{\"token_id\":\"mt_...\",\"scope\":\"read\",\"label\":null,\"created_at_ms\":<ms>,\"last_used_at_ms\":<ms|null>,\"revoked\":false,\"revoked_at_ms\":<ms|null>}]}"}, "errors": ["401 unauthorized", "403 forbidden_readonly"]},
+    {"method": "DELETE", "path": "/v1/mobile/tokens/{id}", "auth": "Bearer qk_", "success": {"status": 200, "body": "{\"ok\":true,\"token_id\":\"mt_...\",\"revoked\":true,\"revoked_at_ms\":<ms>}"}, "errors": ["400 invalid_request", "401 unauthorized", "403 forbidden_readonly", "404 token_not_found"]}
+  ]
+}

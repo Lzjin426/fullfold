@@ -168,12 +168,12 @@ impl AppView {
             scale: if scale > 0.0 { scale } else { 1.0 },
             clip_rects,
         };
-        let canvas = self.palette.canvas.to_rgb();
-        self.snapshot_webview.set_backdrop_color((
-            (canvas.r * 255.0).round() as u8,
-            (canvas.g * 255.0).round() as u8,
-            (canvas.b * 255.0).round() as u8,
-        ));
+        // 预览层独立视频永远走视频页：恒定暗色舞台底防白块，不随主题画布闪白。
+        self.snapshot_webview
+            .set_backdrop_color(crate::snapshot_webview::webview_backdrop_rgb(
+                frame.video.is_some(),
+                self.palette.canvas,
+            ));
         self.snapshot_webview
             .set_video_options(self.video_player_options());
         let actions = self.snapshot_webview.sync(&frame);

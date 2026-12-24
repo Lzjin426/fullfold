@@ -270,6 +270,7 @@ impl AppView {
                 self.collection.layout_sig = (255, 0, 0, 0, false);
                 self.refresh_stats();
                 self.request_query(false);
+                cloud_note_local_change!(self, cx);
                 cx.notify();
             }
             Err(message) => {
@@ -406,6 +407,7 @@ impl AppView {
                 self.show_notice(msg);
                 self.refresh_stats();
                 self.request_query(false);
+                cloud_note_local_change!(self, cx);
                 cx.notify();
             }
             Err(err) => {
@@ -476,6 +478,7 @@ impl AppView {
             Ok(notice) => {
                 if !notice.duplicate {
                     crate::telemetry::increment("clip_save");
+                    cloud_note_local_change!(self, cx);
                 }
                 let auto_download =
                     notice.auto_download || self.settings.video_auto_download_on_clip;

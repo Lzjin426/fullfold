@@ -106,6 +106,40 @@ impl AppView {
         (pane_w - pad_l - pad_r).max(0.0)
     }
 
+    /// 云同步冲突解决 / 撤销 / 恢复版本重载正文后，按原块锚恢复阅读位置。
+    pub(crate) fn consume_reader_scroll_restore(&mut self, cx: &mut Context<Self>) {
+        let Some(((item_ix, offset), display, tv)) = self.clip_reader.as_ref().and_then(|clip| {
+            let pending = clip.pending_scroll_restore?;
+            let display = clip.display_markdown.clone()?;
+            let tv = clip.tv_state.clone()?;
+            Some((pending, display, tv))
+        }) else {
+            return;
+        };
+        if tv.read(cx).rendered_text().source() != display {
+            return;
+        }
+        let count = tv.read(cx).list_state().item_count();
+        if count == 0 {
+            return;
+        }
+        let ix = item_ix.min(count - 1);
+        let offset = if offset.is_finite() {
+            offset.clamp(0.0, 100_000.0)
+        } else {
+            0.0
+        };
+        let list = tv.read(cx).list_state().clone();
+        list.scroll_to(gpui_kit::ListOffset {
+            item_ix: ix,
+            offset_in_item: px(offset),
+        });
+        list.remeasure_items(0..count);
+        if let Some(clip) = &mut self.clip_reader {
+            clip.pending_scroll_restore = None;
+        }
+    }
+
     /// 当前文章的正文 Markdown 扩展：公式排版 + 图片版位 + 提示块/折叠/嵌入占位 +
     /// 行内 HTML 标签载体。返回扩展与固化的内容列宽（没有可预留图片时第二项为 `None`）。
     pub(super) fn reader_markdown_extensions(

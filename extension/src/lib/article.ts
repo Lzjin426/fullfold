@@ -186,7 +186,17 @@ export interface ExtractedArticle {
   template?: ClipTemplate;
 }
 
-export type ArticleExtraction = { ok: true; article: ExtractedArticle } | { ok: false; error: string };
+/** 整页提取失败归类：与 tabExtract.ts 的错误文案一一对应。 */
+export type ExtractFailureKind =
+  | 'restricted-page'
+  | 'injection-rejected'
+  | 'context-lost'
+  | 'empty-result'
+  | 'unknown-error';
+
+export type ArticleExtraction =
+  | { ok: true; article: ExtractedArticle }
+  | { ok: false; error: string; failureKind?: ExtractFailureKind };
 
 const LAZY_SRC_ATTRS = LAZY_IMAGE_ATTRS;
 const FLEX_OR_GRID_RE = /^(?:inline-)?(?:flex|grid)$/i;

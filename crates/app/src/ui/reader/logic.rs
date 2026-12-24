@@ -22,6 +22,7 @@ pub(crate) fn is_reader_top_tip_key(key: &str) -> bool {
             | "rp:archive"
             | "rp:more"
             | "rp:inspector"
+            | "rp:history"
     )
 }
 

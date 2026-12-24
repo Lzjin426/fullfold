@@ -47,9 +47,27 @@ impl Default for AgentUiState {
     }
 }
 
+/// 云同步表单输入框集合（随设置页云同步场景重建；字段值仅内存，不落盘）。
+#[cfg(not(target_family = "wasm"))]
+pub(crate) struct CloudSyncInputSet {
+    /// 所属表单场景。
+    pub(crate) scene: crate::state::cloud_sync::CloudSyncScene,
+    /// 与字段顺序一一对应的输入框实体。
+    pub(crate) fields: Vec<Entity<InputState>>,
+    /// 字段变更观察订阅（随输入框集合一起释放）。
+    #[allow(dead_code)]
+    pub(crate) subs: Vec<Subscription>,
+}
+
 pub(crate) struct WindowControlsState {
     /// 设置 › Agent 技能页状态。
     pub(crate) agent: AgentUiState,
+    /// 设置 › 云同步页界面子状态（纯内存表单/场景/弹层）。
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) cloud_sync_ui: crate::state::cloud_sync::CloudSyncUiState,
+    /// 设置 › 云同步页当前表单的输入框实体。
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) cloud_sync_inputs: Option<CloudSyncInputSet>,
     /// 统一「设置」弹窗当前页签；`None` 表示关闭。
     pub(crate) settings_tab: Option<ui::settings_modal::SettingsTab>,
     /// 设置 → 通用：界面语言下拉面板是否展开。

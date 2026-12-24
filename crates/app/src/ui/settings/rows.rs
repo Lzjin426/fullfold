@@ -376,6 +376,20 @@ pub(crate) fn input_shell(s: &SettingsStyle, width: ControlWidth) -> Div {
     )
 }
 
+/// 整行字段输入外壳（云同步等分组卡片表单）：无底无边、13px 字号，与行标签同一基线。
+/// 内部 `Input` 仍需 `.appearance(false)`，聚焦光标与选中态由输入组件本身承载。
+pub(crate) fn inline_field_shell(_s: &SettingsStyle) -> Div {
+    h_flex()
+        .flex_1()
+        .min_w(px(0.))
+        .h(px(32.))
+        .px(px(8.))
+        .gap(px(6.))
+        .rounded(px(CONTROL_RADIUS))
+        .items_center()
+        .text_size(px(13.))
+}
+
 /// 贴字下拉触发器（28px 高 / `CONTROL_RADIUS` 圆角 / 12.5px 字号，文字与箭头间隔 6px，无多余中间留白）。
 pub(crate) fn select_trigger(
     s: &SettingsStyle,

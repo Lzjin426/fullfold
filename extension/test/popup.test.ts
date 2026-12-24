@@ -1563,8 +1563,8 @@ describe('弹窗：插件最低兼容版本提示', () => {
       { timeout: 4000 },
     );
     const text = document.getElementById('banner-slot')?.textContent ?? '';
-    expect(text).toContain('请从浏览器扩展商店更新');
-    expect(text).toContain('下载离线包');
+    expect(text).toContain('下载最新离线包');
+    expect(text).not.toContain('商店');
     const close = document.querySelector('#banner-slot .alert-close') as HTMLButtonElement | null;
     expect(close).not.toBeNull();
     close!.click();

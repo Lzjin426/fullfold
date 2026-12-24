@@ -211,6 +211,13 @@ impl AppView {
             cx.stop_propagation();
             return;
         }
+        // 0. 30 天版本历史共享弹窗：根捕获层已拦截；这里兜底保证按键不穿透背景。
+        #[cfg(not(target_family = "wasm"))]
+        if self.cloud_sync.history_open {
+            self.handle_cloud_history_key(ev, window, cx);
+            cx.stop_propagation();
+            return;
+        }
         // 0. 设置弹窗（含快捷键动作切换关闭）；录制态由根捕获层处理，这里兜底。
         if self.window_controls.settings_tab.is_some() {
             if self.storage.video_manager.open {
@@ -219,6 +226,10 @@ impl AppView {
             }
             if self.storage.confirm.is_some() {
                 self.handle_storage_confirm_key(ev, window, cx);
+                return;
+            }
+            #[cfg(not(target_family = "wasm"))]
+            if self.handle_cloud_sync_modal_key(ev, window, cx) {
                 return;
             }
             if self.window_controls.shortcut_recording.is_some()

@@ -4,7 +4,7 @@
 
 ## Rust 依赖
 
-共 954 个 crate（`cargo metadata --locked`，包含构建期依赖）。
+共 955 个 crate（`cargo metadata --locked`，包含构建期依赖）。
 
 | 组件 | 版本 | 许可证 | 来源 |
 |---|---|---|---|
@@ -312,6 +312,7 @@
 | `hermit-abi` | 0.5.3 | MIT OR Apache-2.0 | https://github.com/hermit-os/hermit-rs |
 | `hex` | 0.4.3 | MIT OR Apache-2.0 | https://github.com/KokaKiwi/rust-hex |
 | `hkdf` | 0.13.0 | MIT OR Apache-2.0 | https://github.com/RustCrypto/KDFs/ |
+| `hmac` | 0.12.1 | MIT OR Apache-2.0 | https://github.com/RustCrypto/MACs |
 | `hmac` | 0.13.0 | MIT OR Apache-2.0 | https://github.com/RustCrypto/MACs |
 | `html5ever` | 0.27.0 | MIT OR Apache-2.0 | https://github.com/servo/html5ever |
 | `html5ever` | 0.29.1 | MIT OR Apache-2.0 | https://github.com/servo/html5ever |

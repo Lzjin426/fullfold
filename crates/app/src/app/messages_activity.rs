@@ -7,7 +7,7 @@ impl AppView {
         match msg {
             Msg::QuietDone(result) => match result {
                 Ok(path) => {
-                    crate::telemetry::increment("export_quiet");
+                    crate::telemetry::increment("export_quiet"); cloud_note_local_change!(self, cx);
                     self.show_notice(crate::i18n::tf("已导出 {}", &[("0", format!("{}", path.display()))]));
                 }
                 Err(e) => self.notify_important(
@@ -181,7 +181,7 @@ impl AppView {
                 cx.notify();
                 // 导出成功后刷新当前阅读器条目；单向导出模式下 Share 菜单始终只显示「导出到 Quiet」。
                 if ok {
-                    crate::telemetry::increment("export_quiet");
+                    crate::telemetry::increment("export_quiet"); cloud_note_local_change!(self, cx);
                     if let Some(id) = self.clip_reader.as_ref().map(|clip| clip.id.clone()) {
                         self.bg.send(Job::Item {
                             id,
@@ -205,7 +205,7 @@ impl AppView {
                 cx.notify();
             }
             Msg::QuietDocLinked { id, result } => {
-                self.handle_quiet_doc_linked(id, result);
+                self.handle_quiet_doc_linked(id, result, cx);
                 self.notify_reader_text_view(cx);
                 cx.notify();
             }
@@ -246,6 +246,7 @@ impl AppView {
                 self.refresh_stats();
                 self.request_query(false);
                 self.refresh_clip_images_if_active(cx);
+                if accepted > 0 { cloud_note_local_change!(self, cx); }
                 self.auto_download_captured_videos(videos, cx);
             }
             Msg::RecapturePrompt {
@@ -495,6 +496,7 @@ impl AppView {
                         self.defer_query_after_exit();
                     }
                     self.refresh_clip_images_if_active(cx);
+                    cloud_note_local_change!(self, cx);
                 }
                 Err(e) => self.notify_important(
                     "patch-failed",
@@ -525,6 +527,7 @@ impl AppView {
             Msg::OpDone { what, result } => match result {
                 Ok(()) => {
                     self.refresh_stats();
+                    cloud_note_local_change!(self, cx);
                     self.refresh_clip_images_after_op(what, cx);
                     match what {
                         "trash" => {
@@ -628,6 +631,7 @@ impl AppView {
                     .unwrap_or(false);
                 self.interaction.import = None;
                 self.notices.remove_card("import-progress");
+                if result.as_ref().is_ok_and(|report| report.imported > 0) { cloud_note_local_change!(self, cx); }
                 match result {
                     Ok(report) if cancelled => {
                         if report.imported > 0 {
@@ -784,6 +788,7 @@ impl AppView {
                     &format!("palette-backfill done updated={updated} elapsed={ms}ms"),
                 );
                 // 后台重算替换了旧版主色元数据：颜色筛选激活时重查一次，结果立即对齐新算法。
+                if updated > 0 { cloud_note_local_change!(self, cx); }
                 if updated > 0 && !self.navigation.conds.colors.is_empty() {
                     self.request_query(false);
                 }

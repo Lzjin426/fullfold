@@ -94,6 +94,7 @@ impl AppView {
                 clip.pending_image_focus = None;
                 clip.pending_highlight = highlight.clone();
                 clip.focused_image_dest = None;
+                clip.pending_scroll_restore = None;
                 clip.template_state = TemplateViewState::default();
                 clip.active_hl_color = self.settings.reader_hl_color.clone();
                 clip.active_hl_style =
@@ -111,6 +112,8 @@ impl AppView {
                 self.clip_reader = Some(clip);
             }
         }
+        #[cfg(not(target_family = "wasm"))]
+        self.reset_reader_cloud_conflict_ui(&id, cx);
         if let Some(query) = find {
             if let Some(clip) = &mut self.clip_reader {
                 clip.pending_find = Some(query);

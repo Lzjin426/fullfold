@@ -676,6 +676,23 @@ impl SnapshotHost {
     }
 }
 
+/// 原生 WebView 加载期/空文档底色：播放内嵌视频页时用恒定暗色舞台底（防白块），
+/// 其余页面跟随应用画布（暗色主题不闪白）。返回 RGB 字节，供 `set_backdrop_color`。
+#[doc(hidden)]
+pub fn webview_backdrop_rgb(video_page: bool, canvas: gpui_kit::Hsla) -> (u8, u8, u8) {
+    let color = if video_page {
+        crate::palette::inline_video_stage()
+    } else {
+        canvas
+    };
+    let rgb = color.to_rgb();
+    (
+        (rgb.r * 255.0).round().clamp(0.0, 255.0) as u8,
+        (rgb.g * 255.0).round().clamp(0.0, 255.0) as u8,
+        (rgb.b * 255.0).round().clamp(0.0, 255.0) as u8,
+    )
+}
+
 /// 供 `AppView` 创建任务使用：把 `CreateJob` 变成真实实例。
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 pub(crate) fn create(

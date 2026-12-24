@@ -116,6 +116,18 @@ pub(crate) struct RectSlots {
     pub search_popup: RectSlot,
     pub search_filter_btn: RectSlot,
     pub search_source_trigger: RectSlot,
+
+    /// 云同步：设置页内容区与阅读器冲突卡/撤销条/版本历史弹窗关键控件。
+    pub cloud_page: RectSlot,
+    pub conflict_card: RectSlot,
+    pub conflict_toggle_diff: RectSlot,
+    pub conflict_choose_local: RectSlot,
+    pub conflict_choose_theirs: RectSlot,
+    pub conflict_choose_both: RectSlot,
+    pub conflict_undo: RectSlot,
+    pub history_modal: RectSlot,
+    pub history_restore_btn: RectSlot,
+    pub history_close_btn: RectSlot,
 }
 
 /// 不可见矩形探针：铺满父元素，在 prepaint 时把逻辑像素 bounds 写入共享槽。

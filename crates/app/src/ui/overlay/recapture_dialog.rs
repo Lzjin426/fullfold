@@ -148,6 +148,7 @@ impl AppView {
                 {
                     self.bg.send(Job::ArticleFull(item_id));
                 }
+                cloud_note_local_change!(self, cx);
             }
             Err(err) => self.show_notice(format!("重新抓取未能应用：{err}")),
         }

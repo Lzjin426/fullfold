@@ -70,6 +70,29 @@ mod video_bridge_ops;
 mod recapture_ops;
 #[cfg(not(target_family = "wasm"))]
 mod migration_ops;
+#[cfg(not(target_family = "wasm"))]
+#[doc(hidden)]
+pub mod cloud_sync;
+#[cfg(not(target_family = "wasm"))]
+#[doc(hidden)]
+pub mod cloud_sync_deploy;
+#[cfg(not(target_family = "wasm"))]
+mod cloud_sync_deploy_checkpoint;
+#[cfg(not(target_family = "wasm"))]
+mod cloud_sync_deploy_finish;
+#[cfg(not(target_family = "wasm"))]
+mod cloud_sync_deploy_state;
+#[cfg(not(target_family = "wasm"))]
+#[doc(hidden)]
+pub mod cloud_sync_msgs;
+#[cfg(not(target_family = "wasm"))]
+mod cloud_sync_more;
+#[cfg(not(target_family = "wasm"))]
+mod cloud_sync_ops;
+#[cfg(not(target_family = "wasm"))]
+mod cloud_sync_runtime;
+#[cfg(not(target_family = "wasm"))]
+mod cloud_sync_selfhost;
 
 /// 需要竖裁时返回 (top, height)；横向封面返回 None。
 #[cfg(not(target_family = "wasm"))]
@@ -151,6 +174,8 @@ struct Worker {
     tag_cleanups: external_tag_ops::TagCleanupTracker,
     #[cfg(not(target_family = "wasm"))]
     eagle: eagle_ops::EagleCache,
+    #[cfg(not(target_family = "wasm"))]
+    cloud_runtime: cloud_sync_ops::CloudRuntime,
 }
 
 impl Worker {
@@ -342,6 +367,8 @@ impl Worker {
             job @ (Job::BodyBackfill | Job::PaletteBackfill) => self.run_video_ops(job),
             #[cfg(not(target_family = "wasm"))]
             job @ Job::Rescan => self.run_video_ops(job),
+            #[cfg(not(target_family = "wasm"))]
+            job @ Job::CloudSync(_) => self.run_cloud_sync(job),
             #[cfg(target_family = "wasm")]
             _ => {
                 let _ = self
@@ -459,6 +486,7 @@ impl Bg {
                     apple: apple_pool,
                     tag_cleanups: external_tag_ops::TagCleanupTracker::default(),
                     eagle: eagle_ops::EagleCache::default(),
+                    cloud_runtime: cloud_sync_ops::CloudRuntime::new(),
                 };
                 while let Ok(job) = job_rx.recv() {
                     if apple_worker::should_offload(&job) {

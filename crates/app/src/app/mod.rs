@@ -8,6 +8,12 @@ mod apple_photos;
 mod apple_recheck_hint;
 mod apple_zoom;
 mod clip_images;
+#[cfg(not(target_family = "wasm"))]
+mod cloud_sync;
+#[cfg(not(target_family = "wasm"))]
+mod cloud_sync_deploy;
+#[cfg(not(target_family = "wasm"))]
+mod cloud_sync_m3c;
 pub(crate) mod clipboard_prompt;
 mod cold_cache;
 mod context_menu_flow;
@@ -83,6 +89,27 @@ mod window_render;
 mod window_state;
 
 pub(crate) use apple_photos::{CLOUD_OFFLINE_MESSAGE, PreviewImageNotice};
+
+/// 全应用统一的界面字体族（macOS 系统字体 / Windows Segoe UI Variable / wasm Inter）。
+pub(crate) fn platform_font_family() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        ".AppleSystemUIFont"
+    }
+    #[cfg(target_os = "windows")]
+    {
+        "Segoe UI Variable"
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        // 随演示包分发的 Inter；CJK 由浏览器 Canvas 文本回退绘制。
+        "Inter"
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_family = "wasm")))]
+    {
+        "sans-serif"
+    }
+}
 #[cfg(test)]
 pub(crate) use standalone_video::standalone_video_page;
 #[cfg(test)]

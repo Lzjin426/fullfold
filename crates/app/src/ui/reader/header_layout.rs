@@ -58,6 +58,10 @@ pub(crate) struct ReaderHeaderPlan {
     pub view_toggle: ViewToggleMode,
     /// 分段控件整体宽度（Hidden 时为 0）。
     pub view_toggle_w: f32,
+    /// 是否渲染「30 天版本历史」文字按钮。
+    pub show_history: bool,
+    /// 「30 天版本历史」按钮槽宽（`show_history=false` 时为 0）。
+    pub history_w: f32,
     pub show_update_badge: bool,
     /// 顶栏全部固定元素 + 内边距 + 间距的总宽度（不含弹性空白，理论值）。
     pub total_w: f32,
@@ -76,7 +80,9 @@ pub(crate) struct HeaderToolRect<'a> {
 impl ReaderHeaderPlan {
     /// 某个顶栏工具的占位宽度（与真实渲染同源）。
     pub(crate) fn slot_width(&self, key: &str) -> f32 {
-        if key == "rp:annotations" && self.annotation_mode == AnnotationToggleMode::Text {
+        if key == "rp:history" {
+            if self.show_history { self.history_w } else { 0.0 }
+        } else if key == "rp:annotations" && self.annotation_mode == AnnotationToggleMode::Text {
             self.annotation_w
         } else if key == "rp:translate" && self.translate_w > 0.0 {
             self.translate_w
@@ -93,8 +99,12 @@ impl ReaderHeaderPlan {
         }
         let mut after_target = false;
         for key in tools {
+            let width = self.slot_width(key);
+            if width <= 0.0 {
+                continue;
+            }
             if after_target {
-                offset += self.slot_width(key) + self.gap;
+                offset += width + self.gap;
             }
             if *key == target {
                 after_target = true;
@@ -119,6 +129,9 @@ impl ReaderHeaderPlan {
         let mut out: Vec<HeaderToolRect<'a>> = Vec::with_capacity(tools.len());
         for key in tools.iter().rev() {
             let w = self.slot_width(key);
+            if w <= 0.0 {
+                continue;
+            }
             right -= w;
             out.push(HeaderToolRect { key: *key, x: right, y, w, h });
             right -= self.gap;
@@ -146,6 +159,8 @@ pub(crate) struct ReaderHeaderInput<'a> {
     pub snapshot_label: &'a str,
     /// 是否渲染「纯净阅读 | 网页快照」分段控件。
     pub show_view_toggle: bool,
+    /// 「30 天版本历史」按钮文案（`None` 表示当前不可用/非文章，不参与布局）。
+    pub history_label: Option<&'a str>,
     /// 侧栏收起 / 专注模式时是否可能渲染更新圆徽。
     pub has_update_badge: bool,
 }
@@ -296,16 +311,29 @@ pub(crate) fn view_toggle_width(
     }
 }
 
+/// 「30 天版本历史」文字按钮槽宽：左右内边距 7×2 + clock 图标 13 + 间距 4 + 文案实测宽。
+pub(crate) fn reader_history_btn_width(label: &str) -> f32 {
+    2.0 * 7.0 + 13.0 + 4.0 + pill_text_width(label, 11.5)
+}
+
 fn candidate_total(
     input: &ReaderHeaderInput<'_>,
     tier: &Tier,
     annotation_w: f32,
     toggle: ViewToggleMode,
     show_badge: bool,
+    show_history: bool,
 ) -> f32 {
     let toggle_shown = input.show_view_toggle && toggle != ViewToggleMode::Hidden;
+    let history_w = input
+        .history_label
+        .filter(|_| show_history)
+        .map(reader_history_btn_width)
+        .unwrap_or(0.0);
     let tool_w = |key: &str| {
-        if key == "rp:annotations" && tier.annotation == AnnotationToggleMode::Text {
+        if key == "rp:history" {
+            history_w
+        } else if key == "rp:annotations" && tier.annotation == AnnotationToggleMode::Text {
             annotation_w
         } else if key == "rp:translate" {
             input
@@ -316,7 +344,12 @@ fn candidate_total(
             tier.btn_w
         }
     };
-    let tools_w: f32 = input.tools.iter().map(|key| tool_w(key)).sum();
+    let tools_w: f32 = input
+        .tools
+        .iter()
+        .filter(|key| **key != "rp:history" || history_w > 0.0)
+        .map(|key| tool_w(key))
+        .sum();
     let toggle_w = if toggle_shown {
         view_toggle_width(toggle, input.clean_label, input.snapshot_label)
     } else {
@@ -324,10 +357,15 @@ fn candidate_total(
     };
     let badge_w = if show_badge { HEADER_UPDATE_BADGE_W } else { 0.0 };
     let widths = tier.btn_w + toggle_w + tools_w + badge_w;
+    let included_tools = input
+        .tools
+        .iter()
+        .filter(|key| **key != "rp:history" || history_w > 0.0)
+        .count();
     let children = 1 // 专注按钮
         + usize::from(toggle_shown)
         + 1 // 中间拖窗弹性区
-        + input.tools.len()
+        + included_tools
         + usize::from(show_badge);
     let gaps = children.saturating_sub(1) as f32 * tier.gap;
     let pad_l = if input.focus_mac {
@@ -379,61 +417,75 @@ pub(crate) fn plan_reader_header(input: &ReaderHeaderInput<'_>) -> ReaderHeaderP
         },
     ];
     let pill_w = annotation_pill_width(input.annotations_label);
+    let history_w = input
+        .history_label
+        .map(reader_history_btn_width)
+        .unwrap_or(0.0);
     let badge_attempts: &[bool] = if input.has_update_badge {
+        &[true, false]
+    } else {
+        &[false]
+    };
+    let history_attempts: &[bool] = if input.history_label.is_some() {
         &[true, false]
     } else {
         &[false]
     };
     let mut chosen: Option<ReaderHeaderPlan> = None;
     let mut fallback: Option<ReaderHeaderPlan> = None;
-    'search: for hide_toggle in [false, true] {
-        for &show_badge in badge_attempts {
-            for tier in &TIERS {
-                let toggle = if hide_toggle || !input.show_view_toggle {
-                    ViewToggleMode::Hidden
-                } else {
-                    tier.toggle
-                };
-                let total_w = candidate_total(input, tier, pill_w, toggle, show_badge);
-                let effective_toggle = if input.show_view_toggle {
-                    toggle
-                } else {
-                    ViewToggleMode::Hidden
-                };
-                let toggle_w = if effective_toggle == ViewToggleMode::Hidden {
-                    0.0
-                } else {
-                    view_toggle_width(effective_toggle, input.clean_label, input.snapshot_label)
-                };
-                let plan = ReaderHeaderPlan {
-                    pad_l: if input.focus_mac {
-                        crate::MAC_TRAFFIC_LIGHT_SAFE_W
+    'search: for &show_history in history_attempts {
+        for hide_toggle in [false, true] {
+            for &show_badge in badge_attempts {
+                for tier in &TIERS {
+                    let toggle = if hide_toggle || !input.show_view_toggle {
+                        ViewToggleMode::Hidden
                     } else {
-                        tier.pad
-                    },
-                    pad_r_base: tier.pad,
-                    gap: tier.gap,
-                    btn_w: tier.btn_w,
-                    annotation_mode: tier.annotation,
-                    annotation_w: if tier.annotation == AnnotationToggleMode::Text {
-                        pill_w
+                        tier.toggle
+                    };
+                    let total_w =
+                        candidate_total(input, tier, pill_w, toggle, show_badge, show_history);
+                    let effective_toggle = if input.show_view_toggle {
+                        toggle
                     } else {
-                        tier.btn_w
-                    },
-                    translate_w: input
-                        .translate_label
-                        .map(super::translation::translate_pill_width)
-                        .unwrap_or(0.0),
-                    view_toggle: effective_toggle,
-                    view_toggle_w: toggle_w,
-                    show_update_badge: show_badge,
-                    total_w,
-                };
-                if total_w <= input.pane_w + 0.01 {
-                    chosen = Some(plan);
-                    break 'search;
+                        ViewToggleMode::Hidden
+                    };
+                    let toggle_w = if effective_toggle == ViewToggleMode::Hidden {
+                        0.0
+                    } else {
+                        view_toggle_width(effective_toggle, input.clean_label, input.snapshot_label)
+                    };
+                    let plan = ReaderHeaderPlan {
+                        pad_l: if input.focus_mac {
+                            crate::MAC_TRAFFIC_LIGHT_SAFE_W
+                        } else {
+                            tier.pad
+                        },
+                        pad_r_base: tier.pad,
+                        gap: tier.gap,
+                        btn_w: tier.btn_w,
+                        annotation_mode: tier.annotation,
+                        annotation_w: if tier.annotation == AnnotationToggleMode::Text {
+                            pill_w
+                        } else {
+                            tier.btn_w
+                        },
+                        translate_w: input
+                            .translate_label
+                            .map(super::translation::translate_pill_width)
+                            .unwrap_or(0.0),
+                        view_toggle: effective_toggle,
+                        view_toggle_w: toggle_w,
+                        show_history,
+                        history_w: if show_history { history_w } else { 0.0 },
+                        show_update_badge: show_badge,
+                        total_w,
+                    };
+                    if total_w <= input.pane_w + 0.01 {
+                        chosen = Some(plan);
+                        break 'search;
+                    }
+                    fallback = Some(plan);
                 }
-                fallback = Some(plan);
             }
         }
     }
@@ -447,6 +499,8 @@ pub(crate) fn plan_reader_header(input: &ReaderHeaderInput<'_>) -> ReaderHeaderP
         translate_w: 0.0,
         view_toggle: ViewToggleMode::Hidden,
         view_toggle_w: 0.0,
+        show_history: false,
+        history_w: 0.0,
         show_update_badge: false,
         total_w: 0.0,
     })
@@ -462,4 +516,5 @@ pub(crate) struct ReaderToolTips<'a> {
     pub archive: &'a str,
     pub inspector: &'a str,
     pub more: &'a str,
+    pub history: &'a str,
 }

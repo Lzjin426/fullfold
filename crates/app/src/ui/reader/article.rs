@@ -40,6 +40,7 @@ impl AppView {
         self.maybe_reschedule_reader_width_rebuild(content_w, cx);
         let dir = self.clip_reader.as_ref().and_then(|c| c.dir.clone());
         let tv_state = self.clip_reader.as_ref().and_then(|c| c.tv_state.clone());
+        self.consume_reader_scroll_restore(cx);
         // 译文重建后等新展示文本提交再恢复滚动锚（在 TextView 重新布局前生效，不闪回顶部）。
         self.consume_pending_translation_scroll(cx);
 
@@ -179,6 +180,14 @@ impl AppView {
             col = col.child(body);
             return col;
         }
+
+        // 内嵌云同步冲突卡：与正文列共用左右内边距，置顶不随正文滚走。
+        #[cfg(not(target_family = "wasm"))]
+        let cloud_conflict_slot = (item.kind == ItemKind::Article).then(|| {
+            self.render_reader_cloud_conflict_slot(
+                window, item, pane_w, max_w, side_pad, compact, pane_x0, pad_l, pad_r, cx,
+            )
+        }).flatten();
 
         // 正文舞台：目录刻度条覆盖在阅读区左缘，不随正文滚动；
         // 附带透明 canvas 探针贴齐 `reader_view` 扣除 `pb(28px)` 后的实际正文裁切区，
@@ -429,6 +438,10 @@ impl AppView {
 
         if let Some(toc) = self.render_toc(compact, cx) {
             body = body.child(toc);
+        }
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(slot) = cloud_conflict_slot {
+            col = col.child(slot);
         }
         col = col.child(body);
 

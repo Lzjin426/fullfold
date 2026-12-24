@@ -338,6 +338,9 @@ impl AppView {
                         let imported = done.imported;
                         let canceled = done.canceled;
                         self.migration.apply_result(request_id, done);
+                        if mode == MigrationMode::Export || imported > 0 || !canceled {
+                            cloud_note_local_change!(self, cx);
+                        }
                         if mode == MigrationMode::Import && (imported > 0 || !canceled) {
                             self.refresh_stats();
                             self.request_query(false);
