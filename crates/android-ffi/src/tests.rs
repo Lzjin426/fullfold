@@ -1780,5 +1780,548 @@ fn new_session_methods_respect_cancel() {
         ),
         Err(FfiError::Cancelled)
     ));
+    assert!(matches!(
+        session.fetch_item_content(ARTICLE_ID.to_string()),
+        Err(FfiError::Cancelled)
+    ));
+    assert!(matches!(
+        session.fetch_item_file(
+            ARTICLE_ID.to_string(),
+            "files/inline/a.png".to_string(),
+            dir.path().to_string_lossy().into_owned()
+        ),
+        Err(FfiError::Cancelled)
+    ));
+    assert!(!dir.path().join(ARTICLE_ID).exists(), "取消后不得写文件");
     assert!(server.requests().is_empty(), "取消后不得发起任何请求");
+}
+
+// ---------------------------------------------------------------- 正文 / 条目文件按需读取
+
+const ARTICLE_ID: &str = "cap_01j9samp1e0000000000000203";
+const ARTICLE_DIR: &str = "2026/2026-12/cap_01j9samp1e0000000000000203";
+const ARTICLE_TITLE: &str = "正文测试文章";
+const ARTICLE_MD: &str =
+    "# 正文测试\n\n第一段：content fixture。\n\n![配图](files/inline/a.png)\n";
+
+struct ContentFixture {
+    inline_png: Vec<u8>,
+    routes: HashMap<String, MockResponse>,
+    path_routes: HashMap<String, Vec<u8>>,
+}
+
+fn article_item_json(id: &str, kind: Option<&str>) -> Vec<u8> {
+    let mut value = json!({
+        "schema_version": 1,
+        "id": id,
+        "title": ARTICLE_TITLE,
+        "status": "filed",
+        "source_url": "https://example.com/mock/article-content",
+    });
+    if let Some(kind) = kind {
+        value["kind"] = json!(kind);
+    }
+    serde_json::to_vec(&value).expect("item.json 序列化")
+}
+
+fn content_tree_fixture(
+    item_json: &[u8],
+    content_md: Option<&[u8]>,
+    inline_png: &[u8],
+) -> ContentFixture {
+    let mut worker_routes: HashMap<String, MockResponse> = HashMap::new();
+    let mut path_routes: HashMap<String, Vec<u8>> = HashMap::new();
+    let head_bytes = {
+        let mut put = |rel: &str, bytes: &[u8]| {
+            worker_routes.insert(format!("/v1/objects/{rel}"), bytes_response(200, bytes));
+            path_routes.insert(format!("/sync/{rel}"), bytes.to_vec());
+        };
+        put(&format!("o/{}", sha(item_json)), item_json);
+        put(&format!("o/{}", sha(inline_png)), inline_png);
+        if let Some(md) = content_md {
+            put(&format!("o/{}", sha(md)), md);
+        }
+        let mut entries = vec![
+            TreeEntry {
+                path: format!("{ARTICLE_DIR}/item.json"),
+                sha: sha(item_json),
+                size: item_json.len() as u64,
+                chunked: false,
+            },
+            TreeEntry {
+                path: format!("{ARTICLE_DIR}/files/inline/a.png"),
+                sha: sha(inline_png),
+                size: inline_png.len() as u64,
+                chunked: false,
+            },
+        ];
+        if let Some(md) = content_md {
+            entries.push(TreeEntry {
+                path: format!("{ARTICLE_DIR}/files/content.md"),
+                sha: sha(md),
+                size: md.len() as u64,
+                chunked: false,
+            });
+        }
+        let tree = Tree::new(entries).expect("合法树");
+        let tree_bytes = tree.canonical_bytes();
+        let tree_sha = tree.sha();
+        put(&format!("t/{tree_sha}"), &tree_bytes);
+        let commit = Commit::new(
+            1,
+            tree_sha.clone(),
+            vec![],
+            "alice-device",
+            "Alice 的 AVD",
+            1_796_000_000_000,
+            "content fixture",
+        );
+        let commit_sha = commit.sha();
+        put(&format!("m/{commit_sha}"), &commit.canonical_bytes());
+        let head = Head::new(
+            1,
+            commit_sha,
+            "01hzheadidcontent",
+            1_796_000_000_500,
+            "alice-device",
+        );
+        head.to_json_bytes()
+    };
+    let head_value: Value = serde_json::from_slice(&head_bytes).expect("head 转 JSON");
+    worker_routes.insert(
+        "/v1/head".to_string(),
+        json_response(
+            200,
+            json!({"head": head_value, "etag": "01hzheadidcontent"}),
+        ),
+    );
+    path_routes.insert("/sync/head.json".to_string(), head_bytes);
+    ContentFixture {
+        inline_png: inline_png.to_vec(),
+        routes: worker_routes,
+        path_routes,
+    }
+}
+
+fn build_content_fixture() -> ContentFixture {
+    content_tree_fixture(
+        &article_item_json(ARTICLE_ID, Some("article")),
+        Some(ARTICLE_MD.as_bytes()),
+        sample_preview_bytes(),
+    )
+}
+
+fn list_files(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                out.push(path);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+#[test]
+fn worker_item_content_and_file_verified_with_bearer() {
+    let fixture = build_content_fixture();
+    let server = mock_from_routes(fixture.routes.clone());
+    let session = ReadSession::new(worker_config(&server, Some(WORKER_TOKEN)))
+        .expect("创建会话");
+
+    let content = session
+        .fetch_item_content(ARTICLE_ID.to_string())
+        .expect("读取正文");
+    assert_eq!(content.item_id, ARTICLE_ID);
+    assert_eq!(content.title, ARTICLE_TITLE);
+    assert_eq!(content.kind, "article");
+    assert_eq!(content.content_md, ARTICLE_MD);
+    assert_eq!(content.content_sha256, sha(ARTICLE_MD.as_bytes()));
+    assert_eq!(content.content_bytes, ARTICLE_MD.len() as u64);
+    assert_eq!(content.files.len(), 2);
+    assert_eq!(content.files[0].path, "files/content.md");
+    assert_eq!(content.files[0].sha256, sha(ARTICLE_MD.as_bytes()));
+    assert_eq!(content.files[0].bytes, ARTICLE_MD.len() as u64);
+    assert_eq!(content.files[1].path, "files/inline/a.png");
+    assert_eq!(content.files[1].sha256, sha(&fixture.inline_png));
+    assert_eq!(content.files[1].bytes, fixture.inline_png.len() as u64);
+    assert!(
+        content.files.iter().all(|file| file.path != "item.json"),
+        "files 不得包含 item.json"
+    );
+
+    let dir = tempfile::tempdir().expect("临时目录");
+    let dest = dir.path().join("item-files");
+    let dest_str = dest.to_string_lossy().into_owned();
+    let file = session
+        .fetch_item_file(
+            ARTICLE_ID.to_string(),
+            "files/inline/a.png".to_string(),
+            dest_str.clone(),
+        )
+        .expect("下载条目图片");
+    assert!(file.verified);
+    assert_eq!(file.item_id, ARTICLE_ID);
+    assert_eq!(file.sha256, sha(&fixture.inline_png));
+    assert_eq!(file.bytes, fixture.inline_png.len() as u64);
+    assert_eq!(file.mime, "image/png");
+    assert_eq!(
+        std::path::Path::new(&file.path),
+        dest.join(ARTICLE_ID).join("files/inline/a.png")
+    );
+    assert_eq!(fs::read(&file.path).expect("可读"), fixture.inline_png);
+
+    let md_file = session
+        .fetch_item_file(
+            ARTICLE_ID.to_string(),
+            "files/content.md".to_string(),
+            dest_str,
+        )
+        .expect("下载正文文件");
+    assert_eq!(md_file.mime, "text/markdown");
+    assert_eq!(md_file.bytes, ARTICLE_MD.len() as u64);
+    assert_eq!(fs::read(&md_file.path).expect("可读"), ARTICLE_MD.as_bytes());
+
+    let written = list_files(&dest);
+    assert_eq!(written.len(), 2, "只落目标文件，无临时文件残留：{written:?}");
+    assert!(
+        written
+            .iter()
+            .all(|path| !path.to_string_lossy().ends_with(".part")),
+        "不得残留 .part：{written:?}"
+    );
+
+    let requests = server.requests();
+    assert_eq!(requests.len(), 7, "head+commit+tree+item+md + png + md");
+    assert!(requests.iter().any(|req| req.target == "/v1/head"));
+    assert!(requests
+        .iter()
+        .any(|req| req.target.starts_with("/v1/objects/t/")));
+    assert!(requests
+        .iter()
+        .any(|req| req.target.starts_with("/v1/objects/m/")));
+    assert!(requests.iter().all(|req| req.target != "/v1/library"));
+    assert!(requests.iter().all(|req| req.target != "/v1/catalog"));
+    let expected_auth = format!("Bearer {WORKER_TOKEN}");
+    for req in &requests {
+        assert_eq!(req.method, "GET", "不得发起写请求：{} {}", req.method, req.target);
+        assert_eq!(req.authorization.as_deref(), Some(expected_auth.as_str()));
+        assert!(
+            !req.target.contains(WORKER_TOKEN),
+            "token 不得进入 URL：{}",
+            req.target
+        );
+    }
+}
+
+#[test]
+fn item_content_rejects_tampered_and_malformed_objects() {
+    let dir = tempfile::tempdir().expect("临时目录");
+    let dest = dir.path().join("item-files");
+    let dest_str = dest.to_string_lossy().into_owned();
+
+    // 1) content.md 同长度篡改 → 哈希不一致 → Protocol。
+    let fixture = build_content_fixture();
+    let mut bad_md = ARTICLE_MD.as_bytes().to_vec();
+    bad_md[0] ^= 0xff;
+    let mut routes = fixture.routes.clone();
+    routes.insert(
+        format!("/v1/objects/o/{}", sha(ARTICLE_MD.as_bytes())),
+        bytes_response(200, &bad_md),
+    );
+    let server = mock_from_routes(routes);
+    let session = ReadSession::new(worker_config(&server, Some(WORKER_TOKEN)))
+        .expect("创建会话");
+    let error = session
+        .fetch_item_content(ARTICLE_ID.to_string())
+        .expect_err("篡改正文必须拒绝");
+    assert!(
+        matches!(&error, FfiError::Protocol { detail } if detail.contains("哈希不一致")),
+        "实际错误：{error:?}"
+    );
+
+    // 2) content.md 长度改变 → Protocol。
+    let mut routes = fixture.routes.clone();
+    routes.insert(
+        format!("/v1/objects/o/{}", sha(ARTICLE_MD.as_bytes())),
+        bytes_response(200, &ARTICLE_MD.as_bytes()[..ARTICLE_MD.len() - 1]),
+    );
+    let server = mock_from_routes(routes);
+    let session = ReadSession::new(worker_config(&server, Some(WORKER_TOKEN)))
+        .expect("创建会话");
+    let error = session
+        .fetch_item_content(ARTICLE_ID.to_string())
+        .expect_err("正文长度不符必须拒绝");
+    assert!(
+        matches!(&error, FfiError::Protocol { detail } if detail.contains("不一致")),
+        "实际错误：{error:?}"
+    );
+
+    // 3) png 同长度篡改 → fetch_item_file 报 Protocol 且不创建目录/文件。
+    let mut bad_png = fixture.inline_png.clone();
+    bad_png[0] ^= 0xff;
+    let mut routes = fixture.routes.clone();
+    routes.insert(
+        format!("/v1/objects/o/{}", sha(&fixture.inline_png)),
+        bytes_response(200, &bad_png),
+    );
+    let server = mock_from_routes(routes);
+    let session = ReadSession::new(worker_config(&server, Some(WORKER_TOKEN)))
+        .expect("创建会话");
+    let error = session
+        .fetch_item_file(
+            ARTICLE_ID.to_string(),
+            "files/inline/a.png".to_string(),
+            dest_str.clone(),
+        )
+        .expect_err("篡改条目文件必须拒绝");
+    assert!(
+        matches!(&error, FfiError::Protocol { detail } if detail.contains("哈希不一致")),
+        "实际错误：{error:?}"
+    );
+    assert!(!dest.exists(), "校验失败不得创建目录或产物");
+
+    // 4) png 长度不符 → Protocol 且不落盘。
+    let mut routes = fixture.routes.clone();
+    routes.insert(
+        format!("/v1/objects/o/{}", sha(&fixture.inline_png)),
+        bytes_response(200, &fixture.inline_png[..fixture.inline_png.len() - 1]),
+    );
+    let server = mock_from_routes(routes);
+    let session = ReadSession::new(worker_config(&server, Some(WORKER_TOKEN)))
+        .expect("创建会话");
+    let error = session
+        .fetch_item_file(
+            ARTICLE_ID.to_string(),
+            "files/inline/a.png".to_string(),
+            dest_str.clone(),
+        )
+        .expect_err("长度不符必须拒绝");
+    assert!(
+        matches!(&error, FfiError::Protocol { detail } if detail.contains("大小")),
+        "实际错误：{error:?}"
+    );
+    assert!(!dest.exists());
+
+    // 5) 非法 UTF-8 正文 → Protocol。
+    let bad_utf8 = [0xff_u8, 0xfe, 0x80, 0x00];
+    let fixture = content_tree_fixture(
+        &article_item_json(ARTICLE_ID, Some("article")),
+        Some(&bad_utf8),
+        sample_preview_bytes(),
+    );
+    let server = mock_from_routes(fixture.routes.clone());
+    let session = ReadSession::new(worker_config(&server, Some(WORKER_TOKEN)))
+        .expect("创建会话");
+    let error = session
+        .fetch_item_content(ARTICLE_ID.to_string())
+        .expect_err("非法 UTF-8 必须拒绝");
+    assert!(
+        matches!(&error, FfiError::Protocol { detail } if detail.contains("UTF-8")),
+        "实际错误：{error:?}"
+    );
+
+    // 6) 缺 kind / 缺 title / id 不符 → Protocol。
+    let no_kind = article_item_json(ARTICLE_ID, None);
+    let no_title = serde_json::to_vec(&json!({"id": ARTICLE_ID, "kind": "article"}))
+        .expect("JSON 序列化");
+    let wrong_id = article_item_json("cap_01j9samp1e0000000000000999", Some("article"));
+    for bad_item in [no_kind, no_title, wrong_id] {
+        let fixture = content_tree_fixture(
+            &bad_item,
+            Some(ARTICLE_MD.as_bytes()),
+            sample_preview_bytes(),
+        );
+        let server = mock_from_routes(fixture.routes.clone());
+        let session = ReadSession::new(worker_config(&server, Some(WORKER_TOKEN)))
+            .expect("创建会话");
+        let error = session
+            .fetch_item_content(ARTICLE_ID.to_string())
+            .expect_err("非法 item.json 必须拒绝");
+        assert!(
+            matches!(error, FfiError::Protocol { .. }),
+            "实际错误：{error:?}"
+        );
+    }
+
+    // 7) 缺 content.md → NotFound。
+    let fixture = content_tree_fixture(
+        &article_item_json(ARTICLE_ID, Some("article")),
+        None,
+        sample_preview_bytes(),
+    );
+    let server = mock_from_routes(fixture.routes.clone());
+    let session = ReadSession::new(worker_config(&server, Some(WORKER_TOKEN)))
+        .expect("创建会话");
+    let error = session
+        .fetch_item_content(ARTICLE_ID.to_string())
+        .expect_err("缺正文必须 NotFound");
+    assert!(
+        matches!(error, FfiError::NotFound { .. }),
+        "实际错误：{error:?}"
+    );
+}
+
+#[test]
+fn item_content_and_file_not_found_and_invalid_paths() {
+    let fixture = build_content_fixture();
+    let server = mock_from_routes(fixture.routes.clone());
+    let session = ReadSession::new(worker_config(&server, Some(WORKER_TOKEN)))
+        .expect("创建会话");
+    let dir = tempfile::tempdir().expect("临时目录");
+    let dest = dir.path().join("item-files");
+    let dest_str = dest.to_string_lossy().into_owned();
+    let missing_id = "cap_01j9samp1e0000000000000999";
+
+    let error = session
+        .fetch_item_content(missing_id.to_string())
+        .expect_err("条目不存在必须 NotFound");
+    assert!(
+        matches!(error, FfiError::NotFound { .. }),
+        "实际错误：{error:?}"
+    );
+    let error = session
+        .fetch_item_file(
+            missing_id.to_string(),
+            "files/inline/a.png".to_string(),
+            dest_str.clone(),
+        )
+        .expect_err("条目不存在必须 NotFound");
+    assert!(
+        matches!(error, FfiError::NotFound { .. }),
+        "实际错误：{error:?}"
+    );
+
+    let error = session
+        .fetch_item_file(
+            ARTICLE_ID.to_string(),
+            "files/inline/missing.png".to_string(),
+            dest_str.clone(),
+        )
+        .expect_err("文件不存在必须 NotFound");
+    assert!(
+        matches!(error, FfiError::NotFound { .. }),
+        "实际错误：{error:?}"
+    );
+    assert!(!dest.exists(), "NotFound 不得写文件");
+
+    // 非法 relative_path：不得发请求、不得写文件。
+    let before = server.requests().len();
+    let bad_paths = [
+        "../x",
+        "files/../x",
+        "/etc/passwd",
+        "files\\inline\\a.png",
+        "files/inline\\a.png",
+        "files//a.png",
+        "files/./a.png",
+        "files/",
+        "",
+        "C:/x",
+        "files/C:/x",
+        "item.json",
+        "files/../item.json",
+    ];
+    for bad_path in bad_paths {
+        let error = session
+            .fetch_item_file(
+                ARTICLE_ID.to_string(),
+                bad_path.to_string(),
+                dest_str.clone(),
+            )
+            .expect_err("非法相对路径必须拒绝");
+        assert!(
+            matches!(
+                error,
+                FfiError::InvalidConfig { .. } | FfiError::Protocol { .. }
+            ),
+            "路径 {bad_path:?} 实际错误：{error:?}"
+        );
+    }
+    assert_eq!(
+        server.requests().len(),
+        before,
+        "非法路径不得发起任何请求"
+    );
+    assert!(!dest.exists(), "非法路径不得写文件");
+
+    // 非法 item_id / 空 dest_dir 同样在请求前拒绝。
+    assert!(matches!(
+        session.fetch_item_content("../x".to_string()),
+        Err(FfiError::InvalidConfig { .. })
+    ));
+    assert!(matches!(
+        session.fetch_item_file(
+            "../x".to_string(),
+            "files/inline/a.png".to_string(),
+            dest_str.clone()
+        ),
+        Err(FfiError::InvalidConfig { .. })
+    ));
+    assert!(matches!(
+        session.fetch_item_file(
+            ARTICLE_ID.to_string(),
+            "files/inline/a.png".to_string(),
+            "  ".to_string()
+        ),
+        Err(FfiError::InvalidConfig { .. })
+    ));
+    assert_eq!(server.requests().len(), before, "参数非法不得发请求");
+}
+
+#[test]
+fn path_mode_item_content_and_file_compat() {
+    let fixture = build_content_fixture();
+    let routes: HashMap<String, MockResponse> = fixture
+        .path_routes
+        .iter()
+        .map(|(path, bytes)| (path.clone(), bytes_response(200, bytes)))
+        .collect();
+    let server = mock_from_routes(routes);
+    let session = ReadSession::new(ReadConfig {
+        base_url: server.base_url(),
+        prefix: "sync".to_string(),
+        timeout_ms: 3000,
+        auth_token: None,
+        api_style: "path".to_string(),
+    })
+    .expect("创建会话");
+
+    let content = session
+        .fetch_item_content(ARTICLE_ID.to_string())
+        .expect("path 正文");
+    assert_eq!(content.title, ARTICLE_TITLE);
+    assert_eq!(content.kind, "article");
+    assert_eq!(content.content_md, ARTICLE_MD);
+    assert_eq!(content.files.len(), 2);
+
+    let dir = tempfile::tempdir().expect("临时目录");
+    let dest = dir.path().join("item-files");
+    let file = session
+        .fetch_item_file(
+            ARTICLE_ID.to_string(),
+            "files/inline/a.png".to_string(),
+            dest.to_string_lossy().into_owned(),
+        )
+        .expect("path 条目文件");
+    assert!(file.verified);
+    assert_eq!(file.mime, "image/png");
+    assert_eq!(fs::read(&file.path).expect("可读"), fixture.inline_png);
+
+    let requests = server.requests();
+    assert_eq!(requests.len(), 6);
+    for req in &requests {
+        assert_eq!(req.method, "GET");
+        assert!(req.authorization.is_none(), "path 模式不得带认证头");
+        assert!(req.target.starts_with("/sync/"), "{}", req.target);
+    }
 }

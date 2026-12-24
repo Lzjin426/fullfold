@@ -739,6 +739,10 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_fullfold_android_ffi_checksum_method_readsession_fetch_catalog(
     ): Int
+    external fun uniffi_fullfold_android_ffi_checksum_method_readsession_fetch_item_content(
+    ): Int
+    external fun uniffi_fullfold_android_ffi_checksum_method_readsession_fetch_item_file(
+    ): Int
     external fun uniffi_fullfold_android_ffi_checksum_method_readsession_fetch_media(
     ): Int
     external fun uniffi_fullfold_android_ffi_checksum_method_readsession_fetch_mobile_catalog(
@@ -777,6 +781,10 @@ internal object UniffiLib {
     external fun uniffi_fullfold_android_ffi_fn_method_readsession_cancel(`ptr`: Long,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_fullfold_android_ffi_fn_method_readsession_fetch_catalog(`ptr`: Long,`offset`: Int,`pageSize`: Int,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_fullfold_android_ffi_fn_method_readsession_fetch_item_content(`ptr`: Long,`itemId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_fullfold_android_ffi_fn_method_readsession_fetch_item_file(`ptr`: Long,`itemId`: RustBuffer.ByValue,`relativePath`: RustBuffer.ByValue,`destDir`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_fullfold_android_ffi_fn_method_readsession_fetch_media(`ptr`: Long,`itemId`: RustBuffer.ByValue,`destDir`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
@@ -912,6 +920,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_fullfold_android_ffi_checksum_method_readsession_fetch_catalog() and 0xFFFF) != 63082) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_fullfold_android_ffi_checksum_method_readsession_fetch_item_content() and 0xFFFF) != 23865) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_fullfold_android_ffi_checksum_method_readsession_fetch_item_file() and 0xFFFF) != 16383) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_fullfold_android_ffi_checksum_method_readsession_fetch_media() and 0xFFFF) != 4802) {
@@ -1345,6 +1359,25 @@ public interface ReadSessionInterface {
     fun `fetchCatalog`(`offset`: kotlin.UInt, `pageSize`: kotlin.UInt): CatalogPage
     
     /**
+     * 按需读取条目正文与文件清单：
+     * 复用当前会话已绑定（或按需绑定）的 `head → commit → tree`，按目录名定位
+     * `<itemDir>/item.json`（校验哈希/字节且 `id == item_id`）与
+     * `<itemDir>/files/content.md`（≤8 MiB，校验哈希/字节与 UTF-8），
+     * 返回标题、kind、Markdown 正文与该目录 `files/` 下的全部 tree 条目。
+     * 正文只经 FFI 返回内存字符串，不写盘。
+     */
+    fun `fetchItemContent`(`itemId`: kotlin.String): MobileItemContent
+    
+    /**
+     * 按条目相对路径读取并校验单个 `files/` 文件，原子落盘到
+     * `dest_dir/<item_id>/<relative_path>`（先同目录临时文件再改名）。
+     * `relative_path` 必须以 `files/` 开头且不含 `..`/绝对路径/反斜杠；
+     * 未在已校验 tree 中精确匹配返回 [`FfiError::NotFound`]；
+     * 校验失败或取消时不留下临时文件或目标文件。
+     */
+    fun `fetchItemFile`(`itemId`: kotlin.String, `relativePath`: kotlin.String, `destDir`: kotlin.String): MediaFile
+    
+    /**
      * 按条读取原始媒体：校验 `item.json` 声明的 `sha256`/`bytes` 与树条目一致
      * 及对象字节哈希后，写入 `dest_dir/<item_id>.<ext>`（先临时文件再原子改名）。
      * 取消发生在落盘前时不留下任何文件。
@@ -1519,6 +1552,53 @@ open class ReadSession: Disposable, AutoCloseable, ReadSessionInterface
         
         FfiConverterUInt.lower(`offset`),
         FfiConverterUInt.lower(`pageSize`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * 按需读取条目正文与文件清单：
+     * 复用当前会话已绑定（或按需绑定）的 `head → commit → tree`，按目录名定位
+     * `<itemDir>/item.json`（校验哈希/字节且 `id == item_id`）与
+     * `<itemDir>/files/content.md`（≤8 MiB，校验哈希/字节与 UTF-8），
+     * 返回标题、kind、Markdown 正文与该目录 `files/` 下的全部 tree 条目。
+     * 正文只经 FFI 返回内存字符串，不写盘。
+     */
+    @Throws(FfiException::class)override fun `fetchItemContent`(`itemId`: kotlin.String): MobileItemContent {
+            return FfiConverterTypeMobileItemContent.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_fullfold_android_ffi_fn_method_readsession_fetch_item_content(
+        it,
+        
+        FfiConverterString.lower(`itemId`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * 按条目相对路径读取并校验单个 `files/` 文件，原子落盘到
+     * `dest_dir/<item_id>/<relative_path>`（先同目录临时文件再改名）。
+     * `relative_path` 必须以 `files/` 开头且不含 `..`/绝对路径/反斜杠；
+     * 未在已校验 tree 中精确匹配返回 [`FfiError::NotFound`]；
+     * 校验失败或取消时不留下临时文件或目标文件。
+     */
+    @Throws(FfiException::class)override fun `fetchItemFile`(`itemId`: kotlin.String, `relativePath`: kotlin.String, `destDir`: kotlin.String): MediaFile {
+            return FfiConverterTypeMediaFile.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_fullfold_android_ffi_fn_method_readsession_fetch_item_file(
+        it,
+        
+        FfiConverterString.lower(`itemId`),
+        FfiConverterString.lower(`relativePath`),
+        FfiConverterString.lower(`destDir`),_status)
 }
     }
     )
@@ -2136,6 +2216,124 @@ public object FfiConverterTypeMobileCatalogPage: FfiConverterRustBuffer<MobileCa
 
 
 /**
+ * 单条目正文与文件清单（来自已校验的 tree/item.json/content.md）。
+ */
+data class MobileItemContent (
+    var `itemId`: kotlin.String
+    , 
+    var `title`: kotlin.String
+    , 
+    var `kind`: kotlin.String
+    , 
+    var `contentMd`: kotlin.String
+    , 
+    var `contentSha256`: kotlin.String
+    , 
+    var `contentBytes`: kotlin.ULong
+    , 
+    /**
+     * 该条目目录下 tree 中全部 `files/` 条目（不含 `item.json`，可含 `files/content.md`）。
+     */
+    var `files`: List<MobileItemFile>
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMobileItemContent: FfiConverterRustBuffer<MobileItemContent> {
+    override fun read(buf: ByteBuffer): MobileItemContent {
+        return MobileItemContent(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterSequenceTypeMobileItemFile.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: MobileItemContent) = (
+            FfiConverterString.allocationSize(value.`itemId`) +
+            FfiConverterString.allocationSize(value.`title`) +
+            FfiConverterString.allocationSize(value.`kind`) +
+            FfiConverterString.allocationSize(value.`contentMd`) +
+            FfiConverterString.allocationSize(value.`contentSha256`) +
+            FfiConverterULong.allocationSize(value.`contentBytes`) +
+            FfiConverterSequenceTypeMobileItemFile.allocationSize(value.`files`)
+    )
+
+    override fun write(value: MobileItemContent, buf: ByteBuffer) {
+            FfiConverterString.write(value.`itemId`, buf)
+            FfiConverterString.write(value.`title`, buf)
+            FfiConverterString.write(value.`kind`, buf)
+            FfiConverterString.write(value.`contentMd`, buf)
+            FfiConverterString.write(value.`contentSha256`, buf)
+            FfiConverterULong.write(value.`contentBytes`, buf)
+            FfiConverterSequenceTypeMobileItemFile.write(value.`files`, buf)
+    }
+}
+
+
+
+/**
+ * 条目目录内 `files/` 下的一个文件（来自已校验 tree）。
+ */
+data class MobileItemFile (
+    /**
+     * 相对条目目录的路径，如 `files/content.md`、`files/inline/a.png`。
+     */
+    var `path`: kotlin.String
+    , 
+    var `sha256`: kotlin.String
+    , 
+    var `bytes`: kotlin.ULong
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMobileItemFile: FfiConverterRustBuffer<MobileItemFile> {
+    override fun read(buf: ByteBuffer): MobileItemFile {
+        return MobileItemFile(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: MobileItemFile) = (
+            FfiConverterString.allocationSize(value.`path`) +
+            FfiConverterString.allocationSize(value.`sha256`) +
+            FfiConverterULong.allocationSize(value.`bytes`)
+    )
+
+    override fun write(value: MobileItemFile, buf: ByteBuffer) {
+            FfiConverterString.write(value.`path`, buf)
+            FfiConverterString.write(value.`sha256`, buf)
+            FfiConverterULong.write(value.`bytes`, buf)
+    }
+}
+
+
+
+/**
  * 手机配对成功结果（`POST /v1/mobile/pair` 201）。
  */
 data class MobilePairResult (
@@ -2707,6 +2905,34 @@ public object FfiConverterSequenceTypeMobileCatalogItem: FfiConverterRustBuffer<
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeMobileCatalogItem.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeMobileItemFile: FfiConverterRustBuffer<List<MobileItemFile>> {
+    override fun read(buf: ByteBuffer): List<MobileItemFile> {
+        val len = buf.getInt()
+        return List<MobileItemFile>(len) {
+            FfiConverterTypeMobileItemFile.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<MobileItemFile>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeMobileItemFile.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<MobileItemFile>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeMobileItemFile.write(it, buf)
         }
     }
 }
