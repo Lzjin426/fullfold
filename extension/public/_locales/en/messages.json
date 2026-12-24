@@ -2111,6 +2111,22 @@
         "message": "The image picker on this page did not respond. Reopen the extension and click Pick images on this page again; if it still fails, refresh the page.",
         "description": "UI text"
     },
+    "u0543": {
+        "message": "The browser blocked the extractor script on this page (missing permission or page restriction). Check extension permissions or switch to a regular webpage and retry.",
+        "description": "UI text"
+    },
+    "u0544": {
+        "message": "The page is refreshing or navigating, which interrupted the extractor. Click “Retry now” shortly.",
+        "description": "UI text"
+    },
+    "u0545": {
+        "message": "The page is still refreshing or loading, so the extractor has no content yet. Click “Retry now” shortly.",
+        "description": "UI text"
+    },
+    "u0546": {
+        "message": "The extractor script hit an unexpected error. Refresh the page and click “Retry now”.",
+        "description": "UI text"
+    },
     "dragVideo1": {
         "message": "Video download submitted",
         "description": "UI text"

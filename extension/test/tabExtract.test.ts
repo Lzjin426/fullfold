@@ -5,6 +5,7 @@ import {
   extractArticleFromTab,
   extractInlineArticleFromTab,
   isCapturablePage,
+  isRestrictedPageUrl,
   probeSiteInTab,
   probeXPage,
   readSiteMainWorld,
@@ -134,19 +135,91 @@ describe('标签页提取调用器（tabExtract）', () => {
     expect(extraction.args?.[0]?.siteMainWorld).toEqual({ view: 'bili' });
   });
 
-  it('extractArticleFromTab：注入失败向上抛；页面脚本没结果时返回受保护页面错误', async () => {
-    mockChrome(async () => {
-      throw new Error('cannot inject');
-    });
-    await expect(extractArticleFromTab(1)).rejects.toThrow('cannot inject');
+  it('extractArticleFromTab：受限页直接返回 restricted-page，不调用注入', async () => {
+    mockChrome(async () => [{ result: undefined }]);
+    expect(isRestrictedPageUrl('chrome://extensions')).toBe(true);
+    expect(isRestrictedPageUrl('https://chromewebstore.google.com/detail/abc')).toBe(true);
+    expect(isRestrictedPageUrl('https://microsoftedge.microsoft.com/addons/detail/abc')).toBe(true);
+    expect(isRestrictedPageUrl('https://example.com/post')).toBe(false);
 
+    const chromePage = await extractArticleFromTab(1, { pageUrl: 'chrome://extensions/' });
+    expect(chromePage.extraction).toMatchObject({
+      ok: false,
+      failureKind: 'restricted-page',
+      error: '浏览器内置页、扩展商店、PDF 或空白页受系统限制无法读取，请切换到普通网页再试。',
+    });
+    const storePage = await extractArticleFromTab(1, { pageUrl: 'https://chromewebstore.google.com/detail/abc' });
+    expect(storePage.extraction).toMatchObject({ ok: false, failureKind: 'restricted-page' });
+    expect(executeScript).not.toHaveBeenCalled();
+  });
+
+  it('extractArticleFromTab：注入失败不向上抛，按拒绝/受限/异常分类返回结构化失败', async () => {
+    mockChrome(async () => {
+      throw new Error('Cannot access contents of the page. Extension manifest must request permission to access the respective host.');
+    });
+    const rejected = await extractArticleFromTab(1, { pageUrl: 'https://example.com/post' });
+    expect(rejected.extraction).toMatchObject({
+      ok: false,
+      failureKind: 'injection-rejected',
+      error: '浏览器拒绝在当前页面注入提取脚本（权限不足或页面禁止扩展访问），请检查扩展权限或切换到普通网页后重试。',
+    });
+
+    mockChrome(async () => {
+      throw new Error('Cannot access a chrome:// URL');
+    });
+    const restricted = await extractArticleFromTab(1);
+    expect(restricted.extraction).toMatchObject({ ok: false, failureKind: 'restricted-page' });
+
+    mockChrome(async () => {
+      throw new Error('boom');
+    });
+    const unknown = await extractArticleFromTab(1, { pageUrl: 'https://example.com/post' });
+    expect(unknown.extraction).toMatchObject({
+      ok: false,
+      failureKind: 'unknown-error',
+      error: '提取脚本运行异常，请刷新页面后点「立即重试」。',
+    });
+  });
+
+  it('extractArticleFromTab：执行上下文销毁时安全重试 1 次，仍失败则报刷新/跳转中断', async () => {
+    mockChrome(async (options) => {
+      if (isInject(options)) return [{ result: undefined }];
+      throw new Error('The tab was closed.');
+    });
+    const failed = await extractArticleFromTab(1, { pageUrl: 'https://x.com/alice/status/1' });
+    expect(failed.extraction).toMatchObject({
+      ok: false,
+      failureKind: 'context-lost',
+      error: '页面正在刷新或跳转，提取脚本执行被中断，请稍后点「立即重试」。',
+    });
+    expect(executeScript).toHaveBeenCalledTimes(4); // 2 次尝试 × (注入 + 提取)
+  });
+
+  it('extractArticleFromTab：结果为空时重试 1 次，重试成功直接返回正文', async () => {
+    let extractionCalls = 0;
+    mockChrome(async (options) => {
+      if (isInject(options)) return [{ result: undefined }];
+      extractionCalls += 1;
+      return [{ result: extractionCalls === 1 ? undefined : articleResult }];
+    });
+    const result = await extractArticleFromTab(1, { pageUrl: 'https://x.com/alice/status/1' });
+    expect(result).toEqual(articleResult);
+    expect(extractionCalls).toBe(2);
+  });
+
+  it('extractArticleFromTab：空结果不再说成受保护页面，提示页面正在刷新/加载', async () => {
     mockChrome(async (options) => {
       if (isInject(options)) return [{ result: undefined }];
       return [{ result: undefined }];
     });
-    const missing = await extractArticleFromTab(1);
+    const missing = await extractArticleFromTab(1, { pageUrl: 'https://x.com/alice/status/1' });
     expect(missing.url).toBe('');
-    expect(missing.extraction).toMatchObject({ ok: false });
+    expect(missing.extraction).toMatchObject({
+      ok: false,
+      failureKind: 'empty-result',
+      error: '页面正在刷新或加载，提取脚本暂未拿到内容，请稍后点「立即重试」。',
+    });
+    expect(missing.extraction.ok === false && missing.extraction.error).not.toContain('受保护页面');
   });
 
   it('probeSiteInTab：非适配器零注入；适配器返回探测结果，异常按 null', async () => {

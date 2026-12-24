@@ -2653,7 +2653,7 @@ export function parseXArticle(doc: Document, pageUrl: string): XArticleBody | nu
   const articleHeaderScope =
     oldAuthorScope?.closest('article') ?? authorScope?.closest('article') ?? authorScope?.parentElement ?? articleRoot;
   const embeddedTweetSelector =
-    '[data-testid="quoteTweet"], [data-testid*="quote" i], [role="article"], [data-navigation-stop"], ' +
+    '[data-testid="quoteTweet"], [data-testid*="quote" i], [role="article"], [data-navigation-stop], ' +
     '[data-testid="longformRichTextComponent"] [data-testid="tweet"]';
   const authorAvatarUrl =
     xAuthorAvatar(authorScope, pageUrl, null) ??
@@ -3046,50 +3046,36 @@ function authorOfArticle(article: Element): string | null {
 }
 
 /**
- * 「显示更多」只在指定推文内部找，并且跳过任何会导航走的链接
- * （站外链接、个人主页、以及后代带 `a[href]` 的按钮），避免误点侧栏跳走。
+ * 安全展开控件判定：只允许非锚点的 `button` / `[role="button"]`。
+ * 绝不点击任何 `a[href]`（X 部分「显示更多」本身就是指向本推文的链接，
+ * 点击会触发整页导航/重载并销毁 executeScript 执行上下文，导致提取结果丢失）。
+ */
+export function isSafeShowMoreControl(el: Element): boolean {
+  const html = el as HTMLElement;
+  if (!html.matches('button, [role="button"]')) return false;
+  // 自身或祖先是带 href 的链接，点击可能触发页面导航。
+  if (html.closest('a[href]')) return false;
+  // 后代里包着链接的控件同样不点，避免事件冒泡/默认行为跳走。
+  if (html.querySelector('a[href]')) return false;
+  return SHOW_MORE_TEXT_RE.test(text(html).replace(/\s+/g, ' '));
+}
+
+/**
+ * 「显示更多」只在指定推文内部找，绝不点击任何锚点或含锚点的控件。
  */
 function showMoreLinks(article: Element): HTMLElement[] {
   const quoteRoot = findQuoteRoot(article);
   const out: HTMLElement[] = [];
   for (const el of Array.from(
     article.querySelectorAll(
-      '[data-testid="tweet-text-show-more-link"], button, [role="button"], a, ' +
+      'button, [role="button"], [data-testid="tweet-text-show-more-link"], ' +
         '[data-testid*="show-more" i], [id$="-more"], [aria-label*="Show more" i], [aria-label*="显示更多"]',
     ),
   )) {
     if (quoteRoot && quoteRoot.contains(el)) continue;
     if (out.some((parent) => parent.contains(el))) continue;
-    const html = el as HTMLElement;
-    // 自身或后代带链接的按钮一律不点，避免把页面导航走
-    if (html.querySelector('a[href]')) continue;
-    if (html.matches('[data-testid="tweet-text-show-more-link"]')) {
-      // 展开链接自身常常指向本推文（相对路径），允许；站外（含 //evil.com）或非 X 域名就跳过。
-      const anchor = html.closest('a[href]');
-      if (anchor) {
-        const href = absolutize(anchor.getAttribute('href'), 'https://x.com');
-        if (!href || !isXUrl(href)) continue;
-      }
-      out.push(html);
-      continue;
-    }
-    const control = !html.matches('a') || html.hasAttribute('role');
-    if (!control) {
-      // 新版把「显示更多」做成普通链接：只点指向 X 本推文的站内链接，绝不跳外链。
-      if (!SHOW_MORE_TEXT_RE.test(text(html).replace(/\s+/g, ' '))) continue;
-      const href = absolutize(html.getAttribute('href'), 'https://x.com');
-      if (!href || !isXUrl(href) || !/\/status\/\d+/.test(href)) continue;
-      out.push(html);
-      continue;
-    }
-    if (!SHOW_MORE_TEXT_RE.test(text(html).replace(/\s+/g, ' '))) continue;
-    const anchor = html.closest('a[href]');
-    if (anchor) {
-      // 新版「显示更多」可能本身是带 role=button 的链接：只允许指向 X 站内状态页的链接。
-      const href = absolutize(anchor.getAttribute('href'), 'https://x.com');
-      if (!href || !isXUrl(href) || !/\/status\/\d+/.test(href)) continue;
-    }
-    out.push(html);
+    if (!isSafeShowMoreControl(el)) continue;
+    out.push(el as HTMLElement);
   }
   return out;
 }
@@ -3106,6 +3092,8 @@ export async function expandXShowMore(
   let opened = 0;
   for (const article of articles) {
     for (const button of showMoreLinks(article)) {
+      // 双重保险：任何锚点（含祖先是 a[href]）都绝不点击。
+      if (!isSafeShowMoreControl(button) || button.closest('a[href]')) continue;
       const scope = button.closest('article') ?? article;
       const before = text(scope).length;
       try {
