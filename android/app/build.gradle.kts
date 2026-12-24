@@ -15,6 +15,8 @@ android {
         targetSdk = 37
         versionCode = 1
         versionName = "0.0.1-ffi-spike"
+        // 指定 NDK 29（已装），让 AGP 用 NDK llvm-strip 剥离 jniLibs 符号。
+        ndkVersion = "29.0.14206865"
         // Spike 只保留 x86_64（Windows AVD）与 arm64-v8a（真机/arm64 体积对比）。
         ndk {
             abiFilters += listOf("x86_64", "arm64-v8a")
@@ -23,7 +25,10 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // 体积对比：R8 压缩 + 资源压缩；spike 用 debug 签名便于模拟器安装实测。
+            isMinifyEnabled = true
+            isShrinkResources = true
+            signingConfig = signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",

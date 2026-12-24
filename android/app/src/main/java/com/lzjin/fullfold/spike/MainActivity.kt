@@ -46,6 +46,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -82,6 +83,7 @@ private data class UiState(
     val media: MediaFile? = null,
     val bitmap: ImageBitmap? = null,
     val error: String? = null,
+    val notice: String? = null,
     val log: List<String> = emptyList(),
 )
 
@@ -145,7 +147,7 @@ class MainActivity : ComponentActivity() {
         session?.cancel()
         session = null
         scope.launch {
-            state = state.copy(busy = true, error = null, media = null, bitmap = null, selectedItem = null)
+            state = state.copy(busy = true, error = null, notice = null, media = null, bitmap = null, selectedItem = null)
             log("读取目录：head.json → commit → tree → item.json（prefix=sync, timeout=4000ms）")
             val started = SystemClock.elapsedRealtime()
             val result = runCatching {
@@ -173,7 +175,7 @@ class MainActivity : ComponentActivity() {
     private fun openMedia(item: ItemSummary) {
         val gen = generation.incrementAndGet()
         scope.launch {
-            state = state.copy(busy = true, error = null, selectedItem = item, media = null, bitmap = null)
+            state = state.copy(busy = true, error = null, notice = null, selectedItem = item, media = null, bitmap = null)
             val dest = File(filesDir, "media").absolutePath
             log("打开媒体：fetchMedia(${item.id}) → $dest")
             val started = SystemClock.elapsedRealtime()
@@ -205,7 +207,7 @@ class MainActivity : ComponentActivity() {
         session?.cancel()
         session = null
         scope.launch {
-            state = state.copy(busy = true, error = null)
+            state = state.copy(busy = true, error = null, notice = null)
             log("取消测试：prefix=slow（服务端延迟 1200ms），150ms 后调用 cancel()")
             val started = SystemClock.elapsedRealtime()
             val created = withContext(Dispatchers.IO) { ReadSession(ReadConfig(BASE_URL, "slow", 4000u)) }
@@ -219,8 +221,9 @@ class MainActivity : ComponentActivity() {
                     }
                     val error = outcome.exceptionOrNull()
                     if (error is FfiException.Cancelled) {
-                        state = state.copy(busy = false, error = null)
-                        log("取消验证通过：FfiException.Cancelled，耗时=${elapsed}ms，结果已丢弃、未渲染")
+                        val text = getString(R.string.cancel_verified, elapsed)
+                        state = state.copy(busy = false, error = null, notice = text)
+                        log(text)
                     } else {
                         fail(gen, "取消验证失败（期望 Cancelled）", error ?: IllegalStateException("意外成功"))
                     }
@@ -236,7 +239,7 @@ class MainActivity : ComponentActivity() {
     private fun runTimeoutTest() {
         val gen = generation.incrementAndGet()
         scope.launch {
-            state = state.copy(busy = true, error = null)
+            state = state.copy(busy = true, error = null, notice = null)
             log("超时测试：prefix=stall（服务端延迟 2500ms），timeout_ms=600")
             val started = SystemClock.elapsedRealtime()
             val error = runCatching {
@@ -251,8 +254,9 @@ class MainActivity : ComponentActivity() {
                 return@launch
             }
             if (error is FfiException.TimedOut) {
-                state = state.copy(busy = false, error = null)
-                log("超时验证通过：FfiException.TimedOut，耗时=${elapsed}ms，无结果提交")
+                val text = getString(R.string.timeout_verified, elapsed)
+                state = state.copy(busy = false, error = null, notice = text)
+                log(text)
             } else {
                 fail(gen, "超时验证失败（期望 TimedOut）", error ?: IllegalStateException("意外成功"))
             }
@@ -308,6 +312,9 @@ private fun SpikeScreen(
             state.error?.let { message ->
                 Text("错误：$message", fontSize = 13.sp, color = ErrRed, fontWeight = FontWeight.Medium)
             }
+            state.notice?.let { message ->
+                Text(message, fontSize = 13.sp, color = OkGreen, fontWeight = FontWeight.Medium)
+            }
             Spacer(Modifier.height(6.dp))
 
             Column(
@@ -338,7 +345,7 @@ private fun CatalogSummaryCard(page: CatalogPage) {
             MonoLine("tree=${page.treeSha.take(16)}…")
             MonoLine("entries=${page.entriesTotal} · items=${page.itemsTotal} · page=${page.items.size}（offset=${page.offset}, size=${page.pageSize}）")
             MonoLine("requests=${page.requests} · elapsed=${page.elapsedMs}ms")
-            Text("每条 item.json 均按 o/&lt;sha256&gt; 校验通过", fontSize = 11.sp, color = OkGreen)
+            Text(stringResource(R.string.catalog_verify_note), fontSize = 11.sp, color = OkGreen)
         }
     }
 }

@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Fullfold FFI Spike</string>
+    <string name="catalog_verify_note">每条 item.json 均按 o/&lt;sha256&gt; 校验通过</string>
+    <string name="cancel_verified">取消验证通过：FfiException.Cancelled，耗时=%1$dms，结果已丢弃、未渲染</string>
+    <string name="timeout_verified">超时验证通过：FfiException.TimedOut，耗时=%1$dms，无结果提交</string>
 </resources>
