@@ -9,6 +9,7 @@
 - 界面层 → 核心库：只经 `Backend` trait（`crates/core/src/api.rs`）；临时假后端在 `crates/app/src/fake.rs`。
 - 核心库 → 磁盘：图库目录即真相源（`item.json` + 原始文件）；`.fullfold/index.db`、`cache/thumbs/` 可删重建。
 - 浏览器扩展 → 桌面端：只经本地桥；协议常量在 `crates/bridge/src/lib.rs`，载荷限额由 `scripts/payload_limits.py` 统一校验。
+- 云同步（v0.1.10）：核心同步模块 `fullfold_core::sync` 不挂在 `Backend` trait 上，由桌面端后台执行器 `crates/app/src/bg/cloud_sync*` 直接调用并在库外状态目录读写；界面层只派发 `bg` 任务并接收 `Msg` 快照，不直接构造远端、不读密钥、不碰同步状态文件。
 
 ## 硬性不变量
 
@@ -39,6 +40,20 @@
 - 捕获载荷与视频：`AttachedVideoPayload` / `ItemVideo` 可带稳定 `source_key`；视频秒存/桥接请求只有在落盘完成后才返回成功，失败不伪装成功。本地视频/实况导入的伴生视频超过 `MAX_LIVE_VIDEO_BYTES`、缺失或落盘失败时，静态主图仍可保存，但 `ImportReport.failed` 明确记录部分失败，且条目保持 `is_live_photo=false` / 无 `live_photo_video`，不把半成品标为完整实况。
 - 桥视频任务身份：`VideoBridgeIntake` 绑定入队时图库身份（库 ID + 根目录的稳定 stamp）；后台落盘前核对当前图库一致，切库后的旧请求拒绝并回错误，不写入新图库。
 
+## 云同步模块契约（v0.1.10，`fullfold_core::sync`）
+
+> 导出面以 `crates/core/src/sync/mod.rs` 为准；格式、状态文件与不变量详见 `docs/FORMAT.md` 第 13 节，跨端协议真相源为 `services/cloud-sync-worker/shared/protocol.json` 与 `shared/vectors.json`。
+
+- **分层与编译边界**：`crates/core/src/sync/**` 只依赖核心库自身与纯 Rust/第三方库，**零 GPUI/界面依赖**；仅在原生目标编译（`target_family = "wasm"` 不编译）。同步接口是阻塞式（远端 I/O 同步执行），桌面端必须在 `bg/` 后台线程调用，渲染线程不得阻塞；界面状态只管 `CloudSyncState` 与消息回执。
+- **远端抽象与配置**：`SyncRemote`（`test_connection` / `get_head` / `put_head` 条件写 / `object_exists` / `get_object` / `put_object` / `delete_object` / `is_cancelled`）、`HeadRef`、`SyncBackend::{S3,WebDav,SelfHosted}`、`RemoteError`/`RemoteErrorKind`、`MemoryRemote`（测试/演练）。具体后端与配置类型：`S3Config`/`S3Remote`（SigV4、条件写、错误人话分类）、`WebDavConfig`/`WebDavRemote`（Basic 认证、限频、条件写与同源重定向保护）、`SelfHostConfig`/`SelfHostedRemote`（Bearer `qk_`，回环直连、非回环强制 HTTPS 且禁自动重定向）；没有单独的泛用 `SyncConfig` 类型。自部署辅助入口：`selfhost_health` / `selfhost_setup` / `selfhost_setup_with_code` / `selfhost_pair` / `classify_selfhost_error` 及 `HealthInfo`、`PairingCode`、`SelfHostSetupFailure`、`SELFHOST_PROTOCOL`。
+- **引擎**：`SyncEngine::open(root, config_dir, device_name)` 只读 `<meta>/library.json` 取 `library.id`、在 `<config_dir>/sync/` 创建/复用设备身份；`set_options(sync_enabled, paused, sync_videos)`、`sync_once(remote, now_ms) -> SyncOutcome`（状态含 `UpToDate`/`Uploaded`/`Downloaded`/`Merged`/`Restored`/`Disabled`/`Paused`，含对象/字节计数、冲突草稿与摘要）、`remote_head`（轻量只读探测，不扫全库）、`load_state`。关闭或暂停时零远端请求；首次同步前先做库外轻量元数据备份；头部 CAS 冲突时重读并重合并，最多 `MAX_HEAD_CAS_ATTEMPTS = 5` 次。`SyncPaths`/`LibrarySyncState`/`DeviceIdentity`/`SyncLogEntry`/`HistoryEntry`/`SyncError` 与首次备份入口 `create_first_backup` 由核心层导出（基线缓存读写为 `sync` 模块内部实现）。
+- **冲突与撤销**：`SyncEngine::{list_conflicts, read_conflict, resolve_conflict, undo_conflict_resolution}`；类型 `ConflictChoice::{KeepLocal, UseTheirs, KeepBoth}`、`ConflictDetail`（含词级差异 `WordDiffSegment`）、`ConflictResolution`（`undo_token`、`undo_expires_ms`、`duplicate_path`）、`VersionEntry`、`UNDO_WINDOW_MS = 10_000`。解决只写本地与库外 `conflicts/`，不联网；下次同步自动推送收敛；撤销恢复原文件并重新开放冲突，过期/未知/已用令牌返回 `Ok(false)`。
+- **版本历史**：`SyncEngine::{version_history, version_article_preview, restore_version}` 与 `VersionPreview`；历史沿远端提交父链回溯，保留近 30 天最多 200 条且当前头始终在内；预览只读不落盘；恢复以当前头为父经 CAS 写新提交并落盘目标树，旧提交历史保留（状态 `Restored`）。
+- **Cloudflare 一键自部署**：入口 `cloudflare_deploy(config, options, control, on_progress)` 与可续跑 `cloudflare_deploy_resumable(...) -> Result<DeployOutcome, DeployFailure>`，辅以 `embedded_worker_modules`（内嵌 `services/cloud-sync-worker/src/*.js` 与 `shared/protocol.json`）、`generate_setup_token`、`CloudflareAccount`、`CloudflareDeployConfig`、`DeployOptions`、`DeployStep`、`DeployCheckpoint`（仅公开资源标识、非密、未知字段原样保留）、`DeployProgress`、`DeployOutcome`（检查点、`worker_url`、`connection_key`、`storage`；`Debug` 脱敏）、`DeployFailure`（错误 + 最新检查点）、`DeployControl`（协作式暂停、取消与暂停确认，仅在安全边界生效）、`DeployError`/`DeployErrorKind` 及默认常量（Worker/D1/R2 名、配额、兼容日期、就绪超时）。API 令牌、`SETUP_TOKEN` 与 `qk_` 不进入检查点、错误文案、`Debug` 或进度日志。
+- **状态与密钥边界**：全部本机状态与连接配置在 `<config_dir>/sync/`（库外、按 `Edition` 隔离），密钥只经系统凭据库（Windows 凭据管理器 / macOS 钥匙串 / Linux `0600` 文件兜底），不得进入图库、`connection.json`、检查点、日志或错误；同步写入图库只经暂存与原子改名写共享真源。库外文件的可删边界见 `FORMAT.md` 第 13 节。
+- **错误分类与可重试语义**：`SyncError` 分为 `Io` / `Json` / `Core` / `Remote` / `Protocol` / `Locked` / `TooLarge` / `Invalid` / `Conflict`，`human_message()` 给出不含密钥的中文文案；`retryable()` 仅透传远端错误判定。`RemoteErrorKind` 中可原样重试的为 `Network`、`RateLimited`（带 `retry_after`）、`Conflict`（重读头部后重试）与 5xx `Server`；`Auth`/`BucketNotFound`/`Permission`/`QuotaExceeded`/4xx `Server`/`Protocol`/`Io`/`Config`/`ClockSkew`/`Cancelled` 不可重试；`human_message_for(backend)` 按 S3/WebDAV/自部署给出后端专属文案。`DeployError::retryable()` 对 `Network`、`Paused`、3xx/408/429/5xx `Api` 为真，`TokenInvalid`/`Cancelled`/`Protocol`/`InvalidConfig` 为假。`Cancelled` 不写 `last_error`、不触发退避。
+- **跨端对齐**：核心 `protocol.rs` 常量与 `services/cloud-sync-worker/shared/protocol.json` 一致，`crates/core/tests/sync_vectors.rs` 直接读取 `shared/vectors.json` 校验协议向量；Worker 测试以 Node 24 零依赖运行。
+
 ## 源码导航
 
 | 需求 | 位置 |
@@ -51,6 +66,10 @@
 | 浏览器捕获载荷与入库 | `crates/core/src/capture.rs`、`crates/bridge/src/lib.rs` |
 | 离线快照清洗 | `crates/core/src/snapshot.rs` |
 | 文件夹/Eagle 迁入、整库导出与同步清单 | `crates/core/src/{folder_import,eagle_migration,library_export,sync_manifest,zip_store}.rs`、`crates/core/src/backend/{migration,export}.rs` |
+| 云同步协议、引擎、冲突/历史、远端与一键自部署 | `crates/core/src/sync/`、`services/cloud-sync-worker/shared/protocol.json` |
+| 云同步后台执行、连接配置/凭据与界面状态 | `crates/app/src/bg/cloud_sync*.rs`、`crates/app/src/state/cloud_sync/**`、`crates/app/src/platform/secrets.rs` |
+| 云同步设置页、阅读器冲突卡与版本历史弹窗 | `crates/app/src/ui/settings/cloud_sync/**`、`crates/app/src/ui/reader/cloud_conflict*.rs`、`crates/app/src/ui/cloud_history.rs` |
+| 自部署云同步 Worker | `services/cloud-sync-worker/src/*.js`、`services/cloud-sync-worker/shared/` |
 | 索引与 FTS | `crates/core/src/index.rs` |
 | CLI 与 AI 指南 | `crates/cli/src/`、`skills/fullfold/references/guide.md` |
 | 载荷限额与文档同步 | `scripts/payload_limits.py` |
