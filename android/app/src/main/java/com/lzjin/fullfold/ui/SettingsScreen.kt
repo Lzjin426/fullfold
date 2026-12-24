@@ -86,6 +86,9 @@ fun SettingsScreen(
     ) {
         val horizontalPadding: Dp = if (maxWidth >= 720.dp) 28.dp else 20.dp
         val twoColumn = maxWidth >= 760.dp
+        // 平板横屏两列首屏高度有限：收紧纵向节奏，保证「清理演示缓存」卡片完整露出。
+        val compactTwoColumn = twoColumn && maxWidth > maxHeight
+        val columnSpacing = if (compactTwoColumn) 10.dp else 14.dp
 
         Column(modifier = Modifier.fillMaxSize()) {
             TopBar(
@@ -118,22 +121,23 @@ fun SettingsScreen(
                         ) {
                             Column(
                                 modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(columnSpacing),
                             ) {
-                                AppearanceCard(darkTheme = darkTheme)
-                                SyncCard()
+                                AppearanceCard(darkTheme = darkTheme, compact = compactTwoColumn)
+                                SyncCard(compact = compactTwoColumn)
                                 CacheCard(
                                     meta = meta,
                                     cacheCleared = cacheCleared,
                                     onClearCache = onClearCache,
+                                    compact = compactTwoColumn,
                                 )
                             }
                             Column(
                                 modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(columnSpacing),
                             ) {
-                                AboutCard()
-                                ReadOnlyCard(meta = meta)
+                                AboutCard(compact = compactTwoColumn)
+                                ReadOnlyCard(meta = meta, compact = compactTwoColumn)
                             }
                         }
                     } else {
@@ -165,6 +169,7 @@ private fun SettingsCard(
     icon: ImageVector,
     title: String,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
     trailing: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -177,7 +182,7 @@ private fun SettingsCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp),
+                .padding(horizontal = 16.dp, vertical = if (compact) 12.dp else 16.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -206,18 +211,19 @@ private fun SettingsCard(
                 )
                 trailing?.invoke()
             }
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(if (compact) 10.dp else 14.dp))
             content()
         }
     }
 }
 
 @Composable
-private fun AppearanceCard(darkTheme: Boolean) {
+private fun AppearanceCard(darkTheme: Boolean, compact: Boolean = false) {
     val colors = FullfoldTheme.colors
     SettingsCard(
         icon = if (darkTheme) Lucide.Moon else Lucide.Sun,
         title = stringResource(R.string.settings_theme_title),
+        compact = compact,
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -259,7 +265,7 @@ private fun AppearanceCard(darkTheme: Boolean) {
                 )
             }
         }
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(if (compact) 10.dp else 14.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -267,11 +273,13 @@ private fun AppearanceCard(darkTheme: Boolean) {
             ThemePreviewTile(
                 isDark = false,
                 active = !darkTheme,
+                compact = compact,
                 modifier = Modifier.weight(1f),
             )
             ThemePreviewTile(
                 isDark = true,
                 active = darkTheme,
+                compact = compact,
                 modifier = Modifier.weight(1f),
             )
         }
@@ -282,6 +290,7 @@ private fun AppearanceCard(darkTheme: Boolean) {
 private fun ThemePreviewTile(
     isDark: Boolean,
     active: Boolean,
+    compact: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val current = FullfoldTheme.colors
@@ -295,7 +304,7 @@ private fun ThemePreviewTile(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(92.dp)
+                .height(if (compact) 74.dp else 92.dp)
                 .clip(shape)
                 .background(preview.background)
                 .border(borderWidth, borderColor, shape)
@@ -408,7 +417,7 @@ private fun ThemePreviewTile(
                 }
             }
         }
-        Spacer(Modifier.height(7.dp))
+        Spacer(Modifier.height(if (compact) 6.dp else 7.dp))
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -438,12 +447,13 @@ private fun ThemePreviewTile(
 }
 
 @Composable
-private fun SyncCard() {
+private fun SyncCard(compact: Boolean = false) {
     val colors = FullfoldTheme.colors
     val radii = FullfoldTheme.radii
     SettingsCard(
         icon = Lucide.Cloud,
         title = stringResource(R.string.settings_sync_title),
+        compact = compact,
         trailing = {
             StatusPill(
                 text = stringResource(R.string.settings_sync_status),
@@ -456,13 +466,13 @@ private fun SyncCard() {
             style = FullfoldTheme.type.bodyCompact,
             color = colors.textSecondary,
         )
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(if (compact) 8.dp else 12.dp))
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(radii.controlShape)
                 .background(colors.surfaceSecondary)
-                .padding(horizontal = 11.dp, vertical = 10.dp),
+                .padding(horizontal = 11.dp, vertical = if (compact) 8.dp else 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
@@ -500,6 +510,7 @@ private fun CacheCard(
     meta: LibraryMeta?,
     cacheCleared: Boolean,
     onClearCache: () -> Unit,
+    compact: Boolean = false,
 ) {
     val colors = FullfoldTheme.colors
     val radii = FullfoldTheme.radii
@@ -511,6 +522,7 @@ private fun CacheCard(
     SettingsCard(
         icon = Lucide.HardDrive,
         title = stringResource(R.string.settings_cache_title),
+        compact = compact,
         trailing = {
             StatusPill(text = stringResource(R.string.settings_cache_limit_short))
         },
@@ -546,7 +558,7 @@ private fun CacheCard(
                 )
             }
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(if (compact) 8.dp else 10.dp))
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -564,13 +576,13 @@ private fun CacheCard(
                 )
             }
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(if (compact) 8.dp else 10.dp))
         Text(
             text = stringResource(R.string.settings_cache_demo_assets),
             style = FullfoldTheme.type.caption,
             color = colors.textSecondary,
         )
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(if (compact) 8.dp else 12.dp))
         FfButton(
             text = stringResource(
                 if (cacheCleared) R.string.settings_cache_cleared_button else R.string.settings_cache_clear,
@@ -581,7 +593,7 @@ private fun CacheCard(
             leadingIcon = if (cacheCleared) Lucide.Check else Lucide.Trash,
             enabled = !cacheCleared,
         )
-        Spacer(Modifier.height(9.dp))
+        Spacer(Modifier.height(if (compact) 7.dp else 9.dp))
         Row(
             verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -606,7 +618,7 @@ private fun CacheCard(
 }
 
 @Composable
-private fun AboutCard() {
+private fun AboutCard(compact: Boolean = false) {
     val colors = FullfoldTheme.colors
     val radii = FullfoldTheme.radii
     var updateNoticeVisible by rememberSaveable { mutableStateOf(false) }
@@ -614,6 +626,7 @@ private fun AboutCard() {
     SettingsCard(
         icon = Lucide.Info,
         title = stringResource(R.string.settings_about_title),
+        compact = compact,
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -707,13 +720,14 @@ private fun AboutCard() {
 }
 
 @Composable
-private fun ReadOnlyCard(meta: LibraryMeta?) {
+private fun ReadOnlyCard(meta: LibraryMeta?, compact: Boolean = false) {
     val colors = FullfoldTheme.colors
     val radii = FullfoldTheme.radii
     val identity = meta?.identity
     SettingsCard(
         icon = Lucide.Shield,
         title = stringResource(R.string.settings_readonly_title),
+        compact = compact,
     ) {
         Text(
             text = stringResource(R.string.settings_readonly_body),
