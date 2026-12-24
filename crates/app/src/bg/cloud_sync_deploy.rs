@@ -88,7 +88,7 @@ impl DeployRuntime {
         }
     }
 
-    /// 普通同步任务切换图库代次/目标时取消旧部署并清理旧库待保存项与检查点。
+    /// 普通同步任务切换图库代次/目标时取消旧部署并清理内存会话（保留旧库 pending/检查点）。
     pub fn on_sync_target(&mut self, target: &CloudLibraryTarget) {
         self.on_job_target(target);
         self.reap();
@@ -143,13 +143,6 @@ impl DeployRuntime {
                 self.resume_attempt(target, token, api_base_override, sink);
             }
             _ => {}
-        }
-    }
-
-    /// 正常退出时清理待保存密钥临时条目与检查点（异常终止后直接重启仍可从钥匙串续跑保存）。
-    pub fn cleanup_on_exit(&mut self, target: &CloudLibraryTarget) {
-        if let Ok(ctx) = (self.factory)(target.clone()) {
-            cleanup_pending_artifacts(&ctx);
         }
     }
 
@@ -239,27 +232,22 @@ impl DeployRuntime {
     }
 
     fn on_job_target(&mut self, target: &CloudLibraryTarget) {
-        let (pair, old_target) = {
+        let pair = {
             let mut shared = lock(&self.shared);
             if shared.library_gen == 0
                 || (shared.library_gen == target.library_gen
                     && shared.library_id == target.library_id)
             {
-                (None, None)
+                None
             } else {
                 let pair = shared.cancel_active();
-                let old_target = shared.target.clone().or_else(|| shared.take_target_for_cleanup());
+                // 切库只清内存会话；旧库的待保存钥匙串项与检查点保留，切回仍可恢复。
                 shared.clear_session();
-                (Some(pair), old_target)
+                Some(pair)
             }
         };
         if let Some((control, cancel)) = pair {
             cancel_pair(control, cancel);
-        }
-        if let Some(old_target) = old_target {
-            if let Ok(ctx) = (self.factory)(old_target) {
-                cleanup_pending_artifacts(&ctx);
-            }
         }
     }
 

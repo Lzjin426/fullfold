@@ -196,9 +196,7 @@ impl CloudScheduler {
         }
         self.deploy.on_sync_target(job.target());
         if matches!(job, CloudSyncJob::CloudSyncStop { .. }) {
-            let target = job.target().clone();
             self.shutdown(self.shutdown_wait);
-            self.deploy.cleanup_on_exit(&target);
             return;
         }
         let generation = job.target().library_gen;

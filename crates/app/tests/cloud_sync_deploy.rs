@@ -1756,7 +1756,7 @@ fn cloud_sync_deploy_cancel_cleans_pending_key_and_checkpoint_after_save_failure
 }
 
 #[test]
-fn cloud_sync_deploy_exit_cleans_pending_key_and_checkpoint_after_save_failure() {
+fn cloud_sync_deploy_exit_keeps_pending_and_restart_resumes_save_without_cloudflare() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("lib");
     let config_dir = tmp.path().join("config");
@@ -1779,19 +1779,206 @@ fn cloud_sync_deploy_exit_cleans_pending_key_and_checkpoint_after_save_failure()
     });
     let (result, has_checkpoint, pending_save) = wait_finished(&buf, 1);
     let message = result.expect_err("连接凭据写入失败应返回人话错误");
-    let setup_token = cf.uploaded_setup_token().unwrap();
     assert!(has_checkpoint && pending_save);
+    let setup_token = cf.uploaded_setup_token().unwrap();
+    for secret in [
+        API_TOKEN,
+        setup_token.as_str(),
+        worker.connection_key().as_str(),
+    ] {
+        assert!(!message.contains(secret), "错误文案不得包含敏感值");
+    }
     assert!(store.load(&pending_account).unwrap().is_some());
     assert!(deploy_checkpoint_path(&config_dir).exists());
+    let cf_after_deploy = cf.cf_requests().len();
+    assert_eq!(worker.setup_count(), 1);
 
-    // 退出：清理待保存密钥临时条目与检查点，不泄漏到文件/回包。
+    // 正常退出（CloudSyncStop）只清内存令牌/运行时控制，不删除恢复源。
     scheduler.submit(CloudSyncJob::CloudSyncStop {
         target: lib_target.clone(),
     });
-    assert_eq!(store.load(&pending_account).unwrap(), None);
-    assert!(!deploy_checkpoint_path(&config_dir).exists());
-    assert!(store.accounts().is_empty());
+    assert!(
+        store.load(&pending_account).unwrap().is_some(),
+        "正常退出不得删除待保存钥匙串临时条目"
+    );
+    assert!(
+        deploy_checkpoint_path(&config_dir).exists(),
+        "正常退出不得删除检查点"
+    );
     assert!(!connection_path(&config_dir, &library_id).exists());
+    assert_eq!(store.accounts(), vec![pending_account.clone()]);
+    let first_msgs = buf.take_all();
+    assert_no_secrets_in_msgs(
+        &first_msgs,
+        &[
+            API_TOKEN,
+            setup_token.as_str(),
+            worker.connection_key().as_str(),
+        ],
+    );
+    assert_no_text_in_dir(
+        &config_dir,
+        &[
+            API_TOKEN,
+            setup_token.as_str(),
+            worker.connection_key().as_str(),
+            "qk_",
+        ],
+    );
+
+    // 重开：Load 恢复待保存态，空令牌仅重跑保存事务并成功连接，无 Cloudflare 请求。
+    let (mut reopened, buf2) = start_scheduler(config_dir.clone(), store.clone());
+    reopened.submit(CloudSyncJob::CloudSyncDeployLoad {
+        target: lib_target.clone(),
+    });
+    let (loaded_checkpoint, loaded_pending) = wait_checkpoint(&buf2, 1);
+    assert!(loaded_pending, "正常退出重开后应能找回待保存结果");
+    let loaded_checkpoint = loaded_checkpoint.expect("正常退出重开后检查点仍在");
+    assert!(loaded_checkpoint.setup_done);
+    assert_eq!(
+        loaded_checkpoint.worker_url.as_deref(),
+        Some(worker.base_url().as_str())
+    );
+    store.set_fail_save(false);
+    reopened.submit(CloudSyncJob::CloudSyncDeployResume {
+        target: lib_target.clone(),
+        token: None,
+        api_base_override: Some(cf.base_url()),
+    });
+    let (result2, has_checkpoint2, pending_save2) = wait_finished(&buf2, 1);
+    let info = result2.expect("正常退出重开后重试保存应成功");
+    assert!(!has_checkpoint2);
+    assert!(!pending_save2);
+    assert_eq!(info.worker_url, worker.base_url());
+    assert_eq!(info.storage, "r2");
+    assert_eq!(
+        cf.cf_requests().len(),
+        cf_after_deploy,
+        "重开续跑保存不得重新请求 Cloudflare"
+    );
+    assert_eq!(worker.setup_count(), 1);
+    let connection = load_connection(&config_dir, &library_id).expect("连接应已保存");
+    let new_account = secret_account_for(Edition::Dev, &library_id, &connection);
+    assert_eq!(store.accounts(), vec![new_account.clone()]);
+    assert_eq!(store.load(&pending_account).unwrap(), None);
+    assert_eq!(
+        CloudSecret::from_store_str(&store.load(&new_account).unwrap().unwrap()).unwrap(),
+        CloudSecret::self_hosted(worker.connection_key())
+    );
+    assert!(!deploy_checkpoint_path(&config_dir).exists());
+    assert!(worker.head().is_some());
+    assert_state_has_no_failure(&config_dir, &library_id);
+    let second_msgs = buf2.take_all();
+    assert_no_secrets_in_msgs(
+        &second_msgs,
+        &[
+            API_TOKEN,
+            setup_token.as_str(),
+            worker.connection_key().as_str(),
+        ],
+    );
+    assert_no_text_in_dir(
+        &config_dir,
+        &[
+            API_TOKEN,
+            setup_token.as_str(),
+            worker.connection_key().as_str(),
+            "qk_",
+        ],
+    );
+    reopened.shutdown(Duration::from_millis(400));
+}
+
+#[test]
+fn cloud_sync_deploy_switch_keeps_pending_and_checkpoint_for_original_library() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root_a = tmp.path().join("lib_a");
+    let root_b = tmp.path().join("lib_b");
+    let config_dir = tmp.path().join("config");
+    let backend_a = Fullfold::open(&root_a).unwrap();
+    let backend_b = Fullfold::open(&root_b).unwrap();
+    let library_a = backend_a.info().id;
+    let library_b = backend_b.info().id;
+    let worker = worker_stub();
+    let cf = cf_stub(&worker.base_url(), R2Mode::Available);
+    let store = Arc::new(SelectiveFailStore::new());
+    let pending_a = pending_secret_account_for(Edition::Dev, &library_a);
+    store.set_allowed_account(Some(pending_a.clone()));
+    store.set_fail_save(true);
+
+    let (mut scheduler, buf) = start_scheduler(config_dir.clone(), store.clone());
+    let target_a = target(&root_a, &library_a, 1);
+    let target_b = target(&root_b, &library_b, 2);
+    scheduler.submit(CloudSyncJob::CloudSyncDeployStart {
+        target: target_a.clone(),
+        token: API_TOKEN.to_string(),
+        api_base_override: Some(cf.base_url()),
+        previous_checkpoint: None,
+    });
+    let (result, has_checkpoint, pending_save) = wait_finished(&buf, 1);
+    assert!(result.is_err());
+    assert!(has_checkpoint && pending_save);
+    let setup_token = cf.uploaded_setup_token().unwrap();
+    let cf_after_deploy = cf.cf_requests().len();
+    assert!(store.load(&pending_a).unwrap().is_some());
+    assert!(deploy_checkpoint_path(&config_dir).exists());
+
+    // 切到 B 库：只清内存令牌/控制，旧库 pending 钥匙串项与检查点保留。
+    scheduler.submit(CloudSyncJob::CloudSyncRefresh {
+        target: target_b.clone(),
+    });
+    let snapshot_b = wait_snapshot(&buf, 2);
+    assert!(!snapshot_b.snapshot.syncing);
+    assert!(store.load(&pending_a).unwrap().is_some());
+    assert!(deploy_checkpoint_path(&config_dir).exists());
+    assert!(!connection_path(&config_dir, &library_a).exists());
+    assert!(!connection_path(&config_dir, &library_b).exists());
+    let pending_b = pending_secret_account_for(Edition::Dev, &library_b);
+    assert_eq!(store.load(&pending_b).unwrap(), None);
+    scheduler.submit(CloudSyncJob::CloudSyncDeployLoad {
+        target: target_b.clone(),
+    });
+    let (_loaded_b_checkpoint, loaded_b_pending) = wait_checkpoint(&buf, 2);
+    assert!(!loaded_b_pending, "B 库不应看到 A 库的待保存项");
+
+    // 切回 A 库：Load 仍可恢复待保存结果并只重跑保存，无 Cloudflare 请求。
+    scheduler.submit(CloudSyncJob::CloudSyncDeployLoad {
+        target: target_a.clone(),
+    });
+    let (loaded_checkpoint, loaded_pending) = wait_checkpoint(&buf, 1);
+    assert!(loaded_pending, "切回原库应能找回待保存结果");
+    let loaded_checkpoint = loaded_checkpoint.expect("切回原库检查点仍在");
+    assert!(loaded_checkpoint.setup_done);
+    store.set_fail_save(false);
+    scheduler.submit(CloudSyncJob::CloudSyncDeployResume {
+        target: target_a.clone(),
+        token: None,
+        api_base_override: Some(cf.base_url()),
+    });
+    let (result2, has_checkpoint2, pending_save2) = wait_finished(&buf, 1);
+    let info = result2.expect("切回原库重试保存应成功");
+    assert!(!has_checkpoint2);
+    assert!(!pending_save2);
+    assert_eq!(info.worker_url, worker.base_url());
+    assert_eq!(info.storage, "r2");
+    assert_eq!(
+        cf.cf_requests().len(),
+        cf_after_deploy,
+        "切回原库重跑保存不得重新请求 Cloudflare"
+    );
+    assert_eq!(worker.setup_count(), 1);
+    let connection = load_connection(&config_dir, &library_a).expect("A 库连接应已保存");
+    assert!(matches!(
+        &connection,
+        CloudConnectionConfig::SelfHosted { endpoint, .. } if endpoint == &worker.base_url()
+    ));
+    let new_account = secret_account_for(Edition::Dev, &library_a, &connection);
+    assert_eq!(store.accounts(), vec![new_account.clone()]);
+    assert_eq!(store.load(&pending_a).unwrap(), None);
+    assert!(!deploy_checkpoint_path(&config_dir).exists());
+    assert!(!connection_path(&config_dir, &library_b).exists());
+    assert!(worker.head().is_some());
+    assert_state_has_no_failure(&config_dir, &library_a);
     let msgs = buf.take_all();
     assert_no_secrets_in_msgs(
         &msgs,
@@ -1810,13 +1997,124 @@ fn cloud_sync_deploy_exit_cleans_pending_key_and_checkpoint_after_save_failure()
             "qk_",
         ],
     );
-    for secret in [
-        API_TOKEN,
-        setup_token.as_str(),
-        worker.connection_key().as_str(),
-    ] {
-        assert!(!message.contains(secret), "错误文案不得包含敏感值");
-    }
+    scheduler.shutdown(Duration::from_millis(400));
+}
+
+#[test]
+fn cloud_sync_deploy_switch_keeps_checkpoint_after_network_failure_and_resumes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root_a = tmp.path().join("lib_a");
+    let root_b = tmp.path().join("lib_b");
+    let config_dir = tmp.path().join("config");
+    let backend_a = Fullfold::open(&root_a).unwrap();
+    let backend_b = Fullfold::open(&root_b).unwrap();
+    let library_a = backend_a.info().id;
+    let library_b = backend_b.info().id;
+    let worker = worker_stub();
+    let cf = cf_stub(&worker.base_url(), R2Mode::Available);
+    let store = Arc::new(InMemorySecretStore::new());
+    let put_path = format!(
+        "/client/v4/accounts/acc-example-01/workers/scripts/{DEFAULT_WORKER_NAME}"
+    );
+    let enable_path = format!("{put_path}/subdomain");
+    cf.push_drop_fault("POST", &enable_path);
+
+    let (mut scheduler, buf) = start_scheduler(config_dir.clone(), store.clone());
+    let target_a = target(&root_a, &library_a, 1);
+    let target_b = target(&root_b, &library_b, 2);
+    scheduler.submit(CloudSyncJob::CloudSyncDeployStart {
+        target: target_a.clone(),
+        token: API_TOKEN.to_string(),
+        api_base_override: Some(cf.base_url()),
+        previous_checkpoint: None,
+    });
+    let (result, has_checkpoint, pending_save) = wait_finished(&buf, 1);
+    assert_eq!(result.unwrap_err(), DEPLOY_INTERRUPTED_MESSAGE);
+    assert!(has_checkpoint);
+    assert!(!pending_save);
+    let first_setup_token = cf.uploaded_setup_token().expect("首次上传应携带 SETUP_TOKEN");
+    let checkpoint = load_deploy_checkpoint(&config_dir).expect("网络失败应保留检查点");
+    assert!(checkpoint.worker_uploaded);
+    assert!(!checkpoint.setup_done);
+    assert_eq!(worker.setup_count(), 0);
+
+    // 网络失败后切库：检查点保留，原库仍可续跑。
+    scheduler.submit(CloudSyncJob::CloudSyncRefresh {
+        target: target_b.clone(),
+    });
+    let snapshot_b = wait_snapshot(&buf, 2);
+    assert!(!snapshot_b.snapshot.syncing);
+    assert!(load_deploy_checkpoint(&config_dir).is_some());
+    assert!(!connection_path(&config_dir, &library_a).exists());
+    assert!(!connection_path(&config_dir, &library_b).exists());
+
+    scheduler.submit(CloudSyncJob::CloudSyncDeployLoad {
+        target: target_a.clone(),
+    });
+    let (loaded_checkpoint, loaded_pending) = wait_checkpoint(&buf, 1);
+    assert!(loaded_checkpoint.is_some(), "切回原库应保留可续跑检查点");
+    assert!(!loaded_pending);
+    scheduler.submit(CloudSyncJob::CloudSyncDeployResume {
+        target: target_a.clone(),
+        token: Some(API_TOKEN.to_string()),
+        api_base_override: Some(cf.base_url()),
+    });
+    let (result2, has_checkpoint2, pending_save2) = wait_finished(&buf, 1);
+    let info = result2.expect("切回原库续跑应成功");
+    assert!(!has_checkpoint2);
+    assert!(!pending_save2);
+    assert_eq!(info.worker_url, worker.base_url());
+    assert_eq!(worker.setup_count(), 1);
+    let new_setup_token = cf.uploaded_setup_token().expect("续跑应上传新 SETUP_TOKEN");
+    assert_ne!(new_setup_token, first_setup_token);
+    let all_cf = cf.cf_requests();
+    assert_eq!(
+        count_requests(&all_cf, "POST", "/client/v4/accounts/acc-example-01/d1/database"),
+        1,
+        "切库后续跑不得重复创建 D1"
+    );
+    assert_eq!(
+        count_requests(&all_cf, "POST", "/client/v4/accounts/acc-example-01/r2/buckets"),
+        1,
+        "切库后续跑不得重复创建 R2"
+    );
+    assert_eq!(
+        count_requests(&all_cf, "POST", &format!("/client/v4/accounts/acc-example-01/d1/database/d1-uuid-example-0001/query")),
+        4,
+        "切库后续跑不得重放迁移"
+    );
+    assert_eq!(count_requests(&all_cf, "PUT", &put_path), 2);
+    assert_eq!(count_requests(&all_cf, "POST", &enable_path), 2);
+    let connection = load_connection(&config_dir, &library_a).expect("A 库连接应已保存");
+    let account = secret_account_for(Edition::Dev, &library_a, &connection);
+    assert_eq!(
+        CloudSecret::from_store_str(&store.load(&account).unwrap().unwrap()).unwrap(),
+        CloudSecret::self_hosted(worker.connection_key())
+    );
+    assert!(!deploy_checkpoint_path(&config_dir).exists());
+    assert!(!connection_path(&config_dir, &library_b).exists());
+    assert_state_has_no_failure(&config_dir, &library_a);
+    let msgs = buf.take_all();
+    assert_no_secrets_in_msgs(
+        &msgs,
+        &[
+            API_TOKEN,
+            first_setup_token.as_str(),
+            new_setup_token.as_str(),
+            worker.connection_key().as_str(),
+        ],
+    );
+    assert_no_text_in_dir(
+        &config_dir,
+        &[
+            API_TOKEN,
+            first_setup_token.as_str(),
+            new_setup_token.as_str(),
+            worker.connection_key().as_str(),
+            "qk_",
+        ],
+    );
+    scheduler.shutdown(Duration::from_millis(400));
 }
 
 // 防止未使用导入告警（骨架 helper 与新类型显式引用）。
