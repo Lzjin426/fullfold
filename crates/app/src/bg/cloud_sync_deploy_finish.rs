@@ -95,7 +95,7 @@ pub(super) fn handle_deploy_success(
         if shared_guard.current_attempt == attempt && !cancelled && !ctx.is_cancelled() {
             // 持锁落盘/入钥匙串，避免与取消/切库/退出清理交错后遗留待保存密钥。
             let checkpoint = pending_checkpoint(Some(checkpoint), &pending);
-            let _ = save_deploy_checkpoint(&ctx.config_dir, &checkpoint);
+            let _ = save_deploy_checkpoint(&ctx.config_dir, &ctx.library_id, &checkpoint);
             let _ = save_pending_secret(&ctx, &pending);
             shared_guard.pending = Some(pending.clone());
             shared_guard.checkpoint = Some(checkpoint);
@@ -176,7 +176,7 @@ pub(super) fn complete_pending_save(
                 current && !ctx.is_cancelled()
             };
             let _ = delete_pending_secret(ctx);
-            let _ = delete_deploy_checkpoint(&ctx.config_dir);
+            let _ = delete_deploy_checkpoint(&ctx.config_dir, &ctx.library_id);
             if !finished {
                 return;
             }
@@ -198,9 +198,12 @@ pub(super) fn complete_pending_save(
                 let mut shared_guard = lock(shared);
                 if shared_guard.current_attempt == attempt && !ctx.is_cancelled() {
                     let checkpoint =
-                        pending_checkpoint(load_deploy_checkpoint(&ctx.config_dir), pending);
+                        pending_checkpoint(
+                            load_deploy_checkpoint(&ctx.config_dir, &ctx.library_id),
+                            pending,
+                        );
                     // 持锁更新内存与钥匙串/检查点，防止与取消/切库清理交错后复写残留密钥。
-                    let _ = save_deploy_checkpoint(&ctx.config_dir, &checkpoint);
+                    let _ = save_deploy_checkpoint(&ctx.config_dir, &ctx.library_id, &checkpoint);
                     let _ = save_pending_secret(ctx, pending);
                     shared_guard.current_attempt = 0;
                     shared_guard.control = None;
@@ -261,7 +264,7 @@ pub(super) fn handle_deploy_failure(
         if lock(shared).current_attempt != attempt {
             return;
         }
-        let _ = save_deploy_checkpoint(&ctx.config_dir, &failure.checkpoint);
+        let _ = save_deploy_checkpoint(&ctx.config_dir, &ctx.library_id, &failure.checkpoint);
         let still_current = {
             let mut shared_guard = lock(shared);
             if shared_guard.current_attempt == attempt {
@@ -288,10 +291,10 @@ pub(super) fn handle_deploy_failure(
     let message = redact(&deploy_error_message(&failure.error), secrets);
     let has_progress = checkpoint_has_progress(&failure.checkpoint);
     let has_checkpoint = if has_progress {
-        save_deploy_checkpoint(&ctx.config_dir, &failure.checkpoint).is_ok()
-            || load_deploy_checkpoint(&ctx.config_dir).is_some()
+        save_deploy_checkpoint(&ctx.config_dir, &ctx.library_id, &failure.checkpoint).is_ok()
+            || load_deploy_checkpoint(&ctx.config_dir, &ctx.library_id).is_some()
     } else {
-        load_deploy_checkpoint(&ctx.config_dir).is_some()
+        load_deploy_checkpoint(&ctx.config_dir, &ctx.library_id).is_some()
     };
     let current = {
         let mut shared_guard = lock(shared);
@@ -314,7 +317,7 @@ pub(super) fn handle_deploy_failure(
 /// 取消/切库清理：删除待保存密钥临时条目与库外检查点（不触碰已有连接与凭据）。
 pub(super) fn cleanup_pending_artifacts(ctx: &CloudSyncContext) {
     let _ = delete_pending_secret(ctx);
-    let _ = delete_deploy_checkpoint(&ctx.config_dir);
+    let _ = delete_deploy_checkpoint(&ctx.config_dir, &ctx.library_id);
 }
 
 /// 读取共享内存中同目标的待保存结果。

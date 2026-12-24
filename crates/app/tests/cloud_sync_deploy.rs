@@ -558,8 +558,8 @@ fn cloud_sync_deploy_full_flow_saves_connection_triggers_sync_and_clears_checkpo
     assert!(!format!("{:?}", store).contains(&connection_key));
 
     // 检查点已删除、状态无失败、全目录无敏感令牌/密钥。
-    assert!(!deploy_checkpoint_path(&config_dir).exists());
-    assert_eq!(load_deploy_checkpoint(&config_dir), None);
+    assert!(!deploy_checkpoint_path(&config_dir, &library_id).exists());
+    assert_eq!(load_deploy_checkpoint(&config_dir, &library_id), None);
     assert_state_has_no_failure(&config_dir, &library_id);
     let state = SyncPaths::for_library(&config_dir, &library_id)
         .load_state()
@@ -640,7 +640,7 @@ fn cloud_sync_deploy_pause_resume_reuses_resources_and_setup_token() {
     )));
 
     // 检查点落盘（非密）且无失败/连接污染。
-    let checkpoint = load_deploy_checkpoint(&config_dir).expect("暂停应持久化检查点");
+    let checkpoint = load_deploy_checkpoint(&config_dir, &library_id).expect("暂停应持久化检查点");
     assert_eq!(checkpoint.v, 1);
     assert!(checkpoint.account_id.is_some());
     assert!(checkpoint.d1_database_id.is_some());
@@ -721,7 +721,7 @@ fn cloud_sync_deploy_pause_resume_reuses_resources_and_setup_token() {
     assert_eq!(count_requests(&all_cf, "PUT", &put_path), 2);
     assert_eq!(count_requests(&all_cf, "POST", &enable_path), 1, "续跑应跳过已启用子域");
 
-    assert!(!deploy_checkpoint_path(&config_dir).exists());
+    assert!(!deploy_checkpoint_path(&config_dir, &library_id).exists());
     let connection = load_connection(&config_dir, &library_id).expect("应保存连接");
     assert!(matches!(
         &connection,
@@ -793,7 +793,7 @@ fn cloud_sync_deploy_network_failure_persists_checkpoint_and_restart_resumes() {
     assert!(has_checkpoint, "网络失败应保留检查点");
     assert_eq!(worker.setup_count(), 0);
 
-    let checkpoint = load_deploy_checkpoint(&config_dir).expect("失败应持久化检查点");
+    let checkpoint = load_deploy_checkpoint(&config_dir, &library_id).expect("失败应持久化检查点");
     assert!(checkpoint.account_id.is_some());
     assert!(checkpoint.d1_database_id.is_some());
     assert!(checkpoint.d1_migrated);
@@ -869,7 +869,7 @@ fn cloud_sync_deploy_network_failure_persists_checkpoint_and_restart_resumes() {
     assert_eq!(count_requests(&all_cf, "PUT", &put_path), 2);
     assert_eq!(count_requests(&all_cf, "POST", &enable_path), 2);
 
-    assert!(!deploy_checkpoint_path(&config_dir).exists());
+    assert!(!deploy_checkpoint_path(&config_dir, &library_id).exists());
     let connection = load_connection(&config_dir, &library_id).expect("应保存连接");
     let account = secret_account_for(Edition::Dev, &library_id, &connection);
     assert_eq!(
@@ -937,7 +937,7 @@ fn cloud_sync_deploy_invalid_token_maps_human_error_without_leaking() {
         1
     );
     assert_eq!(cf_requests.len(), 1, "令牌无效后不得继续请求账号/资源");
-    assert!(!deploy_checkpoint_path(&config_dir).exists());
+    assert!(!deploy_checkpoint_path(&config_dir, &library_id).exists());
     assert!(!connection_path(&config_dir, &library_id).exists());
     assert!(store.accounts().is_empty());
     assert!(!SyncPaths::for_library(&config_dir, &library_id).state_path().exists());
@@ -988,7 +988,7 @@ fn cloud_sync_deploy_cancel_is_silent_and_keeps_state_clean() {
     );
     assert_eq!(cf_requests.len(), 1, "取消后不得继续创建资源");
     assert_eq!(worker.setup_count(), 0);
-    assert!(!deploy_checkpoint_path(&config_dir).exists());
+    assert!(!deploy_checkpoint_path(&config_dir, &library_id).exists());
     assert!(!connection_path(&config_dir, &library_id).exists());
     assert!(store.accounts().is_empty());
     assert!(!SyncPaths::for_library(&config_dir, &library_id).state_path().exists());
@@ -1045,7 +1045,8 @@ fn cloud_sync_deploy_library_switch_cancels_and_isolates_new_library() {
     );
     assert_eq!(cf_requests.len(), 1, "切库后旧部署不得继续创建资源");
     assert_eq!(worker.setup_count(), 0);
-    assert!(!deploy_checkpoint_path(&config_dir).exists());
+    assert!(!deploy_checkpoint_path(&config_dir, &library_a).exists());
+    assert!(!deploy_checkpoint_path(&config_dir, &library_b).exists());
     assert!(!connection_path(&config_dir, &library_a).exists());
     assert!(!connection_path(&config_dir, &library_b).exists());
     assert!(store.accounts().is_empty());
@@ -1091,7 +1092,7 @@ fn cloud_sync_deploy_stop_cancels_bounded_and_clears_memory() {
     let (_progress, paused, finished, snapshots) = collect_msgs(&msgs);
     assert!(!paused && !finished && snapshots.is_empty());
     assert_no_secrets_in_msgs(&msgs, &[API_TOKEN]);
-    assert!(!deploy_checkpoint_path(&config_dir).exists());
+    assert!(!deploy_checkpoint_path(&config_dir, &library_id).exists());
     assert!(!connection_path(&config_dir, &library_id).exists());
     assert!(store.accounts().is_empty());
     assert_no_text_in_dir(&config_dir, &[API_TOKEN, "qk_"]);
@@ -1180,7 +1181,7 @@ fn cloud_sync_deploy_replaces_existing_connection_and_preserves_sync_videos() {
     assert!(state.sync_videos, "更换存储应保留同步视频开关");
     assert!(state.sync_enabled);
     assert!(state.last_error.is_none());
-    assert!(!deploy_checkpoint_path(&config_dir).exists());
+    assert!(!deploy_checkpoint_path(&config_dir, &library_id).exists());
     let msgs = buf.take_all();
     let (_, _, _, snapshots) = collect_msgs(&msgs);
     assert!(snapshots.iter().any(|update| {
@@ -1342,7 +1343,7 @@ fn cloud_sync_deploy_save_failure_keeps_pending_result_and_retries_save_only() {
     );
     assert_eq!(store.accounts(), vec![old_account.clone()]);
     assert!(store.load(&old_account).unwrap().is_some());
-    let checkpoint = load_deploy_checkpoint(&config_dir).expect("保存失败必须保留检查点");
+    let checkpoint = load_deploy_checkpoint(&config_dir, &library_id).expect("保存失败必须保留检查点");
     assert!(checkpoint.setup_done);
     assert_eq!(
         checkpoint.worker_url.as_deref(),
@@ -1403,7 +1404,7 @@ fn cloud_sync_deploy_save_failure_keeps_pending_result_and_retries_save_only() {
         CloudSecret::self_hosted(worker.connection_key())
     );
     assert_eq!(store.load(&old_account).unwrap(), None, "旧凭据应被替换");
-    assert!(!deploy_checkpoint_path(&config_dir).exists());
+    assert!(!deploy_checkpoint_path(&config_dir, &library_id).exists());
     assert!(worker.head().is_some(), "重试保存成功后应触发首次同步");
     assert_state_has_no_failure(&config_dir, &library_id);
     let second_msgs = buf.take_all();
@@ -1472,7 +1473,7 @@ fn cloud_sync_deploy_pending_save_survives_restart_and_resumes_without_cloudflar
         .expect("待保存项应写入钥匙串临时条目");
     assert!(pending_raw.contains(&worker.connection_key()));
     assert!(!pending_raw.contains(API_TOKEN), "待保存项不得包含 API 令牌");
-    let checkpoint = load_deploy_checkpoint(&config_dir).expect("保存失败后检查点仍在");
+    let checkpoint = load_deploy_checkpoint(&config_dir, &library_id).expect("保存失败后检查点仍在");
     assert!(checkpoint.setup_done);
     assert_eq!(
         checkpoint.worker_url.as_deref(),
@@ -1560,7 +1561,7 @@ fn cloud_sync_deploy_pending_save_survives_restart_and_resumes_without_cloudflar
         CloudSecret::from_store_str(&store.load(&new_account).unwrap().unwrap()).unwrap(),
         CloudSecret::self_hosted(worker.connection_key())
     );
-    assert!(!deploy_checkpoint_path(&config_dir).exists());
+    assert!(!deploy_checkpoint_path(&config_dir, &library_id).exists());
     assert!(worker.head().is_some(), "保存成功后应触发首次同步");
     assert_state_has_no_failure(&config_dir, &library_id);
     let second_msgs = buf2.take_all();
@@ -1645,7 +1646,7 @@ fn cloud_sync_deploy_missing_pending_after_restart_reports_already_initialized_w
     );
     assert_eq!(worker.setup_count(), 1);
     assert!(!connection_path(&config_dir, &library_id).exists());
-    let checkpoint = load_deploy_checkpoint(&config_dir).expect("检查点仍保留");
+    let checkpoint = load_deploy_checkpoint(&config_dir, &library_id).expect("检查点仍保留");
     assert!(checkpoint.setup_done);
     let msgs = buf2.take_all();
     assert_no_secrets_in_msgs(
@@ -1709,14 +1710,14 @@ fn cloud_sync_deploy_cancel_cleans_pending_key_and_checkpoint_after_save_failure
     assert!(has_checkpoint && pending_save);
     let setup_token = cf.uploaded_setup_token().unwrap();
     assert!(store.load(&pending_account).unwrap().is_some());
-    assert!(deploy_checkpoint_path(&config_dir).exists());
+    assert!(deploy_checkpoint_path(&config_dir, &library_id).exists());
 
     // 用户取消：清理待保存密钥临时条目与检查点，不触碰已有连接/凭据。
     scheduler.submit(CloudSyncJob::CloudSyncDeployCancel {
         target: lib_target.clone(),
     });
     assert_eq!(store.load(&pending_account).unwrap(), None);
-    assert!(!deploy_checkpoint_path(&config_dir).exists());
+    assert!(!deploy_checkpoint_path(&config_dir, &library_id).exists());
     assert_eq!(
         load_connection(&config_dir, &library_id),
         Some(old_config.clone())
@@ -1789,7 +1790,7 @@ fn cloud_sync_deploy_exit_keeps_pending_and_restart_resumes_save_without_cloudfl
         assert!(!message.contains(secret), "错误文案不得包含敏感值");
     }
     assert!(store.load(&pending_account).unwrap().is_some());
-    assert!(deploy_checkpoint_path(&config_dir).exists());
+    assert!(deploy_checkpoint_path(&config_dir, &library_id).exists());
     let cf_after_deploy = cf.cf_requests().len();
     assert_eq!(worker.setup_count(), 1);
 
@@ -1802,7 +1803,7 @@ fn cloud_sync_deploy_exit_keeps_pending_and_restart_resumes_save_without_cloudfl
         "正常退出不得删除待保存钥匙串临时条目"
     );
     assert!(
-        deploy_checkpoint_path(&config_dir).exists(),
+        deploy_checkpoint_path(&config_dir, &library_id).exists(),
         "正常退出不得删除检查点"
     );
     assert!(!connection_path(&config_dir, &library_id).exists());
@@ -1865,7 +1866,7 @@ fn cloud_sync_deploy_exit_keeps_pending_and_restart_resumes_save_without_cloudfl
         CloudSecret::from_store_str(&store.load(&new_account).unwrap().unwrap()).unwrap(),
         CloudSecret::self_hosted(worker.connection_key())
     );
-    assert!(!deploy_checkpoint_path(&config_dir).exists());
+    assert!(!deploy_checkpoint_path(&config_dir, &library_id).exists());
     assert!(worker.head().is_some());
     assert_state_has_no_failure(&config_dir, &library_id);
     let second_msgs = buf2.take_all();
@@ -1921,7 +1922,8 @@ fn cloud_sync_deploy_switch_keeps_pending_and_checkpoint_for_original_library() 
     let setup_token = cf.uploaded_setup_token().unwrap();
     let cf_after_deploy = cf.cf_requests().len();
     assert!(store.load(&pending_a).unwrap().is_some());
-    assert!(deploy_checkpoint_path(&config_dir).exists());
+    assert!(deploy_checkpoint_path(&config_dir, &library_a).exists());
+    assert!(!deploy_checkpoint_path(&config_dir, &library_b).exists());
 
     // 切到 B 库：只清内存令牌/控制，旧库 pending 钥匙串项与检查点保留。
     scheduler.submit(CloudSyncJob::CloudSyncRefresh {
@@ -1930,7 +1932,8 @@ fn cloud_sync_deploy_switch_keeps_pending_and_checkpoint_for_original_library() 
     let snapshot_b = wait_snapshot(&buf, 2);
     assert!(!snapshot_b.snapshot.syncing);
     assert!(store.load(&pending_a).unwrap().is_some());
-    assert!(deploy_checkpoint_path(&config_dir).exists());
+    assert!(deploy_checkpoint_path(&config_dir, &library_a).exists());
+    assert!(!deploy_checkpoint_path(&config_dir, &library_b).exists());
     assert!(!connection_path(&config_dir, &library_a).exists());
     assert!(!connection_path(&config_dir, &library_b).exists());
     let pending_b = pending_secret_account_for(Edition::Dev, &library_b);
@@ -1938,7 +1941,11 @@ fn cloud_sync_deploy_switch_keeps_pending_and_checkpoint_for_original_library() 
     scheduler.submit(CloudSyncJob::CloudSyncDeployLoad {
         target: target_b.clone(),
     });
-    let (_loaded_b_checkpoint, loaded_b_pending) = wait_checkpoint(&buf, 2);
+    let (loaded_b_checkpoint, loaded_b_pending) = wait_checkpoint(&buf, 2);
+    assert!(
+        loaded_b_checkpoint.is_none(),
+        "B 库 Load 不得读到 A 库检查点"
+    );
     assert!(!loaded_b_pending, "B 库不应看到 A 库的待保存项");
 
     // 切回 A 库：Load 仍可恢复待保存结果并只重跑保存，无 Cloudflare 请求。
@@ -1975,7 +1982,8 @@ fn cloud_sync_deploy_switch_keeps_pending_and_checkpoint_for_original_library() 
     let new_account = secret_account_for(Edition::Dev, &library_a, &connection);
     assert_eq!(store.accounts(), vec![new_account.clone()]);
     assert_eq!(store.load(&pending_a).unwrap(), None);
-    assert!(!deploy_checkpoint_path(&config_dir).exists());
+    assert!(!deploy_checkpoint_path(&config_dir, &library_a).exists());
+    assert!(!deploy_checkpoint_path(&config_dir, &library_b).exists());
     assert!(!connection_path(&config_dir, &library_b).exists());
     assert!(worker.head().is_some());
     assert_state_has_no_failure(&config_dir, &library_a);
@@ -2033,7 +2041,7 @@ fn cloud_sync_deploy_switch_keeps_checkpoint_after_network_failure_and_resumes()
     assert!(has_checkpoint);
     assert!(!pending_save);
     let first_setup_token = cf.uploaded_setup_token().expect("首次上传应携带 SETUP_TOKEN");
-    let checkpoint = load_deploy_checkpoint(&config_dir).expect("网络失败应保留检查点");
+    let checkpoint = load_deploy_checkpoint(&config_dir, &library_a).expect("网络失败应保留检查点");
     assert!(checkpoint.worker_uploaded);
     assert!(!checkpoint.setup_done);
     assert_eq!(worker.setup_count(), 0);
@@ -2044,7 +2052,9 @@ fn cloud_sync_deploy_switch_keeps_checkpoint_after_network_failure_and_resumes()
     });
     let snapshot_b = wait_snapshot(&buf, 2);
     assert!(!snapshot_b.snapshot.syncing);
-    assert!(load_deploy_checkpoint(&config_dir).is_some());
+    assert!(load_deploy_checkpoint(&config_dir, &library_a).is_some());
+    assert!(!deploy_checkpoint_path(&config_dir, &library_b).exists());
+    assert!(!load_deploy_checkpoint(&config_dir, &library_b).is_some());
     assert!(!connection_path(&config_dir, &library_a).exists());
     assert!(!connection_path(&config_dir, &library_b).exists());
 
@@ -2091,7 +2101,8 @@ fn cloud_sync_deploy_switch_keeps_checkpoint_after_network_failure_and_resumes()
         CloudSecret::from_store_str(&store.load(&account).unwrap().unwrap()).unwrap(),
         CloudSecret::self_hosted(worker.connection_key())
     );
-    assert!(!deploy_checkpoint_path(&config_dir).exists());
+    assert!(!deploy_checkpoint_path(&config_dir, &library_a).exists());
+    assert!(!deploy_checkpoint_path(&config_dir, &library_b).exists());
     assert!(!connection_path(&config_dir, &library_b).exists());
     assert_state_has_no_failure(&config_dir, &library_a);
     let msgs = buf.take_all();
@@ -2122,7 +2133,8 @@ fn cloud_sync_deploy_switch_keeps_checkpoint_after_network_failure_and_resumes()
 fn cloud_sync_deploy_checkpoint_helpers_roundtrip_and_corrupt_tolerance() {
     let tmp = tempfile::tempdir().unwrap();
     let config_dir = tmp.path().join("config");
-    assert_eq!(load_deploy_checkpoint(&config_dir), None);
+    let library_id = "lib-example";
+    assert_eq!(load_deploy_checkpoint(&config_dir, library_id), None);
     let checkpoint = DeployCheckpoint {
         v: 1,
         account_id: Some("acc-example".to_string()),
@@ -2132,26 +2144,113 @@ fn cloud_sync_deploy_checkpoint_helpers_roundtrip_and_corrupt_tolerance() {
         updated_ms: 42,
         ..Default::default()
     };
-    save_deploy_checkpoint(&config_dir, &checkpoint).unwrap();
-    assert_eq!(load_deploy_checkpoint(&config_dir), Some(checkpoint.clone()));
-    let path = deploy_checkpoint_path(&config_dir);
+    save_deploy_checkpoint(&config_dir, library_id, &checkpoint).unwrap();
+    assert_eq!(
+        load_deploy_checkpoint(&config_dir, library_id),
+        Some(checkpoint.clone())
+    );
+    let path = deploy_checkpoint_path(&config_dir, library_id);
     assert!(path.is_file());
     assert_eq!(
         path,
-        SyncPaths::for_library(&config_dir, "").sync_root().join("deploy-checkpoint.json")
+        SyncPaths::for_library(&config_dir, library_id)
+            .library_dir()
+            .join("deploy-checkpoint.json")
     );
+    // 按图库隔离：其它库读不到本库检查点。
+    assert_eq!(load_deploy_checkpoint(&config_dir, "lib-other"), None);
     assert_no_text_in_dir(&config_dir, &["qk_", "cf-token"]);
     // 损坏或版本不符：容错返回 None，可重新开始。
     fs::write(&path, b"{not-json").unwrap();
-    assert_eq!(load_deploy_checkpoint(&config_dir), None);
+    assert_eq!(load_deploy_checkpoint(&config_dir, library_id), None);
     let bad_version = DeployCheckpoint {
         v: 2,
         ..checkpoint.clone()
     };
-    save_deploy_checkpoint(&config_dir, &bad_version).unwrap();
-    assert_eq!(load_deploy_checkpoint(&config_dir), None);
-    delete_deploy_checkpoint(&config_dir).unwrap();
+    save_deploy_checkpoint(&config_dir, library_id, &bad_version).unwrap();
+    assert_eq!(load_deploy_checkpoint(&config_dir, library_id), None);
+    delete_deploy_checkpoint(&config_dir, library_id).unwrap();
     assert!(!path.exists());
-    delete_deploy_checkpoint(&config_dir).unwrap();
+    delete_deploy_checkpoint(&config_dir, library_id).unwrap();
     let _ = DEFAULT_D1_NAME;
+}
+
+#[test]
+fn cloud_sync_deploy_checkpoint_is_isolated_per_library() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root_a = tmp.path().join("lib_a");
+    let root_b = tmp.path().join("lib_b");
+    let config_dir = tmp.path().join("config");
+    let backend_a = Fullfold::open(&root_a).unwrap();
+    let backend_b = Fullfold::open(&root_b).unwrap();
+    let library_a = backend_a.info().id;
+    let library_b = backend_b.info().id;
+    assert_ne!(library_a, library_b);
+    let store = Arc::new(InMemorySecretStore::new());
+    let checkpoint_a = DeployCheckpoint {
+        v: 1,
+        account_id: Some("acc-a-example".to_string()),
+        worker_uploaded: true,
+        updated_ms: 1,
+        ..Default::default()
+    };
+    let checkpoint_b = DeployCheckpoint {
+        v: 1,
+        account_id: Some("acc-b-example".to_string()),
+        worker_uploaded: true,
+        updated_ms: 2,
+        ..Default::default()
+    };
+    save_deploy_checkpoint(&config_dir, &library_a, &checkpoint_a).unwrap();
+    assert_ne!(
+        deploy_checkpoint_path(&config_dir, &library_a),
+        deploy_checkpoint_path(&config_dir, &library_b)
+    );
+    let (mut scheduler, buf) = start_scheduler(config_dir.clone(), store.clone());
+    let target_a = target(&root_a, &library_a, 1);
+    let target_b = target(&root_b, &library_b, 2);
+
+    // A 库自身能恢复自己的检查点（并让调度器认同 A 库目标）。
+    scheduler.submit(CloudSyncJob::CloudSyncDeployLoad {
+        target: target_a.clone(),
+    });
+    let (loaded_a, pending_a) = wait_checkpoint(&buf, 1);
+    assert_eq!(
+        loaded_a.and_then(|checkpoint| checkpoint.account_id),
+        Some("acc-a-example".to_string())
+    );
+    assert!(!pending_a);
+
+    // A 库有待恢复检查点时，B 库 Load 不得看到。
+    scheduler.submit(CloudSyncJob::CloudSyncDeployLoad {
+        target: target_b.clone(),
+    });
+    let (loaded_b, pending_b) = wait_checkpoint(&buf, 2);
+    assert!(loaded_b.is_none(), "B 库不得看到 A 库的检查点");
+    assert!(!pending_b);
+
+    // A 取消清理只删 A 的检查点，不删除 B 的检查点。
+    save_deploy_checkpoint(&config_dir, &library_b, &checkpoint_b).unwrap();
+    scheduler.submit(CloudSyncJob::CloudSyncDeployCancel {
+        target: target_a.clone(),
+    });
+    assert!(!deploy_checkpoint_path(&config_dir, &library_a).exists());
+    assert!(deploy_checkpoint_path(&config_dir, &library_b).exists());
+    assert_eq!(
+        load_deploy_checkpoint(&config_dir, &library_b)
+            .and_then(|checkpoint| checkpoint.account_id),
+        Some("acc-b-example".to_string())
+    );
+
+    // B 库 Load 只读自己的检查点。
+    scheduler.submit(CloudSyncJob::CloudSyncDeployLoad {
+        target: target_b.clone(),
+    });
+    let (loaded_b, pending_b) = wait_checkpoint(&buf, 2);
+    assert_eq!(
+        loaded_b.and_then(|checkpoint| checkpoint.account_id),
+        Some("acc-b-example".to_string())
+    );
+    assert!(!pending_b);
+    scheduler.shutdown(Duration::from_millis(400));
 }

@@ -1,6 +1,7 @@
 //! 一键自部署检查点持久化与错误人话/脱敏（M4b2b-app）。
 //!
-//! 检查点只含公开资源标识（非密），原子落盘到 `<config_dir>/sync/deploy-checkpoint.json`；
+//! 检查点只含公开资源标识（非密），按图库隔离，原子落盘到
+//! `<config_dir>/sync/libraries/<library_id>/deploy-checkpoint.json`；
 //! 加载失败/损坏/版本不符一律忽略（可重新开始）。
 
 #![cfg(not(target_family = "wasm"))]
@@ -14,7 +15,7 @@ use fullfold_core::sync::{DeployCheckpoint, DeployError, DeployErrorKind, SyncPa
 
 use super::cloud_sync::{DEPLOY_INVALID_TOKEN_MESSAGE, DEPLOY_INTERRUPTED_MESSAGE};
 
-/// 库外部署检查点文件名（位于 `<config_dir>/sync/`；开发版/正式版目录天然隔离）。
+/// 库外部署检查点文件名（位于 `<config_dir>/sync/libraries/<library_id>/`；按图库隔离）。
 pub const DEPLOY_CHECKPOINT_FILE: &str = "deploy-checkpoint.json";
 /// 暂停后保留的续跑错误文案（不展示为失败）。
 const DEPLOY_PAUSED_MESSAGE: &str = "部署已暂停，可稍后继续。";
@@ -24,16 +25,16 @@ pub const DEPLOY_ALREADY_INITIALIZED_MESSAGE: &str =
 
 // ---------------------------------------------------------------- 检查点持久化
 
-/// 库外部署检查点路径：`<config_dir>/sync/deploy-checkpoint.json`。
-pub fn deploy_checkpoint_path(config_dir: &Path) -> PathBuf {
-    SyncPaths::for_library(config_dir, "")
-        .sync_root()
+/// 库外部署检查点路径：`<config_dir>/sync/libraries/<library_id>/deploy-checkpoint.json`。
+pub fn deploy_checkpoint_path(config_dir: &Path, library_id: &str) -> PathBuf {
+    SyncPaths::for_library(config_dir, library_id)
+        .library_dir()
         .join(DEPLOY_CHECKPOINT_FILE)
 }
 
 /// 读取库外检查点；缺失、损坏或版本不符一律返回 `None`（忽略并可重来）。
-pub fn load_deploy_checkpoint(config_dir: &Path) -> Option<DeployCheckpoint> {
-    let path = deploy_checkpoint_path(config_dir);
+pub fn load_deploy_checkpoint(config_dir: &Path, library_id: &str) -> Option<DeployCheckpoint> {
+    let path = deploy_checkpoint_path(config_dir, library_id);
     let bytes = fs::read(&path).ok()?;
     let checkpoint: DeployCheckpoint = serde_json::from_slice(&bytes).ok()?;
     (checkpoint.v == 1).then_some(checkpoint)
@@ -42,9 +43,10 @@ pub fn load_deploy_checkpoint(config_dir: &Path) -> Option<DeployCheckpoint> {
 /// 原子写入最新检查点（仅公开资源标识，不含任何令牌/密钥）。
 pub fn save_deploy_checkpoint(
     config_dir: &Path,
+    library_id: &str,
     checkpoint: &DeployCheckpoint,
 ) -> Result<(), String> {
-    let path = deploy_checkpoint_path(config_dir);
+    let path = deploy_checkpoint_path(config_dir, library_id);
     let parent = path
         .parent()
         .ok_or_else(|| "部署检查点路径缺少父目录".to_string())?;
@@ -75,8 +77,8 @@ pub fn save_deploy_checkpoint(
 }
 
 /// 删除部署检查点；不存在视为成功。
-pub fn delete_deploy_checkpoint(config_dir: &Path) -> Result<(), String> {
-    let path = deploy_checkpoint_path(config_dir);
+pub fn delete_deploy_checkpoint(config_dir: &Path, library_id: &str) -> Result<(), String> {
+    let path = deploy_checkpoint_path(config_dir, library_id);
     match fs::remove_file(&path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),

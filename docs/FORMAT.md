@@ -159,9 +159,9 @@
 ```text
 <config_dir>/sync/
   device.json                                   # 本机稳定设备身份（dev_<26位ULID>）
-  deploy-checkpoint.json                        # Cloudflare 一键部署检查点（非密）
   libraries/<library_id>/
     state.json                                  # 该图库同步开关、基线、日志、历史与墓碑
+    deploy-checkpoint.json                      # Cloudflare 一键部署检查点（非密，按图库隔离）
     connection.json                             # 非密连接配置（S3/WebDAV/自部署）
     conflicts/<id>.json                         # 待处理开放冲突草稿
     conflicts/resolved/<id>.json                # 已解决冲突全文（核对/追溯）
@@ -180,7 +180,7 @@
 | `libraries/<library_id>/backups/first-<created_ms>/` | 首次开启同步前备份：全部条目目录的 `item.json`（保持相对路径）、`<meta>/library.json` 与 `manifest.json`（相对路径 → SHA-256/字节数、条目数、总字节、创建时间）；不复制图片、视频、缓存、索引与任何密钥；已完成过则幂等复用现有备份 | **不应手删**（回滚兜底）；不自动清理 |
 | `libraries/<library_id>/cache/baseline.json` | 基线快照缓存（v1，含提交/树哈希、资产、条目、库元数据、墓碑与正文） | **可删可重建**：缺失、损坏或哈希不匹配时回退远端按基线提交重建 |
 | `libraries/<library_id>/connection.json` | 非密连接配置（v1）：连接 ID、标签、S3 端点/桶/区域/前缀、WebDAV 地址/同步目录或自部署端点 | **不应手删**：断开连接必须由应用先删系统凭据、成功后再删本文件并关闭同步 |
-| `deploy-checkpoint.json` | 自部署检查点（非密，v1）：账号 ID/展示名、workers.dev 子域、D1 uuid、R2 桶/回落标记、Worker 上传/子域/URL、迁移完成位、`setup_done`、更新时间与未知扩展字段 | 仅在放弃续跑时可忽略/删除；成功后由应用自动删除；损坏或版本不符会被忽略（可重新开始） |
+| `libraries/<library_id>/deploy-checkpoint.json` | 自部署检查点（非密，v1，按图库隔离）：账号 ID/展示名、workers.dev 子域、D1 uuid、R2 桶/回落标记、Worker 上传/子域/URL、迁移完成位、`setup_done`、更新时间与未知扩展字段 | 仅在放弃续跑时可忽略/删除；成功后由应用自动删除；损坏或版本不符会被忽略（可重新开始） |
 
 ### 13.2 密钥与自部署待保存结果边界
 

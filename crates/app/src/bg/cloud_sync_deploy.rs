@@ -1,7 +1,8 @@
 //! 云同步一键自部署后台执行（M4b2b-app）。
 //!
 //! - 部署在独立线程运行：不阻塞普通同步 lane，暂停/取消/续跑由独立控制对象驱动；
-//! - 检查点仅含公开资源标识（非密），原子落盘到 `<config_dir>/sync/deploy-checkpoint.json`；
+//! - 检查点仅含公开资源标识（非密），按图库隔离，原子落盘到
+//!   `<config_dir>/sync/libraries/<library_id>/deploy-checkpoint.json`；
 //! - API Token、SETUP_TOKEN 与连接密钥只在内存/系统凭据存储流转，绝不进入检查点、
 //!   连接配置、日志、错误文案或 `Debug`；暂停保留 SETUP_TOKEN，成功/失败/取消/切库/
 //!   退出清理内存令牌；
@@ -180,7 +181,7 @@ impl DeployRuntime {
                 let mem_checkpoint = shared_checkpoint(&self.shared, &target);
                 let mem_pending = shared_pending(&self.shared, &target);
                 let pending = mem_pending.or_else(|| load_pending_secret(&ctx));
-                let checkpoint = load_deploy_checkpoint(&ctx.config_dir)
+                let checkpoint = load_deploy_checkpoint(&ctx.config_dir, &ctx.library_id)
                     .or(mem_checkpoint)
                     .or_else(|| pending.as_ref().map(|p| pending_checkpoint(None, p)));
                 {
@@ -285,7 +286,7 @@ impl DeployRuntime {
             let mut shared = lock(&self.shared);
             shared.next_attempt = shared.next_attempt.wrapping_add(1).max(1);
             let attempt = shared.next_attempt;
-            let existing = load_deploy_checkpoint(&ctx.config_dir).or_else(|| {
+            let existing = load_deploy_checkpoint(&ctx.config_dir, &ctx.library_id).or_else(|| {
                 if shared.identity_matches(&target) {
                     shared.checkpoint.clone()
                 } else {
@@ -303,7 +304,7 @@ impl DeployRuntime {
             shared.pending = Some(pending.clone());
             shared.control = Some(control.clone());
             shared.cancel = Some(cancel.clone());
-            let _ = save_deploy_checkpoint(&ctx.config_dir, &checkpoint);
+            let _ = save_deploy_checkpoint(&ctx.config_dir, &ctx.library_id, &checkpoint);
             let _ = save_pending_secret(&ctx, &pending);
             attempt
         };
@@ -338,7 +339,8 @@ impl DeployRuntime {
             self.begin_pending_save(ctx, target, pending, sink);
             return;
         }
-        let previous = previous_checkpoint.or_else(|| load_deploy_checkpoint(&ctx.config_dir));
+        let previous = previous_checkpoint
+            .or_else(|| load_deploy_checkpoint(&ctx.config_dir, &ctx.library_id));
         if previous.as_ref().is_some_and(|checkpoint| checkpoint.setup_done) {
             send_finished(
                 sink,
@@ -425,7 +427,7 @@ impl DeployRuntime {
             self.begin_pending_save(ctx, target, pending, sink);
             return;
         }
-        let disk_checkpoint = load_deploy_checkpoint(&ctx.config_dir);
+        let disk_checkpoint = load_deploy_checkpoint(&ctx.config_dir, &ctx.library_id);
         let (token_resolved, setup_resolved, previous_resolved) = {
             let shared = lock(&self.shared);
             let same = shared.identity_matches(&target);
