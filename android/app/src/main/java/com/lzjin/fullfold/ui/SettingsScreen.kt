@@ -1,0 +1,777 @@
+package com.lzjin.fullfold.ui
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import com.composables.icons.lucide.Check
+import com.composables.icons.lucide.CircleCheck
+import com.composables.icons.lucide.Cloud
+import com.composables.icons.lucide.HardDrive
+import com.composables.icons.lucide.Info
+import com.composables.icons.lucide.Lock
+import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.Moon
+import com.composables.icons.lucide.RefreshCw
+import com.composables.icons.lucide.Shield
+import com.composables.icons.lucide.Sun
+import com.composables.icons.lucide.Trash
+import com.composables.icons.lucide.WifiOff
+import com.lzjin.fullfold.BuildConfig
+import com.lzjin.fullfold.R
+import com.lzjin.fullfold.data.LibraryMeta
+import com.lzjin.fullfold.ui.components.FfButton
+import com.lzjin.fullfold.ui.components.FfButtonStyle
+import com.lzjin.fullfold.ui.components.FfCard
+import com.lzjin.fullfold.ui.components.FfHorizontalDivider
+import com.lzjin.fullfold.ui.components.PageHeader
+import com.lzjin.fullfold.ui.components.formatBytes
+import com.lzjin.fullfold.ui.theme.DarkFullfoldColors
+import com.lzjin.fullfold.ui.theme.FullfoldColors
+import com.lzjin.fullfold.ui.theme.FullfoldTheme
+import com.lzjin.fullfold.ui.theme.LightFullfoldColors
+
+private const val CACHE_LIMIT_BYTES = 2_000_000_000L
+
+@Composable
+fun SettingsScreen(
+    darkTheme: Boolean,
+    meta: LibraryMeta?,
+    cacheCleared: Boolean,
+    onClearCache: () -> Unit,
+) {
+    val colors = FullfoldTheme.colors
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.background),
+    ) {
+        val horizontalPadding: Dp = if (maxWidth >= 720.dp) 28.dp else 20.dp
+        val twoColumn = maxWidth >= 760.dp
+
+        Column(modifier = Modifier.fillMaxSize()) {
+            PageHeader(
+                title = stringResource(R.string.settings_title),
+                subtitle = stringResource(R.string.settings_subtitle),
+                horizontalPadding = horizontalPadding,
+            )
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = horizontalPadding),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp, bottom = 28.dp),
+                    contentAlignment = Alignment.TopCenter,
+                ) {
+                    if (twoColumn) {
+                        Row(
+                            modifier = Modifier
+                                .widthIn(max = 1080.dp)
+                                .fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(14.dp),
+                            ) {
+                                AppearanceCard(darkTheme = darkTheme)
+                                SyncCard()
+                                CacheCard(
+                                    meta = meta,
+                                    cacheCleared = cacheCleared,
+                                    onClearCache = onClearCache,
+                                )
+                            }
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(14.dp),
+                            ) {
+                                AboutCard()
+                                ReadOnlyCard()
+                            }
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .widthIn(max = 680.dp)
+                                .fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            AppearanceCard(darkTheme = darkTheme)
+                            SyncCard()
+                            CacheCard(
+                                meta = meta,
+                                cacheCleared = cacheCleared,
+                                onClearCache = onClearCache,
+                            )
+                            AboutCard()
+                            ReadOnlyCard()
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsCard(
+    icon: ImageVector,
+    title: String,
+    modifier: Modifier = Modifier,
+    trailing: (@Composable () -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val colors = FullfoldTheme.colors
+    val radii = FullfoldTheme.radii
+    FfCard(
+        modifier = modifier.fillMaxWidth(),
+        shape = radii.heroShape,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(radii.smallShape)
+                        .background(colors.accentSoft),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = colors.accentStrong,
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = title,
+                    style = FullfoldTheme.type.sectionTitle,
+                    color = colors.textPrimary,
+                    modifier = Modifier.weight(1f),
+                )
+                trailing?.invoke()
+            }
+            Spacer(Modifier.height(14.dp))
+            content()
+        }
+    }
+}
+
+@Composable
+private fun AppearanceCard(darkTheme: Boolean) {
+    val colors = FullfoldTheme.colors
+    SettingsCard(
+        icon = if (darkTheme) Lucide.Moon else Lucide.Sun,
+        title = stringResource(R.string.settings_theme_title),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.settings_theme_body),
+                    style = FullfoldTheme.type.bodyCompact,
+                    color = colors.textPrimary,
+                )
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    text = stringResource(R.string.settings_theme_note),
+                    style = FullfoldTheme.type.caption,
+                    color = colors.textSecondary,
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Row(
+                modifier = Modifier
+                    .clip(FullfoldTheme.radii.capsuleShape)
+                    .background(colors.accentSoft)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(
+                    imageVector = if (darkTheme) Lucide.Moon else Lucide.Sun,
+                    contentDescription = null,
+                    tint = colors.accentStrong,
+                    modifier = Modifier.size(11.dp),
+                )
+                Text(
+                    text = stringResource(R.string.settings_theme_following),
+                    style = FullfoldTheme.type.micro,
+                    color = colors.accentStrong,
+                    maxLines = 1,
+                )
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            ThemePreviewTile(
+                isDark = false,
+                active = !darkTheme,
+                modifier = Modifier.weight(1f),
+            )
+            ThemePreviewTile(
+                isDark = true,
+                active = darkTheme,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ThemePreviewTile(
+    isDark: Boolean,
+    active: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val current = FullfoldTheme.colors
+    val radii = FullfoldTheme.radii
+    val preview: FullfoldColors = if (isDark) DarkFullfoldColors else LightFullfoldColors
+    val shape = radii.controlShape
+    val borderWidth = if (active) 1.5.dp else 1.dp
+    val borderColor = if (active) current.accent else current.border
+
+    Column(modifier = modifier) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(92.dp)
+                .clip(shape)
+                .background(preview.background)
+                .border(borderWidth, borderColor, shape)
+                .padding(9.dp),
+        ) {
+            Row(modifier = Modifier.fillMaxSize()) {
+                Column(
+                    modifier = Modifier
+                        .width(28.dp)
+                        .fillMaxHeight()
+                        .clip(radii.tinyShape)
+                        .background(preview.sidebarBackground)
+                        .padding(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(preview.accent),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(preview.accentSoft),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.7f)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(preview.border),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.82f)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(preview.border),
+                    )
+                }
+                Spacer(Modifier.width(6.dp))
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.52f)
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(preview.textPrimary.copy(alpha = 0.82f)),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(25.dp)
+                                .clip(radii.tinyShape)
+                                .background(preview.surface)
+                                .border(1.dp, preview.cardBorder, radii.tinyShape),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(25.dp)
+                                .clip(radii.tinyShape)
+                                .background(preview.surface)
+                                .border(1.dp, preview.cardBorder, radii.tinyShape),
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(15.dp)
+                                .clip(radii.tinyShape)
+                                .background(preview.accentSoft),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(15.dp)
+                                .clip(radii.tinyShape)
+                                .background(preview.surfaceSecondary),
+                        )
+                    }
+                }
+            }
+            if (active) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .size(19.dp)
+                        .clip(CircleShape)
+                        .background(current.accent)
+                        .border(1.5.dp, preview.background, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Lucide.Check,
+                        contentDescription = null,
+                        tint = current.onAccent,
+                        modifier = Modifier.size(11.dp),
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(7.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = stringResource(
+                    if (isDark) R.string.settings_theme_dark else R.string.settings_theme_light,
+                ),
+                style = FullfoldTheme.type.label,
+                color = if (active) current.textPrimary else current.textSecondary,
+                maxLines = 1,
+            )
+            if (active) {
+                Text(
+                    text = stringResource(R.string.settings_theme_current),
+                    style = FullfoldTheme.type.micro,
+                    color = current.accentStrong,
+                    modifier = Modifier
+                        .clip(FullfoldTheme.radii.capsuleShape)
+                        .background(current.accentSoft)
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SyncCard() {
+    val colors = FullfoldTheme.colors
+    val radii = FullfoldTheme.radii
+    SettingsCard(
+        icon = Lucide.Cloud,
+        title = stringResource(R.string.settings_sync_title),
+        trailing = {
+            StatusPill(
+                text = stringResource(R.string.settings_sync_status),
+                showDot = true,
+            )
+        },
+    ) {
+        Text(
+            text = stringResource(R.string.settings_sync_body),
+            style = FullfoldTheme.type.bodyCompact,
+            color = colors.textSecondary,
+        )
+        Spacer(Modifier.height(12.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(radii.controlShape)
+                .background(colors.surfaceSecondary)
+                .padding(horizontal = 11.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Lucide.WifiOff,
+                contentDescription = null,
+                tint = colors.textTertiary,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(Modifier.width(9.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.settings_sync_state_label),
+                    style = FullfoldTheme.type.caption,
+                    color = colors.textSecondary,
+                )
+                Spacer(Modifier.height(1.dp))
+                Text(
+                    text = stringResource(R.string.settings_sync_placeholder),
+                    style = FullfoldTheme.type.label,
+                    color = colors.textPrimary,
+                )
+            }
+            Icon(
+                imageVector = Lucide.Lock,
+                contentDescription = null,
+                tint = colors.textTertiary,
+                modifier = Modifier.size(14.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun CacheCard(
+    meta: LibraryMeta?,
+    cacheCleared: Boolean,
+    onClearCache: () -> Unit,
+) {
+    val colors = FullfoldTheme.colors
+    val radii = FullfoldTheme.radii
+    val usedBytes = if (cacheCleared) 0L else (meta?.totalDemoContentBytes ?: 0L)
+    val rawFraction = (usedBytes.toFloat() / CACHE_LIMIT_BYTES.toFloat()).coerceIn(0f, 1f)
+    val visibleFraction = if (usedBytes > 0L) rawFraction.coerceAtLeast(0.012f) else 0f
+
+    SettingsCard(
+        icon = Lucide.HardDrive,
+        title = stringResource(R.string.settings_cache_title),
+        trailing = {
+            StatusPill(text = stringResource(R.string.settings_cache_limit_short))
+        },
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.settings_cache_used_label),
+                    style = FullfoldTheme.type.caption,
+                    color = colors.textSecondary,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = formatBytes(usedBytes),
+                    style = FullfoldTheme.type.sectionTitle,
+                    color = colors.textPrimary,
+                )
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = stringResource(R.string.settings_cache_limit_label),
+                    style = FullfoldTheme.type.caption,
+                    color = colors.textSecondary,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = stringResource(R.string.settings_cache_limit_value),
+                    style = FullfoldTheme.type.label,
+                    color = colors.textPrimary,
+                )
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(6.dp)
+                .clip(radii.capsuleShape)
+                .background(colors.progressTrack),
+        ) {
+            if (visibleFraction > 0f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(visibleFraction)
+                        .fillMaxHeight()
+                        .clip(radii.capsuleShape)
+                        .background(colors.accent),
+                )
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Text(
+            text = stringResource(R.string.settings_cache_demo_assets),
+            style = FullfoldTheme.type.caption,
+            color = colors.textSecondary,
+        )
+        Spacer(Modifier.height(12.dp))
+        FfButton(
+            text = stringResource(
+                if (cacheCleared) R.string.settings_cache_cleared_button else R.string.settings_cache_clear,
+            ),
+            onClick = onClearCache,
+            modifier = Modifier.fillMaxWidth(),
+            style = FfButtonStyle.Secondary,
+            leadingIcon = if (cacheCleared) Lucide.Check else Lucide.Trash,
+            enabled = !cacheCleared,
+        )
+        Spacer(Modifier.height(9.dp))
+        Row(
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Icon(
+                imageVector = if (cacheCleared) Lucide.CircleCheck else Lucide.Info,
+                contentDescription = null,
+                tint = if (cacheCleared) colors.accentStrong else colors.textTertiary,
+                modifier = Modifier
+                    .padding(top = 1.dp)
+                    .size(13.dp),
+            )
+            Text(
+                text = stringResource(
+                    if (cacheCleared) R.string.settings_cache_cleared else R.string.settings_cache_clear_note,
+                ),
+                style = FullfoldTheme.type.caption,
+                color = if (cacheCleared) colors.accentStrong else colors.textTertiary,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AboutCard() {
+    val colors = FullfoldTheme.colors
+    val radii = FullfoldTheme.radii
+    var updateNoticeVisible by rememberSaveable { mutableStateOf(false) }
+
+    SettingsCard(
+        icon = Lucide.Info,
+        title = stringResource(R.string.settings_about_title),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Image(
+                painter = painterResource(R.drawable.ic_launcher_full),
+                contentDescription = null,
+                modifier = Modifier
+                    .size(46.dp)
+                    .clip(radii.controlShape),
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.app_name),
+                    style = FullfoldTheme.type.sectionTitle,
+                    color = colors.textPrimary,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = stringResource(
+                        R.string.settings_about_version,
+                        BuildConfig.VERSION_NAME,
+                        BuildConfig.VERSION_CODE,
+                    ),
+                    style = FullfoldTheme.type.caption,
+                    color = colors.textSecondary,
+                )
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        Text(
+            text = stringResource(R.string.settings_about_body),
+            style = FullfoldTheme.type.bodyCompact,
+            color = colors.textSecondary,
+        )
+        Spacer(Modifier.height(12.dp))
+        FfHorizontalDivider()
+        Spacer(Modifier.height(11.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = stringResource(R.string.settings_about_update),
+                style = FullfoldTheme.type.label,
+                color = colors.textPrimary,
+                modifier = Modifier.weight(1f),
+            )
+            StatusPill(text = stringResource(R.string.settings_about_update_unavailable))
+        }
+        Spacer(Modifier.height(9.dp))
+        FfButton(
+            text = stringResource(R.string.settings_about_update),
+            onClick = { updateNoticeVisible = true },
+            modifier = Modifier.fillMaxWidth(),
+            style = FfButtonStyle.Secondary,
+            leadingIcon = Lucide.RefreshCw,
+        )
+        AnimatedVisibility(visible = updateNoticeVisible) {
+            Row(
+                modifier = Modifier.padding(top = 9.dp),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Icon(
+                    imageVector = Lucide.Info,
+                    contentDescription = null,
+                    tint = colors.accentStrong,
+                    modifier = Modifier
+                        .padding(top = 1.dp)
+                        .size(13.dp),
+                )
+                Text(
+                    text = stringResource(R.string.settings_about_update_notice),
+                    style = FullfoldTheme.type.caption,
+                    color = colors.accentStrong,
+                )
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        Text(
+            text = stringResource(R.string.settings_about_copyright),
+            style = FullfoldTheme.type.caption,
+            color = colors.textTertiary,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
+private fun ReadOnlyCard() {
+    val colors = FullfoldTheme.colors
+    SettingsCard(
+        icon = Lucide.Shield,
+        title = stringResource(R.string.settings_readonly_title),
+    ) {
+        Text(
+            text = stringResource(R.string.settings_readonly_body),
+            style = FullfoldTheme.type.bodyCompact,
+            color = colors.textSecondary,
+        )
+        Spacer(Modifier.height(12.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            ReadOnlyFeature(text = stringResource(R.string.settings_readonly_tag_1))
+            ReadOnlyFeature(text = stringResource(R.string.settings_readonly_tag_2))
+            ReadOnlyFeature(text = stringResource(R.string.settings_readonly_tag_3))
+        }
+    }
+}
+
+@Composable
+private fun ReadOnlyFeature(text: String) {
+    val colors = FullfoldTheme.colors
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(
+            imageVector = Lucide.CircleCheck,
+            contentDescription = null,
+            tint = colors.accent,
+            modifier = Modifier.size(15.dp),
+        )
+        Text(
+            text = text,
+            style = FullfoldTheme.type.label,
+            color = colors.textPrimary,
+        )
+    }
+}
+
+@Composable
+private fun StatusPill(
+    text: String,
+    modifier: Modifier = Modifier,
+    showDot: Boolean = false,
+) {
+    val colors = FullfoldTheme.colors
+    Row(
+        modifier = modifier
+            .clip(FullfoldTheme.radii.capsuleShape)
+            .background(colors.surfaceSecondary)
+            .border(1.dp, colors.border, FullfoldTheme.radii.capsuleShape)
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        if (showDot) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(colors.textTertiary),
+            )
+        }
+        Text(
+            text = text,
+            style = FullfoldTheme.type.micro,
+            color = colors.textSecondary,
+            maxLines = 1,
+        )
+    }
+}

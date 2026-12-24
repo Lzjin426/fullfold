@@ -1,0 +1,169 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Fullfold Android 默认中文文案（应用名固定为 Fullfold）。
+  文案规范：页面内不硬编码中文；动态数量/日期统一用带位置参数的 string 资源。
+  本地化约定：英文翻译放入 res/values-en/strings.xml，补齐同名 key 即可自动切换；
+  未翻译的 key 会按 Android 资源规则回退到本文件。演示库标题、正文与标签属于合成内容数据，不在此文件。
+-->
+<resources>
+    <!-- 通用 -->
+    <string name="app_name">Fullfold</string>
+    <string name="app_tagline">本地优先的网页剪藏与素材图库</string>
+    <string name="back">返回</string>
+    <string name="close">关闭</string>
+    <string name="read_only">只读</string>
+    <string name="read_only_badge">只读演示</string>
+    <string name="date_format">%1$d年%2$d月%3$d日</string>
+    <string name="count_items">%1$d 项</string>
+    <string name="count_articles">%1$d 篇</string>
+    <string name="count_highlights">%1$d 处高亮</string>
+    <string name="count_annotations">%1$d 条</string>
+    <string name="reading_minutes">约 %1$d 分钟</string>
+    <string name="dimensions_format">%1$d × %2$d</string>
+    <string name="cd_favorite">已收藏</string>
+    <string name="cd_gallery_item">图片：%1$s</string>
+    <string name="cd_gallery_video_item">视频：%1$s，时长 %2$s</string>
+    <string name="cd_clip_cover">剪藏封面：%1$s</string>
+    <string name="media_type_video">视频</string>
+
+    <!-- 一级导航与侧栏 -->
+    <string name="tab_gallery">图库</string>
+    <string name="tab_clips">剪藏</string>
+    <string name="tab_search">搜索</string>
+    <string name="tab_settings">设置</string>
+    <string name="nav_section_browse">浏览</string>
+    <string name="sidebar_subtitle">Android 只读演示版</string>
+    <string name="sidebar_section_library">资料库</string>
+    <string name="sidebar_cache_title">离线缓存</string>
+    <string name="sidebar_cache_resource_label">演示资源</string>
+    <string name="sidebar_cache_hint">上限 2 GB · 随包只读资源</string>
+    <string name="sidebar_sync_title">同步</string>
+    <string name="sidebar_sync_unlinked">未连接 · 只读演示</string>
+    <string name="sidebar_version">版本 %1$s</string>
+
+    <!-- 图库 -->
+    <string name="gallery_title">图库</string>
+    <string name="gallery_subtitle">%1$d 项素材 · %2$d 项收藏 · %3$d 个文件夹</string>
+    <string name="gallery_subtitle_filtered">筛选结果 %1$d 项 · 共 %2$d 项</string>
+    <string name="filter_all">全部</string>
+    <string name="filter_favorites">收藏</string>
+    <string name="filter_tags">标签</string>
+    <string name="filter_tags_count">标签 · %1$d</string>
+    <string name="filter_panel_title">按标签筛选</string>
+    <string name="filter_panel_clear">清除</string>
+    <string name="gallery_empty_title">没有符合条件的素材</string>
+    <string name="gallery_empty_body">换个文件夹或清除标签，再看看其他收藏。</string>
+    <string name="gallery_empty_action">清除筛选</string>
+
+    <!-- 看图与只读信息 -->
+    <string name="viewer_back">返回</string>
+    <string name="viewer_counter">%1$d / %2$d</string>
+    <string name="viewer_info">查看信息</string>
+    <string name="viewer_prev">上一张</string>
+    <string name="viewer_next">下一张</string>
+    <string name="viewer_zoom_hint">双指缩放 · 双击放大</string>
+    <string name="viewer_cover_cd">视频封面：%1$s</string>
+    <string name="viewer_image_cd">图片：%1$s</string>
+    <string name="viewer_video_chip_duration">视频封面 · %1$s</string>
+    <string name="viewer_video_note">首版仅展示视频封面与时长，不支持播放。</string>
+    <string name="viewer_unavailable">无法打开这张素材</string>
+    <string name="viewer_info_title_image">图片信息</string>
+    <string name="viewer_info_title_video">视频信息</string>
+    <string name="viewer_info_subtitle">只读演示字段，不支持编辑</string>
+    <string name="field_title">标题</string>
+    <string name="field_type">类型</string>
+    <string name="field_type_image">图片</string>
+    <string name="field_type_video">视频（仅封面）</string>
+    <string name="field_dimensions">尺寸</string>
+    <string name="field_duration">时长</string>
+    <string name="field_format">格式</string>
+    <string name="field_source">来源</string>
+    <string name="field_folder">文件夹</string>
+    <string name="field_tags">标签</string>
+    <string name="field_favorite">收藏</string>
+    <string name="field_favorite_yes">已收藏</string>
+    <string name="field_favorite_no">未收藏</string>
+    <string name="field_added_at">加入时间</string>
+    <string name="field_size">文件大小</string>
+
+    <!-- 剪藏列表 -->
+    <string name="clips_title">剪藏</string>
+    <string name="clips_subtitle">%1$d 篇剪藏 · %2$d 处高亮 · 只读阅读</string>
+    <string name="clips_source_date">%1$s · %2$s</string>
+    <string name="clips_empty_title">还没有剪藏</string>
+    <string name="clips_empty_body">后续版本支持采集网页后，剪藏会出现在这里。</string>
+
+    <!-- 阅读器 -->
+    <string name="reader_back">返回剪藏列表</string>
+    <string name="reader_loading_title">剪藏阅读</string>
+    <string name="reader_top_meta">%1$s · %2$s · %3$s</string>
+    <string name="reader_byline">作者 %1$s · %2$s · %3$s</string>
+    <string name="reader_annotations_title">只读批注</string>
+    <string name="reader_annotations_caption">批注随剪藏保存，仅供阅读，不可编辑。</string>
+    <string name="reader_annotation_number">批注 %1$d</string>
+    <string name="reader_annotation_quote">「%1$s」</string>
+    <string name="reader_end_mark">完</string>
+    <string name="reader_demo_footer">本页为合成演示内容，仅用于展示只读阅读体验。</string>
+
+    <!-- 搜索 -->
+    <string name="search_title">搜索</string>
+    <string name="search_subtitle">实时检索标题、标签、正文与来源</string>
+    <string name="search_placeholder">搜索标题、标签、正文或来源</string>
+    <string name="search_clear_cd">清除搜索内容</string>
+    <string name="search_prompt_title">在演示库中查找</string>
+    <string name="search_prompt_body">可以搜索素材标题、标签、来源，也可以搜索剪藏正文中的一句话。</string>
+    <string name="search_suggestions_label">试试这些关键词</string>
+    <string name="search_suggestion_1">建筑</string>
+    <string name="search_suggestion_2">自然</string>
+    <string name="search_suggestion_3">色彩</string>
+    <string name="search_suggestion_4">几何</string>
+    <string name="search_suggestion_5">整理</string>
+    <string name="search_suggestion_6">光影</string>
+    <string name="search_tip">演示库仅包含合成内容，检索不会联网。</string>
+    <string name="scope_all">全部</string>
+    <string name="scope_gallery">图库</string>
+    <string name="scope_clips">剪藏</string>
+    <string name="search_result_gallery">图库</string>
+    <string name="search_result_clips">剪藏</string>
+    <string name="search_empty_title">没有找到相关内容</string>
+    <string name="search_empty_body">没有与「%1$s」匹配的结果，试试更短的关键词或切换搜索范围。</string>
+    <string name="search_empty_action">清除搜索</string>
+
+    <!-- 设置 -->
+    <string name="settings_title">设置</string>
+    <string name="settings_subtitle">外观、缓存与只读演示说明</string>
+    <string name="settings_theme_title">外观</string>
+    <string name="settings_theme_body">跟随系统浅色 / 深色外观，自动切换。</string>
+    <string name="settings_theme_note">首版不提供手动切换开关。</string>
+    <string name="settings_theme_following">跟随系统</string>
+    <string name="settings_theme_light">浅色</string>
+    <string name="settings_theme_dark">深色</string>
+    <string name="settings_theme_current">当前</string>
+    <string name="settings_sync_title">同步</string>
+    <string name="settings_sync_status">未连接</string>
+    <string name="settings_sync_body">云同步将在后续版本接入；当前版本保持本地只读，不发起任何网络请求。</string>
+    <string name="settings_sync_state_label">同步状态</string>
+    <string name="settings_sync_placeholder">未连接 · 只读占位</string>
+    <string name="settings_cache_title">离线缓存</string>
+    <string name="settings_cache_limit_short">上限 2 GB</string>
+    <string name="settings_cache_used_label">演示资源缓存</string>
+    <string name="settings_cache_limit_label">缓存上限</string>
+    <string name="settings_cache_limit_value">2 GB</string>
+    <string name="settings_cache_demo_assets">演示资源随包附带，图片按需解码到内存缓存；清理只释放内存，不删除随包内容。</string>
+    <string name="settings_cache_clear">清理缓存</string>
+    <string name="settings_cache_clear_note">清理后内存图片缓存归零，再次浏览时会自动重新解码。</string>
+    <string name="settings_cache_cleared">已清理内存图片缓存</string>
+    <string name="settings_cache_cleared_button">已清理</string>
+    <string name="settings_about_title">关于</string>
+    <string name="settings_about_version">版本 %1$s (%2$d)</string>
+    <string name="settings_about_body">本地优先的网页剪藏与素材图库，当前为 Android 只读演示版。</string>
+    <string name="settings_about_update">检查更新</string>
+    <string name="settings_about_update_unavailable">暂未开放</string>
+    <string name="settings_about_update_notice">当前为离线演示版，检查更新暂未开放。</string>
+    <string name="settings_about_copyright">© 2026 Fullfold</string>
+    <string name="settings_readonly_title">只读演示说明</string>
+    <string name="settings_readonly_body">首版仅提供浏览、查看与阅读，不包含编辑、删除、导入、采集、播放、翻译或云同步。</string>
+    <string name="settings_readonly_tag_1">不联网</string>
+    <string name="settings_readonly_tag_2">不申请任何权限</string>
+    <string name="settings_readonly_tag_3">100% 合成演示数据</string>
+</resources>

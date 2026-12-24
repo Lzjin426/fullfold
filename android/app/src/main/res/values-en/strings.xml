@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  English localization slot (structure reserved for a later release).
+  Only the brand name is overridden here; every other key falls back to the
+  default Chinese strings in res/values/strings.xml. When translating, mirror
+  the same key set and keep all UI copy out of Kotlin sources.
+-->
+<resources>
+    <string name="app_name">Fullfold</string>
+</resources>
