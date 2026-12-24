@@ -733,11 +733,17 @@ internal object IntegrityCheckingUniffiLib {
     }
 
     internal fun ensureInitialized() = Unit
+    external fun uniffi_fullfold_android_ffi_checksum_func_pair_mobile(
+    ): Int
     external fun uniffi_fullfold_android_ffi_checksum_method_readsession_cancel(
     ): Int
     external fun uniffi_fullfold_android_ffi_checksum_method_readsession_fetch_catalog(
     ): Int
     external fun uniffi_fullfold_android_ffi_checksum_method_readsession_fetch_media(
+    ): Int
+    external fun uniffi_fullfold_android_ffi_checksum_method_readsession_fetch_mobile_catalog(
+    ): Int
+    external fun uniffi_fullfold_android_ffi_checksum_method_readsession_fetch_preview(
     ): Int
     external fun uniffi_fullfold_android_ffi_checksum_constructor_readsession_new(
     ): Int
@@ -773,6 +779,12 @@ internal object UniffiLib {
     external fun uniffi_fullfold_android_ffi_fn_method_readsession_fetch_catalog(`ptr`: Long,`offset`: Int,`pageSize`: Int,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_fullfold_android_ffi_fn_method_readsession_fetch_media(`ptr`: Long,`itemId`: RustBuffer.ByValue,`destDir`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_fullfold_android_ffi_fn_method_readsession_fetch_mobile_catalog(`ptr`: Long,`offset`: Int,`pageSize`: Int,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_fullfold_android_ffi_fn_method_readsession_fetch_preview(`ptr`: Long,`previewSha256`: RustBuffer.ByValue,`expectedBytes`: Long,`destDir`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_fullfold_android_ffi_fn_func_pair_mobile(`baseUrl`: RustBuffer.ByValue,`code`: RustBuffer.ByValue,`label`: RustBuffer.ByValue,`timeoutMs`: Int,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun ffi_fullfold_android_ffi_rustbuffer_alloc(`size`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
@@ -893,13 +905,22 @@ private fun uniffiCheckContractApiVersion(lib: IntegrityCheckingUniffiLib) {
 }
 @Suppress("UNUSED_PARAMETER")
 private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
+    if ((lib.uniffi_fullfold_android_ffi_checksum_func_pair_mobile() and 0xFFFF) != 16286) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_fullfold_android_ffi_checksum_method_readsession_cancel() and 0xFFFF) != 22652) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_fullfold_android_ffi_checksum_method_readsession_fetch_catalog() and 0xFFFF) != 14007) {
+    if ((lib.uniffi_fullfold_android_ffi_checksum_method_readsession_fetch_catalog() and 0xFFFF) != 63082) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_fullfold_android_ffi_checksum_method_readsession_fetch_media() and 0xFFFF) != 4802) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_fullfold_android_ffi_checksum_method_readsession_fetch_mobile_catalog() and 0xFFFF) != 25512) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_fullfold_android_ffi_checksum_method_readsession_fetch_preview() and 0xFFFF) != 6527) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_fullfold_android_ffi_checksum_constructor_readsession_new() and 0xFFFF) != 11852) {
@@ -1308,7 +1329,7 @@ public object FfiConverterString: FfiConverter<String, RustBuffer.ByValue> {
 
 
 /**
- * 只读会话：绑定一个已校验提交，串行执行 GET 与小元数据解析。
+ * 只读会话：串行执行 GET、哈希校验与小元数据解析。
  */
 public interface ReadSessionInterface {
     
@@ -1318,7 +1339,7 @@ public interface ReadSessionInterface {
     fun `cancel`()
     
     /**
-     * 读取并校验 `head.json → commit → tree`（首次调用时绑定快照），
+     * 读取并校验 `head → commit → tree`（首次调用时绑定快照），
      * 再按页读取并校验该页条目的 `item.json`（串行、页大小 ≤ 20）。
      */
     fun `fetchCatalog`(`offset`: kotlin.UInt, `pageSize`: kotlin.UInt): CatalogPage
@@ -1330,11 +1351,26 @@ public interface ReadSessionInterface {
      */
     fun `fetchMedia`(`itemId`: kotlin.String, `destDir`: kotlin.String): MediaFile
     
+    /**
+     * 移动端目录读取：
+     * - `worker_v1`：`GET /v1/library` → `GET /v1/catalog`，按需拉取并校验分片后分页返回
+     * `mode="catalog"`；无 catalog、旧 Worker 或清单损坏时自动降级为 `head→commit→tree`
+     * 旧目录路径并返回 `mode="tree_fallback"`（`tree_page` 携带旧目录页摘要）。
+     * - `path`：走旧树路径并返回 `mode="tree_fallback"`。
+     */
+    fun `fetchMobileCatalog`(`offset`: kotlin.UInt, `pageSize`: kotlin.UInt): MobileCatalogPage
+    
+    /**
+     * 按内容哈希读取并校验预览对象（`o/<sha>`），原子写 `dest_dir/preview_<sha>`。
+     * 哈希/长度不符或参数非法一律 [`FfiError::Protocol`]；失败时不留下任何文件。
+     */
+    fun `fetchPreview`(`previewSha256`: kotlin.String, `expectedBytes`: kotlin.ULong, `destDir`: kotlin.String): MediaFile
+    
     companion object
 }
 
 /**
- * 只读会话：绑定一个已校验提交，串行执行 GET 与小元数据解析。
+ * 只读会话：串行执行 GET、哈希校验与小元数据解析。
  */
 open class ReadSession: Disposable, AutoCloseable, ReadSessionInterface
 {
@@ -1471,7 +1507,7 @@ open class ReadSession: Disposable, AutoCloseable, ReadSessionInterface
 
     
     /**
-     * 读取并校验 `head.json → commit → tree`（首次调用时绑定快照），
+     * 读取并校验 `head → commit → tree`（首次调用时绑定快照），
      * 再按页读取并校验该页条目的 `item.json`（串行、页大小 ≤ 20）。
      */
     @Throws(FfiException::class)override fun `fetchCatalog`(`offset`: kotlin.UInt, `pageSize`: kotlin.UInt): CatalogPage {
@@ -1503,6 +1539,50 @@ open class ReadSession: Disposable, AutoCloseable, ReadSessionInterface
         it,
         
         FfiConverterString.lower(`itemId`),
+        FfiConverterString.lower(`destDir`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * 移动端目录读取：
+     * - `worker_v1`：`GET /v1/library` → `GET /v1/catalog`，按需拉取并校验分片后分页返回
+     * `mode="catalog"`；无 catalog、旧 Worker 或清单损坏时自动降级为 `head→commit→tree`
+     * 旧目录路径并返回 `mode="tree_fallback"`（`tree_page` 携带旧目录页摘要）。
+     * - `path`：走旧树路径并返回 `mode="tree_fallback"`。
+     */
+    @Throws(FfiException::class)override fun `fetchMobileCatalog`(`offset`: kotlin.UInt, `pageSize`: kotlin.UInt): MobileCatalogPage {
+            return FfiConverterTypeMobileCatalogPage.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_fullfold_android_ffi_fn_method_readsession_fetch_mobile_catalog(
+        it,
+        
+        FfiConverterUInt.lower(`offset`),
+        FfiConverterUInt.lower(`pageSize`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * 按内容哈希读取并校验预览对象（`o/<sha>`），原子写 `dest_dir/preview_<sha>`。
+     * 哈希/长度不符或参数非法一律 [`FfiError::Protocol`]；失败时不留下任何文件。
+     */
+    @Throws(FfiException::class)override fun `fetchPreview`(`previewSha256`: kotlin.String, `expectedBytes`: kotlin.ULong, `destDir`: kotlin.String): MediaFile {
+            return FfiConverterTypeMediaFile.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_fullfold_android_ffi_fn_method_readsession_fetch_preview(
+        it,
+        
+        FfiConverterString.lower(`previewSha256`),
+        FfiConverterULong.lower(`expectedBytes`),
         FfiConverterString.lower(`destDir`),_status)
 }
     }
@@ -1783,7 +1863,7 @@ public object FfiConverterTypeItemSummary: FfiConverterRustBuffer<ItemSummary> {
 
 
 /**
- * 已校验并落盘的媒体文件描述。
+ * 已校验并落盘的媒体/预览文件描述。
  */
 data class MediaFile (
     var `itemId`: kotlin.String
@@ -1860,6 +1940,329 @@ public object FfiConverterTypeMediaFile: FfiConverterRustBuffer<MediaFile> {
 
 
 /**
+ * catalog 条目（完整字段，来自已校验的 `catalog` 分片）。
+ */
+data class MobileCatalogItem (
+    var `id`: kotlin.String
+    , 
+    var `kind`: kotlin.String
+    , 
+    var `title`: kotlin.String
+    , 
+    var `folders`: List<kotlin.String>
+    , 
+    var `tags`: List<kotlin.String>
+    , 
+    var `status`: kotlin.String
+    , 
+    var `deleted`: kotlin.Boolean
+    , 
+    var `addedAtMs`: kotlin.Long
+    , 
+    var `updatedAtMs`: kotlin.Long
+    , 
+    var `bytes`: kotlin.Long
+    , 
+    var `sha256`: kotlin.String?
+    , 
+    var `contentSha256`: kotlin.String?
+    , 
+    var `preview`: MobilePreview?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMobileCatalogItem: FfiConverterRustBuffer<MobileCatalogItem> {
+    override fun read(buf: ByteBuffer): MobileCatalogItem {
+        return MobileCatalogItem(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalTypeMobilePreview.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: MobileCatalogItem) = (
+            FfiConverterString.allocationSize(value.`id`) +
+            FfiConverterString.allocationSize(value.`kind`) +
+            FfiConverterString.allocationSize(value.`title`) +
+            FfiConverterSequenceString.allocationSize(value.`folders`) +
+            FfiConverterSequenceString.allocationSize(value.`tags`) +
+            FfiConverterString.allocationSize(value.`status`) +
+            FfiConverterBoolean.allocationSize(value.`deleted`) +
+            FfiConverterLong.allocationSize(value.`addedAtMs`) +
+            FfiConverterLong.allocationSize(value.`updatedAtMs`) +
+            FfiConverterLong.allocationSize(value.`bytes`) +
+            FfiConverterOptionalString.allocationSize(value.`sha256`) +
+            FfiConverterOptionalString.allocationSize(value.`contentSha256`) +
+            FfiConverterOptionalTypeMobilePreview.allocationSize(value.`preview`)
+    )
+
+    override fun write(value: MobileCatalogItem, buf: ByteBuffer) {
+            FfiConverterString.write(value.`id`, buf)
+            FfiConverterString.write(value.`kind`, buf)
+            FfiConverterString.write(value.`title`, buf)
+            FfiConverterSequenceString.write(value.`folders`, buf)
+            FfiConverterSequenceString.write(value.`tags`, buf)
+            FfiConverterString.write(value.`status`, buf)
+            FfiConverterBoolean.write(value.`deleted`, buf)
+            FfiConverterLong.write(value.`addedAtMs`, buf)
+            FfiConverterLong.write(value.`updatedAtMs`, buf)
+            FfiConverterLong.write(value.`bytes`, buf)
+            FfiConverterOptionalString.write(value.`sha256`, buf)
+            FfiConverterOptionalString.write(value.`contentSha256`, buf)
+            FfiConverterOptionalTypeMobilePreview.write(value.`preview`, buf)
+    }
+}
+
+
+
+/**
+ * 一页移动目录：`worker_v1` 走 catalog 或降级旧树路径；`path` 模式走旧树路径。
+ */
+data class MobileCatalogPage (
+    /**
+     * `"catalog"`（manifest+分片）或 `"tree_fallback"`（旧 head→commit→tree 目录）。
+     */
+    var `mode`: kotlin.String
+    , 
+    /**
+     * 连接/清单绑定的 library_id；降级且旧 Worker 无 `/v1/library` 时为 None。
+     */
+    var `libraryId`: kotlin.String?
+    , 
+    var `offset`: kotlin.UInt
+    , 
+    /**
+     * 实际生效的页大小（≤ 20）。
+     */
+    var `pageSize`: kotlin.UInt
+    , 
+    /**
+     * 目录条目总数（catalog 模式取 manifest.item_count；降级模式取树内 item 总数）。
+     */
+    var `itemsTotal`: kotlin.UInt
+    , 
+    /**
+     * catalog 模式下的条目页；降级模式下为空。
+     */
+    var `items`: List<MobileCatalogItem>
+    , 
+    /**
+     * 降级模式下的旧目录页（head/commit/tree/item.json 摘要）；catalog 模式下为 None。
+     */
+    var `treePage`: CatalogPage?
+    , 
+    /**
+     * 本会话累计 HTTP 请求数。
+     */
+    var `requests`: kotlin.UInt
+    , 
+    /**
+     * 本次调用耗时（毫秒）。
+     */
+    var `elapsedMs`: kotlin.ULong
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMobileCatalogPage: FfiConverterRustBuffer<MobileCatalogPage> {
+    override fun read(buf: ByteBuffer): MobileCatalogPage {
+        return MobileCatalogPage(
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterSequenceTypeMobileCatalogItem.read(buf),
+            FfiConverterOptionalTypeCatalogPage.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: MobileCatalogPage) = (
+            FfiConverterString.allocationSize(value.`mode`) +
+            FfiConverterOptionalString.allocationSize(value.`libraryId`) +
+            FfiConverterUInt.allocationSize(value.`offset`) +
+            FfiConverterUInt.allocationSize(value.`pageSize`) +
+            FfiConverterUInt.allocationSize(value.`itemsTotal`) +
+            FfiConverterSequenceTypeMobileCatalogItem.allocationSize(value.`items`) +
+            FfiConverterOptionalTypeCatalogPage.allocationSize(value.`treePage`) +
+            FfiConverterUInt.allocationSize(value.`requests`) +
+            FfiConverterULong.allocationSize(value.`elapsedMs`)
+    )
+
+    override fun write(value: MobileCatalogPage, buf: ByteBuffer) {
+            FfiConverterString.write(value.`mode`, buf)
+            FfiConverterOptionalString.write(value.`libraryId`, buf)
+            FfiConverterUInt.write(value.`offset`, buf)
+            FfiConverterUInt.write(value.`pageSize`, buf)
+            FfiConverterUInt.write(value.`itemsTotal`, buf)
+            FfiConverterSequenceTypeMobileCatalogItem.write(value.`items`, buf)
+            FfiConverterOptionalTypeCatalogPage.write(value.`treePage`, buf)
+            FfiConverterUInt.write(value.`requests`, buf)
+            FfiConverterULong.write(value.`elapsedMs`, buf)
+    }
+}
+
+
+
+/**
+ * 手机配对成功结果（`POST /v1/mobile/pair` 201）。
+ */
+data class MobilePairResult (
+    /**
+     * 手机只读凭据明文 `qm_...`；调用方应存入系统安全存储，禁止日志/URL。
+     */
+    var `token`: kotlin.String
+    , 
+    /**
+     * 凭据标识 `mt_...`（不可用于认证）。
+     */
+    var `tokenId`: kotlin.String
+    , 
+    /**
+     * 固定为 `read`。
+     */
+    var `scope`: kotlin.String
+    , 
+    /**
+     * Worker 服务端签发的库 ID。
+     */
+    var `libraryId`: kotlin.String
+    , 
+    /**
+     * 创建时间（Unix 毫秒）。
+     */
+    var `createdAtMs`: kotlin.Long
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMobilePairResult: FfiConverterRustBuffer<MobilePairResult> {
+    override fun read(buf: ByteBuffer): MobilePairResult {
+        return MobilePairResult(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterLong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: MobilePairResult) = (
+            FfiConverterString.allocationSize(value.`token`) +
+            FfiConverterString.allocationSize(value.`tokenId`) +
+            FfiConverterString.allocationSize(value.`scope`) +
+            FfiConverterString.allocationSize(value.`libraryId`) +
+            FfiConverterLong.allocationSize(value.`createdAtMs`)
+    )
+
+    override fun write(value: MobilePairResult, buf: ByteBuffer) {
+            FfiConverterString.write(value.`token`, buf)
+            FfiConverterString.write(value.`tokenId`, buf)
+            FfiConverterString.write(value.`scope`, buf)
+            FfiConverterString.write(value.`libraryId`, buf)
+            FfiConverterLong.write(value.`createdAtMs`, buf)
+    }
+}
+
+
+
+/**
+ * catalog 条目预览引用 `{sha256, bytes, w, h, format}`。
+ */
+data class MobilePreview (
+    var `sha256`: kotlin.String
+    , 
+    var `bytes`: kotlin.Long
+    , 
+    var `w`: kotlin.UInt
+    , 
+    var `h`: kotlin.UInt
+    , 
+    var `format`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMobilePreview: FfiConverterRustBuffer<MobilePreview> {
+    override fun read(buf: ByteBuffer): MobilePreview {
+        return MobilePreview(
+            FfiConverterString.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: MobilePreview) = (
+            FfiConverterString.allocationSize(value.`sha256`) +
+            FfiConverterLong.allocationSize(value.`bytes`) +
+            FfiConverterUInt.allocationSize(value.`w`) +
+            FfiConverterUInt.allocationSize(value.`h`) +
+            FfiConverterString.allocationSize(value.`format`)
+    )
+
+    override fun write(value: MobilePreview, buf: ByteBuffer) {
+            FfiConverterString.write(value.`sha256`, buf)
+            FfiConverterLong.write(value.`bytes`, buf)
+            FfiConverterUInt.write(value.`w`, buf)
+            FfiConverterUInt.write(value.`h`, buf)
+            FfiConverterString.write(value.`format`, buf)
+    }
+}
+
+
+
+/**
  * 只读连接配置。
  */
 data class ReadConfig (
@@ -1869,7 +2272,7 @@ data class ReadConfig (
     var `baseUrl`: kotlin.String
     , 
     /**
-     * 同步 prefix（相对根的对象路径前缀，例如 `sync`；可为空）。
+     * 同步 prefix（`path` 模式下相对根的对象路径前缀，例如 `sync`；可为空）。
      */
     var `prefix`: kotlin.String
     , 
@@ -1877,6 +2280,16 @@ data class ReadConfig (
      * 单个 HTTP 请求超时（毫秒，50–120000）。
      */
     var `timeoutMs`: kotlin.UInt
+    , 
+    /**
+     * 手机只读凭据 `qm_...`（`worker_v1` 必填；仅通过 `Authorization: Bearer` 发送）。
+     */
+    var `authToken`: kotlin.String?
+    , 
+    /**
+     * 请求风格：`"path"`（旧测试服务/S3/WebDAV 前缀路径）或 `"worker_v1"`（自部署 Worker 路由）。
+     */
+    var `apiStyle`: kotlin.String
     
 ){
     
@@ -1896,19 +2309,25 @@ public object FfiConverterTypeReadConfig: FfiConverterRustBuffer<ReadConfig> {
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
             FfiConverterUInt.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterString.read(buf),
         )
     }
 
     override fun allocationSize(value: ReadConfig) = (
             FfiConverterString.allocationSize(value.`baseUrl`) +
             FfiConverterString.allocationSize(value.`prefix`) +
-            FfiConverterUInt.allocationSize(value.`timeoutMs`)
+            FfiConverterUInt.allocationSize(value.`timeoutMs`) +
+            FfiConverterOptionalString.allocationSize(value.`authToken`) +
+            FfiConverterString.allocationSize(value.`apiStyle`)
     )
 
     override fun write(value: ReadConfig, buf: ByteBuffer) {
             FfiConverterString.write(value.`baseUrl`, buf)
             FfiConverterString.write(value.`prefix`, buf)
             FfiConverterUInt.write(value.`timeoutMs`, buf)
+            FfiConverterOptionalString.write(value.`authToken`, buf)
+            FfiConverterString.write(value.`apiStyle`, buf)
     }
 }
 
@@ -1940,7 +2359,7 @@ sealed class FfiException: kotlin.Exception() {
     }
     
     /**
-     * 配置非法（base_url / prefix / timeout_ms / item_id / dest_dir）。
+     * 配置非法（base_url / prefix / timeout_ms / api_style / auth_token / item_id / dest_dir 等）。
      */
     class InvalidConfig(
         
@@ -1951,7 +2370,7 @@ sealed class FfiException: kotlin.Exception() {
     }
     
     /**
-     * 网络或服务端错误（连接失败、5xx、限流等）。
+     * 网络或服务端错误（连接失败、5xx、限流、401/403 等）。
      */
     class Network(
         
@@ -1962,7 +2381,7 @@ sealed class FfiException: kotlin.Exception() {
     }
     
     /**
-     * 协议对象非法、哈希不一致或字段越界。
+     * 协议对象非法、哈希不一致、字段越界或配对凭据无效/过期/已用。
      */
     class Protocol(
         
@@ -1973,7 +2392,7 @@ sealed class FfiException: kotlin.Exception() {
     }
     
     /**
-     * 远端缺少请求的对象（HTTP 404）或条目不存在。
+     * 远端缺少请求的对象（HTTP 404）、条目不存在或旧 Worker 不支持该路由。
      */
     class NotFound(
         
@@ -2150,6 +2569,98 @@ public object FfiConverterOptionalString: FfiConverterRustBuffer<kotlin.String?>
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeCatalogPage: FfiConverterRustBuffer<CatalogPage?> {
+    override fun read(buf: ByteBuffer): CatalogPage? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeCatalogPage.read(buf)
+    }
+
+    override fun allocationSize(value: CatalogPage?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeCatalogPage.allocationSize(value)
+        }
+    }
+
+    override fun write(value: CatalogPage?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeCatalogPage.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeMobilePreview: FfiConverterRustBuffer<MobilePreview?> {
+    override fun read(buf: ByteBuffer): MobilePreview? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeMobilePreview.read(buf)
+    }
+
+    override fun allocationSize(value: MobilePreview?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeMobilePreview.allocationSize(value)
+        }
+    }
+
+    override fun write(value: MobilePreview?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeMobilePreview.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceString: FfiConverterRustBuffer<List<kotlin.String>> {
+    override fun read(buf: ByteBuffer): List<kotlin.String> {
+        val len = buf.getInt()
+        return List<kotlin.String>(len) {
+            FfiConverterString.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<kotlin.String>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterString.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<kotlin.String>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterString.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeItemSummary: FfiConverterRustBuffer<List<ItemSummary>> {
     override fun read(buf: ByteBuffer): List<ItemSummary> {
         val len = buf.getInt()
@@ -2171,4 +2682,51 @@ public object FfiConverterSequenceTypeItemSummary: FfiConverterRustBuffer<List<I
         }
     }
 }
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeMobileCatalogItem: FfiConverterRustBuffer<List<MobileCatalogItem>> {
+    override fun read(buf: ByteBuffer): List<MobileCatalogItem> {
+        val len = buf.getInt()
+        return List<MobileCatalogItem>(len) {
+            FfiConverterTypeMobileCatalogItem.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<MobileCatalogItem>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeMobileCatalogItem.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<MobileCatalogItem>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeMobileCatalogItem.write(it, buf)
+        }
+    }
+}
+        /**
+         * 手机配对：`POST <base_url>/v1/mobile/pair`（无 Bearer）→ 201 返回 `qm_` 只读凭据。
+         * 错误详情只含稳定错误码，绝不包含 token 或原始响应体。
+         */
+    @Throws(FfiException::class) fun `pairMobile`(`baseUrl`: kotlin.String, `code`: kotlin.String, `label`: kotlin.String?, `timeoutMs`: kotlin.UInt): MobilePairResult {
+            return FfiConverterTypeMobilePairResult.lift(
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_fullfold_android_ffi_fn_func_pair_mobile(
+    
+        
+        FfiConverterString.lower(`baseUrl`),
+        FfiConverterString.lower(`code`),
+        FfiConverterOptionalString.lower(`label`),
+        FfiConverterUInt.lower(`timeoutMs`),_status)
+}
+    )
+    }
+    
+
 
