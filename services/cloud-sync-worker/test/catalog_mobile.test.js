@@ -660,6 +660,69 @@ test("端到端：桌面传分片 blob + 清单，手机 qm_ 读目录与预览"
   assert.deepEqual(Object.keys(parsed.items[0].preview), ["sha256", "bytes", "w", "h", "format"]);
 });
 
+test("GET /v1/library：qk_/qm_ 只读返回服务端 library_id，与手机配对一致；写/删 403、非 GET 405、吊销 401 且不回显 token", async () => {
+  const harness = await setupHarness();
+  const libraryId = await libraryIdOf(harness);
+  assert.match(libraryId, /^lib_[A-Za-z0-9_-]{22}$/);
+
+  // qk_ 返回服务端 library_id，且不泄露连接密钥。
+  const qkRes = await harness.call("GET", "/v1/library", { token: harness.key });
+  const qkBody = await readJson(qkRes);
+  assert.equal(qkRes.status, 200, qkBody.text);
+  assert.deepEqual(qkBody.json, { library_id: libraryId });
+  assert.ok(!qkBody.text.includes(harness.key));
+
+  // 与 POST /v1/mobile/pair 返回的 library_id 完全一致。
+  const paired = await issueMobileToken(harness);
+  assert.equal(paired.library_id, libraryId);
+  const token = paired.token;
+  const qmRes = await harness.call("GET", "/v1/library", { token });
+  const qmBody = await readJson(qmRes);
+  assert.equal(qmRes.status, 200, qmBody.text);
+  assert.deepEqual(qmBody.json, { library_id: libraryId });
+  assert.ok(!qmBody.text.includes(token));
+
+  // qm_ 写/删/其他方法 → 403 forbidden_readonly（未越权）。
+  for (const method of ["POST", "PUT", "DELETE"]) {
+    const res = await harness.call(method, "/v1/library", { token });
+    const err = await assertError(res, 403, "forbidden_readonly");
+    assert.ok(!err.text.includes(token));
+  }
+  // qk_ 非 GET → 405 method_not_allowed；未认证/错误凭据 → 401 unauthorized。
+  for (const method of ["POST", "PUT", "DELETE"]) {
+    await assertError(
+      await harness.call(method, "/v1/library", { token: harness.key }),
+      405,
+      "method_not_allowed",
+    );
+  }
+  await assertError(await harness.call("GET", "/v1/library"), 401, "unauthorized");
+  await assertError(
+    await harness.call("GET", "/v1/library", { token: `qk_${"A".repeat(43)}` }),
+    401,
+    "unauthorized",
+  );
+  await assertError(
+    await harness.call("GET", "/v1/library", { token: `qm_${"A".repeat(43)}` }),
+    401,
+    "unauthorized",
+  );
+
+  // 吊销后任何请求先返回 401 token_revoked，且错误体不回显任何明文凭据。
+  const revoke = await harness.call("DELETE", `/v1/mobile/tokens/${paired.token_id}`, {
+    token: harness.key,
+  });
+  assert.equal(revoke.status, 200);
+  const revoked = await assertError(
+    await harness.call("GET", "/v1/library", { token }),
+    401,
+    "token_revoked",
+  );
+  assert.ok(!revoked.text.includes(token));
+  assert.ok(!revoked.text.includes(harness.key));
+  assert.ok(!revoked.text.includes(TEST_SETUP_TOKEN));
+});
+
 test("旧桌面流程回归：setup/pairing/pair/head/objects 语义不变，目录不影响 head", async () => {
   const harness = await setupHarness();
 
@@ -731,6 +794,8 @@ test("旧桌面流程回归：setup/pairing/pair/head/objects 语义不变，目
 
   // 默认拒绝白名单与正则辅助函数自检。
   assert.equal(isMobileReadonlyAllowed("GET", "/v1/catalog", /^\/v1\/objects\/([^/]+)\/([^/]+)$/), true);
+  assert.equal(isMobileReadonlyAllowed("GET", "/v1/library", /^\/v1\/objects\/([^/]+)\/([^/]+)$/), true);
+  assert.equal(isMobileReadonlyAllowed("POST", "/v1/library", /^\/v1\/objects\/([^/]+)\/([^/]+)$/), false);
   assert.equal(isMobileReadonlyAllowed("PUT", "/v1/catalog", /^\/v1\/objects\/([^/]+)\/([^/]+)$/), false);
   assert.equal(isMobileReadonlyAllowed("GET", "/v1/mobile/tokens", /^\/v1\/objects\/([^/]+)\/([^/]+)$/), false);
 });

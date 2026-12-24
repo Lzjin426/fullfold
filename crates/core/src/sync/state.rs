@@ -498,7 +498,7 @@ impl SyncPaths {
         self.library_dir().join("cache")
     }
 
-    /// `<library_dir>/catalog-state.json`：catalog 发布增量状态（已上传内容地址与上次 manifest etag）。
+    /// `<library_dir>/catalog-state.json`：catalog 发布增量状态（已上传内容地址、上次 manifest etag 与远端指纹）。
     pub fn catalog_state_path(&self) -> PathBuf {
         self.library_dir().join("catalog-state.json")
     }

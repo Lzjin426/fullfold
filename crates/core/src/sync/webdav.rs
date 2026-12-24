@@ -945,6 +945,14 @@ impl SyncRemote for WebDavRemote {
         }
     }
 
+    fn catalog_remote_fingerprint(&self) -> String {
+        format!(
+            "webdav|{}|{}",
+            self.config.url.trim().trim_end_matches('/'),
+            self.config.directory
+        )
+    }
+
     fn put_catalog_manifest(
         &self,
         manifest_bytes: &[u8],

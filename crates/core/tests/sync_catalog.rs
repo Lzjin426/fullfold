@@ -667,3 +667,226 @@ fn build_catalog_maps_fields_previews_and_is_deterministic() {
     assert!(built.shards.is_empty());
     assert!(built.previews.is_empty());
 }
+
+fn write_jpeg(path: &Path, w: u32, h: u32) -> String {
+    fs::create_dir_all(path.parent().expect("父目录")).expect("建目录");
+    DynamicImage::ImageRgb8(RgbImage::from_pixel(w, h, Rgb([30, 160, 90])))
+        .save(path)
+        .expect("保存测试 JPEG");
+    sha256_hex(&fs::read(path).expect("读取测试图"))
+}
+
+fn catalog_item<'a>(built: &'a BuiltCatalog, id: &str) -> &'a CatalogItem {
+    built
+        .shards
+        .iter()
+        .flat_map(|shard| shard.items.iter())
+        .find(|value| value.id == id)
+        .unwrap_or_else(|| panic!("缺少条目 {id}"))
+}
+
+#[test]
+fn build_catalog_reads_real_trash_entries_with_preview() {
+    let dir = tempdir().expect("临时库");
+    let root = dir.path();
+
+    let live_dir = "2026/2026-12/cap_live";
+    let live_sha = write_png(&root.join(live_dir).join("files/original.png"), 160, 120, false);
+    let mut live = base_item_json("cap_live", "image", "正常条目");
+    live["sha256"] = json!(live_sha);
+    write_json(root, live_dir, &live);
+
+    // 真实回收站布局：<meta>/trash/<id>/{item.json,files/...}
+    let trash_rel = ".fullfold/trash/cap_trash";
+    let trash_source = root.join(trash_rel).join("files/original.jpg");
+    let trash_sha = write_jpeg(&trash_source, 1024, 512);
+    let trash_len = fs::metadata(&trash_source).expect("元数据").len();
+    let mut trashed = base_item_json("cap_trash", "image", "回收站图片");
+    trashed["folders"] = json!(["fld_inbox"]);
+    trashed["tags"] = json!(["回收站"]);
+    trashed["status"] = json!("archived");
+    trashed["ext"] = json!("jpg");
+    trashed["sha256"] = json!(trash_sha);
+    trashed["bytes"] = json!(trash_len);
+    trashed["deleted_at"] = json!("2026-12-02T00:00:00Z");
+    let trashed_json_before = write_json(root, trash_rel, &trashed);
+
+    let render_rel = ".fullfold/trash/cap_trash_render";
+    write_png(&root.join(render_rel).join("files/render.png"), 100, 50, false);
+    let mut render = base_item_json("cap_trash_render", "image", "回收站派生图");
+    render["ext"] = json!("svg");
+    render["render"] = json!("files/render.png");
+    render["deleted_at"] = json!("2026-12-03T00:00:00Z");
+    write_json(root, render_rel, &render);
+
+    let generated = 1_700_000_003_000;
+    let first = build_catalog(root, LIB, generated).expect("构建 catalog");
+    let second = build_catalog(root, LIB, generated).expect("再次构建 catalog");
+    assert_eq!(first.manifest.item_count, 3, "item_count 必须含回收站条目");
+    assert_eq!(first.manifest, second.manifest, "输出确定");
+    assert_eq!(first.previews, second.previews, "预览字节确定");
+    let mut ids: Vec<&str> = first
+        .shards
+        .iter()
+        .flat_map(|shard| shard.items.iter())
+        .map(|value| value.id.as_str())
+        .collect();
+    ids.sort();
+    assert_eq!(ids, ["cap_live", "cap_trash", "cap_trash_render"]);
+    validate_catalog_manifest(&first.manifest, Some(LIB)).expect("manifest 合法");
+    for (index, shard) in first.shards.iter().enumerate() {
+        let text = canonical_shard_json(shard);
+        validate_catalog_shard(shard, Some(LIB)).expect("分片合法");
+        assert_eq!(first.manifest.shards[index].sha256, sha256_hex(text.as_bytes()));
+        assert_eq!(first.manifest.shards[index].bytes, text.len() as i64);
+    }
+
+    assert!(!catalog_item(&first, "cap_live").deleted);
+    let trash = catalog_item(&first, "cap_trash");
+    assert!(trash.deleted, "回收站条目 deleted 恒为 true");
+    assert_eq!(trash.kind, CatalogItemKind::Image);
+    assert_eq!(trash.title, "回收站图片");
+    assert_eq!(trash.folders, ["fld_inbox"]);
+    assert_eq!(trash.tags, ["回收站"]);
+    assert_eq!(trash.status, CatalogItemStatus::Archived);
+    assert_eq!(trash.bytes, trash_len as i64);
+    assert_eq!(trash.sha256.as_deref(), Some(trash_sha.as_str()));
+    let preview = trash.preview.as_ref().expect("回收站图片应有预览");
+    let expected = generate_preview(root, &trash_source, "expected-trash-key", 0).expect("对照预览");
+    assert_eq!(preview.format, CatalogPreviewFormat::Jpeg);
+    assert_eq!((preview.w, preview.h), (512, 256));
+    assert_eq!(preview.sha256, expected.sha256);
+    assert_eq!(preview.bytes, expected.bytes_len as i64);
+    assert_eq!(preview.format, expected.format);
+    assert_eq!(preview.w, expected.w);
+    assert_eq!(preview.h, expected.h);
+    assert_eq!(
+        first.previews.get(&preview.sha256).expect("预览字节入表"),
+        &expected.bytes
+    );
+
+    let render_item = catalog_item(&first, "cap_trash_render");
+    assert!(render_item.deleted);
+    let render_preview = render_item.preview.as_ref().expect("回收站 render 预览");
+    assert_eq!((render_preview.w, render_preview.h), (100, 50));
+    assert_eq!(render_preview.format, CatalogPreviewFormat::Jpeg);
+    assert!(first.previews.contains_key(&render_preview.sha256));
+
+    // 只读扫描：不写 Truth、不改回收站 item.json。
+    assert_eq!(
+        fs::read_to_string(root.join(trash_rel).join("item.json")).expect("读 item.json"),
+        trashed_json_before
+    );
+}
+
+#[test]
+fn trash_duplicate_id_prefers_canonical_and_trash_path_order() {
+    let dir = tempdir().expect("临时库");
+    let root = dir.path();
+
+    let dual_dir = "2026/cap_dual";
+    let mut canonical = base_item_json("cap_dual", "image", "规范条目");
+    canonical["deleted_at"] = json!(null);
+    write_json(root, dual_dir, &canonical);
+    let mut residue = base_item_json("cap_dual", "image", "残留回收站副本");
+    residue["deleted_at"] = json!("2026-12-04T00:00:00Z");
+    write_json(root, ".fullfold/trash/cap_dual", &residue);
+
+    // 回收站内部重复 id：按目录相对路径字节序保留首个（a_* < z_*）。
+    let mut dup_a = base_item_json("cap_dup", "image", "首个");
+    dup_a["deleted_at"] = json!("2026-12-05T00:00:00Z");
+    write_json(root, ".fullfold/trash/a_dup", &dup_a);
+    let mut dup_z = base_item_json("cap_dup", "image", "次个");
+    dup_z["deleted_at"] = json!("2026-12-06T00:00:00Z");
+    write_json(root, ".fullfold/trash/z_dup", &dup_z);
+
+    let built = build_catalog(root, LIB, 1_700_000_003_000).expect("构建 catalog");
+    assert_eq!(built.manifest.item_count, 2);
+    assert_eq!(
+        built.shards.iter().map(|shard| shard.items.len()).sum::<usize>(),
+        2
+    );
+    let dual = catalog_item(&built, "cap_dual");
+    assert!(!dual.deleted, "规范目录条目优先，deleted 按 item.json");
+    assert_eq!(dual.title, "规范条目");
+    let dup = catalog_item(&built, "cap_dup");
+    assert!(dup.deleted);
+    assert_eq!(dup.title, "首个", "回收站内部重复保留路径序首个");
+}
+
+#[test]
+fn trash_item_without_usable_preview_degrades_to_null() {
+    let dir = tempdir().expect("临时库");
+    let root = dir.path();
+
+    let mut no_src = base_item_json("cap_nosrc", "image", "无预览源");
+    no_src["ext"] = json!("jpg");
+    no_src["render"] = json!("files/missing.jpg");
+    // 即使 deleted_at 缺失，位于 trash 下也强制 deleted=true。
+    write_json(root, ".fullfold/trash/cap_nosrc", &no_src);
+
+    let built = build_catalog(root, LIB, 1_700_000_003_000).expect("构建 catalog");
+    assert_eq!(built.manifest.item_count, 1);
+    let entry = catalog_item(&built, "cap_nosrc");
+    assert!(entry.deleted, "trash 下条目即使缺 deleted_at 也强制 deleted=true");
+    assert!(entry.preview.is_none(), "无可用预览源降级为 null");
+    assert!(built.previews.is_empty());
+}
+
+#[test]
+fn trash_preview_rejects_outside_absolute_and_non_files_paths() {
+    let dir = tempdir().expect("临时库");
+    let root = dir.path().join("lib");
+    fs::create_dir_all(&root).expect("建库目录");
+    let outside = dir.path().join("outside.jpg");
+    write_jpeg(&outside, 1024, 512);
+    let abs = outside.to_string_lossy().replace('\\', "/");
+
+    let mut escape = base_item_json("cap_escape", "image", "越界相对路径");
+    escape["ext"] = json!("jpg");
+    escape["render"] = json!("../../../outside.jpg");
+    write_json(&root, ".fullfold/trash/cap_escape", &escape);
+
+    let mut absolute = base_item_json("cap_abs", "image", "绝对路径");
+    absolute["ext"] = json!("jpg");
+    absolute["render"] = json!(abs);
+    write_json(&root, ".fullfold/trash/cap_abs", &absolute);
+
+    let mut non_files = base_item_json("cap_nonfiles", "image", "非 files 路径");
+    non_files["ext"] = json!("jpg");
+    non_files["render"] = json!("other/x.jpg");
+    write_png(
+        &root.join(".fullfold/trash/cap_nonfiles/other/x.jpg"),
+        100,
+        50,
+        false,
+    );
+    write_json(&root, ".fullfold/trash/cap_nonfiles", &non_files);
+
+    let built = build_catalog(&root, LIB, 1_700_000_003_000).expect("构建 catalog 不崩溃");
+    assert_eq!(built.manifest.item_count, 3);
+    for id in ["cap_escape", "cap_abs", "cap_nonfiles"] {
+        let entry = catalog_item(&built, id);
+        assert!(entry.deleted, "{id} 应为已删除");
+        assert!(entry.preview.is_none(), "{id} 的越界预览源必须被拒绝");
+    }
+    assert!(built.previews.is_empty(), "未读取库外或 files/ 之外的文件");
+}
+
+#[test]
+fn build_catalog_reads_legacy_tuxia_trash() {
+    let dir = tempdir().expect("临时库");
+    let root = dir.path();
+    let trash_rel = ".tuxia/trash/cap_legacy";
+    write_png(&root.join(trash_rel).join("files/original.png"), 200, 120, false);
+    let mut legacy = base_item_json("cap_legacy", "image", "旧库回收站");
+    legacy["deleted_at"] = json!("2026-12-07T00:00:00Z");
+    write_json(root, trash_rel, &legacy);
+
+    let built = build_catalog(root, LIB, 1_700_000_003_000).expect("构建 catalog");
+    assert_eq!(built.manifest.item_count, 1);
+    let entry = catalog_item(&built, "cap_legacy");
+    assert!(entry.deleted);
+    let preview = entry.preview.as_ref().expect("旧库回收站预览");
+    assert_eq!((preview.w, preview.h), (200, 120));
+}

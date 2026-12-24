@@ -18,7 +18,8 @@ use serde::{Deserialize, Serialize};
 use url::{Host, Url};
 
 use crate::sync::catalog::{
-    canonical_manifest_json, parse_catalog_manifest, validate_catalog_manifest, CatalogManifest,
+    canonical_manifest_json, is_valid_catalog_id, parse_catalog_manifest,
+    validate_catalog_manifest, CatalogManifest,
 };
 use crate::sync::protocol::{
     ensure_protocol, sha256_hex, verify_object_for_key, Head, ObjectKey, CHUNK_SIZE_BYTES,
@@ -145,6 +146,11 @@ struct CatalogEnvelope {
     manifest: serde_json::Value,
     #[serde(default)]
     etag: String,
+}
+
+#[derive(Deserialize)]
+struct LibraryPayload {
+    library_id: String,
 }
 
 /// 自部署同步远端；`Debug` 输出脱敏，不含连接密钥或认证头。
@@ -713,8 +719,7 @@ impl SyncRemote for SelfHostedRemote {
         }
     }
 
-    fn get_catalog_manifest(&self) -> Result<Option<CatalogManifestRemote>, RemoteError> {
-        let url = format!("{}/v1/catalog", self.config.url);
+    fn get_catalog_manifest(&self) -> Result<Option<CatalogManifestRemote>, RemoteError> {        let url = format!("{}/v1/catalog", self.config.url);
         let response = self.send_authed("GET", &url, &[], None)?;
         if response.status == 200 {
             let envelope: CatalogEnvelope = serde_json::from_slice(&response.body)
@@ -747,6 +752,28 @@ impl SyncRemote for SelfHostedRemote {
             return Err(RemoteError::new(RemoteErrorKind::Unsupported));
         }
         Err(classify_response(&response))
+    }
+
+    fn catalog_library_id(&self, _local_library_id: &str) -> Result<String, RemoteError> {
+        let url = format!("{}/v1/library", self.config.url);
+        let response = self.send_authed("GET", &url, &[], None)?;
+        if response.status == 200 {
+            let payload: LibraryPayload = serde_json::from_slice(&response.body)
+                .map_err(|_| RemoteError::protocol("库身份响应格式非法"))?;
+            if !is_valid_catalog_id(&payload.library_id) {
+                return Err(RemoteError::protocol("库身份响应字段非法"));
+            }
+            return Ok(payload.library_id);
+        }
+        if response.status == 404 || response.status == 405 || response.status == 501 {
+            // 旧 Worker 无 /v1/library 路由：按不支持处理，桌面跳过 catalog 发布。
+            return Err(RemoteError::new(RemoteErrorKind::Unsupported));
+        }
+        Err(classify_response(&response))
+    }
+
+    fn catalog_remote_fingerprint(&self) -> String {
+        format!("selfhost|{}", self.config.url)
     }
 
     fn put_catalog_manifest(

@@ -465,6 +465,13 @@ async function handleObjectRoute(request, env, path, method, options, mobileAuth
 
 // ---------------------------------------------------------------- catalog 与手机只读凭据
 
+// 只读库身份：qk_ 与有效 qm_ 均可读取服务端签发的 library_id（catalog 与手机配对共用同一 id）。
+async function handleLibraryGet(request, env, mobileAuth) {
+  const auth = await resolveAuth(request, env, mobileAuth);
+  if (!auth) return errorResponse("unauthorized");
+  return jsonResponse(200, { library_id: auth.libraryId });
+}
+
 async function handleCatalogGet(request, env, mobileAuth) {
   const auth = await resolveAuth(request, env, mobileAuth);
   if (!auth) return errorResponse("unauthorized");
@@ -631,6 +638,10 @@ export async function handleRequest(request, env, ctx = {}, options = {}) {
       if (method === "GET") return await handleHeadGet(request, env, mobileAuth);
       if (method === "PUT") return await handleHeadPut(request, env, options, mobileAuth);
       return errorResponse("method_not_allowed");
+    }
+    if (path === "/v1/library") {
+      if (method !== "GET") return errorResponse("method_not_allowed");
+      return await handleLibraryGet(request, env, mobileAuth);
     }
     if (path === "/v1/catalog") {
       if (method === "GET") return await handleCatalogGet(request, env, mobileAuth);

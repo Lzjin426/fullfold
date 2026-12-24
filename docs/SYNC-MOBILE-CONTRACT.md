@@ -10,7 +10,8 @@ S3/WebDAV 后端实现。机器可读常量与向量见 `services/cloud-sync-wor
   预览图可随时丢弃重建；任何缺失、损坏、版本不认识或旧服务端不支持，都安全跳过并回退既有路径，
   **绝不影响**主同步、删除、冲突与 30 天历史。
 - **只增不改。** 既有 `Head`/`Tree`/`Commit`/`FileIndex` 字段、对象前缀 `o,c,i,t,m`、`/v1/head`、
-  `/v1/objects/*`、`/v1/setup`、`/v1/pair`、`/v1/pairing-codes` 的语义与响应完全不变。
+  `/v1/objects/*`、`/v1/setup`、`/v1/pair`、`/v1/pairing-codes` 的语义与响应完全不变；仅新增只读
+  `GET /v1/library`（服务端 `library_id`，供桌面构建 Worker catalog）与 `/v1/catalog`。
 - **规范 JSON。** 所有 catalog JSON 与既有协议一致：UTF-8、紧凑无空白、字段序固定、数字为 JSON 安全整数、
   未知字段拒绝（`deny_unknown_fields`）。规范字节哈希即 `sha256_hex(canonical_bytes)`。
 
@@ -21,6 +22,11 @@ S3/WebDAV 后端实现。机器可读常量与向量见 `services/cloud-sync-wor
 | 自部署 Worker | `GET/PUT /v1/catalog`（LibraryDO 内 CAS 持久化） | 既有 blob `o/<sha256>`，经 `/v1/objects/o/<sha256>` |
 | S3 | 对象键 `catalog/manifest.json`（库前缀下，固定路径，覆盖写） | 既有 blob 前缀 `o/<sha256>` |
 | WebDAV | 路径 `catalog/manifest.json`（库根目录下，PUT 覆盖写） | 既有 `o/<sha256>` |
+
+- `library_id` 身份来源：**自部署 Worker** 上 catalog manifest/分片的 `library_id` 是 Worker 签发的
+  服务端 `library_id`（桌面经 `GET /v1/library` 获取，与 `POST /v1/mobile/pair` 返回的 `library_id` 一致；
+  桌面本地 `library.json` 的 id 不参与 Worker catalog 绑定，仅用于本地 `catalog-state.json` 路径）；
+  **S3/WebDAV** 上为桌面本地库 `library_id`。
 
 - 清单是**独立新对象/独立路由**，不写入也不要求 `Head`/`Tree` 新增字段；旧桌面客户端只读
   head→commit→tree，对 `catalog/manifest.json` 与新增 `o/` 对象无感。
@@ -35,7 +41,7 @@ S3/WebDAV 后端实现。机器可读常量与向量见 `services/cloud-sync-wor
 | 字段 | 类型 | 约束 |
 |---|---|---|
 | `v` | int | 必须为 `1`（catalog manifest 版本） |
-| `library_id` | string | 非空，`^[A-Za-z0-9_-]{1,128}$`；必须等于当前连接/库身份 `library_id` |
+| `library_id` | string | 非空，`^[A-Za-z0-9_-]{1,128}$`；必须等于当前连接/库身份 `library_id`（Worker：服务端签发 id；S3/WebDAV：桌面本地 id） |
 | `item_count` | int | 安全整数 `>= 0`（目录内条目总数，含归档/回收站条目） |
 | `generated_at_ms` | int | 安全整数 `>= 0`（生成时间 Unix 毫秒） |
 | `shards` | array | 元素 `{sha256, bytes}`，最多 `4096` 项；`item_count == 0` 时必须为空，`> 0` 时非空 |
@@ -50,8 +56,10 @@ S3/WebDAV 后端实现。机器可读常量与向量见 `services/cloud-sync-wor
 ```
 
 模型/校验规则（Worker `src/catalog.js`）：`validateCatalogManifest`、`canonicalCatalogManifestText`、
-`catalogManifestEtag`。**`library_id` 绑定**：Worker 在 `PUT /v1/catalog` 强制 `manifest.library_id ==
-已认证连接的 library_id`，不符返回 `422 invalid_catalog`；S3/WebDAV 读取端必须自行比对，不符视为损坏并降级。
+`catalogManifestEtag`。**`library_id` 绑定**：自部署 Worker 在 `PUT /v1/catalog` 强制
+`manifest.library_id == 已认证连接的服务端 library_id`（由 `GET /v1/library` 暴露，与 `/v1/mobile/pair`
+返回一致），不符返回 `422 invalid_catalog`；桌面发布 Worker catalog 时必须以该服务端 id 构建 manifest
+与分片（本地状态文件路径仍按本地库 id）。S3/WebDAV 使用桌面本地 `library_id`，读取端必须自行比对，不符视为损坏并降级。
 
 ## 4. Catalog 分片（客户端契约）
 
@@ -75,7 +83,7 @@ S3/WebDAV 后端实现。机器可读常量与向量见 `services/cloud-sync-wor
 | `status` | string | `inbox`｜`filed`｜`archived` |
 | `deleted` | bool | 是否在回收站 |
 | `added_at_ms` | int | ≥0，缺失按 0 |
-| `updated_at_ms` | int | ≥0，缺失按 0 |
+| `updated_at_ms` | int | ≥0，缺失回退 `added_at_ms`（两者均缺失按 0） |
 | `bytes` | int | ≥0，已同步内容字节数（未知/未下载可 0）；`video` 取 `videos[].content_bytes` 首个非零合法值，否则回退条目 `bytes`（无则 0）；其余 `kind` 取条目 `bytes` |
 | `sha256` | string\|null | 内容哈希 64 hex 或 `null` |
 | `content_sha256` | string\|null | 视频等完整文件内容哈希或 `null` |
@@ -120,9 +128,15 @@ S3/WebDAV 后端实现。机器可读常量与向量见 `services/cloud-sync-wor
 - 旧 Worker + 新手机：`POST /v1/mobile/pair` 返回 `404 not_found`/`405` 时，手机应提示服务端需升级、
   不发放凭据；旧 Worker 对 `qm_` 一律 `401 unauthorized`（不识别前缀）。
 
-## 7. Worker `/v1/catalog`
+## 7. Worker 只读与 catalog 路由
 
-认证：`Bearer qk_` 或 `Bearer qm_`（只读）。
+认证：`Bearer qk_` 或有效 `Bearer qm_`（只读）；`qm_` 已吊销返回 `401 token_revoked`（先于白名单）。
+
+### `GET /v1/library`
+- `200`: `{"library_id":"<服务端签发 library_id>"}`；与 `POST /v1/mobile/pair` 返回的 `library_id` 相同。
+- `401 unauthorized` / `401 token_revoked`；非 GET 方法：`qk_` → `405 method_not_allowed`，
+  `qm_` 走白名单拒绝 → `403 forbidden_readonly`。
+- 只读无副作用；旧 Worker 无此路由 → `404 not_found`（桌面据此按不支持跳过 catalog 发布）。
 
 ### `GET /v1/catalog`
 - `200`: `{"manifest":<Manifest>,"etag":"<etag>"}`
@@ -192,6 +206,7 @@ S3/WebDAV 后端实现。机器可读常量与向量见 `services/cloud-sync-wor
 | GET | `/v1/health` |
 | GET | `/v1/catalog` |
 | GET | `/v1/head` |
+| GET | `/v1/library` |
 | HEAD | `/v1/objects/{kind}/{sha256}` |
 | GET | `/v1/objects/{kind}/{sha256}` |
 
@@ -228,6 +243,10 @@ S3/WebDAV 后端实现。机器可读常量与向量见 `services/cloud-sync-wor
 - 旧桌面/旧 Worker：既有 34+ 条 Worker 测试与 `crates/core/tests/sync_vectors.rs` 全绿是前提；
   `shared/vectors.json` 既有向量逐字节不变，新增 `catalog` 向量。
 - 新增测试见 `services/cloud-sync-worker/test/catalog_mobile.test.js`：短码过期/已用/无效、白名单读写、
-  默认拒绝、吊销与未知 401 区分、库绑定、catalog CAS/规范 JSON/哈希/库绑定、旧流程全回归、脱敏。
+  默认拒绝、吊销与未知 401 区分、库绑定、`GET /v1/library`（qk_/qm_ 200 与配对一致、qm_ 写 403、
+  非 GET 405、吊销 401 且不回显凭据）、catalog CAS/规范 JSON/哈希/库绑定、旧流程全回归、脱敏。
+- 桌面 catalog 发布回归见 `crates/core/tests/sync_catalog_publish*.rs`：Worker 使用服务端 library_id
+  构建 manifest/分片（状态仍按本地库路径）、旧 Worker 无 `/v1/library` 跳过、换远端/远端清空/指纹不符/
+  `v != 1` 重传、同远端增量 0 重传。
 - 内嵌 Worker 模块表 `crates/core/src/sync/cloudflare_deploy/worker_files.rs` 与 `src/*.js` 保持一致
   （新增 `src/catalog.js`、`src/mobile.js`）。

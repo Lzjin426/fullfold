@@ -319,6 +319,22 @@ pub trait SyncRemote: Send + Sync {
         Err(RemoteError::new(RemoteErrorKind::Unsupported))
     }
 
+    /// catalog manifest/分片应写入的 `library_id`。
+    ///
+    /// 默认返回本地图库 id（S3/WebDAV 等读写同一库）；自部署 Worker 覆写为服务端
+    /// 签发的服务端 `library_id`（`GET /v1/library`，与 `/v1/mobile/pair` 返回一致）。
+    /// 旧 Worker 无该路由返回 [`RemoteErrorKind::Unsupported`]，桌面据此跳过 catalog。
+    fn catalog_library_id(&self, local_library_id: &str) -> Result<String, RemoteError> {
+        Ok(local_library_id.to_string())
+    }
+
+    /// catalog 增量状态的远端身份指纹（稳定、**不含密钥/口令**）；用于换远端时重置缓存。
+    ///
+    /// 默认返回空串（不参与指纹比较，保持旧行为）。
+    fn catalog_remote_fingerprint(&self) -> String {
+        String::new()
+    }
+
     /// 发布 catalog manifest；`expected_etag = None` 表示首次写入。
     ///
     /// Worker 走 CAS 并在冲突时返回 [`CatalogPutOutcome::Conflict`]；S3/WebDAV 覆盖写后

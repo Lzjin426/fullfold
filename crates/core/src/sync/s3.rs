@@ -684,6 +684,16 @@ impl SyncRemote for S3Remote {
         }))
     }
 
+    fn catalog_remote_fingerprint(&self) -> String {
+        format!(
+            "s3|{}|{}|{}|{}",
+            self.config.endpoint.trim().trim_end_matches('/'),
+            self.config.bucket,
+            self.config.prefix,
+            self.config.region
+        )
+    }
+
     fn put_catalog_manifest(
         &self,
         manifest_bytes: &[u8],

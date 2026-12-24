@@ -172,6 +172,7 @@
       {"method": "GET", "path": "/v1/health"},
       {"method": "GET", "path": "/v1/catalog"},
       {"method": "GET", "path": "/v1/head"},
+      {"method": "GET", "path": "/v1/library"},
       {"method": "HEAD", "path": "/v1/objects/{kind}/{sha256}"},
       {"method": "GET", "path": "/v1/objects/{kind}/{sha256}"}
     ],
@@ -238,6 +239,7 @@
     {"method": "GET", "path": "/v1/objects/{kind}/{sha256}", "auth": "Bearer qk_", "success": {"status": 200, "headers": "Content-Type: application/octet-stream"}, "errors": ["401 unauthorized", "404 not_found"]},
     {"method": "PUT", "path": "/v1/objects/{kind}/{sha256}", "auth": "Bearer qk_", "success": {"status": "201 first write / 200 idempotent", "body": "{\"ok\":true,\"etag\":\"<sha256>\"}"}, "errors": ["400 invalid_object_key", "401 unauthorized", "413 too_large", "422 invalid_object", "507 quota_exceeded"]},
     {"method": "DELETE", "path": "/v1/objects/{kind}/{sha256}", "auth": "Bearer qk_", "success": {"status": 200, "body": "{\"ok\":true}"}, "errors": ["400 invalid_object_key", "401 unauthorized"]},
+    {"method": "GET", "path": "/v1/library", "auth": "Bearer qk_ or Bearer qm_", "success": {"status": 200, "body": "{\"library_id\":\"<lib>\"}"}, "errors": ["401 unauthorized", "401 token_revoked", "405 method_not_allowed"]},
     {"method": "GET", "path": "/v1/catalog", "auth": "Bearer qk_ or Bearer qm_", "success": {"status": 200, "body": "{\"manifest\":<CatalogManifest>,\"etag\":\"<etag>\"}"}, "errors": ["401 unauthorized", "401 token_revoked", "404 no_catalog"]},
     {"method": "PUT", "path": "/v1/catalog", "auth": "Bearer qk_", "request": "{\"manifest\":<CatalogManifest>,\"expected_etag\":<string|null>} or If-Match", "success": {"status": 200, "body": "{\"etag\":\"<etag>\"}"}, "errors": ["401 unauthorized", "403 forbidden_readonly", "409 conflict (+current, etag)", "422 invalid_catalog"]},
     {"method": "POST", "path": "/v1/mobile/pair", "auth": "none", "request": "{\"code\":\"qp_...\",\"label\"?:string}", "success": {"status": 201, "body": "{\"token\":\"qm_...\",\"token_id\":\"mt_...\",\"scope\":\"read\",\"library_id\":\"<lib>\",\"created_at_ms\":<ms>}"}, "errors": ["400 invalid_request", "401 pair_expired", "401 pair_invalid", "401 pair_used", "429 too_many_mobile_tokens"]},

@@ -31,6 +31,7 @@ export function isMobileReadonlyAllowed(method, path, objectRouteRe) {
   if (method === "GET" && path === "/v1/health") return true;
   if (method === "GET" && path === "/v1/catalog") return true;
   if (method === "GET" && path === "/v1/head") return true;
+  if (method === "GET" && path === "/v1/library") return true;
   if ((method === "GET" || method === "HEAD") && objectRouteRe.test(path)) return true;
   return false;
 }

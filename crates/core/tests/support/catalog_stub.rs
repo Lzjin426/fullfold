@@ -68,6 +68,10 @@ pub struct StubConfig {
     pub mode: Mode,
     pub catalog_supported: bool,
     pub always_conflict_catalog_put: bool,
+    /// Worker 是否提供 `GET /v1/library`（旧 Worker 无该路由 → 404 not_found）。
+    pub library_route_supported: bool,
+    /// Worker 服务端签发的 `library_id`（与桌面本地 `library_id` 不同）。
+    pub server_library_id: String,
 }
 
 struct StubState {
@@ -145,6 +149,8 @@ impl Stub {
             mode,
             catalog_supported: true,
             always_conflict_catalog_put: false,
+            library_route_supported: true,
+            server_library_id: "lib_worker_server_issued_01".to_string(),
         })
     }
 
@@ -231,6 +237,28 @@ impl Stub {
             Mode::Worker => state.catalog.as_ref().map(|(bytes, _)| bytes.clone()),
             _ => state.files.get("catalog/manifest.json").cloned(),
         }
+    }
+
+    /// 该 stub 预期收到的 catalog `library_id`：Worker 为服务端签发 id，S3/WebDAV 为本地 id。
+    pub fn catalog_library_id(&self, local_library_id: &str) -> String {
+        let state = self.state.lock().unwrap();
+        if state.config.mode == Mode::Worker {
+            state.config.server_library_id.clone()
+        } else {
+            local_library_id.to_string()
+        }
+    }
+
+    /// 模拟远端被清空：删除 catalog 清单与全部 `o/` 对象（保留 head 与连接状态）。
+    pub fn clear_remote_catalog_and_objects(&self) {
+        let mut state = self.state.lock().unwrap();
+        match state.config.mode {
+            Mode::Worker => state.catalog = None,
+            _ => {
+                state.files.remove("catalog/manifest.json");
+            }
+        }
+        state.files.retain(|key, _| !key.starts_with("o/"));
     }
 
     pub fn catalog_etag(&self) -> Option<String> {
@@ -481,6 +509,15 @@ fn worker_response(state: &mut StubState, method: &str, path: &str, body: &[u8])
             }
             _ => err_resp(405, "method_not_allowed"),
         };
+    }
+    if path == "/v1/library" {
+        if method != "GET" {
+            return err_resp(405, "method_not_allowed");
+        }
+        if !state.config.library_route_supported {
+            return err_resp(404, "not_found");
+        }
+        return json_resp(200, json!({"library_id": state.config.server_library_id}));
     }
     if path == "/v1/catalog" {
         if !state.config.catalog_supported {

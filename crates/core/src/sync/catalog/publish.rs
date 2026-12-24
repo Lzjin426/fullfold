@@ -34,6 +34,9 @@ pub struct CatalogPublishState {
     pub uploaded_blobs: BTreeSet<String>,
     /// 最近一次成功发布的 manifest etag（仅成功写入后更新）。
     pub last_manifest_etag: Option<String>,
+    /// 上次发布时的远端身份指纹（不含密钥）；换远端即重置增量缓存。
+    #[serde(default)]
+    pub remote_fingerprint: String,
 }
 
 impl Default for CatalogPublishState {
@@ -42,6 +45,7 @@ impl Default for CatalogPublishState {
             v: CATALOG_PUBLISH_STATE_VERSION,
             uploaded_blobs: BTreeSet::new(),
             last_manifest_etag: None,
+            remote_fingerprint: String::new(),
         }
     }
 }
@@ -52,7 +56,9 @@ impl CatalogPublishState {
             return Self::default();
         };
         let mut state: Self = serde_json::from_slice(&bytes).unwrap_or_default();
-        state.v = CATALOG_PUBLISH_STATE_VERSION;
+        if state.v != CATALOG_PUBLISH_STATE_VERSION {
+            return Self::default();
+        }
         state
             .uploaded_blobs
             .retain(|sha| is_valid_sha256_hex(sha));
@@ -83,18 +89,40 @@ pub(crate) fn publish_catalog_best_effort(
     if remote.is_cancelled() {
         return;
     }
-    // 能力探测优先：默认实现 / 旧 Worker / 读取失败一律直接跳过，不产生任何多余上传。
-    if remote.get_catalog_manifest().is_err() {
+    // 库身份：自部署 Worker 的服务端 library_id 与本地 id 不同（旧 Worker 无路由 → 跳过）。
+    let Ok(catalog_library_id) = remote.catalog_library_id(library_id) else {
         return;
-    }
+    };
     if remote.is_cancelled() {
         return;
     }
-    let Ok(built) = build_catalog(root, library_id, now_ms) else {
+    // 能力探测优先：默认实现 / 旧 Worker / 读取失败一律直接跳过，不产生任何多余上传。
+    let remote_manifest = match remote.get_catalog_manifest() {
+        Ok(manifest) => manifest,
+        Err(_) => return,
+    };
+    if remote.is_cancelled() {
+        return;
+    }
+    let Ok(built) = build_catalog(root, &catalog_library_id, now_ms) else {
         return;
     };
     let state_path = paths.catalog_state_path();
     let mut state = CatalogPublishState::load(&state_path);
+    let fingerprint = remote.catalog_remote_fingerprint();
+    if !fingerprint.is_empty() {
+        // 远端身份变化（切换后端/地址/桶/前缀/目录）→ 旧缓存不再可信，全部重传。
+        if !state.remote_fingerprint.is_empty() && state.remote_fingerprint != fingerprint {
+            state.uploaded_blobs.clear();
+            state.last_manifest_etag = None;
+        }
+        state.remote_fingerprint = fingerprint;
+    }
+    if remote_manifest.is_none() {
+        // 远端尚无 manifest（新远端或被清空）：即使指纹相同也要强制重传全部 blob。
+        state.uploaded_blobs.clear();
+        state.last_manifest_etag = None;
+    }
 
     let mut referenced: BTreeSet<String> = built.previews.keys().cloned().collect();
     for reference in &built.manifest.shards {

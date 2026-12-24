@@ -1,7 +1,8 @@
 //! Catalog 图库只读扫描与分片构建（`catalog` 的子模块，公开接口由父模块再导出）。
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use walkdir::WalkDir;
 
@@ -92,9 +93,19 @@ pub fn build_catalog_shards(
 
 /// 只读扫描图库目录构建 catalog：字段取 `item.json` 真实值，按 ID 升序分片并生成 512px 预览。
 ///
+/// 扫描分两段：先按排除规则（`.fullfold`/`.tuxia` 等不进入）遍历规范目录；随后单独只读扫描
+/// 真实回收站布局 `<meta>/trash/<目录>/item.json`（`<meta>` 经 [`crate::meta_dir`] 解析，旧库为
+/// `.tuxia`；仅直接子目录、不跟随符号链接、不越界）。回收站条目 `deleted` 恒为 `true`（即使
+/// `deleted_at` 缺失），其余字段与正常条目一致；`item_count` 计入回收站条目，所有条目按 `id`
+/// UTF-8 字节全局升序分片。去重规则（确定性）：规范目录条目优先——若同一 `id` 已出现在规范目录，
+/// 跳过回收站副本（视为已恢复/残留副本）；回收站内部重复 `id` 按条目目录相对路径字节序保留首个。
+///
+/// 回收站预览仅允许从条目自身目录下 `files/...` 的相对路径解析（拒绝绝对路径、`..`、非法段、
+/// 符号链接与目录外路径），源缺失/损坏降级为 `preview: null`。
+///
 /// 不写 Truth、不改索引；仅预览缓存可能写入 `.fullfold/cache/thumbs/`（派生层）。
 /// 损坏/无法解码的 `item.json` 或预览源被跳过/降级为 `preview: null`，不影响其它条目；
-/// 重复 ID 按目录路径排序保留首个。相同输入与相同 `generated_at_ms` 输出逐字节确定。
+/// 相同输入与相同 `generated_at_ms` 输出逐字节确定。
 pub fn build_catalog(
     root: &Path,
     library_id: &str,
@@ -110,7 +121,25 @@ pub fn build_catalog(
         if !is_valid_catalog_id(&item.id) || !seen.insert(item.id.clone()) {
             continue;
         }
-        items.push(catalog_item_from_disk(root, &dir_rel, &item, &mut previews));
+        items.push(catalog_item_from_disk(
+            root,
+            &dir_rel,
+            &item,
+            false,
+            &mut previews,
+        ));
+    }
+    for (dir_rel, item) in scan_trash_item_dirs(root) {
+        if !is_valid_catalog_id(&item.id) || !seen.insert(item.id.clone()) {
+            continue;
+        }
+        items.push(catalog_item_from_disk(
+            root,
+            &dir_rel,
+            &item,
+            true,
+            &mut previews,
+        ));
     }
     let built = build_catalog_shards(library_id, items)?;
     let mut shards = Vec::with_capacity(built.len());
@@ -208,6 +237,142 @@ fn scan_item_dirs(root: &Path) -> Result<Vec<(String, ItemJson)>, ProtocolError>
     Ok(entries)
 }
 
+/// 回收站目录名安全校验：仅接受单段普通目录名（无分隔符、无盘符/ADS 冒号、无穿越段）。
+fn is_safe_trash_dir_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.contains(':')
+        && !name.contains('\0')
+}
+
+/// 只读扫描 `<meta>/trash/<目录>/item.json`（仅直接子目录、不跟随符号链接）。
+///
+/// `<meta>` 由 [`crate::meta_dir`] 解析（`.fullfold`，旧库回退 `.tuxia`）。结果按条目目录
+/// 相对路径 UTF-8 字节升序排序，供上层确定性去重；缺失/不可读的回收站目录返回空列表。
+fn scan_trash_item_dirs(root: &Path) -> Vec<(String, ItemJson)> {
+    let meta_path = crate::meta_dir(root);
+    let Ok(meta_info) = fs::symlink_metadata(&meta_path) else {
+        return Vec::new();
+    };
+    if !meta_info.file_type().is_dir() || meta_info.file_type().is_symlink() {
+        return Vec::new();
+    }
+    let Ok(meta_rel) = meta_path.strip_prefix(root) else {
+        return Vec::new();
+    };
+    let meta_rel = normalize_rel_path(&meta_rel.to_string_lossy());
+    if meta_rel != ".fullfold" && meta_rel != ".tuxia" {
+        return Vec::new();
+    }
+    let trash_path = meta_path.join("trash");
+    let Ok(trash_info) = fs::symlink_metadata(&trash_path) else {
+        return Vec::new();
+    };
+    if !trash_info.file_type().is_dir() || trash_info.file_type().is_symlink() {
+        return Vec::new();
+    }
+    let Ok(entries) = fs::read_dir(&trash_path) else {
+        return Vec::new();
+    };
+    let mut dirs: Vec<(String, String)> = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if !is_safe_trash_dir_name(&name) {
+            continue;
+        }
+        let Ok(info) = fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
+        if info.file_type().is_symlink() || !info.file_type().is_dir() {
+            continue;
+        }
+        dirs.push((format!("{meta_rel}/trash/{name}"), name));
+    }
+    dirs.sort_by(|left, right| left.0.as_bytes().cmp(right.0.as_bytes()));
+    let mut out = Vec::new();
+    for (dir_rel, name) in dirs {
+        let item_dir = trash_path.join(&name);
+        let item_path = item_dir.join("item.json");
+        let Ok(info) = fs::symlink_metadata(&item_path) else {
+            continue;
+        };
+        if info.file_type().is_symlink() || !info.file_type().is_file() {
+            continue;
+        }
+        if let Ok(item) = read_item_json(&item_dir) {
+            out.push((dir_rel, item));
+        }
+    }
+    out
+}
+
+/// 解析回收站条目自身的受控相对路径：仅允许 `files/...` 下的安全相对路径。
+///
+/// 拒绝绝对路径、Windows 盘符、任何空/`.`/`..`/含冒号或 NUL 的非法段，以及规范化后不在
+/// `files/` 下的路径；不应用 `.fullfold` 排除（回收站本就位于 meta 目录内）。符号链接逃逸由
+/// [`safe_trash_preview_source`] 在落盘访问时逐段拦截。
+fn resolve_trash_item_relative(item_dir_rel: &str, raw: &str) -> Option<String> {
+    let replaced = raw.trim().replace('\\', "/");
+    if replaced.is_empty()
+        || replaced.starts_with('/')
+        || crate::util::has_windows_drive_prefix(&replaced)
+    {
+        return None;
+    }
+    for segment in replaced.split('/') {
+        if segment.is_empty()
+            || segment == "."
+            || segment == ".."
+            || segment.contains(':')
+            || segment.contains('\0')
+        {
+            return None;
+        }
+    }
+    let normalized = normalize_rel_path(&replaced);
+    let mut segments = normalized.split('/');
+    if segments.next() != Some("files") {
+        return None;
+    }
+    if segments.next().is_none() {
+        return None;
+    }
+    if normalized
+        .split('/')
+        .any(|segment| segment == ".fullfold" || segment == ".tuxia")
+    {
+        return None;
+    }
+    let dir_rel = normalize_rel_path(item_dir_rel);
+    if dir_rel.is_empty() {
+        return None;
+    }
+    Some(format!("{dir_rel}/{normalized}"))
+}
+
+/// 逐段校验回收站预览源：任一路径分量不得是符号链接，最终分量必须是普通文件。
+fn safe_trash_preview_source(root: &Path, rel: &str) -> Option<PathBuf> {
+    let mut current = root.to_path_buf();
+    let mut is_file = false;
+    for segment in rel.split('/') {
+        if segment.is_empty() || segment == "." || segment == ".." {
+            return None;
+        }
+        current.push(segment);
+        let info = fs::symlink_metadata(&current).ok()?;
+        if info.file_type().is_symlink() {
+            return None;
+        }
+        is_file = info.file_type().is_file();
+    }
+    is_file.then_some(current)
+}
+
 fn catalog_kind(kind: ItemKind) -> CatalogItemKind {
     match kind {
         ItemKind::Image => CatalogItemKind::Image,
@@ -254,6 +419,7 @@ fn catalog_item_from_disk(
     root: &Path,
     dir_rel: &str,
     item: &ItemJson,
+    in_trash: bool,
     previews: &mut BTreeMap<String, Vec<u8>>,
 ) -> CatalogItem {
     let kind = catalog_kind(item.kind);
@@ -263,10 +429,11 @@ fn catalog_item_from_disk(
         .as_deref()
         .and_then(parse_rfc3339_ms)
         .unwrap_or(added_at_ms);
-    let deleted = item
-        .deleted_at
-        .as_deref()
-        .is_some_and(|value| !value.trim().is_empty());
+    let deleted = in_trash
+        || item
+            .deleted_at
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty());
     let sha256 = sanitize_sha256(&item.sha256);
     let content_sha256 = match kind {
         CatalogItemKind::Video => item
@@ -292,7 +459,7 @@ fn catalog_item_from_disk(
             } else {
                 format!("files/original.{ext}")
             });
-            preview_for_sources(root, dir_rel, item, &candidates, previews)
+            preview_for_sources(root, dir_rel, item, &candidates, in_trash, previews)
         }
         CatalogItemKind::Video => {
             let mut candidates: Vec<String> = Vec::new();
@@ -308,7 +475,7 @@ fn catalog_item_from_disk(
                     candidates.push(cover.to_string());
                 }
             }
-            preview_for_sources(root, dir_rel, item, &candidates, previews)
+            preview_for_sources(root, dir_rel, item, &candidates, in_trash, previews)
         }
     };
     let bytes = match kind {
@@ -348,21 +515,33 @@ fn preview_for_sources(
     dir_rel: &str,
     item: &ItemJson,
     candidates: &[String],
+    in_trash: bool,
     previews: &mut BTreeMap<String, Vec<u8>>,
 ) -> Option<CatalogPreview> {
     let mut tried: Vec<String> = Vec::new();
     for raw in candidates {
-        let Some(rel) = resolve_item_relative(dir_rel, raw) else {
-            continue;
+        let (rel, source) = if in_trash {
+            let Some(rel) = resolve_trash_item_relative(dir_rel, raw) else {
+                continue;
+            };
+            let Some(source) = safe_trash_preview_source(root, &rel) else {
+                continue;
+            };
+            (rel, source)
+        } else {
+            let Some(rel) = resolve_item_relative(dir_rel, raw) else {
+                continue;
+            };
+            let source = root.join(&rel);
+            if !source.is_file() {
+                continue;
+            }
+            (rel, source)
         };
         if tried.contains(&rel) {
             continue;
         }
         tried.push(rel.clone());
-        let source = root.join(&rel);
-        if !source.is_file() {
-            continue;
-        }
         let key = preview_cache_key(item, &rel);
         let mtime = mtime_ms(&source);
         let Ok(preview) = generate_preview(root, &source, &key, mtime) else {
