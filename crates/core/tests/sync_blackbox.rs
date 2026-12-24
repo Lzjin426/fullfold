@@ -621,6 +621,53 @@ fn sync_blackbox_conflict_keep_local_undo_history_and_restore() {
     assert_eq!(clipped[0].commit, new_head);
 }
 
+#[test]
+fn sync_blackbox_version_article_preview_is_read_only_and_verifies() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fx = setup_conflict(tmp.path());
+    let state_path = fx.engine_b.paths().state_path();
+    let before = fs::read(&state_path).unwrap();
+    let before_conflicts = fx.engine_b.list_conflicts().unwrap();
+
+    // 目标提交 seq2 是 A 写入的对端正文，标题来自同版本 item.json。
+    let preview = fx
+        .engine_b
+        .version_article_preview(&fx.remote, &fx.head_seq2, &fx.id, NOW + 500)
+        .unwrap()
+        .expect("应能预览目标版本正文");
+    assert_eq!(preview.content_md, THEIRS_TEXT);
+    assert_eq!(preview.title.as_deref(), Some("冲突文章"));
+
+    // 另一提交得到该版本自己的正文，说明确实按目标树读取而非读当前图库。
+    let preview_head = fx
+        .engine_b
+        .version_article_preview(&fx.remote, &fx.head_seq3, &fx.id, NOW + 600)
+        .unwrap()
+        .expect("应能预览 head 版本");
+    assert_eq!(preview_head.content_md, OURS_TEXT);
+    assert_eq!(
+        fs::read_to_string(item_dir(&fx.root_b, &fx.id).join("files/content.md")).unwrap(),
+        OURS_TEXT
+    );
+
+    // 找不到该条目返回 None；非法提交哈希报明确协议错误。
+    assert!(
+        fx.engine_b
+            .version_article_preview(&fx.remote, &fx.head_seq2, "no-such-item", NOW)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        fx.engine_b
+            .version_article_preview(&fx.remote, &"0".repeat(64), &fx.id, NOW)
+            .is_err()
+    );
+
+    // 纯只读：同步状态与开放冲突均不被改动。
+    assert_eq!(fs::read(&state_path).unwrap(), before);
+    assert_eq!(fx.engine_b.list_conflicts().unwrap(), before_conflicts);
+}
+
 // ---------------------------------------------------------------- 2. 冲突：用对方的 + 过期撤销
 
 #[test]

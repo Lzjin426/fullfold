@@ -280,7 +280,8 @@ impl AppView {
             self.hover_value(history_key),
             |this, _, _, cx| this.open_cloud_version_history(cx),
             cx,
-        );
+        )
+        .track_focus(&self.cloud_history_settings_focus);
         let footer = h_flex()
             .w_full()
             .items_center()

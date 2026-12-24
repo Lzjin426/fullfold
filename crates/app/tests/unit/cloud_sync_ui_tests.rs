@@ -803,8 +803,12 @@ fn production_cloud_ui_has_no_demo_controls_and_is_wired_into_settings() {
     assert!(overlays.contains("modal_shell::backdrop("));
     assert!(overlays.contains("modal_shell::scrim_alpha("));
     assert!(overlays.contains("设备与配对码"));
-    assert!(overlays.contains("30 天版本历史"));
     assert!(overlays.contains("断开当前存储？"));
+    // 30 天版本历史已升级为根级共享弹窗，使用共享 modal_shell 并保留原型文案。
+    let history = include_str!("../../src/ui/cloud_history.rs");
+    assert!(history.contains("30 天版本历史"));
+    assert!(history.contains("modal_shell::frame()"));
+    assert!(history.contains("modal_shell::backdrop("));
     // 版本历史入口接到 CloudSyncHistory 请求。
     let actions = include_str!("../../src/ui/settings/cloud_sync/actions.rs");
     assert!(actions.contains("open_cloud_version_history"));

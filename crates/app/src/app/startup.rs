@@ -432,7 +432,7 @@ impl AppView {
             inspector_focus: cx.focus_handle(),
             inspector_focus_scroll: ScrollHandle::new(),
             dialog_focus: cx.focus_handle(), danger_focus: cx.focus_handle(),
-            manage_videos_focus: cx.focus_handle(), video_manager_focus: cx.focus_handle(), video_manager_primary_focus: cx.focus_handle(), video_manager_cancel_focus: cx.focus_handle(), video_manager_danger_focus: cx.focus_handle(), exit_draft_return_focus: cx.focus_handle(), exit_draft_discard_focus: cx.focus_handle(),
+            manage_videos_focus: cx.focus_handle(), video_manager_focus: cx.focus_handle(), video_manager_primary_focus: cx.focus_handle(), video_manager_cancel_focus: cx.focus_handle(), video_manager_danger_focus: cx.focus_handle(), exit_draft_return_focus: cx.focus_handle(), exit_draft_discard_focus: cx.focus_handle(), cloud_history_focus_close: cx.focus_handle(), cloud_history_focus_restore: cx.focus_handle(), cloud_history_focus_list: cx.focus_handle(), cloud_history_reader_focus: cx.focus_handle(), cloud_history_settings_focus: cx.focus_handle(),
             focused_once: false,
             perf_on: std::env::var("FULLFOLD_PERF").is_ok(),
             frame_dts: VecDeque::with_capacity(240),

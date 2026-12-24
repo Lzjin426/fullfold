@@ -2,6 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use serde::{Deserialize, Serialize};
+
 use crate::sync::conflict::VersionEntry;
 use crate::sync::engine::{
     CONFLICT_EXHAUSTED_MESSAGE, FinishInfo, MAX_HEAD_CAS_ATTEMPTS, SyncEngine, SyncOutcome,
@@ -20,6 +22,15 @@ use crate::util::new_ulid;
 const MAX_VERSION_ENTRIES: usize = 200;
 /// 回溯父链时最多读取的提交数（防止异常环路或超长历史）。
 const MAX_SCANNED_COMMITS: usize = 1000;
+
+/// 某历史版本里一篇文章的只读预览。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VersionPreview {
+    /// 目标版本 `files/content.md` 的全文。
+    pub content_md: String,
+    /// 目标版本 `item.json` 的标题（缺失或损坏时为 `None`）。
+    pub title: Option<String>,
+}
 
 fn short_commit(commit: &str) -> String {
     commit.chars().take(8).collect()
@@ -169,6 +180,49 @@ impl SyncEngine {
             }
         }
         result
+    }
+
+    /// 只读预览某历史提交里一篇文章的标题与正文（不写盘、不改同步状态）。
+    ///
+    /// 沿 `commit -> tree` 定位该条目 `<dir>/files/content.md` 并按树条目校验 SHA-256；
+    /// 本地找不到该条目或目标树无正文返回 `Ok(None)`。`item.json` 可读时附带标题，
+    /// 缺失或损坏时仅省略标题，不影响正文预览。
+    pub fn version_article_preview(
+        &self,
+        remote: &dyn SyncRemote,
+        commit_sha: &str,
+        item_id: &str,
+        now_ms: i64,
+    ) -> Result<Option<VersionPreview>, SyncError> {
+        let _ = now_ms;
+        let Some((dir, _)) = super::conflict::find_item_dir(self.root(), item_id)? else {
+            return Ok(None);
+        };
+        let commit = load_commit(remote, commit_sha)?;
+        let tree = load_tree(remote, &commit.tree)?;
+        let content_path = format!("{dir}/files/content.md");
+        let Some(content_entry) = tree
+            .entries
+            .iter()
+            .find(|entry| entry.path == content_path)
+        else {
+            return Ok(None);
+        };
+        let mut stats = TransferStats::default();
+        let bytes = objects::download_entry_bytes(remote, content_entry, &mut stats)?;
+        let content_md = String::from_utf8_lossy(&bytes).into_owned();
+        let title = tree
+            .entries
+            .iter()
+            .find(|entry| entry.path == format!("{dir}/item.json"))
+            .and_then(|entry| {
+                objects::download_entry_bytes(remote, entry, &mut stats)
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+                    .and_then(|value| value.get("title").and_then(|t| t.as_str()).map(str::to_string))
+                    .filter(|title| !title.trim().is_empty())
+            });
+        Ok(Some(VersionPreview { content_md, title }))
     }
 
     fn restore_version_inner(

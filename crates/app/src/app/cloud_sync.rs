@@ -185,13 +185,46 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         if let Some(target) = self.cloud_sync_target() {
-            self.cloud_sync.last_conflict_error = None;
+            self.cloud_sync.mark_conflict_detail_started(id.clone());
             self.bg.send(Job::CloudSync(CloudSyncJob::CloudSyncConflictDetail {
                 target,
                 id,
             }));
             cx.notify();
         }
+    }
+
+    /// 渲染期按需请求冲突详情（不触发额外 notify，避免渲染循环）。
+    pub(crate) fn cloud_sync_ensure_conflict_detail(&mut self, id: String) {
+        if self.cloud_sync.conflict_detail_for.as_deref() == Some(id.as_str()) {
+            return;
+        }
+        if let Some(target) = self.cloud_sync_target() {
+            self.cloud_sync.mark_conflict_detail_started(id.clone());
+            self.bg.send(Job::CloudSync(CloudSyncJob::CloudSyncConflictDetail {
+                target,
+                id,
+            }));
+        }
+    }
+
+    /// 只读预览某历史提交里当前文章的正文（结果写入 `history_previews`）。
+    pub(crate) fn cloud_sync_request_version_preview(
+        &mut self,
+        commit: String,
+        item_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(target) = self.cloud_sync_target() else {
+            return;
+        };
+        self.bg
+            .send(Job::CloudSync(CloudSyncJob::CloudSyncVersionPreview {
+                target,
+                commit,
+                item_id,
+            }));
+        cx.notify();
     }
 
     /// 解决冲突并触发同步收敛。
@@ -467,6 +500,8 @@ impl AppView {
         self.cloud_sync_reschedule_timer(cx);
     }
 
+    // ---------- M3c 阅读器 / 历史弹窗联动 ----------
+
     // ---------- 消息处理 ----------
 
     pub(crate) fn handle_cloud_sync_message(
@@ -514,39 +549,141 @@ impl AppView {
             }
             CloudSyncMsg::CloudSyncConflictDetail {
                 library_gen,
+                id,
                 result,
-                ..
             } => {
-                self.cloud_sync.apply_conflict_detail(library_gen, result);
+                if self
+                    .cloud_sync
+                    .apply_conflict_detail_for(library_gen, &id, result)
+                {
+                    cx.notify();
+                }
             }
             CloudSyncMsg::CloudSyncResolveResult {
                 library_gen,
+                id,
                 result,
-                ..
             } => {
-                self.cloud_sync.apply_resolve_result(library_gen, result);
+                let resolving_item = self.cloud_sync.conflict_resolving_item.clone();
+                let ok = result.is_ok();
+                if self.cloud_sync.apply_resolve_result(library_gen, result) {
+                    if ok {
+                        let detail = self
+                            .cloud_sync
+                            .conflict_detail
+                            .take()
+                            .filter(|detail| detail.record.id == id);
+                        let item_id = resolving_item.or_else(|| {
+                            self.cloud_sync
+                                .open_conflicts
+                                .iter()
+                                .find(|conflict| conflict.id == id)
+                                .map(|conflict| conflict.item_id.clone())
+                        });
+                        if let Some(detail) = detail {
+                            self.cloud_sync.begin_conflict_card_exit(
+                                detail,
+                                web_time::Instant::now(),
+                                self.reduce_motion_or_ui_off(cx),
+                            );
+                        }
+                        self.cloud_sync.conflict_undo_item = item_id.clone();
+                        self.cloud_sync.conflict_diff_expanded = false;
+                        if let Some(item_id) = item_id.as_deref() {
+                            self.reload_reader_article_after_sync(item_id, cx);
+                        }
+                        self.start_conflict_undo_countdown(cx);
+                    }
+                    cx.notify();
+                }
             }
             CloudSyncMsg::CloudSyncUndoResult {
                 library_gen,
                 result,
                 ..
             } => {
-                self.cloud_sync.apply_undo_result(library_gen, result);
+                let ok = matches!(result, Ok(true));
+                let pending_item = self.cloud_sync.conflict_undo_item.clone();
+                if self.cloud_sync.apply_undo_result(library_gen, result) {
+                    if ok {
+                        self.cloud_sync.conflict_exit_detail = None;
+                        self.cloud_sync.conflict_exit_anim.jump(0.0);
+                        self.cloud_sync.conflict_detail = None;
+                        self.cloud_sync.conflict_detail_for = None;
+                        if let Some(item_id) = pending_item.as_deref() {
+                            self.reload_reader_article_after_sync(item_id, cx);
+                        }
+                        if let Some(id) = self
+                            .cloud_sync
+                            .open_conflicts
+                            .iter()
+                            .find(|conflict| {
+                                self.clip_reader
+                                    .as_ref()
+                                    .is_some_and(|clip| clip.id == conflict.item_id)
+                            })
+                            .map(|conflict| conflict.id.clone())
+                        {
+                            self.cloud_sync_ensure_conflict_detail(id);
+                        }
+                    } else if let Some(message) = self.cloud_sync.last_conflict_error.clone() {
+                        self.show_notice(message);
+                        self.cloud_sync.last_conflict_error = None;
+                    }
+                    cx.notify();
+                }
             }
             CloudSyncMsg::CloudSyncHistory {
                 library_gen,
                 result,
                 ..
             } => {
-                self.cloud_sync.apply_history(library_gen, result);
+                if self.cloud_sync.apply_history(library_gen, result) {
+                    self.cloud_sync.settle_history_selection(cloud_now_ms());
+                    self.request_selected_history_preview(cx);
+                    cx.notify();
+                }
+            }
+            CloudSyncMsg::CloudSyncVersionPreview {
+                library_gen,
+                commit,
+                result,
+            } => {
+                if self
+                    .cloud_sync
+                    .apply_version_preview(library_gen, commit, result)
+                {
+                    cx.notify();
+                }
             }
             CloudSyncMsg::CloudSyncRestoreResult {
                 library_gen,
                 commit,
                 result,
             } => {
-                self.cloud_sync
-                    .apply_restore_result(library_gen, commit, result);
+                let ok = result.is_ok();
+                if self
+                    .cloud_sync
+                    .apply_restore_result(library_gen, commit, result)
+                {
+                    if ok {
+                        if let Some(item_id) = self
+                            .cloud_sync
+                            .history_article_id
+                            .clone()
+                            .or_else(|| self.clip_reader.as_ref().map(|clip| clip.id.clone()))
+                        {
+                            self.reload_reader_article_after_sync(&item_id, cx);
+                        }
+                        if self.cloud_sync_available() {
+                            self.cloud_sync_request_history(true, cx);
+                        }
+                    } else if let Some(message) = self.cloud_sync.history_action_error.clone() {
+                        // 恢复失败只在弹窗内联显示，不重复弹窗打扰。
+                        let _ = message;
+                    }
+                    cx.notify();
+                }
             }
             CloudSyncMsg::CloudSyncVideoDownload {
                 library_gen,

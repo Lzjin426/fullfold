@@ -300,6 +300,8 @@ pub(crate) struct AppView {
     pub video_manager_primary_focus: FocusHandle,
     pub video_manager_cancel_focus: FocusHandle,
     pub video_manager_danger_focus: FocusHandle, pub exit_draft_return_focus: FocusHandle, pub exit_draft_discard_focus: FocusHandle,
+    /// 云同步版本历史弹窗（M3c）与触发按钮焦点句柄：抓焦、Tab 层内循环与关闭还焦。
+    pub cloud_history_focus_close: FocusHandle, pub cloud_history_focus_restore: FocusHandle, pub cloud_history_focus_list: FocusHandle, pub cloud_history_reader_focus: FocusHandle, pub cloud_history_settings_focus: FocusHandle,
     focused_once: bool,
 
     pub perf_on: bool,

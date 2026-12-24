@@ -398,6 +398,17 @@ fn send_unavailable(
                 }),
             );
         }
+        CloudSyncJob::CloudSyncVersionPreview { commit, .. } => {
+            send_if_current(
+                cancel,
+                sink,
+                Msg::CloudSync(CloudSyncMsg::CloudSyncVersionPreview {
+                    library_gen: generation,
+                    commit: commit.clone(),
+                    result: Err(message),
+                }),
+            );
+        }
         CloudSyncJob::CloudSyncDownloadVideo { item_id, .. } => {
             send_if_current(
                 cancel,
@@ -652,11 +663,13 @@ fn execute_job(
             );
         }
         CloudSyncJob::CloudSyncResolveConflict { id, choice, .. } => {
-            let (result, update) =
-                cloud_sync::resolve_conflict_and_sync(&ctx, &id, choice, cloud_now_ms());
+            // 解决只写本机与库外记录，不直接发起网络同步；下一次自动同步会收敛。
+            let now_ms = cloud_now_ms();
+            let result = cloud_sync::resolve_conflict(&ctx, &id, choice, now_ms);
             if is_cancelled_result(&result) || ctx.is_cancelled() {
                 return;
             }
+            let ok = result.is_ok();
             send_if_current(
                 cancel,
                 sink,
@@ -666,7 +679,12 @@ fn execute_job(
                     result,
                 }),
             );
-            if let Some(update) = update {
+            if ok {
+                let update = cloud_sync::refresh_with_trigger(
+                    &ctx,
+                    CloudSyncTrigger::ResolveConflict,
+                    now_ms,
+                );
                 send_update(cancel, sink, update);
             }
         }
@@ -700,6 +718,24 @@ fn execute_job(
                 Msg::CloudSync(CloudSyncMsg::CloudSyncHistory {
                     library_gen: generation,
                     remote,
+                    result,
+                }),
+            );
+        }
+        CloudSyncJob::CloudSyncVersionPreview {
+            commit, item_id, ..
+        } => {
+            let result =
+                cloud_sync::version_article_preview(&ctx, &commit, &item_id, cloud_now_ms());
+            if is_cancelled_result(&result) || ctx.is_cancelled() {
+                return;
+            }
+            send_if_current(
+                cancel,
+                sink,
+                Msg::CloudSync(CloudSyncMsg::CloudSyncVersionPreview {
+                    library_gen: generation,
+                    commit,
                     result,
                 }),
             );

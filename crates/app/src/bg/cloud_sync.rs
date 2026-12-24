@@ -745,7 +745,7 @@ pub fn start_deploy(deploy_token: &str) -> Result<(), String> {
 
 pub use super::cloud_sync_more::{
     conflict_detail, download_video, history, resolve_conflict, resolve_conflict_and_sync,
-    restore_version, undo_resolution, undo_resolution_and_refresh,
+    restore_version, undo_resolution, undo_resolution_and_refresh, version_article_preview,
 };
 pub use super::cloud_sync_selfhost::{
     create_pairing_code, execute_selfhost_job, reveal_connection_key, selfhost_health,

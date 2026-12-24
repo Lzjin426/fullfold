@@ -4,6 +4,8 @@ pub(crate) mod apple_icon;
 pub mod card_exit;
 pub(crate) mod checkerboard;
 pub(crate) mod clipboard_prompt;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) mod cloud_history;
 pub mod compare_window;
 pub mod content;
 #[cfg(all(fullfold_dev_edition, not(target_family = "wasm")))]

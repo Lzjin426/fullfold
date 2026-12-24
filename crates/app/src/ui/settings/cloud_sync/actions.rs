@@ -614,12 +614,47 @@ impl AppView {
         cx.notify();
     }
 
-    // ---------- 版本历史占位入口（M3c 升级为完整弹窗） ----------
+    // ---------- 30 天版本历史（M3c 共享弹窗入口） ----------
 
-    /// 打开 30 天版本历史占位弹窗并发起一次历史读取（M3c 在此基础上补完整内容）。
+    /// 打开 30 天版本历史弹窗并发起一次历史读取；设置页与阅读器页头共用。
     pub(crate) fn open_cloud_version_history(&mut self, cx: &mut Context<Self>) {
-        self.window_controls.cloud_sync_ui.history_open = true;
+        let article = self.clip_reader.as_ref().and_then(|clip| {
+            let is_article = clip
+                .item
+                .as_ref()
+                .map(|item| item.kind == fullfold_core::ItemKind::Article)
+                .unwrap_or(false);
+            is_article.then(|| {
+                (
+                    clip.id.clone(),
+                    clip.item
+                        .as_ref()
+                        .map(|item| item.title.clone())
+                        .filter(|title| !title.trim().is_empty()),
+                )
+            })
+        });
+        let from_settings = self.window_controls.settings_tab.is_some();
+        self.cloud_sync.history_open = true;
+        self.cloud_sync.history_return_reader = !from_settings && self.clip_reader.is_some();
+        self.cloud_sync.history_focus = crate::state::cloud_sync::CloudHistoryFocus::Close;
+        self.cloud_sync.history_focus_pending = true;
         self.cloud_sync.history_error = None;
+        self.cloud_sync.history_action_error = None;
+        self.cloud_sync.history_action_message = None;
+        self.cloud_sync.history_selected = None;
+        self.cloud_sync.history_previews.clear();
+        self.cloud_sync.history_select_current_pending = false;
+        if let Some((item_id, title)) = article {
+            self.cloud_sync.history_article_dir = Some(item_id.clone());
+            self.cloud_sync.history_article_title = title;
+            self.cloud_sync.history_article_id = Some(item_id);
+        } else {
+            self.cloud_sync.history_article_dir = None;
+            self.cloud_sync.history_article_title = None;
+            self.cloud_sync.history_article_id = None;
+        }
+        self.window_controls.cloud_sync_ui.history_open = true;
         if self.cloud_sync_available() {
             self.cloud_sync_request_history(true, cx);
         } else {
@@ -629,14 +664,28 @@ impl AppView {
         cx.notify();
     }
 
-    pub(super) fn cloud_sync_close_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.window_controls.cloud_sync_ui.history_open {
-            self.window_controls.cloud_sync_ui.history_open = false;
-            if self.window_controls.settings_tab.is_some() {
-                self.grid_focus.focus(window, cx);
-            }
-            cx.notify();
+    /// 关闭版本历史弹窗：清理弹窗状态并把焦点还给来源入口。
+    pub(crate) fn cloud_sync_close_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.cloud_sync.history_open && !self.window_controls.cloud_sync_ui.history_open {
+            return;
         }
+        let to_reader = self.cloud_sync.history_return_reader;
+        let from_settings = self.window_controls.settings_tab.is_some();
+        self.cloud_sync.history_open = false;
+        self.cloud_sync.history_focus_pending = false;
+        self.cloud_sync.history_return_reader = false;
+        self.cloud_sync.history_action_error = None;
+        self.cloud_sync.history_action_message = None;
+        self.cloud_sync.history_previews.clear();
+        self.window_controls.cloud_sync_ui.history_open = false;
+        if to_reader && self.clip_reader.is_some() {
+            self.cloud_history_reader_focus.focus(window, cx);
+        } else if from_settings {
+            self.cloud_history_settings_focus.focus(window, cx);
+        } else {
+            self.grid_focus.focus(window, cx);
+        }
+        cx.notify();
     }
 
     // ---------- 运行态开关与快捷操作 ----------

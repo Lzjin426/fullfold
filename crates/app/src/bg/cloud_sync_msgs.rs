@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use fullfold_core::sync::{
     ConflictChoice, ConflictDetail, ConflictResolution, HealthInfo, PairingCode, VersionEntry,
+    VersionPreview,
 };
 
 use crate::state::cloud_sync::{
@@ -118,6 +119,15 @@ pub enum CloudSyncJob {
         /// 是否访问远端提交链。
         remote: bool,
     },
+    /// 只读预览某历史版本里当前文章的正文（不写盘、不改状态）。
+    CloudSyncVersionPreview {
+        /// 图库目标。
+        target: CloudLibraryTarget,
+        /// 目标提交哈希。
+        commit: String,
+        /// 条目 ID（由引擎在本地库定位目录）。
+        item_id: String,
+    },
     /// 恢复到指定历史版本。
     CloudSyncRestoreVersion {
         /// 图库目标。
@@ -194,6 +204,7 @@ impl CloudSyncJob {
             | Self::CloudSyncResolveConflict { target, .. }
             | Self::CloudSyncUndoResolution { target, .. }
             | Self::CloudSyncHistory { target, .. }
+            | Self::CloudSyncVersionPreview { target, .. }
             | Self::CloudSyncRestoreVersion { target, .. }
             | Self::CloudSyncDownloadVideo { target, .. }
             | Self::CloudSyncSelfHostedHealth { target, .. }
@@ -252,6 +263,15 @@ pub enum CloudSyncMsg {
         remote: bool,
         /// 结果。
         result: Result<Vec<VersionEntry>, String>,
+    },
+    /// 版本正文预览结果。
+    CloudSyncVersionPreview {
+        /// 库代次。
+        library_gen: u64,
+        /// 目标提交哈希。
+        commit: String,
+        /// 预览或人话错误。
+        result: Result<Option<VersionPreview>, String>,
     },
     /// 恢复历史版本结果。
     CloudSyncRestoreResult {

@@ -1,10 +1,17 @@
 //! 云同步界面状态模型（`CloudSyncState`）与快照/更新类型。
 
+use std::collections::HashMap;
 use std::time::Duration;
 
-use fullfold_core::sync::{ConflictDetail, ConflictRecordDraft, SyncLogEntry, VersionEntry};
+use fullfold_core::sync::{
+    ConflictDetail, ConflictRecordDraft, SyncLogEntry, VersionEntry, VersionPreview,
+};
 
 use super::config::{CloudBackendKind, CloudConnectionConfig};
+use super::format::{
+    cloud_history_key_action, history_default_selection, history_restore_enabled,
+    CloudHistoryFocus, CloudHistoryKeyAction,
+};
 use super::selfhost::{PairingCodeView, RevealedConnectionKey};
 use super::status::{
     derive_status, deterministic_offset, sidebar_indicator, tick_seed, CloudFailure,
@@ -14,8 +21,19 @@ use super::status::{
     FOREGROUND_TRIGGER_MIN_GAP_MS, LOCAL_CHANGE_DEBOUNCE_MS,
 };
 
+/// 版本正文预览加载状态。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VersionPreviewState {
+    /// 正在向后台读取目标提交里的正文。
+    Loading,
+    /// 已取到标题与正文。
+    Ready(VersionPreview),
+    /// 读取失败的人话错误（可点击重试）。
+    Failed(String),
+}
+
 /// 界面侧云同步状态（挂在 `AppView.cloud_sync`，M3b/M3c 直接读取）。
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct CloudSyncState {
     /// 当前图库云同步代次（0 表示尚未绑定图库）。
     pub library_gen: u64,
@@ -65,6 +83,56 @@ pub struct CloudSyncState {
     pub last_conflict_resolution: Option<fullfold_core::sync::ConflictResolution>,
     /// 最近一次冲突操作（解决/撤销）的错误。
     pub last_conflict_error: Option<String>,
+    /// 当前读取中的冲突详情 ID（用于丢弃旧条目回包）。
+    pub conflict_detail_for: Option<String>,
+    /// 冲突详情是否在飞。
+    pub conflict_detail_loading: bool,
+    /// 正在解决的冲突 ID（busy 时禁用三按钮）。
+    pub conflict_resolving: Option<String>,
+    /// 正在解决的冲突所属条目 ID（成功后绑定撤销条归属）。
+    pub conflict_resolving_item: Option<String>,
+    /// 当前撤销条归属的文章条目 ID。
+    pub conflict_undo_item: Option<String>,
+    /// 撤销请求是否在飞。
+    pub conflict_undoing: bool,
+    /// 冲突卡差异面板是否展开。
+    pub conflict_diff_expanded: bool,
+    /// 差异面板展开/收起进度（0 收起，1 展开）。
+    pub conflict_diff_anim: crate::motion::Tween,
+    /// 上一帧差异动画是否仍在进行（用于收尾补一帧）。
+    pub conflict_diff_anim_running: bool,
+    /// 冲突已解决但仍在播放收起动画的卡片详情。
+    pub conflict_exit_detail: Option<ConflictDetail>,
+    /// 收起动画进度（1 可见 → 0 收起）。
+    pub conflict_exit_anim: crate::motion::Tween,
+    /// 撤销条倒计时定时器代次。
+    pub undo_tick_gen: u64,
+    /// 版本历史弹窗是否打开（M3c 共享入口，设置页与阅读器共用）。
+    pub history_open: bool,
+    /// 当前选中的历史版本提交哈希。
+    pub history_selected: Option<String>,
+    /// 各提交的正文预览缓存 / 加载态。
+    pub history_previews: HashMap<String, VersionPreviewState>,
+    /// 历史恢复请求是否在飞。
+    pub history_restoring: bool,
+    /// 历史弹窗内错误人话（恢复失败等）。
+    pub history_action_error: Option<String>,
+    /// 历史弹窗内成功人话（恢复完成）。
+    pub history_action_message: Option<String>,
+    /// 历史弹窗内焦点位置（纯状态 + 手动焦点环）。
+    pub history_focus: CloudHistoryFocus,
+    /// 打开后下一帧把键盘焦点落到弹窗内。
+    pub history_focus_pending: bool,
+    /// 是否从阅读器页头打开（关闭时回焦阅读器按钮）。
+    pub history_return_reader: bool,
+    /// 打开弹窗时当前文章的条目目录相对路径（预览目标）。
+    pub history_article_dir: Option<String>,
+    /// 打开弹窗时当前文章标题（预览缺省标题）。
+    pub history_article_title: Option<String>,
+    /// 打开弹窗时当前文章 ID（恢复后重载）。
+    pub history_article_id: Option<String>,
+    /// 恢复成功并刷新历史后，落选新的当前版本。
+    pub history_select_current_pending: bool,
     /// 最近一次按需下载视频结果。
     pub last_video_download: Option<(String, Result<Option<std::path::PathBuf>, String>)>,
     /// 最近一次恢复历史版本结果（提交哈希 + 摘要/错误）。
@@ -105,6 +173,24 @@ pub struct CloudSyncState {
     pub revealed_connection_key: Option<RevealedConnectionKey>,
 }
 
+impl std::fmt::Debug for CloudSyncState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CloudSyncState")
+            .field("library_gen", &self.library_gen)
+            .field("library_id", &self.library_id)
+            .field("connection", &self.connection)
+            .field("status", &self.status)
+            .field("enabled", &self.enabled)
+            .field("paused", &self.paused)
+            .field("busy", &self.busy)
+            .field("history_open", &self.history_open)
+            .field("history_loading", &self.history_loading)
+            .field("pairing_code", &self.pairing_code)
+            .field("revealed_connection_key", &self.revealed_connection_key)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Default for CloudSyncState {
     fn default() -> Self {
         Self::new()
@@ -139,6 +225,31 @@ impl CloudSyncState {
             conflict_detail: None,
             last_conflict_resolution: None,
             last_conflict_error: None,
+            conflict_detail_for: None,
+            conflict_detail_loading: false,
+            conflict_resolving: None,
+            conflict_resolving_item: None,
+            conflict_undo_item: None,
+            conflict_undoing: false,
+            conflict_diff_expanded: false,
+            conflict_diff_anim: crate::motion::Tween::new(0.0),
+            conflict_diff_anim_running: false,
+            conflict_exit_detail: None,
+            conflict_exit_anim: crate::motion::Tween::new(1.0),
+            undo_tick_gen: 0,
+            history_open: false,
+            history_selected: None,
+            history_previews: HashMap::new(),
+            history_restoring: false,
+            history_action_error: None,
+            history_action_message: None,
+            history_focus: CloudHistoryFocus::Close,
+            history_focus_pending: false,
+            history_return_reader: false,
+            history_article_dir: None,
+            history_article_title: None,
+            history_article_id: None,
+            history_select_current_pending: false,
             last_video_download: None,
             last_restore_result: None,
             syncing: false,
@@ -373,7 +484,7 @@ impl CloudSyncState {
         true
     }
 
-    /// 应用版本历史结果。
+    /// 应用版本历史结果，并清理不再存在的预览缓存。
     pub fn apply_history(
         &mut self,
         library_gen: u64,
@@ -385,6 +496,17 @@ impl CloudSyncState {
         self.history_loading = false;
         match result {
             Ok(entries) => {
+                let live: std::collections::HashSet<&str> =
+                    entries.iter().map(|entry| entry.commit.as_str()).collect();
+                self.history_previews
+                    .retain(|commit, _| live.contains(commit.as_str()));
+                if self
+                    .history_selected
+                    .as_deref()
+                    .is_some_and(|commit| !live.contains(commit))
+                {
+                    self.history_selected = None;
+                }
                 self.history = entries;
                 self.history_error = None;
             }
@@ -393,77 +515,6 @@ impl CloudSyncState {
             }
         }
         self.recompute_status();
-        true
-    }
-
-    /// 应用冲突详情结果（只接受当前库代次）。
-    pub fn apply_conflict_detail(
-        &mut self,
-        library_gen: u64,
-        result: Result<Option<ConflictDetail>, String>,
-    ) -> bool {
-        if !self.is_current_library(library_gen) {
-            return false;
-        }
-        match result {
-            Ok(detail) => {
-                self.conflict_detail = detail;
-                self.last_conflict_error = None;
-            }
-            Err(message) => self.last_conflict_error = Some(message),
-        }
-        true
-    }
-
-    /// 应用冲突解决结果。
-    pub fn apply_resolve_result(
-        &mut self,
-        library_gen: u64,
-        result: Result<fullfold_core::sync::ConflictResolution, String>,
-    ) -> bool {
-        if !self.is_current_library(library_gen) {
-            return false;
-        }
-        match result {
-            Ok(resolution) => {
-                self.last_conflict_resolution = Some(resolution);
-                self.last_conflict_error = None;
-            }
-            Err(message) => {
-                self.last_conflict_error = Some(message);
-            }
-        }
-        true
-    }
-
-    /// 应用撤销冲突解决结果。
-    pub fn apply_undo_result(&mut self, library_gen: u64, result: Result<bool, String>) -> bool {
-        if !self.is_current_library(library_gen) {
-            return false;
-        }
-        match result {
-            Ok(done) => {
-                if done {
-                    self.last_conflict_resolution = None;
-                }
-                self.last_conflict_error = None;
-            }
-            Err(message) => self.last_conflict_error = Some(message),
-        }
-        true
-    }
-
-    /// 应用恢复历史版本结果。
-    pub fn apply_restore_result(
-        &mut self,
-        library_gen: u64,
-        commit: String,
-        result: Result<String, String>,
-    ) -> bool {
-        if !self.is_current_library(library_gen) {
-            return false;
-        }
-        self.last_restore_result = Some((commit, result));
         true
     }
 

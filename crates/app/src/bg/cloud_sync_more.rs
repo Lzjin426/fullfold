@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use fullfold_core::sync::{
     ConflictChoice, ConflictDetail, ConflictRecordDraft, ConflictResolution, LibrarySyncState,
-    SyncBackend, VersionEntry,
+    SyncBackend, VersionEntry, VersionPreview,
 };
 
 use super::cloud_sync::{
@@ -281,6 +281,33 @@ pub fn history(ctx: &CloudSyncContext, remote: bool, now_ms: i64) -> Result<Vec<
     let engine = open_engine(ctx).map_err(|error| describe_sync_error(backend, &error))?;
     match engine.version_history(remote_box.as_ref(), now_ms) {
         Ok(entries) => Ok(entries),
+        Err(error) if is_cancelled_sync_error(&error) || ctx.is_cancelled() => {
+            Err(CANCELLED_MESSAGE.to_string())
+        }
+        Err(error) => Err(describe_sync_error(backend, &error)),
+    }
+}
+
+/// 只读预览某历史提交里当前文章的正文（不写盘、不改同步状态）。
+pub fn version_article_preview(
+    ctx: &CloudSyncContext,
+    commit: &str,
+    item_id: &str,
+    now_ms: i64,
+) -> Result<Option<VersionPreview>, String> {
+    if ctx.is_cancelled() {
+        return Err(CANCELLED_MESSAGE.to_string());
+    }
+    let Some(connection) = load_connection(&ctx.config_dir, &ctx.library_id) else {
+        return Err("尚未连接云同步。".to_string());
+    };
+    let secret = load_secret_for(ctx, &connection).map_err(|failure| failure.message)?;
+    let backend = connection.kind().sync_backend();
+    let remote_box = build_remote_checked(ctx, &connection, &secret)
+        .map_err(|failure| failure.message)?;
+    let engine = open_engine(ctx).map_err(|error| describe_sync_error(backend, &error))?;
+    match engine.version_article_preview(remote_box.as_ref(), commit, item_id, now_ms) {
+        Ok(preview) => Ok(preview),
         Err(error) if is_cancelled_sync_error(&error) || ctx.is_cancelled() => {
             Err(CANCELLED_MESSAGE.to_string())
         }

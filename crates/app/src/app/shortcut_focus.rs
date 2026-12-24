@@ -21,12 +21,25 @@ fn next_region(
 }
 
 impl AppView {
+    /// 版本历史共享弹窗是否打开（供焦点/快捷键背景锁使用；Wasm 无云同步）。
+    pub(crate) fn cloud_sync_history_modal_open(&self) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.cloud_sync.history_open
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            false
+        }
+    }
+
     pub(super) fn shortcut_modal_blocks_focus(&self) -> bool {
         matches!(
             self.key_scope(),
             crate::app::key_scope::KeyScope::TextEntry(_)
                 | crate::app::key_scope::KeyScope::Overlay(_)
         ) || self.window_controls.settings_tab.is_some()
+            || self.cloud_sync_history_modal_open()
             || self.migration.open
             || self.video.close_guard_open
             || self.video.lightbox.is_some()

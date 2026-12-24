@@ -582,6 +582,7 @@ fn reader_header_plan_localizes_annotations_pill_and_anchors_tooltips() {
         snapshot_label: "Snapshot",
         translate_label: None,
         show_view_toggle: false,
+        history_label: None,
         has_update_badge: false,
     };
     let zh_plan = plan_reader_header(&input(1200.0, "标注 (3)"));

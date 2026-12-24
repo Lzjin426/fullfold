@@ -50,6 +50,7 @@ pub use cloudflare_deploy::{
 pub use conflict::{
     ConflictChoice, ConflictDetail, ConflictResolution, VersionEntry, UNDO_WINDOW_MS,
 };
+pub use history::VersionPreview;
 pub use engine::{SyncEngine, SyncOutcome, SyncOutcomeStatus, MAX_HEAD_CAS_ATTEMPTS};
 pub use fake_remote::MemoryRemote;
 pub use merge::*;

@@ -427,6 +427,7 @@ mod tests {
             snapshot_label: "网页快照",
             translate_label: None,
             show_view_toggle: true,
+            history_label: None,
             has_update_badge: false,
         });
         plan.tooltip_offset(&tools, "rp:more", controls_avoid)

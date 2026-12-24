@@ -245,6 +245,16 @@ impl Render for AppView {
         let quiet_dlg = self.render_quiet_export_dialog(window, cx);
         let migration_dlg = self.render_migration_dialog(window, cx);
         let quiet_versions_dlg = self.render_quiet_versions_dialog(window, cx);
+        let cloud_history_dlg: Option<Div> = {
+            #[cfg(not(target_family = "wasm"))]
+            {
+                self.render_cloud_history_modal(window, cx)
+            }
+            #[cfg(target_family = "wasm")]
+            {
+                None
+            }
+        };
         let quiet_repo_picker = self.render_quiet_repo_picker(window, cx);
         let obsidian_picker = self.render_obsidian_picker(window, cx);
         let image_pick = self.render_image_pick_sheet(window, cx);
@@ -546,6 +556,12 @@ impl Render for AppView {
                     cx.stop_propagation();
                     return;
                 }
+                #[cfg(not(target_family = "wasm"))]
+                if this.cloud_sync.history_open {
+                    this.handle_cloud_history_key(ev, window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.migration.open {
                     if !ev.is_held {
                         this.handle_migration_key(
@@ -613,6 +629,7 @@ impl Render for AppView {
             .children(welcome)
             .children(search_panel)
             .children(quick_jump)
+            .children(cloud_history_dlg)
             .children(export_over_search_layer)
             .children(notice_layers)
             .children(video_orb)

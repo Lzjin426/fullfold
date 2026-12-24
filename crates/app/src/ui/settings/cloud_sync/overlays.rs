@@ -1,4 +1,4 @@
-//! 云同步设置页弹层：断开二次确认、设备与配对码、30 天版本历史占位弹窗。
+//! 云同步设置页弹层：断开二次确认与设备配对码（30 天版本历史为根级共享弹窗）。
 
 use super::*;
 use super::widgets::*;
@@ -22,9 +22,6 @@ impl AppView {
         }
         if self.window_controls.cloud_sync_ui.devices_open() {
             return Some(self.render_cloud_devices_overlay(&s, cx));
-        }
-        if self.window_controls.cloud_sync_ui.history_open {
-            return Some(self.render_cloud_history_overlay(&s, cx));
         }
         None
     }
@@ -419,151 +416,4 @@ impl AppView {
             .child(crate::ui::shared::modal_shell::centered().child(card))
     }
 
-    /// 30 天版本历史占位弹窗（M3c 升级为完整时间线/预览/恢复）。
-    fn render_cloud_history_overlay(
-        &mut self,
-        s: &SettingsStyle,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let loading = self.cloud_sync.history_loading;
-        let error = self.cloud_sync.history_error.clone();
-        let history = self.cloud_sync.history.clone();
-        let now_ms = cloud_now_ms();
-
-        let close_hover = self.hover_value("set:cloud:history:close");
-        let close_btn = div()
-            .id("set:cloud:history:close")
-            .flex_shrink_0()
-            .w(px(28.))
-            .h(px(28.))
-            .rounded(px(14.))
-            .bg(alpha_mul(s.hover, close_hover))
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .child(icon_el(IconName::X, 14., s.text2))
-            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                this.set_hover_target("set:cloud:history:close", if *h { 1. } else { 0. });
-                cx.notify();
-            }))
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                cx.stop_propagation();
-                this.cloud_sync_close_history(window, cx);
-            }));
-
-        let body: Div = if loading {
-            div()
-                .py(px(8.))
-                .text_size(px(12.5))
-                .text_color(s.text2)
-                .child("正在读取版本历史…")
-        } else if let Some(error) = error {
-            div()
-                .py(px(8.))
-                .text_size(px(12.5))
-                .text_color(s.warn_text)
-                .child(error)
-        } else if history.is_empty() {
-            div()
-                .py(px(8.))
-                .text_size(px(12.5))
-                .text_color(s.text2)
-                .child("暂无旧版本，下一次修改后会自动保留。")
-        } else {
-            let mut col = v_flex().gap(px(2.));
-            for (index, entry) in history.iter().take(8).enumerate() {
-                if index > 0 {
-                    col = col.child(div().h(px(1.)).w_full().bg(s.divider));
-                }
-                let summary = if entry.summary.trim().is_empty() {
-                    entry.message.trim().to_string()
-                } else {
-                    entry.summary.trim().to_string()
-                };
-                let time = format_sync_time(entry.time_ms, now_ms);
-                let meta = if entry.device_name.trim().is_empty() {
-                    time
-                } else if time.is_empty() {
-                    entry.device_name.clone()
-                } else {
-                    format!("{} · {time}", entry.device_name.trim())
-                };
-                col = col.child(
-                    h_flex()
-                        .w_full()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(9.))
-                        .py(px(8.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .text_size(px(12.5))
-                                .text_color(s.text)
-                                .child(summary),
-                        )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .text_size(px(11.5))
-                                .text_color(s.text2)
-                                .child(meta),
-                        ),
-                );
-            }
-            col
-        };
-
-        let card = v_flex()
-            .w(px(520.))
-            .rounded(px(crate::palette::RADIUS_DIALOG))
-            .bg(s.modal_bg)
-            .shadow(s.dialog_shadow.clone())
-            .p(px(20.))
-            .gap(px(8.))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .gap(px(8.))
-                    .mb(px(8.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(px(17.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(s.text_strong)
-                            .child("30 天版本历史"),
-                    )
-                    .child(close_btn),
-            )
-            .child(cloud_note_lines(
-                s,
-                &["恢复会新增一个版本，原有记录仍保留。"],
-            ))
-            .child(body);
-
-        crate::ui::shared::modal_shell::frame()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    this.cloud_sync_close_history(window, cx);
-                }),
-            )
-            .on_scroll(|_, _, cx| cx.stop_propagation())
-            .child(crate::ui::shared::modal_shell::backdrop(hsla(
-                0.,
-                0.,
-                0.,
-                crate::ui::shared::modal_shell::scrim_alpha(s.is_dark),
-            )))
-            .child(crate::ui::shared::modal_shell::centered().child(card))
-    }
 }
