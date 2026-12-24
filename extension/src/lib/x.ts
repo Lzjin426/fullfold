@@ -2653,7 +2653,7 @@ export function parseXArticle(doc: Document, pageUrl: string): XArticleBody | nu
   const articleHeaderScope =
     oldAuthorScope?.closest('article') ?? authorScope?.closest('article') ?? authorScope?.parentElement ?? articleRoot;
   const embeddedTweetSelector =
-    '[data-testid="quoteTweet"], [data-testid*="quote" i], [role="article"], [data-navigation-stop"], ' +
+    '[data-testid="quoteTweet"], [data-testid*="quote" i], [role="article"], [data-navigation-stop], ' +
     '[data-testid="longformRichTextComponent"] [data-testid="tweet"]';
   const authorAvatarUrl =
     xAuthorAvatar(authorScope, pageUrl, null) ??

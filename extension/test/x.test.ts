@@ -435,6 +435,80 @@ describe('X 长文章', () => {
     expect(article.xMeta).toMatchObject({ kind: 'article', count: 1 });
     expect(article.markdown).not.toContain('1 / 1');
   });
+
+  it('登录态长文章：作者头像在 User-Name 兄弟节点且正文含嵌入推时仍能提取', () => {
+    const doc = parse(`
+      <main>
+        <article>
+          <div data-testid="Tweet-User-Avatar">
+            <img src="https://pbs.twimg.com/profile_images/9001/author_normal.jpg" alt="Alice 头像">
+          </div>
+          <div data-testid="User-Name"><span>Alice</span><span>@alice</span></div>
+          <div data-testid="twitterArticleReadView">
+            <h1 data-testid="twitter-article-title">登录态长文章提取回归</h1>
+            <div data-testid="longformRichTextComponent">
+              <div data-block="true"><span>正文第一段，登录态下长文章也必须完整提取。</span></div>
+              <div data-navigation-stop="true">
+                <div role="article" data-testid="tweet">
+                  <div data-testid="Tweet-User-Avatar">
+                    <img src="https://pbs.twimg.com/profile_images/8001/embedded_normal.jpg" alt="嵌入作者头像">
+                  </div>
+                  <div data-testid="User-Name"><span>Bob</span><span>@bob</span></div>
+                  <a href="/bob/status/123"><time datetime="2026-12-20T08:00:00Z">12月20日</time></a>
+                  <div data-testid="tweetText">文内嵌入的推文应收成引用块。</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </article>
+      </main>`);
+    const url = 'https://x.com/alice/article/2026';
+
+    // 作者头像不在 User-Name 内，xAuthorAvatar 必须走 articleHeaderScope + embeddedTweetSelector 的 closest 分支。
+    const parsed = parseXArticle(doc, url)!;
+    expect(parsed.title).toBe('登录态长文章提取回归');
+    expect(parsed.author).toEqual({ displayName: 'Alice', handle: '@alice' });
+    expect(parsed.authorAvatarUrl).toBe('https://pbs.twimg.com/profile_images/9001/author_normal.jpg');
+    expect(parsed.markdown).toContain('正文第一段，登录态下长文章也必须完整提取。');
+    expect(parsed.markdown).toContain('> **引用 Bob (@bob)**');
+    expect(parsed.markdown).toContain('> 文内嵌入的推文应收成引用块。');
+
+    const extracted = extractXFromDocument(url, '登录态长文章提取回归 / X', doc)!;
+    expect(extracted.title).toBe('登录态长文章提取回归');
+    expect(extracted.author).toBe('Alice (@alice)');
+    expect(extracted.authorAvatarUrl).toBe('https://pbs.twimg.com/profile_images/9001/author_normal.jpg');
+    expect(extracted.markdown).toContain('正文第一段，登录态下长文章也必须完整提取。');
+    expect(extracted.markdown).not.toContain('profile_images');
+  });
+});
+
+describe('X 选择器静态守卫', () => {
+  it('源码中不存在属性名后紧跟引号再闭合的非法 CSS 选择器', async () => {
+    const { existsSync, readFileSync, readdirSync } = await import('node:fs');
+    const { join, resolve } = await import('node:path');
+    const root = existsSync(resolve(process.cwd(), 'public/_locales'))
+      ? process.cwd()
+      : resolve(process.cwd(), 'extension');
+    const files: string[] = [];
+    const walk = (dir: string): void => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const path = join(dir, entry.name);
+        if (entry.isDirectory()) walk(path);
+        else if (entry.name.endsWith('.ts')) files.push(path);
+      }
+    };
+    walk(resolve(root, 'src'));
+    const malformed: string[] = [];
+    const bad = /\[[A-Za-z0-9_-]+["']\]/g;
+    for (const file of files) {
+      const source = readFileSync(file, 'utf8');
+      for (const match of source.matchAll(bad)) {
+        const line = source.slice(0, match.index).split('\n').length;
+        malformed.push(`${file}:${line}: ${match[0]}`);
+      }
+    }
+    expect(malformed).toEqual([]);
+  });
 });
 
 describe('折叠长帖展开', () => {
