@@ -1,5 +1,7 @@
 # Android FFI 只读链路预集成（本地测试服务）
 
+> **状态更新（2026-12-25）**：本文件是 W16 预集成的历史记录；首版已沿用同一 UniFFI 门面接入自部署 Worker 远程只读（配对 `qp_`→`qm_` 只读凭据、`/v1/library` + `/v1/catalog` manifest/分片、旧 Worker `tree` 降级、L0/L1/L2 缓存、按需正文/内联图/预览、离线缓存），正式路径走 HTTPS Worker；本地测试服务步骤仅作回归/排障参考。现状见 [`../README.md`](../README.md) 与 [`TECH_PLAN.md`](TECH_PLAN.md) §4.2；`crates/android-ffi` 当前 28 项单测通过。
+
 本文件记录 `feat/android-v1` 上的 Rust FFI 只读链路**预集成**：数据层契约、FFI 适配器、最小验证页、生成/注入方式、实测数字与 M3 替换路径。协议与 Rust 门面来自旁路分支 `feat/android-ffi-spike`（`crates/android-ffi`，UniFFI 0.33）；本分支不改同步协议、不接真实云端。
 
 ## 1. 边界与结论
@@ -108,6 +110,8 @@ python <spike>/android/tools/test_service.py --port 8787 \
 - 正式发版建议：ABI 拆分/arm64-only（见 `TECH_PLAN.md` §10 与 spike M2 报告），可去掉 x86_64 三库（约 3.13 MB）与进一步裁剪 TLS 栈。
 
 ## 6. M3 替换路径与待办
+
+> **现状（2026-12-25）**：第 1–2 条的正式远端适配已实现为 `WorkerRemoteClient` / `WorkerSessionFacade` / `RemoteLibraryRepository`（`worker_v1`，只读 `qm_` 凭据、catalog/manifest + legacy tree 降级、L0/L1/L2 缓存、按需正文/内联图/预览与离线缓存）；第 3–4 条的 ABI/缓存治理仍按计划推进。下文保留为 W16 当时的替换规划。
 
 1. **替换适配器**：实现 `RemoteReadOnlySource` 的真实云端只读适配器（对接正式同步协议/凭据），在 `FfiReadOnlyController` 的 `sourceFactory` 处注入口；UI 页面可演进为正式图库/目录数据源，或由控制器下沉到 `LibraryRepository` 的远端实现。
 2. **正式协议**：目录/预览对象（`TECH_PLAN.md` §6.1）、只读凭据（§6.2）与 TLS 信任根仍需 M3 决策；当前门面只暴露已校验提交分页与媒体落盘。

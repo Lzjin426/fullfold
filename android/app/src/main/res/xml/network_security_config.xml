@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  FFI pre-integration only connects to the local read-only test service on the
-  emulator host loopback alias (http://10.0.2.2:8787). Cleartext stays scoped
-  to that local test address; all other hosts keep the platform HTTPS default.
+  Remote read-only Worker uses HTTPS by default (user-triggered pairing/refresh/
+  on-demand reading only). Cleartext is whitelisted solely for local emulator
+  testing (10.0.2.2 / 127.0.0.1 / localhost); all other hosts keep the platform
+  HTTPS default.
 -->
 <network-security-config>
     <domain-config cleartextTrafficPermitted="true">

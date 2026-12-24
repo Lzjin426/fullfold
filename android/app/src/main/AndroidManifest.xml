@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- FFI 预集成：仅用于连接本机只读测试服务（10.0.2.2:8787）；普通权限，无运行时弹窗。 -->
+    <!-- 远程只读 Worker（HTTPS）：仅用户触发的配对/刷新目录/阅读按需请求（及手动检查更新）；普通权限，无运行时弹窗。
+         cleartext 白名单仅 10.0.2.2/127.0.0.1/localhost 用于本机模拟器测试；其余默认 HTTPS。 -->
     <uses-permission android:name="android.permission.INTERNET" />
 
     <application
