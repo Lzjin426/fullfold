@@ -446,7 +446,9 @@ pub(crate) fn scrub_error(mut error: DeployError, secrets: &[String]) -> DeployE
     error
 }
 
-/// 返回内嵌的 Worker 模块表 `(模块路径, Content-Type, 原始字节)`，供上传与一致性回归校验。
+/// 返回内嵌的 Worker 源模块表 `(模块路径, Content-Type, 原始字节)`，与仓库
+/// `services/cloud-sync-worker/src/*.js` 及 `shared/protocol.json` 逐字节一致，供一致性回归校验。
+/// 实际上传时由内部打包把 `shared/protocol.json` 内联进 `src/constants.js` 并跳过独立 JSON 模块。
 pub fn embedded_worker_modules() -> Vec<(&'static str, &'static str, &'static [u8])> {
     worker_files::WORKER_MODULES
         .iter()

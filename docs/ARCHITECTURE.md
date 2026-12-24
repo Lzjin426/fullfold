@@ -60,7 +60,7 @@
 6. **云同步（v0.1.10，S3 / WebDAV / Cloudflare 自部署）**
    - 核心 `crates/core/src/sync/**` 负责内容寻址对象协议（`o/`、`c/`、`i/`、`t/`、`m/` + `head.json`）、`SyncRemote` 三后端适配（S3 / WebDAV / 自部署）、`SyncEngine` 快照/三方合并/头部 CAS、冲突与 10 秒撤销、版本历史恢复、首次备份、视频开关、墓碑与 Cloudflare 一键自部署客户端；本机状态、冲突、备份与连接配置全部落在库外 `<config_dir>/sync/`，密钥只进系统凭据库。
    - 桌面端由 `bg/cloud_sync*` 串行执行同步/部署/冲突/历史任务并回推 `Msg`；`state/cloud_sync/**` 持界面状态模型，`ui/settings/cloud_sync/**`、`ui/reader/cloud_conflict*` 与版本历史弹窗只渲染状态并派发后台任务，不直接联网或持有密钥。
-   - 自部署服务端 `services/cloud-sync-worker/**` 为 Node 24 零运行时依赖的 Cloudflare Workers + D1 + Durable Objects（`AccountDO` 首次 setup/配对/配额、`LibraryDO` 串行 head CAS、`BlobsDO` 无 R2 时分片存储，可选 R2）；Worker 与 Rust 客户端共享 `shared/protocol.json`（协议/限额/端点/错误表）与 `shared/vectors.json`（跨语言规范 JSON 与哈希向量），一键部署会把 Worker 模块与 `protocol.json` 一并内嵌上传。
+   - 自部署服务端 `services/cloud-sync-worker/**` 为 Node 24 零运行时依赖的 Cloudflare Workers + D1 + Durable Objects（`AccountDO` 首次 setup/配对/配额、`LibraryDO` 串行 head CAS、`BlobsDO` 无 R2 时分片存储，可选 R2）；Worker 与 Rust 客户端共享 `shared/protocol.json`（协议/限额/端点/错误表）与 `shared/vectors.json`（跨语言规范 JSON 与哈希向量），一键部署会把 Worker 模块与 `protocol.json` 一并内嵌，上传前把 `protocol.json` 内联进 `src/constants.js` 并跳过独立 JSON 模块（Cloudflare raw module 不接受 `application/json`）。
 
 ## 3. Module Map
 

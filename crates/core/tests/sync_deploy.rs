@@ -728,6 +728,8 @@ fn count_requests(requests: &[RecordedRequest], method: &str, path: &str) -> usi
 #[derive(Debug, Clone)]
 struct MultipartPart {
     name: String,
+    disposition: String,
+    filename: Option<String>,
     content_type: String,
     body: Vec<u8>,
 }
@@ -758,6 +760,8 @@ fn parse_multipart(content_type: &str, body: &[u8]) -> Vec<MultipartPart> {
         };
         let data_end = data_start + end_rel;
         let mut name = String::new();
+        let mut disposition = String::new();
+        let mut filename = None;
         let mut part_type = String::new();
         for line in header_text.split("\r\n") {
             let Some((header, value)) = line.split_once(':') else {
@@ -766,10 +770,17 @@ fn parse_multipart(content_type: &str, body: &[u8]) -> Vec<MultipartPart> {
             let header = header.trim().to_ascii_lowercase();
             let value = value.trim();
             if header == "content-disposition" {
+                disposition = value.to_string();
                 if let Some(pos) = value.find("name=\"") {
                     let rest = &value[pos + 6..];
                     if let Some(end) = rest.find('"') {
                         name = rest[..end].to_string();
+                    }
+                }
+                if let Some(pos) = value.find("filename=\"") {
+                    let rest = &value[pos + 10..];
+                    if let Some(end) = rest.find('"') {
+                        filename = Some(rest[..end].to_string());
                     }
                 }
             } else if header == "content-type" {
@@ -778,6 +789,8 @@ fn parse_multipart(content_type: &str, body: &[u8]) -> Vec<MultipartPart> {
         }
         parts.push(MultipartPart {
             name,
+            disposition,
+            filename,
             content_type: part_type,
             body: body[data_start..data_end].to_vec(),
         });
@@ -827,6 +840,49 @@ fn binding<'a>(metadata: &'a Value, name: &str) -> Option<&'a Value> {
         .as_array()?
         .iter()
         .find(|item| item.get("name").and_then(Value::as_str) == Some(name))
+}
+
+const PROTOCOL_IMPORT_LINE: &str =
+    "import protocol from \"../shared/protocol.json\" with { type: \"json\" };";
+
+/// 校验上传的 `src/constants.js`：仅把协议导入行替换为内联 JSON 字面量，
+/// 且字面量与内嵌 `shared/protocol.json` 语义一致。
+fn assert_constants_inlined(uploaded: &[u8], source: &[u8], protocol: &[u8]) {
+    let uploaded_text = std::str::from_utf8(uploaded).expect("constants 上传内容应为 UTF-8");
+    let source_text = std::str::from_utf8(source).expect("constants 源码应为 UTF-8");
+    assert!(
+        source_text.contains(PROTOCOL_IMPORT_LINE),
+        "仓库 src/constants.js 应包含 protocol.json 导入行"
+    );
+    assert!(
+        uploaded_text.contains("const protocol = "),
+        "上传的 constants.js 应包含内联协议字面量"
+    );
+    assert!(
+        !uploaded_text.contains(PROTOCOL_IMPORT_LINE) && !uploaded_text.contains("with { type: \"json\" }"),
+        "上传的 constants.js 不得残留 protocol.json JSON 导入"
+    );
+    let start = uploaded_text.find("const protocol = ").unwrap() + "const protocol = ".len();
+    let end = uploaded_text[start..]
+        .find(";\n")
+        .expect("内联字面量应以分号结尾")
+        + start;
+    let inline_literal = &uploaded_text[start..end];
+    let inline_value: Value = serde_json::from_str(inline_literal).expect("内联字面量应为合法 JSON");
+    let protocol_value: Value = serde_json::from_slice(protocol).expect("protocol.json 应合法");
+    assert_eq!(
+        inline_value, protocol_value,
+        "内联协议 JSON 必须与内嵌 shared/protocol.json 一致"
+    );
+    let expected = source_text.replacen(
+        PROTOCOL_IMPORT_LINE,
+        &format!("const protocol = {inline_literal};"),
+        1,
+    );
+    assert_eq!(
+        uploaded_text, expected,
+        "上传的 constants.js 应只替换协议导入行，其余源码保持不变"
+    );
 }
 
 fn assert_no_secrets(rendered: &str, extra_secrets: &[&str]) {
@@ -1045,14 +1101,17 @@ fn sync_deploy_full_flow_do_mode() {
     assert_eq!(metadata.get("workers_dev").and_then(Value::as_bool), Some(true));
     let migrations = metadata
         .get("migrations")
-        .and_then(Value::as_array)
         .expect("首次上传应携带 migrations");
+    assert!(
+        migrations.is_object(),
+        "migrations 必须是单步对象（数组会被真实 API 400/10021 拒绝）：{migrations}"
+    );
     assert_eq!(
         migrations,
-        &vec![json!({
-            "tag": "v1",
+        &json!({
+            "new_tag": "v1",
             "new_sqlite_classes": ["LibraryDO", "AccountDO", "BlobsDO"]
-        })]
+        })
     );
     let d1_binding = binding(&metadata, "DB").expect("缺少 D1 绑定");
     assert_eq!(d1_binding.get("type").and_then(Value::as_str), Some("d1"));
@@ -1089,6 +1148,17 @@ fn sync_deploy_full_flow_do_mode() {
     assert_eq!(secret.get("type").and_then(Value::as_str), Some("secret_text"));
     assert_eq!(secret.get("text").and_then(Value::as_str), Some(SETUP_TOKEN));
 
+    // multipart 元数据 part 不带 filename；模块 part 一律带 filename="<模块路径>"。
+    let metadata_part = parts
+        .iter()
+        .find(|part| part.name == "metadata")
+        .expect("缺少 metadata part");
+    assert!(
+        metadata_part.filename.is_none(),
+        "metadata part 不得带 filename：{}",
+        metadata_part.disposition
+    );
+    assert!(!metadata_part.disposition.contains("filename"));
     let module_parts: BTreeSet<String> = parts
         .iter()
         .filter(|part| part.name != "metadata")
@@ -1097,32 +1167,58 @@ fn sync_deploy_full_flow_do_mode() {
     let embedded = embedded_worker_modules();
     let embedded_names: BTreeSet<String> = embedded
         .iter()
+        .filter(|(name, _, _)| *name != "shared/protocol.json")
         .map(|(name, _, _)| (*name).to_string())
         .collect();
     assert_eq!(module_parts, embedded_names);
+    assert!(
+        !module_parts.contains("shared/protocol.json"),
+        "shared/protocol.json 不得作为独立模块上传"
+    );
+    for part in parts.iter().filter(|part| part.name != "metadata") {
+        assert_eq!(
+            part.filename.as_deref(),
+            Some(part.name.as_str()),
+            "模块 part 必须带 filename 且等于模块路径：{}",
+            part.disposition
+        );
+        assert!(part
+            .disposition
+            .contains(&format!("filename=\"{}\"", part.name)));
+        assert_eq!(
+            part.content_type, "application/javascript+module",
+            "模块 {} 的 Content-Type 不符",
+            part.name
+        );
+    }
     for (name, content_type, bytes) in &embedded {
+        if *name == "shared/protocol.json" {
+            continue;
+        }
         let part = parts
             .iter()
             .find(|part| part.name == *name)
             .expect("缺少内嵌模块 part");
         assert_eq!(&part.content_type, content_type, "模块 {name} 的 Content-Type 不符");
-        assert_eq!(part.body.as_slice(), *bytes, "模块 {name} 字节不一致");
+        if *name == "src/constants.js" {
+            let protocol_bytes = embedded
+                .iter()
+                .find(|(module, _, _)| *module == "shared/protocol.json")
+                .expect("缺少内嵌 shared/protocol.json")
+                .2;
+            assert_constants_inlined(&part.body, *bytes, protocol_bytes);
+        } else {
+            assert_eq!(part.body.as_slice(), *bytes, "模块 {name} 字节不一致");
+        }
     }
     assert_eq!(
         parts
             .iter()
             .find(|part| part.name == "src/index.js")
             .unwrap()
-            .content_type,
-        "application/javascript+module"
-    );
-    assert_eq!(
-        parts
-            .iter()
-            .find(|part| part.name == "shared/protocol.json")
-            .unwrap()
-            .content_type,
-        "application/json"
+            .filename
+            .as_deref(),
+        Some("src/index.js")
     );
 
     // 启用 workers.dev 的请求体。
@@ -1413,7 +1509,14 @@ fn sync_deploy_resume_after_worker_upload_is_idempotent() {
     assert_eq!(puts.len(), 2, "续跑以不带迁移的方式更新 Worker");
     let (first_meta, _) = script_metadata(puts[0]);
     let (second_meta, second_parts) = script_metadata(puts[1]);
-    assert!(first_meta.get("migrations").is_some());
+    assert_eq!(
+        first_meta.get("migrations"),
+        Some(&json!({
+            "new_tag": "v1",
+            "new_sqlite_classes": ["LibraryDO", "AccountDO", "BlobsDO"]
+        })),
+        "首次上传应携带单步对象 migrations"
+    );
     assert!(
         second_meta.get("migrations").is_none(),
         "续跑重传不得携带 migrations"
@@ -1430,7 +1533,8 @@ fn sync_deploy_resume_after_worker_upload_is_idempotent() {
             .and_then(Value::as_str),
         Some(SETUP_TOKEN)
     );
-    assert_eq!(second_parts.len(), 11);
+    assert_eq!(second_parts.len(), 10, "metadata + 9 个 JS 模块（不含 protocol.json）");
+    assert!(second_parts.iter().all(|part| part.name != "shared/protocol.json"));
     assert_eq!(stub.setup_count(), 1);
     assert_no_secrets(&serde_json::to_string(&outcome.checkpoint).unwrap(), &[]);
     assert_no_secrets(&format!("{:?}", outcome), &[]);
@@ -1495,10 +1599,16 @@ fn sync_deploy_existing_resources_are_reused() {
         0,
         "上传响应已确认 workers_dev 时不重复启用子域"
     );
-    // 首次上传仍携带迁移。
+    // 首次上传仍携带迁移（单步对象）。
     let puts = find_script_put(&cf);
     let (metadata, _) = script_metadata(puts[0]);
-    assert!(metadata.get("migrations").is_some());
+    assert_eq!(
+        metadata.get("migrations"),
+        Some(&json!({
+            "new_tag": "v1",
+            "new_sqlite_classes": ["LibraryDO", "AccountDO", "BlobsDO"]
+        }))
+    );
     assert_eq!(
         binding(&metadata, "DB")
             .and_then(|item| item.get("id"))
@@ -1903,6 +2013,23 @@ fn sync_deploy_embedded_modules_match_repo() {
             );
         }
     }
+    // 内嵌协议 JSON 与 constants.js 导入行是上传打包内联的源真相：
+    // 两者都内嵌且 constants.js 含唯一导入行，上传时由它替换为 JSON 字面量并跳过独立 JSON 模块。
+    let constants = embedded
+        .iter()
+        .find(|(name, _, _)| *name == "src/constants.js")
+        .expect("缺少 src/constants.js")
+        .2;
+    let constants_text = std::str::from_utf8(constants).expect("constants.js 应为 UTF-8");
+    assert_eq!(
+        constants_text.matches(PROTOCOL_IMPORT_LINE).count(),
+        1,
+        "src/constants.js 应恰好包含一条 protocol.json 导入行"
+    );
+    assert!(
+        !constants_text.contains("const protocol = "),
+        "原仓库 constants.js 不应预先内联协议 JSON"
+    );
 }
 
 // ---------------------------------------------------------------- 7. 令牌生成与检查点兼容

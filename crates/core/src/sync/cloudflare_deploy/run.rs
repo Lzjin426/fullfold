@@ -9,7 +9,7 @@ use super::config::{
     select_account, valid_subdomain, validate, worker_enabled_hint, ValidatedConfig,
 };
 use super::http::{self, CfEnvelope, HttpResponse, MultipartPart};
-use super::worker_files::{self, WORKER_MAIN_MODULE, WORKER_MODULES};
+use super::worker_files::{self, WORKER_MAIN_MODULE};
 use super::{
     mark_migrations_applied, migrations_applied_marker, random_hex, scrub_error,
     CloudflareAccount, CloudflareDeployConfig, DeployCheckpoint, DeployControl, DeployError,
@@ -700,25 +700,29 @@ impl DeployRun<'_> {
             "bindings": bindings,
         });
         if include_migrations {
-            metadata["migrations"] = json!([{
-                "tag": "v1",
+            // 真实 Cloudflare API 要求单步 ActorMigrations 对象（数组会被 400/10021 拒绝）。
+            metadata["migrations"] = json!({
+                "new_tag": "v1",
                 "new_sqlite_classes": ["LibraryDO", "AccountDO", "BlobsDO"]
-            }]);
+            });
         }
         let metadata_bytes = serde_json::to_vec(&metadata)
             .map_err(|_| protocol_error("Worker metadata 序列化失败。"))?;
+        let modules = worker_files::upload_worker_modules()?;
         let boundary = format!("----fullfold-{}", random_hex(16));
-        let mut parts = Vec::with_capacity(WORKER_MODULES.len() + 1);
+        let mut parts = Vec::with_capacity(modules.len() + 1);
         parts.push(MultipartPart {
             name: "metadata",
+            filename: None,
             content_type: "application/json",
             bytes: &metadata_bytes,
         });
-        for module in WORKER_MODULES {
+        for module in &modules {
             parts.push(MultipartPart {
                 name: module.name,
+                filename: Some(module.name),
                 content_type: module.content_type,
-                bytes: module.bytes,
+                bytes: &module.bytes,
             });
         }
         let body = http::build_multipart(&boundary, &parts);

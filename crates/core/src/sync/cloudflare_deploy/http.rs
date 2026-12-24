@@ -385,6 +385,8 @@ pub(crate) fn looks_already_exists(envelope: &CfEnvelope) -> bool {
 pub(crate) struct MultipartPart<'a> {
     /// 表单字段名（Worker 模块为模块路径名）。
     pub name: &'a str,
+    /// 可选 `filename`（模块 part 必须携带模块路径，metadata part 不带）。
+    pub filename: Option<&'a str>,
     /// part 的 `Content-Type`。
     pub content_type: &'a str,
     /// part 原始字节。
@@ -396,13 +398,17 @@ pub(crate) fn build_multipart(boundary: &str, parts: &[MultipartPart<'_>]) -> Ve
     let mut body = Vec::new();
     for part in parts {
         body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
-        body.extend_from_slice(
-            format!(
+        let disposition = match part.filename {
+            Some(filename) => format!(
+                "Content-Disposition: form-data; name=\"{}\"; filename=\"{filename}\"\r\n",
+                part.name
+            ),
+            None => format!(
                 "Content-Disposition: form-data; name=\"{}\"\r\n",
                 part.name
-            )
-            .as_bytes(),
-        );
+            ),
+        };
+        body.extend_from_slice(disposition.as_bytes());
         body.extend_from_slice(format!("Content-Type: {}\r\n\r\n", part.content_type).as_bytes());
         body.extend_from_slice(part.bytes);
         body.extend_from_slice(b"\r\n");
