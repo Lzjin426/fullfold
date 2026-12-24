@@ -202,6 +202,36 @@ class CloudSyncControllerTest {
     }
 
     @Test
+    fun deploySimulateFailureAfterFailStepStillFailsAndRetries() = runTest {
+        val controller = newController()
+        controller.startDeploy()
+        // 推进到最后一步（4 / 4 步）后暂停，再切到「模拟失败」并继续。
+        advanceTimeBy(deployDelay * 3 + 1)
+        runCurrent()
+        assertEquals(DeployStep.count - 1, controller.state.value.deploy.currentStep)
+
+        controller.pauseDeploy()
+        controller.setDeploySimulateFailure(true)
+        controller.resumeDeploy()
+        advanceTimeBy(deployDelay + 1)
+        runCurrent()
+
+        val failed = controller.state.value.deploy
+        assertEquals(DeployPhase.FAILED, failed.phase)
+        assertEquals(DeployStep.count - 1, failed.failedStep)
+        assertEquals(DeployStep.count - 1, failed.currentStep)
+        assertEquals(DeployStep.count - 1, failed.completedSteps)
+        assertEquals(4, failed.displayStep)
+
+        controller.retryDeploy()
+        finishDeploy()
+        val done = controller.state.value.deploy
+        assertEquals(DeployPhase.SUCCEEDED, done.phase)
+        assertEquals(DEMO_PAIR_CODE, done.pairCode)
+        assertEquals(DeployStep.count, done.completedSteps)
+    }
+
+    @Test
     fun deploySuccessWithoutFailureAndExitResets() = runTest {
         val controller = newController()
         controller.startDeploy()

@@ -188,7 +188,8 @@ class DemoCloudSyncController(
                 delay(deployStepDelayMs)
                 val latest = _state.value.deploy
                 if (latest.phase != DeployPhase.RUNNING) break
-                val failNow = latest.simulateFailure && step == DEPLOY_STEP_FAIL_INDEX
+                // 暂停在失败步之后继续时，在当前步模拟失败，保证「模拟失败」始终可达。
+                val failNow = latest.simulateFailure && step >= DEPLOY_STEP_FAIL_INDEX
                 if (failNow) {
                     _state.update {
                         it.copy(
