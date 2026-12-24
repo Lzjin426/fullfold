@@ -2491,7 +2491,15 @@ fn sync_deploy_retries_without_migrations_on_412_10079() {
         second_meta.get("migrations").is_none(),
         "412/10079 后的重试上传不得携带 migrations"
     );
-    assert_eq!(second_parts.len(), 10, "metadata + 9 个 JS 模块（不含 protocol.json）");
+    let expected_js_modules = embedded_worker_modules()
+        .iter()
+        .filter(|(name, _, _)| *name != "shared/protocol.json")
+        .count();
+    assert_eq!(
+        second_parts.len(),
+        expected_js_modules + 1,
+        "metadata + 全部 JS 模块（不含 protocol.json）"
+    );
     assert!(
         progress
             .iter()
