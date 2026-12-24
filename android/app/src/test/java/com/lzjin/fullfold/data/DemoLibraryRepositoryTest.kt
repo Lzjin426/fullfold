@@ -13,81 +13,306 @@ class DemoLibraryRepositoryTest {
 
     private val repository = DemoLibraryRepository()
 
-    @Test
-    fun galleryCatalogMatchesDemoContract() = runBlocking {
-        val items = repository.observeGallery(GalleryFilter()).first()
-        val stats = repository.observeGalleryStats().first()
-        val meta = repository.observeLibraryMeta().first()
+    private suspend fun allGallery(filter: GalleryFilter = GalleryFilter()): List<GalleryItem> =
+        collectPages { offset, limit -> repository.pageGallery(filter, offset, limit) }
 
-        assertEquals(28, items.size)
-        assertEquals(items.size, items.map { it.id }.toSet().size)
-        assertEquals(28, stats.totalItems)
-        assertEquals(25, stats.imageItems)
-        assertEquals(3, stats.videoItems)
-        assertEquals(8, stats.favoriteItems)
-        assertEquals(4, stats.folderCount)
-        assertEquals(28, stats.imageItems + stats.videoItems)
-        assertEquals(items.sumOf { it.fileSizeBytes }, stats.totalBytes)
-        assertEquals(items.size, meta.galleryFolders.sumOf { folder ->
-            items.count { it.folderId == folder.id }
-        })
+    private suspend fun allClips(filter: ClipFilter = ClipFilter()): List<ClipSummary> =
+        collectPages { offset, limit -> repository.pageClips(filter, offset, limit) }
 
-        assertTrue(items.all { it.assetPath.startsWith("${DemoGalleryData.IMAGE_DIR}/") })
-        assertTrue(items.all { it.width > 0 && it.height > 0 && it.fileSizeBytes > 0L })
-        assertTrue(items.all { it.title.isNotBlank() && it.folderName.isNotBlank() && it.tags.isNotEmpty() })
-        assertTrue(
-            items.filter { it.mediaType == MediaType.VIDEO }
-                .all { (it.durationSeconds ?: 0) > 0 },
-        )
-        assertTrue(
-            items.filter { it.mediaType == MediaType.IMAGE }
-                .all { it.durationSeconds == null },
-        )
-        assertEquals(2_819_032L, meta.totalDemoContentBytes)
-        assertEquals(5, meta.clipCount)
-        assertEquals(8, meta.totalHighlightCount)
+    private suspend fun <T> collectPages(fetch: suspend (Int, Int) -> PagedResult<T>): List<T> {
+        val result = mutableListOf<T>()
+        var offset = 0
+        while (true) {
+            val page = fetch(offset, LibraryRepository.DEFAULT_PAGE_SIZE)
+            result += page.items
+            if (!page.hasMore) break
+            offset = requireNotNull(page.nextOffset)
+        }
+        return result
     }
 
     @Test
-    fun galleryFiltersCombineFolderFavoriteAndTags() = runBlocking {
-        val architecture = DemoGalleryData.folderArchitecture.id
-        val inFolder = repository.observeGallery(GalleryFilter(folderId = architecture)).first()
-        assertTrue(inFolder.isNotEmpty())
-        assertEquals(12, inFolder.size)
-        assertTrue(inFolder.all { it.folderId == architecture })
+    fun identityAndFacetsAreConsistent() = runBlocking {
+        val meta = repository.observeLibraryMeta().first()
+        val identity = meta.identity
 
-        val favorites = repository.observeGallery(GalleryFilter(favoriteOnly = true)).first()
-        assertEquals(8, favorites.size)
-        assertTrue(favorites.all { it.isFavorite })
+        assertEquals(identity, repository.identity)
+        assertEquals("lib_demo_fullfold", identity.libraryId)
+        assertEquals("Fullfold 演示库", identity.name)
+        assertEquals(LibraryKind.DEMO, identity.kind)
+        assertTrue(identity.readOnly)
+        assertEquals("1", identity.version)
+        assertTrue(identity.commitHash.matches(Regex("[0-9a-f]{40}")))
 
-        val tagged = repository.observeGallery(
-            GalleryFilter(tags = setOf("建筑", "蓝色")),
-        ).first()
-        assertTrue(tagged.isNotEmpty())
-        assertTrue(tagged.all { "建筑" in it.tags && "蓝色" in it.tags })
+        assertEquals(26, meta.gallery.counts.all)
+        assertEquals(6, meta.gallery.counts.inbox)
+        assertEquals(3, meta.gallery.counts.archived)
+        assertEquals(2, meta.gallery.counts.trashed)
+        assertEquals(meta.gallery.counts.trashed, 31 - 26 - 3)
 
-        val combined = repository.observeGallery(
-            GalleryFilter(
-                folderId = architecture,
-                favoriteOnly = true,
-                tags = setOf("建筑"),
+        assertEquals(7, meta.clips.counts.all)
+        assertEquals(3, meta.clips.counts.inbox)
+        assertEquals(2, meta.clips.counts.archived)
+        assertEquals(1, meta.clips.counts.trashed)
+
+        assertEquals(DEFAULT_CACHE_LIMIT_BYTES, meta.cacheLimitBytes)
+        assertEquals(2_819_032L, meta.totalDemoContentBytes)
+
+        val activeClips = allClips(ClipFilter(FilterSelection.Status(StatusView.ALL)))
+        assertEquals(activeClips.sumOf { it.highlightCount }, meta.totalHighlightCount)
+
+        // 文件夹与标签计数之和必须与「全部」视图一致，侧栏/筛选面板计数不得漂移。
+        val gallery = allGallery()
+        assertEquals(meta.gallery.counts.all, gallery.size)
+        assertEquals(meta.gallery.counts.all, meta.gallery.folderCounts.values.sum())
+        meta.gallery.folders.forEach { folder ->
+            assertEquals(meta.gallery.folderCounts[folder.id], gallery.count { it.folderId == folder.id })
+        }
+        assertTrue(meta.gallery.tags.isNotEmpty())
+        meta.gallery.tags.forEach { tag ->
+            assertEquals(meta.gallery.tagCounts[tag], gallery.count { tag in it.tags })
+        }
+
+        val clips = allClips()
+        assertEquals(meta.clips.counts.all, clips.size)
+        assertEquals(meta.clips.counts.all, meta.clips.folderCounts.values.sum())
+        meta.clips.folders.forEach { folder ->
+            assertEquals(meta.clips.folderCounts[folder.id], clips.count { it.folderId == folder.id })
+        }
+        assertTrue(meta.clips.tags.isNotEmpty())
+        meta.clips.tags.forEach { tag ->
+            assertEquals(meta.clips.tagCounts[tag], clips.count { tag in it.tags })
+        }
+    }
+
+    @Test
+    fun stableIdsAndPaginationAreDeterministic() = runBlocking {
+        val firstPage = repository.pageGallery(GalleryFilter(), offset = 0, limit = 6)
+        assertEquals(0, firstPage.offset)
+        assertEquals(6, firstPage.limit)
+        assertEquals(26, firstPage.total)
+        assertEquals(6, firstPage.items.size)
+        assertTrue(firstPage.hasMore)
+        assertEquals(6, firstPage.nextOffset)
+        assertEquals(
+            listOf(
+                "g_cobalt_fold",
+                "g_botanical",
+                "g_pink_cyan",
+                "g_dune_wanderer",
+                "g_white_gallery",
+                "g_green_glass",
             ),
-        ).first()
-        assertTrue(combined.isNotEmpty())
-        assertTrue(combined.all { it.folderId == architecture && it.isFavorite && "建筑" in it.tags })
+            firstPage.items.map { it.id },
+        )
+        assertEquals(firstPage, repository.pageGallery(GalleryFilter(), offset = 0, limit = 6))
 
-        val none = repository.observeGallery(
-            GalleryFilter(folderId = architecture, tags = setOf("自然")),
-        ).first()
-        assertTrue(none.isEmpty())
+        val gallery = allGallery()
+        assertEquals(26, gallery.size)
+        assertEquals(gallery.size, gallery.map { it.id }.toSet().size)
+        assertEquals(firstPage.items, gallery.take(6))
+
+        // 界外页返回空列表与真实总数；非法 offset/limit 被安全归一。
+        val beyond = repository.pageGallery(GalleryFilter(), offset = 100, limit = 6)
+        assertTrue(beyond.items.isEmpty())
+        assertEquals(26, beyond.total)
+        assertFalse(beyond.hasMore)
+        assertNull(beyond.nextOffset)
+        val normalized = repository.pageGallery(GalleryFilter(), offset = -5, limit = 1000)
+        assertEquals(0, normalized.offset)
+        assertEquals(LibraryRepository.MAX_PAGE_SIZE, normalized.limit)
+        assertEquals(26, normalized.items.size)
+
+        // 剪藏按发布时间倒序、同日按 id 升序，跨页不重不漏。
+        val firstClipPage = repository.pageClips(ClipFilter(), offset = 0, limit = 6)
+        assertEquals(7, firstClipPage.total)
+        assertEquals(6, firstClipPage.items.size)
+        assertTrue(firstClipPage.hasMore)
+        assertEquals(6, firstClipPage.nextOffset)
+        val clips = allClips()
+        assertEquals(7, clips.size)
+        assertEquals(clips.size, clips.map { it.id }.toSet().size)
+        assertEquals(clips.sortedWith(compareByDescending<ClipSummary> { it.publishedAt }.thenBy { it.id }), clips)
+        assertEquals("clip_inbox_ink_stamp", clips.first().id)
+        assertEquals("clip_waiting_camera", clips.last().id)
+        assertEquals(clips.take(6), firstClipPage.items)
+    }
+
+    @Test
+    fun statusFiltersMatchDesktopThreeStateAndTrashSemantics() = runBlocking {
+        val inbox = allGallery(GalleryFilter(FilterSelection.Status(StatusView.INBOX)))
+        val all = allGallery(GalleryFilter(FilterSelection.Status(StatusView.ALL)))
+        val archive = allGallery(GalleryFilter(FilterSelection.Status(StatusView.ARCHIVE)))
+        val trash = allGallery(GalleryFilter(FilterSelection.Trash))
+
+        assertEquals(6, inbox.size)
+        assertEquals(26, all.size)
+        assertEquals(3, archive.size)
+        assertEquals(2, trash.size)
+        assertTrue(inbox.all { it.status == ItemStatus.INBOX })
+        assertTrue(all.all { it.status.inAll })
+        assertTrue(archive.all { it.status == ItemStatus.ARCHIVED })
+        assertTrue(trash.all { it.status == ItemStatus.TRASHED })
+
+        val trashedIds = trash.map { it.id }.toSet()
+        val archivedIds = archive.map { it.id }.toSet()
+        assertTrue((all.map { it.id }.toSet() intersect trashedIds).isEmpty())
+        assertTrue((all.map { it.id }.toSet() intersect archivedIds).isEmpty())
+        assertEquals(all.size, (inbox + all.filter { it.status == ItemStatus.NORMAL }).map { it.id }.toSet().size)
+
+        // 新增演示样本确保三个状态视图与回收站都有内容。
+        assertTrue(archivedIds.containsAll(listOf("g_tatami_morning", "g_archive_atrium", "g_archive_letterpress")))
+        assertTrue(trashedIds.containsAll(listOf("g_mono_blocks", "g_trash_glass_draft")))
+
+        // 剪藏三态同构。
+        val clipInbox = allClips(ClipFilter(FilterSelection.Status(StatusView.INBOX)))
+        val clipAll = allClips(ClipFilter(FilterSelection.Status(StatusView.ALL)))
+        val clipArchive = allClips(ClipFilter(FilterSelection.Status(StatusView.ARCHIVE)))
+        val clipTrash = allClips(ClipFilter(FilterSelection.Trash))
+        assertEquals(3, clipInbox.size)
+        assertEquals(7, clipAll.size)
+        assertEquals(2, clipArchive.size)
+        assertEquals(1, clipTrash.size)
+        assertTrue(clipInbox.all { it.status == ItemStatus.INBOX })
+        assertTrue(clipAll.all { it.status.inAll })
+        assertTrue(clipArchive.all { it.status == ItemStatus.ARCHIVED })
+        assertTrue(clipTrash.all { it.status == ItemStatus.TRASHED })
+        assertEquals("clip_trash_old_note", clipTrash.single().id)
+        assertEquals(listOf("clip_archive_reading_room", "clip_small_green_light"), clipArchive.map { it.id })
+        assertTrue((clipAll.map { it.id }.toSet() intersect clipArchive.map { it.id }.toSet()).isEmpty())
+    }
+
+    @Test
+    fun folderTagAndCacheFiltersUseActiveItemsOnly() = runBlocking {
+        val meta = repository.observeLibraryMeta().first()
+        val folder = DemoGalleryData.folderArchitecture
+        val inFolder = allGallery(GalleryFilter(FilterSelection.Folder(folder.id)))
+        assertEquals(meta.gallery.folderCounts[folder.id], inFolder.size)
+        assertTrue(inFolder.isNotEmpty())
+        assertTrue(inFolder.all { it.folderId == folder.id && it.status.inAll })
+        assertFalse(inFolder.any { it.status == ItemStatus.ARCHIVED || it.status == ItemStatus.TRASHED })
+
+        val tag = "建筑"
+        val tagged = allGallery(GalleryFilter(FilterSelection.Tag(tag)))
+        assertTrue(tagged.isNotEmpty())
+        assertTrue(tagged.all { tag in it.tags && it.status.inAll })
+        assertEquals(meta.gallery.tagCounts[tag], tagged.size)
+
+        // 归档与回收站条目不参与文件夹/标签筛选。
+        assertFalse(tagged.any { it.id == "g_tatami_morning" || it.id == "g_mono_blocks" })
+
+        val clipFolder = DemoClipData.folderDigital
+        val clipsInFolder = allClips(ClipFilter(FilterSelection.Folder(clipFolder.id)))
+        assertEquals(meta.clips.folderCounts[clipFolder.id], clipsInFolder.size)
+        assertEquals(3, clipsInFolder.size)
+        assertTrue(clipsInFolder.all { it.folderId == clipFolder.id && it.status.inAll })
+
+        val clipTag = allClips(ClipFilter(FilterSelection.Tag("整理")))
+        assertEquals(meta.clips.tagCounts["整理"], clipTag.size)
+        assertEquals(2, clipTag.size)
+        assertTrue(clipTag.all { "整理" in it.tags })
+
+        // 缓存状态筛选可与状态/文件夹叠加，供 M2 复用。
+        val uncached = allGallery(GalleryFilter(FilterSelection.Status(StatusView.ALL), setOf(CacheState.UNCACHED)))
+        assertTrue(uncached.isNotEmpty())
+        assertTrue(uncached.all { it.cacheState == CacheState.UNCACHED && it.status.inAll })
+        val staleInFolder = allGallery(GalleryFilter(FilterSelection.Folder(folder.id), setOf(CacheState.STALE)))
+        assertTrue(staleInFolder.all { it.cacheState == CacheState.STALE && it.folderId == folder.id })
+    }
+
+    @Test
+    fun cacheStatesAreCoveredAcrossBothScopes() = runBlocking {
+        val gallery = buildList {
+            addAll(allGallery(GalleryFilter(FilterSelection.Status(StatusView.ALL))))
+            addAll(allGallery(GalleryFilter(FilterSelection.Status(StatusView.ARCHIVE))))
+            addAll(allGallery(GalleryFilter(FilterSelection.Trash)))
+        }
+        assertEquals(setOf(CacheState.CACHED, CacheState.UNCACHED, CacheState.STALE), gallery.map { it.cacheState }.toSet())
+        assertEquals(31, gallery.size)
+        assertEquals(31, gallery.map { it.id }.toSet().size)
+
+        val clips = buildList {
+            addAll(allClips(ClipFilter(FilterSelection.Status(StatusView.ALL))))
+            addAll(allClips(ClipFilter(FilterSelection.Status(StatusView.ARCHIVE))))
+            addAll(allClips(ClipFilter(FilterSelection.Trash)))
+        }
+        assertEquals(setOf(CacheState.CACHED, CacheState.UNCACHED, CacheState.STALE), clips.map { it.cacheState }.toSet())
+        assertEquals(10, clips.size)
+
+        val staleClips = allClips(ClipFilter(FilterSelection.Status(StatusView.ALL), setOf(CacheState.STALE)))
+        assertTrue(staleClips.all { it.cacheState == CacheState.STALE })
+    }
+
+    @Test
+    fun searchMatchesOnlySyncedMetadataNotBodyOrSummary() = runBlocking {
+        // 标题 / 标签 / 文件夹 / 来源 / 作者
+        val titleMatch = repository.search("钴蓝", SearchScope.GALLERY)
+        assertEquals(
+            listOf("g_cobalt_fold", "g_cobalt_window"),
+            titleMatch.gallery.map { it.id },
+        )
+        assertTrue(titleMatch.clips.isEmpty())
+
+        val tagMatch = repository.search("整理", SearchScope.CLIPS)
+        assertEquals(listOf("clip_digital_minus", "clip_shelf_labels"), tagMatch.clips.map { it.id })
+        assertTrue(tagMatch.gallery.isEmpty())
+
+        val folderMatch = repository.search("数字生活", SearchScope.CLIPS)
+        assertEquals(
+            listOf("clip_inbox_ink_stamp", "clip_digital_minus", "clip_shelf_labels"),
+            folderMatch.clips.map { it.id },
+        )
+
+        val sourceMatch = repository.search("慢速摄影", SearchScope.CLIPS)
+        assertEquals(listOf("clip_waiting_camera"), sourceMatch.clips.map { it.id })
+
+        val authorMatch = repository.search("周见山", SearchScope.CLIPS)
+        assertEquals(listOf("clip_digital_minus", "clip_shelf_labels"), authorMatch.clips.map { it.id })
+
+        val gallerySource = repository.search("合成图像", SearchScope.GALLERY)
+        assertTrue(gallerySource.gallery.isNotEmpty())
+        assertTrue(gallerySource.clips.isEmpty())
+
+        // 正文、摘要、描述与批注不在检索范围。
+        assertEquals(0, repository.search("没有门的储藏室", SearchScope.ALL).total)
+        assertEquals(0, repository.search("可回看的线索", SearchScope.ALL).total)
+        assertEquals(0, repository.search("颗粒照得发亮", SearchScope.GALLERY).total)
+        assertEquals(0, repository.search("把「收纳」换成「归位」", SearchScope.CLIPS).total)
+
+        // 归档与回收站条目不进入搜索结果。
+        assertEquals(0, repository.search("只读阅览室", SearchScope.ALL).total)
+        assertEquals(0, repository.search("旧笔记摘录", SearchScope.ALL).total)
+        assertEquals(0, repository.search("海雾玻璃速写", SearchScope.ALL).total)
+
+        // 范围切换与多关键词。
+        val allScopes = repository.search("色彩", SearchScope.ALL)
+        assertTrue(allScopes.gallery.isNotEmpty())
+        assertTrue(allScopes.clips.isNotEmpty())
+        val galleryOnly = repository.search("色彩", SearchScope.GALLERY)
+        assertTrue(galleryOnly.gallery.isNotEmpty())
+        assertTrue(galleryOnly.clips.isEmpty())
+        val clipsOnly = repository.search("色彩", SearchScope.CLIPS)
+        assertTrue(clipsOnly.clips.isNotEmpty())
+        assertTrue(clipsOnly.gallery.isEmpty())
+
+        val multiToken = repository.search("建筑 蓝色", SearchScope.GALLERY)
+        assertTrue(multiToken.gallery.isNotEmpty())
+        assertTrue(multiToken.gallery.all { "建筑" in it.tags && "蓝色" in it.tags })
+
+        assertEquals(0, repository.search("   ", SearchScope.ALL).total)
+        assertEquals(0, repository.search("不存在的关键词xyz", SearchScope.ALL).total)
+        assertTrue(repository.search(" 钴蓝 ", SearchScope.GALLERY).gallery.isNotEmpty())
     }
 
     @Test
     fun clipsExposeReadOnlyAnnotationsAndMediaBlocks() = runBlocking {
-        val summaries = repository.observeClips().first()
-        assertEquals(5, summaries.size)
+        val summaries = buildList {
+            addAll(allClips(ClipFilter(FilterSelection.Status(StatusView.ALL))))
+            addAll(allClips(ClipFilter(FilterSelection.Status(StatusView.ARCHIVE))))
+            addAll(allClips(ClipFilter(FilterSelection.Trash)))
+        }
+        assertEquals(10, summaries.size)
         assertEquals(summaries.map { it.id }.toSet().size, summaries.size)
-        assertEquals(summaries.sortedByDescending { it.publishedAt }, summaries)
 
         summaries.forEach { summary ->
             assertTrue(summary.highlightCount >= 1)
@@ -95,6 +320,9 @@ class DemoLibraryRepositoryTest {
             assertNotNull(clip)
             val article = requireNotNull(clip)
             assertEquals(summary.title, article.title)
+            assertEquals(summary.folderId, article.folderId)
+            assertEquals(summary.status, article.status)
+            assertEquals(summary.cacheState, article.cacheState)
             assertEquals(summary.highlightCount, article.annotations.size)
             assertEquals(
                 summary.highlightCount,
@@ -126,62 +354,35 @@ class DemoLibraryRepositoryTest {
                     else -> 0
                 }
             }
-            assertTrue("clip ${article.id} should have 2-3 images", imageCount in 2..3)
+            assertTrue("clip ${article.id} should have 1-3 images", imageCount in 1..3)
             article.annotations.forEach { annotation ->
                 assertTrue(annotation.note.isNotBlank())
                 assertTrue(annotation.index in 1..article.annotations.size)
             }
         }
-    }
 
-    @Test
-    fun searchMatchesTitleTagsBodySourceAndScope() = runBlocking {
-        val titleMatch = repository.search("钴蓝", SearchScope.GALLERY)
-        assertTrue(titleMatch.gallery.any { "钴蓝" in it.title })
-        assertTrue(titleMatch.clips.isEmpty())
-
-        val bodyMatch = repository.search("可以回看的线索", SearchScope.CLIPS)
-        assertEquals(listOf("clip_digital_minus"), bodyMatch.clips.map { it.id })
-        assertTrue(bodyMatch.gallery.isEmpty())
-
-        val tagMatch = repository.search("整理", SearchScope.CLIPS)
-        assertTrue(tagMatch.clips.any { "整理" in it.tags })
-
-        val sourceMatch = repository.search("慢速摄影", SearchScope.CLIPS)
-        assertEquals(listOf("clip_waiting_camera"), sourceMatch.clips.map { it.id })
-
-        val allScopes = repository.search("色彩", SearchScope.ALL)
-        assertTrue(allScopes.gallery.isNotEmpty())
-        assertTrue(allScopes.clips.isNotEmpty())
-
-        val galleryOnly = repository.search("色彩", SearchScope.GALLERY)
-        assertTrue(galleryOnly.gallery.isNotEmpty())
-        assertTrue(galleryOnly.clips.isEmpty())
-
-        val clipsOnly = repository.search("色彩", SearchScope.CLIPS)
-        assertTrue(clipsOnly.clips.isNotEmpty())
-        assertTrue(clipsOnly.gallery.isEmpty())
-
-        val multiToken = repository.search("建筑 蓝色", SearchScope.GALLERY)
-        assertTrue(multiToken.gallery.isNotEmpty())
-        assertTrue(multiToken.gallery.all { "建筑" in it.tags && "蓝色" in it.tags })
-
-        assertEquals(0, repository.search("   ", SearchScope.ALL).total)
-        assertEquals(0, repository.search("不存在的关键词xyz", SearchScope.ALL).total)
-        assertTrue(repository.search(" 钴蓝 ", SearchScope.GALLERY).gallery.isNotEmpty())
+        assertEquals(2, summaries.first { it.id == "clip_breathing_archive" }.highlightCount)
+        assertEquals(ItemStatus.TRASHED, summaries.first { it.id == "clip_trash_old_note" }.status)
     }
 
     @Test
     fun detailLookupsReturnNullForMissingIds() = runBlocking {
-        val first = repository.observeGallery(GalleryFilter()).first().first()
+        val first = allGallery().first()
         assertEquals(first, repository.galleryItem(first.id))
         assertNull(repository.galleryItem("missing-item"))
 
-        val firstClip = repository.observeClips().first().first()
+        val trashItem = allGallery(GalleryFilter(FilterSelection.Trash)).first()
+        val trashed = repository.galleryItem(trashItem.id)
+        assertNotNull(trashed)
+        assertEquals(ItemStatus.TRASHED, trashed?.status)
+
+        val firstClip = allClips().first()
         assertNotNull(repository.clip(firstClip.id))
         assertNull(repository.clip("missing-clip"))
 
-        assertEquals(repository.observeGalleryStats().first(), repository.observeGalleryStats().first())
+        val clipIds = allClips().map { it.id } + allClips(ClipFilter(FilterSelection.Status(StatusView.ARCHIVE))).map { it.id } +
+            allClips(ClipFilter(FilterSelection.Trash)).map { it.id }
+        clipIds.forEach { id -> assertNotNull(repository.clip(id)) }
         assertFalse(first.assetPath.isBlank())
     }
 }

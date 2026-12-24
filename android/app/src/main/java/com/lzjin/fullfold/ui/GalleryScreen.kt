@@ -1,35 +1,19 @@
 package com.lzjin.fullfold.ui
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.itemsIndexed
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
+import androidx.compose.foundation.lazy.staggeredgrid.itemsIndexed
+import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -37,228 +21,212 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.composables.icons.lucide.ChevronDown
-import com.composables.icons.lucide.ChevronUp
+import com.composables.icons.lucide.Archive
 import com.composables.icons.lucide.Folder
-import com.composables.icons.lucide.ImageOff
+import com.composables.icons.lucide.Grid2x2
+import com.composables.icons.lucide.Grid3x3
+import com.composables.icons.lucide.Images
+import com.composables.icons.lucide.Inbox
 import com.composables.icons.lucide.Lucide
-import com.composables.icons.lucide.Play
-import com.composables.icons.lucide.Star
+import com.composables.icons.lucide.Search
 import com.composables.icons.lucide.Tag
+import com.composables.icons.lucide.Trash2
+import com.lzjin.fullfold.PagedListState
 import com.lzjin.fullfold.R
+import com.lzjin.fullfold.data.FilterSelection
 import com.lzjin.fullfold.data.GalleryFilter
 import com.lzjin.fullfold.data.GalleryItem
-import com.lzjin.fullfold.data.GalleryStats
 import com.lzjin.fullfold.data.LibraryMeta
-import com.lzjin.fullfold.data.MediaType
-import com.lzjin.fullfold.ui.components.AssetImage
+import com.lzjin.fullfold.data.StatusView
 import com.lzjin.fullfold.ui.components.EmptyState
-import com.lzjin.fullfold.ui.components.FfCard
-import com.lzjin.fullfold.ui.components.FfChip
+import com.lzjin.fullfold.ui.components.GalleryTile
+import com.lzjin.fullfold.ui.components.IconActionButton
 import com.lzjin.fullfold.ui.components.LoadingState
-import com.lzjin.fullfold.ui.components.PageHeader
-import com.lzjin.fullfold.ui.components.formatDuration
+import com.lzjin.fullfold.ui.components.PagerFooter
+import com.lzjin.fullfold.ui.components.ReadOnlyTrashNotice
+import com.lzjin.fullfold.ui.components.TopBar
 import com.lzjin.fullfold.ui.theme.FullfoldTheme
 
-@OptIn(ExperimentalLayoutApi::class)
+private data class EmptyCopy(
+    val icon: ImageVector,
+    val title: String,
+    val body: String,
+    val showReset: Boolean,
+)
+
 @Composable
 fun GalleryScreen(
-    items: List<GalleryItem>?,
-    stats: GalleryStats?,
+    wideLayout: Boolean,
+    state: PagedListState<GalleryItem>,
     meta: LibraryMeta?,
     filter: GalleryFilter,
-    onSelectAll: () -> Unit,
-    onToggleFavorites: () -> Unit,
-    onToggleFolder: (String) -> Unit,
-    onToggleTag: (String) -> Unit,
-    onClearTags: () -> Unit,
-    onClearFilter: () -> Unit,
+    onSelectFilter: (FilterSelection) -> Unit,
+    onLoadMore: () -> Unit,
     onOpenItem: (List<GalleryItem>, Int) -> Unit,
+    onOpenSearch: () -> Unit,
 ) {
     val colors = FullfoldTheme.colors
-    var tagPanelOpen by rememberSaveable { mutableStateOf(false) }
-    val gridState = rememberLazyGridState()
-    val tagScrollState = rememberScrollState()
-    val chipsScrollState = rememberScrollState()
+    var density by rememberSaveable { mutableStateOf(true) }
+    var filterPanelOpen by rememberSaveable { mutableStateOf(false) }
 
-    val subtitle = when {
-        filter.isActive && items != null && stats != null ->
-            stringResource(R.string.gallery_subtitle_filtered, items.size, stats.totalItems)
-        stats != null ->
-            stringResource(R.string.gallery_subtitle, stats.totalItems, stats.favoriteItems, stats.folderCount)
-        else -> null
+    if (filterPanelOpen) {
+        FilterPanel(
+            facets = meta?.gallery,
+            selection = filter.selection,
+            onSelect = onSelectFilter,
+            onDismiss = { filterPanelOpen = false },
+        )
+        return
     }
 
+    val facets = meta?.gallery
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.background),
     ) {
-        val horizontalPadding: Dp = if (maxWidth >= 720.dp) 28.dp else 20.dp
-        val columns = when {
-            maxWidth < 520.dp -> 3
-            maxWidth < 760.dp -> 4
-            maxWidth < 1040.dp -> 5
-            else -> 6
+        val compact = maxWidth < 520.dp
+        val columns = if (compact) {
+            if (density) 3 else 2
+        } else {
+            if (density) 5 else 6
         }
+        val barPadding: Dp = if (maxWidth >= 720.dp) 24.dp else 18.dp
+        val gridPadding: Dp = if (maxWidth >= 720.dp) 24.dp else 12.dp
+        val gridGap: Dp = if (maxWidth >= 720.dp) 12.dp else 6.dp
 
         Column(modifier = Modifier.fillMaxSize()) {
-            PageHeader(
+            TopBar(
                 title = stringResource(R.string.gallery_title),
-                subtitle = subtitle,
-                horizontalPadding = horizontalPadding,
+                countText = stringResource(R.string.gallery_count, state.total),
+                horizontalPadding = barPadding,
+                actions = {
+                    IconActionButton(
+                        icon = Lucide.Search,
+                        contentDescription = stringResource(R.string.tab_search),
+                        onClick = onOpenSearch,
+                        size = 40.dp,
+                        iconSize = 20.dp,
+                        background = Color.Transparent,
+                        tint = colors.textPrimary,
+                    )
+                    IconActionButton(
+                        icon = if (density) Lucide.Grid2x2 else Lucide.Grid3x3,
+                        contentDescription = stringResource(R.string.cd_toggle_density),
+                        onClick = { density = !density },
+                        size = 40.dp,
+                        iconSize = 19.dp,
+                        background = Color.Transparent,
+                        tint = colors.textPrimary,
+                    )
+                },
             )
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(chipsScrollState)
-                    .padding(horizontal = horizontalPadding, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                FfChip(
-                    text = stringResource(R.string.filter_all),
-                    selected = !filter.isActive,
-                    onClick = {
-                        tagPanelOpen = false
-                        onSelectAll()
+            if (!wideLayout) {
+                TextTabs(
+                    tabs = statusTabs(facets?.counts),
+                    selectedKey = selectionStatusKey(filter.selection),
+                    onSelect = { key ->
+                        onSelectFilter(FilterSelection.Status(statusViewOfKey(key)))
                     },
-                )
-                FfChip(
-                    text = stringResource(R.string.filter_favorites),
-                    selected = filter.favoriteOnly,
-                    onClick = onToggleFavorites,
-                    leadingIcon = Lucide.Star,
-                )
-                meta?.galleryFolders.orEmpty().forEach { folder ->
-                    FfChip(
-                        text = folder.name,
-                        selected = filter.folderId == folder.id,
-                        onClick = { onToggleFolder(folder.id) },
-                        leadingIcon = if (filter.folderId == folder.id) Lucide.Folder else null,
-                    )
-                }
-                FfChip(
-                    text = if (filter.tags.isEmpty()) {
-                        stringResource(R.string.filter_tags)
-                    } else {
-                        stringResource(R.string.filter_tags_count, filter.tags.size)
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                    trailing = {
+                        FilterTool(
+                            active = filter.selection != FilterSelection.Status(StatusView.ALL),
+                            onClick = { filterPanelOpen = true },
+                        )
                     },
-                    selected = tagPanelOpen || filter.tags.isNotEmpty(),
-                    onClick = { tagPanelOpen = !tagPanelOpen },
-                    leadingIcon = Lucide.Tag,
-                    trailingIcon = if (tagPanelOpen) Lucide.ChevronUp else Lucide.ChevronDown,
                 )
             }
 
-            AnimatedVisibility(visible = tagPanelOpen) {
-                FfCard(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = horizontalPadding, vertical = 6.dp),
-                    elevation = 0.dp,
-                    color = colors.surface,
-                ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = stringResource(R.string.filter_panel_title),
-                                style = FullfoldTheme.type.label,
-                                color = colors.textPrimary,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (filter.tags.isNotEmpty()) {
-                                Text(
-                                    text = stringResource(R.string.filter_panel_clear),
-                                    style = FullfoldTheme.type.captionMedium,
-                                    color = colors.accentStrong,
-                                    modifier = Modifier
-                                        .clip(FullfoldTheme.radii.capsuleShape)
-                                        .clickable(role = Role.Button, onClick = onClearTags)
-                                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        FlowRow(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 200.dp)
-                                .verticalScroll(tagScrollState),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            meta?.galleryTags.orEmpty().forEach { tag ->
-                                FfChip(
-                                    text = tag,
-                                    selected = tag in filter.tags,
-                                    onClick = { onToggleTag(tag) },
-                                    compact = true,
-                                )
-                            }
-                        }
-                    }
-                }
+            if (filter.selection == FilterSelection.Trash) {
+                ReadOnlyTrashNotice(
+                    text = stringResource(R.string.trash_readonly_notice),
+                    modifier = Modifier.padding(
+                        start = gridPadding,
+                        end = gridPadding,
+                        top = 8.dp,
+                        bottom = 4.dp,
+                    ),
+                )
             }
-
-            Spacer(Modifier.height(2.dp))
 
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
             ) {
-                val currentItems = items
+                val items = state.items
                 when {
-                    currentItems == null -> LoadingState(
+                    state.loading && items.isEmpty() -> LoadingState(
                         modifier = Modifier
                             .align(Alignment.Center)
                             .padding(top = 48.dp),
                     )
 
-                    currentItems.isEmpty() -> EmptyState(
-                        icon = Lucide.ImageOff,
-                        title = stringResource(R.string.gallery_empty_title),
-                        body = stringResource(R.string.gallery_empty_body),
-                        actionLabel = stringResource(R.string.gallery_empty_action),
-                        onAction = {
-                            tagPanelOpen = false
-                            onClearFilter()
-                        },
-                        modifier = Modifier.align(Alignment.Center),
-                    )
+                    items.isEmpty() -> {
+                        val copy = emptyCopyFor(filter.selection, facets?.folders?.firstOrNull {
+                            it.id == (filter.selection as? FilterSelection.Folder)?.folderId
+                        }?.name.orEmpty())
+                        EmptyState(
+                            icon = copy.icon,
+                            title = copy.title,
+                            body = copy.body,
+                            actionLabel = if (copy.showReset) {
+                                stringResource(R.string.filter_reset_all)
+                            } else {
+                                null
+                            },
+                            onAction = if (copy.showReset) {
+                                { onSelectFilter(FilterSelection.Status(StatusView.ALL)) }
+                            } else {
+                                null
+                            },
+                            modifier = Modifier.align(Alignment.Center),
+                        )
+                    }
 
-                    else -> LazyVerticalGrid(
-                        columns = GridCells.Fixed(columns),
-                        state = gridState,
+                    else -> LazyVerticalStaggeredGrid(
+                        columns = StaggeredGridCells.Fixed(columns),
+                        state = rememberLazyStaggeredGridState(),
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(
-                            start = horizontalPadding,
-                            end = horizontalPadding,
-                            top = 10.dp,
-                            bottom = 24.dp,
+                            start = gridPadding,
+                            end = gridPadding,
+                            top = 8.dp,
+                            bottom = 36.dp,
                         ),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(gridGap),
+                        verticalItemSpacing = gridGap,
                     ) {
                         itemsIndexed(
-                            items = currentItems,
+                            items = items,
                             key = { _, item -> item.id },
                         ) { index, item ->
+                            val heightRatio = (item.height.toFloat() / item.width.toFloat())
+                                .coerceIn(0.72f, 1.38f)
                             GalleryTile(
                                 item = item,
-                                onClick = { onOpenItem(currentItems, index) },
+                                onClick = { onOpenItem(items, index) },
+                                cornerRadius = if (compact) 10.dp else 12.dp,
+                                aspectRatio = 1f / heightRatio,
+                                maxDecodePx = 480,
+                            )
+                        }
+                        item(
+                            key = "gallery_pager",
+                            span = StaggeredGridItemSpan.FullLine,
+                        ) {
+                            PagerFooter(
+                                shown = state.shown,
+                                total = state.total,
+                                loadingMore = state.loadingMore,
+                                onLoadMore = onLoadMore,
                             )
                         }
                     }
@@ -269,107 +237,51 @@ fun GalleryScreen(
 }
 
 @Composable
-private fun GalleryTile(
-    item: GalleryItem,
-    onClick: () -> Unit,
-) {
-    val colors = FullfoldTheme.colors
-    val radii = FullfoldTheme.radii
-    val shape = radii.cardShape
-    val isVideo = item.mediaType == MediaType.VIDEO
-    val duration = item.durationSeconds?.let { formatDuration(it) }
-    val imageDescription = if (isVideo && duration != null) {
-        stringResource(R.string.cd_gallery_video_item, item.title, duration)
-    } else {
-        stringResource(R.string.cd_gallery_item, item.title)
+private fun emptyCopyFor(
+    selection: FilterSelection,
+    folderName: String,
+): EmptyCopy = when (selection) {
+    is FilterSelection.Status -> when (selection.view) {
+        StatusView.INBOX -> EmptyCopy(
+            icon = Lucide.Inbox,
+            title = stringResource(R.string.gallery_empty_inbox_title),
+            body = stringResource(R.string.gallery_empty_inbox_body),
+            showReset = false,
+        )
+
+        StatusView.ALL -> EmptyCopy(
+            icon = Lucide.Images,
+            title = stringResource(R.string.gallery_empty_all_title),
+            body = stringResource(R.string.gallery_empty_all_body),
+            showReset = false,
+        )
+
+        StatusView.ARCHIVE -> EmptyCopy(
+            icon = Lucide.Archive,
+            title = stringResource(R.string.gallery_empty_archive_title),
+            body = stringResource(R.string.gallery_empty_archive_body),
+            showReset = false,
+        )
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .clickable(role = Role.Button, onClick = onClick),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(1f),
-        ) {
-            AssetImage(
-                assetPath = item.assetPath,
-                contentDescription = imageDescription,
-                modifier = Modifier.fillMaxSize(),
-                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                cornerRadius = radii.card,
-                maxDecodePx = 480,
-            )
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .border(1.dp, colors.cardBorder, shape),
-            )
-            if (isVideo) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.42f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Lucide.Play,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(15.dp),
-                    )
-                }
-                if (duration != null) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(7.dp)
-                            .clip(radii.capsuleShape)
-                            .background(Color.Black.copy(alpha = 0.64f))
-                            .padding(horizontal = 6.dp, vertical = 2.5.dp),
-                    ) {
-                        Text(
-                            text = duration,
-                            style = FullfoldTheme.type.micro,
-                            color = Color.White,
-                            maxLines = 1,
-                        )
-                    }
-                }
-            }
-            if (item.isFavorite) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(7.dp)
-                        .size(24.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xF2FFFFFF)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Lucide.Star,
-                        contentDescription = stringResource(R.string.cd_favorite),
-                        tint = colors.favorite,
-                        modifier = Modifier.size(13.dp),
-                    )
-                }
-            }
-        }
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = item.title,
-            style = FullfoldTheme.type.tileTitle,
-            color = colors.textPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 2.dp),
-        )
-        Spacer(Modifier.height(4.dp))
-    }
+    is FilterSelection.Folder -> EmptyCopy(
+        icon = Lucide.Folder,
+        title = stringResource(R.string.gallery_empty_folder_title, folderName),
+        body = stringResource(R.string.gallery_empty_folder_body),
+        showReset = true,
+    )
+
+    is FilterSelection.Tag -> EmptyCopy(
+        icon = Lucide.Tag,
+        title = stringResource(R.string.gallery_empty_tag_title, selection.tag),
+        body = stringResource(R.string.gallery_empty_tag_body),
+        showReset = true,
+    )
+
+    FilterSelection.Trash -> EmptyCopy(
+        icon = Lucide.Trash2,
+        title = stringResource(R.string.gallery_empty_trash_title),
+        body = stringResource(R.string.gallery_empty_trash_body),
+        showReset = false,
+    )
 }

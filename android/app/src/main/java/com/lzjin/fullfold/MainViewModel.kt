@@ -3,16 +3,18 @@ package com.lzjin.fullfold
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.lzjin.fullfold.data.ClipArticle
+import com.lzjin.fullfold.data.ClipFilter
 import com.lzjin.fullfold.data.ClipSummary
 import com.lzjin.fullfold.data.DemoImageLoader
 import com.lzjin.fullfold.data.DemoLibraryRepository
+import com.lzjin.fullfold.data.FilterSelection
 import com.lzjin.fullfold.data.GalleryFilter
 import com.lzjin.fullfold.data.GalleryItem
-import com.lzjin.fullfold.data.GalleryStats
 import com.lzjin.fullfold.data.LibraryMeta
 import com.lzjin.fullfold.data.LibraryRepository
 import com.lzjin.fullfold.data.SearchResults
 import com.lzjin.fullfold.data.SearchScope
+import com.lzjin.fullfold.data.StatusView
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -21,33 +23,37 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
- * 单 Activity 的状态持有者：一级 Tab、筛选、搜索、全屏路由与演示缓存状态。
+ * 单 Activity 的状态持有者：一级 Tab、图库/剪藏筛选与分页、搜索、全屏路由与演示缓存状态。
  * 数据读取统一走 [LibraryRepository]，不直接接触演示数据实现。
  */
 class MainViewModel : ViewModel() {
 
     private val repository: LibraryRepository = DemoLibraryRepository()
+    private val pageSize: Int = LibraryRepository.DEFAULT_PAGE_SIZE
 
-    private val _selectedTab = MutableStateFlow(AppTab.GALLERY)
+    private val _selectedTab = MutableStateFlow(AppTab.CLIPS)
     val selectedTab: StateFlow<AppTab> = _selectedTab.asStateFlow()
 
     private val _overlay = MutableStateFlow<OverlayRoute?>(null)
     val overlay: StateFlow<OverlayRoute?> = _overlay.asStateFlow()
 
-    private val _galleryFilter = MutableStateFlow(GalleryFilter())
-    val galleryFilter: StateFlow<GalleryFilter> = _galleryFilter.asStateFlow()
-
-    private val _galleryItems = MutableStateFlow<List<GalleryItem>?>(null)
-    val galleryItems: StateFlow<List<GalleryItem>?> = _galleryItems.asStateFlow()
-
-    private val _galleryStats = MutableStateFlow<GalleryStats?>(null)
-    val galleryStats: StateFlow<GalleryStats?> = _galleryStats.asStateFlow()
-
     private val _meta = MutableStateFlow<LibraryMeta?>(null)
     val meta: StateFlow<LibraryMeta?> = _meta.asStateFlow()
 
-    private val _clips = MutableStateFlow<List<ClipSummary>?>(null)
-    val clips: StateFlow<List<ClipSummary>?> = _clips.asStateFlow()
+    private val _galleryFilter = MutableStateFlow(GalleryFilter())
+    val galleryFilter: StateFlow<GalleryFilter> = _galleryFilter.asStateFlow()
+
+    private val _gallery = MutableStateFlow(PagedListState<GalleryItem>())
+    val gallery: StateFlow<PagedListState<GalleryItem>> = _gallery.asStateFlow()
+
+    private val _clipsFilter = MutableStateFlow(ClipFilter())
+    val clipsFilter: StateFlow<ClipFilter> = _clipsFilter.asStateFlow()
+
+    private val _clips = MutableStateFlow(PagedListState<ClipSummary>())
+    val clips: StateFlow<PagedListState<ClipSummary>> = _clips.asStateFlow()
+
+    private val _selectedClipId = MutableStateFlow<String?>(null)
+    val selectedClipId: StateFlow<String?> = _selectedClipId.asStateFlow()
 
     private val _searchState = MutableStateFlow(SearchUiState())
     val searchState: StateFlow<SearchUiState> = _searchState.asStateFlow()
@@ -56,77 +62,150 @@ class MainViewModel : ViewModel() {
     val cacheCleared: StateFlow<Boolean> = _cacheCleared.asStateFlow()
 
     private var galleryJob: Job? = null
+    private var galleryMoreJob: Job? = null
+    private var clipsJob: Job? = null
+    private var clipsMoreJob: Job? = null
     private var searchJob: Job? = null
 
     init {
         viewModelScope.launch {
-            repository.observeGalleryStats().collect { _galleryStats.value = it }
-        }
-        viewModelScope.launch {
             repository.observeLibraryMeta().collect { _meta.value = it }
         }
-        viewModelScope.launch {
-            repository.observeClips().collect { _clips.value = it }
-        }
-        collectGallery(_galleryFilter.value)
-    }
-
-    private fun collectGallery(filter: GalleryFilter) {
-        galleryJob?.cancel()
-        galleryJob = viewModelScope.launch {
-            repository.observeGallery(filter).collect { items ->
-                _galleryItems.value = items
-            }
-        }
-    }
-
-    private fun applyGalleryFilter(filter: GalleryFilter) {
-        if (_galleryFilter.value == filter) return
-        _galleryFilter.value = filter
-        collectGallery(filter)
+        reloadGallery()
+        reloadClips()
     }
 
     fun selectTab(tab: AppTab) {
         _selectedTab.value = tab
     }
 
-    fun selectAllGallery() = applyGalleryFilter(_galleryFilter.value.copy(folderId = null, favoriteOnly = false))
+    // ---------- 图库分页与筛选 ----------
 
-    fun toggleFavoritesFilter() {
+    fun selectGalleryFilter(selection: FilterSelection) {
         val current = _galleryFilter.value
-        applyGalleryFilter(
-            if (current.favoriteOnly) {
-                current.copy(favoriteOnly = false)
-            } else {
-                current.copy(folderId = null, favoriteOnly = true)
-            },
-        )
+        if (current.selection == selection) return
+        _galleryFilter.value = current.copy(selection = selection)
+        reloadGallery()
     }
 
-    fun toggleGalleryFolder(folderId: String) {
+    fun setGalleryCacheFilter(cacheStates: Set<com.lzjin.fullfold.data.CacheState>) {
         val current = _galleryFilter.value
-        applyGalleryFilter(
-            if (current.folderId == folderId) {
-                current.copy(folderId = null)
-            } else {
-                current.copy(folderId = folderId, favoriteOnly = false)
-            },
-        )
+        if (current.cacheStates == cacheStates) return
+        _galleryFilter.value = current.copy(cacheStates = cacheStates)
+        reloadGallery()
     }
 
-    fun toggleGalleryTag(tag: String) {
-        val current = _galleryFilter.value
-        val nextTags = if (tag in current.tags) current.tags - tag else current.tags + tag
-        applyGalleryFilter(current.copy(tags = nextTags))
+    fun loadMoreGallery() {
+        val state = _gallery.value
+        if (state.loading || state.loadingMore || !state.hasMore) return
+        val filter = _galleryFilter.value
+        val offset = state.shown
+        _gallery.update { it.copy(loadingMore = true) }
+        galleryMoreJob?.cancel()
+        galleryMoreJob = viewModelScope.launch {
+            val page = repository.pageGallery(filter, offset = offset, limit = pageSize)
+            if (_galleryFilter.value != filter) return@launch
+            val current = _gallery.value
+            val known = current.items.mapTo(HashSet()) { it.id }
+            val merged = current.items + page.items.filter { it.id !in known }
+            _gallery.value = current.copy(
+                items = merged,
+                total = page.total,
+                loadingMore = false,
+            )
+        }
     }
 
-    fun clearGalleryTags() {
-        applyGalleryFilter(_galleryFilter.value.copy(tags = emptySet()))
+    private fun reloadGallery() {
+        galleryJob?.cancel()
+        galleryMoreJob?.cancel()
+        val filter = _galleryFilter.value
+        _gallery.value = PagedListState(loading = true)
+        galleryJob = viewModelScope.launch {
+            val page = repository.pageGallery(filter, offset = 0, limit = pageSize)
+            if (_galleryFilter.value != filter) return@launch
+            _gallery.value = PagedListState(
+                items = page.items,
+                total = page.total,
+                loading = false,
+            )
+        }
     }
 
-    fun clearGalleryFilter() {
-        applyGalleryFilter(GalleryFilter())
+    // ---------- 剪藏分页与筛选 ----------
+
+    fun selectClipFilter(selection: FilterSelection) {
+        val current = _clipsFilter.value
+        if (current.selection == selection) return
+        _clipsFilter.value = current.copy(selection = selection)
+        _selectedClipId.value = null
+        reloadClips()
     }
+
+    fun setClipCacheFilter(cacheStates: Set<com.lzjin.fullfold.data.CacheState>) {
+        val current = _clipsFilter.value
+        if (current.cacheStates == cacheStates) return
+        _clipsFilter.value = current.copy(cacheStates = cacheStates)
+        reloadClips()
+    }
+
+    fun loadMoreClips() {
+        val state = _clips.value
+        if (state.loading || state.loadingMore || !state.hasMore) return
+        val filter = _clipsFilter.value
+        val offset = state.shown
+        _clips.update { it.copy(loadingMore = true) }
+        clipsMoreJob?.cancel()
+        clipsMoreJob = viewModelScope.launch {
+            val page = repository.pageClips(filter, offset = offset, limit = pageSize)
+            if (_clipsFilter.value != filter) return@launch
+            val current = _clips.value
+            val known = current.items.mapTo(HashSet()) { it.id }
+            val merged = current.items + page.items.filter { it.id !in known }
+            _clips.value = current.copy(
+                items = merged,
+                total = page.total,
+                loadingMore = false,
+            )
+            ensureSelectedClip(merged)
+        }
+    }
+
+    private fun reloadClips() {
+        clipsJob?.cancel()
+        clipsMoreJob?.cancel()
+        val filter = _clipsFilter.value
+        _clips.value = PagedListState(loading = true)
+        _selectedClipId.value = null
+        clipsJob = viewModelScope.launch {
+            val page = repository.pageClips(filter, offset = 0, limit = pageSize)
+            if (_clipsFilter.value != filter) return@launch
+            _clips.value = PagedListState(
+                items = page.items,
+                total = page.total,
+                loading = false,
+            )
+            ensureSelectedClip(page.items)
+        }
+    }
+
+    private fun ensureSelectedClip(items: List<ClipSummary>) {
+        val current = _selectedClipId.value
+        if (current == null || items.none { it.id == current }) {
+            _selectedClipId.value = items.firstOrNull()?.id
+        }
+    }
+
+    fun selectClip(id: String) {
+        _selectedClipId.value = id
+    }
+
+    fun openReader(clipId: String) {
+        _selectedClipId.value = clipId
+        _overlay.value = OverlayRoute.Reader(clipId)
+    }
+
+    // ---------- 详情与路由 ----------
 
     fun openViewer(items: List<GalleryItem>, index: Int) {
         if (items.isEmpty()) return
@@ -137,22 +216,18 @@ class MainViewModel : ViewModel() {
         )
     }
 
-    fun openReader(clipId: String) {
-        _overlay.value = OverlayRoute.Reader(clipId)
-    }
-
     fun closeOverlay() {
         _overlay.value = null
     }
 
-    /** 返回键：先关最顶层详情，再从其他一级页回到图库；在图库根页返回 false 交给系统。 */
+    /** 返回键：先关最顶层详情，再从其他一级页回到剪藏（默认落地页）；在剪藏根页返回 false 交给系统。 */
     fun handleBack(): Boolean {
         if (_overlay.value != null) {
             closeOverlay()
             return true
         }
-        if (_selectedTab.value != AppTab.GALLERY) {
-            _selectedTab.value = AppTab.GALLERY
+        if (_selectedTab.value != AppTab.CLIPS) {
+            _selectedTab.value = AppTab.CLIPS
             return true
         }
         return false
@@ -161,6 +236,8 @@ class MainViewModel : ViewModel() {
     suspend fun loadGalleryItem(id: String): GalleryItem? = repository.galleryItem(id)
 
     suspend fun loadClip(id: String): ClipArticle? = repository.clip(id)
+
+    // ---------- 搜索（仅已同步元数据） ----------
 
     fun updateSearchQuery(query: String) {
         val previous = _searchState.value
@@ -182,6 +259,11 @@ class MainViewModel : ViewModel() {
             results = if (previous.query.isBlank()) null else previous.results,
         )
         runSearch(previous.query, scope)
+    }
+
+    fun searchFromSuggestion(keyword: String) {
+        selectTab(AppTab.SEARCH)
+        updateSearchQuery(keyword)
     }
 
     fun clearSearch() {

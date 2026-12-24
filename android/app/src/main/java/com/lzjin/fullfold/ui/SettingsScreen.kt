@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -55,19 +56,20 @@ import com.composables.icons.lucide.Trash
 import com.composables.icons.lucide.WifiOff
 import com.lzjin.fullfold.BuildConfig
 import com.lzjin.fullfold.R
+import com.lzjin.fullfold.data.DEFAULT_CACHE_LIMIT_BYTES
+import com.lzjin.fullfold.data.LibraryKind
 import com.lzjin.fullfold.data.LibraryMeta
 import com.lzjin.fullfold.ui.components.FfButton
 import com.lzjin.fullfold.ui.components.FfButtonStyle
 import com.lzjin.fullfold.ui.components.FfCard
 import com.lzjin.fullfold.ui.components.FfHorizontalDivider
-import com.lzjin.fullfold.ui.components.PageHeader
+import com.lzjin.fullfold.ui.components.ReadOnlyBadge
+import com.lzjin.fullfold.ui.components.TopBar
 import com.lzjin.fullfold.ui.components.formatBytes
 import com.lzjin.fullfold.ui.theme.DarkFullfoldColors
 import com.lzjin.fullfold.ui.theme.FullfoldColors
 import com.lzjin.fullfold.ui.theme.FullfoldTheme
 import com.lzjin.fullfold.ui.theme.LightFullfoldColors
-
-private const val CACHE_LIMIT_BYTES = 2_000_000_000L
 
 @Composable
 fun SettingsScreen(
@@ -86,10 +88,11 @@ fun SettingsScreen(
         val twoColumn = maxWidth >= 760.dp
 
         Column(modifier = Modifier.fillMaxSize()) {
-            PageHeader(
+            TopBar(
                 title = stringResource(R.string.settings_title),
                 subtitle = stringResource(R.string.settings_subtitle),
                 horizontalPadding = horizontalPadding,
+                actions = { ReadOnlyBadge() },
             )
 
             Column(
@@ -97,12 +100,13 @@ fun SettingsScreen(
                     .fillMaxWidth()
                     .weight(1f)
                     .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
                     .padding(horizontal = horizontalPadding),
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 6.dp, bottom = 28.dp),
+                        .padding(top = 8.dp, bottom = 40.dp),
                     contentAlignment = Alignment.TopCenter,
                 ) {
                     if (twoColumn) {
@@ -129,7 +133,7 @@ fun SettingsScreen(
                                 verticalArrangement = Arrangement.spacedBy(14.dp),
                             ) {
                                 AboutCard()
-                                ReadOnlyCard()
+                                ReadOnlyCard(meta = meta)
                             }
                         }
                     } else {
@@ -147,7 +151,7 @@ fun SettingsScreen(
                                 onClearCache = onClearCache,
                             )
                             AboutCard()
-                            ReadOnlyCard()
+                            ReadOnlyCard(meta = meta)
                         }
                     }
                 }
@@ -500,7 +504,8 @@ private fun CacheCard(
     val colors = FullfoldTheme.colors
     val radii = FullfoldTheme.radii
     val usedBytes = if (cacheCleared) 0L else (meta?.totalDemoContentBytes ?: 0L)
-    val rawFraction = (usedBytes.toFloat() / CACHE_LIMIT_BYTES.toFloat()).coerceIn(0f, 1f)
+    val limitBytes = meta?.cacheLimitBytes ?: DEFAULT_CACHE_LIMIT_BYTES
+    val rawFraction = (usedBytes.toFloat() / limitBytes.toFloat()).coerceIn(0f, 1f)
     val visibleFraction = if (usedBytes > 0L) rawFraction.coerceAtLeast(0.012f) else 0f
 
     SettingsCard(
@@ -702,8 +707,10 @@ private fun AboutCard() {
 }
 
 @Composable
-private fun ReadOnlyCard() {
+private fun ReadOnlyCard(meta: LibraryMeta?) {
     val colors = FullfoldTheme.colors
+    val radii = FullfoldTheme.radii
+    val identity = meta?.identity
     SettingsCard(
         icon = Lucide.Shield,
         title = stringResource(R.string.settings_readonly_title),
@@ -714,10 +721,83 @@ private fun ReadOnlyCard() {
             color = colors.textSecondary,
         )
         Spacer(Modifier.height(12.dp))
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(radii.controlShape)
+                .background(colors.surfaceSecondary)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+        ) {
+            IdentityRow(
+                label = stringResource(R.string.settings_identity_library),
+                value = identity?.name ?: stringResource(R.string.app_name),
+            )
+            IdentityRow(
+                label = stringResource(R.string.settings_identity_id),
+                value = identity?.libraryId ?: "—",
+            )
+            IdentityRow(
+                label = stringResource(R.string.settings_identity_kind),
+                value = stringResource(R.string.settings_identity_kind_demo),
+            )
+            IdentityRow(
+                label = stringResource(R.string.settings_identity_access),
+                value = stringResource(R.string.settings_identity_access_readonly),
+            )
+            IdentityRow(
+                label = stringResource(R.string.settings_identity_schema),
+                value = identity?.version ?: "—",
+            )
+            IdentityRow(
+                label = stringResource(R.string.settings_identity_commit),
+                value = identity?.commitHash?.take(16)?.plus("…") ?: "—",
+                showDivider = false,
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        Text(
+            text = stringResource(R.string.cache_legend),
+            style = FullfoldTheme.type.caption,
+            color = colors.textTertiary,
+        )
+        Spacer(Modifier.height(12.dp))
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             ReadOnlyFeature(text = stringResource(R.string.settings_readonly_tag_1))
             ReadOnlyFeature(text = stringResource(R.string.settings_readonly_tag_2))
             ReadOnlyFeature(text = stringResource(R.string.settings_readonly_tag_3))
+        }
+    }
+}
+
+@Composable
+private fun IdentityRow(
+    label: String,
+    value: String,
+    showDivider: Boolean = true,
+) {
+    val colors = FullfoldTheme.colors
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = label,
+                style = FullfoldTheme.type.caption,
+                color = colors.textSecondary,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = value,
+                style = FullfoldTheme.type.captionMedium,
+                color = colors.textPrimary,
+                maxLines = 1,
+            )
+        }
+        if (showDivider) {
+            FfHorizontalDivider()
         }
     }
 }

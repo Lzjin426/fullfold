@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -46,6 +47,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.selection.selectable
+import com.composables.icons.lucide.ArrowLeft
 import com.composables.icons.lucide.Lock
 import com.composables.icons.lucide.Lucide
 import com.lzjin.fullfold.R
@@ -82,14 +84,16 @@ fun ReadOnlyBadge(
     }
 }
 
-/** 页头：标题 + 统计/副标题 + 右侧只读徽标或操作。 */
+/** 页面顶栏：可选返回按钮 + 标题 + 行内数量/副标题 + 右侧操作；状态栏安全内边距内置。 */
 @Composable
-fun PageHeader(
+fun TopBar(
     title: String,
-    subtitle: String? = null,
     modifier: Modifier = Modifier,
+    countText: String? = null,
+    subtitle: String? = null,
     horizontalPadding: Dp = 20.dp,
-    trailing: @Composable RowScope.() -> Unit = { ReadOnlyBadge() },
+    onBack: (() -> Unit)? = null,
+    actions: @Composable RowScope.() -> Unit = {},
 ) {
     val colors = FullfoldTheme.colors
     Column(
@@ -100,20 +104,52 @@ fun PageHeader(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = horizontalPadding, end = horizontalPadding, top = 14.dp, bottom = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = FullfoldTheme.type.pageTitle,
-                    color = colors.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                .padding(
+                    start = if (onBack != null) horizontalPadding - 8.dp else horizontalPadding,
+                    end = horizontalPadding - 6.dp,
+                    top = 6.dp,
+                    bottom = 2.dp,
                 )
+                .heightIn(min = 52.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (onBack != null) {
+                IconActionButton(
+                    icon = Lucide.ArrowLeft,
+                    contentDescription = stringResource(R.string.back),
+                    onClick = onBack,
+                    size = 40.dp,
+                    iconSize = 20.dp,
+                    background = Color.Transparent,
+                    tint = colors.textPrimary,
+                )
+                Spacer(Modifier.width(4.dp))
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = title,
+                        style = FullfoldTheme.type.pageTitle,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (countText != null) {
+                        Text(
+                            text = countText,
+                            style = FullfoldTheme.type.caption,
+                            color = colors.textTertiary,
+                            maxLines = 1,
+                            modifier = Modifier.padding(bottom = 3.dp),
+                        )
+                    }
+                }
                 if (subtitle != null) {
-                    Spacer(Modifier.height(2.dp))
+                    Spacer(Modifier.height(1.dp))
                     Text(
                         text = subtitle,
                         style = FullfoldTheme.type.caption,
@@ -123,7 +159,7 @@ fun PageHeader(
                     )
                 }
             }
-            trailing()
+            actions()
         }
     }
 }

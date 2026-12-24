@@ -1,7 +1,6 @@
 package com.lzjin.fullfold.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -58,22 +57,47 @@ import com.lzjin.fullfold.data.Annotation
 import com.lzjin.fullfold.data.ArticleBlock
 import com.lzjin.fullfold.data.ClipArticle
 import com.lzjin.fullfold.data.HighlightTone
+import com.lzjin.fullfold.data.ItemStatus
 import com.lzjin.fullfold.data.TextRun
 import com.lzjin.fullfold.ui.components.AssetImage
+import com.lzjin.fullfold.ui.components.CacheStateChip
 import com.lzjin.fullfold.ui.components.FfCard
 import com.lzjin.fullfold.ui.components.FfHorizontalDivider
 import com.lzjin.fullfold.ui.components.IconActionButton
 import com.lzjin.fullfold.ui.components.LoadingState
 import com.lzjin.fullfold.ui.components.ReadOnlyBadge
+import com.lzjin.fullfold.ui.components.ReadOnlyTrashNotice
 import com.lzjin.fullfold.ui.components.formatDate
 import com.lzjin.fullfold.ui.theme.FullfoldColors
 import com.lzjin.fullfold.ui.theme.FullfoldTheme
 
+/** 全屏只读阅读器（手机与搜索入口使用，带返回按钮）。 */
 @Composable
 fun ReaderScreen(
     clipId: String,
     viewModel: MainViewModel,
     onBack: () -> Unit,
+) {
+    ReaderPane(
+        clipId = clipId,
+        viewModel = viewModel,
+        onBack = onBack,
+        modifier = Modifier
+            .fillMaxSize()
+            .background(FullfoldTheme.colors.background),
+    )
+}
+
+/**
+ * 只读阅读器主体：全屏或平板剪藏分栏右侧共用。
+ * 版式对齐 v3：标题、来源/作者/日期、封面、正文 15sp/1.75 行高、图注与只读批注块。
+ */
+@Composable
+fun ReaderPane(
+    clipId: String,
+    viewModel: MainViewModel,
+    onBack: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
 ) {
     val colors = FullfoldTheme.colors
     var clip by remember(clipId) { mutableStateOf<ClipArticle?>(null) }
@@ -94,7 +118,7 @@ fun ReaderScreen(
     }
 
     BoxWithConstraints(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxSize()
             .background(colors.background),
     ) {
@@ -104,15 +128,6 @@ fun ReaderScreen(
 
         Column(modifier = Modifier.fillMaxSize()) {
             ReaderTopBar(
-                title = article?.title ?: stringResource(R.string.reader_loading_title),
-                meta = article?.let {
-                    stringResource(
-                        R.string.reader_top_meta,
-                        it.source,
-                        it.author,
-                        formatDate(it.publishedAt),
-                    )
-                },
                 progress = progress,
                 onBack = onBack,
             )
@@ -199,10 +214,8 @@ fun ReaderScreen(
 
 @Composable
 private fun ReaderTopBar(
-    title: String,
-    meta: String?,
     progress: Float,
-    onBack: () -> Unit,
+    onBack: (() -> Unit)?,
 ) {
     val colors = FullfoldTheme.colors
     Column(
@@ -214,38 +227,30 @@ private fun ReaderTopBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(62.dp)
-                .padding(horizontal = 12.dp),
+                .padding(start = if (onBack != null) 8.dp else 18.dp, end = 14.dp)
+                .height(56.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconActionButton(
-                icon = Lucide.ArrowLeft,
-                contentDescription = stringResource(R.string.reader_back),
-                onClick = onBack,
-                size = 40.dp,
-                iconSize = 19.dp,
-            )
-            Spacer(Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = FullfoldTheme.type.itemTitle,
-                    color = colors.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+            if (onBack != null) {
+                IconActionButton(
+                    icon = Lucide.ArrowLeft,
+                    contentDescription = stringResource(R.string.reader_back),
+                    onClick = onBack,
+                    size = 40.dp,
+                    iconSize = 20.dp,
+                    background = Color.Transparent,
+                    tint = colors.textPrimary,
                 )
-                if (meta != null) {
-                    Spacer(Modifier.height(1.dp))
-                    Text(
-                        text = meta,
-                        style = FullfoldTheme.type.micro,
-                        color = colors.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                Spacer(Modifier.width(4.dp))
             }
-            Spacer(Modifier.width(8.dp))
+            Text(
+                text = stringResource(R.string.reader_title),
+                style = FullfoldTheme.type.itemTitle.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.textPrimary,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
             ReadOnlyBadge(text = stringResource(R.string.read_only))
         }
         Box(
@@ -275,19 +280,35 @@ private fun ArticleBody(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 18.dp),
+            .padding(top = 16.dp),
     ) {
-        AssetImage(
-            assetPath = article.coverAsset,
-            contentDescription = stringResource(R.string.cd_clip_cover, article.title),
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(16f / 10f),
-            contentScale = ContentScale.Crop,
-            cornerRadius = radii.card,
-            maxDecodePx = 1080,
+        if (article.status == ItemStatus.TRASHED) {
+            ReadOnlyTrashNotice(
+                text = stringResource(R.string.trash_note_clip),
+                modifier = Modifier.padding(bottom = 16.dp),
+            )
+        }
+        Text(
+            text = article.title,
+            style = FullfoldTheme.type.pageTitle.copy(
+                fontSize = 24.sp,
+                lineHeight = 32.sp,
+                letterSpacing = (-0.4).sp,
+            ),
+            color = colors.textPrimary,
         )
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = stringResource(
+                R.string.reader_byline,
+                article.author,
+                article.source,
+                formatDate(article.publishedAt),
+            ),
+            style = FullfoldTheme.type.smallBody,
+            color = colors.textSecondary,
+        )
+        Spacer(Modifier.height(12.dp))
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -320,47 +341,21 @@ private fun ArticleBody(
                 color = colors.textTertiary,
                 maxLines = 1,
             )
+            CacheStateChip(state = article.cacheState, showCached = true)
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(16.dp))
 
-        Text(
-            text = article.title,
-            style = FullfoldTheme.type.pageTitle,
-            color = colors.textPrimary,
-        )
-        Spacer(Modifier.height(10.dp))
-        Text(
-            text = stringResource(
-                R.string.reader_byline,
-                article.author,
-                article.source,
-                formatDate(article.publishedAt),
-            ),
-            style = FullfoldTheme.type.smallBody,
-            color = colors.textSecondary,
-        )
-        Spacer(Modifier.height(12.dp))
-
-        Row(
+        AssetImage(
+            assetPath = article.coverAsset,
+            contentDescription = stringResource(R.string.cd_clip_cover, article.title),
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            article.tags.forEach { tag ->
-                Text(
-                    text = tag,
-                    style = FullfoldTheme.type.caption,
-                    color = colors.textSecondary,
-                    modifier = Modifier
-                        .clip(radii.capsuleShape)
-                        .background(colors.surfaceSecondary)
-                        .padding(horizontal = 9.dp, vertical = 4.dp),
-                    maxLines = 1,
-                )
-            }
-        }
-        Spacer(Modifier.height(18.dp))
+                .aspectRatio(16f / 10f),
+            contentScale = ContentScale.Crop,
+            cornerRadius = radii.card,
+            maxDecodePx = 1080,
+        )
+        Spacer(Modifier.height(20.dp))
         FfHorizontalDivider()
         Spacer(Modifier.height(22.dp))
 
@@ -453,7 +448,7 @@ private fun ArticleBody(
             Spacer(Modifier.height(26.dp))
             AnnotationsSection(article.annotations)
         }
-        Spacer(Modifier.height(34.dp))
+        Spacer(Modifier.height(40.dp))
     }
 }
 

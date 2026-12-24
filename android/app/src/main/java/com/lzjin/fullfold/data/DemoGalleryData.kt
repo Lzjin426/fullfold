@@ -59,6 +59,8 @@ internal object DemoGalleryData {
             bytes = 58_370,
             addedAt = "2026-11-24",
             description = "钴蓝折面在日光下缓缓转动，像一张正在合拢的纸。",
+            status = ItemStatus.INBOX,
+            cache = CacheState.UNCACHED,
         ),
         image(
             id = "g_botanical",
@@ -72,6 +74,7 @@ internal object DemoGalleryData {
             bytes = 360_522,
             addedAt = "2026-11-23",
             description = "叶脉在湿度里舒展开来，记录一座玻璃温室的安静午后。",
+            status = ItemStatus.INBOX,
         ),
         image(
             id = "g_pink_cyan",
@@ -85,6 +88,8 @@ internal object DemoGalleryData {
             bytes = 50_990,
             addedAt = "2026-11-22",
             description = "两种温度在墙角相遇，把街道切成一半热烈、一半清凉。",
+            status = ItemStatus.INBOX,
+            cache = CacheState.UNCACHED,
         ),
         image(
             id = "g_dune_wanderer",
@@ -98,6 +103,7 @@ internal object DemoGalleryData {
             bytes = 32_528,
             addedAt = "2026-11-21",
             description = "一个人影沿着沙脊走远，留下很轻、很长的影子。",
+            status = ItemStatus.INBOX,
         ),
         image(
             id = "g_white_gallery",
@@ -111,6 +117,8 @@ internal object DemoGalleryData {
             bytes = 21_636,
             addedAt = "2026-11-20",
             description = "没有作品的展厅，只剩天光在墙面之间缓慢移动。",
+            status = ItemStatus.INBOX,
+            cache = CacheState.STALE,
         ),
         image(
             id = "g_green_glass",
@@ -124,6 +132,7 @@ internal object DemoGalleryData {
             bytes = 71_832,
             addedAt = "2026-11-19",
             description = "一整面绿玻璃把午后的光滤成薄荷色，落在空房间里。",
+            status = ItemStatus.INBOX,
         ),
         video(
             id = "g_cobalt_window",
@@ -177,6 +186,7 @@ internal object DemoGalleryData {
             bytes = 43_224,
             addedAt = "2026-11-15",
             description = "窗台上的釉面陶罐，盛着未上色的天空和一点反光。",
+            cache = CacheState.UNCACHED,
         ),
         image(
             id = "g_stripe_facade",
@@ -203,6 +213,7 @@ internal object DemoGalleryData {
             bytes = 31_238,
             addedAt = "2026-11-13",
             description = "天色从暖橙过渡到紫罗兰，山脊只剩下一条安静的剪影。",
+            cache = CacheState.UNCACHED,
         ),
         image(
             id = "g_neon_grid",
@@ -216,6 +227,7 @@ internal object DemoGalleryData {
             bytes = 12_365,
             addedAt = "2026-11-12",
             description = "用渐变色块练习网格构成，亮部与暗部各退让半步。",
+            cache = CacheState.STALE,
         ),
         image(
             id = "g_fog_firs",
@@ -242,6 +254,7 @@ internal object DemoGalleryData {
             bytes = 41_452,
             addedAt = "2026-11-10",
             description = "白墙和蓝顶层层退向海面，拱门替海风留出通道。",
+            cache = CacheState.STALE,
         ),
         image(
             id = "g_golden_arcade",
@@ -346,6 +359,7 @@ internal object DemoGalleryData {
             bytes = 76_530,
             addedAt = "2026-11-02",
             description = "纸门透进第一束光，榻榻米的纹理在清晨慢慢醒来。",
+            status = ItemStatus.ARCHIVED,
         ),
         image(
             id = "g_mono_blocks",
@@ -359,6 +373,7 @@ internal object DemoGalleryData {
             bytes = 4_878,
             addedAt = "2026-11-01",
             description = "几块单色体量互相叠放，只用阴影交代前后关系。",
+            status = ItemStatus.TRASHED,
         ),
         video(
             id = "g_blue_night_road",
@@ -373,6 +388,7 @@ internal object DemoGalleryData {
             bytes = 64_852,
             addedAt = "2026-10-31",
             description = "路灯沿着蓝色夜路依次亮起，车灯在尽头汇成细线。",
+            cache = CacheState.UNCACHED,
         ),
         image(
             id = "g_wood_spiral",
@@ -413,6 +429,51 @@ internal object DemoGalleryData {
             addedAt = "2026-10-28",
             description = "用大颗粒像素拼出一座灯塔，光束在深蓝夜空里一格一格扫过。",
         ),
+        image(
+            id = "g_archive_atrium",
+            file = "cover_architecture.jpg",
+            title = "中庭的午后长廊",
+            width = 1280,
+            height = 714,
+            folder = folderArchitecture,
+            tags = listOf("建筑", "光影", "展览"),
+            favorite = false,
+            bytes = 113_638,
+            addedAt = "2026-10-24",
+            description = "白墙与长廊围出一段安静的中庭，日光从高处慢慢移过栏杆。",
+            status = ItemStatus.ARCHIVED,
+            cache = CacheState.CACHED,
+        ),
+        image(
+            id = "g_archive_letterpress",
+            file = "cover_typography_grid.jpg",
+            title = "铅字与纸张工作台",
+            width = 1280,
+            height = 714,
+            folder = folderColor,
+            tags = listOf("色彩", "几何", "极简"),
+            favorite = false,
+            bytes = 171_560,
+            addedAt = "2026-10-22",
+            description = "色块与字母在版面上排成网格，记录一次关于留白的排版练习。",
+            status = ItemStatus.ARCHIVED,
+            cache = CacheState.STALE,
+        ),
+        image(
+            id = "g_trash_glass_draft",
+            file = "cover_ocean_glass.jpg",
+            title = "海雾玻璃速写（已删除）",
+            width = 1200,
+            height = 896,
+            folder = folderColor,
+            tags = listOf("色彩", "玻璃", "绿色"),
+            favorite = false,
+            bytes = 134_036,
+            addedAt = "2026-10-18",
+            description = "一张被移入回收站的色彩速写，用于演示只读回收站视图。",
+            status = ItemStatus.TRASHED,
+            cache = CacheState.UNCACHED,
+        ),
     )
 
     private val tagPriority = listOf(
@@ -420,7 +481,9 @@ internal object DemoGalleryData {
         "旅行", "夜", "日常", "抽象", "纹理", "静物", "植物", "视频",
     )
 
-    val allTags: List<String> = items
+    /** 仅统计「全部 / 收件箱」可见条目的标签，归档与回收站条目不进入筛选维度。 */
+    val activeTags: List<String> = items
+        .filter { it.status.inAll }
         .flatMap { it.tags }
         .distinct()
         .sortedWith(compareBy<String> { tagPriority.indexOf(it).let { index -> if (index < 0) Int.MAX_VALUE else index } }.thenBy { it })
@@ -439,6 +502,8 @@ internal object DemoGalleryData {
         bytes: Long,
         addedAt: String,
         description: String,
+        status: ItemStatus = ItemStatus.NORMAL,
+        cache: CacheState = CacheState.CACHED,
     ) = GalleryItem(
         id = id,
         title = title,
@@ -456,6 +521,8 @@ internal object DemoGalleryData {
         addedAt = addedAt,
         fileSizeBytes = bytes,
         description = description,
+        status = status,
+        cacheState = cache,
     )
 
     private fun video(
@@ -471,6 +538,8 @@ internal object DemoGalleryData {
         bytes: Long,
         addedAt: String,
         description: String,
+        status: ItemStatus = ItemStatus.NORMAL,
+        cache: CacheState = CacheState.CACHED,
     ) = GalleryItem(
         id = id,
         title = title,
@@ -488,5 +557,7 @@ internal object DemoGalleryData {
         addedAt = addedAt,
         fileSizeBytes = bytes,
         description = description,
+        status = status,
+        cacheState = cache,
     )
 }

@@ -20,6 +20,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -29,10 +30,16 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.lzjin.fullfold.data.ClipFilter
+import com.lzjin.fullfold.data.ClipSummary
+import com.lzjin.fullfold.data.GalleryFilter
+import com.lzjin.fullfold.data.GalleryItem
+import com.lzjin.fullfold.data.LibraryMeta
 import com.lzjin.fullfold.ui.BottomNavBar
 import com.lzjin.fullfold.ui.ClipsScreen
 import com.lzjin.fullfold.ui.GalleryScreen
 import com.lzjin.fullfold.ui.ImageViewerScreen
+import com.lzjin.fullfold.ui.ReaderPane
 import com.lzjin.fullfold.ui.ReaderScreen
 import com.lzjin.fullfold.ui.SearchScreen
 import com.lzjin.fullfold.ui.SettingsScreen
@@ -48,11 +55,12 @@ fun FullfoldApp(viewModel: MainViewModel = viewModel()) {
         val colors = FullfoldTheme.colors
         val selectedTab by viewModel.selectedTab.collectAsState()
         val overlay by viewModel.overlay.collectAsState()
-        val galleryFilter by viewModel.galleryFilter.collectAsState()
-        val galleryItems by viewModel.galleryItems.collectAsState()
-        val galleryStats by viewModel.galleryStats.collectAsState()
         val meta by viewModel.meta.collectAsState()
-        val clips by viewModel.clips.collectAsState()
+        val galleryFilter by viewModel.galleryFilter.collectAsState()
+        val galleryState by viewModel.gallery.collectAsState()
+        val clipsFilter by viewModel.clipsFilter.collectAsState()
+        val clipsState by viewModel.clips.collectAsState()
+        val selectedClipId by viewModel.selectedClipId.collectAsState()
         val searchState by viewModel.searchState.collectAsState()
         val cacheCleared by viewModel.cacheCleared.collectAsState()
 
@@ -70,7 +78,8 @@ fun FullfoldApp(viewModel: MainViewModel = viewModel()) {
             }
         }
 
-        BackHandler(enabled = overlay != null || selectedTab != AppTab.GALLERY) {
+        // 默认落地页为剪藏；从其他一级页返回剪藏，在剪藏根页交还系统。
+        BackHandler(enabled = overlay != null || selectedTab != AppTab.CLIPS) {
             viewModel.handleBack()
         }
 
@@ -101,8 +110,14 @@ fun FullfoldApp(viewModel: MainViewModel = viewModel()) {
                     Sidebar(
                         selectedTab = selectedTab,
                         onSelectTab = viewModel::selectTab,
-                        stats = galleryStats,
                         meta = meta,
+                        galleryFilter = galleryFilter,
+                        clipsFilter = clipsFilter,
+                        onGallerySelect = viewModel::selectGalleryFilter,
+                        onClipSelect = viewModel::selectClipFilter,
+                        searchState = searchState,
+                        onSearchScopeChange = viewModel::updateSearchScope,
+                        onSearchSuggestion = viewModel::searchFromSuggestion,
                     )
                     Box(
                         modifier = Modifier
@@ -118,14 +133,16 @@ fun FullfoldApp(viewModel: MainViewModel = viewModel()) {
                     ) {
                         TabContent(
                             stateHolder = stateHolder,
+                            wideLayout = true,
                             tab = selectedTab,
                             viewModel = viewModel,
                             darkTheme = darkTheme,
-                            galleryFilter = galleryFilter,
-                            galleryItems = galleryItems,
-                            galleryStats = galleryStats,
                             meta = meta,
-                            clips = clips,
+                            galleryFilter = galleryFilter,
+                            galleryState = galleryState,
+                            clipsFilter = clipsFilter,
+                            clipsState = clipsState,
+                            selectedClipId = selectedClipId,
                             searchState = searchState,
                             cacheCleared = cacheCleared,
                         )
@@ -151,14 +168,16 @@ fun FullfoldApp(viewModel: MainViewModel = viewModel()) {
                     ) {
                         TabContent(
                             stateHolder = stateHolder,
+                            wideLayout = false,
                             tab = selectedTab,
                             viewModel = viewModel,
                             darkTheme = darkTheme,
-                            galleryFilter = galleryFilter,
-                            galleryItems = galleryItems,
-                            galleryStats = galleryStats,
                             meta = meta,
-                            clips = clips,
+                            galleryFilter = galleryFilter,
+                            galleryState = galleryState,
+                            clipsFilter = clipsFilter,
+                            clipsState = clipsState,
+                            selectedClipId = selectedClipId,
                             searchState = searchState,
                             cacheCleared = cacheCleared,
                         )
@@ -171,40 +190,55 @@ fun FullfoldApp(viewModel: MainViewModel = viewModel()) {
 
 @Composable
 private fun TabContent(
-    stateHolder: androidx.compose.runtime.saveable.SaveableStateHolder,
+    stateHolder: SaveableStateHolder,
+    wideLayout: Boolean,
     tab: AppTab,
     viewModel: MainViewModel,
     darkTheme: Boolean,
-    galleryFilter: com.lzjin.fullfold.data.GalleryFilter,
-    galleryItems: List<com.lzjin.fullfold.data.GalleryItem>?,
-    galleryStats: com.lzjin.fullfold.data.GalleryStats?,
-    meta: com.lzjin.fullfold.data.LibraryMeta?,
-    clips: List<com.lzjin.fullfold.data.ClipSummary>?,
+    meta: LibraryMeta?,
+    galleryFilter: GalleryFilter,
+    galleryState: PagedListState<GalleryItem>,
+    clipsFilter: ClipFilter,
+    clipsState: PagedListState<ClipSummary>,
+    selectedClipId: String?,
     searchState: SearchUiState,
     cacheCleared: Boolean,
 ) {
     stateHolder.SaveableStateProvider(tab.name) {
         when (tab) {
-            AppTab.GALLERY -> GalleryScreen(
-                items = galleryItems,
-                stats = galleryStats,
+            AppTab.CLIPS -> ClipsScreen(
+                wideLayout = wideLayout,
+                state = clipsState,
                 meta = meta,
-                filter = galleryFilter,
-                onSelectAll = viewModel::selectAllGallery,
-                onToggleFavorites = viewModel::toggleFavoritesFilter,
-                onToggleFolder = viewModel::toggleGalleryFolder,
-                onToggleTag = viewModel::toggleGalleryTag,
-                onClearTags = viewModel::clearGalleryTags,
-                onClearFilter = viewModel::clearGalleryFilter,
-                onOpenItem = viewModel::openViewer,
+                filter = clipsFilter,
+                selectedClipId = selectedClipId,
+                onSelectFilter = viewModel::selectClipFilter,
+                onLoadMore = viewModel::loadMoreClips,
+                onOpenClip = viewModel::openReader,
+                onSelectClip = viewModel::selectClip,
+                onOpenSearch = { viewModel.selectTab(AppTab.SEARCH) },
+                reader = { clipId ->
+                    ReaderPane(
+                        clipId = clipId,
+                        viewModel = viewModel,
+                        onBack = null,
+                    )
+                },
             )
 
-            AppTab.CLIPS -> ClipsScreen(
-                clips = clips,
-                onOpenClip = viewModel::openReader,
+            AppTab.GALLERY -> GalleryScreen(
+                wideLayout = wideLayout,
+                state = galleryState,
+                meta = meta,
+                filter = galleryFilter,
+                onSelectFilter = viewModel::selectGalleryFilter,
+                onLoadMore = viewModel::loadMoreGallery,
+                onOpenItem = viewModel::openViewer,
+                onOpenSearch = { viewModel.selectTab(AppTab.SEARCH) },
             )
 
             AppTab.SEARCH -> SearchScreen(
+                wideLayout = wideLayout,
                 state = searchState,
                 onQueryChange = viewModel::updateSearchQuery,
                 onScopeChange = viewModel::updateSearchScope,

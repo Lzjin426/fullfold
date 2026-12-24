@@ -74,22 +74,28 @@ import com.composables.icons.lucide.Folder
 import com.composables.icons.lucide.Info
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Play
-import com.composables.icons.lucide.Star
+import com.composables.icons.lucide.Trash2
 import com.composables.icons.lucide.X
 import com.lzjin.fullfold.MainViewModel
 import com.lzjin.fullfold.OverlayRoute
 import com.lzjin.fullfold.R
+import com.lzjin.fullfold.data.CacheState
 import com.lzjin.fullfold.data.GalleryItem
+import com.lzjin.fullfold.data.ItemStatus
 import com.lzjin.fullfold.data.MediaType
 import com.lzjin.fullfold.ui.components.AssetImage
+import com.lzjin.fullfold.ui.components.CacheStateChip
 import com.lzjin.fullfold.ui.components.FfButton
 import com.lzjin.fullfold.ui.components.FfButtonStyle
 import com.lzjin.fullfold.ui.components.FfHorizontalDivider
 import com.lzjin.fullfold.ui.components.IconActionButton
+import com.lzjin.fullfold.ui.components.ReadOnlyTrashNotice
 import com.lzjin.fullfold.ui.components.ReadOnlyBadge
+import com.lzjin.fullfold.ui.components.cacheStateDetailLabel
 import com.lzjin.fullfold.ui.components.formatBytes
 import com.lzjin.fullfold.ui.components.formatDate
 import com.lzjin.fullfold.ui.components.formatDuration
+import com.lzjin.fullfold.ui.components.itemStatusLabel
 import com.lzjin.fullfold.ui.theme.FullfoldTheme
 import kotlinx.coroutines.launch
 
@@ -344,24 +350,27 @@ private fun ViewerContent(
                     }
                 }
                 Spacer(Modifier.weight(1f))
-                if (currentItem.isFavorite) {
+                if (currentItem.status == ItemStatus.TRASHED) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Icon(
-                            imageVector = Lucide.Star,
+                            imageVector = Lucide.Trash2,
                             contentDescription = null,
-                            tint = Color(0xFFFFB54C),
-                            modifier = Modifier.size(12.dp),
+                            tint = Color.White.copy(alpha = 0.86f),
+                            modifier = Modifier.size(11.dp),
                         )
                         Text(
-                            text = stringResource(R.string.field_favorite_yes),
+                            text = stringResource(R.string.status_trash),
                             style = FullfoldTheme.type.micro,
                             color = Color.White.copy(alpha = 0.86f),
                             maxLines = 1,
                         )
                     }
+                }
+                if (currentItem.cacheState != CacheState.CACHED) {
+                    CacheStateChip(state = currentItem.cacheState, onImage = true)
                 }
             }
             Spacer(Modifier.height(8.dp))
@@ -737,10 +746,12 @@ private fun InfoSheet(
             value = item.tags.joinToString(" · "),
         )
         InfoRow(
-            label = stringResource(R.string.field_favorite),
-            value = stringResource(
-                if (item.isFavorite) R.string.field_favorite_yes else R.string.field_favorite_no,
-            ),
+            label = stringResource(R.string.field_status),
+            value = itemStatusLabel(item.status),
+        )
+        InfoRow(
+            label = stringResource(R.string.field_cache_state),
+            value = cacheStateDetailLabel(item.cacheState),
         )
         InfoRow(
             label = stringResource(R.string.field_added_at),
@@ -751,6 +762,11 @@ private fun InfoSheet(
             value = formatBytes(item.fileSizeBytes),
             showDivider = false,
         )
+
+        if (item.status == ItemStatus.TRASHED) {
+            Spacer(Modifier.height(10.dp))
+            ReadOnlyTrashNotice(text = stringResource(R.string.trash_note_item))
+        }
 
         if (isVideo) {
             Spacer(Modifier.height(10.dp))
