@@ -31,28 +31,37 @@ object DemoImageLoader {
     }
 
     fun load(assets: AssetManager, path: String, maxSizePx: Int): ImageBitmap? {
+        // 空/空白路径（如远端条目无预览时的占位路径）不触碰 AssetManager，直接回落占位。
+        if (path.isBlank()) return null
         val key = cacheKey(path, maxSizePx)
         synchronized(lock) { cache.get(key)?.let { return it.asImageBitmap() } }
 
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        assets.open(path).use { stream -> BitmapFactory.decodeStream(stream, null, bounds) }
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            assets.open(path).use { stream -> BitmapFactory.decodeStream(stream, null, bounds) }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
 
-        var sampleSize = 1
-        val longestSide = maxOf(bounds.outWidth, bounds.outHeight)
-        while (longestSide / sampleSize > maxSizePx) {
-            sampleSize *= 2
-        }
+            var sampleSize = 1
+            val longestSide = maxOf(bounds.outWidth, bounds.outHeight)
+            while (longestSide / sampleSize > maxSizePx) {
+                sampleSize *= 2
+            }
 
-        val options = BitmapFactory.Options().apply {
-            inSampleSize = sampleSize
-            inPreferredConfig = Bitmap.Config.ARGB_8888
+            val options = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val bitmap = assets.open(path).use { stream ->
+                BitmapFactory.decodeStream(stream, null, options)
+            } ?: return null
+            synchronized(lock) { cache.put(key, bitmap) }
+            bitmap.asImageBitmap()
+        } catch (_: Exception) {
+            // 资源缺失（FileNotFoundException/IOException）或解码失败：返回 null 由界面保持占位，不崩溃。
+            null
+        } catch (_: OutOfMemoryError) {
+            null
         }
-        val bitmap = assets.open(path).use { stream ->
-            BitmapFactory.decodeStream(stream, null, options)
-        } ?: return null
-        synchronized(lock) { cache.put(key, bitmap) }
-        return bitmap.asImageBitmap()
     }
 
     fun clear() {

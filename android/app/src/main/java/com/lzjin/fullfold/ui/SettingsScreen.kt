@@ -64,6 +64,7 @@ import com.lzjin.fullfold.data.LibraryKind
 import com.lzjin.fullfold.data.LibraryMeta
 import com.lzjin.fullfold.data.SyncStatus
 import com.lzjin.fullfold.data.cache.CacheStats
+import com.lzjin.fullfold.data.remote.RemoteRepoState
 import com.lzjin.fullfold.ui.components.FfButton
 import com.lzjin.fullfold.ui.components.FfButtonStyle
 import com.lzjin.fullfold.ui.components.FfCard
@@ -83,6 +84,7 @@ fun SettingsScreen(
     cacheCleared: Boolean,
     cacheStats: CacheStats?,
     syncState: CloudSyncState,
+    remoteState: RemoteRepoState,
     demoEmptyPreview: DemoEmptyPreview,
     onClearCache: () -> Unit,
     onSetDemoEmptyPreview: (DemoEmptyPreview) -> Unit,
@@ -94,6 +96,10 @@ fun SettingsScreen(
     onUpdateCredentials: () -> Unit,
     onSetDemoStatus: (SyncStatus) -> Unit,
     onOpenFfiReadOnly: () -> Unit,
+    onRemoteConnect: (baseUrl: String, code: String, label: String?) -> Unit,
+    onRemoteDisconnect: () -> Unit,
+    onRemoteRefresh: () -> Unit,
+    onRemoteCancel: () -> Unit,
 ) {
     val colors = FullfoldTheme.colors
     BoxWithConstraints(
@@ -157,6 +163,15 @@ fun SettingsScreen(
                                     compact = compactTwoColumn,
                                     onSelect = onSetDemoEmptyPreview,
                                     onOpenFfiReadOnly = onOpenFfiReadOnly,
+                                )
+                                // 远程只读连接卡（M3）：独立于演示 CloudSync，放左列避免挤占右列首屏缓存卡。
+                                RemoteLibraryCard(
+                                    state = remoteState,
+                                    compact = compactTwoColumn,
+                                    onConnect = onRemoteConnect,
+                                    onDisconnect = onRemoteDisconnect,
+                                    onRefresh = onRemoteRefresh,
+                                    onCancel = onRemoteCancel,
                                 )
                             }
                             Column(
@@ -225,6 +240,14 @@ fun SettingsScreen(
                                 compact = false,
                                 onSelect = onSetDemoEmptyPreview,
                                 onOpenFfiReadOnly = onOpenFfiReadOnly,
+                            )
+                            RemoteLibraryCard(
+                                state = remoteState,
+                                compact = false,
+                                onConnect = onRemoteConnect,
+                                onDisconnect = onRemoteDisconnect,
+                                onRefresh = onRemoteRefresh,
+                                onCancel = onRemoteCancel,
                             )
                             AboutCard()
                             ReadOnlyCard(meta = meta)
@@ -882,7 +905,11 @@ private fun ReadOnlyCard(meta: LibraryMeta?, compact: Boolean = false) {
             )
             IdentityRow(
                 label = stringResource(R.string.settings_identity_kind),
-                value = stringResource(R.string.settings_identity_kind_demo),
+                value = if (identity?.kind == LibraryKind.REMOTE_WORKER) {
+                    stringResource(R.string.settings_identity_kind_remote)
+                } else {
+                    stringResource(R.string.settings_identity_kind_demo)
+                },
             )
             IdentityRow(
                 label = stringResource(R.string.settings_identity_access),
@@ -914,7 +941,7 @@ private fun ReadOnlyCard(meta: LibraryMeta?, compact: Boolean = false) {
 }
 
 @Composable
-private fun IdentityRow(
+internal fun IdentityRow(
     label: String,
     value: String,
     showDivider: Boolean = true,

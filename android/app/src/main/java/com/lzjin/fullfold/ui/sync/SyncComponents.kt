@@ -242,6 +242,33 @@ fun SyncFormField(
     showPassword: Boolean = false,
     onTogglePassword: (() -> Unit)? = null,
 ) {
+    SyncTextField(
+        label = stringResource(field.labelRes),
+        value = value,
+        onValueChange = onValueChange,
+        placeholder = stringResource(field.exampleRes),
+        modifier = modifier,
+        password = field.password,
+        showPassword = showPassword,
+        onTogglePassword = onTogglePassword,
+    )
+}
+
+/**
+ * 通用表单输入框（单一实现）：标签 + 占位文案 + 统一 token 样式；`password=true` 时使用
+ * 安全输入并按需显示眼睛按钮。供云存储表单与远程只读连接卡共用，避免另起私有输入样式。
+ */
+@Composable
+fun SyncTextField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    password: Boolean = false,
+    showPassword: Boolean = false,
+    onTogglePassword: (() -> Unit)? = null,
+) {
     val colors = FullfoldTheme.colors
     val shape = FullfoldTheme.radii.controlShape
     val textStyle = FullfoldTheme.type.bodyCompact.copy(
@@ -262,7 +289,7 @@ fun SyncFormField(
     }
     Column(modifier = modifier.fillMaxWidth()) {
         Text(
-            text = stringResource(field.labelRes),
+            text = label,
             style = FullfoldTheme.type.label,
             color = colors.textSecondary,
         )
@@ -273,7 +300,7 @@ fun SyncFormField(
                 .clip(shape)
                 .background(colors.surfaceSecondary)
                 .border(1.dp, colors.border, shape)
-                .padding(start = 13.dp, end = if (field.password) 4.dp else 13.dp),
+                .padding(start = 13.dp, end = if (password) 4.dp else 13.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
@@ -284,13 +311,13 @@ fun SyncFormField(
             ) {
                 if (value.isEmpty()) {
                     Text(
-                        text = stringResource(field.exampleRes),
+                        text = placeholder,
                         style = textStyle,
                         color = colors.textTertiary,
                         maxLines = 1,
                     )
                 }
-                if (field.password) {
+                if (password) {
                     BasicSecureTextField(
                         state = textState,
                         modifier = Modifier.fillMaxWidth(),
@@ -314,7 +341,7 @@ fun SyncFormField(
                     )
                 }
             }
-            if (field.password && onTogglePassword != null) {
+            if (password && onTogglePassword != null) {
                 Box(
                     modifier = Modifier
                         .size(36.dp)

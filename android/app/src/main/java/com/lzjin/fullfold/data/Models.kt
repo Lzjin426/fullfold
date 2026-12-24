@@ -32,8 +32,8 @@ enum class ItemStatus {
 /** 条目在本机的离线缓存状态，供真实同步接入后的离线可用性提示复用。 */
 enum class CacheState { CACHED, UNCACHED, STALE }
 
-/** 库类型；首版仅打包演示库，后续增加远端只读库。 */
-enum class LibraryKind { DEMO }
+/** 库类型：随包演示库，或经 Worker v1 / `qm_` 只读连接的远端库。 */
+enum class LibraryKind { DEMO, REMOTE_WORKER }
 
 /** 当前所连资料库的只读身份信息。 */
 data class LibraryIdentity(

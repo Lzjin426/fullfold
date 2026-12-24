@@ -45,7 +45,7 @@ object UniffiSessionFactory : FfiSessionFactory {
 /** 包装 [ReadSession]；所有阻塞调用由 [FfiReadOnlySource] 放在 IO 线程执行。 */
 class UniffiSessionFacade(config: RemoteReadConfig) : FfiSessionFacade {
     private val session: ReadSession = try {
-        ReadSession(ReadConfig(config.baseUrl, config.prefix, config.timeoutMs.toUInt()))
+        ReadSession(ReadConfig(config.baseUrl, config.prefix, config.timeoutMs.toUInt(), null, "path"))
     } catch (e: FfiException) {
         throw RemoteReadException(mapFfiException(e))
     }
