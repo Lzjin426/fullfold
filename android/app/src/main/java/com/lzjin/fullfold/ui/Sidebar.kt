@@ -50,6 +50,8 @@ import com.lzjin.fullfold.data.LibraryKind
 import com.lzjin.fullfold.data.LibraryMeta
 import com.lzjin.fullfold.data.ScopeFacets
 import com.lzjin.fullfold.data.SearchScope
+import com.lzjin.fullfold.data.remote.RemoteRepoState
+import com.lzjin.fullfold.data.remote.RemoteRepoStatus
 import com.lzjin.fullfold.ui.components.ReadOnlyBadge
 import com.lzjin.fullfold.ui.theme.FullfoldTheme
 
@@ -69,6 +71,7 @@ internal fun Sidebar(
     searchState: SearchUiState,
     onSearchScopeChange: (SearchScope) -> Unit,
     onSearchSuggestion: (String) -> Unit,
+    remoteState: RemoteRepoState? = null,
 ) {
     val colors = FullfoldTheme.colors
     val isLibraryTab = selectedTab == AppTab.CLIPS || selectedTab == AppTab.GALLERY
@@ -143,7 +146,7 @@ internal fun Sidebar(
                     )
                 }
             }
-            SidebarFooter(meta = meta)
+            SidebarFooter(meta = meta, remoteState = remoteState)
         }
     }
 }
@@ -432,9 +435,11 @@ private fun RailSectionLabel(text: String) {
 }
 
 @Composable
-private fun SidebarFooter(meta: LibraryMeta?) {
+private fun SidebarFooter(meta: LibraryMeta?, remoteState: RemoteRepoState?) {
     val colors = FullfoldTheme.colors
     val identity = meta?.identity
+    val remoteConnected = remoteState?.connected == true
+    val remoteOffline = remoteConnected && remoteState?.status == RemoteRepoStatus.OFFLINE_CACHE
     Column(modifier = Modifier.fillMaxWidth()) {
         Box(
             modifier = Modifier
@@ -465,10 +470,14 @@ private fun SidebarFooter(meta: LibraryMeta?) {
                 )
                 Spacer(Modifier.height(1.dp))
                 Text(
-                    text = stringResource(
-                        R.string.sidebar_library_kind,
-                        (identity?.kind ?: LibraryKind.DEMO).name,
-                    ),
+                    text = if (remoteConnected) {
+                        stringResource(R.string.sidebar_library_kind_remote)
+                    } else {
+                        stringResource(
+                            R.string.sidebar_library_kind,
+                            (identity?.kind ?: LibraryKind.DEMO).name,
+                        )
+                    },
                     style = FullfoldTheme.type.caption,
                     color = colors.textSecondary,
                     maxLines = 1,
@@ -485,7 +494,7 @@ private fun SidebarFooter(meta: LibraryMeta?) {
                 modifier = Modifier
                     .size(7.dp)
                     .clip(CircleShape)
-                    .background(colors.textTertiary),
+                    .background(if (remoteConnected) colors.accent else colors.textTertiary),
             )
             Spacer(Modifier.width(9.dp))
             Column(modifier = Modifier.weight(1f)) {
@@ -496,7 +505,11 @@ private fun SidebarFooter(meta: LibraryMeta?) {
                 )
                 Spacer(Modifier.height(1.dp))
                 Text(
-                    text = stringResource(R.string.sidebar_sync_unlinked),
+                    text = when {
+                        !remoteConnected -> stringResource(R.string.sidebar_sync_unlinked)
+                        remoteOffline -> stringResource(R.string.sidebar_sync_remote_offline)
+                        else -> stringResource(R.string.sidebar_sync_remote_connected)
+                    },
                     style = FullfoldTheme.type.label,
                     color = colors.textPrimary,
                     maxLines = 1,

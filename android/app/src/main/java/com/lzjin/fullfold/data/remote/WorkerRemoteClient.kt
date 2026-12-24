@@ -208,6 +208,63 @@ class WorkerRemoteClient(
         }
     }
 
+    /**
+     * 按需读取条目正文与 `files/` 清单：经当前活动会话调用 `fetchItemContent(itemId)`。
+     * 参数非法/未开会话/底层失败均抛 [RemoteReadException]（错误文案已脱敏，不含 token）。
+     */
+    suspend fun fetchItemContent(itemId: String): RemoteMobileItemContent {
+        if (!RemoteAssetUri.isSafeItemId(itemId)) {
+            throw RemoteReadException(RemoteReadError.InvalidConfig("invalid itemId"))
+        }
+        val session = activeSession
+            ?: throw RemoteReadException(RemoteReadError.InvalidConfig("session not opened"))
+        return withContext(ioDispatcher) {
+            try {
+                val content = session.fetchItemContent(itemId)
+                if (content.itemId != itemId) {
+                    throw RemoteReadException(RemoteReadError.Protocol("item content id mismatch"))
+                }
+                content
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                throw toRemoteReadException(e)
+            }
+        }
+    }
+
+    /**
+     * 按需读取条目 `files/` 下文件：经当前活动会话调用 `fetchItemFile(itemId, relativePath, destDir)`，
+     * 返回已校验落盘的元数据（路径在 `destDir/<itemId>/<relativePath>`，由调用方读取后清理）。
+     */
+    suspend fun fetchItemFile(
+        itemId: String,
+        relativePath: String,
+        destDir: File,
+    ): RemoteMediaFile {
+        if (!RemoteAssetUri.isSafeItemId(itemId)) {
+            throw RemoteReadException(RemoteReadError.InvalidConfig("invalid itemId"))
+        }
+        if (!RemoteAssetUri.isSafeItemRelativePath(relativePath)) {
+            throw RemoteReadException(RemoteReadError.InvalidConfig("invalid relativePath"))
+        }
+        val session = activeSession
+            ?: throw RemoteReadException(RemoteReadError.InvalidConfig("session not opened"))
+        return withContext(ioDispatcher) {
+            try {
+                val fetched = session.fetchItemFile(itemId, relativePath, destDir.absolutePath)
+                if (fetched.itemId != itemId) {
+                    throw RemoteReadException(RemoteReadError.Protocol("item file id mismatch"))
+                }
+                fetched
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                throw toRemoteReadException(e)
+            }
+        }
+    }
+
     /** 协作式取消当前在途请求；无会话时安全空操作。 */
     fun cancel() {
         val current = activeSession ?: return

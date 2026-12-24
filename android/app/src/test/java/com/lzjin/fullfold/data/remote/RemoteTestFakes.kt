@@ -93,6 +93,50 @@ internal object RemoteTestFixtures {
 
     fun buildCatalog(count: Int = 120): List<RemoteMobileCatalogItem> = (1..count).map { buildItem(it) }
 
+    fun contentMd(itemId: String, title: String): String = buildString {
+        appendLine("# $title")
+        appendLine()
+        appendLine("这是 $itemId 的正文第一段：中文与 English 混排。")
+        appendLine()
+        appendLine("![配图](files/inline/hero.png)")
+        appendLine()
+        appendLine("## 第一节 · 小节")
+        appendLine()
+        appendLine("第二段（$itemId）：保留原文与条目编号。")
+    }
+
+    fun itemContent(
+        itemId: String,
+        title: String,
+        contentMd: String = contentMd(itemId, title),
+        files: List<RemoteMobileItemFile> = listOf(
+            RemoteMobileItemFile(
+                path = "files/content.md",
+                sha256 = LocalCacheStore.sha256Hex(contentMd.toByteArray(Charsets.UTF_8)).lowercase(),
+                bytes = contentMd.toByteArray(Charsets.UTF_8).size.toLong(),
+            ),
+            RemoteMobileItemFile(
+                path = "files/inline/hero.png",
+                sha256 = LocalCacheStore.sha256Hex(heroBytes(itemId)).lowercase(),
+                bytes = heroBytes(itemId).size.toLong(),
+            ),
+        ),
+    ): RemoteMobileItemContent {
+        val bytes = contentMd.toByteArray(Charsets.UTF_8)
+        return RemoteMobileItemContent(
+            itemId = itemId,
+            title = title,
+            kind = "article",
+            contentMd = contentMd,
+            contentSha256 = LocalCacheStore.sha256Hex(bytes).lowercase(),
+            contentBytes = bytes.size.toLong(),
+            files = files,
+        )
+    }
+
+    fun heroBytes(itemId: String): ByteArray =
+        ByteArray(64) { idx -> ((itemId.hashCode() shr (idx % 4)) + idx).toByte() }
+
     fun fallbackItem(id: String, kind: String, title: String, bytes: Long = 321L): RemoteMobileCatalogItem =
         RemoteMobileCatalogItem(
             id = id,
@@ -133,15 +177,25 @@ internal class FakeWorkerSession(
     @Volatile var verifiedProvider: () -> Boolean = { true },
     @Volatile var failCatalog: (Int) -> Throwable? = { null },
     @Volatile var failPreview: (String) -> Throwable? = { null },
+    @Volatile var contentProvider: (String) -> RemoteMobileItemContent? = { null },
+    @Volatile var failContent: (String) -> Throwable? = { null },
+    @Volatile var itemFileProvider: (String, String) -> ByteArray? = { _, _ -> null },
+    @Volatile var failItemFile: (String, String) -> Throwable? = { _, _ -> null },
 ) : WorkerSessionFacade {
     var catalogCalls = 0
     val requestedOffsets = mutableListOf<Int>()
     var previewCalls = 0
+    var contentCalls = 0
+    var itemFileCalls = 0
     var cancelCalls = 0
     var closeCalls = 0
     var lastPreviewDestDir: String? = null
     var lastPreviewSha: String? = null
     var lastExpectedBytes: Long? = null
+    var lastContentItemId: String? = null
+    var lastItemFileItemId: String? = null
+    var lastItemFileRelativePath: String? = null
+    var lastItemFileDestDir: String? = null
 
     override fun fetchMobileCatalog(offset: Int, pageSize: Int): RemoteMobileCatalogPage {
         catalogCalls++
@@ -184,6 +238,37 @@ internal class FakeWorkerSession(
             mime = "image/png",
             verified = verifiedProvider(),
             requests = previewCalls,
+            elapsedMs = 1L,
+        )
+    }
+
+    override fun fetchItemContent(itemId: String): RemoteMobileItemContent {
+        contentCalls++
+        lastContentItemId = itemId
+        failContent(itemId)?.let { throw it }
+        return contentProvider(itemId)
+            ?: throw RemoteReadException(RemoteReadError.NotFound("item content unavailable"))
+    }
+
+    override fun fetchItemFile(itemId: String, relativePath: String, destDir: String): RemoteMediaFile {
+        itemFileCalls++
+        lastItemFileItemId = itemId
+        lastItemFileRelativePath = relativePath
+        lastItemFileDestDir = destDir
+        failItemFile(itemId, relativePath)?.let { throw it }
+        val bytes = itemFileProvider(itemId, relativePath)
+            ?: throw RemoteReadException(RemoteReadError.NotFound("item file unavailable"))
+        val file = File(File(destDir, itemId), relativePath)
+        file.parentFile?.mkdirs()
+        file.writeBytes(bytes)
+        return RemoteMediaFile(
+            itemId = itemId,
+            path = file.absolutePath,
+            sha256 = LocalCacheStore.sha256Hex(bytes).lowercase(),
+            bytes = bytes.size.toLong(),
+            mime = "image/png",
+            verified = verifiedProvider(),
+            requests = itemFileCalls,
             elapsedMs = 1L,
         )
     }

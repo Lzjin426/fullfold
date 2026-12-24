@@ -39,6 +39,8 @@ uniffi::setup_scaffolding!();
 const MAX_SPIKE_OBJECT_BYTES: u64 = 64 * 1024 * 1024;
 /// `item.json` 读取上限。
 const MAX_ITEM_JSON_BYTES: u64 = 4 * 1024 * 1024;
+/// 条目正文 `files/content.md` 读取上限。
+const MAX_CONTENT_MD_BYTES: u64 = 8 * 1024 * 1024;
 /// `head` 读取上限。
 const MAX_HEAD_BYTES: u64 = 4 * 1024 * 1024;
 /// `/v1/library`、`/v1/head` 等小型 JSON 响应上限。
@@ -250,6 +252,28 @@ pub struct MobileCatalogPage {
     pub requests: u32,
     /// 本次调用耗时（毫秒）。
     pub elapsed_ms: u64,
+}
+
+/// 条目目录内 `files/` 下的一个文件（来自已校验 tree）。
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct MobileItemFile {
+    /// 相对条目目录的路径，如 `files/content.md`、`files/inline/a.png`。
+    pub path: String,
+    pub sha256: String,
+    pub bytes: u64,
+}
+
+/// 单条目正文与文件清单（来自已校验的 tree/item.json/content.md）。
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct MobileItemContent {
+    pub item_id: String,
+    pub title: String,
+    pub kind: String,
+    pub content_md: String,
+    pub content_sha256: String,
+    pub content_bytes: u64,
+    /// 该条目目录下 tree 中全部 `files/` 条目（不含 `item.json`，可含 `files/content.md`）。
+    pub files: Vec<MobileItemFile>,
 }
 
 /// 已校验并落盘的媒体/预览文件描述。
@@ -520,18 +544,7 @@ impl ReadSession {
         self.ensure_bound(&mut state)?;
         let snapshot = state.bound.as_ref().expect("ensure_bound 已填充快照");
 
-        let item_entry = snapshot
-            .tree
-            .entries
-            .iter()
-            .find(|entry| {
-                item_dir_of(&entry.path)
-                    .and_then(|dir| dir.rsplit('/').next())
-                    .is_some_and(|id| id == item_id)
-            })
-            .ok_or_else(|| FfiError::NotFound {
-                detail: format!("树中不存在条目 {item_id} 的 item.json"),
-            })?;
+        let item_entry = find_item_entry(&snapshot.tree, &item_id)?;
         let item_bytes = self.download_entry(&snapshot.tree, item_entry, MAX_ITEM_JSON_BYTES)?;
         let item = parse_item_summary(item_entry, &item_bytes)?;
         let (expected_sha, expected_bytes, ext) = item_media_contract(item_entry, &item_bytes)?;
@@ -594,6 +607,156 @@ impl ReadSession {
             sha256: expected_sha,
             bytes: expected_bytes,
             mime: mime_for_ext(&ext).to_string(),
+            verified: true,
+            requests: self.requests.load(Ordering::Relaxed),
+            elapsed_ms: elapsed_ms(started),
+        })
+    }
+
+    /// 按需读取条目正文与文件清单：
+    /// 复用当前会话已绑定（或按需绑定）的 `head → commit → tree`，按目录名定位
+    /// `<itemDir>/item.json`（校验哈希/字节且 `id == item_id`）与
+    /// `<itemDir>/files/content.md`（≤8 MiB，校验哈希/字节与 UTF-8），
+    /// 返回标题、kind、Markdown 正文与该目录 `files/` 下的全部 tree 条目。
+    /// 正文只经 FFI 返回内存字符串，不写盘。
+    pub fn fetch_item_content(&self, item_id: String) -> Result<MobileItemContent, FfiError> {
+        validate_item_id(&item_id)?;
+        let mut state = self.lock_state();
+        self.ensure_bound(&mut state)?;
+        let snapshot = state.bound.as_ref().expect("ensure_bound 已填充快照");
+
+        let item_entry = find_item_entry(&snapshot.tree, &item_id)?;
+        let item_dir = item_dir_of(&item_entry.path).ok_or_else(|| FfiError::Protocol {
+            detail: format!("非条目 item.json 路径：{}", item_entry.path),
+        })?;
+        let item_bytes = self.download_entry(&snapshot.tree, item_entry, MAX_ITEM_JSON_BYTES)?;
+        let (title, kind) = parse_item_content_meta(item_entry, &item_bytes, &item_id)?;
+
+        let content_path = format!("{item_dir}/files/content.md");
+        let content_entry = snapshot
+            .tree
+            .entries
+            .iter()
+            .find(|entry| entry.path == content_path)
+            .ok_or_else(|| FfiError::NotFound {
+                detail: format!("树中不存在条目 {item_id} 的正文 {content_path}"),
+            })?;
+        let content_raw =
+            self.download_entry(&snapshot.tree, content_entry, MAX_CONTENT_MD_BYTES)?;
+        let content_md = String::from_utf8(content_raw).map_err(|_| FfiError::Protocol {
+            detail: format!("正文 {content_path} 不是合法 UTF-8"),
+        })?;
+
+        let files_prefix = format!("{item_dir}/files/");
+        let files = snapshot
+            .tree
+            .entries
+            .iter()
+            .filter_map(|entry| {
+                let relative = entry.path.strip_prefix(&files_prefix)?;
+                if relative.is_empty() {
+                    return None;
+                }
+                Some(MobileItemFile {
+                    path: format!("files/{relative}"),
+                    sha256: entry.sha.clone(),
+                    bytes: entry.size,
+                })
+            })
+            .collect();
+
+        Ok(MobileItemContent {
+            item_id,
+            title,
+            kind,
+            content_md,
+            content_sha256: content_entry.sha.clone(),
+            content_bytes: content_entry.size,
+            files,
+        })
+    }
+
+    /// 按条目相对路径读取并校验单个 `files/` 文件，原子落盘到
+    /// `dest_dir/<item_id>/<relative_path>`（先同目录临时文件再改名）。
+    /// `relative_path` 必须以 `files/` 开头且不含 `..`/绝对路径/反斜杠；
+    /// 未在已校验 tree 中精确匹配返回 [`FfiError::NotFound`]；
+    /// 校验失败或取消时不留下临时文件或目标文件。
+    pub fn fetch_item_file(
+        &self,
+        item_id: String,
+        relative_path: String,
+        dest_dir: String,
+    ) -> Result<MediaFile, FfiError> {
+        let started = Instant::now();
+        validate_item_id(&item_id)?;
+        validate_item_relative_path(&relative_path)?;
+        if dest_dir.trim().is_empty() {
+            return Err(FfiError::InvalidConfig {
+                detail: "dest_dir 不能为空".to_string(),
+            });
+        }
+        let mut state = self.lock_state();
+        self.ensure_bound(&mut state)?;
+        let snapshot = state.bound.as_ref().expect("ensure_bound 已填充快照");
+
+        let item_entry = find_item_entry(&snapshot.tree, &item_id)?;
+        let item_dir = item_dir_of(&item_entry.path).ok_or_else(|| FfiError::Protocol {
+            detail: format!("非条目 item.json 路径：{}", item_entry.path),
+        })?;
+        let tree_path = format!("{item_dir}/{relative_path}");
+        let file_entry = snapshot
+            .tree
+            .entries
+            .iter()
+            .find(|entry| entry.path == tree_path)
+            .ok_or_else(|| FfiError::NotFound {
+                detail: format!("树中不存在条目 {item_id} 的文件 {relative_path}"),
+            })?;
+        let bytes = self.download_entry(&snapshot.tree, file_entry, MAX_SPIKE_OBJECT_BYTES)?;
+        if bytes.len() as u64 != file_entry.size {
+            return Err(FfiError::Protocol {
+                detail: format!(
+                    "条目文件 {relative_path} 字节数 {} 与树条目 {} 不一致",
+                    bytes.len(),
+                    file_entry.size
+                ),
+            });
+        }
+        verify_object(&bytes, &file_entry.sha)?;
+        self.check_cancel()?;
+
+        let item_dir_path = std::path::Path::new(&dest_dir).join(&item_id);
+        let mut final_path = item_dir_path.clone();
+        for segment in relative_path.split('/') {
+            final_path.push(segment);
+        }
+        let parent = final_path.parent().unwrap_or(&item_dir_path);
+        fs::create_dir_all(parent).map_err(|error| FfiError::Io {
+            detail: format!("创建目录失败：{error}"),
+        })?;
+        let file_name = final_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("file");
+        let temp_path = parent.join(format!(".{file_name}.{}.part", std::process::id()));
+        self.check_cancel()?;
+        fs::write(&temp_path, &bytes).map_err(|error| FfiError::Io {
+            detail: format!("写入临时文件失败：{error}"),
+        })?;
+        if let Err(error) = self.check_cancel() {
+            let _ = fs::remove_file(&temp_path);
+            return Err(error);
+        }
+        if let Err(error) = install_temp(&temp_path, &final_path) {
+            let _ = fs::remove_file(&temp_path);
+            return Err(error);
+        }
+        Ok(MediaFile {
+            item_id,
+            path: final_path.to_string_lossy().into_owned(),
+            sha256: file_entry.sha.clone(),
+            bytes: file_entry.size,
+            mime: mime_for_item_file(file_name, &bytes).to_string(),
             verified: true,
             requests: self.requests.load(Ordering::Relaxed),
             elapsed_ms: elapsed_ms(started),
@@ -1496,6 +1659,50 @@ fn validate_item_id(item_id: &str) -> Result<(), FfiError> {
     }
 }
 
+/// 由已校验 tree 定位目录名等于 `item_id` 的 `item.json` 条目。
+fn find_item_entry<'a>(tree: &'a Tree, item_id: &str) -> Result<&'a TreeEntry, FfiError> {
+    tree.entries
+        .iter()
+        .find(|entry| {
+            item_dir_of(&entry.path)
+                .and_then(|dir| dir.rsplit('/').next())
+                .is_some_and(|id| id == item_id)
+        })
+        .ok_or_else(|| FfiError::NotFound {
+            detail: format!("树中不存在条目 {item_id} 的 item.json"),
+        })
+}
+
+/// 校验 `fetch_item_file` 的相对路径：必须以 `files/` 开头，无 `..`/`.`/空段/
+/// 绝对路径/反斜杠/冒号/控制字符，防止越出目标目录。
+fn validate_item_relative_path(relative_path: &str) -> Result<(), FfiError> {
+    let reject = |reason: &str| {
+        Err(FfiError::InvalidConfig {
+            detail: format!("relative_path 非法（{reason}）：{relative_path}"),
+        })
+    };
+    if relative_path.is_empty() || relative_path.len() > 1024 {
+        return reject("长度越界");
+    }
+    if !relative_path.starts_with("files/") {
+        return reject("必须以 files/ 开头");
+    }
+    if relative_path.ends_with('/')
+        || relative_path.contains('\\')
+        || relative_path.contains('\0')
+        || relative_path.contains(':')
+        || relative_path.chars().any(char::is_control)
+    {
+        return reject("包含非法字符");
+    }
+    for segment in relative_path.split('/') {
+        if segment.is_empty() || segment == "." || segment == ".." {
+            return reject("路径段非法");
+        }
+    }
+    Ok(())
+}
+
 /// 由 `YYYY/YYYY-MM/<id>/item.json` 返回条目目录；其它路径返回 `None`。
 fn item_dir_of(path: &str) -> Option<&str> {
     let dir = path.strip_suffix("/item.json")?;
@@ -1558,6 +1765,47 @@ fn parse_item_summary(entry: &TreeEntry, bytes: &[u8]) -> Result<ItemSummary, Ff
 }
 
 #[derive(Deserialize)]
+struct RawItemContentMeta {
+    id: String,
+    title: String,
+    kind: String,
+}
+
+fn parse_item_content_meta(
+    entry: &TreeEntry,
+    bytes: &[u8],
+    item_id: &str,
+) -> Result<(String, String), FfiError> {
+    let dir = item_dir_of(&entry.path).ok_or_else(|| FfiError::Protocol {
+        detail: format!("非条目 item.json 路径：{}", entry.path),
+    })?;
+    let dir_id = dir.rsplit('/').next().unwrap_or_default();
+    let raw: RawItemContentMeta =
+        serde_json::from_slice(bytes).map_err(|error| FfiError::Protocol {
+            detail: format!("item.json 解析失败（{}）：{error}", entry.path),
+        })?;
+    if raw.id != dir_id || raw.id != item_id {
+        return Err(FfiError::Protocol {
+            detail: format!(
+                "item.json id {} 与请求 {} / 目录 {} 不一致",
+                raw.id, item_id, dir_id
+            ),
+        });
+    }
+    if raw.title.trim().is_empty() {
+        return Err(FfiError::Protocol {
+            detail: format!("item.json 缺少标题：{}", entry.path),
+        });
+    }
+    if raw.kind.trim().is_empty() {
+        return Err(FfiError::Protocol {
+            detail: format!("item.json 缺少 kind：{}", entry.path),
+        });
+    }
+    Ok((raw.title, raw.kind))
+}
+
+#[derive(Deserialize)]
 struct RawItemMedia {
     #[serde(default)]
     sha256: Option<String>,
@@ -1608,6 +1856,28 @@ fn mime_for_ext(ext: &str) -> &'static str {
         "avif" => "image/avif",
         "bmp" => "image/bmp",
         _ => "application/octet-stream",
+    }
+}
+
+/// 条目文件（非原始媒体）的 MIME：优先按扩展名，未知扩展名回退魔数嗅探。
+fn mime_for_item_file(file_name: &str, bytes: &[u8]) -> &'static str {
+    let ext = file_name
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "avif" => "image/avif",
+        "bmp" => "image/bmp",
+        "svg" => "image/svg+xml",
+        "md" => "text/markdown",
+        "html" | "htm" => "text/html",
+        "json" => "application/json",
+        "txt" => "text/plain",
+        _ => sniff_mime(bytes),
     }
 }
 

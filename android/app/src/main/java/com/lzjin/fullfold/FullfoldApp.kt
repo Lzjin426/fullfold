@@ -207,6 +207,7 @@ fun FullfoldApp(viewModel: MainViewModel = viewModel()) {
                         searchState = searchState,
                         onSearchScopeChange = viewModel::updateSearchScope,
                         onSearchSuggestion = viewModel::searchFromSuggestion,
+                        remoteState = remoteState,
                     )
                     Box(
                         modifier = Modifier
