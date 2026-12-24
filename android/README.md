@@ -8,6 +8,7 @@ Fullfold 的 Android 只读首版：Kotlin + Jetpack Compose，一个模块同�
 |---|---|
 | [`docs/TECH_PLAN.md`](docs/TECH_PLAN.md) | 技术方案：目标与只读范围、架构选型、里程碑与当前状态、UniFFI 最小门面结论、同步触发与缓存分层、M3 阻断、离线/切库契约、v3 验收基准与导航顺序、直装更新、风险 |
 | [`docs/PAUSE-HANDOFF.md`](docs/PAUSE-HANDOFF.md) | 2026-12-24 暂停交接记录（历史现场，最新状态以 `TECH_PLAN.md` 为准） |
+| [`docs/M2_SIZE_BASELINE.md`](docs/M2_SIZE_BASELINE.md) | M2 主 app release 构建体积/依赖拆解与双机冷启动基线（R8 release 5.58 MB vs debug 43.93 MB、冒烟结论、正式签名待办） |
 | 旁路分支 `feat/android-ffi-spike` 的 `android/docs/FFI_SPIKE.md` | Rust UniFFI 只读最小链路实测（x86_64 已通；arm64 待补） |
 
 ## 只读范围
@@ -40,13 +41,14 @@ Fullfold 的 Android 只读首版：Kotlin + Jetpack Compose，一个模块同�
 cd android
 JAVA_HOME="C:/Users/Full stop/AppData/Local/Programs/AndroidStudio/jbr" \
 ANDROID_HOME="C:/Users/Full stop/AppData/Local/Android/Sdk" \
-./gradlew.bat testDebugUnitTest assembleDebug --no-daemon
+./gradlew.bat testDebugUnitTest assembleDebug assembleRelease --no-daemon
 ```
 
 - 快速迭代：`./gradlew.bat compileDebugKotlin --no-daemon`。
-- 产物：`android/app/build/outputs/apk/debug/app-debug.apk`。
+- 产物：`android/app/build/outputs/apk/debug/app-debug.apk`、`android/app/build/outputs/apk/release/app-release.apk`。
 - 单测报告：`android/app/build/reports/tests/testDebugUnitTest/index.html`。
 - 2026-12-24 批内实测：`assembleDebug + testDebugUnitTest` 成功，8/8 单测通过、0 编译警告；debug APK 43,277,985 字节，sha256 `06e9db849cc9c3d3d18fbe36dbe2316d64ae61c44a404287a58adef122c51a81`（体积随代码变化，以当次构建为准）。
+- **release 构建**：已启用 R8（`isMinifyEnabled`/`isShrinkResources`，规则见 `app/proguard-rules.pro`）。**正式签名尚未配置**，release 暂复用 debug 签名仅用于模拟器基线测量，不得对外分发。2026-12-24 M2 基线：release APK 5,577,944 字节（debug 43,933,789 字节的 12.7%），sha256 `3bb141abe5f2e7b9b8da31c449066d25335e78268094bf176e57b0aa700e03b4`；双机冷启动 712 ms（手机）/ 875.5 ms（平板），冒烟无 FATAL/ANR。拆解与结论见 [`docs/M2_SIZE_BASELINE.md`](docs/M2_SIZE_BASELINE.md)。
 
 ## 模拟器（双 AVD）
 

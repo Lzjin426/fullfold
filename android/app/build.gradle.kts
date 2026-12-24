@@ -19,7 +19,11 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // TODO(M2 size baseline): 正式签名尚未配置，暂复用 debug 签名以便模拟器安装实测；
+            // 仅用于体积/冷启动基线测量，正式签名另配（与 FFI spike 一致），不得用于对外分发。
+            signingConfig = signingConfigs.getByName("debug")
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
