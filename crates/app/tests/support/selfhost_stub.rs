@@ -29,6 +29,8 @@ pub struct StubConfig {
     pub max_active_codes: usize,
     pub pair_unavailable: bool,
     pub setup_disabled: bool,
+    /// 为 true 时 `/v1/setup` 接受任意非空部署令牌（一键部署测试的随机 SETUP_TOKEN 用）。
+    pub accept_any_setup_token: bool,
     pub quota_limit_bytes: Option<u64>,
     pub service: String,
     pub protocol: String,
@@ -45,6 +47,7 @@ impl Default for StubConfig {
             max_active_codes: 8,
             pair_unavailable: false,
             setup_disabled: false,
+            accept_any_setup_token: false,
             quota_limit_bytes: None,
             service: "fullfold-cloud-sync".to_string(),
             protocol: SELFHOST_PROTOCOL.to_string(),
@@ -72,6 +75,7 @@ struct StubState {
     objects: BTreeMap<String, Vec<u8>>,
     codes: BTreeMap<String, CodeState>,
     code_counter: u64,
+    setup_tokens: Vec<String>,
     overrides: VecDeque<Override>,
 }
 
@@ -97,6 +101,7 @@ impl Stub {
             objects: BTreeMap::new(),
             codes: BTreeMap::new(),
             code_counter: 0,
+            setup_tokens: Vec::new(),
             overrides: VecDeque::new(),
         }));
         let stop = Arc::new(AtomicBool::new(false));
@@ -153,6 +158,21 @@ impl Stub {
 
     pub fn set_setup_disabled(&self, value: bool) {
         self.state.lock().unwrap().config.setup_disabled = value;
+    }
+
+    /// 接受任意非空部署令牌（一键部署测试用；默认关闭以保留旧严格校验）。
+    pub fn set_accept_any_setup_token(&self, value: bool) {
+        self.state.lock().unwrap().config.accept_any_setup_token = value;
+    }
+
+    /// 收到的 `/v1/setup` 部署令牌（仅测试内存核对，不落盘/不打印）。
+    pub fn setup_tokens(&self) -> Vec<String> {
+        self.state.lock().unwrap().setup_tokens.clone()
+    }
+
+    /// `/v1/setup` 调用次数。
+    pub fn setup_count(&self) -> usize {
+        self.state.lock().unwrap().setup_tokens.len()
     }
 
     pub fn set_protocol(&self, protocol: &str) {
@@ -427,7 +447,12 @@ fn build_response(
             .get("x-setup-token")
             .map(String::as_str)
             .unwrap_or("");
-        if provided != state.config.setup_token {
+        state.setup_tokens.push(provided.to_string());
+        if state.config.accept_any_setup_token {
+            if provided.trim().is_empty() {
+                return error_resp(403, "forbidden");
+            }
+        } else if provided != state.config.setup_token {
             return error_resp(403, "forbidden");
         }
         if state.config.setup_disabled {

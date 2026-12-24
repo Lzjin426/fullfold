@@ -14,6 +14,7 @@ impl AppView {
         self.cloud_sync.test_feedback = None;
         self.cloud_sync.selfhost_error = None;
         self.cloud_sync_refresh(cx);
+        self.cloud_sync_deploy_load(cx);
         cx.notify();
     }
 
@@ -34,6 +35,7 @@ impl AppView {
 
     /// 离开 设置 › 云同步（切页签/关闭设置）：清空表单与密钥草稿，停止本地记时。
     pub(crate) fn cloud_sync_leave_settings(&mut self) {
+        self.cloud_sync_deploy_leave_wizard();
         self.window_controls.cloud_sync_ui.reset_on_close();
         self.window_controls.cloud_sync_inputs = None;
         self.cloud_sync.hide_revealed_connection_key();
@@ -52,6 +54,9 @@ impl AppView {
         if !scene.is_form() {
             return;
         }
+        if scene != CloudSyncScene::DeployWizard {
+            self.cloud_sync_deploy_leave_wizard();
+        }
         self.window_controls.cloud_sync_ui.ensure_draft(scene);
         self.window_controls.cloud_sync_ui.navigate(scene);
         self.window_controls.cloud_sync_inputs = None;
@@ -62,6 +67,7 @@ impl AppView {
 
     /// 从运行态进入「更换存储」初始接入页。
     pub(super) fn cloud_sync_change_storage(&mut self, cx: &mut Context<Self>) {
+        self.cloud_sync_deploy_leave_wizard();
         self.window_controls.cloud_sync_ui.enter_change_storage();
         self.window_controls.cloud_sync_inputs = None;
         self.cloud_sync.selfhost_error = None;
@@ -70,6 +76,7 @@ impl AppView {
 
     /// 从运行态「更新凭据」回到对应表单（保留地址字段，密钥留空）。
     pub(super) fn cloud_sync_open_repair(&mut self, cx: &mut Context<Self>) {
+        self.cloud_sync_deploy_leave_wizard();
         let Some(connection) = self.cloud_sync.connection.clone() else {
             self.cloud_sync_change_storage(cx);
             return;
@@ -89,6 +96,7 @@ impl AppView {
 
     /// 弹出返回栈上一场景；返回前暂停部署并丢弃旧输入框实体。
     pub(super) fn cloud_sync_go_back(&mut self, cx: &mut Context<Self>) {
+        self.cloud_sync_deploy_leave_wizard();
         if self.window_controls.cloud_sync_ui.back() {
             self.window_controls.cloud_sync_inputs = None;
             self.cloud_sync.selfhost_error = None;
@@ -107,8 +115,13 @@ impl AppView {
 
     /// 输入框内容变化：写入草稿并使旧测试结果/部署进度失效。
     pub(super) fn cloud_sync_edit_field(&mut self, index: usize, value: String, cx: &mut Context<Self>) {
+        let was_running = self.window_controls.cloud_sync_ui.scene == CloudSyncScene::DeployWizard
+            && self.window_controls.cloud_sync_ui.deploy.is_running();
         if self.window_controls.cloud_sync_ui.edit_field(index, &value) {
             self.cloud_sync.selfhost_error = None;
+            if self.window_controls.cloud_sync_ui.scene == CloudSyncScene::DeployWizard {
+                self.cloud_sync_deploy_token_edited(was_running);
+            }
             cx.notify();
         }
     }
@@ -535,29 +548,18 @@ impl AppView {
             cx.notify();
             return;
         }
+        let resume = self.window_controls.cloud_sync_ui.deploy.should_resume();
         self.window_controls.cloud_sync_ui.deploy.start();
         self.cloud_sync_spawn_deploy_ticker(cx);
-        self.cloud_sync_start_deploy(token, cx);
+        if resume {
+            self.cloud_sync_resume_deploy(token, cx);
+        } else {
+            self.cloud_sync_start_deploy(token, cx);
+        }
         cx.notify();
     }
 
-    /// 部署启动回包：失败写回人话并允许重试（不假装成功）。
-    pub(crate) fn cloud_sync_after_deploy_result(
-        &mut self,
-        result: Result<(), String>,
-        _cx: &mut Context<Self>,
-    ) {
-        let ui = &mut self.window_controls.cloud_sync_ui;
-        match result {
-            Ok(()) => {}
-            Err(message) => {
-                ui.deploy.fail(message);
-                ui.bump_deploy_tick();
-            }
-        }
-    }
-
-    /// 本地部署进度刷新（200ms 一次；后端占位失败/离开页面即停止）。
+    /// 部署期间本地计时刷新（200ms 一次；真实步骤与完成由后台消息驱动，19 秒封顶）。
     fn cloud_sync_spawn_deploy_ticker(&mut self, cx: &mut Context<Self>) {
         let generation = self.window_controls.cloud_sync_ui.bump_deploy_tick();
         cx.spawn(async move |this, cx| {
@@ -605,6 +607,7 @@ impl AppView {
     }
 
     pub(super) fn cloud_sync_confirm_disconnect(&mut self, cx: &mut Context<Self>) {
+        self.cloud_sync_deploy_leave_wizard();
         self.window_controls.cloud_sync_ui.close_disconnect_confirm();
         self.window_controls.cloud_sync_ui.reset_for_entry(false);
         self.window_controls.cloud_sync_inputs = None;

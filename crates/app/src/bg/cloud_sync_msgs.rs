@@ -5,8 +5,8 @@
 use std::path::PathBuf;
 
 use fullfold_core::sync::{
-    ConflictChoice, ConflictDetail, ConflictResolution, HealthInfo, PairingCode, VersionEntry,
-    VersionPreview,
+    ConflictChoice, ConflictDetail, ConflictResolution, DeployCheckpoint, HealthInfo, PairingCode,
+    VersionEntry, VersionPreview,
 };
 
 use crate::state::cloud_sync::{
@@ -177,12 +177,45 @@ pub enum CloudSyncJob {
         /// 图库目标（代次隔离）。
         target: CloudLibraryTarget,
     },
-    /// 部署向导启动自部署部署（部署令牌仅内存传递，绝不落盘/记录；M4b2b 接真实部署）。
-    CloudSyncDeploy {
+    /// 启动一键自部署（API 令牌仅内存传递，绝不落盘/记录）。
+    CloudSyncDeployStart {
         /// 图库目标（代次隔离）。
         target: CloudLibraryTarget,
         /// Cloudflare API 令牌（仅内存传递，绝不落盘/记录）。
         token: String,
+        /// 仅测试/受控注入 Cloudflare API 基址；正式入口恒为 None。
+        api_base_override: Option<String>,
+        /// 调用方持有的续跑检查点（无则后台从库外检查点加载）。
+        previous_checkpoint: Option<DeployCheckpoint>,
+    },
+    /// 在安全边界暂停当前部署（保留检查点与内存 SETUP_TOKEN 供续跑）。
+    CloudSyncDeployPause {
+        /// 图库目标（代次隔离）。
+        target: CloudLibraryTarget,
+    },
+    /// 继续暂停/中断后的部署（同会话可沿用内存令牌，重启后需重新提供 API 令牌）。
+    CloudSyncDeployResume {
+        /// 图库目标（代次隔离）。
+        target: CloudLibraryTarget,
+        /// 用户重新输入的 API 令牌；None 时仅在内存同目标会话中沿用。
+        token: Option<String>,
+        /// 仅测试/受控注入 Cloudflare API 基址；正式入口恒为 None。
+        api_base_override: Option<String>,
+    },
+    /// 取消当前部署（切库/退出/放弃本次部署；静默清理内存令牌，不写失败状态）。
+    CloudSyncDeployCancel {
+        /// 图库目标（代次隔离）。
+        target: CloudLibraryTarget,
+    },
+    /// 清除内存中的部署 API 令牌（输入框改动/离开向导；保留检查点与 SETUP_TOKEN）。
+    CloudSyncDeployClearToken {
+        /// 图库目标（代次隔离）。
+        target: CloudLibraryTarget,
+    },
+    /// 读取库外部署检查点状态（App 启动/打开库/进入设置时恢复「继续部署」判定）。
+    CloudSyncDeployLoad {
+        /// 图库目标（代次隔离）。
+        target: CloudLibraryTarget,
     },
 }
 
@@ -212,8 +245,26 @@ impl CloudSyncJob {
             | Self::CloudSyncSelfHostedSetup { target, .. }
             | Self::CloudSyncCreatePairingCode { target }
             | Self::CloudSyncRevealConnectionKey { target }
-            | Self::CloudSyncDeploy { target, .. } => target,
+            | Self::CloudSyncDeployStart { target, .. }
+            | Self::CloudSyncDeployPause { target }
+            | Self::CloudSyncDeployResume { target, .. }
+            | Self::CloudSyncDeployCancel { target }
+            | Self::CloudSyncDeployClearToken { target }
+            | Self::CloudSyncDeployLoad { target } => target,
         }
+    }
+
+    /// 是否为一键部署专属任务（由独立部署线程处理，不占用普通同步通道）。
+    pub fn is_deploy(&self) -> bool {
+        matches!(
+            self,
+            Self::CloudSyncDeployStart { .. }
+                | Self::CloudSyncDeployPause { .. }
+                | Self::CloudSyncDeployResume { .. }
+                | Self::CloudSyncDeployCancel { .. }
+                | Self::CloudSyncDeployClearToken { .. }
+                | Self::CloudSyncDeployLoad { .. }
+        )
     }
 }
 
@@ -332,11 +383,49 @@ pub enum CloudSyncMsg {
         /// 连接密钥明文或人话错误。
         result: Result<String, String>,
     },
-    /// 部署向导启动结果（M4b2b 接入真实部署前返回明确占位错误）。
-    CloudSyncDeploy {
+    /// 部署进度（真实 phase/step 与脱敏描述，绝不含 API 令牌/SETUP_TOKEN/连接密钥）。
+    CloudSyncDeployProgress {
         /// 库代次。
         library_gen: u64,
-        /// 部署启动结果或人话错误（绝不回显令牌）。
-        result: Result<(), String>,
+        /// 当前步骤（0=校验、1=准备资源、2=连接与初始化）。
+        step: u8,
+        /// 脱敏进度描述。
+        detail: String,
+        /// 本次执行已进行秒数（UI 按 19 秒视觉上限封顶）。
+        elapsed_secs: f32,
+        /// 已确定的 Worker 基址。
+        worker_url: Option<String>,
+        /// 已确定的存储模式（`r2` 或 `do`）。
+        storage: Option<String>,
     },
+    /// 部署已在安全边界暂停（检查点已落盘，可续跑）。
+    CloudSyncDeployPaused {
+        /// 库代次。
+        library_gen: u64,
+    },
+    /// 部署结束（成功仅由本消息确认；`Err` 为脱敏人话）。
+    CloudSyncDeployFinished {
+        /// 库代次。
+        library_gen: u64,
+        /// 成功摘要或人话错误（绝不含令牌/密钥）。
+        result: Result<DeployFinishedInfo, String>,
+        /// 失败后库外是否保留可续跑检查点。
+        has_checkpoint: bool,
+    },
+    /// 库外部署检查点加载结果（供 UI 恢复「继续部署」与暂停态）。
+    CloudSyncDeployCheckpoint {
+        /// 库代次。
+        library_gen: u64,
+        /// 检查点（非密；无或损坏为 None）。
+        checkpoint: Option<DeployCheckpoint>,
+    },
+}
+
+/// 部署成功摘要（供界面展示；不含连接密钥等任何敏感值）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeployFinishedInfo {
+    /// Worker 基址。
+    pub worker_url: String,
+    /// 实际存储模式（`r2` 或 `do`）。
+    pub storage: String,
 }

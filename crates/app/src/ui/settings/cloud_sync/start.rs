@@ -54,7 +54,11 @@ impl AppView {
     ) -> Div {
         let connected = self.cloud_sync.connected();
         let expanded = self.window_controls.cloud_sync_ui.start_expanded;
-        let deploy_elapsed = self.window_controls.cloud_sync_ui.deploy.elapsed_secs;
+        let deploy_resume = self
+            .window_controls
+            .cloud_sync_ui
+            .deploy
+            .shows_resume_on_start();
 
         let s3_key = "set:cloud:start:s3";
         let s3_btn = cloud_button(
@@ -85,7 +89,7 @@ impl AppView {
         );
 
         let deploy_key = "set:cloud:start:deploy";
-        let deploy_label = if deploy_elapsed > 0.0 {
+        let deploy_label = if deploy_resume {
             "继续部署"
         } else {
             "一键部署（19 秒向导）"

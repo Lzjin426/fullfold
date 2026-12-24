@@ -456,15 +456,8 @@ fn connection_failures_use_core_human_messages_per_backend() {
         assert_eq!(failure.message, expected);
     }
 
-    // 部署向导占位入口：明确人话、不假装成功、不回显令牌。
-    let token = "cf_token_should_not_echo";
-    assert_eq!(
-        crate::bg::cloud_sync::start_deploy(""),
-        Err(crate::bg::cloud_sync::DEPLOY_INVALID_TOKEN_MESSAGE.to_string())
-    );
-    let err = crate::bg::cloud_sync::start_deploy(token).unwrap_err();
-    assert_eq!(err, crate::bg::cloud_sync::DEPLOY_UNAVAILABLE_MESSAGE);
-    assert!(!err.contains(token));
+    // 部署错误人话映射：原型固定文案且不回显令牌。
+    use fullfold_core::sync::{DeployError, DeployErrorKind};
     assert_eq!(
         crate::bg::cloud_sync::DEPLOY_INVALID_TOKEN_MESSAGE,
         "令牌无效，请重新生成。"
@@ -472,6 +465,24 @@ fn connection_failures_use_core_human_messages_per_backend() {
     assert_eq!(
         crate::bg::cloud_sync::DEPLOY_INTERRUPTED_MESSAGE,
         "部署中断，请检查网络后重试。"
+    );
+    let token = "cf_token_should_not_echo";
+    let invalid = DeployError::new(DeployErrorKind::TokenInvalid, format!("echo {token}"));
+    let message = crate::bg::cloud_sync::deploy_error_message(&invalid);
+    assert_eq!(message, "令牌无效，请重新生成。");
+    assert!(!message.contains(token));
+    let network = DeployError::new(DeployErrorKind::Network, "连接超时");
+    assert_eq!(
+        crate::bg::cloud_sync::deploy_error_message(&network),
+        "部署中断，请检查网络后重试。"
+    );
+    let initialized = DeployError::new(
+        DeployErrorKind::Protocol("already_initialized".to_string()),
+        "已初始化",
+    );
+    assert_eq!(
+        crate::bg::cloud_sync::deploy_error_message(&initialized),
+        "服务已完成初始化，请使用已有连接密钥连接。"
     );
 }
 
@@ -535,6 +546,108 @@ fn deploy_progress_state_machine_and_pause_resume() {
     // 修改令牌清空进度和反馈。
     deploy.reset_on_token_edit();
     assert_eq!(deploy, DeployProgress::default());
+}
+
+#[test]
+fn cloud_sync_deploy_real_progress_checkpoint_and_resume_state() {
+    use fullfold_core::sync::DeployCheckpoint;
+    let mut deploy = DeployProgress::default();
+    // 非 Running 时真实进度消息被忽略。
+    deploy.apply_progress(1, 0.5, "忽略".to_string());
+    assert_eq!(deploy.stage(), 0);
+    assert_eq!(deploy.detail(), None);
+    assert!(!deploy.should_resume());
+    assert!(!deploy.shows_resume_on_start());
+
+    // 真实 step 决定阶段；elapsed 按真实耗时推进并封顶 19 秒。
+    deploy.start();
+    deploy.apply_progress(1, 0.4, "准备资源".to_string());
+    assert_eq!(deploy.stage(), 1);
+    assert!(deploy.step_done(0));
+    assert!(deploy.step_current(1));
+    assert_eq!(deploy.step_label(1), "进行中");
+    assert_eq!(deploy.detail(), Some("准备资源"));
+    deploy.tick(30.0);
+    assert_eq!(deploy.elapsed_secs, DEPLOY_TOTAL_SECONDS);
+    assert_eq!(deploy.progress_label(), "19 / 19 秒");
+    assert_eq!(deploy.stage(), 1, "真实 step 不被视觉 elapsed 覆盖");
+    deploy.apply_progress(2, 25.0, "连接服务".to_string());
+    assert_eq!(deploy.stage(), 2);
+    assert_eq!(deploy.elapsed_secs, DEPLOY_TOTAL_SECONDS);
+    assert_eq!(deploy.detail(), Some("连接服务"));
+
+    // 暂停：保留进度并可续跑；标签与主按钮符合原型。
+    deploy.apply_paused();
+    assert_eq!(deploy.status, DeployStatus::Paused);
+    assert!(deploy.has_checkpoint);
+    assert!(deploy.should_resume());
+    assert_eq!(deploy.step_label(2), "已暂停");
+    assert_eq!(deploy.primary_label(), "继续部署");
+    assert!(deploy.can_start(true));
+    assert!(!deploy.can_start(false));
+    assert_eq!(deploy.status, DeployStatus::Paused);
+    assert!(deploy.failure().is_none());
+
+    // 修改令牌清空反馈但保留检查点续跑判定；空令牌禁用主按钮。
+    deploy.reset_on_token_edit();
+    assert!(deploy.should_resume());
+    assert_eq!(deploy.primary_label(), "继续部署");
+    assert!(!deploy.is_running());
+    assert!(deploy.can_start(true));
+    assert!(!deploy.can_start(false));
+    deploy.start();
+    assert!(deploy.is_running());
+
+    // 真实失败：人话错误 + 归零 + 按后台是否留存检查点决定「继续部署」。
+    deploy.apply_finished_error("部署中断，请检查网络后重试。".to_string(), true);
+    assert_eq!(
+        deploy.failure(),
+        Some("部署中断，请检查网络后重试。")
+    );
+    assert_eq!(deploy.elapsed_secs, 0.0);
+    assert_eq!(deploy.primary_label(), "继续部署");
+    assert!(deploy.should_resume());
+    deploy.reset_on_token_edit();
+    assert!(deploy.failure().is_none());
+    assert_eq!(deploy.primary_label(), "继续部署");
+    deploy.start();
+    deploy.apply_finished_error("令牌无效，请重新生成。".to_string(), false);
+    assert_eq!(deploy.failure(), Some("令牌无效，请重新生成。"));
+    assert_eq!(deploy.primary_label(), "开始部署");
+    assert!(!deploy.should_resume());
+    assert!(!deploy.shows_resume_on_start());
+
+    // 重启/重新进入设置：从库外检查点恢复可续跑态（不伪造 Running）。
+    let checkpoint = DeployCheckpoint {
+        v: 1,
+        account_id: Some("acc-example".to_string()),
+        worker_uploaded: true,
+        d1_migrated: true,
+        ..Default::default()
+    };
+    let mut loaded = DeployProgress::default();
+    loaded.apply_checkpoint(Some(&checkpoint));
+    assert_eq!(loaded.status, DeployStatus::Paused);
+    assert!(loaded.has_checkpoint);
+    assert_eq!(loaded.stage(), 1);
+    assert_eq!(loaded.primary_label(), "继续部署");
+    assert!(loaded.shows_resume_on_start());
+    assert!(!loaded.can_start(false));
+    // 运行中忽略检查点加载，避免覆盖真实进度。
+    loaded.start();
+    loaded.apply_progress(2, 1.0, "连接服务".to_string());
+    loaded.apply_checkpoint(None);
+    assert!(loaded.is_running());
+    assert_eq!(loaded.stage(), 2);
+
+    // 无检查点时恢复为待开始。
+    let mut cleared = DeployProgress::default();
+    cleared.apply_checkpoint(Some(&checkpoint));
+    cleared.apply_checkpoint(None);
+    assert_eq!(cleared.status, DeployStatus::Idle);
+    assert!(!cleared.has_checkpoint);
+    assert!(!cleared.shows_resume_on_start());
+    assert_eq!(cleared.primary_label(), "开始部署");
 }
 
 #[test]

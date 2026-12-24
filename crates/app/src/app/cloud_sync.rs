@@ -13,7 +13,7 @@ use crate::state::cloud_sync::{
 use crate::*;
 
 impl AppView {
-    fn cloud_sync_target(&self) -> Option<CloudLibraryTarget> {
+    pub(crate) fn cloud_sync_target(&self) -> Option<CloudLibraryTarget> {
         if self.fake_backend {
             return None;
         }
@@ -31,6 +31,9 @@ impl AppView {
         self.cloud_sync_reset_ui_for_library();
         if let Some(target) = self.cloud_sync_target() {
             self.cloud_sync.library_gen = target.library_gen;
+            self.bg.send(Job::CloudSync(CloudSyncJob::CloudSyncDeployLoad {
+                target: target.clone(),
+            }));
             self.bg.send(Job::CloudSync(CloudSyncJob::CloudSyncRefresh { target }));
         }
     }
@@ -38,6 +41,7 @@ impl AppView {
     /// 退出/关窗前停止定时检查并取消后台在飞同步（有界等待旧线程退出）。
     pub(crate) fn cloud_sync_prepare_exit(&mut self) {
         self.cloud_sync.stop_timers();
+        self.cloud_sync_deploy_on_exit();
         if let Some(target) = self.cloud_sync_target() {
             self.bg.send(Job::CloudSync(CloudSyncJob::CloudSyncStop { target }));
         }
@@ -359,18 +363,6 @@ impl AppView {
     /// 隐藏已显式显示的连接密钥。
     pub(crate) fn cloud_sync_hide_revealed_key(&mut self, cx: &mut Context<Self>) {
         self.cloud_sync.hide_revealed_connection_key();
-        cx.notify();
-    }
-
-    /// 启动自部署部署向导（M4b2b 接入真实 Cloudflare 部署前返回明确占位错误）。
-    pub(crate) fn cloud_sync_start_deploy(&mut self, token: String, cx: &mut Context<Self>) {
-        let Some(target) = self.cloud_sync_target() else {
-            return;
-        };
-        self.bg.send(Job::CloudSync(CloudSyncJob::CloudSyncDeploy {
-            target,
-            token,
-        }));
         cx.notify();
     }
 
@@ -759,11 +751,11 @@ impl AppView {
                     cx.notify();
                 }
             }
-            CloudSyncMsg::CloudSyncDeploy { library_gen, result } => {
-                if self.cloud_sync.is_current_library(library_gen) {
-                    self.cloud_sync_after_deploy_result(result, cx);
-                    cx.notify();
-                }
+            msg @ (CloudSyncMsg::CloudSyncDeployProgress { .. }
+            | CloudSyncMsg::CloudSyncDeployPaused { .. }
+            | CloudSyncMsg::CloudSyncDeployFinished { .. }
+            | CloudSyncMsg::CloudSyncDeployCheckpoint { .. }) => {
+                self.handle_deploy_cloud_sync_message(msg, cx);
             }
         }
     }

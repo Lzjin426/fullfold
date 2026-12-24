@@ -158,6 +158,7 @@ pub struct CloudScheduler {
     sink: CloudMsgSink,
     lane: Option<Lane>,
     retired: Vec<Lane>,
+    deploy: super::cloud_sync_deploy::DeployRuntime,
     shutdown_wait: Duration,
 }
 
@@ -169,6 +170,7 @@ impl CloudScheduler {
             sink,
             lane: None,
             retired: Vec::new(),
+            deploy: super::cloud_sync_deploy::DeployRuntime::new(),
             shutdown_wait: CLOUD_SHUTDOWN_WAIT,
         }
     }
@@ -187,6 +189,11 @@ impl CloudScheduler {
     /// 提交任务：新代次替换旧线程并取消旧任务；断开连接会取消同库在飞任务。
     pub fn submit(&mut self, job: CloudSyncJob) {
         self.reap_retired();
+        if job.is_deploy() {
+            self.deploy.handle(job, &self.factory, &self.sink);
+            return;
+        }
+        self.deploy.on_sync_target(job.target());
         if matches!(job, CloudSyncJob::CloudSyncStop { .. }) {
             self.shutdown(self.shutdown_wait);
             return;
@@ -215,6 +222,7 @@ impl CloudScheduler {
 
     /// 取消全部任务并有界等待线程结束；超时线程会被分离（取消标记已置位，稍后自行退出）。
     pub fn shutdown(&mut self, wait: Duration) {
+        self.deploy.shutdown(wait);
         let mut lanes = Vec::new();
         if let Some(mut lane) = self.lane.take() {
             retire_lane(&mut lane);
@@ -505,16 +513,12 @@ fn send_unavailable(
                 send_if_current(cancel, sink, Msg::CloudSync(msg));
             }
         }
-        CloudSyncJob::CloudSyncDeploy { .. } => {
-            send_if_current(
-                cancel,
-                sink,
-                Msg::CloudSync(CloudSyncMsg::CloudSyncDeploy {
-                    library_gen: generation,
-                    result: Err(message),
-                }),
-            );
-        }
+        CloudSyncJob::CloudSyncDeployStart { .. }
+        | CloudSyncJob::CloudSyncDeployPause { .. }
+        | CloudSyncJob::CloudSyncDeployResume { .. }
+        | CloudSyncJob::CloudSyncDeployCancel { .. }
+        | CloudSyncJob::CloudSyncDeployClearToken { .. }
+        | CloudSyncJob::CloudSyncDeployLoad { .. } => {}
     }
 }
 
@@ -772,25 +776,17 @@ fn execute_job(
                 }),
             );
         }
-        CloudSyncJob::CloudSyncDeploy { token, .. } => {
-            let result = cloud_sync::start_deploy(&token);
-            if ctx.is_cancelled() {
-                return;
-            }
-            send_if_current(
-                cancel,
-                sink,
-                Msg::CloudSync(CloudSyncMsg::CloudSyncDeploy {
-                    library_gen: generation,
-                    result,
-                }),
-            );
-        }
         job @ (CloudSyncJob::CloudSyncSelfHostedHealth { .. }
         | CloudSyncJob::CloudSyncSelfHostedPair { .. }
         | CloudSyncJob::CloudSyncSelfHostedSetup { .. }
         | CloudSyncJob::CloudSyncCreatePairingCode { .. }
-        | CloudSyncJob::CloudSyncRevealConnectionKey { .. }) => {
+        | CloudSyncJob::CloudSyncRevealConnectionKey { .. }
+        | CloudSyncJob::CloudSyncDeployStart { .. }
+        | CloudSyncJob::CloudSyncDeployPause { .. }
+        | CloudSyncJob::CloudSyncDeployResume { .. }
+        | CloudSyncJob::CloudSyncDeployCancel { .. }
+        | CloudSyncJob::CloudSyncDeployClearToken { .. }
+        | CloudSyncJob::CloudSyncDeployLoad { .. }) => {
             if let Some(msg) = cloud_sync::execute_selfhost_job(&ctx, &job) {
                 send_if_current(cancel, sink, Msg::CloudSync(msg));
             }

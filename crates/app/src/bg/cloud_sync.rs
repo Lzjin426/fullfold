@@ -724,24 +724,15 @@ pub fn disconnect(ctx: &CloudSyncContext, now_ms: i64) -> CloudSyncUpdate {
     refresh_with_trigger(ctx, CloudSyncTrigger::Disconnect, now_ms)
 }
 
-/// 部署向导占位提示（真实 Cloudflare 部署由 M4b2b 接入前，明确告知而非假装成功）。
-pub const DEPLOY_UNAVAILABLE_MESSAGE: &str =
-    "自动部署服务尚未接入，请先在 Cloudflare 部署同步服务，再用「连接已有自部署服务器」完成连接。";
 /// 部署令牌无效文案（与原型一致）。
 pub const DEPLOY_INVALID_TOKEN_MESSAGE: &str = "令牌无效，请重新生成。";
 /// 部署中断文案（与原型一致）。
 pub const DEPLOY_INTERRUPTED_MESSAGE: &str = "部署中断，请检查网络后重试。";
 
-/// 启动自部署部署（M4b2b 接入真实 Cloudflare 部署前的明确占位入口）。
-///
-/// 令牌只在内存里检查是否为空，绝不写入日志/错误文案；当前始终返回明确人话占位错误，
-/// 允许用户重试，不返回伪造连接密钥、不假装成功。
-pub fn start_deploy(deploy_token: &str) -> Result<(), String> {
-    if deploy_token.trim().is_empty() {
-        return Err(DEPLOY_INVALID_TOKEN_MESSAGE.to_string());
-    }
-    Err(DEPLOY_UNAVAILABLE_MESSAGE.to_string())
-}
+pub use super::cloud_sync_deploy::{
+    checkpoint_has_progress, delete_deploy_checkpoint, deploy_checkpoint_path,
+    deploy_error_message, load_deploy_checkpoint, save_deploy_checkpoint,
+};
 
 pub use super::cloud_sync_more::{
     conflict_detail, download_video, history, resolve_conflict, resolve_conflict_and_sync,
