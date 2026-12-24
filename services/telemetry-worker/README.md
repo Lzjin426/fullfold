@@ -6,7 +6,7 @@
 | 路由 | 方法 | 作用 |
 |---|---|---|
 | `/v1/telemetry` | `POST` | 匿名每日白名单计数上报；按 `(day, install_id)` 幂等 `MAX` 合并 |
-| `/v1/latest.json` | `GET` | 边缘缓存（10 分钟）中转 GitHub Releases 最新版清单，供桌面端检查更新 |
+| `/v1/latest.json` | `GET` | 边缘缓存（10 分钟）中转 GitHub Releases 最新版清单，供桌面端检查更新；GitHub API 失败（限流/无 Token）时自动回退公开网页 `/releases/latest` + `/releases/expanded_assets/<tag>`，全程无需 Token |
 | `/v1/stats` | `GET` | `Authorization: Bearer <STATS_READ_TOKEN>` 保护的只读聚合统计 |
 
 ## 隐私红线

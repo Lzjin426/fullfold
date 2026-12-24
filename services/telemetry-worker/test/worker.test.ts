@@ -706,7 +706,8 @@ test("latest relay serves stale D1 cache on GitHub 403 or network failure", asyn
     assert.equal(response.status, 200);
     assert.equal(response.headers.get("X-Fullfold-Cache"), "STALE");
     assert.equal((await response.json() as any).tag_name, "v0.1.9");
-    assert.equal(calls.length, 1);
+    // 1 次 API 回退 + 1 次网页回退（/releases/latest 同样失败）
+    assert.equal(calls.length, 2);
     assert.equal(cache.puts, 0);
   }
 });
@@ -757,6 +758,165 @@ test("latest relay forwards GITHUB_TOKEN as Authorization header when configured
   });
   await getLatest({ DB: new FakeD1(), GITHUB_TOKEN: "   " }, second.runtime);
   assert.equal("Authorization" in (second.calls[0].init?.headers as object), false);
+});
+
+function webAssetsHtml(tag: string, names: string[], extra = ""): string {
+  const rows = names
+    .map(
+      (name) =>
+        `<li><a href="/Lzjin426/fullfold/releases/download/${tag}/${name}" rel="nofollow">${name}</a></li>`,
+    )
+    .join("\n");
+  return `<div class="Box">${rows}${extra}</div>`;
+}
+
+const WEB_ASSETS = [
+  "fullfold-extension-chromium-v0.1.9.zip",
+  "Fullfold-v0.1.9-linux-x86_64.tar.gz",
+  "Fullfold-v0.1.9-macos-arm64.dmg",
+  "Fullfold-v0.1.9-macos-x86_64.dmg",
+  "Fullfold-v0.1.9-windows-x64-setup.exe",
+  "Fullfold-v0.1.9-windows-x64.zip",
+  "SHA256SUMS.txt",
+];
+
+test("latest relay falls back to token-free GitHub web pages when API fails", async () => {
+  const db = new FakeD1();
+  const env: Env = { DB: db, GITHUB_TOKEN: "ghp_unit_test" };
+  const cache = new FakeCache();
+  const ctx = new FakeCtx();
+  const releasesTag = "https://github.com/Lzjin426/fullfold/releases/tag/v0.1.9";
+  const { runtime, calls } = makeRuntime({
+    cache,
+    upstream: async (url) => {
+      if (url === "https://api.github.com/repos/Lzjin426/fullfold/releases/latest") {
+        return new Response("rate limited", { status: 403 });
+      }
+      if (url === "https://github.com/Lzjin426/fullfold/releases/latest") {
+        return new Response(null, { status: 302, headers: { location: releasesTag } });
+      }
+      if (url === "https://github.com/Lzjin426/fullfold/releases/expanded_assets/v0.1.9") {
+        return new Response(
+          webAssetsHtml(
+            "v0.1.9",
+            WEB_ASSETS,
+            `<a href="/Lzjin426/fullfold/releases/download/v0.1.8/NotForThisRelease.zip">old</a>
+             <a href="/someone/else/releases/download/v0.1.9/Fake.zip">fake</a>`,
+          ),
+          { status: 200, headers: { "content-type": "text/html" } },
+        );
+      }
+      throw new Error(`unexpected url: ${url}`);
+    },
+  });
+  const response = await handleRequest(
+    new Request("https://api.fullfold.xyz/v1/latest.json", {
+      headers: {
+        "X-Fullfold-Version": "0.1.9",
+        "X-Fullfold-OS": "macos",
+        "X-Fullfold-Arch": "aarch64",
+      },
+    }),
+    env,
+    ctx,
+    runtime,
+  );
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("X-Fullfold-Cache"), "MISS");
+  const payload = await response.json() as Record<string, unknown>;
+  assert.deepEqual(Object.keys(payload).sort(), [
+    "assets",
+    "body",
+    "html_url",
+    "published_at",
+    "tag_name",
+  ]);
+  assert.equal(payload.tag_name, "v0.1.9");
+  assert.equal(payload.html_url, releasesTag);
+  assert.equal(payload.body, null);
+  assert.equal(payload.published_at, null);
+  const assets = payload.assets as Array<Record<string, unknown>>;
+  assert.deepEqual(assets.map((item) => item.name), WEB_ASSETS);
+  for (const item of assets) {
+    assert.equal(
+      item.browser_download_url,
+      `https://github.com/Lzjin426/fullfold/releases/download/v0.1.9/${item.name}`,
+    );
+    assert.equal(item.size, null);
+  }
+  assert.equal(calls.length, 3);
+  for (const call of calls.slice(1)) {
+    const headers = call.init?.headers as Record<string, string>;
+    assert.equal("Authorization" in headers, false, "网页回退不得发送 Token");
+    assert.equal(headers["User-Agent"], "Fullfold-Update-Relay");
+  }
+  assert.equal(calls[1].init?.redirect, "manual");
+  await ctx.flush();
+
+  const stored = db.rows("SELECT payload_json FROM latest_release_cache WHERE id = 1");
+  assert.equal(stored.length, 1);
+  assert.equal(JSON.parse(String(stored[0].payload_json)).tag_name, "v0.1.9");
+  const checks = db.rows("SELECT version, check_count FROM daily_update_checks");
+  assert.deepEqual(checks.map((row) => [row.version, Number(row.check_count)]), [["0.1.9", 1]]);
+  assert.equal(cache.puts, 1);
+
+  // 二次请求走边缘缓存，不再访问任何上游。
+  const hit = await getLatest(env, runtime);
+  assert.equal(hit.headers.get("X-Fullfold-Cache"), "HIT");
+  assert.equal(calls.length, 3);
+});
+
+test("latest relay web fallback fails closed when redirect or assets are invalid", async () => {
+  const cases: Array<[string, (url: string) => Promise<Response>]> = [
+    [
+      "expanded_assets 500",
+      async (url) => {
+        if (url.includes("api.github.com")) return new Response("err", { status: 500 });
+        if (url.endsWith("/releases/latest")) {
+          return new Response(null, {
+            status: 302,
+            headers: { location: "/Lzjin426/fullfold/releases/tag/v0.1.9" },
+          });
+        }
+        return new Response("bad gateway", { status: 502 });
+      },
+    ],
+    [
+      "expanded_assets has no matching tag",
+      async (url) => {
+        if (url.includes("api.github.com")) throw new Error("network down");
+        if (url.endsWith("/releases/latest")) {
+          return new Response(null, {
+            status: 302,
+            headers: { location: "https://github.com/Lzjin426/fullfold/releases/tag/v0.1.9" },
+          });
+        }
+        return new Response(webAssetsHtml("v0.1.8", ["Fullfold-v0.1.8-macos-arm64.dmg"]), {
+          status: 200,
+        });
+      },
+    ],
+    [
+      "latest redirect points elsewhere",
+      async (url) => {
+        if (url.includes("api.github.com")) return new Response("err", { status: 429 });
+        return new Response(null, {
+          status: 302,
+          headers: { location: "/login?return_to=%2FLzjin426%2Ffullfold" },
+        });
+      },
+    ],
+  ];
+  for (const [name, upstream] of cases) {
+    const db = new FakeD1();
+    const cache = new FakeCache();
+    const { runtime } = makeRuntime({ cache, upstream });
+    const response = await getLatest({ DB: db }, runtime);
+    assert.equal(response.status, 502, name);
+    assert.equal(cache.puts, 0, `${name} 不得写入边缘缓存`);
+    assert.equal(db.rows("SELECT * FROM latest_release_cache").length, 0, name);
+    assert.equal(db.rows("SELECT * FROM daily_update_checks").length, 0, name);
+  }
 });
 
 test("routing rejects unknown paths and wrong methods", async () => {

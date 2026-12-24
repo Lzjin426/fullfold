@@ -463,6 +463,9 @@ def render_full(result: dict, base: str, head: str, version: str | None) -> str:
     lines += _bullet_list(
         [
             "`SHA256SUMS.txt` 与全部下载产物逐一比对一致",
+            "线上更新中转已刷新到新版本：`https://api.fullfold.xyz/v1/latest.json` 返回 200、`tag_name` 为 `<版本>` 且 `X-Fullfold-Cache` 非 `STALE`",
+            "官网已部署并校验线上域名：`https://fullfold.xyz/` 首页下载链接全部指向新版本、旧版本号清零、关键子页返回 200（零插件商店链接）",
+            "`python3 scripts/release_online_verify.py --tag <版本> --online --check-repo-sync` 实测线上官网与更新中转通过",
             "**Windows**：`setup.exe` 安装/卸载正常；卸载后用户 PATH 无残留、本地图库不受影响；首次启动 SmartScreen 提示可继续",
             "**macOS**：dmg 挂载、拖入 `/Applications` 正常；当前 ad-hoc 未公证，确认 Gatekeeper 提示与 `xattr` 放行步骤有效",
             "双端随包 `fullfold-cli` 可执行；应用内更新检查与失败降级正常",

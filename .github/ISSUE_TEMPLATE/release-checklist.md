@@ -56,6 +56,9 @@ labels: ["release"]
 ## 五、发版后双端抽查（必做）
 
 - [ ] `SHA256SUMS.txt` 与全部下载产物逐一比对一致
+- [ ] 线上更新中转已刷新到新版本：`https://api.fullfold.xyz/v1/latest.json` 返回 200、`tag_name` 为 `vX.Y.Z` 且 `X-Fullfold-Cache` 非 `STALE`
+- [ ] 官网已部署并校验线上域名：`https://fullfold.xyz/` 首页下载链接全部指向 `vX.Y.Z`、旧版本号清零、关键子页返回 200（零插件商店链接）
+- [ ] `python3 scripts/release_online_verify.py --tag vX.Y.Z --online --check-repo-sync` 实测线上官网与更新中转通过
 - [ ] **Windows**：`setup.exe` 安装/卸载正常；卸载后 PATH 无残留、图库不受影响；SmartScreen 提示可继续
 - [ ] **macOS**：dmg 挂载/拖入 `/Applications` 正常；ad-hoc 未公证，Gatekeeper 提示与 `xattr` 放行有效
 - [ ] 双端随包 `fullfold-cli` 可执行；应用内更新检查与失败降级正常

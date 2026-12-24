@@ -5,8 +5,11 @@
 供 GitHub Release 发布完成后执行：
   1. 所有平台下载链接返回 HTTP 200，且文件字节数（Content-Length / Range 总长）非空；
   2. `SHA256SUMS.txt` 可下载、格式合法、覆盖全部预期资产且每项校验和非空（64 位 hex）；
-  3. 官网下载入口指向目标版本且平台入口齐全（macOS arm64/x86_64、Windows setup、Linux tar.gz）；
-  4. 中英 README 最新更新日志版本号一致且等于目标 tag（双语同步无遗漏）。
+  3. 实际请求线上官网（默认 `https://fullfold.xyz/`）与本地 `website/index.html`，
+     核对下载入口指向目标版本且平台入口齐全（macOS arm64/x86_64、Windows setup、Linux tar.gz）；
+  4. 实际请求更新中转（默认 `https://api.fullfold.xyz/v1/latest.json`），核对 HTTP 200、
+     `X-Fullfold-Cache` 非 `STALE`、`tag_name` 等于目标 tag 且资产齐全；
+  5. 中英 README 最新更新日志版本号一致且等于目标 tag（双语同步无遗漏）。
 不执行任何发版、部署、打 tag 或修改文件操作。
 
 用法：
@@ -45,6 +48,8 @@ PLATFORM_REQUIRED_SUFFIXES = (
     "linux-x86_64.tar.gz",
 )
 DEFAULT_RELEASE_BASE = "https://github.com/Lzjin426/fullfold/releases/download/{tag}"
+DEFAULT_WEBSITE_URL = "https://fullfold.xyz/"
+DEFAULT_LATEST_URL = "https://api.fullfold.xyz/v1/latest.json"
 USER_AGENT = "Fullfold-ReleaseOnlineVerify/1.0"
 
 
@@ -239,6 +244,85 @@ def _deep_checksum(url: str, expected_digest: str) -> list[str]:
     return []
 
 
+def check_latest_payload(payload: object, tag: str, *, require_extension: bool = False) -> list[str]:
+    """核对更新中转 latest.json 载荷：tag 一致且必需资产齐全。"""
+    errors: list[str] = []
+    if not isinstance(payload, dict):
+        return ["更新中转返回内容不是 JSON 对象"]
+    tag_name = payload.get("tag_name")
+    if not isinstance(tag_name, str) or release_verify.normalize_tag(tag_name) != tag:
+        errors.append(f"更新中转 tag_name={tag_name!r} 与目标 {tag} 不一致")
+    assets = payload.get("assets")
+    if not isinstance(assets, list):
+        errors.append("更新中转缺少 assets 资产列表")
+        return errors
+    names = {
+        item.get("name")
+        for item in assets
+        if isinstance(item, dict) and isinstance(item.get("name"), str)
+    }
+    expected = release_verify.expected_asset_names(tag)
+    required = [name for group in expected.values() for name in group]
+    required.append(release_verify.CHECKSUM_FILE)
+    if require_extension:
+        required.append(release_verify.extension_asset_name(tag))
+    for name in required:
+        if name not in names:
+            errors.append(f"更新中转缺少资产：{name}")
+    return errors
+
+
+def verify_latest_relay(
+    latest_url: str,
+    tag: str,
+    fetcher,
+    *,
+    require_extension: bool = False,
+) -> tuple[list[str], dict]:
+    """请求线上更新中转，核对非 STALE 且版本与资产同步。"""
+    errors: list[str] = []
+    fetched = fetcher(latest_url, method="GET")
+    status = int(fetched.get("status", 0))
+    headers = {str(k).lower(): str(v) for k, v in (fetched.get("headers") or {}).items()}
+    cache_header = headers.get("x-fullfold-cache", "").strip()
+    detail: dict = {
+        "url": latest_url,
+        "status": status,
+        "cache": cache_header or None,
+        "tag_name": None,
+    }
+    if status != 200:
+        errors.append(f"{latest_url} 返回 HTTP {status}（期望 200）")
+        return errors, detail
+    if not cache_header:
+        errors.append(f"{latest_url} 缺少 X-Fullfold-Cache 响应头（无法确认非 STALE）")
+    elif cache_header.upper() == "STALE":
+        errors.append(
+            f"{latest_url} 仍为 STALE 缓存（更新中转未刷新到 {tag}；"
+            "请先刷新更新中转 PUT /v1/latest.json 或为 Worker 配置 GITHUB_TOKEN 后复验）"
+        )
+    body = fetched.get("body") or b""
+    if isinstance(body, bytes):
+        try:
+            payload: object = json.loads(body.decode("utf-8", errors="replace"))
+        except json.JSONDecodeError:
+            errors.append(f"{latest_url} 返回非 JSON 内容")
+            return errors, detail
+    elif isinstance(body, str) and body:
+        try:
+            payload = json.loads(body)
+        except json.JSONDecodeError:
+            errors.append(f"{latest_url} 返回非 JSON 内容")
+            return errors, detail
+    else:
+        errors.append(f"{latest_url} 返回空响应体")
+        return errors, detail
+    if isinstance(payload, dict):
+        detail["tag_name"] = payload.get("tag_name")
+    errors.extend(check_latest_payload(payload, tag, require_extension=require_extension))
+    return errors, detail
+
+
 def verify_online(
     tag: str,
     *,
@@ -246,6 +330,8 @@ def verify_online(
     release_base: str = DEFAULT_RELEASE_BASE,
     require_extension: bool = False,
     website_html: str | None = None,
+    website_url: str | None = DEFAULT_WEBSITE_URL,
+    latest_url: str | None = DEFAULT_LATEST_URL,
     deep_checksum: bool = False,
 ) -> dict:
     errors: list[str] = []
@@ -303,20 +389,47 @@ def verify_online(
         for asset, digest in listed.items():
             errors.extend(_deep_checksum(base + asset, digest))
 
-    # 3) 官网下载入口：版本同步 + 逐个链接 HTTP 200 / 非空
+    # 3) 官网下载入口：本地文件（可选）+ 实际线上域名，版本同步 + 逐个链接 HTTP 200 / 非空
+    website_htmls: list[tuple[str, str]] = []
     if website_html is not None:
-        errors.extend(check_website_sync(website_html, tag))
-        for item in extract_website_download_links(website_html):
+        website_htmls.append(("本地 website/index.html", website_html))
+    if website_url is not None:
+        fetched = fetcher(website_url, method="GET")
+        status = int(fetched.get("status", 0))
+        body = fetched.get("body") or b""
+        if status != 200:
+            errors.append(f"{website_url} 返回 HTTP {status}（期望 200）")
+        elif not body:
+            errors.append(f"{website_url} 返回空页面")
+        else:
+            live_html = body.decode("utf-8", errors="replace") if isinstance(body, bytes) else str(body)
+            website_htmls.append((f"线上官网 {website_url}", live_html))
+    if not website_htmls:
+        notes.append("未提供官网 HTML/线上站点，跳过官网入口核对")
+    checked_urls: set[str] = set()
+    for source, html in website_htmls:
+        errors.extend(f"{source}：{err}" for err in check_website_sync(html, tag))
+        for item in extract_website_download_links(html):
+            if item["url"] in checked_urls:
+                continue
+            checked_urls.add(item["url"])
             link_errors, _detail = check_url_nonempty(item["url"], fetcher)
             errors.extend(link_errors)
-    else:
-        notes.append("未提供官网 HTML，跳过官网入口核对")
+
+    # 4) 更新中转 latest.json：实际请求线上地址，非 STALE 且版本/资产同步
+    latest_detail: dict | None = None
+    if latest_url is not None:
+        relay_errors, latest_detail = verify_latest_relay(
+            latest_url, tag, fetcher, require_extension=require_extension
+        )
+        errors.extend(relay_errors)
 
     return {
         "ok": not errors,
         "tag": tag,
         "assets_checked": len(url_assets),
         "urls": url_results,
+        "latest": latest_detail,
         "errors": errors,
         "notes": notes,
     }
@@ -351,6 +464,29 @@ def check_repo_sync(tag: str, *, root: Path = ROOT) -> dict:
 # ---------------------------------------------------------------------------
 
 
+def _sample_website(tag: str) -> str:
+    return "\n".join(
+        f'<a href="https://github.com/Lzjin426/fullfold/releases/download/{tag}/{name}">{name}</a>'
+        for name in (
+            f"Fullfold-{tag}-macos-arm64.dmg",
+            f"Fullfold-{tag}-macos-x86_64.dmg",
+            f"Fullfold-{tag}-windows-x64-setup.exe",
+            f"Fullfold-{tag}-linux-x86_64.tar.gz",
+        )
+    ) + (
+        f'\n<a href="https://github.com/Lzjin426/fullfold/releases/download/{tag}/'
+        f'fullfold-extension-chromium-{tag}.zip">zip</a>'
+    )
+
+
+def _sample_latest(tag: str) -> dict:
+    expected = release_verify.expected_asset_names(tag)
+    names = [name for group in expected.values() for name in group]
+    names.append(release_verify.CHECKSUM_FILE)
+    names.append(release_verify.extension_asset_name(tag))
+    return {"tag_name": tag, "assets": [{"name": name} for name in names]}
+
+
 def _fake_release(
     tag: str,
     *,
@@ -371,6 +507,20 @@ def _fake_release(
     def fetcher(url: str, *, method: str = "HEAD", byte_range=None, timeout: float = 30.0) -> dict:
         if url in overrides:
             return overrides[url]
+        if url == DEFAULT_WEBSITE_URL:
+            body = _sample_website(tag).encode("utf-8")
+            if method == "HEAD":
+                return {"status": 200, "headers": {"content-length": str(len(body))}, "body": b""}
+            return {"status": 200, "headers": {"content-type": "text/html"}, "body": body}
+        if url == DEFAULT_LATEST_URL:
+            body = json.dumps(_sample_latest(tag), ensure_ascii=False).encode("utf-8")
+            if method == "HEAD":
+                return {"status": 200, "headers": {"content-length": str(len(body))}, "body": b""}
+            return {
+                "status": 200,
+                "headers": {"content-type": "application/json", "x-fullfold-cache": "HIT"},
+                "body": body,
+            }
         if url == base + release_verify.CHECKSUM_FILE:
             size = str(len(sums.encode("utf-8")))
             if method == "HEAD":
@@ -410,18 +560,7 @@ def self_test() -> int:
     )
     expect("README 缺少更新日志被拦下", bool(check_readme_sync("no changelog", good_readme_zh, "1.2.3")))
 
-    good_site = "\n".join(
-        f'<a href="https://github.com/Lzjin426/fullfold/releases/download/{tag}/{name}">{name}</a>'
-        for name in (
-            "Fullfold-v1.2.3-macos-arm64.dmg",
-            "Fullfold-v1.2.3-macos-x86_64.dmg",
-            "Fullfold-v1.2.3-windows-x64-setup.exe",
-            "Fullfold-v1.2.3-linux-x86_64.tar.gz",
-        )
-    ) + (
-        '\n<a href="https://github.com/Lzjin426/fullfold/releases/download/v1.2.3/'
-        'fullfold-extension-chromium-v1.2.3.zip">zip</a>'
-    )
+    good_site = _sample_website(tag)
     expect("官网下载入口同步通过", check_website_sync(good_site, tag) == [])
     stale_site = (
         good_site.replace(f"releases/download/{tag}/", "releases/download/v1.2.2/")
@@ -463,6 +602,13 @@ def self_test() -> int:
     result = verify_online(tag, fetcher=fetcher, website_html=good_site)
     expect("线上产物验真全通过", result["ok"])
     expect("资产数量正确", result["assets_checked"] == len(names))
+    expect(
+        "更新中转实际请求并记录版本与缓存标记",
+        result["latest"] is not None
+        and result["latest"]["status"] == 200
+        and result["latest"]["cache"] == "HIT"
+        and result["latest"]["tag_name"] == tag,
+    )
     expect(
         "不带 v 前缀 tag 自动归一",
         verify_online("1.2.3", fetcher=fetcher, website_html=good_site)["ok"],
@@ -518,6 +664,82 @@ def self_test() -> int:
     expect("SHA256SUMS 链接 404 被拦下", not bad_checksum_file["ok"])
     stale_result = verify_online(tag, fetcher=_fake_release(tag)[0], website_html=stale_site)
     expect("官网版本不同步被拦下", not stale_result["ok"])
+    live_stale = verify_online(
+        tag,
+        fetcher=_fake_release(
+            tag,
+            status_overrides={
+                DEFAULT_WEBSITE_URL: {
+                    "status": 200,
+                    "headers": {"content-type": "text/html"},
+                    "body": stale_site.encode("utf-8"),
+                }
+            },
+        )[0],
+        website_html=good_site,
+    )
+    expect(
+        "线上官网版本落后被拦下（即使本地文件已同步）",
+        not live_stale["ok"] and any("线上官网" in e for e in live_stale["errors"]),
+    )
+    relay_body = json.dumps(_sample_latest(tag), ensure_ascii=False).encode("utf-8")
+    relay_stale = verify_online(
+        tag,
+        fetcher=_fake_release(
+            tag,
+            status_overrides={
+                DEFAULT_LATEST_URL: {
+                    "status": 200,
+                    "headers": {"x-fullfold-cache": "STALE"},
+                    "body": relay_body,
+                }
+            },
+        )[0],
+        website_html=good_site,
+    )
+    expect(
+        "更新中转 STALE 被拦下",
+        not relay_stale["ok"] and any("STALE" in e for e in relay_stale["errors"]),
+    )
+    relay_no_cache = verify_online(
+        tag,
+        fetcher=_fake_release(
+            tag,
+            status_overrides={DEFAULT_LATEST_URL: {"status": 200, "headers": {}, "body": relay_body}},
+        )[0],
+        website_html=good_site,
+    )
+    expect("更新中转缺失缓存标记被拦下", not relay_no_cache["ok"])
+    stale_latest_payload = _sample_latest(tag)
+    stale_latest_payload["tag_name"] = "v1.2.2"
+    relay_wrong_tag = verify_online(
+        tag,
+        fetcher=_fake_release(
+            tag,
+            status_overrides={
+                DEFAULT_LATEST_URL: {
+                    "status": 200,
+                    "headers": {"x-fullfold-cache": "HIT"},
+                    "body": json.dumps(stale_latest_payload, ensure_ascii=False).encode("utf-8"),
+                }
+            },
+        )[0],
+        website_html=good_site,
+    )
+    expect(
+        "更新中转版本不一致被拦下",
+        not relay_wrong_tag["ok"] and any("tag_name" in e for e in relay_wrong_tag["errors"]),
+    )
+    missing_ext_payload = _sample_latest(tag)
+    missing_ext_payload["assets"] = [
+        item
+        for item in missing_ext_payload["assets"]
+        if not item["name"].startswith("fullfold-extension-")
+    ]
+    expect(
+        "更新中转缺扩展资产被拦下",
+        bool(check_latest_payload(missing_ext_payload, tag, require_extension=True)),
+    )
     ext_ok = verify_online(
         tag, fetcher=_fake_release(tag)[0], website_html=good_site, require_extension=True
     )
@@ -572,7 +794,9 @@ def main(argv: list[str] | None = None) -> int:
         "--check-repo-sync", action="store_true", help="离线检查仓库 README/官网版本同步（不联网）"
     )
     parser.add_argument(
-        "--online", action="store_true", help="联网校验下载链接、字节数、SHA256SUMS 与官网入口"
+        "--online",
+        action="store_true",
+        help="联网校验下载链接、字节数、SHA256SUMS、线上官网入口与更新中转 latest.json",
     )
     parser.add_argument("--require-extension", action="store_true", help="额外要求扩展离线 zip 资产")
     parser.add_argument(
@@ -582,7 +806,17 @@ def main(argv: list[str] | None = None) -> int:
         "--release-base", default=DEFAULT_RELEASE_BASE, help="Release 资产下载 URL 模板（{tag} 占位）"
     )
     parser.add_argument(
-        "--website", type=Path, default=ROOT / "website/index.html", help="官网入口 HTML 路径"
+        "--website", type=Path, default=ROOT / "website/index.html", help="本地官网入口 HTML 路径"
+    )
+    parser.add_argument(
+        "--website-url",
+        default=DEFAULT_WEBSITE_URL,
+        help=f"线上官网地址（--online 实际请求；传空串禁用，默认 {DEFAULT_WEBSITE_URL}）",
+    )
+    parser.add_argument(
+        "--latest-url",
+        default=DEFAULT_LATEST_URL,
+        help=f"线上更新中转地址（--online 实际请求；传空串禁用，默认 {DEFAULT_LATEST_URL}）",
     )
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
@@ -610,6 +844,8 @@ def main(argv: list[str] | None = None) -> int:
             release_base=args.release_base,
             require_extension=args.require_extension,
             website_html=html,
+            website_url=args.website_url.strip() or None,
+            latest_url=args.latest_url.strip() or None,
             deep_checksum=args.deep_checksum,
         )
         report["online"] = online
@@ -627,6 +863,12 @@ def main(argv: list[str] | None = None) -> int:
         if "online" in report:
             status = "✓" if report["online"]["ok"] else "✗"
             print(status + f" 线上产物验真（{report['online']['assets_checked']} 个资产）")
+            latest = report["online"].get("latest")
+            if latest:
+                print(
+                    f"  更新中转：X-Fullfold-Cache={latest.get('cache')} / "
+                    f"tag_name={latest.get('tag_name')}"
+                )
             for error in report["online"]["errors"]:
                 print(f"  - {error}", file=sys.stderr)
     return code

@@ -8,6 +8,7 @@
 - **Windows 安装包在 Windows 本机编打**：用 `scripts/package_windows.ps1` 产出 `setup.exe`、便携 `zip` 与该端 `SHA256SUMS.txt` 片段。
 - **Linux 包由 GitHub Ubuntu 云端打包**：`.github/workflows/release.yml` 只编译上传 Linux（以及按需的扩展）artifact，不再云端编打 macOS / Windows，也不再直接创建 GitHub Release。
 - **本机合并直发**：三端 `dist/<tag>/` 产物片段经 `scripts/release_merge.py` 校验合并后，用 `scripts/release_publish.py` 跑齐发版前门禁、先上传草稿并核对远端资产清单与 `SHA256SUMS.txt`，再公开并做发布后线上验真。
+- **发布后收尾强制项**：部署 `website/` 到 Cloudflare Pages 并核对线上 `https://fullfold.xyz/` 已切到新版本；刷新并核对 `https://api.fullfold.xyz/v1/latest.json` 的 `tag_name` 为新版本且 `X-Fullfold-Cache` 非 `STALE`；最后由 `release_online_verify.py --online` 实际请求线上官网与更新中转验证通过，缺一不算发版完成。
 - 日常 push/PR 只跑轻量快检（`scripts/check.py --dev`）；夜间 `schedule`、手动 `workflow_dispatch` 与发版预检跑全量（见 `CONTRIBUTING.md`）。
 
 ## 1. 发版红线
@@ -149,8 +150,12 @@ python3 scripts/release_verify.py --tag vx.y.z --dist dist/vx.y.z \
    - 发版前门禁：`hygiene.py --tag`、`layers.py`、`payload_limits.py`、`extension_version.py`、`version_assets.py --check`、`licences.py --check`、`release_features.py`、`shared_mock.py --check`、`artifact_verify.py` / `release_verify.py` / `release_online_verify.py` 自测、`release_online_verify.py --tag vx.y.z --check-repo-sync`（阻断官网/README 漂移）与 `release_verify.py --tag vx.y.z --dist dist/vx.y.z --profile dist --platforms all --notes-file ... [--require-extension]`（含扩展升号、文案、资产与 SHA256SUMS 校验）。任一失败立即中止，不调用 `gh`。
    - 先草稿后公开：查询同名 Release；若已公开则拒绝覆盖；否则 `gh release create ... --draft`（已有草稿则 `gh release upload --clobber` + `gh release edit --draft --notes-file`）。
    - 远端核对：比对草稿远端资产清单与本地逐项一致（名称 + 字节数），下载远端 `SHA256SUMS.txt` 并与本地逐字节比对；任一不符非零退出、不公开。
-   - 公开与线上验真：`gh release edit <tag> --draft=false` 后自动执行 `python3 scripts/release_online_verify.py --tag vx.y.z --online --website website/index.html --check-repo-sync [--require-extension]`（联网校验各平台下载链接 200/字节数、`SHA256SUMS.txt` 覆盖与非空、官网入口版本与中英 README 同步）；失败打印回滚提示并非零退出。
-5. **独立复核（可选）**：
+   - 公开与线上验真：`gh release edit <tag> --draft=false` 后自动执行 `python3 scripts/release_online_verify.py --tag vx.y.z --online --website website/index.html --check-repo-sync [--require-extension]`（联网校验各平台下载链接 200/字节数、`SHA256SUMS.txt` 覆盖与非空、**实际请求 `https://fullfold.xyz/` 核对线上官网入口版本**、**实际请求 `https://api.fullfold.xyz/v1/latest.json` 核对 `tag_name` 与 `X-Fullfold-Cache` 非 `STALE`**，以及中英 README 同步）；失败打印回滚提示并非零退出。若因官网尚未部署或更新中转仍 `STALE` 导致失败，先完成下一步收尾并复验，不得跳过。
+5. **发布后收尾（强制，缺一不可）**：
+   - **部署官网并校验线上域名**：在发布提交上把 `website/` 部署到 Cloudflare Pages 项目 `fullfold`（例如 `npx wrangler pages deploy website --project-name fullfold --branch main`；部署前确认线上项目确为 `fullfold.xyz`、`origin/main:website/` 已同步目标版本且零插件商店链接），再核对 `https://fullfold.xyz/` 首页不再出现旧版本号、下载入口全部指向 `vx.y.z` 且关键子页返回 200；只改仓库 `website/` 不算上线。
+   - **刷新更新中转 `latest.json` 到新版本**：`curl -sS -D - https://api.fullfold.xyz/v1/latest.json` 必须返回 HTTP 200、`tag_name` 为新版本且 `X-Fullfold-Cache` 非 `STALE`。若仍为 `STALE`，用 Worker 的手动写入接口 `PUT /v1/latest.json`（Bearer `STATS_READ_TOKEN`，只存 Worker Secret，绝不写进仓库/日志/回报）灌入新版本 Release JSON，或核对并修复 D1 `latest_release_cache`（id=1）后清边缘缓存；同时排查上游 GitHub 拉取失败原因（常见为 Worker 未配置 `GITHUB_TOKEN` Secret，匿名 API 被限流；后续给 Worker 配只读 GitHub Token 可从根上消除 `STALE`）。
+   - 复验：`python3 scripts/release_online_verify.py --tag vx.y.z --online --check-repo-sync [--require-extension]` 实测通过后才算发版完成。
+6. **独立复核（可选）**：
    ```sh
    gh workflow run release.yml -f tag=vx.y.z -f verify_published=true   # 或本地直接跑：
    python3 scripts/release_online_verify.py --tag vx.y.z --online --website website/index.html [--require-extension] --check-repo-sync

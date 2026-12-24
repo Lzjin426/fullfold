@@ -11,9 +11,14 @@ import {
   ALLOWED_OS,
   CACHE_TTL_SECONDS,
   GITHUB_RELEASE_URL,
+  GITHUB_REPO_PATH,
+  GITHUB_WEB_LATEST_URL,
   MAX_BODY_BYTES,
   RELEASE_FIELDS,
   RELAY_USER_AGENT,
+  githubAssetDownloadUrl,
+  githubExpandedAssetsUrl,
+  githubReleasePageUrl,
 } from "./constants.ts";
 import { buildStats, formatDay } from "./stats.ts";
 import type {
@@ -213,6 +218,131 @@ function extractReleasePayload(body: unknown): Record<string, unknown> | null {
   return payload;
 }
 
+const RELEASE_TAG_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]*$/;
+const MAX_WEB_REDIRECTS = 3;
+
+function parseReleaseTagFromLocation(location: string | null): string | null {
+  if (!location) return null;
+  try {
+    const url = new URL(location, GITHUB_WEB_LATEST_URL);
+    const match = /\/releases\/tag\/([^/]+)\/?$/.exec(url.pathname);
+    if (!match) return null;
+    const tag = decodeURIComponent(match[1]);
+    return RELEASE_TAG_RE.test(tag) ? tag : null;
+  } catch {
+    return null;
+  }
+}
+
+function decodeHtmlAttr(value: string): string | null {
+  try {
+    return decodeURIComponent(value.replace(/&amp;/g, "&"));
+  } catch {
+    return null;
+  }
+}
+
+/// 从 GitHub `releases/expanded_assets/<tag>` HTML 中提取全部下载资产。
+/// 只认仓库自己的 `/releases/download/<tag>/<name>` href 且 tag 必须完全一致。
+function extractWebAssets(html: string, tag: string): Record<string, unknown>[] | null {
+  const repoPattern = GITHUB_REPO_PATH.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const hrefPattern = new RegExp(
+    `href="(?:https:\\/\\/github\\.com)?\\/${repoPattern}\\/releases\\/download\\/([^"\\/?#]+)\\/([^"?#]+)"`,
+    "g",
+  );
+  const assets: Record<string, unknown>[] = [];
+  const seen = new Set<string>();
+  for (const match of html.matchAll(hrefPattern)) {
+    const assetTag = decodeHtmlAttr(match[1]);
+    const name = decodeHtmlAttr(match[2]);
+    if (!assetTag || !name || assetTag !== tag || seen.has(name)) continue;
+    seen.add(name);
+    assets.push({
+      name,
+      browser_download_url: githubAssetDownloadUrl(tag, name),
+      size: null,
+    });
+  }
+  return assets.length > 0 ? assets : null;
+}
+
+/// Token-free 网页回退：先请求 `/releases/latest` 读 302 Location 得 tag，
+/// 再请求 `/releases/expanded_assets/<tag>` 解析资产列表。任何一步失败都返回 error。
+async function fetchTokenFreeRelease(
+  runtime: Runtime,
+): Promise<{ payloadJson: string } | { error: string }> {
+  let latestUrl = GITHUB_WEB_LATEST_URL;
+  let tag: string | null = null;
+  for (let hop = 0; hop <= MAX_WEB_REDIRECTS; hop += 1) {
+    let response: Response;
+    try {
+      response = await runtime.fetchImpl(latestUrl, {
+        method: "GET",
+        headers: {
+          "User-Agent": RELAY_USER_AGENT,
+          Accept: "text/html,application/xhtml+xml",
+        },
+        redirect: "manual",
+      });
+    } catch {
+      return { error: "upstream_unreachable" };
+    }
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get("location");
+      const nextTag = parseReleaseTagFromLocation(location);
+      if (nextTag) {
+        tag = nextTag;
+        break;
+      }
+      if (hop < MAX_WEB_REDIRECTS && location) {
+        try {
+          latestUrl = new URL(location, latestUrl).toString();
+        } catch {
+          return { error: "upstream_web_redirect" };
+        }
+        continue;
+      }
+      return { error: "upstream_web_redirect" };
+    }
+    if (!response.ok) return { error: "upstream_error" };
+    // 运行时若自动跟随重定向，最终 response.url 即 /releases/tag/<tag>。
+    tag = parseReleaseTagFromLocation(response.url);
+    break;
+  }
+  if (!tag) return { error: "upstream_web_tag" };
+
+  let assetsResponse: Response;
+  try {
+    assetsResponse = await runtime.fetchImpl(githubExpandedAssetsUrl(tag), {
+      method: "GET",
+      headers: {
+        "User-Agent": RELAY_USER_AGENT,
+        Accept: "text/html",
+      },
+    });
+  } catch {
+    return { error: "upstream_unreachable" };
+  }
+  if (!assetsResponse.ok) return { error: "upstream_error" };
+  let html: string;
+  try {
+    html = await assetsResponse.text();
+  } catch {
+    return { error: "upstream_invalid_html" };
+  }
+  const assets = extractWebAssets(html, tag);
+  if (!assets) return { error: "upstream_invalid_release" };
+  const payload = extractReleasePayload({
+    tag_name: tag,
+    html_url: githubReleasePageUrl(tag),
+    body: null,
+    published_at: null,
+    assets,
+  });
+  if (!payload) return { error: "upstream_invalid_release" };
+  return { payloadJson: JSON.stringify(payload) };
+}
+
 interface CachedRelease {
   payloadJson: string;
   fetchedAtMs: number;
@@ -345,6 +475,12 @@ async function handleLatest(
     }
   } catch {
     failure = "upstream_unreachable";
+  }
+
+  // API 限流/无 Token/失败时走公开网页回退，不携带任何凭据。
+  if (payloadJson === null) {
+    const web = await fetchTokenFreeRelease(runtime);
+    if ("payloadJson" in web) payloadJson = web.payloadJson;
   }
 
   if (payloadJson !== null) {
