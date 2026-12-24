@@ -67,8 +67,7 @@ internal fun RemoteLibraryCard(
     }
     // 离线缓存态点「重试」时仓库先置 CONNECTING（connected=false）；只要仍持有目录条目就保持已连接视图，
     // 避免刷新瞬间跳回连接表单。
-    val showConnected = state.connected ||
-        (state.status == RemoteRepoStatus.CONNECTING && state.itemCount > 0)
+    val showConnected = state.showsRemoteConnectedUi()
     if (showConnected) {
         RemoteConnectedCard(
             state = state,

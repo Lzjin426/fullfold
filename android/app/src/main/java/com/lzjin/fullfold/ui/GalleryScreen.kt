@@ -44,6 +44,7 @@ import com.lzjin.fullfold.data.GalleryFilter
 import com.lzjin.fullfold.data.GalleryItem
 import com.lzjin.fullfold.data.LibraryMeta
 import com.lzjin.fullfold.data.StatusView
+import com.lzjin.fullfold.data.remote.RemoteRepoState
 import com.lzjin.fullfold.ui.components.EmptyState
 import com.lzjin.fullfold.ui.components.GalleryTile
 import com.lzjin.fullfold.ui.components.IconActionButton
@@ -66,6 +67,7 @@ private data class EmptyCopy(
 fun GalleryScreen(
     wideLayout: Boolean,
     syncState: CloudSyncState,
+    remoteState: RemoteRepoState,
     state: PagedListState<GalleryItem>,
     meta: LibraryMeta?,
     filter: GalleryFilter,
@@ -84,6 +86,7 @@ fun GalleryScreen(
             selection = filter.selection,
             onSelect = onSelectFilter,
             onDismiss = { filterPanelOpen = false },
+            remoteState = remoteState,
         )
         return
     }

@@ -34,6 +34,7 @@ import com.lzjin.fullfold.R
 import com.lzjin.fullfold.data.CacheState
 import com.lzjin.fullfold.data.ClipSummary
 import com.lzjin.fullfold.data.ItemStatus
+import com.lzjin.fullfold.ui.shouldShowReadingMinutes
 import com.lzjin.fullfold.ui.theme.FullfoldTheme
 
 /**
@@ -93,12 +94,13 @@ fun ClipCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(7.dp))
+                val publishedDate = formatDate(clip.publishedAt)
                 Text(
-                    text = stringResource(
-                        R.string.clips_source_date,
-                        clip.source,
-                        formatDate(clip.publishedAt),
-                    ),
+                    text = if (clip.source.isNotBlank()) {
+                        stringResource(R.string.clips_source_date, clip.source, publishedDate)
+                    } else {
+                        publishedDate
+                    },
                     style = FullfoldTheme.type.caption,
                     color = colors.textSecondary,
                     maxLines = 1,
@@ -131,12 +133,14 @@ fun ClipCard(
                             maxLines = 1,
                         )
                     }
-                    Text(
-                        text = stringResource(R.string.reading_minutes, clip.readingMinutes),
-                        style = FullfoldTheme.type.micro,
-                        color = colors.textTertiary,
-                        maxLines = 1,
-                    )
+                    if (shouldShowReadingMinutes(clip.readingMinutes)) {
+                        Text(
+                            text = stringResource(R.string.reading_minutes, clip.readingMinutes),
+                            style = FullfoldTheme.type.micro,
+                            color = colors.textTertiary,
+                            maxLines = 1,
+                        )
+                    }
                     if (clip.cacheState != CacheState.CACHED) {
                         CacheStateChip(state = clip.cacheState)
                     }

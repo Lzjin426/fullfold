@@ -44,6 +44,7 @@ import com.lzjin.fullfold.data.FilterSelection
 import com.lzjin.fullfold.data.LibraryCounts
 import com.lzjin.fullfold.data.ScopeFacets
 import com.lzjin.fullfold.data.StatusView
+import com.lzjin.fullfold.data.remote.RemoteRepoState
 import com.lzjin.fullfold.ui.components.ReadOnlyBadge
 import com.lzjin.fullfold.ui.components.TopBar
 import com.lzjin.fullfold.ui.theme.FullfoldTheme
@@ -344,8 +345,10 @@ internal fun FilterPanel(
     selection: FilterSelection,
     onSelect: (FilterSelection) -> Unit,
     onDismiss: () -> Unit,
+    remoteState: RemoteRepoState? = null,
 ) {
     val colors = FullfoldTheme.colors
+    val remoteActive = libraryPresentationOf(remoteState) == LibraryPresentation.REMOTE
     BackHandler(onBack = onDismiss)
     Column(
         modifier = Modifier
@@ -356,7 +359,13 @@ internal fun FilterPanel(
             title = stringResource(R.string.filter_title),
             horizontalPadding = 16.dp,
             onBack = onDismiss,
-            actions = { ReadOnlyBadge() },
+            actions = {
+                ReadOnlyBadge(
+                    text = stringResource(
+                        if (remoteActive) R.string.read_only_badge_remote else R.string.read_only_badge,
+                    ),
+                )
+            },
         )
         Column(
             modifier = Modifier
