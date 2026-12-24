@@ -109,6 +109,37 @@
       "invalid_parent": "409 invalid_parent"
     }
   },
+  "catalog": {
+    "status": "derived_cache_not_source_of_truth",
+    "version": 1,
+    "manifest_path": "catalog/manifest.json",
+    "manifest_fields": ["v", "library_id", "item_count", "generated_at_ms", "shards"],
+    "shard_entry_fields": ["sha256", "bytes"],
+    "max_shards": 4096,
+    "shard_max_bytes": 33554432,
+    "etag_rule": "sha256_hex(canonical_manifest_bytes)",
+    "shard_object_prefix": "o",
+    "shard_version": 1,
+    "shard_fields": ["v", "library_id", "items"],
+    "shard_item_fields": ["id", "kind", "title", "folders", "tags", "status", "deleted", "added_at_ms", "updated_at_ms", "bytes", "sha256", "content_sha256", "preview"],
+    "item_kinds": ["image", "article", "video"],
+    "item_statuses": ["inbox", "filed", "archived"],
+    "preview_fields": ["sha256", "bytes", "w", "h", "format"],
+    "preview_formats": ["webp", "png", "jpeg"],
+    "preview_transparent_formats": ["webp", "png"],
+    "preview_long_edge_min": 256,
+    "preview_long_edge_max": 512,
+    "preview_no_upscale": true,
+    "unknown_fields": "reject",
+    "version_policy": "v==1 strict; unknown v => skip catalog and fall back to head->commit->tree",
+    "cas": {
+      "create": {"expected_etag": null},
+      "update": {"expected_etag": "current etag"},
+      "conflict_status": 409,
+      "conflict_body": "error + current + etag"
+    },
+    "fallback": "any missing/corrupt/unknown-version catalog or old server => head->commit->tree; never blocks main sync"
+  },
   "pairing": {
     "connection_key_prefix": "qk_",
     "connection_key_bytes": 32,
@@ -120,6 +151,35 @@
     "pairing_code_ttl_ms": 600000,
     "max_active_codes_per_account": 8,
     "single_use": true
+  },
+  "mobile": {
+    "token_prefix": "qm_",
+    "token_bytes": 32,
+    "token_format": "^qm_[A-Za-z0-9_-]{43}$",
+    "token_storage": "sha256_hex_only",
+    "token_id_prefix": "mt_",
+    "token_id_bytes": 16,
+    "token_id_format": "^mt_[A-Za-z0-9_-]{22}$",
+    "scope": "read",
+    "library_bound": true,
+    "max_active_tokens_per_account": 32,
+    "pairing": {
+      "endpoint": "POST /v1/mobile/pair",
+      "consumes": "one-time qp_ code from POST /v1/pairing-codes (same TTL and pool as desktop /v1/pair)",
+      "single_use": true
+    },
+    "readonly_allowlist": [
+      {"method": "GET", "path": "/v1/health"},
+      {"method": "GET", "path": "/v1/catalog"},
+      {"method": "GET", "path": "/v1/head"},
+      {"method": "HEAD", "path": "/v1/objects/{kind}/{sha256}"},
+      {"method": "GET", "path": "/v1/objects/{kind}/{sha256}"}
+    ],
+    "deny_default": "403 forbidden_readonly for every non-allowlisted route/method",
+    "auth_errors": {
+      "unauthorized": "401 unknown/malformed/missing credential",
+      "token_revoked": "401 known qm_ token revoked (any request)"
+    }
   },
   "quota": {
     "default_do_bytes": 4294967296,
@@ -142,19 +202,26 @@
     "invalid_request": {"status": 400, "message": "invalid request"},
     "invalid_object_key": {"status": 400, "message": "invalid object key"},
     "unauthorized": {"status": 401, "message": "unauthorized"},
+    "token_revoked": {"status": 401, "message": "token revoked"},
     "pair_invalid": {"status": 401, "message": "pair invalid"},
     "pair_expired": {"status": 401, "message": "pair expired"},
+    "pair_used": {"status": 401, "message": "pair used"},
     "forbidden": {"status": 403, "message": "forbidden"},
+    "forbidden_readonly": {"status": 403, "message": "forbidden readonly"},
     "not_found": {"status": 404, "message": "not found"},
     "no_head": {"status": 404, "message": "no head"},
+    "no_catalog": {"status": 404, "message": "no catalog"},
+    "token_not_found": {"status": 404, "message": "token not found"},
     "method_not_allowed": {"status": 405, "message": "method not allowed"},
     "already_initialized": {"status": 409, "message": "already initialized"},
     "conflict": {"status": 409, "message": "conflict"},
     "invalid_parent": {"status": 409, "message": "invalid parent"},
     "too_large": {"status": 413, "message": "too large"},
     "invalid_head": {"status": 422, "message": "invalid head"},
+    "invalid_catalog": {"status": 422, "message": "invalid catalog"},
     "invalid_object": {"status": 422, "message": "invalid object"},
     "too_many_pairing_codes": {"status": 429, "message": "too many pairing codes"},
+    "too_many_mobile_tokens": {"status": 429, "message": "too many mobile tokens"},
     "storage_error": {"status": 500, "message": "storage error"},
     "setup_disabled": {"status": 503, "message": "setup disabled"},
     "pair_unavailable": {"status": 503, "message": "pair unavailable"},
@@ -170,6 +237,11 @@
     {"method": "HEAD", "path": "/v1/objects/{kind}/{sha256}", "auth": "Bearer qk_", "success": {"status": 200, "headers": "Content-Length, ETag"}, "errors": ["400 invalid_object_key", "401 unauthorized", "404"]},
     {"method": "GET", "path": "/v1/objects/{kind}/{sha256}", "auth": "Bearer qk_", "success": {"status": 200, "headers": "Content-Type: application/octet-stream"}, "errors": ["401 unauthorized", "404 not_found"]},
     {"method": "PUT", "path": "/v1/objects/{kind}/{sha256}", "auth": "Bearer qk_", "success": {"status": "201 first write / 200 idempotent", "body": "{\"ok\":true,\"etag\":\"<sha256>\"}"}, "errors": ["400 invalid_object_key", "401 unauthorized", "413 too_large", "422 invalid_object", "507 quota_exceeded"]},
-    {"method": "DELETE", "path": "/v1/objects/{kind}/{sha256}", "auth": "Bearer qk_", "success": {"status": 200, "body": "{\"ok\":true}"}, "errors": ["400 invalid_object_key", "401 unauthorized"]}
+    {"method": "DELETE", "path": "/v1/objects/{kind}/{sha256}", "auth": "Bearer qk_", "success": {"status": 200, "body": "{\"ok\":true}"}, "errors": ["400 invalid_object_key", "401 unauthorized"]},
+    {"method": "GET", "path": "/v1/catalog", "auth": "Bearer qk_ or Bearer qm_", "success": {"status": 200, "body": "{\"manifest\":<CatalogManifest>,\"etag\":\"<etag>\"}"}, "errors": ["401 unauthorized", "401 token_revoked", "404 no_catalog"]},
+    {"method": "PUT", "path": "/v1/catalog", "auth": "Bearer qk_", "request": "{\"manifest\":<CatalogManifest>,\"expected_etag\":<string|null>} or If-Match", "success": {"status": 200, "body": "{\"etag\":\"<etag>\"}"}, "errors": ["401 unauthorized", "403 forbidden_readonly", "409 conflict (+current, etag)", "422 invalid_catalog"]},
+    {"method": "POST", "path": "/v1/mobile/pair", "auth": "none", "request": "{\"code\":\"qp_...\",\"label\"?:string}", "success": {"status": 201, "body": "{\"token\":\"qm_...\",\"token_id\":\"mt_...\",\"scope\":\"read\",\"library_id\":\"<lib>\",\"created_at_ms\":<ms>}"}, "errors": ["400 invalid_request", "401 pair_expired", "401 pair_invalid", "401 pair_used", "429 too_many_mobile_tokens"]},
+    {"method": "GET", "path": "/v1/mobile/tokens", "auth": "Bearer qk_", "success": {"status": 200, "body": "{\"tokens\":[{\"token_id\":\"mt_...\",\"scope\":\"read\",\"label\":null,\"created_at_ms\":<ms>,\"last_used_at_ms\":<ms|null>,\"revoked\":false,\"revoked_at_ms\":<ms|null>}]}"}, "errors": ["401 unauthorized", "403 forbidden_readonly"]},
+    {"method": "DELETE", "path": "/v1/mobile/tokens/{id}", "auth": "Bearer qk_", "success": {"status": 200, "body": "{\"ok\":true,\"token_id\":\"mt_...\",\"revoked\":true,\"revoked_at_ms\":<ms>}"}, "errors": ["400 invalid_request", "401 unauthorized", "403 forbidden_readonly", "404 token_not_found"]}
   ]
 }

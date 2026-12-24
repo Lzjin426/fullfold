@@ -39,6 +39,11 @@ pub(crate) static WORKER_MODULES: &[WorkerModule] = &[
         bytes: include_str!("../../../../../services/cloud-sync-worker/src/blobs.js").as_bytes(),
     },
     WorkerModule {
+        name: "src/catalog.js",
+        content_type: "application/javascript+module",
+        bytes: include_str!("../../../../../services/cloud-sync-worker/src/catalog.js").as_bytes(),
+    },
+    WorkerModule {
         name: "src/constants.js",
         content_type: "application/javascript+module",
         bytes: include_str!("../../../../../services/cloud-sync-worker/src/constants.js").as_bytes(),
@@ -62,6 +67,11 @@ pub(crate) static WORKER_MODULES: &[WorkerModule] = &[
         name: "src/index.js",
         content_type: "application/javascript+module",
         bytes: include_str!("../../../../../services/cloud-sync-worker/src/index.js").as_bytes(),
+    },
+    WorkerModule {
+        name: "src/mobile.js",
+        content_type: "application/javascript+module",
+        bytes: include_str!("../../../../../services/cloud-sync-worker/src/mobile.js").as_bytes(),
     },
     WorkerModule {
         name: "src/objects.js",

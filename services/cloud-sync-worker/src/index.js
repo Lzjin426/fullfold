@@ -1,9 +1,11 @@
 // Fullfold 自部署云同步 Worker 入口：固定 HTTP 路由、鉴权、DO 调用与 D1 目录投影。
 // 不写 console 日志，不读取/持久化 IP 与原始 UA；错误只返回固定错误体。
 import {
+  MAX_CATALOG_BODY_BYTES,
   MAX_OBJECT_BYTES,
   MAX_JSON_BODY_BYTES,
   MAX_PAIR_BODY_BYTES,
+  MOBILE_SPEC,
   PAIRING_SPEC,
   PROTOCOL_ID,
   SERVICE_NAME,
@@ -18,6 +20,15 @@ import {
   parseBearerToken,
   sha256Hex,
 } from "./auth.js";
+import {
+  MAX_MOBILE_LABEL_LENGTH,
+  generateMobileToken,
+  generateMobileTokenId,
+  isMobileReadonlyAllowed,
+  isMobileToken,
+  isMobileTokenFormat,
+  isMobileTokenIdFormat,
+} from "./mobile.js";
 import {
   createObjectStore,
   isPlainObject,
@@ -35,6 +46,7 @@ export { BlobsDO } from "./blobs.js";
 
 export const ACCOUNT_DO_NAME = "main";
 const OBJECT_ROUTE_RE = /^\/v1\/objects\/([^/]+)\/([^/]+)$/;
+const MOBILE_TOKEN_ROUTE_RE = /^\/v1\/mobile\/tokens\/([^/]+)$/;
 
 function currentNow(options) {
   return options && typeof options.now === "function" ? options.now() : Date.now();
@@ -62,7 +74,7 @@ function callLibrary(env, libraryId, path, body) {
   return doCall(env.LIBRARY, libraryId, path, body);
 }
 
-async function authenticate(request, env) {
+async function authenticateQk(request, env) {
   const token = parseBearerToken(request.headers.get("authorization"));
   if (typeof token !== "string" || !token.startsWith("qk_") || token.length < 20) {
     return null;
@@ -70,7 +82,39 @@ async function authenticate(request, env) {
   const qkSha256 = await sha256Hex(token);
   const result = await callAccount(env, "/authorize", { qkSha256 });
   if (!result || result.ok !== true) return null;
-  return { accountId: result.accountId, libraryId: result.libraryId };
+  return { kind: "qk", accountId: result.accountId, libraryId: result.libraryId };
+}
+
+async function authenticateMobileToken(token, env, nowMs) {
+  if (!isMobileTokenFormat(token)) return { error: "unauthorized" };
+  const qmSha256 = await sha256Hex(token);
+  const result = await callAccount(env, "/mobile/authorize", { qmSha256, nowMs });
+  if (result && result.ok === true) {
+    return {
+      auth: {
+        kind: "qm",
+        accountId: result.accountId,
+        libraryId: result.libraryId,
+        tokenId: result.tokenId,
+        scope: "read",
+      },
+    };
+  }
+  if (result && result.reason === "token_revoked") return { error: "token_revoked" };
+  return { error: "unauthorized" };
+}
+
+async function resolveAuth(request, env, mobileAuth) {
+  if (mobileAuth) return mobileAuth;
+  return await authenticateQk(request, env);
+}
+
+// 变更路由只认完整 qk_；qm_ 即使在白名单外被漏放也返回 403 forbidden_readonly。
+async function requireQkAuth(request, env, mobileAuth) {
+  const auth = await resolveAuth(request, env, mobileAuth);
+  if (!auth) return { error: "unauthorized" };
+  if (auth.kind !== "qk") return { error: "forbidden_readonly" };
+  return { auth };
 }
 
 async function readBodyBytes(request, limit) {
@@ -201,9 +245,9 @@ async function handleSetup(request, env, options) {
   return jsonResponse(200, { connection_key: connectionKey });
 }
 
-async function handlePairingCodes(request, env, options) {
-  const auth = await authenticate(request, env);
-  if (!auth) return errorResponse("unauthorized");
+async function handlePairingCodes(request, env, options, mobileAuth) {
+  const gate = await requireQkAuth(request, env, mobileAuth);
+  if (gate.error) return errorResponse(gate.error);
   const code = generatePairingCode();
   const codeHash = await sha256Hex(code);
   const result = await callAccount(env, "/pairing-codes", {
@@ -246,8 +290,8 @@ async function handlePair(request, env, options) {
   return errorResponse("pair_invalid");
 }
 
-async function handleHeadGet(request, env) {
-  const auth = await authenticate(request, env);
+async function handleHeadGet(request, env, mobileAuth) {
+  const auth = await resolveAuth(request, env, mobileAuth);
   if (!auth) return errorResponse("unauthorized");
   const result = await callLibrary(env, auth.libraryId, "/head/get", {});
   if (!result || result.ok !== true) return errorResponse("storage_error");
@@ -263,9 +307,24 @@ function parseIfMatch(value) {
   return raw;
 }
 
-async function handleHeadPut(request, env, options) {
-  const auth = await authenticate(request, env);
-  if (!auth) return errorResponse("unauthorized");
+function resolveExpectedEtag(request, body) {
+  const ifMatch = request.headers.get("if-match");
+  if (ifMatch !== null) {
+    return { ok: true, expectedEtag: parseIfMatch(ifMatch), hasExpectedEtag: true };
+  }
+  if (Object.prototype.hasOwnProperty.call(body, "expected_etag")) {
+    if (body.expected_etag !== null && typeof body.expected_etag !== "string") {
+      return { ok: false };
+    }
+    return { ok: true, expectedEtag: body.expected_etag, hasExpectedEtag: true };
+  }
+  return { ok: true, expectedEtag: null, hasExpectedEtag: false };
+}
+
+async function handleHeadPut(request, env, options, mobileAuth) {
+  const gate = await requireQkAuth(request, env, mobileAuth);
+  if (gate.error) return errorResponse(gate.error);
+  const auth = gate.auth;
   const read = await readJsonBody(request, MAX_JSON_BODY_BYTES);
   if (!read.ok) {
     if (read.tooLarge) return errorResponse("too_large");
@@ -276,27 +335,13 @@ async function handleHeadPut(request, env, options) {
   for (const key of Object.keys(body)) {
     if (key !== "head" && key !== "expected_etag") return errorResponse("invalid_request");
   }
-  let expectedEtag;
-  let hasExpectedEtag;
-  const ifMatch = request.headers.get("if-match");
-  if (ifMatch !== null) {
-    expectedEtag = parseIfMatch(ifMatch);
-    hasExpectedEtag = true;
-  } else if (Object.prototype.hasOwnProperty.call(body, "expected_etag")) {
-    if (body.expected_etag !== null && typeof body.expected_etag !== "string") {
-      return errorResponse("invalid_request");
-    }
-    expectedEtag = body.expected_etag;
-    hasExpectedEtag = true;
-  } else {
-    expectedEtag = null;
-    hasExpectedEtag = false;
-  }
+  const expected = resolveExpectedEtag(request, body);
+  if (!expected.ok) return errorResponse("invalid_request");
   const nowMs = currentNow(options);
   const result = await callLibrary(env, auth.libraryId, "/head/put", {
     head: body.head,
-    expectedEtag,
-    hasExpectedEtag,
+    expectedEtag: expected.expectedEtag,
+    hasExpectedEtag: expected.hasExpectedEtag,
     accountId: auth.accountId,
     nowMs,
   });
@@ -312,9 +357,17 @@ async function handleHeadPut(request, env, options) {
   return errorResponse("storage_error");
 }
 
-async function handleObjectRoute(request, env, path, method, options) {
-  const auth = await authenticate(request, env);
-  if (!auth) return errorResponse("unauthorized");
+async function handleObjectRoute(request, env, path, method, options, mobileAuth) {
+  const isWrite = method === "PUT" || method === "DELETE";
+  let auth;
+  if (isWrite) {
+    const gate = await requireQkAuth(request, env, mobileAuth);
+    if (gate.error) return errorResponse(gate.error);
+    auth = gate.auth;
+  } else {
+    auth = await resolveAuth(request, env, mobileAuth);
+    if (!auth) return errorResponse("unauthorized");
+  }
   const match = OBJECT_ROUTE_RE.exec(path);
   if (!match) return errorResponse("not_found");
   const kind = match[1];
@@ -410,11 +463,144 @@ async function handleObjectRoute(request, env, path, method, options) {
   return jsonResponse(reserve.created ? 201 : 200, { ok: true, etag: sha });
 }
 
+// ---------------------------------------------------------------- catalog 与手机只读凭据
+
+async function handleCatalogGet(request, env, mobileAuth) {
+  const auth = await resolveAuth(request, env, mobileAuth);
+  if (!auth) return errorResponse("unauthorized");
+  const result = await callLibrary(env, auth.libraryId, "/catalog/get", {});
+  if (!result || result.ok !== true) return errorResponse("storage_error");
+  if (!result.manifest) return errorResponse("no_catalog");
+  return jsonResponse(200, { manifest: result.manifest, etag: result.etag });
+}
+
+async function handleCatalogPut(request, env, options, mobileAuth) {
+  const gate = await requireQkAuth(request, env, mobileAuth);
+  if (gate.error) return errorResponse(gate.error);
+  const auth = gate.auth;
+  const read = await readJsonBody(request, MAX_CATALOG_BODY_BYTES);
+  if (!read.ok) {
+    if (read.tooLarge) return errorResponse("too_large");
+    return errorResponse("invalid_request");
+  }
+  const body = read.value;
+  if (!isPlainObject(body)) return errorResponse("invalid_request");
+  for (const key of Object.keys(body)) {
+    if (key !== "manifest" && key !== "expected_etag") return errorResponse("invalid_request");
+  }
+  const expected = resolveExpectedEtag(request, body);
+  if (!expected.ok) return errorResponse("invalid_request");
+  const result = await callLibrary(env, auth.libraryId, "/catalog/put", {
+    manifest: body.manifest,
+    expectedEtag: expected.expectedEtag,
+    hasExpectedEtag: expected.hasExpectedEtag,
+    libraryId: auth.libraryId,
+    nowMs: currentNow(options),
+  });
+  if (result && result.ok === true && typeof result.etag === "string") {
+    return jsonResponse(200, { etag: result.etag });
+  }
+  if (result && result.reason === "conflict") {
+    return errorResponse("conflict", { current: result.current ?? null, etag: result.etag ?? null });
+  }
+  if (result && result.reason === "invalid_catalog") return errorResponse("invalid_catalog");
+  if (result && result.reason === "invalid_request") return errorResponse("invalid_request");
+  return errorResponse("storage_error");
+}
+
+async function handleMobilePair(request, env, options) {
+  const read = await readJsonBody(request, MAX_PAIR_BODY_BYTES);
+  if (!read.ok) {
+    if (read.tooLarge) return errorResponse("too_large");
+    return errorResponse("invalid_request");
+  }
+  const body = read.value;
+  if (!isPlainObject(body)) return errorResponse("invalid_request");
+  for (const key of Object.keys(body)) {
+    if (key !== "code" && key !== "label") return errorResponse("invalid_request");
+  }
+  if (
+    body.label !== undefined
+    && (typeof body.label !== "string" || body.label.length > MAX_MOBILE_LABEL_LENGTH)
+  ) {
+    return errorResponse("invalid_request");
+  }
+  if (!isPairingCodeFormat(body.code)) return errorResponse("pair_invalid");
+  const token = generateMobileToken();
+  const tokenId = generateMobileTokenId();
+  const codeHash = await sha256Hex(body.code);
+  const qmSha256 = await sha256Hex(token);
+  const result = await callAccount(env, "/mobile/pair", {
+    codeHash,
+    qmSha256,
+    tokenId,
+    label: body.label === undefined ? null : body.label,
+    nowMs: currentNow(options),
+    maxActive: MOBILE_SPEC.max_active_tokens_per_account,
+  });
+  if (result && result.ok === true) {
+    return jsonResponse(201, {
+      token,
+      token_id: result.tokenId,
+      scope: result.scope,
+      library_id: result.libraryId,
+      created_at_ms: result.createdAtMs,
+    });
+  }
+  if (result && result.reason === "pair_expired") return errorResponse("pair_expired");
+  if (result && result.reason === "pair_used") return errorResponse("pair_used");
+  if (result && result.reason === "too_many_mobile_tokens") {
+    return errorResponse("too_many_mobile_tokens");
+  }
+  if (result && result.reason === "pair_invalid") return errorResponse("pair_invalid");
+  return errorResponse("storage_error");
+}
+
+async function handleMobileTokensList(request, env, mobileAuth) {
+  const gate = await requireQkAuth(request, env, mobileAuth);
+  if (gate.error) return errorResponse(gate.error);
+  const result = await callAccount(env, "/mobile/tokens/list", {});
+  if (!result || result.ok !== true) return errorResponse("storage_error");
+  return jsonResponse(200, { tokens: result.tokens });
+}
+
+async function handleMobileTokenDelete(request, env, options, mobileAuth, tokenId) {
+  const gate = await requireQkAuth(request, env, mobileAuth);
+  if (gate.error) return errorResponse(gate.error);
+  if (!isMobileTokenIdFormat(tokenId)) return errorResponse("token_not_found");
+  const result = await callAccount(env, "/mobile/tokens/revoke", {
+    tokenId,
+    nowMs: currentNow(options),
+  });
+  if (result && result.ok === true) {
+    return jsonResponse(200, {
+      ok: true,
+      token_id: result.tokenId,
+      revoked: true,
+      revoked_at_ms: result.revokedAtMs,
+    });
+  }
+  if (result && result.reason === "token_not_found") return errorResponse("token_not_found");
+  return errorResponse("storage_error");
+}
+
 export async function handleRequest(request, env, ctx = {}, options = {}) {
   try {
     const url = new URL(request.url);
     const path = url.pathname;
     const method = request.method.toUpperCase();
+
+    // qm_ 手机只读凭据：先认证/吊销（401），再默认拒绝白名单（403）。
+    const token = parseBearerToken(request.headers.get("authorization"));
+    let mobileAuth = null;
+    if (isMobileToken(token)) {
+      const checked = await authenticateMobileToken(token, env, currentNow(options));
+      if (!checked.auth) return errorResponse(checked.error);
+      mobileAuth = checked.auth;
+      if (!isMobileReadonlyAllowed(method, path, OBJECT_ROUTE_RE)) {
+        return errorResponse("forbidden_readonly");
+      }
+    }
 
     if (path === "/v1/health") {
       if (method !== "GET") return errorResponse("method_not_allowed");
@@ -433,17 +619,35 @@ export async function handleRequest(request, env, ctx = {}, options = {}) {
       if (method !== "POST") return errorResponse("method_not_allowed");
       return await handlePair(request, env, options);
     }
+    if (path === "/v1/mobile/pair") {
+      if (method !== "POST") return errorResponse("method_not_allowed");
+      return await handleMobilePair(request, env, options);
+    }
     if (path === "/v1/pairing-codes") {
       if (method !== "POST") return errorResponse("method_not_allowed");
-      return await handlePairingCodes(request, env, options);
+      return await handlePairingCodes(request, env, options, mobileAuth);
     }
     if (path === "/v1/head") {
-      if (method === "GET") return await handleHeadGet(request, env);
-      if (method === "PUT") return await handleHeadPut(request, env, options);
+      if (method === "GET") return await handleHeadGet(request, env, mobileAuth);
+      if (method === "PUT") return await handleHeadPut(request, env, options, mobileAuth);
       return errorResponse("method_not_allowed");
     }
+    if (path === "/v1/catalog") {
+      if (method === "GET") return await handleCatalogGet(request, env, mobileAuth);
+      if (method === "PUT") return await handleCatalogPut(request, env, options, mobileAuth);
+      return errorResponse("method_not_allowed");
+    }
+    if (path === "/v1/mobile/tokens") {
+      if (method !== "GET") return errorResponse("method_not_allowed");
+      return await handleMobileTokensList(request, env, mobileAuth);
+    }
+    const mobileTokenMatch = MOBILE_TOKEN_ROUTE_RE.exec(path);
+    if (mobileTokenMatch) {
+      if (method !== "DELETE") return errorResponse("method_not_allowed");
+      return await handleMobileTokenDelete(request, env, options, mobileAuth, mobileTokenMatch[1]);
+    }
     if (path === "/v1/objects" || path.startsWith("/v1/objects/")) {
-      return await handleObjectRoute(request, env, path, method, options);
+      return await handleObjectRoute(request, env, path, method, options, mobileAuth);
     }
     return errorResponse("not_found");
   } catch {

@@ -7,6 +7,11 @@ import {
   validateHeadObject,
   validateObjectEnvelope,
 } from "./objects.js";
+import {
+  canonicalCatalogManifestText,
+  catalogManifestEtag,
+  validateCatalogManifest,
+} from "./catalog.js";
 import { execSql, internalJson, queryRows, SerialQueue, withTransaction } from "./do_helpers.js";
 
 const ACCOUNT_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
@@ -24,6 +29,10 @@ export class LibraryDO {
     this.sql.exec(
       "CREATE TABLE IF NOT EXISTS commit_log (seq INTEGER PRIMARY KEY, head_id TEXT NOT NULL, commit_sha TEXT NOT NULL, tree_sha TEXT NOT NULL, parents_json TEXT NOT NULL, device TEXT NOT NULL, device_name TEXT NOT NULL, time_ms INTEGER NOT NULL, message TEXT NOT NULL, app TEXT NOT NULL, recorded_at_ms INTEGER NOT NULL)",
     );
+    // Catalog 可变清单：派生缓存 + CAS，独立于 head/commit/tree。
+    this.sql.exec(
+      "CREATE TABLE IF NOT EXISTS catalog (id INTEGER PRIMARY KEY CHECK (id = 1), etag TEXT NOT NULL, manifest_json TEXT NOT NULL, updated_ms INTEGER NOT NULL)",
+    );
   }
 
   async fetch(request) {
@@ -39,6 +48,8 @@ export class LibraryDO {
     return this.queue.run(async () => {
       if (url.pathname === "/head/get") return internalJson(this.getHead());
       if (url.pathname === "/head/put") return internalJson(await this.putHead(body));
+      if (url.pathname === "/catalog/get") return internalJson(this.getCatalog());
+      if (url.pathname === "/catalog/put") return internalJson(await this.putCatalog(body));
       return internalJson({ ok: false, reason: "not_found" }, 404);
     });
   }
@@ -169,5 +180,79 @@ export class LibraryDO {
         timeMs: commit.time_ms,
       },
     };
+  }
+
+  getCatalog() {
+    const row = queryRows(this.sql, "SELECT etag, manifest_json FROM catalog WHERE id = 1")[0];
+    if (!row) return { ok: true, manifest: null, etag: null };
+    let manifest;
+    try {
+      manifest = JSON.parse(row.manifest_json);
+    } catch {
+      return { ok: false, reason: "storage_error" };
+    }
+    return { ok: true, manifest, etag: row.etag };
+  }
+
+  async putCatalog(body) {
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return { ok: false, reason: "invalid_catalog" };
+    }
+    if (
+      typeof body.libraryId !== "string"
+      || !ACCOUNT_ID_RE.test(body.libraryId)
+      || !isSafeInteger(body.nowMs)
+    ) {
+      return { ok: false, reason: "invalid_request" };
+    }
+    const manifest = body.manifest;
+    if (!validateCatalogManifest(manifest, body.libraryId)) {
+      return { ok: false, reason: "invalid_catalog" };
+    }
+    const canonical = canonicalCatalogManifestText(manifest);
+    const etag = await catalogManifestEtag(manifest);
+    const expectedEtag = body.expectedEtag === undefined ? null : body.expectedEtag;
+    const hasExpectedEtag = body.hasExpectedEtag === true;
+    const currentRow = queryRows(this.sql, "SELECT etag, manifest_json FROM catalog WHERE id = 1")[0];
+
+    // CAS 语义与 /v1/head 一致：新建要求 expected_etag=null，更新要求匹配当前 etag。
+    if (!currentRow) {
+      if (!hasExpectedEtag || expectedEtag !== null) {
+        return { ok: false, reason: "conflict", current: null, etag: null };
+      }
+    } else if (
+      !hasExpectedEtag
+      || typeof expectedEtag !== "string"
+      || expectedEtag !== currentRow.etag
+    ) {
+      let current = null;
+      try {
+        current = JSON.parse(currentRow.manifest_json);
+      } catch {
+        current = null;
+      }
+      return { ok: false, reason: "conflict", current, etag: currentRow.etag };
+    }
+
+    withTransaction(this.storage, () => {
+      if (currentRow) {
+        execSql(
+          this.sql,
+          "UPDATE catalog SET etag = ?, manifest_json = ?, updated_ms = ? WHERE id = 1",
+          etag,
+          canonical,
+          body.nowMs,
+        );
+      } else {
+        execSql(
+          this.sql,
+          "INSERT INTO catalog (id, etag, manifest_json, updated_ms) VALUES (1, ?, ?, ?)",
+          etag,
+          canonical,
+          body.nowMs,
+        );
+      }
+    });
+    return { ok: true, etag };
   }
 }
