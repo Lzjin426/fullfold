@@ -143,3 +143,69 @@ adb -s emulator-5554 shell am start -W -n com.lzjin.fullfold.spike/.MainActivity
 - arm64 真机运行未验（同第 5 节）。
 - 16KB 镜像仅验证 x86_64 页大小与目录读取；arm64 16KB 设备/镜像上的 FFI + JNA 运行与媒体落盘仍待验。
 - 16KB 镜像上 5 次短连接首屏耗时（2461ms）显著高于 API 29（63ms），M2/M3 若以 16KB 设备为目标需评估连接复用或请求合并。
+
+## 7. M2 大库样本基线（10k 合成目录）
+
+> 证据与清单：仓库外 `android-evidence/m2-catalog/INDEX.md`（服务端 summary/日志、宿主测量 JSON、设备截图/UI dump/meminfo，不入 git）。采集时间 2026-12-24 18:57–19:04（UTC+8）。本任务只用合成协议样本与本地只读测试服务，不接真实同步/云。
+
+### 7.1 样本构成与复现
+
+- `android/tools/test_service.py` 新增 `--catalog-size N`：默认 `2` 逐字节保持既有 shared-mock 双条目样本（commit/tree sha、对象集、日志格式不变）；`N≠2` 生成确定性合成库。新增 `--keep-alive`（默认关闭，保持原短连接行为）与按类别的请求/字节统计（日志行 `cat=` 与 `peer_port=`，退出时 `by_category`）。写方法仍一律 405、只读。
+- 10k 样本（`tree_sha=446c442a…`，`commit=a9d00bfc…`，seq=1）：
+  - 树 20,001 条目 = `meta/library.json` ×1 + `2026/2026-12/<id>/item.json` ×10,000 + `<id>/files/original.png` ×10,000（缩略图即该媒体对象，128×128 PNG），**tree 对象 3,120,149 B**（约 156 B/条目）。
+  - `item.json`：539–768 B（均值 622.8 B，合计 6,228,096 B），含 id/title/tags/status/folder/rating/note/excerpt/sha256/bytes/ext/width/height/source_url。
+  - 缩略图：256 张确定性 128×128 PNG 按条目序号轮换（内容寻址去重为 256 个唯一 blob），1,732–3,474 B（均值 2,614 B，唯一对象合计 669,252 B）；树内 10,000 条引用。
+  - 服务内存对象总计 10,260 个 / 10,018,984 B（约 10.02 MB 载荷）；启动建库 1.6–1.8 s（10k 条含 PNG 生成）。
+- 宿主测量入口：`crates/android-ffi/examples/measure_catalog.rs`（只读，不改公共 API）：新会话绑定（offset 越界只拉 head/commit/tree）→ 新会话 `fetch_catalog(0,8)` → 接着每页 20 条扫完 10k → `fetch_media` 取前 8 条落盘；进程峰值工作集用 Windows `K32GetProcessMemoryInfo`（`PeakWorkingSetSize`，即 VmHWM 等效）。服务端按日志统计请求数/字节数/连接数。
+
+### 7.2 宿主侧 FFI 实测
+
+服务端默认短连接（`Connection: close`，10,022 请求 = 10,022 条 TCP 连接）；括号内为 `--keep-alive` 对照（同一 FFI 代码，ureq Agent 默认每主机保留 1 条空闲连接）：
+
+| 场景 | 请求数 | 响应字节 | 耗时 | 备注 |
+|---|---|---|---|---|
+| 绑定 head→commit→tree | 3 | 3,120,606 B | 28 ms（43 ms） | 含 tree SHA-256 校验与 20,001 条目 JSON 解析；tree 占 99.98% 字节 |
+| 首屏 `fetch_catalog(0, 8)` | 11 | 3,125,532 B | 31 ms（27 ms） | 8 条 item.json 仅 4,926 B；`entries=20001 · items=10000 · page=8` |
+| 全库扫描 10,000 条（501 页） | 10,003 | 9,348,702 B | 12,228 ms（7,173 ms） | 100% 条目；平均 1.22 ms/请求（短连接）/ 0.72 ms（keep-alive）；host 回环含 Python 逐请求同步写日志开销 |
+| 缩略图 8 条 `fetch_media` | 16（每条 2：item.json+媒体） | 20,315 B | 23 ms（11 ms） | 单条 2–3 ms；落盘 8 文件净增 20,315 B |
+
+- 逐页续读不重复请求 head/commit/tree：每页 20 条 = 20 请求（短连接）且 `fetch_catalog` 复用会话内已校验树。
+- keep-alive 连接复用核验（1,000 条扫描）：1,030 请求仅 **2 条 TCP 连接**（绑定会话 + 扫描会话各 1），扫描 1,008 条耗时 737 ms；对比短连接 10k 全扫 12.2 s → 7.2 s（回环下日志开销占比高，真实 RTT/TLS 下每请求省去新建连接与握手收益更大）。
+- 缩略图请求口径：协议树中没有独立缩略图对象；`fetch_media` 每次先重取 `item.json` 再取媒体，故随机取 1 张缩略图 = 2 请求。首屏 8 条 + 8 张缩略图合计 27 请求 / 约 3.15 MB。
+
+### 7.3 外推与假设（M2/M3 目标对照）
+
+假设：每个对象 1 次串行请求；RTT 即每请求延迟（WebDAV 350 ms 间隔、蜂窝 100 ms RTT）；除特别说明外不计响应体传输时间；不含 TLS 握手（若每请求新建连接，实际还要多 1–2 RTT）；当前并发恒为 1。
+
+| 场景 | 100 ms RTT 串行 | 350 ms RTT 串行（WebDAV） |
+|---|---|---|
+| 首屏目录（11 请求） | 1.1 s + tree 3.12 MB 传输 | 3.85 s + 3.12 MB |
+| 首屏 + 8 张缩略图（27 请求） | 2.7 s + 3.14 MB | 9.45 s + 3.14 MB |
+| 全库目录 10k（10,003 请求） | 约 1,000 s ≈ 16.7 min | 约 3,501 s ≈ **58.4 min** |
+| 全库缩略图 10k（若有 10k 张，20,000 请求） | 约 2,000 s ≈ 33.3 min | 约 7,000 s ≈ 116.7 min（未计 26.1 MB 传输） |
+
+- **M3 首屏目录 5 s @100 ms RTT**：11 次串行往返仅 1.1 s，瓶颈转为 tree 3.12 MB 传输——需 ≥6.4 Mbps 才在 5 s 内；若 4 s 单请求超时（现 app `timeout_ms=4000`），慢网/高延迟下 tree 单请求本身可能超时。建议 tree 压缩（JSON gzip 通常 5–10×）、拆分或把目录摘要并入树/独立 manifest。
+- **M3 缩略图首屏 10 s @100 ms RTT**：8 张 = 16 次往返 1.6 s + 20 KB，串行可满足；但若按 `fetch_media` 每次重取 item.json 且 350 ms WebDAV，8 张需 5.6 s（加首屏共 9.45 s 已近 10 s）。
+- **全库目录**：万级库在 350 ms 串行下约 58 分钟，与评审估算一致；100 ms 下 10k 条 item.json（6.23 MB）仍须 16.7 分钟串行，不能靠逐条 `item.json` GET 刷新目录。
+
+### 7.4 峰值内存与体积
+
+- 宿主进程（Windows 峰值工作集）：空载基线 6.98 MB → 绑定后峰值 **24.68 MB**，全库扫描与媒体阶段峰值不再增长（24.68 MB；keep-alive 对照 23.85 MB）；峰值增量 **+17.70 MB**（+16.92 MB）。其中 tree 原始字节 3.12 MB + `Tree` 20,001 条目解析与校验为主要占用；全库逐页扫描只保留当前页条目（8–20 条），10k 扫描无累积增长。work set 结束时约 12.8 MB。
+- 服务端：启动 1.6–1.8 s；载荷对象 10.02 MB（含 256 唯一 PNG 669 KB），无请求期动态增长（只读内存 store）。
+- 缩略图落盘：8 张 = 20,315 B（约 2.5 KB/张，与树内媒体对象字节一致）；若 10k 条均唯一缓存约 26.1 MB（按均值 2,614 B 外推，样本因 256 图池去重仅 669 KB 唯一对象）。FFI 不缓存 item.json。
+- 本任务未改 Android/Kotlin 代码与 `.so`，APK/`.so` 体积沿用 3.4 节：`app-release.apk` 7,860,960 B（7.50 MiB）。
+
+### 7.5 设备抽样
+
+- **成功样本：`emulator-5560`（ff_16k，API 35，x86_64 16KB 页）**，现成 release APK（未重建）：安装 Success，冷启动 `TotalTime=336ms`；点「读取目录」后页面显示 `entries=20001 · items=10000 · page=8（offset=0, size=8）`、`requests=11 · elapsed=5947ms`，8 条「已校验 ✓」。服务端日志：head→commit +360 ms、commit→tree +514 ms（3,120,149 B），随后 8 条 item.json 每条约 512 ms（16KB 镜像 x86_64 已知约 500 ms/请求现象），合计 11 请求 / 3,125,532 B / 约 5.9 s。截图 `device-10k-catalog.png`。
+- **5560 内存**（`dumpsys meminfo`，测试前后）：TOTAL PSS 35,256 → **42,386 KB**（+7,130 KB ≈ +7.0 MiB）；Java Heap 2,260 → 3,816 KB；Native Heap 14,744 → 21,104 KB（+6,360 KB，与 Rust 侧 tree 3.12 MB + 20k 条目解析一致）；Total RSS 161,148 → 167,304 KB。`logcat -b crash` 0 字节，无 FATAL/ANR。
+- **异常发现（`emulator-5558`，ff_api29，API 29）**：同一 release APK 下，100 条库（tree 31,349 B）首屏成功 11 请求 / 114 ms；1,000 条库（tree 312,149 B）与 10k 库（tree 3,120,149 B）均在读取 tree 时报 `Network：读取 t/<sha> 响应失败：response body closed before all bytes were read`（ureq `UnexpectedEof`），服务端日志为 200 且完整写出 3,120,149 B、无客户端中止；同机 `nc` 从 10.0.2.2:8787 拉取 tree 为 3,120,261 B / 75 ms。阈值位于 31 KB–312 KB 之间，API 29 模拟器上尚未定位根因（待 M2 在 API 29 真机/镜像复核，并优先考虑改小/压缩 tree 规避）。两台 AVD 均保持运行未关闭。
+
+### 7.6 结论与对 M2/M3 的建议
+
+1. **目录元数据不要逐条拉 `item.json`**：10k 条 = 10,000 请求 + 6.23 MB；树里只有路径/哈希/字节数，标题/标签/状态必须靠逐条 GET。建议把展示所需摘要（title/kind/tags/status/媒体引用）并入树或独立 manifest/分片对象，或至少按目录/月份分片，使首屏 1–2 个对象即可渲染。
+2. **tree 是首屏主载荷也是内存主占用**：3.12 MB / 20,001 条目，占首屏字节 99.8%，绑定阶段解析+校验约 28–43 ms（回环）、设备端约 0.5–1 s；建议 gzip/紧凑编码或分片树（如按年月），既压首屏字节、降内存（宿主峰值 +17.7 MB），也可规避 7.5 的 API 29 大响应截断。
+3. **缩略图需独立对象与确定性路径**：当前树内媒体即 original，随机取图 = 2 请求（item.json + 媒体）；建议树内增加缩略图对象/确定性路径并做客户端本地缓存（10k 约 26 MB），否则万级缩略图将放大为 20k 请求。
+4. **连接复用与并发**：服务端 keep-alive + ureq Agent 池化实测 1 会话 1 连接（1,030 请求 / 2 连接），10k 回环扫描 12.2 s → 7.2 s；真实 RTT/TLS 下每请求省握手收益远大于回环。M2 应显式保证连接复用，并把 `ReadSession` 串行 `Mutex` 的并发=1 评估为 item/缩略图并发 2–4（保持单对象校验与取消语义）。
+5. **超时与可中断性**：现 app 单请求 4000 ms；3.12 MB tree 在低速链路或 100 ms RTT 高丢包下可能触发超时，建议配合分片/压缩评估超时策略，并沿用 3.3 的可中断传输改造。
+6. **待办**：API 29 大响应 `UnexpectedEof` 根因（模拟器 slirp 与真实 API 29 设备各测一次）；arm64 真机复跑本基线；把 100 ms/350 ms RTT 估算换成真实限速网络/真实 WebDAV 实测；若 M2 引入缩略图协议对象，补对应样本与测量。
