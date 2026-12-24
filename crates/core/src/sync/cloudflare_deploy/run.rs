@@ -19,18 +19,53 @@ use super::{
     READINESS_TIMEOUT_MS,
 };
 use crate::sync::remote::{RemoteError, RemoteErrorKind, SyncRemote};
-use crate::sync::selfhost::{selfhost_setup_with_code, SelfHostConfig, SelfHostedRemote};
+use crate::sync::selfhost::{
+    selfhost_setup_with_code, SelfHostConfig, SelfHostSetupFailure, SelfHostedRemote,
+};
 
 const WORKER_SERVICE: &str = "fullfold-cloud-sync";
 const WORKER_PROTOCOL: &str = "fullfold-sync/1";
 const MAX_LIST_PAGES: u32 = 20;
-/// 连接校验对瞬态错误（`Network`/`Protocol`）的重试退避：最多 3 次尝试（含首次）。
-const CONNECT_RETRY_DELAYS_MS: [u64; 2] = [200, 400];
+/// connect 段传播重试退避（setup / test_connection 各自有界）：最多 6 次尝试（含首次），
+/// 退避合计约 11.5s。
+const CONNECT_RETRY_DELAYS_MS: [u64; 5] = [500, 1000, 2000, 3000, 5000];
 
-/// 连接校验重试的终态失败：远端错误（按既有语义映射）或取消/暂停中断。
-enum ConnectRetryError {
-    Remote(RemoteError),
+/// 有界传播重试的终态失败：耗尽后原样返回最后一次错误，或取消中断。
+enum RetryError<E> {
+    Exhausted(E),
     Interrupted(DeployError),
+}
+
+/// 仅非 JSON 的 HTTP 404/408 属于传播瞬态：`classify_error_kind` 对无错误码响应
+/// 生成的 Protocol 文案恰好是 `HTTP {status}`（带错误码的 JSON 错误是 `HTTP {status}（code）`）。
+fn is_propagation_protocol_status(text: &str) -> bool {
+    text == "HTTP 404" || text == "HTTP 408"
+}
+
+/// setup 瞬态传播错误：Network、Server 5xx、RateLimited、非 JSON 404/408；
+/// JSON 4xx（Auth/Permission/Config/already_initialized/forbidden 等）一律不重试。
+fn is_transient_setup_failure(failure: &SelfHostSetupFailure) -> bool {
+    match &failure.error.kind {
+        RemoteErrorKind::Network => true,
+        RemoteErrorKind::Server { status } => (500..=599).contains(status),
+        RemoteErrorKind::RateLimited { .. } => true,
+        RemoteErrorKind::Protocol(text) => {
+            failure.code.is_none() && is_propagation_protocol_status(text)
+        }
+        _ => false,
+    }
+}
+
+/// test_connection 瞬态传播错误：Network、Server 5xx、RateLimited、非 JSON 404/408；
+/// Auth/Permission/Config/其它 Protocol 不重试。
+fn is_transient_connection_error(error: &RemoteError) -> bool {
+    match &error.kind {
+        RemoteErrorKind::Network => true,
+        RemoteErrorKind::Server { status } => (500..=599).contains(status),
+        RemoteErrorKind::RateLimited { .. } => true,
+        RemoteErrorKind::Protocol(text) => is_propagation_protocol_status(text),
+        _ => false,
+    }
 }
 
 /// 取消错误（与 `boundary()` 保持一致的分类与文案）。
@@ -58,29 +93,42 @@ fn wait_retry_cancel_only(control: &DeployControl, delay_ms: u64) -> Result<(), 
     Ok(())
 }
 
-/// 仅对 `Network` 与 `Protocol` 瞬态错误重试；其它错误首次即失败，不等待也不重试。
-fn test_connection_with_retry<T>(
-    mut attempt: impl FnMut() -> Result<T, RemoteError>,
+/// 通用有界传播重试：`is_transient` 判定可重试时按固定退避等待后重试，直到成功、
+/// 非瞬态错误或 6 次尝试耗尽。
+fn retry_transient<T, E>(
+    mut attempt: impl FnMut() -> Result<T, E>,
+    mut is_transient: impl FnMut(&E) -> bool,
     mut wait: impl FnMut(u64) -> Result<(), DeployError>,
-) -> Result<T, ConnectRetryError> {
+) -> Result<T, RetryError<E>> {
     let mut retry_index = 0usize;
     loop {
         match attempt() {
             Ok(value) => return Ok(value),
             Err(error) => {
-                let transient = matches!(
-                    error.kind,
-                    RemoteErrorKind::Network | RemoteErrorKind::Protocol(_)
-                );
-                if !transient || retry_index >= CONNECT_RETRY_DELAYS_MS.len() {
-                    return Err(ConnectRetryError::Remote(error));
+                if !is_transient(&error) || retry_index >= CONNECT_RETRY_DELAYS_MS.len() {
+                    return Err(RetryError::Exhausted(error));
                 }
-                wait(CONNECT_RETRY_DELAYS_MS[retry_index])
-                    .map_err(ConnectRetryError::Interrupted)?;
+                wait(CONNECT_RETRY_DELAYS_MS[retry_index]).map_err(RetryError::Interrupted)?;
                 retry_index += 1;
             }
         }
     }
+}
+
+/// setup 阶段的有界传播重试（拿到 connection_key 后调用方必须固定，绝不重复 setup）。
+fn setup_with_retry(
+    attempt: impl FnMut() -> Result<String, SelfHostSetupFailure>,
+    wait: impl FnMut(u64) -> Result<(), DeployError>,
+) -> Result<String, RetryError<SelfHostSetupFailure>> {
+    retry_transient(attempt, is_transient_setup_failure, wait)
+}
+
+/// test_connection 阶段的有界传播重试。
+fn test_connection_with_retry<T>(
+    attempt: impl FnMut() -> Result<T, RemoteError>,
+    wait: impl FnMut(u64) -> Result<(), DeployError>,
+) -> Result<T, RetryError<RemoteError>> {
+    retry_transient(attempt, is_transient_connection_error, wait)
 }
 
 /// 公开入口实现：统一收口脱敏与最新检查点回传。
@@ -799,8 +847,15 @@ impl DeployRun<'_> {
         self.emit(DeployStep::Connect, "调用首次初始化接口");
         self.boundary()?;
         let setup_token = self.config.setup_token.clone();
-        let connection_key = selfhost_setup_with_code(&worker_url, &setup_token)
-            .map_err(map_setup_failure)?;
+        let control = self.control;
+        let connection_key = match setup_with_retry(
+            || selfhost_setup_with_code(&worker_url, &setup_token),
+            |delay_ms| wait_retry_cancel_only(control, delay_ms),
+        ) {
+            Ok(key) => key,
+            Err(RetryError::Exhausted(failure)) => return Err(map_setup_failure(failure)),
+            Err(RetryError::Interrupted(error)) => return Err(error),
+        };
         self.connection_key = Some(connection_key.clone());
         let remote = SelfHostedRemote::new(SelfHostConfig {
             url: worker_url.clone(),
@@ -809,13 +864,13 @@ impl DeployRun<'_> {
         .map_err(|error| map_connect_error(&error))?;
         match test_connection_with_retry(
             || remote.test_connection(),
-            |delay_ms| wait_retry_cancel_only(self.control, delay_ms),
+            |delay_ms| wait_retry_cancel_only(control, delay_ms),
         ) {
             Ok(()) => {}
-            Err(ConnectRetryError::Remote(error)) => {
+            Err(RetryError::Exhausted(error)) => {
                 return Err(map_connect_error(&error));
             }
-            Err(ConnectRetryError::Interrupted(error)) => return Err(error),
+            Err(RetryError::Interrupted(error)) => return Err(error),
         }
         self.checkpoint.setup_done = true;
         self.touch();
@@ -893,8 +948,15 @@ mod tests {
     fn run_retry<T>(
         attempt: impl FnMut() -> Result<T, RemoteError>,
         wait: impl FnMut(u64) -> Result<(), DeployError>,
-    ) -> Result<T, ConnectRetryError> {
+    ) -> Result<T, RetryError<RemoteError>> {
         test_connection_with_retry(attempt, wait)
+    }
+
+    fn setup_failure(kind: RemoteErrorKind, code: Option<&str>) -> SelfHostSetupFailure {
+        SelfHostSetupFailure {
+            error: RemoteError::new(kind),
+            code: code.map(str::to_string),
+        }
     }
 
     #[test]
@@ -905,7 +967,11 @@ mod tests {
             || {
                 attempts += 1;
                 if attempts <= 2 {
-                    Err(RemoteError::protocol(format!("transient-{attempts}")))
+                    Err(RemoteError::protocol(if attempts == 1 {
+                        "HTTP 404"
+                    } else {
+                        "HTTP 408"
+                    }))
                 } else {
                     Ok(())
                 }
@@ -917,7 +983,7 @@ mod tests {
         );
         assert!(result.is_ok());
         assert_eq!(attempts, 3);
-        assert_eq!(delays, vec![200, 400]);
+        assert_eq!(delays, vec![500, 1000]);
     }
 
     #[test]
@@ -935,7 +1001,7 @@ mod tests {
             },
         );
         match result {
-            Err(ConnectRetryError::Remote(error)) => {
+            Err(RetryError::Exhausted(error)) => {
                 assert_eq!(error.kind, RemoteErrorKind::Auth);
             }
             _ => panic!("认证错误必须首次即失败"),
@@ -951,7 +1017,11 @@ mod tests {
         let result = run_retry::<()>(
             || {
                 attempts += 1;
-                Err(RemoteError::protocol(format!("protocol-{attempts}")))
+                Err(RemoteError::protocol(if attempts <= 2 {
+                    "HTTP 404"
+                } else {
+                    "HTTP 408"
+                }))
             },
             |delay| {
                 delays.push(delay);
@@ -959,16 +1029,66 @@ mod tests {
             },
         );
         match result {
-            Err(ConnectRetryError::Remote(error)) => {
-                assert_eq!(
-                    error.kind,
-                    RemoteErrorKind::Protocol("protocol-3".to_string())
-                );
+            Err(RetryError::Exhausted(error)) => {
+                assert_eq!(error.kind, RemoteErrorKind::Protocol("HTTP 408".to_string()));
             }
-            _ => panic!("连续 3 次瞬态失败应返回最后一次错误"),
+            _ => panic!("连续瞬态失败应返回最后一次错误"),
         }
-        assert_eq!(attempts, 3);
-        assert_eq!(delays, vec![200, 400]);
+        assert_eq!(attempts, 6);
+        assert_eq!(delays, vec![500, 1000, 2000, 3000, 5000]);
+    }
+
+    #[test]
+    fn test_connection_json_protocol_errors_are_not_retried() {
+        let mut attempts = 0;
+        let mut delays = Vec::new();
+        let result = run_retry::<()>(
+            || {
+                attempts += 1;
+                Err(RemoteError::protocol("HTTP 404（not_found）"))
+            },
+            |delay| {
+                delays.push(delay);
+                Ok(())
+            },
+        );
+        assert!(matches!(result, Err(RetryError::Exhausted(_))));
+        assert_eq!(attempts, 1, "带 JSON 错误码的 404 不得重试");
+        assert!(delays.is_empty());
+        assert!(!is_transient_connection_error(&RemoteError::new(
+            RemoteErrorKind::Permission
+        )));
+        assert!(!is_transient_connection_error(&RemoteError::protocol(
+            "HTTP 400（invalid_request）"
+        )));
+        assert!(!is_transient_connection_error(&RemoteError::protocol(
+            "健康检查响应格式非法"
+        )));
+        assert!(is_transient_connection_error(&RemoteError::new(
+            RemoteErrorKind::Server { status: 502 }
+        )));
+        assert!(is_transient_connection_error(&RemoteError::new(
+            RemoteErrorKind::RateLimited { retry_after: None }
+        )));
+    }
+
+    #[test]
+    fn test_connection_retries_until_budget_exhausted() {
+        let mut attempts = 0;
+        let mut delays = Vec::new();
+        let result = run_retry::<()>(
+            || {
+                attempts += 1;
+                Err(RemoteError::protocol("HTTP 404"))
+            },
+            |delay| {
+                delays.push(delay);
+                Ok(())
+            },
+        );
+        assert!(matches!(result, Err(RetryError::Exhausted(_))));
+        assert_eq!(attempts, 6, "最多 6 次尝试（含首次）");
+        assert_eq!(delays, vec![500, 1000, 2000, 3000, 5000]);
     }
 
     #[test]
@@ -987,12 +1107,125 @@ mod tests {
             },
         );
         match result {
-            Err(ConnectRetryError::Interrupted(error)) => {
+            Err(RetryError::Interrupted(error)) => {
                 assert_eq!(error.kind, DeployErrorKind::Cancelled);
             }
             _ => panic!("取消必须原样中断，不得继续重试"),
         }
         assert_eq!(attempts, 1, "取消后不得再发起下一次尝试");
+    }
+
+    #[test]
+    fn setup_transient_classification_is_narrow() {
+        assert!(is_transient_setup_failure(&setup_failure(
+            RemoteErrorKind::Network,
+            None
+        )));
+        assert!(is_transient_setup_failure(&setup_failure(
+            RemoteErrorKind::Server { status: 503 },
+            None
+        )));
+        assert!(is_transient_setup_failure(&setup_failure(
+            RemoteErrorKind::RateLimited { retry_after: None },
+            None
+        )));
+        assert!(is_transient_setup_failure(&setup_failure(
+            RemoteErrorKind::Protocol("HTTP 404".to_string()),
+            None
+        )));
+        assert!(is_transient_setup_failure(&setup_failure(
+            RemoteErrorKind::Protocol("HTTP 408".to_string()),
+            None
+        )));
+        // 非瞬态：JSON 4xx 与其它协议错误一律不重试。
+        assert!(!is_transient_setup_failure(&setup_failure(
+            RemoteErrorKind::Permission,
+            Some("already_initialized")
+        )));
+        assert!(!is_transient_setup_failure(&setup_failure(
+            RemoteErrorKind::Permission,
+            Some("forbidden")
+        )));
+        assert!(!is_transient_setup_failure(&setup_failure(
+            RemoteErrorKind::Auth,
+            None
+        )));
+        assert!(!is_transient_setup_failure(&setup_failure(
+            RemoteErrorKind::Protocol("HTTP 404".to_string()),
+            Some("not_found")
+        )));
+        assert!(!is_transient_setup_failure(&setup_failure(
+            RemoteErrorKind::Protocol("HTTP 400（invalid_request）".to_string()),
+            Some("invalid_request")
+        )));
+        assert!(!is_transient_setup_failure(&setup_failure(
+            RemoteErrorKind::Protocol("连接密钥响应格式非法".to_string()),
+            None
+        )));
+    }
+
+    #[test]
+    fn setup_retries_non_json_404_then_succeeds() {
+        let mut attempts = 0;
+        let mut delays = Vec::new();
+        let result = setup_with_retry(
+            || {
+                attempts += 1;
+                if attempts == 1 {
+                    Err(setup_failure(
+                        RemoteErrorKind::Protocol("HTTP 404".to_string()),
+                        None,
+                    ))
+                } else {
+                    Ok("qk_test_key".to_string())
+                }
+            },
+            |delay| {
+                delays.push(delay);
+                Ok(())
+            },
+        );
+        assert_eq!(result.ok().as_deref(), Some("qk_test_key"));
+        assert_eq!(attempts, 2, "仅重试一次后固定连接密钥");
+        assert_eq!(delays, vec![500]);
+    }
+
+    #[test]
+    fn setup_json_errors_fail_first_attempt_without_retry() {
+        let mut attempts = 0;
+        let mut delays = Vec::new();
+        let result = setup_with_retry(
+            || {
+                attempts += 1;
+                Err(setup_failure(
+                    RemoteErrorKind::Permission,
+                    Some("already_initialized"),
+                ))
+            },
+            |delay| {
+                delays.push(delay);
+                Ok(())
+            },
+        );
+        match result {
+            Err(RetryError::Exhausted(failure)) => {
+                assert_eq!(failure.code.as_deref(), Some("already_initialized"));
+            }
+            _ => panic!("JSON 409 必须首次即失败"),
+        }
+        assert_eq!(attempts, 1);
+        assert!(delays.is_empty());
+
+        let mut attempts = 0;
+        let result = setup_with_retry(
+            || {
+                attempts += 1;
+                Err(setup_failure(RemoteErrorKind::Permission, Some("forbidden")))
+            },
+            |_| Ok(()),
+        );
+        assert!(matches!(result, Err(RetryError::Exhausted(_))));
+        assert_eq!(attempts, 1, "JSON 403 必须首次即失败");
     }
 
     #[test]
@@ -1020,6 +1253,33 @@ mod tests {
     }
 
     #[test]
+    fn transient_setup_retry_succeeds_with_pause_pending_then_success_clears_it() {
+        let control = DeployControl::new();
+        control.request_pause();
+        let mut attempts = 0;
+        let result = setup_with_retry(
+            || {
+                attempts += 1;
+                if attempts == 1 {
+                    Err(setup_failure(
+                        RemoteErrorKind::Protocol("HTTP 404".to_string()),
+                        None,
+                    ))
+                } else {
+                    Ok("qk_test_key".to_string())
+                }
+            },
+            |delay_ms| wait_retry_cancel_only(&control, delay_ms),
+        );
+        assert_eq!(result.ok().as_deref(), Some("qk_test_key"));
+        assert_eq!(attempts, 2);
+        assert!(control.is_paused(), "setup 重试期间暂停请求不被消费");
+        // 成功路径（step_connect 完成后）清理暂停请求。
+        let _ = control.take_pause_request();
+        assert!(!control.is_paused());
+    }
+
+    #[test]
     fn transient_retry_succeeds_with_pause_pending_then_success_clears_it() {
         let control = DeployControl::new();
         control.request_pause();
@@ -1028,7 +1288,7 @@ mod tests {
             || {
                 attempts += 1;
                 if attempts == 1 {
-                    Err(RemoteError::new(RemoteErrorKind::Network))
+                    Err(RemoteError::protocol("HTTP 404"))
                 } else {
                     Ok(())
                 }
@@ -1038,7 +1298,6 @@ mod tests {
         assert!(result.is_ok());
         assert_eq!(attempts, 2);
         assert!(control.is_paused(), "退避期间暂停请求不被消费");
-        // 成功路径（step_connect 完成后）清理暂停请求。
         let _ = control.take_pause_request();
         assert!(!control.is_paused());
     }

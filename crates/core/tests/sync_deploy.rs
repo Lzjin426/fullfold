@@ -213,6 +213,18 @@ impl Stub {
         });
     }
 
+    /// 注入一次性的原始非 JSON 响应体（模拟 Cloudflare 边缘传播期的 HTML 404/408）。
+    fn push_raw_fault(&self, method: &str, path_prefix: &str, status: u16, body: &[u8]) {
+        self.state().faults.push_back(Fault {
+            method: method.to_string(),
+            path_prefix: path_prefix.to_string(),
+            kind: FaultKind::Respond {
+                status,
+                body: body.to_vec(),
+            },
+        });
+    }
+
     /// 注入一次性的断连（接受连接后立刻关闭，不写响应）。
     fn push_drop_fault(&self, method: &str, path_prefix: &str) {
         self.state().faults.push_back(Fault {
@@ -2480,4 +2492,102 @@ fn sync_deploy_retries_without_migrations_on_412_10079() {
     );
     assert_no_secrets(&serde_json::to_string(&outcome.checkpoint).unwrap(), &[]);
     assert_no_secrets(&format!("{:?}", outcome), &[]);
+}
+
+#[test]
+fn sync_deploy_setup_retries_non_json_404_then_succeeds() {
+    let stub = Stub::start(StubConfig::default());
+    stub.push_raw_fault("POST", "/v1/setup", 404, b"<html>404 Not Found</html>");
+    let config = deploy_config(&stub, false);
+    let (result, progress) = deploy_with_progress(&config, &deploy_options(None), &DeployControl::new());
+    let outcome = result.expect("setup 首次非 JSON 404 为传播瞬态，重试后应成功");
+    assert!(outcome.checkpoint.setup_done);
+    assert_eq!(stub.setup_count(), 1, "仅在重试成功时进入 setup 处理一次");
+    let setup_calls = stub
+        .worker_requests()
+        .iter()
+        .filter(|request| request.method == "POST" && request.path == "/v1/setup")
+        .count();
+    assert_eq!(setup_calls, 2, "首次非 JSON 404 + 一次成功补发");
+    assert_no_secrets(&serde_json::to_string(&outcome.checkpoint).unwrap(), &[]);
+    assert_no_secrets(&format!("{progress:?}"), &[]);
+
+    // 首次 setup 成功时绝不重复调用。
+    let stub = Stub::start(StubConfig::default());
+    let config = deploy_config(&stub, false);
+    let outcome = cloudflare_deploy(&config, &deploy_options(None), &DeployControl::new(), &mut |_| {})
+        .expect("首次 setup 成功应一次通过");
+    assert!(outcome.checkpoint.setup_done);
+    assert_eq!(stub.setup_count(), 1, "首次成功不得重复调用 setup");
+}
+
+#[test]
+fn sync_deploy_connect_retries_non_json_404_then_succeeds() {
+    let stub = Stub::start(StubConfig::default());
+    // wait_worker_ready 已确认 health 200；首次 test_connection 的 /v1/head 收到边缘 HTML 404。
+    stub.push_raw_fault("GET", "/v1/head", 404, b"<html>404 Not Found</html>");
+    let config = deploy_config(&stub, false);
+    let (result, progress) = deploy_with_progress(&config, &deploy_options(None), &DeployControl::new());
+    let outcome = result.expect("test_connection 首次非 JSON 404 应重试后成功");
+    assert!(outcome.checkpoint.setup_done);
+    assert_eq!(stub.setup_count(), 1);
+    let head_calls = stub
+        .worker_requests()
+        .iter()
+        .filter(|request| request.method == "GET" && request.path == "/v1/head")
+        .count();
+    assert_eq!(head_calls, 2, "连接校验应重试一次 head 请求");
+    assert_no_secrets(&format!("{progress:?}"), &[]);
+}
+
+#[test]
+fn sync_deploy_json_setup_and_connect_errors_fail_without_retry() {
+    // 409 already_initialized → 首次即失败，不重试。
+    let mut stub_config = StubConfig::default();
+    stub_config.setup_initialized = true;
+    let stub = Stub::start(stub_config);
+    let config = deploy_config(&stub, false);
+    let started = Instant::now();
+    let failure = cloudflare_deploy(&config, &deploy_options(None), &DeployControl::new(), &mut |_| {})
+        .expect_err("already_initialized 应失败");
+    assert_eq!(
+        failure.kind,
+        DeployErrorKind::Protocol("already_initialized".to_string())
+    );
+    assert_eq!(stub.setup_count(), 1, "JSON 409 不得重试");
+    assert!(started.elapsed() < Duration::from_millis(1500));
+
+    // 403 forbidden（JSON 4xx）→ 首次即失败，不重试。
+    let mut stub_config = StubConfig::default();
+    stub_config.setup_token = "example-server-setup-token-other".to_string();
+    let stub = Stub::start(stub_config);
+    let config = deploy_config(&stub, false);
+    let started = Instant::now();
+    let failure = cloudflare_deploy(&config, &deploy_options(None), &DeployControl::new(), &mut |_| {})
+        .expect_err("forbidden 应失败");
+    assert_eq!(failure.kind, DeployErrorKind::TokenInvalid);
+    assert_eq!(stub.setup_count(), 1, "JSON 403 不得重试");
+    assert!(started.elapsed() < Duration::from_millis(1500));
+
+    // test_connection 的 JSON 404（带错误码）→ 首次即失败，不重试。
+    let stub = Stub::start(StubConfig::default());
+    stub.push_fault(
+        "GET",
+        "/v1/head",
+        404,
+        json!({"error": {"code": "not_found", "message": "not_found"}}),
+    );
+    let config = deploy_config(&stub, false);
+    let failure = cloudflare_deploy(&config, &deploy_options(None), &DeployControl::new(), &mut |_| {})
+        .expect_err("JSON 404 连接校验应失败");
+    assert_eq!(
+        failure.kind,
+        DeployErrorKind::Protocol("connection_check_failed".to_string())
+    );
+    let head_calls = stub
+        .worker_requests()
+        .iter()
+        .filter(|request| request.method == "GET" && request.path == "/v1/head")
+        .count();
+    assert_eq!(head_calls, 1, "带 JSON 错误码的 404 不得重试");
 }
