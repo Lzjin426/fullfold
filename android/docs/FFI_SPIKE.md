@@ -199,13 +199,18 @@ adb -s emulator-5554 shell am start -W -n com.lzjin.fullfold.spike/.MainActivity
 
 - **成功样本：`emulator-5560`（ff_16k，API 35，x86_64 16KB 页）**，现成 release APK（未重建）：安装 Success，冷启动 `TotalTime=336ms`；点「读取目录」后页面显示 `entries=20001 · items=10000 · page=8（offset=0, size=8）`、`requests=11 · elapsed=5947ms`，8 条「已校验 ✓」。服务端日志：head→commit +360 ms、commit→tree +514 ms（3,120,149 B），随后 8 条 item.json 每条约 512 ms（16KB 镜像 x86_64 已知约 500 ms/请求现象），合计 11 请求 / 3,125,532 B / 约 5.9 s。截图 `device-10k-catalog.png`。
 - **5560 内存**（`dumpsys meminfo`，测试前后）：TOTAL PSS 35,256 → **42,386 KB**（+7,130 KB ≈ +7.0 MiB）；Java Heap 2,260 → 3,816 KB；Native Heap 14,744 → 21,104 KB（+6,360 KB，与 Rust 侧 tree 3.12 MB + 20k 条目解析一致）；Total RSS 161,148 → 167,304 KB。`logcat -b crash` 0 字节，无 FATAL/ANR。
-- **异常发现（`emulator-5558`，ff_api29，API 29）**：同一 release APK 下，100 条库（tree 31,349 B）首屏成功 11 请求 / 114 ms；1,000 条库（tree 312,149 B）与 10k 库（tree 3,120,149 B）均在读取 tree 时报 `Network：读取 t/<sha> 响应失败：response body closed before all bytes were read`（ureq `UnexpectedEof`），服务端日志为 200 且完整写出 3,120,149 B、无客户端中止；同机 `nc` 从 10.0.2.2:8787 拉取 tree 为 3,120,261 B / 75 ms。阈值位于 31 KB–312 KB 之间，API 29 模拟器上尚未定位根因（待 M2 在 API 29 真机/镜像复核，并优先考虑改小/压缩 tree 规避）。两台 AVD 均保持运行未关闭。
+- **异常排查（`emulator-5558`，ff_api29，API 29）**：同一 release APK 在默认短连接服务下，100 条库（tree 31,349 B）首屏成功 11 请求 / 114 ms；1,000 条库（tree 312,149 B）偶发失败、再次点击成功；10k 库（tree 3,120,149 B）稳定失败于读取 tree，报 `Network：读取 t/<sha> 响应失败：response body closed before all bytes were read`（ureq `LimitedRead` 在 Content-Length 未读满即遇 EOF 时的 `UnexpectedEof`）。**根因已确证为 API 29 模拟器网络栈在服务端写出大响应后立即关闭连接时截断在途数据，与超时/ureq/协议无关**：
+  - 非 4 s 超时：失败点击从发起到报错仅 **127 ms**（应用日志 `+7582ms → +7709ms`），远小于 `timeout_ms=4000`；ureq 2.12 读体超时返回 `ErrorKind::TimedOut`，`http_get` 已正确映射为 `FfiError::TimedOut`（host 单测 `body_read_timeout_maps_to_timed_out` 覆盖）。
+  - 非 ureq：同机 `toybox nc` 经 `10.0.2.2:8787` 拉同一 tree（HTTP/1.0，服务端 `Connection: close`）4 次中 2 次截断（2,822,889 B / 3,084,311 B，完整应约 3,120,26x B），另 2 次完整；服务端日志均为 200 且完整写出 3,120,149 B、无客户端中止。
+  - 触发器是「大响应体 + 写出后立即关闭」：同一 10k 服务改 `--keep-alive`（单连接 11 请求）→ 成功，页面 `entries=20001 · items=10000`，服务端 11 请求共 142 ms；临时探针在 `Connection: close` 写完后延迟 250 ms 再关闭 → 同样成功（`entries=20001 · items=10000`）；host 客户端与 `emulator-5560`（API 35）默认短连接均成功。
+  - 阈值与现象一致：小响应可完全落进缓冲（31 KB 稳定成功），312 KB 偶发丢包，3.12 MB 稳定截断。
+  - 规避：API 29 模拟器设备抽样用 `test_service.py --keep-alive`（或延迟关闭）；真实 API 29 设备不经模拟器 slirp，仍需实机复核。两台 AVD 均保持运行未关闭。
 
 ### 7.6 结论与对 M2/M3 的建议
 
 1. **目录元数据不要逐条拉 `item.json`**：10k 条 = 10,000 请求 + 6.23 MB；树里只有路径/哈希/字节数，标题/标签/状态必须靠逐条 GET。建议把展示所需摘要（title/kind/tags/status/媒体引用）并入树或独立 manifest/分片对象，或至少按目录/月份分片，使首屏 1–2 个对象即可渲染。
-2. **tree 是首屏主载荷也是内存主占用**：3.12 MB / 20,001 条目，占首屏字节 99.8%，绑定阶段解析+校验约 28–43 ms（回环）、设备端约 0.5–1 s；建议 gzip/紧凑编码或分片树（如按年月），既压首屏字节、降内存（宿主峰值 +17.7 MB），也可规避 7.5 的 API 29 大响应截断。
+2. **tree 是首屏主载荷也是内存主占用**：3.12 MB / 20,001 条目，占首屏字节 99.8%，绑定阶段解析+校验约 28–43 ms（回环）、设备端约 0.5–1 s；建议 gzip/紧凑编码或分片树（如按年月），既压首屏字节、降内存（宿主峰值 +17.7 MB），也降低慢链路下的大响应超时风险。
 3. **缩略图需独立对象与确定性路径**：当前树内媒体即 original，随机取图 = 2 请求（item.json + 媒体）；建议树内增加缩略图对象/确定性路径并做客户端本地缓存（10k 约 26 MB），否则万级缩略图将放大为 20k 请求。
 4. **连接复用与并发**：服务端 keep-alive + ureq Agent 池化实测 1 会话 1 连接（1,030 请求 / 2 连接），10k 回环扫描 12.2 s → 7.2 s；真实 RTT/TLS 下每请求省握手收益远大于回环。M2 应显式保证连接复用，并把 `ReadSession` 串行 `Mutex` 的并发=1 评估为 item/缩略图并发 2–4（保持单对象校验与取消语义）。
 5. **超时与可中断性**：现 app 单请求 4000 ms；3.12 MB tree 在低速链路或 100 ms RTT 高丢包下可能触发超时，建议配合分片/压缩评估超时策略，并沿用 3.3 的可中断传输改造。
-6. **待办**：API 29 大响应 `UnexpectedEof` 根因（模拟器 slirp 与真实 API 29 设备各测一次）；arm64 真机复跑本基线；把 100 ms/350 ms RTT 估算换成真实限速网络/真实 WebDAV 实测；若 M2 引入缩略图协议对象，补对应样本与测量。
+6. **待办**：真实 API 29 设备复核大响应（确认非模拟器 slirp 特性）；arm64 真机复跑本基线；把 100 ms/350 ms RTT 估算换成真实限速网络/真实 WebDAV 实测；若 M2 引入缩略图协议对象，补对应样本与测量。

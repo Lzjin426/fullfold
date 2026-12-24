@@ -305,6 +305,35 @@ fn timeout_maps_to_timed_out() {
 }
 
 #[test]
+fn body_read_timeout_maps_to_timed_out() {
+    // 服务端只发部分响应体后停住：读体阶段超时必须映射为 TimedOut 而非 Network。
+    let listener = TcpListener::bind("127.0.0.1:0").expect("绑定本地端口");
+    let port = listener.local_addr().expect("本地地址").port();
+    let server = thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut request = [0u8; 512];
+            let _ = std::io::Read::read(&mut stream, &mut request);
+            let _ = stream.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 4096\r\nConnection: close\r\n\r\npartial",
+            );
+            let _ = stream.flush();
+            thread::sleep(Duration::from_millis(700));
+        }
+    });
+    let session = ReadSession::new(ReadConfig {
+        base_url: format!("http://127.0.0.1:{port}"),
+        prefix: "sync".to_string(),
+        timeout_ms: 200,
+    })
+    .expect("创建会话");
+    let started = Instant::now();
+    let error = session.fetch_catalog(0, 8).expect_err("读体阶段必须超时");
+    assert!(matches!(error, FfiError::TimedOut), "实际错误：{error:?}");
+    assert!(started.elapsed() < Duration::from_millis(700), "超时应及时收敛");
+    server.join().expect("服务线程");
+}
+
+#[test]
 fn cancel_during_inflight_request_discards_result() {
     let fixture = build_fixture();
     let server = TestServer::start(fixture.routes.clone(), Duration::from_millis(600), None);
