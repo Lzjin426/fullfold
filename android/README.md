@@ -1,0 +1,102 @@
+# Fullfold Android v1
+
+Fullfold 的 Android 只读首版：Kotlin + Jetpack Compose，一个模块同时适配手机与平板。当前数据层是随包 100% 合成演示库（`DemoLibraryRepository`），**不联网、不读写真实用户图库、不申请运行时权限**；后续远端只读实现按同一 `LibraryRepository` 契约替换。
+
+## 文档索引
+
+| 文档 | 内容 |
+|---|---|
+| [`docs/TECH_PLAN.md`](docs/TECH_PLAN.md) | 技术方案：目标与只读范围、架构选型、里程碑与当前状态、UniFFI 最小门面结论、同步触发与缓存分层、M3 阻断、离线/切库契约、v3 验收基准与导航顺序、直装更新、风险 |
+| [`docs/PAUSE-HANDOFF.md`](docs/PAUSE-HANDOFF.md) | 2026-12-24 暂停交接记录（历史现场，最新状态以 `TECH_PLAN.md` 为准） |
+| 旁路分支 `feat/android-ffi-spike` 的 `android/docs/FFI_SPIKE.md` | Rust UniFFI 只读最小链路实测（x86_64 已通；arm64 待补） |
+
+## 只读范围
+
+- **提供**：剪藏列表 + 阅读器（正文、图片、只读高亮批注）、图库网格 + 看图（缩放/切图/只读信息；视频仅封面+时长）、按已同步元数据搜索（标题/标签/文件夹/来源/作者，不搜正文与摘要）、收件箱/全部/归档/筛选面板/只读回收站、设置（外观跟随系统、同步占位、缓存演示、关于、库身份、更新占位）。
+- **不做**：编辑、删除、恢复、导入、采集、视频播放、翻译、云同步、联网、权限申请。
+- **导航顺序**：剪藏 → 图库 → 搜索 → 设置，默认落地剪藏；手机四项底栏，平板 240dp 侧栏 + 内容区。
+
+## 工具链与路径（本机）
+
+| 项 | 取值 |
+|---|---|
+| Android Studio | `C:/Users/Full stop/AppData/Local/Programs/AndroidStudio`（2026.2.3.7） |
+| JDK (`JAVA_HOME`) | `C:/Users/Full stop/AppData/Local/Programs/AndroidStudio/jbr`（内置 JBR OpenJDK 25.0.4.1） |
+| Android SDK (`ANDROID_HOME`) | `C:/Users/Full stop/AppData/Local/Android/Sdk` |
+| adb | `C:/Users/Full stop/AppData/Local/Android/Sdk/platform-tools/adb.exe` |
+| emulator | `C:/Users/Full stop/AppData/Local/Android/Sdk/emulator/emulator.exe` |
+| Gradle | Wrapper 9.6.0（`android/gradlew.bat`，勿改 `Cargo.lock` 或手升版本） |
+| AGP / Kotlin / Compose BOM | 9.5.3 / 2.2.20 / 2026.12.00 |
+| 应用 | 包名 `com.lzjin.fullfold`，`versionName 0.1.0`，`versionCode 1`，`minSdk 29`，`compileSdk 37.2`（minor 2），`targetSdk 37`，build-tools `37.0.0` |
+| AVD 配置目录 | `C:/Users/Full stop/.android/avd` |
+
+`local.properties`（`sdk.dir=...`）已 gitignore，不入库；`build/`、`.gradle/`、`*.apk` 同样不入库。
+
+## 构建与测试
+
+在 `android/` 目录执行（Git Bash 示例）：
+
+```bash
+cd android
+JAVA_HOME="C:/Users/Full stop/AppData/Local/Programs/AndroidStudio/jbr" \
+ANDROID_HOME="C:/Users/Full stop/AppData/Local/Android/Sdk" \
+./gradlew.bat testDebugUnitTest assembleDebug --no-daemon
+```
+
+- 快速迭代：`./gradlew.bat compileDebugKotlin --no-daemon`。
+- 产物：`android/app/build/outputs/apk/debug/app-debug.apk`。
+- 单测报告：`android/app/build/reports/tests/testDebugUnitTest/index.html`。
+- 2026-12-24 批内实测：`assembleDebug + testDebugUnitTest` 成功，8/8 单测通过、0 编译警告；debug APK 43,277,985 字节，sha256 `06e9db849cc9c3d3d18fbe36dbe2316d64ae61c44a404287a58adef122c51a81`（体积随代码变化，以当次构建为准）。
+
+## 模拟器（双 AVD）
+
+本机预建两个 AVD，共用 API 35 `google_apis;x86_64` 镜像：
+
+- **手机** `ff_phone`：Pixel 7 风格 1080×2400 @420dpi，端口 `5554`；
+- **平板** `ff_tablet`：Pixel Tablet 风格 2560×1600 @320dpi，端口 `5556`（可切竖屏验证自适应）。
+
+启动参数（无窗口 headless；需要肉眼交互时去掉 `-no-window`）：
+
+```bash
+JAVA_HOME="C:/Users/Full stop/AppData/Local/Programs/AndroidStudio/jbr" \
+ANDROID_HOME="C:/Users/Full stop/AppData/Local/Android/Sdk" \
+ANDROID_AVD_HOME="C:/Users/Full stop/.android/avd" \
+"$ANDROID_HOME/emulator/emulator.exe" -avd ff_phone -port 5554 \
+  -no-snapshot -gpu swiftshader_indirect -no-boot-anim -no-window &
+
+# 平板：-avd ff_tablet -port 5556（其余参数相同）
+```
+
+等待就绪：`adb -s emulator-5554 wait-for-device`，随后轮询 `adb -s emulator-5554 shell getprop sys.boot_completed` 为 `1`。
+
+安装与启动：
+
+```bash
+ADB="C:/Users/Full stop/AppData/Local/Android/Sdk/platform-tools/adb.exe"
+"$ADB" -s emulator-5554 install -r --no-streaming app/build/outputs/apk/debug/app-debug.apk
+"$ADB" -s emulator-5554 shell am start -W -n com.lzjin.fullfold/.MainActivity
+"$ADB" -s emulator-5554 exec-out screencap -p > phone.png
+```
+
+常用切换：夜间模式 `adb -s <serial> shell cmd uimode night yes|no`；平板竖屏 `adb -s emulator-5556 shell settings put system accelerometer_rotation 0 && adb -s emulator-5556 shell settings put system user_rotation 1`（恢复横屏 `user_rotation 0`）。双 AVD 同时在线时务必带 `-s <serial>`。
+
+### 为什么只保留 API 35 镜像
+
+本机实测：API 36 / 36.1 / 37.2 的 `google_apis` 镜像在 WHPX 下会触发上游 `ReadColorBufferDma` 断言，导致 SurfaceFlinger 循环崩溃、`screencap` 失效；因此已删除这三套镜像，**仅保留 API 35 稳定镜像**。`extras;google;Android_Emulator_Hypervisor_Driver` 已从官方源下架，本机 WHPX 可用，不阻塞模拟器运行。不要自行重装 API 36/37 的 `google_apis` 镜像。
+
+## 代码结构
+
+```
+android/
+├── app/src/main/java/com/lzjin/fullfold/
+│   ├── MainActivity.kt / FullfoldApp.kt / AppNavigation.kt / MainViewModel.kt
+│   ├── data/            # LibraryRepository 契约、Models、Demo* 合成演示库、图片解码
+│   └── ui/              # AppShell/Sidebar、Clips/Gallery/Search/Settings、
+│                        # Reader/ImageViewer/FilterPanel、components/、theme/
+├── app/src/main/res/    # strings.xml（默认中文）、values-en、颜色/主题、图标
+├── app/src/main/assets/demo/images/   # 随包合成展示素材
+├── app/src/test/java/com/lzjin/fullfold/data/DemoLibraryRepositoryTest.kt
+└── docs/                # TECH_PLAN.md、PAUSE-HANDOFF.md
+```
+
+数据契约要点：`LibraryRepository` 提供 `observeLibraryMeta`、`pageGallery` / `pageClips`（确定性排序、分页越界返回空页并带真实 `total`）、`galleryItem` / `clip`、`search`（仅已同步元数据）、`refresh`；库身份含 `libraryId` / `name` / `kind=DEMO` / `readOnly` / `version` / `commitHash`；条目带 `CacheState`（`CACHED / UNCACHED / STALE`）与 `ItemStatus`（`INBOX / NORMAL / ARCHIVED / TRASHED`），回收站条目只出现在回收站视图中，不进入「全部 / 收件箱 / 归档」、文件夹/标签筛选与搜索结果。
