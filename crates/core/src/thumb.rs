@@ -2,12 +2,13 @@
 //! 键含版本段、sha256 与源文件 mtime。
 
 use std::collections::HashMap;
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
-use image::{DynamicImage, ExtendedColorType, ImageEncoder, RgbaImage};
+use image::{DynamicImage, ExtendedColorType, ImageEncoder, ImageReader, RgbaImage};
 
 use crate::api::{CoreError, Result};
 use crate::meta;
@@ -15,6 +16,22 @@ use crate::thumb_names::{self, CacheFormat};
 use crate::util::atomic_write;
 
 const JPEG_QUALITY: u8 = 80;
+
+/// 已编码缩略图/预览图的字节、像素尺寸与真实格式。
+///
+/// 供缩略图缓存路径与 catalog 512px 预览共用同一套解码、方向、透明检测与编码逻辑，
+/// 避免出现第二套图像实现。
+#[derive(Debug, Clone)]
+pub(crate) struct EncodedThumb {
+    /// 编码后的完整图片字节。
+    pub(crate) bytes: Vec<u8>,
+    /// 缩略图像素宽。
+    pub(crate) width: u32,
+    /// 缩略图像素高。
+    pub(crate) height: u32,
+    /// 实际编码格式（JPEG 或 PNG）。
+    pub(crate) format: CacheFormat,
+}
 
 fn cache_path_for(
     root: &Path,
@@ -37,42 +54,71 @@ pub(crate) fn ensure(
     mtime: i64,
     px: u32,
 ) -> Result<PathBuf> {
-    let jpg_path = cache_path_for(root, sha256, mtime, px, CacheFormat::Jpeg);
-    let png_path = cache_path_for(root, sha256, mtime, px, CacheFormat::Png);
-    if png_path.is_file() {
-        return Ok(png_path);
+    let target = thumb_names::normalize_px(px);
+    let encoded = ensure_encoded(root, original, sha256, mtime, target)?;
+    Ok(cache_path_for(root, sha256, mtime, target, encoded.format))
+}
+
+/// 读取或生成缩略图字节（先查 PNG、再查 JPEG 缓存；缺失或损坏则重新编码并写入缓存）。
+pub(crate) fn ensure_encoded(
+    root: &Path,
+    original: &Path,
+    key: &str,
+    mtime: i64,
+    px: u32,
+) -> Result<EncodedThumb> {
+    let target = thumb_names::normalize_px(px);
+    let jpg_path = cache_path_for(root, key, mtime, target, CacheFormat::Jpeg);
+    let png_path = cache_path_for(root, key, mtime, target, CacheFormat::Png);
+    if let Some(cached) = read_cached(&png_path, CacheFormat::Png) {
+        return Ok(cached);
     }
-    if jpg_path.is_file() {
-        return Ok(jpg_path);
+    if let Some(cached) = read_cached(&jpg_path, CacheFormat::Jpeg) {
+        return Ok(cached);
     }
 
     let lock = lock_for(&jpg_path);
     let _guard = lock
         .lock()
         .map_err(|_| CoreError::Locked("缩略图锁被污染".to_string()))?;
-    if png_path.is_file() {
-        return Ok(png_path);
+    if let Some(cached) = read_cached(&png_path, CacheFormat::Png) {
+        return Ok(cached);
     }
-    if jpg_path.is_file() {
-        return Ok(jpg_path);
+    if let Some(cached) = read_cached(&jpg_path, CacheFormat::Jpeg) {
+        return Ok(cached);
     }
 
+    let encoded = encode_thumbnail(original, target)?;
+    let path = match encoded.format {
+        CacheFormat::Png => &png_path,
+        CacheFormat::Jpeg => &jpg_path,
+    };
+    atomic_write(path, &encoded.bytes)?;
+    Ok(encoded)
+}
+
+/// 直接编码缩略图（不读写缓存）：长边不超过 `target`，小图不放大；真透明输出 PNG，否则输出 JPEG 80。
+pub(crate) fn encode_thumbnail(original: &Path, target: u32) -> Result<EncodedThumb> {
     let image = decode_source(original)?;
-    let target = thumb_names::normalize_px(px);
     if image_has_transparency(&image) {
         let rgba = image.to_rgba8();
         let thumbnail = resize_transparent(rgba, target);
+        let (width, height) = thumbnail.dimensions();
         let mut bytes = Vec::new();
         PngEncoder::new(&mut bytes)
             .write_image(
                 thumbnail.as_raw(),
-                thumbnail.width(),
-                thumbnail.height(),
+                width,
+                height,
                 ExtendedColorType::Rgba8,
             )
             .map_err(|e| CoreError::Unsupported(format!("PNG 编码失败：{e}")))?;
-        atomic_write(&png_path, &bytes)?;
-        return Ok(png_path);
+        return Ok(EncodedThumb {
+            bytes,
+            width,
+            height,
+            format: CacheFormat::Png,
+        });
     }
 
     let thumbnail = if image.width().max(image.height()) > target {
@@ -81,18 +127,40 @@ pub(crate) fn ensure(
         image
     }
     .to_rgb8();
-
+    let (width, height) = thumbnail.dimensions();
     let mut bytes = Vec::new();
     JpegEncoder::new_with_quality(&mut bytes, JPEG_QUALITY)
         .write_image(
             thumbnail.as_raw(),
-            thumbnail.width(),
-            thumbnail.height(),
+            width,
+            height,
             ExtendedColorType::Rgb8,
         )
         .map_err(|e| CoreError::Unsupported(format!("JPEG 编码失败：{e}")))?;
-    atomic_write(&jpg_path, &bytes)?;
-    Ok(jpg_path)
+    Ok(EncodedThumb {
+        bytes,
+        width,
+        height,
+        format: CacheFormat::Jpeg,
+    })
+}
+
+/// 读取已缓存的缩略图；文件缺失、不可读或图片头损坏都视为缓存未命中。
+fn read_cached(path: &Path, format: CacheFormat) -> Option<EncodedThumb> {
+    if !path.is_file() {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    let reader = ImageReader::new(Cursor::new(bytes.as_slice()))
+        .with_guessed_format()
+        .ok()?;
+    let (width, height) = reader.into_dimensions().ok()?;
+    Some(EncodedThumb {
+        bytes,
+        width,
+        height,
+        format,
+    })
 }
 
 /// 解码缩略图源：常规位图走 `image` 并应用 EXIF 方向；SVG（如 Quiet 直接拿原图）用 resvg 栅格化后解码，

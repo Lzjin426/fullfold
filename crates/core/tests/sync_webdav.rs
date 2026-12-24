@@ -1566,3 +1566,113 @@ fn sync_webdav_real_backend_roundtrip() {
     remote.delete_object(&key).expect("delete_object");
     assert!(!remote.object_exists(&key).expect("object_exists after delete"));
 }
+
+// ---------------------------------------------------------------- 只读连接探测
+
+#[test]
+fn sync_webdav_readonly_probe_uses_only_read_requests() {
+    // 目录尚未建立（PROPFIND 404）且无 head.json → 成功，不建目录、不写探针。
+    let stub = Stub::start(StubConfig::default());
+    let remote = stub.remote("/Fullfold");
+    remote.test_connection_readonly().unwrap();
+    let requests = stub.requests();
+    assert!(requests.iter().any(|r| {
+        r.method == "PROPFIND"
+            && r.target == "/Fullfold"
+            && r.headers.get("depth").map(String::as_str) == Some("0")
+    }));
+    assert!(requests
+        .iter()
+        .any(|r| r.method == "GET" && r.target.ends_with("/Fullfold/head.json")));
+    assert!(requests
+        .iter()
+        .all(|r| matches!(r.method.as_str(), "OPTIONS" | "PROPFIND" | "HEAD" | "GET")));
+    assert!(!requests
+        .iter()
+        .any(|r| matches!(r.method.as_str(), "MKCOL" | "PUT" | "DELETE")));
+    assert!(!requests.iter().any(|r| r.target.contains(".fullfold-probe-")));
+    assert!(stub.files().is_empty());
+
+    // 目录存在（PROPFIND 207）且 head.json 可读 → 成功。
+    let existing = Stub::start(StubConfig::default());
+    existing.push_override(
+        "PROPFIND",
+        "/Fullfold",
+        207,
+        vec![],
+        b"<?xml version=\"1.0\"?><d:multistatus xmlns:d=\"DAV:\"/>".to_vec(),
+    );
+    let head = sample_head(1);
+    existing.put_raw("/Fullfold/head.json", &head.to_json_bytes());
+    let remote = existing.remote("/Fullfold");
+    remote.test_connection_readonly().unwrap();
+    assert!(existing
+        .requests()
+        .iter()
+        .all(|r| matches!(r.method.as_str(), "PROPFIND" | "GET")));
+    assert_eq!(existing.files().len(), 1);
+
+    // PROPFIND 403 → Auth；无任何写方法。
+    let forbidden = Stub::start(StubConfig::default());
+    forbidden.push_override(
+        "PROPFIND",
+        "/Fullfold",
+        403,
+        vec![],
+        b"forbidden".to_vec(),
+    );
+    let remote = forbidden.remote("/Fullfold");
+    assert_eq!(
+        remote.test_connection_readonly().unwrap_err().kind,
+        RemoteErrorKind::Auth
+    );
+    assert!(!forbidden
+        .requests()
+        .iter()
+        .any(|r| matches!(r.method.as_str(), "MKCOL" | "PUT" | "DELETE")));
+
+    // head.json 401 → Auth；403 → Auth。
+    let unauthorized = Stub::start(StubConfig::default());
+    unauthorized.push_override("GET", "/Fullfold/head.json", 401, vec![], vec![]);
+    let remote = unauthorized.remote("/Fullfold");
+    assert_eq!(
+        remote.test_connection_readonly().unwrap_err().kind,
+        RemoteErrorKind::Auth
+    );
+
+    let denied = Stub::start(StubConfig::default());
+    denied.push_override(
+        "GET",
+        "/Fullfold/head.json",
+        403,
+        vec![],
+        b"forbidden".to_vec(),
+    );
+    let remote = denied.remote("/Fullfold");
+    assert_eq!(
+        remote.test_connection_readonly().unwrap_err().kind,
+        RemoteErrorKind::Auth
+    );
+
+    // head.json 200 但内容非法（如门户页）→ Protocol，不误判为成功。
+    let portal = Stub::start(StubConfig::default());
+    portal.put_raw("/Fullfold/head.json", b"<html>login</html>");
+    let remote = portal.remote("/Fullfold");
+    assert!(matches!(
+        remote.test_connection_readonly().unwrap_err().kind,
+        RemoteErrorKind::Protocol(_)
+    ));
+
+    // 原写探测行为保留：test_connection 仍 MKCOL + PUT + GET + DELETE。
+    let legacy = Stub::start(StubConfig::default());
+    let remote = legacy.remote("/Fullfold");
+    remote.test_connection().unwrap();
+    let legacy_requests = legacy.requests();
+    assert!(legacy_requests.iter().any(|r| r.method == "MKCOL"));
+    assert!(legacy_requests
+        .iter()
+        .any(|r| r.method == "PUT" && r.target.contains(".fullfold-probe-")));
+    assert!(legacy_requests
+        .iter()
+        .any(|r| r.method == "DELETE" && r.target.contains(".fullfold-probe-")));
+}

@@ -1034,3 +1034,92 @@ fn sync_s3_minio_real_backend_roundtrip() {
         remote.config().prefix
     );
 }
+
+// ---------------------------------------------------------------- 只读连接探测
+
+#[test]
+fn sync_s3_readonly_probe_uses_only_read_requests() {
+    // 空库：列桶 200 + head.json 404 → 成功，且全程无写请求。
+    let stub = Stub::start(StubConfig::default());
+    let remote = remote_for(&stub, stub.config("fullfold"));
+    remote.test_connection_readonly().unwrap();
+    let requests = stub.requests();
+    assert!(requests
+        .iter()
+        .any(|r| r.method == "GET" && r.target.ends_with("list-type=2&max-keys=0")));
+    assert!(requests
+        .iter()
+        .any(|r| r.method == "GET" && r.target.ends_with(&format!("/{HEAD_FILE_NAME}"))));
+    assert!(requests
+        .iter()
+        .all(|r| matches!(r.method.as_str(), "GET" | "HEAD")));
+    assert!(!requests
+        .iter()
+        .any(|r| matches!(r.method.as_str(), "PUT" | "DELETE")));
+    assert!(!requests
+        .iter()
+        .any(|r| r.target.contains(".fullfold-probe-")));
+    assert!(stub.state.lock().unwrap().objects.is_empty());
+    assert_signed_requests(&requests);
+
+    // 已有合法 head.json：只读读取并解析。
+    let with_head = Stub::start(StubConfig::default());
+    let head = sample_head(1);
+    with_head.put_raw(
+        &format!("/my-bucket/fullfold/{HEAD_FILE_NAME}"),
+        &head.to_json_bytes(),
+    );
+    let remote = remote_for(&with_head, with_head.config("fullfold"));
+    remote.test_connection_readonly().unwrap();
+    assert!(with_head
+        .requests()
+        .iter()
+        .all(|r| r.method == "GET" && !r.target.contains(".fullfold-probe-")));
+
+    // head.json 403 AccessDenied → Permission，不当作成功。
+    let denied = Stub::start(StubConfig::default());
+    denied.push_override(
+        "GET",
+        &format!("/{HEAD_FILE_NAME}"),
+        403,
+        vec![],
+        xml_error("AccessDenied"),
+    );
+    let remote = remote_for(&denied, denied.config("fullfold"));
+    assert_eq!(
+        remote.test_connection_readonly().unwrap_err().kind,
+        RemoteErrorKind::Permission
+    );
+    assert!(denied
+        .requests()
+        .iter()
+        .any(|r| r.method == "GET" && r.target.ends_with(&format!("/{HEAD_FILE_NAME}"))));
+
+    // head.json 401（无错误码）→ Auth。
+    let unauthorized = Stub::start(StubConfig::default());
+    unauthorized.push_override(
+        "GET",
+        &format!("/{HEAD_FILE_NAME}"),
+        401,
+        vec![],
+        vec![],
+    );
+    let remote = remote_for(&unauthorized, unauthorized.config("fullfold"));
+    assert_eq!(
+        remote.test_connection_readonly().unwrap_err().kind,
+        RemoteErrorKind::Auth
+    );
+
+    // 原写探测行为保留：test_connection 仍写入并清理探针。
+    let legacy = Stub::start(StubConfig::default());
+    let remote = remote_for(&legacy, legacy.config("fullfold"));
+    remote.test_connection().unwrap();
+    let legacy_requests = legacy.requests();
+    assert!(legacy_requests
+        .iter()
+        .any(|r| r.method == "PUT" && r.target.contains(".fullfold-probe-")));
+    assert!(legacy_requests
+        .iter()
+        .any(|r| r.method == "DELETE" && r.target.contains(".fullfold-probe-")));
+    assert!(legacy.state.lock().unwrap().objects.is_empty());
+}

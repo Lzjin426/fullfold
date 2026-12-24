@@ -9,6 +9,32 @@ use std::time::Duration;
 
 use crate::sync::protocol::{Head, ObjectKey};
 
+/// 远端 catalog 清单快照：规范 manifest 原始字节与 etag（约定为 `sha256(bytes)`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogManifestRemote {
+    /// 规范 manifest 原始字节（紧凑 JSON、字段序固定）。
+    pub manifest_bytes: Vec<u8>,
+    /// 清单版本令牌（`sha256_hex(manifest_bytes)`，或服务端返回的等价 etag）。
+    pub etag: String,
+}
+
+/// `put_catalog_manifest` 的结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CatalogPutOutcome {
+    /// 已写入，返回服务端确认的 etag。
+    Stored {
+        /// 清单 etag（用于下次 CAS）。
+        etag: String,
+    },
+    /// 条件写冲突（Worker `409 conflict`）；尽量附带回读到的当前远端清单。
+    Conflict {
+        /// 当前远端 manifest；不存在或无法解析为 `None`。
+        current: Option<CatalogManifestRemote>,
+        /// 当前远端 etag（未知为 `None`）。
+        etag: Option<String>,
+    },
+}
+
 /// 头部快照与服务端版本令牌。
 #[derive(Clone, PartialEq, Eq)]
 pub struct HeadRef {
@@ -74,6 +100,8 @@ pub enum RemoteErrorKind {
     Config(String),
     /// 本机时钟与服务端偏差过大（RequestTimeTooSkewed）。
     ClockSkew,
+    /// 当前服务端不支持该可选能力（如旧 Worker 无 `/v1/catalog`）。
+    Unsupported,
     /// 本次同步已被本机取消（切库/退出/断开连接），不是远端故障。
     Cancelled,
 }
@@ -138,6 +166,7 @@ impl RemoteError {
             RemoteErrorKind::ClockSkew => {
                 "本机时间与服务器相差过大，请校准系统时间后重试。".to_string()
             }
+            RemoteErrorKind::Unsupported => "该同步服务端不支持手机只读目录。".to_string(),
             RemoteErrorKind::Cancelled => "同步已取消。".to_string(),
         }
     }
@@ -175,6 +204,7 @@ impl RemoteError {
                 RemoteErrorKind::ClockSkew => {
                     "本机时间与服务器相差过大，请校准系统时间后重试。".to_string()
                 }
+                RemoteErrorKind::Unsupported => "该同步服务端不支持手机只读目录。".to_string(),
                 RemoteErrorKind::Cancelled => "同步已取消。".to_string(),
             },
             SyncBackend::SelfHosted => match &self.kind {
@@ -202,6 +232,7 @@ impl RemoteError {
                 RemoteErrorKind::ClockSkew => {
                     "本机时间与服务器相差过大，请校准系统时间后重试。".to_string()
                 }
+                RemoteErrorKind::Unsupported => "该同步服务端不支持手机只读目录。".to_string(),
                 RemoteErrorKind::Cancelled => "同步已取消。".to_string(),
             },
         }
@@ -246,7 +277,18 @@ pub trait SyncRemote: Send + Sync {
     }
 
     /// 校验配置、凭证与读写权限；失败时返回能区分密钥/桶名/权限/网络的人话错误。
+    ///
+    /// 桌面完整权限流程使用本方法（可能写入并清理探针对象）；只读场景请用
+    /// [`Self::test_connection_readonly`]。
     fn test_connection(&self) -> Result<(), RemoteError>;
+
+    /// 只读连接探测：只发读取类请求（列出约束范围、读取 `head.json` 或健康检查），
+    /// 绝不写入、删除、建目录或建桶；供手机端与桌面只读模式使用。
+    ///
+    /// 默认实现不发起任何请求并返回协议错误，避免未覆写的后端意外触达写路径。
+    fn test_connection_readonly(&self) -> Result<(), RemoteError> {
+        Err(RemoteError::protocol("该同步后端未实现只读连接探测"))
+    }
 
     /// 读取当前头部；远端尚无 `head.json` 返回 `Ok(None)`。
     fn get_head(&self) -> Result<Option<HeadRef>, RemoteError>;
@@ -268,6 +310,43 @@ pub trait SyncRemote: Send + Sync {
 
     /// 删除不可变对象；对象不存在视为成功。
     fn delete_object(&self, key: &ObjectKey) -> Result<(), RemoteError>;
+
+    /// 读取 catalog manifest：不存在返回 `Ok(None)`；旧 Worker 无此路由返回
+    /// [`RemoteErrorKind::Unsupported`]。
+    ///
+    /// 默认实现返回 `Unsupported`，供既有测试远端与未实现该可选能力的包装器复用。
+    fn get_catalog_manifest(&self) -> Result<Option<CatalogManifestRemote>, RemoteError> {
+        Err(RemoteError::new(RemoteErrorKind::Unsupported))
+    }
+
+    /// catalog manifest/分片应写入的 `library_id`。
+    ///
+    /// 默认返回本地图库 id（S3/WebDAV 等读写同一库）；自部署 Worker 覆写为服务端
+    /// 签发的服务端 `library_id`（`GET /v1/library`，与 `/v1/mobile/pair` 返回一致）。
+    /// 旧 Worker 无该路由返回 [`RemoteErrorKind::Unsupported`]，桌面据此跳过 catalog。
+    fn catalog_library_id(&self, local_library_id: &str) -> Result<String, RemoteError> {
+        Ok(local_library_id.to_string())
+    }
+
+    /// catalog 增量状态的远端身份指纹（稳定、**不含密钥/口令**）；用于换远端时重置缓存。
+    ///
+    /// 默认返回空串（不参与指纹比较，保持旧行为）。
+    fn catalog_remote_fingerprint(&self) -> String {
+        String::new()
+    }
+
+    /// 发布 catalog manifest；`expected_etag = None` 表示首次写入。
+    ///
+    /// Worker 走 CAS 并在冲突时返回 [`CatalogPutOutcome::Conflict`]；S3/WebDAV 覆盖写后
+    /// 回读校验。旧 Worker 返回 [`RemoteErrorKind::Unsupported`]。默认实现同上。
+    fn put_catalog_manifest(
+        &self,
+        manifest_bytes: &[u8],
+        expected_etag: Option<&str>,
+    ) -> Result<CatalogPutOutcome, RemoteError> {
+        let _ = (manifest_bytes, expected_etag);
+        Err(RemoteError::new(RemoteErrorKind::Unsupported))
+    }
 }
 
 #[cfg(test)]

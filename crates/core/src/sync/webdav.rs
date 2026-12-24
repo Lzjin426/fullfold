@@ -20,10 +20,14 @@ use std::time::{Duration, Instant};
 
 use url::{Host, Position, Url};
 
+use crate::sync::catalog::{canonical_manifest_json, parse_catalog_manifest, CATALOG_MANIFEST_PATH};
 use crate::sync::protocol::{
-    verify_object_for_key, Head, ObjectKey, CHUNK_SIZE_BYTES, CHUNK_THRESHOLD_BYTES, HEAD_FILE_NAME,
+    sha256_hex, verify_object_for_key, Head, ObjectKey, CHUNK_SIZE_BYTES, CHUNK_THRESHOLD_BYTES,
+    HEAD_FILE_NAME,
 };
-use crate::sync::remote::{HeadRef, RemoteError, RemoteErrorKind, SyncRemote};
+use crate::sync::remote::{
+    CatalogManifestRemote, CatalogPutOutcome, HeadRef, RemoteError, RemoteErrorKind, SyncRemote,
+};
 
 /// 远端响应体读取上限（64 MiB），同时作为 JSON 对象的协议大小上限。
 const MAX_RESPONSE_BYTES: u64 = 64 * 1024 * 1024;
@@ -763,6 +767,29 @@ impl SyncRemote for WebDavRemote {
         Ok(())
     }
 
+    fn test_connection_readonly(&self) -> Result<(), RemoteError> {
+        // 只读探测：PROPFIND(Depth: 0) 探测目录 + GET head.json；绝不 MKCOL/PUT/DELETE。
+        let dir = self.send(
+            "PROPFIND",
+            &self.dir_url,
+            PROPFIND_BODY,
+            &[
+                ("Depth", "0"),
+                ("Content-Type", "application/xml; charset=utf-8"),
+            ],
+        )?;
+        match dir.status {
+            207 => {}
+            // 目录尚未建立：只读探测不创建目录，继续核对 head.json。
+            404 | 410 => {}
+            status if is_success(status) => {}
+            _ => return Err(classified_error(&dir, Phase::Read)),
+        }
+        // head.json 404/410 视为空库成功；401/403 返回 Auth 错误；合法头部需可解析。
+        let _ = self.fetch_head()?;
+        Ok(())
+    }
+
     fn get_head(&self) -> Result<Option<HeadRef>, RemoteError> {
         self.fetch_head()
     }
@@ -900,6 +927,70 @@ impl SyncRemote for WebDavRemote {
             return Ok(());
         }
         Err(classified_error(&response, Phase::Write))
+    }
+
+    fn get_catalog_manifest(&self) -> Result<Option<CatalogManifestRemote>, RemoteError> {
+        let url = format!("{}/{}", self.dir_url, encode_path(CATALOG_MANIFEST_PATH));
+        let response = self.send("GET", &url, &[], &[])?;
+        match response.status {
+            404 | 410 => Ok(None),
+            status if is_success(status) => {
+                let etag = sha256_hex(&response.body);
+                Ok(Some(CatalogManifestRemote {
+                    manifest_bytes: response.body,
+                    etag,
+                }))
+            }
+            _ => Err(classified_error(&response, Phase::Read)),
+        }
+    }
+
+    fn catalog_remote_fingerprint(&self) -> String {
+        format!(
+            "webdav|{}|{}",
+            self.config.url.trim().trim_end_matches('/'),
+            self.config.directory
+        )
+    }
+
+    fn put_catalog_manifest(
+        &self,
+        manifest_bytes: &[u8],
+        _expected_etag: Option<&str>,
+    ) -> Result<CatalogPutOutcome, RemoteError> {
+        let manifest = parse_catalog_manifest(manifest_bytes, None)
+            .map_err(|error| RemoteError::protocol(error.to_string()))?;
+        let bytes = canonical_manifest_json(&manifest).into_bytes();
+        let etag = sha256_hex(&bytes);
+        self.ensure_collections()?;
+        let url = format!("{}/{}", self.dir_url, encode_path(CATALOG_MANIFEST_PATH));
+        let headers = [("Content-Type", "application/json")];
+        let mut response = self.send("PUT", &url, &bytes, &headers)?;
+        if response.status == 404 || response.status == 409 {
+            self.ensure_dir_chain()?;
+            self.mkcol(&format!("{}/catalog", self.dir_url))?;
+            response = self.send("PUT", &url, &bytes, &headers)?;
+        }
+        if !is_success(response.status) {
+            return Err(classified_error(&response, Phase::Write));
+        }
+        // WebDAV 固定路径覆盖写；写后回读校验 etag，发现并发覆盖则交给引擎按冲突处理。
+        match self.get_catalog_manifest()? {
+            Some(current) if current.etag == etag && current.manifest_bytes == bytes => {
+                Ok(CatalogPutOutcome::Stored { etag })
+            }
+            Some(current) => {
+                let current_etag = Some(current.etag.clone());
+                Ok(CatalogPutOutcome::Conflict {
+                    current: Some(current),
+                    etag: current_etag,
+                })
+            }
+            None => Ok(CatalogPutOutcome::Conflict {
+                current: None,
+                etag: None,
+            }),
+        }
     }
 }
 

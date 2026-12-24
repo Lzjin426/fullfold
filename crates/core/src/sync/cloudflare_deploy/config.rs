@@ -199,10 +199,12 @@ pub(super) fn map_setup_remote_error(error: RemoteError, code: Option<&str>) -> 
             },
             "首次初始化接口返回 404。",
         ),
-        RemoteErrorKind::ClockSkew | RemoteErrorKind::Cancelled => DeployError::new(
-            DeployErrorKind::Protocol("setup_failed".to_string()),
-            "首次初始化失败。",
-        ),
+        RemoteErrorKind::ClockSkew | RemoteErrorKind::Cancelled | RemoteErrorKind::Unsupported => {
+            DeployError::new(
+                DeployErrorKind::Protocol("setup_failed".to_string()),
+                "首次初始化失败。",
+            )
+        }
     }
 }
 

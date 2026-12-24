@@ -17,11 +17,17 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use url::{Host, Url};
 
+use crate::sync::catalog::{
+    canonical_manifest_json, is_valid_catalog_id, parse_catalog_manifest,
+    validate_catalog_manifest, CatalogManifest,
+};
 use crate::sync::protocol::{
-    ensure_protocol, verify_object_for_key, Head, ObjectKey, CHUNK_SIZE_BYTES,
+    ensure_protocol, sha256_hex, verify_object_for_key, Head, ObjectKey, CHUNK_SIZE_BYTES,
     CHUNK_THRESHOLD_BYTES,
 };
-use crate::sync::remote::{HeadRef, RemoteError, RemoteErrorKind, SyncRemote};
+use crate::sync::remote::{
+    CatalogManifestRemote, CatalogPutOutcome, HeadRef, RemoteError, RemoteErrorKind, SyncRemote,
+};
 
 /// 自部署同步服务端协议标识（与 `shared/protocol.json` 对齐）。
 pub const SELFHOST_PROTOCOL: &str = "fullfold-sync/1";
@@ -127,6 +133,24 @@ struct PairBody<'a> {
 struct PutHeadBody<'a> {
     head: &'a Head,
     expected_etag: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+struct PutCatalogBody<'a> {
+    manifest: &'a CatalogManifest,
+    expected_etag: Option<&'a str>,
+}
+
+#[derive(Deserialize)]
+struct CatalogEnvelope {
+    manifest: serde_json::Value,
+    #[serde(default)]
+    etag: String,
+}
+
+#[derive(Deserialize)]
+struct LibraryPayload {
+    library_id: String,
 }
 
 /// 自部署同步远端；`Debug` 输出脱敏，不含连接密钥或认证头。
@@ -568,6 +592,11 @@ impl SyncRemote for SelfHostedRemote {
         Err(classify_response(&response))
     }
 
+    fn test_connection_readonly(&self) -> Result<(), RemoteError> {
+        // GET /v1/health + GET /v1/head 本身即只读，不含任何写请求。
+        self.test_connection()
+    }
+
     fn get_head(&self) -> Result<Option<HeadRef>, RemoteError> {
         let url = format!("{}/v1/head", self.config.url);
         let response = self.send_authed("GET", &url, &[], None)?;
@@ -688,6 +717,126 @@ impl SyncRemote for SelfHostedRemote {
         } else {
             Err(classify_response(&response))
         }
+    }
+
+    fn get_catalog_manifest(&self) -> Result<Option<CatalogManifestRemote>, RemoteError> {        let url = format!("{}/v1/catalog", self.config.url);
+        let response = self.send_authed("GET", &url, &[], None)?;
+        if response.status == 200 {
+            let envelope: CatalogEnvelope = serde_json::from_slice(&response.body)
+                .map_err(|_| RemoteError::protocol("catalog 清单响应格式非法"))?;
+            let manifest: CatalogManifest = serde_json::from_value(envelope.manifest)
+                .map_err(|_| RemoteError::protocol("catalog 清单字段非法"))?;
+            validate_catalog_manifest(&manifest, None)
+                .map_err(|error| RemoteError::protocol(error.to_string()))?;
+            let bytes = canonical_manifest_json(&manifest).into_bytes();
+            let computed = sha256_hex(&bytes);
+            let etag = if envelope.etag.trim().is_empty() {
+                computed
+            } else {
+                envelope.etag
+            };
+            return Ok(Some(CatalogManifestRemote {
+                manifest_bytes: bytes,
+                etag,
+            }));
+        }
+        if response.status == 404 {
+            let code = parse_error_envelope(&response.body).code;
+            if code == "no_catalog" {
+                return Ok(None);
+            }
+            // 旧 Worker 无 /v1/catalog（404 not_found）或未知路由：按不支持处理。
+            return Err(RemoteError::new(RemoteErrorKind::Unsupported));
+        }
+        if response.status == 405 || response.status == 501 {
+            return Err(RemoteError::new(RemoteErrorKind::Unsupported));
+        }
+        Err(classify_response(&response))
+    }
+
+    fn catalog_library_id(&self, _local_library_id: &str) -> Result<String, RemoteError> {
+        let url = format!("{}/v1/library", self.config.url);
+        let response = self.send_authed("GET", &url, &[], None)?;
+        if response.status == 200 {
+            let payload: LibraryPayload = serde_json::from_slice(&response.body)
+                .map_err(|_| RemoteError::protocol("库身份响应格式非法"))?;
+            if !is_valid_catalog_id(&payload.library_id) {
+                return Err(RemoteError::protocol("库身份响应字段非法"));
+            }
+            return Ok(payload.library_id);
+        }
+        if response.status == 404 || response.status == 405 || response.status == 501 {
+            // 旧 Worker 无 /v1/library 路由：按不支持处理，桌面跳过 catalog 发布。
+            return Err(RemoteError::new(RemoteErrorKind::Unsupported));
+        }
+        Err(classify_response(&response))
+    }
+
+    fn catalog_remote_fingerprint(&self) -> String {
+        format!("selfhost|{}", self.config.url)
+    }
+
+    fn put_catalog_manifest(
+        &self,
+        manifest_bytes: &[u8],
+        expected_etag: Option<&str>,
+    ) -> Result<CatalogPutOutcome, RemoteError> {
+        let manifest = parse_catalog_manifest(manifest_bytes, None)
+            .map_err(|error| RemoteError::protocol(error.to_string()))?;
+        let body = serde_json::to_vec(&PutCatalogBody {
+            manifest: &manifest,
+            expected_etag,
+        })
+        .map_err(|_| RemoteError::protocol("catalog 请求序列化失败"))?;
+        let url = format!("{}/v1/catalog", self.config.url);
+        let response = self.send_authed(
+            "PUT",
+            &url,
+            &[("Content-Type", "application/json")],
+            Some(&body),
+        )?;
+        if is_success(response.status) {
+            let payload: EtagPayload = serde_json::from_slice(&response.body)
+                .map_err(|_| RemoteError::protocol("catalog 写入响应格式非法"))?;
+            if payload.etag.trim().is_empty() {
+                return Err(RemoteError::protocol("catalog 写入响应缺少 etag"));
+            }
+            return Ok(CatalogPutOutcome::Stored {
+                etag: payload.etag,
+            });
+        }
+        if response.status == 404 || response.status == 405 || response.status == 501 {
+            // 旧 Worker 无 /v1/catalog 路由：静默降级为不支持。
+            return Err(RemoteError::new(RemoteErrorKind::Unsupported));
+        }
+        if response.status == 409 {
+            let envelope: serde_json::Value =
+                serde_json::from_slice(&response.body).unwrap_or(serde_json::Value::Null);
+            let etag = envelope
+                .get("etag")
+                .and_then(|value| value.as_str())
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string);
+            let current = envelope
+                .get("current")
+                .filter(|value| !value.is_null())
+                .and_then(|value| serde_json::from_value::<CatalogManifest>(value.clone()).ok())
+                .and_then(|manifest| {
+                    validate_catalog_manifest(&manifest, None).ok().map(|_| {
+                        let bytes = canonical_manifest_json(&manifest).into_bytes();
+                        let current_etag = etag
+                            .clone()
+                            .unwrap_or_else(|| sha256_hex(&bytes));
+                        CatalogManifestRemote {
+                            manifest_bytes: bytes,
+                            etag: current_etag,
+                        }
+                    })
+                });
+            return Ok(CatalogPutOutcome::Conflict { current, etag });
+        }
+        Err(classify_response(&response))
     }
 }
 

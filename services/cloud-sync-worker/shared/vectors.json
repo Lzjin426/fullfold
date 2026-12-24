@@ -254,4 +254,88 @@
       }
     ]
   }
+,
+  "catalog": {
+    "version": 1,
+    "shard_value": {
+      "v": 1,
+      "library_id": "lib_alice",
+      "items": [
+        {
+          "id": "cap_01j0000000000000000000000a",
+          "kind": "image",
+          "title": "示例图片",
+          "folders": [
+            "fld_inbox"
+          ],
+          "tags": [
+            "示例"
+          ],
+          "status": "filed",
+          "deleted": false,
+          "added_at_ms": 1700000000000,
+          "updated_at_ms": 1700000001000,
+          "bytes": 1024,
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "content_sha256": null,
+          "preview": {
+            "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "bytes": 256,
+            "w": 320,
+            "h": 240,
+            "format": "webp"
+          }
+        },
+        {
+          "id": "cap_01j0000000000000000000000b",
+          "kind": "article",
+          "title": "示例剪藏",
+          "folders": [],
+          "tags": [],
+          "status": "inbox",
+          "deleted": false,
+          "added_at_ms": 1700000002000,
+          "updated_at_ms": 1700000002000,
+          "bytes": 0,
+          "sha256": null,
+          "content_sha256": null,
+          "preview": null
+        }
+      ]
+    },
+    "shard_canonical_json": "{\"v\":1,\"library_id\":\"lib_alice\",\"items\":[{\"id\":\"cap_01j0000000000000000000000a\",\"kind\":\"image\",\"title\":\"示例图片\",\"folders\":[\"fld_inbox\"],\"tags\":[\"示例\"],\"status\":\"filed\",\"deleted\":false,\"added_at_ms\":1700000000000,\"updated_at_ms\":1700000001000,\"bytes\":1024,\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"content_sha256\":null,\"preview\":{\"sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"bytes\":256,\"w\":320,\"h\":240,\"format\":\"webp\"}},{\"id\":\"cap_01j0000000000000000000000b\",\"kind\":\"article\",\"title\":\"示例剪藏\",\"folders\":[],\"tags\":[],\"status\":\"inbox\",\"deleted\":false,\"added_at_ms\":1700000002000,\"updated_at_ms\":1700000002000,\"bytes\":0,\"sha256\":null,\"content_sha256\":null,\"preview\":null}]}",
+    "shard_canonical_bytes": 751,
+    "shard_sha256": "620ba978ac4c77029f1299078adc28b5baada81c719503383e63bf43dc5bd8c5",
+    "shard_object_key": "o/620ba978ac4c77029f1299078adc28b5baada81c719503383e63bf43dc5bd8c5",
+    "manifest_value": {
+      "v": 1,
+      "library_id": "lib_alice",
+      "item_count": 2,
+      "generated_at_ms": 1700000003000,
+      "shards": [
+        {
+          "sha256": "620ba978ac4c77029f1299078adc28b5baada81c719503383e63bf43dc5bd8c5",
+          "bytes": 751
+        }
+      ]
+    },
+    "manifest_canonical_json": "{\"v\":1,\"library_id\":\"lib_alice\",\"item_count\":2,\"generated_at_ms\":1700000003000,\"shards\":[{\"sha256\":\"620ba978ac4c77029f1299078adc28b5baada81c719503383e63bf43dc5bd8c5\",\"bytes\":751}]}",
+    "manifest_canonical_sha256": "cf1e6d0a1df9e4237b65bda170ce8a7e378664ae3f7218bc9392027da3f17b99",
+    "manifest_etag": "cf1e6d0a1df9e4237b65bda170ce8a7e378664ae3f7218bc9392027da3f17b99",
+    "manifest_path": "catalog/manifest.json",
+    "preview_rules": {
+      "formats": [
+        "webp",
+        "png",
+        "jpeg"
+      ],
+      "transparent_formats": [
+        "webp",
+        "png"
+      ],
+      "long_edge_min": 256,
+      "long_edge_max": 512,
+      "no_upscale": true
+    }
+  }
 }

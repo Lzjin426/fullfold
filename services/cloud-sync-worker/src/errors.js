@@ -28,5 +28,8 @@ export function errorResponse(code, options = {}) {
   if (Object.prototype.hasOwnProperty.call(options, "current")) {
     payload.current = options.current ?? null;
   }
+  if (Object.prototype.hasOwnProperty.call(options, "etag")) {
+    payload.etag = options.etag ?? null;
+  }
   return jsonResponse(spec.status, payload, headers);
 }

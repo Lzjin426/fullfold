@@ -1588,3 +1588,36 @@ fn sync_selfhost_loopback_default_agent_bypasses_process_proxy() {
     test_connection.unwrap().unwrap();
     assert!(health.unwrap().ok);
 }
+
+// ---------------------------------------------------------------- 只读连接探测
+
+#[test]
+fn sync_selfhost_readonly_probe_uses_only_get_requests() {
+    let stub = Stub::start(StubConfig::default());
+    let remote = stub.remote();
+    remote.test_connection_readonly().unwrap();
+
+    let requests = stub.requests();
+    assert!(requests.iter().all(|r| r.method == "GET"));
+    assert!(requests
+        .iter()
+        .any(|r| r.target == "/v1/health" && !r.headers.contains_key("authorization")));
+    let expected_auth = format!("Bearer {}", stub.connection_key());
+    assert!(requests.iter().any(|r| {
+        r.target == "/v1/head"
+            && r.headers.get("authorization").map(String::as_str) == Some(expected_auth.as_str())
+    }));
+    assert!(!requests
+        .iter()
+        .any(|r| matches!(r.method.as_str(), "PUT" | "POST" | "DELETE")));
+    assert!(stub.head().is_none());
+
+    // 原入口行为不变：同样只有 GET /v1/health 与 GET /v1/head。
+    let before = requests.len();
+    remote.test_connection().unwrap();
+    let after = stub.requests();
+    assert_eq!(after.len(), before * 2);
+    assert!(after[before..].iter().all(|r| r.method == "GET"));
+    assert!(after[before..].iter().any(|r| r.target == "/v1/health"));
+    assert!(after[before..].iter().any(|r| r.target == "/v1/head"));
+}

@@ -14,9 +14,11 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use fullfold_core::sync::{
-    Head, HeadRef, ObjectKey, RemoteError, RemoteErrorKind, SyncOutcome, SyncOutcomeStatus,
-    SyncRemote,
+    RemoteError, RemoteErrorKind, SyncOutcome, SyncOutcomeStatus, SyncRemote,
 };
+
+#[path = "cloud_sync_runtime_catalog.rs"]
+mod catalog_remote;
 
 use super::cloud_sync_msgs::{CloudSyncJob, CloudSyncMsg};
 use super::{cloud_sync, Msg};
@@ -64,40 +66,6 @@ impl CancellableRemote {
             return Err(cancelled_remote_error());
         }
         result
-    }
-}
-
-impl SyncRemote for CancellableRemote {
-    fn is_cancelled(&self) -> bool {
-        self.cancel.load(Ordering::SeqCst)
-    }
-
-    fn test_connection(&self) -> Result<(), RemoteError> {
-        self.run(|remote| remote.test_connection())
-    }
-
-    fn get_head(&self) -> Result<Option<HeadRef>, RemoteError> {
-        self.run(|remote| remote.get_head())
-    }
-
-    fn put_head(&self, expected: Option<&HeadRef>, new: &Head) -> Result<HeadRef, RemoteError> {
-        self.run(|remote| remote.put_head(expected, new))
-    }
-
-    fn object_exists(&self, key: &ObjectKey) -> Result<bool, RemoteError> {
-        self.run(|remote| remote.object_exists(key))
-    }
-
-    fn get_object(&self, key: &ObjectKey) -> Result<Option<Vec<u8>>, RemoteError> {
-        self.run(|remote| remote.get_object(key))
-    }
-
-    fn put_object(&self, key: &ObjectKey, bytes: &[u8]) -> Result<(), RemoteError> {
-        self.run(|remote| remote.put_object(key, bytes))
-    }
-
-    fn delete_object(&self, key: &ObjectKey) -> Result<(), RemoteError> {
-        self.run(|remote| remote.delete_object(key))
     }
 }
 
