@@ -710,7 +710,7 @@ function extensionUpdateCard(): HTMLElement | null {
     'warn',
     tf('插件版本过旧，需更新至 v{0} 或以上', minCompatible),
     tf(
-      '当前 v{0}。请从浏览器扩展商店更新 Fullfold，更新后重新打开弹窗；无法访问商店时可在桌面端「设置 → 浏览器插件」下载离线包。',
+      '当前 v{0}。请在桌面端「设置 → 浏览器插件」下载最新离线包更新，更新后重新打开弹窗。',
       manifestDisplayVersion() ?? current,
     ),
   );
