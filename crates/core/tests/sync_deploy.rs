@@ -1533,7 +1533,15 @@ fn sync_deploy_resume_after_worker_upload_is_idempotent() {
             .and_then(Value::as_str),
         Some(SETUP_TOKEN)
     );
-    assert_eq!(second_parts.len(), 10, "metadata + 9 个 JS 模块（不含 protocol.json）");
+    let expected_js_modules = embedded_worker_modules()
+        .iter()
+        .filter(|(name, _, _)| *name != "shared/protocol.json")
+        .count();
+    assert_eq!(
+        second_parts.len(),
+        expected_js_modules + 1,
+        "metadata + 全部 JS 模块（不含 protocol.json）"
+    );
     assert!(second_parts.iter().all(|part| part.name != "shared/protocol.json"));
     assert_eq!(stub.setup_count(), 1);
     assert_no_secrets(&serde_json::to_string(&outcome.checkpoint).unwrap(), &[]);
