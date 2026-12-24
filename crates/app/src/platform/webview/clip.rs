@@ -120,7 +120,8 @@ pub fn parent_frame_origin_y(
 }
 
 /// 物理裁剪矩形（相对 WebView 左上角、物理像素）换算为 CALayer mask 子层 frame（点）。
-/// `layer_flipped` 取目标 layer 实际 `geometryFlipped`：翻转层沿用左上原点，否则换算成左下原点。
+/// `layer_flipped` 由调用方传入承载视图 NSView 的 `isFlipped`（不是 `CALayer.isGeometryFlipped`）：
+/// 翻转视图的子层沿用左上原点，否则换算成左下原点。
 #[doc(hidden)]
 pub fn layer_mask_piece_frame(
     rect: (i32, i32, u32, u32),

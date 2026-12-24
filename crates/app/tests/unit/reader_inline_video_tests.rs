@@ -1413,7 +1413,7 @@ fn macos_native_frame_and_mask_conversion_keep_top_bar_and_bottom_edge_flush() {
     assert_eq!(parent_frame_origin_y(100.0, 50.0, 800.0, true), 100.0);
     assert_eq!(parent_frame_origin_y(100.0, 50.0, 800.0, false), 650.0);
 
-    // mask 子层换算必须跟随目标 layer 实际 geometryFlipped，不能再假定 bottom-origin。
+    // mask 子层换算必须跟随承载视图 NSView 的 isFlipped，不能再假定 bottom-origin。
     assert_eq!(
         layer_mask_piece_frame((0, 0, 1360, 765), 2.0, 382.5, true),
         (0.0, 0.0, 680.0, 382.5)

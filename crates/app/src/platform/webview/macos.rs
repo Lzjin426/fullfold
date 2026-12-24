@@ -534,9 +534,10 @@ fn set_webview_clip(
     };
     replace_hit_region(clip_host, hit_region);
     let wk = webview.webview();
+    let wk_ptr: *mut Object = (&*wk as *const _) as *mut Object;
     let view: &NSView = &wk;
     let host = clip_host.get() as *mut Object;
-    let (layer_ptr, bounds, layer_flipped) = unsafe {
+    let (layer_ptr, bounds, flipped) = unsafe {
         let mut ptr: *mut Object = std::ptr::null_mut();
         if !host.is_null() {
             let _: () = msg_send![host, setWantsLayer: YES];
@@ -553,8 +554,11 @@ fn set_webview_clip(
         // 无论是否还有 mask，宿主层都必须把子层裁在自身 frame 内，防止边缘泄漏。
         let _: () = msg_send![ptr, setMasksToBounds: YES];
         let bounds: CgRect = msg_send![ptr, bounds];
-        let flipped: BOOL = msg_send![ptr, isGeometryFlipped];
-        (ptr, bounds, flipped == YES)
+        // mask 子层坐标方向跟随父 NSView 的 `isFlipped`，不能用 `CALayer.isGeometryFlipped`：
+        // AppKit 宿主视图翻转后该属性仍为 NO，而子层实际按左上原点布局。
+        let anchor = if host.is_null() { wk_ptr } else { host };
+        let view_flipped: BOOL = msg_send![anchor, isFlipped];
+        (ptr, bounds, view_flipped == YES)
     };
     unsafe {
         let _: () = msg_send![class!(CATransaction), begin];
@@ -564,7 +568,7 @@ fn set_webview_clip(
             if !mask.is_null() {
                 let cg = NSColor::blackColor().CGColor();
                 let cg_ptr: *mut Object = (&*cg as *const _) as *mut Object;
-                let flipped_bool: BOOL = if layer_flipped { YES } else { NO };
+                let flipped_bool: BOOL = if flipped { YES } else { NO };
                 let _: () = msg_send![mask, setGeometryFlipped: flipped_bool];
                 for &rect in list {
                     let piece: *mut Object = msg_send![class!(CALayer), layer];
@@ -575,7 +579,7 @@ fn set_webview_clip(
                         rect,
                         scale as f32,
                         bounds.size.height,
-                        layer_flipped,
+                        flipped,
                     );
                     let frame = CgRect {
                         origin: CgPoint { x, y },
