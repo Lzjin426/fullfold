@@ -1302,6 +1302,117 @@ class RemoteLibraryRepositoryTest {
         assertTrue(offlineClip.blocks.any { it is ArticleBlock.Figure })
     }
 
+    private fun perfItem(i: Int): RemoteMobileCatalogItem {
+        val article = i > 5_000
+        val kind = if (article) "article" else "image"
+        val addedAtMs = RemoteTestFixtures.BASE_ADDED_AT_MS + i * 60_000L
+        return RemoteMobileCatalogItem(
+            id = "cap_perf_%06d".format(i),
+            kind = kind,
+            title = "万级条目$i-$kind",
+            folders = listOf("fld_${i % 7}"),
+            tags = listOf("批次${i % 5}", if (article) "文章" else "图片"),
+            status = when (i % 4) {
+                0 -> "archived"
+                1 -> "inbox"
+                else -> "filed"
+            },
+            deleted = i % 53 == 0,
+            addedAtMs = addedAtMs,
+            updatedAtMs = addedAtMs,
+            bytes = 500L + i,
+            sha256 = null,
+            contentSha256 = null,
+            preview = if (article) {
+                null
+            } else {
+                RemoteMobilePreview(
+                    sha256 = LocalCacheStore.sha256Hex("perf-$i".toByteArray()).lowercase(),
+                    bytes = 512L,
+                    w = 512,
+                    h = 384,
+                    format = "jpeg",
+                )
+            },
+        )
+    }
+
+    private fun perfId(i: Int): String = "cap_perf_%06d".format(i)
+
+    @Test
+    fun tenThousandCatalogLoadsBatchPersistsSortsAndSearches() = runTest {
+        val items = (1..10_000).map(::perfItem)
+        val session = FakeWorkerSession(itemsProvider = { items })
+        val cacheDir = File(tempDir, "perf10k-cache")
+        val cacheStore = LocalCacheStore(rootDir = cacheDir)
+        val repo = repositoryFor(clientFor(session), storeWithConnection(), cacheStore)
+
+        repo.refresh()
+
+        val state = repo.state.value
+        val activeImages = items.filter { it.kind == "image" && !it.deleted && it.status != "archived" }
+        val activeArticles = items.filter { it.kind == "article" && !it.deleted && it.status != "archived" }
+        assertEquals(RemoteRepoStatus.CONNECTED_CATALOG, state.status)
+        assertEquals(CatalogMode.CATALOG, state.catalogMode)
+        assertFalse(state.busy)
+        assertNull(state.error)
+        assertEquals(10_000, state.itemCount)
+        assertEquals(activeImages.size, state.galleryCount)
+        assertEquals(activeArticles.size, state.clipCount)
+        assertEquals(10_000, state.cacheStats?.catalogEntries)
+        assertEquals(500, session.catalogCalls)
+        assertEquals((0 until 500).map { it * 20 }, session.requestedOffsets)
+
+        // 一次批量落盘 + 一次世代落盘，避免 10k × 每次全量重写索引的 O(n²) 磁盘/序列化。
+        assertEquals(2, cacheStore.persistWrites)
+        val records = cacheStore.catalogRecords()
+        assertEquals(10_000, records.size)
+        assertEquals(items.map { it.id }.toSet(), records.map { it.itemId }.toSet())
+        assertEquals(
+            RemoteCatalogMapper.generationFor(RemoteTestFixtures.LIBRARY_ID, MODE_CATALOG, items),
+            cacheStore.generation,
+        )
+        assertTrue(records.first { it.itemId == perfId(1) }.let { it.kind == "image" && it.folderId == "fld_1" })
+        assertTrue(records.first { it.itemId == perfId(9_999) }.let { it.kind == "article" && it.scope == LibraryScope.CLIPS })
+
+        // 图库 5000 条：映射结果、顺序与分页。
+        val allGallery = collectPages { offset, limit ->
+            repo.pageGallery(GalleryFilter(), offset, limit.coerceAtMost(LibraryRepository.MAX_PAGE_SIZE))
+        }
+        assertEquals(activeImages.map { it.id }, allGallery.map { it.id })
+        val firstGallery = allGallery.first()
+        assertEquals("万级条目1-image", firstGallery.title)
+        assertEquals("remote-preview://${perfItem(1).preview!!.sha256}", firstGallery.assetPath)
+        assertEquals(512, firstGallery.width)
+        assertEquals(384, firstGallery.height)
+        assertEquals("jpeg", firstGallery.format)
+        assertEquals("fld_1", firstGallery.folderId)
+        assertEquals(ItemStatus.INBOX, firstGallery.status)
+
+        // 剪藏 5000 条：按发布时间倒序、同时间按 id 升序。
+        val allClips = collectPages { offset, limit ->
+            repo.pageClips(ClipFilter(), offset, limit.coerceAtMost(LibraryRepository.MAX_PAGE_SIZE))
+        }
+        val expectedClips = activeArticles.sortedWith(
+            compareByDescending<RemoteMobileCatalogItem> { RemoteCatalogMapper.formatAddedAt(it.addedAtMs) }
+                .thenBy { it.id },
+        )
+        assertEquals(expectedClips.map { it.id }, allClips.map { it.id })
+        assertEquals(activeArticles.size, allClips.size)
+
+        // 搜索基于完整 10k 元数据。
+        val clipHits = repo.search("文章 批次3", SearchScope.CLIPS)
+        assertTrue(clipHits.gallery.isEmpty())
+        val expectedClipHits = expectedClips.filter { "批次3" in it.tags }
+        assertEquals(expectedClipHits.map { it.id }, clipHits.clips.map { it.id })
+        val allHits = repo.search("图片 批次2", SearchScope.ALL)
+        assertEquals(
+            activeImages.filter { it.tags.contains("批次2") }.map { it.id },
+            allHits.gallery.map { it.id },
+        )
+        assertTrue(allHits.clips.isEmpty())
+    }
+
     @Test
     fun itemFileL2RespectsSmallBudgetLruEvictionAndRefetches() = runTest {
         val fixture = CatalogFixture()

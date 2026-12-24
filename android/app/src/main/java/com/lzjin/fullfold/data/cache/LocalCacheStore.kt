@@ -33,14 +33,21 @@ class LocalCacheStore(
 ) {
     private val lock = Any()
     private val catalog = LinkedHashMap<String, CatalogRecord>()
+    private val catalogLineSizes = HashMap<String, Long>()
+    private var l0UsedBytes: Long = 0L
     private val entries = LinkedHashMap<CacheLayer, LinkedHashMap<String, CacheEntryMeta>>().apply {
         put(CacheLayer.L1_METADATA, LinkedHashMap())
         put(CacheLayer.L2_MEDIA, LinkedHashMap())
     }
+    private val itemEntries = HashMap<String, LinkedHashSet<EntryRef>>()
     private val memoryPayloads = HashMap<String, ByteArray>()
     private var seqCounter: Long = 0L
 
     var generation: Long = DEFAULT_GENERATION
+        private set
+
+    /** 索引实际落盘次数（内存模式不落盘）；用于单测验证批量写入只持久化一次。 */
+    internal var persistWrites: Int = 0
         private set
 
     init {
@@ -50,13 +57,23 @@ class LocalCacheStore(
 
     // ---------- L0 目录索引 ----------
 
-    fun upsertCatalogRecord(record: CatalogRecord) = synchronized(lock) {
-        val now = clock()
-        val stamped = record.copy(lastAccessMillis = now, accessSeq = nextSeq())
-        catalog.remove(stamped.itemId)
-        catalog[stamped.itemId] = stamped
-        evictCatalogToCap(protectedId = stamped.itemId)
-        persist()
+    fun upsertCatalogRecord(record: CatalogRecord): Unit = upsertCatalogRecords(listOf(record))
+
+    /**
+     * 批量写入 L0 目录记录：同一锁内逐条盖章写入（`lastAccessMillis`/`accessSeq` 与逐条
+     * [upsertCatalogRecord] 等价），批末按 `l0MaxBytes` 做一次 LRU 淘汰并只落盘持久化一次。
+     */
+    fun upsertCatalogRecords(records: Collection<CatalogRecord>) = synchronized(lock) {
+        if (records.isNotEmpty()) {
+            var protectedId: String? = null
+            for (record in records) {
+                val stamped = record.copy(lastAccessMillis = clock(), accessSeq = nextSeq())
+                putCatalogLocked(stamped)
+                protectedId = stamped.itemId
+            }
+            evictCatalogToCapLocked(protectedId)
+            persist()
+        }
     }
 
     fun catalogRecord(itemId: String): CatalogRecord? = synchronized(lock) {
@@ -103,17 +120,38 @@ class LocalCacheStore(
         append(record.author)
     }.lowercase(Locale.ROOT)
 
-    private fun l0UsedBytesLocked(): Long = catalog.values.sumOf { catalogLineSize(it) }
+    private fun l0UsedBytesLocked(): Long = l0UsedBytes
 
-    private fun evictCatalogToCap(protectedId: String?) {
-        var used = l0UsedBytesLocked()
-        while (used > policy.l0MaxBytes && catalog.size > 1) {
-            val victim = catalog.values
-                .filter { it.itemId != protectedId }
-                .minWithOrNull(compareBy<CatalogRecord> { it.lastAccessMillis }.thenBy { it.accessSeq })
-                ?: break
-            catalog.remove(victim.itemId)
-            used = l0UsedBytesLocked()
+    private fun putCatalogLocked(record: CatalogRecord) {
+        catalogLineSizes.remove(record.itemId)?.let { l0UsedBytes -= it }
+        catalog.remove(record.itemId)
+        val size = catalogLineSize(record)
+        catalog[record.itemId] = record
+        catalogLineSizes[record.itemId] = size
+        l0UsedBytes += size
+    }
+
+    private fun removeCatalogLocked(itemId: String) {
+        val size = catalogLineSizes.remove(itemId) ?: return
+        catalog.remove(itemId)
+        l0UsedBytes -= size
+    }
+
+    private fun clearCatalogLocked() {
+        catalog.clear()
+        catalogLineSizes.clear()
+        l0UsedBytes = 0L
+    }
+
+    /** 按 `(lastAccessMillis, accessSeq)` 从最旧起淘汰，跳过 [protectedId]，直到满足 `l0MaxBytes` 或只剩 1 条。 */
+    private fun evictCatalogToCapLocked(protectedId: String?) {
+        if (l0UsedBytes <= policy.l0MaxBytes || catalog.size <= 1) return
+        val victims = catalog.values
+            .filter { it.itemId != protectedId }
+            .sortedWith(compareBy<CatalogRecord> { it.lastAccessMillis }.thenBy { it.accessSeq })
+        for (victim in victims) {
+            if (l0UsedBytes <= policy.l0MaxBytes || catalog.size <= 1) break
+            removeCatalogLocked(victim.itemId)
         }
     }
 
@@ -135,8 +173,8 @@ class LocalCacheStore(
 
         val now = clock()
         val map = layerMap(layer)
-        map.remove(key)
-        map[key] = CacheEntryMeta(
+        map.remove(key)?.let(::unindexEntryLocked)
+        val meta = CacheEntryMeta(
             key = key,
             layer = layer,
             itemId = itemId,
@@ -148,6 +186,8 @@ class LocalCacheStore(
             generation = generation,
             validatedAtMillis = now,
         )
+        map[key] = meta
+        indexEntryLocked(meta)
         evictLayerLocked(layer, protectedKey = key)
         evictGlobalLocked(protectedKey = key)
         persist()
@@ -194,11 +234,13 @@ class LocalCacheStore(
 
     fun remove(layer: CacheLayer, key: String): Boolean = synchronized(lock) {
         if (layer == CacheLayer.L0_CATALOG) {
-            val removed = catalog.remove(key) != null
+            val removed = key in catalog
+            if (removed) removeCatalogLocked(key)
             if (removed) persist()
             return removed
         }
         val meta = layerMap(layer).remove(key) ?: return false
+        unindexEntryLocked(meta)
         deletePayloadFile(layer, key)
         persist()
         true
@@ -206,9 +248,12 @@ class LocalCacheStore(
 
     fun clearLayer(layer: CacheLayer): Unit = synchronized(lock) {
         if (layer == CacheLayer.L0_CATALOG) {
-            catalog.clear()
+            clearCatalogLocked()
         } else {
-            layerMap(layer).values.toList().forEach { deletePayloadFile(layer, it.key) }
+            layerMap(layer).values.toList().forEach { meta ->
+                unindexEntryLocked(meta)
+                deletePayloadFile(layer, meta.key)
+            }
             layerMap(layer).clear()
         }
         persist()
@@ -217,7 +262,10 @@ class LocalCacheStore(
     /** 清理 L1 + L2，保留 L0 目录索引与 catalog 世代（清缓存后可立即恢复目录/状态推导）。 */
     fun clearMetadataAndMedia(): Unit = synchronized(lock) {
         listOf(CacheLayer.L1_METADATA, CacheLayer.L2_MEDIA).forEach { layer ->
-            layerMap(layer).values.toList().forEach { deletePayloadFile(layer, it.key) }
+            layerMap(layer).values.toList().forEach { meta ->
+                unindexEntryLocked(meta)
+                deletePayloadFile(layer, meta.key)
+            }
             layerMap(layer).clear()
         }
         persist()
@@ -231,14 +279,23 @@ class LocalCacheStore(
 
     // ---------- 缓存状态推导 ----------
 
-    fun stateOf(itemId: String): CacheState = synchronized(lock) {
-        val metadatas = entries.values.mapNotNull { it.values.firstOrNull { meta -> meta.itemId == itemId } }
-        if (metadatas.isEmpty()) return CacheState.UNCACHED
-        if (metadatas.any { isValidLocked(it) }) CacheState.CACHED else CacheState.STALE
-    }
+    fun stateOf(itemId: String): CacheState = synchronized(lock) { stateOfLocked(itemId) }
 
     fun statesFor(itemIds: List<String>): Map<String, CacheState> = synchronized(lock) {
-        itemIds.associateWith { stateOf(it) }
+        itemIds.associateWith { stateOfLocked(it) }
+    }
+
+    /** 按 `itemId → entries` 索引查询，避免每个条目都扫描全部 L1/L2 条目；每层取首个匹配以保持原判定语义。 */
+    private fun stateOfLocked(itemId: String): CacheState {
+        val refs = itemEntries[itemId] ?: return CacheState.UNCACHED
+        var found = false
+        for (layer in CACHE_LAYERS) {
+            val ref = refs.firstOrNull { it.layer == layer } ?: continue
+            val meta = layerMap(layer)[ref.key] ?: continue
+            found = true
+            if (isValidLocked(meta)) return CacheState.CACHED
+        }
+        return if (found) CacheState.STALE else CacheState.UNCACHED
     }
 
     private fun isValidLocked(meta: CacheEntryMeta): Boolean {
@@ -260,7 +317,7 @@ class LocalCacheStore(
         var uncached = 0
         var stale = 0
         catalog.keys.forEach { id ->
-            when (stateOf(id)) {
+            when (stateOfLocked(id)) {
                 CacheState.CACHED -> cached++
                 CacheState.UNCACHED -> uncached++
                 CacheState.STALE -> stale++
@@ -334,8 +391,19 @@ class LocalCacheStore(
     private fun totalObjectsBytesLocked(): Long = entries.values.sumOf { map -> map.values.sumOf { it.bytes } }
 
     private fun removeEntryLocked(meta: CacheEntryMeta, deletePayload: Boolean) {
-        layerMap(meta.layer).remove(meta.key)
-        if (deletePayload) deletePayloadFile(meta.layer, meta.key)
+        val removed = layerMap(meta.layer).remove(meta.key) ?: return
+        unindexEntryLocked(removed)
+        if (deletePayload) deletePayloadFile(removed.layer, removed.key)
+    }
+
+    private fun indexEntryLocked(meta: CacheEntryMeta) {
+        itemEntries.getOrPut(meta.itemId) { LinkedHashSet() }.add(EntryRef(meta.layer, meta.key))
+    }
+
+    private fun unindexEntryLocked(meta: CacheEntryMeta) {
+        val refs = itemEntries[meta.itemId] ?: return
+        refs.remove(EntryRef(meta.layer, meta.key))
+        if (refs.isEmpty()) itemEntries.remove(meta.itemId)
     }
 
     private fun payloadFile(layer: CacheLayer, key: String): File {
@@ -388,6 +456,7 @@ class LocalCacheStore(
             val tmp = File(root, INDEX_FILE + ".tmp")
             tmp.writeText(serializeIndexLocked(), Charsets.UTF_8)
             atomicMove(tmp, File(root, INDEX_FILE))
+            persistWrites += 1
         } catch (_: Exception) {
             // 写索引失败不影响内存态；下次变更/重启按磁盘已有索引恢复。
         }
@@ -453,8 +522,9 @@ class LocalCacheStore(
     }
 
     private fun resetInMemory() {
-        catalog.clear()
+        clearCatalogLocked()
         entries.values.forEach { it.clear() }
+        itemEntries.clear()
         memoryPayloads.clear()
         seqCounter = 0L
         generation = DEFAULT_GENERATION
@@ -533,10 +603,17 @@ class LocalCacheStore(
         }
         require(cursor == lines.size || lines.drop(cursor).all { it.isEmpty() })
 
-        catalog.clear()
-        catalog.putAll(loadedCatalog)
+        clearCatalogLocked()
+        loadedCatalog.values.forEach { record ->
+            val size = catalogLineSize(record)
+            catalog[record.itemId] = record
+            catalogLineSizes[record.itemId] = size
+            l0UsedBytes += size
+        }
         entries.clear()
         entries.putAll(loadedEntries)
+        itemEntries.clear()
+        entries.values.forEach { map -> map.values.forEach(::indexEntryLocked) }
         seqCounter = maxSeq
         generation = loadedGeneration
     }
@@ -551,6 +628,7 @@ class LocalCacheStore(
             }
             invalid.forEach { meta ->
                 map.remove(meta.key)
+                unindexEntryLocked(meta)
                 deletePayloadFile(layer, meta.key)
                 changed = true
             }
@@ -573,6 +651,8 @@ class LocalCacheStore(
 
     private fun CacheLayer.dirName(): String = name.lowercase(Locale.ROOT)
 
+    private data class EntryRef(val layer: CacheLayer, val key: String)
+
     companion object {
         const val INDEX_FILE = "cache-index.txt"
         const val INDEX_HEADER = "FULLFOLD_CACHE_V1"
@@ -582,6 +662,7 @@ class LocalCacheStore(
             compareBy<CacheEntryMeta> { it.lastAccessMillis }.thenBy { it.accessSeq }
         private val lruOrder: Comparator<CacheEntryMeta> = LRU_ORDER
         private val HEX = "0123456789ABCDEF".toCharArray()
+        private val CACHE_LAYERS: List<CacheLayer> = listOf(CacheLayer.L1_METADATA, CacheLayer.L2_MEDIA)
 
         fun sha256Hex(bytes: ByteArray): String {
             val digest = MessageDigest.getInstance("SHA-256").digest(bytes)

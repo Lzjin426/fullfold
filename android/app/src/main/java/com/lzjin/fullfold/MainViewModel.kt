@@ -176,6 +176,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             switchRepository(remote = desiredRemote)
             lastRemoteSyncMs = state.lastSyncMs
             lastRemoteCacheStats = state.cacheStats
+            // 设置页缓存卡读取 demoCache.stats，与远端共享同一 LocalCacheStore；切换后同步刷新为真实统计。
+            if (state.cacheStats != null) demoCache.refresh()
             return
         }
         if (!activeIsRemote) return
@@ -183,6 +185,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val statsChanged = state.cacheStats != lastRemoteCacheStats
         if (state.lastSyncMs != null) lastRemoteSyncMs = state.lastSyncMs
         lastRemoteCacheStats = state.cacheStats
+        if (statsChanged && state.cacheStats != null) demoCache.refresh()
         if (syncChanged || statsChanged) {
             reloadGallery(quiet = true)
             reloadClips(quiet = true)
