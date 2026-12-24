@@ -90,6 +90,10 @@ impl AppView {
                 cx.stop_propagation();
                 this.cloud_sync_close_history(window, cx);
             }));
+        #[cfg(feature = "devtools")]
+        let close_btn = close_btn.relative().child(crate::devtools::rect_probe(
+            self.devtools_hub.rects.history_close_btn.clone(),
+        ));
         let close_btn = crate::ui::tooltip::with_icon_tip(
             close_btn,
             &p,
@@ -130,6 +134,12 @@ impl AppView {
                     cx.stop_propagation();
                     this.restore_selected_cloud_version(cx);
                 }));
+        }
+        #[cfg(feature = "devtools")]
+        {
+            restore_btn = restore_btn.relative().child(crate::devtools::rect_probe(
+                self.devtools_hub.rects.history_restore_btn.clone(),
+            ));
         }
 
         // ---- 顶部说明 ----
@@ -283,6 +293,10 @@ impl AppView {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(header)
             .child(body);
+        #[cfg(feature = "devtools")]
+        let card = card.relative().child(crate::devtools::rect_probe(
+            self.devtools_hub.rects.history_modal.clone(),
+        ));
 
         modal_shell::frame()
             .on_mouse_down(

@@ -24,7 +24,7 @@ impl AppView {
     ) -> Div {
         let p = self.palette;
         let s = SettingsStyle::dialog(p.is_dark);
-        match self.window_controls.cloud_sync_ui.scene {
+        let page = match self.window_controls.cloud_sync_ui.scene {
             CloudSyncScene::Start => self.render_cloud_start(&s, cx),
             CloudSyncScene::S3Form
             | CloudSyncScene::WebDavForm
@@ -34,7 +34,12 @@ impl AppView {
             CloudSyncScene::Running | CloudSyncScene::DevicesPairing => {
                 self.render_cloud_running(&s, cx)
             }
-        }
+        };
+        #[cfg(feature = "devtools")]
+        let page = page.relative().child(crate::devtools::rect_probe(
+            self.devtools_hub.rects.cloud_page.clone(),
+        ));
+        page
     }
 
     /// 云同步各场景的页头标题。

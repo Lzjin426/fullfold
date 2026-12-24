@@ -370,6 +370,8 @@ impl AppView {
             "查看词级差异",
             None,
         );
+        #[cfg(feature = "devtools")]
+        let diff_btn = diff_btn.relative().child(crate::devtools::rect_probe(self.devtools_hub.rects.conflict_toggle_diff.clone()));
 
         let id = record.id.clone();
         let item_id = record.item_id.clone();
@@ -406,6 +408,8 @@ impl AppView {
             "默认保留本机内容，对方的修改存入历史",
             None,
         );
+        #[cfg(feature = "devtools")]
+        let mine_btn = mine_btn.relative().child(crate::devtools::rect_probe(self.devtools_hub.rects.conflict_choose_local.clone()));
 
         let other_hover = self.hover_value("cloud:other");
         let other_btn = choice_button(
@@ -440,6 +444,8 @@ impl AppView {
             "采用另一台设备的修改，本机版本存入历史",
             None,
         );
+        #[cfg(feature = "devtools")]
+        let other_btn = other_btn.relative().child(crate::devtools::rect_probe(self.devtools_hub.rects.conflict_choose_theirs.clone()));
 
         let both_hover = self.hover_value("cloud:both");
         let both_btn = choice_button(
@@ -474,6 +480,8 @@ impl AppView {
             "保留本机内容，将对方的版本另存为副本",
             None,
         );
+        #[cfg(feature = "devtools")]
+        let both_btn = both_btn.relative().child(crate::devtools::rect_probe(self.devtools_hub.rects.conflict_choose_both.clone()));
 
         let choices = if narrow {
             h_flex()
@@ -589,7 +597,10 @@ impl AppView {
             }
             card = card.child(diff);
         }
-        with_hairline_border(card, p.border)
+        let card = with_hairline_border(card, p.border);
+        #[cfg(feature = "devtools")]
+        let card = card.relative().child(crate::devtools::rect_probe(self.devtools_hub.rects.conflict_card.clone()));
+        card
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -733,6 +744,8 @@ impl AppView {
                     this.undo_cloud_conflict_resolution(token.clone(), cx);
                 }));
         }
+        #[cfg(feature = "devtools")]
+        let undo_btn = undo_btn.relative().child(crate::devtools::rect_probe(self.devtools_hub.rects.conflict_undo.clone()));
         let receipt = h_flex()
             .id("cloud:receipt")
             .occlude()
