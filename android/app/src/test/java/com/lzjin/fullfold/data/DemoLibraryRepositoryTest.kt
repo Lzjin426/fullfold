@@ -253,8 +253,12 @@ class DemoLibraryRepositoryTest {
         )
         assertTrue(titleMatch.clips.isEmpty())
 
+        // 标签「整理」命中两篇；另有一篇所在文件夹「空间整理」包含该词，按契约文件夹也参与检索。
         val tagMatch = repository.search("整理", SearchScope.CLIPS)
-        assertEquals(listOf("clip_digital_minus", "clip_shelf_labels"), tagMatch.clips.map { it.id })
+        assertEquals(
+            listOf("clip_breathing_archive", "clip_digital_minus", "clip_shelf_labels"),
+            tagMatch.clips.map { it.id },
+        )
         assertTrue(tagMatch.gallery.isEmpty())
 
         val folderMatch = repository.search("数字生活", SearchScope.CLIPS)
