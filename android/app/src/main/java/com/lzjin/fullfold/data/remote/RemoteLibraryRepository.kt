@@ -77,6 +77,10 @@ data class RemoteRepoError(
 /**
  * 远端仓库状态流。[RemoteLibraryRepository.state] 暴露，供 B2 渲染连接/离线/错误与缓存统计。
  * 任何字段都不包含 `qm_` 令牌。
+ *
+ * 计数口径：`galleryCount` / `clipCount` 为默认「全部」视图可见条目数（`status.inAll`，
+ * 与 `LibraryMeta.*.counts.all`、`pageGallery(默认过滤).total` / `pageClips(默认过滤).total` 一致，
+ * 不含归档与回收站）；`itemCount` 为目录条目总数（含归档/回收站），仅用于判断目录是否已加载。
  */
 data class RemoteRepoState(
     val status: RemoteRepoStatus = RemoteRepoStatus.DISCONNECTED,
@@ -164,8 +168,8 @@ class RemoteLibraryRepository(
                     libraryId = connection.libraryId,
                     label = connection.label,
                     itemCount = galleryItems.size + clipSummaries.size,
-                    galleryCount = galleryItems.size,
-                    clipCount = clipSummaries.size,
+                    galleryCount = activeGalleryCount(),
+                    clipCount = activeClipCount(),
                     loadedFromCache = true,
                     cacheStats = stats,
                 )
@@ -526,8 +530,8 @@ class RemoteLibraryRepository(
                 libraryId = connection.libraryId,
                 label = connection.label,
                 itemCount = entries.size,
-                galleryCount = galleryItems.size,
-                clipCount = clipSummaries.size,
+                galleryCount = activeGalleryCount(),
+                clipCount = activeClipCount(),
                 lastSyncMs = syncedAt,
                 catalogMode = mode,
                 error = null,
@@ -549,8 +553,8 @@ class RemoteLibraryRepository(
                     error = repoError,
                     loadedFromCache = true,
                     itemCount = existingCount,
-                    galleryCount = galleryItems.size,
-                    clipCount = clipSummaries.size,
+                    galleryCount = activeGalleryCount(),
+                    clipCount = activeClipCount(),
                     cacheStats = stats,
                 )
             }
@@ -567,8 +571,8 @@ class RemoteLibraryRepository(
                     error = repoError,
                     loadedFromCache = true,
                     itemCount = galleryItems.size + clipSummaries.size,
-                    galleryCount = galleryItems.size,
-                    clipCount = clipSummaries.size,
+                    galleryCount = activeGalleryCount(),
+                    clipCount = activeClipCount(),
                     cacheStats = stats,
                 )
             }
@@ -613,6 +617,11 @@ class RemoteLibraryRepository(
         galleryItems = emptyList()
         clipSummaries = emptyList()
     }
+
+    /** 默认「全部」视图可见数（`status.inAll`），与 `LibraryMeta.*.counts.all` / 默认分页 total 同口径。 */
+    private fun activeGalleryCount(): Int = galleryItems.count { it.status.inAll }
+
+    private fun activeClipCount(): Int = clipSummaries.count { it.status.inAll }
 
     // ---------- 读取与元信息 ----------
 

@@ -47,6 +47,7 @@ import com.lzjin.fullfold.data.StatusView
 import com.lzjin.fullfold.ui.components.EmptyState
 import com.lzjin.fullfold.ui.components.GalleryTile
 import com.lzjin.fullfold.ui.components.IconActionButton
+import com.lzjin.fullfold.ui.components.galleryAspectRatio
 import com.lzjin.fullfold.ui.components.LoadingState
 import com.lzjin.fullfold.ui.components.PagerFooter
 import com.lzjin.fullfold.ui.components.ReadOnlyTrashNotice
@@ -220,13 +221,11 @@ fun GalleryScreen(
                             items = items,
                             key = { _, item -> item.id },
                         ) { index, item ->
-                            val heightRatio = (item.height.toFloat() / item.width.toFloat())
-                                .coerceIn(0.72f, 1.38f)
                             GalleryTile(
                                 item = item,
                                 onClick = { onOpenItem(items, index) },
                                 cornerRadius = if (compact) 10.dp else 12.dp,
-                                aspectRatio = 1f / heightRatio,
+                                aspectRatio = galleryAspectRatio(item.width, item.height),
                                 maxDecodePx = 480,
                             )
                         }

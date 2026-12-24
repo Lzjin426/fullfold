@@ -32,7 +32,12 @@ import com.lzjin.fullfold.data.remote.RemoteAssetUri
 import com.lzjin.fullfold.ui.theme.FullfoldTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+
+/** 远端预览失败后的最多尝试次数（首次 + 重试 1 次）与重试等待。 */
+private const val REMOTE_PREVIEW_MAX_ATTEMPTS = 2
+private const val REMOTE_PREVIEW_RETRY_DELAY_MS = 250L
 
 /**
  * 远端只读预览字节提供者（由 `FullfoldApp` 从 `MainViewModel` 注入）：入参为
@@ -67,29 +72,47 @@ fun AssetImage(
     val shape = RoundedCornerShape(radius)
     val background = placeholderColor ?: colors.placeholder
     val fallbackIconTint = iconTint ?: colors.textTertiary.copy(alpha = 0.55f)
-    val isRemote = RemoteAssetUri.isRemote(assetPath)
+    // 空/空白路径（远端文章 preview=null 等）直接保持占位，不发起任何 IO。
+    val hasAsset = assetPath.isNotBlank()
+    val isRemote = hasAsset && RemoteAssetUri.isRemote(assetPath)
     val previewProvider by rememberUpdatedState(LocalRemotePreviewProvider.current)
 
-    val initialBitmap = remember(assetPath, maxDecodePx) {
-        if (isRemote) {
-            RemoteImageLoader.peek(assetPath, maxDecodePx)
-        } else {
-            DemoImageLoader.peek(assetPath, maxDecodePx)
+    val initialBitmap = remember(assetPath, maxDecodePx, hasAsset, isRemote) {
+        when {
+            !hasAsset -> null
+            isRemote -> RemoteImageLoader.peek(assetPath, maxDecodePx)
+            else -> DemoImageLoader.peek(assetPath, maxDecodePx)
         }
     }
     var bitmap by remember(assetPath, maxDecodePx) {
         mutableStateOf<ImageBitmap?>(initialBitmap)
     }
-    LaunchedEffect(assetPath, maxDecodePx, isRemote) {
-        if (bitmap == null) {
-            bitmap = withContext(Dispatchers.IO) {
-                if (isRemote) {
-                    loadRemotePreview(assetPath, maxDecodePx, previewProvider)
-                } else {
-                    DemoImageLoader.load(context.assets, assetPath, maxDecodePx)
+    LaunchedEffect(assetPath, maxDecodePx, isRemote, hasAsset) {
+        if (!hasAsset || bitmap != null) return@LaunchedEffect
+        // 远端预览首次失败（provider 为空/暂时失败）时延迟重试 1 次；仍失败保持占位。
+        // 仅针对当前可见卡片的首次展示，不做轮询或后台预取。
+        val loaded = withContext(Dispatchers.IO) {
+            val maxAttempts = if (isRemote) REMOTE_PREVIEW_MAX_ATTEMPTS else 1
+            var attempt = 0
+            var result: ImageBitmap? = null
+            while (result == null && attempt < maxAttempts) {
+                if (attempt > 0) delay(REMOTE_PREVIEW_RETRY_DELAY_MS)
+                result = try {
+                    if (isRemote) {
+                        loadRemotePreview(assetPath, maxDecodePx, previewProvider)
+                    } else {
+                        DemoImageLoader.load(context.assets, assetPath, maxDecodePx)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
                 }
+                attempt++
             }
+            result
         }
+        if (loaded != null) bitmap = loaded
     }
 
     Box(

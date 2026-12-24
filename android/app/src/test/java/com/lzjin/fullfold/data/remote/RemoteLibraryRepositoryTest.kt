@@ -88,6 +88,33 @@ class RemoteLibraryRepositoryTest {
         clock = clock,
     )
 
+    @Test
+    fun stateCountsMatchDefaultAllViewMetaAndPagination() = runTest {
+        val fixture = CatalogFixture()
+        val repo = repositoryFor(
+            clientFor(fixtureSession(fixture)),
+            storeWithConnection(),
+            LocalCacheStore(rootDir = null),
+        )
+        repo.refresh()
+
+        val state = repo.state.value
+        val meta = repo.observeLibraryMeta().first()
+        assertEquals(RemoteRepoStatus.CONNECTED_CATALOG, state.status)
+        // 目录共 120 条（图库 84 + 剪藏 36，含归档/回收站）；设置卡计数只取默认「全部」视图。
+        assertEquals(120, state.itemCount)
+        assertEquals(50, state.galleryCount)
+        assertEquals(50, meta.gallery.counts.all)
+        assertEquals(50, repo.pageGallery(GalleryFilter(), offset = 0, limit = LibraryRepository.DEFAULT_PAGE_SIZE).total)
+        assertEquals(23, state.clipCount)
+        assertEquals(23, meta.clips.counts.all)
+        assertEquals(23, repo.pageClips(ClipFilter(), offset = 0, limit = LibraryRepository.DEFAULT_PAGE_SIZE).total)
+        assertTrue(meta.gallery.counts.archived > 0)
+        assertTrue(meta.gallery.counts.trashed > 0)
+        assertTrue(meta.clips.counts.archived > 0)
+        assertTrue(meta.clips.counts.trashed > 0)
+    }
+
     private fun fixtureSession(fixture: CatalogFixture) = FakeWorkerSession(
         itemsProvider = { fixture.items },
         previewBytesProvider = { sha -> fixture.previewBytes[sha] },
@@ -138,8 +165,9 @@ class RemoteLibraryRepositoryTest {
         assertEquals(RemoteTestFixtures.LIBRARY_ID, state.libraryId)
         assertEquals("测试手机", state.label)
         assertEquals(120, state.itemCount)
-        assertEquals(84, state.galleryCount)
-        assertEquals(36, state.clipCount)
+        // 设置卡计数对齐默认「全部」视图（status.inAll，不含归档/回收站）。
+        assertEquals(50, state.galleryCount)
+        assertEquals(23, state.clipCount)
         assertEquals(now, state.lastSyncMs)
         assertNull(state.error)
         assertFalse(state.loadedFromCache)

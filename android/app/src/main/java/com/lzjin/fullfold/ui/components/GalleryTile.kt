@@ -34,6 +34,26 @@ import com.lzjin.fullfold.data.ItemStatus
 import com.lzjin.fullfold.data.MediaType
 import com.lzjin.fullfold.ui.theme.FullfoldTheme
 
+/** 磁贴高度相对宽度的夹紧范围（与既有设计一致：竖向 0.72..1.38）。 */
+private const val MIN_GALLERY_HEIGHT_RATIO = 0.72f
+private const val MAX_GALLERY_HEIGHT_RATIO = 1.38f
+private const val FALLBACK_GALLERY_ASPECT_RATIO = 1f
+
+/**
+ * 由条目像素宽高推导磁贴宽高比（`width / height`），降级/无预览元数据（0 或负尺寸）回退 1:1；
+ * 真实比例按既有竖向范围夹紧，避免极端长图/宽图撑破网格。
+ */
+internal fun galleryAspectRatio(width: Int, height: Int): Float {
+    if (width <= 0 || height <= 0) return FALLBACK_GALLERY_ASPECT_RATIO
+    val ratio = width.toFloat() / height.toFloat()
+    if (!ratio.isFinite() || ratio <= 0f) return FALLBACK_GALLERY_ASPECT_RATIO
+    return ratio.coerceIn(1f / MAX_GALLERY_HEIGHT_RATIO, 1f / MIN_GALLERY_HEIGHT_RATIO)
+}
+
+/** 组件入口兜底：传入 0/负/NaN/Infinity 一律回退 1:1，避免 `Modifier.aspectRatio` 抛异常。 */
+internal fun safeGalleryAspectRatio(aspectRatio: Float): Float =
+    if (!aspectRatio.isFinite() || aspectRatio <= 0f) FALLBACK_GALLERY_ASPECT_RATIO else aspectRatio
+
 /**
  * 图库 / 搜索结果共用的只读素材磁贴：
  * 无标题、无收藏星标，按 v3 仅保留视频时长角标、缓存状态角标与回收站标记。
@@ -50,6 +70,7 @@ fun GalleryTile(
     val colors = FullfoldTheme.colors
     val radii = FullfoldTheme.radii
     val shape = RoundedCornerShape(cornerRadius)
+    val safeAspectRatio = safeGalleryAspectRatio(aspectRatio)
     val isVideo = item.mediaType == MediaType.VIDEO
     val duration = item.durationSeconds?.let { formatDuration(it) }
     val description = if (isVideo && duration != null) {
@@ -61,7 +82,7 @@ fun GalleryTile(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .aspectRatio(aspectRatio)
+            .aspectRatio(safeAspectRatio)
             .clip(shape)
             .clickable(role = Role.Button, onClick = onClick),
     ) {
