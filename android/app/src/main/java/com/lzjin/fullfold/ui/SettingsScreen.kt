@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.Check
 import com.composables.icons.lucide.CircleCheck
 import com.composables.icons.lucide.Cloud
+import com.composables.icons.lucide.Globe
 import com.composables.icons.lucide.HardDrive
 import com.composables.icons.lucide.Info
 import com.composables.icons.lucide.Lock
@@ -55,6 +56,7 @@ import com.composables.icons.lucide.Sun
 import com.composables.icons.lucide.Trash
 import com.composables.icons.lucide.WifiOff
 import com.lzjin.fullfold.BuildConfig
+import com.lzjin.fullfold.DemoEmptyPreview
 import com.lzjin.fullfold.R
 import com.lzjin.fullfold.data.CloudSyncState
 import com.lzjin.fullfold.data.DEFAULT_CACHE_LIMIT_BYTES
@@ -79,7 +81,9 @@ fun SettingsScreen(
     meta: LibraryMeta?,
     cacheCleared: Boolean,
     syncState: CloudSyncState,
+    demoEmptyPreview: DemoEmptyPreview,
     onClearCache: () -> Unit,
+    onSetDemoEmptyPreview: (DemoEmptyPreview) -> Unit,
     onConnectCloud: () -> Unit,
     onChangeStorage: () -> Unit,
     onDisconnect: () -> Unit,
@@ -144,6 +148,12 @@ fun SettingsScreen(
                                     onUpdateCredentials = onUpdateCredentials,
                                     onSetDemoStatus = onSetDemoStatus,
                                 )
+                                // 演示卡放左列，右列首位缓存卡与「清理演示缓存」按钮的首屏位置保持不变。
+                                DemoEmptyCard(
+                                    preview = demoEmptyPreview,
+                                    compact = compactTwoColumn,
+                                    onSelect = onSetDemoEmptyPreview,
+                                )
                             }
                             Column(
                                 modifier = Modifier.weight(1f),
@@ -203,6 +213,11 @@ fun SettingsScreen(
                                 meta = meta,
                                 cacheCleared = cacheCleared,
                                 onClearCache = onClearCache,
+                            )
+                            DemoEmptyCard(
+                                preview = demoEmptyPreview,
+                                compact = false,
+                                onSelect = onSetDemoEmptyPreview,
                             )
                             AboutCard()
                             ReadOnlyCard(meta = meta)
@@ -596,7 +611,10 @@ private fun CacheCard(
         }
         Spacer(Modifier.height(if (compact) 8.dp else 10.dp))
         Text(
-            text = stringResource(R.string.settings_cache_demo_assets),
+            text = stringResource(
+                R.string.settings_cache_demo_assets,
+                formatBytes(meta?.totalDemoContentBytes ?: 0L),
+            ),
             style = FullfoldTheme.type.caption,
             color = colors.textSecondary,
         )
@@ -725,6 +743,26 @@ private fun AboutCard(compact: Boolean = false) {
                     color = colors.accentStrong,
                 )
             }
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = Lucide.Globe,
+                contentDescription = null,
+                tint = colors.textTertiary,
+                modifier = Modifier.size(14.dp),
+            )
+            Text(
+                text = stringResource(R.string.settings_about_website),
+                style = FullfoldTheme.type.label,
+                color = colors.textPrimary,
+                modifier = Modifier.weight(1f),
+            )
+            StatusPill(text = stringResource(R.string.settings_about_update_unavailable))
         }
         Spacer(Modifier.height(14.dp))
         Text(

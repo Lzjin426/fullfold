@@ -39,10 +39,10 @@ import com.lzjin.fullfold.ui.theme.FullfoldTheme
 
 private val welcomeProofImages = listOf(
     "demo/images/web_01_cobalt_fold.webp",
-    "demo/images/gallery_amber_dune.png",
+    "demo/images/gallery_amber_dune.webp",
     "demo/images/web_07_tatami_morning.webp",
     "demo/images/web_12_wood_spiral.webp",
-    "demo/images/cover_architecture.jpg",
+    "demo/images/cover_architecture.webp",
     "demo/images/web_20_glazed_pots.webp",
 )
 

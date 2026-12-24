@@ -247,7 +247,11 @@ private fun ClipListPane(
                         val folderName = facets?.folders?.firstOrNull {
                             it.id == (filter.selection as? FilterSelection.Folder)?.folderId
                         }?.name.orEmpty()
-                        val copy = clipEmptyCopyFor(filter.selection, folderName)
+                        val copy = clipEmptyCopyFor(
+                            selection = filter.selection,
+                            folderName = folderName,
+                            wholeLibraryEmpty = meta?.clips?.counts?.all == 0,
+                        )
                         EmptyState(
                             icon = copy.icon,
                             title = copy.title,
@@ -320,48 +324,52 @@ private fun BoxWithPaneWidth(
 private fun clipEmptyCopyFor(
     selection: FilterSelection,
     folderName: String,
-): ClipEmptyCopy = when (selection) {
-    is FilterSelection.Status -> when (selection.view) {
-        StatusView.INBOX -> ClipEmptyCopy(
-            icon = Lucide.Inbox,
-            title = stringResource(R.string.clips_empty_inbox_title),
-            body = stringResource(R.string.clips_empty_inbox_body),
-            showReset = false,
+    wholeLibraryEmpty: Boolean,
+): ClipEmptyCopy {
+    val syncBody = stringResource(R.string.empty_state_sync_body)
+    return when (selection) {
+        is FilterSelection.Status -> when (selection.view) {
+            StatusView.INBOX -> ClipEmptyCopy(
+                icon = Lucide.Inbox,
+                title = stringResource(R.string.clips_empty_inbox_title),
+                body = if (wholeLibraryEmpty) syncBody else "",
+                showReset = false,
+            )
+
+            StatusView.ALL -> ClipEmptyCopy(
+                icon = Lucide.BookOpen,
+                title = stringResource(R.string.clips_empty_all_title),
+                body = syncBody,
+                showReset = false,
+            )
+
+            StatusView.ARCHIVE -> ClipEmptyCopy(
+                icon = Lucide.Archive,
+                title = stringResource(R.string.clips_empty_archive_title),
+                body = if (wholeLibraryEmpty) syncBody else "",
+                showReset = false,
+            )
+        }
+
+        is FilterSelection.Folder -> ClipEmptyCopy(
+            icon = Lucide.Folder,
+            title = stringResource(R.string.empty_filter_title, folderName),
+            body = if (wholeLibraryEmpty) syncBody else "",
+            showReset = !wholeLibraryEmpty,
         )
 
-        StatusView.ALL -> ClipEmptyCopy(
-            icon = Lucide.BookOpen,
-            title = stringResource(R.string.clips_empty_all_title),
-            body = stringResource(R.string.clips_empty_all_body),
-            showReset = false,
+        is FilterSelection.Tag -> ClipEmptyCopy(
+            icon = Lucide.Tag,
+            title = stringResource(R.string.empty_filter_title, selection.tag),
+            body = if (wholeLibraryEmpty) syncBody else "",
+            showReset = !wholeLibraryEmpty,
         )
 
-        StatusView.ARCHIVE -> ClipEmptyCopy(
-            icon = Lucide.Archive,
-            title = stringResource(R.string.clips_empty_archive_title),
-            body = stringResource(R.string.clips_empty_archive_body),
+        FilterSelection.Trash -> ClipEmptyCopy(
+            icon = Lucide.Trash2,
+            title = stringResource(R.string.clips_empty_trash_title),
+            body = "",
             showReset = false,
         )
     }
-
-    is FilterSelection.Folder -> ClipEmptyCopy(
-        icon = Lucide.Folder,
-        title = stringResource(R.string.clips_empty_folder_title, folderName),
-        body = stringResource(R.string.clips_empty_folder_body),
-        showReset = true,
-    )
-
-    is FilterSelection.Tag -> ClipEmptyCopy(
-        icon = Lucide.Tag,
-        title = stringResource(R.string.clips_empty_tag_title, selection.tag),
-        body = stringResource(R.string.clips_empty_tag_body),
-        showReset = true,
-    )
-
-    FilterSelection.Trash -> ClipEmptyCopy(
-        icon = Lucide.Trash2,
-        title = stringResource(R.string.clips_empty_trash_title),
-        body = stringResource(R.string.clips_empty_trash_body),
-        showReset = false,
-    )
 }

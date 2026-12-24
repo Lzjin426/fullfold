@@ -440,13 +440,15 @@ fun EmptyState(
             color = colors.textPrimary,
             textAlign = TextAlign.Center,
         )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = body,
-            style = FullfoldTheme.type.bodyCompact,
-            color = colors.textSecondary,
-            textAlign = TextAlign.Center,
-        )
+        if (body.isNotBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = body,
+                style = FullfoldTheme.type.bodyCompact,
+                color = colors.textSecondary,
+                textAlign = TextAlign.Center,
+            )
+        }
         if (actionLabel != null && onAction != null) {
             Spacer(Modifier.height(18.dp))
             FfButton(

@@ -25,6 +25,7 @@ import com.composables.icons.lucide.HardDrive
 import com.composables.icons.lucide.Images
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.RefreshCw
+import com.lzjin.fullfold.DemoEmptyPreview
 import com.lzjin.fullfold.R
 import com.lzjin.fullfold.data.CloudSyncState
 import com.lzjin.fullfold.data.SyncStatus
@@ -36,6 +37,32 @@ import com.lzjin.fullfold.ui.sync.SyncProgressBar
 import com.lzjin.fullfold.ui.sync.SyncStatusBadge
 import com.lzjin.fullfold.ui.sync.providerIcon
 import com.lzjin.fullfold.ui.theme.FullfoldTheme
+
+/** 设置页演示与模拟卡：空图库/空剪藏空态预览（仅演示，走正常空态代码路径，不删除演示数据）。 */
+@Composable
+internal fun DemoEmptyCard(
+    preview: DemoEmptyPreview,
+    compact: Boolean,
+    onSelect: (DemoEmptyPreview) -> Unit,
+) {
+    SettingsCard(
+        icon = Lucide.Images,
+        title = stringResource(R.string.settings_demo_title),
+        compact = compact,
+    ) {
+        SyncDemoSwitcher(
+            label = stringResource(R.string.settings_demo_empty_label),
+            options = listOf(
+                stringResource(R.string.settings_demo_empty_normal),
+                stringResource(R.string.settings_demo_empty_gallery),
+                stringResource(R.string.settings_demo_empty_clips),
+            ),
+            selectedIndex = DemoEmptyPreview.entries.indexOf(preview),
+            onSelect = { index -> onSelect(DemoEmptyPreview.entries[index]) },
+            note = stringResource(R.string.settings_demo_empty_note),
+        )
+    }
+}
 
 /** 设置页同步卡（未连接）：状态胶囊 + 说明 + 连接入口。 */
 @Composable

@@ -75,17 +75,9 @@
     <string name="gallery_title">图库</string>
     <string name="gallery_count">%1$d 项</string>
     <string name="gallery_empty_all_title">图库里还没有内容</string>
-    <string name="gallery_empty_all_body">在电脑上添加素材并同步后，会出现在这里。</string>
-    <string name="gallery_empty_inbox_title">收件箱为空</string>
-    <string name="gallery_empty_inbox_body">新捕获的素材会先进入收件箱，等待整理。</string>
+    <string name="gallery_empty_inbox_title">收件箱里还没有内容</string>
     <string name="gallery_empty_archive_title">归档里还没有内容</string>
-    <string name="gallery_empty_archive_body">整理完成的素材会收进这里。</string>
-    <string name="gallery_empty_folder_title">「%1$s」里还没有内容</string>
-    <string name="gallery_empty_folder_body">换一个文件夹或标签，或查看全部素材。</string>
-    <string name="gallery_empty_tag_title">没有带「%1$s」标签的素材</string>
-    <string name="gallery_empty_tag_body">换一个标签，或查看全部素材。</string>
     <string name="gallery_empty_trash_title">回收站为空</string>
-    <string name="gallery_empty_trash_body">移入回收站的条目会显示在这里，仅可查看。</string>
 
     <!-- 剪藏列表 -->
     <string name="clips_title">剪藏</string>
@@ -94,17 +86,13 @@
     <string name="clips_select_hint_title">选择一篇剪藏</string>
     <string name="clips_select_hint_body">从左侧列表选择剪藏，开始只读阅读。</string>
     <string name="clips_empty_all_title">还没有剪藏</string>
-    <string name="clips_empty_all_body">在电脑上采集网页并同步后，剪藏会出现在这里。</string>
-    <string name="clips_empty_inbox_title">收件箱为空</string>
-    <string name="clips_empty_inbox_body">新采集的剪藏会先进入收件箱。</string>
+    <string name="clips_empty_inbox_title">收件箱里还没有内容</string>
     <string name="clips_empty_archive_title">归档里还没有内容</string>
-    <string name="clips_empty_archive_body">整理完成的剪藏会收进这里。</string>
-    <string name="clips_empty_folder_title">「%1$s」里还没有剪藏</string>
-    <string name="clips_empty_folder_body">换一个文件夹或标签，或查看全部剪藏。</string>
-    <string name="clips_empty_tag_title">没有带「%1$s」标签的剪藏</string>
-    <string name="clips_empty_tag_body">换一个标签，或查看全部剪藏。</string>
     <string name="clips_empty_trash_title">回收站为空</string>
-    <string name="clips_empty_trash_body">移入回收站的剪藏会显示在这里，仅可查看。</string>
+
+    <!-- 空态（v3）：整库为空时统一副标题；其它筛选空态无副标题 -->
+    <string name="empty_state_sync_body">在电脑上添加内容，同步后就能在这里查看。</string>
+    <string name="empty_filter_title">%1$s里还没有内容</string>
 
     <!-- 阅读器 -->
     <string name="reader_title">阅读器</string>
@@ -193,7 +181,7 @@
     <string name="settings_cache_used_label">演示资源缓存</string>
     <string name="settings_cache_limit_label">缓存上限</string>
     <string name="settings_cache_limit_value">2 GB</string>
-    <string name="settings_cache_demo_assets">演示资源随包附带，图片按需解码到内存缓存；清理只释放内存，不删除随包内容。</string>
+    <string name="settings_cache_demo_assets">随包演示资源 %1$s（WebP）· 按需解码到内存缓存；清理只释放内存，不删除随包内容。</string>
     <string name="settings_cache_clear">清理演示缓存</string>
     <string name="settings_cache_clear_note">清理后内存图片缓存归零，再次浏览时会自动重新解码。</string>
     <string name="settings_cache_cleared">已清理内存图片缓存</string>
@@ -204,6 +192,7 @@
     <string name="settings_about_update">检查更新</string>
     <string name="settings_about_update_unavailable">暂未开放</string>
     <string name="settings_about_update_notice">当前为离线演示版，检查更新暂未开放。</string>
+    <string name="settings_about_website">官网</string>
     <string name="settings_about_copyright">© 2026 Fullfold</string>
     <string name="settings_readonly_title">只读演示说明</string>
     <string name="settings_readonly_body">首版仅提供浏览、查看与阅读，不包含编辑、删除、导入、采集、播放、翻译或云同步。</string>
@@ -328,6 +317,12 @@
     <string name="settings_storage_disconnect">断开</string>
     <string name="settings_sync_demo_title">演示状态</string>
     <string name="settings_sync_demo_note">仅用于演示与验收，不会连接真实云端。</string>
+    <string name="settings_demo_title">演示与模拟</string>
+    <string name="settings_demo_empty_label">空态预览</string>
+    <string name="settings_demo_empty_normal">正常</string>
+    <string name="settings_demo_empty_gallery">空图库</string>
+    <string name="settings_demo_empty_clips">空剪藏</string>
+    <string name="settings_demo_empty_note">仅用于演示与验收：让对应空间走正常空态，不删除演示库数据，切回正常即恢复。</string>
     <string name="settings_scope_title">同步范围</string>
     <string name="settings_scope_media_title">图片与视频</string>
     <string name="settings_scope_media_body">图片原件，视频仅同步封面和时长。</string>

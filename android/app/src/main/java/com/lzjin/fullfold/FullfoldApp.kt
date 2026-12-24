@@ -71,6 +71,7 @@ fun FullfoldApp(viewModel: MainViewModel = viewModel()) {
         val selectedClipId by viewModel.selectedClipId.collectAsState()
         val searchState by viewModel.searchState.collectAsState()
         val cacheCleared by viewModel.cacheCleared.collectAsState()
+        val demoEmptyPreview by viewModel.demoEmptyPreview.collectAsState()
         val syncState by viewModel.cloudSyncState.collectAsState()
 
         val keyboardController = LocalSoftwareKeyboardController.current
@@ -207,6 +208,7 @@ fun FullfoldApp(viewModel: MainViewModel = viewModel()) {
                             selectedClipId = selectedClipId,
                             searchState = searchState,
                             cacheCleared = cacheCleared,
+                            demoEmptyPreview = demoEmptyPreview,
                             syncState = syncState,
                         )
                     }
@@ -243,6 +245,7 @@ fun FullfoldApp(viewModel: MainViewModel = viewModel()) {
                             selectedClipId = selectedClipId,
                             searchState = searchState,
                             cacheCleared = cacheCleared,
+                            demoEmptyPreview = demoEmptyPreview,
                             syncState = syncState,
                         )
                     }
@@ -267,6 +270,7 @@ private fun TabContent(
     selectedClipId: String?,
     searchState: SearchUiState,
     cacheCleared: Boolean,
+    demoEmptyPreview: DemoEmptyPreview,
     syncState: CloudSyncState,
 ) {
     stateHolder.SaveableStateProvider(tab.name) {
@@ -320,7 +324,9 @@ private fun TabContent(
                 meta = meta,
                 cacheCleared = cacheCleared,
                 syncState = syncState,
+                demoEmptyPreview = demoEmptyPreview,
                 onClearCache = viewModel::clearDemoCache,
+                onSetDemoEmptyPreview = viewModel::setDemoEmptyPreview,
                 onConnectCloud = viewModel::openConnectWelcome,
                 onChangeStorage = viewModel::openChangeStorage,
                 onDisconnect = viewModel::openDisconnectConfirm,

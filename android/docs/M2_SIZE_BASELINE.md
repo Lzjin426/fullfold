@@ -88,3 +88,30 @@ release 包 5.58 MB 中，**随包演示图 2.82 MB（50.5%）+ 单 dex 2.30 MB�
 - 演示图转 WebP/降采样、启动图标压缩（待产品确认演示库资源策略后处理）。
 - 接入 Rust FFI 时补 ABI 发布范围与 `.so` strip 后的 release 体积复测。
 - Baseline Profile 生成与冷启动优化、API 29 与 arm64 真机的 release 冷启动复测（M2 其余条目）。
+
+## 8. WebP 瘦身（2026-12-24，W14）
+
+- **转换范围**：`assets/demo/images/` 8 张非 WebP 图转同名 `.webp`（保持原尺寸；jpg 用 q88，`gallery_amber_dune.png` q90，`gallery_neon_grid.png` 无损），删除原文件；`res/drawable-nodpi/ic_launcher_full.png` 转 `ic_launcher_full.webp`（512×512 RGBA，q90），`R.drawable.ic_launcher_full` 引用不变，删除原 PNG。`DemoGalleryData` / `DemoClipData` / `ConnectWelcomeScreen` 的素材引用与条目 `bytes` 已同步，`DemoLibraryRepository.DEMO_PACKAGE_BYTES` 更新为 2,436,872 B。
+- **工具**：本机 `python3` + Pillow 12.1（WebP 支持）；逐张对比 PSNR/误差与体积确认肉眼无差（jpg q88 PSNR 38.8–44.5 dB；图标 q90 平均 RGB 误差 <1/255、alpha 通道完全一致）。
+
+| 文件 | 原字节 | WebP 字节 | 变化 |
+|---|---:|---:|---:|
+| cover_architecture.jpg | 113,638 | 56,052 | -50.7% |
+| cover_ocean_glass.jpg | 134,036 | 70,388 | -47.5% |
+| cover_typography_grid.jpg | 171,560 | 116,310 | -32.2% |
+| gallery_botanical.jpg | 360,522 | 305,814 | -15.2% |
+| gallery_vertical_arch.jpg | 104,842 | 51,612 | -50.8% |
+| gallery_pixel_lighthouse.jpg | 295,097 | 228,764 | -22.5% |
+| gallery_amber_dune.png | 39,382 | 13,208 | -66.5% |
+| gallery_neon_grid.png | 12,365 | 7,134 | -42.3% |
+| **8 图合计** | **1,231,442** | **849,282** | **-382,160（-31.0%）** |
+| ic_launcher_full.png | 182,941 | 11,372 | -171,569（-93.8%） |
+
+- **APK 条目变化**：`assets/demo/images` 32 文件合计 2,819,032 → 2,436,872 B（-382,160 B）；release `assets/` 2,826,106 → 2,444,500 B（含 baseline.prof/profm 7,074 → 7,628 B）；release `res/` 159,191 → 12,572 B（未压缩；zip 内 11,996 B，WebP 以 Stored 存放，其余 3 个混淆 XML 压缩）；资源条目 zip 口径净减 **528,801 B**。
+- **release APK 对照**（本机 `assembleRelease --no-daemon`，debug 签名占位）：
+  - 同源对照（W13 HEAD，未含 WebP）：**5,845,612 B**，sha256 `cd13d5b9cf6a7c7af7b3bd0fbbd66f92dc456adc4d6915cc371ebe5ff93cf221`。
+  - W14 改后：**5,313,545 B**，sha256 `f43afaf5b990f1cc5a480e9a749cb6cfa1a571b1832f0856bb99217b27500099`；净减 **532,067 B（-9.1%）**。
+  - 注：§2 的 M2 早期基线 5,577,944 B 构建于 W13 之前（不含 W13 云同步流程代码）；W14 新包 dex 2,507,488（较 §4 的 2,296,440 +211,048）+ resources.arsc 222,616（较 171,248 +51,368）与 WebP 节省部分相抵，故相对该旧基线为 5,313,545 B（-264,399 B / -4.7%）。
+- **debug APK**：43,212,298 B，sha256 `e43582c0c452a2cfbf9d0ce39f318eb9d242d7ff8ffae16dce1e554aaf559d99`；`testDebugUnitTest` **22/22 通过**（0 失败 / 0 跳过，0 编译警告）。
+- **一致性校验**：新增 `demoAssetsAreWebpAndMatchDeclaredBytesAndReferences` 单测——32 个素材全部为 WebP；`DemoGalleryData` 31 个条目字节与磁盘逐项一致（合计 2,231,828 B），加仅作剪藏封面的 `web_10_museum_grid.webp`（205,044 B）等于 2,436,872 B；图库与剪藏引用覆盖全部素材且无缺失。
+- **双机自检**：`emulator-5554`（`ff_phone`）验证剪藏、图库（转换后的 `gallery_botanical.webp` / `gallery_amber_dune.webp` / `cover_ocean_glass.webp` 等缩略图）、看图（`gallery_botanical.webp` 无偏色/破损）、设置（缓存 2.4 MB / WebP 说明、演示与模拟、WebP 图标）、首次连接欢迎页（拼贴含 `gallery_amber_dune.webp` / `cover_architecture.webp` 与图标）及浅/深色；`emulator-5556`（`ff_tablet` 2560×1600 横屏）设置首屏「清理演示缓存」按钮完整露出（`uiautomator` 命中 y 530–570 < 1600），「演示与模拟」卡在左列可见；两台 logcat 均无 `FATAL EXCEPTION`/ANR。截图与体积数据存于仓库外 `android-evidence/ui-m2-sync-mock/w14/`（`phone-*.png`、`tablet-*.png`、`webp_sizes.json`）。

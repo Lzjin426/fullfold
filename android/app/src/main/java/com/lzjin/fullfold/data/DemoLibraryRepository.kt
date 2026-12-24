@@ -205,7 +205,7 @@ class DemoLibraryRepository : LibraryRepository {
     private companion object {
         val WHITESPACE = Regex("\\s+")
 
-        /** 32 个打包展示素材（jpg/png/webp）原始字节数之和，与 assets/demo/images 一致。 */
-        const val DEMO_PACKAGE_BYTES = 2_819_032L
+        /** 32 个打包展示素材（全部为 webp）原始字节数之和，与 assets/demo/images 一致。 */
+        const val DEMO_PACKAGE_BYTES = 2_436_872L
     }
 }

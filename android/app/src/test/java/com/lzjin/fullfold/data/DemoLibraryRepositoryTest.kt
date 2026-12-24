@@ -1,5 +1,6 @@
 package com.lzjin.fullfold.data
 
+import java.io.File
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -56,7 +57,7 @@ class DemoLibraryRepositoryTest {
         assertEquals(1, meta.clips.counts.trashed)
 
         assertEquals(DEFAULT_CACHE_LIMIT_BYTES, meta.cacheLimitBytes)
-        assertEquals(2_819_032L, meta.totalDemoContentBytes)
+        assertEquals(2_436_872L, meta.totalDemoContentBytes)
 
         val activeClips = allClips(ClipFilter(FilterSelection.Status(StatusView.ALL)))
         assertEquals(activeClips.sumOf { it.highlightCount }, meta.totalHighlightCount)
@@ -388,5 +389,52 @@ class DemoLibraryRepositoryTest {
             allClips(ClipFilter(FilterSelection.Trash)).map { it.id }
         clipIds.forEach { id -> assertNotNull(repository.clip(id)) }
         assertFalse(first.assetPath.isBlank())
+    }
+
+    @Test
+    fun demoAssetsAreWebpAndMatchDeclaredBytesAndReferences() {
+        val assetsDir = listOf(File("src/main/assets/demo/images"), File("app/src/main/assets/demo/images"))
+            .first { it.isDirectory }
+        val files = assetsDir.listFiles { file -> file.isFile }.orEmpty().associateBy { it.name }
+        assertEquals(32, files.size)
+        assertTrue(files.keys.all { it.endsWith(".webp") })
+
+        // 图库条目声明的字节数、尺寸文件名与磁盘文件一致，且总和等于总资源体积。
+        DemoGalleryData.items.forEach { item ->
+            val name = item.assetPath.substringAfterLast('/')
+            val file = files[name] ?: error("missing gallery asset: $name")
+            assertEquals("byte size mismatch for $name", file.length(), item.fileSizeBytes)
+            assertEquals("format mismatch for $name", "WEBP", item.format)
+        }
+        val galleryNames = DemoGalleryData.items.map { it.assetPath.substringAfterLast('/') }.toSet()
+        assertEquals(31, galleryNames.size)
+        assertEquals(2_231_828L, DemoGalleryData.items.sumOf { it.fileSizeBytes })
+        // 图库条目 + 仅被剪藏引用的封面 = 全部随包素材（web_10_museum_grid.webp 仅作剪藏封面）。
+        assertEquals(
+            2_436_872L,
+            DemoGalleryData.items.sumOf { it.fileSizeBytes } +
+                files.filterKeys { it !in galleryNames }.values.sumOf { it.length() },
+        )
+        assertEquals(files.values.sumOf { it.length() }, 2_436_872L)
+
+        // 剪藏正文与封面引用的全部素材均存在，且无未引用素材。
+        val referenced = buildSet {
+            DemoClipData.articles.forEach { article ->
+                add(article.coverAsset.substringAfterLast('/'))
+                article.blocks.forEach { block ->
+                    when (block) {
+                        is ArticleBlock.Figure -> add(block.assetPath.substringAfterLast('/'))
+                        is ArticleBlock.Pair -> {
+                            add(block.leftAsset.substringAfterLast('/'))
+                            add(block.rightAsset.substringAfterLast('/'))
+                        }
+                        is ArticleBlock.Heading, is ArticleBlock.Paragraph -> Unit
+                    }
+                }
+            }
+        }
+        assertTrue(referenced.isNotEmpty())
+        referenced.forEach { name -> assertTrue("missing clip asset: $name", name in files) }
+        assertEquals(files.keys, galleryNames + referenced)
     }
 }

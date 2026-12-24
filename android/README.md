@@ -14,7 +14,7 @@ Fullfold 的 Android 只读首版：Kotlin + Jetpack Compose，一个模块同�
 
 ## 只读范围
 
-- **提供**：剪藏列表 + 阅读器（正文、图片、只读高亮批注）、图库网格 + 看图（缩放/切图/只读信息；视频仅封面+时长）、按已同步元数据搜索（标题/标签/文件夹/来源/作者，不搜正文与摘要）、收件箱/全部/归档/筛选面板/只读回收站、设置（外观跟随系统、同步占位、缓存演示、关于、库身份、更新占位）。
+- **提供**：剪藏列表 + 阅读器（正文、图片、只读高亮批注）、图库网格 + 看图（缩放/切图/只读信息；视频仅封面+时长）、按已同步元数据搜索（标题/标签/文件夹/来源/作者，不搜正文与摘要）、收件箱/全部/归档/筛选面板/只读回收站、设置（外观跟随系统、同步卡与首次连接/状态演示、演示与模拟空态预览、离线缓存、关于与官网占位、库身份、更新占位）。
 - **不做**：编辑、删除、恢复、导入、采集、视频播放、翻译、云同步、联网、权限申请。
 - **导航顺序**：剪藏 → 图库 → 搜索 → 设置，默认落地剪藏；手机四项底栏，平板 240dp 侧栏 + 内容区。
 
@@ -48,8 +48,8 @@ ANDROID_HOME="C:/Users/Full stop/AppData/Local/Android/Sdk" \
 - 快速迭代：`./gradlew.bat compileDebugKotlin --no-daemon`。
 - 产物：`android/app/build/outputs/apk/debug/app-debug.apk`、`android/app/build/outputs/apk/release/app-release.apk`。
 - 单测报告：`android/app/build/reports/tests/testDebugUnitTest/index.html`。
-- 2026-12-24 批内实测：`assembleDebug + testDebugUnitTest` 成功，8/8 单测通过、0 编译警告；debug APK 43,277,985 字节，sha256 `06e9db849cc9c3d3d18fbe36dbe2316d64ae61c44a404287a58adef122c51a81`（体积随代码变化，以当次构建为准）。
-- **release 构建**：已启用 R8（`isMinifyEnabled`/`isShrinkResources`，规则见 `app/proguard-rules.pro`）。**正式签名尚未配置**，release 暂复用 debug 签名仅用于模拟器基线测量，不得对外分发。2026-12-24 M2 基线：release APK 5,577,944 字节（debug 43,933,789 字节的 12.7%），sha256 `3bb141abe5f2e7b9b8da31c449066d25335e78268094bf176e57b0aa700e03b4`；双机冷启动 712 ms（手机）/ 875.5 ms（平板），冒烟无 FATAL/ANR。拆解与结论见 [`docs/M2_SIZE_BASELINE.md`](docs/M2_SIZE_BASELINE.md)。
+- 2026-12-24 W14 实测：`testDebugUnitTest + assembleDebug + assembleRelease` 成功，22/22 单测通过、0 编译警告；debug APK 43,212,298 字节，sha256 `e43582c0c452a2cfbf9d0ce39f318eb9d242d7ff8ffae16dce1e554aaf559d99`（体积随代码变化，以当次构建为准）。
+- **release 构建**：已启用 R8（`isMinifyEnabled`/`isShrinkResources`，规则见 `app/proguard-rules.pro`）。**正式签名尚未配置**，release 暂复用 debug 签名仅用于模拟器基线测量，不得对外分发。2026-12-24 W14（演示图与图标 WebP 瘦身后）：release APK **5,313,545 字节**，sha256 `f43afaf5b990f1cc5a480e9a749cb6cfa1a571b1832f0856bb99217b27500099`；W13 同源 WebP 前为 5,845,612 字节（净减 532,067 字节 / -9.1%）。M2 早期基线 5,577,944 字节（sha256 `3bb141ab…`，构建于 W13 之前）；双机冷启动 712 ms（手机）/ 875.5 ms（平板），冒烟无 FATAL/ANR。拆解、WebP 前后字节与结论见 [`docs/M2_SIZE_BASELINE.md`](docs/M2_SIZE_BASELINE.md)。
 
 ## 模拟器（双 AVD）
 

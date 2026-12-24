@@ -14,8 +14,10 @@ import com.lzjin.fullfold.data.DemoLibraryRepository
 import com.lzjin.fullfold.data.FilterSelection
 import com.lzjin.fullfold.data.GalleryFilter
 import com.lzjin.fullfold.data.GalleryItem
+import com.lzjin.fullfold.data.LibraryCounts
 import com.lzjin.fullfold.data.LibraryMeta
 import com.lzjin.fullfold.data.LibraryRepository
+import com.lzjin.fullfold.data.ScopeFacets
 import com.lzjin.fullfold.data.SearchResults
 import com.lzjin.fullfold.data.SearchScope
 import com.lzjin.fullfold.data.StatusView
@@ -26,6 +28,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+
+/** 空态预览（仅演示）：让指定空间走正常空态代码路径，不删除演示库数据，切回即恢复。 */
+enum class DemoEmptyPreview {
+    NONE,
+    GALLERY,
+    CLIPS,
+}
 
 /**
  * 单 Activity 的状态持有者：一级 Tab、图库/剪藏筛选与分页、搜索、全屏路由与演示缓存状态。
@@ -70,6 +79,10 @@ class MainViewModel : ViewModel() {
     private val _cacheCleared = MutableStateFlow(false)
     val cacheCleared: StateFlow<Boolean> = _cacheCleared.asStateFlow()
 
+    private val _demoEmptyPreview = MutableStateFlow(DemoEmptyPreview.NONE)
+    val demoEmptyPreview: StateFlow<DemoEmptyPreview> = _demoEmptyPreview.asStateFlow()
+    private var baseMeta: LibraryMeta? = null
+
     private var galleryJob: Job? = null
     private var galleryMoreJob: Job? = null
     private var clipsJob: Job? = null
@@ -78,11 +91,39 @@ class MainViewModel : ViewModel() {
 
     init {
         viewModelScope.launch {
-            repository.observeLibraryMeta().collect { _meta.value = it }
+            repository.observeLibraryMeta().collect {
+                baseMeta = it
+                publishMeta()
+            }
         }
         reloadGallery()
         reloadClips()
     }
+
+    /** 空态预览：重建有效元数据计数与分页状态，演示数据本身不变。 */
+    fun setDemoEmptyPreview(mode: DemoEmptyPreview) {
+        if (_demoEmptyPreview.value == mode) return
+        _demoEmptyPreview.value = mode
+        publishMeta()
+        reloadGallery()
+        reloadClips()
+    }
+
+    private fun publishMeta() {
+        val base = baseMeta ?: return
+        _meta.value = when (_demoEmptyPreview.value) {
+            DemoEmptyPreview.NONE -> base
+            DemoEmptyPreview.GALLERY -> base.copy(gallery = base.gallery.emptied())
+            DemoEmptyPreview.CLIPS -> base.copy(clips = base.clips.emptied())
+        }
+    }
+
+    private fun ScopeFacets.emptied(): ScopeFacets = copy(
+        folderCounts = folders.associate { it.id to 0 },
+        tags = emptyList(),
+        tagCounts = emptyMap(),
+        counts = LibraryCounts(all = 0, inbox = 0, archived = 0, trashed = 0),
+    )
 
     fun selectTab(tab: AppTab) {
         _selectedTab.value = tab
@@ -130,6 +171,10 @@ class MainViewModel : ViewModel() {
         galleryMoreJob?.cancel()
         val filter = _galleryFilter.value
         _gallery.value = PagedListState(loading = true)
+        if (_demoEmptyPreview.value == DemoEmptyPreview.GALLERY) {
+            _gallery.value = PagedListState(loading = false)
+            return
+        }
         galleryJob = viewModelScope.launch {
             val page = repository.pageGallery(filter, offset = 0, limit = pageSize)
             if (_galleryFilter.value != filter) return@launch
@@ -186,6 +231,10 @@ class MainViewModel : ViewModel() {
         val filter = _clipsFilter.value
         _clips.value = PagedListState(loading = true)
         _selectedClipId.value = null
+        if (_demoEmptyPreview.value == DemoEmptyPreview.CLIPS) {
+            _clips.value = PagedListState(loading = false)
+            return
+        }
         clipsJob = viewModelScope.launch {
             val page = repository.pageClips(filter, offset = 0, limit = pageSize)
             if (_clipsFilter.value != filter) return@launch

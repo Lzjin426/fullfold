@@ -178,9 +178,13 @@ fun GalleryScreen(
                     )
 
                     items.isEmpty() -> {
-                        val copy = emptyCopyFor(filter.selection, facets?.folders?.firstOrNull {
-                            it.id == (filter.selection as? FilterSelection.Folder)?.folderId
-                        }?.name.orEmpty())
+                        val copy = emptyCopyFor(
+                            selection = filter.selection,
+                            folderName = facets?.folders?.firstOrNull {
+                                it.id == (filter.selection as? FilterSelection.Folder)?.folderId
+                            }?.name.orEmpty(),
+                            wholeLibraryEmpty = meta?.gallery?.counts?.all == 0,
+                        )
                         EmptyState(
                             icon = copy.icon,
                             title = copy.title,
@@ -248,48 +252,52 @@ fun GalleryScreen(
 private fun emptyCopyFor(
     selection: FilterSelection,
     folderName: String,
-): EmptyCopy = when (selection) {
-    is FilterSelection.Status -> when (selection.view) {
-        StatusView.INBOX -> EmptyCopy(
-            icon = Lucide.Inbox,
-            title = stringResource(R.string.gallery_empty_inbox_title),
-            body = stringResource(R.string.gallery_empty_inbox_body),
-            showReset = false,
+    wholeLibraryEmpty: Boolean,
+): EmptyCopy {
+    val syncBody = stringResource(R.string.empty_state_sync_body)
+    return when (selection) {
+        is FilterSelection.Status -> when (selection.view) {
+            StatusView.INBOX -> EmptyCopy(
+                icon = Lucide.Inbox,
+                title = stringResource(R.string.gallery_empty_inbox_title),
+                body = if (wholeLibraryEmpty) syncBody else "",
+                showReset = false,
+            )
+
+            StatusView.ALL -> EmptyCopy(
+                icon = Lucide.Images,
+                title = stringResource(R.string.gallery_empty_all_title),
+                body = syncBody,
+                showReset = false,
+            )
+
+            StatusView.ARCHIVE -> EmptyCopy(
+                icon = Lucide.Archive,
+                title = stringResource(R.string.gallery_empty_archive_title),
+                body = if (wholeLibraryEmpty) syncBody else "",
+                showReset = false,
+            )
+        }
+
+        is FilterSelection.Folder -> EmptyCopy(
+            icon = Lucide.Folder,
+            title = stringResource(R.string.empty_filter_title, folderName),
+            body = if (wholeLibraryEmpty) syncBody else "",
+            showReset = !wholeLibraryEmpty,
         )
 
-        StatusView.ALL -> EmptyCopy(
-            icon = Lucide.Images,
-            title = stringResource(R.string.gallery_empty_all_title),
-            body = stringResource(R.string.gallery_empty_all_body),
-            showReset = false,
+        is FilterSelection.Tag -> EmptyCopy(
+            icon = Lucide.Tag,
+            title = stringResource(R.string.empty_filter_title, selection.tag),
+            body = if (wholeLibraryEmpty) syncBody else "",
+            showReset = !wholeLibraryEmpty,
         )
 
-        StatusView.ARCHIVE -> EmptyCopy(
-            icon = Lucide.Archive,
-            title = stringResource(R.string.gallery_empty_archive_title),
-            body = stringResource(R.string.gallery_empty_archive_body),
+        FilterSelection.Trash -> EmptyCopy(
+            icon = Lucide.Trash2,
+            title = stringResource(R.string.gallery_empty_trash_title),
+            body = "",
             showReset = false,
         )
     }
-
-    is FilterSelection.Folder -> EmptyCopy(
-        icon = Lucide.Folder,
-        title = stringResource(R.string.gallery_empty_folder_title, folderName),
-        body = stringResource(R.string.gallery_empty_folder_body),
-        showReset = true,
-    )
-
-    is FilterSelection.Tag -> EmptyCopy(
-        icon = Lucide.Tag,
-        title = stringResource(R.string.gallery_empty_tag_title, selection.tag),
-        body = stringResource(R.string.gallery_empty_tag_body),
-        showReset = true,
-    )
-
-    FilterSelection.Trash -> EmptyCopy(
-        icon = Lucide.Trash2,
-        title = stringResource(R.string.gallery_empty_trash_title),
-        body = stringResource(R.string.gallery_empty_trash_body),
-        showReset = false,
-    )
 }
