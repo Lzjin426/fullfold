@@ -4,6 +4,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -38,6 +40,7 @@ import com.lzjin.fullfold.ui.theme.FullfoldTheme
  * 剪藏卡片（v3 版式）：左侧标题/摘要/来源日期/徽标，右侧封面。
  * 标题使用 Heading 断行策略避免孤字，摘要与徽标之间固定保留 16dp 间距。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ClipCard(
     clip: ClipSummary,
@@ -102,9 +105,10 @@ fun ClipCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(16.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Row(
                         modifier = Modifier
