@@ -62,7 +62,7 @@
 ### 4.2 M3 远程只读落地（2026-12-25）
 
 - **入口与凭据**：设置页「远程只读目录（Worker）」输入 Worker 地址与桌面端一次性配对码 `qp_…`，经 `POST /v1/mobile/pair` 换取只读凭据 `qm_…`；凭据经 Android Keystore AES-GCM 加密后仅存应用私有目录（`RemoteConnectionStore` / `AndroidRemoteConnectionStore`），日志/状态/URL 均脱敏，可随时断开清除。`.so` 缺失或加载失败时降级 `Unavailable`，不崩溃。
-- **目录与降级**：`GET /v1/library` + `GET /v1/catalog`（manifest + 分片，FFI 校验哈希/条目后分页返回）；旧 Worker 无 catalog 时降级 `head → commit → tree` 最小元数据并在界面提示刷新/升级 Worker。仅用户触发连接/刷新/重试，不后台轮询，冷启动只从 L0 恢复离线缓存。
+- **目录与降级**：`GET /v1/library` + `GET /v1/catalog`（manifest + 分片，FFI 校验哈希/条目后分页返回）；旧 Worker 无 catalog 时降级 `head → commit → tree` 最小元数据并在界面提示刷新/升级 Worker。连接/刷新/重试由用户触发；已保存连接在冷启动时自动刷新一次（离线失败回退 L0 离线缓存），无常驻后台轮询。
 - **缓存与按需读取**：L0 目录索引批量落盘（万级条目移出主线程）、L1 `content.md`、L2 预览与正文内联图；共用 2 GB 预算与 LRU，清缓存保留 L0；离线展示已缓存目录/正文/预览。正文与图片均按需拉取并校验 SHA-256 / 字节数，失败保留元数据占位不伪造。
 - **只读边界**：远程条目只读展示，不提供编辑/删除/恢复/导入/采集/视频播放/翻译/上传入口；演示样例内置只读高亮批注，远端条目当前 `annotations` 为空（批注同步待后续），`LibraryPresentation` 统一切换演示/远程显隐与文案。
 - **实测**：双 AVD + 合成 mock（10k 条目，见 `README.md`）、真实 Cloudflare Worker 端到端（1 次部署、3 条种子，正文+配图+离线缓存）均通过，无 ANR/FATAL；JVM 120 测全绿，`crates/android-ffi` 28 测全绿。证据见仓库外 `android_m3_mock.md`、`android_perf10k_final.md`、`android_evidence_m3*`。
