@@ -63,6 +63,7 @@ import com.lzjin.fullfold.data.DEFAULT_CACHE_LIMIT_BYTES
 import com.lzjin.fullfold.data.LibraryKind
 import com.lzjin.fullfold.data.LibraryMeta
 import com.lzjin.fullfold.data.SyncStatus
+import com.lzjin.fullfold.data.cache.CacheStats
 import com.lzjin.fullfold.ui.components.FfButton
 import com.lzjin.fullfold.ui.components.FfButtonStyle
 import com.lzjin.fullfold.ui.components.FfCard
@@ -80,6 +81,7 @@ fun SettingsScreen(
     darkTheme: Boolean,
     meta: LibraryMeta?,
     cacheCleared: Boolean,
+    cacheStats: CacheStats?,
     syncState: CloudSyncState,
     demoEmptyPreview: DemoEmptyPreview,
     onClearCache: () -> Unit,
@@ -164,6 +166,7 @@ fun SettingsScreen(
                                 // 缓存卡固定右列首位：加同步卡后平板横屏首屏仍完整露出「清理演示缓存」。
                                 CacheCard(
                                     meta = meta,
+                                    cacheStats = cacheStats,
                                     cacheCleared = cacheCleared,
                                     onClearCache = onClearCache,
                                     compact = compactTwoColumn,
@@ -213,6 +216,7 @@ fun SettingsScreen(
                             }
                             CacheCard(
                                 meta = meta,
+                                cacheStats = cacheStats,
                                 cacheCleared = cacheCleared,
                                 onClearCache = onClearCache,
                             )
@@ -544,16 +548,27 @@ private fun ThemePreviewTile(
 @Composable
 private fun CacheCard(
     meta: LibraryMeta?,
+    cacheStats: CacheStats?,
     cacheCleared: Boolean,
     onClearCache: () -> Unit,
     compact: Boolean = false,
 ) {
     val colors = FullfoldTheme.colors
     val radii = FullfoldTheme.radii
-    val usedBytes = if (cacheCleared) 0L else (meta?.totalDemoContentBytes ?: 0L)
-    val limitBytes = meta?.cacheLimitBytes ?: DEFAULT_CACHE_LIMIT_BYTES
-    val rawFraction = (usedBytes.toFloat() / limitBytes.toFloat()).coerceIn(0f, 1f)
+    val usedBytes = cacheStats?.totalUsedBytes ?: 0L
+    val limitBytes = cacheStats?.totalLimitBytes ?: meta?.cacheLimitBytes ?: DEFAULT_CACHE_LIMIT_BYTES
+    val rawFraction = (usedBytes.toFloat() / limitBytes.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
     val visibleFraction = if (usedBytes > 0L) rawFraction.coerceAtLeast(0.012f) else 0f
+    val cleared = cacheCleared || usedBytes == 0L
+    val l0Entries = cacheStats?.catalogEntries ?: 0
+    val l0Bytes = cacheStats?.l0UsedBytes ?: 0L
+    val l1Entries = cacheStats?.l1Entries ?: 0
+    val l1Bytes = cacheStats?.l1UsedBytes ?: 0L
+    val l2Entries = cacheStats?.l2Entries ?: 0
+    val l2Bytes = cacheStats?.l2UsedBytes ?: 0L
+    val cachedCount = cacheStats?.cachedCount ?: 0
+    val uncachedCount = cacheStats?.uncachedCount ?: 0
+    val staleCount = cacheStats?.staleCount ?: 0
 
     SettingsCard(
         icon = Lucide.HardDrive,
@@ -613,6 +628,38 @@ private fun CacheCard(
             }
         }
         Spacer(Modifier.height(if (compact) 8.dp else 10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            CacheLayerStat(
+                modifier = Modifier.weight(1f),
+                label = stringResource(R.string.settings_cache_layer_l0),
+                value = stringResource(R.string.settings_cache_layer_value, l0Entries, formatBytes(l0Bytes)),
+            )
+            CacheLayerStat(
+                modifier = Modifier.weight(1f),
+                label = stringResource(R.string.settings_cache_layer_l1),
+                value = stringResource(R.string.settings_cache_layer_value, l1Entries, formatBytes(l1Bytes)),
+            )
+            CacheLayerStat(
+                modifier = Modifier.weight(1f),
+                label = stringResource(R.string.settings_cache_layer_l2),
+                value = stringResource(R.string.settings_cache_layer_value, l2Entries, formatBytes(l2Bytes)),
+            )
+        }
+        Spacer(Modifier.height(if (compact) 6.dp else 8.dp))
+        Text(
+            text = stringResource(
+                R.string.settings_cache_states,
+                cachedCount,
+                uncachedCount,
+                staleCount,
+            ),
+            style = FullfoldTheme.type.caption,
+            color = colors.textSecondary,
+        )
+        Spacer(Modifier.height(if (compact) 6.dp else 8.dp))
         Text(
             text = stringResource(
                 R.string.settings_cache_demo_assets,
@@ -624,13 +671,13 @@ private fun CacheCard(
         Spacer(Modifier.height(if (compact) 8.dp else 12.dp))
         FfButton(
             text = stringResource(
-                if (cacheCleared) R.string.settings_cache_cleared_button else R.string.settings_cache_clear,
+                if (cleared) R.string.settings_cache_cleared_button else R.string.settings_cache_clear,
             ),
             onClick = onClearCache,
             modifier = Modifier.fillMaxWidth(),
             style = FfButtonStyle.Secondary,
-            leadingIcon = if (cacheCleared) Lucide.Check else Lucide.Trash,
-            enabled = !cacheCleared,
+            leadingIcon = if (cleared) Lucide.Check else Lucide.Trash,
+            enabled = !cleared,
         )
         Spacer(Modifier.height(if (compact) 7.dp else 9.dp))
         Row(
@@ -638,21 +685,45 @@ private fun CacheCard(
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             Icon(
-                imageVector = if (cacheCleared) Lucide.CircleCheck else Lucide.Info,
+                imageVector = if (cleared) Lucide.CircleCheck else Lucide.Info,
                 contentDescription = null,
-                tint = if (cacheCleared) colors.accentStrong else colors.textTertiary,
+                tint = if (cleared) colors.accentStrong else colors.textTertiary,
                 modifier = Modifier
                     .padding(top = 1.dp)
                     .size(13.dp),
             )
             Text(
                 text = stringResource(
-                    if (cacheCleared) R.string.settings_cache_cleared else R.string.settings_cache_clear_note,
+                    if (cleared) R.string.settings_cache_cleared else R.string.settings_cache_clear_note,
                 ),
                 style = FullfoldTheme.type.caption,
-                color = if (cacheCleared) colors.accentStrong else colors.textTertiary,
+                color = if (cleared) colors.accentStrong else colors.textTertiary,
             )
         }
+    }
+}
+
+@Composable
+private fun CacheLayerStat(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+) {
+    val colors = FullfoldTheme.colors
+    Column(modifier = modifier) {
+        Text(
+            text = label,
+            style = FullfoldTheme.type.micro,
+            color = colors.textTertiary,
+            maxLines = 1,
+        )
+        Spacer(Modifier.height(1.dp))
+        Text(
+            text = value,
+            style = FullfoldTheme.type.captionMedium,
+            color = colors.textPrimary,
+            maxLines = 1,
+        )
     }
 }
 

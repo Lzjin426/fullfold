@@ -1,5 +1,6 @@
 package com.lzjin.fullfold.data
 
+import com.lzjin.fullfold.data.cache.CacheStateSource
 import java.util.Locale
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
@@ -14,7 +15,13 @@ import kotlinx.coroutines.flow.flowOf
  * - 搜索仅匹配已同步元数据（标题/标签/文件夹/来源/作者），不读取摘要与正文；
  * - 回收站只读，条目不会出现在「全部 / 收件箱 / 归档」、文件夹、标签与搜索结果中。
  */
-class DemoLibraryRepository : LibraryRepository {
+class DemoLibraryRepository(
+    /**
+     * 可选缓存状态源：注入后列表/详情/搜索的 `cacheState` 统一由本地缓存索引推导；
+     * 未注入（如既有单测）时保持演示数据自带状态。
+     */
+    private val cacheStates: CacheStateSource? = null,
+) : LibraryRepository {
 
     override val identity: LibraryIdentity = LibraryIdentity(
         libraryId = "lib_demo_fullfold",
@@ -64,10 +71,10 @@ class DemoLibraryRepository : LibraryRepository {
         offset: Int,
         limit: Int,
     ): PagedResult<GalleryItem> {
-        val filtered = catalog.filter { item ->
+        val filtered = catalog.asSequence().map { it.withDerivedCacheState() }.filter { item ->
             matchesGallerySelection(item, filter.selection) &&
                 (filter.cacheStates.isEmpty() || item.cacheState in filter.cacheStates)
-        }
+        }.toList()
         return paginate(filtered, offset, limit)
     }
 
@@ -76,16 +83,16 @@ class DemoLibraryRepository : LibraryRepository {
         offset: Int,
         limit: Int,
     ): PagedResult<ClipSummary> {
-        val filtered = summaries.filter { summary ->
+        val filtered = summaries.asSequence().map { it.withDerivedCacheState() }.filter { summary ->
             matchesClipSelection(summary, filter.selection) &&
                 (filter.cacheStates.isEmpty() || summary.cacheState in filter.cacheStates)
-        }
+        }.toList()
         return paginate(filtered, offset, limit)
     }
 
-    override suspend fun galleryItem(id: String): GalleryItem? = galleryById[id]
+    override suspend fun galleryItem(id: String): GalleryItem? = galleryById[id]?.withDerivedCacheState()
 
-    override suspend fun clip(id: String): ClipArticle? = articleById[id]
+    override suspend fun clip(id: String): ClipArticle? = articleById[id]?.withDerivedCacheState()
 
     override suspend fun search(query: String, scope: SearchScope): SearchResults {
         val tokens = tokenize(query)
@@ -95,16 +102,16 @@ class DemoLibraryRepository : LibraryRepository {
         val gallery = if (scope == SearchScope.CLIPS) {
             emptyList()
         } else {
-            catalog.filter { item ->
+            catalog.asSequence().map { it.withDerivedCacheState() }.filter { item ->
                 item.status.inAll && tokens.all { token -> gallerySearchText[item.id].orEmpty().contains(token) }
-            }
+            }.toList()
         }
         val clips = if (scope == SearchScope.GALLERY) {
             emptyList()
         } else {
-            summaries.filter { summary ->
+            summaries.asSequence().map { it.withDerivedCacheState() }.filter { summary ->
                 summary.status.inAll && tokens.all { token -> clipSearchText[summary.id].orEmpty().contains(token) }
-            }
+            }.toList()
         }
         return SearchResults(query = trimmed, gallery = gallery, clips = clips)
     }
@@ -112,6 +119,15 @@ class DemoLibraryRepository : LibraryRepository {
     override suspend fun refresh() {
         // 随包只读演示库，无远端可刷新。
     }
+
+    private fun GalleryItem.withDerivedCacheState(): GalleryItem =
+        cacheStates?.let { copy(cacheState = it.stateOf(id)) } ?: this
+
+    private fun ClipSummary.withDerivedCacheState(): ClipSummary =
+        cacheStates?.let { copy(cacheState = it.stateOf(id)) } ?: this
+
+    private fun ClipArticle.withDerivedCacheState(): ClipArticle =
+        cacheStates?.let { copy(cacheState = it.stateOf(id)) } ?: this
 
     private fun matchesGallerySelection(item: GalleryItem, selection: FilterSelection): Boolean =
         when (selection) {

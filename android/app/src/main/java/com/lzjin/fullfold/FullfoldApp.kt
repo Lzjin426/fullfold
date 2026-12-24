@@ -37,6 +37,7 @@ import com.lzjin.fullfold.data.CloudSyncState
 import com.lzjin.fullfold.data.GalleryFilter
 import com.lzjin.fullfold.data.GalleryItem
 import com.lzjin.fullfold.data.LibraryMeta
+import com.lzjin.fullfold.data.cache.CacheStats
 import com.lzjin.fullfold.ui.BottomNavBar
 import com.lzjin.fullfold.ui.ClipsScreen
 import com.lzjin.fullfold.ui.GalleryScreen
@@ -72,6 +73,7 @@ fun FullfoldApp(viewModel: MainViewModel = viewModel()) {
         val selectedClipId by viewModel.selectedClipId.collectAsState()
         val searchState by viewModel.searchState.collectAsState()
         val cacheCleared by viewModel.cacheCleared.collectAsState()
+        val cacheStats by viewModel.cacheStats.collectAsState()
         val demoEmptyPreview by viewModel.demoEmptyPreview.collectAsState()
         val syncState by viewModel.cloudSyncState.collectAsState()
         val ffiState by viewModel.ffiReadOnlyState.collectAsState()
@@ -223,6 +225,7 @@ fun FullfoldApp(viewModel: MainViewModel = viewModel()) {
                             selectedClipId = selectedClipId,
                             searchState = searchState,
                             cacheCleared = cacheCleared,
+                            cacheStats = cacheStats,
                             demoEmptyPreview = demoEmptyPreview,
                             syncState = syncState,
                         )
@@ -260,6 +263,7 @@ fun FullfoldApp(viewModel: MainViewModel = viewModel()) {
                             selectedClipId = selectedClipId,
                             searchState = searchState,
                             cacheCleared = cacheCleared,
+                            cacheStats = cacheStats,
                             demoEmptyPreview = demoEmptyPreview,
                             syncState = syncState,
                         )
@@ -285,6 +289,7 @@ private fun TabContent(
     selectedClipId: String?,
     searchState: SearchUiState,
     cacheCleared: Boolean,
+    cacheStats: CacheStats?,
     demoEmptyPreview: DemoEmptyPreview,
     syncState: CloudSyncState,
 ) {
@@ -338,6 +343,7 @@ private fun TabContent(
                 darkTheme = darkTheme,
                 meta = meta,
                 cacheCleared = cacheCleared,
+                cacheStats = cacheStats,
                 syncState = syncState,
                 demoEmptyPreview = demoEmptyPreview,
                 onClearCache = viewModel::clearDemoCache,

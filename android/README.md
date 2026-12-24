@@ -11,6 +11,7 @@ Fullfold 的 Android 只读首版：Kotlin + Jetpack Compose，一个模块同�
 | [`docs/M2_SIZE_BASELINE.md`](docs/M2_SIZE_BASELINE.md) | M2 主 app release 构建体积/依赖拆解与双机冷启动基线（R8 release 5.58 MB vs debug 43.93 MB、冒烟结论、正式签名待办） |
 | [`docs/M2_REPORT.md`](docs/M2_REPORT.md) | **M2 收口报告**：逐项验收结论、关键实测数字汇总（x86_64/arm64 构建、API 29/16 KB 启动与对齐、体积/冷启动、取消/超时/杀进程/续拉、10k 请求/字节/内存）、M3 待决事项与复现入口 |
 | [`docs/FFI_INTEGRATION.md`](docs/FFI_INTEGRATION.md) | **FFI 只读链路预集成**：纯 Kotlin 契约 `RemoteReadOnlySource`、`FfiReadOnlySource` 适配器与降级、`FfiReadOnlyController`、设置页入口的只读验证页、`.so` 本地注入/绑定入库、R8 保留规则、本地测试服务与 5554 实测数字、M3 替换路径 |
+| [`docs/CACHE_LAYER.md`](docs/CACHE_LAYER.md) | **客户端本地缓存/索引骨架**：L0 目录 / L1 元数据 / L2 媒体分层与数据形态、2 GB 预算与 L1/L2 分额/LRU 淘汰、状态推导（CACHED/UNCACHED/STALE 与世代/TTL）、落盘位置与原子写/损坏恢复、演示种子口径与实测统计、设置页展示/清理语义、M3 接入路径 |
 | 旁路分支 `feat/android-ffi-spike` 的 `android/docs/FFI_SPIKE.md` | Rust UniFFI 只读最小链路实测（x86_64 已通；arm64 待补） |
 
 ## 只读范围
@@ -51,6 +52,7 @@ ANDROID_HOME="C:/Users/Full stop/AppData/Local/Android/Sdk" \
 - 单测报告：`android/app/build/reports/tests/testDebugUnitTest/index.html`。
 - 2026-12-24 W14 实测：`testDebugUnitTest + assembleDebug + assembleRelease` 成功，22/22 单测通过、0 编译警告；debug APK 43,212,298 字节，sha256 `e43582c0c452a2cfbf9d0ce39f318eb9d242d7ff8ffae16dce1e554aaf559d99`（体积随代码变化，以当次构建为准）。
 - 2026-12-24 W16（FFI 只读链路预集成）：`testDebugUnitTest` **50/50** 通过（既有 23 + 新增 27）；`assembleDebug` + `assembleRelease` 成功。debug APK 51,003,492 B，release APK 11,630,401 B（双 ABI `.so` + JNA 合计约 6.0 MB 原生库；release R8 已实测 JNA/UniFFI 可用）；详见 [`docs/FFI_INTEGRATION.md`](docs/FFI_INTEGRATION.md)。
+- 2026-12-24 W17（客户端本地缓存/索引骨架）：`testDebugUnitTest` **66/66** 通过（既有 50 + 新增 16：`LocalCacheStoreTest` 11、`DemoCacheSeedTest` 5）；`assembleDebug` 成功、0 编译警告；debug APK 51,014,124 B、sha256 `c4c3a859097f762c66b6612e6c4b28d5fa36233023438a0843a7205f35493928`（以当次构建为准）。演示种子实测：L0 目录 41 条 13 KB、L1 元数据 8 条 11 KB、L2 媒体 25 条 1.9 MB，合计 1.9 MB / 2 GB；状态 已缓存 27 / 未缓存 8 / 已过期 6；5554 设置页统计、清理归零与重启保留、深浅色与图库角标一致已实测；详见 [`docs/CACHE_LAYER.md`](docs/CACHE_LAYER.md)。
 - **release 构建**：已启用 R8（`isMinifyEnabled`/`isShrinkResources`，规则见 `app/proguard-rules.pro`）。**正式签名尚未配置**，release 暂复用 debug 签名仅用于模拟器基线测量，不得对外分发。2026-12-24 W14（演示图与图标 WebP 瘦身后）：release APK **5,313,545 字节**，sha256 `f43afaf5b990f1cc5a480e9a749cb6cfa1a571b1832f0856bb99217b27500099`；W13 同源 WebP 前为 5,845,612 字节（净减 532,067 字节 / -9.1%）。M2 早期基线 5,577,944 字节（sha256 `3bb141ab…`，构建于 W13 之前）；双机冷启动 712 ms（手机）/ 875.5 ms（平板），冒烟无 FATAL/ANR。拆解、WebP 前后字节与结论见 [`docs/M2_SIZE_BASELINE.md`](docs/M2_SIZE_BASELINE.md)。
 
 ## 模拟器（双 AVD）
@@ -96,6 +98,7 @@ android/
 ├── app/src/main/java/com/lzjin/fullfold/
 │   ├── MainActivity.kt / FullfoldApp.kt / AppNavigation.kt / MainViewModel.kt
 │   ├── data/            # LibraryRepository 契约、Models、Demo* 合成演示库、图片解码
+│   │   ├── cache/       # L0 目录 / L1 元数据 / L2 媒体缓存骨架、2GB 预算 LRU、状态推导、文件持久化、演示种子
 │   │   └── remote/      # 远端只读契约/FFI 适配器/FfiReadOnlyController（预集成）
 │   ├── ui/              # AppShell/Sidebar、Clips/Gallery/Search/Settings、
 │   │   └── ffi/         # FfiReadOnlyScreen（设置 → 演示与模拟入口）
@@ -104,7 +107,7 @@ android/
 ├── app/src/main/res/    # strings.xml（默认中文）、values-en、颜色/主题、图标
 ├── app/src/main/assets/demo/images/   # 随包合成展示素材
 ├── app/src/test/java/com/lzjin/fullfold/data/DemoLibraryRepositoryTest.kt
-└── docs/                # TECH_PLAN.md、PAUSE-HANDOFF.md
+└── docs/                # TECH_PLAN.md、CACHE_LAYER.md、FFI_INTEGRATION.md、M2_REPORT.md、PAUSE-HANDOFF.md
 ```
 
 数据契约要点：`LibraryRepository` 提供 `observeLibraryMeta`、`pageGallery` / `pageClips`（确定性排序、分页越界返回空页并带真实 `total`）、`galleryItem` / `clip`、`search`（仅已同步元数据）、`refresh`；库身份含 `libraryId` / `name` / `kind=DEMO` / `readOnly` / `version` / `commitHash`；条目带 `CacheState`（`CACHED / UNCACHED / STALE`）与 `ItemStatus`（`INBOX / NORMAL / ARCHIVED / TRASHED`），回收站条目只出现在回收站视图中，不进入「全部 / 收件箱 / 归档」、文件夹/标签筛选与搜索结果。

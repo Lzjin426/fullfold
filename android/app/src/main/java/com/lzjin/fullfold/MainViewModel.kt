@@ -1,6 +1,7 @@
 package com.lzjin.fullfold
 
-import androidx.lifecycle.ViewModel
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.lzjin.fullfold.data.ClipArticle
 import com.lzjin.fullfold.data.ClipFilter
@@ -22,6 +23,10 @@ import com.lzjin.fullfold.data.SearchResults
 import com.lzjin.fullfold.data.SearchScope
 import com.lzjin.fullfold.data.StatusView
 import com.lzjin.fullfold.data.SyncStatus
+import com.lzjin.fullfold.data.cache.CacheRepository
+import com.lzjin.fullfold.data.cache.CacheStats
+import com.lzjin.fullfold.data.cache.DemoCacheRepository
+import com.lzjin.fullfold.data.cache.LocalCacheStore
 import com.lzjin.fullfold.data.remote.FfiReadOnlyController
 import com.lzjin.fullfold.data.remote.FfiReadOnlyState
 import kotlinx.coroutines.Job
@@ -40,11 +45,16 @@ enum class DemoEmptyPreview {
 
 /**
  * 单 Activity 的状态持有者：一级 Tab、图库/剪藏筛选与分页、搜索、全屏路由与演示缓存状态。
- * 数据读取统一走 [LibraryRepository]，不直接接触演示数据实现。
+ * 数据读取统一走 [LibraryRepository]，不直接接触演示数据实现；本地缓存/索引骨架见 `data/cache`。
  */
-class MainViewModel : ViewModel() {
+class MainViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val repository: LibraryRepository = DemoLibraryRepository()
+    /** 本地分层缓存/索引（L0 目录 / L1 元数据 / L2 媒体）：落盘 app 私有 `filesDir/cache/fullfold-layer`。 */
+    private val cacheStore: LocalCacheStore = DemoCacheRepository.createAppStore(application.filesDir)
+    private val demoCache: CacheRepository = DemoCacheRepository(cacheStore)
+    val cacheStats: StateFlow<CacheStats> = demoCache.stats
+
+    private val repository: LibraryRepository = DemoLibraryRepository(demoCache)
     private val pageSize: Int = LibraryRepository.DEFAULT_PAGE_SIZE
     private val cloudSync: CloudSyncController = DemoCloudSyncController(viewModelScope)
 
@@ -82,7 +92,7 @@ class MainViewModel : ViewModel() {
     private val _searchState = MutableStateFlow(SearchUiState())
     val searchState: StateFlow<SearchUiState> = _searchState.asStateFlow()
 
-    private val _cacheCleared = MutableStateFlow(false)
+    private val _cacheCleared = MutableStateFlow(demoCache.stats.value.totalUsedBytes == 0L)
     val cacheCleared: StateFlow<Boolean> = _cacheCleared.asStateFlow()
 
     private val _demoEmptyPreview = MutableStateFlow(DemoEmptyPreview.NONE)
@@ -500,9 +510,13 @@ class MainViewModel : ViewModel() {
         }
     }
 
+    /** 清理演示缓存：清 L1 元数据与 L2 媒体（保留 L0 目录索引），列表/状态角标重新按缓存推导。 */
     fun clearDemoCache() {
         DemoImageLoader.clear()
-        _cacheCleared.value = true
+        demoCache.clearMetadataAndMedia()
+        _cacheCleared.value = demoCache.stats.value.totalUsedBytes == 0L
+        reloadGallery()
+        reloadClips()
     }
 
     override fun onCleared() {
