@@ -52,7 +52,13 @@ impl AppView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let cm = self.navigation.context_menu.clone()?;
+        let cm = match self.navigation.context_menu.clone() {
+            Some(cm) => cm,
+            None => {
+                self.clear_inline_video_menu_bounds();
+                return None;
+            }
+        };
         let p = self.palette;
         // InlineVideo 菜单宽度/高度与原生层排除矩形取自同一份纯计划；其余菜单沿用固定宽度。
         let inline_plan = super::inline_video_menu::inline_video_menu_plan_for(
@@ -65,6 +71,16 @@ impl AppView {
                 plan,
                 (cm.pos.x.as_f32(), cm.pos.y.as_f32()),
                 (self.viewport_w, self.viewport_h),
+            )
+        });
+        // 实测 bounds 只对当前 InlineVideo 菜单生效：其它菜单/首帧前一律清空。
+        if inline_layout.is_none() {
+            self.clear_inline_video_menu_bounds();
+        }
+        let inline_probe = inline_layout.as_ref().map(|_| {
+            crate::ui::media_notes_panel::append_bounds_probe(
+                self.video.inline_video_menu_bounds.clone(),
+                cx.weak_entity(),
             )
         });
         let has_copy_ai = inline_plan.is_none()
@@ -672,6 +688,12 @@ impl AppView {
         menu.set_max_height(Some(max_h));
         let panel = menu.render(&p);
 
+        let mut panel_host = div().absolute().left(px(placed_x)).top(px(placed_y));
+        if let Some(probe) = inline_probe {
+            panel_host = panel_host.child(probe);
+        }
+        panel_host = panel_host.child(panel);
+
         Some(
             div()
                 .absolute()
@@ -700,7 +722,7 @@ impl AppView {
                         cx.notify();
                     }),
                 )
-                .child(div().absolute().left(px(placed_x)).top(px(placed_y)).child(panel)),
+                .child(panel_host),
         )
     }
 

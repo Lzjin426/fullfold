@@ -129,10 +129,10 @@ impl AppView {
     pub(crate) fn dismiss_transient_overlays(&mut self) {
         self.hover_intent.reset();
         self.navigation.clear_transients();
+        self.clear_inline_video_menu_bounds();
         self.close_popup();
         self.navigation.popup = None;
     }
-
     /// 打开锚定菜单（右键/色板/导入目标）时的唯一收口。
     pub(crate) fn show_context_menu(&mut self, menu: ContextMenu) {
         self.dismiss_transient_overlays();
