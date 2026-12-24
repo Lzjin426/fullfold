@@ -38,6 +38,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
@@ -260,34 +261,36 @@ class RemoteLibraryRepository(
 
     // ---------- LibraryRepository ----------
 
-    override fun observeLibraryMeta(): Flow<LibraryMeta> = _state.map { buildMeta(it) }.distinctUntilChanged()
+    override fun observeLibraryMeta(): Flow<LibraryMeta> =
+        _state.map { buildMeta(it) }.flowOn(ioDispatcher).distinctUntilChanged()
 
     override suspend fun pageGallery(
         filter: GalleryFilter,
         offset: Int,
         limit: Int,
-    ): PagedResult<GalleryItem> {
+    ): PagedResult<GalleryItem> = withContext(ioDispatcher) {
         val filtered = currentGallery().filter { item ->
             matchesGallerySelection(item, filter.selection) &&
                 (filter.cacheStates.isEmpty() || item.cacheState in filter.cacheStates)
         }
-        return paginate(filtered, offset, limit)
+        paginate(filtered, offset, limit)
     }
 
     override suspend fun pageClips(
         filter: ClipFilter,
         offset: Int,
         limit: Int,
-    ): PagedResult<ClipSummary> {
+    ): PagedResult<ClipSummary> = withContext(ioDispatcher) {
         val filtered = currentClips().filter { summary ->
             matchesClipSelection(summary, filter.selection) &&
                 (filter.cacheStates.isEmpty() || summary.cacheState in filter.cacheStates)
         }
-        return paginate(filtered, offset, limit)
+        paginate(filtered, offset, limit)
     }
 
-    override suspend fun galleryItem(id: String): GalleryItem? =
+    override suspend fun galleryItem(id: String): GalleryItem? = withContext(ioDispatcher) {
         galleryItems.firstOrNull { it.id == id }?.copy(cacheState = cacheStore.stateOf(id))
+    }
 
     /**
      * 剪藏详情：优先命中有效且非 STALE 的 L1 正文（`text/markdown`，离线可读）；未命中时按需调用
@@ -354,10 +357,10 @@ class RemoteLibraryRepository(
     private fun placeholderClipBlocks(): List<ArticleBlock> =
         listOf(ArticleBlock.Paragraph(listOf(TextRun(CLIP_BODY_NOT_AVAILABLE))))
 
-    override suspend fun search(query: String, scope: SearchScope): SearchResults {
+    override suspend fun search(query: String, scope: SearchScope): SearchResults = withContext(ioDispatcher) {
         val tokens = tokenize(query)
         val trimmed = query.trim()
-        if (tokens.isEmpty()) return SearchResults.empty(trimmed)
+        if (tokens.isEmpty()) return@withContext SearchResults.empty(trimmed)
 
         val gallery = if (scope == SearchScope.CLIPS) {
             emptyList()
@@ -373,7 +376,7 @@ class RemoteLibraryRepository(
                 summary.status.inAll && tokens.all { token -> clipSearchText(summary).contains(token) }
             }
         }
-        return SearchResults(query = trimmed, gallery = gallery, clips = clips)
+        SearchResults(query = trimmed, gallery = gallery, clips = clips)
     }
 
     /** 显式刷新目录：重新读取保存的连接并分页拉取；不自动轮询。 */
@@ -582,15 +585,20 @@ class RemoteLibraryRepository(
             )
         }
         try {
-            val snapshot = withContext(ioDispatcher) { loadCatalog(connection) }
-            if (refreshGeneration.get() != gen) return
-            applySnapshot(connection, snapshot)
+            // 拉取目录、映射、L0 批量落盘、世代推进、排序与统计全部在 ioDispatcher 完成。
+            val prepared = withContext(ioDispatcher) {
+                val snapshot = loadCatalog(connection)
+                if (refreshGeneration.get() != gen) return@withContext null
+                prepareSnapshot(connection, snapshot)
+            }
+            if (prepared == null || refreshGeneration.get() != gen) return
+            applyPreparedSnapshot(connection, prepared)
         } catch (e: CancellationException) {
             _state.update { it.copy(busy = false) }
             throw e
         } catch (e: Throwable) {
             if (refreshGeneration.get() != gen) return
-            handleLoadFailure(connection, e)
+            handleLoadFailure(connection, e, gen)
         }
     }
 
@@ -651,44 +659,63 @@ class RemoteLibraryRepository(
         )
     }
 
-    private fun applySnapshot(connection: RemoteConnection, snapshot: LoadedSnapshot) {
+    /** IO 线程：映射领域条目、批量写 L0/推进世代、排序与计数、读取缓存统计。 */
+    private fun prepareSnapshot(connection: RemoteConnection, snapshot: LoadedSnapshot): PreparedSnapshot {
         val entries = snapshot.items.map { item -> RemoteCatalogMapper.mapItem(item) { cacheStore.stateOf(it) } }
-        snapshot.items.forEach { item -> cacheStore.upsertCatalogRecord(RemoteCatalogMapper.toCatalogRecord(item)) }
+        cacheStore.upsertCatalogRecords(snapshot.items.map { item -> RemoteCatalogMapper.toCatalogRecord(item) })
         val generation = RemoteCatalogMapper.generationFor(connection.libraryId, snapshot.mode, snapshot.items)
         cacheStore.markCatalogGeneration(generation)
-        itemMetas = snapshot.items.associateBy { it.id }
-        loadedLibraryId = connection.libraryId
-        applyEntries(entries)
+        val split = splitEntries(entries)
         val mode = if (snapshot.mode == MODE_CATALOG) CatalogMode.CATALOG else CatalogMode.TREE_FALLBACK
         val status = if (mode == CatalogMode.CATALOG) {
             RemoteRepoStatus.CONNECTED_CATALOG
         } else {
             RemoteRepoStatus.CONNECTED_TREE_FALLBACK
         }
+        return PreparedSnapshot(
+            itemMetas = snapshot.items.associateBy { it.id },
+            split = split,
+            galleryCount = split.galleryItems.count { it.status.inAll },
+            clipCount = split.clipSummaries.count { it.status.inAll },
+            mode = mode,
+            status = status,
+            cacheStats = cacheStore.stats(),
+        )
+    }
+
+    /** 主线程：仅字段赋值与状态更新（重活已在 IO 线程完成）。 */
+    private fun applyPreparedSnapshot(connection: RemoteConnection, prepared: PreparedSnapshot) {
+        itemMetas = prepared.itemMetas
+        loadedLibraryId = connection.libraryId
+        galleryItems = prepared.split.galleryItems
+        clipSummaries = prepared.split.clipSummaries
         val syncedAt = clock()
         _state.update {
             it.copy(
-                status = status,
+                status = prepared.status,
                 busy = false,
                 libraryId = connection.libraryId,
                 label = connection.label,
-                itemCount = entries.size,
-                galleryCount = activeGalleryCount(),
-                clipCount = activeClipCount(),
+                itemCount = prepared.itemMetas.size,
+                galleryCount = prepared.galleryCount,
+                clipCount = prepared.clipCount,
                 lastSyncMs = syncedAt,
-                catalogMode = mode,
+                catalogMode = prepared.mode,
                 error = null,
                 loadedFromCache = false,
-                cacheStats = cacheStore.stats(),
+                cacheStats = prepared.cacheStats,
             )
         }
     }
 
-    private fun handleLoadFailure(connection: RemoteConnection, error: Throwable) {
+    private suspend fun handleLoadFailure(connection: RemoteConnection, error: Throwable, gen: Int) {
         val repoError = mapRepoError(error)
-        val stats = cacheStore.stats()
         val existingCount = galleryItems.size + clipSummaries.size
         if (existingCount > 0 && loadedLibraryId == connection.libraryId) {
+            val existing = withContext(ioDispatcher) {
+                PreparedCounts(activeGalleryCount(), activeClipCount(), cacheStore.stats())
+            }
+            if (refreshGeneration.get() != gen) return
             _state.update {
                 it.copy(
                     status = RemoteRepoStatus.OFFLINE_CACHE,
@@ -696,16 +723,26 @@ class RemoteLibraryRepository(
                     error = repoError,
                     loadedFromCache = true,
                     itemCount = existingCount,
-                    galleryCount = activeGalleryCount(),
-                    clipCount = activeClipCount(),
-                    cacheStats = stats,
+                    galleryCount = existing.galleryCount,
+                    clipCount = existing.clipCount,
+                    cacheStats = existing.cacheStats,
                 )
             }
             return
         }
-        val cached = loadFromL0()
-        if (cached.isNotEmpty()) {
-            applyEntries(cached)
+        val fallback = withContext(ioDispatcher) {
+            val split = splitEntries(loadFromL0())
+            PreparedFallback(
+                split = split,
+                galleryCount = split.galleryItems.count { it.status.inAll },
+                clipCount = split.clipSummaries.count { it.status.inAll },
+                cacheStats = cacheStore.stats(),
+            )
+        }
+        if (refreshGeneration.get() != gen) return
+        if (fallback.split.galleryItems.isNotEmpty() || fallback.split.clipSummaries.isNotEmpty()) {
+            galleryItems = fallback.split.galleryItems
+            clipSummaries = fallback.split.clipSummaries
             loadedLibraryId = connection.libraryId
             _state.update {
                 it.copy(
@@ -713,10 +750,10 @@ class RemoteLibraryRepository(
                     busy = false,
                     error = repoError,
                     loadedFromCache = true,
-                    itemCount = galleryItems.size + clipSummaries.size,
-                    galleryCount = activeGalleryCount(),
-                    clipCount = activeClipCount(),
-                    cacheStats = stats,
+                    itemCount = fallback.split.galleryItems.size + fallback.split.clipSummaries.size,
+                    galleryCount = fallback.galleryCount,
+                    clipCount = fallback.clipCount,
+                    cacheStats = fallback.cacheStats,
                 )
             }
         } else {
@@ -732,7 +769,7 @@ class RemoteLibraryRepository(
                     galleryCount = 0,
                     clipCount = 0,
                     catalogMode = null,
-                    cacheStats = stats,
+                    cacheStats = fallback.cacheStats,
                 )
             }
         }
@@ -751,9 +788,22 @@ class RemoteLibraryRepository(
     }
 
     private fun applyEntries(entries: List<RemoteDomainEntry>) {
-        galleryItems = entries.mapNotNull { (it as? RemoteDomainEntry.Gallery)?.item }
-        clipSummaries = entries.mapNotNull { (it as? RemoteDomainEntry.Clip)?.summary }
-            .sortedWith(compareByDescending<ClipSummary> { it.publishedAt }.thenBy { it.id })
+        val split = splitEntries(entries)
+        galleryItems = split.galleryItems
+        clipSummaries = split.clipSummaries
+    }
+
+    private fun splitEntries(entries: List<RemoteDomainEntry>): SplitEntries {
+        val gallery = ArrayList<GalleryItem>(entries.size)
+        val clips = ArrayList<ClipSummary>()
+        for (entry in entries) {
+            when (entry) {
+                is RemoteDomainEntry.Gallery -> gallery += entry.item
+                is RemoteDomainEntry.Clip -> clips += entry.summary
+            }
+        }
+        clips.sortWith(compareByDescending<ClipSummary> { it.publishedAt }.thenBy { it.id })
+        return SplitEntries(gallery, clips)
     }
 
     private fun clearItems() {
@@ -893,6 +943,34 @@ class RemoteLibraryRepository(
         .lowercase(Locale.ROOT)
         .split(WHITESPACE)
         .filter { it.isNotEmpty() }
+
+    private data class SplitEntries(
+        val galleryItems: List<GalleryItem>,
+        val clipSummaries: List<ClipSummary>,
+    )
+
+    private data class PreparedSnapshot(
+        val itemMetas: Map<String, RemoteMobileCatalogItem>,
+        val split: SplitEntries,
+        val galleryCount: Int,
+        val clipCount: Int,
+        val mode: CatalogMode,
+        val status: RemoteRepoStatus,
+        val cacheStats: CacheStats,
+    )
+
+    private data class PreparedCounts(
+        val galleryCount: Int,
+        val clipCount: Int,
+        val cacheStats: CacheStats,
+    )
+
+    private data class PreparedFallback(
+        val split: SplitEntries,
+        val galleryCount: Int,
+        val clipCount: Int,
+        val cacheStats: CacheStats,
+    )
 
     private data class LoadedSnapshot(
         val mode: String,

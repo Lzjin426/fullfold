@@ -346,4 +346,76 @@ class LocalCacheStoreTest {
         assertNull(store.catalogRecord("first"))
         assertTrue(store.stats().l0UsedBytes <= 300L || records.size == 1)
     }
+
+    @Test
+    fun batchUpsertMatchesSequentialWritesIncludingCapEviction() {
+        val ts = 50_000L
+        val batchDir = File(tempDir, "batch-eq").apply { mkdirs() }
+        val seqDir = File(tempDir, "seq-eq").apply { mkdirs() }
+        val batchStore = LocalCacheStore(rootDir = batchDir, policy = policy(l0 = 1_500), clock = { ts })
+        val seqStore = LocalCacheStore(rootDir = seqDir, policy = policy(l0 = 1_500), clock = { ts })
+        val records = (1..80).map { i ->
+            record("b$i", title = "批量条目$i", folderId = "f${i % 3}", tags = listOf("t${i % 5}"))
+        } + record("b40", title = "覆盖后的 b40", folderId = "f9", tags = listOf("覆盖"))
+
+        batchStore.upsertCatalogRecords(records)
+        records.forEach { seqStore.upsertCatalogRecord(it) }
+
+        assertEquals(seqStore.catalogRecords(), batchStore.catalogRecords())
+        assertEquals(seqStore.stats(), batchStore.stats())
+        assertEquals(1, batchStore.persistWrites)
+        assertEquals(records.size, seqStore.persistWrites)
+        assertEquals(
+            File(seqDir, LocalCacheStore.INDEX_FILE).readText(),
+            File(batchDir, LocalCacheStore.INDEX_FILE).readText(),
+        )
+    }
+
+    @Test
+    fun batchUpsertL0CapEvictsOldestByLruAndKeepsLastWritten() {
+        val ts = 60_000L
+        val batchStore = LocalCacheStore(
+            rootDir = null,
+            policy = policy(total = 100_000, l0 = 700, l1 = 10_000, l2 = 10_000),
+            clock = { ts },
+        )
+        val seqStore = LocalCacheStore(
+            rootDir = null,
+            policy = policy(total = 100_000, l0 = 700, l1 = 10_000, l2 = 10_000),
+            clock = { ts },
+        )
+        val records = (1..40).map { i ->
+            record("c$i", title = "条目$i", folderId = "f", folderName = "夹", tags = listOf("t"), source = "s", author = "a")
+        }
+        batchStore.upsertCatalogRecords(records)
+        records.forEach { seqStore.upsertCatalogRecord(it) }
+
+        val kept = batchStore.catalogRecords()
+        assertEquals(seqStore.catalogRecords(), kept)
+        assertEquals(seqStore.stats(), batchStore.stats())
+        assertTrue(kept.size in 2 until records.size)
+        assertNotNull(batchStore.catalogRecord("c40"))
+        assertNull(batchStore.catalogRecord("c1"))
+        assertTrue(batchStore.stats().l0UsedBytes <= 700L || kept.size == 1)
+    }
+
+    @Test
+    fun batchUpsertPersistsIndexOnlyOnceAndReloadsAllRecords() {
+        val dir = File(tempDir, "batch-persist").apply { mkdirs() }
+        val store = LocalCacheStore(rootDir = dir, policy = policy(l0 = 1_000_000), clock = { 70_000L })
+        assertEquals(0, store.persistWrites)
+        store.upsertCatalogRecords(emptyList())
+        assertEquals(0, store.persistWrites)
+
+        val records = (1..120).map { i -> record("p$i", title = "落盘$i") }
+        store.upsertCatalogRecords(records)
+        assertEquals(1, store.persistWrites)
+        store.upsertCatalogRecord(record("p121"))
+        assertEquals(2, store.persistWrites)
+
+        val reloaded = LocalCacheStore(rootDir = dir, policy = policy(l0 = 1_000_000), clock = { 70_000L })
+        assertEquals(121, reloaded.stats().catalogEntries)
+        assertEquals("落盘120", reloaded.catalogRecord("p120")?.title)
+        assertEquals("p121", reloaded.catalogRecord("p121")?.itemId)
+    }
 }
