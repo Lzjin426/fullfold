@@ -18,12 +18,70 @@ use super::{
     DEFAULT_QUOTA_DO_BYTES, DEFAULT_QUOTA_R2_BYTES, DEFAULT_WORKER_SUBDOMAIN_PREFIX,
     READINESS_TIMEOUT_MS,
 };
-use crate::sync::remote::SyncRemote;
+use crate::sync::remote::{RemoteError, RemoteErrorKind, SyncRemote};
 use crate::sync::selfhost::{selfhost_setup_with_code, SelfHostConfig, SelfHostedRemote};
 
 const WORKER_SERVICE: &str = "fullfold-cloud-sync";
 const WORKER_PROTOCOL: &str = "fullfold-sync/1";
 const MAX_LIST_PAGES: u32 = 20;
+/// 连接校验对瞬态错误（`Network`/`Protocol`）的重试退避：最多 3 次尝试（含首次）。
+const CONNECT_RETRY_DELAYS_MS: [u64; 2] = [200, 400];
+
+/// 连接校验重试的终态失败：远端错误（按既有语义映射）或取消/暂停中断。
+enum ConnectRetryError {
+    Remote(RemoteError),
+    Interrupted(DeployError),
+}
+
+/// 取消错误（与 `boundary()` 保持一致的分类与文案）。
+fn cancelled_error() -> DeployError {
+    DeployError::new(DeployErrorKind::Cancelled, "部署已取消。")
+}
+
+/// 连接校验重试间的退避等待：按 25ms 分片，只响应取消，不消费暂停请求。
+///
+/// `/v1/setup` 已返回连接密钥、`setup_done` 尚未置位，此刻属于不可中断原子段：
+/// 暂停请求必须留到成功路径的 `take_pause_request` 清理，避免丢失密钥后死循环。
+fn wait_retry_cancel_only(control: &DeployControl, delay_ms: u64) -> Result<(), DeployError> {
+    let mut remaining = delay_ms;
+    while remaining > 0 {
+        if control.is_cancelled() {
+            return Err(cancelled_error());
+        }
+        let slice = remaining.min(25);
+        std::thread::sleep(Duration::from_millis(slice));
+        remaining -= slice;
+    }
+    if control.is_cancelled() {
+        return Err(cancelled_error());
+    }
+    Ok(())
+}
+
+/// 仅对 `Network` 与 `Protocol` 瞬态错误重试；其它错误首次即失败，不等待也不重试。
+fn test_connection_with_retry<T>(
+    mut attempt: impl FnMut() -> Result<T, RemoteError>,
+    mut wait: impl FnMut(u64) -> Result<(), DeployError>,
+) -> Result<T, ConnectRetryError> {
+    let mut retry_index = 0usize;
+    loop {
+        match attempt() {
+            Ok(value) => return Ok(value),
+            Err(error) => {
+                let transient = matches!(
+                    error.kind,
+                    RemoteErrorKind::Network | RemoteErrorKind::Protocol(_)
+                );
+                if !transient || retry_index >= CONNECT_RETRY_DELAYS_MS.len() {
+                    return Err(ConnectRetryError::Remote(error));
+                }
+                wait(CONNECT_RETRY_DELAYS_MS[retry_index])
+                    .map_err(ConnectRetryError::Interrupted)?;
+                retry_index += 1;
+            }
+        }
+    }
+}
 
 /// 公开入口实现：统一收口脱敏与最新检查点回传。
 pub(crate) fn execute(
@@ -121,10 +179,7 @@ impl DeployRun<'_> {
     /// 安全边界：取消优先；一次暂停请求被消费并留下确认标记。
     fn boundary(&mut self) -> Result<(), DeployError> {
         if self.control.is_cancelled() {
-            return Err(DeployError::new(
-                DeployErrorKind::Cancelled,
-                "部署已取消。",
-            ));
+            return Err(cancelled_error());
         }
         if self.control.take_pause_request() {
             self.control.mark_pause_ack();
@@ -752,9 +807,16 @@ impl DeployRun<'_> {
             connection_key: connection_key.clone(),
         })
         .map_err(|error| map_connect_error(&error))?;
-        remote
-            .test_connection()
-            .map_err(|error| map_connect_error(&error))?;
+        match test_connection_with_retry(
+            || remote.test_connection(),
+            |delay_ms| wait_retry_cancel_only(self.control, delay_ms),
+        ) {
+            Ok(()) => {}
+            Err(ConnectRetryError::Remote(error)) => {
+                return Err(map_connect_error(&error));
+            }
+            Err(ConnectRetryError::Interrupted(error)) => return Err(error),
+        }
         self.checkpoint.setup_done = true;
         self.touch();
         self.emit(DeployStep::Connect, "部署完成，服务已就绪");
@@ -821,5 +883,163 @@ impl DeployRun<'_> {
             }
             interval_ms = (interval_ms * 2).min(1600);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run_retry<T>(
+        attempt: impl FnMut() -> Result<T, RemoteError>,
+        wait: impl FnMut(u64) -> Result<(), DeployError>,
+    ) -> Result<T, ConnectRetryError> {
+        test_connection_with_retry(attempt, wait)
+    }
+
+    #[test]
+    fn test_connection_retries_protocol_twice_then_succeeds() {
+        let mut attempts = 0;
+        let mut delays = Vec::new();
+        let result = run_retry::<()>(
+            || {
+                attempts += 1;
+                if attempts <= 2 {
+                    Err(RemoteError::protocol(format!("transient-{attempts}")))
+                } else {
+                    Ok(())
+                }
+            },
+            |delay| {
+                delays.push(delay);
+                Ok(())
+            },
+        );
+        assert!(result.is_ok());
+        assert_eq!(attempts, 3);
+        assert_eq!(delays, vec![200, 400]);
+    }
+
+    #[test]
+    fn test_connection_auth_failure_is_not_retried() {
+        let mut attempts = 0;
+        let mut delays: Vec<u64> = Vec::new();
+        let result = run_retry::<()>(
+            || {
+                attempts += 1;
+                Err(RemoteError::new(RemoteErrorKind::Auth))
+            },
+            |delay| {
+                delays.push(delay);
+                Ok(())
+            },
+        );
+        match result {
+            Err(ConnectRetryError::Remote(error)) => {
+                assert_eq!(error.kind, RemoteErrorKind::Auth);
+            }
+            _ => panic!("认证错误必须首次即失败"),
+        }
+        assert_eq!(attempts, 1);
+        assert!(delays.is_empty());
+    }
+
+    #[test]
+    fn test_connection_three_protocol_failures_return_last_error() {
+        let mut attempts = 0;
+        let mut delays = Vec::new();
+        let result = run_retry::<()>(
+            || {
+                attempts += 1;
+                Err(RemoteError::protocol(format!("protocol-{attempts}")))
+            },
+            |delay| {
+                delays.push(delay);
+                Ok(())
+            },
+        );
+        match result {
+            Err(ConnectRetryError::Remote(error)) => {
+                assert_eq!(
+                    error.kind,
+                    RemoteErrorKind::Protocol("protocol-3".to_string())
+                );
+            }
+            _ => panic!("连续 3 次瞬态失败应返回最后一次错误"),
+        }
+        assert_eq!(attempts, 3);
+        assert_eq!(delays, vec![200, 400]);
+    }
+
+    #[test]
+    fn test_connection_cancel_stops_retrying() {
+        let mut attempts = 0;
+        let result = run_retry::<()>(
+            || {
+                attempts += 1;
+                Err(RemoteError::new(RemoteErrorKind::Network))
+            },
+            |_| {
+                Err(DeployError::new(
+                    DeployErrorKind::Cancelled,
+                    "部署已取消。",
+                ))
+            },
+        );
+        match result {
+            Err(ConnectRetryError::Interrupted(error)) => {
+                assert_eq!(error.kind, DeployErrorKind::Cancelled);
+            }
+            _ => panic!("取消必须原样中断，不得继续重试"),
+        }
+        assert_eq!(attempts, 1, "取消后不得再发起下一次尝试");
+    }
+
+    #[test]
+    fn wait_retry_preserves_pause_request() {
+        let control = DeployControl::new();
+        control.request_pause();
+        assert!(wait_retry_cancel_only(&control, 10).is_ok());
+        assert!(control.is_paused(), "重试退避不得消费暂停请求");
+        assert!(control.take_pause_request(), "暂停请求应留给成功路径清理");
+        assert!(!control.is_paused());
+    }
+
+    #[test]
+    fn wait_retry_cancel_returns_immediately_with_boundary_semantics() {
+        let control = DeployControl::new();
+        control.request_cancel();
+        let started = Instant::now();
+        let error = wait_retry_cancel_only(&control, 5000).expect_err("取消后应立即失败");
+        assert_eq!(error.kind, DeployErrorKind::Cancelled);
+        assert_eq!(error.detail, "部署已取消。");
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "取消后不得睡满退避时长"
+        );
+    }
+
+    #[test]
+    fn transient_retry_succeeds_with_pause_pending_then_success_clears_it() {
+        let control = DeployControl::new();
+        control.request_pause();
+        let mut attempts = 0;
+        let result = test_connection_with_retry::<()>(
+            || {
+                attempts += 1;
+                if attempts == 1 {
+                    Err(RemoteError::new(RemoteErrorKind::Network))
+                } else {
+                    Ok(())
+                }
+            },
+            |delay_ms| wait_retry_cancel_only(&control, delay_ms),
+        );
+        assert!(result.is_ok());
+        assert_eq!(attempts, 2);
+        assert!(control.is_paused(), "退避期间暂停请求不被消费");
+        // 成功路径（step_connect 完成后）清理暂停请求。
+        let _ = control.take_pause_request();
+        assert!(!control.is_paused());
     }
 }

@@ -233,7 +233,13 @@ pub(crate) fn is_r2_auth_failure(envelope: &CfEnvelope) -> bool {
 }
 
 /// 错误文本是否提示迁移/类已应用——用于 Worker 重传时去掉 migrations 重试一次。
+///
+/// 真实 Cloudflare 在 Worker/D1 已存在时携带 migrations 重传会返回 HTTP 412 /
+/// 错误码 10079（文案不含既有匹配词），同样视为「迁移已应用」。
 pub(crate) fn looks_migration_already_applied(envelope: &CfEnvelope) -> bool {
+    if envelope.error_codes.contains(&10079) {
+        return true;
+    }
     envelope.error_texts.iter().any(|text| {
         let lower = text.to_ascii_lowercase();
         lower.contains("already been applied")

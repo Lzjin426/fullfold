@@ -56,6 +56,9 @@ struct StubConfig {
     storage: String,
     setup_initialized: bool,
     upload_workers_dev: bool,
+    /// true 时首次携带 migrations 的 Worker 上传返回真实 CF 的 HTTP 412 / 10079，
+    /// 用于回归「已存在的远端拒绝 migrations 时去迁移重试一次」。
+    script_migrations_already_applied_once: bool,
 }
 
 impl Default for StubConfig {
@@ -76,6 +79,7 @@ impl Default for StubConfig {
             storage: "do".to_string(),
             setup_initialized: false,
             upload_workers_dev: false,
+            script_migrations_already_applied_once: false,
         }
     }
 }
@@ -395,6 +399,7 @@ fn reason_phrase(status: u16) -> &'static str {
         404 => "Not Found",
         405 => "Method Not Allowed",
         409 => "Conflict",
+        412 => "Precondition Failed",
         413 => "Payload Too Large",
         422 => "Unprocessable Entity",
         429 => "Too Many Requests",
@@ -649,6 +654,19 @@ fn build_response(
                     }
                 },
                 ("PUT", ["workers", "scripts", _name]) => {
+                    let has_migrations = body
+                        .windows(b"\"migrations\":".len())
+                        .any(|window| window == b"\"migrations\":");
+                    if state.config.script_migrations_already_applied_once && has_migrations {
+                        state.config.script_migrations_already_applied_once = false;
+                        // 真实 CF 文案不含 already/exists/duplicate/applied 等匹配词，
+                        // 只能凭错误码 10079 判定为「迁移已应用」。
+                        return cf_err(
+                            412,
+                            10079,
+                            "Migrations cannot be applied to an existing script",
+                        );
+                    }
                     state.worker_uploaded = true;
                     cf_ok(json!({
                         "id": _name,
@@ -2419,4 +2437,47 @@ fn sync_deploy_r2_auth_errors_fail_without_fallback_or_setup() {
     assert_eq!(outcome.storage, "do");
     assert!(outcome.checkpoint.r2_fallback);
     assert_eq!(stub.setup_count(), 1);
+}
+
+#[test]
+fn sync_deploy_retries_without_migrations_on_412_10079() {
+    let mut stub_config = StubConfig::default();
+    stub_config.script_migrations_already_applied_once = true;
+    let stub = Stub::start(stub_config);
+    let config = deploy_config(&stub, false);
+    let options = deploy_options(None);
+    let (result, progress) = deploy_with_progress(&config, &options, &DeployControl::new());
+    let outcome = result.expect("真实 CF 的 412/10079 应触发去 migrations 重试一次并成功");
+    assert!(outcome.checkpoint.setup_done);
+    assert!(outcome.checkpoint.worker_uploaded);
+    assert!(outcome.checkpoint.worker_subdomain_enabled);
+    assert_eq!(outcome.storage, "do");
+    assert_eq!(stub.setup_count(), 1);
+
+    let cf = stub.cf_requests();
+    let puts = find_script_put(&cf);
+    assert_eq!(puts.len(), 2, "首次带迁移被 412/10079 拒绝后应去迁移重试一次");
+    let (first_meta, _) = script_metadata(puts[0]);
+    let (second_meta, second_parts) = script_metadata(puts[1]);
+    assert_eq!(
+        first_meta.get("migrations"),
+        Some(&json!({
+            "new_tag": "v1",
+            "new_sqlite_classes": ["LibraryDO", "AccountDO", "BlobsDO"]
+        })),
+        "首次上传应携带单步对象 migrations"
+    );
+    assert!(
+        second_meta.get("migrations").is_none(),
+        "412/10079 后的重试上传不得携带 migrations"
+    );
+    assert_eq!(second_parts.len(), 10, "metadata + 9 个 JS 模块（不含 protocol.json）");
+    assert!(
+        progress
+            .iter()
+            .all(|event| !event.detail.contains("existing script")),
+        "远端错误文案不得进入进度事件"
+    );
+    assert_no_secrets(&serde_json::to_string(&outcome.checkpoint).unwrap(), &[]);
+    assert_no_secrets(&format!("{:?}", outcome), &[]);
 }
