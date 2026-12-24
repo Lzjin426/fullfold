@@ -43,6 +43,7 @@ import com.lzjin.fullfold.data.CloudSyncState
 import com.lzjin.fullfold.data.FilterSelection
 import com.lzjin.fullfold.data.LibraryMeta
 import com.lzjin.fullfold.data.StatusView
+import com.lzjin.fullfold.data.remote.RemoteRepoState
 import com.lzjin.fullfold.ui.components.ClipCard
 import com.lzjin.fullfold.ui.components.EmptyState
 import com.lzjin.fullfold.ui.components.IconActionButton
@@ -67,6 +68,7 @@ private data class ClipEmptyCopy(
 fun ClipsScreen(
     wideLayout: Boolean,
     syncState: CloudSyncState,
+    remoteState: RemoteRepoState,
     state: PagedListState<ClipSummary>,
     meta: LibraryMeta?,
     filter: ClipFilter,
@@ -82,6 +84,7 @@ fun ClipsScreen(
     if (!wideLayout) {
         ClipListPane(
             syncState = syncState,
+            remoteState = remoteState,
             state = state,
             meta = meta,
             filter = filter,
@@ -100,6 +103,7 @@ fun ClipsScreen(
     Row(modifier = Modifier.fillMaxSize()) {
         ClipListPane(
             syncState = syncState,
+            remoteState = remoteState,
             state = state,
             meta = meta,
             filter = filter,
@@ -142,6 +146,7 @@ fun ClipsScreen(
 @Composable
 private fun ClipListPane(
     syncState: CloudSyncState,
+    remoteState: RemoteRepoState,
     state: PagedListState<ClipSummary>,
     meta: LibraryMeta?,
     filter: ClipFilter,
@@ -163,6 +168,7 @@ private fun ClipListPane(
             selection = filter.selection,
             onSelect = onSelectFilter,
             onDismiss = { filterPanelOpen = false },
+            remoteState = remoteState,
         )
         return
     }

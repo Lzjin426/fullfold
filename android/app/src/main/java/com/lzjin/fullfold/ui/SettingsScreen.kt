@@ -113,13 +113,24 @@ fun SettingsScreen(
         val compactTwoColumn = twoColumn && maxWidth > maxHeight
         val columnSpacing = if (compactTwoColumn) 10.dp else 14.dp
         val connected = syncState.isConnected
+        val presentation = settingsPresentationOf(remoteState)
 
         Column(modifier = Modifier.fillMaxSize()) {
             TopBar(
                 title = stringResource(R.string.settings_title),
                 subtitle = stringResource(R.string.settings_subtitle),
                 horizontalPadding = horizontalPadding,
-                actions = { ReadOnlyBadge() },
+                actions = {
+                    ReadOnlyBadge(
+                        text = stringResource(
+                            if (presentation.isRemote) {
+                                R.string.read_only_badge_remote
+                            } else {
+                                R.string.read_only_badge
+                            },
+                        ),
+                    )
+                },
             )
 
             Column(
@@ -148,22 +159,26 @@ fun SettingsScreen(
                                 verticalArrangement = Arrangement.spacedBy(columnSpacing),
                             ) {
                                 AppearanceCard(darkTheme = darkTheme, compact = compactTwoColumn)
-                                SyncSection(
-                                    syncState = syncState,
-                                    compact = compactTwoColumn,
-                                    onConnectCloud = onConnectCloud,
-                                    onSyncNow = onSyncNow,
-                                    onRecheck = onRecheck,
-                                    onUpdateCredentials = onUpdateCredentials,
-                                    onSetDemoStatus = onSetDemoStatus,
-                                )
+                                if (presentation.showCloudSync) {
+                                    SyncSection(
+                                        syncState = syncState,
+                                        compact = compactTwoColumn,
+                                        onConnectCloud = onConnectCloud,
+                                        onSyncNow = onSyncNow,
+                                        onRecheck = onRecheck,
+                                        onUpdateCredentials = onUpdateCredentials,
+                                        onSetDemoStatus = onSetDemoStatus,
+                                    )
+                                }
                                 // 演示卡放左列，右列首位缓存卡与「清理演示缓存」按钮的首屏位置保持不变。
-                                DemoEmptyCard(
-                                    preview = demoEmptyPreview,
-                                    compact = compactTwoColumn,
-                                    onSelect = onSetDemoEmptyPreview,
-                                    onOpenFfiReadOnly = onOpenFfiReadOnly,
-                                )
+                                if (presentation.showDemoCard) {
+                                    DemoEmptyCard(
+                                        preview = demoEmptyPreview,
+                                        compact = compactTwoColumn,
+                                        onSelect = onSetDemoEmptyPreview,
+                                        onOpenFfiReadOnly = onOpenFfiReadOnly,
+                                    )
+                                }
                                 // 远程只读连接卡（M3）：独立于演示 CloudSync，放左列避免挤占右列首屏缓存卡。
                                 RemoteLibraryCard(
                                     state = remoteState,
@@ -185,20 +200,27 @@ fun SettingsScreen(
                                     cacheCleared = cacheCleared,
                                     onClearCache = onClearCache,
                                     compact = compactTwoColumn,
+                                    useRemoteCopy = presentation.useRemoteCopy,
                                 )
-                                CurrentStorageCard(
-                                    syncState = syncState,
-                                    compact = compactTwoColumn,
-                                    onConnect = onConnectCloud,
-                                    onChangeStorage = onChangeStorage,
-                                    onDisconnect = onDisconnect,
-                                )
-                                if (connected) {
+                                if (presentation.showCloudSync) {
+                                    CurrentStorageCard(
+                                        syncState = syncState,
+                                        compact = compactTwoColumn,
+                                        onConnect = onConnectCloud,
+                                        onChangeStorage = onChangeStorage,
+                                        onDisconnect = onDisconnect,
+                                    )
+                                }
+                                if (connected && presentation.showCloudSync) {
                                     SyncScopeCard(compact = compactTwoColumn)
                                     RecentSyncCard(compact = compactTwoColumn)
                                 }
-                                AboutCard(compact = compactTwoColumn)
-                                ReadOnlyCard(meta = meta, compact = compactTwoColumn)
+                                AboutCard(compact = compactTwoColumn, useRemoteCopy = presentation.useRemoteCopy)
+                                ReadOnlyCard(
+                                    meta = meta,
+                                    compact = compactTwoColumn,
+                                    useRemoteCopy = presentation.useRemoteCopy,
+                                )
                             }
                         }
                     } else {
@@ -209,23 +231,25 @@ fun SettingsScreen(
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
                             AppearanceCard(darkTheme = darkTheme)
-                            SyncSection(
-                                syncState = syncState,
-                                compact = false,
-                                onConnectCloud = onConnectCloud,
-                                onSyncNow = onSyncNow,
-                                onRecheck = onRecheck,
-                                onUpdateCredentials = onUpdateCredentials,
-                                onSetDemoStatus = onSetDemoStatus,
-                            )
-                            CurrentStorageCard(
-                                syncState = syncState,
-                                compact = false,
-                                onConnect = onConnectCloud,
-                                onChangeStorage = onChangeStorage,
-                                onDisconnect = onDisconnect,
-                            )
-                            if (connected) {
+                            if (presentation.showCloudSync) {
+                                SyncSection(
+                                    syncState = syncState,
+                                    compact = false,
+                                    onConnectCloud = onConnectCloud,
+                                    onSyncNow = onSyncNow,
+                                    onRecheck = onRecheck,
+                                    onUpdateCredentials = onUpdateCredentials,
+                                    onSetDemoStatus = onSetDemoStatus,
+                                )
+                                CurrentStorageCard(
+                                    syncState = syncState,
+                                    compact = false,
+                                    onConnect = onConnectCloud,
+                                    onChangeStorage = onChangeStorage,
+                                    onDisconnect = onDisconnect,
+                                )
+                            }
+                            if (connected && presentation.showCloudSync) {
                                 SyncScopeCard(compact = false)
                                 RecentSyncCard(compact = false)
                             }
@@ -234,13 +258,16 @@ fun SettingsScreen(
                                 cacheStats = cacheStats,
                                 cacheCleared = cacheCleared,
                                 onClearCache = onClearCache,
+                                useRemoteCopy = presentation.useRemoteCopy,
                             )
-                            DemoEmptyCard(
-                                preview = demoEmptyPreview,
-                                compact = false,
-                                onSelect = onSetDemoEmptyPreview,
-                                onOpenFfiReadOnly = onOpenFfiReadOnly,
-                            )
+                            if (presentation.showDemoCard) {
+                                DemoEmptyCard(
+                                    preview = demoEmptyPreview,
+                                    compact = false,
+                                    onSelect = onSetDemoEmptyPreview,
+                                    onOpenFfiReadOnly = onOpenFfiReadOnly,
+                                )
+                            }
                             RemoteLibraryCard(
                                 state = remoteState,
                                 compact = false,
@@ -249,8 +276,8 @@ fun SettingsScreen(
                                 onRefresh = onRemoteRefresh,
                                 onCancel = onRemoteCancel,
                             )
-                            AboutCard()
-                            ReadOnlyCard(meta = meta)
+                            AboutCard(useRemoteCopy = presentation.useRemoteCopy)
+                            ReadOnlyCard(meta = meta, useRemoteCopy = presentation.useRemoteCopy)
                         }
                     }
                 }
@@ -575,6 +602,7 @@ private fun CacheCard(
     cacheCleared: Boolean,
     onClearCache: () -> Unit,
     compact: Boolean = false,
+    useRemoteCopy: Boolean = false,
 ) {
     val colors = FullfoldTheme.colors
     val radii = FullfoldTheme.radii
@@ -682,19 +710,25 @@ private fun CacheCard(
             style = FullfoldTheme.type.caption,
             color = colors.textSecondary,
         )
-        Spacer(Modifier.height(if (compact) 6.dp else 8.dp))
-        Text(
-            text = stringResource(
-                R.string.settings_cache_demo_assets,
-                formatBytes(meta?.totalDemoContentBytes ?: 0L),
-            ),
-            style = FullfoldTheme.type.caption,
-            color = colors.textSecondary,
-        )
+        if (!useRemoteCopy) {
+            Spacer(Modifier.height(if (compact) 6.dp else 8.dp))
+            Text(
+                text = stringResource(
+                    R.string.settings_cache_demo_assets,
+                    formatBytes(meta?.totalDemoContentBytes ?: 0L),
+                ),
+                style = FullfoldTheme.type.caption,
+                color = colors.textSecondary,
+            )
+        }
         Spacer(Modifier.height(if (compact) 8.dp else 12.dp))
         FfButton(
             text = stringResource(
-                if (cleared) R.string.settings_cache_cleared_button else R.string.settings_cache_clear,
+                when {
+                    cleared -> R.string.settings_cache_cleared_button
+                    useRemoteCopy -> R.string.settings_cache_clear_remote
+                    else -> R.string.settings_cache_clear
+                },
             ),
             onClick = onClearCache,
             modifier = Modifier.fillMaxWidth(),
@@ -751,7 +785,7 @@ private fun CacheLayerStat(
 }
 
 @Composable
-private fun AboutCard(compact: Boolean = false) {
+private fun AboutCard(compact: Boolean = false, useRemoteCopy: Boolean = false) {
     val colors = FullfoldTheme.colors
     val radii = FullfoldTheme.radii
     var updateNoticeVisible by rememberSaveable { mutableStateOf(false) }
@@ -793,7 +827,9 @@ private fun AboutCard(compact: Boolean = false) {
         }
         Spacer(Modifier.height(12.dp))
         Text(
-            text = stringResource(R.string.settings_about_body),
+            text = stringResource(
+                if (useRemoteCopy) R.string.settings_about_body_remote else R.string.settings_about_body,
+            ),
             style = FullfoldTheme.type.bodyCompact,
             color = colors.textSecondary,
         )
@@ -835,7 +871,13 @@ private fun AboutCard(compact: Boolean = false) {
                         .size(13.dp),
                 )
                 Text(
-                    text = stringResource(R.string.settings_about_update_notice),
+                    text = stringResource(
+                        if (useRemoteCopy) {
+                            R.string.settings_about_update_notice_remote
+                        } else {
+                            R.string.settings_about_update_notice
+                        },
+                    ),
                     style = FullfoldTheme.type.caption,
                     color = colors.accentStrong,
                 )
@@ -873,17 +915,21 @@ private fun AboutCard(compact: Boolean = false) {
 }
 
 @Composable
-private fun ReadOnlyCard(meta: LibraryMeta?, compact: Boolean = false) {
+private fun ReadOnlyCard(meta: LibraryMeta?, compact: Boolean = false, useRemoteCopy: Boolean = false) {
     val colors = FullfoldTheme.colors
     val radii = FullfoldTheme.radii
     val identity = meta?.identity
     SettingsCard(
         icon = Lucide.Shield,
-        title = stringResource(R.string.settings_readonly_title),
+        title = stringResource(
+            if (useRemoteCopy) R.string.settings_readonly_title_remote else R.string.settings_readonly_title,
+        ),
         compact = compact,
     ) {
         Text(
-            text = stringResource(R.string.settings_readonly_body),
+            text = stringResource(
+                if (useRemoteCopy) R.string.settings_readonly_body_remote else R.string.settings_readonly_body,
+            ),
             style = FullfoldTheme.type.bodyCompact,
             color = colors.textSecondary,
         )
@@ -933,9 +979,15 @@ private fun ReadOnlyCard(meta: LibraryMeta?, compact: Boolean = false) {
         )
         Spacer(Modifier.height(12.dp))
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            ReadOnlyFeature(text = stringResource(R.string.settings_readonly_tag_1))
-            ReadOnlyFeature(text = stringResource(R.string.settings_readonly_tag_2))
-            ReadOnlyFeature(text = stringResource(R.string.settings_readonly_tag_3))
+            if (useRemoteCopy) {
+                ReadOnlyFeature(text = stringResource(R.string.settings_readonly_tag_remote_1))
+                ReadOnlyFeature(text = stringResource(R.string.settings_readonly_tag_remote_2))
+                ReadOnlyFeature(text = stringResource(R.string.settings_readonly_tag_remote_3))
+            } else {
+                ReadOnlyFeature(text = stringResource(R.string.settings_readonly_tag_1))
+                ReadOnlyFeature(text = stringResource(R.string.settings_readonly_tag_2))
+                ReadOnlyFeature(text = stringResource(R.string.settings_readonly_tag_3))
+            }
         }
     }
 }

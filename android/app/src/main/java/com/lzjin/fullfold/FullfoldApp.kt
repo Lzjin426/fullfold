@@ -312,6 +312,7 @@ private fun TabContent(
             AppTab.CLIPS -> ClipsScreen(
                 wideLayout = wideLayout,
                 syncState = syncState,
+                remoteState = remoteState,
                 state = clipsState,
                 meta = meta,
                 filter = clipsFilter,
@@ -333,6 +334,7 @@ private fun TabContent(
             AppTab.GALLERY -> GalleryScreen(
                 wideLayout = wideLayout,
                 syncState = syncState,
+                remoteState = remoteState,
                 state = galleryState,
                 meta = meta,
                 filter = galleryFilter,

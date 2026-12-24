@@ -12,6 +12,7 @@
     <string name="close">关闭</string>
     <string name="read_only">只读</string>
     <string name="read_only_badge">只读演示</string>
+    <string name="read_only_badge_remote">远程只读</string>
     <string name="date_format">%1$d年%2$d月%3$d日</string>
     <string name="count_items">%1$d 项</string>
     <string name="count_articles">%1$d 篇</string>
@@ -44,6 +45,7 @@
     <string name="sidebar_identity_version">数据版本</string>
     <string name="sidebar_identity_commit">提交</string>
     <string name="sidebar_demo_note">只读演示数据 · 不联网</string>
+    <string name="sidebar_demo_note_remote">远程只读目录 · 按需加载正文与预览</string>
     <string name="sidebar_sync_title">同步</string>
     <string name="sidebar_sync_unlinked">未连接 · 只读</string>
     <string name="sidebar_sync_remote_connected">远程只读 · 已连接</string>
@@ -101,6 +103,7 @@
     <string name="reader_title">阅读器</string>
     <string name="reader_back">返回</string>
     <string name="reader_byline">作者 %1$s · %2$s · %3$s</string>
+    <string name="reader_source_date">%1$s · %2$s</string>
     <string name="reader_annotations_title">只读批注</string>
     <string name="reader_annotations_caption">批注随剪藏保存，仅供阅读，不可编辑。</string>
     <string name="reader_annotation_number">批注 %1$d</string>
@@ -186,6 +189,7 @@
     <string name="settings_cache_limit_value">2 GB</string>
     <string name="settings_cache_demo_assets">随包演示资源 %1$s（WebP）· 按需解码到内存缓存；清理只释放内存，不删除随包内容。</string>
     <string name="settings_cache_clear">清理演示缓存</string>
+    <string name="settings_cache_clear_remote">清理缓存</string>
     <string name="settings_cache_clear_note">清理后 L1 元数据与 L2 媒体缓存归零，L0 目录索引保留；再次浏览时按需重新加载。</string>
     <string name="settings_cache_cleared">已清理 L1 元数据与 L2 媒体缓存</string>
     <string name="settings_cache_layer_l0">L0 目录</string>
@@ -197,13 +201,17 @@
     <string name="settings_about_title">关于</string>
     <string name="settings_about_version">版本 %1$s (%2$d) · Android 预览版</string>
     <string name="settings_about_body">本地优先的网页剪藏与素材图库，当前为 Android 只读演示版。</string>
+    <string name="settings_about_body_remote">本地优先的网页剪藏与素材图库，当前为 Android 远程只读版。</string>
     <string name="settings_about_update">检查更新</string>
     <string name="settings_about_update_unavailable">暂未开放</string>
     <string name="settings_about_update_notice">当前为离线演示版，检查更新暂未开放。</string>
+    <string name="settings_about_update_notice_remote">检查更新暂未开放。</string>
     <string name="settings_about_website">官网</string>
     <string name="settings_about_copyright">© 2026 Fullfold</string>
     <string name="settings_readonly_title">只读演示说明</string>
+    <string name="settings_readonly_title_remote">只读说明</string>
     <string name="settings_readonly_body">首版仅提供浏览、查看与阅读，不包含编辑、删除、导入、采集、播放、翻译或云同步。</string>
+    <string name="settings_readonly_body_remote">当前为远程只读目录：仅提供浏览与查看，不提供编辑、删除或上传入口，可随时断开。</string>
     <string name="settings_identity_library">资料库</string>
     <string name="settings_identity_id">库 ID</string>
     <string name="settings_identity_kind">类型</string>
@@ -215,6 +223,9 @@
     <string name="settings_readonly_tag_1">不联网</string>
     <string name="settings_readonly_tag_2">不申请任何权限</string>
     <string name="settings_readonly_tag_3">100% 合成演示数据</string>
+    <string name="settings_readonly_tag_remote_1">只读目录 · 不提供编辑与删除</string>
+    <string name="settings_readonly_tag_remote_2">正文与预览按需拉取并缓存在本机</string>
+    <string name="settings_readonly_tag_remote_3">配对凭据仅保存在本机</string>
 
     <!-- 云同步：连接流程、演示状态与设置（本地模拟，不联网） -->
     <string name="sync_connect_cta">连接云存储</string>

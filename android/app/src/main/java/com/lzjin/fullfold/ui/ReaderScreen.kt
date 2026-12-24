@@ -298,17 +298,29 @@ private fun ArticleBody(
             color = colors.textPrimary,
         )
         Spacer(Modifier.height(8.dp))
-        Text(
-            text = stringResource(
+        val publishedDate = formatDate(article.publishedAt)
+        val byline = when {
+            article.author.isNotBlank() -> stringResource(
                 R.string.reader_byline,
                 article.author,
                 article.source,
-                formatDate(article.publishedAt),
-            ),
-            style = FullfoldTheme.type.smallBody,
-            color = colors.textSecondary,
-        )
-        Spacer(Modifier.height(12.dp))
+                publishedDate,
+            )
+            article.source.isNotBlank() -> stringResource(
+                R.string.reader_source_date,
+                article.source,
+                publishedDate,
+            )
+            else -> publishedDate
+        }
+        if (byline.isNotBlank()) {
+            Text(
+                text = byline,
+                style = FullfoldTheme.type.smallBody,
+                color = colors.textSecondary,
+            )
+            Spacer(Modifier.height(12.dp))
+        }
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -335,29 +347,35 @@ private fun ArticleBody(
                     maxLines = 1,
                 )
             }
-            Text(
-                text = stringResource(R.string.reading_minutes, article.readingMinutes),
-                style = FullfoldTheme.type.micro,
-                color = colors.textTertiary,
-                maxLines = 1,
-            )
+            if (shouldShowReadingMinutes(article.readingMinutes)) {
+                Text(
+                    text = stringResource(R.string.reading_minutes, article.readingMinutes),
+                    style = FullfoldTheme.type.micro,
+                    color = colors.textTertiary,
+                    maxLines = 1,
+                )
+            }
             CacheStateChip(state = article.cacheState, showCached = true)
         }
-        Spacer(Modifier.height(16.dp))
-
-        AssetImage(
-            assetPath = article.coverAsset,
-            contentDescription = stringResource(R.string.cd_clip_cover, article.title),
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(16f / 10f),
-            contentScale = ContentScale.Crop,
-            cornerRadius = radii.card,
-            maxDecodePx = 1080,
-        )
-        Spacer(Modifier.height(20.dp))
-        FfHorizontalDivider()
-        Spacer(Modifier.height(22.dp))
+        if (shouldShowArticleCover(article.coverAsset)) {
+            Spacer(Modifier.height(16.dp))
+            AssetImage(
+                assetPath = article.coverAsset,
+                contentDescription = stringResource(R.string.cd_clip_cover, article.title),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 10f),
+                contentScale = ContentScale.Crop,
+                cornerRadius = radii.card,
+                maxDecodePx = 1080,
+            )
+            Spacer(Modifier.height(20.dp))
+            FfHorizontalDivider()
+            Spacer(Modifier.height(22.dp))
+        } else {
+            // 无真实封面（远端 catalog 文章无 preview）：不渲染空白占位框，直接接正文。
+            Spacer(Modifier.height(22.dp))
+        }
 
         article.blocks.forEachIndexed { index, block ->
             when (block) {

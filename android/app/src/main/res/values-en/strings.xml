@@ -43,4 +43,15 @@
     <string name="settings_remote_retry">重试</string>
     <string name="settings_remote_disconnect">断开连接</string>
     <string name="settings_identity_kind_remote">REMOTE 远程只读库</string>
+    <string name="read_only_badge_remote">远程只读</string>
+    <string name="sidebar_demo_note_remote">远程只读目录 · 按需加载正文与预览</string>
+    <string name="reader_source_date">%1$s · %2$s</string>
+    <string name="settings_cache_clear_remote">清理缓存</string>
+    <string name="settings_about_body_remote">本地优先的网页剪藏与素材图库，当前为 Android 远程只读版。</string>
+    <string name="settings_about_update_notice_remote">检查更新暂未开放。</string>
+    <string name="settings_readonly_title_remote">只读说明</string>
+    <string name="settings_readonly_body_remote">当前为远程只读目录：仅提供浏览与查看，不提供编辑、删除或上传入口，可随时断开。</string>
+    <string name="settings_readonly_tag_remote_1">只读目录 · 不提供编辑与删除</string>
+    <string name="settings_readonly_tag_remote_2">正文与预览按需拉取并缓存在本机</string>
+    <string name="settings_readonly_tag_remote_3">配对凭据仅保存在本机</string>
 </resources>
