@@ -511,6 +511,17 @@ impl SyncRemote for S3Remote {
         self.put_probe_and_cleanup(&probe_rel)
     }
 
+    fn test_connection_readonly(&self) -> Result<(), RemoteError> {
+        // 只读探测：列桶（max-keys=0）与读取 head.json；绝不 PUT/DELETE 或建桶。
+        let list = self.send("GET", None, "list-type=2&max-keys=0", b"", &[])?;
+        if !is_success(list.status) {
+            return Err(http_error(&list, Phase::Read));
+        }
+        // 404 视为空库成功；401/403 按读取阶段分类为 Auth/Permission 错误。
+        let _ = self.get_head()?;
+        Ok(())
+    }
+
     fn get_head(&self) -> Result<Option<HeadRef>, RemoteError> {
         let response = self.send("GET", Some(HEAD_FILE_NAME), "", &[], &[])?;
         if response.status == 404 {

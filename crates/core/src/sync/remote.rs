@@ -246,7 +246,18 @@ pub trait SyncRemote: Send + Sync {
     }
 
     /// 校验配置、凭证与读写权限；失败时返回能区分密钥/桶名/权限/网络的人话错误。
+    ///
+    /// 桌面完整权限流程使用本方法（可能写入并清理探针对象）；只读场景请用
+    /// [`Self::test_connection_readonly`]。
     fn test_connection(&self) -> Result<(), RemoteError>;
+
+    /// 只读连接探测：只发读取类请求（列出约束范围、读取 `head.json` 或健康检查），
+    /// 绝不写入、删除、建目录或建桶；供手机端与桌面只读模式使用。
+    ///
+    /// 默认实现不发起任何请求并返回协议错误，避免未覆写的后端意外触达写路径。
+    fn test_connection_readonly(&self) -> Result<(), RemoteError> {
+        Err(RemoteError::protocol("该同步后端未实现只读连接探测"))
+    }
 
     /// 读取当前头部；远端尚无 `head.json` 返回 `Ok(None)`。
     fn get_head(&self) -> Result<Option<HeadRef>, RemoteError>;

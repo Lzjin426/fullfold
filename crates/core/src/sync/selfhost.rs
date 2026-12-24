@@ -568,6 +568,11 @@ impl SyncRemote for SelfHostedRemote {
         Err(classify_response(&response))
     }
 
+    fn test_connection_readonly(&self) -> Result<(), RemoteError> {
+        // GET /v1/health + GET /v1/head 本身即只读，不含任何写请求。
+        self.test_connection()
+    }
+
     fn get_head(&self) -> Result<Option<HeadRef>, RemoteError> {
         let url = format!("{}/v1/head", self.config.url);
         let response = self.send_authed("GET", &url, &[], None)?;

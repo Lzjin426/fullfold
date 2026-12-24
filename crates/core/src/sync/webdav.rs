@@ -763,6 +763,29 @@ impl SyncRemote for WebDavRemote {
         Ok(())
     }
 
+    fn test_connection_readonly(&self) -> Result<(), RemoteError> {
+        // 只读探测：PROPFIND(Depth: 0) 探测目录 + GET head.json；绝不 MKCOL/PUT/DELETE。
+        let dir = self.send(
+            "PROPFIND",
+            &self.dir_url,
+            PROPFIND_BODY,
+            &[
+                ("Depth", "0"),
+                ("Content-Type", "application/xml; charset=utf-8"),
+            ],
+        )?;
+        match dir.status {
+            207 => {}
+            // 目录尚未建立：只读探测不创建目录，继续核对 head.json。
+            404 | 410 => {}
+            status if is_success(status) => {}
+            _ => return Err(classified_error(&dir, Phase::Read)),
+        }
+        // head.json 404/410 视为空库成功；401/403 返回 Auth 错误；合法头部需可解析。
+        let _ = self.fetch_head()?;
+        Ok(())
+    }
+
     fn get_head(&self) -> Result<Option<HeadRef>, RemoteError> {
         self.fetch_head()
     }
