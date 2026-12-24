@@ -20,10 +20,14 @@ use std::time::{Duration, Instant};
 
 use url::{Host, Position, Url};
 
+use crate::sync::catalog::{canonical_manifest_json, parse_catalog_manifest, CATALOG_MANIFEST_PATH};
 use crate::sync::protocol::{
-    verify_object_for_key, Head, ObjectKey, CHUNK_SIZE_BYTES, CHUNK_THRESHOLD_BYTES, HEAD_FILE_NAME,
+    sha256_hex, verify_object_for_key, Head, ObjectKey, CHUNK_SIZE_BYTES, CHUNK_THRESHOLD_BYTES,
+    HEAD_FILE_NAME,
 };
-use crate::sync::remote::{HeadRef, RemoteError, RemoteErrorKind, SyncRemote};
+use crate::sync::remote::{
+    CatalogManifestRemote, CatalogPutOutcome, HeadRef, RemoteError, RemoteErrorKind, SyncRemote,
+};
 
 /// 远端响应体读取上限（64 MiB），同时作为 JSON 对象的协议大小上限。
 const MAX_RESPONSE_BYTES: u64 = 64 * 1024 * 1024;
@@ -923,6 +927,62 @@ impl SyncRemote for WebDavRemote {
             return Ok(());
         }
         Err(classified_error(&response, Phase::Write))
+    }
+
+    fn get_catalog_manifest(&self) -> Result<Option<CatalogManifestRemote>, RemoteError> {
+        let url = format!("{}/{}", self.dir_url, encode_path(CATALOG_MANIFEST_PATH));
+        let response = self.send("GET", &url, &[], &[])?;
+        match response.status {
+            404 | 410 => Ok(None),
+            status if is_success(status) => {
+                let etag = sha256_hex(&response.body);
+                Ok(Some(CatalogManifestRemote {
+                    manifest_bytes: response.body,
+                    etag,
+                }))
+            }
+            _ => Err(classified_error(&response, Phase::Read)),
+        }
+    }
+
+    fn put_catalog_manifest(
+        &self,
+        manifest_bytes: &[u8],
+        _expected_etag: Option<&str>,
+    ) -> Result<CatalogPutOutcome, RemoteError> {
+        let manifest = parse_catalog_manifest(manifest_bytes, None)
+            .map_err(|error| RemoteError::protocol(error.to_string()))?;
+        let bytes = canonical_manifest_json(&manifest).into_bytes();
+        let etag = sha256_hex(&bytes);
+        self.ensure_collections()?;
+        let url = format!("{}/{}", self.dir_url, encode_path(CATALOG_MANIFEST_PATH));
+        let headers = [("Content-Type", "application/json")];
+        let mut response = self.send("PUT", &url, &bytes, &headers)?;
+        if response.status == 404 || response.status == 409 {
+            self.ensure_dir_chain()?;
+            self.mkcol(&format!("{}/catalog", self.dir_url))?;
+            response = self.send("PUT", &url, &bytes, &headers)?;
+        }
+        if !is_success(response.status) {
+            return Err(classified_error(&response, Phase::Write));
+        }
+        // WebDAV 固定路径覆盖写；写后回读校验 etag，发现并发覆盖则交给引擎按冲突处理。
+        match self.get_catalog_manifest()? {
+            Some(current) if current.etag == etag && current.manifest_bytes == bytes => {
+                Ok(CatalogPutOutcome::Stored { etag })
+            }
+            Some(current) => {
+                let current_etag = Some(current.etag.clone());
+                Ok(CatalogPutOutcome::Conflict {
+                    current: Some(current),
+                    etag: current_etag,
+                })
+            }
+            None => Ok(CatalogPutOutcome::Conflict {
+                current: None,
+                etag: None,
+            }),
+        }
     }
 }
 

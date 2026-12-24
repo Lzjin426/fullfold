@@ -76,7 +76,7 @@ S3/WebDAV 后端实现。机器可读常量与向量见 `services/cloud-sync-wor
 | `deleted` | bool | 是否在回收站 |
 | `added_at_ms` | int | ≥0，缺失按 0 |
 | `updated_at_ms` | int | ≥0，缺失按 0 |
-| `bytes` | int | ≥0，已同步内容字节数（未知/未下载可 0） |
+| `bytes` | int | ≥0，已同步内容字节数（未知/未下载可 0）；`video` 取 `videos[].content_bytes` 首个非零合法值，否则回退条目 `bytes`（无则 0）；其余 `kind` 取条目 `bytes` |
 | `sha256` | string\|null | 内容哈希 64 hex 或 `null` |
 | `content_sha256` | string\|null | 视频等完整文件内容哈希或 `null` |
 | `preview` | object\|null | 预览引用（见第 5 节）；无预览为 `null` |

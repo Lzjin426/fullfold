@@ -16,11 +16,14 @@ use hmac::{Hmac, Mac};
 use sha2::Sha256;
 use url::{Host, Url};
 
+use crate::sync::catalog::{canonical_manifest_json, parse_catalog_manifest, CATALOG_MANIFEST_PATH};
 use crate::sync::protocol::{
     sha256_hex, verify_object_for_key, Head, ObjectKey, CHUNK_SIZE_BYTES, CHUNK_THRESHOLD_BYTES,
     HEAD_FILE_NAME,
 };
-use crate::sync::remote::{HeadRef, RemoteError, RemoteErrorKind, SyncRemote};
+use crate::sync::remote::{
+    CatalogManifestRemote, CatalogPutOutcome, HeadRef, RemoteError, RemoteErrorKind, SyncRemote,
+};
 
 const ALGORITHM: &str = "AWS4-HMAC-SHA256";
 const SERVICE: &str = "s3";
@@ -661,6 +664,57 @@ impl SyncRemote for S3Remote {
             return Ok(());
         }
         Err(http_error(&response, Phase::Write))
+    }
+
+    fn get_catalog_manifest(&self) -> Result<Option<CatalogManifestRemote>, RemoteError> {
+        let response = self.send("GET", Some(CATALOG_MANIFEST_PATH), "", &[], &[])?;
+        if response.status == 404 {
+            if response_code(&response) == "NoSuchBucket" {
+                return Err(RemoteError::new(RemoteErrorKind::BucketNotFound));
+            }
+            return Ok(None);
+        }
+        if !is_success(response.status) {
+            return Err(http_error(&response, Phase::Read));
+        }
+        let etag = sha256_hex(&response.body);
+        Ok(Some(CatalogManifestRemote {
+            manifest_bytes: response.body,
+            etag,
+        }))
+    }
+
+    fn put_catalog_manifest(
+        &self,
+        manifest_bytes: &[u8],
+        _expected_etag: Option<&str>,
+    ) -> Result<CatalogPutOutcome, RemoteError> {
+        let manifest = parse_catalog_manifest(manifest_bytes, None)
+            .map_err(|error| RemoteError::protocol(error.to_string()))?;
+        let bytes = canonical_manifest_json(&manifest).into_bytes();
+        let etag = sha256_hex(&bytes);
+        self.put_raw_with_retry(
+            CATALOG_MANIFEST_PATH,
+            &bytes,
+            &[("Content-Type", "application/json")],
+        )?;
+        // S3 固定路径覆盖写；写后回读校验 etag，发现并发覆盖则交给引擎按冲突处理。
+        match self.get_catalog_manifest()? {
+            Some(current) if current.etag == etag && current.manifest_bytes == bytes => {
+                Ok(CatalogPutOutcome::Stored { etag })
+            }
+            Some(current) => {
+                let current_etag = Some(current.etag.clone());
+                Ok(CatalogPutOutcome::Conflict {
+                    current: Some(current),
+                    etag: current_etag,
+                })
+            }
+            None => Ok(CatalogPutOutcome::Conflict {
+                current: None,
+                etag: None,
+            }),
+        }
     }
 }
 

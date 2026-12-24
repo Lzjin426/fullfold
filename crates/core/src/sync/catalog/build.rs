@@ -311,6 +311,16 @@ fn catalog_item_from_disk(
             preview_for_sources(root, dir_rel, item, &candidates, previews)
         }
     };
+    let bytes = match kind {
+        CatalogItemKind::Video => item
+            .videos
+            .iter()
+            .filter_map(|video| video.content_bytes)
+            .map(safe_u64_to_i64)
+            .find(|value| *value > 0)
+            .unwrap_or_else(|| safe_u64_to_i64(item.bytes)),
+        _ => safe_u64_to_i64(item.bytes),
+    };
     CatalogItem {
         id: item.id.clone(),
         kind,
@@ -321,7 +331,7 @@ fn catalog_item_from_disk(
         deleted,
         added_at_ms,
         updated_at_ms,
-        bytes: safe_u64_to_i64(item.bytes),
+        bytes,
         sha256,
         content_sha256,
         preview,

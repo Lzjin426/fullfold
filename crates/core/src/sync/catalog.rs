@@ -529,5 +529,6 @@ pub(super) fn validate_catalog_item(item: &CatalogItem) -> Result<(), ProtocolEr
 
 
 mod build;
+pub(crate) mod publish;
 
 pub use build::{build_catalog, build_catalog_shards, BuiltCatalog};

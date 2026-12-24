@@ -624,6 +624,7 @@ fn build_catalog_maps_fields_previews_and_is_deterministic() {
     assert_eq!(video.kind, CatalogItemKind::Video);
     assert!(video.sha256.is_none());
     assert_eq!(video.content_sha256.as_deref(), Some(SHA_B));
+    assert_eq!(video.bytes, 5555, "video 条目 bytes 优先取 videos[].content_bytes");
     let preview = video.preview.as_ref().expect("视频封面应有预览");
     assert_eq!(preview.format, CatalogPreviewFormat::Jpeg);
     assert_eq!((preview.w, preview.h), (512, 384));
@@ -635,6 +636,7 @@ fn build_catalog_maps_fields_previews_and_is_deterministic() {
     assert!(get("cap_bad").preview.is_none(), "坏图预览降级为 null");
     let legacy_item = get("cap_vlegacy");
     assert_eq!(legacy_item.content_sha256.as_deref(), Some(SHA_B));
+    assert_eq!(legacy_item.bytes, 0, "无 videos[].content_bytes 时回退 item.bytes");
     assert!(legacy_item.preview.is_none(), "无封面视频 preview 为 null");
 
     let referenced: std::collections::BTreeSet<&str> = first

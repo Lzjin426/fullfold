@@ -264,7 +264,17 @@ impl SyncEngine {
         let mut stats = TransferStats::default();
         for _ in 0..MAX_HEAD_CAS_ATTEMPTS {
             match self.run_attempt(remote, now_ms, &state, &mut stats) {
-                Ok(outcome) => return Ok(outcome),
+                Ok(outcome) => {
+                    // 主同步成功后尽力发布 catalog；内部吞掉一切失败，绝不影响本次结果。
+                    crate::sync::catalog::publish::publish_catalog_best_effort(
+                        &self.root,
+                        &self.library_id,
+                        &self.paths,
+                        remote,
+                        now_ms,
+                    );
+                    return Ok(outcome);
+                }
                 Err(error) if is_head_conflict(&error) => continue,
                 Err(error) => {
                     if !is_cancelled_error(&error) {
