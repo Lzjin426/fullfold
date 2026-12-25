@@ -7,11 +7,13 @@
 mod deploy;
 mod form;
 mod scope;
+mod scope_run;
 mod state;
 
 pub use deploy::*;
 pub use form::*;
 pub use scope::*;
+pub use scope_run::*;
 pub use state::*;
 
 /// 地址格式提示（与原型逐字一致）。

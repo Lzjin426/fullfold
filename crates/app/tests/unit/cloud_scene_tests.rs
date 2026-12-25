@@ -52,6 +52,7 @@ fn status_seed_maps_to_real_derived_status() {
         let seed = status_seed(key, now);
         let mut cs = CloudSyncState::new();
         cs.connection = Some(backend_config("s3"));
+        cs.sync_start = fullfold_core::sync::SyncStartState::Started;
         cs.enabled = seed.enabled;
         cs.paused = seed.paused;
         cs.syncing = seed.syncing;

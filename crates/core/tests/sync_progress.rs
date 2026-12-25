@@ -33,6 +33,7 @@ fn capture_article(backend: &Fullfold, title: &str, markdown: &str) -> String {
             text: String::new(),
             reading_min: 0,
             template: None,
+            chat: None,
         }),
         ..Default::default()
     };

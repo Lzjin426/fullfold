@@ -18,6 +18,7 @@ use crate::sync::protocol::{
     chunk_plan, scan_file, sha256_hex, ProtocolError, Tree, TreeEntry, MAX_FILE_BYTES,
     OBJECT_VERSION,
 };
+use crate::sync::scope::{find_owner_dir, item_category_from_json, ItemCategory, SyncScope};
 use crate::sync::state::SyncError;
 use crate::sync_manifest::{is_excluded_path, normalize_rel_path, sha256_file_streaming};
 use crate::util::{atomic_write, rfc3339_to_ms};
@@ -28,12 +29,21 @@ pub const LIBRARY_META_PATH: &str = "meta/library.json";
 pub const TOMBSTONES_META_PATH: &str = "meta/tombstones.json";
 
 /// 快照选项。
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct SnapshotOptions {
-    /// 是否把视频原文件纳入同步；默认 `false`（只同步封面、元数据与正文等）。
-    pub sync_videos: bool,
+    /// 同步范围选择（图像/剪藏/视频）；默认图像开、剪藏开、视频关。
+    pub scope: SyncScope,
     /// 已知删除墓碑，写入 `meta/tombstones.json`。
     pub tombstones: Vec<ItemTombstone>,
+}
+
+impl Default for SnapshotOptions {
+    fn default() -> Self {
+        Self {
+            scope: SyncScope::default(),
+            tombstones: Vec::new(),
+        }
+    }
 }
 
 /// 条目字段中必须从共享文档剥离的顶层设备本地 / 派生字段。
@@ -171,6 +181,12 @@ pub struct Snapshot {
     pub tree_sha: String,
     /// 因视频开关关闭而被排除的视频原文件路径（相对库根）。
     pub excluded_video_paths: BTreeSet<String>,
+    /// 因分类未选而被排除的条目 ID（未选 ≠ 删除）。
+    pub excluded_item_ids: BTreeSet<String>,
+    /// 因分类未选而被排除的条目目录（相对库根）。
+    pub excluded_item_dirs: BTreeSet<String>,
+    /// 因分类未选而被排除的资产路径（本地保护，绝不误删）。
+    pub excluded_scope_paths: BTreeSet<String>,
     /// 条目正文 `*/files/content.md` 的原始字节（供三方正文合并读取与上传新正文）。
     ///
     /// 只收录 `files/content.md` 路径，避免把整库大文件读入内存；与 `assets` 中同
@@ -198,6 +214,10 @@ impl Snapshot {
         let mut items: BTreeMap<String, SharedItem> = BTreeMap::new();
         let mut content_files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
         let mut video_paths: BTreeSet<String> = BTreeSet::new();
+        let mut item_dirs: BTreeMap<String, ItemCategory> = BTreeMap::new();
+        let mut excluded_item_ids: BTreeSet<String> = BTreeSet::new();
+        let mut excluded_item_dirs: BTreeSet<String> = BTreeSet::new();
+        let mut excluded_scope_paths: BTreeSet<String> = BTreeSet::new();
         let mut skipped_oversize: Vec<SkippedOversize> = Vec::new();
         let mut items_scanned = 0usize;
         let mut files_scanned = 0usize;
@@ -275,6 +295,13 @@ impl Snapshot {
                     .is_some_and(|value| !value.trim().is_empty());
                 let json_bytes = serde_json::to_vec(&shared)?;
                 let json_sha = sha256_hex(&json_bytes);
+                let category = item_category_from_json(&raw);
+                item_dirs.insert(dir_rel.to_string(), category);
+                let unselected = match category {
+                    ItemCategory::Image => !options.scope.images,
+                    ItemCategory::Clip => !options.scope.clips,
+                    ItemCategory::Video => false,
+                };
                 // 视频原文件引用：条目顶层 video_file 与 videos[].file。
                 if let Some(file) = raw.get("video_file").and_then(|v| v.as_str()) {
                     if let Some(video_rel) = resolve_item_relative(dir_rel, file) {
@@ -289,6 +316,11 @@ impl Snapshot {
                             }
                         }
                     }
+                }
+                if unselected {
+                    excluded_item_ids.insert(id.to_string());
+                    excluded_item_dirs.insert(dir_rel.to_string());
+                    continue;
                 }
                 items.insert(
                     id.to_string(),
@@ -311,15 +343,23 @@ impl Snapshot {
         }
 
         let mut excluded_video_paths: BTreeSet<String> = BTreeSet::new();
-        if !options.sync_videos {
+        if !options.scope.videos {
             for video in &video_paths {
                 if !is_excluded_path(video) {
                     excluded_video_paths.insert(video.clone());
                 }
             }
         }
+        let dir_set: BTreeSet<&str> = item_dirs.keys().map(String::as_str).collect();
         for (rel, path) in asset_files {
-            if !options.sync_videos && excluded_video_paths.contains(&rel) {
+            if let Some(owner) = find_owner_dir(&rel, &dir_set) {
+                if excluded_item_dirs.contains(owner) {
+                    excluded_scope_paths.insert(rel);
+                    continue;
+                }
+            }
+            if !options.scope.videos && excluded_video_paths.contains(&rel) {
+                excluded_scope_paths.insert(rel);
                 continue;
             }
             let meta_size = fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
@@ -414,6 +454,9 @@ impl Snapshot {
             tree: Tree::new(Vec::new())?,
             tree_sha: String::new(),
             excluded_video_paths,
+            excluded_item_ids,
+            excluded_item_dirs,
+            excluded_scope_paths,
             content_files,
             skipped_oversize,
         };
@@ -1072,6 +1115,10 @@ pub fn apply_to_library(
             || target.excluded_video_paths.contains(path)
             || local.excluded_video_paths.contains(&live_path)
             || target.excluded_video_paths.contains(&live_path)
+            || local.excluded_scope_paths.contains(path)
+            || target.excluded_scope_paths.contains(path)
+            || local.excluded_scope_paths.contains(&live_path)
+            || target.excluded_scope_paths.contains(&live_path)
         {
             continue;
         }

@@ -180,7 +180,6 @@ impl AppView {
                     Ok(_info) => {
                         // 快照已先一步落地；清空表单/部署态并进入首次选择页。
                         self.window_controls.cloud_sync_ui.finish_save();
-                        self.cloud_sync.begin_scope_pending();
                         self.window_controls.cloud_sync_inputs = None;
                         self.cloud_sync.test_feedback = None;
                         self.cloud_sync.selfhost_error = None;

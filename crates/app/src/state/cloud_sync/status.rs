@@ -2,6 +2,7 @@
 
 use fullfold_core::sync::{
     BackoffPolicy, ConflictRecordDraft, LibrarySyncState, RemoteError, RemoteErrorKind,
+    SyncStartState, SyncScope,
     SkippedOversize, SyncBackend, SyncError, SyncLogEntry,
 };
 
@@ -424,6 +425,8 @@ pub enum CloudSyncOutcomeKind {
     Disabled,
     /// 同步暂停（零网络请求）。
     Paused,
+    /// 新连接尚未选择范围并开始（零上传）。
+    ScopeNotStarted,
 }
 
 /// 一次同步的摘要信息。
@@ -479,8 +482,12 @@ pub struct CloudSyncSnapshot {
     pub enabled: bool,
     /// 核心状态中的暂停开关。
     pub paused: bool,
-    /// 是否同步视频原文件。
+    /// 是否同步视频原文件（等价 `sync_scope.videos`，兼容现有界面）。
     pub sync_videos: bool,
+    /// 分类同步范围选择。
+    pub sync_scope: SyncScope,
+    /// 显式开始状态门。
+    pub sync_start: SyncStartState,
     /// 最近一次成功同步时间（Unix 毫秒）。
     pub last_sync_ms: Option<i64>,
     /// 最近一次同步摘要。

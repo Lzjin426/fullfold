@@ -283,8 +283,10 @@ pub struct LibrarySyncState {
     pub sync_enabled: bool,
     /// 用户是否暂停了同步。
     pub paused: bool,
-    /// 是否同步视频原文件；默认关闭（封面、元数据与实况伴生视频仍同步）。
-    pub sync_videos: bool,
+    /// 同步范围选择（图像/剪藏/视频原文件）；默认图像开、剪藏开、视频关。
+    pub sync_scope: crate::sync::scope::SyncScope,
+    /// 显式开始状态门（仅 `Started` 允许上传；默认兼容旧状态为 `Started`）。
+    pub sync_start: crate::sync::scope::SyncStartState,
     /// 最近一次看到的远端头部。
     pub last_head: Option<SavedHead>,
     /// 最近一次成功同步对应的提交哈希（M1c 缓存 tree/commit 用）。
@@ -319,7 +321,8 @@ impl Default for LibrarySyncState {
             library_id: String::new(),
             sync_enabled: true,
             paused: false,
-            sync_videos: false,
+            sync_scope: crate::sync::scope::SyncScope::default(),
+            sync_start: crate::sync::scope::SyncStartState::Started,
             last_head: None,
             baseline_commit: None,
             baseline_tree: None,
@@ -373,12 +376,36 @@ impl LibrarySyncState {
     }
 
     /// 从磁盘读取状态；文件不存在返回默认状态。未知字段保留在 `extra`。
+    ///
+    /// 旧库升级：缺少 `sync_scope` 时按默认补（视频沿用旧 `sync_videos`），缺少
+    /// `sync_start` 时标记为 `Started`（已同步的老用户不被强制停传）。
     pub fn load(path: &Path) -> Result<Self, SyncError> {
         if !path.is_file() {
             return Ok(Self::default());
         }
         let bytes = fs::read(path)?;
-        let mut state: Self = serde_json::from_slice(&bytes)?;
+        let mut value: serde_json::Value = serde_json::from_slice(&bytes)?;
+        if let Some(obj) = value.as_object_mut() {
+            let legacy_videos = obj.get("sync_videos").and_then(|v| v.as_bool());
+            if !obj.contains_key("sync_scope") {
+                let mut scope = crate::sync::scope::SyncScope::default();
+                if let Some(videos) = legacy_videos {
+                    scope.videos = videos;
+                }
+                obj.insert(
+                    "sync_scope".to_string(),
+                    serde_json::to_value(scope)?,
+                );
+            }
+            if !obj.contains_key("sync_start") {
+                obj.insert(
+                    "sync_start".to_string(),
+                    serde_json::Value::String("started".to_string()),
+                );
+            }
+            obj.remove("sync_videos");
+        }
+        let mut state: Self = serde_json::from_value(value)?;
         if state.v == 0 {
             state.v = LIBRARY_STATE_VERSION;
         }
@@ -878,13 +905,16 @@ mod tests {
         let state = paths.load_state().unwrap();
         assert_eq!(state.library_id, "lib_alice");
         assert!(state.sync_enabled, "缺省应默认开启同步");
-        assert!(state.sync_videos);
+        assert!(state.sync_scope.videos);
+        assert!(state.sync_scope.images);
+        assert!(state.sync_scope.clips);
+        assert_eq!(state.sync_start, crate::sync::scope::SyncStartState::Started);
         assert_eq!(state.extra.get("future_field"), Some(&serde_json::json!({"x": 1})));
         paths.save_state(&state).unwrap();
         let reloaded = paths.load_state().unwrap();
         assert_eq!(reloaded.extra.get("future_field"), Some(&serde_json::json!({"x": 1})));
-        // 新建默认状态视频同步关闭。
-        assert!(!LibrarySyncState::new("lib_b").sync_videos);
+        // 新建默认状态视频同步关闭，且默认已开始（兼容测试/旧调用）。
+        assert!(!LibrarySyncState::new("lib_b").sync_scope.videos);
     }
 
     #[test]

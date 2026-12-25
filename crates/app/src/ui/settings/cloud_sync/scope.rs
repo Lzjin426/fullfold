@@ -208,7 +208,7 @@ impl AppView {
     ) -> Div {
         let accent = self.palette.accent;
         let provider = self.scope_provider_name();
-        let scope = self.cloud_sync.scope.clone();
+        let scope = self.cloud_sync.scope_view();
         let eval = scope.evaluation();
         let inventory = scope.inventory;
         let intro = format!("已连接 {provider}。点击「开始同步」后才会上传所选内容。");
@@ -346,7 +346,7 @@ impl AppView {
 
     /// 运行态「同步范围」分组：回看/调整已选分类（视频附原说明）。
     pub(super) fn scope_running_section(&mut self, s: &SettingsStyle, cx: &mut Context<Self>) -> Div {
-        let scope = &self.cloud_sync.scope;
+        let scope = self.cloud_sync.scope_view();
         let inventory = scope.inventory;
         let selection = scope.selection;
         let mut rows: Vec<Div> = Vec::new();
@@ -381,7 +381,7 @@ impl AppView {
         s: &SettingsStyle,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let scope = self.cloud_sync.scope.clone();
+        let scope = self.cloud_sync.scope_view();
         if !scope.started() || scope.first_sync_completed {
             return None;
         }

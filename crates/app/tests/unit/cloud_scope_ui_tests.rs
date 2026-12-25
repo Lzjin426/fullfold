@@ -192,7 +192,8 @@ fn legacy_connected_library_enters_running_without_forced_choice() {
 }
 
 #[test]
-fn snapshot_save_connection_marks_scope_pending_only_for_new_connection() {
+fn snapshot_scope_fields_drive_choosing_deferred_started_and_legacy_upgrade() {
+    use fullfold_core::sync::{SyncCapacity, SyncScope, SyncStartState};
     let mut state = CloudSyncState::new();
     state.reset_for_library(Some("lib_test".into()));
     let generation = state.library_gen;
@@ -203,15 +204,20 @@ fn snapshot_save_connection_marks_scope_pending_only_for_new_connection() {
         "auto",
         "fullfold",
     );
-    let snapshot = |conn: Option<CloudConnectionConfig>| CloudSyncSnapshot {
+    let snapshot = |conn: Option<CloudConnectionConfig>,
+                    scope: SyncScope,
+                    start: SyncStartState,
+                    last_sync_ms: Option<i64>| CloudSyncSnapshot {
         library_gen: generation,
         library_id: "lib_test".to_string(),
         connection: conn,
         key_hint: None,
         enabled: true,
         paused: false,
-        sync_videos: false,
-        last_sync_ms: None,
+        sync_videos: scope.videos,
+        sync_scope: scope,
+        sync_start: start,
+        last_sync_ms,
         last_sync_summary: None,
         last_error: None,
         recent_log: Vec::new(),
@@ -222,19 +228,25 @@ fn snapshot_save_connection_marks_scope_pending_only_for_new_connection() {
         backoff_attempts: 0,
         skipped_oversize: Vec::new(),
     };
-    // 旧库启动刷新：已连接但无保存事件 → 保持 legacy 已开始，不打断。
+    // 旧库升级：状态层持久化 sync_start=Started（缺字段迁移），刷新后保持运行态不打断。
     assert!(state.apply_update(
         CloudSyncUpdate {
-            snapshot: snapshot(Some(connection.clone())),
+            snapshot: snapshot(
+                Some(connection.clone()),
+                SyncScope::default(),
+                SyncStartState::Started,
+                Some(1_800_000_000_000),
+            ),
             outcome: None,
             trigger: CloudSyncTrigger::Refresh,
         },
         1_800_000_000_000,
     ));
-    assert!(state.scope.started());
-    assert!(!state.scope.deferred());
+    let view = state.scope_view();
+    assert!(view.started() && view.first_sync_completed);
+    assert_eq!(view.entry_scene(), CloudSyncScene::Running);
 
-    // 保存新连接（S3 / WebDAV / 配对 / 部署共用 SaveConnection + 新连接 ID）。
+    // 新连接保存：底层持久化 NotStarted + 默认范围（图像/剪藏开、视频关）。
     let webdav = CloudConnectionConfig::new_webdav(
         "WebDAV",
         "https://dav.example.com/dav",
@@ -242,27 +254,141 @@ fn snapshot_save_connection_marks_scope_pending_only_for_new_connection() {
     );
     assert!(state.apply_update(
         CloudSyncUpdate {
-            snapshot: snapshot(Some(webdav)),
+            snapshot: snapshot(
+                Some(webdav.clone()),
+                SyncScope::default(),
+                SyncStartState::NotStarted,
+                None,
+            ),
             outcome: None,
             trigger: CloudSyncTrigger::SaveConnection,
         },
         1_800_000_001_000,
     ));
-    assert_eq!(state.scope.phase, ScopeFlowPhase::Choosing);
-    assert!(state.scope.selection.images && state.scope.selection.clips);
-    assert!(!state.scope.selection.videos);
-    assert!(!state.scope.first_sync_completed);
+    let view = state.scope_view();
+    assert_eq!(view.phase, ScopeFlowPhase::Choosing);
+    assert!(view.selection.images && view.selection.clips);
+    assert!(!view.selection.videos);
+    assert!(!view.first_sync_completed);
+    assert_eq!(view.entry_scene(), CloudSyncScene::ScopeChoose);
+    assert!(!state.can_manual_sync() && !state.can_auto_request(1_800_000_001_000));
 
-    // 断开后复位。
+    // 稍后设置：底层 Deferred 持久化，重启后仍为稍后页且不自动开始。
+    let picked = SyncScope {
+        images: true,
+        clips: true,
+        videos: true,
+    };
     assert!(state.apply_update(
         CloudSyncUpdate {
-            snapshot: snapshot(None),
+            snapshot: snapshot(
+                Some(webdav.clone()),
+                picked,
+                SyncStartState::Deferred,
+                None,
+            ),
             outcome: None,
-            trigger: CloudSyncTrigger::Disconnect,
+            trigger: CloudSyncTrigger::SetOptions,
         },
         1_800_000_002_000,
     ));
-    assert_eq!(state.scope.phase, ScopeFlowPhase::Started);
+    let deferred_view = state.scope_view();
+    assert!(deferred_view.deferred() && !deferred_view.started());
+    assert_eq!(deferred_view.selection, picked);
+    assert_eq!(deferred_view.entry_scene(), CloudSyncScene::ScopeDeferred);
+    let mut ui = CloudSyncUiState::new();
+    ui.reset_for_entry_with_scope(true, &deferred_view);
+    assert_eq!(ui.scene, CloudSyncScene::ScopeDeferred);
+    assert!(!state.can_manual_sync(), "稍后设置未开始前不可同步");
+
+    // 显式开始：底层 Started 落地后进入运行态并允许同步，首次同步未完成。
+    assert!(state.apply_update(
+        CloudSyncUpdate {
+            snapshot: snapshot(Some(webdav.clone()), SyncScope::default(), SyncStartState::Started, None),
+            outcome: None,
+            trigger: CloudSyncTrigger::SetOptions,
+        },
+        1_800_000_003_000,
+    ));
+    let started_view = state.scope_view();
+    assert!(started_view.started() && !started_view.first_sync_completed);
+    assert_eq!(started_view.entry_scene(), CloudSyncScene::Running);
+    state.syncing = false;
+    assert!(state.can_manual_sync(), "Started 后放行同步");
+
+    // 容量回包：真实本地统计 + 预计上传 + 云端已用未知/仅已用/已知上限。
+    let usage = fullfold_core::sync::ScopeUsage {
+        images: fullfold_core::sync::CategoryUsage {
+            count: 1284,
+            bytes: 2300 * MB,
+        },
+        clips: fullfold_core::sync::CategoryUsage {
+            count: 312,
+            bytes: 86 * MB,
+        },
+        videos: fullfold_core::sync::CategoryUsage {
+            count: 12,
+            bytes: 1800 * MB,
+        },
+    };
+    let capacity = |scope: SyncScope, used: Option<u64>, limit: Option<u64>, est: u64| SyncCapacity {
+        scope,
+        usage,
+        selected_bytes: usage.selected_bytes(&scope),
+        estimated_upload_bytes: est,
+        cloud_used_bytes: used,
+        cloud_limit_bytes: limit,
+    };
+    state.capacity_loading = true;
+    assert!(state.apply_capacity(generation, Ok(capacity(SyncScope::default(), None, None, 2386 * MB))));
+    let view = state.scope_view();
+    assert!(!view.loading_quota);
+    assert_eq!(view.quota, CloudQuota::Unknown);
+    let eval = view.evaluation();
+    assert!(eval.unknown && eval.can_start && eval.hint == SCOPE_HINT_UNKNOWN);
+    assert_eq!(eval.count_label, "已选 1,596 项");
+    assert_eq!(eval.selected_bytes, 2386 * MB);
+    assert_eq!(eval.expected_label, "预计上传 2.33 GB");
+
+    assert!(state.apply_capacity(generation, Ok(capacity(SyncScope::default(), Some(1536 * MB), None, 2386 * MB))));
+    let eval = state.scope_view().evaluation();
+    assert!(eval.unknown && eval.can_start);
+    assert_eq!(eval.used_label, "已用 1.5 GB");
+    assert_eq!(eval.total_label, "容量未知");
+
+    assert!(state.apply_capacity(
+        generation,
+        Ok(capacity(SyncScope::default(), Some(1536 * MB), Some(5120 * MB), 2386 * MB)),
+    ));
+    let eval = state.scope_view().evaluation();
+    assert!(!eval.unknown && !eval.warn && eval.can_start);
+    assert_eq!(eval.total_label, "可用 3.5 GB");
+    assert_eq!(eval.used_label, "已用 1.5 GB / 5 GB");
+    assert_eq!(eval.hint, "同步后预计还剩 1.17 GB。");
+
+    // 旧代次容量回包被忽略；失败回包保留旧容量、不冒充 0。
+    assert!(!state.apply_capacity(generation.wrapping_add(1), Ok(capacity(SyncScope::default(), None, None, 0))));
+    assert!(state.capacity.is_some());
+    assert!(state.apply_capacity(generation, Err("离线".into())));
+    assert!(state.capacity.is_some());
+
+    // 回包 scope 与当前勾选不一致时预计上传不串用（回落本地所选字节）。
+    state.set_local_scope(picked);
+    let eval = state.scope_view().evaluation();
+    assert_eq!(eval.count_label, "已选 1,608 项");
+    assert_eq!(eval.expected_label, "预计上传 4.09 GB");
+
+    // 断开后回到未开始默认。
+    assert!(state.apply_update(
+        CloudSyncUpdate {
+            snapshot: snapshot(None, SyncScope::default(), SyncStartState::NotStarted, None),
+            outcome: None,
+            trigger: CloudSyncTrigger::Disconnect,
+        },
+        1_800_000_004_000,
+    ));
+    assert_eq!(state.scope_view().phase, ScopeFlowPhase::Choosing);
+    assert!(!state.connected());
 }
 
 #[test]
@@ -384,4 +510,30 @@ fn deploy_wizard_same_screen_revision_removes_seconds_and_reorders_actions() {
     for raw in ["#1d1d1f", "#779bd0", "#c48341", "#f7f7f8"] {
         assert!(!scope.contains(raw), "新 UI 不得裸写色值：{raw}");
     }
+}
+
+#[test]
+fn scope_actions_wire_real_first_batch_apis_without_bypass_or_todo() {
+    let actions = include_str!("../../src/ui/settings/cloud_sync/scope_actions.rs");
+    for needed in [
+        "cloud_sync_start_sync",
+        "cloud_sync_defer_scope",
+        "cloud_sync_set_scope",
+        "cloud_sync_request_capacity",
+        "cloud_sync_toggle_pause",
+    ] {
+        assert!(actions.contains(needed), "首个范围动作未接第一批真实 API：{needed}");
+    }
+    for forbidden in ["TODO", "cloud_sync_sync_now", "cloud_sync_toggle_videos", "CloudSyncAutoTick"] {
+        assert!(!actions.contains(forbidden), "范围动作不得留占位或绕过门：{forbidden}");
+    }
+    let scope_ui = include_str!("../../src/ui/settings/cloud_sync/scope.rs");
+    assert!(!scope_ui.contains("TODO"));
+    assert!(scope_ui.contains("scope_view()"));
+    let app_scope = include_str!("../../src/app/cloud_sync_scope.rs");
+    assert!(app_scope.contains("CloudSyncJob::CloudSyncStartScope"));
+    assert!(app_scope.contains("CloudSyncJob::CloudSyncDeferScope"));
+    assert!(app_scope.contains("CloudSyncJob::CloudSyncCapacity"));
+    let model = include_str!("../../src/state/cloud_sync/model.rs");
+    assert!(!model.contains("pub scope: CloudScopeState"), "不得另存第二份范围真相");
 }

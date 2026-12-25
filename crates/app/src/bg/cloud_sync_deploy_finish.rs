@@ -152,11 +152,8 @@ pub(super) fn complete_pending_save(
     if lock(shared).current_attempt != attempt {
         return;
     }
-    let sync_videos = ctx
-        .paths()
-        .load_state()
-        .map(|state| state.sync_videos)
-        .unwrap_or(false);
+    // 新连接一律进入待选范围（零上传），既有范围不在此处沿用。
+    let sync_videos = false;
     let config = CloudConnectionConfig::new_self_hosted("自部署", pending.worker_url.clone())
         .normalized();
     let secret = CloudSecret::self_hosted(pending.connection_key.clone());

@@ -1,92 +1,98 @@
 //! 设置 › 云同步：首次连接同步范围（先选再传）与运行态范围/首次同步操作。
+//!
+//! 真实接线第一批底层：`app::cloud_sync_scope` 的显式开始门（`cloud_sync_start_sync`）、
+//! 稍后设置持久化（`cloud_sync_defer_scope`）、范围调整（`cloud_sync_set_scope`）与
+//! 容量/预计上传查询（`cloud_sync_request_capacity`）。开始前零上传由底层门保证，
+//! 界面不提供绕过入口；暂停/继续复用现有安全暂停边界。
 
 use super::*;
 
-impl AppView {
-    // ---------- 首次连接同步范围（先选再传） ----------
+/// 分类 → 核心 `SyncScope` 字段位。
+fn scope_with(selection: ScopeSelection, category: ScopeCategory, on: bool) -> ScopeSelection {
+    let mut next = selection;
+    next.set(category, on);
+    next
+}
 
-    /// 勾选/取消某分类（首次选择页与稍后设置页）。
+impl AppView {
+    /// 勾选/取消某分类（首次选择页）：乐观更新并查询真实容量/预计上传，不触发上传。
     pub(super) fn cloud_sync_scope_toggle(
         &mut self,
         category: ScopeCategory,
         cx: &mut Context<Self>,
     ) {
-        if self.cloud_sync.scope.toggle(category) {
-            if category == ScopeCategory::Videos {
-                let enabled = self.cloud_sync.enabled;
-                let paused = self.cloud_sync.paused;
-                let sync_videos = self.cloud_sync.scope.selection.videos;
-                self.cloud_sync_set_options(enabled, paused, sync_videos, cx);
-            }
-            cx.notify();
-        }
-    }
-
-    /// 「稍后设置」：记住勾选并保留连接，重启不自动传；选择状态持久化待接第一批接口。
-    pub(super) fn cloud_sync_scope_later(&mut self, cx: &mut Context<Self>) {
-        if self.cloud_sync.scope.defer() {
-            // TODO(第一批接口): 派发持久化「selection + deferred=true + started=false」。
-            self.window_controls.cloud_sync_ui.scene = CloudSyncScene::ScopeDeferred;
-            cx.notify();
-        }
-    }
-
-    /// 从稍后设置返回选择页（保留勾选）。
-    pub(super) fn cloud_sync_scope_reopen(&mut self, cx: &mut Context<Self>) {
-        if self.cloud_sync.scope.reopen() {
-            self.window_controls.cloud_sync_ui.scene = CloudSyncScene::ScopeChoose;
-            cx.notify();
-        }
-    }
-
-    /// 容量不未知/不足时的修复按钮：未知→重新获取配额；不足→取消选择视频。
-    pub(super) fn cloud_sync_scope_fix(&mut self, cx: &mut Context<Self>) {
-        match self.cloud_sync.scope.fix() {
-            ScopeFixOutcome::RefreshQuota => {
-                // TODO(第一批接口): 派发容量/配额刷新作业（成功后 `scope.apply_quota`）。
-            }
-            ScopeFixOutcome::DroppedVideos => {
-                let enabled = self.cloud_sync.enabled;
-                let paused = self.cloud_sync.paused;
-                self.cloud_sync_set_options(enabled, paused, false, cx);
-            }
-            ScopeFixOutcome::Noop => {}
-        }
-        cx.notify();
-    }
-
-    /// 显式「开始同步」：仅在已勾选且容量允许时生效；未知容量允许手动开始。
-    pub(super) fn cloud_sync_scope_start(&mut self, cx: &mut Context<Self>) {
-        let Some(selection) = self.cloud_sync.scope.start() else {
+        if self.window_controls.cloud_sync_ui.scene != CloudSyncScene::ScopeChoose {
             return;
-        };
-        self.window_controls.cloud_sync_ui.scene = CloudSyncScene::Running;
-        // 视频选择与既有 `sync_videos` 开关保持单一真相；图像/剪藏选择与开始状态由第一批落盘。
-        let enabled = self.cloud_sync.enabled;
-        let paused = self.cloud_sync.paused;
-        self.cloud_sync_set_options(enabled, paused, selection.videos, cx);
-        // TODO(第一批接口): 派发 `CloudSyncScopeStart { target, selection }` 并持久化
-        // started=true；在此之前不得调用任何会绕过范围的同步派发。
+        }
+        let selection = self.cloud_sync.sync_scope;
+        let next = scope_with(selection, category, !selection.get(category));
+        self.cloud_sync.set_local_scope(next);
+        self.cloud_sync_request_capacity(next, cx);
+    }
+
+    /// 「稍后设置」：调用底层持久化勾选与 `Deferred` 门（零上传，重启不自动传）。
+    pub(super) fn cloud_sync_scope_later(&mut self, cx: &mut Context<Self>) {
+        let selection = self.cloud_sync.sync_scope;
+        self.cloud_sync_defer_scope(selection, cx);
+        self.cloud_sync.sync_start = fullfold_core::sync::SyncStartState::Deferred;
+        self.cloud_sync.recompute_status();
+        self.window_controls.cloud_sync_ui.scene = CloudSyncScene::ScopeDeferred;
         cx.notify();
     }
 
-    /// 运行态回看/调整已开始的范围（勾选变化后持久化由第一批接口承接）。
+    /// 从稍后设置返回选择页（保留勾选；底层仍为 `Deferred`，只有点「开始同步」才放行）。
+    pub(super) fn cloud_sync_scope_reopen(&mut self, cx: &mut Context<Self>) {
+        let selection = self.cloud_sync.sync_scope;
+        self.window_controls.cloud_sync_ui.scene = CloudSyncScene::ScopeChoose;
+        self.cloud_sync_request_capacity(selection, cx);
+    }
+
+    /// 容量提示旁修复：未知→重新查询真实容量；不足→取消选择视频并重算预计上传。
+    pub(super) fn cloud_sync_scope_fix(&mut self, cx: &mut Context<Self>) {
+        let eval = self.cloud_sync.scope_view().evaluation();
+        if !eval.show_fix {
+            return;
+        }
+        if eval.unknown {
+            self.cloud_sync.capacity_loading = true;
+            let selection = self.cloud_sync.sync_scope;
+            self.cloud_sync_request_capacity(selection, cx);
+        } else {
+            let next = scope_with(self.cloud_sync.sync_scope, ScopeCategory::Videos, false);
+            self.cloud_sync.set_local_scope(next);
+            self.cloud_sync_request_capacity(next, cx);
+        }
+        cx.notify();
+    }
+
+    /// 显式「开始同步」：校验勾选/容量后调用底层唯一放行门（持久化 `Started` 并开始同步）。
+    pub(super) fn cloud_sync_scope_start(&mut self, cx: &mut Context<Self>) {
+        let view = self.cloud_sync.scope_view();
+        if !view.evaluation().can_start {
+            return;
+        }
+        let selection = self.cloud_sync.sync_scope;
+        self.cloud_sync_start_sync(selection, cx);
+        self.cloud_sync.sync_start = fullfold_core::sync::SyncStartState::Started;
+        self.cloud_sync.recompute_status();
+        self.window_controls.cloud_sync_ui.scene = CloudSyncScene::Running;
+        cx.notify();
+    }
+
+    /// 运行态回看/调整已开始的范围：调用底层 `set_scope` 持久化并按新范围同步（不误删云端）。
     pub(super) fn cloud_sync_scope_adjust_started(
         &mut self,
         category: ScopeCategory,
         on: bool,
         cx: &mut Context<Self>,
     ) {
-        if !self.cloud_sync.scope.adjust_started(category, on) {
+        let view = self.cloud_sync.scope_view();
+        if !view.started() || view.selection.get(category) == on {
             return;
         }
-        if category == ScopeCategory::Videos {
-            let enabled = self.cloud_sync.enabled;
-            let paused = self.cloud_sync.paused;
-            self.cloud_sync_set_options(enabled, paused, on, cx);
-        }
-        // TODO(第一批接口): 派发范围调整持久化（增量上传；取消勾选不误删云端已有）。
-        cx.notify();
+        let next = scope_with(view.selection, category, on);
+        self.cloud_sync_set_scope(next, cx);
+        self.cloud_sync_request_capacity(next, cx);
     }
 
     /// 首次同步区块的暂停/继续（复用现有安全暂停边界）。

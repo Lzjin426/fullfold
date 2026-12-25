@@ -208,6 +208,16 @@ fn apply_running(app: &mut AppView, spec: &str) {
     cs.syncing = seed.syncing;
     cs.testing = false;
     cs.sync_videos = videos;
+    cs.sync_scope = fullfold_core::sync::SyncScope {
+        videos,
+        ..fullfold_core::sync::SyncScope::default()
+    };
+    cs.sync_start = fullfold_core::sync::SyncStartState::Started;
+    cs.capacity = Some(super::cloud_scene_scope::sample_capacity(
+        cs.sync_scope,
+        super::cloud_scene_scope::known_quota_sample(),
+    ));
+    cs.capacity_loading = false;
     cs.last_failure = seed.failure;
     cs.backoff_until = seed.backoff_until;
     cs.backoff_attempts = seed.attempts;
@@ -744,22 +754,22 @@ pub(super) fn cloud_state_json(
         "pairing_code_present": cs.pairing_code.is_some(),
         "key_hint": cs.key_hint.clone(),
         "confirm_disconnect": ui.confirm_disconnect,
-        "scope_phase": match cs.scope.phase {
+        "scope_phase": match cs.scope_view().phase {
             ScopeFlowPhase::Started => "started",
             ScopeFlowPhase::Choosing => "choosing",
             ScopeFlowPhase::Deferred => "deferred",
         },
         "scope_selection": {
-            "images": cs.scope.selection.images,
-            "clips": cs.scope.selection.clips,
-            "videos": cs.scope.selection.videos,
+            "images": cs.sync_scope.images,
+            "clips": cs.sync_scope.clips,
+            "videos": cs.sync_scope.videos,
         },
-        "scope_quota_known": cs.scope.quota.is_known(),
-        "scope_over": cs.scope.evaluation().warn,
-        "scope_can_start": cs.scope.evaluation().can_start,
-        "scope_hint": cs.scope.evaluation().hint,
-        "scope_expected": cs.scope.evaluation().expected_label,
-        "scope_first_completed": cs.scope.first_sync_completed,
+        "scope_quota_known": cs.scope_view().quota.is_known(),
+        "scope_over": cs.scope_view().evaluation().warn,
+        "scope_can_start": cs.scope_view().evaluation().can_start,
+        "scope_hint": cs.scope_view().evaluation().hint,
+        "scope_expected": cs.scope_view().evaluation().expected_label,
+        "scope_first_completed": cs.scope_view().first_sync_completed,
         "progress_percent": cs.progress.as_ref().and_then(|progress| {
             progress.bytes_upload_total.filter(|total| *total > 0).map(|total| {
                 ((progress.bytes_uploaded.min(total) as f64 / total as f64) * 100.0).floor() as u32

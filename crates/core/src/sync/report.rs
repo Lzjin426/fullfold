@@ -119,5 +119,6 @@ pub(crate) fn build_summary(
         SyncOutcomeStatus::Restored { .. } => "已恢复到所选版本".to_string(),
         SyncOutcomeStatus::Disabled => "同步已关闭".to_string(),
         SyncOutcomeStatus::Paused => "同步已暂停".to_string(),
+        SyncOutcomeStatus::ScopeNotStarted => "尚未选择同步范围并开始同步".to_string(),
     }
 }

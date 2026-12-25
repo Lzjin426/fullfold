@@ -12,8 +12,8 @@ use std::sync::Arc;
 
 use fullfold_core::config::edition::Edition;
 use fullfold_core::sync::{
-    LibrarySyncState, RemoteError, RemoteErrorKind, SyncBackend, SyncEngine, SyncError,
-    SyncOutcomeStatus, SyncPaths, SyncProgress, SyncRemote,
+    LibrarySyncState, RemoteError, RemoteErrorKind, SyncBackend, SyncCapacity, SyncEngine,
+    SyncError, SyncOutcomeStatus, SyncPaths, SyncProgress, SyncRemote, SyncScope, SyncStartState,
 };
 
 use crate::platform::secrets::{CloudSecretStore, SecretStore};
@@ -283,7 +283,7 @@ fn persist_connection(
     ctx: &CloudSyncContext,
     config: &CloudConnectionConfig,
     secret: &CloudSecret,
-    sync_videos: bool,
+    _sync_videos: bool,
 ) -> Result<CloudConnectionConfig, String> {
     let normalized = (*config).clone().normalized();
     let config = &normalized;
@@ -333,7 +333,9 @@ fn persist_connection(
         .unwrap_or_else(|_| LibrarySyncState::new(ctx.library_id.clone()));
     state.sync_enabled = true;
     state.paused = false;
-    state.sync_videos = sync_videos;
+    // 新连接保存后进入「待选范围」：默认图像/剪藏开、视频关，用户明确开始前零上传。
+    state.sync_scope = SyncScope::default();
+    state.sync_start = SyncStartState::NotStarted;
     state.last_error = None;
     state.skipped_oversize.clear();
     write_persisted_failure(&mut state, None, None, 0);
@@ -345,24 +347,25 @@ fn persist_connection(
     Ok(normalized)
 }
 
-/// 保存连接（非密配置 + 系统凭据存储）并触发首次/立即同步。
+/// 保存连接（非密配置 + 系统凭据存储 + 状态落盘）。
 ///
-/// 写入顺序与回滚语义见 [`save_connection_only`]；保存成功后立即走一次同步。
+/// 所有保存连接入口（S3 / WebDAV / 部署完成 / 配对）统一走此事务：保存后处于
+/// 「待选范围」状态（`sync_start = NotStarted`），**不发起任何上传**；只有用户
+/// 明确 [`start_sync`] 之后才按所选范围同步。为兼容旧调用名保留 `_and_sync` 命名。
 #[allow(clippy::too_many_arguments)]
 pub fn save_connection_and_sync(
     ctx: &CloudSyncContext,
     config: &CloudConnectionConfig,
     secret: &CloudSecret,
     sync_videos: bool,
-    now_ms: i64,
+    _now_ms: i64,
 ) -> Result<CloudSyncUpdate, String> {
     let connection = persist_connection(ctx, config, secret, sync_videos)?;
-    Ok(sync_with_connection(
+    Ok(update_from_bundle(
         ctx,
-        connection,
-        true,
+        Some(connection),
         CloudSyncTrigger::SaveConnection,
-        now_ms,
+        None,
     ))
 }
 
@@ -391,6 +394,17 @@ fn sync_guard_update(
             Some(connection),
             trigger,
             Some(no_network_outcome(CloudSyncOutcomeKind::Paused, "同步已暂停")),
+        ));
+    }
+    if !state.sync_started() {
+        return Err(update_from_bundle(
+            ctx,
+            Some(connection),
+            trigger,
+            Some(no_network_outcome(
+                CloudSyncOutcomeKind::ScopeNotStarted,
+                "尚未选择同步范围并开始同步，未上传任何内容。",
+            )),
         ));
     }
     if !manual {
@@ -529,7 +543,7 @@ fn run_sync_engine(
     }
 }
 
-fn sync_with_connection(
+pub(super) fn sync_with_connection(
     ctx: &CloudSyncContext,
     connection: CloudConnectionConfig,
     manual: bool,
@@ -680,10 +694,10 @@ pub fn set_options(
         .unwrap_or_else(|_| LibrarySyncState::new(ctx.library_id.clone()));
     let changed = state.sync_enabled != enabled
         || state.paused != paused
-        || state.sync_videos != sync_videos;
+        || state.sync_scope.videos != sync_videos;
     state.sync_enabled = enabled;
     state.paused = paused;
-    state.sync_videos = sync_videos;
+    state.sync_scope.videos = sync_videos;
     let running = enabled && !paused;
     if changed && running {
         state.last_error = None;
@@ -741,6 +755,7 @@ pub fn disconnect(ctx: &CloudSyncContext, now_ms: i64) -> CloudSyncUpdate {
     if let Ok(mut state) = paths.load_state() {
         state.sync_enabled = false;
         state.paused = false;
+        state.sync_start = SyncStartState::NotStarted;
         state.last_error = None;
         state.skipped_oversize.clear();
         write_persisted_failure(&mut state, None, None, 0);
@@ -780,3 +795,5 @@ pub use super::cloud_sync_selfhost::{
     create_pairing_code, execute_selfhost_job, reveal_connection_key, selfhost_health,
     selfhost_pair, selfhost_setup, selfhost_unavailable_msg,
 };
+
+pub use super::cloud_sync_scope::{capacity, defer_scope, set_scope, start_sync};

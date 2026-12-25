@@ -6,9 +6,9 @@
 //! 底层（第一批）职责：选择与开始状态持久化、云端已用/容量查询、按分类过滤上传、
 //! 后台自动任务不可绕过。本模块只做纯状态与展示映射，不发起任何网络/磁盘操作。
 
-use fullfold_core::sync::{SyncPhase, SyncProgress};
+use fullfold_core::sync::{ScopeUsage, SyncCapacity, SyncProgress, SyncScope, SyncStartState};
 
-use super::super::CloudSyncScene;
+use super::super::{CloudSyncScene, CloudSyncState};
 
 /// 空选择提示（与定稿原型逐字一致）。
 pub const SCOPE_HINT_EMPTY: &str = "请至少选择一类内容。";
@@ -66,40 +66,33 @@ impl ScopeCategory {
     }
 }
 
-/// 分类勾选状态（图像/剪藏默认开，视频默认关）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ScopeSelection {
-    /// 图像。
-    pub images: bool,
-    /// 剪藏。
-    pub clips: bool,
-    /// 视频原文件。
-    pub videos: bool,
-}
+/// 分类勾选状态（等价核心 `SyncScope`：图像/剪藏默认开、视频默认关）。
+pub type ScopeSelection = SyncScope;
 
-impl Default for ScopeSelection {
-    fn default() -> Self {
-        Self {
-            images: true,
-            clips: true,
-            videos: false,
-        }
-    }
-}
-
-impl ScopeSelection {
+/// 界面侧对核心 `SyncScope` 的轻量读取/格式化扩展（不另存一份状态）。
+pub trait ScopeSelectionExt {
     /// 是否一类都未选。
-    pub fn none_selected(self) -> bool {
-        !self.images && !self.clips && !self.videos
+    fn none_selected(&self) -> bool;
+    /// 已选分类数。
+    fn count(&self) -> usize;
+    /// 读取某分类勾选态。
+    fn get(&self, category: ScopeCategory) -> bool;
+    /// 写入某分类勾选态。
+    fn set(&mut self, category: ScopeCategory, on: bool);
+    /// 已选分类名的顿号串（如「图像、剪藏」）。
+    fn label(&self) -> String;
+}
+
+impl ScopeSelectionExt for ScopeSelection {
+    fn none_selected(&self) -> bool {
+        !self.any_selected()
     }
 
-    /// 已选分类数。
-    pub fn count(self) -> usize {
+    fn count(&self) -> usize {
         usize::from(self.images) + usize::from(self.clips) + usize::from(self.videos)
     }
 
-    /// 读取某分类勾选态。
-    pub fn get(self, category: ScopeCategory) -> bool {
+    fn get(&self, category: ScopeCategory) -> bool {
         match category {
             ScopeCategory::Images => self.images,
             ScopeCategory::Clips => self.clips,
@@ -107,8 +100,7 @@ impl ScopeSelection {
         }
     }
 
-    /// 写入某分类勾选态。
-    pub fn set(&mut self, category: ScopeCategory, on: bool) {
+    fn set(&mut self, category: ScopeCategory, on: bool) {
         match category {
             ScopeCategory::Images => self.images = on,
             ScopeCategory::Clips => self.clips = on,
@@ -116,8 +108,7 @@ impl ScopeSelection {
         }
     }
 
-    /// 已选分类名的顿号串（如「图像、剪藏」）。
-    pub fn label(self) -> String {
+    fn label(&self) -> String {
         ScopeCategory::ALL
             .iter()
             .filter(|cat| self.get(**cat))
@@ -148,6 +139,19 @@ pub struct ScopeInventory {
 }
 
 impl ScopeInventory {
+    /// 由底层真实分类统计（`SyncCapacity.usage`）构造。
+    pub fn from_usage(usage: &ScopeUsage) -> Self {
+        let convert = |item: fullfold_core::sync::CategoryUsage| ScopeCategoryStats {
+            count: item.count.min(usize::MAX as u64) as usize,
+            bytes: item.bytes,
+        };
+        Self {
+            images: convert(usage.images),
+            clips: convert(usage.clips),
+            videos: convert(usage.videos),
+        }
+    }
+
     /// 读取某分类统计。
     pub fn get(&self, category: ScopeCategory) -> ScopeCategoryStats {
         match category {
@@ -171,13 +175,18 @@ impl ScopeInventory {
     }
 }
 
-/// 云端容量（已知或未知）。
+/// 云端容量（真实来自 `SyncCapacity.cloud_used_bytes / cloud_limit_bytes`）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CloudQuota {
-    /// 未获取到配额（允许提示后手动开始）。
+    /// 未获取到配额（云端已用未知 `None` 或查询失败）。
     #[default]
     Unknown,
-    /// 已获取到配额（已用 + 总量）。
+    /// 已知云端已用、未知配额上限：不阻断手动开始，也不冒充剩余空间。
+    UsedOnly {
+        /// 云端已用字节数。
+        used_bytes: u64,
+    },
+    /// 已获取到已用与配额上限。
     Known {
         /// 云端已用字节数。
         used_bytes: u64,
@@ -187,20 +196,42 @@ pub enum CloudQuota {
 }
 
 impl CloudQuota {
-    /// 可用字节数；未知返回 `None`。
+    /// 由底层容量结果映射（已用 `None` → 未知；上限 `None` → 仅已用）。
+    pub fn from_capacity(capacity: &SyncCapacity) -> Self {
+        match capacity.cloud_used_bytes {
+            None => Self::Unknown,
+            Some(used_bytes) => match capacity.cloud_limit_bytes {
+                Some(total_bytes) => Self::Known {
+                    used_bytes,
+                    total_bytes,
+                },
+                None => Self::UsedOnly { used_bytes },
+            },
+        }
+    }
+
+    /// 可用字节数；未知（含仅已用）返回 `None`。
     pub fn available_bytes(self) -> Option<u64> {
         match self {
-            Self::Unknown => None,
             Self::Known {
                 used_bytes,
                 total_bytes,
             } => Some(total_bytes.saturating_sub(used_bytes)),
+            Self::Unknown | Self::UsedOnly { .. } => None,
         }
     }
 
-    /// 是否已知。
+    /// 云端已用字节数（未知返回 `None`）。
+    pub fn used_bytes(self) -> Option<u64> {
+        match self {
+            Self::Unknown => None,
+            Self::UsedOnly { used_bytes } | Self::Known { used_bytes, .. } => Some(used_bytes),
+        }
+    }
+
+    /// 是否已知可用空间（仅 `Known`）。
     pub fn is_known(self) -> bool {
-        !matches!(self, Self::Unknown)
+        matches!(self, Self::Known { .. })
     }
 }
 
@@ -267,30 +298,35 @@ pub struct ScopeEvaluation {
     pub estimate_fraction: f32,
 }
 
-/// 按定稿口径求值勾选、容量与提示（图像/剪藏默认开、视频默认关由 `selection` 决定）。
+/// 按定稿口径求值勾选、容量与提示（预计上传缺省取所选分类本地字节）。
 pub fn evaluate_scope(
     selection: ScopeSelection,
     inventory: ScopeInventory,
     quota: CloudQuota,
 ) -> ScopeEvaluation {
+    evaluate_scope_estimated(selection, inventory, quota, None)
+}
+
+/// 按定稿口径求值；`estimated_upload_bytes` 为底层真实「预计上传」字节（未知时回落所选本地字节）。
+pub fn evaluate_scope_estimated(
+    selection: ScopeSelection,
+    inventory: ScopeInventory,
+    quota: CloudQuota,
+    estimated_upload_bytes: Option<u64>,
+) -> ScopeEvaluation {
     let selected = inventory.selected(selection);
     let selected_count = selected.count;
     let selected_bytes = selected.bytes;
+    let estimate_bytes = estimated_upload_bytes.unwrap_or(selected_bytes);
     let empty = selection.none_selected();
-    let (unknown, used_bytes, total_bytes, available) = match quota {
-        CloudQuota::Unknown => (true, 0, 0, None),
-        CloudQuota::Known {
-            used_bytes,
-            total_bytes,
-        } => (
-            false,
-            used_bytes,
-            total_bytes,
-            Some(total_bytes.saturating_sub(used_bytes)),
-        ),
+    let available = quota.available_bytes();
+    let unknown = available.is_none();
+    let total_bytes = match quota {
+        CloudQuota::Known { total_bytes, .. } => total_bytes,
+        _ => 0,
     };
-    let over_by = available.and_then(|avail| (selected_bytes > avail).then(|| selected_bytes - avail));
-    let remaining = available.and_then(|avail| (selected_bytes <= avail).then(|| avail - selected_bytes));
+    let over_by = available.and_then(|avail| (estimate_bytes > avail).then(|| estimate_bytes - avail));
+    let remaining = available.and_then(|avail| (estimate_bytes <= avail).then(|| avail - estimate_bytes));
     let warn = over_by.is_some();
     let can_start = !empty && !warn;
     let show_fix = !empty && (unknown || warn);
@@ -321,26 +357,35 @@ pub fn evaluate_scope(
     } else {
         format!("可用 {}", format_scope_size(available.unwrap_or(0)))
     };
-    let used_label = if unknown {
-        "未获取到配额".to_string()
-    } else {
-        format!(
+    let used_label = match quota {
+        CloudQuota::Unknown => "未获取到配额".to_string(),
+        CloudQuota::UsedOnly { used_bytes } => {
+            format!("已用 {}", format_scope_size(used_bytes))
+        }
+        CloudQuota::Known {
+            used_bytes,
+            total_bytes,
+        } => format!(
             "已用 {} / {}",
             format_scope_size(used_bytes),
             format_scope_size(total_bytes)
-        )
+        ),
     };
-    let (used_fraction, estimate_fraction) = if unknown || total_bytes == 0 {
-        (0.0, 0.0)
-    } else {
-        let total = total_bytes as f64;
-        let used = (used_bytes as f64 / total).clamp(0.0, 1.0);
-        let est = (selected_bytes as f64 / total).clamp(0.0, 1.0 - used);
-        (used as f32, est as f32)
+    let (used_fraction, estimate_fraction) = match quota {
+        CloudQuota::Known {
+            used_bytes,
+            total_bytes,
+        } if total_bytes > 0 => {
+            let total = total_bytes as f64;
+            let used = (used_bytes as f64 / total).clamp(0.0, 1.0);
+            let est = (estimate_bytes as f64 / total).clamp(0.0, 1.0 - used);
+            (used as f32, est as f32)
+        }
+        _ => (0.0, 0.0),
     };
     ScopeEvaluation {
         selected_count,
-        selected_bytes,
+        selected_bytes: estimate_bytes,
         empty,
         unknown,
         warn,
@@ -351,7 +396,7 @@ pub fn evaluate_scope(
         total_label,
         count_label: format!("已选 {} 项", format_scope_count(selected_count)),
         used_label,
-        expected_label: format!("预计上传 {}", format_scope_size(selected_bytes)),
+        expected_label: format!("预计上传 {}", format_scope_size(estimate_bytes)),
         hint,
         used_fraction,
         estimate_fraction,
@@ -381,18 +426,20 @@ pub enum ScopeFixOutcome {
     Noop,
 }
 
-/// 首次连接范围选择/开始/稍后设置状态（挂在 `CloudSyncState.scope`，跟随快照代次重置）。
+/// 首次连接范围选择/开始/稍后设置视图（由 `CloudSyncState` 的真实同步范围/开始门/容量推导）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct CloudScopeState {
     /// 流程阶段。
     pub phase: ScopeFlowPhase,
     /// 当前勾选（图像/剪藏默认开、视频默认关）。
     pub selection: ScopeSelection,
-    /// 本机分类统计（底层提供；未就绪为 None）。
+    /// 本机分类统计（底层 `SyncCapacity.usage`；未就绪为 None）。
     pub inventory: Option<ScopeInventory>,
-    /// 云端容量。
+    /// 云端容量（底层 `cloud_used_bytes / cloud_limit_bytes`）。
     pub quota: CloudQuota,
-    /// 是否正在重新获取配额。
+    /// 底层真实「预计上传」字节（容量回包与当前勾选一致时生效）。
+    pub estimated_upload_bytes: Option<u64>,
+    /// 是否正在重新获取容量/配额。
     pub loading_quota: bool,
     /// 首次同步是否已完成。
     pub first_sync_completed: bool,
@@ -405,6 +452,38 @@ impl Default for CloudScopeState {
 }
 
 impl CloudScopeState {
+    /// 由界面云同步真实状态推导（不另存一份选择/开始/容量，避免双真相）。
+    pub fn from_sync_state(state: &CloudSyncState) -> Self {
+        let phase = if !state.connected() {
+            ScopeFlowPhase::Choosing
+        } else {
+            match state.sync_start {
+                SyncStartState::Started => ScopeFlowPhase::Started,
+                SyncStartState::Deferred => ScopeFlowPhase::Deferred,
+                SyncStartState::NotStarted => ScopeFlowPhase::Choosing,
+            }
+        };
+        let (inventory, quota, estimated_upload_bytes) = match state.capacity.as_ref() {
+            Some(capacity) => (
+                Some(ScopeInventory::from_usage(&capacity.usage)),
+                CloudQuota::from_capacity(capacity),
+                (capacity.scope == state.sync_scope).then_some(capacity.estimated_upload_bytes),
+            ),
+            None => (None, CloudQuota::Unknown, None),
+        };
+        let first_sync_completed =
+            state.sync_start.is_started() && state.last_sync_ms.is_some();
+        Self {
+            phase,
+            selection: state.sync_scope,
+            inventory,
+            quota,
+            estimated_upload_bytes,
+            loading_quota: state.capacity_loading,
+            first_sync_completed,
+        }
+    }
+
     /// 旧库/已连接（升级不被强制打断）：直接视为已开始并完成首次同步。
     pub fn legacy() -> Self {
         Self {
@@ -412,6 +491,7 @@ impl CloudScopeState {
             selection: ScopeSelection::default(),
             inventory: None,
             quota: CloudQuota::Unknown,
+            estimated_upload_bytes: None,
             loading_quota: false,
             first_sync_completed: true,
         }
@@ -424,6 +504,7 @@ impl CloudScopeState {
             selection: ScopeSelection::default(),
             inventory: None,
             quota: CloudQuota::Unknown,
+            estimated_upload_bytes: None,
             loading_quota: false,
             first_sync_completed: false,
         }
@@ -448,6 +529,7 @@ impl CloudScopeState {
             selection,
             inventory: None,
             quota: CloudQuota::Unknown,
+            estimated_upload_bytes: None,
             loading_quota: false,
             first_sync_completed: if started { first_sync_completed } else { false },
         }
@@ -472,16 +554,17 @@ impl CloudScopeState {
         self.phase == ScopeFlowPhase::Deferred
     }
 
-    /// 当前求值（未就绪库存按空统计）。
+    /// 当前求值（含底层真实预计上传字节；未就绪库存按空统计）。
     pub fn evaluation(&self) -> ScopeEvaluation {
-        evaluate_scope(
+        evaluate_scope_estimated(
             self.selection,
             self.inventory.unwrap_or_default(),
             self.quota,
+            self.estimated_upload_bytes,
         )
     }
 
-    /// 切换分类勾选：仅在待选/稍后阶段（未开始时）允许改勾选。
+    /// 切换分类勾选：仅在待选阶段允许改勾选（稍后/已开始走各自流程）。
     pub fn toggle(&mut self, category: ScopeCategory) -> bool {
         if self.phase != ScopeFlowPhase::Choosing {
             return false;
@@ -568,208 +651,42 @@ impl CloudScopeState {
     }
 }
 
-/// 首次同步进度展示（真实 `SyncProgress` + 暂停/容量不足/超限状态映射）。
-#[derive(Clone, Debug, PartialEq)]
-pub struct ScopeRunView {
-    /// 当前阶段文案（如「正在扫描图库」「正在上传」）。
-    pub phase: String,
-    /// 百分比 0..=100。
-    pub percent: u32,
-    /// 进度条占比 0..=1。
-    pub fraction: f32,
-    /// 已扫描计数文案。
-    pub scanned_label: String,
-    /// 已上传计数文案。
-    pub uploaded_label: String,
-    /// 字节文案（`已上传 X / Y`）。
-    pub bytes_label: String,
-    /// 状态说明。
-    pub status: String,
-    /// 暂停/继续按钮文案（完成后为 None）。
-    pub pause_label: Option<&'static str>,
-    /// 暂停/继续按钮是否为主按钮（暂停中/空间不足时为 true）。
-    pub pause_primary: bool,
-    /// 是否已完成。
-    pub done: bool,
-    /// 是否因空间不足暂停。
-    pub blocked: bool,
-    /// 超限文件局部提示（其余继续，不阻断）。
-    pub oversize_note: Option<String>,
-}
+impl CloudSyncState {
+    /// 当前首次连接范围视图（真实来自 `sync_scope` / `sync_start` / `capacity`）。
+    pub fn scope_view(&self) -> CloudScopeState {
+        CloudScopeState::from_sync_state(self)
+    }
 
-/// 由真实进度与冻结/暂停状态推导首次同步展示。
-#[allow(clippy::too_many_arguments)]
-pub fn scope_run_view(
-    selection: ScopeSelection,
-    inventory: Option<ScopeInventory>,
-    progress: Option<&SyncProgress>,
-    paused: bool,
-    completed: bool,
-    quota_blocked: bool,
-    provider: &str,
-    skipped_oversize: usize,
-) -> ScopeRunView {
-    let inv = inventory.unwrap_or_default();
-    let selected = inv.selected(selection);
-    let total_count = selected.count;
-    let total_bytes = selected.bytes;
-    let oversize_note = (skipped_oversize > 0)
-        .then(|| fullfold_core::sync::oversize_notice(skipped_oversize));
-    if completed && !quota_blocked {
-        return ScopeRunView {
-            phase: "同步完成".to_string(),
-            percent: 100,
-            fraction: 1.0,
-            scanned_label: format!("{} / {} 项", format_scope_count(total_count), format_scope_count(total_count)),
-            uploaded_label: format!("{} / {} 项", format_scope_count(total_count), format_scope_count(total_count)),
-            bytes_label: format!(
-                "已上传 {} / {}",
-                format_scope_size(total_bytes),
-                format_scope_size(total_bytes)
-            ),
-            status: format!("所选内容已同步到 {provider}。"),
-            pause_label: None,
-            pause_primary: false,
-            done: true,
-            blocked: false,
-            oversize_note,
-        };
+    /// 乐观写入本地勾选（随后由 `cloud_sync_defer_scope` / `cloud_sync_start_sync` 持久化）。
+    pub fn set_local_scope(&mut self, scope: SyncScope) {
+        self.sync_scope = scope;
+        self.sync_videos = scope.videos;
+        self.recompute_status();
     }
-    let Some(progress) = progress else {
-        let phase = if paused {
-            "已暂停".to_string()
-        } else {
-            "等待开始".to_string()
-        };
-        return ScopeRunView {
-            phase,
-            percent: 0,
-            fraction: 0.0,
-            scanned_label: format!("0 / {} 项", format_scope_count(total_count)),
-            uploaded_label: format!("0 / {} 项", format_scope_count(total_count)),
-            bytes_label: format!("已上传 0 MB / {}", format_scope_size(total_bytes)),
-            status: if paused {
-                SCOPE_PAUSED_NOTE.to_string()
-            } else {
-                SCOPE_RUNNING_NOTE.to_string()
-            },
-            pause_label: Some(if paused { "继续同步" } else { "暂停同步" }),
-            pause_primary: paused,
-            done: false,
-            blocked: false,
-            oversize_note,
-        };
-    };
-    let scanning = progress.phase == SyncPhase::Scanning;
-    let scanned_total = progress.items_total.or(inv_selected_count(inv, selection));
-    let scanned = match progress.phase {
-        SyncPhase::Scanning => match scanned_total {
-            Some(total) if total > 0 => format!(
-                "{} / {} 项",
-                format_scope_count(progress.items_scanned.min(total)),
-                format_scope_count(total)
-            ),
-            _ => format!("已扫描 {} 条", format_scope_count(progress.items_scanned)),
-        },
-        _ => match scanned_total {
-            Some(total) if total > 0 => format!(
-                "{} / {} 项",
-                format_scope_count(total),
-                format_scope_count(total)
-            ),
-            _ => format!("已扫描 {} 条", format_scope_count(progress.items_scanned)),
-        },
-    };
-    let mut fraction = if scanning {
-        0.0
-    } else if let Some(total) = progress.bytes_upload_total.filter(|t| *t > 0) {
-        (progress.bytes_uploaded as f64 / total as f64).clamp(0.0, 1.0) as f32
-    } else if let Some(total) = progress.objects_total.filter(|t| *t > 0) {
-        (progress.objects_done as f64 / total as f64).clamp(0.0, 1.0) as f32
-    } else {
-        0.0
-    };
-    let uploaded_total_bytes = progress.bytes_upload_total.unwrap_or(total_bytes);
-    let blocked = quota_blocked;
-    if blocked {
-        fraction = fraction.min(0.999);
-    }
-    let percent = (fraction * 100.0).floor() as u32;
-    let mut phase = if scanning {
-        "正在扫描图库".to_string()
-    } else if progress.phase == SyncPhase::Uploading {
-        if progress.detail.trim().is_empty() {
-            "正在上传".to_string()
-        } else {
-            format!("正在上传 · {}", progress.detail.trim())
+
+    /// 应用后台节流回传的真实同步进度；代次不匹配返回 `false`。
+    pub fn apply_progress(&mut self, library_gen: u64, progress: SyncProgress) -> bool {
+        if !self.is_current_library(library_gen) {
+            return false;
         }
-    } else if progress.phase == SyncPhase::Downloading {
-        "正在读取云端变更".to_string()
-    } else {
-        "正在完成同步".to_string()
-    };
-    let uploaded_label = match (scanning, progress.objects_total) {
-        (true, _) => format!("0 / {} 项", format_scope_count(total_count)),
-        (false, Some(total)) => format!(
-            "{} / {} 个对象",
-            format_scope_count(progress.objects_done.min(total)),
-            format_scope_count(total)
-        ),
-        (false, None) => format!(
-            "{} / {} 项",
-            format_scope_count(progress.objects_done.min(total_count)),
-            format_scope_count(total_count)
-        ),
-    };
-    let bytes_label = if scanning {
-        format!(
-            "已扫描 {} / {}",
-            format_scope_size(progress.bytes_scanned),
-            format_scope_size(progress.bytes_total.unwrap_or(total_bytes))
-        )
-    } else {
-        format!(
-            "已上传 {} / {}",
-            format_scope_size(progress.bytes_uploaded.min(uploaded_total_bytes)),
-            format_scope_size(uploaded_total_bytes)
-        )
-    };
-    let status = if blocked {
-        SCOPE_BLOCKED_NOTE.to_string()
-    } else if paused {
-        SCOPE_PAUSED_NOTE.to_string()
-    } else {
-        SCOPE_RUNNING_NOTE.to_string()
-    };
-    if blocked {
-        phase = SCOPE_BLOCKED_PHASE.to_string();
-    } else if paused {
-        phase = format!("已暂停 · {phase}");
+        if self.paused || !self.connected() {
+            return false;
+        }
+        self.progress = Some(progress);
+        true
     }
-    let (pause_label, pause_primary) = if blocked || paused {
-        (Some("继续同步"), true)
-    } else {
-        (Some("暂停同步"), false)
-    };
-    ScopeRunView {
-        phase,
-        percent: if blocked { percent.min(99) } else { percent },
-        fraction,
-        scanned_label: scanned,
-        uploaded_label,
-        bytes_label,
-        status,
-        pause_label,
-        pause_primary,
-        done: false,
-        blocked,
-        oversize_note,
-    }
-}
 
-fn inv_selected_count(inv: ScopeInventory, selection: ScopeSelection) -> Option<usize> {
-    let count = inv.selected(selection).count;
-    (count > 0).then_some(count)
+    /// 应用底层容量回包（失败保留旧值，未知仍为 None，不冒充 0）。
+    pub fn apply_capacity(&mut self, library_gen: u64, result: Result<SyncCapacity, String>) -> bool {
+        if !self.is_current_library(library_gen) {
+            return false;
+        }
+        self.capacity_loading = false;
+        if let Ok(capacity) = result {
+            self.capacity = Some(capacity);
+        }
+        true
+    }
 }
 
 #[cfg(test)]
