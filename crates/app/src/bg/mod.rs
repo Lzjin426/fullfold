@@ -88,6 +88,8 @@ pub mod cloud_sync_msgs;
 #[cfg(not(target_family = "wasm"))]
 mod cloud_sync_more;
 #[cfg(not(target_family = "wasm"))]
+mod cloud_sync_control;
+#[cfg(not(target_family = "wasm"))]
 mod cloud_sync_ops;
 #[cfg(not(target_family = "wasm"))]
 mod cloud_sync_runtime;

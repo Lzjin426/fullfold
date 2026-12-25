@@ -74,12 +74,20 @@ impl SecretStore for CloudSecretStore {
         if account.trim().is_empty() {
             return Err("凭据账户名为空".to_string());
         }
+        #[cfg(feature = "devtools")]
+        if let Some(path) = devtools_secret_file() {
+            return devtools_file::save(&path, account, value);
+        }
         sys::save(account, value)
     }
 
     fn load(&self, account: &str) -> Result<Option<String>, String> {
         if account.trim().is_empty() {
             return Ok(None);
+        }
+        #[cfg(feature = "devtools")]
+        if let Some(path) = devtools_secret_file() {
+            return devtools_file::load(&path, account);
         }
         sys::load(account)
     }
@@ -88,7 +96,59 @@ impl SecretStore for CloudSecretStore {
         if account.trim().is_empty() {
             return Ok(());
         }
+        #[cfg(feature = "devtools")]
+        if let Some(path) = devtools_secret_file() {
+            return devtools_file::delete(&path, account);
+        }
         sys::delete(account)
+    }
+}
+
+/// devtools 真窗验收专用：设置 `FULLFOLD_DEVTOOLS_SECRET_FILE` 后，凭据读写改走隔离 JSON 文件，
+/// 不触碰系统钥匙串；正式构建（未启用 `devtools`）完全不编入。
+#[cfg(feature = "devtools")]
+fn devtools_secret_file() -> Option<std::path::PathBuf> {
+    std::env::var_os("FULLFOLD_DEVTOOLS_SECRET_FILE")
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+}
+
+#[cfg(feature = "devtools")]
+mod devtools_file {
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    fn read(path: &Path) -> BTreeMap<String, String> {
+        std::fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    fn write(path: &Path, map: &BTreeMap<String, String>) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|_| "无法创建隔离凭据目录".to_string())?;
+        }
+        let body = serde_json::to_vec(map).map_err(|_| "隔离凭据序列化失败".to_string())?;
+        std::fs::write(path, body).map_err(|_| "写入隔离凭据失败".to_string())
+    }
+
+    pub(super) fn save(path: &Path, account: &str, value: &str) -> Result<(), String> {
+        let mut map = read(path);
+        map.insert(account.to_string(), value.to_string());
+        write(path, &map)
+    }
+
+    pub(super) fn load(path: &Path, account: &str) -> Result<Option<String>, String> {
+        Ok(read(path).get(account).cloned())
+    }
+
+    pub(super) fn delete(path: &Path, account: &str) -> Result<(), String> {
+        let mut map = read(path);
+        if map.remove(account).is_some() {
+            write(path, &map)?;
+        }
+        Ok(())
     }
 }
 

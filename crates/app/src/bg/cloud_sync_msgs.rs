@@ -254,6 +254,19 @@ impl CloudSyncJob {
         }
     }
 
+    /// 是否为自部署控制类轻任务（健康检查/配对/初始化/生成配对码/揭示密钥）：
+    /// 这些任务走独立短线程，不排在长同步之后，避免阻塞「显示/复制/生成配对码」。
+    pub fn is_selfhost_control(&self) -> bool {
+        matches!(
+            self,
+            Self::CloudSyncSelfHostedHealth { .. }
+                | Self::CloudSyncSelfHostedPair { .. }
+                | Self::CloudSyncSelfHostedSetup { .. }
+                | Self::CloudSyncCreatePairingCode { .. }
+                | Self::CloudSyncRevealConnectionKey { .. }
+        )
+    }
+
     /// 是否为一键部署专属任务（由独立部署线程处理，不占用普通同步通道）。
     pub fn is_deploy(&self) -> bool {
         matches!(

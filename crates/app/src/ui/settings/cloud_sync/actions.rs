@@ -399,7 +399,29 @@ impl AppView {
         self.window_controls.cloud_sync_ui.pairing_generating = true;
         self.window_controls.cloud_sync_ui.copied_pairing = false;
         self.cloud_sync.selfhost_error = None;
+        let serial = self
+            .window_controls
+            .cloud_sync_ui
+            .bump_pairing_generate_serial();
         self.cloud_sync_create_pairing_code(cx);
+        // 兜底看门狗：后台 10 秒内未回包（超时/慢网/线程异常）也必须解除「正在生成」并给出可重试人话错误。
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(9_000))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let ui = &mut this.window_controls.cloud_sync_ui;
+                if !ui.pairing_generating || ui.pairing_generate_serial != serial {
+                    return;
+                }
+                ui.pairing_generating = false;
+                ui.bump_pairing_generate_serial();
+                this.cloud_sync.selfhost_error =
+                    Some("生成配对码超时，请检查网络后重试。".to_string());
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -407,6 +429,7 @@ impl AppView {
     pub(crate) fn cloud_sync_after_pairing_code(&mut self, ok: bool, cx: &mut Context<Self>) {
         let ui = &mut self.window_controls.cloud_sync_ui;
         ui.pairing_generating = false;
+        ui.bump_pairing_generate_serial();
         if ok {
             ui.copied_pairing = false;
             ui.bump_pairing_tick();

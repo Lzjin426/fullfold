@@ -128,6 +128,9 @@ pub struct CloudScheduler {
     retired: Vec<Lane>,
     deploy: super::cloud_sync_deploy::DeployRuntime,
     shutdown_wait: Duration,
+    /// 自部署控制类轻任务（显示密钥/生成配对码/健康/配对）独立取消令牌，不占同步 lane。
+    control_cancel: Arc<AtomicBool>,
+    control_gen: Option<u64>,
 }
 
 impl CloudScheduler {
@@ -141,6 +144,8 @@ impl CloudScheduler {
             retired: Vec::new(),
             deploy,
             shutdown_wait: CLOUD_SHUTDOWN_WAIT,
+            control_cancel: Arc::new(AtomicBool::new(false)),
+            control_gen: None,
         }
     }
 
@@ -168,6 +173,16 @@ impl CloudScheduler {
             return;
         }
         let generation = job.target().library_gen;
+        if self.control_gen.is_some_and(|g| g != generation)
+            || matches!(job, CloudSyncJob::CloudSyncDisconnect { .. })
+        {
+            self.control_cancel.store(true, Ordering::SeqCst);
+            self.control_gen = None;
+        }
+        if job.is_selfhost_control() {
+            self.submit_selfhost_control(job, generation);
+            return;
+        }
         let replace = match &self.lane {
             Some(lane) => {
                 lane.generation != generation
@@ -189,8 +204,26 @@ impl CloudScheduler {
         }
     }
 
+    /// 自部署控制类任务：独立短线程直接执行，不与长同步串行排队。
+    fn submit_selfhost_control(&mut self, job: CloudSyncJob, generation: u64) {
+        if self.control_gen != Some(generation) {
+            self.control_cancel.store(true, Ordering::SeqCst);
+            self.control_cancel = Arc::new(AtomicBool::new(false));
+            self.control_gen = Some(generation);
+        }
+        super::cloud_sync_control::spawn(
+            self.factory.clone(),
+            self.sink.clone(),
+            self.control_cancel.clone(),
+            job,
+            generation,
+        );
+    }
+
     /// 取消全部任务并有界等待线程结束；超时线程会被分离（取消标记已置位，稍后自行退出）。
     pub fn shutdown(&mut self, wait: Duration) {
+        self.control_cancel.store(true, Ordering::SeqCst);
+        self.control_gen = None;
         self.deploy.shutdown(wait);
         let mut lanes = Vec::new();
         if let Some(mut lane) = self.lane.take() {

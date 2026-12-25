@@ -679,9 +679,21 @@ fn cloud_sync_selfhost_setup_pair_and_messages() {
     state.hide_revealed_connection_key();
     assert!(state.revealed_connection_key.is_none());
 
-    // 任意快照刷新都会清除显式揭示的明文。
+    // 普通刷新快照（连接与密钥摘要未变）不得清掉用户正在查看的明文；
+    // 连接身份变化或断开时才清除。
+    let refreshed = saved.clone();
     assert!(state.apply_reveal_connection_key(library_gen, Ok(key.clone())));
-    assert!(state.apply_update(saved, NOW + 10));
+    assert!(state.apply_update(refreshed.clone(), NOW + 10));
+    assert!(
+        state.revealed_connection_key.is_some(),
+        "普通刷新快照不应清除已揭示明文"
+    );
+    let mut switched = refreshed.clone();
+    switched.snapshot.connection = Some(CloudConnectionConfig::new_self_hosted(
+        "自部署",
+        format!("{base}/"),
+    ));
+    assert!(state.apply_update(switched, NOW + 20));
     assert!(state.revealed_connection_key.is_none());
 
     // 当前文章已落远端对象；配对码/密钥/部署令牌均未写入配置或图库文件。
@@ -1056,4 +1068,64 @@ fn cloud_sync_library_extra_field_merge_converges_up_to_date() {
     assert_eq!(out_a2.status, SyncOutcomeStatus::UpToDate);
     let state_a = engine_a.load_state().unwrap();
     assert_eq!(state_a.log.len(), log_len_a, "设备 A 也不得追加同步日志");
+}
+
+// ---------------------------------------------------------------- 5. 控制类任务不排队
+
+#[test]
+fn cloud_sync_selfhost_control_jobs_bypass_slow_sync_lane() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("lib");
+    let config_dir = tmp.path().join("config");
+    let backend = Fullfold::open(&root).unwrap();
+    capture_article(&backend, "控制任务文章", BASE_TEXT);
+    let library_id = backend.info().id;
+    let store: Arc<dyn SecretStore> = Arc::new(InMemorySecretStore::new());
+    let mut stub_config = StubConfig::default();
+    stub_config.head_delay_ms = 1_500;
+    let stub = Stub::start(stub_config);
+    let base = stub.base_url();
+    let key = stub.connection_key();
+    let ctx = CloudSyncContext::new(
+        root.clone(),
+        config_dir.clone(),
+        library_id.clone(),
+        1,
+        Edition::Dev,
+        "测试设备",
+        store.clone(),
+        default_remote_factory(),
+    );
+    let config = CloudConnectionConfig::new_self_hosted("自部署", format!("{base}/"));
+    let secret = CloudSecret::self_hosted(key.clone());
+    save_connection_and_sync(&ctx, &config, &secret, false, NOW).unwrap();
+    let (mut scheduler, buf) = start_scheduler(config_dir.clone(), store.clone());
+    let lib_target = target(&root, &library_id, 1);
+
+    // 长同步（/v1/head 延迟 1.5s）占住串行 lane：生成配对码与显示密钥必须立刻回包。
+    scheduler.submit(CloudSyncJob::CloudSyncSyncNow {
+        target: lib_target.clone(),
+    });
+    let started = Instant::now();
+    scheduler.submit(CloudSyncJob::CloudSyncCreatePairingCode {
+        target: lib_target.clone(),
+    });
+    let pairing = wait_pairing_code(&buf).expect("生成配对码不应排队等同步");
+    assert!(pairing.code.starts_with("qp_"));
+    assert!(
+        started.elapsed() < Duration::from_millis(1_200),
+        "配对码被长同步阻塞：{:?}",
+        started.elapsed()
+    );
+    let started = Instant::now();
+    scheduler.submit(CloudSyncJob::CloudSyncRevealConnectionKey {
+        target: lib_target.clone(),
+    });
+    assert_eq!(wait_reveal(&buf).expect("显示密钥不应排队等同步"), key);
+    assert!(
+        started.elapsed() < Duration::from_millis(1_200),
+        "显示密钥被长同步阻塞：{:?}",
+        started.elapsed()
+    );
+    scheduler.shutdown(Duration::from_millis(500));
 }
