@@ -13,15 +13,14 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use fullfold_core::sync::{
-    RemoteError, RemoteErrorKind, SyncOutcome, SyncOutcomeStatus, SyncRemote,
-};
+use fullfold_core::sync::{SyncOutcome, SyncOutcomeStatus, SyncRemote};
 
 #[path = "cloud_sync_runtime_catalog.rs"]
 mod catalog_remote;
 
 use super::cloud_sync_msgs::{CloudSyncJob, CloudSyncMsg};
 use super::cloud_sync_progress::progress_emitter;
+pub(super) use super::cloud_sync_cancellable::wrap_cancellable;
 use super::{cloud_sync, Msg};
 use crate::state::cloud_sync::{
     cloud_now_ms, CloudFailure, CloudLibraryTarget, CloudSyncOutcomeKind, CloudSyncOutcomeSummary,
@@ -36,49 +35,6 @@ pub type CloudContextFactory =
 pub type CloudMsgSink = Arc<dyn Fn(Msg) + Send + Sync>;
 /// 退出时等待云同步线程结束的有界时长。
 pub const CLOUD_SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
-
-fn cancelled_remote_error() -> RemoteError {
-    RemoteError::new(RemoteErrorKind::Cancelled)
-}
-
-/// 可中断的远端适配器：每次操作前后检查取消标记；一旦取消立即返回
-/// [`RemoteErrorKind::Cancelled`]，不改变正常远端错误语义。
-struct CancellableRemote {
-    inner: Box<dyn SyncRemote>,
-    cancel: Arc<AtomicBool>,
-    pause: Arc<AtomicBool>,
-}
-
-impl CancellableRemote {
-    fn check(&self) -> Result<(), RemoteError> {
-        if self.cancel.load(Ordering::SeqCst) {
-            Err(cancelled_remote_error())
-        } else {
-            Ok(())
-        }
-    }
-
-    fn run<T>(
-        &self,
-        op: impl FnOnce(&dyn SyncRemote) -> Result<T, RemoteError>,
-    ) -> Result<T, RemoteError> {
-        self.check()?;
-        let result = op(self.inner.as_ref());
-        if self.cancel.load(Ordering::SeqCst) {
-            return Err(cancelled_remote_error());
-        }
-        result
-    }
-}
-
-/// 为远端套上取消/暂停检查适配器（两个令牌相互独立）。
-pub(super) fn wrap_cancellable(
-    inner: Box<dyn SyncRemote>,
-    cancel: Arc<AtomicBool>,
-    pause: Arc<AtomicBool>,
-) -> Box<dyn SyncRemote> {
-    Box::new(CancellableRemote { inner, cancel, pause })
-}
 
 /// 关闭/暂停等零网络结果摘要。
 pub(super) fn no_network_outcome(
@@ -132,6 +88,9 @@ pub struct CloudScheduler {
     retired: Vec<Lane>,
     deploy: super::cloud_sync_deploy::DeployRuntime,
     shutdown_wait: Duration,
+    /// 自部署控制类轻任务（显示密钥/生成配对码/健康/配对）独立取消令牌，不占同步 lane。
+    control_cancel: Arc<AtomicBool>,
+    control_gen: Option<u64>,
 }
 
 impl CloudScheduler {
@@ -145,6 +104,8 @@ impl CloudScheduler {
             retired: Vec::new(),
             deploy,
             shutdown_wait: CLOUD_SHUTDOWN_WAIT,
+            control_cancel: Arc::new(AtomicBool::new(false)),
+            control_gen: None,
         }
     }
 
@@ -172,6 +133,16 @@ impl CloudScheduler {
             return;
         }
         let generation = job.target().library_gen;
+        if self.control_gen.is_some_and(|g| g != generation)
+            || matches!(job, CloudSyncJob::CloudSyncDisconnect { .. })
+        {
+            self.control_cancel.store(true, Ordering::SeqCst);
+            self.control_gen = None;
+        }
+        if job.is_selfhost_control() {
+            self.submit_selfhost_control(job, generation);
+            return;
+        }
         let replace = match &self.lane {
             Some(lane) => {
                 lane.generation != generation
@@ -204,8 +175,26 @@ impl CloudScheduler {
         }
     }
 
+    /// 自部署控制类任务：独立短线程直接执行，不与长同步串行排队。
+    fn submit_selfhost_control(&mut self, job: CloudSyncJob, generation: u64) {
+        if self.control_gen != Some(generation) {
+            self.control_cancel.store(true, Ordering::SeqCst);
+            self.control_cancel = Arc::new(AtomicBool::new(false));
+            self.control_gen = Some(generation);
+        }
+        super::cloud_sync_control::spawn(
+            self.factory.clone(),
+            self.sink.clone(),
+            self.control_cancel.clone(),
+            job,
+            generation,
+        );
+    }
+
     /// 取消全部任务并有界等待线程结束；超时线程会被分离（取消标记已置位，稍后自行退出）。
     pub fn shutdown(&mut self, wait: Duration) {
+        self.control_cancel.store(true, Ordering::SeqCst);
+        self.control_gen = None;
         self.deploy.shutdown(wait);
         let mut lanes = Vec::new();
         if let Some(mut lane) = self.lane.take() {

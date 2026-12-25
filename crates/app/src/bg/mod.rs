@@ -86,11 +86,15 @@ mod cloud_sync_deploy_state;
 #[doc(hidden)]
 pub mod cloud_sync_msgs;
 #[cfg(not(target_family = "wasm"))]
+mod cloud_sync_cancellable;
+#[cfg(not(target_family = "wasm"))]
 mod cloud_sync_progress;
 #[cfg(not(target_family = "wasm"))]
 mod cloud_sync_remote_build;
 #[cfg(not(target_family = "wasm"))]
 mod cloud_sync_more;
+#[cfg(not(target_family = "wasm"))]
+mod cloud_sync_control;
 #[cfg(not(target_family = "wasm"))]
 mod cloud_sync_ops;
 #[cfg(not(target_family = "wasm"))]

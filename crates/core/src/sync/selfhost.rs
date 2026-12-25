@@ -199,6 +199,17 @@ fn is_loopback_url(raw: &str) -> bool {
     }
 }
 
+/// 生成配对码专用短超时 Agent：界面要求 10 秒内给出结果，不能用长同步的 30 秒读超时。
+fn pairing_code_agent_for(base_url: &str) -> ureq::Agent {
+    let connect = Duration::from_secs(4);
+    let read = Duration::from_secs(6);
+    if is_loopback_url(base_url) {
+        crate::net::direct_agent_with_timeouts(connect, read, 0)
+    } else {
+        crate::net::agent_with_timeouts(connect, read, 0)
+    }
+}
+
 /// 默认 Agent：回环地址强制直连（绕过系统/手动代理），非回环禁用自动重定向。
 fn default_agent_for(base_url: &str) -> ureq::Agent {
     if is_loopback_url(base_url) {
@@ -537,9 +548,13 @@ impl SelfHostedRemote {
     /// 生成一次性配对码（`POST /v1/pairing-codes`，Bearer 鉴权）。
     pub fn create_pairing_code(&self) -> Result<PairingCode, RemoteError> {
         let url = format!("{}/v1/pairing-codes", self.config.url);
-        let response = self.send_authed(
+        let agent = pairing_code_agent_for(&self.config.url);
+        let auth = format!("Bearer {}", self.config.connection_key);
+        let response = send_request(
+            &agent,
             "POST",
             &url,
+            Some(&auth),
             &[("Content-Type", "application/json")],
             Some(b""),
         )?;

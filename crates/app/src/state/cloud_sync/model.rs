@@ -373,10 +373,18 @@ impl CloudSyncState {
         if !self.is_current_library(snapshot.library_gen) {
             return false;
         }
+        let previous_connection_id = self.connection.as_ref().map(|c| c.id().to_string());
+        let previous_key_hint = self.key_hint.clone();
         self.library_id = Some(snapshot.library_id);
         self.connection = snapshot.connection;
         self.key_hint = snapshot.key_hint;
-        self.revealed_connection_key = None;
+        // 显式揭示的连接密钥只在连接身份/密钥摘要变化或断开时清除；普通刷新快照
+        // （前台回焦、定时轻量检查）不得把用户正在查看的明文秒清。
+        let connection_changed =
+            self.connection.as_ref().map(|c| c.id().to_string()) != previous_connection_id;
+        if connection_changed || self.key_hint != previous_key_hint || self.connection.is_none() {
+            self.revealed_connection_key = None;
+        }
         if self
             .connection
             .as_ref()

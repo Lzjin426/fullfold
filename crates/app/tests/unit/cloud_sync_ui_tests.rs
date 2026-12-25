@@ -1270,3 +1270,23 @@ fn progress_lines_cover_scanning_uploading_and_clear_on_finish() {
     ));
     assert_eq!(state.status, CloudSyncStatus::Synced);
 }
+
+#[test]
+fn devices_generation_serial_invalidates_stale_watchdog() {
+    let mut ui = CloudSyncUiState::new();
+    ui.reset_for_entry(true);
+    assert!(ui.open_devices());
+    ui.pairing_generating = true;
+    let serial = ui.bump_pairing_generate_serial();
+    // 关闭重开后旧看门狗代次必须失效，不得误清新一轮生成态。
+    assert!(ui.close_devices());
+    assert!(!ui.pairing_generating);
+    assert!(ui.open_devices());
+    ui.pairing_generating = true;
+    let serial2 = ui.bump_pairing_generate_serial();
+    assert_ne!(serial, serial2);
+    // 回包/超时结算后再次生成也换新代次。
+    ui.pairing_generating = false;
+    let serial3 = ui.bump_pairing_generate_serial();
+    assert_ne!(serial2, serial3);
+}

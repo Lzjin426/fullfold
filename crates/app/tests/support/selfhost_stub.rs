@@ -32,6 +32,8 @@ pub struct StubConfig {
     /// 为 true 时 `/v1/setup` 接受任意非空部署令牌（一键部署测试的随机 SETUP_TOKEN 用）。
     pub accept_any_setup_token: bool,
     pub quota_limit_bytes: Option<u64>,
+    /// 让 `/v1/head` 延迟响应（模拟长同步占住串行 lane，验证控制类任务不排队）。
+    pub head_delay_ms: u64,
     pub service: String,
     pub protocol: String,
     pub storage: String,
@@ -49,6 +51,7 @@ impl Default for StubConfig {
             setup_disabled: false,
             accept_any_setup_token: false,
             quota_limit_bytes: None,
+            head_delay_ms: 0,
             service: "fullfold-cloud-sync".to_string(),
             protocol: SELFHOST_PROTOCOL.to_string(),
             storage: "do".to_string(),
@@ -187,6 +190,11 @@ impl Stub {
         self.state.lock().unwrap().config.quota_limit_bytes = limit;
     }
 
+    /// 让 `/v1/head` 延迟指定毫秒响应。
+    pub fn set_head_delay_ms(&self, delay_ms: u64) {
+        self.state.lock().unwrap().config.head_delay_ms = delay_ms;
+    }
+
     /// 当前远端头部。
     pub fn head(&self) -> Option<Head> {
         self.state.lock().unwrap().head.clone()
@@ -308,6 +316,10 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<Mutex<StubState>>) {
         }
     }
     body.truncate(content_length);
+    let head_delay_ms = state.lock().unwrap().config.head_delay_ms;
+    if head_delay_ms > 0 && target.starts_with("/v1/head") {
+        thread::sleep(Duration::from_millis(head_delay_ms));
+    }
 
     let (status, extra_headers, response_body) = {
         let mut guard = state.lock().unwrap();

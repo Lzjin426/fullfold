@@ -10,7 +10,7 @@ use fullfold_core::sync::{
     Head, HeadRef, ObjectKey, RemoteError, SyncRemote,
 };
 
-use super::CancellableRemote;
+use super::super::cloud_sync_cancellable::CancellableRemote;
 
 impl SyncRemote for CancellableRemote {
     fn is_cancelled(&self) -> bool {

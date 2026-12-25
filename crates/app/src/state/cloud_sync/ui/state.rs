@@ -162,6 +162,8 @@ pub struct CloudSyncUiState {
     pub copy_key_after_reveal: bool,
     /// 设备弹层是否正在生成配对码。
     pub pairing_generating: bool,
+    /// 生成配对码请求代次（关闭弹层/回包/超时后旧看门狗失效）。
+    pub pairing_generate_serial: u64,
     /// 配对码是否刚复制。
     pub copied_pairing: bool,
     /// 连接密钥是否刚复制。
@@ -193,6 +195,7 @@ impl CloudSyncUiState {
             health_pending: None,
             copy_key_after_reveal: false,
             pairing_generating: false,
+            pairing_generate_serial: 0,
             copied_pairing: false,
             copied_key: false,
             pairing_tick_generation: 0,
@@ -380,6 +383,7 @@ impl CloudSyncUiState {
         self.pairing_generating = false;
         self.copy_key_after_reveal = false;
         self.bump_pairing_tick();
+        self.bump_pairing_generate_serial();
         true
     }
 
@@ -395,6 +399,7 @@ impl CloudSyncUiState {
         self.pairing_generating = false;
         self.copy_key_after_reveal = false;
         self.bump_pairing_tick();
+        self.bump_pairing_generate_serial();
         true
     }
 
@@ -431,6 +436,7 @@ impl CloudSyncUiState {
         self.copied_pairing = false;
         self.copy_key_after_reveal = false;
         self.bump_pairing_tick();
+        self.bump_pairing_generate_serial();
     }
 
     /// 根据最新连接快照调整场景（纯逻辑，AppView 副作用由调用方完成）。
@@ -497,6 +503,12 @@ impl CloudSyncUiState {
     pub fn bump_pairing_tick(&mut self) -> u64 {
         self.pairing_tick_generation = self.pairing_tick_generation.wrapping_add(1);
         self.pairing_tick_generation
+    }
+
+    /// 刷新生成配对码请求代次（关闭弹层/回包/超时后旧看门狗失效）。
+    pub fn bump_pairing_generate_serial(&mut self) -> u64 {
+        self.pairing_generate_serial = self.pairing_generate_serial.wrapping_add(1);
+        self.pairing_generate_serial
     }
 
     /// 刷新部署进度定时器代次（旧回调失效）。
