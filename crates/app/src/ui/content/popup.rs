@@ -125,8 +125,9 @@ impl AppView {
                         0.0,
                         p.is_dark,
                     );
-                    let row = h_flex()
+                    let mut row = h_flex()
                         .id(key)
+                        .relative()
                         .h(px(EXTERNAL_REPO_ROW_H))
                         .px(px(menu_metrics::ROW_PAD_X))
                         .gap(px(8.))
@@ -157,7 +158,15 @@ impl AppView {
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(p.text)
                                 .child(title),
-                        )
+                        );
+                    #[cfg(feature = "devtools")]
+                    {
+                        row = row.child(crate::devtools::named_rect_probe(&format!(
+                            "ext_add:{}",
+                            kind.as_str()
+                        )));
+                    }
+                    let row = row
                         .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                             this.set_hover_target(key, if *h { 1. } else { 0. });
                             cx.notify();

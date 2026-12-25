@@ -487,16 +487,15 @@ pub(super) fn apply_command(
             }
             // 收起启动提示卡（如全局快捷键冲突），避免遮挡阅读区右上角的取证。
             "notice" | "notices" => {
-                if app.notices.cards.is_empty() {
+                let lower = value.to_ascii_lowercase();
+                if lower == "action" || lower.starts_with("action:") {
+                    let arg = lower.strip_prefix("action").unwrap_or("").trim_start_matches(':').trim();
+                    acted |= super::commands_reader::trigger_notice_action(app, arg, window, cx);
                     continue;
                 }
-                if matches!(
-                    value.to_ascii_lowercase().as_str(),
-                    "dismiss" | "clear" | "close" | "1" | "true"
-                ) {
-                    app.notices.cards.clear();
-                    cx.notify();
-                    acted = true;
+                if app.notices.cards.is_empty() { continue; }
+                if matches!(lower.as_str(), "dismiss" | "clear" | "close" | "1" | "true") {
+                    app.notices.cards.clear(); cx.notify(); acted = true;
                 }
             }
             // 小弹窗开关（`popup=filter|more|import|close`），供双语截屏切换浮层。
@@ -516,11 +515,7 @@ pub(super) fn apply_command(
                     cx.notify();
                     acted = true;
                 }
-                "close" | "none" | "off" => {
-                    app.close_popup();
-                    cx.notify();
-                    acted = true;
-                }
+                "close" | "none" | "off" => { app.close_popup(); cx.notify(); acted = true; }
                 _ => {}
             },
             // 设置页界面语言下拉开合（`lang_dropdown=open|close|toggle`），截图证据用。
@@ -700,6 +695,9 @@ pub(super) fn apply_command(
             }
             "search" | "source" | "tag_filter" | "panel_source" | "eagle_repo" | "repo_remove"
             | "eagle_folder" => acted |= super::commands_external::apply_external_command(app, key, value, window, cx),
+            "mount" | "ext_mount" | "ext_repo" => acted |= super::commands_mount::apply_mount_command(app, key, value, window, cx),
+            "popout" | "item" => acted |= super::commands_popout::apply_popout_command(app, key, value, window, cx),
+            "select" | "selection_clear" | "translation" => acted |= super::commands_reader::apply_reader_command(app, key, value, window, cx),
             // 统一导出弹窗相关指令已按分组拆到 `commands_export.rs`。
             "export" | "export_target" | "export_folder" | "export_dir" | "export_submit" | "imgexp_dir" => {
                 if super::commands_export::apply_export_command(app, key, value, window, cx) {
@@ -764,6 +762,7 @@ pub(super) fn apply_command(
                     app.cancel_dialog(cx);
                     acted = true;
                 }
+                "confirm" | "yes" | "ok" => { app.confirm_dialog(cx); acted = true; }
                 _ => {}
             },
             // 快捷键页视觉巡检：录制态 / 按键输入 / 单项重置 / 全部恢复默认。

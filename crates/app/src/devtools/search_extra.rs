@@ -51,5 +51,5 @@ pub(super) fn inject(
         r.insert("search_filter_btn".into(), rect_json(&rects.search_filter_btn));
         r.insert("search_source_trigger".into(), rect_json(&rects.search_source_trigger));
     }
-    body
+    super::rw_probe::inject(body, app)
 }

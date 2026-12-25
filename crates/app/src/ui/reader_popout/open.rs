@@ -50,6 +50,8 @@ mod native {
             });
             for key in removed {
                 self.popout_windows.tracker.release(&key);
+                #[cfg(feature = "devtools")]
+                crate::devtools::popout_probe::forget(&key);
                 let _ = &key;
             }
         }
@@ -71,6 +73,8 @@ mod native {
                         .iter()
                         .find(|entry| entry.key == key)
                     {
+                        #[cfg(feature = "devtools")]
+                        crate::devtools::popout_probe::note_focus_request(key);
                         let _ = entry
                             .handle
                             .update(cx, |_, window, _| window.activate_window());
@@ -273,6 +277,10 @@ mod native {
                 clip.clear_annotation_transients();
                 clip.editing_hl = None;
             }
+            if let Some(key) = self.reader_popout.as_ref().map(|pop| pop.key.clone()) {
+                #[cfg(feature = "devtools")]
+                crate::devtools::popout_probe::forget(&key);
+            }
             self.reader_popout = None;
             window.remove_window();
             cx.notify();
@@ -281,6 +289,8 @@ mod native {
         /// 切库 / 关主窗：关闭全部独立阅读窗并清空去重登记。
         pub(crate) fn close_all_reader_popouts(&mut self, cx: &mut Context<Self>) {
             self.popout_windows.tracker.clear_for_library_switch();
+            #[cfg(feature = "devtools")]
+            crate::devtools::popout_probe::forget_all();
             let entries: Vec<super::super::PopoutWindowEntry> =
                 self.popout_windows.entries.drain(..).collect();
             for entry in entries {
@@ -489,6 +499,8 @@ mod native {
         ) {
             self.prune_reader_popouts(cx);
             self.popout_windows.entries.retain(|entry| entry.key != key);
+            #[cfg(feature = "devtools")]
+            crate::devtools::popout_probe::forget(key);
             self.popout_windows.tracker.release(key);
             cx.notify();
         }

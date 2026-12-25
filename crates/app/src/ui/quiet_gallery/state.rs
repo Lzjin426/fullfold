@@ -328,6 +328,8 @@ impl AppView {
             Ok(mut outcome) => {
                 self.quiet.offline_notice = None;
                 let skipped_links = outcome.skipped_links;
+                #[cfg(feature = "devtools")]
+                { self.devtools_hub.last_skipped_links = skipped_links; }
                 self.quiet.eagle_folders = outcome.eagle_folders.take();
                 if let Some(repo) = self.quiet.repos.iter_mut().find(|r| r.id == repo_id) {
                     repo.available = true;

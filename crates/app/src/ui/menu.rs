@@ -344,7 +344,7 @@ fn menu_item_base_indented<V: MenuHost>(
                 .bg(p.divider),
         );
     }
-    item.child(icon)
+    let mut item = item.child(icon)
         .focusable()
         .tab_index(0)
         .focus_visible(move |s| {
@@ -364,11 +364,13 @@ fn menu_item_base_indented<V: MenuHost>(
                 .whitespace_nowrap()
                 .text_ellipsis()
                 .child(label.into()),
-        )
-        .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-            this.set_menu_hover(&key_s, if *h { 1. } else { 0. });
-            cx.notify();
-        }))
+        );
+    #[cfg(feature = "devtools")]
+    { item = item.child(crate::devtools::named_rect_probe(&key_s)); }
+    item.on_hover(cx.listener(move |this, h: &bool, _, cx| {
+        this.set_menu_hover(&key_s, if *h { 1. } else { 0. });
+        cx.notify();
+    }))
 }
 
 /// 分组标题：11px 弱文字，固定 20px 行高，不参与压缩。

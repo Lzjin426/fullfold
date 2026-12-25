@@ -92,7 +92,7 @@ pub(crate) fn pill_icon_btn_shell(
 ) -> Stateful<Div> {
     let bg = pill_button_bg(active, enabled, hover, p);
     let fg = pill_icon_fg(active, enabled, hover, p);
-    div()
+    let mut btn = div()
         .id(key.to_string())
         .relative()
         .w(px(metrics::TOOLBAR_PILL_BTN_W))
@@ -103,7 +103,10 @@ pub(crate) fn pill_icon_btn_shell(
         .items_center()
         .justify_center()
         .when(enabled, |d| d.cursor_pointer())
-        .child(icon_el(icon, metrics::ICON_TOOLBAR, fg))
+        .child(icon_el(icon, metrics::ICON_TOOLBAR, fg));
+    #[cfg(feature = "devtools")]
+    { btn = btn.child(crate::devtools::named_rect_probe(key)); }
+    btn
 }
 
 /// 单按钮胶囊内的 28×28 图标按钮，配色与悬停语义同 `pill_icon_btn_shell`。
@@ -143,8 +146,9 @@ pub(crate) fn pill_label_btn_shell(
 ) -> Stateful<Div> {
     let bg = pill_button_bg(active, enabled, hover, p);
     let fg = pill_icon_fg(active, enabled, hover, p);
-    div()
+    let mut btn = div()
         .id(key.to_string())
+        .relative()
         .h(px(metrics::TOOLBAR_PILL_BTN_H))
         .min_w(px(metrics::TOOLBAR_PILL_BTN_W))
         .px(px(metrics::TOOLBAR_PILL_TEXT_PAD))
@@ -157,7 +161,10 @@ pub(crate) fn pill_label_btn_shell(
         .text_size(px(metrics::TEXT_CAPTION))
         .font_weight(FontWeight::MEDIUM)
         .text_color(fg)
-        .child(label.into())
+        .child(label.into());
+    #[cfg(feature = "devtools")]
+    { btn = btn.child(crate::devtools::named_rect_probe(key)); }
+    btn
 }
 
 #[cfg(test)]

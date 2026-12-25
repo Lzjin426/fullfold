@@ -258,27 +258,34 @@ impl AppView {
             let active = mode == m;
             let hover = self.hover_value(key);
             let enabled = m == TranslationMode::Original || has_tr || busy_now;
+            let mut mode_btn = h_flex()
+                .id(key)
+                .flex_1()
+                .h(px(24.))
+                .rounded(px(6.))
+                .justify_center()
+                .items_center()
+                .cursor_pointer()
+                .bg(if active { s.seg_active } else { crate::palette::transparent() })
+                .when(active, |d| d.shadow(s.seg_thumb_shadow.clone()))
+                .text_size(px(12.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if active {
+                    s.text_strong
+                } else if enabled {
+                    crate::palette::mix(s.text2, s.text_strong, hover)
+                } else {
+                    alpha_mul(s.text3, 0.7)
+                })
+                .child(label);
+            #[cfg(feature = "devtools")]
+            {
+                mode_btn = mode_btn
+                    .relative()
+                    .child(crate::devtools::named_rect_probe(key));
+            }
             seg = seg.child(
-                h_flex()
-                    .id(key)
-                    .flex_1()
-                    .h(px(24.))
-                    .rounded(px(6.))
-                    .justify_center()
-                    .items_center()
-                    .cursor_pointer()
-                    .bg(if active { s.seg_active } else { crate::palette::transparent() })
-                    .when(active, |d| d.shadow(s.seg_thumb_shadow.clone()))
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(if active {
-                        s.text_strong
-                    } else if enabled {
-                        crate::palette::mix(s.text2, s.text_strong, hover)
-                    } else {
-                        alpha_mul(s.text3, 0.7)
-                    })
-                    .child(label)
+                mode_btn
                     .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                         this.set_hover_target(key, if *h { 1. } else { 0. });
                         cx.notify();
@@ -320,40 +327,47 @@ impl AppView {
         ] {
             let active = engine == kind;
             let hover = self.hover_value(key);
+            let mut engine_btn = h_flex()
+                .id(key)
+                .w_full()
+                .h(px(30.))
+                .px(px(6.))
+                .gap(px(8.))
+                .rounded(px(7.))
+                .items_center()
+                .cursor_pointer()
+                .bg(alpha_mul(p.hover, hover))
+                .child(with_hairline_border(
+                    div()
+                        .w(px(14.))
+                        .h(px(14.))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center(),
+                    if active { p.accent } else { p.border },
+                ).when(active, |d| {
+                    d.child(div().w(px(7.)).h(px(7.)).rounded_full().bg(p.accent))
+                }))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .text_size(px(12.5))
+                        .text_color(if active { p.text } else { p.text_secondary })
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(label),
+                );
+            #[cfg(feature = "devtools")]
+            {
+                engine_btn = engine_btn
+                    .relative()
+                    .child(crate::devtools::named_rect_probe(key));
+            }
             panel = panel.child(
-                h_flex()
-                    .id(key)
-                    .w_full()
-                    .h(px(30.))
-                    .px(px(6.))
-                    .gap(px(8.))
-                    .rounded(px(7.))
-                    .items_center()
-                    .cursor_pointer()
-                    .bg(alpha_mul(p.hover, hover))
-                    .child(with_hairline_border(
-                        div()
-                            .w(px(14.))
-                            .h(px(14.))
-                            .rounded_full()
-                            .flex()
-                            .items_center()
-                            .justify_center(),
-                        if active { p.accent } else { p.border },
-                    ).when(active, |d| {
-                        d.child(div().w(px(7.)).h(px(7.)).rounded_full().bg(p.accent))
-                    }))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .text_size(px(12.5))
-                            .text_color(if active { p.text } else { p.text_secondary })
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(label),
-                    )
+                engine_btn
                     .on_hover(cx.listener(move |this, h: &bool, _, cx| {
                         this.set_hover_target(key, if *h { 1. } else { 0. });
                         cx.notify();

@@ -9,7 +9,6 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use gpui_kit::assets::IconName;
-use gpui_kit::base::text::CodeBlock;
 use gpui_kit::component::text::{
     InlineElement, InlineRenderContext, MarkdownExtensions, MarkdownNode, MarkdownParseContext,
     MarkdownPlugin, TextView, TextViewState, TextViewStyle, markdown_ast,
@@ -366,10 +365,19 @@ struct DetailsBlockView {
     focus: FocusHandle,
     anim_key: u64,
     animated: bool,
+    #[cfg(feature = "devtools")]
+    item_key: String,
 }
 
 impl DetailsBlockView {
-    fn new(data: &DetailsData, resolver: ReaderImageResolver, cx: &mut Context<Self>) -> Self {
+    fn new(
+        data: &DetailsData,
+        resolver: ReaderImageResolver,
+        item_key: &str,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        #[cfg(not(feature = "devtools"))]
+        let _ = item_key;
         let body = data.body_html.clone();
         let tv = cx.new(move |cx| TextViewState::html(&body, cx));
         let summary = if data.summary.is_empty() {
@@ -389,6 +397,8 @@ impl DetailsBlockView {
             focus: cx.focus_handle(),
             anim_key: hasher.finish(),
             animated: folded,
+            #[cfg(feature = "devtools")]
+            item_key: item_key.to_string(),
         }
     }
 }
@@ -398,14 +408,14 @@ fn nested_text_view_style() -> TextViewStyle {
 }
 
 impl Render for DetailsBlockView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let text = theme.foreground;
         let muted = theme.muted_foreground;
         let hover = alpha_mul(text, 0.06);
         let focus_tint = alpha_mul(theme.primary, 0.16);
         let summary = self.summary.clone();
-        let header = h_flex()
+        let mut header = h_flex()
             .id(ElementId::Name(format!("details-toggle:{:x}", self.anim_key).into()))
             .track_focus(&self.focus)
             .focusable()
@@ -430,7 +440,17 @@ impl Render for DetailsBlockView {
                 13.,
                 muted,
             ))
-            .child(div().child(summary))
+            .child(div().child(summary));
+        #[cfg(feature = "devtools")]
+        {
+            crate::devtools::reader_probe::details_record(
+                window, &self.item_key, self.anim_key, &self.summary, self.folded,
+            );
+            header = header.relative().child(
+                crate::devtools::reader_probe::details_rect_probe(&self.item_key, self.anim_key),
+            );
+        }
+        let header = header
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
                 if !ev.is_held && matches!(ev.keystroke.key.as_str(), "enter" | "space" | " ") {
@@ -502,101 +522,7 @@ fn render_embed_block(node: &MarkdownNode, cx: &mut App) -> AnyElement {
         .into_any_element()
 }
 
-// ---------- 代码块复制按钮 ----------
-
-/// 每个代码块一个轻量反馈实体：点击复制内容，图标短暂变为对勾。
-struct CodeCopyButton {
-    code: SharedString,
-    lang: Option<SharedString>,
-    copied: bool,
-}
-
-impl CodeCopyButton {
-    fn new(code: SharedString, lang: Option<SharedString>) -> Self {
-        Self {
-            code,
-            lang,
-            copied: false,
-        }
-    }
-
-    fn copy(&mut self, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(ClipboardItem::new_string(self.code.to_string()));
-        self.copied = true;
-        cx.notify();
-        let task = cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(std::time::Duration::from_millis(1400))
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.copied = false;
-                cx.notify();
-            });
-        });
-        task.detach();
-    }
-}
-
-impl Render for CodeCopyButton {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let muted = theme.muted_foreground;
-        let hover = alpha_mul(theme.foreground, 0.08);
-        let active = theme.primary;
-        let icon = if self.copied {
-            IconName::Check
-        } else {
-            IconName::Copy
-        };
-        let color = if self.copied { active } else { muted };
-        h_flex()
-            .items_center()
-            .gap(px(6.))
-            .pr(px(2.))
-            .children(self.lang.clone().map(|lang| {
-                div()
-                    .text_size(px(11.))
-                    .text_color(muted)
-                    .child(lang)
-            }))
-            .child(
-                div()
-                    .id("copy")
-                    .w(px(22.))
-                    .h(px(22.))
-                    .rounded(px(5.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover))
-                    .child(icon_el(icon, 13., color))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.copy(cx);
-                    })),
-            )
-    }
-}
-
-fn copy_button_key(lang: Option<&str>, code: &str) -> ElementId {
-    let mut hasher = DefaultHasher::new();
-    lang.hash(&mut hasher);
-    code.hash(&mut hasher);
-    ElementId::Name(format!("reader-copy:{:x}", hasher.finish()).into())
-}
-
-/// 阅读器代码块动作：语言标签 + 复制按钮（点击后短暂显示对勾）。
-pub(crate) fn code_block_actions()
--> impl Fn(&CodeBlock, &mut Window, &mut App) -> AnyElement + Send + Sync + 'static {
-    |block: &CodeBlock, window: &mut Window, cx: &mut App| {
-        let code = block.code();
-        let lang = block.lang();
-        let key = copy_button_key(lang.as_deref(), &code);
-        let view = window.use_keyed_state(key, cx, move |_, _| CodeCopyButton::new(code, lang));
-        view.into_any_element()
-    }
-}
+pub(crate) use super::reader_code_copy::code_block_actions;
 
 // ---------- iframe/video 行内占位 ----------
 
@@ -703,8 +629,13 @@ pub(crate) fn register_reader_blocks(
             let key = ElementId::Name(format!("details:{item_key}:{span}").into());
             let data = data.clone();
             let resolver = resolver.clone();
+            #[cfg(feature = "devtools")]
+            let details_item_key = item_key.clone();
             let view = window.use_keyed_state(key, cx, move |_window, cx| {
-                DetailsBlockView::new(&data, resolver, cx)
+                #[cfg(feature = "devtools")]
+                { DetailsBlockView::new(&data, resolver, &details_item_key, cx) }
+                #[cfg(not(feature = "devtools"))]
+                { DetailsBlockView::new(&data, resolver, "", cx) }
             });
             div().w_full().child(view).into_any_element()
         }

@@ -168,6 +168,12 @@ impl AppView {
             if active {
                 dot = dot.border_2().border_color(p.text);
             }
+            #[cfg(feature = "devtools")]
+            {
+                dot = dot
+                    .relative()
+                    .child(crate::devtools::named_rect_probe(&format!("anno:color:{color_key}")));
+            }
             dots = dots.child(dot.on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _: &MouseDownEvent, window, cx| {

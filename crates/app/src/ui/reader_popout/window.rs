@@ -24,6 +24,11 @@ impl AppView {
         let vp = window.viewport_size();
         self.viewport_w = vp.width.as_f32();
         self.viewport_h = vp.height.as_f32();
+        #[cfg(feature = "devtools")]
+        {
+            crate::devtools::popout_probe::note_window(self, window);
+            crate::devtools::touch_state(self, cx);
+        }
         self.pump_bg(window, cx);
         self.flush_pending_reader_sync(window, cx);
         self.note_popout_window_size((self.viewport_w, self.viewport_h));
