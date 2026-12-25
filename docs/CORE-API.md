@@ -7,6 +7,7 @@
 ## 接口边界
 
 - 界面层 → 核心库：只经 `Backend` trait（`crates/core/src/api.rs`）；临时假后端在 `crates/app/src/fake.rs`。
+- AI 对话归档：`CaptureArticle.chat: Option<ChatArchive>`（`crates/core/src/chat.rs`）随文章载荷保存到 `item.json.chat`；`Backend::item_chat(&ItemId)` 读取结构化归档（默认实现返回 `None`，`Fullfold` 返回真实归档）。`scope=whole` 同规范化对话 URL 原地续存，旧轮次原样保留并重锚高亮，不产生重复条目；流式半截回答在续存时按前缀规则补全，x.com Grok 会话 URL 保留会话 ID。
 - 核心库 → 磁盘：图库目录即真相源（`item.json` + 原始文件）；`.fullfold/index.db`、`cache/thumbs/` 可删重建。
 - 浏览器扩展 → 桌面端：只经本地桥；协议常量在 `crates/bridge/src/lib.rs`，载荷限额由 `scripts/payload_limits.py` 统一校验。
 - 云同步（v0.1.10）：核心同步模块 `fullfold_core::sync` 不挂在 `Backend` trait 上，由桌面端后台执行器 `crates/app/src/bg/cloud_sync*` 直接调用并在库外状态目录读写；界面层只派发 `bg` 任务并接收 `Msg` 快照，不直接构造远端、不读密钥、不碰同步状态文件。

@@ -130,6 +130,9 @@ struct WireArticle {
     /// 可选三类网页剪藏模板（购物 / 选型 / 表格）；旧载荷/缺证据时缺省。
     #[serde(default)]
     template: Option<ClipTemplate>,
+    /// 可选 AI 对话结构化归档；普通网页载荷缺省。
+    #[serde(default)]
+    chat: Option<fullfold_core::ChatArchive>,
 }
 
 fn default_role() -> String {
@@ -323,12 +326,17 @@ pub(crate) fn parse_capture(bytes: &[u8]) -> Result<CapturePayload, WireError> {
                     }
                 })?;
             }
+            if let Some(chat) = article.chat.as_ref() {
+                chat.validate()
+                    .map_err(|code| WireError::BadRequest(code))?;
+            }
             Some(CaptureArticle {
                 markdown: article.markdown,
                 html: article.html,
                 text: article.text,
                 reading_min: article.reading_min,
                 template: article.template,
+                chat: article.chat,
             })
         }
     };
@@ -743,6 +751,54 @@ mod tests {
         assert_eq!(
             parse_capture(&serde_json::to_vec(&huge).unwrap()).unwrap_err(),
             WireError::TooLarge("live_video_too_large")
+        );
+    }
+
+    #[test]
+    fn article_chat_archive_is_parsed_and_validated() {
+        let with_chat = serde_json::json!({
+            "kind": "article",
+            "source": {"url": "https://chat.deepseek.com/a/chat/s/abc", "title": "海岸拱廊"},
+            "article": {
+                "markdown": "# 海岸拱廊",
+                "chat": {
+                    "platform": "deepseek",
+                    "platform_label": "DeepSeek",
+                    "model": "DeepSeek V3",
+                    "title": "海岸拱廊",
+                    "source_url": "https://chat.deepseek.com/a/chat/s/abc",
+                    "scope": "whole",
+                    "rounds": [{
+                        "index": 0,
+                        "question": "画一座海边拱廊。",
+                        "answer": [
+                            {"kind": "thinking", "text": "先确定海平线。", "collapsed": true},
+                            {"kind": "code", "text": "print(1)", "lang": "python"},
+                            {"kind": "image", "text": "", "url": "https://images.example.test/arcade.png", "prompt": "暖砂岩拱廊"}
+                        ]
+                    }],
+                    "captured_at": "2026-12-25T13:00:00.000Z",
+                    "updated_at": "2026-12-25T13:00:00.000Z"
+                }
+            }
+        });
+        let parsed = parse_capture(&serde_json::to_vec(&with_chat).unwrap()).unwrap();
+        let chat = parsed.article.unwrap().chat.expect("chat 归档应保留");
+        assert_eq!(chat.platform, "deepseek");
+        assert_eq!(chat.rounds[0].answer.len(), 3);
+        assert_eq!(chat.rounds[0].answer[1].lang.as_deref(), Some("python"));
+        assert_eq!(chat.rounds[0].answer[2].prompt.as_deref(), Some("暖砂岩拱廊"));
+
+        // 旧载荷没有 chat：照常通过（向后兼容）。
+        let legacy = parse_capture(&article_body(0)).unwrap();
+        assert!(legacy.article.unwrap().chat.is_none());
+
+        // 非法块类型：拒绝而不是静默吞掉。
+        let mut bad = with_chat.clone();
+        bad["article"]["chat"]["rounds"][0]["answer"][0]["kind"] = serde_json::json!("bogus");
+        assert_eq!(
+            parse_capture(&serde_json::to_vec(&bad).unwrap()).unwrap_err(),
+            WireError::BadRequest("bad_chat_block_kind")
         );
     }
 }

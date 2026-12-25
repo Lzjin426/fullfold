@@ -1255,6 +1255,24 @@ impl Index {
             .optional()?)
     }
 
+    /// 同来源 URL 的全部文章条目（非回收站优先、新条目在前）：供 AI 对话续存按范围筛选。
+    pub(crate) fn article_ids_by_source_url(&self, source_url_norm: &str) -> Result<Vec<ItemId>> {
+        if source_url_norm.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT id FROM items
+             WHERE kind='article' AND source_url_norm=?1
+             ORDER BY deleted_at IS NOT NULL, added_at DESC",
+        )?;
+        let rows = stmt.query_map(params![source_url_norm], |row| row.get::<_, ItemId>(0))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
     /// 文章强制重抓：按来源 URL 找同站文章（不看正文 hash）；回收站条目最后考虑，
     /// 由刷新逻辑给出「先恢复再重抓」的明确提示。
     pub(crate) fn find_article_by_source_url(&self, source_url_norm: &str) -> Result<Option<ItemId>> {

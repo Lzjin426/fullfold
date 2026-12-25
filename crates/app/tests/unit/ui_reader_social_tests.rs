@@ -52,6 +52,7 @@ fn sample_item(title: &str, url: Option<&str>) -> Item {
         template: None,
         is_live_photo: false,
         live_photo_video: None,
+        chat: None,
     }
 }
 

@@ -880,6 +880,8 @@ pub struct Item {
     pub sources: Vec<ItemSourceRef>,
     /// 可选网页剪藏模板（购物 / 选型 / 表格）；证据不足或旧条目为 `None`。
     pub template: Option<ClipTemplate>,
+    /// AI 对话结构化归档（轮次/块/图片 Prompt）；普通条目或旧条目为 `None`。
+    pub chat: Option<crate::chat::ChatArchive>,
     /// 是否为实况照片（静态主图 + 伴生短视频同一素材）；旧条目缺省为 false。
     pub is_live_photo: bool,
     /// 伴生视频相对条目目录的路径（如 `files/live.mov`）；非实况或缺失时为 `None`。
@@ -1314,6 +1316,8 @@ pub struct CaptureArticle {
     pub reading_min: u32,
     /// 可选网页剪藏模板；缺省时按普通正文与快照展示。
     pub template: Option<ClipTemplate>,
+    /// 可选 AI 对话结构化归档（轮次/块/图片 Prompt）；普通文章缺省。
+    pub chat: Option<crate::chat::ChatArchive>,
 }
 
 /// 捕获类型。
@@ -1823,6 +1827,10 @@ pub type TrashSnapshot = std::collections::BTreeMap<ItemId, (ItemKind, i64)>;
 pub trait Backend {
     /// 图库基本信息。
     fn info(&self) -> LibraryInfo;
+    /// 读取条目的 AI 对话结构化归档；普通条目或未接入实现返回 `None`。
+    fn item_chat(&self, _id: &ItemId) -> Result<Option<crate::chat::ChatArchive>> {
+        Ok(None)
+    }
     /// 侧栏计数。
     fn counts(&self) -> Result<Counts>;
     /// 按空间范围过滤的侧栏计数。

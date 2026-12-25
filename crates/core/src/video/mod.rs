@@ -472,6 +472,7 @@ impl Fullfold {
             live_photo_video: None,
             updated_at: None,
             rev: 0,
+            chat: None,
             extra: Default::default(),
         };
 

@@ -164,7 +164,7 @@ pub fn checkerboard_scheme(is_dark: bool) -> CheckerboardScheme {
     }
 }
 /// 网格 / Quiet 外部图库透明图卡片锁定底色：浅 #F4F5F7、深 #232428。
-pub fn thumb_grid_surface(is_dark: bool) -> Hsla { if is_dark { c(0x232428) } else { c(0xF4F5F7) } }
+pub fn thumb_grid_surface(is_dark: bool) -> Hsla { if is_dark { c(0x232428) } else { c(0xF4F5F7) } } pub fn chat_ask_bg(is_dark: bool) -> Hsla { if is_dark { c(0x222327) } else { c(0xF5F5F7) } }
 /// 透明图网格卡片 1px 极淡边框：浅 rgba(24,24,28,0.06)、深 rgba(255,255,255,0.06)。
 pub fn thumb_grid_border(is_dark: bool) -> Hsla {
     if is_dark { with_alpha(0xFFFFFF, 0.06) } else { with_alpha(0x18181C, 0.06) }

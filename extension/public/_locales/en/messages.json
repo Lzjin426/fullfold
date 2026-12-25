@@ -2660,4 +2660,85 @@
         "message": "This page was blocked by the site's anti-bot/security check (Cloudflare). Nothing was saved; complete the check in your browser or try again later.",
         "description": "Cloudflare challenge page"
     }
+,
+    "ffAiChat01": {
+        "message": "This page is not an AI chat page",
+        "description": "AI chat archive"
+    },
+    "ffAiChat02": {
+        "message": "No savable AI conversation was detected",
+        "description": "AI chat archive"
+    },
+    "ffAiChat03": {
+        "message": "The conversation address changed. Refresh the page and try again",
+        "description": "AI chat archive"
+    },
+    "ffAiChat04": {
+        "message": "No image to save",
+        "description": "AI chat archive"
+    },
+    "ffAiChat05": {
+        "message": "AI chat image",
+        "description": "AI chat archive"
+    },
+    "ffAiChat06": {
+        "message": "AI conversation",
+        "description": "AI chat archive"
+    },
+    "ffAiChat07": {
+        "message": "The background service did not respond. Try again",
+        "description": "AI chat archive"
+    },
+    "ffAiChat08": {
+        "message": "Saved to the image library with its generation prompt",
+        "description": "AI chat archive"
+    },
+    "ffAiChat09": {
+        "message": "Already up to date; no new rounds to append",
+        "description": "AI chat archive"
+    },
+    "ffAiChat10": {
+        "message": "Saved the whole conversation ({0} rounds) to Fullfold",
+        "description": "AI chat archive"
+    },
+    "ffAiChat11": {
+        "message": "Saved {0} Q&A rounds to Fullfold",
+        "description": "AI chat archive"
+    },
+    "ffAiChat12": {
+        "message": "Saved the AI answer to Fullfold",
+        "description": "AI chat archive"
+    },
+    "ffAiChat13": {
+        "message": "The selected passage and source were saved",
+        "description": "AI chat archive"
+    },
+    "ffAiChat14": {
+        "message": "This page does not support AI chat archiving",
+        "description": "AI chat archive"
+    },
+    "ffAiChat15": {
+        "message": "No conversation content to save",
+        "description": "AI chat archive"
+    },
+    "ffAiChat16": {
+        "message": "Waiting for the current answer to finish; it will save automatically",
+        "description": "AI chat archive"
+    },
+    "ffAiChat17": {
+        "message": "Save now",
+        "description": "AI chat archive"
+    },
+    "ffAiChat18": {
+        "message": "Select at least one round",
+        "description": "AI chat archive"
+    },
+    "ffAiChat19": {
+        "message": "The answer is still being generated. Wait for it to finish, or click \"Save now\" on the page to save the current content",
+        "description": "AI chat archive"
+    },
+    "ffAiChat20": {
+        "message": "Save to Fullfold",
+        "description": "AI chat archive"
+    }
 }

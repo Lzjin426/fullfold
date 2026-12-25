@@ -1,4 +1,5 @@
 import { currentLang, t, tf } from '../lib/i18n';
+import { installAiChatPanel } from './aiChatPanel';
 import './popup.css';
 
 import {
@@ -2503,6 +2504,8 @@ async function init(): Promise<void> {
 
   // 轻量预览探测与主流程并行，不阻塞弹窗首屏；预览到达后只刷新预览区。
   void detectPagePreview();
+  // AI 对话页：在预览区上方挂载对话轮次面板（识别失败静默不显示）。
+  void installAiChatPanel();
 
   // 配对入口优先：即使当前是浏览器内置页，也先探测桌面端并把配对框露出来。
   await Promise.all([detectSitePage(), detectPageVideo(), refreshBridgeState()]);

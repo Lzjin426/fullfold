@@ -143,6 +143,7 @@ describe('能力位门控右键菜单', () => {
       expect(created.map((spec) => spec.id)).toEqual([
         'fullfold-save-image',
         'fullfold-save-article',
+        'fullfold-save-selection',
       ]);
     } finally {
       await videoMock.close();
@@ -158,7 +159,7 @@ describe('能力位门控右键菜单', () => {
       const enabled = await installMenus(chromeApi, () => probeBridge([noVideoMock.port]));
       expect(enabled).toBe(false);
       expect(created.some((spec) => spec.id === MENU_SAVE_VIDEO)).toBe(false);
-      expect(created).toHaveLength(2);
+      expect(created).toHaveLength(3);
     } finally {
       await noVideoMock.close();
     }
@@ -167,7 +168,8 @@ describe('能力位门控右键菜单', () => {
     const enabled = await installMenus(chromeApi, () => probeBridge([47998]));
     expect(enabled).toBe(false);
     expect(created.some((spec) => spec.id === MENU_SAVE_VIDEO)).toBe(false);
-    expect(menuSpecs(false)).toHaveLength(2);
+    expect(menuSpecs(false)).toHaveLength(3);
+    expect(menuSpecs(false).some((spec) => spec.id === 'fullfold-save-selection')).toBe(true);
   });
 });
 

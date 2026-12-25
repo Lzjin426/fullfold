@@ -333,6 +333,7 @@ impl FakeBackend {
                 template: None,
                 is_live_photo: false,
                 live_photo_video: None,
+                chat: None,
             });
         }
 
@@ -411,6 +412,7 @@ impl FakeBackend {
                 template: None,
                 is_live_photo: false,
                 live_photo_video: None,
+                chat: None,
             });
         }
         data.next_item += n as u64;

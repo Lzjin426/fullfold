@@ -141,6 +141,13 @@ pub(crate) struct DetailsData {
     pub body_html: String,
 }
 
+impl DetailsData {
+    /// AI 思考过程默认收起；普通详情块保持展开，零回归。
+    pub(crate) fn folded_by_default(&self) -> bool {
+        crate::ui::reader_chat::thinking_is_default_folded(&self.summary)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EmbedKind {
     Iframe,
@@ -356,6 +363,9 @@ struct DetailsBlockView {
     folded: bool,
     tv: Entity<TextViewState>,
     resolver: ReaderImageResolver,
+    focus: FocusHandle,
+    anim_key: u64,
+    animated: bool,
 }
 
 impl DetailsBlockView {
@@ -367,11 +377,18 @@ impl DetailsBlockView {
         } else {
             data.summary.clone()
         };
+        let folded = data.folded_by_default();
+        let mut hasher = DefaultHasher::new();
+        summary.hash(&mut hasher);
+        data.body_html.hash(&mut hasher);
         Self {
             summary: summary.into(),
-            folded: false,
+            folded,
             tv,
             resolver,
+            focus: cx.focus_handle(),
+            anim_key: hasher.finish(),
+            animated: folded,
         }
     }
 }
@@ -386,8 +403,16 @@ impl Render for DetailsBlockView {
         let text = theme.foreground;
         let muted = theme.muted_foreground;
         let hover = alpha_mul(text, 0.06);
+        let focus_tint = alpha_mul(theme.primary, 0.16);
+        let summary = self.summary.clone();
         let header = h_flex()
-            .id("details-toggle")
+            .id(ElementId::Name(format!("details-toggle:{:x}", self.anim_key).into()))
+            .track_focus(&self.focus)
+            .focusable()
+            .tab_index(0)
+            .focus_visible(move |s| s.bg(focus_tint))
+            .aria_label(summary.clone())
+            .aria_expanded(!self.folded)
             .gap(px(4.))
             .py(px(4.))
             .px(px(2.))
@@ -405,22 +430,40 @@ impl Render for DetailsBlockView {
                 13.,
                 muted,
             ))
-            .child(div().child(self.summary.clone()))
+            .child(div().child(summary))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|this, _, _, cx| {
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                if !ev.is_held && matches!(ev.keystroke.key.as_str(), "enter" | "space" | " ") {
+                    cx.stop_propagation();
+                    this.folded = !this.folded;
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.focus.focus(window, cx);
                 this.folded = !this.folded;
                 cx.notify();
             }));
         let mut block = v_flex().w_full().child(header);
         if !self.folded {
             let resolver = self.resolver.clone();
-            block = block.child(
-                div().w_full().pt(px(2.)).child(
-                    TextView::new(&self.tv)
-                        .style(nested_text_view_style())
-                        .image_source(move |uri: &SharedUri| resolver.source(uri.as_ref())),
-                ),
+            let body = div().w_full().pt(px(2.)).child(
+                TextView::new(&self.tv)
+                    .style(nested_text_view_style())
+                    .image_source(move |uri: &SharedUri| resolver.source(uri.as_ref())),
             );
+            let animate = self.animated && !(cx.reduce_motion() || !crate::motion::ui_motion_enabled());
+            block = block.child(if animate {
+                body.with_animation(
+                    ElementId::Name(format!("details-body:{:x}", self.anim_key).into()),
+                    Animation::new(std::time::Duration::from_millis(160))
+                        .with_easing(ease_out_quint()),
+                    |el, delta| el.opacity(delta),
+                )
+                .into_any_element()
+            } else {
+                body.into_any_element()
+            });
         }
         block
     }
@@ -634,6 +677,9 @@ pub(crate) fn register_reader_blocks(
     content_w: f32,
 ) -> MarkdownExtensions {
     let ext = register_callouts(ext)
+        .block_surface(crate::ui::reader_chat::ASK_SURFACE, |_window, cx: &mut App| {
+            crate::ui::reader_chat::ask_surface(cx.theme())
+        })
         .plugin(crate::ui::reader_video_group::VideoGroupPlugin::new(
             weak.clone(),
             content_w,

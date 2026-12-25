@@ -23,6 +23,50 @@ export const MSG_GALLERY_SAVE = 'fullfold-gallery-save';
 export const MSG_SAVE_SCREENSHOT = 'fullfold-save-screenshot';
 /** content → background：页内一键按钮触发定向剪藏 / 收原图。 */
 export const MSG_INLINE_CAPTURE = 'fullfold-inline-capture';
+/** popup → content：探测当前 AI 对话轮次（不保存）。 */
+export const MSG_AI_CHAT_PROBE = 'fullfold-ai-chat-probe';
+/** popup → content：按粒度保存当前 AI 对话（整场/勾选/单轮/仅回答/片段）。 */
+export const MSG_AI_CHAT_SAVE = 'fullfold-ai-chat-save';
+/** content → background：提交已抽取的 AI 对话 / 单图归档载荷。 */
+export const MSG_AI_CHAT_CAPTURE = 'fullfold-ai-chat-capture';
+
+export type AiChatSaveAction = 'whole' | 'selected' | 'round' | 'answer' | 'clip';
+
+export interface AiChatProbeMessage {
+  type: typeof MSG_AI_CHAT_PROBE;
+}
+
+export interface AiChatSaveMessage {
+  type: typeof MSG_AI_CHAT_SAVE;
+  action: AiChatSaveAction;
+  rounds?: number[];
+  roundIndex?: number;
+  clip?: string;
+  clipRoundIndex?: number;
+  /** 可选分类信息（popup 的文件夹/标签/备注）。 */
+  options?: { tags?: string[]; folders?: string[]; note?: string };
+}
+
+export interface AiChatCaptureMessage {
+  type: typeof MSG_AI_CHAT_CAPTURE;
+  action: 'save' | 'image';
+  archive: import('./aiChat/types').ChatArchive;
+  /** 单图收藏目标（action = image）。 */
+  image?: import('./aiChat/extract').ChatImageRef;
+  /** 原始图片 URL → 浏览器侧解析出的 data URL（blob/Canvas 兜底）。 */
+  imageData?: Record<string, string>;
+  options?: { tags?: string[]; folders?: string[]; note?: string };
+  pageUrl: string;
+  pageTitle: string;
+}
+
+/** 页内 AI 对话探测响应（供 popup 渲染勾选面板）。 */
+export interface AiChatProbeResponse {
+  ok: boolean;
+  probe?: import('./aiChat/types').ChatProbe;
+  savedRounds?: number[];
+  message?: string;
+}
 
 export interface InlineCaptureMessage {
   type: typeof MSG_INLINE_CAPTURE;

@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>海岸拱廊的光影与构图 - gemini</title>
+  <meta property="og:title" content="海岸拱廊的光影与构图">
+</head>
+<body>
+  <div class="app" data-site="gemini">
+    <aside class="sidebar">
+      <nav aria-label="历史对话"><a href="/c/older">历史对话</a></nav>
+      <div data-message-author-role="assistant" hidden>侧栏里的旧回答不应被抽取</div>
+    </aside>
+    <main class="conversation">
+      <header>
+        <div class="conversation-title">海岸拱廊的光影与构图</div>
+        <button class="model-selector">Gemini 3 Pro</button>
+      </header>
+      
+    <div class="thread">
+      <div class="conversation-turn"><user-query><div class="query-content"><p>画一座海边拱廊，保留落日、海面和长长的影子。</p></div></user-query><model-response><div class="response-content"><model-thoughts><span>思考过程 · 8 秒</span><p>先确定海平线和消失点，再让拱顶的弧线与落日呼应。暖色留给石材，冷色留给海水。</p></model-thoughts>
+<p>太阳高度角为 <span class="katex"><span class="katex-mathml"><math><semantics><annotation encoding="application/x-tex">L = h / \tan \alpha</annotation></semantics></math></span><span class="katex-html" aria-hidden="true">L = h / tan α</span></span>，影长等于柱高除以高度角的正切值。</p>
+<figure class="art"><img src="https://images.example.test/chat/arcade.png" alt="夕阳下海边拱廊与柏树" width="1200" height="525" data-prompt="海岸拱廊，晚霞下的暖砂岩、远山与柏树。低机位，长阴影横穿台阶，地中海旅行版画，细腻纸张颗粒。"><figcaption>Prompt：海岸拱廊，晚霞下的暖砂岩、远山与柏树。低机位，长阴影横穿台阶，地中海旅行版画，细腻纸张颗粒。</figcaption><button aria-label="复制">复制</button></figure>
+<p>左侧用一棵柏树作尺度参照，远山逐层淡入天光。</p>
+<div class="formula"><span class="katex-display"><annotation encoding="application/x-tex">L = \frac{h}{\tan\alpha}</annotation></span></div>
+<pre data-language="python"><code class="language-python">from math import radians, tan
+shadow = 4 / tan(radians(20))
+print(round(shadow, 2))  # 10.99 m</code></pre>
+<table><thead><tr><th>时间</th><th>光线</th><th>画面重点</th></tr></thead><tbody><tr><td>清晨</td><td>低角度侧光</td><td>薄雾层次</td></tr><tr><td>正午</td><td>硬顶光</td><td>拱门轮廓</td></tr><tr><td>黄昏</td><td>暖逆光</td><td>石阶投影</td></tr></tbody></table>
+<blockquote>黄昏时把太阳放在右侧三分线上，让拱门的阴影把视线引向海面。</blockquote>
+<p>参考：<a href="https://docs.example.test/shadow">Shadow docs</a></p></div><div class="toolbar"><button>复制</button></div></model-response></div>
+      <div class="conversation-turn"><user-query><div class="query-content"><p>怎么根据太阳高度角计算柱子的投影？用 Python 举例。</p></div></user-query><model-response><div class="response-content"><model-thoughts><span>思考过程 · 8 秒</span><p>先写出影长公式，再用 Python 验证数值，最后整理时段对照表。</p></model-thoughts>
+<p>太阳高度角为 <span class="katex"><span class="katex-mathml"><math><semantics><annotation encoding="application/x-tex">L = h / \tan \alpha</annotation></semantics></math></span><span class="katex-html" aria-hidden="true">L = h / tan α</span></span>，影长等于柱高除以高度角的正切值。</p>
+<figure class="art"><img src="https://images.example.test/chat/arcade.png" alt="夕阳下海边拱廊与柏树" width="1200" height="525" data-prompt="海岸拱廊，晚霞下的暖砂岩、远山与柏树。低机位，长阴影横穿台阶，地中海旅行版画，细腻纸张颗粒。"><figcaption>Prompt：海岸拱廊，晚霞下的暖砂岩、远山与柏树。低机位，长阴影横穿台阶，地中海旅行版画，细腻纸张颗粒。</figcaption><button aria-label="复制">复制</button></figure>
+<p>左侧用一棵柏树作尺度参照，远山逐层淡入天光。</p>
+<div class="formula"><span class="katex-display"><annotation encoding="application/x-tex">L = \frac{h}{\tan\alpha}</annotation></span></div>
+<pre data-language="rust"><code class="language-rust">fn shadow_len(h: f64, deg: f64) -> f64 {
+    h / deg.to_radians().tan()
+}
+
+fn main() { println!("{}", shadow_len(4.0, 20.0)); }</code></pre>
+<table><thead><tr><th>时间</th><th>光线</th><th>画面重点</th></tr></thead><tbody><tr><td>清晨</td><td>低角度侧光</td><td>薄雾层次</td></tr><tr><td>正午</td><td>硬顶光</td><td>拱门轮廓</td></tr><tr><td>黄昏</td><td>暖逆光</td><td>石阶投影</td></tr></tbody></table>
+<blockquote>黄昏时把太阳放在右侧三分线上，让拱门的阴影把视线引向海面。</blockquote>
+<p>参考：<a href="https://docs.example.test/shadow">Shadow docs</a></p></div><div class="toolbar"><button>复制</button></div></model-response></div>
+      <div class="conversation-turn"><user-query><div class="query-content"><p>用 Rust 写一个计算影长的函数，并总结不同时段的光线。</p><figure class="user-upload"><img src="https://images.example.test/chat/user-ref.png" alt="参考图" width="640" height="480"></figure></div></user-query><model-response><div class="response-content"><model-thoughts><span>思考过程 · 8 秒</span><p>总结清晨、正午、黄昏的光线差异，给出黄昏建议。</p></model-thoughts>
+<p>太阳高度角为 <span class="katex"><span class="katex-mathml"><math><semantics><annotation encoding="application/x-tex">L = h / \tan \alpha</annotation></semantics></math></span><span class="katex-html" aria-hidden="true">L = h / tan α</span></span>，影长等于柱高除以高度角的正切值。</p>
+<figure class="art"><img src="https://images.example.test/chat/arcade.png" alt="夕阳下海边拱廊与柏树" width="1200" height="525" data-prompt="海岸拱廊，晚霞下的暖砂岩、远山与柏树。低机位，长阴影横穿台阶，地中海旅行版画，细腻纸张颗粒。"><figcaption>Prompt：海岸拱廊，晚霞下的暖砂岩、远山与柏树。低机位，长阴影横穿台阶，地中海旅行版画，细腻纸张颗粒。</figcaption><button aria-label="复制">复制</button></figure>
+<p>左侧用一棵柏树作尺度参照，远山逐层淡入天光。</p>
+<div class="formula"><span class="katex-display"><annotation encoding="application/x-tex">L = \frac{h}{\tan\alpha}</annotation></span></div>
+<pre data-language="rust"><code class="language-rust">fn shadow_len(h: f64, deg: f64) -> f64 {
+    h / deg.to_radians().tan()
+}
+
+fn main() { println!("{}", shadow_len(4.0, 20.0)); }</code></pre>
+<table><thead><tr><th>时间</th><th>光线</th><th>画面重点</th></tr></thead><tbody><tr><td>清晨</td><td>低角度侧光</td><td>薄雾层次</td></tr><tr><td>正午</td><td>硬顶光</td><td>拱门轮廓</td></tr><tr><td>黄昏</td><td>暖逆光</td><td>石阶投影</td></tr></tbody></table>
+<blockquote>黄昏时把太阳放在右侧三分线上，让拱门的阴影把视线引向海面。</blockquote>
+<p>参考：<a href="https://docs.example.test/shadow">Shadow docs</a></p></div><div class="toolbar"><button>复制</button></div></model-response></div>
+    </div>
+      <form class="composer"><textarea placeholder="给 gemini 发送消息"></textarea><button type="submit">发送</button></form>
+    </main>
+  </div>
+</body>
+</html>

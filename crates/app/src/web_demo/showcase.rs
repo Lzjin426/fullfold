@@ -458,6 +458,7 @@ pub(super) fn build_data(
             template: None,
             is_live_photo: false,
             live_photo_video: None,
+            chat: None,
         });
     }
     let folders = manifest

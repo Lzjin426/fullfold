@@ -11,6 +11,7 @@
 mod api;
 /// 一键「复制给 Agent」引用文本纯函数（桌面端与测试共用）。
 pub mod ai_ref;
+pub mod chat;
 pub mod icon_style;
 pub mod color;
 pub mod config;
@@ -28,6 +29,7 @@ pub mod translate;
 pub mod telemetry;
 
 pub use api::*;
+pub use chat::{ChatArchive, ChatBlock, ChatRound};
 pub use icon_style::*;
 pub use template::*;
 

@@ -61,6 +61,8 @@ export interface CaptureArticle {
   reading_min: number;
   /** 可选的三类网页模板（购物 / 选型 / 表格）；缺省时按普通正文与快照展示。 */
   template?: ClipTemplate;
+  /** AI 对话结构化归档（轮次/角色/块类型/图片 Prompt）；普通文章缺省。 */
+  chat?: import('./aiChat/types').ChatArchive;
 }
 
 export interface ImagesCapturePayload {
@@ -77,6 +79,8 @@ export interface ImagesCapturePayload {
 export interface ArticlePayloadImage {
   url: string;
   role: ImageRole;
+  /** 图片说明（AI 对话图片可携带 Prompt 摘要）；旧载荷缺省。 */
+  caption?: string;
   data_base64?: string;
   preview_data_base64?: string;
   fallback_urls?: string[];

@@ -145,6 +145,9 @@ pub(crate) struct ItemJson {
     /// 可选网页剪藏模板（购物 / 选型 / 表格）；旧条目缺省，缺省即普通正文阅读。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template: Option<ClipTemplate>,
+    /// AI 对话结构化归档；普通条目缺省。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat: Option<crate::chat::ChatArchive>,
     /// 是否为实况照片（静态主图 + 伴生短视频同一素材）；旧条目缺省为 false。
     #[serde(default, skip_serializing_if = "is_false")]
     pub is_live_photo: bool,
@@ -416,6 +419,7 @@ impl ItemJson {
             rating: self.rating.min(5),
             sources: self.sources.clone(),
             template: self.template.clone(),
+            chat: self.chat.clone(),
             is_live_photo: self.is_live_photo,
             live_photo_video: self.live_photo_video.clone(),
         })
@@ -915,6 +919,7 @@ pub(crate) const ITEM_FIELD_OWNERSHIP: &[(&str, FieldOwnership)] = &[
     ("rating", FieldOwnership::SharedMetadata),
     ("sources", FieldOwnership::ContentFact),
     ("template", FieldOwnership::ContentFact),
+    ("chat", FieldOwnership::ContentFact),
     ("is_live_photo", FieldOwnership::ContentFact),
     ("live_photo_video", FieldOwnership::ContentFact),
     ("extra", FieldOwnership::SharedMetadata),
@@ -996,7 +1001,7 @@ mod ownership_tests {
             image_widths: _, site_icon: _, author_avatar: _, render: _, read: _, read_progress: _,
             highlights: _, image_notes: _, video_notes: _, failed_images: _, failed_images_dismissed: _,
             deleted_at: _, updated_at: _, rev: _, exif: _, quiet_doc: _, rating: _, sources: _,
-            template: _, is_live_photo: _, live_photo_video: _, extra: _,
+            template: _, chat: _, is_live_photo: _, live_photo_video: _, extra: _,
         } = item;
         let fields = [
             "schema_version", "id", "title", "note", "tags", "folders", "favorite", "kind",
@@ -1006,7 +1011,7 @@ mod ownership_tests {
             "video_file", "videos", "cover", "cover_derived", "inline_images", "image_widths",
             "site_icon", "author_avatar", "render", "read", "read_progress", "highlights",
             "image_notes", "video_notes", "failed_images", "failed_images_dismissed", "deleted_at",
-            "updated_at", "rev", "exif", "quiet_doc", "rating", "sources", "template",
+            "updated_at", "rev", "exif", "quiet_doc", "rating", "sources", "template", "chat",
             "is_live_photo", "live_photo_video", "extra",
         ];
         let mut classified: Vec<&str> = ITEM_FIELD_OWNERSHIP.iter().map(|(name, _)| *name).collect();

@@ -3,7 +3,7 @@
 //! 头部作为正文 `TextView` 滚动流首块渲染（见 `head_block.rs`），随正文一起
 //! 上下滚动，不再吸顶固定；模板正文则由模板滚动容器自己包住同一份头部。
 
-use crate::palette::{Palette, RADIUS_PILL, alpha_mul};
+use crate::palette::{Palette, RADIUS_CHIP, RADIUS_PILL, alpha_mul};
 use crate::ui::metrics::{SPACE_12, SPACE_4, SPACE_8, TEXT_CAPTION};
 
 use super::*;
@@ -19,7 +19,18 @@ pub(crate) fn article_meta_parts(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
-    let date = clip_source_date(item.published_at.as_deref());
+    let date = clip_source_date(item.published_at.as_deref()).or_else(|| {
+        item.chat.as_ref().and_then(|chat| {
+            let ts = if !chat.captured_at.trim().is_empty() {
+                Some(chat.captured_at.as_str())
+            } else if !chat.updated_at.trim().is_empty() {
+                Some(chat.updated_at.as_str())
+            } else {
+                None
+            };
+            clip_source_date(ts)
+        })
+    });
     let time = if item.duration_ms > 0 && !item.effective_videos().is_empty() {
         format_duration_cn(item.duration_ms)
     } else if item.reading_min > 0 {
@@ -66,6 +77,48 @@ impl AppView {
             );
         };
         let mut left_parts: Vec<AnyElement> = Vec::new();
+        if let Some(chat) = item.chat.as_ref() {
+            let (platform, model, rounds) = crate::ui::reader_chat::meta_parts(chat);
+            if !platform.is_empty() {
+                left_parts.push(
+                    div()
+                        .px(px(6.))
+                        .py(px(1.))
+                        .rounded(px(RADIUS_CHIP))
+                        .bg(alpha_mul(p.subtle, 0.9))
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(p.text_secondary)
+                        .child(platform)
+                        .into_any_element(),
+                );
+            }
+            if let Some(model) = model {
+                if !left_parts.is_empty() {
+                    push_dot(&mut left_parts);
+                }
+                left_parts.push(
+                    div()
+                        .min_w(px(0.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(p.text_secondary)
+                        .child(model)
+                        .into_any_element(),
+                );
+            }
+            if let Some(rounds) = rounds {
+                if !left_parts.is_empty() {
+                    push_dot(&mut left_parts);
+                }
+                left_parts.push(
+                    div()
+                        .min_w(px(0.))
+                        .text_color(p.text_tertiary)
+                        .child(rounds)
+                        .into_any_element(),
+                );
+            }
+        }
         if let Some(author) = author {
             left_parts.push(
                 div()

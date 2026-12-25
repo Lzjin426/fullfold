@@ -390,4 +390,5 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("修改未保存：{}", "Changes not saved: {0}"),
     ("当前演示库暂不支持独立阅读窗", "The demo library does not support separate reader windows yet"),
     ("松手打开独立阅读窗", "Release to open in Reader Window"),
+    ("{} 轮对话", "{0} turns"),
 ];

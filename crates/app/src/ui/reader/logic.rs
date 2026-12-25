@@ -278,6 +278,29 @@ impl IndentMap {
         leading_block: &str,
         translation: Option<&super::translation_blocks::TranslationDisplayInput<'_>>,
     ) -> (String, Self) {
+        Self::build_display_with_all(orig, indent, prefix, leading_block, translation, None)
+    }
+
+    /// AI 对话展示层：隐藏轮次/角色小标、提问包成柔和块、思考块压成折叠 details；可叠加译文块。
+    pub(crate) fn build_display_with_chat_translation(
+        orig: &str,
+        indent: bool,
+        prefix: &str,
+        leading_block: &str,
+        translation: Option<&super::translation_blocks::TranslationDisplayInput<'_>>,
+        chat: Option<&crate::ui::reader_chat::ChatDisplayPlan>,
+    ) -> (String, Self) {
+        Self::build_display_with_all(orig, indent, prefix, leading_block, translation, chat)
+    }
+
+    fn build_display_with_all(
+        orig: &str,
+        indent: bool,
+        prefix: &str,
+        leading_block: &str,
+        translation: Option<&super::translation_blocks::TranslationDisplayInput<'_>>,
+        chat: Option<&crate::ui::reader_chat::ChatDisplayPlan>,
+    ) -> (String, Self) {
         // 连续视频只保留首块，后续块替换为隐藏注释（零高度、无段距）；
         // 行内标签重写若落在被隐藏块内则放弃，避免覆盖隐藏注释。
         let mut rewrites = super::hidden_blocks::hidden_group_rewrites(orig);
@@ -287,6 +310,16 @@ impl IndentMap {
                 .any(|hidden| super::hidden_blocks::ranges_overlap(&hidden.src, &rewrite.src));
             if !overlaps {
                 rewrites.push(rewrite);
+            }
+        }
+        if let Some(plan) = chat {
+            for rewrite in &plan.rewrites {
+                let overlaps = rewrites
+                    .iter()
+                    .any(|r| super::hidden_blocks::ranges_overlap(&r.src, &rewrite.src));
+                if !overlaps {
+                    rewrites.push(rewrite.clone());
+                }
             }
         }
         let points = if indent {
@@ -354,11 +387,13 @@ impl IndentMap {
                 }
             }
         }
+        let chat_inserts = chat.map(|plan| plan.inserts.as_slice()).unwrap_or(&[]);
         if prefix.is_empty()
             && leading_block.is_empty()
             && rewrites.is_empty()
             && points.is_empty()
             && tr_events.is_empty()
+            && chat_inserts.is_empty()
         {
             return (orig.to_string(), Self::default());
         }
@@ -371,6 +406,7 @@ impl IndentMap {
             Indent(usize),
             Rewrite(&'a crate::ui::reader_inline_html::InlineHtmlRewrite),
             TrInsert(String),
+            ChatInsert(String),
         }
         let mut events: Vec<(usize, u8, Ev)> = Vec::with_capacity(
             points.len()
@@ -398,6 +434,11 @@ impl IndentMap {
         }
         for r in &rewrites {
             events.push((r.src.start, 4, Ev::Rewrite(r)));
+        }
+        for (pos, text) in chat_inserts {
+            if *pos <= orig.len() {
+                events.push((*pos, 2, Ev::ChatInsert(text.clone())));
+            }
         }
         events.sort_by_key(|(pos, order, _)| (*pos, *order));
 
@@ -473,7 +514,7 @@ impl IndentMap {
                     });
                     last = end;
                 }
-                Ev::TrInsert(text) => {
+                Ev::TrInsert(text) | Ev::ChatInsert(text) => {
                     if pos < last || pos > orig.len() {
                         continue;
                     }
