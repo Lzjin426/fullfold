@@ -108,6 +108,8 @@ pub use article::{quiet_defuse_callout, quiet_sanitize_annotation};
 #[cfg(not(target_family = "wasm"))]
 pub use backend::Fullfold;
 #[cfg(not(target_family = "wasm"))]
+pub use model::item_dir_is_article_cover;
+#[cfg(not(target_family = "wasm"))]
 pub use util::staging_dir;
 
 /// 解析库元数据目录：优先 `.fullfold`，若存在旧 `.tuxia` 则无缝向后兼容，新库默认 `.fullfold`。

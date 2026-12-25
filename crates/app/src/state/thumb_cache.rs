@@ -59,7 +59,10 @@ const THUMB_CAP_1024: usize = 48;
 /// 源文件相对路径 + 大小 + mtime）。界面命中前逐项校验并 `is_file`，失效/损坏/跨库/越界
 /// 直接拒绝并清理，回退正常缩略图请求；整目录可随 `thumbs/` 删除重建。
 pub(crate) const THUMB_HINT_DIR: &str = ".by-item";
-const THUMB_HINT_HEADER: &str = "ff-thumb-hint-v3";
+/// v4：旧 v3 索引对旧版宽横图文章封面曾登记普通 `v2-...-512.jpg`，命中后会让
+/// `card_cover` 永不触发；升级头版本让旧 v3 索引一律拒绝并首次显示时按需重建一次
+/// （`.by-item` 为可删重建缓存，不触碰用户原件与普通缩略图）。
+const THUMB_HINT_HEADER: &str = "ff-thumb-hint-v4";
 const THUMB_HINT_MAX: usize = 20_000;
 const THUMB_HINT_PRUNE_EVERY: usize = 512;
 const THUMB_HINT_SCAN_MAX: usize = 32_000;
@@ -127,8 +130,8 @@ fn source_path_from_relative(root: &Path, relative: &str) -> Option<PathBuf> {
 /// 普通缩略图为 `v2-<key>-<mtime>-<norm_px>.jpg|png`；
 /// 文章卡片封面为 `v2-<key>-<mtime>-card2-1024.jpg|png`，只允许登记在 512 请求槽位
 /// （旧 `-card512` 不在 decode 接受范围，旧 hint 会自动失效重建）；
-/// 返回文件名内的源 mtime，供与源文件当前 mtime 交叉校验。
-fn hint_target_mtime(file: &str, id: &str, px: u32) -> Option<i64> {
+/// 返回 `(文件名内的源 mtime, 是否为文章卡片封面)` 供与源文件当前 mtime 交叉校验。
+fn hint_target(file: &str, id: &str, px: u32) -> Option<(i64, bool)> {
     let parsed = fullfold_core::thumb_names::decode(file)?;
     let norm = fullfold_core::thumb_names::normalize_px(px);
     if parsed.card_crop {
@@ -148,7 +151,34 @@ fn hint_target_mtime(file: &str, id: &str, px: u32) -> Option<i64> {
     if !valid_key {
         return None;
     }
-    Some(parsed.mtime)
+    Some((parsed.mtime, parsed.card_crop))
+}
+
+/// 从展示源文件向上找到所属条目目录（含 `item.json` 的最近祖先）。
+#[cfg(not(target_family = "wasm"))]
+fn enclosing_item_dir(library_root: &Path, source: &Path) -> Option<PathBuf> {
+    let mut dir = source.parent()?;
+    while dir.starts_with(library_root) && dir != library_root {
+        if dir.join("item.json").is_file() {
+            return Some(dir.to_path_buf());
+        }
+        dir = dir.parent()?;
+    }
+    None
+}
+
+/// 该展示源是否属于「带封面的文章」：512 槽位的普通缩略图索引不得登记或命中这类条目，
+/// 否则 `card_cover` 会被跳过、旧 512 缩略图永久占位（B1）。`item.json` 损坏时不误判。
+#[cfg(not(target_family = "wasm"))]
+fn source_is_article_cover(library_root: &Path, source: &Path) -> bool {
+    enclosing_item_dir(library_root, source)
+        .and_then(|dir| fullfold_core::item_dir_is_article_cover(&dir))
+        == Some(true)
+}
+
+#[cfg(target_family = "wasm")]
+fn source_is_article_cover(_library_root: &Path, _source: &Path) -> bool {
+    false
 }
 
 struct ThumbHintRecord {
@@ -244,13 +274,19 @@ pub(crate) fn write_thumb_hint(
     let Some(file_name) = final_path.file_name().and_then(|name| name.to_str()) else {
         return;
     };
-    let Some(target_mtime) = hint_target_mtime(file_name, id, px) else {
+    let Some((target_mtime, card_crop)) = hint_target(file_name, id, px) else {
         return;
     };
     let Some(source_rel) = relative_source_string(library_root, source_path) else {
         return;
     };
     if source_rel.contains(['\n', '\r']) {
+        return;
+    }
+    if px == fullfold_core::thumb_names::CARD_REQUEST_PX
+        && !card_crop
+        && source_is_article_cover(library_root, source_path)
+    {
         return;
     }
     let Ok(source_meta) = std::fs::metadata(source_path) else {
@@ -306,7 +342,7 @@ pub(crate) fn resolve_thumb_hint(
     {
         return reject(&hint);
     }
-    let Some(target_mtime) = hint_target_mtime(&record.file, id, px) else {
+    let Some((target_mtime, card_crop)) = hint_target(&record.file, id, px) else {
         return reject(&hint);
     };
     if target_mtime != record.source_mtime_ms {
@@ -321,6 +357,12 @@ pub(crate) fn resolve_thumb_hint(
     if !source_meta.is_file()
         || source_meta.len() != record.source_len
         || file_mtime_ms(&source_meta) != record.source_mtime_ms
+    {
+        return reject(&hint);
+    }
+    if px == fullfold_core::thumb_names::CARD_REQUEST_PX
+        && !card_crop
+        && source_is_article_cover(library_root, &source)
     {
         return reject(&hint);
     }

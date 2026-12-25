@@ -84,7 +84,7 @@ fn thumb_hint_resolves_existing_file_and_reloads_across_restart() {
     let hint = thumbs.join(THUMB_HINT_DIR).join("cap_1-512.path");
     assert!(hint.is_file());
     let raw = std::fs::read_to_string(&hint).unwrap();
-    assert!(raw.starts_with("ff-thumb-hint-v3\n"));
+    assert!(raw.starts_with("ff-thumb-hint-v4\n"));
     assert!(raw.contains(&format!("lib=lib_a\nitem=cap_1\npx=512\nfile={}", jpg.file_name().unwrap().to_str().unwrap())));
 
     // 重启模拟：内存 ThumbCache 全新（空表），仍可直接解析持久化索引并 is_file 命中。
@@ -406,7 +406,7 @@ fn legacy_card512_cache_is_not_hit_and_new_card_cover_hint_is_registered() {
     let hint = thumbs.join(THUMB_HINT_DIR).join("cap_card-512.path");
     assert!(!hint.exists(), "旧 -card512 缓存不得登记为新版索引");
     let valid = format!(
-        "ff-thumb-hint-v3\nlib=lib_a\nitem=cap_card\npx=512\nfile={}\nsrc=2026/2026-12/cap_card/files/original.jpg\nmtime={mtime}\nlen=12\n",
+        "ff-thumb-hint-v4\nlib=lib_a\nitem=cap_card\npx=512\nfile={}\nsrc=2026/2026-12/cap_card/files/original.jpg\nmtime={mtime}\nlen=12\n",
         old.file_name().unwrap().to_str().unwrap()
     );
     std::fs::create_dir_all(hint.parent().unwrap()).unwrap();
@@ -436,4 +436,158 @@ fn legacy_card512_cache_is_not_hit_and_new_card_cover_hint_is_registered() {
         Some(normal)
     );
     let _ = std::fs::remove_dir_all(&root);
+}
+
+fn b64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = chunk.get(1).map(|b| u32::from(*b)).unwrap_or(0);
+        let b2 = chunk.get(2).map(|b| u32::from(*b)).unwrap_or(0);
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[(n & 63) as usize] as char } else { '=' });
+    }
+    out
+}
+
+fn horizontal_png(width: u32, height: u32) -> Vec<u8> {
+    let img = image::RgbaImage::from_fn(width, height, |x, y| {
+        image::Rgba([(x % 256) as u8, (y % 256) as u8, 120, 255])
+    });
+    let mut bytes = Vec::new();
+    image::ImageEncoder::write_image(
+        image::codecs::png::PngEncoder::new(&mut bytes),
+        img.as_raw(),
+        width,
+        height,
+        image::ExtendedColorType::Rgba8,
+    )
+    .expect("编码 PNG");
+    bytes
+}
+
+/// B1 回归：旧版库宽横图文章封面在 `.by-item/<id>-512.path` 登记了普通
+/// `v2-...-512.jpg`（旧 `ff-thumb-hint-v3`），新版本不得直出旧 512；旧头与新头
+/// 的普通 512 hint 对文章封面都应拒绝并按需重建 `card2-1024`（1920×700 → 1024×373）。
+#[test]
+fn v019_wide_article_normal_512_hint_rebuilds_card2_cover() {
+    use fullfold_core::{
+        Backend, CaptureArticle, CaptureImage, CaptureKind, CapturePayload, CaptureSource, Fullfold,
+    };
+    use fullfold_core::thumb_names::{self, CacheFormat};
+
+    let dir = temp_dir("v019_article");
+    let root = dir.join("library");
+    let backend = Fullfold::open(&root).expect("打开测试库");
+    let url = "https://example.com/wide/cover.png".to_string();
+    let data = format!("data:image/png;base64,{}", b64(&horizontal_png(1920, 700)));
+    let payload = CapturePayload {
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: "https://example.com/wide".to_string(),
+            title: "宽横图文章".to_string(),
+            site: "example.com".to_string(),
+            author: None,
+            published_at: None,
+            excerpt: None,
+        },
+        images: vec![CaptureImage {
+            url: url.clone(),
+            alt: "封面".to_string(),
+            caption: String::new(),
+            width: 0,
+            height: 0,
+            role: "cover".to_string(),
+            data_base64: Some(data),
+            ..Default::default()
+        }],
+        article: Some(CaptureArticle {
+            markdown: format!("# 测试\n\n![封面]({url})\n"),
+            html: format!("<html><body><h1>测试</h1><img src=\"{url}\"></body></html>"),
+            text: "测试".to_string(),
+            reading_min: 1,
+            template: None,
+            chat: None,
+        }),
+        ..Default::default()
+    };
+    let report = backend.save_capture(&payload, &mut |_| {}).expect("保存文章");
+    let id = report.items[0].clone();
+    let info = backend.info();
+    let thumbs = thumbs_of(&root);
+
+    // 模拟旧版生成的普通 512 缩略图（宽横图会走回退路径）。
+    let old_thumb = backend.thumbnail(&id, 512).expect("旧普通 512 缩略图");
+    let old_name = old_thumb.file_name().unwrap().to_str().unwrap().to_string();
+    let parsed = thumb_names::decode(&old_name).expect("解析普通 512 名");
+    assert!(!parsed.card_crop && parsed.px == 512);
+    let source = backend.preview_path(&id).expect("封面源");
+    let meta = std::fs::metadata(&source).unwrap();
+    let mtime = meta
+        .modified()
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let src_rel = source
+        .strip_prefix(&root)
+        .unwrap()
+        .to_string_lossy()
+        .replace('\\', "/");
+    let hint = thumbs.join(THUMB_HINT_DIR).join(format!("{id}-512.path"));
+    std::fs::create_dir_all(hint.parent().unwrap()).unwrap();
+
+    // 旧头 v3：升级到 v4 后一律拒绝并清理索引，用户普通缩略图文件本身保留。
+    let old_hint = format!(
+        "ff-thumb-hint-v3\nlib={}\nitem={id}\npx=512\nfile={old_name}\nsrc={src_rel}\nmtime={mtime}\nlen={}\n",
+        info.id,
+        meta.len()
+    );
+    std::fs::write(&hint, &old_hint).unwrap();
+    assert_eq!(resolve_thumb_hint(&thumbs, &root, &info.id, &id, 512), None);
+    assert!(!hint.exists(), "旧 v3 普通 512 索引必须被拒绝清理");
+    assert!(old_thumb.is_file(), "旧普通 512 缩略图文件不得被删除");
+
+    // 当前头 v4 指向普通 512 也不行：文章封面 512 槽位不接受普通缩略图直出。
+    std::fs::write(&hint, old_hint.replace("ff-thumb-hint-v3", "ff-thumb-hint-v4")).unwrap();
+    assert_eq!(resolve_thumb_hint(&thumbs, &root, &info.id, &id, 512), None);
+    assert!(!hint.exists(), "文章封面的普通 512 索引必须拒绝清理");
+
+    // 写入侧同样拒绝为文章封面登记普通 512 缩略图。
+    write_thumb_hint(&old_thumb, &root, &info.id, &id, 512, &source);
+    assert!(!hint.exists(), "不得为文章封面登记普通 512 索引");
+
+    // 首次显示触发 card_cover 重建独立 card2-1024（1920×700 横图不裁，缩到 1024×373）。
+    let cover = backend.card_cover(&id, 512).expect("重建文章封面");
+    let cover_name = cover.file_name().unwrap().to_str().unwrap().to_string();
+    assert_eq!(
+        cover_name,
+        thumb_names::encode_card_cover(
+            &parsed.key,
+            parsed.mtime,
+            thumb_names::CARD_COVER_WIDTH,
+            CacheFormat::Jpeg,
+        ),
+        "应产出 card2-1024 缓存键"
+    );
+    let decoded = image::load_from_memory(&std::fs::read(&cover).unwrap()).unwrap();
+    assert_eq!((decoded.width(), decoded.height()), (1024, 373));
+    assert!(old_thumb.is_file(), "生成新封面不得删旧缩略图");
+
+    // 成功后登记 v4 索引，后续可直出新 card2 封面。
+    write_thumb_hint(&cover, &root, &info.id, &id, 512, &source);
+    assert!(hint.is_file());
+    assert_eq!(
+        resolve_thumb_hint(&thumbs, &root, &info.id, &id, 512),
+        Some(cover.clone())
+    );
+    let raw = std::fs::read_to_string(&hint).unwrap();
+    assert!(raw.starts_with("ff-thumb-hint-v4\n"));
+    assert!(raw.contains(&format!("file={cover_name}")));
+    assert!(raw.contains("card2-1024"));
+    let _ = std::fs::remove_dir_all(&dir);
 }

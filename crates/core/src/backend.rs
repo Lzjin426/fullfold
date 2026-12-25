@@ -2324,7 +2324,9 @@ impl Backend for Fullfold {
             return self.thumbnail(id, px);
         }
         let located = self.locate(id)?;
-        let item = read_item_json(&located.dir)?;
+        let Ok(item) = read_item_json(&located.dir) else {
+            return self.thumbnail(id, px);
+        };
         if item.kind != ItemKind::Article || item.cover.is_none() {
             return self.thumbnail(id, px);
         }

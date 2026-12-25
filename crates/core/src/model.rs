@@ -510,6 +510,13 @@ pub(crate) fn effective_videos(item: &ItemJson, video_json_present: bool) -> Vec
     }]
 }
 
+/// 判断 `item_dir` 是否为带封面的文章条目（与 `Fullfold::card_cover` 的判定一致）；
+/// `item.json` 缺失或损坏时返回 `None`，供缩略图路径索引校验不误伤普通图卡。
+pub fn item_dir_is_article_cover(item_dir: &Path) -> Option<bool> {
+    let item = read_item_json(item_dir).ok()?;
+    Some(item.kind == ItemKind::Article && item.cover.is_some())
+}
+
 /// 从磁盘读取并解析 `item.json`。
 pub(crate) fn read_item_json(item_dir: &Path) -> Result<ItemJson> {
     let path = item_dir.join("item.json");

@@ -6,7 +6,7 @@
 
 use std::fs;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fullfold_core::thumb_names::{self, CacheFormat};
 use fullfold_core::{
@@ -112,6 +112,32 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
+fn set_modified(path: &std::path::Path, time: SystemTime) {
+    let file = fs::File::options().write(true).open(path).expect("打开缓存文件");
+    file.set_times(fs::FileTimes::new().set_modified(time))
+        .expect("设置缓存 mtime");
+}
+
+fn cached_file_unchanged(path: &std::path::Path, bytes: &[u8], modified: SystemTime, label: &str) {
+    assert_eq!(fs::read(path).expect("读取缓存文件"), bytes, "{label}：缓存命中不得重编码");
+    assert_eq!(
+        fs::metadata(path).unwrap().modified().unwrap(),
+        modified,
+        "{label}：缓存命中不得重写缓存文件"
+    );
+}
+
+fn item_dir_of(library_root: &std::path::Path, source: &std::path::Path) -> PathBuf {
+    let mut dir = source.parent().expect("源文件父目录");
+    while dir != library_root {
+        if dir.join("item.json").is_file() {
+            return dir.to_path_buf();
+        }
+        dir = dir.parent().expect("向上找到条目目录");
+    }
+    panic!("未找到 item.json");
+}
+
 /// 1240×3920 合成长图：顶部/底部蓝，中间 2.5:1 横幅区域为白底 + 模拟文字块与横线。
 fn tall_center_band_png() -> Vec<u8> {
     png_from(1240, 3920, |x, y| {
@@ -185,7 +211,7 @@ fn tall_article_cover_is_rebuilt_from_original_and_not_from_legacy_card512() {
     );
     assert!(
         cover_w >= thumb_names::card_cover_min_width(2.0),
-        "2x 屏 574px 需求必须满足，实际 {cover_w}"
+        "2x 屏 622px 需求必须满足，实际 {cover_w}"
     );
     assert!(cover_w > legacy_w);
     assert_eq!(
@@ -207,10 +233,14 @@ fn tall_article_cover_is_rebuilt_from_original_and_not_from_legacy_card512() {
         .count();
     assert!(dark > 20_000, "文字块/线条细节应保留，实际暗像素 {dark}");
 
-    // 再次请求直接复用新缓存（路径稳定、仍可读）。
+    // 再次请求直接复用新缓存（路径稳定、字节与 mtime 均不变，证明未重编码/重写）。
+    let past = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+    set_modified(&cover, past);
+    let cached_bytes = fs::read(&cover).expect("读取新封面字节");
     assert_eq!(backend.card_cover(&id, 512).expect("复用缓存"), cover);
+    cached_file_unchanged(&cover, &cached_bytes, past, "不透明卡片封面二次命中");
 
-    let cover_bytes = fs::read(&cover).expect("读取新封面字节").len();
+    let cover_bytes = cached_bytes.len();
     let legacy_thumb_bytes = fs::read(&legacy_thumb).expect("读取旧缩略图字节").len();
     let metrics = format!(
         "sample=1240x3920 synthetic\nlegacy_thumb={legacy_w}x{legacy_h} bytes={legacy_thumb_bytes}\nlegacy_card=162x65 (old implementation)\nnew_cover={cover_w}x{cover_h} bytes={cover_bytes}\nnew_cover_file={cover_name}\nneeded_1x={} needed_2x={}\n",
@@ -263,6 +293,35 @@ fn transparent_article_cover_keeps_png_alpha() {
     let center = decoded.get_pixel(512, 205).0;
     assert_eq!(center[3], 255);
     assert!(center[0] > 180 && center[1] < 80 && center[2] < 80, "红块保持原色：{center:?}");
+
+    // 二次调用直接复用 PNG 缓存：路径/字节/mtime 均不变。
+    let past = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+    set_modified(&cover, past);
+    let cached_bytes = fs::read(&cover).expect("读取透明封面字节");
+    assert_eq!(backend.card_cover(&id, 512).expect("复用透明封面"), cover);
+    cached_file_unchanged(&cover, &cached_bytes, past, "透明卡片封面二次命中");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn corrupt_item_json_falls_back_to_thumbnail_path_result() {
+    let dir = unique_dir("corrupt-item");
+    let root = dir.join("library");
+    let backend = Fullfold::open(&root).expect("打开测试库");
+    let id = capture_article(&backend, "corrupt", tall_center_band_png());
+    let source = backend.preview_path(&id).expect("封面源");
+    let item_dir = item_dir_of(&root, &source);
+    fs::write(item_dir.join("item.json"), b"{not-json").expect("破坏 item.json");
+
+    // 坏 item.json 时应回退调用 thumbnail（二者错误一致），不得把解析错误直接冒到卡片层。
+    let cover = backend.card_cover(&id, 512);
+    let thumb = backend.thumbnail(&id, 512);
+    assert!(cover.is_err(), "损坏 item.json 且无回退图源时返回错误");
+    assert_eq!(
+        cover.err().map(|e| e.to_string()),
+        thumb.err().map(|e| e.to_string()),
+        "card_cover 必须回退到 thumbnail 路径，而不是直接返回 read_item_json 错误"
+    );
     let _ = fs::remove_dir_all(&dir);
 }
 

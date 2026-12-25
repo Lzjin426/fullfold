@@ -20,6 +20,10 @@ pub const CLIP_FEED_WIDTH_MIN: u32 = 240;
 pub const CLIP_FEED_WIDTH_MAX: u32 = 520;
 /// 剪藏中栏默认宽度（逻辑 px）。
 pub const CLIP_FEED_WIDTH_DEFAULT: u32 = 336;
+/// 剪藏中栏左右内边距（逻辑 px）。
+pub const CLIP_PAD_X: f32 = 12.0;
+/// 剪藏卡片右侧抗锯齿余量（逻辑 px），避免选中态 1px 描边被滚动容器裁掉。
+pub const CLIP_CARD_EDGE_GUTTER: f32 = 1.0;
 
 /// 右侧信息栏宽度，图库与剪藏共用。
 pub const INSPECTOR_WIDTH_DEFAULT: u32 = 308;

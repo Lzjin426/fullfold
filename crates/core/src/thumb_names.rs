@@ -2,6 +2,10 @@
 //!
 //! 缓存路径由核心生成、由桌面端路径索引与切库封面复用解析，跨文件不得另写一套命名规则。
 
+use crate::config::typography::{
+    CLIP_CARD_EDGE_GUTTER, CLIP_FEED_WIDTH_DEFAULT, CLIP_PAD_X,
+};
+
 /// 缩略图缓存键版本段；升级版本会让存量黑底旧缓存自动失效。
 pub const CACHE_VERSION: &str = "v2";
 
@@ -9,17 +13,21 @@ pub const CACHE_VERSION: &str = "v2";
 /// 旧 `-card512` 封面缓存不再被解析命中，首次显示时按需重建。
 pub const CARD_COVER_VERSION: &str = "card2";
 
-/// 文章卡片 2.5:1 横幅封面的目标像素宽度：覆盖约 287 逻辑像素卡片在 2 倍屏下的需求
-/// （574px）并留余量；生成时仍夹紧到原图宽度，绝不放大小图。
+/// 文章卡片 2.5:1 横幅封面的目标像素宽度：覆盖中栏可拖到最宽 520 时卡片 495 逻辑像素
+/// 在 2 倍屏下的需求（990px ≤ 1024）；3 倍屏最宽需求 1485px 超过本档，按已知上限
+/// 继续渲染 1024 宽，不额外生成更大档。生成时仍夹紧到原图宽度，绝不放大小图。
 pub const CARD_COVER_WIDTH: u32 = 1024;
 
 /// 文章卡片封面沿用的缩略图请求槽位（列表与路径索引按 512 请求，返回横幅封面文件）。
 pub const CARD_REQUEST_PX: u32 = 512;
 
-/// 列表文章卡封面在 1 倍屏下的参考显示宽度（逻辑像素）。
-pub const CARD_DISPLAY_WIDTH: f32 = 287.0;
+/// 列表文章卡封面在 1 倍屏下的默认显示宽度（逻辑像素）：中栏默认宽 336 减去左右内边距
+/// 12×2 与右侧 1px 抗锯齿余量，与 `app::sync_layout` 版式共用同一组 Typography 常量。
+/// 中栏可拖宽到 520，最宽卡片 495 逻辑像素（2x 需求 990px，3x 会超过 1024 上限）。
+pub const CARD_DISPLAY_WIDTH: f32 =
+    CLIP_FEED_WIDTH_DEFAULT as f32 - CLIP_PAD_X * 2.0 - CLIP_CARD_EDGE_GUTTER;
 
-/// 给定显示倍率下文章卡封面至少需要的像素宽度（1x 约 287，2x 约 574）。
+/// 给定显示倍率下文章卡封面至少需要的像素宽度（1x 默认 311，2x 默认 622）。
 pub fn card_cover_min_width(scale: f32) -> u32 {
     (CARD_DISPLAY_WIDTH * scale.max(1.0)).ceil() as u32
 }
@@ -144,7 +152,13 @@ pub fn decode(name: &str) -> Option<CacheFileName> {
 
 #[cfg(test)]
 mod tests {
-    use super::{CacheFormat, CARD_COVER_WIDTH, card_cover_min_width, decode, encode, encode_card_cover, normalize_px};
+    use super::{
+        CacheFormat, CARD_COVER_WIDTH, card_cover_min_width, decode, encode, encode_card_cover,
+        normalize_px,
+    };
+    use crate::config::typography::{
+        CLIP_CARD_EDGE_GUTTER, CLIP_FEED_WIDTH_MAX, CLIP_PAD_X,
+    };
 
     #[test]
     fn encode_decode_round_trips_jpeg_png_and_card_cover() {
@@ -180,11 +194,18 @@ mod tests {
 
     #[test]
     fn card_cover_width_covers_one_and_two_x_cards() {
-        // 1x 约 287px、2x 约 574px；固定 1024 档同时满足且不超过自身。
-        assert_eq!(card_cover_min_width(1.0), 287);
-        assert_eq!(card_cover_min_width(2.0), 574);
+        // 默认中栏卡片 311px：1x 约 311px、2x 约 622px。
+        assert_eq!(card_cover_min_width(1.0), 311);
+        assert_eq!(card_cover_min_width(2.0), 622);
         assert!(CARD_COVER_WIDTH >= card_cover_min_width(2.0));
-        assert_eq!(card_cover_min_width(f32::NAN), 287);
+        assert_eq!(card_cover_min_width(f32::NAN), 311);
+        // 中栏拖到最宽 520（卡片 495）时 2x 需求 990px 仍不超过 1024；3x 的 1485px 是已知上限。
+        let widest_card =
+            CLIP_FEED_WIDTH_MAX as f32 - CLIP_PAD_X * 2.0 - CLIP_CARD_EDGE_GUTTER;
+        assert_eq!(widest_card, 495.0);
+        assert_eq!((widest_card * 2.0).ceil() as u32, 990);
+        assert!(CARD_COVER_WIDTH >= 990);
+        assert!((widest_card * 3.0).ceil() as u32 > CARD_COVER_WIDTH);
     }
 
     #[test]
