@@ -52,6 +52,29 @@ impl AppView {
             }));
             menu.push(row, menu_metrics::ROW_H);
         }
+        {
+            let key = "pop:reader:popout";
+            let id = self.clip_reader.as_ref().map(|c| c.id.clone());
+            let row = menu_item(
+                key,
+                IconName::AppWindow,
+                crate::i18n::t("在独立窗口中打开"),
+                None,
+                false,
+                &p,
+                self.hover_value(key),
+                cx,
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.close_popup();
+                if let Some(id) = id.clone() {
+                    let anchor = crate::ui::compare_window::window_center_global(window);
+                    this.open_reader_popout(&id, Some(anchor), cx);
+                }
+                cx.notify();
+            }));
+            menu.push(row, menu_metrics::ROW_H);
+        }
 
         // 块 2：导出与复制。旧 Quiet / Obsidian / 自选文件夹三个直导入整合并进「导出…」
         // 弹窗（弹窗头部可切换三目标，已关联 Quiet 的状态卡与版本历史入口仍在）。

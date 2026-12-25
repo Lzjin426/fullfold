@@ -1,9 +1,8 @@
 //! Main-window coordination.
 use crate::*;
 
-impl AppView {
-    pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let bg = Bg::start();
+impl AppView { pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let bg = crate::app::reader_popout_ops::start_bg_for_pending_popout();
         let settings = settings::load();
         crate::motion::set_ui_motion_enabled(settings.ui_motion);
         crate::keymap::sync_global_overrides(&settings.shortcut_overrides);
@@ -415,6 +414,7 @@ impl AppView {
             preview_drag_out: None,
             },
             compare_windows: ui::compare_window::CompareWindowRegistry::default(),
+            reader_popout: None, popout_windows: Default::default(),
             query_gen: 0,
             query_clear_on_apply: true,
             pending_deleted_folder: None,
@@ -455,7 +455,7 @@ impl AppView {
             ready_logged: false,
             #[cfg(any(all(fullfold_dev_edition, not(target_family = "wasm")), feature = "devtools"))]
             dev_samples_state: "",
-        };
+        }; if let Some(clip_id) = crate::app::reader_popout_ops::take_pending_popout_clip() { app.setup_reader_popout(window, cx, clip_id, subs); return app; }
         #[cfg(not(target_family = "wasm"))]
         crash_report::mark_running(&logging::log_dir());
         // 窗口移动/缩放：只记最新矩形，2s 防抖落盘；拖完静止也能写回最终坐标。

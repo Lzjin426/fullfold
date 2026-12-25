@@ -126,6 +126,10 @@ impl AppView {
 
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 独立阅读窗：只渲染纯净正文舞台（同一 AppView 阅读器），绝不进入主窗三栏逻辑。
+        if self.reader_popout.is_some() {
+            return self.render_clip_reader_window(window, cx).into_any_element();
+        }
         boot_perf::first_frame();
         let vp = window.viewport_size();
         self.viewport_w = vp.width.as_f32();
@@ -189,7 +193,7 @@ impl Render for AppView {
 
         #[cfg(all(fullfold_dev_edition, not(target_family = "wasm")))]
         if self.controls_gallery.is_some() {
-            return self.render_controls_gallery(window, cx);
+            return self.render_controls_gallery(window, cx).into_any_element();
         }
         let is_clips = self.space == AppSpace::Clips;
         let sidebar = if is_clips && self.clip_focus_mode {
@@ -642,6 +646,6 @@ impl Render for AppView {
             .children(exit_draft_guard)
             .children(window_controls)
             .children(compare_drag_hint);
-        outer
+        outer.into_any_element()
     }
 }

@@ -36,7 +36,10 @@ pub(crate) enum CompareRelease {
 }
 
 impl AppView {
-    /// 主图库网格/行拖拽：记录载荷与是否越出视口（由 root 的 on_drag_move 驱动）。
+    /// 主图库网格/行/剪藏列表卡片拖拽：记录载荷与是否越出视口（由 root 的 on_drag_move 驱动）。
+    ///
+    /// 资格判定与拖出松手共用 `reader_popout::drag_out_target`：
+    /// 单张图片 → 对照窗；单篇剪藏 → 独立阅读窗；窗内/多选/命中内部投递 → 只走归类。
     pub(crate) fn note_compare_drag_library(
         &mut self,
         ids: Vec<ItemId>,
@@ -45,20 +48,26 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let eligible = ids.len() == 1
-            && self
-                .collection
+        let kind = ids.first().and_then(|id| {
+            self.collection
                 .items
                 .iter()
-                .any(|item| item.id == ids[0] && item.kind == ItemKind::Image);
+                .find(|item| &item.id == id)
+                .map(|item| item.kind)
+        });
         let outside = pointer_outside_viewport(local, viewport);
-        if self.interaction.copy_image_drag && eligible && outside {
+        let target = crate::ui::reader_popout::drag_out_target(kind, ids.len(), outside, false);
+        let eligible = target.is_some();
+        let comparing_image =
+            target == Some(crate::ui::reader_popout::DragOutTarget::CompareImage);
+        let clip_popout = target == Some(crate::ui::reader_popout::DragOutTarget::ReaderPopout);
+        if self.interaction.copy_image_drag && comparing_image && outside {
             let thumb = self.library.thumbs.peek(&ids[0], 512);
             let original = self.drag_original(&ids[0]);
             if self.start_copy_image_drag(original.as_deref(), thumb.as_deref(), window, cx) {
                 return;
             }
-        } else if eligible && !self.interaction.copy_image_drag {
+        } else if comparing_image && !self.interaction.copy_image_drag {
             self.interaction.compare_drag_preview.follow(
                 window,
                 local,
@@ -70,6 +79,7 @@ impl AppView {
         self.interaction.drag_out = Some(DragOutState {
             payload: DragOutPayload::Library(ids),
             eligible,
+            clip_popout,
             outside,
             local,
         });
@@ -103,6 +113,7 @@ impl AppView {
         self.interaction.drag_out = Some(DragOutState {
             payload: DragOutPayload::Quiet(items),
             eligible,
+            clip_popout: false,
             outside,
             local,
         });
@@ -193,6 +204,21 @@ impl AppView {
             return false;
         };
         let release_outside = pointer_outside_viewport(local, viewport);
+        if state.clip_popout {
+            // 单篇剪藏拖出主窗口边界松手：只开独立阅读窗，绝不误触归类。
+            self.interaction.compare_drag_preview = Default::default();
+            if crate::ui::reader_popout::drag_release_opens_reader_popout(
+                release_outside,
+                false,
+                true,
+            ) && let DragOutPayload::Library(ids) = state.payload
+                && let Some(id) = ids.into_iter().next()
+            {
+                self.open_reader_popout(&id, Some(anchor), cx);
+                return true;
+            }
+            return false;
+        }
         if self.interaction.copy_image_drag
             || !drag_release_opens_compare(release_outside, false, state.eligible)
         {
@@ -322,8 +348,21 @@ impl AppView {
                     .map(|state| state.local)
             })?;
         let copy_supported = crate::platform::compare_window::supports_original_drag();
-        let w = if copy_supported { 315.0 } else { 176.0 };
-        let hint = if self.interaction.copy_image_drag {
+        let clip_popout = self
+            .interaction
+            .drag_out
+            .as_ref()
+            .is_some_and(|state| state.clip_popout);
+        let w = if clip_popout {
+            176.0
+        } else if copy_supported {
+            315.0
+        } else {
+            176.0
+        };
+        let hint = if clip_popout {
+            "松手打开独立阅读窗"
+        } else if self.interaction.copy_image_drag {
             "⌥ 拖拽复制原图"
         } else if copy_supported {
             "松手打开独立对照窗 · 按住 ⌥ 起拖复制原图"

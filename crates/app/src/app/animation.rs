@@ -15,6 +15,10 @@ impl AppView {
         // 每个渲染帧重置缩略图配额：本帧最多发起 3 张新缩略图，超出记 deferred，
         // 由渲染结束处再要一帧继续按可见顺序加载。
         self.library.thumbs.gate.reset();
+        if !self.popout_windows.entries.is_empty() {
+            // 用户关掉独立阅读窗后清理登记并释放去重键，允许再次打开同一篇。
+            self.prune_reader_popouts(cx);
+        }
         self.pump_bg(window, cx);
         self.flush_pending_gallery_locate(window, cx);
         // 从后台切回：轻量核对当前关联文章是否有新版本（不做全库扫描）。

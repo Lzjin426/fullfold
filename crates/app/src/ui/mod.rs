@@ -41,6 +41,7 @@ pub mod reader_blocks;
 pub mod reader_inline_html;
 #[path = "reader/mod.rs"]
 pub mod reader_pane;
+pub(crate) mod reader_popout;
 pub mod reader_video;
 pub mod search_panel;
 pub mod select;

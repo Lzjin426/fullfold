@@ -710,7 +710,7 @@ impl AppView {
             return;
         };
         let hl_id = self.translation.sel.highlight_id.clone();
-        let mut patched: Option<(ItemId, Vec<Highlight>)> = None;
+        let mut patched: Option<(ItemId, crate::api::HighlightOp)> = None;
         {
             let Some(clip) = &mut self.clip_reader else {
                 return;
@@ -724,7 +724,8 @@ impl AppView {
                     if let Some(hl) = item.highlights.iter_mut().find(|h| h.id == id) {
                         hl.note = super::translation_helpers::append_note_text(&hl.note, &translation);
                     }
-                    patched = Some((item.id.clone(), item.highlights.clone()));
+                    let updated = item.highlights.iter().find(|h| h.id == id).cloned();
+                    patched = updated.map(|hl| (item.id.clone(), crate::api::HighlightOp::Update(hl)));
                 }
             } else {
                 let fallback = PendingSelection {
@@ -755,19 +756,19 @@ impl AppView {
                     prefix,
                     suffix,
                 };
-                item.highlights.push(hl);
+                item.highlights.push(hl.clone());
                 item.highlights.sort_by_key(|h| h.start);
                 clip.pending_sel = None;
                 clip.active_hl_id = Some(new_id);
-                patched = Some((item.id.clone(), item.highlights.clone()));
+                patched = Some((item.id.clone(), crate::api::HighlightOp::Add(hl)));
             }
         }
-        if let Some((id, highlights)) = patched {
+        if let Some((id, op)) = patched {
             self.sync_clip_highlights(cx);
             self.bg.send(Job::Patch {
                 id,
                 patch: Patch {
-                    highlights: Some(highlights),
+                    highlight_ops: vec![op],
                     ..Default::default()
                 },
             });

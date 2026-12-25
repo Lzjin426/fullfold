@@ -140,6 +140,12 @@ pub struct AppSettings {
     /// 阅读器是否显示插图说明（默认开启）。
     #[serde(default = "legacy_true")]
     pub reader_show_captions: bool,
+    /// 独立阅读窗最近一次尺寸（逻辑像素，宽）；缺省回退 760×820。
+    #[serde(default)]
+    pub reader_popout_w: Option<u32>,
+    /// 独立阅读窗最近一次尺寸（逻辑像素，高）。
+    #[serde(default)]
+    pub reader_popout_h: Option<u32>,
     /// 左侧栏宽度（180..=360）。
     pub sidebar_width: u32,
     /// 剪藏中栏宽度（240..=520）。
@@ -266,6 +272,8 @@ impl Default for AppSettings {
             reader_default_mode: reader_default_mode_default(),
             reader_show_annotations: true,
             reader_show_captions: true,
+            reader_popout_w: None,
+            reader_popout_h: None,
             sidebar_width: SIDEBAR_WIDTH_DEFAULT,
             clip_feed_width: CLIP_FEED_WIDTH_DEFAULT,
             inspector_width: INSPECTOR_WIDTH_DEFAULT,
@@ -496,6 +504,8 @@ mod io_impl {
         reader_default_mode: String,
         reader_show_annotations: bool,
         reader_show_captions: bool,
+        reader_popout_w: Option<u32>,
+        reader_popout_h: Option<u32>,
         sidebar_width: u32,
         clip_feed_width: u32,
         inspector_width: u32,
@@ -560,6 +570,8 @@ mod io_impl {
                 reader_default_mode: d.reader_default_mode,
                 reader_show_annotations: d.reader_show_annotations,
                 reader_show_captions: d.reader_show_captions,
+                reader_popout_w: d.reader_popout_w,
+                reader_popout_h: d.reader_popout_h,
                 sidebar_width: d.sidebar_width,
                 clip_feed_width: d.clip_feed_width,
                 inspector_width: d.inspector_width,
@@ -879,6 +891,8 @@ mod io_impl {
                 reader_default_mode: raw.reader_default_mode,
                 reader_show_annotations: raw.reader_show_annotations,
                 reader_show_captions: raw.reader_show_captions,
+                reader_popout_w: raw.reader_popout_w,
+                reader_popout_h: raw.reader_popout_h,
                 sidebar_width: raw.sidebar_width,
                 clip_feed_width: raw.clip_feed_width,
                 inspector_width: raw.inspector_width,

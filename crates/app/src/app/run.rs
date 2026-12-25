@@ -73,14 +73,14 @@ struct OpeningMainWindow;
 impl gpui_kit::Global for OpeningMainWindow {}
 
 #[derive(Clone)]
-pub(super) struct MainWindow {
-    pub(super) handle: AnyWindowHandle,
-    pub(super) view: gpui_kit::WeakEntity<AppView>,
+pub(crate) struct MainWindow {
+    pub(crate) handle: AnyWindowHandle,
+    pub(crate) view: gpui_kit::WeakEntity<AppView>,
 }
 
 impl gpui_kit::Global for MainWindow {}
 
-pub(super) fn main_window(cx: &App) -> Option<MainWindow> {
+pub(crate) fn main_window(cx: &App) -> Option<MainWindow> {
     cx.try_global::<MainWindow>()
         .filter(|main| cx.windows().contains(&main.handle))
         .cloned()

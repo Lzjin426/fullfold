@@ -16,7 +16,7 @@ use gpui_kit::component::{h_flex, v_flex, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::api::{Highlight, Item, ItemId, ItemKind, ItemStatus, Patch};
+use crate::api::{Highlight, HighlightOp, Item, ItemId, ItemKind, ItemStatus, Patch};
 use fullfold_core::highlight::HighlightStyle;
 use crate::bg::Job;
 use crate::palette::{alpha_mul, folder_color, transparent};

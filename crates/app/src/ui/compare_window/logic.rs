@@ -243,8 +243,10 @@ pub(crate) enum DragOutPayload {
 #[derive(Clone, Debug)]
 pub(crate) struct DragOutState {
     pub payload: DragOutPayload,
-    /// 拖拽对象可打开独立对照窗（单张图片）。
+    /// 拖拽对象可打开独立窗口（单张图片对照窗 / 单篇剪藏独立阅读窗）。
     pub eligible: bool,
+    /// 本次拖出目标是剪藏独立阅读窗（而非单图对照窗）。
+    pub clip_popout: bool,
     pub outside: bool,
     pub local: (f32, f32),
 }

@@ -5313,6 +5313,27 @@ fn matched_poster_keys(poster_urls: &HashSet<String>, url: &str) -> Option<(Stri
     }
 }
 
+/// 把一条增量批注操作合并进当前高亮列表：按 ID 匹配，保持按正文起点排序。
+fn apply_highlight_op(
+    highlights: &mut Vec<crate::api::Highlight>,
+    op: &crate::api::HighlightOp,
+) {
+    use crate::api::HighlightOp;
+    match op {
+        HighlightOp::Add(hl) | HighlightOp::Update(hl) => {
+            if let Some(slot) = highlights.iter_mut().find(|existing| existing.id == hl.id) {
+                *slot = hl.clone();
+            } else {
+                highlights.push(hl.clone());
+            }
+            highlights.sort_by_key(|h| h.start);
+        }
+        HighlightOp::Delete(id) => {
+            highlights.retain(|h| &h.id != id);
+        }
+    }
+}
+
 fn valid_folder_name(name: &str) -> Result<String> {
     let name = name.trim();
     if name.is_empty() {
@@ -5419,6 +5440,10 @@ fn apply_patch(item: &mut ItemJson, patch: &Patch, library: &LibraryJson) -> Res
     }
     if let Some(highlights) = &patch.highlights {
         item.highlights = highlights.clone();
+    }
+    // 增量批注写：在写入锁内基于最新 item.json 逐条合并，绝不拿调用方旧列表整组覆盖。
+    for op in &patch.highlight_ops {
+        apply_highlight_op(&mut item.highlights, op);
     }
     // 先按现有真相源校验两类媒体标注，任一失败都不改写条目。
     let next_image_notes = patch

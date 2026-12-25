@@ -1755,6 +1755,9 @@ pub struct Patch {
     pub read_progress: Option<f32>,
     /// 整体替换划词高亮列表。
     pub highlights: Option<Vec<Highlight>>,
+    /// 按批注 ID 的增量写操作（Add / Update / Delete）：在写入锁内合并到最新
+    /// `item.json`，主窗口与独立阅读窗并发写批注时互不覆盖丢数据。
+    pub highlight_ops: Vec<HighlightOp>,
     /// 整体替换图片标注列表。
     pub image_notes: Option<Vec<ImageNote>>,
     /// 整体替换视频时间线笔记列表。
@@ -1771,6 +1774,46 @@ pub struct Patch {
     pub clear_failed_images: bool,
     /// 图库星级评分：`0` 清除评分，`1..=5` 设置对应星级。
     pub rating: Option<u8>,
+}
+
+/// 高亮 / 批注的按 ID 增量写操作：多窗口并发写库只动自己改的那一条。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HighlightOp {
+    /// 新增或按 ID 插入（同 ID 已存在则替换，保证幂等）。
+    Add(Highlight),
+    /// 按 ID 更新整条批注（同 ID 不存在时插入，避免并发新增后更新丢失）。
+    Update(Highlight),
+    /// 按 ID 删除；不存在时安全无操作。
+    Delete(String),
+}
+
+/// 高亮 / 批注的按 ID 增量写操作集合（`Patch::highlight_ops` 载荷）。
+///
+/// 不变量：在写入锁内对最新 `item.json` 逐条应用；绝不读取调用方内存里的旧
+/// 整组列表覆盖磁盘。乱序重复应用同一条 `Add` / `Update` 结果一致（幂等），
+/// `Delete` 对不存在 ID 安全无操作。
+pub type HighlightOps = Vec<HighlightOp>;
+
+/// 计算把 `target` 变成 `current` 的增量操作（用于撤销 / 重做与整组恢复）：
+/// - 删除 `current` 里已不存在的 ID；
+/// - 新增或改写 `current` 里内容不同的条目。
+///
+/// 输出顺序稳定：先删除（按 `current` 顺序），再新增/更新（按 `target` 顺序）。
+pub fn highlight_ops_between(current: &[Highlight], target: &[Highlight]) -> HighlightOps {
+    let mut ops = Vec::new();
+    for hl in current {
+        if !target.iter().any(|next| next.id == hl.id) {
+            ops.push(HighlightOp::Delete(hl.id.clone()));
+        }
+    }
+    for hl in target {
+        match current.iter().find(|prev| prev.id == hl.id) {
+            Some(prev) if prev == hl => {}
+            Some(_) => ops.push(HighlightOp::Update(hl.clone())),
+            None => ops.push(HighlightOp::Add(hl.clone())),
+        }
+    }
+    ops
 }
 
 /// 整库回收站快照。主键去重，类型和删除时间也参与复核，防止恢复后再次移入。

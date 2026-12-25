@@ -144,7 +144,7 @@ impl AppView {
         announce: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        let (id, next, has_more) = {
+        let (id, ops, has_more) = {
             let Some(clip) = &mut self.clip_reader else {
                 return false;
             };
@@ -159,6 +159,8 @@ impl AppView {
             }) else {
                 return false;
             };
+            // 撤销 / 重做也只发按 ID 增量：不拿本地旧快照整组覆盖另一窗口刚写的批注。
+            let ops = fullfold_core::highlight_ops_between(&current, &target);
             item.highlights = target;
             if let Some(active) = &clip.active_hl_id {
                 if let Some(hl) = item.highlights.iter().find(|h| &h.id == active) {
@@ -171,7 +173,7 @@ impl AppView {
             }
             (
                 item.id.clone(),
-                item.highlights.clone(),
+                ops,
                 clip.hl_history.can_undo(),
             )
         };
@@ -179,7 +181,7 @@ impl AppView {
         self.bg.send(Job::Patch {
             id,
             patch: Patch {
-                highlights: Some(next),
+                highlight_ops: ops,
                 ..Default::default()
             },
         });

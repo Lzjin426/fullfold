@@ -37,6 +37,13 @@ impl AppView {
         if what == "trash" || pending.kind == crate::state::modal::TrashOpKind::Trash {
             if !succeeded.is_empty() {
                 for id in &succeeded {
+                    self.broadcast_reader_event(
+                        crate::ui::reader_popout::ReaderSyncEvent::Trashed(id.clone()),
+                        None,
+                        cx,
+                    );
+                }
+                for id in &succeeded {
                     self.evict_item_thumbnails(id, cx);
                 }
                 let exiting: Vec<String> = succeeded
@@ -75,6 +82,13 @@ impl AppView {
                 ));
             }
         } else {
+            for id in &succeeded {
+                self.broadcast_reader_event(
+                    crate::ui::reader_popout::ReaderSyncEvent::Restored(id.clone()),
+                    None,
+                    cx,
+                );
+            }
             let failed_ids: Vec<ItemId> = pending
                 .ids
                 .iter()

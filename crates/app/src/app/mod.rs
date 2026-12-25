@@ -51,6 +51,8 @@ pub(crate) mod media_notes_video;
 pub(crate) mod video_ipc_pump;
 mod menu_shortcuts;
 mod messages_activity;
+mod messages_patched;
+pub(crate) mod reader_popout_ops;
 mod messages_library;
 mod messages_migration;
 mod messages_obsidian;

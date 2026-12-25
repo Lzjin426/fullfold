@@ -64,7 +64,7 @@ impl AppView {
         cx.notify();
     }
 
-    pub(super) fn reader_tool_btn(
+    pub(crate) fn reader_tool_btn(
         &self,
         key: &str,
         icon: IconName,

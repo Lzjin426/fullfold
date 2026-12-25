@@ -267,6 +267,27 @@ impl AppView {
                         }));
                         panel.push(item, menu_metrics::ROW_H);
                     }
+                    MenuEntry::PopoutReader => {
+                        let pid = primary_id.clone();
+                        let key = "ctx:reader-popout";
+                        let item = menu_item(
+                            key,
+                            IconName::AppWindow,
+                            crate::i18n::t("在独立窗口中打开"),
+                            None,
+                            false,
+                            &p,
+                            self.hover_value(key),
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.close_context_menu();
+                            let anchor = crate::ui::compare_window::window_center_global(window);
+                            this.open_reader_popout(&pid, Some(anchor), cx);
+                            cx.notify();
+                        }));
+                        panel.push(item, menu_metrics::ROW_H);
+                    }
                     MenuEntry::DownloadVideo => {
                         let pid = primary_id.clone();
                         let key = "ctx:video-dl";
