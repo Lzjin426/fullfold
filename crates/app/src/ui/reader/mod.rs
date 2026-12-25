@@ -296,8 +296,10 @@ pub(crate) struct ClipReaderState {
     pub last_scroll_top: Option<usize>,
     /// 正文配图的图库入库状态与在飞请求（切文重置）。
     pub image_adopt: crate::image_adopt::ImageAdoptState,
-    /// X / 小红书多图轮播图集当前展示下标（切文重置）。
+    /// X / 小红书多图轮播图集当前展示下标（切文/切图重置展开态）。
     pub social_media_ix: usize,
+    /// 社交图集当前长图是否已展开显示全长（切文/切图复位；收起回到图顶）。
+    pub social_deck_expanded: bool,
     /// 三类网页模板的交互状态（切文/提交/加载失败时重置）。
     pub template_state: TemplateViewState,
 }
@@ -307,29 +309,6 @@ impl ClipReaderState {
     pub(crate) fn toc_open(&self) -> bool {
         (self.toc_hovered || self.toc_pinned || self.toc_close_pending)
             && !self.toc_dismissed
-    }
-
-    /// 选中社交图集指定下标（夹紧到合法范围并写回 `social_media_ix`）。
-    pub(crate) fn set_social_media_ix(&mut self, target: usize, count: usize) -> usize {
-        let next = if count == 0 { 0 } else { target.min(count - 1) };
-        self.social_media_ix = next;
-        next
-    }
-
-    /// 按方向步进社交图集下标（不循环，端点饱和；写回 `social_media_ix`）。
-    pub(crate) fn step_social_media_ix(&mut self, delta: isize, count: usize) -> usize {
-        if count == 0 {
-            self.social_media_ix = 0;
-            return 0;
-        }
-        let current = self.social_media_ix.min(count - 1);
-        let next = if delta.is_negative() {
-            current.saturating_sub(delta.unsigned_abs())
-        } else {
-            (current + delta as usize).min(count - 1)
-        };
-        self.social_media_ix = next;
-        next
     }
 }
 
@@ -556,6 +535,7 @@ impl ClipReaderState {
             last_scroll_top: None,
             image_adopt: crate::image_adopt::ImageAdoptState::default(),
             social_media_ix: 0,
+            social_deck_expanded: false,
             template_state: TemplateViewState::default(),
         }
     }

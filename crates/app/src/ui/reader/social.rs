@@ -647,6 +647,49 @@ impl AppView {
 
 }
 
+impl ClipReaderState {
+    /// 选中社交图集指定下标（夹紧到合法范围并写回 `social_media_ix`）。
+    /// 实际切图时复位长图展开态，新图从顶部预览开始；重复点选当前图保持展开态。
+    pub(crate) fn set_social_media_ix(&mut self, target: usize, count: usize) -> usize {
+        let next = if count == 0 { 0 } else { target.min(count - 1) };
+        if next != self.social_media_ix.min(count.saturating_sub(1)) || count == 0 {
+            self.social_deck_expanded = false;
+        }
+        self.social_media_ix = next;
+        next
+    }
+
+    /// 按方向步进社交图集下标（不循环，端点饱和；写回 `social_media_ix`）。
+    /// 实际切图时复位长图展开态。
+    pub(crate) fn step_social_media_ix(&mut self, delta: isize, count: usize) -> usize {
+        if count == 0 {
+            self.social_media_ix = 0;
+            self.social_deck_expanded = false;
+            return 0;
+        }
+        let current = self.social_media_ix.min(count - 1);
+        let next = if delta.is_negative() {
+            current.saturating_sub(delta.unsigned_abs())
+        } else {
+            (current + delta as usize).min(count - 1)
+        };
+        if next != current {
+            self.social_deck_expanded = false;
+        }
+        self.social_media_ix = next;
+        next
+    }
+
+    /// 设置社交图集长图展开态；返回是否需要把正文滚回图集/图顶（收起时为 true）。
+    pub(crate) fn set_social_deck_expanded(&mut self, expanded: bool) -> bool {
+        if self.social_deck_expanded == expanded {
+            return false;
+        }
+        self.social_deck_expanded = expanded;
+        !expanded
+    }
+}
+
 #[path = "social_dedup.rs"]
 mod dedup;
 pub(super) use dedup::should_hide_social_body_image;

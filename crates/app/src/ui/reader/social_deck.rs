@@ -32,6 +32,126 @@ pub(crate) fn social_stage_height(content_w: f32) -> f32 {
     (content_w * 0.56).clamp(220.0, 360.0)
 }
 
+/// 竖长图判定阈值（高/宽）：超过 2:3 的极端竖长图走宽度优先的顶部预览 + 展开/收起；
+/// 横图、方图、3:4 等常规比例仍保持原舞台 `Contain` 完整展示。
+pub(crate) const SOCIAL_LONG_IMAGE_ASPECT: f32 = 1.5;
+
+/// 社交图集舞台的呈现模式。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SocialStageKind {
+    /// 普通图：固定舞台高度，`Contain` 居中完整展示（保持旧行为）。
+    Contain,
+    /// 竖长图收起态：按正文宽度等比缩到目标宽度，从图顶裁出预览高度。
+    LongCollapsed,
+    /// 竖长图展开态：按正文宽度等比显示全长，随正文滚动（不设图内滚动）。
+    LongExpanded,
+}
+
+/// 舞台布局计划：高度、媒体尺寸与顶部对齐语义的唯一计算入口（供单测断言）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SocialStagePlan {
+    pub(crate) kind: SocialStageKind,
+    /// 舞台可见高度（收起态为预览高度，展开态为全长）。
+    pub(crate) height: f32,
+    /// 竖长图按正文宽度等比缩放后的完整媒体宽高；普通图无固定尺寸（`Contain`）。
+    pub(crate) image_width: f32,
+    pub(crate) image_height: f32,
+}
+
+impl SocialStagePlan {
+    pub(crate) fn is_long(self) -> bool {
+        self.kind != SocialStageKind::Contain
+    }
+    pub(crate) fn expanded(self) -> bool {
+        self.kind == SocialStageKind::LongExpanded
+    }
+    /// 竖长图从顶部开始显示（普通图仍由 `Contain` 居中）。
+    pub(crate) fn top_aligned(self) -> bool { self.is_long() }
+}
+
+/// 计算当前槽位的舞台计划；尺寸未知或普通比例退回旧 `Contain` 舞台。
+pub(crate) fn social_stage_plan(
+    content_w: f32,
+    stage_h: f32,
+    dimensions: Option<(u32, u32)>,
+    expanded: bool,
+) -> SocialStagePlan {
+    let contain = SocialStagePlan {
+        kind: SocialStageKind::Contain,
+        height: if stage_h.is_finite() { stage_h } else { 0.0 },
+        image_width: 0.0,
+        image_height: 0.0,
+    };
+    if !content_w.is_finite() || content_w < 1.0 || !stage_h.is_finite() {
+        return contain;
+    }
+    let Some((width, height)) = dimensions.filter(|(w, h)| *w > 0 && *h > 0) else {
+        return contain;
+    };
+    let (width, height) = (width as f32, height as f32);
+    if height <= width * SOCIAL_LONG_IMAGE_ASPECT {
+        return contain;
+    }
+    let full_h = (content_w * height / width).round().max(1.0);
+    if !full_h.is_finite() || full_h <= stage_h + 0.5 {
+        return contain;
+    }
+    SocialStagePlan {
+        kind: if expanded {
+            SocialStageKind::LongExpanded
+        } else {
+            SocialStageKind::LongCollapsed
+        },
+        height: if expanded { full_h } else { stage_h },
+        image_width: content_w,
+        image_height: full_h,
+    }
+}
+
+/// 当前本地槽位的像素尺寸：优先阅读器后台探测表，其次 `inline_images` / 封面记录。
+pub(crate) fn social_slot_dimensions(
+    item: Option<&Item>,
+    dimensions: &std::collections::HashMap<String, (u32, u32)>,
+    dest: &str,
+) -> Option<(u32, u32)> {
+    let trim = dest.trim();
+    if trim.is_empty() {
+        return None;
+    }
+    let valid = |(w, h): (u32, u32)| (w > 0 && h > 0).then_some((w, h));
+    if let Some(found) = dimensions.get(trim).copied().and_then(valid) {
+        return Some(found);
+    }
+    let wanted = canonical_dest_key(trim);
+    if let Some(found) = dimensions
+        .iter()
+        .find(|(key, _)| !wanted.is_empty() && canonical_dest_key(key) == wanted)
+        .and_then(|(_, dims)| valid(*dims))
+    {
+        return Some(found);
+    }
+    let item = item?;
+    if let Some(found) = item
+        .inline_images
+        .iter()
+        .find(|image| image.path.trim() == trim || (!wanted.is_empty() && canonical_dest_key(&image.path) == wanted))
+        .and_then(|image| valid((image.width, image.height)))
+    {
+        return Some(found);
+    }
+    if let Some(cover) = item.cover.as_deref()
+        && (cover.trim() == trim || (!wanted.is_empty() && canonical_dest_key(cover) == wanted))
+    {
+        return valid((item.width, item.height));
+    }
+    None
+}
+
+/// 社交图集在正文 TextView 虚拟列表中的块下标（头部块占 0 时图集是 1）。
+pub(crate) fn social_deck_block_index(item: Option<&Item>) -> usize {
+    super::head_block::deck_block_index(item.is_some_and(super::head_block::include_reader_head))
+}
+
 /// 当前槽位是否确认为动图（用于方案 A 纯图形 Live 标识）；静态与未知返回 false。
 pub(crate) fn social_slot_is_animated(resolver: &ReaderImageResolver, dest: &str) -> bool {
     let Some(original) = resolver.local_original_path(dest) else {
@@ -84,10 +204,13 @@ impl SocialDeckPlugin {
 }
 
 /// 主图舞台内的媒体：动图走有界播放（自带方案 A Live 角标），静态/回退走安全静态源。
+/// `sized` 为竖长图按正文宽度等比缩放后的完整尺寸（从舞台左上角顶部对齐），
+/// `None` 保持旧 `Contain` 居中完整展示。
 fn social_stage_media(
     resolver: &ReaderImageResolver,
     dest: &str,
     inner_radius: f32,
+    sized: Option<(f32, f32)>,
     window: &mut Window,
     cx: &mut App,
 ) -> (AnyElement, bool) {
@@ -102,26 +225,32 @@ fn social_stage_media(
         false,
     );
     if let Some(animated) = animated {
-        return (
-            div()
-                .absolute()
-                .inset_0()
-                .size_full()
-                .child(animated)
-                .into_any_element(),
-            false,
-        );
+        let wrap = div().absolute().child(animated);
+        let wrap = match sized {
+            Some((width, height)) => wrap
+                .top(px(0.))
+                .left(px(0.))
+                .w(px(width))
+                .h(px(height)),
+            None => wrap.inset_0().size_full(),
+        };
+        return (wrap.into_any_element(), false);
     }
     let media = img(crate::reader_images::safe_static_source(resolver, dest))
         .absolute()
-        .inset_0()
-        .size_full()
         .object_fit(ObjectFit::Contain)
-        .rounded(px(inner_radius))
-        .into_any_element();
+        .rounded(px(inner_radius));
+    let media = match sized {
+        Some((width, height)) => media
+            .top(px(0.))
+            .left(px(0.))
+            .w(px(width))
+            .h(px(height)),
+        None => media.inset_0().size_full(),
+    };
     // 未解码的动效格式（如 AVIF）回退静态首帧时仍保留纯图形 Live 标识。
     let live_badge = social_slot_is_animated(resolver, dest);
-    (media, live_badge)
+    (media.into_any_element(), live_badge)
 }
 
 fn thumb_live_badge() -> Div {
@@ -223,6 +352,8 @@ impl MarkdownPlugin for SocialDeckPlugin {
         let (
             p,
             active_ix,
+            active_dims,
+            expanded,
             dir,
             overrides,
             social_thumbs,
@@ -240,16 +371,19 @@ impl MarkdownPlugin for SocialDeckPlugin {
                 return div().into_any_element();
             };
             let active_ix = clip.social_media_ix.min(count - 1);
-            let (adopt_state, adopt_pending) = match &slots[active_ix] {
+            let (adopt_state, adopt_pending, active_dims) = match &slots[active_ix] {
                 SocialMediaSlot::Local { dest, .. } => (
                     clip.image_adopt.status_for(dest).cloned(),
                     clip.image_adopt.is_pending(dest),
+                    social_slot_dimensions(Some(item), &clip.image_dimensions, dest),
                 ),
-                SocialMediaSlot::Missing { .. } => (None, false),
+                SocialMediaSlot::Missing { .. } => (None, false, None),
             };
             (
                 app.palette,
                 active_ix,
+                active_dims,
+                clip.social_deck_expanded,
                 clip.dir.clone(),
                 clip.image_overrides.clone(),
                 clip.social_thumbs.clone(),
@@ -269,6 +403,10 @@ impl MarkdownPlugin for SocialDeckPlugin {
                     && canonical_dest_key(focused) == canonical_dest_key(dest)
         );
         let stage_h = social_stage_height(self.content_w);
+        let plan = social_stage_plan(self.content_w, stage_h, active_dims, expanded);
+        let media_size = plan
+            .is_long()
+            .then_some((plan.image_width, plan.image_height));
         let stage_inner_r = inner_border_radius(RADIUS_CARD, 1.0);
         let nav_bg = alpha_mul(rgb(0x111113).into(), 0.56);
         let nav_hover = alpha_mul(rgb(0x111113).into(), 0.78);
@@ -278,8 +416,14 @@ impl MarkdownPlugin for SocialDeckPlugin {
                 let weak_click = self.weak.clone();
                 let dest_click = dest.clone();
                 let resolver_click = resolver.clone();
-                let (media, extra_live_badge) =
-                    social_stage_media(&resolver, dest, stage_inner_r, window, cx);
+                let (media, extra_live_badge) = social_stage_media(
+                    &resolver,
+                    dest,
+                    stage_inner_r,
+                    media_size,
+                    window,
+                    cx,
+                );
                 let mut body = div()
                     .id("rp:social-stage-open")
                     .relative()
@@ -365,7 +509,7 @@ impl MarkdownPlugin for SocialDeckPlugin {
         let mut stage = div()
             .relative()
             .w_full()
-            .h(px(stage_h))
+            .h(px(plan.height))
             .rounded(px(RADIUS_CARD))
             .bg(p.subtle)
             .border_1()
@@ -412,6 +556,52 @@ impl MarkdownPlugin for SocialDeckPlugin {
                 nav_bg,
                 nav_hover,
             ));
+        }
+        // 竖长图：仅提供单一展开/收起控件，不设图内滚动、不截获滚轮、不带对照切换。
+        if plan.is_long() {
+            let weak_toggle = self.weak.clone();
+            let next_expanded = !plan.expanded();
+            let toggle_fg: Hsla = hsla(0., 0., 1., 1.);
+            let (icon, label) = if plan.expanded() {
+                (IconName::ChevronUp, crate::i18n::t("收起"))
+            } else {
+                (IconName::ChevronDown, crate::i18n::t("展开长图"))
+            };
+            let toggle = div()
+                .id("rp:social-long-toggle")
+                .absolute()
+                .bottom(px(SPACE_8))
+                .left(px(0.))
+                .right(px(0.))
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .id("rp:social-long-toggle-btn")
+                        .px(px(12.))
+                        .py(px(5.))
+                        .rounded(px(RADIUS_PILL))
+                        .bg(nav_bg)
+                        .hover(move |s| s.bg(nav_hover))
+                        .flex()
+                        .items_center()
+                        .gap(px(SPACE_4))
+                        .cursor_pointer()
+                        .occlude()
+                        .text_size(px(TEXT_CAPTION))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(toggle_fg)
+                        .child(icon_el(icon, 13., toggle_fg))
+                        .child(label)
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            let _ = weak_toggle.update(cx, |app, cx| {
+                                app.set_social_deck_expanded(next_expanded, cx);
+                            });
+                        }),
+                );
+            stage = stage.child(toggle);
         }
 
         let mut thumbs = h_flex()
@@ -555,6 +745,7 @@ impl MarkdownPlugin for SocialDeckPlugin {
 
 impl AppView {
     /// 应用一次图集点击（左右切换 / 点选缩略图），并立即唤醒 `TextView` 重绘舞台。
+    /// 实际切图会复位长图展开态并把正文滚回图集顶部，新图从顶部预览开始。
     pub(crate) fn apply_social_deck_nav(
         &mut self,
         nav: SocialDeckNav,
@@ -564,8 +755,45 @@ impl AppView {
         let Some(clip) = &mut self.clip_reader else {
             return;
         };
-        nav.apply(clip, count);
+        let before = clip.social_media_ix.min(count.saturating_sub(1));
+        let after = nav.apply(clip, count);
+        let switched = count > 0 && after != before;
+        if switched {
+            self.scroll_reader_to_social_deck_top(cx);
+        }
         self.notify_reader_text_view(cx);
         cx.notify();
+    }
+
+    /// 展开/收起竖长图；收起时把正文滚回图集/图顶，避免停留在原全长底部。
+    pub(crate) fn set_social_deck_expanded(&mut self, expanded: bool, cx: &mut Context<Self>) {
+        let Some(clip) = &mut self.clip_reader else {
+            return;
+        };
+        let scroll_top = clip.set_social_deck_expanded(expanded);
+        if scroll_top {
+            self.scroll_reader_to_social_deck_top(cx);
+        }
+        self.notify_reader_text_view(cx);
+        cx.notify();
+    }
+
+    /// 把正文滚到领首社交图集块顶部（块内偏移 0），供收起与切图复位复用。
+    fn scroll_reader_to_social_deck_top(&self, cx: &mut Context<Self>) {
+        let Some(clip) = self.clip_reader.as_ref() else {
+            return;
+        };
+        let Some(tv) = clip.tv_state.clone() else {
+            return;
+        };
+        let deck_ix = social_deck_block_index(clip.item.as_ref());
+        let list = tv.read(cx).list_state().clone();
+        if deck_ix < list.item_count() {
+            list.scroll_to(gpui_kit::ListOffset {
+                item_ix: deck_ix,
+                offset_in_item: px(0.),
+            });
+            list.remeasure_items(deck_ix..deck_ix + 1);
+        }
     }
 }

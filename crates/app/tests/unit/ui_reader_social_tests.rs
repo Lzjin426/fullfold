@@ -660,3 +660,135 @@ fn article_media_dests_keep_regular_article_markdown_order() {
         vec!["files/only.jpg".to_string()]
     );
 }
+
+#[::core::prelude::v1::test]
+fn social_stage_plan_long_image_top_preview_expand_and_regular_unchanged() {
+    use super::super::social_deck::{
+        SocialStageKind, social_stage_height, social_stage_plan,
+    };
+
+    let stage_h = social_stage_height(700.0);
+    assert_eq!(stage_h, 360.0);
+
+    // 横图、方图、3:4 / 2:3 常规竖图与无尺寸槽位保持旧 Contain 舞台（普通图无回归）。
+    for dims in [(1600, 900), (800, 800), (1080, 1440), (1080, 1620)] {
+        let plan = social_stage_plan(700.0, stage_h, Some(dims), false);
+        assert_eq!(plan.kind, SocialStageKind::Contain, "{dims:?}");
+        assert_eq!(plan.height, 360.0, "{dims:?}");
+        assert!(!plan.is_long(), "{dims:?}");
+        assert!(!plan.top_aligned(), "{dims:?}");
+        // 普通图即使残留展开标记也仍走 Contain。
+        assert_eq!(
+            social_stage_plan(700.0, stage_h, Some(dims), true).kind,
+            SocialStageKind::Contain
+        );
+    }
+    assert_eq!(
+        social_stage_plan(700.0, stage_h, None, true).kind,
+        SocialStageKind::Contain
+    );
+
+    // 极端竖长图 1080×3920：收起态按正文宽 700 等比（高 2541），从图顶只显示 360 预览。
+    let collapsed = social_stage_plan(700.0, stage_h, Some((1080, 3920)), false);
+    assert_eq!(collapsed.kind, SocialStageKind::LongCollapsed);
+    assert!(collapsed.top_aligned());
+    assert_eq!(collapsed.image_width, 700.0);
+    assert_eq!(collapsed.image_height, 2541.0);
+    assert_eq!(collapsed.height, 360.0);
+    assert!(collapsed.image_height > collapsed.height);
+
+    // 展开态显示全长（舞台高度 = 等比完整高度），宽度不变，仍随正文滚动。
+    let expanded = social_stage_plan(700.0, stage_h, Some((1080, 3920)), true);
+    assert_eq!(expanded.kind, SocialStageKind::LongExpanded);
+    assert!(expanded.expanded());
+    assert!(expanded.top_aligned());
+    assert_eq!(expanded.image_width, 700.0);
+    assert_eq!(expanded.image_height, collapsed.image_height);
+    assert_eq!(expanded.height, collapsed.image_height);
+
+    // 窄窗（内容列 300 → 舞台 220）同样宽度优先、从顶预览，展开为 1200 全长。
+    let narrow_stage = social_stage_height(300.0);
+    assert_eq!(narrow_stage, 220.0);
+    let narrow = social_stage_plan(300.0, narrow_stage, Some((900, 3600)), false);
+    assert_eq!(narrow.kind, SocialStageKind::LongCollapsed);
+    assert_eq!(narrow.image_width, 300.0);
+    assert_eq!(narrow.image_height, 1200.0);
+    assert_eq!(narrow.height, 220.0);
+    let narrow_expanded = social_stage_plan(300.0, narrow_stage, Some((900, 3600)), true);
+    assert_eq!(narrow_expanded.height, 1200.0);
+}
+
+#[::core::prelude::v1::test]
+fn social_slot_dimensions_reads_probe_inline_cover_and_rejects_empty() {
+    use std::collections::HashMap;
+    use super::super::social_deck::social_slot_dimensions;
+
+    let mut item = sample_item("笔记", Some("https://www.xiaohongshu.com/explore/88"));
+    item.inline_images = vec![InlineImage {
+        path: "files/a.png".into(),
+        width: 800,
+        height: 1200,
+    }];
+    item.cover = Some("files/cover.png".into());
+    item.width = 100;
+    item.height = 300;
+    let mut dims = HashMap::new();
+    dims.insert("files/probe.png".to_string(), (1080, 3920));
+    dims.insert("files/zero.png".to_string(), (0, 0));
+
+    assert_eq!(
+        social_slot_dimensions(Some(&item), &dims, "files/probe.png"),
+        Some((1080, 3920))
+    );
+    assert_eq!(
+        social_slot_dimensions(Some(&item), &dims, "files/a.png"),
+        Some((800, 1200))
+    );
+    assert_eq!(
+        social_slot_dimensions(Some(&item), &dims, "files/cover.png"),
+        Some((100, 300))
+    );
+    assert_eq!(social_slot_dimensions(Some(&item), &dims, "files/missing.png"), None);
+    assert_eq!(social_slot_dimensions(Some(&item), &dims, "files/zero.png"), None);
+}
+
+#[::core::prelude::v1::test]
+fn social_deck_expansion_resets_on_switch_and_collapse_requests_scroll_top() {
+    use super::super::social_deck::social_deck_block_index;
+
+    let mut clip = ClipReaderState::loading("social-1".to_string());
+    assert!(!clip.social_deck_expanded);
+    // 展开不要求滚动；重复展开幂等。
+    assert!(!clip.set_social_deck_expanded(true));
+    assert!(clip.social_deck_expanded);
+    assert!(!clip.set_social_deck_expanded(true));
+    assert!(clip.social_deck_expanded);
+    // 收起重置展开态并要求滚回图顶；重复收起不重复触发。
+    assert!(clip.set_social_deck_expanded(false));
+    assert!(!clip.social_deck_expanded);
+    assert!(!clip.set_social_deck_expanded(false));
+
+    // 实际切图（下一张 / 选别的缩略图）复位展开态，新图从顶部预览开始。
+    assert!(!clip.set_social_deck_expanded(true));
+    assert_eq!(SocialDeckNav::Next.apply(&mut clip, 4), 1);
+    assert!(!clip.social_deck_expanded, "切到下一张必须复位展开态");
+    clip.social_deck_expanded = true;
+    assert_eq!(SocialDeckNav::Select(1).apply(&mut clip, 4), 1);
+    assert!(clip.social_deck_expanded, "重复点选当前图不丢展开态");
+    assert_eq!(SocialDeckNav::Select(3).apply(&mut clip, 4), 3);
+    assert!(!clip.social_deck_expanded, "选到其他图必须复位展开态");
+    clip.social_deck_expanded = true;
+    assert_eq!(SocialDeckNav::Next.apply(&mut clip, 4), 3);
+    assert!(clip.social_deck_expanded, "末张继续下一张未切图，不复位");
+    clip.social_deck_expanded = true;
+    assert_eq!(SocialDeckNav::Select(99).apply(&mut clip, 4), 3);
+    assert!(clip.social_deck_expanded, "越界夹紧到当前图，不复位");
+
+    // 图集块号与 layout/image_focus 同源：有头部块时是块 1；无头部/无条目为块 0。
+    let article = sample_item("笔记", Some("https://www.xiaohongshu.com/explore/89"));
+    assert_eq!(social_deck_block_index(Some(&article)), 1);
+    assert_eq!(social_deck_block_index(None), 0);
+    let mut image_item = article;
+    image_item.kind = ItemKind::Image;
+    assert_eq!(social_deck_block_index(Some(&image_item)), 0);
+}

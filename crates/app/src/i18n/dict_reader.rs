@@ -292,6 +292,7 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("仅看已选行", "Selected rows only"),
     ("尚未选择行，请关闭筛选后勾选。", "No rows selected. Turn off the filter to check rows."),
     ("展开表格前后的原文", "Show original text around the table"),
+    ("展开长图", "Show full image"),
     ("原页未提供价格", "Price not provided on page"),
     ("在文章中查找", "Find in article"),
     ("无匹配", "No matches"),
