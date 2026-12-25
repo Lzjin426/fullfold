@@ -261,6 +261,7 @@ impl Render for AppView {
         };
         let quiet_repo_picker = self.render_quiet_repo_picker(window, cx);
         let obsidian_picker = self.render_obsidian_picker(window, cx);
+        let external_mount = self.render_external_mount_dialog(window, cx);
         let image_pick = self.render_image_pick_sheet(window, cx);
         let dialog = self.render_dialog(window, cx);
         let recapture_dialog = self.render_recapture_dialog(window, cx);
@@ -522,6 +523,7 @@ impl Render for AppView {
             .children(quiet_versions_dlg)
             .children(quiet_repo_picker)
             .children(obsidian_picker)
+            .children(external_mount)
             .children(welcome)
             .children(search_panel)
             .children(quick_jump)

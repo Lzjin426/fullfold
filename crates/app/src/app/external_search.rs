@@ -95,6 +95,10 @@ impl AppView {
             let allowed_kinds: Vec<ExternalRepoKind> = if sources.is_empty() {
                 vec![
                     ExternalRepoKind::Folder,
+                    ExternalRepoKind::Logseq,
+                    ExternalRepoKind::SiYuan,
+                    ExternalRepoKind::Screenshots,
+                    ExternalRepoKind::Telegram,
                     ExternalRepoKind::Quiet,
                     ExternalRepoKind::Obsidian,
                     ExternalRepoKind::Eagle,
@@ -102,12 +106,18 @@ impl AppView {
             } else {
                 sources
                     .iter()
-                    .filter_map(|kind| match kind {
-                        ItemSourceKind::Folder => Some(ExternalRepoKind::Folder),
-                        ItemSourceKind::Quiet => Some(ExternalRepoKind::Quiet),
-                        ItemSourceKind::Obsidian => Some(ExternalRepoKind::Obsidian),
-                        ItemSourceKind::Eagle => Some(ExternalRepoKind::Eagle),
-                        ItemSourceKind::Internal => None,
+                    .flat_map(|kind| match kind {
+                        ItemSourceKind::Folder => vec![
+                            ExternalRepoKind::Folder,
+                            ExternalRepoKind::Logseq,
+                            ExternalRepoKind::SiYuan,
+                            ExternalRepoKind::Screenshots,
+                            ExternalRepoKind::Telegram,
+                        ],
+                        ItemSourceKind::Quiet => vec![ExternalRepoKind::Quiet],
+                        ItemSourceKind::Obsidian => vec![ExternalRepoKind::Obsidian],
+                        ItemSourceKind::Eagle => vec![ExternalRepoKind::Eagle],
+                        ItemSourceKind::Internal => Vec::new(),
                     })
                     .collect()
             };
@@ -264,6 +274,10 @@ impl AppView {
                     tags: Vec::new(),
                     kinds: vec![
                         ExternalRepoKind::Folder,
+                        ExternalRepoKind::Logseq,
+                        ExternalRepoKind::SiYuan,
+                        ExternalRepoKind::Screenshots,
+                        ExternalRepoKind::Telegram,
                         ExternalRepoKind::Quiet,
                         ExternalRepoKind::Obsidian,
                         ExternalRepoKind::Eagle,

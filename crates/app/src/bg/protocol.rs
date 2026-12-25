@@ -11,8 +11,8 @@ pub struct QuietGalleryOutcome {
     pub scan_ms: u64,
     /// 是否命中了上次的索引缓存。
     pub cache_used: bool,
-    /// Eagle 内存目录中的可见文件夹树与素材归属（受保护子树已剔除）；其他来源为 None。
-    pub eagle_folders: Option<EagleFolderNav>,
+    /// Eagle 内存目录中的可见文件夹树与素材归属（受保护子树已剔除）；skipped_links 为被跳过的链接数。
+    pub eagle_folders: Option<EagleFolderNav>, pub skipped_links: usize,
 }
 /// Eagle 可见文件夹节点（来自内存目录，受密码保护子树绝不进入此结构）。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

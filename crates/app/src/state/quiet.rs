@@ -272,6 +272,7 @@ pub(crate) struct QuietState {
     pub(crate) repo_picker: Option<ui::quiet_repo_picker::QuietRepoPicker>,
     /// Obsidian 库选择器弹窗（+ 菜单 → Obsidian 仓库）。
     pub(crate) obsidian_picker: Option<ui::obsidian_picker::ObsidianPicker>,
+    pub(crate) external_mount: Option<ui::quiet_modal::ExternalMountDialog>, pub(crate) offline_notice: Option<String>,
     /// 最近一次扫描耗时与缓存命中（性能取证用）。
     pub(crate) scan_ms: u64,
     pub(crate) cache_used: bool,
@@ -337,7 +338,7 @@ impl QuietState {
         self.loaded_repo = None;
         self.scan_generation = self.scan_generation.wrapping_add(1);
         self.set_flat(Rc::new(Vec::new()));
-        self.obsidian_picker = None;
+        self.obsidian_picker = None; self.external_mount = None; self.offline_notice = None;
         self.owners = Rc::new(HashMap::new());
         self.memory.clear();
         self.pending_scroll_y = None;

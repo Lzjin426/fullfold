@@ -326,6 +326,8 @@ impl AppView {
         self.quiet.count_scans_inflight.remove(&repo_id);
         match result {
             Ok(mut outcome) => {
+                self.quiet.offline_notice = None;
+                let skipped_links = outcome.skipped_links;
                 self.quiet.eagle_folders = outcome.eagle_folders.take();
                 if let Some(repo) = self.quiet.repos.iter_mut().find(|r| r.id == repo_id) {
                     repo.available = true;
@@ -362,8 +364,15 @@ impl AppView {
                             .collect()
                     });
                 // 无真实差异：不重排、不重建布局、不重置滚动（后台静默核对的关键）。
+                let shows_skipped = skipped_links > 0;
                 self.quiet
                     .commit_scan(&repo_id, outcome.root, outcome.gallery);
+                if shows_skipped {
+                    self.show_notice(crate::i18n::tf(
+                        "已跳过 {count} 个链接或目录联接（不跟随到选定目录之外）",
+                        &[("count", format!("{}", skipped_links))],
+                    ));
+                }
                 if target_is_apple {
                     let unchanged = prev_apple_ids.is_some() && prev_apple_ids == next_apple_ids;
                     if !unchanged {
@@ -408,12 +417,20 @@ impl AppView {
                 // 目录被移动/删除：侧栏行转为失联态，可右键移除引用。
                 let mut available = true;
                 let mut eagle_repo = false;
+                let mut preset_repo = false;
                 if let Some(repo) = self.quiet.repos.iter_mut().find(|r| r.id == repo_id) {
                     eagle_repo =
                         repo.kind == fullfold_core::config::settings::ExternalRepoKind::Eagle;
+                    preset_repo = repo.kind.is_local_preset();
                     repo.available =
                         crate::ui::quiet_gallery_view::external_repo_available(repo.kind, &repo.path);
                     available = repo.available;
+                }
+                if preset_repo && !available {
+                    // 四类本地预设：保留侧栏入口与已有索引，温和灰态提示 + 重试连接。
+                    self.preserve_list_for_offline_preset(&repo_id, message);
+                    cx.notify();
+                    return;
                 }
                 if eagle_repo {
                     // Eagle 失败（离线/损坏/不可读）：清掉该仓库内存快照，避免下次误命中旧目录。

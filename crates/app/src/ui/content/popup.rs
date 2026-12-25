@@ -23,7 +23,7 @@ pub(crate) fn external_repo_add_entries(
         options.push(("ext:add:apple", K::ApplePhotos, crate::i18n::t("iCloud 照片")));
     }
     options.push(("ext:add:eagle", K::Eagle, crate::i18n::t("Eagle 图库")));
-    options.push(("ext:add:folder", K::Folder, crate::i18n::t("本机文件夹")));
+    options.push(("ext:add:folder", K::Folder, crate::i18n::t("挂载本机文件夹…")));
     options
 }
 
@@ -167,7 +167,31 @@ impl AppView {
                             match kind {
                                 ExternalRepoKind::Quiet => this.open_quiet_repo_picker(cx),
                                 ExternalRepoKind::Obsidian => this.open_obsidian_picker(cx),
-                                ExternalRepoKind::Folder => this.pick_local_folder_and_mount(cx),
+                                ExternalRepoKind::Folder => this.open_external_mount_dialog(
+                                    fullfold_core::external_presets::FolderPreset::Any,
+                                    window,
+                                    cx,
+                                ),
+                                ExternalRepoKind::Logseq => this.open_external_mount_dialog(
+                                    fullfold_core::external_presets::FolderPreset::Logseq,
+                                    window,
+                                    cx,
+                                ),
+                                ExternalRepoKind::SiYuan => this.open_external_mount_dialog(
+                                    fullfold_core::external_presets::FolderPreset::SiYuan,
+                                    window,
+                                    cx,
+                                ),
+                                ExternalRepoKind::Screenshots => this.open_external_mount_dialog(
+                                    fullfold_core::external_presets::FolderPreset::Screenshots,
+                                    window,
+                                    cx,
+                                ),
+                                ExternalRepoKind::Telegram => this.open_external_mount_dialog(
+                                    fullfold_core::external_presets::FolderPreset::Telegram,
+                                    window,
+                                    cx,
+                                ),
                                 ExternalRepoKind::Eagle => this.pick_eagle_library_and_mount(cx),
                                 ExternalRepoKind::ApplePhotos => this.mount_apple_photos_repo(window, cx),
                             }

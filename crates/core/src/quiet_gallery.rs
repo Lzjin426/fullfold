@@ -745,6 +745,32 @@ pub fn count_assets_lightweight(root: &Path) -> std::result::Result<usize, Strin
     Ok(count)
 }
 
+/// 为一个纯目录外部仓库（Folder / Logseq / 思源 / 截图 / Telegram）落盘可删重建的图库索引缓存：
+/// 仅记录资产元信息，不含文档引用；用于离线冷启动时保留上次列表，绝不写入源目录。
+#[cfg(not(target_family = "wasm"))]
+pub fn write_cached_gallery(
+    cache_path: &Path,
+    root: &Path,
+    gallery: &QuietGallery,
+) -> crate::api::Result<()> {
+    let assets: BTreeMap<String, QuietImage> = gallery
+        .uncategorized
+        .iter()
+        .chain(gallery.groups.iter().flat_map(|g| g.images.iter()))
+        .map(|image| (image.rel.clone(), image.clone()))
+        .collect();
+    let file = CacheFile {
+        version: CACHE_VERSION,
+        root: root.to_string_lossy().into_owned(),
+        docs: BTreeMap::new(),
+        assets,
+    };
+    if let Some(parent) = cache_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    crate::util::atomic_write_json(cache_path, &file)
+}
+
 /// 直接读取上次落盘的索引缓存，重建可立即渲染的图库（**不遍历文件系统**）。
 ///
 /// 这是「启动后首次进入仓库秒开」的快速通道：缓存里已经存有资产元信息与文档引用，

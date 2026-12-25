@@ -127,6 +127,21 @@ impl AppView {
                         aliases.push("Folder".to_string());
                         aliases.push("本机文件夹".to_string());
                     }
+                    fullfold_core::config::settings::ExternalRepoKind::Logseq => {
+                        aliases.push("Logseq".to_string());
+                        aliases.push("assets".to_string());
+                    }
+                    fullfold_core::config::settings::ExternalRepoKind::SiYuan => {
+                        aliases.push("SiYuan".to_string());
+                        aliases.push("思源".to_string());
+                    }
+                    fullfold_core::config::settings::ExternalRepoKind::Screenshots => {
+                        aliases.push("Screenshots".to_string());
+                        aliases.push("截图".to_string());
+                    }
+                    fullfold_core::config::settings::ExternalRepoKind::Telegram => {
+                        aliases.push("Telegram".to_string());
+                    }
                     fullfold_core::config::settings::ExternalRepoKind::Eagle => {
                         aliases.push("Eagle".to_string());
                     }

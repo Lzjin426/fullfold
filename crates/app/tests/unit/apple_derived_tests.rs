@@ -64,6 +64,8 @@ fn quiet_state_for_derived() -> QuietState {
         flat_revision: 0,
         repo_picker: None,
         obsidian_picker: None,
+        external_mount: None,
+        offline_notice: None,
         scan_ms: 0,
         cache_used: false,
         scan_cancel: None,

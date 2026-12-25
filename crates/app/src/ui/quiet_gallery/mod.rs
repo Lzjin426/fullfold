@@ -47,19 +47,7 @@ pub(crate) struct QuietRepo {
 /// 仓库 id：路径规范化（能 canonicalize 就取真实路径；剥掉 Windows verbatim 前缀；
 /// Windows 统一小写），保证同一库无论从设置还是 quiet CLI 进来都得到同一个 id。
 pub(crate) fn quiet_repo_id(path: &str) -> String {
-    let canonical = fullfold_core::quiet_gallery::strip_verbatim_path(
-        &std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path)),
-    );
-    let mut text = canonical.to_string_lossy().replace('\\', "/");
-    if let Some(rest) = text.strip_prefix("//?/UNC/") {
-        text = format!("//{rest}");
-    } else if let Some(rest) = text.strip_prefix("//?/") {
-        text = rest.to_string();
-    }
-    if crate::platform::caps().case_insensitive_fs {
-        text = text.to_ascii_lowercase();
-    }
-    text
+    fullfold_core::external_presets::normalize_repo_path_key(path)
 }
 
 /// 库根目录是否可用（一次 `is_dir`，不做递归探测）。
@@ -93,6 +81,9 @@ pub(crate) fn eagle_repo_available(path: &str) -> bool {
 pub(crate) fn external_repo_available(kind: ExternalRepoKind, path: &str) -> bool {
     if kind == ExternalRepoKind::Eagle {
         eagle_repo_available(path)
+    } else if kind == ExternalRepoKind::Folder || kind.is_local_preset() {
+        // 目录存在且当前可读（权限丢失/断盘时转为温和离线态）。
+        quiet_repo_available(path) && std::fs::read_dir(path).is_ok()
     } else {
         quiet_repo_available(path)
     }
@@ -680,7 +671,9 @@ mod thumb_queue;
 mod cards;
 mod gallery;
 mod layout;
+mod offline;
 mod state;
+pub(crate) use offline::{OfflinePreservePlan, offline_preserve_plan};
 mod thumb_apply;
 
 pub(crate) use layout::{
@@ -737,6 +730,10 @@ pub(crate) fn external_repo_color(
         ExternalRepoKind::Folder => custom
             .map(crate::palette::hex_to_hsla)
             .unwrap_or_else(|| crate::palette::hex_to_hsla("#F59E0B")),
+        ExternalRepoKind::Logseq | ExternalRepoKind::SiYuan
+        | ExternalRepoKind::Screenshots | ExternalRepoKind::Telegram => custom
+            .map(crate::palette::hex_to_hsla)
+            .unwrap_or_else(|| crate::palette::hex_to_hsla(crate::ui::quiet_modal::preset_tint_hex(kind))),
         ExternalRepoKind::ApplePhotos => custom
             .map(crate::palette::hex_to_hsla)
             .unwrap_or_else(|| crate::palette::hex_to_hsla("#64748B")),
@@ -757,7 +754,11 @@ pub(crate) fn external_repo_icon(
     match kind {
         ExternalRepoKind::Quiet => quiet_row_icon_el(size, color, upright).into_any_element(),
         ExternalRepoKind::Obsidian => obsidian_icon(size, color).into_any_element(),
-        ExternalRepoKind::Folder => icon_el(IconName::Folder, size, color).into_any_element(),
+        ExternalRepoKind::Folder
+        | ExternalRepoKind::Logseq
+        | ExternalRepoKind::SiYuan
+        | ExternalRepoKind::Screenshots
+        | ExternalRepoKind::Telegram => icon_el(IconName::Folder, size, color).into_any_element(),
         ExternalRepoKind::ApplePhotos => {
             let _ = is_dark;
             crate::ui::apple_icon::apple_icon(size, color).into_any_element()

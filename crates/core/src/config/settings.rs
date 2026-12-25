@@ -33,6 +33,14 @@ pub enum ExternalRepoKind {
     ApplePhotos,
     /// Eagle 图库（`.library` 目录，离线只读：原素材、文件夹层次与来源标签）。
     Eagle,
+    /// Logseq 文件库附件目录（仅 `assets/`，不扫 pages / journals / db）。
+    Logseq,
+    /// 思源笔记附件目录（仅 `data/assets/`，不扫 data/storage/ 等内部数据）。
+    SiYuan,
+    /// 用户主动选择的本地截图文件夹。
+    Screenshots,
+    /// Telegram 已另存到本地的图片/视频目录（不接客户端数据/聊天库/缓存）。
+    Telegram,
 }
 
 /// Apple / iCloud 照片只读源的固定占位路径：它不指向磁盘目录，所有访问都走系统
@@ -48,6 +56,10 @@ impl ExternalRepoKind {
             ExternalRepoKind::Folder => "folder",
             ExternalRepoKind::ApplePhotos => "apple-photos",
             ExternalRepoKind::Eagle => "eagle",
+            ExternalRepoKind::Logseq => "logseq",
+            ExternalRepoKind::SiYuan => "siyuan",
+            ExternalRepoKind::Screenshots => "screenshots",
+            ExternalRepoKind::Telegram => "telegram",
         }
     }
 
@@ -63,8 +75,25 @@ impl ExternalRepoKind {
             "eagle" | "eagle-library" | "eagle_library" | "eaglelibrary" | "eagle.library" => {
                 ExternalRepoKind::Eagle
             }
+            "logseq" | "logseq-assets" | "logseq_assets" => ExternalRepoKind::Logseq,
+            "siyuan" | "siyuan-assets" | "siyuan_assets" => ExternalRepoKind::SiYuan,
+            "screenshots" | "screenshot" | "shots" => ExternalRepoKind::Screenshots,
+            "telegram" | "telegram-saved" | "telegram_saved" => ExternalRepoKind::Telegram,
             _ => ExternalRepoKind::Quiet,
         }
+    }
+}
+
+impl ExternalRepoKind {
+    /// 是否属于本次新增的四类本地图片/视频目录预设。
+    pub const fn is_local_preset(self) -> bool {
+        matches!(
+            self,
+            ExternalRepoKind::Logseq
+                | ExternalRepoKind::SiYuan
+                | ExternalRepoKind::Screenshots
+                | ExternalRepoKind::Telegram
+        )
     }
 }
 
@@ -1189,7 +1218,11 @@ mod tests {
                 {"name":"SecondBrain","path":"/tmp/ob","kind":"obsidian"},
                 {"name":"PhotoRefs","path":"/tmp/pics","kind":"local-folder"},
                 {"name":"Eagle 素材","path":"/tmp/assets.library","kind":"eagle"},
-                {"name":"Apple 照片","path":"apple-photos://library","kind":"apple-photos"}
+                {"name":"Apple 照片","path":"apple-photos://library","kind":"apple-photos"},
+                {"name":"Logseq 素材","path":"/tmp/logseq/assets","kind":"logseq"},
+                {"name":"思源素材","path":"/tmp/siyuan/data/assets","kind":"siyuan"},
+                {"name":"截图","path":"/tmp/shots","kind":"screenshots"},
+                {"name":"Telegram","path":"/tmp/tg","kind":"telegram"}
             ]}"#,
         );
         let kinds: Vec<_> = all.quiet_repos.iter().map(|r| r.kind).collect();
@@ -1200,7 +1233,11 @@ mod tests {
                 ExternalRepoKind::Obsidian,
                 ExternalRepoKind::Folder,
                 ExternalRepoKind::Eagle,
-                ExternalRepoKind::ApplePhotos
+                ExternalRepoKind::ApplePhotos,
+                ExternalRepoKind::Logseq,
+                ExternalRepoKind::SiYuan,
+                ExternalRepoKind::Screenshots,
+                ExternalRepoKind::Telegram
             ]
         );
 
@@ -1210,6 +1247,10 @@ mod tests {
         assert!(raw.contains("\"kind\":\"folder\""));
         assert!(raw.contains("\"kind\":\"eagle\""));
         assert!(raw.contains("\"kind\":\"apple-photos\""));
+        assert!(raw.contains("\"kind\":\"logseq\""));
+        assert!(raw.contains("\"kind\":\"siyuan\""));
+        assert!(raw.contains("\"kind\":\"screenshots\""));
+        assert!(raw.contains("\"kind\":\"telegram\""));
         assert_eq!(parse_settings_json(&raw).quiet_repos, all.quiet_repos);
 
         // Eagle 别名解析与路径回读。
