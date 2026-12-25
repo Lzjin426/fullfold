@@ -4,7 +4,7 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("选择要导入的文件夹", "Choose a folder to import"),
     ("选择 Eagle 图库文件夹", "Choose an Eagle library folder"),
     ("选择整库导出位置", "Choose an export destination"),
-    ("导入与导出…", "Import & export…"),
+    ("导入素材…", "Import items…"),
     ("正在准备…", "Preparing…"),
     ("正在流式复制并计算 SHA-256", "Streaming copy and computing SHA-256"),
     ("正在写入元数据与 Markdown", "Writing metadata and Markdown"),

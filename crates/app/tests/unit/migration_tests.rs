@@ -64,8 +64,8 @@ fn migration_mode_defaults_and_primary_gate() {
     st.apply_scan(1, sample_scan());
     assert!(st.primary_enabled());
 
-    // 导出方向：需要目标路径 + 预检结果。
-    st.set_mode(MigrationMode::Export);
+    // 导出方向：重新打开独立导出界面，需要目标路径 + 预检结果。
+    st.open_modal(MigrationMode::Export, 7);
     assert_eq!(st.stage, MigrationStage::Setup);
     assert!(!st.primary_enabled());
     st.set_dest_path(Some(std::path::PathBuf::from("/tmp/out")));
@@ -84,12 +84,19 @@ fn migration_focus_trap_enter_tab_and_escape_layers() {
     let mut st = MigrationState::new();
     st.open_modal(MigrationMode::Import, 1);
     let actions = st.focus_actions();
-    assert!(actions.contains(&MigrationAction::ModeImport));
-    assert!(actions.contains(&MigrationAction::ModeExport));
-    assert!(actions.contains(&MigrationAction::SourceFolder));
-    assert!(actions.contains(&MigrationAction::SourceEagle));
-    assert!(actions.contains(&MigrationAction::PickPath));
-    assert!(actions.contains(&MigrationAction::Close));
+    // 独立导入弹窗：焦点链只含导入相关项，绝无模式切换分段。
+    assert_eq!(
+        actions,
+        vec![
+            MigrationAction::SourceFolder,
+            MigrationAction::SourceEagle,
+            MigrationAction::PickPath,
+            MigrationAction::TogglePreserveFolders,
+            MigrationAction::ToggleSkipDuplicates,
+            MigrationAction::Close,
+        ]
+    );
+    assert!(!dialog_has_mode_switch());
 
     // Tab 只在弹窗层内循环，绝不穿透。
     let len = actions.len();
@@ -188,7 +195,6 @@ fn migration_progress_and_results_are_request_and_library_scoped() {
 
     // 切库使在途任务失效，迟到回包不再改写新图库界面。
     let cancel = Arc::new(AtomicBool::new(false));
-    st.set_mode(MigrationMode::Import);
     st.begin_scan(12, cancel);
     st.invalidate_library(4);
     // 切库后在途扫描被丢弃：迟到回包按旧请求号失效，界面停在初始步骤。
@@ -293,4 +299,63 @@ fn settings_migration_section_reuses_shared_source_ribbon_component() {
         "设置分区必须复用同一迁移视觉 token"
     );
     assert!(!settings_src.contains("import_folder_btn"));
+    // 设置页两个入口分别直达导入 / 导出独立界面。
+    assert!(settings_src.contains("open_migration_modal(MigrationMode::Import"));
+    assert!(settings_src.contains("open_migration_modal(MigrationMode::Export"));
+    assert!(settings_src.contains("open_migration_modal(this.migration.mode"));
+}
+
+#[test]
+fn split_migration_dialogs_have_exclusive_titles_and_no_mode_switch() {
+    // 两模式标签互斥：标题与副标题均专属，绝无合并标题或「迁入」旧词。
+    let import_title = modal_title(MigrationMode::Import);
+    let export_title = modal_title(MigrationMode::Export);
+    assert_eq!(import_title, "导入素材");
+    assert_eq!(export_title, "导出整库");
+    assert_ne!(import_title, "导入与导出");
+    for (mode, title) in [
+        (MigrationMode::Import, import_title),
+        (MigrationMode::Export, export_title),
+    ] {
+        let subtitle = modal_subtitle(mode);
+        assert!(!title.contains("导入与导出") && !subtitle.contains("导入与导出"));
+        assert!(!title.contains("迁入") && !subtitle.contains("迁入"));
+    }
+    assert_ne!(
+        modal_subtitle(MigrationMode::Import),
+        modal_subtitle(MigrationMode::Export)
+    );
+    assert!(!dialog_has_mode_switch());
+
+    // 导出界面焦点链只含导出相关项（无来源切换、无导入选项、无模式切换）。
+    let mut st = MigrationState::new();
+    st.open_modal(MigrationMode::Export, 1);
+    assert_eq!(st.mode, MigrationMode::Export);
+    assert_eq!(
+        st.focus_actions(),
+        vec![
+            MigrationAction::PickPath,
+            MigrationAction::ToggleMarkdown,
+            MigrationAction::ToggleRedact,
+            MigrationAction::ToggleZip,
+            MigrationAction::Close,
+        ]
+    );
+    // 两份界面互斥：重复打开另一入口自动呈现对应界面。
+    st.open_modal(MigrationMode::Import, 1);
+    assert_eq!(st.mode, MigrationMode::Import);
+    assert!(st.focus_actions().contains(&MigrationAction::SourceEagle));
+    assert!(!st.focus_actions().contains(&MigrationAction::ToggleMarkdown));
+
+    // 弹窗源码不再渲染模式切换分段，也不含旧合并标题 / 迁入文案。
+    let dialog_src = include_str!("../../src/ui/migration/dialog.rs");
+    for banned in ["导入与导出", "迁入", "ModeImport", "ModeExport", "mig:mode:"] {
+        assert!(
+            !dialog_src.contains(banned),
+            "独立弹窗源码不得残留模式切换/合并标题：{banned}"
+        );
+    }
+    // 设置页菜单入口不再使用合并文案。
+    let popup_src = include_str!("../../src/ui/content/popup.rs");
+    assert!(!popup_src.contains("导入与导出"));
 }

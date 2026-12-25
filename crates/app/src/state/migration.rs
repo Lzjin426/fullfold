@@ -11,6 +11,27 @@ pub(crate) enum MigrationMode {
     Export,
 }
 
+/// 独立弹窗标题：导入素材与导出整库各有专属标题，绝不出现合并标题。
+pub(crate) fn modal_title(mode: MigrationMode) -> &'static str {
+    match mode {
+        MigrationMode::Import => crate::i18n::t("导入素材"),
+        MigrationMode::Export => crate::i18n::t("导出整库"),
+    }
+}
+
+/// 独立弹窗副标题：与当前模式一一对应的说明。
+pub(crate) fn modal_subtitle(mode: MigrationMode) -> &'static str {
+    match mode {
+        MigrationMode::Import => crate::i18n::t("从文件夹或 Eagle 导入"),
+        MigrationMode::Export => crate::i18n::t("原始文件 + 可读 Markdown，整库带走"),
+    }
+}
+
+/// 弹窗内是否还有「导入素材 / 导出整库」切换分段：拆分为独立弹窗后恒为 false。
+pub(crate) const fn dialog_has_mode_switch() -> bool {
+    false
+}
+
 /// 导入来源：多层文件夹或 Eagle `.library`。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MigrationSource {
@@ -99,8 +120,6 @@ pub struct MigrationResultView {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MigrationAction {
     Close,
-    ModeImport,
-    ModeExport,
     SourceFolder,
     SourceEagle,
     PickPath,
@@ -201,7 +220,7 @@ impl MigrationState {
         }
     }
 
-    /// 打开迁移弹窗（指定方向，默认保留既有路径与选项设置）。
+    /// 打开当前方向的独立弹窗（默认保留同方向既有路径与选项设置）。
     pub(crate) fn open_modal(&mut self, mode: MigrationMode, library_gen: u64) {
         // 同一图库、同一方向重新打开时保留上一轮预检 / 结果（设置页「最近任务 → 打开」不清空）。
         if !self.scanning
@@ -213,20 +232,6 @@ impl MigrationState {
         self.open = true;
         self.library_gen = library_gen;
         self.mode = mode;
-        self.clamp_focus();
-    }
-
-    /// 切换迁移方向：清空本次预检 / 结果与错误，保留可复用选项。
-    pub(crate) fn set_mode(&mut self, mode: MigrationMode) {
-        if self.scanning || self.running {
-            return;
-        }
-        if self.mode != mode {
-            self.mode = mode;
-            self.reset_run();
-        } else if !self.scanning && !self.running && self.stage != MigrationStage::Done {
-            self.stage = MigrationStage::Setup;
-        }
         self.clamp_focus();
     }
 
@@ -476,7 +481,7 @@ impl MigrationState {
                 actions
             }
             MigrationStage::Setup | MigrationStage::Ready => {
-                let mut actions = vec![MigrationAction::ModeImport, MigrationAction::ModeExport];
+                let mut actions = Vec::new();
                 if self.mode == MigrationMode::Import {
                     actions.push(MigrationAction::SourceFolder);
                     actions.push(MigrationAction::SourceEagle);

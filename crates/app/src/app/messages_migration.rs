@@ -143,28 +143,6 @@ impl AppView {
                 self.migration.request_cancel();
                 cx.notify();
             }
-            MigrationAction::ModeImport => {
-                if self.migration.scanning || self.migration.running {
-                    return;
-                }
-                self.migration.set_mode(MigrationMode::Import);
-                if self.migration.current_path().is_some() {
-                    #[cfg(not(target_family = "wasm"))]
-                    self.start_migration_scan(cx);
-                }
-                cx.notify();
-            }
-            MigrationAction::ModeExport => {
-                if self.migration.scanning || self.migration.running {
-                    return;
-                }
-                self.migration.set_mode(MigrationMode::Export);
-                if self.migration.current_path().is_some() {
-                    #[cfg(not(target_family = "wasm"))]
-                    self.start_migration_scan(cx);
-                }
-                cx.notify();
-            }
             MigrationAction::SourceFolder => {
                 self.migration.set_source(MigrationSource::Folder);
                 cx.notify();

@@ -1,13 +1,12 @@
-//! 「图库迁移」弹窗外壳：标题、分段、滚动主体与底部操作区。
+//! 「导入素材 / 导出整库」独立弹窗外壳：模式专属标题、滚动主体与底部操作区（无模式切换分段）。
 
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::AppView;
-use crate::palette::{RADIUS_DIALOG, alpha_mul, mix};
+use crate::palette::{RADIUS_DIALOG, mix};
 use crate::state::migration::*;
 use crate::ui::migration::style::MigrationStyle;
 use crate::ui::migration::widgets::icon_button;
@@ -30,7 +29,6 @@ impl AppView {
             (st.mode, st.stage, st.result.clone())
         };
         let focused = self.migration.focused_action();
-        let busy = self.migration.scanning || self.migration.running;
         let cancel_requested = self.migration.cancel_requested;
         let primary_enabled = self.migration.primary_enabled();
         let dialog_w = MODAL_MAX_W.min((self.viewport_w - 32.0).max(300.0));
@@ -38,10 +36,7 @@ impl AppView {
 
         // ---- 顶部标题与关闭 ----
         let close_hover = self.hover_value("mig:close");
-        let subtitle = match mode {
-            MigrationMode::Import => crate::i18n::t("从文件夹或 Eagle 导入"),
-            MigrationMode::Export => crate::i18n::t("原始文件 + 可读 Markdown，整库带走"),
-        };
+        let subtitle = modal_subtitle(mode);
         let header = h_flex()
             .w_full()
             .flex_shrink_0()
@@ -61,7 +56,7 @@ impl AppView {
                             .text_size(px(15.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(style.text)
-                            .child(crate::i18n::t("导入与导出")),
+                            .child(modal_title(mode)),
                     )
                     .child(
                         div()
@@ -88,73 +83,6 @@ impl AppView {
                         mix(style.text2, style.text, close_hover),
                     )),
             );
-
-        // ---- 分段：导入素材 / 导出整库 ----
-        let mut segment = h_flex()
-            .w_full()
-            .h(px(32.))
-            .p(px(3.))
-            .gap(px(2.))
-            .rounded(px(9.))
-            .bg(style.track);
-        for (label, m, action, id) in [
-            (
-                crate::i18n::t("导入素材"),
-                MigrationMode::Import,
-                MigrationAction::ModeImport,
-                "mig:mode:import",
-            ),
-            (
-                crate::i18n::t("导出整库"),
-                MigrationMode::Export,
-                MigrationAction::ModeExport,
-                "mig:mode:export",
-            ),
-        ] {
-            let active = mode == m;
-            let is_focused = focused == Some(action) && !busy;
-            let hover = self.hover_value(id);
-            let h = hover.clamp(0., 1.);
-            let id_owned = id.to_string();
-            let row = div()
-                .id(id.to_string())
-                .flex_1()
-                .h_full()
-                .rounded(px(7.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(if is_focused {
-                    style.selected
-                } else if active {
-                    style.card_bg
-                } else {
-                    alpha_mul(style.hover, h)
-                })
-                .text_size(px(12.5))
-                .font_weight(if active {
-                    FontWeight::MEDIUM
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(if active {
-                    style.text
-                } else {
-                    mix(style.text2, style.text, h)
-                })
-                .when(!busy, |d| {
-                    d.cursor_pointer()
-                        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                            this.set_hover_target(&id_owned, if *hovered { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.run_migration_action(action, window, cx);
-                        }))
-                })
-                .child(label);
-            segment = segment.child(row);
-        }
 
         let body = self.render_migration_body(&style, cx);
 
@@ -283,7 +211,6 @@ impl AppView {
                     .px(px(16.))
                     .pb(px(12.))
                     .gap(px(12.))
-                    .child(segment)
                     .child(body),
             )
             .child(footer);
