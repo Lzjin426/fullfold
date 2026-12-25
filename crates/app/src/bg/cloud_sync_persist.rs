@@ -8,7 +8,6 @@ use std::sync::Arc;
 use fullfold_core::sync::{LibrarySyncState, SyncScope, SyncStartState};
 
 use super::cloud_sync::CloudSyncContext;
-use crate::platform::secrets::SecretStore;
 use crate::state::cloud_sync::{
     load_connection, save_connection, secret_account_for, write_persisted_failure,
     CloudConnectionConfig, CloudSecret,

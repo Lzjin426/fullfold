@@ -107,6 +107,9 @@ fn external_mount_scan_disconnect_leaves_sync_state_queue_remote_and_library_unc
     // 2) 真实同步引擎完成首次推送，建立同步状态/基线/断点落盘与远端 head。
     let remote = MemoryRemote::new();
     let engine = SyncEngine::open(&library, &config_dir, "Alice 的电脑").unwrap();
+    engine
+        .start_sync_scope(SyncScope::default())
+        .unwrap();
     let first = engine.sync_once(&remote, now).unwrap();
     assert_eq!(first.status, SyncOutcomeStatus::Uploaded { seq: 1 });
     let state_before = engine.load_state().unwrap();

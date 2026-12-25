@@ -328,7 +328,7 @@ fn sync_guard_update(
             Some(no_network_outcome(CloudSyncOutcomeKind::Paused, "同步已暂停")),
         ));
     }
-    if !state.sync_started() {
+    if !state.sync_started() || !state.sync_scope.any_selected() {
         return Err(update_from_bundle(
             ctx,
             Some(connection),
@@ -630,6 +630,10 @@ pub fn set_options(
     state.sync_enabled = enabled;
     state.paused = paused;
     state.sync_scope.videos = sync_videos;
+    if !state.sync_scope.any_selected() {
+        // 关闭视频后与 images/clips 全不选叠加：不得保持 Started，落回 NotStarted。
+        state.sync_start = SyncStartState::NotStarted;
+    }
     let running = enabled && !paused;
     if changed && running {
         state.last_error = None;
