@@ -23,6 +23,9 @@ pub fn run_desktop() {
     // 开发版 / 正式版身份：影响名称、系统标识、端口段、自动更新，以及配置/日志目录
     // （正式版 `fullfold` 不变，开发版 `fullfold-dev` 完全隔离）。
     let edition = edition::current();
+    // gpui-driver 测试构建：FULLFOLD_DRIVER_SCALE=1.0 时让本线程的测试窗按 1.0 倍屏创建（仅进程内）。
+    #[cfg(feature = "gpui-driver")]
+    crate::platform::driver_scale::prepare_thread();
     let app = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
     // macOS 焦点守卫在 app 运行期常驻，退出时由 Drop 移除；其它平台为空桩。
     let _focus_monitor_guard = crate::platform::focus_monitor_guard();
@@ -369,11 +372,16 @@ pub(super) fn open_main_window_with_focus(
         ..Default::default()
     };
 
-    let opened = gpui_kit::open_window(window_options, cx, |window, cx| {
+    let initial_logical = size(px(restored.w), px(restored.h));
+    let opened = gpui_kit::open_window(window_options, cx, move |window, cx| {
         boot_perf::mark("window");
         if cx.has_global::<hotkey::Runtime>() {
             cx.global_mut::<hotkey::Runtime>().set_capture_window_open(true);
         }
+        #[cfg(feature = "gpui-driver")]
+        crate::platform::driver_scale::apply_to_window(window, initial_logical);
+        #[cfg(not(feature = "gpui-driver"))]
+        let _ = initial_logical;
         let view = cx.new(|cx| AppView::new(window, cx));
         cx.set_global(MainWindow { handle: window.window_handle(), view: view.downgrade() });
         view
