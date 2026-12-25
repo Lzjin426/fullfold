@@ -70,6 +70,12 @@ impl AppView {
                         self.translation_rebuild_display(cx);
                     }
                 }
+                // 翻译缓存跨窗实时同步：因同伴广播重载时抑制回环，否则通知主窗/其它独立窗。
+                if self.translation.sync_echo {
+                    self.translation.sync_echo = false;
+                } else {
+                    self.broadcast_reader_translation_sync(&key.clip_id, cx);
+                }
                 cx.notify();
             }
             Msg::TranslationBatch {
@@ -94,6 +100,9 @@ impl AppView {
                     total,
                 };
                 self.translation_rebuild_display(cx);
+                if !self.translation.sync_echo {
+                    self.broadcast_reader_translation_sync(&key.clip_id, cx);
+                }
                 cx.notify();
             }
             Msg::TranslationFinished {
@@ -133,6 +142,9 @@ impl AppView {
                         ),
                     }
                     self.translation_rebuild_display(cx);
+                    if !self.translation.sync_echo {
+                        self.broadcast_reader_translation_sync(&key.clip_id, cx);
+                    }
                     cx.notify();
                     return;
                 }
@@ -148,6 +160,9 @@ impl AppView {
                     }
                 }
                 self.translation_rebuild_display(cx);
+                if !self.translation.sync_echo {
+                    self.broadcast_reader_translation_sync(&key.clip_id, cx);
+                }
                 cx.notify();
             }
             Msg::TranslationSelectionDone {

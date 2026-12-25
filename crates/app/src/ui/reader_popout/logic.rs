@@ -50,6 +50,46 @@ pub(crate) fn drag_out_target(
     }
 }
 
+/// 拖拽资格快照：只看拖拽对象（kind + 数量），不含指针位置。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DragEligibility {
+    pub eligible: bool,
+    pub clip_popout: bool,
+    pub compare_image: bool,
+}
+
+/// 拖拽资格：只看拖拽对象（kind + 数量），与指针是否越界无关。
+///
+/// 快速越界松手可能没有最后一帧 drag_move：资格必须始终为真，松手帧再用
+/// `release_outside` 决定开窗，绝不因 `outside` 参与资格判定而漏开。
+pub(crate) fn drag_eligibility(kind: Option<ItemKind>, count: usize) -> DragEligibility {
+    let target = drag_out_target(kind, count, true, false);
+    DragEligibility {
+        eligible: target.is_some(),
+        clip_popout: target == Some(DragOutTarget::ReaderPopout),
+        compare_image: target == Some(DragOutTarget::CompareImage),
+    }
+}
+
+/// 松手动作：以松手帧坐标（`release_outside`）与内部投递命中判定，绝不复用可能过期的
+/// drag_move 越界位。
+pub(crate) fn drag_release_action(
+    eligibility: DragEligibility,
+    release_outside: bool,
+    hit_internal_drop: bool,
+) -> Option<DragOutTarget> {
+    if !release_outside || hit_internal_drop || !eligibility.eligible {
+        return None;
+    }
+    if eligibility.clip_popout {
+        Some(DragOutTarget::ReaderPopout)
+    } else if eligibility.compare_image {
+        Some(DragOutTarget::CompareImage)
+    } else {
+        None
+    }
+}
+
 /// 拖拽松手时是否开独立阅读窗（必红考卷：窗内归类/多选/窗外开窗互斥）。
 pub(crate) fn drag_release_opens_reader_popout(
     release_outside: bool,
@@ -158,11 +198,14 @@ pub(crate) enum ReaderSyncEvent {
     Purged(ItemId),
     /// 从回收站恢复，需要重新加载正文。
     Restored(ItemId),
+    /// 同伴窗口更新了该剪藏的译文缓存：本窗需从缓存重载翻译显示。
+    TranslationUpdated(ItemId),
 }
 
 /// 事件套用到某条会话后的效果。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum SyncEffect {
+    #[default]
     None,
     /// 条目字段（批注/标题）有变化，需要重绘并同步高亮层。
     Updated,
@@ -170,6 +213,8 @@ pub(crate) enum SyncEffect {
     SafeChanged,
     /// 从安全态恢复，需要重新拉取正文。
     Reload,
+    /// 同伴窗口翻译已更新：从同一后端缓存重载译文显示（抑制回环广播）。
+    TranslationReload,
 }
 
 /// 把广播事件套用到一条阅读会话（纯状态迁移，绝不写库、绝不 panic）。
@@ -213,6 +258,91 @@ pub(crate) fn apply_sync_event(
             }
             doc.safe = PopoutSafeState::Alive;
             SyncEffect::Reload
+        }
+        ReaderSyncEvent::TranslationUpdated(id) => {
+            if id != &doc.id || doc.safe != PopoutSafeState::Alive {
+                return SyncEffect::None;
+            }
+            SyncEffect::TranslationReload
+        }
+    }
+}
+
+/// 阅读会话同步迁移结果。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ReaderSyncApply {
+    pub effect: SyncEffect,
+    pub safe: PopoutSafeState,
+    /// 正文尚未载入：条目字段更新需暂存，待载入后补放。
+    pub pending: bool,
+}
+
+/// 跨窗事件套用到某窗口阅读会话的唯一迁移入口（不依赖正文是否已载入）。
+///
+/// - 回收站 / 彻底删除 / 恢复 / 翻译更新：即使 `current == None`（正文加载中）也立即生效；
+/// - 条目字段更新：正文未载入时返回 `pending = true`，由调用方暂存待载入后补放；
+/// - 其它剪藏的事件一律无效果。
+pub(crate) fn apply_reader_sync_for_state(
+    clip_id: &str,
+    current: Option<&ReaderSessionDoc>,
+    safe: PopoutSafeState,
+    event: &ReaderSyncEvent,
+) -> (ReaderSyncApply, Option<ReaderSessionDoc>) {
+    let mut doc = current.cloned().unwrap_or_else(|| ReaderSessionDoc {
+        id: clip_id.to_string(),
+        title: String::new(),
+        highlights: Vec::new(),
+        safe,
+    });
+    doc.safe = current.map(|doc| doc.safe).unwrap_or(safe);
+    match event {
+        ReaderSyncEvent::ItemUpdated(delta) => {
+            if delta.id != clip_id {
+                return (
+                    ReaderSyncApply { effect: SyncEffect::None, safe: doc.safe, pending: false },
+                    None,
+                );
+            }
+            if current.is_none() {
+                return (
+                    ReaderSyncApply { effect: SyncEffect::None, safe: doc.safe, pending: true },
+                    None,
+                );
+            }
+            let effect = apply_sync_event(&mut doc, event);
+            (
+                ReaderSyncApply { effect, safe: doc.safe, pending: false },
+                Some(doc),
+            )
+        }
+        ReaderSyncEvent::Trashed(id)
+        | ReaderSyncEvent::Purged(id)
+        | ReaderSyncEvent::Restored(id) => {
+            if id != clip_id {
+                return (
+                    ReaderSyncApply { effect: SyncEffect::None, safe: doc.safe, pending: false },
+                    current.cloned(),
+                );
+            }
+            let effect = apply_sync_event(&mut doc, event);
+            let safe = doc.safe;
+            (
+                ReaderSyncApply { effect, safe, pending: false },
+                current.map(|_| doc),
+            )
+        }
+        ReaderSyncEvent::TranslationUpdated(id) => {
+            if id != clip_id {
+                return (
+                    ReaderSyncApply { effect: SyncEffect::None, safe: doc.safe, pending: false },
+                    None,
+                );
+            }
+            let effect = apply_sync_event(&mut doc, event);
+            (
+                ReaderSyncApply { effect, safe: doc.safe, pending: false },
+                current.map(|_| doc),
+            )
         }
     }
 }

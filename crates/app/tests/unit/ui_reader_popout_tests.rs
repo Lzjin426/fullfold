@@ -239,3 +239,230 @@ fn sync_event_ignores_other_clips() {
     );
     assert_eq!(target.safe, PopoutSafeState::Alive);
 }
+
+// ---------- 返修补强：接线与生命周期集成级验证 ----------
+
+fn app_source(path: &str) -> String {
+    std::fs::read_to_string(format!("{}/src/{path}", env!("CARGO_MANIFEST_DIR")))
+        .unwrap_or_else(|err| panic!("读取 {path} 失败：{err}"))
+}
+
+// 真实拖拽序列：越界松手没有最后一帧 drag_move（outside 标志可能过期），仍按松手帧开窗。
+#[test]
+fn rapid_drag_release_opens_without_final_outside_move_frame() {
+    use DragOutTarget::*;
+    // 单篇剪藏：任意 drag_move 帧资格都为真（与 outside 无关）。
+    let article = drag_eligibility(Some(ItemKind::Article), 1);
+    assert_eq!(
+        article,
+        DragEligibility { eligible: true, clip_popout: true, compare_image: false }
+    );
+    // 松手帧在窗外：即使此前没有 outside 的 drag_move 帧，也必须开独立阅读窗。
+    assert_eq!(drag_release_action(article, true, false), Some(ReaderPopout));
+    // 窗内松手：只归类，不开窗。
+    assert_eq!(drag_release_action(article, false, false), None);
+    // 命中内部投递：不重复动作。
+    assert_eq!(drag_release_action(article, true, true), None);
+
+    // 单张图片：资格同样只看 kind+count；松手帧在窗外照常打开对照窗（不回归）。
+    let image = drag_eligibility(Some(ItemKind::Image), 1);
+    assert_eq!(
+        image,
+        DragEligibility { eligible: true, clip_popout: false, compare_image: true }
+    );
+    assert_eq!(drag_release_action(image, true, false), Some(CompareImage));
+    assert_eq!(drag_release_action(image, false, false), None);
+
+    // 多选 2 篇剪藏：资格即不成立，窗外松手也不会开窗。
+    let multi = drag_eligibility(Some(ItemKind::Article), 2);
+    assert!(!multi.eligible);
+    assert_eq!(drag_release_action(multi, true, false), None);
+}
+
+// 外部删除兜底：正文加载中（item=None）也必须进入安全态，不丢事件。
+#[test]
+fn sync_transition_handles_trash_and_purge_while_item_loading() {
+    let loading = doc("clip-x");
+    // 加载中收到移入回收站：立即 Alived→Trashed，SafeChanged。
+    let (apply, updated) = apply_reader_sync_for_state(
+        "clip-x",
+        None,
+        PopoutSafeState::Alive,
+        &ReaderSyncEvent::Trashed("clip-x".into()),
+    );
+    assert_eq!(apply.effect, SyncEffect::SafeChanged);
+    assert_eq!(apply.safe, PopoutSafeState::Trashed);
+    assert!(updated.is_none());
+
+    // 加载中收到彻底删除：立即进入 Purged 安全态。
+    let (apply, _) = apply_reader_sync_for_state(
+        "clip-x",
+        None,
+        PopoutSafeState::Alive,
+        &ReaderSyncEvent::Purged("clip-x".into()),
+    );
+    assert_eq!(apply.effect, SyncEffect::SafeChanged);
+    assert_eq!(apply.safe, PopoutSafeState::Purged);
+
+    // 加载中恢复：退出安全态并要求重载正文。
+    let (apply, _) = apply_reader_sync_for_state(
+        "clip-x",
+        None,
+        PopoutSafeState::Trashed,
+        &ReaderSyncEvent::Restored("clip-x".into()),
+    );
+    assert_eq!(apply.effect, SyncEffect::Reload);
+    assert_eq!(apply.safe, PopoutSafeState::Alive);
+
+    // 加载中收到条目更新：不丢弃，标记 pending 由载入后补放。
+    let mut delta = doc("clip-x");
+    delta.highlights = vec![hl("hl_loading", 0, "加载中到达")];
+    let (apply, updated) = apply_reader_sync_for_state(
+        "clip-x",
+        None,
+        PopoutSafeState::Alive,
+        &ReaderSyncEvent::ItemUpdated(delta.delta()),
+    );
+    assert!(apply.pending);
+    assert!(updated.is_none());
+
+    // 已载入正文时批注更新照常合入。
+    let (apply, updated) = apply_reader_sync_for_state(
+        "clip-x",
+        Some(&loading),
+        PopoutSafeState::Alive,
+        &ReaderSyncEvent::ItemUpdated(delta.delta()),
+    );
+    assert_eq!(apply.effect, SyncEffect::Updated);
+    assert_eq!(updated.unwrap().highlights.len(), 1);
+
+    // 别的剪藏的删除/更新不影响本窗。
+    let (apply, _) = apply_reader_sync_for_state(
+        "clip-x",
+        None,
+        PopoutSafeState::Alive,
+        &ReaderSyncEvent::Trashed("clip-y".into()),
+    );
+    assert_eq!(apply.effect, SyncEffect::None);
+    assert_eq!(apply.safe, PopoutSafeState::Alive);
+}
+
+// 翻译缓存更新跨窗分发：同伴阅读同一篇收到 TranslationReload，别的剪藏不受影响。
+#[test]
+fn translation_event_fans_out_to_peers_reading_same_clip() {
+    let mut hub = ReaderSyncHub::default();
+    let main = hub.open(Some(0), doc("clip-x"));
+    let popout = hub.open(None, doc("clip-x"));
+    let other = hub.open(None, doc("clip-y"));
+
+    let affected = hub.broadcast(main, &ReaderSyncEvent::TranslationUpdated("clip-x".into()));
+    assert_eq!(affected, vec![(popout, SyncEffect::TranslationReload)]);
+    assert!(affected.iter().all(|(w, _)| *w != other));
+
+    // 独立窗发起翻译更新 → 主窗收到重载指令。
+    let affected = hub.broadcast(popout, &ReaderSyncEvent::TranslationUpdated("clip-x".into()));
+    assert_eq!(affected, vec![(main, SyncEffect::TranslationReload)]);
+
+    // 正文加载中翻译更新也要生效（不需要 item）。
+    let (apply, _) = apply_reader_sync_for_state(
+        "clip-x",
+        None,
+        PopoutSafeState::Alive,
+        &ReaderSyncEvent::TranslationUpdated("clip-x".into()),
+    );
+    assert_eq!(apply.effect, SyncEffect::TranslationReload);
+
+    // 接线合同：翻译消息回包必须走跨窗广播，且回环受 sync_echo 抑制。
+    let src = app_source("app/translation_messages.rs");
+    assert!(src.contains("broadcast_reader_translation_sync"));
+    assert!(src.contains("sync_echo"));
+    let open = app_source("ui/reader_popout/open.rs");
+    assert!(open.contains("TranslationReload"));
+    assert!(open.contains("translation.sync_echo = true"));
+}
+
+// 独立窗 patch 回包 → 主窗 Quiet 待推 / 云同步标记 / 统计钩子接线。
+#[test]
+fn popout_patch_delivery_runs_main_quiet_cloud_stats_hooks() {
+    let window = app_source("ui/reader_popout/window.rs");
+    assert!(window.contains("sync_popout_patch_to_main(&item, &prev_highlights, delta, cx)"));
+    assert!(window.contains("maybe_queue_quiet_notes") == false);
+    let ops = app_source("app/reader_popout_ops.rs");
+    assert!(ops.contains("fn sync_popout_patch_to_main"));
+    assert!(ops.contains("main.apply_external_reader_patch_hooks(item, prev_highlights, cx)"));
+    assert!(ops.contains("fn apply_external_reader_patch_hooks"));
+    for hook in ["maybe_queue_quiet_notes", "refresh_stats", "refresh_clip_images_if_active", "cloud_note_local_change!"] {
+        assert!(ops.contains(hook), "独立窗写入交付主窗缺少钩子：{hook}");
+    }
+    assert!(ops.contains("main.broadcast_reader_event(event.clone(), skip.as_deref(), cx)"));
+    // 主窗自己的 patch 路径同样保留三段钩子。
+    let patched = app_source("app/messages_patched.rs");
+    for hook in ["maybe_queue_quiet_notes", "refresh_stats", "cloud_note_local_change!"] {
+        assert!(patched.contains(hook), "主窗补丁回包缺少钩子：{hook}");
+    }
+}
+
+// 生命周期接线：独立窗接通 bg 唤醒、关窗与退出回调；不依赖主窗初始化块。
+#[test]
+fn popout_window_lifecycle_and_bg_wake_wired() {
+    let ops = app_source("app/reader_popout_ops.rs");
+    assert!(ops.contains("spawn_bg_wake_listener(cx, self.bg.wake_rx.clone())"));
+    assert!(ops.contains("window.on_window_should_close(cx"));
+    assert!(ops.contains("cx.on_app_quit("));
+    assert!(ops.contains("fn spawn_bg_wake_listener"));
+    assert!(ops.contains("finish_popout_window_close"));
+    let startup = app_source("app/startup.rs");
+    assert!(startup.contains("spawn_bg_wake_listener(cx, app.bg.wake_rx.clone())"));
+    assert!(startup.contains("setup_reader_popout(window, cx, clip_id, subs)"));
+    // 主窗与独立窗共用同一根键盘/IME 绑定，防止漂移。
+    let root_keys = app_source("app/root_keys.rs");
+    for marker in [
+        "capture_action::<Escape>",
+        "capture_action::<Enter>",
+        "capture_key_down",
+        "this.handle_key(ev, window, cx)",
+        "consume_ime_keydown",
+    ] {
+        assert!(root_keys.contains(marker), "根键盘绑定缺少：{marker}");
+    }
+    let render = app_source("app/window_render.rs");
+    assert!(render.contains("bind_root_keys(outer, &focus, cx)"));
+    assert!(window_renders_popout_with_shared_keys(&app_source("ui/reader_popout/window.rs")));
+}
+
+fn window_renders_popout_with_shared_keys(window: &str) -> bool {
+    window.contains("bind_root_keys(base, &focus, cx)")
+        && window.contains("render_root_popup(window, cx)")
+        && window.contains("render_quiet_export_dialog(window, cx)")
+        && window.contains("render_dialog(window, cx)")
+        && window.contains("flush_pending_reader_sync(window, cx)")
+        && window.contains("window_control_area(WindowControlArea::Drag)")
+        && !window.contains(".border_1()\n            .border_color")
+        && window.contains("with_hairline_border")
+}
+
+// 同步入口不依赖正文已载入；安全态/翻译/待开放置齐全。
+#[test]
+fn apply_reader_sync_event_does_not_gate_on_item() {
+    let open = app_source("ui/reader_popout/open.rs");
+    assert!(open.contains("apply_reader_sync_for_state(&clip_id, current.as_ref(), safe, &event)"));
+    assert!(!open.contains("let Some(item) = clip.item.as_ref() else"));
+    assert!(open.contains("apply.pending"));
+    assert!(open.contains("pop.pending_event = Some(event)"));
+    // 独立窗内再触发打开：交给主窗去重唤前，绝不用空 tracker 重复开。
+    assert!(open.contains("if self.reader_popout.is_some()"));
+    assert!(open.contains("main.open_reader_popout(&id, anchor, cx)"));
+}
+
+// 设置并发保存接线：popout 走三方合并，尺寸单独读最新磁盘设置。
+#[test]
+fn popout_settings_saves_merge_with_disk_instead_of_overwrite() {
+    let window_state = app_source("app/window_state.rs");
+    assert!(window_state.contains("if self.reader_popout.is_some()"));
+    assert!(window_state.contains("self.sync_popout_settings()"));
+    let ops = app_source("app/reader_popout_ops.rs");
+    assert!(ops.contains("merge_three_way_settings"));
+    assert!(ops.contains("let disk = crate::settings::load();"));
+    assert!(ops.contains("fn sync_popout_settings"));
+    assert!(ops.contains("fn persist_reader_popout_size"));
+}

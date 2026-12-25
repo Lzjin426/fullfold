@@ -317,6 +317,34 @@ impl Default for AppSettings {
     }
 }
 
+/// 独立阅读窗保存设置的三方合并：以磁盘最新设置为底，仅覆盖「本地相对打开快照真正改过」
+/// 的字段，绝不拿独立窗的旧快照整份覆盖主窗期间对尺寸/颜色/排版/主题的并发修改。
+pub fn merge_three_way_settings(
+    on_disk: &AppSettings,
+    base: &AppSettings,
+    local: &AppSettings,
+) -> AppSettings {
+    let (Ok(mut disk_v), Ok(base_v), Ok(local_v)) = (
+        serde_json::to_value(on_disk),
+        serde_json::to_value(base),
+        serde_json::to_value(local),
+    ) else {
+        return on_disk.clone();
+    };
+    if let (Some(disk_obj), Some(base_obj), Some(local_obj)) = (
+        disk_v.as_object_mut(),
+        base_v.as_object(),
+        local_v.as_object(),
+    ) {
+        for (key, local_val) in local_obj {
+            if base_obj.get(key) != Some(local_val) {
+                disk_obj.insert(key.clone(), local_val.clone());
+            }
+        }
+    }
+    serde_json::from_value(disk_v).unwrap_or_else(|_| on_disk.clone())
+}
+
 impl AppSettings {
     /// 记住最近打开的图库（去重、置顶、最多 8 条）并设为 `last`。
     pub fn remember(&mut self, root: &str) {

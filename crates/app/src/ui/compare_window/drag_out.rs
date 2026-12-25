@@ -48,26 +48,17 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let kind = ids.first().and_then(|id| {
-            self.collection
-                .items
-                .iter()
-                .find(|item| &item.id == id)
-                .map(|item| item.kind)
-        });
+        let kind = ids.first().and_then(|id| self.library_item_kind(id));
         let outside = pointer_outside_viewport(local, viewport);
-        let target = crate::ui::reader_popout::drag_out_target(kind, ids.len(), outside, false);
-        let eligible = target.is_some();
-        let comparing_image =
-            target == Some(crate::ui::reader_popout::DragOutTarget::CompareImage);
-        let clip_popout = target == Some(crate::ui::reader_popout::DragOutTarget::ReaderPopout);
-        if self.interaction.copy_image_drag && comparing_image && outside {
+        // 资格只看 kind + 数量（与越界无关）：快速越界松手没有最后一帧 drag_move 也能开窗。
+        let eligibility = crate::ui::reader_popout::drag_eligibility(kind, ids.len());
+        if self.interaction.copy_image_drag && eligibility.compare_image && outside {
             let thumb = self.library.thumbs.peek(&ids[0], 512);
             let original = self.drag_original(&ids[0]);
             if self.start_copy_image_drag(original.as_deref(), thumb.as_deref(), window, cx) {
                 return;
             }
-        } else if comparing_image && !self.interaction.copy_image_drag {
+        } else if eligibility.compare_image && !self.interaction.copy_image_drag {
             self.interaction.compare_drag_preview.follow(
                 window,
                 local,
@@ -78,11 +69,31 @@ impl AppView {
         }
         self.interaction.drag_out = Some(DragOutState {
             payload: DragOutPayload::Library(ids),
-            eligible,
-            clip_popout,
+            eligible: eligibility.eligible,
+            clip_popout: eligibility.clip_popout,
             outside,
             local,
         });
+    }
+
+    /// 拖拽条目类型查找：优先网格/列表集合，再退到单选详情与当前阅读条目。
+    fn library_item_kind(&self, id: &str) -> Option<ItemKind> {
+        if let Some(item) = self.collection.items.iter().find(|item| item.id == id) {
+            return Some(item.kind);
+        }
+        if let Some((cur, item, _)) = &self.collection.sel_item
+            && cur == id
+        {
+            return Some(item.kind);
+        }
+        if let Some(item) = self.collection.sel_items.iter().find(|item| item.id == id) {
+            return Some(item.kind);
+        }
+        self.clip_reader
+            .as_ref()
+            .and_then(|clip| clip.item.as_ref())
+            .filter(|item| item.id == id)
+            .map(|item| item.kind)
     }
 
     /// 外部仓库图库卡片/列表行拖拽：同上，独立载荷类型不与侧栏归类混用。
@@ -192,7 +203,8 @@ impl AppView {
         card || preview || landing
     }
 
-    /// 主窗口松手：仅「窗外松手 + 单张图片」打开独立对照窗；窗内松手交回原归类路径。
+    /// 主窗口松手：用松手帧坐标判定是否开窗（单张图片→对照窗，单篇剪藏→独立阅读窗）；
+    /// 窗内松手交回原归类路径，绝不与侧栏归类重复触发。
     pub(crate) fn handle_compare_drag_release(
         &mut self,
         local: (f32, f32),
@@ -204,46 +216,51 @@ impl AppView {
             return false;
         };
         let release_outside = pointer_outside_viewport(local, viewport);
-        if state.clip_popout {
-            // 单篇剪藏拖出主窗口边界松手：只开独立阅读窗，绝不误触归类。
-            self.interaction.compare_drag_preview = Default::default();
-            if crate::ui::reader_popout::drag_release_opens_reader_popout(
-                release_outside,
-                false,
-                true,
-            ) && let DragOutPayload::Library(ids) = state.payload
-                && let Some(id) = ids.into_iter().next()
-            {
-                self.open_reader_popout(&id, Some(anchor), cx);
-                return true;
-            }
-            return false;
-        }
-        if self.interaction.copy_image_drag
-            || !drag_release_opens_compare(release_outside, false, state.eligible)
-        {
-            self.interaction.compare_drag_preview = Default::default();
-            return false;
-        }
-        let release = match state.payload {
-            DragOutPayload::Library(ids) => ids.into_iter().next().map(CompareRelease::Gallery),
-            DragOutPayload::Quiet(items) => {
-                items
-                    .into_iter()
-                    .next()
-                    .map(|item| CompareRelease::External {
-                        path: item.abs,
-                        name: item.name,
-                        index: None,
-                    })
-            }
+        let eligibility = crate::ui::reader_popout::DragEligibility {
+            eligible: state.eligible,
+            clip_popout: state.clip_popout,
+            compare_image: state.eligible && !state.clip_popout,
         };
-        if let Some(release) = release {
-            self.release_compare_drag(release, anchor, cx);
-            true
-        } else {
-            self.interaction.compare_drag_preview = Default::default();
-            false
+        let target = crate::ui::reader_popout::drag_release_action(eligibility, release_outside, false);
+        let DragOutState { payload, .. } = state;
+        match target {
+            Some(crate::ui::reader_popout::DragOutTarget::ReaderPopout) => {
+                self.interaction.compare_drag_preview = Default::default();
+                if let DragOutPayload::Library(ids) = payload
+                    && let Some(id) = ids.into_iter().next()
+                {
+                    self.open_reader_popout(&id, Some(anchor), cx);
+                    return true;
+                }
+                false
+            }
+            Some(crate::ui::reader_popout::DragOutTarget::CompareImage)
+                if !self.interaction.copy_image_drag =>
+            {
+                let release = match payload {
+                    DragOutPayload::Library(ids) => {
+                        ids.into_iter().next().map(CompareRelease::Gallery)
+                    }
+                    DragOutPayload::Quiet(items) => items.into_iter().next().map(|item| {
+                        CompareRelease::External {
+                            path: item.abs,
+                            name: item.name,
+                            index: None,
+                        }
+                    }),
+                };
+                if let Some(release) = release {
+                    self.release_compare_drag(release, anchor, cx);
+                    true
+                } else {
+                    self.interaction.compare_drag_preview = Default::default();
+                    false
+                }
+            }
+            _ => {
+                self.interaction.compare_drag_preview = Default::default();
+                false
+            }
         }
     }
 

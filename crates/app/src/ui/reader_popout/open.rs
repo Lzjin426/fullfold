@@ -93,6 +93,20 @@ mod native {
             anchor: Option<(f32, f32)>,
             cx: &mut Context<Self>,
         ) {
+            if self.reader_popout.is_some() {
+                // 独立窗内再触发打开：交给主窗去重唤前（同篇唤前、不同篇由主窗登记），
+                // 绝不用独立窗自己的空 tracker 重复开窗。
+                if let Some(main) = crate::app::run::main_window(cx) {
+                    let id = id.to_string();
+                    let _ = main.handle.update(cx, |_, window, cx| {
+                        let _ = main
+                            .view
+                            .update(cx, |main, cx| main.open_reader_popout(&id, anchor, cx));
+                        window.activate_window();
+                    });
+                }
+                return;
+            }
             let Some((kind, title)) = self.reader_popout_item_meta(id) else {
                 return;
             };
@@ -324,6 +338,9 @@ mod native {
         }
 
         /// 把广播事件套用到当前窗口的阅读会话（主窗与独立窗共用同一套迁移）。
+        ///
+        /// 回收站 / 彻底删除 / 恢复 / 翻译更新不依赖正文是否已载入；条目字段更新在
+        /// 正文加载中时暂存到 `pending_event`，载入后由 `flush_pending_reader_sync` 补放。
         pub(crate) fn apply_reader_sync_event(
             &mut self,
             event: ReaderSyncEvent,
@@ -333,30 +350,39 @@ mod native {
             let Some(clip) = self.clip_reader.as_ref() else {
                 return;
             };
-            let Some(item) = clip.item.as_ref() else {
-                return;
-            };
             let clip_id = clip.id.clone();
-            let mut doc = ReaderSessionDoc::from_item(item);
-            doc.safe = self
+            let current = clip.item.as_ref().map(ReaderSessionDoc::from_item);
+            let safe = self
                 .reader_popout
                 .as_ref()
                 .map(|pop| pop.safe_state)
                 .unwrap_or(PopoutSafeState::Alive);
-            let effect = apply_sync_event(&mut doc, &event);
+            let (apply, updated) =
+                apply_reader_sync_for_state(&clip_id, current.as_ref(), safe, &event);
             let mut delta_status = None;
             if let ReaderSyncEvent::ItemUpdated(delta) = &event {
                 delta_status = Some(delta.status);
                 self.apply_reader_delta_to_collection(delta);
             }
-            match effect {
+            if apply.pending {
+                if let Some(pop) = &mut self.reader_popout {
+                    pop.pending_event = Some(event);
+                }
+                cx.notify();
+                return;
+            }
+            match apply.effect {
                 SyncEffect::None => {
-                    if matches!(event, ReaderSyncEvent::ItemUpdated(_)) {
+                    if matches!(
+                        event,
+                        ReaderSyncEvent::ItemUpdated(_) | ReaderSyncEvent::TranslationUpdated(_)
+                    ) {
                         cx.notify();
                     }
                 }
                 SyncEffect::Updated => {
-                    if let Some(clip) = &mut self.clip_reader
+                    if let Some(doc) = updated
+                        && let Some(clip) = &mut self.clip_reader
                         && let Some(item) = clip.item.as_mut()
                         && item.id == doc.id
                     {
@@ -376,9 +402,9 @@ mod native {
                     cx.notify();
                 }
                 SyncEffect::SafeChanged => {
-                    let safe = doc.safe;
                     if let Some(pop) = &mut self.reader_popout {
-                        pop.safe_state = safe;
+                        pop.safe_state = apply.safe;
+                        pop.pending_event = None;
                     }
                     if let Some(clip) = &mut self.clip_reader {
                         clip.clear_annotation_transients();
@@ -390,14 +416,81 @@ mod native {
                 SyncEffect::Reload => {
                     if let Some(pop) = &mut self.reader_popout {
                         pop.safe_state = PopoutSafeState::Alive;
+                        pop.pending_event = None;
                     }
                     if self.reader_popout.is_some() {
                         self.retry_clip_reader(cx);
                     }
                     cx.notify();
                 }
+                SyncEffect::TranslationReload => {
+                    let markdown = self
+                        .clip_reader
+                        .as_ref()
+                        .filter(|clip| clip.id == clip_id)
+                        .and_then(|clip| clip.markdown.clone());
+                    if let Some(markdown) = markdown
+                        && !self.translation.sync_echo
+                    {
+                        // 抑制回环：本次重载缓存触发的 TranslationLoaded 不再反向广播。
+                        self.translation.sync_echo = true;
+                        self.translation_prepare_for_article(&clip_id, &markdown, cx);
+                    }
+                    cx.notify();
+                }
             }
-            let _ = clip_id;
+        }
+
+        /// 正文载入后补放加载期间暂存的条目更新事件。
+        pub(crate) fn flush_pending_reader_sync(
+            &mut self,
+            window: &mut Window,
+            cx: &mut Context<Self>,
+        ) {
+            let ready = self.reader_popout.as_ref().is_some_and(|pop| {
+                pop.pending_event.is_some() && pop.safe_state == PopoutSafeState::Alive
+            }) && self
+                .clip_reader
+                .as_ref()
+                .is_some_and(|clip| clip.item.is_some());
+            if !ready {
+                return;
+            }
+            let Some(event) = self
+                .reader_popout
+                .as_mut()
+                .and_then(|pop| pop.pending_event.take())
+            else {
+                return;
+            };
+            self.apply_reader_sync_event(event, window, cx);
+        }
+
+        /// 同伴窗口翻译更新后广播：独立窗经主窗扇出，主窗直接广播给独立窗。
+        pub(crate) fn broadcast_reader_translation_sync(
+            &mut self,
+            clip_id: &str,
+            cx: &mut Context<Self>,
+        ) {
+            let event = ReaderSyncEvent::TranslationUpdated(clip_id.to_string());
+            if self.reader_popout.is_some() {
+                self.emit_reader_event_from_popout(event, cx);
+            } else {
+                self.broadcast_reader_event(event, None, cx);
+            }
+        }
+
+        /// 独立窗关闭后立刻释放主窗登记与去重键（允许再次打开同一篇）。
+        pub(crate) fn release_reader_popout_key(
+            &mut self,
+            key: &str,
+            _window: &mut Window,
+            cx: &mut Context<Self>,
+        ) {
+            self.prune_reader_popouts(cx);
+            self.popout_windows.entries.retain(|entry| entry.key != key);
+            self.popout_windows.tracker.release(key);
+            cx.notify();
         }
 
         fn apply_reader_delta_to_collection(&mut self, delta: &ReaderItemDelta) {
@@ -486,57 +579,3 @@ mod native {
     }
 }
 
-#[cfg(target_family = "wasm")]
-mod wasm {
-    use super::super::logic::*;
-    use crate::AppView;
-    use gpui_kit::*;
-
-    impl AppView {
-        pub(crate) fn prune_reader_popouts(&mut self, _cx: &App) {}
-        pub(crate) fn open_reader_popout(
-            &mut self,
-            _id: &str,
-            _anchor: Option<(f32, f32)>,
-            _cx: &mut Context<Self>,
-        ) {
-        }
-        pub(crate) fn close_all_reader_popouts(&mut self, _cx: &mut Context<Self>) {}
-        pub(crate) fn broadcast_reader_event(
-            &mut self,
-            _event: ReaderSyncEvent,
-            _skip_key: Option<&str>,
-            _cx: &mut Context<Self>,
-        ) {
-        }
-        pub(crate) fn apply_reader_sync_event(
-            &mut self,
-            _event: ReaderSyncEvent,
-            _window: &mut Window,
-            _cx: &mut Context<Self>,
-        ) {
-        }
-        pub(crate) fn emit_reader_event_from_popout(
-            &mut self,
-            _event: ReaderSyncEvent,
-            _cx: &mut Context<Self>,
-        ) {
-        }
-        pub(crate) fn locate_clip_in_main(
-            &mut self,
-            _id: &str,
-            _prefer_snapshot: bool,
-            _cx: &mut Context<Self>,
-        ) {
-        }
-        pub(crate) fn reader_popout_keys(&self) -> Vec<String> {
-            Vec::new()
-        }
-        pub(crate) fn close_popout_menu(&mut self, _cx: &mut Context<Self>) {}
-        pub(crate) fn toggle_popout_menu(&mut self, _cx: &mut Context<Self>) {}
-        pub(crate) fn toggle_popout_pin(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
-    }
-}
-
-#[cfg(not(target_family = "wasm"))]
-pub(crate) use native::*;

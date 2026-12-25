@@ -11,6 +11,8 @@ pub(crate) mod logic;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod open;
 mod window;
+#[cfg(target_family = "wasm")]
+mod wasm_stub;
 
 pub(crate) use logic::*;
 pub(crate) use window::*;
@@ -32,10 +34,19 @@ pub(crate) struct PopoutWindowState {
     pub last_size: (f32, f32),
     /// 上次落盘的尺寸，尺寸稳定变化后才写设置，避免拖拽缩放每帧写盘。
     pub saved_size: Option<(u32, u32)>,
+    /// 打开时的设置快照：独立窗保存设置时据此三方合并，保留主窗并发修改。
+    pub base_settings: crate::settings::Settings,
+    /// 正文尚未载入时收到的同步事件（如批注更新 / 翻译更新），载入后补放。
+    pub pending_event: Option<ReaderSyncEvent>,
 }
 
 impl PopoutWindowState {
-    pub(crate) fn new(clip_id: &str, size: (f32, f32), saved: Option<(u32, u32)>) -> Self {
+    pub(crate) fn new(
+        clip_id: &str,
+        size: (f32, f32),
+        saved: Option<(u32, u32)>,
+        base_settings: crate::settings::Settings,
+    ) -> Self {
         Self {
             key: reader_popout_key(clip_id),
             clip_id: clip_id.to_string(),
@@ -44,6 +55,8 @@ impl PopoutWindowState {
             safe_state: PopoutSafeState::Alive,
             last_size: size,
             saved_size: saved,
+            base_settings,
+            pending_event: None,
         }
     }
 }

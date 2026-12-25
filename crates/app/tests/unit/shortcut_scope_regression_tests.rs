@@ -1700,14 +1700,16 @@ fn t18_snapshot_mode_annotation_undo_shared() {
 fn t19_composing_enter_stop_propagation_does_not_leak_ime_marker_to_next_key() {
     // 真实窗口接线：Enter 捕获在 stop_propagation 前同步清根标记与各层局部标记；
     // Escape 捕获放行 unmark，但安排本轮 effect 末尾的兜底复位，防下层 action 消费后跳过 keydown。
-    let render = src("src/app/window_render.rs");
-    let esc_start = render.find(".capture_action::<Escape>").expect("escape capture");
-    let enter_start = render.find(".capture_action::<Enter>").expect("enter capture");
-    let keydown_start = render.find(".capture_key_down(").expect("root keydown capture");
-    let on_keydown_start = render.find(".on_key_down(").expect("root bubble keydown");
-    let esc_block = &render[esc_start..enter_start];
-    let enter_block = &render[enter_start..keydown_start];
-    let keydown_block = &render[keydown_start..on_keydown_start];
+    // 单源根键盘绑定：主窗与独立阅读窗共用 src/app/root_keys.rs。
+    assert!(src("src/app/window_render.rs").contains("bind_root_keys(outer, &focus, cx)"));
+    let keys = src("src/app/root_keys.rs");
+    let esc_start = keys.find(".capture_action::<Escape>").expect("escape capture");
+    let enter_start = keys.find(".capture_action::<Enter>").expect("enter capture");
+    let keydown_start = keys.find(".capture_key_down(").expect("root keydown capture");
+    let on_keydown_start = keys.find(".on_key_down(").expect("root bubble keydown");
+    let esc_block = &keys[esc_start..enter_start];
+    let enter_block = &keys[enter_start..keydown_start];
+    let keydown_block = &keys[keydown_start..on_keydown_start];
     assert!(esc_block.contains("record_ime_action("));
     assert!(esc_block.contains("schedule_ime_consumed_reset(window, cx)"));
     assert!(!esc_block.contains("stop_propagation"), "Escape 必须放行给 InputState unmark");

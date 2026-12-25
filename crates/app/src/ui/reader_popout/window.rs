@@ -15,6 +15,7 @@ use gpui_kit::*;
 
 impl AppView {
     /// 独立阅读窗根渲染：与主窗口 `Render for AppView` 分流，只渲染纯净正文舞台。
+    /// 键盘/IME 与主窗共用 `root_keys::bind_root_keys`，根弹层/导出/确认/设置等浮层同样挂载。
     pub(crate) fn render_clip_reader_window(
         &mut self,
         window: &mut Window,
@@ -24,12 +25,17 @@ impl AppView {
         self.viewport_w = vp.width.as_f32();
         self.viewport_h = vp.height.as_f32();
         self.pump_bg(window, cx);
+        self.flush_pending_reader_sync(window, cx);
         self.note_popout_window_size((self.viewport_w, self.viewport_h));
+        if !self.focused_once {
+            self.grid_focus.focus(window, cx);
+            self.focused_once = true;
+        }
         let p = self.palette;
         let Some(pop) = self.reader_popout.clone() else {
             return div().size_full().bg(p.canvas);
         };
-        let mut root = v_flex()
+        let base = v_flex()
             .relative()
             .size_full()
             .bg(p.canvas)
@@ -44,12 +50,9 @@ impl AppView {
                     this.close_popout_menu(cx);
                     cx.stop_propagation();
                 }
-            }))
-            .on_key_down(
-                cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                    this.handle_popout_key(ev, window, cx);
-                }),
-            );
+            }));
+        let focus = self.grid_focus.clone();
+        let mut root = crate::app::root_keys::bind_root_keys(base, &focus, cx);
         if pop.safe_state != PopoutSafeState::Alive {
             return root.child(self.render_popout_safe_state(window, cx));
         }
@@ -60,6 +63,17 @@ impl AppView {
         let annotation_hand = self.render_annotation_hand_editor(cx);
         let sel_popover = self.render_annotation_toolbar(cx);
         let translate_bubble = self.render_selection_translate(cx);
+        let root_popup = self.render_root_popup(window, cx);
+        let quiet_dlg = self.render_quiet_export_dialog(window, cx);
+        let quiet_versions_dlg = self.render_quiet_versions_dialog(window, cx);
+        let settings_dlg = self.render_settings_modal(window, cx);
+        let search_panel = self.render_search_panel(window, cx);
+        let quick_jump = self.render_quick_jump(window, cx);
+        let dialog = self.render_dialog(window, cx);
+        #[cfg(not(target_family = "wasm"))]
+        let cloud_history_dlg = self.render_cloud_history_modal(window, cx);
+        #[cfg(target_family = "wasm")]
+        let cloud_history_dlg: Option<Div> = None;
         let notice_layers = self.render_notice_layers(window, cx);
         root.child(top_bar)
             .child(pane)
@@ -68,6 +82,14 @@ impl AppView {
             .children(annotation_hand)
             .children(sel_popover)
             .children(translate_bubble)
+            .children(root_popup)
+            .children(dialog)
+            .children(settings_dlg)
+            .children(quiet_dlg)
+            .children(quiet_versions_dlg)
+            .children(search_panel)
+            .children(quick_jump)
+            .children(cloud_history_dlg)
             .children(notice_layers)
     }
 
@@ -144,18 +166,27 @@ impl AppView {
             .border_b_1()
             .border_color(p.divider)
             .bg(p.canvas)
-            .child(icon_el(IconName::AppWindow, 13., p.text_secondary))
             .child(
-                div()
+                h_flex()
                     .flex_1()
                     .min_w(px(0.))
-                    .text_size(px(12.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(p.text)
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child(title),
+                    .h_full()
+                    .items_center()
+                    .gap(px(6.))
+                    .window_control_area(WindowControlArea::Drag)
+                    .child(icon_el(IconName::AppWindow, 13., p.text_secondary))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.text)
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(title),
+                    ),
             )
             .child(pin_btn)
             .child(menu_btn)
@@ -179,7 +210,7 @@ impl AppView {
             .and_then(|item| item.source_url.as_deref())
             .is_some_and(|url| !url.trim().is_empty());
         let entries = popout_menu_entries(has_url, has_snapshot);
-        let mut panel = v_flex()
+        let base = v_flex()
             .absolute()
             .top(px(42.))
             .right(px(10.))
@@ -187,10 +218,9 @@ impl AppView {
             .p(px(4.))
             .rounded(px(RADIUS_BUTTON))
             .bg(p.raised)
-            .border_1()
-            .border_color(p.card_border)
-            .shadow(popup_shadow(p.is_dark))
             .occlude();
+        let mut panel = crate::ui::widgets::with_hairline_border(base, p.card_border)
+            .shadow(popup_shadow(p.is_dark));
         for entry in entries {
             let (key, icon, label) = match entry {
                 PopoutMenuEntry::LocateInMain => (
@@ -396,8 +426,7 @@ impl AppView {
         }
     }
 
-    /// 独立窗自己的写入回包：更新本文本窗并广播给主窗与其它独立窗（不跑主窗的
-    /// Quiet 待推 / 统计 / 云端标记等副作用）。
+    /// 独立窗自己的写入回包：更新本窗、广播给主窗与其它独立窗，并触发主窗 Quiet / 云 / 统计钩子。
     pub(crate) fn handle_popout_patched(
         &mut self,
         id: ItemId,
@@ -407,9 +436,15 @@ impl AppView {
         match result {
             Ok(item) => {
                 let mut delta = None;
+                let mut prev_highlights = Vec::new();
                 if let Some(clip) = &mut self.clip_reader
                     && clip.item.as_ref().is_some_and(|current| current.id == id)
                 {
+                    prev_highlights = clip
+                        .item
+                        .as_ref()
+                        .map(|current| current.highlights.clone())
+                        .unwrap_or_default();
                     let mut next = item.clone();
                     if !next.failed_images_dismissed
                         && let Some(markdown) = clip.markdown.as_deref()
@@ -424,17 +459,12 @@ impl AppView {
                 }
                 self.sync_clip_highlights(cx);
                 if let Some(delta) = delta {
-                    self.emit_reader_event_from_popout(
-                        ReaderSyncEvent::ItemUpdated(delta),
-                        cx,
-                    );
+                    self.sync_popout_patch_to_main(&item, &prev_highlights, delta, cx);
                 }
                 cx.notify();
             }
             Err(err) => {
-                self.show_notice(
-                    crate::i18n::tf("修改未保存：{}", &[("0", err)]),
-                );
+                self.show_notice(crate::i18n::tf("修改未保存：{}", &[("0", err)]));
                 cx.notify();
             }
         }
