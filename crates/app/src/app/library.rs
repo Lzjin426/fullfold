@@ -36,6 +36,7 @@ impl AppView {
         self.quiet.apple.clear_imported();
         // 换库：旧库打开的独立对照窗立即关闭，避免悬挂旧库图片路径或迟到窗口残留。
         self.close_all_compare_windows(cx);
+        self.close_all_reader_popouts(cx);
         // 全新安装 / 首次建库引导：更新卡必须保持安静，只静默记录版本号。
         // 必须在 remember() 写入 recent 之前判断，否则新装也会被当成老用户；
         // 同时要求没有上次库路径，避免「上次库失效、重新选库」的老用户被当成新装。

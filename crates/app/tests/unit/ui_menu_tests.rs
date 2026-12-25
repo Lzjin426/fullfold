@@ -17,6 +17,7 @@ fn labels(plan: &[Vec<MenuEntry>]) -> Vec<String> {
             MenuEntry::Open(kind) => open_label(*kind).to_string(),
             MenuEntry::OpenDetail => "打开详情".into(),
             MenuEntry::CompareWindow => "独立对照窗".into(),
+            MenuEntry::PopoutReader => "在独立窗口中打开".into(),
             MenuEntry::EditTags => "编辑标签".into(),
             MenuEntry::More => "更多".into(),
             MenuEntry::RenameItem => "重命名".into(),
@@ -232,6 +233,7 @@ fn video_item_menu_has_download_play_and_link_without_image_export() {
         vec![
             "打开视频",
             "下载视频",
+            "在独立窗口中打开",
             "用系统播放器打开",
             "跳回原网页",
             "复制给 Agent",
@@ -349,7 +351,7 @@ fn empty_organize_block_does_not_draw_an_extra_separator() {
         false,
     );
     let lens: Vec<usize> = plan.iter().map(Vec::len).collect();
-    assert_eq!(lens, vec![3, 4, 0, 1], "没有文件夹时整理组为空");
+    assert_eq!(lens, vec![4, 4, 0, 1], "没有文件夹时整理组为空");
     assert_eq!(
         panel_slots(&lens),
         vec![

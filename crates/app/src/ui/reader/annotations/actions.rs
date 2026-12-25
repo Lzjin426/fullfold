@@ -14,7 +14,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let color = fullfold_core::highlight::normalize_color_key(color).to_string();
-        let (id, hl, mut next_list, tv_opt) = {
+        let (id, hl, tv_opt) = {
             let Some(clip) = &mut self.clip_reader else {
                 return;
             };
@@ -53,7 +53,6 @@ impl AppView {
                 // 写回目标取正在展示的 item.id：切条目过渡期 clip.id 已指向新条目。
                 item.id.clone(),
                 hl,
-                item.highlights.clone(),
                 clip.tv_state.clone(),
             )
         };
@@ -67,7 +66,7 @@ impl AppView {
         self.bg.send(Job::Patch {
             id,
             patch: Patch {
-                highlights: Some(std::mem::take(&mut next_list)),
+                highlight_ops: vec![HighlightOp::Add(hl.clone())],
                 ..Default::default()
             },
         });
@@ -149,7 +148,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let color = fullfold_core::highlight::normalize_color_key(&color).to_string();
-        let (id, mut list) = {
+        let (id, hl) = {
             let Some(clip) = &mut self.clip_reader else {
                 return;
             };
@@ -189,15 +188,15 @@ impl AppView {
                 prefix,
                 suffix,
             };
-            item.highlights.push(hl);
+            item.highlights.push(hl.clone());
             item.highlights.sort_by_key(|h| h.start);
-            (item.id.clone(), item.highlights.clone())
+            (item.id.clone(), hl)
         };
         self.sync_clip_highlights(cx);
         self.bg.send(Job::Patch {
             id,
             patch: Patch {
-                highlights: Some(std::mem::take(&mut list)),
+                highlight_ops: vec![HighlightOp::Add(hl)],
                 ..Default::default()
             },
         });
@@ -215,22 +214,16 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let color = color.map(|c| fullfold_core::highlight::normalize_color_key(&c).to_string());
-        let (id, list) = {
-            let Some(clip) = &mut self.clip_reader else {
-                return;
-            };
-            let Some(item) = &mut clip.item else {
-                return;
-            };
-            let Some(current) = item.highlights.iter().find(|h| h.id == hl_id) else {
-                return;
-            };
+        let updated = (|| {
+            let clip = self.clip_reader.as_mut()?;
+            let item = clip.item.as_mut()?;
+            let current = item.highlights.iter().find(|h| h.id == hl_id)?;
             let next_color = color.clone().unwrap_or_else(|| current.color.clone());
             let next_style = style.unwrap_or(current.style);
             let next_note = note.clone().unwrap_or_else(|| current.note.clone());
             if current.color == next_color && current.style == next_style && current.note == next_note
             {
-                return;
+                return None;
             }
             clip.hl_history.record(&item.highlights);
             if let Some(color) = &color {
@@ -244,7 +237,12 @@ impl AppView {
                 h.style = next_style;
                 h.note = next_note;
             }
-            (item.id.clone(), item.highlights.clone())
+            let updated = item.highlights.iter().find(|h| h.id == hl_id).cloned()?;
+            Some((item.id.clone(), updated))
+        })();
+        let Some((id, hl)) = updated else {
+            cx.notify();
+            return;
         };
         if note.is_some() {
             self.remove_annotation_draft(&id, hl_id);
@@ -253,7 +251,7 @@ impl AppView {
         self.bg.send(Job::Patch {
             id,
             patch: Patch {
-                highlights: Some(list),
+                highlight_ops: vec![HighlightOp::Update(hl)],
                 ..Default::default()
             },
         });
@@ -308,7 +306,7 @@ impl AppView {
     }
 
     pub fn commit_highlight_note(&mut self, hl_id: &str, note: String, cx: &mut Context<Self>) {
-        let (id, list, changed) = {
+        let (id, updated, changed) = {
             let Some(clip) = &mut self.clip_reader else {
                 return;
             };
@@ -336,24 +334,25 @@ impl AppView {
                 .find(|h| h.id == hl_id)
                 .is_some_and(|h| h.note != note);
             if !changed {
-                (article_id, Vec::new(), false)
+                (article_id, None, false)
             } else {
                 clip.hl_history.record(&item.highlights);
                 if let Some(h) = item.highlights.iter_mut().find(|h| h.id == hl_id) {
                     h.note = note;
                 }
-                (article_id, item.highlights.clone(), true)
+                let updated = item.highlights.iter().find(|h| h.id == hl_id).cloned();
+                (article_id, updated, true)
             }
         };
         self.remove_annotation_draft(&id, hl_id);
-        if !changed || id.is_empty() {
+        let Some(updated) = updated.filter(|_| changed && !id.is_empty()) else {
             cx.notify();
             return;
-        }
+        };
         self.bg.send(Job::Patch {
             id,
             patch: Patch {
-                highlights: Some(list),
+                highlight_ops: vec![HighlightOp::Update(updated)],
                 ..Default::default()
             },
         });
@@ -393,7 +392,7 @@ impl AppView {
 
     pub fn update_highlight_color(&mut self, hl_id: &str, color: &str, cx: &mut Context<Self>) {
         let color = fullfold_core::highlight::normalize_color_key(color).to_string();
-        let (id, list) = {
+        let (id, updated) = {
             let Some(clip) = &mut self.clip_reader else {
                 return;
             };
@@ -416,18 +415,21 @@ impl AppView {
             clip.active_hl_color = color.clone();
             clip.active_hl_id = Some(hl_id.to_string());
             clip.anno_palette_id = None;
-            (item.id.clone(), item.highlights.clone())
+            let updated = item.highlights.iter().find(|h| h.id == hl_id).cloned();
+            (item.id.clone(), updated)
         };
         self.settings.reader_hl_color = color;
         self.save_preferences();
         self.sync_clip_highlights(cx);
-        self.bg.send(Job::Patch {
-            id,
-            patch: Patch {
-                highlights: Some(list),
-                ..Default::default()
-            },
-        });
+        if let Some(updated) = updated {
+            self.bg.send(Job::Patch {
+                id,
+                patch: Patch {
+                    highlight_ops: vec![HighlightOp::Update(updated)],
+                    ..Default::default()
+                },
+            });
+        }
         cx.notify();
     }
 
@@ -437,7 +439,7 @@ impl AppView {
         style: fullfold_core::highlight::HighlightStyle,
         cx: &mut Context<Self>,
     ) {
-        let (id, list) = {
+        let (id, updated) = {
             let Some(clip) = &mut self.clip_reader else {
                 return;
             };
@@ -460,23 +462,26 @@ impl AppView {
             clip.active_hl_style = style;
             clip.active_hl_id = Some(hl_id.to_string());
             clip.active_hl_pill_open = true;
-            (item.id.clone(), item.highlights.clone())
+            let updated = item.highlights.iter().find(|h| h.id == hl_id).cloned();
+            (item.id.clone(), updated)
         };
         self.settings.reader_hl_style = style.as_str().to_string();
         self.save_preferences();
         self.sync_clip_highlights(cx);
-        self.bg.send(Job::Patch {
-            id,
-            patch: Patch {
-                highlights: Some(list),
-                ..Default::default()
-            },
-        });
+        if let Some(updated) = updated {
+            self.bg.send(Job::Patch {
+                id,
+                patch: Patch {
+                    highlight_ops: vec![HighlightOp::Update(updated)],
+                    ..Default::default()
+                },
+            });
+        }
         cx.notify();
     }
 
     pub fn delete_highlight(&mut self, hl_id: &str, cx: &mut Context<Self>) {
-        let Some((id, list, step_id)) = self.clip_reader.as_mut()
+        let Some((id, _list, step_id)) = self.clip_reader.as_mut()
             .and_then(|clip| clip.delete_annotation(hl_id)) else {
             return;
         };
@@ -485,7 +490,7 @@ impl AppView {
         self.bg.send(Job::Patch {
             id: id.clone(),
             patch: Patch {
-                highlights: Some(list),
+                highlight_ops: vec![HighlightOp::Delete(hl_id.to_string())],
                 ..Default::default()
             },
         });

@@ -360,6 +360,8 @@ pub struct TranslationState {
     pub cache_request_id: u64,
     /// 「清理译文缓存」二次确认是否展开。
     pub cache_confirm: bool,
+    /// 跨窗翻译同步：本窗因同伴广播而重载缓存时置真，避免回环再广播。
+    pub sync_echo: bool,
     /// 测试连接状态。
     pub test: TranslationTestUi,
     /// 设置页：目标语言下拉是否展开。
@@ -394,6 +396,7 @@ impl Default for TranslationState {
             cache_pending: false,
             cache_request_id: 0,
             cache_confirm: false,
+            sync_echo: false,
             test: TranslationTestUi::default(),
             lang_dropdown_open: false,
             preset_dropdown_open: false,

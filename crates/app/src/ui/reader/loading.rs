@@ -38,7 +38,7 @@ impl AppView {
         })
     }
 
-    pub(super) fn open_clip_in_pane_unflushed(&mut self, id: ItemId, cx: &mut Context<Self>) {
+    pub(crate) fn open_clip_in_pane_unflushed(&mut self, id: ItemId, cx: &mut Context<Self>) {
         let find = self.take_clip_find();
         let highlight = self.navigation.pending_panel_highlight.take();
         if self.clip_reader.as_ref().is_some_and(|c| c.id == id) {

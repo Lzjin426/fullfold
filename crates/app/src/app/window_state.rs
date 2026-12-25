@@ -33,11 +33,17 @@ impl AppView {
             self.persist_window_bounds(saved);
         }
         self.close_all_compare_windows(cx);
+        self.close_all_reader_popouts(cx);
         #[cfg(not(target_family = "wasm"))]
         crash_report::end_session(&logging::log_dir());
     }
 
     pub(crate) fn request_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reader_popout.is_some() {
+            // 独立阅读窗关闭：不走主窗退出保护/主窗尺寸落盘，只清理本窗与登记。
+            self.close_reader_popout(window, cx);
+            return;
+        }
         if self.prepare_window_close(window, cx) {
             window.remove_window();
         }
@@ -87,6 +93,11 @@ impl AppView {
 
     pub fn save_preferences(&mut self) {
         if self.is_fake {
+            return;
+        }
+        if self.reader_popout.is_some() {
+            // 独立窗不整份覆盖：只把相对打开快照改过的字段三方合并进磁盘最新设置。
+            self.sync_popout_settings();
             return;
         }
         self.settings.theme = self.theme_pref.as_str().to_string();

@@ -280,6 +280,8 @@ pub(crate) struct AppView {
     pub interaction: state::interaction::InteractionState,
     /// 独立单图对照窗登记表（随主窗关闭 / 切换资料库统一清理）。
     pub compare_windows: ui::compare_window::CompareWindowRegistry,
+    /// 独立阅读窗会话与登记表（主窗恒 `None`；去重唤前 / 跨窗广播 / 关窗清理）。
+    pub reader_popout: Option<ui::reader_popout::PopoutWindowState>, pub popout_windows: ui::reader_popout::PopoutWindowRegistry,
 
     pub query_gen: u64,
     pub query_clear_on_apply: bool,
@@ -536,6 +538,7 @@ impl AppView {
                 error,
             } => {
                 let changed = !deleted.is_empty();
+                self.broadcast_reader_purged(&deleted, cx);
                 if empty_trash {
                     self.handle_empty_trash_done_outcome(library_root, deleted, failed, error, cx);
                 } else {

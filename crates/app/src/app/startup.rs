@@ -1,9 +1,8 @@
 //! Main-window coordination.
 use crate::*;
 
-impl AppView {
-    pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let bg = Bg::start();
+impl AppView { pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let bg = crate::app::reader_popout_ops::start_bg_for_pending_popout();
         let settings = settings::load();
         crate::motion::set_ui_motion_enabled(settings.ui_motion);
         crate::keymap::sync_global_overrides(&settings.shortcut_overrides);
@@ -415,6 +414,7 @@ impl AppView {
             preview_drag_out: None,
             },
             compare_windows: ui::compare_window::CompareWindowRegistry::default(),
+            reader_popout: None, popout_windows: Default::default(),
             query_gen: 0,
             query_clear_on_apply: true,
             pending_deleted_folder: None,
@@ -455,7 +455,7 @@ impl AppView {
             ready_logged: false,
             #[cfg(any(all(fullfold_dev_edition, not(target_family = "wasm")), feature = "devtools"))]
             dev_samples_state: "",
-        };
+        }; if let Some(clip_id) = crate::app::reader_popout_ops::take_pending_popout_clip() { app.setup_reader_popout(window, cx, clip_id, subs); return app; }
         #[cfg(not(target_family = "wasm"))]
         crash_report::mark_running(&logging::log_dir());
         // 窗口移动/缩放：只记最新矩形，2s 防抖落盘；拖完静止也能写回最终坐标。
@@ -729,29 +729,8 @@ impl AppView {
         })
         .detach();
 
-        // 后台消息唤醒：列表缩略图/阅读正文等 Job 常在「最后一帧 layout」里发出，
-        // 若等下一次鼠标移动才 pump_bg，封面会一直空白、阅读区停在载入态。
-        // 常驻监听后台的轻量唤醒信号，收到即重绘并消费消息；空闲时零轮询。
-        {
-            let wake = app.bg.wake_rx.clone();
-            cx.spawn(async move |this: gpui_kit::WeakEntity<AppView>, cx: &mut gpui_kit::AsyncApp| {
-                while wake.recv().await.is_ok() {
-                    let alive = this
-                        .update(cx, |this, cx| {
-                            // 官网 iframe 离屏休眠时不重绘：消息留在通道里，
-                            // 回屏由可见性消息统一补一帧消费，避免后台空转。
-                            if this.web_demo_visible {
-                                cx.notify();
-                            }
-                        })
-                        .is_ok();
-                    if !alive {
-                        break;
-                    }
-                }
-            })
-            .detach();
-        }
+        // 后台消息唤醒：主窗与独立阅读窗共用同一轻量监听，空闲零轮询。
+        crate::app::reader_popout_ops::spawn_bg_wake_listener(cx, app.bg.wake_rx.clone());
 
         // 官网首屏 iframe 离屏休眠：IntersectionObserver → postMessage → wasm 导出函数。
         // 只有可见性变化才入队；离屏不销毁任何状态，回屏立即补一帧（零黑屏）。

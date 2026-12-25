@@ -465,6 +465,16 @@ pub struct Bg {
 #[cfg(not(target_family = "wasm"))]
 impl Bg {
     pub fn start() -> Self {
+        Self::start_inner(None)
+    }
+
+    /// 独立阅读窗专用：共享主窗已打开的同一 `Backend`（内部有写锁串行化），
+    /// 不再二次开库/占桥；后台任务与回包走独立通道。
+    pub fn start_with_backend(backend: SharedBackend) -> Self {
+        Self::start_inner(Some(backend))
+    }
+
+    fn start_inner(initial: Option<SharedBackend>) -> Self {
         let (job_tx, job_rx) = std::sync::mpsc::channel::<Job>();
         let (msg_tx, msg_rx) = async_channel::unbounded::<Msg>();
         let (wake_tx, wake_rx) = async_channel::bounded::<()>(1);
@@ -474,7 +484,8 @@ impl Bg {
         };
         let pending = Arc::new(AtomicUsize::new(0));
         let pending2 = pending.clone();
-        let shared_backend: Arc<Mutex<Option<SharedBackend>>> = Arc::new(Mutex::new(None));
+        let shared_backend: Arc<Mutex<Option<SharedBackend>>> =
+            Arc::new(Mutex::new(initial.clone()));
         let shared2 = shared_backend.clone();
         let apple_pool = apple_worker::ApplePool::new(
             msg_tx.clone(),
@@ -485,7 +496,7 @@ impl Bg {
             .name("fullfold-bg".into())
             .spawn(move || {
                 let mut worker = Worker {
-                    backend: None,
+                    backend: initial,
                     library_generation: 0,
                     shared: shared2,
                     translation_gen: Arc::new(AtomicUsize::new(1)),
@@ -574,6 +585,13 @@ impl Bg {
             shared_backend,
             root: None,
         }
+    }
+
+    /// 网页演示不打开独立阅读窗；保留签名以便跨端编译同一启动壳。
+    pub fn start_with_backend(backend: SharedBackend) -> Self {
+        let bg = Self::start();
+        *bg.shared_backend.lock().expect("wasm shared backend") = Some(backend);
+        bg
     }
 
     pub fn send(&self, job: Job) {

@@ -22,6 +22,8 @@ pub(crate) enum MenuEntry {
     OpenDetail,
     /// 在独立单图对照窗中打开（仅单张图片）。
     CompareWindow,
+    /// 在独立阅读窗中打开（仅单篇剪藏：文章 / 视频）。
+    PopoutReader,
     /// 打开标签编辑浮卡（单/多选共用）。
     EditTags,
     /// 展开「更多」二级菜单（保留主层未列出的全部旧操作）。
@@ -207,6 +209,9 @@ pub(crate) fn item_menu_plan(
     // 视频条目专用菜单：下载 / 系统播放器 / 原网页 / 复制链接，绝不出现图片类导出。
     if single && primary == Some(ItemKind::Video) {
         let mut open = vec![MenuEntry::Open(ItemKind::Video), MenuEntry::DownloadVideo];
+        if !in_trash {
+            open.push(MenuEntry::PopoutReader);
+        }
         if primary_video_ready {
             open.push(MenuEntry::OpenSystemPlayer);
         }
@@ -239,6 +244,9 @@ pub(crate) fn item_menu_plan(
             if kind == ItemKind::Image {
                 open.push(MenuEntry::CompareWindow);
             }
+        }
+        if !in_trash && primary == Some(ItemKind::Article) {
+            open.push(MenuEntry::PopoutReader);
         }
         if primary_url.is_some() {
             open.push(MenuEntry::OpenUrl);

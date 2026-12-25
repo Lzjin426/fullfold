@@ -294,6 +294,7 @@ impl DragThumbGhost {
                 app.interaction.drag_out = Some(DragOutState {
                     payload,
                     eligible: true,
+                    clip_popout: false,
                     outside: pointer_outside_viewport(
                         local,
                         (viewport.width.as_f32(), viewport.height.as_f32()),

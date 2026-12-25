@@ -140,6 +140,12 @@ pub struct AppSettings {
     /// 阅读器是否显示插图说明（默认开启）。
     #[serde(default = "legacy_true")]
     pub reader_show_captions: bool,
+    /// 独立阅读窗最近一次尺寸（逻辑像素，宽）；缺省回退 760×820。
+    #[serde(default)]
+    pub reader_popout_w: Option<u32>,
+    /// 独立阅读窗最近一次尺寸（逻辑像素，高）。
+    #[serde(default)]
+    pub reader_popout_h: Option<u32>,
     /// 左侧栏宽度（180..=360）。
     pub sidebar_width: u32,
     /// 剪藏中栏宽度（240..=520）。
@@ -266,6 +272,8 @@ impl Default for AppSettings {
             reader_default_mode: reader_default_mode_default(),
             reader_show_annotations: true,
             reader_show_captions: true,
+            reader_popout_w: None,
+            reader_popout_h: None,
             sidebar_width: SIDEBAR_WIDTH_DEFAULT,
             clip_feed_width: CLIP_FEED_WIDTH_DEFAULT,
             inspector_width: INSPECTOR_WIDTH_DEFAULT,
@@ -307,6 +315,34 @@ impl Default for AppSettings {
             translation: TranslationSettings::default(),
         }
     }
+}
+
+/// 独立阅读窗保存设置的三方合并：以磁盘最新设置为底，仅覆盖「本地相对打开快照真正改过」
+/// 的字段，绝不拿独立窗的旧快照整份覆盖主窗期间对尺寸/颜色/排版/主题的并发修改。
+pub fn merge_three_way_settings(
+    on_disk: &AppSettings,
+    base: &AppSettings,
+    local: &AppSettings,
+) -> AppSettings {
+    let (Ok(mut disk_v), Ok(base_v), Ok(local_v)) = (
+        serde_json::to_value(on_disk),
+        serde_json::to_value(base),
+        serde_json::to_value(local),
+    ) else {
+        return on_disk.clone();
+    };
+    if let (Some(disk_obj), Some(base_obj), Some(local_obj)) = (
+        disk_v.as_object_mut(),
+        base_v.as_object(),
+        local_v.as_object(),
+    ) {
+        for (key, local_val) in local_obj {
+            if base_obj.get(key) != Some(local_val) {
+                disk_obj.insert(key.clone(), local_val.clone());
+            }
+        }
+    }
+    serde_json::from_value(disk_v).unwrap_or_else(|_| on_disk.clone())
 }
 
 impl AppSettings {
@@ -496,6 +532,8 @@ mod io_impl {
         reader_default_mode: String,
         reader_show_annotations: bool,
         reader_show_captions: bool,
+        reader_popout_w: Option<u32>,
+        reader_popout_h: Option<u32>,
         sidebar_width: u32,
         clip_feed_width: u32,
         inspector_width: u32,
@@ -560,6 +598,8 @@ mod io_impl {
                 reader_default_mode: d.reader_default_mode,
                 reader_show_annotations: d.reader_show_annotations,
                 reader_show_captions: d.reader_show_captions,
+                reader_popout_w: d.reader_popout_w,
+                reader_popout_h: d.reader_popout_h,
                 sidebar_width: d.sidebar_width,
                 clip_feed_width: d.clip_feed_width,
                 inspector_width: d.inspector_width,
@@ -879,6 +919,8 @@ mod io_impl {
                 reader_default_mode: raw.reader_default_mode,
                 reader_show_annotations: raw.reader_show_annotations,
                 reader_show_captions: raw.reader_show_captions,
+                reader_popout_w: raw.reader_popout_w,
+                reader_popout_h: raw.reader_popout_h,
                 sidebar_width: raw.sidebar_width,
                 clip_feed_width: raw.clip_feed_width,
                 inspector_width: raw.inspector_width,
