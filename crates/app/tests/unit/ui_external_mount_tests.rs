@@ -1,7 +1,7 @@
 //! 四类本地图片目录预设与「挂载外部文件夹」弹窗的界面层回归（挂载于 ui/quiet_modal）。
 
 use super::external_mount::{
-    MOUNT_MODAL_W, default_mount_name, mount_repo_kind, preset_hint, preset_label,
+    MOUNT_MODAL_W, default_mount_name, guard_switches, mount_repo_kind, preset_hint, preset_label,
     preset_pick_title, validate_mount_selection,
 };
 use crate::settings::QuietRepoSettings;
@@ -225,4 +225,10 @@ fn offline_permission_loss_keeps_list_then_retries_to_recovery() {
                 .output();
         }
     }
+}
+
+#[test]
+fn guard_switches_are_truthful_and_not_fake_toggles() {
+    // 本地目录预设不涉及云端占位下载（关、不可假切换）；离线保留列表始终生效（开、不可假切换）。
+    assert_eq!(guard_switches(), [(false, false), (true, false)]);
 }

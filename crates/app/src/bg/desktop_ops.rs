@@ -397,7 +397,9 @@ impl Worker {
                     | fullfold_core::config::settings::ExternalRepoKind::SiYuan
                     | fullfold_core::config::settings::ExternalRepoKind::Screenshots
                     | fullfold_core::config::settings::ExternalRepoKind::Telegram => {
-                        fullfold_core::external_presets::scan_preset_dir(&root, &mut report)
+                        let preset = fullfold_core::external_presets::FolderPreset::from_repo_kind(kind)
+                            .unwrap_or(fullfold_core::external_presets::FolderPreset::Any);
+                        fullfold_core::external_presets::scan_preset_dir(preset, &root, &mut report)
                             .map(|(mut gallery, stats)| {
                                 skipped_links = stats.skipped_link_total();
                                 super::apple_ops::enrich_folder_video_metadata(&mut gallery, &root);

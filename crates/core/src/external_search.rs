@@ -371,7 +371,8 @@ impl ExternalSearchIndex {
             .max_depth(MAX_SCAN_DEPTH)
             .into_iter()
             .filter_entry(|entry| {
-                keep_entry(entry) && !crate::external_presets::is_link_like(entry)
+                entry.depth() == 0
+                    || (keep_entry(entry) && !crate::external_presets::entry_is_link_boundary(entry))
             })
             .flatten()
         {

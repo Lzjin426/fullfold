@@ -221,18 +221,44 @@ fn is_within_root(root: &Path, candidate: &Path) -> bool {
     })
 }
 
-/// 校验给定根目标中的子目录不是指向根外的符号链接/junction。
+/// 路径自身是否为符号链接 / Windows 目录联接（junction）等链接（Rust 标准库在
+/// Windows 上把 symlink 与 mount point 两类 reparse tag 统一报告为 symlink，OneDrive
+/// 等云端占位 reparse tag 不会被误判为链接）。
 #[cfg(not(target_family = "wasm"))]
-fn resolve_child_inside(base: &Path, child: PathBuf) -> Result<PathBuf, PresetError> {
+fn is_link_path(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+}
+
+/// 严格解析 base 下逐级真实子目录：任何一级是链接/联接、或 canonical 路径与词法路径
+/// 不一致（含指回根自身、指向根内兄弟目录、指向根外）都拒绝。
+#[cfg(not(target_family = "wasm"))]
+fn resolve_child_inside(base: &Path, rel: &[&str]) -> Result<PathBuf, PresetError> {
     use crate::quiet_gallery::strip_verbatim_path;
-    let canonical = strip_verbatim_path(&std::fs::canonicalize(&child).map_err(|_| PresetError::Missing)?);
-    if !canonical.is_dir() {
-        return Err(PresetError::NotDir);
+    let base = strip_verbatim_path(&std::fs::canonicalize(base).map_err(|_| PresetError::Missing)?);
+    let base_key = path_key(&base).ok_or(PresetError::SymlinkEscape)?;
+    let mut current = base.clone();
+    for part in rel {
+        current.push(part);
+        let expected = strip_verbatim_path(&current);
+        let meta = std::fs::symlink_metadata(&expected).map_err(|_| PresetError::Missing)?;
+        if meta.file_type().is_symlink() {
+            return Err(PresetError::SymlinkEscape);
+        }
+        if !meta.is_dir() {
+            return Err(PresetError::NotDir);
+        }
+        let canonical = strip_verbatim_path(&std::fs::canonicalize(&expected).map_err(|_| PresetError::Missing)?);
+        let canon_key = path_key(&canonical).ok_or(PresetError::SymlinkEscape)?;
+        // 与词法路径不一致 = 经过了链接/联接/别名；等于 base = 指回根自身。
+        if canon_key == base_key
+            || canon_key != path_key(&expected).unwrap_or_default()
+            || canonical.parent().and_then(path_key) != expected.parent().and_then(path_key)
+        {
+            return Err(PresetError::SymlinkEscape);
+        }
+        current = canonical;
     }
-    if !is_within_root(base, &canonical) {
-        return Err(PresetError::SymlinkEscape);
-    }
-    Ok(canonical)
+    Ok(current)
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -254,8 +280,8 @@ fn resolve_logseq(base: PathBuf) -> Result<ResolvedPresetDir, PresetError> {
         .iter()
         .any(|marker| child_path(&base, marker).is_some());
     match child_path(&base, "assets") {
-        Some(assets) => {
-            let resolved = resolve_child_inside(&base, assets)?;
+        Some(_) => {
+            let resolved = resolve_child_inside(&base, &["assets"])?;
             // 仅凭 assets 子目录不足以证明是 Logseq 库根：避免把普通文件夹误判成 Logseq；
             // 用户仍可在弹窗里改选「任意文件夹」。
             if !looks_like_vault {
@@ -294,11 +320,11 @@ fn resolve_siyuan(base: PathBuf) -> Result<ResolvedPresetDir, PresetError> {
     {
         return Err(PresetError::SiYuanInternalDir);
     }
-    // 选 data 目录：必须含 assets。
+    // 选 data 目录：必须含 assets 真实子目录。
     if name_is(&base, "data") {
         return match child_path(&base, "assets") {
-            Some(assets) => {
-                let resolved = resolve_child_inside(&base, assets)?;
+            Some(_) => {
+                let resolved = resolve_child_inside(&base, &["assets"])?;
                 Ok(ResolvedPresetDir {
                     scan_root: resolved,
                     selected_root: base,
@@ -308,11 +334,11 @@ fn resolve_siyuan(base: PathBuf) -> Result<ResolvedPresetDir, PresetError> {
             None => Err(PresetError::SiYuanAssetsMissing),
         };
     }
-    // 选工作区根：含 data/assets。
+    // 选工作区根：含 data/assets 真实子目录链。
     if let Some(data) = child_path(&base, "data") {
         if data.is_dir() {
-            if let Some(assets) = child_path(&data, "assets") {
-                let resolved = resolve_child_inside(&base, assets)?;
+            if child_path(&data, "assets").is_some() {
+                let resolved = resolve_child_inside(&base, &["data", "assets"])?;
                 return Ok(ResolvedPresetDir {
                     scan_root: resolved,
                     selected_root: base,
@@ -323,6 +349,85 @@ fn resolve_siyuan(base: PathBuf) -> Result<ResolvedPresetDir, PresetError> {
         }
     }
     Err(PresetError::SiYuanAssetsMissing)
+}
+
+/// 扫描/计数前的二次校验（TOCTOU 防护）：持久化的 scan_root 必须仍是真实的预设资产目录，
+/// 不得被替换为指向库根/兄弟目录/根外的 junction/符号链接，也不得经过链接分量。
+#[cfg(not(target_family = "wasm"))]
+pub fn validate_scan_root(preset: FolderPreset, scan_root: &Path) -> Result<PathBuf, PresetError> {
+    use crate::quiet_gallery::strip_verbatim_path;
+    if scan_root.as_os_str().is_empty() {
+        return Err(PresetError::Missing);
+    }
+    let lexical = strip_verbatim_path(scan_root);
+    let meta = std::fs::symlink_metadata(&lexical).map_err(|_| PresetError::Missing)?;
+    if meta.file_type().is_symlink() {
+        return Err(PresetError::SymlinkEscape);
+    }
+    if !meta.is_dir() {
+        return Err(PresetError::NotDir);
+    }
+    // 路径任一分量（根自身或其祖先）被替换为符号链接/目录联接即拒绝；
+    // 8.3 短路径等非链接别名仍允许，后续用 canonical 路径做结构判断。
+    if lexical
+        .ancestors()
+        .any(|anc| !anc.as_os_str().is_empty() && is_link_path(anc))
+    {
+        return Err(PresetError::SymlinkEscape);
+    }
+    if std::fs::read_dir(&lexical).is_err() {
+        return Err(PresetError::Unreadable);
+    }
+    let canonical = strip_verbatim_path(
+        &std::fs::canonicalize(&lexical).map_err(|_| PresetError::Missing)?,
+    );
+    if !canonical.is_dir() {
+        return Err(PresetError::NotDir);
+    }
+    if is_link_path(&canonical) {
+        return Err(PresetError::SymlinkEscape);
+    }
+    let real_dir = |dir: &Path| -> bool { !dir.as_os_str().is_empty() && !is_link_path(dir) };
+    match preset {
+        FolderPreset::Logseq => {
+            if !canonical.file_name().is_some_and(|n| same_name(n, "assets")) {
+                return Err(PresetError::LogseqNotVault);
+            }
+            let parent = canonical.parent().ok_or(PresetError::LogseqNotVault)?;
+            if !real_dir(parent) {
+                return Err(PresetError::SymlinkEscape);
+            }
+        }
+        FolderPreset::SiYuan => {
+            if !canonical.file_name().is_some_and(|n| same_name(n, "assets")) {
+                return Err(PresetError::SiYuanAssetsMissing);
+            }
+            let parent = canonical.parent().ok_or(PresetError::SiYuanAssetsMissing)?;
+            if !parent.file_name().is_some_and(|n| same_name(n, "data")) {
+                return Err(PresetError::SiYuanAssetsMissing);
+            }
+            if !real_dir(parent) {
+                return Err(PresetError::SymlinkEscape);
+            }
+            if parent
+                .parent()
+                .is_some_and(|grand| grand.as_os_str().is_empty())
+            {
+                return Err(PresetError::SymlinkEscape);
+            }
+        }
+        FolderPreset::Telegram => {
+            if canonical
+                .components()
+                .any(|comp| same_name(comp.as_os_str(), "tdata"))
+                || has_child_named(&canonical, "tdata")
+            {
+                return Err(PresetError::TelegramClientData);
+            }
+        }
+        FolderPreset::Any | FolderPreset::Screenshots => {}
+    }
+    Ok(canonical)
 }
 
 #[cfg(target_family = "wasm")]
@@ -468,23 +573,24 @@ mod walk {
         )
     }
 
-    /// 判断条目的文件类型是否可能是 link / junction / 其它 reparse point。
-    #[cfg(windows)]
+    /// 判断条目是否为需要跳过的链接/目录联接边界（根条目 depth 0 单独由
+    /// `validate_scan_root` 校验，不在此拦截）。Windows 上仅 symlink 与 mount point
+    /// 两类 reparse tag 会被标准库报告为 symlink；OneDrive 等云端占位 reparse tag
+    /// 不会被当成链接整片跳过。
     pub fn is_link_like(entry: &walkdir::DirEntry) -> bool {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if entry.depth() == 0 {
+            return false;
+        }
         if entry.file_type().is_symlink() || entry.path_is_symlink() {
             return true;
         }
-        std::fs::symlink_metadata(entry.path()).is_ok_and(|meta| {
-            meta.file_type().is_symlink()
-                || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
-        })
+        std::fs::symlink_metadata(entry.path())
+            .is_ok_and(|meta| meta.file_type().is_symlink())
     }
 
-    #[cfg(not(windows))]
-    pub fn is_link_like(entry: &walkdir::DirEntry) -> bool {
-        entry.file_type().is_symlink() || entry.path_is_symlink()
+    /// 供外部搜索索引复用：与目录扫描完全一致的根条目放行口径。
+    pub fn entry_is_link_boundary(entry: &walkdir::DirEntry) -> bool {
+        is_link_like(entry)
     }
 
     /// 目标是否仍在规范化根内（不区分 Windows 大小写，剥 verbatim 前缀）。
@@ -515,27 +621,13 @@ mod walk {
 
     /// 安全扫描目标目录：不跟随任何链接/联接/reparse point，越界链接计数并跳过。
     pub fn scan_dir(
+        preset: FolderPreset,
         root: &Path,
         mut report: impl FnMut(&ScanProgress) -> bool,
     ) -> Result<(QuietGallery, ScanGuardStats)> {
-        let root = strip_verbatim_path(
-            &std::fs::canonicalize(root)
-                .map_err(|e| CoreError::NotFound(format!("外部文件夹不可用（{}）：{e}", root.display())))?,
-        );
-        let meta = std::fs::metadata(&root)
-            .map_err(|e| CoreError::NotFound(format!("外部文件夹不可用（{}）：{e}", root.display())))?;
-        if !meta.is_dir() {
-            return Err(CoreError::NotFound(format!(
-                "外部文件夹不存在：{}",
-                root.display()
-            )));
-        }
-        // 权限丢失/断盘：根目录不可读时直接报错，不返回空结果冒充成功。
-        std::fs::read_dir(&root).map_err(|e| {
-            CoreError::Io(std::io::Error::new(
-                e.kind(),
-                format!("外部文件夹无法读取（{}）：{e}", root.display()),
-            ))
+        // 每次扫描前复核 scan_root：目录被替换为 junction/符号链接（或结构不再匹配预设）时拒扫。
+        let root = validate_scan_root(preset, root).map_err(|err| {
+            CoreError::NotFound(format!("{}（{}）", err.message(), root.display()))
         })?;
 
         let walking = |images: usize| ScanProgress {
@@ -674,17 +766,13 @@ mod walk {
         ))
     }
 
-    /// 轻量计数：与 [`scan_dir`] 同一套安全护栏与扩展名口径。
-    pub fn count_dir(root: &Path) -> std::result::Result<(usize, ScanGuardStats), String> {
-        let root = strip_verbatim_path(
-            &std::fs::canonicalize(root)
-                .map_err(|e| format!("外部文件夹不可用（{}）：{e}", root.display()))?,
-        );
-        if !root.is_dir() {
-            return Err(format!("外部文件夹不存在：{}", root.display()));
-        }
-        std::fs::read_dir(&root)
-            .map_err(|e| format!("外部文件夹无法读取（{}）：{e}", root.display()))?;
+    /// 轻量计数：与 [`scan_dir`] 同一套安全护栏、预设二次校验与扩展名口径。
+    pub fn count_dir(
+        preset: FolderPreset,
+        root: &Path,
+    ) -> std::result::Result<(usize, ScanGuardStats), String> {
+        let root = validate_scan_root(preset, root)
+            .map_err(|err| format!("{}（{}）", err.message(), root.display()))?;
         let outside_count = Arc::new(AtomicUsize::new(0));
         let link_count = Arc::new(AtomicUsize::new(0));
         let dir_count = Arc::new(AtomicUsize::new(0));
@@ -754,19 +842,23 @@ mod walk {
 }
 
 #[cfg(not(target_family = "wasm"))]
-pub use walk::{blocked_dir_name, count_dir, scan_dir, is_link_like};
+pub use walk::{blocked_dir_name, count_dir, entry_is_link_boundary, is_link_like, scan_dir};
 
 /// 安全扫描一个外部图片/视频目录（预设已解析到 scan_root）。
 #[cfg(not(target_family = "wasm"))]
 pub fn scan_preset_dir(
+    preset: FolderPreset,
     root: &Path,
     report: impl FnMut(&crate::quiet_gallery::ScanProgress) -> bool,
 ) -> crate::api::Result<(crate::quiet_gallery::QuietGallery, ScanGuardStats)> {
-    scan_dir(root, report)
+    scan_dir(preset, root, report)
 }
 
-/// 轻量计数（安全护栏与全量扫描一致）。
+/// 轻量计数（安全护栏、预设二次校验与全量扫描一致）。
 #[cfg(not(target_family = "wasm"))]
-pub fn count_preset_dir(root: &Path) -> std::result::Result<(usize, ScanGuardStats), String> {
-    count_dir(root)
+pub fn count_preset_dir(
+    preset: FolderPreset,
+    root: &Path,
+) -> std::result::Result<(usize, ScanGuardStats), String> {
+    count_dir(preset, root)
 }

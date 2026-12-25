@@ -38,6 +38,13 @@ pub(crate) fn preset_tint_hex(kind: ExternalRepoKind) -> &'static str {
     }
 }
 
+/// 两条防坑护栏开关的真实生效状态 `(是否开启, 是否允许用户切换)`：
+/// - 跳过未下载的云端占位文件：本轮仅本地目录预设，不触发云端占位下载，恒为关闭且不可假切换；
+/// - 网络盘断开时温和保留列表：四类预设离线时始终保留列表与重新连接，恒为开启。
+pub(crate) fn guard_switches() -> [(bool, bool); 2] {
+    [(false, false), (true, false)]
+}
+
 /// 「挂载外部文件夹」弹窗状态（仅存弹窗生命周期内）。
 pub struct ExternalMountDialog {
     pub preset: FolderPreset,
@@ -47,8 +54,6 @@ pub struct ExternalMountDialog {
     pub name_input: Entity<InputState>,
     pub name_focused: bool,
     pub preset_menu_open: bool,
-    pub skip_cloud_placeholders: bool,
-    pub keep_when_offline: bool,
     pub _subs: Vec<Subscription>,
 }
 
@@ -149,8 +154,6 @@ impl AppView {
             name_input,
             name_focused: false,
             preset_menu_open: false,
-            skip_cloud_placeholders: false,
-            keep_when_offline: true,
             _subs: vec![sub],
         });
         #[cfg(feature = "devtools")]
@@ -310,8 +313,6 @@ impl AppView {
         let error = dialog.error;
         let resolved = dialog.resolved.clone();
         let preset_menu_open = dialog.preset_menu_open;
-        let skip_cloud = dialog.skip_cloud_placeholders;
-        let keep_offline = dialog.keep_when_offline;
         let name_input = dialog.name_input.clone();
         let p = self.palette;
         let s = ExportStyle::for_palette(p.is_dark);
@@ -454,60 +455,38 @@ impl AppView {
                 )
             });
 
-        // ---- 护栏开关 ----
+        // ---- 护栏开关：只展示真实生效状态，不提供无效果的假切换 ----
         let mut options = v_flex().w_full().gap(px(2.)).pt(px(8.)).px(px(8.));
-        for (id, title, sub, on, is_skip) in [
+        let guards = guard_switches();
+        let guard_rows = [
             (
                 "mount:skip-cloud",
                 crate::i18n::t("跳过未下载的云端占位文件").to_string(),
-                crate::i18n::t("不触发自动下载").to_string(),
-                skip_cloud,
-                true,
+                crate::i18n::t("本地目录暂不涉及云端占位下载（未启用）").to_string(),
+                guards[0].0,
             ),
             (
                 "mount:keep-offline",
                 crate::i18n::t("网络盘断开时温和保留列表").to_string(),
-                String::new(),
-                keep_offline,
-                false,
+                crate::i18n::t("已默认开启：离线时保留列表并支持重新连接").to_string(),
+                guards[1].0,
             ),
-        ] {
-            let _hover = self.hover_value(id);
-            let key = id.to_string();
+        ];
+        for (id, title, sub, on) in guard_rows {
             options = options.child(
                 h_flex()
-                    .id(key.clone())
+                    .id(id.to_string())
                     .w_full()
                     .min_h(px(38.))
                     .py(px(6.))
                     .items_center()
                     .justify_between()
-                    .cursor_pointer()
-                    .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                        this.set_hover_target(&key, if *h { 1. } else { 0. });
-                        cx.notify();
-                    }))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        if let Some(dialog) = this.quiet.external_mount.as_mut() {
-                            if is_skip {
-                                dialog.skip_cloud_placeholders = !dialog.skip_cloud_placeholders;
-                            } else {
-                                dialog.keep_when_offline = !dialog.keep_when_offline;
-                            }
-                        }
-                        cx.notify();
-                    }))
                     .child(
                         v_flex()
                             .flex_1()
                             .min_w(px(0.))
                             .gap(px(2.))
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .text_color(s.text)
-                                    .child(title),
-                            )
+                            .child(div().text_size(px(12.5)).text_color(s.text).child(title))
                             .when(!sub.is_empty(), |d| {
                                 d.child(div().text_size(px(11.5)).text_color(s.text3).child(sub))
                             }),
@@ -517,15 +496,16 @@ impl AppView {
         }
 
         let error_block = error.map(|err| {
-            h_flex()
-                .w_full()
-                .gap(px(8.))
-                .items_start()
-                .p(px(10.))
-                .rounded(px(9.))
-                .bg(alpha_mul(p.danger, 0.10))
-                .border_1()
-                .border_color(alpha_mul(p.danger, 0.28))
+            with_hairline_border(
+                h_flex()
+                    .w_full()
+                    .gap(px(8.))
+                    .items_start()
+                    .p(px(10.))
+                    .rounded(px(9.))
+                    .bg(alpha_mul(p.danger, 0.10)),
+                alpha_mul(p.danger, 0.28),
+            )
                 .child(icon_el(IconName::CircleAlert, 14., p.danger))
                 .child(
                     div()
@@ -623,22 +603,23 @@ impl AppView {
                     .child(crate::i18n::t("挂载外部文件夹")),
             )
             .child(
-                div()
-                    .id("mount:close")
-                    .w(px(24.))
-                    .h(px(24.))
-                    .rounded(px(12.))
-                    .border_1()
-                    .border_color(s.border_soft)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .child(icon_el(IconName::X, 13., s.text2))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.close_external_mount_dialog();
-                        cx.notify();
-                    })),
+                with_hairline_border_stateful(
+                    div()
+                        .id("mount:close")
+                        .w(px(24.))
+                        .h(px(24.))
+                        .rounded(px(12.)),
+                    s.border_soft,
+                )
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .child(icon_el(IconName::X, 13., s.text2))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.close_external_mount_dialog();
+                    cx.notify();
+                })),
             );
 
         let shell_w = MOUNT_MODAL_W.min((self.viewport_w - 32.0).max(320.0));

@@ -325,4 +325,6 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("离线", "Offline"),
     ("挂载本机文件夹…", "Mount local folder…"),
     ("目录", "Folder"),
+    ("本地目录暂不涉及云端占位下载（未启用）", "Local folders do not involve cloud placeholder downloads (not enabled)"),
+    ("已默认开启：离线时保留列表并支持重新连接", "On by default: keep the list and allow reconnecting while offline"),
 ];

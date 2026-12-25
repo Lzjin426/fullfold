@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 
 use fullfold_core::quiet_gallery::strip_verbatim_path;
 use fullfold_core::external_presets::{
-    FolderPreset, PresetError, ScanGuardStats, count_preset_dir, normalize_repo_path_key,
-    same_repo_path, scan_preset_dir, validate_preset_dir,
+    FolderPreset, PresetError, ScanGuardStats, count_preset_dir, entry_is_link_boundary,
+    normalize_repo_path_key, same_repo_path, scan_preset_dir, validate_preset_dir,
+    validate_scan_root,
 };
 use sha2::{Digest, Sha256};
 
@@ -273,12 +274,12 @@ fn scan_only_target_assets_dir_and_skip_hidden_git_node_modules_cache() {
     write(&vault.join("assets/.DS_Store"), b"x");
     write(&vault.join("assets/notes.txt"), b"x");
     let resolved = validate_preset_dir(FolderPreset::Logseq, &vault).unwrap();
-    let (gallery, stats) = scan_preset_dir(&resolved.scan_root, |_| true).unwrap();
+    let (gallery, stats) = scan_preset_dir(FolderPreset::Logseq, &resolved.scan_root, |_| true).unwrap();
     let rels: Vec<&str> = gallery.uncategorized.iter().map(|i| i.rel.as_str()).collect();
     assert_eq!(rels, vec!["clip.MP4", "keep/one.png"]);
     assert_eq!(stats.skipped_dirs, 5, "隐藏/.git/node_modules/cache/tdata 应跳过");
     assert_eq!(counts(&stats), 0);
-    let (count, count_stats) = count_preset_dir(&resolved.scan_root).unwrap();
+    let (count, count_stats) = count_preset_dir(FolderPreset::Logseq, &resolved.scan_root).unwrap();
     assert_eq!(count, 2);
     assert_eq!(count_stats.skipped_dirs, 5);
 
@@ -291,7 +292,7 @@ fn scan_only_target_assets_dir_and_skip_hidden_git_node_modules_cache() {
     write(&ws.join("data/temp/t.png"), &png);
     write(&ws.join("conf/conf.png"), &png);
     let resolved = validate_preset_dir(FolderPreset::SiYuan, &ws).unwrap();
-    let (gallery, stats) = scan_preset_dir(&resolved.scan_root, |_| true).unwrap();
+    let (gallery, stats) = scan_preset_dir(FolderPreset::SiYuan, &resolved.scan_root, |_| true).unwrap();
     let mut rels: Vec<String> = gallery.uncategorized.iter().map(|i| i.rel.clone()).collect();
     rels.sort();
     assert_eq!(rels, vec!["a.png", "sub/b.jpg"]);
@@ -323,7 +324,7 @@ fn links_and_junctions_escaping_root_are_skipped_counted_and_never_loop() {
     let cycle = root.join("loop");
     let made_cycle = make_junction(&cycle, &root);
 
-    let (gallery, stats) = scan_preset_dir(&root, |_| true).unwrap();
+    let (gallery, stats) = scan_preset_dir(FolderPreset::Screenshots, &root, |_| true).unwrap();
     let mut rels: Vec<String> = gallery.uncategorized.iter().map(|i| i.rel.clone()).collect();
     rels.sort();
     assert_eq!(rels, vec!["ok.png", "sub/inside.png"], "只能扫描根内真实普通文件");
@@ -341,13 +342,13 @@ fn links_and_junctions_escaping_root_are_skipped_counted_and_never_loop() {
     // 符号链接（若环境允许创建）同样不跟随。
     let sym = root.join("sym_escape");
     if make_symlink_dir(&sym, &outside) {
-        let (gallery, stats) = scan_preset_dir(&root, |_| true).unwrap();
+        let (gallery, stats) = scan_preset_dir(FolderPreset::Screenshots, &root, |_| true).unwrap();
         assert!(!gallery.uncategorized.iter().any(|i| i.rel.contains("secret")));
         assert!(stats.skipped_outside_links >= 1);
     }
 
     // 轻量计数走同一套护栏。
-    let (count, count_stats) = count_preset_dir(&root).unwrap();
+    let (count, count_stats) = count_preset_dir(FolderPreset::Screenshots, &root).unwrap();
     assert_eq!(count, 2);
     if made_escape {
         assert!(count_stats.skipped_outside_links >= 1);
@@ -386,6 +387,29 @@ fn same_physical_directory_dedupes_across_path_variants() {
         assert!(same_repo_path(&canonical_text, &canonical_text.to_ascii_uppercase()));
         assert!(!normalize_repo_path_key(&canonical_text).chars().any(|c| c.is_ascii_uppercase()));
     }
+
+    // Windows 8.3 短路径（环境开启时）与真实长路径解析为同一物理路径。
+    #[cfg(windows)]
+    {
+        let out = std::process::Command::new("cmd")
+            .args(["/C", &format!("for %I in (\"{}\") do @echo %~sI", real.display())])
+            .output();
+        if let Ok(out) = out {
+            let short = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !short.is_empty()
+                && !short.eq_ignore_ascii_case(&canonical_text)
+                && Path::new(&short).exists()
+            {
+                assert!(same_repo_path(&canonical_text, &short), "8.3 短路径应去重同一目录：{short}");
+                assert_eq!(normalize_repo_path_key(&canonical_text), normalize_repo_path_key(&short));
+            }
+        }
+    }
+    // UNC verbatim 前缀规范化（不触网，仅校验前缀剥离口径）。
+    assert_eq!(
+        fullfold_core::quiet_gallery::strip_verbatim_text(r"\\?\UNC\server\share\pic.png"),
+        r"\\server\share\pic.png"
+    );
 
     // junction 别名与真实目录解析为同一物理路径。
     let alias = base.join("Alias");
@@ -450,10 +474,10 @@ fn permission_loss_and_dir_moved_preserve_source_and_recover_after_restore() {
         validate_preset_dir(FolderPreset::Screenshots, &dir).unwrap_err(),
         PresetError::Missing
     );
-    assert!(scan_preset_dir(&dir, |_| true).is_err());
+    assert!(scan_preset_dir(FolderPreset::Screenshots, &dir, |_| true).is_err());
     std::fs::rename(&moved, &dir).unwrap();
     let resolved = validate_preset_dir(FolderPreset::Screenshots, &dir).unwrap();
-    let (gallery, _) = scan_preset_dir(&resolved.scan_root, |_| true).unwrap();
+    let (gallery, _) = scan_preset_dir(FolderPreset::Screenshots, &resolved.scan_root, |_| true).unwrap();
     assert_eq!(gallery.total_images, 2);
     let after = snapshot_tree(&dir);
     assert_snapshot_eq(&before, &after);
@@ -465,13 +489,13 @@ fn permission_loss_and_dir_moved_preserve_source_and_recover_after_restore() {
         if icacls_deny_read(&dir) && std::fs::read_dir(&dir).is_err() {
             let denied = validate_preset_dir(FolderPreset::Screenshots, &dir);
             assert_eq!(denied.unwrap_err(), PresetError::Unreadable);
-            let scan = scan_preset_dir(&dir, |_| true);
+            let scan = scan_preset_dir(FolderPreset::Screenshots, &dir, |_| true);
             assert!(scan.is_err(), "权限丢失必须报错，不能返回空图库冒充成功");
-            assert!(count_preset_dir(&dir).is_err());
+            assert!(count_preset_dir(FolderPreset::Screenshots, &dir).is_err());
             assert!(icacls_restore(&dir));
             drop(_guard);
             let restored = validate_preset_dir(FolderPreset::Screenshots, &dir).unwrap();
-            let (gallery, _) = scan_preset_dir(&restored.scan_root, |_| true).unwrap();
+            let (gallery, _) = scan_preset_dir(FolderPreset::Screenshots, &restored.scan_root, |_| true).unwrap();
             assert_eq!(gallery.total_images, 2, "权限恢复后应重新扫描出全部图片");
         } else {
             let _ = icacls_restore(&dir);
@@ -498,15 +522,15 @@ fn scan_mount_and_disconnect_are_strictly_readonly_and_leave_no_internal_or_sync
     let library_before = snapshot_tree(&library);
 
     let resolved = validate_preset_dir(FolderPreset::Telegram, &source).unwrap();
-    let (gallery, stats) = scan_preset_dir(&resolved.scan_root, |_| true).unwrap();
+    let (gallery, stats) = scan_preset_dir(FolderPreset::Telegram, &resolved.scan_root, |_| true).unwrap();
     assert_eq!(gallery.total_images, 2);
-    assert_eq!(count_preset_dir(&resolved.scan_root).unwrap().0, 2);
+    assert_eq!(count_preset_dir(FolderPreset::Telegram, &resolved.scan_root).unwrap().0, 2);
     assert_eq!(counts(&stats), 0);
     // 反复校验/扫描（模拟重复打开、刷新、断开重连）也不得写入源目录。
     for _ in 0..3 {
         let _ = validate_preset_dir(FolderPreset::Telegram, &source).unwrap();
-        let _ = scan_preset_dir(&resolved.scan_root, |_| true).unwrap();
-        let _ = count_preset_dir(&resolved.scan_root).unwrap();
+        let _ = scan_preset_dir(FolderPreset::Telegram, &resolved.scan_root, |_| true).unwrap();
+        let _ = count_preset_dir(FolderPreset::Telegram, &resolved.scan_root).unwrap();
     }
 
     let source_after = snapshot_tree(&source);
@@ -530,5 +554,134 @@ fn scan_mount_and_disconnect_are_strictly_readonly_and_leave_no_internal_or_sync
     assert_eq!(cached.total_images, 2);
     assert_snapshot_eq(&source_before, &snapshot_tree(&source));
 
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn root_internal_junctions_to_vault_or_siblings_are_rejected() {
+    let base = temp_base("root_internal");
+    let png = tiny_png();
+
+    // Logseq: assets -> 库根自身（整库）。
+    let self_vault = base.join("LogseqSelf");
+    write(&self_vault.join("pages/page.png"), &png);
+    write(&self_vault.join("journals/day.png"), &png);
+    std::fs::create_dir_all(self_vault.join("logseq")).unwrap();
+    if make_junction(&self_vault.join("assets"), &self_vault) {
+        assert_eq!(
+            validate_preset_dir(FolderPreset::Logseq, &self_vault).unwrap_err(),
+            PresetError::SymlinkEscape
+        );
+    }
+
+    // Logseq: assets -> 库内兄弟 pages（会扫到 pages 图片）。
+    let sibling_vault = base.join("LogseqSibling");
+    write(&sibling_vault.join("pages/page.png"), &png);
+    std::fs::create_dir_all(sibling_vault.join("journals")).unwrap();
+    std::fs::create_dir_all(sibling_vault.join("logseq")).unwrap();
+    if make_junction(&sibling_vault.join("assets"), &sibling_vault.join("pages")) {
+        let err = validate_preset_dir(FolderPreset::Logseq, &sibling_vault).unwrap_err();
+        assert_eq!(err, PresetError::SymlinkEscape);
+    }
+
+    // 思源: data/assets -> data（整段 data）。
+    let data_self = base.join("SiYuanSelf");
+    write(&data_self.join("data/storage/secret.png"), &png);
+    if make_junction(&data_self.join("data").join("assets"), &data_self.join("data")) {
+        let err = validate_preset_dir(FolderPreset::SiYuan, &data_self).unwrap_err();
+        assert_eq!(err, PresetError::SymlinkEscape);
+    }
+
+    // 思源: data/assets -> data/storage（内部数据）。
+    let data_storage = base.join("SiYuanStorage");
+    write(&data_storage.join("data/storage/secret.png"), &png);
+    if make_junction(
+        &data_storage.join("data").join("assets"),
+        &data_storage.join("data").join("storage"),
+    ) {
+        let err = validate_preset_dir(FolderPreset::SiYuan, &data_storage).unwrap_err();
+        assert_eq!(err, PresetError::SymlinkEscape);
+    }
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn toctou_scan_root_replaced_with_junction_is_rejected_by_scan_and_count() {
+    let base = temp_base("toctou");
+    let png = tiny_png();
+    let vault = base.join("Logseq");
+    write(&vault.join("pages/page.png"), &png);
+    std::fs::create_dir_all(vault.join("journals")).unwrap();
+    std::fs::create_dir_all(vault.join("logseq")).unwrap();
+    write(&vault.join("assets/ok.png"), &png);
+    let resolved = validate_preset_dir(FolderPreset::Logseq, &vault).unwrap();
+    assert_eq!(
+        validate_scan_root(FolderPreset::Logseq, &resolved.scan_root).unwrap(),
+        resolved.scan_root
+    );
+
+    // 挂载后把真实 assets 目录替换成指向库根自身/兄弟 pages 的 junction。
+    std::fs::remove_dir_all(&vault.join("assets")).unwrap();
+    if make_junction(&vault.join("assets"), &vault) {
+        assert_eq!(
+            validate_scan_root(FolderPreset::Logseq, &resolved.scan_root).unwrap_err(),
+            PresetError::SymlinkEscape
+        );
+        assert!(scan_preset_dir(FolderPreset::Logseq, &resolved.scan_root, |_| true).is_err());
+        assert!(count_preset_dir(FolderPreset::Logseq, &resolved.scan_root).is_err());
+    }
+
+    // 思源 data/assets 被替换为指向 data/storage 的 junction。
+    let ws = base.join("SiYuan");
+    write(&ws.join("data/assets/ok.png"), &png);
+    write(&ws.join("data/storage/secret.png"), &png);
+    let resolved = validate_preset_dir(FolderPreset::SiYuan, &ws).unwrap();
+    std::fs::remove_dir_all(&ws.join("data").join("assets")).unwrap();
+    if make_junction(
+        &ws.join("data").join("assets"),
+        &ws.join("data").join("storage"),
+    ) {
+        assert_eq!(
+            validate_scan_root(FolderPreset::SiYuan, &resolved.scan_root).unwrap_err(),
+            PresetError::SymlinkEscape
+        );
+        assert!(scan_preset_dir(FolderPreset::SiYuan, &resolved.scan_root, |_| true).is_err());
+        assert!(count_preset_dir(FolderPreset::SiYuan, &resolved.scan_root).is_err());
+    }
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn root_entry_is_exempt_from_link_boundary_filter_for_search_and_scan() {
+    let base = temp_base("root_entry");
+    let real = base.join("Shots");
+    write(&real.join("a.png"), b"x");
+    let link = base.join("ShotsLink");
+    if make_junction(&link, &real) {
+        // 根条目（depth 0）不按链接边界拦截；根内链接仍按边界拦截（口径与扫描一致）。
+        let root_entry = walkdir::WalkDir::new(&link)
+            .follow_links(false)
+            .max_depth(1)
+            .into_iter()
+            .flatten()
+            .find(|entry| entry.depth() == 0)
+            .expect("根条目");
+        assert!(!entry_is_link_boundary(&root_entry));
+        let inside = base.join("WithLink");
+        std::fs::create_dir_all(&inside).unwrap();
+        let inside_link = inside.join("child_link");
+        if make_junction(&inside_link, &real) {
+            let child = walkdir::WalkDir::new(&inside)
+                .follow_links(false)
+                .max_depth(1)
+                .into_iter()
+                .flatten()
+                .find(|entry| entry.path() == inside_link)
+                .expect("子条目");
+            assert!(entry_is_link_boundary(&child));
+        }
+    }
     let _ = std::fs::remove_dir_all(&base);
 }

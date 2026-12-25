@@ -18,7 +18,9 @@ pub(super) fn scan_repo_count(
         | fullfold_core::config::settings::ExternalRepoKind::SiYuan
         | fullfold_core::config::settings::ExternalRepoKind::Screenshots
         | fullfold_core::config::settings::ExternalRepoKind::Telegram => {
-            fullfold_core::external_presets::count_preset_dir(root)
+            let preset = fullfold_core::external_presets::FolderPreset::from_repo_kind(kind)
+                .unwrap_or(fullfold_core::external_presets::FolderPreset::Any);
+            fullfold_core::external_presets::count_preset_dir(preset, root)
                 .map(|(count, _stats)| Some(count))
         }
         // 启动 1.2s 静默快刷：只做 O(1) PHFetchResult.count；未授权直接跳过，绝不枚举全库。
