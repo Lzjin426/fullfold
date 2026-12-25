@@ -339,6 +339,9 @@ fn persist_connection(
     write_persisted_failure(&mut state, None, None, 0);
     save_bundle_state(ctx, &state);
     let _ = ctx.paths().clear_progress();
+    // 新连接已生效且持久化 paused=false：同步清除本次运行的暂停令牌，
+    // 避免暂停态下更换存储/部署完成后后续同步仍被零网络拦截。
+    ctx.pause.store(false, Ordering::SeqCst);
     Ok(normalized)
 }
 

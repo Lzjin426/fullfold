@@ -2138,3 +2138,220 @@ fn pause_stops_initial_sync_at_boundary_and_resume_skips_completed_objects() {
     assert!(events.iter().any(|p| p.phase == fullfold_core::sync::SyncPhase::Scanning));
     assert!(events.iter().any(|p| p.phase == fullfold_core::sync::SyncPhase::Uploading));
 }
+
+#[derive(Default)]
+struct UpdateLog {
+    items: Mutex<Vec<CloudSyncUpdate>>,
+    cv: Condvar,
+}
+
+impl UpdateLog {
+    fn push(&self, update: CloudSyncUpdate) {
+        self.items.lock().unwrap().push(update);
+        self.cv.notify_all();
+    }
+
+    fn len(&self) -> usize {
+        self.items.lock().unwrap().len()
+    }
+
+    fn wait_new(
+        &self,
+        start: usize,
+        timeout: Duration,
+        pred: impl Fn(&CloudSyncUpdate) -> bool,
+    ) -> Option<CloudSyncUpdate> {
+        let mut items = self.items.lock().unwrap();
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(found) = items.iter().skip(start).find(|update| pred(update)) {
+                return Some(found.clone());
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return None;
+            }
+            let (guard, _) = self.cv.wait_timeout(items, remaining).unwrap();
+            items = guard;
+        }
+    }
+}
+
+#[test]
+fn save_connection_and_deploy_autotick_clear_paused_lane_and_sync_over_network() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("library");
+    let config_dir = tmp.path().join("config");
+    let backend = Fullfold::open(&root).unwrap();
+    let article_id = capture_article(&backend, "暂停前", BASE_TEXT);
+    let library_id = backend.info().id;
+    let remote = Arc::new(MemoryRemote::new());
+    let store: Arc<dyn SecretStore> = Arc::new(InMemorySecretStore::new());
+    let log = Arc::new(UpdateLog::default());
+    let log_sink = log.clone();
+    let sink: CloudMsgSink = Arc::new(move |msg| {
+        if let Msg::CloudSync(CloudSyncMsg::CloudSyncSnapshot(update)) = msg {
+            log_sink.push(update);
+        }
+    });
+    let factory_remote = remote.clone();
+    let factory_store = store.clone();
+    let factory_config = config_dir.clone();
+    let factory: CloudContextFactory = Arc::new(move |target| {
+        Ok(CloudSyncContext::new(
+            target.root.clone(),
+            factory_config.clone(),
+            target.library_id.clone(),
+            target.library_gen,
+            Edition::Dev,
+            "暂停恢复设备",
+            factory_store.clone(),
+            factory_for(factory_remote.clone(), Arc::new(AtomicUsize::new(0))),
+        ))
+    });
+    let mut scheduler = CloudScheduler::new(factory, sink).with_shutdown_wait(Duration::from_millis(200));
+    let target = CloudLibraryTarget {
+        library_gen: 1,
+        root: root.clone(),
+        library_id: library_id.clone(),
+    };
+    let config = s3_config("暂停恢复测试");
+    let secret = CloudSecret::s3("alice-key", "secret-value");
+    let paths = SyncPaths::for_library(&config_dir, &library_id);
+
+    // 1) 首次保存连接并同步。
+    let mark = log.len();
+    scheduler.submit(CloudSyncJob::CloudSyncSaveConnection {
+        target: target.clone(),
+        config: config.clone(),
+        secret: secret.clone(),
+        sync_videos: false,
+    });
+    let first = log
+        .wait_new(mark, Duration::from_secs(5), |u| {
+            u.trigger == CloudSyncTrigger::SaveConnection
+                && u.snapshot.connection.is_some()
+                && u.outcome.is_some()
+        })
+        .expect("首次保存连接应回传同步结果");
+    assert_eq!(
+        first.outcome.as_ref().map(|o| o.kind),
+        Some(CloudSyncOutcomeKind::Uploaded)
+    );
+    assert!(remote.head().is_some());
+
+    // 2) 进入暂停态（lane.pause = true，state.paused = true）。
+    let mark = log.len();
+    scheduler.submit(CloudSyncJob::CloudSyncSetOptions {
+        target: target.clone(),
+        enabled: true,
+        paused: true,
+        sync_videos: false,
+    });
+    let paused = log
+        .wait_new(mark, Duration::from_secs(5), |u| {
+            u.trigger == CloudSyncTrigger::SetOptions && u.snapshot.paused
+        })
+        .expect("应进入暂停态");
+    assert!(paused.snapshot.paused);
+    assert!(paths.load_state().unwrap().paused);
+
+    // 3) 暂停态下更换存储/保存连接：必须清 lane.pause 并真实走网络，不得静默假同步。
+    edit_article(
+        &root,
+        &article_id,
+        "暂停期间的新增内容\n\n第二段\n",
+        "2027-01-15T08:10:00.000Z",
+        2,
+    );
+    let head_before = remote.head().unwrap().head.commit;
+    let puts_before = remote.put_object_calls();
+    let mark = log.len();
+    scheduler.submit(CloudSyncJob::CloudSyncSaveConnection {
+        target: target.clone(),
+        config: config.clone(),
+        secret: secret.clone(),
+        sync_videos: false,
+    });
+    let saved = log
+        .wait_new(mark, Duration::from_secs(5), |u| {
+            u.trigger == CloudSyncTrigger::SaveConnection
+                && u.snapshot.connection.is_some()
+                && u.outcome.is_some()
+        })
+        .expect("暂停后保存连接应真实同步并回传结果");
+    assert!(!saved.snapshot.paused, "保存连接后不得残留暂停态");
+    assert_eq!(
+        saved.outcome.as_ref().map(|o| o.kind),
+        Some(CloudSyncOutcomeKind::Uploaded),
+        "不得返回 Paused 零网络假同步"
+    );
+    assert_ne!(
+        remote.head().unwrap().head.commit,
+        head_before,
+        "保存连接后远端头部必须真实推进"
+    );
+    assert!(remote.put_object_calls() > puts_before, "必须真实上传对象");
+    let state = paths.load_state().unwrap();
+    assert!(!state.paused);
+    assert!(state.last_error.is_none());
+    assert!(state.last_sync_ms.is_some(), "真实同步应写入成功时间");
+
+    // 4) 再次暂停后，部署完成式 force_full AutoTick 同样恢复网络同步。
+    let mark = log.len();
+    scheduler.submit(CloudSyncJob::CloudSyncSetOptions {
+        target: target.clone(),
+        enabled: true,
+        paused: true,
+        sync_videos: false,
+    });
+    log.wait_new(mark, Duration::from_secs(5), |u| {
+        u.trigger == CloudSyncTrigger::SetOptions && u.snapshot.paused
+    })
+    .expect("应再次进入暂停态");
+    // 模拟一键自部署完成：独立部署线程只写 save_connection_only（state.paused=false），
+    // 旧同步 lane 的暂停位仍为 true；随后的 force_full AutoTick 必须清 lane.pause 并真实同步。
+    let deploy_ctx = CloudSyncContext::new(
+        root.clone(),
+        config_dir.clone(),
+        library_id.clone(),
+        1,
+        Edition::Dev,
+        "部署线程",
+        store.clone(),
+        factory_for(remote.clone(), Arc::new(AtomicUsize::new(0))),
+    );
+    save_connection_only(&deploy_ctx, &config, &secret, false).unwrap();
+    assert!(!paths.load_state().unwrap().paused);
+    edit_article(
+        &root,
+        &article_id,
+        "部署完成后的新增内容\n\n第二段\n",
+        "2027-01-15T08:20:00.000Z",
+        3,
+    );
+    let head_before = remote.head().unwrap().head.commit;
+    let puts_before = remote.put_object_calls();
+    let mark = log.len();
+    scheduler.submit(CloudSyncJob::CloudSyncAutoTick {
+        target: target.clone(),
+        foreground: true,
+        pending_local_change: false,
+        force_full: true,
+    });
+    let ticked = log
+        .wait_new(mark, Duration::from_secs(5), |u| {
+            u.trigger == CloudSyncTrigger::AutoSync && u.outcome.is_some()
+        })
+        .expect("部署后 AutoTick 应真实同步并回传结果");
+    assert_eq!(
+        ticked.outcome.as_ref().map(|o| o.kind),
+        Some(CloudSyncOutcomeKind::Uploaded)
+    );
+    assert_ne!(remote.head().unwrap().head.commit, head_before);
+    assert!(remote.put_object_calls() > puts_before);
+    let state = paths.load_state().unwrap();
+    assert!(!state.paused);
+    assert!(state.last_error.is_none());
+    scheduler.shutdown(Duration::from_millis(200));
+}

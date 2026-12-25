@@ -304,11 +304,9 @@ impl SyncEngine {
                     }
                     return Ok(outcome);
                 }
-                Err(error)
-                    if is_paused_error(&error)
-                        || control.is_paused()
-                        || remote.is_paused() =>
-                {
+                // 仅显式暂停哨兵走 Paused 分支：并发按下暂停时到达的真远端错误
+                //（429/5xx 等）仍按失败记录并保留错误分类，不被暂停吞掉。
+                Err(error) if is_paused_error(&error) => {
                     tracker.flush(true);
                     let skipped = tracker.skipped_oversize();
                     let summary = if skipped.is_empty() {

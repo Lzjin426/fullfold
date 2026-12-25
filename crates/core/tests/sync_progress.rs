@@ -212,6 +212,7 @@ struct ProbeRemote {
     delay_ms: u64,
     fail_put_at: Option<usize>,
     fail_error: Option<RemoteError>,
+    pause_flag: Option<Arc<AtomicBool>>,
     stats: ProbeStats,
 }
 
@@ -222,6 +223,7 @@ impl ProbeRemote {
             delay_ms: 0,
             fail_put_at: None,
             fail_error: None,
+            pause_flag: None,
             stats: ProbeStats::default(),
         }
     }
@@ -252,6 +254,10 @@ impl SyncRemote for ProbeRemote {
     fn put_object(&self, key: &ObjectKey, bytes: &[u8]) -> Result<(), RemoteError> {
         let call = self.stats.put_calls.fetch_add(1, Ordering::SeqCst) + 1;
         if self.fail_put_at == Some(call) {
+            if let Some(pause) = &self.pause_flag {
+                // 模拟并发按下暂停与远端限流错误同时发生。
+                pause.store(true, Ordering::SeqCst);
+            }
             return Err(self
                 .fail_error
                 .clone()
@@ -293,6 +299,7 @@ fn remote_wrapper(remote: &Arc<MemoryRemote>) -> ProbeRemote {
         delay_ms: 0,
         fail_put_at: None,
         fail_error: None,
+        pause_flag: None,
         stats: ProbeStats::default(),
     }
 }
@@ -606,15 +613,31 @@ fn upload_concurrency_and_memory_budget_are_bounded() {
     limited.fail_error = Some(RemoteError::new(RemoteErrorKind::RateLimited {
         retry_after: Some(Duration::from_secs(7)),
     }));
+    let paused_control = TestControl::new();
+    limited.pause_flag = Some(paused_control.pause.clone());
     let err = fx2
         .engine()
-        .sync_once_with(&limited, NOW, &TestControl::new())
+        .sync_once_with(&limited, NOW, &paused_control)
         .unwrap_err();
     assert_eq!(
         err,
         SyncError::Remote(RemoteError::new(RemoteErrorKind::RateLimited {
             retry_after: Some(Duration::from_secs(7)),
-        }))
+        })),
+        "并发暂停不得把真远端限流错误吞成 Paused"
+    );
+    assert!(
+        paused_control.pause.load(Ordering::SeqCst),
+        "测试确实在错误发生瞬间同时置位了暂停令牌"
+    );
+    let failed_state = fx2.paths().load_state().unwrap();
+    assert!(
+        failed_state
+            .last_error
+            .as_deref()
+            .is_some_and(|message| message.contains("限流")),
+        "真远端错误必须照常记录，不被暂停吞掉：{:?}",
+        failed_state.last_error
     );
 }
 

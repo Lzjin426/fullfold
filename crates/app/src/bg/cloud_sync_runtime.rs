@@ -520,9 +520,15 @@ fn execute_job(
     if is_cancelled(cancel) {
         return;
     }
-    if let CloudSyncJob::CloudSyncSetOptions { paused, .. } = &job {
-        // 恢复（paused=false）只在轮到本任务执行时清暂停，避免旧同步尚未停下就被放行。
-        pause.store(*paused, Ordering::SeqCst);
+    match &job {
+        // 恢复只在轮到本任务执行时清暂停；保存新连接/部署后 force_full 追赶同步清旧暂停位，
+        // 与持久化 state.paused=false 对齐（用户若仍暂停由引擎按 state.paused 零网络拦截）。
+        CloudSyncJob::CloudSyncSetOptions { paused, .. } => pause.store(*paused, Ordering::SeqCst),
+        CloudSyncJob::CloudSyncSaveConnection { .. }
+        | CloudSyncJob::CloudSyncAutoTick { force_full: true, .. } => {
+            pause.store(false, Ordering::SeqCst)
+        }
+        _ => {}
     }
     let target = job.target().clone();
     let ctx = match factory(target.clone()) {
