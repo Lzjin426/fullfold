@@ -537,3 +537,50 @@ fn scope_actions_wire_real_first_batch_apis_without_bypass_or_todo() {
     let model = include_str!("../../src/state/cloud_sync/model.rs");
     assert!(!model.contains("pub scope: CloudScopeState"), "不得另存第二份范围真相");
 }
+
+#[test]
+fn refresh_snapshot_routes_pending_and_deferred_out_of_running_but_keeps_legacy() {
+    let mut ui = CloudSyncUiState::new();
+    // 首次刷新把 Start 推进到 Running（既有行为）。
+    assert_eq!(
+        ui.on_snapshot_connection(Some("conn_a"), true, false),
+        SnapshotUiAction::EnterRunning
+    );
+    assert_eq!(ui.scene, CloudSyncScene::Running);
+
+    // 新连接未开始（NotStarted）重启后被刷新推进 Running：必须改落首次选择页。
+    let pending = CloudScopeState::begin_pending();
+    assert!(ui.apply_scope_gate(true, &pending));
+    assert_eq!(ui.scene, CloudSyncScene::ScopeChoose);
+    assert!(!ui.apply_scope_gate(true, &pending), "已修正后不重复改写");
+
+    // 稍后设置（Deferred）落在稍后页。
+    let mut deferred = CloudScopeState::begin_pending();
+    deferred.defer();
+    ui.reset_for_entry(false);
+    assert_eq!(
+        ui.on_snapshot_connection(Some("conn_b"), true, false),
+        SnapshotUiAction::EnterRunning
+    );
+    assert!(ui.apply_scope_gate(true, &deferred));
+    assert_eq!(ui.scene, CloudSyncScene::ScopeDeferred);
+
+    // 旧库/旧状态已开始（Started）：保持运行态，不误显示选择页。
+    let legacy = CloudScopeState::legacy();
+    let mut ui = CloudSyncUiState::new();
+    assert_eq!(
+        ui.on_snapshot_connection(Some("conn_old"), true, false),
+        SnapshotUiAction::EnterRunning
+    );
+    assert!(!ui.apply_scope_gate(true, &legacy));
+    assert_eq!(ui.scene, CloudSyncScene::Running);
+
+    // 断开/未连接不改写；有返回栈时不抢导航。
+    let mut ui = CloudSyncUiState::new();
+    ui.navigate(CloudSyncScene::S3Form);
+    ui.reset_for_entry(true);
+    ui.enter_change_storage();
+    assert!(!ui.apply_scope_gate(true, &pending), "返回栈非空不抢导航");
+    assert_eq!(ui.scene, CloudSyncScene::Start);
+    assert!(!ui.apply_scope_gate(false, &pending));
+}

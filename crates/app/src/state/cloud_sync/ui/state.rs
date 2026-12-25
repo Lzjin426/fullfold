@@ -486,6 +486,20 @@ impl CloudSyncUiState {
         };
     }
 
+    /// 刷新快照落地后按真实范围门修正首次进入场景：新连接未开始/稍后设置不得误留在运行态；
+    /// 旧库已 `Started` 保持运行态不被强制打断。返回是否改写场景。
+    pub fn apply_scope_gate(&mut self, connected: bool, scope: &CloudScopeState) -> bool {
+        if !connected
+            || self.scene != CloudSyncScene::Running
+            || !self.stack.is_empty()
+            || scope.started()
+        {
+            return false;
+        }
+        self.scene = scope.entry_scene();
+        true
+    }
+
     /// 保存/配对失败：停止等待并把失败原因写回当前表单。
     pub fn fail_pending_save(&mut self, message: String) {
         self.pending_save = None;

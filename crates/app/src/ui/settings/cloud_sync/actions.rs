@@ -359,6 +359,18 @@ impl AppView {
                 trigger == CloudSyncTrigger::Refresh,
                 trigger == CloudSyncTrigger::Disconnect,
             );
+        if action == SnapshotUiAction::EnterRunning {
+            let scope = self.cloud_sync.scope_view();
+            if self
+                .window_controls
+                .cloud_sync_ui
+                .apply_scope_gate(true, &scope)
+                && !scope.started()
+            {
+                let selection = self.cloud_sync.sync_scope;
+                self.cloud_sync_request_capacity(selection, cx);
+            }
+        }
         if matches!(
             action,
             SnapshotUiAction::FinishedSave | SnapshotUiAction::ResetDisconnected
