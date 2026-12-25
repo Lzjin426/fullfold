@@ -9,10 +9,17 @@ impl AppView {
     /// 进入 设置 › 云同步：清空旧表单/测试/弹层并按当前连接态落位，触发一次本地刷新。
     pub(crate) fn cloud_sync_enter_settings(&mut self, cx: &mut Context<Self>) {
         let connected = self.cloud_sync.connected();
-        self.window_controls.cloud_sync_ui.reset_for_entry(connected);
+        let scope = self.cloud_sync.scope_view();
+        self.window_controls
+            .cloud_sync_ui
+            .reset_for_entry_with_scope(connected, &scope);
         self.window_controls.cloud_sync_inputs = None;
         self.cloud_sync.test_feedback = None;
         self.cloud_sync.selfhost_error = None;
+        if connected {
+            let selection = self.cloud_sync.sync_scope;
+            self.cloud_sync_request_capacity(selection, cx);
+        }
         self.cloud_sync_refresh(cx);
         self.cloud_sync_deploy_load(cx);
         cx.notify();
@@ -352,6 +359,19 @@ impl AppView {
                 trigger == CloudSyncTrigger::Refresh,
                 trigger == CloudSyncTrigger::Disconnect,
             );
+        if self.cloud_sync.connected() {
+            // 任何快照落地都按真实范围门修正运行态：新连接/稍后设置/全不选回落（fail-closed）
+            // 不得误留在运行态；旧库已 Started 保持运行态。
+            let scope = self.cloud_sync.scope_view();
+            if self
+                .window_controls
+                .cloud_sync_ui
+                .apply_scope_gate(true, &scope)
+            {
+                let selection = self.cloud_sync.sync_scope;
+                self.cloud_sync_request_capacity(selection, cx);
+            }
+        }
         if matches!(
             action,
             SnapshotUiAction::FinishedSave | SnapshotUiAction::ResetDisconnected
@@ -360,6 +380,9 @@ impl AppView {
         }
         if action == SnapshotUiAction::FinishedSave {
             self.cloud_sync.test_feedback = None;
+            // 所有保存入口（S3 / WebDAV / 密钥 / 配对）统一进入待选范围：查询真实容量/预计上传。
+            let selection = self.cloud_sync.sync_scope;
+            self.cloud_sync_request_capacity(selection, cx);
         }
         if self.window_controls.cloud_sync_ui.devices_open()
             && self.cloud_sync.pairing_code.is_some()
@@ -728,13 +751,6 @@ impl AppView {
         let next_paused = !self.cloud_sync.paused;
         let sync_videos = self.cloud_sync.sync_videos;
         self.cloud_sync_set_options(enabled, next_paused, sync_videos, cx);
-    }
-
-    pub(super) fn cloud_sync_toggle_videos(&mut self, cx: &mut Context<Self>) {
-        let enabled = self.cloud_sync.enabled;
-        let paused = self.cloud_sync.paused;
-        let next = !self.cloud_sync.sync_videos;
-        self.cloud_sync_set_options(enabled, paused, next, cx);
     }
 
     pub(super) fn cloud_sync_view_conflict(&mut self, cx: &mut Context<Self>) {

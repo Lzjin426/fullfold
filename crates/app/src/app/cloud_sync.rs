@@ -1,9 +1,6 @@
 //! 云同步界面接线（M3a）：任务派发、消息应用、定时/防抖/前台触发与代次隔离。
-//!
-#![allow(dead_code)] // 派发/读取入口供 M3b 设置页与 M3c 冲突/历史 UI 消费。
-//!
-//! 这里不画任何设置页或阅读器 UI（M3b/M3c 消费 `cloud_sync` 状态与下列方法）；
-//! 正常同步静默进行，不弹窗；所有联网都在 `bg` 云同步线程。
+#![allow(dead_code)]
+//! 不画任何设置页/阅读器 UI；所有联网都在 `bg` 云同步线程。
 
 use crate::bg::cloud_sync_msgs::{CloudSyncJob, CloudSyncMsg};
 use crate::state::cloud_sync::{
@@ -413,6 +410,9 @@ impl AppView {
 
     fn cloud_sync_dispatch_sync(&mut self, cx: &mut Context<Self>, manual: bool) -> bool {
         let now = cloud_now_ms();
+        if !self.cloud_sync.scope_started() {
+            return false;
+        }
         let Some(target) = self.cloud_sync_target() else {
             return false;
         };
@@ -549,6 +549,11 @@ impl AppView {
                     }
                 }
                 self.cloud_sync_reschedule_timer(cx);
+            }
+            CloudSyncMsg::CloudSyncCapacity { library_gen, result } => {
+                if self.cloud_sync.apply_capacity(library_gen, result) {
+                    cx.notify();
+                }
             }
             CloudSyncMsg::CloudSyncTestResult {
                 library_gen,

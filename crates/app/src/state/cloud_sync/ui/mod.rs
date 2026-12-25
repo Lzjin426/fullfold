@@ -6,10 +6,14 @@
 
 mod deploy;
 mod form;
+mod scope;
+mod scope_run;
 mod state;
 
 pub use deploy::*;
 pub use form::*;
+pub use scope::*;
+pub use scope_run::*;
 pub use state::*;
 
 /// 地址格式提示（与原型逐字一致）。
@@ -74,13 +78,18 @@ pub enum CloudSyncScene {
     DevicesPairing,
     /// 运行态（当前存储 / 我的图库 / 记录）。
     Running,
+    /// 首次连接（或更换存储）保存后：先选同步范围再传。
+    ScopeChoose,
+    /// 稍后设置：保留连接与勾选，重启不自动传。
+    ScopeDeferred,
 }
 
 impl CloudSyncScene {
     /// 页头标题（与原型逐字一致）。
     pub fn page_title(self) -> &'static str {
         match self {
-            Self::Start | Self::Running | Self::DevicesPairing => "云同步",
+            Self::Start | Self::Running | Self::DevicesPairing | Self::ScopeDeferred => "云同步",
+            Self::ScopeChoose => "选择同步范围",
             Self::S3Form => "连接 S3 存储",
             Self::WebDavForm => "连接 WebDAV",
             Self::DeployWizard => "部署到自己的 Cloudflare",

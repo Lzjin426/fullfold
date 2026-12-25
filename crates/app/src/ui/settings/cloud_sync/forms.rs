@@ -229,6 +229,9 @@ impl AppView {
     }
 
     /// 一键部署向导（scene DeployWizard）。
+    ///
+    /// 操作组（返回 + 开始/继续部署）紧邻令牌输入框下方 8px 并靠右；错误在其下置换行，
+    /// 均排在帮助与进度之前；不展示「已用 N 秒」，保留进度条与当前步骤。
     pub(super) fn render_cloud_deploy_wizard(
         &mut self,
         window: &mut Window,
@@ -251,9 +254,55 @@ impl AppView {
             .cloud_field_input_row(s, scene, 0, &inputs, secret_visible, cx)
             .into_iter()
             .collect::<Vec<_>>();
+        let auth_section = section("授权 Cloudflare", s, token_row);
+
+        let back_key = "set:cloud:deploy:back";
+        let back = cloud_button(
+            s,
+            back_key,
+            "返回",
+            SettingsButtonKind::Secondary,
+            true,
+            self.hover_value(back_key),
+            |this, _, _, cx| this.cloud_sync_go_back(cx),
+            cx,
+        );
+        let start_key = "set:cloud:deploy:start";
+        let start_enabled = deploy.can_start(complete) && !deploy.is_running();
+        let start = cloud_button(
+            s,
+            start_key,
+            deploy.primary_label(),
+            SettingsButtonKind::Primary,
+            start_enabled,
+            self.hover_value(start_key),
+            |this, _, _, cx| this.cloud_sync_deploy_start_or_resume(cx),
+            cx,
+        );
+        // 操作组：令牌行下 8px、靠右、主按钮在右；不放底部避免重复。
+        let action_row = h_flex()
+            .w_full()
+            .items_center()
+            .justify_end()
+            .gap(px(8.))
+            .mt(px(8.))
+            .child(back)
+            .child(start);
+
+        let feedback = deploy.failure().map(|message| FormFeedback {
+            text: message.to_string(),
+            kind: FormFeedbackKind::Fail,
+        });
+        let error_row = feedback.map(|feedback| {
+            div()
+                .w_full()
+                .min_w(px(0.))
+                .child(cloud_feedback_row(s, Some(feedback)))
+        });
+
         let help_key = "set:cloud:deploy:token-help";
         let help_hover = self.hover_value(help_key);
-        let token_help = cloud_help_row(
+        let help_row = cloud_help_row(
             s,
             Some(CLOUDFLARE_TOKEN_HINT),
             Some(
@@ -261,9 +310,7 @@ impl AppView {
                     .into_any_element(),
             ),
         );
-        let mut auth_rows = token_row;
-        auth_rows.push(token_help);
-        let auth_section = section("授权 Cloudflare", s, auth_rows);
+        let help_card = group_surface(s).child(help_row);
 
         let progress_header = h_flex()
             .w_full()
@@ -279,14 +326,14 @@ impl AppView {
                 div()
                     .text_size(px(12.))
                     .text_color(s.text2)
-                    .child(deploy.progress_label()),
+                    .child(format!("步骤 {}/3", deploy.stage() + 1)),
             );
 
         let bar = h_flex()
             .w_full()
             .h(px(6.))
-            .mt(px(12.))
-            .mb(px(17.))
+            .mt(px(10.))
+            .mb(px(14.))
             .rounded(px(6.))
             .overflow_hidden()
             .bg(s.group_bg)
@@ -329,7 +376,7 @@ impl AppView {
                     .items_center()
                     .gap(px(13.))
                     .px(px(4.))
-                    .py(px(15.))
+                    .py(px(12.))
                     .child(num)
                     .child(
                         div()
@@ -350,45 +397,20 @@ impl AppView {
         }
 
         let notes = crate::state::cloud_sync::form_notes(scene);
-        let feedback = deploy.failure().map(|message| FormFeedback {
-            text: message.to_string(),
-            kind: FormFeedbackKind::Fail,
-        });
         let running_note = deploy
             .is_running()
             .then(|| deploy.running_note().to_string());
-        let has_running_note = running_note.is_some();
-
-        let back_key = "set:cloud:deploy:back";
-        let back = cloud_button(
-            s,
-            back_key,
-            "返回",
-            SettingsButtonKind::Secondary,
-            true,
-            self.hover_value(back_key),
-            |this, _, _, cx| this.cloud_sync_go_back(cx),
-            cx,
-        );
-        let start_key = "set:cloud:deploy:start";
-        let start_enabled = deploy.can_start(complete) && !deploy.is_running();
-        let start = cloud_button(
-            s,
-            start_key,
-            deploy.primary_label(),
-            SettingsButtonKind::Primary,
-            start_enabled,
-            self.hover_value(start_key),
-            |this, _, _, cx| this.cloud_sync_deploy_start_or_resume(cx),
-            cx,
-        );
-
         v_flex()
             .child(cloud_intro(s, crate::state::cloud_sync::form_intro(scene)))
             .child(auth_section)
-            .child(div().mt(px(15.)).child(progress_header))
+            .child(action_row)
+            .when(error_row.is_some(), |d| {
+                d.child(error_row.unwrap_or_else(|| div()))
+            })
+            .child(div().mt(px(10.)).child(help_card))
+            .child(progress_header)
             .child(bar)
-            .when(has_running_note, |d| {
+            .when(running_note.is_some(), |d| {
                 d.child(
                     div()
                         .mb(px(10.))
@@ -400,10 +422,5 @@ impl AppView {
             })
             .child(steps)
             .child(div().mt(px(13.)).mx(px(3.)).child(cloud_note_lines(s, notes)))
-            .child(cloud_feedback_row(s, feedback))
-            .child(cloud_actionbar(
-                s,
-                vec![back.into_any_element(), start.into_any_element()],
-            ))
     }
 }

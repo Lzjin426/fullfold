@@ -12,16 +12,17 @@ use serde_json::Value;
 use fullfold_core::sync::merge::word_diff;
 use fullfold_core::sync::{
     BlockConflict, ConflictChoice, ConflictDetail, ConflictRecordDraft, ConflictResolution,
-    SyncLogEntry, VersionEntry, VersionPreview,
+    SyncLogEntry, SyncPhase, SyncProgress, VersionEntry, VersionPreview,
 };
 
+use super::cloud_scene_scope::{backend_config, form_samples};
 use super::{truthy, value};
 use crate::state::cloud_sync::*;
 use crate::ui::settings_modal::SettingsTab;
 use crate::AppView;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SceneKind {
+pub(super) enum SceneKind {
     Start,
     S3Form,
     WebDavForm,
@@ -36,6 +37,13 @@ enum SceneKind {
     Conflict,
     Receipt,
     History,
+    ScopeChoose,
+    ScopeWarn,
+    ScopeUnknown,
+    ScopeDeferred,
+    FirstSync,
+    FirstSyncPaused,
+    FirstSyncBlocked,
 }
 
 fn parse_scene(raw: &str) -> Option<SceneKind> {
@@ -54,51 +62,15 @@ fn parse_scene(raw: &str) -> Option<SceneKind> {
         "conflict" => SceneKind::Conflict,
         "receipt" => SceneKind::Receipt,
         "history" => SceneKind::History,
+        "scope_choose" | "scope" | "first_choose" => SceneKind::ScopeChoose,
+        "scope_warn" | "scope_over" | "first_warn" => SceneKind::ScopeWarn,
+        "scope_unknown" | "first_unknown" => SceneKind::ScopeUnknown,
+        "scope_deferred" | "deferred" => SceneKind::ScopeDeferred,
+        "first_sync" | "scope_running" | "scope_progress" => SceneKind::FirstSync,
+        "first_sync_paused" | "scope_paused" => SceneKind::FirstSyncPaused,
+        "first_sync_blocked" | "scope_blocked" => SceneKind::FirstSyncBlocked,
         _ => return None,
     })
-}
-
-fn form_samples(scene: CloudSyncScene) -> &'static [&'static str] {
-    match scene {
-        CloudSyncScene::S3Form => &[
-            "https://s3.example.com",
-            "alice-clips",
-            "auto",
-            "fullfold",
-            "alice-access-id",
-            "example-secret",
-        ],
-        CloudSyncScene::WebDavForm => &[
-            "https://dav.example.com/dav",
-            "/Fullfold",
-            "alice@example.com",
-            "example-secret",
-        ],
-        CloudSyncScene::DeployWizard => &["example-secret"],
-        CloudSyncScene::SelfHostedKeyForm => &["https://sync.example.com", "example-secret"],
-        CloudSyncScene::SelfHostedPairForm => &["https://sync.example.com", "qp_example"],
-        _ => &[],
-    }
-}
-
-fn backend_config(raw: &str) -> CloudConnectionConfig {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "webdav" | "web_dav" | "dav" => CloudConnectionConfig::new_webdav(
-            "WebDAV",
-            "https://dav.example.com/dav",
-            "/Fullfold",
-        ),
-        "selfhost" | "self_hosted" | "self-hosted" => {
-            CloudConnectionConfig::new_self_hosted("自部署", "https://sync.example.com")
-        }
-        _ => CloudConnectionConfig::new_s3(
-            "S3",
-            "https://s3.example.com",
-            "alice-clips",
-            "auto",
-            "fullfold",
-        ),
-    }
 }
 
 struct StatusSeed {
@@ -235,7 +207,12 @@ fn apply_running(app: &mut AppView, spec: &str) {
     cs.paused = seed.paused;
     cs.syncing = seed.syncing;
     cs.testing = false;
-    cs.sync_videos = videos;
+    let (scope, start, quota) = super::cloud_scene_scope::running_scope_seed(videos);
+    cs.sync_videos = scope.videos;
+    cs.sync_scope = scope;
+    cs.sync_start = start;
+    cs.capacity = Some(super::cloud_scene_scope::sample_capacity(scope, quota));
+    cs.capacity_loading = false;
     cs.last_failure = seed.failure;
     cs.backoff_until = seed.backoff_until;
     cs.backoff_attempts = seed.attempts;
@@ -623,11 +600,19 @@ pub(super) fn apply(
         SceneKind::Conflict => apply_conflict(app, spec),
         SceneKind::Receipt => apply_receipt(app, cx),
         SceneKind::History => apply_history(app, cx),
+        SceneKind::ScopeChoose
+        | SceneKind::ScopeWarn
+        | SceneKind::ScopeUnknown
+        | SceneKind::ScopeDeferred
+        | SceneKind::FirstSync
+        | SceneKind::FirstSyncPaused
+        | SceneKind::FirstSyncBlocked => super::cloud_scene_scope::apply_scope(app, spec, kind),
     }
     // 隔离打开设置时已派发的旧代次刷新/检查点回包，避免迟到覆盖本次验收状态。
     app.cloud_sync.library_gen = app.cloud_sync.library_gen.wrapping_add(1).max(1);
     cx.notify();
 }
+
 
 fn status_name(status: &CloudSyncStatus) -> &'static str {
     match status {
@@ -700,6 +685,8 @@ fn scene_name(
             CloudSyncScene::SelfHostedPairForm => "selfhost_pair_form",
             CloudSyncScene::DevicesPairing => "devices",
             CloudSyncScene::Running => "running",
+            CloudSyncScene::ScopeChoose => "scope_choose",
+            CloudSyncScene::ScopeDeferred => "scope_deferred",
         };
     }
     if ui.scene == CloudSyncScene::DevicesPairing {
@@ -762,6 +749,27 @@ pub(super) fn cloud_state_json(
         "pairing_code_present": cs.pairing_code.is_some(),
         "key_hint": cs.key_hint.clone(),
         "confirm_disconnect": ui.confirm_disconnect,
+        "scope_phase": match cs.scope_view().phase {
+            ScopeFlowPhase::Started => "started",
+            ScopeFlowPhase::Choosing => "choosing",
+            ScopeFlowPhase::Deferred => "deferred",
+        },
+        "scope_selection": {
+            "images": cs.sync_scope.images,
+            "clips": cs.sync_scope.clips,
+            "videos": cs.sync_scope.videos,
+        },
+        "scope_quota_known": cs.scope_view().quota.is_known(),
+        "scope_over": cs.scope_view().evaluation().warn,
+        "scope_can_start": cs.scope_view().evaluation().can_start,
+        "scope_hint": cs.scope_view().evaluation().hint,
+        "scope_expected": cs.scope_view().evaluation().expected_label,
+        "scope_first_completed": cs.scope_view().first_sync_completed,
+        "progress_percent": cs.progress.as_ref().and_then(|progress| {
+            progress.bytes_upload_total.filter(|total| *total > 0).map(|total| {
+                ((progress.bytes_uploaded.min(total) as f64 / total as f64) * 100.0).floor() as u32
+            })
+        }),
     })
 }
 

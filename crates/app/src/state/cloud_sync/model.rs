@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use fullfold_core::sync::{
-    ConflictDetail, ConflictRecordDraft, SkippedOversize, SyncLogEntry, SyncProgress,
-    VersionEntry, VersionPreview,
+    ConflictDetail, ConflictRecordDraft, SkippedOversize, SyncCapacity, SyncLogEntry,
+    SyncProgress, SyncScope, SyncStartState, VersionEntry, VersionPreview,
 };
 
 use super::config::{CloudBackendKind, CloudConnectionConfig};
@@ -40,9 +40,7 @@ pub struct CloudSyncState {
     pub library_gen: u64,
     /// 当前图库 ID。
     pub library_id: Option<String>,
-    /// 当前连接配置（未连接为空）。
     pub connection: Option<CloudConnectionConfig>,
-    /// 当前展示状态。
     pub status: CloudSyncStatus,
     /// 最近一次同步摘要。
     pub last_sync_summary: Option<String>,
@@ -52,8 +50,12 @@ pub struct CloudSyncState {
     pub recent_log: Vec<SyncLogEntry>,
     /// 待处理冲突草稿。
     pub open_conflicts: Vec<ConflictRecordDraft>,
-    /// 是否同步视频原文件。
     pub sync_videos: bool,
+    pub sync_scope: SyncScope,
+    pub sync_start: SyncStartState,
+    pub capacity: Option<SyncCapacity>,
+    /// 容量/预计上传查询是否在飞（仅界面展示，不落盘）。
+    pub capacity_loading: bool,
     /// 自动同步开关。
     pub enabled: bool,
     /// 用户暂停开关。
@@ -219,6 +221,10 @@ impl CloudSyncState {
             recent_log: Vec::new(),
             open_conflicts: Vec::new(),
             sync_videos: false,
+            sync_scope: SyncScope::default(),
+            sync_start: SyncStartState::NotStarted,
+            capacity: None,
+            capacity_loading: false,
             enabled: true,
             paused: false,
             busy: false,
@@ -319,10 +325,13 @@ impl CloudSyncState {
         self.backoff_until.is_some_and(|until| now_ms < until)
     }
 
-    /// 是否允许自动发起网络同步（已连接、已启用、未暂停、非同步中、无阻塞失败、退避已过）。
+    pub fn scope_started(&self) -> bool { self.sync_start.is_started() && self.sync_scope.any_selected() }
+
+    /// 是否允许自动发起网络同步。
     pub fn can_auto_request(&self, now_ms: i64) -> bool {
         self.connected()
             && self.enabled
+            && self.scope_started()
             && !self.paused
             && !self.syncing
             && self.last_failure.as_ref().is_none_or(|failure| {
@@ -336,13 +345,18 @@ impl CloudSyncState {
 
     /// 是否允许手动立即同步（连接、启用、未暂停、未在同步；手动忽略退避）。
     pub fn can_manual_sync(&self) -> bool {
-        self.connected() && self.enabled && !self.paused && !self.syncing
+        self.connected()
+            && self.enabled
+            && self.scope_started()
+            && !self.paused
+            && !self.syncing
     }
 
-    /// 定时检查是否应继续运行（已连接、启用、未暂停、无阻塞/配置类失败）。
+    /// 定时检查是否应继续运行。
     pub fn timer_eligible(&self) -> bool {
         self.connected()
             && self.enabled
+            && self.scope_started()
             && !self.paused
             && self.last_failure.as_ref().is_none_or(|failure| {
                 matches!(
@@ -357,7 +371,7 @@ impl CloudSyncState {
         self.busy = self.syncing || self.testing || self.history_loading;
         self.status = derive_status(&CloudStatusInput {
             connected: self.connected(),
-            enabled: self.enabled,
+            enabled: self.enabled && (self.scope_started() || self.last_failure.is_some()),
             paused: self.paused,
             syncing: self.syncing,
             open_conflicts: self.open_conflicts.len(),
@@ -394,7 +408,17 @@ impl CloudSyncState {
         }
         self.enabled = snapshot.enabled;
         self.paused = snapshot.paused;
-        self.sync_videos = snapshot.sync_videos;
+        // 选择页未开始阶段的乐观勾选不被入口 Refresh/自动轻量快照的旧勾选覆盖；
+        // 保存/稍后/开始/断开等显式快照仍以底层为准。
+        let preserve_local_scope = !connection_changed
+            && !self.sync_start.is_started()
+            && !snapshot.sync_start.is_started()
+            && matches!(update.trigger, CloudSyncTrigger::Refresh | CloudSyncTrigger::AutoSync);
+        if !preserve_local_scope {
+            self.sync_scope = snapshot.sync_scope;
+        }
+        self.sync_start = snapshot.sync_start;
+        self.sync_videos = self.sync_scope.videos;
         self.last_sync_ms = snapshot.last_sync_ms;
         self.last_sync_summary = snapshot.last_sync_summary;
         self.recent_log = snapshot.recent_log;
@@ -457,18 +481,6 @@ impl CloudSyncState {
         true
     }
 
-    /// 应用后台节流回传的真实同步进度；代次不匹配返回 `false`。
-    pub fn apply_progress(&mut self, library_gen: u64, progress: SyncProgress) -> bool {
-        if !self.is_current_library(library_gen) {
-            return false;
-        }
-        if self.paused || !self.connected() {
-            return false;
-        }
-        self.progress = Some(progress);
-        true
-    }
-
     /// 标记一次同步请求已派发（进入 Syncing；手动重置退避）。
     pub fn mark_sync_started(&mut self, library_gen: u64, manual: bool) -> bool {
         if !self.is_current_library(library_gen) {
@@ -512,7 +524,7 @@ impl CloudSyncState {
         if !self.is_current_library(library_gen) || !self.deployment_sync_pending {
             return false;
         }
-        if !self.connected() {
+        if !self.connected() || !self.scope_started() {
             return false;
         }
         self.deployment_sync_pending = false;
@@ -617,7 +629,7 @@ impl CloudSyncState {
 
     /// 记录一次本地数据变更：更新待同步标记；返回是否应立即安排防抖同步。
     pub fn note_local_change(&mut self) -> bool {
-        if !self.connected() || !self.enabled {
+        if !self.connected() || !self.enabled || !self.scope_started() {
             return false;
         }
         self.pending_local_change = true;
@@ -652,6 +664,7 @@ impl CloudSyncState {
     pub fn followup_delay_ms(&self, now_ms: i64) -> Option<u64> {
         if !self.connected()
             || !self.enabled
+            || !self.scope_started()
             || self.paused
             || self.syncing
             || !self.pending_local_change
@@ -688,7 +701,12 @@ impl CloudSyncState {
     /// 回前台/应用激活：返回应立即执行的动作；网络类失败会清退避并立即补同步。
     pub fn take_foreground_action(&mut self, now_ms: i64) -> Option<CloudForegroundAction> {
         self.set_foreground(true);
-        if !self.connected() || !self.enabled || self.paused || self.syncing {
+        if !self.connected()
+            || !self.enabled
+            || !self.scope_started()
+            || self.paused
+            || self.syncing
+        {
             return None;
         }
         if self

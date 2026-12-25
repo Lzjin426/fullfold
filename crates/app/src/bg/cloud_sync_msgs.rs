@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use fullfold_core::sync::{
     ConflictChoice, ConflictDetail, ConflictResolution, DeployCheckpoint, HealthInfo, PairingCode,
-    SyncProgress, VersionEntry, VersionPreview,
+    SyncCapacity, SyncProgress, SyncScope, VersionEntry, VersionPreview,
 };
 
 use crate::state::cloud_sync::{
@@ -67,6 +67,27 @@ pub enum CloudSyncJob {
     CloudSyncStop {
         /// 图库目标。
         target: CloudLibraryTarget,
+    },
+    /// 明确开始同步（按所选范围上传；唯一放行门）。
+    CloudSyncStartScope {
+        /// 图库目标。
+        target: CloudLibraryTarget,
+        /// 用户确认的范围选择。
+        scope: SyncScope,
+    },
+    /// 「稍后设置」：记住勾选但不开始（零上传）。
+    CloudSyncDeferScope {
+        /// 图库目标。
+        target: CloudLibraryTarget,
+        /// 用户当前勾选。
+        scope: SyncScope,
+    },
+    /// 查询容量统计与预计上传（只读；云端未知为 None）。
+    CloudSyncCapacity {
+        /// 图库目标。
+        target: CloudLibraryTarget,
+        /// 当前勾选范围。
+        scope: SyncScope,
     },
     /// 修改同步开关 / 暂停 / 视频开关。
     CloudSyncSetOptions {
@@ -230,6 +251,9 @@ impl CloudSyncJob {
             | Self::CloudSyncTick { target, .. }
             | Self::CloudSyncAutoTick { target, .. }
             | Self::CloudSyncStop { target }
+            | Self::CloudSyncStartScope { target, .. }
+            | Self::CloudSyncDeferScope { target, .. }
+            | Self::CloudSyncCapacity { target, .. }
             | Self::CloudSyncSetOptions { target, .. }
             | Self::CloudSyncDisconnect { target }
             | Self::CloudSyncConflicts { target }
@@ -291,6 +315,13 @@ pub enum CloudSyncMsg {
         library_gen: u64,
         /// 当前进度快照。
         progress: SyncProgress,
+    },
+    /// 容量统计与预计上传结果（本地统计 + 云端已用，未知为 None）。
+    CloudSyncCapacity {
+        /// 库代次。
+        library_gen: u64,
+        /// 结果。
+        result: Result<SyncCapacity, String>,
     },
     /// 连接测试结果（人话成功/失败）。
     CloudSyncTestResult {

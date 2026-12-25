@@ -33,6 +33,7 @@ fn capture_article(backend: &Fullfold, title: &str, markdown: &str) -> String {
             text: String::new(),
             reading_min: 0,
             template: None,
+            chat: None,
         }),
         ..Default::default()
     };
@@ -136,7 +137,11 @@ impl Fixture {
     }
 
     fn engine(&self) -> SyncEngine {
-        SyncEngine::open(&self.root, &self.config, "测试设备").unwrap()
+        let engine = SyncEngine::open(&self.root, &self.config, "测试设备").unwrap();
+        if !engine.paths().state_path().is_file() {
+            engine.start_sync_scope(SyncScope::default()).unwrap();
+        }
+        engine
     }
 
     fn paths(&self) -> SyncPaths {

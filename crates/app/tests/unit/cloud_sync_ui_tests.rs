@@ -509,6 +509,10 @@ fn deploy_finish_dispatches_initial_full_sync_once_and_respects_pause() {
     state.note_deploy_started();
     state.note_deploy_finished();
     assert!(state.has_pending_deploy_sync());
+    // 部署完成仅保存连接（待选范围）：未明确开始前不得认领全量追传。
+    assert!(!state.try_claim_deploy_full_sync(generation));
+    assert!(state.has_pending_deploy_sync());
+    state.sync_start = fullfold_core::sync::SyncStartState::Started;
     assert!(state.try_claim_deploy_full_sync(generation));
     assert!(state.syncing, "认领后应进入 syncing 防并发");
     assert!(state.initial_full_sync_pending);
@@ -530,6 +534,7 @@ fn deploy_finish_dispatches_initial_full_sync_once_and_respects_pause() {
     state.reset_for_library(Some("lib-example".to_string()));
     let generation = state.library_gen;
     state.connection = Some(self_hosted());
+    state.sync_start = fullfold_core::sync::SyncStartState::Started;
     state.paused = true;
     state.note_deploy_finished();
     assert!(!state.try_claim_deploy_full_sync(generation));
@@ -541,6 +546,7 @@ fn deploy_finish_dispatches_initial_full_sync_once_and_respects_pause() {
     state.reset_for_library(Some("lib-example".to_string()));
     let generation = state.library_gen;
     state.connection = Some(self_hosted());
+    state.sync_start = fullfold_core::sync::SyncStartState::Started;
     state.enabled = false;
     state.note_deploy_finished();
     assert!(!state.try_claim_deploy_full_sync(generation));
@@ -555,6 +561,7 @@ fn deploy_finish_dispatches_initial_full_sync_once_and_respects_pause() {
     assert!(!state.try_claim_deploy_full_sync(generation));
     assert!(state.has_pending_deploy_sync(), "连接未落地时保留待派发");
     state.connection = Some(self_hosted());
+    state.sync_start = fullfold_core::sync::SyncStartState::Started;
     assert!(state.try_claim_deploy_full_sync(generation));
     assert!(state.syncing);
     assert!(!state.try_claim_deploy_full_sync(generation), "只能派发一次");
@@ -563,7 +570,7 @@ fn deploy_finish_dispatches_initial_full_sync_once_and_respects_pause() {
 #[test]
 fn deploy_progress_state_machine_and_pause_resume() {
     let mut deploy = DeployProgress::default();
-    assert_eq!(deploy.progress_label(), "已用 0 秒");
+    assert_eq!(deploy.elapsed_secs, 0.0);
     assert_eq!(deploy.fraction(), 0.0);
     assert_eq!(deploy.stage(), 0);
     assert_eq!(
@@ -583,7 +590,7 @@ fn deploy_progress_state_machine_and_pause_resume() {
     );
     assert_eq!(deploy.step_label(0), "进行中");
     deploy.tick(2.9);
-    assert_eq!(deploy.progress_label(), "已用 2 秒");
+    assert_eq!(deploy.elapsed_secs, 2.9);
     assert_eq!(deploy.stage(), 0);
     deploy.tick(0.2);
     assert_eq!(deploy.stage(), 1);
@@ -610,11 +617,10 @@ fn deploy_progress_state_machine_and_pause_resume() {
     // 长时间运行继续增长，不封顶、不归零。
     deploy.tick(10.0);
     assert_eq!(deploy.elapsed_secs, 26.0);
-    assert_eq!(deploy.progress_label(), "已用 26 秒");
     let at_26 = deploy.fraction();
     assert!(at_26 >= at_16 && at_26 < 1.0 && at_26 > 0.0);
     deploy.tick(3600.0);
-    assert_eq!(deploy.progress_label(), "已用 3626 秒");
+    assert_eq!(deploy.elapsed_secs, 3626.0);
     let long = deploy.fraction();
     assert!(long < 1.0 && long >= at_26 && long > 0.0, "长耗时仍在 Running 时比例 <1 且不回退");
 
@@ -658,7 +664,7 @@ fn cloud_sync_deploy_real_progress_checkpoint_and_resume_state() {
     assert_eq!(deploy.running_note(), "准备资源");
     deploy.tick(30.0);
     assert_eq!(deploy.elapsed_secs, 30.4);
-    assert_eq!(deploy.progress_label(), "已用 30 秒");
+    assert_eq!(deploy.stage(), 1);
     assert_eq!(deploy.stage(), 1, "真实 step 不被视觉 elapsed 覆盖");
     assert!(deploy.fraction() > 0.0 && deploy.fraction() < 1.0);
     deploy.apply_progress(2, 25.0, "连接服务".to_string());
@@ -878,7 +884,7 @@ fn snapshot_transitions_finish_saves_and_reset_disconnect() {
         ui.on_snapshot_connection(Some("conn_b"), false, false),
         SnapshotUiAction::FinishedSave
     );
-    assert_eq!(ui.scene, CloudSyncScene::Running);
+    assert_eq!(ui.scene, CloudSyncScene::ScopeChoose, "新连接保存后先选范围");
     assert!(ui.pending_save.is_none());
     assert!(ui.current_draft().is_none());
     assert!(ui.stack().is_empty());
@@ -894,7 +900,7 @@ fn snapshot_transitions_finish_saves_and_reset_disconnect() {
         ui.on_snapshot_connection(Some("conn_x"), false, false),
         SnapshotUiAction::FinishedSave
     );
-    assert_eq!(ui.scene, CloudSyncScene::Running);
+    assert_eq!(ui.scene, CloudSyncScene::ScopeChoose, "首次连接保存后先选范围");
 
     // 断开：运行态回初始接入；更新凭据表单也回初始接入。
     assert_eq!(
@@ -1197,6 +1203,8 @@ fn progress_lines_cover_scanning_uploading_and_clear_on_finish() {
         enabled: true,
         paused: false,
         sync_videos: false,
+        sync_scope: fullfold_core::sync::SyncScope::default(),
+        sync_start: fullfold_core::sync::SyncStartState::Started,
         last_sync_ms: None,
         last_sync_summary: None,
         last_error: None,

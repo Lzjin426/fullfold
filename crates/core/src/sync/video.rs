@@ -76,24 +76,6 @@ pub(crate) fn collect_video_paths(snapshot: &Snapshot, root: Option<&Path>) -> B
     out
 }
 
-pub(crate) fn strip_video_assets(
-    snapshot: &Snapshot,
-    video_paths: &BTreeSet<String>,
-) -> Result<Snapshot, SyncError> {
-    let mut out = snapshot.clone();
-    let mut changed = false;
-    for path in video_paths {
-        if out.assets.remove(path).is_some() {
-            out.content_files.remove(path);
-            changed = true;
-        }
-    }
-    if changed {
-        out.rebuild_tree()?;
-    }
-    Ok(out)
-}
-
 pub(crate) fn build_apply_target(
     merged: &Snapshot,
     local: &Snapshot,

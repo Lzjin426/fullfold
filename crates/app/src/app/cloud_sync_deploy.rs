@@ -178,7 +178,7 @@ impl AppView {
                 }
                 match result {
                     Ok(_info) => {
-                        // 快照已先一步落地；清空表单/部署态并切到运行态。
+                        // 快照已先一步落地；清空表单/部署态并进入首次选择页。
                         self.window_controls.cloud_sync_ui.finish_save();
                         self.window_controls.cloud_sync_inputs = None;
                         self.cloud_sync.test_feedback = None;
@@ -186,7 +186,11 @@ impl AppView {
                         if self.cloud_sync.connection.is_none() {
                             self.cloud_sync_refresh(cx);
                         }
-                        // 连接已落盘：立即在后台串行队列派发首次全量同步，不阻塞运行态。
+                        // 部署完成保存连接后进入待选范围：立即查询真实容量/预计上传，
+                        // 否则选择页/运行态容量永久停在「正在统计…」。
+                        let selection = self.cloud_sync.sync_scope;
+                        self.cloud_sync_request_capacity(selection, cx);
+                        // 连接已落盘：留在待选门内（未明确开始前底层零上传）。
                         self.cloud_sync_dispatch_after_deploy(cx);
                     }
                     Err(message) => {

@@ -1492,7 +1492,7 @@ pub fn merge_snapshots(
     let mut delete_vs_modify: Vec<String> = Vec::new();
     let mut body_bytes: BTreeMap<String, Vec<u8>> = BTreeMap::new();
 
-    // 排除视频路径取并集：遵循本机 sync_videos=false 的口径。
+    // 排除视频路径取并集：遵循本机 sync_scope.videos=false 的口径。
     let mut excluded_video_paths: BTreeSet<String> = ours.excluded_video_paths.clone();
     excluded_video_paths.extend(theirs.excluded_video_paths.iter().cloned());
 
@@ -1802,6 +1802,7 @@ pub fn merge_snapshots(
                     purged_at_ms: ctx.now_ms,
                     device: ctx.ours_device.clone(),
                     seen_by: Vec::new(),
+                    kind: Some(crate::sync::scope::item_category_from_json(&base_item.json)),
                 });
             if entry.device.trim().is_empty() {
                 entry.device = ctx.ours_device.clone();
@@ -1882,6 +1883,9 @@ pub fn merge_snapshots(
         tree: crate::sync::protocol::Tree::new(Vec::new())?,
         tree_sha: String::new(),
         excluded_video_paths,
+        excluded_item_ids: BTreeSet::new(),
+        excluded_item_dirs: BTreeSet::new(),
+        excluded_scope_paths: ours.excluded_scope_paths.clone(),
         content_files,
         skipped_oversize: ours.skipped_oversize.clone(),
     };

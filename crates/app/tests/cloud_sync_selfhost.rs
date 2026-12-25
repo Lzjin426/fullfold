@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use fullfold_app::bg::cloud_sync::{
     build_remote, classify_remote_error, connection_path, default_remote_factory, derive_status,
     disconnect, load_connection, save_connection_and_sync, secret_account_for, secret_key_hint,
-    selfhost_health, selfhost_pair, selfhost_setup, selfhost_unavailable_msg, sync_now,
+    selfhost_health, selfhost_pair, selfhost_setup, selfhost_unavailable_msg, start_sync, sync_now,
     test_connection, CloudBackendKind, CloudConnectionConfig, CloudContextFactory,
     CloudFailureKind, CloudLibraryTarget, CloudMsgSink, CloudScheduler, CloudSecret,
     CloudStatusInput, CloudSyncContext, CloudSyncOutcomeKind, CloudSyncState, CloudSyncStatus,
@@ -232,6 +232,7 @@ fn capture_article(backend: &Fullfold, title: &str, markdown: &str) -> String {
             text: String::new(),
             reading_min: 0,
             template: None,
+            chat: None,
         }),
         ..Default::default()
     };
@@ -561,7 +562,8 @@ fn cloud_sync_selfhost_setup_pair_and_messages() {
     // 保存 SelfHosted 连接后生成配对码：仅内存返回，不落盘。
     let config = CloudConnectionConfig::new_self_hosted("自部署", format!("{base}/"));
     let secret = CloudSecret::self_hosted(key.clone());
-    let saved = save_connection_and_sync(&ctx, &config, &secret, false, NOW).unwrap();
+    let _saved = save_connection_and_sync(&ctx, &config, &secret, false, NOW).unwrap();
+    let saved = start_sync(&ctx, fullfold_core::sync::SyncScope::default(), NOW);
     assert!(saved.outcome.is_some());
     assert_eq!(
         saved.snapshot.key_hint.as_deref(),
@@ -740,8 +742,9 @@ fn cloud_sync_selfhost_save_sync_two_devices_and_disconnect() {
     );
 
     // A 保存连接（地址去尾 `/` 归一化）并完成首次推送。
-    let update_a = save_connection_and_sync(&ctx_a, &config, &secret, false, NOW).unwrap();
-    let outcome_a = update_a.outcome.as_ref().expect("首次保存应触发同步");
+    let _saved = save_connection_and_sync(&ctx_a, &config, &secret, false, NOW).unwrap();
+    let update_a = start_sync(&ctx_a, fullfold_core::sync::SyncScope::default(), NOW);
+    let outcome_a = update_a.outcome.as_ref().expect("明确开始后应触发同步");
     assert_eq!(outcome_a.kind, CloudSyncOutcomeKind::Uploaded);
     assert_eq!(stub.head().expect("远端应有首次头部").seq, 1);
     let saved_connection = update_a.snapshot.connection.clone().expect("应保存连接");
@@ -782,9 +785,10 @@ fn cloud_sync_selfhost_save_sync_two_devices_and_disconnect() {
         store_b.clone(),
         default_remote_factory(),
     );
-    let update_b =
+    let _saved_b =
         save_connection_and_sync(&ctx_b, &config, &secret, false, NOW + 100).unwrap();
-    let outcome_b = update_b.outcome.as_ref().expect("设备 B 应触发同步");
+    let update_b = start_sync(&ctx_b, fullfold_core::sync::SyncScope::default(), NOW + 100);
+    let outcome_b = update_b.outcome.as_ref().expect("设备 B 明确开始后应同步");
     assert!(
         matches!(
             outcome_b.kind,
@@ -1017,12 +1021,18 @@ fn cloud_sync_library_extra_field_merge_converges_up_to_date() {
 
     let remote = MemoryRemote::new();
     let engine_a = SyncEngine::open(&root_a, &config_a, "设备A").unwrap();
+    engine_a
+        .start_sync_scope(fullfold_core::sync::SyncScope::default())
+        .unwrap();
     let out_a = engine_a.sync_once(&remote, NOW).unwrap();
     assert_eq!(out_a.status, SyncOutcomeStatus::Uploaded { seq: 1 });
 
     // 第二台设备本地无条目，首次同步应直接复用远端树（不得因库元数据键序生成多余提交）。
     clone_library_shell(&root_a, &root_b);
     let engine_b = SyncEngine::open(&root_b, &config_b, "设备B").unwrap();
+    engine_b
+        .start_sync_scope(fullfold_core::sync::SyncScope::default())
+        .unwrap();
     let out_b = engine_b.sync_once(&remote, NOW + 100).unwrap();
     assert_eq!(
         out_b.status,

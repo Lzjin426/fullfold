@@ -61,6 +61,7 @@ fn capture_article(backend: &Fullfold, title: &str, markdown: &str) -> String {
             text: String::new(),
             reading_min: 0,
             template: None,
+            chat: None,
         }),
         ..Default::default()
     };
@@ -135,7 +136,10 @@ fn snapshot(root: &Path, sync_videos: bool, tombstones: Vec<ItemTombstone>) -> S
     Snapshot::from_library(
         root,
         &SnapshotOptions {
-            sync_videos,
+            scope: fullfold_core::sync::SyncScope {
+                videos: sync_videos,
+                ..Default::default()
+            },
             tombstones,
         },
     )
@@ -450,18 +454,21 @@ fn sync_merge_assets_items_library_and_tombstones_three_way() {
             purged_at_ms: 1_000_000 - 31 * 86_400_000,
             device: "dev_ours".into(),
             seen_by: vec!["dev_theirs".into(), "dev_ours".into()],
+            kind: None,
         },
         ItemTombstone {
             id: "cap_old_missing".into(),
             purged_at_ms: 1_000_000 - 31 * 86_400_000,
             device: "dev_ours".into(),
             seen_by: vec!["dev_ours".into()],
+            kind: None,
         },
         ItemTombstone {
             id: "cap_fresh".into(),
             purged_at_ms: 1_000_000 - 86_400_000,
             device: "dev_theirs".into(),
             seen_by: vec!["dev_ours".into(), "dev_theirs".into()],
+            kind: None,
         },
     ];
     let base_snapshot = snapshot(&base_root, false, base_tombstones.clone());
@@ -1195,7 +1202,7 @@ fn sync_state_device_backup_live_outside_library_and_are_idempotent() {
     write_json(&paths.state_path(), &raw);
     let mut state = paths.load_state().unwrap();
     assert!(state.sync_enabled);
-    assert!(state.sync_videos);
+    assert!(state.sync_scope.videos);
     assert_eq!(state.extra["unknown_future"]["keep"], serde_json::json!(true));
     for _ in 0..60 {
         state.push_log(SyncLogEntry {

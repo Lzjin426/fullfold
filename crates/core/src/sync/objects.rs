@@ -441,6 +441,9 @@ pub(crate) fn build_remote_snapshot(
         tree: tree.clone(),
         tree_sha: tree_sha.clone(),
         excluded_video_paths: BTreeSet::new(),
+        excluded_item_ids: BTreeSet::new(),
+        excluded_item_dirs: BTreeSet::new(),
+        excluded_scope_paths: BTreeSet::new(),
         content_files,
         skipped_oversize: Vec::new(),
     };

@@ -175,7 +175,7 @@
 | 路径 | 用途 | 可删性 / 不可删边界 |
 |---|---|---|
 | `device.json` | 设备身份 `{v:1,id,name,created_ms}`；首次按 `fallback_name` 创建后幂等复用 | **不应手删**：删除后下次同步会生成新设备 ID，被其他设备视为新设备（影响墓碑 `seen_by`、活跃设备与历史设备归属） |
-| `libraries/<library_id>/state.json` | `LibrarySyncState`：`sync_enabled`（默认开）、`paused`、`sync_videos`（默认关）、`last_head`、`baseline_commit`/`baseline_tree`、`last_sync_ms`/`last_sync_summary`/`last_error`、`backup_done`、`log`（最多 50 条）、`history`（30 天内）、`tombstones`；未知字段原样保留 | **不应手删**：缺失会回退默认状态，丢失墓碑（可能导致已删条目复活）、历史索引与 `backup_done`，下次同步重建基线并重新执行首次备份检查（已有备份幂等复用） |
+| `libraries/<library_id>/state.json` | `LibrarySyncState`：`sync_enabled`（默认开）、`paused`、`sync_scope`（`{images,clips,videos}`，默认图像开/剪藏开/视频关）、`sync_start`（`not_started`/`deferred`/`started`，仅 `started` 允许上传）、`last_head`、`baseline_commit`/`baseline_tree`、`last_sync_ms`/`last_sync_summary`/`last_error`、`backup_done`、`log`（最多 50 条）、`history`（30 天内）、`tombstones`；未知字段原样保留 | **不应手删**：缺失会回退默认状态，丢失墓碑（可能导致已删条目复活）、历史索引与 `backup_done`，下次同步重建基线并重新执行首次备份检查（已有备份幂等复用） |
 | `libraries/<library_id>/conflicts/<id>.json` | 待处理冲突草稿（双方文本、词级差异来源、条目定位） | **不应手删**：属于未处理用户冲突证据；丢失后冲突不可再从本机恢复 |
 | `libraries/<library_id>/conflicts/resolved/<id>.json` | 已解决冲突全文 | 用户状态/审计记录，非缓存，不应手删 |
 | `libraries/<library_id>/conflicts/undo/<token>.json` | 10 秒撤销记录（含原 `item.json`、`content.md` 字节与 `KeepBoth` 副本路径） | 由解决/撤销流程管理；过期或已用由流程清理，不应手删 |
@@ -233,7 +233,8 @@
 - **三方合并与冲突草稿**：以「本机为 ours、远端为 theirs、上次基线为 base」自动合并资产、条目/字段、正文块、库元数据与墓碑；只有离线分叉超过 `CONFLICT_OFFLINE_GAP_MS`（5 分钟）且双方相对基线各改动至少 `CONFLICT_MIN_CHANGED_BLOCKS`（3 个正文块）才生成冲突草稿，其余走自动合并（单边改动取改方、删改相遇改方胜、双方同改按 `updated_at` 较新者胜，文件夹/标签按 `updated_at` 优先逐项合并、标签样式同时间墓碑优先）。
 - **冲突解决与 10 秒撤销**：冲突记录、已解决记录与撤销记录全部在库外 `conflicts/`。解决三选一：`KeepLocal`（保留本机正文，只推进时间戳与 `rev`）、`UseTheirs`（原子写回对端正文并更新 Markdown 主文件 `sha256`/`bytes`）、`KeepBoth`（本机留在 `content.md`，对端写入 `files/content (2).md` 等不覆盖副本）；解决只写本地与库外状态、不联网，下次同步自动推送收敛。撤销窗口 `UNDO_WINDOW_MS = 10_000`，成功撤销恢复原 `item.json`/`content.md`、删除 `KeepBoth` 副本并令冲突重新开放；过期、未知或已用令牌返回 `Ok(false)`，过期记录顺带清理。
 - **版本历史与恢复**：沿远端提交父链回溯（设扫描上限防环），返回近 `VERSION_HISTORY_RETENTION_DAYS = 30` 天内最多 200 条（当前头提交始终包含并标记），本地 `state.history` 也按 30 天裁剪；`version_article_preview` 只读不写盘、不改状态。恢复到旧版本会先校验提交/树对象，再以当前头为父经 CAS 写**新提交**并把目标树按同步规则落盘，旧提交与历史全部保留，不重写远端历史。
-- **同步视频开关**：`state.sync_videos` 默认关闭。关闭时本机视频原件（`video_file` / `videos[].file` 引用及 `files/videos/`、`files/original.<视频扩展名>`）不进入本机快照、不上传也不下载落盘，落盘阶段保护本机已有视频不被删除；封面、元数据、正文与实况伴生视频（`files/live.*`）仍同步。开启后视频原件随快照同步。恢复历史版本遵循同一规则。
+- **同步范围与显式开始门**：`state.sync_scope` 控制图像/剪藏/视频原文件；`state.sync_start` 非 `started` 时引擎/后台零上传（新连接保存后为 `not_started`，「稍后设置」为 `deferred` 且重启不自动传）。未选分类不进本地快照/上传树、不下载落盘，远端已有内容保留且不产生墓碑；旧 `state.sync_videos` 升级时迁移为 `sync_scope.videos` 并视为 `started`。容量经 `SyncEngine::capacity` 返回本地分类统计、预计上传与云端已用（未知为 `None`）。
+- **同步视频（`sync_scope.videos`）**：默认关闭。关闭时本机视频原件（`video_file` / `videos[].file` 引用及 `files/videos/`、`files/original.<视频扩展名>`）不进入本机快照、不上传也不下载落盘，落盘阶段保护本机已有视频不被删除；封面、元数据、正文与实况伴生视频（`files/live.*`）仍同步。开启后视频原件随快照同步。恢复历史版本遵循同一规则。
 - **删除墓碑**：条目永久删除登记 `ItemTombstone{id,purged_at_ms,device,seen_by[]}`，跨端合并取最大删除时间、合并去重 `seen_by`；仅当距删除时间满 `TOMBSTONE_RETENTION_DAYS = 30` 天且全部活跃设备（本机、当前头提交设备、历史索引设备、墓碑设备与 `seen_by`）都已见过时才清理；存活条目取消同名墓碑，对端修改过的条目胜出并撤销墓碑。
 - **基线缓存降级**：`cache/baseline.json` 缺失/损坏/不匹配时从远端基线提交重建；仅基线对象确实缺失或内容损坏才降级为无基线合并，瞬时远端或本地 IO 错误必须透传，避免把已删条目误判为首次合并而复活。
 - **本机状态脱敏与文案**：`SyncError`、`RemoteError`、`DeployError` 与各类 `Debug` 输出均不含密钥/令牌/认证头；面向用户文案按 S3、WebDAV、自部署后端分别映射（重试判定见 `docs/CORE-API.md`）。

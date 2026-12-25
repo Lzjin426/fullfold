@@ -13,9 +13,10 @@ use crate::sync::objects::{self, TransferStats};
 use crate::sync::protocol::{Commit, Head, ObjectKey, ProtocolError, Tree, is_valid_sha256_hex};
 use crate::sync::remote::{RemoteErrorKind, SyncRemote};
 use crate::sync::report::{count_item_diff, format_hhmm};
+use crate::sync::scope::strip_scope;
 use crate::sync::snapshot::{Snapshot, SnapshotOptions, apply_to_library};
 use crate::sync::state::{LibrarySyncState, SyncError, VERSION_HISTORY_RETENTION_DAYS};
-use crate::sync::video::{build_apply_target, collect_video_paths, strip_video_assets};
+use crate::sync::video::{build_apply_target, collect_video_paths};
 use crate::util::new_ulid;
 
 /// 版本历史最多返回条数。
@@ -232,6 +233,20 @@ impl SyncEngine {
         now_ms: i64,
         state: &mut LibrarySyncState,
     ) -> Result<SyncOutcome, SyncError> {
+        if !state.sync_started() || !state.sync_scope.any_selected() {
+            return Ok(SyncOutcome {
+                status: SyncOutcomeStatus::ScopeNotStarted,
+                head_commit: None,
+                seq: None,
+                uploaded_objects: 0,
+                downloaded_objects: 0,
+                uploaded_bytes: 0,
+                downloaded_bytes: 0,
+                report: None,
+                conflicts: Vec::new(),
+                summary: "尚未选择同步范围并开始同步，未上传任何内容。".to_string(),
+            });
+        }
         let target_commit = load_commit(remote, commit_sha)?;
         let target_tree_sha = target_commit.tree.clone();
         let target_tree = load_tree(remote, &target_tree_sha)?;
@@ -295,11 +310,12 @@ impl SyncEngine {
         let (new_commit, returned_head) =
             created.ok_or_else(|| SyncError::Conflict(CONFLICT_EXHAUSTED_MESSAGE.to_string()))?;
 
-        // 重建目标树快照并落盘（视频规则与 sync_once 一致：默认保护本机视频）。
+        // 重建目标树快照并只落盘所选范围（未选分类绝不下载/覆盖本地）。
+        let scope = state.sync_scope;
         let local = Snapshot::from_library(
             self.root(),
             &SnapshotOptions {
-                sync_videos: state.sync_videos,
+                scope,
                 tombstones: state.tombstones.clone(),
             },
         )?;
@@ -307,25 +323,25 @@ impl SyncEngine {
             objects::build_remote_snapshot(remote, &target_tree, &target_tree_sha, &mut stats)?;
         let mut video_paths = collect_video_paths(&local, Some(self.root()));
         video_paths.extend(collect_video_paths(&target, None));
-        let mut merged_snap = strip_video_assets(&target, &video_paths)?;
-        for path in &video_paths {
-            let chosen = if state.sync_videos {
-                local.assets.get(path)
-            } else {
-                None
+        let mut merged_snap = strip_scope(&target, &scope, &video_paths, false)?;
+        if scope.videos {
+            for path in &video_paths {
+                let chosen = local
+                    .assets
+                    .get(path)
+                    .or_else(|| target.assets.get(path))
+                    .or_else(|| local.assets.get(path));
+                if let Some(entry) = chosen {
+                    merged_snap.assets.insert(path.clone(), entry.clone());
+                }
             }
-            .or_else(|| target.assets.get(path))
-            .or_else(|| local.assets.get(path));
-            if let Some(entry) = chosen {
-                merged_snap.assets.insert(path.clone(), entry.clone());
-            }
+            merged_snap.rebuild_tree()?;
         }
-        merged_snap.rebuild_tree()?;
         let apply_target = build_apply_target(
             &merged_snap,
             &local,
             &video_paths,
-            state.sync_videos,
+            scope.videos,
             self.root(),
         )?;
 
@@ -354,7 +370,7 @@ impl SyncEngine {
             format_hhmm(now_ms),
             short_commit(commit_sha)
         );
-        let downloaded_items = count_item_diff(&target, &local);
+        let downloaded_items = count_item_diff(&merged_snap, &local);
         let downloaded_files = apply_report.written_assets;
         self.finish_success(
             state,

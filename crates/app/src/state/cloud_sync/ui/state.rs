@@ -6,6 +6,7 @@ use super::super::config::CloudConnectionConfig;
 use super::super::selfhost::PairingCodeView;
 use super::deploy::DeployProgress;
 use super::form::CloudSyncFormDraft;
+use super::scope::CloudScopeState;
 use super::CloudSyncScene;
 
 /// 已发起保存/配对，等待新连接快照落地。
@@ -420,14 +421,14 @@ impl CloudSyncUiState {
         self.confirm_focused = false;
     }
 
-    /// 新连接保存成功：清空表单/部署/弹层并切回运行态。
+    /// 新连接保存成功：清空表单/部署/弹层并进入首次选择页（各入口统一走这里）。
     pub fn finish_save(&mut self) {
         self.pending_save = None;
         self.drafts.clear();
         self.deploy = DeployProgress::default();
         self.deploy_tick_generation = self.deploy_tick_generation.wrapping_add(1);
         self.stack.clear();
-        self.scene = CloudSyncScene::Running;
+        self.scene = CloudSyncScene::ScopeChoose;
         self.confirm_disconnect = false;
         self.history_open = false;
         self.health_pending = None;
@@ -473,6 +474,30 @@ impl CloudSyncUiState {
             return SnapshotUiAction::EnterRunning;
         }
         SnapshotUiAction::None
+    }
+
+    /// 进入设置 › 云同步时按连接与范围阶段落位（旧库已开始→运行态；新连接未开始→选择/稍后页）。
+    pub fn reset_for_entry_with_scope(&mut self, connected: bool, scope: &CloudScopeState) {
+        *self = Self::new();
+        self.scene = if connected {
+            scope.entry_scene()
+        } else {
+            CloudSyncScene::Start
+        };
+    }
+
+    /// 刷新快照落地后按真实范围门修正首次进入场景：新连接未开始/稍后设置不得误留在运行态；
+    /// 旧库已 `Started` 保持运行态不被强制打断。返回是否改写场景。
+    pub fn apply_scope_gate(&mut self, connected: bool, scope: &CloudScopeState) -> bool {
+        if !connected
+            || self.scene != CloudSyncScene::Running
+            || !self.stack.is_empty()
+            || scope.started()
+        {
+            return false;
+        }
+        self.scene = scope.entry_scene();
+        true
     }
 
     /// 保存/配对失败：停止等待并把失败原因写回当前表单。

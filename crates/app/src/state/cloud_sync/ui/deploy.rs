@@ -1,6 +1,7 @@
 //! 云同步一键部署向导的进度/暂停/续跑状态机（由真实 bg 部署消息驱动）。
 //!
-//! 步骤由后台真实 `DeployStep` 决定，进度条与「已用 N 秒」按真实耗时持续推进且不设时间上限；
+//! 步骤由后台真实 `DeployStep` 决定，进度条按真实耗时持续推进且不设时间上限；
+//! `elapsed_secs` 仅作内部进度/续跑判定与诊断计时，不再向用户展示秒数。
 //! 只有后台 `CloudSyncDeployFinished(Ok)` 才由 AppView 切换运行态——本状态机从不伪造成功。
 
 use fullfold_core::sync::DeployCheckpoint;
@@ -30,7 +31,7 @@ pub enum DeployStatus {
     Failed(String),
 }
 
-/// 部署进度与暂停状态机（真实后台进度 + 无上限真实计时）。
+/// 部署进度与暂停状态机（真实后台进度 + 无上限内部计时）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeployProgress {
     /// 已进行真实秒数（无上限）。
@@ -124,11 +125,6 @@ impl DeployProgress {
         let elapsed = self.elapsed_secs.max(0.0);
         let within = 1.0 - (-elapsed / 18.0).exp();
         ((0.06 + step * 0.30) + within * 0.28).clamp(0.0, 0.97)
-    }
-
-    /// 进度文字：`已用 N 秒`（真实耗时，不封顶）。
-    pub fn progress_label(&self) -> String {
-        format!("已用 {} 秒", self.elapsed_secs.floor() as u32)
     }
 
     /// 当前步骤下标（0/1/2）：优先真实后台步骤；否则按 `<3`/`<16`/其余（本地估算）推导。

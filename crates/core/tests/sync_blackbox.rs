@@ -62,6 +62,7 @@ fn capture_article(backend: &Fullfold, title: &str, markdown: &str) -> String {
             text: String::new(),
             reading_min: 0,
             template: None,
+            chat: None,
         }),
         ..Default::default()
     };
@@ -136,7 +137,11 @@ fn clone_library_shell(from: &Path, to: &Path) {
 }
 
 fn engine(root: &Path, config: &Path, name: &str) -> SyncEngine {
-    SyncEngine::open(root, config, name).unwrap()
+    let engine = SyncEngine::open(root, config, name).unwrap();
+    if !engine.paths().state_path().is_file() {
+        engine.start_sync_scope(SyncScope::default()).unwrap();
+    }
+    engine
 }
 
 fn walk_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
