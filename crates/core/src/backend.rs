@@ -701,6 +701,11 @@ impl Backend for Fullfold {
         }
     }
 
+    fn item_chat(&self, id: &ItemId) -> Result<Option<crate::chat::ChatArchive>> {
+        let located = self.locate(id)?;
+        Ok(read_item_json(&located.dir)?.chat)
+    }
+
     fn counts(&self) -> Result<Counts> {
         self.counts_for(None)
     }
@@ -3052,6 +3057,7 @@ impl Fullfold {
             live_photo_video: None,
             updated_at: None,
             rev: 0,
+            chat: None,
             extra: Default::default(),
         };
         let mut moved = false;
@@ -3380,6 +3386,7 @@ impl Fullfold {
             live_photo_video: None,
             updated_at: None,
             rev: 0,
+            chat: None,
             extra: Default::default(),
         };
 
@@ -3628,6 +3635,7 @@ impl Fullfold {
                 .map(|live| crate::live_photo::live_video_rel(&live.ext)),
             updated_at: None,
             rev: 0,
+            chat: None,
             extra: Default::default(),
         };
 
@@ -4285,6 +4293,218 @@ impl Fullfold {
         outcome
     }
 
+    /// 同对话 URL 原地续存：旧轮次逐字保留（划词高亮/批注锚点不动），只追加新轮次与新图片。
+    fn merge_chat_article(
+        &self,
+        existing: &ItemId,
+        payload: &CapturePayload,
+        resolved: &HashMap<String, DownloadResult>,
+        progress: &mut dyn FnMut(ImportProgress),
+    ) -> Result<CaptureReport> {
+        let article = payload
+            .article
+            .as_ref()
+            .ok_or_else(|| CoreError::Unsupported("文章捕获缺少 article".to_string()))?;
+        let incoming = article
+            .chat
+            .as_ref()
+            .ok_or_else(|| CoreError::Unsupported("缺少对话归档".to_string()))?;
+        let located = self.locate(existing)?;
+        if located.trashed {
+            return Err(CoreError::Unsupported(
+                "对话在回收站，请先恢复再续存".to_string(),
+            ));
+        }
+        let files_dir = located.dir.join("files");
+        fs::create_dir_all(&files_dir)?;
+        let mut item = read_item_json(&located.dir)?;
+        let old_markdown = fs::read_to_string(files_dir.join("content.md")).unwrap_or_default();
+        let base = item.chat.clone().unwrap_or_else(|| incoming.clone());
+        let (mut merged, appended) = crate::chat::merge_rounds(&base, incoming);
+        let incoming_title = payload.source.title.trim();
+        let title = if incoming_title.is_empty() {
+            item.title.clone()
+        } else {
+            incoming_title.to_string()
+        };
+        if !title.is_empty() {
+            merged.title = title.clone();
+        }
+
+        // 新轮次配图：只落盘尚未本地化的图片，旧轮次已有本地路径原样保留。
+        let mut resolved_by_url: HashMap<&str, &DownloadResult> = HashMap::new();
+        for (idx, image) in payload.images.iter().enumerate() {
+            if let Some(outcome) = resolved.get(&capture_image_key(idx, image)) {
+                resolved_by_url.entry(image.url.trim()).or_insert(outcome);
+            }
+        }
+        let mut image_urls: Vec<String> = Vec::new();
+        let push_url = |raw: &str, urls: &mut Vec<String>| {
+            let url = raw.trim();
+            if !url.is_empty()
+                && (url.starts_with("http://") || url.starts_with("https://"))
+                && !urls.iter().any(|item| item == url)
+            {
+                urls.push(url.to_string());
+            }
+        };
+        for round in &merged.rounds {
+            for block in &round.answer {
+                if block.kind == "image" {
+                    if let Some(url) = block.url.as_deref() {
+                        push_url(url, &mut image_urls);
+                    }
+                }
+            }
+            let mut rest = round.question.as_str();
+            while let Some(pos) = rest.find("](http") {
+                let tail = &rest[pos + 2..];
+                let Some(end) = tail.find(')') else { break };
+                push_url(&tail[..end], &mut image_urls);
+                rest = &tail[end..];
+            }
+        }
+        let mut mapping: HashMap<String, String> = HashMap::new();
+        let mut report = CaptureReport::default();
+        let mut new_inline: Vec<crate::model::ItemInlineImage> = Vec::new();
+        for url in image_urls {
+            let mapped_before = base.rounds.iter().any(|round| {
+                round.answer.iter().any(|block| {
+                    block.kind == "image"
+                        && block.url.as_deref().map(str::trim) == Some(url.as_str())
+                        && block.local_path.is_some()
+                })
+            });
+            if mapped_before || mapping.contains_key(&url) {
+                continue;
+            }
+            match resolved_by_url.get(url.as_str()).copied() {
+                Some(Ok(downloaded)) if !downloaded.fully_transparent => {
+                    let (relative, original_rel) = captured_image_paths(false, downloaded);
+                    if let Some(original_rel) = original_rel.as_deref() {
+                        let original_path = located.dir.join(original_rel);
+                        if let Some(parent) = original_path.parent() {
+                            fs::create_dir_all(parent)?;
+                        }
+                        write_staged_media(&original_path, original_rel, &downloaded.bytes)?;
+                    }
+                    let path = located.dir.join(&relative);
+                    if let Some(parent) = path.parent() {
+                        fs::create_dir_all(parent)?;
+                    }
+                    let bytes = downloaded
+                        .render
+                        .as_ref()
+                        .map(|render| render.png.as_slice())
+                        .unwrap_or(downloaded.bytes.as_slice());
+                    write_staged_media(&path, &relative, bytes)?;
+                    let (display_w, display_h) = downloaded
+                        .render
+                        .as_ref()
+                        .map(|render| (render.width, render.height))
+                        .unwrap_or((downloaded.width, downloaded.height));
+                    mapping.insert(url.clone(), relative.clone());
+                    if !new_inline.iter().any(|img| img.path == relative) {
+                        new_inline.push(crate::model::ItemInlineImage {
+                            path: relative,
+                            width: display_w,
+                            height: display_h,
+                        });
+                    }
+                }
+                Some(Err(reason)) => report.failed.push((url.clone(), reason.clone())),
+                _ => {}
+            }
+        }
+        crate::chat::apply_image_mapping(&mut merged, &mapping, &HashSet::new());
+        let new_markdown = crate::chat::render_markdown(&merged);
+        if appended == 0 && mapping.is_empty() && new_markdown == old_markdown {
+            self.apply_duplicate_article_meta_locked(existing, payload)?;
+            progress(ImportProgress {
+                done: 1,
+                total: 1,
+                current: item.title.clone(),
+                duplicates: 1,
+                failed: 0,
+            });
+            return Ok(CaptureReport {
+                duplicates: 1,
+                items: vec![existing.clone()],
+                ..Default::default()
+            });
+        }
+        crate::recapture::backup_article_before_overwrite(&located.dir)?;
+        atomic_write(&files_dir.join("content.md"), new_markdown.as_bytes())?;
+        if !item.highlights.is_empty() {
+            reanchor_highlights(&old_markdown, &new_markdown, &mut item.highlights);
+        }
+        let text = crate::chat::plain_text(&merged);
+        item.chat = Some(merged);
+        item.title = title;
+        item.sha256 = hex_lower(&Sha256::digest(new_markdown.as_bytes()));
+        item.bytes = new_markdown.len() as u64;
+        item.excerpt = clean_option(Some(
+            article::truncate_utf8(&text, 200).replace('\n', " ").as_str(),
+        ));
+        item.reading_min = estimate_reading_min(&text);
+        let normalized_source = crate::chat::normalize_source_url(
+            if incoming.source_url.trim().is_empty() {
+                payload.source.url.trim()
+            } else {
+                incoming.source_url.trim()
+            },
+        );
+        item.source_url = clean_option(Some(normalized_source.as_str()));
+        for image in new_inline {
+            if !item.inline_images.iter().any(|saved| saved.path == image.path) {
+                item.inline_images.push(image);
+            }
+        }
+        for tag in normalize_tags(&payload.tags) {
+            if !item.tags.contains(&tag) {
+                item.tags.push(tag);
+            }
+        }
+        for folder in self.valid_capture_folders(&payload.folders)? {
+            if !item.folders.contains(&folder) {
+                item.folders.push(folder);
+            }
+        }
+        let note = payload.note.trim();
+        if !note.is_empty() && item.note.trim().is_empty() {
+            item.note = note.to_string();
+        }
+        if item.status == ItemStatus::Inbox && !item.folders.is_empty() {
+            item.status = ItemStatus::Filed;
+        }
+        if let Some(author) = clean_option(payload.source.author.as_deref()) {
+            item.author = Some(author);
+        }
+        if let Some(published) = clean_option(payload.source.published_at.as_deref()) {
+            item.published_at = Some(published);
+        }
+        let was_dirty = self.mark_dirty()?;
+        write_item_json(&located.dir, &item)?;
+        let db = self.db()?;
+        db.update_article_body(&item.id, &new_markdown)?;
+        db.update_fields(&item, false)?;
+        drop(db);
+        self.finish_mutation(was_dirty)?;
+        progress(ImportProgress {
+            done: 1,
+            total: 1,
+            current: item.title.clone(),
+            duplicates: 0,
+            failed: report.failed.len(),
+        });
+        Ok(CaptureReport {
+            accepted: 1,
+            failed: report.failed,
+            items: vec![existing.clone()],
+            ..Default::default()
+        })
+    }
+
     fn capture_article(
         &self,
         payload: &CapturePayload,
@@ -4306,9 +4526,43 @@ impl Fullfold {
             .as_ref()
             .ok_or_else(|| CoreError::Unsupported("文章捕获缺少 article".to_string()))?;
 
+        if let Some(chat) = article.chat.as_ref() {
+            chat.validate()
+                .map_err(|code| CoreError::Unsupported(format!("对话归档无效：{code}")))?;
+        }
         let source_url = payload.source.url.trim();
         let markdown_sha = hex_lower(&Sha256::digest(article.markdown.as_bytes()));
-        let source_url_norm = article::normalize_url(Some(source_url));
+        // AI 对话以规范化对话 URL（去 query/hash/尾斜杠）作为续存匹配键与条目来源。
+        let chat_source_url = article.chat.as_ref().map(|chat| {
+            let raw = if chat.source_url.trim().is_empty() {
+                source_url
+            } else {
+                chat.source_url.trim()
+            };
+            crate::chat::normalize_source_url(raw)
+        });
+        let source_url_norm = match &chat_source_url {
+            Some(norm) => norm.clone(),
+            None => article::normalize_url(Some(source_url)),
+        };
+        // 同对话 URL 原地续存：仅整场归档参与，优先匹配已存在的整场对话条目。
+        if let Some(chat) = article.chat.as_ref()
+            && chat.scope == "whole"
+        {
+            let candidates = self.db()?.article_ids_by_source_url(&source_url_norm)?;
+            for candidate in candidates {
+                let located = self.locate(&candidate)?;
+                if located.trashed {
+                    continue;
+                }
+                let existing = read_item_json(&located.dir)?;
+                if existing.chat.as_ref().is_some_and(|old| {
+                    old.scope == "whole" && old.platform == chat.platform
+                }) {
+                    return self.merge_chat_article(&candidate, payload, resolved, progress);
+                }
+            }
+        }
         let title = {
             let from_source = payload.source.title.trim();
             if from_source.is_empty() {
@@ -4607,7 +4861,17 @@ impl Fullfold {
                 &rewritten,
                 &saved_image_urls,
             )?;
-            let rewritten = prepared.markdown.clone();
+            // AI 对话：结构化归档是排版真相源，核心统一按稳定规则重渲染 Markdown，
+            // 并把图片本地路径回填到结构化块与提问内联图引用。
+            let chat_mapped = article_for_closure.chat.as_ref().map(|chat| {
+                let mut mapped = chat.clone();
+                crate::chat::apply_image_mapping(&mut mapped, &mapping, &dropped_images);
+                mapped
+            });
+            let rewritten = match &chat_mapped {
+                Some(chat) => crate::chat::render_markdown(chat),
+                None => prepared.markdown.clone(),
+            };
             // 来源没有正文 HTML（提取失败、旧版扩展或平台未生成快照）时，
             // 不再把 Markdown 临时转成的替身页冒充网页快照，直接不落盘 snapshot.html，
             // 桌面端会自动只呈现「纯净阅读」。带完整 HTML 的网页照常落盘，行为不变。
@@ -4624,10 +4888,10 @@ impl Fullfold {
             } else {
                 article::sanitize_html(&raw_html, source_url, &mapping)
             };
-            let text = if article_for_closure.text.trim().is_empty() {
-                article::plain_text(&rewritten)
-            } else {
-                article_for_closure.text.clone()
+            let text = match &chat_mapped {
+                Some(chat) => crate::chat::plain_text(chat),
+                None if article_for_closure.text.trim().is_empty() => article::plain_text(&rewritten),
+                None => article_for_closure.text.clone(),
             };
             let reading_min = if article_for_closure.reading_min > 0 {
                 article_for_closure.reading_min
@@ -4654,6 +4918,11 @@ impl Fullfold {
             };
             // 内联 data 图的超限跳过只留在捕获报告里，不当成「外链图片未本地化」。
             let failed_images = capture::unique_failed_image_urls(&report.failed);
+            let markdown_sha = if chat_mapped.is_some() {
+                hex_lower(&Sha256::digest(rewritten.as_bytes()))
+            } else {
+                markdown_sha
+            };
 
             let item = ItemJson {
                 schema_version: crate::model::ITEM_SCHEMA_VERSION,
@@ -4675,7 +4944,9 @@ impl Fullfold {
                 palette,
                 palette_version: palette::VERSION,
                 source_path: None,
-                source_url: clean_option(Some(source_url)),
+                source_url: clean_option(Some(
+                    chat_source_url.as_deref().unwrap_or(source_url),
+                )),
                 author: clean_option(payload.source.author.as_deref()),
                 published_at: clean_option(payload.source.published_at.as_deref()),
                 excerpt,
@@ -4720,6 +4991,7 @@ impl Fullfold {
                 rating: 0,
                 sources: Vec::new(),
                 template,
+                chat: chat_mapped,
                 is_live_photo: false,
                 live_photo_video: None,
                 updated_at: None,

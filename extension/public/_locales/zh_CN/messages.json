@@ -2660,4 +2660,85 @@
         "message": "当前页面被网站的反爬/安全验证（Cloudflare）拦截，没有保存任何内容；请在浏览器中完成验证或稍后重试。",
         "description": "Cloudflare challenge page"
     }
+,
+    "ffAiChat01": {
+        "message": "当前页面不是 AI 对话页",
+        "description": "AI chat archive"
+    },
+    "ffAiChat02": {
+        "message": "没有识别到可保存的 AI 对话",
+        "description": "AI chat archive"
+    },
+    "ffAiChat03": {
+        "message": "对话地址已变化，请刷新页面后重试",
+        "description": "AI chat archive"
+    },
+    "ffAiChat04": {
+        "message": "没有可保存的图片",
+        "description": "AI chat archive"
+    },
+    "ffAiChat05": {
+        "message": "AI 对话图片",
+        "description": "AI chat archive"
+    },
+    "ffAiChat06": {
+        "message": "AI 对话",
+        "description": "AI chat archive"
+    },
+    "ffAiChat07": {
+        "message": "后台没有响应，请重试",
+        "description": "AI chat archive"
+    },
+    "ffAiChat08": {
+        "message": "已存入图像库并附带生成提示词",
+        "description": "AI chat archive"
+    },
+    "ffAiChat09": {
+        "message": "已是最新，没有新轮次需要追加",
+        "description": "AI chat archive"
+    },
+    "ffAiChat10": {
+        "message": "已存整场对话（{0} 轮）至 Fullfold",
+        "description": "AI chat archive"
+    },
+    "ffAiChat11": {
+        "message": "已存 {0} 轮问答至 Fullfold",
+        "description": "AI chat archive"
+    },
+    "ffAiChat12": {
+        "message": "已存 AI 回答至 Fullfold",
+        "description": "AI chat archive"
+    },
+    "ffAiChat13": {
+        "message": "片段与来源已保存",
+        "description": "AI chat archive"
+    },
+    "ffAiChat14": {
+        "message": "当前页面不支持 AI 对话归档",
+        "description": "AI chat archive"
+    },
+    "ffAiChat15": {
+        "message": "没有可保存的对话内容",
+        "description": "AI chat archive"
+    },
+    "ffAiChat16": {
+        "message": "等待当前回答生成完成后自动保存",
+        "description": "AI chat archive"
+    },
+    "ffAiChat17": {
+        "message": "立即保存",
+        "description": "AI chat archive"
+    },
+    "ffAiChat18": {
+        "message": "请至少勾选一轮",
+        "description": "AI chat archive"
+    },
+    "ffAiChat19": {
+        "message": "回答仍在生成中，请等待完成后重试，或点页内「立即保存」保存当前内容",
+        "description": "AI chat archive"
+    },
+    "ffAiChat20": {
+        "message": "保存到 Fullfold",
+        "description": "AI chat archive"
+    }
 }

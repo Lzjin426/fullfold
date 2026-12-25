@@ -1,0 +1,284 @@
+// @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+// @ts-expect-error -- 仓库未安装 @types/jsdom，运行期正常加载 jsdom
+import { JSDOM } from 'jsdom';
+import { describe, expect, it } from 'vitest';
+import {
+  collectChatImages,
+  extractChatArchive,
+  probeChatPage,
+  sliceChatArchive,
+} from '../src/lib/aiChat/extract';
+import { blobToDataUrl, promptNoteOf, resolveChatImageDataUrl } from '../src/lib/aiChat/images';
+import { buildAiChatImagePayload, buildAiChatPayload } from '../src/lib/aiChat/payload';
+import { renderChatMarkdown } from '../src/lib/aiChat/render';
+import { AI_CHAT_SITE_CONFIGS, detectAiChatSite, normalizeAiChatUrl } from '../src/lib/aiChat/sites';
+import type { AiChatSiteId, ChatArchive } from '../src/lib/aiChat/types';
+
+const samples: Array<{ id: AiChatSiteId; url: string; model: string; label: string }> = [
+  { id: 'chatgpt', url: 'https://chatgpt.com/c/4f5e82c1-9b8a-4f62-b36b-927e8e15f4b1?model=gpt-5#bottom', model: 'GPT-5', label: 'ChatGPT' },
+  { id: 'deepseek', url: 'https://chat.deepseek.com/a/chat/s/4f5e82c1-9b8a-4f62-b36b-927e8e15f4b1', model: 'DeepSeek V3', label: 'DeepSeek' },
+  { id: 'claude', url: 'https://claude.ai/chat/4f5e82c1-9b8a-4f62-b36b-927e8e15f4b1', model: 'Claude Sonnet 4.6', label: 'Claude' },
+  { id: 'gemini', url: 'https://gemini.google.com/app/4f5e82c1-9b8a-4f62-b36b-927e8e15f4b1', model: 'Gemini 3 Pro', label: 'Gemini' },
+  { id: 'doubao', url: 'https://www.doubao.com/chat/4f5e82c1-9b8a-4f62-b36b-927e8e15f4b1', model: '豆包 1.8', label: '豆包' },
+  { id: 'kimi', url: 'https://www.kimi.com/chat/4f5e82c1-9b8a-4f62-b36b-927e8e15f4b1', model: 'Kimi K2.5', label: 'Kimi' },
+  { id: 'grok', url: 'https://grok.com/c/4f5e82c1-9b8a-4f62-b36b-927e8e15f4b1', model: 'Grok 4.1', label: 'Grok' },
+  { id: 'perplexity', url: 'https://www.perplexity.ai/search/4f5e82c1-9b8a-4f62-b36b-927e8e15f4b1', model: 'Sonar Pro', label: 'Perplexity' },
+  { id: 'qwen', url: 'https://chat.qwen.ai/c/4f5e82c1-9b8a-4f62-b36b-927e8e15f4b1', model: 'Qwen3-Max', label: '通义千问' },
+];
+
+const TITLE = '海岸拱廊的光影与构图';
+const PROMPT =
+  '海岸拱廊，晚霞下的暖砂岩、远山与柏树。低机位，长阴影横穿台阶，地中海旅行版画，细腻纸张颗粒。';
+const NOW = '2026-12-25T13:00:00.000Z';
+
+function loadFixture(id: AiChatSiteId, url: string): Document {
+  const path = resolve(process.cwd(), 'test', 'fixtures', 'ai-chat', `${id}.html`);
+  const dom = new JSDOM(readFileSync(path, 'utf-8'), { url });
+  return dom.window.document;
+}
+
+function archiveFor(id: AiChatSiteId): { archive: ChatArchive; doc: Document; url: string } {
+  const sample = samples.find((s) => s.id === id)!;
+  const doc = loadFixture(id, sample.url);
+  const extracted = extractChatArchive(doc, sample.url, { now: NOW });
+  expect(extracted, `${id} 应识别为 AI 对话`).not.toBeNull();
+  return { archive: extracted!.archive, doc, url: sample.url };
+}
+
+describe('AI 对话站点注册表与 URL 规范化', () => {
+  it('9 个目标站点全部纳入且只接管对话页', () => {
+    expect(AI_CHAT_SITE_CONFIGS.map((s) => s.id)).toEqual(samples.map((s) => s.id));
+    for (const sample of samples) {
+      expect(detectAiChatSite(sample.url)?.id).toBe(sample.id);
+    }
+    expect(detectAiChatSite('https://chatgpt.com/')).toBeNull();
+    expect(detectAiChatSite('https://claude.ai/settings')).toBeNull();
+    expect(detectAiChatSite('https://www.perplexity.ai/')).toBeNull();
+    expect(detectAiChatSite('https://example.com/c/123')).toBeNull();
+  });
+
+  it('同对话 URL 去掉 query / hash / 尾斜杠后得到同一规范化地址', () => {
+    expect(normalizeAiChatUrl('https://chatgpt.com/c/abc-123/?model=gpt-5#top')).toBe(
+      'https://chatgpt.com/c/abc-123',
+    );
+    expect(normalizeAiChatUrl('https://chat.deepseek.com/a/chat/s/abc_123?x=1')).toBe(
+      'https://chat.deepseek.com/a/chat/s/abc_123',
+    );
+    expect(normalizeAiChatUrl('https://claude.ai/chat/abc/')).toBe('https://claude.ai/chat/abc');
+  });
+});
+
+describe('9 站点夹具整场抽取回归', () => {
+  for (const sample of samples) {
+    it(`${sample.id}：角色/轮次/思考折叠/代码语言/公式/表格/图片 Prompt 全保真且无侧栏输入框杂讯`, () => {
+      const { archive } = archiveFor(sample.id);
+      expect(archive.platform).toBe(sample.id);
+      expect(archive.platform_label).toBe(sample.label);
+      expect(archive.model).toBe(sample.model);
+      expect(archive.title).toBe(TITLE);
+      expect(archive.source_url).toBe(normalizeAiChatUrl(sample.url));
+      expect(archive.captured_at).toBe(NOW);
+      expect(archive.rounds.map((r) => r.index)).toEqual([0, 1, 2]);
+
+      // 角色顺序与提问/回答配对 100% 正确。
+      expect(archive.rounds[0]!.question).toContain('画一座海边拱廊');
+      expect(archive.rounds[1]!.question).toContain('怎么根据太阳高度角计算柱子的投影');
+      expect(archive.rounds[2]!.question).toContain('用 Rust 写一个计算影长的函数');
+      // 用户配图保留在提问内。
+      expect(archive.rounds[2]!.question).toContain(
+        '![参考图](https://images.example.test/chat/user-ref.png)',
+      );
+      for (const round of archive.rounds) {
+        const text = round.answer.map((b) => b.text).join('\n');
+        expect(text).not.toContain('侧栏里的旧回答');
+        expect(text).not.toContain('历史对话');
+        expect(text).not.toContain('发送消息');
+        expect(text).not.toContain('点赞');
+        // 思考过程落为默认折叠结构。
+        const thinking = round.answer.filter((b) => b.kind === 'thinking');
+        expect(thinking.length).toBe(1);
+        expect(thinking[0]!.collapsed).toBe(true);
+        expect(thinking[0]!.text.length).toBeGreaterThan(8);
+      }
+      expect(archive.rounds[0]!.answer.find((b) => b.kind === 'thinking')!.text).toContain(
+        '先确定海平线和消失点',
+      );
+      // 行内公式与块级公式原样保留。
+      const inlinePara = archive.rounds[0]!.answer.find((b) => b.kind === 'paragraph')!;
+      expect(inlinePara.text).toContain('$L = h / \\tan \\alpha$');
+      const formulas = archive.rounds[0]!.answer.filter((b) => b.kind === 'formula');
+      expect(formulas).toHaveLength(1);
+      expect(formulas[0]!.text).toBe('L = \\frac{h}{\\tan\\alpha}');
+      // Python / Rust 代码块与语言标识。
+      const py = archive.rounds[0]!.answer.find((b) => b.kind === 'code')!;
+      expect(py.lang).toBe('python');
+      expect(py.text).toContain('from math import radians, tan');
+      const rust = archive.rounds[1]!.answer.find((b) => b.kind === 'code')!;
+      expect(rust.lang).toBe('rust');
+      expect(rust.text).toContain('fn shadow_len(h: f64, deg: f64) -> f64');
+      // Markdown 表格。
+      const table = archive.rounds[0]!.answer.find((b) => b.kind === 'table')!;
+      expect(table.text).toContain('| 时间 | 光线 | 画面重点 |');
+      expect(table.text).toContain('| --- | --- | --- |');
+      expect(table.text).toContain('| 黄昏 | 暖逆光 | 石阶投影 |');
+      // 引用与参考来源链接。
+      expect(archive.rounds[0]!.answer.some((b) => b.kind === 'quote')).toBe(true);
+      expect(archive.rounds[0]!.answer.some((b) => b.kind === 'paragraph' && b.text.includes('[Shadow docs](https://docs.example.test/shadow)'))).toBe(true);
+      // AI 生成图 + Prompt 元信息。
+      const image = archive.rounds[0]!.answer.find((b) => b.kind === 'image')!;
+      expect(image.url).toBe('https://images.example.test/chat/arcade.png');
+      expect(image.alt).toBe('夕阳下海边拱廊与柏树');
+      expect(image.prompt).toBe(PROMPT);
+      expect(image.width).toBe(1200);
+      expect(image.height).toBe(525);
+      // 图片清单：AI 生成图（带 Prompt）+ 用户配图，去重。
+      const images = collectChatImages(archive);
+      expect(images.map((i) => i.url)).toEqual([
+        'https://images.example.test/chat/arcade.png',
+        'https://images.example.test/chat/user-ref.png',
+      ]);
+      expect(images[0]!.prompt).toBe(PROMPT);
+      expect(images[1]!.prompt).toBe('');
+    });
+  }
+
+  it('站点改版专属选择器失效时回退通用结构化抽取，不静默丢内容', () => {
+    const html = `<!doctype html><html><body><main>
+      <div data-role="user"><p>通用回退提问</p></div>
+      <div data-role="assistant"><div><p>通用回退回答</p><details><summary>思考过程</summary><p>先想一步</p></details></div></div>
+    </main></body></html>`;
+    const doc = new JSDOM(html, { url: 'https://chatgpt.com/c/fallback-case' }).window.document;
+    const extracted = extractChatArchive(doc, 'https://chatgpt.com/c/fallback-case', { now: NOW });
+    expect(extracted).not.toBeNull();
+    expect(extracted!.archive.rounds).toHaveLength(1);
+    expect(extracted!.archive.rounds[0]!.question).toBe('通用回退提问');
+    expect(extracted!.archive.rounds[0]!.answer.some((b) => b.kind === 'paragraph' && b.text === '通用回退回答')).toBe(true);
+    expect(extracted!.archive.rounds[0]!.answer.some((b) => b.kind === 'thinking' && b.collapsed === true)).toBe(true);
+  });
+});
+
+describe('粒度切片、Markdown 渲染与图片落盘载荷', () => {
+  it('单条回答 / 单轮问答 / 勾选轮次 / 划选片段各自只产出对应范围', () => {
+    const { archive } = archiveFor('deepseek');
+    const answerOnly = sliceChatArchive(archive, { scope: 'answer', roundIndex: 1 });
+    expect(answerOnly.scope).toBe('answer');
+    expect(answerOnly.rounds).toHaveLength(1);
+    expect(answerOnly.rounds[0]!.index).toBe(1);
+    expect(answerOnly.rounds[0]!.question).toBe('');
+    expect(answerOnly.rounds[0]!.answer.some((b) => b.kind === 'code' && b.lang === 'rust')).toBe(true);
+
+    const oneRound = sliceChatArchive(archive, { scope: 'round', roundIndex: 0 });
+    expect(oneRound.rounds).toHaveLength(1);
+    expect(oneRound.rounds[0]!.question).toContain('画一座海边拱廊');
+    expect(oneRound.rounds[0]!.answer.length).toBeGreaterThan(3);
+
+    const selected = sliceChatArchive(archive, { scope: 'selected', rounds: [0, 2] });
+    expect(selected.rounds.map((r) => r.index)).toEqual([0, 2]);
+
+    const clip = sliceChatArchive(archive, {
+      scope: 'clip',
+      clip: '把太阳放在右侧三分线上，让拱门的阴影把视线引向海面。',
+      clipRoundIndex: 1,
+    });
+    expect(clip.clip).toContain('右侧三分线');
+    expect(clip.rounds).toHaveLength(1);
+    expect(clip.rounds[0]!.answer).toEqual([
+      { kind: 'paragraph', text: '把太阳放在右侧三分线上，让拱门的阴影把视线引向海面。' },
+    ]);
+    expect(renderChatMarkdown(clip)).toContain('> 把太阳放在右侧三分线上');
+    expect(renderChatMarkdown(clip)).not.toContain('我的提问');
+  });
+
+  it('整场 Markdown 保留思考折叠、代码语言、公式与表格，并作为载荷提交结构化 chat', () => {
+    const { archive } = archiveFor('chatgpt');
+    const markdown = renderChatMarkdown(archive);
+    expect(markdown.startsWith(`# ${TITLE}`)).toBe(true);
+    expect(markdown).toContain('## 第 3 轮');
+    expect(markdown).toContain('<details>\n<summary>思考过程 · 点击展开</summary>');
+    expect(markdown).toContain('```python\n');
+    expect(markdown).toContain('```rust\n');
+    expect(markdown).toContain('$$\nL = \\frac{h}{\\tan\\alpha}\n$$');
+    expect(markdown).toContain('| 时间 | 光线 | 画面重点 |');
+    expect(markdown).toContain(`生成 Prompt：${PROMPT}`);
+
+    const { payload } = buildAiChatPayload(archive, { tags: ['AI对话'], folders: ['f1'] });
+    expect(payload.kind).toBe('article');
+    expect(payload.article.chat).toEqual(archive);
+    expect(payload.article.markdown).toBe(markdown);
+    expect(payload.source.url).toBe(archive.source_url);
+    expect(payload.source.title).toBe(TITLE);
+    expect(payload.tags).toEqual(['AI对话']);
+    expect(payload.folders).toEqual(['f1']);
+    expect(payload.images.map((i) => i.url)).toEqual([
+      'https://images.example.test/chat/arcade.png',
+      'https://images.example.test/chat/user-ref.png',
+    ]);
+    // 带 Prompt 的图片元信息随载荷保留。
+    expect(payload.images[0]!.caption).toBe(`Prompt：${PROMPT}`);
+  });
+
+  it('单图收进图库载荷把对应 Prompt 写入备注（复用现有图库备注能力）', () => {
+    const { archive } = archiveFor('qwen');
+    const images = collectChatImages(archive);
+    expect(promptNoteOf(images[0]!)).toBe(`Prompt：${PROMPT}`);
+    const payload = buildAiChatImagePayload(archive, images[0]!);
+    expect(payload.kind).toBe('images');
+    expect(payload.source.url).toBe(archive.source_url);
+    expect(payload.images).toHaveLength(1);
+    expect(payload.images[0]!.url).toBe('https://images.example.test/chat/arcade.png');
+    expect(payload.note).toBe(`Prompt：${PROMPT}`);
+    const userImagePayload = buildAiChatImagePayload(archive, images[1]!);
+    expect(userImagePayload.note).toBeUndefined();
+  });
+
+  it('页内探测返回轮次预览与生成图数量（供 Popup 勾选）', () => {
+    const { doc, url } = archiveFor('gemini');
+    const probe = probeChatPage(doc, url)!;
+    expect(probe.site).toBe('gemini');
+    expect(probe.rounds).toHaveLength(3);
+    expect(probe.rounds[0]!.hasImage).toBe(true);
+    expect(probe.rounds[0]!.hasCode).toBe(true);
+    expect(probe.rounds[0]!.hasTable).toBe(true);
+    expect(probe.rounds[0]!.hasThinking).toBe(true);
+    expect(probe.imageCount).toBe(2);
+    expect(probe.model).toBe('Gemini 3 Pro');
+  });
+});
+
+describe('图片字节解析：登录态 fetch / Blob / Canvas 兜底', () => {
+  const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+
+  it('Blob 地址先 fetch 转 data URL；失败回退 Canvas', async () => {
+    const blob = new Blob([png], { type: 'image/png' });
+    const fromFetch = await resolveChatImageDataUrl('blob:https://chatgpt.com/abc', {
+      fetchBlob: async () => blob,
+    });
+    expect(fromFetch?.via).toBe('fetch');
+    expect(fromFetch?.dataUrl.startsWith('data:image/png;base64,')).toBe(true);
+
+    const fromCanvas = await resolveChatImageDataUrl('blob:https://chatgpt.com/def', {
+      fetchBlob: async () => null,
+      canvasDataUrl: async () => 'data:image/png;base64,AAAA',
+    });
+    expect(fromCanvas).toEqual({ dataUrl: 'data:image/png;base64,AAAA', via: 'canvas' });
+  });
+
+  it('短时效 http 图片带凭据抓取失败时回退 Canvas；data: 直接透传', async () => {
+    const blob = new Blob([png], { type: 'image/png' });
+    const served = await resolveChatImageDataUrl('https://images.example.test/chat/arcade.png', {
+      fetchBlob: async () => blob,
+    });
+    expect(served?.via).toBe('fetch');
+    const inline = await resolveChatImageDataUrl('data:image/png;base64,AAAA');
+    expect(inline).toEqual({ dataUrl: 'data:image/png;base64,AAAA', via: 'inline' });
+    const canvas = await resolveChatImageDataUrl('https://images.example.test/protected.png', {
+      fetchBlob: async () => null,
+      canvasDataUrl: async () => 'data:image/png;base64,BBBB',
+    });
+    expect(canvas?.via).toBe('canvas');
+    const both = await blobToDataUrl(new Blob([png], { type: 'image/png' }));
+    expect(both).toBe(`data:image/png;base64,${Buffer.from(png).toString('base64')}`);
+  });
+});

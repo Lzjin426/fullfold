@@ -1,0 +1,188 @@
+/* AI 对话归档面板（Popup 顶部；沿用 popup.css 的共享变量，缺省回退中性色）。 */
+#ff-ai-chat-panel {
+  margin: 8px 0 4px;
+}
+
+.ff-ai-panel {
+  background: var(--card, #fff);
+  border: 1px solid var(--line, #00000018);
+  border-radius: 12px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--fg, #1d1d1f);
+}
+
+.ff-ai-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ff-ai-head strong {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ff-ai-status {
+  color: var(--sub, #707078);
+  font-size: 11px;
+}
+
+.ff-ai-title {
+  font-size: 12px;
+  color: var(--fg, #1d1d1f);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ff-ai-scopes {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: var(--soft, #0000000d);
+  border-radius: 10px;
+  padding: 4px 8px;
+}
+
+.ff-ai-scope {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  cursor: pointer;
+}
+
+.ff-ai-scope input[type='radio'],
+.ff-ai-choice input[type='checkbox'] {
+  accent-color: var(--blue, #2f7cf6);
+  margin: 0;
+}
+
+.ff-ai-scope span {
+  flex: 1;
+  min-width: 0;
+}
+
+.ff-ai-scope small {
+  color: var(--sub, #707078);
+  font-size: 11px;
+}
+
+.ff-ai-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 0 4px 16px;
+}
+
+.ff-ai-choice {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+  cursor: pointer;
+}
+
+.ff-ai-choice span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ff-ai-choice small {
+  color: var(--sub, #707078);
+  font-size: 11px;
+  flex: none;
+}
+
+.ff-ai-clip {
+  margin: 2px 0 4px 16px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--card, #fff);
+  color: var(--sub, #707078);
+  font-size: 11px;
+  line-height: 1.45;
+  max-height: 66px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.ff-ai-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.ff-ai-switch {
+  width: 32px;
+  height: 18px;
+  border-radius: 99px;
+  border: 0;
+  padding: 0;
+  background: var(--line, #0000002e);
+  position: relative;
+  cursor: pointer;
+  flex: none;
+  transition: background 0.16s;
+}
+
+.ff-ai-switch::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px #00000033;
+  transition: transform 0.16s;
+}
+
+.ff-ai-switch.on {
+  background: var(--blue, #2f7cf6);
+}
+
+.ff-ai-switch.on::after {
+  transform: translateX(14px);
+}
+
+.ff-ai-msg {
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.ff-ai-msg.ok {
+  color: var(--ok, #1a8f4c);
+}
+
+.ff-ai-msg.err {
+  color: var(--err, #d93025);
+}
+
+.ff-ai-save {
+  width: 100%;
+  min-height: 32px;
+  border-radius: 9px;
+  border: 0;
+  background: var(--blue, #2f7cf6);
+  color: #fff;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.ff-ai-save:disabled {
+  opacity: 0.6;
+  cursor: default;
+}

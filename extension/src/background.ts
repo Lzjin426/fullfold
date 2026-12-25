@@ -49,11 +49,15 @@ import { captureFailureNotice, captureSuccessNotice, noticeBadge, notifyCapture,
 import type { Notice } from './lib/notify';
 import { withHardTimeout } from './lib/timeout';
 import { deliverCaptureWithReport } from './lib/captureFlow';
+import { buildAiChatImagePayload, buildAiChatPayload } from './lib/aiChat/payload';
+import { detectAiChatSite, normalizeAiChatUrl } from './lib/aiChat/sites';
+import type { AiChatCaptureMessage } from './lib/contentMessages';
 import type { DeliverResult } from './lib/captureFlow';
 import {
   MSG_CAPTURE_VISIBLE,
   MSG_CONTENT_PING,
   MSG_GALLERY_SAVE,
+  MSG_AI_CHAT_CAPTURE,
   MSG_INLINE_CAPTURE,
   MSG_SAVE_PAGE_IMAGE,
   MSG_SAVE_PAGE_VIDEO,
@@ -76,7 +80,7 @@ import { editionOf } from './lib/edition';
 import { SWEEP_OVERLAY_MESSAGE } from './lib/snapshotSweep';
 import {
   MENU_SAVE_ARTICLE,
-  MENU_SAVE_IMAGE,
+  MENU_SAVE_IMAGE, MENU_SAVE_SELECTION,
   MENU_SAVE_VIDEO,
   installMenus,
 } from './lib/menus';
@@ -155,6 +159,11 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (!tab?.id) return;
   if (info.menuItemId === MENU_SAVE_IMAGE && info.srcUrl) {
     void handleSaveImage(info.srcUrl, tab);
+  } else if (info.menuItemId === MENU_SAVE_SELECTION) {
+    const clip = (info.selectionText ?? '').trim();
+    if (clip) {
+      void chrome.tabs.sendMessage(tab.id, { type: 'fullfold-ai-chat-save', action: 'clip', clip }).catch(() => undefined);
+    }
   } else if (info.menuItemId === MENU_SAVE_ARTICLE) {
     void handleSaveArticle(tab);
   } else if (info.menuItemId === MENU_SAVE_VIDEO) {
@@ -229,6 +238,14 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
     (msg as { type?: string }).type === MSG_SAVE_SCREENSHOT
   ) {
     respondWhenSettled(handleSaveScreenshot(msg as SaveScreenshotMessage, sender), sendResponse);
+    return true;
+  }
+  if (
+    typeof msg === 'object' &&
+    msg !== null &&
+    (msg as { type?: string }).type === MSG_AI_CHAT_CAPTURE
+  ) {
+    respondWhenSettled(handleAiChatCaptureMessage(msg as AiChatCaptureMessage, sender), sendResponse);
     return true;
   }
   if (
@@ -936,6 +953,66 @@ async function lookupImage(tabId: number, srcUrl: string): Promise<ImageLookup |
   } catch {
     return null;
   }
+}
+
+
+/** AI 对话归档：内容脚本已抽好结构化归档与浏览器侧图片字节，后台只做载荷组装、本地化与投递。 */
+async function handleAiChatCaptureMessage(
+  msg: AiChatCaptureMessage,
+  sender: chrome.runtime.MessageSender,
+): Promise<ActionResult> {
+  const tabId = typeof sender.tab?.id === 'number' ? sender.tab.id : null;
+  const pageUrl = sender.tab?.url || msg.pageUrl || '';
+  const site = detectAiChatSite(pageUrl);
+  if (!site) return { ok: false, outcome: 'failed', message: t('当前页面不是 AI 对话页') };
+  const archive = msg.archive;
+  if (!archive || archive.platform !== site.id || !Array.isArray(archive.rounds) || archive.rounds.length === 0) {
+    return { ok: false, outcome: 'failed', message: t('没有识别到可保存的 AI 对话') };
+  }
+  if (
+    archive.source_url &&
+    normalizeAiChatUrl(archive.source_url) !== normalizeAiChatUrl(pageUrl)
+  ) {
+    return { ok: false, outcome: 'failed', message: t('对话地址已变化，请刷新页面后重试') };
+  }
+  const options = msg.options ?? {};
+  const imageData: Record<string, string> =
+    msg.imageData && typeof msg.imageData === 'object' ? msg.imageData : {};
+  let payload: CapturePayload;
+  if (msg.action === 'image') {
+    if (!msg.image?.url) return { ok: false, outcome: 'failed', message: t('没有可保存的图片') };
+    payload = buildAiChatImagePayload(archive, msg.image, options);
+  } else {
+    payload = buildAiChatPayload(archive, options).payload;
+  }
+  const pending: Array<import('./lib/types').ArticlePayloadImage | import('./lib/types').CaptureImage> = [];
+  const withResolved = payload.images.map((image) => {
+    const resolved = imageData[image.url] ?? (/^data:image\//i.test(image.url) ? image.url : '');
+    if (resolved) return { ...image, data_base64: resolved };
+    if (/^https?:\/\//i.test(image.url)) pending.push(image);
+    return image;
+  });
+  payload = { ...payload, images: withResolved } as CapturePayload;
+  if (pending.length > 0) {
+    const probePayload = { ...payload, images: pending } as CapturePayload;
+    const enriched = await enrichPayloadWithImageBytes(probePayload, payload.source.url);
+    const byUrl = new Map(enriched.payload.images.map((image) => [image.url, image]));
+    payload = {
+      ...payload,
+      images: payload.images.map((image) => byUrl.get(image.url) ?? image),
+    } as CapturePayload;
+  }
+  const label =
+    msg.action === 'image' ? t('AI 对话图片') : `${archive.platform_label} · ${archive.title || t('AI 对话')}`;
+  const delivered = await deliverPayload(payload, label, tabId);
+  const base = { title: archive.title, detail: archive.source_url };
+  if (delivered.outcome === 'saved') return { ok: true, outcome: 'saved', ...base };
+  if (delivered.outcome === 'exists') return { ok: true, outcome: 'exists', ...base };
+  if (delivered.outcome === 'queued') return { ok: true, outcome: 'queued', ...base };
+  if (delivered.outcome === 'unknown') {
+    return { ok: false, outcome: 'unknown', detail: delivered.error || t('桌面端没有确认保存结果，请稍后重试。') };
+  }
+  return { ok: false, outcome: 'failed', detail: delivered.error || t('保存失败，请重试') };
 }
 
 async function deliverPayload(

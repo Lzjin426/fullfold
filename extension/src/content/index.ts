@@ -21,6 +21,7 @@ import {
   uninstallInlineButtons,
 } from './inlineButtons';
 import { CONTENT_DOCUMENT_TOKEN } from './documentToken';
+import { handleAiChatMessage, handleAiChatStorageChange, installAiChat, teardownAiChat } from './aiChat';
 import { startRegionCapture, type RegionCaptureHandle } from './screenshot';
 import {
   MSG_CONTENT_PING,
@@ -48,6 +49,7 @@ function closeRegion(): void {
 function installMessageListener(): () => void {
   const listener = (message: unknown, _sender: chrome.runtime.MessageSender, sendResponse: (value: unknown) => void): boolean => {
     if (typeof message !== 'object' || message === null) return false;
+    if (handleAiChatMessage(message, _sender, sendResponse)) return true;
     const type = (message as { type?: string }).type;
     if (type === MSG_CONTENT_PING) {
       sendResponse({ ok: true, ready: true, token: CONTENT_DOCUMENT_TOKEN });
@@ -123,9 +125,11 @@ function bootstrap(): void {
   ): void => {
     handleDragSaveStorageChange(changes, area);
     handleInlineStorageChange(changes, area);
+    handleAiChatStorageChange(changes, area);
   };
   installDragSave({ listenStorage: false });
   void installInlineButtons({ listenStorage: false });
+  installAiChat({ listenStorage: false });
   try {
     chrome.storage.onChanged?.addListener?.(onStorageChanged);
   } catch {
@@ -162,6 +166,11 @@ function bootstrap(): void {
       uninstallInlineButtons();
     } catch {
       // 忽略旧页内按钮清理失败。
+    }
+    try {
+      teardownAiChat();
+    } catch {
+      // 忽略旧 AI 对话入口清理失败。
     }
     document.getElementById('fullfold-content-root')?.remove();
     win.__FULLFOLD_CONTENT_LOADED__ = false;
