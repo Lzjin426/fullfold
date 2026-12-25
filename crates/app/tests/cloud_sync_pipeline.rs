@@ -13,7 +13,7 @@ use fullfold_app::bg::cloud_sync::{
     backoff_seed, build_remote, cloud_secret_account, conflict_detail, connection_path,
     delete_connection, derive_status, disconnect, download_video, history, load_connection,
     next_backoff_until, read_persisted_failure, refresh, resolve_conflict,
-    capacity, defer_scope, resolve_conflict_and_sync, restore_version, save_connection, save_connection_and_sync,
+    capacity, defer_scope, resolve_conflict_and_sync, set_scope, restore_version, save_connection, save_connection_and_sync,
     save_connection_only, set_options, sidebar_indicator, start_sync, sync_now, test_connection,
     tick, undo_resolution_and_refresh,
     CloudBackendKind, CloudConnectionConfig, CloudContextFactory, CloudFailure, CloudFailureKind,
@@ -837,6 +837,7 @@ fn conflict_resolve_undo_and_sync_converge_via_runner() {
     };
     let library_id = lib_id_of(&root_a);
     let engine_a = SyncEngine::open(&root_a, &config_a, "A 设备").unwrap();
+    engine_a.start_sync_scope(fullfold_core::sync::SyncScope::default()).unwrap();
     assert_eq!(
         engine_a.sync_once(remote.as_ref(), NOW).unwrap().status,
         SyncOutcomeStatus::Uploaded { seq: 1 }
@@ -872,6 +873,7 @@ fn conflict_resolve_undo_and_sync_converge_via_runner() {
     };
     assert_eq!(seq_a2, seq_initial + 1);
     let engine_b = SyncEngine::open(&root_b, &config_b, "测试设备").unwrap();
+    engine_b.start_sync_scope(fullfold_core::sync::SyncScope::default()).unwrap();
     let out_b2 = engine_b.sync_once(remote.as_ref(), NOW + 300).unwrap();
     assert_eq!(out_b2.conflicts.len(), 1);
     let draft = out_b2.conflicts[0].clone();
@@ -1054,6 +1056,10 @@ fn idle_tick_checks_only_remote_head_and_head_change_triggers_full_sync() {
     store_b
         .save(&account_b, &secret.to_store_string().unwrap())
         .unwrap();
+    let paths_b = SyncPaths::for_library(&config_dir_b, &library_id);
+    let mut state_b = LibrarySyncState::new(library_id.clone());
+    state_b.sync_start = fullfold_core::sync::SyncStartState::Started;
+    paths_b.save_state(&state_b).unwrap();
     let pushed = sync_now(&ctx_b, true, CloudSyncTrigger::ManualSync, NOW + 150);
     assert!(pushed.outcome.is_some());
     let head_after_b = state_of(&ctx_b).last_head.unwrap();
@@ -1821,6 +1827,7 @@ fn cancelled_ctx_fixture(tmp: &Path) -> (CloudSyncContext, CloudConnectionConfig
     let mut state = LibrarySyncState::new(library_id.clone());
     state.sync_enabled = true;
     state.backup_done = true;
+    state.sync_start = fullfold_core::sync::SyncStartState::Started;
     paths.save_state(&state).unwrap();
     (ctx, config, secret, library_id)
 }
@@ -2618,4 +2625,106 @@ fn scope_capacity_unknown_and_legacy_state_continue_syncing() {
     assert_eq!(state.sync_scope.videos, true);
     assert_eq!(state.sync_start, SyncStartState::Started);
     assert!(state.sync_scope.images && state.sync_scope.clips);
+}
+
+#[test]
+fn scope_corrupt_or_missing_state_fails_closed_and_persist_state_failure_rolls_back() {
+    use fullfold_core::sync::{SyncScope, SyncStartState};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("library");
+    let config_dir = tmp.path().join("config");
+    let backend = Fullfold::open(&root).unwrap();
+    capture_article(&backend, "状态门样本", BASE_TEXT);
+    let library_id = backend.info().id;
+    let remote = Arc::new(MemoryRemote::new());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let store = Arc::new(InMemorySecretStore::new());
+    let ctx = connected_ctx(
+        root.clone(),
+        config_dir.clone(),
+        library_id.clone(),
+        1,
+        store.clone(),
+        remote.clone(),
+        calls.clone(),
+    );
+    let cfg = s3_config("状态门");
+    let secret = CloudSecret::s3("alice-key", "secret-value");
+    save_connection_only(&ctx, &cfg, &secret, false).unwrap();
+    let paths = SyncPaths::for_library(&config_dir, &library_id);
+
+    // state 损坏：已有连接但读取失败 → fail-closed（未开始/零上传）。
+    fs::write(paths.state_path(), b"{not valid json").unwrap();
+    let corrupt = tick(&ctx, true, true, NOW);
+    assert_eq!(
+        corrupt.outcome.as_ref().map(|o| o.kind),
+        Some(CloudSyncOutcomeKind::ScopeNotStarted)
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(remote.put_object_calls(), 0);
+    assert_eq!(remote.get_head_calls(), 0);
+
+    // state 缺失：已有连接但无状态文件 → 同样 fail-closed（不再默认放行 Started）。
+    fs::remove_file(paths.state_path()).unwrap();
+    let missing = tick(&ctx, true, true, NOW + 1);
+    assert_eq!(
+        missing.outcome.as_ref().map(|o| o.kind),
+        Some(CloudSyncOutcomeKind::ScopeNotStarted)
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(remote.put_object_calls(), 0);
+
+    // 已开始库被调整为全不选：落回 NotStarted，自动路径零上传。
+    fs::remove_file(paths.state_path()).ok();
+    SyncPaths::for_library(&config_dir, &library_id).save_state(&fullfold_core::sync::LibrarySyncState {
+        library_id: library_id.clone(),
+        sync_scope: SyncScope::default(),
+        sync_start: SyncStartState::Started,
+        ..Default::default()
+    })
+    .unwrap();
+    let emptied = set_scope(
+        &ctx,
+        SyncScope {
+            images: false,
+            clips: false,
+            videos: false,
+        },
+        NOW + 2,
+    );
+    assert_eq!(emptied.snapshot.sync_start, SyncStartState::NotStarted);
+    assert_eq!(remote.put_object_calls(), 0);
+    let blocked = tick(&ctx, true, true, NOW + 3);
+    assert_eq!(
+        blocked.outcome.as_ref().map(|o| o.kind),
+        Some(CloudSyncOutcomeKind::ScopeNotStarted)
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+    // 新连接保存时 state 落盘失败：回滚凭据且不留下连接，返回明确错误。
+    let tmp2 = tempfile::tempdir().unwrap();
+    let root2 = tmp2.path().join("library2");
+    let config2 = tmp2.path().join("config2");
+    let backend2 = Fullfold::open(&root2).unwrap();
+    capture_article(&backend2, "保存失败样本", BASE_TEXT);
+    let library_id2 = backend2.info().id;
+    let remote2 = Arc::new(MemoryRemote::new());
+    let calls2 = Arc::new(AtomicUsize::new(0));
+    let store2 = Arc::new(InMemorySecretStore::new());
+    let ctx2 = connected_ctx(
+        root2,
+        config2.clone(),
+        library_id2.clone(),
+        1,
+        store2.clone(),
+        remote2.clone(),
+        calls2,
+    );
+    let paths2 = SyncPaths::for_library(&config2, &library_id2);
+    fs::create_dir_all(paths2.state_path()).unwrap(); // state.json 被目录占位，原子写必失败
+    let err = save_connection_only(&ctx2, &cfg, &secret, false).unwrap_err();
+    assert!(err.contains("保存同步状态失败"), "{err}");
+    assert_eq!(load_connection(&config2, &library_id2), None);
+    assert!(store2.accounts().is_empty(), "state 失败必须回滚新凭据");
+    assert_eq!(remote2.put_object_calls(), 0);
 }

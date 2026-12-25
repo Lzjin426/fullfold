@@ -1,5 +1,7 @@
 //! 后台运行环境不可用时的消息兜底（`cloud_sync_runtime` 的细分模块）。
 
+#![cfg(not(target_family = "wasm"))]
+
 use std::sync::atomic::AtomicBool;
 
 use fullfold_core::sync::SyncProgress;

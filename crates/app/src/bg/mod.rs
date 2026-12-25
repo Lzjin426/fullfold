@@ -93,6 +93,8 @@ mod cloud_sync_progress;
 mod cloud_sync_remote_build;
 #[cfg(not(target_family = "wasm"))]
 mod cloud_sync_more;
+#[cfg(not(target_family = "wasm"))]
+mod cloud_sync_persist;
 mod cloud_sync_scope;
 #[cfg(not(target_family = "wasm"))]
 mod cloud_sync_control;
@@ -100,6 +102,7 @@ mod cloud_sync_control;
 mod cloud_sync_ops;
 #[cfg(not(target_family = "wasm"))]
 mod cloud_sync_runtime;
+#[cfg(not(target_family = "wasm"))]
 mod cloud_sync_unavailable;
 #[cfg(not(target_family = "wasm"))]
 mod cloud_sync_selfhost;

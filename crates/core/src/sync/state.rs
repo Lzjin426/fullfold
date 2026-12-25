@@ -322,7 +322,8 @@ impl Default for LibrarySyncState {
             sync_enabled: true,
             paused: false,
             sync_scope: crate::sync::scope::SyncScope::default(),
-            sync_start: crate::sync::scope::SyncStartState::Started,
+            // fail-closed：无状态文件/新建状态默认未开始；旧状态文件有字段迁移为 Started。
+            sync_start: crate::sync::scope::SyncStartState::NotStarted,
             last_head: None,
             baseline_commit: None,
             baseline_tree: None,

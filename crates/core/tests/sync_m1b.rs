@@ -454,18 +454,21 @@ fn sync_merge_assets_items_library_and_tombstones_three_way() {
             purged_at_ms: 1_000_000 - 31 * 86_400_000,
             device: "dev_ours".into(),
             seen_by: vec!["dev_theirs".into(), "dev_ours".into()],
+            kind: None,
         },
         ItemTombstone {
             id: "cap_old_missing".into(),
             purged_at_ms: 1_000_000 - 31 * 86_400_000,
             device: "dev_ours".into(),
             seen_by: vec!["dev_ours".into()],
+            kind: None,
         },
         ItemTombstone {
             id: "cap_fresh".into(),
             purged_at_ms: 1_000_000 - 86_400_000,
             device: "dev_theirs".into(),
             seen_by: vec!["dev_ours".into(), "dev_theirs".into()],
+            kind: None,
         },
     ];
     let base_snapshot = snapshot(&base_root, false, base_tombstones.clone());

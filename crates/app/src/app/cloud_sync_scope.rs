@@ -1,5 +1,7 @@
 //! 云同步范围显式开始 / 稍后设置 / 容量请求（`app::cloud_sync` 的细分模块）。
 
+#![cfg(not(target_family = "wasm"))]
+
 use gpui::Context;
 
 use crate::bg::cloud_sync_msgs::CloudSyncJob;

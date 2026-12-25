@@ -270,81 +270,13 @@ pub fn save_connection_only(
     secret: &CloudSecret,
     sync_videos: bool,
 ) -> Result<CloudSyncUpdate, String> {
-    let normalized = persist_connection(ctx, config, secret, sync_videos)?;
+    let normalized = super::cloud_sync_persist::persist_connection(ctx, config, secret, sync_videos)?;
     Ok(update_from_bundle(
         ctx,
         Some(normalized),
         CloudSyncTrigger::SaveConnection,
         None,
     ))
-}
-
-fn persist_connection(
-    ctx: &CloudSyncContext,
-    config: &CloudConnectionConfig,
-    secret: &CloudSecret,
-    _sync_videos: bool,
-) -> Result<CloudConnectionConfig, String> {
-    let normalized = (*config).clone().normalized();
-    let config = &normalized;
-    config.validate()?;
-    secret.validate_for(config.kind())?;
-    let new_account = secret_account_for(ctx.edition, &ctx.library_id, config);
-    let encoded = secret.to_store_string()?;
-    let old_connection = load_connection(&ctx.config_dir, &ctx.library_id);
-    let old_account = old_connection
-        .as_ref()
-        .map(|old| secret_account_for(ctx.edition, &ctx.library_id, old));
-    let same_account = old_account.as_deref() == Some(new_account.as_str());
-    let old_raw = old_account
-        .as_ref()
-        .and_then(|account| ctx.store.load(account).ok().flatten());
-    if let Err(error) = ctx.store.save(&new_account, &encoded) {
-        return Err(format!("保存云同步凭据失败：{error}"));
-    }
-    let mut old_secret_removed = false;
-    if let Some(old_account) = old_account.as_deref() {
-        if !same_account {
-            if let Err(error) = ctx.store.delete(old_account) {
-                let _ = ctx.store.delete(&new_account);
-                return Err(format!(
-                    "删除旧连接凭据失败：{error}（已保留原连接，请重试）"
-                ));
-            }
-            old_secret_removed = true;
-        }
-    }
-    if let Err(error) = save_connection(&ctx.config_dir, &ctx.library_id, config) {
-        let _ = ctx.store.delete(&new_account);
-        if same_account {
-            if let Some(raw) = old_raw.as_deref() {
-                let _ = ctx.store.save(&new_account, raw);
-            }
-        } else if old_secret_removed {
-            if let (Some(old_account), Some(raw)) = (old_account.as_deref(), old_raw.as_deref()) {
-                let _ = ctx.store.save(old_account, raw);
-            }
-        }
-        return Err(format!("保存连接配置失败：{error}"));
-    }
-    let paths = ctx.paths();
-    let mut state = paths
-        .load_state()
-        .unwrap_or_else(|_| LibrarySyncState::new(ctx.library_id.clone()));
-    state.sync_enabled = true;
-    state.paused = false;
-    // 新连接保存后进入「待选范围」：默认图像/剪藏开、视频关，用户明确开始前零上传。
-    state.sync_scope = SyncScope::default();
-    state.sync_start = SyncStartState::NotStarted;
-    state.last_error = None;
-    state.skipped_oversize.clear();
-    write_persisted_failure(&mut state, None, None, 0);
-    save_bundle_state(ctx, &state);
-    let _ = ctx.paths().clear_progress();
-    // 新连接已生效且持久化 paused=false：同步清除本次运行的暂停令牌，
-    // 避免暂停态下更换存储/部署完成后后续同步仍被零网络拦截。
-    ctx.pause.store(false, Ordering::SeqCst);
-    Ok(normalized)
 }
 
 /// 保存连接（非密配置 + 系统凭据存储 + 状态落盘）。
@@ -360,7 +292,7 @@ pub fn save_connection_and_sync(
     sync_videos: bool,
     _now_ms: i64,
 ) -> Result<CloudSyncUpdate, String> {
-    let connection = persist_connection(ctx, config, secret, sync_videos)?;
+    let connection = super::cloud_sync_persist::persist_connection(ctx, config, secret, sync_videos)?;
     Ok(update_from_bundle(
         ctx,
         Some(connection),

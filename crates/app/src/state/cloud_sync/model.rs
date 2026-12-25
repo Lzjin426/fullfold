@@ -368,7 +368,7 @@ impl CloudSyncState {
         self.busy = self.syncing || self.testing || self.history_loading;
         self.status = derive_status(&CloudStatusInput {
             connected: self.connected(),
-            enabled: self.enabled && self.scope_started(),
+            enabled: self.enabled && (self.scope_started() || self.last_failure.is_some()),
             paused: self.paused,
             syncing: self.syncing,
             open_conflicts: self.open_conflicts.len(),

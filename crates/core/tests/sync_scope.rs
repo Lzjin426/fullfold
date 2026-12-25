@@ -385,10 +385,21 @@ fn capacity_stats_estimate_and_unknown_state() {
     assert!(cap.estimated_upload_bytes > 0);
     assert_eq!(cap.cloud_used_bytes, None);
 
-    // 空远端：已用 0（已知），预计上传为所选范围本地快照大小。
+    // 空远端：已用 0（已知），预计上传精确等于所选范围本地快照总字节。
+    let state = eng.load_state().unwrap();
+    let local = Snapshot::from_library(
+        &root,
+        &SnapshotOptions {
+            scope,
+            tombstones: state.tombstones.clone(),
+        },
+    )
+    .unwrap();
+    let expected_total: u64 = local.tree.entries.iter().map(|entry| entry.size).sum();
     let cap = eng.capacity(Some(&remote), scope).unwrap();
     assert_eq!(cap.cloud_used_bytes, Some(0));
-    assert_eq!(cap.estimated_upload_bytes, cap.estimated_upload_bytes.max(1));
+    assert_eq!(cap.estimated_upload_bytes, expected_total);
+    assert!(expected_total > 0);
 
     // 同步后云端已用已知、预计上传归零（未选视频原文件不计入）。
     eng.save_scope(scope, SyncStartState::Started).unwrap();
@@ -409,6 +420,47 @@ fn capacity_stats_estimate_and_unknown_state() {
     assert_eq!(cap.cloud_used_bytes, None);
     assert_eq!(cap.usage.clips.count, 1);
 
+    // 远端部分已有（同步后本地新增一张图 + 修改剪藏正文）→ 预计上传只算增量。
+    let _extra = write_item(
+        &root,
+        "cap_img_extra_0000000000000000006",
+        "image",
+        serde_json::json!({}),
+        &[("files/original.png", b"brand-new-image-bytes")],
+    );
+    fs::write(clip.join("files/content.md"), b"# clip body\n\nupdated content\n").unwrap();
+    let cap = eng.capacity(Some(&remote), scope).unwrap();
+    assert!(cap.cloud_used_bytes.unwrap() > 0);
+    let state = eng.load_state().unwrap();
+    let local = Snapshot::from_library(
+        &root,
+        &SnapshotOptions {
+            scope,
+            tombstones: state.tombstones.clone(),
+        },
+    )
+    .unwrap();
+    let remote_tree = remote_tree(&remote).unwrap();
+    let remote_map: std::collections::BTreeMap<&str, (&str, u64)> = remote_tree
+        .entries
+        .iter()
+        .map(|entry| (entry.path.as_str(), (entry.sha.as_str(), entry.size)))
+        .collect();
+    let mut seen_sha: BTreeSet<(&str, u64)> = BTreeSet::new();
+    let mut expected_pending = 0u64;
+    for entry in &local.tree.entries {
+        let unchanged = remote_map
+            .get(entry.path.as_str())
+            .is_some_and(|(sha, size)| *sha == entry.sha && *size == entry.size);
+        if !unchanged && seen_sha.insert((entry.sha.as_str(), entry.size)) {
+            expected_pending += entry.size;
+        }
+    }
+    assert!(expected_pending > 0);
+    assert_eq!(cap.estimated_upload_bytes, expected_pending);
+    let local_total: u64 = local.tree.entries.iter().map(|entry| entry.size).sum();
+    assert!(cap.estimated_upload_bytes < local_total, "增量应小于全量");
+
     // 视频开启后预计上传包含视频原文件（远端尚无）。
     let cap_videos = eng
         .capacity(
@@ -420,7 +472,215 @@ fn capacity_stats_estimate_and_unknown_state() {
             },
         )
         .unwrap();
-    assert!(cap_videos.estimated_upload_bytes >= cap_videos.selected_bytes);
+    let cap_default_remote = eng.capacity(Some(&remote), scope).unwrap();
+    assert!(
+        cap_videos.estimated_upload_bytes > cap_default_remote.estimated_upload_bytes,
+        "开启视频后预计上传应增加视频原文件字节"
+    );
+}
+
+fn remote_tree(remote: &MemoryRemote) -> Option<Tree> {
+    let head = remote.head()?;
+    let commit = Commit::parse(
+        &remote
+            .stored_key(&ObjectKey::Commit(head.head.commit))
+            .unwrap(),
+    )
+    .unwrap();
+    Some(
+        Tree::parse(
+            &remote
+                .stored_key(&ObjectKey::Tree(commit.tree))
+                .unwrap(),
+        )
+        .unwrap(),
+    )
+}
+
+fn remote_tombstone_ids(remote: &MemoryRemote) -> Vec<String> {
+    let Some(tree) = remote_tree(remote) else {
+        return Vec::new();
+    };
+    let Some(entry) = tree
+        .entries
+        .iter()
+        .find(|entry| entry.path == "meta/tombstones.json")
+    else {
+        return Vec::new();
+    };
+    let bytes = remote
+        .stored_key(&ObjectKey::Blob(entry.sha.clone()))
+        .unwrap();
+    let doc: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    doc["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn unselected_tombstones_never_uploaded_or_paired_with_reattached_items() {
+    // 场景 A：远端仍有图像 X；本地 state 含 X 墓碑且本地无 X；images=false/clips=true。
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("lib");
+    let config = tmp.path().join("config");
+    init_library(&root, "lib_tomb_a");
+    let (img_dir, _clip_dir, _video_dir) = write_scope_assets(&root);
+    let remote = MemoryRemote::new();
+    let eng = engine(&root, &config, "A");
+    eng.save_scope(
+        SyncScope {
+            images: true,
+            clips: true,
+            videos: true,
+        },
+        SyncStartState::Started,
+    )
+    .unwrap();
+    eng.sync_once(&remote, 1_800_000_000_000).unwrap();
+    let img_id = "cap_img_000000000000000000000001";
+    assert!(tree_paths(&remote).iter().any(|p| p.contains(img_id)));
+
+    // 本地删除 X 并写入墓碑，然后切到只选剪藏。
+    fs::remove_dir_all(&img_dir).unwrap();
+    let paths = SyncPaths::for_library(&config, "lib_tomb_a");
+    let mut state = paths.load_state().unwrap();
+    state.tombstones.push(ItemTombstone {
+        id: img_id.to_string(),
+        purged_at_ms: 1_800_000_000_500,
+        device: eng.device().id.clone(),
+        seen_by: Vec::new(),
+        kind: None,
+    });
+    paths.save_state(&state).unwrap();
+    eng.save_scope(
+        SyncScope {
+            images: false,
+            clips: true,
+            videos: false,
+        },
+        SyncStartState::Started,
+    )
+    .unwrap();
+    // 修改所选剪藏以触发上传路径，验证未选远端图像不计入 downloaded_items。
+    fs::write(
+        tmp.path()
+            .join("lib/2026/2026-12/cap_clip_00000000000000000000002/files/content.md"),
+        b"# clip body\n\nchanged while images unselected\n",
+    )
+    .unwrap();
+    let puts_before = remote.put_object_calls();
+    eng.sync_once(&remote, 1_800_000_001_000).unwrap();
+    assert!(
+        tree_paths(&remote).iter().any(|p| p.contains(img_id)),
+        "远端已有未选图像不得被墓碑删除"
+    );
+    assert!(
+        !remote_tombstone_ids(&remote).contains(&img_id.to_string()),
+        "不得出现「条目存在 + 同名墓碑」"
+    );
+    assert!(
+        remote.put_object_calls() == puts_before
+            || !remote_tombstone_ids(&remote).contains(&img_id.to_string())
+    );
+    let state_after = paths.load_state().unwrap();
+    assert!(
+        state_after.tombstones.iter().any(|t| t.id == img_id),
+        "本机未选墓碑不应从 state 丢失"
+    );
+    if let Some(last_log) = state_after.log.last() {
+        assert_eq!(
+            last_log.downloaded_items, 0,
+            "远端已有未选图像不应计作 downloaded_items"
+        );
+    }
+
+    // 场景 B：远端空、本地仅剪藏 + state 含未选图像墓碑 X → 首次同步不上传 X 墓碑。
+    let root_b = tmp.path().join("lib_b");
+    let config_b = tmp.path().join("config_b");
+    init_library(&root_b, "lib_tomb_b");
+    write_item(
+        &root_b,
+        "cap_clip_only_00000000000000000001",
+        "article",
+        serde_json::json!({}),
+        &[("files/content.md", b"# only clip\n")],
+    );
+    let paths_b = SyncPaths::for_library(&config_b, "lib_tomb_b");
+    paths_b.ensure_dirs().unwrap();
+    let mut state_b = LibrarySyncState::new("lib_tomb_b");
+    state_b.tombstones.push(ItemTombstone {
+        id: "cap_old_image_tomb".to_string(),
+        purged_at_ms: 1_800_000_000_000,
+        device: "dev_a".to_string(),
+        seen_by: Vec::new(),
+        kind: None,
+    });
+    paths_b.save_state(&state_b).unwrap();
+    let remote_b = MemoryRemote::new();
+    let eng_b = engine(&root_b, &config_b, "B");
+    eng_b
+        .save_scope(
+            SyncScope {
+                images: false,
+                clips: true,
+                videos: false,
+            },
+            SyncStartState::Started,
+        )
+        .unwrap();
+    eng_b.sync_once(&remote_b, 1_800_000_002_000).unwrap();
+    assert!(
+        !remote_tombstone_ids(&remote_b).contains(&"cap_old_image_tomb".to_string()),
+        "未选/未知分类墓碑首次同步也不得上传"
+    );
+    assert!(paths_b
+        .load_state()
+        .unwrap()
+        .tombstones
+        .iter()
+        .any(|t| t.id == "cap_old_image_tomb"));
+}
+
+#[test]
+fn selected_category_tombstone_still_propagates_and_empty_scope_blocks_start() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("lib");
+    let config = tmp.path().join("config");
+    init_library(&root, "lib_tomb_sel");
+    let (img_dir, _clip_dir, _video_dir) = write_scope_assets(&root);
+    let remote = MemoryRemote::new();
+    let eng = engine(&root, &config, "A");
+    eng.save_scope(SyncScope::default(), SyncStartState::Started)
+        .unwrap();
+    eng.sync_once(&remote, 1_800_000_000_000).unwrap();
+    let img_id = "cap_img_000000000000000000000001";
+    fs::remove_dir_all(&img_dir).unwrap();
+    eng.sync_once(&remote, 1_800_000_001_000).unwrap();
+    assert!(
+        !tree_paths(&remote).iter().any(|p| p.contains(img_id)),
+        "所选分类删除应删除远端条目"
+    );
+    assert!(
+        remote_tombstone_ids(&remote).contains(&img_id.to_string()),
+        "所选分类删除墓碑应正常上传"
+    );
+
+    // 空选择：save_scope 降级为 NotStarted，start_sync_scope 拒绝，零上传。
+    let empty = SyncScope {
+        images: false,
+        clips: false,
+        videos: false,
+    };
+    let state = eng.save_scope(empty, SyncStartState::Started).unwrap();
+    assert_eq!(state.sync_start, SyncStartState::NotStarted);
+    assert!(eng.start_sync_scope(empty).is_err());
+    let puts = remote.put_object_calls();
+    let out = eng.sync_once(&remote, 1_800_000_002_000).unwrap();
+    assert_eq!(out.status, SyncOutcomeStatus::ScopeNotStarted);
+    assert_eq!(remote.put_object_calls(), puts);
 }
 
 fn failing_after_clear(remote: MemoryRemote) -> MemoryRemote {

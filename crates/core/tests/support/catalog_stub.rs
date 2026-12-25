@@ -51,7 +51,11 @@ pub fn setup_library(root: &Path) -> Vec<String> {
 }
 
 pub fn engine(root: &Path, config: &Path) -> SyncEngine {
-    SyncEngine::open(root, config, "Alice 的电脑").unwrap()
+    let engine = SyncEngine::open(root, config, "Alice 的电脑").unwrap();
+    if !engine.paths().state_path().is_file() {
+        engine.start_sync_scope(SyncScope::default()).unwrap();
+    }
+    engine
 }
 
 // ---------------------------------------------------------------- loopback stub

@@ -1,5 +1,7 @@
 //! 同步范围显式开始门、稍后设置与容量查询（`cloud_sync` 的细分模块）。
 
+#![cfg(not(target_family = "wasm"))]
+
 use std::sync::atomic::Ordering;
 
 use fullfold_core::sync::{
@@ -83,7 +85,10 @@ pub fn set_scope(
         .unwrap_or_else(|_| LibrarySyncState::new(ctx.library_id.clone()));
     let started = state.sync_started();
     state.sync_scope = scope;
-    if !started {
+    if !scope.any_selected() {
+        // 已 Started 库收到全不选：拒绝保持 Started，落回 NotStarted（零上传）。
+        state.sync_start = SyncStartState::NotStarted;
+    } else if !started {
         state.sync_start = SyncStartState::Deferred;
     }
     state.last_error = None;
@@ -114,8 +119,12 @@ pub fn capacity(
     if ctx.is_cancelled() {
         return Err(CANCELLED_MESSAGE.to_string());
     }
-    let engine = open_engine(ctx).map_err(|error| describe_sync_error(SyncBackend::S3, &error))?;
     let connection = load_connection(&ctx.config_dir, &ctx.library_id);
+    let backend = connection
+        .as_ref()
+        .map(|conn| conn.kind().sync_backend())
+        .unwrap_or(SyncBackend::S3);
+    let engine = open_engine(ctx).map_err(|error| describe_sync_error(backend, &error))?;
     let remote = connection.and_then(|conn| {
         let secret = load_secret_for(ctx, &conn).ok()?;
         build_remote_checked(ctx, &conn, &secret).ok()
@@ -125,7 +134,7 @@ pub fn capacity(
         Err(error) if is_cancelled_sync_error(&error) || ctx.is_cancelled() => {
             Err(CANCELLED_MESSAGE.to_string())
         }
-        Err(error) => Err(describe_sync_error(SyncBackend::S3, &error)),
+        Err(error) => Err(describe_sync_error(backend, &error)),
     }
 }
 

@@ -81,7 +81,8 @@ impl SyncStartState {
 }
 
 /// 条目内容分类。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ItemCategory {
     /// 图像。
     Image,
@@ -406,6 +407,19 @@ fn pending_bytes_against(local: &Tree, remote: &Tree) -> u64 {
     total
 }
 
+/// 墓碑是否属于未选分类或分类未知（fail-safe：images/clips 任一无选时不上传未知分类墓碑）。
+pub fn tombstone_is_unselected_or_unsafe(
+    tombstone: &crate::sync::snapshot::ItemTombstone,
+    scope: &SyncScope,
+) -> bool {
+    match tombstone.kind {
+        Some(ItemCategory::Image) => !scope.images,
+        Some(ItemCategory::Clip) => !scope.clips,
+        Some(ItemCategory::Video) => false,
+        None => !(scope.images && scope.clips),
+    }
+}
+
 /// 一次范围过滤的结果集合：被排除的条目 ID、条目目录与资产路径。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScopeExclusions {
@@ -521,6 +535,8 @@ pub fn reattach_unselected(
     for (id, item) in &theirs.items {
         if exclusions.item_ids.contains(id) {
             merged.items.insert(id.clone(), item.clone());
+            // 还原远端已有未选条目时清掉同名墓碑，绝不出现「条目存在 + 墓碑」。
+            merged.tombstones.remove(id);
         }
     }
     for path in &exclusions.asset_paths {
