@@ -157,6 +157,10 @@ pub struct CloudSyncState {
     pub initial_refresh_done: bool,
     /// 本次建库后是否尚未完成首次全量同步（启动后首次自动同步做一次全量追赶）。
     pub initial_full_sync_pending: bool,
+    /// 部署已完成、等待派发首次全量同步（连接快照尚未到达时保留，到达后派发一次）。
+    pub deployment_sync_pending: bool,
+    /// 本次部署是否已认领过首次全量同步（重复完成回包不重复派发）。
+    pub deployment_sync_claimed: bool,
     /// 本地改动防抖令牌（旧防抖回调失效）。
     pub local_change_debounce_token: u64,
     /// 定时错峰轮换序号。
@@ -262,6 +266,8 @@ impl CloudSyncState {
             last_foreground_sync_ms: None,
             initial_refresh_done: false,
             initial_full_sync_pending: true,
+            deployment_sync_pending: false,
+            deployment_sync_claimed: false,
             local_change_debounce_token: 0,
             timer_epoch: 0,
             selfhost_health: None,
@@ -442,6 +448,49 @@ impl CloudSyncState {
         }
         self.recompute_status();
         true
+    }
+
+    /// 新一轮部署开始：清除上一轮部署的首次同步认领标记。
+    pub fn note_deploy_started(&mut self) {
+        self.deployment_sync_pending = false;
+        self.deployment_sync_claimed = false;
+    }
+
+    /// 部署成功完成（连接即将或已经落盘）：待派发一次首次全量同步。
+    /// 同一轮部署的重复完成回包不重新置位。
+    pub fn note_deploy_finished(&mut self) {
+        if !self.deployment_sync_claimed {
+            self.deployment_sync_pending = true;
+        }
+    }
+
+    /// 是否存在待派发的部署后首次全量同步。
+    pub fn has_pending_deploy_sync(&self) -> bool {
+        self.deployment_sync_pending
+    }
+
+    /// 尝试认领部署后的首次全量同步：
+    /// - 库代次不匹配或没有待派发任务 → false；
+    /// - 连接快照尚未到达 → 保留待派发并返回 false（快照到达后再派发）；
+    /// - 已关闭/暂停/已有同步在飞 → 不派发并清除待派发（尊重用户开关与串行队列）；
+    /// - 认领成功 → 标记 `syncing` 并重置失败退避，返回 true（调用方派发 `force_full`）。
+    pub fn try_claim_deploy_full_sync(&mut self, library_gen: u64) -> bool {
+        if !self.is_current_library(library_gen) || !self.deployment_sync_pending {
+            return false;
+        }
+        if !self.connected() {
+            return false;
+        }
+        self.deployment_sync_pending = false;
+        self.deployment_sync_claimed = true;
+        if !self.enabled || self.paused || self.syncing {
+            return false;
+        }
+        self.last_failure = None;
+        self.backoff_until = None;
+        self.backoff_attempts = 0;
+        self.initial_full_sync_pending = true;
+        self.mark_sync_started(library_gen, true)
     }
 
     /// 标记开始连接测试。

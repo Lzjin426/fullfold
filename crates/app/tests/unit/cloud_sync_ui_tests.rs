@@ -296,7 +296,7 @@ fn status_lines_actions_notes_and_sidebar_tooltips_match_prototype() {
     );
     assert_eq!(
         daily_status_line(&CloudSyncStatus::Syncing, true, false, s3),
-        "正在同步改动…"
+        "正在同步，首次上传可能需要一些时间…"
     );
     assert_eq!(
         daily_status_line(&CloudSyncStatus::OfflineStaged, true, false, s3),
@@ -484,12 +484,87 @@ fn connection_failures_use_core_human_messages_per_backend() {
         crate::bg::cloud_sync::deploy_error_message(&initialized),
         "服务已完成初始化，请使用已有连接密钥连接。"
     );
+    let unreachable = DeployError::new(
+        DeployErrorKind::ServiceUnreachable,
+        "qk_secret_should_not_echo https://worker.example.workers.dev",
+    );
+    let message = crate::bg::cloud_sync::deploy_error_message(&unreachable);
+    assert!(message.contains("workers.dev"), "{message}");
+    assert!(message.contains("网络或代理"), "{message}");
+    assert!(message.contains("服务已创建"), "{message}");
+    assert!(message.contains("不会重复创建"), "{message}");
+    assert!(!message.contains("qk_secret"), "不得回显密钥：{message}");
+    assert!(!message.contains("http"), "不得回显 URL：{message}");
+}
+
+#[test]
+fn deploy_finish_dispatches_initial_full_sync_once_and_respects_pause() {
+    let self_hosted = || CloudConnectionConfig::new_self_hosted("自部署", "https://sync.example.com");
+
+    // 连接已落地：完成回包认领一次全量同步并进入 syncing。
+    let mut state = CloudSyncState::new();
+    state.reset_for_library(Some("lib-example".to_string()));
+    let generation = state.library_gen;
+    state.connection = Some(self_hosted());
+    state.note_deploy_started();
+    state.note_deploy_finished();
+    assert!(state.has_pending_deploy_sync());
+    assert!(state.try_claim_deploy_full_sync(generation));
+    assert!(state.syncing, "认领后应进入 syncing 防并发");
+    assert!(state.initial_full_sync_pending);
+    assert!(!state.has_pending_deploy_sync());
+
+    // 重复完成回包（含同步已收敛后）：不重新置位、不双派发。
+    state.note_deploy_finished();
+    assert!(!state.has_pending_deploy_sync());
+    assert!(!state.try_claim_deploy_full_sync(generation));
+    state.syncing = false;
+    state.initial_full_sync_pending = false;
+    state.note_deploy_finished();
+    assert!(!state.has_pending_deploy_sync());
+    assert!(!state.try_claim_deploy_full_sync(generation));
+    assert!(!state.syncing);
+
+    // 暂停：尊重用户暂停，不派发且不残留待派发。
+    let mut state = CloudSyncState::new();
+    state.reset_for_library(Some("lib-example".to_string()));
+    let generation = state.library_gen;
+    state.connection = Some(self_hosted());
+    state.paused = true;
+    state.note_deploy_finished();
+    assert!(!state.try_claim_deploy_full_sync(generation));
+    assert!(!state.syncing);
+    assert!(!state.has_pending_deploy_sync());
+
+    // 关闭自动同步：同样不派发。
+    let mut state = CloudSyncState::new();
+    state.reset_for_library(Some("lib-example".to_string()));
+    let generation = state.library_gen;
+    state.connection = Some(self_hosted());
+    state.enabled = false;
+    state.note_deploy_finished();
+    assert!(!state.try_claim_deploy_full_sync(generation));
+    assert!(!state.has_pending_deploy_sync());
+
+    // 连接快照晚于完成回包：保留待派发，快照落地后只认领一次。
+    let mut state = CloudSyncState::new();
+    state.reset_for_library(Some("lib-example".to_string()));
+    let generation = state.library_gen;
+    state.note_deploy_finished();
+    assert!(state.has_pending_deploy_sync());
+    assert!(!state.try_claim_deploy_full_sync(generation));
+    assert!(state.has_pending_deploy_sync(), "连接未落地时保留待派发");
+    state.connection = Some(self_hosted());
+    assert!(state.try_claim_deploy_full_sync(generation));
+    assert!(state.syncing);
+    assert!(!state.try_claim_deploy_full_sync(generation), "只能派发一次");
 }
 
 #[test]
 fn deploy_progress_state_machine_and_pause_resume() {
     let mut deploy = DeployProgress::default();
-    assert_eq!(deploy.progress_label(), "0 / 19 秒");
+    assert_eq!(deploy.progress_label(), "已用 0 秒");
+    assert_eq!(deploy.fraction(), 0.0);
     assert_eq!(deploy.stage(), 0);
     assert_eq!(
         [0, 1, 2].map(|i| deploy.step_label(i)),
@@ -502,9 +577,13 @@ fn deploy_progress_state_machine_and_pause_resume() {
     deploy.start();
     assert!(deploy.is_running());
     assert!(!deploy.can_start(true));
+    assert!(
+        deploy.running_note().contains("后台开始首次同步"),
+        "无 detail 时也应有可理解的进行中说明"
+    );
     assert_eq!(deploy.step_label(0), "进行中");
     deploy.tick(2.9);
-    assert_eq!(deploy.progress_label(), "2 / 19 秒");
+    assert_eq!(deploy.progress_label(), "已用 2 秒");
     assert_eq!(deploy.stage(), 0);
     deploy.tick(0.2);
     assert_eq!(deploy.stage(), 1);
@@ -515,7 +594,8 @@ fn deploy_progress_state_machine_and_pause_resume() {
     deploy.tick(12.9);
     assert_eq!(deploy.stage(), 2);
     assert!(deploy.step_done(0) && deploy.step_done(1) && deploy.step_current(2));
-    assert!((deploy.fraction() - 16.0 / 19.0).abs() < 0.001);
+    let at_16 = deploy.fraction();
+    assert!(at_16 > 0.0 && at_16 < 1.0, "运行中比例必须 <1 且不为 0");
 
     // 暂停保留进度；继续从原进度推进。
     deploy.pause();
@@ -527,15 +607,23 @@ fn deploy_progress_state_machine_and_pause_resume() {
     deploy.start();
     assert!(deploy.is_running());
     assert_eq!(deploy.elapsed_secs, 16.0);
+    // 长时间运行继续增长，不封顶、不归零。
     deploy.tick(10.0);
-    assert_eq!(deploy.elapsed_secs, DEPLOY_TOTAL_SECONDS);
-    assert!((deploy.fraction() - 1.0).abs() < 0.001);
+    assert_eq!(deploy.elapsed_secs, 26.0);
+    assert_eq!(deploy.progress_label(), "已用 26 秒");
+    let at_26 = deploy.fraction();
+    assert!(at_26 >= at_16 && at_26 < 1.0 && at_26 > 0.0);
+    deploy.tick(3600.0);
+    assert_eq!(deploy.progress_label(), "已用 3626 秒");
+    let long = deploy.fraction();
+    assert!(long < 1.0 && long >= at_26 && long > 0.0, "长耗时仍在 Running 时比例 <1 且不回退");
 
     // 失败归零并允许重试。
     deploy.fail("令牌无效，请重新生成。");
     assert_eq!(deploy.status, DeployStatus::Failed("令牌无效，请重新生成。".into()));
     assert_eq!(deploy.failure(), Some("令牌无效，请重新生成。"));
     assert_eq!(deploy.elapsed_secs, 0.0);
+    assert_eq!(deploy.fraction(), 0.0);
     assert_eq!(deploy.primary_label(), "开始部署");
     assert!(deploy.can_start(true));
     assert_eq!(deploy.step_label(0), "待开始");
@@ -559,7 +647,7 @@ fn cloud_sync_deploy_real_progress_checkpoint_and_resume_state() {
     assert!(!deploy.should_resume());
     assert!(!deploy.shows_resume_on_start());
 
-    // 真实 step 决定阶段；elapsed 按真实耗时推进并封顶 19 秒。
+    // 真实 step 决定阶段；elapsed 按真实耗时推进且不封顶。
     deploy.start();
     deploy.apply_progress(1, 0.4, "准备资源".to_string());
     assert_eq!(deploy.stage(), 1);
@@ -567,14 +655,18 @@ fn cloud_sync_deploy_real_progress_checkpoint_and_resume_state() {
     assert!(deploy.step_current(1));
     assert_eq!(deploy.step_label(1), "进行中");
     assert_eq!(deploy.detail(), Some("准备资源"));
+    assert_eq!(deploy.running_note(), "准备资源");
     deploy.tick(30.0);
-    assert_eq!(deploy.elapsed_secs, DEPLOY_TOTAL_SECONDS);
-    assert_eq!(deploy.progress_label(), "19 / 19 秒");
+    assert_eq!(deploy.elapsed_secs, 30.4);
+    assert_eq!(deploy.progress_label(), "已用 30 秒");
     assert_eq!(deploy.stage(), 1, "真实 step 不被视觉 elapsed 覆盖");
+    assert!(deploy.fraction() > 0.0 && deploy.fraction() < 1.0);
     deploy.apply_progress(2, 25.0, "连接服务".to_string());
     assert_eq!(deploy.stage(), 2);
-    assert_eq!(deploy.elapsed_secs, DEPLOY_TOTAL_SECONDS);
+    assert_eq!(deploy.elapsed_secs, 30.4, "真实进度只增不减");
     assert_eq!(deploy.detail(), Some("连接服务"));
+    assert!(deploy.is_running(), "Running 期间保持展示 detail");
+    assert!(deploy.fraction() < 1.0);
 
     // 暂停：保留进度并可续跑；标签与主按钮符合原型。
     deploy.apply_paused();

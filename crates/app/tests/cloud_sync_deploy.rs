@@ -475,9 +475,9 @@ fn cloud_sync_deploy_full_flow_saves_connection_triggers_sync_and_clears_checkpo
         &connection,
         CloudConnectionConfig::SelfHosted { endpoint, .. } if endpoint == &worker.base_url()
     ));
-    assert_eq!(
-        snapshot.outcome.as_ref().map(|outcome| outcome.kind),
-        Some(CloudSyncOutcomeKind::Uploaded)
+    assert!(
+        snapshot.outcome.is_none(),
+        "部署收尾只保存连接，不在保存事务内执行同步"
     );
     assert!(snapshot.snapshot.last_failure.is_none());
     let connection_key = worker.connection_key();
@@ -534,8 +534,10 @@ fn cloud_sync_deploy_full_flow_saves_connection_triggers_sync_and_clears_checkpo
     assert_eq!(setup_binding(&metadata[0]).as_deref(), Some(setup_token.as_str()));
     assert_eq!(worker.setup_count(), 1);
     assert_eq!(worker.setup_tokens(), vec![setup_token.clone()]);
-    let head = worker.head().expect("成功连接后首次同步应上传首个提交");
-    assert_eq!(head.seq, 1);
+    assert!(
+        worker.head().is_none(),
+        "部署收尾（complete_pending_save）期间不得发起首次同步网络请求"
+    );
 
     // 连接保存事务：connection.json 只含地址；密钥只进隔离凭据存储。
     let saved_path = connection_path(&config_dir, &library_id);
@@ -598,6 +600,21 @@ fn cloud_sync_deploy_full_flow_saves_connection_triggers_sync_and_clears_checkpo
     ui.finish_save();
     assert_eq!(ui.scene, fullfold_app::bg::cloud_sync::CloudSyncScene::Running);
     assert_eq!(ui.deploy, fullfold_app::bg::cloud_sync::DeployProgress::default());
+    // 切运行态后由界面派发一次 force_full 后台首次全量同步：此时才上传首个提交。
+    scheduler.submit(CloudSyncJob::CloudSyncAutoTick {
+        target: lib_target.clone(),
+        foreground: true,
+        pending_local_change: false,
+        force_full: true,
+    });
+    let sync_update = wait_snapshot(&buf, 1);
+    assert_eq!(sync_update.trigger, CloudSyncTrigger::AutoSync);
+    assert_eq!(
+        sync_update.outcome.as_ref().map(|outcome| outcome.kind),
+        Some(CloudSyncOutcomeKind::Uploaded)
+    );
+    let head = worker.head().expect("切运行态派发的首次全量同步应上传首个提交");
+    assert_eq!(head.seq, 1);
     scheduler.shutdown(Duration::from_millis(400));
 }
 
@@ -1405,7 +1422,10 @@ fn cloud_sync_deploy_save_failure_keeps_pending_result_and_retries_save_only() {
     );
     assert_eq!(store.load(&old_account).unwrap(), None, "旧凭据应被替换");
     assert!(!deploy_checkpoint_path(&config_dir, &library_id).exists());
-    assert!(worker.head().is_some(), "重试保存成功后应触发首次同步");
+    assert!(
+        worker.head().is_none(),
+        "重试保存只保存连接，不在保存事务内执行同步"
+    );
     assert_state_has_no_failure(&config_dir, &library_id);
     let second_msgs = buf.take_all();
     assert_no_secrets_in_msgs(
@@ -1562,7 +1582,10 @@ fn cloud_sync_deploy_pending_save_survives_restart_and_resumes_without_cloudflar
         CloudSecret::self_hosted(worker.connection_key())
     );
     assert!(!deploy_checkpoint_path(&config_dir, &library_id).exists());
-    assert!(worker.head().is_some(), "保存成功后应触发首次同步");
+    assert!(
+        worker.head().is_none(),
+        "重启续跑保存只保存连接，不在保存事务内执行同步"
+    );
     assert_state_has_no_failure(&config_dir, &library_id);
     let second_msgs = buf2.take_all();
     assert_no_secrets_in_msgs(
@@ -1867,7 +1890,10 @@ fn cloud_sync_deploy_exit_keeps_pending_and_restart_resumes_save_without_cloudfl
         CloudSecret::self_hosted(worker.connection_key())
     );
     assert!(!deploy_checkpoint_path(&config_dir, &library_id).exists());
-    assert!(worker.head().is_some());
+    assert!(
+        worker.head().is_none(),
+        "重开续跑保存只保存连接，不在保存事务内执行同步"
+    );
     assert_state_has_no_failure(&config_dir, &library_id);
     let second_msgs = buf2.take_all();
     assert_no_secrets_in_msgs(
@@ -1985,7 +2011,10 @@ fn cloud_sync_deploy_switch_keeps_pending_and_checkpoint_for_original_library() 
     assert!(!deploy_checkpoint_path(&config_dir, &library_a).exists());
     assert!(!deploy_checkpoint_path(&config_dir, &library_b).exists());
     assert!(!connection_path(&config_dir, &library_b).exists());
-    assert!(worker.head().is_some());
+    assert!(
+        worker.head().is_none(),
+        "切回原库续跑保存只保存连接，不在保存事务内执行同步"
+    );
     assert_state_has_no_failure(&config_dir, &library_a);
     let msgs = buf.take_all();
     assert_no_secrets_in_msgs(

@@ -1,4 +1,4 @@
-//! 云同步连接表单（S3 / WebDAV / 自部署密钥 / 配对码）与 19 秒部署向导。
+//! 云同步连接表单（S3 / WebDAV / 自部署密钥 / 配对码）与一键部署向导。
 
 use super::*;
 use super::widgets::*;
@@ -354,6 +354,10 @@ impl AppView {
             text: message.to_string(),
             kind: FormFeedbackKind::Fail,
         });
+        let running_note = deploy
+            .is_running()
+            .then(|| deploy.running_note().to_string());
+        let has_running_note = running_note.is_some();
 
         let back_key = "set:cloud:deploy:back";
         let back = cloud_button(
@@ -384,6 +388,16 @@ impl AppView {
             .child(auth_section)
             .child(div().mt(px(15.)).child(progress_header))
             .child(bar)
+            .when(has_running_note, |d| {
+                d.child(
+                    div()
+                        .mb(px(10.))
+                        .mx(px(3.))
+                        .text_size(px(12.))
+                        .text_color(s.text2)
+                        .child(running_note.unwrap_or_default()),
+                )
+            })
             .child(steps)
             .child(div().mt(px(13.)).mx(px(3.)).child(cloud_note_lines(s, notes)))
             .child(cloud_feedback_row(s, feedback))

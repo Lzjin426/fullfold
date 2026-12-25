@@ -523,6 +523,10 @@ impl AppView {
                 {
                     dispatched = self.cloud_sync_dispatch_sync(cx, false);
                 }
+                // 连接已落盘但部署完成回包先到（或快照先于完成回包）：幂等补派一次首次全量同步。
+                if !dispatched && self.cloud_sync.has_pending_deploy_sync() {
+                    dispatched = self.cloud_sync_flush_deploy_sync(cx);
+                }
                 if !dispatched {
                     if let Some(delay) = self.cloud_sync.followup_delay_ms(cloud_now_ms()) {
                         self.cloud_sync_schedule_debounce(cx, delay);

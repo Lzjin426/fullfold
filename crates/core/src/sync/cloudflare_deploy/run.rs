@@ -16,7 +16,7 @@ use super::{
     DeployErrorKind,
     DeployFailure, DeployOptions, DeployOutcome, DeployProgress, DeployStep,
     DEFAULT_QUOTA_DO_BYTES, DEFAULT_QUOTA_R2_BYTES, DEFAULT_WORKER_SUBDOMAIN_PREFIX,
-    READINESS_TIMEOUT_MS,
+    DEPLOY_SERVICE_UNREACHABLE_MESSAGE, READINESS_TIMEOUT_MS,
 };
 use crate::sync::remote::{RemoteError, RemoteErrorKind, SyncRemote};
 use crate::sync::selfhost::{
@@ -29,6 +29,10 @@ const MAX_LIST_PAGES: u32 = 20;
 /// connect 段传播重试退避（setup / test_connection 各自有界）：最多 6 次尝试（含首次），
 /// 退避合计约 11.5s。
 const CONNECT_RETRY_DELAYS_MS: [u64; 5] = [500, 1000, 2000, 3000, 5000];
+/// 传播瞬态（404/408、5xx、限流）最多退避重试 5 次（共 6 次尝试）。
+const MAX_PROPAGATION_RETRIES: usize = CONNECT_RETRY_DELAYS_MS.len();
+/// 网络不可达（经坏代理/断网时单请求已等满超时）最多额外重试 1 次，避免盲目重试拖长总耗时。
+const MAX_NETWORK_RETRIES: usize = 1;
 
 /// 有界传播重试的终态失败：耗尽后原样返回最后一次错误，或取消中断。
 enum RetryError<E> {
@@ -68,6 +72,31 @@ fn is_transient_connection_error(error: &RemoteError) -> bool {
     }
 }
 
+/// 瞬态错误对应的额外重试次数：网络不可达只再试 1 次，传播瞬态最多 5 次，非瞬态 0 次。
+fn retry_limit_for(is_transient: bool, is_network: bool) -> usize {
+    if !is_transient {
+        0
+    } else if is_network {
+        MAX_NETWORK_RETRIES
+    } else {
+        MAX_PROPAGATION_RETRIES
+    }
+}
+
+fn setup_retry_limit(failure: &SelfHostSetupFailure) -> usize {
+    retry_limit_for(
+        is_transient_setup_failure(failure),
+        matches!(failure.error.kind, RemoteErrorKind::Network),
+    )
+}
+
+fn connection_retry_limit(error: &RemoteError) -> usize {
+    retry_limit_for(
+        is_transient_connection_error(error),
+        matches!(error.kind, RemoteErrorKind::Network),
+    )
+}
+
 /// 取消错误（与 `boundary()` 保持一致的分类与文案）。
 fn cancelled_error() -> DeployError {
     DeployError::new(DeployErrorKind::Cancelled, "部署已取消。")
@@ -93,23 +122,24 @@ fn wait_retry_cancel_only(control: &DeployControl, delay_ms: u64) -> Result<(), 
     Ok(())
 }
 
-/// 通用有界传播重试：`is_transient` 判定可重试时按固定退避等待后重试，直到成功、
-/// 非瞬态错误或 6 次尝试耗尽。
+/// 通用有界重试：`retry_limit` 给出该错误允许的额外重试次数（0 不重试），
+/// 按固定退避等待后重试，总尝试次数不超过 `CONNECT_RETRY_DELAYS_MS.len() + 1`。
 fn retry_transient<T, E>(
     mut attempt: impl FnMut() -> Result<T, E>,
-    mut is_transient: impl FnMut(&E) -> bool,
+    mut retry_limit: impl FnMut(&E) -> usize,
     mut wait: impl FnMut(u64) -> Result<(), DeployError>,
 ) -> Result<T, RetryError<E>> {
-    let mut retry_index = 0usize;
+    let mut retries_used = 0usize;
     loop {
         match attempt() {
             Ok(value) => return Ok(value),
             Err(error) => {
-                if !is_transient(&error) || retry_index >= CONNECT_RETRY_DELAYS_MS.len() {
+                let limit = retry_limit(&error).min(CONNECT_RETRY_DELAYS_MS.len());
+                if retries_used >= limit {
                     return Err(RetryError::Exhausted(error));
                 }
-                wait(CONNECT_RETRY_DELAYS_MS[retry_index]).map_err(RetryError::Interrupted)?;
-                retry_index += 1;
+                wait(CONNECT_RETRY_DELAYS_MS[retries_used]).map_err(RetryError::Interrupted)?;
+                retries_used += 1;
             }
         }
     }
@@ -120,7 +150,7 @@ fn setup_with_retry(
     attempt: impl FnMut() -> Result<String, SelfHostSetupFailure>,
     wait: impl FnMut(u64) -> Result<(), DeployError>,
 ) -> Result<String, RetryError<SelfHostSetupFailure>> {
-    retry_transient(attempt, is_transient_setup_failure, wait)
+    retry_transient(attempt, setup_retry_limit, wait)
 }
 
 /// test_connection 阶段的有界传播重试。
@@ -128,7 +158,7 @@ fn test_connection_with_retry<T>(
     attempt: impl FnMut() -> Result<T, RemoteError>,
     wait: impl FnMut(u64) -> Result<(), DeployError>,
 ) -> Result<T, RetryError<RemoteError>> {
-    retry_transient(attempt, is_transient_connection_error, wait)
+    retry_transient(attempt, connection_retry_limit, wait)
 }
 
 /// 公开入口实现：统一收口脱敏与最新检查点回传。
@@ -899,7 +929,7 @@ impl DeployRun<'_> {
         let mut interval_ms: u64 = 100;
         loop {
             self.boundary()?;
-            let problem = match http::send(&agent, "GET", &health_url, None, None, None) {
+            match http::send(&agent, "GET", &health_url, None, None, None) {
                 Ok(response) if response.status == 200 => {
                     let value: Value = serde_json::from_slice(&response.body).map_err(|_| {
                         DeployError::new(
@@ -918,14 +948,13 @@ impl DeployRun<'_> {
                     }
                     return Ok(());
                 }
-                Ok(response) => format!("HTTP {}", response.status),
-                Err(()) => "连接失败".to_string(),
-            };
+                Ok(_) | Err(()) => {}
+            }
             let now = Instant::now();
             if now >= deadline {
                 return Err(DeployError::new(
-                    DeployErrorKind::Network,
-                    format!("等待 Worker 就绪超时（{problem}）。"),
+                    DeployErrorKind::ServiceUnreachable,
+                    DEPLOY_SERVICE_UNREACHABLE_MESSAGE,
                 ));
             }
             let remaining = deadline.saturating_duration_since(now).as_millis() as u64;
@@ -1113,6 +1142,99 @@ mod tests {
             _ => panic!("取消必须原样中断，不得继续重试"),
         }
         assert_eq!(attempts, 1, "取消后不得再发起下一次尝试");
+    }
+
+    #[test]
+    fn test_connection_network_error_is_retried_at_most_once() {
+        let mut attempts = 0;
+        let mut delays = Vec::new();
+        let result = run_retry::<()>(
+            || {
+                attempts += 1;
+                Err(RemoteError::new(RemoteErrorKind::Network))
+            },
+            |delay| {
+                delays.push(delay);
+                Ok(())
+            },
+        );
+        match result {
+            Err(RetryError::Exhausted(error)) => {
+                assert_eq!(error.kind, RemoteErrorKind::Network);
+            }
+            _ => panic!("网络不可达应在有界重试后失败"),
+        }
+        assert_eq!(attempts, 2, "网络不可达只额外重试 1 次，不盲重试拖长总耗时");
+        assert_eq!(delays, vec![500]);
+    }
+
+    #[test]
+    fn setup_network_error_is_retried_at_most_once() {
+        let mut attempts = 0;
+        let mut delays = Vec::new();
+        let result = setup_with_retry(
+            || {
+                attempts += 1;
+                Err(setup_failure(RemoteErrorKind::Network, None))
+            },
+            |delay| {
+                delays.push(delay);
+                Ok(())
+            },
+        );
+        assert!(matches!(result, Err(RetryError::Exhausted(_))));
+        assert_eq!(attempts, 2, "setup 网络不可达只额外重试 1 次");
+        assert_eq!(delays, vec![500]);
+    }
+
+    #[test]
+    fn transient_server_errors_still_retry_with_backoff_budget() {
+        let mut attempts = 0;
+        let mut delays = Vec::new();
+        let result = run_retry::<()>(
+            || {
+                attempts += 1;
+                Err(RemoteError::new(RemoteErrorKind::Server { status: 502 }))
+            },
+            |delay| {
+                delays.push(delay);
+                Ok(())
+            },
+        );
+        assert!(matches!(result, Err(RetryError::Exhausted(_))));
+        assert_eq!(attempts, 6, "传播期 5xx 仍按 6 次上限退避重试");
+        assert_eq!(delays, vec![500, 1000, 2000, 3000, 5000]);
+    }
+
+    #[test]
+    fn unreachable_worker_maps_to_human_proxy_hint_without_leaking() {
+        let setup = crate::sync::cloudflare_deploy::config::map_setup_remote_error(
+            RemoteError::new(RemoteErrorKind::Network),
+            None,
+        );
+        assert_eq!(setup.kind, DeployErrorKind::ServiceUnreachable);
+        assert!(setup.retryable());
+        let human = setup.human_message();
+        assert!(human.contains("workers.dev"), "{human}");
+        assert!(human.contains("代理"), "{human}");
+        assert!(human.contains("服务已创建"), "{human}");
+        assert!(human.contains("不会重复创建"), "{human}");
+        assert!(!human.contains("http"), "不得泄露 URL：{human}");
+        assert!(!human.contains("qk_"), "不得泄露连接密钥：{human}");
+        assert!(!human.contains("token"), "不得泄露令牌：{human}");
+
+        let connect = map_connect_error(&RemoteError::new(RemoteErrorKind::Network));
+        assert_eq!(connect.kind, DeployErrorKind::ServiceUnreachable);
+        assert_eq!(connect.human_message(), setup.human_message());
+        assert!(connect.retryable());
+
+        // 非网络连接错误仍走协议失败，不误报为「服务不可达」。
+        let auth = map_connect_error(&RemoteError::new(RemoteErrorKind::Auth));
+        assert_eq!(
+            auth.kind,
+            DeployErrorKind::Protocol("connection_check_failed".to_string())
+        );
+        assert!(!auth.human_message().contains("workers.dev"));
     }
 
     #[test]

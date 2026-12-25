@@ -620,7 +620,7 @@ pub fn daily_status_line(
         CloudSyncStatus::Disabled => "云同步未开启".to_string(),
         CloudSyncStatus::Paused => "已暂停同步".to_string(),
         CloudSyncStatus::Synced => "刚刚已同步 · 新改动会自动同步".to_string(),
-        CloudSyncStatus::Syncing => "正在同步改动…".to_string(),
+        CloudSyncStatus::Syncing => "正在同步，首次上传可能需要一些时间…".to_string(),
         CloudSyncStatus::OfflineStaged => "改动已保存在本机，联网后自动同步".to_string(),
         CloudSyncStatus::QuotaFull => "空间已满，腾出空间后再试".to_string(),
         CloudSyncStatus::Conflict => "两台电脑修改了同一处批注".to_string(),

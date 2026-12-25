@@ -92,7 +92,7 @@ impl AppView {
         let deploy_label = if deploy_resume {
             "继续部署"
         } else {
-            "一键部署（19 秒向导）"
+            "一键部署向导"
         };
         let deploy_btn = cloud_button(
             s,
@@ -182,7 +182,7 @@ impl AppView {
                         IconName::Cloud,
                         "一键部署到自己的 Cloudflare",
                         &[
-                            "用免费 Cloudflare 账号约 19 秒就能部署，数据由你掌握。",
+                            "用自己的免费 Cloudflare 账号部署，数据由你掌握。",
                             "默认 4 GiB，无需绑卡。启用 R2 后可达 9 GiB。",
                         ],
                         deploy_buttons,

@@ -9,7 +9,7 @@ use fullfold_core::sync::{
     DeployCheckpoint, DeployErrorKind, DeployFailure, DeployOutcome,
 };
 
-use super::cloud_sync::{save_connection_and_sync, CloudMsgSink, CloudSyncContext};
+use super::cloud_sync::{save_connection_only, CloudMsgSink, CloudSyncContext};
 use super::cloud_sync_deploy_checkpoint::{
     checkpoint_has_progress, delete_deploy_checkpoint, deploy_error_message,
     load_deploy_checkpoint, redact, save_deploy_checkpoint, DEPLOY_ALREADY_INITIALIZED_MESSAGE,
@@ -125,7 +125,8 @@ pub(super) fn handle_deploy_success(
     );
 }
 
-/// 只重跑保存事务（写系统凭据 + 原子写 connection.json + 触发同步），不请求 Cloudflare。
+/// 只重跑保存事务（写系统凭据 + 原子写 `connection.json` + 状态落盘），
+/// 不请求 Cloudflare，也不在此处执行首次全量同步（由界面切运行态后派发后台队列）。
 #[allow(clippy::too_many_arguments)]
 pub(super) fn complete_pending_save(
     ctx: &CloudSyncContext,
@@ -161,7 +162,7 @@ pub(super) fn complete_pending_save(
     let secret = CloudSecret::self_hosted(pending.connection_key.clone());
     let mut scrub_list = extra_secrets.to_vec();
     scrub_list.push(pending.connection_key.as_str());
-    let saved = save_connection_and_sync(ctx, &config, &secret, sync_videos, cloud_now_ms());
+    let saved = save_connection_only(ctx, &config, &secret, sync_videos);
     match saved {
         Ok(update) => {
             let finished = {

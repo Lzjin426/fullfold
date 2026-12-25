@@ -1,13 +1,11 @@
-//! 云同步 19 秒部署向导的进度/暂停/续跑状态机（由真实 bg 部署消息驱动）。
+//! 云同步一键部署向导的进度/暂停/续跑状态机（由真实 bg 部署消息驱动）。
 //!
-//! 步骤由后台真实 `DeployStep` 决定，进度条与 `x / 19 秒` 按真实耗时推进并在 19 秒封顶；
+//! 步骤由后台真实 `DeployStep` 决定，进度条与「已用 N 秒」按真实耗时持续推进且不设时间上限；
 //! 只有后台 `CloudSyncDeployFinished(Ok)` 才由 AppView 切换运行态——本状态机从不伪造成功。
 
 use fullfold_core::sync::DeployCheckpoint;
 
-/// 部署向导总时长（秒）。
-pub const DEPLOY_TOTAL_SECONDS: f32 = 19.0;
-/// 部署第 1 步结束时间（秒）。
+/// 部署第 1 步结束时间（秒；仅在没有真实后台步骤时的本地估算）。
 pub const DEPLOY_STAGE_1_END: f32 = 3.0;
 /// 部署第 2 步结束时间（秒）。
 pub const DEPLOY_STAGE_2_END: f32 = 16.0;
@@ -32,10 +30,10 @@ pub enum DeployStatus {
     Failed(String),
 }
 
-/// 部署进度与暂停状态机（真实后台进度 + 19 秒视觉上限）。
+/// 部署进度与暂停状态机（真实后台进度 + 无上限真实计时）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeployProgress {
-    /// 已进行秒数（0..=19；视觉封顶）。
+    /// 已进行真实秒数（无上限）。
     pub elapsed_secs: f32,
     /// 当前状态。
     pub status: DeployStatus,
@@ -73,10 +71,10 @@ impl DeployProgress {
         self.status = DeployStatus::Running;
     }
 
-    /// 推进本地视觉进度（仅 Running 时前进，封顶 19 秒；不改变真实步骤与状态完成）。
+    /// 推进本地计时（仅 Running 时前进，不设时间上限；不改变真实步骤与状态完成）。
     pub fn tick(&mut self, dt_secs: f32) {
         if self.status == DeployStatus::Running {
-            self.elapsed_secs = (self.elapsed_secs + dt_secs.max(0.0)).min(DEPLOY_TOTAL_SECONDS);
+            self.elapsed_secs += dt_secs.max(0.0);
         }
     }
 
@@ -117,17 +115,23 @@ impl DeployProgress {
         self.status == DeployStatus::Running
     }
 
-    /// 进度条占比 0..=1。
+    /// 进度条占比 0..<1：按真实步骤起跳、随时间渐近推进，运行中永不显示已完成（完成由切运行态清除）。
     pub fn fraction(&self) -> f32 {
-        (self.elapsed_secs / DEPLOY_TOTAL_SECONDS).clamp(0.0, 1.0)
+        if self.elapsed_secs <= 0.0 && self.real_step.is_none() {
+            return 0.0;
+        }
+        let step = self.stage() as f32;
+        let elapsed = self.elapsed_secs.max(0.0);
+        let within = 1.0 - (-elapsed / 18.0).exp();
+        ((0.06 + step * 0.30) + within * 0.28).clamp(0.0, 0.97)
     }
 
-    /// 进度文字：`x / 19 秒`。
+    /// 进度文字：`已用 N 秒`（真实耗时，不封顶）。
     pub fn progress_label(&self) -> String {
-        format!("{} / 19 秒", self.elapsed_secs.floor() as u32)
+        format!("已用 {} 秒", self.elapsed_secs.floor() as u32)
     }
 
-    /// 当前步骤下标（0/1/2）：优先真实后台步骤；否则按 `<3`/`<16`/其余推导。
+    /// 当前步骤下标（0/1/2）：优先真实后台步骤；否则按 `<3`/`<16`/其余（本地估算）推导。
     pub fn stage(&self) -> usize {
         if let Some(step) = self.real_step {
             return (step as usize).min(2);
@@ -193,6 +197,13 @@ impl DeployProgress {
         self.detail.as_deref()
     }
 
+    /// 运行中提示文案：优先真实进度描述，缺省时给出可理解的进行中说明（不含时间承诺）。
+    pub fn running_note(&self) -> &str {
+        self.detail
+            .as_deref()
+            .unwrap_or("正在部署，服务就绪后会自动在后台开始首次同步。")
+    }
+
     /// 主按钮/启动页是否应走续跑（暂停中或存在库外检查点）。
     pub fn should_resume(&self) -> bool {
         self.has_checkpoint || self.has_pending_save || self.status == DeployStatus::Paused
@@ -209,9 +220,7 @@ impl DeployProgress {
             return;
         }
         self.real_step = Some(step.min(2));
-        self.elapsed_secs = self
-            .elapsed_secs
-            .max(elapsed_secs.clamp(0.0, DEPLOY_TOTAL_SECONDS));
+        self.elapsed_secs = self.elapsed_secs.max(elapsed_secs.max(0.0));
         self.detail = Some(detail);
     }
 
