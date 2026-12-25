@@ -118,16 +118,44 @@ fn default_scope() -> String {
 }
 
 /// AI 对话 URL 规范化：去掉查询串、片段与尾斜杠，同一对话的续存匹配键唯一。
+///
+/// 例外：x.com 的 Grok 会话标识在查询串 `?conversation=<id>`（或路径 `/i/grok/<id>`），
+/// 必须保留会话 ID，否则不同会话会被归一成同一地址而互相吞并。与扩展
+/// `extension/src/lib/aiChat/sites.ts` 的 `normalizeUrl` 保持同口径。
 pub fn normalize_source_url(raw: &str) -> String {
     let value = raw.trim();
     if value.is_empty() {
         return String::new();
     }
     match url::Url::parse(value) {
-        Ok(mut url) => {
-            url.set_query(None);
-            url.set_fragment(None);
-            let mut text = url.to_string();
+        Ok(url) => {
+            let host = url.host_str().unwrap_or("").to_ascii_lowercase();
+            let path = url.path();
+            if matches!(host.as_str(), "x.com" | "www.x.com" | "twitter.com" | "www.twitter.com")
+                && (path == "/i/grok" || path.starts_with("/i/grok/"))
+            {
+                let segment = path.strip_prefix("/i/grok/").unwrap_or("").trim_matches('/');
+                let conversation = if !segment.is_empty() {
+                    Some(segment.to_string())
+                } else {
+                    url.query_pairs()
+                        .find(|(key, _)| key == "conversation")
+                        .map(|(_, value)| value.trim().to_string())
+                        .filter(|value| !value.is_empty())
+                };
+                let host_port = match url.port() {
+                    Some(port) => format!("{}:{}", url.host_str().unwrap_or("x.com"), port),
+                    None => url.host_str().unwrap_or("x.com").to_string(),
+                };
+                return match conversation {
+                    Some(id) => format!("{}://{}/i/grok/{}", url.scheme(), host_port, id),
+                    None => format!("{}://{}/i/grok", url.scheme(), host_port),
+                };
+            }
+            let mut normalized = url;
+            normalized.set_query(None);
+            normalized.set_fragment(None);
+            let mut text = normalized.to_string();
             while text.ends_with('/') {
                 text.pop();
             }
@@ -382,6 +410,15 @@ pub fn apply_image_mapping(
     };
     for round in &mut archive.rounds {
         round.question = rewrite_question(&round.question);
+        // 被拒的透明占位图直接移除图片块，避免留下一张无本地文件的空图。
+        round.answer.retain(|block| {
+            !(block.kind == "image"
+                && block
+                    .url
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|url| dropped.contains(url)))
+        });
         for block in &mut round.answer {
             if block.kind != "image" {
                 continue;
@@ -397,8 +434,18 @@ pub fn apply_image_mapping(
     }
 }
 
-/// 同对话续存合并：旧轮次原样保留（保护划词高亮/批注锚点），只追加新轮次。
-/// 返回 `(合并后的归档, 实际追加轮次数)`。
+/// 同对话续存合并：旧轮次原样保留（保护划词高亮/批注锚点），只追加新轮次或补全流式半截。
+///
+/// 规则：
+/// - 同 `index` 且提问相同（或一方为空）时：
+///   - 旧回答为空、或旧回答是本次回答的「流式前缀」（块数不多、前块一致、尾块文本为前缀）→ 用本次覆盖，
+///     保留旧图片本地路径与旧提问中的本地配图引用；
+///   - 旧回答已完成且与本次不同（用户重新生成）→ 保留旧内容，不静默覆盖；
+/// - 同 `index` 但提问不同（长对话虚拟化窗口滑动造成 index 撞车）→ 若已有同提问轮次则视为重复跳过，
+///   否则分配新 index 追加，绝不丢新轮次；
+/// - 未出现的 `index` → 追加；同提问已存在于其它 index → 仅允许前缀补全，不重复追加。
+///
+/// 返回 `(合并后的归档, 新增或更新的轮次数)`。
 pub fn merge_rounds(old: &ChatArchive, incoming: &ChatArchive) -> (ChatArchive, usize) {
     let mut merged = old.clone();
     merged.scope = "whole".to_string();
@@ -422,26 +469,172 @@ pub fn merge_rounds(old: &ChatArchive, incoming: &ChatArchive) -> (ChatArchive, 
     if !incoming.updated_at.trim().is_empty() {
         merged.updated_at = incoming.updated_at.clone();
     }
-    let mut appended = 0usize;
+    let mut changed = 0usize;
+    let mut next_index = merged
+        .rounds
+        .iter()
+        .map(|round| round.index)
+        .max()
+        .map_or(0, |max| max.saturating_add(1));
+
     for round in &incoming.rounds {
-        match merged.rounds.iter_mut().find(|r| r.index == round.index) {
-            Some(existing) => {
-                // 已存在的轮次以旧内容为准；仅当旧轮次为空（例如上次只落了提问）时补齐。
-                if existing.question.trim().is_empty()
-                    && !round.question.trim().is_empty()
-                    && existing.answer.is_empty()
-                {
-                    *existing = round.clone();
+        let new_question = normalize_question(&round.question);
+        if let Some(existing_ix) = merged.rounds.iter().position(|r| r.index == round.index) {
+            let existing = &merged.rounds[existing_ix];
+            let old_question = normalize_question(&existing.question);
+            let question_compatible =
+                old_question.is_empty() || new_question.is_empty() || old_question == new_question;
+            if question_compatible {
+                if enum_round_update(existing, round) {
+                    let adopted = adopt_incoming(existing, round);
+                    merged.rounds[existing_ix] = adopted;
+                    changed += 1;
                 }
+                continue;
             }
-            None => {
-                merged.rounds.push(round.clone());
-                appended += 1;
+            // index 撞车但提问不同：虚拟化窗口滑动等；优先按提问去重，否则分配新 index 追加。
+            if !new_question.is_empty()
+                && let Some(dup_ix) = merged
+                    .rounds
+                    .iter()
+                    .position(|r| normalize_question(&r.question) == new_question)
+            {
+                let existing = &merged.rounds[dup_ix];
+                if enum_round_update(existing, round) {
+                    let adopted = adopt_incoming(existing, round);
+                    merged.rounds[dup_ix] = adopted;
+                    changed += 1;
+                }
+                continue;
+            }
+            let mut remapped = round.clone();
+            remapped.index = next_index;
+            next_index = next_index.saturating_add(1);
+            merged.rounds.push(remapped);
+            changed += 1;
+            continue;
+        }
+        // 未按 index 命中：先看同提问是否已存在（例如虚拟化窗口重新编号）。
+        if !new_question.is_empty()
+            && let Some(dup_ix) = merged
+                .rounds
+                .iter()
+                .position(|r| normalize_question(&r.question) == new_question)
+        {
+            let existing = &merged.rounds[dup_ix];
+            if enum_round_update(existing, round) {
+                let adopted = adopt_incoming(existing, round);
+                merged.rounds[dup_ix] = adopted;
+                changed += 1;
+            }
+            continue;
+        }
+        merged.rounds.push(round.clone());
+        next_index = next_index.max(round.index.saturating_add(1));
+        changed += 1;
+    }
+    merged.rounds.sort_by_key(|round| round.index);
+    (merged, changed)
+}
+
+fn normalize_question(question: &str) -> String {
+    question.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// 旧回答是否可被本次回答覆盖：旧为空、或旧是本次的流式前缀（含逐字相同的完整回答）。
+fn enum_round_update(existing: &ChatRound, incoming: &ChatRound) -> bool {
+    if existing.answer.is_empty() {
+        // 旧回答为空：本次回答为空时，仅当本次补上了提问才需要更新。
+        return !incoming.answer.is_empty()
+            || (existing.question.trim().is_empty() && !incoming.question.trim().is_empty());
+    }
+    if incoming.answer.is_empty() {
+        return false;
+    }
+    let Some(offset) = streaming_prefix_offset(&existing.answer, &incoming.answer) else {
+        return false;
+    };
+    if offset > 0 {
+        // 本次在正文前补上了先前未出现的思考块（例如流式早期思考块尚未渲染）。
+        return true;
+    }
+    // 旧块均与本次一致；若本次更长，或尾块文本继续增长，或旧提问为空而本次带上提问，则需要更新。
+    incoming.answer.len() > existing.answer.len()
+        || incoming
+            .answer
+            .iter()
+            .zip(existing.answer.iter())
+            .any(|(new, old)| new.text != old.text)
+        || (existing.question.trim().is_empty() && !incoming.question.trim().is_empty())
+}
+
+/// 旧回答若可作为本次回答的流式前缀，返回本次回答中对应起点的块偏移。
+///
+/// 先尝试从 0 对齐；若旧回答没有思考块而本次回答先出现了若干个 `thinking` 块
+/// （流式早期思考块尚未渲染、完成时才补上），允许跳过本次开头的思考块再对齐。
+fn streaming_prefix_offset(existing: &[ChatBlock], incoming: &[ChatBlock]) -> Option<usize> {
+    if blocks_are_prefix_of(existing, incoming) {
+        return Some(0);
+    }
+    if existing.first().is_some_and(|block| block.kind == "thinking") {
+        return None;
+    }
+    let leading_thinking = incoming
+        .iter()
+        .take_while(|block| block.kind == "thinking")
+        .count();
+    if leading_thinking > 0 && blocks_are_prefix_of(existing, &incoming[leading_thinking..]) {
+        return Some(leading_thinking);
+    }
+    None
+}
+
+/// `existing` 是否为 `incoming` 的流式前缀（忽略核心回填的 `local_path` 与尺寸）。
+fn blocks_are_prefix_of(existing: &[ChatBlock], incoming: &[ChatBlock]) -> bool {
+    if existing.len() > incoming.len() {
+        return false;
+    }
+    for (old, new) in existing.iter().zip(incoming.iter()) {
+        if old.kind != new.kind
+            || old.lang != new.lang
+            || old.collapsed != new.collapsed
+            || old.url != new.url
+            || old.prompt != new.prompt
+            || old.alt != new.alt
+            || old.title != new.title
+        {
+            return false;
+        }
+        // 任意旧块都可能处于流式半截（文本持续增长）：只要旧文本是本次对应块的前缀即可；
+        // 已完成但内容不同的重新生成不会以前缀关系命中，因而保留旧回答。
+        if !new.text.starts_with(old.text.as_str()) {
+            return false;
+        }
+    }
+    true
+}
+
+/// 采用本次轮次内容，但保留旧轮次图片本地路径与已本地化的提问配图引用。
+fn adopt_incoming(existing: &ChatRound, incoming: &ChatRound) -> ChatRound {
+    let mut next = incoming.clone();
+    let old_question = normalize_question(&existing.question);
+    if !old_question.is_empty() && old_question == normalize_question(&incoming.question) {
+        next.question = existing.question.clone();
+    } else if !existing.question.trim().is_empty() && incoming.question.trim().is_empty() {
+        next.question = existing.question.clone();
+    }
+    for block in next.answer.iter_mut() {
+        if block.kind == "image" && block.local_path.is_none() {
+            if let Some(old) = existing
+                .answer
+                .iter()
+                .find(|old| old.kind == "image" && old.url == block.url)
+            {
+                block.local_path = old.local_path.clone();
             }
         }
     }
-    merged.rounds.sort_by_key(|round| round.index);
-    (merged, appended)
+    next
 }
 
 #[cfg(test)]
@@ -624,5 +817,178 @@ mod tests {
             "https://chatgpt.com/c/abc"
         );
         assert_eq!(normalize_source_url("  "), "");
+    }
+
+    #[test]
+    fn streaming_partial_round_is_completed_on_resume() {
+        // 空回答首存（已有提问）→ 完整续存：回答必须入库，Markdown 必须更新。
+        let mut empty = sample_archive(None);
+        empty.rounds.truncate(1);
+        empty.rounds[0].answer.clear();
+        let mut complete = empty.clone();
+        complete.rounds[0].answer = sample_archive(None).rounds[0].answer.clone();
+
+        let (merged, changed) = merge_rounds(&empty, &complete);
+        assert_eq!(changed, 1);
+        assert_eq!(merged.rounds[0].answer.len(), 3);
+        let markdown = render_markdown(&merged);
+        assert!(markdown.contains("太阳高度角为 $L = h / \\tan \\alpha$。"));
+        assert!(markdown.contains("```") == false);
+        assert!(markdown.contains("![海边拱廊]"));
+        // 再次合并同一完整归档：不重复变更。
+        let (again, changed_again) = merge_rounds(&merged, &complete);
+        assert_eq!(changed_again, 0);
+        assert_eq!(again.rounds[0].answer.len(), 3);
+    }
+
+    #[test]
+    fn streaming_half_block_and_partial_tail_text_are_replaced() {
+        let complete = sample_archive(None);
+        let mut partial = complete.clone();
+        // 场景 A：只落了第一个思考块 + 半截段落文本。
+        partial.rounds[0].answer = vec![
+            complete.rounds[0].answer[0].clone(),
+            ChatBlock {
+                kind: "paragraph".to_string(),
+                text: "太阳高度角为".to_string(),
+                ..Default::default()
+            },
+        ];
+        let (merged, changed) = merge_rounds(&partial, &complete);
+        assert_eq!(changed, 1);
+        assert_eq!(merged.rounds[0].answer.len(), 3);
+        assert_eq!(merged.rounds[0].answer[1].text, complete.rounds[0].answer[1].text);
+
+        // 场景 B：仅半截单段落（同块数，尾块文本增长）。
+        let mut text_complete = complete.clone();
+        text_complete.rounds[0].answer = vec![
+            complete.rounds[0].answer[1].clone(),
+            complete.rounds[0].answer[2].clone(),
+        ];
+        let mut partial_text = text_complete.clone();
+        partial_text.rounds[0].answer = vec![ChatBlock {
+            kind: "paragraph".to_string(),
+            text: "太阳高度角".to_string(),
+            ..Default::default()
+        }];
+        let (merged_text, changed_text) = merge_rounds(&partial_text, &text_complete);
+        assert_eq!(changed_text, 1);
+        assert_eq!(merged_text.rounds[0].answer.len(), 2);
+        assert_eq!(
+            merged_text.rounds[0].answer[0].text,
+            "太阳高度角为 $L = h / \\tan \\alpha$。"
+        );
+    }
+
+    #[test]
+    fn completed_different_regenerated_answer_is_not_overwritten() {
+        let old = sample_archive(None);
+        let mut regenerated = old.clone();
+        regenerated.rounds[0].answer[1].text = "重新生成的完全不同的回答段落。".to_string();
+        let (merged, changed) = merge_rounds(&old, &regenerated);
+        assert_eq!(changed, 0);
+        assert_eq!(merged.rounds[0].answer[1].text, old.rounds[0].answer[1].text);
+    }
+
+    #[test]
+    fn existing_local_image_path_survives_completion_adoption() {
+        let complete = sample_archive(None);
+        let mut stored = complete.clone();
+        stored.rounds[0].answer[2].local_path = Some("files/inline/abcd1234.png".to_string());
+        stored.rounds[0].answer[1].text = "太阳高度角为".to_string();
+        let (merged, changed) = merge_rounds(&stored, &complete);
+        assert_eq!(changed, 1);
+        assert_eq!(
+            merged.rounds[0].answer[2].local_path.as_deref(),
+            Some("files/inline/abcd1234.png")
+        );
+        assert_eq!(merged.rounds[0].answer[1].text, complete.rounds[0].answer[1].text);
+    }
+
+    #[test]
+    fn virtualized_index_collision_with_different_question_never_drops_round() {
+        // 旧聚合 0..=2；虚拟化窗口滑动后本次只看到 3 轮但 index 重新从 0 开始。
+        let mut old = sample_archive(None);
+        old.rounds.push(ChatRound {
+            index: 2,
+            question: "旧的第三轮提问。".to_string(),
+            answer: vec![ChatBlock {
+                kind: "paragraph".to_string(),
+                text: "旧的第三轮回答。".to_string(),
+                ..Default::default()
+            }],
+        });
+        let mut incoming = sample_archive(None);
+        incoming.rounds = vec![
+            ChatRound {
+                index: 0,
+                question: "新窗口第一问。".to_string(),
+                answer: vec![ChatBlock {
+                    kind: "paragraph".to_string(),
+                    text: "新窗口第一答。".to_string(),
+                    ..Default::default()
+                }],
+            },
+            ChatRound {
+                index: 1,
+                question: "新窗口第二问。".to_string(),
+                answer: vec![ChatBlock {
+                    kind: "paragraph".to_string(),
+                    text: "新窗口第二答。".to_string(),
+                    ..Default::default()
+                }],
+            },
+        ];
+        let (merged, changed) = merge_rounds(&old, &incoming);
+        assert_eq!(changed, 2);
+        assert_eq!(merged.rounds.len(), 5);
+        assert_eq!(
+            merged.rounds.iter().map(|r| r.index).collect::<Vec<_>>(),
+            vec![0, 1, 2, 3, 4]
+        );
+        let markdown = render_markdown(&merged);
+        assert!(markdown.contains("新窗口第一问。"));
+        assert!(markdown.contains("新窗口第二答。"));
+        assert!(markdown.contains("旧的第三轮提问。"));
+        // 重复提交同一窗口：按提问去重，不重复追加。
+        let (again, changed_again) = merge_rounds(&merged, &incoming);
+        assert_eq!(changed_again, 0);
+        assert_eq!(again.rounds.len(), 5);
+    }
+
+    #[test]
+    fn x_com_grok_keeps_conversation_id_in_normalized_url() {
+        let a = normalize_source_url("https://x.com/i/grok?conversation=conv-alpha&ref=share");
+        let b = normalize_source_url("https://x.com/i/grok/?conversation=conv-beta");
+        let a_path = normalize_source_url("https://x.com/i/grok/conv-alpha#top");
+        assert_eq!(a, "https://x.com/i/grok/conv-alpha");
+        assert_eq!(b, "https://x.com/i/grok/conv-beta");
+        assert_eq!(a_path, a);
+        assert_ne!(a, b);
+        // 无会话 ID 时退回站点入口，仍不携带 query。
+        assert_eq!(
+            normalize_source_url("https://x.com/i/grok?foo=bar"),
+            "https://x.com/i/grok"
+        );
+        // 兼容 www/twitter 主机且保留主机形态。
+        assert_eq!(
+            normalize_source_url("https://www.x.com/i/grok?conversation=conv-gamma"),
+            "https://www.x.com/i/grok/conv-gamma"
+        );
+    }
+
+    #[test]
+    fn dropped_images_are_removed_from_blocks_and_question() {
+        let mut archive = sample_archive(None);
+        archive.rounds[0].question.push_str("\n![占位图](https://images.example.test/blank.gif)");
+        let mut dropped = HashSet::new();
+        dropped.insert("https://images.example.test/blank.gif".to_string());
+        dropped.insert("https://images.example.test/chat/arcade.png".to_string());
+        apply_image_mapping(&mut archive, &HashMap::new(), &dropped);
+        assert!(archive.rounds[0].answer.iter().all(|b| b.kind != "image"));
+        assert!(!archive.rounds[0].question.contains("blank.gif"));
+        let markdown = render_markdown(&archive);
+        assert!(!markdown.contains("blank.gif"));
+        assert!(!markdown.contains("arcade.png"));
     }
 }

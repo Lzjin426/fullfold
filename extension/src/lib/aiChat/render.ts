@@ -9,9 +9,14 @@ import type { ChatArchive, ChatBlock, ChatRound } from './types';
 const THINKING_SUMMARY = '思考过程 · 点击展开';
 
 function renderQuote(text: string): string {
+  // 与核心 chat.rs render_quote 同规则：只剥行首空白后的 `>` 与紧跟空白，其余行原样加 `> `。
   return text
     .split('\n')
-    .map((line) => `> ${line.replace(/^>\s*/, '')}`.trimEnd())
+    .map((line) => {
+      const trimmedStart = line.trimStart();
+      const stripped = trimmedStart.startsWith('>') ? trimmedStart.slice(1).trimStart() : line;
+      return `> ${stripped}`.trimEnd();
+    })
     .join('\n');
 }
 
@@ -29,10 +34,16 @@ export function renderChatBlock(block: ChatBlock): string {
       return block.text.trim();
     case 'quote':
       return renderQuote(block.text.trim());
-    case 'source':
-      return block.url
-        ? `- [${block.title || block.text || block.url}](${block.url})`
-        : `- ${block.text.trim()}`;
+    case 'source': {
+      const url = block.url ?? '';
+      if (url.trim()) {
+        const rawTitle = block.title ?? '';
+        const rawText = block.text ?? '';
+        const title = rawTitle.trim() ? rawTitle : rawText.trim() ? rawText : url;
+        return `- [${title}](${url})`;
+      }
+      return `- ${(block.text ?? '').trim()}`;
+    }
     case 'thinking':
       return `<details>\n<summary>${THINKING_SUMMARY}</summary>\n\n${block.text.trim()}\n\n</details>`;
     case 'image': {

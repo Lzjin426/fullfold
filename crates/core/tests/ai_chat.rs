@@ -328,3 +328,361 @@ fn normal_article_has_no_chat_and_item_status_defaults() {
         serde_json::from_str(&std::fs::read_to_string(item_dir(&tmp.path().join("library"), &id).join("item.json")).unwrap()).unwrap();
     assert!(raw.get("chat").is_none(), "普通条目不应写出 chat 字段");
 }
+
+
+/// x.com Grok 会话归档：同一会话标识必须保留，不同会话不能合并。
+fn grok_archive(conversation_query: &str, rounds: Vec<ChatRound>) -> ChatArchive {
+    ChatArchive {
+        platform: "grok".to_string(),
+        platform_label: "Grok".to_string(),
+        model: Some("Grok 4.1".to_string()),
+        title: "Grok 会话".to_string(),
+        source_url: format!("https://x.com/i/grok?conversation={conversation_query}"),
+        scope: "whole".to_string(),
+        rounds,
+        clip: None,
+        captured_at: "2026-12-25T13:00:00.000Z".to_string(),
+        updated_at: "2026-12-25T13:00:00.000Z".to_string(),
+    }
+}
+
+fn text_round(index: u32, question: &str, answer: &str) -> ChatRound {
+    ChatRound {
+        index,
+        question: question.to_string(),
+        answer: vec![ChatBlock {
+            kind: "paragraph".to_string(),
+            text: answer.to_string(),
+            ..Default::default()
+        }],
+    }
+}
+
+#[test]
+fn streaming_partial_first_save_is_completed_by_resume() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("library");
+    let backend = Fullfold::open(&root).unwrap();
+
+    // 1) 流式首存：第 2 轮只有提问，回答为空（模拟流式中点「立即保存」）。
+    let mut partial = archive(vec![round_two(), round_second()], "whole", None);
+    partial.rounds[1].answer.clear();
+    let first = backend
+        .save_capture(&payload_for(partial, true), &mut |_| {})
+        .unwrap();
+    let id = first.items[0].clone();
+    let dir = item_dir(&root, &id);
+    let old_md = std::fs::read_to_string(dir.join("files").join("content.md")).unwrap();
+    assert!(!old_md.contains("```python"), "半截首存不应有代码块");
+    let stored = backend.item_chat(&id).unwrap().unwrap();
+    assert!(stored.rounds[1].answer.is_empty());
+
+    // 2) 回答生成完成后整场续存（带查询串的 URL 仍命中同一对话）：必须补全回答并更新 Markdown。
+    let mut complete = archive(vec![round_two(), round_second()], "whole", None);
+    complete.source_url = format!("{CONV_URL}?model=deepseek-v3#bottom");
+    let second = backend
+        .save_capture(&payload_for(complete.clone(), true), &mut |_| {})
+        .unwrap();
+    assert_eq!(second.accepted, 1, "补全半截回答应原地更新，不是重复");
+    assert_eq!(second.duplicates, 0);
+    assert_eq!(second.items, vec![id.clone()]);
+    assert_eq!(article_count(&backend), 1, "不得产生重复条目");
+
+    let after = backend.item_chat(&id).unwrap().unwrap();
+    assert_eq!(after.rounds.len(), 2);
+    assert_eq!(after.rounds[1].answer.len(), 3, "最终回答必须完整入库");
+    assert_eq!(after.rounds[1].answer[1].lang.as_deref(), Some("python"));
+    assert_eq!(after.source_url, CONV_URL, "chat.source_url 必须规范化");
+    let item = backend.item(&id).unwrap();
+    assert_eq!(item.source_url.as_deref(), Some(CONV_URL), "item.source_url 必须规范化");
+    let new_md = std::fs::read_to_string(dir.join("files").join("content.md")).unwrap();
+    assert!(new_md.starts_with(&old_md), "旧轮次 Markdown 保持前缀不变");
+    assert!(new_md.contains("```python\nfrom math import radians, tan"));
+    assert!(new_md.contains("| 时间 | 光线 | 画面重点 |"));
+
+    // 3) 半截块（少后两个块）不回退完整答案；重复完整保存幂等。
+    let mut half = archive(vec![round_two(), round_second()], "whole", None);
+    half.rounds[1].answer.truncate(1);
+    let third = backend
+        .save_capture(&payload_for(half, true), &mut |_| {})
+        .unwrap();
+    assert_eq!(third.duplicates, 1);
+    assert_eq!(backend.item_chat(&id).unwrap().unwrap().rounds[1].answer.len(), 3);
+    let again = backend
+        .save_capture(&payload_for(complete, true), &mut |_| {})
+        .unwrap();
+    assert_eq!(again.duplicates, 1);
+    assert_eq!(article_count(&backend), 1);
+}
+
+#[test]
+fn streaming_partial_paragraph_first_save_is_completed_on_resume() {
+    let tmp = tempfile::tempdir().unwrap();
+    let backend = Fullfold::open(tmp.path().join("library")).unwrap();
+    let mut partial = archive(vec![round_two()], "whole", None);
+    partial.rounds[0].answer = vec![ChatBlock {
+        kind: "paragraph".to_string(),
+        text: "左侧用一棵柏树".to_string(),
+        ..Default::default()
+    }];
+    let first = backend
+        .save_capture(&payload_for(partial, false), &mut |_| {})
+        .unwrap();
+    let id = first.items[0].clone();
+    let old_md = std::fs::read_to_string(
+        item_dir(&tmp.path().join("library"), &id).join("files").join("content.md"),
+    )
+    .unwrap();
+    assert!(old_md.contains("左侧用一棵柏树\n") || old_md.ends_with("左侧用一棵柏树"));
+
+    let complete = archive(vec![round_two()], "whole", None);
+    let second = backend
+        .save_capture(&payload_for(complete, false), &mut |_| {})
+        .unwrap();
+    assert_eq!(second.accepted, 1);
+    assert_eq!(second.items, vec![id.clone()]);
+    let chat = backend.item_chat(&id).unwrap().unwrap();
+    assert_eq!(chat.rounds[0].answer.len(), 3);
+    let new_md = std::fs::read_to_string(
+        item_dir(&tmp.path().join("library"), &id).join("files").join("content.md"),
+    )
+    .unwrap();
+    assert!(new_md.contains("左侧用一棵柏树作尺度参照，远山逐层淡入天光。"));
+    assert_eq!(article_count(&backend), 1);
+}
+
+#[test]
+fn x_com_grok_conversations_do_not_merge_across_different_ids() {
+    let tmp = tempfile::tempdir().unwrap();
+    let backend = Fullfold::open(tmp.path().join("library")).unwrap();
+
+    let a = backend
+        .save_capture(
+            &payload_for(
+                grok_archive("conv-alpha", vec![text_round(0, "会话 A 的问题", "会话 A 的回答")]),
+                false,
+            ),
+            &mut |_| {},
+        )
+        .unwrap();
+    let id_a = a.items[0].clone();
+    let chat_a = backend.item_chat(&id_a).unwrap().unwrap();
+    assert_eq!(chat_a.source_url, "https://x.com/i/grok/conv-alpha");
+    let item_a = backend.item(&id_a).unwrap();
+    assert_eq!(item_a.source_url.as_deref(), Some("https://x.com/i/grok/conv-alpha"));
+
+    let b = backend
+        .save_capture(
+            &payload_for(
+                grok_archive("conv-beta", vec![text_round(0, "会话 B 的问题", "会话 B 的回答")]),
+                false,
+            ),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(b.accepted, 1);
+    assert_ne!(b.items[0], id_a, "不同 Grok 会话必须是不同条目");
+    assert_eq!(article_count(&backend), 2);
+    let chat_b = backend.item_chat(&b.items[0]).unwrap().unwrap();
+    assert_eq!(chat_b.rounds.len(), 1);
+    assert_eq!(chat_b.rounds[0].question, "会话 B 的问题");
+    assert_eq!(chat_b.source_url, "https://x.com/i/grok/conv-beta");
+    // 会话 A 内容未被 B 吞并或覆盖。
+    let chat_a_after = backend.item_chat(&id_a).unwrap().unwrap();
+    assert_eq!(chat_a_after.rounds.len(), 1);
+    assert_eq!(chat_a_after.rounds[0].question, "会话 A 的问题");
+
+    // 同一会话 A 以路径写法 + 新轮次续存：只更新 A，不影响 B。
+    let mut updated_a = grok_archive(
+        "conv-alpha",
+        vec![
+            text_round(0, "会话 A 的问题", "会话 A 的回答"),
+            text_round(1, "会话 A 的追问", "会话 A 的补充回答"),
+        ],
+    );
+    updated_a.source_url = "https://x.com/i/grok/conv-alpha?ref=share".to_string();
+    let a2 = backend
+        .save_capture(&payload_for(updated_a, false), &mut |_| {})
+        .unwrap();
+    assert_eq!(a2.accepted, 1);
+    assert_eq!(a2.items, vec![id_a.clone()]);
+    assert_eq!(article_count(&backend), 2);
+    let chat_a2 = backend.item_chat(&id_a).unwrap().unwrap();
+    assert_eq!(chat_a2.rounds.len(), 2);
+    assert_eq!(chat_a2.rounds[1].question, "会话 A 的追问");
+    assert_eq!(chat_a2.source_url, "https://x.com/i/grok/conv-alpha");
+    assert_eq!(backend.item_chat(&b.items[0]).unwrap().unwrap().rounds.len(), 1);
+}
+
+#[test]
+fn continuation_localizes_new_images_including_data_urls() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("library");
+    let backend = Fullfold::open(&root).unwrap();
+    let new_image = "https://images.example.test/chat/new-image.png";
+
+    let first = backend
+        .save_capture(
+            &payload_for(archive(vec![round_two(), round_second()], "whole", None), true),
+            &mut |_| {},
+        )
+        .unwrap();
+    let id = first.items[0].clone();
+
+    // 新轮次带普通 http 图 + 内联 data 图；两者都必须在续存时本地落盘并回填 local_path。
+    let data_round = ChatRound {
+        index: 2,
+        question: "再来一张图和一张内联图。".to_string(),
+        answer: vec![
+            ChatBlock {
+                kind: "image".to_string(),
+                url: Some(new_image.to_string()),
+                alt: Some("新生成图".to_string()),
+                prompt: Some("新图 Prompt".to_string()),
+                ..Default::default()
+            },
+            ChatBlock {
+                kind: "image".to_string(),
+                url: Some(PNG_DATA_URL.to_string()),
+                alt: Some("内联图".to_string()),
+                ..Default::default()
+            },
+        ],
+    };
+    let mut payload = payload_for(
+        archive(vec![round_two(), round_second(), data_round], "whole", None),
+        true,
+    );
+    payload.images.push(CaptureImage {
+        url: new_image.to_string(),
+        alt: "新生成图".to_string(),
+        role: "inline".to_string(),
+        data_base64: Some(PNG_DATA_URL.to_string()),
+        ..Default::default()
+    });
+    payload.images.push(CaptureImage {
+        url: PNG_DATA_URL.to_string(),
+        alt: "内联图".to_string(),
+        role: "inline".to_string(),
+        data_base64: Some(PNG_DATA_URL.to_string()),
+        ..Default::default()
+    });
+    let second = backend.save_capture(&payload, &mut |_| {}).unwrap();
+    assert_eq!(second.accepted, 1);
+    assert_eq!(second.items, vec![id.clone()]);
+    assert_eq!(article_count(&backend), 1);
+
+    let dir = item_dir(&root, &id);
+    let chat = backend.item_chat(&id).unwrap().unwrap();
+    assert_eq!(chat.rounds.len(), 3);
+    let images: Vec<&ChatBlock> = chat.rounds[2]
+        .answer
+        .iter()
+        .filter(|block| block.kind == "image")
+        .collect();
+    assert_eq!(images.len(), 2);
+    for block in &images {
+        let local = block.local_path.as_deref().expect("续存新图必须本地落盘");
+        assert!(local.starts_with("files/inline/"), "本地路径：{local}");
+        assert!(dir.join(local).is_file(), "本地文件应存在：{local}");
+    }
+    assert_eq!(images[0].prompt.as_deref(), Some("新图 Prompt"));
+    let item = backend.item(&id).unwrap();
+    for block in &images {
+        assert!(
+            item.inline_images.iter().any(|saved| saved.path == block.local_path.as_deref().unwrap()),
+            "inline_images 应包含续存新增图片"
+        );
+    }
+    let markdown = std::fs::read_to_string(dir.join("files").join("content.md")).unwrap();
+    assert!(markdown.contains(&format!("![新生成图]({})", images[0].local_path.as_deref().unwrap())));
+    assert!(!markdown.contains(&format!("]({new_image})")), "正文不应继续指向远程新图");
+    assert!(!markdown.contains("](data:image/"), "data 图也应回填本地路径");
+    assert!(markdown.matches("files/inline/").count() >= 3);
+}
+
+#[test]
+fn continuation_drops_failed_data_image_and_records_failed_remote_image() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("library");
+    let backend = Fullfold::open(&root).unwrap();
+    let first = backend
+        .save_capture(
+            &payload_for(archive(vec![round_two()], "whole", None), true),
+            &mut |_| {},
+        )
+        .unwrap();
+    let id = first.items[0].clone();
+
+    let bad_data = "data:image/png;base64,@@not-valid-base64@@";
+    // 第二轮同时带一个无网络可达的非法 http 地址（Url::parse 立即失败，不触发真实联网）。
+    let bad_url = "http://";
+    let bad_round = ChatRound {
+        index: 1,
+        question: "坏图测试".to_string(),
+        answer: vec![
+            ChatBlock {
+                kind: "image".to_string(),
+                url: Some(bad_data.to_string()),
+                alt: Some("坏图".to_string()),
+                ..Default::default()
+            },
+            ChatBlock {
+                kind: "image".to_string(),
+                url: Some(bad_url.to_string()),
+                alt: Some("坏外链图".to_string()),
+                ..Default::default()
+            },
+        ],
+    };
+    let mut payload = payload_for(
+        archive(vec![round_two(), bad_round], "whole", None),
+        true,
+    );
+    payload.images.push(CaptureImage {
+        url: bad_data.to_string(),
+        alt: "坏图".to_string(),
+        role: "inline".to_string(),
+        data_base64: Some(bad_data.to_string()),
+        ..Default::default()
+    });
+    payload.images.push(CaptureImage {
+        url: bad_url.to_string(),
+        alt: "坏外链图".to_string(),
+        role: "inline".to_string(),
+        data_base64: Some(bad_data.to_string()),
+        ..Default::default()
+    });
+    let second = backend.save_capture(&payload, &mut |_| {}).unwrap();
+    assert_eq!(second.accepted, 1);
+    assert_eq!(article_count(&backend), 1);
+    assert!(
+        second.failed.iter().any(|(url, _)| url == bad_url),
+        "报告应包含失败外链图：{:?}",
+        second.failed
+    );
+
+    let item = backend.item(&id).unwrap();
+    assert!(
+        item.failed_images.iter().any(|url| url == bad_url),
+        "续存失败的外链图应合入 item.failed_images：{:?}",
+        item.failed_images
+    );
+    assert!(
+        !item.failed_images.iter().any(|url| url.starts_with("data:")),
+        "data 图不进入 failed_images（沿用 unique_failed_image_urls 口径）"
+    );
+    assert!(!item.failed_images_dismissed, "新增失败项后应重新允许提示");
+    let dir = item_dir(&root, &id);
+    let markdown = std::fs::read_to_string(dir.join("files").join("content.md")).unwrap();
+    assert!(!markdown.contains("@@not-valid-base64@@"), "无效 data URL 不应写回正文");
+    let chat = backend.item_chat(&id).unwrap().unwrap();
+    assert!(
+        chat.rounds[1].answer.iter().all(|block| block.url.as_deref() != Some(bad_data)),
+        "失败且无远程回退的 data 图块应被移除"
+    );
+    assert!(
+        chat.rounds[1].answer.iter().any(|block| block.url.as_deref() == Some(bad_url)),
+        "失败的普通外链图保留原地址供后续重试"
+    );
+}

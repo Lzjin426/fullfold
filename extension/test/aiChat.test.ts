@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 import { JSDOM } from 'jsdom';
 import { describe, expect, it } from 'vitest';
 import {
+  assistantTurnsWithIndex,
   collectChatImages,
   extractChatArchive,
   probeChatPage,
@@ -12,7 +13,7 @@ import {
 } from '../src/lib/aiChat/extract';
 import { blobToDataUrl, promptNoteOf, resolveChatImageDataUrl } from '../src/lib/aiChat/images';
 import { buildAiChatImagePayload, buildAiChatPayload } from '../src/lib/aiChat/payload';
-import { renderChatMarkdown } from '../src/lib/aiChat/render';
+import { renderChatBlock, renderChatMarkdown } from '../src/lib/aiChat/render';
 import { AI_CHAT_SITE_CONFIGS, detectAiChatSite, normalizeAiChatUrl } from '../src/lib/aiChat/sites';
 import type { AiChatSiteId, ChatArchive } from '../src/lib/aiChat/types';
 
@@ -280,5 +281,84 @@ describe('图片字节解析：登录态 fetch / Blob / Canvas 兜底', () => {
     expect(canvas?.via).toBe('canvas');
     const both = await blobToDataUrl(new Blob([png], { type: 'image/png' }));
     expect(both).toBe(`data:image/png;base64,${Buffer.from(png).toString('base64')}`);
+  });
+});
+
+
+describe('返修阻断回归：x.com Grok 会话隔离 / 空 user turn 配对 / MathJax 与思考块 / 渲染对齐', () => {
+  it('x.com Grok 规范化保留会话 ID：不同会话不同地址，查询串与路径写法归一', () => {
+    const a = normalizeAiChatUrl('https://x.com/i/grok?conversation=conv-alpha&ref=share');
+    const b = normalizeAiChatUrl('https://x.com/i/grok?conversation=conv-beta');
+    expect(a).toBe('https://x.com/i/grok/conv-alpha');
+    expect(b).toBe('https://x.com/i/grok/conv-beta');
+    expect(a).not.toBe(b);
+    expect(normalizeAiChatUrl('https://x.com/i/grok/conv-alpha#top')).toBe(a);
+    expect(normalizeAiChatUrl('https://x.com/i/grok/?conversation=conv-alpha')).toBe(a);
+    expect(normalizeAiChatUrl('https://x.com/i/grok?foo=bar')).toBe('https://x.com/i/grok');
+    expect(detectAiChatSite('https://x.com/i/grok?conversation=conv-alpha')?.id).toBe('grok');
+  });
+
+  it('x.com Grok 抽取把 source_url 规范化为带会话 ID 的地址', () => {
+    const html = `<!doctype html><html><head><title>Grok 对话</title></head><body><main>
+      <div data-testid="user-message"><p>第一条提问</p></div>
+      <div data-testid="assistant-message"><p>第一条回答</p></div>
+    </main></body></html>`;
+    const doc = new JSDOM(html, { url: 'https://x.com/i/grok?conversation=conv-xyz' }).window.document;
+    const extracted = extractChatArchive(doc, 'https://x.com/i/grok?conversation=conv-xyz', { now: NOW })!;
+    expect(extracted.archive.platform).toBe('grok');
+    expect(extracted.archive.source_url).toBe('https://x.com/i/grok/conv-xyz');
+    expect(extracted.archive.rounds).toHaveLength(1);
+  });
+
+  it('MathJax display="true" 识别为块级公式，ChatGPT 思考块选择器可抽取并默认折叠', () => {
+    const html = `<!doctype html><html><body><main>
+      <div data-message-author-role="user"><p>质能方程是什么？</p></div>
+      <div data-message-author-role="assistant"><div class="markdown">
+        <div data-testid="thinking-block"><p>先回忆狭义相对论。</p></div>
+        <p>公式如下：</p>
+        <mjx-container display="true"><annotation encoding="application/x-tex">E = mc^2</annotation></mjx-container>
+      </div></div>
+    </main></body></html>`;
+    const doc = new JSDOM(html, { url: 'https://chatgpt.com/c/mathjax-case' }).window.document;
+    const extracted = extractChatArchive(doc, 'https://chatgpt.com/c/mathjax-case', { now: NOW })!;
+    const answer = extracted.archive.rounds[0]!.answer;
+    const thinking = answer.find((b) => b.kind === 'thinking');
+    expect(thinking?.collapsed).toBe(true);
+    expect(thinking?.text).toContain('先回忆狭义相对论');
+    const formula = answer.find((b) => b.kind === 'formula');
+    expect(formula?.text).toBe('E = mc^2');
+    expect(answer.some((b) => b.kind === 'paragraph' && b.text.includes('$E = mc^2$'))).toBe(false);
+  });
+
+  it('空 user turn 不造成轮次序号错位：页内按钮/划选归属与整场归档同口径', () => {
+    const html = `<!doctype html><html><body><main>
+      <div data-testid="user-message"><p>第一问</p></div>
+      <div data-testid="assistant-message"><p>第一答</p></div>
+      <div data-testid="user-message"><button>复制</button></div>
+      <div data-testid="assistant-message"><p>第二答</p></div>
+      <div data-testid="user-message"><p>第三问</p></div>
+      <div data-testid="assistant-message"><p>第三答</p></div>
+    </main></body></html>`;
+    const url = 'https://www.kimi.com/chat/empty-user-turn';
+    const doc = new JSDOM(html, { url }).window.document;
+    const extracted = extractChatArchive(doc, url, { now: NOW })!;
+    expect(extracted.archive.rounds.map((r) => r.index)).toEqual([0, 1, 2]);
+    expect(extracted.archive.rounds[0]!.question).toBe('第一问');
+    expect(extracted.archive.rounds[1]!.question).toBe('');
+    expect(extracted.archive.rounds[2]!.question).toBe('第三问');
+    const turns = assistantTurnsWithIndex(doc, url);
+    expect(turns.map((t) => t.roundIndex)).toEqual([0, 1, 2]);
+    expect(turns[1]!.el.textContent).toContain('第二答');
+  });
+
+  it('TS 渲染与核心对齐：引用空白处理、空标题 source 块兜底', () => {
+    expect(renderChatBlock({ kind: 'quote', text: '  > 引用一\n 引用二' })).toBe('> 引用一\n>  引用二');
+    expect(renderChatBlock({ kind: 'source', text: '  ', url: 'https://docs.example.test/a' })).toBe(
+      '- [https://docs.example.test/a](https://docs.example.test/a)',
+    );
+    expect(renderChatBlock({ kind: 'source', title: '  标题  ', text: '正文', url: 'https://docs.example.test/b' })).toBe(
+      '- [  标题  ](https://docs.example.test/b)',
+    );
+    expect(renderChatBlock({ kind: 'source', text: '  纯文本  ' })).toBe('- 纯文本');
   });
 });

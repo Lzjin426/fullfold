@@ -68,6 +68,7 @@ export const AI_CHAT_SITE_CONFIGS: readonly AiChatSiteConfig[] = [
     userSelectors: ['[data-message-author-role="user"]', '[data-role="user"]'],
     assistantSelectors: ['[data-message-author-role="assistant"]'],
     answerRootSelectors: ['.markdown', '[data-message-author-role="assistant"]'],
+    thinkingSelectors: ['[data-testid*="thinking"]', '[data-testid*="reasoning"]', '.thought-block'],
     modelAttrSelectors: ['[data-model]'],
   },
   {
@@ -167,7 +168,17 @@ export const AI_CHAT_SITE_CONFIGS: readonly AiChatSiteConfig[] = [
       if (hostIs(u, 'grok.com') && /^\/(?:c|chat)\//.test(u.pathname)) return true;
       return hostIs(u, 'x.com') && /^\/i\/grok/.test(u.pathname);
     },
-    normalizeUrl: (u) => canonicalNoQuery(u),
+    // x.com Grok 的会话标识在查询串 `?conversation=<id>` 或路径 `/i/grok/<id>`：
+    // 必须保留会话 ID，否则不同会话会归一成同一地址而互相吞并（与核心 normalize_source_url 同口径）。
+    normalizeUrl: (u) => {
+      const host = u.hostname.toLowerCase().replace(/^www\./, '');
+      if ((host === 'x.com' || host === 'twitter.com') && (u.pathname === '/i/grok' || u.pathname.startsWith('/i/grok/'))) {
+        const segment = u.pathname.replace(/^\/i\/grok\/?/, '').replace(/\/+$/, '').trim();
+        const conversation = segment || (u.searchParams.get('conversation') ?? '').trim();
+        return conversation ? `${u.protocol}//${u.host}/i/grok/${conversation}` : `${u.protocol}//${u.host}/i/grok`;
+      }
+      return canonicalNoQuery(u);
+    },
     titleSelectors: ['[data-testid="chat-title"]', 'header h1', 'title'],
     modelSelectors: ['[data-testid="model-selector"]', 'button[aria-label*="model"]'],
     userSelectors: ['[data-testid="user-message"]', '[data-role="user"]', '.user-message'],

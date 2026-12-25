@@ -852,15 +852,31 @@ async function mountIfNeeded(): Promise<void> {
     () => document.removeEventListener('mouseover', onOver, true),
     () => window.removeEventListener('scroll', onScroll, true),
   );
-  // 流式生成结束后自动补挂新回答的按钮与轮次计数。
-  const observer = new MutationObserver(() => {
+  // 流式生成结束后自动补挂新回答的按钮与轮次计数：仅尾部新增节点触发，并合并 260ms 内的突变，
+  // 避免流式期间每次 token 变动都对整场对话重抽取。
+  let refreshTimer = 0;
+  const scheduleRefresh = (): void => {
+    if (refreshTimer) return;
+    refreshTimer = window.setTimeout(() => {
+      refreshTimer = 0;
+      if (!state || state.root.querySelector('.menu, .panel')) return;
+      installAnswerButtons();
+      refreshTop();
+    }, 260);
+  };
+  const observer = new MutationObserver((records) => {
     if (!state) return;
-    if (state.root.querySelector('.menu, .panel')) return;
-    installAnswerButtons();
-    refreshTop();
+    const hasAdded = records.some(
+      (record) => record.type === 'childList' && record.addedNodes.length > 0,
+    );
+    if (!hasAdded) return;
+    scheduleRefresh();
   });
   observer.observe(document.body, { childList: true, subtree: true });
-  docListeners.push(() => observer.disconnect());
+  docListeners.push(() => {
+    observer.disconnect();
+    if (refreshTimer) window.clearTimeout(refreshTimer);
+  });
 }
 
 export function handleAiChatStorageChange(

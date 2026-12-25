@@ -276,7 +276,9 @@ function isMathElement(el: Element): boolean {
 }
 
 function isDisplayMath(el: Element): boolean {
-  if (el.getAttribute('display') === 'block') return true;
+  const display = el.getAttribute('display');
+  // MathJax 用 display="true" 表示块级公式；MathML 常用 display="block"。
+  if (display === 'block' || display === 'true') return true;
   const cls = el.getAttribute('class') ?? '';
   if (/katex-display|math-display|formula-block/.test(cls)) return true;
   return el.matches('.formula, [data-formula], .math-block');
@@ -493,7 +495,12 @@ function imageBlockOf(img: Element, container: Element, baseUrl: string): ChatBl
 
 function isThinkingNode(el: Element, site: AiChatSiteConfig | null): boolean {
   const tag = el.tagName.toLowerCase();
-  if (el.hasAttribute('data-thinking') || el.matches('.thinking, .thinking-block, .ds-think, .thoughts-block, model-thoughts, .segment-think')) {
+  if (
+    el.hasAttribute('data-thinking') ||
+    el.matches(
+      '.thinking, .thinking-block, .ds-think, .thoughts-block, model-thoughts, .segment-think, .thought-block, [data-testid*="thinking"], [data-testid*="reasoning"]',
+    )
+  ) {
     if (!el.querySelector('pre, table')) return true;
   }
   if (site?.thinkingSelectors?.some((sel) => {
@@ -731,8 +738,16 @@ function questionWithImages(el: Element, baseUrl: string): string {
   return [text, ...images].filter(Boolean).join('\n');
 }
 
-function extractRoundsFromTurns(turns: Turn[], site: AiChatSiteConfig | null, baseUrl: string): ChatRound[] {
+interface PairedTurns {
+  rounds: ChatRound[];
+  /** 有效回答/提问元素 → 归档轮次序号（跳过空 user turn 与空回答，与归档完全同口径）。 */
+  roundOf: Map<Element, number>;
+}
+
+/** 角色配对唯一实现：整场抽取、页内按钮、划选归属全部共用，空 turn 不会造成 index 错位。 */
+function pairTurns(turns: Turn[], site: AiChatSiteConfig | null, baseUrl: string): PairedTurns {
   const rounds: ChatRound[] = [];
+  const roundOf = new Map<Element, number>();
   let current: ChatRound | null = null;
   for (const turn of turns) {
     if (turn.role === 'user') {
@@ -743,6 +758,7 @@ function extractRoundsFromTurns(turns: Turn[], site: AiChatSiteConfig | null, ba
       }
       current = { index: rounds.length, question, answer: [] };
       rounds.push(current);
+      roundOf.set(turn.el, current.index);
       continue;
     }
     const blocks = extractAnswerBlocks(turn.el, site, baseUrl);
@@ -752,8 +768,13 @@ function extractRoundsFromTurns(turns: Turn[], site: AiChatSiteConfig | null, ba
       rounds.push(current);
     }
     current.answer.push(...blocks);
+    roundOf.set(turn.el, current.index);
   }
-  return rounds;
+  return { rounds, roundOf };
+}
+
+function extractRoundsFromTurns(turns: Turn[], site: AiChatSiteConfig | null, baseUrl: string): ChatRound[] {
+  return pairTurns(turns, site, baseUrl).rounds;
 }
 
 export interface ExtractChatOptions {
@@ -970,22 +991,10 @@ export function assistantTurnsWithIndex(
 ): Array<{ el: Element; roundIndex: number }> {
   const site = detectAiChatSite(url);
   const turns = collectTurns(doc, site);
-  const out: Array<{ el: Element; roundIndex: number }> = [];
-  let current = -1;
-  let roundCount = 0;
-  for (const turn of turns) {
-    if (turn.role === 'user') {
-      current = roundCount;
-      roundCount += 1;
-      continue;
-    }
-    if (current < 0) {
-      current = roundCount;
-      roundCount += 1;
-    }
-    out.push({ el: turn.el, roundIndex: current });
-  }
-  return out;
+  const { roundOf } = pairTurns(turns, site, url);
+  return turns
+    .filter((turn) => turn.role === 'assistant' && roundOf.has(turn.el))
+    .map((turn) => ({ el: turn.el, roundIndex: roundOf.get(turn.el)! }));
 }
 
 const STREAMING_STOP_SELECTORS = [

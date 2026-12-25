@@ -4320,7 +4320,15 @@ impl Fullfold {
         let mut item = read_item_json(&located.dir)?;
         let old_markdown = fs::read_to_string(files_dir.join("content.md")).unwrap_or_default();
         let base = item.chat.clone().unwrap_or_else(|| incoming.clone());
+        let normalized_source = crate::chat::normalize_source_url(
+            if incoming.source_url.trim().is_empty() {
+                payload.source.url.trim()
+            } else {
+                incoming.source_url.trim()
+            },
+        );
         let (mut merged, appended) = crate::chat::merge_rounds(&base, incoming);
+        merged.source_url = normalized_source.clone();
         let incoming_title = payload.source.title.trim();
         let title = if incoming_title.is_empty() {
             item.title.clone()
@@ -4342,7 +4350,9 @@ impl Fullfold {
         let push_url = |raw: &str, urls: &mut Vec<String>| {
             let url = raw.trim();
             if !url.is_empty()
-                && (url.starts_with("http://") || url.starts_with("https://"))
+                && (url.starts_with("http://")
+                    || url.starts_with("https://")
+                    || url.starts_with("data:image/"))
                 && !urls.iter().any(|item| item == url)
             {
                 urls.push(url.to_string());
@@ -4356,8 +4366,16 @@ impl Fullfold {
                     }
                 }
             }
+            // 提问内联配图：兼容 http(s) 与 data:image，按出现顺序提取到 `)` 为止。
             let mut rest = round.question.as_str();
-            while let Some(pos) = rest.find("](http") {
+            loop {
+                let http = rest.find("](http");
+                let data = rest.find("](data:image/");
+                let next = match (http, data) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                };
+                let Some(pos) = next else { break };
                 let tail = &rest[pos + 2..];
                 let Some(end) = tail.find(')') else { break };
                 push_url(&tail[..end], &mut image_urls);
@@ -4365,6 +4383,8 @@ impl Fullfold {
             }
         }
         let mut mapping: HashMap<String, String> = HashMap::new();
+        let mut dropped_images: HashSet<String> = HashSet::new();
+        let mut inline_data_count = 0usize;
         let mut report = CaptureReport::default();
         let mut new_inline: Vec<crate::model::ItemInlineImage> = Vec::new();
         for url in image_urls {
@@ -4379,7 +4399,31 @@ impl Fullfold {
                 continue;
             }
             match resolved_by_url.get(url.as_str()).copied() {
+                Some(Ok(downloaded)) if downloaded.fully_transparent => {
+                    // 全透明占位图与首存口径一致：不落盘、不进失败清单，直接从归档移除引用。
+                    dropped_images.insert(url.clone());
+                }
                 Some(Ok(downloaded)) if !downloaded.fully_transparent => {
+                    // 内联 data 图与首存共用单张/单页准入上限。
+                    if url.trim().starts_with("data:") {
+                        let too_big = downloaded.bytes.len() > capture::MAX_INLINE_DATA_IMAGE_BYTES;
+                        let too_many = inline_data_count >= capture::MAX_INLINE_DATA_IMAGES;
+                        if too_big || too_many {
+                            let reason = if too_big {
+                                "内联图片超过 2MB 上限，已跳过".to_string()
+                            } else {
+                                format!(
+                                    "内联图片超过单页 {} 张上限，已跳过",
+                                    capture::MAX_INLINE_DATA_IMAGES
+                                )
+                            };
+                            report
+                                .failed
+                                .push(("data:image;(inline)".to_string(), reason));
+                            continue;
+                        }
+                        inline_data_count += 1;
+                    }
                     let (relative, original_rel) = captured_image_paths(false, downloaded);
                     if let Some(original_rel) = original_rel.as_deref() {
                         let original_path = located.dir.join(original_rel);
@@ -4412,11 +4456,17 @@ impl Fullfold {
                         });
                     }
                 }
-                Some(Err(reason)) => report.failed.push((url.clone(), reason.clone())),
+                Some(Err(reason)) => {
+                    // 失败的 data: 图没有可回退的远程地址，直接移除引用避免把无效 data URL 写进正文。
+                    if url.starts_with("data:") {
+                        dropped_images.insert(url.clone());
+                    }
+                    report.failed.push((url.clone(), reason.clone()));
+                }
                 _ => {}
             }
         }
-        crate::chat::apply_image_mapping(&mut merged, &mapping, &HashSet::new());
+        crate::chat::apply_image_mapping(&mut merged, &mapping, &dropped_images);
         let new_markdown = crate::chat::render_markdown(&merged);
         if appended == 0 && mapping.is_empty() && new_markdown == old_markdown {
             self.apply_duplicate_article_meta_locked(existing, payload)?;
@@ -4447,13 +4497,6 @@ impl Fullfold {
             article::truncate_utf8(&text, 200).replace('\n', " ").as_str(),
         ));
         item.reading_min = estimate_reading_min(&text);
-        let normalized_source = crate::chat::normalize_source_url(
-            if incoming.source_url.trim().is_empty() {
-                payload.source.url.trim()
-            } else {
-                incoming.source_url.trim()
-            },
-        );
         item.source_url = clean_option(Some(normalized_source.as_str()));
         for image in new_inline {
             if !item.inline_images.iter().any(|saved| saved.path == image.path) {
@@ -4483,11 +4526,25 @@ impl Fullfold {
         if let Some(published) = clean_option(payload.source.published_at.as_deref()) {
             item.published_at = Some(published);
         }
+        // 续存新增失败项并入既有 failed_images（去重、稳定顺序），并重新允许提示。
+        if !report.failed.is_empty() {
+            let mut failed_pairs: Vec<(String, String)> = item
+                .failed_images
+                .iter()
+                .map(|url| (url.clone(), String::new()))
+                .collect();
+            failed_pairs.extend(report.failed.iter().cloned());
+            item.failed_images = capture::unique_failed_image_urls(&failed_pairs);
+            item.failed_images_dismissed = false;
+        }
         let was_dirty = self.mark_dirty()?;
         write_item_json(&located.dir, &item)?;
         let db = self.db()?;
         db.update_article_body(&item.id, &new_markdown)?;
         db.update_fields(&item, false)?;
+        // 与首存/重抓一致：刷新正文配图派生槽位与缓存标记，避免漏掉续存新增的图片。
+        let slots = crate::clip_images::article_image_slots(&item, Some(&new_markdown));
+        db.replace_clip_article_rows(&item.id, &slots)?;
         drop(db);
         self.finish_mutation(was_dirty)?;
         progress(ImportProgress {
@@ -4866,6 +4923,9 @@ impl Fullfold {
             let chat_mapped = article_for_closure.chat.as_ref().map(|chat| {
                 let mut mapped = chat.clone();
                 crate::chat::apply_image_mapping(&mut mapped, &mapping, &dropped_images);
+                if let Some(canonical) = chat_source_url.as_deref() {
+                    mapped.source_url = canonical.to_string();
+                }
                 mapped
             });
             let rewritten = match &chat_mapped {
