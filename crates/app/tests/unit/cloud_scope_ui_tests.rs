@@ -378,6 +378,34 @@ fn snapshot_scope_fields_drive_choosing_deferred_started_and_legacy_upgrade() {
     assert_eq!(eval.count_label, "已选 1,608 项");
     assert_eq!(eval.expected_label, "预计上传 4.09 GB");
 
+    // 运行态调整成全不选：底层 fail-closed 回落 NotStarted，UI 按门退回选择页。
+    assert!(state.apply_update(
+        CloudSyncUpdate {
+            snapshot: snapshot(
+                Some(webdav.clone()),
+                SyncScope {
+                    images: false,
+                    clips: false,
+                    videos: false,
+                },
+                SyncStartState::NotStarted,
+                None,
+            ),
+            outcome: None,
+            trigger: CloudSyncTrigger::SetOptions,
+        },
+        1_800_000_003_500,
+    ));
+    let empty_view = state.scope_view();
+    assert_eq!(empty_view.phase, ScopeFlowPhase::Choosing);
+    assert!(empty_view.evaluation().empty && !empty_view.evaluation().can_start);
+    assert_eq!(empty_view.evaluation().hint, SCOPE_HINT_EMPTY);
+    let mut ui = CloudSyncUiState::new();
+    ui.reset_for_entry(true);
+    assert_eq!(ui.scene, CloudSyncScene::Running);
+    assert!(ui.apply_scope_gate(true, &empty_view));
+    assert_eq!(ui.scene, CloudSyncScene::ScopeChoose);
+
     // 断开后回到未开始默认。
     assert!(state.apply_update(
         CloudSyncUpdate {

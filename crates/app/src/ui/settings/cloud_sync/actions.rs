@@ -359,13 +359,14 @@ impl AppView {
                 trigger == CloudSyncTrigger::Refresh,
                 trigger == CloudSyncTrigger::Disconnect,
             );
-        if action == SnapshotUiAction::EnterRunning {
+        if self.cloud_sync.connected() {
+            // 任何快照落地都按真实范围门修正运行态：新连接/稍后设置/全不选回落（fail-closed）
+            // 不得误留在运行态；旧库已 Started 保持运行态。
             let scope = self.cloud_sync.scope_view();
             if self
                 .window_controls
                 .cloud_sync_ui
                 .apply_scope_gate(true, &scope)
-                && !scope.started()
             {
                 let selection = self.cloud_sync.sync_scope;
                 self.cloud_sync_request_capacity(selection, cx);
