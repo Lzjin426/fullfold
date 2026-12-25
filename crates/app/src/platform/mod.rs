@@ -7,6 +7,8 @@ pub(crate) mod app_menu;
 pub(crate) mod caps;
 pub(crate) mod compare_window;
 mod compare_window_motion;
+#[cfg(any(test, feature = "gpui-driver"))]
+pub(crate) mod driver_scale;
 pub(crate) mod locale;
 pub(crate) mod live_photo;
 #[cfg(target_os = "macos")]
