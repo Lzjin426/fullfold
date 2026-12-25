@@ -18,6 +18,7 @@ use fullfold_core::sync::{SyncOutcome, SyncOutcomeStatus, SyncRemote};
 #[path = "cloud_sync_runtime_catalog.rs"]
 mod catalog_remote;
 
+use super::cloud_sync_unavailable::send_unavailable;
 use super::cloud_sync_msgs::{CloudSyncJob, CloudSyncMsg};
 use super::cloud_sync_progress::progress_emitter;
 pub(super) use super::cloud_sync_cancellable::wrap_cancellable;
@@ -62,6 +63,7 @@ pub(super) fn outcome_summary(
         SyncOutcomeStatus::Restored { .. } => CloudSyncOutcomeKind::Restored,
         SyncOutcomeStatus::Disabled => CloudSyncOutcomeKind::Disabled,
         SyncOutcomeStatus::Paused => CloudSyncOutcomeKind::Paused,
+        SyncOutcomeStatus::ScopeNotStarted => CloudSyncOutcomeKind::ScopeNotStarted,
     };
     CloudSyncOutcomeSummary {
         kind,
@@ -300,203 +302,18 @@ fn is_cancelled_result<T>(result: &Result<T, String>) -> bool {
         .is_some_and(|message| message == CANCELLED_MESSAGE)
 }
 
-fn send_if_current(cancel: &AtomicBool, sink: &CloudMsgSink, msg: Msg) {
+pub(super) fn send_if_current(cancel: &AtomicBool, sink: &CloudMsgSink, msg: Msg) {
     if !is_cancelled(cancel) {
         (sink)(msg);
     }
 }
 
-fn send_update(cancel: &AtomicBool, sink: &CloudMsgSink, update: CloudSyncUpdate) {
+pub(super) fn send_update(cancel: &AtomicBool, sink: &CloudMsgSink, update: CloudSyncUpdate) {
     send_if_current(
         cancel,
         sink,
         Msg::CloudSync(CloudSyncMsg::CloudSyncSnapshot(update)),
     );
-}
-
-fn unavailable_update(
-    target: &CloudLibraryTarget,
-    trigger: CloudSyncTrigger,
-    message: String,
-) -> CloudSyncUpdate {
-    CloudSyncUpdate {
-        snapshot: CloudSyncSnapshot {
-            library_gen: target.library_gen,
-            library_id: target.library_id.clone(),
-            connection: None,
-            key_hint: None,
-            enabled: false,
-            paused: false,
-            sync_videos: false,
-            last_sync_ms: None,
-            last_sync_summary: None,
-            last_error: Some(message.clone()),
-            recent_log: Vec::new(),
-            open_conflicts: Vec::new(),
-            syncing: false,
-            last_failure: Some(CloudFailure::other(message)),
-            backoff_until_ms: None,
-            backoff_attempts: 0,
-            skipped_oversize: Vec::new(),
-        },
-        outcome: None,
-        trigger,
-    }
-}
-
-/// 运行环境不可用（配置目录缺失等）时，按任务类型回复对应失败，避免界面卡在加载/同步中。
-fn send_unavailable(
-    cancel: &AtomicBool,
-    sink: &CloudMsgSink,
-    job: &CloudSyncJob,
-    message: String,
-) {
-    let target = job.target();
-    let generation = target.library_gen;
-    let send_snapshot = |trigger: CloudSyncTrigger, message: String| {
-        send_update(
-            cancel,
-            sink,
-            unavailable_update(target, trigger, message),
-        );
-    };
-    match job {
-        CloudSyncJob::CloudSyncStop { .. } => {}
-        CloudSyncJob::CloudSyncTest { .. } => {
-            send_if_current(
-                cancel,
-                sink,
-                Msg::CloudSync(CloudSyncMsg::CloudSyncTestResult {
-                    library_gen: generation,
-                    result: Err(message),
-                }),
-            );
-        }
-        CloudSyncJob::CloudSyncHistory { remote, .. } => {
-            send_if_current(
-                cancel,
-                sink,
-                Msg::CloudSync(CloudSyncMsg::CloudSyncHistory {
-                    library_gen: generation,
-                    remote: *remote,
-                    result: Err(message),
-                }),
-            );
-        }
-        CloudSyncJob::CloudSyncVersionPreview { commit, .. } => {
-            send_if_current(
-                cancel,
-                sink,
-                Msg::CloudSync(CloudSyncMsg::CloudSyncVersionPreview {
-                    library_gen: generation,
-                    commit: commit.clone(),
-                    result: Err(message),
-                }),
-            );
-        }
-        CloudSyncJob::CloudSyncDownloadVideo { item_id, .. } => {
-            send_if_current(
-                cancel,
-                sink,
-                Msg::CloudSync(CloudSyncMsg::CloudSyncVideoDownload {
-                    library_gen: generation,
-                    item_id: item_id.clone(),
-                    result: Err(message),
-                }),
-            );
-        }
-        CloudSyncJob::CloudSyncResolveConflict { id, .. } => {
-            send_if_current(
-                cancel,
-                sink,
-                Msg::CloudSync(CloudSyncMsg::CloudSyncResolveResult {
-                    library_gen: generation,
-                    id: id.clone(),
-                    result: Err(message.clone()),
-                }),
-            );
-            send_snapshot(CloudSyncTrigger::ResolveConflict, message);
-        }
-        CloudSyncJob::CloudSyncUndoResolution { token, .. } => {
-            send_if_current(
-                cancel,
-                sink,
-                Msg::CloudSync(CloudSyncMsg::CloudSyncUndoResult {
-                    library_gen: generation,
-                    token: token.clone(),
-                    result: Err(message.clone()),
-                }),
-            );
-            send_snapshot(CloudSyncTrigger::UndoResolution, message);
-        }
-        CloudSyncJob::CloudSyncRestoreVersion { commit, .. } => {
-            send_if_current(
-                cancel,
-                sink,
-                Msg::CloudSync(CloudSyncMsg::CloudSyncRestoreResult {
-                    library_gen: generation,
-                    commit: commit.clone(),
-                    result: Err(message.clone()),
-                }),
-            );
-            send_snapshot(CloudSyncTrigger::RestoreVersion, message);
-        }
-        CloudSyncJob::CloudSyncSaveConnection { .. } => {
-            send_snapshot(CloudSyncTrigger::SaveConnection, message.clone());
-            send_if_current(
-                cancel,
-                sink,
-                Msg::CloudSync(CloudSyncMsg::CloudSyncTestResult {
-                    library_gen: generation,
-                    result: Err(message),
-                }),
-            );
-        }
-        CloudSyncJob::CloudSyncRefresh { .. } => {
-            send_snapshot(CloudSyncTrigger::Refresh, message);
-        }
-        CloudSyncJob::CloudSyncSyncNow { .. } => {
-            send_snapshot(CloudSyncTrigger::ManualSync, message);
-        }
-        CloudSyncJob::CloudSyncTick { .. } | CloudSyncJob::CloudSyncAutoTick { .. } => {
-            send_snapshot(CloudSyncTrigger::AutoSync, message);
-        }
-        CloudSyncJob::CloudSyncSetOptions { .. } => {
-            send_snapshot(CloudSyncTrigger::SetOptions, message);
-        }
-        CloudSyncJob::CloudSyncDisconnect { .. } => {
-            send_snapshot(CloudSyncTrigger::Disconnect, message);
-        }
-        CloudSyncJob::CloudSyncConflicts { .. } => {
-            send_snapshot(CloudSyncTrigger::Conflicts, message);
-        }
-        CloudSyncJob::CloudSyncConflictDetail { id, .. } => {
-            send_if_current(
-                cancel,
-                sink,
-                Msg::CloudSync(CloudSyncMsg::CloudSyncConflictDetail {
-                    library_gen: generation,
-                    id: id.clone(),
-                    result: Err(message),
-                }),
-            );
-        }
-        CloudSyncJob::CloudSyncSelfHostedHealth { .. }
-        | CloudSyncJob::CloudSyncSelfHostedPair { .. }
-        | CloudSyncJob::CloudSyncSelfHostedSetup { .. }
-        | CloudSyncJob::CloudSyncCreatePairingCode { .. }
-        | CloudSyncJob::CloudSyncRevealConnectionKey { .. } => {
-            if let Some(msg) = cloud_sync::selfhost_unavailable_msg(job, generation, message) {
-                send_if_current(cancel, sink, Msg::CloudSync(msg));
-            }
-        }
-        CloudSyncJob::CloudSyncDeployStart { .. }
-        | CloudSyncJob::CloudSyncDeployPause { .. }
-        | CloudSyncJob::CloudSyncDeployResume { .. }
-        | CloudSyncJob::CloudSyncDeployCancel { .. }
-        | CloudSyncJob::CloudSyncDeployClearToken { .. }
-        | CloudSyncJob::CloudSyncDeployLoad { .. } => {}
-    }
 }
 
 fn execute_job(
@@ -614,6 +431,28 @@ fn execute_job(
                 return;
             }
             send_update(cancel, sink, update);
+        }
+        CloudSyncJob::CloudSyncStartScope { scope, .. } => {
+            let update = cloud_sync::start_sync(&ctx, scope, cloud_now_ms());
+            send_update(cancel, sink, update);
+        }
+        CloudSyncJob::CloudSyncDeferScope { scope, .. } => {
+            let update = cloud_sync::defer_scope(&ctx, scope, cloud_now_ms());
+            send_update(cancel, sink, update);
+        }
+        CloudSyncJob::CloudSyncCapacity { scope, .. } => {
+            let result = cloud_sync::capacity(&ctx, scope, cloud_now_ms());
+            if is_cancelled_result(&result) || ctx.is_cancelled() {
+                return;
+            }
+            send_if_current(
+                cancel,
+                sink,
+                Msg::CloudSync(CloudSyncMsg::CloudSyncCapacity {
+                    library_gen: generation,
+                    result,
+                }),
+            );
         }
         CloudSyncJob::CloudSyncSetOptions {
             enabled,

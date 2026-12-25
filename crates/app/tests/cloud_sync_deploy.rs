@@ -158,6 +158,7 @@ fn capture_article(backend: &Fullfold, title: &str, markdown: &str) -> String {
             text: String::new(),
             reading_min: 0,
             template: None,
+            chat: None,
         }),
         ..Default::default()
     };
@@ -589,7 +590,9 @@ fn cloud_sync_deploy_full_flow_saves_connection_triggers_sync_and_clears_checkpo
     assert_eq!(ui_state.library_gen, 1);
     assert!(ui_state.apply_update(snapshot.clone(), 1_800_000_000_000));
     assert!(ui_state.connected());
-    assert_eq!(ui_state.status, CloudSyncStatus::Synced);
+    // 新连接保存后先处于「待选范围」，明确开始前不算已同步、零上传。
+    assert!(!ui_state.scope_started());
+    assert_eq!(ui_state.status, CloudSyncStatus::Disabled);
     assert_eq!(ui_state.connection.as_ref().map(|c| c.address_summary()), Some(worker.base_url()));
     assert!(ui_state.key_hint.is_some());
     let mut ui = fullfold_app::bg::cloud_sync::CloudSyncUiState::new();
@@ -600,20 +603,32 @@ fn cloud_sync_deploy_full_flow_saves_connection_triggers_sync_and_clears_checkpo
     ui.finish_save();
     assert_eq!(ui.scene, fullfold_app::bg::cloud_sync::CloudSyncScene::Running);
     assert_eq!(ui.deploy, fullfold_app::bg::cloud_sync::DeployProgress::default());
-    // 切运行态后由界面派发一次 force_full 后台首次全量同步：此时才上传首个提交。
+    // 未明确开始时 force_full 追赶也不可绕过门：零上传。
     scheduler.submit(CloudSyncJob::CloudSyncAutoTick {
         target: lib_target.clone(),
         foreground: true,
         pending_local_change: false,
         force_full: true,
     });
+    let blocked = wait_snapshot(&buf, 1);
+    assert_eq!(blocked.trigger, CloudSyncTrigger::AutoSync);
+    assert_eq!(
+        blocked.outcome.as_ref().map(|outcome| outcome.kind),
+        Some(CloudSyncOutcomeKind::ScopeNotStarted)
+    );
+    assert!(worker.head().is_none(), "未开始前零上传");
+    // 用户明确开始同步后才上传首个提交。
+    scheduler.submit(CloudSyncJob::CloudSyncStartScope {
+        target: lib_target.clone(),
+        scope: fullfold_core::sync::SyncScope::default(),
+    });
     let sync_update = wait_snapshot(&buf, 1);
-    assert_eq!(sync_update.trigger, CloudSyncTrigger::AutoSync);
+    assert_eq!(sync_update.trigger, CloudSyncTrigger::SetOptions);
     assert_eq!(
         sync_update.outcome.as_ref().map(|outcome| outcome.kind),
         Some(CloudSyncOutcomeKind::Uploaded)
     );
-    let head = worker.head().expect("切运行态派发的首次全量同步应上传首个提交");
+    let head = worker.head().expect("明确开始后应上传首个提交");
     assert_eq!(head.seq, 1);
     scheduler.shutdown(Duration::from_millis(400));
 }
@@ -1165,7 +1180,11 @@ fn cloud_sync_deploy_replaces_existing_connection_and_preserves_sync_videos() {
     let paths = SyncPaths::for_library(&config_dir, &library_id);
     let mut prior_state = LibrarySyncState::new(library_id.clone());
     prior_state.sync_enabled = true;
-    prior_state.sync_videos = true;
+    prior_state.sync_scope = fullfold_core::sync::SyncScope {
+        videos: true,
+        ..Default::default()
+    };
+    prior_state.sync_start = fullfold_core::sync::SyncStartState::Started;
     paths.save_state(&prior_state).unwrap();
 
     let (mut scheduler, buf) = start_scheduler(config_dir.clone(), store.clone());
@@ -1195,7 +1214,9 @@ fn cloud_sync_deploy_replaces_existing_connection_and_preserves_sync_videos() {
         CloudSecret::self_hosted(worker.connection_key())
     );
     let state = paths.load_state().unwrap();
-    assert!(state.sync_videos, "更换存储应保留同步视频开关");
+    // 新连接保存后一律待选范围（默认图像/剪藏开、视频关），用户明确开始前零上传。
+    assert_eq!(state.sync_start, fullfold_core::sync::SyncStartState::NotStarted);
+    assert_eq!(state.sync_scope, fullfold_core::sync::SyncScope::default());
     assert!(state.sync_enabled);
     assert!(state.last_error.is_none());
     assert!(!deploy_checkpoint_path(&config_dir, &library_id).exists());
@@ -1203,7 +1224,8 @@ fn cloud_sync_deploy_replaces_existing_connection_and_preserves_sync_videos() {
     let (_, _, _, snapshots) = collect_msgs(&msgs);
     assert!(snapshots.iter().any(|update| {
         update.trigger == CloudSyncTrigger::SaveConnection
-            && update.snapshot.sync_videos
+            && !update.snapshot.sync_videos
+            && update.snapshot.sync_start == fullfold_core::sync::SyncStartState::NotStarted
             && matches!(
                 update.snapshot.connection.as_ref(),
                 Some(CloudConnectionConfig::SelfHosted { endpoint, .. }) if endpoint == &worker.base_url()

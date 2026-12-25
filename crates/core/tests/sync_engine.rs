@@ -59,6 +59,7 @@ fn capture_article(backend: &Fullfold, title: &str, markdown: &str) -> String {
             text: String::new(),
             reading_min: 0,
             template: None,
+            chat: None,
         }),
         ..Default::default()
     };
@@ -587,7 +588,7 @@ fn sync_video_toggle_release_and_off_device_never_download_video() {
     assert!(dir_b.join("files/videos/v1.jpg").is_file());
     assert!(!dir_b.join("files/videos/v1.mp4").is_file());
 
-    // A 打开 sync_videos 并同步：上传视频。
+    // A 打开视频范围并同步：上传视频。
     engine_a.set_options(true, false, true).unwrap();
     let out_a2 = engine_a.sync_once(&remote, now + 200).unwrap();
     assert_eq!(out_a2.status, SyncOutcomeStatus::Uploaded { seq: 2 });
@@ -1150,7 +1151,7 @@ fn sync_disable_and_pause_issue_zero_remote_calls_and_options_persist() {
     let engine_a = engine(&root_a, &config_a, "A");
     let state = engine_a.set_options(false, false, true).unwrap();
     assert!(!state.sync_enabled);
-    assert!(state.sync_videos);
+    assert!(state.sync_scope.videos);
     let out = engine_a.sync_once(&remote, now).unwrap();
     assert_eq!(out.status, SyncOutcomeStatus::Disabled);
     assert_eq!(remote.get_head_calls(), 0);
@@ -1174,10 +1175,10 @@ fn sync_disable_and_pause_issue_zero_remote_calls_and_options_persist() {
     let persisted = reopened.load_state().unwrap();
     assert!(persisted.sync_enabled);
     assert!(!persisted.paused);
-    assert!(persisted.sync_videos);
+    assert!(persisted.sync_scope.videos);
     let out = reopened.sync_once(&remote, now + 200).unwrap();
     assert_eq!(out.status, SyncOutcomeStatus::Uploaded { seq: 1 });
-    assert!(reopened.load_state().unwrap().sync_videos);
+    assert!(reopened.load_state().unwrap().sync_scope.videos);
 }
 
 // ---------------------------------------------------------------- 13. 退避策略

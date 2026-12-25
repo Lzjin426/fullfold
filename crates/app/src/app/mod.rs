@@ -10,6 +10,7 @@ mod apple_zoom;
 mod clip_images;
 #[cfg(not(target_family = "wasm"))]
 mod cloud_sync;
+mod cloud_sync_scope;
 #[cfg(not(target_family = "wasm"))]
 mod cloud_sync_deploy;
 #[cfg(not(target_family = "wasm"))]

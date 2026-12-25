@@ -1882,6 +1882,9 @@ pub fn merge_snapshots(
         tree: crate::sync::protocol::Tree::new(Vec::new())?,
         tree_sha: String::new(),
         excluded_video_paths,
+        excluded_item_ids: BTreeSet::new(),
+        excluded_item_dirs: BTreeSet::new(),
+        excluded_scope_paths: ours.excluded_scope_paths.clone(),
         content_files,
         skipped_oversize: ours.skipped_oversize.clone(),
     };

@@ -18,12 +18,13 @@ use crate::sync::progress::{
 use crate::sync::protocol::{sha256_hex, Commit, Head, ObjectKey, ProtocolError, Tree, TreeEntry};
 use crate::sync::remote::{HeadRef, RemoteError, RemoteErrorKind, SyncRemote};
 use crate::sync::report::{build_summary, count_asset_diff, count_item_diff, recompute_asset_report};
+use crate::sync::scope::{reattach_unselected, strip_scope, SyncScope, SyncStartState};
 use crate::sync::snapshot::{apply_to_library, Snapshot, SnapshotOptions};
 use crate::sync::state::{
     create_first_backup, DeviceIdentity, HistoryEntry, LibrarySyncState, SavedHead, SyncError,
     SyncLogEntry, SyncPaths,
 };
-use crate::sync::video::{build_apply_target, collect_video_paths, strip_video_assets};
+use crate::sync::video::{build_apply_target, collect_video_paths};
 use crate::util::new_ulid;
 
 /// 头部条件写冲突时单次 `sync_once` 的最大重试次数。
@@ -60,6 +61,8 @@ pub enum SyncOutcomeStatus {
     Disabled,
     /// 同步已暂停（零远端请求）。
     Paused,
+    /// 新连接尚未选择同步范围并明确开始（零远端请求）。
+    ScopeNotStarted,
 }
 
 /// 一次同步的完整结果。
@@ -189,7 +192,7 @@ impl SyncEngine {
         }))
     }
 
-    /// 更新并原子保存同步开关（设置页使用）。
+    /// 更新并原子保存同步开关（设置页使用）；不改变显式开始状态门。
     pub fn set_options(
         &self,
         sync_enabled: bool,
@@ -199,9 +202,37 @@ impl SyncEngine {
         let mut state = self.load_state()?;
         state.sync_enabled = sync_enabled;
         state.paused = paused;
-        state.sync_videos = sync_videos;
+        state.sync_scope.videos = sync_videos;
         self.paths.save_state(&state)?;
         Ok(state)
+    }
+
+    /// 保存范围选择与显式开始状态（`Started` 为唯一放行上传的状态）。
+    pub fn save_scope(
+        &self,
+        scope: SyncScope,
+        start: SyncStartState,
+    ) -> Result<LibrarySyncState, SyncError> {
+        let mut state = self.load_state()?;
+        state.sync_scope = scope;
+        state.sync_start = start;
+        if start.is_started() {
+            state.sync_enabled = true;
+            state.paused = false;
+            state.last_error = None;
+        }
+        self.paths.save_state(&state)?;
+        Ok(state)
+    }
+
+    /// 明确开始同步：持久化选择与 `Started` 门并清除暂停/错误。
+    pub fn start_sync_scope(&self, scope: SyncScope) -> Result<LibrarySyncState, SyncError> {
+        self.save_scope(scope, SyncStartState::Started)
+    }
+
+    /// 「稍后设置」：记住勾选但保持未开始（重启后不自动上传）。
+    pub fn defer_sync_scope(&self, scope: SyncScope) -> Result<LibrarySyncState, SyncError> {
+        self.save_scope(scope, SyncStartState::Deferred)
     }
 
     fn empty_outcome(status: SyncOutcomeStatus, summary: &str) -> SyncOutcome {
@@ -262,6 +293,12 @@ impl SyncEngine {
             return Ok(Self::empty_outcome(
                 SyncOutcomeStatus::Paused,
                 "同步已暂停，已保留上传进度。",
+            ));
+        }
+        if !state.sync_started() {
+            return Ok(Self::empty_outcome(
+                SyncOutcomeStatus::ScopeNotStarted,
+                "尚未选择同步范围并开始同步，未上传任何内容。",
             ));
         }
         if remote.is_cancelled() {
@@ -366,10 +403,11 @@ impl SyncEngine {
             return Err(SyncError::Paused);
         }
         tracker.begin_scan();
+        let scope = state.sync_scope;
         let local = Snapshot::from_library_with_progress(
             &self.root,
             &SnapshotOptions {
-                sync_videos: state.sync_videos,
+                scope,
                 tombstones: state.tombstones.clone(),
             },
             &mut |items, files, bytes| {
@@ -489,10 +527,10 @@ impl SyncEngine {
         let mut video_paths = collect_video_paths(&local, Some(&self.root));
         video_paths.extend(collect_video_paths(&theirs, None));
 
-        // 视频关闭时本地树天然不含云端视频：对远端做同样的视频剥离后再比较，
+        // 未选分类与视频关闭时本地树天然不含对应内容：对远端做同样的剥离后再比较，
         // 命中即 UpToDate；用完整远端快照写 baseline 缓存/状态，不落盘、不追加日志。
-        if !state.sync_videos {
-            let theirs_for_compare = strip_video_assets(&theirs, &video_paths)?;
+        if !scope.videos {
+            let theirs_for_compare = strip_scope(&theirs, &scope, &video_paths, true)?;
             if local.tree_sha == theirs_for_compare.tree_sha {
                 let summary = if local.skipped_oversize.is_empty() {
                     "已是最新".to_string()
@@ -571,9 +609,9 @@ impl SyncEngine {
         if let Some(base) = &base {
             video_paths.extend(collect_video_paths(base, None));
         }
-        let theirs_m = strip_video_assets(&theirs, &video_paths)?;
+        let theirs_m = strip_scope(&theirs, &scope, &video_paths, true)?;
         let base_m = match &base {
-            Some(base) => Some(strip_video_assets(base, &video_paths)?),
+            Some(base) => Some(strip_scope(base, &scope, &video_paths, true)?),
             None => None,
         };
         let mut active_devices: BTreeSet<String> = BTreeSet::new();
@@ -620,35 +658,36 @@ impl SyncEngine {
                 merged_snap.assets.insert(skipped.path.clone(), entry.clone());
             }
         }
-        for path in &video_paths {
-            let chosen = if state.sync_videos {
-                local.assets.get(path)
-            } else {
-                None
+        // 还原远端已有的未选分类内容（未选 ≠ 删除）与视频原文件；视频开启时本地优先。
+        if scope.videos {
+            for path in &video_paths {
+                let chosen = local
+                    .assets
+                    .get(path)
+                    .or_else(|| theirs.assets.get(path))
+                    .or_else(|| base.as_ref().and_then(|base| base.assets.get(path)));
+                if let Some(entry) = chosen {
+                    merged_snap.assets.insert(path.clone(), entry.clone());
+                }
             }
-            .or_else(|| theirs.assets.get(path))
-            .or_else(|| base.as_ref().and_then(|base| base.assets.get(path)))
-            .or_else(|| local.assets.get(path));
-            if let Some(entry) = chosen {
-                merged_snap.assets.insert(path.clone(), entry.clone());
-            }
+            merged_snap.rebuild_tree()?;
         }
-        merged_snap.rebuild_tree()?;
+        reattach_unselected(&mut merged_snap, &theirs, &scope, &video_paths)?;
+        // 落盘/上传只针对所选范围；远端已有未选内容保留在树中但从不上传也不下载。
+        let upload_view = strip_scope(&merged_snap, &scope, &video_paths, false)?;
         let mut apply_target = build_apply_target(
-            &merged_snap,
+            &upload_view,
             &local,
             &video_paths,
-            state.sync_videos,
+            scope.videos,
             &self.root,
         )?;
+        apply_target
+            .excluded_scope_paths
+            .extend(local.excluded_scope_paths.iter().cloned());
         let mut report = merged0.report;
-        // 报告按实际落盘目标统计；视频关闭时未下载/未应用的视频不列入资产变更。
+        // 报告按实际落盘目标统计；未选分类/未下载视频不列入资产变更。
         let mut report_view = apply_target.clone();
-        if !state.sync_videos {
-            for path in &video_paths {
-                report_view.assets.remove(path);
-            }
-        }
         // 超限跳过文件：本地原件绝不覆盖/删除，也不计入本轮资产变更。
         for skipped in &local.skipped_oversize {
             apply_target.assets.remove(&skipped.path);
@@ -672,7 +711,7 @@ impl SyncEngine {
         let status: SyncOutcomeStatus;
         if merged_snap.tree_sha != commit.tree {
             let seq = head_ref.head.seq.saturating_add(1);
-            let message = format!("同步 {} 个条目", merged_snap.items.len());
+            let message = format!("同步 {} 个条目", upload_view.items.len());
             let new = Commit::new(
                 seq,
                 merged_snap.tree_sha.clone(),
@@ -683,7 +722,7 @@ impl SyncEngine {
                 message,
             );
             let batch = objects::upload_snapshot_objects(
-                remote, &self.root, &merged_snap, tracker, control,
+                remote, &self.root, &upload_view, tracker, control,
             );
             stats.uploaded_objects += batch.uploaded_objects;
             stats.uploaded_bytes = stats.uploaded_bytes.saturating_add(batch.uploaded_bytes);

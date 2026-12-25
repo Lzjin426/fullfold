@@ -191,6 +191,9 @@ fn try_load_baseline_cache(
         tree: Tree::new(Vec::new())?,
         tree_sha: String::new(),
         excluded_video_paths: BTreeSet::new(),
+        excluded_item_ids: BTreeSet::new(),
+        excluded_item_dirs: BTreeSet::new(),
+        excluded_scope_paths: BTreeSet::new(),
         content_files,
         skipped_oversize: Vec::new(),
     };

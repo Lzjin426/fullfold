@@ -509,6 +509,10 @@ fn deploy_finish_dispatches_initial_full_sync_once_and_respects_pause() {
     state.note_deploy_started();
     state.note_deploy_finished();
     assert!(state.has_pending_deploy_sync());
+    // 部署完成仅保存连接（待选范围）：未明确开始前不得认领全量追传。
+    assert!(!state.try_claim_deploy_full_sync(generation));
+    assert!(state.has_pending_deploy_sync());
+    state.sync_start = fullfold_core::sync::SyncStartState::Started;
     assert!(state.try_claim_deploy_full_sync(generation));
     assert!(state.syncing, "认领后应进入 syncing 防并发");
     assert!(state.initial_full_sync_pending);
@@ -530,6 +534,7 @@ fn deploy_finish_dispatches_initial_full_sync_once_and_respects_pause() {
     state.reset_for_library(Some("lib-example".to_string()));
     let generation = state.library_gen;
     state.connection = Some(self_hosted());
+    state.sync_start = fullfold_core::sync::SyncStartState::Started;
     state.paused = true;
     state.note_deploy_finished();
     assert!(!state.try_claim_deploy_full_sync(generation));
@@ -541,6 +546,7 @@ fn deploy_finish_dispatches_initial_full_sync_once_and_respects_pause() {
     state.reset_for_library(Some("lib-example".to_string()));
     let generation = state.library_gen;
     state.connection = Some(self_hosted());
+    state.sync_start = fullfold_core::sync::SyncStartState::Started;
     state.enabled = false;
     state.note_deploy_finished();
     assert!(!state.try_claim_deploy_full_sync(generation));
@@ -555,6 +561,7 @@ fn deploy_finish_dispatches_initial_full_sync_once_and_respects_pause() {
     assert!(!state.try_claim_deploy_full_sync(generation));
     assert!(state.has_pending_deploy_sync(), "连接未落地时保留待派发");
     state.connection = Some(self_hosted());
+    state.sync_start = fullfold_core::sync::SyncStartState::Started;
     assert!(state.try_claim_deploy_full_sync(generation));
     assert!(state.syncing);
     assert!(!state.try_claim_deploy_full_sync(generation), "只能派发一次");
@@ -1197,6 +1204,8 @@ fn progress_lines_cover_scanning_uploading_and_clear_on_finish() {
         enabled: true,
         paused: false,
         sync_videos: false,
+        sync_scope: fullfold_core::sync::SyncScope::default(),
+        sync_start: fullfold_core::sync::SyncStartState::Started,
         last_sync_ms: None,
         last_sync_summary: None,
         last_error: None,

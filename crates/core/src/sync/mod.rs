@@ -36,6 +36,7 @@ mod progress;
 pub mod protocol;
 mod report;
 pub mod remote;
+pub mod scope;
 pub mod s3;
 pub mod selfhost;
 pub mod snapshot;
@@ -62,6 +63,7 @@ pub use engine::{SyncEngine, SyncOutcome, SyncOutcomeStatus, MAX_HEAD_CAS_ATTEMP
 pub use fake_remote::MemoryRemote;
 pub use merge::*;
 pub use progress::*;
+pub use scope::*;
 pub use protocol::*;
 pub use remote::{HeadRef, RemoteError, RemoteErrorKind, SyncBackend, SyncRemote};
 pub use s3::{S3Config, S3Remote};
