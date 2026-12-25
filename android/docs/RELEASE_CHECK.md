@@ -8,38 +8,29 @@
 - JDK：设置 `JAVA_HOME`（或传 `--java-home`）；未设置时回退 PATH 中的 `java`。
 - Gradle：使用仓库内 `android/gradlew`（Windows 为 `gradlew.bat`），不改 wrapper 版本。
 
-## 当前阶段：演练（不动签名配置）
+## 正式签名与 ABI（0.0.1 起）
 
-当前 release 复用 debug 签名（`android/app/build.gradle.kts` 未改），只能用于体积/安装/启动演练，**不得对外分发**。
+- release 仅打包 `arm64-v8a`（debug 保留 `x86_64` + `arm64-v8a` 供模拟器联调）。
+- 正式签名从环境变量或仓库外私密 `.properties` 读取（不入库、不打印、不进 BuildConfig）：
+  `FULLFOLD_ANDROID_KEYSTORE_PATH`、`FULLFOLD_ANDROID_STORE_PASSWORD`、`FULLFOLD_ANDROID_KEY_ALIAS`、`FULLFOLD_ANDROID_KEY_PASSWORD`；
+  或 `FULLFOLD_ANDROID_KEYSTORE_PROPERTIES=<仓库外 .properties 路径>`（键 `fullfold.android.keystorePath` / `storePassword` / `keyAlias` / `keyPassword`）。
+- 上述变量缺失时，Gradle 给出显式警告并回退 debug 签名仅用于本地演练；不加 `--allow-debug-sign` 运行本脚本会直接 FAIL，不得对外分发。
 
 ```bash
-# 在仓库根目录执行；环境变量按实际 SDK/JDK 目录设置，证据路径放仓库外
+# 在仓库根目录执行；环境变量与私密 properties 路径放仓库外，证据路径同样放仓库外
 export ANDROID_HOME="<Android SDK 目录>"
 export JAVA_HOME="<JDK 目录>"
-python scripts/android_release_check.py --build --allow-debug-sign \
-  --json-out <证据目录>/android_release_check_dryrun.json
-```
-
-- 省略 `--build` 只校验已有 APK；默认路径为 `android/app/build/outputs/apk/release/app-release.apk`。
-- `--allow-debug-sign` 仅把 debug 证书降级为 WARN「仅演练，不得对外分发」，状态仍为 `dry-run`、退出码 0；不加此参数时 debug 证书直接 FAIL。
-- 正式签名由发布负责人另行配置，本脚本不会修改 `signingConfig`。
-
-## 正式发版前（配置正式签名后启用）
-
-1. 由发布负责人配置正式 keystore（keystore 与口令不入库、不写入脚本或文档），确认 `signingConfig` 指向正式签名。
-2. 按决策确定 ABI 范围：单 ABI 用 `--expect-abi arm64-v8a`；双 ABI 用 `--expect-abi arm64-v8a,x86_64`（精确匹配实际打包集合）。
-3. 用正式签名产物记录证书指纹（输出中的 `证书 SHA-256`），作为 `--expect-cert-sha256` 固定进发版命令。
-4. 执行全量断言（不传 `--allow-debug-sign`）：
-
-```bash
+export FULLFOLD_ANDROID_KEYSTORE_PROPERTIES="<仓库外私密 properties 路径>"
 python scripts/android_release_check.py \
-  --expect-version <versionName> --expect-code <versionCode> --expect-min-sdk <minSdk> \
-  --expect-abi <arm64-v8a 或 arm64-v8a,x86_64> \
+  --expect-version 0.0.1 --expect-code 1 --expect-min-sdk 29 \
+  --expect-abi arm64-v8a \
   --expect-cert-sha256 <正式证书 64 位 SHA-256> \
   --json-out <证据目录>/android_release_check_release.json
 ```
 
-5. 官网 / `update.json` 上传：**待确认**（上传渠道、目标地址与发版清单尚未批准）。本脚本不联网、不写固定 URL、不执行上传；批准后再补步骤。
+- 省略 `--build` 只校验已有 APK；默认路径为 `android/app/build/outputs/apk/release/app-release.apk`；加 `--build` 会先执行 Gradle `assembleRelease --no-daemon`。
+- `--allow-debug-sign` 仅用于 debug 签名演练：把 debug 证书降级为 WARN「仅演练，不得对外分发」，状态仍为 `dry-run`、退出码 0；正式校验不要传该参数。
+- 官网 / `update.json` 上传与发版：由发布负责人另行安排，本脚本不联网、不写固定 URL、不执行上传。
 
 ## 输出解读
 
