@@ -146,6 +146,8 @@ impl AppView {
                 cx.notify();
             },
         );
+        #[cfg(feature = "devtools")]
+        crate::devtools::forget_named_rects_prefix("mount:");
         self.quiet.external_mount = Some(ExternalMountDialog {
             preset,
             selected: None,
@@ -168,6 +170,7 @@ impl AppView {
             #[cfg(feature = "devtools")]
             {
                 self.dev_dirty = true;
+                crate::devtools::forget_named_rects_prefix("mount:");
             }
         }
     }
@@ -177,6 +180,11 @@ impl AppView {
         let Some(preset) = self.quiet.external_mount.as_ref().map(|d| d.preset) else {
             return;
         };
+        #[cfg(feature = "devtools")]
+        if let Some(path) = self.devtools_hub.pending_mount_pick.take() {
+            self.apply_external_mount_selection(preset, PathBuf::from(path), window, cx);
+            return;
+        }
         let title = preset_pick_title(preset);
         cx.spawn(async move |this, cx| {
             let Some(path) = crate::pick::folder(&title).await else {
@@ -329,6 +337,45 @@ impl AppView {
             ),
             None => (crate::i18n::t("选择文件夹…").to_string(), true),
         };
+        let mut dir_trigger = trigger_shell(&s, "mount:dir", false, true, dir_hover)
+            .child(trigger_main(
+                &s,
+                icon_el(IconName::Folder, 15., s.text3),
+                dir_label,
+                dir_muted,
+            ));
+        #[cfg(feature = "devtools")]
+        {
+            dir_trigger = dir_trigger
+                .relative()
+                .child(crate::devtools::named_rect_probe("mount:dir"));
+        }
+        let dir_trigger = dir_trigger
+            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.set_hover_target("mount:dir", if *h { 1. } else { 0. });
+                cx.notify();
+            }))
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.pick_external_mount_dir(window, cx);
+            }));
+        let mut choose_btn = div()
+            .id("mount:choose")
+            .flex_shrink_0()
+            .h(px(26.))
+            .px(px(6.))
+            .rounded(px(6.))
+            .flex()
+            .items_center()
+            .text_size(px(12.))
+            .text_color(s.accent)
+            .cursor_pointer()
+            .child(crate::i18n::t("选择"));
+        #[cfg(feature = "devtools")]
+        {
+            choose_btn = choose_btn
+                .relative()
+                .child(crate::devtools::named_rect_probe("mount:choose"));
+        }
         let dir_row = form_row(
             &s,
             crate::i18n::t("目录"),
@@ -337,53 +384,27 @@ impl AppView {
                 .min_w(px(0.))
                 .gap(px(2.))
                 .items_center()
-                .child(
-                    trigger_shell(&s, "mount:dir", false, true, dir_hover)
-                        .child(trigger_main(
-                            &s,
-                            icon_el(IconName::Folder, 15., s.text3),
-                            dir_label,
-                            dir_muted,
-                        ))
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                            this.set_hover_target("mount:dir", if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.pick_external_mount_dir(window, cx);
-                        })),
-                )
-                .child(
-                    div()
-                        .id("mount:choose")
-                        .flex_shrink_0()
-                        .h(px(26.))
-                        .px(px(6.))
-                        .rounded(px(6.))
-                        .flex()
-                        .items_center()
-                        .text_size(px(12.))
-                        .text_color(s.accent)
-                        .cursor_pointer()
-                        .child(crate::i18n::t("选择"))
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.pick_external_mount_dir(window, cx);
-                        })),
-                ),
+                .child(dir_trigger)
+                .child(choose_btn.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.pick_external_mount_dir(window, cx);
+                }))),
         );
-        let name_row = form_row(
-            &s,
-            crate::i18n::t("名称"),
-            h_flex()
-                .flex_1()
-                .min_w(px(0.))
-                .h(px(TRIGGER_H))
-                .px(px(TRIGGER_PAD_X))
-                .items_center()
-                .text_size(px(13.))
-                .text_color(s.text)
-                .child(Input::new(&name_input).appearance(false)),
-        );
+        let mut name_field = h_flex()
+            .flex_1()
+            .min_w(px(0.))
+            .h(px(TRIGGER_H))
+            .px(px(TRIGGER_PAD_X))
+            .items_center()
+            .text_size(px(13.))
+            .text_color(s.text)
+            .child(Input::new(&name_input).appearance(false));
+        #[cfg(feature = "devtools")]
+        {
+            name_field = name_field
+                .relative()
+                .child(crate::devtools::named_rect_probe("mount:name"));
+        }
+        let name_row = form_row(&s, crate::i18n::t("名称"), name_field);
         let card = export_group(&s).child(dir_row).child(name_row);
 
         // ---- 来源预设下拉 ----
@@ -398,8 +419,8 @@ impl AppView {
                     .text_color(s.text3)
                     .child(crate::i18n::t("来源预设")),
             )
-            .child(
-                h_flex()
+            .child({
+                let mut preset_btn = h_flex()
                     .id("mount:preset")
                     .h(px(26.))
                     .px(px(6.))
@@ -411,7 +432,14 @@ impl AppView {
                     .text_size(px(11.5))
                     .text_color(s.text2)
                     .child(preset_label(preset))
-                    .child(trigger_chevron(&s, preset_menu_open))
+                    .child(trigger_chevron(&s, preset_menu_open));
+                #[cfg(feature = "devtools")]
+                {
+                    preset_btn = preset_btn
+                        .relative()
+                        .child(crate::devtools::named_rect_probe("mount:preset"));
+                }
+                preset_btn
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                         this.set_hover_target("mount:preset", if *h { 1. } else { 0. });
                         cx.notify();
@@ -421,24 +449,28 @@ impl AppView {
                             dialog.preset_menu_open = !dialog.preset_menu_open;
                         }
                         cx.notify();
-                    })),
-            )
+                    }))
+            })
             .when(preset_menu_open, |row| {
                 let mut list = v_flex().w_full();
                 for option in FolderPreset::ALL {
                     let key = format!("mount:preset:{}", option.as_str());
                     let hover = self.hover_value(&key);
                     let active = option == preset;
+                    let mut row = popover_row(&s, &key, active, hover, false)
+                        .child(popover_item_left(
+                            &s,
+                            icon_el(IconName::Folder, 14., s.text3),
+                            preset_label(option),
+                            active,
+                        ))
+                        .when(active, |d| d.child(popover_check(&s)));
+                    #[cfg(feature = "devtools")]
+                    {
+                        row = row.child(crate::devtools::named_rect_probe(&key));
+                    }
                     list = list.child(
-                        popover_row(&s, &key, active, hover, false)
-                            .child(popover_item_left(
-                                &s,
-                                icon_el(IconName::Folder, 14., s.text3),
-                                preset_label(option),
-                                active,
-                            ))
-                            .when(active, |d| d.child(popover_check(&s)))
-                            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                        row.on_hover(cx.listener(move |this, h: &bool, _, cx| {
                                 this.set_hover_target(&key, if *h { 1. } else { 0. });
                                 cx.notify();
                             }))
@@ -473,30 +505,35 @@ impl AppView {
             ),
         ];
         for (id, title, sub, on) in guard_rows {
-            options = options.child(
-                h_flex()
-                    .id(id.to_string())
-                    .w_full()
-                    .min_h(px(38.))
-                    .py(px(6.))
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .gap(px(2.))
-                            .child(div().text_size(px(12.5)).text_color(s.text).child(title))
-                            .when(!sub.is_empty(), |d| {
-                                d.child(div().text_size(px(11.5)).text_color(s.text3).child(sub))
-                            }),
-                    )
-                    .child(mono_switch(&s, on)),
-            );
+            let mut row = h_flex()
+                .id(id.to_string())
+                .w_full()
+                .min_h(px(38.))
+                .py(px(6.))
+                .items_center()
+                .justify_between()
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .gap(px(2.))
+                        .child(div().text_size(px(12.5)).text_color(s.text).child(title))
+                        .when(!sub.is_empty(), |d| {
+                            d.child(div().text_size(px(11.5)).text_color(s.text3).child(sub))
+                        }),
+                )
+                .child(mono_switch(&s, on));
+            #[cfg(feature = "devtools")]
+            {
+                row = row
+                    .relative()
+                    .child(crate::devtools::named_rect_probe(id));
+            }
+            options = options.child(row);
         }
 
         let error_block = error.map(|err| {
-            with_hairline_border(
+            let mut block = with_hairline_border(
                 h_flex()
                     .w_full()
                     .gap(px(8.))
@@ -515,7 +552,14 @@ impl AppView {
                         .line_height(relative(1.5))
                         .text_color(p.danger)
                         .child(crate::i18n::t(err.message())),
-                )
+                );
+            #[cfg(feature = "devtools")]
+            {
+                block = block
+                    .relative()
+                    .child(crate::devtools::named_rect_probe("mount:error"));
+            }
+            block
         });
 
         let body = v_flex()
@@ -602,8 +646,8 @@ impl AppView {
                     .text_color(s.text)
                     .child(crate::i18n::t("挂载外部文件夹")),
             )
-            .child(
-                with_hairline_border_stateful(
+            .child({
+                let mut close_btn = with_hairline_border_stateful(
                     div()
                         .id("mount:close")
                         .w(px(24.))
@@ -615,15 +659,21 @@ impl AppView {
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .child(icon_el(IconName::X, 13., s.text2))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                .child(icon_el(IconName::X, 13., s.text2));
+                #[cfg(feature = "devtools")]
+                {
+                    close_btn = close_btn
+                        .relative()
+                        .child(crate::devtools::named_rect_probe("mount:close"));
+                }
+                close_btn.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.close_external_mount_dialog();
                     cx.notify();
-                })),
-            );
+                }))
+            });
 
         let shell_w = MOUNT_MODAL_W.min((self.viewport_w - 32.0).max(320.0));
-        let shell = v_flex()
+        let mut shell = v_flex()
             .relative()
             .w(px(shell_w))
             .max_h(px((self.viewport_h - 80.0).max(280.)))
@@ -656,6 +706,10 @@ impl AppView {
             .child(header)
             .child(body)
             .child(footer);
+        #[cfg(feature = "devtools")]
+        {
+            shell = shell.child(crate::devtools::named_rect_probe("mount:dialog"));
+        }
 
         Some(
             crate::ui::shared::modal_shell::frame()

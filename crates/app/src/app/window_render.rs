@@ -134,6 +134,8 @@ impl Render for AppView {
         let vp = window.viewport_size();
         self.viewport_w = vp.width.as_f32();
         self.viewport_h = vp.height.as_f32();
+        #[cfg(feature = "devtools")]
+        crate::devtools::popout_probe::note_window(self, window);
         crate::animated_images::drain_pending_image_drops(cx, Some(window));
         let background_anim_allowed = self.modal.image_preview.is_none()
             && self.modal.dialog.is_none()

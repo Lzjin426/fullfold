@@ -60,6 +60,10 @@ pub(crate) struct DevHub {
     pub action_error: Option<String>,
     /// 最近一次切回空间/导航首帧滚动恢复探针：(目标偏移, 首帧实际偏移)。
     pub scroll_restore: Option<(f32, f32)>,
+    pub pending_mount_pick: Option<String>,
+    pub last_skipped_links: usize,
+    pub window_id: Option<u64>,
+    pub window_active: bool,
     last_seq: u64,
     write_scheduled: bool,
     write_wanted: bool,
@@ -74,6 +78,7 @@ impl Default for DevHub {
             popup_scroll: gpui_kit::ScrollHandle::new(),
             action_error: None,
             scroll_restore: None,
+            pending_mount_pick: None, last_skipped_links: 0, window_id: None, window_active: false,
             last_seq: 0,
             write_scheduled: false,
             write_wanted: false,
@@ -725,20 +730,22 @@ mod commands;
 mod commands_export;
 mod commands_external;
 mod commands_matrix;
+mod commands_mount; mod commands_popout; mod commands_reader;
 mod commands_video;
 mod clipboard_prompt;
 mod cloud_scene;
 mod context_name;
 mod eagle_dev;
 mod matrix_probe;
+pub(crate) mod popout_probe; pub(crate) mod reader_probe; mod rw_probe; mod state_quiet;
 mod rects;
 mod search_extra;
 mod state;
 mod state_video;
 use commands::apply_command;
 pub(crate) use rects::{
-    RectSlots, content_width_probe, drag_ghost_probe, drag_ghost_slot, named_rect_probe,
-    named_rects_json, rect_json, rect_probe,
+    RectSlots, content_width_probe, drag_ghost_probe, drag_ghost_slot, forget_named_rects_prefix,
+    named_rect_probe, named_rects_json, rect_json, rect_probe,
 };
 use state::{first_quiet_image, write_state_at};
 pub(crate) use state::{startup_space, startup_theme};

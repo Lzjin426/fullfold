@@ -132,6 +132,8 @@ impl AppView {
         self.subscriptions = subs;
         // bg 回包唤醒：首帧未就绪或后续批注/翻译/图片回包都靠它驱动重绘。
         spawn_bg_wake_listener(cx, self.bg.wake_rx.clone());
+        #[cfg(feature = "devtools")]
+        crate::devtools::popout_probe::init_popout_window(self, window, cx);
         self.open_clip_in_pane_unflushed(clip_id, cx);
     }
 

@@ -113,7 +113,7 @@ pub(crate) fn color_dot_shell(
 }
 
 pub(crate) fn button_surface(key: &str, dark: bool, raised: bool, enabled: bool) -> Stateful<Div> {
-    h_flex()
+    let mut btn = h_flex()
         .id(key.to_owned())
         .relative()
         .flex_shrink_0()
@@ -126,7 +126,10 @@ pub(crate) fn button_surface(key: &str, dark: bool, raised: bool, enabled: bool)
         .text_size(px(metrics::CONTROL_FONT))
         .font_weight(FontWeight::MEDIUM)
         .when(raised && enabled, |d| d.shadow(seg_thumb_shadow(dark)))
-        .when(enabled, |d| d.cursor_pointer().active(|d| d.opacity(0.8)))
+        .when(enabled, |d| d.cursor_pointer().active(|d| d.opacity(0.8)));
+    #[cfg(feature = "devtools")]
+    { btn = btn.child(crate::devtools::named_rect_probe(key)); }
+    btn
 }
 
 pub(crate) fn text_button(

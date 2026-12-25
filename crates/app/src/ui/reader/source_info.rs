@@ -414,6 +414,8 @@ impl CitationCopyButton {
         cx.write_to_clipboard(ClipboardItem::new_string(expected.clone()));
         let readback = cx.read_from_clipboard().and_then(|item| item.text());
         let succeeded = clipboard_copy_succeeded(&expected, readback.as_deref());
+        #[cfg(feature = "devtools")]
+        crate::devtools::reader_probe::note_citation_copy(succeeded, expected.chars().count());
         let generation = self.state.record(succeeded);
         cx.notify();
         let task = cx.spawn(async move |this, cx| {
@@ -445,7 +447,7 @@ impl Render for CitationCopyButton {
             .use_keyed_state(focus_key, cx, |_, cx| cx.focus_handle())
             .read(cx)
             .clone();
-        with_hairline_border(
+        let mut cite_btn = with_hairline_border(
             h_flex()
                 .items_center()
                 .gap(px(SPACE_4))
@@ -456,6 +458,7 @@ impl Render for CitationCopyButton {
             p.divider,
         )
         .id("reader-cite-copy")
+        .relative()
         .track_focus(&focus)
         .focusable()
         .tab_index(0)
@@ -464,7 +467,12 @@ impl Render for CitationCopyButton {
         .cursor_pointer()
         .hover(move |s| s.bg(p.hover).text_color(p.text))
         .child(icon_el(icon, 12., color))
-        .child(div().text_size(px(TEXT_CAPTION)).text_color(color).child(label))
+        .child(div().text_size(px(TEXT_CAPTION)).text_color(color).child(label));
+        #[cfg(feature = "devtools")]
+        {
+            cite_btn = cite_btn.child(crate::devtools::named_rect_probe("reader-cite-copy"));
+        }
+        cite_btn
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
             if citation_copy_key_activates(&ev.keystroke.key, ev.is_held) {

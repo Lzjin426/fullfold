@@ -20,6 +20,7 @@ Phase 2 在 Phase 1（`run.py` 真机剧本、环境隔离）之上交付可运�
 | `tools/harness/assertions.py` | 顶栏坐标锁（按信息栏分组）、焦点回流、视频交互、缓存零淘汰、滚动首帧恢复、几何规则、主题 luma、布局与 print 隔离断言 |
 | `tools/harness/sample_states.py` | 合成 devtools 状态样本与正反例注入（契约自测） |
 | `tools/harness/fixtures.py` | 高分辨率多图夹具（16 图库 + 12 篇多图文章含小红书/公众号样本、视频文章、实况照片、3600×2400 大图、预置高亮）、空库夹具、空白帧检测与布局夹具（Pillow + 标准库） |
+| `tools/harness/rw_gaps.py` | RW Gaps 无焦点真窗验收：9 站合成 AI 对话夹具 + 外部仓库四预设目录夹具 + 独立阅读窗/跨窗同步/安全态剧本（`--self-test` / `--generate-fixtures` / `--plan` / `--run`） |
 | `tools/harness/layout_compare.mjs` | 无第三方依赖的 headless Chromium CDP 脚本：本地 HTTP 服务加载导出样本，同视口比对 body/主容器宽度、居中偏移与 `media=print` 隔离 |
 | `tools/harness/perf_gate.py` / `thresholds.json` | 性能阈值加载、平台/CI 容差、报告与 perf 指标提取、评估和自测 |
 | `tools/harness/scenarios/` | `smoke.txt` + `core-01..06` 六条核心回归剧本 |
@@ -128,3 +129,41 @@ python tools/harness/fixtures.py --self-test
 - 授权真实站点在线核对：`--online` 已按 `real-network-authorized.json` 实现真实遍历路径；当前清单 `enabled=false / samples=[]`，因此明确 skipped（`--online` 下按必需缺测处理）。
 - 真机性能报告：本机未采集 `tools/perf` `metrics.json`；`perf.metrics` 报告为 informational 可选跳过，需夜间/发版传入真实报告。
 - 实际发版后线上验真：`release_online_verify.py --online` 需真实 GitHub Release 与已同步官网（当前 `website/index.html` 桌面直链为 v0.1.7 快照，`--check-repo-sync` 会阻断发版直至同步官网）。
+
+## RW Gaps 无焦点验收（独立阅读窗 / 外部仓库四预设 / AI 对话）
+
+`tools/harness/rw_gaps.py` 补齐三项已合入能力的真窗验收能力；夹具全部在仓库外临时目录合成，环境隔离复用 `run.py`（重定向 `HOME/APPDATA/LOCALAPPDATA/USERPROFILE/TEMP/TMP/FULLFOLD_LOG_DIR/FULLFOLD_DEMO_LIB`，剥离敏感/联网/真实库相关环境变量，不联网、不读真实图库/设置/钥匙串）。
+
+### 运行步骤（macOS，无焦点）
+
+```bash
+# 1. 纯 Python 自测（任何平台；不启动 GUI）
+python3 tools/harness/rw_gaps.py --self-test
+
+# 2. 需要带 devtools + gpui-driver 的 debug 二进制
+cargo build -p fullfold-app --features devtools,gpui-driver --locked
+
+# 3. 无焦点真窗验收（macOS：gpui-kit driver 1.0.0 后台 Prohibited + Metal 离屏截图）
+python3 tools/harness/rw_gaps.py --run \
+  --binary target/debug/fullfold \
+  --out /tmp/fullfold-ab-20261225/rw-gaps
+
+# 只展开剧本结构/限制（不启动 GUI，任何平台）
+python3 tools/harness/rw_gaps.py --plan
+
+# 仅生成合成夹具（输出目录必须位于仓库外）
+python3 tools/harness/rw_gaps.py --generate-fixtures /tmp/rw-gaps-fixtures
+```
+
+- 退出码：`0` 全部检查通过；`1` 存在失败项；`2` 用法/环境/启动守卫拒绝。报告与截图写入 `--out`（仓库外），包含 `report.json`、`report.md`、`shots/*.png`、`states/*.json`；失败时保留隔离工作目录便于排查。
+- Windows/Linux 不具备后台免焦点/离屏截图能力，`--run` 默认拒绝；仅在隔离 VM/Sandbox 显式加 `--allow-focus-steal` 运行，日常在 Windows 只跑 `--self-test` / `--plan`。
+- 剧本覆盖：
+  - **独立阅读窗**：真实更多菜单点击开窗、拖出松手状态机开第二窗、同篇去重唤前计数、真实点击置顶/菜单/Esc/定位/关闭、尺寸记忆（640×540 与 430×520 窄窗）、新开窗深色主题、跨窗高亮/批注双向同步、翻译缓存跨窗同步 + 双语入口、回收站/恢复/彻底删除安全态与真实按钮恢复/关闭、主窗回归、窗内真实 driver 拖拽不误开、图片对照窗拖出（`compare_windows`）。
+  - **外部仓库四预设**：真实 `+` 菜单行打开 420px 挂载弹窗；两护栏真实锁定态与只读声明；浅/深/1040×660 窄窗；真实下拉切换预设；经 `mount=inject:<path>` 替代系统 rfd 后真实点击「选择」走完全相同校验/扫描根/默认名/提交路径；Logseq/思源/截图/Telegram 挂载及旧 Folder 回归；空目录；错误态（`LogseqNotVault`/`LogseqAssetsMissing`/`SymlinkEscape`/`SiYuanInternalDir`/`SiYuanAssetsMissing`/`TelegramClientData`）；越界符号链接跳过计数且不泄漏文件；重复归一（符号链接别名 / `./` / `../` / 大小写变体）；权限丢失保留列表离线横幅 + 真实点击「重新连接」恢复；断开/重连；源目录逐文件 sha256 / mtime / 权限指纹不变。
+  - **AI 对话阅读器**：9 站合成条目（平台/模型/2 轮、提问块面、thinking 默认折叠、代码语言、行内/块级公式、表格、来源链接、图片 alt/prompt），逐篇打开校验状态；真实点击 / Space / Enter 展开折叠思考块；划词高亮与批注双向同步；翻译入口与双语模式；复制引用（剪贴板回读探针）、复制给 Agent、导出入口；非 chat 普通文章回归。
+- 边界与已知局限：
+  - 不访问真实站点；9 站仅验证合成结构，真实站点活页仍标未验。
+  - `gpui-kit` 1.0.0 driver 拒绝视口外目标坐标（`outside the window`），因此「拖出窗外开窗」由 devtools-only 命令 `popout=drag_open:<id>` / `popout=drag_image:<id>` 把越界松手帧交给真实 `note_compare_drag_library` + `handle_compare_drag_release` 状态机；另用 driver 真实窗内拖拽做反向断言（不误开、不改唤前计数）。
+  - macOS 不适用 Windows `\\?\` 前缀与 NTFS junction；脚本用符号链接别名与规范化路径验证去重/越界拒绝，Windows 路径语义仍由核心单测覆盖。
+  - 已开独立窗在主窗切换主题后不实时跟随（新开独立窗按持久化设置加载深色）；脚本记录观察项并验证新开深色窗，是否需实时同步待产品确认。
+  - 外部仓库 `+` 菜单当前仅有 Quiet/Obsidian/Apple/Eagle/文件夹入口，四预设通过挂载弹窗内「来源预设」下拉切换（`ui/content/popup.rs` 中 Logseq/SiYuan/Screenshots/Telegram 菜单匹配分支暂不可达）；脚本走真实入口并记录该现状，未改产品行为。

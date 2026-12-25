@@ -25,7 +25,9 @@ use crate::state::quiet_integration::QUIET_TWO_WAY_SYNC_ENABLED;
 use crate::ui::widgets::*;
 
 mod external_mount;
-pub(crate) use external_mount::{ExternalMountDialog, preset_tint_hex};
+pub(crate) use external_mount::{
+    ExternalMountDialog, default_mount_name, guard_switches, preset_label, preset_tint_hex,
+};
 
 fn cli_missing_help() -> &'static str {
     crate::i18n::t(crate::platform::caps().quiet_cli_missing_help)

@@ -211,29 +211,53 @@ pub(crate) fn drag_ghost_probe() -> impl IntoElement {
 }
 
 thread_local! {
-    /// 按元素 id 登记的命名探针：供自动化按真实控件矩形点击（不改变产品布局）。
-    static NAMED_RECTS: RefCell<HashMap<String, RectSlot>> = RefCell::new(HashMap::new());
-}
-
-pub(crate) fn named_slot(name: &str) -> RectSlot {
-    NAMED_RECTS.with(|m| {
-        m.borrow_mut()
-            .entry(name.to_string())
-            .or_insert_with(|| Rc::new(Cell::new(None)))
-            .clone()
-    })
+    /// 按 (窗口 id, 元素 id) 登记的命名探针：供自动化按真实控件矩形点击
+    /// （不改变产品布局）；按窗口隔离，多窗并开时互不覆盖。
+    static NAMED_RECTS: RefCell<HashMap<(u64, String), RectSlot>> = RefCell::new(HashMap::new());
 }
 
 pub(crate) fn named_rect_probe(name: &str) -> impl IntoElement {
-    rect_probe(named_slot(name))
+    let name = name.to_string();
+    canvas(
+        move |bounds, window, _cx| {
+            let window_id = window.window_handle().window_id().as_u64();
+            let slot = NAMED_RECTS.with(|m| {
+                m.borrow_mut()
+                    .entry((window_id, name.clone()))
+                    .or_insert_with(|| Rc::new(Cell::new(None)))
+                    .clone()
+            });
+            let next = [
+                bounds.origin.x.as_f32(),
+                bounds.origin.y.as_f32(),
+                bounds.size.width.as_f32(),
+                bounds.size.height.as_f32(),
+            ];
+            if slot.get() != Some(next) {
+                slot.set(Some(next));
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
 }
 
-pub(crate) fn named_rects_json() -> serde_json::Value {
+pub(crate) fn named_rects_json(window_id: u64) -> serde_json::Value {
     NAMED_RECTS.with(|m| {
         let mut obj = serde_json::Map::new();
-        for (k, v) in m.borrow().iter() {
-            obj.insert(k.clone(), rect_json(v));
+        for ((wid, key), slot) in m.borrow().iter() {
+            if *wid == window_id {
+                obj.insert(key.clone(), rect_json(slot));
+            }
         }
         serde_json::Value::Object(obj)
     })
+}
+
+/// 弹窗关闭后移除该前缀的残留命名矩形（下一帧重新测量前不再给出过期坐标）。
+pub(crate) fn forget_named_rects_prefix(prefix: &str) {
+    NAMED_RECTS.with(|m| m.borrow_mut().retain(|(_, key), _| !key.starts_with(prefix)));
 }

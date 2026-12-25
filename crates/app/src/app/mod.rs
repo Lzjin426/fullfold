@@ -60,6 +60,7 @@ mod messages_obsidian;
 mod messages_quiet;
 mod messages_video;
 mod notices_and_capture;
+mod notice_actions;
 mod pane_resize;
 mod preview;
 mod preview_detail_nav;

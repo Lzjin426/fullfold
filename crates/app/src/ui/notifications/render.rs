@@ -673,70 +673,7 @@ impl AppView {
                                 {
                                     this.dev_dirty = true;
                                 }
-                                match action.clone() {
-                                    Some(NoticeAction::RetryRescan) => {
-                                        this.bg.send(Job::Rescan);
-                                        this.show_notice(
-                                            crate::i18n::t("正在重新扫描储存库…").into(),
-                                        );
-                                    }
-                                    Some(NoticeAction::OpenConnections) => {
-                                        this.open_settings(SettingsTab::Connections, cx);
-                                    }
-                                    Some(NoticeAction::OpenExtension) => {
-                                        this.open_settings(SettingsTab::Extension, cx);
-                                    }
-                                    Some(NoticeAction::OpenVideoSettings) => {
-                                        this.open_settings(SettingsTab::Advanced, cx);
-                                    }
-                                    Some(NoticeAction::OpenLogFolder) => {
-                                        this.open_log_folder(cx);
-                                    }
-                                    Some(NoticeAction::RetryTagCleanup {
-                                        library_root,
-                                        name,
-                                        delete_id,
-                                    }) => {
-                                        this.retry_tag_cleanup_action(
-                                            library_root,
-                                            name,
-                                            delete_id,
-                                        );
-                                    }
-                                    Some(NoticeAction::LocateGalleryItem {
-                                        library_root,
-                                        item_id,
-                                    }) => {
-                                        this.locate_saved_gallery_item(library_root, item_id, cx);
-                                    }
-                                    Some(NoticeAction::RetryExit) => {
-                                        this.retry_exit_from_notice(window, cx);
-                                    }
-                                    Some(NoticeAction::RetryTagBatch {
-                                        batch_id,
-                                        library_root,
-                                    }) => {
-                                        this.retry_failed_tag_batch(batch_id, library_root, cx);
-                                    }
-                                    Some(NoticeAction::RetryExternalTagBatch {
-                                        batch_id,
-                                        library_root,
-                                    }) => {
-                                        this.retry_failed_external_tag_batch(
-                                            batch_id,
-                                            library_root,
-                                            cx,
-                                        );
-                                    }
-                                    Some(NoticeAction::RetryFolderUndo {
-                                        id,
-                                        name,
-                                        library_root,
-                                    }) => {
-                                        this.retry_folder_undo(id, name, library_root, cx);
-                                    }
-                                    Some(NoticeAction::CancelImport) | None => {}
-                                }
+                                this.perform_notice_action(action.clone(), window, cx);
                                 cx.notify();
                             }));
                     #[cfg(feature = "devtools")]
