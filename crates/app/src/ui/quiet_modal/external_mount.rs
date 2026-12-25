@@ -128,6 +128,8 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         self.dismiss_transient_overlays();
+        // 菜单行点击后焦点随菜单移除，先交还根层保证 Esc/Tab 立即可达。
+        self.grid_focus.focus(window, cx);
         self.quiet.repo_picker = None;
         self.quiet.obsidian_picker = None;
         let name_input =

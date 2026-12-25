@@ -691,6 +691,22 @@ def driver_token(value: str) -> str:
     return harness.encode_driver_token(value)
 
 
+def saved_size_matches(state: dict, expected: tuple[float, float], tol: float = 2.0) -> bool:
+    """独立窗状态里的 `saved_size` 是否已落盘到目标尺寸（容差像素）。
+
+    产品按两帧语义写盘：`last_size` 连续两帧一致后才写 `saved_size`，因此等待
+    恢复/缩放必须直接看 `saved_size`，不能拿 `last_size` 或「saved_size 是列表」代替。
+    """
+    self_state = (state.get("reader_popout") or {}).get("self") or {}
+    saved = self_state.get("saved_size")
+    if not isinstance(saved, list) or len(saved) != 2:
+        return False
+    try:
+        return all(abs(float(v) - float(e)) <= tol for v, e in zip(saved, expected))
+    except (TypeError, ValueError):
+        return False
+
+
 def expected_chat_check(actual: dict, expected: dict) -> list[str]:
     """返回不满足项的简短描述；空列表表示结构完整。"""
     problems: list[str] = []
@@ -877,12 +893,21 @@ class Session:
             self._last_states[path] = data
         return self._last_states.get(path, {})
 
+    def pump_frame(self, count: int = 1) -> None:
+        """无焦点会话推进渲染帧：首帧偶发不推进、两帧尺寸落盘都需要主动泵帧。"""
+        command = "frame" if count <= 1 else f"frame {count}"
+        try:
+            self.send(command, timeout=8.0, allow_fail=True)
+        except Exception:  # noqa: BLE001 - 帧泵只作推进，失败不掩盖主等待错误
+            pass
+
     def wait_state(
         self,
         pred,
         desc: str = "",
         timeout: float = 15.0,
         path: Path | None = None,
+        pump: bool = False,
     ) -> dict:
         path = path or self.state_path
         deadline = time.monotonic() + timeout
@@ -899,6 +924,8 @@ class Session:
                     f"等待状态时进程已退出（exit={self.dp.proc.returncode}）：{desc}; "
                     f"last={json.dumps(last, ensure_ascii=False)[:600]}"
                 )
+            if pump:
+                self.pump_frame()
             time.sleep(0.08)
         raise RuntimeError(
             f"等待状态超时（{timeout:.0f}s）：{desc}; path={path}; "
@@ -908,8 +935,21 @@ class Session:
     def popout_path(self, clip_id: str) -> Path:
         return popout_state_path(self.state_path, clip_id)
 
-    def wait_popout(self, clip_id: str, pred, desc: str = "", timeout: float = 15.0) -> dict:
-        return self.wait_state(pred, desc or f"popout {clip_id}", timeout, self.popout_path(clip_id))
+    def wait_popout(
+        self,
+        clip_id: str,
+        pred,
+        desc: str = "",
+        timeout: float = 15.0,
+        pump: bool = False,
+    ) -> dict:
+        return self.wait_state(
+            pred,
+            desc or f"popout {clip_id}",
+            timeout,
+            self.popout_path(clip_id),
+            pump=pump,
+        )
 
     def cmd(self, key: str, value: str, wait=None, desc: str = "", timeout: float = 15.0, allow_error: bool = False) -> dict:
         self.seq += 1
@@ -1061,6 +1101,7 @@ def run_live(args: argparse.Namespace) -> int:
             lambda s: str(s.get("phase")) in ("settled", "live") and s.get("opened") == CHAT_IDS[0],
             "主窗首帧 + 合成 chat 首篇就绪",
             timeout=25.0,
+            pump=True,
         )
         main_windows = session.windows()
         if not main_windows:
@@ -1379,12 +1420,13 @@ def run_live(args: argparse.Namespace) -> int:
             # 尺寸：先放大/改 640×540，再窄窗 430×520
             session.target(pop_chat_id)
             session.send("resize 640 540")
+            # 产品两帧语义：last_size 连续两帧一致才写 saved_size；这里直接等 saved_size
+            # 落到 640×540，并主动泵帧推进无焦点会话的两帧落盘，不误判产品行为。
             sized = session.wait_popout(
                 CHAT_IDS[0],
-                lambda p: abs(float((p.get("reader_popout", {}).get("self", {}).get("last_size") or [0, 0])[0]) - 640.0) <= 2.0
-                and abs(float((p.get("reader_popout", {}).get("self", {}).get("last_size") or [0, 0])[1]) - 540.0) <= 2.0
-                and isinstance(p.get("reader_popout", {}).get("self", {}).get("saved_size"), list),
+                lambda p: saved_size_matches(p, (640.0, 540.0)),
                 "独立窗 640×540 尺寸记忆",
+                pump=True,
             )
             saved = sized["reader_popout"]["self"]["saved_size"]
             report.must(abs(saved[0] - 640) <= 2 and abs(saved[1] - 540) <= 2, "popout.resize.640", "真实 resize 后独立窗记录尺寸 640×540", str(saved))
@@ -1395,6 +1437,7 @@ def run_live(args: argparse.Namespace) -> int:
                 CHAT_IDS[0],
                 lambda p: (p.get("reader_popout", {}).get("self", {}).get("saved_size") or [0, 0])[0] <= 430,
                 "独立窗窄窗 430×520",
+                pump=True,
             )
             narrow_saved = narrow["reader_popout"]["self"]["saved_size"]
             report.must(430 <= narrow_saved[0] <= 432 and 518 <= narrow_saved[1] <= 522, "popout.resize.430", "独立窗窄窗尺寸记忆 430×520", str(narrow_saved))
@@ -1402,7 +1445,12 @@ def run_live(args: argparse.Namespace) -> int:
             session.shot("popout-narrow", pop_chat_id)
             session.target(pop_chat_id)
             session.send("resize 760 720")
-            session.wait_popout(CHAT_IDS[0], lambda p: abs(float((p.get("reader_popout", {}).get("self", {}).get("saved_size") or [0, 0])[0]) - 760.0) <= 2.0, "独立窗恢复到 760×720")
+            session.wait_popout(
+                CHAT_IDS[0],
+                lambda p: saved_size_matches(p, (760.0, 720.0)),
+                "独立窗恢复到 760×720",
+                pump=True,
+            )
             # 切回主窗环境
 
         report.phase("multiwindow", phase_multiwindow)
@@ -1964,12 +2012,12 @@ def run_live(args: argparse.Namespace) -> int:
             # 5) 离线/权限丢失保留列表 + 重试恢复（Logseq 仓库）
             logseq_repo_now = _repo_by_id(session.state(), logseq_id)
             report.must(logseq_repo_now is not None, "ext.offline.precondition", "Logseq 仓库仍在", "")
+            # 先选中 Logseq 仓库并确认视图（避免当前是旧仓库视图），再等待其 ready。
+            session.cmd("ext_repo", f"select:{logseq_id}", wait=lambda s: (s.get("quiet_gallery") or {}).get("loaded_repo") == logseq_id and (s.get("quiet_gallery") or {}).get("phase") == "ready")
             logseq_ready = session.wait_state(
                 lambda s: (s.get("quiet_gallery") or {}).get("loaded_repo") == logseq_id and (s.get("quiet_gallery") or {}).get("phase") == "ready",
                 "Logseq 仓库恢复到当前视图",
             )
-            # 先选中 Logseq 仓库并确认视图（避免当前是旧仓库视图）
-            session.cmd("ext_repo", f"select:{logseq_id}", wait=lambda s: (s.get("quiet_gallery") or {}).get("loaded_repo") == logseq_id and (s.get("quiet_gallery") or {}).get("phase") == "ready")
             total_before = (session.state().get("quiet_gallery") or {}).get("total")
             perm_dir = Path(ext["logseq_assets"])
             orig_mode = perm_dir.stat().st_mode & 0o7777
@@ -2201,6 +2249,41 @@ def fixture_self_test() -> None:
         assert rect_center([10, 20, 30, 40]) == (25.0, 40.0)
         assert rect_center(None) is None and rect_center([0, 0, 0, 10]) is None
         assert driver_token("a b") == '"a b"'
+
+        # 尺寸落盘判定：只认 saved_size 接近目标（不拿 last_size 或列表类型代替）
+        assert saved_size_matches({"reader_popout": {"self": {"saved_size": [640, 540]}}}, (640, 540))
+        assert saved_size_matches({"reader_popout": {"self": {"saved_size": [641.5, 538.2]}}}, (640, 540))
+        assert not saved_size_matches({"reader_popout": {"self": {"saved_size": [430, 520]}}}, (640, 540))
+        assert not saved_size_matches({"reader_popout": {"self": {"last_size": [640, 540]}}}, (640, 540))
+        assert not saved_size_matches({}, (640, 540))
+
+        # 无焦点泵帧：等待状态时主动发 frame；驱动无窗口/报错不应抛出。
+        class _FakeProc:
+            def poll(self):
+                return None
+
+        class _FakeDp:
+            def __init__(self):
+                self.proc = _FakeProc()
+                self.sent: list[str] = []
+
+            def send(self, command, timeout):
+                self.sent.append(command)
+                return {"ok": True}, [], None
+
+        fake_dp = _FakeDp()
+        fake_session = Session(fake_dp, {}, root, root, root / "never-state.json", root / "cmd.txt", Report(root))
+        fake_session.pump_frame()
+        assert fake_dp.sent == ["frame"]
+        fake_session.pump_frame(2)
+        assert fake_dp.sent[-1] == "frame 2"
+        try:
+            fake_session.wait_state(lambda s: False, "pump 等待超时", timeout=0.2, pump=True)
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("无状态时 wait_state 应超时")
+        assert fake_dp.sent.count("frame") >= 2 or "frame 2" in fake_dp.sent
 
         # 隔离 settings：非 demo 库模式启动（关闭 is_fake 才能真实执行外部仓库扫描）
         settings_targets = write_isolated_settings(root / "settings-work", lib)

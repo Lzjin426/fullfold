@@ -97,6 +97,9 @@ pub(crate) struct NavFilterState {
     /// 外部仓库 `+` 菜单的点击锚点（窗口逻辑像素）；None 时退回默认左上定位。
     pub(crate) popup_anchor: Option<(f32, f32)>,
     pub(crate) popup_anim: Tween,
+    /// 浮层关闭后下一帧检查焦点是否随菜单项一起从渲染树移除，必要时补还根层焦点
+    /// （`close_popup` 拿不到 window；不覆盖新弹窗/输入框已拿到的焦点）。
+    pub(crate) popup_focus_restore: bool,
     pub(crate) context_menu: Option<ContextMenu>,
     /// 从主菜单进入「更多」子菜单时记录父菜单，Esc/左键逐层回退。
     pub(crate) context_menu_parent: Option<ContextMenu>,
@@ -175,6 +178,7 @@ impl NavFilterState {
         self.context_menu = None;
         self.context_menu_parent = None;
         self.context_menu_focus_restore = false;
+        self.popup_focus_restore = false;
         self.inspector_popover = None;
         self.icon_picker = None;
         self.inline_folder = None;
@@ -215,5 +219,6 @@ impl NavFilterState {
         self.pending_folder_undo = None;
         // 切库后旧库的调色板 / 自定义色 / 收起态全部作废。
         self.filter_picker.reset();
+        self.popup_focus_restore = false;
     }
 }

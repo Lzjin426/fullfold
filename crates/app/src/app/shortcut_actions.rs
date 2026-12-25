@@ -506,7 +506,7 @@ impl AppView {
                 true
             }
             "item.tag" | "item.folder" => {
-                self.open_picker_for_selection(id == "item.tag", cx);
+                self.open_picker_for_selection(id == "item.tag", window, cx);
                 true
             }
             "item.archive" => {

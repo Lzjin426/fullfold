@@ -157,6 +157,7 @@ impl Render for AppView {
             self.grid_focus.focus(window, cx);
             self.focused_once = true;
         }
+        self.consume_popup_focus_restore(window, cx);
         // 浮层 HEX 输入框关闭后归还主网格焦点：close_popup 没有 window，
         // 用一次性标记在下一帧补上，避免方向键 / 快捷键全部失灵。
         if self.navigation.filter_picker.restore_grid_focus {
@@ -169,7 +170,10 @@ impl Render for AppView {
                 || self.modal.dialog.is_some()
                 || self.navigation.search_panel.is_some()
                 || self.navigation.quick_jump.is_some()
-                || self.navigation.inspector_popover.is_some()
+                || matches!(
+                    self.navigation.inspector_popover,
+                    Some(crate::ui::inspector::popovers::InspectorPopover::Tags { .. })
+                )
                 || self.navigation.icon_picker.is_some()
                 || self.interaction.editing.is_some()
                 || self.interaction.tag_picker_open

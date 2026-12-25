@@ -601,9 +601,9 @@ impl AppView {
                             self.hover_value(key),
                             cx,
                         )
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             this.close_context_menu();
-                            this.open_picker_for_selection(false, cx);
+                            this.open_picker_for_selection(false, window, cx);
                             cx.notify();
                         }));
                         panel.push(item, menu_metrics::ROW_H);

@@ -265,6 +265,12 @@ impl AppView {
     }
 
     pub fn close_popup(&mut self) {
+        // 浮层菜单项带 focusable；鼠标点击后该项被聚焦，菜单收起即从渲染树移除，
+        // 下一帧焦点会悬空。置位标记，由 `consume_popup_focus_restore` 在焦点
+        // 真正悬空时补还根层，绝不抢走新弹窗/输入框已经拿到的焦点。
+        if self.navigation.popup.is_some() {
+            self.navigation.popup_focus_restore = true;
+        }
         // 焦点停在浮层 HEX 输入框时，关闭后必须把键盘焦点还给主网格，
         // 否则 Esc / 单击空白关闭后方向键与快捷键会全部失灵。
         if self.navigation.filter_picker.hex_focused {
@@ -280,6 +286,24 @@ impl AppView {
         #[cfg(feature = "devtools")]
         {
             self.dev_dirty = true;
+        }
+    }
+
+    /// 浮层关闭后的焦点兜底：仅当当前焦点已悬空（原焦点菜单项已随渲染树移除）才把
+    /// 键盘交还根层 `grid_focus`；若新弹窗/输入框已显式聚焦，则等浮层退场后清标记不抢占。
+    pub(crate) fn consume_popup_focus_restore(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.navigation.popup_focus_restore {
+            return;
+        }
+        if window.focused(cx).is_none() {
+            self.navigation.popup_focus_restore = false;
+            self.grid_focus.focus(window, cx);
+        } else if self.navigation.popup.is_none() {
+            self.navigation.popup_focus_restore = false;
         }
     }
 

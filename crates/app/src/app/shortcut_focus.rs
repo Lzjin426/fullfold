@@ -160,7 +160,7 @@ impl AppView {
             }
             if self.inspector_shortcut_visible() && self.inspector_focus.is_focused(window) {
                 if !ev.is_held && matches!(key, "enter" | "space") {
-                    self.open_picker_for_selection(true, cx);
+                    self.open_picker_for_selection(true, window, cx);
                     return true;
                 }
                 let scroll = &self.inspector_focus_scroll;

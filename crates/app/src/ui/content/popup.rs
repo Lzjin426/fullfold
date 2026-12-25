@@ -174,8 +174,8 @@ impl AppView {
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             this.close_popup();
                             match kind {
-                                ExternalRepoKind::Quiet => this.open_quiet_repo_picker(cx),
-                                ExternalRepoKind::Obsidian => this.open_obsidian_picker(cx),
+                                ExternalRepoKind::Quiet => this.open_quiet_repo_picker(window, cx),
+                                ExternalRepoKind::Obsidian => this.open_obsidian_picker(window, cx),
                                 ExternalRepoKind::Folder => this.open_external_mount_dialog(
                                     fullfold_core::external_presets::FolderPreset::Any,
                                     window,
