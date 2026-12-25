@@ -490,6 +490,7 @@ mod tests {
             rating,
             sources: Vec::new(),
             template: None,
+            chat: None,
             is_live_photo: false,
             live_photo_video: None,
         }

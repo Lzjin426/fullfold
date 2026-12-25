@@ -582,6 +582,7 @@ fn build_image_items(now: i64, lang: Lang) -> Vec<Item> {
                 template: None,
                 is_live_photo: false,
                 live_photo_video: None,
+                chat: None,
             }
         })
         .collect()
@@ -686,6 +687,7 @@ fn build_article_items(
                 template: None,
                 is_live_photo: false,
                 live_photo_video: None,
+                chat: None,
             }
         })
         .collect()

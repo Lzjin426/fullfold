@@ -419,6 +419,7 @@ impl ItemJson {
             rating: self.rating.min(5),
             sources: self.sources.clone(),
             template: self.template.clone(),
+            chat: self.chat.clone(),
             is_live_photo: self.is_live_photo,
             live_photo_video: self.live_photo_video.clone(),
         })

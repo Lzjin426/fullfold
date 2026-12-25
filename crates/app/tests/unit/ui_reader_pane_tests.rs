@@ -97,6 +97,7 @@ pub(super) fn bare_item(id: &str) -> Item {
         template: None,
         is_live_photo: false,
         live_photo_video: None,
+        chat: None,
     }
 }
 
@@ -1501,4 +1502,95 @@ fn wide_zero_highlights_uses_transparent_margin_panel_and_narrow_keeps_drawer() 
     assert!(!narrow.margin_notes_visible);
     assert!(narrow.margin_panel.is_none());
     assert!(annotation_drawer_needed(true, true, false, narrow.margin_notes_visible));
+}
+
+#[::core::prelude::v1::test]
+fn chat_reader_display_uses_soft_question_surface_and_shared_popout_path() {
+    use fullfold_core::chat::{ChatArchive, ChatBlock, ChatRound};
+    let rounds = vec![ChatRound {
+        index: 0,
+        question: "第一问".into(),
+        answer: vec![
+            ChatBlock {
+                kind: "thinking".into(),
+                text: "先推导".into(),
+                lang: None,
+                collapsed: Some(true),
+                url: None,
+                local_path: None,
+                prompt: None,
+                alt: None,
+                width: None,
+                height: None,
+                title: None,
+            },
+            ChatBlock {
+                kind: "paragraph".into(),
+                text: "独特回答".into(),
+                lang: None,
+                collapsed: None,
+                url: None,
+                local_path: None,
+                prompt: None,
+                alt: None,
+                width: None,
+                height: None,
+                title: None,
+            },
+            ChatBlock {
+                kind: "code".into(),
+                text: "fn main() {}".into(),
+                lang: Some("rust".into()),
+                collapsed: None,
+                url: None,
+                local_path: None,
+                prompt: None,
+                alt: None,
+                width: None,
+                height: None,
+                title: None,
+            },
+        ],
+    }];
+    let archive = ChatArchive {
+        platform: "deepseek".into(),
+        platform_label: "DeepSeek".into(),
+        model: Some("deepseek-chat".into()),
+        title: "示例对话".into(),
+        source_url: "https://chat.deepseek.com/a/chat/s/demo".into(),
+        scope: "whole".into(),
+        rounds,
+        clip: None,
+        captured_at: "2026-12-25T00:00:00Z".into(),
+        updated_at: String::new(),
+    };
+    let md = fullfold_core::chat::render_markdown(&archive);
+    let mut item = bare_item("chat_item");
+    item.title = "示例对话".into();
+    item.kind = ItemKind::Article;
+    item.source_url = Some("https://chat.deepseek.com/a/chat/s/demo".into());
+    item.chat = Some(archive);
+    let (display, map, _) = crate::AppView::build_reader_display(Some(&item), &md, false);
+    assert!(display.contains("> [!FFASK]\n> 第一问"), "{display}");
+    assert!(!display.contains("**我的提问**"), "{display}");
+    assert!(!display.contains("**AI 回答**"), "{display}");
+    assert!(display.contains("```rust\nfn main() {}\n```"), "{display}");
+    assert!(display.contains("<details><summary>思考过程 · 点击展开</summary>"), "{display}");
+    let answer = "独特回答";
+    let d_start = display.find(answer).unwrap();
+    let src = map.to_source(d_start..d_start + answer.len());
+    assert_eq!(&md[src], answer);
+    // 独立阅读窗直接调用同一 render_reader_pane / build_reader_display，同一 Item 产出完全一致。
+    let (popout_display, _, _) = crate::AppView::build_reader_display(Some(&item), &md, false);
+    assert_eq!(display, popout_display);
+    // 非 chat 剪藏回归：不出现对话块标记，文本偏移照旧。
+    let plain = bare_item("plain_article");
+    let plain_md = "# 普通文章\n\n正文段落。";
+    let (plain_display, plain_map, _) =
+        crate::AppView::build_reader_display(Some(&plain), plain_md, false);
+    assert!(!plain_display.contains("[!FFASK]"));
+    assert!(plain_display.contains("正文段落。"));
+    let p_start = plain_md.find("正文段落。").unwrap();
+    let p_disp = plain_display.find("正文段落。").unwrap();
+    assert_eq!(plain_map.to_source(p_disp..p_disp + "正文段落。".len()), p_start..p_start + "正文段落。".len());
 }

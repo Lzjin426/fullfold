@@ -122,6 +122,7 @@ fn default_scope() -> String {
 /// 例外：x.com 的 Grok 会话标识在查询串 `?conversation=<id>`（或路径 `/i/grok/<id>`），
 /// 必须保留会话 ID，否则不同会话会被归一成同一地址而互相吞并。与扩展
 /// `extension/src/lib/aiChat/sites.ts` 的 `normalizeUrl` 保持同口径。
+#[cfg(not(target_family = "wasm"))]
 pub fn normalize_source_url(raw: &str) -> String {
     let value = raw.trim();
     if value.is_empty() {
@@ -163,6 +164,52 @@ pub fn normalize_source_url(raw: &str) -> String {
         }
         Err(_) => value.trim_end_matches('/').to_string(),
     }
+}
+
+/// wasm 演示构建的轻量同口径 URL 规范化（不引入系统网络栈；桌面原生路径用 `url` crate）。
+#[cfg(target_family = "wasm")]
+pub fn normalize_source_url(raw: &str) -> String {
+    let value = raw.trim();
+    if value.is_empty() {
+        return String::new();
+    }
+    let Some((scheme, rest)) = value.split_once("://") else {
+        return value.trim_end_matches('/').to_string();
+    };
+    let rest = rest.split('#').next().unwrap_or(rest);
+    let (before_q, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let (authority, path) = match before_q.split_once('/') {
+        Some((a, p)) => (a, format!("/{p}")),
+        None => (before_q, String::new()),
+    };
+    let host = authority.to_ascii_lowercase();
+    let path_trim = path.trim_end_matches('/');
+    if matches!(host.as_str(), "x.com" | "www.x.com" | "twitter.com" | "www.twitter.com")
+        && (path_trim == "/i/grok" || path_trim.starts_with("/i/grok/"))
+    {
+        let segment = path_trim.strip_prefix("/i/grok/").unwrap_or("").trim_matches('/');
+        let conversation = if !segment.is_empty() {
+            Some(segment.to_string())
+        } else {
+            query
+                .split('&')
+                .find_map(|pair| {
+                    let (k, v) = pair.split_once('=')?;
+                    (k == "conversation").then(|| v.trim().to_string())
+                })
+                .filter(|v| !v.is_empty())
+        };
+        let scheme = scheme.to_ascii_lowercase();
+        return match conversation {
+            Some(id) => format!("{scheme}://{authority}/i/grok/{id}"),
+            None => format!("{scheme}://{authority}/i/grok"),
+        };
+    }
+    let mut out = format!("{}://{}{}", scheme.to_ascii_lowercase(), authority, path);
+    while out.ends_with('/') {
+        out.pop();
+    }
+    out
 }
 
 impl ChatArchive {

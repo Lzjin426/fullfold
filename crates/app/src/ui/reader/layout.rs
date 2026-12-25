@@ -323,11 +323,16 @@ impl AppView {
         // 由模板滚动容器自行包含头部，不插占位块。
         let include_head = item.is_some_and(head_block::include_reader_head);
         let leading = head_block::leading_block_for_item(include_head, deck_marker);
-        let (display, indent_map) = IndentMap::build_display_with_prefix_and_leading(
+        let chat_plan = item
+            .and_then(|it| it.chat.as_ref())
+            .map(|archive| crate::ui::reader_chat::display_plan(md, archive));
+        let (display, indent_map) = IndentMap::build_display_with_chat_translation(
             md,
             reader_indent,
             &video_prefix,
             &leading,
+            None,
+            chat_plan.as_ref(),
         );
         let toc = extract_toc(&display);
         (display, indent_map, toc)
@@ -348,12 +353,16 @@ impl AppView {
             .unwrap_or("");
         let include_head = item.is_some_and(head_block::include_reader_head);
         let leading = head_block::leading_block_for_item(include_head, deck_marker);
-        let (display, indent_map) = IndentMap::build_display_with_translations(
+        let chat_plan = item
+            .and_then(|it| it.chat.as_ref())
+            .map(|archive| crate::ui::reader_chat::display_plan(md, archive));
+        let (display, indent_map) = IndentMap::build_display_with_chat_translation(
             md,
             reader_indent,
             &video_prefix,
             &leading,
             Some(translation),
+            chat_plan.as_ref(),
         );
         let toc = extract_toc(&display);
         (display, indent_map, toc)
