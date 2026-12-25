@@ -612,3 +612,109 @@ fn refresh_snapshot_routes_pending_and_deferred_out_of_running_but_keeps_legacy(
     assert_eq!(ui.scene, CloudSyncScene::Start);
     assert!(!ui.apply_scope_gate(false, &pending));
 }
+
+#[test]
+fn started_with_empty_selection_is_fail_closed_and_routes_to_scope_choose() {
+    use fullfold_core::sync::{SyncScope, SyncStartState};
+    let mut state = CloudSyncState::new();
+    state.reset_for_library(Some("lib_empty".to_string()));
+    let generation = state.library_gen;
+    let connection = CloudConnectionConfig::new_webdav(
+        "WebDAV",
+        "https://dav.example.com/dav",
+        "/Fullfold",
+    );
+    let snapshot = CloudSyncSnapshot {
+        library_gen: generation,
+        library_id: "lib_empty".to_string(),
+        connection: Some(connection),
+        key_hint: None,
+        enabled: true,
+        paused: false,
+        sync_videos: false,
+        sync_scope: SyncScope {
+            images: false,
+            clips: false,
+            videos: false,
+        },
+        sync_start: SyncStartState::Started,
+        last_sync_ms: Some(1_800_000_000_000),
+        last_sync_summary: None,
+        last_error: None,
+        recent_log: Vec::new(),
+        open_conflicts: Vec::new(),
+        syncing: false,
+        last_failure: None,
+        backoff_until_ms: None,
+        backoff_attempts: 0,
+        skipped_oversize: Vec::new(),
+    };
+    assert!(state.apply_update(
+        CloudSyncUpdate {
+            snapshot,
+            outcome: None,
+            trigger: CloudSyncTrigger::SetOptions,
+        },
+        1_800_000_000_000,
+    ));
+    let view = state.scope_view();
+    assert_eq!(view.phase, ScopeFlowPhase::Choosing, "Started+全不选按 fail-closed 落选择页");
+    assert!(!view.started() && !view.first_sync_completed);
+    assert!(view.evaluation().empty && !view.evaluation().can_start);
+    assert_eq!(view.entry_scene(), CloudSyncScene::ScopeChoose);
+    assert!(!state.scope_started());
+    assert!(!state.can_manual_sync());
+    assert!(!state.can_auto_request(1_800_000_000_000));
+    assert!(!state.timer_eligible());
+    let mut ui = CloudSyncUiState::new();
+    ui.reset_for_entry(true);
+    assert!(ui.apply_scope_gate(true, &view));
+    assert_eq!(ui.scene, CloudSyncScene::ScopeChoose);
+
+    // Deferred + 全不选也不能冒充稍后页。
+    let mut deferred_empty = state.scope_view();
+    deferred_empty.phase = ScopeFlowPhase::Deferred;
+    let snapshot_deferred = CloudSyncSnapshot {
+        sync_scope: SyncScope {
+            images: false,
+            clips: false,
+            videos: false,
+        },
+        sync_start: SyncStartState::Deferred,
+        ..CloudSyncSnapshot {
+            library_gen: generation,
+            library_id: "lib_empty".to_string(),
+            connection: Some(CloudConnectionConfig::new_webdav(
+                "WebDAV",
+                "https://dav.example.com/dav",
+                "/Fullfold",
+            )),
+            key_hint: None,
+            enabled: true,
+            paused: false,
+            sync_videos: false,
+            sync_scope: SyncScope::default(),
+            sync_start: SyncStartState::NotStarted,
+            last_sync_ms: None,
+            last_sync_summary: None,
+            last_error: None,
+            recent_log: Vec::new(),
+            open_conflicts: Vec::new(),
+            syncing: false,
+            last_failure: None,
+            backoff_until_ms: None,
+            backoff_attempts: 0,
+            skipped_oversize: Vec::new(),
+        }
+    };
+    assert!(state.apply_update(
+        CloudSyncUpdate {
+            snapshot: snapshot_deferred,
+            outcome: None,
+            trigger: CloudSyncTrigger::SetOptions,
+        },
+        1_800_000_001_000,
+    ));
+    assert_eq!(state.scope_view().phase, ScopeFlowPhase::Choosing);
+    assert_eq!(state.scope_view().entry_scene(), CloudSyncScene::ScopeChoose);
+}

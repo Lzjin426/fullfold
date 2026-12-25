@@ -458,9 +458,14 @@ impl CloudScopeState {
             ScopeFlowPhase::Choosing
         } else {
             match state.sync_start {
-                SyncStartState::Started => ScopeFlowPhase::Started,
-                SyncStartState::Deferred => ScopeFlowPhase::Deferred,
-                SyncStartState::NotStarted => ScopeFlowPhase::Choosing,
+                // 与底层 `scope_started()` 同口径：Started 且至少选了一类才算已开始（空选择 fail-closed）。
+                SyncStartState::Started if state.sync_scope.any_selected() => ScopeFlowPhase::Started,
+                SyncStartState::Deferred if state.sync_scope.any_selected() => {
+                    ScopeFlowPhase::Deferred
+                }
+                SyncStartState::Started | SyncStartState::Deferred | SyncStartState::NotStarted => {
+                    ScopeFlowPhase::Choosing
+                }
             }
         };
         let (inventory, quota, estimated_upload_bytes) = match state.capacity.as_ref() {
@@ -472,7 +477,7 @@ impl CloudScopeState {
             None => (None, CloudQuota::Unknown, None),
         };
         let first_sync_completed =
-            state.sync_start.is_started() && state.last_sync_ms.is_some();
+            phase == ScopeFlowPhase::Started && state.last_sync_ms.is_some();
         Self {
             phase,
             selection: state.sync_scope,

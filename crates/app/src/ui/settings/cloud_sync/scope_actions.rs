@@ -31,12 +31,18 @@ impl AppView {
     }
 
     /// 「稍后设置」：调用底层持久化勾选与 `Deferred` 门（零上传，重启不自动传）。
+    /// 空选择时底层为 `NotStarted`（fail-closed），界面留在选择页提示至少选一类。
     pub(super) fn cloud_sync_scope_later(&mut self, cx: &mut Context<Self>) {
         let selection = self.cloud_sync.sync_scope;
         self.cloud_sync_defer_scope(selection, cx);
-        self.cloud_sync.sync_start = fullfold_core::sync::SyncStartState::Deferred;
+        if selection.any_selected() {
+            self.cloud_sync.sync_start = fullfold_core::sync::SyncStartState::Deferred;
+            self.window_controls.cloud_sync_ui.scene = CloudSyncScene::ScopeDeferred;
+        } else {
+            self.cloud_sync.sync_start = fullfold_core::sync::SyncStartState::NotStarted;
+            self.window_controls.cloud_sync_ui.scene = CloudSyncScene::ScopeChoose;
+        }
         self.cloud_sync.recompute_status();
-        self.window_controls.cloud_sync_ui.scene = CloudSyncScene::ScopeDeferred;
         cx.notify();
     }
 
