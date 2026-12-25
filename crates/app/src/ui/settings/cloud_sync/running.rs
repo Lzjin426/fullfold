@@ -19,7 +19,6 @@ impl AppView {
         let enabled = self.cloud_sync.enabled;
         let paused = self.cloud_sync.paused;
         let status = self.cloud_sync.status.clone();
-        let sync_videos = self.cloud_sync.sync_videos;
         let now_ms = cloud_now_ms();
         let progress_line: Option<String> = self
             .cloud_sync
@@ -205,22 +204,13 @@ impl AppView {
             h_flex().items_center().gap(px(8.)).children(status_controls),
         );
 
-        let video_key = "set:cloud:video-sync";
-        let video_row = setting_row_clickable_custom(
-            s,
-            video_key,
-            row_info(s, "同步视频", Some(sync_videos_note(sync_videos).to_string())),
-            ink_switch(s, sync_videos),
-        )
-        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-            this.cloud_sync_toggle_videos(cx);
-        }));
-
         let library_section = section(
             "我的图库",
             s,
-            vec![div().child(auto_row), status_row, div().child(video_row)],
+            vec![div().child(auto_row), status_row],
         );
+        let scope_section = self.scope_running_section(s, cx);
+        let first_sync_section = self.scope_first_sync_section(s, cx);
 
         // ---- 最近同步记录 ----
         let log_entries: Vec<_> = self
@@ -311,6 +301,10 @@ impl AppView {
             .gap(px(15.))
             .child(storage_section)
             .child(library_section)
+            .child(scope_section)
+            .when(first_sync_section.is_some(), |d| {
+                d.child(first_sync_section.unwrap_or_else(|| div()))
+            })
             .child(records_section)
             .child(footer)
     }

@@ -14,6 +14,7 @@ use super::format::{
     CloudHistoryFocus, CloudHistoryKeyAction,
 };
 use super::selfhost::{PairingCodeView, RevealedConnectionKey};
+use super::ui::CloudScopeState;
 use super::status::{
     derive_status, deterministic_offset, sidebar_indicator, tick_seed, CloudFailure,
     CloudFailureKind, CloudForegroundAction, CloudSidebarIndicator, CloudStatusInput,
@@ -180,6 +181,8 @@ pub struct CloudSyncState {
     pub pairing_code: Option<PairingCodeView>,
     /// 显式「显示连接密钥」后的明文（仅内存、Debug 脱敏；任意快照刷新即清除）。
     pub revealed_connection_key: Option<RevealedConnectionKey>,
+    /// 首次连接同步范围选择/容量/开始状态（旧库默认已开始，不被强制打断）。
+    pub scope: CloudScopeState,
 }
 
 impl std::fmt::Debug for CloudSyncState {
@@ -191,6 +194,7 @@ impl std::fmt::Debug for CloudSyncState {
             .field("status", &self.status)
             .field("enabled", &self.enabled)
             .field("paused", &self.paused)
+            .field("scope_phase", &self.scope.phase)
             .field("busy", &self.busy)
             .field("history_open", &self.history_open)
             .field("history_loading", &self.history_loading)
@@ -282,6 +286,7 @@ impl CloudSyncState {
             key_hint: None,
             pairing_code: None,
             revealed_connection_key: None,
+            scope: CloudScopeState::legacy(),
         }
     }
 
@@ -392,9 +397,19 @@ impl CloudSyncState {
         {
             self.pairing_code = None;
         }
+        if update.trigger == CloudSyncTrigger::SaveConnection
+            && connection_changed
+            && self.connection.is_some()
+        {
+            // 新连接（S3 / WebDAV / 配对 / 部署）统一进入待选范围：未点「开始同步」前零上传。
+            self.scope = CloudScopeState::begin_pending();
+        }
         self.enabled = snapshot.enabled;
         self.paused = snapshot.paused;
         self.sync_videos = snapshot.sync_videos;
+        if self.scope.started() {
+            self.scope.selection.videos = snapshot.sync_videos;
+        }
         self.last_sync_ms = snapshot.last_sync_ms;
         self.last_sync_summary = snapshot.last_sync_summary;
         self.recent_log = snapshot.recent_log;
@@ -452,10 +467,14 @@ impl CloudSyncState {
             self.pending_local_change = false;
             self.backoff_until = None;
             self.backoff_attempts = 0;
+            self.scope.reset();
         }
         self.recompute_status();
         true
     }
+
+    /// 新连接保存落地但快照未带触发来源时兜底进入待选范围（保持旧库升级不打断）。
+    pub fn begin_scope_pending(&mut self) { self.scope = CloudScopeState::begin_pending(); }
 
     /// 应用后台节流回传的真实同步进度；代次不匹配返回 `false`。
     pub fn apply_progress(&mut self, library_gen: u64, progress: SyncProgress) -> bool {

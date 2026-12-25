@@ -12,6 +12,8 @@ mod forms;
 mod inputs;
 mod overlays;
 mod running;
+mod scope;
+mod scope_actions;
 mod start;
 mod widgets;
 
@@ -34,6 +36,8 @@ impl AppView {
             CloudSyncScene::Running | CloudSyncScene::DevicesPairing => {
                 self.render_cloud_running(&s, cx)
             }
+            CloudSyncScene::ScopeChoose => self.render_cloud_scope_choose(&s, cx),
+            CloudSyncScene::ScopeDeferred => self.render_cloud_scope_deferred(&s, cx),
         };
         #[cfg(feature = "devtools")]
         let page = page.relative().child(crate::devtools::rect_probe(

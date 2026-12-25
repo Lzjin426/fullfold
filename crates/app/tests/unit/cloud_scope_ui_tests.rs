@@ -1,0 +1,387 @@
+//! 第二批界面：首次连接先选同步范围（容量条/默认勾选/未知与不足/稍后设置/显式开始/
+//! 进度与暂停恢复/超限提示/各入口统一待选）与部署页同屏修订的纯状态回归。
+
+use crate::state::cloud_sync::*;
+
+const MB: u64 = 1024 * 1024;
+
+fn sample_inventory() -> ScopeInventory {
+    ScopeInventory {
+        images: ScopeCategoryStats {
+            count: 1284,
+            bytes: 2300 * MB,
+        },
+        clips: ScopeCategoryStats {
+            count: 312,
+            bytes: 86 * MB,
+        },
+        videos: ScopeCategoryStats {
+            count: 12,
+            bytes: 1800 * MB,
+        },
+    }
+}
+
+fn sample_quota() -> CloudQuota {
+    CloudQuota::Known {
+        used_bytes: 1536 * MB,
+        total_bytes: 5120 * MB,
+    }
+}
+
+#[test]
+fn defaults_are_images_and_clips_on_videos_off_and_copy_matches_prototype() {
+    let selection = ScopeSelection::default();
+    assert!(selection.images && selection.clips && !selection.videos);
+    assert_eq!(selection.count(), 2);
+    assert_eq!(selection.label(), "图像、剪藏");
+
+    let eval = evaluate_scope(selection, sample_inventory(), sample_quota());
+    assert_eq!(eval.selected_count, 1596);
+    assert_eq!(eval.selected_bytes, 2386 * MB);
+    assert_eq!(eval.total_label, "可用 3.5 GB");
+    assert_eq!(eval.count_label, "已选 1,596 项");
+    assert_eq!(eval.used_label, "已用 1.5 GB / 5 GB");
+    assert_eq!(eval.expected_label, "预计上传 2.33 GB");
+    assert_eq!(eval.hint, "同步后预计还剩 1.17 GB。");
+    assert!(eval.can_start && !eval.warn && !eval.unknown && !eval.empty);
+    assert!(!eval.show_fix);
+    assert!((eval.used_fraction - 0.3).abs() < 0.001);
+    assert!((eval.estimate_fraction - 2386.0 / 5120.0).abs() < 0.001);
+
+    assert_eq!(format_scope_size(86 * MB), "86 MB");
+    assert_eq!(format_scope_size(2300 * MB), "2.25 GB");
+    assert_eq!(format_scope_count(1284), "1,284");
+    assert_eq!(format_scope_count(0), "0");
+}
+
+#[test]
+fn unknown_quota_warns_allows_manual_start_and_can_refresh() {
+    let mut scope = CloudScopeState::begin_pending();
+    scope.apply_inventory(sample_inventory());
+    scope.apply_quota(CloudQuota::Unknown);
+    let eval = scope.evaluation();
+    assert!(eval.unknown && !eval.warn);
+    assert!(eval.can_start, "容量未知时提示后可手动开始");
+    assert_eq!(eval.total_label, "容量未知");
+    assert_eq!(eval.used_label, "未获取到配额");
+    assert_eq!(eval.hint, SCOPE_HINT_UNKNOWN);
+    assert!(eval.show_fix);
+    assert_eq!(eval.fix_label, "重新获取");
+    assert_eq!((eval.used_fraction, eval.estimate_fraction), (0.0, 0.0));
+
+    assert_eq!(scope.fix(), ScopeFixOutcome::RefreshQuota);
+    assert!(scope.loading_quota);
+    scope.apply_quota(sample_quota());
+    assert!(!scope.loading_quota);
+    assert!(!scope.evaluation().unknown);
+
+    let started = scope.start().expect("未知容量也可开始");
+    assert_eq!(started, ScopeSelection::default());
+    assert!(scope.started());
+}
+
+#[test]
+fn over_quota_blocks_start_and_fix_drops_videos() {
+    let mut scope = CloudScopeState::begin_pending();
+    scope.apply_inventory(sample_inventory());
+    scope.apply_quota(sample_quota());
+    assert!(scope.toggle(ScopeCategory::Videos));
+    let eval = scope.evaluation();
+    assert!(eval.warn && !eval.can_start);
+    assert_eq!(eval.over_by, Some(602 * MB));
+    assert_eq!(
+        eval.hint,
+        "云端还差 602 MB。请减少同步内容或释放云端空间。"
+    );
+    assert_eq!(eval.fix_label, "取消选择视频");
+    assert!(scope.start().is_none(), "容量不足不得开始");
+    assert_eq!(scope.fix(), ScopeFixOutcome::DroppedVideos);
+    assert!(!scope.selection.videos);
+    assert!(scope.evaluation().can_start);
+}
+
+#[test]
+fn empty_selection_blocks_start_without_fix_button() {
+    let mut scope = CloudScopeState::begin_pending();
+    scope.apply_inventory(sample_inventory());
+    scope.apply_quota(sample_quota());
+    assert!(scope.toggle(ScopeCategory::Images));
+    assert!(scope.toggle(ScopeCategory::Clips));
+    let eval = scope.evaluation();
+    assert!(eval.empty && !eval.can_start && !eval.show_fix);
+    assert_eq!(eval.hint, SCOPE_HINT_EMPTY);
+    assert!(scope.start().is_none());
+    assert_eq!(scope.fix(), ScopeFixOutcome::Noop);
+}
+
+#[test]
+fn defer_remembers_selection_and_restart_never_auto_starts() {
+    let mut scope = CloudScopeState::begin_pending();
+    scope.apply_inventory(sample_inventory());
+    scope.apply_quota(sample_quota());
+    assert!(scope.toggle(ScopeCategory::Videos));
+    assert!(scope.defer());
+    assert!(scope.deferred());
+    assert!(!scope.started());
+    assert_eq!(scope.entry_scene(), CloudSyncScene::ScopeDeferred);
+    assert!(!scope.toggle(ScopeCategory::Clips), "稍后设置页不直接改勾选");
+    assert!(scope.start().is_none(), "稍后设置不得被自动开始");
+    assert_eq!(scope.selection.label(), "图像、剪藏、视频");
+
+    // 重启恢复：勾选保留、仍为稍后状态、仍不自动传。
+    let mut restored = CloudScopeState::restore(scope.selection, false, true, false);
+    assert!(restored.deferred() && !restored.started());
+    assert_eq!(restored.selection, scope.selection);
+    assert_eq!(restored.entry_scene(), CloudSyncScene::ScopeDeferred);
+    assert!(restored.start().is_some(), "用户显式返回并开始才启动");
+    assert!(restored.started());
+}
+
+#[test]
+fn all_connection_entry_points_enter_scope_choose_uniformly() {
+    // 直接保存（S3 / WebDAV / 自部署密钥）与配对均先写 pending_save，快照确认后走 finish_save。
+    for scene in [
+        CloudSyncScene::S3Form,
+        CloudSyncScene::WebDavForm,
+        CloudSyncScene::SelfHostedKeyForm,
+        CloudSyncScene::SelfHostedPairForm,
+    ] {
+        let mut ui = CloudSyncUiState::new();
+        ui.reset_for_entry(false);
+        ui.ensure_draft(scene);
+        ui.navigate(scene);
+        ui.pending_save = Some(PendingSave {
+            baseline_connection_id: None,
+        });
+        assert_eq!(
+            ui.on_snapshot_connection(Some("conn_new"), false, false),
+            SnapshotUiAction::FinishedSave,
+            "{scene:?}"
+        );
+        assert_eq!(ui.scene, CloudSyncScene::ScopeChoose, "{scene:?}");
+        assert_eq!(ui.scene.page_title(), "选择同步范围");
+    }
+    // 部署完成路径直接调用 finish_save，同样进入选择页而非运行态。
+    let mut ui = CloudSyncUiState::new();
+    ui.reset_for_entry(false);
+    ui.ensure_draft(CloudSyncScene::DeployWizard);
+    ui.navigate(CloudSyncScene::DeployWizard);
+    ui.finish_save();
+    assert_eq!(ui.scene, CloudSyncScene::ScopeChoose);
+}
+
+#[test]
+fn legacy_connected_library_enters_running_without_forced_choice() {
+    let legacy = CloudScopeState::legacy();
+    assert!(legacy.started() && legacy.first_sync_completed);
+    assert_eq!(legacy.entry_scene(), CloudSyncScene::Running);
+    let mut ui = CloudSyncUiState::new();
+    ui.reset_for_entry_with_scope(true, &legacy);
+    assert_eq!(ui.scene, CloudSyncScene::Running, "旧库升级不被强制打断");
+
+    // 已开始且已完成首次同步后重新进入设置仍为运行态。
+    let done = CloudScopeState::restore(ScopeSelection::default(), true, false, true);
+    ui.reset_for_entry_with_scope(true, &done);
+    assert_eq!(ui.scene, CloudSyncScene::Running);
+
+    // 保存新连接（替换旧连接）则进入待选，不继承已开始态。
+    let pending = CloudScopeState::begin_pending();
+    ui.reset_for_entry_with_scope(true, &pending);
+    assert_eq!(ui.scene, CloudSyncScene::ScopeChoose);
+}
+
+#[test]
+fn snapshot_save_connection_marks_scope_pending_only_for_new_connection() {
+    let mut state = CloudSyncState::new();
+    state.reset_for_library(Some("lib_test".into()));
+    let generation = state.library_gen;
+    let connection = CloudConnectionConfig::new_s3(
+        "S3",
+        "https://s3.example.com",
+        "bucket",
+        "auto",
+        "fullfold",
+    );
+    let snapshot = |conn: Option<CloudConnectionConfig>| CloudSyncSnapshot {
+        library_gen: generation,
+        library_id: "lib_test".to_string(),
+        connection: conn,
+        key_hint: None,
+        enabled: true,
+        paused: false,
+        sync_videos: false,
+        last_sync_ms: None,
+        last_sync_summary: None,
+        last_error: None,
+        recent_log: Vec::new(),
+        open_conflicts: Vec::new(),
+        syncing: false,
+        last_failure: None,
+        backoff_until_ms: None,
+        backoff_attempts: 0,
+        skipped_oversize: Vec::new(),
+    };
+    // 旧库启动刷新：已连接但无保存事件 → 保持 legacy 已开始，不打断。
+    assert!(state.apply_update(
+        CloudSyncUpdate {
+            snapshot: snapshot(Some(connection.clone())),
+            outcome: None,
+            trigger: CloudSyncTrigger::Refresh,
+        },
+        1_800_000_000_000,
+    ));
+    assert!(state.scope.started());
+    assert!(!state.scope.deferred());
+
+    // 保存新连接（S3 / WebDAV / 配对 / 部署共用 SaveConnection + 新连接 ID）。
+    let webdav = CloudConnectionConfig::new_webdav(
+        "WebDAV",
+        "https://dav.example.com/dav",
+        "/Fullfold",
+    );
+    assert!(state.apply_update(
+        CloudSyncUpdate {
+            snapshot: snapshot(Some(webdav)),
+            outcome: None,
+            trigger: CloudSyncTrigger::SaveConnection,
+        },
+        1_800_000_001_000,
+    ));
+    assert_eq!(state.scope.phase, ScopeFlowPhase::Choosing);
+    assert!(state.scope.selection.images && state.scope.selection.clips);
+    assert!(!state.scope.selection.videos);
+    assert!(!state.scope.first_sync_completed);
+
+    // 断开后复位。
+    assert!(state.apply_update(
+        CloudSyncUpdate {
+            snapshot: snapshot(None),
+            outcome: None,
+            trigger: CloudSyncTrigger::Disconnect,
+        },
+        1_800_000_002_000,
+    ));
+    assert_eq!(state.scope.phase, ScopeFlowPhase::Started);
+}
+
+#[test]
+fn first_sync_progress_pause_resume_blocked_and_oversize_mapping() {
+    use fullfold_core::sync::{SyncPhase, SyncProgress};
+    let selection = ScopeSelection::default();
+    let inventory = Some(sample_inventory());
+    let total_bytes = 2386 * MB;
+
+    // 扫描阶段：0%，显示已扫描。
+    let scanning = SyncProgress {
+        phase: SyncPhase::Scanning,
+        items_scanned: 40,
+        items_total: Some(1596),
+        bytes_scanned: 120 * MB,
+        bytes_total: Some(total_bytes),
+        ..Default::default()
+    };
+    let view = scope_run_view(selection, inventory, Some(&scanning), false, false, false, "WebDAV", 0);
+    assert_eq!(view.phase, "正在扫描图库");
+    assert_eq!(view.percent, 0);
+    assert_eq!(view.scanned_label, "40 / 1,596 项");
+    assert_eq!(view.pause_label, Some("暂停同步"));
+    assert!(!view.pause_primary);
+
+    // 上传阶段：真实字节比例 47.8%。
+    let uploading = SyncProgress {
+        phase: SyncPhase::Uploading,
+        items_scanned: 1596,
+        items_total: Some(1596),
+        objects_done: 39,
+        objects_total: Some(82),
+        bytes_uploaded: (total_bytes as f64 * 0.478) as u64,
+        bytes_upload_total: Some(total_bytes),
+        ..Default::default()
+    };
+    let view = scope_run_view(selection, inventory, Some(&uploading), false, false, false, "WebDAV", 0);
+    assert_eq!(view.phase, "正在上传");
+    assert_eq!(view.percent, 47);
+    assert_eq!(view.uploaded_label, "39 / 82 个对象");
+    assert!(view.bytes_label.starts_with("已上传 1.11 GB / 2.33 GB"));
+    assert_eq!(view.status, SCOPE_RUNNING_NOTE);
+
+    // 暂停：保留进度、按钮变主按钮「继续同步」。
+    let paused = scope_run_view(selection, inventory, Some(&uploading), true, false, false, "WebDAV", 0);
+    assert!(paused.phase.starts_with("已暂停 · 正在上传"));
+    assert_eq!(paused.status, SCOPE_PAUSED_NOTE);
+    assert_eq!(paused.pause_label, Some("继续同步"));
+    assert!(paused.pause_primary);
+
+    // 空间不足：阻塞文案 + 继续按钮，百分比不越 100。
+    let blocked = scope_run_view(selection, inventory, Some(&uploading), false, false, true, "WebDAV", 0);
+    assert_eq!(blocked.phase, SCOPE_BLOCKED_PHASE);
+    assert_eq!(blocked.status, SCOPE_BLOCKED_NOTE);
+    assert!(blocked.blocked && blocked.percent <= 99);
+    assert_eq!(blocked.pause_label, Some("继续同步"));
+
+    // 超限文件：局部提示，其余继续，不阻断。
+    let oversize = scope_run_view(selection, inventory, Some(&uploading), false, false, false, "WebDAV", 2);
+    assert_eq!(
+        oversize.oversize_note.as_deref(),
+        Some(fullfold_core::sync::oversize_notice(2).as_str())
+    );
+    assert!(!oversize.blocked && oversize.pause_label.is_some());
+
+    // 完成：100% 与完成说明。
+    let done = scope_run_view(selection, inventory, None, false, true, false, "WebDAV", 0);
+    assert!(done.done && done.percent == 100 && done.fraction == 1.0);
+    assert_eq!(done.phase, "同步完成");
+    assert_eq!(done.status, "所选内容已同步到 WebDAV。");
+    assert_eq!(done.pause_label, None);
+}
+
+#[test]
+fn running_scope_can_be_adjusted_but_choosing_toggle_does_not_mutate_started() {
+    let mut scope = CloudScopeState::begin_pending();
+    assert!(scope.start().is_some());
+    assert!(!scope.toggle(ScopeCategory::Images), "已开始后待选页不可改");
+    assert!(scope.adjust_started(ScopeCategory::Videos, true));
+    assert!(scope.selection.videos);
+    assert!(!scope.adjust_started(ScopeCategory::Videos, true), "无变化不重复派发");
+    assert!(scope.adjust_started(ScopeCategory::Images, false));
+    assert!(!scope.selection.images);
+    scope.mark_first_sync_complete();
+    assert!(scope.first_sync_completed);
+}
+
+#[test]
+fn deploy_wizard_same_screen_revision_removes_seconds_and_reorders_actions() {
+    let forms = include_str!("../../src/ui/settings/cloud_sync/forms.rs");
+    let deploy = include_str!("../../src/state/cloud_sync/ui/deploy.rs");
+    let scope = include_str!("../../src/ui/settings/cloud_sync/scope.rs");
+    assert!(!deploy.contains("已用 {} 秒"), "用户可见秒数文案必须移除");
+    assert!(!deploy.contains("progress_label"), "progress_label 已删除");
+    assert!(!forms.contains("progress_label"));
+    let start_fn = forms
+        .find("pub(super) fn render_cloud_deploy_wizard")
+        .expect("部署向导渲染函数");
+    let body = &forms[start_fn..];
+    let token = body.find("let auth_section").expect("令牌行");
+    let action = body.find("let action_row").expect("操作组");
+    let error = body.find("let error_row").expect("错误行");
+    let help = body.find("let help_card").expect("帮助卡");
+    let progress = body.find("let progress_header").expect("进度头");
+    let steps = body.find("let mut steps").expect("步骤列表");
+    assert!(token < action && action < error && error < help && help < progress && progress < steps);
+    let action_block = &body[action..error];
+    assert!(action_block.contains("mt(px(8.))"), "操作组在令牌行下 8px");
+    assert!(action_block.contains("justify_end()"), "操作组靠右");
+    assert!(action_block.contains(".child(back)") && action_block.contains(".child(start)"), "返回与主按钮紧邻");
+    let error_block = &body[error..help];
+    assert!(error_block.contains("justify_end()") == false && error_block.contains("error_row"));
+    assert!(!body.contains("cloud_actionbar"), "底部不再重复操作组");
+    assert!(body.contains("步骤 {}/3"), "保留当前步骤反馈");
+    // 首次选择页复用共享按钮/分组/描边原语，不裸写色值。
+    assert!(scope.contains("scope_checkbox"));
+    assert!(scope.contains("with_hairline_border"));
+    assert!(scope.contains("cloud_actionbar"));
+    for raw in ["#1d1d1f", "#779bd0", "#c48341", "#f7f7f8"] {
+        assert!(!scope.contains(raw), "新 UI 不得裸写色值：{raw}");
+    }
+}

@@ -19,6 +19,13 @@ fn parses_all_cloud_scene_names() {
         ("conflict", SceneKind::Conflict),
         ("receipt", SceneKind::Receipt),
         ("history", SceneKind::History),
+        ("scope_choose", SceneKind::ScopeChoose),
+        ("scope_warn", SceneKind::ScopeWarn),
+        ("scope_unknown", SceneKind::ScopeUnknown),
+        ("scope_deferred", SceneKind::ScopeDeferred),
+        ("first_sync", SceneKind::FirstSync),
+        ("first_sync_paused", SceneKind::FirstSyncPaused),
+        ("first_sync_blocked", SceneKind::FirstSyncBlocked),
     ] {
         assert_eq!(parse_scene(raw), Some(kind), "{raw}");
     }

@@ -728,6 +728,7 @@ mod commands_matrix;
 mod commands_video;
 mod clipboard_prompt;
 mod cloud_scene;
+mod cloud_scene_scope;
 mod context_name;
 mod eagle_dev;
 mod matrix_probe;
