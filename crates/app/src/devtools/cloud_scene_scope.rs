@@ -122,6 +122,44 @@ fn scope_progress_sample(scope: SyncScope, fraction: f32) -> SyncProgress {
     }
 }
 
+/// 运行态旧场景（running / devices 等）统一按已开始门 + 默认范围播种，避免推导出 Disabled。
+pub(super) fn running_scope_seed(videos: bool) -> (SyncScope, SyncStartState, CloudQuota) {
+    let scope = SyncScope {
+        videos,
+        ..SyncScope::default()
+    };
+    (scope, SyncStartState::Started, known_quota_sample())
+}
+
+/// 范围/首次同步场景对应的门与配额（纯映射，供 apply 与单测共用）。
+pub(super) fn scope_seed_for_kind(
+    kind: SceneKind,
+    videos: bool,
+) -> (SyncScope, SyncStartState, CloudQuota) {
+    let mut scope = SyncScope {
+        videos,
+        ..SyncScope::default()
+    };
+    let quota = match kind {
+        SceneKind::ScopeUnknown => CloudQuota::Unknown,
+        _ => known_quota_sample(),
+    };
+    let start = match kind {
+        SceneKind::ScopeChoose | SceneKind::ScopeWarn | SceneKind::ScopeUnknown => {
+            SyncStartState::NotStarted
+        }
+        SceneKind::ScopeDeferred => {
+            scope = SyncScope::default();
+            SyncStartState::Deferred
+        }
+        _ => SyncStartState::Started,
+    };
+    if kind == SceneKind::ScopeWarn {
+        scope.videos = true;
+    }
+    (scope, start, quota)
+}
+
 pub(super) fn apply_scope(app: &mut AppView, spec: &str, kind: SceneKind) {
     let backend = value(spec, "cloud_backend").unwrap_or_else(|| "webdav".to_string());
     let cs = &mut app.cloud_sync;
@@ -152,27 +190,8 @@ pub(super) fn apply_scope(app: &mut AppView, spec: &str, kind: SceneKind) {
     cs.key_hint = None;
     cs.pairing_code = None;
     cs.revealed_connection_key = None;
-    let mut scope = SyncScope::default();
-    if value(spec, "cloud_videos").as_deref().is_some_and(truthy) {
-        scope.videos = true;
-    }
-    let quota = match kind {
-        SceneKind::ScopeUnknown => CloudQuota::Unknown,
-        _ => known_quota_sample(),
-    };
-    let start = match kind {
-        SceneKind::ScopeChoose | SceneKind::ScopeWarn | SceneKind::ScopeUnknown => {
-            SyncStartState::NotStarted
-        }
-        SceneKind::ScopeDeferred => {
-            scope = SyncScope::default();
-            SyncStartState::Deferred
-        }
-        _ => SyncStartState::Started,
-    };
-    if kind == SceneKind::ScopeWarn {
-        scope.videos = true;
-    }
+    let videos = value(spec, "cloud_videos").as_deref().is_some_and(truthy);
+    let (scope, start, quota) = scope_seed_for_kind(kind, videos);
     cs.sync_scope = scope;
     cs.sync_start = start;
     cs.sync_videos = scope.videos;

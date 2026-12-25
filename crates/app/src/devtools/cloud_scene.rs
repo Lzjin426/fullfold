@@ -207,16 +207,11 @@ fn apply_running(app: &mut AppView, spec: &str) {
     cs.paused = seed.paused;
     cs.syncing = seed.syncing;
     cs.testing = false;
-    cs.sync_videos = videos;
-    cs.sync_scope = fullfold_core::sync::SyncScope {
-        videos,
-        ..fullfold_core::sync::SyncScope::default()
-    };
-    cs.sync_start = fullfold_core::sync::SyncStartState::Started;
-    cs.capacity = Some(super::cloud_scene_scope::sample_capacity(
-        cs.sync_scope,
-        super::cloud_scene_scope::known_quota_sample(),
-    ));
+    let (scope, start, quota) = super::cloud_scene_scope::running_scope_seed(videos);
+    cs.sync_videos = scope.videos;
+    cs.sync_scope = scope;
+    cs.sync_start = start;
+    cs.capacity = Some(super::cloud_scene_scope::sample_capacity(scope, quota));
     cs.capacity_loading = false;
     cs.last_failure = seed.failure;
     cs.backoff_until = seed.backoff_until;
