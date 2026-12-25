@@ -294,7 +294,15 @@ pub(crate) fn apply_reader_sync_for_state(
         highlights: Vec::new(),
         safe,
     });
-    doc.safe = current.map(|doc| doc.safe).unwrap_or(safe);
+    // 显式安全态（独立窗 `PopoutWindowState::safe_state`）才是真实来源；`current` 由
+    // `ReaderSessionDoc::from_item` 重建，其 safe 恒为 Alive，绝不能覆盖调用方的非 Alive 态，
+    // 否则 Trashed 下会错误放行 ItemUpdated，且 Restored 因 safe == Alive 被吞掉无法回到正文。
+    let current_safe = current.map(|doc| doc.safe).unwrap_or(PopoutSafeState::Alive);
+    doc.safe = if safe != PopoutSafeState::Alive {
+        safe
+    } else {
+        current_safe
+    };
     match event {
         ReaderSyncEvent::ItemUpdated(delta) => {
             if delta.id != clip_id {

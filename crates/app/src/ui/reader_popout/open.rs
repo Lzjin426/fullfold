@@ -267,21 +267,38 @@ mod native {
             cx.notify();
         }
 
+        /// 通知主窗立刻释放独立窗登记与去重键（顶栏关闭按钮 / 系统关窗共用；主窗侧释放幂等）。
+        pub(crate) fn release_reader_popout_entry_in_main(
+            &mut self,
+            key: &str,
+            cx: &mut Context<Self>,
+        ) {
+            if let Some(main) = crate::app::run::main_window(cx) {
+                let key = key.to_string();
+                let _ = main.handle.update(cx, |_, window, cx| {
+                    let _ = main
+                        .view
+                        .update(cx, |main, cx| main.release_reader_popout_key(&key, window, cx));
+                });
+            }
+        }
+
         /// 关闭独立阅读窗（顶栏关闭按钮 / 安全态「关闭窗口」/ ⌘W）。
         pub(crate) fn close_reader_popout(
             &mut self,
             window: &mut Window,
             cx: &mut Context<Self>,
         ) {
+            self.translation.reader.cancel_in_flight();
             if let Some(clip) = &mut self.clip_reader {
                 clip.clear_annotation_transients();
                 clip.editing_hl = None;
             }
-            if let Some(key) = self.reader_popout.as_ref().map(|pop| pop.key.clone()) {
+            if let Some(pop) = self.reader_popout.take() {
                 #[cfg(feature = "devtools")]
-                crate::devtools::popout_probe::forget(&key);
+                crate::devtools::popout_probe::forget(&pop.key);
+                self.release_reader_popout_entry_in_main(&pop.key, cx);
             }
-            self.reader_popout = None;
             window.remove_window();
             cx.notify();
         }

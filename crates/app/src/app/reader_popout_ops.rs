@@ -141,14 +141,8 @@ impl AppView {
         self.translation.reader.cancel_in_flight();
         let key = self.reader_popout.take().map(|pop| pop.key);
         #[cfg(not(target_family = "wasm"))]
-        if let Some(key) = key
-            && let Some(main) = crate::app::run::main_window(cx)
-        {
-            let _ = main.handle.update(cx, |_, window, cx| {
-                let _ = main.view.update(cx, |main, cx| {
-                    main.release_reader_popout_key(&key, window, cx);
-                });
-            });
+        if let Some(key) = key {
+            self.release_reader_popout_entry_in_main(&key, cx);
         }
         #[cfg(target_family = "wasm")]
         let _ = (key, cx);

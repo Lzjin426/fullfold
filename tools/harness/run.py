@@ -409,7 +409,8 @@ def prepare_library(work: Path, source_kind: str, source: Path | None) -> Path:
     return dest
 
 def isolated_env(work: Path, library: Path, base_env: dict[str, str] | None = None,
-                 devtools: str | None = None, driver_size: str = "1000x720") -> dict[str, str]:
+                 devtools: str | None = None, driver_size: str = "1000x720",
+                 demo_library: bool = True) -> dict[str, str]:
     env = dict(os.environ if base_env is None else base_env)
     for key in STRIPPED_ENV_KEYS:
         env.pop(key, None)
@@ -423,21 +424,28 @@ def isolated_env(work: Path, library: Path, base_env: dict[str, str] | None = No
         "XDG_CONFIG_HOME": str(home / ".config"), "XDG_DATA_HOME": str(home / ".local" / "share"),
         "XDG_CACHE_HOME": str(home / ".cache"),
         "TEMP": str(tmp), "TMP": str(tmp), "TMPDIR": str(tmp),
-        "FULLFOLD_LOG_DIR": str(logs), "FULLFOLD_DEMO_LIB": str(library),
+        "FULLFOLD_LOG_DIR": str(logs),
         "FULLFOLD_NO_TELEMETRY": "1", "FULLFOLD_NO_HOTKEY": "1",
         "FULLFOLD_QUIET_CLI": "off", "FULLFOLD_OBSIDIAN_CLI": "off",
         "GPUI_KIT_DRIVER": "stdin", "GPUI_KIT_DRIVER_SIZE": driver_size,
     })
+    if demo_library:
+        # 演示/夹具模式：应用标 is_fake（跳过外部仓库真扫描等），供仅需界面驱动的场景使用。
+        env["FULLFOLD_DEMO_LIB"] = str(library)
     # 注意：不设置 FULLFOLD_PERF（会把 BOOT/FRAME_DT 等日志写到 stdout，污染驱动 JSON 协议；
     # 开发版本身跳过自动更新检查）。
     if devtools:
         env["FULLFOLD_DEVTOOLS"] = devtools
     return env
 
-def assert_isolated_env(env: dict[str, str], work: Path) -> None:
+def assert_isolated_env(env: dict[str, str], work: Path, require_demo_library: bool = True) -> None:
     work_resolved = work.resolve()
     keys = ("APPDATA", "LOCALAPPDATA", "HOME", "USERPROFILE", "TEMP", "TMP", "TMPDIR",
-            "FULLFOLD_LOG_DIR", "FULLFOLD_DEMO_LIB")
+            "FULLFOLD_LOG_DIR")
+    if require_demo_library:
+        keys += ("FULLFOLD_DEMO_LIB",)
+    elif env.get("FULLFOLD_DEMO_LIB") is not None:
+        raise HarnessError("非演示隔离环境不得设置 FULLFOLD_DEMO_LIB")
     for key in keys:
         value = env.get(key)
         if not value:

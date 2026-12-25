@@ -9,6 +9,8 @@
   - `--run`：在 macOS 无焦点（`GPUI_KIT_DRIVER=stdin`，Metal 离屏截图）下启动
     `--features devtools,gpui-driver` 的 `fullfold`，通过驱动真实点击/键盘/滚动、
     设置 `FULLFOLD_DEVTOOLS_STATE/CMD` 并核验状态文件，证据写入 `--out`。
+    隔离启动写隔离 settings.json 的 `last` 指向隔离测试库、不设 `FULLFOLD_DEMO_LIB`：
+    产品以正常库（非 fake/demo）模式打开，外部仓库四预设才会走真实扫描路径。
 
 Windows/Linux 没有后台免焦点与离屏截图能力，默认拒绝 `--run`；请在隔离 VM /
 Sandbox 显式 `--allow-focus-steal` 运行，或只跑 `--self-test/--plan`。
@@ -24,6 +26,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import shutil
 import sqlite3
 import struct
@@ -970,6 +973,47 @@ def _repo_by_name(state: dict, name: str) -> dict | None:
     return None
 
 
+def app_version() -> str:
+    """读取工作区版本号，写入隔离 settings 的 `last_seen_version` 避免升级亮点卡遮挡首帧。"""
+    try:
+        text = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    match = re.search(r'(?m)^version\s*=\s*"([^"]+)"', text)
+    return match.group(1) if match else ""
+
+
+def isolated_settings_paths(work: Path) -> list[Path]:
+    """隔离 HOME/APPDATA 下各平台、开发/正式两种身份的 settings.json 路径。"""
+    home, appdata = work / "home", work / "appdata"
+    paths: list[Path] = []
+    for app_dir in ("fullfold-dev", "fullfold"):
+        paths.append(appdata / app_dir / "settings.json")
+        paths.append(home / "Library" / "Application Support" / app_dir / "settings.json")
+        paths.append(home / ".config" / app_dir / "settings.json")
+    return paths
+
+
+def write_isolated_settings(work: Path, library: Path) -> list[Path]:
+    """让应用以正常（非 demo/is_fake）库模式打开隔离测试库。
+
+    产品把 `FULLFOLD_DEMO_LIB` 视为演示态并跳过外部仓库真扫描；验收外部四预设必须走
+    正常库启动路径：仅靠隔离 settings.json 的 `last` 指向隔离库，不设置 demo/fake 环境变量。
+    """
+    payload = {
+        "last": str(library),
+        "recent": [str(library)],
+        "space": "clips",
+        "last_seen_version": app_version(),
+    }
+    text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+    paths = isolated_settings_paths(work)
+    for path in paths:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    return paths
+
+
 def run_live(args: argparse.Namespace) -> int:
     caps = harness.platform_capabilities()
     guard = harness.launch_guard(sys.platform, args.allow_focus_steal)
@@ -987,7 +1031,7 @@ def run_live(args: argparse.Namespace) -> int:
         "binary": str(binary),
         "work_dir": str(work),
         "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "note": "全部数据为合成夹具；隔离 HOME/APPDATA/LOCALAPPDATA/TMP，不联网。",
+        "note": "全部数据为合成夹具；隔离 HOME/APPDATA/LOCALAPPDATA/TMP，settings 指向隔离库（非 demo 模式，外部仓库真扫描），不联网。",
     }
     library = work / "library"
     fixture = generate_rw_library(library)
@@ -997,10 +1041,15 @@ def run_live(args: argparse.Namespace) -> int:
     state_path = work / "state.json"
     cmd_path = work / "cmd.txt"
     devtools_spec = f"space=clips;open={CHAT_IDS[0]};state={state_path};state_delay_ms=600"
-    env = harness.isolated_env(work, library, devtools=devtools_spec, driver_size="1080x800")
+    env = harness.isolated_env(
+        work, library, devtools=devtools_spec, driver_size="1080x800", demo_library=False
+    )
+    settings_paths = write_isolated_settings(work, library)
     env["FULLFOLD_DEVTOOLS_STATE"] = str(state_path)
     env["FULLFOLD_DEVTOOLS_CMD"] = str(cmd_path)
-    harness.assert_isolated_env(env, work)
+    harness.assert_isolated_env(env, work, require_demo_library=False)
+    report.meta["isolated_settings"] = [str(p) for p in settings_paths]
+    report.meta["library_mode"] = "real"
 
     dp = None
     session: Session | None = None
@@ -2040,7 +2089,7 @@ def run_live(args: argparse.Namespace) -> int:
             f"- 平台：`{sys.platform}`；开始：{report.meta.get('started_at')}；结束：{report.meta.get('finished_at')}",
             f"- 二进制：`{report.meta.get('binary')}`",
             f"- 汇总：pass={summary['counts'].get('pass', 0)} fail={summary['counts'].get('fail', 0)} skip={summary['counts'].get('skip', 0)} total={summary['total']}",
-            "- 数据：全部合成夹具；隔离 HOME/APPDATA/LOCALAPPDATA/TEMP；未联网。",
+            "- 数据：全部合成夹具；隔离 HOME/APPDATA/LOCALAPPDATA/TEMP；settings 指向隔离库（非 demo 真扫描路径）；未联网。",
             "",
             "| 状态 | 检查项 | 说明 | 详情 |",
             "| --- | --- | --- | --- |",
@@ -2153,6 +2202,24 @@ def fixture_self_test() -> None:
         assert rect_center(None) is None and rect_center([0, 0, 0, 10]) is None
         assert driver_token("a b") == '"a b"'
 
+        # 隔离 settings：非 demo 库模式启动（关闭 is_fake 才能真实执行外部仓库扫描）
+        settings_targets = write_isolated_settings(root / "settings-work", lib)
+        for target in settings_targets:
+            saved = json.loads(target.read_text(encoding="utf-8"))
+            assert saved["last"] == str(lib) and saved["recent"] == [str(lib)]
+            assert saved["last_seen_version"] == app_version()
+        env = harness.isolated_env(root / "env-work", lib, demo_library=False)
+        assert "FULLFOLD_DEMO_LIB" not in env
+        harness.assert_isolated_env(env, root / "env-work", require_demo_library=False)
+        demo_env = harness.isolated_env(root / "demo-work", lib)
+        assert demo_env.get("FULLFOLD_DEMO_LIB") == str(lib)
+        try:
+            harness.assert_isolated_env(env, root / "env-work")
+        except harness.HarnessError:
+            pass
+        else:
+            raise AssertionError("缺少 FULLFOLD_DEMO_LIB 时默认隔离断言应失败")
+
         # 译文注入：用最小同构表验证写入/读取
         db = root / "index.db"
         conn = sqlite3.connect(str(db))
@@ -2197,11 +2264,12 @@ def plan_text() -> str:
         f"启动守卫：{harness.launch_guard(sys.platform, False) or '允许（macOS 无焦点）'}",
         "",
         "启动：FULLFOLD_DEVTOOLS=space=clips;open=cap_rwchat01;state=<隔离>/state.json;state_delay_ms=600",
-        "环境：APPDATA/LOCALAPPDATA/HOME/USERPROFILE/TEMP/TMP/FULLFOLD_LOG_DIR/FULLFOLD_DEMO_LIB 指向隔离目录；",
+        "环境：APPDATA/LOCALAPPDATA/HOME/USERPROFILE/TEMP/TMP/FULLFOLD_LOG_DIR 指向隔离目录；",
+        "      隔离 settings.json 的 last 指向隔离库（非 FULLFOLD_DEMO_LIB，不触发 is_fake 跳过扫描）；",
         "      GPUI_KIT_DRIVER=stdin；FULLFOLD_DEVTOOLS_CMD=<隔离>/cmd.txt；不联网。",
         "",
         "阶段：",
-        "1. startup：主窗 settled、剪藏空间、合成夹具 13 条、首篇 ChatGPT 对话识别。",
+        "1. startup：主窗 settled、剪藏空间、合成夹具 11 条、首篇 ChatGPT 对话识别。",
         "2. chat-sites：9 站 chat 夹具逐篇打开 → 平台/模型/轮次/提问块面/思考折叠/代码语言/公式/表格/来源/图片 alt/prompt；浅深截图；非 chat 回归。",
         "3. details-copy：真实点击思考摘要（点击 / Space / Enter 展开折叠）；真实点击复制引用并记录剪贴板回读；更多菜单复制给 Agent Toast 与导出弹窗入口。",
         "4. popout 打开：真实更多菜单点击「在独立窗口中打开」，校验独立窗状态文件/窗口 id/标题/顶栏矩形。",

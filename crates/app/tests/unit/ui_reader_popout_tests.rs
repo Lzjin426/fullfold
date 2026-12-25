@@ -454,6 +454,88 @@ fn apply_reader_sync_event_does_not_gate_on_item() {
     assert!(open.contains("main.open_reader_popout(&id, anchor, cx)"));
 }
 
+// 回收站安全态往返：真实条目视图（from_item 的 safe 恒为 Alive）不得覆盖独立窗显式
+// Trashed 态；Trashed 下拦条目更新；Restored 必须给出 Reload 回到正文。
+#[test]
+fn trashed_explicit_safe_state_is_not_overwritten_by_current_item_view() {
+    let current = doc("clip-x"); // 等价 ReaderSessionDoc::from_item：safe = Alive
+    let (apply, _) = apply_reader_sync_for_state(
+        "clip-x",
+        Some(&current),
+        PopoutSafeState::Alive,
+        &ReaderSyncEvent::Trashed("clip-x".into()),
+    );
+    assert_eq!(apply.effect, SyncEffect::SafeChanged);
+    assert_eq!(apply.safe, PopoutSafeState::Trashed);
+
+    // 已处于 Trashed 且 current 仍为 from_item(Alive)：迟到 ItemUpdated 必须被拦。
+    let mut delta = doc("clip-x");
+    delta.highlights = vec![hl("hl_late", 0, "迟到")];
+    let (apply, updated) = apply_reader_sync_for_state(
+        "clip-x",
+        Some(&current),
+        PopoutSafeState::Trashed,
+        &ReaderSyncEvent::ItemUpdated(delta.delta()),
+    );
+    assert_eq!(apply.effect, SyncEffect::None);
+    assert_eq!(apply.safe, PopoutSafeState::Trashed);
+    assert!(updated.unwrap().highlights.is_empty(), "安全态不得合入迟到高亮");
+
+    // 从 Trashed 恢复：current 仍是 Alive 条目视图，但必须识别显式 Trashed 并 Reload。
+    let (apply, _) = apply_reader_sync_for_state(
+        "clip-x",
+        Some(&current),
+        PopoutSafeState::Trashed,
+        &ReaderSyncEvent::Restored("clip-x".into()),
+    );
+    assert_eq!(apply.effect, SyncEffect::Reload);
+    assert_eq!(apply.safe, PopoutSafeState::Alive);
+
+    // 恢复后常规条目更新重新生效。
+    let (apply, updated) = apply_reader_sync_for_state(
+        "clip-x",
+        Some(&current),
+        PopoutSafeState::Alive,
+        &ReaderSyncEvent::ItemUpdated(delta.delta()),
+    );
+    assert_eq!(apply.effect, SyncEffect::Updated);
+    assert_eq!(updated.unwrap().highlights.len(), 1);
+}
+
+// 顶栏关闭按钮/安全态关闭窗口必须立刻通知主窗释放登记；系统关窗复用同一释放入口。
+#[test]
+fn close_reader_popout_releases_main_registration() {
+    let open = app_source("ui/reader_popout/open.rs");
+    assert!(open.contains("pub(crate) fn release_reader_popout_entry_in_main"));
+    assert!(open.contains("main.release_reader_popout_key(&key, window, cx)"));
+    let start = open
+        .find("pub(crate) fn close_reader_popout(")
+        .expect("close_reader_popout");
+    let end = open[start..]
+        .find("pub(crate) fn close_all_reader_popouts(")
+        .map(|offset| start + offset)
+        .unwrap_or(open.len());
+    let close = &open[start..end];
+    let release_at = close
+        .find("release_reader_popout_entry_in_main(&pop.key, cx)")
+        .expect("内窗关闭必须释放主窗登记");
+    let remove_at = close.find("window.remove_window()").expect("remove_window");
+    assert!(release_at < remove_at, "先释放主窗登记再移除窗口");
+    assert!(close.contains("self.reader_popout.take()"), "取走会话避免系统关窗重复释放");
+    let ops = app_source("app/reader_popout_ops.rs");
+    assert!(ops.contains("self.release_reader_popout_entry_in_main(&key, cx)"));
+    assert!(!ops.contains("main.release_reader_popout_key(&key, window, cx)"));
+
+    // 主窗释放幂等：重复释放不 panic 且可重新打开同一篇。
+    let mut tracker = CompareOpenTracker::default();
+    let key = reader_popout_key("clip-x");
+    assert_eq!(tracker.begin(&key), CompareOpenDecision::OpenNew);
+    assert!(tracker.finish(&key, tracker.generation()));
+    tracker.release(&key);
+    tracker.release(&key);
+    assert_eq!(tracker.decision(&key), CompareOpenDecision::OpenNew);
+}
+
 // 设置并发保存接线：popout 走三方合并，尺寸单独读最新磁盘设置。
 #[test]
 fn popout_settings_saves_merge_with_disk_instead_of_overwrite() {

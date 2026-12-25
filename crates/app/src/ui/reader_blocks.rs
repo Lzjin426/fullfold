@@ -356,7 +356,19 @@ fn parse_reader_block(
     )
 }
 
-/// details 折叠块：标题行点击展开/收起；内容用嵌套 TextView 原样渲染内部 HTML。
+/// Enter / Space 折叠切换：忽略长按重复事件。
+pub(crate) fn details_key_toggles(key: &str, is_held: bool) -> bool {
+    !is_held && matches!(key, "enter" | "space" | " ")
+}
+
+/// 指针点击才切换折叠。GPUI 会把聚焦元素上的 Enter/Space 抬起同时合成
+/// `ClickEvent::Keyboard`；若这里再切换一次，会与 `on_key_down` 的切换相互抵消
+/// （展开后按 Space 立刻又被切回收起）。键盘激活只由 `on_key_down` 处理。
+pub(crate) fn details_click_toggles(ev: &ClickEvent) -> bool {
+    !matches!(ev, ClickEvent::Keyboard(_))
+}
+
+/// details 折叠块：标题行点击/键盘展开收起；内容用嵌套 TextView 原样渲染内部 HTML。
 struct DetailsBlockView {
     summary: SharedString,
     folded: bool,
@@ -453,13 +465,16 @@ impl Render for DetailsBlockView {
         let header = header
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-                if !ev.is_held && matches!(ev.keystroke.key.as_str(), "enter" | "space" | " ") {
+                if details_key_toggles(&ev.keystroke.key, ev.is_held) {
                     cx.stop_propagation();
                     this.folded = !this.folded;
                     cx.notify();
                 }
             }))
-            .on_click(cx.listener(|this, _, window, cx| {
+            .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+                if !details_click_toggles(ev) {
+                    return;
+                }
                 this.focus.focus(window, cx);
                 this.folded = !this.folded;
                 cx.notify();
@@ -718,6 +733,24 @@ mod tests {
             Some("a.mp4")
         );
         assert_eq!(attr_value("<video data-src=\"no\">", "src"), None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn details_toggle_handles_keyboard_once_without_click_double_toggle() {
+        // 键盘激活：非长按的 Enter/Space 才切换；长按 repeat 不连翻。
+        assert!(details_key_toggles("space", false));
+        assert!(details_key_toggles("enter", false));
+        assert!(details_key_toggles(" ", false));
+        assert!(!details_key_toggles("space", true));
+        assert!(!details_key_toggles("enter", true));
+        assert!(!details_key_toggles("a", false));
+        // GPUI 聚焦元素会把 Enter/Space 抬起同时合成键盘 ClickEvent：必须忽略，
+        // 否则与 on_key_down 的切换相互抵消（展开后按 Space 看起来无效果）。
+        assert!(!details_click_toggles(&ClickEvent::Keyboard(Default::default())));
+        assert!(details_click_toggles(&ClickEvent::Touch(Default::default())));
+        let src = include_str!("reader_blocks.rs");
+        assert!(src.contains("details_key_toggles(&ev.keystroke.key, ev.is_held)"));
+        assert!(src.contains("if !details_click_toggles(ev)"));
     }
 
     #[::core::prelude::v1::test]
