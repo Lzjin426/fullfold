@@ -1021,12 +1021,18 @@ fn cloud_sync_library_extra_field_merge_converges_up_to_date() {
 
     let remote = MemoryRemote::new();
     let engine_a = SyncEngine::open(&root_a, &config_a, "设备A").unwrap();
+    engine_a
+        .start_sync_scope(fullfold_core::sync::SyncScope::default())
+        .unwrap();
     let out_a = engine_a.sync_once(&remote, NOW).unwrap();
     assert_eq!(out_a.status, SyncOutcomeStatus::Uploaded { seq: 1 });
 
     // 第二台设备本地无条目，首次同步应直接复用远端树（不得因库元数据键序生成多余提交）。
     clone_library_shell(&root_a, &root_b);
     let engine_b = SyncEngine::open(&root_b, &config_b, "设备B").unwrap();
+    engine_b
+        .start_sync_scope(fullfold_core::sync::SyncScope::default())
+        .unwrap();
     let out_b = engine_b.sync_once(&remote, NOW + 100).unwrap();
     assert_eq!(
         out_b.status,

@@ -11,9 +11,11 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::sync::catalog::{
-    build_catalog, canonical_manifest_json, canonical_shard_json, parse_catalog_manifest,
-    CatalogManifest,
+    build_catalog_scoped, canonical_manifest_json, canonical_shard_json, catalog_scope_includes,
+    parse_catalog_manifest, parse_catalog_shard, validate_catalog_manifest, CatalogItemKind,
+    CatalogManifest, CatalogShardRef,
 };
+use crate::sync::scope::SyncScope;
 use crate::sync::protocol::{is_valid_sha256_hex, sha256_hex, ObjectKey};
 use crate::sync::remote::{CatalogPutOutcome, RemoteError, RemoteErrorKind, SyncRemote};
 use crate::sync::state::SyncPaths;
@@ -85,6 +87,7 @@ pub(crate) fn publish_catalog_best_effort(
     paths: &SyncPaths,
     remote: &dyn SyncRemote,
     now_ms: i64,
+    scope: &SyncScope,
 ) {
     if remote.is_cancelled() {
         return;
@@ -104,9 +107,52 @@ pub(crate) fn publish_catalog_best_effort(
     if remote.is_cancelled() {
         return;
     }
-    let Ok(built) = build_catalog(root, &catalog_library_id, now_ms) else {
+    let Ok(built) = build_catalog_scoped(root, &catalog_library_id, now_ms, scope) else {
         return;
     };
+    // 尽量保留远端既有未选分类的 catalog 条目：仅沿用「整片全部属于未选分类」的旧分片
+    // 引用（不重传旧分片、不读取/生成/上传未选预览）；混合分片由所选范围新分片替换。
+    let mut manifest = built.manifest.clone();
+    if let Some(remote_manifest) = &remote_manifest {
+        if let Ok(old) =
+            parse_catalog_manifest(&remote_manifest.manifest_bytes, Some(&catalog_library_id))
+        {
+            let mut preserved: Vec<CatalogShardRef> = Vec::new();
+            let mut preserved_items = 0i64;
+            for reference in &old.shards {
+                if manifest.shards.iter().any(|item| item.sha256 == reference.sha256) {
+                    continue;
+                }
+                let Ok(Some(bytes)) = remote.get_object(&ObjectKey::Blob(reference.sha256.clone()))
+                else {
+                    continue;
+                };
+                let Ok(shard) = parse_catalog_shard(&bytes, Some(&catalog_library_id)) else {
+                    continue;
+                };
+                if shard.items.is_empty() {
+                    continue;
+                }
+                let all_unselected = shard.items.iter().all(|item| {
+                    let kind = match item.kind {
+                        crate::sync::catalog::CatalogItemKind::Image => CatalogItemKind::Image,
+                        crate::sync::catalog::CatalogItemKind::Article => CatalogItemKind::Article,
+                        crate::sync::catalog::CatalogItemKind::Video => CatalogItemKind::Video,
+                    };
+                    !catalog_scope_includes(scope, kind)
+                });
+                if all_unselected && !preserved.iter().any(|r| r.sha256 == reference.sha256) {
+                    preserved_items += shard.items.len() as i64;
+                    preserved.push(reference.clone());
+                }
+            }
+            manifest.shards.extend(preserved);
+            manifest.item_count += preserved_items;
+            if validate_catalog_manifest(&manifest, Some(&catalog_library_id)).is_err() {
+                manifest = built.manifest.clone();
+            }
+        }
+    }
     let state_path = paths.catalog_state_path();
     let mut state = CatalogPublishState::load(&state_path);
     let fingerprint = remote.catalog_remote_fingerprint();
@@ -176,10 +222,10 @@ pub(crate) fn publish_catalog_best_effort(
         }
         // 发布顺序：仅当全部预览与分片请求成功后才写 manifest；否则下次同步重试补齐。
         if blobs_ok && !remote.is_cancelled() {
-            let manifest_bytes = canonical_manifest_json(&built.manifest).into_bytes();
+            let manifest_bytes = canonical_manifest_json(&manifest).into_bytes();
             if let ManifestPublish::Published(etag) = publish_manifest_with_cas(
                 remote,
-                &built.manifest,
+                &manifest,
                 &manifest_bytes,
                 state.last_manifest_etag.as_deref(),
             ) {

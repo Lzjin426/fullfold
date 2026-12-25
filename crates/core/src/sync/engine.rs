@@ -215,8 +215,13 @@ impl SyncEngine {
     ) -> Result<LibrarySyncState, SyncError> {
         let mut state = self.load_state()?;
         state.sync_scope = scope;
-        state.sync_start = start;
-        if start.is_started() {
+        // 空选择永不放行：即使请求 Started 也降级为 NotStarted。
+        state.sync_start = if scope.any_selected() {
+            start
+        } else {
+            SyncStartState::NotStarted
+        };
+        if state.sync_start.is_started() {
             state.sync_enabled = true;
             state.paused = false;
             state.last_error = None;
@@ -225,8 +230,11 @@ impl SyncEngine {
         Ok(state)
     }
 
-    /// 明确开始同步：持久化选择与 `Started` 门并清除暂停/错误。
+    /// 明确开始同步：持久化选择与 `Started` 门并清除暂停/错误；空选择拒绝。
     pub fn start_sync_scope(&self, scope: SyncScope) -> Result<LibrarySyncState, SyncError> {
+        if !scope.any_selected() {
+            return Err(SyncError::Invalid("请至少选择一类内容。".to_string()));
+        }
         self.save_scope(scope, SyncStartState::Started)
     }
 
@@ -295,7 +303,7 @@ impl SyncEngine {
                 "同步已暂停，已保留上传进度。",
             ));
         }
-        if !state.sync_started() {
+        if !state.sync_started() || !state.sync_scope.any_selected() {
             return Ok(Self::empty_outcome(
                 SyncOutcomeStatus::ScopeNotStarted,
                 "尚未选择同步范围并开始同步，未上传任何内容。",
@@ -337,6 +345,7 @@ impl SyncEngine {
                             &self.paths,
                             remote,
                             now_ms,
+                            &state.sync_scope,
                         );
                     }
                     return Ok(outcome);
@@ -788,7 +797,7 @@ impl SyncEngine {
         } else {
             (0, 0)
         };
-        let downloaded_items = count_item_diff(&merged_snap, &local);
+        let downloaded_items = count_item_diff(&upload_view, &local);
         let downloaded_files = apply_report.written_assets;
         let summary = append_oversize_note(
             build_summary(
@@ -946,7 +955,14 @@ impl SyncEngine {
         });
         next.baseline_commit = Some(info.head_commit.to_string());
         next.baseline_tree = Some(info.tree_sha.to_string());
-        next.tombstones = info.snapshot.tombstones.values().cloned().collect();
+        let mut next_tombstones = info.snapshot.tombstones.clone();
+        // 未选分类/未知 fail-safe 墓碑只保留在本机状态，不上传、不丢失。
+        for tombstone in &state.tombstones {
+            if crate::sync::scope::tombstone_is_unselected_or_unsafe(tombstone, &state.sync_scope) {
+                next_tombstones.entry(tombstone.id.clone()).or_insert_with(|| tombstone.clone());
+            }
+        }
+        next.tombstones = next_tombstones.values().cloned().collect();
         next.skipped_oversize = info.snapshot.skipped_oversize.clone();
         if info.write_cache {
             let _ = write_baseline_cache(&self.paths, info.head_commit, info.snapshot);

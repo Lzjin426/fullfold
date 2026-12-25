@@ -3,7 +3,7 @@
 //! 快照只收录 `sync_manifest::is_excluded_path` 之外的 Truth 文件：`item.json` 会被
 //! 脱敏为共享文档（剥离设备本地与派生字段），`library.json` 被规范化成虚拟路径
 //! `meta/library.json`，墓碑列表规范化为 `meta/tombstones.json`。视频原文件默认
-//! 不进入快照（由 `sync_videos` 开关控制），但会记录进 `excluded_video_paths` 供
+//! 不进入快照（由 `sync_scope.videos` 开关控制），但会记录进 `excluded_video_paths` 供
 //! 落盘阶段保护，绝不误删本机视频。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -104,6 +104,9 @@ pub struct ItemTombstone {
     /// 已见到该墓碑的设备 ID 列表（规范化为排序去重）。
     #[serde(default)]
     pub seen_by: Vec<String>,
+    /// 可选分类（向后兼容旧墓碑；缺省时按 fail-safe 规则处理）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<crate::sync::scope::ItemCategory>,
 }
 
 fn canonical_seen_by(seen_by: &[String]) -> Vec<String> {
@@ -134,6 +137,9 @@ pub fn canonicalize_tombstones(
                 } else if existing.device.trim().is_empty() && !tombstone.device.trim().is_empty()
                 {
                     existing.device = tombstone.device.clone();
+                }
+                if existing.kind.is_none() {
+                    existing.kind = tombstone.kind;
                 }
                 existing.seen_by.extend(tombstone.seen_by);
                 existing.seen_by = canonical_seen_by(&existing.seen_by);
@@ -445,7 +451,19 @@ impl Snapshot {
         }
 
         let library = read_shared_library(root)?;
-        let tombstones = canonicalize_tombstones(options.tombstones.iter().cloned());
+        // 未选分类/未知分类墓碑不进入快照与上传树（状态层由 finish_success 保留）。
+        let tombstones = canonicalize_tombstones(
+            options
+                .tombstones
+                .iter()
+                .filter(|tombstone| {
+                    !crate::sync::scope::tombstone_is_unselected_or_unsafe(
+                        tombstone,
+                        &options.scope,
+                    )
+                })
+                .cloned(),
+        );
         let mut snapshot = Self {
             assets,
             items,

@@ -17,6 +17,7 @@ use crate::sync::catalog::{
     CATALOG_SHARD_TARGET_BYTES, CATALOG_SHARD_VERSION, CATALOG_VERSION,
 };
 use crate::sync::preview::generate_preview;
+use crate::sync::scope::{item_category_from_json, ItemCategory, SyncScope};
 use crate::sync::protocol::{is_valid_sha256_hex, sha256_hex, ProtocolError};
 use crate::sync::snapshot::resolve_item_relative;
 use crate::sync_manifest::{is_excluded_path, normalize_rel_path};
@@ -111,6 +112,36 @@ pub fn build_catalog(
     library_id: &str,
     generated_at_ms: i64,
 ) -> Result<BuiltCatalog, ProtocolError> {
+    build_catalog_scoped(
+        root,
+        library_id,
+        generated_at_ms,
+        &SyncScope {
+            images: true,
+            clips: true,
+            videos: true,
+        },
+    )
+}
+
+/// catalog 条目是否属于所选范围：图像/剪藏按选择过滤；视频目录仅含元数据与封面，
+/// 与原快照口径一致（视频原文件由 `videos` 控制，目录条目始终可见）。
+pub fn catalog_scope_includes(scope: &SyncScope, kind: CatalogItemKind) -> bool {
+    match kind {
+        CatalogItemKind::Image => scope.images,
+        CatalogItemKind::Article => scope.clips,
+        CatalogItemKind::Video => true,
+    }
+}
+
+/// 按同步范围构建 catalog：未选分类条目在读取预览源/生成预览/分片前即跳过，
+/// 不产生预览缓存与预览字节，也不进入 manifest/分片条目。
+pub fn build_catalog_scoped(
+    root: &Path,
+    library_id: &str,
+    generated_at_ms: i64,
+    scope: &SyncScope,
+) -> Result<BuiltCatalog, ProtocolError> {
     validate_library_id(library_id)?;
     ensure_safe_nonnegative("catalog.generated_at_ms", generated_at_ms)?;
     let scanned = scan_item_dirs(root)?;
@@ -118,6 +149,9 @@ pub fn build_catalog(
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut items: Vec<CatalogItem> = Vec::new();
     for (dir_rel, item) in scanned {
+        if !catalog_kind_in_scope_for_item(&item, scope) {
+            continue;
+        }
         if !is_valid_catalog_id(&item.id) || !seen.insert(item.id.clone()) {
             continue;
         }
@@ -130,6 +164,9 @@ pub fn build_catalog(
         ));
     }
     for (dir_rel, item) in scan_trash_item_dirs(root) {
+        if !catalog_kind_in_scope_for_item(&item, scope) {
+            continue;
+        }
         if !is_valid_catalog_id(&item.id) || !seen.insert(item.id.clone()) {
             continue;
         }
@@ -371,6 +408,20 @@ fn safe_trash_preview_source(root: &Path, rel: &str) -> Option<PathBuf> {
         is_file = info.file_type().is_file();
     }
     is_file.then_some(current)
+}
+
+fn catalog_kind_in_scope_for_item(item: &ItemJson, scope: &SyncScope) -> bool {
+    let category = match item.kind {
+        ItemKind::Image => ItemCategory::Image,
+        ItemKind::Article => ItemCategory::Clip,
+        ItemKind::Video => ItemCategory::Video,
+    };
+    let _ = item_category_from_json;
+    match category {
+        ItemCategory::Image => scope.images,
+        ItemCategory::Clip => scope.clips,
+        ItemCategory::Video => true,
+    }
 }
 
 fn catalog_kind(kind: ItemKind) -> CatalogItemKind {

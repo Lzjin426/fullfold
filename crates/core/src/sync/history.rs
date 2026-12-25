@@ -16,7 +16,7 @@ use crate::sync::report::{count_item_diff, format_hhmm};
 use crate::sync::scope::strip_scope;
 use crate::sync::snapshot::{Snapshot, SnapshotOptions, apply_to_library};
 use crate::sync::state::{LibrarySyncState, SyncError, VERSION_HISTORY_RETENTION_DAYS};
-use crate::sync::video::{build_apply_target, collect_video_paths, strip_video_assets};
+use crate::sync::video::{build_apply_target, collect_video_paths};
 use crate::util::new_ulid;
 
 /// 版本历史最多返回条数。
