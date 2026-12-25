@@ -97,12 +97,23 @@ impl AppView {
             return;
         }
         let next = scope_with(view.selection, category, on);
+        if next.none_selected() {
+            // 运行态就地拦截：至少保留一类；不乐观清空、不派发空范围。
+            self.show_notice("请至少保留一类同步内容。".to_string());
+            cx.notify();
+            return;
+        }
         self.cloud_sync_set_scope(next, cx);
         self.cloud_sync_request_capacity(next, cx);
     }
 
-    /// 首次同步区块的暂停/继续（复用现有安全暂停边界）。
+    /// 首次同步区块的暂停/继续：空间不足阻塞且未暂停时走手动重试（清退避、不改 paused）；
+    /// 真实暂停态/正常同步中才切换既有安全暂停边界。
     pub(super) fn cloud_sync_scope_pause_resume(&mut self, cx: &mut Context<Self>) {
-        self.cloud_sync_toggle_pause(cx);
+        let blocked = self.cloud_sync.status == CloudSyncStatus::QuotaFull;
+        match scope_pause_action(blocked, self.cloud_sync.paused) {
+            ScopePauseAction::RetryNow => self.cloud_sync_sync_now(cx),
+            ScopePauseAction::TogglePause => self.cloud_sync_toggle_pause(cx),
+        }
     }
 }

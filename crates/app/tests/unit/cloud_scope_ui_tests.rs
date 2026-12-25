@@ -99,6 +99,11 @@ fn over_quota_blocks_start_and_fix_drops_videos() {
     assert_eq!(scope.fix(), ScopeFixOutcome::DroppedVideos);
     assert!(!scope.selection.videos);
     assert!(scope.evaluation().can_start);
+    assert!(
+        !scope.evaluation().show_fix,
+        "视频已关仍超限不得再显示无效的取消选择视频按钮"
+    );
+    assert_eq!(scope.evaluation().fix_label, "");
 }
 
 #[test]
@@ -531,9 +536,10 @@ fn deploy_wizard_same_screen_revision_removes_seconds_and_reorders_actions() {
     assert!(error_block.contains("justify_end()") == false && error_block.contains("error_row"));
     assert!(!body.contains("cloud_actionbar"), "底部不再重复操作组");
     assert!(body.contains("步骤 {}/3"), "保留当前步骤反馈");
-    // 首次选择页复用共享按钮/分组/描边原语，不裸写色值。
-    assert!(scope.contains("scope_checkbox"));
-    assert!(scope.contains("with_hairline_border"));
+    // 首次选择页复用共享勾选框/按钮/分组原语，不裸写色值、不留私有勾选框样式。
+    assert!(scope.contains("checkbox_visual"));
+    assert!(!scope.contains("fn scope_checkbox"));
+    assert!(!scope.contains("with_hairline_border"));
     assert!(scope.contains("cloud_actionbar"));
     for raw in ["#1d1d1f", "#779bd0", "#c48341", "#f7f7f8"] {
         assert!(!scope.contains(raw), "新 UI 不得裸写色值：{raw}");
@@ -549,12 +555,19 @@ fn scope_actions_wire_real_first_batch_apis_without_bypass_or_todo() {
         "cloud_sync_set_scope",
         "cloud_sync_request_capacity",
         "cloud_sync_toggle_pause",
+        "cloud_sync_sync_now",
+        "scope_pause_action",
+        "show_notice",
     ] {
         assert!(actions.contains(needed), "首个范围动作未接第一批真实 API：{needed}");
     }
-    for forbidden in ["TODO", "cloud_sync_sync_now", "cloud_sync_toggle_videos", "CloudSyncAutoTick"] {
+    for forbidden in ["TODO", "cloud_sync_toggle_videos", "CloudSyncAutoTick"] {
         assert!(!actions.contains(forbidden), "范围动作不得留占位或绕过门：{forbidden}");
     }
+    // 阻塞态「继续同步」走手动重试而非把 paused 取反。
+    assert!(actions.contains("ScopePauseAction::RetryNow => self.cloud_sync_sync_now(cx)"));
+    // 运行态取消最后一项就地拦截。
+    assert!(actions.contains("请至少保留一类同步内容。"));
     let scope_ui = include_str!("../../src/ui/settings/cloud_sync/scope.rs");
     assert!(!scope_ui.contains("TODO"));
     assert!(scope_ui.contains("scope_view()"));
@@ -717,4 +730,220 @@ fn started_with_empty_selection_is_fail_closed_and_routes_to_scope_choose() {
     ));
     assert_eq!(state.scope_view().phase, ScopeFlowPhase::Choosing);
     assert_eq!(state.scope_view().entry_scene(), CloudSyncScene::ScopeChoose);
+}
+
+#[test]
+fn used_only_shows_used_and_estimate_with_segmented_meter_and_fix_refreshes() {
+    let selection = ScopeSelection::default();
+    let inventory = sample_inventory();
+    let quota = CloudQuota::UsedOnly {
+        used_bytes: 1536 * MB,
+    };
+    let eval = evaluate_scope_estimated(selection, inventory, quota, Some(2386 * MB));
+    assert!(eval.unknown, "上限未知仍按未知态提示，允许手动开始");
+    assert!(eval.can_start && !eval.warn && !eval.empty);
+    assert_eq!(eval.total_label, "容量未知");
+    assert_eq!(eval.used_label, "已用 1.5 GB");
+    assert_eq!(eval.expected_label, "预计上传 2.33 GB");
+    assert_eq!(eval.hint, SCOPE_HINT_UNKNOWN);
+    assert!(eval.show_fix);
+    assert_eq!(eval.fix_label, SCOPE_FIX_REFRESH);
+    // 分段条按「已用 + 预计上传」占比填充（不冒充剩余/上限）。
+    let used_share = 1536.0 / (1536.0 + 2386.0);
+    assert!((eval.used_fraction - used_share as f32).abs() < 0.001);
+    assert!((eval.used_fraction + eval.estimate_fraction - 1.0).abs() < 0.001);
+
+    // 未知态（云端已用 None）不画填充，但仍允许手动开始与重新获取。
+    let unknown = evaluate_scope_estimated(selection, inventory, CloudQuota::Unknown, Some(2386 * MB));
+    assert_eq!((unknown.used_fraction, unknown.estimate_fraction), (0.0, 0.0));
+    assert_eq!(unknown.used_label, "未获取到配额");
+    assert!(unknown.can_start && unknown.show_fix && unknown.fix_label == SCOPE_FIX_REFRESH);
+}
+
+#[test]
+fn over_quota_without_videos_hides_drop_videos_fix_button() {
+    let selection = ScopeSelection::default();
+    let inventory = sample_inventory();
+    let quota = CloudQuota::Known {
+        used_bytes: 1536 * MB,
+        total_bytes: 5120 * MB,
+    };
+    // 仅图像+剪藏就超限（预计上传 4000 MB > 可用 3584 MB）。
+    let eval = evaluate_scope_estimated(selection, inventory, quota, Some(4000 * MB));
+    assert!(eval.warn && !eval.can_start);
+    assert_eq!(eval.over_by, Some(416 * MB));
+    assert_eq!(eval.hint, "云端还差 416 MB。请减少同步内容或释放云端空间。");
+    assert!(!eval.show_fix && eval.fix_label.is_empty());
+
+    let with_videos = ScopeSelection {
+        images: true,
+        clips: true,
+        videos: true,
+    };
+    let eval = evaluate_scope_estimated(with_videos, inventory, quota, Some(4500 * MB));
+    assert!(eval.show_fix && eval.fix_label == SCOPE_FIX_DROP_VIDEOS);
+}
+
+#[test]
+fn running_scope_refuses_unchecking_last_selected_category() {
+    let mut scope = CloudScopeState::begin_pending();
+    scope.selection = ScopeSelection {
+        images: false,
+        clips: false,
+        videos: true,
+    };
+    assert!(scope.start().is_some());
+    assert!(!scope.adjust_started(ScopeCategory::Videos, false), "最后一项不得取消");
+    assert!(scope.selection.videos);
+    // 有多项时可逐项取消到剩最后一项。
+    let mut scope = CloudScopeState::begin_pending();
+    assert!(scope.start().is_some());
+    assert!(scope.adjust_started(ScopeCategory::Images, false));
+    assert!(!scope.adjust_started(ScopeCategory::Clips, false));
+    assert!(scope.selection.clips);
+}
+
+#[test]
+fn pause_button_retries_when_blocked_and_only_toggles_when_really_paused() {
+    assert_eq!(scope_pause_action(true, false), ScopePauseAction::RetryNow);
+    assert_eq!(scope_pause_action(true, true), ScopePauseAction::TogglePause);
+    assert_eq!(scope_pause_action(false, false), ScopePauseAction::TogglePause);
+    assert_eq!(scope_pause_action(false, true), ScopePauseAction::TogglePause);
+}
+
+#[test]
+fn choosing_optimistic_scope_survives_refresh_snapshot_but_explicit_snapshots_win() {
+    use fullfold_core::sync::{SyncScope, SyncStartState};
+    let mut state = CloudSyncState::new();
+    state.reset_for_library(Some("lib_race".to_string()));
+    let generation = state.library_gen;
+    let conn = CloudConnectionConfig::new_webdav(
+        "WebDAV",
+        "https://dav.example.com/dav",
+        "/Fullfold",
+    );
+    let base = |scope: SyncScope, start: SyncStartState, last_sync_ms: Option<i64>| CloudSyncSnapshot {
+        library_gen: generation,
+        library_id: "lib_race".to_string(),
+        connection: Some(conn.clone()),
+        key_hint: None,
+        enabled: true,
+        paused: false,
+        sync_videos: scope.videos,
+        sync_scope: scope,
+        sync_start: start,
+        last_sync_ms,
+        last_sync_summary: None,
+        last_error: None,
+        recent_log: Vec::new(),
+        open_conflicts: Vec::new(),
+        syncing: false,
+        last_failure: None,
+        backoff_until_ms: None,
+        backoff_attempts: 0,
+        skipped_oversize: Vec::new(),
+    };
+    assert!(state.apply_update(
+        CloudSyncUpdate {
+            snapshot: base(SyncScope::default(), SyncStartState::NotStarted, None),
+            outcome: None,
+            trigger: CloudSyncTrigger::SaveConnection,
+        },
+        1_800_000_000_000,
+    ));
+    // 用户首击勾选视频（本地乐观），入口 Refresh 快照带着旧默认勾选迟到。
+    let picked = SyncScope {
+        images: true,
+        clips: true,
+        videos: true,
+    };
+    state.set_local_scope(picked);
+    assert!(state.apply_update(
+        CloudSyncUpdate {
+            snapshot: base(SyncScope::default(), SyncStartState::NotStarted, None),
+            outcome: None,
+            trigger: CloudSyncTrigger::Refresh,
+        },
+        1_800_000_001_000,
+    ));
+    assert_eq!(state.sync_scope, picked, "选择页未开始阶段 Refresh 不得吞掉首击勾选");
+    assert_eq!(state.scope_view().selection, picked);
+
+    // 稍后设置显式快照以底层为准。
+    let clips_only = SyncScope {
+        images: false,
+        clips: true,
+        videos: false,
+    };
+    assert!(state.apply_update(
+        CloudSyncUpdate {
+            snapshot: base(clips_only, SyncStartState::Deferred, None),
+            outcome: None,
+            trigger: CloudSyncTrigger::SetOptions,
+        },
+        1_800_000_002_000,
+    ));
+    assert_eq!(state.sync_scope, clips_only);
+    assert!(state.scope_view().deferred());
+
+    // 旧库 Started 快照始终以底层为准。
+    assert!(state.apply_update(
+        CloudSyncUpdate {
+            snapshot: base(SyncScope::default(), SyncStartState::Started, Some(1_800_000_003_000)),
+            outcome: None,
+            trigger: CloudSyncTrigger::Refresh,
+        },
+        1_800_000_003_000,
+    ));
+    assert_eq!(state.sync_scope, SyncScope::default());
+    assert!(state.scope_view().started() && state.scope_view().first_sync_completed);
+}
+
+#[test]
+fn first_sync_completed_only_after_new_connection_success_and_u1_u2_wiring_present() {
+    use fullfold_core::sync::{SyncScope, SyncStartState};
+    // U2 UI 口径：旧库 Started+旧 last_sync 为已完成；重连保存清 last_sync 后未完成；
+    // 明确开始后（首传未成功）仍未完成；首次成功同步回包（last_sync_ms 有值）后才完成。
+    let mut cs = CloudSyncState::new();
+    cs.connection = Some(CloudConnectionConfig::new_webdav(
+        "WebDAV",
+        "https://dav.example.com/dav",
+        "/Fullfold",
+    ));
+    cs.sync_scope = SyncScope::default();
+    cs.sync_start = SyncStartState::Started;
+    cs.last_sync_ms = Some(1_800_000_000_000);
+    cs.recompute_status();
+    assert!(cs.scope_view().first_sync_completed);
+    cs.sync_start = SyncStartState::NotStarted;
+    cs.last_sync_ms = None;
+    cs.last_sync_summary = None;
+    cs.recompute_status();
+    assert!(!cs.scope_view().first_sync_completed);
+    cs.sync_start = SyncStartState::Started;
+    cs.recompute_status();
+    assert!(!cs.scope_view().first_sync_completed, "开始后首传成功前仍显示首次同步区块");
+    cs.last_sync_ms = Some(1_800_000_010_000);
+    cs.recompute_status();
+    assert!(cs.scope_view().first_sync_completed);
+
+    // U1：部署完成分支请求容量（否则选择页/运行态容量永久「正在统计…」）。
+    let deploy = include_str!("../../src/app/cloud_sync_deploy.rs");
+    let ok_start = deploy
+        .find("CloudSyncMsg::CloudSyncDeployFinished")
+        .expect("部署完成消息分支");
+    let ok_body = &deploy[ok_start..];
+    let finish = ok_body.find("finish_save()").expect("finish_save");
+    let capacity = ok_body.find("cloud_sync_request_capacity").expect("部署完成必须查容量");
+    assert!(capacity > finish, "部署完成 finish_save 后应请求容量");
+    assert!(ok_body.contains("cloud_sync_refresh(cx)"));
+    // U2：重连/断开持久化清理旧存储最近同步时间与摘要（保留 log/history/基线/墓碑）。
+    let persist = include_str!("../../src/bg/cloud_sync_persist.rs");
+    let bg = include_str!("../../src/bg/cloud_sync.rs");
+    for source in [persist, bg] {
+        assert!(source.contains("state.last_sync_ms = None;"));
+        assert!(source.contains("state.last_sync_summary = None;"));
+    }
+    assert!(!persist.contains("state.log.clear()"));
+    assert!(!bg.contains("state.log.clear()"));
 }

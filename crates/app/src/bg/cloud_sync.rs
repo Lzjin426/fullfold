@@ -693,6 +693,9 @@ pub fn disconnect(ctx: &CloudSyncContext, now_ms: i64) -> CloudSyncUpdate {
         state.paused = false;
         state.sync_start = SyncStartState::NotStarted;
         state.last_error = None;
+        // 断开后清除最近同步时间/摘要；重连是新存储的首次同步（保留 log/history/基线/墓碑）。
+        state.last_sync_ms = None;
+        state.last_sync_summary = None;
         state.skipped_oversize.clear();
         write_persisted_failure(&mut state, None, None, 0);
         save_bundle_state(ctx, &state);

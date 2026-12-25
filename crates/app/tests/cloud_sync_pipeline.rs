@@ -2797,3 +2797,84 @@ fn empty_scope_from_set_options_and_model_blocks_all_auto_paths() {
     model.recompute_status();
     assert_ne!(model.status, CloudSyncStatus::Synced);
 }
+
+#[test]
+fn reconnect_and_disconnect_clear_last_sync_and_first_sync_block_tracks_success() {
+    use fullfold_core::sync::{SyncLogEntry, SyncScope, SyncStartState};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("library");
+    let config_dir = tmp.path().join("config");
+    let backend = Fullfold::open(&root).unwrap();
+    capture_article(&backend, "重连首次同步", BASE_TEXT);
+    let library_id = backend.info().id;
+    let remote = Arc::new(MemoryRemote::new());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let store = Arc::new(InMemorySecretStore::new());
+    let ctx = connected_ctx(
+        root.clone(),
+        config_dir.clone(),
+        library_id.clone(),
+        1,
+        store.clone(),
+        remote.clone(),
+        calls.clone(),
+    );
+    let config = s3_config("重连清理上次同步");
+    let secret = CloudSecret::s3("alice-key", "secret-value");
+    save_connection_only(&ctx, &config, &secret, false).unwrap();
+
+    // 模拟旧存储已成功同步过（last_sync_ms/summary + 一条同步日志）。
+    let paths = SyncPaths::for_library(&config_dir, &library_id);
+    let mut state = paths.load_state().unwrap();
+    state.last_sync_ms = Some(NOW - 5_000);
+    state.last_sync_summary = Some("旧存储同步".to_string());
+    state.log.push(SyncLogEntry {
+        at_ms: NOW - 5_000,
+        summary: "旧存储同步".to_string(),
+        ..SyncLogEntry::default()
+    });
+    paths.save_state(&state).unwrap();
+
+    // 断开/重连（新保存连接）清旧存储最近同步时间与摘要，保留日志。
+    save_connection_only(&ctx, &config, &secret, false).unwrap();
+    let after_save = state_of(&ctx);
+    assert_eq!(after_save.last_sync_ms, None);
+    assert_eq!(after_save.last_sync_summary, None);
+    assert_eq!(after_save.sync_start, SyncStartState::NotStarted);
+    assert!(
+        after_save.log.iter().any(|entry| entry.summary == "旧存储同步"),
+        "同步日志保留"
+    );
+
+    // UI：重连后首传未完成；稍后设置仍不算完成；明确开始并首次成功同步回包后才完成。
+    let mut ui = CloudSyncState::new();
+    ui.reset_for_library(Some(library_id.clone()));
+    assert!(ui.apply_update(refresh(&ctx, NOW), NOW));
+    assert_eq!(ui.last_sync_ms, None);
+    assert_eq!(ui.last_sync_summary, None);
+    let view = ui.scope_view();
+    assert_eq!(view.phase, fullfold_app::bg::cloud_sync::ScopeFlowPhase::Choosing);
+    assert!(!view.first_sync_completed, "旧 last_sync 不得隐藏首次同步区块");
+
+    let deferred = defer_scope(&ctx, SyncScope::default(), NOW + 1);
+    assert!(ui.apply_update(deferred, NOW + 1));
+    assert!(!ui.scope_view().first_sync_completed);
+
+    let started = start_sync(&ctx, SyncScope::default(), NOW + 2);
+    assert_eq!(
+        started.outcome.as_ref().map(|outcome| outcome.kind),
+        Some(CloudSyncOutcomeKind::Uploaded)
+    );
+    assert!(state_of(&ctx).last_sync_ms.is_some());
+    assert!(ui.apply_update(started, NOW + 2));
+    assert!(ui.scope_view().first_sync_completed, "首次成功同步回包后才算完成");
+
+    // 断开：清最近同步时间/摘要并回到 NotStarted，日志保留。
+    let disconnected = disconnect(&ctx, NOW + 3);
+    let after_disconnect = state_of(&ctx);
+    assert_eq!(after_disconnect.last_sync_ms, None);
+    assert_eq!(after_disconnect.last_sync_summary, None);
+    assert_eq!(after_disconnect.sync_start, SyncStartState::NotStarted);
+    assert!(after_disconnect.log.iter().any(|entry| entry.summary == "旧存储同步"));
+    let _ = disconnected;
+}

@@ -753,13 +753,6 @@ impl AppView {
         self.cloud_sync_set_options(enabled, next_paused, sync_videos, cx);
     }
 
-    pub(super) fn cloud_sync_toggle_videos(&mut self, cx: &mut Context<Self>) {
-        let enabled = self.cloud_sync.enabled;
-        let paused = self.cloud_sync.paused;
-        let next = !self.cloud_sync.sync_videos;
-        self.cloud_sync_set_options(enabled, paused, next, cx);
-    }
-
     pub(super) fn cloud_sync_view_conflict(&mut self, cx: &mut Context<Self>) {
         self.show_notice("请在阅读器中查看并处理离线冲突".to_string());
         cx.notify();

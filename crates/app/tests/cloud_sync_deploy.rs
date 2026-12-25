@@ -253,6 +253,28 @@ fn wait_snapshot(buf: &SinkBuf, library_gen: u64) -> fullfold_app::bg::cloud_syn
     }
 }
 
+fn wait_capacity(
+    buf: &SinkBuf,
+    library_gen: u64,
+) -> Result<fullfold_core::sync::SyncCapacity, String> {
+    let msg = buf
+        .wait_remove(
+            |msg| {
+                matches!(
+                    msg,
+                    Msg::CloudSync(CloudSyncMsg::CloudSyncCapacity { library_gen: generation, .. })
+                        if *generation == library_gen
+                )
+            },
+            WAIT,
+        )
+        .expect("等待容量回包");
+    match msg {
+        Msg::CloudSync(CloudSyncMsg::CloudSyncCapacity { result, .. }) => result,
+        _ => unreachable!(),
+    }
+}
+
 struct ProgressView {
     step: u8,
     detail: String,
@@ -569,6 +591,25 @@ fn cloud_sync_deploy_full_flow_saves_connection_triggers_sync_and_clears_checkpo
         .unwrap();
     assert!(state.sync_enabled);
     assert!(state.last_error.is_none());
+    // U1：部署完成保存连接后必须能查到真实容量（选择页/运行态不永久「正在统计…」）。
+    scheduler.submit(CloudSyncJob::CloudSyncCapacity {
+        target: lib_target.clone(),
+        scope: fullfold_core::sync::SyncScope::default(),
+    });
+    let capacity = wait_capacity(&buf, 1).expect("部署后容量查询应返回真实数据");
+    let total_items =
+        capacity.usage.images.count + capacity.usage.clips.count + capacity.usage.videos.count;
+    assert!(total_items > 0, "部署测试库应统计到真实分类条目");
+    assert_eq!(
+        capacity.selected_bytes,
+        capacity.usage.images.bytes + capacity.usage.clips.bytes
+    );
+    assert!(
+        capacity.estimated_upload_bytes > 0
+            && capacity.estimated_upload_bytes <= capacity.selected_bytes,
+        "预计上传按远端去重估算"
+    );
+    assert!(capacity.cloud_used_bytes.is_some(), "空远端可读时应给出云端已用");
 
     assert_no_secrets_in_msgs(
         &msgs,
@@ -590,6 +631,11 @@ fn cloud_sync_deploy_full_flow_saves_connection_triggers_sync_and_clears_checkpo
     assert_eq!(ui_state.library_gen, 1);
     assert!(ui_state.apply_update(snapshot.clone(), 1_800_000_000_000));
     assert!(ui_state.connected());
+    // U1：容量回包后容量有值、分类库存就绪，空库也可手动开始。
+    assert!(ui_state.apply_capacity(1, Ok(capacity)));
+    assert!(ui_state.capacity.is_some());
+    assert!(ui_state.scope_view().inventory.is_some());
+    assert!(ui_state.scope_view().evaluation().can_start);
     // 新连接保存后先处于「待选范围」，明确开始前不算已同步、零上传。
     assert!(!ui_state.scope_started());
     assert_eq!(ui_state.status, CloudSyncStatus::Disabled);

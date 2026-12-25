@@ -83,6 +83,10 @@ pub(super) fn persist_connection(
     state.sync_scope = SyncScope::default();
     state.sync_start = SyncStartState::NotStarted;
     state.last_error = None;
+    // 新连接/更换存储：清旧存储的最近同步时间与摘要，首次同步区块不被旧 last_sync 隐藏
+    //（保留 log/history/基线/墓碑，供审计与防误删）。
+    state.last_sync_ms = None;
+    state.last_sync_summary = None;
     state.skipped_oversize.clear();
     write_persisted_failure(&mut state, None, None, 0);
     if let Err(error) = paths.save_state(&state) {

@@ -7,28 +7,6 @@ use super::*;
 use super::widgets::*;
 use crate::palette::alpha_mul;
 
-/// 16×16 勾选框（定稿原型墨黑选中态，取共享 `ink` 令牌）。
-fn scope_checkbox(s: &SettingsStyle, checked: bool) -> Div {
-    let box_el = div()
-        .w(px(16.))
-        .h(px(16.))
-        .flex_shrink_0()
-        .rounded(px(4.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .bg(if checked { s.ink } else { s.group_bg });
-    let box_el = crate::ui::widgets::with_hairline_border(
-        box_el,
-        if checked { s.ink } else { s.border_soft },
-    );
-    if checked {
-        box_el.child(icon_el(IconName::Check, 11., s.ink_fg))
-    } else {
-        box_el
-    }
-}
-
 /// 分类统计文案（`1,284 张 · 2.3 GB`）；库存未就绪时显示「正在统计…」。
 fn scope_stats_label(stats: Option<ScopeCategoryStats>, category: ScopeCategory) -> String {
     let Some(stats) = stats else {
@@ -48,6 +26,7 @@ fn scope_stats_label(stats: Option<ScopeCategoryStats>, category: ScopeCategory)
 }
 
 fn scope_category_row(
+    p: &crate::palette::Palette,
     s: &SettingsStyle,
     key: &'static str,
     category: ScopeCategory,
@@ -81,7 +60,7 @@ fn scope_category_row(
         .gap(px(10.))
         .items_center()
         .cursor_pointer()
-        .child(scope_checkbox(s, checked))
+        .child(crate::ui::widgets::checkbox_visual(checked, p))
         .child(text)
         .child(
             div()
@@ -223,6 +202,7 @@ impl AppView {
             let desc = (category == ScopeCategory::Videos).then_some(SCOPE_NOTE_VIDEO);
             let stats = inventory.map(|inv| inv.get(category));
             let row = scope_category_row(
+                &self.palette,
                 s,
                 key,
                 category,
@@ -362,7 +342,8 @@ impl AppView {
             };
             let stats = inventory.map(|inv| inv.get(category));
             let checked = selection.get(category);
-            let row = scope_category_row(s, key, category, checked, stats, desc).on_click(
+            let palette = self.palette;
+            let row = scope_category_row(&palette, s, key, category, checked, stats, desc).on_click(
                 cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.cloud_sync_scope_adjust_started(category, !checked, cx);
                 }),

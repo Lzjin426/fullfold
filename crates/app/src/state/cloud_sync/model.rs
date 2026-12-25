@@ -408,9 +408,17 @@ impl CloudSyncState {
         }
         self.enabled = snapshot.enabled;
         self.paused = snapshot.paused;
-        self.sync_scope = snapshot.sync_scope;
+        // 选择页未开始阶段的乐观勾选不被入口 Refresh/自动轻量快照的旧勾选覆盖；
+        // 保存/稍后/开始/断开等显式快照仍以底层为准。
+        let preserve_local_scope = !connection_changed
+            && !self.sync_start.is_started()
+            && !snapshot.sync_start.is_started()
+            && matches!(update.trigger, CloudSyncTrigger::Refresh | CloudSyncTrigger::AutoSync);
+        if !preserve_local_scope {
+            self.sync_scope = snapshot.sync_scope;
+        }
         self.sync_start = snapshot.sync_start;
-        self.sync_videos = snapshot.sync_scope.videos;
+        self.sync_videos = self.sync_scope.videos;
         self.last_sync_ms = snapshot.last_sync_ms;
         self.last_sync_summary = snapshot.last_sync_summary;
         self.recent_log = snapshot.recent_log;

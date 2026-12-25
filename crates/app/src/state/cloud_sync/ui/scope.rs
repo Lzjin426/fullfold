@@ -329,7 +329,8 @@ pub fn evaluate_scope_estimated(
     let remaining = available.and_then(|avail| (estimate_bytes <= avail).then(|| avail - estimate_bytes));
     let warn = over_by.is_some();
     let can_start = !empty && !warn;
-    let show_fix = !empty && (unknown || warn);
+    // 视频已关仍超限时没有「取消选择视频」可做，只显示提示，不摆无效修复按钮。
+    let show_fix = !empty && (unknown || (warn && selection.videos));
     let fix_label = if !show_fix {
         ""
     } else if unknown {
@@ -381,6 +382,17 @@ pub fn evaluate_scope_estimated(
             let est = (estimate_bytes as f64 / total).clamp(0.0, 1.0 - used);
             (used as f32, est as f32)
         }
+        // 仅已知云端已用、上限未知：按「已用 + 预计上传」占比填充分段条（不冒充剩余/上限）。
+        CloudQuota::UsedOnly { used_bytes } => {
+            let denom = used_bytes.saturating_add(estimate_bytes);
+            if denom > 0 {
+                let used = (used_bytes as f64 / denom as f64).clamp(0.0, 1.0);
+                let est = (estimate_bytes as f64 / denom as f64).clamp(0.0, 1.0 - used);
+                (used as f32, est as f32)
+            } else {
+                (0.0, 0.0)
+            }
+        }
         _ => (0.0, 0.0),
     };
     ScopeEvaluation {
@@ -413,6 +425,24 @@ pub enum ScopeFlowPhase {
     Choosing,
     /// 稍后设置：已记住勾选，重启不自动传。
     Deferred,
+}
+
+/// 首次同步区块「继续同步/暂停同步」点击语义。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScopePauseAction {
+    /// 空间不足阻塞且未暂停：手动重试（清退避、不改 paused）。
+    RetryNow,
+    /// 真实暂停态或正常同步中：切换暂停开关。
+    TogglePause,
+}
+
+/// 按阻塞/暂停状态裁决点击动作：阻塞态第一次点不得把同步反而暂停。
+pub fn scope_pause_action(blocked: bool, paused: bool) -> ScopePauseAction {
+    if blocked && !paused {
+        ScopePauseAction::RetryNow
+    } else {
+        ScopePauseAction::TogglePause
+    }
 }
 
 /// 修复按钮动作（纯状态结果，调用方按需派发底层刷新）。
@@ -584,7 +614,13 @@ impl CloudScopeState {
         if self.phase != ScopeFlowPhase::Started || self.selection.get(category) == on {
             return false;
         }
-        self.selection.set(category, on);
+        let mut next = self.selection;
+        next.set(category, on);
+        if next.none_selected() {
+            // 运行态不让取消最后一个已选分类（避免空范围回落 NotStarted/报错回滚）。
+            return false;
+        }
+        self.selection = next;
         true
     }
 
