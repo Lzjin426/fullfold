@@ -979,3 +979,75 @@ fn settings_tab_aliases_and_cloud_page_titles() {
     assert!(!CloudSyncScene::DevicesPairing.is_form());
     assert!(!CloudSyncScene::Running.is_form());
 }
+
+#[test]
+fn cloud_help_links_constants_and_copy() {
+    for url in [CLOUDFLARE_API_TOKENS_URL, JIANGUOYUN_APP_PASSWORD_URL] {
+        assert!(url.starts_with("https://"), "帮助链接必须为 https：{url}");
+    }
+    assert_eq!(
+        CLOUDFLARE_API_TOKENS_URL,
+        "https://dash.cloudflare.com/profile/api-tokens"
+    );
+    assert_eq!(
+        JIANGUOYUN_APP_PASSWORD_URL,
+        "https://help.jianguoyun.com/?p=2064"
+    );
+    assert_eq!(CLOUDFLARE_TOKENS_HELP.url, CLOUDFLARE_API_TOKENS_URL);
+    assert_eq!(JIANGUOYUN_PASSWORD_HELP.url, JIANGUOYUN_APP_PASSWORD_URL);
+    assert_eq!(CLOUDFLARE_TOKENS_HELP.label, "去 Cloudflare 创建 API 令牌");
+    assert_eq!(JIANGUOYUN_PASSWORD_HELP.label, "怎么获取坚果云应用密码");
+    for keyword in ["Workers", "D1", "R2", "4 GiB"] {
+        assert!(
+            CLOUDFLARE_TOKEN_HINT.contains(keyword),
+            "令牌权限提示缺少关键词：{keyword}"
+        );
+    }
+    assert!(S3_CREDENTIALS_HINT.contains("读写权限"));
+    assert!(S3_CREDENTIALS_HINT.contains("访问密钥"));
+    assert!(form_intro(CloudSyncScene::S3Form).contains("读写权限"));
+    assert!(form_intro(CloudSyncScene::DeployWizard).contains("4 GiB"));
+    let dav_notes = form_notes(CloudSyncScene::WebDavForm).join("\n");
+    assert!(dav_notes.contains("不要填登录密码"));
+    assert!(dav_notes.contains("应用密码"));
+    assert!(dav_notes.contains("钥匙串"));
+    let deploy_notes = form_notes(CloudSyncScene::DeployWizard).join("\n");
+    assert!(deploy_notes.contains("令牌仅用于这次部署"));
+    // 点击载荷统一走 Job::OpenUrl（系统默认浏览器），单测不发起真实网络。
+    match help_link_job(CLOUDFLARE_TOKENS_HELP.url) {
+        crate::bg::Job::OpenUrl(url) => assert_eq!(url, CLOUDFLARE_API_TOKENS_URL),
+        _ => panic!("Cloudflare 帮助外链必须发送 Job::OpenUrl"),
+    }
+    match help_link_job(JIANGUOYUN_PASSWORD_HELP.url) {
+        crate::bg::Job::OpenUrl(url) => assert_eq!(url, JIANGUOYUN_APP_PASSWORD_URL),
+        _ => panic!("坚果云帮助外链必须发送 Job::OpenUrl"),
+    }
+}
+
+#[test]
+fn cloud_help_links_wired_in_ui_single_source() {
+    let forms = include_str!("../../src/ui/settings/cloud_sync/forms.rs");
+    let widgets = include_str!("../../src/ui/settings/cloud_sync/widgets.rs");
+    for used in [
+        "CLOUDFLARE_TOKEN_HINT",
+        "CLOUDFLARE_TOKENS_HELP",
+        "JIANGUOYUN_PASSWORD_HELP",
+        "S3_CREDENTIALS_HINT",
+        "cloud_help_row",
+        "cloud_help_link_button",
+    ] {
+        assert!(forms.contains(used), "云同步表单未接入帮助常量：{used}");
+    }
+    assert!(widgets.contains("help_link_job"));
+    for hardcoded in [
+        "dash.cloudflare.com",
+        "help.jianguoyun.com",
+        "去 Cloudflare 创建 API 令牌",
+        "怎么获取坚果云应用密码",
+    ] {
+        assert!(
+            !forms.contains(hardcoded) && !widgets.contains(hardcoded),
+            "UI 层不得散落硬编码帮助 URL/文案：{hardcoded}"
+        );
+    }
+}

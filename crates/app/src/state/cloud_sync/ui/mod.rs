@@ -20,6 +20,40 @@ pub const TEST_OK_TEXT: &str = "连接成功，可以读取和写入。";
 pub const TEST_BUSY_TEXT: &str = "正在检查连接和读写权限…";
 /// 配对进行中文案。
 pub const PAIR_BUSY_TEXT: &str = "正在配对并连接…";
+/// Cloudflare API 令牌创建页（部署向导帮助外链）。
+pub const CLOUDFLARE_API_TOKENS_URL: &str = "https://dash.cloudflare.com/profile/api-tokens";
+/// 坚果云 WebDAV 应用密码官方帮助页。
+pub const JIANGUOYUN_APP_PASSWORD_URL: &str = "https://help.jianguoyun.com/?p=2064";
+/// 部署向导 API 令牌权限人话提示（保留 R2 可选说明）。
+pub const CLOUDFLARE_TOKEN_HINT: &str = "用 Cloudflare 的『编辑 Cloudflare Workers』模板，再补上 D1 编辑、R2 编辑权限即可（不启用 R2 可省略，会自动回落 4 GiB 默认存储）。";
+/// S3 表单访问凭据提示（落在「访问凭据」分组内）。
+pub const S3_CREDENTIALS_HINT: &str = "在存储服务控制台创建一组有读写权限的访问密钥。";
+
+/// 帮助外链按钮描述（文案 + 目标 URL 单一真相源）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CloudHelpLink {
+    /// 按钮文案。
+    pub label: &'static str,
+    /// 系统默认浏览器打开的目标地址。
+    pub url: &'static str,
+}
+
+/// 部署向导「去 Cloudflare 创建 API 令牌」。
+pub const CLOUDFLARE_TOKENS_HELP: CloudHelpLink = CloudHelpLink {
+    label: "去 Cloudflare 创建 API 令牌",
+    url: CLOUDFLARE_API_TOKENS_URL,
+};
+
+/// WebDAV 表单「怎么获取坚果云应用密码」。
+pub const JIANGUOYUN_PASSWORD_HELP: CloudHelpLink = CloudHelpLink {
+    label: "怎么获取坚果云应用密码",
+    url: JIANGUOYUN_APP_PASSWORD_URL,
+};
+
+/// 帮助外链点击载荷：统一经 `Job::OpenUrl` 交给系统默认浏览器打开。
+pub fn help_link_job(url: &str) -> crate::bg::Job {
+    crate::bg::Job::OpenUrl(url.to_string())
+}
 
 /// 云同步设置页场景（对应原型 0/1/2/3/4/7/8 及设备配对弹层）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

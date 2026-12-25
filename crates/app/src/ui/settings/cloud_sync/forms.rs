@@ -61,14 +61,35 @@ impl AppView {
         range: std::ops::Range<usize>,
         inputs: &[Entity<InputState>],
         secret_visible: bool,
+        help_rows: Vec<Div>,
         cx: &mut Context<Self>,
     ) -> Div {
-        let rows: Vec<Div> = range
+        let mut rows: Vec<Div> = range
             .filter_map(|index| {
                 self.cloud_field_input_row(s, scene, index, inputs, secret_visible, cx)
             })
             .collect();
+        rows.extend(help_rows);
         section(label, s, rows)
+    }
+
+    /// 表单分组内帮助行：S3 访问凭据提示 / WebDAV 坚果云应用密码外链。
+    fn cloud_form_help_rows(
+        &mut self,
+        s: &SettingsStyle,
+        scene: CloudSyncScene,
+        cx: &mut Context<Self>,
+    ) -> Vec<Div> {
+        match scene {
+            CloudSyncScene::S3Form => vec![cloud_help_row(s, Some(S3_CREDENTIALS_HINT), None)],
+            CloudSyncScene::WebDavForm => {
+                let key = "set:cloud:dav:password-help";
+                let hover = self.hover_value(key);
+                let link = cloud_help_link_button(s, key, JIANGUOYUN_PASSWORD_HELP, hover, cx);
+                vec![cloud_help_row(s, None, Some(link.into_any_element()))]
+            }
+            _ => Vec::new(),
+        }
     }
 
     /// 连接表单（S3 / WebDAV / 自部署密钥 / 配对码）。
@@ -100,6 +121,7 @@ impl AppView {
         };
         let specs = crate::state::cloud_sync::field_specs(scene);
         let split = crate::state::cloud_sync::field_split(scene);
+        let help_rows = self.cloud_form_help_rows(s, scene, cx);
         let groups = if split > 0 && split < specs.len() {
             v_flex()
                 .gap(px(15.))
@@ -111,6 +133,7 @@ impl AppView {
                     0..split,
                     &inputs,
                     secret_visible,
+                    Vec::new(),
                     cx,
                 ))
                 .child(self.cloud_group_section(
@@ -120,6 +143,7 @@ impl AppView {
                     split..specs.len(),
                     &inputs,
                     secret_visible,
+                    help_rows,
                     cx,
                 ))
         } else {
@@ -130,6 +154,7 @@ impl AppView {
                 0..specs.len(),
                 &inputs,
                 secret_visible,
+                help_rows,
                 cx,
             ))
         };
@@ -226,7 +251,19 @@ impl AppView {
             .cloud_field_input_row(s, scene, 0, &inputs, secret_visible, cx)
             .into_iter()
             .collect::<Vec<_>>();
-        let auth_section = section("授权 Cloudflare", s, token_row);
+        let help_key = "set:cloud:deploy:token-help";
+        let help_hover = self.hover_value(help_key);
+        let token_help = cloud_help_row(
+            s,
+            Some(CLOUDFLARE_TOKEN_HINT),
+            Some(
+                cloud_help_link_button(s, help_key, CLOUDFLARE_TOKENS_HELP, help_hover, cx)
+                    .into_any_element(),
+            ),
+        );
+        let mut auth_rows = token_row;
+        auth_rows.push(token_help);
+        let auth_section = section("授权 Cloudflare", s, auth_rows);
 
         let progress_header = h_flex()
             .w_full()

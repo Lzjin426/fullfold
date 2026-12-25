@@ -28,6 +28,75 @@ pub(super) fn cloud_note_lines(s: &SettingsStyle, lines: &[&str]) -> Div {
     col
 }
 
+/// 分组卡片内的可折行提示（11.5px 次文字，足够窄时换行不截断）。
+pub(super) fn cloud_hint_line(s: &SettingsStyle, text: &str) -> Div {
+    div()
+        .w_full()
+        .min_w(px(0.))
+        .whitespace_normal()
+        .text_size(px(11.5))
+        .line_height(relative(1.45))
+        .text_color(s.text2)
+        .child(text.to_string())
+}
+
+/// 分组卡片内的帮助行：与输入列对齐（标签 116px + 间距 8px），放提示文字与/或外链按钮。
+pub(super) fn cloud_help_row(
+    s: &SettingsStyle,
+    hint: Option<&str>,
+    action: Option<AnyElement>,
+) -> Div {
+    let mut body = v_flex().w_full().min_w(px(0.)).gap(px(8.));
+    if let Some(hint) = hint {
+        body = body.child(cloud_hint_line(s, hint));
+    }
+    if let Some(action) = action {
+        body = body.child(
+            h_flex()
+                .w_full()
+                .min_w(px(0.))
+                .items_center()
+                .flex_wrap()
+                .gap(px(8.))
+                .child(action),
+        );
+    }
+    h_flex()
+        .w_full()
+        .min_w(px(0.))
+        .items_start()
+        .pt(px(11.))
+        .pb(px(12.))
+        .child(div().w(px(116.)).flex_shrink_0())
+        .child(div().w(px(8.)).flex_shrink_0())
+        .child(body)
+}
+
+/// 帮助外链按钮（次按钮轻描边 + 外链图标）：点击统一发送 `Job::OpenUrl` 交由系统默认浏览器打开。
+pub(super) fn cloud_help_link_button(
+    s: &SettingsStyle,
+    key: &'static str,
+    link: CloudHelpLink,
+    hover: f32,
+    cx: &mut Context<AppView>,
+) -> Stateful<Div> {
+    let fg = crate::palette::mix(s.text2, s.text_strong, hover);
+    button_shell(s, key, SettingsButtonKind::Secondary, hover, true)
+        .text_size(px(12.))
+        .gap(px(5.))
+        .child(icon_el(IconName::ExternalLink, 11.5, fg))
+        .child(link.label)
+        .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+            this.set_hover_target(key, if *h { 1. } else { 0. });
+            cx.notify();
+        }))
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.bg
+                .send(crate::state::cloud_sync::help_link_job(link.url));
+            cx.notify();
+        }))
+}
+
 /// 分组卡片内的一行字段：固定 116px 标签 + 无底输入壳 + 可选尾部控件。
 pub(super) fn cloud_field_row(
     s: &SettingsStyle,
