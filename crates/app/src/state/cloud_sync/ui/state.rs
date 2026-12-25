@@ -1,5 +1,7 @@
 //! 云同步设置页场景状态机：返回栈、保存/断开联动、配对码倒计时与二次确认按键裁决。
 
+use fullfold_core::sync::{SyncPhase, SyncProgress};
+
 use super::super::config::CloudConnectionConfig;
 use super::super::selfhost::PairingCodeView;
 use super::deploy::DeployProgress;
@@ -513,4 +515,55 @@ impl CloudSyncUiState {
         )
     }
 
+}
+
+/// 超限跳过提示文案（与核心摘要共用同一真相源）。
+pub fn oversize_notice(count: usize) -> String {
+    fullfold_core::sync::oversize_notice(count)
+}
+
+/// 字节数格式化为 `X.X MB`（1 MiB = 1024*1024）。
+pub fn format_progress_mb(bytes: u64) -> String {
+    format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+}
+
+/// 同步运行态详情行文案（真实进度；未知总量时只显示已扫描计数）。
+pub fn sync_progress_line(progress: &SyncProgress) -> String {
+    match progress.phase {
+        SyncPhase::Scanning => match progress.items_total {
+            Some(total) => format!(
+                "正在扫描本机图库… 已扫描 {}/{} 条",
+                progress.items_scanned, total
+            ),
+            None => format!(
+                "正在扫描本机图库… 已扫描 {} 条",
+                progress.items_scanned
+            ),
+        },
+        SyncPhase::Uploading => {
+            let uploaded = progress
+                .bytes_upload_total
+                .map(|total| progress.bytes_uploaded.min(total))
+                .unwrap_or(progress.bytes_uploaded);
+            let mb = format_progress_mb(uploaded);
+            match progress.objects_total {
+                Some(total) => format!(
+                    "正在上传 {}/{} · {}",
+                    progress.objects_done, total, mb
+                ),
+                None => format!(
+                    "正在上传 {} 个对象 · {}",
+                    progress.objects_done, mb
+                ),
+            }
+        }
+        SyncPhase::Downloading => {
+            if progress.objects_done > 0 {
+                format!("正在读取云端变更… 已处理 {} 个对象", progress.objects_done)
+            } else {
+                "正在读取云端变更…".to_string()
+            }
+        }
+        SyncPhase::Finalizing => "正在写入同步提交…".to_string(),
+    }
 }

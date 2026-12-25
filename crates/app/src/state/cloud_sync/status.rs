@@ -2,7 +2,7 @@
 
 use fullfold_core::sync::{
     BackoffPolicy, ConflictRecordDraft, LibrarySyncState, RemoteError, RemoteErrorKind,
-    SyncBackend, SyncError, SyncLogEntry,
+    SkippedOversize, SyncBackend, SyncError, SyncLogEntry,
 };
 
 use super::config::CloudConnectionConfig;
@@ -135,6 +135,8 @@ pub enum CloudSyncStatus {
     AuthExpired,
     /// 其它错误（中文人话）。
     Error(String),
+    /// 有文件超过 1 GiB 未上传（其余内容已同步，非全部成功）。
+    PartialUpload,
 }
 
 /// 状态推导输入（纯函数，便于单测覆盖全部状态）。
@@ -152,6 +154,8 @@ pub struct CloudStatusInput<'a> {
     pub open_conflicts: usize,
     /// 是否存在尚未推送的本地改动。
     pub pending_local_change: bool,
+    /// 最近一次同步因超限跳过的文件数。
+    pub skipped_oversize: usize,
     /// 最近一次失败（成功时清空）。
     pub last_failure: Option<&'a CloudFailure>,
 }
@@ -180,6 +184,9 @@ pub fn derive_status(input: &CloudStatusInput<'_>) -> CloudSyncStatus {
     }
     if input.open_conflicts > 0 {
         return CloudSyncStatus::Conflict;
+    }
+    if input.skipped_oversize > 0 {
+        return CloudSyncStatus::PartialUpload;
     }
     if input.pending_local_change {
         return CloudSyncStatus::OfflineStaged;
@@ -214,6 +221,11 @@ pub fn classify_sync_error(backend: SyncBackend, error: &SyncError) -> CloudFail
         },
         SyncError::Protocol(_) | SyncError::Invalid(_) | SyncError::TooLarge { .. } => CloudFailure {
             kind: CloudFailureKind::Other,
+            message: error.human_message(),
+            retryable: false,
+        },
+        SyncError::Paused => CloudFailure {
+            kind: CloudFailureKind::Cancelled,
             message: error.human_message(),
             retryable: false,
         },
@@ -487,6 +499,8 @@ pub struct CloudSyncSnapshot {
     pub backoff_until_ms: Option<i64>,
     /// 连续失败/退避次数。
     pub backoff_attempts: u32,
+    /// 最近一次同步因超限跳过的文件列表（本地原件保留）。
+    pub skipped_oversize: Vec<SkippedOversize>,
 }
 
 /// 后台操作结果：快照 + 可选同步结果摘要 + 触发来源。
@@ -592,6 +606,11 @@ pub fn sidebar_indicator(status: &CloudSyncStatus) -> CloudSidebarIndicator {
             label: "同步出错",
             needs_attention: true,
         },
+        CloudSyncStatus::PartialUpload => CloudSidebarIndicator {
+            tone: CloudStatusTone::Warning,
+            label: "部分文件未上传",
+            needs_attention: true,
+        },
     }
 }
 
@@ -626,6 +645,7 @@ pub fn daily_status_line(
         CloudSyncStatus::Conflict => "两台电脑修改了同一处批注".to_string(),
         CloudSyncStatus::AuthExpired => auth_expired_message(kind).to_string(),
         CloudSyncStatus::Error(message) => message.clone(),
+        CloudSyncStatus::PartialUpload => "部分文件未上传".to_string(),
     }
 }
 
@@ -706,6 +726,7 @@ pub fn sidebar_tooltip(status: &CloudSyncStatus) -> &'static str {
         CloudSyncStatus::Conflict => "有冲突待处理",
         CloudSyncStatus::AuthExpired => "需要重新连接",
         CloudSyncStatus::Error(_) => "同步出错",
+        CloudSyncStatus::PartialUpload => "部分文件未上传",
     }
 }
 

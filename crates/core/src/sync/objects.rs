@@ -7,12 +7,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
+use crate::sync::progress::{
+    ProgressTracker, SyncControl, MAX_UPLOAD_CONCURRENCY,
+};
 use crate::sync::protocol::{
-    chunk_plan, read_chunk_bytes, scan_file, sha256_hex, verify_object, ChunkSpec, Commit,
+    chunk_plan, read_chunk_bytes, scan_file, sha256_hex, verify_object, ChunkPlan, ChunkSpec, Commit,
     FileIndex, ObjectKey, ProtocolError, Tree, TreeEntry, OBJECT_VERSION,
 };
 use crate::sync::remote::{RemoteError, SyncRemote};
@@ -59,6 +64,9 @@ pub(crate) fn get_tracked(
     key: &ObjectKey,
     stats: &mut TransferStats,
 ) -> Result<Option<Vec<u8>>, SyncError> {
+    if remote.is_paused() {
+        return Err(SyncError::Paused);
+    }
     let bytes = remote.get_object(key)?;
     if let Some(bytes) = &bytes {
         stats.downloaded_objects += 1;
@@ -434,6 +442,7 @@ pub(crate) fn build_remote_snapshot(
         tree_sha: tree_sha.clone(),
         excluded_video_paths: BTreeSet::new(),
         content_files,
+        skipped_oversize: Vec::new(),
     };
     // 用同一套重建规则反校验：路径集合、条目哈希与元数据必须与远端树完全一致。
     let mut check = snapshot.clone();
@@ -477,6 +486,40 @@ pub(crate) fn rebuild_baseline_from_remote(
 
 // ---------------------------------------------------------------- 对象上传
 
+/// 上传批次结果：即使中途暂停或失败，也返回已成功上传对象的统计。
+pub(crate) struct UploadBatch {
+    /// 实际新上传的对象数。
+    pub uploaded_objects: usize,
+    /// 实际新上传的原始字节数。
+    pub uploaded_bytes: u64,
+    /// 批次结果（暂停返回 [`SyncError::Paused`]，不是失败）。
+    pub result: Result<(), SyncError>,
+}
+
+enum TaskPayload<'a> {
+    RefBytes(&'a [u8]),
+    OwnedBytes(Vec<u8>),
+    SmallAsset(&'a TreeEntry),
+    ChunkFile {
+        path: PathBuf,
+        plan: Arc<ChunkPlan>,
+        index: usize,
+        spec: ChunkSpec,
+    },
+    ChunkMemory {
+        bytes: &'a [u8],
+        offset: usize,
+        len: usize,
+        sha: String,
+    },
+}
+
+struct UploadTask<'a> {
+    key: ObjectKey,
+    size: u64,
+    payload: TaskPayload<'a>,
+}
+
 fn verify_local_small(root: &Path, snapshot: &Snapshot, entry: &TreeEntry) -> Option<Vec<u8>> {
     let path = root.join(&entry.path);
     if let Ok(meta) = fs::metadata(&path) {
@@ -495,83 +538,49 @@ fn verify_local_small(root: &Path, snapshot: &Snapshot, entry: &TreeEntry) -> Op
         .cloned()
 }
 
-fn upload_small_asset(
-    remote: &dyn SyncRemote,
+fn plan_chunked_asset<'a>(
     root: &Path,
-    snapshot: &Snapshot,
-    entry: &TreeEntry,
-    stats: &mut TransferStats,
-) -> Result<(), SyncError> {
-    let key = ObjectKey::Blob(entry.sha.clone());
-    if exists(remote, &key)? {
-        return Ok(());
-    }
-    let Some(bytes) = verify_local_small(root, snapshot, entry) else {
-        return Ok(());
-    };
-    verify_object(&bytes, &entry.sha)?;
-    put_tracked(remote, &key, &bytes, stats)
-}
-
-fn upload_file_index(
-    remote: &dyn SyncRemote,
-    entry: &TreeEntry,
-    sha256: String,
-    size: u64,
-    chunks: Vec<ChunkSpec>,
-    stats: &mut TransferStats,
-) -> Result<(), SyncError> {
-    if sha256 != entry.sha || size != entry.size {
-        return Err(SyncError::Protocol(ProtocolError::HashMismatch {
-            expected: entry.sha.clone(),
-            actual: sha256,
-        }));
-    }
-    let index = FileIndex::new(sha256, size, chunks)?;
-    let bytes = index.canonical_bytes();
-    let key = ObjectKey::FileIndex(entry.sha.clone());
-    if exists(remote, &key)? {
-        return Ok(());
-    }
-    put_tracked(remote, &key, &bytes, stats)
-}
-
-fn upload_chunked_asset(
-    remote: &dyn SyncRemote,
-    root: &Path,
-    snapshot: &Snapshot,
-    entry: &TreeEntry,
-    stats: &mut TransferStats,
+    snapshot: &'a Snapshot,
+    entry: &'a TreeEntry,
+    tasks: &mut Vec<UploadTask<'a>>,
 ) -> Result<(), SyncError> {
     let local_path = root.join(&entry.path);
     let local_matches = fs::metadata(&local_path)
         .map(|meta| meta.is_file() && meta.len() == entry.size)
         .unwrap_or(false);
     if local_matches {
-        let scanned = scan_file(&local_path)?;
-        if scanned.size == entry.size && scanned.sha256 == entry.sha && scanned.plan.chunked {
-            for (index, spec) in scanned.chunks.iter().enumerate() {
-                let key = ObjectKey::Chunk(spec.sha.clone());
-                if exists(remote, &key)? {
-                    continue;
-                }
-                let bytes = read_chunk_bytes(&local_path, &scanned.plan, index)?;
-                if bytes.len() as u64 != spec.size || sha256_hex(&bytes) != spec.sha {
-                    return Err(SyncError::Protocol(ProtocolError::HashMismatch {
-                        expected: spec.sha.clone(),
-                        actual: sha256_hex(&bytes),
-                    }));
-                }
-                put_tracked(remote, &key, &bytes, stats)?;
+        let scanned = match scan_file(&local_path) {
+            Ok(scanned) => scanned,
+            Err(ProtocolError::TooLarge { size, .. }) => {
+                return Err(SyncError::TooLarge {
+                    path: entry.path.clone(),
+                    size,
+                })
             }
-            return upload_file_index(
-                remote,
-                entry,
-                scanned.sha256,
-                scanned.size,
-                scanned.chunks,
-                stats,
-            );
+            Err(other) => return Err(SyncError::Protocol(other)),
+        };
+        if scanned.size == entry.size && scanned.sha256 == entry.sha && scanned.plan.chunked {
+            let plan = Arc::new(scanned.plan.clone());
+            for (index, spec) in scanned.chunks.iter().enumerate() {
+                tasks.push(UploadTask {
+                    key: ObjectKey::Chunk(spec.sha.clone()),
+                    size: spec.size,
+                    payload: TaskPayload::ChunkFile {
+                        path: local_path.clone(),
+                        plan: plan.clone(),
+                        index,
+                        spec: spec.clone(),
+                    },
+                });
+            }
+            let index = FileIndex::new(scanned.sha256, scanned.size, scanned.chunks)?;
+            let bytes = index.canonical_bytes();
+            tasks.push(UploadTask {
+                key: ObjectKey::FileIndex(entry.sha.clone()),
+                size: bytes.len() as u64,
+                payload: TaskPayload::OwnedBytes(bytes),
+            });
+            return Ok(());
         }
     }
     let Some(bytes) = snapshot.content_files.get(&entry.path) else {
@@ -591,27 +600,38 @@ fn upload_chunked_asset(
             sha: sha.clone(),
             size: *size,
         });
-        let key = ObjectKey::Chunk(sha);
-        if !exists(remote, &key)? {
-            put_tracked(remote, &key, slice, stats)?;
-        }
+        tasks.push(UploadTask {
+            key: ObjectKey::Chunk(sha.clone()),
+            size: *size,
+            payload: TaskPayload::ChunkMemory {
+                bytes,
+                offset,
+                len: *size as usize,
+                sha,
+            },
+        });
         offset = end;
     }
-    upload_file_index(remote, entry, entry.sha.clone(), entry.size, chunks, stats)
+    let index = FileIndex::new(entry.sha.clone(), entry.size, chunks)?;
+    let index_bytes = index.canonical_bytes();
+    tasks.push(UploadTask {
+        key: ObjectKey::FileIndex(entry.sha.clone()),
+        size: index_bytes.len() as u64,
+        payload: TaskPayload::OwnedBytes(index_bytes),
+    });
+    Ok(())
 }
 
-/// 上传目标快照树引用的全部缺失内容对象（Blob / Chunk / FileIndex）；已存在对象跳过。
-pub(crate) fn upload_snapshot_objects(
-    remote: &dyn SyncRemote,
+fn plan_upload_tasks<'a>(
     root: &Path,
-    snapshot: &Snapshot,
-    stats: &mut TransferStats,
-) -> Result<(), SyncError> {
+    snapshot: &'a Snapshot,
+) -> Result<Vec<UploadTask<'a>>, SyncError> {
     let items_by_path: BTreeMap<&str, &SharedItem> = snapshot
         .items
         .values()
         .map(|item| (item.path.as_str(), item))
         .collect();
+    let mut tasks: Vec<UploadTask<'a>> = Vec::new();
     for entry in &snapshot.tree.entries {
         match entry.path.as_str() {
             LIBRARY_META_PATH => {
@@ -622,11 +642,11 @@ pub(crate) fn upload_snapshot_objects(
                         actual: sha256_hex(bytes),
                     }));
                 }
-                let key = ObjectKey::Blob(entry.sha.clone());
-                if !exists(remote, &key)? {
-                    verify_object(bytes, &entry.sha)?;
-                    put_tracked(remote, &key, bytes, stats)?;
-                }
+                tasks.push(UploadTask {
+                    key: ObjectKey::Blob(entry.sha.clone()),
+                    size: entry.size,
+                    payload: TaskPayload::RefBytes(bytes),
+                });
             }
             TOMBSTONES_META_PATH => {
                 let bytes = snapshot.tombstones_bytes()?;
@@ -636,16 +656,16 @@ pub(crate) fn upload_snapshot_objects(
                         actual: sha256_hex(&bytes),
                     }));
                 }
-                let key = ObjectKey::Blob(entry.sha.clone());
-                if !exists(remote, &key)? {
-                    verify_object(&bytes, &entry.sha)?;
-                    put_tracked(remote, &key, &bytes, stats)?;
-                }
+                tasks.push(UploadTask {
+                    key: ObjectKey::Blob(entry.sha.clone()),
+                    size: entry.size,
+                    payload: TaskPayload::OwnedBytes(bytes),
+                });
             }
             path if path.ends_with("/item.json") => {
-                let item = items_by_path.get(path).ok_or_else(|| {
-                    SyncError::Invalid(format!("快照缺少条目对象：{path}"))
-                })?;
+                let item = items_by_path
+                    .get(path)
+                    .ok_or_else(|| SyncError::Invalid(format!("快照缺少条目对象：{path}")))?;
                 let bytes = &item.json_bytes;
                 if bytes.len() as u64 != entry.size || sha256_hex(bytes) != entry.sha {
                     return Err(SyncError::Protocol(ProtocolError::HashMismatch {
@@ -653,11 +673,11 @@ pub(crate) fn upload_snapshot_objects(
                         actual: sha256_hex(bytes),
                     }));
                 }
-                let key = ObjectKey::Blob(entry.sha.clone());
-                if !exists(remote, &key)? {
-                    verify_object(bytes, &entry.sha)?;
-                    put_tracked(remote, &key, bytes, stats)?;
-                }
+                tasks.push(UploadTask {
+                    key: ObjectKey::Blob(entry.sha.clone()),
+                    size: entry.size,
+                    payload: TaskPayload::RefBytes(bytes),
+                });
             }
             _ => {
                 let asset = snapshot.assets.get(&entry.path).ok_or_else(|| {
@@ -671,14 +691,298 @@ pub(crate) fn upload_snapshot_objects(
                     )));
                 }
                 if entry.chunked {
-                    upload_chunked_asset(remote, root, snapshot, entry, stats)?;
+                    plan_chunked_asset(root, snapshot, entry, &mut tasks)?;
                 } else {
-                    upload_small_asset(remote, root, snapshot, entry, stats)?;
+                    tasks.push(UploadTask {
+                        key: ObjectKey::Blob(entry.sha.clone()),
+                        size: entry.size,
+                        payload: TaskPayload::SmallAsset(entry),
+                    });
                 }
             }
         }
     }
-    Ok(())
+    // 内容寻址对象去重：相同键只上传一次（小文件保留全部任务以兼容本地校验失败的兜底语义）。
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    tasks.retain(|task| match &task.payload {
+        TaskPayload::SmallAsset(_) => true,
+        _ => seen.insert(task.key.relative_path()),
+    });
+    Ok(tasks)
+}
+
+struct MemoryBudget {
+    cap: u64,
+    used: Mutex<u64>,
+    cv: Condvar,
+}
+
+struct BudgetPermit<'a> {
+    budget: &'a MemoryBudget,
+    bytes: u64,
+}
+
+impl MemoryBudget {
+    fn new(cap: u64) -> Self {
+        Self {
+            cap: cap.max(1),
+            used: Mutex::new(0),
+            cv: Condvar::new(),
+        }
+    }
+
+    fn acquire(&self, bytes: u64) -> BudgetPermit<'_> {
+        let want = bytes.min(self.cap);
+        let mut used = self
+            .used
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        while *used > 0 && *used + want > self.cap {
+            used = self
+                .cv
+                .wait(used)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+        *used += want;
+        BudgetPermit {
+            budget: self,
+            bytes: want,
+        }
+    }
+}
+
+impl Drop for BudgetPermit<'_> {
+    fn drop(&mut self) {
+        let mut used = self
+            .budget
+            .used
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *used = used.saturating_sub(self.bytes);
+        self.budget.cv.notify_all();
+    }
+}
+
+fn execute_upload_task(
+    remote: &dyn SyncRemote,
+    root: &Path,
+    snapshot: &Snapshot,
+    control: &dyn SyncControl,
+    tracker: &ProgressTracker<'_>,
+    budget: &MemoryBudget,
+    task: &UploadTask<'_>,
+) -> Result<(bool, u64), SyncError> {
+    if control.is_paused() || remote.is_paused() {
+        return Err(SyncError::Paused);
+    }
+    let rel = task.key.relative_path();
+    if tracker.is_completed(&rel) {
+        tracker.record_object_done(Some(&rel), 0);
+        return Ok((false, 0));
+    }
+    if exists(remote, &task.key)? {
+        tracker.record_object_done(Some(&rel), 0);
+        return Ok((false, 0));
+    }
+    if control.is_paused() || remote.is_paused() {
+        return Err(SyncError::Paused);
+    }
+    match &task.payload {
+        TaskPayload::RefBytes(bytes) => {
+            remote.put_object(&task.key, bytes)?;
+            tracker.record_object_done(Some(&rel), bytes.len() as u64);
+            Ok((true, bytes.len() as u64))
+        }
+        TaskPayload::OwnedBytes(bytes) => {
+            remote.put_object(&task.key, bytes)?;
+            tracker.record_object_done(Some(&rel), bytes.len() as u64);
+            Ok((true, bytes.len() as u64))
+        }
+        TaskPayload::SmallAsset(entry) => {
+            let _permit = budget.acquire(task.size);
+            let Some(bytes) = verify_local_small(root, snapshot, entry) else {
+                // 本地文件缺失或已变化：保持既有语义跳过，不假报完成。
+                tracker.record_object_done(None, 0);
+                return Ok((false, 0));
+            };
+            verify_object(&bytes, &entry.sha)?;
+            remote.put_object(&task.key, &bytes)?;
+            tracker.record_object_done(Some(&rel), bytes.len() as u64);
+            Ok((true, bytes.len() as u64))
+        }
+        TaskPayload::ChunkFile {
+            path,
+            plan,
+            index,
+            spec,
+        } => {
+            let _permit = budget.acquire(task.size);
+            let bytes = read_chunk_bytes(path, plan, *index)?;
+            if bytes.len() as u64 != spec.size || sha256_hex(&bytes) != spec.sha {
+                return Err(SyncError::Protocol(ProtocolError::HashMismatch {
+                    expected: spec.sha.clone(),
+                    actual: sha256_hex(&bytes),
+                }));
+            }
+            remote.put_object(&task.key, &bytes)?;
+            tracker.record_object_done(Some(&rel), bytes.len() as u64);
+            Ok((true, bytes.len() as u64))
+        }
+        TaskPayload::ChunkMemory {
+            bytes,
+            offset,
+            len,
+            sha,
+        } => {
+            let slice = &bytes[*offset..*offset + *len];
+            if slice.len() != *len || sha256_hex(slice) != *sha {
+                return Err(SyncError::Protocol(ProtocolError::HashMismatch {
+                    expected: sha.clone(),
+                    actual: sha256_hex(slice),
+                }));
+            }
+            remote.put_object(&task.key, slice)?;
+            tracker.record_object_done(Some(&rel), slice.len() as u64);
+            Ok((true, slice.len() as u64))
+        }
+    }
+}
+
+/// 上传目标快照树引用的全部缺失内容对象（Blob / Chunk / FileIndex）。
+///
+/// - 已有断点进度中的对象键直接跳过；其余对象保留远端存在性校验；
+/// - 有界并发（默认 3，可经 [`SyncControl::upload_concurrency`] 调整），
+///   并发驻留缓冲受 [`SyncControl::max_upload_buffer_bytes`] 约束；
+/// - 暂停在对象/分块边界生效并返回 [`SyncError::Paused`]，不记为失败。
+pub(crate) fn upload_snapshot_objects(
+    remote: &dyn SyncRemote,
+    root: &Path,
+    snapshot: &Snapshot,
+    tracker: &ProgressTracker<'_>,
+    control: &dyn SyncControl,
+) -> UploadBatch {
+    let tasks = match plan_upload_tasks(root, snapshot) {
+        Ok(tasks) => tasks,
+        Err(error) => {
+            return UploadBatch {
+                uploaded_objects: 0,
+                uploaded_bytes: 0,
+                result: Err(error),
+            }
+        }
+    };
+    let total_bytes: u64 = tasks.iter().map(|task| task.size).sum();
+    let snapshot_bytes: u64 = snapshot.assets.values().map(|entry| entry.size).sum();
+    let completed_keys = tracker.completed_keys();
+    let bytes_completed_before: u64 = tasks
+        .iter()
+        .filter(|task| completed_keys.contains(&task.key.relative_path()))
+        .map(|task| task.size)
+        .sum();
+    tracker.begin_upload(
+        snapshot.items.len(),
+        snapshot.assets.len(),
+        snapshot_bytes,
+        tasks.len(),
+        total_bytes,
+        bytes_completed_before,
+        &snapshot.skipped_oversize,
+    );
+    if tasks.is_empty() {
+        return UploadBatch {
+            uploaded_objects: 0,
+            uploaded_bytes: 0,
+            result: Ok(()),
+        };
+    }
+    if control.is_paused() || remote.is_paused() {
+        return UploadBatch {
+            uploaded_objects: 0,
+            uploaded_bytes: 0,
+            result: Err(SyncError::Paused),
+        };
+    }
+    let concurrency = control
+        .upload_concurrency()
+        .clamp(1, MAX_UPLOAD_CONCURRENCY)
+        .min(tasks.len());
+    let max_payload = tasks.iter().map(|task| task.size).max().unwrap_or(0);
+    let cap = control.max_upload_buffer_bytes().max(max_payload).max(1);
+    let budget = MemoryBudget::new(cap);
+    let next = AtomicUsize::new(0);
+    let stop = AtomicBool::new(false);
+    let results: Vec<Mutex<Option<Result<(bool, u64), SyncError>>>> = (0..tasks.len())
+        .map(|_| Mutex::new(None))
+        .collect();
+    std::thread::scope(|scope| {
+        for _ in 0..concurrency {
+            scope.spawn(|| loop {
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                let index = next.fetch_add(1, Ordering::SeqCst);
+                if index >= tasks.len() {
+                    break;
+                }
+                let outcome = execute_upload_task(
+                    remote,
+                    root,
+                    snapshot,
+                    control,
+                    tracker,
+                    &budget,
+                    &tasks[index],
+                );
+                let failed = outcome.is_err();
+                if failed {
+                    stop.store(true, Ordering::SeqCst);
+                }
+                *results[index]
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(outcome);
+                if failed {
+                    break;
+                }
+            });
+        }
+    });
+    let mut uploaded_objects = 0usize;
+    let mut uploaded_bytes = 0u64;
+    let mut first_error: Option<SyncError> = None;
+    let mut paused_error = false;
+    for slot in results {
+        let value = slot
+            .into_inner()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match value {
+            Some(Ok((uploaded, bytes))) => {
+                if uploaded {
+                    uploaded_objects += 1;
+                    uploaded_bytes = uploaded_bytes.saturating_add(bytes);
+                }
+            }
+            Some(Err(error)) => {
+                if matches!(error, SyncError::Paused) {
+                    paused_error = true;
+                } else if first_error.is_none() {
+                    first_error = Some(error);
+                }
+            }
+            None => {}
+        }
+    }
+    let result = if let Some(error) = first_error {
+        Err(error)
+    } else if paused_error || control.is_paused() || remote.is_paused() {
+        Err(SyncError::Paused)
+    } else {
+        Ok(())
+    };
+    UploadBatch {
+        uploaded_objects,
+        uploaded_bytes,
+        result,
+    }
 }
 
 /// 上传树对象 `t/<sha>`；已存在则跳过。

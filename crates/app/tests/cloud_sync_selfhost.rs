@@ -949,6 +949,7 @@ fn cloud_sync_selfhost_state_mapping_and_redaction() {
             syncing: false,
             open_conflicts: 0,
             pending_local_change: false,
+            skipped_oversize: 0,
             last_failure: Some(&self_hosted),
         });
         assert_eq!(status, expected_status);

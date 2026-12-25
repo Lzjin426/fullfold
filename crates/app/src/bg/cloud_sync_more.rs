@@ -87,6 +87,7 @@ fn snapshot_from_bundle(
         last_failure: bundle.failure,
         backoff_until_ms: bundle.backoff_until_ms,
         backoff_attempts: bundle.backoff_attempts,
+        skipped_oversize: bundle.state.skipped_oversize.clone(),
     }
 }
 

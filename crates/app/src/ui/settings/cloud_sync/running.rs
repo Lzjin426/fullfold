@@ -21,7 +21,19 @@ impl AppView {
         let status = self.cloud_sync.status.clone();
         let sync_videos = self.cloud_sync.sync_videos;
         let now_ms = cloud_now_ms();
-        let status_line = daily_status_line(&status, enabled, paused, Some(kind));
+        let progress_line: Option<String> = self
+            .cloud_sync
+            .progress
+            .as_ref()
+            .map(sync_progress_line);
+        let skipped_count = self.cloud_sync.skipped_oversize.len();
+        let status_line = if let Some(line) = progress_line {
+            line
+        } else if status == CloudSyncStatus::PartialUpload && skipped_count > 0 {
+            oversize_notice(skipped_count)
+        } else {
+            daily_status_line(&status, enabled, paused, Some(kind))
+        };
         let warn = enabled
             && !paused
             && matches!(
@@ -30,6 +42,7 @@ impl AppView {
                     | CloudSyncStatus::Conflict
                     | CloudSyncStatus::AuthExpired
                     | CloudSyncStatus::Error(_)
+                    | CloudSyncStatus::PartialUpload
             );
         let actions = daily_actions(&status, enabled, paused);
 

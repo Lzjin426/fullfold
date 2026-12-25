@@ -4,7 +4,8 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use fullfold_core::sync::{
-    ConflictDetail, ConflictRecordDraft, SyncLogEntry, VersionEntry, VersionPreview,
+    ConflictDetail, ConflictRecordDraft, SkippedOversize, SyncLogEntry, SyncProgress,
+    VersionEntry, VersionPreview,
 };
 
 use super::config::{CloudBackendKind, CloudConnectionConfig};
@@ -71,6 +72,10 @@ pub struct CloudSyncState {
     pub last_failure: Option<CloudFailure>,
     /// 最近一次同步结果摘要。
     pub last_outcome: Option<CloudSyncOutcomeSummary>,
+    /// 当前同步的真实进度（完成后清空）。
+    pub progress: Option<SyncProgress>,
+    /// 最近一次同步因超限跳过的文件列表（本地原件保留）。
+    pub skipped_oversize: Vec<SkippedOversize>,
     /// 版本历史（M3c 弹窗用）。
     pub history: Vec<VersionEntry>,
     /// 版本历史是否加载中。
@@ -223,6 +228,8 @@ impl CloudSyncState {
             backoff_attempts: 0,
             last_failure: None,
             last_outcome: None,
+            progress: None,
+            skipped_oversize: Vec::new(),
             history: Vec::new(),
             history_loading: false,
             history_error: None,
@@ -355,6 +362,7 @@ impl CloudSyncState {
             syncing: self.syncing,
             open_conflicts: self.open_conflicts.len(),
             pending_local_change: self.pending_local_change,
+            skipped_oversize: self.skipped_oversize.len(),
             last_failure: self.last_failure.as_ref(),
         });
     }
@@ -383,6 +391,7 @@ impl CloudSyncState {
         self.last_sync_summary = snapshot.last_sync_summary;
         self.recent_log = snapshot.recent_log;
         self.open_conflicts = snapshot.open_conflicts;
+        self.skipped_oversize = snapshot.skipped_oversize;
         let cancelled_failure = snapshot
             .last_failure
             .as_ref()
@@ -413,10 +422,14 @@ impl CloudSyncState {
             | CloudSyncTrigger::ResolveConflict
             | CloudSyncTrigger::RestoreVersion => {
                 self.syncing = false;
+                self.progress = None;
             }
             CloudSyncTrigger::Refresh
             | CloudSyncTrigger::Conflicts
             | CloudSyncTrigger::UndoResolution => {}
+        }
+        if self.paused || !self.connected() {
+            self.progress = None;
         }
         if update.trigger == CloudSyncTrigger::Refresh {
             self.initial_refresh_done = true;
@@ -436,12 +449,25 @@ impl CloudSyncState {
         true
     }
 
+    /// 应用后台节流回传的真实同步进度；代次不匹配返回 `false`。
+    pub fn apply_progress(&mut self, library_gen: u64, progress: SyncProgress) -> bool {
+        if !self.is_current_library(library_gen) {
+            return false;
+        }
+        if self.paused || !self.connected() {
+            return false;
+        }
+        self.progress = Some(progress);
+        true
+    }
+
     /// 标记一次同步请求已派发（进入 Syncing；手动重置退避）。
     pub fn mark_sync_started(&mut self, library_gen: u64, manual: bool) -> bool {
         if !self.is_current_library(library_gen) {
             return false;
         }
         self.syncing = true;
+        self.progress = None;
         self.last_dispatched_change_gen = self.local_change_generation;
         if manual {
             self.backoff_until = None;

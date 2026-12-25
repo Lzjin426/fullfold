@@ -39,7 +39,8 @@ impl AppView {
                 crate::state::cloud_sync::CloudSyncStatus::QuotaFull
                 | crate::state::cloud_sync::CloudSyncStatus::Conflict
                 | crate::state::cloud_sync::CloudSyncStatus::AuthExpired
-                | crate::state::cloud_sync::CloudSyncStatus::Error(_) => IconName::CloudAlert,
+                | crate::state::cloud_sync::CloudSyncStatus::Error(_)
+                | crate::state::cloud_sync::CloudSyncStatus::PartialUpload => IconName::CloudAlert,
                 crate::state::cloud_sync::CloudSyncStatus::Synced => IconName::Cloud,
                 _ => IconName::CloudOff,
             };

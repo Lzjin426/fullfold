@@ -21,6 +21,7 @@ use fullfold_core::sync::{
 mod catalog_remote;
 
 use super::cloud_sync_msgs::{CloudSyncJob, CloudSyncMsg};
+use super::cloud_sync_progress::progress_emitter;
 use super::{cloud_sync, Msg};
 use crate::state::cloud_sync::{
     cloud_now_ms, CloudFailure, CloudLibraryTarget, CloudSyncOutcomeKind, CloudSyncOutcomeSummary,
@@ -45,6 +46,7 @@ fn cancelled_remote_error() -> RemoteError {
 struct CancellableRemote {
     inner: Box<dyn SyncRemote>,
     cancel: Arc<AtomicBool>,
+    pause: Arc<AtomicBool>,
 }
 
 impl CancellableRemote {
@@ -69,12 +71,13 @@ impl CancellableRemote {
     }
 }
 
-/// 为远端套上取消检查适配器。
+/// 为远端套上取消/暂停检查适配器（两个令牌相互独立）。
 pub(super) fn wrap_cancellable(
     inner: Box<dyn SyncRemote>,
     cancel: Arc<AtomicBool>,
+    pause: Arc<AtomicBool>,
 ) -> Box<dyn SyncRemote> {
-    Box::new(CancellableRemote { inner, cancel })
+    Box::new(CancellableRemote { inner, cancel, pause })
 }
 
 /// 关闭/暂停等零网络结果摘要。
@@ -116,6 +119,7 @@ struct Lane {
     generation: u64,
     tx: Option<mpsc::Sender<CloudSyncJob>>,
     cancel: Arc<AtomicBool>,
+    pause: Arc<AtomicBool>,
     done_rx: mpsc::Receiver<()>,
     handle: Option<JoinHandle<()>>,
 }
@@ -183,6 +187,17 @@ impl CloudScheduler {
             self.lane = Some(self.spawn_lane(generation));
         }
         if let Some(lane) = &self.lane {
+            // 暂停必须立即生效（不等队列）：正在进行的同步在下一个安全边界停下。
+            if let CloudSyncJob::CloudSyncSetOptions {
+                target,
+                paused: true,
+                ..
+            } = &job
+            {
+                if lane.generation == target.library_gen {
+                    lane.pause.store(true, Ordering::SeqCst);
+                }
+            }
             if let Some(tx) = lane.tx.as_ref() {
                 let _ = tx.send(job);
             }
@@ -224,7 +239,9 @@ impl CloudScheduler {
         let (tx, rx) = mpsc::channel::<CloudSyncJob>();
         let (done_tx, done_rx) = mpsc::channel::<()>();
         let cancel = Arc::new(AtomicBool::new(false));
+        let pause = Arc::new(AtomicBool::new(false));
         let thread_cancel = cancel.clone();
+        let thread_pause = pause.clone();
         let factory = self.factory.clone();
         let sink = self.sink.clone();
         let handle = std::thread::Builder::new()
@@ -234,7 +251,7 @@ impl CloudScheduler {
                     if thread_cancel.load(Ordering::SeqCst) {
                         break;
                     }
-                    execute_job(&factory, &sink, &thread_cancel, job);
+                    execute_job(&factory, &sink, &thread_cancel, &thread_pause, job);
                     if thread_cancel.load(Ordering::SeqCst) {
                         break;
                     }
@@ -246,6 +263,7 @@ impl CloudScheduler {
             generation,
             tx: Some(tx),
             cancel,
+            pause,
             done_rx,
             handle,
         }
@@ -330,6 +348,7 @@ fn unavailable_update(
             last_failure: Some(CloudFailure::other(message)),
             backoff_until_ms: None,
             backoff_attempts: 0,
+            skipped_oversize: Vec::new(),
         },
         outcome: None,
         trigger,
@@ -495,14 +514,22 @@ fn execute_job(
     factory: &CloudContextFactory,
     sink: &CloudMsgSink,
     cancel: &Arc<AtomicBool>,
+    pause: &Arc<AtomicBool>,
     job: CloudSyncJob,
 ) {
     if is_cancelled(cancel) {
         return;
     }
+    if let CloudSyncJob::CloudSyncSetOptions { paused, .. } = &job {
+        // 恢复（paused=false）只在轮到本任务执行时清暂停，避免旧同步尚未停下就被放行。
+        pause.store(*paused, Ordering::SeqCst);
+    }
     let target = job.target().clone();
     let ctx = match factory(target.clone()) {
-        Ok(ctx) => ctx.with_cancel(cancel.clone()),
+        Ok(ctx) => ctx
+            .with_cancel(cancel.clone())
+            .with_pause(pause.clone())
+            .with_progress(progress_emitter(sink, target.library_gen, cancel)),
         Err(message) => {
             send_unavailable(cancel.as_ref(), sink, &job, message);
             return;

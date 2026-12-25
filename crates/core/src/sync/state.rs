@@ -19,6 +19,7 @@ use walkdir::WalkDir;
 use crate::api::CoreError;
 use crate::sync::protocol::sha256_hex;
 use crate::sync::remote::RemoteError;
+use crate::sync::progress::{SkippedOversize, SyncProgressState, SYNC_PROGRESS_VERSION};
 use crate::sync::protocol::ProtocolError;
 use crate::sync::snapshot::ItemTombstone;
 use crate::sync_manifest::{is_excluded_path, normalize_rel_path};
@@ -71,6 +72,8 @@ pub enum SyncError {
     Invalid(String),
     /// 需要用户裁决的同步冲突。
     Conflict(String),
+    /// 用户暂停了同步（安全边界停止，不是失败）。
+    Paused,
 }
 
 impl std::fmt::Display for SyncError {
@@ -87,6 +90,7 @@ impl std::fmt::Display for SyncError {
             }
             Self::Invalid(message) => write!(f, "同步数据无效：{message}"),
             Self::Conflict(message) => write!(f, "同步冲突：{message}"),
+            Self::Paused => write!(f, "同步已暂停"),
         }
     }
 }
@@ -108,6 +112,7 @@ impl SyncError {
             }
             Self::Invalid(_) => "同步数据无效，已停止本次同步。".to_string(),
             Self::Conflict(_) => "发现需要你确认的同步冲突。".to_string(),
+            Self::Paused => "同步已暂停。".to_string(),
         }
     }
 
@@ -300,6 +305,8 @@ pub struct LibrarySyncState {
     pub history: Vec<HistoryEntry>,
     /// 删除墓碑载体（与 `meta/tombstones.json` 对应）。
     pub tombstones: Vec<ItemTombstone>,
+    /// 最近一次同步因超过单文件 1 GiB 上限而跳过的文件（本地原件保留）。
+    pub skipped_oversize: Vec<SkippedOversize>,
     /// 未知字段原样保留。
     #[serde(flatten, default)]
     pub extra: serde_json::Map<String, serde_json::Value>,
@@ -323,6 +330,7 @@ impl Default for LibrarySyncState {
             log: Vec::new(),
             history: Vec::new(),
             tombstones: Vec::new(),
+            skipped_oversize: Vec::new(),
             extra: serde_json::Map::new(),
         }
     }
@@ -496,6 +504,47 @@ impl SyncPaths {
     /// `<library_dir>/cache/`。
     pub fn cache_dir(&self) -> PathBuf {
         self.library_dir().join("cache")
+    }
+
+    /// `<library_dir>/sync-progress.json`：首次/中断同步的断点进度（图库外，可删重建）。
+    pub fn progress_path(&self) -> PathBuf {
+        self.library_dir().join("sync-progress.json")
+    }
+
+    /// 读取断点进度；不存在或文件损坏时返回 `Ok(None)`（不阻断同步）。
+    pub fn load_progress(&self) -> Result<Option<SyncProgressState>, SyncError> {
+        let path = self.progress_path();
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let Ok(mut state) = serde_json::from_slice::<SyncProgressState>(&bytes) else {
+            return Ok(None);
+        };
+        if state.v == 0 {
+            state.v = SYNC_PROGRESS_VERSION;
+        }
+        if state.library_id.is_empty() {
+            state.library_id = self.library_id.clone();
+        }
+        Ok(Some(state))
+    }
+
+    /// 原子写入断点进度。
+    pub fn save_progress(&self, state: &SyncProgressState) -> Result<(), SyncError> {
+        fs::create_dir_all(self.library_dir())?;
+        atomic_write_json(&self.progress_path(), state)?;
+        Ok(())
+    }
+
+    /// 清理断点进度（不存在视为成功）。
+    pub fn clear_progress(&self) -> Result<(), SyncError> {
+        match fs::remove_file(self.progress_path()) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.into()),
+        }
     }
 
     /// `<library_dir>/catalog-state.json`：catalog 发布增量状态（已上传内容地址、上次 manifest etag 与远端指纹）。

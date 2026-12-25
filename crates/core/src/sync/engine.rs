@@ -11,6 +11,10 @@ pub use crate::sync::backoff::BackoffPolicy;
 use crate::sync::baseline::{load_baseline_cache, write_baseline_cache};
 use crate::sync::merge::{merge_snapshots, MergeContext, MergeReport};
 use crate::sync::objects::{self, TransferStats};
+use crate::sync::progress::{
+    is_paused_error, oversize_notice, NoopSyncControl, ProgressTracker, SkippedOversize,
+    SyncControl,
+};
 use crate::sync::protocol::{sha256_hex, Commit, Head, ObjectKey, ProtocolError, Tree, TreeEntry};
 use crate::sync::remote::{HeadRef, RemoteError, RemoteErrorKind, SyncRemote};
 use crate::sync::report::{build_summary, count_asset_diff, count_item_diff, recompute_asset_report};
@@ -233,6 +237,20 @@ impl SyncEngine {
         remote: &dyn SyncRemote,
         now_ms: i64,
     ) -> Result<SyncOutcome, SyncError> {
+        self.sync_once_with(remote, now_ms, &NoopSyncControl)
+    }
+
+    /// 带暂停控制与真实进度回调的同步入口。
+    ///
+    /// - 暂停在对象/分块安全边界生效，返回 [`SyncOutcomeStatus::Paused`] 并保留断点进度；
+    /// - 进度与已完成对象键节流落盘到库外 `sync-progress.json`；
+    /// - 成功完成后清理断点进度；损坏/缺失的进度文件按不存在处理。
+    pub fn sync_once_with(
+        &self,
+        remote: &dyn SyncRemote,
+        now_ms: i64,
+        control: &dyn SyncControl,
+    ) -> Result<SyncOutcome, SyncError> {
         let mut state = self.load_state()?;
         if !state.sync_enabled {
             return Ok(Self::empty_outcome(
@@ -240,8 +258,11 @@ impl SyncEngine {
                 "同步已关闭",
             ));
         }
-        if state.paused {
-            return Ok(Self::empty_outcome(SyncOutcomeStatus::Paused, "同步已暂停"));
+        if state.paused || control.is_paused() || remote.is_paused() {
+            return Ok(Self::empty_outcome(
+                SyncOutcomeStatus::Paused,
+                "同步已暂停，已保留上传进度。",
+            ));
         }
         if remote.is_cancelled() {
             return Err(SyncError::Remote(RemoteError::new(RemoteErrorKind::Cancelled)));
@@ -261,32 +282,74 @@ impl SyncEngine {
                 }
             }
         }
+        let tracker = ProgressTracker::new(&self.paths, &self.library_id, control, now_ms);
         let mut stats = TransferStats::default();
         for _ in 0..MAX_HEAD_CAS_ATTEMPTS {
-            match self.run_attempt(remote, now_ms, &state, &mut stats) {
+            match self.run_attempt(remote, now_ms, &state, &mut stats, &tracker, control) {
                 Ok(outcome) => {
+                    if outcome.status == SyncOutcomeStatus::Paused {
+                        tracker.flush(true);
+                        return Ok(outcome);
+                    }
+                    tracker.finish_clear();
                     // 主同步成功后尽力发布 catalog；内部吞掉一切失败，绝不影响本次结果。
-                    crate::sync::catalog::publish::publish_catalog_best_effort(
-                        &self.root,
-                        &self.library_id,
-                        &self.paths,
-                        remote,
-                        now_ms,
-                    );
+                    if !(control.is_paused() || remote.is_paused()) {
+                        crate::sync::catalog::publish::publish_catalog_best_effort(
+                            &self.root,
+                            &self.library_id,
+                            &self.paths,
+                            remote,
+                            now_ms,
+                        );
+                    }
                     return Ok(outcome);
+                }
+                Err(error)
+                    if is_paused_error(&error)
+                        || control.is_paused()
+                        || remote.is_paused() =>
+                {
+                    tracker.flush(true);
+                    let skipped = tracker.skipped_oversize();
+                    let summary = if skipped.is_empty() {
+                        "同步已暂停，已保留上传进度。".to_string()
+                    } else {
+                        format!(
+                            "同步已暂停，已保留上传进度；{}",
+                            oversize_notice(skipped.len())
+                        )
+                    };
+                    return Ok(Self::paused_outcome(&stats, &summary));
                 }
                 Err(error) if is_head_conflict(&error) => continue,
                 Err(error) => {
                     if !is_cancelled_error(&error) {
+                        tracker.flush(true);
                         let _ = self.record_error(&mut state, &error);
                     }
                     return Err(error);
                 }
             }
         }
+        tracker.flush(true);
         state.last_error = Some(CONFLICT_EXHAUSTED_MESSAGE.to_string());
         let _ = self.paths.save_state(&state);
         Err(SyncError::Conflict(CONFLICT_EXHAUSTED_MESSAGE.to_string()))
+    }
+
+    fn paused_outcome(stats: &TransferStats, summary: &str) -> SyncOutcome {
+        SyncOutcome {
+            status: SyncOutcomeStatus::Paused,
+            head_commit: None,
+            seq: None,
+            uploaded_objects: stats.uploaded_objects,
+            downloaded_objects: stats.downloaded_objects,
+            uploaded_bytes: stats.uploaded_bytes,
+            downloaded_bytes: stats.downloaded_bytes,
+            report: None,
+            conflicts: Vec::new(),
+            summary: summary.to_string(),
+        }
     }
 
     fn run_attempt(
@@ -295,20 +358,37 @@ impl SyncEngine {
         now_ms: i64,
         state: &LibrarySyncState,
         stats: &mut TransferStats,
+        tracker: &ProgressTracker<'_>,
+        control: &dyn SyncControl,
     ) -> Result<SyncOutcome, SyncError> {
         if remote.is_cancelled() {
             return Err(SyncError::Remote(RemoteError::new(RemoteErrorKind::Cancelled)));
         }
-        let local = Snapshot::from_library(
+        if control.is_paused() || remote.is_paused() {
+            return Err(SyncError::Paused);
+        }
+        tracker.begin_scan();
+        let local = Snapshot::from_library_with_progress(
             &self.root,
             &SnapshotOptions {
                 sync_videos: state.sync_videos,
                 tombstones: state.tombstones.clone(),
             },
+            &mut |items, files, bytes| {
+                if control.is_paused() || remote.is_paused() {
+                    return Err(SyncError::Paused);
+                }
+                tracker.scan_update(items, files, bytes);
+                Ok(())
+            },
         )?;
+        tracker.flush(true);
+        if control.is_paused() || remote.is_paused() {
+            return Err(SyncError::Paused);
+        }
         let head_ref = remote.get_head()?;
         let Some(head_ref) = head_ref else {
-            return self.initial_push(remote, now_ms, state, local, stats);
+            return self.initial_push(remote, now_ms, state, local, stats, tracker, control);
         };
 
         let commit_key = ObjectKey::Commit(head_ref.head.commit.clone());
@@ -342,7 +422,14 @@ impl SyncEngine {
 
         // 无变化快速路径：本地树已与远端一致，不重建远端快照、不写本地库。
         if local.tree_sha == commit.tree {
-            let summary = "已是最新".to_string();
+            let summary = if local.skipped_oversize.is_empty() {
+                "已是最新".to_string()
+            } else {
+                format!(
+                    "其余内容已是最新；{}",
+                    oversize_notice(local.skipped_oversize.len())
+                )
+            };
             let status = SyncOutcomeStatus::UpToDate;
             let needs_baseline = state.baseline_commit.as_deref()
                 != Some(head_ref.head.commit.as_str())
@@ -395,10 +482,12 @@ impl SyncEngine {
             None
         };
         let theirs_from_cache = cached_head.is_some();
-        let theirs = match cached_head {
+        tracker.begin_download();
+        let mut theirs = match cached_head {
             Some(snapshot) => snapshot,
             None => objects::build_remote_snapshot(remote, &tree, &commit.tree, stats)?,
         };
+        theirs.skipped_oversize = local.skipped_oversize.clone();
         let mut video_paths = collect_video_paths(&local, Some(&self.root));
         video_paths.extend(collect_video_paths(&theirs, None));
 
@@ -407,7 +496,14 @@ impl SyncEngine {
         if !state.sync_videos {
             let theirs_for_compare = strip_video_assets(&theirs, &video_paths)?;
             if local.tree_sha == theirs_for_compare.tree_sha {
-                let summary = "已是最新".to_string();
+                let summary = if local.skipped_oversize.is_empty() {
+                    "已是最新".to_string()
+                } else {
+                    format!(
+                        "其余内容已是最新；{}",
+                        oversize_notice(local.skipped_oversize.len())
+                    )
+                };
                 let status = SyncOutcomeStatus::UpToDate;
                 let needs_baseline = state.baseline_commit.as_deref()
                     != Some(head_ref.head.commit.as_str())
@@ -515,6 +611,17 @@ impl SyncEngine {
         );
         let merged0 = merge_snapshots(base_m.as_ref(), &local, &theirs_m, &ctx)?;
         let mut merged_snap = merged0.snapshot;
+        // 超限跳过文件不参与本地删除语义：保留远端已有版本（不覆盖本地原件）。
+        for skipped in &local.skipped_oversize {
+            let existing = theirs
+                .assets
+                .get(&skipped.path)
+                .or_else(|| base.as_ref().and_then(|base| base.assets.get(&skipped.path)))
+                .or_else(|| local.assets.get(&skipped.path));
+            if let Some(entry) = existing {
+                merged_snap.assets.insert(skipped.path.clone(), entry.clone());
+            }
+        }
         for path in &video_paths {
             let chosen = if state.sync_videos {
                 local.assets.get(path)
@@ -529,7 +636,7 @@ impl SyncEngine {
             }
         }
         merged_snap.rebuild_tree()?;
-        let apply_target = build_apply_target(
+        let mut apply_target = build_apply_target(
             &merged_snap,
             &local,
             &video_paths,
@@ -543,6 +650,12 @@ impl SyncEngine {
             for path in &video_paths {
                 report_view.assets.remove(path);
             }
+        }
+        // 超限跳过文件：本地原件绝不覆盖/删除，也不计入本轮资产变更。
+        for skipped in &local.skipped_oversize {
+            apply_target.assets.remove(&skipped.path);
+            apply_target.content_files.remove(&skipped.path);
+            report_view.assets.remove(&skipped.path);
         }
         recompute_asset_report(&mut report, &local, &report_view);
 
@@ -571,9 +684,24 @@ impl SyncEngine {
                 now_ms,
                 message,
             );
-            objects::upload_snapshot_objects(remote, &self.root, &merged_snap, stats)?;
+            let batch = objects::upload_snapshot_objects(
+                remote, &self.root, &merged_snap, tracker, control,
+            );
+            stats.uploaded_objects += batch.uploaded_objects;
+            stats.uploaded_bytes = stats.uploaded_bytes.saturating_add(batch.uploaded_bytes);
+            batch.result?;
+            if control.is_paused() || remote.is_paused() {
+                return Err(SyncError::Paused);
+            }
+            tracker.begin_finalizing();
             objects::upload_tree_object(remote, &merged_snap.tree, stats)?;
+            if control.is_paused() || remote.is_paused() {
+                return Err(SyncError::Paused);
+            }
             objects::upload_commit_object(remote, &new, stats)?;
+            if control.is_paused() || remote.is_paused() {
+                return Err(SyncError::Paused);
+            }
             let new_head = Head::new(
                 seq,
                 new.sha(),
@@ -625,16 +753,19 @@ impl SyncEngine {
         };
         let downloaded_items = count_item_diff(&merged_snap, &local);
         let downloaded_files = apply_report.written_assets;
-        let summary = build_summary(
-            &status,
-            now_ms,
-            &commit.device_name,
-            &report,
-            uploaded_items,
-            uploaded_files,
-            downloaded_items,
-            downloaded_files,
-            base_missing_note,
+        let summary = append_oversize_note(
+            build_summary(
+                &status,
+                now_ms,
+                &commit.device_name,
+                &report,
+                uploaded_items,
+                uploaded_files,
+                downloaded_items,
+                downloaded_files,
+                base_missing_note,
+            ),
+            &local.skipped_oversize,
         );
         let history_commit = new_commit.as_ref().unwrap_or(&commit);
         self.finish_success(
@@ -670,6 +801,7 @@ impl SyncEngine {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn initial_push(
         &self,
         remote: &dyn SyncRemote,
@@ -677,6 +809,8 @@ impl SyncEngine {
         state: &LibrarySyncState,
         local: Snapshot,
         stats: &mut TransferStats,
+        tracker: &ProgressTracker<'_>,
+        control: &dyn SyncControl,
     ) -> Result<SyncOutcome, SyncError> {
         let message = format!("首次同步 {} 个条目", local.items.len());
         let commit = Commit::new(
@@ -688,9 +822,22 @@ impl SyncEngine {
             now_ms,
             message,
         );
-        objects::upload_snapshot_objects(remote, &self.root, &local, stats)?;
+        let batch = objects::upload_snapshot_objects(remote, &self.root, &local, tracker, control);
+        stats.uploaded_objects += batch.uploaded_objects;
+        stats.uploaded_bytes = stats.uploaded_bytes.saturating_add(batch.uploaded_bytes);
+        batch.result?;
+        if control.is_paused() || remote.is_paused() {
+            return Err(SyncError::Paused);
+        }
+        tracker.begin_finalizing();
         objects::upload_tree_object(remote, &local.tree, stats)?;
+        if control.is_paused() || remote.is_paused() {
+            return Err(SyncError::Paused);
+        }
         objects::upload_commit_object(remote, &commit, stats)?;
+        if control.is_paused() || remote.is_paused() {
+            return Err(SyncError::Paused);
+        }
         let head = Head::new(
             1,
             commit.sha(),
@@ -702,16 +849,19 @@ impl SyncEngine {
         let uploaded_items = local.items.len();
         let uploaded_files = local.assets.len();
         let status = SyncOutcomeStatus::Uploaded { seq: 1 };
-        let summary = build_summary(
-            &status,
-            now_ms,
-            &self.device.name,
-            &MergeReport::default(),
-            uploaded_items,
-            uploaded_files,
-            0,
-            0,
-            false,
+        let summary = append_oversize_note(
+            build_summary(
+                &status,
+                now_ms,
+                &self.device.name,
+                &MergeReport::default(),
+                uploaded_items,
+                uploaded_files,
+                0,
+                0,
+                false,
+            ),
+            &local.skipped_oversize,
         );
         self.finish_success(
             state,
@@ -760,6 +910,7 @@ impl SyncEngine {
         next.baseline_commit = Some(info.head_commit.to_string());
         next.baseline_tree = Some(info.tree_sha.to_string());
         next.tombstones = info.snapshot.tombstones.values().cloned().collect();
+        next.skipped_oversize = info.snapshot.skipped_oversize.clone();
         if info.write_cache {
             let _ = write_baseline_cache(&self.paths, info.head_commit, info.snapshot);
         }
@@ -800,6 +951,18 @@ impl SyncEngine {
         }
         next.last_sync_summary = Some(info.summary.to_string());
         self.paths.save_state(&next)
+    }
+}
+
+fn append_oversize_note(summary: String, skipped: &[SkippedOversize]) -> String {
+    if skipped.is_empty() {
+        return summary;
+    }
+    let note = oversize_notice(skipped.len());
+    if summary.trim().is_empty() {
+        note
+    } else {
+        format!("{summary}；{note}")
     }
 }
 

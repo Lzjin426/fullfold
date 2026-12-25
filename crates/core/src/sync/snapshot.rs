@@ -13,8 +13,10 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
+use crate::sync::progress::SkippedOversize;
 use crate::sync::protocol::{
-    chunk_plan, scan_file, sha256_hex, ProtocolError, Tree, TreeEntry, OBJECT_VERSION,
+    chunk_plan, scan_file, sha256_hex, ProtocolError, Tree, TreeEntry, MAX_FILE_BYTES,
+    OBJECT_VERSION,
 };
 use crate::sync::state::SyncError;
 use crate::sync_manifest::{is_excluded_path, normalize_rel_path, sha256_file_streaming};
@@ -174,15 +176,32 @@ pub struct Snapshot {
     /// 只收录 `files/content.md` 路径，避免把整库大文件读入内存；与 `assets` 中同
     /// 路径的条目保持 SHA-256 一致。
     pub content_files: BTreeMap<String, Vec<u8>>,
+    /// 超过单文件上限（1 GiB）而跳过同步的文件（原路径 + 大小，本地原件保留）。
+    pub skipped_oversize: Vec<SkippedOversize>,
 }
 
 impl Snapshot {
     /// 扫描图库生成快照（只读，不写任何文件）。
     pub fn from_library(root: &Path, options: &SnapshotOptions) -> Result<Self, SyncError> {
+        Self::from_library_with_progress(root, options, &mut |_, _, _| Ok(()))
+    }
+
+    /// 带扫描进度回调的快照构建；回调返回错误（如暂停）时立即中止扫描。
+    ///
+    /// 单个文件超过 1 GiB 时不再中断整库：记录进 `skipped_oversize` 后继续扫描其余文件。
+    pub fn from_library_with_progress(
+        root: &Path,
+        options: &SnapshotOptions,
+        on_scan: &mut dyn FnMut(usize, usize, u64) -> Result<(), SyncError>,
+    ) -> Result<Self, SyncError> {
         let mut assets: BTreeMap<String, TreeEntry> = BTreeMap::new();
         let mut items: BTreeMap<String, SharedItem> = BTreeMap::new();
         let mut content_files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
         let mut video_paths: BTreeSet<String> = BTreeSet::new();
+        let mut skipped_oversize: Vec<SkippedOversize> = Vec::new();
+        let mut items_scanned = 0usize;
+        let mut files_scanned = 0usize;
+        let mut bytes_scanned = 0u64;
 
         let walker = WalkDir::new(root)
             .follow_links(false)
@@ -284,6 +303,8 @@ impl Snapshot {
                         json_bytes,
                     },
                 );
+                items_scanned += 1;
+                on_scan(items_scanned, files_scanned, bytes_scanned)?;
                 continue;
             }
             asset_files.push((rel, path));
@@ -301,12 +322,37 @@ impl Snapshot {
             if !options.sync_videos && excluded_video_paths.contains(&rel) {
                 continue;
             }
+            let meta_size = fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+            // 超过单文件上限：记录后跳过，绝不中断其余条目扫描/上传。
+            if meta_size > MAX_FILE_BYTES {
+                skipped_oversize.push(SkippedOversize {
+                    path: rel,
+                    size: meta_size,
+                });
+                files_scanned += 1;
+                bytes_scanned = bytes_scanned.saturating_add(meta_size);
+                on_scan(items_scanned, files_scanned, bytes_scanned)?;
+                continue;
+            }
             // 正文 content.md 额外保留原始字节供三方合并。
             if rel.ends_with("/files/content.md") {
                 let bytes = fs::read(&path)?;
                 let sha = sha256_hex(&bytes);
                 let size = bytes.len() as u64;
-                let scan = scan_file(&path).map_err(|error| map_scan_error(&rel, error))?;
+                let scan = match scan_file(&path) {
+                    Ok(scan) => scan,
+                    Err(ProtocolError::TooLarge { size, .. }) => {
+                        skipped_oversize.push(SkippedOversize {
+                            path: rel.clone(),
+                            size,
+                        });
+                        files_scanned += 1;
+                        bytes_scanned = bytes_scanned.saturating_add(size);
+                        on_scan(items_scanned, files_scanned, bytes_scanned)?;
+                        continue;
+                    }
+                    Err(error) => return Err(map_scan_error(&rel, error)),
+                };
                 let entry = if scan.sha256 == sha && scan.size == size {
                     TreeEntry {
                         path: rel.clone(),
@@ -324,10 +370,26 @@ impl Snapshot {
                     }
                 };
                 content_files.insert(rel.clone(), bytes);
-                assets.insert(rel, entry);
+                assets.insert(rel.clone(), entry);
+                files_scanned += 1;
+                bytes_scanned = bytes_scanned.saturating_add(size);
+                on_scan(items_scanned, files_scanned, bytes_scanned)?;
                 continue;
             }
-            let scan = scan_file(&path).map_err(|error| map_scan_error(&rel, error))?;
+            let scan = match scan_file(&path) {
+                Ok(scan) => scan,
+                Err(ProtocolError::TooLarge { size, .. }) => {
+                    skipped_oversize.push(SkippedOversize {
+                        path: rel,
+                        size,
+                    });
+                    files_scanned += 1;
+                    bytes_scanned = bytes_scanned.saturating_add(size);
+                    on_scan(items_scanned, files_scanned, bytes_scanned)?;
+                    continue;
+                }
+                Err(error) => return Err(map_scan_error(&rel, error)),
+            };
             assets.insert(
                 rel.clone(),
                 TreeEntry {
@@ -337,6 +399,9 @@ impl Snapshot {
                     chunked: scan.plan.chunked,
                 },
             );
+            files_scanned += 1;
+            bytes_scanned = bytes_scanned.saturating_add(scan.size);
+            on_scan(items_scanned, files_scanned, bytes_scanned)?;
         }
 
         let library = read_shared_library(root)?;
@@ -350,6 +415,7 @@ impl Snapshot {
             tree_sha: String::new(),
             excluded_video_paths,
             content_files,
+            skipped_oversize,
         };
         snapshot.rebuild_tree()?;
         Ok(snapshot)

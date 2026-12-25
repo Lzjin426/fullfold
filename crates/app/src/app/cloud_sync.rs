@@ -27,6 +27,14 @@ impl AppView {
 
     /// 图库打开/切换后启动云同步：重置代次、取消旧定时器并发起本地刷新。
     pub(crate) fn cloud_sync_start_for_library(&mut self, library_id: String) {
+        if let Some(previous) = self.cloud_sync.library_id.clone() {
+            if previous != library_id {
+                crate::bg::cloud_sync::clear_library_progress(
+                    crate::edition::current(),
+                    &previous,
+                );
+            }
+        }
         self.cloud_sync.reset_for_library(Some(library_id));
         self.cloud_sync_reset_ui_for_library();
         if let Some(target) = self.cloud_sync_target() {
@@ -502,6 +510,14 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         match msg {
+            CloudSyncMsg::CloudSyncProgress {
+                library_gen,
+                progress,
+            } => {
+                if self.cloud_sync.apply_progress(library_gen, progress) {
+                    cx.notify();
+                }
+            }
             CloudSyncMsg::CloudSyncSnapshot(update) => {
                 let trigger = update.trigger;
                 let first_refresh =

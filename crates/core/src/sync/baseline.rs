@@ -192,6 +192,7 @@ fn try_load_baseline_cache(
         tree_sha: String::new(),
         excluded_video_paths: BTreeSet::new(),
         content_files,
+        skipped_oversize: Vec::new(),
     };
     snapshot.rebuild_tree()?;
     if snapshot.tree_sha != cache.tree_sha {

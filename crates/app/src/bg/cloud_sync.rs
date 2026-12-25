@@ -12,13 +12,13 @@ use std::sync::Arc;
 
 use fullfold_core::config::edition::Edition;
 use fullfold_core::sync::{
-    LibrarySyncState, RemoteError, RemoteErrorKind, S3Config, S3Remote, SelfHostConfig,
-    SelfHostedRemote, SyncBackend, SyncEngine, SyncError, SyncOutcomeStatus, SyncPaths,
-    SyncRemote, WebDavConfig, WebDavRemote,
+    LibrarySyncState, RemoteError, RemoteErrorKind, SyncBackend, SyncEngine, SyncError,
+    SyncOutcomeStatus, SyncPaths, SyncProgress, SyncRemote,
 };
 
 use crate::platform::secrets::{CloudSecretStore, SecretStore};
 pub use crate::state::cloud_sync::*;
+use super::cloud_sync_progress::EngineControl;
 pub use super::cloud_sync_runtime::{
     CloudContextFactory, CloudMsgSink, CloudScheduler, CLOUD_SHUTDOWN_WAIT,
 };
@@ -56,6 +56,10 @@ pub struct CloudSyncContext {
     pub remote_factory: RemoteFactory,
     /// 本次运行取消标记（切库/断开/退出时置位；包装远端在每次操作前后检查）。
     pub cancel: Arc<AtomicBool>,
+    /// 独立暂停标记（在对象/分块安全边界停下并保留进度；与取消互不影响）。
+    pub pause: Arc<AtomicBool>,
+    /// 进度回调（由后台运行器注入并节流；直接调用引擎时可为空）。
+    pub progress: Option<Arc<dyn Fn(SyncProgress) + Send + Sync>>,
 }
 
 impl CloudSyncContext {
@@ -80,6 +84,8 @@ impl CloudSyncContext {
             store,
             remote_factory,
             cancel: Arc::new(AtomicBool::new(false)),
+            pause: Arc::new(AtomicBool::new(false)),
+            progress: None,
         }
     }
 
@@ -89,9 +95,29 @@ impl CloudSyncContext {
         self
     }
 
+    /// 绑定独立暂停标记。
+    pub fn with_pause(mut self, pause: Arc<AtomicBool>) -> Self {
+        self.pause = pause;
+        self
+    }
+
+    /// 绑定真实进度回调。
+    pub fn with_progress(
+        mut self,
+        progress: Arc<dyn Fn(SyncProgress) + Send + Sync>,
+    ) -> Self {
+        self.progress = Some(progress);
+        self
+    }
+
     /// 当前取消标记是否已置位。
     pub fn is_cancelled(&self) -> bool {
         self.cancel.load(Ordering::SeqCst)
+    }
+
+    /// 当前暂停标记是否已置位。
+    pub fn is_paused(&self) -> bool {
+        self.pause.load(Ordering::SeqCst)
     }
 
     /// 生产构造：从当前身份解析配置目录、系统凭据存储与真实远端构造器。
@@ -109,6 +135,8 @@ impl CloudSyncContext {
             store: Arc::new(CloudSecretStore::new()),
             remote_factory: default_remote_factory(),
             cancel: Arc::new(AtomicBool::new(false)),
+            pause: Arc::new(AtomicBool::new(false)),
+            progress: None,
         })
     }
 
@@ -131,73 +159,7 @@ pub fn default_device_name(edition: Edition) -> String {
     format!("{} ({platform})", edition.app_name())
 }
 
-/// 生产远端构造器：按连接类型构造 S3 / WebDAV / 自部署服务端远端。
-pub fn default_remote_factory() -> RemoteFactory {
-    Arc::new(build_remote)
-}
-
-/// 按配置与密钥构造核心同步远端。
-pub fn build_remote(
-    config: &CloudConnectionConfig,
-    secret: &CloudSecret,
-) -> Result<Box<dyn SyncRemote>, RemoteError> {
-    match (config, secret) {
-        (
-            CloudConnectionConfig::S3 {
-                endpoint,
-                bucket,
-                region,
-                prefix,
-                path_style,
-                ..
-            },
-            CloudSecret::S3 {
-                access_key_id,
-                secret_key,
-            },
-        ) => {
-            let mut s3 = S3Config::new(
-                endpoint.trim(),
-                bucket.trim(),
-                access_key_id.trim(),
-                secret_key.as_str(),
-            )
-            .with_region(if region.trim().is_empty() {
-                "auto"
-            } else {
-                region.trim()
-            })
-            .with_prefix(prefix.as_str());
-            if let Some(path_style) = path_style {
-                s3 = s3.with_path_style(*path_style);
-            }
-            Ok(Box::new(S3Remote::new(s3)?))
-        }
-        (
-            CloudConnectionConfig::WebDav {
-                url, directory, ..
-            },
-            CloudSecret::WebDav { username, password },
-        ) => {
-            let dav = WebDavConfig::new(url.trim(), username.trim(), password.as_str())
-                .with_directory(directory.as_str());
-            Ok(Box::new(WebDavRemote::new(dav)?))
-        }
-        (
-            CloudConnectionConfig::SelfHosted { endpoint, .. },
-            CloudSecret::SelfHosted { connection_key },
-        ) => {
-            let config = SelfHostConfig {
-                url: endpoint.clone(),
-                connection_key: connection_key.clone(),
-            };
-            Ok(Box::new(SelfHostedRemote::new(config)?))
-        }
-        _ => Err(RemoteError::new(RemoteErrorKind::Config(
-            "凭据类型与连接方式不匹配，请重新填写。".to_string(),
-        ))),
-    }
-}
+pub use super::cloud_sync_remote_build::{build_remote, default_remote_factory};
 
 pub(super) fn describe_sync_error(backend: SyncBackend, error: &SyncError) -> String {
     match error {
@@ -267,6 +229,7 @@ pub(super) fn build_remote_checked(
     Ok(super::cloud_sync_runtime::wrap_cancellable(
         inner,
         ctx.cancel.clone(),
+        ctx.pause.clone(),
     ))
 }
 
@@ -372,8 +335,10 @@ fn persist_connection(
     state.paused = false;
     state.sync_videos = sync_videos;
     state.last_error = None;
+    state.skipped_oversize.clear();
     write_persisted_failure(&mut state, None, None, 0);
     save_bundle_state(ctx, &state);
+    let _ = ctx.paths().clear_progress();
     Ok(normalized)
 }
 
@@ -417,7 +382,7 @@ fn sync_guard_update(
             Some(no_network_outcome(CloudSyncOutcomeKind::Disabled, "同步已关闭")),
         ));
     }
-    if state.paused {
+    if state.paused || ctx.is_paused() {
         return Err(update_from_bundle(
             ctx,
             Some(connection),
@@ -505,7 +470,11 @@ fn run_sync_engine(
         .load_state()
         .unwrap_or_else(|_| LibrarySyncState::new(ctx.library_id.clone()));
     let backend = connection.kind().sync_backend();
-    match engine.sync_once(remote, now_ms) {
+    let control = EngineControl {
+        pause: &ctx.pause,
+        progress: ctx.progress.clone(),
+    };
+    match engine.sync_once_with(remote, now_ms, &control) {
         Ok(outcome) => {
             if ctx.is_cancelled() {
                 return update_from_bundle(ctx, Some(connection), trigger, None);
@@ -528,6 +497,14 @@ fn run_sync_engine(
         Err(error) => {
             if is_cancelled_sync_error(&error) {
                 return update_from_bundle(ctx, Some(connection), trigger, None);
+            }
+            if matches!(error, SyncError::Paused) {
+                return update_from_bundle(
+                    ctx,
+                    Some(connection),
+                    trigger,
+                    Some(no_network_outcome(CloudSyncOutcomeKind::Paused, "同步已暂停")),
+                );
             }
             let failure = classify_sync_error(backend, &error);
             let (backoff_until_ms, attempts) = if failure.retryable {
@@ -558,6 +535,14 @@ fn sync_with_connection(
 ) -> CloudSyncUpdate {
     if ctx.is_cancelled() {
         return update_from_bundle(ctx, Some(connection), trigger, None);
+    }
+    if ctx.is_paused() {
+        return update_from_bundle(
+            ctx,
+            Some(connection),
+            trigger,
+            Some(no_network_outcome(CloudSyncOutcomeKind::Paused, "同步已暂停")),
+        );
     }
     if let Err(update) = sync_guard_update(ctx, connection.clone(), trigger, manual, now_ms) {
         return update;
@@ -592,6 +577,14 @@ pub fn tick(
     };
     if ctx.is_cancelled() {
         return update_from_bundle(ctx, Some(connection), trigger, None);
+    }
+    if ctx.is_paused() {
+        return update_from_bundle(
+            ctx,
+            Some(connection),
+            trigger,
+            Some(no_network_outcome(CloudSyncOutcomeKind::Paused, "同步已暂停")),
+        );
     }
     if pending_local_change || force_full {
         return sync_with_connection(ctx, connection, false, trigger, now_ms);
@@ -746,10 +739,22 @@ pub fn disconnect(ctx: &CloudSyncContext, now_ms: i64) -> CloudSyncUpdate {
         state.sync_enabled = false;
         state.paused = false;
         state.last_error = None;
+        state.skipped_oversize.clear();
         write_persisted_failure(&mut state, None, None, 0);
         save_bundle_state(ctx, &state);
     }
+    let _ = paths.clear_progress();
     refresh_with_trigger(ctx, CloudSyncTrigger::Disconnect, now_ms)
+}
+
+/// 切库时清理旧图库的断点进度文件（失败静默；不触碰图库目录）。
+pub fn clear_library_progress(edition: Edition, library_id: &str) {
+    if library_id.trim().is_empty() {
+        return;
+    }
+    if let Some(config_dir) = fullfold_core::config::paths::config_dir_for(edition) {
+        let _ = SyncPaths::for_library(config_dir, library_id).clear_progress();
+    }
 }
 
 /// 部署令牌无效文案（与原型一致）。

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use fullfold_core::sync::{
     ConflictChoice, ConflictDetail, ConflictResolution, DeployCheckpoint, HealthInfo, PairingCode,
-    VersionEntry, VersionPreview,
+    SyncProgress, VersionEntry, VersionPreview,
 };
 
 use crate::state::cloud_sync::{
@@ -272,6 +272,13 @@ impl CloudSyncJob {
 pub enum CloudSyncMsg {
     /// 状态快照更新。
     CloudSyncSnapshot(CloudSyncUpdate),
+    /// 同步真实进度（节流 ≤2 次/秒；完成后由快照清空）。
+    CloudSyncProgress {
+        /// 库代次。
+        library_gen: u64,
+        /// 当前进度快照。
+        progress: SyncProgress,
+    },
     /// 连接测试结果（人话成功/失败）。
     CloudSyncTestResult {
         /// 库代次。

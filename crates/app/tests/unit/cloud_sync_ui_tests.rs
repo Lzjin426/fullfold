@@ -1143,3 +1143,130 @@ fn cloud_help_links_wired_in_ui_single_source() {
         );
     }
 }
+
+#[test]
+fn progress_lines_cover_scanning_uploading_and_clear_on_finish() {
+    use fullfold_core::sync::{SkippedOversize, SyncPhase, SyncProgress};
+
+    let scanning = SyncProgress {
+        phase: SyncPhase::Scanning,
+        items_scanned: 7,
+        items_total: None,
+        ..Default::default()
+    };
+    assert_eq!(sync_progress_line(&scanning), "正在扫描本机图库… 已扫描 7 条");
+    let upload = SyncProgress {
+        phase: SyncPhase::Uploading,
+        objects_done: 2,
+        objects_total: Some(5),
+        bytes_uploaded: 3 * 1024 * 1024,
+        ..Default::default()
+    };
+    assert_eq!(sync_progress_line(&upload), "正在上传 2/5 · 3.0 MB");
+    let uploading_unknown = SyncProgress {
+        phase: SyncPhase::Uploading,
+        objects_done: 4,
+        bytes_uploaded: 512 * 1024,
+        ..Default::default()
+    };
+    assert_eq!(sync_progress_line(&uploading_unknown), "正在上传 4 个对象 · 0.5 MB");
+    assert_eq!(
+        sync_progress_line(&SyncProgress {
+            phase: SyncPhase::Finalizing,
+            ..Default::default()
+        }),
+        "正在写入同步提交…"
+    );
+
+    let mut state = CloudSyncState::new();
+    state.reset_for_library(Some("lib_test".into()));
+    let generation = state.library_gen;
+    // 未连接时 progress 不落地；先应用连接快照。
+    let connection = CloudConnectionConfig::new_s3(
+        "测试",
+        "https://s3.example.com",
+        "bucket",
+        "auto",
+        "fullfold",
+    );
+    let base_snapshot = |skipped: Vec<SkippedOversize>| CloudSyncSnapshot {
+        library_gen: generation,
+        library_id: "lib_test".to_string(),
+        connection: Some(connection.clone()),
+        key_hint: None,
+        enabled: true,
+        paused: false,
+        sync_videos: false,
+        last_sync_ms: None,
+        last_sync_summary: None,
+        last_error: None,
+        recent_log: Vec::new(),
+        open_conflicts: Vec::new(),
+        syncing: false,
+        last_failure: None,
+        backoff_until_ms: None,
+        backoff_attempts: 0,
+        skipped_oversize: skipped,
+    };
+    assert!(state.apply_update(
+        CloudSyncUpdate {
+            snapshot: base_snapshot(Vec::new()),
+            outcome: None,
+            trigger: CloudSyncTrigger::Refresh,
+        },
+        1_800_000_000_000,
+    ));
+    assert!(state.apply_progress(generation, scanning.clone()));
+    assert!(
+        sync_progress_line(state.progress.as_ref().unwrap()).contains("已扫描 7 条")
+    );
+    // 旧代次进度被忽略。
+    assert!(!state.apply_progress(generation.wrapping_add(9), upload.clone()));
+
+    // 同步收尾快照清空进度；带超限跳过时状态为 PartialUpload（非「已同步」假成功）。
+    let partial = base_snapshot(vec![SkippedOversize {
+        path: "2026/01/x/files/huge.bin".into(),
+        size: 1024 * 1024 * 1024 + 1,
+    }]);
+    assert!(state.apply_update(
+        CloudSyncUpdate {
+            snapshot: partial,
+            outcome: Some(CloudSyncOutcomeSummary {
+                kind: CloudSyncOutcomeKind::Uploaded,
+                summary: format!("首次同步 1 个条目；{}", oversize_notice(1)),
+                seq: Some(1),
+                conflicts: 0,
+            }),
+            trigger: CloudSyncTrigger::ManualSync,
+        },
+        1_800_000_001_000,
+    ));
+    assert!(state.progress.is_none(), "完成后应清空进度");
+    assert_eq!(state.status, CloudSyncStatus::PartialUpload);
+    assert_ne!(state.status, CloudSyncStatus::Synced);
+    let indicator = sidebar_indicator(&state.status);
+    assert!(indicator.needs_attention);
+    assert_eq!(indicator.label, "部分文件未上传");
+    assert_eq!(sidebar_tooltip(&state.status), "部分文件未上传");
+    assert_eq!(
+        daily_status_line(&state.status, true, false, Some(CloudBackendKind::S3)),
+        "部分文件未上传"
+    );
+    assert_eq!(oversize_notice(2), "2 个文件超过 1 GiB 未上传（本地原件保留）");
+
+    // 无超限时恢复 Synced。
+    assert!(state.apply_update(
+        CloudSyncUpdate {
+            snapshot: base_snapshot(Vec::new()),
+            outcome: Some(CloudSyncOutcomeSummary {
+                kind: CloudSyncOutcomeKind::UpToDate,
+                summary: "已是最新".to_string(),
+                seq: Some(1),
+                conflicts: 0,
+            }),
+            trigger: CloudSyncTrigger::ManualSync,
+        },
+        1_800_000_002_000,
+    ));
+    assert_eq!(state.status, CloudSyncStatus::Synced);
+}

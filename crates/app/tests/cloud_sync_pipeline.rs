@@ -14,7 +14,7 @@ use fullfold_app::bg::cloud_sync::{
     delete_connection, derive_status, disconnect, download_video, history, load_connection,
     next_backoff_until, read_persisted_failure, refresh, resolve_conflict,
     resolve_conflict_and_sync, restore_version, save_connection, save_connection_and_sync,
-    set_options, sidebar_indicator, sync_now, test_connection, tick, undo_resolution_and_refresh,
+    save_connection_only, set_options, sidebar_indicator, sync_now, test_connection, tick, undo_resolution_and_refresh,
     CloudBackendKind, CloudConnectionConfig, CloudContextFactory, CloudFailure, CloudFailureKind,
     CloudForegroundAction, CloudLibraryTarget, CloudMsgSink, CloudScheduler, CloudSecret,
     CloudStatusInput, CloudSyncContext, CloudSyncOutcomeKind, CloudSyncSnapshot, CloudSyncState,
@@ -210,6 +210,7 @@ fn snapshot_base(generation: u64, connection: Option<CloudConnectionConfig>) -> 
         last_failure: None,
         backoff_until_ms: None,
         backoff_attempts: 0,
+        skipped_oversize: Vec::new(),
     }
 }
 
@@ -479,6 +480,7 @@ fn status_derivation_covers_all_states_and_precedence() {
         syncing: false,
         open_conflicts: 0,
         pending_local_change: false,
+        skipped_oversize: 0,
         last_failure: None,
     });
     assert_eq!(synced, CloudSyncStatus::Synced);
@@ -2043,4 +2045,96 @@ fn cancelled_failure_kind_does_not_show_error_or_block_auto_schedule() {
     );
     assert_eq!(cancelled.0.unwrap_err(), CANCELLED_MESSAGE);
     assert!(cancelled.1.is_none());
+}
+
+#[test]
+fn pause_stops_initial_sync_at_boundary_and_resume_skips_completed_objects() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("library");
+    let config_dir = tmp.path().join("config");
+    let backend = Fullfold::open(&root).unwrap();
+    let id = capture_article(&backend, "暂停续传", BASE_TEXT);
+    let dir = item_dir(&root, &id);
+    fs::create_dir_all(dir.join("files")).unwrap();
+    for i in 0..12 {
+        let mut bytes = vec![0u8; 2048];
+        bytes[0] = i as u8;
+        bytes[1] = 0x3C;
+        fs::write(dir.join(format!("files/p-{i:02}.bin")), bytes).unwrap();
+    }
+    let library_id = backend.info().id;
+    let remote = Arc::new(MemoryRemote::new());
+    let store = Arc::new(InMemorySecretStore::new());
+    let pause = Arc::new(AtomicBool::new(false));
+    let events: Arc<Mutex<Vec<fullfold_core::sync::SyncProgress>>> =
+        Arc::new(Mutex::new(Vec::new()));
+    let events_progress = events.clone();
+    let pause_trigger = pause.clone();
+    let triggered = Arc::new(AtomicBool::new(false));
+    let ctx = connected_ctx(
+        root.clone(),
+        config_dir.clone(),
+        library_id.clone(),
+        1,
+        store.clone(),
+        remote.clone(),
+        Arc::new(AtomicUsize::new(0)),
+    )
+    .with_pause(pause.clone())
+    .with_progress(Arc::new(move |progress| {
+        if progress.phase == fullfold_core::sync::SyncPhase::Uploading
+            && progress.objects_done >= 2
+            && !triggered.swap(true, Ordering::SeqCst)
+        {
+            pause_trigger.store(true, Ordering::SeqCst);
+        }
+        events_progress.lock().unwrap().push(progress);
+    }));
+    let config = s3_config("暂停测试");
+    let secret = CloudSecret::s3("alice-key", "secret-value");
+    save_connection_only(&ctx, &config, &secret, false).unwrap();
+    // 清掉连接保存时可能产生的进度，确保从干净状态开始。
+    let paths = SyncPaths::for_library(&config_dir, &library_id);
+    paths.clear_progress().unwrap();
+
+    let paused = sync_now(&ctx, true, CloudSyncTrigger::ManualSync, NOW);
+    assert_eq!(
+        paused.outcome.as_ref().map(|o| o.kind),
+        Some(CloudSyncOutcomeKind::Paused)
+    );
+    assert!(remote.head().is_none(), "暂停发生在 head 写入前");
+    assert!(paused.snapshot.last_failure.is_none(), "暂停不得记为失败");
+    let state = state_of(&ctx);
+    assert!(state.last_error.is_none());
+    let progress = paths.load_progress().unwrap().expect("暂停保留断点进度");
+    assert!(!progress.completed_objects.is_empty());
+    assert!(progress.objects_total.unwrap_or(0) > progress.completed_objects.len());
+    let stored = remote.stored_objects();
+    for key in &progress.completed_objects {
+        assert!(stored.contains_key(key));
+    }
+    // 暂停后不应再发起新的远端请求：放行恢复前调用次数保持不变。
+    let calls_before = remote.put_object_calls();
+    std::thread::sleep(Duration::from_millis(60));
+    assert_eq!(remote.put_object_calls(), calls_before);
+
+    // 恢复：清暂停令牌后同步只上传剩余对象。
+    pause.store(false, Ordering::SeqCst);
+    let put_before = remote.put_object_log().len();
+    let resumed = sync_now(&ctx, true, CloudSyncTrigger::ManualSync, NOW + 1_000);
+    assert_eq!(
+        resumed.outcome.as_ref().map(|o| o.kind),
+        Some(CloudSyncOutcomeKind::Uploaded)
+    );
+    assert!(remote.head().is_some());
+    let reuploaded: Vec<String> = remote.put_object_log()[put_before..]
+        .iter()
+        .map(|(key, _)| key.relative_path())
+        .filter(|key| progress.completed_objects.contains(key))
+        .collect();
+    assert!(reuploaded.is_empty(), "恢复后不得重传：{reuploaded:?}");
+    assert!(paths.load_progress().unwrap().is_none(), "完成后清理进度文件");
+    let events = events.lock().unwrap();
+    assert!(events.iter().any(|p| p.phase == fullfold_core::sync::SyncPhase::Scanning));
+    assert!(events.iter().any(|p| p.phase == fullfold_core::sync::SyncPhase::Uploading));
 }

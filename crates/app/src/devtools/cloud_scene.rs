@@ -640,6 +640,7 @@ fn status_name(status: &CloudSyncStatus) -> &'static str {
         CloudSyncStatus::Conflict => "Conflict",
         CloudSyncStatus::AuthExpired => "AuthExpired",
         CloudSyncStatus::Error(_) => "Error",
+        CloudSyncStatus::PartialUpload => "PartialUpload",
     }
 }
 

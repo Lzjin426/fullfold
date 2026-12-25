@@ -17,6 +17,10 @@ impl SyncRemote for CancellableRemote {
         self.cancel.load(Ordering::SeqCst)
     }
 
+    fn is_paused(&self) -> bool {
+        self.pause.load(Ordering::SeqCst)
+    }
+
     fn test_connection(&self) -> Result<(), RemoteError> {
         self.run(|remote| remote.test_connection())
     }

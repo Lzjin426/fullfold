@@ -1883,6 +1883,7 @@ pub fn merge_snapshots(
         tree_sha: String::new(),
         excluded_video_paths,
         content_files,
+        skipped_oversize: ours.skipped_oversize.clone(),
     };
     snapshot.rebuild_tree()?;
 
