@@ -23,9 +23,10 @@ fn sample_inventory() -> ScopeInventory {
 }
 
 fn sample_quota() -> CloudQuota {
+    // 与定稿原型一致：已用 1.5 GB / 上限 5 GB → 可用 3.5 GB。
     CloudQuota::Known {
-        used_bytes: 1536 * MB,
-        total_bytes: 5120 * MB,
+        used_bytes: 1500 * MB,
+        total_bytes: 5000 * MB,
     }
 }
 
@@ -42,15 +43,17 @@ fn defaults_are_images_and_clips_on_videos_off_and_copy_matches_prototype() {
     assert_eq!(eval.total_label, "可用 3.5 GB");
     assert_eq!(eval.count_label, "已选 1,596 项");
     assert_eq!(eval.used_label, "已用 1.5 GB / 5 GB");
-    assert_eq!(eval.expected_label, "预计上传 2.33 GB");
-    assert_eq!(eval.hint, "同步后预计还剩 1.17 GB。");
+    assert_eq!(eval.expected_label, "预计上传 2.39 GB");
+    assert_eq!(eval.hint, "同步后预计还剩 1.11 GB。");
     assert!(eval.can_start && !eval.warn && !eval.unknown && !eval.empty);
     assert!(!eval.show_fix);
     assert!((eval.used_fraction - 0.3).abs() < 0.001);
-    assert!((eval.estimate_fraction - 2386.0 / 5120.0).abs() < 0.001);
+    assert!((eval.estimate_fraction - 2386.0 / 5000.0).abs() < 0.001);
 
     assert_eq!(format_scope_size(86 * MB), "86 MB");
-    assert_eq!(format_scope_size(2300 * MB), "2.25 GB");
+    assert_eq!(format_scope_size(2300 * MB), "2.3 GB");
+    assert_eq!(format_scope_size(1800 * MB), "1.8 GB");
+    assert_eq!(format_scope_size(686 * MB), "686 MB");
     assert_eq!(format_scope_count(1284), "1,284");
     assert_eq!(format_scope_count(0), "0");
 }
@@ -89,10 +92,10 @@ fn over_quota_blocks_start_and_fix_drops_videos() {
     assert!(scope.toggle(ScopeCategory::Videos));
     let eval = scope.evaluation();
     assert!(eval.warn && !eval.can_start);
-    assert_eq!(eval.over_by, Some(602 * MB));
+    assert_eq!(eval.over_by, Some(686 * MB));
     assert_eq!(
         eval.hint,
-        "云端还差 602 MB。请减少同步内容或释放云端空间。"
+        "云端还差 686 MB。请减少同步内容或释放云端空间。"
     );
     assert_eq!(eval.fix_label, "取消选择视频");
     assert!(scope.start().is_none(), "容量不足不得开始");
@@ -353,9 +356,9 @@ fn snapshot_scope_fields_drive_choosing_deferred_started_and_legacy_upgrade() {
     assert!(eval.unknown && eval.can_start && eval.hint == SCOPE_HINT_UNKNOWN);
     assert_eq!(eval.count_label, "已选 1,596 项");
     assert_eq!(eval.selected_bytes, 2386 * MB);
-    assert_eq!(eval.expected_label, "预计上传 2.33 GB");
+    assert_eq!(eval.expected_label, "预计上传 2.39 GB");
 
-    assert!(state.apply_capacity(generation, Ok(capacity(SyncScope::default(), Some(1536 * MB), None, 2386 * MB))));
+    assert!(state.apply_capacity(generation, Ok(capacity(SyncScope::default(), Some(1500 * MB), None, 2386 * MB))));
     let eval = state.scope_view().evaluation();
     assert!(eval.unknown && eval.can_start);
     assert_eq!(eval.used_label, "已用 1.5 GB");
@@ -363,13 +366,13 @@ fn snapshot_scope_fields_drive_choosing_deferred_started_and_legacy_upgrade() {
 
     assert!(state.apply_capacity(
         generation,
-        Ok(capacity(SyncScope::default(), Some(1536 * MB), Some(5120 * MB), 2386 * MB)),
+        Ok(capacity(SyncScope::default(), Some(1500 * MB), Some(5000 * MB), 2386 * MB)),
     ));
     let eval = state.scope_view().evaluation();
     assert!(!eval.unknown && !eval.warn && eval.can_start);
     assert_eq!(eval.total_label, "可用 3.5 GB");
     assert_eq!(eval.used_label, "已用 1.5 GB / 5 GB");
-    assert_eq!(eval.hint, "同步后预计还剩 1.17 GB。");
+    assert_eq!(eval.hint, "同步后预计还剩 1.11 GB。");
 
     // 旧代次容量回包被忽略；失败回包保留旧容量、不冒充 0。
     assert!(!state.apply_capacity(generation.wrapping_add(1), Ok(capacity(SyncScope::default(), None, None, 0))));
@@ -381,7 +384,7 @@ fn snapshot_scope_fields_drive_choosing_deferred_started_and_legacy_upgrade() {
     state.set_local_scope(picked);
     let eval = state.scope_view().evaluation();
     assert_eq!(eval.count_label, "已选 1,608 项");
-    assert_eq!(eval.expected_label, "预计上传 4.09 GB");
+    assert_eq!(eval.expected_label, "预计上传 4.19 GB");
 
     // 运行态调整成全不选：底层 fail-closed 回落 NotStarted，UI 按门退回选择页。
     assert!(state.apply_update(
@@ -462,7 +465,7 @@ fn first_sync_progress_pause_resume_blocked_and_oversize_mapping() {
     assert_eq!(view.phase, "正在上传");
     assert_eq!(view.percent, 47);
     assert_eq!(view.uploaded_label, "39 / 82 个对象");
-    assert!(view.bytes_label.starts_with("已上传 1.11 GB / 2.33 GB"));
+    assert!(view.bytes_label.starts_with("已上传 1.14 GB / 2.39 GB"));
     assert_eq!(view.status, SCOPE_RUNNING_NOTE);
 
     // 暂停：保留进度、按钮变主按钮「继续同步」。
@@ -737,19 +740,19 @@ fn used_only_shows_used_and_estimate_with_segmented_meter_and_fix_refreshes() {
     let selection = ScopeSelection::default();
     let inventory = sample_inventory();
     let quota = CloudQuota::UsedOnly {
-        used_bytes: 1536 * MB,
+        used_bytes: 1500 * MB,
     };
     let eval = evaluate_scope_estimated(selection, inventory, quota, Some(2386 * MB));
     assert!(eval.unknown, "上限未知仍按未知态提示，允许手动开始");
     assert!(eval.can_start && !eval.warn && !eval.empty);
     assert_eq!(eval.total_label, "容量未知");
     assert_eq!(eval.used_label, "已用 1.5 GB");
-    assert_eq!(eval.expected_label, "预计上传 2.33 GB");
+    assert_eq!(eval.expected_label, "预计上传 2.39 GB");
     assert_eq!(eval.hint, SCOPE_HINT_UNKNOWN);
     assert!(eval.show_fix);
     assert_eq!(eval.fix_label, SCOPE_FIX_REFRESH);
     // 分段条按「已用 + 预计上传」占比填充（不冒充剩余/上限）。
-    let used_share = 1536.0 / (1536.0 + 2386.0);
+    let used_share = 1500.0 / (1500.0 + 2386.0);
     assert!((eval.used_fraction - used_share as f32).abs() < 0.001);
     assert!((eval.used_fraction + eval.estimate_fraction - 1.0).abs() < 0.001);
 
@@ -765,14 +768,14 @@ fn over_quota_without_videos_hides_drop_videos_fix_button() {
     let selection = ScopeSelection::default();
     let inventory = sample_inventory();
     let quota = CloudQuota::Known {
-        used_bytes: 1536 * MB,
-        total_bytes: 5120 * MB,
+        used_bytes: 1500 * MB,
+        total_bytes: 5000 * MB,
     };
-    // 仅图像+剪藏就超限（预计上传 4000 MB > 可用 3584 MB）。
+    // 仅图像+剪藏就超限（预计上传 4000 MB > 可用 3500 MB）。
     let eval = evaluate_scope_estimated(selection, inventory, quota, Some(4000 * MB));
     assert!(eval.warn && !eval.can_start);
-    assert_eq!(eval.over_by, Some(416 * MB));
-    assert_eq!(eval.hint, "云端还差 416 MB。请减少同步内容或释放云端空间。");
+    assert_eq!(eval.over_by, Some(500 * MB));
+    assert_eq!(eval.hint, "云端还差 500 MB。请减少同步内容或释放云端空间。");
     assert!(!eval.show_fix && eval.fix_label.is_empty());
 
     let with_videos = ScopeSelection {
@@ -946,4 +949,75 @@ fn first_sync_completed_only_after_new_connection_success_and_u1_u2_wiring_prese
     }
     assert!(!persist.contains("state.log.clear()"));
     assert!(!bg.contains("state.log.clear()"));
+}
+
+#[test]
+fn blocked_first_sync_without_progress_uses_blocked_copy_and_primary_continue() {
+    let selection = ScopeSelection::default();
+    let inventory = Some(sample_inventory());
+    // 真实 507 后 apply_update 清 progress=None：仍必须显示阻塞文案与主按钮「继续同步」。
+    let view = scope_run_view(selection, inventory, None, false, false, true, "WebDAV", 0);
+    assert_eq!(view.phase, SCOPE_BLOCKED_PHASE);
+    assert_eq!(view.status, SCOPE_BLOCKED_NOTE);
+    assert!(view.blocked && !view.done);
+    assert_eq!(view.pause_label, Some("继续同步"));
+    assert!(view.pause_primary);
+    assert_eq!(view.percent, 0);
+    assert_eq!(view.scanned_label, "0 / 1,596 项");
+    assert_eq!(view.uploaded_label, "0 / 1,596 项");
+    assert!(view.bytes_label.starts_with("已上传 0 MB / 2.39 GB"));
+    // 同一状态下点击「继续同步」→ RetryNow（手动重试、不改 paused）。
+    assert_eq!(scope_pause_action(view.blocked, false), ScopePauseAction::RetryNow);
+    // 非阻塞且无进度保持原「等待开始 / 暂停同步」。
+    let waiting = scope_run_view(selection, inventory, None, false, false, false, "WebDAV", 0);
+    assert_eq!(waiting.phase, "等待开始");
+    assert!(!waiting.blocked && waiting.pause_label == Some("暂停同步"));
+    // 真暂停且无进度保持「已暂停 / 继续同步」（toggle）。
+    let paused = scope_run_view(selection, inventory, None, true, false, false, "WebDAV", 0);
+    assert_eq!(paused.phase, "已暂停");
+    assert_eq!(paused.pause_label, Some("继续同步"));
+    assert_eq!(scope_pause_action(paused.blocked, true), ScopePauseAction::TogglePause);
+}
+
+#[test]
+fn top_status_row_blocked_toggle_label_and_retry_action_match_scope_block() {
+    // 顶部状态行在 QuotaFull 且未暂停时：文案「继续同步」，点击走 RetryNow（不是暂停）。
+    assert_eq!(daily_pause_toggle_label(true, false), "继续同步");
+    assert_eq!(scope_pause_action(true, false), ScopePauseAction::RetryNow);
+    // 真暂停仍显示继续并切换暂停；正常运行显示暂停并切换暂停。
+    assert_eq!(daily_pause_toggle_label(false, true), "继续同步");
+    assert_eq!(scope_pause_action(false, true), ScopePauseAction::TogglePause);
+    assert_eq!(daily_pause_toggle_label(false, false), "暂停同步");
+    assert_eq!(scope_pause_action(false, false), ScopePauseAction::TogglePause);
+    // 接线断言：运行态顶部按钮使用该文案并以 scope_pause_resume 分发。
+    let running = include_str!("../../src/ui/settings/cloud_sync/running.rs");
+    assert!(running.contains("daily_pause_toggle_label(true, paused)"));
+    assert!(running.contains("cloud_sync_scope_pause_resume(cx)"));
+    assert!(!running.contains("cloud_sync_toggle_pause(cx)"));
+}
+
+#[test]
+fn prototype_1000_based_capacity_formatting() {
+    // 原型 JS：x>=1000 ? +(x/1000).toFixed(2)+" GB" : Math.round(x)+" MB"
+    assert_eq!(format_scope_size(2300 * MB), "2.3 GB");
+    assert_eq!(format_scope_size(1800 * MB), "1.8 GB");
+    assert_eq!(format_scope_size(2386 * MB), "2.39 GB");
+    assert_eq!(format_scope_size(686 * MB), "686 MB");
+    assert_eq!(format_scope_size(1114 * MB), "1.11 GB");
+    // 定稿原型数据：图像 2300 + 剪藏 86 + 视频 1800；可用 3500 MB（已用 1500 / 上限 5000）。
+    let inventory = sample_inventory();
+    let base = evaluate_scope(ScopeSelection::default(), inventory, sample_quota());
+    assert_eq!(base.expected_label, "预计上传 2.39 GB");
+    assert_eq!(base.hint, "同步后预计还剩 1.11 GB。");
+    let all = evaluate_scope(
+        ScopeSelection {
+            images: true,
+            clips: true,
+            videos: true,
+        },
+        inventory,
+        sample_quota(),
+    );
+    assert_eq!(all.hint, "云端还差 686 MB。请减少同步内容或释放云端空间。");
+    assert_eq!(all.fix_label, "取消选择视频");
 }

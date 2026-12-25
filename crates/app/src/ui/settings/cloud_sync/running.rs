@@ -44,6 +44,7 @@ impl AppView {
                     | CloudSyncStatus::PartialUpload
             );
         let actions = daily_actions(&status, enabled, paused);
+        let quota_blocked = enabled && !paused && status == CloudSyncStatus::QuotaFull;
 
         // ---- 当前存储 ----
         let storage_info = v_flex()
@@ -180,7 +181,11 @@ impl AppView {
                 }
             }
         }
-        if let Some(label) = actions.toggle_pause_label {
+        if let Some(label) = if quota_blocked {
+            Some(daily_pause_toggle_label(true, paused))
+        } else {
+            actions.toggle_pause_label
+        } {
             let key = "set:cloud:pause";
             status_controls.push(cloud_button(
                 s,
@@ -189,7 +194,8 @@ impl AppView {
                 SettingsButtonKind::Ghost,
                 true,
                 self.hover_value(key),
-                |this, _, _, cx| this.cloud_sync_toggle_pause(cx),
+                // 阻塞且未暂停时走手动重试（同 RetryNow，不改 paused）；真暂停/正常态才切换暂停。
+                |this, _, _, cx| this.cloud_sync_scope_pause_resume(cx),
                 cx,
             ));
         }

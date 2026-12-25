@@ -1685,7 +1685,11 @@ fn truth_mutation_paths_trigger_cloud_local_change_hook() {
         ("app/messages_activity.rs", "Msg::CaptureSaved {", "Msg::RecapturePrompt {"),
         ("app/messages_activity.rs", "Msg::ImportDone(result)", "Msg::Thumb {"),
         ("app/messages_activity.rs", "Msg::PaletteBackfillDone", "_ => unreachable!(\"message dispatched to wrong handler\")"),
-        ("app/messages_activity.rs", "Msg::Patched {", "Msg::TrashRestoreDone {"),
+        // 主窗 patch 回包处理已迁到 messages_patched.rs::handle_patched_message（成功分支含
+        // cloud_note_local_change!）；独立阅读窗经 reader_popout_ops 回调主窗
+        // apply_external_reader_patch_hooks 同一口径，见下方独立断言。
+        ("app/messages_patched.rs", "pub(crate) fn handle_patched_message", ""),
+        ("app/reader_popout_ops.rs", "pub(crate) fn apply_external_reader_patch_hooks", "/// 后台消息唤醒监听"),
         ("app/messages_activity.rs", "Msg::OpDone { what, result }", "Msg::ImportProgress(p)"),
         ("app/messages_quiet.rs", "Msg::QuietSyncItem", "Msg::QuietScanDone"),
         ("app/messages_quiet.rs", "Msg::QuietNotesPushed", "Msg::QuietUnlinked"),
@@ -1716,6 +1720,20 @@ fn truth_mutation_paths_trigger_cloud_local_change_hook() {
     ] {
         assert_hook_in_window(file, start, end, hook);
     }
+    // 独立阅读窗写回主窗的跨窗交付必须调用 apply_external_reader_patch_hooks（其内含 hook），
+    // 防止独立窗批注写回漏掉云同步本地改动标记。
+    let popout_src = app_source("app/reader_popout_ops.rs");
+    let sync_start = popout_src
+        .find("pub(crate) fn sync_popout_patch_to_main")
+        .expect("独立窗写回主窗处理函数");
+    let sync_rest = &popout_src[sync_start..];
+    let sync_end = sync_rest
+        .find("let _ = (item, prev_highlights, skip);")
+        .expect("独立窗写回主窗主窗分支结束");
+    assert!(
+        sync_rest[..sync_end].contains("apply_external_reader_patch_hooks"),
+        "独立阅读窗 patch 写回主窗未调用 apply_external_reader_patch_hooks"
+    );
     // 钩子确实进入 pending 并安排防抖同步。
     let sync_src = app_source("app/cloud_sync.rs");
     let note_start = sync_src.find("pub(crate) fn cloud_sync_note_local_change").unwrap();

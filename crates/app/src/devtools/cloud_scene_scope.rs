@@ -94,8 +94,8 @@ pub(super) fn sample_capacity(scope: SyncScope, quota: CloudQuota) -> SyncCapaci
 pub(super) fn known_quota_sample() -> CloudQuota {
     const MB: u64 = 1024 * 1024;
     CloudQuota::Known {
-        used_bytes: 1536 * MB,
-        total_bytes: 5120 * MB,
+        used_bytes: 1500 * MB,
+        total_bytes: 5000 * MB,
     }
 }
 

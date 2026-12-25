@@ -235,11 +235,12 @@ impl CloudQuota {
     }
 }
 
-/// 字节数按定稿口径格式化：≥1000 MB 显示 GB（1024 进制、最多两位小数去尾零），否则四舍五入 MB。
+/// 字节数按定稿原型口径格式化：MB 先按 1024 进制换算，≥1000 再按 1000 进制显示 GB
+/// （最多两位小数、去尾零：2300 MB → `2.3 GB`、2386 MB → `2.39 GB`），否则四舍五入 MB。
 pub fn format_scope_size(bytes: u64) -> String {
     let mb = bytes as f64 / (1024.0 * 1024.0);
     if mb >= 1000.0 {
-        let gb = bytes as f64 / (1024.0 * 1024.0 * 1024.0);
+        let gb = mb / 1000.0;
         let raw = format!("{gb:.2}");
         let trimmed = raw.trim_end_matches('0').trim_end_matches('.');
         format!("{trimmed} GB")
@@ -442,6 +443,15 @@ pub fn scope_pause_action(blocked: bool, paused: bool) -> ScopePauseAction {
         ScopePauseAction::RetryNow
     } else {
         ScopePauseAction::TogglePause
+    }
+}
+
+/// 运行态顶部/首次同步区块的暂停-继续按钮文案：空间不足阻塞且未暂停时显示「继续同步」。
+pub fn daily_pause_toggle_label(quota_blocked: bool, paused: bool) -> &'static str {
+    if (quota_blocked && !paused) || paused {
+        "继续同步"
+    } else {
+        "暂停同步"
     }
 }
 

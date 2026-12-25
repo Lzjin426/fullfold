@@ -72,6 +72,23 @@ pub fn scope_run_view(
         };
     }
     let Some(progress) = progress else {
+        // 真实 507/配额失败后 apply_update 会清 progress；此时阻塞态不得退回「等待开始/暂停同步」。
+        if quota_blocked {
+            return ScopeRunView {
+                phase: SCOPE_BLOCKED_PHASE.to_string(),
+                percent: 0,
+                fraction: 0.0,
+                scanned_label: format!("0 / {} 项", format_scope_count(total_count)),
+                uploaded_label: format!("0 / {} 项", format_scope_count(total_count)),
+                bytes_label: format!("已上传 0 MB / {}", format_scope_size(total_bytes)),
+                status: SCOPE_BLOCKED_NOTE.to_string(),
+                pause_label: Some("继续同步"),
+                pause_primary: true,
+                done: false,
+                blocked: true,
+                oversize_note,
+            };
+        }
         let phase = if paused {
             "已暂停".to_string()
         } else {
