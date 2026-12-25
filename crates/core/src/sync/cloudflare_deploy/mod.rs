@@ -44,6 +44,8 @@ pub const DEFAULT_QUOTA_DO_BYTES: &str = "4294967296";
 pub const DEFAULT_QUOTA_R2_BYTES: &str = "9663676416";
 /// Worker 就绪轮询总超时（毫秒）。
 pub const READINESS_TIMEOUT_MS: u64 = 30_000;
+/// 刚部署的同步服务（workers.dev）不可达时的人话提示：资源已创建，不应让用户误以为要重来。
+pub const DEPLOY_SERVICE_UNREACHABLE_MESSAGE: &str = "无法连接刚部署的同步服务，请检查网络或代理能否访问 workers.dev 后重试；服务已创建，不会重复创建。";
 
 /// 检查点中记录「Worker 迁移已应用」的扩展字段名（未知字段原样保留）。
 const MIGRATIONS_APPLIED_KEY: &str = "worker_migrations_applied";
@@ -159,6 +161,8 @@ pub enum DeployErrorKind {
     TokenInvalid,
     /// 网络中断、连接拒绝或超时。
     Network,
+    /// 刚部署的同步服务（workers.dev）经当前网络/代理不可达（资源已创建，可重试连接）。
+    ServiceUnreachable,
     /// 在安全边界被暂停（可凭检查点续跑）。
     Paused,
     /// 已被取消。
@@ -199,6 +203,7 @@ impl DeployError {
         match &self.kind {
             DeployErrorKind::TokenInvalid => "令牌无效，请重新生成。".to_string(),
             DeployErrorKind::Network => "部署中断，请检查网络后重试。".to_string(),
+            DeployErrorKind::ServiceUnreachable => DEPLOY_SERVICE_UNREACHABLE_MESSAGE.to_string(),
             DeployErrorKind::Paused => "部署已暂停，可稍后继续。".to_string(),
             DeployErrorKind::Cancelled => "部署已取消。".to_string(),
             DeployErrorKind::Api { status, code } => {
@@ -228,7 +233,7 @@ impl DeployError {
     /// 是否适合直接重试（网络、限流、3xx/5xx 与暂停）；令牌/配置/协议错误不可重试。
     pub fn retryable(&self) -> bool {
         match &self.kind {
-            DeployErrorKind::Network | DeployErrorKind::Paused => true,
+            DeployErrorKind::Network | DeployErrorKind::ServiceUnreachable | DeployErrorKind::Paused => true,
             DeployErrorKind::TokenInvalid | DeployErrorKind::Cancelled => false,
             DeployErrorKind::Api { status, .. } => {
                 matches!(status, 300..=399 | 408 | 429 | 500..=599)

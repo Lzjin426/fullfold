@@ -672,7 +672,6 @@ fn backend_host(connection: &CloudConnectionConfig) -> Option<String> {
 
 fn deploy_status_name(deploy: &DeployProgress) -> &'static str {
     match deploy.status {
-        DeployStatus::Idle if deploy.elapsed_secs >= DEPLOY_TOTAL_SECONDS => "done",
         DeployStatus::Idle => "idle",
         DeployStatus::Running => "running",
         DeployStatus::Paused => "paused",

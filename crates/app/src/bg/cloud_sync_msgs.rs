@@ -391,7 +391,7 @@ pub enum CloudSyncMsg {
         step: u8,
         /// 脱敏进度描述。
         detail: String,
-        /// 本次执行已进行秒数（UI 按 19 秒视觉上限封顶）。
+        /// 本次执行已进行真实秒数（UI 原样展示，不设上限）。
         elapsed_secs: f32,
         /// 已确定的 Worker 基址。
         worker_url: Option<String>,

@@ -13,6 +13,7 @@ impl AppView {
         let Some(target) = self.cloud_sync_target() else {
             return;
         };
+        self.cloud_sync.note_deploy_started();
         self.bg
             .send(Job::CloudSync(CloudSyncJob::CloudSyncDeployStart {
                 target,
@@ -30,6 +31,7 @@ impl AppView {
             return;
         };
         let token = token.trim().to_string();
+        self.cloud_sync.note_deploy_started();
         self.bg
             .send(Job::CloudSync(CloudSyncJob::CloudSyncDeployResume {
                 target,
@@ -70,6 +72,38 @@ impl AppView {
                     target,
                 }));
         }
+    }
+
+    /// 部署完成切运行态后在既有串行后台队列派发一次首次全量同步（尊重启用/暂停，
+    /// 不阻塞 UI；连接快照未到时保留待派发，由快照到达后补派；重复完成回包不双发）。
+    pub(crate) fn cloud_sync_dispatch_after_deploy(&mut self, cx: &mut Context<Self>) -> bool {
+        self.cloud_sync.note_deploy_finished();
+        self.cloud_sync_flush_deploy_sync(cx)
+    }
+
+    /// 待派发的部署后首次全量同步：能认领时派发一次 `force_full`，否则保留/放弃。
+    pub(crate) fn cloud_sync_flush_deploy_sync(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.cloud_sync.has_pending_deploy_sync() {
+            return false;
+        }
+        let Some(target) = self.cloud_sync_target() else {
+            return false;
+        };
+        let generation = target.library_gen;
+        let foreground = self.cloud_sync.foreground;
+        let pending_local_change = self.cloud_sync.pending_local_change;
+        if !self.cloud_sync.try_claim_deploy_full_sync(generation) {
+            cx.notify();
+            return false;
+        }
+        self.bg.send(Job::CloudSync(CloudSyncJob::CloudSyncAutoTick {
+            target,
+            foreground,
+            pending_local_change,
+            force_full: true,
+        }));
+        cx.notify();
+        true
     }
 
     /// 令牌输入框内容变化：清除后台内存令牌；运行中同时取消旧部署（静默、保留检查点）。
@@ -152,6 +186,8 @@ impl AppView {
                         if self.cloud_sync.connection.is_none() {
                             self.cloud_sync_refresh(cx);
                         }
+                        // 连接已落盘：立即在后台串行队列派发首次全量同步，不阻塞运行态。
+                        self.cloud_sync_dispatch_after_deploy(cx);
                     }
                     Err(message) => {
                         let ui = &mut self.window_controls.cloud_sync_ui;

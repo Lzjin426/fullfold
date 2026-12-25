@@ -560,7 +560,7 @@ impl AppView {
         cx.notify();
     }
 
-    /// 部署期间本地计时刷新（200ms 一次；真实步骤与完成由后台消息驱动，19 秒封顶）。
+    /// 部署期间本地计时刷新（200ms 一次；真实步骤与完成由后台消息驱动，不设时间上限）。
     fn cloud_sync_spawn_deploy_ticker(&mut self, cx: &mut Context<Self>) {
         let generation = self.window_controls.cloud_sync_ui.bump_deploy_tick();
         cx.spawn(async move |this, cx| {
@@ -578,7 +578,7 @@ impl AppView {
                     }
                     ui.deploy.tick(0.2);
                     cx.notify();
-                    ui.deploy.elapsed_secs < DEPLOY_TOTAL_SECONDS
+                    true
                 });
                 if !matches!(keep, Ok(true)) {
                     break;

@@ -5,6 +5,7 @@ use serde_json::Value;
 use super::http;
 use super::{
     CloudflareAccount, CloudflareDeployConfig, DeployError, DeployErrorKind, DeployOptions,
+    DEPLOY_SERVICE_UNREACHABLE_MESSAGE,
 };
 use crate::sync::remote::{RemoteError, RemoteErrorKind, SyncBackend};
 use crate::sync::selfhost::SelfHostSetupFailure;
@@ -152,8 +153,8 @@ pub(super) fn map_setup_failure(failure: SelfHostSetupFailure) -> DeployError {
 pub(super) fn map_setup_remote_error(error: RemoteError, code: Option<&str>) -> DeployError {
     match error.kind {
         RemoteErrorKind::Network | RemoteErrorKind::Io(_) => DeployError::new(
-            DeployErrorKind::Network,
-            "调用首次初始化接口时网络中断。",
+            DeployErrorKind::ServiceUnreachable,
+            DEPLOY_SERVICE_UNREACHABLE_MESSAGE,
         ),
         RemoteErrorKind::Auth | RemoteErrorKind::Permission => DeployError::new(
             DeployErrorKind::TokenInvalid,
@@ -211,8 +212,8 @@ pub(super) fn map_setup_remote_error(error: RemoteError, code: Option<&str>) -> 
 pub(super) fn map_connect_error(error: &RemoteError) -> DeployError {
     match &error.kind {
         RemoteErrorKind::Network | RemoteErrorKind::Io(_) => DeployError::new(
-            DeployErrorKind::Network,
-            "连接校验时网络中断。",
+            DeployErrorKind::ServiceUnreachable,
+            DEPLOY_SERVICE_UNREACHABLE_MESSAGE,
         ),
         RemoteErrorKind::Config(message) => invalid_config(message.clone()),
         _ => DeployError::new(

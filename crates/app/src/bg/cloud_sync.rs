@@ -297,18 +297,31 @@ pub fn test_connection(
     Ok("连接成功，可以开始同步了。".to_string())
 }
 
-/// 保存连接（非密配置 + 系统凭据存储）并触发首次/立即同步。
+/// 只保存连接（非密配置 + 系统凭据存储 + 状态落盘），**不发任何网络请求**。
 ///
 /// 写入顺序保证旧连接不丢：先写新凭据 → 删除旧连接凭据（失败则回滚新凭据并保留旧连接）
 /// → 最后原子写 `connection.json`（失败则清理新凭据并尽量恢复旧凭据）。
-#[allow(clippy::too_many_arguments)]
-pub fn save_connection_and_sync(
+pub fn save_connection_only(
     ctx: &CloudSyncContext,
     config: &CloudConnectionConfig,
     secret: &CloudSecret,
     sync_videos: bool,
-    now_ms: i64,
 ) -> Result<CloudSyncUpdate, String> {
+    let normalized = persist_connection(ctx, config, secret, sync_videos)?;
+    Ok(update_from_bundle(
+        ctx,
+        Some(normalized),
+        CloudSyncTrigger::SaveConnection,
+        None,
+    ))
+}
+
+fn persist_connection(
+    ctx: &CloudSyncContext,
+    config: &CloudConnectionConfig,
+    secret: &CloudSecret,
+    sync_videos: bool,
+) -> Result<CloudConnectionConfig, String> {
     let normalized = (*config).clone().normalized();
     let config = &normalized;
     config.validate()?;
@@ -361,9 +374,24 @@ pub fn save_connection_and_sync(
     state.last_error = None;
     write_persisted_failure(&mut state, None, None, 0);
     save_bundle_state(ctx, &state);
+    Ok(normalized)
+}
+
+/// 保存连接（非密配置 + 系统凭据存储）并触发首次/立即同步。
+///
+/// 写入顺序与回滚语义见 [`save_connection_only`]；保存成功后立即走一次同步。
+#[allow(clippy::too_many_arguments)]
+pub fn save_connection_and_sync(
+    ctx: &CloudSyncContext,
+    config: &CloudConnectionConfig,
+    secret: &CloudSecret,
+    sync_videos: bool,
+    now_ms: i64,
+) -> Result<CloudSyncUpdate, String> {
+    let connection = persist_connection(ctx, config, secret, sync_videos)?;
     Ok(sync_with_connection(
         ctx,
-        (*config).clone(),
+        connection,
         true,
         CloudSyncTrigger::SaveConnection,
         now_ms,

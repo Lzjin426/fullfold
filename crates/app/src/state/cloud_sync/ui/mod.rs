@@ -121,7 +121,7 @@ pub fn form_intro(scene: CloudSyncScene) -> &'static str {
             "在已连接电脑上打开「设备与配对码」，生成一次性配对码。"
         }
         CloudSyncScene::DeployWizard => {
-            "用自己的免费 Cloudflare 账号部署，约需 19 秒。默认 4 GiB，无需绑卡。"
+            "用自己的免费 Cloudflare 账号部署，数据由你掌握。默认 4 GiB，无需绑卡。"
         }
         _ => "",
     }
