@@ -144,6 +144,7 @@ fn run_apple_scan(
             scan_ms: started.elapsed().as_millis() as u64,
             cache_used: false,
             eagle_folders: None,
+            skipped_links: 0,
         });
     if cancel.load(Ordering::Relaxed) {
         let _ = tx.send(Msg::QuietGalleryCanceled {

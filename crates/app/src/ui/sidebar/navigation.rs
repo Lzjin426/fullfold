@@ -234,12 +234,17 @@ impl AppView {
                     )
                     .when_some(apple_toggle, |d, toggle| d.child(toggle))
                     .when(!repo.available, |d| {
+                        let preset = repo.kind.is_local_preset();
                         d.child(
                             div()
                                 .flex_shrink_0()
                                 .text_size(px(11.))
-                                .text_color(p.danger)
-                                .child(crate::i18n::t("失联")),
+                                .text_color(if preset { p.text_tertiary } else { p.danger })
+                                .child(if preset {
+                                    crate::i18n::t("离线")
+                                } else {
+                                    crate::i18n::t("失联")
+                                }),
                         )
                     })
                     .when(repo.available && count.is_some(), |d| {

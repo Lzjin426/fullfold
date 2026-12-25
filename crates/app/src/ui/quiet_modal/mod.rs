@@ -24,6 +24,9 @@ use crate::quiet_cli::{QuietFolder, QuietLibrary};
 use crate::state::quiet_integration::QUIET_TWO_WAY_SYNC_ENABLED;
 use crate::ui::widgets::*;
 
+mod external_mount;
+pub(crate) use external_mount::{ExternalMountDialog, preset_tint_hex};
+
 fn cli_missing_help() -> &'static str {
     crate::i18n::t(crate::platform::caps().quiet_cli_missing_help)
 }
@@ -733,3 +736,7 @@ mod tests {
         assert_eq!(relative_folder("lib", "lib/work/reading"), "work/reading");
     }
 }
+
+#[cfg(test)]
+#[path = "../../../tests/unit/ui_external_mount_tests.rs"]
+mod external_mount_tests;

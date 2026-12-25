@@ -372,6 +372,7 @@ impl Worker {
                     }
                     true
                 };
+                let mut skipped_links = 0usize;
                 let outcome = match kind {
                     fullfold_core::config::settings::ExternalRepoKind::Quiet => {
                         fullfold_core::quiet_gallery::scan_with_progress(
@@ -392,6 +393,20 @@ impl Worker {
                             (gallery, false)
                         })
                     }
+                    fullfold_core::config::settings::ExternalRepoKind::Logseq
+                    | fullfold_core::config::settings::ExternalRepoKind::SiYuan
+                    | fullfold_core::config::settings::ExternalRepoKind::Screenshots
+                    | fullfold_core::config::settings::ExternalRepoKind::Telegram => {
+                        fullfold_core::external_presets::scan_preset_dir(&root, &mut report)
+                            .map(|(mut gallery, stats)| {
+                                skipped_links = stats.skipped_link_total();
+                                super::apple_ops::enrich_folder_video_metadata(&mut gallery, &root);
+                                let _ = fullfold_core::quiet_gallery::write_cached_gallery(
+                                    &cache, &root, &gallery,
+                                );
+                                (gallery, false)
+                            })
+                    }
                     fullfold_core::config::settings::ExternalRepoKind::ApplePhotos => {
                         // Apple 照片扫描统一在独立 ApplePool 工作线程执行，主 bg 循环已分流。
                         Err(fullfold_core::CoreError::Unsupported(
@@ -410,6 +425,7 @@ impl Worker {
                             scan_ms: started.elapsed().as_millis() as u64,
                             cache_used,
                             eagle_folders: None,
+                            skipped_links,
                         });
                         let _ = self.tx.send(Msg::QuietGalleryScanned {
                             repo_id,

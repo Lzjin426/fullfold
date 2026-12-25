@@ -104,7 +104,11 @@ impl AppView {
                         fullfold_core::config::settings::ExternalRepoKind::Obsidian => {
                             key_scope::ReadOnlySource::Obsidian
                         }
-                        fullfold_core::config::settings::ExternalRepoKind::Folder => {
+                        fullfold_core::config::settings::ExternalRepoKind::Folder
+                        | fullfold_core::config::settings::ExternalRepoKind::Logseq
+                        | fullfold_core::config::settings::ExternalRepoKind::SiYuan
+                        | fullfold_core::config::settings::ExternalRepoKind::Screenshots
+                        | fullfold_core::config::settings::ExternalRepoKind::Telegram => {
                             key_scope::ReadOnlySource::Folder
                         }
                         fullfold_core::config::settings::ExternalRepoKind::Eagle => {

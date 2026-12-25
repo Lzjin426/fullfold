@@ -370,7 +370,9 @@ impl ExternalSearchIndex {
             .follow_links(false)
             .max_depth(MAX_SCAN_DEPTH)
             .into_iter()
-            .filter_entry(keep_entry)
+            .filter_entry(|entry| {
+                keep_entry(entry) && !crate::external_presets::is_link_like(entry)
+            })
             .flatten()
         {
             seen += 1;
@@ -703,7 +705,16 @@ impl ExternalSearchIndex {
                     continue;
                 }
                 if let Some(allowed) = &allowed_kinds {
-                    if !allowed.contains(&kind) {
+                    // 四类本地目录预设（Logseq / 思源 / 截图 / Telegram 已另存）与「本机文件夹」
+                    // 同属文件夹来源组：筛选本机文件夹时必须一并命中。
+                    let group = |k: ExternalRepoKind| match k {
+                        ExternalRepoKind::Logseq
+                        | ExternalRepoKind::SiYuan
+                        | ExternalRepoKind::Screenshots
+                        | ExternalRepoKind::Telegram => ExternalRepoKind::Folder,
+                        other => other,
+                    };
+                    if !allowed.iter().any(|candidate| group(*candidate) == group(kind)) {
                         continue;
                     }
                 }

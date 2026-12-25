@@ -139,6 +139,10 @@ pub(crate) fn repo_kind_label(kind: ExternalRepoKind) -> String {
         ExternalRepoKind::Quiet => crate::i18n::t("Quiet 仓库").to_string(),
         ExternalRepoKind::Obsidian => crate::i18n::t("Obsidian 仓库").to_string(),
         ExternalRepoKind::Folder => crate::i18n::t("本机文件夹").to_string(),
+        ExternalRepoKind::Logseq => crate::i18n::t("Logseq 素材库").to_string(),
+        ExternalRepoKind::SiYuan => crate::i18n::t("思源笔记素材").to_string(),
+        ExternalRepoKind::Screenshots => crate::i18n::t("截图目录").to_string(),
+        ExternalRepoKind::Telegram => crate::i18n::t("Telegram 已另存").to_string(),
         ExternalRepoKind::ApplePhotos => crate::i18n::t("iCloud 照片").to_string(),
         ExternalRepoKind::Eagle => crate::i18n::t("Eagle 图库").to_string(),
     }
@@ -247,7 +251,11 @@ pub(crate) fn merge_external_query_tags(tags: &[String], nav_tag: Option<&str>) 
 /// 仓库类型 → 来源类型；Apple 照片不参与外部标签/索引，返回 `None`。
 pub(crate) fn source_kind_for_repo(kind: ExternalRepoKind) -> Option<ItemSourceKind> {
     match kind {
-        ExternalRepoKind::Folder => Some(ItemSourceKind::Folder),
+        ExternalRepoKind::Folder
+        | ExternalRepoKind::Logseq
+        | ExternalRepoKind::SiYuan
+        | ExternalRepoKind::Screenshots
+        | ExternalRepoKind::Telegram => Some(ItemSourceKind::Folder),
         ExternalRepoKind::Quiet => Some(ItemSourceKind::Quiet),
         ExternalRepoKind::Obsidian => Some(ItemSourceKind::Obsidian),
         ExternalRepoKind::Eagle => Some(ItemSourceKind::Eagle),

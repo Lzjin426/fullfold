@@ -118,6 +118,51 @@ impl AppView {
                     }
                 }
             };
+            if let Some(notice) = self.quiet.offline_notice.clone() {
+                let retry_key = "qg:offline-retry";
+                let retry_hover = self.hover_value(retry_key);
+                let retry = text_button(&p, retry_key, TextButtonKind::Primary, retry_hover)
+                    .cursor_pointer()
+                    .child(crate::i18n::t("重新连接"))
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target("qg:offline-retry", if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        let id = match &this.navigation.nav {
+                            crate::NavSel::QuietRepo(id) => Some(id.clone()),
+                            _ => this.quiet.loaded_repo.clone(),
+                        };
+                        if let Some(id) = id {
+                            this.quiet.thumbs.clear_cloud();
+                            this.request_quiet_repo_refresh(&id);
+                        }
+                        cx.notify();
+                    }))
+                    .into_any_element();
+                body = body.child(
+                    h_flex()
+                        .id("qg:offline-banner")
+                        .mx(px(16.))
+                        .mt(px(16.))
+                        .px(px(16.))
+                        .py(px(9.))
+                        .gap(px(8.))
+                        .rounded(px(9.))
+                        .bg(p.subtle)
+                        .items_center()
+                        .child(icon_el(IconName::CloudOff, 15., p.text_secondary))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .text_size(px(12.))
+                                .text_color(p.text_secondary)
+                                .child(notice),
+                        )
+                        .child(retry),
+                );
+            }
             body = body.child(content);
         }
 

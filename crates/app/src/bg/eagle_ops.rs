@@ -256,6 +256,7 @@ impl Worker {
                         scan_ms,
                         cache_used: true,
                         eagle_folders: Some(folder_nav),
+                        skipped_links: 0,
                     }),
                 });
                 return;
@@ -305,6 +306,7 @@ impl Worker {
                         scan_ms,
                         cache_used: false,
                         eagle_folders: Some(folder_nav),
+                        skipped_links: 0,
                     }),
                 });
             }

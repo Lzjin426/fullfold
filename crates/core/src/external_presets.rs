@@ -1,0 +1,772 @@
+//! 外部图片/视频目录预设：Logseq `assets/`、思源 `data/assets/`、截图目录、Telegram 已另存目录。
+//!
+//! 只读边界：
+//! - 校验与扫描只做 `canonicalize` / `read_dir` / `metadata` / 图片头部读取，绝不写入源目录；
+//! - 只扫描目标附件目录（Logseq 仅 `assets/`，思源仅 `data/assets/`），绝不扫整库 pages /
+//!   journals / data/storage / 聊天库 / 客户端数据与缓存；
+//! - 扫描不跟随符号链接、Windows 目录联接（junction）或其它 reparse point，越出选定根的链接
+//!   一律跳过并计数；根自身先规范化为真实路径（剥掉 `\\?\` 前缀）。
+
+use std::path::{Path, PathBuf};
+
+use crate::config::settings::ExternalRepoKind;
+
+/// 挂载弹窗里的「来源预设」：决定目录校验规则、实际扫描根与仓库类型。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FolderPreset {
+    /// 任意文件夹（既有本机文件夹）。
+    Any,
+    /// Logseq 文件库：选库根或 `assets/` 目录，只扫 `assets/`。
+    Logseq,
+    /// 思源笔记：选工作区 / `data` / `data/assets/`，只扫 `data/assets/`。
+    SiYuan,
+    /// 本地截图文件夹（用户主动选择）。
+    Screenshots,
+    /// Telegram 已另存到本地的图片/视频目录（不接客户端数据、聊天库或缓存）。
+    Telegram,
+}
+
+impl FolderPreset {
+    /// 弹窗下拉顺序（与定稿原型一致：任意文件夹 → Logseq → 思源 → 截图 → Telegram）。
+    pub const ALL: [Self; 5] = [
+        Self::Any,
+        Self::Logseq,
+        Self::SiYuan,
+        Self::Screenshots,
+        Self::Telegram,
+    ];
+
+    /// 持久化/协议稳定短名。
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Any => "folder",
+            Self::Logseq => "logseq",
+            Self::SiYuan => "siyuan",
+            Self::Screenshots => "screenshots",
+            Self::Telegram => "telegram",
+        }
+    }
+
+    /// 对应的外部仓库类型。
+    pub const fn repo_kind(self) -> ExternalRepoKind {
+        match self {
+            Self::Any => ExternalRepoKind::Folder,
+            Self::Logseq => ExternalRepoKind::Logseq,
+            Self::SiYuan => ExternalRepoKind::SiYuan,
+            Self::Screenshots => ExternalRepoKind::Screenshots,
+            Self::Telegram => ExternalRepoKind::Telegram,
+        }
+    }
+
+    /// 从外部仓库类型还原预设；非本组类型返回 `None`。
+    pub const fn from_repo_kind(kind: ExternalRepoKind) -> Option<Self> {
+        match kind {
+            ExternalRepoKind::Folder => Some(Self::Any),
+            ExternalRepoKind::Logseq => Some(Self::Logseq),
+            ExternalRepoKind::SiYuan => Some(Self::SiYuan),
+            ExternalRepoKind::Screenshots => Some(Self::Screenshots),
+            ExternalRepoKind::Telegram => Some(Self::Telegram),
+            ExternalRepoKind::Quiet
+            | ExternalRepoKind::Obsidian
+            | ExternalRepoKind::ApplePhotos
+            | ExternalRepoKind::Eagle => None,
+        }
+    }
+}
+
+/// 目录校验失败原因（可翻译的人话提示）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PresetError {
+    /// 路径为空或不存在。
+    Missing,
+    /// 路径存在但不是文件夹。
+    NotDir,
+    /// 文件夹存在但当前不可读（权限丢失/盘未连接）。
+    Unreadable,
+    /// Logseq 库根下没有 `assets/` 附件目录。
+    LogseqAssetsMissing,
+    /// 所选目录不像 Logseq 库（缺少库结构且不是 `assets/`）。
+    LogseqNotVault,
+    /// 思源工作区/数据目录下没有 `data/assets/`。
+    SiYuanAssetsMissing,
+    /// 所选目录像思源内部数据目录（如 data/storage），拒绝整库扫描。
+    SiYuanInternalDir,
+    /// 所选目录像 Telegram 客户端数据目录（tdata），拒绝接入。
+    TelegramClientData,
+    /// 目标附件目录本身是指向选定根之外的链接/联接。
+    SymlinkEscape,
+}
+
+impl PresetError {
+    /// 源文案（简体中文，同时作为 i18n 键）。
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::Missing => "所选目录不存在，请重新选择",
+            Self::NotDir => "所选路径不是文件夹，请重新选择",
+            Self::Unreadable => "所选目录当前无法读取（可能权限不足或磁盘未连接），请检查后重试",
+            Self::LogseqAssetsMissing => "没有找到 Logseq 的 assets 附件目录；请改选库内 assets 目录或正确的 Logseq 库根目录",
+            Self::LogseqNotVault => "所选目录不像 Logseq 库（缺少 pages、journals、logseq 或 db 结构）；请改选库内 assets 目录或正确的 Logseq 库根目录",
+            Self::SiYuanAssetsMissing => "没有找到思源的 data/assets 附件目录；请改选工作区、data 目录或 data/assets 目录",
+            Self::SiYuanInternalDir => "不能直接挂载思源内部数据或缓存目录；请改选 data/assets 附件目录",
+            Self::TelegramClientData => "不能接入 Telegram 客户端数据目录；请改选已另存到本地的图片或视频文件夹",
+            Self::SymlinkEscape => "目标附件目录是指向所选目录之外的链接或目录联接，已拒绝接入；请选择真实目录",
+        }
+    }
+}
+
+impl std::fmt::Display for PresetError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
+/// 校验并解析后的目录结果。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedPresetDir {
+    /// 实际扫描根（已规范化，剥掉 `\\?\` 前缀）。
+    pub scan_root: PathBuf,
+    /// 用户选择的原始目录（规范化后）。
+    pub selected_root: PathBuf,
+    /// 来源预设。
+    pub preset: FolderPreset,
+}
+
+fn same_name(a: &std::ffi::OsStr, b: &str) -> bool {
+    a.to_string_lossy().eq_ignore_ascii_case(b)
+}
+
+fn has_child_named(base: &Path, name: &str) -> bool {
+    std::fs::read_dir(base).is_ok_and(|mut it| {
+        it.any(|entry| {
+            entry
+                .ok()
+                .is_some_and(|entry| entry.file_name().to_string_lossy().eq_ignore_ascii_case(name))
+        })
+    })
+}
+
+fn child_path(base: &Path, name: &str) -> Option<PathBuf> {
+    std::fs::read_dir(base).ok()?.find_map(|entry| {
+        let entry = entry.ok()?;
+        entry
+            .file_name()
+            .to_string_lossy()
+            .eq_ignore_ascii_case(name)
+            .then(|| entry.path())
+    })
+}
+
+/// 校验并解析四类预设目录；`Any` 只要求存在且可读。
+#[cfg(not(target_family = "wasm"))]
+pub fn validate_preset_dir(
+    preset: FolderPreset,
+    selected: &Path,
+) -> Result<ResolvedPresetDir, PresetError> {
+    use crate::quiet_gallery::strip_verbatim_path;
+    if selected.as_os_str().is_empty() {
+        return Err(PresetError::Missing);
+    }
+    let meta = std::fs::symlink_metadata(selected).map_err(|_| PresetError::Missing)?;
+    if meta.is_dir() && std::fs::read_dir(selected).is_err() {
+        return Err(PresetError::Unreadable);
+    }
+    let canonical = strip_verbatim_path(&std::fs::canonicalize(selected).map_err(|_| PresetError::Missing)?);
+    let meta = std::fs::metadata(&canonical).map_err(|_| PresetError::Missing)?;
+    if !meta.is_dir() {
+        return Err(PresetError::NotDir);
+    }
+    if std::fs::read_dir(&canonical).is_err() {
+        return Err(PresetError::Unreadable);
+    }
+
+    match preset {
+        FolderPreset::Any => Ok(ResolvedPresetDir {
+            scan_root: canonical.clone(),
+            selected_root: canonical,
+            preset,
+        }),
+        FolderPreset::Screenshots => Ok(ResolvedPresetDir {
+            scan_root: canonical.clone(),
+            selected_root: canonical,
+            preset,
+        }),
+        FolderPreset::Telegram => {
+            // 绝不接入 Telegram 客户端数据（tdata）或缓存：路径任意一级为 tdata，
+            // 或所选目录本身含 tdata 子目录，都拒绝。
+            let has_tdata_component = canonical.components().any(|comp| {
+                same_name(comp.as_os_str(), "tdata")
+            });
+            if has_tdata_component || has_child_named(&canonical, "tdata") {
+                return Err(PresetError::TelegramClientData);
+            }
+            Ok(ResolvedPresetDir {
+                scan_root: canonical.clone(),
+                selected_root: canonical,
+                preset,
+            })
+        }
+        FolderPreset::Logseq => resolve_logseq(canonical),
+        FolderPreset::SiYuan => resolve_siyuan(canonical),
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn is_within_root(root: &Path, candidate: &Path) -> bool {
+    path_key(root).is_some_and(|root_key| {
+        path_key(candidate).is_some_and(|cand_key| {
+            cand_key == root_key
+                || (cand_key.starts_with(&root_key)
+                    && cand_key.as_bytes().get(root_key.len()) == Some(&b'/'))
+        })
+    })
+}
+
+/// 校验给定根目标中的子目录不是指向根外的符号链接/junction。
+#[cfg(not(target_family = "wasm"))]
+fn resolve_child_inside(base: &Path, child: PathBuf) -> Result<PathBuf, PresetError> {
+    use crate::quiet_gallery::strip_verbatim_path;
+    let canonical = strip_verbatim_path(&std::fs::canonicalize(&child).map_err(|_| PresetError::Missing)?);
+    if !canonical.is_dir() {
+        return Err(PresetError::NotDir);
+    }
+    if !is_within_root(base, &canonical) {
+        return Err(PresetError::SymlinkEscape);
+    }
+    Ok(canonical)
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn resolve_logseq(base: PathBuf) -> Result<ResolvedPresetDir, PresetError> {
+    // 直接选 assets 目录：扫描根本身。
+    if base
+        .file_name()
+        .is_some_and(|name| same_name(name, "assets"))
+        && base.is_dir()
+    {
+        return Ok(ResolvedPresetDir {
+            scan_root: base.clone(),
+            selected_root: base,
+            preset: FolderPreset::Logseq,
+        });
+    }
+    let vault_markers = ["pages", "journals", "logseq", "db", "logseq.db", "logseq.sqlite"];
+    let looks_like_vault = vault_markers
+        .iter()
+        .any(|marker| child_path(&base, marker).is_some());
+    match child_path(&base, "assets") {
+        Some(assets) => {
+            let resolved = resolve_child_inside(&base, assets)?;
+            // 仅凭 assets 子目录不足以证明是 Logseq 库根：避免把普通文件夹误判成 Logseq；
+            // 用户仍可在弹窗里改选「任意文件夹」。
+            if !looks_like_vault {
+                return Err(PresetError::LogseqNotVault);
+            }
+            Ok(ResolvedPresetDir {
+                scan_root: resolved,
+                selected_root: base,
+                preset: FolderPreset::Logseq,
+            })
+        }
+        None if looks_like_vault => Err(PresetError::LogseqAssetsMissing),
+        None => Err(PresetError::LogseqNotVault),
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn resolve_siyuan(base: PathBuf) -> Result<ResolvedPresetDir, PresetError> {
+    let name_is = |path: &Path, want: &str| path.file_name().is_some_and(|n| same_name(n, want));
+    // 直接选 data/assets。
+    if name_is(&base, "assets")
+        && base
+            .parent()
+            .is_some_and(|parent| name_is(parent, "data"))
+    {
+        return Ok(ResolvedPresetDir {
+            scan_root: base.clone(),
+            selected_root: base,
+            preset: FolderPreset::SiYuan,
+        });
+    }
+    // 拒绝选中思源内部数据/缓存目录（storage / temp / cache / conf 等）。
+    if base
+        .file_name()
+        .is_some_and(|name| ["storage", "temp", "cache", "conf", "history"].iter().any(|bad| same_name(name, bad)))
+    {
+        return Err(PresetError::SiYuanInternalDir);
+    }
+    // 选 data 目录：必须含 assets。
+    if name_is(&base, "data") {
+        return match child_path(&base, "assets") {
+            Some(assets) => {
+                let resolved = resolve_child_inside(&base, assets)?;
+                Ok(ResolvedPresetDir {
+                    scan_root: resolved,
+                    selected_root: base,
+                    preset: FolderPreset::SiYuan,
+                })
+            }
+            None => Err(PresetError::SiYuanAssetsMissing),
+        };
+    }
+    // 选工作区根：含 data/assets。
+    if let Some(data) = child_path(&base, "data") {
+        if data.is_dir() {
+            if let Some(assets) = child_path(&data, "assets") {
+                let resolved = resolve_child_inside(&base, assets)?;
+                return Ok(ResolvedPresetDir {
+                    scan_root: resolved,
+                    selected_root: base,
+                    preset: FolderPreset::SiYuan,
+                });
+            }
+            return Err(PresetError::SiYuanAssetsMissing);
+        }
+    }
+    Err(PresetError::SiYuanAssetsMissing)
+}
+
+#[cfg(target_family = "wasm")]
+pub fn validate_preset_dir(
+    preset: FolderPreset,
+    selected: &Path,
+) -> Result<ResolvedPresetDir, PresetError> {
+    if selected.as_os_str().is_empty() {
+        return Err(PresetError::Missing);
+    }
+    Ok(ResolvedPresetDir {
+        scan_root: selected.to_path_buf(),
+        selected_root: selected.to_path_buf(),
+        preset,
+    })
+}
+
+/// 路径规范化为去重键：存在时 canonicalize（解析 junction/短路径/大小写/`\\?\`），
+/// 不存在时做绝对路径词法归一并剥掉 verbatim 前缀；Windows 统一小写。
+pub fn normalize_repo_path_key(path: &str) -> String {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        use crate::quiet_gallery::strip_verbatim_path;
+        if let Ok(canonical) = std::fs::canonicalize(trimmed) {
+            return path_key(&strip_verbatim_path(&canonical)).unwrap_or_default();
+        }
+        let absolute = if Path::new(trimmed).is_absolute() {
+            PathBuf::from(trimmed)
+        } else {
+            std::env::current_dir()
+                .map(|cwd| cwd.join(trimmed))
+                .unwrap_or_else(|_| PathBuf::from(trimmed))
+        };
+        let cleaned = strip_verbatim_path(&lexical_normalize(&absolute));
+        path_key(&cleaned).unwrap_or_default()
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        trimmed.replace('\\', "/").to_ascii_lowercase()
+    }
+}
+
+/// 已是真实路径的字符串键（不碰文件系统）；Windows 统一小写并剥 `\\?\`。
+#[cfg(not(target_family = "wasm"))]
+fn path_key(path: &Path) -> Option<String> {
+    let text = path.to_string_lossy().replace('\\', "/");
+    let mut text = if let Some(rest) = text.strip_prefix("//?/UNC/") {
+        format!("//{rest}")
+    } else if let Some(rest) = text.strip_prefix("//?/") {
+        rest.to_string()
+    } else {
+        text
+    };
+    while text.len() > 1 && text.ends_with('/') && !text.ends_with(":/") {
+        text.pop();
+    }
+    if cfg!(windows) {
+        text = text.to_ascii_lowercase();
+    }
+    (!text.is_empty()).then_some(text)
+}
+
+/// 词法归一：折叠 `.` / `..` / 重复分隔符（不解析链接）。
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn lexical_normalize(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push("..");
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// 两个路径是否指向同一物理目录/文件（存在时解析链接与大小写）。
+pub fn same_repo_path(a: &str, b: &str) -> bool {
+    let ka = normalize_repo_path_key(a);
+    let kb = normalize_repo_path_key(b);
+    !ka.is_empty() && ka == kb
+}
+
+/// 扫描护栏统计：跳过/越界的链接计数，供界面提示。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScanGuardStats {
+    /// 根内指向根外的符号链接/junction/reparse point 数量（已跳过，绝不跟随）。
+    pub skipped_outside_links: usize,
+    /// 根内指向根内的链接/联接数量（同样不跟随，按安全边界跳过）。
+    pub skipped_links: usize,
+    /// 黑名单/隐藏目录名跳过的目录数量。
+    pub skipped_dirs: usize,
+}
+
+impl ScanGuardStats {
+    /// 需要向用户提示的跳过链接总数。
+    pub fn skipped_link_total(&self) -> usize {
+        self.skipped_outside_links + self.skipped_links
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+mod walk {
+    use super::*;
+    use crate::api::{CoreError, Result};
+    use crate::external_source::cached_image_size;
+    use crate::quiet_gallery::{
+        QuietGallery, QuietImage, ScanPhase, ScanProgress, is_image_ext, is_video_ext,
+        strip_verbatim_path,
+    };
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// 与既有扫描一致的深度与条目安全上限。
+    pub const MAX_SCAN_DEPTH: usize = 32;
+    pub const MAX_SCAN_ENTRIES: usize = 200_000;
+
+    /// 目录黑名单：隐藏目录、常见生成/系统目录、聊天客户端数据与缓存。
+    pub fn blocked_dir_name(name: &str) -> bool {
+        if name.starts_with('.') {
+            return true;
+        }
+        let lower = name.to_ascii_lowercase();
+        matches!(
+            lower.as_str(),
+            "node_modules"
+                | "$recycle.bin"
+                | "system volume information"
+                | "lost+found"
+                | "tdata"
+                | "cache"
+                | "caches"
+                | "cache_data"
+        )
+    }
+
+    /// 判断条目的文件类型是否可能是 link / junction / 其它 reparse point。
+    #[cfg(windows)]
+    pub fn is_link_like(entry: &walkdir::DirEntry) -> bool {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if entry.file_type().is_symlink() || entry.path_is_symlink() {
+            return true;
+        }
+        std::fs::symlink_metadata(entry.path()).is_ok_and(|meta| {
+            meta.file_type().is_symlink()
+                || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+        })
+    }
+
+    #[cfg(not(windows))]
+    pub fn is_link_like(entry: &walkdir::DirEntry) -> bool {
+        entry.file_type().is_symlink() || entry.path_is_symlink()
+    }
+
+    /// 目标是否仍在规范化根内（不区分 Windows 大小写，剥 verbatim 前缀）。
+    fn inside_root(root: &Path, target: &Path) -> bool {
+        let root = strip_verbatim_path(root);
+        let target = strip_verbatim_path(target);
+        path_key(&root).is_some_and(|root_key| {
+            path_key(&target).is_some_and(|t| {
+                t == root_key
+                    || (t.starts_with(&root_key) && t.as_bytes().get(root_key.len()) == Some(&b'/'))
+            })
+        })
+    }
+
+    fn mtime_ms(meta: &std::fs::Metadata) -> i64 {
+        meta.modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0)
+    }
+
+    fn rel_string(root: &Path, path: &Path) -> Option<String> {
+        path.strip_prefix(root)
+            .ok()
+            .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+    }
+
+    /// 安全扫描目标目录：不跟随任何链接/联接/reparse point，越界链接计数并跳过。
+    pub fn scan_dir(
+        root: &Path,
+        mut report: impl FnMut(&ScanProgress) -> bool,
+    ) -> Result<(QuietGallery, ScanGuardStats)> {
+        let root = strip_verbatim_path(
+            &std::fs::canonicalize(root)
+                .map_err(|e| CoreError::NotFound(format!("外部文件夹不可用（{}）：{e}", root.display())))?,
+        );
+        let meta = std::fs::metadata(&root)
+            .map_err(|e| CoreError::NotFound(format!("外部文件夹不可用（{}）：{e}", root.display())))?;
+        if !meta.is_dir() {
+            return Err(CoreError::NotFound(format!(
+                "外部文件夹不存在：{}",
+                root.display()
+            )));
+        }
+        // 权限丢失/断盘：根目录不可读时直接报错，不返回空结果冒充成功。
+        std::fs::read_dir(&root).map_err(|e| {
+            CoreError::Io(std::io::Error::new(
+                e.kind(),
+                format!("外部文件夹无法读取（{}）：{e}", root.display()),
+            ))
+        })?;
+
+        let walking = |images: usize| ScanProgress {
+            phase: ScanPhase::Walking,
+            images,
+            docs_done: 0,
+            docs_total: 0,
+        };
+        if !report(&walking(0)) {
+            return Err(CoreError::Canceled);
+        }
+
+        let outside_count = Arc::new(AtomicUsize::new(0));
+        let link_count = Arc::new(AtomicUsize::new(0));
+        let dir_count = Arc::new(AtomicUsize::new(0));
+        let (oc, lc, dc) = (outside_count.clone(), link_count.clone(), dir_count.clone());
+        let root_for_filter = root.clone();
+        let filter = move |entry: &walkdir::DirEntry| -> bool {
+            if entry.depth() == 0 {
+                return true;
+            }
+            if is_link_like(entry) {
+                // 绝不跟随链接：能解析且仍在根内记 skipped_links，解析失败/越界记 skipped_outside_links。
+                let escaped = match std::fs::canonicalize(entry.path()) {
+                    Ok(target) => !inside_root(&root_for_filter, &strip_verbatim_path(&target)),
+                    Err(_) => true,
+                };
+                if escaped {
+                    oc.fetch_add(1, Ordering::Relaxed);
+                } else {
+                    lc.fetch_add(1, Ordering::Relaxed);
+                }
+                return false;
+            }
+            if entry.file_type().is_dir() && blocked_dir_name(&entry.file_name().to_string_lossy()) {
+                dc.fetch_add(1, Ordering::Relaxed);
+                return false;
+            }
+            true
+        };
+
+        let mut images: Vec<QuietImage> = Vec::new();
+        let mut seen = 0usize;
+        for entry in walkdir::WalkDir::new(&root)
+            .follow_links(false)
+            .max_depth(MAX_SCAN_DEPTH)
+            .into_iter()
+            .filter_entry(filter)
+            .flatten()
+        {
+            seen += 1;
+            if seen > MAX_SCAN_ENTRIES {
+                break;
+            }
+            if seen % 256 == 0 && !report(&walking(images.len())) {
+                return Err(CoreError::Canceled);
+            }
+            if is_link_like(&entry) || !entry.file_type().is_file() {
+                continue;
+            }
+            let path = entry.path();
+            let name = path
+                .file_name()
+                .map(|value| value.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if name.is_empty() || name.starts_with('.') {
+                continue;
+            }
+            let ext = path
+                .extension()
+                .and_then(|value| value.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let is_video = is_video_ext(&ext);
+            if !is_image_ext(&ext) && !is_video {
+                continue;
+            }
+            let Some(rel) = rel_string(&root, path) else {
+                continue;
+            };
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            let mtime = mtime_ms(&meta);
+            let size = meta.len();
+            let (width, height) = if is_video {
+                (0, 0)
+            } else {
+                cached_image_size(path, mtime, size)
+            };
+            images.push(QuietImage {
+                name,
+                rel,
+                mtime,
+                size,
+                width,
+                height,
+                is_video,
+                is_screenshot: false,
+                is_live_photo: false,
+                duration_ms: 0,
+                favorite: false,
+                source_id: String::new(),
+                source_tags: Vec::new(),
+                source_folder: String::new(),
+            });
+        }
+        if !report(&ScanProgress {
+            phase: ScanPhase::Assembling,
+            images: images.len(),
+            docs_done: 0,
+            docs_total: 0,
+        }) {
+            return Err(CoreError::Canceled);
+        }
+        images.sort_by(|a, b| {
+            (a.name.to_lowercase(), a.rel.to_lowercase(), a.rel.as_str()).cmp(&(
+                b.name.to_lowercase(),
+                b.rel.to_lowercase(),
+                b.rel.as_str(),
+            ))
+        });
+        let stats = ScanGuardStats {
+            skipped_outside_links: outside_count.load(Ordering::Relaxed),
+            skipped_links: link_count.load(Ordering::Relaxed),
+            skipped_dirs: dir_count.load(Ordering::Relaxed),
+        };
+        Ok((
+            QuietGallery {
+                groups: Vec::new(),
+                total_images: images.len(),
+                uncategorized: images,
+                docs_total: 0,
+            },
+            stats,
+        ))
+    }
+
+    /// 轻量计数：与 [`scan_dir`] 同一套安全护栏与扩展名口径。
+    pub fn count_dir(root: &Path) -> std::result::Result<(usize, ScanGuardStats), String> {
+        let root = strip_verbatim_path(
+            &std::fs::canonicalize(root)
+                .map_err(|e| format!("外部文件夹不可用（{}）：{e}", root.display()))?,
+        );
+        if !root.is_dir() {
+            return Err(format!("外部文件夹不存在：{}", root.display()));
+        }
+        std::fs::read_dir(&root)
+            .map_err(|e| format!("外部文件夹无法读取（{}）：{e}", root.display()))?;
+        let outside_count = Arc::new(AtomicUsize::new(0));
+        let link_count = Arc::new(AtomicUsize::new(0));
+        let dir_count = Arc::new(AtomicUsize::new(0));
+        let (oc, lc, dc) = (outside_count.clone(), link_count.clone(), dir_count.clone());
+        let root_for_filter = root.clone();
+        let filter = move |entry: &walkdir::DirEntry| -> bool {
+            if entry.depth() == 0 {
+                return true;
+            }
+            if is_link_like(entry) {
+                let escaped = match std::fs::canonicalize(entry.path()) {
+                    Ok(target) => !inside_root(&root_for_filter, &strip_verbatim_path(&target)),
+                    Err(_) => true,
+                };
+                if escaped {
+                    oc.fetch_add(1, Ordering::Relaxed);
+                } else {
+                    lc.fetch_add(1, Ordering::Relaxed);
+                }
+                return false;
+            }
+            if entry.file_type().is_dir() && blocked_dir_name(&entry.file_name().to_string_lossy()) {
+                dc.fetch_add(1, Ordering::Relaxed);
+                return false;
+            }
+            true
+        };
+        let mut count = 0usize;
+        let mut seen = 0usize;
+        for entry in walkdir::WalkDir::new(&root)
+            .follow_links(false)
+            .max_depth(MAX_SCAN_DEPTH)
+            .into_iter()
+            .filter_entry(filter)
+            .flatten()
+        {
+            seen += 1;
+            if seen > MAX_SCAN_ENTRIES {
+                break;
+            }
+            if is_link_like(&entry) || !entry.file_type().is_file() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                continue;
+            }
+            let ext = entry
+                .path()
+                .extension()
+                .and_then(|value| value.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if is_image_ext(&ext) || is_video_ext(&ext) {
+                count += 1;
+            }
+        }
+        Ok((
+            count,
+            ScanGuardStats {
+                skipped_outside_links: outside_count.load(Ordering::Relaxed),
+                skipped_links: link_count.load(Ordering::Relaxed),
+                skipped_dirs: dir_count.load(Ordering::Relaxed),
+            },
+        ))
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub use walk::{blocked_dir_name, count_dir, scan_dir, is_link_like};
+
+/// 安全扫描一个外部图片/视频目录（预设已解析到 scan_root）。
+#[cfg(not(target_family = "wasm"))]
+pub fn scan_preset_dir(
+    root: &Path,
+    report: impl FnMut(&crate::quiet_gallery::ScanProgress) -> bool,
+) -> crate::api::Result<(crate::quiet_gallery::QuietGallery, ScanGuardStats)> {
+    scan_dir(root, report)
+}
+
+/// 轻量计数（安全护栏与全量扫描一致）。
+#[cfg(not(target_family = "wasm"))]
+pub fn count_preset_dir(root: &Path) -> std::result::Result<(usize, ScanGuardStats), String> {
+    count_dir(root)
+}

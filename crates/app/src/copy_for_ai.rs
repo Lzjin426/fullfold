@@ -147,7 +147,12 @@ pub(crate) fn read_only_ref_from_quiet(
         ExternalRepoKind::Quiet => AiReadOnlySource::Quiet,
         ExternalRepoKind::Obsidian => AiReadOnlySource::Obsidian,
         ExternalRepoKind::Eagle => AiReadOnlySource::Eagle,
-        ExternalRepoKind::Folder | ExternalRepoKind::ApplePhotos => AiReadOnlySource::Folder,
+        ExternalRepoKind::Folder
+        | ExternalRepoKind::ApplePhotos
+        | ExternalRepoKind::Logseq
+        | ExternalRepoKind::SiYuan
+        | ExternalRepoKind::Screenshots
+        | ExternalRepoKind::Telegram => AiReadOnlySource::Folder,
     };
     let path = root.map(|root| image.abs_path(root));
     AiReadOnlyImageRef {
@@ -165,7 +170,11 @@ pub(crate) fn read_only_source(kind: ExternalRepoKind) -> AiReadOnlySource {
         ExternalRepoKind::Quiet => AiReadOnlySource::Quiet,
         ExternalRepoKind::Obsidian => AiReadOnlySource::Obsidian,
         ExternalRepoKind::Eagle => AiReadOnlySource::Eagle,
-        ExternalRepoKind::Folder => AiReadOnlySource::Folder,
+        ExternalRepoKind::Folder
+        | ExternalRepoKind::Logseq
+        | ExternalRepoKind::SiYuan
+        | ExternalRepoKind::Screenshots
+        | ExternalRepoKind::Telegram => AiReadOnlySource::Folder,
         ExternalRepoKind::ApplePhotos => AiReadOnlySource::ApplePhotos,
     }
 }
