@@ -746,12 +746,7 @@ impl Worker {
             },
             Job::Thumb { id, px, generation } => {
                 let result = match &self.backend {
-                    Some(b) => {
-                        let thumb = b.thumbnail(&id, px).map_err(err);
-                        #[cfg(not(target_family = "wasm"))]
-                        let thumb = thumb.map(|path| article_card_cover(b, &id, px, &path));
-                        thumb
-                    }
+                    Some(b) => b.card_cover(&id, px).map_err(err),
                     None => Err(crate::i18n::t("尚未打开储存库").into()),
                 };
                 #[cfg(not(target_family = "wasm"))]

@@ -60,7 +60,7 @@ fn make_target_ext(
         256
     };
     let name = if card_crop {
-        format!("v2-vid-{id}-{mtime}-{norm}-card512.{ext}")
+        format!("v2-vid-{id}-{mtime}-card2-1024.{ext}")
     } else {
         format!("v2-vid-{id}-{mtime}-{norm}.{ext}")
     };
@@ -318,7 +318,8 @@ fn space_switch_release_skips_gallery_shared_and_protected_paths() {
     let clip_inline = dir.join("2026/cap_clip/files/inline/a.png");
     let grid_512 = thumbs.join("v2-abc-123-512.jpg");
     let grid_png = thumbs.join("v2-def-456-512.png");
-    let grid_card = thumbs.join("v2-abc-123-512-card512.png");
+    let grid_card = thumbs.join("v2-abc-123-card2-1024.png");
+    let legacy_card = thumbs.join("v2-abc-123-512-card512.png");
     let preview_1024 = thumbs.join("v2-abc-123-1024.jpg");
     let legacy_512 = thumbs.join("abc-123-512.jpg");
     let protected_orig = dir.join("2026/cap_img/files/original.jpg");
@@ -326,6 +327,10 @@ fn space_switch_release_skips_gallery_shared_and_protected_paths() {
     assert!(is_gallery_grid_thumb_path(&grid_512, &thumbs));
     assert!(is_gallery_grid_thumb_path(&grid_png, &thumbs));
     assert!(is_gallery_grid_thumb_path(&grid_card, &thumbs));
+    assert!(
+        !is_gallery_grid_thumb_path(&legacy_card, &thumbs),
+        "旧 -card512 缓存不再属于有效网格缩略图"
+    );
     assert!(!is_gallery_grid_thumb_path(&preview_1024, &thumbs));
     assert!(!is_gallery_grid_thumb_path(&legacy_512, &thumbs));
     assert!(!is_gallery_grid_thumb_path(&clip_inline, &thumbs));
@@ -386,3 +391,49 @@ fn transparent_png_hint_resolves_and_legacy_jpg_targets_are_rejected() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+
+#[test]
+fn legacy_card512_cache_is_not_hit_and_new_card_cover_hint_is_registered() {
+    let root = temp_dir("card_legacy");
+    let thumbs = thumbs_of(&root);
+    std::fs::create_dir_all(&thumbs).unwrap();
+    let source = make_source(&root, "cap_card", b"cover-source");
+    let mtime = source_mtime_ms(&source);
+    let old = thumbs.join(format!("v2-vid-cap_card-{mtime}-512-card512.jpg"));
+    std::fs::write(&old, b"old-blurry-card").unwrap();
+    // 旧文件名既不能写进新 hint，也不能被解析命中。
+    write_thumb_hint(&old, &root, "lib_a", "cap_card", 512, &source);
+    let hint = thumbs.join(THUMB_HINT_DIR).join("cap_card-512.path");
+    assert!(!hint.exists(), "旧 -card512 缓存不得登记为新版索引");
+    let valid = format!(
+        "ff-thumb-hint-v3\nlib=lib_a\nitem=cap_card\npx=512\nfile={}\nsrc=2026/2026-12/cap_card/files/original.jpg\nmtime={mtime}\nlen=12\n",
+        old.file_name().unwrap().to_str().unwrap()
+    );
+    std::fs::create_dir_all(hint.parent().unwrap()).unwrap();
+    std::fs::write(&hint, valid).unwrap();
+    assert_eq!(
+        resolve_thumb_hint(&thumbs, &root, "lib_a", "cap_card", 512),
+        None,
+        "旧 -card512 文件即使有 hint 也必须拒绝"
+    );
+    assert!(!hint.exists(), "失效旧 hint 必须清理");
+
+    // 新的 card2-1024 封面可登记并直出。
+    let new_card = make_target(&thumbs, "cap_card", 512, &source, true);
+    write_thumb_hint(&new_card, &root, "lib_a", "cap_card", 512, &source);
+    assert_eq!(
+        resolve_thumb_hint(&thumbs, &root, "lib_a", "cap_card", 512),
+        Some(new_card.clone())
+    );
+    // 卡片封面只允许登记在 512 槽位。
+    write_thumb_hint(&new_card, &root, "lib_a", "cap_card", 1024, &source);
+    assert!(!thumbs.join(THUMB_HINT_DIR).join("cap_card-1024.path").exists());
+    // 普通 512 缩略图不受影响。
+    let normal = make_target(&thumbs, "cap_card_n", 512, &source, false);
+    write_thumb_hint(&normal, &root, "lib_a", "cap_card_n", 512, &source);
+    assert_eq!(
+        resolve_thumb_hint(&thumbs, &root, "lib_a", "cap_card_n", 512),
+        Some(normal)
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}

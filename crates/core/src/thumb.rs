@@ -33,6 +33,15 @@ pub(crate) struct EncodedThumb {
     pub(crate) format: CacheFormat,
 }
 
+/// 文章卡片横幅宽高比（宽:高 = 2.5:1）。
+pub(crate) const CARD_ASPECT: f32 = 2.5;
+
+/// 需要竖裁时返回 (top, height)；横向封面返回 None。
+pub(crate) fn cover_band(width: u32, height: u32, aspect: f32) -> Option<(u32, u32)> {
+    let band = ((width as f32 / aspect).round() as u32).clamp(1, height);
+    (height > band + 1).then_some(((height - band) / 2, band))
+}
+
 fn cache_path_for(
     root: &Path,
     key: &str,
@@ -44,6 +53,111 @@ fn cache_path_for(
         .join("cache")
         .join("thumbs")
         .join(thumb_names::encode(key, mtime, px, false, format))
+}
+
+fn card_cover_path_for(root: &Path, key: &str, mtime: i64, format: CacheFormat) -> PathBuf {
+    crate::util::meta_dir(root)
+        .join("cache")
+        .join("thumbs")
+        .join(thumb_names::encode_card_cover(
+            key,
+            mtime,
+            thumb_names::CARD_COVER_WIDTH,
+            format,
+        ))
+}
+
+/// 读取或生成文章卡片 2.5:1 居中横幅封面缓存（从预览源原件裁带后再按卡片宽度缩放）。
+///
+/// 与普通缩略图键空间分离（`-card2-1024`）：旧 `-card512` 缓存不会命中，
+/// 首次显示时按需重建；横向封面不裁、小图不放大、真透明封面仍输出 PNG。
+pub(crate) fn ensure_card_cover(
+    root: &Path,
+    original: &Path,
+    key: &str,
+    mtime: i64,
+) -> Result<PathBuf> {
+    let png_path = card_cover_path_for(root, key, mtime, CacheFormat::Png);
+    let jpg_path = card_cover_path_for(root, key, mtime, CacheFormat::Jpeg);
+    if read_cached(&png_path, CacheFormat::Png).is_some() {
+        return Ok(png_path);
+    }
+    if read_cached(&jpg_path, CacheFormat::Jpeg).is_some() {
+        return Ok(jpg_path);
+    }
+
+    let lock = lock_for(&jpg_path);
+    let _guard = lock
+        .lock()
+        .map_err(|_| CoreError::Locked("缩略图锁被污染".to_string()))?;
+    if read_cached(&png_path, CacheFormat::Png).is_some() {
+        return Ok(png_path);
+    }
+    if read_cached(&jpg_path, CacheFormat::Jpeg).is_some() {
+        return Ok(jpg_path);
+    }
+
+    let encoded = encode_card_cover(original)?;
+    let path = match encoded.format {
+        CacheFormat::Png => &png_path,
+        CacheFormat::Jpeg => &jpg_path,
+    };
+    atomic_write(path, &encoded.bytes)?;
+    Ok(path.clone())
+}
+
+/// 从原件生成文章卡片横幅封面：先按 `CARD_ASPECT` 居中裁带（横图整张保留），
+/// 再按 `CARD_COVER_WIDTH` 目标宽度等比缩小（绝不放大超过原图）；真透明输出 PNG，否则 JPEG 80。
+fn encode_card_cover(original: &Path) -> Result<EncodedThumb> {
+    let image = decode_source(original)?;
+    let (width, height) = (image.width(), image.height());
+    let (top, band_h) = cover_band(width, height, CARD_ASPECT).unwrap_or((0, height));
+    let target = thumb_names::CARD_COVER_WIDTH.min(width);
+    if image_has_transparency(&image) {
+        let rgba = image.to_rgba8();
+        let cropped = image::imageops::crop_imm(&rgba, 0, top, width, band_h).to_image();
+        let cover = resize_transparent(cropped, target);
+        let (cover_w, cover_h) = cover.dimensions();
+        let mut bytes = Vec::new();
+        PngEncoder::new(&mut bytes)
+            .write_image(
+                cover.as_raw(),
+                cover_w,
+                cover_h,
+                ExtendedColorType::Rgba8,
+            )
+            .map_err(|e| CoreError::Unsupported(format!("PNG 编码失败：{e}")))?;
+        return Ok(EncodedThumb {
+            bytes,
+            width: cover_w,
+            height: cover_h,
+            format: CacheFormat::Png,
+        });
+    }
+
+    let cropped = image.crop_imm(0, top, width, band_h);
+    let cover = if width > target {
+        cropped.thumbnail(target, target)
+    } else {
+        cropped
+    }
+    .to_rgb8();
+    let (cover_w, cover_h) = cover.dimensions();
+    let mut bytes = Vec::new();
+    JpegEncoder::new_with_quality(&mut bytes, JPEG_QUALITY)
+        .write_image(
+            cover.as_raw(),
+            cover_w,
+            cover_h,
+            ExtendedColorType::Rgb8,
+        )
+        .map_err(|e| CoreError::Unsupported(format!("JPEG 编码失败：{e}")))?;
+    Ok(EncodedThumb {
+        bytes,
+        width: cover_w,
+        height: cover_h,
+        format: CacheFormat::Jpeg,
+    })
 }
 
 /// 同步生成缩略图；同一路径并发调用串行化。
@@ -324,4 +438,22 @@ fn lock_for(path: &Path) -> Arc<Mutex<()>> {
         .entry(path.to_path_buf())
         .or_insert_with(|| Arc::new(Mutex::new(())))
         .clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CARD_ASPECT, cover_band};
+
+    #[test]
+    fn tall_covers_crop_to_a_center_band() {
+        // 1080×1440 竖版封面裁成 2.5:1 横幅：保留中间内容，不取顶部白边。
+        assert_eq!(cover_band(1080, 1440, CARD_ASPECT), Some((504, 432)));
+        // 比卡片更宽的封面不需要裁；16:9 在 2.5:1 卡里仍要上下各裁一点。
+        assert_eq!(cover_band(1920, 700, CARD_ASPECT), None);
+        assert_eq!(cover_band(1920, 1080, CARD_ASPECT), Some((156, 768)));
+        // 极小图不能裁出 0 高度。
+        assert_eq!(cover_band(10, 4, CARD_ASPECT), None);
+        // 1240×3920 长图：居中 1240×496 横幅（再缩到 1024 宽）。
+        assert_eq!(cover_band(1240, 3920, CARD_ASPECT), Some((1712, 496)));
+    }
 }

@@ -2627,6 +2627,11 @@ pub trait Backend {
 
     /// 返回缩略图缓存文件路径，必要时同步生成；同一张图并发调用串行化。
     fn thumbnail(&self, id: &ItemId, px: u32) -> Result<PathBuf>;
+    /// 文章卡片封面：文章条目带封面且 `px` 为列表槽位 512 时，从预览源原件先居中裁
+    /// 2.5:1 横幅再按卡片显示宽度缩放并写入独立缓存；其它条目与尺寸回退普通缩略图。
+    fn card_cover(&self, id: &ItemId, px: u32) -> Result<PathBuf> {
+        self.thumbnail(id, px)
+    }
     /// Quiet 图库图片的缩略图：库外任意本地图片，缓存键按路径，mtime 变化自动失效。
     fn quiet_thumbnail(&self, source: &std::path::Path, px: u32) -> Result<PathBuf> {
         let _ = (source, px);

@@ -124,12 +124,18 @@ fn source_path_from_relative(root: &Path, relative: &str) -> Option<PathBuf> {
 }
 
 /// 校验最终缓存文件名确实是 core 对当前条目/尺寸产出的新版名字：
-/// `v2-<key>-<mtime>-<norm_px>.jpg|png`（文章卡片裁剪额外允许 `-card512`，仅 512）；
+/// 普通缩略图为 `v2-<key>-<mtime>-<norm_px>.jpg|png`；
+/// 文章卡片封面为 `v2-<key>-<mtime>-card2-1024.jpg|png`，只允许登记在 512 请求槽位
+/// （旧 `-card512` 不在 decode 接受范围，旧 hint 会自动失效重建）；
 /// 返回文件名内的源 mtime，供与源文件当前 mtime 交叉校验。
 fn hint_target_mtime(file: &str, id: &str, px: u32) -> Option<i64> {
     let parsed = fullfold_core::thumb_names::decode(file)?;
     let norm = fullfold_core::thumb_names::normalize_px(px);
-    if parsed.px != norm || (parsed.card_crop && norm != 512) {
+    if parsed.card_crop {
+        if px != fullfold_core::thumb_names::CARD_REQUEST_PX {
+            return None;
+        }
+    } else if parsed.px != norm {
         return None;
     }
     let vid_key = format!("vid-{id}");
@@ -396,14 +402,14 @@ pub(crate) fn prune_thumb_hints(thumbs_dir: &Path, max_entries: usize) {
     }
 }
 
-/// 该路径是否是 Gallery 网格共用规格（512）的新版缩略图缓存文件（jpg/png 均可）。
+/// 该路径是否是 Gallery 网格共用规格（512 普通缩略图或文章卡封面）的新版缓存文件（jpg/png 均可）。
 pub(crate) fn is_gallery_grid_thumb_path(path: &Path, thumbs_dir: &Path) -> bool {
     path.parent() == Some(thumbs_dir)
         && path
             .file_name()
             .and_then(|name| name.to_str())
             .and_then(fullfold_core::thumb_names::decode)
-            .is_some_and(|parsed| parsed.px == 512)
+            .is_some_and(|parsed| parsed.px == 512 || parsed.card_crop)
 }
 
 /// 释放队列过滤：与 Gallery 网格共享/正在保留区里的路径一律跳过，交给 LRU 自然回收。

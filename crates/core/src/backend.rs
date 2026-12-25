@@ -2319,6 +2319,30 @@ impl Backend for Fullfold {
         thumb::ensure(&self.root, &display, &key, mtime, px)
     }
 
+    fn card_cover(&self, id: &ItemId, px: u32) -> Result<PathBuf> {
+        if px != crate::thumb_names::CARD_REQUEST_PX {
+            return self.thumbnail(id, px);
+        }
+        let located = self.locate(id)?;
+        let item = read_item_json(&located.dir)?;
+        if item.kind != ItemKind::Article || item.cover.is_none() {
+            return self.thumbnail(id, px);
+        }
+        let Some(display) = display_source(&located.dir) else {
+            return self.thumbnail(id, px);
+        };
+        let mtime = mtime_ms(&display);
+        let key = if located.row.sha256.trim().is_empty() {
+            format!("vid-{id}")
+        } else {
+            located.row.sha256.clone()
+        };
+        match thumb::ensure_card_cover(&self.root, &display, &key, mtime) {
+            Ok(path) => Ok(path),
+            Err(_) => self.thumbnail(id, px),
+        }
+    }
+
     fn quiet_thumbnail(&self, source: &Path, px: u32) -> Result<PathBuf> {
         if !source.is_file() {
             return Err(CoreError::NotFound(format!(
