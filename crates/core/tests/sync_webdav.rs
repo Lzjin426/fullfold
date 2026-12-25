@@ -189,6 +189,8 @@ struct StubConfig {
     reject_conditional_status: Option<u16>,
     head_status: Option<u16>,
     delete_forbidden: bool,
+    /// 模拟坚果云：ETag 为裸字符串（无引号），`If-Match` 只接受原样裸值。
+    bare_etags: bool,
 }
 
 #[derive(Clone)]
@@ -559,6 +561,12 @@ fn build_response(
                 let expected = expected.trim();
                 let matched = if expected == "*" {
                     state.files.contains_key(&path)
+                } else if state.config.bare_etags {
+                    // 裸 ETag 服务器（如坚果云）：按原始字符串精确匹配，带引号即 412。
+                    state
+                        .etags
+                        .get(&path)
+                        .is_some_and(|etag| etag == expected)
                 } else {
                     match state.etags.get(&path) {
                         Some(etag) => {
@@ -576,7 +584,11 @@ fn build_response(
                 return (409, vec![], b"parent missing".to_vec());
             }
             state.etag_seq += 1;
-            let etag = format!("\"etag-{}\"", state.etag_seq);
+            let etag = if state.config.bare_etags {
+                format!("etag-{}", state.etag_seq)
+            } else {
+                format!("\"etag-{}\"", state.etag_seq)
+            };
             state.etags.insert(path.clone(), etag.clone());
             state.files.insert(path, body.to_vec());
             (201, vec![("ETag".to_string(), etag)], vec![])
@@ -911,6 +923,65 @@ fn sync_webdav_put_head_persistent_409_is_conflict() {
         } => assert_eq!(current.head, head1),
         other => panic!("expected conflict, got {other:?}"),
     }
+}
+
+#[test]
+fn sync_webdav_put_head_bare_etag_server_falls_back_to_raw_if_match() {
+    // 坚果云形态：GET 返回无引号裸 ETag，If-Match 必须先带引号（412）再回退裸值（201）。
+    let stub = Stub::start(StubConfig {
+        bare_etags: true,
+        ..StubConfig::default()
+    });
+    let remote = stub.remote("/Fullfold");
+    let head1 = sample_head(1);
+    let ref1 = remote.put_head(None, &head1).unwrap();
+    let token1 = ref1.token.clone().expect("head token");
+    assert!(token1.starts_with("etag-"));
+    assert!(!token1.contains('"'), "token 应为归一化无引号形态：{token1}");
+    let fetched1 = remote.get_head().unwrap().unwrap();
+    assert_eq!(fetched1.head, head1);
+    assert_eq!(fetched1.token.as_deref(), Some(token1.as_str()));
+
+    let before = stub.requests().len();
+    let head2 = sample_head(2);
+    let ref2 = remote.put_head(Some(&fetched1), &head2).unwrap();
+    assert_eq!(ref2.head, head2);
+    assert_ne!(ref2.token.as_deref(), Some(token1.as_str()));
+    let new_requests = stub.requests()[before..].to_vec();
+    let head_puts: Vec<&RecordedRequest> = new_requests
+        .iter()
+        .filter(|request| request.method == "PUT" && request.target.ends_with("/head.json"))
+        .collect();
+    assert_eq!(head_puts.len(), 2, "应先发带引号 If-Match，412 后回退裸形态重试一次");
+    let quoted = format!("\"{token1}\"");
+    assert_eq!(
+        head_puts[0].headers.get("if-match").map(String::as_str),
+        Some(quoted.as_str())
+    );
+    assert_eq!(
+        head_puts[1].headers.get("if-match").map(String::as_str),
+        Some(token1.as_str())
+    );
+    assert_eq!(remote.get_head().unwrap().unwrap().head, head2);
+
+    // 过期裸 token：回读头部与预期不一致，按冲突返回且不再回退裸形态。
+    let stale = HeadRef {
+        head: head1,
+        token: Some(token1.clone()),
+    };
+    let before_stale = stub.requests().len();
+    let err = remote.put_head(Some(&stale), &sample_head(3)).unwrap_err();
+    match err.kind {
+        RemoteErrorKind::Conflict {
+            current: Some(current),
+        } => assert_eq!(current.head, head2),
+        other => panic!("expected conflict, got {other:?}"),
+    }
+    let stale_puts = stub.requests()[before_stale..]
+        .iter()
+        .filter(|request| request.method == "PUT" && request.target.ends_with("/head.json"))
+        .count();
+    assert_eq!(stale_puts, 1, "头部已变化时不应继续尝试裸形态回退");
 }
 
 #[test]

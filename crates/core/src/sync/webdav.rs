@@ -307,6 +307,28 @@ fn if_match_header(token: &str) -> String {
     }
 }
 
+/// 条件写 `If-Match` 候选值：优先 RFC 7232 带引号的强实体标签；当归一化 token
+/// 本身是裸形态（例如坚果云 `GET` 返回的无引号 22 字符 ETag，其 `If-Match`
+/// 只接受原样裸值、带引号会返回 412）时，追加裸形态作为 412 且远端头部未变时
+/// 的回退候选。弱 ETag 的 `W/` 已在 `normalize_etag` 阶段剥离，弱 ETag 仍先按
+/// 强标签带引号发送，维持既有语义。
+fn if_match_candidates(token: &str) -> Vec<String> {
+    let token = token.trim();
+    if token.is_empty() {
+        return Vec::new();
+    }
+    if token == "*" {
+        return vec!["*".to_string()];
+    }
+    let quoted = if_match_header(token);
+    let mut candidates = vec![quoted.clone()];
+    let already_quoted = token.len() >= 2 && token.starts_with('"') && token.ends_with('"');
+    if !already_quoted && token != quoted {
+        candidates.push(token.to_string());
+    }
+    candidates
+}
+
 fn parse_http_date(value: &str) -> Option<chrono::DateTime<chrono::Utc>> {
     if let Ok(parsed) = chrono::DateTime::parse_from_rfc2822(value) {
         return Some(parsed.with_timezone(&chrono::Utc));
@@ -800,37 +822,56 @@ impl SyncRemote for WebDavRemote {
         let body = new.to_json_bytes();
         self.ensure_collections()?;
 
-        let conditional: Option<(&'static str, String)> = match expected {
-            None => Some(("If-None-Match", "*".to_string())),
+        let conditional: Option<(&'static str, Vec<String>)> = match expected {
+            None => Some(("If-None-Match", vec!["*".to_string()])),
             Some(current) => current
                 .token
-                .as_ref()
-                .map(|token| ("If-Match", if_match_header(token))),
+                .as_deref()
+                .map(|token| ("If-Match", if_match_candidates(token))),
         };
 
-        if let Some((header_name, header_value)) = conditional {
-            let headers = [
-                ("Content-Type", "application/json"),
-                (header_name, header_value.as_str()),
-            ];
-            let mut response = self.send("PUT", &self.head_url, &body, &headers)?;
-            if response.status == 409 {
-                // 409 可能是条件写冲突，也可能是父集合缺失。
-                let current = self.fetch_head().ok().flatten();
-                if !head_matches_expected(current.as_ref(), expected) {
+        if let Some((header_name, candidates)) = conditional {
+            let mut final_response = None;
+            for (index, header_value) in candidates.iter().enumerate() {
+                let headers = [
+                    ("Content-Type", "application/json"),
+                    (header_name, header_value.as_str()),
+                ];
+                let mut response = self.send("PUT", &self.head_url, &body, &headers)?;
+                if response.status == 409 {
+                    // 409 可能是条件写冲突，也可能是父集合缺失。
+                    let current = self.fetch_head().ok().flatten();
+                    if !head_matches_expected(current.as_ref(), expected) {
+                        return Err(RemoteError::new(RemoteErrorKind::Conflict {
+                            current,
+                        }));
+                    }
+                    self.ensure_dir_chain()?;
+                    response = self.send("PUT", &self.head_url, &body, &headers)?;
+                }
+                if response.status == 412 && index + 1 < candidates.len() {
+                    // 412 且远端头部与预期一致：先排除并发更新，再回退下一个候选
+                    // （裸 ETag 形态）；若远端已变则直接按冲突返回。
+                    let current = self.fetch_head().ok().flatten();
+                    if !head_matches_expected(current.as_ref(), expected) {
+                        return Err(RemoteError::new(RemoteErrorKind::Conflict {
+                            current,
+                        }));
+                    }
+                    continue;
+                }
+                if response.status == 412 || response.status == 409 {
+                    let current = self.fetch_head().ok().flatten();
                     return Err(RemoteError::new(RemoteErrorKind::Conflict {
                         current,
                     }));
                 }
-                self.ensure_dir_chain()?;
-                response = self.send("PUT", &self.head_url, &body, &headers)?;
+                final_response = Some(response);
+                break;
             }
-            if response.status == 412 || response.status == 409 {
-                let current = self.fetch_head().ok().flatten();
-                return Err(RemoteError::new(RemoteErrorKind::Conflict {
-                    current,
-                }));
-            }
+            let response = final_response.ok_or_else(|| {
+                RemoteError::protocol("条件写候选为空，无法发送头部写入请求")
+            })?;
             if is_success(response.status) {
                 match self.verify_head_readback(new, &body)? {
                     ReadbackOutcome::Matches(readback) => {
@@ -1031,6 +1072,37 @@ mod tests {
         assert_eq!(normalize_etag("\"\""), None);
         assert_eq!(if_match_header("etag-1"), "\"etag-1\"");
         assert_eq!(if_match_header("*"), "*");
+    }
+
+    #[test]
+    fn if_match_candidates_cover_bare_quoted_and_weak_etags() {
+        // 带引号 ETag（RFC 服务器）：归一化后首选带引号强标签。
+        let quoted = normalize_etag("\"etag-1\"").expect("quoted token");
+        assert_eq!(quoted, "etag-1");
+        assert_eq!(
+            if_match_candidates(&quoted),
+            vec!["\"etag-1\"".to_string(), "etag-1".to_string()]
+        );
+        assert_eq!(if_match_header("\"etag-1\""), "\"etag-1\"");
+        // 裸 ETag（坚果云 22 字符无引号）：先带引号，412 时可回退原始裸形态。
+        let bare = normalize_etag("0123456789abcdef012345").expect("bare token");
+        assert_eq!(bare, "0123456789abcdef012345");
+        assert_eq!(
+            if_match_candidates(&bare),
+            vec![
+                "\"0123456789abcdef012345\"".to_string(),
+                "0123456789abcdef012345".to_string()
+            ]
+        );
+        // 弱 ETag：延续既有语义剥离 W/，仍按强标签带引号发送（不出现 W/）。
+        let weak = normalize_etag("W/\"weak-2\"").expect("weak token");
+        assert_eq!(weak, "weak-2");
+        assert_eq!(
+            if_match_candidates(&weak),
+            vec!["\"weak-2\"".to_string(), "weak-2".to_string()]
+        );
+        assert_eq!(if_match_candidates("*"), vec!["*".to_string()]);
+        assert!(if_match_candidates("  ").is_empty());
     }
 
     #[test]
