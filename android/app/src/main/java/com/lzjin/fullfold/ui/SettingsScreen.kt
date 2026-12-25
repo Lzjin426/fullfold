@@ -65,6 +65,7 @@ import com.lzjin.fullfold.data.LibraryMeta
 import com.lzjin.fullfold.data.SyncStatus
 import com.lzjin.fullfold.data.cache.CacheStats
 import com.lzjin.fullfold.data.remote.RemoteRepoState
+import com.lzjin.fullfold.data.update.UpdateUiState
 import com.lzjin.fullfold.ui.components.FfButton
 import com.lzjin.fullfold.ui.components.FfButtonStyle
 import com.lzjin.fullfold.ui.components.FfCard
@@ -85,6 +86,7 @@ fun SettingsScreen(
     cacheStats: CacheStats?,
     syncState: CloudSyncState,
     remoteState: RemoteRepoState,
+    updateState: UpdateUiState,
     demoEmptyPreview: DemoEmptyPreview,
     onClearCache: () -> Unit,
     onSetDemoEmptyPreview: (DemoEmptyPreview) -> Unit,
@@ -100,6 +102,13 @@ fun SettingsScreen(
     onRemoteDisconnect: () -> Unit,
     onRemoteRefresh: () -> Unit,
     onRemoteCancel: () -> Unit,
+    onUpdateCheck: () -> Unit,
+    onUpdateDownload: () -> Unit,
+    onUpdateCancelDownload: () -> Unit,
+    onUpdateInstall: () -> Unit,
+    onUpdateOpenPermissionSettings: () -> Unit,
+    onUpdateResumed: () -> Unit,
+    onUpdatePageLeft: () -> Unit,
 ) {
     val colors = FullfoldTheme.colors
     BoxWithConstraints(
@@ -215,7 +224,18 @@ fun SettingsScreen(
                                     SyncScopeCard(compact = compactTwoColumn)
                                     RecentSyncCard(compact = compactTwoColumn)
                                 }
-                                AboutCard(compact = compactTwoColumn, useRemoteCopy = presentation.useRemoteCopy)
+                                AboutCard(
+                                    compact = compactTwoColumn,
+                                    useRemoteCopy = presentation.useRemoteCopy,
+                                    updateState = updateState,
+                                    onUpdateCheck = onUpdateCheck,
+                                    onUpdateDownload = onUpdateDownload,
+                                    onUpdateCancelDownload = onUpdateCancelDownload,
+                                    onUpdateInstall = onUpdateInstall,
+                                    onUpdateOpenPermissionSettings = onUpdateOpenPermissionSettings,
+                                    onUpdateResumed = onUpdateResumed,
+                                    onUpdatePageLeft = onUpdatePageLeft,
+                                )
                                 ReadOnlyCard(
                                     meta = meta,
                                     compact = compactTwoColumn,
@@ -276,7 +296,17 @@ fun SettingsScreen(
                                 onRefresh = onRemoteRefresh,
                                 onCancel = onRemoteCancel,
                             )
-                            AboutCard(useRemoteCopy = presentation.useRemoteCopy)
+                            AboutCard(
+                                useRemoteCopy = presentation.useRemoteCopy,
+                                updateState = updateState,
+                                onUpdateCheck = onUpdateCheck,
+                                onUpdateDownload = onUpdateDownload,
+                                onUpdateCancelDownload = onUpdateCancelDownload,
+                                onUpdateInstall = onUpdateInstall,
+                                onUpdateOpenPermissionSettings = onUpdateOpenPermissionSettings,
+                                onUpdateResumed = onUpdateResumed,
+                                onUpdatePageLeft = onUpdatePageLeft,
+                            )
                             ReadOnlyCard(meta = meta, useRemoteCopy = presentation.useRemoteCopy)
                         }
                     }
@@ -785,10 +815,20 @@ private fun CacheLayerStat(
 }
 
 @Composable
-private fun AboutCard(compact: Boolean = false, useRemoteCopy: Boolean = false) {
+private fun AboutCard(
+    compact: Boolean = false,
+    useRemoteCopy: Boolean = false,
+    updateState: UpdateUiState,
+    onUpdateCheck: () -> Unit,
+    onUpdateDownload: () -> Unit,
+    onUpdateCancelDownload: () -> Unit,
+    onUpdateInstall: () -> Unit,
+    onUpdateOpenPermissionSettings: () -> Unit,
+    onUpdateResumed: () -> Unit,
+    onUpdatePageLeft: () -> Unit,
+) {
     val colors = FullfoldTheme.colors
     val radii = FullfoldTheme.radii
-    var updateNoticeVisible by rememberSaveable { mutableStateOf(false) }
 
     SettingsCard(
         icon = Lucide.Info,
@@ -836,53 +876,16 @@ private fun AboutCard(compact: Boolean = false, useRemoteCopy: Boolean = false) 
         Spacer(Modifier.height(12.dp))
         FfHorizontalDivider()
         Spacer(Modifier.height(11.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = stringResource(R.string.settings_about_update),
-                style = FullfoldTheme.type.label,
-                color = colors.textPrimary,
-                modifier = Modifier.weight(1f),
-            )
-            StatusPill(text = stringResource(R.string.settings_about_update_unavailable))
-        }
-        Spacer(Modifier.height(9.dp))
-        FfButton(
-            text = stringResource(R.string.settings_about_update),
-            onClick = { updateNoticeVisible = true },
-            modifier = Modifier.fillMaxWidth(),
-            style = FfButtonStyle.Secondary,
-            leadingIcon = Lucide.RefreshCw,
+        UpdateSection(
+            state = updateState,
+            onCheck = onUpdateCheck,
+            onDownload = onUpdateDownload,
+            onCancelDownload = onUpdateCancelDownload,
+            onInstall = onUpdateInstall,
+            onOpenPermissionSettings = onUpdateOpenPermissionSettings,
+            onResumed = onUpdateResumed,
+            onLeftPage = onUpdatePageLeft,
         )
-        AnimatedVisibility(visible = updateNoticeVisible) {
-            Row(
-                modifier = Modifier.padding(top = 9.dp),
-                verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                Icon(
-                    imageVector = Lucide.Info,
-                    contentDescription = null,
-                    tint = colors.accentStrong,
-                    modifier = Modifier
-                        .padding(top = 1.dp)
-                        .size(13.dp),
-                )
-                Text(
-                    text = stringResource(
-                        if (useRemoteCopy) {
-                            R.string.settings_about_update_notice_remote
-                        } else {
-                            R.string.settings_about_update_notice
-                        },
-                    ),
-                    style = FullfoldTheme.type.caption,
-                    color = colors.accentStrong,
-                )
-            }
-        }
         Spacer(Modifier.height(12.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -901,7 +904,11 @@ private fun AboutCard(compact: Boolean = false, useRemoteCopy: Boolean = false) 
                 color = colors.textPrimary,
                 modifier = Modifier.weight(1f),
             )
-            StatusPill(text = stringResource(R.string.settings_about_update_unavailable))
+            Text(
+                text = stringResource(R.string.settings_about_website_domain),
+                style = FullfoldTheme.type.caption,
+                color = colors.textTertiary,
+            )
         }
         Spacer(Modifier.height(14.dp))
         Text(

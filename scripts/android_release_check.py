@@ -18,7 +18,7 @@
 用法：
   python3 scripts/android_release_check.py --build --allow-debug-sign \\
       --json-out /path/to/android_release_check_dryrun.json
-  python3 scripts/android_release_check.py --expect-version 0.1.0 --expect-code 1 \\
+  python3 scripts/android_release_check.py --expect-version 0.0.1 --expect-code 1 \\
       --expect-min-sdk 29 --expect-abi arm64-v8a \\
       --expect-cert-sha256 <64 位十六进制指纹>
 """
@@ -580,10 +580,9 @@ def run_checks(args: argparse.Namespace) -> dict:
         add_check(checks, "ffi_x86_64", PASS, f"lib/{OPTIONAL_ABI}/{FFI_SO} 存在（{x86['size_bytes']:,} 字节）")
     elif expected_abis is not None and OPTIONAL_ABI in expected_abis:
         add_check(checks, "ffi_x86_64", FAIL, f"期望包含 {OPTIONAL_ABI}，但缺少 lib/{OPTIONAL_ABI}/{FFI_SO}")
-    elif expected_abis is not None:
-        add_check(checks, "ffi_x86_64", SKIP, f"未包含可选 {OPTIONAL_ABI} 原生库（与期望 ABI 一致）")
-    else:
+    elif expected_abis is None:
         add_check(checks, "ffi_x86_64", SKIP, f"未包含可选 {OPTIONAL_ABI} 原生库（可选；单 ABI 发布可忽略）")
+    # expected_abis 已给出且不含 x86_64（首版 release 仅 arm64-v8a）：不生成多余条目，保持全 PASS。
 
     if badging and badging.get("native_code"):
         badging_abis = sorted(badging["native_code"])

@@ -41,6 +41,7 @@ import com.lzjin.fullfold.data.GalleryItem
 import com.lzjin.fullfold.data.LibraryMeta
 import com.lzjin.fullfold.data.cache.CacheStats
 import com.lzjin.fullfold.data.remote.RemoteRepoState
+import com.lzjin.fullfold.data.update.UpdateUiState
 import com.lzjin.fullfold.ui.BottomNavBar
 import com.lzjin.fullfold.ui.ClipsScreen
 import com.lzjin.fullfold.ui.GalleryScreen
@@ -82,6 +83,7 @@ fun FullfoldApp(viewModel: MainViewModel = viewModel()) {
         val syncState by viewModel.cloudSyncState.collectAsState()
         val ffiState by viewModel.ffiReadOnlyState.collectAsState()
         val remoteState by viewModel.remoteState.collectAsState()
+        val updateState by viewModel.updateState.collectAsState()
         val remotePreviewProvider: suspend (String) -> ByteArray? = remember(viewModel) {
             { uri -> viewModel.loadRemotePreview(uri) }
         }
@@ -239,6 +241,7 @@ fun FullfoldApp(viewModel: MainViewModel = viewModel()) {
                             demoEmptyPreview = demoEmptyPreview,
                             syncState = syncState,
                             remoteState = remoteState,
+                            updateState = updateState,
                         )
                     }
                 }
@@ -278,6 +281,7 @@ fun FullfoldApp(viewModel: MainViewModel = viewModel()) {
                             demoEmptyPreview = demoEmptyPreview,
                             syncState = syncState,
                             remoteState = remoteState,
+                            updateState = updateState,
                         )
                     }
                 }
@@ -306,6 +310,7 @@ private fun TabContent(
     demoEmptyPreview: DemoEmptyPreview,
     syncState: CloudSyncState,
     remoteState: RemoteRepoState,
+    updateState: UpdateUiState,
 ) {
     stateHolder.SaveableStateProvider(tab.name) {
         when (tab) {
@@ -362,6 +367,7 @@ private fun TabContent(
                 cacheStats = cacheStats,
                 syncState = syncState,
                 remoteState = remoteState,
+                updateState = updateState,
                 demoEmptyPreview = demoEmptyPreview,
                 onClearCache = viewModel::clearDemoCache,
                 onSetDemoEmptyPreview = viewModel::setDemoEmptyPreview,
@@ -377,6 +383,13 @@ private fun TabContent(
                 onRemoteDisconnect = viewModel::remoteDisconnect,
                 onRemoteRefresh = viewModel::remoteRefresh,
                 onRemoteCancel = viewModel::remoteCancel,
+                onUpdateCheck = viewModel::updateCheck,
+                onUpdateDownload = viewModel::updateDownload,
+                onUpdateCancelDownload = viewModel::updateCancelDownload,
+                onUpdateInstall = viewModel::updateInstall,
+                onUpdateOpenPermissionSettings = viewModel::updateOpenPermissionSettings,
+                onUpdateResumed = viewModel::updateOnResumed,
+                onUpdatePageLeft = viewModel::updateOnPageLeft,
             )
         }
     }

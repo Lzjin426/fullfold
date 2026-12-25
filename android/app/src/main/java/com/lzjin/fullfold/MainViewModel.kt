@@ -1,6 +1,7 @@
 package com.lzjin.fullfold
 
 import android.app.Application
+import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.lzjin.fullfold.data.ClipArticle
@@ -35,6 +36,11 @@ import com.lzjin.fullfold.data.remote.RemoteLibraryRepository
 import com.lzjin.fullfold.data.remote.RemoteRepoState
 import com.lzjin.fullfold.data.remote.RemoteRepoStatus
 import com.lzjin.fullfold.data.remote.WorkerRemoteClient
+import com.lzjin.fullfold.data.update.AndroidApkInstallLauncher
+import com.lzjin.fullfold.data.update.HttpApkDownloader
+import com.lzjin.fullfold.data.update.HttpUpdateManifestFetcher
+import com.lzjin.fullfold.data.update.UpdateManager
+import com.lzjin.fullfold.data.update.UpdateUiState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -84,6 +90,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** 云同步演示状态（未连接/首次同步进度/6 态/部署向导），由控制器持有并随 ViewModel 存活。 */
     val cloudSyncState: StateFlow<CloudSyncState> = cloudSync.state
+
+    /** 应用内手动检查更新（0.0.1）：仅用户点击时联网，不自动请求。 */
+    private val updateManager: UpdateManager = UpdateManager(
+        scope = viewModelScope,
+        fetcher = HttpUpdateManifestFetcher(),
+        downloader = HttpApkDownloader(),
+        installer = AndroidApkInstallLauncher(application),
+        cacheDir = application.cacheDir,
+        currentVersionCode = BuildConfig.VERSION_CODE,
+        currentVersionName = BuildConfig.VERSION_NAME,
+        deviceSdk = Build.VERSION.SDK_INT,
+        supportedAbis = Build.SUPPORTED_ABIS.toList(),
+    )
+    val updateState: StateFlow<UpdateUiState> = updateManager.state
 
     private val _selectedTab = MutableStateFlow(AppTab.CLIPS)
     val selectedTab: StateFlow<AppTab> = _selectedTab.asStateFlow()
@@ -658,10 +678,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         reloadClips()
     }
 
+    // ---------- 应用内手动检查更新（仅用户点击时联网） ----------
+
+    fun updateCheck() = updateManager.checkForUpdates()
+
+    fun updateDownload() = updateManager.downloadUpdate()
+
+    fun updateCancelDownload() = updateManager.cancelDownload()
+
+    fun updateInstall() = updateManager.requestInstall()
+
+    fun updateOpenPermissionSettings() = updateManager.openInstallPermissionSettings()
+
+    fun updateOnResumed() = updateManager.onAppResumed()
+
+    fun updateOnPageLeft() = updateManager.onPageLeft()
+
     override fun onCleared() {
         metaJob?.cancel()
         ffiReadOnly.dispose()
         remoteRepository.close()
+        updateManager.cancel()
         super.onCleared()
     }
 }

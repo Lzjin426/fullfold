@@ -4,6 +4,8 @@
     <!-- 远程只读 Worker（HTTPS）：仅用户触发的配对/刷新目录/阅读按需请求（及手动检查更新）；普通权限，无运行时弹窗。
          cleartext 白名单仅 10.0.2.2/127.0.0.1/localhost 用于本机模拟器测试；其余默认 HTTPS。 -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 手动检查更新：下载校验安装包后交由系统安装器安装（非静默安装；用户仍可在系统页拒绝/撤销）。 -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
         android:allowBackup="false"
@@ -24,6 +26,17 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- 仅向系统安装器临时授予更新 APK 的读取权限（FileProvider 授权路径仅 cacheDir/update_apk/）。 -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 
 </manifest>
