@@ -489,13 +489,20 @@ impl AppView {
     /// 统一 `T` / `M`：为当前选中项打开标签 / 文件夹选择器。
     ///
     /// 选择器渲染在右侧检查器里：先补齐剪藏选区，再确保检查器展开。
-    pub(crate) fn open_picker_for_selection(&mut self, tag: bool, cx: &mut Context<Self>) {
+    pub(crate) fn open_picker_for_selection(
+        &mut self,
+        tag: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.sync_clip_selection_with_reader();
         if self.collection.selection.is_empty() || self.selection_has_external() {
             return;
         }
         self.navigation.context_menu = None;
         self.navigation.popup = None;
+        // 从菜单/右键进入时原焦点随菜单项移除；交还根层，Esc 与快捷键立即可用。
+        self.grid_focus.focus(window, cx);
         self.set_inspector_open(true);
         self.interaction.tag_picker_open = tag;
         self.interaction.folder_picker_open = !tag;

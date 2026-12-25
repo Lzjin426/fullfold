@@ -115,12 +115,19 @@ fn version_action_button(
 }
 
 impl AppView {
-    pub fn open_quiet_versions(&mut self, id: ItemId, cx: &mut Context<Self>) {
+    pub fn open_quiet_versions(
+        &mut self,
+        id: ItemId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // 双向同步关闭：版本历史属于双向同步入口，任何路径都不得打开。
         if !crate::state::quiet_integration::QUIET_TWO_WAY_SYNC_ENABLED {
             return;
         }
         self.dismiss_transient_overlays();
+        // 同导出弹窗：菜单项点击会带走焦点，先交还根层保证 Esc 立即关闭。
+        self.grid_focus.focus(window, cx);
         let title = self
             .clip_reader
             .as_ref()

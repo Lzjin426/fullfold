@@ -36,6 +36,7 @@ impl AppView {
             self.grid_focus.focus(window, cx);
             self.focused_once = true;
         }
+        self.consume_popup_focus_restore(window, cx);
         let p = self.palette;
         let Some(pop) = self.reader_popout.clone() else {
             return div().size_full().bg(p.canvas);
@@ -248,13 +249,22 @@ impl AppView {
             let row = menu_item(key, icon, label, None, false, &p, hover, cx);
             let row = match entry {
                 PopoutMenuEntry::LocateInMain => row.on_click(cx.listener(
-                    |this, _: &ClickEvent, _, cx| this.popout_locate_in_main(false, cx),
+                    |this, _: &ClickEvent, window, cx| {
+                        this.popout_locate_in_main(false, cx);
+                        this.grid_focus.focus(window, cx);
+                    },
                 )),
                 PopoutMenuEntry::ViewSnapshot => row.on_click(cx.listener(
-                    |this, _: &ClickEvent, _, cx| this.popout_locate_in_main(true, cx),
+                    |this, _: &ClickEvent, window, cx| {
+                        this.popout_locate_in_main(true, cx);
+                        this.grid_focus.focus(window, cx);
+                    },
                 )),
                 PopoutMenuEntry::OpenOriginal => row.on_click(cx.listener(
-                    |this, _: &ClickEvent, _, cx| this.popout_open_original(cx),
+                    |this, _: &ClickEvent, window, cx| {
+                        this.popout_open_original(cx);
+                        this.grid_focus.focus(window, cx);
+                    },
                 )),
             };
             panel = panel.child(row);

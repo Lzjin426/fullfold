@@ -182,8 +182,8 @@ impl AppView {
                             this.set_hover_target("rp:quiet-versions", if *h { 1. } else { 0. });
                             cx.notify();
                         }))
-                        .on_click(super::head_block::reader_head_listener(weak.clone(), move |this, _: &ClickEvent, _, cx| {
-                            this.open_quiet_versions(versions_id.clone(), cx);
+                        .on_click(super::head_block::reader_head_listener(weak.clone(), move |this, _: &ClickEvent, window, cx| {
+                            this.open_quiet_versions(versions_id.clone(), window, cx);
                             cx.notify();
                         })),
                     )
@@ -269,8 +269,8 @@ impl AppView {
                         );
                         cx.notify();
                     }))
-                    .on_click(super::head_block::reader_head_listener(weak.clone(), move |this, _: &ClickEvent, _, cx| {
-                        this.open_quiet_versions(versions_id.clone(), cx);
+                    .on_click(super::head_block::reader_head_listener(weak.clone(), move |this, _: &ClickEvent, window, cx| {
+                        this.open_quiet_versions(versions_id.clone(), window, cx);
                         cx.notify();
                     })),
                 )

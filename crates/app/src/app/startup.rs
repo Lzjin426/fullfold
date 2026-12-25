@@ -212,6 +212,7 @@ impl AppView { pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) ->
             popup_anchor_left: false,
             popup_anchor: None,
             popup_anim: Tween::new(0.0),
+            popup_focus_restore: false,
             context_menu: None, context_menu_parent: None, context_menu_focus_restore: false,
             inline_folder: None, inspector_popover: None, icon_picker: None,
             typo_anchor_x: None,

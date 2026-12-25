@@ -156,7 +156,7 @@ pub(super) fn apply_command(
                     value.trim().to_ascii_lowercase().as_str(),
                     "open" | "1" | "true" | "show"
                 ) {
-                    app.open_obsidian_picker(cx);
+                    app.open_obsidian_picker(window, cx);
                 } else {
                     app.close_obsidian_picker();
                 }

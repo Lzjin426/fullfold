@@ -218,9 +218,9 @@ impl AppView {
                     self.hover_value(key),
                     cx,
                 )
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.close_popup();
-                    this.open_quiet_versions(id.clone(), cx);
+                    this.open_quiet_versions(id.clone(), window, cx);
                     cx.notify();
                 }));
                 menu.push(row, menu_metrics::ROW_H);
@@ -335,9 +335,9 @@ impl AppView {
                 self.hover_value(key),
                 cx,
             )
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.close_popup();
-                this.open_picker_for_selection(false, cx);
+                this.open_picker_for_selection(false, window, cx);
             }));
             menu.push(row, menu_metrics::ROW_H);
         }

@@ -335,3 +335,145 @@ fn missing_connector_replaces_only_the_unavailable_quiet_action() {
     assert!(!connector_missing(ExportTarget::Obsidian, false, false));
     assert!(!connector_missing(ExportTarget::Folder, false, false));
 }
+
+// ---- 菜单项关闭后开弹窗/浮层：焦点兜底回归（缺陷 D） ----
+
+fn source_between<'a>(src: &'a str, start: &str, end: &str, label: &str) -> &'a str {
+    let (_, rest) = src
+        .split_once(start)
+        .unwrap_or_else(|| panic!("缺少源码标记起始：{label} -> {start}"));
+    let (body, _) = rest
+        .split_once(end)
+        .unwrap_or_else(|| panic!("缺少源码标记结束：{label} -> {end}"));
+    body
+}
+
+#[::core::prelude::v1::test]
+fn menu_click_export_dialog_hands_root_focus_back_before_dialog_renders() {
+    // 根因：menu_item 行可聚焦，点击「导出…」后 close_popup 移除该行，焦点悬空。
+    let menu = include_str!("../../src/ui/menu.rs");
+    let base = source_between(
+        menu,
+        "fn menu_item_base_indented",
+        "fn menu_section",
+        "menu_item_base_indented",
+    );
+    assert!(base.contains(".focusable()") && base.contains(".tab_index(0)"));
+
+    let controller = include_str!("../../src/ui/quiet_modal/controller.rs");
+    let open_export = source_between(
+        controller,
+        "pub fn open_export_dialog",
+        "/// 在 Quiet 中打开已关联文档。",
+        "open_export_dialog",
+    );
+    let dismiss = open_export
+        .find("self.dismiss_transient_overlays();")
+        .expect("open_export_dialog 先收起瞬时浮层");
+    let focus = open_export
+        .find("self.grid_focus.focus(window, cx);")
+        .expect("open_export_dialog 必须把焦点交还根层，保证 Esc/Enter/Tab 立即生效");
+    assert!(
+        focus > dismiss,
+        "根层焦点须在 dismiss_transient_overlays 之后补设"
+    );
+
+    let reader_more = include_str!("../../src/ui/content/reader_more.rs");
+    let export_click = reader_more
+        .split_once("let key = \"pop:reader:export\";")
+        .expect("reader more export entry")
+        .1
+        .split_once("for entry in reader_more_entries")
+        .expect("reader more export end")
+        .0;
+    assert!(export_click.contains("this.close_popup();"));
+    assert!(export_click.contains("this.open_export_dialog(vec![id], target, window, cx);"));
+}
+
+#[::core::prelude::v1::test]
+fn popup_close_arms_deferred_root_focus_restore_without_stealing_new_focus() {
+    let nav = include_str!("../../src/state/nav_filter.rs");
+    assert!(nav.contains("pub(crate) popup_focus_restore: bool"));
+    assert!(nav.contains("self.popup_focus_restore = false;"));
+    assert!(include_str!("../../src/app/startup.rs").contains("popup_focus_restore: false"));
+
+    let reader_nav = include_str!("../../src/app/reader_navigation.rs");
+    let close_popup = source_between(
+        reader_nav,
+        "pub fn close_popup(&mut self)",
+        "pub(crate) fn consume_popup_focus_restore",
+        "close_popup",
+    );
+    assert!(close_popup.contains("if self.navigation.popup.is_some()"));
+    assert!(close_popup.contains("self.navigation.popup_focus_restore = true;"));
+    let consume = source_between(
+        reader_nav,
+        "pub(crate) fn consume_popup_focus_restore",
+        "pub fn nav_name",
+        "consume_popup_focus_restore",
+    );
+    // 只有焦点真正悬空（原菜单项已随渲染树移除）才补还根层；新输入框/弹窗已有焦点时不抢占。
+    assert!(consume.contains("window.focused(cx).is_none()"));
+    assert!(consume.contains("self.grid_focus.focus(window, cx);"));
+    assert!(consume.contains("self.navigation.popup.is_none()"));
+    assert!(include_str!("../../src/app/window_render.rs")
+        .contains("self.consume_popup_focus_restore(window, cx);"));
+    assert!(include_str!("../../src/ui/reader_popout/window.rs")
+        .contains("self.consume_popup_focus_restore(window, cx);"));
+}
+
+#[::core::prelude::v1::test]
+fn all_menu_opened_modals_and_pickers_focus_fallback_root() {
+    let cases = [
+        (
+            "Quiet 版本历史",
+            include_str!("../../src/ui/quiet_versions_modal.rs"),
+            "pub fn open_quiet_versions",
+            "pub fn close_quiet_versions",
+        ),
+        (
+            "Quiet 仓库选择器",
+            include_str!("../../src/ui/quiet_repo_picker.rs"),
+            "pub fn open_quiet_repo_picker",
+            "pub fn close_quiet_repo_picker",
+        ),
+        (
+            "Obsidian 仓库选择器",
+            include_str!("../../src/ui/obsidian_picker.rs"),
+            "pub fn open_obsidian_picker",
+            "pub fn close_obsidian_picker",
+        ),
+        (
+            "外部文件夹挂载弹窗",
+            include_str!("../../src/ui/quiet_modal/external_mount.rs"),
+            "pub fn open_external_mount_dialog",
+            "pub fn close_external_mount_dialog",
+        ),
+        (
+            "标签/文件夹选择器",
+            include_str!("../../src/app/library.rs"),
+            "pub(crate) fn open_picker_for_selection",
+            "pub(crate) fn current_library_has_tokens",
+        ),
+    ];
+    for (label, src, start, end) in cases {
+        let body = source_between(src, start, end, label);
+        assert!(
+            body.contains("self.grid_focus.focus(window, cx);"),
+            "{label} 从菜单项打开后必须交还根层焦点"
+        );
+    }
+    // 阅读器「更多」菜单进入版本历史/归入文件夹同走显式 window 焦点归还入口。
+    let reader_more = include_str!("../../src/ui/content/reader_more.rs");
+    assert!(reader_more.contains("this.open_quiet_versions(id.clone(), window, cx);"));
+    assert!(reader_more.contains("this.open_picker_for_selection(false, window, cx);"));
+
+    // 右键菜单 → 无输入导出浮层同属一类：仅带输入框的 Tags 浮层保留自持焦点。
+    let window_render = include_str!("../../src/app/window_render.rs");
+    assert!(window_render
+        .contains("Some(crate::ui::inspector::popovers::InspectorPopover::Tags { .. })"));
+    assert!(!window_render.contains("|| self.navigation.inspector_popover.is_some()"));
+    // 独立窗顶栏菜单项点击后同样还根层焦点（否则窗口内 Esc/快捷键失灵）。
+    let popout = include_str!("../../src/ui/reader_popout/window.rs");
+    assert_eq!(popout.matches("this.grid_focus.focus(window, cx);").count(), 3);
+}

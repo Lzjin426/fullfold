@@ -1543,3 +1543,23 @@ fn apple_header_owns_single_toolbar_without_global_overlay() {
     // 其它外部只读仓库仍复用全局悬浮工具栏。
     assert!(quiet_global_toolbar_visible(false));
 }
+
+#[::core::prelude::v1::test]
+fn offline_banner_leaves_top_safe_and_retry_refreshes_repo() {
+    // 缺陷 E：横幅原 .mt(16) 落在 52px 悬浮工具栏下，重连按钮被拦截点击。
+    let src = include_str!("../../src/ui/quiet_gallery/gallery.rs");
+    let banner = src
+        .split_once("if let Some(notice) = self.quiet.offline_notice.clone()")
+        .expect("offline banner")
+        .1
+        .split_once("let batch_visible")
+        .expect("offline banner end")
+        .0;
+    assert!(
+        banner.contains(".mt(px(TOP_SAFE_H))"),
+        "离线横幅必须让出顶部安全区 TOP_SAFE_H，重连按钮才不被悬浮工具栏遮挡"
+    );
+    assert!(!banner.contains(".mt(px(16.))"), "不得退回被工具栏遮挡的旧顶距");
+    assert!(banner.contains("quiet.thumbs.clear_cloud()"));
+    assert!(banner.contains("request_quiet_repo_refresh(&id)"));
+}

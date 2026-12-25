@@ -33,6 +33,8 @@ impl AppView {
             return;
         }
         self.dismiss_transient_overlays();
+        // 菜单项点击后焦点随菜单移除；先还根层，保证 Esc / Enter / Tab 立即走弹窗路由。
+        self.grid_focus.focus(window, cx);
         // 导出前先把阅读器里未按回车的批注草稿落盘，后续读库才会带上它。
         self.flush_highlight_note(cx);
         let default_title = if ids.len() == 1 {
@@ -51,7 +53,6 @@ impl AppView {
         } else {
             crate::i18n::tf("批量导出 {} 条", &[("0", format!("{}", ids.len()))])
         };
-
         let title_input = cx.new(|cx| {
             let mut st = InputState::new(window, cx).placeholder(crate::i18n::t("填写文档标题"));
             st.set_value(default_title.clone(), window, cx);
@@ -115,7 +116,6 @@ impl AppView {
         obsidian.selected_vault_root = self.settings.obsidian_vault.clone().unwrap_or_default();
         obsidian.selected_folder = self.settings.obsidian_folder.clone().unwrap_or_default();
         obsidian.loading_vaults = target == ExportTarget::Obsidian;
-
         // 打开弹窗时滑块直接落在当前目标，不播残留动画；切换目标才平滑平移。
         self.presentation
             .export_target_slide

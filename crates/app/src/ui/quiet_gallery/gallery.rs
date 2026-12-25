@@ -140,11 +140,14 @@ impl AppView {
                         cx.notify();
                     }))
                     .into_any_element();
+                // 顶部悬浮工具栏占据 TOP_SAFE_H；横幅必须让出该安全区，按钮才不被工具栏
+                // 拦截真实点击（与筛选范围条 / 网格首行同一头部常量）。
                 body = body.child(
                     h_flex()
                         .id("qg:offline-banner")
+                        .flex_shrink_0()
                         .mx(px(16.))
-                        .mt(px(16.))
+                        .mt(px(TOP_SAFE_H))
                         .px(px(16.))
                         .py(px(9.))
                         .gap(px(8.))
