@@ -325,7 +325,7 @@ impl CloudSyncState {
         self.backoff_until.is_some_and(|until| now_ms < until)
     }
 
-    pub fn scope_started(&self) -> bool { self.sync_start.is_started() }
+    pub fn scope_started(&self) -> bool { self.sync_start.is_started() && self.sync_scope.any_selected() }
 
     /// 是否允许自动发起网络同步。
     pub fn can_auto_request(&self, now_ms: i64) -> bool {

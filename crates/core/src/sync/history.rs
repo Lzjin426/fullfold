@@ -233,7 +233,7 @@ impl SyncEngine {
         now_ms: i64,
         state: &mut LibrarySyncState,
     ) -> Result<SyncOutcome, SyncError> {
-        if !state.sync_started() {
+        if !state.sync_started() || !state.sync_scope.any_selected() {
             return Ok(SyncOutcome {
                 status: SyncOutcomeStatus::ScopeNotStarted,
                 head_commit: None,

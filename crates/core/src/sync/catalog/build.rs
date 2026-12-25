@@ -17,7 +17,7 @@ use crate::sync::catalog::{
     CATALOG_SHARD_TARGET_BYTES, CATALOG_SHARD_VERSION, CATALOG_VERSION,
 };
 use crate::sync::preview::generate_preview;
-use crate::sync::scope::{item_category_from_json, ItemCategory, SyncScope};
+use crate::sync::scope::SyncScope;
 use crate::sync::protocol::{is_valid_sha256_hex, sha256_hex, ProtocolError};
 use crate::sync::snapshot::resolve_item_relative;
 use crate::sync_manifest::{is_excluded_path, normalize_rel_path};
@@ -411,16 +411,10 @@ fn safe_trash_preview_source(root: &Path, rel: &str) -> Option<PathBuf> {
 }
 
 fn catalog_kind_in_scope_for_item(item: &ItemJson, scope: &SyncScope) -> bool {
-    let category = match item.kind {
-        ItemKind::Image => ItemCategory::Image,
-        ItemKind::Article => ItemCategory::Clip,
-        ItemKind::Video => ItemCategory::Video,
-    };
-    let _ = item_category_from_json;
-    match category {
-        ItemCategory::Image => scope.images,
-        ItemCategory::Clip => scope.clips,
-        ItemCategory::Video => true,
+    match catalog_kind(item.kind) {
+        CatalogItemKind::Image => scope.images,
+        CatalogItemKind::Article => scope.clips,
+        CatalogItemKind::Video => true,
     }
 }
 

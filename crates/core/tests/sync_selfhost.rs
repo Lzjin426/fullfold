@@ -1399,6 +1399,7 @@ fn capture_article(backend: &Fullfold, title: &str, markdown: &str) -> String {
             text: String::new(),
             reading_min: 0,
             template: None,
+            chat: None,
         }),
         ..Default::default()
     };
@@ -1494,12 +1495,18 @@ fn sync_selfhost_engine_roundtrip() {
         capture_article(&backend, "同步文章", BASE_TEXT)
     };
     let engine_a = SyncEngine::open(&root_a, &config_a, "A 的电脑").unwrap();
+    engine_a
+        .start_sync_scope(fullfold_core::sync::SyncScope::default())
+        .unwrap();
     let out_a1 = engine_a.sync_once(&remote, NOW).unwrap();
     assert_eq!(out_a1.status, SyncOutcomeStatus::Uploaded { seq: 1 });
     assert_eq!(stub.head().unwrap().seq, 1);
 
     clone_library_shell(&root_a, &root_b);
     let engine_b = SyncEngine::open(&root_b, &config_b, "B 的电脑").unwrap();
+    engine_b
+        .start_sync_scope(fullfold_core::sync::SyncScope::default())
+        .unwrap();
     let out_b1 = engine_b.sync_once(&remote, NOW + 100).unwrap();
     assert_eq!(out_b1.status, SyncOutcomeStatus::Downloaded { seq: 1 });
     {

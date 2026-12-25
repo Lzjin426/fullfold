@@ -65,7 +65,11 @@ pub fn defer_scope(
         .load_state()
         .unwrap_or_else(|_| LibrarySyncState::new(ctx.library_id.clone()));
     state.sync_scope = scope;
-    state.sync_start = SyncStartState::Deferred;
+    state.sync_start = if scope.any_selected() {
+        SyncStartState::Deferred
+    } else {
+        SyncStartState::NotStarted
+    };
     state.last_error = None;
     write_persisted_failure(&mut state, None, None, 0);
     save_bundle_state(ctx, &state);

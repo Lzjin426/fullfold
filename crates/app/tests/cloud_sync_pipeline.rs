@@ -2728,3 +2728,72 @@ fn scope_corrupt_or_missing_state_fails_closed_and_persist_state_failure_rolls_b
     assert!(store2.accounts().is_empty(), "state 失败必须回滚新凭据");
     assert_eq!(remote2.put_object_calls(), 0);
 }
+
+#[test]
+fn empty_scope_from_set_options_and_model_blocks_all_auto_paths() {
+    use fullfold_core::sync::{LibrarySyncState, SyncScope, SyncStartState};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("library");
+    let config_dir = tmp.path().join("config");
+    let backend = Fullfold::open(&root).unwrap();
+    capture_article(&backend, "空选择样本", BASE_TEXT);
+    let library_id = backend.info().id;
+    let remote = Arc::new(MemoryRemote::new());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let store = Arc::new(InMemorySecretStore::new());
+    let ctx = connected_ctx(
+        root.clone(),
+        config_dir.clone(),
+        library_id.clone(),
+        1,
+        store.clone(),
+        remote.clone(),
+        calls.clone(),
+    );
+    let config = s3_config("空选择");
+    let secret = CloudSecret::s3("alice-key", "secret-value");
+    save_connection_only(&ctx, &config, &secret, false).unwrap();
+    // 模拟已 Started 且仅选了视频原文件；关闭视频后变成全不选。
+    let paths = SyncPaths::for_library(&config_dir, &library_id);
+    paths
+        .save_state(&LibrarySyncState {
+            library_id: library_id.clone(),
+            sync_enabled: true,
+            sync_start: SyncStartState::Started,
+            sync_scope: SyncScope {
+                images: false,
+                clips: false,
+                videos: true,
+            },
+            ..Default::default()
+        })
+        .unwrap();
+    let emptied = set_options(&ctx, true, false, false, NOW);
+    assert_eq!(emptied.snapshot.sync_start, SyncStartState::NotStarted);
+    assert!(!emptied.snapshot.sync_scope.any_selected());
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(remote.put_object_calls(), 0);
+    let blocked = tick(&ctx, true, true, NOW + 1);
+    assert_eq!(
+        blocked.outcome.as_ref().map(|o| o.kind),
+        Some(CloudSyncOutcomeKind::ScopeNotStarted)
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+    // 模型层同口径：即使 state 被外部写成 Started+全不选，也不得自动派发或显示 Synced。
+    let mut model = CloudSyncState::new();
+    model.reset_for_library(Some(library_id.clone()));
+    model.connection = Some(config.clone());
+    model.sync_start = SyncStartState::Started;
+    model.sync_scope = SyncScope {
+        images: false,
+        clips: false,
+        videos: false,
+    };
+    assert!(!model.scope_started());
+    assert!(!model.can_auto_request(NOW));
+    assert!(!model.can_manual_sync());
+    assert!(!model.timer_eligible());
+    model.recompute_status();
+    assert_ne!(model.status, CloudSyncStatus::Synced);
+}

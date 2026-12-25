@@ -285,7 +285,7 @@ pub struct LibrarySyncState {
     pub paused: bool,
     /// 同步范围选择（图像/剪藏/视频原文件）；默认图像开、剪藏开、视频关。
     pub sync_scope: crate::sync::scope::SyncScope,
-    /// 显式开始状态门（仅 `Started` 允许上传；默认兼容旧状态为 `Started`）。
+    /// 显式开始状态门（仅 `Started` 允许上传；新建/缺失状态默认 `NotStarted`，旧状态文件迁移为 `Started`）。
     pub sync_start: crate::sync::scope::SyncStartState,
     /// 最近一次看到的远端头部。
     pub last_head: Option<SavedHead>,
@@ -376,10 +376,11 @@ impl LibrarySyncState {
         });
     }
 
-    /// 从磁盘读取状态；文件不存在返回默认状态。未知字段保留在 `extra`。
+    /// 从磁盘读取状态；文件不存在返回默认（NotStarted）状态。未知字段保留在 `extra`。
     ///
-    /// 旧库升级：缺少 `sync_scope` 时按默认补（视频沿用旧 `sync_videos`），缺少
-    /// `sync_start` 时标记为 `Started`（已同步的老用户不被强制停传）。
+    /// 旧库升级：已有合法旧状态文件缺 `sync_scope` 时按默认补（视频沿用旧
+    /// `sync_videos`），缺 `sync_start` 时标记为 `Started`（已同步老用户不被强制停传）；
+    /// 文件缺失/损坏由调用方回退默认 NotStarted（fail-closed）。
     pub fn load(path: &Path) -> Result<Self, SyncError> {
         if !path.is_file() {
             return Ok(Self::default());
@@ -914,7 +915,7 @@ mod tests {
         paths.save_state(&state).unwrap();
         let reloaded = paths.load_state().unwrap();
         assert_eq!(reloaded.extra.get("future_field"), Some(&serde_json::json!({"x": 1})));
-        // 新建默认状态视频同步关闭，且默认已开始（兼容测试/旧调用）。
+        // 新建默认状态视频同步关闭，且显式开始门默认关闭（fail-closed）。
         assert!(!LibrarySyncState::new("lib_b").sync_scope.videos);
     }
 
