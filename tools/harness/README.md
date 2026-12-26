@@ -158,12 +158,12 @@ python3 tools/harness/rw_gaps.py --generate-fixtures /tmp/rw-gaps-fixtures
 - 退出码：`0` 全部检查通过；`1` 存在失败项；`2` 用法/环境/启动守卫拒绝。报告与截图写入 `--out`（仓库外），包含 `report.json`、`report.md`、`shots/*.png`、`states/*.json`；失败时保留隔离工作目录便于排查。
 - Windows/Linux 不具备后台免焦点/离屏截图能力，`--run` 默认拒绝；仅在隔离 VM/Sandbox 显式加 `--allow-focus-steal` 运行，日常在 Windows 只跑 `--self-test` / `--plan`。
 - 剧本覆盖：
-  - **独立阅读窗**：真实更多菜单点击开窗、拖出松手状态机开第二窗、同篇去重唤前计数、真实点击置顶/菜单/Esc/定位/关闭、尺寸记忆（640×540 与 430×520 窄窗）、新开窗深色主题、跨窗高亮/批注双向同步、翻译缓存跨窗同步 + 双语入口、回收站/恢复/彻底删除安全态与真实按钮恢复/关闭、主窗回归、窗内真实 driver 拖拽不误开、图片对照窗拖出（`compare_windows`）。
-  - **外部仓库四预设**：真实 `+` 菜单行打开 420px 挂载弹窗；两护栏真实锁定态与只读声明；浅/深/1040×660 窄窗；真实下拉切换预设；经 `mount=inject:<path>` 替代系统 rfd 后真实点击「选择」走完全相同校验/扫描根/默认名/提交路径；Logseq/思源/截图/Telegram 挂载及旧 Folder 回归；空目录；错误态（`LogseqNotVault`/`LogseqAssetsMissing`/`SymlinkEscape`/`SiYuanInternalDir`/`SiYuanAssetsMissing`/`TelegramClientData`）；越界符号链接跳过计数且不泄漏文件；重复归一（符号链接别名 / `./` / `../` / 大小写变体）；权限丢失保留列表离线横幅 + 真实点击「重新连接」恢复；断开/重连；源目录逐文件 sha256 / mtime / 权限指纹不变。
+  - **独立阅读窗**：真实更多菜单点击开窗、拖出松手状态机开第二窗、同篇去重唤前计数、真实点击置顶/菜单/Esc/定位/关闭、尺寸记忆（640×540 与 430×520 窄窗）、主题跨窗实时同步（已开独立窗随主窗/独立窗设置切换）、新开窗深色主题、跨窗高亮/批注双向同步、翻译缓存跨窗同步 + 双语入口、回收站/恢复/彻底删除安全态与真实按钮恢复/关闭、主窗回归、窗内真实 driver 拖拽不误开、图片对照窗拖出（`compare_windows`）。
+  - **外部仓库四预设**：真实 `+` 菜单行打开 420px 挂载弹窗；两护栏真实锁定态与只读声明；根焦点/预设下拉/名称输入框 Esc 只退顶层并还焦根层；浅/深/1040×660 窄窗；真实下拉切换预设；经 `mount=inject:<path>` 替代系统 rfd 后真实点击「选择」走完全相同校验/扫描根/默认名/提交路径；Logseq/思源/截图/Telegram 挂载及旧 Folder 回归；空目录；错误态（`LogseqNotVault`/`LogseqAssetsMissing`/`SymlinkEscape`/`SiYuanInternalDir`/`SiYuanAssetsMissing`/`TelegramClientData`）；越界符号链接跳过计数且不泄漏文件；重复归一（符号链接别名 / `./` / `../` / 大小写变体）；权限丢失保留列表离线横幅 + 真实点击「重新连接」恢复；断开/重连；源目录逐文件 sha256 / mtime / 权限指纹不变。
   - **AI 对话阅读器**：9 站合成条目（平台/模型/2 轮、提问块面、thinking 默认折叠、代码语言、行内/块级公式、表格、来源链接、图片 alt/prompt），逐篇打开校验状态；真实点击 / Space / Enter 展开折叠思考块；划词高亮与批注双向同步；翻译入口与双语模式；复制引用（剪贴板回读探针）、复制给 Agent、导出入口；非 chat 普通文章回归。
 - 边界与已知局限：
   - 不访问真实站点；9 站仅验证合成结构，真实站点活页仍标未验。
   - `gpui-kit` 1.0.0 driver 拒绝视口外目标坐标（`outside the window`），因此「拖出窗外开窗」由 devtools-only 命令 `popout=drag_open:<id>` / `popout=drag_image:<id>` 把越界松手帧交给真实 `note_compare_drag_library` + `handle_compare_drag_release` 状态机；另用 driver 真实窗内拖拽做反向断言（不误开、不改唤前计数）。
   - macOS 不适用 Windows `\\?\` 前缀与 NTFS junction；脚本用符号链接别名与规范化路径验证去重/越界拒绝，Windows 路径语义仍由核心单测覆盖。
-  - 已开独立窗在主窗切换主题后不实时跟随（新开独立窗按持久化设置加载深色）；脚本记录观察项并验证新开深色窗，是否需实时同步待产品确认。
+  - 主题跨窗同步覆盖已开独立窗（主窗或独立窗设置切换都会同步到另一窗）；新开独立窗按持久化设置加载主题。
   - 外部仓库 `+` 菜单当前仅有 Quiet/Obsidian/Apple/Eagle/文件夹入口，四预设通过挂载弹窗内「来源预设」下拉切换（`ui/content/popup.rs` 中 Logseq/SiYuan/Screenshots/Telegram 菜单匹配分支暂不可达）；脚本走真实入口并记录该现状，未改产品行为。

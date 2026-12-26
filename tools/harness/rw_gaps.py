@@ -1406,12 +1406,16 @@ def run_live(args: argparse.Namespace) -> int:
             session.cmd("theme", "dark", wait=lambda s: s.get("theme") == "dark")
             session.wait_state(lambda s: s.get("theme") == "dark", "主窗切深色")
             session.wait(700)
-            live = session.state(session.popout_path(CHAT_IDS[0]))
-            live_theme = ((live.get("reader_popout") or {}).get("self") or {}).get("theme") or live.get("theme")
-            if live_theme == "dark":
-                report.add("popout.theme.live_follow", "已开独立窗实时跟随主窗主题", "pass")
-            else:
-                report.skip("popout.theme.live_follow", "已开独立窗实时跟随主窗主题", f"已开独立窗保持 {live_theme!r}，新开独立窗在后续阶段验证深色主题（待产品确认是否需要实时同步）")
+            deadline_live = time.monotonic() + 2.0
+            live = {}
+            live_theme = None
+            while time.monotonic() < deadline_live:
+                live = session.state(session.popout_path(CHAT_IDS[0]))
+                live_theme = ((live.get("reader_popout") or {}).get("self") or {}).get("theme") or live.get("theme")
+                if live_theme == "dark":
+                    break
+                time.sleep(0.15)
+            report.must(live_theme == "dark", "popout.theme.live_follow", "已开独立窗实时跟随主窗主题", f"已开独立窗保持 {live_theme!r}")
             session.shot("popout-before-theme-change", pop_chat_id)
             session.target(session.main_id)
             session.cmd("theme", "light", wait=lambda s: s.get("theme") == "light")
@@ -1795,6 +1799,56 @@ def run_live(args: argparse.Namespace) -> int:
             dialog_rect = rects.get("mount:dialog") or []
             report.must(len(dialog_rect) == 4 and 419.0 <= float(dialog_rect[2]) <= 421.0, "ext.dialog.width420", "挂载弹窗宽度为 420px", str(dialog_rect))
             report.must(dialog_rect[0] >= 0 and dialog_rect[1] >= 0 and dialog_rect[0] + dialog_rect[2] <= 1082 and dialog_rect[1] + dialog_rect[3] <= 802, "ext.dialog.onscreen", "挂载弹窗完整位于窗口内", str(dialog_rect))
+            # Esc 只退顶层且还焦：根焦点（刚由菜单行打开）/ 预设下拉 / 名称输入框三条路径。
+            session.key("escape")
+            esc_root = session.wait_state(
+                lambda s: (s.get("external_mount") or {}).get("open") is False,
+                "根焦点 Esc 关闭挂载弹窗",
+                timeout=4.0,
+            )
+            report.must((esc_root.get("external_mount") or {}).get("open") is False, "ext.escape.root_focus", "根焦点按 Esc 关闭挂载弹窗", "")
+            # 重新经真实菜单打开，验证预设下拉展开时 Esc 只收起下拉
+            session.cmd("ext_menu", "open", wait=lambda s: rect_center((s.get("named_rects") or {}).get("ext_add:folder")) is not None)
+            session.click_named(session.state(), "ext_add:folder", session.main_id)
+            dialog = session.wait_state(
+                lambda s: (s.get("external_mount") or {}).get("open") is True
+                and rect_center(((s.get("external_mount") or {}).get("rects") or {}).get("mount:dialog")) is not None,
+                "重新打开挂载弹窗",
+            )
+            session.click_named(dialog, "mount:preset", session.main_id)
+            session.wait_state(lambda s: (s.get("external_mount") or {}).get("preset_menu_open") is True, "预设下拉展开（Esc 顶层检查）")
+            session.key("escape")
+            esc_menu = session.wait_state(
+                lambda s: (s.get("external_mount") or {}).get("preset_menu_open") is False,
+                "Esc 收起预设下拉",
+                timeout=4.0,
+            )
+            menu_after_esc = esc_menu.get("external_mount") or {}
+            report.must(menu_after_esc.get("open") is True and menu_after_esc.get("preset_menu_open") is False, "ext.escape.preset_menu_top_layer", "来源预设下拉展开时 Esc 只收起下拉、不关闭弹窗", f"open={menu_after_esc.get('open')} menu={menu_after_esc.get('preset_menu_open')}")
+            session.click_named(esc_menu, "mount:name", session.main_id)
+            focused_name = session.wait_state(lambda s: (s.get("external_mount") or {}).get("name_focused") is True, "名称输入框聚焦")
+            session.key("escape")
+            esc_input = session.wait_state(
+                lambda s: (s.get("external_mount") or {}).get("open") is False,
+                "输入框聚焦 Esc 关闭挂载弹窗",
+                timeout=4.0,
+            )
+            report.must((esc_input.get("external_mount") or {}).get("open") is False, "ext.escape.input_focus", "名称输入框聚焦时 Esc 关闭挂载弹窗", "")
+            # 关闭后键盘焦点必须归还根层：真实按应用内搜索快捷键应打开面板，再 Esc 关闭。
+            session.target(session.main_id)
+            session.key("secondary-k")
+            restored = session.wait_state(lambda s: s.get("panel_open") is True, "挂载弹窗关闭后还焦根层", timeout=4.0)
+            report.must(restored.get("panel_open") is True, "ext.dialog.focus_restore", "关闭挂载弹窗后焦点归还根层（secondary-k 打开应用内搜索）", "")
+            session.key("escape")
+            session.wait_state(lambda s: s.get("panel_open") is False, "收起还焦验证搜索面板", timeout=4.0)
+            # 重新打开弹窗，继续后面的浅深/窄窗/下拉/四预设剧本。
+            session.cmd("ext_menu", "open", wait=lambda s: rect_center((s.get("named_rects") or {}).get("ext_add:folder")) is not None)
+            session.click_named(session.state(), "ext_add:folder", session.main_id)
+            dialog = session.wait_state(
+                lambda s: (s.get("external_mount") or {}).get("open") is True
+                and rect_center(((s.get("external_mount") or {}).get("rects") or {}).get("mount:dialog")) is not None,
+                "挂载弹窗继续浅深与四预设验收",
+            )
             session.shot("mount-dialog-light", session.main_id)
             session.target(session.main_id)
             session.cmd("theme", "dark", wait=lambda s: s.get("theme") == "dark")
