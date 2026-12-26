@@ -12,6 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
@@ -740,6 +741,69 @@ fn read_existing_backup(paths: &SyncPaths) -> Result<Option<BackupInfo>, SyncErr
     Ok(None)
 }
 
+/// 首次备份瞬态 IO 重试的退避间隔（毫秒）；仅对明确的瞬态错误重试。
+pub(crate) const BACKUP_IO_RETRY_DELAYS_MS: [u64; 4] = [20, 50, 120, 250];
+
+/// 判断是否属于可安全重试的瞬态文件占用/拒绝访问错误。
+///
+/// Windows 上扫描器、索引器或其他进程短暂持有文件句柄时，读/改名/写入可能返回
+/// `ERROR_ACCESS_DENIED (5)`、`ERROR_SHARING_VIOLATION (32)` 或
+/// `ERROR_LOCK_VIOLATION (33)`；这些错误在短暂退避后重试同一操作即可恢复。
+/// 非瞬态错误（不存在、磁盘满、权限永久拒绝等）不重试，保持原有失败语义。
+fn is_transient_backup_io(error: &std::io::Error) -> bool {
+    if error.kind() == std::io::ErrorKind::Interrupted {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        matches!(error.raw_os_error(), Some(5 | 32 | 33))
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// 有界重试瞬态 IO 操作（首次 + 最多 4 次重试，总退避 440ms）。
+fn retry_transient_backup_io<T>(
+    mut op: impl FnMut() -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    let mut attempt = 0usize;
+    loop {
+        match op() {
+            Ok(value) => return Ok(value),
+            Err(error)
+                if attempt < BACKUP_IO_RETRY_DELAYS_MS.len()
+                    && is_transient_backup_io(&error) =>
+            {
+                std::thread::sleep(Duration::from_millis(BACKUP_IO_RETRY_DELAYS_MS[attempt]));
+                attempt += 1;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// [`retry_transient_backup_io`] 的核心库错误版本（原子写经 `CoreError::Io` 包装）。
+fn retry_transient_backup_core<T>(
+    mut op: impl FnMut() -> crate::api::Result<T>,
+) -> crate::api::Result<T> {
+    let mut attempt = 0usize;
+    loop {
+        match op() {
+            Ok(value) => return Ok(value),
+            Err(crate::api::CoreError::Io(error))
+                if attempt < BACKUP_IO_RETRY_DELAYS_MS.len()
+                    && is_transient_backup_io(&error) =>
+            {
+                std::thread::sleep(Duration::from_millis(BACKUP_IO_RETRY_DELAYS_MS[attempt]));
+                attempt += 1;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 /// 首次开启同步前的本机轻量元数据备份。
 ///
 /// 只复制每个条目目录的 `item.json`（保持相对库根路径）与 `<meta>/library.json`
@@ -814,7 +878,7 @@ pub fn create_first_backup(
     if temp_dir.exists() {
         let _ = fs::remove_dir_all(&temp_dir);
     }
-    fs::create_dir_all(&temp_dir)?;
+    retry_transient_backup_io(|| fs::create_dir_all(&temp_dir))?;
 
     let mut files: BTreeMap<String, BackupFile> = BTreeMap::new();
     let mut items = 0usize;
@@ -822,13 +886,17 @@ pub fn create_first_backup(
     let build = (|| -> Result<(), SyncError> {
         for rel in &rel_paths {
             let source = root.join(rel);
-            let bytes = fs::read(&source)?;
+            let bytes = retry_transient_backup_io(|| fs::read(&source))?;
             let sha = sha256_hex(&bytes);
             let dest = temp_dir.join(rel);
             if let Some(parent) = dest.parent() {
-                fs::create_dir_all(parent)?;
+                retry_transient_backup_io(|| fs::create_dir_all(parent))?;
             }
-            atomic_write(&dest, &bytes)?;
+            // 备份目录先在隐藏临时目录组装，全部成功且写完 manifest 后才整体原子改名发布；
+            // 因此临时目录内直接写文件即可，无需对每个 item.json 做 temp+fsync+rename。
+            // 这大幅缩短 50k 级备份耗时与文件句柄/改名次数（Windows 扫描器干扰窗口），
+            // 且失败时整个临时目录仍会被清理，不会发布半成品备份。
+            retry_transient_backup_io(|| fs::write(&dest, &bytes))?;
             total_bytes = total_bytes.saturating_add(bytes.len() as u64);
             if rel.ends_with("/item.json") || rel == "item.json" {
                 items += 1;
@@ -848,7 +916,7 @@ pub fn create_first_backup(
             bytes: total_bytes,
             files,
         };
-        atomic_write_json(&temp_dir.join("manifest.json"), &manifest)?;
+        retry_transient_backup_core(|| atomic_write_json(&temp_dir.join("manifest.json"), &manifest))?;
         Ok(())
     })();
     if let Err(error) = build {
@@ -860,7 +928,7 @@ pub fn create_first_backup(
     if final_dir.exists() {
         let _ = fs::remove_dir_all(&final_dir);
     }
-    if let Err(error) = fs::rename(&temp_dir, &final_dir) {
+    if let Err(error) = retry_transient_backup_io(|| fs::rename(&temp_dir, &final_dir)) {
         let _ = fs::remove_dir_all(&temp_dir);
         return Err(SyncError::Io(error.to_string()));
     }
@@ -962,5 +1030,83 @@ mod tests {
         assert_eq!(state.history.len(), 2);
         assert_eq!(state.history[0].commit, "b");
         assert_eq!(state.history[1].commit, "a");
+    }
+
+    #[test]
+    fn backup_retry_returns_non_transient_errors_immediately() {
+        let calls = std::cell::Cell::new(0);
+        let result: std::io::Result<()> = retry_transient_backup_io(|| {
+            calls.set(calls.get() + 1);
+            Err(std::io::Error::from_raw_os_error(2))
+        });
+        assert_eq!(result.unwrap_err().raw_os_error(), Some(2));
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn backup_retry_recovers_from_injected_access_and_sharing_errors() {
+        use std::cell::Cell;
+        for code in [5, 32, 33] {
+            let calls = Cell::new(0);
+            let result: std::io::Result<()> = retry_transient_backup_io(|| {
+                calls.set(calls.get() + 1);
+                if calls.get() <= 2 {
+                    Err(std::io::Error::from_raw_os_error(code))
+                } else {
+                    Ok(())
+                }
+            });
+            assert!(result.is_ok(), "os error {code} 应在重试后成功");
+            assert_eq!(calls.get(), 3);
+        }
+        // 持续占用时重试有界退出并保留原始错误，不无限循环。
+        let attempts = Cell::new(0);
+        let exhausted = retry_transient_backup_io(|| -> std::io::Result<()> {
+            attempts.set(attempts.get() + 1);
+            Err(std::io::Error::from_raw_os_error(5))
+        });
+        assert_eq!(exhausted.unwrap_err().raw_os_error(), Some(5));
+        assert_eq!(attempts.get(), BACKUP_IO_RETRY_DELAYS_MS.len() + 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn first_backup_retries_transient_exclusive_file_lock() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("lib");
+        let paths = SyncPaths::for_library(tmp.path().join("config"), "lib_alice");
+        fs::create_dir_all(root.join(".fullfold")).unwrap();
+        fs::write(
+            root.join(".fullfold").join("library.json"),
+            br#"{"schema_version":1,"id":"lib_alice","name":"Alice"}"#,
+        )
+        .unwrap();
+        let item_dir = root.join("2026").join("2026-12").join("cap_1");
+        fs::create_dir_all(&item_dir).unwrap();
+        fs::write(item_dir.join("item.json"), br#"{"id":"cap_1"}"#).unwrap();
+
+        // 可控注入：以 share_mode(0) 独占打开 item.json，备份读取将得到 Windows
+        // 瞬态占用错误（5/32）；释放句柄后备份必须靠有界重试成功。
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(item_dir.join("item.json"))
+            .unwrap();
+        let root_clone = root.clone();
+        let paths_clone = paths.clone();
+        let handle = std::thread::spawn(move || {
+            create_first_backup(&root_clone, &paths_clone, 1_700_000_000_000)
+        });
+        std::thread::sleep(Duration::from_millis(80));
+        drop(lock);
+        let backup = handle
+            .join()
+            .unwrap()
+            .expect("瞬时占用释放后首次备份应重试成功");
+        assert_eq!(backup.items, 1);
+        assert!(backup.dir.join("manifest.json").is_file());
     }
 }

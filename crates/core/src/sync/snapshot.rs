@@ -482,8 +482,10 @@ impl Snapshot {
         Ok(snapshot)
     }
 
-    /// 按 `assets` + `items` + `meta/library.json` + `meta/tombstones.json` 重建树。
-    pub fn rebuild_tree(&mut self) -> Result<(), SyncError> {
+    /// 按 `assets` + `items` + `meta/library.json` + `meta/tombstones.json` 计算规范树。
+    ///
+    /// 只读借用当前快照，不克隆条目/资产；供完整性校验在不复制整库的前提下比对树哈希。
+    pub(crate) fn compose_tree(&self) -> Result<Tree, SyncError> {
         let mut entries: Vec<TreeEntry> = self.assets.values().cloned().collect();
         for item in self.items.values() {
             entries.push(TreeEntry {
@@ -506,7 +508,12 @@ impl Snapshot {
             size: tombstone_bytes.len() as u64,
             chunked: false,
         });
-        let tree = Tree::new(entries)?;
+        Tree::new(entries).map_err(SyncError::from)
+    }
+
+    /// 按 `assets` + `items` + `meta/library.json` + `meta/tombstones.json` 重建树。
+    pub fn rebuild_tree(&mut self) -> Result<(), SyncError> {
+        let tree = self.compose_tree()?;
         self.tree_sha = tree.sha();
         self.tree = tree;
         Ok(())

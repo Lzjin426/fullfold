@@ -1,5 +1,6 @@
 //! 视频原文件识别与保护：合并前剥离视频资产、合并后还原、应用前按开关过滤。
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
@@ -83,26 +84,49 @@ pub(crate) fn build_apply_target(
     sync_videos: bool,
     root: &Path,
 ) -> Result<Snapshot, SyncError> {
-    let mut target = merged.clone();
-    if !sync_videos {
-        let missing: Vec<String> = target
+    Ok(build_apply_target_cow(merged, local, video_paths, sync_videos, root)?.into_owned())
+}
+
+pub(crate) fn build_apply_target_cow<'a>(
+    merged: &'a Snapshot,
+    local: &Snapshot,
+    video_paths: &BTreeSet<String>,
+    sync_videos: bool,
+    root: &Path,
+) -> Result<Cow<'a, Snapshot>, SyncError> {
+    let missing: Vec<String> = if sync_videos {
+        Vec::new()
+    } else {
+        merged
             .assets
             .keys()
             .filter(|path| video_paths.contains(*path) && !root.join(path).is_file())
             .cloned()
-            .collect();
-        if !missing.is_empty() {
-            for path in &missing {
-                target.assets.remove(path);
-                target.content_files.remove(path);
-            }
-            target.rebuild_tree()?;
+            .collect()
+    };
+    let added_excluded: Vec<String> = if sync_videos {
+        Vec::new()
+    } else {
+        local
+            .excluded_video_paths
+            .iter()
+            .filter(|path| !merged.excluded_video_paths.contains(*path))
+            .cloned()
+            .collect()
+    };
+    if missing.is_empty() && added_excluded.is_empty() {
+        return Ok(Cow::Borrowed(merged));
+    }
+    let mut target = merged.clone();
+    if !missing.is_empty() {
+        for path in &missing {
+            target.assets.remove(path);
+            target.content_files.remove(path);
         }
+        target.rebuild_tree()?;
     }
-    for path in &local.excluded_video_paths {
-        target.excluded_video_paths.insert(path.clone());
-    }
-    Ok(target)
+    target.excluded_video_paths.extend(added_excluded);
+    Ok(Cow::Owned(target))
 }
 
 // ---------------------------------------------------------------- 按需下载视频

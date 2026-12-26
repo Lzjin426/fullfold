@@ -18,13 +18,13 @@ use crate::sync::progress::{
 use crate::sync::protocol::{sha256_hex, Commit, Head, ObjectKey, ProtocolError, Tree, TreeEntry};
 use crate::sync::remote::{HeadRef, RemoteError, RemoteErrorKind, SyncRemote};
 use crate::sync::report::{build_summary, count_asset_diff, count_item_diff, recompute_asset_report};
-use crate::sync::scope::{reattach_unselected, strip_scope, SyncScope, SyncStartState};
+use crate::sync::scope::{reattach_unselected, strip_scope_cow, SyncScope, SyncStartState};
 use crate::sync::snapshot::{apply_to_library, Snapshot, SnapshotOptions};
 use crate::sync::state::{
     create_first_backup, DeviceIdentity, HistoryEntry, LibrarySyncState, SavedHead, SyncError,
     SyncLogEntry, SyncPaths,
 };
-use crate::sync::video::{build_apply_target, collect_video_paths};
+use crate::sync::video::{build_apply_target_cow, collect_video_paths};
 use crate::util::new_ulid;
 
 /// 头部条件写冲突时单次 `sync_once` 的最大重试次数。
@@ -514,9 +514,9 @@ impl SyncEngine {
         }
 
         // 远端头部仍等于上次基线且基线缓存完好时，直接复用缓存快照，避免重复下载。
-        let cached_head = if state.baseline_commit.as_deref()
-            == Some(head_ref.head.commit.as_str())
-        {
+        let base_is_head = state.baseline_commit.as_deref()
+            == Some(head_ref.head.commit.as_str());
+        let cached_head = if base_is_head {
             load_baseline_cache(
                 &self.paths,
                 &head_ref.head.commit,
@@ -528,9 +528,34 @@ impl SyncEngine {
         };
         let theirs_from_cache = cached_head.is_some();
         tracker.begin_download();
+
+        // 远端已前进时先尝试读取上次基线缓存：命中则传给远端快照重建复用未变更的
+        // 条目/正文对象，避免将全部 item.json 与 content.md 重新 GET 一遍。
+        // 缓存缺失/损坏不在 UpToDate 判定前触发远端重建，保持原错误顺序不变。
+        let mut base_owned: Option<Snapshot> = None;
+        let mut base_needs_rebuild = false;
+        if !base_is_head {
+            if let Some(baseline_commit) = state.baseline_commit.as_deref() {
+                match load_baseline_cache(
+                    &self.paths,
+                    baseline_commit,
+                    state.baseline_tree.as_deref(),
+                ) {
+                    Some(cached) => base_owned = Some(cached),
+                    None => base_needs_rebuild = true,
+                }
+            }
+        }
+
         let mut theirs = match cached_head {
             Some(snapshot) => snapshot,
-            None => objects::build_remote_snapshot(remote, &tree, &commit.tree, stats)?,
+            None => objects::build_remote_snapshot_with_base(
+                remote,
+                &tree,
+                &commit.tree,
+                stats,
+                base_owned.as_ref(),
+            )?,
         };
         theirs.skipped_oversize = local.skipped_oversize.clone();
         let mut video_paths = collect_video_paths(&local, Some(&self.root));
@@ -539,7 +564,7 @@ impl SyncEngine {
         // 未选分类与视频关闭时本地树天然不含对应内容：对远端做同样的剥离后再比较，
         // 命中即 UpToDate；用完整远端快照写 baseline 缓存/状态，不落盘、不追加日志。
         if !scope.videos {
-            let theirs_for_compare = strip_scope(&theirs, &scope, &video_paths, true)?;
+            let theirs_for_compare = strip_scope_cow(&theirs, &scope, &video_paths, true)?;
             if local.tree_sha == theirs_for_compare.tree_sha {
                 let summary = if local.skipped_oversize.is_empty() {
                     "已是最新".to_string()
@@ -589,39 +614,41 @@ impl SyncEngine {
         }
 
         let mut base_missing_note = false;
-        let base: Option<Snapshot> = match state.baseline_commit.as_deref() {
-            Some(baseline_commit) => {
-                if baseline_commit == head_ref.head.commit.as_str() {
-                    Some(theirs.clone())
-                } else if let Some(cached) = load_baseline_cache(
-                    &self.paths,
-                    baseline_commit,
-                    state.baseline_tree.as_deref(),
-                ) {
-                    Some(cached)
-                } else {
-                    match objects::rebuild_baseline_from_remote(remote, baseline_commit, stats)
-                    {
-                        Ok(snapshot) => Some(snapshot),
-                        Err(error) if is_baseline_missing_or_corrupt(&error) => {
-                            base_missing_note = true;
-                            None
-                        }
-                        Err(error) => return Err(error),
-                    }
+        if base_needs_rebuild {
+            let baseline_commit = state
+                .baseline_commit
+                .as_deref()
+                .expect("base_needs_rebuild 仅在存在基线提交时置位");
+            match objects::rebuild_baseline_from_remote(remote, baseline_commit, stats) {
+                Ok(snapshot) => base_owned = Some(snapshot),
+                Err(error) if is_baseline_missing_or_corrupt(&error) => {
+                    base_missing_note = true;
                 }
+                Err(error) => return Err(error),
             }
-            None => None,
+        }
+        // 基线提交与远端头相同时直接借用同一份远端快照，避免整库深拷贝。
+        let base: Option<&Snapshot> = if base_is_head {
+            Some(&theirs)
+        } else {
+            base_owned.as_ref()
         };
 
         // ---------------- 视频原文件保护 ----------------
-        if let Some(base) = &base {
+        if let Some(base) = base {
             video_paths.extend(collect_video_paths(base, None));
         }
-        let theirs_m = strip_scope(&theirs, &scope, &video_paths, true)?;
-        let base_m = match &base {
-            Some(base) => Some(strip_scope(base, &scope, &video_paths, true)?),
-            None => None,
+        let theirs_m = strip_scope_cow(&theirs, &scope, &video_paths, true)?;
+        let base_m = match base {
+            Some(base) if !base_is_head => {
+                Some(strip_scope_cow(base, &scope, &video_paths, true)?)
+            }
+            _ => None,
+        };
+        let base_m_for_merge: Option<&Snapshot> = if base_is_head {
+            Some(theirs_m.as_ref())
+        } else {
+            base_m.as_ref().map(|cow| cow.as_ref())
         };
         let mut active_devices: BTreeSet<String> = BTreeSet::new();
         active_devices.insert(self.device.id.clone());
@@ -654,14 +681,14 @@ impl SyncEngine {
             theirs_device,
             active_devices.into_iter().collect(),
         );
-        let merged0 = merge_snapshots(base_m.as_ref(), &local, &theirs_m, &ctx)?;
+        let merged0 = merge_snapshots(base_m_for_merge, &local, theirs_m.as_ref(), &ctx)?;
         let mut merged_snap = merged0.snapshot;
         // 超限跳过文件不参与本地删除语义：保留远端已有版本（不覆盖本地原件）。
         for skipped in &local.skipped_oversize {
             let existing = theirs
                 .assets
                 .get(&skipped.path)
-                .or_else(|| base.as_ref().and_then(|base| base.assets.get(&skipped.path)))
+                .or_else(|| base.and_then(|base| base.assets.get(&skipped.path)))
                 .or_else(|| local.assets.get(&skipped.path));
             if let Some(entry) = existing {
                 merged_snap.assets.insert(skipped.path.clone(), entry.clone());
@@ -674,7 +701,7 @@ impl SyncEngine {
                     .assets
                     .get(path)
                     .or_else(|| theirs.assets.get(path))
-                    .or_else(|| base.as_ref().and_then(|base| base.assets.get(path)));
+                    .or_else(|| base.and_then(|base| base.assets.get(path)));
                 if let Some(entry) = chosen {
                     merged_snap.assets.insert(path.clone(), entry.clone());
                 }
@@ -683,27 +710,42 @@ impl SyncEngine {
         }
         reattach_unselected(&mut merged_snap, &theirs, &scope, &video_paths)?;
         // 落盘/上传只针对所选范围；远端已有未选内容保留在树中但从不上传也不下载。
-        let upload_view = strip_scope(&merged_snap, &scope, &video_paths, false)?;
-        let mut apply_target = build_apply_target(
-            &upload_view,
+        // 全选范围时 strip_scope_cow 直接借用 merged_snap，不再复制整库快照。
+        let upload_view = strip_scope_cow(&merged_snap, &scope, &video_paths, false)?;
+        let mut apply_target = build_apply_target_cow(
+            upload_view.as_ref(),
             &local,
             &video_paths,
             scope.videos,
             &self.root,
         )?;
-        apply_target
+        if local
             .excluded_scope_paths
-            .extend(local.excluded_scope_paths.iter().cloned());
+            .iter()
+            .any(|path| !apply_target.excluded_scope_paths.contains(path))
+        {
+            apply_target
+                .to_mut()
+                .excluded_scope_paths
+                .extend(local.excluded_scope_paths.iter().cloned());
+        }
         let mut report = merged0.report;
         // 报告按实际落盘目标统计；未选分类/未下载视频不列入资产变更。
-        let mut report_view = apply_target.clone();
         // 超限跳过文件：本地原件绝不覆盖/删除，也不计入本轮资产变更。
-        for skipped in &local.skipped_oversize {
-            apply_target.assets.remove(&skipped.path);
-            apply_target.content_files.remove(&skipped.path);
-            report_view.assets.remove(&skipped.path);
+        if local.skipped_oversize.is_empty() {
+            recompute_asset_report(&mut report, &local, apply_target.as_ref());
+        } else {
+            let target_mut = apply_target.to_mut();
+            for skipped in &local.skipped_oversize {
+                target_mut.assets.remove(&skipped.path);
+                target_mut.content_files.remove(&skipped.path);
+            }
+            let mut report_view = apply_target.as_ref().clone();
+            for skipped in &local.skipped_oversize {
+                report_view.assets.remove(&skipped.path);
+            }
+            recompute_asset_report(&mut report, &local, &report_view);
         }
-        recompute_asset_report(&mut report, &local, &report_view);
 
         let mut conflicts = Vec::new();
         for draft in &report.conflicts {
@@ -711,7 +753,7 @@ impl SyncEngine {
             conflicts.push(draft.clone());
         }
 
-        let remote_changed = match &base {
+        let remote_changed = match base {
             Some(base) => base.tree_sha != commit.tree,
             None => !theirs.items.is_empty() || !theirs.assets.is_empty(),
         };
@@ -731,7 +773,11 @@ impl SyncEngine {
                 message,
             );
             let batch = objects::upload_snapshot_objects(
-                remote, &self.root, &upload_view, tracker, control,
+                remote,
+                &self.root,
+                upload_view.as_ref(),
+                tracker,
+                control,
             );
             stats.uploaded_objects += batch.uploaded_objects;
             stats.uploaded_bytes = stats.uploaded_bytes.saturating_add(batch.uploaded_bytes);
@@ -784,7 +830,7 @@ impl SyncEngine {
                 }
                 objects::download_entry_to_file(remote, entry, dest, &staging, stats)
             };
-            apply_to_library(&self.root, &apply_target, &local, &mut fetch)
+            apply_to_library(&self.root, apply_target.as_ref(), &local, &mut fetch)
         };
         objects::cleanup_staging(&staging);
         let apply_report = apply_result?;
@@ -797,7 +843,7 @@ impl SyncEngine {
         } else {
             (0, 0)
         };
-        let downloaded_items = count_item_diff(&upload_view, &local);
+        let downloaded_items = count_item_diff(upload_view.as_ref(), &local);
         let downloaded_files = apply_report.written_assets;
         let summary = append_oversize_note(
             build_summary(

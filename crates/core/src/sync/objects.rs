@@ -359,6 +359,21 @@ pub(crate) fn build_remote_snapshot(
     expected_tree_sha: &str,
     stats: &mut TransferStats,
 ) -> Result<Snapshot, SyncError> {
+    build_remote_snapshot_with_base(remote, tree, expected_tree_sha, stats, None)
+}
+
+/// 由远端树重建快照，可复用可信基线中与当前树条目同哈希的条目/正文对象，避免全量回读。
+///
+/// 仅当条目路径、`sha256`、字节长度与基线完全一致且本地复核哈希通过时才复用；
+/// 新条目、变更条目与基线缺失/损坏时的回退路径仍逐对象 GET（远端缺失即报错）。
+/// 复用不会跳过树哈希复算：最终合成树哈希必须等于 `expected_tree_sha`。
+pub(crate) fn build_remote_snapshot_with_base(
+    remote: &dyn SyncRemote,
+    tree: &Tree,
+    expected_tree_sha: &str,
+    stats: &mut TransferStats,
+    base: Option<&Snapshot>,
+) -> Result<Snapshot, SyncError> {
     let tree_sha = tree.sha();
     if tree_sha != expected_tree_sha {
         return Err(SyncError::Protocol(ProtocolError::HashMismatch {
@@ -371,6 +386,15 @@ pub(crate) fn build_remote_snapshot(
     let mut content_files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut library: Option<SharedLibrary> = None;
     let mut tombstones: Option<BTreeMap<String, ItemTombstone>> = None;
+    let base_items_by_path: BTreeMap<&str, &SharedItem> = base
+        .map(|snapshot| {
+            snapshot
+                .items
+                .values()
+                .map(|item| (item.path.as_str(), item))
+                .collect()
+        })
+        .unwrap_or_default();
 
     for entry in &tree.entries {
         match entry.path.as_str() {
@@ -403,8 +427,19 @@ pub(crate) fn build_remote_snapshot(
                 tombstones = Some(canonicalize_tombstones(doc.items));
             }
             path if path.ends_with("/item.json") => {
-                let bytes = download_entry_bytes(remote, entry, stats)?;
-                let item = parse_shared_item(entry, bytes)?;
+                let reused = base_items_by_path.get(&path).and_then(|item| {
+                    (item.json_sha == entry.sha
+                        && item.json_bytes.len() as u64 == entry.size
+                        && sha256_hex(&item.json_bytes) == entry.sha)
+                        .then(|| (*item).clone())
+                });
+                let item = match reused {
+                    Some(item) => item,
+                    None => {
+                        let bytes = download_entry_bytes(remote, entry, stats)?;
+                        parse_shared_item(entry, bytes)?
+                    }
+                };
                 if items.contains_key(&item.id) {
                     return Err(SyncError::Protocol(ProtocolError::InvalidField(format!(
                         "远端条目标识重复：{}",
@@ -415,7 +450,27 @@ pub(crate) fn build_remote_snapshot(
             }
             path => {
                 if path.ends_with("/files/content.md") {
-                    let bytes = download_entry_bytes(remote, entry, stats)?;
+                    let reused = base.and_then(|snapshot| {
+                        let asset = snapshot.assets.get(path)?;
+                        if asset.sha != entry.sha
+                            || asset.size != entry.size
+                            || asset.chunked != entry.chunked
+                        {
+                            return None;
+                        }
+                        snapshot
+                            .content_files
+                            .get(path)
+                            .filter(|bytes| {
+                                bytes.len() as u64 == entry.size
+                                    && sha256_hex(bytes) == entry.sha
+                            })
+                            .cloned()
+                    });
+                    let bytes = match reused {
+                        Some(bytes) => bytes,
+                        None => download_entry_bytes(remote, entry, stats)?,
+                    };
                     content_files.insert(path.to_string(), bytes);
                 }
                 assets.insert(path.to_string(), entry.clone());
@@ -448,12 +503,12 @@ pub(crate) fn build_remote_snapshot(
         skipped_oversize: Vec::new(),
     };
     // 用同一套重建规则反校验：路径集合、条目哈希与元数据必须与远端树完全一致。
-    let mut check = snapshot.clone();
-    check.rebuild_tree()?;
-    if check.tree_sha != tree_sha {
+    let check_tree = snapshot.compose_tree()?;
+    let checked_sha = check_tree.sha();
+    if checked_sha != tree_sha {
         return Err(SyncError::Protocol(ProtocolError::HashMismatch {
             expected: tree_sha,
-            actual: check.tree_sha,
+            actual: checked_sha,
         }));
     }
     Ok(snapshot)

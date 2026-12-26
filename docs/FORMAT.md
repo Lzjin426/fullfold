@@ -228,7 +228,7 @@
 
 - **同步范围**：只同步 `sync_manifest::is_excluded_path` 之外的 Truth 文件；`.fullfold/`（含旧 `.tuxia/`）、`index.db*`、缓存/缩略图、暂存、下载锁、`bridge.json` 与系统垃圾一律排除。因此 **`<meta>/external-tags.json` 不进入云同步**。`item.json` 脱敏为共享文档（按第 3 节字段归属剥离设备本地 `source_path`/`quiet_doc`/`video_file`/`videos[].file` 与派生 `palette`/`palette_version`）；`library.json` 规范化为虚拟路径 `meta/library.json`（移除本机 `revision` 与 `pending_folder_cleanup`）；墓碑写入 `meta/tombstones.json`。
 - **开关与暂停**：`sync_enabled=false` 或 `paused=true` 时零远端请求（分别返回 `Disabled` / `Paused`）；取消（切库/退出/断开）视为 `Cancelled`，不写入 `last_error`、不触发退避。
-- **首次备份**：首次执行同步（`backup_done=false`）前先创建 `backups/first-<created_ms>/` 本机元数据备份，失败则中止本次同步且不标记完成；备份幂等，不复制原件、缓存、索引或密钥。
+- **首次备份**：首次执行同步（`backup_done=false`）前先创建 `backups/first-<created_ms>/` 本机元数据备份，失败则中止本次同步且不标记完成；备份幂等，不复制原件、缓存、索引或密钥。备份先在隐藏临时目录组装，全部条目与 `manifest.json` 写完后整体原子改名发布；逐文件读写与目录改名对 Windows 瞬态占用/拒绝访问（`ERROR_ACCESS_DENIED`/`ERROR_SHARING_VIOLATION`/`ERROR_LOCK_VIOLATION`）做有界退避重试，非瞬态错误立即失败并清理临时目录。
 - **头部 CAS 与重试**：`put_head` 冲突时重读远端并重新合并，单次 `sync_once` 最多 `MAX_HEAD_CAS_ATTEMPTS = 5` 次，耗尽返回 `SyncError::Conflict`；不支持条件写的后端必须写后回读校验，绝不静默覆盖其他设备的更新。
 - **三方合并与冲突草稿**：以「本机为 ours、远端为 theirs、上次基线为 base」自动合并资产、条目/字段、正文块、库元数据与墓碑；只有离线分叉超过 `CONFLICT_OFFLINE_GAP_MS`（5 分钟）且双方相对基线各改动至少 `CONFLICT_MIN_CHANGED_BLOCKS`（3 个正文块）才生成冲突草稿，其余走自动合并（单边改动取改方、删改相遇改方胜、双方同改按 `updated_at` 较新者胜，文件夹/标签按 `updated_at` 优先逐项合并、标签样式同时间墓碑优先）。
 - **冲突解决与 10 秒撤销**：冲突记录、已解决记录与撤销记录全部在库外 `conflicts/`。解决三选一：`KeepLocal`（保留本机正文，只推进时间戳与 `rev`）、`UseTheirs`（原子写回对端正文并更新 Markdown 主文件 `sha256`/`bytes`）、`KeepBoth`（本机留在 `content.md`，对端写入 `files/content (2).md` 等不覆盖副本）；解决只写本地与库外状态、不联网，下次同步自动推送收敛。撤销窗口 `UNDO_WINDOW_MS = 10_000`，成功撤销恢复原 `item.json`/`content.md`、删除 `KeepBoth` 副本并令冲突重新开放；过期、未知或已用令牌返回 `Ok(false)`，过期记录顺带清理。
@@ -236,5 +236,5 @@
 - **同步范围与显式开始门**：`state.sync_scope` 控制图像/剪藏/视频原文件；`state.sync_start` 非 `started` 时引擎/后台零上传（新连接保存后为 `not_started`，「稍后设置」为 `deferred` 且重启不自动传）。未选分类不进本地快照/上传树、不下载落盘，远端已有内容保留且不产生墓碑；旧 `state.sync_videos` 升级时迁移为 `sync_scope.videos` 并视为 `started`。容量经 `SyncEngine::capacity` 返回本地分类统计、预计上传与云端已用（未知为 `None`）。
 - **同步视频（`sync_scope.videos`）**：默认关闭。关闭时本机视频原件（`video_file` / `videos[].file` 引用及 `files/videos/`、`files/original.<视频扩展名>`）不进入本机快照、不上传也不下载落盘，落盘阶段保护本机已有视频不被删除；封面、元数据、正文与实况伴生视频（`files/live.*`）仍同步。开启后视频原件随快照同步。恢复历史版本遵循同一规则。
 - **删除墓碑**：条目永久删除登记 `ItemTombstone{id,purged_at_ms,device,seen_by[]}`，跨端合并取最大删除时间、合并去重 `seen_by`；仅当距删除时间满 `TOMBSTONE_RETENTION_DAYS = 30` 天且全部活跃设备（本机、当前头提交设备、历史索引设备、墓碑设备与 `seen_by`）都已见过时才清理；存活条目取消同名墓碑，对端修改过的条目胜出并撤销墓碑。
-- **基线缓存降级**：`cache/baseline.json` 缺失/损坏/不匹配时从远端基线提交重建；仅基线对象确实缺失或内容损坏才降级为无基线合并，瞬时远端或本地 IO 错误必须透传，避免把已删条目误判为首次合并而复活。
+- **基线缓存降级**：`cache/baseline.json` 缺失/损坏/不匹配时从远端基线提交重建；仅基线对象确实缺失或内容损坏才降级为无基线合并，瞬时远端或本地 IO 错误必须透传，避免把已删条目误判为首次合并而复活。远端头部前进时，未变更的条目 `item.json` 与 `files/content.md` 可按同路径、同 `sha256`/字节数与基线复用（复用前复核内容哈希，未命中或缓存不可用则从远端回读），合成树哈希仍必须与远端树一致；远端被引用对象缺失仍返回缺失错误。
 - **本机状态脱敏与文案**：`SyncError`、`RemoteError`、`DeployError` 与各类 `Debug` 输出均不含密钥/令牌/认证头；面向用户文案按 S3、WebDAV、自部署后端分别映射（重试判定见 `docs/CORE-API.md`）。

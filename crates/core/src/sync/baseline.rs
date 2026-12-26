@@ -38,6 +38,26 @@ struct BaselineCache {
     content_files: BTreeMap<String, String>,
 }
 
+/// 仅借用快照字段的序列化视图：写出基线缓存时不深拷贝条目 JSON DOM、资产表与正文。
+#[derive(Serialize)]
+struct BorrowedBaselineItem<'a> {
+    id: &'a str,
+    path: &'a str,
+    json: &'a serde_json::Value,
+}
+
+#[derive(Serialize)]
+struct BorrowedBaselineCache<'a> {
+    v: u32,
+    commit: &'a str,
+    tree_sha: &'a str,
+    assets: &'a BTreeMap<String, TreeEntry>,
+    items: Vec<BorrowedBaselineItem<'a>>,
+    library: &'a serde_json::Value,
+    tombstones: Vec<&'a ItemTombstone>,
+    content_files: BTreeMap<&'a str, String>,
+}
+
 fn hex_encode(bytes: &[u8]) -> String {
     hex_lower(bytes)
 }
@@ -75,26 +95,26 @@ pub(crate) fn write_baseline_cache(
     commit: &str,
     snapshot: &Snapshot,
 ) -> Result<(), SyncError> {
-    let cache = BaselineCache {
+    let cache = BorrowedBaselineCache {
         v: BASELINE_CACHE_VERSION,
-        commit: commit.to_string(),
-        tree_sha: snapshot.tree_sha.clone(),
-        assets: snapshot.assets.clone(),
+        commit,
+        tree_sha: &snapshot.tree_sha,
+        assets: &snapshot.assets,
         items: snapshot
             .items
             .values()
-            .map(|item| BaselineItemCache {
-                id: item.id.clone(),
-                path: item.path.clone(),
-                json: item.json.clone(),
+            .map(|item| BorrowedBaselineItem {
+                id: &item.id,
+                path: &item.path,
+                json: &item.json,
             })
             .collect(),
-        library: snapshot.library.json.clone(),
-        tombstones: snapshot.tombstones.values().cloned().collect(),
+        library: &snapshot.library.json,
+        tombstones: snapshot.tombstones.values().collect(),
         content_files: snapshot
             .content_files
             .iter()
-            .map(|(path, bytes)| (path.clone(), hex_encode(bytes)))
+            .map(|(path, bytes)| (path.as_str(), hex_encode(bytes)))
             .collect(),
     };
     fs::create_dir_all(paths.cache_dir())?;
@@ -119,6 +139,8 @@ fn try_load_baseline_cache(
     let path = paths.cache_dir().join(BASELINE_CACHE_FILE);
     let bytes = fs::read(&path)?;
     let cache: BaselineCache = serde_json::from_slice(&bytes)?;
+    // 原始 JSON 文本可能达数十 MB；解析后立即释放，避免与快照 DOM 同时在内存驻留。
+    drop(bytes);
     if cache.v != BASELINE_CACHE_VERSION || cache.commit != expected_commit {
         return Err(SyncError::Invalid("基线缓存版本或提交不匹配".to_string()));
     }

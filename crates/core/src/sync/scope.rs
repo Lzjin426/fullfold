@@ -8,6 +8,7 @@
 //!   已有内容而不落盘本地；
 //! - 容量：本地按分类数量与字节、预计上传字节、云端已用（`None` 表示未知）。
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
@@ -495,7 +496,27 @@ pub fn strip_scope(
     video_paths: &BTreeSet<String>,
     strip_video_assets: bool,
 ) -> Result<Snapshot, SyncError> {
+    Ok(strip_scope_cow(snapshot, scope, video_paths, strip_video_assets)?.into_owned())
+}
+
+/// 与 [`strip_scope`] 同语义，但无可剥离内容时零拷贝借用输入快照。
+///
+/// 全选范围且无视频排除时直接返回 [`Cow::Borrowed`]，避免整库 `Snapshot`
+/// （含条目 JSON DOM 与正文/资产映射）在同步主路径上被无谓深拷贝。
+pub fn strip_scope_cow<'a>(
+    snapshot: &'a Snapshot,
+    scope: &SyncScope,
+    video_paths: &BTreeSet<String>,
+    strip_video_assets: bool,
+) -> Result<Cow<'a, Snapshot>, SyncError> {
     let exclusions = scope_exclusions(snapshot, scope, video_paths);
+    let extra_video = strip_video_assets
+        && video_paths
+            .iter()
+            .any(|path| snapshot.assets.contains_key(path) || snapshot.content_files.contains_key(path));
+    if exclusions.item_ids.is_empty() && exclusions.asset_paths.is_empty() && !extra_video {
+        return Ok(Cow::Borrowed(snapshot));
+    }
     let mut out = snapshot.clone();
     let mut changed = false;
     for id in &exclusions.item_ids {
@@ -520,7 +541,7 @@ pub fn strip_scope(
     if changed {
         out.rebuild_tree()?;
     }
-    Ok(out)
+    Ok(Cow::Owned(out))
 }
 
 /// 合并后把远端已有的未选分类内容与视频原文件按选择还原进合并快照，
@@ -532,6 +553,14 @@ pub fn reattach_unselected(
     video_paths: &BTreeSet<String>,
 ) -> Result<(), SyncError> {
     let exclusions = scope_exclusions(theirs, scope, video_paths);
+    let has_video = !scope.videos
+        && video_paths
+            .iter()
+            .any(|path| theirs.assets.contains_key(path));
+    if exclusions.item_ids.is_empty() && exclusions.asset_paths.is_empty() && !has_video {
+        // 没有未选内容/视频原件需要还原：合并结果已带有完整树，不再无谓重建。
+        return Ok(());
+    }
     for (id, item) in &theirs.items {
         if exclusions.item_ids.contains(id) {
             merged.items.insert(id.clone(), item.clone());
