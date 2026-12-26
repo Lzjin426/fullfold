@@ -787,6 +787,9 @@ fn adopt_incoming(
     question_image_aliases: &HashMap<String, String>,
 ) -> ChatRound {
     let mut next = incoming.clone();
+    // 采用内容时仍落在旧轮次既有槽位：虚拟化重新编号后通过提问身份命中其它 index 时，
+    // 不得沿用 incoming.index 造成索引重复或旧轮次漂移。
+    next.index = existing.index;
     let old_question = normalize_question_with(&existing.question, question_image_aliases);
     if !old_question.is_empty()
         && old_question == normalize_question_with(&incoming.question, question_image_aliases)

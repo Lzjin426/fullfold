@@ -4408,6 +4408,24 @@ impl Fullfold {
         let mut inline_data_count = 0usize;
         let mut report = CaptureReport::default();
         let mut new_inline: Vec<crate::model::ItemInlineImage> = Vec::new();
+        // 本次提交实际引用了该图片的轮次：历史回答块虽已本地化同 URL，也不能吞掉本次显式失败。
+        let mut incoming_image_urls: HashSet<String> = HashSet::new();
+        for round in &incoming.rounds {
+            for target in crate::chat::question_image_targets(&round.question) {
+                let url = target.trim();
+                if !url.is_empty() {
+                    incoming_image_urls.insert(url.to_string());
+                }
+            }
+            for block in &round.answer {
+                if block.kind == "image"
+                    && let Some(url) = block.url.as_deref().map(str::trim)
+                    && !url.is_empty()
+                {
+                    incoming_image_urls.insert(url.to_string());
+                }
+            }
+        }
         for url in image_urls {
             let mapped_before = base.rounds.iter().any(|round| {
                 round.answer.iter().any(|block| {
@@ -4416,7 +4434,12 @@ impl Fullfold {
                         && block.local_path.is_some()
                 })
             });
-            if mapped_before || mapping.contains_key(&url) {
+            // 当前显式解析失败且本次轮次引用了该 URL 时，不得因历史回答块已有同 URL
+            // 本地路径而跳过，需按本次结果记录失败。
+            let current_failed = matches!(resolved_by_url.get(url.as_str()).copied(), Some(Err(_)));
+            let historical_skip =
+                mapped_before && !(current_failed && incoming_image_urls.contains(url.as_str()));
+            if historical_skip || mapping.contains_key(&url) {
                 continue;
             }
             match resolved_by_url.get(url.as_str()).copied() {
@@ -6310,17 +6333,19 @@ fn capture_image_key(index: usize, image: &CaptureImage) -> String {
 /// 续存时建立「提问图片 URL → 本地内容寻址路径」的可靠对应表。
 ///
 /// 来源只有两类可靠证据：
-/// 1. 旧归档回答图片块里同一 URL 已记录的 `local_path`（历史已本地化事实）；
-/// 2. 本次已成功解析（非透明占位图）的图片，其内容寻址路径 `files/inline/<sha8>.<ext>`。
+/// 1. 本次已成功解析（非透明占位图）的图片，其内容寻址路径 `files/inline/<sha8>.<ext>`；
+/// 2. 旧归档回答图片块里同一 URL 已记录的 `local_path`（历史已本地化事实）。
 ///
-/// 同一 URL 在不同来源给出不同本地路径时视为不可靠，刻意不建立映射，让合并按冲突保留两轮；
-/// 下载失败/重试失败的图片没有本地路径，也不建立映射。
+/// 但若本次提交显式携带了同 URL 的图片且解析失败，该 URL 本次不可用，
+/// 不再采信历史映射（避免把本次失败图冒认为历史旧本地图），让合并按冲突保留两轮。
+/// 同一 URL 给出不同本地路径时同样视为不可靠，不建立映射。
 fn question_image_aliases(
     base: &crate::chat::ChatArchive,
     resolved: &HashMap<String, DownloadResult>,
     images: &[CaptureImage],
 ) -> HashMap<String, String> {
     let mut by_url: HashMap<String, Option<String>> = HashMap::new();
+    let mut current_unusable: HashSet<String> = HashSet::new();
     let mut add = |url: &str, local: String| {
         let url = url.trim();
         let local = local.trim().to_string();
@@ -6337,23 +6362,36 @@ fn question_image_aliases(
             _ => {}
         }
     };
+    for (index, image) in images.iter().enumerate() {
+        let url = image.url.trim();
+        if url.is_empty() {
+            continue;
+        }
+        let key = capture_image_key(index, image);
+        match resolved.get(&key) {
+            Some(Ok(downloaded)) if !downloaded.fully_transparent => {
+                let (local, _original) = captured_image_paths(false, downloaded);
+                add(url, local);
+            }
+            // 本次显式解析失败：该 URL 本次不可信，禁止回落到历史映射。
+            Some(Err(_)) => {
+                current_unusable.insert(url.to_string());
+            }
+            _ => {}
+        }
+    }
     for round in &base.rounds {
         for block in &round.answer {
             if block.kind == "image"
                 && let (Some(url), Some(local)) = (block.url.as_deref(), block.local_path.as_deref())
+                && !current_unusable.contains(url.trim())
             {
                 add(url, local.to_string());
             }
         }
     }
-    for (index, image) in images.iter().enumerate() {
-        let key = capture_image_key(index, image);
-        if let Some(Ok(downloaded)) = resolved.get(&key)
-            && !downloaded.fully_transparent
-        {
-            let (local, _original) = captured_image_paths(false, downloaded);
-            add(&image.url, local);
-        }
+    for url in current_unusable {
+        by_url.insert(url, None);
     }
     by_url
         .into_iter()
