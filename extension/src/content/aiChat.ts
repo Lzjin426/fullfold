@@ -203,12 +203,13 @@ async function saveArchiveWith(
   };
   const result = await sendChatCapture(message);
   if (result.ok && result.outcome !== 'failed' && result.outcome !== 'unknown') {
-    const rounds = archive.rounds.map((r) => r.index);
-    const merged = kind === 'whole' || archive.scope === 'selected'
-      ? Array.from(new Set([...state.savedRounds, ...rounds])).sort((a, b) => a - b)
-      : state.savedRounds;
-    state.savedRounds = merged;
-    await writeSavedRounds(state.site, location.href, merged);
+    // 只有整场归档计入整场已保存进度；选轮/单轮/单答/划选/单图是独立条目，不代表整场已存。
+    if (kind === 'whole') {
+      const rounds = archive.rounds.map((r) => r.index);
+      const merged = Array.from(new Set([...state.savedRounds, ...rounds])).sort((a, b) => a - b);
+      state.savedRounds = merged;
+      await writeSavedRounds(state.site, location.href, merged);
+    }
     refreshTop();
   }
   return result;

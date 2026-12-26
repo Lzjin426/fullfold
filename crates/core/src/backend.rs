@@ -1241,13 +1241,22 @@ impl Backend for Fullfold {
         if norm.is_empty() {
             return Ok(None);
         }
-        let Some(id) = self.db()?.find_article_by_source_url(&norm)? else {
-            return Ok(None);
-        };
-        if self.locate(&id).map(|loc| loc.trashed).unwrap_or(true) {
-            return Ok(None);
+        let candidates = self.db()?.article_ids_by_source_url(&norm)?;
+        for candidate in candidates {
+            let Ok(located) = self.locate(&candidate) else {
+                continue;
+            };
+            if located.trashed {
+                continue;
+            }
+            let Ok(existing) = read_item_json(&located.dir) else {
+                continue;
+            };
+            if existing.chat.is_none() {
+                return Ok(Some(candidate));
+            }
         }
-        Ok(Some(id))
+        Ok(None)
     }
 
     fn preview_article_recapture(
@@ -1314,9 +1323,8 @@ impl Backend for Fullfold {
                 let source_url_norm = article::normalize_url(Some(payload.source.url.trim()));
                 let markdown_sha = hex_lower(&Sha256::digest(article.markdown.as_bytes()));
                 let guard = self.write_guard()?;
-                let duplicate = self
-                    .db()?
-                    .find_article_duplicate(&source_url_norm, &markdown_sha)?;
+                let duplicate =
+                    self.find_plain_article_duplicate(&source_url_norm, &markdown_sha)?;
                 if let Some(existing) = duplicate
                     && !payload.refresh
                 {
@@ -3790,6 +3798,11 @@ impl Fullfold {
         if item.kind != ItemKind::Article {
             return Err(CoreError::Unsupported(format!("条目 {existing} 不是文章")));
         }
+        if item.chat.is_some() {
+            return Err(CoreError::Unsupported(
+                "普通文章重抓不能覆盖 AI 对话条目".to_string(),
+            ));
+        }
         let source_url = payload.source.url.trim();
         // 在同卷独立目录组装整套新资源（先复制旧文件，再覆盖本次抓到的资源），
         // 全部校验通过后才以目录切换提交，失败/崩溃不会留下「新正文 + 旧快照」拼接体。
@@ -4212,6 +4225,11 @@ impl Fullfold {
         if item.kind != ItemKind::Article {
             return Err(CoreError::Unsupported(format!("条目 {existing} 不是文章")));
         }
+        if item.chat.is_some() || article.chat.is_some() {
+            return Err(CoreError::Unsupported(
+                "普通文章与 AI 对话条目不能互相重抓".to_string(),
+            ));
+        }
         let old_markdown = fs::read_to_string(located.dir.join("files").join("content.md"))
             .unwrap_or_default();
         let old_image_count = crate::recapture::count_markdown_images(&old_markdown);
@@ -4292,6 +4310,17 @@ impl Fullfold {
                     CoreError::Unsupported(format!("模板结构无效：{code}"))
                 }
             })?;
+        }
+        if article.chat.is_some() {
+            return Err(CoreError::Unsupported(
+                "AI 对话载荷按范围续存或独立保存，不支持普通文章重抓".to_string(),
+            ));
+        }
+        let existing_item = read_item_json(&self.locate(existing)?.dir)?;
+        if existing_item.chat.is_some() {
+            return Err(CoreError::Unsupported(
+                "普通文章重抓不能覆盖 AI 对话条目".to_string(),
+            ));
         }
         let referer = clean_option(Some(payload.source.url.as_str()));
         let mut resolved: HashMap<String, DownloadResult> = HashMap::new();
@@ -4689,6 +4718,9 @@ impl Fullfold {
             let Ok(located) = self.locate(&candidate) else {
                 continue;
             };
+            if located.trashed {
+                continue;
+            }
             let Ok(existing) = read_item_json(&located.dir) else {
                 continue;
             };
@@ -4698,6 +4730,52 @@ impl Fullfold {
             if existing.chat.as_ref().is_some_and(|old| {
                 old.platform == chat.platform && old.scope == chat.scope
             }) {
+                return Ok(Some(candidate));
+            }
+        }
+        Ok(None)
+    }
+
+    /// 普通文章查重：规范化 URL + 正文哈希，排除 AI 对话条目；沿用原有契约含回收站候选。
+    fn find_plain_article_duplicate(
+        &self,
+        source_url_norm: &str,
+        sha256: &str,
+    ) -> Result<Option<ItemId>> {
+        if source_url_norm.is_empty() || sha256.is_empty() {
+            return Ok(None);
+        }
+        let candidates = self
+            .db()?
+            .article_ids_by_source_url_and_sha(source_url_norm, sha256)?;
+        for candidate in candidates {
+            let Ok(located) = self.locate(&candidate) else {
+                continue;
+            };
+            let Ok(existing) = read_item_json(&located.dir) else {
+                continue;
+            };
+            if existing.chat.is_none() {
+                return Ok(Some(candidate));
+            }
+        }
+        Ok(None)
+    }
+
+    /// 普通文章强制重抓兜底：按来源 URL 匹配普通条目（跳过 AI 对话），保留回收站候选供恢复提示。
+    fn find_plain_article_by_source_url(&self, source_url_norm: &str) -> Result<Option<ItemId>> {
+        if source_url_norm.is_empty() {
+            return Ok(None);
+        }
+        let candidates = self.db()?.article_ids_by_source_url(source_url_norm)?;
+        for candidate in candidates {
+            let Ok(located) = self.locate(&candidate) else {
+                continue;
+            };
+            let Ok(existing) = read_item_json(&located.dir) else {
+                continue;
+            };
+            if existing.chat.is_none() {
                 return Ok(Some(candidate));
             }
         }
@@ -4784,13 +4862,12 @@ impl Fullfold {
                 );
                 self.find_chat_duplicate(&source_url_norm, &chat_sha, chat)?
             } else {
-                self.db()?
-                    .find_article_duplicate(&source_url_norm, &markdown_sha)?
+                self.find_plain_article_duplicate(&source_url_norm, &markdown_sha)?
             };
             // 强制重抓按来源 URL 兜底：页面内容变了也要原地覆盖已有文章，而不是新建条目。
             // AI 对话永不进入普通文章重抓覆盖路径。
             if duplicate.is_none() && payload.refresh && article.chat.is_none() {
-                duplicate = self.db()?.find_article_by_source_url(&source_url_norm)?;
+                duplicate = self.find_plain_article_by_source_url(&source_url_norm)?;
             }
             if let Some(existing) = duplicate {
                 if payload.refresh && article.chat.is_none() {

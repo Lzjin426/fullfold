@@ -2084,7 +2084,7 @@ pub trait Backend {
         payload: &CapturePayload,
         progress: &mut dyn FnMut(ImportProgress),
     ) -> Result<CaptureReport>;
-    /// 按规范化来源链接查找已存在的文章条目（不含回收站）。
+    /// 按规范化来源链接查找已存在的普通文章条目（不含回收站与 AI 对话条目）。
     fn find_article_by_source_url(&self, _source_url: &str) -> Result<Option<ItemId>> {
         Ok(None)
     }

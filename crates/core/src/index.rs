@@ -1221,21 +1221,25 @@ impl Index {
         Ok(())
     }
 
-    /// 文章去重：规范化 URL + markdown sha256。
-    pub(crate) fn find_article_duplicate(
+    /// 文章去重候选：规范化 URL + markdown sha256（含回收站，是否可用由上层按条目类型筛选）。
+    pub(crate) fn article_ids_by_source_url_and_sha(
         &self,
         source_url_norm: &str,
         sha256: &str,
-    ) -> Result<Option<ItemId>> {
-        Ok(self
-            .conn
-            .query_row(
-                "SELECT id FROM items
-                 WHERE kind='article' AND source_url_norm=?1 AND sha256=?2 LIMIT 1",
-                params![source_url_norm, sha256],
-                |row| row.get(0),
-            )
-            .optional()?)
+    ) -> Result<Vec<ItemId>> {
+        if source_url_norm.is_empty() || sha256.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT id FROM items
+             WHERE kind='article' AND source_url_norm=?1 AND sha256=?2",
+        )?;
+        let rows = stmt.query_map(params![source_url_norm, sha256], |row| row.get::<_, ItemId>(0))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
     }
 
     /// 视频去重：同一来源页面的视频剪藏只存一条（含回收站，避免删了又秒存出重复）。
@@ -1271,24 +1275,6 @@ impl Index {
             out.push(row?);
         }
         Ok(out)
-    }
-
-    /// 文章强制重抓：按来源 URL 找同站文章（不看正文 hash）；回收站条目最后考虑，
-    /// 由刷新逻辑给出「先恢复再重抓」的明确提示。
-    pub(crate) fn find_article_by_source_url(&self, source_url_norm: &str) -> Result<Option<ItemId>> {
-        if source_url_norm.is_empty() {
-            return Ok(None);
-        }
-        Ok(self
-            .conn
-            .query_row(
-                "SELECT id FROM items
-                 WHERE kind='article' AND source_url_norm=?1
-                 ORDER BY deleted_at IS NOT NULL, added_at DESC LIMIT 1",
-                params![source_url_norm],
-                |row| row.get(0),
-            )
-            .optional()?)
     }
 
     /// 按规范化来源 URL 查找未进回收站的条目（供浏览器扩展去重提示）。

@@ -1711,3 +1711,359 @@ fn chat_payload_refresh_or_recapture_overwrite_never_replaces_whole_article() {
         "answer"
     );
 }
+
+
+fn plain_payload_for(url: &str, title: &str, markdown: &str) -> CapturePayload {
+    CapturePayload {
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: url.to_string(),
+            title: title.to_string(),
+            site: "example.test".to_string(),
+            ..Default::default()
+        },
+        article: Some(CaptureArticle {
+            markdown: markdown.to_string(),
+            html: String::new(),
+            text: markdown.to_string(),
+            reading_min: 1,
+            template: None,
+            chat: None,
+        }),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn plain_article_refresh_or_recapture_never_overwrites_existing_chat_item() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("library");
+    let backend = Fullfold::open(&root).unwrap();
+
+    let chat = backend
+        .save_capture(
+            &payload_for(
+                archive(vec![text_round(0, "对话提问", "对话回答"), text_round(1, "第二问", "第二答")], "whole", None),
+                false,
+            ),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(chat.accepted, 1);
+    let chat_id = chat.items[0].clone();
+    let chat_dir = item_dir(&root, &chat_id);
+    let chat_md_before = std::fs::read_to_string(chat_dir.join("files/content.md")).unwrap();
+    let chat_before = backend.item_chat(&chat_id).unwrap().unwrap();
+    let chat_item_before = backend.item(&chat_id).unwrap();
+
+    // 反方向：已存整场对话，再剪同 URL 的普通网页并强制 refresh，必须独立新建普通条目。
+    let plain = plain_payload_for(CONV_URL, "普通网页标题", "# 普通网页标题\n\n普通网页正文第一段。");
+    let mut plain_refresh = plain.clone();
+    plain_refresh.refresh = true;
+    let saved = backend
+        .save_capture(&plain_refresh, &mut |_| {})
+        .unwrap();
+    assert_eq!(saved.accepted, 1, "普通网页强制重抓不得把 AI 对话条目当普通网页覆盖");
+    assert_eq!(saved.duplicates, 0);
+    let plain_id = saved.items[0].clone();
+    assert_ne!(plain_id, chat_id, "同 URL 普通条目与 AI 对话必须独立并存");
+    assert_eq!(article_count(&backend), 2);
+    assert!(backend.item_chat(&plain_id).unwrap().is_none());
+    assert!(backend.item_chat(&chat_id).unwrap().unwrap() == chat_before);
+    assert_eq!(
+        std::fs::read_to_string(chat_dir.join("files/content.md")).unwrap(),
+        chat_md_before,
+        "普通网页强制重抓后对话正文必须保持原样"
+    );
+    let chat_item_after = backend.item(&chat_id).unwrap();
+    assert_eq!(chat_item_after.sha256, chat_item_before.sha256);
+    assert_eq!(chat_item_after.bytes, chat_item_before.bytes);
+    assert_eq!(chat_item_after.title, chat_item_before.title);
+    assert_eq!(chat_item_after.source_url, chat_item_before.source_url);
+
+    // 普通网页之间仍保留强制重抓与高亮语义：只更新普通条目，不碰同 URL 的对话条目。
+    let plain_dir = item_dir(&root, &plain_id);
+    let plain_md_before = std::fs::read_to_string(plain_dir.join("files/content.md")).unwrap();
+    let quote = "普通网页正文第一段。";
+    let start = plain_md_before.find(quote).expect("普通正文应存在");
+    let highlight = Highlight {
+        id: "hl_plain_same_url".to_string(),
+        start,
+        end: start + quote.len(),
+        quote: quote.to_string(),
+        color: "yellow".to_string(),
+        note: "普通网页批注".to_string(),
+        prefix: String::new(),
+        suffix: String::new(),
+        created_at: 1_700_000_000_000,
+        ..Default::default()
+    };
+    backend
+        .patch(
+            &plain_id,
+            &Patch {
+                highlights: Some(vec![highlight.clone()]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let changed_markdown = "# 普通网页标题\n\n普通网页正文第一段。\n\n更新补充。";
+    let mut changed = plain_payload_for(CONV_URL, "普通网页标题（更新）", changed_markdown);
+    let preview = backend
+        .preview_article_recapture(&plain_id, &changed)
+        .unwrap();
+    assert!(preview.has_any_changes());
+    changed.refresh = true;
+    let refreshed = backend.save_capture(&changed, &mut |_| {}).unwrap();
+    assert_eq!(refreshed.items, vec![plain_id.clone()]);
+    assert_eq!(article_count(&backend), 2);
+    assert_eq!(
+        std::fs::read_to_string(plain_dir.join("files/content.md")).unwrap(),
+        changed_markdown
+    );
+    let plain_after = backend.item(&plain_id).unwrap();
+    assert_eq!(plain_after.title, "普通网页标题（更新）");
+    assert_eq!(plain_after.highlights.len(), 1, "普通网页重抓必须保留批注");
+    let kept = &plain_after.highlights[0];
+    assert_eq!(kept.id, highlight.id);
+    assert_eq!(kept.quote, highlight.quote);
+    assert_eq!(kept.start, highlight.start);
+    assert_eq!(kept.end, highlight.end);
+    assert_eq!(kept.note, highlight.note);
+    assert_eq!(kept.color, highlight.color);
+    assert_eq!(
+        std::fs::read_to_string(chat_dir.join("files/content.md")).unwrap(),
+        chat_md_before
+    );
+    assert_eq!(backend.item_chat(&chat_id).unwrap().unwrap(), chat_before);
+}
+
+#[test]
+fn recapture_preview_and_apply_reject_cross_type_plain_and_ai_chat() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("library");
+    let backend = Fullfold::open(&root).unwrap();
+    let chat_payload = payload_for(
+        archive(vec![text_round(0, "对话问", "对话答")], "whole", None),
+        false,
+    );
+    let chat = backend.save_capture(&chat_payload, &mut |_| {}).unwrap();
+    let chat_id = chat.items[0].clone();
+    let chat_dir = item_dir(&root, &chat_id);
+    let chat_md_before = std::fs::read_to_string(chat_dir.join("files/content.md")).unwrap();
+    let chat_before = backend.item_chat(&chat_id).unwrap().unwrap();
+
+    let plain = plain_payload_for(CONV_URL, "普通网页", "# 普通网页\n\n另一段普通正文。");
+    assert!(
+        backend.preview_article_recapture(&chat_id, &plain).is_err(),
+        "普通网页不得以 AI 对话条目做重抓预演"
+    );
+    for choice in [
+        fullfold_core::recapture::RecaptureChoice::Overwrite,
+        fullfold_core::recapture::RecaptureChoice::CreateNew,
+    ] {
+        assert!(
+            backend
+                .apply_article_recapture(&chat_id, &plain, choice, &mut |_| {})
+                .is_err(),
+            "普通网页重抓应用不得指向 AI 对话条目"
+        );
+        assert_eq!(article_count(&backend), 1);
+        assert_eq!(
+            std::fs::read_to_string(chat_dir.join("files/content.md")).unwrap(),
+            chat_md_before
+        );
+        assert_eq!(backend.item_chat(&chat_id).unwrap().unwrap(), chat_before);
+    }
+
+    // 反方向：先有普通条目，再拿同 URL AI 对话载荷做预演/重抓也必须拒绝，普通条目保持原样。
+    let tmp2 = tempfile::tempdir().unwrap();
+    let root2 = tmp2.path().join("library");
+    let backend2 = Fullfold::open(&root2).unwrap();
+    let plain_first = backend2.save_capture(&plain, &mut |_| {}).unwrap();
+    let plain_id = plain_first.items[0].clone();
+    let plain_dir = item_dir(&root2, &plain_id);
+    let plain_md_before = std::fs::read_to_string(plain_dir.join("files/content.md")).unwrap();
+    let plain_item_before = backend2.item(&plain_id).unwrap();
+    assert!(
+        backend2
+            .preview_article_recapture(&plain_id, &chat_payload)
+            .is_err(),
+        "AI 对话载荷不得以普通条目做重抓预演"
+    );
+    for choice in [
+        fullfold_core::recapture::RecaptureChoice::Overwrite,
+        fullfold_core::recapture::RecaptureChoice::CreateNew,
+    ] {
+        assert!(
+            backend2
+                .apply_article_recapture(&plain_id, &chat_payload, choice, &mut |_| {})
+                .is_err(),
+            "AI 对话载荷不得走普通文章重抓落盘"
+        );
+        assert_eq!(article_count(&backend2), 1);
+        assert_eq!(
+            std::fs::read_to_string(plain_dir.join("files/content.md")).unwrap(),
+            plain_md_before
+        );
+        let after = backend2.item(&plain_id).unwrap();
+        assert_eq!(after.sha256, plain_item_before.sha256);
+        assert_eq!(after.bytes, plain_item_before.bytes);
+    }
+}
+
+#[test]
+fn plain_and_chat_coexist_at_same_url_and_plain_refresh_targets_plain_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("library");
+    let backend = Fullfold::open(&root).unwrap();
+    let plain = plain_payload_for(CONV_URL, "普通网页", "# 普通网页\n\n普通网页正文。");
+    let plain_first = backend.save_capture(&plain, &mut |_| {}).unwrap();
+    assert_eq!(plain_first.accepted, 1);
+    let plain_id = plain_first.items[0].clone();
+    let plain_dir = item_dir(&root, &plain_id);
+    let plain_md_before = std::fs::read_to_string(plain_dir.join("files/content.md")).unwrap();
+
+    // 同 URL 再存整场 AI 对话：独立新建，普通条目原样保留。
+    let chat_payload = payload_for(
+        archive(vec![text_round(0, "对话问", "对话答")], "whole", None),
+        false,
+    );
+    let chat = backend.save_capture(&chat_payload, &mut |_| {}).unwrap();
+    assert_eq!(chat.accepted, 1);
+    let chat_id = chat.items[0].clone();
+    assert_ne!(chat_id, plain_id);
+    assert_eq!(article_count(&backend), 2);
+    assert_eq!(
+        std::fs::read_to_string(plain_dir.join("files/content.md")).unwrap(),
+        plain_md_before
+    );
+    let chat_before = backend.item_chat(&chat_id).unwrap().unwrap();
+    let chat_dir = item_dir(&root, &chat_id);
+    let chat_md_before = std::fs::read_to_string(chat_dir.join("files/content.md")).unwrap();
+
+    // 并存时普通网页强制重抓必须命中普通条目，而非同 URL 较新的 AI 对话条目。
+    let mut changed = plain_payload_for(CONV_URL, "普通网页（更新）", "# 普通网页\n\n改写后的普通正文。");
+    changed.refresh = true;
+    let refreshed = backend.save_capture(&changed, &mut |_| {}).unwrap();
+    assert_eq!(refreshed.items, vec![plain_id.clone()]);
+    assert_eq!(article_count(&backend), 2);
+    assert_eq!(
+        std::fs::read_to_string(plain_dir.join("files/content.md")).unwrap(),
+        "# 普通网页\n\n改写后的普通正文。"
+    );
+    assert_eq!(
+        std::fs::read_to_string(chat_dir.join("files/content.md")).unwrap(),
+        chat_md_before
+    );
+    assert_eq!(backend.item_chat(&chat_id).unwrap().unwrap(), chat_before);
+
+    // 同 URL 再存相同普通网页（当前普通条目正文）命中普通条目去重，而不是对话条目。
+    changed.refresh = false;
+    let plain_again = backend.save_capture(&changed, &mut |_| {}).unwrap();
+    assert_eq!(plain_again.accepted, 0);
+    assert_eq!(plain_again.duplicates, 1);
+    assert_eq!(plain_again.items, vec![plain_id.clone()]);
+    assert_eq!(backend.item_chat(&chat_id).unwrap().unwrap(), chat_before);
+    assert_eq!(article_count(&backend), 2);
+}
+
+#[test]
+fn trashed_chat_items_never_block_or_echo_as_live_duplicates() {
+    let cases: Vec<(&str, ChatArchive)> = vec![
+        (
+            "whole",
+            archive(
+                vec![text_round(0, "整场问", "整场答"), text_round(1, "第二问", "第二答")],
+                "whole",
+                None,
+            ),
+        ),
+        (
+            "answer",
+            archive(vec![text_round(0, "", "单答回答")], "answer", None),
+        ),
+        (
+            "selected",
+            archive(
+                vec![text_round(0, "选轮一问", "选轮一答"), text_round(1, "选轮二问", "选轮二答")],
+                "selected",
+                None,
+            ),
+        ),
+    ];
+    for (label, archive_value) in cases {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("library");
+        let backend = Fullfold::open(&root).unwrap();
+        let payload = payload_for(archive_value, false);
+        let first = backend.save_capture(&payload, &mut |_| {}).unwrap();
+        assert_eq!(first.accepted, 1, "{label} 首存应成功");
+        let trash_id = first.items[0].clone();
+        let trash_dir = root.join(".fullfold").join("trash").join(&trash_id);
+        let expected_dir = item_dir(&root, &trash_id);
+        let md_before = std::fs::read_to_string(expected_dir.join("files/content.md")).unwrap();
+        let chat_before = backend.item_chat(&trash_id).unwrap().unwrap();
+
+        backend.trash(std::slice::from_ref(&trash_id)).unwrap();
+        let deleted_at = backend.item(&trash_id).unwrap().deleted_at;
+        assert!(deleted_at.is_some(), "{label} 应已移入回收站");
+        assert_eq!(backend.counts().unwrap().all, 0);
+        assert_eq!(backend.counts().unwrap().trashed, 1);
+        assert!(trash_dir.join("item.json").is_file());
+        let trash_item_raw_before = std::fs::read_to_string(trash_dir.join("item.json")).unwrap();
+        let trash_md_before = std::fs::read_to_string(trash_dir.join("files/content.md")).unwrap();
+        assert_eq!(trash_md_before, md_before);
+
+        // 同载荷再存：不得把不可见的回收站条目当重复，也不得恢复/改写它；应新建可见条目。
+        let second = backend.save_capture(&payload, &mut |_| {}).unwrap();
+        assert_eq!(second.accepted, 1, "{label} 回收站后的同载荷重存应新建可见条目");
+        assert_eq!(second.duplicates, 0, "{label} 不得把回收站条目报成已存在");
+        let live_id = second.items[0].clone();
+        assert_ne!(live_id, trash_id, "{label} 新存必须得到新条目 ID");
+        assert_eq!(article_count(&backend), 1, "{label} 新条目必须可见");
+        assert_eq!(backend.counts().unwrap().all, 1);
+        assert_eq!(backend.counts().unwrap().trashed, 1, "{label} 不得清理或恢复回收站条目");
+        assert!(backend.item(&live_id).unwrap().deleted_at.is_none());
+        assert_eq!(
+            backend.item(&trash_id).unwrap().deleted_at,
+            deleted_at,
+            "{label} 回收站条目的删除时间不得被改写"
+        );
+        assert_eq!(
+            std::fs::read_to_string(trash_dir.join("item.json")).unwrap(),
+            trash_item_raw_before,
+            "{label} 回收站条目元数据必须保持原样"
+        );
+        assert_eq!(
+            std::fs::read_to_string(trash_dir.join("files/content.md")).unwrap(),
+            trash_md_before,
+            "{label} 回收站条目正文必须保持原样"
+        );
+        assert_eq!(backend.item_chat(&trash_id).unwrap().unwrap(), chat_before);
+
+        let visible = backend
+            .query(&Filter::default(), Sort::AddedDesc, 0, 50)
+            .unwrap();
+        assert_eq!(visible.items.len(), 1, "{label} 列表只应看到新存的可见条目");
+        assert_eq!(visible.items[0].id, live_id);
+
+        // 再次保存应去重到新存的可见条目，而非回收站条目。
+        let third = backend.save_capture(&payload, &mut |_| {}).unwrap();
+        assert_eq!(third.accepted, 0, "{label} 再次保存应判重复");
+        assert_eq!(third.duplicates, 1);
+        assert_eq!(third.items, vec![live_id.clone()], "{label} 重复提示应指向可见新条目");
+        assert_eq!(article_count(&backend), 1);
+        assert_eq!(backend.counts().unwrap().all, 1);
+        assert_eq!(backend.counts().unwrap().trashed, 1);
+        assert_eq!(
+            std::fs::read_to_string(trash_dir.join("item.json")).unwrap(),
+            trash_item_raw_before
+        );
+        assert_eq!(
+            std::fs::read_to_string(trash_dir.join("files/content.md")).unwrap(),
+            trash_md_before
+        );
+        assert_eq!(backend.item(&trash_id).unwrap().deleted_at, deleted_at);
+    }
+}

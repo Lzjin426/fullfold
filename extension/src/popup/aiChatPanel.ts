@@ -132,14 +132,12 @@ async function saveCurrent(): Promise<void> {
     state.message = '页面连接已断开，请刷新页面后重试';
     state.messageKind = 'err';
   } else if (result.ok && result.outcome !== 'failed' && result.outcome !== 'unknown') {
-    const indices =
-      scope === 'whole'
-        ? probe.rounds.map((round) => round.index)
-        : scope === 'selected'
-          ? [...state.selected]
-          : [];
-    if (indices.length > 0) {
-      state.savedRounds = [...new Set([...state.savedRounds, ...indices])].sort((a, b) => a - b);
+    // 只有整场保存才更新整场已保存轮次；勾选轮次/片段是独立条目，不能据此提示更新整场。
+    if (scope === 'whole') {
+      const indices = probe.rounds.map((round) => round.index);
+      if (indices.length > 0) {
+        state.savedRounds = [...new Set([...state.savedRounds, ...indices])].sort((a, b) => a - b);
+      }
     }
     state.message = aiChatPopupResultMessage(result, scope, probe.rounds.length, state.selected.size);
     state.messageKind = 'ok';
