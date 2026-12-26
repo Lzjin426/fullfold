@@ -254,6 +254,11 @@ impl AppView {
             self.handle_quiet_dialog_key(key, cmd, window, cx);
             return;
         }
+        // 0.105 外部仓库挂载弹窗：模态独占按键，Esc 只退最顶层（预设下拉→弹窗）并还焦根层，
+        // 根焦点（刚由 + 菜单打开）与名称输入框聚焦两条路径都走同一裁决，绝不穿透背景。
+        if self.handle_external_mount_modal_key(ev, window, cx) {
+            return;
+        }
         // 0.11 外部仓库选择器（Quiet / Obsidian）：Esc 关闭，其余按键吞掉，
         // 绝不让 Delete / Backspace / Space / Enter 穿透触发背后主图库操作。
         let had_repo_picker = self.quiet.repo_picker.is_some();

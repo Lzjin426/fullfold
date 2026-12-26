@@ -161,7 +161,7 @@ fn apply_mount(
         }
         "cancel" | "close" => {
             let was_open = app.quiet.external_mount.is_some();
-            app.close_external_mount_dialog();
+            app.close_external_mount_dialog(window, cx);
             cx.notify();
             was_open
         }

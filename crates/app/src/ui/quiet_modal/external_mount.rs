@@ -27,6 +27,30 @@ use crate::ui::widgets::*;
 /// 弹窗宽度（定稿 v2：420px 单列）。
 pub(crate) const MOUNT_MODAL_W: f32 = 420.0;
 
+/// 挂载弹窗根层 Esc 裁决：只退出最顶层（先收起来源预设下拉，再关闭弹窗）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MountEscapeAction {
+    None,
+    ClosePresetMenu,
+    CloseDialog,
+}
+
+pub(crate) fn mount_escape_action(
+    key: &str,
+    held: bool,
+    composing: bool,
+    preset_menu_open: bool,
+) -> MountEscapeAction {
+    if composing || held || key != "escape" {
+        return MountEscapeAction::None;
+    }
+    if preset_menu_open {
+        MountEscapeAction::ClosePresetMenu
+    } else {
+        MountEscapeAction::CloseDialog
+    }
+}
+
 /// 四类本地预设的默认图标色调（共享 palette hex 转换入口）。
 pub(crate) fn preset_tint_hex(kind: ExternalRepoKind) -> &'static str {
     match kind {
@@ -167,14 +191,45 @@ impl AppView {
         cx.notify();
     }
 
-    pub fn close_external_mount_dialog(&mut self) {
+    pub fn close_external_mount_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.quiet.external_mount.take().is_some() {
             #[cfg(feature = "devtools")]
             {
                 self.dev_dirty = true;
                 crate::devtools::forget_named_rects_prefix("mount:");
             }
+            // 关闭后焦点不能悬空在已卸载的名称输入框/菜单行上：归还根层，Esc/快捷键立即可达。
+            self.grid_focus.focus(window, cx);
+            cx.notify();
         }
+    }
+
+    /// 根层键盘：挂载弹窗打开时独占全部按键；Esc 只退顶层（预设下拉→弹窗）并归还根焦点。
+    pub(crate) fn handle_external_mount_modal_key(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(menu_open) = self
+            .quiet
+            .external_mount
+            .as_ref()
+            .map(|dialog| dialog.preset_menu_open)
+        else {
+            return false;
+        };
+        match mount_escape_action(ev.keystroke.key.as_str(), ev.is_held, false, menu_open) {
+            MountEscapeAction::ClosePresetMenu => {
+                if let Some(dialog) = self.quiet.external_mount.as_mut() {
+                    dialog.preset_menu_open = false;
+                }
+                cx.notify();
+            }
+            MountEscapeAction::CloseDialog => self.close_external_mount_dialog(window, cx),
+            MountEscapeAction::None => {}
+        }
+        true
     }
 
     /// 选择目录并按当前预设校验：结构不符/缺失给可读提示，允许重新手选。
@@ -292,7 +347,7 @@ impl AppView {
         if let Some((existing_kind, existing_name)) = duplicate {
             let existing_label = crate::state::external_search::repo_kind_label(existing_kind);
             let wanted_label = crate::state::external_search::repo_kind_label(kind);
-            self.close_external_mount_dialog();
+            self.close_external_mount_dialog(window, cx);
             self.show_notice(if existing_kind == kind {
                 crate::i18n::tf(
                     "该路径已作为「{existing}」挂载，未重复接入",
@@ -307,7 +362,7 @@ impl AppView {
             cx.notify();
             return;
         }
-        self.close_external_mount_dialog();
+        self.close_external_mount_dialog(window, cx);
         self.import_external_repo(kind, name, path, window, cx);
     }
 
@@ -617,9 +672,8 @@ impl AppView {
                         this.set_hover_target("mount:cancel", if *h { 1. } else { 0. });
                         cx.notify();
                     }))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.close_external_mount_dialog();
-                        cx.notify();
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.close_external_mount_dialog(window, cx);
                     })),
             )
             .child(
@@ -668,9 +722,8 @@ impl AppView {
                         .relative()
                         .child(crate::devtools::named_rect_probe("mount:close"));
                 }
-                close_btn.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.close_external_mount_dialog();
-                    cx.notify();
+                close_btn.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.close_external_mount_dialog(window, cx);
                 }))
             });
 
@@ -686,24 +739,34 @@ impl AppView {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_move(|_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation())
-            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-                if ev.keystroke.key.as_str() != "escape" {
-                    return;
-                }
-                cx.stop_propagation();
-                if this
+            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                let Some(menu_open) = this
                     .quiet
                     .external_mount
                     .as_ref()
-                    .is_some_and(|d| d.preset_menu_open)
-                {
-                    if let Some(dialog) = this.quiet.external_mount.as_mut() {
-                        dialog.preset_menu_open = false;
+                    .map(|d| d.preset_menu_open)
+                else {
+                    return;
+                };
+                match mount_escape_action(
+                    ev.keystroke.key.as_str(),
+                    ev.is_held,
+                    false,
+                    menu_open,
+                ) {
+                    MountEscapeAction::None => {}
+                    MountEscapeAction::ClosePresetMenu => {
+                        cx.stop_propagation();
+                        if let Some(dialog) = this.quiet.external_mount.as_mut() {
+                            dialog.preset_menu_open = false;
+                        }
+                        cx.notify();
                     }
-                } else {
-                    this.close_external_mount_dialog();
+                    MountEscapeAction::CloseDialog => {
+                        cx.stop_propagation();
+                        this.close_external_mount_dialog(window, cx);
+                    }
                 }
-                cx.notify();
             }))
             .child(header)
             .child(body)
@@ -719,10 +782,9 @@ impl AppView {
                 .on_mouse_move(|_, _, cx| cx.stop_propagation())
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    cx.listener(|this, _: &MouseDownEvent, window, cx| {
                         cx.stop_propagation();
-                        this.close_external_mount_dialog();
-                        cx.notify();
+                        this.close_external_mount_dialog(window, cx);
                     }),
                 )
                 .child(crate::ui::shared::modal_shell::backdrop(s.scrim))

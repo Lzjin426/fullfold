@@ -1,8 +1,8 @@
 //! 四类本地图片目录预设与「挂载外部文件夹」弹窗的界面层回归（挂载于 ui/quiet_modal）。
 
 use super::external_mount::{
-    MOUNT_MODAL_W, default_mount_name, guard_switches, mount_repo_kind, preset_hint, preset_label,
-    preset_pick_title, validate_mount_selection,
+    MOUNT_MODAL_W, MountEscapeAction, default_mount_name, guard_switches, mount_escape_action,
+    mount_repo_kind, preset_hint, preset_label, preset_pick_title, validate_mount_selection,
 };
 use crate::settings::QuietRepoSettings;
 use crate::state::external_search::{
@@ -231,4 +231,61 @@ fn offline_permission_loss_keeps_list_then_retries_to_recovery() {
 fn guard_switches_are_truthful_and_not_fake_toggles() {
     // 本地目录预设不涉及云端占位下载（关、不可假切换）；离线保留列表始终生效（开、不可假切换）。
     assert_eq!(guard_switches(), [(false, false), (true, false)]);
+}
+
+fn app_source(rel: &str) -> String {
+    std::fs::read_to_string(format!("{}/src/{rel}", env!("CARGO_MANIFEST_DIR")))
+        .unwrap_or_else(|err| panic!("读取 {rel} 失败：{err}"))
+}
+
+#[test]
+fn mount_escape_only_closes_top_layer_and_ignores_composition() {
+    assert_eq!(
+        mount_escape_action("escape", false, false, true),
+        MountEscapeAction::ClosePresetMenu,
+        "预设下拉展开时 Esc 只收起下拉"
+    );
+    assert_eq!(
+        mount_escape_action("escape", false, false, false),
+        MountEscapeAction::CloseDialog,
+        "无下拉时 Esc 关闭弹窗"
+    );
+    assert_eq!(
+        mount_escape_action("escape", false, true, false),
+        MountEscapeAction::None,
+        "IME 组字中的 Esc 只交给输入法取消候选"
+    );
+    assert_eq!(
+        mount_escape_action("escape", true, false, false),
+        MountEscapeAction::None,
+        "长按重复 Esc 不连续穿透"
+    );
+    assert_eq!(
+        mount_escape_action("enter", false, false, false),
+        MountEscapeAction::None
+    );
+}
+
+#[test]
+fn mount_dialog_owns_root_keys_and_restores_root_focus() {
+    let mount = app_source("ui/quiet_modal/external_mount.rs");
+    assert!(
+        mount.contains("pub fn close_external_mount_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>)")
+    );
+    assert!(mount.contains("self.grid_focus.focus(window, cx);"));
+    assert!(mount.contains("pub(crate) fn handle_external_mount_modal_key"));
+    let keyboard = app_source("app/keyboard.rs");
+    assert!(
+        keyboard.contains("self.handle_external_mount_modal_key(ev, window, cx)"),
+        "根键盘必须先于图库/全局快捷键消费挂载弹窗按键"
+    );
+    let search = app_source("app/keyboard_search.rs");
+    assert!(
+        search.contains("dialog.name_input.read(cx).is_composing()"),
+        "挂载弹窗名称输入框的 IME 组字必须进入 any_input_composing"
+    );
+    assert!(
+        search.contains("|| self.quiet.external_mount.is_some()"),
+        "弹窗打开时全局搜索快捷键不得穿透到背景"
+    );
 }

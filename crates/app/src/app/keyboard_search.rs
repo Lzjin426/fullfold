@@ -241,6 +241,14 @@ impl AppView {
                 return true;
             }
         }
+        if self
+            .quiet
+            .external_mount
+            .as_ref()
+            .is_some_and(|dialog| dialog.name_input.read(cx).is_composing())
+        {
+            return true;
+        }
         if let Some(q) = &self.quiet_integration.quiet_dialog {
             if q.title_input.read(cx).is_composing()
                 || q.search_input.read(cx).is_composing()
@@ -288,7 +296,8 @@ impl AppView {
             self.navigation.search_panel.is_some(),
             self.window_controls.settings_tab.is_some()
                 || self.video.close_guard_open
-                || self.navigation.quick_jump.is_some(),
+                || self.navigation.quick_jump.is_some()
+                || self.quiet.external_mount.is_some(),
             self.any_input_composing(cx),
         );
         match action {
