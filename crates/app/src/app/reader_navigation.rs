@@ -632,26 +632,10 @@ impl AppView {
         if self.theme_pref == pref {
             return;
         }
-        self.theme_pref = pref;
-        apply_theme(self.theme_pref, cx);
-        self.palette = resolve_palette(self.theme_pref, cx);
-        self.sync_clip_highlights(cx);
-        // 设置里「主题外观」滑块与偏好同源：从当前相位接力；减少动态效果时直接落位。
-        let theme_target = match self.theme_pref {
-            ThemePref::Light => 0.0,
-            ThemePref::Dark => 0.5,
-            ThemePref::System => 1.0,
-        };
-        self.presentation.settings_theme_slide.set(
-            theme_target,
-            (cx.reduce_motion() || !crate::motion::ui_motion_enabled()),
-            Instant::now(),
-        );
-        #[cfg(feature = "devtools")]
-        {
-            self.dev_dirty = true;
-        }
+        self.apply_theme_pref_local(pref, cx);
         self.save_preferences();
+        // 已打开的独立阅读窗实时跟随；独立窗发起时反向同步主窗与其它独立窗。
+        self.broadcast_theme_pref(pref, cx);
         cx.notify();
     }
 

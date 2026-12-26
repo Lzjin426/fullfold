@@ -548,3 +548,36 @@ fn popout_settings_saves_merge_with_disk_instead_of_overwrite() {
     assert!(ops.contains("fn sync_popout_settings"));
     assert!(ops.contains("fn persist_reader_popout_size"));
 }
+
+// 主题跨窗同步：任一窗口切主题都要落到主窗与全部已开独立窗，关闭独立窗只还焦应用内主窗根层。
+#[test]
+fn theme_switch_fans_out_to_open_popouts_and_close_returns_main_root_focus() {
+    let theme = app_source("app/theme_sync.rs");
+    for marker in [
+        "apply_theme_pref_local",
+        "apply_theme_pref_from_peer",
+        "broadcast_theme_pref_to_popouts",
+        "main.broadcast_theme_pref_to_popouts(pref, Some(&pop_key), cx)",
+        "popout.apply_theme_pref_from_peer(pref, cx)",
+        "self.settings.theme = pref.as_str().to_string()",
+    ] {
+        assert!(theme.contains(marker), "主题跨窗同步缺少：{marker}");
+    }
+    let nav = app_source("app/reader_navigation.rs");
+    assert!(nav.contains("self.apply_theme_pref_local(pref, cx)"));
+    assert!(nav.contains("self.broadcast_theme_pref(pref, cx)"));
+    let open = app_source("ui/reader_popout/open.rs");
+    assert!(open.contains("Self::restore_main_focus_after_popout_close(cx)"));
+    let ops = app_source("app/reader_popout_ops.rs");
+    assert!(ops.contains("restore_main_focus_after_popout_close"));
+    assert!(ops.contains("main.grid_focus.focus(window, cx)"));
+    let close_fn = ops
+        .split("fn restore_main_focus_after_popout_close")
+        .nth(1)
+        .and_then(|rest| rest.split("\n    }").next())
+        .unwrap_or("");
+    assert!(
+        !close_fn.contains("activate_window"),
+        "关闭还焦只还应用内根焦点，不请求宿主强制前台激活"
+    );
+}

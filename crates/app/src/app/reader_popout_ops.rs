@@ -145,8 +145,24 @@ impl AppView {
             self.release_reader_popout_entry_in_main(&key, cx);
         }
         #[cfg(target_family = "wasm")]
-        let _ = (key, cx);
+        let _ = key;
+        Self::restore_main_focus_after_popout_close(cx);
         true
+    }
+
+    /// 独立窗关闭后，把同应用主窗的键盘焦点还给根层，主窗快捷键立即可用。
+    /// 只恢复应用内焦点句柄，不调用 `activate_window` / `SetForegroundWindow` 抢宿主前台。
+    pub(crate) fn restore_main_focus_after_popout_close(cx: &mut Context<Self>) {
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(main) = crate::app::run::main_window(cx) {
+            let _ = main.handle.update(cx, |_, window, cx| {
+                let _ = main
+                    .view
+                    .update(cx, |main, cx| main.grid_focus.focus(window, cx));
+            });
+        }
+        #[cfg(target_family = "wasm")]
+        let _ = cx;
     }
 
     fn prepare_popout_app_quit(&mut self, cx: &mut Context<Self>) {

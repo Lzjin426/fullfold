@@ -300,6 +300,7 @@ mod native {
                 self.release_reader_popout_entry_in_main(&pop.key, cx);
             }
             window.remove_window();
+            Self::restore_main_focus_after_popout_close(cx);
             cx.notify();
         }
 

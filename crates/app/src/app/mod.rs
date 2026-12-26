@@ -82,6 +82,7 @@ mod shortcut_reset;
 mod shortcut_focus;
 mod standalone_video;
 mod startup;
+mod theme_sync;
 mod thumb_paths;
 mod translation_actions;
 pub(crate) mod translation_helpers;
