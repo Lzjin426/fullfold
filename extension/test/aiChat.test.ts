@@ -13,7 +13,7 @@ import {
 } from '../src/lib/aiChat/extract';
 import { blobToDataUrl, promptNoteOf, resolveChatImageDataUrl } from '../src/lib/aiChat/images';
 import { buildAiChatImagePayload, buildAiChatPayload } from '../src/lib/aiChat/payload';
-import { renderChatBlock, renderChatMarkdown } from '../src/lib/aiChat/render';
+import { chatPlainText, renderChatBlock, renderChatMarkdown } from '../src/lib/aiChat/render';
 import { AI_CHAT_SITE_CONFIGS, detectAiChatSite, normalizeAiChatUrl } from '../src/lib/aiChat/sites';
 import type { AiChatSiteId, ChatArchive } from '../src/lib/aiChat/types';
 
@@ -472,5 +472,178 @@ describe('2026-12 实站结构回归（合成夹具）与公开分享链接', ()
     const all = JSON.stringify(archive);
     expect(all).not.toContain('历史对话');
     expect(all).not.toContain('展开');
+  });
+});
+
+describe('真实样本三处噪声最小回归（合成夹具）', () => {
+  it('DeepSeek 网页引用 site-icons 小图标不进正文图片；普通 CDN 图与用户上传图保留', () => {
+    const url = 'https://chat.deepseek.com/share/noise-icons';
+    const html = `<!doctype html><html><head><title>引用噪声 - DeepSeek</title></head><body>
+      <div class="ds-chat-title">引用噪声</div>
+      <div class="ds-virtual-list">
+        <div class="ds-message">
+          <div class="ds-collapsible-text"><div><span>查一下资料并总结。</span></div></div>
+        </div>
+        <div class="ds-message">
+          <div class="ds-markdown ds-assistant-message-main-content">
+            <p>正文第一段。</p>
+            <div class="_287b564">
+              <img data-src="https://cdn.deepseek.com/site-icons/example.test" alt="引用站点">
+              <div class="_8e95474 site_logo_back"><img src="https://cdn.deepseek.com/site-icons/wikipedia.org" alt="" class="site_logo_img"></div>
+              <div class="_8e95474 site_logo_back"><img src="https://cdn.deepseek.com/site-icons/espn.com" alt="" class="site_logo_img"></div>
+            </div>
+            <p>继续正文。</p>
+            <figure class="art">
+              <img src="//cdn.deepseek.com/site-icons/example.test" alt="引用站点">
+              <img src="https://cdn.deepseek.com/illustrations/real-chart.png" alt="正文图表" width="800" height="600">
+            </figure>
+          </div>
+        </div>
+        <div class="ds-message">
+          <div class="ds-collapsible-text"><div><span>再看这张截图。</span></div></div>
+          <figure class="user-upload"><img src="https://files.deepseeksvc.com/api/file?file_id=abc" alt="上传截图" width="640" height="480"></figure>
+        </div>
+      </div>
+    </body></html>`;
+    const doc = new JSDOM(html, { url }).window.document;
+    const extracted = extractChatArchive(doc, url, { now: NOW });
+    expect(extracted).not.toBeNull();
+    const archive = extracted!.archive;
+    expect(archive.rounds).toHaveLength(2);
+
+    const answerImages = archive.rounds[0]!.answer.filter((b) => b.kind === 'image');
+    expect(answerImages.map((b) => b.url)).toEqual(['https://cdn.deepseek.com/illustrations/real-chart.png']);
+    expect(JSON.stringify(archive)).not.toContain('site-icons');
+    expect(JSON.stringify(archive)).not.toContain('site_logo_img');
+    expect(archive.rounds[0]!.answer.some((b) => b.kind === 'paragraph' && b.text.includes('正文第一段'))).toBe(true);
+    expect(archive.rounds[0]!.answer.some((b) => b.kind === 'paragraph' && b.text.includes('继续正文'))).toBe(true);
+    expect(archive.rounds[1]!.question).toContain('![上传截图](https://files.deepseeksvc.com/api/file?file_id=abc)');
+
+    const collected = collectChatImages(archive).map((image) => image.url);
+    expect(collected).toContain('https://cdn.deepseek.com/illustrations/real-chart.png');
+    expect(collected).toContain('https://files.deepseeksvc.com/api/file?file_id=abc');
+    expect(collected.some((u) => u.includes('site-icons'))).toBe(false);
+    expect(probeChatPage(doc, url)?.imageCount).toBe(2);
+  });
+
+  it('ChatGPT 隐藏的下载失败 alert 不采作图片 Prompt，可见 Prompt 仍保留', () => {
+    const url = 'https://chatgpt.com/share/hidden-alert';
+    const html = `<!doctype html><html><head><title>隐藏提示测试 - ChatGPT</title></head><body>
+      <main><ol data-conversation-transcript>
+        <li data-message-role="user"><div><p>draw a character sheet</p></div></li>
+        <li data-message-role="assistant"><div class="answer-body">
+          <p>Here it is.</p>
+          <figure class="art">
+            <img src="blob:https://chatgpt.com/generated-hidden-alert" alt="使用 ChatGPT 创建的共享图像" width="1055" height="1491">
+            <figcaption>
+              <button type="button" aria-label="下载图像">下载</button>
+              <div hidden><p data-role="prompt">隐藏的候选提示</p></div>
+              <div role="alert"><p data-role="prompt">无法下载图像。请重试。</p></div>
+            </figcaption>
+          </figure>
+          <figure class="art">
+            <img src="https://images.example.test/with-caption.png" alt="带说明图">
+            <figcaption>Prompt：可见的<strong>真实</strong>提示词</figcaption>
+          </figure>
+        </div></li>
+      </ol></main>
+    </body></html>`;
+    const doc = new JSDOM(html, { url }).window.document;
+    const extracted = extractChatArchive(doc, url, { now: NOW });
+    expect(extracted).not.toBeNull();
+    const archive = extracted!.archive;
+    const images = archive.rounds[0]!.answer.filter((b) => b.kind === 'image');
+    expect(images).toHaveLength(2);
+    expect(images[0]!.alt).toBe('使用 ChatGPT 创建的共享图像');
+    expect(images[0]!.prompt).toBeUndefined();
+    expect(images[1]!.prompt).toBe('可见的真实提示词');
+    expect(JSON.stringify(archive)).not.toContain('无法下载图像');
+    expect(renderChatMarkdown(archive)).not.toContain('无法下载图像');
+  });
+
+  it('条目摘要与扩展预览隐藏原始 blob URL；归档仍保留 blob 供取图，本地化后真实图引用与正文完整', () => {
+    const url = 'https://chatgpt.com/share/blob-preview';
+    const html = `<!doctype html><html><head><title>blob 预览测试 - ChatGPT</title></head><body>
+      <main><ol data-conversation-transcript>
+        <li data-message-role="user"><div>
+          <button type="button" data-user-message-bubble="">
+            <p>create a character sheet for this guy</p>
+            <img src="blob:https://chatgpt.com/upload-uuid" alt="已上传一张图像" width="1536" height="2048">
+          </button>
+          <button type="button"><img src="https://images.example.test/popup-control.png" alt="控件图标">下载</button>
+        </div></li>
+        <li data-message-role="assistant"><div class="answer-body">
+          <p>Here is the character sheet.</p>
+          <figure class="art"><img src="blob:https://chatgpt.com/generated-uuid" alt="使用 ChatGPT 创建的共享图像" width="1055" height="1491"><figcaption><p role="alert" hidden>无法下载图像。请重试。</p></figcaption></figure>
+        </div></li>
+      </ol></main>
+    </body></html>`;
+    const doc = new JSDOM(html, { url }).window.document;
+    const extracted = extractChatArchive(doc, url, { now: NOW });
+    expect(extracted).not.toBeNull();
+    const archive = extracted!.archive;
+    // 归档保留原始 blob 地址，供扩展取图字节和核心映射到本地文件。
+    expect(archive.rounds[0]!.question).toContain('![已上传一张图像](blob:https://chatgpt.com/upload-uuid)');
+    expect(archive.rounds[0]!.answer.find((b) => b.kind === 'image')?.url).toBe(
+      'blob:https://chatgpt.com/generated-uuid',
+    );
+
+    const probe = probeChatPage(doc, url);
+    expect(probe).not.toBeNull();
+    expect(probe!.imageCount).toBe(2);
+    expect(probe!.rounds[0]!.hasImage).toBe(true);
+    expect(archive.rounds[0]!.question).not.toContain('下载');
+    expect(probe!.rounds[0]!.question).toContain('create a character sheet for this guy');
+    expect(probe!.rounds[0]!.question).toContain('已上传一张图像');
+    expect(probe!.rounds[0]!.question).not.toContain('blob:');
+    expect(probe!.rounds[0]!.answer).not.toContain('blob:');
+
+    const built = buildAiChatPayload(archive);
+    expect(built.payload.source.excerpt).toContain('create a character sheet for this guy');
+    expect(built.payload.source.excerpt).not.toContain('blob:');
+    expect(chatPlainText(archive)).toContain('create a character sheet for this guy');
+    expect(chatPlainText(archive)).not.toContain('blob:');
+    // 真实图片仍进入取图清单（blob 保留给 content script fetch/Canvas 本地化）。
+    expect(built.payload.images.map((i) => i.url)).toEqual(
+      expect.arrayContaining(['blob:https://chatgpt.com/upload-uuid', 'blob:https://chatgpt.com/generated-uuid']),
+    );
+
+    // 核心映射后的本地文件引用和实际正文必须保留。
+    const localized: ChatArchive = JSON.parse(JSON.stringify(archive));
+    localized.rounds[0]!.question = localized.rounds[0]!.question.replace(
+      'blob:https://chatgpt.com/upload-uuid',
+      'files/inline/upload-uuid.webp',
+    );
+    const generated = localized.rounds[0]!.answer.find((b) => b.kind === 'image')!;
+    generated.local_path = 'files/inline/generated-uuid.png';
+    const md = renderChatMarkdown(localized);
+    expect(md).toContain('![已上传一张图像](files/inline/upload-uuid.webp)');
+    expect(md).toContain('![使用 ChatGPT 创建的共享图像](files/inline/generated-uuid.png)');
+    expect(md).toContain('create a character sheet for this guy');
+    expect(md).not.toContain('blob:');
+    expect(md).not.toContain('无法下载图像');
+    expect(chatPlainText(localized)).toContain('Here is the character sheet.');
+    expect(chatPlainText(localized)).not.toContain('blob:');
+  });
+});
+
+describe('AI 对话纯文本预览', () => {
+  it('只清理临时图片和地址，保留正文里的字面量与代码缩进', () => {
+    const { archive } = archiveFor('chatgpt');
+    archive.rounds = [{
+      index: 0,
+      question: '说明 blob: 只是协议名。\n![上传图](blob:https://chatgpt.com/upload-uuid)',
+      answer: [
+        { kind: 'code', text: 'if ready:\n    keep("blob:example")' },
+        { kind: 'paragraph', text: '预览地址 <blob:null/generated-uuid>' },
+      ],
+    }];
+
+    const text = chatPlainText(archive);
+    expect(text).toContain('说明 blob: 只是协议名。\n上传图');
+    expect(text).toContain('if ready:\n    keep("blob:example")');
+    expect(text).not.toContain('generated-uuid');
+    expect(text).not.toContain('<>');
+    expect(renderChatMarkdown(archive)).toContain('blob:https://chatgpt.com/upload-uuid');
   });
 });

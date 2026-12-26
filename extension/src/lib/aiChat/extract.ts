@@ -21,10 +21,9 @@ import type {
   ChatRoundPreview,
   ChatSaveScope,
 } from './types';
-import { renderChatMarkdown } from './render';
+import { redactBlobPreview, renderChatMarkdown } from './render';
 
-const NOISE_SELECTOR = [
-  'button',
+const NOISE_SELECTORS = [
   'svg',
   'script',
   'style',
@@ -47,7 +46,11 @@ const NOISE_SELECTOR = [
   '.code-header button',
   '.action-bar',
   '.toolbar',
-].join(',');
+];
+const NOISE_SELECTOR = ['button', ...NOISE_SELECTORS].join(',');
+// ChatGPT 用按钮承载用户正文和附件。
+const CHATGPT_QUESTION_NOISE_SELECTOR = ['button:not([data-user-message-bubble])', ...NOISE_SELECTORS].join(',');
+const PROMPT_NOISE_SELECTOR = NOISE_SELECTOR + ',[role="alert"]';
 
 const ROLE_NOISE_SELECTOR = [
   'nav',
@@ -453,6 +456,38 @@ function codeTextOf(pre: Element): string {
   return (code.textContent ?? '').replace(/\r\n?/g, '\n').replace(/^\n+|\n+$/g, '');
 }
 
+/** DeepSeek 网页引用的小站点图标不属于用户/正文图片；只按站点+显式图标特征过滤，不泛化过滤 CDN。 */
+function isCitationSiteIcon(img: Element, src: string, site: AiChatSiteConfig | null): boolean {
+  return site?.id === 'deepseek' && (
+    img.matches('.site_logo_img, .site_logo_back img') ||
+    /^https?:\/\/cdn\.deepseek\.com\/site-icons\//i.test(src)
+  );
+}
+
+function isPromptNoise(el: Element): boolean {
+  return isHidden(el) || el.matches(PROMPT_NOISE_SELECTOR);
+}
+
+/** 取图片说明时跳过隐藏节点和下载提示，保留行内元素间的原始文字。 */
+function promptTextOf(el: Element | null): string {
+  if (!el) return '';
+  for (let ancestor: Element | null = el; ancestor; ancestor = ancestor.parentElement) {
+    if (isPromptNoise(ancestor)) return '';
+  }
+  const parts: string[] = [];
+  const walk = (node: Node): void => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      parts.push(node.textContent ?? '');
+      return;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE || isPromptNoise(node as Element)) return;
+    if ((node as Element).tagName === 'BR') parts.push(' ');
+    for (const child of node.childNodes) walk(child);
+  };
+  for (const child of el.childNodes) walk(child);
+  return cleanInlineText(parts.join('')).replace(/\s+/g, ' ');
+}
+
 function findImagePrompt(img: Element, container: Element): string {
   const direct =
     img.getAttribute('data-prompt') ??
@@ -471,7 +506,7 @@ function findImagePrompt(img: Element, container: Element): string {
   for (const selector of promptSelectors) {
     const nodes = Array.from(scope.querySelectorAll(selector));
     for (const node of nodes) {
-      const text = elementText(node);
+      const text = promptTextOf(node);
       if (text && (PROMPT_PREFIX_RE.test(text) || selector !== 'figcaption')) {
         return text.replace(PROMPT_PREFIX_RE, '').trim();
       }
@@ -483,7 +518,12 @@ function findImagePrompt(img: Element, container: Element): string {
   return '';
 }
 
-function imageBlockOf(img: Element, container: Element, baseUrl: string): ChatBlock | null {
+function imageBlockOf(
+  img: Element,
+  container: Element,
+  baseUrl: string,
+  site: AiChatSiteConfig | null,
+): ChatBlock | null {
   const src = safeResolveUrl(
     img.getAttribute('src') ||
       img.getAttribute('data-src') ||
@@ -491,7 +531,7 @@ function imageBlockOf(img: Element, container: Element, baseUrl: string): ChatBl
       img.getAttribute('srcset')?.split(/[\s,]+/)[0],
     baseUrl,
   );
-  if (!src || src.startsWith('about:')) return null;
+  if (!src || src.startsWith('about:') || isCitationSiteIcon(img, src, site)) return null;
   const width = Number.parseInt(img.getAttribute('width') ?? '', 10);
   const height = Number.parseInt(img.getAttribute('height') ?? '', 10);
   const prompt = findImagePrompt(img, container);
@@ -621,25 +661,27 @@ function walkNode(node: Node, ctx: WalkContext): void {
   }
 
   if (tag === 'figure') {
-    const img = el.querySelector('img');
-    if (img) {
-      flushParagraph(ctx);
-      const block = imageBlockOf(img, ctx.answerRoot, ctx.baseUrl);
-      if (block) {
-        if (!block.prompt) {
-          const caption = elementText(el.querySelector('figcaption'));
-          if (caption) block.prompt = caption.replace(PROMPT_PREFIX_RE, '').trim() || undefined;
-        }
-        ctx.blocks.push(block);
+    const images = el.querySelectorAll('img');
+    for (const img of images) {
+      const block = imageBlockOf(img, ctx.answerRoot, ctx.baseUrl, ctx.site);
+      if (!block) continue;
+      if (!block.prompt) {
+        const caption = promptTextOf(el.querySelector('figcaption'));
+        if (caption) block.prompt = caption.replace(PROMPT_PREFIX_RE, '').trim() || undefined;
       }
-      return;
+      flushParagraph(ctx);
+      ctx.blocks.push(block);
+      break;
     }
+    if (images.length) return;
   }
 
   if (tag === 'img') {
-    flushParagraph(ctx);
-    const block = imageBlockOf(el, ctx.answerRoot, ctx.baseUrl);
-    if (block) ctx.blocks.push(block);
+    const block = imageBlockOf(el, ctx.answerRoot, ctx.baseUrl, ctx.site);
+    if (block) {
+      flushParagraph(ctx);
+      ctx.blocks.push(block);
+    }
     return;
   }
 
@@ -786,18 +828,19 @@ function extractModel(doc: Document, site: AiChatSiteConfig | null): string | nu
   return null;
 }
 
-function questionWithImages(el: Element, baseUrl: string): string {
+function questionWithImages(el: Element, baseUrl: string, site: AiChatSiteConfig | null): string {
+  const noiseSelector = site?.id === 'chatgpt' ? CHATGPT_QUESTION_NOISE_SELECTOR : NOISE_SELECTOR;
   const clone = el.cloneNode(true) as Element;
-  for (const noise of Array.from(clone.querySelectorAll(NOISE_SELECTOR))) noise.remove();
+  for (const noise of clone.querySelectorAll(noiseSelector)) noise.remove();
   const text = cleanInlineText(clone.textContent ?? '');
   const images = Array.from(el.querySelectorAll('img'))
-    .filter((img) => !isHidden(img) && !img.closest(NOISE_SELECTOR))
+    .filter((img) => !isHidden(img) && !img.closest(noiseSelector))
     .map((img) => {
       const src = safeResolveUrl(
         img.getAttribute('src') || img.getAttribute('data-src') || img.getAttribute('data-original'),
         baseUrl,
       );
-      if (!src || src.startsWith('about:')) return '';
+      if (!src || src.startsWith('about:') || isCitationSiteIcon(img, src, site)) return '';
       const alt = cleanInlineText(img.getAttribute('alt') ?? '').replace(/[\[\]]/g, '');
       return `![${alt}](${src})`;
     })
@@ -818,7 +861,7 @@ function pairTurns(turns: Turn[], site: AiChatSiteConfig | null, baseUrl: string
   let current: ChatRound | null = null;
   for (const turn of turns) {
     if (turn.role === 'user') {
-      const question = questionWithImages(turn.el, baseUrl);
+      const question = questionWithImages(turn.el, baseUrl, site);
       if (!question) {
         current = null;
         continue;
@@ -891,13 +934,11 @@ export function probeChatPage(doc: Document, url: string): ChatProbe | null {
   const previews: ChatRoundPreview[] = rounds.map((round) => {
     const answerText = round.answer
       .map((block) => (block.kind === 'image' ? block.prompt ?? block.alt ?? '[图片]' : block.text))
-      .join(' ')
-      .replace(/\s+/g, ' ')
-      .trim();
+      .join(' ');
     return {
       index: round.index,
-      question: round.question.replace(/\s+/g, ' ').slice(0, 120),
-      answer: answerText.slice(0, 120),
+      question: redactBlobPreview(round.question).replace(/\s+/g, ' ').slice(0, 120),
+      answer: redactBlobPreview(answerText).replace(/\s+/g, ' ').slice(0, 120),
       hasImage: round.answer.some((block) => block.kind === 'image') || /!\[[^\]]*\]\(/.test(round.question),
       hasCode: round.answer.some((block) => block.kind === 'code'),
       hasTable: round.answer.some((block) => block.kind === 'table'),

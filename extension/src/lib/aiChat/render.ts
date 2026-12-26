@@ -8,6 +8,18 @@ import type { ChatArchive, ChatBlock, ChatRound } from './types';
 
 const THINKING_SUMMARY = '思考过程 · 点击展开';
 
+const BLOB_URL_PATTERN = String.raw`blob:(?:[a-z][a-z\d+.-]*:\/\/|null\/)[^\s()[\]<>"']+`;
+const BLOB_IMAGE_RE = new RegExp(String.raw`!\[([^\]]*)\]\(\s*<?${BLOB_URL_PATTERN}>?\s*\)`, 'gi');
+const BLOB_URL_RE = new RegExp(String.raw`<${BLOB_URL_PATTERN}>|\b${BLOB_URL_PATTERN}`, 'gi');
+
+/** 摘要与预览隐藏页面临时地址，保留图片替代文字和正文格式。 */
+export function redactBlobPreview(text: string): string {
+  return text
+    .replace(BLOB_IMAGE_RE, (_match, alt: string) => alt.trim() || '[图片]')
+    .replace(BLOB_URL_RE, '')
+    .trim();
+}
+
 function renderQuote(text: string): string {
   // 与核心 chat.rs render_quote 同规则：只剥行首空白后的 `>` 与紧跟空白，其余行原样加 `> `。
   return text
@@ -90,7 +102,7 @@ export function chatPlainText(archive: ChatArchive): string {
   if (archive.scope === 'clip') {
     const clip = (archive.clip ?? archive.rounds[0]?.answer[0]?.text ?? '').trim();
     if (clip) chunks.push(clip);
-    return chunks.join('\n');
+    return redactBlobPreview(chunks.join('\n'));
   }
   for (const round of archive.rounds) {
     if (round.question.trim()) chunks.push(round.question.trim());
@@ -103,5 +115,5 @@ export function chatPlainText(archive: ChatArchive): string {
       }
     }
   }
-  return chunks.join('\n\n');
+  return redactBlobPreview(chunks.join('\n\n'));
 }
