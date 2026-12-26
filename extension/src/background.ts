@@ -28,6 +28,7 @@ import {
 } from './lib/contentPayload';
 import {
   clearToken,
+  createCaptureRequestId,
   enqueueOffline,
   loadOfflineFailures,
   loadOfflineQueue,
@@ -801,14 +802,23 @@ async function runFlushOfflineQueue(options: { manual?: boolean }): Promise<Flus
           (plan.status === 'unknown'
             ? t('桌面端没有确认保存结果，请稍后重试。')
             : t('保存失败，请重试'));
-        await updateOfflineQueueItem({
-          ...item,
-          payload: plan.residual,
-          retryCount,
-          lastError: reason,
-          manualRetryOnly: retryCount >= OFFLINE_REPORT_AUTO_RETRIES,
-          pendingConfirmation: plan.status === 'unknown',
-        });
+        // 桥会按请求号缓存 HTTP 200 报告。图片子集或已确认失败的新尝试需要新号，
+        // 和载荷一并落盘。待确认时沿用旧号，才能取回同一次请求的结果。
+        const newImageAttempt = plan.residual.kind === 'images' && plan.status !== 'unknown';
+        try {
+          await updateOfflineQueueItem({
+            ...item,
+            payload: plan.residual,
+            ...(newImageAttempt ? { requestId: createCaptureRequestId() } : {}),
+            retryCount,
+            lastError: reason,
+            manualRetryOnly: retryCount >= OFFLINE_REPORT_AUTO_RETRIES,
+            pendingConfirmation: plan.status === 'unknown',
+          });
+        } catch (error) {
+          console.warn(`offline retry persist failed id=${item.id}: ${String(error)}`);
+          break;
+        }
         continue;
       }
       await removeOfflineQueueItem(item.id);

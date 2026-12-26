@@ -8,6 +8,7 @@
 //
 // 运行方式（check.py 会自动调用）：
 //   cd extension && npm run test:real-bridge
+// 已有同源 bridge_harness 时，设置 FULLFOLD_TEST_BRIDGE_HARNESS 为可执行文件路径以跳过构建。
 
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -356,7 +357,8 @@ let bridge: Harness;
 let token = '';
 
 beforeAll(async () => {
-  binary = buildHarness();
+  const existingHarness = process.env.FULLFOLD_TEST_BRIDGE_HARNESS?.trim();
+  binary = existingHarness ? path.resolve(existingHarness) : buildHarness();
   bridge = await startHarness(binary);
   const pair = await pairBridge(bridge.port, bridge.code);
   if (!pair.ok) throw new Error(`联调前置配对失败：${pair.message}`);
@@ -513,9 +515,10 @@ describe('扩展 ↔ 真桌面桥联调（真 bridge + 真 core 临时图库）'
     expect(await readStoredItems(bridge.root)).toHaveLength(4);
   });
 
-  it('离线补存合成图失败：真桥报告只保留失败子项作重试，已存好图不重发', async () => {
+  it('离线补存合成图失败：真桥以请求号缓存报告，换号后只补存残余图片', async () => {
     const goodUrl = 'https://example.com/photos/offline-good.png';
-    const brokenUrl = 'https://example.com/photos/offline-broken.png';
+    // 失败请求走不支持的本地合成协议，不发网络请求。
+    const brokenUrl = 'fixture://offline/offline-broken.png';
     const base = buildImagesPayload(
       sourceFromPage('https://example.com/offline-synthetic', '离线合成图重试'),
       [
@@ -537,7 +540,8 @@ describe('扩展 ↔ 真桌面桥联调（真 bridge + 真 core 临时图库）'
     } as ImagesCapturePayload;
 
     const before = (await readStoredItems(bridge.root)).length;
-    const first = await sendCapture(bridge.port, token, payload);
+    const firstId = 'offline-e2e-original-batch';
+    const first = await sendCapture(bridge.port, token, payload, firstId);
     expect(first.ok).toBe(true);
     if (!first.ok) return;
     expect(first.report.accepted).toBe(1);
@@ -556,8 +560,13 @@ describe('扩展 ↔ 真桌面桥联调（真 bridge + 真 core 临时图库）'
     const residual = plan.residual as ImagesCapturePayload;
     expect(residual.images.map((image) => image.url)).toEqual([brokenUrl]);
 
-    // 用真实桥重试残余载荷：只应尝试坏图，不再新增/重存已成功的好图。
-    const retry = await sendCapture(bridge.port, token, residual);
+    const stale = await sendCapture(bridge.port, token, residual, firstId);
+    expect(stale).toEqual(first);
+    expect(planOfflineCapture(residual, first.report).status).toBe('unknown');
+    expect(await readStoredItems(bridge.root)).toHaveLength(afterFirst);
+
+    const failedRetryId = 'offline-e2e-failed-residual';
+    const retry = await sendCapture(bridge.port, token, residual, failedRetryId);
     expect(retry.ok).toBe(true);
     if (!retry.ok) return;
     expect(retry.report.accepted).toBe(0);
@@ -571,6 +580,19 @@ describe('扩展 ↔ 真桌面桥联调（真 bridge + 真 core 临时图库）'
     expect(retryPlan.status).toBe('failed');
     if (retryPlan.status !== 'failed') return;
     expect(retryPlan.reason).toContain(failReason);
+
+    const repairedBytes = makePng([79, 157, 213]);
+    const repaired = withInlineBytes(residual, new Map([[brokenUrl, repairedBytes]]));
+    expect(await sendCapture(bridge.port, token, repaired, failedRetryId)).toEqual(retry);
+    const repairedId = 'offline-e2e-repaired-residual';
+    const recovered = await sendCapture(bridge.port, token, repaired, repairedId);
+    expect(recovered).toMatchObject({ ok: true, report: { accepted: 1, duplicates: 0, failed: [] } });
+    if (!recovered.ok) return;
+    expect(await sendCapture(bridge.port, token, repaired, repairedId)).toEqual(recovered);
+    const finalItems = await readStoredItems(bridge.root);
+    expect(finalItems).toHaveLength(before + 2);
+    expect(itemById(finalItems, first.report.items[0]!).item.sha256).toBe(sha256Hex(makePng([17, 233, 91])));
+    expect(itemById(finalItems, recovered.report.items[0]!).item.sha256).toBe(sha256Hex(repairedBytes));
     // HTTP 200 全零报告必须保持待确认，不能被当作已存。
     expect(
       planOfflineCapture(residual, { accepted: 0, duplicates: 0, failed: [], items: [] }).status,

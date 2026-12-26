@@ -56,8 +56,10 @@ function json(body: unknown, status = 200): Response {
 interface FlushControl {
   reports: Array<CaptureReport | { status: number; body: unknown }>;
   captureBodies: Array<Record<string, unknown>>;
+  requestIds?: Array<string | null>;
+  cacheReportsByRequestId?: boolean;
   /** 捕获请求发出后、返回前调用（用于模拟发送中入队/重启与并发）。 */
-  onCapture?: (body: Record<string, unknown>, count: number) => Promise<void> | void;
+  onCapture?: (body: Record<string, unknown>, count: number, signal?: AbortSignal | null) => Promise<void> | void;
 }
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -106,6 +108,7 @@ function installChrome(control: FlushControl, queue: OfflineQueueItem[]): Record
     cookies: { getAll: async () => [] },
     scripting: { executeScript: async () => [{ result: null }] },
   });
+  const captureCache = new Map<string, CaptureReport>();
   vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url.includes('/v1/health')) {
@@ -114,8 +117,14 @@ function installChrome(control: FlushControl, queue: OfflineQueueItem[]): Record
     if (url.includes('/v1/capture')) {
       const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
       control.captureBodies.push(body);
-      await control.onCapture?.(body, control.captureBodies.length);
-      const next = control.reports.length > 1 ? control.reports.shift()! : control.reports[0];
+      const requestId = new Headers(init?.headers).get('X-Fullfold-Capture-Id');
+      control.requestIds?.push(requestId);
+      const cached = requestId ? captureCache.get(requestId) : undefined;
+      const next = cached ?? (control.reports.length > 1 ? control.reports.shift()! : control.reports[0]);
+      if (control.cacheReportsByRequestId && requestId && next && !('status' in next)) {
+        captureCache.set(requestId, next);
+      }
+      await control.onCapture?.(body, control.captureBodies.length, init?.signal);
       if (next && 'status' in next) return json(next.body, next.status);
       return json(
         next ?? { accepted: 1, duplicates: 0, failed: [], items: ['fallback'] },
@@ -138,6 +147,7 @@ async function flush(manual = false) {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.resetModules();
@@ -229,18 +239,27 @@ describe('flushOfflineQueue 按真实报告保留失败/未知/混合结果', ()
     expect(await loadOfflineFailures()).toEqual([]);
   });
 
-  it('HTTP 200 全零不清队列：保留待确认且不写入永久失败', async () => {
+  it('HTTP 200 全零后原载荷和请求号原样重试，保留待确认记录', async () => {
+    const payload = imagesPayload(['https://example.com/a.png']);
+    const requestId = 'cap_unknown_report';
     const control: FlushControl = {
       reports: [{ accepted: 0, duplicates: 0, failed: [], items: [] }],
       captureBodies: [],
+      requestIds: [],
+      cacheReportsByRequestId: true,
     };
-    installChrome(control, [queueItem('q1', imagesPayload(['https://example.com/a.png']))]);
-    const res = await flush();
-    expect(res).toMatchObject({ synced: 0, remaining: 1, failed: 0 });
-    const queue = await readQueue();
-    expect(queue).toHaveLength(1);
-    expect(queue[0]!.pendingConfirmation).toBe(true);
-    expect(queue[0]!.lastError).toContain('没有确认保存结果');
+    installChrome(control, [{ ...queueItem('q1', payload), requestId }]);
+
+    expect(await flush()).toMatchObject({ synced: 0, remaining: 1, failed: 0 });
+    expect(await flush(true)).toMatchObject({ synced: 0, remaining: 1, failed: 0 });
+    expect(await readQueue()).toEqual([expect.objectContaining({
+      requestId,
+      payload,
+      pendingConfirmation: true,
+      lastError: expect.stringContaining('没有确认保存结果'),
+    })]);
+    expect(control.requestIds).toEqual([requestId, requestId]);
+    expect(control.captureBodies).toEqual([payload, payload]);
     expect(await loadOfflineFailures()).toEqual([]);
   });
 
@@ -255,76 +274,147 @@ describe('flushOfflineQueue 按真实报告保留失败/未知/混合结果', ()
     expect(await readQueue()).toEqual([]);
   });
 
-  it('混合结果只保留失败图片重试，不丢失败项也不重发已存图', async () => {
+  it.each([
+    { mode: '自动', manual: false },
+    { mode: '手动', manual: true },
+  ])('混合报告被缓存时，重启后$mode补存只发送失败图片，并用同次落盘的新请求号', async ({ manual }) => {
+    const requestId = 'cap_mixed';
+    const firstUrl = 'https://example.com/a.png';
+    const retryUrl = 'https://example.com/b.png';
     const control: FlushControl = {
       reports: [
         {
           accepted: 1,
           duplicates: 0,
-          failed: [{ url: 'https://example.com/b.png', reason: 'http_403' }],
+          failed: [{ url: retryUrl, reason: 'http_403' }],
           items: ['cap_good'],
         },
         { accepted: 1, duplicates: 0, failed: [], items: ['cap_retry'] },
       ],
       captureBodies: [],
+      requestIds: [],
+      cacheReportsByRequestId: true,
     };
-    installChrome(control, [queueItem('q1', imagesPayload(['https://example.com/a.png', 'https://example.com/b.png']))]);
-    const first = await flush();
-    expect(first).toMatchObject({ synced: 0, remaining: 1, failed: 0 });
-    let queue = await readQueue();
-    expect(queue).toHaveLength(1);
-    expect((queue[0]!.payload as ImagesCapturePayload).images.map((img) => img.url)).toEqual([
-      'https://example.com/b.png',
-    ]);
-    expect(queue[0]!.lastError).toContain('http_403');
-    expect(control.captureBodies).toHaveLength(1);
-    expect((control.captureBodies[0]!.images as Array<{ url: string }>).map((img) => img.url)).toEqual([
-      'https://example.com/a.png',
-      'https://example.com/b.png',
-    ]);
+    installChrome(control, [{ ...queueItem('q1', imagesPayload([firstUrl, retryUrl])), requestId }]);
+    const storageSet = vi.spyOn(chrome.storage.local, 'set');
 
-    const second = await flush();
-    expect(second).toMatchObject({ synced: 1, remaining: 0, failed: 0 });
-    queue = await readQueue();
-    expect(queue).toEqual([]);
-    expect(control.captureBodies).toHaveLength(2);
-    expect((control.captureBodies[1]!.images as Array<{ url: string }>).map((img) => img.url)).toEqual([
-      'https://example.com/b.png',
-    ]);
+    expect(await flush()).toMatchObject({ synced: 0, remaining: 1, failed: 0 });
+    const saved = (await readQueue())[0]!;
+    expect(saved.payload).toEqual(imagesPayload([retryUrl]));
+    expect(saved.lastError).toContain('http_403');
+    const queueWrites = storageSet.mock.calls
+      .map(([update]) => (update as Record<string, unknown>)['Fullfold.offlineQueue'])
+      .filter((queue) => queue !== undefined);
+    expect(queueWrites).toEqual([[saved]]);
+
+    expect(await flush(manual)).toMatchObject({ synced: 1, remaining: 0, failed: 0 });
+    expect(saved.requestId).toEqual(expect.any(String));
+    expect(saved.requestId).not.toBe(requestId);
+    expect(control.requestIds).toEqual([requestId, saved.requestId]);
+    expect(control.captureBodies).toEqual([imagesPayload([firstUrl, retryUrl]), imagesPayload([retryUrl])]);
+    expect(await readQueue()).toEqual([]);
     expect(await loadOfflineFailures()).toEqual([]);
   });
 
-  it('连续失败/未确认达到上限后停止自动重试，手动同步仍可重试且原因保留', async () => {
+  it('连续确认失败时每次实际重试，达到上限停自动，手动可恢复', async () => {
+    const payload = imagesPayload(['https://example.com/a.png']);
+    const failedReport: CaptureReport = {
+      accepted: 0,
+      duplicates: 0,
+      failed: [{ url: payload.images[0]!.url, reason: 'network_error' }],
+      items: [],
+    };
     const control: FlushControl = {
       reports: [
-        {
-          accepted: 0,
-          duplicates: 0,
-          failed: [{ url: 'https://example.com/a.png', reason: 'network_error' }],
-          items: [],
-        },
+        ...Array<CaptureReport>(OFFLINE_REPORT_AUTO_RETRIES).fill(failedReport),
+        { accepted: 1, duplicates: 0, failed: [], items: ['cap_recovered'] },
       ],
       captureBodies: [],
+      requestIds: [],
+      cacheReportsByRequestId: true,
     };
-    installChrome(control, [queueItem('q1', imagesPayload(['https://example.com/a.png']))]);
+    installChrome(control, [{ ...queueItem('q1', payload), requestId: 'cap_failures' }]);
     for (let i = 0; i < OFFLINE_REPORT_AUTO_RETRIES; i += 1) {
       await flush();
     }
-    expect(control.captureBodies).toHaveLength(OFFLINE_REPORT_AUTO_RETRIES);
-    let queue = await readQueue();
-    expect(queue[0]!.retryCount).toBe(OFFLINE_REPORT_AUTO_RETRIES);
-    expect(queue[0]!.manualRetryOnly).toBe(true);
-    expect(queue[0]!.lastError).toContain('network_error');
+    expect((await readQueue())[0]).toMatchObject({
+      payload,
+      retryCount: OFFLINE_REPORT_AUTO_RETRIES,
+      manualRetryOnly: true,
+      lastError: expect.stringContaining('network_error'),
+    });
 
-    const blocked = await flush();
-    expect(blocked).toMatchObject({ synced: 0, remaining: 1 });
+    expect(await flush()).toMatchObject({ synced: 0, remaining: 1 });
     expect(control.captureBodies).toHaveLength(OFFLINE_REPORT_AUTO_RETRIES);
+    expect(await flush(true)).toMatchObject({ synced: 1, remaining: 0, failed: 0 });
+    expect(control.captureBodies).toEqual(Array(OFFLINE_REPORT_AUTO_RETRIES + 1).fill(payload));
+    expect(new Set(control.requestIds).size).toBe(OFFLINE_REPORT_AUTO_RETRIES + 1);
+    expect(await readQueue()).toEqual([]);
+  });
 
-    await flush(true);
-    expect(control.captureBodies).toHaveLength(OFFLINE_REPORT_AUTO_RETRIES + 1);
-    queue = await readQueue();
-    expect(queue).toHaveLength(1);
-    expect(queue[0]!.lastError).toContain('network_error');
+  it('混合结果写盘失败时保留原载荷和原请求号，之后可用旧报告重新裁剪', async () => {
+    const retryUrl = 'https://example.com/b.png';
+    const original = {
+      ...queueItem('q1', imagesPayload(['https://example.com/a.png', retryUrl])),
+      requestId: 'cap_before_failed_write',
+    };
+    const control: FlushControl = {
+      reports: [
+        { accepted: 1, duplicates: 0, failed: [{ url: retryUrl, reason: 'http_403' }], items: ['cap_good'] },
+        { accepted: 1, duplicates: 0, failed: [], items: ['cap_retry'] },
+      ],
+      captureBodies: [],
+      requestIds: [],
+      cacheReportsByRequestId: true,
+    };
+    installChrome(control, [original]);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(chrome.storage.local, 'set').mockRejectedValueOnce(new Error('storage quota'));
+
+    expect(await flush()).toMatchObject({ synced: 0, remaining: 1, failed: 0 });
+    expect(warn).toHaveBeenCalled();
+    expect(await readQueue()).toEqual([original]);
+    expect(await flush()).toMatchObject({ synced: 0, remaining: 1, failed: 0 });
+    const [residual] = await readQueue();
+    expect(residual?.payload).toEqual(imagesPayload([retryUrl]));
+    expect(await flush(true)).toMatchObject({ synced: 1, remaining: 0, failed: 0 });
+    expect(control.requestIds).toEqual([original.requestId, original.requestId, residual?.requestId]);
+    expect(residual?.requestId).not.toBe(original.requestId);
+    expect(control.captureBodies).toEqual([original.payload, original.payload, imagesPayload([retryUrl])]);
+  });
+
+  it('响应超时后原载荷和请求号原样重试，取回已完成的缓存报告', async () => {
+    const payload = imagesPayload(['https://example.com/a.png']);
+    const requestId = 'cap_response_timeout';
+    let begin!: () => void;
+    const started = new Promise<void>((resolve) => { begin = resolve; });
+    const control: FlushControl = {
+      reports: [{ accepted: 1, duplicates: 0, failed: [], items: ['cap_saved_before_timeout'] }],
+      captureBodies: [],
+      requestIds: [],
+      cacheReportsByRequestId: true,
+      onCapture: (_body, count, signal) => {
+        if (count !== 1) return;
+        return new Promise<void>((_resolve, reject) => {
+          signal!.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+          begin();
+        });
+      },
+    };
+    installChrome(control, [{ ...queueItem('q1', payload), requestId }]);
+    vi.resetModules();
+    const { flushOfflineQueue } = await import('../src/background');
+    vi.useFakeTimers();
+    const pending = flushOfflineQueue();
+    await started;
+    await vi.advanceTimersByTimeAsync(45_000);
+
+    expect(await pending).toMatchObject({ synced: 0, remaining: 1, failed: 0 });
+    expect((await readQueue())[0]).toMatchObject({ requestId, payload });
+    vi.useRealTimers();
+    expect(await flush(true)).toMatchObject({ synced: 1, remaining: 0, failed: 0 });
+    expect(control.requestIds).toEqual([requestId, requestId]);
+    expect(control.captureBodies).toEqual([payload, payload]);
   });
 
   it('文章主体已入库但配图失败的混合结果：队列移除但失败原因进入失败记录', async () => {
@@ -339,9 +429,20 @@ describe('flushOfflineQueue 按真实报告保留失败/未知/混合结果', ()
       ],
       captureBodies: [],
     };
-    installChrome(control, [queueItem('q1', articlePayload())]);
-    const res = await flush();
+    const payload = articlePayload();
+    installChrome(control, [{ ...queueItem('q1', payload), requestId: 'cap_article_mixed' }]);
+    const storageSet = vi.spyOn(chrome.storage.local, 'set');
+    const res = await flush(true);
     expect(res).toMatchObject({ synced: 1, remaining: 0, failed: 1 });
+    expect(await flush()).toMatchObject({ synced: 0, remaining: 0, failed: 0 });
+    expect(control.captureBodies).toEqual([payload]);
+    const notices = storageSet.mock.calls
+      .map(([update]) => (update as Record<string, unknown>)['Fullfold.lastResult'])
+      .filter((notice) => notice !== undefined);
+    expect(notices).toEqual([
+      expect.objectContaining({ ok: false, message: '离线失败 1 条' }),
+      expect.objectContaining({ ok: true, message: '离线队列已同步 1 条' }),
+    ]);
     expect(await readQueue()).toEqual([]);
     const failures = await loadOfflineFailures();
     expect(failures).toHaveLength(1);
