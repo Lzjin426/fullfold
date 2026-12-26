@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>模板语法速查 - ChatGPT</title>
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <nav aria-label="历史对话"><a href="/c/older">历史对话</a></nav>
+      <div data-message-role="assistant" hidden>侧栏里的旧回答不应被抽取</div>
+    </aside>
+    <main>
+      <header>
+        <button data-testid="model-switcher-dropdown-button">GPT-5.2</button>
+      </header>
+      <ol data-conversation-transcript aria-label="对话" role="list">
+        <li data-message-role="user" id="u1">
+          <h4 data-message-attribution aria-label="你说："></h4>
+          <div><p>画一座海边拱廊，说明光线与代码。</p></div>
+        </li>
+        <li data-message-role="assistant" id="a1" data-assistant-content-started>
+          <h4 data-message-attribution aria-label="ChatGPT 说："></h4>
+          <div data-cot data-cot-status="complete">
+            <div data-cot-summary><span data-cot-label>思考了 8 秒</span></div>
+          </div>
+          <div class="answer-body">
+            <p>先定海平线，再用暖色石材与冷色海水对比。</p>
+            <div class="x1n2onr6">
+              <div class="x78zum5 x6s0dn4"><span>python</span></div>
+              <pre><code data-code-language="python">from math import radians, tan
+shadow = 4 / tan(radians(20))
+print(round(shadow, 2))</code></pre>
+            </div>
+            <figure class="art"><img src="https://images.example.test/chat/arcade.png" alt="合成拱廊图" width="1200" height="525" data-prompt="合成提示词：海边拱廊与长影。"><figcaption>Prompt：合成提示词：海边拱廊与长影。</figcaption></figure>
+            <table><thead><tr><th>时段</th><th>光线</th></tr></thead><tbody><tr><td>清晨</td><td>低角度侧光</td></tr><tr><td>黄昏</td><td>暖逆光</td></tr></tbody></table>
+            <blockquote>黄昏时让拱门阴影指向海面。</blockquote>
+            <p>参考：<a href="https://docs.example.test/light">Light docs</a></p>
+          </div>
+          <div class="action-bar"><button aria-label="复制">复制</button><button aria-label="点赞">点赞</button></div>
+        </li>
+        <li data-message-role="user" id="u2">
+          <h4 data-message-attribution aria-label="你说："></h4>
+          <div><p>用 Rust 写影长函数，并对照参考图。</p><figure class="user-upload"><img src="https://images.example.test/chat/user-ref.png" alt="参考图" width="640" height="480"></figure></div>
+        </li>
+        <li data-message-role="assistant" id="a2">
+          <h4 data-message-attribution aria-label="ChatGPT 说："></h4>
+          <div class="answer-body">
+            <p>公式：<span class="katex"><span class="katex-mathml"><math><semantics><annotation encoding="application/x-tex">L = h / \tan \alpha</annotation></semantics></math></span><span class="katex-html" aria-hidden="true">L = h / tan α</span></span>。</p>
+            <div class="formula"><span class="katex-display"><annotation encoding="application/x-tex">L = \frac{h}{\tan\alpha}</annotation></span></div>
+            <div class="x1n2onr6">
+              <div class="x78zum5 x6s0dn4"><span>rust</span></div>
+              <pre><code data-code-language="rust">fn shadow_len(h: f64, deg: f64) -> f64 {
+    h / deg.to_radians().tan()
+}</code></pre>
+            </div>
+          </div>
+          <div class="action-bar"><button aria-label="复制">复制</button></div>
+        </li>
+      </ol>
+      <form class="composer"><textarea placeholder="给 chatgpt 发送消息"></textarea><button type="submit">发送</button></form>
+    </main>
+  </div>
+</body>
+</html>

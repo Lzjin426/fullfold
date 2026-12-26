@@ -433,51 +433,59 @@ pub fn plain_text(archive: &ChatArchive) -> String {
     chunks.join("\n\n")
 }
 
+/// 把图片映射（原始 URL → 本地相对路径）回填到单个轮次的回答图片块与提问内联图片引用。
+pub(crate) fn apply_image_mapping_to_round(
+    round: &mut ChatRound,
+    mapping: &HashMap<String, String>,
+    dropped: &HashSet<String>,
+) {
+    let rewrite_question = |question: &str| -> String {
+        rewrite_question_images(question, |alt, target| {
+            let target = target.trim();
+            if let Some(local) = mapping.get(target) {
+                return Some(format!("![{alt}]({local})"));
+            }
+            if dropped.contains(target) {
+                // 去掉被拒占位图留下的空图引用。
+                return Some(String::new());
+            }
+            None
+        })
+        .trim()
+        .to_string()
+    };
+    round.question = rewrite_question(&round.question);
+    // 被拒的透明占位图直接移除图片块，避免留下一张无本地文件的空图。
+    round.answer.retain(|block| {
+        !(block.kind == "image"
+            && block
+                .url
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|url| dropped.contains(url)))
+    });
+    for block in &mut round.answer {
+        if block.kind != "image" {
+            continue;
+        }
+        if let Some(url) = block.url.as_deref() {
+            if let Some(local) = mapping.get(url.trim()) {
+                block.local_path = Some(local.clone());
+            } else if dropped.contains(url.trim()) {
+                block.local_path = None;
+            }
+        }
+    }
+}
+
 /// 把图片映射（原始 URL → 本地相对路径）回填到对话归档与提问内联图片引用。
 pub fn apply_image_mapping(
     archive: &mut ChatArchive,
     mapping: &HashMap<String, String>,
     dropped: &HashSet<String>,
 ) {
-    let rewrite_question = |question: &str| -> String {
-        let mut out = question.to_string();
-        for (url, local) in mapping {
-            out = out.replace(&format!("]({url})"), &format!("]({local})"));
-        }
-        for url in dropped {
-            // 去掉被拒占位图留下的空图引用。
-            let needle = format!("]({url})");
-            while let Some(end) = out.find(&needle) {
-                let start = out[..end].rfind("![").unwrap_or(end);
-                let after = end + needle.len();
-                out.replace_range(start..after, "");
-            }
-        }
-        out.trim().to_string()
-    };
     for round in &mut archive.rounds {
-        round.question = rewrite_question(&round.question);
-        // 被拒的透明占位图直接移除图片块，避免留下一张无本地文件的空图。
-        round.answer.retain(|block| {
-            !(block.kind == "image"
-                && block
-                    .url
-                    .as_deref()
-                    .map(str::trim)
-                    .is_some_and(|url| dropped.contains(url)))
-        });
-        for block in &mut round.answer {
-            if block.kind != "image" {
-                continue;
-            }
-            if let Some(url) = block.url.as_deref() {
-                if let Some(local) = mapping.get(url.trim()) {
-                    block.local_path = Some(local.clone());
-                } else if dropped.contains(url.trim()) {
-                    block.local_path = None;
-                }
-            }
-        }
+        apply_image_mapping_to_round(round, mapping, dropped);
     }
 }
 
@@ -492,8 +500,26 @@ pub fn apply_image_mapping(
 ///   否则分配新 index 追加，绝不丢新轮次；
 /// - 未出现的 `index` → 追加；同提问已存在于其它 index → 仅允许前缀补全，不重复追加。
 ///
+/// 提问内图片是提问身份的一部分：两个轮次文字相同但图片不同（或无法证明本地图与远端图对应）时
+/// 视为不同提问，绝不互相覆盖或静默吞并。纯函数版没有图片对应表，只按图片目标字面相等匹配；
+/// 需要把本地 `files/inline/…` 与远端/重试图片对应的调用方使用
+/// [`merge_rounds_with_question_images`] 传入可靠对应表。
+///
 /// 返回 `(合并后的归档, 新增或更新的轮次数)`。
 pub fn merge_rounds(old: &ChatArchive, incoming: &ChatArchive) -> (ChatArchive, usize) {
+    merge_rounds_with_question_images(old, incoming, &HashMap::new())
+}
+
+/// 带提问图片可靠对应表的同对话续存合并。
+///
+/// `question_image_aliases` 只允许放入有可靠依据的映射（同 URL 已有本地路径、或本次已解析图片的
+/// 内容寻址本地路径）；映射到同一本地路径的本地/远端图片才被视为同一张图。缺映射或映射冲突时
+/// 按不同图片处理，保留两轮。
+pub fn merge_rounds_with_question_images(
+    old: &ChatArchive,
+    incoming: &ChatArchive,
+    question_image_aliases: &HashMap<String, String>,
+) -> (ChatArchive, usize) {
     let mut merged = old.clone();
     merged.scope = "whole".to_string();
     if !incoming.title.trim().is_empty() {
@@ -516,6 +542,7 @@ pub fn merge_rounds(old: &ChatArchive, incoming: &ChatArchive) -> (ChatArchive, 
     if !incoming.updated_at.trim().is_empty() {
         merged.updated_at = incoming.updated_at.clone();
     }
+    let normalize = |question: &str| normalize_question_with(question, question_image_aliases);
     let mut changed = 0usize;
     let mut next_index = merged
         .rounds
@@ -525,30 +552,31 @@ pub fn merge_rounds(old: &ChatArchive, incoming: &ChatArchive) -> (ChatArchive, 
         .map_or(0, |max| max.saturating_add(1));
 
     for round in &incoming.rounds {
-        let new_question = normalize_question(&round.question);
+        let new_question = normalize(&round.question);
         if let Some(existing_ix) = merged.rounds.iter().position(|r| r.index == round.index) {
             let existing = &merged.rounds[existing_ix];
-            let old_question = normalize_question(&existing.question);
+            let old_question = normalize(&existing.question);
             let question_compatible =
                 old_question.is_empty() || new_question.is_empty() || old_question == new_question;
             if question_compatible {
                 if enum_round_update(existing, round) {
-                    let adopted = adopt_incoming(existing, round);
+                    let adopted = adopt_incoming(existing, round, question_image_aliases);
                     merged.rounds[existing_ix] = adopted;
                     changed += 1;
                 }
                 continue;
             }
-            // index 撞车但提问不同：虚拟化窗口滑动等；优先按提问去重，否则分配新 index 追加。
+            // index 撞车但提问不同（含同文字不同图片）：虚拟化窗口滑动等；优先按完整提问身份去重，
+            // 否则分配新 index 追加，绝不丢新轮次。
             if !new_question.is_empty()
                 && let Some(dup_ix) = merged
                     .rounds
                     .iter()
-                    .position(|r| normalize_question(&r.question) == new_question)
+                    .position(|r| normalize(&r.question) == new_question)
             {
                 let existing = &merged.rounds[dup_ix];
                 if enum_round_update(existing, round) {
-                    let adopted = adopt_incoming(existing, round);
+                    let adopted = adopt_incoming(existing, round, question_image_aliases);
                     merged.rounds[dup_ix] = adopted;
                     changed += 1;
                 }
@@ -566,11 +594,11 @@ pub fn merge_rounds(old: &ChatArchive, incoming: &ChatArchive) -> (ChatArchive, 
             && let Some(dup_ix) = merged
                 .rounds
                 .iter()
-                .position(|r| normalize_question(&r.question) == new_question)
+                .position(|r| normalize(&r.question) == new_question)
         {
             let existing = &merged.rounds[dup_ix];
             if enum_round_update(existing, round) {
-                let adopted = adopt_incoming(existing, round);
+                let adopted = adopt_incoming(existing, round, question_image_aliases);
                 merged.rounds[dup_ix] = adopted;
                 changed += 1;
             }
@@ -584,8 +612,108 @@ pub fn merge_rounds(old: &ChatArchive, incoming: &ChatArchive) -> (ChatArchive, 
     (merged, changed)
 }
 
-fn normalize_question(question: &str) -> String {
-    question.split_whitespace().collect::<Vec<_>>().join(" ")
+fn normalize_question_with(question: &str, aliases: &HashMap<String, String>) -> String {
+    rewrite_question_images(question, |alt, target| {
+        let identity = aliases.get(target).map(String::as_str).unwrap_or(target);
+        Some(format!("![{alt}]({identity})"))
+    })
+    .split_whitespace()
+    .collect::<Vec<_>>()
+    .join(" ")
+}
+
+/// 解析从 `start` 开始的 Markdown 图片 `![alt](target)`，返回 `(alt, target, 结束字节位置)`。
+///
+/// `target` 支持成对括号（如 `https://…/ref(1).png`）；允许目标后有空白分隔的标题但只取目标本身。
+/// 解析失败（缺少 `]`/`(`/闭合 `)`）返回 `None`，调用方按普通文本原样保留。
+fn parse_question_image(input: &str, start: usize) -> Option<(&str, &str, usize)> {
+    let bytes = input.as_bytes();
+    if start >= bytes.len() || !input[start..].starts_with("![") {
+        return None;
+    }
+    let alt_start = start + 2;
+    let mut i = alt_start;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b']' => break,
+            _ => i += 1,
+        }
+    }
+    if i >= bytes.len() || bytes[i] != b']' {
+        return None;
+    }
+    let alt = &input[alt_start..i];
+    i += 1;
+    if i >= bytes.len() || bytes[i] != b'(' {
+        return None;
+    }
+    i += 1;
+    let target_start = i;
+    let mut depth = 0usize;
+    let mut target_end: Option<usize> = None;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'(' => {
+                depth += 1;
+                i += 1;
+            }
+            b')' => {
+                if depth == 0 {
+                    let end = target_end.unwrap_or(i);
+                    return Some((alt, input[target_start..end].trim(), i + 1));
+                }
+                depth -= 1;
+                i += 1;
+            }
+            b' ' | b'\t' | b'\r' | b'\n' if depth == 0 => {
+                if target_end.is_none() {
+                    target_end = Some(i);
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+/// 按 Markdown 图片语法重写提问中的图片 token；`rewrite` 返回 `None` 时原样保留该 token。
+/// 图片之外的文字（标题、普通链接、公式等）逐字保留。
+pub fn rewrite_question_images(
+    input: &str,
+    mut rewrite: impl FnMut(&str, &str) -> Option<String>,
+) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut cursor = 0usize;
+    while let Some(rel) = input[cursor..].find("![") {
+        let start = cursor + rel;
+        if let Some((alt, target, end)) = parse_question_image(input, start) {
+            out.push_str(&input[cursor..start]);
+            match rewrite(alt, target) {
+                Some(replacement) => out.push_str(&replacement),
+                None => out.push_str(&input[start..end]),
+            }
+            cursor = end;
+        } else {
+            let next = start + 2;
+            out.push_str(&input[cursor..next]);
+            cursor = next;
+        }
+    }
+    out.push_str(&input[cursor..]);
+    out
+}
+
+/// 提取提问内的 Markdown 图片目标（保持出现顺序；URL 含成对括号时完整保留）。
+pub fn question_image_targets(question: &str) -> Vec<String> {
+    let mut targets = Vec::new();
+    rewrite_question_images(question, |_alt, target| {
+        targets.push(target.trim().to_string());
+        None
+    });
+    targets
 }
 
 /// 旧回答是否可被本次回答覆盖：旧为空、或旧是本次的流式前缀（含逐字相同的完整回答）。
@@ -662,10 +790,19 @@ fn blocks_are_prefix_of(existing: &[ChatBlock], incoming: &[ChatBlock]) -> bool 
 }
 
 /// 采用本次轮次内容，但保留旧轮次图片本地路径与已本地化的提问配图引用。
-fn adopt_incoming(existing: &ChatRound, incoming: &ChatRound) -> ChatRound {
+fn adopt_incoming(
+    existing: &ChatRound,
+    incoming: &ChatRound,
+    question_image_aliases: &HashMap<String, String>,
+) -> ChatRound {
     let mut next = incoming.clone();
-    let old_question = normalize_question(&existing.question);
-    if !old_question.is_empty() && old_question == normalize_question(&incoming.question) {
+    // 采用内容时仍落在旧轮次既有槽位：虚拟化重新编号后通过提问身份命中其它 index 时，
+    // 不得沿用 incoming.index 造成索引重复或旧轮次漂移。
+    next.index = existing.index;
+    let old_question = normalize_question_with(&existing.question, question_image_aliases);
+    if !old_question.is_empty()
+        && old_question == normalize_question_with(&incoming.question, question_image_aliases)
+    {
         next.question = existing.question.clone();
     } else if !existing.question.trim().is_empty() && incoming.question.trim().is_empty() {
         next.question = existing.question.clone();
@@ -864,6 +1001,88 @@ mod tests {
             "https://chatgpt.com/c/abc"
         );
         assert_eq!(normalize_source_url("  "), "");
+    }
+
+    #[test]
+    fn question_with_localized_image_dedupes_only_with_reliable_correspondence() {
+        let mut old = sample_archive(None);
+        old.rounds.truncate(1);
+        old.rounds[0].question = "看图回答。\n![参考图](files/inline/abcd1234.png)".to_string();
+        let mut incoming = old.clone();
+        incoming.rounds[0].question = "看图回答。\n![参考图](https://images.example.test/ref.png)".to_string();
+        incoming.rounds.push(ChatRound {
+            index: 1,
+            question: "第二轮追问。".to_string(),
+            answer: vec![ChatBlock {
+                kind: "paragraph".to_string(),
+                text: "第二轮回答。".to_string(),
+                ..Default::default()
+            }],
+        });
+
+        // 有可靠对应（远端 URL → 同一本地内容寻址路径）：旧轮次本地引用保留，仅追加第 2 轮。
+        let mut aliases = HashMap::new();
+        aliases.insert(
+            "https://images.example.test/ref.png".to_string(),
+            "files/inline/abcd1234.png".to_string(),
+        );
+        let (merged, changed) = merge_rounds_with_question_images(&old, &incoming, &aliases);
+        assert_eq!(changed, 1, "仅追加第 2 轮，不重复追加带图提问");
+        assert_eq!(merged.rounds.len(), 2);
+        assert_eq!(merged.rounds[0].question, old.rounds[0].question, "旧轮次本地图片引用必须原样保留");
+        assert_eq!(merged.rounds[1].question, "第二轮追问。");
+
+        // 没有可靠对应：不能把本地图与远端图当成同一提问，必须保留两轮（冲突不吞并）。
+        let (conflict, _) = merge_rounds(&old, &incoming);
+        assert!(
+            conflict.rounds.iter().any(|r| r.question == old.rounds[0].question),
+            "旧本地图轮次保留：{:?}",
+            conflict.rounds
+        );
+        assert!(
+            conflict
+                .rounds
+                .iter()
+                .any(|r| r.question.contains("https://images.example.test/ref.png")),
+            "无对应远端图轮次也应保留：{:?}",
+            conflict.rounds
+        );
+    }
+
+    #[test]
+    fn same_text_different_image_identity_is_never_same_question() {
+        let mut old = sample_archive(None);
+        old.rounds.truncate(1);
+        old.rounds[0].question = "看图回答。\n![参考图](https://images.example.test/a.png)".to_string();
+        let mut incoming = old.clone();
+        incoming.rounds[0].question = "看图回答。\n![参考图](https://images.example.test/b.png)".to_string();
+        let (merged, changed) = merge_rounds(&old, &incoming);
+        assert_eq!(merged.rounds.len(), 2, "同文字不同图片必须保留两轮：{:?}", merged.rounds);
+        assert_eq!(changed, 1);
+        assert_eq!(merged.rounds[0].question, old.rounds[0].question);
+    }
+
+    #[test]
+    fn parenthesized_image_targets_keep_full_identity() {
+        let q = "看图回答。\n![括号图](https://images.example.test/chat/ref(1).png) 结束";
+        assert_eq!(
+            question_image_targets(q),
+            vec!["https://images.example.test/chat/ref(1).png".to_string()]
+        );
+        let mut old = sample_archive(None);
+        old.rounds.truncate(1);
+        old.rounds[0].question = "看图回答。\n![括号图](https://images.example.test/chat/ref(1).png)".to_string();
+        let mut same = old.clone();
+        // 相同括号 URL：同提问，不重复追加。
+        let (merged_same, changed_same) = merge_rounds(&old, &same);
+        assert_eq!(changed_same, 0);
+        assert_eq!(merged_same.rounds.len(), 1);
+        // 不同括号 URL：图片身份不同，必须保留两轮（旧占位符归一化会误合并）。
+        same.rounds[0].question = "看图回答。\n![括号图](https://images.example.test/chat/ref(2).png)".to_string();
+        let (merged_diff, changed_diff) = merge_rounds(&old, &same);
+        assert_eq!(changed_diff, 1);
+        assert_eq!(merged_diff.rounds.len(), 2);
+        assert_eq!(merged_diff.rounds[0].question, old.rounds[0].question);
     }
 
     #[test]

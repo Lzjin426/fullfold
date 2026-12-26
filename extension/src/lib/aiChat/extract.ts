@@ -61,6 +61,7 @@ const ROLE_NOISE_SELECTOR = [
 ].join(',');
 
 const GENERIC_USER_SELECTORS = [
+  '[data-message-role="user"]',
   '[data-message-author-role="user"]',
   '[data-role="user"]',
   '[data-testid="user-message"]',
@@ -70,6 +71,7 @@ const GENERIC_USER_SELECTORS = [
   '[data-testid="send_message"]',
 ];
 const GENERIC_ASSISTANT_SELECTORS = [
+  '[data-message-role="assistant"]',
   '[data-message-author-role="assistant"]',
   '[data-role="assistant"]',
   '[data-testid="assistant-message"]',
@@ -81,6 +83,8 @@ const GENERIC_ASSISTANT_SELECTORS = [
 ];
 
 const THINKING_RE = /思考|thinking|thought|reasoning|推理/i;
+/** DeepSeek / ChatGPT 实站思考块的独立标题文案（思考正文在同级折叠容器里）。 */
+const THINKING_LABEL_RE = /^(?:已思考(?:（用时[^）]{0,24}）)?|思考过程(?:\s*·.*)?|Thought for .{0,40}|Thinking for .{0,40}|Reasoned for .{0,40})$/i;
 const PROMPT_PREFIX_RE = /^(?:生成)?(?:提示词|Prompt|Prompt 词)\s*[:：]\s*/i;
 
 export function cleanInlineText(value: string): string {
@@ -173,6 +177,7 @@ function guessRoleFromAttributes(el: Element): 'user' | 'assistant' | null {
   const haystack = [
     el.getAttribute('data-role'),
     el.getAttribute('data-message-author-role'),
+    el.getAttribute('data-message-role'),
     el.getAttribute('data-testid'),
     el.getAttribute('class'),
   ]
@@ -189,6 +194,7 @@ function collectGenericTurns(doc: Document): Turn[] {
   const candidates = Array.from(
     doc.querySelectorAll(
       [
+        '[data-message-role]',
         '[data-message-author-role]',
         '[data-role]',
         'user-query',
@@ -403,8 +409,10 @@ function detectCodeLang(pre: Element, code: Element | null): string | undefined 
   const candidates: Array<string | null | undefined> = [
     pre.getAttribute('data-language'),
     pre.getAttribute('data-lang'),
+    pre.getAttribute('data-code-language'),
     code?.getAttribute('data-language'),
     code?.getAttribute('data-lang'),
+    code?.getAttribute('data-code-language'),
     code?.getAttribute('class'),
     pre.getAttribute('class'),
   ];
@@ -416,11 +424,17 @@ function detectCodeLang(pre: Element, code: Element | null): string | undefined 
     if (bare && KNOWN_LANG_NAMES[bare]) return bare;
   }
   // 代码块头部（语言标签）兜底：上一兄弟或块内 `.code-lang`，只接受已知语言名。
+  // 实站头部的按钮文字与语言名在 textContent 里可能无空格拼接（如「html复制下载运行」）：
+  // 同时按完整 token 与已知语言前缀匹配。
   const header = pre.previousElementSibling;
   const headerText = header && !header.querySelector('pre') ? elementText(header) : '';
-  if (headerText && headerText.length <= 24) {
-    const token = headerText.split(/\s+/)[0]?.toLowerCase() ?? '';
+  if (headerText && headerText.length <= 40) {
+    const lower = headerText.toLowerCase();
+    const token = lower.split(/\s+/)[0] ?? '';
     if (KNOWN_LANG_NAMES[token]) return KNOWN_LANG_NAMES[token];
+    for (const [key, value] of Object.entries(KNOWN_LANG_NAMES)) {
+      if (lower.startsWith(key) && !/[a-z0-9+#]/.test(lower.charAt(key.length))) return value;
+    }
   }
   const innerLabel = pre.querySelector('.code-lang, [data-lang]')?.textContent ?? '';
   if (innerLabel.trim()) {
@@ -495,6 +509,8 @@ function imageBlockOf(img: Element, container: Element, baseUrl: string): ChatBl
 
 function isThinkingNode(el: Element, site: AiChatSiteConfig | null): boolean {
   const tag = el.tagName.toLowerCase();
+  // 明确标记的思考容器（含思考里嵌套代码块的情况）直接识别。
+  if (el.hasAttribute('data-cot') || el.matches('.ds-think-content')) return true;
   if (
     el.hasAttribute('data-thinking') ||
     el.matches(
@@ -542,6 +558,8 @@ interface WalkContext {
   answerRoot: Element;
   blocks: ChatBlock[];
   buffer: string;
+  /** 代码块语言/复制/下载横幅（`pre` 的前兄弟）不是回答正文，遍历时跳过。 */
+  skip: Set<Element>;
 }
 
 function flushParagraph(ctx: WalkContext): void {
@@ -557,12 +575,22 @@ function walkNode(node: Node, ctx: WalkContext): void {
   }
   if (node.nodeType !== Node.ELEMENT_NODE) return;
   const el = node as Element;
-  if (isHidden(el) || el.matches(NOISE_SELECTOR)) return;
+  if (isHidden(el) || el.matches(NOISE_SELECTOR) || ctx.skip.has(el)) return;
 
   if (isThinkingNode(el, ctx.site)) {
     flushParagraph(ctx);
     const text = thinkingTextOf(el);
     if (text) ctx.blocks.push({ kind: 'thinking', text, collapsed: true });
+    return;
+  }
+
+  // 实站思考块的独立标题（如 DeepSeek「已思考（用时 8 秒）」）不属于回答正文；
+  // 真正的思考正文由同级 `.ds-think-content` 落为折叠块。只跳过叶子级标题，
+  // 避免把仅含标题文本的外层容器（内部还挂思考/回答节点）整段跳过。
+  if (
+    !el.querySelector('div, p, pre, table, img, ul, ol, li, section, article, [data-cot], .ds-think-content') &&
+    THINKING_LABEL_RE.test(elementText(el))
+  ) {
     return;
   }
 
@@ -669,9 +697,48 @@ function walkNode(node: Node, ctx: WalkContext): void {
   for (const child of Array.from(el.childNodes)) walkNode(child, ctx);
 }
 
+function headerLooksLikeLangLabel(text: string): boolean {
+  const lower = text.trim().toLowerCase();
+  if (!lower || lower.length > 40) return false;
+  const token = lower.split(/\s+/)[0] ?? '';
+  if (KNOWN_LANG_NAMES[token]) return true;
+  return Object.keys(KNOWN_LANG_NAMES).some(
+    (key) => lower.startsWith(key) && !/[a-z0-9+#]/.test(lower.charAt(key.length)),
+  );
+}
+
+function codeHeaderEls(answerEl: Element): Set<Element> {
+  const skip = new Set<Element>();
+  for (const pre of Array.from(answerEl.querySelectorAll('pre'))) {
+    const prev = pre.previousElementSibling;
+    if (!prev) continue;
+    if (prev.matches('.formula, [data-formula], .math-block')) continue;
+    if (prev.querySelector('pre, p, table, img, figure, ul, ol, blockquote, .katex, mjx-container, .formula, [data-formula], .math-block')) {
+      continue;
+    }
+    if (prev.matches('[class*="code-block-banner"], [class*="code-header"], .md-code-block-banner-wrap')) {
+      skip.add(prev);
+      continue;
+    }
+    const text = elementText(prev);
+    // ChatGPT 实站代码头是哈希类名 div（单个语言名 span）；或带复制按钮的短横幅。
+    if (text.length > 0 && text.length <= 40 && (headerLooksLikeLangLabel(text) || prev.querySelector('button, [role="button"]'))) {
+      skip.add(prev);
+    }
+  }
+  return skip;
+}
+
 function extractAnswerBlocks(answerEl: Element, site: AiChatSiteConfig | null, baseUrl: string): ChatBlock[] {
   const blocks: ChatBlock[] = [];
-  const ctx: WalkContext = { baseUrl, site, answerRoot: answerEl, blocks, buffer: '' };
+  const ctx: WalkContext = {
+    baseUrl,
+    site,
+    answerRoot: answerEl,
+    blocks,
+    buffer: '',
+    skip: codeHeaderEls(answerEl),
+  };
   for (const child of Array.from(answerEl.childNodes)) walkNode(child, ctx);
   flushParagraph(ctx);
   if (blocks.length === 0) {
