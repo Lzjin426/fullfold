@@ -94,6 +94,7 @@ fn article_payload(template: Option<ClipTemplate>, markdown: &str, refresh: bool
             text: "商品正文".into(),
             reading_min: 1,
             template,
+            chat: None,
         }),
         refresh,
         ..Default::default()

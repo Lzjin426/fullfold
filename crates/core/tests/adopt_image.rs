@@ -149,6 +149,7 @@ fn capture_article(
             text: String::new(),
             reading_min: 0,
             template: None,
+            chat: None,
         }),
         ..Default::default()
     };
@@ -1008,6 +1009,7 @@ fn png_article_payload(source_url: &str, remote: &str, title: &str, refresh: boo
             text: String::new(),
             reading_min: 1,
             template: None,
+            chat: None,
         }),
         ..Default::default()
     }

@@ -218,6 +218,7 @@ fn article_payload(server: &HttpServer) -> CapturePayload {
             text: String::new(),
             reading_min: 6,
             template: None,
+            chat: None,
         }),
         ..Default::default()
     }
@@ -476,6 +477,7 @@ fn snapshot_background_failures_stay_out_of_body_hints() {
             text: String::new(),
             reading_min: 1,
             template: None,
+            chat: None,
         }),
         ..Default::default()
     };
@@ -564,6 +566,7 @@ fn full_document_snapshot_keeps_layout_and_localizes_images() {
             text: String::new(),
             reading_min: 1,
             template: None,
+            chat: None,
         }),
         ..Default::default()
     };
@@ -768,6 +771,7 @@ fn article_without_source_html_skips_snapshot_file() {
             text: String::new(),
             reading_min: 1,
             template: None,
+            chat: None,
         }),
         ..Default::default()
     };
@@ -807,6 +811,7 @@ fn clear_failed_images_patch_clears_and_persists_after_reopen() {
             text: String::new(),
             reading_min: 1,
             template: None,
+            chat: None,
         }),
         ..Default::default()
     };
@@ -1166,6 +1171,7 @@ fn fully_transparent_images_are_rejected_from_body_and_cover() {
             text: String::new(),
             reading_min: 1,
             template: None,
+            chat: None,
         }),
         ..Default::default()
     };
@@ -1214,6 +1220,7 @@ fn duplicate_refresh_updates_content_in_place_and_merges_tags() {
             text: "原始标题 旧正文。".to_string(),
             reading_min: 1,
             template: None,
+            chat: None,
         }),
         tags: vec!["旧标签".to_string()],
         ..Default::default()
@@ -1273,6 +1280,7 @@ fn recapture_preview_overwrite_with_backup_reanchor_and_create_new() {
             text: old_md.to_string(),
             reading_min: 1,
             template: None,
+            chat: None,
         }),
         ..Default::default()
     };
@@ -1434,6 +1442,7 @@ fn unreferenced_cover_stays_out_of_inline_images() {
             text: "正文段落".to_string(),
             reading_min: 1,
             template: None,
+            chat: None,
         }),
         ..Default::default()
     };

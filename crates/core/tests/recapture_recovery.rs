@@ -44,6 +44,7 @@ fn payload(title: &str, url: &str, markdown: &str, refresh: bool) -> CapturePayl
             text: String::new(),
             reading_min: 1,
             template: None,
+            chat: None,
         }),
         tags: Vec::new(),
         folders: Vec::new(),
