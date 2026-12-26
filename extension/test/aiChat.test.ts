@@ -13,6 +13,7 @@ import {
 } from '../src/lib/aiChat/extract';
 import { blobToDataUrl, promptNoteOf, resolveChatImageDataUrl } from '../src/lib/aiChat/images';
 import { buildAiChatImagePayload, buildAiChatPayload } from '../src/lib/aiChat/payload';
+import { aiChatContentResultMessage, aiChatPopupResultMessage } from '../src/lib/aiChat/messages';
 import { chatPlainText, renderChatBlock, renderChatMarkdown } from '../src/lib/aiChat/render';
 import { AI_CHAT_SITE_CONFIGS, detectAiChatSite, normalizeAiChatUrl } from '../src/lib/aiChat/sites';
 import type { AiChatSiteId, ChatArchive } from '../src/lib/aiChat/types';
@@ -645,5 +646,36 @@ describe('AI 对话纯文本预览', () => {
     expect(text).not.toContain('generated-uuid');
     expect(text).not.toContain('<>');
     expect(renderChatMarkdown(archive)).toContain('blob:https://chatgpt.com/upload-uuid');
+  });
+});
+
+
+describe('AI 对话保存结果提示与范围一致', () => {
+  const exists = { ok: true, outcome: 'exists' as const };
+  const saved = { ok: true, outcome: 'saved' as const };
+
+  it('同范围重复保存按范围提示已是最新，不把所有情况都说成没有新轮次', () => {
+    expect(aiChatContentResultMessage(exists, 'whole', 5)).toBe('已是最新，没有新轮次需要追加');
+    expect(aiChatContentResultMessage(exists, 'answer', 1)).toBe('已是最新，这条 AI 回答已在库中');
+    expect(aiChatContentResultMessage(exists, 'round', 1)).toBe('已是最新，本轮问答已在库中');
+    expect(aiChatContentResultMessage(exists, 'selected', 2)).toBe('已是最新，所选轮次已在库中');
+    expect(aiChatContentResultMessage(exists, 'clip', 1)).toBe('已是最新，所选片段已在库中');
+    expect(aiChatContentResultMessage(exists, 'image', 1)).toBe('已是最新，图片已在库中');
+  });
+
+  it('保存成功提示按原范围描述，不把单答或片段说成整场', () => {
+    expect(aiChatContentResultMessage(saved, 'whole', 5)).toBe('已存整场对话（5 轮）至 Fullfold');
+    expect(aiChatContentResultMessage(saved, 'answer', 1)).toBe('已存 AI 回答至 Fullfold');
+    expect(aiChatContentResultMessage(saved, 'round', 1)).toBe('已存 1 轮问答至 Fullfold');
+    expect(aiChatContentResultMessage(saved, 'selected', 2)).toBe('已存 2 轮问答至 Fullfold');
+    expect(aiChatContentResultMessage(saved, 'clip', 1)).toBe('片段与来源已保存');
+  });
+
+  it('Popup 重复提示按所选范围区分，离线提示保持原语义', () => {
+    expect(aiChatPopupResultMessage(exists, 'whole', 5, 2)).toBe('已是最新，没有新轮次需要追加');
+    expect(aiChatPopupResultMessage(exists, 'selected', 5, 2)).toBe('已是最新，所选轮次已在库中');
+    expect(aiChatPopupResultMessage(exists, 'clip', 5, 2)).toBe('已是最新，所选片段已在库中');
+    expect(aiChatPopupResultMessage({ ok: true, outcome: 'queued' }, 'whole', 5, 2)).toBe('桌面端暂未连接，已进入离线队列');
+    expect(aiChatPopupResultMessage({ ok: false, detail: '真实失败原因' }, 'selected', 5, 2)).toBe('真实失败原因');
   });
 });

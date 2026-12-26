@@ -2740,5 +2740,25 @@
     "ffAiChat20": {
         "message": "Save to Fullfold",
         "description": "AI chat archive"
+    },
+    "ffAiChat21": {
+        "message": "Already up to date; this Q&A round is already in your library",
+        "description": "AI chat archive"
+    },
+    "ffAiChat22": {
+        "message": "Already up to date; the selected rounds are already in your library",
+        "description": "AI chat archive"
+    },
+    "ffAiChat23": {
+        "message": "Already up to date; this AI answer is already in your library",
+        "description": "AI chat archive"
+    },
+    "ffAiChat24": {
+        "message": "Already up to date; the selected passage is already in your library",
+        "description": "AI chat archive"
+    },
+    "ffAiChat25": {
+        "message": "Already up to date; the image is already in your library",
+        "description": "AI chat archive"
     }
 }

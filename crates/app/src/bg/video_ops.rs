@@ -127,9 +127,16 @@ impl Worker {
                         let _ = thread::Builder::new()
                             .name("fullfold-capture".into())
                             .spawn(move || {
-                                // 若为文章剪藏且命中已有同来源旧条目，先运行差异与批注保留评估算法：
+                                // 若为普通文章剪藏且命中已有同来源旧条目，先运行差异与批注保留评估算法：
                                 // 检测到新变化（或显式重抓）时，弹出询问弹窗由用户决定「覆盖当前剪藏」或「新建一个剪藏」。
+                                // AI 对话归档（整场续存/单回答/问答/选轮/划选）由核心 save_capture 按范围独立处理，
+                                // 不走普通文章重抓门禁，避免误弹重抓并覆盖整场条目。
+                                let is_ai_chat_payload = payload
+                                    .article
+                                    .as_ref()
+                                    .is_some_and(|article| article.chat.is_some());
                                 if payload.kind == CaptureKind::Article
+                                    && !is_ai_chat_payload
                                     && let Ok(Some(existing_id)) =
                                         backend.find_article_by_source_url(&payload.source.url)
                                     && let Ok(preview) =
@@ -778,3 +785,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/ai_chat_save_gate_tests.rs"]
+mod ai_chat_save_gate_tests;

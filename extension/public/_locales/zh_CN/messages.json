@@ -2740,5 +2740,25 @@
     "ffAiChat20": {
         "message": "保存到 Fullfold",
         "description": "AI chat archive"
+    },
+    "ffAiChat21": {
+        "message": "已是最新，本轮问答已在库中",
+        "description": "AI chat archive"
+    },
+    "ffAiChat22": {
+        "message": "已是最新，所选轮次已在库中",
+        "description": "AI chat archive"
+    },
+    "ffAiChat23": {
+        "message": "已是最新，这条 AI 回答已在库中",
+        "description": "AI chat archive"
+    },
+    "ffAiChat24": {
+        "message": "已是最新，所选片段已在库中",
+        "description": "AI chat archive"
+    },
+    "ffAiChat25": {
+        "message": "已是最新，图片已在库中",
+        "description": "AI chat archive"
     }
 }

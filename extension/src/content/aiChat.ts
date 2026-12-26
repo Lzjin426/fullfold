@@ -7,7 +7,7 @@
  *
  * 所有浮层都在独立 Shadow DOM 内，关闭开关或非对话页零残留。
  */
-import { t, tf } from '../lib/i18n';
+import { t } from '../lib/i18n';
 import {
   AI_CHAT_MASTER_KEY,
   AI_CHAT_SITE_IDS,
@@ -26,6 +26,7 @@ import {
   sliceChatArchive,
 } from '../lib/aiChat/extract';
 import { resolveChatImageDataUrl } from '../lib/aiChat/images';
+import { aiChatContentResultMessage } from '../lib/aiChat/messages';
 import type { ChatImageRef } from '../lib/aiChat/extract';
 import type { ChatArchive, ChatProbe } from '../lib/aiChat/types';
 import {
@@ -184,28 +185,9 @@ async function sendChatCapture(message: AiChatCaptureMessage): Promise<ActionRes
   }
 }
 
-function resultMessage(result: ActionResult, kind: 'whole' | 'round' | 'answer' | 'clip' | 'image', count: number): string {
-  if (!result.ok) return result.detail || result.message || t('保存失败，请重试');
-  if (result.outcome === 'queued') return t('连接中断，已先暂存到离线队列');
-  if (kind === 'image') return t('已存入图像库并附带生成提示词');
-  if (result.outcome === 'exists') return t('已是最新，没有新轮次需要追加');
-  switch (kind) {
-    case 'whole':
-      return tf('已存整场对话（{0} 轮）至 Fullfold', count);
-    case 'round':
-      return tf('已存 {0} 轮问答至 Fullfold', count);
-    case 'answer':
-      return t('已存 AI 回答至 Fullfold');
-    case 'clip':
-      return t('片段与来源已保存');
-    default:
-      return t('已保存到 Fullfold');
-  }
-}
-
 async function saveArchiveWith(
   archive: ChatArchive,
-  kind: 'whole' | 'round' | 'answer' | 'clip' | 'image',
+  kind: 'whole' | 'selected' | 'round' | 'answer' | 'clip' | 'image',
   options?: { tags?: string[]; folders?: string[]; note?: string },
 ): Promise<ActionResult> {
   if (!state) return { ok: false, outcome: 'failed', message: t('当前页面不支持 AI 对话归档') };
@@ -234,7 +216,7 @@ async function saveArchiveWith(
 
 async function saveSlice(
   input: Parameters<typeof sliceChatArchive>[1],
-  kind: 'whole' | 'round' | 'answer' | 'clip',
+  kind: 'whole' | 'selected' | 'round' | 'answer' | 'clip',
   options?: { tags?: string[]; folders?: string[]; note?: string },
 ): Promise<ActionResult> {
   const url = location.href;
@@ -243,7 +225,7 @@ async function saveSlice(
   const sliced = sliceChatArchive(extracted.archive, input);
   if (sliced.rounds.length === 0) return { ok: false, outcome: 'failed', message: t('没有可保存的对话内容') };
   const result = await saveArchiveWith(sliced, kind, options);
-  showToast(resultMessage(result, kind, sliced.rounds.length));
+  showToast(aiChatContentResultMessage(result, kind, sliced.rounds.length));
   return result;
 }
 
@@ -273,7 +255,7 @@ async function saveSingleImage(image: ChatImageRef, options?: { tags?: string[];
     pageTitle: document.title,
   };
   const result = await sendChatCapture(message);
-  showToast(resultMessage(result, 'image', 1));
+  showToast(aiChatContentResultMessage(result, 'image', 1));
   return result;
 }
 
@@ -483,7 +465,7 @@ function openRoundPicker(anchor: Element): void {
     const rounds = Array.from(selected).sort((a, b) => a - b);
     panel.remove();
     streamingWait(t('立即保存'), () => {
-      void saveSlice({ scope: 'selected', rounds }, 'round');
+      void saveSlice({ scope: 'selected', rounds }, 'selected');
     });
   });
   state.wrap.append(panel);
@@ -712,7 +694,7 @@ async function handlePopupSave(msg: AiChatSaveMessage): Promise<ActionResult> {
   if (sliced.rounds.length === 0) {
     return { ok: false, outcome: 'failed', message: t('没有可保存的对话内容') };
   }
-  const kind = msg.action === 'whole' ? 'whole' : msg.action === 'answer' ? 'answer' : msg.action === 'clip' ? 'clip' : 'round';
+  const kind = msg.action === 'whole' ? 'whole' : msg.action === 'answer' ? 'answer' : msg.action === 'clip' ? 'clip' : msg.action === 'selected' ? 'selected' : 'round';
   return saveArchiveWith(sliced, kind, msg.options);
 }
 

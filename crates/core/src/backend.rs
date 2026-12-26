@@ -1306,40 +1306,44 @@ impl Backend for Fullfold {
                     }
                 })?;
             }
-            // 先查重：命中则零下载直接返回；但如果用户选择「强制重抓」，继续走
+            // 普通网页先查重：命中则零下载直接返回；但如果用户选择「强制重抓」，继续走
             // 补图/换快照流程（重复说明正文没变，只是补上次没抓到的资源）。
-            let source_url_norm = article::normalize_url(Some(payload.source.url.trim()));
-            let markdown_sha = hex_lower(&Sha256::digest(article.markdown.as_bytes()));
-            let guard = self.write_guard()?;
-            let duplicate = self
-                .db()?
-                .find_article_duplicate(&source_url_norm, &markdown_sha)?;
-            if let Some(existing) = duplicate
-                && !payload.refresh
-            {
-                self.apply_duplicate_article_meta_locked(&existing, payload)?;
-                drop(guard);
-                let title = {
-                    let from_source = payload.source.title.trim();
-                    if from_source.is_empty() {
-                        article::first_heading(&article.markdown)
-                            .unwrap_or_else(|| "未命名文章".to_string())
-                    } else {
-                        from_source.to_string()
-                    }
-                };
-                progress(ImportProgress {
-                    done: 1,
-                    total: 1,
-                    current: title,
-                    duplicates: 1,
-                    failed: 0,
-                });
-                return Ok(CaptureReport {
-                    duplicates: 1,
-                    items: vec![existing],
-                    ..Default::default()
-                });
+            // AI 对话不走这条通用预查重：不同保存范围正文可能逐字相同（如选轮全选与整场），
+            // 统一交给 capture_article_inner 按「平台 + 范围 + 来源 + 预测正文哈希」处理。
+            if article.chat.is_none() {
+                let source_url_norm = article::normalize_url(Some(payload.source.url.trim()));
+                let markdown_sha = hex_lower(&Sha256::digest(article.markdown.as_bytes()));
+                let guard = self.write_guard()?;
+                let duplicate = self
+                    .db()?
+                    .find_article_duplicate(&source_url_norm, &markdown_sha)?;
+                if let Some(existing) = duplicate
+                    && !payload.refresh
+                {
+                    self.apply_duplicate_article_meta_locked(&existing, payload)?;
+                    drop(guard);
+                    let title = {
+                        let from_source = payload.source.title.trim();
+                        if from_source.is_empty() {
+                            article::first_heading(&article.markdown)
+                                .unwrap_or_else(|| "未命名文章".to_string())
+                        } else {
+                            from_source.to_string()
+                        }
+                    };
+                    progress(ImportProgress {
+                        done: 1,
+                        total: 1,
+                        current: title,
+                        duplicates: 1,
+                        failed: 0,
+                    });
+                    return Ok(CaptureReport {
+                        duplicates: 1,
+                        items: vec![existing],
+                        ..Default::default()
+                    });
+                }
             }
         }
 
@@ -3771,6 +3775,11 @@ impl Fullfold {
             .article
             .as_ref()
             .ok_or_else(|| CoreError::Unsupported("文章捕获缺少 article".to_string()))?;
+        if article.chat.is_some() {
+            return Err(CoreError::Unsupported(
+                "AI 对话条目按范围续存或独立保存，不支持普通文章重抓覆盖".to_string(),
+            ));
+        }
         let located = self.locate(existing)?;
         if located.trashed {
             return Err(CoreError::Unsupported(
@@ -4664,6 +4673,37 @@ impl Fullfold {
         })
     }
 
+    /// 同范围 AI 对话查重：规范化来源、平台、保存范围与最终正文哈希全部一致才算重复。
+    /// 不同范围（整场/选轮/单轮/仅回答/划选）永不互相去重或替换。
+    fn find_chat_duplicate(
+        &self,
+        source_url_norm: &str,
+        sha256: &str,
+        chat: &crate::chat::ChatArchive,
+    ) -> Result<Option<ItemId>> {
+        if source_url_norm.is_empty() || sha256.is_empty() {
+            return Ok(None);
+        }
+        let candidates = self.db()?.article_ids_by_source_url(source_url_norm)?;
+        for candidate in candidates {
+            let Ok(located) = self.locate(&candidate) else {
+                continue;
+            };
+            let Ok(existing) = read_item_json(&located.dir) else {
+                continue;
+            };
+            if existing.sha256 != sha256 {
+                continue;
+            }
+            if existing.chat.as_ref().is_some_and(|old| {
+                old.platform == chat.platform && old.scope == chat.scope
+            }) {
+                return Ok(Some(candidate));
+            }
+        }
+        Ok(None)
+    }
+
     fn capture_article(
         &self,
         payload: &CapturePayload,
@@ -4733,15 +4773,27 @@ impl Fullfold {
         };
 
         if !force_new {
-            let mut duplicate = self
-                .db()?
-                .find_article_duplicate(&source_url_norm, &markdown_sha)?;
+            let mut duplicate = if let Some(chat) = article.chat.as_ref() {
+                // AI 对话按「平台 + 保存范围 + 来源 + 最终正文哈希」查重：
+                // 整场只匹配整场，单答/问答/选轮/划选互不吞并，同范围重存沿用重复契约。
+                let chat_sha = predicted_chat_markdown_sha(
+                    chat,
+                    payload,
+                    resolved,
+                    chat_source_url.as_deref(),
+                );
+                self.find_chat_duplicate(&source_url_norm, &chat_sha, chat)?
+            } else {
+                self.db()?
+                    .find_article_duplicate(&source_url_norm, &markdown_sha)?
+            };
             // 强制重抓按来源 URL 兜底：页面内容变了也要原地覆盖已有文章，而不是新建条目。
-            if duplicate.is_none() && payload.refresh {
+            // AI 对话永不进入普通文章重抓覆盖路径。
+            if duplicate.is_none() && payload.refresh && article.chat.is_none() {
                 duplicate = self.db()?.find_article_by_source_url(&source_url_norm)?;
             }
             if let Some(existing) = duplicate {
-                if payload.refresh {
+                if payload.refresh && article.chat.is_none() {
                     return self.refresh_duplicate_article(&existing, payload, resolved, progress);
                 }
                 self.apply_duplicate_article_meta_locked(&existing, payload)?;
@@ -6386,6 +6438,73 @@ fn capture_image_key(index: usize, image: &CaptureImage) -> String {
     } else {
         format!("url:{}", image.url)
     }
+}
+
+/// 预测 AI 对话归档（含本地化图片路径）落库后的最终 Markdown 哈希，用于同范围去重。
+///
+/// 与 `capture_article_inner` 的图片落盘映射规则一致：内容寻址路径、透明占位图丢弃、
+/// 内联 data 图限额与同字节复用均按真实逻辑预演；未解析或失败图片保留原 URL，使失败重存同样可判重复。
+fn predicted_chat_markdown_sha(
+    chat: &crate::chat::ChatArchive,
+    payload: &CapturePayload,
+    resolved: &HashMap<String, DownloadResult>,
+    canonical_source_url: Option<&str>,
+) -> String {
+    let mut mapped = chat.clone();
+    let mut mapping: HashMap<String, String> = HashMap::new();
+    let mut dropped: HashSet<String> = HashSet::new();
+    let mut saved_by_sha: HashMap<String, String> = HashMap::new();
+    let base_url = payload.source.url.trim();
+    let mut inline_data_count = 0usize;
+    let mut cover_seen = false;
+    for (idx, image) in payload.images.iter().enumerate() {
+        let key = capture_image_key(idx, image);
+        let Some(Ok(downloaded)) = resolved.get(&key) else {
+            continue;
+        };
+        if downloaded.fully_transparent {
+            add_capture_dropped_url(&mut dropped, base_url, &image.url);
+            for fallback in &image.fallback_urls {
+                let fallback = fallback.trim();
+                if !fallback.is_empty() && fallback != image.url.trim() {
+                    add_capture_dropped_url(&mut dropped, base_url, fallback);
+                }
+            }
+            continue;
+        }
+        if image.url.trim().starts_with("data:") {
+            let too_big = downloaded.bytes.len() > capture::MAX_INLINE_DATA_IMAGE_BYTES;
+            let too_many = inline_data_count >= capture::MAX_INLINE_DATA_IMAGES;
+            if too_big || too_many {
+                continue;
+            }
+            inline_data_count += 1;
+        }
+        let is_cover = image.role.eq_ignore_ascii_case("cover") && !cover_seen;
+        let relative = if let Some(existing) = saved_by_sha.get(&downloaded.sha256) {
+            existing.clone()
+        } else {
+            let (relative, _) = captured_image_paths(is_cover, downloaded);
+            saved_by_sha.insert(downloaded.sha256.clone(), relative.clone());
+            relative
+        };
+        add_capture_mapping(&mut mapping, base_url, &image.url, &relative);
+        for fallback in &image.fallback_urls {
+            let fallback = fallback.trim();
+            if !fallback.is_empty() && fallback != image.url.trim() {
+                add_capture_mapping(&mut mapping, base_url, fallback, &relative);
+            }
+        }
+        if is_cover {
+            cover_seen = true;
+        }
+    }
+    crate::chat::apply_image_mapping(&mut mapped, &mapping, &dropped);
+    if let Some(canonical) = canonical_source_url {
+        mapped.source_url = canonical.to_string();
+    }
+    let rendered = crate::chat::render_markdown(&mapped);
+    hex_lower(&Sha256::digest(rendered.as_bytes()))
 }
 
 /// 续存时建立「提问图片 URL → 本地内容寻址路径」的可靠对应表。

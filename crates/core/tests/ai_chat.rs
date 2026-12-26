@@ -1313,3 +1313,401 @@ fn same_url_changed_image_bytes_localizes_new_round_without_rewriting_old() {
     let markdown_again = std::fs::read_to_string(dir.join("files/content.md")).unwrap();
     assert_eq!(markdown_again, markdown, "重复保存正文必须逐字稳定");
 }
+
+#[test]
+fn scoped_chat_ranges_save_independently_and_dedupe_only_within_same_scope() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("library");
+    let backend = Fullfold::open(&root).unwrap();
+
+    let rounds = vec![
+        text_round(0, "第一问：怎么画拱廊？", "第一答：先定海平线和消失点。"),
+        text_round(1, "第二问：影子怎么算？", "第二答：用太阳高度角计算投影长度。"),
+    ];
+    let whole_archive = archive(rounds.clone(), "whole", None);
+    let first = backend
+        .save_capture(&payload_for(whole_archive.clone(), false), &mut |_| {})
+        .unwrap();
+    assert_eq!(first.accepted, 1);
+    let whole_id = first.items[0].clone();
+    let whole_dir = item_dir(&root, &whole_id);
+    let whole_md_before = std::fs::read_to_string(whole_dir.join("files/content.md")).unwrap();
+    let whole_chat_before = backend.item_chat(&whole_id).unwrap().unwrap();
+
+    // 整场正文上已有高亮/批注：任何范围保存都不得碰它。
+    let quote = "第一答：先定海平线和消失点。";
+    let start = whole_md_before.find(quote).expect("整场正文应包含第一答");
+    let highlight = Highlight {
+        id: "hl_chat_scope_whole".to_string(),
+        start,
+        end: start + quote.len(),
+        quote: quote.to_string(),
+        color: "yellow".to_string(),
+        note: "整场对话的旧批注".to_string(),
+        created_at: 1_700_000_000_000,
+        ..Default::default()
+    };
+    backend
+        .patch(
+            &whole_id,
+            &Patch {
+                highlights: Some(vec![highlight.clone()]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let whole_item_before = backend.item(&whole_id).unwrap();
+    assert_eq!(whole_item_before.highlights, vec![highlight.clone()]);
+
+    // 1) 仅存 AI 回答（question 清空，scope=answer）：独立条目，带来源与范围。
+    let mut answer_round = rounds[0].clone();
+    answer_round.question.clear();
+    let answer_archive = archive(vec![answer_round], "answer", None);
+    let answer_payload = payload_for(answer_archive.clone(), false);
+    let answer = backend.save_capture(&answer_payload, &mut |_| {}).unwrap();
+    assert_eq!(answer.accepted, 1, "单答应独立入库，不得误判重复或重抓");
+    assert_eq!(answer.duplicates, 0);
+    let answer_id = answer.items[0].clone();
+    assert_ne!(answer_id, whole_id);
+    assert_eq!(article_count(&backend), 2);
+    let answer_chat = backend.item_chat(&answer_id).unwrap().unwrap();
+    assert_eq!(answer_chat.scope, "answer");
+    assert_eq!(answer_chat.platform, "deepseek");
+    assert_eq!(answer_chat.source_url, CONV_URL);
+    assert_eq!(answer_chat.rounds.len(), 1);
+    assert_eq!(answer_chat.rounds[0].index, 0);
+    assert_eq!(answer_chat.rounds[0].question, "");
+    let answer_item = backend.item(&answer_id).unwrap();
+    assert_eq!(answer_item.source_url.as_deref(), Some(CONV_URL));
+    assert_eq!(answer_item.title, whole_item_before.title);
+    let answer_dir = item_dir(&root, &answer_id);
+    let answer_md = std::fs::read_to_string(answer_dir.join("files/content.md")).unwrap();
+    assert_eq!(answer_md, render_markdown(&answer_archive));
+
+    // 2) 存这一轮（问+答，scope=round）：独立条目，不与单答或整场合并。
+    let round_archive = archive(vec![rounds[1].clone()], "round", None);
+    let round_report = backend
+        .save_capture(&payload_for(round_archive.clone(), false), &mut |_| {})
+        .unwrap();
+    assert_eq!(round_report.accepted, 1);
+    let round_id = round_report.items[0].clone();
+    assert_ne!(round_id, whole_id);
+    assert_ne!(round_id, answer_id);
+    assert_eq!(article_count(&backend), 3);
+    let round_chat = backend.item_chat(&round_id).unwrap().unwrap();
+    assert_eq!(round_chat.scope, "round");
+    assert_eq!(round_chat.rounds.len(), 1);
+    assert_eq!(round_chat.rounds[0].index, 1);
+    assert_eq!(round_chat.rounds[0].question, rounds[1].question);
+    let round_dir = item_dir(&root, &round_id);
+    assert_eq!(
+        std::fs::read_to_string(round_dir.join("files/content.md")).unwrap(),
+        render_markdown(&round_archive)
+    );
+
+    // 3) 勾选全部轮次（scope=selected）：正文与整场逐字相同，但范围不同必须独立保存。
+    let selected_archive = archive(rounds.clone(), "selected", None);
+    let selected_report = backend
+        .save_capture(&payload_for(selected_archive.clone(), false), &mut |_| {})
+        .unwrap();
+    assert_eq!(selected_report.accepted, 1, "选轮范围不得被整场条目跨范围去重");
+    assert_eq!(selected_report.duplicates, 0);
+    let selected_id = selected_report.items[0].clone();
+    assert_ne!(selected_id, whole_id);
+    assert_ne!(selected_id, answer_id);
+    assert_ne!(selected_id, round_id);
+    assert_eq!(article_count(&backend), 4);
+    let selected_chat = backend.item_chat(&selected_id).unwrap().unwrap();
+    assert_eq!(selected_chat.scope, "selected");
+    assert_eq!(selected_chat.rounds.len(), 2);
+    let selected_dir = item_dir(&root, &selected_id);
+    assert_eq!(
+        std::fs::read_to_string(selected_dir.join("files/content.md")).unwrap(),
+        whole_md_before,
+        "选轮全部轮次时正文与整场相同，但仍是独立条目"
+    );
+
+    // 4) 划选片段（scope=clip）：独立条目，带来源与片段引用。
+    let mut clip_archive = archive(
+        vec![ChatRound {
+            index: 1,
+            question: String::new(),
+            answer: vec![ChatBlock {
+                kind: "paragraph".to_string(),
+                text: "第二答：用太阳高度角计算投影长度。".to_string(),
+                ..Default::default()
+            }],
+        }],
+        "clip",
+        None,
+    );
+    clip_archive.clip = Some("用太阳高度角计算投影长度".to_string());
+    let clip_report = backend
+        .save_capture(&payload_for(clip_archive.clone(), false), &mut |_| {})
+        .unwrap();
+    assert_eq!(clip_report.accepted, 1);
+    let clip_id = clip_report.items[0].clone();
+    assert_ne!(clip_id, whole_id);
+    assert_ne!(clip_id, answer_id);
+    assert_ne!(clip_id, round_id);
+    assert_ne!(clip_id, selected_id);
+    assert_eq!(article_count(&backend), 5);
+    let clip_chat = backend.item_chat(&clip_id).unwrap().unwrap();
+    assert_eq!(clip_chat.scope, "clip");
+    assert_eq!(clip_chat.source_url, CONV_URL);
+    let clip_dir = item_dir(&root, &clip_id);
+    let clip_md = std::fs::read_to_string(clip_dir.join("files/content.md")).unwrap();
+    assert_eq!(clip_md, render_markdown(&clip_archive));
+    assert!(clip_md.contains("> 用太阳高度角计算投影长度"));
+    assert_eq!(
+        backend.item(&clip_id).unwrap().source_url.as_deref(),
+        Some(CONV_URL)
+    );
+
+    // 5) 同范围重复保存沿用既有契约：返回 duplicates=1 指向本范围条目，不新增、不串到其他范围。
+    let answer_again = backend
+        .save_capture(&payload_for(answer_archive.clone(), false), &mut |_| {})
+        .unwrap();
+    assert_eq!(answer_again.duplicates, 1);
+    assert_eq!(answer_again.items, vec![answer_id.clone()]);
+    let round_again = backend
+        .save_capture(&payload_for(round_archive.clone(), false), &mut |_| {})
+        .unwrap();
+    assert_eq!(round_again.duplicates, 1);
+    assert_eq!(round_again.items, vec![round_id.clone()]);
+    let selected_again = backend
+        .save_capture(&payload_for(selected_archive.clone(), false), &mut |_| {})
+        .unwrap();
+    assert_eq!(selected_again.duplicates, 1);
+    assert_eq!(selected_again.items, vec![selected_id.clone()]);
+    let clip_again = backend
+        .save_capture(&payload_for(clip_archive.clone(), false), &mut |_| {})
+        .unwrap();
+    assert_eq!(clip_again.duplicates, 1);
+    assert_eq!(clip_again.items, vec![clip_id.clone()]);
+    assert_eq!(article_count(&backend), 5, "同范围去重不得新增条目");
+
+    // 6) 同范围不同内容独立保存（另一个单答），不替换已有单答。
+    let mut third_answer_round = round_second();
+    third_answer_round.question.clear();
+    let third_archive = archive(vec![third_answer_round], "answer", None);
+    let third = backend
+        .save_capture(&payload_for(third_archive.clone(), false), &mut |_| {})
+        .unwrap();
+    assert_eq!(third.accepted, 1);
+    let third_id = third.items[0].clone();
+    assert_ne!(third_id, answer_id);
+    assert_ne!(third_id, whole_id);
+    assert_eq!(article_count(&backend), 6);
+    assert_eq!(
+        backend.item_chat(&third_id).unwrap().unwrap().scope,
+        "answer"
+    );
+    assert_eq!(
+        std::fs::read_to_string(item_dir(&root, &answer_id).join("files/content.md")).unwrap(),
+        answer_md,
+        "旧单答原文必须保持不变"
+    );
+
+    // 7) 整场条目全程未被替换/改正文/改 chat/动批注。
+    let whole_after = backend.item(&whole_id).unwrap();
+    assert_eq!(whole_after.highlights, vec![highlight]);
+    assert_eq!(whole_after.sha256, whole_item_before.sha256);
+    assert_eq!(whole_after.bytes, whole_item_before.bytes);
+    assert_eq!(
+        std::fs::read_to_string(whole_dir.join("files/content.md")).unwrap(),
+        whole_md_before
+    );
+    assert_eq!(backend.item_chat(&whole_id).unwrap().unwrap(), whole_chat_before);
+    assert_eq!(article_count(&backend), 6);
+}
+
+#[test]
+fn whole_saved_after_scoped_items_creates_and_continues_whole_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("library");
+    let backend = Fullfold::open(&root).unwrap();
+    let rounds = vec![
+        text_round(0, "第一问", "第一答"),
+        text_round(1, "第二问", "第二答"),
+    ];
+
+    // 反向顺序：先存勾选全部轮次（与整场正文逐字相同），再存整场。
+    let selected_archive = archive(rounds.clone(), "selected", None);
+    let selected = backend
+        .save_capture(&payload_for(selected_archive.clone(), false), &mut |_| {})
+        .unwrap();
+    assert_eq!(selected.accepted, 1);
+    let selected_id = selected.items[0].clone();
+    let selected_dir = item_dir(&root, &selected_id);
+    let selected_md_before =
+        std::fs::read_to_string(selected_dir.join("files/content.md")).unwrap();
+    let selected_chat_before = backend.item_chat(&selected_id).unwrap().unwrap();
+
+    let whole_archive = archive(rounds.clone(), "whole", None);
+    let whole = backend
+        .save_capture(&payload_for(whole_archive.clone(), false), &mut |_| {})
+        .unwrap();
+    assert_eq!(whole.accepted, 1, "反向顺序下整场必须独立新建整场条目");
+    assert_eq!(whole.duplicates, 0);
+    let whole_id = whole.items[0].clone();
+    assert_ne!(whole_id, selected_id);
+    assert_eq!(article_count(&backend), 2);
+    let whole_chat = backend.item_chat(&whole_id).unwrap().unwrap();
+    assert_eq!(whole_chat.scope, "whole");
+    assert_eq!(whole_chat.rounds.len(), 2);
+    assert_eq!(
+        std::fs::read_to_string(item_dir(&root, &whole_id).join("files/content.md")).unwrap(),
+        selected_md_before
+    );
+
+    // 整场续存只更新整场条目，选轮条目保持原样。
+    let mut continued = rounds.clone();
+    continued.push(text_round(2, "第三问", "第三答"));
+    let continuation = backend
+        .save_capture(
+            &payload_for(archive(continued, "whole", None), false),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(continuation.accepted, 1);
+    assert_eq!(continuation.items, vec![whole_id.clone()]);
+    assert_eq!(article_count(&backend), 2, "整场续存不得新增或替换选轮条目");
+    let whole_after = backend.item_chat(&whole_id).unwrap().unwrap();
+    assert_eq!(whole_after.rounds.len(), 3);
+    assert_eq!(whole_after.scope, "whole");
+    assert_eq!(backend.item_chat(&selected_id).unwrap().unwrap(), selected_chat_before);
+    assert_eq!(
+        std::fs::read_to_string(selected_dir.join("files/content.md")).unwrap(),
+        selected_md_before
+    );
+}
+
+#[test]
+fn scoped_chat_duplicate_with_localized_image_dedupes_and_keeps_ranges_isolated() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("library");
+    let backend = Fullfold::open(&root).unwrap();
+
+    // 先存带回答生成图的整场对话。
+    let whole = backend
+        .save_capture(
+            &payload_for(archive(vec![round_two(), round_second()], "whole", None), true),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(whole.accepted, 1);
+    let whole_id = whole.items[0].clone();
+    let whole_dir = item_dir(&root, &whole_id);
+    let whole_md_before = std::fs::read_to_string(whole_dir.join("files/content.md")).unwrap();
+    let whole_chat_before = backend.item_chat(&whole_id).unwrap().unwrap();
+    let whole_local = whole_chat_before.rounds[0].answer[2]
+        .local_path
+        .clone()
+        .expect("整场回答图片应本地落盘");
+    assert!(whole_md_before.contains(&whole_local));
+
+    // 仅存包含同一张本地化生成图的 AI 回答：独立条目，图片落盘到自己的条目目录。
+    let mut answer_round = round_two();
+    answer_round.question.clear();
+    let answer_archive = archive(vec![answer_round], "answer", None);
+    let answer_payload = payload_for(answer_archive.clone(), true);
+    let answer = backend.save_capture(&answer_payload, &mut |_| {}).unwrap();
+    assert_eq!(answer.accepted, 1);
+    let answer_id = answer.items[0].clone();
+    assert_ne!(answer_id, whole_id);
+    assert_eq!(article_count(&backend), 2);
+    let answer_dir = item_dir(&root, &answer_id);
+    let answer_md = std::fs::read_to_string(answer_dir.join("files/content.md")).unwrap();
+    let answer_chat = backend.item_chat(&answer_id).unwrap().unwrap();
+    assert_eq!(answer_chat.scope, "answer");
+    let answer_local = answer_chat.rounds[0].answer[2]
+        .local_path
+        .clone()
+        .expect("单答图片也应本地落盘");
+    assert!(answer_local.starts_with("files/inline/"));
+    assert!(answer_dir.join(&answer_local).is_file());
+    assert!(!answer_md.contains(IMAGE_URL), "单答正文应指向本地图片");
+    assert_eq!(answer_chat.rounds[0].answer[2].url.as_deref(), Some(IMAGE_URL));
+    assert_eq!(answer_chat.rounds[0].answer[2].prompt.as_deref(), Some(PROMPT));
+
+    // 同范围同内容重复保存（图片已本地化，存储哈希含本地路径）仍按既有契约去重。
+    let repeat = backend.save_capture(&answer_payload, &mut |_| {}).unwrap();
+    assert_eq!(repeat.duplicates, 1, "带本地化图片的同范围重存应判重复");
+    assert_eq!(repeat.items, vec![answer_id.clone()]);
+    assert_eq!(article_count(&backend), 2);
+    assert_eq!(
+        std::fs::read_to_string(answer_dir.join("files/content.md")).unwrap(),
+        answer_md
+    );
+
+    // 整场原文、图片路径与归档保持原样。
+    assert_eq!(
+        std::fs::read_to_string(whole_dir.join("files/content.md")).unwrap(),
+        whole_md_before
+    );
+    assert_eq!(backend.item_chat(&whole_id).unwrap().unwrap(), whole_chat_before);
+    assert!(whole_dir.join(&whole_local).is_file());
+}
+
+#[test]
+fn chat_payload_refresh_or_recapture_overwrite_never_replaces_whole_article() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("library");
+    let backend = Fullfold::open(&root).unwrap();
+
+    let whole = backend
+        .save_capture(
+            &payload_for(
+                archive(vec![text_round(0, "整场问", "整场答")], "whole", None),
+                false,
+            ),
+            &mut |_| {},
+        )
+        .unwrap();
+    let whole_id = whole.items[0].clone();
+    let whole_dir = item_dir(&root, &whole_id);
+    let whole_md_before = std::fs::read_to_string(whole_dir.join("files/content.md")).unwrap();
+    let whole_chat_before = backend.item_chat(&whole_id).unwrap().unwrap();
+
+    // 即使载荷携带 refresh=true，单答也只能独立保存，绝不覆盖已存整场。
+    let mut answer_payload = payload_for(
+        archive(vec![text_round(0, "", "单答回答")], "answer", None),
+        false,
+    );
+    answer_payload.refresh = true;
+    let answer = backend.save_capture(&answer_payload, &mut |_| {}).unwrap();
+    assert_eq!(answer.accepted, 1);
+    let answer_id = answer.items[0].clone();
+    assert_ne!(answer_id, whole_id);
+    assert_eq!(article_count(&backend), 2);
+    assert_eq!(
+        std::fs::read_to_string(whole_dir.join("files/content.md")).unwrap(),
+        whole_md_before
+    );
+    assert_eq!(backend.item_chat(&whole_id).unwrap().unwrap(), whole_chat_before);
+
+    // 普通文章重抓覆盖 API 直接命中 AI 对话条目时也必须拒绝，不得出现正文与 chat 撕裂。
+    let overwrite_payload = payload_for(
+        archive(vec![text_round(0, "", "试图覆盖整场")], "answer", None),
+        false,
+    );
+    let result = backend.apply_article_recapture(
+        &whole_id,
+        &overwrite_payload,
+        fullfold_core::recapture::RecaptureChoice::Overwrite,
+        &mut |_| {},
+    );
+    assert!(result.is_err(), "AI 对话不得按普通文章重抓覆盖");
+    assert_eq!(
+        std::fs::read_to_string(whole_dir.join("files/content.md")).unwrap(),
+        whole_md_before,
+        "拒绝后整场原文必须保持原样"
+    );
+    assert_eq!(backend.item_chat(&whole_id).unwrap().unwrap(), whole_chat_before);
+    assert_eq!(article_count(&backend), 2);
+    assert_eq!(
+        backend.item_chat(&answer_id).unwrap().unwrap().scope,
+        "answer"
+    );
+}

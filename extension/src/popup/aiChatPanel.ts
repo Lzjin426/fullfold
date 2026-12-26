@@ -12,6 +12,7 @@ import {
   type AiChatSiteConfig,
 } from '../lib/aiChat/sites';
 import type { ChatProbe } from '../lib/aiChat/types';
+import { aiChatPopupResultMessage } from '../lib/aiChat/messages';
 import {
   MSG_AI_CHAT_PROBE,
   MSG_AI_CHAT_SAVE,
@@ -140,16 +141,7 @@ async function saveCurrent(): Promise<void> {
     if (indices.length > 0) {
       state.savedRounds = [...new Set([...state.savedRounds, ...indices])].sort((a, b) => a - b);
     }
-    state.message =
-      result.outcome === 'queued'
-        ? '桌面端暂未连接，已进入离线队列'
-        : result.outcome === 'exists'
-          ? '已是最新，没有新轮次需要追加'
-          : scope === 'whole'
-            ? `已保存整场对话（${probe.rounds.length} 轮）至 Fullfold`
-            : scope === 'selected'
-              ? `已保存所选 ${state.selected.size} 轮问答`
-              : '已保存所选片段与来源链接';
+    state.message = aiChatPopupResultMessage(result, scope, probe.rounds.length, state.selected.size);
     state.messageKind = 'ok';
   } else {
     state.message = result.detail || result.message || '保存失败，请重试';
