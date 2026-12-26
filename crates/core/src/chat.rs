@@ -433,9 +433,9 @@ pub fn plain_text(archive: &ChatArchive) -> String {
     chunks.join("\n\n")
 }
 
-/// 把图片映射（原始 URL → 本地相对路径）回填到对话归档与提问内联图片引用。
-pub fn apply_image_mapping(
-    archive: &mut ChatArchive,
+/// 把图片映射（原始 URL → 本地相对路径）回填到单个轮次的回答图片块与提问内联图片引用。
+pub(crate) fn apply_image_mapping_to_round(
+    round: &mut ChatRound,
     mapping: &HashMap<String, String>,
     dropped: &HashSet<String>,
 ) {
@@ -454,29 +454,38 @@ pub fn apply_image_mapping(
         .trim()
         .to_string()
     };
-    for round in &mut archive.rounds {
-        round.question = rewrite_question(&round.question);
-        // 被拒的透明占位图直接移除图片块，避免留下一张无本地文件的空图。
-        round.answer.retain(|block| {
-            !(block.kind == "image"
-                && block
-                    .url
-                    .as_deref()
-                    .map(str::trim)
-                    .is_some_and(|url| dropped.contains(url)))
-        });
-        for block in &mut round.answer {
-            if block.kind != "image" {
-                continue;
-            }
-            if let Some(url) = block.url.as_deref() {
-                if let Some(local) = mapping.get(url.trim()) {
-                    block.local_path = Some(local.clone());
-                } else if dropped.contains(url.trim()) {
-                    block.local_path = None;
-                }
+    round.question = rewrite_question(&round.question);
+    // 被拒的透明占位图直接移除图片块，避免留下一张无本地文件的空图。
+    round.answer.retain(|block| {
+        !(block.kind == "image"
+            && block
+                .url
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|url| dropped.contains(url)))
+    });
+    for block in &mut round.answer {
+        if block.kind != "image" {
+            continue;
+        }
+        if let Some(url) = block.url.as_deref() {
+            if let Some(local) = mapping.get(url.trim()) {
+                block.local_path = Some(local.clone());
+            } else if dropped.contains(url.trim()) {
+                block.local_path = None;
             }
         }
+    }
+}
+
+/// 把图片映射（原始 URL → 本地相对路径）回填到对话归档与提问内联图片引用。
+pub fn apply_image_mapping(
+    archive: &mut ChatArchive,
+    mapping: &HashMap<String, String>,
+    dropped: &HashSet<String>,
+) {
+    for round in &mut archive.rounds {
+        apply_image_mapping_to_round(round, mapping, dropped);
     }
 }
 

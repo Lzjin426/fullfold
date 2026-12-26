@@ -1181,3 +1181,135 @@ fn failed_current_image_with_historical_same_url_keeps_two_rounds_and_failed_rec
     assert!(markdown.contains(&format!("![参考图]({old_local})")), "旧本地图引用保留：{markdown}");
     assert!(markdown.contains(url_a), "新失败轮次保留原始外链：{markdown}");
 }
+
+#[test]
+fn same_url_changed_image_bytes_localizes_new_round_without_rewriting_old() {
+    let url_a = "https://images.example.test/chat/img-a.png";
+    let conv = "https://chatgpt.com/share/same-url-changed-bytes";
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("library");
+    let backend = Fullfold::open(&root).unwrap();
+
+    // 首存：旧轮提问图与回答图片块均已本地化，同 URL 记录旧本地路径与旧字节。
+    let old_round = ChatRound {
+        index: 0,
+        question: format!("看图回答。\n![参考图]({url_a})"),
+        answer: vec![
+            ChatBlock {
+                kind: "paragraph".to_string(),
+                text: "旧图完整回答。".to_string(),
+                ..Default::default()
+            },
+            ChatBlock {
+                kind: "image".to_string(),
+                url: Some(url_a.to_string()),
+                alt: Some("旧参考图".to_string()),
+                ..Default::default()
+            },
+        ],
+    };
+    let first = backend
+        .save_capture(
+            &payload_with_images(conv, vec![old_round], &[(url_a, PNG_A_DATA_URL)]),
+            &mut |_| {},
+        )
+        .unwrap();
+    let id = first.items[0].clone();
+    let dir = item_dir(&root, &id);
+    let before = backend.item_chat(&id).unwrap().unwrap();
+    let old_local = before.rounds[0]
+        .answer
+        .iter()
+        .find(|b| b.kind == "image")
+        .and_then(|b| b.local_path.clone())
+        .expect("旧回答图片块应已记录本地路径");
+    assert_eq!(old_local, "files/inline/792e9714.png");
+    assert!(before.rounds[0].question.contains(&old_local));
+    let old_bytes_before = std::fs::read(dir.join(&old_local)).unwrap();
+
+    // 续存：同 URL 本次下载成功但字节已变（PNG_B），虚拟列表复用 idx0 提交新轮次。
+    let new_round = ChatRound {
+        index: 0,
+        question: format!("看图回答。\n![参考图]({url_a})"),
+        answer: vec![
+            ChatBlock {
+                kind: "paragraph".to_string(),
+                text: "新图完整回答。".to_string(),
+                ..Default::default()
+            },
+            ChatBlock {
+                kind: "image".to_string(),
+                url: Some(url_a.to_string()),
+                alt: Some("新参考图".to_string()),
+                ..Default::default()
+            },
+        ],
+    };
+    let second_payload = payload_with_images(conv, vec![new_round.clone()], &[(url_a, PNG_B_DATA_URL)]);
+    let second = backend.save_capture(&second_payload, &mut |_| {}).unwrap();
+    assert_eq!(second.accepted, 1);
+    assert!(second.failed.is_empty(), "新图应成功解析而非失败：{:?}", second.failed);
+    assert_eq!(article_count(&backend), 1, "同会话仍是一条");
+
+    let after = backend.item_chat(&id).unwrap().unwrap();
+    assert_eq!(after.rounds.len(), 2, "旧轮与同 URL 新图轮次都要保留：{:?}", after.rounds);
+    assert_eq!(after.rounds[0], before.rounds[0], "旧轮提问、回答、本地路径必须原样保留");
+    assert_eq!(after.rounds[0].question, before.rounds[0].question);
+    assert_eq!(
+        after.rounds[0]
+            .answer
+            .iter()
+            .find(|b| b.kind == "image")
+            .and_then(|b| b.local_path.as_deref()),
+        Some(old_local.as_str()),
+        "旧轮回答图片本地路径不得被全归档 mapping 回写成新图路径"
+    );
+    assert_eq!(
+        std::fs::read(dir.join(&old_local)).unwrap(),
+        old_bytes_before,
+        "旧本地图文件字节必须原样保留"
+    );
+
+    let new_local = after.rounds[1]
+        .answer
+        .iter()
+        .find(|b| b.kind == "image")
+        .and_then(|b| b.local_path.clone())
+        .expect("新轮回答图片应本地落盘");
+    assert_eq!(new_local, "files/inline/ad03defc.png", "新图应按自身内容哈希落不同文件");
+    assert_ne!(new_local, old_local);
+    assert!(dir.join(&new_local).is_file(), "新轮本地文件必须真实存在：{new_local}");
+    let new_file_bytes = std::fs::read(dir.join(&new_local)).unwrap();
+    assert_ne!(new_file_bytes, old_bytes_before, "新本地文件字节应与旧文件不同");
+    assert!(
+        after.rounds[1].question.contains(&new_local),
+        "新轮提问应指向新本地路径而非外链：{}",
+        after.rounds[1].question
+    );
+    assert!(!after.rounds[1].question.contains(url_a), "新轮提问不得残留外链：{}", after.rounds[1].question);
+    assert_eq!(after.rounds[1].index, 1);
+
+    let item = backend.item(&id).unwrap();
+    assert!(item.inline_images.iter().any(|img| img.path == old_local));
+    assert!(item.inline_images.iter().any(|img| img.path == new_local));
+    let markdown = std::fs::read_to_string(dir.join("files/content.md")).unwrap();
+    assert!(markdown.contains(&format!("![旧参考图]({old_local})")), "旧轮正文应保留旧本地图：{markdown}");
+    assert!(markdown.contains(&format!("![新参考图]({new_local})")), "新轮正文应指向新本地图：{markdown}");
+    assert!(!markdown.contains(&format!("]({url_a})")), "正文不得残留该外链：{markdown}");
+    assert_eq!(markdown.matches("## 第 1 轮").count(), 1);
+    assert_eq!(markdown.matches("## 第 2 轮").count(), 1);
+    let round0_md = markdown.split("## 第 2 轮").next().unwrap();
+    assert!(round0_md.contains(&format!("![旧参考图]({old_local})")));
+    assert!(!round0_md.contains(&new_local), "旧轮正文不得被映射到新本地图：{round0_md}");
+
+    // 重复保存同 payload：轮次、旧/新本地图与正文必须稳定，且判定已是最新。
+    let third = backend.save_capture(&second_payload, &mut |_| {}).unwrap();
+    assert_eq!(third.duplicates, 1, "重复保存应判定为已是最新");
+    assert_eq!(third.items, vec![id.clone()]);
+    let after_again = backend.item_chat(&id).unwrap().unwrap();
+    assert_eq!(after_again.rounds, after.rounds, "重复保存轮次必须稳定");
+    assert_eq!(std::fs::read(dir.join(&old_local)).unwrap(), old_bytes_before);
+    assert_eq!(std::fs::read(dir.join(&new_local)).unwrap(), new_file_bytes);
+    let markdown_again = std::fs::read_to_string(dir.join("files/content.md")).unwrap();
+    assert_eq!(markdown_again, markdown, "重复保存正文必须逐字稳定");
+}

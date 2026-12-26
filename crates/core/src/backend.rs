@@ -4426,19 +4426,54 @@ impl Fullfold {
                 }
             }
         }
+        // 历史回答块已有同 URL 本地路径但本次成功解析出不同字节的 URL：
+        // 新文件只服务于本次新增/更新轮次，回填时不得改写未变化的旧轮。
+        let mut changed_image_urls: HashSet<String> = HashSet::new();
         for url in image_urls {
-            let mapped_before = base.rounds.iter().any(|round| {
-                round.answer.iter().any(|block| {
+            let historical_locals: Vec<&str> = base
+                .rounds
+                .iter()
+                .flat_map(|round| round.answer.iter())
+                .filter(|block| {
                     block.kind == "image"
                         && block.url.as_deref().map(str::trim) == Some(url.as_str())
-                        && block.local_path.is_some()
+                })
+                .filter_map(|block| block.local_path.as_deref().map(str::trim))
+                .filter(|local| !local.is_empty())
+                .collect();
+            let mapped_before = !historical_locals.is_empty();
+            let incoming_refs = incoming_image_urls.contains(url.as_str());
+            let resolved = resolved_by_url.get(url.as_str()).copied();
+            let current_failed = matches!(resolved, Some(Err(_)));
+            let current_local = match resolved {
+                Some(Ok(downloaded)) if !downloaded.fully_transparent => {
+                    Some(captured_image_paths(false, downloaded).0)
+                }
+                _ => None,
+            };
+            let current_changed = incoming_refs
+                && current_local
+                    .as_deref()
+                    .is_some_and(|local| !historical_locals.contains(&local.trim()));
+            let current_local_persisted = current_local.as_deref().is_some_and(|local| {
+                let local = local.trim();
+                base.rounds.iter().any(|round| {
+                    round.answer.iter().any(|block| {
+                        block.kind == "image"
+                            && block.local_path.as_deref().map(str::trim) == Some(local)
+                    }) || crate::chat::question_image_targets(&round.question)
+                        .iter()
+                        .any(|target| target.trim() == local)
                 })
             });
-            // 当前显式解析失败且本次轮次引用了该 URL 时，不得因历史回答块已有同 URL
-            // 本地路径而跳过，需按本次结果记录失败。
-            let current_failed = matches!(resolved_by_url.get(url.as_str()).copied(), Some(Err(_)));
-            let historical_skip =
-                mapped_before && !(current_failed && incoming_image_urls.contains(url.as_str()));
+            if mapped_before && current_changed && !current_local_persisted {
+                changed_image_urls.insert(url.clone());
+            }
+            // 当前显式解析失败，或本次成功解析出与历史旧路径不同的新内容且尚未落库时，
+            // 不得因历史回答块已有同 URL 本地路径而跳过：前者记录失败，后者为本次新轮写独立文件。
+            let historical_skip = mapped_before
+                && !(incoming_refs
+                    && (current_failed || (current_changed && !current_local_persisted)));
             if historical_skip || mapping.contains_key(&url) {
                 continue;
             }
@@ -4510,7 +4545,30 @@ impl Fullfold {
                 _ => {}
             }
         }
+        // 全归档回填只应影响本次新增/更新轮次；同 URL 字节变化产生的新映射不得改写未变化的旧轮。
+        let untouched_old_rounds: Vec<Option<crate::chat::ChatRound>> = merged
+            .rounds
+            .iter()
+            .map(|round| base.rounds.iter().find(|old| *old == round).cloned())
+            .collect();
+        let old_safe_mapping: HashMap<String, String> = mapping
+            .iter()
+            .filter(|(url, _)| !changed_image_urls.contains(url.as_str()))
+            .map(|(url, local)| (url.clone(), local.clone()))
+            .collect();
         crate::chat::apply_image_mapping(&mut merged, &mapping, &dropped_images);
+        if !changed_image_urls.is_empty() {
+            for (round, untouched_old) in merged.rounds.iter_mut().zip(untouched_old_rounds) {
+                if let Some(mut old) = untouched_old {
+                    crate::chat::apply_image_mapping_to_round(
+                        &mut old,
+                        &old_safe_mapping,
+                        &dropped_images,
+                    );
+                    *round = old;
+                }
+            }
+        }
         let new_markdown = crate::chat::render_markdown(&merged);
         if appended == 0 && mapping.is_empty() && new_markdown == old_markdown {
             self.apply_duplicate_article_meta_locked(existing, payload)?;
@@ -6336,32 +6394,32 @@ fn capture_image_key(index: usize, image: &CaptureImage) -> String {
 /// 1. 本次已成功解析（非透明占位图）的图片，其内容寻址路径 `files/inline/<sha8>.<ext>`；
 /// 2. 旧归档回答图片块里同一 URL 已记录的 `local_path`（历史已本地化事实）。
 ///
-/// 但若本次提交显式携带了同 URL 的图片且解析失败，该 URL 本次不可用，
-/// 不再采信历史映射（避免把本次失败图冒认为历史旧本地图），让合并按冲突保留两轮。
-/// 同一 URL 给出不同本地路径时同样视为不可靠，不建立映射。
+/// 本次解析成功的内容哈希优先于历史旧路径（同 URL 字节变化时可稳定对应到旧轮中内容相同的
+/// 新本地图，重复保存不重复追加）；本次显式解析失败的 URL 不采信任何历史映射，避免把失败图
+/// 冒认为旧本地图。仅当本次未携带该 URL 时才回退历史映射，且同一 URL 历史本地路径冲突时不建立映射。
 fn question_image_aliases(
     base: &crate::chat::ChatArchive,
     resolved: &HashMap<String, DownloadResult>,
     images: &[CaptureImage],
 ) -> HashMap<String, String> {
-    let mut by_url: HashMap<String, Option<String>> = HashMap::new();
-    let mut current_unusable: HashSet<String> = HashSet::new();
-    let mut add = |url: &str, local: String| {
+    fn record(map: &mut HashMap<String, Option<String>>, url: &str, local: &str) {
         let url = url.trim();
-        let local = local.trim().to_string();
+        let local = local.trim();
         if url.is_empty() || local.is_empty() {
             return;
         }
-        match by_url.get(url) {
+        match map.get(url) {
             None => {
-                by_url.insert(url.to_string(), Some(local));
+                map.insert(url.to_string(), Some(local.to_string()));
             }
-            Some(Some(previous)) if previous != &local => {
-                by_url.insert(url.to_string(), None);
+            Some(Some(previous)) if previous != local => {
+                map.insert(url.to_string(), None);
             }
             _ => {}
         }
-    };
+    }
+    let mut current: HashMap<String, Option<String>> = HashMap::new();
+    let mut current_failed: HashSet<String> = HashSet::new();
     for (index, image) in images.iter().enumerate() {
         let url = image.url.trim();
         if url.is_empty() {
@@ -6371,32 +6429,43 @@ fn question_image_aliases(
         match resolved.get(&key) {
             Some(Ok(downloaded)) if !downloaded.fully_transparent => {
                 let (local, _original) = captured_image_paths(false, downloaded);
-                add(url, local);
+                record(&mut current, url, &local);
             }
             // 本次显式解析失败：该 URL 本次不可信，禁止回落到历史映射。
             Some(Err(_)) => {
-                current_unusable.insert(url.to_string());
+                current_failed.insert(url.to_string());
             }
             _ => {}
         }
     }
+    let mut historical: HashMap<String, Option<String>> = HashMap::new();
     for round in &base.rounds {
         for block in &round.answer {
             if block.kind == "image"
                 && let (Some(url), Some(local)) = (block.url.as_deref(), block.local_path.as_deref())
-                && !current_unusable.contains(url.trim())
             {
-                add(url, local.to_string());
+                record(&mut historical, url, local);
             }
         }
     }
-    for url in current_unusable {
-        by_url.insert(url, None);
+    let mut aliases = HashMap::new();
+    for (url, local) in historical {
+        if current_failed.contains(&url) || current.contains_key(&url) {
+            continue;
+        }
+        if let Some(local) = local {
+            aliases.insert(url, local);
+        }
     }
-    by_url
-        .into_iter()
-        .filter_map(|(url, local)| local.map(|local| (url, local)))
-        .collect()
+    for (url, local) in current {
+        if current_failed.contains(&url) {
+            continue;
+        }
+        if let Some(local) = local {
+            aliases.insert(url, local);
+        }
+    }
+    aliases
 }
 
 /// 记录本次已落盘图片的 URL 别名，供视频封面在同 URL 同内容时就地复用。
