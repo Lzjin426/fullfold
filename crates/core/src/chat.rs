@@ -585,7 +585,40 @@ pub fn merge_rounds(old: &ChatArchive, incoming: &ChatArchive) -> (ChatArchive, 
 }
 
 fn normalize_question(question: &str) -> String {
-    question.split_whitespace().collect::<Vec<_>>().join(" ")
+    canonicalize_question_images(question)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// 提问内 Markdown 图片目标归一到占位符：首次落盘后旧轮次提问里的图片会被本地化为
+/// `files/inline/…`，而页面再次抓取仍带远程 URL / data URL。续存比对提问时忽略图片目标差异，
+/// 避免同一轮（含用户配图）被误判为新轮次而重复追加；alt 文本仍参与比对。
+fn canonicalize_question_images(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find("![") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let Some(close_bracket) = after.find(']') else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        let after_bracket = &after[close_bracket + 1..];
+        if let Some(stripped) = after_bracket.strip_prefix('(')
+            && let Some(end) = stripped.find(')')
+        {
+            out.push_str("![");
+            out.push_str(&after[..close_bracket]);
+            out.push_str("](img)");
+            rest = &stripped[end + 1..];
+            continue;
+        }
+        out.push_str("![");
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 /// 旧回答是否可被本次回答覆盖：旧为空、或旧是本次的流式前缀（含逐字相同的完整回答）。
@@ -864,6 +897,30 @@ mod tests {
             "https://chatgpt.com/c/abc"
         );
         assert_eq!(normalize_source_url("  "), "");
+    }
+
+    #[test]
+    fn question_with_localized_image_is_not_duplicated_on_resume() {
+        let mut old = sample_archive(None);
+        old.rounds.truncate(1);
+        old.rounds[0].question = "看图回答。\n![参考图](files/inline/abcd1234.png)".to_string();
+        let mut incoming = old.clone();
+        incoming.rounds[0].question = "看图回答。\n![参考图](https://images.example.test/ref.png)".to_string();
+        incoming.rounds.push(ChatRound {
+            index: 1,
+            question: "第二轮追问。".to_string(),
+            answer: vec![ChatBlock {
+                kind: "paragraph".to_string(),
+                text: "第二轮回答。".to_string(),
+                ..Default::default()
+            }],
+        });
+
+        let (merged, changed) = merge_rounds(&old, &incoming);
+        assert_eq!(changed, 1, "仅追加第 2 轮，不重复追加带图提问");
+        assert_eq!(merged.rounds.len(), 2);
+        assert_eq!(merged.rounds[0].question, old.rounds[0].question, "旧轮次本地图片引用必须原样保留");
+        assert_eq!(merged.rounds[1].question, "第二轮追问。");
     }
 
     #[test]

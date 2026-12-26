@@ -44,7 +44,9 @@ function canonicalNoQuery(url: URL): string {
 }
 
 const CHATGPT_ID_RE = /\/c\/([A-Za-z0-9-]+)/;
+const CHATGPT_SHARE_RE = /\/share\/([A-Za-z0-9-]+)/;
 const DEEPSEEK_ID_RE = /\/a\/chat\/s\/([A-Za-z0-9_-]+)/;
+const DEEPSEEK_SHARE_RE = /\/share\/([A-Za-z0-9_-]+)/;
 
 export const AI_CHAT_SITE_CONFIGS: readonly AiChatSiteConfig[] = [
   {
@@ -52,11 +54,20 @@ export const AI_CHAT_SITE_CONFIGS: readonly AiChatSiteConfig[] = [
     label: 'ChatGPT',
     matchUrl: (raw) => {
       const u = safeUrl(raw);
-      return !!u && hostIs(u, 'chatgpt.com', 'chat.openai.com') && CHATGPT_ID_RE.test(u.pathname);
+      return (
+        !!u &&
+        hostIs(u, 'chatgpt.com', 'chat.openai.com') &&
+        (CHATGPT_ID_RE.test(u.pathname) || CHATGPT_SHARE_RE.test(u.pathname))
+      );
     },
+    // 登录对话 `/c/<id>` 与公开分享 `/share/<id>` 各自归一、永不互相合并：
+    // 两者 ID 体系不同，没有同一对话的身份依据。
     normalizeUrl: (u) => {
       const m = CHATGPT_ID_RE.exec(u.pathname);
-      return m ? `${u.protocol}//${u.host}/c/${m[1]}` : canonicalNoQuery(u);
+      if (m) return `${u.protocol}//${u.host}/c/${m[1]}`;
+      const share = CHATGPT_SHARE_RE.exec(u.pathname);
+      if (share) return `${u.protocol}//${u.host}/share/${share[1]}`;
+      return canonicalNoQuery(u);
     },
     titleSelectors: ['[data-testid="conversation-title"]', 'header h1', 'title'],
     modelSelectors: [
@@ -65,10 +76,24 @@ export const AI_CHAT_SITE_CONFIGS: readonly AiChatSiteConfig[] = [
       'button[aria-label*="模型"]',
       'button[aria-label*="model"]',
     ],
-    userSelectors: ['[data-message-author-role="user"]', '[data-role="user"]'],
-    assistantSelectors: ['[data-message-author-role="assistant"]'],
+    // 2026-12 实站对话转录改为 `ol[data-conversation-transcript] > li[data-message-role]`，
+    // 旧 `[data-message-author-role]` 保留兼容历史页面与夹具。
+    userSelectors: [
+      '[data-message-role="user"]',
+      '[data-message-author-role="user"]',
+      '[data-role="user"]',
+    ],
+    assistantSelectors: [
+      '[data-message-role="assistant"]',
+      '[data-message-author-role="assistant"]',
+    ],
     answerRootSelectors: ['.markdown', '[data-message-author-role="assistant"]'],
-    thinkingSelectors: ['[data-testid*="thinking"]', '[data-testid*="reasoning"]', '.thought-block'],
+    thinkingSelectors: [
+      '[data-cot]',
+      '[data-testid*="thinking"]',
+      '[data-testid*="reasoning"]',
+      '.thought-block',
+    ],
     modelAttrSelectors: ['[data-model]'],
   },
   {
@@ -76,11 +101,21 @@ export const AI_CHAT_SITE_CONFIGS: readonly AiChatSiteConfig[] = [
     label: 'DeepSeek',
     matchUrl: (raw) => {
       const u = safeUrl(raw);
-      return !!u && hostIs(u, 'chat.deepseek.com') && (DEEPSEEK_ID_RE.test(u.pathname) || u.pathname.startsWith('/a/chat'));
+      return (
+        !!u &&
+        hostIs(u, 'chat.deepseek.com') &&
+        (DEEPSEEK_ID_RE.test(u.pathname) ||
+          DEEPSEEK_SHARE_RE.test(u.pathname) ||
+          u.pathname.startsWith('/a/chat'))
+      );
     },
+    // 登录对话 `/a/chat/s/<id>` 与公开分享 `/share/<id>` 同样保持独立身份。
     normalizeUrl: (u) => {
       const m = DEEPSEEK_ID_RE.exec(u.pathname);
-      return m ? `${u.protocol}//${u.host}/a/chat/s/${m[1]}` : canonicalNoQuery(u);
+      if (m) return `${u.protocol}//${u.host}/a/chat/s/${m[1]}`;
+      const share = DEEPSEEK_SHARE_RE.exec(u.pathname);
+      if (share) return `${u.protocol}//${u.host}/share/${share[1]}`;
+      return canonicalNoQuery(u);
     },
     titleSelectors: ['.ds-chat-title', '[data-testid="chat-title"]', 'header h1', 'title'],
     modelSelectors: [
@@ -89,14 +124,22 @@ export const AI_CHAT_SITE_CONFIGS: readonly AiChatSiteConfig[] = [
       'button[aria-label*="模型"]',
       'button[aria-label*="model"]',
     ],
-    userSelectors: ['.ds-message[data-role="user"]', '[data-role="user"]', '[data-message-author-role="user"]'],
+    // 2026-12 实站消息 `.ds-message` 不再带 data-role：用户消息无 `.ds-markdown`，
+    // 助手消息含 `.ds-markdown.ds-assistant-message-main-content`。用 `:has` 区分并保留旧选择器。
+    userSelectors: [
+      '.ds-message:not([data-role]):not(:has(.ds-assistant-message-main-content))',
+      '.ds-message[data-role="user"]',
+      '[data-role="user"]',
+      '[data-message-author-role="user"]',
+    ],
     assistantSelectors: [
+      '.ds-message:has(.ds-assistant-message-main-content)',
       '.ds-message[data-role="assistant"]',
       '[data-role="assistant"]',
       '[data-message-author-role="assistant"]',
     ],
-    answerRootSelectors: ['.ds-markdown', '.markdown'],
-    thinkingSelectors: ['.ds-think', '[data-thinking]', '.thinking-block'],
+    answerRootSelectors: ['.ds-markdown.ds-assistant-message-main-content', '.ds-markdown', '.markdown'],
+    thinkingSelectors: ['.ds-think-content', '.ds-think', '[data-thinking]', '.thinking-block'],
     modelAttrSelectors: ['[data-model]'],
   },
   {

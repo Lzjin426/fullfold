@@ -362,3 +362,115 @@ describe('返修阻断回归：x.com Grok 会话隔离 / 空 user turn 配对 / 
     expect(renderChatBlock({ kind: 'source', text: '  纯文本  ' })).toBe('- 纯文本');
   });
 });
+
+describe('2026-12 实站结构回归（合成夹具）与公开分享链接', () => {
+  it('分享链接纳入识别，且与登录对话 URL 保守分离（不同 ID 不合并）', () => {
+    expect(detectAiChatSite('https://chatgpt.com/share/abc-123')?.id).toBe('chatgpt');
+    expect(detectAiChatSite('https://chat.deepseek.com/share/abc_123')?.id).toBe('deepseek');
+    expect(detectAiChatSite('https://chatgpt.com/share/')).toBeNull();
+    expect(normalizeAiChatUrl('https://chatgpt.com/share/abc-123?utm=1#top')).toBe(
+      'https://chatgpt.com/share/abc-123',
+    );
+    expect(normalizeAiChatUrl('https://chatgpt.com/c/abc-123?model=gpt-5')).toBe(
+      'https://chatgpt.com/c/abc-123',
+    );
+    expect(normalizeAiChatUrl('https://chatgpt.com/share/abc-123')).not.toBe(
+      normalizeAiChatUrl('https://chatgpt.com/c/abc-123'),
+    );
+    expect(normalizeAiChatUrl('https://chatgpt.com/share/other')).not.toBe(
+      normalizeAiChatUrl('https://chatgpt.com/share/abc-123'),
+    );
+    expect(normalizeAiChatUrl('https://chat.deepseek.com/share/abc_123?x=1')).toBe(
+      'https://chat.deepseek.com/share/abc_123',
+    );
+    expect(normalizeAiChatUrl('https://chat.deepseek.com/a/chat/s/abc_123')).toBe(
+      'https://chat.deepseek.com/a/chat/s/abc_123',
+    );
+    expect(normalizeAiChatUrl('https://chat.deepseek.com/share/abc_123')).not.toBe(
+      normalizeAiChatUrl('https://chat.deepseek.com/a/chat/s/abc_123'),
+    );
+    expect(normalizeAiChatUrl('https://chat.deepseek.com/share/other')).not.toBe(
+      normalizeAiChatUrl('https://chat.deepseek.com/share/abc_123'),
+    );
+  });
+
+  it('ChatGPT 2026 结构：li[data-message-role] / [data-cot] / data-code-language 全保真', () => {
+    const url = 'https://chatgpt.com/share/abc-123';
+    const html = readFileSync(resolve(process.cwd(), 'test', 'fixtures', 'ai-chat', 'chatgpt-2026.html'), 'utf-8');
+    const doc = new JSDOM(html, { url }).window.document;
+    const extracted = extractChatArchive(doc, url, { now: NOW });
+    expect(extracted).not.toBeNull();
+    const archive = extracted!.archive;
+    expect(archive.platform).toBe('chatgpt');
+    expect(archive.title).toBe('模板语法速查');
+    expect(archive.model).toBe('GPT-5.2');
+    expect(archive.source_url).toBe('https://chatgpt.com/share/abc-123');
+    expect(archive.rounds.map((r) => r.index)).toEqual([0, 1]);
+    expect(archive.rounds[0]!.question).toContain('画一座海边拱廊');
+    expect(archive.rounds[1]!.question).toContain('用 Rust 写影长函数');
+    expect(archive.rounds[1]!.question).toContain('![参考图](https://images.example.test/chat/user-ref.png)');
+
+    const answer0 = archive.rounds[0]!.answer;
+    const thinking = answer0.find((b) => b.kind === 'thinking');
+    expect(thinking?.collapsed).toBe(true);
+    expect(thinking?.text).toContain('思考了 8 秒');
+    expect(answer0.some((b) => b.kind === 'paragraph' && b.text.includes('思考了 8 秒'))).toBe(false);
+    const py = answer0.find((b) => b.kind === 'code')!;
+    expect(py.lang).toBe('python');
+    expect(py.text).toContain('from math import radians, tan');
+    expect(answer0.some((b) => b.kind === 'paragraph' && b.text.trim() === 'python')).toBe(false);
+    const image = answer0.find((b) => b.kind === 'image')!;
+    expect(image.url).toBe('https://images.example.test/chat/arcade.png');
+    expect(image.prompt).toBe('合成提示词：海边拱廊与长影。');
+    expect(answer0.some((b) => b.kind === 'table')).toBe(true);
+    expect(answer0.some((b) => b.kind === 'quote')).toBe(true);
+
+    const answer1 = archive.rounds[1]!.answer;
+    const rust = answer1.find((b) => b.kind === 'code')!;
+    expect(rust.lang).toBe('rust');
+    expect(answer1.some((b) => b.kind === 'formula' && b.text === 'L = \\frac{h}{\\tan\\alpha}')).toBe(true);
+    const all = JSON.stringify(archive);
+    expect(all).not.toContain('侧栏里的旧回答');
+    expect(all).not.toContain('给 chatgpt 发送消息');
+    expect(all).not.toContain('发送');
+  });
+
+  it('DeepSeek 2026 结构：.ds-message 无 data-role / .ds-think-content / 代码横幅不泄漏', () => {
+    const url = 'https://chat.deepseek.com/share/abc_123';
+    const html = readFileSync(resolve(process.cwd(), 'test', 'fixtures', 'ai-chat', 'deepseek-2026.html'), 'utf-8');
+    const doc = new JSDOM(html, { url }).window.document;
+    const extracted = extractChatArchive(doc, url, { now: NOW });
+    expect(extracted).not.toBeNull();
+    const archive = extracted!.archive;
+    expect(archive.platform).toBe('deepseek');
+    expect(archive.title).toBe('模板语法速查');
+    expect(archive.model).toBe('DeepSeek V4');
+    expect(archive.source_url).toBe('https://chat.deepseek.com/share/abc_123');
+    expect(archive.rounds.map((r) => r.index)).toEqual([0, 1]);
+    expect(archive.rounds[0]!.question).toContain('画一座海边拱廊');
+    expect(archive.rounds[1]!.question).toContain('用 Rust 写影长函数');
+    expect(archive.rounds[1]!.question).toContain('![参考图](https://images.example.test/chat/user-ref.png)');
+
+    const answer0 = archive.rounds[0]!.answer;
+    const thinking = answer0.find((b) => b.kind === 'thinking');
+    expect(thinking?.collapsed).toBe(true);
+    expect(thinking?.text).toContain('先确定海平线和消失点');
+    expect(JSON.stringify(answer0)).not.toContain('已思考');
+    const py = answer0.find((b) => b.kind === 'code')!;
+    expect(py.lang).toBe('python');
+    expect(py.text).toContain('from math import radians, tan');
+    expect(answer0.some((b) => b.kind === 'paragraph' && b.text.trim() === 'python')).toBe(false);
+    const image = answer0.find((b) => b.kind === 'image')!;
+    expect(image.url).toBe('https://images.example.test/chat/arcade.png');
+    expect(image.prompt).toBe('合成提示词：海边拱廊与长影。');
+    expect(answer0.some((b) => b.kind === 'table')).toBe(true);
+
+    const answer1 = archive.rounds[1]!.answer;
+    const rust = answer1.find((b) => b.kind === 'code')!;
+    expect(rust.lang).toBe('rust');
+    expect(answer1.some((b) => b.kind === 'formula' && b.text === 'L = \\frac{h}{\\tan\\alpha}')).toBe(true);
+    const all = JSON.stringify(archive);
+    expect(all).not.toContain('历史对话');
+    expect(all).not.toContain('展开');
+  });
+});

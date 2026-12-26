@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>模板语法速查 - DeepSeek</title>
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <nav aria-label="历史对话"><a href="/a/chat/s/older">历史对话</a></nav>
+    </aside>
+    <header>
+      <div class="ds-chat-title">模板语法速查</div>
+      <span class="ds-model-label">DeepSeek V4</span>
+    </header>
+    <div class="ds-virtual-list ds-scroll-area">
+      <div class="ds-virtual-list-items">
+        <div class="ds-virtual-list-visible-items">
+          <div data-virtual-list-item-key="1">
+            <div class="d29f3d7d ds-message">
+              <div class="fbb737a4">
+                <div class="ds-collapsible-text"><div><span>画一座海边拱廊，说明光线与代码。</span></div></div>
+                <button class="ds-collapsible-text-toggle-button" aria-label="展开">展开</button>
+              </div>
+            </div>
+          </div>
+          <div data-virtual-list-item-key="2">
+            <div class="_4f9bf79">
+              <div class="ds-message">
+                <div class="_74c0879">
+                  <div class="think-header"><span>已思考（用时 8 秒）</span></div>
+                  <div class="e1675d8b ds-think-content">
+                    <div class="ds-markdown"><p class="ds-markdown-paragraph">先确定海平线和消失点，再决定暖冷对比。</p></div>
+                  </div>
+                  <div class="ds-markdown ds-assistant-message-main-content">
+                    <p class="ds-markdown-paragraph">先定海平线，再用暖色石材与冷色海水对比。</p>
+                    <div class="md-code-block">
+                      <div class="md-code-block-banner-wrap"><div class="md-code-block-banner"><span>python</span><button>复制</button><button>下载</button></div></div>
+                      <pre>from math import radians, tan
+shadow = 4 / tan(radians(20))
+print(round(shadow, 2))</pre>
+                    </div>
+                    <figure class="art"><img src="https://images.example.test/chat/arcade.png" alt="合成拱廊图" width="1200" height="525" data-prompt="合成提示词：海边拱廊与长影。"><figcaption>Prompt：合成提示词：海边拱廊与长影。</figcaption></figure>
+                    <table><thead><tr><th>时段</th><th>光线</th></tr></thead><tbody><tr><td>清晨</td><td>低角度侧光</td></tr><tr><td>黄昏</td><td>暖逆光</td></tr></tbody></table>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div data-virtual-list-item-key="3">
+            <div class="d29f3d7d ds-message">
+              <div class="fbb737a4">
+                <div class="ds-collapsible-text"><div><span>用 Rust 写影长函数，并对照参考图。</span></div></div>
+                <figure class="user-upload"><img src="https://images.example.test/chat/user-ref.png" alt="参考图" width="640" height="480"></figure>
+              </div>
+            </div>
+          </div>
+          <div data-virtual-list-item-key="4">
+            <div class="_4f9bf79">
+              <div class="ds-message">
+                <div class="_74c0879">
+                  <div class="think-header"><span>已思考（用时 2 秒）</span></div>
+                  <div class="e1675d8b ds-think-content">
+                    <div class="ds-markdown"><p class="ds-markdown-paragraph">写出影长公式并用 Rust 验证。</p></div>
+                  </div>
+                  <div class="ds-markdown ds-assistant-message-main-content">
+                    <p class="ds-markdown-paragraph">公式：<span class="katex"><span class="katex-mathml"><math><semantics><annotation encoding="application/x-tex">L = h / \tan \alpha</annotation></semantics></math></span><span class="katex-html" aria-hidden="true">L = h / tan α</span></span>。</p>
+                    <div class="formula"><span class="katex-display"><annotation encoding="application/x-tex">L = \frac{h}{\tan\alpha}</annotation></span></div>
+                    <div class="md-code-block">
+                      <div class="md-code-block-banner-wrap"><div class="md-code-block-banner"><span>rust</span><button>复制</button></div></div>
+                      <pre>fn shadow_len(h: f64, deg: f64) -> f64 {
+    h / deg.to_radians().tan()
+}</pre>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>
