@@ -4353,7 +4353,13 @@ impl Fullfold {
                 incoming.source_url.trim()
             },
         );
-        let (mut merged, appended) = crate::chat::merge_rounds(&base, incoming);
+        // 本地已落盘图片（`files/inline/…`）与本次远端/内联重试图片的可靠对应：
+        // 只采信旧归档里同 URL 已记录本地路径的图片块，以及本次已解析且内容寻址路径唯一的图片；
+        // 无法证明对应（未下载成功、或旧路径与新内容哈希不一致）时不建立映射，按冲突保留两轮。
+        let question_image_aliases =
+            question_image_aliases(&base, resolved, &payload.images);
+        let (mut merged, appended) =
+            crate::chat::merge_rounds_with_question_images(&base, incoming, &question_image_aliases);
         merged.source_url = normalized_source.clone();
         let incoming_title = payload.source.title.trim();
         let title = if incoming_title.is_empty() {
@@ -4392,20 +4398,9 @@ impl Fullfold {
                     }
                 }
             }
-            // 提问内联配图：兼容 http(s) 与 data:image，按出现顺序提取到 `)` 为止。
-            let mut rest = round.question.as_str();
-            loop {
-                let http = rest.find("](http");
-                let data = rest.find("](data:image/");
-                let next = match (http, data) {
-                    (Some(a), Some(b)) => Some(a.min(b)),
-                    (a, b) => a.or(b),
-                };
-                let Some(pos) = next else { break };
-                let tail = &rest[pos + 2..];
-                let Some(end) = tail.find(')') else { break };
-                push_url(&tail[..end], &mut image_urls);
-                rest = &tail[end..];
+            // 提问内联配图：用与合并比对同一套 Markdown 图片解析（URL 含成对括号也完整保留）。
+            for target in crate::chat::question_image_targets(&round.question) {
+                push_url(target.as_str(), &mut image_urls);
             }
         }
         let mut mapping: HashMap<String, String> = HashMap::new();
@@ -6310,6 +6305,60 @@ fn capture_image_key(index: usize, image: &CaptureImage) -> String {
     } else {
         format!("url:{}", image.url)
     }
+}
+
+/// 续存时建立「提问图片 URL → 本地内容寻址路径」的可靠对应表。
+///
+/// 来源只有两类可靠证据：
+/// 1. 旧归档回答图片块里同一 URL 已记录的 `local_path`（历史已本地化事实）；
+/// 2. 本次已成功解析（非透明占位图）的图片，其内容寻址路径 `files/inline/<sha8>.<ext>`。
+///
+/// 同一 URL 在不同来源给出不同本地路径时视为不可靠，刻意不建立映射，让合并按冲突保留两轮；
+/// 下载失败/重试失败的图片没有本地路径，也不建立映射。
+fn question_image_aliases(
+    base: &crate::chat::ChatArchive,
+    resolved: &HashMap<String, DownloadResult>,
+    images: &[CaptureImage],
+) -> HashMap<String, String> {
+    let mut by_url: HashMap<String, Option<String>> = HashMap::new();
+    let mut add = |url: &str, local: String| {
+        let url = url.trim();
+        let local = local.trim().to_string();
+        if url.is_empty() || local.is_empty() {
+            return;
+        }
+        match by_url.get(url) {
+            None => {
+                by_url.insert(url.to_string(), Some(local));
+            }
+            Some(Some(previous)) if previous != &local => {
+                by_url.insert(url.to_string(), None);
+            }
+            _ => {}
+        }
+    };
+    for round in &base.rounds {
+        for block in &round.answer {
+            if block.kind == "image"
+                && let (Some(url), Some(local)) = (block.url.as_deref(), block.local_path.as_deref())
+            {
+                add(url, local.to_string());
+            }
+        }
+    }
+    for (index, image) in images.iter().enumerate() {
+        let key = capture_image_key(index, image);
+        if let Some(Ok(downloaded)) = resolved.get(&key)
+            && !downloaded.fully_transparent
+        {
+            let (local, _original) = captured_image_paths(false, downloaded);
+            add(&image.url, local);
+        }
+    }
+    by_url
+        .into_iter()
+        .filter_map(|(url, local)| local.map(|local| (url, local)))
+        .collect()
 }
 
 /// 记录本次已落盘图片的 URL 别名，供视频封面在同 URL 同内容时就地复用。

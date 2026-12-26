@@ -686,3 +686,323 @@ fn continuation_drops_failed_data_image_and_records_failed_remote_image() {
         "失败的普通外链图保留原地址供后续重试"
     );
 }
+
+// ---------------------------------------------------------------------------
+// 盲审阻断回归：同文字不同图片的提问身份、虚拟列表索引重用、带括号 URL、历史失败图重试
+// ---------------------------------------------------------------------------
+
+/// 与 PNG_DATA_URL 不同的合法合成 PNG（8×8 蓝色），与 A 图内容哈希不同。
+const PNG_A_DATA_URL: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAFElEQVR4nGM8UWHDgA0wYRUdtBIALYsBjOsoCe8AAAAASUVORK5CYII=";
+const PNG_B_DATA_URL: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAFElEQVR4nGPUqDjBgA0wYRUdtBIAHOcBeDC+JtEAAAAASUVORK5CYII=";
+
+fn image_question_round(index: u32, url: &str, alt: &str, answer_text: &str) -> ChatRound {
+    ChatRound {
+        index,
+        question: format!("看图回答。\n![{alt}]({url})"),
+        answer: if answer_text.is_empty() {
+            Vec::new()
+        } else {
+            vec![ChatBlock {
+                kind: "paragraph".to_string(),
+                text: answer_text.to_string(),
+                ..Default::default()
+            }]
+        },
+    }
+}
+
+fn payload_with_images(source_url: &str, rounds: Vec<ChatRound>, images: &[(&str, &str)]) -> CapturePayload {
+    let mut archive = archive(rounds, "whole", None);
+    archive.source_url = source_url.to_string();
+    let markdown = render_markdown(&archive);
+    CapturePayload {
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: source_url.to_string(),
+            title: archive.title.clone(),
+            site: "chatgpt.com".to_string(),
+            author: None,
+            published_at: None,
+            excerpt: None,
+        },
+        images: images
+            .iter()
+            .map(|(url, data_url)| CaptureImage {
+                url: (*url).to_string(),
+                alt: "参考图".to_string(),
+                role: "inline".to_string(),
+                data_base64: Some((*data_url).to_string()),
+                ..Default::default()
+            })
+            .collect(),
+        article: Some(CaptureArticle {
+            markdown,
+            html: String::new(),
+            text: String::new(),
+            reading_min: 1,
+            template: None,
+            chat: Some(archive),
+        }),
+        ..Default::default()
+    }
+}
+
+fn question_has_local_path(question: &str) -> bool {
+    question.contains("](files/inline/")
+}
+
+fn assert_conflicting_image_with_reused_index_keeps_both_rounds(old_answer: &str, incoming_answer: &str) {
+    let url_a = "https://images.example.test/chat/img-a.png";
+    let url_b = "https://images.example.test/chat/img-b.png";
+    let conv = "https://chatgpt.com/share/identity-conflict";
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("library");
+    let backend = Fullfold::open(&root).unwrap();
+
+    let first = backend
+        .save_capture(
+            &payload_with_images(conv, vec![image_question_round(0, url_a, "参考图", old_answer)], &[(url_a, PNG_A_DATA_URL)]),
+            &mut |_| {},
+        )
+        .unwrap();
+    let id = first.items[0].clone();
+    let before = backend.item_chat(&id).unwrap().unwrap();
+    assert!(question_has_local_path(&before.rounds[0].question), "旧轮次提问图应先本地化：{}", before.rounds[0].question);
+
+    // 虚拟长列表索引重用：新渲染的同一 index 复用位上是同文字、不同图片的另一轮。
+    let second = backend
+        .save_capture(
+            &payload_with_images(conv, vec![image_question_round(0, url_b, "参考图", incoming_answer)], &[(url_b, PNG_B_DATA_URL)]),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(second.accepted, 1);
+    assert_eq!(article_count(&backend), 1, "同会话仍是一条");
+    let after = backend.item_chat(&id).unwrap().unwrap();
+    assert_eq!(after.rounds.len(), 2, "图片身份冲突必须保留两轮，不得串答或漏轮：{:?}", after.rounds);
+    assert_eq!(after.rounds[0], before.rounds[0], "旧轮次提问、回答与本地图必须原样保留");
+    assert_eq!(after.rounds[1].index, 1, "冲突轮次应分配新 index 保留");
+    assert_eq!(after.rounds[1].answer[0].text, incoming_answer);
+    assert!(after.rounds[1].question.contains("files/inline/ad03defc.png"), "新轮次应保留自己的本地图：{}", after.rounds[1].question);
+    assert!(after.rounds[0].question.contains("files/inline/792e9714.png"));
+}
+
+#[test]
+fn reused_index_same_text_different_image_old_answer_empty_no_cross_answer() {
+    assert_conflicting_image_with_reused_index_keeps_both_rounds("", "新图片的完整回答。");
+}
+
+#[test]
+fn reused_index_same_text_different_image_old_answer_prefix_no_cross_answer() {
+    assert_conflicting_image_with_reused_index_keeps_both_rounds("旧图回答开头", "旧图回答开头，继续写完。");
+}
+
+#[test]
+fn reused_index_same_text_different_image_old_answer_complete_no_dropped_round() {
+    assert_conflicting_image_with_reused_index_keeps_both_rounds("旧图的完整回答。", "新图片的完整回答。");
+}
+
+#[test]
+fn repeated_whole_save_with_question_image_keeps_single_round_and_old_local_image() {
+    let url_a = "https://images.example.test/chat/img-a.png";
+    let conv = "https://chatgpt.com/share/repeat-same-image";
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("library");
+    let backend = Fullfold::open(&root).unwrap();
+    let first = backend
+        .save_capture(
+            &payload_with_images(conv, vec![image_question_round(0, url_a, "参考图", "第一轮回答。")], &[(url_a, PNG_A_DATA_URL)]),
+            &mut |_| {},
+        )
+        .unwrap();
+    let id = first.items[0].clone();
+    let before = backend.item_chat(&id).unwrap().unwrap();
+    let mut rounds = vec![
+        image_question_round(0, url_a, "参考图", "第一轮回答。"),
+        ChatRound {
+            index: 1,
+            question: "追加的新一轮。".to_string(),
+            answer: vec![ChatBlock {
+                kind: "paragraph".to_string(),
+                text: "新回答。".to_string(),
+                ..Default::default()
+            }],
+        },
+    ];
+    let second = backend
+        .save_capture(&payload_with_images(conv, rounds.clone(), &[(url_a, PNG_A_DATA_URL)]), &mut |_| {})
+        .unwrap();
+    assert_eq!(second.accepted, 1);
+    assert_eq!(article_count(&backend), 1);
+    let after = backend.item_chat(&id).unwrap().unwrap();
+    assert_eq!(after.rounds.len(), 2);
+    assert_eq!(after.rounds[0], before.rounds[0], "重复保存只保留一轮，旧本地图与回答原样保留");
+    assert!(after.rounds[0].question.contains("files/inline/792e9714.png"));
+    // 幂等再存一次：仍 2 轮。
+    rounds.push(ChatRound {
+        index: 2,
+        question: "第三轮。".to_string(),
+        answer: vec![ChatBlock { kind: "paragraph".to_string(), text: "第三答。".to_string(), ..Default::default() }],
+    });
+    let again = backend
+        .save_capture(&payload_with_images(conv, rounds, &[(url_a, PNG_A_DATA_URL)]), &mut |_| {})
+        .unwrap();
+    assert_eq!(again.accepted, 1);
+    let after2 = backend.item_chat(&id).unwrap().unwrap();
+    assert_eq!(after2.rounds.len(), 3);
+    assert_eq!(after2.rounds.iter().filter(|r| r.question.contains("看图回答")).count(), 1);
+}
+
+#[test]
+fn different_share_url_same_text_and_image_stays_isolated() {
+    let url_a = "https://images.example.test/chat/img-a.png";
+    let conv_a = "https://chatgpt.com/share/iso-a";
+    let conv_b = "https://chatgpt.com/share/iso-b";
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("library");
+    let backend = Fullfold::open(&root).unwrap();
+    let a = backend
+        .save_capture(
+            &payload_with_images(conv_a, vec![image_question_round(0, url_a, "参考图", "A 回答。")], &[(url_a, PNG_A_DATA_URL)]),
+            &mut |_| {},
+        )
+        .unwrap();
+    let b = backend
+        .save_capture(
+            &payload_with_images(conv_b, vec![image_question_round(0, url_a, "参考图", "B 回答。")], &[(url_a, PNG_A_DATA_URL)]),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(article_count(&backend), 2, "不同分享 ID 不得合并");
+    assert_ne!(a.items[0], b.items[0]);
+    assert_eq!(backend.item_chat(&a.items[0]).unwrap().unwrap().rounds[0].answer[0].text, "A 回答。");
+    assert_eq!(backend.item_chat(&b.items[0]).unwrap().unwrap().rounds[0].answer[0].text, "B 回答。");
+}
+
+#[test]
+fn question_image_url_with_parentheses_localizes_and_dedupes() {
+    let url = "https://images.example.test/chat/ref(1).png";
+    let conv = "https://chatgpt.com/share/paren-image";
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("library");
+    let backend = Fullfold::open(&root).unwrap();
+    let first = backend
+        .save_capture(
+            &payload_with_images(conv, vec![image_question_round(0, url, "带括号图", "第一轮回答。")], &[(url, PNG_A_DATA_URL)]),
+            &mut |_| {},
+        )
+        .unwrap();
+    let id = first.items[0].clone();
+    let before = backend.item_chat(&id).unwrap().unwrap();
+    assert!(
+        question_has_local_path(&before.rounds[0].question),
+        "带括号图片 URL 必须能正常本地化：{}",
+        before.rounds[0].question
+    );
+    let dir = item_dir(&root, &id);
+    assert!(dir.join("files/inline/792e9714.png").is_file());
+
+    let second = backend
+        .save_capture(
+            &payload_with_images(
+                conv,
+                vec![
+                    image_question_round(0, url, "带括号图", "第一轮回答。"),
+                    ChatRound {
+                        index: 1,
+                        question: "括号图后的追问。".to_string(),
+                        answer: vec![ChatBlock { kind: "paragraph".to_string(), text: "追问回答。".to_string(), ..Default::default() }],
+                    },
+                ],
+                &[(url, PNG_A_DATA_URL)],
+            ),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(second.accepted, 1);
+    let after = backend.item_chat(&id).unwrap().unwrap();
+    assert_eq!(after.rounds.len(), 2, "带括号 URL 重复保存不得重复追加：{:?}", after.rounds);
+    assert_eq!(after.rounds[0], before.rounds[0]);
+    let markdown = std::fs::read_to_string(dir.join("files/content.md")).unwrap();
+    assert!(markdown.contains("files/inline/792e9714.png"));
+    assert!(!markdown.contains("ref(1).png"), "正文应改指本地路径：{markdown}");
+}
+
+#[test]
+fn failed_history_image_retry_keeps_failed_record_and_no_duplicate_round() {
+    let conv = "https://chatgpt.com/share/failed-retry";
+    let bad_url = "http://";
+    let bad_data = "data:image/png;base64,@@not-valid-base64@@";
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("library");
+    let backend = Fullfold::open(&root).unwrap();
+    let first = backend
+        .save_capture(
+            &payload_with_images(conv, vec![image_question_round(0, bad_url, "坏图", "旧回答开头")], &[(bad_url, bad_data)]),
+            &mut |_| {},
+        )
+        .unwrap();
+    let id = first.items[0].clone();
+    assert!(backend.item(&id).unwrap().failed_images.iter().any(|u| u == bad_url));
+    assert!(!question_has_local_path(&backend.item_chat(&id).unwrap().unwrap().rounds[0].question));
+
+    let second = backend
+        .save_capture(
+            &payload_with_images(
+                conv,
+                vec![
+                    image_question_round(0, bad_url, "坏图", "旧回答开头，补完。"),
+                    ChatRound {
+                        index: 1,
+                        question: "第二轮。".to_string(),
+                        answer: vec![ChatBlock { kind: "paragraph".to_string(), text: "二答。".to_string(), ..Default::default() }],
+                    },
+                ],
+                &[(bad_url, bad_data)],
+            ),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert!(second.failed.iter().any(|(u, _)| u == bad_url));
+    let item = backend.item(&id).unwrap();
+    assert!(item.failed_images.iter().any(|u| u == bad_url), "历史失败记录不得丢失");
+    assert!(!item.failed_images_dismissed);
+    let chat = backend.item_chat(&id).unwrap().unwrap();
+    assert_eq!(chat.rounds.len(), 2, "同一失败图重试仍按同一提问补齐，不重复追加：{:?}", chat.rounds);
+    assert_eq!(chat.rounds[0].answer[0].text, "旧回答开头，补完。");
+}
+
+#[test]
+fn unresolved_retry_image_conflict_keeps_old_local_round_and_failed_record() {
+    let url_a = "https://images.example.test/chat/img-a.png";
+    let bad_url = "http://";
+    let bad_data = "data:image/png;base64,@@not-valid-base64@@";
+    let conv = "https://chatgpt.com/share/failed-conflict";
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("library");
+    let backend = Fullfold::open(&root).unwrap();
+    let first = backend
+        .save_capture(
+            &payload_with_images(conv, vec![image_question_round(0, url_a, "参考图", "旧图的完整回答。")], &[(url_a, PNG_A_DATA_URL)]),
+            &mut |_| {},
+        )
+        .unwrap();
+    let id = first.items[0].clone();
+    let before = backend.item_chat(&id).unwrap().unwrap();
+
+    // 同文字、不同图片的远端重试失败：无法证明与旧本地图对应，必须保留两轮并记录失败。
+    let second = backend
+        .save_capture(
+            &payload_with_images(conv, vec![image_question_round(0, bad_url, "参考图", "坏图新回答。")], &[(bad_url, bad_data)]),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert!(second.failed.iter().any(|(u, _)| u == bad_url));
+    let item = backend.item(&id).unwrap();
+    assert!(item.failed_images.iter().any(|u| u == bad_url), "重试失败图应进入 failed_images：{:?}", item.failed_images);
+    let after = backend.item_chat(&id).unwrap().unwrap();
+    assert_eq!(after.rounds.len(), 2, "无法可靠对应时保留两轮：{:?}", after.rounds);
+    assert_eq!(after.rounds[0], before.rounds[0], "旧本地图轮次原样保留");
+    assert_eq!(after.rounds[1].answer[0].text, "坏图新回答。");
+    assert!(after.rounds[1].question.contains(bad_url), "失败外链地址保留供重试：{}", after.rounds[1].question);
+}
