@@ -35,6 +35,7 @@ fn perf_article_1mb() {
             text: String::new(),
             reading_min: 20,
             template: None,
+            chat: None,
         }),
         ..Default::default()
     };

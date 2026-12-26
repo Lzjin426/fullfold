@@ -252,6 +252,7 @@ fn svg_capture_payload() -> (CapturePayload, String) {
                 text: "标题 示意图 正文。".into(),
                 reading_min: 1,
                 template: None,
+                chat: None,
             }),
             ..Default::default()
         },
@@ -355,6 +356,7 @@ fn article_capture_enforces_inline_data_limits() {
             text: "多图".into(),
             reading_min: 1,
             template: None,
+            chat: None,
         }),
         ..Default::default()
     };
@@ -413,6 +415,7 @@ fn oversized_inline_data_image_is_skipped() {
             text: "大图".into(),
             reading_min: 1,
             template: None,
+            chat: None,
         }),
         ..Default::default()
     };
@@ -488,6 +491,7 @@ fn markdown_refs_pointing_to_svg_url_are_rewritten_to_derived_png() {
             text: "图解".into(),
             reading_min: 1,
             template: None,
+            chat: None,
         }),
         ..Default::default()
     };
@@ -647,6 +651,7 @@ fn article_capture_of_avif_and_heic_keeps_originals_and_maps_fallback_urls() {
             text: "封面 正文".into(),
             reading_min: 1,
             template: None,
+            chat: None,
         }),
         ..Default::default()
     };

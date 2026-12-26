@@ -27,6 +27,7 @@ fn capture_article(backend: &Fullfold, title: &str, url: &str, markdown: &str) -
             text: String::new(),
             reading_min: 3,
             template: None,
+            chat: None,
         }),
         tags: Vec::new(),
         folders: Vec::new(),
