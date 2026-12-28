@@ -38,6 +38,10 @@
   release_online_verify --self-test / release_merge --self-test /
   release_publish --self-test / matrix --self-test。
 
+独立检查失败不中断后续独立检查：所有失败步骤会累计并在末尾统一汇总，最终以非零退出码结束
+（依赖前置失败时仍会立即中止，如 fullfold-cli 前置构建失败或扩展依赖缺失）。
+测试隔离环境同时隔离 HOME / USERPROFILE / APPDATA / LOCALAPPDATA / XDG_* / TMPDIR / QUIET_MD_HOME。
+
 Windows 上若 %TEMP% 含空格，脚本会自动为子进程挑一个无空格的临时目录
 （ProgramData / SystemRoot\\Temp / 系统盘下的 fullfold-check-*），跑完清理。
 
@@ -394,7 +398,7 @@ def expand_reverse_deps(crates: list[str]) -> list[str]:
 
 
 def isolated_test_env(base: Path, source: dict[str, str]) -> dict[str, str]:
-    """为 Rust 单测构造隔离环境：临时 HOME/APPDATA/LOCALAPPDATA/库/日志/临时目录。
+    """为 Rust 单测构造隔离环境：临时 HOME/APPDATA/LOCALAPPDATA/QUIET_MD_HOME/库/日志/临时目录。
 
     保留 CARGO_HOME/RUSTUP_HOME（避免改 HOME 后 cargo/rustup 找不到工具链与缓存），
     清掉可能把测试指到真实设置或真实图库的 FULLFOLD_CONFIG/FULLFOLD_LIBRARY。
@@ -404,6 +408,7 @@ def isolated_test_env(base: Path, source: dict[str, str]) -> dict[str, str]:
     appdata = base / "appdata"
     localappdata = base / "localappdata"
     tmp = base / "tmp"
+    quiet = base / "quiet"
     for path in (
         home,
         home / "Documents",
@@ -411,6 +416,7 @@ def isolated_test_env(base: Path, source: dict[str, str]) -> dict[str, str]:
         appdata,
         localappdata,
         tmp,
+        quiet,
         base / "config",
         base / "library",
         base / "logs",
@@ -435,6 +441,7 @@ def isolated_test_env(base: Path, source: dict[str, str]) -> dict[str, str]:
             "TMPDIR": str(tmp),
             "TMP": str(tmp),
             "TEMP": str(tmp),
+            "QUIET_MD_HOME": str(quiet),
             "FULLFOLD_LOG_DIR": str(base / "logs"),
         }
     )
@@ -446,22 +453,44 @@ def isolated_test_env(base: Path, source: dict[str, str]) -> dict[str, str]:
 # ---------------------------------------------------------------- 执行器
 
 
+def format_failure_summary(failures: list[tuple[str, int]]) -> str:
+    """把收集到的独立检查失败汇总为清晰文本（供末尾统一输出）。"""
+    lines = [f"✗ 共 {len(failures)} 项独立检查失败："]
+    for name, code in failures:
+        lines.append(f"  - {name}（退出码 {code}）")
+    return "\n".join(lines)
+
+
 class Runner:
     def __init__(self, env: dict[str, str], install: bool, skip_extension: bool) -> None:
         self.env = env
         self.install = install
         self.skip_extension = skip_extension
         self.timings: list[tuple[str, float]] = []
+        self.failures: list[tuple[str, int]] = []
         self._npm: list[str] | None | bool = False
 
-    def run(self, name: str, cmd: list[str], cwd: Path = ROOT) -> None:
+    def run(
+        self,
+        name: str,
+        cmd: list[str],
+        cwd: Path = ROOT,
+        *,
+        required: bool = False,
+    ) -> bool:
+        """执行一步；独立检查失败只记录并继续，required 前置失败立即抛出 StepFailed。"""
         print(f"\n▶ {name}")
         print(f"  $ {' '.join(cmd)}")
         started = time.time()
         result = subprocess.run(cmd, cwd=cwd, env=self.env)
         self.timings.append((name, time.time() - started))
         if result.returncode != 0:
-            raise StepFailed(name, result.returncode)
+            if required:
+                raise StepFailed(name, result.returncode)
+            self.failures.append((name, result.returncode))
+            print(f"  ✗ {name} 失败（退出码 {result.returncode}），继续执行其余独立检查")
+            return False
+        return True
 
     def info(self, message: str) -> None:
         print(f"\n▶ {message}")
@@ -478,7 +507,7 @@ class Runner:
         npm: list[str] = self._npm  # type: ignore[assignment]
         if not (EXTENSION / "node_modules").is_dir():
             if self.install:
-                self.run("扩展依赖安装", npm + ["ci"], cwd=EXTENSION)
+                self.run("扩展依赖安装", npm + ["ci"], cwd=EXTENSION, required=True)
             else:
                 raise EnvironmentMissing(
                     "extension/node_modules 缺失：先运行 `cd extension && npm ci`，"
@@ -546,6 +575,7 @@ class Runner:
         self.run(
             "构建 fullfold-cli 前置二进制",
             ["cargo", "build", "--profile", profile, "--locked", "-p", "fullfold-cli"],
+            required=True,
         )
         exe = "fullfold-cli.exe" if os.name == "nt" else "fullfold-cli"
         path = self.target_dir() / profile / exe
@@ -994,6 +1024,58 @@ def self_test() -> int:
             and "fetch-depth: 0" in (shallow_pr_err or ""),
         )
 
+        # 8. 独立检查失败不中断后续：收集全部失败、统一汇总、最终非零；required 前置立即失败。
+        runner_env = Runner(
+            isolated_test_env(tmp / "runner-env", dict(os.environ)),
+            install=False,
+            skip_extension=True,
+        )
+        with contextlib.redirect_stdout(io.StringIO()):
+            ok_first = runner_env.run("检查 A", [sys.executable, "-c", "print('a')"], cwd=tmp)
+            bad_second = runner_env.run(
+                "检查 B", [sys.executable, "-c", "import sys; sys.exit(3)"], cwd=tmp
+            )
+            ok_third = runner_env.run("检查 C", [sys.executable, "-c", "print('c')"], cwd=tmp)
+            bad_fourth = runner_env.run(
+                "检查 D", [sys.executable, "-c", "import sys; sys.exit(4)"], cwd=tmp
+            )
+        summary = format_failure_summary(runner_env.failures)
+        expect(
+            "独立检查失败后继续执行、记录全部失败并明确汇总",
+            ok_first
+            and not bad_second
+            and ok_third
+            and not bad_fourth
+            and runner_env.failures == [("检查 B", 3), ("检查 D", 4)]
+            and "共 2 项独立检查失败" in summary
+            and "检查 B（退出码 3）" in summary
+            and "检查 D（退出码 4）" in summary,
+        )
+        required_raised = False
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                runner_env.run(
+                    "前置依赖",
+                    [sys.executable, "-c", "import sys; sys.exit(5)"],
+                    cwd=tmp,
+                    required=True,
+                )
+        except StepFailed as exc:
+            required_raised = exc.name == "前置依赖" and exc.code == 5
+        expect(
+            "required 前置失败立即抛出 StepFailed 且不混入独立失败汇总",
+            required_raised and len(runner_env.failures) == 2,
+        )
+        env_check = isolated_test_env(tmp / "env-check", dict(os.environ))
+        expect(
+            "测试隔离环境设置 QUIET_MD_HOME 与临时 HOME/APPDATA/LOCALAPPDATA/TMPDIR",
+            env_check.get("QUIET_MD_HOME") == str(tmp / "env-check" / "quiet")
+            and env_check.get("HOME") == str(tmp / "env-check" / "home")
+            and env_check.get("APPDATA") == str(tmp / "env-check" / "appdata")
+            and env_check.get("LOCALAPPDATA") == str(tmp / "env-check" / "localappdata")
+            and env_check.get("TMPDIR") == str(tmp / "env-check" / "tmp"),
+        )
+
     failed = [name for name, ok in cases if not ok]
     for name, ok in cases:
         print(("✓ " if ok else "✗ ") + name)
@@ -1101,6 +1183,13 @@ def main(argv: list[str]) -> int:
                 pass
 
     total = time.time() - started
+    if runner.failures:
+        print(format_failure_summary(runner.failures), file=sys.stderr)
+        print(f"\n✗ 自检未通过（模式：{mode}）", file=sys.stderr)
+        for name, seconds in runner.timings:
+            print(f"  - {name}: {seconds:.1f}s")
+        print(f"  合计: {total:.1f}s")
+        return next((code for _, code in runner.failures if code), 1)
     print(f"\n✅ 自检全部通过（模式：{mode}）")
     for name, seconds in runner.timings:
         print(f"  - {name}: {seconds:.1f}s")

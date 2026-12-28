@@ -7,8 +7,16 @@ name: Release
 #     artifact 上传，不再云端编打 macOS / Windows，也不直接创建 GitHub Release；
 #   - 三端产物在本机合并校验后用 scripts/release_publish.py 走「先草稿后公开」直发，
 #     并用 release_online_verify.py 做发布后线上验真。
-# 同时保留发版预检：check-repo-sync 同步阻断、CI-safe 矩阵、Windows 严格真机矩阵、
-# ci.yml 全量测试；手动触发可用 verify_published 只跑发布后线上验真。
+# 发版预检：
+#   - ci-evidence：复用同仓库、同一 head SHA 的可信 ci.yml 完整成功记录——同一次手动
+#     workflow_dispatch 运行（run_windows_strict_matrix=true）必须在最新 attempt 中同时包含
+#     Full gates + 三端 Rust + 严格 Windows 矩阵且全部成功；兼容局部重试（以最新 attempt 为准），
+#     拒绝旧成功掩盖新失败、跳过、不同 SHA/仓库、quick-only、运行中与 API 错误；
+#   - hygiene：release 专用校验（卫生、分层、版本/资产/许可、特性白名单、样本库、
+#     官网/README 同步预检与各发布规则自测）；
+#   - 不再重复执行 ci.yml 全量或已覆盖的 CI-safe / Windows 严格矩阵；
+#   - 校验通过后 linux 与 extension 并行构建上传，失败不产出也不上传 artifact。
+# 手动触发可用 verify_published 只跑发布后线上验真。
 run-name: Release ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
 
 on:
@@ -26,13 +34,16 @@ on:
         description: 'Only run post-publish online verification for the given tag (skip all builds/tests)'
         type: boolean
         default: false
+      # 兼容旧手动调用入口保留（不再重复运行矩阵）；严格 Windows 矩阵证据由 ci.yml 手动运行提供。
       run_strict_windows_matrix:
-        description: 'Run the strict Windows real-GUI matrix on this manual dispatch'
+        description: 'Deprecated and ignored: strict Windows matrix is verified from trusted ci.yml evidence'
         type: boolean
         default: false
 
 permissions:
   contents: read
+  # ci-evidence 通过 gh api 只读查询本仓库 ci.yml 运行记录与 jobs。
+  actions: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -44,19 +55,57 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.resolve.outputs.tag }}
+      commit: ${{ steps.resolve.outputs.commit }}
     steps:
       - id: resolve
         env:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_TAG: ${{ github.event.inputs.tag }}
+          VERIFY_PUBLISHED: ${{ inputs.verify_published }}
+          GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             TAG="$INPUT_TAG"
+            if [ "${VERIFY_PUBLISHED:-false}" = "true" ]; then
+              COMMIT=""
+            else
+              COMMIT="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${TAG}" --jq .sha)"
+              if [ -z "$COMMIT" ]; then
+                echo "::error::无法解析标签 ${TAG} 对应的提交" >&2
+                exit 1
+              fi
+            fi
           else
             TAG="${GITHUB_REF_NAME}"
+            COMMIT="${GITHUB_SHA}"
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "Resolved release tag: ${TAG}"
+          echo "commit=${COMMIT}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release tag: ${TAG} (commit=${COMMIT:-n/a})"
+
+  ci-evidence:
+    name: Trusted CI evidence (same repo & SHA)
+    needs: meta
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.verify_published) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.meta.outputs.commit }}
+
+      - name: Verify trusted ci.yml full strict success on the same repository and commit
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
+          COMMIT: ${{ needs.meta.outputs.commit }}
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          python3 scripts/release_ci_gate.py \
+            --tag "$TAG" \
+            --commit "$COMMIT" \
+            --repo "$GITHUB_REPOSITORY"
 
   hygiene:
     name: Hygiene & third-party licences
@@ -68,6 +117,8 @@ jobs:
       extension_release: ${{ steps.extension.outputs.release }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.meta.outputs.commit }}
 
       - name: Detect extension release state
         id: extension
@@ -80,155 +131,61 @@ jobs:
             echo "release=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Repository hygiene
+      - name: Release-specific checks (collect all failures)
         env:
           TAG: ${{ needs.meta.outputs.tag }}
-        run: python3 scripts/hygiene.py --tag "$TAG"
-
-      - name: Shared payload limits
-        run: python3 scripts/payload_limits.py
-
-      - name: Extension version consistency
-        run: python3 scripts/extension_version.py
-
-      - name: Version assets consistency
-        run: python3 scripts/version_assets.py --check
-
-      - name: Third-party licences
-        run: python3 scripts/licences.py --check
-
-      - name: Layer boundaries
+        shell: bash
         run: |
-          python3 scripts/layers.py
-          python3 scripts/layers.py --self-test
-
-      - name: Release feature whitelist
-        run: |
-          python3 scripts/release_features.py
-          python3 scripts/release_features.py --self-test
-
-      - name: Shared mock sample check
-        run: python3 scripts/shared_mock.py --check
-
-      - name: Release verify rules
-        run: python3 scripts/release_verify.py --self-test
-
-      - name: Artifact & online verify rules
-        run: |
-          python3 scripts/artifact_verify.py --self-test
-          python3 scripts/release_online_verify.py --self-test
-
-      - name: Local release merge/publish rules
-        run: |
-          python3 scripts/release_merge.py --self-test
-          python3 scripts/release_publish.py --self-test
-
-      - name: Release website / README sync preflight
-        env:
-          TAG: ${{ needs.meta.outputs.tag }}
-        run: python3 scripts/release_online_verify.py --tag "$TAG" --check-repo-sync
-
-  matrix:
-    name: Cross-feature Matrix Gate (CI-safe)
-    needs: [meta, hygiene]
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.verify_published) }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup Rust toolchain
-        run: rustc --version
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: extension/package-lock.json
-
-      - name: Install matrix dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y python3-pil
-          npm ci --prefix extension
-
-      - name: Matrix rule self-test
-        run: python3 tools/harness/matrix.py --self-test
-
-      - name: Run 5-dimension matrix, core regressions & perf redlines
-        env:
-          TAG: ${{ needs.meta.outputs.tag }}
-        run: python3 tools/harness/matrix.py --all --ci-safe
-
-  matrix-windows:
-    name: Real GUI Matrix Gate (Windows, strict)
-    needs: [meta, hygiene]
-    # tag 推送的发版预检必跑；手动触发时通过 run_strict_windows_matrix 显式开启。
-    if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.verify_published != true && inputs.run_strict_windows_matrix == true) }}
-    # 矩阵 3 需要真实 1440 视口，且玻璃组合要求 Windows 11 22H2+（build>=22621）；
-    # windows-2022 / 默认 1024x768 会让 1440 窗口被系统最大轨迹尺寸钳制、玻璃恒不支持。
-    runs-on: windows-2025
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup Rust toolchain
-        run: rustc --version
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: extension/package-lock.json
-
-      - name: Install matrix dependencies
-        shell: pwsh
-        run: |
-          python -m pip install --upgrade pillow
-          npm ci --prefix extension
-
-      - name: Configure Windows virtual display for real-GUI viewports
-        shell: powershell
-        run: |
-          Set-DisplayResolution -Width 1920 -Height 1080 -Force
-          Start-Sleep -Milliseconds 500
-          Add-Type -AssemblyName System.Windows.Forms
-          $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-          $work = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
-          Write-Host "Primary display: bounds=$($bounds.Width)x$($bounds.Height) work=$($work.Width)x$($work.Height)"
-          if ($bounds.Width -lt 1440 -or $bounds.Height -lt 900 -or $work.Width -lt 1440 -or $work.Height -lt 900) {
-            throw "Display $($bounds.Width)x$($bounds.Height) (work $($work.Width)x$($work.Height)) is smaller than the required 1440x900 real viewport"
+          # 独立发布校验全部执行并汇总；任一失败非零退出，阻断后续 linux/extension 构建上传。
+          set +e
+          failures=()
+          run_check() {
+            local name="$1"; shift
+            echo "▶ ${name}: $*"
+            "$@"
+            local code=$?
+            if [ "$code" -ne 0 ]; then
+              failures+=("${name}（退出码 ${code}）")
+            fi
           }
-
-      - name: Strict real GUI matrix (matrix 1/2/3 + core + perf + layout)
-        shell: pwsh
-        run: |
-          python tools/harness/matrix.py --build-devtools --all --gui --allow-focus-steal --strict --out "${{ runner.temp }}/fullfold-matrix-windows"
-
-  ci:
-    name: Cross-platform CI
-    needs: [meta, hygiene]
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.verify_published) }}
-    uses: ./.github/workflows/ci.yml
+          run_check "仓库卫生门禁" python3 scripts/hygiene.py --tag "$TAG"
+          run_check "共享载荷限额一致性" python3 scripts/payload_limits.py
+          run_check "插件版本一致性" python3 scripts/extension_version.py
+          run_check "版本资产一致性" python3 scripts/version_assets.py --check
+          run_check "第三方许可检查" python3 scripts/licences.py --check
+          run_check "分层依赖门禁" python3 scripts/layers.py
+          run_check "分层门禁规则自测" python3 scripts/layers.py --self-test
+          run_check "发版特性白名单" python3 scripts/release_features.py
+          run_check "发版特性白名单自测" python3 scripts/release_features.py --self-test
+          run_check "轻样本库校验" python3 scripts/shared_mock.py --check
+          run_check "发版成品自检规则自测" python3 scripts/release_verify.py --self-test
+          run_check "打包产物验真规则自测" python3 scripts/artifact_verify.py --self-test
+          run_check "线上产物验真规则自测" python3 scripts/release_online_verify.py --self-test
+          run_check "三端产物合并规则自测" python3 scripts/release_merge.py --self-test
+          run_check "本机直发编排规则自测" python3 scripts/release_publish.py --self-test
+          run_check "发版提交 CI 校验规则自测" python3 scripts/release_ci_gate.py --self-test
+          run_check "官网/README 同步预检" python3 scripts/release_online_verify.py --tag "$TAG" --check-repo-sync
+          set -e
+          if [ "${#failures[@]}" -gt 0 ]; then
+            echo "::error::发版专用检查失败汇总（${#failures[@]} 项）：" >&2
+            printf '  - %s\n' "${failures[@]}" >&2
+            exit 1
+          fi
+          echo "✓ 发版专用检查全部通过"
 
   extension:
     name: Browser Extension (Chromium MV3)
-    needs: [meta, hygiene, ci]
+    needs: [meta, hygiene, ci-evidence]
     # 仅当扩展源码已明确升到已发布基线的下一号（正式发版）才构建上传；
     # 仅桌面版本发布时跳过，不按旧号打包未发布改动，也不阻塞桌面产物。
+    # 与 linux 并行，二者都在可信 CI 证据与 release 专用校验通过后才开始。
     if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.verify_published) && needs.hygiene.outputs.extension_release == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.meta.outputs.commit }}
 
       - uses: actions/setup-node@v4
         with:
@@ -248,7 +205,9 @@ jobs:
         run: |
           ./scripts/package_release.sh "${TAG}" --only-ext --skip-build
 
-      - uses: actions/upload-artifact@v4
+      - name: Upload extension artifact
+        if: ${{ success() }}
+        uses: actions/upload-artifact@v4
         with:
           name: release-extension
           path: |
@@ -258,12 +217,14 @@ jobs:
 
   linux:
     name: Linux (x86_64)
-    needs: [meta, hygiene, ci]
+    needs: [meta, hygiene, ci-evidence]
     if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.verify_published) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.meta.outputs.commit }}
 
       - name: Install GPUI Linux build dependencies
         run: |
@@ -293,6 +254,7 @@ jobs:
           FULLFOLD_DEV_EDITION: "0"
           FULLFOLD_FEEDBACK_ENDPOINT: ${{ vars.FULLFOLD_FEEDBACK_ENDPOINT }}
         run: |
+          set -euo pipefail
           cargo build --profile dist --locked -p fullfold-app -p fullfold-cli
 
           OUT_DIR="dist/${TAG}"
@@ -315,7 +277,9 @@ jobs:
           TAG: ${{ needs.meta.outputs.tag }}
         run: python3 scripts/release_verify.py --tag "$TAG" --dist "dist/${TAG}" --partial --profile dist
 
-      - uses: actions/upload-artifact@v4
+      - name: Upload Linux artifact
+        if: ${{ success() }}
+        uses: actions/upload-artifact@v4
         with:
           name: release-linux
           path: |

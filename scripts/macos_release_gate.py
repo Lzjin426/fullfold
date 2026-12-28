@@ -102,8 +102,17 @@ def check_repo_wiring(ci_text: str, release_text: str, package_text: str) -> lis
         )
     if re.search(r"package_release\.sh[^\n]*--only-app", release):
         errors.append("release.yml 不得云端构建 macOS 安装包（改由 Mac 本机执行 package_release.sh --only-app）")
-    if not re.search(r"^\s*uses:\s*\./\.github/workflows/ci\.yml\s*$", release, re.MULTILINE):
-        errors.append("release.yml 必须复用 ci.yml 运行全量测试阶段")
+    uses_ci = bool(re.search(r"^\s*uses:\s*\./\.github/workflows/ci\.yml\s*$", release, re.MULTILINE))
+    uses_trusted_evidence = (
+        "release_ci_gate.py" in release
+        and "--tag" in release
+        and "--commit" in release
+        and "actions: read" in release
+    )
+    if not (uses_ci or uses_trusted_evidence):
+        errors.append(
+            "release.yml 必须复用 ci.yml 全量测试阶段（直接调用或同仓同 SHA 可信 CI 证据门禁）"
+        )
     if "release_online_verify.py" not in release or "--check-repo-sync" not in release:
         errors.append("release.yml 必须保留 release_online_verify.py --check-repo-sync 发版前预检")
     if "macos_release_gate.py" not in package:
@@ -200,14 +209,15 @@ def self_test() -> int:
             )
             != [],
         )
+        no_ci_reuse = re.sub(
+            r"^\s*uses:\s*\./\.github/workflows/ci\.yml\s*$",
+            "",
+            release_text,
+            flags=re.MULTILINE,
+        ).replace("release_ci_gate.py", "other_gate.py")
         expect(
             "release 未复用 ci.yml 被拦下",
-            check_repo_wiring(
-                ci_text,
-                release_text.replace("./.github/workflows/ci.yml", "./.github/workflows/other.yml"),
-                package_text,
-            )
-            != [],
+            check_repo_wiring(ci_text, no_ci_reuse, package_text) != [],
         )
         expect(
             "release 缺少 check-repo-sync 预检被拦下",

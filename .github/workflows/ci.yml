@@ -1,7 +1,9 @@
 name: CI
 
-# 日常 push / PR 只跑轻量快检（scripts/check.py --dev，几十秒级）；
-# 夜间 schedule、手动 workflow_dispatch 与 release.yml 的 workflow_call 跑全量。
+# 日常 push / PR 只跑轻量快检（scripts/check.py --dev，几十秒级，成本不变）；
+# 夜间 schedule 与手动 workflow_dispatch 跑全量。
+# 合入前可在目标分支上手动 dispatch（开启 run_windows_strict_matrix=true）获得同仓同 SHA 的
+# 完整严格成功记录；release.yml 直接复用该记录，不再重复调用本 workflow 或重跑矩阵。
 on:
   push:
     branches: [main]
@@ -13,15 +15,9 @@ on:
   workflow_dispatch:
     inputs:
       run_windows_strict_matrix:
-        description: 'Run the strict Windows real-GUI matrix (isolated runner only)'
+        description: 'Run the strict Windows real-GUI matrix in this manual run (needed together with Full gates + three Rust jobs for release evidence)'
         type: boolean
         default: false
-  workflow_call:
-    inputs:
-      full:
-        description: 'Run the full CI suite (release workflow preflight forces full)'
-        type: boolean
-        default: true
 
 permissions:
   contents: read
@@ -33,8 +29,8 @@ concurrency:
 jobs:
   quick:
     name: Quick checks (dev)
-    # 直接 push/PR 走轻量快检；被 release.yml 以 workflow_call（inputs.full=true）调用时跳过快检只跑全量。
-    if: ${{ (github.event_name == 'push' || github.event_name == 'pull_request') && inputs.full != true }}
+    # 日常只有直接 push/PR 走轻量快检；schedule/手动 dispatch（含合入前分支严格检查）不跑本 job。
+    if: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -79,9 +75,8 @@ jobs:
 
   full-gates:
     name: Full gates (check.py --full, CI-safe matrix)
-    # schedule / 手动 dispatch / workflow_call 全量；注意被复用调用时 github.event_name 继承调用方事件，
-    # 因此以 inputs.full（workflow_call 默认 true）区分，而不是比较 workflow_call。
-    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || inputs.full == true }}
+    # 夜间 schedule 与手动 dispatch（含合入前分支/标签）跑全量；日常 push/PR 不触发。
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -120,24 +115,43 @@ jobs:
       - name: Install extension dependencies
         run: npm ci --prefix extension
 
-      - name: Release merge/publish self-tests
-        run: |
-          python3 scripts/release_merge.py --self-test
-          python3 scripts/release_publish.py --self-test
-
       # 覆盖全套轻检查、CI-safe 矩阵（真机 GUI 项显式 skip/partial，不计通过）、
       # cargo test --workspace --locked、wasm 门禁与扩展测试/构建/真桥联调。
-      - name: Full checks (scripts/check.py --full --matrix-ci-safe)
-        run: python3 scripts/check.py --full --matrix-ci-safe
+      # 独立检查全部执行并汇总，最终非零退出，避免首个失败掩盖其余问题。
+      - name: Full checks (release self-tests + scripts/check.py --full --matrix-ci-safe)
+        shell: bash
+        run: |
+          set +e
+          failures=()
+          run_check() {
+            local name="$1"; shift
+            echo "▶ ${name}: $*"
+            "$@"
+            local code=$?
+            if [ "$code" -ne 0 ]; then
+              failures+=("${name}（退出码 ${code}）")
+            fi
+          }
+          run_check "release_merge --self-test" python3 scripts/release_merge.py --self-test
+          run_check "release_publish --self-test" python3 scripts/release_publish.py --self-test
+          run_check "Full checks (scripts/check.py --full --matrix-ci-safe)" python3 scripts/check.py --full --matrix-ci-safe
+          set -e
+          if [ "${#failures[@]}" -gt 0 ]; then
+            echo "::error::Full gates 检查失败汇总（${#failures[@]} 项）：" >&2
+            printf '  - %s\n' "${failures[@]}" >&2
+            exit 1
+          fi
+          echo "✓ Full gates 全部通过"
 
   rust:
     name: Rust (${{ matrix.os }})
-    # schedule / 手动 dispatch / workflow_call 全量；注意被复用调用时 github.event_name 继承调用方事件，
-    # 因此以 inputs.full（workflow_call 默认 true）区分，而不是比较 workflow_call。
-    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || inputs.full == true }}
+    # 夜间 schedule 与手动 dispatch 跑全量；日常 push/PR 不触发，三端矩阵 fail-fast=false。
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
     runs-on: ${{ matrix.os }}
-    # 仅 Intel Mac 冷构建 + 全量测试曾用时 42 分钟并触及 45 分钟上限；只放宽 macos-15-intel 到 75，
-    # ubuntu-22.04 / windows-2022 保持 45 分钟，测试步骤与五项任务名不变。
+    # Intel Mac 冷构建 + 全量测试曾用时 42 分钟并触及 45 分钟上限 -> 保持 75 分钟；
+    # Windows 冷构建全量测试约 44 分钟，叠加 Swatinem/rust-cache 收尾保存约 2 分钟后
+    # 顶到 45 分钟上限被取消（cache 收尾超时）-> 放宽到 60 分钟；ubuntu 保持 45。
+    # 三端任务名与矩阵保持不变。
     timeout-minutes: ${{ matrix.timeout_minutes }}
     strategy:
       fail-fast: false
@@ -149,7 +163,7 @@ jobs:
           - os: ubuntu-22.04
             timeout_minutes: 45
           - os: windows-2022
-            timeout_minutes: 45
+            timeout_minutes: 60
           - os: macos-15-intel
             timeout_minutes: 75
     steps:
@@ -182,35 +196,58 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
           $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
           $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           if (!$vs) { throw 'Visual Studio C++ tools were not found' }
           Import-Module "$vs/Common7/Tools/Microsoft.VisualStudio.DevShell.dll"
           Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
 
+          # 独立检查全部执行并汇总，最终非零退出，不因首个失败中断。
+          $failures = @()
           & cargo test --workspace --locked
-          if ($LASTEXITCODE -ne 0) { throw 'cargo test failed' }
+          $testExit = $LASTEXITCODE
+          if ($testExit -ne 0) { $failures += "cargo test --workspace --locked（退出码 $testExit）" }
 
           & cargo check --workspace --locked --all-targets
-          if ($LASTEXITCODE -ne 0) { throw 'cargo check failed' }
+          $checkExit = $LASTEXITCODE
+          if ($checkExit -ne 0) { $failures += "cargo check --workspace --locked --all-targets（退出码 $checkExit）" }
+
+          if ($failures.Count -gt 0) {
+            Write-Host "::error::Windows Rust 检查失败汇总：$($failures -join '；')"
+            exit 1
+          }
+          Write-Host "Windows Rust 检查全部通过：cargo test、cargo check"
 
       - name: Test and check
         if: runner.os != 'Windows'
+        shell: bash
         run: |
+          # 独立检查全部执行并汇总，最终非零退出，不因首个失败中断。
+          set +e
           cargo test --workspace --locked
+          test_exit=$?
           cargo check --workspace --locked --all-targets
+          check_exit=$?
+          set -e
+          if [ "$test_exit" -ne 0 ] || [ "$check_exit" -ne 0 ]; then
+            echo "::error::Rust 检查失败汇总：cargo test=$test_exit，cargo check=$check_exit"
+            exit 1
+          fi
+          echo "Rust 检查全部通过：cargo test、cargo check"
 
       # 只在 Linux 跑一次：真实 fullfold-bridge + 真实临时图库 + 扩展真实发送逻辑。
       # 视频探测在 Linux 走平台不支持分支，用例内已按平台断言。
+      # 用 !cancelled() 让扩展联调独立于 cargo test/check 的失败也执行，便于一次收集全部失败。
       - uses: actions/setup-node@v4
-        if: runner.os == 'Linux'
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: extension/package-lock.json
 
       - name: Extension ↔ real bridge integration
-        if: runner.os == 'Linux'
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
         working-directory: extension
         run: |
           npm ci
