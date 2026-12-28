@@ -68,7 +68,7 @@ python tools/harness/fixtures.py --self-test
 - `.github/workflows/release.yml`（tag 推送 / 手动触发）：
   - `hygiene` 保留 `release_online_verify.py --tag "$TAG" --check-repo-sync`（官网/README 未同步明确阻断）与 `release_merge.py` / `release_publish.py` 规则自测；
   - `matrix`（ubuntu-latest）保持 CI-safe 契约/夹具/真实无 GUI 项（报告为 partial）；
-  - `matrix-windows`（windows-2022）：tag 推送时执行 `matrix.py --build-devtools --all --gui --allow-focus-steal --strict`，Windows 必需真机 matrix1/2/3/core 不得 skip；手动触发可用 `run_strict_windows_matrix=true` 开启；
+  - `matrix-windows`（windows-2025，先执行 `Set-DisplayResolution -Width 1920 -Height 1080 -Force` 并校验可用区 ≥1440×900）：tag 推送时执行 `matrix.py --build-devtools --all --gui --allow-focus-steal --strict`，Windows 必需真机 matrix1/2/3/core 不得 skip；手动触发可用 `run_strict_windows_matrix=true` 开启。Windows Server 2025（build 26100）满足矩阵 3 的 Windows 11 22H2+ 玻璃能力，1920×1080 真实显示模式避开托管 runner 默认 1024×768 对 1440 窗口的最大轨迹尺寸钳制；手动入口 `ci.yml` 的 `matrix-windows-strict` 同配置；
   - `linux` / `extension` 只构建上传带 `SHA256SUMS.txt` 片段的 `release-linux` / `release-extension` artifact，不再云端编打 macOS/Windows 也不再直接发布；三端产物由双机本机编打后经 `scripts/release_merge.py` 合并、`scripts/release_publish.py` 草稿核对后直发；
   - `verify-published`：手动 `verify_published=true` 时运行 `release_online_verify.py --tag "$TAG" --online --website website/index.html --check-repo-sync`，扩展发版时追加 `--require-extension`；本机 `release_publish.py` 公开后也会自动执行同一线上验真，失败返回非零并提示回滚。
 

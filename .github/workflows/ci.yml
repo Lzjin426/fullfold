@@ -207,7 +207,9 @@ jobs:
   matrix-windows-strict:
     name: Real GUI Matrix Gate (Windows, strict, manual)
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_windows_strict_matrix }}
-    runs-on: windows-2022
+    # 矩阵 3 需要真实 1440 视口，且玻璃组合要求 Windows 11 22H2+（build>=22621）；
+    # windows-2022 / 默认 1024x768 会让 1440 窗口被系统最大轨迹尺寸钳制、玻璃恒不支持。
+    runs-on: windows-2025
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -230,6 +232,19 @@ jobs:
         run: |
           python -m pip install --upgrade pillow
           npm ci --prefix extension
+
+      - name: Configure Windows virtual display for real-GUI viewports
+        shell: powershell
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          Start-Sleep -Milliseconds 500
+          Add-Type -AssemblyName System.Windows.Forms
+          $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $work = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+          Write-Host "Primary display: bounds=$($bounds.Width)x$($bounds.Height) work=$($work.Width)x$($work.Height)"
+          if ($bounds.Width -lt 1440 -or $bounds.Height -lt 900 -or $work.Width -lt 1440 -or $work.Height -lt 900) {
+            throw "Display $($bounds.Width)x$($bounds.Height) (work $($work.Width)x$($work.Height)) is smaller than the required 1440x900 real viewport"
+          }
 
       - name: Strict real GUI matrix (matrix 1/2/3 + core + perf + layout)
         shell: pwsh
