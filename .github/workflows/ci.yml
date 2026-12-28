@@ -39,6 +39,9 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          # check.py --dev 需要 push 事件 before 或 PR base 提交计算变更影响面，浅克隆会漏验。
+          fetch-depth: 0
 
       - name: Install quick-check dependencies
         run: |

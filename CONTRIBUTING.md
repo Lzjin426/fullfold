@@ -29,9 +29,9 @@ cd extension && npm ci && npm test && npm run build
 
 - **按改动选目标**。只查编译错误用 `cargo check`，看窗口效果用上面的桌面预览命令。CLI 改动单独构建或测试 `fullfold-cli`。所有 Cargo 命令沿用固定工具链并带 `--locked`。升级依赖时单独提交 `Cargo.lock` 并同步 `THIRD_PARTY.md`。
 - **三档自检 + 按需测试入口**（`scripts/check.py`）：
-  - `python3 scripts/check.py --dev`：日常几十秒快检——全套轻检查（卫生门禁+自测、分层门禁+自测、发版特性白名单+自测、样本库校验、载荷/版本/许可/发版规则与成品规则自测）+ 按 git diff 影响范围的 `cargo check --profile quick --locked -p <受影响 crate>`（扩展变更跑 `npm test`）。`--fast` 是 `--dev` 的兼容别名。
-  - `python3 scripts/check.py`：推送前检查（默认档，约 1～2 分钟）——同一套轻检查 + 受影响 crate 及其反向依赖的 `cargo check --profile quick --locked --all-targets`（扩展变更跑 `npm test` + `npm run build`）；工作区干净且相对基线无差异时给出提示，仅跑轻检查。变更影响面默认取 `origin/main` 的 merge-base（没有时退回 `main`），并合并未提交改动与未跟踪文件；也可用 `--base <引用>` 显式指定基线，基线不可解析时直接报错而非假绿。
-  - `python3 scripts/check.py --tests`：需求完成时按改动文件运行受影响 Rust crate 的 `cargo test --profile quick --locked -p <受影响 crate>`（涉及 `fullfold-app` 时先构建 `fullfold-cli` 前置），扩展源码变更时运行 `npm test`；仅文档/脚本等非代码改动不编译、不跑测试。
+  - `python3 scripts/check.py --dev`：日常几十秒快检——全套轻检查（卫生门禁+自测、分层门禁+自测、变更影响面规则自测、发版特性白名单+自测、样本库校验、载荷/版本/许可/发版规则与成品规则自测）+ 按 git diff 影响范围的 `cargo check --profile quick --locked -p <受影响 crate>`（扩展变更跑 `npm test`）。`--fast` 是 `--dev` 的兼容别名。
+  - `python3 scripts/check.py`：推送前检查（默认档，约 1～2 分钟）——同一套轻检查 + 受影响 crate 及其反向依赖的 `cargo check --profile quick --locked --all-targets`（扩展变更跑 `npm test` + `npm run build`）；工作区干净且相对基线无差异时给出提示，仅跑轻检查。变更影响面在 GitHub Actions push 用事件 `before` 到当前 SHA、PR 用事件 `pull_request.base.sha` 到当前 SHA（`ci.yml` 的 quick checkout 设 `fetch-depth: 0` 以拿到基准；浅克隆缺少基准、零 SHA 或事件缺失直接报错）；本地默认取 `origin/main` 的 merge-base（没有时退回 `main`），并合并未提交改动与未跟踪文件；也可用 `--base <引用>` 显式指定基线，基线不可解析时直接报错而非假绿。
+  - `python3 scripts/check.py --tests`：需求完成时按改动文件运行受影响 Rust crate 的 `cargo test --profile quick --locked -p <受影响 crate>`（涉及 `fullfold-app` 时先构建 `fullfold-cli` 前置），扩展源码变更时运行 `npm test`；仅文档/脚本等非代码改动不编译、不跑测试；本地干净工作区且基线==HEAD 时不会把“无测试”当通过，会提示需 `--base <更早提交>` 并退出 2。
   - `python3 scripts/check.py --premerge`：合入前运行本机完整 Rust 单测——先构建 `fullfold-cli` 前置二进制，再在临时隔离的 `HOME`/`APPDATA`/`LOCALAPPDATA`/库/日志/临时目录中执行 `cargo test --workspace --profile quick --locked`；不跑扩展或矩阵，也不改变日常推送档。
   - `python3 scripts/check.py --full`：发版前全量校验——轻检查 + `cargo test --workspace --locked` + wasm 编译门禁 + 扩展测试/构建/真桥联调 + 本机已打好的 `dist/<tag>/` 成品自检。
   - 兼容参数：`--install`（缺 `node_modules` 时先 `npm ci`）、`--skip-extension`（跳过扩展步骤）。

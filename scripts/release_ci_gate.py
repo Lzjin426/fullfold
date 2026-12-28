@@ -9,10 +9,15 @@
 
 证据来自同仓库、同一 head_sha 的夜间 schedule 或手动 workflow_dispatch 运行（可跨多次
 运行聚合，例如夜间三端 CI 提供 Full gates + 三端 Rust，手动 ci.yml 开启
-run_windows_strict_matrix=true 提供严格 Windows 矩阵）。以下情况一律拒绝：
+run_windows_strict_matrix=true 提供严格 Windows 矩阵）。按运行时间取每个必需 job
+的最新一次实际执行记录（completed+skipped 视为未执行，不覆盖较早的手动成功）：
+  - 同一 SHA 上夜间 strict skipped 之后的手动完整成功可放行；
+  - 较早的失败/跳过不会永久阻断较新的完整成功；
+  - 较新的失败、取消、运行中不会被任何过期成功掩盖。
+以下情况一律拒绝：
   - 标签与目标提交 Cargo.toml 的 workspace 版本不一致（错版）；
   - 旧提交 / 错误 SHA 的 CI 记录；只有 quick job 成功的记录；
-  - 任一必需 job 失败、取消、被跳过、缺失，或运行/任务仍在排队或进行中。
+  - 最新必需 job 失败、取消、缺失、被跳过，或运行/任务仍在排队或进行中。
 
 本脚本只读查询 GitHub API（`gh api`），不创建标签、不触发 workflow、不修改仓库。
 它作为发版脚本 `scripts/release_publish.py` 的前置门禁自动执行，也可在推标签前手动运行；
@@ -160,14 +165,24 @@ def fetch_ci_runs(sha: str, *, runner=run_command, root: Path = ROOT) -> list[di
                 "event": run.get("event"),
                 "status": run.get("status"),
                 "conclusion": run.get("conclusion"),
+                "created_at": run.get("created_at"),
                 "jobs": jobs,
             }
         )
     return detailed
 
 
+def _run_recency_key(run: dict) -> tuple[str, int]:
+    """运行时间排序键：优先 created_at（ISO 时间），缺失或同秒时用递增 run id 兜底。"""
+    created_at = run.get("created_at")
+    created_key = created_at if isinstance(created_at, str) else ""
+    run_id = run.get("id")
+    id_key = run_id if isinstance(run_id, int) and not isinstance(run_id, bool) else 0
+    return (created_key, id_key)
+
+
 def evaluate_ci_runs(sha: str, runs: list[dict]) -> tuple[bool, list[str]]:
-    """纯规则判定：目标提交是否具备已完成的完整 CI（不把 quick-only 当全量）。"""
+    """纯规则判定：目标提交是否具备已完成的完整 CI（按最新实际执行记录，不把 quick-only 当全量）。"""
     problems: list[str] = []
     relevant = [
         run
@@ -182,18 +197,18 @@ def evaluate_ci_runs(sha: str, runs: list[dict]) -> tuple[bool, list[str]]:
             "（quick-only push/PR 运行不计）"
         ]
 
-    for run in relevant:
-        run_id = run.get("id", "?")
-        status = run.get("status")
-        conclusion = run.get("conclusion")
-        if status != "completed":
-            problems.append(f"CI 运行 #{run_id} 仍在运行或未完成（status={status}）")
-        elif conclusion != "success":
-            problems.append(f"CI 运行 #{run_id} 未成功（conclusion={conclusion}）")
+    latest_run = max(relevant, key=_run_recency_key)
+    latest_run_id = latest_run.get("id", "?")
+    latest_status = latest_run.get("status")
+    latest_conclusion = latest_run.get("conclusion")
+    if latest_status != "completed":
+        problems.append(f"最新 CI 运行 #{latest_run_id} 仍在运行或未完成（status={latest_status}）")
+    elif latest_conclusion != "success":
+        problems.append(f"最新 CI 运行 #{latest_run_id} 未成功（conclusion={latest_conclusion}）")
 
     for key, job_name in REQUIRED_JOBS:
         matches = [
-            job
+            (_run_recency_key(run), job)
             for run in relevant
             for job in run.get("jobs", [])
             if isinstance(job, dict) and job.get("name") == job_name
@@ -201,24 +216,26 @@ def evaluate_ci_runs(sha: str, runs: list[dict]) -> tuple[bool, list[str]]:
         if not matches:
             problems.append(f"缺少必需 job：{job_name}（{key}）")
             continue
-        if any(job.get("status") != "completed" for job in matches):
-            problems.append(f"必需 job 仍在运行或未完成：{job_name}")
-        failed = [
-            job
-            for job in matches
-            if job.get("status") == "completed"
-            and job.get("conclusion") not in ("success", "skipped")
+        # 被跳过的记录（如夜间 schedule 不跑严格 Windows / 不跑 quick）不覆盖真实执行记录；
+        # 最近一次实际执行成功才通过，较新的失败或运行中会覆盖任何较早成功。
+        executed = [
+            item
+            for item in matches
+            if not (
+                item[1].get("status") == "completed"
+                and item[1].get("conclusion") == "skipped"
+            )
         ]
-        if failed:
-            conclusions = ", ".join(sorted({str(job.get("conclusion")) for job in failed}))
-            problems.append(f"必需 job 失败：{job_name}（conclusion={conclusions}）")
-        if not any(
-            job.get("status") == "completed" and job.get("conclusion") == "success"
-            for job in matches
-        ):
-            skipped = any(job.get("conclusion") == "skipped" for job in matches)
-            suffix = "（被跳过）" if skipped else "（无成功记录）"
-            problems.append(f"必需 job 未取得成功：{job_name}{suffix}")
+        if not executed:
+            problems.append(f"必需 job 未取得成功：{job_name}（被跳过）")
+            continue
+        _, latest_job = max(executed, key=lambda item: item[0])
+        if latest_job.get("status") != "completed":
+            problems.append(f"必需 job 仍在运行或未完成：{job_name}")
+        elif latest_job.get("conclusion") != "success":
+            problems.append(
+                f"必需 job 最新一次未成功：{job_name}（conclusion={latest_job.get('conclusion')}）"
+            )
 
     return len(problems) == 0, problems
 
@@ -232,7 +249,7 @@ def run_gate(
 ) -> int:
     tag = release_verify.normalize_tag(tag_raw)
     if tag is None:
-        print(f"✗ 非法版本标签：{tag_raw!r}（示例：v0.1.10）", file=sys.stderr)
+        print(f"✗ 非法版本标签：{tag_raw!r}（示例：v1.2.3）", file=sys.stderr)
         return 2
     try:
         sha = resolve_commit(commit, root)
@@ -294,6 +311,7 @@ def _make_run(
     missing: tuple[str, ...] = (),
     overrides: dict[str, dict] | None = None,
     extra_jobs: list[dict] | None = None,
+    created_at: str | None = None,
 ) -> dict:
     overrides = overrides or {}
     jobs: list[dict] = []
@@ -305,7 +323,7 @@ def _make_run(
         job = {"name": name, "status": "completed", "conclusion": "success"}
         job.update(overrides.get(name, {}))
         jobs.append(job)
-    return {
+    run = {
         "id": run_id,
         "head_sha": sha,
         "event": event,
@@ -313,6 +331,9 @@ def _make_run(
         "conclusion": conclusion,
         "jobs": jobs,
     }
+    if created_at is not None:
+        run["created_at"] = created_at
+    return run
 
 
 def _fake_gh(runs: list[dict], *, api_fail: bool = False):
@@ -466,6 +487,53 @@ def self_test() -> int:
             [
                 _make_run(41, sha),
                 _make_run(42, sha, conclusion="failure", overrides={strict_name: {"conclusion": "failure"}}),
+            ],
+        )
+        # 11b. 同一 SHA：夜间 strict skipped 之后的手动完整成功可放行。
+        run_case(
+            "夜间 strict skipped 后的最新手动完整成功可放行",
+            [
+                _make_run(
+                    43,
+                    sha,
+                    "schedule",
+                    overrides={strict_name: {"conclusion": "skipped"}},
+                    extra_jobs=[{"name": "Quick checks (dev)", "status": "completed", "conclusion": "skipped"}],
+                    created_at="2026-12-01T00:00:00Z",
+                ),
+                _make_run(44, sha, "workflow_dispatch", created_at="2026-12-01T01:00:00Z"),
+            ],
+            expect_ok=True,
+        )
+        # 11c. 同一 SHA：较早失败被较新完整成功覆盖（不永久失败）。
+        run_case(
+            "较早失败被较新完整成功手动检查覆盖可放行",
+            [
+                _make_run(
+                    45,
+                    sha,
+                    "schedule",
+                    conclusion="failure",
+                    overrides={"Full gates (check.py --full, CI-safe matrix)": {"conclusion": "failure"}},
+                    created_at="2026-12-01T00:00:00Z",
+                ),
+                _make_run(46, sha, "workflow_dispatch", created_at="2026-12-01T02:00:00Z"),
+            ],
+            expect_ok=True,
+        )
+        # 11d. 同一 SHA：较新失败不得被任何较早成功掩盖（即使旧运行 id 更大/时间更晚排序）。
+        run_case(
+            "较新失败覆盖较早完整成功被拒绝",
+            [
+                _make_run(47, sha, "workflow_dispatch", created_at="2026-12-01T00:00:00Z"),
+                _make_run(
+                    48,
+                    sha,
+                    "workflow_dispatch",
+                    conclusion="failure",
+                    overrides={strict_name: {"conclusion": "failure"}},
+                    created_at="2026-12-01T03:00:00Z",
+                ),
             ],
         )
         # 12. 错版：标签版本与目标提交 Cargo.toml 不一致。

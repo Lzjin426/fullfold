@@ -52,15 +52,25 @@ Windows 上若 %TEMP% 含空格，脚本会自动为子进程挑一个无空格�
   python3 scripts/check.py --install
   python3 scripts/check.py --tests --base <基准提交>   # 显式指定变更基线
 
-变更基线：默认优先 origin/main（merge-base），没有时退回 main；找不到可用基线直接报错，
-不会把已提交改动误当作无变更而假绿；未提交改动与未跟踪文件始终纳入影响面。
+变更基线：
+  - GitHub Actions push：用事件 before 到当前 SHA 计算推送区间（单提交/多提交均覆盖）；
+  - GitHub Actions pull_request：用事件 pull_request.base.sha 到当前 SHA；
+  - 浅克隆缺少 before/base 提交、零 SHA 或事件基准缺失时直接报错（退出 2），不静默成功；
+    需确保 checkout 有足够历史（ci.yml quick 已设 fetch-depth: 0）或显式 --base <提交>；
+  - 本地默认优先 origin/main（merge-base），没有时退回 main；找不到可用基线直接报错；
+  - 本地显式 --tests 在干净且基线==HEAD（无任何改动文件）时提示需 --base 并退出 2，
+    不把“无测试”当通过；真正文档/脚本改动仍不编译、不跑测试。
+未提交改动与未跟踪文件始终纳入影响面。
 
-退出码：0 全部通过，1 某一步失败，2 环境缺失（如没有 npm / node_modules）。
+退出码：0 全部通过，1 某一步失败，2 环境缺失/基线不可用（如没有 npm / node_modules）。
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
+import json
 import os
 import re
 import shutil
@@ -172,9 +182,9 @@ def wasm_target_installed() -> bool:
 # ---------------------------------------------------------------- 变更影响面
 
 
-def _git(args: list[str]) -> bytes | None:
+def _git(args: list[str], root: Path = ROOT) -> bytes | None:
     try:
-        result = subprocess.run(["git", *args], cwd=ROOT, capture_output=True)
+        result = subprocess.run(["git", *args], cwd=root, capture_output=True)
     except OSError:
         return None
     return result.stdout if result.returncode == 0 else None
@@ -190,33 +200,154 @@ def _split_z(raw: bytes | None) -> list[str]:
     ]
 
 
-def collect_changed_files(base: str | None = None) -> tuple[list[str], str]:
-    """工作区改动 + 未跟踪文件 + 当前分支相对基线（origin/main 优先，退回 main）的提交。
+def _resolve_commit(ref: str, root: Path = ROOT) -> str | None:
+    raw = _git(["rev-parse", "--verify", f"{ref}^{{commit}}"], root)
+    return raw.decode().strip() if raw else None
 
-    返回 (文件列表, 基线说明)。找不到可用基线时抛 BaselineUnavailable，绝不静默按“无改动”跳过。
-    """
+
+def _is_zero_sha(value: object) -> bool:
+    return isinstance(value, str) and len(value) >= 40 and set(value) == {"0"}
+
+
+def _is_shallow_repo(root: Path = ROOT) -> bool:
+    raw = _git(["rev-parse", "--is-shallow-repository"], root)
+    return raw is not None and raw.decode().strip() == "true"
+
+
+def _working_changes(root: Path = ROOT) -> set[str]:
     files: set[str] = set()
-    has_head = _git(["rev-parse", "--verify", "HEAD"]) is not None
-    if has_head:
-        files.update(_split_z(_git(["diff", "--name-only", "-z", "HEAD"])))
-    files.update(_split_z(_git(["ls-files", "--others", "--exclude-standard", "-z"])))
+    if _git(["rev-parse", "--verify", "HEAD"], root) is not None:
+        files.update(_split_z(_git(["diff", "--name-only", "-z", "HEAD"], root)))
+    files.update(_split_z(_git(["ls-files", "--others", "--exclude-standard", "-z"], root)))
+    return files
+
+
+def _diff_files(old: str, new: str, root: Path = ROOT, *, label: str) -> list[str]:
+    raw = _git(["diff", "--name-only", "-z", old, new], root)
+    if raw is None:
+        raise BaselineUnavailable(
+            f"无法计算变更区间 {label}（Git 对象缺失，可能是浅克隆；请使用 fetch-depth: 0 或 --base）"
+        )
+    return _split_z(raw)
+
+
+def _require_commit(ref: object, *, kind: str, root: Path, hint: str) -> str:
+    if not isinstance(ref, str) or not ref.strip():
+        raise BaselineUnavailable(f"{kind} 缺失，无法确定变更范围；{hint}")
+    if _is_zero_sha(ref):
+        raise BaselineUnavailable(f"{kind} 是零 SHA（{ref}），无法确定变更范围；{hint}")
+    sha = _resolve_commit(ref, root)
+    if sha is None:
+        if _is_shallow_repo(root):
+            raise BaselineUnavailable(
+                f"{kind} 提交 {ref[:12]} 不在浅克隆中（缺少历史）；"
+                "请确保 actions/checkout 使用 fetch-depth: 0，或用 --base 指定可达基线"
+            )
+        raise BaselineUnavailable(f"{kind} 提交不存在：{ref}；{hint}")
+    return sha
+
+
+def _load_github_event(env: dict[str, str]) -> tuple[str, dict] | None:
+    if env.get("GITHUB_ACTIONS") != "true":
+        return None
+    event_name = env.get("GITHUB_EVENT_NAME", "")
+    if event_name not in ("push", "pull_request"):
+        return None
+    event_path = env.get("GITHUB_EVENT_PATH", "")
+    if not event_path:
+        raise BaselineUnavailable(
+            f"GitHub Actions {event_name} 事件缺少 GITHUB_EVENT_PATH，无法确定变更基线；请用 --base 指定基线"
+        )
+    path = Path(event_path)
+    if not path.is_file():
+        raise BaselineUnavailable(f"GitHub Actions {event_name} 事件文件不存在：{event_path}")
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise BaselineUnavailable(f"无法读取 GitHub Actions {event_name} 事件文件：{exc}") from exc
+    if not isinstance(payload, dict):
+        raise BaselineUnavailable(f"GitHub Actions {event_name} 事件内容不是 JSON 对象")
+    return event_name, payload
+
+
+def _collect_github_changes(
+    event_name: str,
+    payload: dict,
+    env: dict[str, str],
+    root: Path,
+) -> tuple[list[str], str]:
+    files = _working_changes(root)
+    current_ref = env.get("GITHUB_SHA") or (
+        payload.get("after") if event_name == "push" else None
+    ) or "HEAD"
+    current = _require_commit(
+        current_ref,
+        kind="当前提交",
+        root=root,
+        hint="请确认 checkout 与 GITHUB_SHA 指向有效提交",
+    )
+    if event_name == "push":
+        base = _require_commit(
+            payload.get("before"),
+            kind="push 事件 before",
+            root=root,
+            hint="新分支/零 SHA 或浅克隆无法计算推送区间；请用 --base 显式指定基线",
+        )
+        label = f"GitHub push {base[:8]}..{current[:8]}"
+    else:
+        pull = payload.get("pull_request")
+        base_obj = pull.get("base") if isinstance(pull, dict) else None
+        base_ref = base_obj.get("sha") if isinstance(base_obj, dict) else None
+        base = _require_commit(
+            base_ref,
+            kind="PR base.sha",
+            root=root,
+            hint="PR 事件缺少 base SHA 或浅克隆缺少该提交；请用 --base 显式指定基线",
+        )
+        label = f"GitHub PR base {base[:8]}..{current[:8]}"
+    if base == current:
+        return sorted(files), f"{label}（无提交区间差异）"
+    files.update(_diff_files(base, current, root=root, label=label))
+    return sorted(files), label
+
+
+def collect_changed_files(
+    base: str | None = None,
+    *,
+    root: Path = ROOT,
+    env: dict[str, str] | None = None,
+) -> tuple[list[str], str]:
+    """工作区改动 + 未跟踪文件 + 提交区间改动（GitHub 事件优先，否则本地基线）。
+
+    GitHub Actions push 用事件 before..当前 SHA，pull_request 用 base.sha..当前 SHA；
+    浅克隆/零 SHA/事件基准缺失抛 BaselineUnavailable，不静默跳过。本地默认
+    origin/main 优先（merge-base），退回 main；显式 base 不存在也抛 BaselineUnavailable。
+    """
+    source_env = os.environ if env is None else env
+    if base is None:
+        github_event = _load_github_event(source_env)
+        if github_event is not None:
+            return _collect_github_changes(github_event[0], github_event[1], source_env, root)
+
+    files = _working_changes(root)
+    has_head = _git(["rev-parse", "--verify", "HEAD"], root) is not None
     if not has_head:
         if base:
             raise BaselineUnavailable(f"仓库还没有任何提交，无法解析基线 {base!r}")
         return sorted(files), "尚无提交"
     candidates = (base,) if base else ("origin/main", "main")
     for candidate in candidates:
-        if _git(["rev-parse", "--verify", f"{candidate}^{{commit}}"]) is None:
+        if _resolve_commit(candidate, root) is None:
             if base:
                 raise BaselineUnavailable(f"基线引用不存在：{base!r}")
             continue
-        merge_base = _git(["merge-base", candidate, "HEAD"])
+        merge_base = _git(["merge-base", candidate, "HEAD"], root)
         if not merge_base:
             if base:
                 raise BaselineUnavailable(f"基线与 HEAD 没有共同祖先：{base!r}")
             continue
         sha = merge_base.decode().strip()
-        files.update(_split_z(_git(["diff", "--name-only", "-z", sha, "HEAD"])))
+        files.update(_diff_files(sha, "HEAD", root=root, label=f"{candidate}..HEAD"))
         base_label = f"{candidate}（merge-base {sha[:8]}）"
         return sorted(files), base_label
     raise BaselineUnavailable(
@@ -360,6 +491,7 @@ class Runner:
         steps = (
             ("仓库卫生门禁", py + ["scripts/hygiene.py"]),
             ("卫生门禁规则自测", py + ["scripts/hygiene.py", "--self-test"]),
+            ("变更影响面规则自测", py + ["scripts/check.py", "--self-test"]),
             ("分层依赖门禁", py + ["scripts/layers.py"]),
             ("分层门禁规则自测", py + ["scripts/layers.py", "--self-test"]),
             ("发版特性白名单", py + ["scripts/release_features.py"]),
@@ -525,7 +657,14 @@ def _print_scope(runner: Runner, files: list[str], base_label: str) -> tuple[lis
     return crates, extension_changed, other
 
 
-def run_checks(runner: Runner, mode: str, base: str | None = None) -> None:
+def run_checks(
+    runner: Runner,
+    mode: str,
+    base: str | None = None,
+    *,
+    root: Path = ROOT,
+    env: dict[str, str] | None = None,
+) -> None:
     if mode == "matrix":
         runner.run_matrix_gate(
             strict=bool(getattr(runner, "matrix_strict", False)),
@@ -538,14 +677,15 @@ def run_checks(runner: Runner, mode: str, base: str | None = None) -> None:
         runner.run_premerge_tests()
         return
     if mode == "tests":
-        files, base_label = collect_changed_files(base)
+        files, base_label = collect_changed_files(base, root=root, env=env)
         if not files:
-            runner.info("变更影响面（工作区干净且相对基线无差异）")
-            print("  无改动：不编译，也不运行 Rust 或扩展测试。")
-            return
+            raise BaselineUnavailable(
+                f"显式 --tests 未检测到任何可验证改动（工作区干净，基线：{base_label} 与 HEAD 无差异）；"
+                "不把“无测试”当作通过，请用 --base <更早提交> 显式指定对照基线"
+            )
         crates, extension_changed, _other = _print_scope(runner, files, base_label)
         if not crates and not extension_changed:
-            print("  变更未命中 Rust crate 或扩展源码（仅文档/脚本等），不编译也不运行测试。")
+            print("  本次为文档/脚本等非代码改动（有明确变更文件），无需编译或运行测试。")
             return
         if crates:
             runner.run_targeted_tests(crates)
@@ -579,10 +719,10 @@ def run_checks(runner: Runner, mode: str, base: str | None = None) -> None:
         runner.check_extension(mode="full")
         runner.check_artifacts()
     else:
-        files, base_label = collect_changed_files(base)
+        files, base_label = collect_changed_files(base, root=root, env=env)
         if not files:
             runner.info("变更影响面（工作区干净且相对基线无差异）")
-            print("  仅运行轻检查；如需编译校验请用 --dev 或 --full。")
+            print("  仅运行轻检查；如需编译校验请用 --dev 或 --full，或对 --tests 指定 --base <更早提交>。")
         else:
             crates, extension_changed, _other = _print_scope(runner, files, base_label)
             runner.check_rust(crates, mode=mode)
@@ -590,6 +730,278 @@ def run_checks(runner: Runner, mode: str, base: str | None = None) -> None:
                 runner.check_extension(mode=mode)
             elif not crates:
                 print("  变更未命中 Rust crate 或扩展源码，无需 cargo 或扩展构建。")
+
+
+# ---------------------------------------------------------------- 自测
+
+
+def self_test() -> int:
+    """离线规则自测：临时 git 仓库覆盖 push/PR/文档-only/基线缺失/浅克隆/脏工作区。"""
+    cases: list[tuple[str, bool]] = []
+
+    def expect(name: str, ok: bool) -> None:
+        cases.append((name, bool(ok)))
+
+    class RecordingRunner:
+        def __init__(self) -> None:
+            self.infos: list[str] = []
+            self.targeted: list[list[str]] = []
+            self.extensions: list[str] = []
+
+        def info(self, message: str) -> None:
+            self.infos.append(message)
+
+        def run_targeted_tests(self, crates: list[str]) -> None:
+            self.targeted.append(list(crates))
+
+        def check_extension(self, *, mode: str) -> None:
+            self.extensions.append(mode)
+
+    def git(repo: Path, *args: str) -> str:
+        result = subprocess.run(
+            ["git", "-C", str(repo), *args],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return result.stdout.strip()
+
+    def new_repo(root: Path, name: str) -> Path:
+        repo = root / name
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True, capture_output=True)
+        git(repo, "config", "user.name", "alice")
+        git(repo, "config", "user.email", "alice@example.com")
+        return repo
+
+    def write(repo: Path, rel: str, text: str = "x\n") -> None:
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def commit(repo: Path, message: str) -> str:
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", message)
+        return git(repo, "rev-parse", "HEAD")
+
+    def event_env(root: Path, label: str, event_name: str, payload: dict, sha: str) -> dict[str, str]:
+        path = root / f"event-{label}.json"
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        return {
+            "GITHUB_ACTIONS": "true",
+            "GITHUB_EVENT_NAME": event_name,
+            "GITHUB_EVENT_PATH": str(path),
+            "GITHUB_SHA": sha,
+        }
+
+    def baseline_error(call) -> str | None:
+        try:
+            call()
+        except BaselineUnavailable as exc:
+            return str(exc)
+        return None
+
+    with tempfile.TemporaryDirectory(prefix="fullfold-check-selftest-") as raw_tmp:
+        tmp = Path(raw_tmp)
+
+        # 1. GitHub push：多提交 before..SHA 覆盖全部推送提交；单提交仅覆盖当次提交。
+        repo = new_repo(tmp, "push")
+        write(repo, "README.md", "base\n")
+        base = commit(repo, "base")
+        write(repo, "crates/cli/src/a.rs")
+        first = commit(repo, "cli")
+        write(repo, "crates/core/src/b.rs")
+        tip = commit(repo, "core")
+        files, label = collect_changed_files(
+            root=repo,
+            env=event_env(tmp, "push-multi", "push", {"before": base, "after": tip}, tip),
+        )
+        expect(
+            "push 多提交 before..SHA 覆盖全部改动",
+            files == ["crates/cli/src/a.rs", "crates/core/src/b.rs"]
+            and "GitHub push" in label
+            and changed_scope(files)[0] == ["fullfold-cli", "fullfold-core"],
+        )
+        single_files, _ = collect_changed_files(
+            root=repo,
+            env=event_env(tmp, "push-single", "push", {"before": first, "after": tip}, tip),
+        )
+        expect("push 单提交 before..SHA 仅覆盖本次提交", single_files == ["crates/core/src/b.rs"])
+
+        # 2. GitHub PR：用事件 base.sha（即使本地 origin/main==HEAD 也不应漏验）。
+        repo = new_repo(tmp, "pr")
+        write(repo, "README.md", "base\n")
+        base = commit(repo, "base")
+        git(repo, "checkout", "-q", "-b", "feature")
+        write(repo, "crates/app/src/ui.rs")
+        head = commit(repo, "ui")
+        git(repo, "update-ref", "refs/remotes/origin/main", head)
+        files, label = collect_changed_files(
+            root=repo,
+            env=event_env(tmp, "pr-base", "pull_request", {"pull_request": {"base": {"sha": base}}}, head),
+        )
+        expect(
+            "PR 使用事件 base.sha 且不受 origin/main==HEAD 影响",
+            files == ["crates/app/src/ui.rs"] and "GitHub PR base" in label,
+        )
+        pr_missing = baseline_error(
+            lambda: collect_changed_files(
+                root=repo,
+                env=event_env(tmp, "pr-no-base", "pull_request", {"pull_request": {}}, head),
+            )
+        )
+        expect("PR 缺 base.sha 报错不静默成功", bool(pr_missing) and "base.sha" in (pr_missing or ""))
+        pr_zero = baseline_error(
+            lambda: collect_changed_files(
+                root=repo,
+                env=event_env(tmp, "pr-zero", "pull_request", {"pull_request": {"base": {"sha": "0" * 40}}}, head),
+            )
+        )
+        expect("PR base 为零 SHA 报错", bool(pr_zero) and "零 SHA" in (pr_zero or ""))
+        pr_unknown = baseline_error(
+            lambda: collect_changed_files(
+                root=repo,
+                env=event_env(tmp, "pr-unknown", "pull_request", {"pull_request": {"base": {"sha": "b" * 40}}}, head),
+            )
+        )
+        expect("PR base 提交不存在报错", bool(pr_unknown) and "不存在" in (pr_unknown or ""))
+
+        # 3. 真正文档-only：有明确改动文件但不命中代码影响面，不调用测试。
+        repo = new_repo(tmp, "docs")
+        write(repo, "README.md", "base\n")
+        commit(repo, "base")
+        git(repo, "checkout", "-q", "-b", "docs-branch")
+        write(repo, "docs/guide.md", "doc\n")
+        commit(repo, "docs")
+        runner = RecordingRunner()
+        with contextlib.redirect_stdout(io.StringIO()):
+            docs_err = baseline_error(lambda: run_checks(runner, "tests", root=repo, env={}))
+        expect(
+            "真正文档-only 通过且不编译/不跑测试",
+            docs_err is None and not runner.targeted and not runner.extensions,
+        )
+
+        # 4. 本地干净且 origin/main==HEAD：显式 --tests 非零提示 --base，不把无测试当通过。
+        repo = new_repo(tmp, "clean")
+        write(repo, "README.md", "base\n")
+        tip = commit(repo, "base")
+        git(repo, "update-ref", "refs/remotes/origin/main", tip)
+        runner = RecordingRunner()
+        clean_err = baseline_error(lambda: run_checks(runner, "tests", root=repo, env={}))
+        expect(
+            "干净 origin/main==HEAD 的 --tests 报错并提示 --base",
+            bool(clean_err) and "--base" in (clean_err or "") and not runner.targeted,
+        )
+        unchanged, _ = collect_changed_files(root=repo, env={})
+        expect("本地干净基线相等时非 --tests 路径仍返回空集合（不增加日常成本）", unchanged == [])
+
+        # 5. 本地错误基线：明确报错。
+        repo = new_repo(tmp, "wrong")
+        write(repo, "README.md", "base\n")
+        commit(repo, "base")
+        git(repo, "checkout", "-q", "-b", "feature")
+        write(repo, "crates/cli/src/a.rs")
+        commit(repo, "cli")
+        wrong_err = baseline_error(
+            lambda: collect_changed_files(base="no-such-ref", root=repo, env={})
+        )
+        expect("本地错误 --base 报错", bool(wrong_err) and "基线引用不存在" in (wrong_err or ""))
+
+        # 6. 未提交修改与未跟踪文件纳入影响面。
+        repo = new_repo(tmp, "dirty")
+        write(repo, "crates/cli/src/a.rs", "1\n")
+        write(repo, "crates/bridge/src/b.rs", "1\n")
+        base = commit(repo, "base")
+        git(repo, "update-ref", "refs/remotes/origin/main", base)
+        write(repo, "crates/cli/src/a.rs", "2\n")
+        write(repo, "crates/bridge/src/new.rs", "2\n")
+        runner = RecordingRunner()
+        with contextlib.redirect_stdout(io.StringIO()):
+            dirty_err = baseline_error(lambda: run_checks(runner, "tests", root=repo, env={}))
+        expect(
+            "未提交修改与未跟踪文件纳入 --tests 影响面",
+            dirty_err is None
+            and len(runner.targeted) == 1
+            and runner.targeted[0] == ["fullfold-bridge", "fullfold-cli"]
+            and not runner.extensions,
+        )
+
+        # 7. 零 SHA、缺失 before 提交、事件文件缺失、浅克隆历史不足均不得静默成功。
+        repo = new_repo(tmp, "broken-push")
+        write(repo, "README.md", "base\n")
+        base = commit(repo, "base")
+        write(repo, "crates/cli/src/a.rs")
+        tip = commit(repo, "cli")
+        zero_err = baseline_error(
+            lambda: collect_changed_files(
+                root=repo,
+                env=event_env(tmp, "zero", "push", {"before": "0" * 40, "after": tip}, tip),
+            )
+        )
+        expect("push 零 SHA before 报错", bool(zero_err) and "零 SHA" in (zero_err or ""))
+        missing_err = baseline_error(
+            lambda: collect_changed_files(
+                root=repo,
+                env=event_env(tmp, "missing-before", "push", {"before": "a" * 40, "after": tip}, tip),
+            )
+        )
+        expect("push before 缺失提交报错", bool(missing_err) and "不存在" in (missing_err or ""))
+        no_file_env = {
+            "GITHUB_ACTIONS": "true",
+            "GITHUB_EVENT_NAME": "push",
+            "GITHUB_EVENT_PATH": str(tmp / "no-such-event.json"),
+            "GITHUB_SHA": tip,
+        }
+        no_file_err = baseline_error(
+            lambda: collect_changed_files(root=repo, env=no_file_env)
+        )
+        expect("GitHub 事件文件缺失报错", bool(no_file_err) and "事件文件不存在" in (no_file_err or ""))
+
+        shallow = tmp / "shallow"
+        subprocess.run(
+            ["git", "clone", "-q", "--depth", "1", repo.as_uri(), str(shallow)],
+            check=True,
+            capture_output=True,
+        )
+        shallow_err = baseline_error(
+            lambda: collect_changed_files(
+                root=shallow,
+                env=event_env(tmp, "shallow", "push", {"before": base, "after": tip}, tip),
+            )
+        )
+        expect(
+            "浅克隆缺少 push before 报错并提示 fetch-depth: 0",
+            bool(shallow_err)
+            and "浅克隆" in (shallow_err or "")
+            and "fetch-depth: 0" in (shallow_err or ""),
+        )
+        shallow_pr_err = baseline_error(
+            lambda: collect_changed_files(
+                root=shallow,
+                env=event_env(
+                    tmp,
+                    "shallow-pr",
+                    "pull_request",
+                    {"pull_request": {"base": {"sha": base}}},
+                    tip,
+                ),
+            )
+        )
+        expect(
+            "浅克隆缺少 PR base 报错并提示 fetch-depth: 0",
+            bool(shallow_pr_err)
+            and "浅克隆" in (shallow_pr_err or "")
+            and "fetch-depth: 0" in (shallow_pr_err or ""),
+        )
+
+    failed = [name for name, ok in cases if not ok]
+    for name, ok in cases:
+        print(("✓ " if ok else "✗ ") + name)
+    if failed:
+        print(f"自测失败：{len(failed)} 项未通过", file=sys.stderr)
+        return 1
+    print(f"check 变更影响面自测通过：{len(cases)} 项。")
+    return 0
 
 
 # ---------------------------------------------------------------- 入口
@@ -602,7 +1014,8 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--matrix", action="store_true", help="只运行统一发版前矩阵门禁（--all --ci-safe）")
     parser.add_argument("--tests", action="store_true", help="需求完成：按改动范围运行受影响 Rust crate 单测与扩展测试（文档改动不编译）")
     parser.add_argument("--premerge", action="store_true", help="合入前：隔离环境下运行本机完整 Rust 单测（含 fullfold-cli 前置构建）")
-    parser.add_argument("--base", help="变更影响面基准引用（默认 origin/main，其次 main）")
+    parser.add_argument("--base", help="变更影响面基准引用（默认 origin/main，其次 main；CI push/PR 默认用事件 before/base）")
+    parser.add_argument("--self-test", action="store_true", help="只跑变更影响面规则自测（离线临时仓库）")
     parser.add_argument("--fast", action="store_true", help="--dev 的兼容别名")
     parser.add_argument("--install", action="store_true", help="缺少 node_modules 时先 npm ci")
     parser.add_argument("--skip-extension", action="store_true", help="跳过扩展测试与构建")
@@ -616,6 +1029,9 @@ def main(argv: list[str]) -> int:
     )
     parser.add_argument("--perf-report", help="传给矩阵门禁的 tools/perf metrics.json 路径")
     args = parser.parse_args(argv)
+
+    if args.self_test:
+        return self_test()
 
     dev_mode = args.dev or args.fast
     selected = [
@@ -638,6 +1054,7 @@ def main(argv: list[str]) -> int:
     mode = selected[0] if selected else "push"
 
     work_temp = clean_temp_dir()
+    scope_env = dict(os.environ)
     env = dict(os.environ)
     if work_temp is not None:
         env["TEMP"] = str(work_temp)
@@ -663,7 +1080,7 @@ def main(argv: list[str]) -> int:
     runner.perf_report = args.perf_report
     started = time.time()
     try:
-        run_checks(runner, mode, base=args.base)
+        run_checks(runner, mode, base=args.base, root=ROOT, env=scope_env)
     except BaselineUnavailable as exc:
         print(f"\n✗ 无法确定变更基线：{exc}", file=sys.stderr)
         return 2
