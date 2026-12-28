@@ -1,7 +1,7 @@
-//! 面向云同步与无锁定导出的共享清单原语。
+//! 整库导出的文件清单与校验工具。
 //!
 //! 唯一真相源：路径四类归属（`Truth / Derived / LocalState / Secret`）、确定性排序、
-//! 流式完整 SHA-256 与排除名单都在这里定义；整库导出与未来的云同步共用同一套规则，
+//! 流式完整 SHA-256 与排除名单都在这里定义，
 //! 不在清单里硬编码 `gallery / clips` 分区。
 
 use std::collections::{BTreeMap, BTreeSet};

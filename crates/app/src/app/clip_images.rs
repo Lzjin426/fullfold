@@ -677,7 +677,6 @@ impl AppView {
         }
         if added > 0 {
             self.refresh_stats();
-            cloud_note_local_change!(self, cx);
             if self.navigation.conds.rating.is_some() && !self.clip_images.active {
                 self.defer_query_after_exit();
             }

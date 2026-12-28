@@ -469,10 +469,7 @@ impl AppView {
             // 20px 更新圆徽紧邻外观与设置齿轮；静默状态返回 None，不占任何位置。
             let update_badge =
                 self.render_update_badge("update:badge", TipPlacement::AboveRight, cx);
-            // 云同步状态指示：未连接时不占位，连接后固定在底部动作区左侧。
-            let cloud_indicator = self.render_cloud_sidebar_indicator(cx);
-            let extra_actions =
-                usize::from(update_badge.is_some()) + usize::from(cloud_indicator.is_some());
+            let extra_actions = usize::from(update_badge.is_some());
             let key = "nav:library";
             let hover = self.hover_value(key);
             let name = self
@@ -593,7 +590,6 @@ impl AppView {
                             .gap(px(BOTTOM_BAR_ACTION_GAP))
                             .items_center()
                             .flex_shrink_0()
-                            .when_some(cloud_indicator, |d, indicator| d.child(indicator))
                             .when_some(update_badge, |d, badge| d.child(badge))
                             .child(
                                 div()
@@ -740,7 +736,6 @@ impl AppView {
 mod tests;
 
 mod apple_sidebar;
-mod cloud_indicator;
 pub(crate) mod folder_edit;
 pub(crate) mod icon_picker;
 mod navigation;

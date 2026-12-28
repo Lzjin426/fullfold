@@ -195,8 +195,6 @@ impl AppView { pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) ->
             clip_reader: None,
             annotation_drafts: ui::reader_pane::annotations::drafts::AnnotationDraftStore::default(),
             translation: state::translation::TranslationState::new(),
-            #[cfg(not(target_family = "wasm"))]
-            cloud_sync: state::cloud_sync::CloudSyncState::new(),
             image_adopt_flow: crate::image_adopt::AdoptFlowState::default(),
             rating_flow: crate::app::rating::RatingFlowState::default(),
             clip_images: state::clip_images::ClipImagesState {
@@ -375,7 +373,7 @@ impl AppView { pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) ->
             bridge_error: None,
             apple_zoom_slider,
             window_controls: state::window_controls::WindowControlsState {
-            agent: state::window_controls::AgentUiState::default(), settings_tab: None, settings_language_open: false, #[cfg(not(target_family = "wasm"))] cloud_sync_ui: state::cloud_sync::CloudSyncUiState::new(), #[cfg(not(target_family = "wasm"))] cloud_sync_inputs: None,
+            agent: state::window_controls::AgentUiState::default(), settings_tab: None, settings_language_open: false,
             shortcut_query: String::new(), shortcut_search,
             settings_ime_esc_consumed: std::rc::Rc::new(std::cell::Cell::new(false)),
             ime_key_consumed: std::rc::Rc::new(std::cell::Cell::new(false)),
@@ -432,7 +430,7 @@ impl AppView { pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) ->
             inspector_focus: cx.focus_handle(),
             inspector_focus_scroll: ScrollHandle::new(),
             dialog_focus: cx.focus_handle(), danger_focus: cx.focus_handle(),
-            manage_videos_focus: cx.focus_handle(), video_manager_focus: cx.focus_handle(), video_manager_primary_focus: cx.focus_handle(), video_manager_cancel_focus: cx.focus_handle(), video_manager_danger_focus: cx.focus_handle(), exit_draft_return_focus: cx.focus_handle(), exit_draft_discard_focus: cx.focus_handle(), cloud_history_focus_close: cx.focus_handle(), cloud_history_focus_restore: cx.focus_handle(), cloud_history_focus_list: cx.focus_handle(), cloud_history_reader_focus: cx.focus_handle(), cloud_history_settings_focus: cx.focus_handle(),
+            manage_videos_focus: cx.focus_handle(), video_manager_focus: cx.focus_handle(), video_manager_primary_focus: cx.focus_handle(), video_manager_cancel_focus: cx.focus_handle(), video_manager_danger_focus: cx.focus_handle(), exit_draft_return_focus: cx.focus_handle(), exit_draft_discard_focus: cx.focus_handle(),
             focused_once: false,
             perf_on: std::env::var("FULLFOLD_PERF").is_ok(),
             frame_dts: VecDeque::with_capacity(240),
@@ -501,8 +499,8 @@ impl AppView { pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) ->
         }));
         // `on_app_quit` 在 GPUI shutdown 中执行且已不可取消（仅 200ms 预算），只做即时清理；
         // 媒体标注排空与取消/重试统一在进入这里之前由退出协调器与平台终止钩子完成。
-        subs.push(cx.on_app_quit(|this, cx| {
-            this.prepare_app_quit(cx);
+        subs.push(cx.on_app_quit(|this, _cx| {
+            this.cancel_apple_auto_requests();
             this.flush_pending_window_bounds();
             #[cfg(not(target_family = "wasm"))]
             crash_report::end_session(&logging::log_dir());
@@ -776,4 +774,6 @@ impl AppView { pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) ->
         app.maybe_show_crash_notice(cx);
         app
     }
+
+
 }

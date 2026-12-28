@@ -68,7 +68,6 @@ impl AppView {
                             );
                             self.refresh_stats();
                             self.request_query(false);
-                            cloud_note_local_change!(self, cx);
                         }
                     }
                     Err(error) => {
@@ -543,7 +542,6 @@ impl AppView {
                 copy,
                 result,
             } => {
-                let added = matches!(&result, Ok(AdoptImageOutcome::Added { .. }));
                 self.apply_article_image_adopted(
                     library_gen,
                     request_id,
@@ -553,9 +551,6 @@ impl AppView {
                     result,
                     cx,
                 );
-                if added {
-                    cloud_note_local_change!(self, cx);
-                }
             }
             Msg::ArticleImageRestored {
                 library_gen,
@@ -565,7 +560,6 @@ impl AppView {
                 item_id,
                 result,
             } => {
-                let restored = result.is_ok();
                 self.apply_article_image_restored(
                     library_gen,
                     request_id,
@@ -575,9 +569,6 @@ impl AppView {
                     result,
                     cx,
                 );
-                if restored {
-                    cloud_note_local_change!(self, cx);
-                }
             }
             _ => unreachable!("message dispatched to wrong handler"),
         }

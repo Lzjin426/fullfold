@@ -44,12 +44,7 @@ pub(crate) fn settings_tab_focus_action(
 ) -> SettingsTabFocusAction {
     if next == SettingsTab::Shortcuts {
         SettingsTabFocusAction::FocusShortcutSearch
-    } else if matches!(
-        prev,
-        Some(
-            SettingsTab::Shortcuts | SettingsTab::Advanced | SettingsTab::CloudSync
-        )
-    ) {
+    } else if matches!(prev, Some(SettingsTab::Shortcuts | SettingsTab::Advanced)) {
         SettingsTabFocusAction::RestoreGridFocus
     } else {
         SettingsTabFocusAction::KeepCurrent

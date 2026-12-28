@@ -2,7 +2,6 @@
 //! 键含版本段、sha256 与源文件 mtime。
 
 use std::collections::HashMap;
-use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -17,20 +16,9 @@ use crate::util::atomic_write;
 
 const JPEG_QUALITY: u8 = 80;
 
-/// 已编码缩略图/预览图的字节、像素尺寸与真实格式。
-///
-/// 供缩略图缓存路径与 catalog 512px 预览共用同一套解码、方向、透明检测与编码逻辑，
-/// 避免出现第二套图像实现。
-#[derive(Debug, Clone)]
-pub(crate) struct EncodedThumb {
-    /// 编码后的完整图片字节。
-    pub(crate) bytes: Vec<u8>,
-    /// 缩略图像素宽。
-    pub(crate) width: u32,
-    /// 缩略图像素高。
-    pub(crate) height: u32,
-    /// 实际编码格式（JPEG 或 PNG）。
-    pub(crate) format: CacheFormat,
+struct EncodedThumb {
+    bytes: Vec<u8>,
+    format: CacheFormat,
 }
 
 /// 文章卡片横幅宽高比（宽:高 = 2.5:1）。
@@ -79,31 +67,40 @@ pub(crate) fn ensure_card_cover(
 ) -> Result<PathBuf> {
     let png_path = card_cover_path_for(root, key, mtime, CacheFormat::Png);
     let jpg_path = card_cover_path_for(root, key, mtime, CacheFormat::Jpeg);
-    if read_cached(&png_path, CacheFormat::Png).is_some() {
-        return Ok(png_path);
-    }
-    if read_cached(&jpg_path, CacheFormat::Jpeg).is_some() {
-        return Ok(jpg_path);
+    ensure_cached(png_path, jpg_path, || encode_card_cover(original))
+}
+
+fn ensure_cached(
+    png_path: PathBuf,
+    jpg_path: PathBuf,
+    encode: impl FnOnce() -> Result<EncodedThumb>,
+) -> Result<PathBuf> {
+    let cached = || {
+        [&png_path, &jpg_path].into_iter().find(|path| {
+            path.is_file() && ImageReader::open(path)
+                .and_then(|reader| reader.with_guessed_format())
+                .is_ok_and(|reader| reader.into_dimensions().is_ok())
+        })
+    };
+    if let Some(path) = cached() {
+        return Ok(path.clone());
     }
 
     let lock = lock_for(&jpg_path);
     let _guard = lock
         .lock()
         .map_err(|_| CoreError::Locked("缩略图锁被污染".to_string()))?;
-    if read_cached(&png_path, CacheFormat::Png).is_some() {
-        return Ok(png_path);
-    }
-    if read_cached(&jpg_path, CacheFormat::Jpeg).is_some() {
-        return Ok(jpg_path);
+    if let Some(path) = cached() {
+        return Ok(path.clone());
     }
 
-    let encoded = encode_card_cover(original)?;
+    let encoded = encode()?;
     let path = match encoded.format {
-        CacheFormat::Png => &png_path,
-        CacheFormat::Jpeg => &jpg_path,
+        CacheFormat::Png => png_path,
+        CacheFormat::Jpeg => jpg_path,
     };
-    atomic_write(path, &encoded.bytes)?;
-    Ok(path.clone())
+    atomic_write(&path, &encoded.bytes)?;
+    Ok(path)
 }
 
 /// 从原件生成文章卡片横幅封面：先按 `CARD_ASPECT` 居中裁带（横图整张保留），
@@ -129,8 +126,6 @@ fn encode_card_cover(original: &Path) -> Result<EncodedThumb> {
             .map_err(|e| CoreError::Unsupported(format!("PNG 编码失败：{e}")))?;
         return Ok(EncodedThumb {
             bytes,
-            width: cover_w,
-            height: cover_h,
             format: CacheFormat::Png,
         });
     }
@@ -154,8 +149,6 @@ fn encode_card_cover(original: &Path) -> Result<EncodedThumb> {
         .map_err(|e| CoreError::Unsupported(format!("JPEG 编码失败：{e}")))?;
     Ok(EncodedThumb {
         bytes,
-        width: cover_w,
-        height: cover_h,
         format: CacheFormat::Jpeg,
     })
 }
@@ -169,50 +162,13 @@ pub(crate) fn ensure(
     px: u32,
 ) -> Result<PathBuf> {
     let target = thumb_names::normalize_px(px);
-    let encoded = ensure_encoded(root, original, sha256, mtime, target)?;
-    Ok(cache_path_for(root, sha256, mtime, target, encoded.format))
-}
-
-/// 读取或生成缩略图字节（先查 PNG、再查 JPEG 缓存；缺失或损坏则重新编码并写入缓存）。
-pub(crate) fn ensure_encoded(
-    root: &Path,
-    original: &Path,
-    key: &str,
-    mtime: i64,
-    px: u32,
-) -> Result<EncodedThumb> {
-    let target = thumb_names::normalize_px(px);
-    let jpg_path = cache_path_for(root, key, mtime, target, CacheFormat::Jpeg);
-    let png_path = cache_path_for(root, key, mtime, target, CacheFormat::Png);
-    if let Some(cached) = read_cached(&png_path, CacheFormat::Png) {
-        return Ok(cached);
-    }
-    if let Some(cached) = read_cached(&jpg_path, CacheFormat::Jpeg) {
-        return Ok(cached);
-    }
-
-    let lock = lock_for(&jpg_path);
-    let _guard = lock
-        .lock()
-        .map_err(|_| CoreError::Locked("缩略图锁被污染".to_string()))?;
-    if let Some(cached) = read_cached(&png_path, CacheFormat::Png) {
-        return Ok(cached);
-    }
-    if let Some(cached) = read_cached(&jpg_path, CacheFormat::Jpeg) {
-        return Ok(cached);
-    }
-
-    let encoded = encode_thumbnail(original, target)?;
-    let path = match encoded.format {
-        CacheFormat::Png => &png_path,
-        CacheFormat::Jpeg => &jpg_path,
-    };
-    atomic_write(path, &encoded.bytes)?;
-    Ok(encoded)
+    let png_path = cache_path_for(root, sha256, mtime, target, CacheFormat::Png);
+    let jpg_path = cache_path_for(root, sha256, mtime, target, CacheFormat::Jpeg);
+    ensure_cached(png_path, jpg_path, || encode_thumbnail(original, target))
 }
 
 /// 直接编码缩略图（不读写缓存）：长边不超过 `target`，小图不放大；真透明输出 PNG，否则输出 JPEG 80。
-pub(crate) fn encode_thumbnail(original: &Path, target: u32) -> Result<EncodedThumb> {
+fn encode_thumbnail(original: &Path, target: u32) -> Result<EncodedThumb> {
     let image = decode_source(original)?;
     if image_has_transparency(&image) {
         let rgba = image.to_rgba8();
@@ -229,8 +185,6 @@ pub(crate) fn encode_thumbnail(original: &Path, target: u32) -> Result<EncodedTh
             .map_err(|e| CoreError::Unsupported(format!("PNG 编码失败：{e}")))?;
         return Ok(EncodedThumb {
             bytes,
-            width,
-            height,
             format: CacheFormat::Png,
         });
     }
@@ -253,27 +207,7 @@ pub(crate) fn encode_thumbnail(original: &Path, target: u32) -> Result<EncodedTh
         .map_err(|e| CoreError::Unsupported(format!("JPEG 编码失败：{e}")))?;
     Ok(EncodedThumb {
         bytes,
-        width,
-        height,
         format: CacheFormat::Jpeg,
-    })
-}
-
-/// 读取已缓存的缩略图；文件缺失、不可读或图片头损坏都视为缓存未命中。
-fn read_cached(path: &Path, format: CacheFormat) -> Option<EncodedThumb> {
-    if !path.is_file() {
-        return None;
-    }
-    let bytes = std::fs::read(path).ok()?;
-    let reader = ImageReader::new(Cursor::new(bytes.as_slice()))
-        .with_guessed_format()
-        .ok()?;
-    let (width, height) = reader.into_dimensions().ok()?;
-    Some(EncodedThumb {
-        bytes,
-        width,
-        height,
-        format,
     })
 }
 

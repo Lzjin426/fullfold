@@ -186,7 +186,6 @@ impl AppView {
             "rp:annotations" => labels.annotations,
             "rp:archive" => labels.archive,
             "rp:inspector" => labels.inspector,
-            "rp:history" => labels.history,
             _ => labels.more,
         };
         Some((

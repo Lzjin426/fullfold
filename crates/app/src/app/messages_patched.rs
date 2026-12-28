@@ -78,7 +78,6 @@ impl AppView {
                     None,
                     cx,
                 );
-                cloud_note_local_change!(self, cx);
             }
             Err(e) => self.notify_important(
                 "patch-failed",

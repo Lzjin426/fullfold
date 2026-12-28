@@ -381,9 +381,9 @@ fn translation_event_fans_out_to_peers_reading_same_clip() {
     assert!(open.contains("translation.sync_echo = true"));
 }
 
-// 独立窗 patch 回包 → 主窗 Quiet 待推 / 云同步标记 / 统计钩子接线。
+// 独立窗 patch 回包 → 主窗 Quiet 待推 / 统计钩子接线。
 #[test]
-fn popout_patch_delivery_runs_main_quiet_cloud_stats_hooks() {
+fn popout_patch_delivery_runs_main_quiet_stats_hooks() {
     let window = app_source("ui/reader_popout/window.rs");
     assert!(window.contains("sync_popout_patch_to_main(&item, &prev_highlights, delta, cx)"));
     assert!(window.contains("maybe_queue_quiet_notes") == false);
@@ -391,13 +391,13 @@ fn popout_patch_delivery_runs_main_quiet_cloud_stats_hooks() {
     assert!(ops.contains("fn sync_popout_patch_to_main"));
     assert!(ops.contains("main.apply_external_reader_patch_hooks(item, prev_highlights, cx)"));
     assert!(ops.contains("fn apply_external_reader_patch_hooks"));
-    for hook in ["maybe_queue_quiet_notes", "refresh_stats", "refresh_clip_images_if_active", "cloud_note_local_change!"] {
+    for hook in ["maybe_queue_quiet_notes", "refresh_stats", "refresh_clip_images_if_active"] {
         assert!(ops.contains(hook), "独立窗写入交付主窗缺少钩子：{hook}");
     }
     assert!(ops.contains("main.broadcast_reader_event(event.clone(), skip.as_deref(), cx)"));
     // 主窗自己的 patch 路径同样保留三段钩子。
     let patched = app_source("app/messages_patched.rs");
-    for hook in ["maybe_queue_quiet_notes", "refresh_stats", "cloud_note_local_change!"] {
+    for hook in ["maybe_queue_quiet_notes", "refresh_stats"] {
         assert!(patched.contains(hook), "主窗补丁回包缺少钩子：{hook}");
     }
 }

@@ -17,8 +17,6 @@ mod macos_focus;
 pub(crate) mod media_probe;
 pub(crate) mod process;
 pub(crate) mod quit_guard;
-#[cfg(not(target_family = "wasm"))]
-pub mod secrets;
 pub(crate) mod shell;
 pub(crate) mod signal_cleanup;
 #[doc(hidden)]

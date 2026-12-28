@@ -68,12 +68,6 @@ pub(crate) fn bind_root_keys(root: Div, focus: &FocusHandle, cx: &mut Context<Ap
                 cx.stop_propagation();
                 return;
             }
-            #[cfg(not(target_family = "wasm"))]
-            if this.cloud_sync.history_open {
-                this.handle_cloud_history_key(ev, window, cx);
-                cx.stop_propagation();
-                return;
-            }
             if this.migration.open {
                 if !ev.is_held {
                     this.handle_migration_key(

@@ -22,7 +22,6 @@ impl AppView {
                 error,
                 item,
             } => {
-                let item_changed = item.is_some();
                 if lost {
                     self.quiet_integration.quiet_lost.insert(id.clone());
                 } else {
@@ -62,9 +61,6 @@ impl AppView {
                         // 只响应对应手动同步的回包，绝不被并发自动扫描提前关掉转圈。
                         dlg.settle_sync_for(sync_gen, manual, None);
                     }
-                }
-                if item_changed {
-                    cloud_note_local_change!(self, cx);
                 }
             }
             Msg::QuietScanDone {
@@ -121,7 +117,6 @@ impl AppView {
                 error,
                 item,
             } => {
-                let changed = item.is_some() || (error.is_none() && pushed > 0);
                 if let Some(item) = item {
                     self.apply_quiet_doc(&id, item.quiet_doc.clone());
                 }
@@ -149,16 +144,12 @@ impl AppView {
                     }
                     None => {}
                 }
-                if changed {
-                    cloud_note_local_change!(self, cx);
-                }
             }
             Msg::QuietUnlinked { id, result } => match result {
                 Ok(_item) => {
                     self.apply_quiet_doc(&id, None);
                     self.quiet_integration.clear_item_sync_status(&id);
                     self.show_notice(crate::i18n::t("已解除 Quiet 关联（Quiet 文档与已存版本保留）").into());
-                    cloud_note_local_change!(self, cx);
                 }
                 Err(e) => self.notify_important("quiet-unlink", crate::i18n::t("解除关联失败"), e, true, None),
             },
@@ -201,7 +192,6 @@ impl AppView {
                         self.bg.send(Job::ArticleFull(id));
                     }
                     let _ = outcome.backup;
-                    cloud_note_local_change!(self, cx);
                 }
                 Err(e) => {
                     if let Some(dlg) = &mut self.quiet_integration.quiet_versions {
@@ -251,7 +241,6 @@ impl AppView {
                             self.bg.send(Job::ArticleFull(id.clone()));
                         }
                         let _ = outcome.backup;
-                        cloud_note_local_change!(self, cx);
                     }
                     Err(e) => self.notify_important(
                         "quiet-apply-remote",

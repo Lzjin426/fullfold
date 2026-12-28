@@ -192,7 +192,7 @@ impl AppView {
         }
     }
 
-    /// 独立窗写入回包的跨窗交付：主窗更新阅读态、跑 Quiet 待推 / 云同步标记 / 统计，
+    /// 独立窗写入回包的跨窗交付：主窗更新阅读态、跑 Quiet 待推 / 统计，
     /// 并广播给其它独立窗；无主窗时退化为直接扇出。
     pub(crate) fn sync_popout_patch_to_main(
         &mut self,
@@ -228,7 +228,6 @@ impl AppView {
         self.maybe_queue_quiet_notes(item, prev_highlights, cx);
         self.refresh_stats();
         self.refresh_clip_images_if_active(cx);
-        cloud_note_local_change!(self, cx);
     }
 }
 

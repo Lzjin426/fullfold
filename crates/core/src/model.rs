@@ -127,7 +127,7 @@ pub(crate) struct ItemJson {
     /// 最近一次用户可见写入的 RFC3339 UTC 时间；旧条目缺省，由写入口补写。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
-    /// 单条修订号：每次用户可见写入 +1，缺省 0，供 v0.1.10 云同步比对。
+    /// 单条修订号：每次用户可见写入 +1，缺省 0。
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub rev: u64,
     /// 来源页面提取的拍摄参数（Unsplash 等图片站）；原图无 EXIF 时的兜底。
@@ -614,7 +614,7 @@ pub(crate) struct LibraryJson {
     #[serde(default)]
     pub gallery_tags: Vec<String>,
     /// 标签自定义图标与颜色（键为归一化标签名）。旧库缺省为空表；
-    /// 每项带 `updated_at` / 可选 `id`（`tag_<ULID>`）与 `deleted_at` 墓碑，供 v0.1.10 云同步合并。
+    /// 每项带 `updated_at` / 可选 `id`（`tag_<ULID>`）与 `deleted_at` 墓碑。
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub tag_styles: std::collections::BTreeMap<String, TagStyleRecord>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -655,7 +655,7 @@ pub(crate) struct FolderRecord {
     /// 最近修改时间（unix 毫秒）；旧库缺省为 `None`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<i64>,
-    /// 删除墓碑时间（unix 毫秒）；预留给云同步，非空记录在读取时视为已删除。
+    /// 删除墓碑时间（unix 毫秒）；非空记录在读取时视为已删除。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deleted_at: Option<i64>,
     #[serde(flatten, default)]
@@ -846,7 +846,7 @@ pub(crate) fn canonical_dir(root: &Path, item: &ItemJson) -> Result<PathBuf> {
     Ok(crate::util::item_dir(root, added, &item.id))
 }
 
-/// 模型字段归属（v0.1.10 云同步预留）：每个 `item.json` / `videos[]` 字段必须显式归入四类之一。
+/// 模型字段归属：每个 `item.json` / `videos[]` 字段必须显式归入四类之一。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) enum FieldOwnership {
@@ -854,7 +854,7 @@ pub(crate) enum FieldOwnership {
     ContentFact,
     /// 共享元数据：组织、状态、同步时间戳与修订号等随库同步的元信息。
     SharedMetadata,
-    /// 设备本地状态：本机绝对来源路径、Quiet 本地指针与本地文件槽位，不随云同步扩散。
+    /// 设备本地状态：本机绝对来源路径、Quiet 本地指针与本地文件槽位。
     DeviceLocal,
     /// 派生缓存：可由原件重算的派生数据（如主色板及其算法版本）。
     DerivedCache,

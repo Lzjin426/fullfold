@@ -8,14 +8,6 @@ mod apple_photos;
 mod apple_recheck_hint;
 mod apple_zoom;
 mod clip_images;
-#[cfg(not(target_family = "wasm"))]
-mod cloud_sync;
-#[cfg(not(target_family = "wasm"))]
-mod cloud_sync_scope;
-#[cfg(not(target_family = "wasm"))]
-mod cloud_sync_deploy;
-#[cfg(not(target_family = "wasm"))]
-mod cloud_sync_m3c;
 pub(crate) mod clipboard_prompt;
 mod cold_cache;
 mod context_menu_flow;

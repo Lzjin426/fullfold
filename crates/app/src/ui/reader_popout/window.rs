@@ -76,10 +76,6 @@ impl AppView {
         let search_panel = self.render_search_panel(window, cx);
         let quick_jump = self.render_quick_jump(window, cx);
         let dialog = self.render_dialog(window, cx);
-        #[cfg(not(target_family = "wasm"))]
-        let cloud_history_dlg = self.render_cloud_history_modal(window, cx);
-        #[cfg(target_family = "wasm")]
-        let cloud_history_dlg: Option<Div> = None;
         let notice_layers = self.render_notice_layers(window, cx);
         root.child(top_bar)
             .child(pane)
@@ -95,7 +91,6 @@ impl AppView {
             .children(quiet_versions_dlg)
             .children(search_panel)
             .children(quick_jump)
-            .children(cloud_history_dlg)
             .children(notice_layers)
     }
 

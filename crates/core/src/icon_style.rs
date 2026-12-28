@@ -249,7 +249,7 @@ pub struct TagStyleRecord {
     /// 最近修改时间（unix 毫秒）；缺省按最旧处理。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<i64>,
-    /// 删除墓碑时间（unix 毫秒）；非空表示该记录已删除但仍为云同步保留。
+    /// 删除墓碑时间（unix 毫秒）；非空表示该记录已删除。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deleted_at: Option<i64>,
     /// 未知字段保留，写回时原样输出。

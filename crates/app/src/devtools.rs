@@ -193,7 +193,6 @@ fn settings_tab_name(tab: crate::ui::settings_modal::SettingsTab) -> &'static st
         SettingsTab::Shortcuts => "shortcuts",
         SettingsTab::Reader => "reader",
         SettingsTab::Storage => "storage",
-        SettingsTab::CloudSync => "cloud",
         SettingsTab::Migration => "migration",
         SettingsTab::Translation => "translation",
         SettingsTab::Connections => "connections",
@@ -505,11 +504,6 @@ pub(crate) fn apply_after_list(
         cx.notify();
     }
 
-    // 云同步真窗验收场景：在 open= / settings= 之后铺设设置页/阅读器状态（仅内存，不联网）。
-    if value(&spec, "cloud_scene").is_some() {
-        cloud_scene::apply(app, window, &spec, cx);
-    }
-
     // 统一弹窗截图证据：`dialog=newfolder|rename|deletefolder|purge|emptytrash`。
     if let Some(kind) = value(&spec, "dialog") {
         match kind.to_ascii_lowercase().as_str() {
@@ -733,8 +727,6 @@ mod commands_matrix;
 mod commands_mount; mod commands_popout; mod commands_reader;
 mod commands_video;
 mod clipboard_prompt;
-mod cloud_scene;
-mod cloud_scene_scope;
 mod context_name;
 mod eagle_dev;
 mod matrix_probe;

@@ -693,8 +693,6 @@ pub enum Job {
     TranslationTitles { request_id: u64, target_lang: String, engine_key: String },
     TranslationCacheInfo { request_id: u64 },
     TranslationCacheClear { request_id: u64 },
-    /// 云同步任务（设置页/阅读器入口经专用后台线程串行执行）。
-    #[cfg(not(target_family = "wasm"))] CloudSync(super::cloud_sync_msgs::CloudSyncJob),
     Rescan,
     /// 图库迁移 / 整库导出任务（详情见 `MigrationJob`）。
     Migration(MigrationJob),
@@ -785,6 +783,7 @@ pub struct ExternalImportTagEntry {
     pub root: PathBuf,
     pub rel: String,
 }
+
 /// 一条 Eagle 选中导入的原图校验上下文：界面路径 + 来源根 + 相对路径。
 #[derive(Clone, Debug)]
 pub struct EagleOriginalCheck {
@@ -792,6 +791,7 @@ pub struct EagleOriginalCheck {
     pub root: PathBuf,
     pub rel: String,
 }
+
 /// 外部导入随原件携带标签所需上下文。
 #[derive(Clone, Debug)]
 pub struct ExternalImportTags {

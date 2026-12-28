@@ -10,7 +10,7 @@ impl AppView {
     pub(crate) fn handle_tag_cleanup_message(
         &mut self,
         msg: crate::bg::Msg,
-        cx: &mut Context<Self>,
+        _cx: &mut Context<Self>,
     ) {
         let current_root = self.lib.as_ref().map(|lib| lib.root.clone());
         match msg {
@@ -39,7 +39,6 @@ impl AppView {
                 self.cancel_quiet_folder_filter_restoring();
                 self.quiet.external_tags.clear();
                 self.notify_tag_delete_partial(&library_root, &normalized, delete_id, &error);
-                cloud_note_local_change!(self, cx);
             }
             crate::bg::Msg::ExternalFolderTagCleanupDone {
                 library_root,
