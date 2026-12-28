@@ -178,13 +178,13 @@ The server code, schema, and tests are open source in [`services/telemetry-worke
 
 ## Recent updates
 
-- **0.1.9** (Dec 23, 2026)
-  - **Full-article bilingual translation & quick lookups.** Read an article side by side in translation, or select words and phrases for a quick translation.
-  - **In-page one-click clipping.** Clip right on X, Unsplash, and Xiaohongshu pages, with fuller extraction across more sites.
-  - **Batch import & whole-library export.** Import folders with nested directories intact, migrate from Eagle, and export without lock-in.
-  - **Quick jump & custom icons.** Press ⌘J to jump to folders and tags by pinyin, and give folders and tags their own icons.
-  - **Offline video management.** Review, manage, and free space from offline videos one by one, plus easier date filtering in iCloud Photos.
-  - **Other.** Fixes for arrow-key image switching in the lightbox, long-image jumps in the sidebar, top whitespace in web snapshots, and other small issues.
+- **0.1.10** (Dec 28, 2026)
+  - **AI chat clipping.** Clip chats from nine AI sites with images preserved, resume saving the same conversation, and read them clearly in Fullfold.
+  - **New external vault entries.** Fixed entries with brand icons, plus automatic local discovery for Logseq file graphs and SiYuan workspaces.
+  - **Independent reader window.** Drag a clip into its own reader window with pinning, synced highlights and theme, and compact narrow-window controls.
+  - **Reader & card refinements.** Sharper article covers, and tall images in multi-image posts expand for full-length reading.
+  - **Clearer import & export.** Import materials and export library now open in separate dialogs, making each easier to find.
+  - **Other.** Fixes for inline video menu overlap, X extraction messages, update checks, and other small issues.
 
 All past updates are on [Releases](https://github.com/Lzjin426/fullfold/releases).
 

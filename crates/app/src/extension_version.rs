@@ -18,9 +18,9 @@ use fullfold_bridge::ExtensionBrowserReport;
 /// 用户升级到新版本时才抬高这个值。普通功能迭代只更新 manifest，不抬它。
 pub(crate) const MIN_COMPATIBLE_VERSION: &str = "0.2.7";
 
-/// 当前已发布的最新离线扩展压缩包（手动加载兜底；与官网下载链接同源）。
+/// 当前随包发布的离线扩展压缩包（手动加载兜底；与官网下载链接同源）。
 pub(crate) const OFFLINE_EXTENSION_ZIP_URL: &str =
-    "https://github.com/Lzjin426/fullfold/releases/download/v0.1.9/fullfold-extension-chromium-v0.1.9.zip";
+    "https://github.com/Lzjin426/fullfold/releases/download/v0.1.10/fullfold-extension-chromium-v0.1.10.zip";
 
 /// 编译期内置的插件清单版本；解析失败时为 `None`。
 pub(crate) fn bundled_version() -> Option<&'static str> {

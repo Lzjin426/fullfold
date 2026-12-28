@@ -1,8 +1,8 @@
 ﻿#ifndef AppVersion
-  #define AppVersion "0.1.9"
+  #define AppVersion "0.1.10"
 #endif
 #ifndef AppTag
-  #define AppTag "v0.1.9"
+  #define AppTag "v0.1.10"
 #endif
 #ifndef AppSource
   #define AppSource "..\..\dist\win-stage"
