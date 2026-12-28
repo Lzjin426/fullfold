@@ -21,10 +21,44 @@ fn logseq_file_vault(root: &Path) {
     write(&root.join("assets/photo.png"), b"png");
 }
 
+/// 按真实磁盘路径和去 verbatim 契约独立推导期望值，不调用被测路径实现。
+fn physical_path_without_verbatim(path: &Path) -> PathBuf {
+    let canonical = std::fs::canonicalize(path).unwrap();
+    let text = canonical.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        return PathBuf::from(rest);
+    }
+    canonical
+}
+
+fn assert_no_verbatim_prefix(path: &Path) {
+    let text = path.to_string_lossy();
+    assert!(
+        !text.starts_with(r"\\?\") && !text.starts_with("//?/"),
+        "路径不应保留 verbatim 前缀：{text}"
+    );
+}
+
 fn register_logseq(home: &Path, root_text: &str, extra_suffix: &str) -> PathBuf {
     let dir = home.join(".logseq").join("graphs");
     std::fs::create_dir_all(&dir).unwrap();
-    let encoded = root_text.replace('/', "++").replace(':', "+3A+");
+    // Logseq Electron 端在 Windows 选择目录时先经 `fix-win-path!` 把 `\` 归一为 `/`，
+    // 再由 `sanitize-graph-name` 把 `/` 写成 `++`、`:` 写成 `+3A+`；文件名不含 `\`。
+    let normalized = if cfg!(windows) {
+        root_text.replace('\\', "/")
+    } else {
+        root_text.to_string()
+    };
+    let encoded = normalized.replace('/', "++").replace(':', "+3A+");
+    if cfg!(windows) {
+        assert!(
+            !encoded.contains('\\'),
+            "Windows transit 文件名不应包含反斜杠：{encoded}"
+        );
+    }
     let path = dir.join(format!("logseq_local_{encoded}{extra_suffix}.transit"));
     // 刻意写入非 EDN 内容：发现逻辑只读文件名，不读取缓存正文。
     std::fs::write(&path, b"\x00not-edn").unwrap();
@@ -108,9 +142,13 @@ fn logseq_discovers_file_vaults_from_transit_names_only_and_filters_bad_entries(
     assert_eq!(names, vec!["AlphaVault", "ZetaVault"]);
     assert_eq!(got.len(), 2);
     for candidate in &got {
-        let canonical_root = std::fs::canonicalize(&candidate.root).unwrap();
-        assert_eq!(candidate.root, canonical_root);
-        assert_eq!(candidate.scan_root, canonical_root.join("assets"));
+        let physical_root = graph_dir.join(&candidate.name);
+        let expected_root = physical_path_without_verbatim(&physical_root);
+        let expected_scan = physical_path_without_verbatim(&physical_root.join("assets"));
+        assert_no_verbatim_prefix(&candidate.root);
+        assert_no_verbatim_prefix(&candidate.scan_root);
+        assert_eq!(candidate.root, expected_root);
+        assert_eq!(candidate.scan_root, expected_scan);
         assert!(candidate.scan_root.starts_with(&candidate.root));
     }
 
@@ -164,9 +202,15 @@ fn logseq_database_version_is_rejected_by_preset_validation() {
     let file_graph = base.path().join("FileGraph");
     logseq_file_vault(&file_graph);
     let resolved = validate_preset_dir(FolderPreset::Logseq, &file_graph).unwrap();
+    assert_no_verbatim_prefix(&resolved.selected_root);
+    assert_no_verbatim_prefix(&resolved.scan_root);
+    assert_eq!(
+        resolved.selected_root,
+        physical_path_without_verbatim(&file_graph)
+    );
     assert_eq!(
         resolved.scan_root,
-        std::fs::canonicalize(file_graph.join("assets")).unwrap()
+        physical_path_without_verbatim(&file_graph.join("assets"))
     );
 }
 
@@ -276,9 +320,14 @@ fn siyuan_discovers_valid_workspaces_dedupes_and_filters_bad_entries() {
     assert_eq!(names, expected_names);
     assert_eq!(got.len(), expected_names.len());
     for candidate in &got {
-        let canonical_root = std::fs::canonicalize(&candidate.root).unwrap();
-        assert_eq!(candidate.root, canonical_root);
-        assert_eq!(candidate.scan_root, canonical_root.join("data/assets"));
+        let physical_root = workspaces.join(&candidate.name);
+        let expected_root = physical_path_without_verbatim(&physical_root);
+        let expected_scan =
+            physical_path_without_verbatim(&physical_root.join("data").join("assets"));
+        assert_no_verbatim_prefix(&candidate.root);
+        assert_no_verbatim_prefix(&candidate.scan_root);
+        assert_eq!(candidate.root, expected_root);
+        assert_eq!(candidate.scan_root, expected_scan);
         assert!(candidate.scan_root.starts_with(&candidate.root));
         assert!(!candidate.scan_root.ends_with("storage"));
         let expect_pending = matches!(candidate.name.as_str(), "NoKernelOnlyLang" | "PendingWork");

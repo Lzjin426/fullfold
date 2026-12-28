@@ -461,6 +461,8 @@ pub fn validate_scan_root(preset: FolderPreset, scan_root: &Path) -> Result<Path
     Ok(canonical)
 }
 
+/// 网页演示版的目录预设校验：没有本地文件系统，只拒绝空路径并原样回填扫描根/所选根；
+/// 不检查目录是否存在、类型或预设结构，也不做规范化。桌面端才执行真实目录校验。
 #[cfg(target_family = "wasm")]
 pub fn validate_preset_dir(
     preset: FolderPreset,
