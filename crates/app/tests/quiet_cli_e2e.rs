@@ -515,34 +515,60 @@ fn end_to_end_rich_doc_export_with_local_quiet_cli_if_installed() {
     assert!(!xml.contains("<cite"), "不应生成内部提及：{xml}");
     assert!(!xml.contains("not_found"), "{xml}");
 
-    // 2) 图片全部落盘且非空
+    // 2) 图片全部落盘、引用落在目标库内且是可解码的有效附件。
+    // Quiet 0.2.18 起把文档资源放到文档旁的 `<文档名>.assets/`，XML 写库内相对路径
+    // `inbox/富文本标题.assets/...`；旧版写库根 `.assets/`（相对库根或文档目录）。
+    // 兼容两种布局，但都要求解析到目标库内、互不重复、非空且能按原尺寸解码。
+    let lib_canonical = std::fs::canonicalize(&lib_dir).expect("目标库应存在");
+    let doc_dir = xml_path.parent().expect("文档应有父目录");
     let mut checked = 0usize;
+    let mut attachments = std::collections::HashSet::new();
+    let mut dimensions = std::collections::BTreeSet::new();
     for part in xml.split("<img src=\"").skip(1) {
-        if let Some(src) = part.split('"').next() {
-            if src.starts_with(".assets/") {
-                let in_lib = lib_dir.join(src);
-                let in_sub = sub_dir.join(src);
-                let file = if in_lib.is_file() {
-                    in_lib
-                } else {
-                    assert!(
-                        in_sub.is_file(),
-                        "引用的资源文件未落盘：{src}（已查 {} 与 {}）",
-                        in_lib.display(),
-                        in_sub.display()
-                    );
-                    in_sub
-                };
-                assert!(
-                    std::fs::metadata(&file).unwrap().len() > 0,
-                    "资源文件为空：{}",
-                    file.display()
-                );
-                checked += 1;
-            }
-        }
+        let src = part.split('"').next().expect("img src 应有闭合引号");
+        assert!(!src.is_empty(), "img src 不能为空：{xml}");
+        let src_path = Path::new(src);
+        assert!(
+            !src_path.is_absolute(),
+            "Quiet 导出的图片引用应为目标库内相对路径：{src}"
+        );
+        let candidates = [lib_dir.join(src_path), doc_dir.join(src_path)];
+        let file = candidates
+            .iter()
+            .find(|path| path.is_file())
+            .unwrap_or_else(|| {
+                panic!(
+                    "引用的资源文件未落盘：{src}（已查 {} 与 {}）",
+                    candidates[0].display(),
+                    candidates[1].display()
+                )
+            });
+        let file_canonical = std::fs::canonicalize(file).expect("资源文件应可规范化");
+        assert!(
+            file_canonical.starts_with(&lib_canonical),
+            "图片引用不得越出目标库：{src} -> {}",
+            file_canonical.display()
+        );
+        assert!(
+            std::fs::metadata(&file_canonical).unwrap().len() > 0,
+            "资源文件为空：{}",
+            file_canonical.display()
+        );
+        assert!(
+            attachments.insert(file_canonical.clone()),
+            "图片引用重复指向同一附件：{src}"
+        );
+        let image = image::open(&file_canonical)
+            .unwrap_or_else(|err| panic!("资源文件不是有效图片 {}：{err}", file_canonical.display()));
+        dimensions.insert((image.width(), image.height()));
+        checked += 1;
     }
     assert_eq!(checked, 2, "PNG + 转存后的 TIFF 共 2 张图：{xml}");
+    assert_eq!(
+        dimensions,
+        [(1, 1), (6, 4)].into_iter().collect(),
+        "两张附件应分别保持原 PNG 1x1 与 TIFF 6x4 转存后的有效尺寸"
+    );
 
     // 3) 公式：块级两行都在，矩阵换行保住，行内公式识别
     assert!(xml.contains("<latex>a=1\nb=2</latex>"), "块级公式末行被吞：{xml}");
