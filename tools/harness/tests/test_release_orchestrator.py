@@ -3442,7 +3442,7 @@ class ReleaseOrchestratorTests(unittest.TestCase):
         )
         self.assertFalse(any(e.get("argv", [])[:2] == ["run", "download"] for e in new_log))
 
-    def test_release_run_selection_excludes_verify_only_wrong_source_version_incomplete(self):
+    def test_release_run_selection_excludes_only_verified_verify_only_and_wrong_source(self):
         sim = self.make_sim(preexisting_tag_same_sha=True, extension=True)
         sim.seed_strict_ci_success()
         state = sim.read_gh_state()
@@ -3461,10 +3461,6 @@ class ReleaseOrchestratorTests(unittest.TestCase):
             sim, 803, created_at="2026-12-01T03:00:00Z", event="workflow_dispatch",
             head_branch="v9.9.9", ref="refs/tags/v9.9.9",
         )
-        release_run_fixture(
-            sim, 804, created_at="2026-12-01T04:00:00Z", event="workflow_dispatch",
-            jobs=[{"name": "Resolve release tag", "status": "completed", "conclusion": "success"}],
-        )
         log_before = len(sim.log_entries())
         proc = sim.run(sim.args(execute=True))
         self.assertEqual(proc.returncode, 0, proc.stdout + "\n---\n" + proc.stderr)
@@ -3480,6 +3476,333 @@ class ReleaseOrchestratorTests(unittest.TestCase):
         for entry in downloads:
             self.assertIn("800", entry["argv"])
             self.assertNotIn("801", entry["argv"])
+
+    def test_incomplete_completed_success_run_blocks_older_success(self):
+        cases = {
+            "only_meta": [
+                {"name": "Resolve release tag", "status": "completed", "conclusion": "success"},
+            ],
+            "verify_queued": [
+                {"name": "Resolve release tag", "status": "completed", "conclusion": "success"},
+                {"name": "Verify Published Release Online", "status": "queued", "conclusion": None},
+                {"name": "Linux (x86_64)", "status": "completed", "conclusion": "skipped"},
+                {"name": "Browser Extension (Chromium MV3)", "status": "completed", "conclusion": "skipped"},
+            ],
+            "verify_skipped": [
+                {"name": "Resolve release tag", "status": "completed", "conclusion": "success"},
+                {"name": "Verify Published Release Online", "status": "completed", "conclusion": "skipped"},
+                {"name": "Linux (x86_64)", "status": "completed", "conclusion": "skipped"},
+                {"name": "Browser Extension (Chromium MV3)", "status": "completed", "conclusion": "skipped"},
+            ],
+        }
+        for label, jobs in cases.items():
+            with self.subTest(case=label):
+                sim = self.make_sim(preexisting_tag_same_sha=True, extension=True)
+                sim.seed_strict_ci_success()
+                sim.update_gh_state(lambda state: state.update({"auto_tag_push_run": False}))
+                release_run_fixture(sim, 800, created_at="2026-12-01T00:00:00Z")
+                release_run_fixture(
+                    sim, 804, created_at="2026-12-02T00:00:00Z",
+                    event="workflow_dispatch", jobs=jobs,
+                )
+                log_before = len(sim.log_entries())
+                proc = sim.run(sim.args(execute=True))
+                self.assertEqual(proc.returncode, 1, proc.stdout + "\n---\n" + proc.stderr)
+                state = sim.read_state()
+                self.assertEqual(state["status"], "failed")
+                self.assertEqual(state["release_run"]["run_id"], 804)
+                new_log = sim.log_entries()[log_before:]
+                self.assertFalse(
+                    any(e.get("argv", [])[:3] == ["workflow", "run", "release.yml"] for e in new_log)
+                )
+                self.assertFalse(
+                    any(e.get("argv", [])[:2] == ["run", "download"] for e in new_log)
+                )
+
+    def test_newer_failed_or_cancelled_release_run_with_skipped_or_empty_jobs_blocks(self):
+        for label, conclusion, jobs in (
+            (
+                "failed_linux_skipped",
+                "failure",
+                [
+                    {"name": "Resolve release tag", "status": "completed", "conclusion": "success"},
+                    {"name": "Hygiene & third-party licences", "status": "completed", "conclusion": "failure"},
+                    {"name": "Linux (x86_64)", "status": "completed", "conclusion": "skipped"},
+                    {"name": "Browser Extension (Chromium MV3)", "status": "completed", "conclusion": "skipped"},
+                ],
+            ),
+            ("failed_empty_jobs", "failure", []),
+            (
+                "cancelled_linux_skipped",
+                "cancelled",
+                [
+                    {"name": "Resolve release tag", "status": "completed", "conclusion": "success"},
+                    {"name": "Linux (x86_64)", "status": "completed", "conclusion": "skipped"},
+                    {"name": "Browser Extension (Chromium MV3)", "status": "completed", "conclusion": "skipped"},
+                ],
+            ),
+        ):
+            with self.subTest(case=label):
+                sim = self.make_sim(preexisting_tag_same_sha=True, extension=True)
+                sim.seed_strict_ci_success()
+                sim.update_gh_state(lambda state: state.update({"auto_tag_push_run": False}))
+                release_run_fixture(sim, 800, created_at="2026-12-01T00:00:00Z")
+                release_run_fixture(
+                    sim, 805, created_at="2026-12-02T00:00:00Z",
+                    event="workflow_dispatch", conclusion=conclusion, jobs=jobs,
+                )
+                log_before = len(sim.log_entries())
+                proc = sim.run(sim.args(execute=True))
+                self.assertEqual(proc.returncode, 1, proc.stdout + "\n---\n" + proc.stderr)
+                state = sim.read_state()
+                self.assertEqual(state["status"], "failed")
+                self.assertEqual(state["release_run"]["run_id"], 805)
+                new_log = sim.log_entries()[log_before:]
+                self.assertFalse(
+                    any(e.get("argv", [])[:3] == ["workflow", "run", "release.yml"] for e in new_log)
+                )
+                self.assertFalse(
+                    any(e.get("argv", [])[:2] == ["run", "download"] for e in new_log)
+                )
+
+    def test_bound_partial_or_draft_resume_rechecks_newer_failed_run(self):
+        # 已下载部分云端产物：旧绑定运行是成功且 Linux 已落盘，新打包失败也必须阻断补取件/公开。
+        sim = self.make_sim(preexisting_tag_same_sha=True, extension=True)
+        sim.seed_strict_ci_success()
+        sim.set_control(fail_run_download_artifact="release-extension")
+        first = sim.run(sim.args(execute=True))
+        self.assertEqual(first.returncode, 1, first.stdout + first.stderr)
+        state = sim.read_state()
+        old_run = state["release_run"]["run_id"]
+        self.assertTrue(state["builds"]["linux"]["done"])
+        self.assertEqual(state["builds"]["linux"]["run_id"], old_run)
+        sim.set_control(fail_run_download_artifact=None)
+        dispatched = self._manual_release_dispatch(sim)
+        self.assertEqual(dispatched.returncode, 0, dispatched.stderr)
+        time.sleep(0.2)
+        new_run = max(run["id"] for run in sim.read_gh_state()["release_runs"])
+        self.assertNotEqual(new_run, old_run)
+        sim.update_gh_state(
+            lambda gh: gh.setdefault("jobs_by_run", {}).update(
+                {
+                    str(new_run): [
+                        {"name": "Resolve release tag", "status": "completed", "conclusion": "success"},
+                        {"name": "Hygiene & third-party licences", "status": "completed", "conclusion": "failure"},
+                        {"name": "Linux (x86_64)", "status": "completed", "conclusion": "skipped"},
+                        {"name": "Browser Extension (Chromium MV3)", "status": "completed", "conclusion": "skipped"},
+                    ]
+                }
+            )
+        )
+        runs = sim.read_gh_state()["release_runs"]
+        for run in runs:
+            if run["id"] == new_run:
+                run["status"] = "completed"
+                run["conclusion"] = "failure"
+                run["auto_complete_after"] = 0
+        sim.write_gh_state(sim.read_gh_state())
+        log_before = len(sim.log_entries())
+        second = sim.run(sim.args(execute=True))
+        self.assertEqual(second.returncode, 1, second.stdout + second.stderr)
+        self.assertIn("更新", second.stderr)
+        self.assertEqual(sim.read_state()["release_run"]["run_id"], old_run)
+        new_log = sim.log_entries()[log_before:]
+        self.assertFalse(
+            any(e.get("argv", [])[:2] == ["run", "download"] for e in new_log)
+        )
+        self.assertFalse(
+            any(e.get("argv", [])[:3] == ["release", "create"] for e in new_log)
+        )
+
+        # 准备公开（draft_ready + --publish）：新失败运行阻断公开/部署。
+        sim2 = self.make_sim(preexisting_tag_same_sha=True, extension=True)
+        sim2.seed_strict_ci_success()
+        first2 = sim2.run(sim2.args(execute=True))
+        self.assertEqual(first2.returncode, 0, first2.stdout + first2.stderr)
+        self.assertEqual(sim2.read_state()["status"], "draft_ready")
+        old_run2 = sim2.read_state()["release_run"]["run_id"]
+        release_run_fixture(
+            sim2, 902, created_at="2026-12-31T00:00:00Z",
+            event="workflow_dispatch", conclusion="failure",
+            jobs=[
+                {"name": "Resolve release tag", "status": "completed", "conclusion": "success"},
+                {"name": "Hygiene & third-party licences", "status": "completed", "conclusion": "failure"},
+                {"name": "Linux (x86_64)", "status": "completed", "conclusion": "skipped"},
+                {"name": "Browser Extension (Chromium MV3)", "status": "completed", "conclusion": "skipped"},
+            ],
+        )
+        log_before2 = len(sim2.log_entries())
+        publish = sim2.run(sim2.args(execute=True, publish=True))
+        self.assertEqual(publish.returncode, 1, publish.stdout + publish.stderr)
+        self.assertEqual(sim2.read_state()["release_run"]["run_id"], old_run2)
+        self.assertFalse(sim2.read_state()["publish"]["released"])
+        new_log2 = sim2.log_entries()[log_before2:]
+        self.assertFalse(
+            any(
+                e.get("argv", [])[:3] == ["release", "edit", sim2.tag]
+                and "--draft=false" in e["argv"]
+                for e in new_log2
+            )
+        )
+        self.assertFalse(any(e.get("event") == "npx" for e in new_log2))
+
+    def test_unfinished_verify_job_queued_waits_for_completion_not_verify_only(self):
+        sim = self.make_sim(preexisting_tag_same_sha=True, extension=True)
+        sim.seed_strict_ci_success()
+        sim.update_gh_state(lambda state: state.update({"auto_tag_push_run": False}))
+        def seed(state):
+            state["release_runs"].append({
+                "id": 800,
+                "head_sha": sim.target_sha,
+                "head_branch": sim.tag,
+                "ref": f"refs/tags/{sim.tag}",
+                "event": "push",
+                "path": ".github/workflows/release.yml",
+                "status": "in_progress",
+                "conclusion": None,
+                "created_at": "2026-12-29T00:00:00Z",
+                "created_epoch": time.time(),
+                "auto_complete_after": 0.4,
+                "html_url": "https://example.invalid/actions/runs/800",
+                "repository": {"full_name": "alice/fullfold"},
+                "head_repository": {"full_name": "alice/fullfold"},
+            })
+            state["jobs_by_run"]["800"] = [
+                {"name": "Resolve release tag", "status": "in_progress", "conclusion": None},
+                {"name": "Linux (x86_64)", "status": "queued", "conclusion": None},
+                {"name": "Browser Extension (Chromium MV3)", "status": "queued", "conclusion": None},
+                {"name": "Verify Published Release Online", "status": "queued", "conclusion": None},
+            ]
+        sim.update_gh_state(seed)
+        log_before = len(sim.log_entries())
+        proc = sim.run(
+            sim.args(
+                execute=True,
+                extra=[
+                    "--run-discovery-timeout", "0.3",
+                    "--poll-interval", "0.05",
+                    "--release-timeout", "5",
+                ],
+            )
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + "\n---\n" + proc.stderr)
+        state = sim.read_state()
+        self.assertEqual(state["status"], "draft_ready")
+        self.assertEqual(state["release_run"]["run_id"], 800)
+        new_log = sim.log_entries()[log_before:]
+        downloads = [e for e in new_log if e.get("argv", [])[:2] == ["run", "download"]]
+        self.assertEqual(len(downloads), 2)
+        for entry in downloads:
+            self.assertIn("800", entry["argv"])
+        self.assertFalse(
+            any(e.get("argv", [])[:3] == ["workflow", "run", "release.yml"] for e in new_log)
+        )
+
+    def test_unfinished_verify_only_run_completes_then_falls_back_to_packaging_run(self):
+        sim = self.make_sim(preexisting_tag_same_sha=True, extension=True)
+        sim.seed_strict_ci_success()
+        sim.update_gh_state(lambda state: state.update({"auto_tag_push_run": False}))
+        release_run_fixture(sim, 800, created_at="2026-12-01T00:00:00Z")
+        def seed(state):
+            state["release_runs"].append({
+                "id": 810,
+                "head_sha": sim.target_sha,
+                "head_branch": sim.tag,
+                "ref": f"refs/tags/{sim.tag}",
+                "event": "push",
+                "path": ".github/workflows/release.yml",
+                "status": "in_progress",
+                "conclusion": None,
+                "created_at": "2026-12-29T01:00:00Z",
+                "created_epoch": time.time(),
+                "auto_complete_after": 0.4,
+                "html_url": "https://example.invalid/actions/runs/810",
+                "repository": {"full_name": "alice/fullfold"},
+                "head_repository": {"full_name": "alice/fullfold"},
+            })
+            state["jobs_by_run"]["810"] = [
+                {"name": "Resolve release tag", "status": "queued", "conclusion": None},
+                {"name": "Linux (x86_64)", "status": "completed", "conclusion": "skipped"},
+                {"name": "Browser Extension (Chromium MV3)", "status": "completed", "conclusion": "skipped"},
+                {"name": "Verify Published Release Online", "status": "queued", "conclusion": None},
+            ]
+        sim.update_gh_state(seed)
+        log_before = len(sim.log_entries())
+        proc = sim.run(
+            sim.args(
+                execute=True,
+                extra=[
+                    "--run-discovery-timeout", "0.3",
+                    "--poll-interval", "0.05",
+                    "--release-timeout", "5",
+                ],
+            )
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + "\n---\n" + proc.stderr)
+        state = sim.read_state()
+        self.assertEqual(state["status"], "draft_ready")
+        self.assertEqual(state["release_run"]["run_id"], 800)
+        new_log = sim.log_entries()[log_before:]
+        downloads = [e for e in new_log if e.get("argv", [])[:2] == ["run", "download"]]
+        self.assertEqual(len(downloads), 2)
+        for entry in downloads:
+            self.assertIn("800", entry["argv"])
+            self.assertNotIn("810", entry["argv"])
+        self.assertFalse(
+            any(e.get("argv", [])[:3] == ["workflow", "run", "release.yml"] for e in new_log)
+        )
+
+    def test_unfinished_verify_job_queued_timeout_waits_without_download_or_retrigger(self):
+        sim = self.make_sim(preexisting_tag_same_sha=True, extension=True)
+        sim.seed_strict_ci_success()
+        sim.update_gh_state(lambda state: state.update({"auto_tag_push_run": False}))
+        def seed(state):
+            state["release_runs"].append({
+                "id": 800,
+                "head_sha": sim.target_sha,
+                "head_branch": sim.tag,
+                "ref": f"refs/tags/{sim.tag}",
+                "event": "push",
+                "path": ".github/workflows/release.yml",
+                "status": "in_progress",
+                "conclusion": None,
+                "created_at": "2026-12-29T00:00:00Z",
+                "created_epoch": time.time(),
+                "auto_complete_after": 60,
+                "html_url": "https://example.invalid/actions/runs/800",
+                "repository": {"full_name": "alice/fullfold"},
+                "head_repository": {"full_name": "alice/fullfold"},
+            })
+            state["jobs_by_run"]["800"] = [
+                {"name": "Resolve release tag", "status": "completed", "conclusion": "success"},
+                {"name": "Linux (x86_64)", "status": "completed", "conclusion": "skipped"},
+                {"name": "Browser Extension (Chromium MV3)", "status": "completed", "conclusion": "skipped"},
+                {"name": "Verify Published Release Online", "status": "queued", "conclusion": None},
+            ]
+        sim.update_gh_state(seed)
+        log_before = len(sim.log_entries())
+        proc = sim.run(
+            sim.args(
+                execute=True,
+                extra=[
+                    "--run-discovery-timeout", "0.2",
+                    "--poll-interval", "0.05",
+                    "--release-timeout", "0.25",
+                ],
+            )
+        )
+        self.assertEqual(proc.returncode, 3, proc.stdout + "\n---\n" + proc.stderr)
+        state = sim.read_state()
+        self.assertEqual(state["status"], "waiting")
+        self.assertEqual(state["phase"], "build_cloud")
+        self.assertEqual(state["release_run"]["run_id"], 800)
+        new_log = sim.log_entries()[log_before:]
+        self.assertFalse(
+            any(e.get("argv", [])[:2] == ["run", "download"] for e in new_log)
+        )
+        self.assertFalse(
+            any(e.get("argv", [])[:3] == ["workflow", "run", "release.yml"] for e in new_log)
+        )
 
     def test_newer_failed_release_run_not_bypassed_by_older_success(self):
         sim = self.make_sim(preexisting_tag_same_sha=True, extension=True)
@@ -3608,6 +3931,165 @@ class ReleaseOrchestratorTests(unittest.TestCase):
         self.assertEqual(len(downloads), 1, "linux 已校验应跳过，只补下载 extension")
         self.assertIn(str(old_run), downloads[0]["argv"])
         self.assertNotIn(str(new_run), downloads[0]["argv"])
+
+    # ------------------------------------------------------------ 仓内输出路径安全
+
+    def test_custom_in_repo_output_dirs_and_untracked_notes_allowed(self):
+        def replace_arg(args, flag, value):
+            index = args.index(flag)
+            args[index + 1] = value
+
+        for label in ("work", "exchange", "dist", "notes"):
+            with self.subTest(case=label):
+                sim = self.make_sim()
+                args = sim.args(execute=True)
+                state_path = sim.state_path()
+                if label == "work":
+                    custom = sim.repo / "orch-work"
+                    replace_arg(args, "--work-dir", str(custom))
+                    replace_arg(args, "--exchange-dir", str(custom / "exchange"))
+                    state_path = custom / "state" / f"{sim.tag}.json"
+                elif label == "exchange":
+                    custom = sim.repo / "exchange"
+                    replace_arg(args, "--exchange-dir", str(custom))
+                elif label == "dist":
+                    custom = sim.repo / "release-out"
+                    replace_arg(args, "--dist-dir", str(custom))
+                else:
+                    notes = sim.repo / "release-notes.md"
+                    notes.write_text(
+                        f"## Fullfold {sim.tag} · 更新亮点 / What's New\n\n- notes\n",
+                        encoding="utf-8",
+                    )
+                    replace_arg(args, "--notes-file", str(notes))
+                proc = sim.run(args)
+                self.assertEqual(proc.returncode, 0, proc.stdout + "\n---\n" + proc.stderr)
+                state = json.loads(state_path.read_text(encoding="utf-8"))
+                self.assertEqual(state["status"], "draft_ready")
+                self.assertTrue(self.git_pushes(sim))
+                self.assertEqual(sim.git_log_or_ref(f"refs/tags/{sim.tag}"), sim.target_sha)
+
+    def test_unsafe_in_repo_output_paths_rejected_before_state_write(self):
+        def replace_arg(args, flag, value):
+            index = args.index(flag)
+            args[index + 1] = value
+
+        def run_case(label, configure):
+            with self.subTest(case=label):
+                sim = self.make_sim()
+                args = sim.args(execute=True)
+                configure(sim, args)
+                proc = sim.run(args)
+                self.assertEqual(proc.returncode, 2, proc.stdout + "\n---\n" + proc.stderr)
+                self.assertFalse(sim.state_path().exists())
+                self.assertFalse((sim.repo / "state").exists())
+                self.assertEqual(sim.log_entries(), [])
+                self.assertEqual(self.git_pushes(sim), [])
+
+        run_case(
+            "repo_root",
+            lambda sim, args: replace_arg(args, "--work-dir", str(sim.repo)),
+        )
+        run_case(
+            "website",
+            lambda sim, args: replace_arg(args, "--dist-dir", str(sim.repo / "website")),
+        )
+        run_case(
+            "tracked_source_dir",
+            lambda sim, args: replace_arg(args, "--exchange-dir", str(sim.repo / "scripts")),
+        )
+        run_case(
+            "repo_parent",
+            lambda sim, args: replace_arg(args, "--dist-dir", str(sim.base)),
+        )
+
+        def symlink_file(sim, args):
+            outside = sim.base / "outside-output"
+            outside.mkdir()
+            link = sim.repo / "escaped-out"
+            link.symlink_to(outside, target_is_directory=True)
+            replace_arg(args, "--work-dir", str(link))
+
+        run_case("symlink_output_dir", symlink_file)
+
+        def symlink_parent(sim, args):
+            outside = sim.base / "outside-parent"
+            outside.mkdir()
+            link = sim.repo / "escaped-dir"
+            link.symlink_to(outside, target_is_directory=True)
+            replace_arg(args, "--dist-dir", str(link / "release-out"))
+
+        run_case("symlink_parent_component", symlink_parent)
+
+        def notes_in_website(sim, args):
+            notes = sim.repo / "website" / "notes-untracked.md"
+            notes.write_text(
+                f"## Fullfold {sim.tag} · 更新亮点 / What's New\n\n- notes\n",
+                encoding="utf-8",
+            )
+            replace_arg(args, "--notes-file", str(notes))
+
+        run_case("notes_in_website", notes_in_website)
+
+        def symlink_outside_into_repo(sim, args):
+            alias = sim.base / "outside-alias"
+            alias.symlink_to(sim.repo / "orch-work", target_is_directory=True)
+            replace_arg(args, "--work-dir", str(alias / "nested"))
+
+        run_case("symlink_outside_into_repo", symlink_outside_into_repo)
+
+        def notes_symlink_escape(sim, args):
+            outside = sim.base / "outside-notes.md"
+            outside.write_text("# outside\n", encoding="utf-8")
+            link = sim.repo / "release-notes-link.md"
+            link.symlink_to(outside)
+            replace_arg(args, "--notes-file", str(link))
+
+        run_case("notes_symlink_escape", notes_symlink_escape)
+
+    def test_unrelated_untracked_file_in_custom_output_dir_still_blocks(self):
+        sim = self.make_sim()
+        custom = sim.repo / "orch-work"
+        (custom / "state").mkdir(parents=True)
+        (custom / "unrelated.txt").write_text("unapproved\n", encoding="utf-8")
+        args = sim.args(execute=True)
+        index = args.index("--work-dir")
+        args[index + 1] = str(custom)
+        args[args.index("--exchange-dir") + 1] = str(custom / "exchange")
+        proc = sim.run(args)
+        self.assertEqual(proc.returncode, 1, proc.stdout + "\n---\n" + proc.stderr)
+        self.assertIn("不干净", proc.stderr)
+        self.assertIn("unrelated.txt", proc.stderr)
+        self.assertEqual(sim.log_entries(), [])
+        self.assertEqual(self.git_pushes(sim), [])
+
+    def test_custom_in_repo_output_resume_keeps_tracked_modification_check(self):
+        sim = self.make_sim()
+        custom = sim.repo / "orch-work"
+        args = sim.args(execute=True)
+        args[args.index("--work-dir") + 1] = str(custom)
+        args[args.index("--exchange-dir") + 1] = str(custom / "exchange")
+        first = sim.run(args)
+        self.assertEqual(first.returncode, 0, first.stdout + "\n---\n" + first.stderr)
+        website = sim.repo / "website" / "index.html"
+        website.write_text(
+            website.read_text(encoding="utf-8") + "<!-- dirty -->\n",
+            encoding="utf-8",
+        )
+        log_before = len(sim.log_entries())
+        publish = sim.run([*args, "--publish"])
+        self.assertEqual(publish.returncode, 1, publish.stdout + publish.stderr)
+        self.assertIn("不干净", publish.stderr)
+        self.assertIn("website/index.html", publish.stderr)
+        new_log = sim.log_entries()[log_before:]
+        self.assertFalse(
+            any(
+                e.get("argv", [])[:3] == ["release", "edit", sim.tag]
+                and "--draft=false" in e["argv"]
+                for e in new_log
+            )
+        )
+        self.assertFalse(any(e.get("event") == "npx" for e in new_log))
 
     # ------------------------------------------------------------ 真实 CLI 参数兼容
 

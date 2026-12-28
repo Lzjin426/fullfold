@@ -316,14 +316,164 @@ class Options:
     http_timeout: float
 
 
-def _abs_from_root(root: Path, raw: str | Path | None, default: Path | None = None) -> Path:
-    if raw is None:
-        assert default is not None
-        return default
-    path = Path(raw)
-    if not path.is_absolute():
-        path = root / path
-    return path.resolve()
+def _lexical_and_parts(
+    root: Path, raw_root_abs: Path, raw: str | Path
+) -> tuple[Path, Path, list[str] | None]:
+    """返回不跟随最终符号链接的绝对路径、解析路径及仓库内相对分段。"""
+    raw_path = Path(raw)
+    if raw_path.is_absolute():
+        lexical = Path(os.path.abspath(str(raw_path)))
+    else:
+        lexical = Path(os.path.abspath(str(raw_root_abs / raw_path)))
+    resolved = lexical.resolve()
+    for base in (raw_root_abs, root):
+        try:
+            rel = lexical.relative_to(base)
+        except ValueError:
+            continue
+        return lexical, resolved, [part for part in rel.parts if part not in ("", ".")]
+    try:
+        rel = resolved.relative_to(root)
+    except ValueError:
+        return lexical, resolved, None
+    return lexical, resolved, [part for part in rel.parts if part not in ("", ".")]
+
+
+def _tracked_files(root: Path) -> list[str]:
+    result = subprocess.run(
+        ["git", "-C", str(root), "ls-files", "-z"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env={**os.environ, "LC_ALL": "C"},
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        raise Failure(f"无法核对仓库跟踪文件以校验发布输出路径：{detail}", code=2)
+    return [item for item in result.stdout.split("\0") if item]
+
+
+def _has_tracked_under(tracked: list[str], prefix: str) -> bool:
+    return any(path == prefix or path.startswith(prefix + "/") for path in tracked)
+
+
+def _reject_symlink_and_tracked_prefixes(
+    root: Path,
+    parts: list[str],
+    tracked: list[str],
+    option: str,
+    *,
+    for_output_dir: bool,
+) -> None:
+    current = root
+    for part in parts:
+        current = current / part
+        if current.is_symlink():
+            raise Failure(
+                f"{option} 路径含符号链接（拒绝链接逃逸/越界）：{current}",
+                code=2,
+            )
+    check_count = len(parts) if for_output_dir else max(0, len(parts) - 1)
+    for index in range(1, check_count + 1):
+        prefix = "/".join(parts[:index])
+        if not _has_tracked_under(tracked, prefix):
+            continue
+        if for_output_dir and index == len(parts):
+            reason = "与仓库已跟踪文件冲突"
+        else:
+            reason = "位于已跟踪源码/website 目录内"
+        raise Failure(
+            f"{option} 不能指向{reason}：{prefix}", code=2
+        )
+
+
+def _validate_output_dir(
+    root: Path,
+    raw_root_abs: Path,
+    raw: str | Path,
+    option: str,
+    tracked: list[str],
+) -> Path:
+    lexical, resolved, parts = _lexical_and_parts(root, raw_root_abs, raw)
+    if lexical.is_symlink():
+        raise Failure(f"{option} 路径本身是符号链接（拒绝链接逃逸/越界）：{lexical}", code=2)
+    if resolved == root or resolved in root.parents:
+        raise Failure(f"{option} 不能指向仓库根或父目录：{resolved}", code=2)
+    if resolved.exists() and not resolved.is_dir():
+        raise Failure(f"{option} 必须是目录（现为非目录文件）：{resolved}", code=2)
+    ancestor = resolved.parent
+    while not ancestor.exists() and ancestor != ancestor.parent:
+        ancestor = ancestor.parent
+    if ancestor.exists() and not ancestor.is_dir():
+        raise Failure(f"{option} 的父路径不是目录：{ancestor}", code=2)
+    if parts is not None:
+        anchored = False
+        for base in (raw_root_abs, root):
+            try:
+                lexical.relative_to(base)
+                anchored = True
+                break
+            except ValueError:
+                continue
+        if not anchored:
+            raise Failure(
+                f"{option} 通过仓库外路径/符号链接进入仓库（拒绝链接逃逸/越界）：{lexical}",
+                code=2,
+            )
+        if not parts:
+            raise Failure(f"{option} 不能指向仓库根：{resolved}", code=2)
+        if ".git" in parts:
+            raise Failure(f"{option} 不能指向仓库 .git 元数据：{resolved}", code=2)
+        _reject_symlink_and_tracked_prefixes(
+            root, parts, tracked, option, for_output_dir=True
+        )
+        try:
+            resolved.relative_to(root)
+        except ValueError as exc:
+            raise Failure(
+                f"{option} 通过符号链接逃逸出仓库（拒绝链接逃逸/越界）：{lexical}",
+                code=2,
+            ) from exc
+    return resolved
+
+
+def _validate_notes_path(
+    root: Path,
+    raw_root_abs: Path,
+    raw: str | Path,
+    option: str,
+    tracked: list[str],
+) -> Path:
+    lexical, resolved, parts = _lexical_and_parts(root, raw_root_abs, raw)
+    if lexical.is_symlink():
+        raise Failure(f"{option} 路径本身是符号链接（拒绝链接逃逸/越界）：{lexical}", code=2)
+    if resolved == root or resolved in root.parents:
+        raise Failure(f"{option} 不能指向仓库根或父目录：{resolved}", code=2)
+    if resolved.exists() and resolved.is_dir():
+        raise Failure(f"{option} 必须是文件（现为目录）：{resolved}", code=2)
+    if parts is not None:
+        anchored = False
+        for base in (raw_root_abs, root):
+            try:
+                lexical.relative_to(base)
+                anchored = True
+                break
+            except ValueError:
+                continue
+        if not anchored:
+            raise Failure(
+                f"{option} 通过仓库外路径/符号链接进入仓库（拒绝链接逃逸/越界）：{lexical}",
+                code=2,
+            )
+        if not parts:
+            raise Failure(f"{option} 不能指向仓库根：{resolved}", code=2)
+        if ".git" in parts:
+            raise Failure(f"{option} 不能指向仓库 .git 元数据：{resolved}", code=2)
+        _reject_symlink_and_tracked_prefixes(
+            root, parts, tracked, option, for_output_dir=False
+        )
+    return resolved
 
 
 def _validate_remote_dir(path_value: str, option_name: str) -> str:
@@ -388,15 +538,85 @@ class Orchestrator:
                 f"{context}：本机工作区 HEAD {actual[:12]} 与候选提交 {self.sha[:12]} 不一致；"
                 "拒绝未审工作区/发布/部署"
             )
-        status = self._git("status", "--porcelain", "--untracked-files=normal")
+        allowed_untracked = self._allowed_untracked_outputs()
+        status = self._git("status", "--porcelain=v1", "-z", "--untracked-files=all")
         if status.returncode != 0:
             detail = (status.stderr or status.stdout).strip()
             raise Failure(f"{context}：无法检查本机工作区洁净状态：{detail}")
-        if status.stdout.strip():
+        dirty: list[str] = []
+        for entry in status.stdout.split("\0"):
+            if not entry:
+                continue
+            if not entry.startswith("?? "):
+                dirty.append(entry)
+                continue
+            rel = entry[3:]
+            if rel in allowed_untracked or self._is_own_state_tmp(rel):
+                continue
+            dirty.append(entry)
+        if dirty:
             raise Failure(
                 f"{context}：本机工作区不干净（含未提交/未跟踪文件），拒绝未审工作区/发布/部署：\n"
-                + status.stdout.strip()
+                + "\n".join(dirty)
             )
+
+    def _allowed_untracked_outputs(self) -> set[str]:
+        """仅豁免编排器自身输出布局与明确指定的说明文件，保持宿主仓库改动严格可见。"""
+        allowed: set[str] = set()
+        root = self.opts.root.resolve()
+        tag = self.opts.tag
+
+        def rel_inside(path: Path | None) -> str | None:
+            if path is None:
+                return None
+            try:
+                rel = path.resolve().relative_to(root)
+            except ValueError:
+                return None
+            if not rel.parts:
+                return None
+            return rel.as_posix()
+
+        notes_rel = rel_inside(self.opts.notes_file)
+        if notes_rel:
+            allowed.add(notes_rel)
+        work_rel = rel_inside(self.opts.work_dir)
+        if work_rel:
+            allowed.add(f"{work_rel}/state/{tag}.json")
+            allowed.add(f"{work_rel}/notices/{tag}.txt")
+        exchange_rel = rel_inside(self.opts.exchange_dir)
+        if exchange_rel:
+            expected = release_verify.expected_asset_names(tag)
+            for platform in ("macos", "windows", "linux"):
+                for name in (*expected[platform], CHECKSUM_FILE):
+                    allowed.add(f"{exchange_rel}/{tag}/{platform}/{name}")
+            for name in (
+                release_verify.extension_asset_name(tag),
+                CHECKSUM_FILE,
+            ):
+                allowed.add(f"{exchange_rel}/{tag}/extension/{name}")
+        dist_rel = rel_inside(self.opts.dist_dir)
+        if dist_rel:
+            for names in release_verify.expected_asset_names(tag).values():
+                for name in (*names, CHECKSUM_FILE):
+                    allowed.add(f"{dist_rel}/{name}")
+            allowed.add(
+                f"{dist_rel}/{release_verify.extension_asset_name(tag)}"
+            )
+        return allowed
+
+    def _is_own_state_tmp(self, rel: str) -> bool:
+        work_rel = None
+        try:
+            work_rel = self.opts.work_dir.resolve().relative_to(
+                self.opts.root.resolve()
+            ).as_posix()
+        except ValueError:
+            return False
+        if not work_rel:
+            return False
+        prefix = f"{work_rel}/state/{self.opts.tag}.json.tmp."
+        return rel.startswith(prefix) and rel[len(prefix):].isdigit()
 
     def _expected_repo_slug(self) -> str:
         if self._repo_slug_cache is None:
@@ -1813,32 +2033,43 @@ class Orchestrator:
     def _job_skipped(job: dict) -> bool:
         return job.get("status") == "skipped" or job.get("conclusion") == "skipped"
 
+    def _confirmed_verify_only(self, run: dict, jobs: list[dict]) -> bool:
+        """只有已完成且实际执行了验真 job、无任何实际打包 job 的记录才确认是仅验真运行。"""
+        if run.get("status") != "completed":
+            return False
+        verify_executed = any(
+            job.get("name") == VERIFY_PUBLISHED_JOB_NAME
+            and job.get("status") == "completed"
+            and job.get("conclusion") not in (None, "skipped")
+            for job in jobs
+        )
+        if not verify_executed:
+            return False
+        packaging_names = {
+            LINUX_JOB_NAME,
+            EXTENSION_JOB_NAME,
+            "Hygiene & third-party licences",
+            "Trusted CI evidence (same repo & SHA)",
+        }
+        for job in jobs:
+            if job.get("name") in packaging_names and not self._job_skipped(job):
+                return False
+        return True
+
     def _assess_release_jobs(self, run: dict, jobs: list[dict]) -> tuple[str, str]:
-        """把 release.yml 运行按 jobs 分类，排除仅验真/不完整/失败/非打包运行。"""
+        """把 release.yml 运行分类；仅确定是仅验真任务才排除，失败/取消/不完整一律阻断。"""
         run_id = run.get("id")
-        verify_jobs = [
-            job for job in jobs if job.get("name") == VERIFY_PUBLISHED_JOB_NAME
-        ]
-        if any(not self._job_skipped(job) for job in verify_jobs):
+        if self._confirmed_verify_only(run, jobs):
             return (
                 "verify_only",
                 f"运行 #{run_id} 仅执行发布后线上验真（{VERIFY_PUBLISHED_JOB_NAME}）",
             )
-        linux_jobs = [job for job in jobs if job.get("name") == LINUX_JOB_NAME]
-        linux_active = [job for job in linux_jobs if not self._job_skipped(job)]
         completed = run.get("status") == "completed"
-        if not linux_active:
-            if not completed:
-                return (
-                    "packaging_pending",
-                    f"运行 #{run_id} 尚未列出 {LINUX_JOB_NAME} 构建 job",
-                )
-            return (
-                "incomplete",
-                f"运行 #{run_id} 缺少未跳过的 {LINUX_JOB_NAME} 构建 job",
-            )
         if not completed:
-            return ("packaging_pending", f"运行 #{run_id} 尚未完成（status={run.get('status')}）")
+            return (
+                "packaging_pending",
+                f"运行 #{run_id} 尚未完成（status={run.get('status')}）",
+            )
         if run.get("conclusion") != "success":
             return (
                 "packaging_failed",
@@ -1850,16 +2081,17 @@ class Orchestrator:
             for job in meta_jobs
         ):
             return (
-                "incomplete",
+                "packaging_invalid",
                 f"运行 #{run_id} 缺少成功的 {META_JOB_NAME} job",
             )
+        linux_jobs = [job for job in jobs if job.get("name") == LINUX_JOB_NAME]
         if not any(
             job.get("status") == "completed" and job.get("conclusion") == "success"
             for job in linux_jobs
         ):
             return (
-                "incomplete",
-                f"运行 #{run_id} 的 {LINUX_JOB_NAME} job 未成功",
+                "packaging_invalid",
+                f"运行 #{run_id} 缺少成功完成的 {LINUX_JOB_NAME} 构建 job",
             )
         extension_jobs = [
             job for job in jobs if job.get("name") == EXTENSION_JOB_NAME
@@ -1884,7 +2116,7 @@ class Orchestrator:
                     f"运行 #{run_id} 的 {EXTENSION_JOB_NAME} job 未成功",
                 )
             return (
-                "incomplete",
+                "packaging_invalid",
                 f"运行 #{run_id} 缺少成功的 {EXTENSION_JOB_NAME} job（已要求扩展发布）",
             )
         if extension_failed:
@@ -1909,7 +2141,7 @@ class Orchestrator:
         min_key: tuple[str, int] | None = None,
         exclude_ids: set[int] | None = None,
     ) -> tuple[dict | None, list[str]]:
-        """返回最新可用打包运行（ready/pending/failed）及被排除的运行原因。"""
+        """返回最新同仓同 SHA 同标签同工作流运行；只排除确定仅验真的运行。"""
         excluded = exclude_ids or set()
         candidates: list[tuple[dict, str, str]] = []
         rejected: list[str] = []
@@ -1925,7 +2157,7 @@ class Orchestrator:
                 continue
             jobs = self._get_jobs(run_id)
             kind, detail = self._assess_release_jobs(run, jobs)
-            if kind in ("verify_only", "incomplete"):
+            if kind == "verify_only":
                 rejected.append(detail)
                 continue
             candidates.append((run, kind, detail))
@@ -1933,6 +2165,52 @@ class Orchestrator:
             return None, rejected
         run, kind, detail = max(candidates, key=lambda item: self._recency_key(item[0]))
         return {"run": run, "kind": kind, "detail": detail}, rejected
+
+    def _recheck_bound_release_run(self, context: str) -> None:
+        """恢复/发布前复查更新的同 SHA 运行，禁止用旧成功绕过更新失败或跨运行拼包。"""
+        state_rr = self.state["release_run"]
+        bound_id = state_rr.get("run_id")
+        if not isinstance(bound_id, int) or isinstance(bound_id, bool):
+            return
+        deadline = time.time() + self.opts.release_timeout
+        while True:
+            runs = self._workspace_runs("release.yml", self.sha)
+            candidate, _rejected = self._select_release_candidate(runs)
+            if candidate is None:
+                return
+            newest = candidate["run"]
+            newest_id = self._run_id(newest)
+            if newest_id == bound_id:
+                return
+            bound_run = next(
+                (item for item in runs if item.get("id") == bound_id), None
+            )
+            if bound_run is None:
+                bound_run = self._get_run(bound_id)
+            if self._recency_key(newest) <= self._recency_key(bound_run):
+                return
+            kind = candidate["kind"]
+            detail = candidate["detail"]
+            if kind == "packaging_pending":
+                remaining = deadline - time.time()
+                if remaining <= 0:
+                    self._save()
+                    raise WaitingTimeout(
+                        "build_cloud",
+                        f"{context}：存在比已绑定运行 #{bound_id} 更新的 release.yml "
+                        f"打包运行 #{newest_id} 尚未完成（status={newest.get('status')}）；"
+                        "不会沿用旧运行或继续发布，稍后重跑复查",
+                    )
+                time.sleep(min(self.opts.poll_interval, remaining))
+                continue
+            if kind in ("packaging_failed", "packaging_invalid"):
+                raise Failure(
+                    f"{context}：存在比已绑定运行 #{bound_id} 更新的 release.yml "
+                    f"打包运行 #{newest_id} 未成功或不完整（{detail}）；"
+                    "拒绝退回旧成功、跨运行拼包或继续发布",
+                    phase="build_cloud",
+                )
+            return
 
     def _bind_release_run(self, run: dict) -> None:
         self._verify_release_run_identity(run)
@@ -2072,10 +2350,12 @@ class Orchestrator:
     def _cloud_task(self) -> None:
         opts = self.opts
         self._set_phase("build_cloud")
+        state_rr = self.state["release_run"]
+        if state_rr.get("run_id") and not self.state["publish"].get("released"):
+            self._recheck_bound_release_run("云端取件前")
         if self._cloud_artifacts_ready():
             print("  ✓ 云端产物已取件且校验通过，跳过重复等待/取件")
             return
-        state_rr = self.state["release_run"]
         existing_artifacts = self._valid_cloud_artifact_run_ids()
         if len(set(existing_artifacts.values())) > 1:
             raise Failure(
@@ -2187,38 +2467,66 @@ class Orchestrator:
             self._bind_release_run(run)
 
         assert run is not None
-        run_id = self._run_id(run)
-        self._verify_release_run_identity(run)
-        deadline = time.time() + opts.release_timeout
-        print(f"  等待云端 release.yml 运行 #{run_id} 完成（超时 {opts.release_timeout:g}s）...")
-        while run.get("status") != "completed":
-            remaining = deadline - time.time()
-            if remaining <= 0:
-                self._save()
-                raise WaitingTimeout(
-                    "build_cloud",
-                    f"等待 release.yml 运行 #{run_id} 完成超时（status={run.get('status')}）；"
-                    "已绑定 run，不会重复触发，稍后重跑续等",
-                )
-            time.sleep(min(opts.poll_interval, remaining))
-            run = self._get_run(run_id)
+        while True:
+            run_id = self._run_id(run)
             self._verify_release_run_identity(run)
-        if run.get("conclusion") != "success":
-            state_rr["conclusion"] = run.get("conclusion")
-            self._save()
-            raise Failure(
-                f"release.yml 运行 #{run_id} 未成功（conclusion={run.get('conclusion')}）；"
-                "不取回半成品/旧产物，请修复后重跑",
-                phase="build_cloud",
-            )
+            deadline = time.time() + opts.release_timeout
+            print(f"  等待云端 release.yml 运行 #{run_id} 完成（超时 {opts.release_timeout:g}s）...")
+            while run.get("status") != "completed":
+                remaining = deadline - time.time()
+                if remaining <= 0:
+                    self._save()
+                    raise WaitingTimeout(
+                        "build_cloud",
+                        f"等待 release.yml 运行 #{run_id} 完成超时（status={run.get('status')}）；"
+                        "已绑定 run，不会重复触发，稍后重跑续等",
+                    )
+                time.sleep(min(opts.poll_interval, remaining))
+                run = self._get_run(run_id)
+                self._verify_release_run_identity(run)
+            if run.get("conclusion") != "success":
+                state_rr["conclusion"] = run.get("conclusion")
+                self._save()
+                raise Failure(
+                    f"release.yml 运行 #{run_id} 未成功（conclusion={run.get('conclusion')}）；"
+                    "不取回半成品/旧产物，请修复后重跑",
+                    phase="build_cloud",
+                )
 
-        jobs = self._get_jobs(run_id)
-        kind, detail = self._assess_release_jobs(run, jobs)
-        if kind != "packaging_ready":
-            raise Failure(
-                f"release.yml 运行 #{run_id} 不是完整正确的打包运行（{detail}），拒绝取件",
-                phase="build_cloud",
-            )
+            jobs = self._get_jobs(run_id)
+            kind, detail = self._assess_release_jobs(run, jobs)
+            if kind == "verify_only":
+                # 条件已决：确认仅验真后排除该运行，按规则回落到其它可用打包运行（不自动重派）。
+                runs = self._workspace_runs("release.yml", self.sha)
+                candidate, rejected = self._select_release_candidate(
+                    runs, exclude_ids={run_id}
+                )
+                if candidate is None:
+                    extra = (
+                        "；更新的运行均不可用（" + "；".join(rejected[:3]) + "）"
+                        if rejected
+                        else ""
+                    )
+                    raise Failure(
+                        f"release.yml 运行 #{run_id} 仅执行发布后线上验真，"
+                        f"且没有其它完整正确的打包运行{extra}；拒绝取件/不自动重触发",
+                        phase="build_cloud",
+                    )
+                new_run = candidate["run"]
+                new_id = self._run_id(new_run)
+                self._bind_release_run(new_run)
+                print(
+                    f"  ! 运行 #{run_id} 已确认仅执行发布后线上验真，"
+                    f"排除并改用同仓同 SHA 打包运行 #{new_id}"
+                )
+                run = new_run
+                continue
+            if kind != "packaging_ready":
+                raise Failure(
+                    f"release.yml 运行 #{run_id} 不是完整正确的打包运行（{detail}），拒绝取件",
+                    phase="build_cloud",
+                )
+            break
         extension_built = self._extension_built_in_jobs(jobs)
         if self.state.get("require_extension") and not extension_built:
             raise Failure(
@@ -2263,6 +2571,11 @@ class Orchestrator:
     def phase_build_parallel(self) -> None:
         self._set_phase("build")
         self.verify_workspace_matches_target("并行构建/取件前")
+        if (
+            not self.state["publish"].get("released")
+            and self.state["release_run"].get("run_id")
+        ):
+            self._recheck_bound_release_run("并行构建/取件前")
         local_tasks: list[str] = []
         if not self._platform_done_valid("macos"):
             local_tasks.append("macos")
@@ -2471,6 +2784,8 @@ class Orchestrator:
         if self.state["draft"].get("verified") and not opts.publish:
             print("  ✓ 草稿已核对（状态命中），等待显式 --publish 授权公开；未重复上传")
             return True
+        if not self.state["publish"].get("released") and self.state["release_run"].get("run_id"):
+            self._recheck_bound_release_run("公开发布前")
         if opts.publish:
             self.verify_workspace_matches_target("公开发布前")
             print("\n▶ 公开 Release（release_publish，草稿核对通过后才公开；线上验真延后）")
@@ -3058,7 +3373,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _build_options(args: argparse.Namespace) -> Options:
-    root = Path(args.root).resolve() if args.root else ROOT
+    raw_root = Path(args.root).expanduser() if args.root else ROOT
+    raw_root_abs = Path(os.path.abspath(str(raw_root)))
+    root = raw_root.resolve()
     if not root.is_dir():
         raise Failure(f"--root 目录不存在：{root}", code=2)
     tag = release_verify.normalize_tag(args.tag)
@@ -3066,17 +3383,39 @@ def _build_options(args: argparse.Namespace) -> Options:
         raise Failure(f"非法版本标签：{args.tag!r}（示例：v1.2.3）", code=2)
     if args.publish and not args.execute:
         raise Failure("--publish 需要同时传 --execute（默认只演练，不写远端）", code=2)
-    work_dir = _abs_from_root(root, args.work_dir, root / "dist" / ".release-orchestrator")
-    exchange_dir = (
-        _abs_from_root(root, args.exchange_dir) if args.exchange_dir else work_dir / "exchange"
+    tracked = _tracked_files(root)
+    work_dir = _validate_output_dir(
+        root,
+        raw_root_abs,
+        args.work_dir
+        if args.work_dir is not None
+        else root / "dist" / ".release-orchestrator",
+        "--work-dir",
+        tracked,
     )
-    dist_dir = _abs_from_root(root, args.dist_dir, root / "dist" / tag)
+    exchange_dir = _validate_output_dir(
+        root,
+        raw_root_abs,
+        args.exchange_dir if args.exchange_dir is not None else work_dir / "exchange",
+        "--exchange-dir",
+        tracked,
+    )
+    dist_dir = _validate_output_dir(
+        root,
+        raw_root_abs,
+        args.dist_dir if args.dist_dir is not None else root / "dist" / tag,
+        "--dist-dir",
+        tracked,
+    )
     notes_file = None
     if args.notes_file:
-        notes_file = Path(args.notes_file)
-        if not notes_file.is_absolute():
-            notes_file = root / notes_file
-        notes_file = notes_file.resolve()
+        notes_file = _validate_notes_path(
+            root,
+            raw_root_abs,
+            args.notes_file,
+            "--notes-file",
+            tracked,
+        )
     if args.poll_interval <= 0:
         raise Failure("--poll-interval 必须大于 0", code=2)
     for name in ("ci_timeout", "main_quick_timeout", "build_timeout", "release_timeout", "download_timeout", "publish_timeout", "run_discovery_timeout", "online_timeout", "website_confirm_timeout", "http_timeout"):
