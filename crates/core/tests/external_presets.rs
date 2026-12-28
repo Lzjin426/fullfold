@@ -381,6 +381,41 @@ fn links_and_junctions_escaping_root_are_skipped_counted_and_never_loop() {
     let cycle = root.join("loop");
     let made_cycle = make_junction(&cycle, &root);
 
+    // 负例：未走产品入口的别名路径（/var 等链接祖先或根自身是链接）仍必须被拒绝，
+    // 不能为兼容临时目录别名而放宽 validate_scan_root 的链接护栏。
+    if root.ancestors().skip(1).any(|anc| {
+        std::fs::symlink_metadata(anc).is_ok_and(|meta| meta.file_type().is_symlink())
+    }) {
+        assert_eq!(
+            validate_scan_root(FolderPreset::Screenshots, &root).unwrap_err(),
+            PresetError::SymlinkEscape
+        );
+        assert!(scan_preset_dir(FolderPreset::Screenshots, &root, |_| true).is_err());
+        assert!(count_preset_dir(FolderPreset::Screenshots, &root).is_err());
+    }
+    let alias_parent = base.join("AliasParent");
+    if make_junction(&alias_parent, &base) {
+        let aliased_root = alias_parent.join("Shots");
+        assert_eq!(
+            validate_scan_root(FolderPreset::Screenshots, &aliased_root).unwrap_err(),
+            PresetError::SymlinkEscape
+        );
+        assert!(scan_preset_dir(FolderPreset::Screenshots, &aliased_root, |_| true).is_err());
+        assert!(count_preset_dir(FolderPreset::Screenshots, &aliased_root).is_err());
+    }
+    if made_escape {
+        assert_eq!(
+            validate_scan_root(FolderPreset::Screenshots, &escape).unwrap_err(),
+            PresetError::SymlinkEscape
+        );
+        assert!(scan_preset_dir(FolderPreset::Screenshots, &escape, |_| true).is_err());
+        assert!(count_preset_dir(FolderPreset::Screenshots, &escape).is_err());
+    }
+
+    // 产品入口先校验并规范化 scan_root，后续扫描/计数都使用返回的 scan_root。
+    let resolved = validate_preset_dir(FolderPreset::Screenshots, &root).unwrap();
+    let root = resolved.scan_root;
+
     let (gallery, stats) = scan_preset_dir(FolderPreset::Screenshots, &root, |_| true).unwrap();
     let mut rels: Vec<String> = gallery.uncategorized.iter().map(|i| i.rel.clone()).collect();
     rels.sort();
@@ -595,6 +630,7 @@ fn permission_loss_and_dir_moved_preserve_source_and_recover_after_restore() {
     write(&dir.join("one.png"), &png);
     write(&dir.join("sub/two.png"), &png);
     let before = snapshot_tree(&dir);
+    let mounted = validate_preset_dir(FolderPreset::Screenshots, &dir).unwrap();
 
     // 目录移走（模拟外接盘断开/NAS 失联）：校验与扫描失败，恢复后重新可挂载并扫描。
     let moved = base.join("Moved");
@@ -603,7 +639,7 @@ fn permission_loss_and_dir_moved_preserve_source_and_recover_after_restore() {
         validate_preset_dir(FolderPreset::Screenshots, &dir).unwrap_err(),
         PresetError::Missing
     );
-    assert!(scan_preset_dir(FolderPreset::Screenshots, &dir, |_| true).is_err());
+    assert!(scan_preset_dir(FolderPreset::Screenshots, &mounted.scan_root, |_| true).is_err());
     std::fs::rename(&moved, &dir).unwrap();
     let resolved = validate_preset_dir(FolderPreset::Screenshots, &dir).unwrap();
     let (gallery, _) = scan_preset_dir(FolderPreset::Screenshots, &resolved.scan_root, |_| true).unwrap();
@@ -618,9 +654,9 @@ fn permission_loss_and_dir_moved_preserve_source_and_recover_after_restore() {
         if icacls_deny_read(&dir) && std::fs::read_dir(&dir).is_err() {
             let denied = validate_preset_dir(FolderPreset::Screenshots, &dir);
             assert_eq!(denied.unwrap_err(), PresetError::Unreadable);
-            let scan = scan_preset_dir(FolderPreset::Screenshots, &dir, |_| true);
+            let scan = scan_preset_dir(FolderPreset::Screenshots, &resolved.scan_root, |_| true);
             assert!(scan.is_err(), "权限丢失必须报错，不能返回空图库冒充成功");
-            assert!(count_preset_dir(FolderPreset::Screenshots, &dir).is_err());
+            assert!(count_preset_dir(FolderPreset::Screenshots, &resolved.scan_root).is_err());
             assert!(icacls_restore(&dir));
             drop(_guard);
             let restored = validate_preset_dir(FolderPreset::Screenshots, &dir).unwrap();
