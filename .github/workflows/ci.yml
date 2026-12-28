@@ -133,13 +133,22 @@ jobs:
     # 因此以 inputs.full（workflow_call 默认 true）区分，而不是比较 workflow_call。
     if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || inputs.full == true }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    # 仅 Intel Mac 冷构建 + 全量测试曾用时 42 分钟并触及 45 分钟上限；只放宽 macos-15-intel 到 75，
+    # ubuntu-22.04 / windows-2022 保持 45 分钟，测试步骤与五项任务名不变。
+    timeout-minutes: ${{ matrix.timeout_minutes }}
     strategy:
       fail-fast: false
       matrix:
         # macOS 测试不依赖 macOS 26 SDK（液态玻璃为运行时 Class::get 查找），
         # 跑 macos-15-intel（macos-15 arm64 池容量紧张，排队 15 分钟会被 GitHub 取消）；正式 dmg 由 Mac 本机 package_release.sh 打包。
         os: [ubuntu-22.04, windows-2022, macos-15-intel]
+        include:
+          - os: ubuntu-22.04
+            timeout_minutes: 45
+          - os: windows-2022
+            timeout_minutes: 45
+          - os: macos-15-intel
+            timeout_minutes: 75
     steps:
       - uses: actions/checkout@v4
 
