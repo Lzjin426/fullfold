@@ -27,6 +27,7 @@
 python3 scripts/check.py --full                     # 全量自检（含严格矩阵、扩展、wasm 门禁、成品自检）
 python3 scripts/check.py --full --gui --allow-focus-steal   # 隔离桌面/VM 上运行必需真机矩阵（Windows 必需）
 python3 scripts/check.py --full --matrix-ci-safe    # 夜间 CI：矩阵按 CI-safe 跑，真机项显式 skip/partial
+python3 scripts/release_ci_gate.py --tag vx.y.z     # 发版前校验待打标签提交的完整 CI（只查询不触发任务）
 python3 scripts/release_merge.py --self-test        # 三端产物合并/校验规则离线自测
 python3 scripts/release_publish.py --self-test      # 本机直发编排规则离线自测
 python3 scripts/release_online_verify.py --tag vx.y.z --check-repo-sync  # 发版前阻断官网/README 版本漂移
@@ -41,7 +42,7 @@ python3 scripts/shared_mock.py --check              # 合成样本库仍合法�
 1. `python3 scripts/version_assets.py --set x.y.z` 同步 `Cargo.toml` / `Cargo.lock` / 安装器 / 发布配置 / README 双份 / `whats_new.rs` / 官网直链 / `release.yml` dispatch 默认 tag。
 2. 按 `docs/RELEASE-NOTES.md` 补齐应用内更新文案与双语 README「最近更新」区（4～6 条极简亮点 + 一行 Releases 链接，禁止占位），并准备一份双语 Release 正文 Markdown（含 `vx.y.z`）。
 3. 仅当本次包含扩展发布时，把 `extension/public/manifest.json`、`extension/package.json`、`extension/package-lock.json` 提升到已发布基线的下一个补丁号；仅桌面发布时保持扩展基线不动。若相对上一个发布 tag 的 `extension/` 有改动但三处版本号未递增，`release_verify.py` 的扩展升号红线会拦住发版。
-4. 在 `chore(release): vx.y.z` 提交打 `vx.y.z` 标签并推送；`scripts/hygiene.py --tag vx.y.z` 必须通过。推送标签会触发 `release.yml` 的预检与 Linux/扩展 artifact 构建。
+4. 先用 `python3 scripts/release_ci_gate.py --tag vx.y.z` 确认该提交完整 CI 成功：目标提交的 `ci.yml` 必须已有 Full gates、三端 Rust（ubuntu/windows/macos）与手动 `ci.yml` 严格 Windows 矩阵（`run_windows_strict_matrix=true`）全部成功，允许跨夜间/手动运行聚合；错版、失败、仍在跑、跳过及 quick-only 成功都会被拒绝。再在 `chore(release): vx.y.z` 提交打 `vx.y.z` 标签并推送；`scripts/hygiene.py --tag vx.y.z` 必须通过。推送标签会触发 `release.yml` 的预检与 Linux/扩展 artifact 构建。该校验只读取 GitHub Actions 记录，不创建标签或触发任务；直接 `git tag` 绕过脚本时无法拦截，标签后原门禁保持不变。
 
 ## 3. 三端构建与产物交换
 
@@ -147,7 +148,7 @@ python3 scripts/release_verify.py --tag vx.y.z --dist dist/vx.y.z \
    # 只上传草稿并核对远端、暂不公开：追加 --draft-only
    ```
    `release_publish.py` 依次执行：
-   - 发版前门禁：`hygiene.py --tag`、`layers.py`、`payload_limits.py`、`extension_version.py`、`version_assets.py --check`、`licences.py --check`、`release_features.py`、`shared_mock.py --check`、`artifact_verify.py` / `release_verify.py` / `release_online_verify.py` 自测、`release_online_verify.py --tag vx.y.z --check-repo-sync`（阻断官网/README 漂移）与 `release_verify.py --tag vx.y.z --dist dist/vx.y.z --profile dist --platforms all --notes-file ... [--require-extension]`（含扩展升号、文案、资产与 SHA256SUMS 校验）。任一失败立即中止，不调用 `gh`。
+   - 发版前门禁：`hygiene.py --tag`、`layers.py`、`payload_limits.py`、`extension_version.py`、`version_assets.py --check`、`licences.py --check`、`release_features.py`、`shared_mock.py --check`、`artifact_verify.py` / `release_verify.py` / `release_online_verify.py` 自测、`release_online_verify.py --tag vx.y.z --check-repo-sync`（阻断官网/README 漂移）、`release_ci_gate.py --tag vx.y.z --commit vx.y.z`（校验标签提交完整 CI：Full gates + 三端 Rust + 严格 Windows 矩阵）与 `release_verify.py --tag vx.y.z --dist dist/vx.y.z --profile dist --platforms all --notes-file ... [--require-extension]`（含扩展升号、文案、资产与 SHA256SUMS 校验）。任一失败立即中止，不调用 `gh`。
    - 先草稿后公开：查询同名 Release；若已公开则拒绝覆盖；否则 `gh release create ... --draft`（已有草稿则 `gh release upload --clobber` + `gh release edit --draft --notes-file`）。
    - 远端核对：比对草稿远端资产清单与本地逐项一致（名称 + 字节数），下载远端 `SHA256SUMS.txt` 并与本地逐字节比对；任一不符非零退出、不公开。
    - 公开与线上验真：`gh release edit <tag> --draft=false` 后自动执行 `python3 scripts/release_online_verify.py --tag vx.y.z --online --website website/index.html --check-repo-sync [--require-extension]`（联网校验各平台下载链接 200/字节数、`SHA256SUMS.txt` 覆盖与非空、**实际请求 `https://fullfold.xyz/` 核对线上官网入口版本**、**实际请求 `https://api.fullfold.xyz/v1/latest.json` 核对 `tag_name` 与 `X-Fullfold-Cache` 非 `STALE`**，以及中英 README 同步）；失败打印回滚提示并非零退出。若因官网尚未部署或更新中转仍 `STALE` 导致失败，先完成下一步收尾并复验，不得跳过。

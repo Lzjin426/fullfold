@@ -51,11 +51,11 @@ Fullfold 是本地优先的「网页剪藏 + 素材图库」跨平台应用（Ru
 ## 工具链与验证覆盖
 
 - 工具链固定 `rust-toolchain.toml`（1.100.1），所有 Cargo 命令带 `--locked`（日常增量可用 `cargo check/test --profile quick --locked`），不随手改 `Cargo.lock`。
-- **三档自检**：`python3 scripts/check.py --dev` 日常几十秒快检（轻检查 + 受影响 crate 快检，`--fast` 为兼容别名）；不带参数为推送前检查（只验变更影响面与反向依赖约 1～2 分钟，干净工作区退轻检查）；`--full` 为发版前全量校验（`cargo test --workspace --locked`、wasm 门禁、扩展三步、本机 dist 成品自检）。发版另须 `scripts/release_features.py` 保证禁用 `gpui-driver`/`devtools` 与 `--all-features`、全部 `--locked`，并用 `scripts/release_verify.py` 校验成品（见 `docs/RELEASE.md`）。
+- **三档自检**：`python3 scripts/check.py --dev` 日常几十秒快检（轻检查 + 受影响 crate 快检，`--fast` 为兼容别名）；不带参数为推送前检查（只验变更影响面与反向依赖约 1～2 分钟，干净工作区退轻检查）；需求完成用 `--tests` 按改动范围运行受影响 Rust crate 单测与扩展测试（仅文档不编译），合入前用 `--premerge` 在隔离环境运行本机完整 Rust 单测（先构建 `fullfold-cli` 前置）；`--full` 为发版前全量校验（`cargo test --workspace --locked`、wasm 门禁、扩展三步、本机 dist 成品自检）。发版另须 `scripts/release_features.py` 保证禁用 `gpui-driver`/`devtools` 与 `--all-features`、全部 `--locked`，并用 `scripts/release_verify.py` 校验成品（见 `docs/RELEASE.md`）。
 - **日常开发只做精准验证**：纯逻辑小改仅跑相关自动单测；不跑全量 `--full` 与三端 CI。涉及抓取、快照、阅读器或核心 UI 交互时用真实样本或 `shared-mock/` 核验，并将真机缺陷沉淀为最小回归测试；纯文档/脚本改动跑 `--dev` 即可。
 - **按需分层真机实测**：纯逻辑小改仅跑自动单测；
 - 凡涉及真实拖拽手势、浏览器跨站交互、视频下载/播放或系统弹窗等容易单测绿但真用翻车的场景，复用现有轻量自动脚本跑 1～2 分钟定向真机实测（不引新重型 E2E 框架、不跑脆弱全量 E2E）。
-- **发版即正式发布**。收到明确的「发版」指令后，准备版本号和更新文案并推送正式版本标签；自 v0.1.9 起长期规范为「本机双机直编直发 + Linux 云端打包」：macOS/Windows 在对应本机用现有打包脚本编打，`.github/workflows/release.yml` 只做发版预检并云编上传 Linux（及按需扩展）artifact；三端产物经 `scripts/release_merge.py` 合并校验后由 `scripts/release_publish.py` 先草稿核对再公开并线上验真。单独的本地全量检查、`ci.yml`、发版清单和手工验收按明确要求执行。
+- **发版即正式发布**。收到明确的「发版」指令后，先确认待打标签提交已有完整成功 CI（Full gates、三端 Rust 与手动 `ci.yml` 严格 Windows 矩阵，可用 `python3 scripts/release_ci_gate.py --tag vx.y.z` 校验；该脚本只查询不触发任务，已接入 `release_publish.py` 前置门禁，但不能拦截直接 `git tag`），再准备版本号和更新文案并推送正式版本标签；自 v0.1.9 起长期规范为「本机双机直编直发 + Linux 云端打包」：macOS/Windows 在对应本机用现有打包脚本编打，`.github/workflows/release.yml` 只做发版预检并云编上传 Linux（及按需扩展）artifact；三端产物经 `scripts/release_merge.py` 合并校验后由 `scripts/release_publish.py` 先草稿核对再公开并线上验真。单独的本地全量检查、`ci.yml`、发版清单和手工验收按明确要求执行。
 
 ## 按需文档路由
 

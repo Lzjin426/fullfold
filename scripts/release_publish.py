@@ -9,6 +9,8 @@ Ubuntu 云端打包上传 artifact，合并后的完整 `dist/<tag>/` 在本机�
      version_assets --check、licences --check、release_features、shared_mock --check、
      artifact_verify/release_verify/release_online_verify 规则自测、
      `release_online_verify.py --tag TAG --check-repo-sync`（离线阻断官网/README 漂移）、
+     `release_ci_gate.py --tag TAG --commit TAG`（要求待发布提交已有完整 CI：Full gates、
+     三端 Rust 与手动 ci.yml 严格 Windows 矩阵全部成功且 SHA 匹配）、
      `release_verify.py --tag TAG --dist DIST --profile dist --platforms all --notes-file ...`
      （含扩展升号红线、发版说明、资产命名/数量与 SHA256SUMS 逐项校验）；
   2. 先草稿后公开：创建或续传草稿 Release，上传全部资产；
@@ -127,6 +129,17 @@ def preflight_commands(
                 "--tag",
                 tag,
                 "--check-repo-sync",
+            ],
+        ),
+        (
+            "发版提交完整 CI 校验（Full gates + 三端 Rust + 手动严格 Windows 矩阵）",
+            [
+                py,
+                "scripts/release_ci_gate.py",
+                "--tag",
+                tag,
+                "--commit",
+                tag,
             ],
         ),
         ("发版产物完整校验（release_verify）", verify_cmd),
@@ -575,6 +588,13 @@ def self_test() -> int:
         expect("全新发布成功", code == 0)
         expect("前置门禁覆盖在线同步与完整产物校验", any("--check-repo-sync" in cmd for cmd in joined)
                and any("scripts/release_verify.py --tag v1.2.3 --dist" in cmd for cmd in joined))
+        expect(
+            "前置门禁包含待发布提交完整 CI 校验（匹配标签提交）",
+            any(
+                "scripts/release_ci_gate.py --tag v1.2.3 --commit v1.2.3" in cmd
+                for cmd in joined
+            ),
+        )
         expect("全部前置门禁均执行", len(calls) >= preflight_count and len(gh_calls) >= 5)
         create_idx = next(
             (i for i, cmd in enumerate(calls) if cmd[:3] == ["gh", "release", "create"]),
@@ -671,6 +691,18 @@ def self_test() -> int:
         expect(
             "产物校验失败阻断且不调用 gh",
             code == 1 and "发版产物完整校验" in err and all(cmd[0] != "gh" for cmd in calls),
+        )
+
+        # 5b. 待发布提交完整 CI 校验失败不得调用 gh。
+        case = tmp / "ci-fail"
+        dist, notes, sums = prepare(case)
+        runner, calls = _fake_runner(dist, sums, preflight_fail="scripts/release_ci_gate.py")
+        code, _out, err = _capture(
+            lambda: run_publish(tag, dist, notes, runner=runner, root=case)
+        )
+        expect(
+            "完整 CI 校验失败阻断且不调用 gh",
+            code == 1 and "完整 CI 校验" in err and all(cmd[0] != "gh" for cmd in calls),
         )
 
         # 6. 远端缺资产。

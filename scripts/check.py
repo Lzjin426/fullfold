@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fullfold 三档自检入口（对标 Quiet 的三档加速检查）。
 
-三档模式：
+三档模式 + 按需测试入口：
   --dev      日常开发快检（几十秒级）：全套轻检查（卫生门禁、分层门禁、发版特性白名单、
              载荷/版本/许可/发版规则与样本库校验等）+ 按变更影响范围的
              `cargo check --profile quick --locked -p <受影响 crate>`（扩展变更跑 npm test）。
@@ -16,6 +16,12 @@
              CI-safe 非严格运行（真机项显式 skip/partial 记录，不当作失败）。
   --matrix   只运行统一发版前矩阵门禁（`tools/harness/matrix.py --all --ci-safe`）；
              真机 GUI 场景按平台能力显式 skipped，不假装通过。
+  --tests    需求完成时按需验证：复用变更影响面，只对受影响 Rust crate 运行
+             `cargo test --profile quick --locked -p <受影响 crate>`，扩展源码变更时运行
+             扩展测试；仅文档/脚本等非代码改动不编译、不跑测试。
+  --premerge 合入前本地完整 Rust 单测：先构建 fullfold-cli 前置二进制，再在隔离的
+             HOME/APPDATA/LOCALAPPDATA/临时库环境下运行
+             `cargo test --workspace --profile quick --locked`（不跑扩展/矩阵）。
 
 兼容参数：
   --fast                  `--dev` 的兼容别名。
@@ -28,8 +34,9 @@
   skills 更新脚本自测 / payload_limits / extension_version / version_assets --check
   / version_assets --self-test / licences --check / release_checklist --self-test
   / macos_release_gate --self-test / release_verify --self-test /
-  artifact_verify --self-test / release_online_verify --self-test /
-  release_merge --self-test / release_publish --self-test / matrix --self-test。
+  release_ci_gate --self-test / artifact_verify --self-test /
+  release_online_verify --self-test / release_merge --self-test /
+  release_publish --self-test / matrix --self-test。
 
 Windows 上若 %TEMP% 含空格，脚本会自动为子进程挑一个无空格的临时目录
 （ProgramData / SystemRoot\\Temp / 系统盘下的 fullfold-check-*），跑完清理。
@@ -37,10 +44,16 @@ Windows 上若 %TEMP% 含空格，脚本会自动为子进程挑一个无空格�
 用法：
   python3 scripts/check.py --dev
   python3 scripts/check.py                 # 推送前：只验变更影响面
+  python3 scripts/check.py --tests         # 需求完成：按改动运行受影响 Rust/扩展测试
+  python3 scripts/check.py --premerge      # 合入前：本机完整 Rust 单测（隔离环境 + CLI 前置）
   python3 scripts/check.py --full
   python3 scripts/check.py --full --matrix-ci-safe   # 夜间 CI：严格真机项改显式 skip/partial
   python3 scripts/check.py --fast --skip-extension
   python3 scripts/check.py --install
+  python3 scripts/check.py --tests --base <基准提交>   # 显式指定变更基线
+
+变更基线：默认优先 origin/main（merge-base），没有时退回 main；找不到可用基线直接报错，
+不会把已提交改动误当作无变更而假绿；未提交改动与未跟踪文件始终纳入影响面。
 
 退出码：0 全部通过，1 某一步失败，2 环境缺失（如没有 npm / node_modules）。
 """
@@ -90,6 +103,10 @@ class StepFailed(RuntimeError):
 
 
 class EnvironmentMissing(RuntimeError):
+    pass
+
+
+class BaselineUnavailable(RuntimeError):
     pass
 
 
@@ -173,23 +190,38 @@ def _split_z(raw: bytes | None) -> list[str]:
     ]
 
 
-def collect_changed_files() -> tuple[list[str], str]:
-    """工作区相对 HEAD 的改动 + 当前分支相对 main 的提交；返回 (文件列表, 基线说明)。"""
+def collect_changed_files(base: str | None = None) -> tuple[list[str], str]:
+    """工作区改动 + 未跟踪文件 + 当前分支相对基线（origin/main 优先，退回 main）的提交。
+
+    返回 (文件列表, 基线说明)。找不到可用基线时抛 BaselineUnavailable，绝不静默按“无改动”跳过。
+    """
     files: set[str] = set()
-    if _git(["rev-parse", "--verify", "HEAD"]) is not None:
+    has_head = _git(["rev-parse", "--verify", "HEAD"]) is not None
+    if has_head:
         files.update(_split_z(_git(["diff", "--name-only", "-z", "HEAD"])))
     files.update(_split_z(_git(["ls-files", "--others", "--exclude-standard", "-z"])))
-    base_label = ""
-    for candidate in ("main", "origin/main"):
-        if _git(["rev-parse", "--verify", candidate]) is None:
+    if not has_head:
+        if base:
+            raise BaselineUnavailable(f"仓库还没有任何提交，无法解析基线 {base!r}")
+        return sorted(files), "尚无提交"
+    candidates = (base,) if base else ("origin/main", "main")
+    for candidate in candidates:
+        if _git(["rev-parse", "--verify", f"{candidate}^{{commit}}"]) is None:
+            if base:
+                raise BaselineUnavailable(f"基线引用不存在：{base!r}")
             continue
         merge_base = _git(["merge-base", candidate, "HEAD"])
-        if merge_base:
-            sha = merge_base.decode().strip()
-            files.update(_split_z(_git(["diff", "--name-only", "-z", sha, "HEAD"])))
-            base_label = f"{candidate}（merge-base {sha[:8]}）"
-            break
-    return sorted(files), base_label
+        if not merge_base:
+            if base:
+                raise BaselineUnavailable(f"基线与 HEAD 没有共同祖先：{base!r}")
+            continue
+        sha = merge_base.decode().strip()
+        files.update(_split_z(_git(["diff", "--name-only", "-z", sha, "HEAD"])))
+        base_label = f"{candidate}（merge-base {sha[:8]}）"
+        return sorted(files), base_label
+    raise BaselineUnavailable(
+        "找不到可用基线（origin/main 或 main）；请先同步 main 或用 --base 显式指定基准提交"
+    )
 
 
 def changed_scope(files: list[str]) -> tuple[list[str], bool, list[str]]:
@@ -228,6 +260,56 @@ def expand_reverse_deps(crates: list[str]) -> list[str]:
                 expanded.add(dependent)
                 pending.append(dependent)
     return sorted(expanded)
+
+
+def isolated_test_env(base: Path, source: dict[str, str]) -> dict[str, str]:
+    """为 Rust 单测构造隔离环境：临时 HOME/APPDATA/LOCALAPPDATA/库/日志/临时目录。
+
+    保留 CARGO_HOME/RUSTUP_HOME（避免改 HOME 后 cargo/rustup 找不到工具链与缓存），
+    清掉可能把测试指到真实设置或真实图库的 FULLFOLD_CONFIG/FULLFOLD_LIBRARY。
+    """
+    env = dict(source)
+    home = base / "home"
+    appdata = base / "appdata"
+    localappdata = base / "localappdata"
+    tmp = base / "tmp"
+    for path in (
+        home,
+        home / "Documents",
+        home / "Pictures",
+        appdata,
+        localappdata,
+        tmp,
+        base / "config",
+        base / "library",
+        base / "logs",
+        base / "cache",
+    ):
+        path.mkdir(parents=True, exist_ok=True)
+    original_home = source.get("HOME") or source.get("USERPROFILE")
+    if original_home:
+        for key, sub in (("CARGO_HOME", ".cargo"), ("RUSTUP_HOME", ".rustup")):
+            if not env.get(key):
+                env[key] = str(Path(original_home) / sub)
+    env.update(
+        {
+            "HOME": str(home),
+            "USERPROFILE": str(home),
+            "APPDATA": str(appdata),
+            "LOCALAPPDATA": str(localappdata),
+            "XDG_CONFIG_HOME": str(base / "config"),
+            "XDG_DATA_HOME": str(base / "data"),
+            "XDG_CACHE_HOME": str(base / "cache"),
+            "XDG_STATE_HOME": str(base / "state"),
+            "TMPDIR": str(tmp),
+            "TMP": str(tmp),
+            "TEMP": str(tmp),
+            "FULLFOLD_LOG_DIR": str(base / "logs"),
+        }
+    )
+    for key in ("FULLFOLD_CONFIG", "FULLFOLD_LIBRARY", "FULLFOLD_TEST_REAL_CLI"):
+        env.pop(key, None)
+    return env
 
 
 # ---------------------------------------------------------------- 执行器
@@ -292,6 +374,7 @@ class Runner:
             ("发版清单规则自测", py + ["scripts/release_checklist.py", "--self-test"]),
             ("macOS 发版门禁自测", py + ["scripts/macos_release_gate.py", "--self-test"]),
             ("发版成品自检规则自测", py + ["scripts/release_verify.py", "--self-test"]),
+            ("发版提交 CI 校验规则自测", py + ["scripts/release_ci_gate.py", "--self-test"]),
             ("打包产物验真规则自测", py + ["scripts/artifact_verify.py", "--self-test"]),
             ("线上产物验真规则自测", py + ["scripts/release_online_verify.py", "--self-test"]),
             ("三端产物合并规则自测", py + ["scripts/release_merge.py", "--self-test"]),
@@ -318,6 +401,42 @@ class Runner:
                     *sum((["-p", c] for c in targets), []),
                 ],
             )
+
+    def target_dir(self) -> Path:
+        raw = self.env.get("CARGO_TARGET_DIR")
+        if raw:
+            path = Path(raw)
+            return path if path.is_absolute() else ROOT / path
+        return ROOT / "target"
+
+    def ensure_fullfold_cli(self, profile: str = "quick") -> Path:
+        """构建并校验 fullfold-cli 前置二进制，供 app 单测定位真实 CLI。"""
+        self.run(
+            "构建 fullfold-cli 前置二进制",
+            ["cargo", "build", "--profile", profile, "--locked", "-p", "fullfold-cli"],
+        )
+        exe = "fullfold-cli.exe" if os.name == "nt" else "fullfold-cli"
+        path = self.target_dir() / profile / exe
+        if not path.is_file() or path.stat().st_size == 0:
+            raise StepFailed("fullfold-cli 前置二进制缺失", 1)
+        self.env["FULLFOLD_TEST_REAL_CLI"] = str(path)
+        print(f"  fullfold-cli 就绪：{path}")
+        return path
+
+    def run_targeted_tests(self, crates: list[str]) -> None:
+        if "fullfold-app" in crates:
+            self.ensure_fullfold_cli()
+        cmd = ["cargo", "test", "--profile", "quick", "--locked"]
+        for crate in crates:
+            cmd += ["-p", crate]
+        self.run("Rust 定向测试（受影响 crate）", cmd)
+
+    def run_premerge_tests(self) -> None:
+        self.ensure_fullfold_cli()
+        self.run(
+            "Rust 全量单测（本机 workspace，隔离设置与临时库）",
+            ["cargo", "test", "--workspace", "--profile", "quick", "--locked"],
+        )
 
     def check_extension(self, *, mode: str) -> None:
         npm = self.ensure_extension()
@@ -395,7 +514,18 @@ class Runner:
         )
 
 
-def run_checks(runner: Runner, mode: str) -> None:
+def _print_scope(runner: Runner, files: list[str], base_label: str) -> tuple[list[str], bool, list[str]]:
+    crates, extension_changed, other = changed_scope(files)
+    label = f"相对 {base_label} + 工作区" if base_label else "工作区"
+    runner.info(f"变更影响面（{label}，共 {len(files)} 个文件）")
+    print(f"  受影响 crate：{', '.join(crates) if crates else '无'}")
+    print(f"  扩展变更：{'是' if extension_changed else '否'}")
+    if other:
+        print(f"  其它目录：{', '.join(other)}")
+    return crates, extension_changed, other
+
+
+def run_checks(runner: Runner, mode: str, base: str | None = None) -> None:
     if mode == "matrix":
         runner.run_matrix_gate(
             strict=bool(getattr(runner, "matrix_strict", False)),
@@ -403,6 +533,24 @@ def run_checks(runner: Runner, mode: str) -> None:
             allow_focus_steal=bool(getattr(runner, "allow_focus_steal", False)),
             perf_report=getattr(runner, "perf_report", None),
         )
+        return
+    if mode == "premerge":
+        runner.run_premerge_tests()
+        return
+    if mode == "tests":
+        files, base_label = collect_changed_files(base)
+        if not files:
+            runner.info("变更影响面（工作区干净且相对基线无差异）")
+            print("  无改动：不编译，也不运行 Rust 或扩展测试。")
+            return
+        crates, extension_changed, _other = _print_scope(runner, files, base_label)
+        if not crates and not extension_changed:
+            print("  变更未命中 Rust crate 或扩展源码（仅文档/脚本等），不编译也不运行测试。")
+            return
+        if crates:
+            runner.run_targeted_tests(crates)
+        if extension_changed:
+            runner.check_extension(mode="dev")
         return
     runner.run_light_checks()
     if mode == "full":
@@ -431,18 +579,12 @@ def run_checks(runner: Runner, mode: str) -> None:
         runner.check_extension(mode="full")
         runner.check_artifacts()
     else:
-        files, base_label = collect_changed_files()
+        files, base_label = collect_changed_files(base)
         if not files:
-            runner.info("变更影响面（工作区干净且相对 main 无差异）")
+            runner.info("变更影响面（工作区干净且相对基线无差异）")
             print("  仅运行轻检查；如需编译校验请用 --dev 或 --full。")
         else:
-            crates, extension_changed, other = changed_scope(files)
-            label = f"相对 {base_label} + 工作区" if base_label else "工作区"
-            runner.info(f"变更影响面（{label}，共 {len(files)} 个文件）")
-            print(f"  受影响 crate：{', '.join(crates) if crates else '无'}")
-            print(f"  扩展变更：{'是' if extension_changed else '否'}")
-            if other:
-                print(f"  其它目录：{', '.join(other)}")
+            crates, extension_changed, _other = _print_scope(runner, files, base_label)
             runner.check_rust(crates, mode=mode)
             if extension_changed:
                 runner.check_extension(mode=mode)
@@ -454,10 +596,13 @@ def run_checks(runner: Runner, mode: str) -> None:
 
 
 def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(description="Fullfold 三档自检（--dev / 默认推送前 / --full）")
+    parser = argparse.ArgumentParser(description="Fullfold 自检入口（--dev / 推送前 / --tests / --premerge / --full）")
     parser.add_argument("--dev", action="store_true", help="日常开发快检（几十秒）")
     parser.add_argument("--full", action="store_true", help="发版前全量校验（默认严格矩阵；夜间 CI 可加 --matrix-ci-safe）")
     parser.add_argument("--matrix", action="store_true", help="只运行统一发版前矩阵门禁（--all --ci-safe）")
+    parser.add_argument("--tests", action="store_true", help="需求完成：按改动范围运行受影响 Rust crate 单测与扩展测试（文档改动不编译）")
+    parser.add_argument("--premerge", action="store_true", help="合入前：隔离环境下运行本机完整 Rust 单测（含 fullfold-cli 前置构建）")
+    parser.add_argument("--base", help="变更影响面基准引用（默认 origin/main，其次 main）")
     parser.add_argument("--fast", action="store_true", help="--dev 的兼容别名")
     parser.add_argument("--install", action="store_true", help="缺少 node_modules 时先 npm ci")
     parser.add_argument("--skip-extension", action="store_true", help="跳过扩展测试与构建")
@@ -473,13 +618,24 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
 
     dev_mode = args.dev or args.fast
-    if dev_mode and args.full:
-        parser.error("--dev/--fast 与 --full 不能同时使用")
-    if args.matrix and (dev_mode or args.full):
-        parser.error("--matrix 需单独使用（--full 已内置矩阵门禁）")
+    selected = [
+        name
+        for name, flag in (
+            ("dev", dev_mode),
+            ("full", args.full),
+            ("matrix", args.matrix),
+            ("tests", args.tests),
+            ("premerge", args.premerge),
+        )
+        if flag
+    ]
+    if len(selected) > 1:
+        parser.error(f"模式参数互斥：{' / '.join(selected)} 只能选一个")
     if args.matrix_ci_safe and not args.full:
         parser.error("--matrix-ci-safe 仅与 --full 搭配使用")
-    mode = "full" if args.full else ("dev" if dev_mode else ("matrix" if args.matrix else "push"))
+    if args.base and selected and selected[0] in ("full", "matrix", "premerge"):
+        parser.error("--base 仅用于 --dev / 默认推送前 / --tests 的变更影响面")
+    mode = selected[0] if selected else "push"
 
     work_temp = clean_temp_dir()
     env = dict(os.environ)
@@ -487,6 +643,17 @@ def main(argv: list[str]) -> int:
         env["TEMP"] = str(work_temp)
         env["TMP"] = str(work_temp)
         print(f"检测到 %TEMP% 含空格，子进程改用无空格临时目录：{work_temp}")
+
+    test_env_root: Path | None = None
+    if mode in ("tests", "premerge"):
+        test_env_root = Path(
+            tempfile.mkdtemp(
+                prefix="fullfold-test-env-",
+                dir=str(work_temp) if work_temp is not None else None,
+            )
+        )
+        env = isolated_test_env(test_env_root, env)
+        print(f"测试隔离环境（临时 HOME/APPDATA/LOCALAPPDATA/库/日志）：{test_env_root}")
 
     runner = Runner(env, install=args.install, skip_extension=args.skip_extension)
     runner.matrix_gui = bool(args.gui)
@@ -496,7 +663,10 @@ def main(argv: list[str]) -> int:
     runner.perf_report = args.perf_report
     started = time.time()
     try:
-        run_checks(runner, mode)
+        run_checks(runner, mode, base=args.base)
+    except BaselineUnavailable as exc:
+        print(f"\n✗ 无法确定变更基线：{exc}", file=sys.stderr)
+        return 2
     except EnvironmentMissing as exc:
         print(f"\n✗ 环境缺失：{exc}", file=sys.stderr)
         return 2
@@ -504,6 +674,8 @@ def main(argv: list[str]) -> int:
         print(f"\n✗ {exc}", file=sys.stderr)
         return exc.code if exc.code != 0 else 1
     finally:
+        if test_env_root is not None:
+            shutil.rmtree(test_env_root, ignore_errors=True)
         if work_temp is not None:
             shutil.rmtree(work_temp, ignore_errors=True)
             try:
