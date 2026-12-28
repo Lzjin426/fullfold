@@ -39,7 +39,7 @@
   release_publish --self-test / matrix --self-test。
 
 独立检查失败不中断后续独立检查：所有失败步骤会累计并在末尾统一汇总，最终以非零退出码结束
-（依赖前置失败时仍会立即中止，如 fullfold-cli 前置构建失败或扩展依赖缺失）。
+（依赖前置失败时仍会立即中止，如 fullfold-cli 前置构建失败或扩展依赖缺失，并保留已有失败汇总与失败码）。
 测试隔离环境同时隔离 HOME / USERPROFILE / APPDATA / LOCALAPPDATA / XDG_* / TMPDIR / QUIET_MD_HOME。
 
 Windows 上若 %TEMP% 含空格，脚本会自动为子进程挑一个无空格的临时目录
@@ -1185,6 +1185,36 @@ def self_test() -> int:
             and "FAILED target fullfold-cli" in sim_output,
         )
 
+        # 10. 前置 required 错误提前退出前仍打印已有失败汇总，并保留失败码。
+        original_run_checks = globals()["run_checks"]
+
+        def aborting_run_checks(runner, mode, base=None, root=None, env=None):
+            runner.run(
+                "独立检查A", [sys.executable, "-c", "import sys; sys.exit(3)"], cwd=tmp
+            )
+            runner.run(
+                "前置依赖B",
+                [sys.executable, "-c", "import sys; sys.exit(4)"],
+                cwd=tmp,
+                required=True,
+            )
+
+        globals()["run_checks"] = aborting_run_checks
+        abort_out, abort_err = io.StringIO(), io.StringIO()
+        try:
+            with contextlib.redirect_stdout(abort_out), contextlib.redirect_stderr(abort_err):
+                abort_code = main(["--dev"])
+        finally:
+            globals()["run_checks"] = original_run_checks
+        abort_stderr = abort_err.getvalue()
+        expect(
+            "前置错误提前退出前仍打印已有失败汇总并保留失败码",
+            abort_code == 4
+            and "共 1 项独立检查失败" in abort_stderr
+            and "独立检查A（退出码 3）" in abort_stderr
+            and "前置依赖B" in abort_stderr,
+        )
+
     failed = [name for name, ok in cases if not ok]
     for name, ok in cases:
         print(("✓ " if ok else "✗ ") + name)
@@ -1273,12 +1303,18 @@ def main(argv: list[str]) -> int:
     try:
         run_checks(runner, mode, base=args.base, root=ROOT, env=scope_env)
     except BaselineUnavailable as exc:
+        if runner.failures:
+            print(format_failure_summary(runner.failures), file=sys.stderr)
         print(f"\n✗ 无法确定变更基线：{exc}", file=sys.stderr)
         return 2
     except EnvironmentMissing as exc:
+        if runner.failures:
+            print(format_failure_summary(runner.failures), file=sys.stderr)
         print(f"\n✗ 环境缺失：{exc}", file=sys.stderr)
         return 2
     except StepFailed as exc:
+        if runner.failures:
+            print(format_failure_summary(runner.failures), file=sys.stderr)
         print(f"\n✗ {exc}", file=sys.stderr)
         return exc.code if exc.code != 0 else 1
     finally:

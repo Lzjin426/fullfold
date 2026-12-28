@@ -11,7 +11,9 @@ name: Release
 #   - ci-evidence：复用同仓库、同一 head SHA 的可信 ci.yml 完整成功记录——同一次手动
 #     workflow_dispatch 运行（run_windows_strict_matrix=true）必须在最新 attempt 中同时包含
 #     Full gates + 三端 Rust + 严格 Windows 矩阵且全部成功；兼容局部重试（以最新 attempt 为准），
-#     拒绝旧成功掩盖新失败、跳过、不同 SHA/仓库、quick-only、运行中与 API 错误；
+#     常规 nightly/非严格 dispatch/quick 稍后成功不作废已有完整成功但不能单独作证；
+#     拒绝较新的可信失败/未完、旧成功掩盖新失败、跳过、不同 SHA/仓库、quick-only 与 API 错误；
+#     若同 SHA 主线 push quick 临时进行中，允许限时复查（最长 600s），超时/失败/API 异常仍拒绝；
 #   - hygiene：release 专用校验（卫生、分层、版本/资产/许可、特性白名单、样本库、
 #     官网/README 同步预检与各发布规则自测）；
 #   - 不再重复执行 ci.yml 全量或已覆盖的 CI-safe / Windows 严格矩阵；
@@ -89,7 +91,8 @@ jobs:
     needs: meta
     if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.verify_published) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # 同 SHA 主线 push 快检临时进行中时最多复查 600s（每次轮询 15s），超时/失败/API 异常仍拒绝。
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
@@ -105,7 +108,8 @@ jobs:
           python3 scripts/release_ci_gate.py \
             --tag "$TAG" \
             --commit "$COMMIT" \
-            --repo "$GITHUB_REPOSITORY"
+            --repo "$GITHUB_REPOSITORY" \
+            --wait-quick-seconds 600
 
   hygiene:
     name: Hygiene & third-party licences

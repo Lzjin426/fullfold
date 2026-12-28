@@ -233,7 +233,7 @@ jobs:
           check_exit=$?
           set -e
           if [ "$test_exit" -ne 0 ] || [ "$check_exit" -ne 0 ]; then
-            echo "::error::Rust 检查失败汇总：cargo test(--no-fail-fast)=$test_exit，cargo check=$check_exit"
+            echo "::error::Rust 检查失败汇总：cargo test(--no-fail-fast)=${test_exit}，cargo check=${check_exit}"
             exit 1
           fi
           echo "Rust 检查全部通过：cargo test（--no-fail-fast）、cargo check"

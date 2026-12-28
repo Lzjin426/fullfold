@@ -2,22 +2,26 @@
 """Fullfold 发版前可信 CI 证据校验：确认待打标签提交已有同一次完整严格 CI 成功记录。
 
 校验目标提交（默认 HEAD，可传 --commit）在 GitHub Actions 的 CI workflow
-（`.github/workflows/ci.yml`）上，必须存在同仓库、同一 head_sha 的新可信记录：
-  - 以最新一次 workflow_dispatch / schedule 运行的最新 attempt 为准；
-  - 同一次运行的最新 attempt 必须同时包含且全部成功：
+（`.github/workflows/ci.yml`）上，必须存在同仓库、同一 head_sha、同 ci.yml 的可信记录：
+  - 同一次 workflow_dispatch（开启 run_windows_strict_matrix）或 schedule 运行的最新 attempt
+    必须同时包含且全部成功：
       * Full gates（`scripts/check.py --full --matrix-ci-safe`）；
       * 三端 Rust：`Rust (ubuntu-22.04)` / `Rust (windows-2022)` / `Rust (macos-15-intel)`；
       * 手动 ci.yml 严格 Windows 真机矩阵：`Real GUI Matrix Gate (Windows, strict, manual)`。
-  - 兼容局部重试：重试失败 job 会生成新 attempt，未重跑 job 保留结果，统一以最新 attempt 为准。
+  - 兼容局部重试：重试失败 job 会生成新 attempt，未重跑 job 保留结果，统一以最新 attempt 为准；
+    attempt 时序按 updated_at 排序，运行列表与 jobs 分页全部读取，任一分页失败/超上限均拒绝。
+  - 较新的常规 nightly / 非严格 dispatch（仅 strict 正常 skipped 或缺失）或主线 push quick
+    成功不作废已有完整成功，但本身不能单独作证。
 以下情况一律拒绝（fail-closed）：
   - 标签与目标提交 Cargo.toml 的 workspace 版本不一致（错版）；
-  - 不同仓库 / 不同 SHA / 错误 workflow path 的记录；
-  - 同次运行缺少任一必需 job，或必需 job 被跳过、失败、取消、仍在运行；
-  - 任何同仓库同 SHA 的 CI 运行仍在排队/进行中；
-  - 最新一次相关运行未成功，或较新的失败运行（含 push quick）试图被旧成功掩盖；
-  - 最新相关运行是 schedule / 未开启严格矩阵的手动运行（严格 Windows 被跳过）；
-  - 只有 quick job 成功的 push/PR/手动记录；
-  - GitHub API 失败或响应结构异常。
+  - 不同 SHA、未确认字段（缺 repository/head_repository/path/status/conclusion/jobs 等）、
+    缺必需 job 或必需 job 被跳过/失败/取消/仍在运行的记录不能冒充成功；
+  - 较新的可信失败/取消/未完成（含主线 push quick 失败）不能被旧成功掩盖；
+  - 较新的成功运行若异常缺 Full gates / 三端 Rust 或 strict 非正常 skipped，仍拒绝；
+  - 仅 quick-only、普通外仓 fork PR 与无关 PR 不作证也不误拦；
+  - GitHub API 失败、响应结构异常或分页不完整。
+  - 同 SHA 主线 push quick 临时进行中时：默认拒绝；发布 workflow 传入 --wait-quick-seconds
+    可限时复查，复查后成功放行，超时/失败/API 异常仍拒绝（禁止直接忽略）。
 
 本脚本只读查询 GitHub API（`gh api` / `gh repo view`），不创建标签、不触发 workflow、
 不修改仓库。它作为发版脚本 `scripts/release_publish.py` 与 release.yml 的 ci-evidence
@@ -27,6 +31,7 @@
   python3 scripts/release_ci_gate.py --tag vx.y.z
   python3 scripts/release_ci_gate.py --tag vx.y.z --commit <sha|ref>
   python3 scripts/release_ci_gate.py --tag vx.y.z --commit <sha> --repo owner/name
+  python3 scripts/release_ci_gate.py --tag vx.y.z --commit <sha> --wait-quick-seconds 600
   python3 scripts/release_ci_gate.py --self-test
 
 退出码：0 通过，1 校验失败，2 用法错误。
@@ -43,8 +48,10 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 ROOT = SCRIPTS_DIR.parent
@@ -53,6 +60,9 @@ import release_verify  # noqa: E402
 
 CI_WORKFLOW_PATH = ".github/workflows/ci.yml"
 RELEVANT_EVENTS = ("schedule", "workflow_dispatch")
+DEFAULT_BRANCH = "main"
+MAX_API_PAGES = 20
+QUICK_WAIT_POLL_SECONDS = 15.0
 REQUIRED_JOBS = (
     ("full-gates", "Full gates (check.py --full, CI-safe matrix)"),
     ("rust-ubuntu", "Rust (ubuntu-22.04)"),
@@ -143,8 +153,40 @@ def resolve_repo(
     return candidate
 
 
-def _jobs_endpoint(repo: str, run_id: int, attempt: int) -> str:
-    return f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"
+def _gh_api_paginated(
+    runner,
+    base_endpoint: str,
+    *,
+    key: str,
+    root: Path,
+    page_size: int = 100,
+    max_pages: int = MAX_API_PAGES,
+    error_prefix: str = "",
+) -> list:
+    """分页读取 GitHub API 列表；任何一页失败/异常/超上限都 fail-closed，不静默漏页。"""
+    items: list = []
+    for page in range(1, max_pages + 1):
+        sep = "&" if "?" in base_endpoint else "?"
+        endpoint = f"{base_endpoint}{sep}per_page={page_size}&page={page}"
+        result = runner(["gh", "api", endpoint], cwd=root)
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout).strip()
+            raise GateError(
+                f"{error_prefix}失败：{detail or 'gh api 退出码 ' + str(result.returncode)}"
+            )
+        try:
+            payload = json.loads(result.stdout)
+        except json.JSONDecodeError as exc:
+            raise GateError(f"{error_prefix} JSON 解析失败：{exc}") from exc
+        raw = payload.get(key) if isinstance(payload, dict) else None
+        if not isinstance(raw, list):
+            raise GateError(f"{error_prefix}响应缺少 {key} 数组")
+        items.extend(raw)
+        if len(raw) < page_size:
+            return items
+    raise GateError(
+        f"{error_prefix}分页超过上限（{max_pages} 页 × 每页 {page_size}），拒绝静默漏验"
+    )
 
 
 def fetch_ci_runs(
@@ -153,35 +195,34 @@ def fetch_ci_runs(
     repo: str,
     runner=run_command,
     root: Path = ROOT,
+    page_size: int = 100,
+    max_pages: int = MAX_API_PAGES,
 ) -> list[dict]:
-    """查询目标提交在 ci.yml 的运行及其最新 attempt 的 jobs（只保留同仓库记录）。"""
-    endpoint = (
-        f"repos/{repo}/actions/workflows/ci.yml/runs"
-        f"?head_sha={sha}&per_page=100"
+    """分页查询目标提交在 ci.yml 的运行及最新 attempt 的全部分页 jobs（只保留同仓库记录）。"""
+    raw_runs = _gh_api_paginated(
+        runner,
+        f"repos/{repo}/actions/workflows/ci.yml/runs?head_sha={sha}",
+        key="workflow_runs",
+        root=root,
+        page_size=page_size,
+        max_pages=max_pages,
+        error_prefix="查询 GitHub Actions CI 运行",
     )
-    result = runner(["gh", "api", endpoint], cwd=root)
-    if result.returncode != 0:
-        detail = (result.stderr or result.stdout).strip()
-        raise GateError(
-            f"查询 GitHub Actions CI 运行失败：{detail or 'gh api 退出码 ' + str(result.returncode)}"
-        )
-    try:
-        payload = json.loads(result.stdout)
-    except json.JSONDecodeError as exc:
-        raise GateError(f"无法解析 CI 运行列表 JSON：{exc}") from exc
-    raw_runs = payload.get("workflow_runs") if isinstance(payload, dict) else None
-    if not isinstance(raw_runs, list):
-        raise GateError("CI 运行列表响应缺少 workflow_runs 数组")
 
     detailed: list[dict] = []
     for run in raw_runs:
         if not isinstance(run, dict):
             raise GateError("CI 运行列表包含非对象条目")
-        # 防御性再核对 SHA 与仓库：错误提交 / 其它仓库记录不能混入。
-        if run.get("head_sha") != sha:
+        # 防御性再核对 SHA：旧提交/错误 SHA 不混入证据；字段缺失/异常直接拒绝。
+        run_sha = run.get("head_sha")
+        if not isinstance(run_sha, str) or not run_sha:
+            raise GateError(f"CI 运行记录缺少有效 head_sha（得到 {run_sha!r}）")
+        if run_sha != sha:
             continue
         repository = run.get("repository")
         repo_name = repository.get("full_name") if isinstance(repository, dict) else None
+        if not isinstance(repo_name, str) or not repo_name:
+            raise GateError(f"CI 运行记录缺少有效的 repository.full_name（得到 {repo_name!r}）")
         if repo_name != repo:
             continue
         run_id = run.get("id")
@@ -193,23 +234,59 @@ def fetch_ci_runs(
         path = run.get("path")
         if not isinstance(path, str) or not path:
             raise GateError(f"CI 运行 #{run_id} 缺少 workflow path")
+        event = run.get("event")
+        if not isinstance(event, str) or not event:
+            raise GateError(f"CI 运行 #{run_id} 缺少 event")
+        status = run.get("status")
+        if not isinstance(status, str) or not status:
+            raise GateError(f"CI 运行 #{run_id} 缺少 status")
+        if "conclusion" not in run or not (
+            run.get("conclusion") is None or isinstance(run.get("conclusion"), str)
+        ):
+            raise GateError(f"CI 运行 #{run_id} 缺少有效 conclusion 字段")
+        head_branch = run.get("head_branch")
+        if head_branch is not None and not isinstance(head_branch, str):
+            raise GateError(f"CI 运行 #{run_id} 的 head_branch 字段类型异常")
+        head_repository = run.get("head_repository")
+        if head_repository is None:
+            head_repo_name = None
+        elif isinstance(head_repository, dict):
+            head_repo_name = head_repository.get("full_name")
+            if not isinstance(head_repo_name, str) or not head_repo_name:
+                raise GateError(
+                    f"CI 运行 #{run_id} 的 head_repository.full_name 无效（得到 {head_repo_name!r}）"
+                )
+        else:
+            raise GateError(f"CI 运行 #{run_id} 的 head_repository 字段类型异常")
 
-        jobs_result = runner(["gh", "api", _jobs_endpoint(repo, run_id, attempt)], cwd=root)
-        if jobs_result.returncode != 0:
-            detail = (jobs_result.stderr or jobs_result.stdout).strip()
-            raise GateError(f"查询 CI 运行 #{run_id} attempt {attempt} 的 jobs 失败：{detail}")
-        try:
-            jobs_payload = json.loads(jobs_result.stdout)
-        except json.JSONDecodeError as exc:
-            raise GateError(f"无法解析 CI 运行 #{run_id} 的 jobs JSON：{exc}") from exc
-        raw_jobs = jobs_payload.get("jobs") if isinstance(jobs_payload, dict) else None
-        if not isinstance(raw_jobs, list):
-            raise GateError(f"CI 运行 #{run_id} 的 jobs 响应缺少 jobs 数组")
+        raw_jobs = _gh_api_paginated(
+            runner,
+            f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs",
+            key="jobs",
+            root=root,
+            page_size=page_size,
+            max_pages=max_pages,
+            error_prefix=f"查询 CI 运行 #{run_id} attempt {attempt} 的 jobs",
+        )
         jobs: list[dict] = []
         for job in raw_jobs:
             if not isinstance(job, dict):
                 raise GateError(f"CI 运行 #{run_id} 的 jobs 包含非对象条目")
+            if "name" not in job or "status" not in job or "conclusion" not in job:
+                raise GateError(f"CI 运行 #{run_id} 的 job 缺少 name/status/conclusion 字段")
+            if not isinstance(job.get("name"), str) or not job.get("name"):
+                raise GateError(f"CI 运行 #{run_id} 的 job name 无效")
+            if not isinstance(job.get("status"), str) or not job.get("status"):
+                raise GateError(f"CI 运行 #{run_id} 的 job {job.get('name')!r} status 无效")
+            if not (job.get("conclusion") is None or isinstance(job.get("conclusion"), str)):
+                raise GateError(
+                    f"CI 运行 #{run_id} 的 job {job.get('name')!r} conclusion 字段类型异常"
+                )
             job_sha = job.get("head_sha")
+            if "head_sha" in job and not isinstance(job_sha, str):
+                raise GateError(
+                    f"CI 运行 #{run_id} 的 job {job.get('name')!r} head_sha 字段类型异常"
+                )
             if isinstance(job_sha, str) and job_sha != sha:
                 raise GateError(
                     f"CI 运行 #{run_id} 的 job {job.get('name')!r} head_sha 与目标提交不一致"
@@ -221,21 +298,18 @@ def fetch_ci_runs(
                     "conclusion": job.get("conclusion"),
                 }
             )
-        head_repository = run.get("head_repository")
-        head_repo_name = (
-            head_repository.get("full_name") if isinstance(head_repository, dict) else None
-        )
         detailed.append(
             {
                 "id": run_id,
                 "head_sha": run.get("head_sha"),
-                "event": run.get("event"),
-                "status": run.get("status"),
+                "event": event,
+                "status": status,
                 "conclusion": run.get("conclusion"),
                 "run_attempt": attempt,
                 "path": path,
                 "repository": repo_name,
                 "head_repository": head_repo_name,
+                "head_branch": head_branch,
                 "html_url": run.get("html_url"),
                 "created_at": run.get("created_at"),
                 "updated_at": run.get("updated_at"),
@@ -289,80 +363,256 @@ def _required_job_problems(run: dict) -> list[str]:
     return problems
 
 
+def _classify_run(run: object, sha: str, repo: str) -> tuple[str, str | None]:
+    """严格校验来源：trusted（可作证/可阻断）、ignored（外仓/PR/非主线，不误拦）、malformed。"""
+    if not isinstance(run, dict):
+        return "ignored", None
+    run_sha = run.get("head_sha")
+    if not isinstance(run_sha, str) or not run_sha:
+        return "malformed", f"CI 运行 #{run.get('id', '?')} 缺少可确认的 head_sha 字段"
+    if run_sha != sha:
+        return "ignored", None
+    run_id = run.get("id", "?")
+    repository = run.get("repository")
+    if repository is None or not isinstance(repository, str) or not repository:
+        return "malformed", f"CI 运行 #{run_id} 缺少可确认的 repository 字段"
+    if repository != repo:
+        return "ignored", None
+    event = run.get("event")
+    if not isinstance(event, str) or not event:
+        return "malformed", f"CI 运行 #{run_id} 缺少 event 字段"
+    # 外仓 fork PR 与无关 PR 一律不作证、不阻断。
+    if event == "pull_request":
+        return "ignored", None
+    head_repo = run.get("head_repository")
+    if isinstance(head_repo, str) and head_repo and head_repo != repo:
+        return "ignored", None
+    if head_repo != repo:
+        return "malformed", f"CI 运行 #{run_id} 缺少可确认的 head_repository 字段"
+    path = run.get("path")
+    if not isinstance(path, str) or not path:
+        return "malformed", f"CI 运行 #{run_id} 缺少 path 字段"
+    if path != CI_WORKFLOW_PATH:
+        return "ignored", None
+    if event not in ("schedule", "workflow_dispatch", "push"):
+        return "ignored", None
+    if event == "push":
+        branch = run.get("head_branch")
+        if not isinstance(branch, str) or not branch:
+            return "malformed", f"CI 运行 #{run_id} 的 push 记录缺少 head_branch"
+        if branch != DEFAULT_BRANCH:
+            return "ignored", None
+    status = run.get("status")
+    if not isinstance(status, str) or not status:
+        return "malformed", f"CI 运行 #{run_id} 缺少可确认的 status 字段"
+    if "conclusion" not in run or not (
+        run.get("conclusion") is None or isinstance(run.get("conclusion"), str)
+    ):
+        return "malformed", f"CI 运行 #{run_id} 缺少可确认的 conclusion 字段"
+    attempt = run.get("run_attempt")
+    if not isinstance(attempt, int) or isinstance(attempt, bool) or attempt < 1:
+        return "malformed", f"CI 运行 #{run_id} 缺少可确认的 run_attempt 字段"
+    if not isinstance(run.get("jobs"), list):
+        return "malformed", f"CI 运行 #{run_id} 缺少可确认的 jobs 数组"
+    return "trusted", None
+
+
+def _is_main_push_quick(run: dict) -> bool:
+    """可信同仓同 SHA 主线 push 记录（ci.yml 仅在 main 跑 quick）。"""
+    return (
+        run.get("event") == "push"
+        and run.get("head_branch") == DEFAULT_BRANCH
+        and run.get("path") == CI_WORKFLOW_PATH
+    )
+
+
+def _nonstrict_success_problems(run: dict) -> list[str]:
+    """常规 nightly / 非严格 dispatch 成功：前四个必需 job 成功，仅 strict 正常 skipped/缺失。"""
+    problems: list[str] = []
+    jobs = [job for job in run.get("jobs", []) if isinstance(job, dict)]
+    for key, job_name in REQUIRED_JOBS[:-1]:
+        matches = [job for job in jobs if job.get("name") == job_name]
+        if not matches:
+            problems.append(f"缺少必需 job：{job_name}（{key}）")
+            continue
+        bad = [
+            job
+            for job in matches
+            if job.get("status") != "completed" or job.get("conclusion") != "success"
+        ]
+        if bad:
+            job = bad[0]
+            problems.append(
+                f"必需 job 未成功：{job_name}（{key}，status={job.get('status')}，conclusion={job.get('conclusion')}）"
+            )
+    strict_name = REQUIRED_JOBS[-1][1]
+    for job in jobs:
+        if job.get("name") != strict_name:
+            continue
+        if job.get("status") != "completed" or job.get("conclusion") != "skipped":
+            problems.append(
+                f"严格 Windows 矩阵非正常 skipped（status={job.get('status')}，conclusion={job.get('conclusion')}）"
+            )
+            break
+    return problems
+
+
+def _evaluate_ci_runs(
+    sha: str,
+    runs: list[dict],
+    *,
+    repo: str | None = None,
+) -> tuple[bool, list[str], bool, dict | None]:
+    """返回 (ok, problems, waitable_quick, candidate)。
+
+    规则：
+    - 可信来源 = 同仓库、同 SHA、同 ci.yml、head_repository 一致；外仓 fork PR 与无关 PR 忽略；
+    - 完整证据 = 同一次运行（最新 attempt）Full gates、三端 Rust、严格 Windows 全部成功；
+    - 较新的常规 nightly / 非严格 dispatch（仅 strict 正常 skipped）或 quick 成功不作废完整成功，
+      也不能单独作证；较新的可信失败/未完成/异常缺 job 仍阻断；
+    - 只有“完整证据已存在且唯一待定项是同 SHA 主线 push quick 进行中”才可 waitable。
+    """
+    if not isinstance(repo, str) or not repo:
+        return False, ["缺少可确认的仓库标识（repo），无法严格校验可信来源"], False, None
+
+    malformed: list[str] = []
+    trusted: list[dict] = []
+    for run in runs:
+        kind, detail = _classify_run(run, sha, repo)
+        if kind == "malformed" and detail:
+            malformed.append(detail)
+        elif kind == "trusted" and isinstance(run, dict):
+            trusted.append(run)
+    if malformed:
+        return False, malformed, False, None
+    if not trusted:
+        return (
+            False,
+            [
+                f"提交 {sha[:12]} 缺少同仓库同 SHA 的可信 ci.yml 运行记录"
+                "（quick-only、外仓/无关 PR 或未确认来源记录不计为完整 CI 证据）"
+            ],
+            False,
+            None,
+        )
+
+    relevant = [run for run in trusted if run.get("event") in RELEVANT_EVENTS]
+    candidates = [
+        run
+        for run in relevant
+        if run.get("status") == "completed"
+        and run.get("conclusion") == "success"
+        and not _required_job_problems(run)
+    ]
+    if not candidates:
+        if not relevant:
+            return (
+                False,
+                [
+                    f"提交 {sha[:12]} 缺少同仓库可信 ci.yml workflow_dispatch / schedule 运行记录"
+                    "（quick-only push/PR 不计为完整 CI 证据）"
+                ],
+                False,
+                None,
+            )
+        newest = max(relevant, key=_run_recency_key)
+        newest_id = newest.get("id", "?")
+        newest_attempt = newest.get("run_attempt", "?")
+        problems: list[str] = []
+        if newest.get("status") != "completed":
+            problems.append(
+                f"最新 CI 运行 #{newest_id}（event={newest.get('event')}）仍在运行或未完成（status={newest.get('status')}）"
+            )
+        elif newest.get("conclusion") != "success":
+            problems.append(
+                f"最新 CI 运行 #{newest_id}（event={newest.get('event')}，attempt {newest_attempt}）"
+                f"未成功（conclusion={newest.get('conclusion')}）"
+            )
+        job_problems = _required_job_problems(newest)
+        if job_problems:
+            problems.extend(
+                f"最新 CI 运行 #{newest_id}（event={newest.get('event')}，attempt {newest_attempt}）"
+                f"未满足同一次运行完整成功：{problem}"
+                for problem in job_problems
+            )
+        if not problems:
+            problems.append(
+                f"最新 CI 运行 #{newest_id} 未提供可信的同次完整成功记录"
+            )
+        return False, problems, False, None
+
+    candidate = max(candidates, key=_run_recency_key)
+    candidate_key = _run_recency_key(candidate)
+    pending_quick: list[dict] = []
+    other_problems: list[str] = []
+    for run in trusted:
+        if run is candidate:
+            continue
+        status = run.get("status")
+        run_id = run.get("id", "?")
+        if status != "completed":
+            if _is_main_push_quick(run):
+                pending_quick.append(run)
+            else:
+                other_problems.append(
+                    f"CI 运行 #{run_id}（event={run.get('event')}）仍在运行或未完成（status={status}）"
+                )
+            continue
+        if _run_recency_key(run) <= candidate_key:
+            # 较早的失败/成功均不覆盖较新的完整成功；较早进行中已在上方阻断。
+            continue
+        if run.get("conclusion") != "success":
+            other_problems.append(
+                f"较新的 CI 运行 #{run_id}（event={run.get('event')}，attempt={run.get('run_attempt')}）"
+                f"未成功（conclusion={run.get('conclusion')}），旧成功不能掩盖新失败"
+            )
+            continue
+        if run.get("event") == "push":
+            # 稍后成功的主线 quick 不作废已有完整成功，也不能单独作证。
+            continue
+        nonstrict_problems = _nonstrict_success_problems(run)
+        if nonstrict_problems:
+            other_problems.append(
+                f"较新的 CI 运行 #{run_id}（event={run.get('event')}，attempt={run.get('run_attempt')}）"
+                f"成功但不符合常规非严格跳过：{'；'.join(nonstrict_problems)}"
+            )
+        # 常规 nightly / 非严格 dispatch（仅 strict 正常 skipped/缺失）允许，且不能单独作证。
+
+    if other_problems or pending_quick:
+        problems = list(other_problems)
+        problems.extend(
+            f"CI 运行 #{run.get('id', '?')}（event=push，主线快检）仍在运行或未完成（status={run.get('status')}）"
+            for run in pending_quick
+        )
+        waitable = bool(pending_quick) and not other_problems
+        return False, problems, waitable, candidate
+    return True, [], False, candidate
+
+
 def evaluate_ci_runs(
     sha: str,
     runs: list[dict],
     *,
     repo: str | None = None,
 ) -> tuple[bool, list[str]]:
-    """纯规则判定：最新相关 ci.yml 运行的最新 attempt 必须同次包含全部必需 job 且成功。"""
-    same_repo = [
-        run
-        for run in runs
-        if isinstance(run, dict)
-        and run.get("head_sha") == sha
-        and (not repo or run.get("repository") == repo)
-    ]
-    relevant = [run for run in same_repo if run.get("event") in RELEVANT_EVENTS]
-    if not relevant:
-        return False, [
-            f"提交 {sha[:12]} 缺少同仓库的 ci.yml workflow_dispatch / schedule 运行记录"
-            "（quick-only push/PR 不计为完整 CI 证据）"
-        ]
+    """纯规则判定：同一次可信 ci.yml 完整严格成功且不被较新的可信失败/未完成推翻。"""
+    ok, problems, _waitable, _candidate = _evaluate_ci_runs(sha, runs, repo=repo)
+    return ok, problems
 
-    # 任意同仓库同 SHA 的 CI 运行仍在排队/进行中时都不放行（避免刚失败被旧成功掩盖）。
-    unfinished = [run for run in same_repo if run.get("status") != "completed"]
-    if unfinished:
-        return False, [
-            f"CI 运行 #{run.get('id')}（event={run.get('event')}）仍在运行或未完成（status={run.get('status')}）"
-            for run in unfinished
-        ]
 
-    newest = max(relevant, key=_run_recency_key)
-    newest_id = newest.get("id", "?")
-    newest_attempt = newest.get("run_attempt", "?")
-    problems: list[str] = []
-    if newest.get("path") != CI_WORKFLOW_PATH:
-        problems.append(
-            f"最新 CI 运行 #{newest_id} 来源不是 {CI_WORKFLOW_PATH}（path={newest.get('path')!r}）"
-        )
-    if repo and newest.get("head_repository") != repo:
-        problems.append(
-            f"最新 CI 运行 #{newest_id} 来自其它仓库（head_repository={newest.get('head_repository')!r}）"
-        )
-    if newest.get("status") != "completed":
-        problems.append(
-            f"最新 CI 运行 #{newest_id} 仍在运行或未完成（status={newest.get('status')}）"
-        )
-    elif newest.get("conclusion") != "success":
-        problems.append(
-            f"最新 CI 运行 #{newest_id}（event={newest.get('event')}，attempt {newest_attempt}）"
-            f"未成功（conclusion={newest.get('conclusion')}）"
-        )
-    job_problems = _required_job_problems(newest)
-    if job_problems:
-        problems.extend(
-            f"最新 CI 运行 #{newest_id}（event={newest.get('event')}，attempt {newest_attempt}）"
-            f"未满足同一次运行完整成功：{problem}"
-            for problem in job_problems
-        )
-    if problems:
-        return False, problems
-
-    newest_key = _run_recency_key(newest)
-    for run in same_repo:
-        if run is newest:
-            continue
-        if _run_recency_key(run) <= newest_key:
-            continue
-        # 较新的非候选运行（例如 push quick）失败/取消也不得被较旧的完整成功掩盖；
-        # 成功但仅含 quick / 跳过无关 job 的 push 运行不阻断（真实历史即如此）。
-        if run.get("conclusion") != "success":
-            problems.append(
-                f"较新的 CI 运行 #{run.get('id')}（event={run.get('event')}）"
-                f"未成功（conclusion={run.get('conclusion')}），旧成功不能掩盖新失败"
-            )
-    return len(problems) == 0, problems
+def _print_gate_failure(tag: str, sha: str, problems: list[str], *, waited_timeout: str | None = None) -> None:
+    print(f"✗ 提交 {sha} 未具备发版所需的可信 CI 完整成功记录（tag={tag}）：", file=sys.stderr)
+    for problem in problems:
+        print(f"  - {problem}", file=sys.stderr)
+    if waited_timeout is not None:
+        print(f"  - {waited_timeout}", file=sys.stderr)
+    print(APPROVED_RUN_HINT, file=sys.stderr)
+    print(f"  {RUN_HINT_CMD}", file=sys.stderr)
+    print(
+        "  # 合入前可在目标分支/标签上手动 dispatch；日常 push/PR 仍只跑轻量快检。",
+        file=sys.stderr,
+    )
+    print(f"  python3 scripts/release_ci_gate.py --tag {tag} --commit {sha}", file=sys.stderr)
 
 
 def run_gate(
@@ -372,10 +622,16 @@ def run_gate(
     runner=run_command,
     root: Path = ROOT,
     repo: str | None = None,
+    wait_quick_seconds: int = 0,
+    clock=time.monotonic,
+    sleeper=time.sleep,
 ) -> int:
     tag = release_verify.normalize_tag(tag_raw)
     if tag is None:
         print(f"✗ 非法版本标签：{tag_raw!r}（示例：v1.2.3）", file=sys.stderr)
+        return 2
+    if wait_quick_seconds < 0:
+        print("✗ --wait-quick-seconds 不能为负数", file=sys.stderr)
         return 2
     try:
         sha = resolve_commit(commit, root)
@@ -393,40 +649,57 @@ def run_gate(
 
     try:
         repo_slug = resolve_repo(repo, runner=runner, root=root)
-        runs = fetch_ci_runs(sha, repo=repo_slug, runner=runner, root=root)
     except GateError as exc:
         print(f"✗ {exc}", file=sys.stderr)
         return 1
-    ok, problems = evaluate_ci_runs(sha, runs, repo=repo_slug)
-    if not ok:
-        print(f"✗ 提交 {sha} 未具备发版所需的可信 CI 完整成功记录（tag={tag}）：", file=sys.stderr)
-        for problem in problems:
-            print(f"  - {problem}", file=sys.stderr)
-        print(APPROVED_RUN_HINT, file=sys.stderr)
-        print(f"  {RUN_HINT_CMD}", file=sys.stderr)
-        print(
-            "  # 合入前可在目标分支/标签上手动 dispatch；日常 push/PR 仍只跑轻量快检。",
-            file=sys.stderr,
-        )
-        print(f"  python3 scripts/release_ci_gate.py --tag {tag} --commit {sha}", file=sys.stderr)
+
+    deadline = clock() + max(0, wait_quick_seconds)
+    waited = False
+    while True:
+        try:
+            runs = fetch_ci_runs(sha, repo=repo_slug, runner=runner, root=root)
+        except GateError as exc:
+            print(f"✗ {exc}", file=sys.stderr)
+            return 1
+        ok, problems, waitable, candidate = _evaluate_ci_runs(sha, runs, repo=repo_slug)
+        if ok and candidate is not None:
+            break
+        if waitable and wait_quick_seconds > 0:
+            remaining = deadline - clock()
+            if remaining > 0:
+                wait_for = min(QUICK_WAIT_POLL_SECONDS, remaining)
+                print(
+                    f"⏳ 同 SHA 主线 push 快检仍在运行，等待完成后复查（剩余 {remaining:.0f}s，最多 {wait_quick_seconds}s）...",
+                    file=sys.stderr,
+                )
+                waited = True
+                sleeper(wait_for)
+                continue
+            _print_gate_failure(
+                tag,
+                sha,
+                problems,
+                waited_timeout=(
+                    f"等待同 SHA 主线 push 快检完成超时（上限 {wait_quick_seconds}s），超时仍拒绝发版"
+                ),
+            )
+            return 1
+        _print_gate_failure(tag, sha, problems)
         return 1
 
-    relevant = [
-        run
-        for run in runs
-        if run.get("head_sha") == sha
-        and run.get("repository") == repo_slug
-        and run.get("event") in RELEVANT_EVENTS
-    ]
-    newest = max(relevant, key=_run_recency_key)
+    if candidate is None:
+        print(f"✗ 提交 {sha} 缺少可信完整 CI 证据（tag={tag}）", file=sys.stderr)
+        return 1
+    attempts_note = f"，attempt {candidate.get('run_attempt')}"
+    waited_note = "；已限时复查主线 push 快检完成" if waited else ""
     print(
         f"✓ 提交 {sha} 具备同仓库同 SHA 的可信 ci.yml 完整成功记录"
-        f"（tag={tag}，运行 #{newest.get('id')} attempt {newest.get('run_attempt')}，"
-        f"event={newest.get('event')}）："
+        f"（tag={tag}，运行 #{candidate.get('id')}{attempts_note}，"
+        f"event={candidate.get('event')}{waited_note}）："
     )
     for key, job_name in REQUIRED_JOBS:
         print(f"  ✓ {key}: {job_name}")
-    url = newest.get("html_url")
+    url = candidate.get("html_url")
     if isinstance(url, str) and url:
         print(f"  运行记录：{url}（允许局部重试，已按最新 attempt 校验全部 5 个必需 job）")
     return 0
@@ -474,6 +747,8 @@ def check_repo_workflow_contract(ci_text: str, release_text: str) -> list[str]:
         )
     if "失败汇总" not in ci_text or "set +e" not in ci_text or "$PSNativeCommandUseErrorActionPreference = $false" not in ci_text:
         problems.append("ci.yml 三端独立检查必须失败后继续并汇总（test/check 均执行）")
+    if "${test_exit}" not in ci_text or "${check_exit}" not in ci_text:
+        problems.append("ci.yml Mac Bash 3.2 中文标点前的退出码必须用 ${var} 显式大括号")
     if "Real GUI Matrix Gate (Windows, strict, manual)" not in ci_text:
         problems.append("ci.yml 缺少严格 Windows 真机矩阵 job（release 可信证据必需）")
 
@@ -483,6 +758,8 @@ def check_repo_workflow_contract(ci_text: str, release_text: str) -> list[str]:
         problems.append("release.yml 必须用 release_ci_gate.py 校验同仓同 SHA 可信 CI 证据")
     if "--commit" not in release_text or "--tag" not in release_text:
         problems.append("release.yml 必须把 --tag 与 --commit 传给 release_ci_gate.py")
+    if "--wait-quick-seconds" not in release_text:
+        problems.append("release.yml 必须为同 SHA 主线临时进行中的 push 快检开启限时复查（--wait-quick-seconds）")
     if "actions: read" not in release_text:
         problems.append("release.yml 需要 actions: read 权限才能只读查询 ci.yml 记录")
     if "GH_TOKEN: ${{ github.token }}" not in release_text:
@@ -524,6 +801,8 @@ def _make_run(
     repo: str = "alice/fullfold",
     head_repo: str | None = None,
     path: str = CI_WORKFLOW_PATH,
+    head_branch: str = "main",
+    attempt_jobs: dict[int, list[dict]] | None = None,
 ) -> dict:
     overrides = overrides or {}
     jobs: list[dict] = []
@@ -545,9 +824,12 @@ def _make_run(
         "path": path,
         "repository": {"full_name": repo},
         "head_repository": {"full_name": head_repo or repo},
+        "head_branch": head_branch,
         "html_url": f"https://github.com/{repo}/actions/runs/{run_id}",
         "jobs": jobs,
     }
+    if attempt_jobs is not None:
+        run["attempt_jobs"] = attempt_jobs
     if created_at is not None:
         run["created_at"] = created_at
     if updated_at is not None:
@@ -589,6 +871,9 @@ def _fake_gh(
             fixture = next((run for run in runs if run.get("id") == run_id), None)
             if fixture is None:
                 return RunResult(1, "", "run not found")
+            attempt_jobs = fixture.get("attempt_jobs")
+            if isinstance(attempt_jobs, dict):
+                return RunResult(0, json.dumps({"jobs": attempt_jobs.get(attempt, [])}), "")
             # 模拟 GitHub：查询非最新 attempt 的旧执行结果，不能拿旧 attempt 成功冒充最新。
             if attempt != fixture.get("run_attempt", 1):
                 jobs = [job for job in fixture.get("jobs", []) if job.get("name") == "__old_attempt__"]
@@ -831,9 +1116,17 @@ def self_test() -> int:
             ],
             expect_ok=True,
         )
-        # 14. 较新的手动运行跳过严格 Windows，不得被较早完整成功掩盖。
+        # 14. 较新的常规 nightly / 非严格 dispatch（仅 strict 正常 skipped/缺失）不作废完整成功，也不能单独作证。
         run_case(
-            "较新手动运行跳过严格 Windows 被拒绝",
+            "较新手动运行仅 strict 正常 skipped 不作废完整成功",
+            [
+                _make_run(47, sha, updated_at="2026-12-01T00:00:00Z"),
+                _make_run(48, sha, missing=(strict_name,), updated_at="2026-12-01T03:00:00Z"),
+            ],
+            expect_ok=True,
+        )
+        run_case(
+            "较新手动运行 strict 显式 skipped 不作废完整成功",
             [
                 _make_run(47, sha, updated_at="2026-12-01T00:00:00Z"),
                 _make_run(
@@ -843,10 +1136,11 @@ def self_test() -> int:
                     updated_at="2026-12-01T03:00:00Z",
                 ),
             ],
+            expect_ok=True,
         )
-        # 15. 较新的夜间 schedule 成功（无严格 Windows）也不得被旧成功省略为完整证据。
+        # 15. 较新的夜间 schedule 成功（无严格 Windows）不作废已有完整成功，也不能单独作证。
         run_case(
-            "较新夜间 schedule 成功缺严格 Windows 被拒绝",
+            "较新夜间 schedule 成功缺严格 Windows 不作废完整成功",
             [
                 _make_run(49, sha, updated_at="2026-12-01T00:00:00Z"),
                 _make_run(
@@ -857,6 +1151,210 @@ def self_test() -> int:
                     updated_at="2026-12-01T03:00:00Z",
                 ),
             ],
+            expect_ok=True,
+        )
+        run_case(
+            "仅手动非严格 dispatch（无 strict）不能单独作证",
+            [_make_run(51, sha, missing=(strict_name,))],
+        )
+        run_case(
+            "较新手动成功但 Full gates 异常跳过被拒绝",
+            [
+                _make_run(52, sha, updated_at="2026-12-01T00:00:00Z"),
+                _make_run(
+                    53,
+                    sha,
+                    missing=(strict_name,),
+                    overrides={
+                        "Full gates (check.py --full, CI-safe matrix)": {"conclusion": "skipped"}
+                    },
+                    updated_at="2026-12-01T03:00:00Z",
+                ),
+            ],
+        )
+        run_case(
+            "较新 schedule 成功但缺 Full gates 被拒绝",
+            [
+                _make_run(54, sha, updated_at="2026-12-01T00:00:00Z"),
+                _make_run(
+                    55,
+                    sha,
+                    "schedule",
+                    missing=(strict_name, "Full gates (check.py --full, CI-safe matrix)"),
+                    updated_at="2026-12-01T03:00:00Z",
+                ),
+            ],
+        )
+        # 15b. 外仓 fork PR 与无关 PR：不作证也不误拦。
+        fork_pr_fail = _make_run(
+            104,
+            sha,
+            "pull_request",
+            conclusion="failure",
+            head_repo="bob/fullfold",
+            missing=tuple(name for _, name in REQUIRED_JOBS),
+            extra_jobs=[
+                {"name": "Quick checks (dev)", "status": "completed", "conclusion": "failure"}
+            ],
+            updated_at="2026-12-01T04:00:00Z",
+        )
+        fork_pr_running = _make_run(
+            105,
+            sha,
+            "pull_request",
+            status="in_progress",
+            conclusion=None,
+            head_repo="bob/fullfold",
+            updated_at="2026-12-01T04:10:00Z",
+        )
+        run_case(
+            "外仓 fork PR 失败不误拦已有完整成功",
+            [_make_run(103, sha, updated_at="2026-12-01T00:00:00Z"), fork_pr_fail],
+            expect_ok=True,
+        )
+        run_case(
+            "外仓 fork PR 进行中不误拦已有完整成功",
+            [_make_run(103, sha, updated_at="2026-12-01T00:00:00Z"), fork_pr_running],
+            expect_ok=True,
+        )
+        same_repo_pr_fail = _make_run(
+            106,
+            sha,
+            "pull_request",
+            conclusion="failure",
+            missing=tuple(name for _, name in REQUIRED_JOBS),
+            extra_jobs=[
+                {"name": "Quick checks (dev)", "status": "completed", "conclusion": "failure"}
+            ],
+            updated_at="2026-12-01T04:20:00Z",
+        )
+        same_repo_pr_running = _make_run(
+            107,
+            sha,
+            "pull_request",
+            status="in_progress",
+            conclusion=None,
+            updated_at="2026-12-01T04:30:00Z",
+        )
+        run_case(
+            "无关 PR 失败不误拦已有完整成功",
+            [_make_run(103, sha, updated_at="2026-12-01T00:00:00Z"), same_repo_pr_fail],
+            expect_ok=True,
+        )
+        run_case(
+            "无关 PR 进行中不误拦已有完整成功",
+            [_make_run(103, sha, updated_at="2026-12-01T00:00:00Z"), same_repo_pr_running],
+            expect_ok=True,
+        )
+        run_case(
+            "外仓 fork PR 完整成功不能单独作证",
+            [_make_run(108, sha, "workflow_dispatch", head_repo="bob/fullfold")],
+        )
+        run_case(
+            "无关 PR 完整成功不能单独作证",
+            [_make_run(109, sha, "pull_request")],
+        )
+        # 15c. 未确认字段 / 缺 job 不能冒充成功；不可信来源字段异常 fail-closed。
+        missing_head_repo = _make_run(110, sha)
+        del missing_head_repo["head_repository"]
+        run_case("缺少 head_repository 不能冒充成功", [missing_head_repo])
+        missing_repository = _make_run(111, sha)
+        del missing_repository["repository"]
+        run_case("缺少 repository 不能冒充成功", [missing_repository])
+        missing_conclusion = _make_run(112, sha)
+        del missing_conclusion["conclusion"]
+        run_case("缺少 conclusion 不能冒充成功", [missing_conclusion])
+        missing_jobs_field = _make_run(113, sha)
+        del missing_jobs_field["jobs"]
+        run_case("缺少 jobs 字段不能冒充成功", [missing_jobs_field])
+        missing_head_sha = _make_run(116, sha)
+        del missing_head_sha["head_sha"]
+        run_case("缺少 head_sha 不能冒充成功", [missing_head_sha])
+        bad_job = _make_run(114, sha)
+        for job in bad_job["jobs"]:
+            if job["name"] == strict_name:
+                del job["conclusion"]
+        run_case("必需 job 缺少 conclusion 不能冒充成功", [bad_job])
+        push_bad_branch = _make_run(115, sha, "push", head_branch="")
+        run_case("push 缺 head_branch 不能作为主线快检", [push_bad_branch])
+        # 15d. 多次 attempt 时序：updated_at 优先；attempt 2 以最新 attempt 为准。
+        run_case(
+            "attempt 重试后较新 updated_at 成功覆盖较早失败",
+            [
+                _make_run(
+                    200,
+                    sha,
+                    run_attempt=2,
+                    created_at="2026-12-01T00:00:00Z",
+                    run_started_at="2026-12-01T04:00:00Z",
+                    updated_at="2026-12-01T05:00:00Z",
+                ),
+                _make_run(
+                    201,
+                    sha,
+                    conclusion="failure",
+                    overrides={strict_name: {"conclusion": "failure"}},
+                    created_at="2026-12-01T03:00:00Z",
+                    updated_at="2026-12-01T03:30:00Z",
+                ),
+            ],
+            expect_ok=True,
+        )
+        run_case(
+            "较新 attempt 失败按 updated_at 阻断较早成功",
+            [
+                _make_run(
+                    202,
+                    sha,
+                    created_at="2026-12-01T00:00:00Z",
+                    updated_at="2026-12-01T05:00:00Z",
+                ),
+                _make_run(
+                    203,
+                    sha,
+                    conclusion="failure",
+                    overrides={strict_name: {"conclusion": "failure"}},
+                    created_at="2026-12-01T04:00:00Z",
+                    updated_at="2026-12-01T06:00:00Z",
+                ),
+            ],
+        )
+        success_jobs = [
+            {"name": name, "status": "completed", "conclusion": "success"}
+            for _, name in REQUIRED_JOBS
+        ]
+        attempt_bad_jobs = [
+            {
+                "name": name,
+                "status": "completed",
+                "conclusion": "skipped" if name == strict_name else "success",
+            }
+            for _, name in REQUIRED_JOBS
+        ]
+        run_case(
+            "同 run 最新 attempt 2 跳过 strict 不能用 attempt 1 成功冒充",
+            [
+                _make_run(
+                    204,
+                    sha,
+                    run_attempt=2,
+                    attempt_jobs={1: success_jobs, 2: attempt_bad_jobs},
+                )
+            ],
+            expect_endpoint="/actions/runs/204/attempts/2/jobs",
+        )
+        run_case(
+            "同 run 最新 attempt 2 成功覆盖 attempt 1 失败",
+            [
+                _make_run(
+                    205,
+                    sha,
+                    run_attempt=2,
+                    attempt_jobs={1: attempt_bad_jobs, 2: success_jobs},
+                )
+            ],
+            expect_ok=True,
+            expect_endpoint="/actions/runs/205/attempts/2/jobs",
         )
         # 16. 不同仓库 / 非本仓 head_repository 记录被拒绝。
         run_case("不同仓库的完整成功记录被拒绝", [_make_run(70, sha, repo="bob/fullfold")])
@@ -899,6 +1397,287 @@ def self_test() -> int:
         )
         expect("非法 tag 返回用法错误", code == 2)
 
+        # 21b. 同 SHA 主线 push quick 临时进行中：发布 workflow 限时复查，超时/失败/API 异常仍拒绝。
+        strict_ok = _make_run(300, sha, updated_at="2026-12-01T00:00:00Z")
+        push_in_progress = _make_run(
+            301,
+            sha,
+            "push",
+            status="in_progress",
+            conclusion=None,
+            missing=tuple(name for _, name in REQUIRED_JOBS),
+            extra_jobs=[
+                {"name": "Quick checks (dev)", "status": "in_progress", "conclusion": None}
+            ],
+            updated_at="2026-12-01T01:00:00Z",
+        )
+        push_success = _make_run(
+            301,
+            sha,
+            "push",
+            missing=tuple(name for _, name in REQUIRED_JOBS),
+            extra_jobs=[
+                {"name": "Quick checks (dev)", "status": "completed", "conclusion": "success"}
+            ],
+            updated_at="2026-12-01T01:01:00Z",
+        )
+        push_failure = _make_run(
+            301,
+            sha,
+            "push",
+            conclusion="failure",
+            missing=tuple(name for _, name in REQUIRED_JOBS),
+            extra_jobs=[
+                {"name": "Quick checks (dev)", "status": "completed", "conclusion": "failure"}
+            ],
+            updated_at="2026-12-01T01:01:00Z",
+        )
+        schedule_in_progress = _make_run(
+            302,
+            sha,
+            "schedule",
+            status="in_progress",
+            conclusion=None,
+            missing=(strict_name,),
+            overrides={
+                name: {"status": "completed", "conclusion": "success"}
+                for _, name in REQUIRED_JOBS[:-1]
+            },
+            updated_at="2026-12-01T02:00:00Z",
+        )
+
+        def stateful_runner(state: dict, *, fail_runs_after: int | None = None):
+            calls = {"runs": 0}
+
+            def runner(cmd: list[str], *, cwd=None) -> RunResult:
+                if len(cmd) < 3 or cmd[0] != "gh" or cmd[1] != "api":
+                    return RunResult(1, "", "unexpected command")
+                endpoint = cmd[2]
+                if "/actions/workflows/ci.yml/runs" in endpoint:
+                    calls["runs"] += 1
+                    if fail_runs_after is not None and calls["runs"] > fail_runs_after:
+                        return RunResult(1, "", "late api failure")
+                    return RunResult(0, json.dumps({"workflow_runs": state["runs"]}), "")
+                match = re.search(r"/actions/runs/(\d+)/attempts/(\d+)/jobs", endpoint)
+                if match:
+                    run_id = int(match.group(1))
+                    fixture = next((r for r in state["runs"] if r.get("id") == run_id), None)
+                    jobs = fixture.get("jobs", []) if fixture else []
+                    return RunResult(0, json.dumps({"jobs": jobs}), "")
+                return RunResult(1, "", "unknown endpoint")
+
+            return runner
+
+        def wait_case(
+            name: str,
+            before: list[dict],
+            after: list[dict] | None,
+            *,
+            wait: int = 10,
+            expect_ok: bool = False,
+            expect_timeout: bool = False,
+            expect_error_substr: str | None = None,
+            expect_sleep: bool | None = None,
+            fail_after_first_fetch: bool = False,
+        ) -> None:
+            state = {"runs": list(before), "now": 0.0, "sleeps": []}
+
+            def clock() -> float:
+                return state["now"]
+
+            def sleeper(seconds: float) -> None:
+                state["sleeps"].append(seconds)
+                state["now"] += seconds
+                if after is not None:
+                    state["runs"] = list(after)
+
+            runner = stateful_runner(
+                state, fail_runs_after=1 if fail_after_first_fetch else None
+            )
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = run_gate(
+                    "v1.2.3",
+                    commit="HEAD",
+                    runner=runner,
+                    root=root,
+                    repo="alice/fullfold",
+                    wait_quick_seconds=wait,
+                    clock=clock,
+                    sleeper=sleeper,
+                )
+            ok = (code == 0) == expect_ok
+            if expect_timeout:
+                ok = ok and "超时" in err.getvalue()
+            if expect_error_substr is not None:
+                ok = ok and expect_error_substr in err.getvalue()
+            if expect_sleep is not None:
+                ok = ok and (bool(state["sleeps"]) == expect_sleep)
+            expect(name, ok)
+
+        wait_case(
+            "主线 push 快检临时进行中：限时复查到成功放行",
+            [strict_ok, push_in_progress],
+            [strict_ok, push_success],
+            expect_ok=True,
+            expect_sleep=True,
+        )
+        wait_case(
+            "主线 push 快检等待超时仍拒绝（禁止直接忽略）",
+            [strict_ok, push_in_progress],
+            None,
+            expect_timeout=True,
+            expect_sleep=True,
+        )
+        wait_case(
+            "主线 push 快检等待后失败仍拒绝",
+            [strict_ok, push_in_progress],
+            [strict_ok, push_failure],
+            expect_error_substr="未成功",
+            expect_sleep=True,
+        )
+        wait_case(
+            "主线 push 快检复查时 API 异常仍拒绝",
+            [strict_ok, push_in_progress],
+            [strict_ok, push_success],
+            fail_after_first_fetch=True,
+            expect_error_substr="查询 GitHub Actions CI 运行失败",
+            expect_sleep=True,
+        )
+        wait_case(
+            "未开启复查时主线 push 快检进行中直接拒绝",
+            [strict_ok, push_in_progress],
+            None,
+            wait=0,
+            expect_sleep=False,
+        )
+        wait_case(
+            "schedule 进行中不属主线 quick 复查范围，直接拒绝",
+            [strict_ok, schedule_in_progress],
+            [strict_ok, push_success],
+            expect_sleep=False,
+        )
+        wait_case(
+            "无完整严格证据时 busy quick 也不等待",
+            [push_in_progress],
+            [push_success],
+            expect_sleep=False,
+        )
+
+        # 21c. 分页完整性：所有页都必须读到；任何一页失败/超上限都不静默漏验。
+        def paged_runner(
+            runs_data: list[dict],
+            *,
+            fail_runs_page: int | None = None,
+            fail_jobs_page: int | None = None,
+            calls: list[list[str]] | None = None,
+        ):
+            def runner(cmd: list[str], *, cwd=None) -> RunResult:
+                if calls is not None:
+                    calls.append(cmd)
+                if len(cmd) < 3 or cmd[0] != "gh" or cmd[1] != "api":
+                    return RunResult(1, "", "unexpected command")
+                endpoint = cmd[2]
+                parsed = urlparse(endpoint)
+                qs = parse_qs(parsed.query)
+                page = int(qs.get("page", ["1"])[0])
+                per_page = int(qs.get("per_page", ["100"])[0])
+                if "/actions/workflows/ci.yml/runs" in endpoint:
+                    if fail_runs_page == page:
+                        return RunResult(1, "", "runs page failure")
+                    chunk = runs_data[(page - 1) * per_page : page * per_page]
+                    return RunResult(0, json.dumps({"workflow_runs": chunk}), "")
+                match = re.search(r"/actions/runs/(\d+)/attempts/(\d+)/jobs", endpoint)
+                if match:
+                    if fail_jobs_page == page:
+                        return RunResult(1, "", "jobs page failure")
+                    run_id = int(match.group(1))
+                    fixture = next((r for r in runs_data if r.get("id") == run_id), None)
+                    jobs = fixture.get("jobs", []) if fixture else []
+                    chunk = jobs[(page - 1) * per_page : page * per_page]
+                    return RunResult(0, json.dumps({"jobs": chunk}), "")
+                return RunResult(1, "", "unknown endpoint")
+
+            return runner
+
+        page_strict = _make_run(400, sha, updated_at="2026-12-01T00:00:00Z")
+        page_newer_fail = _make_run(
+            401,
+            sha,
+            conclusion="failure",
+            overrides={strict_name: {"conclusion": "failure"}},
+            updated_at="2026-12-01T02:00:00Z",
+        )
+        page_calls: list[list[str]] = []
+        paged_fetched = fetch_ci_runs(
+            sha,
+            repo="alice/fullfold",
+            runner=paged_runner(
+                [page_strict, page_newer_fail], calls=page_calls
+            ),
+            root=root,
+            page_size=1,
+        )
+        paged_ok, _ = evaluate_ci_runs(sha, paged_fetched, repo="alice/fullfold")
+        requested_pages = [
+            parse_qs(urlparse(call[2]).query).get("page", [""])[0]
+            for call in page_calls
+            if "/actions/workflows/ci.yml/runs" in call[2]
+        ]
+        expect(
+            "运行列表分页完整：第 2 页较新失败不被漏掉",
+            len(paged_fetched) == 2 and not paged_ok and "2" in requested_pages and "3" in requested_pages,
+        )
+        jobs_fetched = fetch_ci_runs(
+            sha,
+            repo="alice/fullfold",
+            runner=paged_runner([page_strict]),
+            root=root,
+            page_size=2,
+        )
+        jobs_paged_ok, _ = evaluate_ci_runs(sha, jobs_fetched, repo="alice/fullfold")
+        expect(
+            "jobs 分页完整：5 个必需 job 跨 3 页仍能同次匹配",
+            jobs_paged_ok and len(jobs_fetched) == 1 and len(jobs_fetched[0]["jobs"]) == 5,
+        )
+        runs_page_failed = False
+        try:
+            fetch_ci_runs(
+                sha,
+                repo="alice/fullfold",
+                runner=paged_runner([page_strict, page_newer_fail], fail_runs_page=2),
+                root=root,
+                page_size=1,
+            )
+        except GateError:
+            runs_page_failed = True
+        expect("运行列表第 2 页 API 失败拒绝而非静默截断", runs_page_failed)
+        jobs_page_failed = False
+        try:
+            fetch_ci_runs(
+                sha,
+                repo="alice/fullfold",
+                runner=paged_runner([page_strict], fail_jobs_page=2),
+                root=root,
+                page_size=2,
+            )
+        except GateError:
+            jobs_page_failed = True
+        expect("jobs 第 2 页 API 失败拒绝而非静默漏验", jobs_page_failed)
+        page_capped = False
+        try:
+            fetch_ci_runs(
+                sha,
+                repo="alice/fullfold",
+                runner=paged_runner([page_strict, page_newer_fail]),
+                root=root,
+                page_size=1,
+                max_pages=2,
+            )
+        except GateError:
+            page_capped = True
+        expect("分页超过上限拒绝而非静默漏验", page_capped)
+
         # 22. 仓库 workflow 接线自测（实际文件 + 反例）。
         ci_path = ROOT / ".github/workflows/ci.yml"
         release_path = ROOT / ".github/workflows/release.yml"
@@ -917,6 +1696,13 @@ def self_test() -> int:
             expect(
                 "ci.yml 矩阵改回 fail-fast 被拦下",
                 check_repo_workflow_contract(ci_text.replace("fail-fast: false", "fail-fast: true"), release_text) != [],
+            )
+            expect(
+                "ci.yml Mac Bash 中文标点前缺显式大括号被拦下",
+                check_repo_workflow_contract(
+                    ci_text.replace("${test_exit}", "$test_exit"), release_text
+                )
+                != [],
             )
             expect(
                 "ci.yml cargo test 缺少 --no-fail-fast 被拦下",
@@ -962,6 +1748,13 @@ def self_test() -> int:
                 check_repo_workflow_contract(ci_text, release_text.replace("actions: read", "actions: none")) != [],
             )
             expect(
+                "release.yml 去掉主线快检限时复查被拦下",
+                check_repo_workflow_contract(
+                    ci_text, release_text.replace("--wait-quick-seconds", "--ignore-quick")
+                )
+                != [],
+            )
+            expect(
                 "release.yml 去掉上传 success 守卫被拦下",
                 check_repo_workflow_contract(ci_text, release_text.replace("if: ${{ success() }}", "if: always()")) != [],
             )
@@ -982,13 +1775,26 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tag", help="待打/已打标签（如 v1.2.3；须与目标提交 Cargo.toml 版本一致）")
     parser.add_argument("--commit", default="HEAD", help="目标提交（默认 HEAD；release_publish 会传标签对应提交）")
     parser.add_argument("--repo", help="目标仓库 owner/name（默认 GITHUB_REPOSITORY 或 gh repo view）")
+    parser.add_argument(
+        "--wait-quick-seconds",
+        type=int,
+        default=0,
+        help="同 SHA 主线 push 快检临时进行中时的限时复查秒数（默认 0 不等待；超时/失败/API 异常仍拒绝）",
+    )
     args = parser.parse_args(argv)
 
     if args.self_test:
         return self_test()
     if not args.tag:
         parser.error("需要 --tag（或使用 --self-test）")
-    return run_gate(args.tag, commit=args.commit, repo=args.repo)
+    if args.wait_quick_seconds < 0:
+        parser.error("--wait-quick-seconds 不能为负数")
+    return run_gate(
+        args.tag,
+        commit=args.commit,
+        repo=args.repo,
+        wait_quick_seconds=args.wait_quick_seconds,
+    )
 
 
 if __name__ == "__main__":
