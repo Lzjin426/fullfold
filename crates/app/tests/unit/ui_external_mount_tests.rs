@@ -103,7 +103,6 @@ fn duplicate_mount_detects_same_physical_dir_across_variants_and_kinds() {
     .display()
     .to_string();
     assert!(!canonical.starts_with(r"\\?\"));
-    let verbatim = format!("\\\\?\\{canonical}");
     let dotted = format!("{canonical}/./sub/..");
 
     let mut repos = Vec::new();
@@ -111,33 +110,77 @@ fn duplicate_mount_detects_same_physical_dir_across_variants_and_kinds() {
     assert!(added);
     assert_eq!(ix, 0);
 
-    // 同一物理目录换写法（`\\?\` / 相对 ..）再次挂载：识别为同一仓库，不新增重复行。
-    for variant in [&verbatim, &dotted] {
-        let (ix2, added2) = push_quiet_repo(&mut repos, ExternalRepoKind::Screenshots, "重复", variant);
-        assert!(!added2, "同一物理目录不得重复挂载：{variant}");
-        assert_eq!(ix2, ix);
-    }
-    assert_eq!(repos.len(), 1);
+    // 同一物理目录换写法再次挂载：识别为同一仓库，不新增重复行。
+    #[cfg(windows)]
+    {
+        // Windows `\\?\` verbatim 前缀与带 ./.. 的写法。
+        let verbatim = format!("\\\\?\\{canonical}");
+        for variant in [&verbatim, &dotted] {
+            let (ix2, added2) =
+                push_quiet_repo(&mut repos, ExternalRepoKind::Screenshots, "重复", variant);
+            assert!(!added2, "同一物理目录不得重复挂载：{variant}");
+            assert_eq!(ix2, ix);
+        }
+        assert_eq!(repos.len(), 1);
 
-    // 同一物理目录换来源类型：复用既有「该路径已作为…挂载」冲突检测。
-    for kind in [
-        ExternalRepoKind::Folder,
-        ExternalRepoKind::Logseq,
-        ExternalRepoKind::SiYuan,
-        ExternalRepoKind::Telegram,
-    ] {
+        // 同一物理目录换来源类型：复用既有「该路径已作为…挂载」冲突检测。
+        for kind in [
+            ExternalRepoKind::Folder,
+            ExternalRepoKind::Logseq,
+            ExternalRepoKind::SiYuan,
+            ExternalRepoKind::Telegram,
+        ] {
+            assert_eq!(
+                repo_path_kind_conflict(&repos, kind, &verbatim),
+                Some(ExternalRepoKind::Screenshots),
+                "kind={kind:?}"
+            );
+        }
+        // 同类型不算冲突（走既有「已在侧栏 / 未重复接入」提示分支）。
         assert_eq!(
-            repo_path_kind_conflict(&repos, kind, &verbatim),
-            Some(ExternalRepoKind::Screenshots),
-            "kind={kind:?}"
+            repo_path_kind_conflict(&repos, ExternalRepoKind::Screenshots, &dotted),
+            None
         );
     }
-    // 同类型不算冲突（走既有「已在侧栏 / 未重复接入」提示分支）。
-    assert_eq!(
-        repo_path_kind_conflict(&repos, ExternalRepoKind::Screenshots, &dotted),
-        None
-    );
-
+    #[cfg(unix)]
+    {
+        // POSIX 不把 `\\?\` 当作路径前缀：用真实存在的路径变体覆盖
+        // `./..`、尾斜杠与符号链接别名，并确认换来源类型冲突检测同样命中。
+        let trailing = format!("{canonical}/");
+        let alias = base.path().join("ShotsAlias");
+        let alias_ok = std::os::unix::fs::symlink(&dir, &alias).is_ok();
+        let alias_text = alias.display().to_string();
+        let mut variants = vec![dotted.clone(), trailing];
+        if alias_ok {
+            variants.push(alias_text.clone());
+            assert_eq!(quiet_repo_id(&alias_text), quiet_repo_id(&canonical));
+        }
+        for variant in &variants {
+            let (ix2, added2) =
+                push_quiet_repo(&mut repos, ExternalRepoKind::Screenshots, "重复", variant);
+            assert!(!added2, "同一物理目录不得重复挂载：{variant}");
+            assert_eq!(ix2, ix);
+        }
+        assert_eq!(repos.len(), 1);
+        for variant in &variants {
+            for kind in [
+                ExternalRepoKind::Folder,
+                ExternalRepoKind::Logseq,
+                ExternalRepoKind::SiYuan,
+                ExternalRepoKind::Telegram,
+            ] {
+                assert_eq!(
+                    repo_path_kind_conflict(&repos, kind, variant),
+                    Some(ExternalRepoKind::Screenshots),
+                    "kind={kind:?} variant={variant}"
+                );
+            }
+            assert_eq!(
+                repo_path_kind_conflict(&repos, ExternalRepoKind::Screenshots, variant),
+                None
+            );
+        }
+    }
     // junction 别名同样命中同一仓库。
     #[cfg(windows)]
     {

@@ -473,7 +473,42 @@ fn all_menu_opened_modals_and_pickers_focus_fallback_root() {
     assert!(window_render
         .contains("Some(crate::ui::inspector::popovers::InspectorPopover::Tags { .. })"));
     assert!(!window_render.contains("|| self.navigation.inspector_popover.is_some()"));
-    // 独立窗顶栏菜单项点击后同样还根层焦点（否则窗口内 Esc/快捷键失灵）。
+    // 独立窗顶栏置顶键关闭共享菜单后走浮层关闭还焦路径；顶栏按钮已并入共享阅读顶栏。
     let popout = include_str!("../../src/ui/reader_popout/window.rs");
-    assert_eq!(popout.matches("this.grid_focus.focus(window, cx);").count(), 3);
+    let pin = source_between(
+        popout,
+        "fn popout_pin_button",
+        "pub(crate) fn popout_close_button",
+        "独立窗置顶键",
+    );
+    assert!(pin.contains("this.close_popup();"));
+    assert!(pin.contains("this.toggle_popout_pin(window, cx);"));
+    assert!(popout.contains("self.consume_popup_focus_restore(window, cx);"));
+    // 独立窗共享「更多」菜单里的定位 / 快照 / 原网页入口仍显式还根层焦点，
+    // 否则菜单项卸载后窗口内 Esc 与快捷键会失灵。
+    let locate = source_between(
+        reader_more,
+        "let key = \"pop:popout:locate\";",
+        "if snapshot.is_some() {",
+        "独立窗定位菜单",
+    );
+    assert!(locate.contains("this.popout_locate_in_main(false, cx);"));
+    assert!(locate.contains("this.grid_focus.focus(window, cx);"));
+    let snapshot = source_between(
+        reader_more,
+        "let key = \"pop:popout:snapshot\";",
+        "if let Some(url) = origin_url.clone() {",
+        "独立窗快照菜单",
+    );
+    assert!(snapshot.contains("this.popout_locate_in_main(true, cx);"));
+    assert!(snapshot.contains("this.grid_focus.focus(window, cx);"));
+    let origin = source_between(
+        reader_more,
+        "ReaderMoreEntry::OpenOrigin => {",
+        "ReaderMoreEntry::Snapshot => {",
+        "独立窗原网页菜单",
+    );
+    assert!(origin.contains("if popout {"));
+    assert!(origin.contains("this.popout_open_original(cx);"));
+    assert!(origin.contains("this.grid_focus.focus(window, cx);"));
 }

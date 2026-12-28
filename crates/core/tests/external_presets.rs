@@ -432,11 +432,14 @@ fn same_physical_directory_dedupes_across_path_variants() {
     assert!(same_repo_path(&canonical_text, &dotted));
     // 末尾分隔符。
     assert!(same_repo_path(&canonical_text, &format!("{canonical_text}/")));
-    // `\\?\` verbatim 前缀（不区分路径本身是否已带前缀）。
-    let verbatim = format!("\\\\?\\{}", canonical_text);
-    assert!(same_repo_path(&canonical_text, &verbatim));
-    let verbatim_fwd = format!("//?/{}", canonical_text.replace('\\', "/"));
-    assert!(same_repo_path(&canonical_text, &verbatim_fwd));
+    // Windows 下 `\\?\` verbatim 前缀与正斜杠前缀都归一为同一物理路径。
+    #[cfg(windows)]
+    {
+        let verbatim = format!("\\\\?\\{}", canonical_text);
+        assert!(same_repo_path(&canonical_text, &verbatim));
+        let verbatim_fwd = format!("//?/{}", canonical_text.replace('\\', "/"));
+        assert!(same_repo_path(&canonical_text, &verbatim_fwd));
+    }
 
     // Windows 大小写差异与短路径变体。
     #[cfg(windows)]
@@ -468,11 +471,27 @@ fn same_physical_directory_dedupes_across_path_variants() {
         r"\\server\share\pic.png"
     );
 
-    // junction 别名与真实目录解析为同一物理路径。
+    // junction / 符号链接别名与真实目录解析为同一物理路径。
     let alias = base.join("Alias");
     if make_junction(&alias, &real) {
-        assert!(same_repo_path(&canonical_text, &alias.display().to_string()));
-        assert!(same_repo_path(&alias.display().to_string(), &canonical_text));
+        let alias_text = alias.display().to_string();
+        assert!(same_repo_path(&canonical_text, &alias_text));
+        assert!(same_repo_path(&alias_text, &canonical_text));
+        assert!(same_repo_path(&dotted, &format!("{alias_text}/")));
+        assert_eq!(
+            normalize_repo_path_key(&alias_text),
+            normalize_repo_path_key(&canonical_text)
+        );
+    }
+    #[cfg(not(windows))]
+    {
+        // POSIX 不把 `\?\` 当作路径前缀：用真实存在的路径覆盖重复分隔符、
+        // 尾斜杠与带 ./.. 的物理变体，均应归一到同一目录键。
+        assert!(same_repo_path(&canonical_text, &format!("{canonical_text}//")));
+        assert!(same_repo_path(
+            &canonical_text,
+            &format!("{}/./Shots/../Shots", base.display())
+        ));
     }
 
     // 不存在的路径仍能词法归一（防止离线/挂载前大小写或 .. 绕过）。
