@@ -356,7 +356,47 @@ fn waterfall_uses_real_aspect_ratio_and_keeps_bottom_safe_area() {
 fn repo_id_strips_windows_verbatim_prefix() {
     use fullfold_core::quiet_gallery::{strip_verbatim_path, strip_verbatim_text};
 
-    // verbatim 前缀剥离是跨平台纯函数：盘符与 UNC 两种写法都不保留 `\\?\`。
+    // v0.1.9 契约：verbatim 前缀一律剥掉；Windows 再统一小写（canonicalize 本身按平台行为）。
+    let id = quiet_repo_id(r"\\?\C:\tmp\NotExistingDir\Lib");
+    assert!(!id.starts_with("//?/"), "不应保留 verbatim 前缀：{id}");
+    assert!(!id.contains("//?/"), "不应在任意位置保留 verbatim 前缀：{id}");
+    if crate::platform::caps().case_insensitive_fs {
+        assert_eq!(id, "c:/tmp/notexistingdir/lib");
+    } else {
+        assert_eq!(id, "C:/tmp/NotExistingDir/Lib");
+    }
+
+    // UNC verbatim 与正斜杠写法同样跨平台剥离；仅 Windows 小写。
+    let unc = quiet_repo_id(r"\\?\UNC\Server\Share\Lib");
+    let lower_unc = quiet_repo_id(r"\\?\unc\Server\Share\Lib");
+    let fwd_unc = quiet_repo_id("//?/UNC/Server/Share/Lib");
+    let fwd_drive = quiet_repo_id("//?/C:/tmp/NotExistingDir/Lib");
+    assert!(!unc.contains("//?/") && !lower_unc.contains("//?/") && !fwd_unc.contains("//?/"));
+    assert_eq!(lower_unc, unc);
+    assert_eq!(fwd_unc, unc);
+    assert_eq!(fwd_drive, id);
+    if crate::platform::caps().case_insensitive_fs {
+        assert_eq!(unc, "//server/share/lib");
+    } else {
+        assert_eq!(unc, "//Server/Share/Lib");
+    }
+
+    // 非 verbatim 的 Windows 绝对路径在 POSIX 上也不能拼 cwd；盘符/UNC 末尾斜杠归一。
+    let drive = quiet_repo_id(r"C:\tmp\NotExistingDir\Lib");
+    let raw_unc = quiet_repo_id(r"\\Server\Share\Lib");
+    assert_eq!(drive, id);
+    assert_eq!(raw_unc, unc);
+    let drive_root = quiet_repo_id(r"\\?\C:\");
+    let unc_root = quiet_repo_id(r"\\?\UNC\Server\Share\");
+    if crate::platform::caps().case_insensitive_fs {
+        assert_eq!(drive_root, "c:/");
+        assert_eq!(unc_root, "//server/share");
+    } else {
+        assert_eq!(drive_root, "C:/");
+        assert_eq!(unc_root, "//Server/Share");
+    }
+
+    // 纯文本剥离辅助仍保持跨平台行为（不经文件系统）。
     assert_eq!(
         strip_verbatim_text(r"\\?\C:\tmp\NotExistingDir\Lib"),
         r"C:\tmp\NotExistingDir\Lib"
@@ -370,11 +410,7 @@ fn repo_id_strips_windows_verbatim_prefix() {
         .starts_with(r"\\?\"));
 
     if crate::platform::caps().case_insensitive_fs {
-        // Windows（caps 大小写不敏感，仅 Windows 为 true）：盘符与 verbatim 路径统一小写键。
-        let id = quiet_repo_id(r"\\?\C:\tmp\NotExistingDir\Lib");
-        assert!(!id.starts_with("//?/"), "不应保留 verbatim 前缀：{id}");
-        assert_eq!(id, "c:/tmp/notexistingdir/lib");
-        // 普通盘符路径（非 verbatim）同样小写归一。
+        // Windows（caps 大小写不敏感，仅 Windows 为 true）：普通盘符路径同样小写归一。
         assert_eq!(
             quiet_repo_id(r"C:\Tmp\NotExistingDir\Lib"),
             "c:/tmp/notexistingdir/lib"
@@ -398,19 +434,8 @@ fn repo_id_strips_windows_verbatim_prefix() {
         let _ = std::fs::remove_dir_all(&base);
     } else {
         // POSIX（含 macOS：caps 的 case_insensitive_fs 仅 Windows 为 true，macOS 即便
-        // APFS 大小写不敏感也不在此小写）：Windows verbatim 字面量是真实相对路径，按 cwd 解析。
+        // APFS 大小写不敏感也不在此小写）：真实相对路径仍按本机规则 canonicalize。
         let cwd = std::env::current_dir().unwrap();
-        let verbatim_like = r"\\?\C:\tmp\NotExistingDir\Lib";
-        assert!(!std::path::Path::new(verbatim_like).is_absolute());
-        let joined = cwd
-            .join(verbatim_like)
-            .to_string_lossy()
-            .replace('\\', "/");
-        let id = quiet_repo_id(verbatim_like);
-        assert_eq!(
-            id, joined,
-            "POSIX 相对路径应拼接 cwd 而不是按 Windows 路径剥离"
-        );
 
         // 真实 POSIX 相对目录：存在时经 canonicalize 解析到物理路径，大小写保持原样。
         let base = std::env::temp_dir().join(format!(
@@ -423,6 +448,7 @@ fn repo_id_strips_windows_verbatim_prefix() {
         let canonical = std::fs::canonicalize(&lib).unwrap();
         let expected = canonical.to_string_lossy().replace('\\', "/");
         assert!(expected.ends_with("MixedCase/Lib"), "{expected}");
+        assert_eq!(quiet_repo_id(&lib.to_string_lossy()), expected);
 
         let base_canonical = std::fs::canonicalize(&cwd).unwrap();
         let base_components: Vec<_> = base_canonical.components().collect();

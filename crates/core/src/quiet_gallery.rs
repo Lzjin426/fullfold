@@ -881,10 +881,17 @@ fn rel_from_abs(root: &Path, path: &Path) -> Option<String> {
 /// 图片因此掉进「未归类」。
 pub fn strip_verbatim_text(text: &str) -> String {
     let mut normalized = text.replace('\\', "/");
-    if let Some(rest) = normalized.strip_prefix("//?/UNC/") {
-        normalized = format!("//{rest}");
-    } else if let Some(rest) = normalized.strip_prefix("//?/") {
-        normalized = rest.to_string();
+    if let Some(rest) = normalized.strip_prefix("//?/") {
+        let replacement = if rest
+            .as_bytes()
+            .get(..4)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"UNC/"))
+        {
+            format!("//{}", &rest[4..])
+        } else {
+            rest.to_string()
+        };
+        normalized = replacement;
     }
     if text.contains('\\') {
         normalized.replace('/', "\\")

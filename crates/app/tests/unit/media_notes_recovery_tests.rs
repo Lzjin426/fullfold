@@ -3090,21 +3090,75 @@ fn normal_exit_source_contract_shortcut_and_notice_card() {
 
     // 根键盘绑定已收口到 root_keys.rs：主窗与独立阅读窗共用，⌘Q 必须先于焦点循环。
     let root_keys = include_str!("../../src/app/root_keys.rs");
-    let capture_pos = root_keys
-        .find("handle_app_quit_shortcut(ev, window, cx)")
-        .expect("根捕获层应拦截 macOS ⌘Q");
-    let focus_pos = root_keys[capture_pos..]
-        .find("handle_focus_cycle")
-        .map(|ix| capture_pos + ix)
-        .unwrap_or(root_keys.len());
-    assert!(
-        capture_pos < focus_pos,
-        "根捕获层必须在焦点循环之前拦截 ⌘Q，确保未提交标注先同步"
-    );
     let window_render = include_str!("../../src/app/window_render.rs");
+    let popout_window = include_str!("../../src/ui/reader_popout/window.rs");
+    let check_root_keys = |root_keys: &str,
+                           window_render: &str,
+                           popout_window: &str|
+     -> Result<(), String> {
+        let capture_pos = root_keys
+            .find("handle_app_quit_shortcut(ev, window, cx)")
+            .ok_or_else(|| "根捕获层应拦截 macOS ⌘Q".to_string())?;
+        let focus_pos = root_keys
+            .find("handle_focus_cycle")
+            .ok_or_else(|| "根捕获层应包含焦点循环".to_string())?;
+        if capture_pos >= focus_pos {
+            return Err("根捕获层必须在焦点循环之前拦截 ⌘Q，确保未提交标注先同步".to_string());
+        }
+        if !window_render.contains("bind_root_keys(outer, &focus, cx)") {
+            return Err("主窗必须挂载 root_keys 根捕获层".to_string());
+        }
+        if !popout_window.contains("bind_root_keys(base, &focus, cx)") {
+            return Err("独立阅读窗必须挂载 root_keys 根捕获层".to_string());
+        }
+        Ok(())
+    };
+    check_root_keys(root_keys, window_render, popout_window).unwrap();
+
+    // 内存负例：删掉退出/焦点入口、调换两者顺序、或去掉任一窗口挂载，都必须被拦下。
+    let swapped = root_keys
+        .replace("handle_app_quit_shortcut(ev, window, cx)", "__FF_QUIT__")
+        .replace("handle_focus_cycle", "handle_app_quit_shortcut(ev, window, cx)")
+        .replace("__FF_QUIT__", "handle_focus_cycle");
     assert!(
-        window_render.contains("bind_root_keys(outer, &focus, cx)"),
-        "主窗必须挂载 root_keys 根捕获层"
+        check_root_keys(&swapped, window_render, popout_window).is_err(),
+        "调换 ⌘Q 与焦点循环顺序后应失败"
+    );
+    assert!(
+        check_root_keys(
+            &root_keys.replace("handle_app_quit_shortcut(ev, window, cx)", ""),
+            window_render,
+            popout_window,
+        )
+        .is_err(),
+        "删掉 ⌘Q 捕获后应失败"
+    );
+    assert!(
+        check_root_keys(
+            &root_keys.replace("handle_focus_cycle", ""),
+            window_render,
+            popout_window,
+        )
+        .is_err(),
+        "删掉焦点循环后应失败"
+    );
+    assert!(
+        check_root_keys(
+            root_keys,
+            &window_render.replace("bind_root_keys(outer, &focus, cx)", "bind_other(outer, &focus, cx)"),
+            popout_window,
+        )
+        .is_err(),
+        "主窗去掉根绑定后应失败"
+    );
+    assert!(
+        check_root_keys(
+            root_keys,
+            window_render,
+            &popout_window.replace("bind_root_keys(base, &focus, cx)", "bind_other(base, &focus, cx)"),
+        )
+        .is_err(),
+        "独立阅读窗去掉根绑定后应失败"
     );
     let keyboard = include_str!("../../src/app/keyboard.rs");
     let key_quit = keyboard

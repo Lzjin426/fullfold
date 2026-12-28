@@ -833,13 +833,81 @@ fn annotation_panel_has_no_subheader_and_header_build_ignores_annotation_state()
     // 面板计划不再携带已废弃的分隔线色。
     assert!(!header.contains("divider"), "ReaderChrome 计划不得再携带分隔线 token");
 
-    // 顶栏工具 rect 探针齐全（供真窗口取证）：专注按钮已抽到 toolbar.rs，pane/margin 仍保留原覆盖。
-    for key in ["rp:focus", "rp:find", "rp:annotations", "rp:archive", "rp:inspector"] {
+    // 顶栏工具 rect 探针：逐个核对真实 tile_rect_probe 调用及其所属函数。
+    // 不能只看标签映射（toolbar.rs 的标签表包含全部 key，但只有 focus 在这里真正挂探针）。
+    fn function_body<'a>(source: &'a str, name: &str) -> &'a str {
+        let needle = format!("fn {name}(");
+        let start = source
+            .find(&needle)
+            .unwrap_or_else(|| panic!("找不到函数 {name}"));
+        let line_start = source[..start].rfind('\n').map(|i| i + 1).unwrap_or(0);
+        let indent = source[line_start..start]
+            .chars()
+            .take_while(|c| *c == ' ')
+            .count();
+        let closing = format!("{}}}", " ".repeat(indent));
+        let mut pos = source[start..]
+            .find('\n')
+            .map(|i| start + i + 1)
+            .unwrap_or(source.len());
+        while pos < source.len() {
+            let next = source[pos..]
+                .find('\n')
+                .map(|i| pos + i)
+                .unwrap_or(source.len());
+            let line = source[pos..next].trim_end_matches('\r');
+            if line == closing {
+                return &source[start..next];
+            }
+            pos = next + 1;
+        }
+        &source[start..]
+    }
+    fn has_function_probe(source: &str, function: &str, key: &str) -> bool {
+        let body = function_body(source, function);
+        let quoted = format!("\"{key}\"");
+        body.match_indices("tile_rect_probe").any(|(ix, _)| {
+            let call = &body[ix..];
+            let end = call.find(')').map(|i| i + 1).unwrap_or(call.len());
+            call[..end].contains(&quoted)
+        })
+    }
+    for (source, function, key) in [
+        (toolbar.as_str(), "reader_focus_button", "rp:focus"),
+        (pane.as_str(), "render_reader_pane", "rp:find"),
+        (margin.as_str(), "render_margin_toggle", "rp:annotations"),
+        (pane.as_str(), "render_reader_pane", "rp:archive"),
+        (pane.as_str(), "render_reader_pane", "rp:inspector"),
+    ] {
         assert!(
-            pane.contains(key) || margin.contains(key) || toolbar.contains(key),
-            "缺少顶栏按钮探针 key={key}"
+            has_function_probe(source, function, key),
+            "缺少真实顶栏按钮探针 key={key} function={function}"
         );
     }
+    // 内存负例：只保留标签映射而删掉真实探针调用时，必须有检查失败。
+    assert!(
+        !has_function_probe(
+            &toolbar.replace("tile_rect_probe(", "probe_removed("),
+            "reader_focus_button",
+            "rp:focus"
+        ),
+        "只剩标签映射不应通过 focus 探针检查"
+    );
+    let pane_no_probe = pane.replace("tile_rect_probe(", "probe_removed(");
+    for key in ["rp:find", "rp:archive", "rp:inspector"] {
+        assert!(
+            !has_function_probe(&pane_no_probe, "render_reader_pane", key),
+            "去掉真实探针后不应通过 key={key}"
+        );
+    }
+    assert!(
+        !has_function_probe(
+            &margin.replace("tile_rect_probe(", "probe_removed("),
+            "render_margin_toggle",
+            "rp:annotations"
+        ),
+        "去掉 annotations 真实探针后不应通过"
+    );
 }
 
 

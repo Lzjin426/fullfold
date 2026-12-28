@@ -477,7 +477,8 @@ pub fn validate_preset_dir(
 }
 
 /// 路径规范化为去重键：存在时 canonicalize（解析 junction/短路径/大小写/`\\?\`），
-/// 不存在时做绝对路径词法归一并剥掉 verbatim 前缀；Windows 统一小写。
+/// UNC 不做 canonicalize（避免访问网络共享）；不存在时做词法归一：Windows 盘符/UNC
+/// 绝对路径不拼 cwd，普通 POSIX 相对路径拼 cwd；剥掉 verbatim 前缀，Windows 统一小写。
 pub fn normalize_repo_path_key(path: &str) -> String {
     let trimmed = path.trim();
     if trimmed.is_empty() {
@@ -486,8 +487,17 @@ pub fn normalize_repo_path_key(path: &str) -> String {
     #[cfg(not(target_family = "wasm"))]
     {
         use crate::quiet_gallery::strip_verbatim_path;
+
+        // UNC 可能指向真实网络共享；先识别并做纯字符串归一，绝不触发文件系统访问。
+        if is_windows_unc_path(trimmed) {
+            return windows_path_key(trimmed).unwrap_or_default();
+        }
         if let Ok(canonical) = std::fs::canonicalize(trimmed) {
             return path_key(&strip_verbatim_path(&canonical)).unwrap_or_default();
+        }
+        // Windows 绝对路径在 POSIX 上不是相对 POSIX 路径，不能拼 cwd。
+        if is_windows_verbatim_path(trimmed) || is_windows_drive_absolute(trimmed) {
+            return windows_path_key(trimmed).unwrap_or_default();
         }
         let absolute = if Path::new(trimmed).is_absolute() {
             PathBuf::from(trimmed)
@@ -505,17 +515,92 @@ pub fn normalize_repo_path_key(path: &str) -> String {
     }
 }
 
+/// Windows UNC（含 verbatim UNC）路径；在 Windows 上 `//server/share` 也按 UNC 处理。
+#[cfg(not(target_family = "wasm"))]
+fn is_windows_unc_path(path: &str) -> bool {
+    let slash = path.replace('\\', "/");
+    if let Some(rest) = slash.strip_prefix("//?/") {
+        return rest
+            .as_bytes()
+            .get(..4)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"UNC/"));
+    }
+    path.starts_with(r"\\") || (cfg!(windows) && path.starts_with("//"))
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn is_windows_verbatim_path(path: &str) -> bool {
+    path.starts_with(r"\\?\") || path.starts_with("//?/")
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn is_windows_drive_absolute(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
+}
+
+/// 不访问文件系统的 Windows 路径键：剥离 verbatim/UNC 前缀、归一分隔符与 `.`/`..`；
+/// 大小写仅在 Windows 上折叠，POSIX 保留原样。
+#[cfg(not(target_family = "wasm"))]
+fn windows_path_key(raw: &str) -> Option<String> {
+    let text = crate::quiet_gallery::strip_verbatim_text(raw).replace('\\', "/");
+    let (root, tail_parts): (String, Vec<&str>) = if let Some(body) = text.strip_prefix("//") {
+        let parts: Vec<&str> = body.split('/').filter(|p| !p.is_empty()).collect();
+        match parts.as_slice() {
+            [server, share, rest @ ..] => (format!("//{server}/{share}"), rest.to_vec()),
+            [server] => (format!("//{server}"), Vec::new()),
+            [] => ("//".to_string(), Vec::new()),
+        }
+    } else if is_windows_drive_absolute(&text) {
+        let parts = text[3..].split('/').filter(|p| !p.is_empty()).collect();
+        (text[..2].to_string(), parts)
+    } else {
+        (
+            String::new(),
+            text.split('/').filter(|p| !p.is_empty()).collect(),
+        )
+    };
+
+    let mut tail: Vec<&str> = Vec::new();
+    for part in tail_parts {
+        match part {
+            "." => {}
+            ".." => {
+                if tail.pop().is_none() && root.is_empty() {
+                    tail.push("..");
+                }
+            }
+            other => tail.push(other),
+        }
+    }
+
+    let mut key = if root.is_empty() {
+        tail.join("/")
+    } else if root.starts_with("//") {
+        if tail.is_empty() {
+            root
+        } else {
+            format!("{root}/{}", tail.join("/"))
+        }
+    } else if tail.is_empty() {
+        format!("{root}/")
+    } else {
+        format!("{root}/{}", tail.join("/"))
+    };
+    if cfg!(windows) {
+        key = key.to_ascii_lowercase();
+    }
+    (!key.is_empty()).then_some(key)
+}
+
 /// 已是真实路径的字符串键（不碰文件系统）；Windows 统一小写并剥 `\\?\`。
 #[cfg(not(target_family = "wasm"))]
 fn path_key(path: &Path) -> Option<String> {
-    let text = path.to_string_lossy().replace('\\', "/");
-    let mut text = if let Some(rest) = text.strip_prefix("//?/UNC/") {
-        format!("//{rest}")
-    } else if let Some(rest) = text.strip_prefix("//?/") {
-        rest.to_string()
-    } else {
-        text
-    };
+    let text = path.to_string_lossy();
+    let mut text = crate::quiet_gallery::strip_verbatim_text(&text).replace('\\', "/");
     while text.len() > 1 && text.ends_with('/') && !text.ends_with(":/") {
         text.pop();
     }

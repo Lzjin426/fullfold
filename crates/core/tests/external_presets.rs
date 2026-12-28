@@ -504,6 +504,59 @@ fn same_physical_directory_dedupes_across_path_variants() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+#[test]
+fn normalize_repo_path_key_handles_windows_absolute_paths_cross_platform() {
+    let win_drive = normalize_repo_path_key(r"\\?\C:\tmp\NotExistingDir\Lib");
+    let win_unc = normalize_repo_path_key(r"\\?\UNC\Server\Share\Lib");
+    let lower_unc = normalize_repo_path_key(r"\\?\unc\Server\Share\Lib");
+    let bare_drive = normalize_repo_path_key(r"C:\Tmp\NotExistingDir\Lib");
+    let bare_unc = normalize_repo_path_key(r"\\Server\Share\Lib");
+    let drive_root = normalize_repo_path_key(r"\\?\C:\");
+    let unc_root = normalize_repo_path_key(r"\\?\UNC\Server\Share\");
+    let forward_drive = normalize_repo_path_key("//?/C:/tmp/NotExistingDir/Lib");
+    let forward_unc = normalize_repo_path_key("//?/UNC/Server/Share/Lib");
+
+    if cfg!(windows) {
+        assert_eq!(win_drive, "c:/tmp/notexistingdir/lib");
+        assert_eq!(win_unc, "//server/share/lib");
+        assert_eq!(lower_unc, "//server/share/lib");
+        assert_eq!(bare_drive, "c:/tmp/notexistingdir/lib");
+        assert_eq!(bare_unc, "//server/share/lib");
+        assert_eq!(drive_root, "c:/");
+        assert_eq!(unc_root, "//server/share");
+        assert_eq!(forward_drive, "c:/tmp/notexistingdir/lib");
+        assert_eq!(forward_unc, "//server/share/lib");
+    } else {
+        assert_eq!(win_drive, "C:/tmp/NotExistingDir/Lib");
+        assert_eq!(win_unc, "//Server/Share/Lib");
+        assert_eq!(lower_unc, "//Server/Share/Lib");
+        assert_eq!(bare_drive, "C:/Tmp/NotExistingDir/Lib");
+        assert_eq!(bare_unc, "//Server/Share/Lib");
+        assert_eq!(drive_root, "C:/");
+        assert_eq!(unc_root, "//Server/Share");
+        assert_eq!(forward_drive, "C:/tmp/NotExistingDir/Lib");
+        assert_eq!(forward_unc, "//Server/Share/Lib");
+    }
+    assert!(same_repo_path(
+        r"\\?\C:\tmp\NotExistingDir\Lib",
+        r"C:\tmp\NotExistingDir\Lib"
+    ));
+    assert!(same_repo_path(
+        r"\\?\UNC\Server\Share\Lib",
+        r"\\Server\Share\Lib"
+    ));
+
+    // 有效 POSIX 相对名仍走本机 canonicalize，不因 Windows 字符串规则被改写。
+    #[cfg(not(windows))]
+    {
+        let rel = "Cargo.toml";
+        let expected = strip_verbatim_path(&std::fs::canonicalize(rel).unwrap())
+            .to_string_lossy()
+            .replace('\\', "/");
+        assert_eq!(normalize_repo_path_key(rel), expected);
+    }
+}
+
 #[cfg(windows)]
 fn icacls_deny_read(dir: &Path) -> bool {
     std::process::Command::new("icacls")
