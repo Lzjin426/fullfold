@@ -893,3 +893,33 @@ pub fn count_preset_dir(
 ) -> std::result::Result<(usize, ScanGuardStats), String> {
     count_dir(preset, root)
 }
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod path_key_tests {
+    use super::path_key;
+    use std::path::Path;
+
+    #[test]
+    fn path_key_normalizes_windows_drive_and_unc_prefixes() {
+        let drive = path_key(Path::new(r"\\?\C:\tmp\NotExistingDir\Lib")).unwrap();
+        let unc = path_key(Path::new(r"\\?\UNC\Server\Share\Lib")).unwrap();
+        if cfg!(windows) {
+            assert_eq!(drive, "c:/tmp/notexistingdir/lib");
+            assert_eq!(unc, "//server/share/lib");
+            assert_eq!(path_key(Path::new(r"\\?\C:\")).unwrap(), "c:/");
+            assert_eq!(
+                path_key(Path::new(r"\\?\UNC\Server\Share\")).unwrap(),
+                "//server/share"
+            );
+        } else {
+            // POSIX 保持大小写，但前缀剥离与反斜杠归一仍跨平台一致。
+            assert_eq!(drive, "C:/tmp/NotExistingDir/Lib");
+            assert_eq!(unc, "//Server/Share/Lib");
+            assert_eq!(path_key(Path::new(r"\\?\C:\")).unwrap(), "C:/");
+            assert_eq!(
+                path_key(Path::new(r"\\?\UNC\Server\Share\")).unwrap(),
+                "//Server/Share"
+            );
+        }
+    }
+}

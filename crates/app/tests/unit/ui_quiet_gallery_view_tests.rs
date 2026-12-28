@@ -354,13 +354,105 @@ fn waterfall_uses_real_aspect_ratio_and_keeps_bottom_safe_area() {
 
 #[::core::prelude::v1::test]
 fn repo_id_strips_windows_verbatim_prefix() {
-    // verbatim 前缀一律剥掉；Windows 再统一小写（canonicalize 本身按平台行为）。
-    let id = quiet_repo_id(r"\\?\C:\tmp\NotExistingDir\Lib");
-    assert!(!id.starts_with("//?/"), "不应保留 verbatim 前缀：{id}");
+    use fullfold_core::quiet_gallery::{strip_verbatim_path, strip_verbatim_text};
+
+    // verbatim 前缀剥离是跨平台纯函数：盘符与 UNC 两种写法都不保留 `\\?\`。
+    assert_eq!(
+        strip_verbatim_text(r"\\?\C:\tmp\NotExistingDir\Lib"),
+        r"C:\tmp\NotExistingDir\Lib"
+    );
+    assert_eq!(
+        strip_verbatim_text(r"\\?\UNC\server\share\Lib"),
+        r"\\server\share\Lib"
+    );
+    assert!(!strip_verbatim_path(std::path::Path::new(r"\\?\C:\tmp\NotExistingDir\Lib"))
+        .to_string_lossy()
+        .starts_with(r"\\?\"));
+
     if crate::platform::caps().case_insensitive_fs {
+        // Windows（caps 大小写不敏感，仅 Windows 为 true）：盘符与 verbatim 路径统一小写键。
+        let id = quiet_repo_id(r"\\?\C:\tmp\NotExistingDir\Lib");
+        assert!(!id.starts_with("//?/"), "不应保留 verbatim 前缀：{id}");
         assert_eq!(id, "c:/tmp/notexistingdir/lib");
+        // 普通盘符路径（非 verbatim）同样小写归一。
+        assert_eq!(
+            quiet_repo_id(r"C:\Tmp\NotExistingDir\Lib"),
+            "c:/tmp/notexistingdir/lib"
+        );
+
+        // 正常 Windows canonicalize：真实目录返回 `\\?\C:\...`，剥前缀后小写。
+        let base = std::env::temp_dir().join(format!(
+            "fullfold_repo_id_win_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let canonical = strip_verbatim_path(&std::fs::canonicalize(&base).unwrap());
+        let expected = canonical
+            .to_string_lossy()
+            .replace('\\', "/")
+            .to_ascii_lowercase();
+        assert!(!expected.starts_with("//?/"));
+        assert_eq!(quiet_repo_id(&base.display().to_string()), expected);
+        assert_eq!(quiet_repo_id(&canonical.display().to_string()), expected);
+        let _ = std::fs::remove_dir_all(&base);
     } else {
-        assert_eq!(id, "C:/tmp/NotExistingDir/Lib");
+        // POSIX（含 macOS：caps 的 case_insensitive_fs 仅 Windows 为 true，macOS 即便
+        // APFS 大小写不敏感也不在此小写）：Windows verbatim 字面量是真实相对路径，按 cwd 解析。
+        let cwd = std::env::current_dir().unwrap();
+        let verbatim_like = r"\\?\C:\tmp\NotExistingDir\Lib";
+        assert!(!std::path::Path::new(verbatim_like).is_absolute());
+        let joined = cwd
+            .join(verbatim_like)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let id = quiet_repo_id(verbatim_like);
+        assert_eq!(
+            id, joined,
+            "POSIX 相对路径应拼接 cwd 而不是按 Windows 路径剥离"
+        );
+
+        // 真实 POSIX 相对目录：存在时经 canonicalize 解析到物理路径，大小写保持原样。
+        let base = std::env::temp_dir().join(format!(
+            "fullfold_repo_id_posix_{}_MixedCase",
+            std::process::id()
+        ));
+        let lib = base.join("Lib");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&lib).unwrap();
+        let canonical = std::fs::canonicalize(&lib).unwrap();
+        let expected = canonical.to_string_lossy().replace('\\', "/");
+        assert!(expected.ends_with("MixedCase/Lib"), "{expected}");
+
+        let base_canonical = std::fs::canonicalize(&cwd).unwrap();
+        let base_components: Vec<_> = base_canonical.components().collect();
+        let target_components: Vec<_> = canonical.components().collect();
+        let common = base_components
+            .iter()
+            .zip(&target_components)
+            .take_while(|(a, b)| a == b)
+            .count();
+        let mut rel = std::path::PathBuf::new();
+        for _ in common..base_components.len() {
+            rel.push("..");
+        }
+        for comp in &target_components[common..] {
+            rel.push(comp.as_os_str());
+        }
+        assert_eq!(
+            quiet_repo_id(&rel.to_string_lossy()),
+            expected,
+            "存在的相对目录应 canonicalize 为物理路径并保留大小写"
+        );
+
+        // 不存在的相对目录仍按 cwd 词法归一。
+        let missing = format!("fullfold_repo_id_missing_{}/Lib", std::process::id());
+        let missing_expected = cwd
+            .join(&missing)
+            .to_string_lossy()
+            .replace('\\', "/");
+        assert_eq!(quiet_repo_id(&missing), missing_expected);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
 

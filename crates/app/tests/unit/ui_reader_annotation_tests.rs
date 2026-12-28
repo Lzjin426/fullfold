@@ -712,6 +712,7 @@ fn annotation_panel_has_no_subheader_and_header_build_ignores_annotation_state()
         .expect("read reader source")
     };
     let pane = src("pane.rs");
+    let toolbar = src("toolbar.rs");
     let header = src("header_layout.rs");
     let panel = src("annotations/panel.rs");
     let margin = src("annotations/margin.rs");
@@ -832,10 +833,10 @@ fn annotation_panel_has_no_subheader_and_header_build_ignores_annotation_state()
     // 面板计划不再携带已废弃的分隔线色。
     assert!(!header.contains("divider"), "ReaderChrome 计划不得再携带分隔线 token");
 
-    // 顶栏工具 rect 探针齐全（供真窗口取证）。
+    // 顶栏工具 rect 探针齐全（供真窗口取证）：专注按钮已抽到 toolbar.rs，pane/margin 仍保留原覆盖。
     for key in ["rp:focus", "rp:find", "rp:annotations", "rp:archive", "rp:inspector"] {
         assert!(
-            pane.contains(key) || margin.contains(key),
+            pane.contains(key) || margin.contains(key) || toolbar.contains(key),
             "缺少顶栏按钮探针 key={key}"
         );
     }

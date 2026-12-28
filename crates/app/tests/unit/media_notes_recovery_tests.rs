@@ -3088,15 +3088,24 @@ fn normal_exit_source_contract_shortcut_and_notice_card() {
         "应用级按键拦截应覆盖对照窗等非主窗焦点下的 ⌘Q"
     );
 
-    let window_render = include_str!("../../src/app/window_render.rs");
-    let capture_pos = window_render
+    // 根键盘绑定已收口到 root_keys.rs：主窗与独立阅读窗共用，⌘Q 必须先于焦点循环。
+    let root_keys = include_str!("../../src/app/root_keys.rs");
+    let capture_pos = root_keys
         .find("handle_app_quit_shortcut(ev, window, cx)")
         .expect("根捕获层应拦截 macOS ⌘Q");
-    let focus_pos = window_render[capture_pos..]
+    let focus_pos = root_keys[capture_pos..]
         .find("handle_focus_cycle")
         .map(|ix| capture_pos + ix)
-        .unwrap_or(window_render.len());
-    assert!(capture_pos < focus_pos);
+        .unwrap_or(root_keys.len());
+    assert!(
+        capture_pos < focus_pos,
+        "根捕获层必须在焦点循环之前拦截 ⌘Q，确保未提交标注先同步"
+    );
+    let window_render = include_str!("../../src/app/window_render.rs");
+    assert!(
+        window_render.contains("bind_root_keys(outer, &focus, cx)"),
+        "主窗必须挂载 root_keys 根捕获层"
+    );
     let keyboard = include_str!("../../src/app/keyboard.rs");
     let key_quit = keyboard
         .find("handle_app_quit_shortcut(ev, window, cx)")
