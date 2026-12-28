@@ -6,7 +6,7 @@ Phase 2 在 Phase 1（`run.py` 真机剧本、环境隔离）之上交付可运�
 - **矩阵 4 真实样本**：`extension/test/capture-quality/matrix4-export.test.ts` 用生产扩展提取 + 快照清洗代码把真实离线样本（含真实 `<link rel="stylesheet" media="print">`）导出到仓库外目录，再由 headless Chromium 在同视口对照原页与快照；平台组合壳快照只抽查 sanitize，不做整页布局相等比较。
 - **矩阵 5 故障注入 + 老图库升级**：扩展 `vitest` 故障路径与 `legacy_upgrade_baseline` 真实执行。
 - **性能红线**：`thresholds.json` + `perf_gate.py`，阈值对齐 `tools/perf/thresholds.json` 并收紧平台/CI 叠乘；显式报告无效/缺必需指标直接失败，未传报告为 informational 可选跳过且不计入通过。
-- **统一门禁**：`scripts/check.py --matrix`（CI-safe 夹具/真实无 GUI 契约）、`--full --gui --allow-focus-steal`（严格真机 + 全量）、`--full --matrix-ci-safe`（夜间 CI：全量但真机项显式 skip/partial）、`.github/workflows/release.yml` 的 `matrix`（CI-safe）与 `matrix-windows`（tag 预检 / 手动 `run_strict_windows_matrix` 的 Windows 严格真机）、`verify-published`（手动 `verify_published=true` 发版后线上验真），以及本机直发脚本 `scripts/release_publish.py`（发布后自动调用 `release_online_verify.py --online --check-repo-sync`）。
+- **统一门禁**：`scripts/check.py --matrix`（CI-safe 夹具/真实无 GUI 契约）、`--full --gui --allow-focus-steal`（严格真机 + 全量）、`--full --matrix-ci-safe`（夜间 CI：全量但真机项显式 skip/partial）、`.github/workflows/release.yml` 的 `ci-evidence`（只读校验同仓同 SHA 的 `ci.yml` 最新 attempt 是否同次包含 Full gates + 三端 Rust + 严格 Windows 矩阵全部成功，兼容局部重试；不再重复跑矩阵）、`verify-published`（手动 `verify_published=true` 发版后线上验真），以及本机直发脚本 `scripts/release_publish.py`（发布后自动调用 `release_online_verify.py --online --check-repo-sync`）。
 - **发版验真接入**：`scripts/release_online_verify.py --check-repo-sync` 在发版前阻断 README/官网版本漂移；发布后 `--online [--require-extension] --website website/index.html` 校验下载链接、SHA256SUMS、官网与中英 README 同步。官网当前已与最近发布版本同步，发版前须继续随版本同步官网。
 
 ## 文件布局
@@ -64,12 +64,12 @@ python tools/harness/fixtures.py --self-test
 
 - `.github/workflows/ci.yml`：
   - `push` / `pull_request` 只跑 `quick` job：安装 `python3-pil` 后执行 `python3 scripts/check.py --dev`（轻检查含 `matrix.py --self-test`；扩展变更时 `npm test`，覆盖真实样本导出测试）；
-  - `schedule`（夜间）/ 手动 `workflow_dispatch` / `release.yml` 的 `workflow_call` 跑全量：`full-gates` 执行 `python3 scripts/check.py --full --matrix-ci-safe`（轻检查、CI-safe 矩阵、workspace 测试、wasm 门禁、扩展测试/构建/真桥联调），另有 Linux/Windows/macOS 三端 Rust 矩阵；Windows 严格真机矩阵不在夜间默认路径，只在 `workflow_dispatch` 的 `run_windows_strict_matrix=true` 时运行。
+  - `schedule`（夜间）/ 手动 `workflow_dispatch` 跑全量：`full-gates` 执行 `python3 scripts/check.py --full --matrix-ci-safe`（轻检查、CI-safe 矩阵、workspace 测试、wasm 门禁、扩展测试/构建/真桥联调；独立检查失败继续收集并汇总），另有 Linux/Windows/macOS 三端 Rust 矩阵（`cargo test --no-fail-fast` 在目标失败后继续并汇总，同时仍跑 `cargo check`）；Windows 严格真机矩阵不在夜间默认路径，只在 `workflow_dispatch` 的 `run_windows_strict_matrix=true` 时与 Full gates/三端同次运行（合入前可在目标分支手动 dispatch；发版可信证据要求该次运行最新 attempt 全部成功，兼容局部重试）。
 - `.github/workflows/release.yml`（tag 推送 / 手动触发）：
-  - `hygiene` 保留 `release_online_verify.py --tag "$TAG" --check-repo-sync`（官网/README 未同步明确阻断）与 `release_merge.py` / `release_publish.py` 规则自测；
-  - `matrix`（ubuntu-latest）保持 CI-safe 契约/夹具/真实无 GUI 项（报告为 partial）；
-  - `matrix-windows`（windows-2025，先执行 `Set-DisplayResolution -Width 1920 -Height 1080 -Force` 并校验可用区 ≥1440×900）：tag 推送时执行 `matrix.py --build-devtools --all --gui --allow-focus-steal --strict`，Windows 必需真机 matrix1/2/3/core 不得 skip；手动触发可用 `run_strict_windows_matrix=true` 开启。Windows Server 2025（build 26100）满足矩阵 3 的 Windows 11 22H2+ 玻璃能力，1920×1080 真实显示模式避开托管 runner 默认 1024×768 对 1440 窗口的最大轨迹尺寸钳制；手动入口 `ci.yml` 的 `matrix-windows-strict` 同配置；
-  - `linux` / `extension` 只构建上传带 `SHA256SUMS.txt` 片段的 `release-linux` / `release-extension` artifact，不再云端编打 macOS/Windows 也不再直接发布；三端产物由双机本机编打后经 `scripts/release_merge.py` 合并、`scripts/release_publish.py` 草稿核对后直发；
+  - `ci-evidence` 只读复用同仓库同 SHA 的 `ci.yml` 完整严格成功记录：同一次手动 `workflow_dispatch`（`run_windows_strict_matrix=true`）运行的最新 attempt 必须同时包含 Full gates + 三端 Rust + 严格 Windows 矩阵且全部成功；兼容局部重试，拒绝跨运行聚合、不同 SHA/仓库、quick-only、跳过/失败/运行中、旧成功掩盖新失败与 API 异常，缺证据直接阻断并提示先补跑；
+  - `hygiene` 保留发布专用校验：`release_online_verify.py --tag "$TAG" --check-repo-sync`（官网/README 未同步明确阻断）、卫生/分层/特性白名单/版本/许可/样本库与 `release_merge.py` / `release_publish.py` 等规则自测；独立校验全部汇总；
+  - 不再在 `release.yml` 重复执行 `matrix`（CI-safe）或 `matrix-windows`（严格真机）：Windows 严格矩阵由 `ci.yml` 的 `matrix-windows-strict`（windows-2025，先执行 `Set-DisplayResolution -Width 1920 -Height 1080 -Force` 并校验可用区 ≥1440×900，执行 `matrix.py --build-devtools --all --gui --allow-focus-steal --strict`）提供并作为上述可信证据的一部分；
+  - `linux` / `extension` 在 `hygiene` 与 `ci-evidence` 通过后并行构建上传带 `SHA256SUMS.txt` 片段的 `release-linux` / `release-extension` artifact（失败不上传），不再云端编打 macOS/Windows 也不再直接发布；三端产物由双机本机编打后经 `scripts/release_merge.py` 合并、`scripts/release_publish.py` 草稿核对后直发；
   - `verify-published`：手动 `verify_published=true` 时运行 `release_online_verify.py --tag "$TAG" --online --website website/index.html --check-repo-sync`，扩展发版时追加 `--require-extension`；本机 `release_publish.py` 公开后也会自动执行同一线上验真，失败返回非零并提示回滚。
 
 ## 5 维矩阵与真机覆盖

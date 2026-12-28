@@ -460,8 +460,18 @@ def check_repo_workflow_contract(ci_text: str, release_text: str) -> list[str]:
     for minutes, label in ((60, "Windows"), (75, "Intel Mac"), (45, "ubuntu")):
         if len(re.findall(rf"timeout_minutes:\s*{minutes}\b", ci_text)) != 1:
             problems.append(f"ci.yml 三端超时必须为 ubuntu 45 / Windows 60 / Intel Mac 75（{label}）")
-    if "cargo test --workspace --locked" not in ci_text or "cargo check --workspace --locked --all-targets" not in ci_text:
-        problems.append("ci.yml 三端必须同时执行 cargo test 与 cargo check（保持 --locked）")
+    cargo_test_lines = re.findall(r"(?m)^\s*(?:&\s*)?cargo test\b.*$", ci_text)
+    if (
+        len(cargo_test_lines) < 2
+        or any(
+            "--no-fail-fast" not in line or "--workspace" not in line or "--locked" not in line
+            for line in cargo_test_lines
+        )
+        or "cargo check --workspace --locked --all-targets" not in ci_text
+    ):
+        problems.append(
+            "ci.yml 三端必须同时执行 cargo test --no-fail-fast 与 cargo check（保持 --locked，目标失败继续收集）"
+        )
     if "失败汇总" not in ci_text or "set +e" not in ci_text or "$PSNativeCommandUseErrorActionPreference = $false" not in ci_text:
         problems.append("ci.yml 三端独立检查必须失败后继续并汇总（test/check 均执行）")
     if "Real GUI Matrix Gate (Windows, strict, manual)" not in ci_text:
@@ -907,6 +917,14 @@ def self_test() -> int:
             expect(
                 "ci.yml 矩阵改回 fail-fast 被拦下",
                 check_repo_workflow_contract(ci_text.replace("fail-fast: false", "fail-fast: true"), release_text) != [],
+            )
+            expect(
+                "ci.yml cargo test 缺少 --no-fail-fast 被拦下",
+                check_repo_workflow_contract(
+                    ci_text.replace("cargo test --no-fail-fast --workspace --locked", "cargo test --workspace --locked"),
+                    release_text,
+                )
+                != [],
             )
             expect(
                 "ci.yml 日常轻检混入 workflow_dispatch 被拦下",

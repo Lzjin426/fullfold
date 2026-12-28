@@ -10,18 +10,18 @@
              （扩展变更跑 npm test + npm run build）；工作区干净且相对 main 无差异时给出清晰提示，
              只跑轻检查。
   --full     发版前全量校验：轻检查 + 统一发版前矩阵门禁（默认 --strict）+
-             `cargo test --workspace --locked` + wasm 编译门禁
+             `cargo test --no-fail-fast --workspace --locked` + wasm 编译门禁
              + 扩展测试/构建/真桥联调 + 本机已打好的 dist 成品自检（存在时）。
              夜间 CI 等无真机 GUI 的环境可加 `--matrix-ci-safe`：矩阵门禁按
              CI-safe 非严格运行（真机项显式 skip/partial 记录，不当作失败）。
   --matrix   只运行统一发版前矩阵门禁（`tools/harness/matrix.py --all --ci-safe`）；
              真机 GUI 场景按平台能力显式 skipped，不假装通过。
   --tests    需求完成时按需验证：复用变更影响面，只对受影响 Rust crate 运行
-             `cargo test --profile quick --locked -p <受影响 crate>`，扩展源码变更时运行
+             `cargo test --no-fail-fast --profile quick --locked -p <受影响 crate>`，扩展源码变更时运行
              扩展测试；仅文档/脚本等非代码改动不编译、不跑测试。
   --premerge 合入前本地完整 Rust 单测：先构建 fullfold-cli 前置二进制，再在隔离的
              HOME/APPDATA/LOCALAPPDATA/临时库环境下运行
-             `cargo test --workspace --profile quick --locked`（不跑扩展/矩阵）。
+             `cargo test --no-fail-fast --workspace --profile quick --locked`（不跑扩展/矩阵）。
 
 兼容参数：
   --fast                  `--dev` 的兼容别名。
@@ -126,6 +126,11 @@ class BaselineUnavailable(RuntimeError):
 
 def python_cmd() -> list[str]:
     return [sys.executable]
+
+
+def cargo_test_command(*args: str) -> list[str]:
+    """构造 cargo test 命令：始终带 --no-fail-fast，单个 target 失败后仍收集其余 target 失败。"""
+    return ["cargo", "test", "--no-fail-fast", *args]
 
 
 def npm_cmd() -> list[str] | None:
@@ -588,7 +593,7 @@ class Runner:
     def run_targeted_tests(self, crates: list[str]) -> None:
         if "fullfold-app" in crates:
             self.ensure_fullfold_cli()
-        cmd = ["cargo", "test", "--profile", "quick", "--locked"]
+        cmd = cargo_test_command("--profile", "quick", "--locked")
         for crate in crates:
             cmd += ["-p", crate]
         self.run("Rust 定向测试（受影响 crate）", cmd)
@@ -597,7 +602,7 @@ class Runner:
         self.ensure_fullfold_cli()
         self.run(
             "Rust 全量单测（本机 workspace，隔离设置与临时库）",
-            ["cargo", "test", "--workspace", "--profile", "quick", "--locked"],
+            cargo_test_command("--workspace", "--profile", "quick", "--locked"),
         )
 
     def check_extension(self, *, mode: str) -> None:
@@ -730,7 +735,7 @@ def run_checks(
             allow_focus_steal=bool(getattr(runner, "allow_focus_steal", False)),
             perf_report=getattr(runner, "perf_report", None),
         )
-        runner.run("Rust 全量测试", ["cargo", "test", "--workspace", "--locked"])
+        runner.run("Rust 全量测试", cargo_test_command("--workspace", "--locked"))
         # 网页演示是发版资产：完整体检必须证明最新 main 仍能编出 wasm。
         if wasm_target_installed():
             runner.run(
@@ -1074,6 +1079,110 @@ def self_test() -> int:
             and env_check.get("APPDATA") == str(tmp / "env-check" / "appdata")
             and env_check.get("LOCALAPPDATA") == str(tmp / "env-check" / "localappdata")
             and env_check.get("TMPDIR") == str(tmp / "env-check" / "tmp"),
+        )
+
+        # 9. 每个独立 cargo test 都带 --no-fail-fast（目标间失败也收集），并做多目标失败模拟。
+        class PreviewRunner(Runner):
+            def __init__(self) -> None:
+                super().__init__({}, install=False, skip_extension=True)
+                self.commands: list[list[str]] = []
+
+            def run(self, name, cmd, cwd=ROOT, *, required=False) -> bool:
+                self.commands.append(list(cmd))
+                return True
+
+            def ensure_fullfold_cli(self, profile: str = "quick") -> Path:
+                return ROOT / "Cargo.toml"
+
+        preview = PreviewRunner()
+        preview.run_targeted_tests(["fullfold-core", "fullfold-cli"])
+        targeted_cmd = next(
+            (cmd for cmd in preview.commands if cmd[:2] == ["cargo", "test"]), []
+        )
+        preview.commands.clear()
+        preview.run_premerge_tests()
+        premerge_cmd = next(
+            (cmd for cmd in preview.commands if cmd[:2] == ["cargo", "test"]), []
+        )
+        preview.commands.clear()
+
+        class FullPreviewRunner(PreviewRunner):
+            def run_light_checks(self) -> None:
+                pass
+
+            def run_matrix_gate(self, **kwargs) -> None:
+                pass
+
+            def check_extension(self, *, mode: str) -> None:
+                pass
+
+            def check_artifacts(self) -> None:
+                pass
+
+            def info(self, message: str) -> None:
+                pass
+
+        full_preview = FullPreviewRunner()
+        with contextlib.redirect_stdout(io.StringIO()):
+            run_checks(full_preview, "full")
+        full_cmd = next(
+            (cmd for cmd in full_preview.commands if cmd[:2] == ["cargo", "test"]), []
+        )
+        expect(
+            "定向 / 合入前 / 全量 cargo test 均带 --no-fail-fast 且保留 --locked",
+            targeted_cmd[:3] == ["cargo", "test", "--no-fail-fast"]
+            and "--locked" in targeted_cmd
+            and targeted_cmd.count("-p") == 2
+            and premerge_cmd[:3] == ["cargo", "test", "--no-fail-fast"]
+            and "--workspace" in premerge_cmd
+            and "--profile" in premerge_cmd
+            and "--locked" in premerge_cmd
+            and full_cmd[:3] == ["cargo", "test", "--no-fail-fast"]
+            and "--workspace" in full_cmd
+            and "--locked" in full_cmd,
+        )
+
+        fake_cargo = tmp / "fake_cargo.py"
+        failure_log = tmp / "fake-cargo-failures.txt"
+        fake_cargo.write_text(
+            "import os, sys\n"
+            "args = sys.argv[1:]\n"
+            "targets = [args[i + 1] for i, a in enumerate(args) if a == '-p' and i + 1 < len(args)]\n"
+            "failed = targets if '--no-fail-fast' in args else targets[:1]\n"
+            "with open(os.environ['FAKE_CARGO_FAILURE_LOG'], 'a', encoding='utf-8') as out:\n"
+            "    for target in failed:\n"
+            "        out.write(f'FAILED target {target}\\n')\n"
+            "sys.exit(101)\n",
+            encoding="utf-8",
+        )
+        sim_env = isolated_test_env(tmp / "cargo-sim-env", dict(os.environ))
+        sim_env["FAKE_CARGO_FAILURE_LOG"] = str(failure_log)
+        sim_runner = Runner(sim_env, install=False, skip_extension=True)
+        with contextlib.redirect_stdout(io.StringIO()):
+            sim_ok = sim_runner.run(
+                "模拟 cargo test 多目标失败",
+                [
+                    sys.executable,
+                    str(fake_cargo),
+                    *cargo_test_command(
+                        "--profile", "quick", "--locked", "-p", "fullfold-core", "-p", "fullfold-cli"
+                    )[1:],
+                ],
+                cwd=tmp,
+            )
+            after_ok = sim_runner.run(
+                "模拟失败后的独立检查",
+                [sys.executable, "-c", "print('next')"],
+                cwd=tmp,
+            )
+        sim_output = failure_log.read_text(encoding="utf-8") if failure_log.is_file() else ""
+        expect(
+            "cargo test 多目标失败模拟：--no-fail-fast 收集两个目标失败且后续独立检查继续",
+            not sim_ok
+            and after_ok
+            and sim_runner.failures == [("模拟 cargo test 多目标失败", 101)]
+            and "FAILED target fullfold-core" in sim_output
+            and "FAILED target fullfold-cli" in sim_output,
         )
 
     failed = [name for name, ok in cases if not ok]

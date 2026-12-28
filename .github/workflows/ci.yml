@@ -116,7 +116,7 @@ jobs:
         run: npm ci --prefix extension
 
       # 覆盖全套轻检查、CI-safe 矩阵（真机 GUI 项显式 skip/partial，不计通过）、
-      # cargo test --workspace --locked、wasm 门禁与扩展测试/构建/真桥联调。
+      # cargo test --no-fail-fast --workspace --locked、wasm 门禁与扩展测试/构建/真桥联调。
       # 独立检查全部执行并汇总，最终非零退出，避免首个失败掩盖其余问题。
       - name: Full checks (release self-tests + scripts/check.py --full --matrix-ci-safe)
         shell: bash
@@ -203,11 +203,12 @@ jobs:
           Import-Module "$vs/Common7/Tools/Microsoft.VisualStudio.DevShell.dll"
           Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
 
-          # 独立检查全部执行并汇总，最终非零退出，不因首个失败中断。
+          # 独立检查全部执行并汇总，最终非零退出，不因首个失败中断；
+          # --no-fail-fast 让 cargo test 在多个 target 失败时也继续跑完并汇总。
           $failures = @()
-          & cargo test --workspace --locked
+          & cargo test --no-fail-fast --workspace --locked
           $testExit = $LASTEXITCODE
-          if ($testExit -ne 0) { $failures += "cargo test --workspace --locked（退出码 $testExit）" }
+          if ($testExit -ne 0) { $failures += "cargo test --no-fail-fast --workspace --locked（退出码 $testExit）" }
 
           & cargo check --workspace --locked --all-targets
           $checkExit = $LASTEXITCODE
@@ -223,18 +224,19 @@ jobs:
         if: runner.os != 'Windows'
         shell: bash
         run: |
-          # 独立检查全部执行并汇总，最终非零退出，不因首个失败中断。
+          # 独立检查全部执行并汇总，最终非零退出，不因首个失败中断；
+          # --no-fail-fast 让 cargo test 在多个 target 失败时也继续跑完并汇总。
           set +e
-          cargo test --workspace --locked
+          cargo test --no-fail-fast --workspace --locked
           test_exit=$?
           cargo check --workspace --locked --all-targets
           check_exit=$?
           set -e
           if [ "$test_exit" -ne 0 ] || [ "$check_exit" -ne 0 ]; then
-            echo "::error::Rust 检查失败汇总：cargo test=$test_exit，cargo check=$check_exit"
+            echo "::error::Rust 检查失败汇总：cargo test(--no-fail-fast)=$test_exit，cargo check=$check_exit"
             exit 1
           fi
-          echo "Rust 检查全部通过：cargo test、cargo check"
+          echo "Rust 检查全部通过：cargo test（--no-fail-fast）、cargo check"
 
       # 只在 Linux 跑一次：真实 fullfold-bridge + 真实临时图库 + 扩展真实发送逻辑。
       # 视频探测在 Linux 走平台不支持分支，用例内已按平台断言。
