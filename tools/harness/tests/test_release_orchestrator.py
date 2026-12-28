@@ -17,11 +17,21 @@ import threading
 import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
 from pathlib import Path
 
 TESTS_DIR = Path(__file__).resolve().parent
 ROOT = TESTS_DIR.parents[2]
 REAL_SCRIPTS = ROOT / "scripts"
+
+
+def strip_ci_github_env(source=None):
+    """Drop inherited CI/GitHub/Actions/auth env so simulations stay isolated."""
+    env = dict(os.environ if source is None else source)
+    for key in list(env):
+        if key == "CI" or key.startswith("GITHUB_") or key.startswith("GH_"):
+            env.pop(key, None)
+    return env
 
 FAKE_GH = r'''#!/usr/bin/env python3
 import base64
@@ -76,6 +86,34 @@ def control():
         except Exception:
             return {}
     return {}
+
+
+def parallel_barrier(marker):
+    root = os.environ.get("FAKE_PARALLEL_BARRIER_DIR")
+    if not root:
+        return True
+    directory = Path(root)
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / marker
+    if marker == "cloud_release_query":
+        try:
+            fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.close(fd)
+        except FileExistsError:
+            return True
+    else:
+        target.write_text(str(os.getpid()), encoding="utf-8")
+    deadline = time.time() + float(os.environ.get("FAKE_BARRIER_TIMEOUT", "2"))
+    required = [
+        directory / "mac_started",
+        directory / "win_started",
+        directory / "cloud_release_query",
+    ]
+    while time.time() < deadline:
+        if all(path.is_file() for path in required):
+            return True
+        time.sleep(0.01)
+    return False
 
 
 def iso(ts):
@@ -245,6 +283,7 @@ def ensure_tag_push_run(state):
         jobs.append({"name": EXT_JOB, "status": "queued", "conclusion": None})
     else:
         jobs.append({"name": EXT_JOB, "status": "completed", "conclusion": "skipped"})
+    repo_full = state.get("repo_full_name", "alice/fullfold")
     run = {
         "id": run_id,
         "head_sha": state["sha"],
@@ -252,6 +291,8 @@ def ensure_tag_push_run(state):
         "ref": f"refs/tags/{state['tag']}",
         "event": "push",
         "path": ".github/workflows/release.yml",
+        "repository": {"full_name": repo_full},
+        "head_repository": {"full_name": state.get("head_repo_full_name", repo_full)},
         "status": "in_progress",
         "conclusion": None,
         "created_at": iso(now),
@@ -304,6 +345,7 @@ def create_release_dispatch_run(state, ref):
         if ext_enabled
         else {"name": EXT_JOB, "status": "completed", "conclusion": "skipped"},
     ]
+    repo_full = state.get("repo_full_name", "alice/fullfold")
     run = {
         "id": run_id,
         "head_sha": state["sha"],
@@ -311,6 +353,8 @@ def create_release_dispatch_run(state, ref):
         "ref": f"refs/tags/{ref}",
         "event": "workflow_dispatch",
         "path": ".github/workflows/release.yml",
+        "repository": {"full_name": repo_full},
+        "head_repository": {"full_name": state.get("head_repo_full_name", repo_full)},
         "status": "in_progress",
         "conclusion": None,
         "created_at": iso(now),
@@ -353,6 +397,16 @@ def handle_api(state, endpoint):
         print(json.dumps({"workflow_runs": runs}, ensure_ascii=False))
         return 0
     if "/actions/workflows/release.yml/runs" in endpoint:
+        ctrl = control()
+        if ctrl.get("fail_release_runs_api"):
+            print("simulated release runs api failure", file=sys.stderr)
+            return 1
+        if not parallel_barrier("cloud_release_query"):
+            print(
+                "simulated parallel barrier timeout: cloud release query did not observe local builds",
+                file=sys.stderr,
+            )
+            return 1
         state = ensure_tag_push_run(state)
         state = refresh(state)
         match = re.search(r"head_sha=([0-9a-fA-F]+)", endpoint)
@@ -382,7 +436,18 @@ def handle_api(state, endpoint):
         return 0
     match = re.search(r"/actions/runs/(\d+)/jobs", endpoint)
     if match:
+        ctrl = control()
         run_id = match.group(1)
+        fail_for = ctrl.get("fail_release_jobs_api_for")
+        matches = (
+            fail_for == "*"
+            or fail_for == run_id
+            or fail_for == int(run_id)
+            or (isinstance(fail_for, list) and (run_id in fail_for or int(run_id) in fail_for))
+        )
+        if matches:
+            print("simulated release jobs api failure", file=sys.stderr)
+            return 1
         state = refresh(state)
         jobs = state.get("jobs_by_run", {}).get(run_id, [])
         print(json.dumps({"jobs": jobs}, ensure_ascii=False))
@@ -629,7 +694,12 @@ def main():
                 index += 2
             else:
                 index += 1
-        if ctrl.get("fail_run_download") or not run_id or not artifact or not target_dir:
+        fail_artifact = ctrl.get("fail_run_download_artifact")
+        artifact_failed = bool(fail_artifact) and (
+            artifact == fail_artifact
+            or (isinstance(fail_artifact, list) and artifact in fail_artifact)
+        )
+        if ctrl.get("fail_run_download") or artifact_failed or not run_id or not artifact or not target_dir:
             print("simulated run download failure", file=sys.stderr)
             return 1
         state = refresh(state)
@@ -640,10 +710,15 @@ def main():
         if not run or run.get("head_sha") != state["sha"] or run.get("status") != "completed" or run.get("conclusion") != "success":
             print("bound run not completed success / wrong sha", file=sys.stderr)
             return 1
-        if not ARTIFACT_DIR:
-            print("artifact dir not configured", file=sys.stderr)
-            return 1
-        source = ARTIFACT_DIR / artifact
+        artifact_dirs = ctrl.get("artifact_dirs_by_run") or {}
+        source_key = f"{run_id}:{artifact}"
+        if source_key in artifact_dirs:
+            source = Path(artifact_dirs[source_key])
+        else:
+            if not ARTIFACT_DIR:
+                print("artifact dir not configured", file=sys.stderr)
+                return 1
+            source = ARTIFACT_DIR / artifact
         if not source.is_dir():
             print(f"artifact missing: {artifact}", file=sys.stderr)
             return 1
@@ -777,9 +852,39 @@ if CONTROL and CONTROL.is_file():
 if ctrl.get("fail_website_deploy"):
     print("simulated website deploy failure", file=sys.stderr)
     sys.exit(1)
-if len(argv) < 5 or argv[:4] != ["wrangler", "pages", "deploy", "website"]:
+if len(argv) < 5 or argv[:3] != ["wrangler", "pages", "deploy"]:
     print(f"unexpected npx args: {argv}", file=sys.stderr)
     sys.exit(2)
+deploy_dir = Path(argv[3])
+if deploy_dir.name != "website" or not deploy_dir.is_dir():
+    print(f"unexpected website deploy dir: {argv[3]}", file=sys.stderr)
+    sys.exit(2)
+files = sorted(
+    str(path.relative_to(deploy_dir))
+    for path in deploy_dir.rglob("*")
+    if path.is_file()
+)
+index = deploy_dir / "index.html"
+index_html = index.read_text(encoding="utf-8") if index.is_file() else ""
+state_path = os.environ.get("FAKE_WEBSITE_STATE")
+if state_path:
+    state = {}
+    try:
+        state = json.loads(Path(state_path).read_text(encoding="utf-8"))
+    except Exception:
+        state = {}
+    state["deployments"] = int(state.get("deployments", 0)) + 1
+    state["files"] = files
+    state["index_html"] = index_html
+    Path(state_path).write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+with LOG.open("a", encoding="utf-8") as handle:
+    handle.write(
+        json.dumps(
+            {"ts": time.time(), "event": "website_deploy_contents", "dir": str(deploy_dir), "files": files},
+            ensure_ascii=False,
+        )
+        + "\n"
+    )
 print("Deployment complete (simulated)")
 sys.exit(0)
 '''
@@ -851,6 +956,26 @@ if script.replace("\\", "/").endswith("scripts/package_windows.ps1"):
         sys.exit(2)
     with LOG.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps({"ts": time.time(), "event": "win_build_start", "tag": tag}, ensure_ascii=False) + "\n")
+    barrier_root = os.environ.get("FAKE_PARALLEL_BARRIER_DIR")
+    if barrier_root:
+        barrier = Path(barrier_root)
+        barrier.mkdir(parents=True, exist_ok=True)
+        (barrier / "win_started").write_text(str(os.getpid()), encoding="utf-8")
+        deadline = time.time() + float(os.environ.get("FAKE_BARRIER_TIMEOUT", "2"))
+        required = [
+            barrier / "mac_started",
+            barrier / "win_started",
+            barrier / "cloud_release_query",
+        ]
+        while time.time() < deadline:
+            if all(path.is_file() for path in required):
+                break
+            time.sleep(0.01)
+        else:
+            with LOG.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps({"ts": time.time(), "event": "win_barrier_timeout"}, ensure_ascii=False) + "\n")
+            print("simulated parallel barrier timeout: windows build started serially", file=sys.stderr)
+            sys.exit(1)
     time.sleep(float(os.environ.get("FAKE_BUILD_SLEEP", "0.25")))
     root = Path(script).resolve().parents[1]
     out = root / "dist" / tag
@@ -919,6 +1044,25 @@ if CONTROL and CONTROL.is_file():
         pass
 arch = "arm64" if target.startswith("aarch64") else "x86_64"
 log({"event": "mac_build_start", "tag": tag, "target": target})
+barrier_root = os.environ.get("FAKE_PARALLEL_BARRIER_DIR")
+if barrier_root:
+    barrier = Path(barrier_root)
+    barrier.mkdir(parents=True, exist_ok=True)
+    (barrier / "mac_started").write_text(str(os.getpid()), encoding="utf-8")
+    deadline = time.time() + float(os.environ.get("FAKE_BARRIER_TIMEOUT", "2"))
+    required = [
+        barrier / "mac_started",
+        barrier / "win_started",
+        barrier / "cloud_release_query",
+    ]
+    while time.time() < deadline:
+        if all(path.is_file() for path in required):
+            break
+        time.sleep(0.01)
+    else:
+        log({"event": "mac_barrier_timeout", "tag": tag, "target": target})
+        print("simulated parallel barrier timeout: mac build started serially", file=sys.stderr)
+        sys.exit(1)
 time.sleep(float(os.environ.get("FAKE_BUILD_SLEEP", "0.25")))
 root = Path(__file__).resolve().parents[1]
 out = root / "dist" / tag
@@ -1040,6 +1184,10 @@ DEFAULT_RELEASE_BASE = _impl.DEFAULT_RELEASE_BASE
 
 def verify_latest_relay(*args, **kwargs):
     return _impl.verify_latest_relay(*args, **kwargs)
+
+
+def check_website_sync(html, tag):
+    return _impl.check_website_sync(html, tag)
 '''
 
 
@@ -1123,6 +1271,77 @@ class LatestRelayServer:
         self.thread.join(timeout=5)
 
 
+def fixture_website_html(tag: str) -> str:
+    links = [
+        f"Fullfold-{tag}-macos-arm64.dmg",
+        f"Fullfold-{tag}-macos-x86_64.dmg",
+        f"Fullfold-{tag}-windows-x64-setup.exe",
+        f"Fullfold-{tag}-linux-x86_64.tar.gz",
+    ]
+    rows = [
+        f'<a href="https://github.com/alice/fullfold/releases/download/{tag}/{name}">{name}</a>'
+        for name in links
+    ]
+    rows.append(
+        f'<a href="https://github.com/alice/fullfold/releases/download/{tag}/'
+        f'fullfold-extension-chromium-{tag}.zip">extension</a>'
+    )
+    return "<html><body>\n" + "\n".join(rows) + "\n</body></html>\n"
+
+
+class FakeWebsiteServer:
+    def __init__(self, old_html: str, state_path: Path, *, required_deployments: int = 1):
+        self.old_html = old_html
+        self.state_path = state_path
+        self.required_deployments = required_deployments
+        self.gets = 0
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, _format, *_args):  # noqa: A003
+                return
+
+            def do_GET(self):
+                outer.gets += 1
+                if self.path not in ("/", "/index.html"):
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                state = {}
+                try:
+                    state = json.loads(outer.state_path.read_text(encoding="utf-8"))
+                except Exception:
+                    state = {}
+                deployments = int(state.get("deployments", 0))
+                if (
+                    deployments >= outer.required_deployments
+                    and isinstance(state.get("index_html"), str)
+                    and state.get("index_html")
+                ):
+                    body = state["index_html"].encode("utf-8")
+                else:
+                    body = outer.old_html.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    @property
+    def url(self) -> str:
+        host, port = self.server.server_address[:2]
+        return f"http://{host}:{port}/"
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+
+
 class Simulation:
     def __init__(
         self,
@@ -1176,6 +1395,10 @@ class Simulation:
         self.windows_ssh_config = self.base / "ssh-windows.conf"
         self.windows_ssh_config.write_text("Host win-builder\n", encoding="utf-8")
         self.latest_server = LatestRelayServer(self.tag, "fixture-token-123")
+        self.website_state_path = self.base / "website-deploy-state.json"
+        self.website_server = FakeWebsiteServer(
+            fixture_website_html(f"v{base_version}"), self.website_state_path
+        )
         self.set_control()
         self._install_fakes()
         self._setup_git_repo(target_version, base_version, preexisting_tag_same_sha)
@@ -1187,6 +1410,7 @@ class Simulation:
     def cleanup(self):
         try:
             self.latest_server.close()
+            self.website_server.close()
         finally:
             if self.keep:
                 print(f"[keep] {self.base}")
@@ -1208,7 +1432,7 @@ class Simulation:
             path.chmod(0o755)
 
     def _git_env(self):
-        env = os.environ.copy()
+        env = strip_ci_github_env()
         env.update(
             {
                 "HOME": str(self.home),
@@ -1249,7 +1473,9 @@ class Simulation:
         (self.repo / "README.zh-CN.md").write_text("# Fixture\n", encoding="utf-8")
         website = self.repo / "website"
         website.mkdir()
-        (website / "index.html").write_text("<html><body>fixture</body></html>\n", encoding="utf-8")
+        (website / "index.html").write_text(
+            fixture_website_html(f"v{base_version}"), encoding="utf-8"
+        )
         scripts = self.repo / "scripts"
         scripts.mkdir()
         package_script = scripts / "package_release.sh"
@@ -1273,7 +1499,8 @@ class Simulation:
         cargo.write_text(
             f'[workspace.package]\nversion = "{target_version}"\n', encoding="utf-8"
         )
-        self._git(["add", "Cargo.toml"])
+        (website / "index.html").write_text(fixture_website_html(self.tag), encoding="utf-8")
+        self._git(["add", "Cargo.toml", "website/index.html"])
         self._git(["commit", "-q", "-m", "fixture release candidate"])
         self.target_sha = self._git(["rev-parse", "HEAD"]).stdout.strip()
         self.base_sha = base_sha
@@ -1288,6 +1515,23 @@ class Simulation:
             )
             self._git(["config", "user.name", "alice"], cwd=dest)
             self._git(["config", "user.email", "alice@example.com"], cwd=dest)
+        self._add_local_excludes(
+            self.repo, ["dist/", "scripts/*.py", "__pycache__/", "*.pyc"]
+        )
+        for dest in (self.mac_repo, self.win_repo):
+            self._add_local_excludes(
+                dest, ["dist/", "__pycache__/", "*.pyc"]
+            )
+
+    def _add_local_excludes(self, repo: Path, patterns: list[str]) -> None:
+        exclude = repo / ".git" / "info" / "exclude"
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        existing = exclude.read_text(encoding="utf-8") if exclude.is_file() else ""
+        lines = existing.splitlines()
+        for pattern in patterns:
+            if pattern not in lines:
+                lines.append(pattern)
+        exclude.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     def _install_repo_scripts(self):
         scripts = self.repo / "scripts"
@@ -1463,7 +1707,9 @@ class Simulation:
             "--latest-url",
             self.latest_server.url,
             "--website-url",
-            "http://127.0.0.1:9/",
+            self.website_server.url,
+            "--website-confirm-timeout",
+            "0.8",
             "--release-base",
             "http://127.0.0.1:9/releases/{tag}",
             "--poll-interval",
@@ -1488,9 +1734,11 @@ class Simulation:
         return args
 
     def _env(self, extra_env=None):
-        env = os.environ.copy()
+        env = strip_ci_github_env()
         env.update(
             {
+                "GITHUB_REPOSITORY": "alice/fullfold",
+                "FAKE_WEBSITE_STATE": str(self.website_state_path),
                 "HOME": str(self.home),
                 "APPDATA": str(self.appdata),
                 "LOCALAPPDATA": str(self.localappdata),
@@ -1567,6 +1815,64 @@ class Simulation:
         return proc.stdout.strip() if proc.returncode == 0 else None
 
 
+def release_run_fixture(
+    sim: Simulation,
+    run_id: int,
+    *,
+    created_at: str,
+    status: str = "completed",
+    conclusion: str | None = "success",
+    event: str = "push",
+    head_branch: str | None = None,
+    ref: str | None = None,
+    path: str = ".github/workflows/release.yml",
+    jobs: list[dict] | None = None,
+    repo: str | None = "alice/fullfold",
+    head_repo: str | None = None,
+    head_sha: str | None = None,
+) -> dict:
+    run = {
+        "id": run_id,
+        "head_sha": head_sha or sim.target_sha,
+        "head_branch": sim.tag if head_branch is None else head_branch,
+        "ref": ref if ref is not None else f"refs/tags/{sim.tag}",
+        "event": event,
+        "path": path,
+        "status": status,
+        "conclusion": conclusion,
+        "created_at": created_at,
+        "created_epoch": time.time() - 10,
+        "auto_complete_after": 0,
+        "html_url": f"https://example.invalid/actions/runs/{run_id}",
+    }
+    if repo is not None:
+        run["repository"] = {"full_name": repo}
+    if head_repo is not None or repo is not None:
+        run["head_repository"] = {"full_name": head_repo or repo}
+    if jobs is not None:
+        state_jobs = list(jobs)
+    else:
+        state_jobs = [
+            {"name": "Resolve release tag", "status": "completed", "conclusion": "success"},
+            {"name": "Linux (x86_64)", "status": "completed", "conclusion": "success"},
+            {"name": "Browser Extension (Chromium MV3)", "status": "completed", "conclusion": "success"},
+        ]
+    def mutate(state):
+        state.setdefault("release_runs", []).append(run)
+        state.setdefault("jobs_by_run", {})[str(run_id)] = state_jobs
+    sim.update_gh_state(mutate)
+    return run
+
+
+def verify_only_jobs() -> list[dict]:
+    return [
+        {"name": "Resolve release tag", "status": "completed", "conclusion": "success"},
+        {"name": "Verify Published Release Online", "status": "completed", "conclusion": "success"},
+        {"name": "Linux (x86_64)", "status": "completed", "conclusion": "skipped"},
+        {"name": "Browser Extension (Chromium MV3)", "status": "completed", "conclusion": "skipped"},
+    ]
+
+
 class ReleaseOrchestratorTests(unittest.TestCase):
     maxDiff = None
 
@@ -1609,7 +1915,14 @@ class ReleaseOrchestratorTests(unittest.TestCase):
 
     def test_full_success_chain_with_extension_parallel_and_token_redaction(self):
         sim = self.make_sim()
-        proc = sim.run(sim.args(execute=True, publish=True))
+        barrier_dir = sim.base / "parallel-barrier"
+        proc = sim.run(
+            sim.args(execute=True, publish=True),
+            extra_env={
+                "FAKE_PARALLEL_BARRIER_DIR": str(barrier_dir),
+                "FAKE_BARRIER_TIMEOUT": "2",
+            },
+        )
         self.assertEqual(proc.returncode, 0, proc.stdout + "\n---\n" + proc.stderr)
         self.assertIn("发布全流程完成", proc.stdout)
         state = sim.read_state()
@@ -1622,6 +1935,7 @@ class ReleaseOrchestratorTests(unittest.TestCase):
         self.assertTrue(state["publish"]["released"])
         self.assertTrue(state["merge"]["done"])
         self.assertTrue(state["website"]["deployed"])
+        self.assertTrue(state["website"]["confirmed"])
         self.assertTrue(state["online_verify"]["passed"])
         self.assertTrue(state["require_extension"])
         self.assertTrue(state["release_run"]["extension_built"])
@@ -1698,10 +2012,15 @@ class ReleaseOrchestratorTests(unittest.TestCase):
         # 官网部署、更新中转刷新与线上验真。
         npx_calls = [e for e in log if e.get("event") == "npx"]
         self.assertEqual(len(npx_calls), 1)
+        self.assertEqual(npx_calls[0]["argv"][:3], ["wrangler", "pages", "deploy"])
+        self.assertEqual(Path(npx_calls[0]["argv"][3]).name, "website")
         self.assertEqual(
-            npx_calls[0]["argv"][:6],
-            ["wrangler", "pages", "deploy", "website", "--project-name", "fullfold"],
+            npx_calls[0]["argv"][4:6],
+            ["--project-name", "fullfold"],
         )
+        deploy_contents = [e for e in log if e.get("event") == "website_deploy_contents"]
+        self.assertEqual(len(deploy_contents), 1)
+        self.assertEqual(deploy_contents[0]["files"], ["index.html"])
         self.assertEqual(len(sim.latest_server.puts), 1)
         put_payload = sim.latest_server.puts[0]["payload"]
         self.assertEqual(put_payload["tag_name"], sim.tag)
@@ -1720,7 +2039,11 @@ class ReleaseOrchestratorTests(unittest.TestCase):
         self.assertEqual(len(mac_starts), 2)
         self.assertEqual(len(mac_ends), 2)
         self.assertEqual(len(win_starts), 1)
-        self.assertLess(abs(mac_starts[0]["ts"] - win_starts[0]["ts"]), 0.25)
+        for marker in ("mac_started", "win_started", "cloud_release_query"):
+            self.assertTrue(
+                (barrier_dir / marker).is_file(),
+                f"并行握手未完成：缺少 {marker}",
+            )
         ssh_exec = [e for e in log if e.get("event") == "ssh_exec"]
         mac_commands = [
             e["command"] for e in ssh_exec
@@ -1766,7 +2089,10 @@ class ReleaseOrchestratorTests(unittest.TestCase):
             and "/actions/workflows/release.yml/runs" in e.get("argv", ["", ""])[1]
         ]
         self.assertGreaterEqual(len(release_queries), 1)
-        self.assertLess(abs(release_queries[0]["ts"] - mac_starts[0]["ts"]), 0.35)
+        self.assertEqual(
+            sorted(p.name for p in barrier_dir.iterdir()),
+            ["cloud_release_query", "mac_started", "win_started"],
+        )
 
         # Token 绝不进入状态、通知或命令日志。
         token = "fixture-token-123"
@@ -2671,10 +2997,622 @@ class ReleaseOrchestratorTests(unittest.TestCase):
         ]
         self.assertEqual(len(triggers_all), 1, "超时重入不得重复触发 ci.yml")
 
+    # ------------------------------------------------------------ 复核 #17 六项回归
+
+    def test_simulation_env_isolates_github_actions_and_auth_vars(self):
+        polluted = {
+            "GITHUB_ACTIONS": "true",
+            "CI": "true",
+            "GITHUB_REPOSITORY": "Lzjin426/fullfold",
+            "GITHUB_EVENT_NAME": "push",
+            "GITHUB_EVENT_PATH": "/tmp/nonexistent-event.json",
+            "GITHUB_SHA": "0" * 40,
+            "GH_TOKEN": "secret-gh-token",
+            "GITHUB_TOKEN": "secret-github-token",
+            "GH_HOST": "evil.example",
+        }
+        with mock.patch.dict(os.environ, polluted, clear=False):
+            sim = self.make_sim()
+            env = sim._env()
+            for key in (
+                "GITHUB_ACTIONS",
+                "CI",
+                "GITHUB_EVENT_NAME",
+                "GITHUB_EVENT_PATH",
+                "GITHUB_SHA",
+                "GH_TOKEN",
+                "GITHUB_TOKEN",
+                "GH_HOST",
+            ):
+                self.assertNotIn(key, env)
+            self.assertEqual(env["GITHUB_REPOSITORY"], "alice/fullfold")
+            self.assertNotIn("Lzjin426/fullfold", json.dumps(env))
+            git_env = sim._git_env()
+            for key in ("GITHUB_ACTIONS", "CI", "GITHUB_REPOSITORY", "GH_TOKEN", "GITHUB_TOKEN"):
+                self.assertNotIn(key, git_env)
+
+    def test_parallel_barrier_rejects_serial_execution(self):
+        sim = self.make_sim()
+        barrier = sim.base / "serial-barrier"
+        env = sim._env(
+            {
+                "FAKE_PARALLEL_BARRIER_DIR": str(barrier),
+                "FAKE_BARRIER_TIMEOUT": "0.25",
+            }
+        )
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(sim.mac_repo / "scripts" / "package_release.sh"),
+                sim.tag,
+                "--only-app",
+                "--profile",
+                "dist",
+                "--target",
+                "aarch64-apple-darwin",
+            ],
+            cwd=str(sim.mac_repo),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("parallel barrier timeout", proc.stderr)
+        self.assertTrue((barrier / "mac_started").is_file())
+        self.assertFalse((barrier / "cloud_release_query").is_file())
+
+    def test_resume_after_main_advances_with_existing_same_sha_tag_and_draft(self):
+        sim = self.make_sim()
+        first = sim.run(sim.args(execute=True))
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        self.assertEqual(sim.read_state()["status"], "draft_ready")
+        self.assertEqual(sim.git_log_or_ref(f"refs/tags/{sim.tag}"), sim.target_sha)
+        releases = sim.read_gh_state()["releases"]
+        self.assertTrue(releases[sim.tag]["isDraft"])
+
+        other = sim.base / "post-release-main"
+        sim._git(["clone", "-q", "--branch", "main", str(sim.origin), str(other)], cwd=sim.base)
+        sim._git(["config", "user.name", "alice"], cwd=other)
+        sim._git(["config", "user.email", "alice@example.com"], cwd=other)
+        (other / "later.txt").write_text("post release commit\n", encoding="utf-8")
+        sim._git(["add", "later.txt"], cwd=other)
+        sim._git(["commit", "-q", "-m", "post release"], cwd=other)
+        sim._git(["push", "-q", "origin", "main"], cwd=other)
+        advanced_main = subprocess.run(
+            ["git", "--git-dir", str(sim.origin), "rev-parse", "refs/heads/main"],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        self.assertNotEqual(advanced_main, sim.target_sha)
+
+        pushes_before = len(self.git_pushes(sim))
+        log_before = len(sim.log_entries())
+        second = sim.run(sim.args(execute=True, publish=True))
+        self.assertEqual(second.returncode, 0, second.stdout + "\n---\n" + second.stderr)
+        state = sim.read_state()
+        self.assertEqual(state["status"], "complete")
+        self.assertTrue(state["tagging"]["resumed_existing"])
+        main_after = subprocess.run(
+            ["git", "--git-dir", str(sim.origin), "rev-parse", "refs/heads/main"],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        self.assertEqual(main_after, advanced_main, "不得把已前进主线倒退推回旧候选")
+        self.assertEqual(len(self.git_pushes(sim)), pushes_before, "恢复发布不得再推送 main/tag")
+        self.assertEqual(sim.git_log_or_ref(f"refs/tags/{sim.tag}"), sim.target_sha)
+        self.assertFalse(sim.read_gh_state()["releases"][sim.tag]["isDraft"])
+        new_log = sim.log_entries()[log_before:]
+        self.assertFalse(
+            any(
+                e.get("argv", [])[:2] == ["release", "create"] for e in new_log
+            )
+        )
+        self.assertEqual(
+            len([
+                e for e in new_log
+                if e.get("argv", [])[:3] == ["release", "edit", sim.tag]
+                and "--draft=false" in e["argv"]
+            ]),
+            1,
+        )
+
+    def test_existing_same_sha_tag_rejects_higher_release_regression(self):
+        sim = self.make_sim()
+        first = sim.run(sim.args(execute=True))
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        sim._git(["tag", "v1.3.0", sim.target_sha])
+        sim._git(["push", "-q", "origin", "refs/tags/v1.3.0"])
+        log_before = len(sim.log_entries())
+        second = sim.run(sim.args(execute=True, publish=True))
+        self.assertEqual(second.returncode, 1, second.stdout + second.stderr)
+        self.assertIn("不是顺序新标签", second.stderr)
+        self.assertEqual(sim.read_state()["status"], "failed")
+        self.assertTrue(sim.read_gh_state()["releases"][sim.tag]["isDraft"])
+        new_log = sim.log_entries()[log_before:]
+        self.assertFalse(
+            any(
+                e.get("argv", [])[:3] == ["release", "edit", sim.tag]
+                and "--draft=false" in e["argv"]
+                for e in new_log
+            )
+        )
+        self.assertFalse(any(e.get("event") == "npx" for e in new_log))
+
+    def test_wrong_head_dirty_or_untracked_tree_blocks_before_real_writes(self):
+        # 1) HEAD 不等于目标 SHA（即使显式 --commit 指向目标）。
+        sim = self.make_sim()
+        (sim.repo / "wip.txt").write_text("unapproved\n", encoding="utf-8")
+        sim._git(["add", "wip.txt"])
+        sim._git(["commit", "-q", "-m", "unapproved wip"])
+        proc = sim.run(sim.args(execute=True, extra=["--commit", sim.target_sha]))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("HEAD", proc.stderr)
+        self.assertIn("不一致", proc.stderr)
+        self.assertEqual(sim.log_entries(), [])
+        self.assertEqual(self.git_pushes(sim), [])
+        self.assertIsNone(sim.git_log_or_ref(f"refs/tags/{sim.tag}"))
+        self.assertEqual(sim.read_state()["phase"], "preflight")
+
+        # 2) 已跟踪文件脏。
+        sim2 = self.make_sim()
+        website = sim2.repo / "website" / "index.html"
+        website.write_text(website.read_text(encoding="utf-8") + "<!-- dirty -->\n", encoding="utf-8")
+        proc2 = sim2.run(sim2.args(execute=True))
+        self.assertEqual(proc2.returncode, 1, proc2.stdout + proc2.stderr)
+        self.assertIn("不干净", proc2.stderr)
+        self.assertEqual(sim2.log_entries(), [])
+
+        # 3) 未跟踪额外文件。
+        sim3 = self.make_sim()
+        (sim3.repo / "website" / "unapproved-extra.html").write_text("extra\n", encoding="utf-8")
+        proc3 = sim3.run(sim3.args(execute=True))
+        self.assertEqual(proc3.returncode, 1, proc3.stdout + proc3.stderr)
+        self.assertIn("不干净", proc3.stderr)
+        self.assertIn("unapproved-extra.html", proc3.stderr)
+        self.assertEqual(sim3.log_entries(), [])
+
+    def test_resume_drift_after_draft_blocks_publish_and_deploy(self):
+        sim = self.make_sim()
+        first = sim.run(sim.args(execute=True))
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        self.assertEqual(sim.read_state()["status"], "draft_ready")
+        (sim.repo / "website" / "index.html").write_text(
+            "<html><body>UNAPPROVED WIP WEBSITE</body></html>\n", encoding="utf-8"
+        )
+        sim._git(["add", "website/index.html"])
+        sim._git(["commit", "-q", "-m", "unapproved website"])
+        log_before = len(sim.log_entries())
+        publish = sim.run(
+            sim.args(execute=True, publish=True, extra=["--commit", sim.target_sha])
+        )
+        self.assertEqual(publish.returncode, 1, publish.stdout + publish.stderr)
+        self.assertIn("HEAD", publish.stderr)
+        self.assertEqual(sim.read_state()["status"], "failed")
+        self.assertTrue(sim.read_gh_state()["releases"][sim.tag]["isDraft"])
+        new_log = sim.log_entries()[log_before:]
+        self.assertFalse(
+            any(
+                e.get("argv", [])[:3] == ["release", "edit", sim.tag]
+                and "--draft=false" in e["argv"]
+                for e in new_log
+            )
+        )
+        self.assertFalse(any(e.get("event") == "npx" for e in new_log))
+        self.assertFalse(any(e.get("event") == "online_verify" for e in new_log))
+
+        # 恢复 HEAD 后但工作区脏，同样在公开/部署前拒绝。
+        sim._git(["reset", "--hard", sim.target_sha])
+        website = sim.repo / "website" / "index.html"
+        website.write_text(website.read_text(encoding="utf-8") + "<!-- dirty -->\n", encoding="utf-8")
+        log_before2 = len(sim.log_entries())
+        publish2 = sim.run(sim.args(execute=True, publish=True))
+        self.assertEqual(publish2.returncode, 1, publish2.stdout + publish2.stderr)
+        self.assertIn("不干净", publish2.stderr)
+        new_log2 = sim.log_entries()[log_before2:]
+        self.assertFalse(
+            any(
+                e.get("argv", [])[:3] == ["release", "edit", sim.tag]
+                and "--draft=false" in e["argv"]
+                for e in new_log2
+            )
+        )
+        self.assertFalse(any(e.get("event") == "npx" for e in new_log2))
+
+    def test_website_deploy_exports_only_candidate_tracked_files(self):
+        sim = self.make_sim()
+        exclude = sim.repo / ".git" / "info" / "exclude"
+        exclude.write_text(
+            exclude.read_text(encoding="utf-8") + "website/ignored-extra.html\n",
+            encoding="utf-8",
+        )
+        ignored = sim.repo / "website" / "ignored-extra.html"
+        ignored.write_text("<html>IGNORED EXTRA</html>\n", encoding="utf-8")
+        proc = sim.run(sim.args(execute=True, publish=True))
+        self.assertEqual(proc.returncode, 0, proc.stdout + "\n---\n" + proc.stderr)
+        log = sim.log_entries()
+        deploy_contents = [e for e in log if e.get("event") == "website_deploy_contents"]
+        self.assertEqual(len(deploy_contents), 1)
+        self.assertEqual(deploy_contents[0]["files"], ["index.html"])
+        deployed_state = json.loads(sim.website_state_path.read_text(encoding="utf-8"))
+        self.assertNotIn("IGNORED EXTRA", deployed_state.get("index_html", ""))
+        self.assertTrue((sim.repo / "website" / "ignored-extra.html").is_file())
+        self.assertFalse(Path(deploy_contents[0]["dir"]).exists(), "部署隔离目录应已清理")
+
+    def test_stale_website_bounded_recheck_redeploys_on_resume(self):
+        sim = self.make_sim()
+        sim.website_server.required_deployments = 2
+        first = sim.run(
+            sim.args(
+                execute=True,
+                publish=True,
+                extra=["--website-confirm-timeout", "0.25", "--poll-interval", "0.05"],
+            )
+        )
+        self.assertEqual(first.returncode, 3, first.stdout + first.stderr)
+        state = sim.read_state()
+        self.assertEqual(state["status"], "waiting")
+        self.assertEqual(state["phase"], "website")
+        self.assertTrue(state["publish"]["released"])
+        self.assertTrue(state["website"]["deployed"])
+        self.assertFalse(state["website"]["confirmed"])
+        self.assertFalse(state["online_verify"]["passed"])
+        self.assertNotEqual(state["status"], "complete")
+        log_first = sim.log_entries()
+        self.assertEqual(len([e for e in log_first if e.get("event") == "npx"]), 1)
+        self.assertEqual(
+            len([
+                e for e in log_first
+                if e.get("argv", [])[:3] == ["release", "edit", sim.tag]
+                and "--draft=false" in e["argv"]
+            ]),
+            1,
+        )
+        self.assertEqual([e for e in log_first if e.get("event") == "online_verify"], [])
+        self.assertGreaterEqual(sim.website_server.gets, 2, "应对仍为旧版的线上官网有限复查")
+        self.assertIn("未确认切换", first.stderr + first.stdout)
+
+        second = sim.run(
+            sim.args(
+                execute=True,
+                publish=True,
+                extra=["--website-confirm-timeout", "0.5", "--poll-interval", "0.05"],
+            )
+        )
+        self.assertEqual(second.returncode, 0, second.stdout + "\n---\n" + second.stderr)
+        state = sim.read_state()
+        self.assertEqual(state["status"], "complete")
+        self.assertTrue(state["website"]["deployed"])
+        self.assertTrue(state["website"]["confirmed"])
+        self.assertTrue(state["online_verify"]["passed"])
+        log_all = sim.log_entries()
+        self.assertEqual(len([e for e in log_all if e.get("event") == "npx"]), 2)
+        self.assertEqual(len(sim.latest_server.puts), 1)
+        self.assertEqual(
+            len([
+                e for e in log_all
+                if e.get("argv", [])[:2] == ["release", "create"]
+            ]),
+            1,
+        )
+        self.assertEqual(
+            len([
+                e for e in log_all
+                if e.get("argv", [])[:3] == ["release", "edit", sim.tag]
+                and "--draft=false" in e["argv"]
+            ]),
+            1,
+            "续跑修复官网不得重复公开 Release",
+        )
+
+    def test_latest_api_failure_does_not_redeploy_website_or_republish(self):
+        sim = self.make_sim()
+        sim.set_control(fail_release_api=True)
+        first = sim.run(sim.args(execute=True, publish=True))
+        self.assertEqual(first.returncode, 1, first.stdout + first.stderr)
+        state = sim.read_state()
+        self.assertEqual(state["status"], "failed")
+        self.assertEqual(state["phase"], "latest")
+        self.assertTrue(state["publish"]["released"])
+        self.assertTrue(state["website"]["confirmed"])
+        self.assertFalse(state["online_verify"]["passed"])
+        log_first = sim.log_entries()
+        self.assertEqual(len([e for e in log_first if e.get("event") == "npx"]), 1)
+
+        sim.set_control(fail_release_api=False)
+        second = sim.run(sim.args(execute=True, publish=True))
+        self.assertEqual(second.returncode, 0, second.stdout + "\n---\n" + second.stderr)
+        state = sim.read_state()
+        self.assertEqual(state["status"], "complete")
+        self.assertTrue(state["online_verify"]["passed"])
+        log_all = sim.log_entries()
+        self.assertEqual(
+            len([e for e in log_all if e.get("event") == "npx"]),
+            1,
+            "更新接口失败属于缓存/API问题，不得无端重复部署官网",
+        )
+        self.assertEqual(len(sim.latest_server.puts), 1)
+        self.assertEqual(
+            len([
+                e for e in log_all
+                if e.get("argv", [])[:3] == ["release", "edit", sim.tag]
+                and "--draft=false" in e["argv"]
+            ]),
+            1,
+            "续跑不得重复公开",
+        )
+
+    def _manual_release_dispatch(self, sim: Simulation) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [
+                "gh",
+                "workflow",
+                "run",
+                "release.yml",
+                "--ref",
+                sim.tag,
+                "-f",
+                f"tag={sim.tag}",
+            ],
+            cwd=str(sim.repo),
+            env=sim._env(),
+            capture_output=True,
+            text=True,
+        )
+
+    def test_failed_or_cancelled_release_run_resumes_newer_packaging_run(self):
+        for bad_conclusion in ("failure", "cancelled"):
+            with self.subTest(conclusion=bad_conclusion):
+                sim = self.make_sim()
+                sim.update_gh_state(
+                    lambda state, bad=bad_conclusion: state.update(
+                        {"release_auto_conclusion": bad}
+                    )
+                )
+                first = sim.run(sim.args(execute=True))
+                self.assertEqual(first.returncode, 1, first.stdout + first.stderr)
+                state = sim.read_state()
+                self.assertEqual(state["status"], "failed")
+                self.assertEqual(state["phase"], "build_cloud")
+                old_run = state["release_run"]["run_id"]
+                self.assertIsInstance(old_run, int)
+                self.assertEqual(
+                    [e for e in sim.log_entries() if e.get("argv", [])[:2] == ["run", "download"]],
+                    [],
+                )
+
+                sim.update_gh_state(lambda state: state.update({"release_auto_conclusion": "success"}))
+                dispatched = self._manual_release_dispatch(sim)
+                self.assertEqual(dispatched.returncode, 0, dispatched.stderr)
+                time.sleep(0.4)
+                new_run = max(
+                    run["id"] for run in sim.read_gh_state()["release_runs"]
+                )
+                self.assertNotEqual(new_run, old_run)
+                log_before = len(sim.log_entries())
+                second = sim.run(sim.args(execute=True))
+                self.assertEqual(second.returncode, 0, second.stdout + "\n---\n" + second.stderr)
+                state = sim.read_state()
+                self.assertEqual(state["status"], "draft_ready")
+                self.assertEqual(state["release_run"]["run_id"], new_run)
+                self.assertEqual(state["release_run"]["conclusion"], "success")
+                new_log = sim.log_entries()[log_before:]
+                self.assertFalse(
+                    any(
+                        e.get("argv", [])[:3] == ["workflow", "run", "release.yml"]
+                        for e in new_log
+                    ),
+                    "已有更新的打包运行可用时不得再次触发 release.yml",
+                )
+                downloads = [e for e in new_log if e.get("argv", [])[:2] == ["run", "download"]]
+                self.assertEqual(len(downloads), 2)
+                for entry in downloads:
+                    argv = entry["argv"]
+                    self.assertIn(str(new_run), argv)
+                    self.assertNotIn(str(old_run), argv)
+
+    def test_failed_bound_run_ignores_newer_verify_only_or_incomplete_runs(self):
+        sim = self.make_sim(preexisting_tag_same_sha=True, extension=True)
+        sim.seed_strict_ci_success()
+        sim.update_gh_state(
+            lambda state: state.update({"release_auto_conclusion": "failure"})
+        )
+        first = sim.run(sim.args(execute=True))
+        self.assertEqual(first.returncode, 1, first.stdout + first.stderr)
+        old_run = sim.read_state()["release_run"]["run_id"]
+
+        release_run_fixture(
+            sim, 880 + (old_run % 100),
+            created_at="2030-01-01T00:00:00Z",
+            event="workflow_dispatch",
+            jobs=verify_only_jobs(),
+        )
+        release_run_fixture(
+            sim, 881 + (old_run % 100),
+            created_at="2030-01-01T01:00:00Z",
+            event="workflow_dispatch",
+            jobs=[{"name": "Resolve release tag", "status": "completed", "conclusion": "success"}],
+        )
+        log_before = len(sim.log_entries())
+        second = sim.run(sim.args(execute=True))
+        self.assertEqual(second.returncode, 1, second.stdout + second.stderr)
+        self.assertIn("未成功", second.stderr)
+        self.assertEqual(sim.read_state()["release_run"]["run_id"], old_run)
+        new_log = sim.log_entries()[log_before:]
+        self.assertFalse(
+            any(e.get("argv", [])[:3] == ["workflow", "run", "release.yml"] for e in new_log)
+        )
+        self.assertFalse(any(e.get("argv", [])[:2] == ["run", "download"] for e in new_log))
+
+    def test_release_run_selection_excludes_verify_only_wrong_source_version_incomplete(self):
+        sim = self.make_sim(preexisting_tag_same_sha=True, extension=True)
+        sim.seed_strict_ci_success()
+        state = sim.read_gh_state()
+        state["auto_tag_push_run"] = False
+        sim.write_gh_state(state)
+        release_run_fixture(sim, 800, created_at="2026-12-01T00:00:00Z")
+        release_run_fixture(
+            sim, 801, created_at="2026-12-01T01:00:00Z", event="workflow_dispatch",
+            jobs=verify_only_jobs(),
+        )
+        release_run_fixture(
+            sim, 802, created_at="2026-12-01T02:00:00Z", event="workflow_dispatch",
+            repo="evil/fullfold", head_repo="evil/fullfold",
+        )
+        release_run_fixture(
+            sim, 803, created_at="2026-12-01T03:00:00Z", event="workflow_dispatch",
+            head_branch="v9.9.9", ref="refs/tags/v9.9.9",
+        )
+        release_run_fixture(
+            sim, 804, created_at="2026-12-01T04:00:00Z", event="workflow_dispatch",
+            jobs=[{"name": "Resolve release tag", "status": "completed", "conclusion": "success"}],
+        )
+        log_before = len(sim.log_entries())
+        proc = sim.run(sim.args(execute=True))
+        self.assertEqual(proc.returncode, 0, proc.stdout + "\n---\n" + proc.stderr)
+        state = sim.read_state()
+        self.assertEqual(state["status"], "draft_ready")
+        self.assertEqual(state["release_run"]["run_id"], 800)
+        new_log = sim.log_entries()[log_before:]
+        self.assertFalse(
+            any(e.get("argv", [])[:3] == ["workflow", "run", "release.yml"] for e in new_log)
+        )
+        downloads = [e for e in new_log if e.get("argv", [])[:2] == ["run", "download"]]
+        self.assertEqual(len(downloads), 2)
+        for entry in downloads:
+            self.assertIn("800", entry["argv"])
+            self.assertNotIn("801", entry["argv"])
+
+    def test_newer_failed_release_run_not_bypassed_by_older_success(self):
+        sim = self.make_sim(preexisting_tag_same_sha=True, extension=True)
+        sim.seed_strict_ci_success()
+        sim.update_gh_state(lambda state: state.update({"auto_tag_push_run": False}))
+        release_run_fixture(sim, 800, created_at="2026-12-01T00:00:00Z")
+        release_run_fixture(
+            sim,
+            805,
+            created_at="2026-12-02T00:00:00Z",
+            event="workflow_dispatch",
+            conclusion="failure",
+            jobs=[
+                {"name": "Resolve release tag", "status": "completed", "conclusion": "success"},
+                {"name": "Linux (x86_64)", "status": "completed", "conclusion": "failure"},
+                {"name": "Browser Extension (Chromium MV3)", "status": "completed", "conclusion": "skipped"},
+            ],
+        )
+        log_before = len(sim.log_entries())
+        proc = sim.run(sim.args(execute=True))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        state = sim.read_state()
+        self.assertEqual(state["status"], "failed")
+        self.assertEqual(state["release_run"]["run_id"], 805)
+        self.assertIn("#805", proc.stderr)
+        new_log = sim.log_entries()[log_before:]
+        self.assertFalse(
+            any(e.get("argv", [])[:3] == ["workflow", "run", "release.yml"] for e in new_log)
+        )
+        self.assertFalse(any(e.get("argv", [])[:2] == ["run", "download"] for e in new_log))
+
+    def test_release_run_api_error_never_triggers_and_partial_resume_no_cross_mix(self):
+        # 1) release.yml 运行列表 API 异常：不误触发、不取件；恢复后正常触发一次。
+        sim = self.make_sim(preexisting_tag_same_sha=True, extension=True)
+        sim.seed_strict_ci_success()
+        sim.update_gh_state(lambda state: state.update({"auto_tag_push_run": False}))
+        sim.set_control(fail_release_runs_api=True)
+        first = sim.run(sim.args(execute=True))
+        self.assertEqual(first.returncode, 1, first.stdout + first.stderr)
+        self.assertEqual(
+            [e for e in sim.log_entries() if e.get("argv", [])[:3] == ["workflow", "run", "release.yml"]],
+            [],
+        )
+        self.assertEqual(
+            [e for e in sim.log_entries() if e.get("argv", [])[:2] == ["run", "download"]],
+            [],
+        )
+        sim.set_control(fail_release_runs_api=False)
+        second = sim.run(sim.args(execute=True))
+        self.assertEqual(second.returncode, 0, second.stdout + "\n---\n" + second.stderr)
+        self.assertEqual(
+            len([
+                e for e in sim.log_entries()
+                if e.get("argv", [])[:3] == ["workflow", "run", "release.yml"]
+            ]),
+            1,
+        )
+
+        # 2) release.yml jobs 接口异常：同样不得误触发/误取件。
+        sim_jobs = self.make_sim(preexisting_tag_same_sha=True, extension=True)
+        sim_jobs.seed_strict_ci_success()
+        sim_jobs.set_control(fail_release_jobs_api_for="*")
+        jobs_error = sim_jobs.run(sim_jobs.args(execute=True))
+        self.assertEqual(jobs_error.returncode, 1, jobs_error.stdout + jobs_error.stderr)
+        self.assertFalse(sim_jobs.read_state()["release_run"].get("trigger_attempted"))
+        self.assertEqual(
+            [e for e in sim_jobs.log_entries() if e.get("argv", [])[:3] == ["workflow", "run", "release.yml"]],
+            [],
+        )
+        self.assertEqual(
+            [e for e in sim_jobs.log_entries() if e.get("argv", [])[:2] == ["run", "download"]],
+            [],
+        )
+        sim_jobs.set_control(fail_release_jobs_api_for=False)
+        time.sleep(0.3)
+        jobs_resumed = sim_jobs.run(sim_jobs.args(execute=True))
+        self.assertEqual(jobs_resumed.returncode, 0, jobs_resumed.stdout + "\n---\n" + jobs_resumed.stderr)
+        self.assertEqual(sim_jobs.read_state()["status"], "draft_ready")
+
+        # 3) 部分产物锁定旧运行后，即使有更新运行也不得跨运行拼包；修复同运行后继续。
+        sim2 = self.make_sim(preexisting_tag_same_sha=True, extension=True)
+        sim2.seed_strict_ci_success()
+        sim2.set_control(fail_run_download_artifact="release-extension")
+        failed = sim2.run(sim2.args(execute=True))
+        self.assertEqual(failed.returncode, 1, failed.stdout + failed.stderr)
+        state = sim2.read_state()
+        old_run = state["release_run"]["run_id"]
+        self.assertIsInstance(old_run, int)
+        self.assertTrue(state["builds"]["linux"]["done"])
+        self.assertEqual(state["builds"]["linux"]["run_id"], old_run)
+
+        sim2.set_control(fail_run_download_artifact=None)
+        dispatched = self._manual_release_dispatch(sim2)
+        self.assertEqual(dispatched.returncode, 0, dispatched.stderr)
+        time.sleep(0.4)
+        new_run = max(run["id"] for run in sim2.read_gh_state()["release_runs"])
+        self.assertNotEqual(new_run, old_run)
+
+        # 人为把状态绑定改成新运行 -> 已有 Linux 产物来自旧运行，必须拒绝跨运行拼包。
+        tampered = sim2.read_state()
+        tampered["release_run"]["run_id"] = new_run
+        sim2.state_path().write_text(json.dumps(tampered, indent=2), encoding="utf-8")
+        log_before = len(sim2.log_entries())
+        rejected = sim2.run(sim2.args(execute=True))
+        self.assertEqual(rejected.returncode, 1, rejected.stdout + rejected.stderr)
+        self.assertIn("跨运行拼包", rejected.stderr)
+        self.assertFalse(
+            any(
+                e.get("argv", [])[:2] == ["run", "download"]
+                for e in sim2.log_entries()[log_before:]
+            )
+        )
+
+        # 恢复绑定到旧运行：只补缺的 extension，且仍来自旧运行，不与新运行混用。
+        tampered["release_run"]["run_id"] = old_run
+        sim2.state_path().write_text(json.dumps(tampered, indent=2), encoding="utf-8")
+        log_before2 = len(sim2.log_entries())
+        resumed = sim2.run(sim2.args(execute=True))
+        self.assertEqual(resumed.returncode, 0, resumed.stdout + "\n---\n" + resumed.stderr)
+        state = sim2.read_state()
+        self.assertEqual(state["status"], "draft_ready")
+        self.assertEqual(state["builds"]["linux"]["run_id"], old_run)
+        self.assertEqual(state["builds"]["extension"]["run_id"], old_run)
+        new_log = sim2.log_entries()[log_before2:]
+        downloads = [e for e in new_log if e.get("argv", [])[:2] == ["run", "download"]]
+        self.assertEqual(len(downloads), 1, "linux 已校验应跳过，只补下载 extension")
+        self.assertIn(str(old_run), downloads[0]["argv"])
+        self.assertNotIn(str(new_run), downloads[0]["argv"])
+
     # ------------------------------------------------------------ 真实 CLI 参数兼容
 
     def test_real_cli_parameter_compatibility(self):
-        env = os.environ.copy()
+        env = strip_ci_github_env()
         controlled = {
             "HOME": str(self._isolated_dir("home")),
             "APPDATA": str(self._isolated_dir("appdata")),
@@ -2685,6 +3623,13 @@ class ReleaseOrchestratorTests(unittest.TestCase):
         env.update(controlled)
 
         expected_flags = {
+            "release_orchestrator.py": (
+                "--tag",
+                "--execute",
+                "--publish",
+                "--main-quick-timeout",
+                "--website-confirm-timeout",
+            ),
             "release_ci_gate.py": ("--tag", "--commit", "--json", "--wait-quick-seconds"),
             "release_merge.py": (
                 "--tag",

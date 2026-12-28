@@ -49,6 +49,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import urllib.error
@@ -69,6 +70,8 @@ RELEASE_EVENTS = ("push", "workflow_dispatch")
 GATE_STATUSES = ("ok", "missing", "running", "failed", "api_error", "usage_error")
 EXTENSION_JOB_NAME = "Browser Extension (Chromium MV3)"
 LINUX_JOB_NAME = "Linux (x86_64)"
+META_JOB_NAME = "Resolve release tag"
+VERIFY_PUBLISHED_JOB_NAME = "Verify Published Release Online"
 QUICK_JOB_NAME = "Quick checks (dev)"
 TAG_SEMVER_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$")
 
@@ -220,7 +223,13 @@ def _default_state(tag: str, sha: str) -> dict:
         "merge": {"done": False, "dist": None, "checksums_sha256": None},
         "draft": {"verified": False, "at": None},
         "publish": {"released": False, "at": None},
-        "website": {"deployed": False, "at": None},
+        "website": {
+            "deployed": False,
+            "confirmed": False,
+            "at": None,
+            "confirmed_at": None,
+            "deploy_attempts": 0,
+        },
         "latest": {"checked": False, "refreshed": False, "at": None},
         "online_verify": {"passed": False, "at": None},
         "last_notice": None,
@@ -302,6 +311,7 @@ class Options:
     publish_timeout: float
     run_discovery_timeout: float
     online_timeout: float
+    website_confirm_timeout: float
     poll_interval: float
     http_timeout: float
 
@@ -359,11 +369,49 @@ class Orchestrator:
         self.state: dict = {}
         self.sha = ""
         self.phase = "prepare"
+        self._repo_slug_cache: str | None = None
 
     # ------------------------------------------------------------ 基础工具
 
     def _git(self, *args: str, timeout: float = 120) -> CommandResult:
         return self.runner(["git", "-C", str(self.opts.root), *args], timeout=timeout)
+
+    def verify_workspace_matches_target(self, context: str) -> None:
+        """无论是否使用双 SSH 远端打包，都在真实写入/发布/部署前核对本机工作区。"""
+        head = self._git("rev-parse", "HEAD")
+        if head.returncode != 0:
+            detail = (head.stderr or head.stdout).strip()
+            raise Failure(f"{context}：无法读取本机工作区 HEAD：{detail}")
+        actual = head.stdout.strip()
+        if actual.lower() != self.sha.lower():
+            raise Failure(
+                f"{context}：本机工作区 HEAD {actual[:12]} 与候选提交 {self.sha[:12]} 不一致；"
+                "拒绝未审工作区/发布/部署"
+            )
+        status = self._git("status", "--porcelain", "--untracked-files=normal")
+        if status.returncode != 0:
+            detail = (status.stderr or status.stdout).strip()
+            raise Failure(f"{context}：无法检查本机工作区洁净状态：{detail}")
+        if status.stdout.strip():
+            raise Failure(
+                f"{context}：本机工作区不干净（含未提交/未跟踪文件），拒绝未审工作区/发布/部署：\n"
+                + status.stdout.strip()
+            )
+
+    def _expected_repo_slug(self) -> str:
+        if self._repo_slug_cache is None:
+            result = self._run(
+                ["gh", "repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"],
+                timeout=60,
+            )
+            if result.returncode != 0:
+                detail = (result.stderr or result.stdout).strip()
+                raise Failure(f"无法确认当前 GitHub 仓库：{detail or 'gh repo view 失败'}")
+            slug = result.stdout.strip()
+            if not slug:
+                raise Failure("无法确认当前 GitHub 仓库：gh repo view 返回空")
+            self._repo_slug_cache = slug
+        return self._repo_slug_cache
 
     def _run(self, cmd: list[str], *, timeout: float | None = None, cwd: Path | None = None) -> CommandResult:
         return self.runner(cmd, cwd=str(cwd if cwd is not None else self.opts.root), timeout=timeout)
@@ -477,8 +525,8 @@ class Orchestrator:
         return raw
 
     def _check_sequential_tag(self, target_tag: str, tags: list[str], *, existing_same_sha: bool) -> None:
-        if existing_same_sha:
-            return
+        # 即使同名标签已指向同一 SHA，也不得在已有更高版本发布时回退操作旧标签。
+        _ = existing_same_sha
         target_key = _tag_semver_key(target_tag)
         if target_key is None:
             raise Failure(f"非法版本标签：{target_tag!r}")
@@ -543,6 +591,7 @@ class Orchestrator:
     def preflight(self) -> None:
         opts = self.opts
         self._set_phase("preflight")
+        self.verify_workspace_matches_target("执行发版前")
         if opts.notes_file is None or not opts.notes_file.is_file():
             raise Failure(f"发版说明文件不存在：{opts.notes_file}")
         local_tag = self.local_tag_commit(opts.tag)
@@ -910,6 +959,7 @@ class Orchestrator:
 
     def phase_ci(self) -> None:
         self._set_phase("ci")
+        self.verify_workspace_matches_target("CI 校验前")
         if self.state["ci"].get("verified"):
             print("  ✓ CI 已验证（状态命中，跳过闸门与触发）")
             return
@@ -1174,6 +1224,7 @@ class Orchestrator:
     def phase_tag(self) -> None:
         opts = self.opts
         self._set_phase("tag")
+        self.verify_workspace_matches_target("标签操作前")
         local_tag = self.local_tag_commit(opts.tag)
         if local_tag and local_tag != self.sha:
             raise Failure(_tag_in_use_text(opts.tag, self.sha, local_tag))
@@ -1188,6 +1239,22 @@ class Orchestrator:
             raise Failure(f"远端缺少主线分支 origin/{opts.main_branch}，无法正常快进主线")
         tagging = self.state["tagging"]
         mp = tagging["main_push"]
+        tag_exists_same = remote_tag == self.sha
+        main_advanced_after_tag = False
+        if tag_exists_same and main_sha != self.sha:
+            # 同 SHA 远端标签已存在（草稿/发布后主线继续前进）：只要主线正常包含候选提交，
+            # 就安全续接，绝不把主线倒退推回旧候选。
+            if self._git("cat-file", "-e", f"{main_sha}^{{commit}}").returncode != 0:
+                fetched = self._git(
+                    "fetch", "--no-tags", "origin", f"refs/heads/{opts.main_branch}", timeout=180
+                )
+                if fetched.returncode != 0:
+                    detail = (fetched.stderr or fetched.stdout).strip()
+                    raise Failure(
+                        f"无法读取前进后的远端主线提交 {main_sha[:12]}：{detail}",
+                        phase="tag",
+                    )
+            main_advanced_after_tag = self._is_ancestor(self.sha, main_sha)
         if tagging.get("main_pushed") and not mp.get("attempted") and not mp.get("verified"):
             raise Failure(
                 "状态显示主线曾快进但缺少本次 main push 快检绑定（无法排除历史无关快检）；"
@@ -1197,6 +1264,7 @@ class Orchestrator:
         if (
             mp.get("attempted")
             and main_sha != self.sha
+            and not main_advanced_after_tag
             and (mp.get("run_id") is not None or mp.get("pushed_at") or mp.get("verified"))
         ):
             raise Failure(
@@ -1204,7 +1272,19 @@ class Orchestrator:
                 "拒绝创建/推送标签",
                 phase="tag",
             )
-        if main_sha != self.sha:
+        if main_advanced_after_tag:
+            if tagging.get("remote_main_sha") != main_sha:
+                tagging["remote_main_sha"] = main_sha
+                self._record(
+                    "main_ahead_resumed",
+                    f"候选 {self.sha[:12]} 已包含于主线 {main_sha[:12]}，不倒退推送",
+                )
+                print(
+                    f"  ✓ 远端主线已前进到 #{main_sha[:12]}（仍包含候选提交 {self.sha[:12]}），"
+                    "同 SHA 标签已存在，按安全续接不倒退主线"
+                )
+                self._save()
+        elif main_sha != self.sha:
             if not self._is_ancestor(main_sha, self.sha):
                 raise Failure(
                     f"候选提交 {self.sha[:12]} 不能快进主线 {opts.main_branch}（当前 {main_sha[:12]}）；"
@@ -1676,24 +1756,49 @@ class Orchestrator:
 
     def _release_run_identity_error(self, run: dict) -> str | None:
         opts = self.opts
+        run_id = run.get("id")
         if run.get("head_sha") != self.sha:
             return (
-                f"release 运行 #{run.get('id')} 的 head_sha={run.get('head_sha')!r} "
+                f"release 运行 #{run_id} 的 head_sha={run.get('head_sha')!r} "
                 f"与候选 SHA {self.sha} 不一致，拒绝绑定/取件"
             )
         head_branch = run.get("head_branch")
         ref = run.get("ref")
-        if head_branch != opts.tag and ref != f"refs/tags/{opts.tag}":
+        if head_branch is None and ref is None:
+            return f"release 运行 #{run_id} 缺少标签分支/引用，拒绝绑定/取件"
+        if head_branch is not None and head_branch != opts.tag:
             return (
-                f"release 运行 #{run.get('id')} 绑定的分支/引用（head_branch={head_branch!r}, "
-                f"ref={ref!r}）不是目标标签 {opts.tag}，拒绝取件"
+                f"release 运行 #{run_id} 的 head_branch={head_branch!r} "
+                f"不是目标标签 {opts.tag}，拒绝取件"
+            )
+        if ref is not None and ref != f"refs/tags/{opts.tag}":
+            return (
+                f"release 运行 #{run_id} 的 ref={ref!r} 不是 refs/tags/{opts.tag}，拒绝取件"
             )
         path = run.get("path")
         if isinstance(path, str) and path and not path.rstrip("/").endswith(".github/workflows/release.yml"):
-            return f"release 运行 #{run.get('id')} 工作流路径异常：{path!r}"
+            return f"release 运行 #{run_id} 工作流路径异常：{path!r}"
         event = run.get("event")
         if event is not None and event not in RELEASE_EVENTS:
-            return f"release 运行 #{run.get('id')} 事件 {event!r} 不是标签推送或手动触发"
+            return f"release 运行 #{run_id} 事件 {event!r} 不是标签推送或手动触发"
+        has_repo_info = (
+            run.get("repository") is not None or run.get("head_repository") is not None
+        )
+        if has_repo_info:
+            expected = self._expected_repo_slug()
+            for key in ("repository", "head_repository"):
+                if run.get(key) is None:
+                    continue
+                name = self._repo_full_name(run.get(key))
+                if not name:
+                    return (
+                        f"release 运行 #{run_id} 的 {key} 缺少可确认的 full_name，拒绝取件"
+                    )
+                if name.lower() != expected.lower():
+                    return (
+                        f"release 运行 #{run_id} 来源仓库 {key}={name!r} 与当前仓库 "
+                        f"{expected!r} 不一致，拒绝取件"
+                    )
         return None
 
     def _verify_release_run_identity(self, run: dict) -> None:
@@ -1704,19 +1809,153 @@ class Orchestrator:
     def _matching_release_runs(self, runs: list[dict]) -> list[dict]:
         return [run for run in runs if self._release_run_identity_error(run) is None]
 
+    @staticmethod
+    def _job_skipped(job: dict) -> bool:
+        return job.get("status") == "skipped" or job.get("conclusion") == "skipped"
+
+    def _assess_release_jobs(self, run: dict, jobs: list[dict]) -> tuple[str, str]:
+        """把 release.yml 运行按 jobs 分类，排除仅验真/不完整/失败/非打包运行。"""
+        run_id = run.get("id")
+        verify_jobs = [
+            job for job in jobs if job.get("name") == VERIFY_PUBLISHED_JOB_NAME
+        ]
+        if any(not self._job_skipped(job) for job in verify_jobs):
+            return (
+                "verify_only",
+                f"运行 #{run_id} 仅执行发布后线上验真（{VERIFY_PUBLISHED_JOB_NAME}）",
+            )
+        linux_jobs = [job for job in jobs if job.get("name") == LINUX_JOB_NAME]
+        linux_active = [job for job in linux_jobs if not self._job_skipped(job)]
+        completed = run.get("status") == "completed"
+        if not linux_active:
+            if not completed:
+                return (
+                    "packaging_pending",
+                    f"运行 #{run_id} 尚未列出 {LINUX_JOB_NAME} 构建 job",
+                )
+            return (
+                "incomplete",
+                f"运行 #{run_id} 缺少未跳过的 {LINUX_JOB_NAME} 构建 job",
+            )
+        if not completed:
+            return ("packaging_pending", f"运行 #{run_id} 尚未完成（status={run.get('status')}）")
+        if run.get("conclusion") != "success":
+            return (
+                "packaging_failed",
+                f"release.yml 运行 #{run_id} 未成功（conclusion={run.get('conclusion')}）",
+            )
+        meta_jobs = [job for job in jobs if job.get("name") == META_JOB_NAME]
+        if not any(
+            job.get("status") == "completed" and job.get("conclusion") == "success"
+            for job in meta_jobs
+        ):
+            return (
+                "incomplete",
+                f"运行 #{run_id} 缺少成功的 {META_JOB_NAME} job",
+            )
+        if not any(
+            job.get("status") == "completed" and job.get("conclusion") == "success"
+            for job in linux_jobs
+        ):
+            return (
+                "incomplete",
+                f"运行 #{run_id} 的 {LINUX_JOB_NAME} job 未成功",
+            )
+        extension_jobs = [
+            job for job in jobs if job.get("name") == EXTENSION_JOB_NAME
+        ]
+        extension_success = any(
+            job.get("status") == "completed" and job.get("conclusion") == "success"
+            for job in extension_jobs
+        )
+        extension_failed = [
+            job
+            for job in extension_jobs
+            if not self._job_skipped(job)
+            and not (
+                job.get("status") == "completed"
+                and job.get("conclusion") == "success"
+            )
+        ]
+        if self.state.get("require_extension") and not extension_success:
+            if extension_failed:
+                return (
+                    "packaging_failed",
+                    f"运行 #{run_id} 的 {EXTENSION_JOB_NAME} job 未成功",
+                )
+            return (
+                "incomplete",
+                f"运行 #{run_id} 缺少成功的 {EXTENSION_JOB_NAME} job（已要求扩展发布）",
+            )
+        if extension_failed:
+            return (
+                "packaging_failed",
+                f"运行 #{run_id} 的 {EXTENSION_JOB_NAME} job 未成功",
+            )
+        return ("packaging_ready", f"运行 #{run_id} 为完整打包运行")
+
+    def _extension_built_in_jobs(self, jobs: list[dict]) -> bool:
+        return any(
+            job.get("name") == EXTENSION_JOB_NAME
+            and job.get("status") == "completed"
+            and job.get("conclusion") == "success"
+            for job in jobs
+        )
+
+    def _select_release_candidate(
+        self,
+        runs: list[dict],
+        *,
+        min_key: tuple[str, int] | None = None,
+        exclude_ids: set[int] | None = None,
+    ) -> tuple[dict | None, list[str]]:
+        """返回最新可用打包运行（ready/pending/failed）及被排除的运行原因。"""
+        excluded = exclude_ids or set()
+        candidates: list[tuple[dict, str, str]] = []
+        rejected: list[str] = []
+        for run in runs:
+            if self._release_run_identity_error(run) is not None:
+                continue
+            run_id = run.get("id")
+            if not isinstance(run_id, int) or isinstance(run_id, bool):
+                continue
+            if run_id in excluded:
+                continue
+            if min_key is not None and self._recency_key(run) <= min_key:
+                continue
+            jobs = self._get_jobs(run_id)
+            kind, detail = self._assess_release_jobs(run, jobs)
+            if kind in ("verify_only", "incomplete"):
+                rejected.append(detail)
+                continue
+            candidates.append((run, kind, detail))
+        if not candidates:
+            return None, rejected
+        run, kind, detail = max(candidates, key=lambda item: self._recency_key(item[0]))
+        return {"run": run, "kind": kind, "detail": detail}, rejected
+
     def _bind_release_run(self, run: dict) -> None:
         self._verify_release_run_identity(run)
         run_id = self._run_id(run)
-        self.state["release_run"].update(
+        state_rr = self.state["release_run"]
+        previous = state_rr.get("run_id")
+        state_rr.update(
             {
                 "run_id": run_id,
                 "head_sha": run.get("head_sha"),
                 "head_branch": run.get("head_branch"),
                 "ref": run.get("ref"),
                 "event": run.get("event"),
+                "conclusion": None,
+                "extension_built": False,
+                "extension_required": bool(self.state.get("require_extension")),
+                "completed": False,
             }
         )
-        self._record("release_run_bound", f"run #{run_id}")
+        if isinstance(previous, int) and not isinstance(previous, bool) and previous != run_id:
+            self._record("release_run_rebound", f"#{previous} -> #{run_id}")
+        else:
+            self._record("release_run_bound", f"run #{run_id}")
         self._save()
         print(f"  ✓ 已绑定云端 release.yml 运行 #{run_id}（head_sha={self.sha[:12]}）")
 
@@ -1752,19 +1991,46 @@ class Orchestrator:
                 phase="build_cloud",
             )
 
+    def _valid_cloud_artifact_run_ids(self) -> dict[str, int]:
+        result: dict[str, int] = {}
+        for key in ("linux", "extension"):
+            if not self._platform_done_valid(key):
+                continue
+            info = self.state["builds"].get(key) or {}
+            run_id = info.get("run_id")
+            if isinstance(run_id, int) and not isinstance(run_id, bool):
+                result[key] = run_id
+        return result
+
     def _cloud_artifacts_ready(self) -> bool:
         if not self.state["release_run"].get("completed"):
             return False
-        if not self._platform_done_valid("linux"):
+        run_id = self.state["release_run"].get("run_id")
+        if not isinstance(run_id, int) or isinstance(run_id, bool):
             return False
-        if self.state.get("require_extension") and not self._platform_done_valid("extension"):
-            return False
+        keys = ["linux"]
+        if self.state.get("require_extension"):
+            keys.append("extension")
+        for key in keys:
+            if not self._platform_done_valid(key):
+                return False
+            info = self.state["builds"].get(key) or {}
+            if info.get("run_id") != run_id:
+                return False
         return True
 
     def _download_cloud_artifact(self, key: str, artifact_name: str, run_id: int) -> None:
         if self._platform_done_valid(key):
-            print(f"  ✓ 云端 {key} artifact 已有有效本地副本，跳过重复取件")
-            return
+            info = self.state["builds"].get(key) or {}
+            existing_run = info.get("run_id")
+            if existing_run == run_id:
+                print(f"  ✓ 云端 {key} artifact 已有有效本地副本，跳过重复取件")
+                return
+            raise Failure(
+                f"云端 {key} 产物已来自运行 #{existing_run}，本次绑定 #{run_id}，"
+                "拒绝跨运行拼包；请清理对应产物后重试",
+                phase="build_cloud",
+            )
         dest = self.opts.exchange_dir / self.opts.tag / key
         if dest.exists():
             shutil.rmtree(dest)
@@ -1810,30 +2076,86 @@ class Orchestrator:
             print("  ✓ 云端产物已取件且校验通过，跳过重复等待/取件")
             return
         state_rr = self.state["release_run"]
+        existing_artifacts = self._valid_cloud_artifact_run_ids()
+        if len(set(existing_artifacts.values())) > 1:
+            raise Failure(
+                f"已有云端产物来自不同运行 {existing_artifacts}，拒绝跨运行拼包",
+                phase="build_cloud",
+            )
+        locked_artifact_run = next(iter(existing_artifacts.values()), None)
+        if (
+            locked_artifact_run is not None
+            and state_rr.get("run_id") is not None
+            and int(state_rr["run_id"]) != locked_artifact_run
+        ):
+            raise Failure(
+                f"状态绑定的 release.yml 运行 #{state_rr['run_id']} 与已有云端产物来源 "
+                f"#{locked_artifact_run} 不一致，拒绝跨运行拼包",
+                phase="build_cloud",
+            )
+
         run: dict | None = None
         if state_rr.get("run_id"):
-            run = self._get_run(int(state_rr["run_id"]))
+            bound_id = int(state_rr["run_id"])
+            run = self._get_run(bound_id)
             self._verify_release_run_identity(run)
+            if run.get("status") == "completed" and run.get("conclusion") != "success":
+                if existing_artifacts:
+                    state_rr["conclusion"] = run.get("conclusion")
+                    self._save()
+                    raise Failure(
+                        f"release.yml 运行 #{bound_id} 未成功（conclusion={run.get('conclusion')}）"
+                        "且已有部分云端产物锁定旧运行，拒绝跨运行拼包/取回半成品",
+                        phase="build_cloud",
+                    )
+                runs = self._workspace_runs("release.yml", self.sha)
+                candidate, rejected = self._select_release_candidate(
+                    runs,
+                    min_key=self._recency_key(run),
+                    exclude_ids={bound_id},
+                )
+                if candidate is None:
+                    state_rr["conclusion"] = run.get("conclusion")
+                    self._save()
+                    extra = (
+                        "；更新的运行均被排除（" + "；".join(rejected[:3]) + "）"
+                        if rejected
+                        else ""
+                    )
+                    raise Failure(
+                        f"release.yml 运行 #{bound_id} 未成功（conclusion={run.get('conclusion')}）"
+                        f"{extra}；不取回半成品/旧产物，请修复后重跑",
+                        phase="build_cloud",
+                    )
+                old_conclusion = run.get("conclusion")
+                new_run = candidate["run"]
+                new_id = self._run_id(new_run)
+                self._bind_release_run(new_run)
+                print(
+                    f"  ! 原绑定 release.yml #{bound_id} 未成功（conclusion={old_conclusion}），"
+                    f"续接更新的同仓同 SHA 同标签打包运行 #{new_id}"
+                )
+                run = new_run
         else:
             runs = self._workspace_runs("release.yml", self.sha)
-            matching = self._matching_release_runs(runs)
-            if matching:
-                run = max(matching, key=self._recency_key)
-                self._bind_release_run(run)
-            else:
+            candidate, rejected = self._select_release_candidate(runs)
+            if candidate is None:
                 deadline = time.time() + opts.run_discovery_timeout
-                while run is None:
+                while candidate is None:
                     remaining = deadline - time.time()
                     if remaining <= 0:
                         break
                     time.sleep(min(opts.poll_interval, remaining))
                     runs = self._workspace_runs("release.yml", self.sha)
-                    matching = self._matching_release_runs(runs)
-                    if matching:
-                        run = max(matching, key=self._recency_key)
-                        self._bind_release_run(run)
-                        break
-                if run is None:
+                    candidate, rejected = self._select_release_candidate(runs)
+                if candidate is None:
+                    if self._matching_release_runs(runs):
+                        details = rejected[:5] or ["没有完整打包运行"]
+                        raise Failure(
+                            "release.yml 现有同 SHA 运行均不是完整正确的打包运行，"
+                            "拒绝取件/不自动重触发：" + "；".join(details),
+                            phase="build_cloud",
+                        )
                     if state_rr.get("trigger_attempted"):
                         raise WaitingTimeout(
                             "build_cloud",
@@ -1842,7 +2164,7 @@ class Orchestrator:
                     self._trigger_release_workflow(runs)
                     known = set(state_rr.get("known_run_ids") or [])
                     deadline = time.time() + opts.run_discovery_timeout
-                    while run is None:
+                    while candidate is None:
                         remaining = deadline - time.time()
                         if remaining <= 0:
                             break
@@ -1850,19 +2172,21 @@ class Orchestrator:
                         runs = self._workspace_runs("release.yml", self.sha)
                         new_runs = [
                             item
-                            for item in self._matching_release_runs(runs)
-                            if isinstance(item.get("id"), int) and item["id"] not in known
+                            for item in runs
+                            if isinstance(item.get("id"), int)
+                            and not isinstance(item.get("id"), bool)
+                            and item["id"] not in known
                         ]
-                        if new_runs:
-                            run = max(new_runs, key=self._recency_key)
-                            self._bind_release_run(run)
-                            break
-                    if run is None:
+                        candidate, rejected = self._select_release_candidate(new_runs)
+                    if candidate is None:
                         raise WaitingTimeout(
                             "build_cloud",
-                            "已触发 release.yml 但尚未发现对应运行；不会重复触发，稍后重跑续接",
+                            "已触发 release.yml 但尚未发现完整打包运行；不会重复触发，稍后重跑续接",
                         )
+            run = candidate["run"]
+            self._bind_release_run(run)
 
+        assert run is not None
         run_id = self._run_id(run)
         self._verify_release_run_identity(run)
         deadline = time.time() + opts.release_timeout
@@ -1880,7 +2204,7 @@ class Orchestrator:
             run = self._get_run(run_id)
             self._verify_release_run_identity(run)
         if run.get("conclusion") != "success":
-            self.state["release_run"]["conclusion"] = run.get("conclusion")
+            state_rr["conclusion"] = run.get("conclusion")
             self._save()
             raise Failure(
                 f"release.yml 运行 #{run_id} 未成功（conclusion={run.get('conclusion')}）；"
@@ -1889,35 +2213,13 @@ class Orchestrator:
             )
 
         jobs = self._get_jobs(run_id)
-        linux_jobs = [
-            job for job in jobs if job.get("name") == LINUX_JOB_NAME
-        ]
-        if not linux_jobs or not any(
-            job.get("status") == "completed" and job.get("conclusion") == "success"
-            for job in linux_jobs
-        ):
+        kind, detail = self._assess_release_jobs(run, jobs)
+        if kind != "packaging_ready":
             raise Failure(
-                f"release.yml 运行 #{run_id} 缺少成功的 Linux 构建 job（{LINUX_JOB_NAME}），"
-                "拒绝取件",
+                f"release.yml 运行 #{run_id} 不是完整正确的打包运行（{detail}），拒绝取件",
                 phase="build_cloud",
             )
-        extension_jobs = [job for job in jobs if job.get("name") == EXTENSION_JOB_NAME]
-        extension_built = any(
-            job.get("status") == "completed" and job.get("conclusion") == "success"
-            for job in extension_jobs
-        )
-        if extension_jobs and not extension_built:
-            failed_ext = [
-                job
-                for job in extension_jobs
-                if job.get("conclusion") not in ("skipped", "success")
-            ]
-            if failed_ext:
-                raise Failure(
-                    f"release.yml 运行 #{run_id} 的扩展构建 job 未成功"
-                    f"（conclusion={failed_ext[0].get('conclusion')}），拒绝取件",
-                    phase="build_cloud",
-                )
+        extension_built = self._extension_built_in_jobs(jobs)
         if self.state.get("require_extension") and not extension_built:
             raise Failure(
                 "已要求扩展发布（--require-extension），但 release.yml 未成功构建/上传 "
@@ -1927,6 +2229,14 @@ class Orchestrator:
         self.state["require_extension"] = bool(
             opts.require_extension or self.state.get("require_extension") or extension_built
         )
+        existing_artifacts = self._valid_cloud_artifact_run_ids()
+        for key, artifact_run_id in existing_artifacts.items():
+            if artifact_run_id != run_id:
+                raise Failure(
+                    f"云端 {key} 产物来自运行 #{artifact_run_id}，本次绑定 #{run_id}，"
+                    "拒绝跨运行拼包",
+                    phase="build_cloud",
+                )
         state_rr.update(
             {
                 "run_id": run_id,
@@ -1952,6 +2262,7 @@ class Orchestrator:
 
     def phase_build_parallel(self) -> None:
         self._set_phase("build")
+        self.verify_workspace_matches_target("并行构建/取件前")
         local_tasks: list[str] = []
         if not self._platform_done_valid("macos"):
             local_tasks.append("macos")
@@ -2021,6 +2332,7 @@ class Orchestrator:
 
     def phase_merge(self) -> None:
         self._set_phase("merge")
+        self.verify_workspace_matches_target("合并产物前")
         if self._merge_valid():
             print("  ✓ 合并产物已校验且校验和一致，跳过重复合并")
             return
@@ -2160,6 +2472,7 @@ class Orchestrator:
             print("  ✓ 草稿已核对（状态命中），等待显式 --publish 授权公开；未重复上传")
             return True
         if opts.publish:
+            self.verify_workspace_matches_target("公开发布前")
             print("\n▶ 公开 Release（release_publish，草稿核对通过后才公开；线上验真延后）")
             result = self._run(
                 [*self._release_publish_command(), "--defer-online-verify"],
@@ -2197,6 +2510,7 @@ class Orchestrator:
             print(f"  ✓ Release {opts.tag} 已公开（明确 --publish 授权）")
             return False
 
+        self.verify_workspace_matches_target("草稿上传前")
         print("\n▶ 草稿上传与远端核对（release_publish --draft-only，不公开）")
         result = self._run(
             [*self._release_publish_command(), "--draft-only"],
@@ -2365,45 +2679,183 @@ class Orchestrator:
         self._save()
         print(f"  ✓ 已刷新更新中转 latest.json（HTTP {status}，响应 {len(body)} 字节）")
 
+    def _website_confirm_url(self) -> str:
+        raw = self.opts.website_url
+        if raw is None:
+            return release_online_verify.DEFAULT_WEBSITE_URL
+        return raw.strip()
+
+    def _website_live_errors(self) -> list[str]:
+        url = self._website_confirm_url()
+        if not url:
+            return []
+        fetched = self._http_fetch(url)
+        status = int(fetched.get("status", 0) or 0)
+        if status != 200:
+            detail = str(fetched.get("error") or "").strip()
+            suffix = f"（{detail}）" if detail else ""
+            return [f"线上官网 {url} 返回 HTTP {status}（期望 200）{suffix}"]
+        body = fetched.get("body") or b""
+        if not body:
+            return [f"线上官网 {url} 返回空页面"]
+        html = body.decode("utf-8", errors="replace") if isinstance(body, bytes) else str(body)
+        return [
+            f"线上官网 {url}：{problem}"
+            for problem in release_online_verify.check_website_sync(html, self.opts.tag)
+        ]
+
+    def _confirm_website_online(self) -> None:
+        """部署命令成功 != 线上已切版：有限复查线上官网，超时则不标确认/完成。"""
+        timeout = max(0.0, self.opts.website_confirm_timeout)
+        deadline = time.time() + timeout
+        attempts = 0
+        last_errors: list[str] = []
+        while True:
+            attempts += 1
+            last_errors = self._website_live_errors()
+            if not last_errors:
+                self.state["website"].update(
+                    {
+                        "confirmed": True,
+                        "confirmed_at": _now_iso(),
+                        "confirm_attempts": attempts,
+                    }
+                )
+                self.state["website"].pop("last_confirm_errors", None)
+                self._record("website_confirmed", f"attempts={attempts}")
+                self._save()
+                print(f"  ✓ 线上官网已确认切换到 {self.opts.tag}（复查 {attempts} 次）")
+                return
+            self.state["website"]["confirmed"] = False
+            self.state["website"]["last_confirm_errors"] = last_errors[:5]
+            self._save()
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                raise WaitingTimeout(
+                    "website",
+                    f"官网部署命令已完成，但线上官网在 {timeout:g}s 内未确认切换到 "
+                    f"{self.opts.tag}（{'；'.join(last_errors[:3])}）；不会标记完成，"
+                    "稍后重跑会重新部署并确认",
+                )
+            time.sleep(min(self.opts.poll_interval, remaining))
+
+    def _export_website_snapshot(self, temp_root: Path) -> Path:
+        """从候选精确提交导出仅跟踪文件，避免夹带工作区未跟踪/忽略文件。"""
+        archive = temp_root / "website.tar"
+        result = self._git(
+            "archive", "--format=tar", "-o", str(archive), self.sha, "website"
+        )
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout).strip()
+            raise Failure(
+                f"无法从候选提交 {self.sha[:12]} 导出官网跟踪文件：{detail}",
+                phase="website",
+            )
+        snapshot = temp_root / "snapshot"
+        snapshot.mkdir(parents=True, exist_ok=True)
+        try:
+            with tarfile.open(archive, "r:") as archive_file:
+                members = archive_file.getmembers()
+                for member in members:
+                    member_path = Path(member.name)
+                    if member_path.is_absolute() or ".." in member_path.parts:
+                        raise Failure(
+                            f"官网导出归档含非法路径：{member.name!r}", phase="website"
+                        )
+                    if not (member.isfile() or member.isdir()):
+                        raise Failure(
+                            f"官网导出归档含不支持的条目类型：{member.name!r}",
+                            phase="website",
+                        )
+                archive_file.extractall(snapshot, members=members)
+        except tarfile.TarError as exc:
+            raise Failure(f"无法解包官网候选快照：{exc}", phase="website")
+        site = snapshot / "website"
+        if not (site / "index.html").is_file():
+            raise Failure("候选提交缺少 website/index.html，拒绝部署空官网", phase="website")
+        return site
+
     def phase_post_publish(self) -> None:
         opts = self.opts
         self._set_phase("website")
-        if self.state["website"].get("deployed"):
-            print("  ✓ 官网已部署（状态命中，跳过重复部署）")
-        else:
-            if not (opts.root / "website" / "index.html").is_file():
-                raise Failure("缺少 website/index.html，拒绝部署空官网", phase="website")
-            deploy_cmd = [
-                "npx",
-                "wrangler",
-                "pages",
-                "deploy",
-                "website",
-                "--project-name",
-                opts.pages_project,
-                "--branch",
-                opts.pages_branch,
-            ]
+        self.verify_workspace_matches_target("发布后收尾/官网部署前")
+        confirmed = bool(self.state["website"].get("confirmed"))
+        if confirmed:
+            live_errors = self._website_live_errors()
+            if live_errors:
+                print(
+                    "  ! 线上官网与已确认状态不一致，重新部署修复："
+                    + "；".join(live_errors[:2])
+                )
+                self.state["website"]["confirmed"] = False
+                self.state["website"]["last_confirm_errors"] = live_errors[:5]
+                self._record("website_confirmation_lost", "；".join(live_errors[:3]))
+                self._save()
+                confirmed = False
+            else:
+                print("  ✓ 官网已确认目标版本（状态命中，跳过重复部署）")
+        if not confirmed:
             print(
-                f"\n▶ 部署官网（Cloudflare Pages 项目 {opts.pages_project}，分支 {opts.pages_branch}）"
+                f"\n▶ 部署官网（Cloudflare Pages 项目 {opts.pages_project}，"
+                f"分支 {opts.pages_branch}；仅导出候选提交跟踪文件）"
             )
-            result = self._run(deploy_cmd, timeout=900)
-            if result.timed_out:
-                raise WaitingTimeout("website", "官网部署超时")
-            if result.returncode != 0:
-                _print_result("官网部署失败", result, stream=sys.stderr)
-                raise Failure("官网部署失败（未完成发布收尾）", phase="website")
-            if result.stdout:
-                print(result.stdout, end="" if result.stdout.endswith("\n") else "\n")
-            self.state["website"] = {
-                "deployed": True,
-                "project": opts.pages_project,
-                "branch": opts.pages_branch,
-                "at": _now_iso(),
-            }
-            self._record("website_deployed", f"{opts.pages_project}/{opts.pages_branch}")
+            self.state["website"]["deploy_attempts"] = (
+                int(self.state["website"].get("deploy_attempts") or 0) + 1
+            )
+            try:
+                with tempfile.TemporaryDirectory(
+                    prefix="fullfold-orchestrator-website-"
+                ) as tmp:
+                    deploy_dir = self._export_website_snapshot(Path(tmp))
+                    deploy_cmd = [
+                        "npx",
+                        "wrangler",
+                        "pages",
+                        "deploy",
+                        str(deploy_dir),
+                        "--project-name",
+                        opts.pages_project,
+                        "--branch",
+                        opts.pages_branch,
+                    ]
+                    result = self._run(deploy_cmd, timeout=900)
+                    if result.timed_out:
+                        raise WaitingTimeout("website", "官网部署超时")
+                    if result.returncode != 0:
+                        _print_result("官网部署失败", result, stream=sys.stderr)
+                        self.state["website"].update(
+                            {"deployed": False, "confirmed": False}
+                        )
+                        self._save()
+                        raise Failure("官网部署失败（未完成发布收尾）", phase="website")
+                    if result.stdout:
+                        print(
+                            result.stdout,
+                            end="" if result.stdout.endswith("\n") else "\n",
+                        )
+            except (Failure, WaitingTimeout):
+                self.state["website"]["confirmed"] = False
+                self._save()
+                raise
+            # 命令成功只代表已提交部署；线上确认单独进行。
+            self.state["website"].update(
+                {
+                    "deployed": True,
+                    "confirmed": False,
+                    "at": _now_iso(),
+                    "project": opts.pages_project,
+                    "branch": opts.pages_branch,
+                    "source_commit": self.sha,
+                }
+            )
+            self.state["website"].pop("last_confirm_errors", None)
+            self._record(
+                "website_deployed",
+                f"{opts.pages_project}/{opts.pages_branch} source={self.sha[:12]}",
+            )
             self._save()
-            print("  ✓ 官网已部署")
+            print("  ✓ 官网部署命令成功（等待线上确认）")
+            self._confirm_website_online()
 
         self._set_phase("latest")
         self._refresh_latest()
@@ -2584,6 +3036,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="标签推送后/触发后等待 GitHub 出现对应 run 的发现超时秒数",
     )
     parser.add_argument("--online-timeout", type=float, default=300.0, help="线上验真超时秒数")
+    parser.add_argument(
+        "--website-confirm-timeout",
+        type=float,
+        default=60.0,
+        help="官网部署命令成功后有限复查线上版本的秒数（默认 60）",
+    )
     parser.add_argument("--poll-interval", type=float, default=20.0, help="等待 run 的轮询间隔秒数（仅本次进程内有界等待）")
     parser.add_argument("--http-timeout", type=float, default=30.0, help="更新中转 HTTP 请求超时秒数")
     parser.add_argument(
@@ -2621,7 +3079,7 @@ def _build_options(args: argparse.Namespace) -> Options:
         notes_file = notes_file.resolve()
     if args.poll_interval <= 0:
         raise Failure("--poll-interval 必须大于 0", code=2)
-    for name in ("ci_timeout", "main_quick_timeout", "build_timeout", "release_timeout", "download_timeout", "publish_timeout", "run_discovery_timeout", "online_timeout", "http_timeout"):
+    for name in ("ci_timeout", "main_quick_timeout", "build_timeout", "release_timeout", "download_timeout", "publish_timeout", "run_discovery_timeout", "online_timeout", "website_confirm_timeout", "http_timeout"):
         if getattr(args, name) < 0:
             raise Failure(f"--{name.replace('_', '-')} 不能为负", code=2)
     if args.mac_ssh and not args.mac_dir:
@@ -2661,6 +3119,7 @@ def _build_options(args: argparse.Namespace) -> Options:
         publish_timeout=args.publish_timeout,
         run_discovery_timeout=args.run_discovery_timeout,
         online_timeout=args.online_timeout,
+        website_confirm_timeout=args.website_confirm_timeout,
         poll_interval=args.poll_interval,
         http_timeout=args.http_timeout,
     )
