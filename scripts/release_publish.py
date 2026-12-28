@@ -26,6 +26,9 @@ Ubuntu 云端打包上传 artifact，合并后的完整 `dist/<tag>/` 在本机�
   python3 scripts/release_publish.py --self-test
   python3 scripts/release_publish.py --tag vx.y.z --dist dist/vx.y.z \\
       --notes-file <发版说明.md> [--require-extension] [--draft-only] [--dry-run]
+  # 交给上层编排在官网/更新中转同步后再验真时追加 --defer-online-verify
+  python3 scripts/release_publish.py --tag vx.y.z --dist dist/vx.y.z \\
+      --notes-file <发版说明.md> [--require-extension] [--defer-online-verify]
 
 退出码：0 通过，1 门禁/上传/验真失败，2 用法错误。
 """
@@ -176,6 +179,7 @@ def run_publish(
     require_extension: bool = False,
     draft_only: bool = False,
     dry_run: bool = False,
+    defer_online_verify: bool = False,
     runner=run_command,
     root: Path = ROOT,
 ) -> int:
@@ -417,8 +421,14 @@ def run_publish(
             file=sys.stderr,
         )
         return 1
-    print(f"  ✓ 已公开 {tag}，开始发布后线上验真")
+    print(f"  ✓ 已公开 {tag}")
+    if defer_online_verify:
+        print(
+            "  （--defer-online-verify：线上验真延后，由上层编排在官网部署与更新中转刷新后执行）"
+        )
+        return 0
 
+    print(f"  ✓ 已公开 {tag}，开始发布后线上验真")
     print("\n▶ 发布后线上验真（release_online_verify --online --check-repo-sync）")
     online = runner(online_cmd, cwd=root)
     if online.stdout:
@@ -805,6 +815,32 @@ def self_test() -> int:
             and f"gh release edit {tag} --draft=true" in err,
         )
 
+        # 11b. --defer-online-verify 公开后不立即跑线上验真，交给上层编排收尾。
+        case = tmp / "defer-online"
+        dist, notes, sums = prepare(case)
+        runner, calls = _fake_runner(dist, sums)
+        code, out, _err = _capture(
+            lambda: run_publish(
+                tag,
+                dist,
+                notes,
+                defer_online_verify=True,
+                runner=runner,
+                root=case,
+            )
+        )
+        expect(
+            "--defer-online-verify 公开后延后线上验真",
+            code == 0
+            and any("--draft=false" in cmd for cmd in calls)
+            and not any(
+                "scripts/release_online_verify.py" in " ".join(cmd)
+                and "--online" in cmd
+                for cmd in calls
+            )
+            and "线上验真延后" in out,
+        )
+
         # 12. --dry-run 只过门禁与打印，不调用 gh。
         case = tmp / "dry-run"
         dist, notes, sums = prepare(case)
@@ -916,6 +952,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--require-extension", action="store_true", help="要求包含扩展离线 zip")
     parser.add_argument("--draft-only", action="store_true", help="只上传草稿并核对远端，不公开")
     parser.add_argument("--dry-run", action="store_true", help="只运行前置门禁并打印计划，不调用 gh")
+    parser.add_argument(
+        "--defer-online-verify",
+        action="store_true",
+        help="公开后不立即执行线上验真（由上层编排在官网部署与更新中转刷新后统一验真）",
+    )
     args = parser.parse_args(argv)
 
     if args.self_test:
@@ -929,6 +970,7 @@ def main(argv: list[str] | None = None) -> int:
         require_extension=args.require_extension,
         draft_only=args.draft_only,
         dry_run=args.dry_run,
+        defer_online_verify=args.defer_online_verify,
     )
 
 

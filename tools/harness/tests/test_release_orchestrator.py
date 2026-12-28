@@ -1,0 +1,2050 @@
+"""release_orchestrator 的隔离模拟测试（假 gh/ssh/scp/npx/pwsh，绝不联网或真发版）。
+
+所有子进程都使用隔离的 HOME / APPDATA / LOCALAPPDATA / TMPDIR / QUIET_MD_HOME，
+git 远端指向临时 bare 仓库；设置 FULLFOLD_ORCH_KEEP_TMP=1 可保留临时目录供复核。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+TESTS_DIR = Path(__file__).resolve().parent
+ROOT = TESTS_DIR.parents[2]
+REAL_SCRIPTS = ROOT / "scripts"
+
+FAKE_GH = r'''#!/usr/bin/env python3
+import base64
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+STATE = Path(os.environ["FAKE_GH_STATE"])
+LOG = Path(os.environ["FAKE_LOG"])
+CONTROL = Path(os.environ["FAKE_CONTROL"]) if os.environ.get("FAKE_CONTROL") else None
+ORIGIN = os.environ.get("FAKE_ORIGIN")
+ARTIFACT_DIR = Path(os.environ["FAKE_ARTIFACT_DIR"]) if os.environ.get("FAKE_ARTIFACT_DIR") else None
+CI_JOBS = [
+    "Full gates (check.py --full, CI-safe matrix)",
+    "Rust (ubuntu-22.04)",
+    "Rust (windows-2022)",
+    "Rust (macos-15-intel)",
+    "Real GUI Matrix Gate (Windows, strict, manual)",
+]
+EXT_JOB = "Browser Extension (Chromium MV3)"
+LINUX_JOB = "Linux (x86_64)"
+
+
+def log(argv, **extra):
+    entry = {"ts": time.time(), "argv": argv}
+    entry.update(extra)
+    with LOG.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+
+def load():
+    return json.loads(STATE.read_text(encoding="utf-8"))
+
+
+def save(state):
+    tmp = STATE.with_name(STATE.name + f".tmp.{os.getpid()}")
+    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(STATE)
+
+
+def control():
+    if CONTROL and CONTROL.is_file():
+        try:
+            return json.loads(CONTROL.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+    return {}
+
+
+def iso(ts):
+    return datetime.fromtimestamp(ts, timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def refresh(state):
+    now = time.time()
+    changed = False
+    for kind in ("ci_runs", "release_runs"):
+        for run in state.get(kind, []):
+            if run.get("status") == "completed":
+                continue
+            delay = run.get("auto_complete_after")
+            created = float(run.get("created_epoch", now))
+            if delay is not None and now - created >= float(delay):
+                run["status"] = "completed"
+                run["conclusion"] = run.get("auto_conclusion", "success")
+                jobs = state.get("jobs_by_run", {}).get(str(run["id"]), [])
+                job_conclusion = run.get("job_conclusion", "success" if run["conclusion"] == "success" else "failure")
+                for job in jobs:
+                    if job.get("conclusion") == "skipped":
+                        continue
+                    job["status"] = "completed"
+                    job["conclusion"] = job_conclusion if run["conclusion"] == "success" else "failure"
+                changed = True
+    if changed:
+        save(state)
+    return state
+
+
+def remote_tag_sha(state):
+    if not ORIGIN:
+        return None
+    proc = subprocess.run(
+        ["git", "--git-dir", ORIGIN, "rev-parse", "--verify", "--quiet", f"refs/tags/{state['tag']}^{{commit}}"],
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        return None
+    return proc.stdout.strip()
+
+
+def ensure_tag_push_run(state):
+    if not state.get("auto_tag_push_run", True):
+        return state
+    if remote_tag_sha(state) != state["sha"]:
+        return state
+    existing = [
+        run for run in state.get("release_runs", [])
+        if run.get("event") == "push" and run.get("head_branch") == state["tag"]
+        and run.get("head_sha") == state["sha"]
+    ]
+    if existing:
+        return state
+    run_id = int(state["next_run_id"])
+    state["next_run_id"] = run_id + 1
+    now = time.time()
+    ext_enabled = bool(state.get("release_extension", False))
+    jobs = [
+        {"name": "Resolve release tag", "status": "queued", "conclusion": None},
+        {"name": LINUX_JOB, "status": "queued", "conclusion": None},
+    ]
+    if ext_enabled:
+        jobs.append({"name": EXT_JOB, "status": "queued", "conclusion": None})
+    else:
+        jobs.append({"name": EXT_JOB, "status": "completed", "conclusion": "skipped"})
+    run = {
+        "id": run_id,
+        "head_sha": state["sha"],
+        "head_branch": state["tag"],
+        "ref": f"refs/tags/{state['tag']}",
+        "event": "push",
+        "path": ".github/workflows/release.yml",
+        "status": "in_progress",
+        "conclusion": None,
+        "created_at": iso(now),
+        "created_epoch": now,
+        "auto_complete_after": state.get("release_auto_complete_after", 0.25),
+        "auto_conclusion": state.get("release_auto_conclusion", "success"),
+        "html_url": f"https://example.invalid/actions/runs/{run_id}",
+    }
+    state.setdefault("release_runs", []).append(run)
+    state.setdefault("jobs_by_run", {})[str(run_id)] = jobs
+    save(state)
+    return state
+
+
+def create_ci_run(state, ref):
+    run_id = int(state["next_run_id"])
+    state["next_run_id"] = run_id + 1
+    now = time.time()
+    jobs = [{"name": name, "status": "queued", "conclusion": None} for name in CI_JOBS]
+    run = {
+        "id": run_id,
+        "head_sha": state["sha"],
+        "head_branch": ref,
+        "ref": f"refs/heads/{ref}",
+        "event": "workflow_dispatch",
+        "path": ".github/workflows/ci.yml",
+        "status": "in_progress",
+        "conclusion": None,
+        "created_at": iso(now),
+        "created_epoch": now,
+        "auto_complete_after": state.get("ci_auto_complete_after", 0.25),
+        "auto_conclusion": state.get("ci_auto_conclusion", "success"),
+        "html_url": f"https://example.invalid/actions/runs/{run_id}",
+    }
+    state.setdefault("ci_runs", []).append(run)
+    state.setdefault("jobs_by_run", {})[str(run_id)] = jobs
+    save(state)
+    return run
+
+
+def create_release_dispatch_run(state, ref):
+    run_id = int(state["next_run_id"])
+    state["next_run_id"] = run_id + 1
+    now = time.time()
+    ext_enabled = bool(state.get("release_extension", False))
+    jobs = [
+        {"name": "Resolve release tag", "status": "queued", "conclusion": None},
+        {"name": LINUX_JOB, "status": "queued", "conclusion": None},
+        {"name": EXT_JOB, "status": "queued", "conclusion": None}
+        if ext_enabled
+        else {"name": EXT_JOB, "status": "completed", "conclusion": "skipped"},
+    ]
+    run = {
+        "id": run_id,
+        "head_sha": state["sha"],
+        "head_branch": ref,
+        "ref": f"refs/tags/{ref}",
+        "event": "workflow_dispatch",
+        "path": ".github/workflows/release.yml",
+        "status": "in_progress",
+        "conclusion": None,
+        "created_at": iso(now),
+        "created_epoch": now,
+        "auto_complete_after": state.get("release_auto_complete_after", 0.25),
+        "auto_conclusion": state.get("release_auto_conclusion", "success"),
+        "html_url": f"https://example.invalid/actions/runs/{run_id}",
+    }
+    state.setdefault("release_runs", []).append(run)
+    state.setdefault("jobs_by_run", {})[str(run_id)] = jobs
+    save(state)
+    return run
+
+
+def handle_api(state, endpoint):
+    state = refresh(state)
+    if "/actions/workflows/ci.yml/runs" in endpoint:
+        match = re.search(r"head_sha=([0-9a-fA-F]+)", endpoint)
+        sha = match.group(1) if match else None
+        runs = [run for run in state.get("ci_runs", []) if not sha or run.get("head_sha") == sha]
+        print(json.dumps({"workflow_runs": runs}, ensure_ascii=False))
+        return 0
+    if "/actions/workflows/release.yml/runs" in endpoint:
+        state = ensure_tag_push_run(state)
+        state = refresh(state)
+        match = re.search(r"head_sha=([0-9a-fA-F]+)", endpoint)
+        sha = match.group(1) if match else None
+        runs = [run for run in state.get("release_runs", []) if not sha or run.get("head_sha") == sha]
+        print(json.dumps({"workflow_runs": runs}, ensure_ascii=False))
+        return 0
+    match = re.search(r"/actions/runs/(\d+)/jobs", endpoint)
+    if match:
+        run_id = match.group(1)
+        state = refresh(state)
+        jobs = state.get("jobs_by_run", {}).get(run_id, [])
+        print(json.dumps({"jobs": jobs}, ensure_ascii=False))
+        return 0
+    match = re.search(r"/actions/runs/(\d+)$", endpoint)
+    if match:
+        run_id = int(match.group(1))
+        state = refresh(state)
+        for run in state.get("ci_runs", []) + state.get("release_runs", []):
+            if run.get("id") == run_id:
+                print(json.dumps(run, ensure_ascii=False))
+                return 0
+        print("run not found", file=sys.stderr)
+        return 1
+    match = re.search(r"/releases/tags/([^/?]+)$", endpoint)
+    if match:
+        tag = match.group(1)
+        ctrl = control()
+        if ctrl.get("fail_release_api"):
+            print("simulated release api failure", file=sys.stderr)
+            return 1
+        release = state.get("releases", {}).get(tag)
+        if not release:
+            print("release not found", file=sys.stderr)
+            return 1
+        assets = [
+            {
+                "name": name,
+                "browser_download_url": f"https://example.invalid/downloads/{tag}/{name}",
+                "size": size,
+            }
+            for name, size in sorted(release.get("assets", {}).items())
+        ]
+        print(
+            json.dumps(
+                {
+                    "tag_name": tag,
+                    "html_url": f"https://example.invalid/releases/{tag}",
+                    "body": f"fixture release {tag}",
+                    "published_at": release.get("published_at", "2026-12-01T00:00:00Z"),
+                    "assets": assets,
+                },
+                ensure_ascii=False,
+            )
+        )
+        return 0
+    print(f"unknown api endpoint: {endpoint}", file=sys.stderr)
+    return 1
+
+
+def main():
+    argv = sys.argv[1:]
+    log(argv, cwd=os.getcwd())
+    state = load()
+    ctrl = control()
+    if not argv:
+        return 2
+    if argv[0] == "api":
+        if len(argv) < 2:
+            return 2
+        return handle_api(state, argv[1])
+    if argv[:2] == ["workflow", "run"]:
+        if len(argv) < 3:
+            return 2
+        workflow = argv[2]
+        ref = None
+        inputs = {}
+        index = 3
+        while index < len(argv):
+            if argv[index] == "--ref" and index + 1 < len(argv):
+                ref = argv[index + 1]
+                index += 2
+            elif argv[index] in ("-f", "--raw-field", "-F", "--field") and index + 1 < len(argv):
+                key, _, value = argv[index + 1].partition("=")
+                inputs[key] = value
+                index += 2
+            else:
+                index += 1
+        if workflow == "ci.yml":
+            if ctrl.get("fail_ci_trigger"):
+                print("simulated ci trigger failure", file=sys.stderr)
+                return 1
+            create_ci_run(state, ref or "main")
+            print("Created workflow_dispatch event")
+            return 0
+        if workflow == "release.yml":
+            if ctrl.get("fail_release_trigger"):
+                print("simulated release trigger failure", file=sys.stderr)
+                return 1
+            create_release_dispatch_run(state, ref or state["tag"])
+            print("Created workflow_dispatch event")
+            return 0
+        print(f"unknown workflow: {workflow}", file=sys.stderr)
+        return 1
+    if argv[:2] == ["release", "view"] and len(argv) >= 4:
+        tag = argv[2]
+        release = state.get("releases", {}).get(tag)
+        if not release:
+            print("release not found", file=sys.stderr)
+            return 1
+        if "--json" in argv and "assets" in argv[argv.index("--json") + 1]:
+            payload = {
+                "isDraft": bool(release.get("isDraft")),
+                "assets": [
+                    {"name": name, "size": size}
+                    for name, size in sorted(release.get("assets", {}).items())
+                ],
+            }
+            print(json.dumps(payload, ensure_ascii=False))
+            return 0
+        print(tag)
+        return 0
+    if argv[:2] == ["release", "create"] and len(argv) >= 3:
+        tag = argv[2]
+        if ctrl.get("fail_release_create"):
+            print("simulated create failure", file=sys.stderr)
+            return 1
+        if tag in state.get("releases", {}):
+            print("release already exists", file=sys.stderr)
+            return 1
+        files = []
+        skip_next = False
+        for token in argv[3:]:
+            if skip_next:
+                skip_next = False
+                continue
+            if token in ("--title", "--notes-file", "--notes", "--target"):
+                skip_next = True
+                continue
+            if token.startswith("-"):
+                continue
+            files.append(token)
+        cwd = Path(os.getcwd())
+        assets = {}
+        for name in files:
+            path = cwd / name
+            if not path.is_file():
+                print(f"missing asset: {name}", file=sys.stderr)
+                return 1
+            assets[path.name] = path.stat().st_size
+        sums_path = cwd / "SHA256SUMS.txt"
+        if not sums_path.is_file():
+            print("missing SHA256SUMS.txt", file=sys.stderr)
+            return 1
+        state.setdefault("releases", {})[tag] = {
+            "isDraft": True,
+            "assets": assets,
+            "sums_b64": base64.b64encode(sums_path.read_bytes()).decode("ascii"),
+        }
+        save(state)
+        print(f"created draft {tag}")
+        return 0
+    if argv[:2] == ["release", "upload"] and len(argv) >= 3:
+        tag = argv[2]
+        if ctrl.get("fail_release_upload"):
+            print("simulated upload failure", file=sys.stderr)
+            return 1
+        release = state.get("releases", {}).get(tag)
+        if not release or not release.get("isDraft"):
+            print("draft release not found", file=sys.stderr)
+            return 1
+        files = []
+        for token in argv[3:]:
+            if token.startswith("-"):
+                continue
+            files.append(token)
+        cwd = Path(os.getcwd())
+        assets = {}
+        for name in files:
+            path = cwd / name
+            if not path.is_file():
+                print(f"missing asset: {name}", file=sys.stderr)
+                return 1
+            assets[path.name] = path.stat().st_size
+        sums_path = cwd / "SHA256SUMS.txt"
+        release["assets"] = assets
+        release["sums_b64"] = base64.b64encode(sums_path.read_bytes()).decode("ascii")
+        save(state)
+        print(f"uploaded to {tag}")
+        return 0
+    if argv[:2] == ["release", "edit"] and len(argv) >= 3:
+        tag = argv[2]
+        if "--draft=false" in argv:
+            if ctrl.get("fail_publish"):
+                print("simulated publish failure", file=sys.stderr)
+                return 1
+            release = state.get("releases", {}).get(tag)
+            if not release or not release.get("isDraft"):
+                print("draft release not found", file=sys.stderr)
+                return 1
+            release["isDraft"] = False
+            release["published_at"] = "2026-12-01T00:00:00Z"
+            save(state)
+            print(f"published {tag}")
+            return 0
+        release = state.get("releases", {}).get(tag)
+        if not release:
+            print("release not found", file=sys.stderr)
+            return 1
+        print(f"updated draft {tag}")
+        return 0
+    if argv[:2] == ["release", "download"] and len(argv) >= 3:
+        tag = argv[2]
+        if ctrl.get("fail_release_download"):
+            print("simulated download failure", file=sys.stderr)
+            return 1
+        pattern = None
+        target_dir = None
+        index = 3
+        while index < len(argv):
+            if argv[index] == "--pattern" and index + 1 < len(argv):
+                pattern = argv[index + 1]
+                index += 2
+            elif argv[index] == "--dir" and index + 1 < len(argv):
+                target_dir = Path(argv[index + 1])
+                index += 2
+            else:
+                index += 1
+        release = state.get("releases", {}).get(tag)
+        if not release or pattern != "SHA256SUMS.txt" or not target_dir:
+            print("invalid download params", file=sys.stderr)
+            return 1
+        target_dir.mkdir(parents=True, exist_ok=True)
+        (target_dir / pattern).write_bytes(base64.b64decode(release["sums_b64"]))
+        return 0
+    if argv[0] == "run" and len(argv) >= 2 and argv[1] == "download":
+        run_id = None
+        artifact = None
+        target_dir = None
+        index = 2
+        while index < len(argv):
+            token = argv[index]
+            if token.isdigit() and run_id is None:
+                run_id = int(token)
+                index += 1
+            elif token == "-n" and index + 1 < len(argv):
+                artifact = argv[index + 1]
+                index += 2
+            elif token == "-D" and index + 1 < len(argv):
+                target_dir = Path(argv[index + 1])
+                index += 2
+            else:
+                index += 1
+        if ctrl.get("fail_run_download") or not run_id or not artifact or not target_dir:
+            print("simulated run download failure", file=sys.stderr)
+            return 1
+        state = refresh(state)
+        run = next(
+            (item for item in state.get("release_runs", []) if item.get("id") == run_id),
+            None,
+        )
+        if not run or run.get("head_sha") != state["sha"] or run.get("status") != "completed" or run.get("conclusion") != "success":
+            print("bound run not completed success / wrong sha", file=sys.stderr)
+            return 1
+        if not ARTIFACT_DIR:
+            print("artifact dir not configured", file=sys.stderr)
+            return 1
+        source = ARTIFACT_DIR / artifact
+        if not source.is_dir():
+            print(f"artifact missing: {artifact}", file=sys.stderr)
+            return 1
+        target_dir.mkdir(parents=True, exist_ok=True)
+        for item in source.iterdir():
+            if item.is_file():
+                shutil.copy2(item, target_dir / item.name)
+        return 0
+    print(f"unsupported gh invocation: {argv}", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+'''
+
+
+FAKE_SSH = r'''#!/usr/bin/env python3
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+LOG = Path(os.environ["FAKE_LOG"])
+argv = sys.argv[1:]
+entry = {"ts": time.time(), "argv": ["ssh", *argv]}
+with LOG.open("a", encoding="utf-8") as handle:
+    handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+index = 0
+while index < len(argv):
+    token = argv[index]
+    if token in ("-F", "-o", "-p", "-i"):
+        index += 2
+        continue
+    if token.startswith("-"):
+        index += 1
+        continue
+    break
+if index + 1 >= len(argv):
+    print("ssh missing command", file=sys.stderr)
+    sys.exit(2)
+host = argv[index]
+command = " ".join(argv[index + 1:])
+entry["host"] = host
+entry["command"] = command
+with LOG.open("a", encoding="utf-8") as handle:
+    handle.write(json.dumps({"ts": time.time(), "event": "ssh_exec", "host": host, "command": command}, ensure_ascii=False) + "\n")
+proc = subprocess.run(command, shell=True, executable="/bin/sh", capture_output=True, text=True)
+if proc.stdout:
+    sys.stdout.write(proc.stdout)
+if proc.stderr:
+    sys.stderr.write(proc.stderr)
+sys.exit(proc.returncode)
+'''
+
+
+FAKE_SCP = r'''#!/usr/bin/env python3
+import json
+import os
+import shutil
+import sys
+import time
+from pathlib import Path
+
+LOG = Path(os.environ["FAKE_LOG"])
+CONTROL = Path(os.environ["FAKE_CONTROL"]) if os.environ.get("FAKE_CONTROL") else None
+argv = sys.argv[1:]
+with LOG.open("a", encoding="utf-8") as handle:
+    handle.write(json.dumps({"ts": time.time(), "argv": ["scp", *argv]}, ensure_ascii=False) + "\n")
+ctrl = {}
+if CONTROL and CONTROL.is_file():
+    try:
+        ctrl = json.loads(CONTROL.read_text(encoding="utf-8"))
+    except Exception:
+        ctrl = {}
+if ctrl.get("fail_scp"):
+    print("simulated scp failure", file=sys.stderr)
+    sys.exit(1)
+positional = []
+index = 0
+while index < len(argv):
+    token = argv[index]
+    if token in ("-F", "-o", "-i", "-P"):
+        index += 2
+        continue
+    if token.startswith("-"):
+        index += 1
+        continue
+    positional.append(token)
+    index += 1
+if len(positional) != 2:
+    print(f"unexpected scp args: {argv}", file=sys.stderr)
+    sys.exit(2)
+source, dest = positional
+if ":" not in source:
+    print("remote source missing host:", file=sys.stderr)
+    sys.exit(2)
+remote_path = Path(source.split(":", 1)[1])
+if not remote_path.is_file():
+    print(f"remote file missing: {remote_path}", file=sys.stderr)
+    sys.exit(1)
+dest_path = Path(dest)
+if dest_path.is_dir():
+    dest_path = dest_path / remote_path.name
+dest_path.parent.mkdir(parents=True, exist_ok=True)
+shutil.copy2(remote_path, dest_path)
+sys.exit(0)
+'''
+
+
+FAKE_NPX = r'''#!/usr/bin/env python3
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+LOG = Path(os.environ["FAKE_LOG"])
+CONTROL = Path(os.environ["FAKE_CONTROL"]) if os.environ.get("FAKE_CONTROL") else None
+argv = sys.argv[1:]
+with LOG.open("a", encoding="utf-8") as handle:
+    handle.write(json.dumps({"ts": time.time(), "event": "npx", "argv": argv}, ensure_ascii=False) + "\n")
+ctrl = {}
+if CONTROL and CONTROL.is_file():
+    try:
+        ctrl = json.loads(CONTROL.read_text(encoding="utf-8"))
+    except Exception:
+        ctrl = {}
+if ctrl.get("fail_website_deploy"):
+    print("simulated website deploy failure", file=sys.stderr)
+    sys.exit(1)
+if len(argv) < 5 or argv[:4] != ["wrangler", "pages", "deploy", "website"]:
+    print(f"unexpected npx args: {argv}", file=sys.stderr)
+    sys.exit(2)
+print("Deployment complete (simulated)")
+sys.exit(0)
+'''
+
+
+FAKE_PWSH = r'''#!/usr/bin/env python3
+import hashlib
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+LOG = Path(os.environ["FAKE_LOG"])
+CONTROL = Path(os.environ["FAKE_CONTROL"]) if os.environ.get("FAKE_CONTROL") else None
+argv = sys.argv[1:]
+with LOG.open("a", encoding="utf-8") as handle:
+    handle.write(json.dumps({"ts": time.time(), "event": "pwsh", "argv": argv}, ensure_ascii=False) + "\n")
+
+
+def flag(name):
+    if name in argv:
+        index = argv.index(name)
+        if index + 1 < len(argv):
+            return argv[index + 1]
+    return None
+
+
+def ctrl_data():
+    if CONTROL and CONTROL.is_file():
+        try:
+            return json.loads(CONTROL.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+    return {}
+
+
+script = flag("-File") or ""
+if script.replace("\\", "/").endswith("scripts/package_windows.ps1"):
+    if ctrl_data().get("fail_windows_build"):
+        print("simulated windows build failure", file=sys.stderr)
+        sys.exit(1)
+    tag = flag("-Tag") or ""
+    if not tag or flag("-Profile") != "dist":
+        print(f"bad package_windows args: {argv}", file=sys.stderr)
+        sys.exit(2)
+    with LOG.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"ts": time.time(), "event": "win_build_start", "tag": tag}, ensure_ascii=False) + "\n")
+    time.sleep(float(os.environ.get("FAKE_BUILD_SLEEP", "0.25")))
+    root = Path(script).resolve().parents[1]
+    out = root / "dist" / tag
+    out.mkdir(parents=True, exist_ok=True)
+    setup = f"Fullfold-{tag}-windows-x64-setup.exe"
+    portable = f"Fullfold-{tag}-windows-x64.zip"
+    (out / setup).write_bytes(f"fixture-windows-setup-{tag}\n".encode("utf-8"))
+    (out / portable).write_bytes(f"fixture-windows-zip-{tag}\n".encode("utf-8"))
+    lines = []
+    for name in sorted([setup, portable]):
+        digest = hashlib.sha256((out / name).read_bytes()).hexdigest()
+        lines.append(f"{digest}  {name}")
+    (out / "SHA256SUMS.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    with LOG.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"ts": time.time(), "event": "win_build_end", "tag": tag}, ensure_ascii=False) + "\n")
+    print(f"Windows fixture package generated: {out}")
+    sys.exit(0)
+if script.replace("\\", "/").endswith("scripts/test_windows_installer.ps1"):
+    installer = flag("-Installer")
+    if not installer or not Path(installer).is_file():
+        print("missing installer for test_windows_installer", file=sys.stderr)
+        sys.exit(1)
+    time.sleep(0.02)
+    print("Windows installer self-test passed (simulated)")
+    sys.exit(0)
+print(f"unexpected pwsh invocation: {argv}", file=sys.stderr)
+sys.exit(2)
+'''
+
+
+PACKAGE_RELEASE_FIXTURE = r'''#!/usr/bin/env python3
+import hashlib
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+LOG_PATH = os.environ.get("FAKE_LOG")
+CONTROL = Path(os.environ["FAKE_CONTROL"]) if os.environ.get("FAKE_CONTROL") else None
+
+
+def log(payload):
+    if LOG_PATH:
+        payload = dict(payload, ts=time.time())
+        with open(LOG_PATH, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(payload, ensure_ascii=False) + "\n")
+
+
+tag = sys.argv[1] if len(sys.argv) > 1 else ""
+args = sys.argv[2:]
+target = ""
+if "--target" in args:
+    index = args.index("--target")
+    if index + 1 < len(args):
+        target = args[index + 1]
+if "--only-app" not in args or "--profile" not in args or target not in ("aarch64-apple-darwin", "x86_64-apple-darwin"):
+    print(f"bad package_release args: {sys.argv[1:]}", file=sys.stderr)
+    sys.exit(2)
+if CONTROL and CONTROL.is_file():
+    try:
+        if json.loads(CONTROL.read_text(encoding="utf-8")).get("fail_mac_build"):
+            print("simulated mac build failure", file=sys.stderr)
+            sys.exit(1)
+    except Exception:
+        pass
+arch = "arm64" if target.startswith("aarch64") else "x86_64"
+log({"event": "mac_build_start", "tag": tag, "target": target})
+time.sleep(float(os.environ.get("FAKE_BUILD_SLEEP", "0.25")))
+root = Path(__file__).resolve().parents[1]
+out = root / "dist" / tag
+out.mkdir(parents=True, exist_ok=True)
+name = f"Fullfold-{tag}-macos-{arch}.dmg"
+(out / name).write_bytes(f"fixture-macos-{tag}-{arch}\n".encode("utf-8"))
+lines = []
+for path in sorted(out.glob("*.dmg")):
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    lines.append(f"{digest}  {path.name}")
+(out / "SHA256SUMS.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+log({"event": "mac_build_end", "tag": tag, "target": target})
+print(f"macOS fixture package generated: {out / name}")
+'''
+
+
+STUB_SCRIPT = r'''#!/usr/bin/env python3
+import sys
+
+if "--fail" in sys.argv[1:]:
+    print("simulated preflight failure", file=sys.stderr)
+    sys.exit(1)
+sys.exit(0)
+'''
+
+
+RELEASE_VERIFY_WRAPPER = r'''#!/usr/bin/env python3
+"""测试夹具：导入真实 release_verify 规则；--self-test 在临时仓库跳过依赖真实源码树的自测。"""
+import importlib.util
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+_spec = importlib.util.spec_from_file_location(
+    "_fullfold_release_verify_impl", HERE / "_release_verify_impl.py"
+)
+_impl = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = _impl
+_spec.loader.exec_module(_impl)
+for _name in dir(_impl):
+    if not _name.startswith("__"):
+        globals()[_name] = getattr(_impl, _name)
+
+if __name__ == "__main__":
+    if "--self-test" in sys.argv[1:]:
+        sys.exit(0)
+    sys.exit(_impl.main(sys.argv[1:]))
+'''
+
+
+ONLINE_VERIFY_STUB = r'''#!/usr/bin/env python3
+import importlib.util
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+LOG = Path(os.environ["FAKE_LOG"]) if os.environ.get("FAKE_LOG") else None
+CONTROL = Path(os.environ["FAKE_CONTROL"]) if os.environ.get("FAKE_CONTROL") else None
+
+
+def _log(argv):
+    if LOG:
+        with LOG.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"ts": time.time(), "event": "online_verify", "argv": argv}, ensure_ascii=False) + "\n")
+
+
+def _read_ctrl():
+    if CONTROL and CONTROL.is_file():
+        try:
+            return json.loads(CONTROL.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+    return {}
+
+
+def _write_ctrl(data):
+    if CONTROL:
+        tmp = CONTROL.with_name(CONTROL.name + f".tmp.{os.getpid()}")
+        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(CONTROL)
+
+
+if __name__ == "__main__":
+    argv = sys.argv[1:]
+    if "--self-test" in argv:
+        sys.exit(0)
+    ctrl = _read_ctrl()
+    if "--check-repo-sync" in argv and ctrl.get("fail_repo_sync"):
+        print("simulated repo sync failure", file=sys.stderr)
+        sys.exit(1)
+    if "--online" in argv:
+        _log(argv)
+        failures = int(ctrl.get("online_verify_failures", 0) or 0)
+        if failures > 0:
+            ctrl["online_verify_failures"] = failures - 1
+            _write_ctrl(ctrl)
+            print("simulated online verification failure", file=sys.stderr)
+            sys.exit(1)
+    sys.exit(0)
+
+
+def _load_impl():
+    path = HERE / "_release_online_verify_impl.py"
+    spec = importlib.util.spec_from_file_location("_fullfold_online_verify_impl", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+_impl = _load_impl()
+DEFAULT_WEBSITE_URL = _impl.DEFAULT_WEBSITE_URL
+DEFAULT_LATEST_URL = _impl.DEFAULT_LATEST_URL
+DEFAULT_RELEASE_BASE = _impl.DEFAULT_RELEASE_BASE
+
+
+def verify_latest_relay(*args, **kwargs):
+    return _impl.verify_latest_relay(*args, **kwargs)
+'''
+
+
+class LatestRelayServer:
+    def __init__(self, tag: str, expected_token: str):
+        self.tag = tag
+        self.expected_token = expected_token
+        self.current = None
+        self.puts: list[dict] = []
+        self.gets = 0
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, _format, *_args):  # noqa: A003
+                return
+
+            def do_GET(self):
+                outer.gets += 1
+                if self.path != "/v1/latest.json":
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                if outer.current is None:
+                    payload = {
+                        "tag_name": "v1.1.0",
+                        "html_url": "https://example.invalid/releases/v1.1.0",
+                        "body": "old",
+                        "published_at": "2026-11-01T00:00:00Z",
+                        "assets": [],
+                    }
+                    header = "STALE"
+                else:
+                    payload = outer.current
+                    header = "HIT"
+                body = json.dumps(payload).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("X-Fullfold-Cache", header)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_PUT(self):
+                length = int(self.headers.get("Content-Length", "0") or "0")
+                raw = self.rfile.read(length)
+                auth = self.headers.get("Authorization", "")
+                expected = f"Bearer {outer.expected_token}"
+                if auth != expected:
+                    self.send_response(401)
+                    self.end_headers()
+                    return
+                try:
+                    payload = json.loads(raw.decode("utf-8"))
+                except json.JSONDecodeError:
+                    self.send_response(400)
+                    self.end_headers()
+                    return
+                outer.current = payload
+                outer.puts.append(
+                    {"payload": payload, "auth_ok": True, "content_type": self.headers.get("Content-Type")}
+                )
+                body = json.dumps({"ok": True}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    @property
+    def url(self) -> str:
+        host, port = self.server.server_address[:2]
+        return f"http://{host}:{port}/v1/latest.json"
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+
+
+class Simulation:
+    def __init__(
+        self,
+        *,
+        target_version: str = "1.2.3",
+        base_version: str = "1.2.2",
+        preexisting_tag_same_sha: bool = False,
+        extension: bool = True,
+    ):
+        self.tag = f"v{target_version}"
+        self.target_version = target_version
+        keep = os.environ.get("FULLFOLD_ORCH_KEEP_TMP") == "1"
+        temp_parent = os.environ.get("TMPDIR") or None
+        self.base = Path(
+            tempfile.mkdtemp(prefix=f"fullfold-orch-sim-{self.tag}-", dir=temp_parent)
+        )
+        self.keep = keep
+        self.home = self.base / "home"
+        self.appdata = self.base / "appdata"
+        self.localappdata = self.base / "localappdata"
+        self.tmpdir = self.base / "tmp"
+        self.quiet_md = self.base / "quiet-md"
+        for directory in (self.home, self.appdata, self.localappdata, self.tmpdir, self.quiet_md):
+            directory.mkdir(parents=True, exist_ok=True)
+        self.gitconfig = self.base / "gitconfig"
+        self.gitconfig.write_text("", encoding="utf-8")
+        self.fakebin = self.base / "bin"
+        self.fakebin.mkdir()
+        self.log = self.base / "fake.log"
+        self.control_path = self.base / "control.json"
+        self.gh_state_path = self.base / "gh-state.json"
+        self.artifacts = self.base / "artifacts"
+        self.artifacts.mkdir()
+        self.repo = self.base / "repo"
+        self.origin = self.base / "origin.git"
+        self.mac_repo = self.base / "mac repo"
+        self.win_repo = self.base / "win repo"
+        self.work_dir = self.base / "work"
+        self.exchange_dir = self.base / "exchange"
+        self.notes = self.base / "notes.md"
+        self.notes.write_text(
+            f"## Fullfold {self.tag} · 更新亮点 / What's New\n\n"
+            f"- Fixture release notes for {self.tag} validation.\n",
+            encoding="utf-8",
+        )
+        self.mac_ssh_config = self.base / "ssh-mac.conf"
+        self.mac_ssh_config.write_text("Host mac-builder\n", encoding="utf-8")
+        self.windows_ssh_config = self.base / "ssh-windows.conf"
+        self.windows_ssh_config.write_text("Host win-builder\n", encoding="utf-8")
+        self.latest_server = LatestRelayServer(self.tag, "fixture-token-123")
+        self.set_control()
+        self._install_fakes()
+        self._setup_git_repo(target_version, base_version, preexisting_tag_same_sha)
+        self._install_repo_scripts()
+        self._setup_artifacts(extension)
+        self._write_initial_gh_state(pre_extension=extension)
+        self._write_control()
+
+    def cleanup(self):
+        try:
+            self.latest_server.close()
+        finally:
+            if self.keep:
+                print(f"[keep] {self.base}")
+            else:
+                shutil.rmtree(self.base, ignore_errors=True)
+
+    def _install_fakes(self):
+        files = {
+            "gh": FAKE_GH,
+            "ssh": FAKE_SSH,
+            "scp": FAKE_SCP,
+            "npx": FAKE_NPX,
+            "pwsh": FAKE_PWSH,
+        }
+        for name, content in files.items():
+            path = self.fakebin / name
+            path.write_text(content, encoding="utf-8")
+            path.chmod(0o755)
+
+    def _git_env(self):
+        env = os.environ.copy()
+        env.update(
+            {
+                "HOME": str(self.home),
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_CONFIG_GLOBAL": str(self.gitconfig),
+                "GIT_TERMINAL_PROMPT": "0",
+                "GIT_AUTHOR_NAME": "alice",
+                "GIT_AUTHOR_EMAIL": "alice@example.com",
+                "GIT_COMMITTER_NAME": "alice",
+                "GIT_COMMITTER_EMAIL": "alice@example.com",
+            }
+        )
+        return env
+
+    def _git(self, args, *, cwd=None, check=True):
+        proc = subprocess.run(
+            ["git", *args],
+            cwd=str(cwd or self.repo),
+            env=self._git_env(),
+            capture_output=True,
+            text=True,
+        )
+        if check and proc.returncode != 0:
+            raise RuntimeError(f"git failed: {args}: {proc.stderr or proc.stdout}")
+        return proc
+
+    def _setup_git_repo(self, target_version, base_version, preexisting_tag_same_sha):
+        self.repo.mkdir()
+        self._git(["-c", "init.defaultBranch=main", "init", "-q"], cwd=self.repo)
+        self._git(["config", "user.name", "alice"])
+        self._git(["config", "user.email", "alice@example.com"])
+        self._git(["config", "commit.gpgsign", "false"])
+        cargo = self.repo / "Cargo.toml"
+        cargo.write_text(
+            f'[workspace.package]\nversion = "{base_version}"\n', encoding="utf-8"
+        )
+        (self.repo / "README.md").write_text("# Fixture\n", encoding="utf-8")
+        (self.repo / "README.zh-CN.md").write_text("# Fixture\n", encoding="utf-8")
+        website = self.repo / "website"
+        website.mkdir()
+        (website / "index.html").write_text("<html><body>fixture</body></html>\n", encoding="utf-8")
+        scripts = self.repo / "scripts"
+        scripts.mkdir()
+        package_script = scripts / "package_release.sh"
+        package_script.write_text(PACKAGE_RELEASE_FIXTURE, encoding="utf-8")
+        package_script.chmod(0o755)
+        (scripts / "package_windows.ps1").write_text("# fixture windows build script\n", encoding="utf-8")
+        (scripts / "test_windows_installer.ps1").write_text("# fixture installer test\n", encoding="utf-8")
+        self._git(["add", "-A"])
+        self._git(["commit", "-q", "-m", "fixture base"])
+        base_sha = self._git(["rev-parse", "HEAD"]).stdout.strip()
+        self._git(["tag", "v" + base_version])
+        subprocess.run(
+            ["git", "-c", "init.defaultBranch=main", "init", "--bare", "-q", str(self.origin)],
+            env=self._git_env(),
+            check=True,
+        )
+        self._git(["remote", "add", "origin", str(self.origin)])
+        self._git(["push", "-q", "origin", "main"])
+        self._git(["push", "-q", "origin", f"refs/tags/v{base_version}"])
+        self._git(["checkout", "-q", "-b", "release-candidate"])
+        cargo.write_text(
+            f'[workspace.package]\nversion = "{target_version}"\n', encoding="utf-8"
+        )
+        self._git(["add", "Cargo.toml"])
+        self._git(["commit", "-q", "-m", "fixture release candidate"])
+        self.target_sha = self._git(["rev-parse", "HEAD"]).stdout.strip()
+        self.base_sha = base_sha
+        self._git(["push", "-q", "origin", "release-candidate"])
+        if preexisting_tag_same_sha:
+            self._git(["tag", self.tag])
+            self._git(["push", "-q", "origin", f"refs/tags/{self.tag}"])
+        for dest in (self.mac_repo, self.win_repo):
+            self._git(
+                ["clone", "-q", "--branch", "release-candidate", str(self.origin), str(dest)],
+                cwd=self.base,
+            )
+            self._git(["config", "user.name", "alice"], cwd=dest)
+            self._git(["config", "user.email", "alice@example.com"], cwd=dest)
+
+    def _install_repo_scripts(self):
+        scripts = self.repo / "scripts"
+        for name in (
+            "release_orchestrator.py",
+            "release_merge.py",
+            "release_ci_gate.py",
+            "release_publish.py",
+        ):
+            shutil.copy2(REAL_SCRIPTS / name, scripts / name)
+        shutil.copy2(
+            REAL_SCRIPTS / "release_verify.py",
+            scripts / "_release_verify_impl.py",
+        )
+        (scripts / "release_verify.py").write_text(
+            RELEASE_VERIFY_WRAPPER, encoding="utf-8"
+        )
+        shutil.copy2(
+            REAL_SCRIPTS / "release_online_verify.py",
+            scripts / "_release_online_verify_impl.py",
+        )
+        (scripts / "release_online_verify.py").write_text(ONLINE_VERIFY_STUB, encoding="utf-8")
+        for name in (
+            "hygiene.py",
+            "layers.py",
+            "payload_limits.py",
+            "extension_version.py",
+            "version_assets.py",
+            "licences.py",
+            "release_features.py",
+            "shared_mock.py",
+            "artifact_verify.py",
+        ):
+            (scripts / name).write_text(STUB_SCRIPT, encoding="utf-8")
+
+    def _setup_artifacts(self, extension):
+        linux_dir = self.artifacts / "release-linux"
+        linux_dir.mkdir(parents=True)
+        linux_name = f"Fullfold-{self.tag}-linux-x86_64.tar.gz"
+        linux_data = f"fixture-linux-{self.tag}\n".encode("utf-8")
+        (linux_dir / linux_name).write_bytes(linux_data)
+        (linux_dir / "SHA256SUMS.txt").write_text(
+            f"{hashlib.sha256(linux_data).hexdigest()}  {linux_name}\n",
+            encoding="utf-8",
+        )
+        if extension:
+            ext_dir = self.artifacts / "release-extension"
+            ext_dir.mkdir(parents=True)
+            ext_name = f"fullfold-extension-chromium-{self.tag}.zip"
+            ext_data = f"fixture-extension-{self.tag}\n".encode("utf-8")
+            (ext_dir / ext_name).write_bytes(ext_data)
+            (ext_dir / "SHA256SUMS.txt").write_text(
+                f"{hashlib.sha256(ext_data).hexdigest()}  {ext_name}\n",
+                encoding="utf-8",
+            )
+
+    def _write_initial_gh_state(self, *, pre_extension: bool):
+        state = {
+            "sha": self.target_sha,
+            "tag": self.tag,
+            "next_run_id": 900,
+            "ci_runs": [],
+            "release_runs": [],
+            "jobs_by_run": {},
+            "releases": {},
+            "ci_auto_complete_after": 0.25,
+            "release_auto_complete_after": 0.25,
+            "release_extension": pre_extension,
+            "auto_tag_push_run": True,
+        }
+        self.gh_state_path.write_text(json.dumps(state, indent=2), encoding="utf-8")
+
+    def _write_control(self):
+        self.control_path.write_text(json.dumps(self._control, indent=2), encoding="utf-8")
+
+    def set_control(self, **kwargs):
+        if not hasattr(self, "_control"):
+            self._control = {}
+        self._control.update(kwargs)
+        if hasattr(self, "control_path") and self.control_path.parent.is_dir():
+            self._write_control()
+
+    def read_control(self):
+        return json.loads(self.control_path.read_text(encoding="utf-8"))
+
+    def read_gh_state(self):
+        return json.loads(self.gh_state_path.read_text(encoding="utf-8"))
+
+    def write_gh_state(self, state):
+        self.gh_state_path.write_text(json.dumps(state, indent=2), encoding="utf-8")
+
+    def update_gh_state(self, mutator):
+        state = self.read_gh_state()
+        mutator(state)
+        self.write_gh_state(state)
+
+    def log_entries(self):
+        if not self.log.is_file():
+            return []
+        return [
+            json.loads(line)
+            for line in self.log.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+
+    def args(self, *, execute=False, publish=False, extra=None):
+        args = [
+            "--tag",
+            self.tag,
+            "--root",
+            str(self.repo),
+            "--notes-file",
+            str(self.notes),
+            "--work-dir",
+            str(self.work_dir),
+            "--exchange-dir",
+            str(self.exchange_dir),
+            "--dist-dir",
+            str(self.repo / "dist" / self.tag),
+            "--main-branch",
+            "main",
+            "--mac-ssh",
+            "alice@mac-builder",
+            "--mac-dir",
+            str(self.mac_repo),
+            "--mac-ssh-config",
+            str(self.mac_ssh_config),
+            "--windows-ssh",
+            "alice@win-builder",
+            "--windows-dir",
+            str(self.win_repo),
+            "--windows-ssh-config",
+            str(self.windows_ssh_config),
+            "--pages-project",
+            "fullfold",
+            "--pages-branch",
+            "main",
+            "--latest-url",
+            self.latest_server.url,
+            "--website-url",
+            "http://127.0.0.1:9/",
+            "--release-base",
+            "http://127.0.0.1:9/releases/{tag}",
+            "--poll-interval",
+            "0.05",
+            "--run-discovery-timeout",
+            "0.6",
+            "--ci-timeout",
+            "3",
+            "--release-timeout",
+            "3",
+            "--build-timeout",
+            "5",
+        ]
+        if execute:
+            args.append("--execute")
+        if publish:
+            args.append("--publish")
+        if extra:
+            args.extend(extra)
+        return args
+
+    def _env(self, extra_env=None):
+        env = os.environ.copy()
+        env.update(
+            {
+                "HOME": str(self.home),
+                "APPDATA": str(self.appdata),
+                "LOCALAPPDATA": str(self.localappdata),
+                "TMPDIR": str(self.tmpdir),
+                "QUIET_MD_HOME": str(self.quiet_md),
+                "XDG_CACHE_HOME": str(self.home / ".cache"),
+                "XDG_CONFIG_HOME": str(self.home / ".config"),
+                "PATH": f"{self.fakebin}:{os.environ.get('PATH', '')}",
+                "FAKE_LOG": str(self.log),
+                "FAKE_GH_STATE": str(self.gh_state_path),
+                "FAKE_CONTROL": str(self.control_path),
+                "FAKE_ORIGIN": str(self.origin),
+                "FAKE_ARTIFACT_DIR": str(self.artifacts),
+                "FAKE_BUILD_SLEEP": "0.25",
+                "FULLFOLD_STATS_TOKEN": "fixture-token-123",
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_CONFIG_GLOBAL": str(self.gitconfig),
+                "GIT_TERMINAL_PROMPT": "0",
+                "NO_PROXY": "127.0.0.1,localhost",
+                "no_proxy": "127.0.0.1,localhost",
+            }
+        )
+        for proxy in (
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "all_proxy",
+        ):
+            env.pop(proxy, None)
+        if extra_env:
+            env.update(extra_env)
+        return env
+
+    def run(self, args, *, extra_env=None, timeout=120):
+        cmd = [
+            sys.executable,
+            str(self.repo / "scripts" / "release_orchestrator.py"),
+            *args,
+        ]
+        return subprocess.run(
+            cmd,
+            cwd=str(self.repo),
+            env=self._env(extra_env),
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+
+    def state_path(self, tag=None):
+        return self.work_dir / "state" / f"{tag or self.tag}.json"
+
+    def notice_path(self, tag=None):
+        return self.work_dir / "notices" / f"{tag or self.tag}.txt"
+
+    def read_state(self, tag=None):
+        return json.loads(self.state_path(tag).read_text(encoding="utf-8"))
+
+    def git_log_or_ref(self, ref):
+        proc = self._git(["rev-parse", "--verify", f"{ref}^{{commit}}"], check=False)
+        return proc.stdout.strip() if proc.returncode == 0 else None
+
+    def git_tags(self):
+        return self._git(["tag", "--list"]).stdout.split()
+
+
+class ReleaseOrchestratorTests(unittest.TestCase):
+    maxDiff = None
+
+    def setUp(self):
+        self._sims: list[Simulation] = []
+
+    def tearDown(self):
+        for sim in self._sims:
+            sim.cleanup()
+
+    def make_sim(self, **kwargs) -> Simulation:
+        sim = Simulation(**kwargs)
+        self._sims.append(sim)
+        return sim
+
+    # ------------------------------------------------------------ 基础安全
+
+    def test_dry_run_and_usage_guards_never_call_external_commands(self):
+        sim = self.make_sim()
+        proc = sim.run(sim.args())
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("[dry-run]", proc.stdout)
+        self.assertIn("未执行任何外部命令", proc.stdout)
+        self.assertEqual(sim.log_entries(), [])
+        self.assertFalse(sim.state_path().exists())
+
+        proc = sim.run(sim.args(publish=True))
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("--publish 需要同时传 --execute", proc.stderr)
+        self.assertEqual(sim.log_entries(), [])
+        self.assertFalse(sim.state_path().exists())
+
+    # ------------------------------------------------------------ 全链路成功 + 并行
+
+    def test_full_success_chain_with_extension_parallel_and_token_redaction(self):
+        sim = self.make_sim()
+        proc = sim.run(sim.args(execute=True, publish=True))
+        self.assertEqual(proc.returncode, 0, proc.stdout + "\n---\n" + proc.stderr)
+        self.assertIn("发布全流程完成", proc.stdout)
+        state = sim.read_state()
+        self.assertEqual(state["status"], "complete")
+        self.assertEqual(state["sha"], sim.target_sha)
+        self.assertTrue(state["ci"]["verified"])
+        self.assertEqual(state["ci"]["trigger_run_id"] is not None, True)
+        self.assertTrue(state["tagging"]["pushed"])
+        self.assertTrue(state["tagging"]["remote_exists"])
+        self.assertTrue(state["publish"]["released"])
+        self.assertTrue(state["merge"]["done"])
+        self.assertTrue(state["website"]["deployed"])
+        self.assertTrue(state["online_verify"]["passed"])
+        self.assertTrue(state["require_extension"])
+        self.assertTrue(state["release_run"]["extension_built"])
+        self.assertTrue(state["builds"]["extension"]["done"])
+        self.assertIsNone(state["last_notice"])
+
+        # 精确绑定：远端 tag 与主线都指向候选 SHA。
+        self.assertEqual(sim.git_log_or_ref(f"refs/tags/{sim.tag}"), sim.target_sha)
+        origin_main = subprocess.run(
+            ["git", "--git-dir", str(sim.origin), "rev-parse", "refs/heads/main"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        self.assertEqual(origin_main, sim.target_sha)
+
+        log = sim.log_entries()
+        ci_triggers = [
+            e for e in log
+            if e.get("argv", [])[:3] == ["workflow", "run", "ci.yml"]
+        ]
+        self.assertEqual(len(ci_triggers), 1)
+        self.assertIn("run_windows_strict_matrix=true", ci_triggers[0]["argv"])
+        self.assertNotIn("--force", ci_triggers[0]["argv"])
+        release_triggers = [
+            e for e in log
+            if e.get("argv", [])[:3] == ["workflow", "run", "release.yml"]
+        ]
+        self.assertEqual(release_triggers, [], "标签已触发 release.yml 时不得重复手动触发")
+        downloads = [e for e in log if e.get("argv", [])[:2] == ["run", "download"]]
+        self.assertEqual(len(downloads), 2)
+        artifact_names = sorted(
+            e["argv"][e["argv"].index("-n") + 1] for e in downloads
+        )
+        self.assertEqual(artifact_names, ["release-extension", "release-linux"])
+
+        gh_state = sim.read_gh_state()
+        self.assertFalse(gh_state["releases"][sim.tag]["isDraft"])
+        self.assertEqual(set(gh_state["releases"][sim.tag]["assets"]), {
+            f"Fullfold-{sim.tag}-windows-x64-setup.exe",
+            f"Fullfold-{sim.tag}-windows-x64.zip",
+            f"Fullfold-{sim.tag}-macos-arm64.dmg",
+            f"Fullfold-{sim.tag}-macos-x86_64.dmg",
+            f"Fullfold-{sim.tag}-linux-x86_64.tar.gz",
+            f"fullfold-extension-chromium-{sim.tag}.zip",
+            "SHA256SUMS.txt",
+        })
+        release_edits = [
+            e for e in log
+            if e.get("argv", [])[:3] == ["release", "edit", sim.tag]
+            and "--draft=false" in e["argv"]
+        ]
+        self.assertEqual(len(release_edits), 1)
+
+        # 官网部署、更新中转刷新与线上验真。
+        npx_calls = [e for e in log if e.get("event") == "npx"]
+        self.assertEqual(len(npx_calls), 1)
+        self.assertEqual(
+            npx_calls[0]["argv"][:6],
+            ["wrangler", "pages", "deploy", "website", "--project-name", "fullfold"],
+        )
+        self.assertEqual(len(sim.latest_server.puts), 1)
+        put_payload = sim.latest_server.puts[0]["payload"]
+        self.assertEqual(put_payload["tag_name"], sim.tag)
+        self.assertTrue(sim.latest_server.puts[0]["auth_ok"])
+        online_calls = [e for e in log if e.get("event") == "online_verify"]
+        self.assertEqual(len(online_calls), 1)
+        self.assertIn("--online", online_calls[0]["argv"])
+        self.assertIn("--require-extension", online_calls[0]["argv"])
+        self.assertIn("--check-repo-sync", online_calls[0]["argv"])
+        self.assertIn(sim.latest_server.url, online_calls[0]["argv"])
+
+        # macOS / Windows 本机脚本并行启动（远端命令字符串包含真实参数）。
+        mac_starts = [e for e in log if e.get("event") == "mac_build_start"]
+        mac_ends = [e for e in log if e.get("event") == "mac_build_end"]
+        win_starts = [e for e in log if e.get("event") == "win_build_start"]
+        self.assertEqual(len(mac_starts), 2)
+        self.assertEqual(len(mac_ends), 2)
+        self.assertEqual(len(win_starts), 1)
+        self.assertLess(abs(mac_starts[0]["ts"] - win_starts[0]["ts"]), 0.25)
+        ssh_exec = [e for e in log if e.get("event") == "ssh_exec"]
+        mac_commands = [
+            e["command"] for e in ssh_exec
+            if "./scripts/package_release.sh" in e.get("command", "")
+        ]
+        self.assertEqual(len(mac_commands), 2)
+        self.assertTrue(any("--target aarch64-apple-darwin" in cmd for cmd in mac_commands))
+        self.assertTrue(any("--target x86_64-apple-darwin" in cmd for cmd in mac_commands))
+        win_commands = [
+            e["command"] for e in ssh_exec
+            if "package_windows.ps1" in e.get("command", "")
+        ]
+        self.assertEqual(len(win_commands), 1)
+        self.assertIn("-Tag", win_commands[0])
+        self.assertIn("-Profile dist", win_commands[0])
+        self.assertTrue(
+            any(
+                e.get("argv", [])[:1] == ["ssh"]
+                and "-F" in e.get("argv", [])
+                and str(sim.mac_ssh_config) in e.get("argv", [])
+                for e in log
+            )
+        )
+        self.assertTrue(
+            any(
+                e.get("argv", [])[:1] == ["ssh"]
+                and "-F" in e.get("argv", [])
+                and str(sim.windows_ssh_config) in e.get("argv", [])
+                for e in log
+            )
+        )
+        self.assertTrue(
+            any(
+                "test_windows_installer.ps1" in e.get("command", "")
+                and "-SkipGuiLaunch" in e.get("command", "")
+                for e in ssh_exec
+            )
+        )
+        # 云端 run 查询在并行打包期间即开始（不是等本机打包完成后才启动）。
+        release_queries = [
+            e for e in log
+            if e.get("argv", [])[:1] == ["api"]
+            and "/actions/workflows/release.yml/runs" in e.get("argv", ["", ""])[1]
+        ]
+        self.assertGreaterEqual(len(release_queries), 1)
+        self.assertLess(abs(release_queries[0]["ts"] - mac_starts[0]["ts"]), 0.35)
+
+        # Token 绝不进入状态、通知或命令日志。
+        token = "fixture-token-123"
+        self.assertNotIn(token, sim.state_path().read_text(encoding="utf-8"))
+        self.assertNotIn(token, json.dumps(log))
+        self.assertFalse(sim.notice_path().exists())
+
+    # ------------------------------------------------------------ 草稿 -> 显式公开 & 重复执行
+
+    def test_draft_requires_explicit_publish_and_repeat_is_noop(self):
+        sim = self.make_sim()
+        draft_proc = sim.run(sim.args(execute=True))
+        self.assertEqual(draft_proc.returncode, 0, draft_proc.stdout + draft_proc.stderr)
+        state = sim.read_state()
+        self.assertEqual(state["status"], "draft_ready")
+        self.assertTrue(state["draft"]["verified"])
+        self.assertFalse(state["publish"]["released"])
+        self.assertTrue(sim.read_gh_state()["releases"][sim.tag]["isDraft"])
+        log_after_draft = sim.log_entries()
+        self.assertFalse(
+            any(
+                e.get("argv", [])[:3] == ["release", "edit", sim.tag]
+                and "--draft=false" in e["argv"]
+                for e in log_after_draft
+            )
+        )
+        self.assertEqual(sim.latest_server.puts, [])
+        self.assertEqual(
+            [e for e in log_after_draft if e.get("event") == "npx"], []
+        )
+
+        # 重复执行阶段相同命令：零写入空操作（日志与状态都不变）。
+        before_state_text = sim.state_path().read_text(encoding="utf-8")
+        repeat_proc = sim.run(sim.args(execute=True))
+        self.assertEqual(repeat_proc.returncode, 0, repeat_proc.stderr)
+        self.assertIn("草稿已核对", repeat_proc.stdout)
+        self.assertEqual(len(sim.log_entries()), len(log_after_draft))
+        self.assertEqual(sim.state_path().read_text(encoding="utf-8"), before_state_text)
+
+        # 显式 --publish 才公开；已有草稿走 upload --clobber，不重复 create。
+        publish_proc = sim.run(sim.args(execute=True, publish=True))
+        self.assertEqual(publish_proc.returncode, 0, publish_proc.stdout + publish_proc.stderr)
+        state = sim.read_state()
+        self.assertEqual(state["status"], "complete")
+        log_after_publish = sim.log_entries()
+        releases = [
+            e for e in log_after_publish if e.get("argv", [])[:2] == ["release", "create"]
+        ]
+        self.assertEqual(len(releases), 1)
+        self.assertTrue(
+            any(e.get("argv", [])[:2] == ["release", "upload"] and "--clobber" in e["argv"] for e in log_after_publish)
+        )
+        self.assertEqual(len(sim.latest_server.puts), 1)
+
+        # 完成后重复执行：不再做任何外部写入。
+        count_after_complete = len(sim.log_entries())
+        state_text = sim.state_path().read_text(encoding="utf-8")
+        again = sim.run(sim.args(execute=True, publish=True))
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertIn("已完成", again.stdout)
+        self.assertEqual(len(sim.log_entries()), count_after_complete)
+        self.assertEqual(sim.state_path().read_text(encoding="utf-8"), state_text)
+
+    # ------------------------------------------------------------ 失败通知与断点恢复
+
+    def test_failure_notifications_and_breakpoint_resume_avoid_duplicate_writes(self):
+        sim = self.make_sim()
+        sim.set_control(fail_website_deploy=True, online_verify_failures=1)
+
+        first = sim.run(sim.args(execute=True, publish=True))
+        self.assertEqual(first.returncode, 1, first.stdout + first.stderr)
+        self.assertIn("官网部署失败", first.stderr)
+        self.assertTrue(sim.notice_path().is_file())
+        notice_text = sim.notice_path().read_text(encoding="utf-8")
+        self.assertIn("FAILURE", notice_text)
+        self.assertIn("官网部署失败", notice_text)
+        self.assertIn("续跑", notice_text)
+        state = sim.read_state()
+        self.assertEqual(state["status"], "failed")
+        self.assertEqual(state["phase"], "website")
+        self.assertTrue(state["publish"]["released"])
+        self.assertFalse(state["website"]["deployed"])
+        log_first = sim.log_entries()
+        release_creates = len(
+            [e for e in log_first if e.get("argv", [])[:2] == ["release", "create"]]
+        )
+        publish_edits = len(
+            [
+                e for e in log_first
+                if e.get("argv", [])[:3] == ["release", "edit", sim.tag]
+                and "--draft=false" in e["argv"]
+            ]
+        )
+        self.assertEqual(release_creates, 1)
+        self.assertEqual(publish_edits, 1)
+        self.assertEqual(len(sim.latest_server.puts), 0)
+
+        # 修复官网后恢复：只做未完成步骤；线上验真首次失败（模拟传播/校验未过）。
+        sim.set_control(fail_website_deploy=False)
+        second = sim.run(sim.args(execute=True, publish=True))
+        self.assertEqual(second.returncode, 1, second.stdout + second.stderr)
+        self.assertIn("线上验真失败", second.stderr)
+        state = sim.read_state()
+        self.assertEqual(state["status"], "failed")
+        self.assertEqual(state["phase"], "online_verify")
+        self.assertTrue(state["website"]["deployed"])
+        self.assertTrue(state["latest"]["checked"])
+        self.assertTrue(state["latest"]["refreshed"])
+        log_second = sim.log_entries()
+        self.assertEqual(
+            len([e for e in log_second if e.get("argv", [])[:2] == ["release", "create"]]),
+            release_creates,
+        )
+        self.assertEqual(
+            len(
+                [
+                    e for e in log_second
+                    if e.get("argv", [])[:3] == ["release", "edit", sim.tag]
+                    and "--draft=false" in e["argv"]
+                ]
+            ),
+            publish_edits,
+        )
+        # 首次失败的官网部署会在续跑时重试一次；发布/构建不再重复。
+        self.assertEqual(len([e for e in log_second if e.get("event") == "npx"]), 2)
+        self.assertEqual(len(sim.latest_server.puts), 1)
+        online_logs = [e for e in log_second if e.get("event") == "online_verify"]
+        self.assertEqual(len(online_logs), 1)
+
+        # 再次续跑：仅补跑线上验真，不重复部署/刷新/发布/构建。
+        third = sim.run(sim.args(execute=True, publish=True))
+        self.assertEqual(third.returncode, 0, third.stdout + third.stderr)
+        state = sim.read_state()
+        self.assertEqual(state["status"], "complete")
+        self.assertTrue(state["online_verify"]["passed"])
+        log_third = sim.log_entries()
+        self.assertEqual(len([e for e in log_third if e.get("event") == "npx"]), 2)
+        self.assertEqual(len(sim.latest_server.puts), 1)
+        self.assertEqual(
+            len([e for e in log_third if e.get("argv", [])[:2] == ["release", "create"]]),
+            1,
+        )
+        self.assertEqual(
+            len(
+                [
+                    e for e in log_third
+                    if e.get("argv", [])[:3] == ["release", "edit", sim.tag]
+                    and "--draft=false" in e["argv"]
+                ]
+            ),
+            1,
+        )
+        self.assertEqual(
+            len([e for e in log_third if e.get("event") == "online_verify"]), 2
+        )
+        # 构建/取件命令也不重复。
+        self.assertEqual(
+            len(
+                [
+                    e for e in log_third
+                    if e.get("event") == "ssh_exec"
+                    and "package_release.sh" in e.get("command", "")
+                ]
+            ),
+            2,
+        )
+        self.assertEqual(
+            len([e for e in log_third if e.get("argv", [])[:2] == ["run", "download"]]),
+            2,
+        )
+        self.assertNotIn("fixture-token-123", sim.notice_path().read_text(encoding="utf-8"))
+        self.assertNotIn("fixture-token-123", sim.state_path().read_text(encoding="utf-8"))
+
+    # ------------------------------------------------------------ 超时状态与续等
+
+    def test_ci_timeout_is_resumable_without_retrigger(self):
+        sim = self.make_sim()
+        # 预置一个同 SHA 但仍在运行的手动 CI 运行；编排器应等待而不是再触发。
+        def seed_in_progress(state):
+            # created_epoch 放到未来 -> 不会自动完成，稳定触发等待超时。
+            state["ci_runs"].append(
+                {
+                    "id": 7001,
+                    "head_sha": sim.target_sha,
+                    "head_branch": "release-candidate",
+                    "ref": "refs/heads/release-candidate",
+                    "event": "workflow_dispatch",
+                    "path": ".github/workflows/ci.yml",
+                    "status": "in_progress",
+                    "conclusion": None,
+                    "created_at": "2026-12-01T00:00:00Z",
+                    "created_epoch": time.time() + 3600,
+                    "auto_complete_after": 0,
+                    "html_url": "https://example.invalid/actions/runs/7001",
+                }
+            )
+            state["jobs_by_run"]["7001"] = [
+                {"name": "Full gates (check.py --full, CI-safe matrix)", "status": "queued", "conclusion": None},
+                {"name": "Rust (ubuntu-22.04)", "status": "queued", "conclusion": None},
+                {"name": "Rust (windows-2022)", "status": "queued", "conclusion": None},
+                {"name": "Rust (macos-15-intel)", "status": "queued", "conclusion": None},
+                {"name": "Real GUI Matrix Gate (Windows, strict, manual)", "status": "queued", "conclusion": None},
+            ]
+
+        sim.update_gh_state(seed_in_progress)
+
+        first = sim.run(
+            sim.args(execute=True, extra=["--ci-timeout", "0.2", "--poll-interval", "0.05"])
+        )
+        self.assertEqual(first.returncode, 3, first.stdout + first.stderr)
+        state = sim.read_state()
+        self.assertEqual(state["status"], "waiting")
+        self.assertEqual(state["phase"], "ci")
+        self.assertEqual(state["ci"]["waited_run_id"], 7001)
+        self.assertIn("超时", sim.notice_path().read_text(encoding="utf-8"))
+        log_first = sim.log_entries()
+        self.assertEqual(
+            [e for e in log_first if e.get("argv", [])[:3] == ["workflow", "run", "ci.yml"]],
+            [],
+        )
+        # 不重复触发。
+        self.assertEqual(len(sim.read_gh_state()["ci_runs"]), 1)
+
+        # 运行完成后续跑：复用同一 run，不触发新 run，并继续到草稿核对。
+        def complete_run(state):
+            run = state["ci_runs"][0]
+            run["created_epoch"] = time.time() - 10
+            run["auto_complete_after"] = 0
+            run["auto_conclusion"] = "success"
+
+        sim.update_gh_state(complete_run)
+        second = sim.run(sim.args(execute=True))
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        state = sim.read_state()
+        self.assertEqual(state["status"], "draft_ready")
+        self.assertTrue(state["ci"]["verified"])
+        log_second = sim.log_entries()
+        self.assertEqual(
+            [e for e in log_second if e.get("argv", [])[:3] == ["workflow", "run", "ci.yml"]],
+            [],
+        )
+        self.assertEqual(len(sim.read_gh_state()["ci_runs"]), 1)
+
+    # ------------------------------------------------------------ 错误 SHA / 已有版本 / 已有同 SHA 标签
+
+    def test_rejects_wrong_sha_tag_and_non_sequential_or_mismatched_state(self):
+        # 1) 同名 tag 指向别的 SHA：拒绝覆盖，不调用任何外部命令。
+        sim = self.make_sim()
+        sim._git(["tag", sim.tag, sim.base_sha])
+        proc = sim.run(sim.args(execute=True))
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("拒绝覆盖已有标签", proc.stderr)
+        self.assertEqual(sim.git_log_or_ref(f"refs/tags/{sim.tag}"), sim.base_sha)
+        self.assertEqual(sim.log_entries(), [])
+
+        # 2) 已有更高版本 tag，目标版本更低：拒绝非顺序新标签。
+        sim2 = self.make_sim(target_version="1.1.0", extension=False)
+        proc = sim2.run(sim2.args(execute=True))
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertIn("不是顺序新标签", proc.stderr)
+        self.assertEqual(sim2.git_log_or_ref(f"refs/tags/{sim2.tag}"), None)
+        self.assertEqual(sim2.log_entries(), [])
+        self.assertTrue(sim2.notice_path().is_file())
+
+        # 3) 状态文件绑定不同 SHA：拒绝混用。
+        sim3 = self.make_sim()
+        sim3.state_path().parent.mkdir(parents=True, exist_ok=True)
+        sim3.state_path().write_text(
+            json.dumps(
+                {
+                    "schema": 1,
+                    "tag": sim3.tag,
+                    "sha": "0" * 40,
+                    "status": "running",
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        proc = sim3.run(sim3.args(execute=True))
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("绑定的是", proc.stderr)
+        self.assertEqual(sim3.log_entries(), [])
+
+    def test_existing_tag_same_sha_resumes_without_recreating_or_retriggering(self):
+        sim = self.make_sim(preexisting_tag_same_sha=True)
+
+        def seed_successful_ci(state):
+            state["ci_runs"].append(
+                {
+                    "id": 7100,
+                    "head_sha": sim.target_sha,
+                    "head_branch": "release-candidate",
+                    "ref": "refs/heads/release-candidate",
+                    "event": "workflow_dispatch",
+                    "path": ".github/workflows/ci.yml",
+                    "status": "completed",
+                    "conclusion": "success",
+                    "created_at": "2026-12-01T00:00:00Z",
+                    "created_epoch": time.time() - 10,
+                    "auto_complete_after": 0,
+                    "html_url": "https://example.invalid/actions/runs/7100",
+                }
+            )
+            state["jobs_by_run"]["7100"] = [
+                {"name": "Full gates (check.py --full, CI-safe matrix)", "status": "completed", "conclusion": "success"},
+                {"name": "Rust (ubuntu-22.04)", "status": "completed", "conclusion": "success"},
+                {"name": "Rust (windows-2022)", "status": "completed", "conclusion": "success"},
+                {"name": "Rust (macos-15-intel)", "status": "completed", "conclusion": "success"},
+                {"name": "Real GUI Matrix Gate (Windows, strict, manual)", "status": "completed", "conclusion": "success"},
+            ]
+
+        sim.update_gh_state(seed_successful_ci)
+        proc = sim.run(sim.args(execute=True, publish=True))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stdout + proc.stderr)
+        self.assertIn("安全续接", proc.stdout)
+        state = sim.read_state()
+        self.assertEqual(state["status"], "complete")
+        self.assertTrue(state["tagging"]["resumed_existing"])
+        self.assertFalse(state["tagging"]["pushed"])
+        self.assertTrue(state["tagging"]["remote_exists"])
+        self.assertEqual(sim.git_log_or_ref(f"refs/tags/{sim.tag}"), sim.target_sha)
+        log = sim.log_entries()
+        self.assertEqual(
+            [e for e in log if e.get("argv", [])[:3] == ["workflow", "run", "release.yml"]],
+            [],
+        )
+        self.assertEqual(
+            [e for e in log if e.get("argv", [])[:3] == ["workflow", "run", "ci.yml"]],
+            [],
+        )
+
+    def test_wrong_sha_release_run_rejected_and_stale_artifact_rejected(self):
+        # 1) 状态绑定的 release run 的 head_sha 不是候选 SHA：拒绝取件。
+        sim = self.make_sim(
+            preexisting_tag_same_sha=True, extension=True
+        )
+        wrong_sha = "f" * 40
+        run_id = 777
+
+        def seed_wrong_run(state):
+            state["release_runs"].append(
+                {
+                    "id": run_id,
+                    "head_sha": wrong_sha,
+                    "head_branch": sim.tag,
+                    "ref": f"refs/tags/{sim.tag}",
+                    "event": "push",
+                    "path": ".github/workflows/release.yml",
+                    "status": "completed",
+                    "conclusion": "success",
+                    "created_at": "2026-12-01T00:00:00Z",
+                    "created_epoch": time.time() - 10,
+                    "auto_complete_after": 0,
+                    "html_url": "https://example.invalid/actions/runs/777",
+                }
+            )
+            state["jobs_by_run"]["777"] = [
+                {"name": "Resolve release tag", "status": "completed", "conclusion": "success"},
+                {"name": "Linux (x86_64)", "status": "completed", "conclusion": "success"},
+                {"name": "Browser Extension (Chromium MV3)", "status": "completed", "conclusion": "success"},
+            ]
+
+        sim.update_gh_state(seed_wrong_run)
+        # 预置状态：CI 已验证 + 绑定错误 run，跳过初始 CI 触发，直接验证云端绑定。
+        sim.work_dir.mkdir(parents=True, exist_ok=True)
+        (sim.work_dir / "state").mkdir(parents=True, exist_ok=True)
+        state_path = sim.state_path()
+        state_path.write_text(
+            json.dumps(
+                {
+                    "schema": 1,
+                    "tag": sim.tag,
+                    "sha": sim.target_sha,
+                    "status": "running",
+                    "ci": {"verified": True},
+                    "release_run": {"run_id": run_id},
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        proc = sim.run(sim.args(execute=True))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("head_sha", proc.stderr)
+        log = sim.log_entries()
+        self.assertEqual([e for e in log if e.get("argv", [])[:2] == ["run", "download"]], [])
+        self.assertEqual([e for e in log if e.get("argv", [])[:2] == ["release", "create"]], [])
+        self.assertEqual(sim.read_state()["status"], "failed")
+
+        # 2) 云端 artifact 是旧 tag/多余文件：拒绝合并与发布。
+        sim2 = self.make_sim()
+        linux_dir = sim2.artifacts / "release-linux"
+        for item in linux_dir.iterdir():
+            item.unlink()
+        stale_name = "Fullfold-v1.1.0-linux-x86_64.tar.gz"
+        stale_data = b"stale-old-tag\n"
+        (linux_dir / stale_name).write_bytes(stale_data)
+        (linux_dir / "SHA256SUMS.txt").write_text(
+            f"{hashlib.sha256(stale_data).hexdigest()}  {stale_name}\n", encoding="utf-8"
+        )
+        proc2 = sim2.run(sim2.args(execute=True))
+        self.assertEqual(proc2.returncode, 1, proc2.stdout + proc2.stderr)
+        self.assertIn("云端 linux artifact 来源/内容校验失败", proc2.stderr)
+        self.assertFalse((sim2.repo / "dist" / sim2.tag).exists())
+        self.assertTrue(sim2.notice_path().is_file())
+        log2 = sim2.log_entries()
+        self.assertEqual([e for e in log2 if e.get("argv", [])[:2] == ["release", "create"]], [])
+        self.assertFalse(sim2.read_state()["merge"]["done"])
+
+    def test_release_workflow_manual_trigger_once_when_tag_push_run_missing(self):
+        sim = self.make_sim(preexisting_tag_same_sha=True)
+        sim.update_gh_state(lambda state: state.update({"auto_tag_push_run": False}))
+        proc = sim.run(
+            sim.args(execute=True, extra=["--run-discovery-timeout", "0.15"])
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        state = sim.read_state()
+        self.assertEqual(state["status"], "draft_ready")
+        log = sim.log_entries()
+        release_triggers = [
+            e for e in log if e.get("argv", [])[:3] == ["workflow", "run", "release.yml"]
+        ]
+        self.assertEqual(len(release_triggers), 1)
+        self.assertEqual(state["release_run"]["event"], "workflow_dispatch")
+        self.assertEqual(state["release_run"]["head_sha"], sim.target_sha)
+
+    # ------------------------------------------------------------ 真实 CLI 参数兼容
+
+    def test_real_cli_parameter_compatibility(self):
+        env = os.environ.copy()
+        controlled = {
+            "HOME": str(self._isolated_dir("home")),
+            "APPDATA": str(self._isolated_dir("appdata")),
+            "LOCALAPPDATA": str(self._isolated_dir("localappdata")),
+            "TMPDIR": str(self._isolated_dir("tmp")),
+            "QUIET_MD_HOME": str(self._isolated_dir("quiet")),
+        }
+        env.update(controlled)
+
+        expected_flags = {
+            "release_ci_gate.py": ("--tag", "--commit"),
+            "release_merge.py": (
+                "--tag",
+                "--source",
+                "--out",
+                "--notes-file",
+                "--require-extension",
+            ),
+            "release_publish.py": (
+                "--tag",
+                "--dist",
+                "--notes-file",
+                "--require-extension",
+                "--draft-only",
+                "--dry-run",
+                "--defer-online-verify",
+            ),
+            "release_online_verify.py": (
+                "--tag",
+                "--online",
+                "--website",
+                "--check-repo-sync",
+                "--require-extension",
+                "--website-url",
+                "--latest-url",
+                "--release-base",
+            ),
+            "hygiene.py": ("--tag",),
+        }
+        for script_name, flags in expected_flags.items():
+            proc = subprocess.run(
+                [sys.executable, str(REAL_SCRIPTS / script_name), "--help"],
+                cwd=str(ROOT),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(proc.returncode, 0, f"{script_name} --help failed: {proc.stderr}")
+            for flag in flags:
+                self.assertIn(flag, proc.stdout, f"{script_name} 缺少 CLI 参数 {flag}")
+
+        package_release = (REAL_SCRIPTS / "package_release.sh").read_text(encoding="utf-8")
+        for flag in ("--only-app", "--profile", "--target", "--skip-build"):
+            self.assertIn(flag, package_release)
+        package_windows = (REAL_SCRIPTS / "package_windows.ps1").read_text(encoding="utf-8")
+        for flag in ("$Tag", "$Profile", "$SkipBuild"):
+            self.assertIn(flag, package_windows)
+        installer_test = (REAL_SCRIPTS / "test_windows_installer.ps1").read_text(encoding="utf-8")
+        for flag in ("$Installer", "$SkipGuiLaunch"):
+            self.assertIn(flag, installer_test)
+
+        for script_name in (
+            "release_ci_gate.py",
+            "release_merge.py",
+            "release_publish.py",
+            "release_verify.py",
+            "release_online_verify.py",
+        ):
+            proc = subprocess.run(
+                [sys.executable, str(REAL_SCRIPTS / script_name), "--self-test"],
+                cwd=str(ROOT),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            self.assertEqual(
+                proc.returncode,
+                0,
+                f"{script_name} --self-test failed:\n{proc.stdout}\n{proc.stderr}",
+            )
+
+    def _isolated_dir(self, name: str) -> Path:
+        directory = Path(tempfile.mkdtemp(prefix=f"fullfold-orch-cli-{name}-", dir=Path(os.environ.get("TMPDIR") or tempfile.gettempdir())))
+        self.addCleanup(lambda path=directory: None if os.environ.get("FULLFOLD_ORCH_KEEP_TMP") == "1" else shutil.rmtree(path, ignore_errors=True))
+        return directory
+
+
+if __name__ == "__main__":
+    unittest.main()

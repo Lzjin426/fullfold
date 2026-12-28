@@ -8,6 +8,7 @@
 - **Windows 安装包在 Windows 本机编打**：用 `scripts/package_windows.ps1` 产出 `setup.exe`、便携 `zip` 与该端 `SHA256SUMS.txt` 片段。
 - **Linux 包由 GitHub Ubuntu 云端打包**：`.github/workflows/release.yml` 只编译上传 Linux（以及按需的扩展）artifact，不再云端编打 macOS / Windows，也不再直接创建 GitHub Release。
 - **本机合并直发**：三端 `dist/<tag>/` 产物片段经 `scripts/release_merge.py` 校验合并后，用 `scripts/release_publish.py` 跑齐发版前门禁、先上传草稿并核对远端资产清单与 `SHA256SUMS.txt`，再公开并做发布后线上验真。
+- **一次授权、可续跑编排**：`scripts/release_orchestrator.py` 串联同 SHA 完整严格 CI 校验/按需触发、主线快进与标签、双机 SSH 打包与云端 artifact 并行取件、合并、草稿核对、明确 `--publish` 才公开、官网部署/更新中转刷新与线上验真；默认只演练，状态可断点续跑（见 §5）。
 - **发布后收尾强制项**：部署 `website/` 到 Cloudflare Pages 并核对线上 `https://fullfold.xyz/` 已切到新版本；刷新并核对 `https://api.fullfold.xyz/v1/latest.json` 的 `tag_name` 为新版本且 `X-Fullfold-Cache` 非 `STALE`；最后由 `release_online_verify.py --online` 实际请求线上官网与更新中转验证通过，缺一不算发版完成。
 - 日常 push/PR 只跑轻量快检（`scripts/check.py --dev`）；夜间 `schedule`、手动 `workflow_dispatch` 与发版预检跑全量（见 `CONTRIBUTING.md`）。
 
@@ -30,6 +31,7 @@ python3 scripts/check.py --full --matrix-ci-safe    # 夜间 CI：矩阵按 CI-s
 python3 scripts/release_ci_gate.py --tag vx.y.z     # 发版前校验待打标签提交的完整 CI（只查询不触发任务）
 python3 scripts/release_merge.py --self-test        # 三端产物合并/校验规则离线自测
 python3 scripts/release_publish.py --self-test      # 本机直发编排规则离线自测
+python3 -m unittest tools.harness.tests.test_release_orchestrator  # 发布编排隔离模拟自测（假 gh/ssh/scp/npx/pwsh，不联网）
 python3 scripts/release_online_verify.py --tag vx.y.z --check-repo-sync  # 发版前阻断官网/README 版本漂移
 python3 scripts/layers.py                           # 分层依赖门禁
 python3 scripts/release_features.py                 # 发版特性白名单 + --locked 检查
@@ -135,7 +137,25 @@ python3 scripts/release_verify.py --tag vx.y.z --dist dist/vx.y.z \
 
 ## 5. 本机直发流程（合并后发布）
 
-`.github/workflows/release.yml` 只保留发版预检与 Linux/扩展 artifact 构建：`meta` → `hygiene`（卫生、分层、发版特性白名单、样本库、成品规则与合并/发布脚本自测、**官网/README 同步预检**）与 `matrix`（CI-safe 契约/夹具/无 GUI 真实项）、`matrix-windows`（Windows 严格真机矩阵，tag 推送默认执行，手动可用 `run_strict_windows_matrix=true` 开启）→ `ci.yml` 全量 → `extension`（仅扩展升号时）与 `linux`（构建并上传带 `SHA256SUMS.txt` 片段的 artifact）。`verify_published=true` 手动触发只跑发布后线上验真。本机直发执行顺序：
+`.github/workflows/release.yml` 只保留发版预检与 Linux/扩展 artifact 构建：`meta` → `hygiene`（卫生、分层、发版特性白名单、样本库、成品规则与合并/发布脚本自测、**官网/README 同步预检**）与 `matrix`（CI-safe 契约/夹具/无 GUI 真实项）、`matrix-windows`（Windows 严格真机矩阵，tag 推送默认执行，手动可用 `run_strict_windows_matrix=true` 开启）→ `ci.yml` 全量 → `extension`（仅扩展升号时）与 `linux`（构建并上传带 `SHA256SUMS.txt` 片段的 artifact）。`verify_published=true` 手动触发只跑发布后线上验真。
+
+### 一次授权、可续跑编排（可选入口）
+
+```sh
+# 默认只演练：只读本地状态并打印计划，不写远端、不落状态
+python3 scripts/release_orchestrator.py --tag vx.y.z --notes-file <发版说明.md> \
+  --mac-ssh user@mac-host --mac-dir /path/to/fullfold \
+  --windows-ssh user@win-host --windows-dir C:/path/to/fullfold \
+  --execute            # 跑到草稿核对；失败/超时写状态与通知，可原命令续跑
+python3 scripts/release_orchestrator.py ... --execute --publish   # 明确授权才公开并做发布后收尾
+```
+
+- `--execute` 前先核对候选提交 SHA 与 `Cargo.toml` 版本/tag，调用 `release_ci_gate.py` 校验同 SHA 完整严格 CI；必要时才在明确执行模式触发 `ci.yml`（`run_windows_strict_matrix=true`）并等待，同一候选 run 不重复触发；成功后主线只做普通快进（禁止 force），再创建/推送顺序新标签；已有同 SHA 标签安全续接，已有同名不同 SHA 标签或回退版本直接拒绝。
+- macOS / Windows 分别通过 `--mac-ssh/--mac-dir`、`--windows-ssh/--windows-dir`（SSH 配置可用 `--mac-ssh-config/--windows-ssh-config`）驱动既有 `package_release.sh` / `package_windows.ps1` + 安装器自测；与标签触发的 `release.yml` 等待/取件并行，精确绑定 run id 与 head SHA，校验交换目录资产命名/校验和，拒绝旧包、错 SHA 运行与旧 tag 文件。
+- 合并后默认只跑 `release_publish.py --draft-only` 并核对草稿；只有显式 `--publish` 才调用 `release_publish.py --defer-online-verify` 公开，随后用 `npx wrangler pages deploy website --project-name <项目> --branch <分支>` 部署官网、核对/刷新更新中转 `latest.json`（需要时从环境变量 `FULLFOLD_STATS_TOKEN` 读取 Worker Token，绝不写入状态/日志），最后执行 `release_online_verify.py --online --check-repo-sync` 验真。
+- 默认状态/通知/交换目录在 `<root>/dist/.release-orchestrator/`（可用 `--work-dir` / `--exchange-dir` / `--dist-dir` 覆盖）；每步原子落盘。失败退出码 1、等待超时退出码 3，通知写入 `<work-dir>/notices/<tag>.txt` 并提示原命令续跑；已完成步骤/已公开 Release 不重复触发或重复写入。无后台常驻轮询，仅在本次进程内按 `--poll-interval`/超时选项有界等待。
+
+本机直发手动执行顺序（与上述编排等价，可按需分开执行）：
 
 1. **准备与打 tag**：完成版本/文案/官网/README 同步（`release_online_verify.py --tag vx.y.z --check-repo-sync` 必须通过，否则 `release.yml` 预检阻断），提交后打 `vx.y.z` 标签并推送；等待 `release.yml` 的预检与 `release-linux` / `release-extension` artifact 完成。
 2. **双机本机编打**：Mac 执行 §3 两条 `package_release.sh --only-app`；Windows 执行 `package_windows.ps1` 与安装器自测；把三端目录放入 §3 交换目录，下载 Linux/扩展 artifact。
@@ -151,7 +171,7 @@ python3 scripts/release_verify.py --tag vx.y.z --dist dist/vx.y.z \
    - 发版前门禁：`hygiene.py --tag`、`layers.py`、`payload_limits.py`、`extension_version.py`、`version_assets.py --check`、`licences.py --check`、`release_features.py`、`shared_mock.py --check`、`artifact_verify.py` / `release_verify.py` / `release_online_verify.py` 自测、`release_online_verify.py --tag vx.y.z --check-repo-sync`（阻断官网/README 漂移）、`release_ci_gate.py --tag vx.y.z --commit vx.y.z`（校验标签提交完整 CI：Full gates + 三端 Rust + 严格 Windows 矩阵）与 `release_verify.py --tag vx.y.z --dist dist/vx.y.z --profile dist --platforms all --notes-file ... [--require-extension]`（含扩展升号、文案、资产与 SHA256SUMS 校验）。任一失败立即中止，不调用 `gh`。
    - 先草稿后公开：查询同名 Release；若已公开则拒绝覆盖；否则 `gh release create ... --draft`（已有草稿则 `gh release upload --clobber` + `gh release edit --draft --notes-file`）。
    - 远端核对：比对草稿远端资产清单与本地逐项一致（名称 + 字节数），下载远端 `SHA256SUMS.txt` 并与本地逐字节比对；任一不符非零退出、不公开。
-   - 公开与线上验真：`gh release edit <tag> --draft=false` 后自动执行 `python3 scripts/release_online_verify.py --tag vx.y.z --online --website website/index.html --check-repo-sync [--require-extension]`（联网校验各平台下载链接 200/字节数、`SHA256SUMS.txt` 覆盖与非空、**实际请求 `https://fullfold.xyz/` 核对线上官网入口版本**、**实际请求 `https://api.fullfold.xyz/v1/latest.json` 核对 `tag_name` 与 `X-Fullfold-Cache` 非 `STALE`**，以及中英 README 同步）；失败打印回滚提示并非零退出。若因官网尚未部署或更新中转仍 `STALE` 导致失败，先完成下一步收尾并复验，不得跳过。
+   - 公开与线上验真：`gh release edit <tag> --draft=false` 后自动执行 `python3 scripts/release_online_verify.py --tag vx.y.z --online --website website/index.html --check-repo-sync [--require-extension]`（联网校验各平台下载链接 200/字节数、`SHA256SUMS.txt` 覆盖与非空、**实际请求 `https://fullfold.xyz/` 核对线上官网入口版本**、**实际请求 `https://api.fullfold.xyz/v1/latest.json` 核对 `tag_name` 与 `X-Fullfold-Cache` 非 `STALE`**，以及中英 README 同步）；失败打印回滚提示并非零退出。若因官网尚未部署或更新中转仍 `STALE` 导致失败，先完成下一步收尾并复验，不得跳过。上层编排先做官网部署与更新中转同步时，可对 `release_publish.py` 追加 `--defer-online-verify` 把线上验真延后到收尾之后统一执行。
 5. **发布后收尾（强制，缺一不可）**：
    - **部署官网并校验线上域名**：在发布提交上把 `website/` 部署到 Cloudflare Pages 项目 `fullfold`（例如 `npx wrangler pages deploy website --project-name fullfold --branch main`；部署前确认线上项目确为 `fullfold.xyz`、`origin/main:website/` 已同步目标版本且零插件商店链接），再核对 `https://fullfold.xyz/` 首页不再出现旧版本号、下载入口全部指向 `vx.y.z` 且关键子页返回 200；只改仓库 `website/` 不算上线。
    - **刷新更新中转 `latest.json` 到新版本**：`curl -sS -D - https://api.fullfold.xyz/v1/latest.json` 必须返回 HTTP 200、`tag_name` 为新版本且 `X-Fullfold-Cache` 非 `STALE`。若仍为 `STALE`，用 Worker 的手动写入接口 `PUT /v1/latest.json`（Bearer `STATS_READ_TOKEN`，只存 Worker Secret，绝不写进仓库/日志/回报）灌入新版本 Release JSON，或核对并修复 D1 `latest_release_cache`（id=1）后清边缘缓存；同时排查上游 GitHub 拉取失败原因（常见为 Worker 未配置 `GITHUB_TOKEN` Secret，匿名 API 被限流；后续给 Worker 配只读 GitHub Token 可从根上消除 `STALE`）。
