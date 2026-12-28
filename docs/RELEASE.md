@@ -10,7 +10,7 @@
 - **本机合并直发**：三端 `dist/<tag>/` 产物片段经 `scripts/release_merge.py` 校验合并后，用 `scripts/release_publish.py` 跑齐发版前门禁、先上传草稿并核对远端资产清单与 `SHA256SUMS.txt`，再公开并做发布后线上验真。
 - **一次授权、可续跑编排**：`scripts/release_orchestrator.py` 串联同 SHA 完整严格 CI 校验/按需触发、主线快进与标签、双机 SSH 打包与云端 artifact 并行取件、合并、草稿核对、明确 `--publish` 才公开、官网部署/更新中转刷新与线上验真；默认只演练，状态可断点续跑（见 §5）。
 - **发布后收尾强制项**：部署 `website/` 到 Cloudflare Pages 并核对线上 `https://fullfold.xyz/` 已切到新版本；刷新并核对 `https://api.fullfold.xyz/v1/latest.json` 的 `tag_name` 为新版本且 `X-Fullfold-Cache` 非 `STALE`；最后由 `release_online_verify.py --online` 实际请求线上官网与更新中转验证通过，缺一不算发版完成。
-- 日常 push/PR 只跑轻量快检（`scripts/check.py --dev`）；夜间 `schedule`、手动 `workflow_dispatch` 与发版预检跑全量（见 `CONTRIBUTING.md`）。
+- 日常 push/PR 只跑轻量快检（`scripts/check.py --dev`）；夜间 `schedule` 与手动 `workflow_dispatch` 跑全量；发版预检的 CI 证据只读复用同仓库同 SHA 的 `ci.yml` 完整严格成功记录，不再调用 `ci.yml` 或重复跑矩阵（见 `CONTRIBUTING.md`）。
 
 ## 1. 发版红线
 
@@ -25,13 +25,13 @@
 ## 2. 前置检查（本地）
 
 ```sh
-python3 scripts/check.py --full                     # 全量自检（含严格矩阵、扩展、wasm 门禁、成品自检）
+python3 scripts/check.py --full                     # 全量自检（含发布编排隔离演练、严格矩阵、扩展、wasm 门禁、成品自检）
 python3 scripts/check.py --full --gui --allow-focus-steal   # 隔离桌面/VM 上运行必需真机矩阵（Windows 必需）
 python3 scripts/check.py --full --matrix-ci-safe    # 夜间 CI：矩阵按 CI-safe 跑，真机项显式 skip/partial
 python3 scripts/release_ci_gate.py --tag vx.y.z     # 发版前校验待打标签提交的完整 CI（只查询不触发任务）
 python3 scripts/release_merge.py --self-test        # 三端产物合并/校验规则离线自测
 python3 scripts/release_publish.py --self-test      # 本机直发编排规则离线自测
-python3 -m unittest tools.harness.tests.test_release_orchestrator  # 发布编排隔离模拟自测（假 gh/ssh/scp/npx/pwsh，不联网）
+python3 -m unittest tools.harness.tests.test_release_orchestrator  # 发布编排隔离模拟自测（假 gh/ssh/scp/npx/pwsh，不联网；已接入 --full）
 python3 scripts/release_online_verify.py --tag vx.y.z --check-repo-sync  # 发版前阻断官网/README 版本漂移
 python3 scripts/layers.py                           # 分层依赖门禁
 python3 scripts/release_features.py                 # 发版特性白名单 + --locked 检查
@@ -44,7 +44,7 @@ python3 scripts/shared_mock.py --check              # 合成样本库仍合法�
 1. `python3 scripts/version_assets.py --set x.y.z` 同步 `Cargo.toml` / `Cargo.lock` / 安装器 / 发布配置 / README 双份 / `whats_new.rs` / 官网直链 / `release.yml` dispatch 默认 tag。
 2. 按 `docs/RELEASE-NOTES.md` 补齐应用内更新文案与双语 README「最近更新」区（4～6 条极简亮点 + 一行 Releases 链接，禁止占位），并准备一份双语 Release 正文 Markdown（含 `vx.y.z`）。
 3. 仅当本次包含扩展发布时，把 `extension/public/manifest.json`、`extension/package.json`、`extension/package-lock.json` 提升到已发布基线的下一个补丁号；仅桌面发布时保持扩展基线不动。若相对上一个发布 tag 的 `extension/` 有改动但三处版本号未递增，`release_verify.py` 的扩展升号红线会拦住发版。
-4. 先用 `python3 scripts/release_ci_gate.py --tag vx.y.z` 确认该提交完整 CI 成功：目标提交的 `ci.yml` 必须已有 Full gates、三端 Rust（ubuntu/windows/macos）与手动 `ci.yml` 严格 Windows 矩阵（`run_windows_strict_matrix=true`）全部成功，允许跨夜间/手动运行聚合；错版、失败、仍在跑、跳过及 quick-only 成功都会被拒绝。再在 `chore(release): vx.y.z` 提交打 `vx.y.z` 标签并推送；`scripts/hygiene.py --tag vx.y.z` 必须通过。推送标签会触发 `release.yml` 的预检与 Linux/扩展 artifact 构建。该校验只读取 GitHub Actions 记录，不创建标签或触发任务；直接 `git tag` 绕过脚本时无法拦截，标签后原门禁保持不变。
+4. 先用 `python3 scripts/release_ci_gate.py --tag vx.y.z` 确认该提交可信 CI 成功：目标提交的 `ci.yml` 必须以同一次运行的最新 attempt 同时包含 Full gates、三端 Rust（ubuntu/windows/macos）与手动 `ci.yml` 严格 Windows 矩阵（`run_windows_strict_matrix=true`）且全部成功（兼容局部重试，不支持跨运行/跨 attempt 拼接证据）；错版、失败、仍在跑、跳过、较新失败及 quick-only 成功都会被拒绝。再在 `chore(release): vx.y.z` 提交打 `vx.y.z` 标签并推送；`scripts/hygiene.py --tag vx.y.z` 必须通过。推送标签会触发 `release.yml` 的 CI 证据校验/发版预检与 Linux/扩展 artifact 构建。该校验只读取 GitHub Actions 记录，不创建标签或触发任务；直接 `git tag` 绕过脚本时无法拦截，标签后原门禁保持不变。
 
 ## 3. 三端构建与产物交换
 
@@ -137,7 +137,7 @@ python3 scripts/release_verify.py --tag vx.y.z --dist dist/vx.y.z \
 
 ## 5. 本机直发流程（合并后发布）
 
-`.github/workflows/release.yml` 只保留发版预检与 Linux/扩展 artifact 构建：`meta` → `hygiene`（卫生、分层、发版特性白名单、样本库、成品规则与合并/发布脚本自测、**官网/README 同步预检**）与 `matrix`（CI-safe 契约/夹具/无 GUI 真实项）、`matrix-windows`（Windows 严格真机矩阵，tag 推送默认执行，手动可用 `run_strict_windows_matrix=true` 开启）→ `ci.yml` 全量 → `extension`（仅扩展升号时）与 `linux`（构建并上传带 `SHA256SUMS.txt` 片段的 artifact）。`verify_published=true` 手动触发只跑发布后线上验真。
+`.github/workflows/release.yml` 只保留发版预检与 Linux/扩展 artifact 构建：`meta` → `hygiene`（卫生、分层、发版特性白名单、样本库、成品规则与合并/发布脚本自测、**官网/README 同步预检**）与 `ci-evidence`（只读校验同仓库同 SHA 的 `ci.yml` 完整严格成功记录；不再调用 `ci.yml` 或重复执行 CI-safe `matrix` / `matrix-windows`）→ `extension`（仅扩展升号时）与 `linux`（构建并上传带 `SHA256SUMS.txt` 片段的 artifact）。`verify_published=true` 手动触发只跑发布后线上验真。
 
 ### 一次授权、可续跑编排（可选入口）
 
@@ -150,14 +150,14 @@ python3 scripts/release_orchestrator.py --tag vx.y.z --notes-file <发版说明.
 python3 scripts/release_orchestrator.py ... --execute --publish   # 明确授权才公开并做发布后收尾
 ```
 
-- `--execute` 前先核对候选提交 SHA 与 `Cargo.toml` 版本/tag，调用 `release_ci_gate.py` 校验同 SHA 完整严格 CI；必要时才在明确执行模式触发 `ci.yml`（`run_windows_strict_matrix=true`）并等待，同一候选 run 不重复触发。成功后若需快进主线：先做普通快进（禁止 force），再用 `--main-quick-timeout` 限时核对**本次**同仓同 SHA `main` push 的 `ci.yml` 快检运行（绑定新 run id、排除快进前历史运行，要求 `Quick checks (dev)` 成功；远端主线已是目标则无需推送/等待本次快检）；随后复查严格证据、主线和标签状态，全部通过才创建/推送顺序新标签。快检失败、查不到、超时或主线/标签并发变化均不创建/推送标签；已有同 SHA 标签安全续接，已有同名不同 SHA 标签或回退版本直接拒绝；快进后断点恢复不重复推送 main/tag。
+- `--execute` 前先核对候选提交 SHA 与 `Cargo.toml` 版本/tag，调用 `release_ci_gate.py --json` 校验同 SHA 完整严格 CI。门禁以机器可读 `status` 区分 `ok / missing / running / failed / api_error / usage_error` 并给出 `may_trigger`：仅 `missing` 且 `may_trigger=true` 才在明确执行模式触发一次 `ci.yml`（`run_windows_strict_matrix=true`）并等待；`running` 有界续等，`failed` / `api_error` / `usage_error` 直接停下不触发，等待超时重入不重复触发，同一候选 run 不重复触发。成功后若需快进主线：先做普通快进（禁止 force），再用 `--main-quick-timeout` 限时核对**本次**同仓同 SHA `main` push 的 `ci.yml` 快检运行（绑定新 run id、排除快进前历史运行，要求 `Quick checks (dev)` 成功；远端主线已是目标则无需推送/等待本次快检）；随后复查严格证据、主线和标签状态，全部通过才创建/推送顺序新标签。快检失败、查不到、超时或主线/标签并发变化均不创建/推送标签；已有同 SHA 标签安全续接，已有同名不同 SHA 标签或回退版本直接拒绝；快进后断点恢复不重复推送 main/tag。
 - macOS / Windows 分别通过 `--mac-ssh/--mac-dir`、`--windows-ssh/--windows-dir`（SSH 配置可用 `--mac-ssh-config/--windows-ssh-config`）驱动既有 `package_release.sh` / `package_windows.ps1` + 安装器自测；与标签触发的 `release.yml` 等待/取件并行，精确绑定 run id 与 head SHA，校验交换目录资产命名/校验和，拒绝旧包、错 SHA 运行与旧 tag 文件。
 - 合并后默认只跑 `release_publish.py --draft-only` 并核对草稿；只有显式 `--publish` 才调用 `release_publish.py --defer-online-verify` 公开，随后用 `npx wrangler pages deploy website --project-name <项目> --branch <分支>` 部署官网、核对/刷新更新中转 `latest.json`（需要时从环境变量 `FULLFOLD_STATS_TOKEN` 读取 Worker Token，绝不写入状态/日志），最后执行 `release_online_verify.py --online --check-repo-sync` 验真。
 - 默认状态/通知/交换目录在 `<root>/dist/.release-orchestrator/`（可用 `--work-dir` / `--exchange-dir` / `--dist-dir` 覆盖）；每步原子落盘。失败退出码 1、等待超时退出码 3，通知写入 `<work-dir>/notices/<tag>.txt` 并提示原命令续跑；已完成步骤/已公开 Release 不重复触发或重复写入；主线快进后的本次 main push 快检绑定与验证结果写入状态，超时续等不会重复快进。无后台常驻轮询，仅在本次进程内按 `--poll-interval`/`--main-quick-timeout`/其它超时选项有界等待。
 
 本机直发手动执行顺序（与上述编排等价，可按需分开执行）：
 
-1. **准备与打 tag**：完成版本/文案/官网/README 同步（`release_online_verify.py --tag vx.y.z --check-repo-sync` 必须通过，否则 `release.yml` 预检阻断），提交后打 `vx.y.z` 标签并推送；等待 `release.yml` 的预检与 `release-linux` / `release-extension` artifact 完成。
+1. **准备与打 tag**：完成版本/文案/官网/README 同步（`release_online_verify.py --tag vx.y.z --check-repo-sync` 必须通过，否则 `release.yml` 预检阻断），并确保目标提交已有同次完整严格 `ci.yml` 成功记录（`release_ci_gate.py` 通过）；提交后打 `vx.y.z` 标签并推送，等待 `release.yml` 的 `ci-evidence`/hygiene 预检与 `release-linux` / `release-extension` artifact 完成。
 2. **双机本机编打**：Mac 执行 §3 两条 `package_release.sh --only-app`；Windows 执行 `package_windows.ps1` 与安装器自测；把三端目录放入 §3 交换目录，下载 Linux/扩展 artifact。
 3. **合并校验**：执行 §4 `release_merge.py`，确认 `dist/vx.y.z/` 含三端全部资产与重算后的总 `SHA256SUMS.txt`。
 4. **本机直发**：

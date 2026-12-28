@@ -328,11 +328,28 @@ def create_release_dispatch_run(state, ref):
 def handle_api(state, endpoint):
     state = refresh(state)
     if "/actions/workflows/ci.yml/runs" in endpoint:
+        ctrl = control()
+        if ctrl.get("fail_ci_runs_api"):
+            print("simulated ci runs api failure", file=sys.stderr)
+            return 1
         state = ensure_main_push_run(state)
         state = refresh(state)
         match = re.search(r"head_sha=([0-9a-fA-F]+)", endpoint)
         sha = match.group(1) if match else None
-        runs = [run for run in state.get("ci_runs", []) if not sha or run.get("head_sha") == sha]
+        repo_full = state.get("repo_full_name", "alice/fullfold")
+        runs = []
+        for run in state.get("ci_runs", []):
+            if sha and run.get("head_sha") != sha:
+                continue
+            item = dict(run)
+            item.setdefault("repository", {"full_name": repo_full})
+            item.setdefault("head_repository", {"full_name": repo_full})
+            item.setdefault("run_attempt", 1)
+            if not item.get("updated_at"):
+                item["updated_at"] = item.get("created_at") or iso(time.time())
+            if not item.get("run_started_at"):
+                item["run_started_at"] = item.get("created_at") or iso(time.time())
+            runs.append(item)
         print(json.dumps({"workflow_runs": runs}, ensure_ascii=False))
         return 0
     if "/actions/workflows/release.yml/runs" in endpoint:
@@ -342,6 +359,26 @@ def handle_api(state, endpoint):
         sha = match.group(1) if match else None
         runs = [run for run in state.get("release_runs", []) if not sha or run.get("head_sha") == sha]
         print(json.dumps({"workflow_runs": runs}, ensure_ascii=False))
+        return 0
+    match = re.search(r"/actions/runs/(\d+)/attempts/(\d+)/jobs", endpoint)
+    if match:
+        ctrl = control()
+        run_id, attempt = match.group(1), int(match.group(2))
+        fail_for = ctrl.get("fail_ci_jobs_api_for")
+        matches = (
+            fail_for == "*"
+            or fail_for == run_id
+            or fail_for == int(run_id)
+            or (isinstance(fail_for, list) and (run_id in fail_for or int(run_id) in fail_for))
+        )
+        if matches:
+            print("simulated ci jobs api failure", file=sys.stderr)
+            return 1
+        state = refresh(state)
+        jobs = state.get("jobs_by_attempt", {}).get(f"{run_id}:{attempt}")
+        if jobs is None:
+            jobs = state.get("jobs_by_run", {}).get(run_id, [])
+        print(json.dumps({"total_count": len(jobs), "jobs": jobs}, ensure_ascii=False))
         return 0
     match = re.search(r"/actions/runs/(\d+)/jobs", endpoint)
     if match:
@@ -403,6 +440,9 @@ def main():
     ctrl = control()
     if not argv:
         return 2
+    if argv[:2] == ["repo", "view"]:
+        print(state.get("repo_full_name", "alice/fullfold"))
+        return 0
     if argv[0] == "api":
         if len(argv) < 2:
             return 2
@@ -2408,6 +2448,229 @@ class ReleaseOrchestratorTests(unittest.TestCase):
         self.assertEqual(len(self.git_pushes(sim3)), 1)
         self.assertEqual(sim3.read_state()["phase"], "tag")
 
+    # ------------------------------------------------------------ 结构化 gate 与触发边界
+
+    def test_gate_api_error_and_check_failure_never_trigger_ci(self):
+        # 1) gate 查询 API 异常：即使已有完整成功证据也不得误触发；API 恢复后复用既有证据。
+        sim = self.make_sim()
+        sim.seed_strict_ci_success()
+        sim.set_control(fail_ci_runs_api=True)
+        first = sim.run(sim.args(execute=True))
+        self.assertEqual(first.returncode, 1, first.stdout + first.stderr)
+        state = sim.read_state()
+        self.assertEqual(state["status"], "failed")
+        self.assertEqual(state["phase"], "ci")
+        self.assertFalse(state["ci"]["trigger_attempted"])
+        self.assertEqual(state["ci"]["last_gate_status"], "api_error")
+        self.assertEqual(
+            [e for e in sim.log_entries() if e.get("argv", [])[:3] == ["workflow", "run", "ci.yml"]],
+            [],
+        )
+        notice = sim.notice_path().read_text(encoding="utf-8")
+        self.assertIn("接口异常", notice)
+        self.assertIn("不触发 CI", notice)
+
+        sim.set_control(fail_ci_runs_api=False)
+        second = sim.run(sim.args(execute=True))
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        state = sim.read_state()
+        self.assertEqual(state["status"], "draft_ready")
+        self.assertTrue(state["ci"]["verified"])
+        self.assertFalse(state["ci"]["trigger_attempted"])
+        self.assertEqual(
+            [e for e in sim.log_entries() if e.get("argv", [])[:3] == ["workflow", "run", "ci.yml"]],
+            [],
+        )
+
+        # 2) jobs API 异常同样归为 api_error，不触发。
+        sim2 = self.make_sim()
+        sim2.seed_strict_ci_success()
+        sim2.set_control(fail_ci_jobs_api_for=7100)
+        proc2 = sim2.run(sim2.args(execute=True))
+        self.assertEqual(proc2.returncode, 1, proc2.stdout + proc2.stderr)
+        state2 = sim2.read_state()
+        self.assertEqual(state2["status"], "failed")
+        self.assertEqual(state2["phase"], "ci")
+        self.assertFalse(state2["ci"]["trigger_attempted"])
+        self.assertEqual(state2["ci"]["last_gate_status"], "api_error")
+        self.assertEqual(
+            [e for e in sim2.log_entries() if e.get("argv", [])[:3] == ["workflow", "run", "ci.yml"]],
+            [],
+        )
+
+        # 3) 明确检查失败（较新失败覆盖旧成功）：不自动触发。
+        sim3 = self.make_sim()
+        sim3.seed_strict_ci_success()
+
+        def seed_failed(state):
+            state["ci_runs"].append(
+                {
+                    "id": 7200,
+                    "head_sha": sim3.target_sha,
+                    "head_branch": "release-candidate",
+                    "ref": "refs/heads/release-candidate",
+                    "event": "workflow_dispatch",
+                    "path": ".github/workflows/ci.yml",
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "created_at": "2026-12-02T00:00:00Z",
+                    "created_epoch": time.time() - 10,
+                    "auto_complete_after": 0,
+                    "html_url": "https://example.invalid/actions/runs/7200",
+                }
+            )
+            state["jobs_by_run"]["7200"] = [
+                {"name": name, "status": "completed", "conclusion": "failure"}
+                for name in [
+                    "Full gates (check.py --full, CI-safe matrix)",
+                    "Rust (ubuntu-22.04)",
+                    "Rust (windows-2022)",
+                    "Rust (macos-15-intel)",
+                    "Real GUI Matrix Gate (Windows, strict, manual)",
+                ]
+            ]
+
+        sim3.update_gh_state(seed_failed)
+        proc3 = sim3.run(sim3.args(execute=True))
+        self.assertEqual(proc3.returncode, 1, proc3.stdout + proc3.stderr)
+        state3 = sim3.read_state()
+        self.assertEqual(state3["status"], "failed")
+        self.assertEqual(state3["phase"], "ci")
+        self.assertFalse(state3["ci"]["trigger_attempted"])
+        self.assertEqual(state3["ci"]["last_gate_status"], "failed")
+        self.assertEqual(
+            [e for e in sim3.log_entries() if e.get("argv", [])[:3] == ["workflow", "run", "ci.yml"]],
+            [],
+        )
+
+    def test_existing_main_quick_running_waits_without_triggering_ci(self):
+        sim = self.make_sim()
+        sim.seed_strict_ci_success()
+        sim.update_gh_state(lambda state: state.update({"auto_main_push_run": False}))
+        sim._git(["push", "-q", "origin", f"{sim.target_sha}:refs/heads/main"])
+
+        def seed_quick(state):
+            state["ci_runs"].append(
+                {
+                    "id": 7300,
+                    "head_sha": sim.target_sha,
+                    "head_branch": "main",
+                    "ref": "refs/heads/main",
+                    "event": "push",
+                    "path": ".github/workflows/ci.yml",
+                    "status": "in_progress",
+                    "conclusion": None,
+                    "created_at": "2026-12-02T00:00:00Z",
+                    "created_epoch": time.time() + 3600,
+                    "auto_complete_after": 0,
+                    "html_url": "https://example.invalid/actions/runs/7300",
+                    "repository": {"full_name": "alice/fullfold"},
+                    "head_repository": {"full_name": "alice/fullfold"},
+                }
+            )
+            state["jobs_by_run"]["7300"] = [
+                {"name": "Quick checks (dev)", "status": "in_progress", "conclusion": None}
+            ] + [
+                {"name": name, "status": "completed", "conclusion": "skipped"}
+                for name in [
+                    "Full gates (check.py --full, CI-safe matrix)",
+                    "Rust (ubuntu-22.04)",
+                    "Rust (windows-2022)",
+                    "Rust (macos-15-intel)",
+                    "Real GUI Matrix Gate (Windows, strict, manual)",
+                ]
+            ]
+
+        sim.update_gh_state(seed_quick)
+        first = sim.run(
+            sim.args(
+                execute=True,
+                extra=["--ci-timeout", "0.2", "--poll-interval", "0.05"],
+            )
+        )
+        self.assertEqual(first.returncode, 3, first.stdout + first.stderr)
+        state = sim.read_state()
+        self.assertEqual(state["status"], "waiting")
+        self.assertEqual(state["phase"], "ci")
+        self.assertFalse(state["ci"]["trigger_attempted"])
+        self.assertEqual(state["ci"]["waited_run_id"], 7300)
+        self.assertEqual(state["ci"]["last_gate_status"], "running")
+        self.assertIn("超时", sim.notice_path().read_text(encoding="utf-8"))
+        self.assertEqual(
+            [e for e in sim.log_entries() if e.get("argv", [])[:3] == ["workflow", "run", "ci.yml"]],
+            [],
+        )
+
+        def complete_quick(state):
+            run = next(item for item in state["ci_runs"] if item.get("id") == 7300)
+            run["status"] = "completed"
+            run["conclusion"] = "success"
+            state["jobs_by_run"]["7300"] = [
+                {"name": "Quick checks (dev)", "status": "completed", "conclusion": "success"}
+            ] + [
+                {"name": name, "status": "completed", "conclusion": "skipped"}
+                for name in [
+                    "Full gates (check.py --full, CI-safe matrix)",
+                    "Rust (ubuntu-22.04)",
+                    "Rust (windows-2022)",
+                    "Rust (macos-15-intel)",
+                    "Real GUI Matrix Gate (Windows, strict, manual)",
+                ]
+            ]
+
+        sim.update_gh_state(complete_quick)
+        second = sim.run(sim.args(execute=True))
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        state = sim.read_state()
+        self.assertEqual(state["status"], "draft_ready")
+        self.assertTrue(state["ci"]["verified"])
+        self.assertFalse(state["ci"]["trigger_attempted"])
+        self.assertEqual(state["ci"]["last_gate_status"], "ok")
+        self.assertEqual(
+            [e for e in sim.log_entries() if e.get("argv", [])[:3] == ["workflow", "run", "ci.yml"]],
+            [],
+        )
+
+    def test_triggered_ci_wait_timeout_resume_without_retrigger(self):
+        sim = self.make_sim()
+        sim.update_gh_state(lambda state: state.update({"ci_auto_complete_after": 999}))
+        first = sim.run(
+            sim.args(
+                execute=True,
+                extra=["--ci-timeout", "0.2", "--poll-interval", "0.05"],
+            )
+        )
+        self.assertEqual(first.returncode, 3, first.stdout + first.stderr)
+        state = sim.read_state()
+        self.assertEqual(state["status"], "waiting")
+        self.assertEqual(state["phase"], "ci")
+        self.assertTrue(state["ci"]["trigger_attempted"])
+        self.assertEqual(state["ci"]["trigger_run_id"], 900)
+        self.assertIn("超时", sim.notice_path().read_text(encoding="utf-8"))
+        triggers_first = [
+            e for e in sim.log_entries() if e.get("argv", [])[:3] == ["workflow", "run", "ci.yml"]
+        ]
+        self.assertEqual(len(triggers_first), 1, "仅在确认 missing 时触发一次")
+
+        def complete_run(state):
+            run = next(item for item in state["ci_runs"] if item.get("id") == 900)
+            run["created_epoch"] = time.time() - 10
+            run["auto_complete_after"] = 0
+            run["auto_conclusion"] = "success"
+
+        sim.update_gh_state(complete_run)
+        second = sim.run(sim.args(execute=True))
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        state = sim.read_state()
+        self.assertEqual(state["status"], "draft_ready")
+        self.assertTrue(state["ci"]["verified"])
+        self.assertEqual(state["ci"]["trigger_run_id"], 900)
+        self.assertEqual(state["ci"]["trigger_attempted"], True)
+        triggers_all = [
+            e for e in sim.log_entries() if e.get("argv", [])[:3] == ["workflow", "run", "ci.yml"]
+        ]
+        self.assertEqual(len(triggers_all), 1, "超时重入不得重复触发 ci.yml")
+
     # ------------------------------------------------------------ 真实 CLI 参数兼容
 
     def test_real_cli_parameter_compatibility(self):
@@ -2422,7 +2685,7 @@ class ReleaseOrchestratorTests(unittest.TestCase):
         env.update(controlled)
 
         expected_flags = {
-            "release_ci_gate.py": ("--tag", "--commit"),
+            "release_ci_gate.py": ("--tag", "--commit", "--json", "--wait-quick-seconds"),
             "release_merge.py": (
                 "--tag",
                 "--source",

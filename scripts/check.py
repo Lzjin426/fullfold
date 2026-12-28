@@ -9,7 +9,8 @@
              `cargo check --profile quick --locked --all-targets -p <受影响 crate 及反向依赖>`
              （扩展变更跑 npm test + npm run build）；工作区干净且相对 main 无差异时给出清晰提示，
              只跑轻检查。
-  --full     发版前全量校验：轻检查 + 统一发版前矩阵门禁（默认 --strict）+
+  --full     发版前全量校验：轻检查 + 发布编排隔离演练（假 gh/ssh/scp/npx/pwsh，
+             不联网）+ 统一发版前矩阵门禁（默认 --strict）+
              `cargo test --no-fail-fast --workspace --locked` + wasm 编译门禁
              + 扩展测试/构建/真桥联调 + 本机已打好的 dist 成品自检（存在时）。
              夜间 CI 等无真机 GUI 的环境可加 `--matrix-ci-safe`：矩阵门禁按
@@ -729,6 +730,10 @@ def run_checks(
         return
     runner.run_light_checks()
     if mode == "full":
+        runner.run(
+            "发布编排隔离演练（假 gh/ssh/scp/npx/pwsh，不联网）",
+            python_cmd() + ["-m", "unittest", "tools.harness.tests.test_release_orchestrator"],
+        )
         runner.run_matrix_gate(
             strict=not bool(getattr(runner, "matrix_ci_safe", False)),
             gui=bool(getattr(runner, "matrix_gui", False)),
@@ -1140,6 +1145,24 @@ def self_test() -> int:
             and full_cmd[:3] == ["cargo", "test", "--no-fail-fast"]
             and "--workspace" in full_cmd
             and "--locked" in full_cmd,
+        )
+        orchestrator_cmd = next(
+            (
+                cmd
+                for cmd in full_preview.commands
+                if "tools.harness.tests.test_release_orchestrator" in cmd
+            ),
+            [],
+        )
+        expect(
+            "--full 接入发布编排隔离演练（unittest -m，失败走独立检查汇总）",
+            orchestrator_cmd
+            == [
+                sys.executable,
+                "-m",
+                "unittest",
+                "tools.harness.tests.test_release_orchestrator",
+            ],
         )
 
         fake_cargo = tmp / "fake_cargo.py"

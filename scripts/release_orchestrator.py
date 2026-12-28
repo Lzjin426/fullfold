@@ -11,8 +11,10 @@
 流程（默认只演练，不写远端、不写本地状态；必须显式 `--execute`）：
   1. 绑定候选提交 SHA、Cargo.toml 版本与 tag；拒绝错版、已有 tag 指向别的 SHA、
      非顺序新版本与状态文件 SHA 不一致；
-  2. 用 `release_ci_gate.py --tag TAG --commit SHA` 校验同 SHA 完整严格 CI；必要时在
-     明确执行模式触发并等待对应候选检查；同 SHA 的既有 tag 安全续接，不覆盖、不重复触发；
+  2. 用 `release_ci_gate.py --tag TAG --commit SHA --json` 校验同 SHA 完整严格 CI：
+     按结构化 status 区分 ok/missing/running/failed/api_error/usage_error，仅 missing
+     且 may_trigger=true 时在明确执行模式触发一次；running 有界续等，failed/api_error
+     直接停下不触发，等待超时重入不重复触发；同 SHA 的既有 tag 安全续接，不覆盖；
   3. CI 通过后才允许把候选提交正常快进到主线（不强制推送）、创建并推送顺序新标签；
   4. 并行执行：macOS 本机/远端 SSH 打包、Windows 本机/远端 SSH 打包，同时等待标签触发的
      `release.yml` 运行并精确绑定其 run id 与 head SHA，校验来源后取回 Linux/扩展 artifact，
@@ -64,6 +66,7 @@ import release_verify  # noqa: E402
 CHECKSUM_FILE = release_verify.CHECKSUM_FILE
 CI_EVENTS = ("schedule", "workflow_dispatch")
 RELEASE_EVENTS = ("push", "workflow_dispatch")
+GATE_STATUSES = ("ok", "missing", "running", "failed", "api_error", "usage_error")
 EXTENSION_JOB_NAME = "Browser Extension (Chromium MV3)"
 LINUX_JOB_NAME = "Linux (x86_64)"
 QUICK_JOB_NAME = "Quick checks (dev)"
@@ -171,6 +174,8 @@ def _default_state(tag: str, sha: str) -> dict:
             "trigger_ref": None,
             "known_run_ids": [],
             "waited_run_id": None,
+            "last_gate_status": None,
+            "last_gate_at": None,
         },
         "tagging": {
             "main_pushed": False,
@@ -636,9 +641,132 @@ class Orchestrator:
 
     def _run_ci_gate(self) -> CommandResult:
         return self._run(
-            [self.py, "scripts/release_ci_gate.py", "--tag", self.opts.tag, "--commit", self.sha],
+            [
+                self.py,
+                "scripts/release_ci_gate.py",
+                "--tag",
+                self.opts.tag,
+                "--commit",
+                self.sha,
+                "--json",
+            ],
             timeout=300,
         )
+
+    @staticmethod
+    def _gate_api_error_payload(detail: str) -> dict:
+        return {
+            "schema": 1,
+            "status": "api_error",
+            "ok": False,
+            "may_trigger": False,
+            "exit_code": 1,
+            "problems": [detail],
+            "active_runs": [],
+            "candidate": None,
+            "waitable_quick": False,
+            "timed_out": False,
+        }
+
+    def _parse_gate_result(self, result: CommandResult) -> dict:
+        """严格解析 release_ci_gate --json；任何结构异常都归为 api_error（绝不触发）。"""
+        if result.timed_out:
+            return self._gate_api_error_payload(
+                "release_ci_gate.py 查询超时（不据此触发 CI）"
+            )
+        try:
+            payload = json.loads(result.stdout)
+        except (TypeError, json.JSONDecodeError):
+            detail = (result.stderr or result.stdout).strip()
+            return self._gate_api_error_payload(
+                f"release_ci_gate.py 未返回可解析 JSON（退出码 {result.returncode}）："
+                f"{detail[:500] or '空输出'}"
+            )
+        if not isinstance(payload, dict):
+            return self._gate_api_error_payload("release_ci_gate.py 返回的 JSON 不是对象")
+        status = payload.get("status")
+        if status not in GATE_STATUSES:
+            return self._gate_api_error_payload(
+                f"release_ci_gate.py 返回未知状态 {status!r}"
+            )
+        if not isinstance(payload.get("ok"), bool) or not isinstance(
+            payload.get("problems"), list
+        ):
+            return self._gate_api_error_payload(
+                "release_ci_gate.py JSON 缺少 ok/problems 字段或类型异常"
+            )
+        if payload.get("may_trigger") is not (status == "missing"):
+            return self._gate_api_error_payload(
+                "release_ci_gate.py JSON 的 may_trigger 与 status 不一致"
+            )
+        if payload.get("exit_code") != result.returncode:
+            return self._gate_api_error_payload(
+                "release_ci_gate.py JSON 的 exit_code 与进程退出码不一致"
+            )
+        if (status == "ok") != (payload.get("ok") is True):
+            return self._gate_api_error_payload(
+                "release_ci_gate.py JSON 的 ok 与 status 不一致"
+            )
+        if (status == "ok") != (result.returncode == 0):
+            return self._gate_api_error_payload(
+                "release_ci_gate.py JSON 的 status 与进程退出码不一致"
+            )
+        return payload
+
+    def _print_gate_payload(
+        self, label: str, result: CommandResult, payload: dict
+    ) -> None:
+        print(f"\n▶ {label}")
+        print(f"  gate 状态：{payload.get('status')}（退出码 {result.returncode}）")
+        for problem in payload.get("problems") or []:
+            print(f"  - {problem}", file=sys.stderr)
+
+    def _record_gate_payload(self, payload: dict) -> None:
+        self.state["ci"]["last_gate_status"] = payload.get("status")
+        self.state["ci"]["last_gate_at"] = _now_iso()
+
+    @staticmethod
+    def _gate_problem_detail(payload: dict) -> str:
+        problems = payload.get("problems") or []
+        detail = "；".join(str(item) for item in problems[:5])
+        return detail or "（无详细原因）"
+
+    def _gate_failure_message(self, payload: dict) -> str:
+        status = payload.get("status")
+        detail = self._gate_problem_detail(payload)
+        if status == "api_error":
+            return f"release_ci_gate 接口异常（status=api_error），不触发 CI/不创建标签：{detail}"
+        if status == "failed":
+            return f"release_ci_gate 判定检查失败（status=failed），不自动触发 CI/不创建标签：{detail}"
+        if status == "usage_error":
+            return f"release_ci_gate 参数或目标校验失败（status=usage_error）：{detail}"
+        return f"release_ci_gate 未通过（status={status}）：{detail}"
+
+    def _gate_with_wait(self, label: str, *, wait_running: bool) -> dict:
+        """查询结构化 gate 结果；status=running 时有界轮询等待，不触发任何新运行。"""
+        deadline = time.time() + self.opts.ci_timeout
+        while True:
+            result = self._run_ci_gate()
+            payload = self._parse_gate_result(result)
+            self._print_gate_payload(label, result, payload)
+            self._record_gate_payload(payload)
+            active = payload.get("active_runs") or []
+            if active and isinstance(active[0], dict):
+                run_id = active[0].get("id")
+                if isinstance(run_id, int) and not isinstance(run_id, bool):
+                    self.state["ci"]["waited_run_id"] = run_id
+            if payload.get("status") != "running" or not wait_running:
+                self._save()
+                return payload
+            self._save()
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                raise WaitingTimeout(
+                    "ci",
+                    f"等待 CI 检查完成超时（status=running，超过 {self.opts.ci_timeout:g}s）；"
+                    "不会重复触发，稍后重跑续等",
+                )
+            time.sleep(min(self.opts.poll_interval, remaining))
 
     def _verify_ci_run_identity(self, run: dict, sha: str) -> None:
         if run.get("head_sha") != sha:
@@ -696,11 +824,13 @@ class Orchestrator:
                 "不自动重复触发，修复后等待新的成功 CI 再续跑",
                 phase="ci",
             )
-        result = self._run_ci_gate()
-        _print_result("发版 CI 完整度复核（release_ci_gate）", result)
-        if result.returncode != 0:
+        payload = self._gate_with_wait(
+            "发版 CI 完整度复核（release_ci_gate）", wait_running=True
+        )
+        if payload.get("status") != "ok":
             raise Failure(
-                f"CI 运行 #{run_id} 已成功但 release_ci_gate 仍未通过；请按上方缺口补齐，不自动重复触发",
+                f"CI 运行 #{run_id} 已成功但 release_ci_gate 未通过"
+                f"（{self._gate_failure_message(payload)}）；不自动重复触发",
                 phase="ci",
             )
         self.state["ci"]["verified"] = True
@@ -783,16 +913,30 @@ class Orchestrator:
         if self.state["ci"].get("verified"):
             print("  ✓ CI 已验证（状态命中，跳过闸门与触发）")
             return
-        gate = self._run_ci_gate()
-        _print_result("发版 CI 完整度校验（release_ci_gate）", gate)
-        if gate.returncode == 0:
+        payload = self._gate_with_wait(
+            "发版 CI 完整度校验（release_ci_gate）", wait_running=True
+        )
+        status = payload.get("status")
+        if status == "ok":
+            candidate = payload.get("candidate") or {}
+            run_id = candidate.get("id") if isinstance(candidate, dict) else None
             self.state["ci"]["verified"] = True
             self.state["ci"]["verified_at"] = _now_iso()
-            self._record("ci_verified", "release_ci_gate 直接通过")
+            if isinstance(run_id, int) and not isinstance(run_id, bool):
+                self.state["ci"]["verified_run_id"] = run_id
+                detail = f"release_ci_gate 直接通过（run #{run_id}）"
+            else:
+                detail = "release_ci_gate 直接通过"
+            self._record("ci_verified", detail)
             self._save()
             return
-        if gate.returncode == 2:
-            raise Failure("release_ci_gate.py 用法错误（检查 --tag 是否合法）", phase="ci")
+        if status in ("api_error", "failed", "usage_error"):
+            raise Failure(self._gate_failure_message(payload), phase="ci")
+        if status != "missing" or payload.get("may_trigger") is not True:
+            raise Failure(
+                f"release_ci_gate 未确认缺少完整检查（status={status!r}），不触发 CI",
+                phase="ci",
+            )
 
         runs = self._workspace_runs("ci.yml", self.sha)
         all_for_sha = [run for run in runs if run.get("head_sha") == self.sha]
@@ -842,23 +986,7 @@ class Orchestrator:
                 "此前已触发过 ci.yml 候选检查但尚未发现对应 run；不会重复触发，稍后重跑续接",
             )
 
-        relevant = [run for run in all_for_sha if run.get("event") in CI_EVENTS]
-        if relevant:
-            latest = max(relevant, key=self._recency_key)
-            if latest.get("status") != "completed":
-                run_id = self._run_id(latest)
-                self.state["ci"]["waited_run_id"] = run_id
-                self._record("ci_wait_existing", f"run #{run_id}")
-                self._save()
-                self._wait_ci_and_regate(latest)
-                return
-            if latest.get("conclusion") != "success":
-                raise Failure(
-                    f"CI 最新运行 #{latest.get('id')} 未成功（conclusion={latest.get('conclusion')}）；"
-                    "不自动重复触发，修复 CI 后再续跑",
-                    phase="ci",
-                )
-            # 最新运行整体成功但缺必需 job（如严格 Windows 矩阵被跳过）：允许触发候选严格检查。
+        # 结构化 gate 明确确认缺少完整检查、且从未尝试触发：按 --execute 授权触发一次。
         self._trigger_ci_and_wait(all_for_sha)
 
     # ------------------------------------------------------------ 主线快进与标签
@@ -1188,11 +1316,13 @@ class Orchestrator:
             return
 
         # 创建顺序新标签前：复查完整严格 CI、主线、标签三件事。
-        gate = self._run_ci_gate()
-        _print_result("创建标签前复查完整严格 CI（release_ci_gate）", gate)
-        if gate.returncode != 0:
+        payload = self._gate_with_wait(
+            "创建标签前复查完整严格 CI（release_ci_gate）", wait_running=False
+        )
+        if payload.get("status") != "ok":
             raise Failure(
-                "创建标签前复查同 SHA 完整严格 CI 未通过；拒绝创建/推送标签",
+                "创建标签前复查同 SHA 完整严格 CI 未通过"
+                f"（{self._gate_failure_message(payload)}）；拒绝创建/推送标签",
                 phase="tag",
             )
         self.state["ci"]["verified"] = True
