@@ -22,7 +22,7 @@ Fullfold 是本地优先的「网页剪藏 + 素材图库」跨平台应用（Ru
 
 ## 六条工程底线
 
-1. **先查后写（Reuse-First）**：动笔前先查 `crates/app/src/ui/{widgets,metrics,menu,dialog}.rs`、`palette.rs`、`crates/core/src/util.rs`、`extension/src/lib/`；可复用或最小扩展绝不另起炉灶，代码复核必查。
+1. **先查后写（Reuse-First）**：动笔前先查 `crates/app/src/ui/{widgets,metrics,menu,dialog}.rs`、`palette.rs`、`crates/core/src/util.rs`、`extension/src/lib/`；可复用或最小扩展绝不另起炉灶，代码复核必查。动手前先查同类实现和相关历史修复，只改本次确认的范围。
 2. **单一真相源（No Dual Definition）**：常量、平台域名表、排版/快捷键与配置路径全仓唯一；跨端共享常量必须入防漂移脚本（`payload_limits.py`、`version_assets.py`、`hygiene.py` R5、`layers.py`），由门禁验收。
 3. **强制复用共享视觉原语**：按钮、开关、滑块、菜单、弹窗、字号、圆角、阴影与颜色一律取 `palette.rs` 与 `ui/{metrics,widgets,menu,dialog}.rs`，禁止业务页手写私有样式或重复全屏遮罩（`hygiene.py` R5 与 GPUI 圆角门禁拦截）。
 4. **单文件体量红线**：`crates/app/src/**/*.rs` 新文件硬上限 ≤ 800 行、内嵌 `#[cfg(test)]` ≤ 200 行；存量超标文件按 `scripts/hygiene_ratchet.json` 只降不涨（`hygiene.py` R1/R4 强拦）。
@@ -32,7 +32,7 @@ Fullfold 是本地优先的「网页剪藏 + 素材图库」跨平台应用（Ru
 ## UI 与交互红线
 
 - 视觉看 `docs/design/DESIGN_SYSTEM.md`，组件看 `docs/design/COMPONENTS.md`，焦点与按键看 `docs/design/FOCUS_AND_SHORTCUTS.md`。
-- 先复用共享控件。禁止业务页裸写色值、边框、阴影、自造气泡或全屏遮罩。缺变体先扩共享入口。
+- 先复用共享控件。禁止业务页裸写色值、边框、阴影、自造气泡或全屏遮罩。缺变体先扩共享入口。默认保留已有布局、文案、快捷键和交互。改界面时对照同类入口，纯重构前后核对外观和操作是否一致。
 - 下拉锚定实际按钮，划词锚定真实行框。禁用窗口固定偏移、猜字宽和 `0×20` 假框代替测量。
 - 弹窗抓焦并锁住背景，Tab 留在层内，Esc 只退最顶层，关闭还焦。减动态与快速重开同样生效。
 - 删除、清空默认聚焦取消。回车不误删，确认所示范围、数量和实际执行集合必须一致。
