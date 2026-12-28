@@ -85,6 +85,7 @@ def iso(ts):
 def refresh(state):
     now = time.time()
     changed = False
+    completed_main_push = False
     for kind in ("ci_runs", "release_runs"):
         for run in state.get(kind, []):
             if run.get("status") == "completed":
@@ -102,22 +103,122 @@ def refresh(state):
                     job["status"] = "completed"
                     job["conclusion"] = job_conclusion if run["conclusion"] == "success" else "failure"
                 changed = True
+                if run.get("auto_main_push") and run.get("conclusion") == "success":
+                    completed_main_push = True
+    if completed_main_push and ORIGIN:
+        concurrent_main = state.get("concurrent_main_after_quick_sha")
+        if concurrent_main and not state.get("concurrent_main_done"):
+            subprocess.run(
+                ["git", "--git-dir", ORIGIN, "update-ref", "refs/heads/main", concurrent_main],
+                capture_output=True,
+                text=True,
+            )
+            state["concurrent_main_done"] = True
+            changed = True
+        concurrent_tag = state.get("concurrent_tag_after_quick")
+        if isinstance(concurrent_tag, dict) and not state.get("concurrent_tag_done"):
+            subprocess.run(
+                [
+                    "git",
+                    "--git-dir",
+                    ORIGIN,
+                    "update-ref",
+                    f"refs/tags/{concurrent_tag['tag']}",
+                    concurrent_tag["sha"],
+                ],
+                capture_output=True,
+                text=True,
+            )
+            state["concurrent_tag_done"] = True
+            changed = True
+        if state.get("concurrent_ci_failure_after_quick") and not state.get("concurrent_ci_failure_done"):
+            fail_id = int(state["next_run_id"])
+            state["next_run_id"] = fail_id + 1
+            fail_jobs = [
+                {"name": name, "status": "completed", "conclusion": "failure"}
+                for name in CI_JOBS
+            ]
+            state.setdefault("ci_runs", []).append(
+                {
+                    "id": fail_id,
+                    "head_sha": state["sha"],
+                    "head_branch": "release-candidate",
+                    "ref": "refs/heads/release-candidate",
+                    "event": "workflow_dispatch",
+                    "path": ".github/workflows/ci.yml",
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "created_at": iso(now),
+                    "created_epoch": now,
+                    "auto_complete_after": 0,
+                    "html_url": f"https://example.invalid/actions/runs/{fail_id}",
+                }
+            )
+            state.setdefault("jobs_by_run", {})[str(fail_id)] = fail_jobs
+            state["concurrent_ci_failure_done"] = True
+            changed = True
     if changed:
         save(state)
     return state
 
 
-def remote_tag_sha(state):
+def remote_ref_sha(state, ref):
     if not ORIGIN:
         return None
     proc = subprocess.run(
-        ["git", "--git-dir", ORIGIN, "rev-parse", "--verify", "--quiet", f"refs/tags/{state['tag']}^{{commit}}"],
+        ["git", "--git-dir", ORIGIN, "rev-parse", "--verify", "--quiet", ref],
         capture_output=True,
         text=True,
     )
     if proc.returncode != 0:
         return None
     return proc.stdout.strip()
+
+
+def remote_tag_sha(state):
+    return remote_ref_sha(state, f"refs/tags/{state['tag']}^{{commit}}")
+
+
+def ensure_main_push_run(state):
+    if not state.get("auto_main_push_run", True):
+        return state
+    if remote_ref_sha(state, "refs/heads/main") != state["sha"]:
+        return state
+    existing = [run for run in state.get("ci_runs", []) if run.get("auto_main_push")]
+    if existing:
+        return state
+    run_id = int(state["next_run_id"])
+    state["next_run_id"] = run_id + 1
+    now = time.time()
+    quick_mode = state.get("main_quick_job_mode", "success")
+    jobs = []
+    if quick_mode != "missing":
+        jobs.append({"name": "Quick checks (dev)", "status": "queued", "conclusion": None})
+    for name in CI_JOBS:
+        jobs.append({"name": name, "status": "completed", "conclusion": "skipped"})
+    repo_full = state.get("repo_full_name", "alice/fullfold")
+    run = {
+        "id": run_id,
+        "head_sha": state["sha"],
+        "head_branch": "main",
+        "ref": "refs/heads/main",
+        "event": "push",
+        "path": ".github/workflows/ci.yml",
+        "status": "in_progress",
+        "conclusion": None,
+        "created_at": iso(now),
+        "created_epoch": now,
+        "auto_complete_after": state.get("main_auto_complete_after", 0.2),
+        "auto_conclusion": state.get("main_auto_conclusion", "success"),
+        "auto_main_push": True,
+        "repository": {"full_name": repo_full},
+        "head_repository": {"full_name": state.get("main_head_repo", repo_full)},
+        "html_url": f"https://example.invalid/actions/runs/{run_id}",
+    }
+    state.setdefault("ci_runs", []).append(run)
+    state.setdefault("jobs_by_run", {})[str(run_id)] = jobs
+    save(state)
+    return state
 
 
 def ensure_tag_push_run(state):
@@ -227,6 +328,8 @@ def create_release_dispatch_run(state, ref):
 def handle_api(state, endpoint):
     state = refresh(state)
     if "/actions/workflows/ci.yml/runs" in endpoint:
+        state = ensure_main_push_run(state)
+        state = refresh(state)
         match = re.search(r"head_sha=([0-9a-fA-F]+)", endpoint)
         sha = match.group(1) if match else None
         runs = [run for run in state.get("ci_runs", []) if not sha or run.get("head_sha") == sha]
@@ -642,6 +745,29 @@ sys.exit(0)
 '''
 
 
+FAKE_GIT = r'''#!/usr/bin/env python3
+import json
+import os
+import sys
+import time
+
+REAL = os.environ.get("FAKE_REAL_GIT")
+if not REAL:
+    sys.stderr.write("FAKE_REAL_GIT missing\n")
+    sys.exit(127)
+argv = sys.argv[1:]
+if argv[:1] == ["push"]:
+    log_path = os.environ.get("FAKE_LOG")
+    if log_path:
+        with open(log_path, "a", encoding="utf-8") as handle:
+            handle.write(
+                json.dumps({"ts": time.time(), "event": "git_push", "argv": ["git", *argv]}, ensure_ascii=False)
+                + "\n"
+            )
+os.execv(REAL, [REAL, *argv])
+'''
+
+
 FAKE_PWSH = r'''#!/usr/bin/env python3
 import hashlib
 import json
@@ -985,6 +1111,9 @@ class Simulation:
         self.gitconfig.write_text("", encoding="utf-8")
         self.fakebin = self.base / "bin"
         self.fakebin.mkdir()
+        self.real_git = shutil.which("git")
+        if not self.real_git:
+            raise RuntimeError("git not found in PATH")
         self.log = self.base / "fake.log"
         self.control_path = self.base / "control.json"
         self.gh_state_path = self.base / "gh-state.json"
@@ -1027,6 +1156,7 @@ class Simulation:
     def _install_fakes(self):
         files = {
             "gh": FAKE_GH,
+            "git": FAKE_GIT,
             "ssh": FAKE_SSH,
             "scp": FAKE_SCP,
             "npx": FAKE_NPX,
@@ -1187,6 +1317,11 @@ class Simulation:
             "release_auto_complete_after": 0.25,
             "release_extension": pre_extension,
             "auto_tag_push_run": True,
+            "auto_main_push_run": True,
+            "main_auto_complete_after": 0.2,
+            "main_auto_conclusion": "success",
+            "main_quick_job_mode": "success",
+            "repo_full_name": "alice/fullfold",
         }
         self.gh_state_path.write_text(json.dumps(state, indent=2), encoding="utf-8")
 
@@ -1213,6 +1348,36 @@ class Simulation:
         state = self.read_gh_state()
         mutator(state)
         self.write_gh_state(state)
+
+    def seed_strict_ci_success(self, run_id: int = 7100):
+        def mutator(state):
+            if any(run.get("id") == run_id for run in state.get("ci_runs", [])):
+                return
+            state["ci_runs"].append(
+                {
+                    "id": run_id,
+                    "head_sha": self.target_sha,
+                    "head_branch": "release-candidate",
+                    "ref": "refs/heads/release-candidate",
+                    "event": "workflow_dispatch",
+                    "path": ".github/workflows/ci.yml",
+                    "status": "completed",
+                    "conclusion": "success",
+                    "created_at": "2026-12-01T00:00:00Z",
+                    "created_epoch": time.time() - 10,
+                    "auto_complete_after": 0,
+                    "html_url": f"https://example.invalid/actions/runs/{run_id}",
+                }
+            )
+            state.setdefault("jobs_by_run", {})[str(run_id)] = [
+                {"name": "Full gates (check.py --full, CI-safe matrix)", "status": "completed", "conclusion": "success"},
+                {"name": "Rust (ubuntu-22.04)", "status": "completed", "conclusion": "success"},
+                {"name": "Rust (windows-2022)", "status": "completed", "conclusion": "success"},
+                {"name": "Rust (macos-15-intel)", "status": "completed", "conclusion": "success"},
+                {"name": "Real GUI Matrix Gate (Windows, strict, manual)", "status": "completed", "conclusion": "success"},
+            ]
+
+        self.update_gh_state(mutator)
 
     def log_entries(self):
         if not self.log.is_file():
@@ -1267,6 +1432,8 @@ class Simulation:
             "0.6",
             "--ci-timeout",
             "3",
+            "--main-quick-timeout",
+            "3",
             "--release-timeout",
             "3",
             "--build-timeout",
@@ -1297,6 +1464,7 @@ class Simulation:
                 "FAKE_CONTROL": str(self.control_path),
                 "FAKE_ORIGIN": str(self.origin),
                 "FAKE_ARTIFACT_DIR": str(self.artifacts),
+                "FAKE_REAL_GIT": str(self.real_git),
                 "FAKE_BUILD_SLEEP": "0.25",
                 "FULLFOLD_STATS_TOKEN": "fixture-token-123",
                 "GIT_CONFIG_NOSYSTEM": "1",
@@ -1350,6 +1518,14 @@ class Simulation:
     def git_tags(self):
         return self._git(["tag", "--list"]).stdout.split()
 
+    def origin_ref(self, ref: str):
+        proc = subprocess.run(
+            ["git", "--git-dir", str(self.origin), "rev-parse", "--verify", "--quiet", ref],
+            capture_output=True,
+            text=True,
+        )
+        return proc.stdout.strip() if proc.returncode == 0 else None
+
 
 class ReleaseOrchestratorTests(unittest.TestCase):
     maxDiff = None
@@ -1366,6 +1542,9 @@ class ReleaseOrchestratorTests(unittest.TestCase):
         self._sims.append(sim)
         return sim
 
+    def git_pushes(self, sim: Simulation) -> list[dict]:
+        return [e for e in sim.log_entries() if e.get("event") == "git_push"]
+
     # ------------------------------------------------------------ 基础安全
 
     def test_dry_run_and_usage_guards_never_call_external_commands(self):
@@ -1374,7 +1553,10 @@ class ReleaseOrchestratorTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("[dry-run]", proc.stdout)
         self.assertIn("未执行任何外部命令", proc.stdout)
+        self.assertIn("限时核对本次 main push 的 ci.yml 快检", proc.stdout)
+        self.assertIn("不引用历史快检", proc.stdout)
         self.assertEqual(sim.log_entries(), [])
+        self.assertEqual(self.git_pushes(sim), [])
         self.assertFalse(sim.state_path().exists())
 
         proc = sim.run(sim.args(publish=True))
@@ -1404,6 +1586,25 @@ class ReleaseOrchestratorTests(unittest.TestCase):
         self.assertTrue(state["require_extension"])
         self.assertTrue(state["release_run"]["extension_built"])
         self.assertTrue(state["builds"]["extension"]["done"])
+        main_push = state["tagging"]["main_push"]
+        self.assertTrue(main_push["attempted"])
+        self.assertTrue(main_push["verified"])
+        self.assertEqual(main_push["parent_sha"], sim.base_sha)
+        self.assertIsNotNone(main_push["run_id"])
+        self.assertEqual(main_push["head_sha"], sim.target_sha)
+        self.assertEqual(main_push["head_branch"], "main")
+        self.assertEqual(main_push["ref"], "refs/heads/main")
+        self.assertIn("Quick checks (dev)", main_push["quick_job"])
+        gh_runs = sim.read_gh_state()["ci_runs"]
+        matched_run = next(run for run in gh_runs if run["id"] == main_push["run_id"])
+        self.assertTrue(matched_run.get("auto_main_push"))
+        self.assertEqual(matched_run["event"], "push")
+        self.assertEqual(matched_run["head_branch"], "main")
+        pushes = self.git_pushes(sim)
+        self.assertEqual(len(pushes), 2)
+        self.assertTrue(any(f"{sim.target_sha}:refs/heads/main" in p["argv"] for p in pushes))
+        self.assertTrue(any(f"refs/tags/{sim.tag}" in p["argv"] for p in pushes))
+        self.assertFalse(any("--force" in p["argv"] or "-f" in p["argv"] for p in pushes))
         self.assertIsNone(state["last_notice"])
 
         # 精确绑定：远端 tag 与主线都指向候选 SHA。
@@ -1565,11 +1766,14 @@ class ReleaseOrchestratorTests(unittest.TestCase):
         self.assertEqual(len(sim.log_entries()), len(log_after_draft))
         self.assertEqual(sim.state_path().read_text(encoding="utf-8"), before_state_text)
 
+        self.assertEqual(len(self.git_pushes(sim)), 2)
+
         # 显式 --publish 才公开；已有草稿走 upload --clobber，不重复 create。
         publish_proc = sim.run(sim.args(execute=True, publish=True))
         self.assertEqual(publish_proc.returncode, 0, publish_proc.stdout + publish_proc.stderr)
         state = sim.read_state()
         self.assertEqual(state["status"], "complete")
+        self.assertEqual(len(self.git_pushes(sim)), 2)
         log_after_publish = sim.log_entries()
         releases = [
             e for e in log_after_publish if e.get("argv", [])[:2] == ["release", "create"]
@@ -1588,6 +1792,7 @@ class ReleaseOrchestratorTests(unittest.TestCase):
         self.assertIn("已完成", again.stdout)
         self.assertEqual(len(sim.log_entries()), count_after_complete)
         self.assertEqual(sim.state_path().read_text(encoding="utf-8"), state_text)
+        self.assertEqual(len(self.git_pushes(sim)), 2)
 
     # ------------------------------------------------------------ 失败通知与断点恢复
 
@@ -1747,7 +1952,10 @@ class ReleaseOrchestratorTests(unittest.TestCase):
             [],
         )
         # 不重复触发。
-        self.assertEqual(len(sim.read_gh_state()["ci_runs"]), 1)
+        self.assertEqual(
+            len([run for run in sim.read_gh_state()["ci_runs"] if run.get("event") == "workflow_dispatch"]),
+            1,
+        )
 
         # 运行完成后续跑：复用同一 run，不触发新 run，并继续到草稿核对。
         def complete_run(state):
@@ -1767,7 +1975,10 @@ class ReleaseOrchestratorTests(unittest.TestCase):
             [e for e in log_second if e.get("argv", [])[:3] == ["workflow", "run", "ci.yml"]],
             [],
         )
-        self.assertEqual(len(sim.read_gh_state()["ci_runs"]), 1)
+        self.assertEqual(
+            len([run for run in sim.read_gh_state()["ci_runs"] if run.get("event") == "workflow_dispatch"]),
+            1,
+        )
 
     # ------------------------------------------------------------ 错误 SHA / 已有版本 / 已有同 SHA 标签
 
@@ -1847,7 +2058,13 @@ class ReleaseOrchestratorTests(unittest.TestCase):
         self.assertTrue(state["tagging"]["resumed_existing"])
         self.assertFalse(state["tagging"]["pushed"])
         self.assertTrue(state["tagging"]["remote_exists"])
+        self.assertTrue(state["tagging"]["main_push"]["attempted"])
+        self.assertTrue(state["tagging"]["main_push"]["verified"])
         self.assertEqual(sim.git_log_or_ref(f"refs/tags/{sim.tag}"), sim.target_sha)
+        pushes = self.git_pushes(sim)
+        self.assertEqual(len(pushes), 1, "主线需快进时只推送 main；已有同 SHA 标签不重复推送")
+        self.assertIn(f"{sim.target_sha}:refs/heads/main", pushes[0]["argv"])
+        self.assertFalse(any(f"refs/tags/{sim.tag}" in p["argv"] for p in pushes))
         log = sim.log_entries()
         self.assertEqual(
             [e for e in log if e.get("argv", [])[:3] == ["workflow", "run", "release.yml"]],
@@ -1952,6 +2169,244 @@ class ReleaseOrchestratorTests(unittest.TestCase):
         self.assertEqual(len(release_triggers), 1)
         self.assertEqual(state["release_run"]["event"], "workflow_dispatch")
         self.assertEqual(state["release_run"]["head_sha"], sim.target_sha)
+
+    # ------------------------------------------------------------ main 快进后的本次 push 快检与并发
+
+    def _seed_historical_push_success(self, sim: Simulation, run_id: int = 800):
+        def mutator(state):
+            state["ci_runs"].append(
+                {
+                    "id": run_id,
+                    "head_sha": sim.target_sha,
+                    "head_branch": "main",
+                    "ref": "refs/heads/main",
+                    "event": "push",
+                    "path": ".github/workflows/ci.yml",
+                    "status": "completed",
+                    "conclusion": "success",
+                    "created_at": "2026-12-01T00:00:00Z",
+                    "created_epoch": time.time() - 1000,
+                    "auto_complete_after": 0,
+                    "repository": {"full_name": "alice/fullfold"},
+                    "head_repository": {"full_name": "alice/fullfold"},
+                    "html_url": f"https://example.invalid/actions/runs/{run_id}",
+                }
+            )
+            state.setdefault("jobs_by_run", {})[str(run_id)] = [
+                {"name": "Quick checks (dev)", "status": "completed", "conclusion": "success"}
+            ]
+
+        sim.update_gh_state(mutator)
+
+    def _make_other_commit(self, sim: Simulation) -> str:
+        sim._git(["checkout", "-q", "-b", "other", sim.base_sha])
+        (sim.repo / "other.txt").write_text("concurrent change\n", encoding="utf-8")
+        sim._git(["add", "other.txt"])
+        sim._git(["commit", "-q", "-m", "concurrent other commit"])
+        other_sha = sim._git(["rev-parse", "HEAD"]).stdout.strip()
+        sim._git(["push", "-q", "origin", "other"])
+        sim._git(["checkout", "-q", "release-candidate"])
+        return other_sha
+
+    def test_main_push_quick_excludes_history_and_resumes_without_repush(self):
+        sim = self.make_sim()
+        sim.seed_strict_ci_success()
+        self._seed_historical_push_success(sim, 800)
+        sim.update_gh_state(lambda state: state.update({"auto_main_push_run": False}))
+
+        first = sim.run(sim.args(execute=True, extra=["--main-quick-timeout", "0.2"]))
+        self.assertEqual(first.returncode, 3, first.stdout + first.stderr)
+        state = sim.read_state()
+        self.assertEqual(state["status"], "waiting")
+        self.assertEqual(state["phase"], "main_push_quick")
+        self.assertTrue(state["tagging"]["main_pushed"])
+        main_push = state["tagging"]["main_push"]
+        self.assertTrue(main_push["attempted"])
+        self.assertIsNone(main_push["run_id"])
+        self.assertFalse(main_push["verified"])
+        self.assertEqual(state["tagging"]["pushed"], False)
+        self.assertIsNone(sim.origin_ref(f"refs/tags/{sim.tag}^{{commit}}"))
+        self.assertIsNone(sim.git_log_or_ref(f"refs/tags/{sim.tag}"))
+        pushes = self.git_pushes(sim)
+        self.assertEqual(len(pushes), 1, "仅应普通快进 main 一次")
+        self.assertIn(f"{sim.target_sha}:refs/heads/main", pushes[0]["argv"])
+        notice = sim.notice_path().read_text(encoding="utf-8")
+        self.assertIn("TIMEOUT", notice)
+        self.assertIn("main push", notice)
+        self.assertIn("续跑", notice)
+
+        # 恢复：同 SHA main 已是目标，不重复推送；排除历史 800 后找到本次 push 快检。
+        sim.update_gh_state(lambda state: state.update({"auto_main_push_run": True}))
+        second = sim.run(sim.args(execute=True))
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        state = sim.read_state()
+        self.assertEqual(state["status"], "draft_ready")
+        main_push = state["tagging"]["main_push"]
+        self.assertTrue(main_push["verified"])
+        self.assertNotEqual(main_push["run_id"], 800)
+        self.assertIn("Quick checks (dev)", main_push["quick_job"])
+        pushes = self.git_pushes(sim)
+        self.assertEqual(len(pushes), 2, "恢复后不得重复推送 main，只应补推标签")
+        self.assertEqual(
+            len([p for p in pushes if f"{sim.target_sha}:refs/heads/main" in p["argv"]]),
+            1,
+        )
+        self.assertTrue(any(f"refs/tags/{sim.tag}" in p["argv"] for p in pushes))
+        self.assertEqual(sim.git_log_or_ref(f"refs/tags/{sim.tag}"), sim.target_sha)
+
+    def test_main_push_quick_inprogress_timeout_resumes_same_run_without_repush(self):
+        sim = self.make_sim()
+        sim.seed_strict_ci_success()
+        sim.update_gh_state(lambda state: state.update({"main_auto_complete_after": 999}))
+        first = sim.run(sim.args(execute=True, extra=["--main-quick-timeout", "0.2"]))
+        self.assertEqual(first.returncode, 3, first.stdout + first.stderr)
+        state = sim.read_state()
+        self.assertEqual(state["phase"], "main_push_quick")
+        bound_id = state["tagging"]["main_push"]["run_id"]
+        self.assertIsNotNone(bound_id)
+        self.assertFalse(state["tagging"]["main_push"]["verified"])
+        self.assertIsNone(sim.origin_ref(f"refs/tags/{sim.tag}^{{commit}}"))
+        self.assertEqual(len(self.git_pushes(sim)), 1)
+
+        def complete_existing(state):
+            runs = [run for run in state["ci_runs"] if run.get("auto_main_push")]
+            self.assertEqual(len(runs), 1)
+            runs[0]["created_epoch"] = time.time() - 10
+            runs[0]["auto_complete_after"] = 0
+            runs[0]["auto_conclusion"] = "success"
+
+        sim.update_gh_state(complete_existing)
+        second = sim.run(sim.args(execute=True))
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        state = sim.read_state()
+        self.assertEqual(state["status"], "draft_ready")
+        self.assertTrue(state["tagging"]["main_push"]["verified"])
+        self.assertEqual(state["tagging"]["main_push"]["run_id"], bound_id)
+        self.assertEqual(
+            len([run for run in sim.read_gh_state()["ci_runs"] if run.get("auto_main_push")]),
+            1,
+            "续等只能复用已绑定的 run，不得重复推送/新建快检",
+        )
+        pushes = self.git_pushes(sim)
+        self.assertEqual(len(pushes), 2)
+        self.assertEqual(
+            len([p for p in pushes if f"{sim.target_sha}:refs/heads/main" in p["argv"]]),
+            1,
+            "断点恢复不得重复快进 main",
+        )
+        self.assertTrue(any(f"refs/tags/{sim.tag}" in p["argv"] for p in pushes))
+
+    def test_main_push_quick_failure_missing_job_and_wrong_repo_block_tag(self):
+        # 1) 本次 push 快检失败：即使存在同 SHA/main 的历史成功快检也不得放行。
+        sim = self.make_sim()
+        sim.seed_strict_ci_success()
+        self._seed_historical_push_success(sim, 800)
+        sim.update_gh_state(lambda state: state.update({"main_auto_conclusion": "failure"}))
+        proc = sim.run(sim.args(execute=True))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("快检运行", proc.stderr)
+        self.assertIn("未成功", proc.stderr)
+        state = sim.read_state()
+        self.assertEqual(state["status"], "failed")
+        self.assertEqual(state["phase"], "main_push_quick")
+        self.assertFalse(state["tagging"]["main_push"]["verified"])
+        self.assertIsNone(sim.git_log_or_ref(f"refs/tags/{sim.tag}"))
+        pushes = self.git_pushes(sim)
+        self.assertEqual(len(pushes), 1)
+        self.assertEqual(len([p for p in pushes if "refs/tags/" in " ".join(p["argv"])]), 0)
+        self.assertTrue(sim.notice_path().is_file())
+
+        # 2) run 成功但缺少 Quick checks (dev) job：不得创建/推送标签。
+        sim2 = self.make_sim()
+        sim2.seed_strict_ci_success()
+        sim2.update_gh_state(lambda state: state.update({"main_quick_job_mode": "missing"}))
+        proc2 = sim2.run(sim2.args(execute=True))
+        self.assertEqual(proc2.returncode, 1, proc2.stdout + proc2.stderr)
+        self.assertIn("Quick checks (dev)", proc2.stderr)
+        self.assertIsNone(sim2.git_log_or_ref(f"refs/tags/{sim2.tag}"))
+        self.assertEqual(len(self.git_pushes(sim2)), 1)
+
+        # 3) 非同一仓库的 main push 快检：不引用、超时拒绝。
+        sim3 = self.make_sim()
+        sim3.seed_strict_ci_success()
+        sim3.update_gh_state(lambda state: state.update({"main_head_repo": "other/fullfold"}))
+        proc3 = sim3.run(sim3.args(execute=True, extra=["--main-quick-timeout", "0.2"]))
+        self.assertEqual(proc3.returncode, 3, proc3.stdout + proc3.stderr)
+        state3 = sim3.read_state()
+        self.assertEqual(state3["status"], "waiting")
+        self.assertEqual(state3["phase"], "main_push_quick")
+        self.assertIsNone(state3["tagging"]["main_push"]["run_id"])
+        self.assertIsNone(sim3.git_log_or_ref(f"refs/tags/{sim3.tag}"))
+        self.assertEqual(len(self.git_pushes(sim3)), 1)
+
+    def test_remote_main_already_target_skips_push_and_quick_check(self):
+        sim = self.make_sim()
+        sim.seed_strict_ci_success()
+        sim.update_gh_state(lambda state: state.update({"auto_main_push_run": False}))
+        sim._git(["push", "-q", "origin", f"{sim.target_sha}:refs/heads/main"])
+        proc = sim.run(sim.args(execute=True))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        state = sim.read_state()
+        self.assertEqual(state["status"], "draft_ready")
+        self.assertFalse(state["tagging"]["main_pushed"])
+        self.assertFalse(state["tagging"]["main_push"]["attempted"])
+        self.assertFalse(state["tagging"]["main_push"]["verified"])
+        self.assertIn("远端主线已是目标提交，无需快进；无本次 main push 快检等待", proc.stdout)
+        self.assertIn("创建标签前复查", proc.stdout)
+        pushes = self.git_pushes(sim)
+        self.assertEqual(len(pushes), 1, "远端主线已是目标时只推送标签，不重复推送 main")
+        self.assertFalse(any("refs/heads/main" in " ".join(p["argv"]) for p in pushes))
+        self.assertTrue(any(f"refs/tags/{sim.tag}" in p["argv"] for p in pushes))
+        self.assertEqual(sim.git_log_or_ref(f"refs/tags/{sim.tag}"), sim.target_sha)
+
+    def test_concurrent_main_tag_or_strict_ci_change_blocks_tag_creation(self):
+        # 1) 快检完成后并发把 main 推到别的提交：复查主线失败，不创建标签。
+        sim = self.make_sim()
+        sim.seed_strict_ci_success()
+        other_sha = self._make_other_commit(sim)
+        sim.update_gh_state(
+            lambda state: state.update({"concurrent_main_after_quick_sha": other_sha})
+        )
+        proc = sim.run(sim.args(execute=True))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("主线在创建标签前发生并发变化", proc.stderr)
+        self.assertIsNone(sim.git_log_or_ref(f"refs/tags/{sim.tag}"))
+        self.assertEqual(len(self.git_pushes(sim)), 1)
+        self.assertEqual(sim.read_state()["status"], "failed")
+        self.assertEqual(sim.read_state()["phase"], "tag")
+
+        # 2) 快检完成后并发出现同名但不同 SHA 的标签：复查标签失败，不覆盖不推送。
+        sim2 = self.make_sim()
+        sim2.seed_strict_ci_success()
+        sim2.update_gh_state(
+            lambda state: state.update(
+                {"concurrent_tag_after_quick": {"tag": sim2.tag, "sha": sim2.base_sha}}
+            )
+        )
+        proc2 = sim2.run(sim2.args(execute=True))
+        self.assertEqual(proc2.returncode, 1, proc2.stdout + proc2.stderr)
+        self.assertIn("拒绝覆盖已有标签", proc2.stderr)
+        remote_tag = subprocess.run(
+            ["git", "--git-dir", str(sim2.origin), "rev-parse", f"refs/tags/{sim2.tag}^{{commit}}"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        self.assertEqual(remote_tag, sim2.base_sha)
+        self.assertEqual(len(self.git_pushes(sim2)), 1)
+
+        # 3) 快检完成后同一 SHA 出现较新失败严格 CI 记录：复查严格证据失败，不创建标签。
+        sim3 = self.make_sim()
+        sim3.seed_strict_ci_success()
+        sim3.update_gh_state(
+            lambda state: state.update({"concurrent_ci_failure_after_quick": True})
+        )
+        proc3 = sim3.run(sim3.args(execute=True))
+        self.assertEqual(proc3.returncode, 1, proc3.stdout + proc3.stderr)
+        self.assertIn("创建标签前复查同 SHA 完整严格 CI 未通过", proc3.stderr)
+        self.assertIsNone(sim3.git_log_or_ref(f"refs/tags/{sim3.tag}"))
+        self.assertEqual(len(self.git_pushes(sim3)), 1)
+        self.assertEqual(sim3.read_state()["phase"], "tag")
 
     # ------------------------------------------------------------ 真实 CLI 参数兼容
 

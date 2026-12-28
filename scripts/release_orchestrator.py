@@ -66,6 +66,7 @@ CI_EVENTS = ("schedule", "workflow_dispatch")
 RELEASE_EVENTS = ("push", "workflow_dispatch")
 EXTENSION_JOB_NAME = "Browser Extension (Chromium MV3)"
 LINUX_JOB_NAME = "Linux (x86_64)"
+QUICK_JOB_NAME = "Quick checks (dev)"
 TAG_SEMVER_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$")
 
 
@@ -178,6 +179,20 @@ def _default_state(tag: str, sha: str) -> dict:
             "remote_exists": False,
             "pushed": False,
             "resumed_existing": False,
+            "main_push": {
+                "attempted": False,
+                "intent_at": None,
+                "pushed_at": None,
+                "parent_sha": None,
+                "known_run_ids": [],
+                "run_id": None,
+                "head_sha": None,
+                "head_branch": None,
+                "ref": None,
+                "verified": False,
+                "verified_at": None,
+                "quick_job": None,
+            },
         },
         "release_run": {
             "run_id": None,
@@ -208,14 +223,17 @@ def _default_state(tag: str, sha: str) -> dict:
     }
 
 
+def _fill_defaults(target: dict, defaults: dict) -> None:
+    for key, value in defaults.items():
+        if key not in target:
+            target[key] = value
+        elif isinstance(value, dict) and isinstance(target.get(key), dict):
+            _fill_defaults(target[key], value)
+
+
 def _merge_defaults(state: dict, tag: str, sha: str) -> dict:
     baseline = _default_state(tag, sha)
-    for key, value in baseline.items():
-        if key not in state:
-            state[key] = value
-        elif isinstance(value, dict) and isinstance(state.get(key), dict):
-            for sub_key, sub_value in value.items():
-                state[key].setdefault(sub_key, sub_value)
+    _fill_defaults(state, baseline)
     state["tag"] = tag
     state["sha"] = sha
     return state
@@ -272,6 +290,7 @@ class Options:
     release_base: str | None
     stats_token_env: str
     ci_timeout: float
+    main_quick_timeout: float
     build_timeout: float
     release_timeout: float
     download_timeout: float
@@ -488,7 +507,11 @@ class Orchestrator:
         else:
             planned.append("CI 已通过，状态命中后跳过")
         if not state["tagging"].get("pushed") and not state["tagging"].get("remote_exists"):
-            planned.append(f"CI 通过后正常快进主线 {opts.main_branch}（禁止 force）并创建/推送 {opts.tag}")
+            planned.append(
+                f"CI 通过后如需快进主线 {opts.main_branch}（禁止 force）：普通快进 → "
+                f"限时核对本次 main push 的 ci.yml 快检（{QUICK_JOB_NAME}，不引用历史快检）→ "
+                f"复查严格证据/主线/标签 → 创建或推送顺序标签 {opts.tag}"
+            )
         else:
             planned.append("标签/主线已就绪，续接已有同 SHA 标签（不覆盖、不重复推送）")
         planned.extend(
@@ -849,6 +872,177 @@ class Orchestrator:
         detail = (result.stderr or result.stdout).strip()
         raise Failure(f"无法判断主线是否可快进（{ancestor[:12]} -> {descendant[:12]}）：{detail}")
 
+    @staticmethod
+    def _repo_full_name(value) -> str | None:
+        if isinstance(value, dict):
+            name = value.get("full_name")
+            if isinstance(name, str) and name.strip():
+                return name.strip()
+        return None
+
+    def _main_push_run_problem(self, run: dict) -> str | None:
+        """校验 main push 快检 run 是否严格对应本次同仓同 SHA 的 ci.yml push。"""
+        if run.get("head_sha") != self.sha:
+            return (
+                f"main push 快检运行 #{run.get('id')} 的 head_sha={run.get('head_sha')!r} "
+                f"与候选 SHA {self.sha} 不一致"
+            )
+        if run.get("event") != "push":
+            return f"main push 快检运行 #{run.get('id')} 事件为 {run.get('event')!r}，不是 push"
+        branch_ok = False
+        if run.get("head_branch") is not None:
+            if run.get("head_branch") != self.opts.main_branch:
+                return (
+                    f"main push 快检运行 #{run.get('id')} 的 head_branch="
+                    f"{run.get('head_branch')!r} 不是 {self.opts.main_branch!r}"
+                )
+            branch_ok = True
+        if run.get("ref") is not None:
+            if run.get("ref") != f"refs/heads/{self.opts.main_branch}":
+                return (
+                    f"main push 快检运行 #{run.get('id')} 的 ref={run.get('ref')!r} "
+                    f"不是 refs/heads/{self.opts.main_branch}"
+                )
+            branch_ok = True
+        if not branch_ok:
+            return f"main push 快检运行 #{run.get('id')} 缺少 main 分支引用"
+        path = run.get("path")
+        if isinstance(path, str) and path and not path.rstrip("/").endswith(".github/workflows/ci.yml"):
+            return f"main push 快检运行 #{run.get('id')} 工作流路径不是 ci.yml：{path!r}"
+        repo_name = self._repo_full_name(run.get("repository"))
+        head_repo_name = self._repo_full_name(run.get("head_repository"))
+        if repo_name and head_repo_name and repo_name != head_repo_name:
+            return (
+                f"main push 快检运行 #{run.get('id')} 不是同仓运行："
+                f"repository={repo_name!r} / head_repository={head_repo_name!r}"
+            )
+        return None
+
+    def _verify_main_push_run_identity(self, run: dict) -> None:
+        problem = self._main_push_run_problem(run)
+        if problem:
+            raise Failure(f"{problem}；拒绝引用该运行并拒绝创建/推送标签", phase="main_push_quick")
+
+    def _quick_job_result(self, jobs: list[dict]) -> tuple[bool, str]:
+        matches = [job for job in jobs if job.get("name") == QUICK_JOB_NAME]
+        if not matches:
+            return False, f"缺少 job {QUICK_JOB_NAME}"
+        for job in matches:
+            if job.get("status") == "completed" and job.get("conclusion") == "success":
+                return True, f"{QUICK_JOB_NAME} 成功"
+        conclusion = matches[0].get("conclusion")
+        status = matches[0].get("status")
+        return False, f"{QUICK_JOB_NAME} 未成功（status={status}, conclusion={conclusion}）"
+
+    def _verify_main_push_quick_check(self) -> None:
+        mp = self.state["tagging"]["main_push"]
+        if not mp.get("attempted"):
+            print("  ✓ 远端主线已是目标提交，无需快进；无本次 main push 快检等待")
+            return
+        if mp.get("verified"):
+            print(f"  ✓ 本次 main push 快检已验证（run #{mp.get('run_id')}，状态命中）")
+            return
+        op = self.opts
+        known = {
+            int(item)
+            for item in (mp.get("known_run_ids") or [])
+            if isinstance(item, int) and not isinstance(item, bool)
+        }
+        deadline = time.time() + op.main_quick_timeout
+        run: dict | None = None
+        if mp.get("run_id") is not None:
+            run_id = int(mp["run_id"])
+            if run_id in known:
+                raise Failure(
+                    f"状态绑定的 main push 快检运行 #{run_id} 属于快进前历史运行，拒绝引用",
+                    phase="main_push_quick",
+                )
+            run = self._get_run(run_id)
+            self._verify_main_push_run_identity(run)
+        else:
+            while True:
+                runs = self._workspace_runs("ci.yml", self.sha)
+                candidates: list[dict] = []
+                for item in runs:
+                    run_id_value = item.get("id")
+                    if not isinstance(run_id_value, int) or isinstance(run_id_value, bool):
+                        continue
+                    if run_id_value in known:
+                        continue
+                    if item.get("head_sha") != self.sha or item.get("event") != "push":
+                        continue
+                    if self._main_push_run_problem(item) is not None:
+                        continue
+                    candidates.append(item)
+                if candidates:
+                    run = max(candidates, key=self._recency_key)
+                    run_id = self._run_id(run)
+                    self._verify_main_push_run_identity(run)
+                    mp["run_id"] = run_id
+                    mp["head_sha"] = run.get("head_sha")
+                    mp["head_branch"] = run.get("head_branch")
+                    mp["ref"] = run.get("ref")
+                    self._record("main_push_quick_bound", f"run #{run_id}")
+                    self._save()
+                    print(
+                        f"  ✓ 已绑定本次 main push 的 ci.yml 运行 #{run_id}"
+                        f"（head_sha={self.sha[:12]}，同仓同 SHA main push，排除 {len(known)} 个历史运行）"
+                    )
+                    break
+                remaining = deadline - time.time()
+                if remaining <= 0:
+                    self._save()
+                    raise WaitingTimeout(
+                        "main_push_quick",
+                        f"限时 {op.main_quick_timeout:g}s 内未发现本次 main push 对应的 ci.yml 快检运行"
+                        f"（已排除 {len(known)} 个快进前历史运行）；未创建/推送标签，稍后重跑续等",
+                    )
+                time.sleep(min(op.poll_interval, remaining))
+        run_id = self._run_id(run)
+        print(
+            f"  等待本次 main push 的 ci.yml 快检运行 #{run_id} 完成"
+            f"（限时 {op.main_quick_timeout:g}s）..."
+        )
+        while run.get("status") != "completed":
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                self._save()
+                raise WaitingTimeout(
+                    "main_push_quick",
+                    f"等待本次 main push 快检运行 #{run_id} 完成超时"
+                    f"（status={run.get('status')}）；未创建/推送标签，稍后重跑续等",
+                )
+            time.sleep(min(op.poll_interval, remaining))
+            run = self._get_run(run_id)
+            self._verify_main_push_run_identity(run)
+        if run.get("conclusion") != "success":
+            raise Failure(
+                f"本次 main push 的 ci.yml 快检运行 #{run_id} 未成功"
+                f"（conclusion={run.get('conclusion')}）；拒绝创建/推送标签",
+                phase="main_push_quick",
+            )
+        jobs = self._get_jobs(run_id)
+        quick_ok, quick_detail = self._quick_job_result(jobs)
+        if not quick_ok:
+            raise Failure(
+                f"本次 main push 的 ci.yml 快检未确认成功：{quick_detail}；拒绝创建/推送标签",
+                phase="main_push_quick",
+            )
+        mp.update(
+            {
+                "run_id": run_id,
+                "verified": True,
+                "verified_at": _now_iso(),
+                "quick_job": quick_detail,
+                "head_sha": run.get("head_sha"),
+                "head_branch": run.get("head_branch"),
+                "ref": run.get("ref"),
+            }
+        )
+        self._record("main_push_quick_verified", f"run #{run_id} {quick_detail}")
+        self._save()
+        print(f"  ✓ 本次 main push 快检成功（run #{run_id}，{quick_detail}）")
+
     def phase_tag(self) -> None:
         opts = self.opts
         self._set_phase("tag")
@@ -864,12 +1058,76 @@ class Orchestrator:
         main_sha = heads.get(opts.main_branch)
         if main_sha is None:
             raise Failure(f"远端缺少主线分支 origin/{opts.main_branch}，无法正常快进主线")
+        tagging = self.state["tagging"]
+        mp = tagging["main_push"]
+        if tagging.get("main_pushed") and not mp.get("attempted") and not mp.get("verified"):
+            raise Failure(
+                "状态显示主线曾快进但缺少本次 main push 快检绑定（无法排除历史无关快检）；"
+                "拒绝继续创建/推送标签",
+                phase="tag",
+            )
+        if (
+            mp.get("attempted")
+            and main_sha != self.sha
+            and (mp.get("run_id") is not None or mp.get("pushed_at") or mp.get("verified"))
+        ):
+            raise Failure(
+                f"主线在本次快进/快检期间被并发改变（期望 {self.sha[:12]}，实际 {main_sha[:12]}）；"
+                "拒绝创建/推送标签",
+                phase="tag",
+            )
         if main_sha != self.sha:
             if not self._is_ancestor(main_sha, self.sha):
                 raise Failure(
                     f"候选提交 {self.sha[:12]} 不能快进主线 {opts.main_branch}（当前 {main_sha[:12]}）；"
                     "拒绝非快进/强制推送"
                 )
+            if mp.get("attempted"):
+                parent = mp.get("parent_sha")
+                if parent and main_sha != parent:
+                    raise Failure(
+                        f"主线已从预期待快进基线变化（期望 {parent[:12]}，实际 {main_sha[:12]}）；"
+                        "拒绝重复快进/创建标签",
+                        phase="tag",
+                    )
+                # 上次推送未生效/中断：刷新快进前基线历史运行，绝不把其当成本次快检。
+                runs_now = self._workspace_runs("ci.yml", self.sha)
+                known_ids = set(
+                    int(item)
+                    for item in (mp.get("known_run_ids") or [])
+                    if isinstance(item, int) and not isinstance(item, bool)
+                )
+                for item in runs_now:
+                    rid = item.get("id")
+                    if isinstance(rid, int) and not isinstance(rid, bool):
+                        known_ids.add(rid)
+                mp["known_run_ids"] = sorted(known_ids)
+                mp["run_id"] = None
+                self._save()
+            else:
+                runs_before = self._workspace_runs("ci.yml", self.sha)
+                known_ids = sorted(
+                    {
+                        int(item["id"])
+                        for item in runs_before
+                        if isinstance(item.get("id"), int) and not isinstance(item.get("id"), bool)
+                    }
+                )
+                mp.update(
+                    {
+                        "attempted": True,
+                        "intent_at": _now_iso(),
+                        "parent_sha": main_sha,
+                        "known_run_ids": known_ids,
+                        "run_id": None,
+                        "verified": False,
+                    }
+                )
+                self._record(
+                    "main_push_intent",
+                    f"{main_sha[:12]} -> {self.sha[:12]} known_runs={len(known_ids)}",
+                )
+                self._save()
             print(f"\n▶ 正常快进主线 {opts.main_branch}：{main_sha[:12]} -> {self.sha[:12]}")
             result = self._run(
                 ["git", "push", "origin", f"{self.sha}:refs/heads/{opts.main_branch}"],
@@ -877,54 +1135,137 @@ class Orchestrator:
             )
             if result.returncode != 0:
                 _print_result("快进推送主线失败", result, stream=sys.stderr)
-                raise Failure("快进推送主线失败（禁止强制推送）")
+                raise Failure("快进推送主线失败（禁止强制推送）；未创建/推送标签", phase="tag")
             verify = self.remote_heads()
-            if verify.get(opts.main_branch) != self.sha:
-                raise Failure("推送后远端主线未指向候选提交，拒绝继续创建标签")
-            self.state["tagging"]["main_pushed"] = True
-            self.state["tagging"]["remote_main_sha"] = self.sha
-            self._record("main_fast_forward", f"{main_sha[:12]} -> {self.sha[:12]}")
-            self._save()
-            print("  ✓ 主线已快进到候选提交")
+            after_main = verify.get(opts.main_branch)
+            if after_main == self.sha:
+                tagging["main_pushed"] = True
+                tagging["remote_main_sha"] = self.sha
+                mp["pushed_at"] = _now_iso()
+                self._record("main_fast_forward", f"{main_sha[:12]} -> {self.sha[:12]}")
+                self._save()
+                print("  ✓ 主线已快进到候选提交")
+            elif after_main == main_sha:
+                raise Failure(
+                    "快进推送主线后远端主线未变化，无法确认本次 push；拒绝创建/推送标签",
+                    phase="tag",
+                )
+            else:
+                raise Failure(
+                    f"快进推送主线后主线被并发改变（当前 {str(after_main)[:12]}）；"
+                    "拒绝创建/推送标签",
+                    phase="tag",
+                )
         else:
-            self.state["tagging"]["remote_main_sha"] = self.sha
+            tagging["remote_main_sha"] = self.sha
 
+        # 如需快进主线：必须先核对本次（排除历史）同仓同 SHA main push 快检成功。
+        self._verify_main_push_quick_check()
+
+        # 重新读取标签现状，避免并发创建的同名标签被覆盖。
+        local_tag = self.local_tag_commit(opts.tag)
+        if local_tag and local_tag != self.sha:
+            raise Failure(_tag_in_use_text(opts.tag, self.sha, local_tag))
+        remote_tags = self.remote_tags()
+        remote_tag = remote_tags.get(opts.tag)
+        if remote_tag and remote_tag != self.sha:
+            raise Failure(_tag_in_use_text(opts.tag, self.sha, remote_tag))
+        if remote_tag == self.sha:
+            if local_tag is None:
+                result = self._git("tag", opts.tag, self.sha, timeout=60)
+                if result.returncode != 0:
+                    detail = (result.stderr or result.stdout).strip()
+                    raise Failure(f"创建本机标签 {opts.tag} 失败：{detail}", phase="tag")
+                tagging["local_created"] = True
+                self._record("tag_created_local", opts.tag)
+                self._save()
+                print(f"  ✓ 已在本机创建标签 {opts.tag} -> {self.sha[:12]}")
+            tagging["remote_exists"] = True
+            tagging["resumed_existing"] = True
+            self._record("tag_resumed_existing", opts.tag)
+            self._save()
+            print(f"  ✓ 远端已有同 SHA 标签 {opts.tag}，安全续接（不覆盖、不重复推送）")
+            return
+
+        # 创建顺序新标签前：复查完整严格 CI、主线、标签三件事。
+        gate = self._run_ci_gate()
+        _print_result("创建标签前复查完整严格 CI（release_ci_gate）", gate)
+        if gate.returncode != 0:
+            raise Failure(
+                "创建标签前复查同 SHA 完整严格 CI 未通过；拒绝创建/推送标签",
+                phase="tag",
+            )
+        self.state["ci"]["verified"] = True
+        self.state["ci"]["reverified_at"] = _now_iso()
+        self._record("ci_reverified_before_tag", "release_ci_gate")
+        self._save()
+
+        heads_after = self.remote_heads()
+        main_after = heads_after.get(opts.main_branch)
+        if main_after != self.sha:
+            raise Failure(
+                f"主线在创建标签前发生并发变化（期望 {self.sha[:12]}，实际 {str(main_after)[:12]}）；"
+                "拒绝创建/推送标签",
+                phase="tag",
+            )
+        tagging["remote_main_sha"] = self.sha
+
+        local_tag = self.local_tag_commit(opts.tag)
+        if local_tag and local_tag != self.sha:
+            raise Failure(_tag_in_use_text(opts.tag, self.sha, local_tag))
+        remote_tags = self.remote_tags()
+        remote_tag = remote_tags.get(opts.tag)
+        if remote_tag and remote_tag != self.sha:
+            raise Failure(_tag_in_use_text(opts.tag, self.sha, remote_tag))
+        if remote_tag == self.sha:
+            if local_tag is None:
+                result = self._git("tag", opts.tag, self.sha, timeout=60)
+                if result.returncode != 0:
+                    detail = (result.stderr or result.stdout).strip()
+                    raise Failure(f"创建本机标签 {opts.tag} 失败：{detail}", phase="tag")
+                tagging["local_created"] = True
+                self._record("tag_created_local", opts.tag)
+            tagging["remote_exists"] = True
+            tagging["resumed_existing"] = True
+            self._record("tag_resumed_existing", opts.tag)
+            self._save()
+            print(f"  ✓ 复查时发现远端已有同 SHA 标签 {opts.tag}，安全续接（不覆盖、不重复推送）")
+            return
+        existing_same = local_tag == self.sha
+        all_tags = set(self.local_tag_names()) | set(remote_tags)
+        self._check_sequential_tag(opts.tag, sorted(all_tags), existing_same_sha=existing_same)
         if local_tag is None:
-            existing_same = remote_tag == self.sha
-            all_tags = set(self.local_tag_names()) | set(remote_tags)
-            self._check_sequential_tag(opts.tag, sorted(all_tags), existing_same_sha=existing_same)
             result = self._git("tag", opts.tag, self.sha, timeout=60)
             if result.returncode != 0:
                 detail = (result.stderr or result.stdout).strip()
-                raise Failure(f"创建标签 {opts.tag} 失败：{detail}")
-            self.state["tagging"]["local_created"] = True
+                raise Failure(f"创建标签 {opts.tag} 失败：{detail}", phase="tag")
+            tagging["local_created"] = True
             self._record("tag_created_local", opts.tag)
             self._save()
             print(f"  ✓ 已在本机创建标签 {opts.tag} -> {self.sha[:12]}")
-        elif remote_tag is None:
-            # 本地已有同 SHA 标签：不重建，只补推远端。
-            pass
-        else:
-            self.state["tagging"]["resumed_existing"] = True
 
-        if remote_tag == self.sha:
-            self.state["tagging"]["remote_exists"] = True
-            print(f"  ✓ 远端已有同 SHA 标签 {opts.tag}，安全续接（不覆盖、不重复推送）")
-        else:
-            print(f"\n▶ 推送标签 {opts.tag}（触发 release.yml）")
-            result = self._run(["git", "push", "origin", f"refs/tags/{opts.tag}"], timeout=300)
-            if result.returncode != 0:
-                _print_result("推送标签失败", result, stream=sys.stderr)
-                raise Failure(f"推送标签 {opts.tag} 失败")
-            verify_tags = self.remote_tags()
-            if verify_tags.get(opts.tag) != self.sha:
-                raise Failure(f"推送后远端标签 {opts.tag} 未指向候选提交，拒绝继续")
-            self.state["tagging"]["remote_exists"] = True
-            self.state["tagging"]["pushed"] = True
-            self.state["tagging"]["pushed_at"] = _now_iso()
-            self._record("tag_pushed", opts.tag)
-            self._save()
-            print(f"  ✓ 已推送标签 {opts.tag}（head_sha={self.sha[:12]}）")
+        print(f"\n▶ 推送标签 {opts.tag}（触发 release.yml）")
+        result = self._run(["git", "push", "origin", f"refs/tags/{opts.tag}"], timeout=300)
+        if result.returncode != 0:
+            _print_result("推送标签失败", result, stream=sys.stderr)
+            remote_after = self.remote_tags()
+            if remote_after.get(opts.tag) == self.sha:
+                tagging["remote_exists"] = True
+                tagging["resumed_existing"] = True
+                self._record("tag_resumed_existing", opts.tag)
+                self._save()
+                print(f"  ✓ 远端已有同 SHA 标签 {opts.tag}（并发创建），安全续接不覆盖")
+                return
+            raise Failure(f"推送标签 {opts.tag} 失败；未覆盖已有标签", phase="tag")
+        verify_tags = self.remote_tags()
+        if verify_tags.get(opts.tag) != self.sha:
+            raise Failure(f"推送后远端标签 {opts.tag} 未指向候选提交，拒绝继续", phase="tag")
+        tagging["remote_exists"] = True
+        tagging["pushed"] = True
+        tagging["pushed_at"] = _now_iso()
+        self._record("tag_pushed", opts.tag)
+        self._save()
+        print(f"  ✓ 已推送标签 {opts.tag}（head_sha={self.sha[:12]}）")
 
     # ------------------------------------------------------------ 本机/远端打包
 
@@ -2096,6 +2437,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="读取 Worker STATS_READ_TOKEN 的环境变量名（默认 FULLFOLD_STATS_TOKEN；绝不写入状态/日志）",
     )
     parser.add_argument("--ci-timeout", type=float, default=7200.0, help="等待 CI 候选运行超时秒数")
+    parser.add_argument(
+        "--main-quick-timeout",
+        type=float,
+        default=1500.0,
+        help="快进 main 后等待本次 main push 的 ci.yml 快检发现并成功的限时秒数（默认 1500）",
+    )
     parser.add_argument("--build-timeout", type=float, default=7200.0, help="单端本机/远端打包超时秒数")
     parser.add_argument("--release-timeout", type=float, default=7200.0, help="等待云端 release.yml 运行超时秒数")
     parser.add_argument("--download-timeout", type=float, default=1800.0, help="下载单个 artifact 超时秒数")
@@ -2144,7 +2491,7 @@ def _build_options(args: argparse.Namespace) -> Options:
         notes_file = notes_file.resolve()
     if args.poll_interval <= 0:
         raise Failure("--poll-interval 必须大于 0", code=2)
-    for name in ("ci_timeout", "build_timeout", "release_timeout", "download_timeout", "publish_timeout", "run_discovery_timeout", "online_timeout", "http_timeout"):
+    for name in ("ci_timeout", "main_quick_timeout", "build_timeout", "release_timeout", "download_timeout", "publish_timeout", "run_discovery_timeout", "online_timeout", "http_timeout"):
         if getattr(args, name) < 0:
             raise Failure(f"--{name.replace('_', '-')} 不能为负", code=2)
     if args.mac_ssh and not args.mac_dir:
@@ -2177,6 +2524,7 @@ def _build_options(args: argparse.Namespace) -> Options:
         release_base=args.release_base,
         stats_token_env=args.stats_token_env,
         ci_timeout=args.ci_timeout,
+        main_quick_timeout=args.main_quick_timeout,
         build_timeout=args.build_timeout,
         release_timeout=args.release_timeout,
         download_timeout=args.download_timeout,
