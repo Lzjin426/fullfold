@@ -1,30 +1,75 @@
 //! Content popup.
 
 use super::*;
+use fullfold_core::config::settings::ExternalRepoKind;
 
-/// 外部仓库接入选择菜单：与紧凑菜单同宽同高，只保留标题与图标+名称条目。
+/// 外部仓库接入菜单：与紧凑菜单同宽，标题下按接入类型分组，组间由 MenuPanel 画分隔线。
 pub(crate) const EXTERNAL_REPO_PANEL_W: f32 = menu_metrics::WIDTH;
 pub(crate) const EXTERNAL_REPO_HEADER_H: f32 = menu_metrics::ROW_H;
 pub(crate) const EXTERNAL_REPO_ROW_H: f32 = menu_metrics::ROW_H;
-pub(crate) const EXTERNAL_REPO_OPTION_COUNT: usize = 5;
-pub(crate) const EXTERNAL_REPO_EST_HEIGHT: f32 =
-    EXTERNAL_REPO_HEADER_H + EXTERNAL_REPO_ROW_H * EXTERNAL_REPO_OPTION_COUNT as f32;
 
-/// 紧凑接入菜单条目：只有图标语义（kind）与名称，不再携带解释副标题。
-pub(crate) fn external_repo_add_entries(
-    apple_supported: bool,
-) -> Vec<(&'static str, fullfold_core::config::settings::ExternalRepoKind, &'static str)> {
-    use fullfold_core::config::settings::ExternalRepoKind as K;
-    let mut options = vec![
-        ("ext:add:quiet", K::Quiet, crate::i18n::t("Quiet 仓库")),
-        ("ext:add:obsidian", K::Obsidian, crate::i18n::t("Obsidian 仓库")),
+/// 菜单条目所属分组：0 为笔记/图库来源，1 为分隔线后的本地目录快捷入口。
+pub(crate) const EXTERNAL_REPO_GROUP_MAIN: u8 = 0;
+pub(crate) const EXTERNAL_REPO_GROUP_DIRECTORY: u8 = 1;
+
+/// 外部仓库 `+` 菜单单一条目：文案、仓库类型、稳定 key 与分组是同一份清单。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ExternalRepoAddEntry {
+    pub key: &'static str,
+    pub kind: ExternalRepoKind,
+    pub title: &'static str,
+    pub group: u8,
+}
+
+fn external_repo_entry(
+    key: &'static str,
+    kind: ExternalRepoKind,
+    title: &'static str,
+    group: u8,
+) -> ExternalRepoAddEntry {
+    ExternalRepoAddEntry { key, kind, title, group }
+}
+
+/// 紧凑接入菜单条目：只有图标语义（kind）与名称；iCloud 照片随平台条件出现。
+pub(crate) fn external_repo_add_entries(apple_supported: bool) -> Vec<ExternalRepoAddEntry> {
+    use ExternalRepoKind as K;
+    let mut entries = vec![
+        external_repo_entry("ext:add:quiet", K::Quiet, crate::i18n::t("Quiet 仓库"), EXTERNAL_REPO_GROUP_MAIN),
+        external_repo_entry("ext:add:obsidian", K::Obsidian, crate::i18n::t("Obsidian 仓库"), EXTERNAL_REPO_GROUP_MAIN),
+        external_repo_entry("ext:add:logseq", K::Logseq, crate::i18n::t("Logseq 仓库"), EXTERNAL_REPO_GROUP_MAIN),
+        external_repo_entry("ext:add:siyuan", K::SiYuan, crate::i18n::t("思源笔记"), EXTERNAL_REPO_GROUP_MAIN),
     ];
     if apple_supported {
-        options.push(("ext:add:apple", K::ApplePhotos, crate::i18n::t("iCloud 照片")));
+        entries.push(external_repo_entry("ext:add:apple", K::ApplePhotos, crate::i18n::t("iCloud 照片"), EXTERNAL_REPO_GROUP_MAIN));
     }
-    options.push(("ext:add:eagle", K::Eagle, crate::i18n::t("Eagle 图库")));
-    options.push(("ext:add:folder", K::Folder, crate::i18n::t("挂载本机文件夹…")));
-    options
+    entries.extend([
+        external_repo_entry("ext:add:eagle", K::Eagle, crate::i18n::t("Eagle 图库"), EXTERNAL_REPO_GROUP_MAIN),
+        external_repo_entry("ext:add:folder", K::Folder, crate::i18n::t("挂载本机文件夹…"), EXTERNAL_REPO_GROUP_DIRECTORY),
+    ]);
+    entries
+}
+
+/// 直接由菜单清单推导自然高度（含面板内边距与分组分隔线），供布局测试和小窗校验共用。
+#[cfg(test)]
+pub(crate) fn external_repo_menu_est_height(apple_supported: bool) -> f32 {
+    let mut blocks: Vec<Vec<f32>> = Vec::new();
+    let mut current_group = None;
+    for entry in external_repo_add_entries(apple_supported) {
+        if current_group != Some(entry.group) {
+            blocks.push(Vec::new());
+            if current_group.is_none() {
+                blocks.last_mut().expect("block").push(EXTERNAL_REPO_HEADER_H);
+            }
+            current_group = Some(entry.group);
+        }
+        blocks.last_mut().expect("block").push(EXTERNAL_REPO_ROW_H);
+    }
+    crate::ui::menu::menu_est_height(blocks.iter().map(Vec::as_slice))
+}
+
+/// 弹层内容可用高度（与窗口顶部安全区保持 16px 底边距；过矮时保留最小可操作高度）。
+pub(crate) fn popup_max_height(viewport_h: f32, top_y: f32) -> f32 {
+    (viewport_h - top_y - metrics::SPACE_16).min(720.0).max(80.0)
 }
 
 /// 外部仓库 `+` 弹出块定位：从触发点向右下方展开并夹紧在窗口可视区内。
@@ -81,9 +126,7 @@ impl AppView {
         // 只有预估内容超过可用高度才限高滚动；短弹层保持自然高度，绝不留白。
         // 上限给足（720），让图库筛选这类中长弹层在常见窗口高度下完整展开；
         // 真正超高时由 MenuPanel 在保留圆角外壳的前提下滚动内容。
-        let max_h = (self.viewport_h - top_y - metrics::SPACE_16)
-            .min(720.0)
-            .max(80.0);
+        let max_h = popup_max_height(self.viewport_h, top_y);
         let mut menu = menu_panel("pop-panel", panel_w);
         if is_reader_menu {
             // 对齐 V9 参考稿：剪藏「更多」用浅灰圆角浮壳（与排版弹层同一档浮壳色）。
@@ -110,8 +153,15 @@ impl AppView {
                         ),
                     EXTERNAL_REPO_HEADER_H,
                 );
-                use fullfold_core::config::settings::ExternalRepoKind;
-                for (key, kind, title) in external_repo_add_entries(crate::platform::apple_photos::supported()) {
+                let mut current_group = None;
+                for entry in external_repo_add_entries(crate::platform::apple_photos::supported()) {
+                    if current_group != Some(entry.group) {
+                        if current_group.is_some() {
+                            menu.block();
+                        }
+                        current_group = Some(entry.group);
+                    }
+                    let ExternalRepoAddEntry { key, kind, title, .. } = entry;
                     let hover = self.hover_value(key);
                     let tint = crate::ui::quiet_gallery_view::external_repo_color(kind, None, key);
                     let icon = crate::ui::quiet_gallery_view::external_repo_icon(
@@ -375,6 +425,10 @@ impl AppView {
             desired_x.clamp(10.0, max_x)
         };
 
+        if matches!(kind, PopupKind::ExternalRepoAdd) {
+            // 菜单实际 top_y 可能在矮窗中被上收；按最终位置重算限高，避免底部越出窗口。
+            menu.set_max_height(Some(popup_max_height(self.viewport_h, top_y)));
+        }
         let card = menu.render(&p);
 
         Some(
@@ -440,10 +494,7 @@ impl AppView {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        external_popup_position, reader_more_menu_x, EXTERNAL_REPO_EST_HEIGHT,
-        EXTERNAL_REPO_PANEL_W,
-    };
+    use super::reader_more_menu_x;
     use crate::overlay_pos::pane_width;
     use crate::ui::reader_pane::header_layout::{plan_reader_header, ReaderHeaderInput};
     use crate::ui::metrics::menu as menu_metrics;
@@ -519,53 +570,8 @@ mod tests {
         assert_eq!(x_wide, vw - panel_w - 10.0);
         assert!(x_wide + panel_w <= vw - 10.0 + 0.01);
     }
-
-    #[::core::prelude::v1::test]
-    fn external_repo_add_entries_are_compact_icon_name_only() {
-        let entries = super::external_repo_add_entries(true);
-        assert_eq!(entries.len(), super::EXTERNAL_REPO_OPTION_COUNT);
-        let keys: Vec<&str> = entries.iter().map(|(k, _, _)| *k).collect();
-        assert_eq!(keys, ["ext:add:quiet", "ext:add:obsidian", "ext:add:apple", "ext:add:eagle", "ext:add:folder"]);
-        for (_, _, title) in &entries {
-            assert!(!title.is_empty());
-            assert!(!title.contains("只读") && !title.contains("自动") && !title.contains("选择"), "选项只留名称，不带旧解释副标题：{title}");
-        }
-        let no_apple = super::external_repo_add_entries(false);
-        assert_eq!(no_apple.len(), 4);
-        assert!(no_apple.iter().all(|(k, _, _)| *k != "ext:add:apple"));
-    }
-
-    #[::core::prelude::v1::test]
-    fn external_repo_popup_expands_right_down_from_plus_button() {
-        // 图像页「外部仓库 +」：从按钮右下角往右下方展开，不再向左压住侧栏列表。
-        let (x, y) = external_popup_position(200.0, 120.0, EXTERNAL_REPO_EST_HEIGHT, 1200.0, 800.0, EXTERNAL_REPO_PANEL_W);
-        assert!(x >= 200.0, "弹出块左缘必须 >= 触发点 x（向右展开），实际 {x}");
-        assert_eq!(x, 204.0);
-        assert!(y > 120.0, "弹出块顶部必须位于触发点下方（向下展开），实际 {y}");
-        assert_eq!(y, 126.0);
-        // 常规窗口右侧余量充足时不被夹紧。
-        assert!(x + EXTERNAL_REPO_PANEL_W <= 1200.0);
-        assert_eq!(EXTERNAL_REPO_PANEL_W, 204.0);
-        assert_eq!(EXTERNAL_REPO_EST_HEIGHT, 180.0);
-        assert!(EXTERNAL_REPO_EST_HEIGHT < 286.0, "紧凑高度不再保留旧说明区");
-    }
-
-    #[::core::prelude::v1::test]
-    fn external_repo_popup_clamps_inside_narrow_or_short_window() {
-        // 窄窗：右侧不足时回夹到窗口内，不越右界。
-        let (vw, panel_w) = (520.0, EXTERNAL_REPO_PANEL_W);
-        let (x, _) = external_popup_position(480.0, 100.0, EXTERNAL_REPO_EST_HEIGHT, vw, 800.0, panel_w);
-        assert_eq!(x, vw - panel_w - 10.0);
-        assert!(x + panel_w <= vw - 10.0 + 0.01);
-        assert!(x >= 10.0);
-        // 矮窗：底部不足时上收夹紧，不越底界。
-        let (vh, est_h) = (240.0, EXTERNAL_REPO_EST_HEIGHT);
-        let (_, y) = external_popup_position(200.0, 280.0, est_h, 1200.0, vh, EXTERNAL_REPO_PANEL_W);
-        assert_eq!(y, vh - est_h - 10.0);
-        assert!(y + est_h <= vh - 10.0 + 0.01);
-        assert!(y >= 10.0);
-        // 极窄/极矮窗口：安全下限仍为 10，绝不出现非法夹紧。
-        let (x, y) = external_popup_position(0.0, 0.0, 999.0, 100.0, 100.0, EXTERNAL_REPO_PANEL_W);
-        assert_eq!((x, y), (10.0, 10.0));
-    }
 }
+
+#[cfg(test)]
+#[path = "../../../tests/unit/ui_external_repo_menu_tests.rs"]
+mod external_repo_menu_tests;

@@ -265,6 +265,14 @@ pub enum Msg {
     QuietLibraries(std::result::Result<(PathBuf, Vec<QuietLibrary>), String>),
     /// Obsidian 自动发现的库列表（只含当前存在的目录）。
     ObsidianVaults(Vec<fullfold_core::external_source::ObsidianVault>),
+    /// Logseq / 思源本机登记候选发现结果（只含校验通过且去重后的目录）。
+    ExternalPresetCandidates {
+        preset: fullfold_core::external_presets::FolderPreset,
+        result: std::result::Result<
+            Vec<fullfold_core::external_registry::LocalPresetCandidate>,
+            fullfold_core::external_registry::PresetDiscoveryError,
+        >,
+    },
     /// Quiet 图库扫描结果：携带仓库 id，界面侧据此丢弃切走后返回的旧结果。
     QuietGalleryScanned {
         repo_id: String,

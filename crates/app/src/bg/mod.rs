@@ -51,6 +51,7 @@ pub(crate) mod apple_thumb;
 mod apple_worker;
 #[cfg(not(target_family = "wasm"))]
 mod quiet_export_ops;
+mod external_registry_ops;
 mod desktop_ops;
 mod storage_usage_ops;
 #[cfg(not(target_family = "wasm"))] mod translation_ops;
@@ -252,7 +253,9 @@ impl Worker {
             #[cfg(not(target_family = "wasm"))]
             job @ Job::QuietLoadLibraries => self.run_desktop_ops(job),
             #[cfg(not(target_family = "wasm"))]
-            job @ Job::ObsidianLoadVaults => self.run_desktop_ops(job),
+            job @ (Job::ObsidianLoadVaults | Job::ExternalPresetDiscover(..)) => {
+                self.run_external_registry_ops(job)
+            }
             #[cfg(not(target_family = "wasm"))]
             job @ Job::QuietGalleryScan { .. } => self.run_desktop_ops(job),
             #[cfg(not(target_family = "wasm"))]

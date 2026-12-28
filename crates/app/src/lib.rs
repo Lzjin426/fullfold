@@ -556,6 +556,7 @@ impl AppView {
             msg @ (Msg::QuietDone(..)
             | Msg::QuietLibraries(..)
             | Msg::ObsidianVaults(..)
+            | Msg::ExternalPresetCandidates { .. }
             | Msg::QuietGalleryScanned { .. }
             | Msg::ExternalRepoCountScanned { .. }
             | Msg::QuietGalleryProgress { .. }

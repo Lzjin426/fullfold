@@ -32,7 +32,7 @@ pub(crate) struct RectSlots {
     pub sidebar_title: RectSlot,
     /// 侧栏左上角「收起侧栏」按钮；与标题之间必须保持间距、绝不重叠。
     pub sidebar_collapse_btn: RectSlot,
-    /// 侧栏「外部仓库」右侧 `+` 按钮（贴按钮下方弹三选一菜单）。
+    /// 侧栏「外部仓库」右侧 `+` 按钮（贴按钮下方弹外部仓库接入菜单）。
     pub sidebar_external_add: RectSlot,
     pub reader_header: RectSlot,
     pub reader_pane: RectSlot,

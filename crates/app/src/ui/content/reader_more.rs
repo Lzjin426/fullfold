@@ -11,6 +11,47 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let p = self.palette;
+        let popout = self.reader_popout.is_some();
+        let popout_compact = popout
+            && crate::ui::reader_popout::popout_toolbar_compact(self.reader_pane_base_width());
+        // 窄窗收进「更多」的条目必须与顶栏实际收起的工具同源：视频/无标注能力
+        // 不凭空多出排版、翻译或标注入口。
+        let hidden_tools: Vec<&'static str> = if popout_compact {
+            let item = self.clip_reader.as_ref().and_then(|c| c.item.as_ref());
+            let is_article = item
+                .map(|i| i.kind == ItemKind::Article)
+                .unwrap_or(true);
+            let hl_count = item.map(|i| i.highlights.len()).unwrap_or(0);
+            let has_snapshot = self
+                .clip_reader
+                .as_ref()
+                .is_some_and(|c| c.snapshot.is_some());
+            let snapshot_mode = is_article
+                && has_snapshot
+                && self
+                    .clip_reader
+                    .as_ref()
+                    .is_some_and(|c| c.view_mode == crate::ui::reader_pane::ReaderViewMode::Snapshot);
+            let annotations_visible = self.settings.reader_show_annotations
+                && crate::ui::reader_pane::annotations::margin::margin_toggle_visible(
+                    is_article,
+                    snapshot_mode,
+                    hl_count,
+                );
+            let find_visible = is_article
+                && (!snapshot_mode || crate::snapshot_webview::supported());
+            crate::ui::reader_pane::visible_reader_tools(is_article, find_visible, annotations_visible)
+                .into_iter()
+                .filter(|key| {
+                    matches!(
+                        *key,
+                        "rp:typo" | "rp:translate" | "rp:annotations"
+                    )
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
 
         // 块 1：搜索（全局搜索 + 页内查找）。
         menu.block();
@@ -52,7 +93,84 @@ impl AppView {
             }));
             menu.push(row, menu_metrics::ROW_H);
         }
-        {
+        // 独立窗窄窗：次要阅读工具收进共享「更多」，原入口能力全部保留。
+        if popout_compact {
+            if hidden_tools.contains(&"rp:typo") {
+                let key = "pop:reader:typo";
+                let row = menu_item(
+                    key,
+                    IconName::Type,
+                    crate::i18n::t("排版与字号"),
+                    None,
+                    false,
+                    &p,
+                    self.hover_value(key),
+                    cx,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    let opening = this
+                        .clip_reader
+                        .as_ref()
+                        .map(|c| !c.typography_open)
+                        .unwrap_or(false);
+                    if opening {
+                        this.close_reader_find_silent(cx);
+                    }
+                    // 先关菜单与瞬时浮层，再显式落定排版开关，避免菜单退场把刚打开的
+                    // 排版弹层一并清掉；焦点归还根层以便 Esc 只关排版弹层。
+                    this.dismiss_transient_overlays();
+                    if let Some(c) = &mut this.clip_reader {
+                        c.typography_open = opening;
+                    }
+                    this.navigation.typo_anchor_x = None;
+                    this.grid_focus.focus(window, cx);
+                    cx.notify();
+                }));
+                menu.push(row, menu_metrics::ROW_H);
+            }
+            if hidden_tools.contains(&"rp:translate") {
+                let key = "pop:reader:translate";
+                let row = menu_item(
+                    key,
+                    IconName::Languages,
+                    crate::i18n::t("全文翻译"),
+                    None,
+                    false,
+                    &p,
+                    self.hover_value(key),
+                    cx,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.close_popup();
+                    this.translation_toggle_menu(cx);
+                    this.grid_focus.focus(window, cx);
+                    cx.notify();
+                }));
+                menu.push(row, menu_metrics::ROW_H);
+            }
+            if hidden_tools.contains(&"rp:annotations") {
+                let key = "pop:reader:annotations";
+                let row = menu_item(
+                    key,
+                    IconName::Highlighter,
+                    crate::i18n::t("划词标注"),
+                    None,
+                    false,
+                    &p,
+                    self.hover_value(key),
+                    cx,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.close_popup();
+                    this.toggle_reader_annotations(cx);
+                    this.grid_focus.focus(window, cx);
+                    cx.notify();
+                }));
+                menu.push(row, menu_metrics::ROW_H);
+            }
+        }
+        // 独立窗里不再重复出现「在独立窗口中打开」。
+        if !popout {
             let key = "pop:reader:popout";
             let id = self.clip_reader.as_ref().map(|c| c.id.clone());
             let row = menu_item(
@@ -242,8 +360,48 @@ impl AppView {
                     matches!(entry, ReaderMoreEntry::OpenOrigin | ReaderMoreEntry::Snapshot)
                 })
                 .collect();
-        if !source_entries.is_empty() {
+        if popout || !source_entries.is_empty() || origin_url.is_some() {
             menu.block();
+            if popout {
+                {
+                    let key = "pop:popout:locate";
+                    let row = menu_item(
+                        key,
+                        IconName::AppWindow,
+                        crate::i18n::t("在主窗口中定位"),
+                        None,
+                        false,
+                        &p,
+                        self.hover_value(key),
+                        cx,
+                    )
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.close_popup();
+                        this.popout_locate_in_main(false, cx);
+                        this.grid_focus.focus(window, cx);
+                    }));
+                    menu.push(row, menu_metrics::ROW_H);
+                }
+                if snapshot.is_some() {
+                    let key = "pop:popout:snapshot";
+                    let row = menu_item(
+                        key,
+                        IconName::Eye,
+                        crate::i18n::t("在主窗口查看网页快照"),
+                        None,
+                        false,
+                        &p,
+                        self.hover_value(key),
+                        cx,
+                    )
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.close_popup();
+                        this.popout_locate_in_main(true, cx);
+                        this.grid_focus.focus(window, cx);
+                    }));
+                    menu.push(row, menu_metrics::ROW_H);
+                }
+            }
             if let Some(url) = origin_url.clone() {
                 let key = "pop:reader:recapture";
                 let row = menu_item(
@@ -270,7 +428,7 @@ impl AppView {
             for entry in source_entries {
                 let (key, icon, label, shortcut) = match entry {
                     ReaderMoreEntry::OpenOrigin => (
-                        "pop:reader:origin",
+                        if popout { "pop:popout:origin" } else { "pop:reader:origin" },
                         IconName::ExternalLink,
                         crate::i18n::t("在浏览器打开原网页"),
                         Some(origin_shortcut.as_str()),
@@ -298,11 +456,19 @@ impl AppView {
                         let Some(url) = origin_url.clone() else {
                             continue;
                         };
-                        row.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.close_popup();
-                            this.bg.send(Job::OpenUrl(url.clone()));
-                            cx.notify();
-                        }))
+                        if popout {
+                            row.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.close_popup();
+                                this.popout_open_original(cx);
+                                this.grid_focus.focus(window, cx);
+                            }))
+                        } else {
+                            row.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.close_popup();
+                                this.bg.send(Job::OpenUrl(url.clone()));
+                                cx.notify();
+                            }))
+                        }
                     }
                     ReaderMoreEntry::Snapshot => {
                         let Some(path) = snapshot.clone() else {

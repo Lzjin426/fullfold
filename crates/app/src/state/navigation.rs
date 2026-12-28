@@ -606,7 +606,7 @@ impl ThemePref {
 pub(crate) enum PopupKind {
     Filter,
     ImportMenu,
-    /// 侧栏「外部仓库 +」：Quiet / Obsidian / 本机文件夹三选一。
+    /// 侧栏「外部仓库 +」：接入外部图库或本地目录的菜单。
     ExternalRepoAdd,
     /// 阅读区顶栏「··· 更多」：离线快照、复制 Markdown/HTML、Quiet 导出。
     /// 信息面板开关只在阅读顶栏。

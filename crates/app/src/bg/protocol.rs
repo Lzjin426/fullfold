@@ -329,8 +329,8 @@ pub enum Job {
     },
     /// Quiet CLI：探测 CLI 并列出所有 Quiet 库。
     QuietLoadLibraries,
-    /// Obsidian：从本机 `obsidian.json` 自动发现已登记且存在的库。
-    ObsidianLoadVaults,
+    /// Obsidian / Logseq 文件版 / 思源：本机登记只读发现。
+    ObsidianLoadVaults, ExternalPresetDiscover(fullfold_core::external_presets::FolderPreset),
     /// 外部图库：扫描指定仓库根（只读；结果按仓库 id 归属）。
     QuietGalleryScan {
         repo_id: String,

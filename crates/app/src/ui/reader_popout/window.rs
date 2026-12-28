@@ -1,13 +1,12 @@
-//! 独立阅读窗视图：精简顶栏（置顶 📌 / … 菜单 / 关闭）+ 复用同一阅读器舞台 + 外部删除安全态。
+//! 独立阅读窗视图：复用共享阅读器单排工具栏与正文舞台 + 外部删除安全态。
 //!
-//! 正文、排版字号、划词高亮、Quiet 右侧无框批注、双语翻译 / 划词轻译、目录与导出
-//! 全部直接调用主窗口同一套 `render_reader_pane` 与批注浮层，绝不复制阅读器代码。
+//! 独立窗不再自绘第二排标题栏：正文、工具栏（含置顶 / 归档 / 信息栏 / 更多）、排版字号、
+//! 划词高亮、Quiet 右侧无框批注、双语翻译 / 划词轻译、目录与导出全部直接走主窗口同一套
+//! `render_reader_pane` 与批注浮层，绝不复制阅读器代码。
 
 use super::logic::*;
 use crate::api::ItemId;
-use crate::palette::RADIUS_BUTTON;
-use crate::ui::menu::menu_item;
-use crate::ui::widgets::{icon_el, pill_icon_btn_shell, pill_label_btn_shell, popup_shadow};
+use crate::ui::widgets::{icon_el, pill_label_btn_shell};
 use crate::{AppView, Job};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{h_flex, v_flex};
@@ -62,7 +61,6 @@ impl AppView {
         if pop.safe_state != PopoutSafeState::Alive {
             return root.child(self.render_popout_safe_state(window, cx));
         }
-        let top_bar = self.render_popout_top_bar(window, cx);
         let pane = self.render_reader_pane(window, cx);
         let annotation_margin = self.render_annotation_margin(window, cx);
         let annotation_peek = self.render_annotation_peek(cx);
@@ -77,8 +75,7 @@ impl AppView {
         let quick_jump = self.render_quick_jump(window, cx);
         let dialog = self.render_dialog(window, cx);
         let notice_layers = self.render_notice_layers(window, cx);
-        root.child(top_bar)
-            .child(pane)
+        root.child(pane)
             .children(annotation_margin)
             .children(annotation_peek)
             .children(annotation_hand)
@@ -92,6 +89,120 @@ impl AppView {
             .children(search_panel)
             .children(quick_jump)
             .children(notice_layers)
+    }
+
+    /// 当前窗口的共享「更多」菜单是否真实打开：独立窗以会话标记为准，
+    /// 避免退场动画期间 `navigation.popup` 尚未清零导致快速重开被误判为关闭。
+    pub(crate) fn reader_more_menu_open(&self) -> bool {
+        if self.reader_popout.is_some() {
+            self.reader_popout.as_ref().is_some_and(|pop| pop.menu_open)
+        } else {
+            self.navigation.popup == Some(crate::PopupKind::ReaderMore)
+        }
+    }
+
+    /// 独立窗单排工具栏工具清单：复用共享阅读工具并做窄窗收纳；主窗按原样返回。
+    pub(crate) fn reader_toolbar_tools(
+        &self,
+        visible: Vec<&'static str>,
+        pane_w: f32,
+        mac: bool,
+    ) -> Vec<&'static str> {
+        if self.reader_popout.is_some() {
+            popout_toolbar_tools(visible, popout_toolbar_compact(pane_w), mac)
+        } else {
+            visible
+        }
+    }
+
+    pub(crate) fn reader_pin_tip(&self) -> &'static str {
+        if self.reader_popout.as_ref().is_some_and(|pop| pop.pinned) {
+            crate::i18n::t("取消置顶窗口")
+        } else {
+            crate::i18n::t("置顶窗口")
+        }
+    }
+
+    /// 独立窗单排顶栏置顶键：共享图标按钮 + 共享悬停气泡 / 真实矩形探针。
+    pub(crate) fn popout_pin_button(
+        &mut self,
+        btn_w: f32,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let pinned = self.reader_popout.as_ref().is_some_and(|pop| pop.pinned);
+        let mut btn = self
+            .reader_tool_btn(
+                "popout:pin",
+                IconName::Pin,
+                "",
+                pinned,
+                None,
+                None,
+                btn_w,
+            )
+            .relative()
+            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.set_hover_target("popout:pin", if *h { 1. } else { 0. });
+                if *h {
+                    this.tip_enter("reader-top", "popout:pin");
+                } else {
+                    this.tip_leave("reader-top", "popout:pin");
+                }
+                cx.notify();
+            }))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                this.tip_press("reader-top", "popout:pin");
+                cx.notify();
+            }))
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.close_popup();
+                this.toggle_popout_pin(window, cx);
+            }));
+        #[cfg(feature = "devtools")]
+        {
+            btn = btn.child(crate::devtools::named_rect_probe("popout:pin"));
+        }
+        btn
+    }
+
+    /// 非 macOS 平台的窗口关闭键；macOS 使用系统红绿灯，不渲染冗余 X。
+    pub(crate) fn popout_close_button(
+        &mut self,
+        btn_w: f32,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let mut btn = self
+            .reader_tool_btn(
+                "popout:close",
+                IconName::X,
+                "",
+                false,
+                None,
+                None,
+                btn_w,
+            )
+            .relative()
+            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.set_hover_target("popout:close", if *h { 1. } else { 0. });
+                if *h {
+                    this.tip_enter("reader-top", "popout:close");
+                } else {
+                    this.tip_leave("reader-top", "popout:close");
+                }
+                cx.notify();
+            }))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                this.tip_press("reader-top", "popout:close");
+                cx.notify();
+            }))
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.close_reader_popout(window, cx);
+            }));
+        #[cfg(feature = "devtools")]
+        {
+            btn = btn.child(crate::devtools::named_rect_probe("popout:close"));
+        }
+        btn
     }
 
     /// 记忆最近一次独立阅读窗尺寸：连续两帧尺寸一致（拖拽结束）才落盘，避免每帧写盘。
@@ -114,160 +225,7 @@ impl AppView {
         self.persist_reader_popout_size(rounded.0, rounded.1);
     }
 
-    fn popout_icon_btn(
-        &mut self,
-        key: &'static str,
-        icon: IconName,
-        active: bool,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let p = self.palette;
-        let hover = self.hover_value(key);
-        pill_icon_btn_shell(key, icon, active, true, hover, &p).on_hover(cx.listener(
-            move |this, h: &bool, _, cx| {
-                this.set_hover_target(key, if *h { 1. } else { 0. });
-                cx.notify();
-            },
-        ))
-    }
-
-    fn render_popout_top_bar(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let p = self.palette;
-        let title = self
-            .clip_reader
-            .as_ref()
-            .and_then(|clip| clip.item.as_ref())
-            .map(|item| item.title.clone())
-            .unwrap_or_else(|| crate::i18n::t("独立阅读窗").to_string());
-        let pinned = self.reader_popout.as_ref().is_some_and(|pop| pop.pinned);
-        let menu_open = self.reader_popout.as_ref().is_some_and(|pop| pop.menu_open);
-        let pin_btn = self
-            .popout_icon_btn("popout:pin", IconName::Pin, pinned, cx)
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.close_popout_menu(cx);
-                this.toggle_popout_pin(window, cx);
-            }));
-        let menu_btn = self
-            .popout_icon_btn("popout:more", IconName::Ellipsis, menu_open, cx)
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.toggle_popout_menu(cx);
-            }));
-        let close_btn = self
-            .popout_icon_btn("popout:close", IconName::X, false, cx)
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.close_reader_popout(window, cx);
-            }));
-        let mut bar = h_flex()
-            .relative()
-            .h(px(40.))
-            .flex_shrink_0()
-            .px(px(12.))
-            .gap(px(6.))
-            .items_center()
-            .border_b_1()
-            .border_color(p.divider)
-            .bg(p.canvas)
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .h_full()
-                    .items_center()
-                    .gap(px(6.))
-                    .window_control_area(WindowControlArea::Drag)
-                    .child(icon_el(IconName::AppWindow, 13., p.text_secondary))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(p.text)
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(title),
-                    ),
-            )
-            .child(pin_btn)
-            .child(menu_btn)
-            .child(close_btn);
-        if menu_open && let Some(menu) = self.render_popout_menu(cx) {
-            bar = bar.child(menu);
-        }
-        bar
-    }
-
-    fn render_popout_menu(&mut self, cx: &mut Context<Self>) -> Option<Div> {
-        let p = self.palette;
-        let has_snapshot = self
-            .clip_reader
-            .as_ref()
-            .is_some_and(|clip| clip.snapshot.is_some());
-        let has_url = self
-            .clip_reader
-            .as_ref()
-            .and_then(|clip| clip.item.as_ref())
-            .and_then(|item| item.source_url.as_deref())
-            .is_some_and(|url| !url.trim().is_empty());
-        let entries = popout_menu_entries(has_url, has_snapshot);
-        let base = v_flex()
-            .absolute()
-            .top(px(42.))
-            .right(px(10.))
-            .w(px(236.))
-            .p(px(4.))
-            .rounded(px(RADIUS_BUTTON))
-            .bg(p.raised)
-            .occlude();
-        let mut panel = crate::ui::widgets::with_hairline_border(base, p.card_border)
-            .shadow(popup_shadow(p.is_dark));
-        for entry in entries {
-            let (key, icon, label) = match entry {
-                PopoutMenuEntry::LocateInMain => (
-                    "pop:popout:locate",
-                    IconName::AppWindow,
-                    crate::i18n::t("在主窗口中定位"),
-                ),
-                PopoutMenuEntry::ViewSnapshot => (
-                    "pop:popout:snapshot",
-                    IconName::Eye,
-                    crate::i18n::t("查看网页快照"),
-                ),
-                PopoutMenuEntry::OpenOriginal => (
-                    "pop:popout:origin",
-                    IconName::Globe,
-                    crate::i18n::t("在浏览器打开原网页"),
-                ),
-            };
-            let hover = self.hover_value(key);
-            let row = menu_item(key, icon, label, None, false, &p, hover, cx);
-            let row = match entry {
-                PopoutMenuEntry::LocateInMain => row.on_click(cx.listener(
-                    |this, _: &ClickEvent, window, cx| {
-                        this.popout_locate_in_main(false, cx);
-                        this.grid_focus.focus(window, cx);
-                    },
-                )),
-                PopoutMenuEntry::ViewSnapshot => row.on_click(cx.listener(
-                    |this, _: &ClickEvent, window, cx| {
-                        this.popout_locate_in_main(true, cx);
-                        this.grid_focus.focus(window, cx);
-                    },
-                )),
-                PopoutMenuEntry::OpenOriginal => row.on_click(cx.listener(
-                    |this, _: &ClickEvent, window, cx| {
-                        this.popout_open_original(cx);
-                        this.grid_focus.focus(window, cx);
-                    },
-                )),
-            };
-            panel = panel.child(row);
-        }
-        Some(panel)
-    }
-
-    fn popout_locate_in_main(&mut self, prefer_snapshot: bool, cx: &mut Context<Self>) {
+    pub(crate) fn popout_locate_in_main(&mut self, prefer_snapshot: bool, cx: &mut Context<Self>) {
         let Some(id) = self.reader_popout.as_ref().map(|pop| pop.clip_id.clone()) else {
             return;
         };
@@ -287,7 +245,7 @@ impl AppView {
         cx.notify();
     }
 
-    fn popout_open_original(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn popout_open_original(&mut self, cx: &mut Context<Self>) {
         let url = self
             .clip_reader
             .as_ref()

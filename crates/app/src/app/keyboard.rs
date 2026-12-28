@@ -243,7 +243,7 @@ impl AppView {
             self.handle_quiet_dialog_key(key, cmd, window, cx);
             return;
         }
-        // 0.105 外部仓库挂载弹窗：模态独占按键，Esc 只退最顶层（预设下拉→弹窗）并还焦根层，
+        // 0.105 外部仓库挂载弹窗：模态独占按键，Esc 关闭弹窗并还焦根层，
         // 根焦点（刚由 + 菜单打开）与名称输入框聚焦两条路径都走同一裁决，绝不穿透背景。
         if self.handle_external_mount_modal_key(ev, window, cx) {
             return;
@@ -256,10 +256,10 @@ impl AppView {
         let mut obsidian_picker_open = had_obsidian_picker;
         if apply_quiet_picker_key(&mut repo_picker_open, &mut obsidian_picker_open, key) {
             if had_obsidian_picker && !obsidian_picker_open {
-                self.close_obsidian_picker();
+                self.close_obsidian_picker(window, cx);
             }
             if had_repo_picker && !repo_picker_open {
-                self.close_quiet_repo_picker();
+                self.close_quiet_repo_picker(window, cx);
             }
             cx.notify();
             return;

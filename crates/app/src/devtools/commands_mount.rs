@@ -1,7 +1,7 @@
 //! Devtools-only external mount dialog / preset repo commands.
 //!
-//! 入口全部复用真实产品路径：打开 420px 挂载弹窗（不直接 import）、在弹窗内注入
-//! 目录选择结果（替代系统 rfd 原生框）、切换预设、提交/取消、断开/重连/重试。
+//! 入口全部复用真实产品路径：按指定类型打开 420px 挂载弹窗（不直接 import）、在弹窗内注入
+//! 目录选择结果（替代系统 rfd 原生框）、提交/取消、断开/重连/重试。
 
 use super::*;
 use fullfold_core::external_presets::FolderPreset;
@@ -102,30 +102,6 @@ fn apply_mount(
             cx.notify();
             true
         }
-        "preset" => {
-            let Some(preset) = parse_preset(arg) else {
-                app.devtools_hub.action_error = Some(format!("unknown-preset:{arg}"));
-                return false;
-            };
-            if app.quiet.external_mount.is_none() {
-                app.devtools_hub.action_error = Some("mount-dialog-not-open".into());
-                return false;
-            }
-            app.set_external_mount_preset(preset, window, cx);
-            true
-        }
-        "preset_menu" | "menu" => {
-            let Some(dialog) = app.quiet.external_mount.as_mut() else {
-                app.devtools_hub.action_error = Some("mount-dialog-not-open".into());
-                return false;
-            };
-            dialog.preset_menu_open = !matches!(
-                arg.to_ascii_lowercase().as_str(),
-                "close" | "off" | "0" | "false"
-            );
-            cx.notify();
-            true
-        }
         "inject" => {
             if arg.is_empty() {
                 app.devtools_hub.action_error = Some("mount-inject-empty".into());
@@ -159,6 +135,13 @@ fn apply_mount(
             app.submit_external_mount(window, cx);
             true
         }
+        "select" => {
+            if !app.select_external_mount_candidate(arg, window, cx) {
+                app.devtools_hub.action_error = Some(format!("mount-candidate-not-found:{arg}"));
+                return false;
+            }
+            true
+        }
         "cancel" | "close" => {
             let was_open = app.quiet.external_mount.is_some();
             app.close_external_mount_dialog(window, cx);
@@ -182,6 +165,54 @@ fn apply_mount(
     }
 }
 
+
+/// Quiet / Obsidian 接入弹窗验证命令：open / close / retry / select:<ix|path> /
+/// manual:<path> / confirm；全部走真实选择与校验路径，仅用于 --features devtools。
+fn apply_picker_command(
+    app: &mut AppView,
+    key: &str,
+    value: &str,
+    window: &mut gpui_kit::Window,
+    cx: &mut Context<AppView>,
+) -> bool {
+    let raw = value.trim();
+    let (action, arg) = raw.split_once(':').unwrap_or((raw, ""));
+    match (key, action.trim().to_ascii_lowercase().as_str()) {
+        ("quiet_picker", "open" | "1" | "true" | "show") => {
+            app.open_quiet_repo_picker(window, cx)
+        }
+        ("quiet_picker", "close" | "0" | "false" | "hide") => {
+            app.close_quiet_repo_picker(window, cx)
+        }
+        ("quiet_picker", "retry") => app.retry_quiet_repo_picker(cx),
+        ("quiet_picker", "confirm" | "connect" | "submit") => {
+            app.confirm_quiet_repo_picker(window, cx)
+        }
+        ("quiet_picker", "select") => app.select_quiet_repo_picker(arg, cx),
+        ("quiet_picker", "manual") if !arg.trim().is_empty() => {
+            app.apply_quiet_repo_manual_selection(PathBuf::from(arg.trim()), cx)
+        }
+        ("obsidian_picker", "open" | "1" | "true" | "show") => {
+            app.open_obsidian_picker(window, cx)
+        }
+        ("obsidian_picker", "close" | "0" | "false" | "hide") => {
+            app.close_obsidian_picker(window, cx)
+        }
+        ("obsidian_picker", "confirm" | "connect" | "submit") => {
+            app.confirm_obsidian_picker(window, cx)
+        }
+        ("obsidian_picker", "select") => app.select_obsidian_picker(arg, cx),
+        ("obsidian_picker", "manual") if !arg.trim().is_empty() => {
+            app.apply_obsidian_manual_selection(PathBuf::from(arg.trim()), cx)
+        }
+        _ => {
+            app.devtools_hub.action_error = Some(format!("unknown-picker-action:{key}:{raw}"));
+            return false;
+        }
+    }
+    true
+}
+
 pub(super) fn apply_mount_command(
     app: &mut AppView,
     key: &str,
@@ -192,6 +223,7 @@ pub(super) fn apply_mount_command(
     match key {
         "mount" | "ext_mount" => apply_mount(app, value, window, cx),
         "ext_repo" => apply_ext_repo(app, value, window, cx),
+        "quiet_picker" | "obsidian_picker" => apply_picker_command(app, key, value, window, cx),
         _ => false,
     }
 }

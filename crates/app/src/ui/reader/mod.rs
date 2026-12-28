@@ -580,7 +580,8 @@ pub(crate) mod image_focus;
 use find::*;
 pub(crate) use logic::{
     is_reader_top_tip_key, preferred_reader_image, resolve_reader_font,
-    should_hide_duplicate_title, strip_render_indent, IndentMap, READER_FONT_PRESETS,
+    should_hide_duplicate_title, strip_render_indent, visible_reader_tools, IndentMap,
+    READER_FONT_PRESETS,
 };
 mod image_corners;
 pub(crate) use image_corners::*;

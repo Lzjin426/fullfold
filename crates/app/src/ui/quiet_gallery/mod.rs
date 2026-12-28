@@ -668,6 +668,7 @@ mod apple_placeholder;
 pub(crate) use apple_placeholder::{AppleLocalAction, apple_card_action_for_state, apple_placeholder_state};
 mod apple_timeline_rows;
 mod thumb_queue;
+mod brand_icons;
 mod cards;
 mod gallery;
 mod layout;
@@ -675,7 +676,6 @@ mod offline;
 mod state;
 pub(crate) use offline::{OfflinePreservePlan, offline_preserve_plan};
 mod thumb_apply;
-
 pub(crate) use layout::{
     QUIET_CARD_GAP, QUIET_LIST_ROW_H, build_quiet_masonry, build_quiet_rows,
     quiet_layout_metrics, quiet_row_tile_h, QuietCardPos,
@@ -743,7 +743,8 @@ pub(crate) fn external_repo_color(
     }
 }
 
-/// 外部仓库对应的共享品牌线稿图标：Quiet 河马（保持歪头/转正动效）、Obsidian 晶石、Eagle 鹰头、文件夹。
+/// 外部仓库对应的共享图标：Quiet 河马（保持歪头/转正动效）、Obsidian 晶石、Eagle 鹰头、
+/// iCloud 苹果，以及四类本地预设和本机文件夹各自可辨认的线稿图标。
 pub(crate) fn external_repo_icon(
     kind: ExternalRepoKind,
     size: f32,
@@ -754,16 +755,16 @@ pub(crate) fn external_repo_icon(
     match kind {
         ExternalRepoKind::Quiet => quiet_row_icon_el(size, color, upright).into_any_element(),
         ExternalRepoKind::Obsidian => obsidian_icon(size, color).into_any_element(),
-        ExternalRepoKind::Folder
-        | ExternalRepoKind::Logseq
-        | ExternalRepoKind::SiYuan
-        | ExternalRepoKind::Screenshots
-        | ExternalRepoKind::Telegram => icon_el(IconName::Folder, size, color).into_any_element(),
         ExternalRepoKind::ApplePhotos => {
             let _ = is_dark;
             crate::ui::apple_icon::apple_icon(size, color).into_any_element()
         }
         ExternalRepoKind::Eagle => eagle_icon(size, color).into_any_element(),
+        ExternalRepoKind::Folder => icon_el(IconName::Folder, size, color).into_any_element(),
+        ExternalRepoKind::Logseq => brand_icons::logseq_icon(size, color),
+        ExternalRepoKind::SiYuan => brand_icons::siyuan_icon(size, color),
+        ExternalRepoKind::Screenshots => icon_el(IconName::FileImage, size, color).into_any_element(),
+        ExternalRepoKind::Telegram => icon_el(IconName::Send, size, color).into_any_element(),
     }
 }
 

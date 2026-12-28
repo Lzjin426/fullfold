@@ -166,6 +166,10 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
             _ => None,
         },
         "opened": opened,
+        "reader_typography_open": app
+            .clip_reader
+            .as_ref()
+            .is_some_and(|clip| clip.typography_open),
         "settings_open": app.window_controls.settings_tab.is_some(),
         "shortcut_recording": app.window_controls.shortcut_recording.clone(),
         "shortcut_recording_error": app.window_controls.shortcut_recording_error,
@@ -293,11 +297,36 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
             "loading": picker.loading,
             "has_cli": picker.bin.is_some(),
             "error": picker.error,
+            "selected": picker.selected,
+            "manual": picker.manual.as_ref().map(|manual| serde_json::json!({
+                "name": manual.name,
+                "path": manual.path,
+            })),
+            "manual_error": picker.manual_error,
+            "can_confirm": crate::ui::quiet_repo_picker::quiet_picker_selection(picker).is_some(),
             "libraries": picker.libraries.iter().map(|lib| serde_json::json!({
                 "name": lib.name,
                 "path": lib.path,
                 "available": lib.available,
                 "default": lib.is_default,
+            })).collect::<Vec<_>>(),
+        })),
+        "obsidian_picker": app.quiet.obsidian_picker.as_ref().map(|picker| serde_json::json!({
+            "loading": picker.loading,
+            "selected": picker.selected,
+            "manual": picker.manual.as_ref().map(|vault| serde_json::json!({
+                "name": vault.name,
+                "root": vault.root.display().to_string(),
+                "scan_root": vault.scan_root.display().to_string(),
+            })),
+            "manual_error": picker.manual_error,
+            "can_confirm": crate::ui::obsidian_picker::obsidian_picker_selection(picker).is_some(),
+            "vaults": picker.vaults.iter().map(|vault| serde_json::json!({
+                "name": vault.name,
+                "root": vault.root.display().to_string(),
+                "scan_root": vault.scan_root.display().to_string(),
+                "attachment_folder": vault.attachment_folder,
+                "attachment_missing": vault.attachment_missing,
             })).collect::<Vec<_>>(),
         })),
         "marquee_active": app.collection.marquee.as_ref().map(|m| m.active).unwrap_or(false),
@@ -583,6 +612,7 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
             "sidebar_folder_add": rect_json(&rects.sidebar_folder_add),
             "quiet_repo_picker": rect_json(&rects.quiet_repo_picker),
             "quiet_repo_picker_first": rect_json(&rects.quiet_repo_picker_first),
+            "obsidian_picker_first": rect_json(&rects.obsidian_picker_first),
             "sidebar_quiet_repo_first": rect_json(&rects.sidebar_quiet_repo_first),
             "quiet_repo_remove_item": rect_json(&rects.quiet_repo_remove_item),
             "dock_view_waterfall": rect_json(&rects.dock_view_waterfall),

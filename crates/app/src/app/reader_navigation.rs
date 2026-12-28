@@ -239,6 +239,11 @@ impl AppView {
     pub fn open_popup(&mut self, kind: PopupKind, anchor_left: bool) {
         self.navigation.context_menu = None;
         self.navigation.popup = Some(kind);
+        if kind == PopupKind::ReaderMore
+            && let Some(pop) = &mut self.reader_popout
+        {
+            pop.menu_open = true;
+        }
         self.navigation.popup_anchor_left = anchor_left;
         self.navigation.popup_anchor = None;
         if kind == PopupKind::Filter {
@@ -265,6 +270,9 @@ impl AppView {
     }
 
     pub fn close_popup(&mut self) {
+        if let Some(pop) = &mut self.reader_popout {
+            pop.menu_open = false;
+        }
         // 浮层菜单项带 focusable；鼠标点击后该项被聚焦，菜单收起即从渲染树移除，
         // 下一帧焦点会悬空。置位标记，由 `consume_popup_focus_restore` 在焦点
         // 真正悬空时补还根层，绝不抢走新弹窗/输入框已经拿到的焦点。
@@ -283,6 +291,11 @@ impl AppView {
         self.navigation
             .popup_anim
             .retarget(0.0, OVERLAY_OUT_MS, Curve::EaseIn, now);
+        // 独立阅读窗的共享更多菜单关闭即卸载遮罩，避免退场动画期间遮罩挡住
+        // 紧接的再次点击（快速 Esc 后重开）。
+        if self.reader_popout.is_some() {
+            self.navigation.popup = None;
+        }
         #[cfg(feature = "devtools")]
         {
             self.dev_dirty = true;

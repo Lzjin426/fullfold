@@ -98,6 +98,8 @@ impl AppView {
         let more_open = self.navigation.popup == Some(crate::PopupKind::ReaderMore);
         let platform = crate::platform::caps();
         let mac = platform.is_macos;
+        let is_popout = self.reader_popout.is_some();
+        let pinned = self.reader_popout.as_ref().is_some_and(|pop| pop.pinned);
         let focus_tip = crate::i18n::tf(
             "专注阅读（{k}）",
             &[("k", crate::ui::shortcuts::command_combo_label("reader.focus"))],
@@ -152,10 +154,14 @@ impl AppView {
             (crate::WINDOW_CONTROLS_W - self.chrome.inspector_spring.value.max(0.0)).max(0.0)
         };
 
-        let tools = visible_reader_tools(is_article, find_visible, annotations_visible);
+        let tools = self.reader_toolbar_tools(
+            visible_reader_tools(is_article, find_visible, annotations_visible),
+            pane_w_base,
+            mac,
+        );
         let chrome_plan = self.reader_chrome_plan(header_layout::ReaderHeaderInput {
             pane_w: pane_w_base,
-            focus_mac: focus_mode && mac,
+            focus_mac: if is_popout { mac } else { focus_mode && mac },
             controls_avoid,
             tools: &tools,
             annotations_label: &annotations_label,
@@ -163,7 +169,8 @@ impl AppView {
             clean_label: &clean_label,
             snapshot_label: &snapshot_label,
             show_view_toggle: is_article && has_snapshot,
-            has_update_badge: (self.chrome.sidebar_collapsed || focus_mode)
+            has_update_badge: !is_popout
+                && (self.chrome.sidebar_collapsed || focus_mode)
                 && crate::update::badge_model(&self.updates.status).is_some(),
         });
         let header_plan = chrome_plan.header;
@@ -188,40 +195,15 @@ impl AppView {
             .bg(p.canvas);
         header = header.pr(px(header_plan.pad_r_base + controls_avoid));
 
-        // 左：全屏专注阅读（最高频的沉浸开关，保留独立位置）
-        header = header.child(
-            self.reader_tool_btn(
-                "rp:focus",
-                if focus_mode {
-                    IconName::Minimize2
-                } else {
-                    IconName::Maximize2
-                },
-                &focus_tip,
+        // 左：全屏专注阅读（主窗专属；独立窗已独占一窗，不渲染展开/收起）。
+        if !is_popout {
+            header = header.child(self.reader_focus_button(
                 focus_mode,
-                None,
-                None,
+                &focus_tip,
                 header_plan.btn_w,
-            )
-            .relative()
-            .child(crate::ui::shared::tile_rects::tile_rect_probe(&self.navigation.tile_rects, "rp:focus".into()))
-            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                this.set_hover_target("rp:focus", if *h { 1. } else { 0. });
-                if *h {
-                    this.tip_enter("reader-top", "rp:focus");
-                } else {
-                    this.tip_leave("reader-top", "rp:focus");
-                }
-                cx.notify();
-            }))
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                this.tip_press("reader-top", "rp:focus");
-                cx.notify();
-            }))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.toggle_clip_focus(cx);
-            })),
-        );
+                cx,
+            ));
+        }
 
         // 左二：纯净阅读 | 网页快照（仅文章且存在离线快照时出现）。
         if is_article
@@ -248,7 +230,7 @@ impl AppView {
 
         // 页内查找入口：仅纯净阅读显示；网页快照由内嵌 WebView 接管，不给入口。
         // 打开查找条时按钮保持柔和激活态，点击再次关闭。
-        if find_visible {
+        if tools.contains(&"rp:find") {
             header = header.child(
                 self.reader_tool_btn(
                     "rp:find",
@@ -288,7 +270,7 @@ impl AppView {
             );
         }
 
-        if is_article {
+        if tools.contains(&"rp:typo") {
             header = header.child(
                 self.reader_tool_btn(
                     "rp:typo",
@@ -338,12 +320,25 @@ impl AppView {
             );
         }
 
-        if is_article { header = header.child(self.render_reader_translate_button(&header_plan, cx)); }
+        if tools.contains(&"rp:translate") {
+            header = header.child(self.render_reader_translate_button(&header_plan, cx));
+        }
 
-        if let Some(toggle) =
-            self.render_margin_toggle(is_article, snapshot_mode, hl_count, &annotations_label, &header_plan, cx)
+        if tools.contains(&"rp:annotations")
+            && let Some(toggle) = self.render_margin_toggle(
+                is_article,
+                snapshot_mode,
+                hl_count,
+                &annotations_label,
+                &header_plan,
+                cx,
+            )
         {
             header = header.child(toggle);
+        }
+
+        if is_popout {
+            header = header.child(self.popout_pin_button(header_plan.btn_w, cx));
         }
 
         header = header.child(
@@ -414,7 +409,7 @@ impl AppView {
                     cx.notify();
                 }))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    if this.navigation.popup == Some(crate::PopupKind::ReaderMore) {
+                    if this.reader_more_menu_open() {
                         this.close_popup();
                     } else {
                         // 菜单弹层与查找条同在右上角：开弹层前静默收起查找条。
@@ -464,6 +459,10 @@ impl AppView {
             ));
         }
         header = header.child(inspector_btn);
+
+        if is_popout && !mac {
+            header = header.child(self.popout_close_button(header_plan.btn_w, cx));
+        }
         // 侧栏收起（或专注阅读隐藏侧栏）时，20px 更新圆徽无缝接管到主窗口顶栏最右。
         if header_plan.show_update_badge {
             if let Some(badge) = self.render_update_badge(
@@ -501,6 +500,8 @@ impl AppView {
             archive: &archive_tip,
             inspector: &inspector_tip,
             more: &more_tip,
+            pin: self.reader_pin_tip(),
+            close: crate::i18n::t("关闭窗口"),
         };
         let hover_tip = self.reader_hover_tip(
             &tools,

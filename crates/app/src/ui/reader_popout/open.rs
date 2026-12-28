@@ -575,21 +575,23 @@ mod native {
             self.popout_windows.tracker.keys().to_vec()
         }
 
-        /// 关闭当前独立窗的「…」菜单（点击外部 / Esc 时调用）。
+        /// 关闭当前独立窗的共享「更多」菜单（点击外部 / Esc 时调用）。
         pub(crate) fn close_popout_menu(&mut self, cx: &mut Context<Self>) {
-            if let Some(pop) = &mut self.reader_popout
-                && pop.menu_open
+            if self.navigation.popup == Some(crate::PopupKind::ReaderMore)
+                || self.reader_popout.as_ref().is_some_and(|pop| pop.menu_open)
             {
-                pop.menu_open = false;
+                self.close_popup();
                 cx.notify();
             }
         }
 
         pub(crate) fn toggle_popout_menu(&mut self, cx: &mut Context<Self>) {
-            if let Some(pop) = &mut self.reader_popout {
-                pop.menu_open = !pop.menu_open;
-                cx.notify();
+            if self.reader_more_menu_open() {
+                self.close_popup();
+            } else {
+                self.open_popup(crate::PopupKind::ReaderMore, false);
             }
+            cx.notify();
         }
 
         pub(crate) fn toggle_popout_pin(

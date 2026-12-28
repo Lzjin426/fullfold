@@ -75,7 +75,7 @@ pub(super) fn apply_command(
                     app.devtools_hub.action_error = Some(format!("repo-not-found:{needle}"));
                 }
             }
-            // 视觉巡检：外部仓库 `+` 三选一浮层开关（`ext_menu=open|close`）。
+            // 视觉巡检：外部仓库 `+` 菜单浮层开关（`ext_menu=open|close`）。
             "ext_menu" => {
                 let open = matches!(
                     value.trim().to_ascii_lowercase().as_str(),
@@ -150,19 +150,6 @@ pub(super) fn apply_command(
                 }
                 _ => {}
             },
-            // 视觉巡检：打开/关闭「接入 Obsidian 仓库」弹窗（自动发现走后台）。
-            "obsidian_picker" => {
-                if matches!(
-                    value.trim().to_ascii_lowercase().as_str(),
-                    "open" | "1" | "true" | "show"
-                ) {
-                    app.open_obsidian_picker(window, cx);
-                } else {
-                    app.close_obsidian_picker();
-                }
-                cx.notify();
-                acted = true;
-            }
             // 视觉巡检：驱动全局搜索浮层（面板已由启动规格 `panel=open` 打开）。
             // 查询词 / 范围 / 清空全部走真实面板状态路径，截图脚本无需抢占前台键入。
             "panel_query" => {
@@ -695,7 +682,7 @@ pub(super) fn apply_command(
             }
             "search" | "source" | "tag_filter" | "panel_source" | "eagle_repo" | "repo_remove"
             | "eagle_folder" => acted |= super::commands_external::apply_external_command(app, key, value, window, cx),
-            "mount" | "ext_mount" | "ext_repo" => acted |= super::commands_mount::apply_mount_command(app, key, value, window, cx),
+            "mount" | "ext_mount" | "ext_repo" | "quiet_picker" | "obsidian_picker" => acted |= super::commands_mount::apply_mount_command(app, key, value, window, cx),
             "popout" | "item" => acted |= super::commands_popout::apply_popout_command(app, key, value, window, cx),
             "select" | "selection_clear" | "translation" => acted |= super::commands_reader::apply_reader_command(app, key, value, window, cx),
             // 统一导出弹窗相关指令已按分组拆到 `commands_export.rs`。

@@ -26,7 +26,13 @@ use crate::ui::widgets::*;
 
 mod external_mount;
 pub(crate) use external_mount::{
-    ExternalMountDialog, default_mount_name, guard_switches, preset_label, preset_tint_hex,
+    ExternalMountDialog, default_mount_name, preset_hint, preset_tint_hex, preset_title,
+};
+mod connect_dialog;
+pub(crate) use connect_dialog::{
+    CONNECT_MODAL_W, ConnectDialogProps, ConnectDialogTarget, connect_compact_button,
+    connect_empty_block, connect_error_block, connect_list_card, connect_loading_row,
+    connect_manual_button, connect_selected_path_row,
 };
 
 fn cli_missing_help() -> &'static str {
@@ -742,3 +748,7 @@ mod tests {
 #[cfg(test)]
 #[path = "../../../tests/unit/ui_external_mount_tests.rs"]
 mod external_mount_tests;
+
+#[cfg(test)]
+#[path = "../../../tests/unit/ui_external_connect_tests.rs"]
+mod external_connect_tests;

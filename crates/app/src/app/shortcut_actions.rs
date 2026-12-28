@@ -669,7 +669,7 @@ impl AppView {
             }
             "reader.share" => {
                 if matches!(scope, KeyScope::Reader) && self.clip_reader.is_some() {
-                    if self.navigation.popup == Some(PopupKind::ReaderMore) {
+                    if self.reader_more_menu_open() {
                         self.close_popup();
                     } else {
                         self.open_popup(PopupKind::ReaderMore, false);

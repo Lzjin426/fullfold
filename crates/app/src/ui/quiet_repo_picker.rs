@@ -1,32 +1,40 @@
-//! 「导入 Quiet 仓库」选择器：列举本机 quiet CLI 的所有库（名称 + 路径），
-//! 选中即作为只读图库来源加入侧栏；未装 CLI 时给安装引导。
+//! 「接入 Quiet 仓库」选择器：自动发现本机 quiet CLI 的库（点选后确认接入），
+//! 同时允许手动选择 Quiet 库文件夹；只读挂载为 `ExternalRepoKind::Quiet`，绝不写入源库。
 //!
-//! 视觉与 Quiet 导出弹窗同源（同一套 RADIUS_* / Palette token），列表行沿用
-//! 导出弹窗的库下拉行样式：文件夹图标 + 名称 + 路径 + 「默认 / 目录不可用」标注。
+//! 视觉统一复用 `ui::quiet_modal` 的共享接入弹窗组件（420px 居中、按内容收高、长列表滚动）。
 
-use std::path::PathBuf;
-use std::rc::Rc;
+use std::path::{Path, PathBuf};
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
+use crate::AppView;
 use crate::bg::Job;
-use crate::palette::{alpha_mul, mix};
+use crate::palette::alpha_mul;
 use crate::quiet_cli::QuietLibrary;
 use crate::ui::metrics;
-use crate::ui::quiet_gallery_view::{QuietGalleryPhase, quiet_repo_available, quiet_repo_id};
-use crate::ui::settings_modal::{SettingsButtonKind, SettingsStyle, button_shell, group_surface};
+use crate::ui::quiet_gallery_view::{quiet_repo_available, quiet_repo_id};
+use crate::ui::quiet_modal::{
+    ConnectDialogProps, ConnectDialogTarget, ExportStyle, connect_compact_button,
+    connect_empty_block, connect_error_block, connect_list_card, connect_loading_row,
+    connect_manual_button, connect_selected_path_row,
+};
 use crate::ui::widgets::*;
-use crate::{AppSpace, AppView, NavSel, PopupKind};
+use crate::{AppSpace, NavSel, PopupKind};
 
-const PICKER_W: f32 = 520.0;
 const ROW_H: f32 = 48.0;
 
 fn cli_missing_hint() -> &'static str {
     crate::i18n::t(crate::platform::caps().quiet_cli_missing_hint)
+}
+
+/// 手动选择的 Quiet 库候选（已通过 Quiet 库结构校验的只读目录）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct QuietManualSelection {
+    pub name: String,
+    pub path: String,
 }
 
 /// 选择器状态：库列表来自后台 `quiet folders --json`，只存本弹窗生命周期内。
@@ -35,6 +43,73 @@ pub(crate) struct QuietRepoPicker {
     pub bin: Option<PathBuf>,
     pub libraries: Vec<QuietLibrary>,
     pub error: Option<String>,
+    /// 当前选中项路径（自动发现库或手动选择的库根）。
+    pub selected: Option<String>,
+    /// 手动选择的合法 Quiet 库。
+    pub manual: Option<QuietManualSelection>,
+    /// 手动选择校验失败的本地化原因。
+    pub manual_error: Option<String>,
+}
+
+/// 手动 Quiet 库目录只读校验：必须是存在、可读且具备 Quiet 结构（`.quiet`、`.assets`
+/// 或 Markdown/XML 文档）的目录；绝不写入源目录。
+pub(crate) fn validate_quiet_library_dir(selected: &Path) -> Result<QuietManualSelection, String> {
+    let meta = std::fs::symlink_metadata(selected)
+        .map_err(|_| crate::i18n::t("所选目录不存在，请重新选择").to_string())?;
+    if !meta.is_dir() {
+        return Err(crate::i18n::t("所选路径不是文件夹，请重新选择").to_string());
+    }
+    if std::fs::read_dir(selected).is_err() {
+        return Err(crate::i18n::t(
+            "所选目录当前无法读取（可能权限不足或磁盘未连接），请检查后重试",
+        )
+        .to_string());
+    }
+    let canonical = fullfold_core::quiet_gallery::strip_verbatim_path(
+        &std::fs::canonicalize(selected)
+            .map_err(|_| crate::i18n::t("所选目录不存在，请重新选择").to_string())?,
+    );
+    let has_doc = std::fs::read_dir(&canonical).is_ok_and(|entries| {
+        entries.flatten().any(|entry| {
+            entry.file_type().is_ok_and(|ft| ft.is_file())
+                && entry
+                    .path()
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "md" | "xml"))
+        })
+    });
+    let looks_quiet = canonical.join(".quiet").is_dir()
+        || canonical.join(".assets").is_dir()
+        || has_doc;
+    if !looks_quiet {
+        return Err(crate::i18n::t(
+            "所选目录不是 Quiet 库：缺少 .quiet、.assets 或 Markdown/XML 文档",
+        )
+        .to_string());
+    }
+    let name = canonical
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| crate::i18n::t("Quiet 库").to_string());
+    Ok(QuietManualSelection {
+        name,
+        path: canonical.display().to_string(),
+    })
+}
+
+/// 当前选择能否接入：优先手动候选，其次自动发现且目录可用的库。
+pub(crate) fn quiet_picker_selection(picker: &QuietRepoPicker) -> Option<(String, String)> {
+    let selected = picker.selected.as_deref()?;
+    if let Some(manual) = picker.manual.as_ref().filter(|manual| manual.path == selected) {
+        return Some((manual.name.clone(), manual.path.clone()));
+    }
+    picker
+        .libraries
+        .iter()
+        .find(|lib| lib.path == selected && lib.available && quiet_repo_available(&lib.path))
+        .map(|lib| (lib.name.clone(), lib.path.clone()))
 }
 
 impl AppView {
@@ -42,12 +117,22 @@ impl AppView {
         self.dismiss_transient_overlays();
         // 菜单行点击后焦点随菜单移除，先交还根层保证 Esc 立即关闭。
         self.grid_focus.focus(window, cx);
-        self.quiet.obsidian_picker = None;
+        if self.quiet.obsidian_picker.take().is_some() {
+            #[cfg(feature = "devtools")]
+            {
+                crate::devtools::forget_named_rects_prefix("obp:");
+            }
+        }
+        #[cfg(feature = "devtools")]
+        crate::devtools::forget_named_rects_prefix("qrp:");
         self.quiet.repo_picker = Some(QuietRepoPicker {
             loading: true,
             bin: None,
             libraries: Vec::new(),
             error: None,
+            selected: None,
+            manual: None,
+            manual_error: None,
         });
         self.bg.send(Job::QuietLoadLibraries);
         #[cfg(feature = "devtools")]
@@ -57,12 +142,15 @@ impl AppView {
         cx.notify();
     }
 
-    pub fn close_quiet_repo_picker(&mut self) {
+    pub fn close_quiet_repo_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.quiet.repo_picker.take().is_some() {
             #[cfg(feature = "devtools")]
             {
                 self.dev_dirty = true;
+                crate::devtools::forget_named_rects_prefix("qrp:");
             }
+            self.grid_focus.focus(window, cx);
+            cx.notify();
         }
     }
 
@@ -87,6 +175,16 @@ impl AppView {
                 picker.error = Some(message);
             }
         }
+        if let Some(selected) = picker.selected.clone() {
+            let in_auto = picker
+                .libraries
+                .iter()
+                .any(|lib| lib.path == selected && lib.available && quiet_repo_available(&lib.path));
+            let is_manual = picker.manual.as_ref().is_some_and(|manual| manual.path == selected);
+            if !in_auto && !is_manual {
+                picker.selected = None;
+            }
+        }
     }
 
     pub fn retry_quiet_repo_picker(&mut self, cx: &mut Context<Self>) {
@@ -96,6 +194,88 @@ impl AppView {
         picker.loading = true;
         picker.error = None;
         self.bg.send(Job::QuietLoadLibraries);
+        cx.notify();
+    }
+
+    /// 选中自动发现的一个 Quiet 库（点选后需点「接入」确认）。
+    pub(crate) fn select_quiet_repo_picker(&mut self, selector: &str, cx: &mut Context<Self>) {
+        let Some(picker) = &mut self.quiet.repo_picker else {
+            return;
+        };
+        let selector = selector.trim();
+        let chosen = selector
+            .parse::<usize>()
+            .ok()
+            .and_then(|ix| picker.libraries.get(ix))
+            .or_else(|| {
+                picker
+                    .libraries
+                    .iter()
+                    .find(|lib| lib.path == selector || lib.name == selector)
+            })
+            .filter(|lib| lib.available && quiet_repo_available(&lib.path))
+            .map(|lib| lib.path.clone());
+        if let Some(path) = chosen {
+            picker.selected = Some(path);
+            picker.manual = None;
+            picker.manual_error = None;
+            cx.notify();
+        }
+    }
+
+    pub fn pick_quiet_repo_folder(&mut self, cx: &mut Context<Self>) {
+        if self.quiet.repo_picker.is_none() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let Some(path) = crate::pick::folder(crate::i18n::t("选择 Quiet 库文件夹")).await else {
+                return;
+            };
+            let _ = this.update_in(cx, |this, _window, cx| {
+                this.apply_quiet_repo_manual_selection(path, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// 手动选定 Quiet 库目录：只读校验真实 Quiet 结构，通过后才允许确认接入。
+    pub fn apply_quiet_repo_manual_selection(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let Some(picker) = &mut self.quiet.repo_picker else {
+            return;
+        };
+        match validate_quiet_library_dir(&path) {
+            Ok(selection) => {
+                picker.selected = Some(selection.path.clone());
+                picker.manual = Some(selection);
+                picker.manual_error = None;
+            }
+            Err(message) => {
+                picker.selected = None;
+                picker.manual = None;
+                picker.manual_error = Some(message);
+            }
+        }
+        cx.notify();
+    }
+
+    /// 确认接入当前选中的 Quiet 库（自动发现或手选）；未选中或不可用时拒绝执行。
+    pub fn confirm_quiet_repo_picker(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((name, path)) = self.quiet.repo_picker.as_ref().and_then(quiet_picker_selection)
+        else {
+            return;
+        };
+        self.import_quiet_repo(name, path, window, cx);
+        self.quiet.repo_picker = None;
+        #[cfg(feature = "devtools")]
+        {
+            self.dev_dirty = true;
+            crate::devtools::forget_named_rects_prefix("qrp:");
+        }
+        self.grid_focus.focus(window, cx);
         cx.notify();
     }
 
@@ -133,6 +313,11 @@ impl AppView {
             let wanted_label = crate::state::external_search::repo_kind_label(kind);
             self.quiet.repo_picker = None;
             self.quiet.obsidian_picker = None;
+            #[cfg(feature = "devtools")]
+            {
+                crate::devtools::forget_named_rects_prefix("qrp:");
+                crate::devtools::forget_named_rects_prefix("obp:");
+            }
             self.close_popup();
             self.show_notice(crate::i18n::tf(
                 "该路径已作为「{existing}」挂载，未接入为「{wanted}」；请先移除原有挂载",
@@ -153,6 +338,11 @@ impl AppView {
         let label = self.quiet.repos[ix].name.clone();
         self.quiet.repo_picker = None;
         self.quiet.obsidian_picker = None;
+        #[cfg(feature = "devtools")]
+        {
+            crate::devtools::forget_named_rects_prefix("qrp:");
+            crate::devtools::forget_named_rects_prefix("obp:");
+        }
         self.close_popup();
         if added {
             // 首次导入：新仓库行做一次性的淡入 + 轻位移入场（减少动态效果时静置）。
@@ -317,336 +507,211 @@ impl AppView {
     ) -> Option<Div> {
         let picker = self.quiet.repo_picker.as_ref()?;
         let p = self.palette;
-        let s = SettingsStyle::for_palette(p.is_dark);
+        let s = ExportStyle::for_palette(p.is_dark);
         let loading = picker.loading;
         let has_cli = picker.bin.is_some();
         let error = picker.error.clone();
         let libraries = picker.libraries.clone();
-        let close_hover = self.hover_value("qrp:close");
+        let selected = picker.selected.clone();
+        let manual = picker.manual.clone();
+        let manual_error = picker.manual_error.clone();
+        let can_confirm = quiet_picker_selection(picker).is_some();
 
-        // ---- 正文：加载 / 错误 / 空 / 库列表 ----
-        let mut body = v_flex()
-            .id("qrp:body")
-            .flex_1()
-            .min_h(px(0.))
-            .overflow_y_scrollbar()
-            .px(px(18.))
-            .py(px(14.))
-            .gap(px(10.));
-
+        let mut body = v_flex().w_full().gap(px(8.));
         if loading {
-            body = body.child(
-                h_flex()
-                    .h(px(150.))
-                    .items_center()
-                    .justify_center()
-                    .gap(px(8.))
-                    .child(icon_el(IconName::LoaderCircle, 16., s.text3))
-                    .child(
-                        div()
-                            .text_size(px(metrics::TEXT_CAPTION))
-                            .text_color(s.text2)
-                            .child(crate::i18n::t("正在读取 Quiet 库列表…")),
-                    ),
-            );
-        } else if let Some(message) = error {
-            let hint = if has_cli {
-                message
-            } else {
-                cli_missing_hint().to_string()
-            };
-            body = body.child(
-                v_flex()
-                    .gap(px(8.))
-                    .p(px(12.))
-                    .rounded(px(10.))
-                    .bg(s.group_bg)
-                    .child(
-                        h_flex()
-                            .gap(px(8.))
-                            .items_start()
-                            .child(icon_el(IconName::TriangleAlert, 14., s.text2))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .text_size(px(metrics::TEXT_CAPTION))
-                                    .line_height(relative(metrics::LH_BODY))
-                                    .text_color(s.text2)
-                                    .child(hint),
-                            ),
-                    )
-                    .child(h_flex().w_full().justify_end().child({
-                        let key = "qrp:retry";
-                        let hover = self.hover_value(key);
-                        button_shell(&s, key, SettingsButtonKind::Secondary, hover, true)
-                            .h(px(26.))
-                            .px(px(10.))
-                            .child(crate::i18n::t("重新检测"))
-                            .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                                this.set_hover_target("qrp:retry", if *h { 1. } else { 0. });
-                                cx.notify();
-                            }))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.retry_quiet_repo_picker(cx);
-                            }))
-                    })),
-            );
-        } else if libraries.is_empty() {
-            body = body.child(
-                h_flex().h(px(150.)).items_center().justify_center().child(
-                    div()
-                        .text_size(px(metrics::TEXT_CAPTION))
-                        .text_color(s.text3)
-                        .child(crate::i18n::t(
-                            "Quiet 里还没有库：先在 Quiet 中打开或添加一个文件夹。",
-                        )),
-                ),
-            );
+            body = body.child(connect_loading_row(
+                &s,
+                crate::i18n::t("正在读取 Quiet 库列表…"),
+            ));
         } else {
-            let mut list = v_flex().w_full().gap(px(2.));
-            for (ix, lib) in libraries.iter().enumerate() {
-                let name = lib.name.clone();
-                let path = lib.path.clone();
-                let available = lib.available && quiet_repo_available(&path);
-                let imported = self.quiet_repo_imported(lib);
-                let key = format!("qrp:lib:{name}");
-                let hover = self.hover_value(&key);
-                let mut row = h_flex()
-                    .id(key.clone())
-                    .h(px(ROW_H))
-                    .px(px(10.))
-                    .gap(px(10.))
-                    .rounded(px(8.))
-                    .bg(alpha_mul(s.hover, hover))
-                    .items_center()
-                    .when(!available, |d| d.opacity(0.55))
-                    .child(icon_el(
-                        IconName::Folder,
-                        15.,
-                        if available { s.text2 } else { s.text3 },
-                    ))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .gap(px(1.))
-                            .child(
-                                h_flex()
-                                    .gap(px(6.))
-                                    .items_center()
-                                    .child(
-                                        div()
-                                            .text_size(px(13.))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(s.text_strong)
-                                            .child(name.clone()),
-                                    )
-                                    .when(lib.is_default, |d| {
-                                        d.child(
-                                            div()
-                                                .h(px(17.))
-                                                .px(px(6.))
-                                                .rounded(px(5.))
-                                                .flex()
-                                                .items_center()
-                                                .bg(s.group_bg)
-                                                .text_size(px(10.))
-                                                .text_color(s.text2)
-                                                .child(crate::i18n::t("默认")),
-                                        )
-                                    })
-                                    .when(!available, |d| {
-                                        d.child(
-                                            div()
-                                                .text_size(px(metrics::TEXT_BADGE))
-                                                .text_color(s.danger)
-                                                .child(crate::i18n::t("目录不可用")),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(s.text3)
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .child(path.clone()),
-                            ),
-                    )
-                    .children(imported.then(|| {
-                        div()
-                            .flex_shrink_0()
-                            .h(px(17.))
-                            .px(px(6.))
-                            .rounded(px(5.))
-                            .flex()
-                            .items_center()
-                            .bg(s.group_bg)
-                            .text_size(px(10.))
-                            .text_color(s.text2)
-                            .child(crate::i18n::t("已在侧栏"))
-                    }));
-                if available {
-                    row = row
-                        .cursor_pointer()
-                        .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                            this.set_hover_target(&key, if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener({
-                            let name = name.clone();
-                            let path = path.clone();
-                            move |this, _: &ClickEvent, window, cx| {
-                                this.import_quiet_repo(name.clone(), path.clone(), window, cx);
-                            }
-                        }));
-                }
-                #[cfg(feature = "devtools")]
-                if ix == 0 {
-                    row = row.child(crate::devtools::rect_probe(
-                        self.devtools_hub.rects.quiet_repo_picker_first.clone(),
-                    ));
-                }
-                list = list.child(row);
-            }
-            body = body.child(group_surface(&s).p(px(4.)).child(list));
-        }
-
-        // ---- 底栏：只读提示 + 取消 ----
-        let cancel_hover = self.hover_value("qrp:cancel");
-        let footer = h_flex()
-            .flex_shrink_0()
-            .px(px(18.))
-            .pt(px(12.))
-            .pb(px(14.))
-            .gap(px(10.))
-            .items_center()
-            .border_t_1()
-            .border_color(s.divider)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .text_size(px(11.))
-                    .text_color(s.text3)
-                    .child(crate::i18n::t(
-                        "只读访问：不写入 Quiet 库，图片取自文档引用的原图。",
-                    )),
-            )
-            .child(
-                button_shell(
+            if let Some(message) = error {
+                let hint = if has_cli {
+                    message
+                } else {
+                    cli_missing_hint().to_string()
+                };
+                body = body.child(connect_error_block(&p, "qrp:error", &hint));
+                let hover = self.hover_value("qrp:retry");
+                let retry = connect_compact_button(
                     &s,
-                    "qrp:cancel",
-                    SettingsButtonKind::Secondary,
-                    cancel_hover,
-                    true,
+                    "qrp:retry",
+                    crate::i18n::t("重新检测"),
+                    hover,
                 )
-                .px(px(13.))
-                .child(crate::i18n::t("取消"))
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                    this.set_hover_target("qrp:cancel", if *h { 1. } else { 0. });
+                    this.set_hover_target("qrp:retry", if *h { 1. } else { 0. });
                     cx.notify();
                 }))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.close_quiet_repo_picker();
+                    this.retry_quiet_repo_picker(cx);
+                }));
+                body = body.child(h_flex().w_full().justify_end().child(retry));
+            }
+            if libraries.is_empty() {
+                body = body.child(connect_empty_block(
+                    &s,
+                    fullfold_core::config::settings::ExternalRepoKind::Quiet,
+                    crate::i18n::t("未检测到本机 Quiet 库"),
+                    crate::i18n::t("可先在 Quiet 中打开或添加库，也可以手动选择库文件夹。"),
+                ));
+            } else {
+                let mut list = v_flex().w_full().gap(px(2.));
+                for (ix, lib) in libraries.iter().enumerate() {
+                    let name = lib.name.clone();
+                    let path = lib.path.clone();
+                    let available = lib.available && quiet_repo_available(&path);
+                    let imported = self.quiet_repo_imported(lib);
+                    let active = selected.as_deref() == Some(path.as_str());
+                    let key = format!("qrp:lib:{ix}");
+                    let hover = self.hover_value(&key);
+                    let mut row = h_flex()
+                        .id(key.clone())
+                        .h(px(ROW_H))
+                        .px(px(10.))
+                        .gap(px(10.))
+                        .rounded(px(8.))
+                        .bg(if active {
+                            s.sel_bg
+                        } else {
+                            alpha_mul(s.hover, hover)
+                        })
+                        .items_center()
+                        .when(!available, |d| d.opacity(0.55))
+                        .child(icon_el(
+                            IconName::Folder,
+                            15.,
+                            if active { s.accent } else if available { s.text2 } else { s.text3 },
+                        ))
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .gap(px(1.))
+                                .child(
+                                    h_flex()
+                                        .gap(px(6.))
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .text_size(px(13.))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(s.text)
+                                                .child(name.clone()),
+                                        )
+                                        .when(lib.is_default, |d| {
+                                            d.child(
+                                                div()
+                                                    .h(px(17.))
+                                                    .px(px(6.))
+                                                    .rounded(px(5.))
+                                                    .flex()
+                                                    .items_center()
+                                                    .bg(s.key_bg)
+                                                    .text_size(px(10.))
+                                                    .text_color(s.text2)
+                                                    .child(crate::i18n::t("默认")),
+                                            )
+                                        })
+                                        .when(!available, |d| {
+                                            d.child(
+                                                div()
+                                                    .text_size(px(metrics::TEXT_BADGE))
+                                                    .text_color(p.danger)
+                                                    .child(crate::i18n::t("目录不可用")),
+                                            )
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(s.text3)
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .child(path.clone()),
+                                ),
+                        )
+                        .children(imported.then(|| {
+                            div()
+                                .flex_shrink_0()
+                                .h(px(17.))
+                                .px(px(6.))
+                                .rounded(px(5.))
+                                .flex()
+                                .items_center()
+                                .bg(s.key_bg)
+                                .text_size(px(10.))
+                                .text_color(s.text2)
+                                .child(crate::i18n::t("已在侧栏"))
+                        }))
+                        .when(active, |d| d.child(icon_el(IconName::Check, 14., s.accent)));
+                    if available {
+                        let path_click = path.clone();
+                        row = row
+                            .cursor_pointer()
+                            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                                this.set_hover_target(&key, if *h { 1. } else { 0. });
+                                cx.notify();
+                            }))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                if let Some(picker) = &mut this.quiet.repo_picker {
+                                    picker.selected = Some(path_click.clone());
+                                    picker.manual = None;
+                                    picker.manual_error = None;
+                                }
+                                cx.notify();
+                            }));
+                    }
+                    #[cfg(feature = "devtools")]
+                    if ix == 0 {
+                        row = row.child(crate::devtools::rect_probe(
+                            self.devtools_hub.rects.quiet_repo_picker_first.clone(),
+                        ));
+                    }
+                    list = list.child(row);
+                }
+                body = body.child(connect_list_card(&s).child(list));
+            }
+            if let Some(manual) = manual.as_ref().filter(|manual| {
+                selected.as_deref() == Some(manual.path.as_str())
+            }) {
+                body = body.child(connect_selected_path_row(&s, &manual.name, &manual.path));
+            }
+            if let Some(err) = manual_error {
+                body = body.child(connect_error_block(&p, "qrp:manual-error", &err));
+            }
+            let manual_hover = self.hover_value("qrp:manual");
+            body = body.child(
+                connect_manual_button(
+                    &s,
+                    "qrp:manual",
+                    crate::i18n::t("手动选择文件夹…"),
+                    manual_hover,
+                )
+                .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                    this.set_hover_target("qrp:manual", if *h { 1. } else { 0. });
                     cx.notify();
+                }))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.pick_quiet_repo_folder(cx);
                 })),
             );
-
-        // ---- 壳层 ----
-        let shell_w = PICKER_W.min((self.viewport_w - 32.0).max(320.0));
-        let shell_h = (self.viewport_h - 140.0).clamp(280.0, 560.0);
-        let header =
-            h_flex()
-                .flex_shrink_0()
-                .px(px(18.))
-                .pt(px(14.))
-                .pb(px(11.))
-                .gap(px(12.))
-                .items_center()
-                .justify_between()
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .gap(px(3.))
-                        .child(
-                            div()
-                                .text_size(px(14.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(s.text_strong)
-                                .child(crate::i18n::t("导入外部仓库")),
-                        )
-                        .child(div().text_size(px(11.5)).text_color(s.text2).child(
-                            crate::i18n::t("选择一个本机 Quiet 库，作为侧栏的只读图库来源"),
-                        )),
-                )
-                .child(
-                    div()
-                        .id("qrp:close")
-                        .w(px(28.))
-                        .h(px(28.))
-                        .rounded(px(7.))
-                        .bg(alpha_mul(s.hover, close_hover))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .child(icon_el(
-                            IconName::X,
-                            15.,
-                            mix(s.text3, s.text_strong, close_hover),
-                        ))
-                        .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                            this.set_hover_target("qrp:close", if *h { 1. } else { 0. });
-                            cx.notify();
-                        }))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.close_quiet_repo_picker();
-                            cx.notify();
-                        })),
-                );
-
-        let mut shell = v_flex()
-            .relative()
-            .w(px(shell_w))
-            .h(px(shell_h))
-            .rounded(px(14.))
-            .overflow_hidden()
-            .bg(s.modal_bg)
-            .shadow(s.dialog_shadow.clone())
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_move(|_, _, cx| cx.stop_propagation())
-            .on_scroll(|_, _, cx| cx.stop_propagation());
-        #[cfg(feature = "devtools")]
-        {
-            shell = shell.child(crate::devtools::rect_probe(
-                self.devtools_hub.rects.quiet_repo_picker.clone(),
-            ));
         }
-        shell = shell.child(header).child(body).child(footer);
 
-        Some(
-            crate::ui::shared::modal_shell::frame()
-                .on_scroll(|_, _, cx| cx.stop_propagation())
-                .on_mouse_move(|_, _, cx| cx.stop_propagation())
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                        cx.stop_propagation();
-                        this.close_quiet_repo_picker();
-                        cx.notify();
-                    }),
+        Some(self.render_connect_dialog(
+            cx,
+            ConnectDialogProps {
+                target: ConnectDialogTarget::QuietRepo,
+                kind: fullfold_core::config::settings::ExternalRepoKind::Quiet,
+                title: crate::i18n::t("接入 Quiet 仓库").to_string(),
+                hint: crate::i18n::t("选择一个本机 Quiet 库，作为侧栏的只读图库来源").to_string(),
+                readonly_notice: crate::i18n::t(
+                    "只读访问：不写入 Quiet 库，图片取自文档引用的原图。",
                 )
-                .child(crate::ui::shared::modal_shell::backdrop(hsla(
-                    0.,
-                    0.,
-                    0.,
-                    crate::ui::shared::modal_shell::scrim_alpha(p.is_dark),
-                )))
-                .child(crate::ui::shared::modal_shell::centered().child(shell)),
-        )
+                .to_string(),
+                confirm_enabled: can_confirm,
+            },
+            body,
+        ))
     }
 }

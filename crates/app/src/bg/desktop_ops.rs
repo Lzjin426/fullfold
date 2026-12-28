@@ -337,9 +337,8 @@ impl Worker {
                 let _ = self.tx.send(Msg::QuietLibraries(result));
             }
             #[cfg(not(target_family = "wasm"))]
-            Job::ObsidianLoadVaults => {
-                let vaults = fullfold_core::external_source::discover_vaults();
-                let _ = self.tx.send(Msg::ObsidianVaults(vaults));
+            job @ (Job::ObsidianLoadVaults | Job::ExternalPresetDiscover(_)) => {
+                self.run_external_registry_ops(job)
             }
             #[cfg(not(target_family = "wasm"))]
             Job::QuietGalleryScan {

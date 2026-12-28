@@ -211,17 +211,146 @@ fn popout_size_default_remembered_min_and_clamped_to_narrow_screen() {
 }
 
 #[test]
-fn popout_menu_entries_conditions() {
-    use PopoutMenuEntry::*;
-    assert_eq!(popout_menu_entries(false, false), vec![LocateInMain]);
+fn popout_single_row_toolbar_compacts_and_respects_mac_traffic_lights() {
+    use crate::ui::reader_pane::header_layout::{plan_reader_header, ReaderHeaderInput};
+    let base = vec![
+        "rp:find",
+        "rp:typo",
+        "rp:translate",
+        "rp:annotations",
+        "rp:archive",
+        "rp:more",
+        "rp:inspector",
+    ];
+    // 宽窗：共享阅读工具 + 置顶 + 归档 + 更多 + 信息栏；Mac 不渲染冗余关闭 X。
+    let wide = popout_toolbar_tools(base.clone(), false, true);
     assert_eq!(
-        popout_menu_entries(true, true),
-        vec![LocateInMain, ViewSnapshot, OpenOriginal]
+        wide,
+        vec![
+            "rp:find",
+            "rp:typo",
+            "rp:translate",
+            "rp:annotations",
+            "popout:pin",
+            "rp:archive",
+            "rp:more",
+            "rp:inspector",
+        ]
     );
+    assert!(!wide.contains(&"popout:close"));
+    // 窄窗：次要阅读工具收进更多，置顶 / 归档 / 更多 / 信息栏仍直接可见。
+    let compact = popout_toolbar_tools(base.clone(), true, true);
     assert_eq!(
-        popout_menu_entries(true, false),
-        vec![LocateInMain, OpenOriginal]
+        compact,
+        vec!["popout:pin", "rp:archive", "rp:more", "rp:inspector"]
     );
+    // 非 macOS 无红绿灯，保留关闭 X；Mac 只能走系统关闭。
+    let other_platform = popout_toolbar_tools(base, true, false);
+    assert_eq!(other_platform.last(), Some(&"popout:close"));
+    assert!(popout_toolbar_compact(420.0));
+    assert!(!popout_toolbar_compact(760.0));
+
+    for (pane_w, tools) in [(760.0_f32, &wide[..]), (420.0, &compact[..])] {
+        let plan = plan_reader_header(&ReaderHeaderInput {
+            pane_w,
+            focus_mac: true,
+            controls_avoid: 0.0,
+            tools,
+            annotations_label: "标注 (12)",
+            translate_label: None,
+            clean_label: "纯净阅读",
+            snapshot_label: "网页快照",
+            show_view_toggle: true,
+            has_update_badge: false,
+        });
+        assert!(
+            plan.total_w <= pane_w + 0.01,
+            "独立窗顶栏在 {pane_w}px 溢出：total={} plan={plan:?}",
+            plan.total_w
+        );
+        assert!(plan.pad_l >= crate::MAC_TRAFFIC_LIGHT_SAFE_W - 0.01);
+        let rects = plan.right_cluster_rects(pane_w, tools, 0.0);
+        let mut prev_right = 0.0_f32;
+        for rect in &rects {
+            assert!(
+                rect.x >= crate::MAC_TRAFFIC_LIGHT_SAFE_W - 0.01,
+                "按钮压进 Mac 红绿灯安全区：{rect:?}"
+            );
+            assert!(rect.x + rect.w <= pane_w + 0.01, "按钮越出窗口：{rect:?}");
+            assert!(
+                rect.x >= prev_right - 0.01,
+                "独立窗单排按钮互相重叠：{rect:?} prev_right={prev_right}"
+            );
+            prev_right = rect.x + rect.w;
+        }
+        assert!(!tools.contains(&"rp:focus"), "主窗专注展开/收起不得进入独立窗");
+    }
+}
+
+#[test]
+fn popout_single_row_menu_and_focus_wiring() {
+    let pane = app_source("ui/reader/pane.rs");
+    for marker in [
+        "reader_toolbar_tools",
+        "reader_focus_button",
+        "if is_popout && !mac",
+        "popout_pin_button",
+        "popout_close_button",
+        "reader_hover_tip",
+        "window_control_area(WindowControlArea::Drag)",
+    ] {
+        assert!(pane.contains(marker), "共享阅读顶栏缺少独立窗单排接线：{marker}");
+    }
+    let popout = app_source("ui/reader_popout/window.rs");
+    for marker in [
+        "popout_toolbar_tools",
+        "toggle_popout_pin(window, cx)",
+        "popout_pin_button",
+        "popout_close_button",
+        "popout:pin",
+    ] {
+        assert!(popout.contains(marker), "独立窗单排顶栏缺少：{marker}");
+    }
+    // 共享更多弹层状态与独立窗会话同源：Esc 关闭只退这一层，并由 close_popup 还焦。
+    let nav = app_source("app/reader_navigation.rs");
+    assert!(nav.contains("pop.menu_open = true"));
+    assert!(nav.contains("pop.menu_open = false"));
+    let more = app_source("ui/content/reader_more.rs");
+    for marker in [
+        "if !popout",
+        "if popout_compact",
+        "if hidden_tools.contains(&\"rp:typo\")",
+        "if hidden_tools.contains(&\"rp:translate\")",
+        "if hidden_tools.contains(&\"rp:annotations\")",
+        "c.typography_open = opening;",
+        "pop:popout:locate",
+        "pop:popout:snapshot",
+        "pop:popout:origin",
+        "this.grid_focus.focus(window, cx)",
+    ] {
+        assert!(more.contains(marker), "独立窗共享更多菜单缺少：{marker}");
+    }
+    let window = app_source("ui/reader_popout/window.rs");
+    assert!(window.contains("close_popout_menu(cx)"));
+    assert!(window.contains("render_reader_pane(window, cx)"));
+    // 实际显隐由最终工具列表驱动：收起的工具不能仍被真实绘制。
+    let visible = crate::ui::reader_pane::visible_reader_tools(false, true, true);
+    let video_tools = popout_toolbar_tools(visible, true, true);
+    assert_eq!(
+        video_tools,
+        vec!["popout:pin", "rp:archive", "rp:more", "rp:inspector"]
+    );
+    for article_only in ["rp:find", "rp:typo", "rp:translate", "rp:annotations"] {
+        assert!(!video_tools.contains(&article_only), "视频独立窗不应出现文章工具：{article_only}");
+    }
+    for marker in [
+        "if tools.contains(&\"rp:find\")",
+        "if tools.contains(&\"rp:typo\")",
+        "if tools.contains(&\"rp:translate\")",
+        "if tools.contains(&\"rp:annotations\")",
+    ] {
+        assert!(pane.contains(marker), "顶栏实际绘制必须消费最终工具列表：{marker}");
+    }
 }
 
 #[test]
@@ -436,9 +565,11 @@ fn window_renders_popout_with_shared_keys(window: &str) -> bool {
         && window.contains("render_quiet_export_dialog(window, cx)")
         && window.contains("render_dialog(window, cx)")
         && window.contains("flush_pending_reader_sync(window, cx)")
-        && window.contains("window_control_area(WindowControlArea::Drag)")
-        && !window.contains(".border_1()\n            .border_color")
-        && window.contains("with_hairline_border")
+        && window.contains("render_reader_pane(window, cx)")
+        && !window.contains("render_popout_top_bar")
+        && !window.contains("render_popout_menu")
+        && !window.contains("popout:more")
+        && !window.contains("popout_icon_btn")
 }
 
 // 同步入口不依赖正文已载入；安全态/翻译/待开放置齐全。

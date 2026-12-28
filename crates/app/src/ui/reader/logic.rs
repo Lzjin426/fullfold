@@ -22,6 +22,8 @@ pub(crate) fn is_reader_top_tip_key(key: &str) -> bool {
             | "rp:archive"
             | "rp:more"
             | "rp:inspector"
+            | "popout:pin"
+            | "popout:close"
     )
 }
 
@@ -29,7 +31,7 @@ pub(crate) fn is_reader_top_tip_key(key: &str) -> bool {
 /// 「纯净阅读 / 网页快照」是带文字的分段控件，不参与图标槽位；
 /// 「在浏览器打开原网页」已收进「更多」。页内查找只在纯净阅读时渲染。
 /// 划词标注入口在文章快照态或存在标注时渲染（图标 + 数量徽章）。
-pub(super) fn visible_reader_tools(
+pub(crate) fn visible_reader_tools(
     is_article: bool,
     find_visible: bool,
     annotations_visible: bool,

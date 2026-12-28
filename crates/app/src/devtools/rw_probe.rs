@@ -6,8 +6,7 @@
 use serde_json::{json, Value};
 
 use crate::AppView;
-use crate::ui::quiet_modal::{default_mount_name, preset_label};
-use fullfold_core::external_presets::FolderPreset;
+use crate::ui::quiet_modal::{default_mount_name, preset_hint, preset_title};
 
 fn insert(obj: &mut serde_json::Map<String, Value>, key: &str, value: Value) {
     obj.insert(key.to_string(), value);
@@ -25,7 +24,6 @@ fn external_mount_json(app: &AppView, named: &Value) -> Value {
     let selected = dialog.selected.as_ref().map(|path| path.display().to_string());
     let resolved = dialog.resolved.as_ref();
     let error = dialog.error;
-    let guards = crate::ui::quiet_modal::guard_switches();
     let mut rects = serde_json::Map::new();
     if let Some(map) = named.as_object() {
         for (key, value) in map {
@@ -34,18 +32,47 @@ fn external_mount_json(app: &AppView, named: &Value) -> Value {
             }
         }
     }
+    let candidates: Vec<Value> = dialog
+        .candidates
+        .iter()
+        .map(|candidate| {
+            let root = candidate.root.display().to_string();
+            let scan_root = candidate.scan_root.display().to_string();
+            let selected = dialog.selected.as_deref() == Some(candidate.root.as_path())
+                || resolved.is_some_and(|current| current.selected_root == candidate.root);
+            let imported = app
+                .quiet
+                .repos
+                .iter()
+                .any(|repo| repo.id == crate::ui::quiet_gallery_view::quiet_repo_id(&scan_root));
+            json!({
+                "name": candidate.name,
+                "root": root,
+                "scan_root": scan_root,
+                "selected": selected,
+                "imported": imported,
+                "needs_confirmation": candidate.needs_confirmation,
+            })
+        })
+        .collect();
+    let manual_selected = resolved.is_some_and(|current| {
+        !dialog
+            .candidates
+            .iter()
+            .any(|candidate| candidate.root == current.selected_root)
+    });
     json!({
         "open": true,
         "preset": preset.as_str(),
-        "preset_label": preset_label(preset),
         "preset_kind": preset.repo_kind().as_str(),
-        "preset_choices": FolderPreset::ALL.iter().map(|option| json!({
-            "preset": option.as_str(),
-            "label": preset_label(*option),
-            "kind": option.repo_kind().as_str(),
-        })).collect::<Vec<_>>(),
-        "preset_menu_open": dialog.preset_menu_open,
+        "title": preset_title(preset),
+        "hint": preset_hint(preset),
+        "discovery_supported": fullfold_core::external_registry::preset_supports_discovery(preset),
+        "loading": dialog.loading,
+        "discovery_error": dialog.discovery_error.map(|err| err.message()),
+        "candidates": candidates,
         "selected": selected,
+        "manual_selected": manual_selected,
         "scan_root": resolved.map(|r| r.scan_root.display().to_string()),
         "selected_root": resolved.map(|r| r.selected_root.display().to_string()),
         "resolved": resolved.is_some(),
@@ -55,10 +82,6 @@ fn external_mount_json(app: &AppView, named: &Value) -> Value {
         "default_name": resolved.map(|r| default_mount_name(preset, r)),
         "name_focused": dialog.name_focused,
         "readonly_notice": crate::i18n::t("仅只读浏览，不改动原文件"),
-        "guards": {
-            "skip_cloud": { "on": guards[0].0, "locked": !guards[0].1 },
-            "keep_offline": { "on": guards[1].0, "locked": !guards[1].1 },
-        },
         "pending_pick": app.devtools_hub.pending_mount_pick,
         "rects": rects,
     })
@@ -70,19 +93,13 @@ fn external_mount_rect_keys(named: &Value) -> Vec<(&'static str, &'static str)> 
         ("mount:dialog", "external_mount_dialog"),
         ("mount:dir", "external_mount_dir"),
         ("mount:choose", "external_mount_choose"),
-        ("mount:preset", "external_mount_preset"),
-        ("mount:preset:folder", "external_mount_preset_folder"),
-        ("mount:preset:logseq", "external_mount_preset_logseq"),
-        ("mount:preset:siyuan", "external_mount_preset_siyuan"),
-        ("mount:preset:screenshots", "external_mount_preset_screenshots"),
-        ("mount:preset:telegram", "external_mount_preset_telegram"),
+        ("mount:manual", "external_mount_manual"),
+        ("mount:candidate:0", "external_mount_candidate_first"),
         ("mount:name", "external_mount_name"),
         ("mount:cancel", "external_mount_cancel"),
         ("mount:submit", "external_mount_submit"),
         ("mount:close", "external_mount_close"),
         ("mount:error", "external_mount_error"),
-        ("mount:skip-cloud", "external_mount_skip_cloud"),
-        ("mount:keep-offline", "external_mount_keep_offline"),
         ("qg:offline-retry", "quiet_offline_retry"),
         ("qg:resume-scan", "quiet_resume_scan"),
     ]
@@ -154,12 +171,21 @@ mod tests {
     #[::core::prelude::v1::test]
     fn external_mount_rect_mapping_is_unique_and_complete() {
         let pairs = external_mount_rect_keys(&json!({}));
-        assert_eq!(pairs.len(), 18);
+        assert_eq!(pairs.len(), 12);
         let named: HashSet<&str> = pairs.iter().map(|(named, _)| *named).collect();
         let state: HashSet<&str> = pairs.iter().map(|(_, state)| *state).collect();
         assert_eq!(named.len(), pairs.len());
         assert_eq!(state.len(), pairs.len());
-        for key in ["mount:dialog", "mount:choose", "mount:preset:telegram", "mount:error", "qg:offline-retry", "qg:resume-scan"] {
+        for key in [
+            "mount:dialog",
+            "mount:choose",
+            "mount:manual",
+            "mount:candidate:0",
+            "mount:name",
+            "mount:error",
+            "qg:offline-retry",
+            "qg:resume-scan",
+        ] {
             assert!(named.contains(key), "missing {key}");
         }
     }

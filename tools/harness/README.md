@@ -7,7 +7,7 @@ Phase 2 在 Phase 1（`run.py` 真机剧本、环境隔离）之上交付可运�
 - **矩阵 5 故障注入 + 老图库升级**：扩展 `vitest` 故障路径与 `legacy_upgrade_baseline` 真实执行。
 - **性能红线**：`thresholds.json` + `perf_gate.py`，阈值对齐 `tools/perf/thresholds.json` 并收紧平台/CI 叠乘；显式报告无效/缺必需指标直接失败，未传报告为 informational 可选跳过且不计入通过。
 - **统一门禁**：`scripts/check.py --matrix`（CI-safe 夹具/真实无 GUI 契约）、`--full --gui --allow-focus-steal`（严格真机 + 全量）、`--full --matrix-ci-safe`（夜间 CI：全量但真机项显式 skip/partial）、`.github/workflows/release.yml` 的 `matrix`（CI-safe）与 `matrix-windows`（tag 预检 / 手动 `run_strict_windows_matrix` 的 Windows 严格真机）、`verify-published`（手动 `verify_published=true` 发版后线上验真），以及本机直发脚本 `scripts/release_publish.py`（发布后自动调用 `release_online_verify.py --online --check-repo-sync`）。
-- **发版验真接入**：`scripts/release_online_verify.py --check-repo-sync` 在发版前阻断 README/官网版本漂移；发布后 `--online [--require-extension] --website website/index.html` 校验下载链接、SHA256SUMS、官网与中英 README 同步。当前官网 v0.1.7 快照未改动，发版前需先按发布清单更新官网。
+- **发版验真接入**：`scripts/release_online_verify.py --check-repo-sync` 在发版前阻断 README/官网版本漂移；发布后 `--online [--require-extension] --website website/index.html` 校验下载链接、SHA256SUMS、官网与中英 README 同步。官网当前已与最近发布版本同步，发版前须继续随版本同步官网。
 
 ## 文件布局
 
@@ -20,7 +20,7 @@ Phase 2 在 Phase 1（`run.py` 真机剧本、环境隔离）之上交付可运�
 | `tools/harness/assertions.py` | 顶栏坐标锁（按信息栏分组）、焦点回流、视频交互、缓存零淘汰、滚动首帧恢复、几何规则、主题 luma、布局与 print 隔离断言 |
 | `tools/harness/sample_states.py` | 合成 devtools 状态样本与正反例注入（契约自测） |
 | `tools/harness/fixtures.py` | 高分辨率多图夹具（16 图库 + 12 篇多图文章含小红书/公众号样本、视频文章、实况照片、3600×2400 大图、预置高亮）、空库夹具、空白帧检测与布局夹具（Pillow + 标准库） |
-| `tools/harness/rw_gaps.py` | RW Gaps 无焦点真窗验收：9 站合成 AI 对话夹具 + 外部仓库四预设目录夹具 + 独立阅读窗/跨窗同步/安全态剧本（`--self-test` / `--generate-fixtures` / `--plan` / `--run`） |
+| `tools/harness/rw_gaps.py` | RW Gaps 无焦点真窗验收：9 站合成 AI 对话夹具 + 外部仓库固定入口目录夹具 + 独立阅读窗/跨窗同步/安全态剧本（`--self-test` / `--generate-fixtures` / `--plan` / `--run`） |
 | `tools/harness/layout_compare.mjs` | 无第三方依赖的 headless Chromium CDP 脚本：本地 HTTP 服务加载导出样本，同视口比对 body/主容器宽度、居中偏移与 `media=print` 隔离 |
 | `tools/harness/perf_gate.py` / `thresholds.json` | 性能阈值加载、平台/CI 容差、报告与 perf 指标提取、评估和自测 |
 | `tools/harness/scenarios/` | `smoke.txt` + `core-01..06` 六条核心回归剧本 |
@@ -128,9 +128,9 @@ python tools/harness/fixtures.py --self-test
 - macOS 夜间闭环：矩阵 1/2/3 真机截图与焦点输入（含 iCloud 详情/AI 授权场景）；当前在 Windows 上以可运行路径 + 可选 skip 显式记录。
 - 授权真实站点在线核对：`--online` 已按 `real-network-authorized.json` 实现真实遍历路径；当前清单 `enabled=false / samples=[]`，因此明确 skipped（`--online` 下按必需缺测处理）。
 - 真机性能报告：本机未采集 `tools/perf` `metrics.json`；`perf.metrics` 报告为 informational 可选跳过，需夜间/发版传入真实报告。
-- 实际发版后线上验真：`release_online_verify.py --online` 需真实 GitHub Release 与已同步官网（当前 `website/index.html` 桌面直链为 v0.1.7 快照，`--check-repo-sync` 会阻断发版直至同步官网）。
+- 实际发版后线上验真：`release_online_verify.py --online` 需真实 GitHub Release 与已同步官网（`website/index.html` 桌面直链已与最近发布版本同步，`--check-repo-sync` 会在官网/README 漂移时阻断发版）。
 
-## RW Gaps 无焦点验收（独立阅读窗 / 外部仓库四预设 / AI 对话）
+## RW Gaps 无焦点验收（独立阅读窗 / 外部仓库固定入口 / AI 对话）
 
 `tools/harness/rw_gaps.py` 补齐三项已合入能力的真窗验收能力；夹具全部在仓库外临时目录合成，环境隔离复用 `run.py`（重定向 `HOME/APPDATA/LOCALAPPDATA/USERPROFILE/TEMP/TMP/FULLFOLD_LOG_DIR/FULLFOLD_DEMO_LIB`，剥离敏感/联网/真实库相关环境变量，不联网、不读真实图库/设置/钥匙串）。
 
@@ -148,6 +148,11 @@ python3 tools/harness/rw_gaps.py --run \
   --binary target/debug/fullfold \
   --out /tmp/fullfold-ab-20261225/rw-gaps
 
+# 仅跑外部仓库固定入口定向真窗（shutdown 自动执行）
+python3 tools/harness/rw_gaps.py --run --only external-mount \
+  --binary target/quick/fullfold \
+  --out /tmp/fullfold-ab-20261225/rw-gaps-ext
+
 # 只展开剧本结构/限制（不启动 GUI，任何平台）
 python3 tools/harness/rw_gaps.py --plan
 
@@ -158,12 +163,12 @@ python3 tools/harness/rw_gaps.py --generate-fixtures /tmp/rw-gaps-fixtures
 - 退出码：`0` 全部检查通过；`1` 存在失败项；`2` 用法/环境/启动守卫拒绝。报告与截图写入 `--out`（仓库外），包含 `report.json`、`report.md`、`shots/*.png`、`states/*.json`；失败时保留隔离工作目录便于排查。
 - Windows/Linux 不具备后台免焦点/离屏截图能力，`--run` 默认拒绝；仅在隔离 VM/Sandbox 显式加 `--allow-focus-steal` 运行，日常在 Windows 只跑 `--self-test` / `--plan`。
 - 剧本覆盖：
-  - **独立阅读窗**：真实更多菜单点击开窗、拖出松手状态机开第二窗、同篇去重唤前计数、真实点击置顶/菜单/Esc/定位/关闭、尺寸记忆（640×540 与 430×520 窄窗）、主题跨窗实时同步（已开独立窗随主窗/独立窗设置切换）、新开窗深色主题、跨窗高亮/批注双向同步、翻译缓存跨窗同步 + 双语入口、回收站/恢复/彻底删除安全态与真实按钮恢复/关闭、主窗回归、窗内真实 driver 拖拽不误开、图片对照窗拖出（`compare_windows`）。
-  - **外部仓库四预设**：真实 `+` 菜单行打开 420px 挂载弹窗；两护栏真实锁定态与只读声明；根焦点/预设下拉/名称输入框 Esc 只退顶层并还焦根层；浅/深/1040×660 窄窗；真实下拉切换预设；经 `mount=inject:<path>` 替代系统 rfd 后真实点击「选择」走完全相同校验/扫描根/默认名/提交路径；Logseq/思源/截图/Telegram 挂载及旧 Folder 回归；空目录；错误态（`LogseqNotVault`/`LogseqAssetsMissing`/`SymlinkEscape`/`SiYuanInternalDir`/`SiYuanAssetsMissing`/`TelegramClientData`）；越界符号链接跳过计数且不泄漏文件；重复归一（符号链接别名 / `./` / `../` / 大小写变体）；权限丢失保留列表离线横幅 + 真实点击「重新连接」恢复；断开/重连；源目录逐文件 sha256 / mtime / 权限指纹不变。
+  - **独立阅读窗**：真实更多菜单点击开窗、单排共享阅读工具栏（置顶/归档/更多/信息栏同处 52px 顶栏、Mac 红绿灯安全区避让、无重复标题栏/第二排/冗余关闭 X）、拖出松手状态机开第二窗、同篇去重唤前计数、真实点击置顶/共享更多/Esc/定位/窗口关闭快捷键（Mac ⌘W）、尺寸记忆（760×820 宽窗与 420×520 窄窗）、窄窗收纳次要工具进共享更多且按内容能力（视频不出现文章排版/翻译/标注）、窄窗点击排版弹层保持打开与 Esc 只关该层、主题跨窗实时同步（已开独立窗随主窗/独立窗设置切换）、新开窗深色主题、跨窗高亮/批注双向同步、翻译缓存跨窗同步 + 双语入口、回收站/恢复/彻底删除安全态与真实按钮恢复/关闭、主窗回归、窗内真实 driver 拖拽不误开、图片对照窗拖出（`compare_windows`）。
+  - **外部仓库固定入口**：真实点击侧栏外部仓库 `+` 与一级菜单行；校验菜单条目齐全与顺序（Quiet 仓库、Obsidian 仓库、Logseq 仓库、思源笔记、iCloud 照片（按能力）、Eagle 图库、分隔线、挂载本机文件夹…）及常规/1040×660 窄窗不越界，并确认已移除的截图目录/Telegram 入口不再出现；真实点击 Logseq/思源/挂载本机文件夹入口打开各自固定类型 420px 弹窗，核对无来源预设下拉与两个锁定开关、必要控件与只读声明；根焦点与名称输入框 Esc 关闭、关闭还焦根层；浅/深/窄窗截图；经 `mount=inject:<path>` 替代系统 rfd 后真实点击「选择」走完全相同校验/扫描根/默认名/提交路径；Logseq/思源/挂载本机文件夹 挂载；空目录；错误态（`LogseqNotVault`/`LogseqAssetsMissing`/`SymlinkEscape`/`SiYuanInternalDir`/`SiYuanAssetsMissing`）；越界符号链接跳过计数且不泄漏文件；重复归一（符号链接别名 / `./` / `../` / 大小写变体）；权限丢失保留列表离线横幅 + 真实点击「重新连接」恢复；断开/重连；隔离 `settings.json` 预置旧配置 `kind=screenshots` / `kind=telegram` 时旧挂载仍载入侧栏并可只读浏览；源目录逐文件 sha256 / mtime / 权限指纹不变。
   - **AI 对话阅读器**：9 站合成条目（平台/模型/2 轮、提问块面、thinking 默认折叠、代码语言、行内/块级公式、表格、来源链接、图片 alt/prompt），逐篇打开校验状态；真实点击 / Space / Enter 展开折叠思考块；划词高亮与批注双向同步；翻译入口与双语模式；复制引用（剪贴板回读探针）、复制给 Agent、导出入口；非 chat 普通文章回归。
 - 边界与已知局限：
   - 不访问真实站点；9 站仅验证合成结构，真实站点活页仍标未验。
   - `gpui-kit` 1.0.0 driver 拒绝视口外目标坐标（`outside the window`），因此「拖出窗外开窗」由 devtools-only 命令 `popout=drag_open:<id>` / `popout=drag_image:<id>` 把越界松手帧交给真实 `note_compare_drag_library` + `handle_compare_drag_release` 状态机；另用 driver 真实窗内拖拽做反向断言（不误开、不改唤前计数）。
   - macOS 不适用 Windows `\\?\` 前缀与 NTFS junction；脚本用符号链接别名与规范化路径验证去重/越界拒绝，Windows 路径语义仍由核心单测覆盖。
   - 主题跨窗同步覆盖已开独立窗（主窗或独立窗设置切换都会同步到另一窗）；新开独立窗按持久化设置加载主题。
-  - 外部仓库 `+` 菜单当前仅有 Quiet/Obsidian/Apple/Eagle/文件夹入口，四预设通过挂载弹窗内「来源预设」下拉切换（`ui/content/popup.rs` 中 Logseq/SiYuan/Screenshots/Telegram 菜单匹配分支暂不可达）；脚本走真实入口并记录该现状，未改产品行为。
+  - 外部仓库一级菜单中 Quiet/Obsidian 进入各自选择器，iCloud 照片/Eagle 会触发 PhotoKit/系统目录选择器，均不在本外部目录弹窗验收的点击范围；脚本校验这些菜单行可达、顺序与不越界，挂载弹窗固定类型入口（Logseq/思源/挂载本机文件夹）全部真实点击覆盖；截图目录/Telegram 已从新菜单移除，仅通过预置隔离旧配置验证旧挂载兼容与只读浏览。

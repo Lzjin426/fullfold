@@ -1,8 +1,8 @@
-//! 四类本地图片目录预设与「挂载外部文件夹」弹窗的界面层回归（挂载于 ui/quiet_modal）。
+//! 四类本地图片目录预设与「挂载本机文件夹」弹窗的界面层回归（挂载于 ui/quiet_modal）。
 
 use super::external_mount::{
-    MOUNT_MODAL_W, MountEscapeAction, default_mount_name, guard_switches, mount_escape_action,
-    mount_repo_kind, preset_hint, preset_label, preset_pick_title, validate_mount_selection,
+    MOUNT_MODAL_W, default_mount_name, mount_escape_closes, mount_repo_kind, preset_hint,
+    preset_pick_title, preset_title, validate_mount_selection,
 };
 use crate::settings::QuietRepoSettings;
 use crate::state::external_search::{
@@ -38,7 +38,7 @@ fn four_presets_map_to_distinct_repo_kinds_and_labels() {
 
     let mut labels = Vec::new();
     for preset in FolderPreset::ALL {
-        assert!(!preset_label(preset).trim().is_empty());
+        assert!(!preset_title(preset).trim().is_empty());
         assert!(!preset_hint(preset).trim().is_empty());
         assert!(!preset_pick_title(preset).trim().is_empty());
         let kind = preset.repo_kind();
@@ -228,9 +228,22 @@ fn offline_permission_loss_keeps_list_then_retries_to_recovery() {
 }
 
 #[test]
-fn guard_switches_are_truthful_and_not_fake_toggles() {
-    // 本地目录预设不涉及云端占位下载（关、不可假切换）；离线保留列表始终生效（开、不可假切换）。
-    assert_eq!(guard_switches(), [(false, false), (true, false)]);
+fn mount_dialog_titles_and_hints_are_explicit_for_every_preset() {
+    assert_eq!(preset_title(FolderPreset::Any), "接入本机文件夹");
+    assert_eq!(preset_title(FolderPreset::Logseq), "接入 Logseq 仓库");
+    assert_eq!(preset_title(FolderPreset::SiYuan), "接入思源笔记");
+    assert_eq!(preset_title(FolderPreset::Screenshots), "接入截图目录");
+    assert_eq!(preset_title(FolderPreset::Telegram), "接入 Telegram 已另存目录");
+    let mut titles = Vec::new();
+    for preset in FolderPreset::ALL {
+        let title = preset_title(preset);
+        let hint = preset_hint(preset);
+        assert!(!title.trim().is_empty());
+        assert!(!hint.trim().is_empty());
+        assert!(!preset_pick_title(preset).trim().is_empty());
+        assert!(!titles.contains(&title), "预设标题必须可区分：{title}");
+        titles.push(title);
+    }
 }
 
 fn app_source(rel: &str) -> String {
@@ -239,31 +252,20 @@ fn app_source(rel: &str) -> String {
 }
 
 #[test]
-fn mount_escape_only_closes_top_layer_and_ignores_composition() {
-    assert_eq!(
-        mount_escape_action("escape", false, false, true),
-        MountEscapeAction::ClosePresetMenu,
-        "预设下拉展开时 Esc 只收起下拉"
+fn mount_escape_closes_without_focus_and_respects_composition_and_repeat() {
+    assert!(
+        mount_escape_closes("escape", false, false),
+        "无焦点时 Esc 也要能关闭挂载弹窗"
     );
-    assert_eq!(
-        mount_escape_action("escape", false, false, false),
-        MountEscapeAction::CloseDialog,
-        "无下拉时 Esc 关闭弹窗"
-    );
-    assert_eq!(
-        mount_escape_action("escape", false, true, false),
-        MountEscapeAction::None,
+    assert!(
+        !mount_escape_closes("escape", false, true),
         "IME 组字中的 Esc 只交给输入法取消候选"
     );
-    assert_eq!(
-        mount_escape_action("escape", true, false, false),
-        MountEscapeAction::None,
+    assert!(
+        !mount_escape_closes("escape", true, false),
         "长按重复 Esc 不连续穿透"
     );
-    assert_eq!(
-        mount_escape_action("enter", false, false, false),
-        MountEscapeAction::None
-    );
+    assert!(!mount_escape_closes("enter", false, false));
 }
 
 #[test]
@@ -274,6 +276,19 @@ fn mount_dialog_owns_root_keys_and_restores_root_focus() {
     );
     assert!(mount.contains("self.grid_focus.focus(window, cx);"));
     assert!(mount.contains("pub(crate) fn handle_external_mount_modal_key"));
+    assert!(
+        mount.contains("focus_handle(cx).is_focused(window)"),
+        "名称输入框焦点必须读取真实焦点句柄，不能只靠手工布尔值"
+    );
+    for obsolete in [
+        "preset_menu_open",
+        "set_external_mount_preset",
+        "guard_switches",
+        "mount:skip-cloud",
+        "mount:keep-offline",
+    ] {
+        assert!(!mount.contains(obsolete), "挂载弹窗仍残留已删除入口：{obsolete}");
+    }
     let keyboard = app_source("app/keyboard.rs");
     assert!(
         keyboard.contains("self.handle_external_mount_modal_key(ev, window, cx)"),

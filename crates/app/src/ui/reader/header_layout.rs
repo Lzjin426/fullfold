@@ -462,4 +462,6 @@ pub(crate) struct ReaderToolTips<'a> {
     pub archive: &'a str,
     pub inspector: &'a str,
     pub more: &'a str,
+    pub pin: &'a str,
+    pub close: &'a str,
 }

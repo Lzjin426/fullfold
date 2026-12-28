@@ -250,6 +250,63 @@ fn four_presets_validate_expected_structure_and_reject_wrong_dirs() {
     write(&downloads.join("photo.png"), &png);
     assert!(validate_preset_dir(FolderPreset::Telegram, &downloads).is_ok());
 
+    // ---- 通用文件夹同样拒绝 Telegram 客户端数据，但不影响普通目录 ----
+    let plain = base.join("PlainFolder");
+    write(&plain.join("photo.png"), &png);
+    assert!(validate_preset_dir(FolderPreset::Any, &plain).is_ok());
+    assert!(validate_preset_dir(FolderPreset::Any, &saved).is_ok());
+    // 普通父目录仅直接含 tdata 子目录时仍可挂载，扫描会跳过 tdata。
+    assert!(validate_preset_dir(FolderPreset::Any, &client).is_ok());
+    assert_eq!(
+        validate_preset_dir(FolderPreset::Any, &client.join("tdata")).unwrap_err(),
+        PresetError::TelegramClientData
+    );
+    write(&client.join("tdata/key/photo.png"), &png);
+    assert_eq!(
+        validate_preset_dir(FolderPreset::Any, &client.join("tdata/key")).unwrap_err(),
+        PresetError::TelegramClientData
+    );
+    assert!(validate_preset_dir(FolderPreset::Any, &downloads).is_ok());
+    let plain_canon = strip_verbatim_path(&std::fs::canonicalize(&plain).unwrap());
+    let client_canon = strip_verbatim_path(&std::fs::canonicalize(&client).unwrap());
+    let tdata_canon = strip_verbatim_path(&std::fs::canonicalize(client.join("tdata")).unwrap());
+    assert!(validate_scan_root(FolderPreset::Any, &plain_canon).is_ok());
+    assert!(validate_scan_root(FolderPreset::Any, &client_canon).is_ok());
+    assert_eq!(
+        validate_scan_root(FolderPreset::Any, &tdata_canon).unwrap_err(),
+        PresetError::TelegramClientData
+    );
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn any_folder_skips_tdata_subdir_and_keeps_ordinary_content() {
+    let base = temp_base("any_tdata");
+    let png = tiny_png();
+    let parent = base.join("GenericLibrary");
+    write(&parent.join("tdata/secret.png"), &png);
+    write(&parent.join("tdata/key.bin"), b"secret");
+    write(&parent.join("photo.png"), &png);
+    write(&parent.join("sub/photo2.png"), &png);
+
+    let resolved = validate_preset_dir(FolderPreset::Any, &parent).unwrap();
+    let (gallery, stats) = scan_preset_dir(FolderPreset::Any, &resolved.scan_root, |_| true).unwrap();
+    let mut rels: Vec<String> = gallery.uncategorized.iter().map(|i| i.rel.clone()).collect();
+    rels.sort();
+    assert_eq!(rels, vec!["photo.png", "sub/photo2.png"]);
+    assert!(!rels.iter().any(|rel| rel.contains("tdata")));
+    assert_eq!(stats.skipped_dirs, 1, "tdata 子目录应被跳过并计数");
+    let (count, count_stats) = count_preset_dir(FolderPreset::Any, &resolved.scan_root).unwrap();
+    assert_eq!(count, 2);
+    assert_eq!(count_stats.skipped_dirs, 1);
+
+    // Telegram 旧专用预设不变量保持不变：父目录含 tdata 子目录仍整体拒绝。
+    assert_eq!(
+        validate_preset_dir(FolderPreset::Telegram, &parent).unwrap_err(),
+        PresetError::TelegramClientData
+    );
+
     let _ = std::fs::remove_dir_all(&base);
 }
 

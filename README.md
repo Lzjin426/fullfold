@@ -49,10 +49,10 @@
 
 - **Live-DOM extraction**: The companion Chrome / Edge / Arc MV3 extension runs [Defuddle](https://github.com/kepano/defuddle) directly against the live page DOM (matching Obsidian Web Clipper's architecture), preserving real computed visibility, mobile layout heuristics, math, code blocks, and X / Twitter threads while preventing broken flexbox line wraps.
 - **Anti-hotlink image localization**: Images are fetched inside your browser session with automatic Referer handling (WeChat, X / Twitter, Zhihu, Xiaohongshu, Weibo, Pinterest) and AVIF / HEIC / SVG transcoding to PNG, stored locally so clipped articles never rot.
-- **Dedicated site adapters**: Zhihu questions / answers / columns, Weibo posts, Pinterest pins & boards, Sspai, Juejin and CSDN articles, and Feishu docs each get a tailored extractor that brings back full text, original-resolution images, and complete offline snapshots.
+- **Dedicated site adapters**: 21 sites (Zhihu questions / answers / columns, Weibo posts, Pinterest pins & boards, Sspai, Juejin, CSDN, Feishu docs, WeChat articles, X / Twitter, Unsplash, Xiaohongshu, Bilibili, GitHub, MDN, Substack, Medium, 21st.dev, arXiv, Nature, Wikipedia, and data.nlr.gov) each get a tailored extractor that brings back full text, original-resolution images, and complete offline snapshots.
 - **Site icons & broader formats**: Every clip records the site icon for cards and the inspector; inline SVG is rasterized on capture, and SVG / TIFF / BMP / ICO originals are stored with PNG derivatives.
 - **Clipboard image prompt**: Copy an image and switch back to Fullfold; a compact top-right prompt offers to add it to Inbox. Detection is more reliable, and a failed add can be retried. Toggle it in **Settings → General → Clipboard**.
-- **Zero-friction workflow**: Pair once via a 6-digit code in **Settings → Browser Extension** (`Cmd+,` on macOS / `Ctrl+,` on Windows), then clip via popup, context menu, or `Alt+Shift+S`, with an automatic offline retry queue when the desktop app is closed.
+- **Zero-friction workflow**: Pair once via a 6-digit code in **Settings → Extension** (`Cmd+,` on macOS / `Ctrl+,` on Windows), then clip via popup, context menu, or `Alt+Shift+S`, with an automatic offline retry queue when the desktop app is closed.
 
 ### Read
 
@@ -128,7 +128,7 @@ Download the latest packages from the [Fullfold website](https://fullfold.xyz/#d
      > ```
 2. **Browser Extension (Chrome / Edge and other Chromium browsers)**:
    - **Manual install**: unzip `fullfold-extension-chromium-v*.zip` (no Node.js required), open `chrome://extensions` (or `edge://extensions`), enable **Developer mode**, click **Load unpacked**, and select the unzipped `fullfold-extension` folder. Manual installs do not auto-update.
-3. **Pair**: In Fullfold, press **`Cmd+,`** on macOS or **`Ctrl+,`** on Windows (or click **⚙** at the bottom-left of the sidebar) → **Browser Extension**, copy the 6-digit pairing code, and paste it into the extension popup.
+3. **Pair**: In Fullfold, press **`Cmd+,`** on macOS or **`Ctrl+,`** on Windows (or click **⚙** at the bottom-left of the sidebar) → **Extension**, copy the 6-digit pairing code, and paste it into the extension popup.
 
 ### Option B: Build from Source
 

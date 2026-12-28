@@ -86,6 +86,12 @@ impl Worker {
                     .tx
                     .send(Msg::QuietLibraries(Err(web_quiet.into())));
             }
+            Job::ExternalPresetDiscover(preset) => {
+                let _ = self.tx.send(Msg::ExternalPresetCandidates {
+                    preset: *preset,
+                    result: Ok(Vec::new()),
+                });
+            }
             Job::QuietLoadFolders { library_key, .. } => {
                 let _ = self.tx.send(Msg::QuietFolders {
                     library_key: library_key.clone(),

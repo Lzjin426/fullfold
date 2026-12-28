@@ -34,6 +34,10 @@ impl AppView {
                 }
                 cx.notify();
             }
+            Msg::ExternalPresetCandidates { preset, result } => {
+                self.handle_external_mount_candidates(preset, result);
+                cx.notify();
+            }
             Msg::QuietGalleryScanned {
                 repo_id,
                 generation,

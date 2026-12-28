@@ -451,24 +451,40 @@ impl ReaderSyncHub {
     }
 }
 
-/// 独立阅读窗顶部菜单条目（纯逻辑，便于测试顺序与条件可见性）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PopoutMenuEntry {
-    LocateInMain,
-    ViewSnapshot,
-    OpenOriginal,
+/// 独立阅读窗窄于该宽度时，次要阅读工具收进共享「更多」菜单。
+pub(crate) const READER_POPOUT_COMPACT_W: f32 = 560.0;
+
+/// 独立阅读窗工具栏是否进入紧凑档（窄窗只留置顶 / 归档 / 更多 / 信息栏）。
+pub(crate) fn popout_toolbar_compact(pane_w: f32) -> bool {
+    pane_w < READER_POPOUT_COMPACT_W
 }
 
-pub(crate) fn popout_menu_entries(
-    has_original_url: bool,
-    has_snapshot: bool,
-) -> Vec<PopoutMenuEntry> {
-    let mut entries = vec![PopoutMenuEntry::LocateInMain];
-    if has_snapshot {
-        entries.push(PopoutMenuEntry::ViewSnapshot);
+/// 由共享阅读器工具清单派生独立窗单排工具栏：
+/// - 左侧不放重复标题；窗口专属置顶（`popout:pin`）排在归档前；
+/// - 紧凑档把查找 / 排版 / 翻译 / 标注收进共享「更多」菜单（菜单内保留同一入口）；
+/// - macOS 走系统红绿灯关闭，不渲染冗余关闭 X；其它平台保留关闭 X。
+pub(crate) fn popout_toolbar_tools(
+    visible: Vec<&'static str>,
+    compact: bool,
+    mac: bool,
+) -> Vec<&'static str> {
+    let mut tools: Vec<&'static str> = visible
+        .into_iter()
+        .filter(|key| {
+            !(compact
+                && matches!(
+                    *key,
+                    "rp:find" | "rp:typo" | "rp:translate" | "rp:annotations"
+                ))
+        })
+        .collect();
+    let insert_at = tools
+        .iter()
+        .position(|key| *key == "rp:archive")
+        .unwrap_or(tools.len());
+    tools.insert(insert_at, "popout:pin");
+    if !mac {
+        tools.push("popout:close");
     }
-    if has_original_url {
-        entries.push(PopoutMenuEntry::OpenOriginal);
-    }
-    entries
+    tools
 }

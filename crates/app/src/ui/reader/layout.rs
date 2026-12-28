@@ -53,7 +53,7 @@ impl AppView {
     /// 阅读面板宽度。与真实布局同源：信息栏宽度按弹簧当前值取
     /// （inspector.rs 以 spring.value 设宽），收起动画期间弹簧尚未归零，
     /// 若按 collapsed() 立即取 0 会把面板估宽，正文短暂变窄。
-    pub(super) fn reader_pane_base_width(&self) -> f32 {
+    pub(crate) fn reader_pane_base_width(&self) -> f32 {
         let sidebar = if self.clip_focus_mode {
             0.0
         } else {

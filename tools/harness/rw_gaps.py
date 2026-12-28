@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""三项补齐能力的无焦点真窗验收（独立阅读窗 / 外部仓库四预设 / AI 对话阅读器）。
+"""三项补齐能力的无焦点真窗验收（独立阅读窗 / 外部仓库固定入口 / AI 对话阅读器）。
 
 只使用隔离临时库与仓库外证据目录：
   - `--self-test`：纯 Python 自测（夹具生成、markdown 渲染、SQLite 译文注入、
@@ -10,7 +10,7 @@
     `--features devtools,gpui-driver` 的 `fullfold`，通过驱动真实点击/键盘/滚动、
     设置 `FULLFOLD_DEVTOOLS_STATE/CMD` 并核验状态文件，证据写入 `--out`。
     隔离启动写隔离 settings.json 的 `last` 指向隔离测试库、不设 `FULLFOLD_DEMO_LIB`：
-    产品以正常库（非 fake/demo）模式打开，外部仓库四预设才会走真实扫描路径。
+    产品以正常库（非 fake/demo）模式打开，外部仓库固定入口才会走真实扫描路径。
 
 Windows/Linux 没有后台免焦点与离屏截图能力，默认拒绝 `--run`；请在隔离 VM /
 Sandbox 显式 `--allow-focus-steal` 运行，或只跑 `--self-test/--plan`。
@@ -448,7 +448,7 @@ def _try_symlink(link: Path, target: Path, *, dir: bool = True) -> bool:
 
 
 def generate_external_fixtures(root: Path) -> dict:
-    """生成四预设目录、坏目录与越界链接夹具；返回各目录与期望值。"""
+    """生成固定入口目录、旧配置目录、坏目录与越界链接夹具；返回各目录与期望值。"""
     root = Path(root)
     if root.exists():
         shutil.rmtree(root)
@@ -492,9 +492,6 @@ def generate_external_fixtures(root: Path) -> dict:
     tg_saved = root / "tg-saved"
     _file_tree(tg_saved, {"tg-a.png": img(13), "tg-b.png": img(14)})
 
-    tg_client = root / "tg-client"
-    _file_tree(tg_client, {"tdata/tdata-image.png": img(15), "cache.png": img(16)})
-
     empty = root / "empty-dir"
     empty.mkdir(parents=True)
 
@@ -527,7 +524,6 @@ def generate_external_fixtures(root: Path) -> dict:
             "siyuan_storage": str(siyuan / "data" / "storage"),
             "screenshots": str(screenshots),
             "tg_saved": str(tg_saved),
-            "tg_client": str(tg_client),
             "empty_dir": str(empty),
             "logseq_no_assets": str(logseq_no_assets),
             "logseq_escape_vault": str(logseq_bad),
@@ -545,6 +541,341 @@ def generate_external_fixtures(root: Path) -> dict:
         }
     )
     return info
+
+
+def generate_vault_discovery_fixtures(root: Path) -> dict:
+    """生成隔离的外部仓库发现夹具：mock quiet CLI、Quiet/Obsidian 库与 Logseq/SiYuan 候选源。
+
+    自动发现与手动选择各用一份库/库根，避免“已挂载”角标或去重干扰；包含过期路径与
+    无效源供拒绝覆盖。全部位于调用方传入的临时工作目录，不触碰真实 HOME/Quiet/
+    Obsidian/Logseq/SiYuan 配置与库。
+    """
+    root = Path(root)
+    if root.exists():
+        shutil.rmtree(root)
+    img = lambda seed: _png(32, 32, (45 + seed * 17 % 180, 90 + seed * 23 % 130, 190 - seed * 13 % 130))
+
+    quiet_auto = root / "quiet-discovery-lib"
+    _file_tree(
+        quiet_auto,
+        {
+            "note.md": b"![a](.assets/quiet-a.png)\n\n![b](.assets/quiet-b.png)\n",
+            ".assets/quiet-a.png": img(21),
+            ".assets/quiet-b.png": img(22),
+        },
+    )
+    quiet_manual = root / "quiet-manual-lib"
+    _file_tree(
+        quiet_manual,
+        {
+            "note.md": b"![m](.assets/manual.png)\n",
+            ".assets/manual.png": img(23),
+        },
+    )
+    vault_auto = root / "ObsidianDiscoveryVault"
+    _file_tree(
+        vault_auto,
+        {
+            ".obsidian/app.json": b'{"attachmentFolderPath":"assets"}\n',
+            "assets/obs-a.png": img(24),
+            "assets/obs-b.png": img(25),
+            "decoy.png": img(26),
+        },
+    )
+    vault_manual = root / "ObsidianManualVault"
+    _file_tree(
+        vault_manual,
+        {
+            ".obsidian/app.json": b'{"attachmentFolderPath":"assets"}\n',
+            "assets/manual.png": img(27),
+            "decoy.png": img(28),
+        },
+    )
+
+    # Logseq 本地图：有效根含 logseq/config.edn、pages、journals、assets 图片。
+    logseq_auto = root / "LogseqDiscoveryGraph"
+    _file_tree(
+        logseq_auto,
+        {
+            "logseq/config.edn": b"{}\n",
+            "pages/home.md": b"- synthetic logseq page\n",
+            "journals/2026_12_28.md": b"- synthetic logseq journal\n",
+            "assets/logseq-a.png": img(31),
+            "assets/nested/logseq-b.png": img(32),
+            "pages/decoy.png": img(33),
+        },
+    )
+    logseq_manual = root / "LogseqManualGraph"
+    _file_tree(
+        logseq_manual,
+        {
+            "logseq/config.edn": b"{}\n",
+            "pages/home.md": b"- synthetic manual logseq page\n",
+            "journals/2026_12_28.md": b"- synthetic manual logseq journal\n",
+            "assets/manual.png": img(34),
+        },
+    )
+    logseq_invalid_no_config = root / "LogseqInvalidNoConfig"
+    _file_tree(
+        logseq_invalid_no_config,
+        {
+            "pages/a.md": b"- no config\n",
+            "journals/b.md": b"- b\n",
+            "assets/x.png": img(35),
+        },
+    )
+    logseq_invalid_no_assets = root / "LogseqInvalidNoAssets"
+    _file_tree(
+        logseq_invalid_no_assets,
+        {
+            "logseq/config.edn": b"{}\n",
+            "pages/a.md": b"- no assets\n",
+            "journals/b.md": b"- b\n",
+        },
+    )
+    logseq_invalid_db_version = root / "LogseqInvalidDbVersion"
+    _file_tree(
+        logseq_invalid_db_version,
+        {
+            "logseq/config.edn": b"{}\n",
+            "pages/a.md": b"- db version\n",
+            "journals/2026_12_28.md": b"- journal\n",
+            "assets/x.png": img(36),
+            "db.sqlite": b"SQLite format 3\x00synthetic\n",
+        },
+    )
+    logseq_stale = root / "LogseqStaleMissing"
+    logseq_alias_entry = f"{os.path.realpath(logseq_auto)}/."
+
+    # SiYuan 工作区：现代结构 kernelVersion 位于 system 段；旧版正例不含 kernelVersion
+    # 但具备多个可信配置段/字段（对照 core external_registry 单测）；稀疏反例两者皆无。
+    siyuan_auto = root / "SiYuanDiscoveryWorkspace"
+    _file_tree(
+        siyuan_auto,
+        {
+            "conf/conf.json": b'{"appearance":{},"editor":{},"system":{"kernelVersion":"3.1.0"},"lang":"zh_CN"}\n',
+            "data/assets/sy-a.png": img(41),
+            "data/assets/sub/sy-b.png": img(42),
+            "data/storage/leaked.png": img(43),
+            "data/tmp/tmp.png": img(44),
+        },
+    )
+    siyuan_legacy = root / "SiYuanLegacyWorkspace"
+    _file_tree(
+        siyuan_legacy,
+        {
+            "conf/conf.json": b'{"appearance":{},"editor":{},"fileTree":{},"lang":"zh_CN"}\n',
+            "data/assets/legacy-a.png": img(50),
+            "data/assets/sub/legacy-b.png": img(51),
+            "data/storage/legacy-leaked.png": img(52),
+        },
+    )
+    siyuan_manual = root / "SiYuanManualWorkspace"
+    _file_tree(
+        siyuan_manual,
+        {
+            "conf/conf.json": b'{"kernelVersion":"3.1.0","version":"3.1.0"}\n',
+            "data/assets/manual.png": img(45),
+            "data/storage/leaked.png": img(46),
+        },
+    )
+    siyuan_invalid_no_conf = root / "SiYuanInvalidNoConf"
+    _file_tree(siyuan_invalid_no_conf, {"data/assets/x.png": img(47)})
+    siyuan_invalid_no_assets = root / "SiYuanInvalidNoAssets"
+    _file_tree(
+        siyuan_invalid_no_assets,
+        {
+            "conf/conf.json": b'{"kernelVersion":"3.1.0"}\n',
+            "data/storage/x.png": img(48),
+        },
+    )
+    siyuan_invalid_no_kernel = root / "SiYuanInvalidNoKernel"
+    _file_tree(
+        siyuan_invalid_no_kernel,
+        {
+            "conf/conf.json": b'{"version":"3.1.0"}\n',
+            "data/assets/x.png": img(49),
+        },
+    )
+    siyuan_stale = root / "SiYuanStaleMissing"
+    siyuan_alias_entry = f"{os.path.realpath(siyuan_auto)}/."
+
+    mock_dir = root / "mock-quiet"
+    mock_dir.mkdir(parents=True)
+    cli = mock_dir / "quiet"
+    cli.write_text(
+        "#!/bin/sh\n"
+        "dir=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\n"
+        "if [ \"$1\" = \"folders\" ] && [ \"$2\" = \"--json\" ]; then\n"
+        "  if [ -f \"$dir/folders.json\" ]; then cat \"$dir/folders.json\"; else printf '{\"folders\":[]}\\n'; fi\n"
+        "  exit 0\n"
+        "fi\n"
+        "printf 'rw_gaps mock quiet: unexpected args: %s\\n' \"$*\" >&2\n"
+        "exit 2\n",
+        encoding="utf-8",
+    )
+    cli.chmod(0o755)
+    folders_json = mock_dir / "folders.json"
+    folders_json.write_text('{"folders":[]}\n', encoding="utf-8")
+    return {
+        "root": str(root.resolve()),
+        "quiet_cli": str(cli.resolve()),
+        "quiet_folders_json": str(folders_json.resolve()),
+        "quiet_auto": os.path.realpath(quiet_auto),
+        "quiet_manual": os.path.realpath(quiet_manual),
+        "quiet_auto_name": "Quiet 隔离发现库",
+        "quiet_manual_name": "Quiet 隔离手选库",
+        "obsidian_auto": os.path.realpath(vault_auto),
+        "obsidian_manual": os.path.realpath(vault_manual),
+        "obsidian_auto_name": vault_auto.name,
+        "obsidian_manual_name": vault_manual.name,
+        "logseq_auto": os.path.realpath(logseq_auto),
+        "logseq_auto_name": logseq_auto.name,
+        "logseq_manual": os.path.realpath(logseq_manual),
+        "logseq_manual_name": logseq_manual.name,
+        "logseq_alias_entry": logseq_alias_entry,
+        "logseq_stale": str(logseq_stale),
+        "logseq_invalid_no_config": os.path.realpath(logseq_invalid_no_config),
+        "logseq_invalid_no_assets": os.path.realpath(logseq_invalid_no_assets),
+        "logseq_invalid_db_version": os.path.realpath(logseq_invalid_db_version),
+        "siyuan_auto": os.path.realpath(siyuan_auto),
+        "siyuan_auto_name": siyuan_auto.name,
+        "siyuan_legacy": os.path.realpath(siyuan_legacy),
+        "siyuan_legacy_name": siyuan_legacy.name,
+        "siyuan_manual": os.path.realpath(siyuan_manual),
+        "siyuan_manual_name": siyuan_manual.name,
+        "siyuan_alias_entry": siyuan_alias_entry,
+        "siyuan_stale": str(siyuan_stale),
+        "siyuan_invalid_no_conf": os.path.realpath(siyuan_invalid_no_conf),
+        "siyuan_invalid_no_assets": os.path.realpath(siyuan_invalid_no_assets),
+        "siyuan_invalid_no_kernel": os.path.realpath(siyuan_invalid_no_kernel),
+        "expected": {
+            "quiet_auto": 2,
+            "quiet_manual": 1,
+            "obsidian_auto": 2,
+            "obsidian_manual": 1,
+            "logseq_auto": 2,
+            "logseq_manual": 1,
+            "siyuan_auto": 2,
+            "siyuan_legacy": 2,
+            "siyuan_manual": 1,
+        },
+    }
+
+
+def set_mock_quiet_libraries(fixtures: dict, libraries: list[dict]) -> Path:
+    """更新隔离 mock quiet CLI 的 `folders --json` 输出（空列表=未发现）。"""
+    path = Path(fixtures["quiet_folders_json"])
+    path.write_text(
+        json.dumps({"folders": libraries}, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def assert_quiet_mock_isolated(env: dict[str, str], work: Path) -> str:
+    """确认 FULLFOLD_QUIET_CLI 指向工作目录内的隔离 mock 可执行文件。"""
+    raw = env.get("FULLFOLD_QUIET_CLI") or ""
+    if not raw or raw == "off":
+        raise RuntimeError(f"隔离 mock Quiet CLI 未配置：{raw!r}")
+    cli = Path(raw).resolve()
+    work_resolved = work.resolve()
+    if not cli.is_file() or work_resolved not in cli.parents:
+        raise RuntimeError(f"隔离 mock Quiet CLI 不在工作目录内或不可执行：{raw}")
+    return str(cli)
+
+
+def isolated_home_dir(env: dict[str, str], work: Path) -> Path:
+    """隔离 HOME 必须位于临时工作目录内，防止读写宿主真实配置。"""
+    home_raw = env.get("HOME") or ""
+    home = Path(home_raw).resolve()
+    work_resolved = work.resolve()
+    if home != work_resolved and work_resolved not in home.parents:
+        raise RuntimeError(f"隔离 HOME 不在工作目录内：{home_raw!r}")
+    return home
+
+
+def encode_logseq_graph_filename(path: str | Path) -> str:
+    """Logseq 本地图 `.transit` 文件名：`logseq_local_<编码路径>.transit`。
+
+    编码规则：`:` → `+3A+`，`/` → `++`；文件名仅承载路径，`.transit` 内容不解析。
+    """
+    encoded = str(path).replace(":", "+3A+").replace("/", "++")
+    return f"logseq_local_{encoded}.transit"
+
+
+def isolated_logseq_graphs_dir(env: dict[str, str], work: Path) -> Path:
+    """隔离 HOME 下的 `~/.logseq/graphs` 目录（仅在写出时创建）。"""
+    return isolated_home_dir(env, work) / ".logseq" / "graphs"
+
+
+def write_isolated_logseq_graphs(env: dict[str, str], work: Path, graphs: list[str | Path]) -> list[Path]:
+    """在隔离 HOME 的 `~/.logseq/graphs` 写出合成 `.transit` 索引（空列表=清空未发现）。"""
+    directory = isolated_logseq_graphs_dir(env, work)
+    work_resolved = work.resolve()
+    if work_resolved not in directory.resolve().parents and directory.resolve() != work_resolved:
+        raise RuntimeError(f"隔离 Logseq 图目录逃出工作目录：{directory}")
+    directory.mkdir(parents=True, exist_ok=True)
+    for old in directory.glob("logseq_local_*.transit"):
+        old.unlink()
+    written: list[Path] = []
+    payload = b"rw_gaps synthetic logseq graph index; filename only, content is not parsed\n"
+    for graph in graphs:
+        target = directory / encode_logseq_graph_filename(graph)
+        target.write_bytes(payload)
+        written.append(target)
+    return written
+
+
+def isolated_siyuan_workspace_json_path(env: dict[str, str], work: Path) -> Path:
+    """隔离 HOME 下的 SiYuan `~/.config/siyuan/workspace.json` 路径。"""
+    path = isolated_home_dir(env, work) / ".config" / "siyuan" / "workspace.json"
+    work_resolved = work.resolve()
+    if work_resolved not in path.resolve().parents and path.resolve() != work_resolved:
+        raise RuntimeError(f"隔离 SiYuan 配置路径逃出工作目录：{path}")
+    return path
+
+
+def write_isolated_siyuan_workspaces(env: dict[str, str], work: Path, workspaces: list[str | Path]) -> Path:
+    """把字符串数组写入隔离 HOME 的 SiYuan workspace.json（保留重复/失效项供产品筛选）。"""
+    path = isolated_siyuan_workspace_json_path(env, work)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = [str(item) for item in workspaces]
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+def isolated_obsidian_config_path(env: dict[str, str], work: Path) -> Path:
+    """隔离环境下的 Obsidian 全局配置路径；HOME/XDG 必须落在工作目录内。"""
+    home = isolated_home_dir(env, work)
+    work_resolved = work.resolve()
+    if sys.platform == "darwin":
+        path = home / "Library" / "Application Support" / "obsidian" / "obsidian.json"
+    else:
+        xdg = env.get("XDG_CONFIG_HOME")
+        base = Path(xdg).resolve() if xdg else home / ".config"
+        path = base / "obsidian" / "obsidian.json"
+    resolved = path.resolve()
+    if resolved != work_resolved and work_resolved not in resolved.parents:
+        raise RuntimeError(f"隔离 Obsidian 配置路径逃出工作目录：{path}")
+    return path
+
+
+def write_isolated_obsidian_config(env: dict[str, str], work: Path, vault_roots: list[Path]) -> Path:
+    """只写隔离 HOME 下的 obsidian.json；空列表表示未发现（移除隔离配置）。"""
+    path = isolated_obsidian_config_path(env, work)
+    if not vault_roots:
+        if path.exists():
+            path.unlink()
+        return path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "vaults": {
+            f"mock{ix}": {"path": str(root)} for ix, root in enumerate(vault_roots)
+        }
+    }
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return path
 
 
 def tree_digest(root: Path) -> list[dict]:
@@ -687,8 +1018,244 @@ def rect_center(rect: object) -> tuple[float, float] | None:
     return (x + w / 2.0, y + h / 2.0)
 
 
+def popout_tool_rect(state: dict, key: str) -> object:
+    """独立窗单排顶栏工具的真实矩形：置顶走命名探针，共享工具走 reader_tools。"""
+    rect = (state.get("named_rects") or {}).get(key)
+    if rect_center(rect) is not None:
+        return rect
+    return ((state.get("rects") or {}).get("reader_tools") or {}).get(key)
+
+
 def driver_token(value: str) -> str:
     return harness.encode_driver_token(value)
+
+
+# 外部仓库「+」一级菜单顺序契约；iCloud 照片仅在支持的平台出现（与产品清单一致）。
+EXTERNAL_ADD_MENU_ROWS: tuple[tuple[str, str, bool], ...] = (
+    ("quiet", "ext_add:quiet", False),
+    ("obsidian", "ext_add:obsidian", False),
+    ("logseq", "ext_add:logseq", False),
+    ("siyuan", "ext_add:siyuan", False),
+    ("apple", "ext_add:apple-photos", True),
+    ("eagle", "ext_add:eagle", False),
+    ("folder", "ext_add:folder", False),
+)
+# 已从新菜单移除、仅保留旧配置兼容的入口。
+EXTERNAL_ADD_MENU_REMOVED_KEYS: tuple[str, ...] = ("ext_add:screenshots", "ext_add:telegram")
+
+# 一级菜单中直接打开固定类型挂载弹窗的入口：preset -> 菜单矩形 key。
+MOUNT_PRESET_MENU_KEY: dict[str, str] = {
+    "logseq": "ext_add:logseq",
+    "siyuan": "ext_add:siyuan",
+    "folder": "ext_add:folder",
+}
+
+# 精简后的挂载弹窗必须保留的控件与已删除控件（来源预设下拉、两个锁定开关）。
+MOUNT_DIALOG_REQUIRED_RECTS: tuple[str, ...] = (
+    "mount:dialog",
+    "mount:dir",
+    "mount:choose",
+    "mount:name",
+    "mount:cancel",
+    "mount:submit",
+    "mount:close",
+)
+MOUNT_DIALOG_REMOVED_RECTS: tuple[str, ...] = (
+    "mount:preset",
+    "mount:skip-cloud",
+    "mount:keep-offline",
+)
+
+
+def external_add_menu_keys(apple_supported: bool) -> list[str]:
+    """按平台能力展开外部仓库一级菜单的期望顺序（macOS 含 iCloud 照片）。"""
+    return [key for _, key, apple_only in EXTERNAL_ADD_MENU_ROWS if apple_supported or not apple_only]
+
+
+# 统一外部仓库表单（Quiet / Obsidian）探针契约：共享壳当前使用 per-target 前缀
+# （`qrp:` / `obp:`，与 #2 connect_dialog.rs 现有命名一致）；同时兼容统一 `vault:` 命名。
+VAULT_PICKER_STATE_KEYS: tuple[str, ...] = (
+    "external_vault_picker",
+    "vault_picker",
+    "external_picker",
+)
+VAULT_RECT_KEYS: dict[str, tuple[str, ...]] = {
+    "dialog": ("vault:dialog", "external_vault:dialog"),
+    "logo": ("vault:logo", "external_vault:logo"),
+    "first": ("vault:first", "vault:item:0"),
+    "manual": ("vault:manual", "external_vault:manual"),
+    "confirm": ("vault:confirm", "external_vault:confirm"),
+    "cancel": ("vault:cancel", "external_vault:cancel"),
+    "close": ("vault:close", "external_vault:close"),
+    "input": ("vault:input", "vault:name", "external_vault:input"),
+}
+VAULT_SUFFIX_BY_KEY: dict[str, tuple[str, ...]] = {
+    "dialog": ("dialog",),
+    "logo": ("logo",),
+    "first": ("first", "item:0"),
+    "manual": ("manual",),
+    "confirm": ("connect", "confirm"),
+    "cancel": ("cancel",),
+    "close": ("close",),
+    "input": ("input", "name"),
+}
+
+
+def vault_item_path(item: dict) -> str:
+    """自动发现条目路径：Quiet 库为 path，Obsidian 库为 root（统一优先 path）。"""
+    if not isinstance(item, dict):
+        return ""
+    return str(item.get("path") or item.get("root") or "")
+
+
+def _normalize_vault_picker(raw: dict, kind: str) -> dict:
+    if raw.get("open") is False:
+        return {}
+    out = dict(raw)
+    out["open"] = True
+    out["kind"] = kind
+    if "items" not in out:
+        for field in ("libraries", "vaults"):
+            if isinstance(raw.get(field), list):
+                out["items"] = raw[field]
+                break
+        else:
+            out["items"] = []
+    return out
+
+
+def vault_picker_state(state: dict, kind: str | None = None) -> dict:
+    """读取统一外部仓库表单状态；未打开或 kind 不符时返回空 dict。
+
+    优先读取统一探针；若 #2 沿用旧探针形状，则按 `quiet_repo_picker` / `obsidian_picker`
+    归一化（仅补齐 open/kind/items；其余字段仍要求产品探针真实提供）。
+    """
+    for key in VAULT_PICKER_STATE_KEYS:
+        raw = state.get(key)
+        if isinstance(raw, dict):
+            if raw.get("open") is not True:
+                return {}
+            if kind is not None and raw.get("kind") != kind:
+                return {}
+            return raw
+    qg = state.get("quiet_gallery") or {}
+    if kind == "quiet":
+        raw = state.get("quiet_repo_picker")
+        if isinstance(raw, dict) and qg.get("picker_open") is True:
+            return _normalize_vault_picker(raw, "quiet")
+    if kind == "obsidian":
+        raw = state.get("obsidian_picker")
+        if raw is None:
+            raw = qg.get("obsidian_picker")
+        if isinstance(raw, dict) and qg.get("obsidian_picker_open") is True:
+            return _normalize_vault_picker(raw, "obsidian")
+    return {}
+
+
+def vault_picker_open(state: dict, kind: str | None = None) -> bool:
+    return bool(vault_picker_state(state, kind))
+
+
+def vault_picker_rect(state: dict, key: str, kind: str | None = None) -> object:
+    """外部仓库表单命名矩形；优先按 Quiet/Obsidian 的现有前缀，兼容统一前缀与旧槽位。"""
+    named = state.get("named_rects") or {}
+    aliases: list[str] = []
+    if kind in ("quiet", "obsidian"):
+        prefix = "qrp" if kind == "quiet" else "obp"
+        for suffix in VAULT_SUFFIX_BY_KEY.get(key, (key,)):
+            aliases.append(f"{prefix}:{suffix}")
+    aliases.extend(VAULT_RECT_KEYS.get(key, (key,)))
+    for alias in dict.fromkeys(aliases):
+        rect = named.get(alias)
+        if rect_center(rect) is not None:
+            return rect
+    rects = state.get("rects") or {}
+    if key == "first":
+        legacy = "quiet_repo_picker_first" if kind == "quiet" else "obsidian_picker_first"
+        candidates = [legacy]
+        if kind is None:
+            candidates = ["quiet_repo_picker_first", "obsidian_picker_first"]
+        for name in candidates:
+            rect = rects.get(name)
+            if rect_center(rect) is not None:
+                return rect
+    if key == "dialog":
+        legacy = "quiet_repo_picker" if kind == "quiet" else "obsidian_picker"
+        candidates = [legacy]
+        if kind is None:
+            candidates = ["quiet_repo_picker", "obsidian_picker"]
+        for name in candidates:
+            rect = rects.get(name)
+            if rect_center(rect) is not None:
+                return rect
+    if key == "input" and kind == "quiet":
+        rect = rects.get("quiet_repo_picker_input")
+        if rect_center(rect) is not None:
+            return rect
+    return None
+
+
+def rect_centered_problem(rect: object, viewport_w: float, viewport_h: float, tol: float = 2.0) -> str:
+    """返回居中偏差说明；空串表示矩形中心与视口中心对齐（容差像素）。"""
+    center = rect_center(rect)
+    if center is None:
+        return f"矩形无效：{rect!r}"
+    cx, cy = center
+    tx, ty = viewport_w / 2.0, viewport_h / 2.0
+    if abs(cx - tx) > tol or abs(cy - ty) > tol:
+        return f"未居中：center=({cx:.1f},{cy:.1f}) 期望≈({tx:.1f},{ty:.1f}) rect={rect!r}"
+    return ""
+
+
+def same_shell_rect(left: object, right: object, tol: float = 1.5, width_tol: float = 1.0) -> bool:
+    """两个共享接入壳矩形是否同一居中位置与宽度（容差像素）。"""
+    left_center = rect_center(left)
+    right_center = rect_center(right)
+    if left_center is None or right_center is None:
+        return False
+    if not (isinstance(left, list) and len(left) == 4 and isinstance(right, list) and len(right) == 4):
+        return False
+    try:
+        return (
+            all(abs(a - b) <= tol for a, b in zip(left_center, right_center))
+            and abs(float(left[2]) - float(right[2])) <= width_tol
+        )
+    except (TypeError, ValueError):
+        return False
+
+
+def rect_inside_viewport(rect: object, viewport_w: float, viewport_h: float, tol: float = 2.0) -> bool:
+    """矩形是否完整落在视口内（2px 容差吸收无边框窗口的 1~2px 取整差）。"""
+    if not isinstance(rect, list) or len(rect) != 4:
+        return False
+    try:
+        x, y, w, h = (float(v) for v in rect)
+    except (TypeError, ValueError):
+        return False
+    return (
+        w > 0
+        and h > 0
+        and x >= -tol
+        and y >= -tol
+        and x + w <= viewport_w + tol
+        and y + h <= viewport_h + tol
+    )
+
+
+def menu_layout_problem(rects: dict, keys: list[str], viewport_w: float, viewport_h: float) -> str:
+    """一级菜单行：全部有真实矩形、按契约顺序自上而下且不越界；空串表示通过。"""
+    prev_top: float | None = None
+    for key in keys:
+        rect = rects.get(key)
+        if not isinstance(rect, list) or rect_center(rect) is None:
+            return f"{key} 无可点击矩形：{rect!r}"
+        _, y, _, _ = (float(v) for v in rect)
+        if not rect_inside_viewport(rect, viewport_w, viewport_h):
+            return f"{key} 越界：{rect!r} viewport={viewport_w}x{viewport_h}"
+        if prev_top is not None and y <= prev_top:
+            return f"{key} 顺序异常：y={y} 未大于上一行 {prev_top}"
+        prev_top = y
+    return ""
 
 
 def saved_size_matches(state: dict, expected: tuple[float, float], tol: float = 2.0) -> bool:
@@ -893,8 +1460,27 @@ class Session:
             self._last_states[path] = data
         return self._last_states.get(path, {})
 
-    def pump_frame(self, count: int = 1) -> None:
-        """无焦点会话推进渲染帧：首帧偶发不推进、两帧尺寸落盘都需要主动泵帧。"""
+    def pump_frame(self, count: int = 1, window_id: int | None = None) -> None:
+        """无焦点会话推进渲染帧：首帧偶发不推进、两帧尺寸落盘都需要主动泵帧。
+
+        指定 window_id 时先确认该窗仍存活再切到它泵帧，避免对已关闭窗口发 frame/target
+        触发驱动错误（驱动任何错误回复都会把 quit 退出码置为 1）。
+        """
+        if window_id is not None:
+            try:
+                alive = {int(w["id"]) for w in self.windows()}
+            except Exception:  # noqa: BLE001
+                alive = set()
+            if window_id not in alive:
+                return
+            if self.target_id != window_id:
+                try:
+                    reply = self.send(f"target {window_id}", timeout=8.0, allow_fail=True)
+                except Exception:  # noqa: BLE001
+                    return
+                if not reply.get("ok"):
+                    return
+                self.target_id = window_id
         command = "frame" if count <= 1 else f"frame {count}"
         try:
             self.send(command, timeout=8.0, allow_fail=True)
@@ -908,6 +1494,7 @@ class Session:
         timeout: float = 15.0,
         path: Path | None = None,
         pump: bool = False,
+        pump_window=None,
     ) -> dict:
         path = path or self.state_path
         deadline = time.monotonic() + timeout
@@ -925,7 +1512,8 @@ class Session:
                     f"last={json.dumps(last, ensure_ascii=False)[:600]}"
                 )
             if pump:
-                self.pump_frame()
+                wid = pump_window(last) if pump_window is not None else None
+                self.pump_frame(window_id=wid)
             time.sleep(0.08)
         raise RuntimeError(
             f"等待状态超时（{timeout:.0f}s）：{desc}; path={path}; "
@@ -941,17 +1529,30 @@ class Session:
         pred,
         desc: str = "",
         timeout: float = 15.0,
-        pump: bool = False,
+        pump: bool = True,
     ) -> dict:
+        def popout_window_id(state: dict) -> int | None:
+            if not isinstance(state, dict):
+                return None
+            wid = (state.get("window") or {}).get("window_id")
+            if not wid:
+                self_state = (state.get("reader_popout") or {}).get("self") or {}
+                wid = self_state.get("window_id") or (self_state.get("probe") or {}).get("window_id")
+            try:
+                return int(wid) if wid else None
+            except (TypeError, ValueError):
+                return None
+
         return self.wait_state(
             pred,
             desc or f"popout {clip_id}",
             timeout,
             self.popout_path(clip_id),
             pump=pump,
+            pump_window=popout_window_id,
         )
 
-    def cmd(self, key: str, value: str, wait=None, desc: str = "", timeout: float = 15.0, allow_error: bool = False) -> dict:
+    def cmd(self, key: str, value: str, wait=None, desc: str = "", timeout: float = 15.0, allow_error: bool = False, pump: bool = False) -> dict:
         self.seq += 1
         seq = self.seq
         self.cmd_path.parent.mkdir(parents=True, exist_ok=True)
@@ -962,12 +1563,13 @@ class Session:
             lambda s: isinstance(s.get("dev_seq"), int) and s["dev_seq"] >= seq,
             desc=desc or f"命令 {key}={value[:60]}",
             timeout=timeout,
+            pump=pump,
         )
         err = ack.get("dev_action_error")
         if err and not allow_error:
             raise RuntimeError(f"命令失败：{key}={value[:120]} -> dev_action_error={err}")
         if wait is not None:
-            ack = self.wait_state(wait, desc=desc or f"命令结果 {key}={value[:60]}", timeout=timeout)
+            ack = self.wait_state(wait, desc=desc or f"命令结果 {key}={value[:60]}", timeout=timeout, pump=pump)
         return ack
 
     def save_state_snapshot(self, name: str, state: dict) -> str:
@@ -1034,11 +1636,12 @@ def isolated_settings_paths(work: Path) -> list[Path]:
     return paths
 
 
-def write_isolated_settings(work: Path, library: Path) -> list[Path]:
+def write_isolated_settings(work: Path, library: Path, quiet_repos: list[dict] | None = None) -> list[Path]:
     """让应用以正常（非 demo/is_fake）库模式打开隔离测试库。
 
-    产品把 `FULLFOLD_DEMO_LIB` 视为演示态并跳过外部仓库真扫描；验收外部四预设必须走
-    正常库启动路径：仅靠隔离 settings.json 的 `last` 指向隔离库，不设置 demo/fake 环境变量。
+    产品把 `FULLFOLD_DEMO_LIB` 视为演示态并跳过外部仓库真扫描；验收外部仓库固定入口
+    必须走正常库启动路径：仅靠隔离 settings.json 的 `last` 指向隔离库，不设置 demo/fake
+    环境变量。`quiet_repos` 用于预置旧版已挂载仓库配置（例如截图目录/Telegram 兼容）。
     """
     payload = {
         "last": str(library),
@@ -1046,6 +1649,8 @@ def write_isolated_settings(work: Path, library: Path) -> list[Path]:
         "space": "clips",
         "last_seen_version": app_version(),
     }
+    if quiet_repos:
+        payload["quiet_repos"] = quiet_repos
     text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
     paths = isolated_settings_paths(work)
     for path in paths:
@@ -1071,12 +1676,13 @@ def run_live(args: argparse.Namespace) -> int:
         "binary": str(binary),
         "work_dir": str(work),
         "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "note": "全部数据为合成夹具；隔离 HOME/APPDATA/LOCALAPPDATA/TMP，settings 指向隔离库（非 demo 模式，外部仓库真扫描），不联网。",
+        "note": "全部数据为合成夹具；隔离 HOME/APPDATA/LOCALAPPDATA/TMP，settings 指向隔离库（非 demo 模式，外部仓库真扫描）；external-vaults 使用工作目录内 mock quiet CLI 与隔离 HOME 的 obsidian.json、.logseq/graphs、.config/siyuan/workspace.json；不联网。",
     }
     library = work / "library"
     fixture = generate_rw_library(library)
     ext_root = work / "external"
     ext = generate_external_fixtures(ext_root)
+    vault_fixtures = generate_vault_discovery_fixtures(work / "vault-discovery")
     digest_before = tree_digest(ext_root)
     state_path = work / "state.json"
     cmd_path = work / "cmd.txt"
@@ -1084,11 +1690,37 @@ def run_live(args: argparse.Namespace) -> int:
     env = harness.isolated_env(
         work, library, devtools=devtools_spec, driver_size="1080x800", demo_library=False
     )
-    settings_paths = write_isolated_settings(work, library)
+    legacy_repos = [
+        {"name": "截图目录", "path": os.path.realpath(ext["screenshots"]), "kind": "screenshots"},
+        {"name": "Telegram 已另存", "path": os.path.realpath(ext["tg_saved"]), "kind": "telegram"},
+    ]
+    settings_paths = write_isolated_settings(work, library, quiet_repos=legacy_repos)
+    report.meta["legacy_repos"] = legacy_repos
     env["FULLFOLD_DEVTOOLS_STATE"] = str(state_path)
     env["FULLFOLD_DEVTOOLS_CMD"] = str(cmd_path)
     harness.assert_isolated_env(env, work, require_demo_library=False)
+    # 外部仓库发现验收：默认 Quiet CLI=off/无 obsidian.json 即“未发现”；
+    # 这里改指向工作目录内的 mock quiet 脚本，并用隔离 HOME 下的 obsidian.json 切换模拟仓库。
+    env["FULLFOLD_QUIET_CLI"] = vault_fixtures["quiet_cli"]
+    assert_quiet_mock_isolated(env, work)
+    obsidian_config = write_isolated_obsidian_config(env, work, [])
+    report.meta["vault_discovery"] = {
+        "mock_quiet_cli": vault_fixtures["quiet_cli"],
+        "isolated_obsidian_config": str(obsidian_config),
+        "isolated_logseq_graphs_dir": str(isolated_logseq_graphs_dir(env, work)),
+        "isolated_siyuan_workspace_json": str(isolated_siyuan_workspace_json_path(env, work)),
+        "quiet_auto": vault_fixtures["quiet_auto"],
+        "quiet_manual": vault_fixtures["quiet_manual"],
+        "obsidian_auto": vault_fixtures["obsidian_auto"],
+        "obsidian_manual": vault_fixtures["obsidian_manual"],
+        "logseq_auto": vault_fixtures["logseq_auto"],
+        "logseq_manual": vault_fixtures["logseq_manual"],
+        "siyuan_auto": vault_fixtures["siyuan_auto"],
+        "siyuan_legacy": vault_fixtures["siyuan_legacy"],
+        "siyuan_manual": vault_fixtures["siyuan_manual"],
+    }
     report.meta["isolated_settings"] = [str(p) for p in settings_paths]
+    report.meta["only_phases"] = (getattr(args, "only", "") or "").strip() or "all"
     report.meta["library_mode"] = "real"
 
     dp = None
@@ -1111,6 +1743,11 @@ def run_live(args: argparse.Namespace) -> int:
         session.target(session.main_id)
         session.main_clip_id = CHAT_IDS[0]
         report.meta["main_window_id"] = session.main_id
+        only_phases = {p.strip() for p in (getattr(args, "only", "") or "").split(",") if p.strip()}
+
+        def run_phase(name: str, fn) -> None:
+            if not only_phases or name in only_phases:
+                report.phase(name, fn)
 
         def phase_startup() -> None:
             state = session.wait_state(
@@ -1128,7 +1765,7 @@ def run_live(args: argparse.Namespace) -> int:
             report.must(chat.get("present") is True and chat.get("platform") == "chatgpt", "startup.chat", "首篇识别为 ChatGPT 对话", str(chat.get("platform")))
             session.save_state_snapshot("startup", state)
 
-        report.phase("startup", phase_startup)
+        run_phase("startup", phase_startup)
 
         def phase_chat_sites() -> None:
             for i, (site, label, model, lang) in enumerate(CHAT_SITES):
@@ -1168,7 +1805,7 @@ def run_live(args: argparse.Namespace) -> int:
                 "回到 chat 首篇",
             )
 
-        report.phase("chat-sites", phase_chat_sites)
+        run_phase("chat-sites", phase_chat_sites)
 
         def phase_details_copy() -> None:
             state = session.wait_state(
@@ -1229,7 +1866,7 @@ def run_live(args: argparse.Namespace) -> int:
             )
 
             # 阅读器更多菜单：复制给 Agent / 导出入口（真实点击）
-            session.cmd("popup", "reader_more", wait=lambda s: (s.get("named_rects") or {}).get("pop:reader:popout") is not None)
+            session.cmd("popup", "reader_more", wait=lambda s: (s.get("named_rects") or {}).get("pop:reader:popout") is not None, pump=True)
             state = session.state()
             report.must((state.get("named_rects") or {}).get("pop:reader:export") is not None, "chat.more.export_rect", "更多菜单导出入口可见", "")
             report.must((state.get("named_rects") or {}).get("pop:reader:copy-ai") is not None, "chat.more.copy_ai_rect", "更多菜单复制给 Agent 入口可见", "")
@@ -1250,7 +1887,7 @@ def run_live(args: argparse.Namespace) -> int:
             closed = session.wait_state(lambda s: s.get("export_open") is False, "Esc 关闭导出弹窗")
             report.must(closed.get("export_open") is False, "chat.export.close", "Esc 关闭导出弹窗", "")
 
-        report.phase("details-copy", phase_details_copy)
+        run_phase("details-copy", phase_details_copy)
 
         # ---- 打开独立阅读窗（真实阅读器更多菜单行） ----
         def open_chat_popout_via_menu() -> int:
@@ -1258,7 +1895,7 @@ def run_live(args: argparse.Namespace) -> int:
             if pop_path.exists():
                 pop_path.unlink()
             session.target(session.main_id)
-            session.cmd("popup", "reader_more", wait=lambda s: (s.get("named_rects") or {}).get("pop:reader:popout") is not None)
+            session.cmd("popup", "reader_more", wait=lambda s: (s.get("named_rects") or {}).get("pop:reader:popout") is not None, pump=True)
             state = session.state()
             session.click_named(state, "pop:reader:popout", session.main_id)
             main = session.wait_state(
@@ -1285,8 +1922,30 @@ def run_live(args: argparse.Namespace) -> int:
             report.must(pop.get("reader_popout", {}).get("self", {}).get("title") == fixture["items"][CHAT_IDS[0]]["title"], "popout.open.title", "独立窗标题来自真实条目", str(pop.get("reader_popout", {}).get("self", {}).get("title")))
             report.must((pop.get("reader_chat") or {}).get("platform") == "chatgpt", "popout.open.chat", "独立窗复用对话探针", str((pop.get("reader_chat") or {}).get("platform")))
             self_rects = pop.get("named_rects") or {}
-            for key in ("popout:pin", "popout:more", "popout:close"):
-                report.must(rect_center(self_rects.get(key)) is not None, f"popout.open.rect.{key}", f"独立窗顶栏 {key} 有真实矩形", str(self_rects.get(key)))
+            report.must(rect_center(self_rects.get("popout:pin")) is not None, "popout.open.rect.pin", "独立窗共享顶栏置顶按钮有真实矩形", str(self_rects.get("popout:pin")))
+            single_row = [self_rects.get("popout:pin")]
+            for key in ("rp:archive", "rp:more", "rp:inspector"):
+                rect = popout_tool_rect(pop, key)
+                single_row.append(rect)
+                report.must(rect_center(rect) is not None, f"popout.open.rect.{key}", f"独立窗共享顶栏 {key} 有真实矩形", str(rect))
+            if sys.platform == "darwin":
+                report.must(self_rects.get("popout:close") is None, "popout.open.mac_no_close_x", "Mac 独立窗不渲染冗余关闭 X（走系统红绿灯）", str(self_rects.get("popout:close")))
+                report.must(self_rects.get("popout:more") is None, "popout.open.old_more_removed", "旧自绘 popout:more 已移除，统一走共享 rp:more", str(self_rects.get("popout:more")))
+            ys = [r[1] for r in single_row if isinstance(r, list) and len(r) == 4]
+            report.must(len(ys) == 4 and max(ys) - min(ys) <= 1.5, "popout.open.single_row", "独立窗置顶/归档/更多/信息栏同处一条 52px 顶栏", str(ys))
+            report.must(
+                all(isinstance(r, list) and len(r) == 4 and 0 <= r[1] and r[1] + r[3] <= 53.0 for r in single_row),
+                "popout.open.toolbar_band",
+                "独立窗工具全部落在 52px 单排顶栏带内，无第二排",
+                str(single_row),
+            )
+            if sys.platform == "darwin":
+                report.must(
+                    all(isinstance(r, list) and len(r) == 4 and r[0] >= 91.5 for r in single_row),
+                    "popout.open.mac_traffic_safe",
+                    "Mac 独立窗按钮均在红绿灯安全区右侧",
+                    str([r[0] for r in single_row if isinstance(r, list) and len(r) == 4]),
+                )
             report.must(pop.get("reader_popout", {}).get("self", {}).get("pinned") is False, "popout.open.unpinned", "新开独立窗未置顶", "")
             report.must(pop.get("reader_popout", {}).get("self", {}).get("has_url") is not False, "popout.open.url", "独立窗保留来源链接", "")
             session.save_state_snapshot("popout-open-main", main)
@@ -1296,19 +1955,20 @@ def run_live(args: argparse.Namespace) -> int:
             return pop_id
 
         pop_chat_id = 0
-        try:
-            pop_chat_id = open_chat_popout_via_menu()
-            report.add("popout.open.menu_click", "真实更多菜单点击打开独立阅读窗", "pass")
-        except Exception as exc:  # noqa: BLE001
-            report.add("popout.open.menu_click", "真实更多菜单点击打开独立阅读窗", "fail", str(exc))
-
-        # 若上面失败但进程仍活着，后续阶段会继续尝试独立窗；避免 None。
-        if pop_chat_id == 0:
+        if not only_phases or only_phases & {"multiwindow", "sync", "safe-state", "drag-compare-main", "theme-reopen"}:
             try:
-                main = session.wait_state(lambda s: (s.get("reader_popout") or {}).get("count") == 1, "回退探测独立窗", timeout=3.0)
-                pop_chat_id = int((main.get("reader_popout") or {}).get("windows", [{}])[0].get("window_id") or 0)
-            except Exception:  # noqa: BLE001
-                pop_chat_id = 0
+                pop_chat_id = open_chat_popout_via_menu()
+                report.add("popout.open.menu_click", "真实更多菜单点击打开独立阅读窗", "pass")
+            except Exception as exc:  # noqa: BLE001
+                report.add("popout.open.menu_click", "真实更多菜单点击打开独立阅读窗", "fail", str(exc))
+
+            # 若上面失败但进程仍活着，后续阶段会继续尝试独立窗；避免 None。
+            if pop_chat_id == 0:
+                try:
+                    main = session.wait_state(lambda s: (s.get("reader_popout") or {}).get("count") == 1, "回退探测独立窗", timeout=3.0)
+                    pop_chat_id = int((main.get("reader_popout") or {}).get("windows", [{}])[0].get("window_id") or 0)
+                except Exception:  # noqa: BLE001
+                    pop_chat_id = 0
 
         def phase_multiwindow() -> None:
             report.must(pop_chat_id > 0, "multi.precondition", "独立窗已存在", "真实菜单打开失败")
@@ -1337,8 +1997,8 @@ def run_live(args: argparse.Namespace) -> int:
             report.must((pop_art.get("reader_chat") or {}).get("non_chat") is True, "multi.second_non_chat", "第二窗非对话文章探针", "")
             pop_art = session.wait_popout(
                 ARTICLE1_ID,
-                lambda p: rect_center((p.get("named_rects") or {}).get("popout:close")) is not None,
-                "第二窗关闭按钮矩形",
+                lambda p: rect_center(popout_tool_rect(p, "rp:more")) is not None,
+                "第二窗共享工具栏矩形",
             )
             session.save_state_snapshot("popout-two-windows", main2)
             session.shot("popout-second", art_window_id)
@@ -1353,11 +2013,13 @@ def run_live(args: argparse.Namespace) -> int:
             report.must(pop.get("count") == 2, "multi.dedup.count", "同篇再开不新增窗口", str(pop.get("count")))
             report.must(pop.get("last_focus_key") == f"clip:{CHAT_IDS[0]}", "multi.dedup.key", "唤前 key 指向当前条目的独立窗", str(pop.get("last_focus_key")))
 
-            # 通过第二窗自己的关闭按钮真实点击
+            # 通过第二窗自己的窗口关闭快捷键（Mac ⌘W / 非 Mac 无冗余 X）真实关闭
             pop_art_now = session.state(session.popout_path(ARTICLE1_ID))
-            session.click_named(pop_art_now, "popout:close", art_window_id)
+            report.must(rect_center(popout_tool_rect(pop_art_now, "rp:more")) is not None, "multi.close_second.toolbar", "第二窗共享工具栏有真实矩形", "")
+            session.target(art_window_id)
+            session.key("secondary-w")
             main1 = session.wait_state(lambda s: (s.get("reader_popout") or {}).get("count") == 1, "关闭第二窗后剩 1 窗")
-            report.must((main1.get("reader_popout") or {}).get("count") == 1, "multi.close_second", "真实关闭按钮关闭第二窗", "")
+            report.must((main1.get("reader_popout") or {}).get("count") == 1, "multi.close_second", "真实窗口关闭快捷键关闭第二窗", "")
             driver_win_ids = {int(w["id"]) for w in session.windows()}
             report.must(art_window_id not in driver_win_ids and pop_chat_id in driver_win_ids, "multi.close_second.driver", "驱动窗口列表第二窗已消失、首窗仍在", str(sorted(driver_win_ids)))
 
@@ -1381,7 +2043,9 @@ def run_live(args: argparse.Namespace) -> int:
             session.shot("popout-pinned", pop_chat_id)
 
             pop = session.state(session.popout_path(CHAT_IDS[0]))
-            session.click_named(pop, "popout:more", pop_chat_id)
+            more_rect = popout_tool_rect(pop, "rp:more")
+            report.must(rect_center(more_rect) is not None, "popout.menu.more_rect", "独立窗共享 rp:more 按钮有真实矩形", str(more_rect))
+            session.click_rect(more_rect, pop_chat_id, "rp:more")
             menu_state = session.wait_popout(CHAT_IDS[0], lambda p: p.get("reader_popout", {}).get("self", {}).get("menu_open") is True, "独立窗菜单打开")
             named = menu_state.get("named_rects") or {}
             report.must(rect_center(named.get("pop:popout:locate")) is not None, "popout.menu.locate", "菜单「在主窗口中定位」有真实矩形", str(named.get("pop:popout:locate")))
@@ -1394,7 +2058,8 @@ def run_live(args: argparse.Namespace) -> int:
 
             # 再次打开菜单并点击「在主窗口中定位」
             pop = session.state(session.popout_path(CHAT_IDS[0]))
-            session.click_named(pop, "popout:more", pop_chat_id)
+            more_rect = popout_tool_rect(pop, "rp:more")
+            session.click_rect(more_rect, pop_chat_id, "rp:more")
             menu_state = session.wait_popout(CHAT_IDS[0], lambda p: p.get("reader_popout", {}).get("self", {}).get("menu_open") is True, "再次打开独立窗菜单")
             session.click_named(menu_state, "pop:popout:locate", pop_chat_id)
             located = session.wait_state(lambda s: s.get("opened") == CHAT_IDS[0], "在主窗口定位条目")
@@ -1421,32 +2086,88 @@ def run_live(args: argparse.Namespace) -> int:
             session.cmd("theme", "light", wait=lambda s: s.get("theme") == "light")
             session.wait_state(lambda s: s.get("theme") == "light", "主窗恢复浅色")
 
-            # 尺寸：先放大/改 640×540，再窄窗 430×520
+            # 尺寸与工具收纳：760×820 宽窗（图文正文）→ 420×520 窄窗
             session.target(pop_chat_id)
-            session.send("resize 640 540")
-            # 产品两帧语义：last_size 连续两帧一致才写 saved_size；这里直接等 saved_size
-            # 落到 640×540，并主动泵帧推进无焦点会话的两帧落盘，不误判产品行为。
+            session.send("resize 760 820")
             sized = session.wait_popout(
                 CHAT_IDS[0],
-                lambda p: saved_size_matches(p, (640.0, 540.0)),
-                "独立窗 640×540 尺寸记忆",
+                lambda p: saved_size_matches(p, (760.0, 820.0)),
+                "独立窗 760×820 尺寸记忆",
                 pump=True,
             )
             saved = sized["reader_popout"]["self"]["saved_size"]
-            report.must(abs(saved[0] - 640) <= 2 and abs(saved[1] - 540) <= 2, "popout.resize.640", "真实 resize 后独立窗记录尺寸 640×540", str(saved))
-            session.shot("popout-640x540", pop_chat_id)
+            report.must(abs(saved[0] - 760) <= 2 and abs(saved[1] - 820) <= 2, "popout.resize.760x820", "真实 resize 后独立窗记录尺寸 760×820", str(saved))
+            wide_tools = (sized.get("rects") or {}).get("reader_tools") or {}
+            for key in ("rp:find", "rp:typo", "rp:annotations", "rp:translate", "rp:archive", "rp:more", "rp:inspector"):
+                report.must(rect_center(wide_tools.get(key)) is not None, f"popout.wide.tool.{key}", f"760px 独立窗直接保留阅读工具 {key}", str(wide_tools.get(key)))
+            session.shot("popout-760x820", pop_chat_id)
+            # 同一图文样本滚到正文配图处，留存「有图有文字」实拍证据后滚回顶部。
             session.target(pop_chat_id)
-            session.send("resize 430 520")
+            session.send("scroll 380 500 0 -900 pixel")
+            session.wait(400)
+            session.pump_frame(2)
+            session.shot("popout-760x820-image-text", pop_chat_id)
+            session.send("scroll 380 500 0 900 pixel")
+            session.wait(300)
+            session.pump_frame(1)
+
+            session.target(pop_chat_id)
+            session.send("resize 420 520")
+            session.wait_popout(
+                CHAT_IDS[0],
+                lambda p: (p.get("reader_popout", {}).get("self", {}).get("saved_size") or [0, 0])[0] <= 420,
+                "独立窗窄窗 420×520",
+                pump=True,
+            )
+            # 等已收起工具的 tile_rects 过期，确保断言的是真实绘制结果。
+            session.wait(180)
             narrow = session.wait_popout(
                 CHAT_IDS[0],
-                lambda p: (p.get("reader_popout", {}).get("self", {}).get("saved_size") or [0, 0])[0] <= 430,
-                "独立窗窄窗 430×520",
+                lambda p: saved_size_matches(p, (420.0, 520.0)),
+                "独立窗窄窗尺寸稳定 420×520",
                 pump=True,
             )
             narrow_saved = narrow["reader_popout"]["self"]["saved_size"]
-            report.must(430 <= narrow_saved[0] <= 432 and 518 <= narrow_saved[1] <= 522, "popout.resize.430", "独立窗窄窗尺寸记忆 430×520", str(narrow_saved))
-            report.must(bool(narrow.get("reader_chat", {}).get("present")), "popout.resize.narrow_render", "窄窗下正文仍渲染", "")
-            session.shot("popout-narrow", pop_chat_id)
+            report.must(418 <= narrow_saved[0] <= 422 and 518 <= narrow_saved[1] <= 522, "popout.resize.420x520", "独立窗窄窗尺寸记忆 420×520", str(narrow_saved))
+            report.must(bool(narrow.get("reader_chat", {}).get("present")), "popout.resize.narrow_render", "窄窗下图文正文仍渲染", "")
+            narrow_tools = (narrow.get("rects") or {}).get("reader_tools") or {}
+            for key in ("rp:archive", "rp:more", "rp:inspector"):
+                report.must(rect_center(narrow_tools.get(key)) is not None, f"popout.narrow.tool.{key}", f"窄窗保留直接入口 {key}", str(narrow_tools.get(key)))
+            report.must(rect_center(popout_tool_rect(narrow, "popout:pin")) is not None, "popout.narrow.tool.pin", "窄窗保留置顶直接入口", "")
+            for key in ("rp:find", "rp:typo", "rp:translate", "rp:annotations"):
+                report.must(rect_center(narrow_tools.get(key)) is None, f"popout.narrow.hidden.{key}", f"窄窗工具栏真正收起次要工具 {key}", str(narrow_tools.get(key)))
+            session.shot("popout-420x520", pop_chat_id)
+
+            # 窄窗共享更多：按文章能力保留收起的阅读入口，点击排版后弹层不被随即关闭。
+            more_narrow = popout_tool_rect(narrow, "rp:more")
+            session.click_rect(more_narrow, pop_chat_id, "rp:more narrow")
+            menu_narrow = session.wait_popout(
+                CHAT_IDS[0],
+                lambda p: p.get("reader_popout", {}).get("self", {}).get("menu_open") is True,
+                "窄窗独立窗菜单打开",
+                pump=True,
+            )
+            named_narrow = menu_narrow.get("named_rects") or {}
+            for key in ("pop:reader:typo", "pop:reader:translate", "pop:reader:annotations", "pop:popout:locate", "pop:popout:origin"):
+                report.must(rect_center(named_narrow.get(key)) is not None, f"popout.narrow.menu.{key}", f"窄窗更多菜单保留 {key}", str(named_narrow.get(key)))
+            report.must(named_narrow.get("pop:reader:popout") is None, "popout.narrow.menu.no_repopout", "独立窗菜单不再出现再开独立窗", str(named_narrow.get("pop:reader:popout")))
+            session.shot("popout-420x520-menu", pop_chat_id)
+            session.click_rect(named_narrow.get("pop:reader:typo"), pop_chat_id, "pop:reader:typo narrow")
+            session.wait_popout(
+                CHAT_IDS[0],
+                lambda p: p.get("reader_typography_open") is True
+                and p.get("reader_popout", {}).get("self", {}).get("menu_open") is False,
+                "窄窗点击排版后弹层保持打开",
+                pump=True,
+            )
+            session.wait_popout(CHAT_IDS[0], lambda p: p.get("reader_typography_open") is True, "排版弹层未被随即关闭", pump=True)
+            session.shot("popout-420x520-typo", pop_chat_id)
+            report.add("popout.narrow.typo_stays_open", "窄窗更多菜单点排版后弹层保持打开", "pass")
+            session.target(pop_chat_id)
+            session.key("escape")
+            session.wait_popout(CHAT_IDS[0], lambda p: p.get("reader_typography_open") is False, "Esc 只关闭排版弹层", pump=True)
+            report.add("popout.narrow.typo_escape", "Esc 只关闭独立窗排版弹层", "pass")
+
             session.target(pop_chat_id)
             session.send("resize 760 720")
             session.wait_popout(
@@ -1457,7 +2178,7 @@ def run_live(args: argparse.Namespace) -> int:
             )
             # 切回主窗环境
 
-        report.phase("multiwindow", phase_multiwindow)
+        run_phase("multiwindow", phase_multiwindow)
 
         def phase_sync() -> None:
             report.must(pop_chat_id > 0, "sync.precondition", "独立窗存在", "")
@@ -1624,9 +2345,25 @@ def run_live(args: argparse.Namespace) -> int:
             report.must((pop_bilingual.get("reader_translation") or {}).get("mode") == "bilingual", "translate.mode.popout", "独立窗真实点击双语模式并关闭菜单", "")
             session.save_state_snapshot("translate-popout", pop_bilingual)
 
-        report.phase("sync", phase_sync)
+        run_phase("sync", phase_sync)
 
         def phase_safe_state() -> None:
+            def rendered_safe(state: dict, name: str) -> bool:
+                self_state = (state.get("reader_popout") or {}).get("self") or {}
+                probe = self_state.get("probe") or {}
+                return self_state.get("safe_state") == name and probe.get("safe_state") == name
+
+            def centered_close_ready(state: dict) -> bool:
+                rect = (state.get("named_rects") or {}).get("popout:safe:close")
+                center = rect_center(rect)
+                self_state = (state.get("reader_popout") or {}).get("self") or {}
+                vp = (self_state.get("probe") or {}).get("viewport") or {}
+                try:
+                    vw = float(vp.get("w") or 0.0)
+                except (TypeError, ValueError):
+                    return False
+                return center is not None and vw > 0.0 and abs(center[0] - vw / 2.0) <= 4.0
+
             # art2 独立窗安全态：trash → restore → trash → purge → close
             session.cmd("popout", f"open:{ARTICLE2_ID}", wait=lambda s: (s.get("reader_popout") or {}).get("count") == 2)
             main = session.wait_state(lambda s: (s.get("reader_popout") or {}).get("count") == 2, "安全态独立窗打开")
@@ -1637,7 +2374,7 @@ def run_live(args: argparse.Namespace) -> int:
             session.cmd("popout", f"trash:{ARTICLE2_ID}")
             trashed = session.wait_popout(
                 ARTICLE2_ID,
-                lambda p: p.get("reader_popout", {}).get("self", {}).get("safe_state") == "trashed"
+                lambda p: rendered_safe(p, "trashed")
                 and rect_center((p.get("named_rects") or {}).get("popout:safe:restore")) is not None
                 and rect_center((p.get("named_rects") or {}).get("popout:safe:close")) is not None,
                 "独立窗进入 trashed 安全态",
@@ -1653,7 +2390,7 @@ def run_live(args: argparse.Namespace) -> int:
             session.click_named(trashed, "popout:safe:restore", art2_window)
             restored = session.wait_popout(
                 ARTICLE2_ID,
-                lambda p: p.get("reader_popout", {}).get("self", {}).get("safe_state") == "alive"
+                lambda p: rendered_safe(p, "alive")
                 and p.get("reader_popout", {}).get("self", {}).get("clip_ready") is True,
                 "点击恢复后安全态回到 alive",
                 timeout=20.0,
@@ -1663,14 +2400,15 @@ def run_live(args: argparse.Namespace) -> int:
             session.wait_state(lambda s: s.get("total") == 11, "恢复后主列表回到 11 条")
 
             session.cmd("popout", f"trash:{ARTICLE2_ID}")
-            session.wait_popout(ARTICLE2_ID, lambda p: p.get("reader_popout", {}).get("self", {}).get("safe_state") == "trashed", "再次移入回收站")
+            session.wait_popout(ARTICLE2_ID, lambda p: rendered_safe(p, "trashed"), "再次移入回收站")
             session.wait_state(lambda s: s.get("total") == 10, "再次移入回收站后主列表剩 10 条")
             session.cmd("popout", f"purge:{ARTICLE2_ID}", wait=lambda s: True)
             session.cmd("dialog", "confirm", wait=lambda s: True)
             purged = session.wait_popout(
                 ARTICLE2_ID,
-                lambda p: p.get("reader_popout", {}).get("self", {}).get("safe_state") == "purged"
-                and rect_center((p.get("named_rects") or {}).get("popout:safe:close")) is not None,
+                lambda p: rendered_safe(p, "purged")
+                and rect_center((p.get("named_rects") or {}).get("popout:safe:close")) is not None
+                and centered_close_ready(p),
                 "彻底删除后独立窗进入 purged 安全态",
                 timeout=20.0,
             )
@@ -1681,11 +2419,12 @@ def run_live(args: argparse.Namespace) -> int:
             session.shot("popout-purged", art2_window)
 
             session.click_named(purged, "popout:safe:close", art2_window)
-            after = session.wait_state(lambda s: (s.get("reader_popout") or {}).get("count") == 1, "关闭 purged 独立窗")
+            session.target(session.main_id)
+            after = session.wait_state(lambda s: (s.get("reader_popout") or {}).get("count") == 1, "关闭 purged 独立窗", pump=True)
             report.must((after.get("reader_popout") or {}).get("count") == 1, "safe.close", "真实点击关闭 purged 独立窗后仅剩 chat 窗", "")
             report.must(after.get("opened") == CHAT_IDS[0] or (after.get("reader_chat") or {}).get("present") is True, "safe.main_regression", "主窗仍停留在可读条目且状态正常", str(after.get("opened")))
 
-        report.phase("safe-state", phase_safe_state)
+        run_phase("safe-state", phase_safe_state)
 
         def phase_drag_compare_and_main() -> None:
             # 窗内真实拖拽（driver drag）：不应开新独立窗、不改 focus_requests
@@ -1730,14 +2469,14 @@ def run_live(args: argparse.Namespace) -> int:
             session.save_state_snapshot("main-after-popouts", closed)
             session.shot("main-after-popouts", session.main_id)
 
-        report.phase("drag-compare-main", phase_drag_compare_and_main)
+        run_phase("drag-compare-main", phase_drag_compare_and_main)
 
         def phase_theme_reopen() -> None:
             # 主窗主题持久化后新开独立窗应加载为深色；再关窗恢复浅色。
             session.target(session.main_id)
             session.cmd("theme", "dark", wait=lambda s: s.get("theme") == "dark")
             session.wait_state(lambda s: s.get("theme") == "dark", "主窗深色（新开独立窗用）")
-            session.cmd("popup", "reader_more", wait=lambda s: rect_center((s.get("named_rects") or {}).get("pop:reader:popout")) is not None)
+            session.cmd("popup", "reader_more", wait=lambda s: rect_center((s.get("named_rects") or {}).get("pop:reader:popout")) is not None, pump=True)
             menu_state = session.state()
             session.click_named(menu_state, "pop:reader:popout", session.main_id)
             main_dark = session.wait_state(
@@ -1752,7 +2491,7 @@ def run_live(args: argparse.Namespace) -> int:
                 lambda p: p.get("window", {}).get("window_id") == dark_window
                 and (((p.get("reader_popout") or {}).get("self") or {}).get("theme") or p.get("theme")) == "dark"
                 and p.get("reader_popout", {}).get("self", {}).get("clip_ready") is True
-                and rect_center((p.get("named_rects") or {}).get("popout:close")) is not None,
+                and rect_center(popout_tool_rect(p, "rp:more")) is not None,
                 "新开独立窗加载深色主题",
                 timeout=20.0,
             )
@@ -1760,7 +2499,8 @@ def run_live(args: argparse.Namespace) -> int:
             report.must(any(h.get("quote") == HIGHLIGHT_QUOTE for h in (pop_dark.get("reader_annotation") or {}).get("highlights") or []), "popout.theme.dark_reopen.data", "重开独立窗仍带此前同步的高亮", "")
             session.save_state_snapshot("popout-dark-reopen", pop_dark)
             session.shot("popout-dark-reopen", dark_window)
-            session.click_named(pop_dark, "popout:close", dark_window)
+            session.target(dark_window)
+            session.key("secondary-w")
             session.wait_state(lambda s: (s.get("reader_popout") or {}).get("count") == 0, "关闭深色独立窗")
             session.target(session.main_id)
             session.cmd("theme", "light", wait=lambda s: s.get("theme") == "light")
@@ -1768,134 +2508,231 @@ def run_live(args: argparse.Namespace) -> int:
             session.shot("main-light-final", session.main_id)
             report.add("popout.theme.light_restored", "独立窗关闭后主窗恢复浅色", "pass")
 
-        report.phase("theme-reopen", phase_theme_reopen)
+        run_phase("theme-reopen", phase_theme_reopen)
 
         def phase_external() -> None:
-            session.target(session.main_id)
-            session.cmd("space", "gallery", wait=lambda s: s.get("space") == "gallery")
-            session.wait_state(lambda s: s.get("space") == "gallery" and s.get("total") == 2, "外部仓库验收进入图库空间")
+            def wait_ext(pred, desc: str = "", timeout: float = 15.0) -> dict:
+                return session.wait_state(pred, desc, timeout=timeout, pump=True)
 
-            # 1) 真实 + 菜单打开挂载弹窗 → 420px / 护栏 / 只读声明 / 浅深 / 窄窗
-            session.wait_state(lambda s: rect_center((s.get("rects") or {}).get("sidebar_external_add")) is not None, "侧栏外部仓库 + 按钮矩形")
-            session.cmd("ext_menu", "open", wait=lambda s: rect_center((s.get("named_rects") or {}).get("ext_add:folder")) is not None)
-            menu_state = session.state()
-            report.must(rect_center((menu_state.get("named_rects") or {}).get("ext_add:folder")) is not None, "ext.menu.folder_row", "外部仓库 + 菜单「本机文件夹」行有真实矩形", "")
+            def cmd_ext(key: str, value: str, wait=None, desc: str = "", timeout: float = 15.0, allow_error: bool = False) -> dict:
+                return session.cmd(key, value, wait=wait, desc=desc, timeout=timeout, allow_error=allow_error, pump=True)
+
+            session.target(session.main_id)
+            cmd_ext("space", "gallery", wait=lambda s: s.get("space") == "gallery")
+            wait_ext(lambda s: s.get("space") == "gallery" and s.get("total") == 2, "外部仓库验收进入图库空间")
+
+            apple_supported = sys.platform == "darwin"
+            menu_keys = external_add_menu_keys(apple_supported)
+            mount_entries = ("logseq", "siyuan", "folder")
+
+            def viewport_size(state: dict) -> tuple[float, float]:
+                vp = state.get("viewport") or {}
+                return float(vp.get("w") or 1080.0), float(vp.get("h") or 800.0)
+
+            def external_menu_open(desc: str = "外部仓库 + 菜单打开") -> dict:
+                ready = wait_ext(
+                    lambda s: s.get("popup") != "external-add",
+                    "外部仓库一级菜单处于收起态",
+                    timeout=4.0,
+                )
+                sidebar = (ready.get("rects") or {}).get("sidebar_external_add")
+                if rect_center(sidebar) is None:
+                    ready = wait_ext(
+                        lambda s: rect_center((s.get("rects") or {}).get("sidebar_external_add")) is not None,
+                        "侧栏外部仓库 + 按钮矩形",
+                    )
+                    sidebar = (ready.get("rects") or {}).get("sidebar_external_add")
+                session.click_rect(sidebar, session.main_id, "sidebar_external_add")
+                return wait_ext(
+                    lambda s: s.get("popup") == "external-add"
+                    and all(rect_center((s.get("named_rects") or {}).get(key)) is not None for key in menu_keys),
+                    desc,
+                )
+
+            def mount_via_menu(preset: str, desc: str = "") -> dict:
+                menu = external_menu_open(desc or f"打开外部仓库 + 菜单进入 {preset}")
+                session.click_named(menu, MOUNT_PRESET_MENU_KEY[preset], session.main_id)
+                return wait_ext(
+                    lambda s: mount_dialog_ready(s, preset),
+                    desc or f"一级菜单真实点击进入 {preset} 固定类型弹窗",
+                )
+
+            def mount_rect(state: dict, key: str) -> list | None:
+                rects = (state.get("external_mount") or {}).get("rects") or {}
+                rect = rects.get(key)
+                if isinstance(rect, list) and rect_center(rect) is not None:
+                    return rect
+                named = (state.get("named_rects") or {}).get(key)
+                return named if isinstance(named, list) else None
+
+            def mount_dialog_ready(s: dict, preset: str) -> bool:
+                mount = s.get("external_mount") or {}
+                return (
+                    s.get("popup") != "external-add"
+                    and mount.get("open") is True
+                    and mount.get("preset") == preset
+                    and mount.get("preset_kind") == preset
+                    and rect_center((mount.get("rects") or {}).get("mount:dialog")) is not None
+                )
+
+            def assert_dialog_surface(state: dict, preset: str, tag: str) -> list:
+                mount = state.get("external_mount") or {}
+                report.must(mount.get("open") is True, f"ext.{tag}.open", "挂载弹窗已打开", "")
+                report.must(
+                    mount.get("preset") == preset and mount.get("preset_kind") == preset,
+                    f"ext.{tag}.fixed_type",
+                    f"一级菜单入口固定为 {preset} 类型",
+                    f"preset={mount.get('preset')} kind={mount.get('preset_kind')}",
+                )
+                notice = str(mount.get("readonly_notice") or "")
+                report.must(bool(notice) and "只读" in notice, f"ext.{tag}.readonly", "只读声明存在", notice)
+                title = str(mount.get("title") or "")
+                hint = str(mount.get("hint") or "")
+                report.must(bool(title.strip()), f"ext.{tag}.title", "弹窗按固定类型显示标题", title)
+                report.must(bool(hint.strip()), f"ext.{tag}.hint", "弹窗保留来源必要提示", hint)
+                for key in MOUNT_DIALOG_REQUIRED_RECTS:
+                    rect = mount_rect(state, key)
+                    report.must(rect_center(rect) is not None, f"ext.{tag}.rect.{key}", f"弹窗控件 {key} 有真实矩形", str(rect))
+                named = state.get("named_rects") or {}
+                rects = mount.get("rects") or {}
+                for key in MOUNT_DIALOG_REMOVED_RECTS:
+                    report.must(
+                        rect_center(rects.get(key)) is None and rect_center(named.get(key)) is None,
+                        f"ext.{tag}.removed.{key}",
+                        f"已删除控件 {key} 不再渲染",
+                        f"rects={rects.get(key)} named={named.get(key)}",
+                    )
+                dialog_rect = mount_rect(state, "mount:dialog") or []
+                vw, vh = viewport_size(state)
+                report.must(
+                    len(dialog_rect) == 4 and 419.0 <= float(dialog_rect[2]) <= 421.0,
+                    f"ext.{tag}.width420",
+                    "挂载弹窗宽度为 420px",
+                    str(dialog_rect),
+                )
+                report.must(
+                    rect_inside_viewport(dialog_rect, vw, vh),
+                    f"ext.{tag}.onscreen",
+                    "挂载弹窗完整位于窗口内",
+                    f"{dialog_rect} viewport={vw}x{vh}",
+                )
+                return dialog_rect
+
+            # 1) 真实点击侧栏外部仓库 + 打开一级菜单：条目齐全、顺序、视口内、截图
+            menu_state = external_menu_open("真实点击侧栏外部仓库 + 打开一级菜单")
+            menu_rects = menu_state.get("named_rects") or {}
+            for key in menu_keys:
+                report.must(rect_center(menu_rects.get(key)) is not None, f"ext.menu.row.{key}", f"一级菜单条目 {key} 有真实矩形", str(menu_rects.get(key)))
+            removed_rows = [key for key in EXTERNAL_ADD_MENU_REMOVED_KEYS if rect_center(menu_rects.get(key)) is not None]
+            report.must(not removed_rows, "ext.menu.removed", "一级菜单不再出现已移除的截图目录/Telegram 入口", str(removed_rows))
+            vw, vh = viewport_size(menu_state)
+            problem = menu_layout_problem(menu_rects, menu_keys, vw, vh)
+            report.must(problem == "", "ext.menu.layout", "一级菜单条目按契约顺序自上而下且不越界", problem)
             session.shot("ext-add-menu", session.main_id)
-            session.click_named(menu_state, "ext_add:folder", session.main_id)
-            dialog = session.wait_state(
-                lambda s: (s.get("external_mount") or {}).get("open") is True
-                and rect_center(((s.get("external_mount") or {}).get("rects") or {}).get("mount:dialog")) is not None,
-                "点击菜单行打开 420px 挂载弹窗",
+
+            # 2) 真实点击每个挂载入口进入对应固定类型弹窗；精简后的弹窗只留必要控件
+            for ix, preset in enumerate(mount_entries):
+                opened_menu = menu_state if ix == 0 else external_menu_open(f"打开外部仓库 + 菜单进入 {preset}")
+                session.click_named(opened_menu, MOUNT_PRESET_MENU_KEY[preset], session.main_id)
+                state = wait_ext(
+                    lambda s, p=preset: mount_dialog_ready(s, p),
+                    f"一级菜单点击进入 {preset} 固定类型弹窗",
+                )
+                report.must((state.get("popup") or "") != "external-add", f"ext.entry.{preset}.menu_closed", f"点击 {preset} 菜单行后一级菜单收起", str(state.get("popup")))
+                assert_dialog_surface(state, preset, f"entry.{preset}")
+                session.shot(f"mount-fixed-{preset}", session.main_id)
+                session.key("escape")
+                closed = wait_ext(
+                    lambda s: (s.get("external_mount") or {}).get("open") is False,
+                    f"{preset} 弹窗根焦点 Esc 关闭",
+                    timeout=4.0,
+                )
+                if preset == "logseq":
+                    report.must((closed.get("external_mount") or {}).get("open") is False, "ext.escape.root_focus", "根焦点按 Esc 关闭挂载弹窗", "")
+
+            # 3) 名称输入框聚焦 Esc 关闭 + 关闭后焦点归还根层（secondary-k 打开应用内搜索）
+            input_state = mount_via_menu("logseq", "从一级菜单重新打开 Logseq 弹窗验证输入框 Esc")
+            name_box = (input_state.get("named_rects") or {}).get("mount:name")
+            report.must(isinstance(name_box, list) and len(name_box) == 4, "ext.name.box", "名称输入框有真实矩形", str(name_box))
+            # 探针挂在整行容器上；真实点击占位文字所在的输入区左侧（容器中心空白处不保证命中输入控件）。
+            session.click_rect(
+                [float(name_box[0]) + 32.0, float(name_box[1]), 4.0, float(name_box[3])],
+                session.main_id,
+                "mount:name input",
             )
-            mount = dialog.get("external_mount") or {}
-            report.must(mount.get("preset") == "folder" and mount.get("preset_kind") == "folder", "ext.dialog.open", "菜单入口打开任意文件夹预设弹窗", str(mount.get("preset")))
-            report.must(len(mount.get("preset_choices") or []) == 5, "ext.dialog.preset_choices", "弹窗暴露 5 个来源预设选项", str(mount.get("preset_choices")))
-            guards = mount.get("guards") or {}
-            report.must(guards.get("skip_cloud") == {"on": False, "locked": True} and guards.get("keep_offline") == {"on": True, "locked": True}, "ext.dialog.guards", "两条护栏真实状态且锁定", json.dumps(guards, ensure_ascii=False))
-            report.must(bool(mount.get("readonly_notice")) and "只读" in mount.get("readonly_notice", ""), "ext.dialog.readonly", "只读声明存在", str(mount.get("readonly_notice")))
-            rects = mount.get("rects") or {}
-            for key in ("mount:dialog", "mount:dir", "mount:choose", "mount:preset", "mount:name", "mount:cancel", "mount:submit", "mount:close", "mount:skip-cloud", "mount:keep-offline"):
-                report.must(rect_center(rects.get(key)) is not None, f"ext.dialog.rect.{key}", f"弹窗控件 {key} 有真实矩形", str(rects.get(key)))
-            dialog_rect = rects.get("mount:dialog") or []
-            report.must(len(dialog_rect) == 4 and 419.0 <= float(dialog_rect[2]) <= 421.0, "ext.dialog.width420", "挂载弹窗宽度为 420px", str(dialog_rect))
-            report.must(dialog_rect[0] >= 0 and dialog_rect[1] >= 0 and dialog_rect[0] + dialog_rect[2] <= 1082 and dialog_rect[1] + dialog_rect[3] <= 802, "ext.dialog.onscreen", "挂载弹窗完整位于窗口内", str(dialog_rect))
-            # Esc 只退顶层且还焦：根焦点（刚由菜单行打开）/ 预设下拉 / 名称输入框三条路径。
+            wait_ext(lambda s: (s.get("external_mount") or {}).get("name_focused") is True, "名称输入框聚焦")
             session.key("escape")
-            esc_root = session.wait_state(
-                lambda s: (s.get("external_mount") or {}).get("open") is False,
-                "根焦点 Esc 关闭挂载弹窗",
-                timeout=4.0,
-            )
-            report.must((esc_root.get("external_mount") or {}).get("open") is False, "ext.escape.root_focus", "根焦点按 Esc 关闭挂载弹窗", "")
-            # 重新经真实菜单打开，验证预设下拉展开时 Esc 只收起下拉
-            session.cmd("ext_menu", "open", wait=lambda s: rect_center((s.get("named_rects") or {}).get("ext_add:folder")) is not None)
-            session.click_named(session.state(), "ext_add:folder", session.main_id)
-            dialog = session.wait_state(
-                lambda s: (s.get("external_mount") or {}).get("open") is True
-                and rect_center(((s.get("external_mount") or {}).get("rects") or {}).get("mount:dialog")) is not None,
-                "重新打开挂载弹窗",
-            )
-            session.click_named(dialog, "mount:preset", session.main_id)
-            session.wait_state(lambda s: (s.get("external_mount") or {}).get("preset_menu_open") is True, "预设下拉展开（Esc 顶层检查）")
-            session.key("escape")
-            esc_menu = session.wait_state(
-                lambda s: (s.get("external_mount") or {}).get("preset_menu_open") is False,
-                "Esc 收起预设下拉",
-                timeout=4.0,
-            )
-            menu_after_esc = esc_menu.get("external_mount") or {}
-            report.must(menu_after_esc.get("open") is True and menu_after_esc.get("preset_menu_open") is False, "ext.escape.preset_menu_top_layer", "来源预设下拉展开时 Esc 只收起下拉、不关闭弹窗", f"open={menu_after_esc.get('open')} menu={menu_after_esc.get('preset_menu_open')}")
-            session.click_named(esc_menu, "mount:name", session.main_id)
-            focused_name = session.wait_state(lambda s: (s.get("external_mount") or {}).get("name_focused") is True, "名称输入框聚焦")
-            session.key("escape")
-            esc_input = session.wait_state(
+            esc_input = wait_ext(
                 lambda s: (s.get("external_mount") or {}).get("open") is False,
                 "输入框聚焦 Esc 关闭挂载弹窗",
                 timeout=4.0,
             )
             report.must((esc_input.get("external_mount") or {}).get("open") is False, "ext.escape.input_focus", "名称输入框聚焦时 Esc 关闭挂载弹窗", "")
-            # 关闭后键盘焦点必须归还根层：真实按应用内搜索快捷键应打开面板，再 Esc 关闭。
             session.target(session.main_id)
             session.key("secondary-k")
-            restored = session.wait_state(lambda s: s.get("panel_open") is True, "挂载弹窗关闭后还焦根层", timeout=4.0)
+            restored = wait_ext(lambda s: s.get("panel_open") is True, "挂载弹窗关闭后还焦根层", timeout=4.0)
             report.must(restored.get("panel_open") is True, "ext.dialog.focus_restore", "关闭挂载弹窗后焦点归还根层（secondary-k 打开应用内搜索）", "")
             session.key("escape")
-            session.wait_state(lambda s: s.get("panel_open") is False, "收起还焦验证搜索面板", timeout=4.0)
-            # 重新打开弹窗，继续后面的浅深/窄窗/下拉/四预设剧本。
-            session.cmd("ext_menu", "open", wait=lambda s: rect_center((s.get("named_rects") or {}).get("ext_add:folder")) is not None)
-            session.click_named(session.state(), "ext_add:folder", session.main_id)
-            dialog = session.wait_state(
-                lambda s: (s.get("external_mount") or {}).get("open") is True
-                and rect_center(((s.get("external_mount") or {}).get("rects") or {}).get("mount:dialog")) is not None,
-                "挂载弹窗继续浅深与四预设验收",
-            )
+            wait_ext(lambda s: s.get("panel_open") is False, "收起还焦验证搜索面板", timeout=4.0)
+
+            # 4) 浅/深主题与 1040×660 窄窗：弹窗和一级菜单都完整不越界
+            dialog = mount_via_menu("logseq", "从一级菜单打开 Logseq 弹窗继续浅深与窄窗验收")
+            assert_dialog_surface(dialog, "logseq", "dialog.light")
             session.shot("mount-dialog-light", session.main_id)
             session.target(session.main_id)
-            session.cmd("theme", "dark", wait=lambda s: s.get("theme") == "dark")
-            dark = session.wait_state(lambda s: s.get("theme") == "dark", "挂载弹窗深色主题")
+            cmd_ext("theme", "dark", wait=lambda s: s.get("theme") == "dark")
+            dark = wait_ext(lambda s: s.get("theme") == "dark", "挂载弹窗深色主题")
             report.must((dark.get("external_mount") or {}).get("open") is True, "ext.dialog.dark_open", "深色下弹窗保持打开", "")
             session.shot("mount-dialog-dark", session.main_id)
-            session.cmd("theme", "light", wait=lambda s: s.get("theme") == "light")
-            session.wait_state(lambda s: s.get("theme") == "light", "挂载弹窗浅色主题")
-            # 窄窗（主窗最小 1040×660，验证 420px 不溢出）
+            cmd_ext("theme", "light", wait=lambda s: s.get("theme") == "light")
+            wait_ext(lambda s: s.get("theme") == "light", "挂载弹窗浅色主题")
             session.target(session.main_id)
             session.send("resize 1040 660")
-            narrow = session.wait_state(
+            narrow = wait_ext(
                 lambda s: 1038.0 <= float((s.get("viewport") or {}).get("w") or 0.0) <= 1042.0
-                and 410.0 <= float((((s.get("external_mount") or {}).get("rects") or {}).get("mount:dialog") or [0, 0, 0, 0])[2]) <= 421.0,
+                and 500.0 <= float((s.get("viewport") or {}).get("h") or 0.0) <= 700.0
+                and mount_dialog_ready(s, "logseq"),
                 "窄窗 1040×660 弹窗",
             )
-            narrow_rect = (((narrow.get("external_mount") or {}).get("rects") or {}).get("mount:dialog") or [0, 0, 0, 0])
-            report.must(410 <= float(narrow_rect[2]) <= 421 and float(narrow_rect[0]) >= 0 and float(narrow_rect[0]) + float(narrow_rect[2]) <= 1042, "ext.dialog.narrow", "1040×660 窄窗下 420px 弹窗仍完整", str(narrow_rect))
+            narrow_rect = mount_rect(narrow, "mount:dialog") or []
+            nvw, nvh = viewport_size(narrow)
+            report.must(
+                len(narrow_rect) == 4
+                and 410.0 <= float(narrow_rect[2]) <= 421.0
+                and rect_inside_viewport(narrow_rect, nvw, nvh),
+                "ext.dialog.narrow",
+                "1040×660 窄窗下 420px 弹窗仍完整不越界",
+                f"{narrow_rect} viewport={nvw}x{nvh}",
+            )
             session.shot("mount-dialog-narrow", session.main_id)
+            session.key("escape")
+            wait_ext(lambda s: (s.get("external_mount") or {}).get("open") is False, "窄窗 Esc 关闭弹窗", timeout=4.0)
+            narrow_menu = external_menu_open("窄窗真实点击 + 打开外部仓库一级菜单")
+            nmw, nmh = viewport_size(narrow_menu)
+            nmenu_problem = menu_layout_problem(narrow_menu.get("named_rects") or {}, menu_keys, nmw, nmh)
+            report.must(nmenu_problem == "", "ext.menu.narrow", "1040×660 窄窗一级菜单条目齐全、顺序正确且不越界", nmenu_problem)
+            session.shot("external-add-menu-narrow", session.main_id)
+            session.click_named(narrow_menu, MOUNT_PRESET_MENU_KEY["logseq"], session.main_id)
+            wait_ext(lambda s: mount_dialog_ready(s, "logseq"), "窄窗一级菜单点击重开 Logseq 弹窗")
             session.send("resize 1080 800")
-            session.wait_state(lambda s: float((s.get("viewport") or {}).get("w") or 0.0) >= 1078.0 and (s.get("external_mount") or {}).get("open") is True, "恢复窗口尺寸")
-
-            # 真实下拉：click mount:preset -> 5 行选项矩形 -> 切 Logseq
-            dialog = session.state()
-            session.click_named(dialog, "mount:preset", session.main_id)
-            opened_menu = session.wait_state(
-                lambda s: (s.get("external_mount") or {}).get("preset_menu_open") is True
-                and rect_center((((s.get("external_mount") or {}).get("rects") or {}).get("mount:preset:logseq"))) is not None,
-                "来源预设下拉展开",
+            dialog = wait_ext(
+                lambda s: float((s.get("viewport") or {}).get("w") or 0.0) >= 1078.0 and mount_dialog_ready(s, "logseq"),
+                "恢复窗口尺寸",
             )
-            open_rects = (opened_menu.get("external_mount") or {}).get("rects") or {}
-            for option in ("folder", "logseq", "siyuan", "screenshots", "telegram"):
-                report.must(rect_center(open_rects.get(f"mount:preset:{option}")) is not None, f"ext.preset.menu.{option}", f"预设下拉 {option} 有真实矩形", str(open_rects.get(f"mount:preset:{option}")))
-            session.shot("mount-preset-menu", session.main_id)
-            session.click_named(opened_menu, "mount:preset:logseq", session.main_id)
-            logseq_dialog = session.wait_state(
-                lambda s: (s.get("external_mount") or {}).get("preset") == "logseq"
-                and (s.get("external_mount") or {}).get("preset_menu_open") is False,
-                "真实点击切换到 Logseq 预设",
+            restored_rect = mount_rect(dialog, "mount:dialog") or []
+            rvw, rvh = viewport_size(dialog)
+            report.must(
+                rect_inside_viewport(restored_rect, rvw, rvh),
+                "ext.dialog.restored_onscreen",
+                "恢复窗口尺寸后弹窗仍在窗口内",
+                f"{restored_rect} viewport={rvw}x{rvh}",
             )
-            report.must(logseq_dialog["external_mount"].get("preset") == "logseq", "ext.preset.switch", "真实下拉点击切换 Logseq 预设并收起", "")
 
             # 注入路径 + 真实点击「选择」按钮（走真实校验/解析）
             logseq_assets = os.path.realpath(ext["logseq_assets"])
-            session.cmd("mount", f"inject:{ext['logseq_vault']}", wait=lambda s: (s.get("external_mount") or {}).get("pending_pick") == ext["logseq_vault"])
+            cmd_ext("mount", f"inject:{ext['logseq_vault']}", wait=lambda s: (s.get("external_mount") or {}).get("pending_pick") == ext["logseq_vault"])
             session.click_named(session.state(), "mount:choose", session.main_id)
-            resolved = session.wait_state(
+            resolved = wait_ext(
                 lambda s: (s.get("external_mount") or {}).get("resolved") is True
                 and (s.get("external_mount") or {}).get("scan_root") == logseq_assets,
                 "Logseq 目录真实校验解析到 assets",
@@ -1907,7 +2744,7 @@ def run_live(args: argparse.Namespace) -> int:
             session.shot("mount-logseq-ready", session.main_id)
             logseq_name = mount["default_name"]
             session.click_named(resolved, "mount:submit", session.main_id)
-            submitted = session.wait_state(
+            submitted = wait_ext(
                 lambda s: (s.get("external_mount") or {}).get("open") is False
                 and any(r.get("kind") == "logseq" and r.get("path") == logseq_assets for r in (s.get("quiet_gallery") or {}).get("repos") or []),
                 "提交 Logseq 挂载",
@@ -1915,7 +2752,7 @@ def run_live(args: argparse.Namespace) -> int:
             )
             logseq_repo = next(r for r in submitted["quiet_gallery"]["repos"] if r.get("kind") == "logseq" and r.get("path") == logseq_assets)
             logseq_id = logseq_repo["id"]
-            ready = session.wait_state(
+            ready = wait_ext(
                 lambda s: (s.get("quiet_gallery") or {}).get("loaded_repo") == logseq_id
                 and (s.get("quiet_gallery") or {}).get("phase") == "ready"
                 and (s.get("quiet_gallery") or {}).get("total") == ext["expected"]["logseq"],
@@ -1931,11 +2768,11 @@ def run_live(args: argparse.Namespace) -> int:
             session.save_state_snapshot("external-logseq-ready", ready)
             session.shot("external-logseq-gallery", session.main_id)
 
-            # 2) 错误态：Logseq 无 assets / 非库 / assets 越界链接 / SiYuan 内部目录+缺 assets / Telegram 客户端 / 空目录
+            # 2) 错误态：Logseq 无 assets / 非库 / assets 越界链接 / SiYuan 内部目录+缺 assets
             def mount_error_case(cid: str, preset: str, path: str, error_name: str, expected_msg_part: str, screenshot: str = "") -> None:
-                session.cmd("mount", f"open:{preset}", wait=lambda s: (s.get("external_mount") or {}).get("open") is True and (s.get("external_mount") or {}).get("preset") == preset)
-                session.cmd("mount", f"pick:{path}", wait=lambda s: (s.get("external_mount") or {}).get("error") == error_name)
-                state = session.wait_state(
+                mount_via_menu(preset, f"一级菜单进入 {preset} 错误态弹窗")
+                cmd_ext("mount", f"pick:{path}", wait=lambda s: (s.get("external_mount") or {}).get("error") == error_name)
+                state = wait_ext(
                     lambda s: (s.get("external_mount") or {}).get("error") == error_name
                     and (s.get("external_mount") or {}).get("resolved") is False
                     and (s.get("external_mount") or {}).get("can_submit") is False
@@ -1949,8 +2786,8 @@ def run_live(args: argparse.Namespace) -> int:
                 report.must(rect_center((mount.get("rects") or {}).get("mount:error")) is not None, f"{cid}.error_rect", f"{error_name} 错误块有真实矩形", str((mount.get("rects") or {}).get("mount:error")))
                 if screenshot:
                     session.shot(screenshot, session.main_id)
-                session.cmd("mount", "cancel", wait=lambda s: (s.get("external_mount") or {}).get("open") is False)
-                after = session.wait_state(lambda s: (s.get("external_mount") or {}).get("open") is False, "取消关闭挂载弹窗")
+                cmd_ext("mount", "cancel", wait=lambda s: (s.get("external_mount") or {}).get("open") is False)
+                after = wait_ext(lambda s: (s.get("external_mount") or {}).get("open") is False, "取消关闭挂载弹窗")
                 report.must(all(r.get("path") not in (os.path.realpath(path), path) for r in (after.get("quiet_gallery") or {}).get("repos") or []), f"{cid}.no_repo", "错误路径未产生挂载", "")
 
             mount_error_case("ext.err.logseq_bad", "logseq", ext["legacy_folder"], "LogseqNotVault", "不像 Logseq", "mount-error-logseq")
@@ -1961,28 +2798,26 @@ def run_live(args: argparse.Namespace) -> int:
                 report.skip("ext.err.logseq_symlink", "Logseq assets 越界链接拒绝", "当前平台未能创建符号链接")
             mount_error_case("ext.err.siyuan_internal", "siyuan", ext["siyuan_storage"], "SiYuanInternalDir", "内部数据")
             mount_error_case("ext.err.siyuan_missing", "siyuan", ext["siyuan_bad"], "SiYuanAssetsMissing", "data/assets")
-            mount_error_case("ext.err.telegram_client", "telegram", ext["tg_client"], "TelegramClientData", "Telegram 客户端数据")
 
-            # 3) SiYuan / Screenshots / Telegram / 旧 Folder 正常挂载
+            # 3) SiYuan / 本机文件夹固定入口正常挂载
             def mount_happy(cid: str, preset: str, path: str, expected_root: str, expected_kind: str, expected_count: int, custom_name: str = "", screenshot: str = "") -> dict:
+                mount_via_menu(preset, f"一级菜单进入 {preset} 正常挂载弹窗")
                 if custom_name:
-                    session.cmd("mount", f"open:{preset}", wait=lambda s: (s.get("external_mount") or {}).get("open") is True and (s.get("external_mount") or {}).get("preset") == preset)
-                    session.cmd("mount", f"pick:{path}", wait=lambda s: (s.get("external_mount") or {}).get("resolved") is True)
-                    session.cmd("mount", f"name:{custom_name}", wait=lambda s: True)
+                    cmd_ext("mount", f"pick:{path}", wait=lambda s: (s.get("external_mount") or {}).get("resolved") is True)
+                    cmd_ext("mount", f"name:{custom_name}", wait=lambda s: True)
                     state = session.state()
                     name = custom_name
                 else:
-                    session.cmd("mount", f"open:{preset}", wait=lambda s: (s.get("external_mount") or {}).get("open") is True and (s.get("external_mount") or {}).get("preset") == preset)
-                    session.cmd("mount", f"pick:{path}", wait=lambda s: (s.get("external_mount") or {}).get("resolved") is True and (s.get("external_mount") or {}).get("scan_root") == expected_root)
-                    state = session.wait_state(lambda s: (s.get("external_mount") or {}).get("scan_root") == expected_root, f"解析 {expected_kind}")
+                    cmd_ext("mount", f"pick:{path}", wait=lambda s: (s.get("external_mount") or {}).get("resolved") is True and (s.get("external_mount") or {}).get("scan_root") == expected_root)
+                    state = wait_ext(lambda s: (s.get("external_mount") or {}).get("scan_root") == expected_root, f"解析 {expected_kind}")
                     name = state["external_mount"]["default_name"]
                 mount = state["external_mount"]
-                report.must(mount.get("scan_root") == expected_root and mount.get("preset_kind") == expected_kind, cid, f"{expected_kind} 预设解析扫描根", str(mount.get("scan_root")))
+                report.must(mount.get("scan_root") == expected_root and mount.get("preset_kind") == expected_kind, cid, f"{expected_kind} 固定入口解析扫描根", str(mount.get("scan_root")))
                 report.must(mount.get("can_submit") is True, f"{cid}.ready", f"{expected_kind} 可提交", "")
                 if screenshot:
                     session.shot(screenshot, session.main_id)
-                session.cmd("mount", "submit", wait=lambda s: (s.get("external_mount") or {}).get("open") is False and any(r.get("kind") == expected_kind and r.get("path") == expected_root for r in (s.get("quiet_gallery") or {}).get("repos") or []), desc=f"提交 {expected_kind}")
-                submitted = session.wait_state(
+                cmd_ext("mount", "submit", wait=lambda s: (s.get("external_mount") or {}).get("open") is False and any(r.get("kind") == expected_kind and r.get("path") == expected_root for r in (s.get("quiet_gallery") or {}).get("repos") or []), desc=f"提交 {expected_kind}")
+                submitted = wait_ext(
                     lambda s: (s.get("external_mount") or {}).get("open") is False
                     and any(r.get("kind") == expected_kind and r.get("path") == expected_root for r in (s.get("quiet_gallery") or {}).get("repos") or []),
                     f"{expected_kind} 仓库登记",
@@ -1990,7 +2825,7 @@ def run_live(args: argparse.Namespace) -> int:
                 )
                 repo = next(r for r in submitted["quiet_gallery"]["repos"] if r.get("kind") == expected_kind and r.get("path") == expected_root)
                 rid = repo["id"]
-                ready = session.wait_state(
+                ready = wait_ext(
                     lambda s: (s.get("quiet_gallery") or {}).get("loaded_repo") == rid
                     and (s.get("quiet_gallery") or {}).get("phase") == "ready"
                     and (s.get("quiet_gallery") or {}).get("total") == expected_count,
@@ -2006,18 +2841,16 @@ def run_live(args: argparse.Namespace) -> int:
                 return {"repo": repo, "name": name, "id": rid, "state": ready}
 
             siyuan = mount_happy("ext.siyuan.mount", "siyuan", ext["siyuan_workspace"], os.path.realpath(ext["siyuan_assets"]), "siyuan", 2, "思源验收", "mount-siyuan-ready")
-            shots = mount_happy("ext.screenshots.mount", "screenshots", ext["screenshots"], os.path.realpath(ext["screenshots"]), "screenshots", 2)
-            tg = mount_happy("ext.telegram.mount", "telegram", ext["tg_saved"], os.path.realpath(ext["tg_saved"]), "telegram", 2)
-            # 空目录：任意文件夹允许解析提交，扫描 0 张并显示空态；随后移除
-            session.cmd("mount", "open:folder", wait=lambda s: (s.get("external_mount") or {}).get("open") is True)
-            session.cmd("mount", f"pick:{ext['empty_dir']}", wait=lambda s: (s.get("external_mount") or {}).get("resolved") is True)
-            empty_resolved = session.wait_state(lambda s: (s.get("external_mount") or {}).get("resolved") is True, "空目录解析")
-            report.must(empty_resolved["external_mount"].get("can_submit") is True, "ext.empty.resolved", "空目录在任意文件夹预设下可解析（不崩溃）", "")
+            # 空目录：挂载本机文件夹入口允许解析提交，扫描 0 张并显示空态；随后移除
+            mount_via_menu("folder", "一级菜单进入挂载本机文件夹（空目录）")
+            cmd_ext("mount", f"pick:{ext['empty_dir']}", wait=lambda s: (s.get("external_mount") or {}).get("resolved") is True)
+            empty_resolved = wait_ext(lambda s: (s.get("external_mount") or {}).get("resolved") is True, "空目录解析")
+            report.must(empty_resolved["external_mount"].get("can_submit") is True, "ext.empty.resolved", "空目录在本机文件夹入口下可解析（不崩溃）", "")
             empty_name = empty_resolved["external_mount"]["default_name"]
-            session.cmd("mount", "submit", wait=lambda s: any(r.get("name") == empty_name and r.get("path") == os.path.realpath(ext["empty_dir"]) for r in (s.get("quiet_gallery") or {}).get("repos") or []))
-            empty_submitted = session.wait_state(lambda s: any(r.get("path") == os.path.realpath(ext["empty_dir"]) for r in (s.get("quiet_gallery") or {}).get("repos") or []), "空目录仓库出现")
+            cmd_ext("mount", "submit", wait=lambda s: any(r.get("name") == empty_name and r.get("path") == os.path.realpath(ext["empty_dir"]) for r in (s.get("quiet_gallery") or {}).get("repos") or []))
+            empty_submitted = wait_ext(lambda s: any(r.get("path") == os.path.realpath(ext["empty_dir"]) for r in (s.get("quiet_gallery") or {}).get("repos") or []), "空目录仓库出现")
             empty_repo = next(r for r in empty_submitted["quiet_gallery"]["repos"] if r.get("path") == os.path.realpath(ext["empty_dir"]))
-            session.wait_state(
+            wait_ext(
                 lambda s: (s.get("quiet_gallery") or {}).get("loaded_repo") == empty_repo["id"]
                 and (s.get("quiet_gallery") or {}).get("total") == 0,
                 "空目录扫描 0 张",
@@ -2025,7 +2858,7 @@ def run_live(args: argparse.Namespace) -> int:
             )
             report.add("ext.empty.scan", "空目录挂载扫描 0 张且不崩溃", "pass")
             session.shot("external-empty", session.main_id)
-            session.cmd("ext_repo", f"remove:{empty_repo['id']}", wait=lambda s: all(r.get("id") != empty_repo["id"] for r in (s.get("quiet_gallery") or {}).get("repos") or []))
+            cmd_ext("ext_repo", f"remove:{empty_repo['id']}", wait=lambda s: all(r.get("id") != empty_repo["id"] for r in (s.get("quiet_gallery") or {}).get("repos") or []))
             report.add("ext.empty.remove", "空目录仓库可断开移除", "pass")
             legacy = mount_happy("ext.folder.legacy", "folder", ext["legacy_folder"], os.path.realpath(ext["legacy_folder"]), "folder", 1, "旧仓库回归", "mount-folder-legacy")
 
@@ -2043,16 +2876,16 @@ def run_live(args: argparse.Namespace) -> int:
             if alt_case.exists() and str(alt_case) != ext["logseq_assets"]:
                 variants.append(("case", str(alt_case)))
             for label, variant in variants:
-                session.cmd("mount", "open:folder", wait=lambda s: (s.get("external_mount") or {}).get("open") is True)
-                session.cmd("mount", f"pick:{variant}", wait=lambda s: (s.get("external_mount") or {}).get("resolved") is True)
-                resolved = session.wait_state(
+                mount_via_menu("folder", f"一级菜单进入挂载本机文件夹（重复变体 {label}）")
+                cmd_ext("mount", f"pick:{variant}", wait=lambda s: (s.get("external_mount") or {}).get("resolved") is True)
+                resolved = wait_ext(
                     lambda s: (s.get("external_mount") or {}).get("resolved") is True
                     and (s.get("external_mount") or {}).get("scan_root") == logseq_assets,
                     f"重复变体解析 {label}",
                 )
                 report.must(resolved["external_mount"].get("scan_root") == logseq_assets, f"ext.dup.{label}.resolve", f"重复变体 {label} 规范到同一物理目录", str(resolved["external_mount"].get("scan_root")))
-                session.cmd("mount", "submit", wait=lambda s: (s.get("external_mount") or {}).get("open") is False, desc=f"提交重复变体 {label}")
-                duplicate = session.wait_state(
+                cmd_ext("mount", "submit", wait=lambda s: (s.get("external_mount") or {}).get("open") is False, desc=f"提交重复变体 {label}")
+                duplicate = wait_ext(
                     lambda s: (s.get("external_mount") or {}).get("open") is False,
                     f"重复变体 {label} 回归弹窗关闭",
                 )
@@ -2067,8 +2900,8 @@ def run_live(args: argparse.Namespace) -> int:
             logseq_repo_now = _repo_by_id(session.state(), logseq_id)
             report.must(logseq_repo_now is not None, "ext.offline.precondition", "Logseq 仓库仍在", "")
             # 先选中 Logseq 仓库并确认视图（避免当前是旧仓库视图），再等待其 ready。
-            session.cmd("ext_repo", f"select:{logseq_id}", wait=lambda s: (s.get("quiet_gallery") or {}).get("loaded_repo") == logseq_id and (s.get("quiet_gallery") or {}).get("phase") == "ready")
-            logseq_ready = session.wait_state(
+            cmd_ext("ext_repo", f"select:{logseq_id}", wait=lambda s: (s.get("quiet_gallery") or {}).get("loaded_repo") == logseq_id and (s.get("quiet_gallery") or {}).get("phase") == "ready")
+            logseq_ready = wait_ext(
                 lambda s: (s.get("quiet_gallery") or {}).get("loaded_repo") == logseq_id and (s.get("quiet_gallery") or {}).get("phase") == "ready",
                 "Logseq 仓库恢复到当前视图",
             )
@@ -2079,8 +2912,8 @@ def run_live(args: argparse.Namespace) -> int:
             if can_perm:
                 try:
                     os.chmod(perm_dir, 0o000)
-                    session.cmd("ext_repo", f"retry:{logseq_id}", wait=lambda s: (s.get("quiet_gallery") or {}).get("offline_notice") is not None, desc="权限丢失触发离线保留列表")
-                    offline = session.wait_state(
+                    cmd_ext("ext_repo", f"retry:{logseq_id}", wait=lambda s: (s.get("quiet_gallery") or {}).get("offline_notice") is not None, desc="权限丢失触发离线保留列表")
+                    offline = wait_ext(
                         lambda s: (s.get("quiet_gallery") or {}).get("offline_notice") is not None
                         and rect_center((s.get("named_rects") or {}).get("qg:offline-retry")) is not None,
                         "离线保留提示与重新连接按钮",
@@ -2094,7 +2927,7 @@ def run_live(args: argparse.Namespace) -> int:
                     session.shot("external-offline", session.main_id)
                     os.chmod(perm_dir, orig_mode | 0o700)
                     session.click_named(offline, "qg:offline-retry", session.main_id)
-                    recovered = session.wait_state(
+                    recovered = wait_ext(
                         lambda s: (s.get("quiet_gallery") or {}).get("offline_notice") is None
                         and (s.get("quiet_gallery") or {}).get("phase") == "ready"
                         and (s.get("quiet_gallery") or {}).get("total") == total_before,
@@ -2114,13 +2947,13 @@ def run_live(args: argparse.Namespace) -> int:
                 report.skip("ext.offline.recover", "恢复权限后重连", "当前以 root 运行")
 
             # 6) 断开 / 重新挂载（重连）动作
-            session.cmd("ext_repo", f"remove:{logseq_id}", wait=lambda s: all(r.get("id") != logseq_id for r in (s.get("quiet_gallery") or {}).get("repos") or []))
-            removed = session.wait_state(lambda s: all(r.get("id") != logseq_id for r in (s.get("quiet_gallery") or {}).get("repos") or []), "断开 Logseq 仓库")
+            cmd_ext("ext_repo", f"remove:{logseq_id}", wait=lambda s: all(r.get("id") != logseq_id for r in (s.get("quiet_gallery") or {}).get("repos") or []))
+            removed = wait_ext(lambda s: all(r.get("id") != logseq_id for r in (s.get("quiet_gallery") or {}).get("repos") or []), "断开 Logseq 仓库")
             report.must(all(r.get("id") != logseq_id for r in removed["quiet_gallery"]["repos"]), "ext.disconnect", "断开动作移除仓库登记", "")
-            session.cmd("mount", "open:logseq", wait=lambda s: (s.get("external_mount") or {}).get("open") is True and (s.get("external_mount") or {}).get("preset") == "logseq")
-            session.cmd("mount", f"pick:{ext['logseq_assets']}", wait=lambda s: (s.get("external_mount") or {}).get("resolved") is True and (s.get("external_mount") or {}).get("scan_root") == logseq_assets)
-            session.cmd("mount", "submit", wait=lambda s: any(r.get("kind") == "logseq" and r.get("path") == logseq_assets for r in (s.get("quiet_gallery") or {}).get("repos") or []))
-            reconnected = session.wait_state(
+            mount_via_menu("logseq", "一级菜单进入 Logseq 弹窗重新挂载")
+            cmd_ext("mount", f"pick:{ext['logseq_assets']}", wait=lambda s: (s.get("external_mount") or {}).get("resolved") is True and (s.get("external_mount") or {}).get("scan_root") == logseq_assets)
+            cmd_ext("mount", "submit", wait=lambda s: any(r.get("kind") == "logseq" and r.get("path") == logseq_assets for r in (s.get("quiet_gallery") or {}).get("repos") or []))
+            reconnected = wait_ext(
                 lambda s: any(r.get("kind") == "logseq" and r.get("path") == logseq_assets for r in (s.get("quiet_gallery") or {}).get("repos") or [])
                 and (s.get("quiet_gallery") or {}).get("phase") == "ready",
                 "重新挂载成功",
@@ -2129,15 +2962,1280 @@ def run_live(args: argparse.Namespace) -> int:
             report.must(any(r.get("kind") == "logseq" for r in reconnected["quiet_gallery"]["repos"]), "ext.reconnect", "断开后重新挂载成功", "")
             # 清理：关闭仓库（断开当前）
             new_logseq = next(r for r in reconnected["quiet_gallery"]["repos"] if r.get("kind") == "logseq")
-            session.cmd("ext_repo", f"remove:{new_logseq['id']}", wait=lambda s: all(r.get("id") != new_logseq["id"] for r in (s.get("quiet_gallery") or {}).get("repos") or []))
-            session.wait_state(lambda s: all(r.get("id") != new_logseq["id"] for r in (s.get("quiet_gallery") or {}).get("repos") or []), "清理重新挂载仓库")
+            cmd_ext("ext_repo", f"remove:{new_logseq['id']}", wait=lambda s: all(r.get("id") != new_logseq["id"] for r in (s.get("quiet_gallery") or {}).get("repos") or []))
+            wait_ext(lambda s: all(r.get("id") != new_logseq["id"] for r in (s.get("quiet_gallery") or {}).get("repos") or []), "清理重新挂载仓库")
             session.save_state_snapshot("external-final", session.state())
+
+            # 6.5) 旧配置兼容：预置 settings 中的截图目录/Telegram 旧挂载仍载入且可只读浏览
+            legacy_expected = {
+                "screenshots": (os.path.realpath(ext["screenshots"]), ext["expected"]["screenshots"]),
+                "telegram": (os.path.realpath(ext["tg_saved"]), ext["expected"]["telegram"]),
+            }
+            for kind, (expected_root, expected_count) in legacy_expected.items():
+                legacy_state = wait_ext(
+                    lambda s, k=kind, root=expected_root: any(
+                        r.get("kind") == k and r.get("path") == root
+                        for r in (s.get("quiet_gallery") or {}).get("repos") or []
+                    ),
+                    f"旧配置 {kind} 仓库仍在侧栏",
+                )
+                legacy_repo = next(
+                    r for r in legacy_state["quiet_gallery"]["repos"]
+                    if r.get("kind") == kind and r.get("path") == expected_root
+                )
+                legacy_ready = cmd_ext(
+                    "ext_repo",
+                    f"select:{legacy_repo['id']}",
+                    wait=lambda s, rid=legacy_repo["id"], n=expected_count: (s.get("quiet_gallery") or {}).get("loaded_repo") == rid
+                    and (s.get("quiet_gallery") or {}).get("phase") == "ready"
+                    and (s.get("quiet_gallery") or {}).get("total") == n,
+                    desc=f"旧配置 {kind} 仓库只读扫描",
+                )
+                report.must(
+                    (legacy_ready.get("quiet_gallery") or {}).get("total") == expected_count,
+                    f"ext.legacy.{kind}.scan",
+                    f"旧配置 {kind} 挂载可只读浏览 {expected_count} 张图",
+                    str((legacy_ready.get("quiet_gallery") or {}).get("total")),
+                )
+            session.shot("external-legacy-repos", session.main_id)
 
             # 7) 只读无副作用：源目录逐文件 sha256/mtime/mode 不变、无新文件
             digest_after = tree_digest(ext_root)
             report.must(digest_after == digest_before, "ext.readonly.digest", "全部外部夹具目录内容/权限/mtime 未被修改", f"entries={len(digest_after)} vs {len(digest_before)}")
 
-        report.phase("external-mount", phase_external)
+        run_phase("external-mount", phase_external)
+
+        def phase_external_vaults() -> None:
+            """Quiet / Obsidian / Logseq 文件版 / 思源接入弹窗的定向验证。
+
+            发现全部走隔离环境：mock quiet CLI 的 folders.json、隔离 HOME 下的
+            obsidian.json、`.logseq/graphs/*.transit` 文件名与 `.config/siyuan/workspace.json`；
+            手选通过 `mount=inject:<path>` 替代原生选择框后再真实点击手动选择/接入按钮，
+            不接触真实配置与目录，也不调系统授权或原生文件选择框。
+            """
+            def wait_ext(pred, desc: str = "", timeout: float = 15.0) -> dict:
+                return session.wait_state(pred, desc, timeout=timeout, pump=True)
+
+            def cmd_ext(key: str, value: str, wait=None, desc: str = "", timeout: float = 15.0, allow_error: bool = False) -> dict:
+                return session.cmd(key, value, wait=wait, desc=desc, timeout=timeout, allow_error=allow_error, pump=True)
+
+            def viewport_size(state: dict) -> tuple[float, float]:
+                vp = state.get("viewport") or {}
+                return float(vp.get("w") or 1080.0), float(vp.get("h") or 800.0)
+
+            def repo_for(state: dict, kind: str, path: str) -> dict | None:
+                target = os.path.realpath(path)
+                for repo in (state.get("quiet_gallery") or {}).get("repos") or []:
+                    if repo.get("kind") == kind and os.path.realpath(str(repo.get("path") or "")) == target:
+                        return repo
+                return None
+
+            def open_menu(desc: str) -> dict:
+                ready = wait_ext(lambda s: s.get("popup") != "external-add", "外部仓库一级菜单收起态", timeout=4.0)
+                sidebar = (ready.get("rects") or {}).get("sidebar_external_add")
+                if rect_center(sidebar) is None:
+                    ready = wait_ext(lambda s: rect_center((s.get("rects") or {}).get("sidebar_external_add")) is not None, "侧栏外部仓库 + 按钮矩形")
+                    sidebar = (ready.get("rects") or {}).get("sidebar_external_add")
+                session.click_rect(sidebar, session.main_id, "sidebar_external_add")
+                return wait_ext(
+                    lambda s: s.get("popup") == "external-add"
+                    and all(
+                        rect_center((s.get("named_rects") or {}).get(k)) is not None
+                        for k in ("ext_add:quiet", "ext_add:obsidian", "ext_add:logseq", "ext_add:siyuan")
+                    ),
+                    desc,
+                )
+
+            def open_vault(kind: str, desc: str = "") -> dict:
+                key = "ext_add:quiet" if kind == "quiet" else "ext_add:obsidian"
+                menu = open_menu(desc or f"外部仓库 + 菜单打开 {kind} 旧入口")
+                session.click_named(menu, key, session.main_id)
+                return wait_ext(
+                    lambda s: s.get("popup") != "external-add"
+                    and vault_picker_open(s, kind)
+                    and vault_picker_state(s, kind).get("loading") is False,
+                    desc or f"{kind} 表单完成自动发现",
+                )
+
+            def wait_closed(kind: str, desc: str, timeout: float = 8.0) -> dict:
+                return wait_ext(lambda s: not vault_picker_open(s, kind), desc, timeout=timeout)
+
+            def focus_return_check(kind: str, tag: str) -> None:
+                session.key("secondary-k")
+                restored = wait_ext(lambda s: s.get("panel_open") is True, f"{tag} 关闭后还焦根层", timeout=4.0)
+                report.must(restored.get("panel_open") is True, f"ext_vault.{kind}.{tag}.focus_restore", f"{kind} 关闭后焦点归还根层（secondary-k 打开搜索）", "")
+                session.key("escape")
+                wait_ext(lambda s: s.get("panel_open") is False, f"{tag} 收起还焦验证搜索面板", timeout=4.0)
+
+            def assert_scan_ready(repo_id: str, expected_count: int, tag: str) -> dict:
+                return wait_ext(
+                    lambda s: (s.get("quiet_gallery") or {}).get("loaded_repo") == repo_id
+                    and (s.get("quiet_gallery") or {}).get("phase") == "ready"
+                    and (s.get("quiet_gallery") or {}).get("total") == expected_count,
+                    f"{tag} 仓库扫描完成",
+                    timeout=25.0,
+                )
+
+            def remove_repo(repo_id: str, tag: str) -> None:
+                cmd_ext(
+                    "ext_repo",
+                    f"remove:{repo_id}",
+                    wait=lambda s: all(r.get("id") != repo_id for r in (s.get("quiet_gallery") or {}).get("repos") or []),
+                    desc=f"{tag} 清理仓库",
+                )
+
+            def same_path(left: object, right: object) -> bool:
+                left_text = str(left or "").strip()
+                right_text = str(right or "").strip()
+                return (
+                    bool(left_text)
+                    and bool(right_text)
+                    and os.path.realpath(left_text) == os.path.realpath(right_text)
+                )
+
+            def mount_state(state: dict) -> dict:
+                raw = state.get("external_mount")
+                return raw if isinstance(raw, dict) and raw.get("open") is True else {}
+
+            def mount_rect(state: dict, key: str) -> object:
+                mount = mount_state(state)
+                rect = (mount.get("rects") or {}).get(key)
+                if rect_center(rect) is not None:
+                    return rect
+                named = (state.get("named_rects") or {}).get(key)
+                return named if isinstance(named, list) else None
+
+            def mount_error_rect(state: dict) -> object:
+                return mount_rect(state, "mount:error")
+
+            def open_mount(kind: str, desc: str = "") -> dict:
+                label = "Logseq" if kind == "logseq" else "思源"
+                menu = open_menu(desc or f"外部仓库 + 菜单打开 {label} 入口")
+                session.click_named(menu, f"ext_add:{kind}", session.main_id)
+                return wait_ext(
+                    lambda s: s.get("popup") != "external-add"
+                    and mount_state(s).get("preset") == kind
+                    and mount_state(s).get("preset_kind") == kind
+                    and mount_state(s).get("loading") is False
+                    and rect_center(mount_rect(s, "mount:dialog")) is not None
+                    and rect_center(mount_rect(s, "mount:manual")) is not None,
+                    desc or f"{label} 自动发现弹窗完成加载",
+                )
+
+            def wait_mount_closed(desc: str, timeout: float = 8.0) -> dict:
+                return wait_ext(lambda s: not mount_state(s), desc, timeout=timeout)
+
+            def inject_mount_pick(path: str, desc: str) -> dict:
+                cmd_ext("mount", f"inject:{path}", wait=lambda s: mount_state(s).get("pending_pick") == path, desc=desc)
+                return wait_ext(lambda s: mount_state(s).get("pending_pick") == path, desc)
+
+            def choose_mount_manual(tag: str, path: str, desc: str) -> dict:
+                state = inject_mount_pick(path, desc)
+                rect = mount_rect(state, "mount:manual")
+                report.must(
+                    rect_center(rect) is not None,
+                    f"ext_vault.mount.{tag}.manual_click_rect",
+                    "手动选择入口有真实可点击矩形",
+                    str(rect),
+                )
+                session.click_named(state, "mount:manual", session.main_id)
+                return wait_ext(lambda s: mount_state(s).get("pending_pick") is None, desc, timeout=8.0)
+
+            mount_chrome_items = (
+                ("logo", "mount:logo", "品牌 Logo"),
+                ("manual", "mount:manual", "手动选择入口"),
+                ("confirm", "mount:submit", "接入按钮"),
+                ("cancel", "mount:cancel", "取消按钮"),
+                ("dir", "mount:dir", "目录行"),
+                ("choose", "mount:choose", "选择按钮"),
+                ("name", "mount:name", "名称输入框"),
+                ("close", "mount:close", "关闭按钮"),
+            )
+
+            def assert_mount_chrome(state: dict, kind: str, tag: str) -> dict:
+                mount = mount_state(state)
+                report.must(mount.get("open") is True, f"ext_vault.mount.{tag}.open", f"{kind} 接入弹窗保持打开", str(mount.get("open")))
+                report.must(
+                    mount.get("preset") == kind and mount.get("preset_kind") == kind,
+                    f"ext_vault.mount.{tag}.fixed_type",
+                    f"{kind} 一级菜单入口固定为 {kind} 类型",
+                    f"preset={mount.get('preset')} kind={mount.get('preset_kind')}",
+                )
+                report.must(
+                    mount.get("discovery_supported") is True,
+                    f"ext_vault.mount.{tag}.discovery_supported",
+                    f"{kind} 弹窗启用本机登记自动发现",
+                    str(mount.get("discovery_supported")),
+                )
+                notice = str(mount.get("readonly_notice") or "")
+                report.must(bool(notice) and "只读" in notice, f"ext_vault.mount.{tag}.readonly", f"{kind} 弹窗保留只读声明", notice)
+                title = str(mount.get("title") or "")
+                hint = str(mount.get("hint") or "")
+                report.must(bool(title.strip()), f"ext_vault.mount.{tag}.title", f"{kind} 弹窗标题非空", title)
+                report.must(bool(hint.strip()), f"ext_vault.mount.{tag}.hint", f"{kind} 弹窗说明非空", hint)
+                for short, key, label in mount_chrome_items:
+                    rect = mount_rect(state, key)
+                    report.must(
+                        rect_center(rect) is not None,
+                        f"ext_vault.mount.{tag}.{short}_rect",
+                        f"{kind} 弹窗{label}有真实矩形",
+                        str(rect),
+                    )
+                return mount
+
+            def assert_assets_only(state: dict, kind: str, expected_names: set[str], tag: str) -> None:
+                flat = (state.get("quiet_gallery") or {}).get("flat") or []
+                actual_names = {str(path).replace("\\", "/").rsplit("/", 1)[-1] for path in flat}
+                report.must(
+                    len(flat) == len(expected_names) and actual_names == expected_names,
+                    f"ext_vault.mount.{tag}.scan_files",
+                    f"{kind} 只扫描附件目录预期图片",
+                    f"flat={flat}",
+                )
+                forbidden = ("decoy", "pages", "journals") if kind == "logseq" else ("storage", "tmp", "leaked")
+                leaked = [path for path in flat if any(part in str(path) for part in forbidden)]
+                report.must(
+                    not leaked,
+                    f"ext_vault.mount.{tag}.assets_only",
+                    f"{kind} 未扫描内部目录/诱饵图",
+                    str(flat),
+                )
+
+            expected_asset_names = {
+                "logseq": {"logseq-a.png", "logseq-b.png"},
+                "siyuan": {"sy-a.png", "sy-b.png"},
+            }
+            manual_asset_names = {"logseq": {"manual.png"}, "siyuan": {"manual.png"}}
+
+            def assert_manual_rejected(kind: str, case: str, path: str, expected_error: str, msg_parts: tuple[str, ...]) -> None:
+                current = session.state()
+                before_repos = [
+                    (repo.get("id"), repo.get("path"))
+                    for repo in (current.get("quiet_gallery") or {}).get("repos") or []
+                ]
+                tag = f"{kind}.{case}"
+                choose_mount_manual(tag, path, f"{kind} 注入并点击手动选择拒绝 {case}")
+                rejected = wait_ext(
+                    lambda s: mount_state(s).get("open") is True
+                    and mount_state(s).get("error") == expected_error
+                    and mount_state(s).get("resolved") is False
+                    and mount_state(s).get("can_submit") is False
+                    and rect_center(mount_error_rect(s)) is not None,
+                    f"{kind} 拒绝无效路径 {case}",
+                )
+                mount = mount_state(rejected)
+                report.must(
+                    mount.get("error") == expected_error,
+                    f"ext_vault.mount.{tag}.error",
+                    f"{kind} {case} 返回 {expected_error}",
+                    str(mount.get("error")),
+                )
+                message = str(mount.get("error_message") or "")
+                report.must(
+                    all(part in message for part in msg_parts),
+                    f"ext_vault.mount.{tag}.message",
+                    f"{kind} {case} 给出可读错误提示",
+                    message,
+                )
+                report.must(
+                    mount.get("resolved") is False
+                    and mount.get("can_submit") is False
+                    and mount.get("scan_root") is None,
+                    f"ext_vault.mount.{tag}.blocked",
+                    f"{kind} {case} 阻止提交",
+                    f"resolved={mount.get('resolved')} can_submit={mount.get('can_submit')}",
+                )
+                report.must(
+                    rect_center(mount_error_rect(rejected)) is not None,
+                    f"ext_vault.mount.{tag}.error_rect",
+                    f"{kind} {case} 错误块有真实矩形",
+                    str(mount_error_rect(rejected)),
+                )
+                report.must(
+                    same_path(mount.get("selected"), path) and mount.get("pending_pick") is None,
+                    f"ext_vault.mount.{tag}.selection",
+                    f"{kind} {case} 记录被拒路径且注入已消费",
+                    f"selected={mount.get('selected')} pending={mount.get('pending_pick')}",
+                )
+                after_repos = [
+                    (repo.get("id"), repo.get("path"))
+                    for repo in (rejected.get("quiet_gallery") or {}).get("repos") or []
+                ]
+                report.must(
+                    after_repos == before_repos,
+                    f"ext_vault.mount.{tag}.no_repo",
+                    f"{kind} {case} 不产生挂载",
+                    f"{after_repos} vs {before_repos}",
+                )
+
+            sheets_by_kind: dict[str, list[tuple[str, list]]] = {
+                kind: [] for kind in ("quiet", "obsidian", "logseq", "siyuan")
+            }
+
+            def centered_shell_rect_ok(state: dict, kind: str, tag: str, raw_rect: object) -> list:
+                rect = [float(v) for v in raw_rect] if isinstance(raw_rect, list) and len(raw_rect) == 4 else []
+                report.must(rect_center(rect) is not None, f"ext_vault.{tag}.shell_rect", f"{kind} 表单壳有真实矩形", str(rect))
+                vw, vh = viewport_size(state)
+                problem = rect_centered_problem(rect, vw, vh)
+                report.must(problem == "", f"ext_vault.{tag}.shell_centered", f"{kind} 表单使用同一居中壳", problem or str(rect))
+                report.must(
+                    bool(rect) and 419.0 <= rect[2] <= 421.0,
+                    f"ext_vault.{tag}.shell_width420",
+                    f"{kind} 表单与本地挂载共用 420px 居中壳宽",
+                    str(rect),
+                )
+                report.must(rect_inside_viewport(rect, vw, vh), f"ext_vault.{tag}.shell_onscreen", f"{kind} 表单壳完整位于窗口内", f"{rect} viewport={vw}x{vh}")
+                if rect_center(rect) is not None:
+                    sheets_by_kind[kind].append((tag, rect))
+                return rect
+
+            def shell_rect_ok(state: dict, kind: str, tag: str) -> list:
+                return centered_shell_rect_ok(state, kind, tag, vault_picker_rect(state, "dialog", kind))
+
+            def mount_shell_rect_ok(state: dict, kind: str, tag: str) -> list:
+                return centered_shell_rect_ok(state, kind, tag, mount_rect(state, "mount:dialog"))
+
+            def assert_chrome(state: dict, kind: str, tag: str) -> None:
+                for key, label in (("logo", "品牌 Logo"), ("manual", "手动选择入口"), ("confirm", "确认按钮")):
+                    rect = vault_picker_rect(state, key, kind)
+                    report.must(rect_center(rect) is not None, f"ext_vault.{tag}.{key}_rect", f"{kind} 表单{label}有真实矩形", str(rect))
+
+            session.target(session.main_id)
+            cmd_ext("space", "gallery", wait=lambda s: s.get("space") == "gallery" and s.get("total") == 2)
+            wait_ext(lambda s: s.get("space") == "gallery" and s.get("total") == 2, "外部仓库发现验收进入图库空间")
+            readonly_keys = (
+                "quiet_auto",
+                "quiet_manual",
+                "obsidian_auto",
+                "obsidian_manual",
+                "logseq_auto",
+                "logseq_manual",
+                "logseq_invalid_no_config",
+                "logseq_invalid_no_assets",
+                "logseq_invalid_db_version",
+                "siyuan_auto",
+                "siyuan_legacy",
+                "siyuan_manual",
+                "siyuan_invalid_no_conf",
+                "siyuan_invalid_no_assets",
+                "siyuan_invalid_no_kernel",
+            )
+            readonly_roots = [Path(vault_fixtures[key]) for key in readonly_keys]
+            vault_digest_before = {str(path): tree_digest(path) for path in readonly_roots}
+            set_mock_quiet_libraries(vault_fixtures, [])
+            write_isolated_obsidian_config(env, work, [])
+            write_isolated_logseq_graphs(env, work, [])
+            write_isolated_siyuan_workspaces(env, work, [])
+
+            # 1) 空态 + 手选可达（Quiet / Obsidian 各自独立夹具；全程不触发原生选择框）
+            for kind in ("quiet", "obsidian"):
+                state = open_vault(kind, f"真实点击 + 菜单 {kind} 旧入口进入空态表单")
+                probe = vault_picker_state(state, kind)
+                report.must(
+                    probe.get("loading") is False and not probe.get("error") and not (probe.get("items") or []),
+                    f"ext_vault.{kind}.empty",
+                    f"{kind} 预览隔离环境未发现时展示空态",
+                    f"probe={probe}",
+                )
+                manual_rect_empty = vault_picker_rect(state, "manual", kind)
+                report.must(
+                    rect_center(manual_rect_empty) is not None,
+                    f"ext_vault.{kind}.empty.manual_rect",
+                    f"{kind} 空态仍渲染手动选择入口矩形",
+                    str(manual_rect_empty),
+                )
+                report.must(probe.get("can_confirm") is False, f"ext_vault.{kind}.empty.confirm_disabled", f"{kind} 空态未选目录时确认按钮不可提交", str(probe.get("can_confirm")))
+                first_rect = vault_picker_rect(state, "first", kind)
+                report.must(rect_center(first_rect) is None, f"ext_vault.{kind}.empty.no_item_rect", f"{kind} 空态不渲染发现行", str(first_rect))
+                shell_rect_ok(state, kind, f"{kind}.empty")
+                assert_chrome(state, kind, f"{kind}.empty")
+                session.shot(f"vault-{kind}-empty", session.main_id)
+                input_rect = vault_picker_rect(state, "input", kind)
+
+                session.key("escape")
+                closed = wait_closed(kind, f"{kind} 空态根焦点 Esc 关闭表单")
+                report.must(not vault_picker_open(closed, kind), f"ext_vault.{kind}.esc_root", f"{kind} 根焦点 Esc 关闭表单", "")
+                focus_return_check(kind, "empty")
+
+                if rect_center(input_rect) is not None:
+                    state = open_vault(kind, f"重新打开 {kind} 空态验证输入焦点 Esc")
+                    input_rect2 = vault_picker_rect(state, "input", kind)
+                    report.must(rect_center(input_rect2) is not None, f"ext_vault.{kind}.input_rect", f"{kind} 表单输入框有真实矩形", str(input_rect2))
+                    if isinstance(input_rect2, list) and len(input_rect2) == 4:
+                        x, y, w, h = (float(v) for v in input_rect2)
+                        # 命名矩形可能挂在整行容器上：与挂载弹窗一致，点输入区左侧真正的输入控件。
+                        session.click_rect([x + min(32.0, w / 2.0), y, 4.0, h], session.main_id, "vault:input")
+                        focused = wait_ext(lambda s: vault_picker_state(s, kind).get("input_focused") is True, f"{kind} 输入框聚焦")
+                        report.must(vault_picker_state(focused, kind).get("input_focused") is True, f"ext_vault.{kind}.input_focus", f"{kind} 输入框可真实聚焦", "")
+                        session.key("escape")
+                        esc_input = wait_closed(kind, f"{kind} 输入框聚焦 Esc 关闭表单")
+                        report.must(not vault_picker_open(esc_input, kind), f"ext_vault.{kind}.esc_input", f"{kind} 输入框聚焦时 Esc 关闭表单", "")
+
+                # 空态下手选：经现有注入命令替代原生选择框（真实手选按钮仍会拉起系统 rfd，不点击）→ 真实点击确认
+                state = open_vault(kind, f"重新打开 {kind} 空态走手动选择")
+                shell_before_raw = vault_picker_rect(state, "dialog", kind)
+                shell_before = (
+                    [float(v) for v in shell_before_raw]
+                    if isinstance(shell_before_raw, list) and len(shell_before_raw) == 4
+                    else []
+                )
+                manual_path = vault_fixtures[f"{kind}_manual"]
+                picker_cmd = "quiet_picker" if kind == "quiet" else "obsidian_picker"
+                report.must(
+                    rect_center(vault_picker_rect(state, "manual", kind)) is not None,
+                    f"ext_vault.{kind}.manual.rect",
+                    f"{kind} 表单手动选择入口有真实矩形",
+                    str(vault_picker_rect(state, "manual", kind)),
+                )
+                cmd_ext(
+                    picker_cmd,
+                    f"manual:{manual_path}",
+                    wait=lambda s: vault_picker_open(s, kind)
+                    and str(vault_picker_state(s, kind).get("selected") or "") != ""
+                    and os.path.realpath(str(vault_picker_state(s, kind).get("selected"))) == os.path.realpath(manual_path)
+                    and vault_picker_state(s, kind).get("can_confirm") is True,
+                    desc=f"注入 {kind} 手选路径（替代原生选择框）",
+                )
+                manual_state = wait_ext(
+                    lambda s: vault_picker_open(s, kind)
+                    and str(vault_picker_state(s, kind).get("selected") or "") != ""
+                    and os.path.realpath(str(vault_picker_state(s, kind).get("selected"))) == os.path.realpath(manual_path)
+                    and vault_picker_state(s, kind).get("can_confirm") is True,
+                    f"{kind} 手选路径落定且确认可用",
+                )
+                report.must(vault_picker_state(manual_state, kind).get("can_confirm") is True, f"ext_vault.{kind}.manual.can_confirm", f"{kind} 手选路径后可确认", str(vault_picker_state(manual_state, kind)))
+                shell_after = shell_rect_ok(manual_state, kind, f"{kind}.manual")
+                before_center = rect_center(shell_before)
+                after_center = rect_center(shell_after)
+                if before_center is not None and after_center is not None:
+                    same_shell = (
+                        all(abs(a - b) <= 1.5 for a, b in zip(before_center, after_center))
+                        and abs(float(shell_before[2]) - float(shell_after[2])) <= 1.0
+                    )
+                    report.must(same_shell, f"ext_vault.{kind}.manual.same_shell", f"{kind} 旧入口空态与手选表单共用同一居中壳（位置/宽度不跳变）", f"{shell_before} -> {shell_after}")
+                confirm_rect = vault_picker_rect(manual_state, "confirm", kind)
+                report.must(rect_center(confirm_rect) is not None, f"ext_vault.{kind}.manual.confirm_clickable", f"{kind} 手选解析后确认按钮可点击", str(confirm_rect))
+                session.click_rect(confirm_rect, session.main_id, "vault:confirm")
+                expected_count = int(vault_fixtures["expected"][f"{kind}_manual"])
+                registered = wait_ext(
+                    lambda s: not vault_picker_open(s, kind) and repo_for(s, kind, manual_path) is not None,
+                    f"{kind} 点击确认接入手选目录",
+                    timeout=20.0,
+                )
+                repo = repo_for(registered, kind, manual_path)
+                report.must(repo is not None, f"ext_vault.{kind}.manual.imported", f"{kind} 手选确认后登记只读仓库", str(repo))
+                if repo is not None:
+                    ready = assert_scan_ready(repo["id"], expected_count, f"ext_vault.{kind}.manual")
+                    report.must((ready.get("quiet_gallery") or {}).get("total") == expected_count, f"ext_vault.{kind}.manual.scan", f"{kind} 手选库只读扫描 {expected_count} 张图", str((ready.get("quiet_gallery") or {}).get("total")))
+                    remove_repo(repo["id"], f"ext_vault.{kind}.manual")
+
+            # 1b) Logseq 文件版 / 思源：空态、Esc/还焦、空态手选兜底、失效/无效路径拒绝
+            for kind in ("logseq", "siyuan"):
+                label = "Logseq" if kind == "logseq" else "思源"
+                state = open_mount(kind, f"真实点击 + 菜单 {label} 入口进入空态弹窗")
+                mount = assert_mount_chrome(state, kind, f"{kind}.empty")
+                report.must(
+                    mount.get("loading") is False
+                    and mount.get("discovery_error") is None
+                    and not (mount.get("candidates") or []),
+                    f"ext_vault.mount.{kind}.empty",
+                    f"{label} 隔离登记为空时展示发现空态",
+                    f"loading={mount.get('loading')} discovery_error={mount.get('discovery_error')} candidates={mount.get('candidates')}",
+                )
+                report.must(
+                    mount.get("selected") is None
+                    and mount.get("resolved") is False
+                    and mount.get("can_submit") is False
+                    and mount.get("error") is None
+                    and mount.get("error_message") is None,
+                    f"ext_vault.mount.{kind}.empty.unselected",
+                    f"{label} 空态未选中任何目录且不可提交",
+                    f"selected={mount.get('selected')} resolved={mount.get('resolved')} can_submit={mount.get('can_submit')}",
+                )
+                report.must(
+                    rect_center(mount_rect(state, "mount:candidate:0")) is None,
+                    f"ext_vault.mount.{kind}.empty.no_candidate_rect",
+                    f"{label} 空态不渲染候选行",
+                    str(mount_rect(state, "mount:candidate:0")),
+                )
+                report.must(
+                    rect_center(mount_error_rect(state)) is None,
+                    f"ext_vault.mount.{kind}.empty.no_error",
+                    f"{label} 空态不显示错误块",
+                    str(mount_error_rect(state)),
+                )
+                mount_shell_rect_ok(state, kind, f"{kind}.empty")
+                session.shot(f"vault-{kind}-empty", session.main_id)
+
+                session.key("escape")
+                closed = wait_mount_closed(f"{label} 空态根焦点 Esc 关闭接入弹窗")
+                report.must(
+                    not mount_state(closed),
+                    f"ext_vault.mount.{kind}.empty.esc_root",
+                    f"{label} 根焦点 Esc 关闭接入弹窗",
+                    "",
+                )
+                focus_return_check(kind, "empty")
+
+                state = open_mount(kind, f"重新打开 {label} 空态验证名称输入框 Esc")
+                name_box = mount_rect(state, "mount:name")
+                report.must(
+                    isinstance(name_box, list) and len(name_box) == 4,
+                    f"ext_vault.mount.{kind}.name_box",
+                    f"{label} 名称输入框有真实矩形",
+                    str(name_box),
+                )
+                if isinstance(name_box, list) and len(name_box) == 4:
+                    # 探针挂在整行容器上；与挂载弹窗一致，点输入区左侧真实输入控件。
+                    session.click_rect(
+                        [float(name_box[0]) + 32.0, float(name_box[1]), 4.0, float(name_box[3])],
+                        session.main_id,
+                        "mount:name input",
+                    )
+                    focused = wait_ext(
+                        lambda s: mount_state(s).get("name_focused") is True,
+                        f"{label} 名称输入框聚焦",
+                    )
+                    report.must(
+                        mount_state(focused).get("name_focused") is True,
+                        f"ext_vault.mount.{kind}.name_focus",
+                        f"{label} 名称输入框可真实聚焦",
+                        "",
+                    )
+                    session.key("escape")
+                    esc_input = wait_mount_closed(f"{label} 名称输入框聚焦 Esc 关闭接入弹窗")
+                    report.must(
+                        not mount_state(esc_input),
+                        f"ext_vault.mount.{kind}.input_focus_esc",
+                        f"{label} 名称输入框聚焦时 Esc 关闭弹窗",
+                        "",
+                    )
+
+                # 空态手动兜底：注入目录替代原生选择框 → 真实点击手选入口 → 真实点击接入
+                state = open_mount(kind, f"重新打开 {label} 空态走手动选择兜底")
+                empty_probe = assert_mount_chrome(state, kind, f"{kind}.manual_open")
+                report.must(
+                    not (empty_probe.get("candidates") or []),
+                    f"ext_vault.mount.{kind}.manual.empty",
+                    f"{label} 手选前仍为空态",
+                    str(empty_probe.get("candidates")),
+                )
+                manual_root = vault_fixtures[f"{kind}_manual"]
+                manual_assets = (
+                    os.path.join(manual_root, "assets")
+                    if kind == "logseq"
+                    else os.path.join(manual_root, "data", "assets")
+                )
+                choose_mount_manual(f"{kind}.manual", manual_root, f"{label} 注入手选路径并真实点击手动选择入口")
+                resolved = wait_ext(
+                    lambda s: mount_state(s).get("open") is True
+                    and mount_state(s).get("resolved") is True
+                    and same_path(mount_state(s).get("selected_root"), manual_root)
+                    and same_path(mount_state(s).get("scan_root"), manual_assets),
+                    f"{label} 手动选择解析图谱/工作区根",
+                )
+                hand = mount_state(resolved)
+                report.must(
+                    same_path(hand.get("selected"), manual_root),
+                    f"ext_vault.mount.{kind}.manual.selected",
+                    f"{label} 手选路径已记录",
+                    str(hand.get("selected")),
+                )
+                report.must(
+                    same_path(hand.get("selected_root"), manual_root),
+                    f"ext_vault.mount.{kind}.manual.selected_root",
+                    f"{label} 选中根为手选目录",
+                    str(hand.get("selected_root")),
+                )
+                report.must(
+                    same_path(hand.get("scan_root"), manual_assets),
+                    f"ext_vault.mount.{kind}.manual.scan_root",
+                    f"{label} 手选解析到附件目录",
+                    str(hand.get("scan_root")),
+                )
+                report.must(
+                    hand.get("manual_selected") is True,
+                    f"ext_vault.mount.{kind}.manual.flag",
+                    f"{label} 手选目录标记为手动选择",
+                    str(hand.get("manual_selected")),
+                )
+                report.must(
+                    hand.get("resolved") is True and hand.get("can_submit") is True,
+                    f"ext_vault.mount.{kind}.manual.can_submit",
+                    f"{label} 手选解析后允许接入",
+                    f"resolved={hand.get('resolved')} can_submit={hand.get('can_submit')}",
+                )
+                report.must(
+                    bool(hand.get("default_name")),
+                    f"ext_vault.mount.{kind}.manual.default_name",
+                    f"{label} 手选解析后给出默认名",
+                    str(hand.get("default_name")),
+                )
+                report.must(
+                    hand.get("error") is None
+                    and hand.get("error_message") is None
+                    and rect_center(mount_error_rect(resolved)) is None,
+                    f"ext_vault.mount.{kind}.manual.no_error",
+                    f"{label} 手选成功无错误块",
+                    f"error={hand.get('error')} msg={hand.get('error_message')}",
+                )
+                mount_shell_rect_ok(resolved, kind, f"{kind}.manual")
+                assert_mount_chrome(resolved, kind, f"{kind}.manual")
+                session.shot(f"vault-{kind}-manual", session.main_id)
+                session.click_named(resolved, "mount:submit", session.main_id)
+                expected_count = int(vault_fixtures["expected"][f"{kind}_manual"])
+                registered = wait_ext(
+                    lambda s: not mount_state(s) and repo_for(s, kind, manual_assets) is not None,
+                    f"{label} 点击接入提交手选目录",
+                    timeout=20.0,
+                )
+                repo = repo_for(registered, kind, manual_assets)
+                report.must(
+                    repo is not None,
+                    f"ext_vault.mount.{kind}.manual.imported",
+                    f"{label} 手选接入后登记只读仓库",
+                    str(repo),
+                )
+                if repo is not None:
+                    report.must(
+                        repo.get("kind") == kind and same_path(repo.get("path"), manual_assets),
+                        f"ext_vault.mount.{kind}.manual.repo_path",
+                        f"{label} 手选仓库类型与扫描根正确",
+                        str(repo),
+                    )
+                    ready = assert_scan_ready(repo["id"], expected_count, f"ext_vault.mount.{kind}.manual")
+                    report.must(
+                        (ready.get("quiet_gallery") or {}).get("total") == expected_count,
+                        f"ext_vault.mount.{kind}.manual.scan",
+                        f"{label} 手选库只读扫描 {expected_count} 张图",
+                        str((ready.get("quiet_gallery") or {}).get("total")),
+                    )
+                    assert_assets_only(ready, kind, manual_asset_names[kind], f"{kind}.manual")
+                    remove_repo(repo["id"], f"ext_vault.mount.{kind}.manual")
+
+                state = open_mount(kind, f"重新打开 {label} 弹窗验证失效路径与无效源拒绝")
+                if kind == "logseq":
+                    assert_manual_rejected("logseq", "stale", vault_fixtures["logseq_stale"], "Missing", ("不存在",))
+                    assert_manual_rejected(
+                        "logseq",
+                        "db_version",
+                        vault_fixtures["logseq_invalid_db_version"],
+                        "LogseqDatabaseVersion",
+                        ("数据库版", "文件版"),
+                    )
+                    assert_manual_rejected(
+                        "logseq",
+                        "no_assets",
+                        vault_fixtures["logseq_invalid_no_assets"],
+                        "LogseqAssetsMissing",
+                        ("assets",),
+                    )
+                else:
+                    assert_manual_rejected("siyuan", "stale", vault_fixtures["siyuan_stale"], "Missing", ("不存在",))
+                    assert_manual_rejected(
+                        "siyuan",
+                        "no_assets",
+                        vault_fixtures["siyuan_invalid_no_assets"],
+                        "SiYuanAssetsMissing",
+                        ("data/assets",),
+                    )
+                session.key("escape")
+                closed = wait_mount_closed(f"{label} 错误态后根焦点 Esc 关闭接入弹窗")
+                report.must(
+                    not mount_state(closed),
+                    f"ext_vault.mount.{kind}.invalid.esc_close",
+                    f"{label} 错误态后根焦点 Esc 关闭弹窗",
+                    "",
+                )
+
+            # 2) 配置模拟仓库后的自动发现：Quiet mock CLI + 隔离 Obsidian 配置
+            set_mock_quiet_libraries(
+                vault_fixtures,
+                [{
+                    "name": vault_fixtures["quiet_auto_name"],
+                    "path": vault_fixtures["quiet_auto"],
+                    "default": True,
+                    "available": True,
+                }],
+            )
+            write_isolated_obsidian_config(env, work, [Path(vault_fixtures["obsidian_auto"])])
+            for kind in ("quiet", "obsidian"):
+                expected_path = vault_fixtures[f"{kind}_auto"]
+                expected_name = vault_fixtures[f"{kind}_auto_name"]
+                expected_count = int(vault_fixtures["expected"][f"{kind}_auto"])
+                state = open_vault(kind, f"真实点击 + 菜单 {kind} 旧入口打开配置模拟仓库后的自动发现")
+                probe = vault_picker_state(state, kind)
+                items = probe.get("items") or []
+                match = [
+                    item for item in items
+                    if isinstance(item, dict)
+                    and str(item.get("name") or "") == expected_name
+                    and os.path.realpath(vault_item_path(item)) == os.path.realpath(expected_path)
+                ]
+                report.must(len(match) == 1, f"ext_vault.{kind}.auto.discovered", f"{kind} 自动发现模拟仓库（名称/路径一致）", f"items={items}")
+                report.must(probe.get("loading") is False and not probe.get("error"), f"ext_vault.{kind}.auto.loaded", f"{kind} 自动发现结束且无错误", f"loading={probe.get('loading')} error={probe.get('error')}")
+                first_rect = vault_picker_rect(state, "first", kind)
+                report.must(rect_center(first_rect) is not None, f"ext_vault.{kind}.auto.first_rect", f"{kind} 自动发现行有可点击矩形", str(first_rect))
+                shell_rect_ok(state, kind, f"{kind}.auto")
+                assert_chrome(state, kind, f"{kind}.auto")
+                session.shot(f"vault-{kind}-discovered", session.main_id)
+                session.click_rect(first_rect, session.main_id, "vault:first")
+                after = wait_ext(
+                    lambda s: repo_for(s, kind, expected_path) is not None
+                    or (vault_picker_open(s, kind) and vault_picker_state(s, kind).get("can_confirm") is True),
+                    f"{kind} 点击自动发现行后选中或直接接入",
+                )
+                if repo_for(after, kind, expected_path) is None:
+                    confirm_rect = vault_picker_rect(after, "confirm", kind)
+                    report.must(rect_center(confirm_rect) is not None, f"ext_vault.{kind}.auto.confirm_rect", f"{kind} 选中自动发现行后确认按钮可点击", str(confirm_rect))
+                    session.click_rect(confirm_rect, session.main_id, "vault:confirm")
+                registered = wait_ext(
+                    lambda s: not vault_picker_open(s, kind) and repo_for(s, kind, expected_path) is not None,
+                    f"{kind} 自动发现仓库接入完成",
+                    timeout=20.0,
+                )
+                repo = repo_for(registered, kind, expected_path)
+                report.must(repo is not None, f"ext_vault.{kind}.auto.imported", f"{kind} 自动发现仓库登记到侧栏", str(repo))
+                if repo is not None:
+                    ready = assert_scan_ready(repo["id"], expected_count, f"ext_vault.{kind}.auto")
+                    report.must((ready.get("quiet_gallery") or {}).get("total") == expected_count, f"ext_vault.{kind}.auto.scan", f"{kind} 自动发现库只读扫描 {expected_count} 张图", str((ready.get("quiet_gallery") or {}).get("total")))
+                    remove_repo(repo["id"], f"ext_vault.{kind}.auto")
+
+            # 2b) Logseq 文件版 / 思源自动发现：有效/过期/重复/无效源过滤、真实点击候选 + 接入确认
+            logseq_registry_files = write_isolated_logseq_graphs(
+                env,
+                work,
+                [
+                    vault_fixtures["logseq_auto"],
+                    vault_fixtures["logseq_alias_entry"],
+                    vault_fixtures["logseq_stale"],
+                    vault_fixtures["logseq_invalid_no_config"],
+                    vault_fixtures["logseq_invalid_no_assets"],
+                    vault_fixtures["logseq_invalid_db_version"],
+                ],
+            )
+            report.must(
+                len(logseq_registry_files) == 6,
+                "ext_vault.mount.logseq.registry_fixture",
+                "隔离 Logseq 登记包含有效/别名/过期/无效条目",
+                str([Path(path).name for path in logseq_registry_files]),
+            )
+            siyuan_entries = [
+                vault_fixtures["siyuan_auto"],
+                vault_fixtures["siyuan_auto"],
+                vault_fixtures["siyuan_alias_entry"],
+                vault_fixtures["siyuan_legacy"],
+                vault_fixtures["siyuan_stale"],
+                vault_fixtures["siyuan_invalid_no_conf"],
+                vault_fixtures["siyuan_invalid_no_assets"],
+                vault_fixtures["siyuan_invalid_no_kernel"],
+            ]
+            siyuan_registry = write_isolated_siyuan_workspaces(env, work, siyuan_entries)
+            report.must(
+                siyuan_registry == isolated_siyuan_workspace_json_path(env, work)
+                and json.loads(siyuan_registry.read_text(encoding="utf-8")) == siyuan_entries,
+                "ext_vault.mount.siyuan.registry_fixture",
+                "隔离思源登记包含有效/重复/别名/旧版/过期/无效条目",
+                str(siyuan_entries),
+            )
+
+            def candidate_matches(state: dict, name: str, root: str) -> list[int]:
+                candidates = mount_state(state).get("candidates") or []
+                return [
+                    ix for ix, item in enumerate(candidates)
+                    if isinstance(item, dict)
+                    and str(item.get("name") or "") == name
+                    and same_path(item.get("root"), root)
+                ]
+
+            def confirm_discovered_candidate(
+                kind: str,
+                label: str,
+                state: dict,
+                expected_name: str,
+                expected_root: str,
+                expected_assets: str,
+                expected_count: int,
+                expected_names: set[str],
+                tag: str,
+                shot_prefix: str,
+            ) -> None:
+                matches = candidate_matches(state, expected_name, expected_root)
+                report.must(
+                    len(matches) == 1,
+                    f"ext_vault.mount.{tag}.index",
+                    f"{label} 候选在发现列表中唯一可定位",
+                    f"matches={matches} candidates={mount_state(state).get('candidates')}",
+                )
+                if len(matches) != 1:
+                    return
+                ix = matches[0]
+                candidate_rect = mount_rect(state, f"mount:candidate:{ix}")
+                report.must(
+                    rect_center(candidate_rect) is not None,
+                    f"ext_vault.mount.{tag}.candidate_rect",
+                    f"{label} 候选行有真实可点击矩形",
+                    str(candidate_rect),
+                )
+                if rect_center(candidate_rect) is None:
+                    return
+
+                session.click_named(state, f"mount:candidate:{ix}", session.main_id)
+                selected = wait_ext(
+                    lambda s: mount_state(s).get("open") is True
+                    and mount_state(s).get("resolved") is True
+                    and same_path(mount_state(s).get("selected_root"), expected_root),
+                    f"{label} 真实点击候选行完成选中",
+                )
+                chosen = mount_state(selected)
+                report.must(
+                    chosen.get("open") is True,
+                    f"ext_vault.mount.{tag}.click_keeps_open",
+                    f"{label} 点选候选后弹窗保持打开等待确认",
+                    str(chosen.get("open")),
+                )
+                report.must(
+                    same_path(chosen.get("selected"), expected_root),
+                    f"ext_vault.mount.{tag}.selected",
+                    f"{label} 选中原始候选根",
+                    str(chosen.get("selected")),
+                )
+                report.must(
+                    same_path(chosen.get("selected_root"), expected_root),
+                    f"ext_vault.mount.{tag}.selected_root",
+                    f"{label} 解析选中根为候选根",
+                    str(chosen.get("selected_root")),
+                )
+                report.must(
+                    same_path(chosen.get("scan_root"), expected_assets),
+                    f"ext_vault.mount.{tag}.scan_root",
+                    f"{label} 解析扫描根为附件目录",
+                    str(chosen.get("scan_root")),
+                )
+                report.must(
+                    chosen.get("resolved") is True
+                    and chosen.get("can_submit") is True
+                    and chosen.get("manual_selected") is False,
+                    f"ext_vault.mount.{tag}.selection_flags",
+                    f"{label} 点选候选后可接入且标记为自动候选",
+                    f"resolved={chosen.get('resolved')} can_submit={chosen.get('can_submit')} manual={chosen.get('manual_selected')}",
+                )
+                chosen_list = chosen.get("candidates") or []
+                chosen_item = next(
+                    (
+                        item for item in chosen_list
+                        if isinstance(item, dict) and same_path(item.get("root"), expected_root)
+                    ),
+                    {},
+                )
+                others_selected = [
+                    item.get("name")
+                    for item in chosen_list
+                    if isinstance(item, dict)
+                    and not same_path(item.get("root"), expected_root)
+                    and item.get("selected") is True
+                ]
+                report.must(
+                    chosen_item.get("selected") is True
+                    and chosen_item.get("imported") is False
+                    and not others_selected,
+                    f"ext_vault.mount.{tag}.candidate_selected",
+                    f"{label} 候选行进入选中态且尚未挂载",
+                    str(chosen_list),
+                )
+                report.must(
+                    bool(chosen.get("default_name")),
+                    f"ext_vault.mount.{tag}.default_name",
+                    f"{label} 点选候选后填入默认名",
+                    str(chosen.get("default_name")),
+                )
+                report.must(
+                    chosen.get("error") is None
+                    and chosen.get("error_message") is None
+                    and rect_center(mount_error_rect(selected)) is None,
+                    f"ext_vault.mount.{tag}.no_error",
+                    f"{label} 候选选中无错误块",
+                    f"error={chosen.get('error')} msg={chosen.get('error_message')}",
+                )
+                report.must(
+                    repo_for(selected, kind, expected_assets) is None,
+                    f"ext_vault.mount.{tag}.pending_confirm",
+                    f"{label} 点选候选不直接挂载，需真实点击接入确认",
+                    "",
+                )
+                session.shot(f"{shot_prefix}-selected", session.main_id)
+
+                session.click_named(selected, "mount:submit", session.main_id)
+                registered = wait_ext(
+                    lambda s: not mount_state(s) and repo_for(s, kind, expected_assets) is not None,
+                    f"{label} 自动发现候选真实点击接入登记仓库",
+                    timeout=20.0,
+                )
+                repo = repo_for(registered, kind, expected_assets)
+                report.must(
+                    repo is not None,
+                    f"ext_vault.mount.{tag}.imported",
+                    f"{label} 自动发现候选登记到侧栏",
+                    str(repo),
+                )
+                if repo is not None:
+                    report.must(
+                        repo.get("kind") == kind and same_path(repo.get("path"), expected_assets),
+                        f"ext_vault.mount.{tag}.repo_path",
+                        f"{label} 自动发现仓库类型与扫描根正确",
+                        str(repo),
+                    )
+                    report.must(
+                        repo.get("name") == chosen.get("default_name"),
+                        f"ext_vault.mount.{tag}.repo_name",
+                        f"{label} 自动发现仓库使用候选默认名",
+                        f"{repo.get('name')!r} vs {chosen.get('default_name')!r}",
+                    )
+                    ready = assert_scan_ready(repo["id"], expected_count, f"ext_vault.mount.{tag}")
+                    report.must(
+                        (ready.get("quiet_gallery") or {}).get("total") == expected_count,
+                        f"ext_vault.mount.{tag}.scan",
+                        f"{label} 自动发现库只读扫描 {expected_count} 张图",
+                        str((ready.get("quiet_gallery") or {}).get("total")),
+                    )
+                    assert_assets_only(ready, kind, expected_names, tag)
+                    remove_repo(repo["id"], f"ext_vault.mount.{tag}")
+
+            # Logseq 文件版：单候选（被过滤的无效源不出现在列表）
+            kind = "logseq"
+            label = "Logseq"
+            expected_root = vault_fixtures["logseq_auto"]
+            expected_name = vault_fixtures["logseq_auto_name"]
+            expected_assets = os.path.join(expected_root, "assets")
+            expected_count = int(vault_fixtures["expected"]["logseq_auto"])
+            state = open_mount(kind, "真实点击 + 菜单 Logseq 入口打开自动发现弹窗")
+            state = wait_ext(
+                lambda s: mount_state(s).get("loading") is False
+                and mount_state(s).get("discovery_error") is None
+                and len(mount_state(s).get("candidates") or []) == 1
+                and rect_center(mount_rect(s, "mount:candidate:0")) is not None,
+                "Logseq 有效候选真实渲染",
+            )
+            mount = assert_mount_chrome(state, kind, "logseq.auto")
+            report.must(
+                mount.get("loading") is False and mount.get("discovery_error") is None,
+                "ext_vault.mount.logseq.auto.loaded",
+                "Logseq 自动发现完成且无错误",
+                f"loading={mount.get('loading')} discovery_error={mount.get('discovery_error')}",
+            )
+            candidates = mount.get("candidates") or []
+            report.must(
+                len(candidates) == 1,
+                "ext_vault.mount.logseq.auto.dedup",
+                "Logseq 有效候选去重且过滤过期/无效源后仅剩 1 个",
+                str(candidates),
+            )
+            candidate = candidates[0] if candidates else {}
+            report.must(
+                str(candidate.get("name") or "") == expected_name
+                and same_path(candidate.get("root"), expected_root)
+                and same_path(candidate.get("scan_root"), expected_assets),
+                "ext_vault.mount.logseq.auto.candidate",
+                "Logseq 候选名称/根/附件扫描根与隔离夹具一致",
+                str(candidate),
+            )
+            report.must(
+                candidate.get("needs_confirmation") is False,
+                "ext_vault.mount.logseq.auto.evidence",
+                "Logseq 文件版候选无需待确认标记",
+                str(candidate.get("needs_confirmation")),
+            )
+            report.must(
+                candidate.get("selected") is False and candidate.get("imported") is False,
+                "ext_vault.mount.logseq.auto.initial_candidate",
+                "Logseq 候选初始未选中且未挂载",
+                str(candidate),
+            )
+            report.must(
+                mount.get("selected") is None
+                and mount.get("resolved") is False
+                and mount.get("can_submit") is False
+                and mount.get("manual_selected") is False
+                and mount.get("error") is None,
+                "ext_vault.mount.logseq.auto.unselected",
+                "Logseq 自动列出候选后仍等待用户点选确认",
+                f"selected={mount.get('selected')} resolved={mount.get('resolved')} can_submit={mount.get('can_submit')}",
+            )
+            manual_rect = mount_rect(state, "mount:manual")
+            report.must(
+                rect_center(manual_rect) is not None,
+                "ext_vault.mount.logseq.auto.manual_rect",
+                "Logseq 有候选时仍保留手选兜底入口",
+                str(manual_rect),
+            )
+            mount_shell_rect_ok(state, kind, "logseq.auto")
+            session.shot("vault-logseq-discovered", session.main_id)
+            confirm_discovered_candidate(
+                kind,
+                label,
+                state,
+                expected_name,
+                expected_root,
+                expected_assets,
+                expected_count,
+                expected_asset_names["logseq"],
+                "logseq.auto",
+                "vault-logseq",
+            )
+
+            # 思源：现代正例（嵌套 kernelVersion）、旧版正例（无 kernelVersion 但有可信字段）、
+            # 稀疏反例（无 kernelVersion 且无其他证据，标记待确认而非静默丢弃）
+            siyuan_auto_root = vault_fixtures["siyuan_auto"]
+            siyuan_legacy_root = vault_fixtures["siyuan_legacy"]
+            siyuan_pending_root = vault_fixtures["siyuan_invalid_no_kernel"]
+            siyuan_auto_assets = os.path.join(siyuan_auto_root, "data", "assets")
+            siyuan_legacy_assets = os.path.join(siyuan_legacy_root, "data", "assets")
+            siyuan_pending_assets = os.path.join(siyuan_pending_root, "data", "assets")
+            siyuan_expected = (
+                ("auto", vault_fixtures["siyuan_auto_name"], siyuan_auto_root, siyuan_auto_assets, False),
+                ("legacy", vault_fixtures["siyuan_legacy_name"], siyuan_legacy_root, siyuan_legacy_assets, False),
+                ("pending", Path(siyuan_pending_root).name, siyuan_pending_root, siyuan_pending_assets, True),
+            )
+            state = open_mount("siyuan", "真实点击 + 菜单 思源 入口打开自动发现弹窗")
+            state = wait_ext(
+                lambda s: mount_state(s).get("loading") is False
+                and mount_state(s).get("discovery_error") is None
+                and len(mount_state(s).get("candidates") or []) == 3
+                and all(rect_center(mount_rect(s, f"mount:candidate:{ix}")) is not None for ix in range(3)),
+                "思源自动发现候选真实渲染",
+            )
+            mount = assert_mount_chrome(state, "siyuan", "siyuan.auto")
+            report.must(
+                mount.get("loading") is False and mount.get("discovery_error") is None,
+                "ext_vault.mount.siyuan.auto.loaded",
+                "思源自动发现完成且无错误",
+                f"loading={mount.get('loading')} discovery_error={mount.get('discovery_error')}",
+            )
+            candidates = mount.get("candidates") or []
+            report.must(
+                len(candidates) == 3,
+                "ext_vault.mount.siyuan.auto.dedup",
+                "思源候选去重且过滤过期/无效源后保留现代/旧版/待确认 3 个",
+                str(candidates),
+            )
+            for slot, expected_cand_name, expected_cand_root, expected_cand_assets, expected_confirm in siyuan_expected:
+                matches = [
+                    ix for ix, item in enumerate(candidates)
+                    if isinstance(item, dict)
+                    and str(item.get("name") or "") == expected_cand_name
+                    and same_path(item.get("root"), expected_cand_root)
+                ]
+                report.must(
+                    len(matches) == 1,
+                    f"ext_vault.mount.siyuan.auto.{slot}_located",
+                    f"思源 {slot} 候选在发现列表中唯一存在",
+                    f"matches={matches} candidates={candidates}",
+                )
+                if len(matches) != 1:
+                    continue
+                item = candidates[matches[0]]
+                report.must(
+                    str(item.get("name") or "") == expected_cand_name
+                    and same_path(item.get("root"), expected_cand_root)
+                    and same_path(item.get("scan_root"), expected_cand_assets),
+                    "ext_vault.mount.siyuan.auto.candidate" if slot == "auto" else f"ext_vault.mount.siyuan.auto.{slot}_candidate",
+                    f"思源 {slot} 候选名称/根/附件扫描根与隔离夹具一致",
+                    str(item),
+                )
+                report.must(
+                    item.get("selected") is False
+                    and item.get("imported") is False
+                    and item.get("needs_confirmation") is expected_confirm,
+                    "ext_vault.mount.siyuan.auto.evidence" if slot == "auto" else f"ext_vault.mount.siyuan.auto.{slot}_evidence",
+                    f"思源 {slot} 候选初始未选中且确认等级符合配置证据",
+                    f"item={item} expected_needs_confirmation={expected_confirm}",
+                )
+                item_rect = mount_rect(state, f"mount:candidate:{matches[0]}")
+                report.must(
+                    rect_center(item_rect) is not None,
+                    f"ext_vault.mount.siyuan.auto.{slot}_rect",
+                    f"思源 {slot} 候选行有真实可点击矩形",
+                    str(item_rect),
+                )
+            report.must(
+                mount.get("selected") is None
+                and mount.get("resolved") is False
+                and mount.get("can_submit") is False
+                and mount.get("manual_selected") is False
+                and mount.get("error") is None,
+                "ext_vault.mount.siyuan.auto.unselected",
+                "思源自动列出候选后仍等待用户点选确认",
+                f"selected={mount.get('selected')} resolved={mount.get('resolved')} can_submit={mount.get('can_submit')}",
+            )
+            manual_rect = mount_rect(state, "mount:manual")
+            report.must(
+                rect_center(manual_rect) is not None,
+                "ext_vault.mount.siyuan.auto.manual_rect",
+                "思源有候选时仍保留手选兜底入口",
+                str(manual_rect),
+            )
+            mount_shell_rect_ok(state, "siyuan", "siyuan.auto")
+            session.shot("vault-siyuan-discovered", session.main_id)
+            confirm_discovered_candidate(
+                "siyuan",
+                "思源现代版",
+                state,
+                vault_fixtures["siyuan_auto_name"],
+                siyuan_auto_root,
+                siyuan_auto_assets,
+                int(vault_fixtures["expected"]["siyuan_auto"]),
+                expected_asset_names["siyuan"],
+                "siyuan.auto",
+                "vault-siyuan-auto",
+            )
+
+            legacy_state = open_mount("siyuan", "真实点击 + 菜单 思源 入口打开旧版正例")
+            legacy_state = wait_ext(
+                lambda s: mount_state(s).get("loading") is False
+                and mount_state(s).get("discovery_error") is None
+                and len(mount_state(s).get("candidates") or []) == 3
+                and all(rect_center(mount_rect(s, f"mount:candidate:{ix}")) is not None for ix in range(3)),
+                "思源旧版正例候选真实渲染",
+            )
+            legacy_mount = assert_mount_chrome(legacy_state, "siyuan", "siyuan.legacy")
+            report.must(
+                legacy_mount.get("loading") is False and legacy_mount.get("discovery_error") is None,
+                "ext_vault.mount.siyuan.legacy.loaded",
+                "思源旧版正例发现完成且无错误",
+                f"loading={legacy_mount.get('loading')} discovery_error={legacy_mount.get('discovery_error')}",
+            )
+            legacy_candidates = legacy_mount.get("candidates") or []
+            report.must(
+                len(legacy_candidates) == 3,
+                "ext_vault.mount.siyuan.legacy.candidates",
+                "思源旧版正例弹窗仍列出同一组 3 个候选（含待确认反例）",
+                str(legacy_candidates),
+            )
+            legacy_item = next(
+                (
+                    item for item in legacy_candidates
+                    if isinstance(item, dict) and same_path(item.get("root"), siyuan_legacy_root)
+                ),
+                {},
+            )
+            report.must(
+                str(legacy_item.get("name") or "") == vault_fixtures["siyuan_legacy_name"]
+                and legacy_item.get("needs_confirmation") is False
+                and legacy_item.get("selected") is False
+                and legacy_item.get("imported") is False,
+                "ext_vault.mount.siyuan.legacy.candidate",
+                "旧版思源候选无需待确认且初始未选中",
+                str(legacy_item),
+            )
+            mount_shell_rect_ok(legacy_state, "siyuan", "siyuan.legacy")
+            session.shot("vault-siyuan-legacy-discovered", session.main_id)
+            confirm_discovered_candidate(
+                "siyuan",
+                "思源旧版",
+                legacy_state,
+                vault_fixtures["siyuan_legacy_name"],
+                siyuan_legacy_root,
+                siyuan_legacy_assets,
+                int(vault_fixtures["expected"]["siyuan_legacy"]),
+                {"legacy-a.png", "legacy-b.png"},
+                "siyuan.legacy",
+                "vault-siyuan-legacy",
+            )
+
+            # 2c) 思源登记格式损坏：给出发现错误提示并保留手选兜底，不产生挂载
+            corrupted = isolated_siyuan_workspace_json_path(env, work)
+            corrupted.write_text("{not valid json", encoding="utf-8")
+            state = open_mount("siyuan", "思源登记格式损坏时打开弹窗")
+            state = wait_ext(
+                lambda s: mount_state(s).get("loading") is False
+                and mount_state(s).get("discovery_error") == "本机登记信息格式无法识别，请手动选择文件夹"
+                and rect_center(mount_error_rect(s)) is not None
+                and rect_center(mount_rect(s, "mount:manual")) is not None,
+                "思源登记格式损坏错误块与手选入口真实渲染",
+            )
+            corrupted_probe = assert_mount_chrome(state, "siyuan", "siyuan.discovery_error")
+            report.must(
+                corrupted_probe.get("loading") is False
+                and corrupted_probe.get("candidates") == []
+                and corrupted_probe.get("discovery_error") == "本机登记信息格式无法识别，请手动选择文件夹",
+                "ext_vault.mount.siyuan.discovery_error",
+                "思源登记格式损坏时给出可读错误并清空候选",
+                f"loading={corrupted_probe.get('loading')} discovery_error={corrupted_probe.get('discovery_error')} candidates={corrupted_probe.get('candidates')}",
+            )
+            corruption_error_rect = mount_error_rect(state)
+            corruption_manual_rect = mount_rect(state, "mount:manual")
+            report.must(
+                corrupted_probe.get("error") is None
+                and corrupted_probe.get("resolved") is False
+                and corrupted_probe.get("can_submit") is False
+                and rect_center(corruption_error_rect) is not None
+                and rect_center(corruption_manual_rect) is not None,
+                "ext_vault.mount.siyuan.discovery_error.fallback",
+                "思源发现失败时阻止提交且保留手选入口与错误块",
+                f"error={corrupted_probe.get('error')} manual={corruption_manual_rect} err_rect={corruption_error_rect}",
+            )
+            session.shot("vault-siyuan-discovery-error", session.main_id)
+            session.key("escape")
+            closed = wait_mount_closed("思源发现错误态 Esc 关闭弹窗")
+            report.must(
+                not mount_state(closed),
+                "ext_vault.mount.siyuan.discovery_error.esc",
+                "思源发现错误态 Esc 关闭弹窗",
+                "",
+            )
+            write_isolated_logseq_graphs(env, work, [])
+            write_isolated_siyuan_workspaces(env, work, [])
+
+            # 只读无副作用：所有发现/手动/自动挂载夹具目录内容、权限、mtime 不变
+            vault_digest_after = {str(path): tree_digest(path) for path in readonly_roots}
+            report.must(
+                vault_digest_after == vault_digest_before,
+                "ext_vault.readonly.digest",
+                "Quiet/Obsidian/Logseq/思源只读夹具目录内容/权限/mtime 未被修改",
+                f"roots={len(readonly_roots)}",
+            )
+
+            # 3) 同一居中壳：空态/手选/自动发现，以及四类入口之间
+            for kind in ("quiet", "obsidian", "logseq", "siyuan"):
+                entries = sheets_by_kind[kind]
+                if len(entries) < 2:
+                    report.must(False, f"ext_vault.{kind}.shell_samples", f"{kind} 居中壳样本不足", str(entries))
+                    continue
+                base_tag, base_rect = entries[0]
+                for tag, rect in entries[1:]:
+                    report.must(
+                        same_shell_rect(base_rect, rect),
+                        f"ext_vault.{kind}.shell_consistent.{tag}",
+                        f"{kind} 空态/手选/自动发现共用同一居中壳",
+                        f"{base_tag}:{base_rect} vs {tag}:{rect}",
+                    )
+            q_shells = sheets_by_kind["quiet"]
+            o_shells = sheets_by_kind["obsidian"]
+            if q_shells and o_shells:
+                q_rect = q_shells[0][1]
+                o_rect = o_shells[0][1]
+                report.must(
+                    same_shell_rect(q_rect, o_rect),
+                    "ext_vault.cross_kind.same_shell",
+                    "Quiet 与 Obsidian 旧入口打开同一居中壳",
+                    f"quiet={q_rect} obsidian={o_rect}",
+                )
+            if q_shells:
+                q_rect = q_shells[0][1]
+                for kind in ("logseq", "siyuan"):
+                    entries = sheets_by_kind[kind]
+                    if not entries:
+                        report.must(False, f"ext_vault.mount.{kind}.shell_baseline", f"{kind} 缺少可比较的共享壳样本", str(entries))
+                        continue
+                    for tag, rect in entries:
+                        report.must(
+                            same_shell_rect(q_rect, rect),
+                            f"ext_vault.mount.{kind}.same_shell.{tag}",
+                            f"{kind} 接入弹窗与 Quiet 表单共用同一 420px 居中壳",
+                            f"quiet={q_rect} {kind}.{tag}={rect}",
+                        )
+
+        run_phase("external-vaults", phase_external_vaults)
 
         def phase_shutdown() -> None:
             # 关闭可能残留的独立窗，确保优雅退出
@@ -2259,6 +4357,190 @@ def fixture_self_test() -> None:
         digest2 = tree_digest(root / "external")
         assert digest1 == digest2 and digest1
 
+        # 外部仓库发现夹具：mock quiet CLI、Quiet/Obsidian 库、隔离配置读写与越界拒绝
+        vault_work = root / "vault-env"
+        vf = generate_vault_discovery_fixtures(vault_work / "vault-discovery")
+        assert Path(vf["quiet_auto"], ".assets", "quiet-a.png").read_bytes().startswith(b"\x89PNG")
+        assert Path(vf["quiet_manual"], ".assets", "manual.png").is_file()
+        assert Path(vf["obsidian_auto"], ".obsidian", "app.json").is_file()
+        assert Path(vf["obsidian_auto"], "assets", "obs-a.png").is_file()
+        assert Path(vf["obsidian_manual"], "assets", "manual.png").is_file()
+        assert Path(vf["logseq_auto"], "logseq", "config.edn").is_file()
+        assert Path(vf["logseq_auto"], "pages").is_dir() and Path(vf["logseq_auto"], "journals").is_dir()
+        assert Path(vf["logseq_auto"], "assets", "logseq-a.png").read_bytes().startswith(b"\x89PNG")
+        assert Path(vf["logseq_manual"], "assets", "manual.png").is_file()
+        assert not Path(vf["logseq_stale"]).exists()
+        assert not Path(vf["logseq_invalid_no_config"], "logseq", "config.edn").exists()
+        assert not Path(vf["logseq_invalid_no_assets"], "assets").exists()
+        assert Path(vf["logseq_invalid_db_version"], "db.sqlite").is_file()
+        siyuan_auto_conf = json.loads(Path(vf["siyuan_auto"], "conf", "conf.json").read_text(encoding="utf-8"))
+        assert siyuan_auto_conf["system"]["kernelVersion"] == "3.1.0"
+        assert Path(vf["siyuan_auto"], "data", "assets", "sy-a.png").is_file()
+        siyuan_legacy_conf = json.loads(Path(vf["siyuan_legacy"], "conf", "conf.json").read_text(encoding="utf-8"))
+        assert "kernelVersion" not in siyuan_legacy_conf
+        assert set(siyuan_legacy_conf) == {"appearance", "editor", "fileTree", "lang"}
+        assert Path(vf["siyuan_legacy"], "data", "assets", "legacy-a.png").read_bytes().startswith(b"\x89PNG")
+        assert Path(vf["siyuan_manual"], "data", "assets", "manual.png").is_file()
+        assert not Path(vf["siyuan_stale"]).exists()
+        assert not Path(vf["siyuan_invalid_no_conf"], "conf", "conf.json").exists()
+        assert not Path(vf["siyuan_invalid_no_assets"], "data", "assets").exists()
+        siyuan_sparse_conf = json.loads(Path(vf["siyuan_invalid_no_kernel"], "conf", "conf.json").read_text(encoding="utf-8"))
+        assert "kernelVersion" not in siyuan_sparse_conf and set(siyuan_sparse_conf) == {"version"}
+        assert vf["expected"] == {
+            "quiet_auto": 2,
+            "quiet_manual": 1,
+            "obsidian_auto": 2,
+            "obsidian_manual": 1,
+            "logseq_auto": 2,
+            "logseq_manual": 1,
+            "siyuan_auto": 2,
+            "siyuan_legacy": 2,
+            "siyuan_manual": 1,
+        }
+        assert encode_logseq_graph_filename("/tmp/Graph") == "logseq_local_++tmp++Graph.transit"
+        assert encode_logseq_graph_filename("a:b/c") == "logseq_local_a+3A+b++c.transit"
+        assert vf["logseq_alias_entry"].endswith("/.")
+        assert os.path.realpath(vf["logseq_alias_entry"]) == os.path.realpath(vf["logseq_auto"])
+        assert vf["siyuan_alias_entry"].endswith("/.")
+        assert os.path.realpath(vf["siyuan_alias_entry"]) == os.path.realpath(vf["siyuan_auto"])
+        assert encode_logseq_graph_filename(vf["logseq_alias_entry"]) != encode_logseq_graph_filename(vf["logseq_auto"])
+        cli = Path(vf["quiet_cli"])
+        assert os.access(cli, os.X_OK)
+        empty_out = subprocess.run([str(cli), "folders", "--json"], capture_output=True, text=True, check=True)
+        assert json.loads(empty_out.stdout)["folders"] == []
+        set_mock_quiet_libraries(
+            vf,
+            [{"name": vf["quiet_auto_name"], "path": vf["quiet_auto"], "default": True, "available": True}],
+        )
+        listed = subprocess.run([str(cli), "folders", "--json"], capture_output=True, text=True, check=True)
+        folders = json.loads(listed.stdout)["folders"]
+        assert len(folders) == 1 and folders[0]["name"] == vf["quiet_auto_name"]
+        bad_cli = subprocess.run([str(cli), "ls"], capture_output=True, text=True)
+        assert bad_cli.returncode != 0
+        vault_env = harness.isolated_env(vault_work, lib, demo_library=False)
+        vault_env["FULLFOLD_QUIET_CLI"] = vf["quiet_cli"]
+        assert assert_quiet_mock_isolated(vault_env, vault_work) == vf["quiet_cli"]
+        outside_cli = vault_work / "outside-quiet"
+        outside_cli.write_text("#!/bin/sh\n", encoding="utf-8")
+        outside_cli.chmod(0o755)
+        try:
+            assert_quiet_mock_isolated({"FULLFOLD_QUIET_CLI": str(outside_cli)}, vault_work / "nested")
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("隔离外 mock Quiet CLI 应被拒绝")
+        cfg_path = write_isolated_obsidian_config(vault_env, vault_work, [Path(vf["obsidian_auto"])])
+        assert vault_work.resolve().joinpath("home") in cfg_path.resolve().parents
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        assert list(cfg["vaults"].values())[0]["path"] == vf["obsidian_auto"]
+        write_isolated_obsidian_config(vault_env, vault_work, [])
+        assert not cfg_path.exists()
+        try:
+            isolated_obsidian_config_path({"HOME": str(root)}, vault_work)
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("隔离外 HOME 的 Obsidian 配置路径应被拒绝")
+
+        # 隔离 HOME 下的 Logseq 图索引与思源 workspace.json（有效/过期/重复/无效源）
+        logseq_files = write_isolated_logseq_graphs(
+            vault_env,
+            vault_work,
+            [vf["logseq_auto"], vf["logseq_alias_entry"], vf["logseq_stale"]],
+        )
+        assert len(logseq_files) == 3
+        logseq_dir = vault_work.resolve() / "home" / ".logseq" / "graphs"
+        assert all(path.parent == logseq_dir and path.is_file() for path in logseq_files)
+        assert (logseq_dir / encode_logseq_graph_filename(vf["logseq_auto"])).read_bytes().startswith(b"rw_gaps synthetic")
+        assert len({path.name for path in logseq_files}) == 3
+        assert encode_logseq_graph_filename(vf["logseq_alias_entry"]) in {path.name for path in logseq_files}
+        assert len(list(logseq_dir.glob("logseq_local_*.transit"))) == 3
+        assert write_isolated_logseq_graphs(vault_env, vault_work, []) == []
+        assert list(logseq_dir.glob("logseq_local_*.transit")) == []
+        siyuan_cfg = write_isolated_siyuan_workspaces(
+            vault_env,
+            vault_work,
+            [vf["siyuan_auto"], vf["siyuan_auto"], vf["siyuan_alias_entry"], vf["siyuan_stale"]],
+        )
+        assert siyuan_cfg == vault_work.resolve() / "home" / ".config" / "siyuan" / "workspace.json"
+        assert json.loads(siyuan_cfg.read_text(encoding="utf-8")) == [
+            vf["siyuan_auto"],
+            vf["siyuan_auto"],
+            vf["siyuan_alias_entry"],
+            vf["siyuan_stale"],
+        ]
+        write_isolated_siyuan_workspaces(vault_env, vault_work, [])
+        assert json.loads(siyuan_cfg.read_text(encoding="utf-8")) == []
+        try:
+            write_isolated_logseq_graphs({"HOME": str(root)}, vault_work, [])
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("隔离外 HOME 的 Logseq 图目录写入应被拒绝")
+        try:
+            write_isolated_siyuan_workspaces({"HOME": str(root)}, vault_work, [])
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("隔离外 HOME 的 SiYuan 配置写入应被拒绝")
+
+        # 统一外部仓库表单探针读取与居中判定
+        sample = {
+            "external_vault_picker": {
+                "open": True,
+                "kind": "quiet",
+                "loading": False,
+                "items": [{"name": "库", "path": "/tmp/x", "available": True, "imported": False}],
+                "manual_available": True,
+                "can_confirm": False,
+            },
+            "named_rects": {
+                "vault:dialog": [280.0, 200.0, 520.0, 400.0],
+                "vault:logo": [300.0, 220.0, 24.0, 24.0],
+                "vault:manual": [600.0, 500.0, 80.0, 28.0],
+                "vault:confirm": [690.0, 500.0, 80.0, 28.0],
+            },
+        }
+        assert vault_picker_open(sample, "quiet") and not vault_picker_open(sample, "obsidian")
+        assert vault_picker_state(sample, "quiet")["items"][0]["name"] == "库"
+        assert vault_picker_state({**sample, "external_vault_picker": {"open": False}}, "quiet") == {}
+        assert vault_picker_rect(sample, "dialog") == [280.0, 200.0, 520.0, 400.0]
+        assert vault_picker_rect(sample, "confirm") == [690.0, 500.0, 80.0, 28.0]
+        assert vault_picker_rect(sample, "input") is None
+        assert vault_item_path({"root": "/tmp/vault"}) == "/tmp/vault"
+        assert vault_item_path({"path": "/tmp/quiet"}) == "/tmp/quiet"
+        # 兼容 #2 当前 quiet_repo_picker / obsidian_picker 探针形状
+        legacy_state = {
+            "quiet_gallery": {"picker_open": True, "obsidian_picker_open": False},
+            "quiet_repo_picker": {"loading": False, "error": None, "selected": None, "can_confirm": False, "libraries": []},
+            "obsidian_picker": {
+                "loading": False,
+                "selected": None,
+                "can_confirm": False,
+                "vaults": [{"name": "V", "root": "/tmp/V", "scan_root": "/tmp/V/assets"}],
+            },
+        }
+        q_legacy = vault_picker_state(legacy_state, "quiet")
+        assert q_legacy["open"] is True and q_legacy["kind"] == "quiet" and q_legacy["items"] == []
+        legacy_state["quiet_gallery"].update({"picker_open": False, "obsidian_picker_open": True})
+        o_legacy = vault_picker_state(legacy_state, "obsidian")
+        assert o_legacy["open"] is True and o_legacy["kind"] == "obsidian"
+        assert vault_item_path(o_legacy["items"][0]) == "/tmp/V"
+        assert vault_picker_rect(
+            {
+                "named_rects": {"qrp:dialog": [330.0, 250.0, 420.0, 300.0]},
+            },
+            "dialog",
+            "quiet",
+        ) == [330.0, 250.0, 420.0, 300.0]
+        assert rect_centered_problem([280.0, 200.0, 520.0, 400.0], 1080.0, 800.0) == ""
+        assert "未居中" in rect_centered_problem([280.0, 16.0, 520.0, 400.0], 1080.0, 800.0)
+        assert "无效" in rect_centered_problem(None, 1080.0, 800.0)
+        assert same_shell_rect([330.0, 250.0, 420.0, 300.0], [330.5, 249.6, 420.4, 301.0])
+        assert not same_shell_rect([330.0, 250.0, 420.0, 300.0], [330.0, 252.0, 420.0, 300.0])
+        assert not same_shell_rect([330.0, 250.0, 420.0, 300.0], [330.0, 250.0, 520.0, 300.0])
+        assert not same_shell_rect(None, [330.0, 250.0, 420.0, 300.0])
+
         # 渲染规则与细节断言
         assert render_quote("a\n> b") == "> a\n> b"
         archive = chat_archive("deepseek", "DeepSeek", "deepseek-v4.1", "go", 3)
@@ -2304,6 +4586,49 @@ def fixture_self_test() -> None:
         assert rect_center(None) is None and rect_center([0, 0, 0, 10]) is None
         assert driver_token("a b") == '"a b"'
 
+        # 外部仓库一级菜单契约：按能力插入 iCloud 照片，顺序与侧栏入口一致
+        mac_menu = external_add_menu_keys(True)
+        other_menu = external_add_menu_keys(False)
+        assert mac_menu == [
+            "ext_add:quiet",
+            "ext_add:obsidian",
+            "ext_add:logseq",
+            "ext_add:siyuan",
+            "ext_add:apple-photos",
+            "ext_add:eagle",
+            "ext_add:folder",
+        ]
+        assert other_menu == [key for key in mac_menu if key != "ext_add:apple-photos"]
+        assert not set(EXTERNAL_ADD_MENU_REMOVED_KEYS) & set(mac_menu)
+        assert list(MOUNT_PRESET_MENU_KEY.values()) == [
+            "ext_add:logseq",
+            "ext_add:siyuan",
+            "ext_add:folder",
+        ]
+        assert not set(MOUNT_DIALOG_REQUIRED_RECTS) & set(MOUNT_DIALOG_REMOVED_RECTS)
+        assert {"mount:preset", "mount:skip-cloud", "mount:keep-offline"} <= set(MOUNT_DIALOG_REMOVED_RECTS)
+
+        # 视口边界：弹窗/菜单在常规与 1040×660 窄窗都不越界，越右/越底/负坐标可识别
+        assert rect_inside_viewport([100, 100, 420, 300], 1080, 800)
+        assert not rect_inside_viewport([700, 100, 420, 300], 1080, 800)
+        assert not rect_inside_viewport([100, 520, 420, 300], 1080, 800)
+        assert not rect_inside_viewport([-20, 20, 420, 300], 1080, 800)
+        assert rect_inside_viewport([300, 200, 420, 300], 1040, 660)
+        assert not rect_inside_viewport([300, 400, 420, 300], 1040, 660)
+
+        # 菜单行顺序/越界判定（正反例）
+        good_rows = {key: [100.0, 60.0 + i * 36.0, 204.0, 32.0] for i, key in enumerate(mac_menu)}
+        assert menu_layout_problem(good_rows, mac_menu, 1080, 800) == ""
+        bad_order = dict(good_rows)
+        bad_order[mac_menu[3]] = [100.0, 60.0 + 36.0, 204.0, 32.0]
+        assert "顺序异常" in menu_layout_problem(bad_order, mac_menu, 1080, 800)
+        bad_bounds = dict(good_rows)
+        bad_bounds[mac_menu[-1]] = [900.0, 60.0 + 8 * 36.0, 204.0, 32.0]
+        assert "越界" in menu_layout_problem(bad_bounds, mac_menu, 1080, 800)
+        missing_row = dict(good_rows)
+        missing_row.pop(mac_menu[0])
+        assert "无可点击矩形" in menu_layout_problem(missing_row, mac_menu, 1080, 800)
+
         # 尺寸落盘判定：只认 saved_size 接近目标（不拿 last_size 或列表类型代替）
         assert saved_size_matches({"reader_popout": {"self": {"saved_size": [640, 540]}}}, (640, 540))
         assert saved_size_matches({"reader_popout": {"self": {"saved_size": [641.5, 538.2]}}}, (640, 540))
@@ -2345,6 +4670,15 @@ def fixture_self_test() -> None:
             saved = json.loads(target.read_text(encoding="utf-8"))
             assert saved["last"] == str(lib) and saved["recent"] == [str(lib)]
             assert saved["last_seen_version"] == app_version()
+        legacy_targets = write_isolated_settings(
+            root / "settings-legacy",
+            lib,
+            quiet_repos=[{"name": "截图目录", "path": "/tmp/legacy-shots", "kind": "screenshots"}],
+        )
+        legacy_saved = json.loads(legacy_targets[0].read_text(encoding="utf-8"))
+        assert legacy_saved["quiet_repos"] == [
+            {"name": "截图目录", "path": "/tmp/legacy-shots", "kind": "screenshots"}
+        ]
         env = harness.isolated_env(root / "env-work", lib, demo_library=False)
         assert "FULLFOLD_DEMO_LIB" not in env
         harness.assert_isolated_env(env, root / "env-work", require_demo_library=False)
@@ -2403,6 +4737,7 @@ def plan_text() -> str:
         "启动：FULLFOLD_DEVTOOLS=space=clips;open=cap_rwchat01;state=<隔离>/state.json;state_delay_ms=600",
         "环境：APPDATA/LOCALAPPDATA/HOME/USERPROFILE/TEMP/TMP/FULLFOLD_LOG_DIR 指向隔离目录；",
         "      隔离 settings.json 的 last 指向隔离库（非 FULLFOLD_DEMO_LIB，不触发 is_fake 跳过扫描）；",
+        "      external-vaults 阶段 FULLFOLD_QUIET_CLI 指向工作目录内 mock 脚本，obsidian.json、.logseq/graphs 与 .config/siyuan/workspace.json 只写隔离 HOME；",
         "      GPUI_KIT_DRIVER=stdin；FULLFOLD_DEVTOOLS_CMD=<隔离>/cmd.txt；不联网。",
         "",
         "阶段：",
@@ -2414,8 +4749,9 @@ def plan_text() -> str:
         "6. sync：独立窗划词真实点击高亮/写批注 → 主窗；主窗划词高亮 → 独立窗；SQLite 注入译文 + translation=reload → 独立窗缓存同步 → 两窗真实点击翻译入口与双语模式。",
         "7. safe-state：独立窗 trash → 真实点击恢复 → trash → purge 确认 → purged 安全态 → 真实点击关闭；主窗回归。",
         "8. drag-compare-main：窗内真实 driver 拖拽不误开；图片对照窗拖出状态机 → compare_windows 出现；关闭全部独立窗后主窗仍可划词。",
-        "9. external-mount：真实 + 菜单打开 420px 挂载弹窗；护栏/只读声明/浅深/窄窗；真实下拉 5 预设；注入路径 + 真实点击选择；四预设挂载 + 旧 Folder 回归；空目录；错误态（LogseqNotVault/LogseqAssetsMissing/SymlinkEscape/SiYuanInternalDir/SiYuanAssetsMissing/TelegramClientData）；重复变体（符号链接别名/./..//大小写）；权限丢失离线保留列表 + 真实点击重新连接；断开/重连；源目录逐文件 sha256/mtime/mode 只读指纹不变。",
-        "10. shutdown：关闭残留独立窗，driver quit 优雅退出（未强杀、exit=0）。",
+        "9. external-mount：真实点击侧栏外部仓库 + 打开一级菜单，核对条目（Quiet/Obsidian/Logseq/思源/iCloud 照片按能力/Eagle/分隔线/挂载本机文件夹…）齐全、顺序、矩形与 1040×660 窄窗不越界，确认已移除的截图目录/Telegram 入口不再出现；真实点击 Logseq/思源/挂载本机文件夹入口进入固定类型 420px 弹窗（无来源预设下拉与两个锁定开关）；只读声明/浅深/窄窗；根焦点与名称输入框 Esc/还焦；经 `mount=inject:<path>` 替代系统 rfd 后真实点击「选择」走完全相同校验/扫描根/默认名/提交路径；Logseq/思源/挂载本机文件夹 挂载；空目录；错误态（LogseqNotVault/LogseqAssetsMissing/SymlinkEscape/SiYuanInternalDir/SiYuanAssetsMissing）；重复变体（符号链接别名/./..//大小写）；权限丢失离线保留列表 + 真实点击重新连接；断开/重连；预置旧 settings 的截图目录/Telegram 旧挂载仍载入并可只读浏览；源目录逐文件 sha256/mtime/mode 只读指纹不变。",
+        "10. external-vaults：隔离 mock quiet CLI 输出、隔离 HOME 下 obsidian.json、.logseq/graphs/*.transit 文件名与 .config/siyuan/workspace.json 验证四类入口进入统一外部仓库表单：未发现空态、配置模拟源后自动发现（有效/过期/重复/无效源过滤与去重；思源覆盖现代正例、无 kernelVersion 的可信旧版正例与无其他证据的待确认反例）、真实点击候选后确认接入、经 `quiet_picker=manual:<path>`/`obsidian_picker=manual:<path>` 或 `mount=inject:<path>`+真实点击手动选择入口替代原生选择框兜底；校验 Logseq 文件版/思源拒绝失效路径、缺附件与数据库版图谱；校验同一 420px 居中壳、Logo/手动选择/接入按钮真实矩形、根焦点与输入框焦点 Esc、关闭还焦、只读声明、附件目录只读扫描与源目录指纹不变；验收结束清理临时仓库；不接触真实配置。",
+        "11. shutdown：关闭残留独立窗，driver quit 优雅退出（未强杀、exit=0）。",
         "",
         "局限：",
         "- 不访问真实站点/真实图库/真实设置；9 站仅验证合成结构，真实站点仍为未验。",
@@ -2432,15 +4768,26 @@ def main(argv: list[str] | None = None) -> int:
                 stream.reconfigure(encoding="utf-8", errors="replace")
             except Exception:
                 pass
-    parser = argparse.ArgumentParser(description="RW Gaps 无焦点真窗验收（独立阅读窗 / 外部仓库四预设 / AI 对话）")
+    parser = argparse.ArgumentParser(description="RW Gaps 无焦点真窗验收（独立阅读窗 / 外部仓库固定入口 / AI 对话）")
     parser.add_argument("--self-test", action="store_true", help="运行纯 Python 自测（不启动 GUI）")
     parser.add_argument("--generate-fixtures", metavar="DIR", help="在仓库外目录生成合成夹具（DIR/library, DIR/external）")
     parser.add_argument("--plan", action="store_true", help="打印真机剧本结构与限制（不启动 GUI）")
     parser.add_argument("--run", action="store_true", help="启动真窗无焦点验收（macOS；证据写入 --out）")
     parser.add_argument("--binary", help="带 devtools,gpui-driver 的 fullfold 可执行文件")
     parser.add_argument("--out", help="证据输出目录（仓库外；默认系统临时目录/fullfold-ab-20261225/rw-gaps）")
+    parser.add_argument("--only", metavar="PHASES", help="仅运行指定阶段（逗号分隔，如 external-mount；shutdown 始终执行）")
     parser.add_argument("--allow-focus-steal", action="store_true", help="允许在没有免焦点能力的平台启动窗口（仅隔离 VM/Sandbox）")
     args = parser.parse_args(argv)
+    if args.only:
+        requested = {p.strip() for p in args.only.split(",") if p.strip()}
+        known = {
+            "startup", "chat-sites", "details-copy", "multiwindow", "sync",
+            "safe-state", "drag-compare-main", "theme-reopen", "external-mount",
+            "external-vaults",
+        }
+        unknown = requested - known
+        if unknown:
+            parser.error(f"未知阶段：{', '.join(sorted(unknown))}")
     if args.self_test:
         suite = unittest.TestLoader().loadTestsFromTestCase(_RwSelfTest)
         result = unittest.TextTestRunner(verbosity=2).run(suite)

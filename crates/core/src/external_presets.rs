@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use crate::config::settings::ExternalRepoKind;
 
-/// 挂载弹窗里的「来源预设」：决定目录校验规则、实际扫描根与仓库类型。
+/// 本地目录挂载类型：由菜单入口固定，决定目录校验规则、实际扫描根与仓库类型。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FolderPreset {
     /// 任意文件夹（既有本机文件夹）。
@@ -27,7 +27,7 @@ pub enum FolderPreset {
 }
 
 impl FolderPreset {
-    /// 弹窗下拉顺序（与定稿原型一致：任意文件夹 → Logseq → 思源 → 截图 → Telegram）。
+    /// 全部挂载类型（任意文件夹 → Logseq → 思源 → 截图 → Telegram）。
     pub const ALL: [Self; 5] = [
         Self::Any,
         Self::Logseq,
@@ -87,6 +87,8 @@ pub enum PresetError {
     LogseqAssetsMissing,
     /// 所选目录不像 Logseq 库（缺少库结构且不是 `assets/`）。
     LogseqNotVault,
+    /// 所选目录是 Logseq 数据库版图谱（当前只支持文件版）。
+    LogseqDatabaseVersion,
     /// 思源工作区/数据目录下没有 `data/assets/`。
     SiYuanAssetsMissing,
     /// 所选目录像思源内部数据目录（如 data/storage），拒绝整库扫描。
@@ -106,6 +108,7 @@ impl PresetError {
             Self::Unreadable => "所选目录当前无法读取（可能权限不足或磁盘未连接），请检查后重试",
             Self::LogseqAssetsMissing => "没有找到 Logseq 的 assets 附件目录；请改选库内 assets 目录或正确的 Logseq 库根目录",
             Self::LogseqNotVault => "所选目录不像 Logseq 库（缺少 pages、journals、logseq 或 db 结构）；请改选库内 assets 目录或正确的 Logseq 库根目录",
+            Self::LogseqDatabaseVersion => "所选目录是 Logseq 数据库版图谱，当前仅支持文件版；请选择含 logseq/config.edn 的文件版图谱",
             Self::SiYuanAssetsMissing => "没有找到思源的 data/assets 附件目录；请改选工作区、data 目录或 data/assets 目录",
             Self::SiYuanInternalDir => "不能直接挂载思源内部数据或缓存目录；请改选 data/assets 附件目录",
             Self::TelegramClientData => "不能接入 Telegram 客户端数据目录；请改选已另存到本地的图片或视频文件夹",
@@ -127,7 +130,7 @@ pub struct ResolvedPresetDir {
     pub scan_root: PathBuf,
     /// 用户选择的原始目录（规范化后）。
     pub selected_root: PathBuf,
-    /// 来源预设。
+    /// 本次校验使用的目录挂载类型。
     pub preset: FolderPreset,
 }
 
@@ -143,6 +146,22 @@ fn has_child_named(base: &Path, name: &str) -> bool {
                 .is_some_and(|entry| entry.file_name().to_string_lossy().eq_ignore_ascii_case(name))
         })
     })
+}
+
+/// 路径本身是否落在名为 `tdata` 的目录（或其后代）内。
+#[cfg(not(target_family = "wasm"))]
+fn has_tdata_component(canonical: &Path) -> bool {
+    canonical
+        .components()
+        .any(|comp| same_name(comp.as_os_str(), "tdata"))
+}
+
+/// Telegram 客户端数据边界：路径任意一级为 `tdata`，或目录下直接含 `tdata`。
+/// 仅 Telegram 专用预设使用；通用文件夹只拒绝选择 `tdata` 本身或其内部，
+/// 含 `tdata` 子目录的普通父目录仍保留，扫描时跳过该子目录。
+#[cfg(not(target_family = "wasm"))]
+fn is_telegram_client_data(canonical: &Path) -> bool {
+    has_tdata_component(canonical) || has_child_named(canonical, "tdata")
 }
 
 fn child_path(base: &Path, name: &str) -> Option<PathBuf> {
@@ -180,23 +199,25 @@ pub fn validate_preset_dir(
     }
 
     match preset {
-        FolderPreset::Any => Ok(ResolvedPresetDir {
-            scan_root: canonical.clone(),
-            selected_root: canonical,
-            preset,
-        }),
+        FolderPreset::Any => {
+            // 通用入口不得选择 tdata 本身或其内部；仅直接含 tdata 子目录的
+            // 普通父目录仍可用，扫描沿用既有行为跳过该子目录。
+            if has_tdata_component(&canonical) {
+                return Err(PresetError::TelegramClientData);
+            }
+            Ok(ResolvedPresetDir {
+                scan_root: canonical.clone(),
+                selected_root: canonical,
+                preset,
+            })
+        }
         FolderPreset::Screenshots => Ok(ResolvedPresetDir {
             scan_root: canonical.clone(),
             selected_root: canonical,
             preset,
         }),
         FolderPreset::Telegram => {
-            // 绝不接入 Telegram 客户端数据（tdata）或缓存：路径任意一级为 tdata，
-            // 或所选目录本身含 tdata 子目录，都拒绝。
-            let has_tdata_component = canonical.components().any(|comp| {
-                same_name(comp.as_os_str(), "tdata")
-            });
-            if has_tdata_component || has_child_named(&canonical, "tdata") {
+            if is_telegram_client_data(&canonical) {
                 return Err(PresetError::TelegramClientData);
             }
             Ok(ResolvedPresetDir {
@@ -263,17 +284,27 @@ fn resolve_child_inside(base: &Path, rel: &[&str]) -> Result<PathBuf, PresetErro
 
 #[cfg(not(target_family = "wasm"))]
 fn resolve_logseq(base: PathBuf) -> Result<ResolvedPresetDir, PresetError> {
-    // 直接选 assets 目录：扫描根本身。
+    // 数据库版图谱根目录含 db.sqlite：文件版入口明确拒绝，旧挂载扫描不受影响。
+    let has_db_version_marker = |dir: &Path| {
+        child_path(dir, "db.sqlite").is_some_and(|path| path.is_file())
+    };
+    // 直接选 assets 目录：扫描根本身；但若父图谱是数据库版仍拒绝。
     if base
         .file_name()
         .is_some_and(|name| same_name(name, "assets"))
         && base.is_dir()
     {
+        if base.parent().is_some_and(has_db_version_marker) {
+            return Err(PresetError::LogseqDatabaseVersion);
+        }
         return Ok(ResolvedPresetDir {
             scan_root: base.clone(),
             selected_root: base,
             preset: FolderPreset::Logseq,
         });
+    }
+    if has_db_version_marker(&base) {
+        return Err(PresetError::LogseqDatabaseVersion);
     }
     let vault_markers = ["pages", "journals", "logseq", "db", "logseq.db", "logseq.sqlite"];
     let looks_like_vault = vault_markers
@@ -282,8 +313,7 @@ fn resolve_logseq(base: PathBuf) -> Result<ResolvedPresetDir, PresetError> {
     match child_path(&base, "assets") {
         Some(_) => {
             let resolved = resolve_child_inside(&base, &["assets"])?;
-            // 仅凭 assets 子目录不足以证明是 Logseq 库根：避免把普通文件夹误判成 Logseq；
-            // 用户仍可在弹窗里改选「任意文件夹」。
+            // 仅凭 assets 子目录不足以证明是 Logseq 库根：避免把普通文件夹误判成 Logseq。
             if !looks_like_vault {
                 return Err(PresetError::LogseqNotVault);
             }
@@ -416,16 +446,17 @@ pub fn validate_scan_root(preset: FolderPreset, scan_root: &Path) -> Result<Path
                 return Err(PresetError::SymlinkEscape);
             }
         }
-        FolderPreset::Telegram => {
-            if canonical
-                .components()
-                .any(|comp| same_name(comp.as_os_str(), "tdata"))
-                || has_child_named(&canonical, "tdata")
-            {
+        FolderPreset::Any => {
+            if has_tdata_component(&canonical) {
                 return Err(PresetError::TelegramClientData);
             }
         }
-        FolderPreset::Any | FolderPreset::Screenshots => {}
+        FolderPreset::Telegram => {
+            if is_telegram_client_data(&canonical) {
+                return Err(PresetError::TelegramClientData);
+            }
+        }
+        FolderPreset::Screenshots => {}
     }
     Ok(canonical)
 }
