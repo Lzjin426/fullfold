@@ -394,7 +394,7 @@ impl MockServer {
                         }
                     }
                 };
-                handle_connection(stream, &response, &recorded);
+                handle_connection(stream, &response, &recorded, deadline);
             }
         });
         Self {
@@ -417,27 +417,47 @@ fn handle_connection(
     mut stream: TcpStream,
     response: &MockResponse,
     recorded: &Arc<Mutex<Vec<(String, Vec<u8>)>>>,
+    deadline: Instant,
 ) {
-    use std::io::BufRead;
+    use std::io::{BufRead, Read};
+    // macOS/BSD 的 accepted socket 会继承监听端的 O_NONBLOCK：不清掉的话，
+    // 请求字节尚未到达时 read_line 立刻 WouldBlock，旧逻辑误当 EOF 提前写响应
+    // 并关闭（此时请求还没读完），客户端只看到连接被重置成 Network。
     stream
-        .set_read_timeout(Some(Duration::from_secs(2)))
+        .set_nonblocking(false)
+        .expect("mock 连接切回阻塞模式");
+    stream
+        .set_read_timeout(Some(Duration::from_millis(250)))
         .unwrap();
     let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+    let retryable = |err: &std::io::Error| {
+        matches!(
+            err.kind(),
+            std::io::ErrorKind::Interrupted
+                | std::io::ErrorKind::WouldBlock
+                | std::io::ErrorKind::TimedOut
+        )
+    };
     let mut head = String::new();
     let mut content_length = 0usize;
     loop {
         let mut line = String::new();
-        // EINTR 只中断系统调用，不算 EOF / 读取失败：重试同一行，避免并行测试下
-        // 把被中断的请求误当成空连接或半截请求。
+        // EINTR/超时只中断系统调用，不算 EOF / 读取失败：继续重试同一行，
+        // 直到收到完整请求头，避免把半截请求误当完整请求提前应答/断连。
         let read = loop {
             match reader.read_line(&mut line) {
                 Ok(read) => break read,
-                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(_) => break 0,
+                Err(err) if retryable(&err) => {
+                    if Instant::now() >= deadline {
+                        return;
+                    }
+                    continue;
+                }
+                Err(_) => return,
             }
         };
         if read == 0 {
-            break;
+            return;
         }
         if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
             content_length = value.trim().parse().unwrap_or(0);
@@ -448,13 +468,17 @@ fn handle_connection(
         }
     }
     let mut body = vec![0u8; content_length];
-    if content_length > 0 {
-        loop {
-            match reader.read_exact(&mut body) {
-                Ok(()) => break,
-                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(_) => break,
+    let mut filled = 0usize;
+    while filled < body.len() {
+        match reader.read(&mut body[filled..]) {
+            Ok(0) => return,
+            Ok(n) => filled += n,
+            Err(err) if retryable(&err) => {
+                if Instant::now() >= deadline {
+                    return;
+                }
             }
+            Err(_) => return,
         }
     }
     recorded.lock().unwrap().push((head, body));
