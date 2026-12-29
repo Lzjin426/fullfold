@@ -50,6 +50,41 @@ pub enum BoundedObject {
     },
 }
 
+/// 成功响应正文的有界读取结果；`bytes_read` 不超过调用方给出的硬上限。
+pub(super) struct BoundedHttpBody {
+    pub(super) body: Vec<u8>,
+    pub(super) overflow: bool,
+    pub(super) bytes_read: u64,
+}
+
+/// 按内容长度与硬上限读取成功响应正文：不读取超过 `limit` 的字节。
+///
+/// - 声明长度已超过硬上限时直接返回超限，不读取正文；
+/// - 否则最多读取 `limit` 字节；没有可信声明的 `Content-Length` 且恰好读满
+///   `limit` 时保守判为超限，绝不再多读一个探测字节。
+pub(super) fn read_bounded_http_body<R: Read>(
+    reader: &mut R,
+    limit: u64,
+    content_length: Option<u64>,
+) -> std::io::Result<BoundedHttpBody> {
+    if content_length.is_some_and(|length| length > limit) {
+        return Ok(BoundedHttpBody {
+            body: Vec::new(),
+            overflow: true,
+            bytes_read: 0,
+        });
+    }
+    let mut body = Vec::new();
+    (&mut *reader).take(limit).read_to_end(&mut body)?;
+    let bytes_read = body.len() as u64;
+    let overflow = content_length != Some(bytes_read) && bytes_read == limit;
+    Ok(BoundedHttpBody {
+        body,
+        overflow,
+        bytes_read,
+    })
+}
+
 /// 原子条件发布的结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConditionalPut {
@@ -74,20 +109,12 @@ pub trait SyncStorage {
     fn get(&self, key: &str) -> Result<Option<Vec<u8>>>;
     /// 有界读取对象：最多读入 `max_bytes` 字节，超过时返回 `BoundedObject::TooLarge`。
     ///
-    /// 本地目录、WebDAV 与 S3 会覆盖此方法以避免把超限响应整包读入内存；默认实现仅供
-    /// 最小测试替身与旧实现兼容，会先完整读取再判断大小。
-    fn get_bounded(&self, key: &str, max_bytes: u64) -> Result<BoundedObject> {
-        match self.get(key)? {
-            None => Ok(BoundedObject::Missing),
-            Some(bytes) => {
-                let length = bytes.len() as u64;
-                if length <= max_bytes {
-                    Ok(BoundedObject::Found(bytes))
-                } else {
-                    Ok(BoundedObject::TooLarge { bytes_read: length })
-                }
-            }
-        }
+    /// 真实存储后端必须覆写此方法并保证成功响应与超限探测都不读取超过硬上限；
+    /// 默认实现明确拒绝，禁止“先整包读取再截断记账”冒充有界读取。
+    fn get_bounded(&self, key: &str, _max_bytes: u64) -> Result<BoundedObject> {
+        Err(CoreError::Unsupported(format!(
+            "存储后端未实现有界读取，拒绝整包读取：{key}"
+        )))
     }
     /// 原子写入完整对象（覆盖同名对象）。
     fn put(&self, key: &str, bytes: &[u8]) -> Result<()>;
@@ -210,12 +237,11 @@ impl SyncStorage for LocalDirStorage {
                     return Ok(BoundedObject::TooLarge { bytes_read: 0 });
                 }
                 let mut bytes = Vec::with_capacity(length as usize);
-                let mut limited = file.take(max_bytes.saturating_add(1));
+                let mut limited = file.take(max_bytes);
                 limited.read_to_end(&mut bytes).map_err(CoreError::Io)?;
-                if bytes.len() as u64 > max_bytes {
-                    return Ok(BoundedObject::TooLarge {
-                        bytes_read: max_bytes,
-                    });
+                let read = bytes.len() as u64;
+                if read == max_bytes && length < max_bytes {
+                    return Ok(BoundedObject::TooLarge { bytes_read: read });
                 }
                 Ok(BoundedObject::Found(bytes))
             }
@@ -453,6 +479,50 @@ mod tests {
             second.get("catalog/manifest.json").unwrap().unwrap(),
             current
         );
+    }
+
+    #[test]
+    fn bounded_http_body_never_reads_past_hard_limit() {
+        struct CountingReader {
+            data: Vec<u8>,
+            pos: usize,
+        }
+        impl Read for CountingReader {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let remaining = self.data.len().saturating_sub(self.pos);
+                let take = remaining.min(buf.len());
+                buf[..take].copy_from_slice(&self.data[self.pos..self.pos + take]);
+                self.pos += take;
+                Ok(take)
+            }
+        }
+        let mut reader = CountingReader {
+            data: b"0123456789".to_vec(),
+            pos: 0,
+        };
+        let out = read_bounded_http_body(&mut reader, 4, None).unwrap();
+        assert_eq!(reader.pos, 4, "无长度声明时最多读取硬上限字节，不再额外探测");
+        assert!(out.overflow);
+        assert_eq!(out.bytes_read, 4);
+
+        let mut reader = CountingReader {
+            data: b"0123456789".to_vec(),
+            pos: 0,
+        };
+        let out = read_bounded_http_body(&mut reader, 4, Some(10)).unwrap();
+        assert_eq!(reader.pos, 0, "声明长度超限时仅凭元数据拒绝，不读正文");
+        assert!(out.overflow);
+        assert_eq!(out.bytes_read, 0);
+
+        let mut reader = CountingReader {
+            data: b"0123".to_vec(),
+            pos: 0,
+        };
+        let out = read_bounded_http_body(&mut reader, 4, Some(4)).unwrap();
+        assert_eq!(reader.pos, 4);
+        assert!(!out.overflow, "声明长度等于上限时可完整读取");
+        assert_eq!(out.body, b"0123");
+        assert_eq!(out.bytes_read, 4);
     }
 
     #[test]

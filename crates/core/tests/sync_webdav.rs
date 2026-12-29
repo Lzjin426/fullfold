@@ -403,6 +403,16 @@ impl SyncStorage for CountingDav<'_> {
             .push((key.to_string(), value.as_ref().map(Vec::len).unwrap_or(0)));
         Ok(value)
     }
+    fn get_bounded(&self, key: &str, max_bytes: u64) -> fullfold_core::Result<BoundedObject> {
+        let value = self.inner.get_bounded(key, max_bytes)?;
+        let read = match &value {
+            BoundedObject::Found(bytes) => bytes.len(),
+            BoundedObject::TooLarge { bytes_read } => *bytes_read as usize,
+            BoundedObject::Missing => 0,
+        };
+        self.gets.borrow_mut().push((key.to_string(), read));
+        Ok(value)
+    }
     fn put(&self, key: &str, bytes: &[u8]) -> fullfold_core::Result<()> {
         self.puts.borrow_mut().push(key.to_string());
         self.inner.put(key, bytes)

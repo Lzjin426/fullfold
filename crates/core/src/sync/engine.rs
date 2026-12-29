@@ -922,6 +922,71 @@ impl Fullfold {
         }
 
         let pending_retries_at_start = purged::pending_retry_ids(self.meta_path())?;
+        let (pending_first, device_start, pending_retry_order) = {
+            let mut ids = pending_retries_at_start.clone();
+            let _guard = self.write_guard()?;
+            let current_id = self.info().id;
+            if current_id != library_id {
+                return Err(CoreError::Corrupt(
+                    "同步期间图库身份发生变化，已中止本次拉取".to_string(),
+                ));
+            }
+            let store = open_existing_store(self, &current_id)?;
+            // 普通增量与待补恢复跨轮交替优先，避免高负载普通同步永久饿死恢复，
+            // 也避免待补每次先手抢光预算使后续剪藏无法推进。
+            let pending_first = if ids.is_empty() {
+                false
+            } else {
+                let value = store.get_meta("sync_pending_first")?.as_deref() == Some("1");
+                store.set_meta("sync_pending_first", if value { "0" } else { "1" })?;
+                value
+            };
+            if !ids.is_empty() {
+                let len = ids.len();
+                let turn = store
+                    .get_meta("sync_pending_turn")?
+                    .and_then(|value| value.parse::<usize>().ok())
+                    .unwrap_or(0);
+                let start = turn % len;
+                ids.rotate_left(start);
+                store.set_meta(
+                    "sync_pending_turn",
+                    &(start.wrapping_add(1) % len).to_string(),
+                )?;
+            }
+            let device_count = device_latest.len().max(1);
+            let device_turn = store
+                .get_meta("sync_device_turn")?
+                .and_then(|value| value.parse::<usize>().ok())
+                .unwrap_or(0);
+            let device_start = device_turn % device_count;
+            if device_latest.len() > 1 {
+                store.set_meta(
+                    "sync_device_turn",
+                    &((device_turn + 1) % device_count).to_string(),
+                )?;
+            }
+            (pending_first, device_start, ids)
+        };
+        // 一次 sync_pull 内普通增量、清空恢复与待补共用同一份实际下载计量。
+        let mut usage = purged::DownloadUsage::default();
+        let mut pending_error: Option<CoreError> = None;
+        if pending_first && !pending_retry_order.is_empty() {
+            if let Err(error) = purged::retry_pending(
+                self.meta_path(),
+                storage,
+                recovery_budget,
+                &pending_retry_order,
+                &mut usage,
+            ) {
+                pending_error = Some(error);
+            }
+        }
+        let mut ordered_devices: Vec<(&String, &u64)> = device_latest.iter().collect();
+        if !ordered_devices.is_empty() {
+            let start = device_start % ordered_devices.len();
+            ordered_devices.rotate_left(start);
+        }
         let mut report = PullReport::default();
         let mut deferred: Vec<DeferredBatch> = Vec::new();
         let mut paused_devices: HashSet<String> = HashSet::new();
@@ -963,7 +1028,7 @@ impl Fullfold {
                 deferred = still;
             }
             // 再按设备进度补齐游标之后的批次：网络下载在锁外，应用前重新校验并加锁。
-            for (device, latest_seq) in &device_latest {
+            for (device, latest_seq) in ordered_devices.iter().copied() {
                 if paused_devices.contains(device) {
                     continue;
                 }
@@ -993,12 +1058,11 @@ impl Fullfold {
                     let batch: RemoteBatch = serde_json::from_slice(&batch_bytes)
                         .map_err(|error| CoreError::Corrupt(format!("批次解析失败：{error}")))?;
                     validate_batch(&batch, device, next_seq, &library_id)?;
-                    let mut batch_usage = purged::DownloadUsage::default();
                     let preflight = match self.preflight_attachments(
                         storage,
                         &batch,
                         recovery_budget,
-                        &mut batch_usage,
+                        &mut usage,
                     )? {
                         PreflightOutcome::Ready(preflight) => preflight,
                         PreflightOutcome::Paused => {
@@ -1011,7 +1075,7 @@ impl Fullfold {
                         &batch,
                         &preflight,
                         recovery_budget,
-                        &mut batch_usage,
+                        &mut usage,
                     )? {
                         paused_devices.insert(device.clone());
                         break;
@@ -1070,12 +1134,20 @@ impl Fullfold {
                 break;
             }
         }
-        purged::retry_pending(
-            self.meta_path(),
-            storage,
-            recovery_budget,
-            &pending_retries_at_start,
-        )?;
+        if !pending_first && !pending_retry_order.is_empty() {
+            if let Err(error) = purged::retry_pending(
+                self.meta_path(),
+                storage,
+                recovery_budget,
+                &pending_retry_order,
+                &mut usage,
+            ) {
+                pending_error.get_or_insert(error);
+            }
+        }
+        if let Some(error) = pending_error {
+            return Err(error);
+        }
         if let Some(item) = deferred.first() {
             return Err(CoreError::NotFound(format!(
                 "同步缺少前置条目：设备 {} 批次 {} 引用的条目尚未同步",
@@ -1173,7 +1245,7 @@ impl Fullfold {
         budget: AttachmentBudget,
         usage: &mut purged::DownloadUsage,
     ) -> Result<bool> {
-        let recovery = {
+        let (recovery, defer_on_budget) = {
             let _guard = self.write_guard()?;
             if self.info().id != batch.library_id {
                 return Err(CoreError::Corrupt("同步期间图库身份发生变化，无法保存恢复原件".into()));
@@ -1194,7 +1266,10 @@ impl Fullfold {
                     Err(error) => return Err(error),
                 }
             }
-            recovery
+            // 批次里还有普通/图库等可落盘变更时，预算不足的恢复改为持久待补，
+            // 让普通对象先落盘并推进游标；纯恢复批次仍保留分段暂停语义。
+            let defer_on_budget = recovery.len() < batch.changes.len();
+            (recovery, defer_on_budget)
         };
         for change in recovery {
             // 网络读不持图库写锁；清单在所有已确认对象落盘后提交。
@@ -1206,6 +1281,7 @@ impl Fullfold {
                     preflight,
                     budget,
                     usage,
+                    defer_on_budget,
                 )?,
                 purged::PreserveStatus::Pending
             ) {
@@ -2290,6 +2366,10 @@ mod tests {
                 self.gets.borrow_mut().push(key.to_string());
                 self.inner.get(key)
             }
+            fn get_bounded(&self, key: &str, max_bytes: u64) -> Result<BoundedObject> {
+                self.gets.borrow_mut().push(key.to_string());
+                self.inner.get_bounded(key, max_bytes)
+            }
             fn put(&self, key: &str, bytes: &[u8]) -> Result<()> {
                 self.puts.borrow_mut().push(key.to_string());
                 self.inner.put(key, bytes)
@@ -2435,6 +2515,9 @@ mod tests {
         impl SyncStorage for HeaderStore {
             fn get(&self, key: &str) -> Result<Option<Vec<u8>>> {
                 self.files.get(key)
+            }
+            fn get_bounded(&self, key: &str, max_bytes: u64) -> Result<BoundedObject> {
+                self.files.get_bounded(key, max_bytes)
             }
 
             fn put(&self, _key: &str, _bytes: &[u8]) -> Result<()> {
@@ -3343,5 +3426,521 @@ mod tests {
         assert_eq!(fixed["complete"], true);
         assert_eq!(fixed["attachments"].as_array().unwrap().len(), refs.len());
         assert!(library.item(&id).is_err());
+    }
+
+    fn purged_with_live_fixture(
+        root: &std::path::Path,
+    ) -> (
+        Fullfold,
+        LocalDirStorage,
+        String,
+        String,
+        Vec<AttachmentRef>,
+    ) {
+        let remote = LocalDirStorage::new(root.join("remote"));
+        let library = Fullfold::open(&root.join("lib")).unwrap();
+        let purged = library
+            .import(
+                vec![ImportSource::Bytes {
+                    bytes: png(80),
+                    filename: "purged.png".to_string(),
+                }],
+                &mut |_| {},
+            )
+            .unwrap()
+            .imported_ids[0]
+            .clone();
+        let live = library
+            .import(
+                vec![ImportSource::Bytes {
+                    bytes: png(81),
+                    filename: "live.png".to_string(),
+                }],
+                &mut |_| {},
+            )
+            .unwrap()
+            .imported_ids[0]
+            .clone();
+        library.sync_enable().unwrap();
+        library.sync_push(&remote).unwrap();
+        library.trash(std::slice::from_ref(&purged)).unwrap();
+        library.sync_push(&remote).unwrap();
+        assert_eq!(library.empty_trash().unwrap(), vec![purged.clone()]);
+
+        let payloads: [(&str, &[u8]); 4] = [
+            ("files/inline/new.png", b"new-inline-bytes"),
+            ("files/content.md", b"peer-old-body---"),
+            ("files/inline/old.png", b"peer-old-inline-"),
+            ("files/cover.png", b"peer-old-cover--"),
+        ];
+        let mut refs = Vec::new();
+        for (path, bytes) in payloads {
+            let reference = ref_for(path, bytes);
+            remote
+                .put(&format!("{ATTACHMENTS_PREFIX}{}", reference.sha256), bytes)
+                .unwrap();
+            refs.push(reference);
+        }
+        let peer = "peer_device";
+        let library_id = library.info().id;
+        let change = SyncChange {
+            change_id: format!("{peer}-1"),
+            item_id: purged.clone(),
+            device_version: 1,
+            body: ChangeBody::Update {
+                fields: ChangeFields::default(),
+                base: ChangeBase {
+                    recovery_attachments: Some(refs.clone()),
+                    ..Default::default()
+                },
+                attachments: vec![refs[0].clone()],
+            },
+        };
+        let batch = RemoteBatch {
+            protocol: SYNC_PROTOCOL,
+            library_id: library_id.clone(),
+            device_id: peer.to_string(),
+            seq: 1,
+            changes: vec![change],
+        };
+        remote
+            .put(&batch_key(peer, 1), &serde_json::to_vec(&batch).unwrap())
+            .unwrap();
+        let progress = DeviceProgress {
+            protocol: SYNC_PROTOCOL,
+            library_id,
+            device_id: peer.to_string(),
+            latest_seq: 1,
+        };
+        remote
+            .put(&progress_key(peer), &serde_json::to_vec(&progress).unwrap())
+            .unwrap();
+        (library, remote, purged, live, refs)
+    }
+
+    fn mixed_batch_fixture(
+        root: &std::path::Path,
+    ) -> (
+        Fullfold,
+        LocalDirStorage,
+        String,
+        String,
+        Vec<AttachmentRef>,
+        AttachmentRef,
+        Vec<u8>,
+    ) {
+        let remote = LocalDirStorage::new(root.join("remote"));
+        let library = Fullfold::open(&root.join("lib")).unwrap();
+        let purged = library
+            .import(
+                vec![ImportSource::Bytes {
+                    bytes: png(80),
+                    filename: "purged.png".to_string(),
+                }],
+                &mut |_| {},
+            )
+            .unwrap()
+            .imported_ids[0]
+            .clone();
+        let live = library
+            .import(
+                vec![ImportSource::Bytes {
+                    bytes: png(81),
+                    filename: "live.png".to_string(),
+                }],
+                &mut |_| {},
+            )
+            .unwrap()
+            .imported_ids[0]
+            .clone();
+        library.sync_enable().unwrap();
+        library.sync_push(&remote).unwrap();
+        library.trash(std::slice::from_ref(&purged)).unwrap();
+        library.sync_push(&remote).unwrap();
+        assert_eq!(library.empty_trash().unwrap(), vec![purged.clone()]);
+
+        let old_payloads: [(&str, &[u8]); 4] = [
+            ("files/content.md", b"peer-old-body---"),
+            ("files/inline/old.png", b"peer-old-inline-"),
+            ("files/cover.png", b"peer-old-cover--"),
+            ("files/inline/extra.png", b"peer-old-extra--"),
+        ];
+        let mut old_refs = Vec::new();
+        for (path, bytes) in old_payloads {
+            let reference = ref_for(path, bytes);
+            remote
+                .put(&format!("{ATTACHMENTS_PREFIX}{}", reference.sha256), bytes)
+                .unwrap();
+            old_refs.push(reference);
+        }
+        let normal_bytes = vec![b'n'; 200];
+        let normal_ref = ref_for("files/new-object.bin", &normal_bytes);
+        remote
+            .put(
+                &format!("{ATTACHMENTS_PREFIX}{}", normal_ref.sha256),
+                &normal_bytes,
+            )
+            .unwrap();
+        let peer = "peer_device";
+        let library_id = library.info().id;
+        let normal_change = SyncChange {
+            change_id: format!("{peer}-2"),
+            item_id: live.clone(),
+            device_version: 1,
+            body: ChangeBody::Update {
+                fields: ChangeFields::default(),
+                base: ChangeBase::default(),
+                attachments: vec![normal_ref.clone()],
+            },
+        };
+        let purged_change = SyncChange {
+            change_id: format!("{peer}-1"),
+            item_id: purged.clone(),
+            device_version: 1,
+            body: ChangeBody::Update {
+                fields: ChangeFields {
+                    deleted_at: Some(FieldChange {
+                        value: None,
+                        base_version: None,
+                    }),
+                    ..Default::default()
+                },
+                base: ChangeBase {
+                    recovery_attachments: Some(old_refs.clone()),
+                    ..Default::default()
+                },
+                attachments: Vec::new(),
+            },
+        };
+        let batch = RemoteBatch {
+            protocol: SYNC_PROTOCOL,
+            library_id: library_id.clone(),
+            device_id: peer.to_string(),
+            seq: 1,
+            changes: vec![normal_change, purged_change],
+        };
+        remote
+            .put(&batch_key(peer, 1), &serde_json::to_vec(&batch).unwrap())
+            .unwrap();
+        let progress = DeviceProgress {
+            protocol: SYNC_PROTOCOL,
+            library_id,
+            device_id: peer.to_string(),
+            latest_seq: 1,
+        };
+        remote
+            .put(&progress_key(peer), &serde_json::to_vec(&progress).unwrap())
+            .unwrap();
+        (
+            library,
+            remote,
+            purged,
+            live,
+            old_refs,
+            normal_ref,
+            normal_bytes,
+        )
+    }
+
+    fn add_peer_normal_batch(
+        remote: &LocalDirStorage,
+        library_id: &str,
+        live_id: &str,
+        seq: u64,
+        bytes: &[u8],
+    ) -> String {
+        let path = format!("files/extra-{seq}.bin");
+        let reference = ref_for(&path, bytes);
+        remote
+            .put(&format!("{ATTACHMENTS_PREFIX}{}", reference.sha256), bytes)
+            .unwrap();
+        let peer = "peer_device";
+        let change = SyncChange {
+            change_id: format!("{peer}-{seq}"),
+            item_id: live_id.to_string(),
+            device_version: seq,
+            body: ChangeBody::Update {
+                fields: ChangeFields::default(),
+                base: ChangeBase::default(),
+                attachments: vec![reference.clone()],
+            },
+        };
+        let batch = RemoteBatch {
+            protocol: SYNC_PROTOCOL,
+            library_id: library_id.to_string(),
+            device_id: peer.to_string(),
+            seq,
+            changes: vec![change],
+        };
+        remote
+            .put(&batch_key(peer, seq), &serde_json::to_vec(&batch).unwrap())
+            .unwrap();
+        let progress = DeviceProgress {
+            protocol: SYNC_PROTOCOL,
+            library_id: library_id.to_string(),
+            device_id: peer.to_string(),
+            latest_seq: seq,
+        };
+        remote
+            .put(&progress_key(peer), &serde_json::to_vec(&progress).unwrap())
+            .unwrap();
+        format!("attachments/{}", reference.sha256)
+    }
+
+    #[test]
+    fn default_get_bounded_rejects_unbounded_custom_storage() {
+        struct LegacyStorage<'a> {
+            inner: &'a LocalDirStorage,
+            gets: std::cell::Cell<usize>,
+        }
+        impl SyncStorage for LegacyStorage<'_> {
+            fn get(&self, key: &str) -> Result<Option<Vec<u8>>> {
+                self.gets.set(self.gets.get() + 1);
+                self.inner.get(key)
+            }
+            fn put(&self, key: &str, bytes: &[u8]) -> Result<()> {
+                self.inner.put(key, bytes)
+            }
+            fn list(&self, prefix: &str) -> Result<Vec<String>> {
+                self.inner.list(prefix)
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let remote = LocalDirStorage::new(root.path().join("remote"));
+        remote.put("attachments/example", b"12345678").unwrap();
+        let storage = LegacyStorage {
+            inner: &remote,
+            gets: std::cell::Cell::new(0),
+        };
+        let error = storage.get_bounded("attachments/example", 4).unwrap_err();
+        assert!(matches!(error, CoreError::Unsupported(_)), "{error}");
+        assert_eq!(storage.gets.get(), 0, "默认实现不得先整包读取再声称有界");
+    }
+
+    #[test]
+    fn mixed_batch_applies_ordinary_object_and_hands_recovery_to_pending_retry() {
+        let root = tempfile::tempdir().unwrap();
+        let (library, remote, purged, live, old_refs, normal_ref, normal_bytes) =
+            mixed_batch_fixture(root.path());
+        let budget = AttachmentBudget::with_limits(8, normal_bytes.len() as u64);
+        let first_probe = CountingGetStorage::new(&remote);
+        let first = library.sync_pull_with_budget(&first_probe, budget).unwrap();
+        assert_eq!(first.batches, 1, "混批普通对象必须落盘并推进游标");
+        assert_eq!(
+            library
+                .sync_status()
+                .unwrap()
+                .cursors
+                .get("peer_device")
+                .copied(),
+            Some(1)
+        );
+        let live_dir = library.locate(&live).unwrap().dir;
+        assert_eq!(
+            fs::read(live_dir.join("files/new-object.bin")).unwrap(),
+            normal_bytes,
+            "普通对象应已持久落盘"
+        );
+        assert!(library.item(&purged).is_err(), "清空条目不得复活");
+        let manifest = peer_manifest(root.path(), &purged);
+        let first_record: serde_json::Value =
+            serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+        assert_eq!(first_record["complete"], false);
+        let missing: Vec<&str> = first_record["missing"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|entry| entry["sha256"].as_str())
+            .collect();
+        assert_eq!(missing.len(), old_refs.len());
+        for reference in &old_refs {
+            assert!(missing.contains(&reference.sha256.as_str()));
+        }
+        assert_eq!(
+            first_probe.attachment_gets(),
+            vec![format!("attachments/{}", normal_ref.sha256)],
+            "首轮只应下载普通新对象，恢复原件交由持久待补"
+        );
+
+        drop(library);
+        let reopened = Fullfold::open(&root.path().join("lib")).unwrap();
+        let delayed = old_refs[1].clone();
+        let delayed_key = format!("{ATTACHMENTS_PREFIX}{}", delayed.sha256);
+        let parked = root.path().join("parked-mixed-recovery");
+        fs::rename(remote.root().join(&delayed_key), &parked).unwrap();
+
+        let second_probe = CountingGetStorage::new(&remote);
+        let second = reopened
+            .sync_pull_with_budget(&second_probe, AttachmentBudget::with_limits(8, 200))
+            .unwrap();
+        assert_eq!(second.batches, 0);
+        assert!(
+            !second_probe
+                .attachment_gets()
+                .contains(&format!("attachments/{}", normal_ref.sha256)),
+            "重启后的待补不得重下已落盘的普通新对象"
+        );
+        let partial: serde_json::Value =
+            serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+        assert_eq!(partial["complete"], false);
+        assert!(partial["missing"].as_array().unwrap().iter().any(|entry| {
+            entry["sha256"] == delayed.sha256.as_str() && entry["reason"] == "missing"
+        }));
+        assert!(reopened.item(&purged).is_err());
+
+        fs::rename(&parked, remote.root().join(&delayed_key)).unwrap();
+        let third_probe = CountingGetStorage::new(&remote);
+        let third = reopened
+            .sync_pull_with_budget(&third_probe, AttachmentBudget::with_limits(8, 200))
+            .unwrap();
+        assert_eq!(third.batches, 0);
+        assert_eq!(
+            third_probe.attachment_gets(),
+            vec![delayed_key.clone()],
+            "远端补齐后只补下缺失原件"
+        );
+        let complete: serde_json::Value =
+            serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+        assert_eq!(complete["complete"], true);
+        assert_eq!(
+            complete["attachments"].as_array().unwrap().len(),
+            old_refs.len()
+        );
+        assert!(
+            reopened.item(&purged).is_err(),
+            "原稿恢复后仍不得复活清空条目"
+        );
+        assert_eq!(
+            fs::read(
+                reopened
+                    .locate(&live)
+                    .unwrap()
+                    .dir
+                    .join("files/new-object.bin")
+            )
+            .unwrap(),
+            normal_bytes
+        );
+        let mut counts = BTreeMap::new();
+        for key in first_probe
+            .attachment_gets()
+            .into_iter()
+            .chain(second_probe.attachment_gets())
+            .chain(third_probe.attachment_gets())
+        {
+            *counts.entry(key).or_insert(0usize) += 1;
+        }
+        assert_eq!(
+            counts.get(&format!("attachments/{}", normal_ref.sha256)),
+            Some(&1),
+            "普通对象跨轮只下载一次：{counts:?}"
+        );
+        for reference in &old_refs {
+            let key = format!("attachments/{}", reference.sha256);
+            let expected = if reference.sha256 == delayed.sha256 {
+                2 // 一次远端缺失探测 + 一次补齐成功，不重复下载已验对象
+            } else {
+                1
+            };
+            assert_eq!(
+                counts.get(&key),
+                Some(&expected),
+                "恢复原件 {} 读取次数不符合预期：{counts:?}",
+                reference.path
+            );
+        }
+    }
+
+    #[test]
+    fn shared_sync_budget_caps_two_batches_and_pending_retry_with_fair_progress() {
+        let root = tempfile::tempdir().unwrap();
+        let (library, remote, purged, live, refs) = purged_with_live_fixture(root.path());
+        let pending = refs[2].clone();
+        let pending_key = format!("{ATTACHMENTS_PREFIX}{}", pending.sha256);
+        let parked = root.path().join("parked-pending-fair");
+        fs::rename(remote.root().join(&pending_key), &parked).unwrap();
+        library
+            .sync_pull_with_budget(
+                &CountingGetStorage::new(&remote),
+                AttachmentBudget::protocol(),
+            )
+            .unwrap();
+        let manifest = peer_manifest(root.path(), &purged);
+        let first: serde_json::Value =
+            serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+        assert_eq!(first["complete"], false);
+        fs::rename(&parked, remote.root().join(&pending_key)).unwrap();
+
+        let library_id = library.info().id;
+        let mut normal_keys = Vec::new();
+        for seq in 2..=5 {
+            let normal_payload = vec![b'a'.saturating_add(seq as u8); 20];
+            normal_keys.push(add_peer_normal_batch(
+                &remote,
+                &library_id,
+                &live,
+                seq,
+                &normal_payload,
+            ));
+        }
+        let budget = AttachmentBudget::with_limits(2, 40);
+        let mut probes = Vec::new();
+        for _ in 0..2 {
+            let probe = CountingGetStorage::new(&remote);
+            library.sync_pull_with_budget(&probe, budget).unwrap();
+            let gets = probe.attachment_gets();
+            assert!(
+                gets.len() <= 2,
+                "单次 sync_pull 总对象数不得超过共享上限：{gets:?}"
+            );
+            assert!(
+                probe.attachment_bytes.get() <= 40,
+                "单次 sync_pull 总字节不得超过共享上限：{}",
+                probe.attachment_bytes.get()
+            );
+            probes.push(probe);
+        }
+        let record: serde_json::Value =
+            serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+        assert_eq!(
+            record["complete"], true,
+            "高负载普通批次持续存在时，已到期待补也必须获得预算推进"
+        );
+        let pending_hits: usize = probes
+            .iter()
+            .flat_map(|probe| probe.attachment_gets())
+            .filter(|key| key == &pending_key)
+            .count();
+        assert_eq!(pending_hits, 1, "待补只下载一次，不得重复读取");
+
+        for _ in 0..4 {
+            let status = library.sync_status().unwrap();
+            if status.cursors.get("peer_device").copied() == Some(5) {
+                break;
+            }
+            let probe = CountingGetStorage::new(&remote);
+            library.sync_pull_with_budget(&probe, budget).unwrap();
+            assert!(probe.attachment_gets().len() <= 2);
+            assert!(probe.attachment_bytes.get() <= 40);
+            probes.push(probe);
+        }
+        assert_eq!(
+            library
+                .sync_status()
+                .unwrap()
+                .cursors
+                .get("peer_device")
+                .copied(),
+            Some(5),
+            "普通批次最终都应推进"
+        );
+        let mut counts = BTreeMap::new();
+        for key in probes.iter().flat_map(|probe| probe.attachment_gets()) {
+            *counts.entry(key).or_insert(0usize) += 1;
+        }
+        assert_eq!(counts.get(&pending_key), Some(&1), "{counts:?}");
+        for key in &normal_keys {
+            assert_eq!(counts.get(key), Some(&1), "{key} 不得重复下载：{counts:?}");
+        }
     }
 }

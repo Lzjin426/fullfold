@@ -25,7 +25,7 @@ use crate::api::{CoreError, Result};
 use crate::net;
 use crate::sync::storage::{
     BoundedObject, ConditionalPut, PROBE_HTTP_TIMEOUT, PROBE_OBJECT_BYTES, SyncStorage,
-    VersionedBytes, parse_retry_after, validate_key,
+    VersionedBytes, parse_retry_after, read_bounded_http_body, validate_key,
 };
 
 mod sigv4;
@@ -40,6 +40,10 @@ const BASE_RETRY_DELAY_MS: u64 = 100;
 const MAX_RETRY_DELAY: Duration = Duration::from_secs(5);
 const MAX_OBJECT_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_XML_BYTES: u64 = 8 * 1024 * 1024;
+/// 非成功 S3 响应仅读取的固定诊断前缀上限：用于识别 `ExpiredToken`/`AccessDenied`/
+/// `NoSuchBucket`/`NoSuchKey` 等协议错误码；该额度独立于成功对象字节预算，不计入
+/// 对象下载计量，也不会读取超出该上限的错误正文。
+const ERROR_BODY_MAX_BYTES: u64 = 16 * 1024;
 const MAX_LIST_PAGES: usize = 100_000;
 const CONTENT_TYPE_OCTET: &str = "application/octet-stream";
 
@@ -707,23 +711,22 @@ impl S3Storage {
             let content_length = response
                 .header("content-length")
                 .and_then(|value| value.trim().parse::<u64>().ok());
-            if content_length.is_some_and(|length| length > spec.max_body) {
-                body_overflow = true;
+            let mut reader = response.into_reader();
+            if is_2xx(status) {
+                // 成功对象严格按调用方给出的硬上限读取；声明超限时连正文都不读。
+                let read = read_bounded_http_body(&mut reader, spec.max_body, content_length)
+                    .map_err(|_| Fault::Network("读取响应失败"))?;
+                body = read.body;
+                body_overflow = read.overflow;
+                bytes_read = read.bytes_read;
             } else {
-                let mut reader = response.into_reader();
-                let mut limited = (&mut reader).take(spec.max_body);
+                // 错误响应最多读取固定的小诊断前缀，保证可以分类协议错误码，且
+                // 不会因对象剩余预算很小而截断错误码或读取整包超大错误正文。
+                let mut limited = (&mut reader).take(ERROR_BODY_MAX_BYTES);
                 limited
                     .read_to_end(&mut body)
                     .map_err(|_| Fault::Network("读取响应失败"))?;
                 bytes_read = body.len() as u64;
-                if bytes_read == spec.max_body {
-                    let mut probe = [0u8; 1];
-                    match reader.read(&mut probe) {
-                        Ok(0) => {}
-                        Ok(_) => body_overflow = true,
-                        Err(_) => return Err(Fault::Network("读取响应失败")),
-                    }
-                }
             }
         }
         Ok(RawResponse {
@@ -797,10 +800,11 @@ impl S3Storage {
             retry_transport: true,
         })?;
         if response.status == 404 {
-            if error_code(&response).as_deref() == Some("NoSuchBucket") {
-                return Err(Fault::BucketNotFound.into_core());
+            match error_code(&response).as_deref() {
+                Some("NoSuchBucket") => return Err(Fault::BucketNotFound.into_core()),
+                Some("NoSuchKey") | None => return Ok(BoundedObject::Missing),
+                Some(_) => return Err(classify_response(&response).into_core()),
             }
-            return Ok(BoundedObject::Missing);
         }
         if !is_complete_read_status(response.status) {
             if is_2xx(response.status) {
@@ -832,10 +836,11 @@ impl S3Storage {
             retry_transport: true,
         })?;
         if response.status == 404 {
-            if error_code(&response).as_deref() == Some("NoSuchBucket") {
-                return Err(Fault::BucketNotFound.into_core());
+            match error_code(&response).as_deref() {
+                Some("NoSuchBucket") => return Err(Fault::BucketNotFound.into_core()),
+                Some("NoSuchKey") | None => return Ok(None),
+                Some(_) => return Err(classify_response(&response).into_core()),
             }
-            return Ok(None);
         }
         if !is_complete_read_status(response.status) {
             if is_2xx(response.status) {

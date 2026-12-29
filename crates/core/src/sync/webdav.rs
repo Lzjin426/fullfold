@@ -21,7 +21,7 @@ use url::{Host, Url};
 use crate::api::{CoreError, Result};
 use crate::sync::storage::{
     BoundedObject, ConditionalPut, PROBE_HTTP_TIMEOUT, PROBE_OBJECT_BYTES, SyncStorage,
-    VersionedBytes, parse_retry_after, validate_key,
+    VersionedBytes, parse_retry_after, read_bounded_http_body, validate_key,
 };
 use crate::translate::redact_text;
 use crate::util::hex_lower;
@@ -31,6 +31,8 @@ const RETRY_BASE_DELAY: Duration = Duration::from_millis(100);
 const MAX_RETRY_DELAY: Duration = Duration::from_secs(2);
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(2);
 const PROPFIND_MAX_BYTES: usize = 16 * 1024 * 1024;
+/// 非成功响应只读取的固定诊断前缀上限；该额度独立于成功对象字节预算，
+/// 不计入对象下载计量，且不会读取整包超大错误正文。
 const ERROR_BODY_MAX_BYTES: usize = 64 * 1024;
 const OBJECT_MAX_BYTES: usize = 300 * 1024 * 1024;
 const MAX_LIST_ITEMS: usize = 100_000;
@@ -312,26 +314,18 @@ impl WebDavStorage {
         let mut bytes_read = 0u64;
         if method != "HEAD" {
             if (200..300).contains(&status) {
-                if content_length.is_some_and(|len| len > max_body) {
-                    body_overflow = true;
-                } else {
-                    let mut limited = (&mut reader).take(max_body as u64);
-                    limited
-                        .read_to_end(&mut body)
-                        .map_err(|error| SendFailure::Transport(error.to_string()))?;
-                    bytes_read = body.len() as u64;
-                    if bytes_read == max_body as u64 {
-                        let mut probe = [0u8; 1];
-                        match reader.read(&mut probe) {
-                            Ok(0) => {}
-                            Ok(_) => body_overflow = true,
-                            Err(error) => {
-                                return Err(SendFailure::Transport(error.to_string()));
-                            }
-                        }
-                    }
-                }
+                let read = read_bounded_http_body(
+                    &mut reader,
+                    max_body as u64,
+                    content_length.map(|length| length as u64),
+                )
+                .map_err(|error| SendFailure::Transport(error.to_string()))?;
+                body = read.body;
+                body_overflow = read.overflow;
+                bytes_read = read.bytes_read;
             } else {
+                // 错误响应只读取固定上限的小诊断正文用于协议分类与重试判断；
+                // 该额度独立于成功对象预算，不计入对象下载字节预算。
                 let mut limited = (&mut reader).take(ERROR_BODY_MAX_BYTES as u64);
                 let _ = limited.read_to_end(&mut body);
                 bytes_read = body.len() as u64;

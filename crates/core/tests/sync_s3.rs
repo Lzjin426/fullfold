@@ -1032,6 +1032,56 @@ fn s3_long_retry_after_is_returned_without_shortening_or_sleeping() {
 }
 
 #[test]
+fn s3_bounded_get_classifies_protocol_errors_with_small_object_budget() {
+    let server = StubServer::start(|request| {
+        let path = request.target.split('?').next().unwrap_or("");
+        if path.ends_with("/expired") {
+            let mut xml = b"<Error><Code>ExpiredToken</Code><Message>".to_vec();
+            xml.extend(std::iter::repeat_n(b'x', 4096));
+            xml.extend_from_slice(b"</Message></Error>");
+            return StubResponse::new(403, vec![], xml);
+        }
+        if path.ends_with("/denied") {
+            return StubResponse::new(403, vec![], error_xml("AccessDenied"));
+        }
+        if path.ends_with("/missing-bucket") {
+            return StubResponse::new(404, vec![], error_xml("NoSuchBucket"));
+        }
+        if path.ends_with("/missing-key") {
+            return StubResponse::new(404, vec![], error_xml("NoSuchKey"));
+        }
+        StubResponse::new(404, vec![], Vec::new())
+    });
+    let storage = test_storage(&server.endpoint());
+
+    let expired = storage.get_bounded("expired", 4).unwrap_err();
+    assert!(
+        expired.cloud_sync_auth_failed(),
+        "小对象预算不能截断 ExpiredToken 诊断正文导致误判权限不足：{expired}"
+    );
+    let expired_text = expired.to_string();
+    assert!(
+        expired_text.contains("凭据") || expired_text.contains("过期"),
+        "{expired_text}"
+    );
+
+    let denied = storage.get_bounded("denied", 4).unwrap_err();
+    assert!(!denied.cloud_sync_auth_failed(), "{denied}");
+    assert!(denied.to_string().contains("权限"), "{denied}");
+
+    let bucket = storage
+        .get_bounded("missing-bucket", 4)
+        .unwrap_err()
+        .to_string();
+    assert!(bucket.contains("存储桶不存在"), "{bucket}");
+
+    assert_eq!(
+        storage.get_bounded("missing-key", 4).unwrap(),
+        BoundedObject::Missing
+    );
+}
+
+#[test]
 fn s3_bounded_get_respects_limit_and_reports_missing() {
     let server = StubServer::start(|request| {
         if request.target.contains("small") {

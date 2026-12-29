@@ -15,7 +15,7 @@ use fullfold_core::config::Edition;
 use fullfold_core::config::paths::config_dir_for;
 use fullfold_core::recapture::RecaptureChoice;
 use fullfold_core::sync::{
-    CatalogReader, ConditionalPut, LocalDirStorage, SyncStorage, VersionedBytes,
+    BoundedObject, CatalogReader, ConditionalPut, LocalDirStorage, SyncStorage, VersionedBytes,
 };
 use fullfold_core::{
     Backend, CaptureArticle, CaptureImage, CaptureKind, CapturePayload, CaptureSource, Filter,
@@ -193,6 +193,11 @@ impl SyncStorage for GatedStorage<'_> {
     fn get(&self, key: &str) -> fullfold_core::Result<Option<Vec<u8>>> {
         self.gate.pause("get", key);
         self.inner.get(key)
+    }
+
+    fn get_bounded(&self, key: &str, max_bytes: u64) -> fullfold_core::Result<BoundedObject> {
+        self.gate.pause("get", key);
+        self.inner.get_bounded(key, max_bytes)
     }
 
     fn put(&self, key: &str, bytes: &[u8]) -> fullfold_core::Result<()> {
@@ -891,6 +896,11 @@ impl SyncStorage for MarkerStorage {
     fn get(&self, key: &str) -> fullfold_core::Result<Option<Vec<u8>>> {
         self.touch();
         self.inner.get(key)
+    }
+
+    fn get_bounded(&self, key: &str, max_bytes: u64) -> fullfold_core::Result<BoundedObject> {
+        self.touch();
+        self.inner.get_bounded(key, max_bytes)
     }
 
     fn put(&self, key: &str, bytes: &[u8]) -> fullfold_core::Result<()> {

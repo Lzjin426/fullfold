@@ -19,7 +19,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use chrono::Utc;
 use fullfold_core::sync::s3::{S3Config, S3Storage};
 use fullfold_core::sync::{
-    CatalogReader, ConditionalPut, SyncStorage, VersionedBytes,
+    BoundedObject, CatalogReader, ConditionalPut, SyncStorage, VersionedBytes,
 };
 use fullfold_core::{
     Backend, CaptureArticle, CaptureImage, CaptureKind, CapturePayload, CaptureSource, Fullfold,
@@ -175,6 +175,11 @@ impl SyncStorage for ReadProbe<'_> {
     fn get(&self, key: &str) -> fullfold_core::Result<Option<Vec<u8>>> {
         self.gets.borrow_mut().push(key.to_string());
         self.inner.get(key)
+    }
+
+    fn get_bounded(&self, key: &str, max_bytes: u64) -> fullfold_core::Result<BoundedObject> {
+        self.gets.borrow_mut().push(key.to_string());
+        self.inner.get_bounded(key, max_bytes)
     }
 
     fn put(&self, key: &str, bytes: &[u8]) -> fullfold_core::Result<()> {

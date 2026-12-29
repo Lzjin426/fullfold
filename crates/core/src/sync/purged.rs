@@ -302,6 +302,7 @@ pub(super) fn preserve(
     preflight: &PreflightAttachments,
     budget: AttachmentBudget,
     used: &mut DownloadUsage,
+    defer_on_budget: bool,
 ) -> Result<PreserveStatus> {
     let archive = archive_dir(meta);
     let objects = archive.join("objects");
@@ -454,6 +455,15 @@ pub(super) fn preserve(
             || first.bytes > budget.max_bytes
             || !used.fits(budget, first.bytes)
         {
+            if defer_on_budget {
+                for file in refs {
+                    missing
+                        .entry((file.path.clone(), file.sha256.clone()))
+                        .or_insert_with(|| "pending".to_string());
+                }
+                progress_changed = true;
+                continue;
+            }
             pending = true;
             break;
         }
@@ -649,6 +659,7 @@ fn retry_one(
     storage: &dyn SyncStorage,
     pending: &PendingRetry,
     budget: AttachmentBudget,
+    usage: &mut DownloadUsage,
 ) -> Result<()> {
     let Some(mut manifest) = read_manifest(archive, &pending.item_id, &pending.change_id)? else {
         remove_pending_marker(archive, &pending.item_id, &pending.change_id);
@@ -704,7 +715,6 @@ fn retry_one(
             to_fetch.push(sha.clone());
         }
     }
-    let mut usage = DownloadUsage::default();
     for sha in to_fetch {
         let refs = &grouped[&sha];
         let first = &refs[0];
@@ -712,7 +722,7 @@ fn retry_one(
             || first.bytes > budget.max_bytes
             || !usage.fits(budget, first.bytes)
         {
-            break;
+            continue;
         }
         let remaining = budget.max_bytes.saturating_sub(usage.bytes);
         let key = format!("{ATTACHMENTS_PREFIX}{sha}");
@@ -800,12 +810,14 @@ pub(super) fn pending_retry_ids(meta: &Path) -> Result<Vec<(String, String)>> {
         .collect())
 }
 
-/// 正常同步时处理持久待补记录：每条记录独立应用有界预算，避免首条大恢复饿死其余记录。
+/// 正常同步时处理持久待补记录：与普通增量共用同一次同步的下载预算，
+/// 不会为每条待补重置额度，也不会读取超过剩余预算的字节。
 pub(super) fn retry_pending(
     meta: &Path,
     storage: &dyn SyncStorage,
     budget: AttachmentBudget,
     ids: &[(String, String)],
+    usage: &mut DownloadUsage,
 ) -> Result<()> {
     let archive = archive_dir(meta);
     if ids.is_empty()
@@ -828,7 +840,7 @@ pub(super) fn retry_pending(
         if &pending.item_id != item_id || &pending.change_id != change_id {
             return Err(CoreError::Corrupt("同步恢复待补记录名称不一致".into()));
         }
-        if let Err(error) = retry_one(&archive, storage, &pending, budget)
+        if let Err(error) = retry_one(&archive, storage, &pending, budget, usage)
             && first_error.is_none()
         {
             first_error = Some(error);

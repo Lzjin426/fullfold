@@ -7,7 +7,7 @@ use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
-use fullfold_core::sync::{ConditionalPut, LocalDirStorage, PushReport, SyncStorage};
+use fullfold_core::sync::{BoundedObject, ConditionalPut, LocalDirStorage, PushReport, SyncStorage};
 use fullfold_core::{
     Backend, CaptureArticle, CaptureImage, CaptureKind, CapturePayload, CaptureReport,
     CaptureSource, CoreError, Filter, Fullfold, ImportSource, ItemKind, Patch, ScopeFilter, Sort,
@@ -180,6 +180,11 @@ impl SyncStorage for ProbeStorage<'_> {
         self.inner.get(key)
     }
 
+    fn get_bounded(&self, key: &str, max_bytes: u64) -> fullfold_core::Result<BoundedObject> {
+        self.gets.borrow_mut().push(key.to_string());
+        self.inner.get_bounded(key, max_bytes)
+    }
+
     fn put(&self, key: &str, bytes: &[u8]) -> fullfold_core::Result<()> {
         self.puts.borrow_mut().push(key.to_string());
         self.inner.put(key, bytes)
@@ -214,6 +219,10 @@ struct FaultyStorage<'a> {
 impl SyncStorage for FaultyStorage<'_> {
     fn get(&self, key: &str) -> fullfold_core::Result<Option<Vec<u8>>> {
         self.inner.get(key)
+    }
+
+    fn get_bounded(&self, key: &str, max_bytes: u64) -> fullfold_core::Result<BoundedObject> {
+        self.inner.get_bounded(key, max_bytes)
     }
 
     fn put(&self, key: &str, bytes: &[u8]) -> fullfold_core::Result<()> {
@@ -253,6 +262,10 @@ struct FailNthStorage<'a> {
 impl SyncStorage for FailNthStorage<'_> {
     fn get(&self, key: &str) -> fullfold_core::Result<Option<Vec<u8>>> {
         self.inner.get(key)
+    }
+
+    fn get_bounded(&self, key: &str, max_bytes: u64) -> fullfold_core::Result<BoundedObject> {
+        self.inner.get_bounded(key, max_bytes)
     }
 
     fn put(&self, key: &str, bytes: &[u8]) -> fullfold_core::Result<()> {
@@ -1604,6 +1617,10 @@ fn repair_batch_must_read_back_before_progress_advances() {
     impl SyncStorage for DropsBatch<'_> {
         fn get(&self, key: &str) -> fullfold_core::Result<Option<Vec<u8>>> {
             self.0.get(key)
+        }
+
+        fn get_bounded(&self, key: &str, max_bytes: u64) -> fullfold_core::Result<BoundedObject> {
+            self.0.get_bounded(key, max_bytes)
         }
 
         fn put(&self, key: &str, bytes: &[u8]) -> fullfold_core::Result<()> {

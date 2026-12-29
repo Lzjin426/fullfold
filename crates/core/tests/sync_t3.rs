@@ -12,7 +12,7 @@ use std::sync::{Arc, Barrier, Condvar, Mutex};
 use std::thread;
 
 use fullfold_core::sync::{
-    CatalogReader, ConditionalPut, LocalDirStorage, SyncStorage, VersionedBytes,
+    BoundedObject, CatalogReader, ConditionalPut, LocalDirStorage, SyncStorage, VersionedBytes,
 };
 use fullfold_core::video::VideoClippingRequest;
 use fullfold_core::{
@@ -180,6 +180,16 @@ impl SyncStorage for ProbeStorage<'_> {
             .push((key.to_string(), value.as_ref().map(Vec::len).unwrap_or(0)));
         Ok(value)
     }
+    fn get_bounded(&self, key: &str, max_bytes: u64) -> fullfold_core::Result<BoundedObject> {
+        let value = self.inner.get_bounded(key, max_bytes)?;
+        let read = match &value {
+            BoundedObject::Found(bytes) => bytes.len(),
+            BoundedObject::TooLarge { bytes_read } => *bytes_read as usize,
+            BoundedObject::Missing => 0,
+        };
+        self.gets.borrow_mut().push((key.to_string(), read));
+        Ok(value)
+    }
     fn put(&self, key: &str, bytes: &[u8]) -> fullfold_core::Result<()> {
         self.puts.borrow_mut().push((key.to_string(), bytes.len()));
         self.inner.put(key, bytes)
@@ -210,6 +220,9 @@ struct FailManifestOnce<'a> {
 impl SyncStorage for FailManifestOnce<'_> {
     fn get(&self, key: &str) -> fullfold_core::Result<Option<Vec<u8>>> {
         self.inner.get(key)
+    }
+    fn get_bounded(&self, key: &str, max_bytes: u64) -> fullfold_core::Result<BoundedObject> {
+        self.inner.get_bounded(key, max_bytes)
     }
     fn put(&self, key: &str, bytes: &[u8]) -> fullfold_core::Result<()> {
         if key == "catalog/manifest.json" && !self.failed.replace(true) {
@@ -245,6 +258,9 @@ struct NoConditionalStorage<'a> {
 impl SyncStorage for NoConditionalStorage<'_> {
     fn get(&self, key: &str) -> fullfold_core::Result<Option<Vec<u8>>> {
         self.inner.get(key)
+    }
+    fn get_bounded(&self, key: &str, max_bytes: u64) -> fullfold_core::Result<BoundedObject> {
+        self.inner.get_bounded(key, max_bytes)
     }
     fn put(&self, key: &str, bytes: &[u8]) -> fullfold_core::Result<()> {
         self.puts.borrow_mut().push(key.to_string());
@@ -551,6 +567,9 @@ impl<'a> InterleaveStorage<'a> {
 impl SyncStorage for InterleaveStorage<'_> {
     fn get(&self, key: &str) -> fullfold_core::Result<Option<Vec<u8>>> {
         self.inner.get(key)
+    }
+    fn get_bounded(&self, key: &str, max_bytes: u64) -> fullfold_core::Result<BoundedObject> {
+        self.inner.get_bounded(key, max_bytes)
     }
     fn put(&self, key: &str, bytes: &[u8]) -> fullfold_core::Result<()> {
         self.inner.put(key, bytes)
@@ -1307,6 +1326,9 @@ impl SyncStorage for RebuildRaceStorage<'_> {
     fn get(&self, key: &str) -> fullfold_core::Result<Option<Vec<u8>>> {
         self.inner.get(key)
     }
+    fn get_bounded(&self, key: &str, max_bytes: u64) -> fullfold_core::Result<BoundedObject> {
+        self.inner.get_bounded(key, max_bytes)
+    }
     fn put(&self, key: &str, bytes: &[u8]) -> fullfold_core::Result<()> {
         self.inner.put(key, bytes)
     }
@@ -1344,6 +1366,9 @@ struct PublishRaceStorage<'a> {
 impl SyncStorage for PublishRaceStorage<'_> {
     fn get(&self, key: &str) -> fullfold_core::Result<Option<Vec<u8>>> {
         self.inner.get(key)
+    }
+    fn get_bounded(&self, key: &str, max_bytes: u64) -> fullfold_core::Result<BoundedObject> {
+        self.inner.get_bounded(key, max_bytes)
     }
     fn put(&self, key: &str, bytes: &[u8]) -> fullfold_core::Result<()> {
         self.inner.put(key, bytes)
@@ -1500,6 +1525,9 @@ impl SyncStorage for RebuildFirstStorage<'_> {
     fn get(&self, key: &str) -> fullfold_core::Result<Option<Vec<u8>>> {
         self.inner.get(key)
     }
+    fn get_bounded(&self, key: &str, max_bytes: u64) -> fullfold_core::Result<BoundedObject> {
+        self.inner.get_bounded(key, max_bytes)
+    }
     fn put(&self, key: &str, bytes: &[u8]) -> fullfold_core::Result<()> {
         self.inner.put(key, bytes)
     }
@@ -1542,6 +1570,9 @@ struct RebuildFirstPublisherStorage<'a> {
 impl SyncStorage for RebuildFirstPublisherStorage<'_> {
     fn get(&self, key: &str) -> fullfold_core::Result<Option<Vec<u8>>> {
         self.inner.get(key)
+    }
+    fn get_bounded(&self, key: &str, max_bytes: u64) -> fullfold_core::Result<BoundedObject> {
+        self.inner.get_bounded(key, max_bytes)
     }
     fn put(&self, key: &str, bytes: &[u8]) -> fullfold_core::Result<()> {
         self.inner.put(key, bytes)

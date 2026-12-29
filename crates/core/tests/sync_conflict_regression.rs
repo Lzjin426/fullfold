@@ -15,7 +15,7 @@ use std::thread;
 use std::time::Duration;
 
 use fullfold_core::sync::{
-    ChangeBody, ConditionalPut, LocalDirStorage, RemoteBatch, SyncStorage,
+    BoundedObject, ChangeBody, ConditionalPut, LocalDirStorage, RemoteBatch, SyncStorage,
 };
 use fullfold_core::{
     Backend, CaptureArticle, CaptureImage, CaptureKind, CapturePayload, CaptureSource, CoreError,
@@ -1092,6 +1092,13 @@ impl SyncStorage for BlocksRecoveryManifest<'_> {
         self.remote.get(key)
     }
 
+    fn get_bounded(&self, key: &str, max_bytes: u64) -> fullfold_core::Result<BoundedObject> {
+        if key.starts_with("attachments/") && !self.fired.replace(true) {
+            fs::create_dir(self.manifest)?;
+        }
+        self.remote.get_bounded(key, max_bytes)
+    }
+
     fn put(&self, key: &str, bytes: &[u8]) -> fullfold_core::Result<()> {
         self.remote.put(key, bytes)
     }
@@ -1544,6 +1551,11 @@ impl SyncStorage for AttachmentOpsStorage<'_> {
     fn get(&self, key: &str) -> fullfold_core::Result<Option<Vec<u8>>> {
         self.gets.borrow_mut().push(key.to_string());
         self.remote.get(key)
+    }
+
+    fn get_bounded(&self, key: &str, max_bytes: u64) -> fullfold_core::Result<BoundedObject> {
+        self.gets.borrow_mut().push(key.to_string());
+        self.remote.get_bounded(key, max_bytes)
     }
 
     fn put(&self, key: &str, bytes: &[u8]) -> fullfold_core::Result<()> {

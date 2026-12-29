@@ -5,7 +5,7 @@ use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
-use fullfold_core::sync::{ConditionalPut, LocalDirStorage, SyncStorage};
+use fullfold_core::sync::{BoundedObject, ConditionalPut, LocalDirStorage, SyncStorage};
 use fullfold_core::video::VideoClippingRequest;
 use fullfold_core::{Backend, CoreError, Fullfold, ImportSource, ItemKind, Patch};
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
@@ -99,6 +99,9 @@ struct FailingBatchStorage<'a> {
 impl SyncStorage for FailingBatchStorage<'_> {
     fn get(&self, key: &str) -> fullfold_core::Result<Option<Vec<u8>>> {
         self.inner.get(key)
+    }
+    fn get_bounded(&self, key: &str, max_bytes: u64) -> fullfold_core::Result<BoundedObject> {
+        self.inner.get_bounded(key, max_bytes)
     }
     fn put(&self, key: &str, bytes: &[u8]) -> fullfold_core::Result<()> {
         if key.starts_with("batches/") && !self.failed.replace(true) {

@@ -6,7 +6,7 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
 use fullfold_core::recapture::RecaptureChoice;
-use fullfold_core::sync::{ConditionalPut, LocalDirStorage, SyncStorage};
+use fullfold_core::sync::{BoundedObject, ConditionalPut, LocalDirStorage, SyncStorage};
 use fullfold_core::{
     Backend, CaptureArticle, CaptureImage, CaptureKind, CapturePayload, CaptureSource, Filter,
     Fullfold, Highlight, HighlightOp, ImageNote, ImportSource, ItemStatus, Patch, ScopeFilter,
@@ -166,6 +166,10 @@ impl SyncStorage for ProbeStorage<'_> {
     fn get(&self, key: &str) -> fullfold_core::Result<Option<Vec<u8>>> {
         self.gets.borrow_mut().push(key.to_string());
         self.inner.get(key)
+    }
+    fn get_bounded(&self, key: &str, max_bytes: u64) -> fullfold_core::Result<BoundedObject> {
+        self.gets.borrow_mut().push(key.to_string());
+        self.inner.get_bounded(key, max_bytes)
     }
     fn put(&self, key: &str, bytes: &[u8]) -> fullfold_core::Result<()> {
         self.puts.borrow_mut().push(key.to_string());
