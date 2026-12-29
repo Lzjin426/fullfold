@@ -1178,3 +1178,209 @@ fn repair_replayed_create_does_not_resurrect_locally_purged_article() {
     assert_eq!(a.sync_status().unwrap().pending_changes, 0);
     assert_eq!(a.sync_pull(&remote).unwrap().batches, 0);
 }
+
+#[test]
+fn repair_purge_pairing_carries_body_across_image_only_batch() {
+    paired_purge_recovery(false);
+}
+
+#[test]
+fn repair_purge_pairing_can_use_existing_legacy_predecessor() {
+    paired_purge_recovery(true);
+}
+
+fn paired_purge_recovery(legacy_predecessor: bool) {
+    fn sha(bytes: &[u8]) -> String {
+        format!("{:x}", Sha256::digest(bytes))
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let devices = open_devices(tmp.path(), 2);
+    let (a, b) = (&devices[0], &devices[1]);
+    let remote = LocalDirStorage::new(tmp.path().join("remote"));
+    let id = capture_article(a, "# 初版正文", 100, "Two peer batches");
+    a.sync_push(&remote).unwrap();
+    assert_eq!(b.sync_pull(&remote).unwrap().items_created, 1);
+    let b_dir = item_dir_of(b, &id);
+    let (png, first_png) = referenced_images(b, &id)
+        .into_iter()
+        .find(|(p, bytes)| p.starts_with("files/inline/") && !bytes.is_empty())
+        .unwrap();
+    let body = "files/content.md";
+    let original_body = fs::read(b_dir.join(body)).unwrap();
+    assert_eq!(
+        fs::read(item_dir_of(a, &id).join(body)).unwrap(),
+        original_body
+    );
+    assert_eq!(fs::read(item_dir_of(a, &id).join(&png)).unwrap(), first_png);
+    a.trash(std::slice::from_ref(&id)).unwrap();
+    a.sync_push(&remote).unwrap();
+    assert_eq!(a.empty_trash().unwrap(), vec![id.clone()]);
+    assert!(b.trash_snapshot().unwrap().is_empty());
+    let b_before = b.sync_status().unwrap().cursors;
+    let peer = b.sync_status().unwrap().device_id.unwrap();
+    let archive = a.info().root.join(".fullfold/sync/purge-recovery");
+    let label = if legacy_predecessor {
+        "legacy-predecessor"
+    } else {
+        "tracked-predecessor"
+    };
+    let evidence = std::env::var_os("FULLFOLD_TEST_PURGE_PAIRING_EVIDENCE")
+        .map_or_else(|| tmp.path().join("extracted"), PathBuf::from)
+        .join(label);
+    let a_state = a.info().root.join(".fullfold/sync/state.db");
+    let relative_png = png.strip_prefix("files/").unwrap();
+    let new_body = format!("# 对端第一批新正文\n\n![对应原图]({relative_png})\n").into_bytes();
+    let new_png = png_bytes(179);
+    assert_ne!(first_png, new_png);
+
+    let publish = |only_path: &str| {
+        // 用生产的脏项恢复路径发现已落盘的附件变化，保留图片原路径。
+        rusqlite::Connection::open(b.info().root.join(".fullfold/sync/state.db"))
+            .unwrap()
+            .execute("INSERT OR IGNORE INTO dirty(item_id) VALUES(?1)", [&id])
+            .unwrap();
+        let push = b.sync_push(&remote).unwrap();
+        let seq = push.seq.unwrap();
+        let key = format!("batches/{peer}/{seq}.json");
+        let batch: RemoteBatch =
+            serde_json::from_slice(&remote.get(&key).unwrap().unwrap()).unwrap();
+        assert_eq!(batch.changes.len(), 1);
+        let change = &batch.changes[0];
+        assert_eq!(change.item_id, id);
+        let ChangeBody::Update { attachments, .. } = &change.body else {
+            panic!("expected update")
+        };
+        let delta: Vec<_> = attachments.iter().map(|a| a.path.as_str()).collect();
+        assert_eq!(
+            delta,
+            vec![only_path],
+            "each batch must carry only the intended changed attachment"
+        );
+        println!(
+            "B batch {seq}: only {only_path}, change {}",
+            change.change_id
+        );
+        if only_path == png && !legacy_predecessor {
+            // 原件与清单已经写好，但模拟本机确认前中断。旧游标必须还能重拉这批。
+            let cursor = a.sync_status().unwrap().cursors;
+            let conn = rusqlite::Connection::open(&a_state).unwrap();
+            conn.execute_batch(
+                "CREATE TRIGGER reject_purge_head BEFORE INSERT ON meta
+                WHEN NEW.key LIKE 'purged_recovery_head:%'
+                BEGIN SELECT RAISE(FAIL, 'injected recovery head failure'); END;",
+            )
+            .unwrap();
+            assert!(a.sync_pull(&remote).is_err());
+            assert_eq!(a.sync_status().unwrap().cursors, cursor);
+            conn.execute_batch("DROP TRIGGER reject_purge_head")
+                .unwrap();
+        }
+        assert_eq!(a.sync_pull(&remote).unwrap().batches, 1);
+        assert!(a.item(&id).is_err());
+        assert!(a.trash_snapshot().unwrap().is_empty());
+        let key = sha(format!("{id}\n{}", change.change_id).as_bytes());
+        archive.join("manifests").join(format!("{key}.json"))
+    };
+
+    let restore = |label: &str, manifest: &Path, expected_body: &[u8], expected_png: &[u8]| {
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(manifest).unwrap()).unwrap();
+        let attachments = manifest["attachments"].as_array().unwrap();
+        let mut matches = Vec::new();
+        for (relative, expected) in [(body, expected_body), (png.as_str(), expected_png)] {
+            let entry = attachments.iter().find(|v| v["path"] == relative).unwrap();
+            let digest = entry["sha256"].as_str().unwrap();
+            let object = archive.join("objects").join(digest);
+            let file = evidence.join(label).join(relative);
+            let peer_file = evidence.join(format!("{label}-peer")).join(relative);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::create_dir_all(peer_file.parent().unwrap()).unwrap();
+            fs::write(&peer_file, expected).unwrap();
+            assert!(
+                std::process::Command::new("/bin/cp")
+                    .arg(&object)
+                    .arg(&file)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            let recovered = fs::read(&file).unwrap();
+            assert_eq!(sha(&recovered), digest);
+            assert_eq!(recovered.len() as u64, entry["bytes"].as_u64().unwrap());
+            let equal = std::process::Command::new("/usr/bin/cmp")
+                .arg("-s")
+                .arg(&file)
+                .arg(&peer_file)
+                .status()
+                .unwrap()
+                .success();
+            println!(
+                "{label} {relative}: recovered SHA-256 {digest}, B SHA-256 {}, cmp={equal}",
+                sha(expected)
+            );
+            matches.push(equal);
+        }
+        let restored_markdown = fs::read_to_string(evidence.join(label).join(body)).unwrap();
+        let links = restored_markdown.contains(&format!("]({relative_png})"))
+            && evidence
+                .join(label)
+                .join("files")
+                .join(relative_png)
+                .is_file();
+        println!("{label} relative link points to extracted PNG={links}");
+        (matches, links)
+    };
+
+    fs::write(b_dir.join(body), &new_body).unwrap();
+    let first = publish(body);
+    let first_bytes = fs::read(&first).unwrap();
+    let before = restore("first", &first, &new_body, &first_png);
+    assert_eq!(before, (vec![true, true], true));
+    if legacy_predecessor {
+        let key = format!("purged_recovery_head:{id}:{peer}");
+        assert_eq!(
+            rusqlite::Connection::open(&a_state)
+                .unwrap()
+                .execute("DELETE FROM meta WHERE key = ?1", [&key],)
+                .unwrap(),
+            1
+        );
+    }
+
+    fs::write(b_dir.join(&png), &new_png).unwrap();
+    assert_eq!(fs::read(b_dir.join(body)).unwrap(), new_body);
+    let last = publish(&png);
+    assert_ne!(last, first);
+    assert_eq!(fs::read(&first).unwrap(), first_bytes);
+    assert_eq!(
+        b.sync_status()
+            .unwrap()
+            .cursors
+            .get(&a.sync_status().unwrap().device_id.unwrap()),
+        b_before.get(&a.sync_status().unwrap().device_id.unwrap())
+    );
+    let later = restore("latest", &last, &new_body, &new_png);
+    let old = restore("first-after-second", &first, &new_body, &first_png);
+    assert_eq!(old, (vec![true, true], true));
+    assert_eq!(a.sync_pull(&remote).unwrap().batches, 0);
+    assert_eq!(
+        later,
+        (vec![true, true], true),
+        "最新归档必须保存未再次改动的正文和此次替换的同路径原图"
+    );
+
+    let mut before_replay = BTreeMap::new();
+    collect_files(&archive, &archive, &mut before_replay);
+    rusqlite::Connection::open(&a_state)
+        .unwrap()
+        .execute("UPDATE cursors SET seq = 0 WHERE device_id = ?1", [&peer])
+        .unwrap();
+    assert_eq!(a.sync_pull(&remote).unwrap().batches, 2);
+    assert!(a.item(&id).is_err());
+    assert!(a.trash_snapshot().unwrap().is_empty());
+    let mut after_replay = BTreeMap::new();
+    collect_files(&archive, &archive, &mut after_replay);
+    assert_eq!(before_replay, after_replay);
+    fs::copy(first, evidence.join("first-manifest.json")).unwrap();
+    fs::copy(last, evidence.join("latest-manifest.json")).unwrap();
+}

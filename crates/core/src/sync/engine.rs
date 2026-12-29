@@ -26,7 +26,7 @@ use crate::sync::protocol::{
     validate_sha256,
 };
 use crate::sync::state::{
-    BaselineItem, LIBRARY_CONFIG_BASE, PendingChange, SyncStore, apply_synced_field,
+    BaselineItem, LIBRARY_CONFIG_BASE, PendingChange, PurgedRecoveryHead, SyncStore, apply_synced_field,
     canonical_synced_field, collect_attachments, merge_baseline_attachments,
     pending_update_against_baseline,
     recompute_pending, snapshot_item, synced_field_value,
@@ -1094,7 +1094,8 @@ impl Fullfold {
                     Ok(_) => {}
                     Err(CoreError::NotFound(_)) => {
                         if let Some(baseline) = store.purged_attachment_base(&change.item_id)? {
-                            recovery.push((change, baseline));
+                            let previous = store.purged_recovery_head(&change.item_id, &batch.device_id)?;
+                            recovery.push((change, baseline, previous));
                         }
                     }
                     Err(error) => return Err(error),
@@ -1102,18 +1103,60 @@ impl Fullfold {
             }
             recovery
         };
-        for (change, baseline) in recovery {
+        for (change, baseline, previous) in recovery {
             // 恢复仍需要的既有原件时不持图库写锁；清单最后原子提交。
-            purged::preserve(self.meta_path(), storage, change, baseline, incoming)?;
+            purged::preserve(
+                self.meta_path(),
+                storage,
+                change,
+                || self.purged_previous_attachments(storage, batch, change, baseline, previous),
+                incoming,
+            )?;
         }
         Ok(())
+    }
+
+    fn purged_previous_attachments(
+        &self,
+        storage: &dyn SyncStorage,
+        batch: &RemoteBatch,
+        change: &SyncChange,
+        baseline: Vec<AttachmentRef>,
+        previous: Option<PurgedRecoveryHead>,
+    ) -> Result<Vec<AttachmentRef>> {
+        let meta = self.meta_path();
+        if let Some(previous) = previous {
+            if previous.seq >= batch.seq {
+                return Err(CoreError::Corrupt("重放旧批次缺少原恢复清单，不能套用后续版本".into()));
+            }
+            return purged::archived_attachments(meta, &change.item_id, &previous.change_id);
+        }
+        // 旧候选已写清单但没有记录来源基线。仅从同一来源的紧邻批次核对，
+        // 不通过文件时间，也不拿另一来源或未归档的快照作为前版。
+        if batch.seq > 1 && purged::has_manifests(meta)? {
+            let seq = batch.seq - 1;
+            let key = batch_key(&batch.device_id, seq);
+            let raw = storage.get(&key)?
+                .ok_or_else(|| CoreError::Corrupt(format!("缺少可核对的远端前版批次：{key}")))?;
+            let previous: RemoteBatch = serde_json::from_slice(&raw)
+                .map_err(|error| CoreError::Corrupt(format!("远端前版批次解析失败：{error}")))?;
+            validate_batch(&previous, &batch.device_id, seq, &batch.library_id)?;
+            if let Some(previous_change) = previous.changes.iter().rev()
+                .find(|entry| entry.item_id == change.item_id)
+                && let Some(attachments) = purged::receipt_attachments(meta, previous_change)?
+                && !attachments.is_empty()
+            {
+                return Ok(attachments);
+            }
+        }
+        Ok(baseline)
     }
 
     fn purged_recovery_ready(&self, store: &SyncStore, change: &SyncChange) -> Result<bool> {
         if store.purged_attachment_base(&change.item_id)?.is_none() {
             return Ok(false);
         }
-        if !purged::has_receipt(self.meta_path(), change)? {
+        if purged::receipt_attachments(self.meta_path(), change)?.is_none() {
             // 预检后用户仍可以清空回收站；下轮补存原件，当前批次不推进。
             return Err(CoreError::Locked("条目在同步期间清空，需重试保存对端原件".into()));
         }
@@ -1123,13 +1166,20 @@ impl Fullfold {
     fn acknowledge_purged_change(
         &self,
         store: &SyncStore,
+        batch: &RemoteBatch,
         change: &SyncChange,
     ) -> Result<bool> {
         if !self.purged_recovery_ready(store, change)? {
             return Ok(false);
         }
-        // 旧版清空通过删标识别后也补上本机标记，避免后续回执抹掉删除证据。
-        store.mark_local_purge(&change.item_id)?;
+        let attachments = purged::receipt_attachments(self.meta_path(), change)?
+            .ok_or_else(|| CoreError::Corrupt("原稿落盘后缺少恢复清单".into()))?;
+        // 纯删除回执不带原件，不替换已经保全的上一份正文与配图。
+        let head = (!attachments.is_empty()).then(|| PurgedRecoveryHead {
+            seq: batch.seq,
+            change_id: change.change_id.clone(),
+        });
+        store.acknowledge_local_purge(&change.item_id, &batch.device_id, head)?;
         Ok(true)
     }
 
@@ -1183,6 +1233,7 @@ impl Fullfold {
                     }
                     self.apply_remote_create(
                         store,
+                        batch,
                         change,
                         parsed,
                         attachments,
@@ -1197,6 +1248,7 @@ impl Fullfold {
                 } => {
                     self.apply_remote_update(
                         store,
+                        batch,
                         change,
                         fields,
                         base,
@@ -1217,6 +1269,7 @@ impl Fullfold {
     fn apply_remote_create(
         &self,
         store: &SyncStore,
+        batch: &RemoteBatch,
         change: &SyncChange,
         mut item: ItemJson,
         attachments: &[AttachmentRef],
@@ -1308,7 +1361,7 @@ impl Fullfold {
                 Ok(())
             }
             Err(CoreError::NotFound(_)) => {
-                if self.acknowledge_purged_change(store, change)? {
+                if self.acknowledge_purged_change(store, batch, change)? {
                     return Ok(());
                 }
                 let trashed = item.deleted_at.is_some();
@@ -1361,6 +1414,7 @@ impl Fullfold {
     fn apply_remote_update(
         &self,
         store: &SyncStore,
+        batch: &RemoteBatch,
         change: &SyncChange,
         fields: &ChangeFields,
         change_base: &ChangeBase,
@@ -1372,7 +1426,7 @@ impl Fullfold {
         let located = match self.locate(&item_id) {
             Ok(located) => located,
             Err(error @ CoreError::NotFound(_)) => {
-                if self.acknowledge_purged_change(store, change)? {
+                if self.acknowledge_purged_change(store, batch, change)? {
                     return Ok(());
                 }
                 return Err(error);

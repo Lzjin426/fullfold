@@ -27,6 +27,28 @@ use crate::util::{hex_lower, new_id, normalize_tags, sha256_file};
 /// 同步状态数据库相对图库元数据目录的路径。
 pub(crate) const DB_REL_PATH: &str = "sync/state.db";
 pub(crate) const LIBRARY_CONFIG_BASE: &str = "library_config_base";
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct PurgedRecoveryHead {
+    pub seq: u64,
+    pub change_id: String,
+}
+
+fn purged_recovery_head_key(item_id: &str, device_id: &str) -> String {
+    format!("purged_recovery_head:{item_id}:{device_id}")
+}
+
+fn read_purged_recovery_head(
+    conn: &Connection,
+    key: &str,
+) -> Result<Option<PurgedRecoveryHead>> {
+    get_meta_conn(conn, key)?
+        .map(|raw| serde_json::from_str(&raw).map_err(|error| {
+            CoreError::Corrupt(format!("同步恢复基线损坏：{error}"))
+        }))
+        .transpose()
+}
+
 const INFLIGHT_LIBRARY_ARCHIVED: &str = "inflight_library_archived";
 
 /// 冲突索引版本；索引可随时由基线/待发重建，不承载唯一真相。
@@ -900,6 +922,35 @@ impl SyncStore {
     pub(crate) fn mark_local_purge(&self, item_id: &str) -> Result<()> {
         validate_item_id(item_id)?;
         self.set_meta(&format!("local_purge:{item_id}"), "1")
+    }
+
+    pub(super) fn purged_recovery_head(
+        &self,
+        item_id: &str,
+        device_id: &str,
+    ) -> Result<Option<PurgedRecoveryHead>> {
+        read_purged_recovery_head(&self.conn, &purged_recovery_head_key(item_id, device_id))
+    }
+
+    /// 原稿清单已落盘。记下来源设备的最新可恢复版本，旧批次重放不能让它倒退。
+    pub(super) fn acknowledge_local_purge(
+        &self,
+        item_id: &str,
+        device_id: &str,
+        head: Option<PurgedRecoveryHead>,
+    ) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        set_meta_conn(&tx, &format!("local_purge:{item_id}"), "1")?;
+        if let Some(head) = head {
+            let key = purged_recovery_head_key(item_id, device_id);
+            if read_purged_recovery_head(&tx, &key)?.is_none_or(|current| current.seq <= head.seq) {
+                let raw = serde_json::to_string(&head)
+                    .map_err(|error| CoreError::Corrupt(format!("同步恢复基线序列化失败：{error}")))?;
+                set_meta_conn(&tx, &key, &raw)?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// 仅用于本机缺少条目目录的情况。旧版没有本机标记，只接受已知删除基线

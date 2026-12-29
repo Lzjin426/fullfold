@@ -30,8 +30,8 @@ fn archive_dir(meta: &Path) -> PathBuf {
     meta.join("sync").join(RECOVERY_DIR)
 }
 
-fn receipt_path(archive: &Path, change: &SyncChange) -> PathBuf {
-    let key = format!("{}\n{}", change.item_id, change.change_id);
+fn receipt_path(archive: &Path, item_id: &str, change_id: &str) -> PathBuf {
+    let key = format!("{item_id}\n{change_id}");
     archive
         .join("manifests")
         .join(format!("{}.json", hex_lower(&Sha256::digest(key))))
@@ -50,8 +50,12 @@ fn checked_directory(path: &Path, create: bool) -> Result<bool> {
     }
 }
 
-fn read_receipt(archive: &Path, change: &SyncChange) -> Result<Option<RecoveryManifest>> {
-    let path = receipt_path(archive, change);
+fn read_manifest(
+    archive: &Path,
+    item_id: &str,
+    change_id: &str,
+) -> Result<Option<RecoveryManifest>> {
+    let path = receipt_path(archive, item_id, change_id);
     match fs::symlink_metadata(&path) {
         Ok(meta) if meta.file_type().is_file() => {}
         Ok(_) => return Err(CoreError::Corrupt("同步恢复清单不是普通文件".into())),
@@ -60,22 +64,64 @@ fn read_receipt(archive: &Path, change: &SyncChange) -> Result<Option<RecoveryMa
     }
     let manifest: RecoveryManifest = serde_json::from_slice(&fs::read(path)?)
         .map_err(|error| CoreError::Corrupt(format!("同步恢复清单损坏：{error}")))?;
-    if manifest.change != *change {
+    if manifest.change.item_id != item_id || manifest.change.change_id != change_id {
         return Err(CoreError::Corrupt("同步恢复清单与原始变更不一致".into()));
     }
     Ok(Some(manifest))
 }
 
-pub(super) fn has_receipt(meta: &Path, change: &SyncChange) -> Result<bool> {
+fn read_receipt(archive: &Path, change: &SyncChange) -> Result<Option<RecoveryManifest>> {
+    let manifest = read_manifest(archive, &change.item_id, &change.change_id)?;
+    if manifest
+        .as_ref()
+        .is_some_and(|manifest| manifest.change != *change)
+    {
+        return Err(CoreError::Corrupt("同步恢复清单与原始变更不一致".into()));
+    }
+    Ok(manifest)
+}
+
+pub(super) fn receipt_attachments(
+    meta: &Path,
+    change: &SyncChange,
+) -> Result<Option<Vec<AttachmentRef>>> {
     let parent = meta.join("sync");
     let archive = archive_dir(meta);
     if !checked_directory(&parent, false)?
         || !checked_directory(&archive, false)?
         || !checked_directory(&archive.join("manifests"), false)?
     {
+        return Ok(None);
+    }
+    Ok(read_receipt(&archive, change)?.map(|receipt| receipt.attachments))
+}
+
+pub(super) fn archived_attachments(
+    meta: &Path,
+    item_id: &str,
+    change_id: &str,
+) -> Result<Vec<AttachmentRef>> {
+    let archive = archive_dir(meta);
+    if checked_directory(&meta.join("sync"), false)?
+        && checked_directory(&archive, false)?
+        && checked_directory(&archive.join("manifests"), false)?
+        && let Some(manifest) = read_manifest(&archive, item_id, change_id)?
+    {
+        return Ok(manifest.attachments);
+    }
+    Err(CoreError::Corrupt("缺少已记录的对端恢复前版清单".into()))
+}
+
+pub(super) fn has_manifests(meta: &Path) -> Result<bool> {
+    let archive = archive_dir(meta);
+    let receipts = archive.join("manifests");
+    if !checked_directory(&meta.join("sync"), false)?
+        || !checked_directory(&archive, false)?
+        || !checked_directory(&receipts, false)?
+    {
         return Ok(false);
     }
-    Ok(read_receipt(&archive, change)?.is_some())
+    Ok(fs::read_dir(receipts)?.next().transpose()?.is_some())
 }
 
 /// 先核对并保存每份内容寻址原件，再发布变更清单。重复拉取复用同一副本和清单。
@@ -83,7 +129,7 @@ pub(super) fn preserve(
     meta: &Path,
     storage: &dyn SyncStorage,
     change: &SyncChange,
-    baseline: Vec<AttachmentRef>,
+    previous: impl FnOnce() -> Result<Vec<AttachmentRef>>,
     incoming: &BTreeMap<String, Vec<u8>>,
 ) -> Result<()> {
     let archive = archive_dir(meta);
@@ -113,7 +159,11 @@ pub(super) fn preserve(
                         .as_ref()
                         .is_some_and(|deleted| deleted.value.is_some());
                 (
-                    if deletion_only { Vec::new() } else { baseline },
+                    if deletion_only {
+                        Vec::new()
+                    } else {
+                        previous()?
+                    },
                     attachments,
                 )
             }
@@ -161,7 +211,7 @@ pub(super) fn preserve(
     }
     if existing.is_none() {
         atomic_write_json(
-            &receipt_path(&archive, change),
+            &receipt_path(&archive, &change.item_id, &change.change_id),
             &RecoveryManifest {
                 change: change.clone(),
                 attachments,
