@@ -834,9 +834,13 @@ fn errors_are_classified_and_never_leak_credentials_or_follow_redirects() {
         StubResponse::new(418, vec![], Vec::new())
     });
     let storage = test_storage(&server.endpoint());
-    let auth = storage.get("auth").unwrap_err().to_string();
+    let auth = storage.get("auth").unwrap_err();
+    assert!(auth.cloud_sync_auth_failed());
+    let auth = auth.to_string();
     assert!(auth.contains("凭据"), "{auth}");
-    let denied = storage.get("denied").unwrap_err().to_string();
+    let denied = storage.get("denied").unwrap_err();
+    assert!(!denied.cloud_sync_auth_failed());
+    let denied = denied.to_string();
     assert!(denied.contains("权限"), "{denied}");
     let bucket = storage.get("missing-bucket").unwrap_err().to_string();
     assert!(bucket.contains("存储桶不存在"), "{bucket}");

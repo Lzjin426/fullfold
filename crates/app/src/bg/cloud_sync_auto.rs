@@ -87,14 +87,14 @@ pub(super) fn run_auto_once(
         return;
     }
 
-    let (result, retry) = match result {
+    let (result, retry, auth_failed) = match result {
         Ok(summary) => {
             schedule.succeeded();
             if state.auto_change_version != start_version {
                 schedule.request_sync(now + timing.debounce);
             }
             let Some(summary) = summary else { return };
-            (Ok(summary), None)
+            (Ok(summary), None, false)
         }
         Err(fullfold_core::CoreError::Canceled) => return,
         Err(error) => {
@@ -109,10 +109,14 @@ pub(super) fn run_auto_once(
                     max_attempts: timing.max_auto_retries,
                     delay_ms: delay.as_millis().min(u128::from(u64::MAX)) as u64,
                 });
-            if retry_work == AutoWork::Probe && !auth_failed {
+            let denied = matches!(
+                &error,
+                fullfold_core::CoreError::Io(io) if io.kind() == std::io::ErrorKind::PermissionDenied
+            );
+            if retry_work == AutoWork::Probe && !denied {
                 return;
             }
-            (Err(error.to_string()), retry)
+            (Err(error.to_string()), retry, auth_failed)
         }
     };
     let _ = tx.send(Msg::CloudSyncRunDone {
@@ -122,6 +126,7 @@ pub(super) fn run_auto_once(
         action: CloudSyncAction::SyncNow,
         auto: true,
         retry,
+        auth_failed,
         result,
     });
 }

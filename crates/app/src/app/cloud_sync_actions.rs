@@ -518,6 +518,7 @@ impl AppView {
                 action,
                 auto,
                 retry,
+                auth_failed,
                 result,
             } => {
                 if library_stamp != current_stamp {
@@ -612,7 +613,23 @@ impl AppView {
                         }
                     }
                     Err(error) => {
-                        self.cloud_sync.run.error = Some(error);
+                        self.cloud_sync.run.error = Some(if auth_failed && was_connected {
+                            let auto_on = self.cloud_sync.profile.as_ref().is_some_and(|p| p.auto_sync);
+                            let status = if auto_on {
+                                crate::i18n::t("云端拒绝了当前凭据，自动同步已暂停。")
+                            } else {
+                                crate::i18n::t("云端拒绝了当前凭据。")
+                            };
+                            let reconnect = crate::i18n::t("请选择「断开连接」，输入新凭据，再点「连接并同步」。");
+                            if auto_on {
+                                let resume = crate::i18n::t("连接成功后，请重新开启「系统安全保存」和「自动同步」。");
+                                format!("{status} {reconnect} {resume}")
+                            } else {
+                                format!("{status} {reconnect}")
+                            }
+                        } else {
+                            error
+                        });
                         self.cloud_sync_request_status(cx);
                         if !auto && !self.cloud_sync.run.pending {
                             self.show_notice(crate::i18n::t("云同步未完成").to_string());

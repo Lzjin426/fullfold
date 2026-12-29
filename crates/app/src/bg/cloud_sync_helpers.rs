@@ -241,14 +241,10 @@ pub(super) fn is_retryable_auto_error(error: &CoreError) -> bool {
         return false;
     }
     match error {
-        CoreError::Io(_) | CoreError::Locked(_) => {
-            let text = error.to_string();
-            !(text.contains("401")
-                || text.contains("403")
-                || text.contains("认证")
-                || text.contains("凭据")
-                || text.contains("非法"))
+        CoreError::Io(error) => {
+            error.kind() != std::io::ErrorKind::PermissionDenied && !error.to_string().contains("非法")
         }
+        CoreError::Locked(_) => true,
         CoreError::Unsupported(_)
         | CoreError::Corrupt(_)
         | CoreError::NotFound(_)

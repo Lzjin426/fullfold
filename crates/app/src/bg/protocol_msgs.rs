@@ -689,6 +689,7 @@ pub enum Msg {
         action: fullfold_core::CloudSyncAction,
         auto: bool,
         retry: Option<crate::state::cloud_sync::CloudSyncRetryInfo>,
+        auth_failed: bool,
         result: std::result::Result<fullfold_core::CloudSyncSummary, String>,
     },
     /// 云同步冲突原稿列表读取完成。

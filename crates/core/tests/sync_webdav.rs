@@ -925,6 +925,23 @@ fn webdav_rejects_insecure_urls_bad_keys_and_never_leaks_credentials() {
 }
 
 #[test]
+fn webdav_distinguishes_rejected_credentials_from_missing_permissions() {
+    let server = MockServer::start(|request| {
+        let status = match request.path.as_str() {
+            "/dav/auth" => 401,
+            "/dav/denied" => 403,
+            _ => 500,
+        };
+        MockResponse::new(status)
+    });
+    let storage = WebDavStorage::new(&server.base_url("/dav/"), "u", "p").unwrap();
+    assert!(storage.get("auth").unwrap_err().cloud_sync_auth_failed());
+    let denied = storage.get("denied").unwrap_err();
+    assert!(!denied.cloud_sync_auth_failed());
+    assert!(denied.to_string().contains("权限不足"));
+}
+
+#[test]
 fn webdav_strong_etag_if_match_and_if_none_match_conflicts() {
     let state = Arc::new(Mutex::new(BTreeMap::<String, (String, Vec<u8>)>::new()));
     let state_handler = state.clone();

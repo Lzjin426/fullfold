@@ -237,7 +237,8 @@ impl WebDavStorage {
 
     fn status_error(&self, action: &str, status: u16) -> CoreError {
         let message = match status {
-            401 | 403 => format!("WebDAV {action}认证失败或权限不足（HTTP {status}）"),
+            401 => format!("WebDAV {action}认证失败（HTTP 401）"),
+            403 => format!("WebDAV {action}权限不足（HTTP 403）"),
             404 => format!("WebDAV {action}资源不存在（HTTP 404）"),
             405 => format!("WebDAV {action}不被服务器允许（HTTP 405）"),
             409 => format!("WebDAV {action}父目录缺失或状态冲突（HTTP 409）"),
@@ -253,7 +254,7 @@ impl WebDavStorage {
             return CoreError::cloud_sync_request(
                 message,
                 std::io::ErrorKind::PermissionDenied,
-                true,
+                status == 401,
                 None,
             );
         }

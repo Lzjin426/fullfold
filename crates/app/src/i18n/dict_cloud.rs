@@ -107,6 +107,10 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
         "Connection saved · waiting for credentials in this session",
     ),
     ("重新连接并同步", "Reconnect and sync"),
+    ("云端拒绝了当前凭据，自动同步已暂停。", "The cloud service rejected your credentials. Automatic sync is paused."),
+    ("云端拒绝了当前凭据。", "The cloud service rejected your credentials."),
+    ("请选择「断开连接」，输入新凭据，再点「连接并同步」。", "Choose Disconnect, enter new credentials, then choose Connect and sync."),
+    ("连接成功后，请重新开启「系统安全保存」和「自动同步」。", "Once connected, turn on secure credential storage and automatic sync again."),
     (
         "只有空图库可以加入已有云端图库；非空图库会被安全拒绝，不写入云端。错库或损坏库头同样拒绝。",
         "Only an empty library can join an existing cloud library. Non-empty libraries are rejected without writing to the cloud, as are wrong or corrupt remote library headers.",

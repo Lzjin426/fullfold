@@ -642,6 +642,7 @@ fn run_manual(
             }
         }
     }
+    let auth_failed = result.as_ref().is_err_and(|error| error.cloud_sync_auth_failed());
     let result = result.map_err(|error| error.to_string());
     shared.finish_task(task_id);
     let library_id = backend.info().id;
@@ -665,6 +666,7 @@ fn run_manual(
             action,
             auto: false,
             retry: None,
+            auth_failed,
             result,
         });
     }

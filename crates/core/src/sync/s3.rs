@@ -412,7 +412,7 @@ impl Fault {
             Self::Permission => CoreError::cloud_sync_request(
                 "S3 凭据权限不足，无法执行该操作".into(),
                 std::io::ErrorKind::PermissionDenied,
-                true,
+                false,
                 None,
             ),
             Self::BucketNotFound => CoreError::NotFound("S3 存储桶不存在或无权访问".to_string()),
@@ -433,12 +433,6 @@ impl Fault {
             Self::Unsupported(message) => CoreError::Unsupported(message),
         }
     }
-}
-
-#[derive(Clone, Copy)]
-enum Phase {
-    Read,
-    Write,
 }
 
 struct RequestSpec<'a> {
@@ -540,7 +534,6 @@ fn classify_parts(
     status: u16,
     code: Option<&str>,
     retry_after: Option<Duration>,
-    phase: Phase,
 ) -> Fault {
     match code.unwrap_or("") {
         "NoSuchBucket" => return Fault::BucketNotFound,
@@ -569,10 +562,7 @@ fn classify_parts(
     match status {
         300..=399 => Fault::Protocol(format!("HTTP {status} 重定向被拒绝")),
         401 => Fault::Auth,
-        403 => match phase {
-            Phase::Read => Fault::Auth,
-            Phase::Write => Fault::Permission,
-        },
+        403 => Fault::Permission,
         404 => Fault::BucketNotFound,
         429 => Fault::RateLimited,
         501 => Fault::Unsupported("S3 服务端不支持该操作（HTTP 501）".to_string()),
@@ -583,13 +573,12 @@ fn classify_parts(
     }
 }
 
-fn classify_response(response: &RawResponse, phase: Phase) -> Fault {
+fn classify_response(response: &RawResponse) -> Fault {
     let code = error_code(response);
     classify_parts(
         response.status,
         code.as_deref(),
         response.retry_after,
-        phase,
     )
 }
 
@@ -756,12 +745,7 @@ impl S3Storage {
                             continue;
                         }
                         if let Some(delay) = hint {
-                            let phase = if matches!(spec.method, "GET" | "HEAD") {
-                                Phase::Read
-                            } else {
-                                Phase::Write
-                            };
-                            return Err(classify_response(&response, phase)
+                            return Err(classify_response(&response)
                                 .into_core()
                                 .with_cloud_sync_retry_after(delay));
                         }
@@ -802,7 +786,7 @@ impl S3Storage {
                 ))
                 .into_core());
             }
-            return Err(classify_response(&response, Phase::Read).into_core());
+            return Err(classify_response(&response).into_core());
         }
         Ok(Some((response.body, response.etag)))
     }
@@ -868,7 +852,7 @@ impl S3Storage {
                 ))
                 .into_core());
             }
-            return Err(classify_response(&response, Phase::Read).into_core());
+            return Err(classify_response(&response).into_core());
         }
         xml::parse_list_page(&response.body)
     }
@@ -970,7 +954,7 @@ impl SyncStorage for S3Storage {
                 response.status
             )));
         }
-        Err(classify_response(&response, Phase::Write).into_core())
+        Err(classify_response(&response).into_core())
     }
 
     fn list(&self, prefix: &str) -> Result<Vec<String>> {
@@ -1053,6 +1037,6 @@ impl SyncStorage for S3Storage {
                 "S3 服务端不支持原子条件写入（If-Match / If-None-Match），已拒绝覆盖".to_string(),
             ));
         }
-        Err(classify_response(&response, Phase::Write).into_core())
+        Err(classify_response(&response).into_core())
     }
 }
