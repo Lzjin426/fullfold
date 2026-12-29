@@ -546,6 +546,7 @@ impl Fullfold {
             clip_tags: library.clip_tags.clone(),
             gallery_tags: library.gallery_tags.clone(),
             tag_styles,
+            tag_base: None,
         })
     }
 
@@ -580,6 +581,7 @@ impl Fullfold {
         &self,
         guard: &WriteTxn<'_>,
         config: &crate::sync::LibraryConfig,
+        previous: &crate::sync::LibraryConfig,
     ) -> Result<()> {
         let remote_folders: Vec<FolderRecord> = config
             .folders
@@ -626,8 +628,14 @@ impl Fullfold {
                 }
             }
             next.folders.retain(|folder| !removed.contains(&folder.id));
-            next.clip_tags = config.clip_tags.clone();
-            next.gallery_tags = config.gallery_tags.clone();
+            // 远端已同步集合之上只重放本机相对旧基线的新增与删除。
+            next.clip_tags =
+                crate::sync::apply_tag_delta(&config.clip_tags, &previous.clip_tags, &next.clip_tags)?;
+            next.gallery_tags = crate::sync::apply_tag_delta(
+                &config.gallery_tags,
+                &previous.gallery_tags,
+                &next.gallery_tags,
+            )?;
             for (key, remote) in remote_styles {
                 let local_newer = next
                     .tag_styles

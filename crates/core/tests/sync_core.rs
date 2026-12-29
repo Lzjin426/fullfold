@@ -1506,3 +1506,134 @@ fn enable_refuses_when_initial_scan_has_failed_items() {
     assert!(!state_db_path(&lib_dir).exists());
     assert!(!library.sync_status().unwrap().enabled);
 }
+
+#[test]
+fn repair_inflight_survives_edit_of_the_same_attachment() {
+    retry_inflight_after_edit("attachments/", false);
+}
+
+#[test]
+fn repair_legacy_inflight_recovers_published_batch_after_local_edit() {
+    retry_inflight_after_edit("batches/", true);
+}
+
+fn retry_inflight_after_edit(failure_key: &'static str, legacy: bool) {
+    let root = tempfile::tempdir().unwrap();
+    let pair = open_pair(root.path());
+    enable_pair(&pair);
+    let original = "# 原稿\n\n最初提交的字节。";
+    let edited = "# 原稿\n\n中断后改写的字节。";
+    let payload = |body: &str| CapturePayload {
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: "https://example.test/inflight".into(),
+            title: "中断时编辑".into(),
+            ..Default::default()
+        },
+        article: Some(CaptureArticle {
+            markdown: body.into(),
+            text: body.into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let id = pair
+        .a
+        .save_capture(&payload(original), &mut |_| {})
+        .unwrap()
+        .items[0]
+        .clone();
+    let read_body = |library: &Fullfold| {
+        fs::read_to_string(library.article(&id).unwrap().markdown_path).unwrap()
+    };
+    let original_bytes = read_body(&pair.a);
+    assert!(original_bytes.contains(original));
+
+    let faulty = FaultyStorage {
+        inner: &pair.remote,
+        key_fragment: failure_key,
+        fail_after_write: legacy,
+        failed: Cell::new(false),
+    };
+    assert!(pair.a.sync_push(&faulty).is_err());
+    assert!(faulty.failed.get());
+    assert_eq!(pair.a.sync_status().unwrap().inflight_seq, Some(1));
+    assert_eq!(pair.remote.list("batches/").unwrap().len(), usize::from(legacy));
+    let progress_rows = count_rows(&pair.lib_a, "SELECT COUNT(*) FROM inflight_progress");
+    if legacy {
+        assert!(progress_rows > 0);
+        open_state_db(&pair.lib_a).execute("DROP TABLE inflight_attachments", []).unwrap();
+    } else {
+        assert!(count_rows(&pair.lib_a, "SELECT COUNT(*) FROM inflight_attachments") > 0);
+    }
+    pair.a
+        .apply_article_recapture(
+            &id,
+            &payload(edited),
+            fullfold_core::recapture::RecaptureChoice::Overwrite,
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(count_rows(&pair.lib_a, "SELECT COUNT(*) FROM inflight_progress"), progress_rows);
+    let edited_bytes = read_body(&pair.a);
+    assert_ne!(edited_bytes, original_bytes);
+    assert!(edited_bytes.contains(edited));
+
+    let Pair {
+        a, b, lib_a, remote, ..
+    } = pair;
+    drop(a);
+    let reopened = Fullfold::open(&lib_a).unwrap();
+    let resumed = reopened.sync_push(&remote).unwrap();
+    assert!(resumed.resumed && resumed.has_more_pending);
+    assert_eq!(resumed.seq, Some(1));
+    b.sync_pull(&remote).unwrap();
+    assert_eq!(read_body(&b), original_bytes);
+    assert_eq!(reopened.sync_push(&remote).unwrap().seq, Some(2));
+    b.sync_pull(&remote).unwrap();
+    assert_eq!(read_body(&b), edited_bytes);
+    assert_eq!(reopened.sync_push(&remote).unwrap(), PushReport::default());
+    assert_eq!(count_rows(&lib_a, "SELECT COUNT(*) FROM inflight_attachments"), 0);
+    assert_eq!(count_rows(&lib_a, "SELECT COUNT(*) FROM inflight_progress"), 0);
+}
+
+#[test]
+fn repair_batch_must_read_back_before_progress_advances() {
+    struct DropsBatch<'a>(&'a LocalDirStorage);
+
+    impl SyncStorage for DropsBatch<'_> {
+        fn get(&self, key: &str) -> fullfold_core::Result<Option<Vec<u8>>> {
+            self.0.get(key)
+        }
+
+        fn put(&self, key: &str, bytes: &[u8]) -> fullfold_core::Result<()> {
+            if key.starts_with("batches/") {
+                return Ok(());
+            }
+            self.0.put(key, bytes)
+        }
+
+        fn list(&self, prefix: &str) -> fullfold_core::Result<Vec<String>> {
+            self.0.list(prefix)
+        }
+
+        fn put_if_version(
+            &self,
+            key: &str,
+            bytes: &[u8],
+            expected_version: Option<&str>,
+        ) -> fullfold_core::Result<ConditionalPut> {
+            self.0.put_if_version(key, bytes, expected_version)
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let pair = open_pair(root.path());
+    enable_pair(&pair);
+    import_png(&pair.a, "pending.png", png_bytes(96));
+    assert!(pair.a.sync_push(&DropsBatch(&pair.remote)).is_err());
+    assert!(pair.remote.list("devices/").unwrap().is_empty());
+    assert_eq!(pair.a.sync_status().unwrap().inflight_seq, Some(1));
+    assert_eq!(pair.a.sync_push(&pair.remote).unwrap().seq, Some(1));
+    assert_eq!(pair.b.sync_pull(&pair.remote).unwrap().items_created, 1);
+}

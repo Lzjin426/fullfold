@@ -10,8 +10,10 @@ use crate::api::{Backend, CoreError, Result};
 use crate::backend::Fullfold;
 use crate::model::read_item_json;
 use crate::sync::install::open_existing_store;
-use crate::sync::protocol::{ChangeBody, LIBRARY_ITEM_ID, LibraryConfig};
-use crate::sync::state::{PendingChange, SyncStore, collect_attachments, recompute_pending};
+use crate::sync::protocol::{ChangeBody, LIBRARY_ITEM_ID};
+use crate::sync::state::{
+    LIBRARY_CONFIG_BASE, PendingChange, SyncStore, collect_attachments, recompute_pending,
+};
 
 /// 是否已显式启用同步（只看状态库文件是否存在）。
 pub(crate) fn enabled(ff: &Fullfold) -> bool {
@@ -67,13 +69,7 @@ pub(crate) fn record_library_change(ff: &Fullfold) -> Result<()> {
     }
     let store = open_existing_store(ff, &ff.info().id)?;
     let current = ff.current_library_config()?;
-    let baseline: Option<LibraryConfig> = match store.get_meta("library_config_base")? {
-        Some(raw) => Some(
-            serde_json::from_str(&raw)
-                .map_err(|error| CoreError::Corrupt(format!("图库配置基线损坏：{error}")))?,
-        ),
-        None => None,
-    };
+    let baseline = store.library_config_baseline()?;
     let folder_id = |value: &serde_json::Value| {
         value
             .get("id")
@@ -104,12 +100,13 @@ pub(crate) fn record_library_change(ff: &Fullfold) -> Result<()> {
     } else if ff.library_config_is_empty()? {
         let json = serde_json::to_string(&current)
             .map_err(|error| CoreError::Corrupt(format!("图库配置基线序列化失败：{error}")))?;
-        store.set_meta("library_config_base", &json)?;
+        store.set_meta(LIBRARY_CONFIG_BASE, &json)?;
         store.delete_pending(LIBRARY_ITEM_ID)?;
         return Ok(());
     }
     let mut config = current;
     config.deleted_folders = deleted_folders;
+    config.mark_tag_base(baseline.as_ref());
     let existing = store.get_pending(LIBRARY_ITEM_ID)?;
     let (stamp, device_version) = match existing {
         Some(PendingChange {

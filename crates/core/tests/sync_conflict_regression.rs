@@ -19,6 +19,7 @@ use fullfold_core::{
     Fullfold, Highlight, Patch, QuietDoc, Sort,
 };
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
+use sha2::{Digest, Sha256};
 
 const MARKER_BODY_ORIGINAL: &str = "原始正文";
 const MARKER_DOUBLE_DELETE: &str = "双删条目正文";
@@ -817,4 +818,48 @@ fn shared_highlight_plus_one_each_stays_unique() {
         "共享高亮各加一条回归失败（pump_log={pump_log:?}）：\n- {}",
         problems.join("\n- ")
     );
+}
+
+#[test]
+fn repair_conflict_backup_failure_preserves_local_bytes_until_retry() {
+    let root = tempfile::tempdir().unwrap();
+    let devices = open_devices(root.path(), 2);
+    let remote = LocalDirStorage::new(root.path().join("remote"));
+    let id = capture_article(&devices[0], "# 原文\n\n共同基线。", 90, "冲突文章");
+    devices[0].sync_push(&remote).unwrap();
+    devices[1].sync_pull(&remote).unwrap();
+    for device in &devices {
+        device.quiet_link(&id, quiet_doc()).unwrap();
+    }
+
+    let mut drafts = ["# 原文\n\n独立甲稿。\n", "# 原文\n\n独立乙稿。\n"];
+    drafts.sort_by_key(|draft| Sha256::digest(draft.as_bytes()));
+    let [winner, local] = drafts;
+    for (index, draft) in [winner, local].into_iter().enumerate() {
+        devices[index]
+            .quiet_apply_remote(&id, draft, "rev-draft", 1_700_000_000_200)
+            .unwrap();
+        assert_eq!(standard_body(&devices[index], &id), draft);
+    }
+    devices[0].sync_push(&remote).unwrap();
+
+    let local_hash = format!("{:x}", Sha256::digest(local.as_bytes()));
+    let backup = item_dir_of(&devices[1], &id)
+        .join("files")
+        .join(format!("conflict-{}-content.md", &local_hash[..12]));
+    // 真实文件系统故障：已占用的目录使候选备份路径不能被当作文件读取/写入。
+    fs::create_dir(&backup).unwrap();
+    for _ in 0..2 {
+        assert!(devices[1].sync_pull(&remote).is_err());
+        assert_eq!(standard_body(&devices[1], &id), local, "备份失败不得覆盖本机稿");
+    }
+    fs::remove_dir(&backup).unwrap();
+    // 模拟进程已落盘备份、还没来得及替换标准正文便退出。
+    fs::write(&backup, local.as_bytes()).unwrap();
+    assert!(devices[1].sync_pull(&remote).unwrap().conflicts > 0);
+    assert_eq!(standard_body(&devices[1], &id), winner);
+    assert_eq!(fs::read(&backup).unwrap(), local.as_bytes());
+    let after = files_tree(&devices[1], &id);
+    assert_eq!(devices[1].sync_pull(&remote).unwrap().batches, 0);
+    assert_eq!(files_tree(&devices[1], &id), after);
 }

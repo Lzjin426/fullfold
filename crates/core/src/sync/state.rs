@@ -18,18 +18,24 @@ use crate::api::{CoreError, Highlight, ImageNote, ItemStatus, Result, VideoNote}
 use crate::model::ItemInlineImage;
 use crate::model::{ItemJson, read_item_json};
 use crate::sync::protocol::{
-    AttachmentRef, ChangeBase, ChangeBody, ChangeFields, FieldChange, RemoteBatch, SYNC_PROTOCOL,
-    SYNCED_FIELDS, TitleValue, validate_attachment_path, validate_device_id, validate_library_id,
-    validate_sha256,
+    AttachmentRef, ChangeBase, ChangeBody, ChangeFields, FieldChange, LibraryConfig, RemoteBatch,
+    SYNC_PROTOCOL, SYNCED_FIELDS, TitleValue, validate_attachment_path, validate_device_id,
+    validate_library_id, validate_sha256,
 };
 use crate::util::{hex_lower, new_id, normalize_tags, sha256_file};
 
 /// 同步状态数据库相对图库元数据目录的路径。
 pub(crate) const DB_REL_PATH: &str = "sync/state.db";
+pub(crate) const LIBRARY_CONFIG_BASE: &str = "library_config_base";
 
 /// 冲突索引版本；索引可随时由基线/待发重建，不承载唯一真相。
 const CONFLICT_INDEX_VERSION_KEY: &str = "conflict_index_version";
 const CONFLICT_INDEX_VERSION: &str = "1";
+
+const INFLIGHT_ATTACHMENTS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS inflight_attachments(
+    sha256 TEXT PRIMARY KEY,
+    payload BLOB NOT NULL
+);";
 
 /// 标题冲突候选（按条目 ID 定向查询，不回扫全部基线/待发）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -266,6 +272,14 @@ impl SyncStore {
         let saved_install = store.get_meta("install_binding")?;
         let saved_device = store.get_meta("device_binding")?;
         let conflict_index_ready = conflict_index_ready(&store.conn)?;
+        let has_snapshots: bool = store.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'inflight_attachments')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_snapshots {
+            store.conn.execute_batch(INFLIGHT_ATTACHMENTS_SCHEMA)?;
+        }
         match (saved_install, saved_device) {
             (Some(saved_install), Some(saved_device)) => {
                 if saved_install != expected_install || saved_device != fingerprint {
@@ -331,6 +345,7 @@ impl SyncStore {
                 )?;
             }
             tx.execute("DELETE FROM inflight_progress", [])?;
+            tx.execute("DELETE FROM inflight_attachments", [])?;
             tx.execute("DELETE FROM inflight", [])?;
         }
         let rows: Vec<(String, String)> = {
@@ -423,6 +438,7 @@ impl SyncStore {
                 PRIMARY KEY(item_id, kind, path)
             );",
         )?;
+        conn.execute_batch(INFLIGHT_ATTACHMENTS_SCHEMA)?;
         Ok(())
     }
 
@@ -706,6 +722,15 @@ impl SyncStore {
         Ok(())
     }
 
+    pub(crate) fn library_config_baseline(&self) -> Result<Option<LibraryConfig>> {
+        self.get_meta(LIBRARY_CONFIG_BASE)?
+            .map(|raw| {
+                serde_json::from_str(&raw)
+                    .map_err(|error| CoreError::Corrupt(format!("图库配置基线损坏：{error}")))
+            })
+            .transpose()
+    }
+
     pub(crate) fn get_inflight(&self) -> Result<Option<InflightRestored>> {
         let row: Option<(i64, String)> = self
             .conn
@@ -722,11 +747,17 @@ impl SyncStore {
         Ok(Some(InflightRestored { seq, batch }))
     }
 
-    pub(crate) fn create_inflight(&self, seq: u64, batch: &RemoteBatch) -> Result<()> {
+    pub(crate) fn create_inflight(
+        &self,
+        seq: u64,
+        batch: &RemoteBatch,
+        snapshots: &[(&str, &[u8])],
+    ) -> Result<()> {
         let batch_json = serde_json::to_string(batch)
             .map_err(|error| CoreError::Corrupt(format!("批次序列化失败：{error}")))?;
         let tx = self.conn.unchecked_transaction()?;
         tx.execute("DELETE FROM inflight_progress", [])?;
+        tx.execute("DELETE FROM inflight_attachments", [])?;
         tx.execute("DELETE FROM inflight", [])?;
         // 进行中批次已持有完整变更快照，移除对应待发行以免长期保留双份副本。
         // 冲突候选索引随基线/待发维护；批次快照本身仍保留待发时的冲突可见性，
@@ -741,7 +772,39 @@ impl SyncStore {
             "INSERT INTO inflight(id, seq, batch) VALUES(1, ?1, ?2)",
             params![seq as i64, batch_json],
         )?;
+        Self::insert_inflight_attachments(&tx, snapshots)?;
         tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn inflight_attachment(&self, sha256: &str) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT payload FROM inflight_attachments WHERE sha256 = ?1",
+                [sha256],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    pub(crate) fn remember_inflight_attachments(&self, snapshots: &[(&str, &[u8])]) -> Result<()> {
+        if snapshots.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        Self::insert_inflight_attachments(&tx, snapshots)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn insert_inflight_attachments(conn: &Connection, snapshots: &[(&str, &[u8])]) -> Result<()> {
+        let mut stmt = conn.prepare(
+            "INSERT INTO inflight_attachments(sha256, payload) VALUES(?1, ?2)",
+        )?;
+        for (sha256, payload) in snapshots {
+            stmt.execute(params![sha256, payload])?;
+        }
         Ok(())
     }
 
@@ -788,6 +851,7 @@ impl SyncStore {
             Self::refresh_conflict_index_tx(&tx, item_id)?;
         }
         tx.execute("DELETE FROM inflight_progress", [])?;
+        tx.execute("DELETE FROM inflight_attachments", [])?;
         tx.execute("DELETE FROM inflight", [])?;
         set_meta_conn(&tx, "next_batch_seq", &seq.saturating_add(1).to_string())?;
         tx.execute(

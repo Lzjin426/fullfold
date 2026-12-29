@@ -31,7 +31,7 @@ pub use catalog_read::CatalogReader;
 pub use engine::{PullReport, PushReport, SyncStatus};
 pub use protocol::{
     AttachmentRef, ChangeBase, ChangeBody, ChangeFields, DeviceProgress, FieldChange,
-    LibraryConfig, MAX_ATTACHMENT_BYTES_PER_BATCH, MAX_ATTACHMENTS_PER_BATCH,
+    LibraryConfig, LibraryTagBase, MAX_ATTACHMENT_BYTES_PER_BATCH, MAX_ATTACHMENTS_PER_BATCH,
     MAX_CHANGES_PER_BATCH, RemoteBatch, RemoteLibrary, SYNC_PROTOCOL, SyncChange, TitleValue,
     merge_deleted_conflict, merge_tags_conflict, merge_title_conflict, merge_title_values,
 };
@@ -44,5 +44,5 @@ pub(crate) use hooks::{
     enabled, mark_dirty_id, record_content_changed, record_created, record_library_change,
     record_updated, recover_dirty,
 };
-pub(crate) use protocol::validate_attachment_path;
+pub(crate) use protocol::{apply_tag_delta, validate_attachment_path};
 pub(crate) use state::{TitleConflictCandidate, read_conflict_candidates};

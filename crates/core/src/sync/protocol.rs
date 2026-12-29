@@ -238,6 +238,60 @@ pub struct LibraryConfig {
     /// 标签样式（tag -> TagStyleRecord JSON）。
     #[serde(default)]
     pub tag_styles: serde_json::Value,
+    /// 写入方已同步的标签集合。缺省表示旧批次携带的完整标签快照。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag_base: Option<LibraryTagBase>,
+}
+
+/// 计算图库标签成员变更所用的两个独立作用域。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryTagBase {
+    /// 已同步的剪藏标签。
+    pub clip_tags: Vec<String>,
+    /// 已同步的图库标签。
+    pub gallery_tags: Vec<String>,
+}
+
+impl LibraryConfig {
+    pub(crate) fn mark_tag_base(&mut self, baseline: Option<&Self>) {
+        self.tag_base = Some(baseline.map_or_else(
+            LibraryTagBase::default,
+            |base| LibraryTagBase {
+                clip_tags: base.clip_tags.clone(),
+                gallery_tags: base.gallery_tags.clone(),
+            },
+        ));
+    }
+
+    /// 合并已经发布的标签改动。其他设备未看见的标签不能被旧整表误当成删除。
+    pub(crate) fn accepted_config(&self, baseline: &Self) -> Result<Self> {
+        let mut accepted = self.clone();
+        if let Some(before) = accepted.tag_base.take() {
+            accepted.clip_tags =
+                apply_tag_delta(&baseline.clip_tags, &before.clip_tags, &self.clip_tags)?;
+            accepted.gallery_tags =
+                apply_tag_delta(&baseline.gallery_tags, &before.gallery_tags, &self.gallery_tags)?;
+        }
+        Ok(accepted)
+    }
+}
+
+/// 将 before→after 的新增与删除叠加到接收方集合，保持稳定顺序。
+pub(crate) fn apply_tag_delta(
+    target: &[String],
+    before: &[String],
+    after: &[String],
+) -> Result<Vec<String>> {
+    let before: BTreeSet<_> = normalize_tags(before).into_iter().collect();
+    let after: BTreeSet<_> = normalize_tags(after).into_iter().collect();
+    let mut merged: BTreeSet<_> = normalize_tags(target).into_iter().collect();
+    for removed in before.difference(&after) {
+        merged.remove(removed);
+    }
+    merged.extend(after.difference(&before).cloned());
+    let merged: Vec<_> = merged.into_iter().collect();
+    validate_tags(&merged)?;
+    Ok(merged)
 }
 
 /// 一条可独立合并的条目变更。
@@ -720,6 +774,10 @@ fn validate_library_config(config: &LibraryConfig) -> Result<()> {
     }
     validate_tags(&config.clip_tags)?;
     validate_tags(&config.gallery_tags)?;
+    if let Some(base) = &config.tag_base {
+        validate_tags(&base.clip_tags)?;
+        validate_tags(&base.gallery_tags)?;
+    }
     if !config.tag_styles.is_object() && !config.tag_styles.is_null() {
         return Err(CoreError::Corrupt("标签样式应为对象".to_string()));
     }

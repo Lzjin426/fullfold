@@ -1002,3 +1002,70 @@ fn dirty_content_recovery_after_reopen_records_attachment_change() {
     let body = fs::read_to_string(&doc_b.markdown_path).unwrap();
     assert!(body.contains("崩溃后重开应补记的新正文"), "{body}");
 }
+
+#[test]
+fn repair_library_config_keeps_pending_tag_changes_when_pulling_folder_rename() {
+    let root = tempfile::tempdir().unwrap();
+    let pair = open_pair(root.path());
+    enable_pair(&pair);
+    let folder = pair.a.create_folder("共同文件夹", None).unwrap();
+    let removed = pair.a.create_tag("应删除", ScopeFilter::Gallery).unwrap();
+    let kept_in_clips = pair.a.create_tag(&removed, ScopeFilter::Clips).unwrap();
+    pair.a.sync_push(&pair.remote).unwrap();
+    pair.b.sync_pull(&pair.remote).unwrap();
+
+    let tag_a = pair.a.create_tag("新增未挂条目", ScopeFilter::Gallery).unwrap();
+    pair.a.delete_tag(&removed, ScopeFilter::Gallery).unwrap();
+    pair.b.rename_folder(&folder.id, "远端改名").unwrap();
+    let pushed = pair.b.sync_push(&pair.remote).unwrap();
+    let device = pair.b.sync_status().unwrap().device_id.unwrap();
+    let batch_key = format!("batches/{device}/{}.json", pushed.seq.unwrap());
+    let mut legacy: serde_json::Value = serde_json::from_slice(&pair.remote.get(&batch_key).unwrap().unwrap()).unwrap();
+    legacy["changes"][0]["config"].as_object_mut().unwrap().remove("tag_base");
+    pair.remote.put(&batch_key, &serde_json::to_vec(&legacy).unwrap()).unwrap();
+
+    // 用户入口先拉后推；过期的远端列表不能吃掉本机待发标签。
+    for _ in 0..2 {
+        pair.a.sync_pull(&pair.remote).unwrap();
+        let tags = pair.a.tags_for(Some(ScopeFilter::Gallery)).unwrap();
+        assert!(tags.iter().any(|tag| tag.name == tag_a && tag.count == 0));
+        assert!(!tags.iter().any(|tag| tag.name == removed));
+        assert_eq!(pair.a.sync_status().unwrap().pending_changes, 1);
+    }
+    pair.a.sync_push(&pair.remote).unwrap();
+    pair.b.sync_pull(&pair.remote).unwrap();
+    for device in [&pair.a, &pair.b] {
+        assert_eq!(device.folders().unwrap()[0].name, "远端改名");
+        let names = |scope| device.tags_for(Some(scope)).unwrap().into_iter()
+            .map(|tag| tag.name).collect::<Vec<_>>();
+        assert_eq!(names(ScopeFilter::Gallery), vec![tag_a.clone()]);
+        assert_eq!(names(ScopeFilter::Clips), vec![kept_in_clips.clone()]);
+        assert_eq!(device.sync_push(&pair.remote).unwrap().changes, 0);
+    }
+}
+
+#[test]
+fn repair_library_config_merges_independent_published_tags_without_echo() {
+    let root = tempfile::tempdir().unwrap();
+    let pair = open_pair(root.path());
+    enable_pair(&pair);
+    let old = pair.a.create_tag("旧标签", ScopeFilter::Gallery).unwrap();
+    pair.a.sync_push(&pair.remote).unwrap();
+    pair.b.sync_pull(&pair.remote).unwrap();
+
+    let tag_a = pair.a.create_tag("甲新增", ScopeFilter::Gallery).unwrap();
+    pair.a.delete_tag(&old, ScopeFilter::Gallery).unwrap();
+    let tag_b = pair.b.create_tag("乙新增", ScopeFilter::Gallery).unwrap();
+    pair.a.sync_push(&pair.remote).unwrap();
+    pair.b.sync_push(&pair.remote).unwrap();
+
+    let mut expected = vec![tag_a, tag_b];
+    expected.sort();
+    for device in [&pair.a, &pair.b] {
+        device.sync_pull(&pair.remote).unwrap();
+        let actual: Vec<_> = device.tags_for(Some(ScopeFilter::Gallery)).unwrap()
+            .into_iter().map(|tag| tag.name).collect();
+        assert_eq!(actual, expected);
+        assert_eq!(device.sync_push(&pair.remote).unwrap().changes, 0);
+    }
+}

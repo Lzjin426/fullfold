@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 
 use sha2::{Digest, Sha256};
@@ -24,8 +25,9 @@ use crate::sync::protocol::{
     validate_sha256,
 };
 use crate::sync::state::{
-    BaselineItem, PendingChange, SyncStore, apply_synced_field, canonical_synced_field,
-    collect_attachments, merge_baseline_attachments, pending_update_against_baseline,
+    BaselineItem, LIBRARY_CONFIG_BASE, PendingChange, SyncStore, apply_synced_field,
+    canonical_synced_field, collect_attachments, merge_baseline_attachments,
+    pending_update_against_baseline,
     recompute_pending, snapshot_item, synced_field_value,
 };
 use crate::sync::storage::{ConditionalPut, SyncStorage};
@@ -446,7 +448,6 @@ impl Fullfold {
                                 changes,
                             };
                             validate_batch(&batch, store.device_id(), seq, &current_id)?;
-                            store.create_inflight(seq, &batch)?;
                             (seq, batch)
                         }
                     };
@@ -455,9 +456,39 @@ impl Fullfold {
                     let attachments = collect_batch_attachments(&batch);
                     let mut attachment_bytes: BTreeMap<String, Option<Vec<u8>>> =
                         BTreeMap::new();
+                    let mut new_snapshot_keys = Vec::new();
                     for attachment in &attachments {
-                        let bytes = attachment_local_bytes(self, &batch, attachment)?;
+                        let saved = if resumed {
+                            store.inflight_attachment(&attachment.sha256)?
+                        } else {
+                            None
+                        };
+                        let bytes = if let Some(bytes) = saved {
+                            if !attachment_matches(&bytes, attachment) {
+                                return Err(CoreError::Corrupt("本地同步附件快照损坏".into()));
+                            }
+                            Some(bytes)
+                        } else {
+                            let bytes = attachment_local_bytes(self, &batch, attachment)?;
+                            if bytes.is_some() {
+                                new_snapshot_keys.push(attachment.sha256.as_str());
+                            }
+                            bytes
+                        };
                         attachment_bytes.insert(attachment.sha256.clone(), bytes);
+                    }
+                    let snapshots: Vec<_> = new_snapshot_keys
+                        .into_iter()
+                        .map(|key| {
+                            (key, attachment_bytes[key].as_deref().expect("已取得附件字节"))
+                        })
+                        .collect();
+                    // 先将快照与进行中批次一起持久化，再释放写锁。旧批次有可读
+                    // 字节时也补入快照，缺失字节时仍允许从已上传的远端对象恢复。
+                    if resumed {
+                        store.remember_inflight_attachments(&snapshots)?;
+                    } else {
+                        store.create_inflight(seq, &batch, &snapshots)?;
                     }
                     prepared_slot = Some(PreparedPush {
                         library_id: current_id,
@@ -506,7 +537,7 @@ impl Fullfold {
                             ))
                         })?;
                     return Err(CoreError::Corrupt(format!(
-                        "本地附件与清单不一致：{rel_path}"
+                        "进行中批次的附件快照不可用，远端也没有匹配的字节：{rel_path}（已保留原批次与本机编辑）"
                     )));
                 }
             };
@@ -524,17 +555,21 @@ impl Fullfold {
         let batch_key = batch_key(&prepared.device_id, seq);
         let batch_bytes = serde_json::to_vec_pretty(&batch)
             .map_err(|error| CoreError::Corrupt(format!("批次序列化失败：{error}")))?;
-        match storage.get(&batch_key)? {
-            Some(existing) => {
-                let parsed: RemoteBatch = serde_json::from_slice(&existing)
-                    .map_err(|error| CoreError::Corrupt(format!("批次解析失败：{error}")))?;
-                if parsed != batch {
-                    return Err(CoreError::Corrupt(format!(
-                        "远端同序号批次内容不一致：{batch_key}"
-                    )));
-                }
+        let stored_batch = match storage.get(&batch_key)? {
+            Some(existing) => existing,
+            None => {
+                storage.put(&batch_key, &batch_bytes)?;
+                storage.get(&batch_key)?.ok_or_else(|| {
+                    CoreError::Io(std::io::Error::other("远端写入后未能读回完整同步批次"))
+                })?
             }
-            None => storage.put(&batch_key, &batch_bytes)?,
+        };
+        let parsed: RemoteBatch = serde_json::from_slice(&stored_batch)
+            .map_err(|error| CoreError::Corrupt(format!("批次解析失败：{error}")))?;
+        if parsed != batch {
+            return Err(CoreError::Corrupt(format!(
+                "远端同序号批次内容不一致：{batch_key}"
+            )));
         }
         publish_progress(
             storage,
@@ -575,13 +610,14 @@ impl Fullfold {
         let mut meta_updates: Vec<(String, String)> = Vec::new();
         for change in &batch.changes {
             if let ChangeBody::Library { config } = &change.body {
-                let mut clean = config.clone();
+                let previous = store.library_config_baseline()?.unwrap_or_default();
+                let mut clean = config.accepted_config(&previous)?;
                 clean.deleted_folders.clear();
                 let json = serde_json::to_string(&clean)
                     .map_err(|error| CoreError::Corrupt(format!("图库配置序列化失败：{error}")))?;
                 let current_config = self.current_library_config()?;
                 let pending = pending_library_change(&store, &current_config, &clean)?;
-                meta_updates.push(("library_config_base".to_string(), json));
+                meta_updates.push((LIBRARY_CONFIG_BASE.to_string(), json));
                 pending_updates.push((LIBRARY_ITEM_ID.to_string(), pending));
                 continue;
             }
@@ -1180,7 +1216,8 @@ impl Fullfold {
         store.put_baseline(&item_id, &new_base)?;
         // 恢复/删除可能把条目在回收站目录与正式目录间移动，落盘后重新取得当前目录。
         let item_dir = self.locate(&item_id)?.dir;
-        let scanned = if attachments_changed {
+        // 附件批次重放时，正文可能已对齐、备份却尚未进入待发。
+        let scanned = if !attachments.is_empty() {
             Some(collect_attachments(&item_dir)?)
         } else {
             None
@@ -1198,12 +1235,13 @@ impl Fullfold {
         config: &LibraryConfig,
         report: &mut BatchApplyReport,
     ) -> Result<()> {
-        self.apply_synced_library_config(guard, config)?;
-        let mut clean = config.clone();
+        let previous = store.library_config_baseline()?.unwrap_or_default();
+        let mut clean = config.accepted_config(&previous)?;
+        self.apply_synced_library_config(guard, &clean, &previous)?;
         clean.deleted_folders.clear();
         let json = serde_json::to_string(&clean)
             .map_err(|error| CoreError::Corrupt(format!("图库配置序列化失败：{error}")))?;
-        store.set_meta("library_config_base", &json)?;
+        store.set_meta(LIBRARY_CONFIG_BASE, &json)?;
         crate::sync::record_library_change(self)?;
         report.items_updated += 1;
         Ok(())
@@ -1408,11 +1446,18 @@ fn attachment_local_bytes(
         Err(error) => return Err(error),
     };
     let local_path = safe_join(&located.dir, &rel_path)?;
-    match fs::read(&local_path) {
-        Ok(bytes) => Ok(attachment_matches(&bytes, attachment).then_some(bytes)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(CoreError::Io(error)),
+    let file = match fs::File::open(&local_path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    if file.metadata()?.len() != attachment.bytes {
+        return Ok(None);
     }
+    let read_limit = attachment.bytes + 1;
+    let mut bytes = Vec::with_capacity(read_limit as usize);
+    file.take(read_limit).read_to_end(&mut bytes)?;
+    Ok(attachment_matches(&bytes, attachment).then_some(bytes))
 }
 
 fn record_inflight_upload(
@@ -1466,6 +1511,7 @@ fn pending_library_change(
     }
     let mut config = current.clone();
     config.deleted_folders = deleted_folders;
+    config.mark_tag_base(Some(clean_base));
     let existing = store.get_pending(LIBRARY_ITEM_ID)?;
     let (stamp, device_version) = match existing {
         Some(pending) => (pending.stamp, pending.device_version),
@@ -1682,6 +1728,8 @@ fn write_update_attachments(
             .map(String::as_str)
             != known_sha;
         if local_sha.as_deref() == Some(attachment.sha256.as_str()) {
+            // 上次可能已换好正文、尚未归档。补做索引和待发附件扫描。
+            changed |= known_sha != Some(attachment.sha256.as_str());
             baseline_updates.push(attachment.clone());
             continue;
         }
@@ -1715,15 +1763,16 @@ fn write_update_attachments(
                 local_bytes.as_slice(),
             )
         };
-        if local_sha != winner_sha {
-            atomic_write(&destination, winner_bytes)?;
-        }
         let conflict_path = conflict_attachment_path(item_dir, &attachment.path, &loser_sha)?;
         let conflict_dest = safe_join(item_dir, &conflict_path)?;
         let conflict_matches = conflict_dest.is_file()
             && fs::read(&conflict_dest).is_ok_and(|existing| existing == loser_bytes);
         if !conflict_matches {
             atomic_write(&conflict_dest, loser_bytes)?;
+        }
+        // 只有在冲突原稿可恢复后，才允许替换当前正文。
+        if local_sha != winner_sha {
+            atomic_write(&destination, winner_bytes)?;
         }
         let winner_is_local_draft = local_modified && winner_sha == local_sha;
         if !winner_is_local_draft {
