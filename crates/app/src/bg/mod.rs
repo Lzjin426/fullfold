@@ -77,6 +77,9 @@ mod video_ops;
 mod video_bridge_ops;
 #[cfg(not(target_family = "wasm"))]
 mod recapture_ops;
+#[cfg(all(test, not(target_family = "wasm")))]
+#[path = "../../tests/unit/capture_completion_tests.rs"]
+mod capture_completion_tests;
 #[cfg(not(target_family = "wasm"))]
 mod migration_ops;
 

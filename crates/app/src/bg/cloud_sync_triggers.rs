@@ -27,7 +27,6 @@ pub(super) fn job_marks_local_change(job: &Job) -> bool {
         | Job::PatchTagBatch { .. }
         | Job::MoveFolder { .. }
         | Job::ImportInto { .. }
-        | Job::ApplyRecapture { .. }
         | Job::AdoptArticleImage { .. }
         | Job::SaveArticleImageCopy { .. }
         | Job::RestoreAdoptedImage { .. }
@@ -42,7 +41,7 @@ pub(super) fn job_marks_local_change(job: &Job) -> bool {
         | Job::QuietLinkDoc { .. }
         | Job::QuietUnlink { .. } => true,
         #[cfg(not(target_family = "wasm"))]
-        Job::VideoBridgeIntake { .. } | Job::SeedDevSamples { .. } => true,
+        Job::SeedDevSamples { .. } => true,
         _ => false,
     }
 }

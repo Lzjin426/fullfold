@@ -672,3 +672,36 @@ fn desktop_sync_regression_only_matching_capture_completion_schedules_sync() {
     assert!(server.requests()[before..].iter().any(|(method, _)| method == "PUT"));
     runtime.wait_shutdown();
 }
+
+#[test]
+fn capture_completion_regression_recapture_dispatch_does_not_sync() {
+    assert!(!job_marks_local_change(&Job::ApplyRecapture {
+        library_stamp: "example|/example".into(),
+        request_id: 1,
+        item_version: "test-version".into(),
+        item_id: "item-1".into(),
+        payload: fullfold_core::CapturePayload::default(),
+        choice: fullfold_core::recapture::RecaptureChoice::Overwrite,
+    }));
+}
+
+#[test]
+fn capture_completion_regression_bridge_video_dispatch_does_not_sync() {
+    let (reply, _) = mpsc::sync_channel(1);
+    assert!(!job_marks_local_change(&Job::VideoBridgeIntake {
+        request: fullfold_bridge::VideoCaptureRequest {
+            page_url: "https://example.test/video".into(),
+            media_url: None,
+            title: "Synthetic video".into(),
+            poster: None,
+            platform: fullfold_bridge::VideoPlatform::Generic,
+            captured_at: "2026-12-29T00:00:00Z".into(),
+            tags: Vec::new(),
+            folders: Vec::new(),
+            auto_download: false,
+        },
+        job_id: "video-job".into(),
+        library_stamp: "example|/example".into(),
+        reply,
+    }));
+}

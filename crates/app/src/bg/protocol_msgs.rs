@@ -538,8 +538,9 @@ pub enum Msg {
         choice: fullfold_core::recapture::RecaptureChoice,
         result: std::result::Result<CaptureReport, String>,
     },
-    /// 粘贴链接秒存完成。
+    /// 视频秒存完成，扩展入口携带它的图库身份。
     VideoIntakeDone {
+        library_stamp: Option<String>,
         result: std::result::Result<VideoIntakeNotice, String>,
     },
     /// 视频秒存失败（含桥「存视频」）：桌面端给持久通知，绝不只写日志。
@@ -739,4 +740,24 @@ pub enum Msg {
         updated: usize,
         ms: u64,
     },
+}
+
+impl Msg {
+    /// 取已落盘剪藏的图库身份。重复文章也可能更新已有条目的标签和目录。
+    pub(crate) fn completed_capture_stamp(&self) -> Option<&str> {
+        match self {
+            Self::CaptureSaved {
+                library_stamp,
+                accepted,
+                duplicates,
+                kind,
+                ..
+            } if *accepted > 0 || (*kind == CaptureKind::Article && *duplicates > 0) => {
+                Some(library_stamp)
+            }
+            Self::RecaptureApplied { library_stamp, result: Ok(_), .. } => Some(library_stamp),
+            Self::VideoIntakeDone { library_stamp: Some(stamp), result: Ok(_) } => Some(stamp),
+            _ => None,
+        }
+    }
 }
