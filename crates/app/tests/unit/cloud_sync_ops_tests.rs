@@ -1,0 +1,482 @@
+//! 云同步独立后台线程：合并触发、前台检查、断开取消与断线有界重试。
+
+use super::*;
+use std::time::Instant;
+
+use fullfold_core::{Backend, CloudSyncAction, CloudSyncProvider, CloudSyncTarget, Fullfold};
+use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
+
+#[path = "../cloud_dav_mock/mod.rs"]
+mod mock;
+
+fn test_sink() -> (
+    MsgSink,
+    async_channel::Receiver<Msg>,
+    async_channel::Receiver<()>,
+) {
+    let (msg_tx, msg_rx) = async_channel::unbounded();
+    let (wake_tx, wake_rx) = async_channel::bounded(1);
+    (
+        MsgSink {
+            msgs: msg_tx,
+            wake: wake_tx,
+        },
+        msg_rx,
+        wake_rx,
+    )
+}
+
+fn wait_run_done(
+    rx: &async_channel::Receiver<Msg>,
+    timeout: Duration,
+) -> Option<(
+    String,
+    bool,
+    Option<CloudSyncRetryInfo>,
+    std::result::Result<fullfold_core::CloudSyncSummary, String>,
+)> {
+    let start = Instant::now();
+    loop {
+        while let Ok(msg) = rx.try_recv() {
+            if let Msg::CloudSyncRunDone {
+                auto,
+                retry,
+                result,
+                library_stamp,
+                ..
+            } = msg
+            {
+                return Some((library_stamp, auto, retry, result));
+            }
+        }
+        if start.elapsed() >= timeout {
+            return None;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn wait_status_done(
+    rx: &async_channel::Receiver<Msg>,
+    timeout: Duration,
+) -> Option<(
+    String,
+    u64,
+    std::result::Result<fullfold_core::CloudSyncStatus, String>,
+)> {
+    let start = Instant::now();
+    loop {
+        while let Ok(msg) = rx.try_recv() {
+            if let Msg::CloudSyncStatusDone {
+                request_id,
+                library_stamp,
+                result,
+            } = msg
+            {
+                return Some((library_stamp, request_id, result));
+            }
+        }
+        if start.elapsed() >= timeout {
+            return None;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn png_bytes() -> Vec<u8> {
+    let mut image = RgbaImage::new(4, 4);
+    for (x, y, pixel) in image.enumerate_pixels_mut() {
+        *pixel = Rgba([x as u8 * 30, y as u8 * 30, 160, 255]);
+    }
+    let mut buffer = std::io::Cursor::new(Vec::new());
+    DynamicImage::ImageRgba8(image)
+        .write_to(&mut buffer, ImageFormat::Png)
+        .unwrap();
+    buffer.into_inner()
+}
+
+fn target(url: &str) -> CloudSyncTarget {
+    CloudSyncTarget {
+        provider: CloudSyncProvider::WebDav,
+        endpoint: url.to_string(),
+        bucket: String::new(),
+        region: "auto".into(),
+        prefix: String::new(),
+        path_style: None,
+        username: "alice".into(),
+        secret: "secret-value".into(),
+        session_token: None,
+    }
+}
+
+fn no_extra_run_done(rx: &async_channel::Receiver<Msg>, wait: Duration) -> bool {
+    let start = Instant::now();
+    while start.elapsed() < wait {
+        while let Ok(msg) = rx.try_recv() {
+            if matches!(msg, Msg::CloudSyncRunDone { .. }) {
+                return false;
+            }
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    true
+}
+
+#[test]
+fn auto_sync_coalesces_changes_checks_on_foreground_and_disconnect_cancels_pending() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Fullfold::open_with_sync_install_id(tmp.path().join("lib"), "install-auto").unwrap();
+    let backend: SharedBackend = Arc::new(lib);
+    let stamp = backend_library_stamp(&backend);
+    let server = mock::MockDav::start();
+    let target = target(&server.base_url());
+    let cancel = AtomicBool::new(false);
+    backend
+        .cloud_sync_run(&target, CloudSyncAction::Create, &cancel, &mut |_| {})
+        .unwrap();
+
+    let (sink, rx, _wake_rx) = test_sink();
+    let timing = CloudSyncTiming {
+        debounce: Duration::from_millis(25),
+        retry_base: Duration::from_millis(20),
+        retry_max: Duration::from_millis(40),
+        max_auto_retries: 2,
+    };
+    let runtime = CloudSyncRuntime::new_with_timing(sink, timing);
+    runtime.set_backend(Some(backend.clone()));
+    assert!(
+        runtime
+            .try_handle(Job::CloudSync(CloudJob::UpdateSession {
+                library_stamp: stamp.clone(),
+                target: Some(target.clone()),
+                auto_sync: true,
+                trigger: false,
+            }))
+            .is_ok()
+    );
+
+    // 两次实际变更在去抖窗口内合并为一轮自动同步，不常驻轮询。
+    runtime.notify_local_change();
+    runtime.notify_local_change();
+    let (stamp_done, auto, retry, result) =
+        wait_run_done(&rx, Duration::from_secs(2)).expect("自动同步应完成");
+    assert_eq!(stamp_done, stamp);
+    assert!(auto && retry.is_none() && result.is_ok());
+    assert!(
+        no_extra_run_done(&rx, Duration::from_millis(120)),
+        "不应继续轮询"
+    );
+
+    // 回到前台触发一次检查。
+    assert!(
+        runtime
+            .try_handle(Job::CloudSync(CloudJob::Foreground {
+                library_stamp: stamp.clone(),
+            }))
+            .is_ok()
+    );
+    let (stamp_done, auto, _, result) =
+        wait_run_done(&rx, Duration::from_secs(2)).expect("回前台应检查同步");
+    assert_eq!(stamp_done, stamp);
+    assert!(auto && result.is_ok());
+
+    // 待触发变更在断开后被取消且不再自动重启。
+    runtime.notify_local_change();
+    assert!(
+        runtime
+            .try_handle(Job::CloudSync(CloudJob::Disconnect {
+                library_stamp: stamp,
+            }))
+            .is_ok()
+    );
+    assert!(no_extra_run_done(&rx, Duration::from_millis(150)));
+    runtime.wait_shutdown();
+}
+
+#[test]
+fn auto_sync_disconnect_retries_are_bounded_and_shutdown_stops_them() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Fullfold::open_with_sync_install_id(tmp.path().join("lib"), "install-retry").unwrap();
+    lib.sync_enable().unwrap();
+    let backend: SharedBackend = Arc::new(lib);
+    let stamp = backend_library_stamp(&backend);
+    let (sink, rx, _wake_rx) = test_sink();
+    let timing = CloudSyncTiming {
+        debounce: Duration::from_millis(10),
+        retry_base: Duration::from_millis(15),
+        retry_max: Duration::from_millis(30),
+        max_auto_retries: 2,
+    };
+    let runtime = CloudSyncRuntime::new_with_timing(sink, timing);
+    runtime.set_backend(Some(backend));
+    assert!(
+        runtime
+            .try_handle(Job::CloudSync(CloudJob::UpdateSession {
+                library_stamp: stamp,
+                target: Some(target("http://127.0.0.1:1/dav/")),
+                auto_sync: true,
+                trigger: true,
+            }))
+            .is_ok()
+    );
+
+    let (_, _, retry1, result1) = wait_run_done(&rx, Duration::from_secs(5)).expect("首次失败");
+    assert!(result1.is_err() && retry1.as_ref().is_some_and(|info| info.attempt == 1));
+    let (_, _, retry2, result2) = wait_run_done(&rx, Duration::from_secs(5)).expect("第二次失败");
+    assert!(result2.is_err() && retry2.as_ref().is_some_and(|info| info.attempt == 2));
+    let (_, _, retry3, result3) = wait_run_done(&rx, Duration::from_secs(5)).expect("最终失败");
+    assert!(result3.is_err() && retry3.is_none(), "达到上限后停止重试");
+    assert!(
+        no_extra_run_done(&rx, Duration::from_millis(150)),
+        "有界重试后不忙循环"
+    );
+    runtime.wait_shutdown();
+}
+
+#[test]
+fn joining_remote_library_rebinds_runtime_stamp_for_followup_requests() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib_a =
+        Fullfold::open_with_sync_install_id(tmp.path().join("lib_a"), "install-join-a").unwrap();
+    let lib_b =
+        Fullfold::open_with_sync_install_id(tmp.path().join("lib_b"), "install-join-b").unwrap();
+    let backend_a: SharedBackend = Arc::new(lib_a);
+    let backend_b: SharedBackend = Arc::new(lib_b);
+    let old_stamp = backend_library_stamp(&backend_b);
+    let remote_library_id = backend_a.info().id;
+    let server = mock::MockDav::start();
+    let target = target(&server.base_url());
+    let cancel = AtomicBool::new(false);
+    backend_a
+        .import(
+            vec![fullfold_core::ImportSource::Bytes {
+                bytes: png_bytes(),
+                filename: "photo.png".to_string(),
+            }],
+            &mut |_| {},
+        )
+        .unwrap();
+    backend_a
+        .cloud_sync_run(&target, CloudSyncAction::Create, &cancel, &mut |_| {})
+        .unwrap();
+    let (sink, rx, _wake_rx) = test_sink();
+    let runtime = CloudSyncRuntime::new(sink);
+    runtime.set_backend(Some(backend_b.clone()));
+    assert!(
+        runtime
+            .try_handle(Job::CloudSync(CloudJob::Run {
+                request_id: 7,
+                library_stamp: old_stamp.clone(),
+                action: CloudSyncAction::Join,
+                target: target.clone(),
+            }))
+            .is_ok()
+    );
+    let (done_stamp, auto, _, result) =
+        wait_run_done(&rx, Duration::from_secs(3)).expect("加入应完成");
+    assert_eq!(done_stamp, old_stamp, "完成回包沿用界面当前代次");
+    let summary = result.unwrap();
+    assert_eq!(
+        summary.status.library_id.as_deref(),
+        Some(remote_library_id.as_str())
+    );
+    assert_eq!(
+        backend_b.info().id,
+        remote_library_id,
+        "本地图库应采用远端身份"
+    );
+    let new_stamp = backend_library_stamp(&backend_b);
+    assert_ne!(new_stamp, old_stamp);
+
+    // 新代次请求可用；旧代次请求在运行时被丢弃，不会串库。
+    assert!(
+        runtime
+            .try_handle(Job::CloudSync(CloudJob::Status {
+                request_id: 8,
+                library_stamp: old_stamp,
+            }))
+            .is_ok()
+    );
+    assert!(
+        runtime
+            .try_handle(Job::CloudSync(CloudJob::Status {
+                request_id: 9,
+                library_stamp: new_stamp.clone(),
+            }))
+            .is_ok()
+    );
+    let (reply_stamp, request_id, status) =
+        wait_status_done(&rx, Duration::from_secs(2)).expect("新代次应收到状态");
+    assert_eq!(request_id, 9);
+    assert_eq!(reply_stamp, new_stamp);
+    assert!(status.unwrap().enabled);
+    runtime.wait_shutdown();
+}
+
+#[test]
+fn switching_library_or_shutdown_never_runs_stale_auto_tasks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib_a =
+        Fullfold::open_with_sync_install_id(tmp.path().join("lib_a"), "install-switch-a").unwrap();
+    let lib_b =
+        Fullfold::open_with_sync_install_id(tmp.path().join("lib_b"), "install-switch-b").unwrap();
+    let backend_a: SharedBackend = Arc::new(lib_a);
+    let backend_b: SharedBackend = Arc::new(lib_b);
+    let stamp_b = backend_library_stamp(&backend_b);
+    let server_a = mock::MockDav::start();
+    let server_b = mock::MockDav::start();
+    let target_a = target(&server_a.base_url());
+    let target_b = target(&server_b.base_url());
+    let cancel = AtomicBool::new(false);
+    backend_a
+        .cloud_sync_run(&target_a, CloudSyncAction::Create, &cancel, &mut |_| {})
+        .unwrap();
+    backend_b
+        .cloud_sync_run(&target_b, CloudSyncAction::Create, &cancel, &mut |_| {})
+        .unwrap();
+    let (sink, rx, _wake_rx) = test_sink();
+    let timing = CloudSyncTiming {
+        debounce: Duration::from_millis(25),
+        retry_base: Duration::from_millis(20),
+        retry_max: Duration::from_millis(40),
+        max_auto_retries: 1,
+    };
+    let runtime = CloudSyncRuntime::new_with_timing(sink, timing);
+    runtime.set_backend(Some(backend_a.clone()));
+    let stamp_a = backend_library_stamp(&backend_a);
+    assert!(
+        runtime
+            .try_handle(Job::CloudSync(CloudJob::UpdateSession {
+                library_stamp: stamp_a,
+                target: Some(target_a.clone()),
+                auto_sync: true,
+                trigger: false,
+            }))
+            .is_ok()
+    );
+    runtime.notify_local_change();
+    let requests_a_before_switch = server_a.requests().len();
+
+    // 切库后旧库待触发任务取消，旧回环服务不再收到写入。
+    runtime.set_backend(Some(backend_b.clone()));
+    assert!(
+        runtime
+            .try_handle(Job::CloudSync(CloudJob::UpdateSession {
+                library_stamp: stamp_b.clone(),
+                target: Some(target_b.clone()),
+                auto_sync: true,
+                trigger: false,
+            }))
+            .is_ok()
+    );
+    runtime.notify_local_change();
+    let (stamp_done, auto, _, result) =
+        wait_run_done(&rx, Duration::from_secs(2)).expect("新库自动同步应完成");
+    assert_eq!(stamp_done, stamp_b);
+    assert!(auto && result.is_ok());
+    thread::sleep(Duration::from_millis(120));
+    assert_eq!(server_a.requests().len(), requests_a_before_switch);
+    assert!(
+        no_extra_run_done(&rx, Duration::from_millis(40)),
+        "旧库不应再回调界面"
+    );
+
+    // 关闭后即使有变更也不再自动启动。
+    let requests_b_before_shutdown = server_b.requests().len();
+    runtime.notify_local_change();
+    assert!(
+        runtime
+            .try_handle(Job::CloudSync(CloudJob::Shutdown))
+            .is_ok()
+    );
+    assert!(no_extra_run_done(&rx, Duration::from_millis(150)));
+    assert_eq!(server_b.requests().len(), requests_b_before_shutdown);
+    runtime.wait_shutdown();
+}
+
+#[test]
+fn only_actual_write_jobs_trigger_local_change_sync() {
+    assert!(job_marks_local_change(&Job::Patch {
+        id: "item-1".into(),
+        patch: fullfold_core::Patch::default(),
+    }));
+    assert!(job_marks_local_change(&Job::ImportInto {
+        sources: Vec::new(),
+        folder: None,
+        cancel: Arc::new(AtomicBool::new(false)),
+        external_tags: None,
+        eagle_checks: Vec::new(),
+    }));
+    assert!(!job_marks_local_change(&Job::Query {
+        generation: 1,
+        filter: fullfold_core::Filter::default(),
+        sort: fullfold_core::Sort::AddedDesc,
+    }));
+    assert!(!job_marks_local_change(&Job::CloudSync(CloudJob::Status {
+        request_id: 1,
+        library_stamp: "lib".into(),
+    })));
+    assert!(!job_marks_local_change(&Job::CloudSync(
+        CloudJob::Foreground {
+            library_stamp: "lib".into(),
+        }
+    )));
+}
+
+#[test]
+fn auto_sync_off_or_insecure_session_never_contacts_remote() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Fullfold::open_with_sync_install_id(tmp.path().join("lib"), "install-gate").unwrap();
+    let backend: SharedBackend = Arc::new(lib);
+    let stamp = backend_library_stamp(&backend);
+    let server = mock::MockDav::start();
+    let target = target(&server.base_url());
+    let cancel = AtomicBool::new(false);
+    backend
+        .cloud_sync_run(&target, CloudSyncAction::Create, &cancel, &mut |_| {})
+        .unwrap();
+    let requests_before = server.requests().len();
+    let (sink, rx, _wake_rx) = test_sink();
+    let runtime = CloudSyncRuntime::new(sink);
+    runtime.set_backend(Some(backend.clone()));
+    // 关闭自动同步（目标为空）即使带 trigger 也不联网。
+    assert!(
+        runtime
+            .try_handle(Job::CloudSync(CloudJob::UpdateSession {
+                library_stamp: stamp.clone(),
+                target: None,
+                auto_sync: false,
+                trigger: true,
+            }))
+            .is_ok()
+    );
+    assert!(
+        runtime
+            .try_handle(Job::CloudSync(CloudJob::Foreground {
+                library_stamp: stamp.clone(),
+            }))
+            .is_ok()
+    );
+    runtime.notify_local_change();
+    assert!(
+        no_extra_run_done(&rx, Duration::from_millis(180)),
+        "自动同步关闭时不得自动运行"
+    );
+    assert_eq!(server.requests().len(), requests_before);
+    // 关闭后再切换回显式开启并触发一次，才会真正联网。
+    assert!(
+        runtime
+            .try_handle(Job::CloudSync(CloudJob::UpdateSession {
+                library_stamp: stamp.clone(),
+                target: Some(target.clone()),
+                auto_sync: true,
+                trigger: true,
+            }))
+            .is_ok()
+    );
+    let (_, auto, _, result) =
+        wait_run_done(&rx, Duration::from_secs(2)).expect("显式开启并触发后才同步");
+    assert!(auto && result.is_ok());
+    assert!(server.requests().len() > requests_before);
+    runtime.wait_shutdown();
+}

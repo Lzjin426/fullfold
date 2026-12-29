@@ -23,6 +23,7 @@ use quiet_sync::{quiet_import, quiet_push_notes, quiet_sync_scan, stage_xml_asse
 pub type SharedBackend = Arc<dyn Backend + Send + Sync>;
 
 mod protocol;
+mod protocol_cloud;
 mod protocol_msgs;
 mod protocol_migration;
 mod capture_identity;
@@ -30,6 +31,13 @@ pub use capture_identity::*;
 pub use protocol::*;
 pub use protocol_msgs::TrashReview;
 pub use protocol_migration::*;
+pub use protocol_cloud::CloudJob;
+#[cfg(not(target_family = "wasm"))]
+mod cloud_sync_helpers;
+#[cfg(not(target_family = "wasm"))]
+mod cloud_sync_ops;
+#[cfg(not(target_family = "wasm"))]
+mod cloud_sync_triggers;
 mod library_ops;
 mod library_style_ops;
 mod trash_ops;
@@ -145,11 +153,15 @@ struct Worker {
     tag_cleanups: external_tag_ops::TagCleanupTracker,
     #[cfg(not(target_family = "wasm"))]
     eagle: eagle_ops::EagleCache,
+    #[cfg(not(target_family = "wasm"))]
+    cloud_sync: cloud_sync_ops::CloudSyncRuntime,
 }
 
 impl Worker {
     fn set_backend(&mut self, next: SharedBackend) {
         self.translation_gen.fetch_add(1, Ordering::SeqCst);
+        #[cfg(not(target_family = "wasm"))]
+        self.cloud_sync.set_backend(Some(next.clone()));
         self.backend = Some(next.clone());
         if let Ok(mut guard) = self.shared.lock() {
             *guard = Some(next);
@@ -161,6 +173,14 @@ impl Worker {
         if self.run_web(&job) {
             return;
         }
+        #[cfg(not(target_family = "wasm"))]
+        let (job, marks_local_change) = match self.cloud_sync.try_handle(job) {
+            Ok(()) => return,
+            Err(job) => {
+                let marks = cloud_sync_ops::job_marks_local_change(&job);
+                (job, marks)
+            }
+        };
         match job {
             #[cfg(not(target_family = "wasm"))]
             job @ Job::Open { .. } => self.run_library_ops(job),
@@ -344,6 +364,12 @@ impl Worker {
                     .tx
                     .send(Msg::Notice(crate::i18n::t("该操作在网页演示版不可用").into()));
             }
+            #[cfg(not(target_family = "wasm"))]
+            _ => {}
+        }
+        #[cfg(not(target_family = "wasm"))]
+        if marks_local_change {
+            self.cloud_sync.notify_local_change();
         }
     }
 }
@@ -406,6 +432,7 @@ impl Bg {
                     library_generation: 0,
                     shared: shared2,
                     translation_gen: Arc::new(AtomicUsize::new(1)),
+                    cloud_sync: cloud_sync_ops::CloudSyncRuntime::new(msg_tx.clone()),
                     tx: msg_tx,
                     video_downloads: Arc::new(video_ops::VideoDownloadTracker::default()),
                     apple: apple_pool,

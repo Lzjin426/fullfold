@@ -75,6 +75,7 @@ impl AppView {
         let previous_root = self.lib.as_ref().map(|lib| lib.root.clone());
         self.bg.root = Some(info.root.clone());
         self.lib = Some(info.clone());
+        self.cloud_sync_reset_for_library(window, cx);
         // 切换资料库后旧库缩略图路径索引立即清理（同库重开保留，供跨会话直出）。
         #[cfg(not(target_family = "wasm"))]
         if let Some(previous) = previous_root.filter(|root| root != &info.root) {

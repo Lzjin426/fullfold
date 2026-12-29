@@ -158,6 +158,8 @@ pub(crate) enum EditInput {
 pub(crate) struct Editing {
     pub field: EditField,
     pub input: EditInput,
+    /// 开始编辑时的原始值：原地未改时提交跳过，避免把同步后的新值写回旧标题。
+    pub original_value: String,
     /// 开始编辑时绑定的条目：切卡片 / 切空间 / 换库后提交仍然写回这里，绝不丢字。
     pub target_item_id: ItemId,
     /// 开始编辑时的选中集合（标签编辑按它批量写回）。
@@ -176,6 +178,7 @@ pub(crate) enum EditCommit {
 pub(crate) fn edit_commit_plan(
     field: EditField,
     value: &str,
+    original_value: &str,
     target_item_id: &ItemId,
     target_ids: &[ItemId],
 ) -> EditCommit {
@@ -205,6 +208,10 @@ pub(crate) fn edit_commit_plan(
             }
         }
         EditField::Title | EditField::Note | EditField::SourceUrl => {
+            // 聚焦后未改字直接失焦/回车：不提交旧值，避免覆盖同步刷新后的标题或重复触发补丁。
+            if value == original_value {
+                return EditCommit::Skip;
+            }
             let patch = match field {
                 EditField::Title => Patch {
                     title: Some(value.to_string()),
@@ -247,7 +254,7 @@ mod editing_tests {
     fn note_commit_targets_bound_item_not_current_card() {
         // 用户开始编辑 A 的备注后切到 B：提交仍必须写回 A。
         let bound = "item-a".to_string();
-        match edit_commit_plan(EditField::Note, "一条重要备注", &bound, &[bound.clone()]) {
+        match edit_commit_plan(EditField::Note, "一条重要备注", "旧备注", &bound, &[bound.clone()]) {
             EditCommit::Patch { id, patch } => {
                 assert_eq!(id, "item-a");
                 assert_eq!(patch.note.as_deref(), Some("一条重要备注"));
@@ -260,14 +267,14 @@ mod editing_tests {
     #[test]
     fn title_and_source_url_use_bound_item() {
         let bound = "item-a".to_string();
-        match edit_commit_plan(EditField::Title, "新标题", &bound, &[]) {
+        match edit_commit_plan(EditField::Title, "新标题", "旧标题", &bound, &[]) {
             EditCommit::Patch { id, patch } => {
                 assert_eq!(id, "item-a");
                 assert_eq!(patch.title.as_deref(), Some("新标题"));
             }
             _ => panic!("标题编辑应产生单条 Patch"),
         }
-        match edit_commit_plan(EditField::SourceUrl, "https://example.com", &bound, &[]) {
+        match edit_commit_plan(EditField::SourceUrl, "https://example.com", "", &bound, &[]) {
             EditCommit::Patch { id, patch } => {
                 assert_eq!(id, "item-a");
                 assert_eq!(patch.source_url.as_deref(), Some("https://example.com"));
@@ -277,9 +284,39 @@ mod editing_tests {
     }
 
     #[test]
+    fn unchanged_title_note_and_url_commit_is_skipped() {
+        let bound = "item-a".to_string();
+        for (label, field, original) in [
+            ("title", EditField::Title, "合并后的标题"),
+            ("note", EditField::Note, "已有备注"),
+            ("source_url", EditField::SourceUrl, "https://example.com/a"),
+        ] {
+            let plan = edit_commit_plan(field, original, original, &bound, &[bound.clone()]);
+            assert!(
+                matches!(plan, EditCommit::Skip),
+                "未改字提交必须跳过：{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn changed_title_still_saves_even_when_bound_item_no_longer_selected() {
+        let bound = "item-a".to_string();
+        match edit_commit_plan(EditField::Title, "草稿新标题", "合并后的标题", &bound, &["item-b".to_string()]) {
+            EditCommit::Patch { id, patch } => {
+                assert_eq!(id, "item-a");
+                assert_eq!(patch.title.as_deref(), Some("草稿新标题"));
+                assert!(patch.note.is_none());
+                assert!(patch.source_url.is_none());
+            }
+            _ => panic!("真正改字仍应提交到开始编辑时绑定的条目"),
+        }
+    }
+
+    #[test]
     fn tag_commit_uses_browse_time_selection() {
         let ids = vec!["a".to_string(), "b".to_string()];
-        match edit_commit_plan(EditField::Tag, " 灵感 ", &"a".to_string(), &ids) {
+        match edit_commit_plan(EditField::Tag, " 灵感 ", "", &"a".to_string(), &ids) {
             EditCommit::PatchMany { ids, patch } => {
                 assert_eq!(ids, vec!["a".to_string(), "b".to_string()]);
                 assert_eq!(patch.add_tags, vec!["灵感".to_string()]);
@@ -287,7 +324,7 @@ mod editing_tests {
             _ => panic!("多选加标签应走 PatchMany"),
         }
         assert!(matches!(
-            edit_commit_plan(EditField::Tag, "   ", &"a".to_string(), &ids),
+            edit_commit_plan(EditField::Tag, "   ", "", &"a".to_string(), &ids),
             EditCommit::Skip
         ));
     }

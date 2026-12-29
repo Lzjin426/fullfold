@@ -1,0 +1,1050 @@
+//! 最小 WebDAV 存储适配：复用统一网络超时/代理出口，按对象键读写、递归列举，
+//! 并为清单提供原子条件发布（强 ETag 用 If-Match；弱 ETag 以 WebDAV 写锁保护
+//! “读取校验后写入”，不支持安全条件语义的服务器明确拒绝写）。
+//!
+//! 只读操作（`get`/`list`/`test_connection`）绝不创建远端目录或对象；写操作按需
+//! MKCOL 缺失父目录。HTTPS 默认，仅本机回环地址允许明文 HTTP 测试。
+
+use std::collections::{BTreeSet, VecDeque};
+use std::fmt;
+use std::io::Read;
+use std::sync::Mutex;
+use std::thread;
+use std::time::Duration;
+
+use quick_xml::Reader;
+use quick_xml::events::Event;
+use sha2::{Digest, Sha256};
+use url::{Host, Url};
+
+use crate::api::{CoreError, Result};
+use crate::sync::storage::{ConditionalPut, SyncStorage, VersionedBytes, validate_key};
+use crate::translate::redact_text;
+use crate::util::hex_lower;
+
+const DEFAULT_MAX_RETRIES: u32 = 3;
+const RETRY_BASE_DELAY: Duration = Duration::from_millis(100);
+const MAX_RETRY_DELAY: Duration = Duration::from_secs(2);
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(2);
+const PROPFIND_MAX_BYTES: usize = 16 * 1024 * 1024;
+const ERROR_BODY_MAX_BYTES: usize = 64 * 1024;
+const OBJECT_MAX_BYTES: usize = 300 * 1024 * 1024;
+const MAX_LIST_ITEMS: usize = 100_000;
+const MAX_LIST_COLLECTIONS: usize = 10_000;
+const LOCK_VERSION_PREFIX: &str = "lock-sha256:";
+const PROPFIND_BODY: &str = r#"<?xml version="1.0" encoding="utf-8"?><D:propfind xmlns:D="DAV:"><D:prop><D:resourcetype/></D:prop></D:propfind>"#;
+const LOCK_BODY: &str = r#"<?xml version="1.0" encoding="utf-8"?><D:lockinfo xmlns:D="DAV:"><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype><D:owner><D:href>fullfold-sync</D:href></D:owner></D:lockinfo>"#;
+
+/// 真实 WebDAV 存储：把 `<base_url>/<key>` 映射为 DAV 资源。
+pub struct WebDavStorage {
+    base_url: Url,
+    base_url_text: String,
+    base_path_decoded: String,
+    authorization: Option<String>,
+    secret: String,
+    agent: ureq::Agent,
+    max_retries: u32,
+    ensured_collections: Mutex<BTreeSet<String>>,
+}
+
+impl fmt::Debug for WebDavStorage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WebDavStorage")
+            .field("base_url", &self.redact(&self.base_url_text))
+            .field(
+                "auth",
+                &if self.authorization.is_some() {
+                    "<redacted>"
+                } else {
+                    "anonymous"
+                },
+            )
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct DavEntry {
+    href: String,
+    is_collection: bool,
+}
+
+struct DavResponse {
+    status: u16,
+    etag: Option<String>,
+    lock_token: Option<String>,
+    retry_after: Option<String>,
+    body: Vec<u8>,
+}
+
+enum SendFailure {
+    Transport(String),
+    Response(CoreError),
+}
+
+enum LockAcquisition {
+    Acquired(String),
+    Contended,
+}
+
+impl WebDavStorage {
+    /// 创建 WebDAV 存储。`base_url` 必须是 HTTPS；仅 `localhost`/回环 IP 允许 HTTP。
+    /// 凭据只保存在内存，不进入 URL、图库或日志。
+    pub fn new(
+        base_url: &str,
+        username: impl Into<String>,
+        password: impl Into<String>,
+    ) -> Result<Self> {
+        let trimmed = base_url.trim();
+        let mut url = Url::parse(trimmed)
+            .map_err(|error| CoreError::Corrupt(format!("WebDAV 地址非法：{error}")))?;
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err(CoreError::Corrupt(
+                "WebDAV 地址不能包含账号或密码，请作为独立参数传入".to_string(),
+            ));
+        }
+        if url.query().is_some() || url.fragment().is_some() {
+            return Err(CoreError::Corrupt(
+                "WebDAV 地址不能包含查询参数或片段".to_string(),
+            ));
+        }
+        match url.scheme() {
+            "https" => {}
+            "http" if host_is_loopback(&url) => {}
+            "http" => {
+                return Err(CoreError::Unsupported(
+                    "WebDAV 默认要求 HTTPS；仅本机回环地址允许明文 HTTP 测试".to_string(),
+                ));
+            }
+            _ => {
+                return Err(CoreError::Unsupported(
+                    "WebDAV 地址只支持 http/https".to_string(),
+                ));
+            }
+        }
+        if !url.path().ends_with('/') {
+            let normalized = format!("{trimmed}/");
+            url = Url::parse(&normalized)
+                .map_err(|error| CoreError::Corrupt(format!("WebDAV 地址非法：{error}")))?;
+        }
+        let base_path_decoded = percent_decode(url.path())?;
+        if base_path_decoded
+            .split('/')
+            .any(|segment| segment == "." || segment == "..")
+        {
+            return Err(CoreError::Corrupt("WebDAV 地址路径非法".to_string()));
+        }
+        let username = username.into();
+        let password = password.into();
+        if username.contains(':')
+            || username.chars().any(char::is_control)
+            || password.chars().any(char::is_control)
+        {
+            return Err(CoreError::Corrupt(
+                "WebDAV 账号或密码包含非法控制字符".to_string(),
+            ));
+        }
+        let authorization = if username.is_empty() && password.is_empty() {
+            None
+        } else {
+            Some(format!(
+                "Basic {}",
+                base64_encode(format!("{username}:{password}").as_bytes())
+            ))
+        };
+        let base_url_text = url.as_str().to_string();
+        Ok(Self {
+            base_url: url,
+            base_url_text,
+            base_path_decoded,
+            authorization,
+            secret: password,
+            agent: crate::net::agent_with_redirects(0),
+            max_retries: DEFAULT_MAX_RETRIES,
+            ensured_collections: Mutex::new(BTreeSet::new()),
+        })
+    }
+
+    /// 只读连接测试：仅发 PROPFIND Depth:0，不创建目录或对象。
+    pub fn test_connection(&self) -> Result<()> {
+        let headers = vec![
+            ("Depth".to_string(), "0".to_string()),
+            ("Content-Type".to_string(), XML_CONTENT_TYPE.to_string()),
+        ];
+        let response = self.request_retry(
+            "PROPFIND",
+            &self.base_url_text,
+            &headers,
+            Some(PROPFIND_BODY.as_bytes()),
+            PROPFIND_MAX_BYTES,
+        )?;
+        match response.status {
+            200 | 207 => {
+                let _ = parse_multistatus(&response.body)?;
+                Ok(())
+            }
+            404 => Err(CoreError::Io(std::io::Error::other(
+                "WebDAV 远端目录不存在（404），连接测试不会自动创建目录".to_string(),
+            ))),
+            status => Err(self.status_error("连接测试", status)),
+        }
+    }
+
+    fn object_url(&self, key: &str) -> String {
+        format!("{}{}", self.base_url_text, key)
+    }
+
+    fn collection_url(&self, collection: &str) -> String {
+        if collection.is_empty() {
+            self.base_url_text.clone()
+        } else {
+            format!("{}{}/", self.base_url_text, collection)
+        }
+    }
+
+    fn redact(&self, text: &str) -> String {
+        let secrets: Vec<String> = if self.secret.is_empty() {
+            Vec::new()
+        } else {
+            vec![self.secret.clone()]
+        };
+        redact_text(text, &secrets)
+    }
+
+    fn transport_error(&self, action: &str, detail: &str) -> CoreError {
+        CoreError::Io(std::io::Error::other(format!(
+            "WebDAV {action}网络失败：{}",
+            self.redact(detail)
+        )))
+    }
+
+    fn status_error(&self, action: &str, status: u16) -> CoreError {
+        let message = match status {
+            401 | 403 => format!("WebDAV {action}认证失败或权限不足（HTTP {status}）"),
+            404 => format!("WebDAV {action}资源不存在（HTTP 404）"),
+            405 => format!("WebDAV {action}不被服务器允许（HTTP 405）"),
+            409 => format!("WebDAV {action}父目录缺失或状态冲突（HTTP 409）"),
+            412 => format!("WebDAV {action}前置条件未满足（HTTP 412）"),
+            423 => format!("WebDAV {action}目标被锁定（HTTP 423）"),
+            507 => format!("WebDAV {action}远端存储空间不足（HTTP 507）"),
+            300..=399 => format!(
+                "WebDAV {action}收到重定向（HTTP {status}），已拒绝自动跟随以避免跨源泄露凭据"
+            ),
+            _ => format!("WebDAV {action}失败（HTTP {status}）"),
+        };
+        CoreError::Io(std::io::Error::other(message))
+    }
+
+    fn send_once(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(String, String)],
+        body: Option<&[u8]>,
+        max_body: usize,
+    ) -> std::result::Result<DavResponse, SendFailure> {
+        let mut request = self.agent.request(method, url);
+        if let Some(authorization) = &self.authorization {
+            request = request.set("Authorization", authorization);
+        }
+        for (name, value) in headers {
+            request = request.set(name, value);
+        }
+        let result = match body {
+            Some(bytes) => request.send_bytes(bytes),
+            None => request.call(),
+        };
+        let response = match result {
+            Ok(response) => response,
+            Err(ureq::Error::Status(_, response)) => response,
+            Err(ureq::Error::Transport(error)) => {
+                return Err(SendFailure::Transport(error.to_string()));
+            }
+        };
+        let status = response.status();
+        let etag = response
+            .header("ETag")
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        let lock_token = response.header("Lock-Token").map(str::to_string);
+        let retry_after = response.header("Retry-After").map(str::to_string);
+        if (200..300).contains(&status)
+            && let Some(length) = response.header("Content-Length")
+            && length
+                .trim()
+                .parse::<usize>()
+                .is_ok_and(|len| len > max_body)
+        {
+            return Err(SendFailure::Response(CoreError::Corrupt(format!(
+                "WebDAV 响应超过大小上限（{max_body} 字节），已拒绝截断读取"
+            ))));
+        }
+        let mut reader = response.into_reader();
+        let mut body = Vec::new();
+        if method != "HEAD" {
+            if (200..300).contains(&status) {
+                let mut limited = reader.take(max_body as u64 + 1);
+                limited
+                    .read_to_end(&mut body)
+                    .map_err(|error| SendFailure::Transport(error.to_string()))?;
+                if body.len() > max_body {
+                    return Err(SendFailure::Response(CoreError::Corrupt(format!(
+                        "WebDAV 响应超过大小上限（{max_body} 字节），已拒绝截断读取"
+                    ))));
+                }
+            } else {
+                let mut limited = (&mut reader).take(ERROR_BODY_MAX_BYTES as u64);
+                let _ = limited.read_to_end(&mut body);
+            }
+        }
+        Ok(DavResponse {
+            status,
+            etag,
+            lock_token,
+            retry_after,
+            body,
+        })
+    }
+
+    fn retry_delay(&self, retry_after: Option<&str>, attempt: u32) -> Duration {
+        if let Some(seconds) = retry_after.and_then(|value| value.trim().parse::<u64>().ok()) {
+            return Duration::from_secs(seconds).min(MAX_RETRY_AFTER);
+        }
+        let shift = attempt.min(8);
+        RETRY_BASE_DELAY
+            .saturating_mul(1u32 << shift)
+            .min(MAX_RETRY_DELAY)
+    }
+
+    fn request_retry(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(String, String)],
+        body: Option<&[u8]>,
+        max_body: usize,
+    ) -> Result<DavResponse> {
+        let mut last_transport = None;
+        for attempt in 0..=self.max_retries {
+            match self.send_once(method, url, headers, body, max_body) {
+                Ok(response) => {
+                    if is_retryable_status(response.status) && attempt < self.max_retries {
+                        let delay = self.retry_delay(response.retry_after.as_deref(), attempt);
+                        thread::sleep(delay);
+                        continue;
+                    }
+                    return Ok(response);
+                }
+                Err(SendFailure::Response(error)) => return Err(error),
+                Err(SendFailure::Transport(detail)) => {
+                    last_transport = Some(detail);
+                    if attempt < self.max_retries {
+                        thread::sleep(self.retry_delay(None, attempt));
+                    }
+                }
+            }
+        }
+        Err(self.transport_error(method, last_transport.as_deref().unwrap_or("未知网络错误")))
+    }
+
+    fn parse_propfind(&self, xml: &[u8]) -> Result<Vec<DavEntry>> {
+        parse_multistatus(xml)
+    }
+
+    fn href_to_key(&self, href: &str) -> Result<Option<String>> {
+        let href = href.trim();
+        if href.is_empty() {
+            return Ok(None);
+        }
+        let resolved = if href.starts_with("http://") || href.starts_with("https://") {
+            Url::parse(href)
+                .map_err(|error| CoreError::Corrupt(format!("PROPFIND href 非法：{error}")))?
+        } else {
+            self.base_url
+                .join(href)
+                .map_err(|error| CoreError::Corrupt(format!("PROPFIND href 非法：{error}")))?
+        };
+        if resolved.origin() != self.base_url.origin() {
+            return Err(CoreError::Corrupt(
+                "PROPFIND 返回跨源 href，已拒绝".to_string(),
+            ));
+        }
+        let decoded = percent_decode(resolved.path())?;
+        let Some(relative) = decoded.strip_prefix(&self.base_path_decoded) else {
+            return Err(CoreError::Corrupt(
+                "PROPFIND 返回越界 href，已拒绝".to_string(),
+            ));
+        };
+        let key = relative.trim_end_matches('/');
+        if key.is_empty() {
+            return Ok(None);
+        }
+        validate_key(key)?;
+        Ok(Some(key.to_string()))
+    }
+
+    fn list_recursive(&self, prefix: &str) -> Result<Vec<String>> {
+        validate_prefix(prefix)?;
+        let start_collection = prefix_collection(prefix);
+        if !start_collection.is_empty() {
+            validate_key(&start_collection)?;
+        }
+        let mut results = BTreeSet::new();
+        let mut visited = BTreeSet::new();
+        let mut queue = VecDeque::new();
+        queue.push_back(start_collection.to_string());
+        let headers = vec![
+            ("Depth".to_string(), "1".to_string()),
+            ("Content-Type".to_string(), XML_CONTENT_TYPE.to_string()),
+        ];
+        while let Some(collection) = queue.pop_front() {
+            if !visited.insert(collection.clone()) {
+                continue;
+            }
+            if visited.len() > MAX_LIST_COLLECTIONS {
+                return Err(CoreError::Corrupt(
+                    "WebDAV 目录层级超过上限，已拒绝静默截断".to_string(),
+                ));
+            }
+            let url = self.collection_url(&collection);
+            let response = self.request_retry(
+                "PROPFIND",
+                &url,
+                &headers,
+                Some(PROPFIND_BODY.as_bytes()),
+                PROPFIND_MAX_BYTES,
+            )?;
+            match response.status {
+                404 => continue,
+                207 | 200 => {}
+                status => return Err(self.status_error("列举", status)),
+            }
+            let entries = self.parse_propfind(&response.body)?;
+            for entry in entries {
+                let Some(key) = self.href_to_key(&entry.href)? else {
+                    continue;
+                };
+                if entry.is_collection {
+                    if !visited.contains(&key) {
+                        queue.push_back(key);
+                    }
+                } else {
+                    if results.len() >= MAX_LIST_ITEMS {
+                        return Err(CoreError::Corrupt(
+                            "WebDAV 列举结果超过安全上限，已拒绝静默截断".to_string(),
+                        ));
+                    }
+                    results.insert(key);
+                }
+            }
+        }
+        Ok(results
+            .into_iter()
+            .filter(|key| key.starts_with(prefix))
+            .collect())
+    }
+
+    fn ensure_parents(&self, key: &str) -> Result<()> {
+        let Some((parent, _)) = key.rsplit_once('/') else {
+            return Ok(());
+        };
+        let mut built = String::new();
+        for segment in parent.split('/') {
+            if !built.is_empty() {
+                built.push('/');
+            }
+            built.push_str(segment);
+            let already = self
+                .ensured_collections
+                .lock()
+                .map(|set| set.contains(&built))
+                .unwrap_or(false);
+            if already {
+                continue;
+            }
+            let url = self.collection_url(&built);
+            let response = self.request_retry("MKCOL", &url, &[], None, ERROR_BODY_MAX_BYTES)?;
+            match response.status {
+                200 | 201 | 204 | 405 => {
+                    if let Ok(mut set) = self.ensured_collections.lock() {
+                        set.insert(built.clone());
+                    }
+                }
+                status => return Err(self.status_error("创建目录", status)),
+            }
+        }
+        Ok(())
+    }
+
+    fn forget_parents(&self, key: &str) {
+        if let Some((parent, _)) = key.rsplit_once('/')
+            && let Ok(mut set) = self.ensured_collections.lock()
+        {
+            for segment_count in 1..=parent.split('/').count() {
+                let prefix: String = parent
+                    .split('/')
+                    .take(segment_count)
+                    .collect::<Vec<_>>()
+                    .join("/");
+                set.remove(&prefix);
+            }
+        }
+    }
+
+    fn lock_version(bytes: &[u8]) -> String {
+        format!("{LOCK_VERSION_PREFIX}{}", sha256_hex(bytes))
+    }
+
+    fn version_for_etag(etag: Option<&str>, bytes: &[u8]) -> Option<String> {
+        match etag {
+            Some(value) if is_strong_etag(value) => Some(value.to_string()),
+            _ => Some(Self::lock_version(bytes)),
+        }
+    }
+
+    fn acquire_lock(&self, key: &str) -> Result<LockAcquisition> {
+        let url = self.object_url(key);
+        let headers = vec![
+            ("Depth".to_string(), "0".to_string()),
+            ("Timeout".to_string(), "Second-30".to_string()),
+            ("Content-Type".to_string(), XML_CONTENT_TYPE.to_string()),
+        ];
+        let response = self.request_retry(
+            "LOCK",
+            &url,
+            &headers,
+            Some(LOCK_BODY.as_bytes()),
+            PROPFIND_MAX_BYTES,
+        )?;
+        match response.status {
+            200 | 201 => {}
+            423 => return Ok(LockAcquisition::Contended),
+            405 | 501 => {
+                return Err(CoreError::Unsupported(
+                    "WebDAV 服务器不支持写锁且未提供强 ETag，无法安全执行条件发布".to_string(),
+                ));
+            }
+            status => return Err(self.status_error("获取写锁", status)),
+        }
+        let token = response
+            .lock_token
+            .as_deref()
+            .and_then(normalize_lock_token)
+            .or_else(|| parse_lock_token_from_body(&response.body))
+            .ok_or_else(|| {
+                CoreError::Corrupt("WebDAV 写锁响应缺少 Lock-Token，无法安全条件写".to_string())
+            })?;
+        Ok(LockAcquisition::Acquired(token))
+    }
+
+    fn release_lock(&self, key: &str, token: &str) -> Result<()> {
+        let url = self.object_url(key);
+        let headers = vec![("Lock-Token".to_string(), format!("<{token}>"))];
+        let response = self.request_retry("UNLOCK", &url, &headers, None, ERROR_BODY_MAX_BYTES)?;
+        match response.status {
+            200 | 204 => Ok(()),
+            status => Err(self.status_error("释放写锁", status)),
+        }
+    }
+
+    fn put_if_version_under_lock(
+        &self,
+        key: &str,
+        bytes: &[u8],
+        expected_version: &str,
+    ) -> Result<ConditionalPut> {
+        let token = match self.acquire_lock(key)? {
+            LockAcquisition::Acquired(token) => token,
+            LockAcquisition::Contended => return Ok(ConditionalPut::Conflict),
+        };
+        let outcome = (|| -> Result<ConditionalPut> {
+            let current = self.get_with_version(key)?;
+            let Some(current) = current else {
+                return Ok(ConditionalPut::Conflict);
+            };
+            if current.version != expected_version {
+                return Ok(ConditionalPut::Conflict);
+            }
+            let headers = vec![
+                ("If".to_string(), format!("(<{token}>)")),
+                (
+                    "Content-Type".to_string(),
+                    "application/octet-stream".to_string(),
+                ),
+            ];
+            let response = self.request_retry(
+                "PUT",
+                &self.object_url(key),
+                &headers,
+                Some(bytes),
+                ERROR_BODY_MAX_BYTES,
+            )?;
+            match response.status {
+                200 | 201 | 204 => Ok(ConditionalPut::Written {
+                    version: match response.etag.as_deref() {
+                        Some(etag) => Self::version_for_etag(Some(etag), bytes)
+                            .unwrap_or_else(|| Self::lock_version(bytes)),
+                        None => Self::lock_version(bytes),
+                    },
+                }),
+                412 => Ok(ConditionalPut::Conflict),
+                status => Err(self.status_error("条件写入", status)),
+            }
+        })();
+        let released = self.release_lock(key, &token);
+        match outcome {
+            Ok(value) => {
+                released?;
+                Ok(value)
+            }
+            Err(error) => {
+                let _ = released;
+                Err(error)
+            }
+        }
+    }
+
+    fn verify_ambiguous_write(&self, key: &str, bytes: &[u8]) -> Result<Option<ConditionalPut>> {
+        let Some(current) = self.get_with_version(key)? else {
+            return Ok(None);
+        };
+        if current.bytes == bytes {
+            Ok(Some(ConditionalPut::Written {
+                version: current.version,
+            }))
+        } else {
+            Ok(Some(ConditionalPut::Conflict))
+        }
+    }
+}
+
+const XML_CONTENT_TYPE: &str = "application/xml; charset=utf-8";
+
+impl SyncStorage for WebDavStorage {
+    fn get(&self, key: &str) -> Result<Option<Vec<u8>>> {
+        validate_key(key)?;
+        let url = self.object_url(key);
+        let response = self.request_retry("GET", &url, &[], None, OBJECT_MAX_BYTES)?;
+        match response.status {
+            200 => Ok(Some(response.body)),
+            404 => Ok(None),
+            status => Err(self.status_error("读取", status)),
+        }
+    }
+
+    fn put(&self, key: &str, bytes: &[u8]) -> Result<()> {
+        validate_key(key)?;
+        self.ensure_parents(key)?;
+        let headers = vec![(
+            "Content-Type".to_string(),
+            "application/octet-stream".to_string(),
+        )];
+        let mut response = self.request_retry(
+            "PUT",
+            &self.object_url(key),
+            &headers,
+            Some(bytes),
+            ERROR_BODY_MAX_BYTES,
+        )?;
+        if response.status == 409 {
+            self.forget_parents(key);
+            self.ensure_parents(key)?;
+            response = self.request_retry(
+                "PUT",
+                &self.object_url(key),
+                &headers,
+                Some(bytes),
+                ERROR_BODY_MAX_BYTES,
+            )?;
+        }
+        match response.status {
+            200 | 201 | 204 => Ok(()),
+            status => Err(self.status_error("写入", status)),
+        }
+    }
+
+    fn list(&self, prefix: &str) -> Result<Vec<String>> {
+        self.list_recursive(prefix)
+    }
+
+    fn get_with_version(&self, key: &str) -> Result<Option<VersionedBytes>> {
+        validate_key(key)?;
+        let url = self.object_url(key);
+        let response = self.request_retry("GET", &url, &[], None, OBJECT_MAX_BYTES)?;
+        match response.status {
+            200 => {
+                let version = Self::version_for_etag(response.etag.as_deref(), &response.body)
+                    .ok_or_else(|| CoreError::Corrupt("WebDAV 对象缺少可用版本信息".to_string()))?;
+                Ok(Some(VersionedBytes {
+                    bytes: response.body,
+                    version,
+                }))
+            }
+            404 => Ok(None),
+            status => Err(self.status_error("读取", status)),
+        }
+    }
+
+    fn put_if_version(
+        &self,
+        key: &str,
+        bytes: &[u8],
+        expected_version: Option<&str>,
+    ) -> Result<ConditionalPut> {
+        validate_key(key)?;
+        if let Some(expected) = expected_version {
+            if let Some(_hash) = expected.strip_prefix(LOCK_VERSION_PREFIX) {
+                return self.put_if_version_under_lock(key, bytes, expected);
+            }
+            if !is_strong_etag(expected) {
+                return Err(CoreError::Unsupported(
+                    "WebDAV 条件写入只接受强 ETag 或加锁校验版本，已拒绝伪条件写".to_string(),
+                ));
+            }
+        }
+        self.ensure_parents(key)?;
+        let headers = if let Some(expected) = expected_version {
+            vec![
+                ("If-Match".to_string(), expected.to_string()),
+                (
+                    "Content-Type".to_string(),
+                    "application/octet-stream".to_string(),
+                ),
+            ]
+        } else {
+            vec![
+                ("If-None-Match".to_string(), "*".to_string()),
+                (
+                    "Content-Type".to_string(),
+                    "application/octet-stream".to_string(),
+                ),
+            ]
+        };
+        let url = self.object_url(key);
+        let mut ambiguous = false;
+        let mut ambiguous_transport = None;
+        for attempt in 0..=self.max_retries {
+            let response =
+                match self.send_once("PUT", &url, &headers, Some(bytes), ERROR_BODY_MAX_BYTES) {
+                    Ok(response) => response,
+                    Err(SendFailure::Response(error)) => return Err(error),
+                    Err(SendFailure::Transport(detail)) => {
+                        ambiguous = true;
+                        ambiguous_transport = Some(detail);
+                        if attempt < self.max_retries {
+                            thread::sleep(self.retry_delay(None, attempt));
+                            continue;
+                        }
+                        if let Some(result) = self.verify_ambiguous_write(key, bytes)? {
+                            return Ok(result);
+                        }
+                        return Err(self.transport_error(
+                            "条件写入",
+                            ambiguous_transport.as_deref().unwrap_or("未知网络错误"),
+                        ));
+                    }
+                };
+            if response.status == 412 {
+                if ambiguous && let Some(result) = self.verify_ambiguous_write(key, bytes)? {
+                    return Ok(result);
+                }
+                return Ok(ConditionalPut::Conflict);
+            }
+            if matches!(response.status, 200 | 201 | 204) {
+                if let Some(etag) = response.etag.as_deref().filter(|etag| is_strong_etag(etag)) {
+                    return Ok(ConditionalPut::Written {
+                        version: etag.to_string(),
+                    });
+                }
+                let Some(current) = self.get_with_version(key)? else {
+                    return Ok(ConditionalPut::Conflict);
+                };
+                if current.bytes != bytes {
+                    return Ok(ConditionalPut::Conflict);
+                }
+                return Ok(ConditionalPut::Written {
+                    version: current.version,
+                });
+            }
+            if (200..300).contains(&response.status) {
+                return Err(CoreError::Io(std::io::Error::other(format!(
+                    "WebDAV 条件写入返回非最终状态（HTTP {}），无法确认已提交",
+                    response.status
+                ))));
+            }
+            if is_retryable_status(response.status) && attempt < self.max_retries {
+                thread::sleep(self.retry_delay(response.retry_after.as_deref(), attempt));
+                continue;
+            }
+            return Err(self.status_error("条件写入", response.status));
+        }
+        Err(self.transport_error(
+            "条件写入",
+            ambiguous_transport.as_deref().unwrap_or("重试次数耗尽"),
+        ))
+    }
+}
+
+fn host_is_loopback(url: &Url) -> bool {
+    match url.host() {
+        Some(Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
+        Some(Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
+}
+
+fn is_retryable_status(status: u16) -> bool {
+    matches!(status, 408 | 425 | 429 | 500 | 502 | 503 | 504)
+}
+
+fn is_strong_etag(value: &str) -> bool {
+    let value = value.trim();
+    value.len() >= 2
+        && value.starts_with('"')
+        && value.ends_with('"')
+        && !value.chars().any(|ch| ch.is_control())
+}
+
+fn validate_prefix(prefix: &str) -> Result<()> {
+    if prefix.is_empty() {
+        return Ok(());
+    }
+    let trimmed = prefix.strip_suffix('/').unwrap_or(prefix);
+    validate_key(trimmed)?;
+    if prefix.ends_with("//") {
+        return Err(CoreError::Corrupt(format!("WebDAV 前缀非法：{prefix}")));
+    }
+    Ok(())
+}
+
+fn prefix_collection(prefix: &str) -> &str {
+    if prefix.is_empty() {
+        return "";
+    }
+    if prefix.ends_with('/') {
+        return prefix.trim_end_matches('/');
+    }
+    prefix.rsplit_once('/').map(|(dir, _)| dir).unwrap_or("")
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    hex_lower(&Sha256::digest(bytes))
+}
+
+fn base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 63) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 63) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+fn percent_decode(input: &str) -> Result<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            if index + 2 >= bytes.len() {
+                return Err(CoreError::Corrupt("WebDAV 路径转义非法".to_string()));
+            }
+            let high = hex_value(bytes[index + 1])
+                .ok_or_else(|| CoreError::Corrupt("WebDAV 路径转义非法".to_string()))?;
+            let low = hex_value(bytes[index + 2])
+                .ok_or_else(|| CoreError::Corrupt("WebDAV 路径转义非法".to_string()))?;
+            out.push((high << 4) | low);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(out).map_err(|_| CoreError::Corrupt("WebDAV 路径转义不是 UTF-8".to_string()))
+}
+
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn parse_lock_token_from_body(xml: &[u8]) -> Option<String> {
+    let mut reader = Reader::from_reader(xml);
+    reader.config_mut().trim_text(true);
+    let mut buf = Vec::new();
+    let mut in_locktoken = false;
+    let mut in_href = false;
+    let mut token = String::new();
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(element)) => {
+                let name = element.local_name();
+                match name.as_ref() {
+                    b"locktoken" => in_locktoken = true,
+                    b"href" if in_locktoken => in_href = true,
+                    _ => {}
+                }
+            }
+            Ok(Event::End(element)) => {
+                let name = element.local_name();
+                match name.as_ref() {
+                    b"href" => in_href = false,
+                    b"locktoken" => in_locktoken = false,
+                    _ => {}
+                }
+            }
+            Ok(Event::Text(text)) if in_href => {
+                if let Ok(decoded) = text.unescape() {
+                    token.push_str(&decoded);
+                }
+            }
+            Ok(Event::CData(cdata)) if in_href => {
+                token.push_str(&String::from_utf8_lossy(&cdata.into_inner()));
+            }
+            Ok(Event::Eof) => break,
+            Err(_) => return None,
+            _ => {}
+        }
+        buf.clear();
+    }
+    normalize_lock_token(&token)
+}
+
+fn normalize_lock_token(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let token = trimmed
+        .strip_prefix('<')
+        .and_then(|value| value.strip_suffix('>'))
+        .unwrap_or(trimmed)
+        .trim();
+    if token.is_empty()
+        || token
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        None
+    } else {
+        Some(token.to_string())
+    }
+}
+
+fn parse_multistatus(xml: &[u8]) -> Result<Vec<DavEntry>> {
+    let mut reader = Reader::from_reader(xml);
+    reader.config_mut().trim_text(true);
+    let mut buf = Vec::new();
+    let mut entries = Vec::new();
+    let mut current: Option<DavEntry> = None;
+    let mut in_href = false;
+    let mut saw_root = false;
+    let mut closed_root = false;
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(element)) => {
+                let name = element.local_name();
+                match name.as_ref() {
+                    b"multistatus" => saw_root = true,
+                    b"response" => {
+                        if current.is_some() {
+                            return Err(CoreError::Corrupt(
+                                "WebDAV 多状态响应结构非法".to_string(),
+                            ));
+                        }
+                        current = Some(DavEntry::default());
+                    }
+                    b"href"
+                        if current.as_ref().is_some_and(|entry| entry.href.is_empty())
+                            && !in_href =>
+                    {
+                        in_href = true;
+                    }
+                    b"collection" if current.is_some() => {
+                        if let Some(entry) = current.as_mut() {
+                            entry.is_collection = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok(Event::Empty(element)) => {
+                let name = element.local_name();
+                match name.as_ref() {
+                    b"multistatus" => {
+                        saw_root = true;
+                        closed_root = true;
+                    }
+                    b"collection" if current.is_some() => {
+                        if let Some(entry) = current.as_mut() {
+                            entry.is_collection = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok(Event::Text(text)) if in_href => {
+                let decoded = text.unescape().map_err(|error| {
+                    CoreError::Corrupt(format!("WebDAV 多状态文本非法：{error}"))
+                })?;
+                if let Some(entry) = current.as_mut() {
+                    entry.href.push_str(&decoded);
+                }
+            }
+            Ok(Event::CData(cdata)) if in_href => {
+                if let Some(entry) = current.as_mut() {
+                    entry
+                        .href
+                        .push_str(&String::from_utf8_lossy(&cdata.into_inner()));
+                }
+            }
+            Ok(Event::End(element)) => {
+                let name = element.local_name();
+                match name.as_ref() {
+                    b"href" => in_href = false,
+                    b"response" => {
+                        if let Some(entry) = current.take() {
+                            if !entry.href.trim().is_empty() {
+                                entries.push(entry);
+                            }
+                        }
+                    }
+                    b"multistatus" => closed_root = true,
+                    _ => {}
+                }
+            }
+            Ok(Event::Eof) => break,
+            Err(error) => {
+                return Err(CoreError::Corrupt(format!(
+                    "WebDAV 多状态 XML 损坏：{error}"
+                )));
+            }
+            _ => {}
+        }
+        buf.clear();
+    }
+    if !saw_root || !closed_root {
+        return Err(CoreError::Corrupt(
+            "WebDAV 多状态响应不完整或被截断".to_string(),
+        ));
+    }
+    Ok(entries)
+}

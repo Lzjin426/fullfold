@@ -137,7 +137,7 @@ impl super::Fullfold {
                 total,
                 db.clip_pending_article_count()?,
                 db.clip_unreadable_article_count()?,
-                db.gallery_source_map(&self.library_id)?,
+                db.gallery_source_map(&self.library_id())?,
                 db.legacy_gallery_candidate_keys()?,
             )
         };
@@ -274,7 +274,7 @@ impl super::Fullfold {
         let mut out: Vec<ResolvedItemSource> = Vec::new();
         for source in &item.sources {
             // 跨库保护：出处只在创建关联的那个资料库里生效。
-            if source.library_id != self.library_id {
+            if source.library_id != self.library_id() {
                 continue;
             }
             let Ok(dest) = normalize_article_dest(&source.dest) else {

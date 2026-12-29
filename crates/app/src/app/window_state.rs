@@ -29,6 +29,7 @@ impl AppView {
     pub(crate) fn finalize_window_close(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.window_controls.bounds_pending = None;
         self.cancel_apple_auto_requests();
+        self.cloud_sync_shutdown();
         if let Some(saved) = saved_window_bounds(window, cx) {
             self.persist_window_bounds(saved);
         }

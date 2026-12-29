@@ -1,8 +1,9 @@
 //! `Backend` 实现：图库打开/重建、导入、检索、编辑、回收站、缩略图。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, RwLock, RwLockReadGuard};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -11,7 +12,9 @@ use sha2::{Digest, Sha256};
 use url::Url;
 
 use crate::api::{
-    CacheUsage, DiskSpaceReport, SafeCleanOutcome, VideoReleaseOutcome, VideoReleaseTarget,
+    CacheUsage, CloudSyncAction, CloudSyncConflict, CloudSyncConflictKind, CloudSyncProgress,
+    CloudSyncProvider, CloudSyncStatus, CloudSyncSummary, CloudSyncTarget, DiskSpaceReport,
+    SafeCleanOutcome, VideoReleaseOutcome, VideoReleaseTarget,
     AnnotationHit, ArticleDoc, Backend, CaptureImage, CaptureKind, CapturePayload, CaptureReport, CoreError,
     Counts, DeleteOutcome, Exif, Filter, ItemOpOutcome, Folder, FolderHit, FolderId, ImportProgress, ImportReport, ImportSource, Item,
     ItemId, ItemKind, ItemStatus, ItemVideo, LibraryInfo, Page, Patch, QuietApplyOutcome,
@@ -19,6 +22,9 @@ use crate::api::{
     QuietVersion, Result, ScopeFilter, SearchGroups, Sort, TagCount,
     normalize_folder_color, normalize_tag_color, normalize_tag_name,
 };
+use crate::sync::{RemoteLibrary, SYNC_PROTOCOL, SyncStorage};
+use crate::sync::s3::{S3Config, S3Storage};
+use crate::sync::webdav::WebDavStorage;
 use crate::icon_style::{IconSpec, normalize_icon_spec, sanitize_icon_spec};
 use crate::article;
 use crate::capture;
@@ -56,12 +62,14 @@ pub struct Fullfold {
     meta_dir: PathBuf,
     library_path: PathBuf,
     read_only: bool,
-    library_id: String,
+    library_id: RwLock<String>,
     library: RwLock<LibraryJson>,
     index: Mutex<Index>,
     write_lock: Mutex<()>,
     /// 主动重试 unreadable 文章时的有界轮转游标 `(added_at, id)`；刷新/换库归零。
     unreadable_retry_cursor: Mutex<Option<(i64, String)>>,
+    /// 调用方显式传入的本机同步安装标识；普通未启用同步的图库不解析也不创建配置。
+    sync_install_id: Option<String>,
 }
 
 impl Fullfold {
@@ -115,15 +123,30 @@ impl Fullfold {
 
     /// 打开库；仅新建时使用 `name`。
     pub fn open_named(root: impl AsRef<Path>, name: Option<&str>) -> Result<Self> {
-        Self::open_impl(root.as_ref(), name, false)
+        Self::open_impl(root.as_ref(), name, false, None)
+    }
+
+    /// 打开库并显式绑定本机同步安装标识（不依赖硬件指纹，也不写入图库外配置）。
+    ///
+    /// 适合嵌入式调用方或测试显式提供独立安装身份；未启用同步时不会落盘任何同步配置。
+    pub fn open_with_sync_install_id(
+        root: impl AsRef<Path>,
+        install_id: impl Into<String>,
+    ) -> Result<Self> {
+        Self::open_impl(root.as_ref(), None, false, Some(install_id.into()))
     }
 
     /// 只读打开已有图库。跳过迁移与暂存回收，必要时在内存中重建索引。
     pub fn open_read_only(root: impl AsRef<Path>) -> Result<Self> {
-        Self::open_impl(root.as_ref(), None, true)
+        Self::open_impl(root.as_ref(), None, true, None)
     }
 
-    fn open_impl(root: &Path, name: Option<&str>, read_only: bool) -> Result<Self> {
+    fn open_impl(
+        root: &Path,
+        name: Option<&str>,
+        read_only: bool,
+        sync_install_id: Option<String>,
+    ) -> Result<Self> {
         let root = root.to_path_buf();
         let meta = meta_dir(&root);
         let library_path = meta.join("library.json");
@@ -156,11 +179,12 @@ impl Fullfold {
             meta_dir: meta,
             library_path: library_path.clone(),
             read_only,
-            library_id: library.id.clone(),
+            library_id: RwLock::new(library.id.clone()),
             library: RwLock::new(library),
             index: Mutex::new(index),
             write_lock: Mutex::new(()),
             unreadable_retry_cursor: Mutex::new(None),
+            sync_install_id,
         };
         if let Some(txn) = txn {
             let mut index = backend.db()?;
@@ -197,6 +221,14 @@ impl Fullfold {
             }
             backend.recover_video_downloads();
         }
+        // 同步状态损坏绝不能拖垮本地图库打开；真实同步操作仍会明确报错。
+        if !read_only
+            && crate::sync::enabled(&backend)
+            && let Ok(_sync_guard) = backend.write_guard()
+            && let Err(error) = crate::sync::recover_dirty(&backend)
+        {
+            eprintln!("[sync] 同步状态恢复失败（本地图库仍可正常打开）：{error}");
+        }
         Ok(backend)
     }
 
@@ -205,6 +237,19 @@ impl Fullfold {
         ensure_no_future_item_schema(root, scanned.failed)?;
         index.rebuild(&scanned, true, &mut |_, _, _| {})?;
         Ok(())
+    }
+
+    /// 当前图库身份 ID 的只读副本（加入远端后可能变化）。
+    pub(crate) fn library_id(&self) -> String {
+        self.library_id
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+
+    /// 调用方显式传入的同步安装标识（若有）。
+    pub(crate) fn sync_install_id_override(&self) -> Option<&str> {
+        self.sync_install_id.as_deref()
     }
 
     /// 库根目录。
@@ -315,15 +360,23 @@ impl Fullfold {
         let mut item = read_item_json(&dir)?;
         let before = item.folders.len();
         item.folders.retain(|folder| !folders.contains(folder));
-        if before != item.folders.len() {
+        let changed = before != item.folders.len();
+        if changed {
+            crate::sync::mark_dirty_id(self, id)?;
             write_item_json(&dir, &item)?;
         }
-        let db = self.db()?;
-        if db.row(id)?.is_some() {
-            db.update_fields(&item, trashed)
-        } else {
-            db.upsert_recovered_item(&item, &dir, trashed)
+        {
+            let db = self.db()?;
+            if db.row(id)?.is_some() {
+                db.update_fields(&item, trashed)?;
+            } else {
+                db.upsert_recovered_item(&item, &dir, trashed)?;
+            }
         }
+        if changed {
+            crate::sync::record_updated(self, &dir)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn locate(&self, id: &str) -> Result<Located> {
@@ -378,10 +431,12 @@ impl Fullfold {
         let located = self.locate(id)?;
         let mut item = read_item_json(&located.dir)?;
         apply_patch(&mut item, patch, library)?;
+        crate::sync::mark_dirty_id(self, id)?;
         let was_dirty = self.mark_dirty()?;
         write_item_json(&located.dir, &item)?;
         self.db()?.update_fields(&item, located.trashed)?;
         self.finish_mutation(was_dirty)?;
+        crate::sync::record_updated(self, &located.dir)?;
         item.to_item()
     }
 
@@ -473,6 +528,119 @@ impl Fullfold {
         Ok(out)
     }
 
+    /// 当前图库级同步配置快照（文件夹结构、标签定义与样式）。
+    pub(crate) fn current_library_config(&self) -> Result<crate::sync::LibraryConfig> {
+        let library = self.lib()?;
+        let folders = library
+            .folders
+            .iter()
+            .cloned()
+            .map(serde_json::to_value)
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(|error| CoreError::Corrupt(format!("文件夹配置序列化失败：{error}")))?;
+        let tag_styles = serde_json::to_value(&library.tag_styles)
+            .map_err(|error| CoreError::Corrupt(format!("标签样式序列化失败：{error}")))?;
+        Ok(crate::sync::LibraryConfig {
+            folders,
+            deleted_folders: Vec::new(),
+            clip_tags: library.clip_tags.clone(),
+            gallery_tags: library.gallery_tags.clone(),
+            tag_styles,
+        })
+    }
+
+    /// 空库是否没有需要同步的图库级配置。
+    pub(crate) fn library_config_is_empty(&self) -> Result<bool> {
+        let library = self.lib()?;
+        Ok(library.folders.is_empty()
+            && library.clip_tags.is_empty()
+            && library.gallery_tags.is_empty()
+            && library.tag_styles.is_empty())
+    }
+
+    /// 空库加入远端图库：把本地 `library.json` 的图库 ID 改为远端身份。
+    pub(crate) fn adopt_sync_library_id(
+        &self,
+        guard: &WriteTxn<'_>,
+        new_id: &str,
+    ) -> Result<()> {
+        self.update_library(&guard.disk, |_, next| {
+            next.id = new_id.to_string();
+            Ok(())
+        })?;
+        *self
+            .library_id
+            .write()
+            .map_err(|_| CoreError::Locked("图库身份锁被污染".to_string()))? = new_id.to_string();
+        Ok(())
+    }
+
+    /// 应用远端图库配置：合并文件夹（更新时间新者胜出）、处理显式删除并同步标签定义/样式。
+    pub(crate) fn apply_synced_library_config(
+        &self,
+        guard: &WriteTxn<'_>,
+        config: &crate::sync::LibraryConfig,
+    ) -> Result<()> {
+        let remote_folders: Vec<FolderRecord> = config
+            .folders
+            .iter()
+            .cloned()
+            .map(|value| {
+                serde_json::from_value(value)
+                    .map_err(|error| CoreError::Corrupt(format!("远端文件夹记录损坏：{error}")))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let remote_styles: std::collections::BTreeMap<String, crate::icon_style::TagStyleRecord> =
+            serde_json::from_value(config.tag_styles.clone())
+                .map_err(|error| CoreError::Corrupt(format!("远端标签样式损坏：{error}")))?;
+        let deleted: HashSet<String> = config.deleted_folders.iter().cloned().collect();
+        self.update_library(&guard.disk, |_, next| {
+            for remote in remote_folders {
+                if deleted.contains(&remote.id) {
+                    continue;
+                }
+                match next.folders.iter_mut().find(|folder| folder.id == remote.id) {
+                    Some(local) => {
+                        let local_ts = local.updated_at.unwrap_or(0);
+                        let remote_ts = remote.updated_at.unwrap_or(0);
+                        if remote_ts >= local_ts && *local != remote {
+                            *local = remote;
+                        }
+                    }
+                    None => next.folders.push(remote),
+                }
+            }
+            let mut removed = deleted;
+            loop {
+                let mut grew = false;
+                for folder in &next.folders {
+                    if let Some(parent) = &folder.parent
+                        && removed.contains(parent)
+                        && removed.insert(folder.id.clone())
+                    {
+                        grew = true;
+                    }
+                }
+                if !grew {
+                    break;
+                }
+            }
+            next.folders.retain(|folder| !removed.contains(&folder.id));
+            next.clip_tags = config.clip_tags.clone();
+            next.gallery_tags = config.gallery_tags.clone();
+            for (key, remote) in remote_styles {
+                let local_newer = next
+                    .tag_styles
+                    .get(&key)
+                    .is_some_and(|local| local.updated_at.unwrap_or(0) > remote.updated_at.unwrap_or(0));
+                if !local_newer {
+                    next.tag_styles.insert(key, remote);
+                }
+            }
+            Ok(())
+        })
+    }
+
     /// 恢复单条回收站条目；调用方必须已持有写锁（供 restore 与恢复同图复用）。
     pub(crate) fn restore_one_locked(&self, id: &ItemId) -> Result<bool> {
         let located = self.locate(id)?;
@@ -504,6 +672,7 @@ impl Fullfold {
         item: &ItemJson,
         write_metadata: impl FnOnce(&Path, &ItemJson) -> Result<()>,
     ) -> Result<()> {
+        crate::sync::mark_dirty_id(self, &item.id)?;
         // 崩溃时重扫：回收站目录中的条目即使还没有 deleted_at 也按已删除处理。
         let was_dirty = self.mark_dirty()?;
         let moved = source != target;
@@ -523,6 +692,7 @@ impl Fullfold {
         crate::video::invalidate_download_token(target);
         self.db()?.upsert(item, item.deleted_at.is_some(), None)?;
         self.finish_mutation(was_dirty)?;
+        crate::sync::record_updated(self, target)?;
         Ok(())
     }
 }
@@ -696,7 +866,7 @@ impl Backend for Fullfold {
     fn info(&self) -> LibraryInfo {
         LibraryInfo {
             root: self.root.clone(),
-            id: self.library_id.clone(),
+            id: self.library_id.read().unwrap_or_else(|error| error.into_inner()).clone(),
             name: self.library.read().unwrap_or_else(|error| error.into_inner()).name.clone(),
         }
     }
@@ -970,6 +1140,7 @@ impl Backend for Fullfold {
         atomic_write(&versions.join(&backup_file), backup_body.as_bytes())?;
         prune_quiet_versions(&versions);
 
+        crate::sync::mark_dirty_id(self, id)?;
         atomic_write(&markdown_path, markdown.as_bytes())?;
         // 结合旧正文上下文与原偏移就近重锚既有高亮（避开同引文前序已占用区间）；
         // 找不到的保持原偏移，阅读器渲染会再按 quote 兜底一次，不会画错到无关段落。
@@ -990,6 +1161,7 @@ impl Backend for Fullfold {
             db.replace_clip_article_rows(&item.id, &slots)?;
         }
         self.finish_mutation(was_dirty)?;
+        crate::sync::record_content_changed(self, &located.dir)?;
         Ok(QuietApplyOutcome {
             item: item.to_item()?,
             backup: QuietVersion {
@@ -2020,6 +2192,7 @@ impl Backend for Fullfold {
             }
             Ok(())
         })?;
+        crate::sync::record_library_change(self)?;
         Ok(normalized)
     }
 
@@ -2054,6 +2227,7 @@ impl Backend for Fullfold {
             }
             Ok(())
         })?;
+        crate::sync::record_library_change(self)?;
 
         let affected = self.db()?.item_ids_with_tag(&normalized, scope)?;
         if !affected.is_empty() {
@@ -2062,8 +2236,10 @@ impl Backend for Fullfold {
                 let located = self.locate(&item_id)?;
                 let mut item = read_item_json(&located.dir)?;
                 item.tags.retain(|t| t.to_lowercase() != normalized);
+                crate::sync::mark_dirty_id(self, &item_id)?;
                 write_item_json(&located.dir, &item)?;
                 self.db()?.update_fields(&item, located.trashed)?;
+                crate::sync::record_updated(self, &located.dir)?;
             }
             self.finish_mutation(was_dirty)?;
         }
@@ -2111,6 +2287,7 @@ impl Backend for Fullfold {
             next.folders.push(record.clone());
             Ok(record)
         })?;
+        crate::sync::record_library_change(self)?;
         Ok(Folder {
             id: record.id,
             name: record.name,
@@ -2133,6 +2310,7 @@ impl Backend for Fullfold {
             }
             Ok(record.clone())
         })?;
+        crate::sync::record_library_change(self)?;
         Ok(Folder {
             id: record.id,
             name: record.name,
@@ -2155,6 +2333,7 @@ impl Backend for Fullfold {
             }
             Ok(record.clone())
         })?;
+        crate::sync::record_library_change(self)?;
         Ok(Folder {
             id: record.id,
             name: record.name,
@@ -2185,6 +2364,7 @@ impl Backend for Fullfold {
             }
             Ok(record.clone())
         })?;
+        crate::sync::record_library_change(self)?;
         Ok(Folder {
             id: record.id,
             name: record.name,
@@ -2229,15 +2409,19 @@ impl Backend for Fullfold {
             record.deleted_at = None;
             record.updated_at = Some(now_ms());
             Ok(())
-        })
+        })?;
+        crate::sync::record_library_change(self)?;
+        Ok(())
     }
 
     fn delete_folder(&self, id: &FolderId) -> Result<()> {
         let guard = self.write_guard()?;
         let txn = &guard.disk;
         if let Some(cleanup) = self.disk_library(txn)?.pending_folder_cleanup.remove(id) {
-            return self.complete_folder_cleanup(txn, [(id.clone(), cleanup)])?
-                .map_or(Ok(()), Err);
+            self.complete_folder_cleanup(txn, [(id.clone(), cleanup)])?
+                .map_or(Ok(()), Err)?;
+            crate::sync::record_library_change(self)?;
+            return Ok(());
         }
         {
             let mut index = self.db()?;
@@ -2264,7 +2448,9 @@ impl Backend for Fullfold {
             Ok(cleanup)
         })?;
         self.complete_folder_cleanup(txn, [(id.clone(), cleanup)])?
-            .map_or(Ok(()), Err)
+            .map_or(Ok(()), Err)?;
+        crate::sync::record_library_change(self)?;
+        Ok(())
     }
 
     fn delete_empty_folder(&self, id: &FolderId) -> Result<()> {
@@ -2278,7 +2464,9 @@ impl Backend for Fullfold {
             }
             next.folders.retain(|folder| folder.id != *id);
             Ok(())
-        })
+        })?;
+        crate::sync::record_library_change(self)?;
+        Ok(())
     }
 
     fn move_folder(&self, id: &FolderId, new_parent: Option<&FolderId>) -> Result<Folder> {
@@ -2306,6 +2494,7 @@ impl Backend for Fullfold {
             }
             Ok(record.clone())
         })?;
+        crate::sync::record_library_change(self)?;
         Ok(Folder {
             id: record.id,
             name: record.name,
@@ -2399,6 +2588,146 @@ impl Backend for Fullfold {
         Err(CoreError::Corrupt(format!("条目 {id} 缺少原图或正文")))
     }
 
+    fn cloud_sync_status(&self) -> Result<CloudSyncStatus> {
+        if self.read_only {
+            return Ok(CloudSyncStatus::default());
+        }
+        Ok(cloud_sync_status_from(self.sync_status()?))
+    }
+
+    fn cloud_sync_test(&self, target: &CloudSyncTarget) -> Result<()> {
+        if self.read_only {
+            return Err(CoreError::Unsupported(
+                "只读资料库不能配置云同步".to_string(),
+            ));
+        }
+        build_cloud_sync_storage(target)?.test_connection()
+    }
+
+    fn cloud_sync_run(
+        &self,
+        target: &CloudSyncTarget,
+        action: CloudSyncAction,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(CloudSyncProgress),
+    ) -> Result<CloudSyncSummary> {
+        if self.read_only {
+            return Err(CoreError::Unsupported(
+                "只读资料库不能启用或执行云同步".to_string(),
+            ));
+        }
+        check_cloud_sync_cancel(cancel)?;
+        let storage = build_cloud_sync_storage(target)?;
+        let guarded = CanceledStorage {
+            inner: &storage,
+            cancel,
+        };
+        progress(CloudSyncProgress::Connecting);
+        let mut summary = CloudSyncSummary::default();
+        if action == CloudSyncAction::Create {
+            preflight_create_remote(&guarded, &self.info().id)?;
+        }
+        match action {
+            CloudSyncAction::Create => {
+                let _ = self.sync_enable()?;
+            }
+            CloudSyncAction::Join => {
+                let _ = self.sync_join(&guarded)?;
+            }
+            CloudSyncAction::SyncNow => {
+                if !self.cloud_sync_status()?.enabled {
+                    return Err(CoreError::Unsupported(
+                        "当前图库尚未启用同步，请先创建或加入云端图库".to_string(),
+                    ));
+                }
+            }
+            CloudSyncAction::RetryBlocked => {
+                if !self.cloud_sync_status()?.enabled {
+                    return Err(CoreError::Unsupported(
+                        "当前图库尚未启用同步，无法重试待处理变更".to_string(),
+                    ));
+                }
+                progress(CloudSyncProgress::RetryingBlocked);
+                let report = self.sync_retry_blocked(&guarded)?;
+                accumulate_push_report(&mut summary, &report);
+            }
+        }
+        check_cloud_sync_cancel(cancel)?;
+        progress(CloudSyncProgress::Pulling);
+        let pull = self.sync_pull(&guarded)?;
+        summary.pulled_batches = pull.batches;
+        summary.pulled_changes = pull.changes;
+        summary.items_created = pull.items_created;
+        summary.items_updated = pull.items_updated;
+        summary.conflicts = pull.conflicts;
+        let mut batch = 0usize;
+        loop {
+            check_cloud_sync_cancel(cancel)?;
+            progress(CloudSyncProgress::Pushing { batch });
+            match self.sync_push(&guarded) {
+                Ok(report) => {
+                    accumulate_push_report(&mut summary, &report);
+                    batch = batch.saturating_add(1);
+                    if report.has_more_pending {
+                        if batch > MAX_CLOUD_SYNC_PUSH_BATCHES {
+                            return Err(CoreError::Unsupported(format!(
+                                "同步批次超过上限（{MAX_CLOUD_SYNC_PUSH_BATCHES}），已停止避免忙循环"
+                            )));
+                        }
+                        continue;
+                    }
+                    break;
+                }
+                Err(error) => {
+                    if let Some(blocked) = blocked_only_sync_error(self, &error)? {
+                        summary.blocked_changes = blocked;
+                        summary.warnings.push(error.to_string());
+                        break;
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        let status = self.cloud_sync_status()?;
+        summary.blocked_changes = status.blocked_changes;
+        summary.status = status;
+        Ok(summary)
+    }
+
+    fn cloud_sync_conflicts(&self) -> Result<Vec<CloudSyncConflict>> {
+        if self.read_only {
+            return Ok(Vec::new());
+        }
+        read_local_sync_conflicts(self)
+    }
+
+    fn cloud_sync_resolve_title(&self, item_id: &ItemId, title: &str) -> Result<Item> {
+        if self.read_only {
+            return Err(CoreError::Unsupported(
+                "只读资料库不能修改同步冲突".to_string(),
+            ));
+        }
+        let conflicts = self.cloud_sync_conflicts()?;
+        let Some(conflict) = conflicts
+            .iter()
+            .find(|conflict| conflict.kind == CloudSyncConflictKind::Title && conflict.item_id == *item_id)
+        else {
+            return Err(CoreError::NotFound(
+                "当前条目没有待处理的标题冲突".to_string(),
+            ));
+        };
+        if !conflict.original_titles.iter().any(|original| original == title) {
+            return Err(CoreError::Unsupported(
+                "只能采用冲突原稿中列出的标题".to_string(),
+            ));
+        }
+        let patch = Patch {
+            title: Some(title.to_string()),
+            ..Patch::default()
+        };
+        Backend::patch(self, item_id, &patch)
+    }
+
     fn rescan(&self, progress: &mut dyn FnMut(ImportProgress)) -> Result<()> {
         let guard = self.write_guard()?;
         let scanned = index::scan(&self.root);
@@ -2429,6 +2758,373 @@ impl Backend for Fullfold {
         }
         Ok(())
     }
+}
+
+const MAX_CLOUD_SYNC_PUSH_BATCHES: usize = 10_000;
+
+enum CloudSyncStorage {
+    WebDav(WebDavStorage),
+    S3(S3Storage),
+}
+
+impl CloudSyncStorage {
+    fn test_connection(&self) -> Result<()> {
+        match self {
+            Self::WebDav(storage) => storage.test_connection(),
+            Self::S3(storage) => storage.test_connection(),
+        }
+    }
+}
+
+impl SyncStorage for CloudSyncStorage {
+    fn get(&self, key: &str) -> Result<Option<Vec<u8>>> {
+        match self {
+            Self::WebDav(storage) => storage.get(key),
+            Self::S3(storage) => storage.get(key),
+        }
+    }
+
+    fn put(&self, key: &str, bytes: &[u8]) -> Result<()> {
+        match self {
+            Self::WebDav(storage) => storage.put(key, bytes),
+            Self::S3(storage) => storage.put(key, bytes),
+        }
+    }
+
+    fn list(&self, prefix: &str) -> Result<Vec<String>> {
+        match self {
+            Self::WebDav(storage) => storage.list(prefix),
+            Self::S3(storage) => storage.list(prefix),
+        }
+    }
+
+    fn get_with_version(&self, key: &str) -> Result<Option<crate::sync::VersionedBytes>> {
+        match self {
+            Self::WebDav(storage) => storage.get_with_version(key),
+            Self::S3(storage) => storage.get_with_version(key),
+        }
+    }
+
+    fn put_if_version(
+        &self,
+        key: &str,
+        bytes: &[u8],
+        expected_version: Option<&str>,
+    ) -> Result<crate::sync::ConditionalPut> {
+        match self {
+            Self::WebDav(storage) => storage.put_if_version(key, bytes, expected_version),
+            Self::S3(storage) => storage.put_if_version(key, bytes, expected_version),
+        }
+    }
+}
+
+fn build_cloud_sync_storage(target: &CloudSyncTarget) -> Result<CloudSyncStorage> {
+    match target.provider {
+        CloudSyncProvider::WebDav => WebDavStorage::new(
+            &target.endpoint,
+            target.username.clone(),
+            target.secret.clone(),
+        )
+        .map(CloudSyncStorage::WebDav),
+        CloudSyncProvider::S3 => {
+            let region = target.region.trim();
+            let mut config = S3Config::new(
+                &target.endpoint,
+                &target.bucket,
+                if region.is_empty() { "auto" } else { region },
+                &target.username,
+                &target.secret,
+            );
+            let prefix = target.prefix.trim();
+            if !prefix.is_empty() {
+                config = config.with_prefix(prefix);
+            }
+            if let Some(style) = target.path_style {
+                config = config.with_path_style(style);
+            }
+            if let Some(token) = target
+                .session_token
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                config = config.with_session_token(token);
+            }
+            S3Storage::new(config).map(CloudSyncStorage::S3)
+        }
+    }
+}
+
+struct CanceledStorage<'a> {
+    inner: &'a dyn SyncStorage,
+    cancel: &'a AtomicBool,
+}
+
+fn check_cloud_sync_cancel(cancel: &AtomicBool) -> Result<()> {
+    if cancel.load(Ordering::SeqCst) {
+        Err(CoreError::Canceled)
+    } else {
+        Ok(())
+    }
+}
+
+impl SyncStorage for CanceledStorage<'_> {
+    fn get(&self, key: &str) -> Result<Option<Vec<u8>>> {
+        check_cloud_sync_cancel(self.cancel)?;
+        let result = self.inner.get(key);
+        check_cloud_sync_cancel(self.cancel)?;
+        result
+    }
+
+    fn put(&self, key: &str, bytes: &[u8]) -> Result<()> {
+        check_cloud_sync_cancel(self.cancel)?;
+        let result = self.inner.put(key, bytes);
+        check_cloud_sync_cancel(self.cancel)?;
+        result
+    }
+
+    fn list(&self, prefix: &str) -> Result<Vec<String>> {
+        check_cloud_sync_cancel(self.cancel)?;
+        let result = self.inner.list(prefix);
+        check_cloud_sync_cancel(self.cancel)?;
+        result
+    }
+
+    fn get_with_version(&self, key: &str) -> Result<Option<crate::sync::VersionedBytes>> {
+        check_cloud_sync_cancel(self.cancel)?;
+        let result = self.inner.get_with_version(key);
+        check_cloud_sync_cancel(self.cancel)?;
+        result
+    }
+
+    fn put_if_version(
+        &self,
+        key: &str,
+        bytes: &[u8],
+        expected_version: Option<&str>,
+    ) -> Result<crate::sync::ConditionalPut> {
+        check_cloud_sync_cancel(self.cancel)?;
+        let result = self.inner.put_if_version(key, bytes, expected_version);
+        check_cloud_sync_cancel(self.cancel)?;
+        result
+    }
+}
+
+fn cloud_sync_status_from(status: crate::sync::SyncStatus) -> CloudSyncStatus {
+    CloudSyncStatus {
+        enabled: status.enabled,
+        library_id: status.library_id,
+        device_id: status.device_id,
+        pending_changes: status.pending_changes,
+        blocked_changes: status.blocked_changes,
+        inflight_seq: status.inflight_seq,
+        next_batch_seq: status.next_batch_seq,
+    }
+}
+
+fn accumulate_push_report(summary: &mut CloudSyncSummary, report: &crate::sync::PushReport) {
+    summary.pushed_batches += usize::from(report.seq.is_some());
+    summary.pushed_changes += report.changes;
+    summary.uploaded_attachments += report.attachments_uploaded;
+    summary.blocked_changes = report.blocked_changes;
+}
+
+fn preflight_create_remote(storage: &dyn SyncStorage, library_id: &str) -> Result<()> {
+    let Some(bytes) = storage.get("library.json")? else {
+        return Ok(());
+    };
+    let header: RemoteLibrary = serde_json::from_slice(&bytes)
+        .map_err(|error| CoreError::Corrupt(format!("远端库头损坏：{error}")))?;
+    if header.protocol > SYNC_PROTOCOL {
+        return Err(CoreError::Unsupported(format!(
+            "远端协议版本过高：{}（本机支持 {SYNC_PROTOCOL}）",
+            header.protocol
+        )));
+    }
+    if header.protocol != SYNC_PROTOCOL {
+        return Err(CoreError::Unsupported(format!(
+            "不支持的远端协议版本：{}",
+            header.protocol
+        )));
+    }
+    if header.library_id != library_id {
+        return Err(CoreError::Unsupported(
+            "远端图库属于其他图库，已拒绝覆盖".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn blocked_only_sync_error(fullfold: &Fullfold, error: &CoreError) -> Result<Option<usize>> {
+    if !matches!(error, CoreError::Unsupported(_)) || !error.to_string().contains("隔离") {
+        return Ok(None);
+    }
+    let status = fullfold.sync_status()?;
+    if status.enabled
+        && status.blocked_changes > 0
+        && status.blocked_changes == status.pending_changes
+        && status.inflight_seq.is_none()
+    {
+        Ok(Some(status.blocked_changes))
+    } else {
+        Ok(None)
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static SYNC_CONFLICT_ITEM_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static SYNC_CONFLICT_ATTACHMENT_CHECKS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn reset_sync_conflict_read_probe() {
+    SYNC_CONFLICT_ITEM_READS.with(|count| count.set(0));
+    SYNC_CONFLICT_ATTACHMENT_CHECKS.with(|count| count.set(0));
+}
+
+#[cfg(test)]
+fn sync_conflict_read_probe() -> (usize, usize) {
+    (
+        SYNC_CONFLICT_ITEM_READS.with(std::cell::Cell::get),
+        SYNC_CONFLICT_ATTACHMENT_CHECKS.with(std::cell::Cell::get),
+    )
+}
+
+fn read_conflict_candidate_item(item_dir: &Path) -> Result<ItemJson> {
+    #[cfg(test)]
+    SYNC_CONFLICT_ITEM_READS.with(|count| count.set(count.get() + 1));
+    read_item_json(item_dir)
+}
+
+fn bounded_conflict_attachment(item_dir: &Path, rel: &str) -> Option<(PathBuf, u64)> {
+    #[cfg(test)]
+    SYNC_CONFLICT_ATTACHMENT_CHECKS.with(|count| count.set(count.get() + 1));
+    if crate::sync::validate_attachment_path(rel).is_err() {
+        return None;
+    }
+    if !rel
+        .rsplit('/')
+        .next()
+        .is_some_and(|name| name.starts_with("conflict-"))
+    {
+        return None;
+    }
+    if fs::symlink_metadata(item_dir)
+        .ok()
+        .is_none_or(|meta| meta.file_type().is_symlink() || !meta.is_dir())
+    {
+        return None;
+    }
+    let mut current = item_dir.to_path_buf();
+    let parts: Vec<&str> = rel.split('/').collect();
+    let mut bytes = 0u64;
+    for (index, part) in parts.iter().enumerate() {
+        current.push(part);
+        let meta = fs::symlink_metadata(&current).ok()?;
+        if meta.file_type().is_symlink() {
+            return None;
+        }
+        if index + 1 == parts.len() {
+            if !meta.file_type().is_file() {
+                return None;
+            }
+            bytes = meta.len();
+        } else if !meta.is_dir() {
+            return None;
+        }
+    }
+    let canonical_dir = fs::canonicalize(item_dir).ok()?;
+    let canonical_file = fs::canonicalize(&current).ok()?;
+    if canonical_file == canonical_dir || !canonical_file.starts_with(&canonical_dir) {
+        return None;
+    }
+    Some((current, bytes))
+}
+
+fn read_local_sync_conflicts(fullfold: &Fullfold) -> Result<Vec<CloudSyncConflict>> {
+    let library_id = fullfold.info().id;
+    let candidates = crate::sync::read_conflict_candidates(fullfold.meta_path(), &library_id)?;
+    let mut title_candidates: BTreeMap<String, crate::sync::TitleConflictCandidate> =
+        BTreeMap::new();
+    let mut attachment_candidates: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut item_ids = std::collections::BTreeSet::new();
+    for candidate in candidates.titles {
+        item_ids.insert(candidate.item_id.clone());
+        title_candidates.insert(candidate.item_id.clone(), candidate);
+    }
+    for candidate in candidates.attachments {
+        item_ids.insert(candidate.item_id.clone());
+        attachment_candidates
+            .entry(candidate.item_id)
+            .or_default()
+            .push(candidate.relative_path);
+    }
+
+    let mut conflicts = Vec::new();
+    for item_id in item_ids {
+        let Ok(located) = fullfold.locate(&item_id) else {
+            continue;
+        };
+        let Ok(item) = read_conflict_candidate_item(&located.dir) else {
+            continue;
+        };
+        if let Some(candidate) = title_candidates.get(&item_id) {
+            let originals = if let Some(title) = &candidate.pending_title
+                && *title == item.title
+                && !candidate.pending_originals.is_empty()
+            {
+                Some(candidate.pending_originals.clone())
+            } else if let Some(title) = &candidate.baseline_title
+                && item.title == *title
+                && !candidate.baseline_originals.is_empty()
+            {
+                Some(candidate.baseline_originals.clone())
+            } else {
+                None
+            };
+            if let Some(originals) = originals {
+                conflicts.push(CloudSyncConflict {
+                    id: format!("title:{item_id}"),
+                    item_id: item_id.clone(),
+                    item_title: item.title.clone(),
+                    kind: CloudSyncConflictKind::Title,
+                    current_title: Some(item.title.clone()),
+                    original_titles: originals,
+                    relative_path: None,
+                    file_path: None,
+                    bytes: 0,
+                });
+            }
+        }
+        if let Some(paths) = attachment_candidates.get(&item_id) {
+            for relative_path in paths {
+                let Some((file_path, bytes)) =
+                    bounded_conflict_attachment(&located.dir, relative_path)
+                else {
+                    continue;
+                };
+                conflicts.push(CloudSyncConflict {
+                    id: format!("attachment:{item_id}:{relative_path}"),
+                    item_id: item_id.clone(),
+                    item_title: item.title.clone(),
+                    kind: CloudSyncConflictKind::Attachment,
+                    current_title: None,
+                    original_titles: Vec::new(),
+                    relative_path: Some(relative_path.clone()),
+                    file_path: Some(file_path),
+                    bytes,
+                });
+            }
+        }
+    }
+    conflicts.sort_by(|left, right| {
+        left.item_id
+            .cmp(&right.item_id)
+            .then_with(|| left.id.cmp(&right.id))
+    });
+    Ok(conflicts)
 }
 
 enum Work {
@@ -2942,8 +3638,10 @@ impl Fullfold {
             changed = true;
         }
         if changed {
+            crate::sync::mark_dirty_id(self, existing)?;
             write_item_json(&located.dir, &item)?;
             self.db()?.update_fields(&item, false)?;
+            crate::sync::record_updated(self, &located.dir)?;
         }
         Ok(true)
     }
@@ -3291,8 +3989,10 @@ impl Fullfold {
                         }
                     }
                     if changed {
+                        crate::sync::mark_dirty_id(self, &existing)?;
                         write_item_json(&located.dir, &item)?;
                         self.db()?.update_fields(&item, false)?;
+                        crate::sync::record_updated(self, &located.dir)?;
                     }
                 }
             }
@@ -3454,6 +4154,7 @@ impl Fullfold {
                 }
             }
             write_item_json(staging, &item)?;
+            crate::sync::mark_dirty_id(self, &id)?;
             if let Some(parent) = final_dir.parent() {
                 fs::create_dir_all(parent)?;
             }
@@ -3475,6 +4176,7 @@ impl Fullfold {
             }
         }
         result?;
+        crate::sync::record_created(self, &final_dir)?;
         Ok(match live_warning {
             Some(warning) => ImportOutcome::ImportedPartial(id, warning),
             None => ImportOutcome::Imported(id),
@@ -3695,6 +4397,7 @@ impl Fullfold {
                 )?;
             }
             write_item_json(staging, &item)?;
+            crate::sync::mark_dirty_id(self, &id)?;
             if let Some(parent) = final_dir.parent() {
                 fs::create_dir_all(parent)?;
             }
@@ -3716,6 +4419,7 @@ impl Fullfold {
             }
         }
         result?;
+        crate::sync::record_created(self, &final_dir)?;
         Ok(id)
     }
 
@@ -3764,9 +4468,11 @@ impl Fullfold {
         }
         let was_dirty = self.mark_dirty()?;
         attach_video_metadata(&located.dir, &mut item, &payload.effective_videos())?;
+        crate::sync::mark_dirty_id(self, id)?;
         write_item_json(&located.dir, &item)?;
         self.db()?.update_fields(&item, false)?;
         self.finish_mutation(was_dirty)?;
+        crate::sync::record_updated(self, &located.dir)?;
         Ok(())
     }
 
@@ -4175,6 +4881,7 @@ impl Fullfold {
         // 写入暂存 item.json 并校验整套资源，再一次性切换提交；同步保留完整上一版。
         write_item_json(&stage_root, &item)?;
         verify_staged_article(&stage_root, &item, &rewritten)?;
+        crate::sync::mark_dirty_id(self, existing)?;
         crate::recapture::commit_staged_article(
             &self.root,
             &located.dir,
@@ -4191,6 +4898,7 @@ impl Fullfold {
             let slots = crate::clip_images::article_image_slots(&item, Some(&rewritten));
             db.replace_clip_article_rows(&item.id, &slots)?;
         }
+        crate::sync::record_content_changed(self, &located.dir)?;
         progress(ImportProgress {
             done: 1,
             total: 1,
@@ -4624,6 +5332,7 @@ impl Fullfold {
             });
         }
         crate::recapture::backup_article_before_overwrite(&located.dir)?;
+        crate::sync::mark_dirty_id(self, existing)?;
         atomic_write(&files_dir.join("content.md"), new_markdown.as_bytes())?;
         if !item.highlights.is_empty() {
             reanchor_highlights(&old_markdown, &new_markdown, &mut item.highlights);
@@ -4687,6 +5396,7 @@ impl Fullfold {
         db.replace_clip_article_rows(&item.id, &slots)?;
         drop(db);
         self.finish_mutation(was_dirty)?;
+        crate::sync::record_content_changed(self, &located.dir)?;
         progress(ImportProgress {
             done: 1,
             total: 1,
@@ -5301,6 +6011,7 @@ impl Fullfold {
                 )?;
             }
             write_item_json(staging, &item)?;
+            crate::sync::mark_dirty_id(self, &id)?;
             if let Some(parent) = final_dir.parent() {
                 fs::create_dir_all(parent)?;
             }
@@ -5328,6 +6039,7 @@ impl Fullfold {
             }
         }
         result?;
+        crate::sync::record_created(self, &final_dir)?;
 
         progress(ImportProgress {
             done: 1,
@@ -6768,7 +7480,7 @@ fn source_image(item_dir: &Path) -> Option<PathBuf> {
 }
 
 /// 展示链路取图：有条目派生 PNG（`files/render.png` 等）时优先返回它，否则回退原图。
-fn display_source(item_dir: &Path) -> Option<PathBuf> {
+pub(crate) fn display_source(item_dir: &Path) -> Option<PathBuf> {
     if let Ok(item) = read_item_json(item_dir) {
         if let Some(relative) = &item.render {
             let path = item_dir.join(relative);
@@ -6939,5 +7651,446 @@ mod capture_metadata_tests {
             effective_image_source_url(&img, &src).as_deref(),
             Some("https://www.bilibili.com/video/BV1")
         );
+    }
+}
+
+#[cfg(test)]
+mod sync_conflict_index_tests {
+    use super::*;
+    use crate::api::{
+        CaptureArticle, CaptureImage, CaptureKind, CapturePayload, CaptureSource,
+    };
+    use crate::recapture::RecaptureChoice;
+    use crate::sync::LocalDirStorage;
+    use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
+    use std::io::Cursor;
+
+    fn png_bytes(seed: u8) -> Vec<u8> {
+        let mut image = RgbaImage::new(8, 8);
+        for (x, y, pixel) in image.enumerate_pixels_mut() {
+            *pixel = Rgba([
+                seed.wrapping_add(x as u8 * 5),
+                seed.wrapping_add(y as u8 * 7),
+                150,
+                255,
+            ]);
+        }
+        let mut buffer = Cursor::new(Vec::new());
+        DynamicImage::ImageRgba8(image)
+            .write_to(&mut buffer, ImageFormat::Png)
+            .unwrap();
+        buffer.into_inner()
+    }
+
+    fn base64_encode(bytes: &[u8]) -> String {
+        const TABLE: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for chunk in bytes.chunks(3) {
+            let b0 = chunk[0] as u32;
+            let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+            let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+            let triple = (b0 << 16) | (b1 << 8) | b2;
+            out.push(TABLE[((triple >> 18) & 63) as usize] as char);
+            out.push(TABLE[((triple >> 12) & 63) as usize] as char);
+            out.push(if chunk.len() > 1 {
+                TABLE[((triple >> 6) & 63) as usize] as char
+            } else {
+                '='
+            });
+            out.push(if chunk.len() > 2 {
+                TABLE[(triple & 63) as usize] as char
+            } else {
+                '='
+            });
+        }
+        out
+    }
+
+    fn data_url(bytes: &[u8]) -> String {
+        format!("data:image/png;base64,{}", base64_encode(bytes))
+    }
+
+    fn article_payload(
+        slug: &str,
+        markdown: &str,
+        seed: u8,
+        title: &str,
+    ) -> CapturePayload {
+        let inline_png = png_bytes(seed);
+        let cover_png = png_bytes(seed.wrapping_add(1));
+        let html = format!("<!doctype html><html><body><p>{markdown}</p></body></html>");
+        CapturePayload {
+            kind: CaptureKind::Article,
+            source: CaptureSource {
+                url: format!("https://example.test/{slug}"),
+                title: title.to_string(),
+                site: "example.test".to_string(),
+                ..Default::default()
+            },
+            images: vec![
+                CaptureImage {
+                    url: "https://example.test/inline.png".to_string(),
+                    alt: "正文图".to_string(),
+                    role: "inline".to_string(),
+                    data_base64: Some(data_url(&inline_png)),
+                    ..Default::default()
+                },
+                CaptureImage {
+                    url: "https://example.test/cover.png".to_string(),
+                    alt: "封面".to_string(),
+                    role: "cover".to_string(),
+                    data_base64: Some(data_url(&cover_png)),
+                    ..Default::default()
+                },
+            ],
+            article: Some(CaptureArticle {
+                markdown: markdown.to_string(),
+                html,
+                text: markdown.to_string(),
+                reading_min: 1,
+                template: None,
+                chat: None,
+            }),
+            tags: vec!["conflict-index".to_string()],
+            note: "conflict-index".to_string(),
+            ..Default::default()
+        }
+    }
+
+    fn import_png(library: &Fullfold, name: &str, bytes: Vec<u8>) -> String {
+        library
+            .import(
+                vec![ImportSource::Bytes {
+                    bytes,
+                    filename: name.to_string(),
+                }],
+                &mut |_| {},
+            )
+            .unwrap()
+            .imported_ids[0]
+            .clone()
+    }
+
+    fn push_all(library: &Fullfold, remote: &LocalDirStorage) {
+        for _ in 0..8 {
+            if !library.sync_push(remote).unwrap().has_more_pending {
+                return;
+            }
+        }
+        panic!("测试批次未在预期次数内推完");
+    }
+
+    fn item_dir_of(library: &Fullfold, id: &str) -> PathBuf {
+        let file = library.original_path(&id.to_string()).unwrap();
+        let mut dir = file.parent().unwrap().to_path_buf();
+        while !dir.join("item.json").is_file() {
+            dir = dir
+                .parent()
+                .expect("条目目录应包含 item.json")
+                .to_path_buf();
+        }
+        dir
+    }
+
+    fn assert_probe_bounded(conflicts: &[CloudSyncConflict], total_items: usize) {
+        let distinct_items: std::collections::BTreeSet<&str> =
+            conflicts.iter().map(|item| item.item_id.as_str()).collect();
+        let attachment_conflicts = conflicts
+            .iter()
+            .filter(|item| item.kind == CloudSyncConflictKind::Attachment)
+            .count();
+        let (item_reads, attachment_checks) = super::sync_conflict_read_probe();
+        assert_eq!(
+            item_reads,
+            distinct_items.len(),
+            "只应读取存在冲突候选的条目，不遍历无关条目：{conflicts:?}"
+        );
+        assert_eq!(
+            attachment_checks, attachment_conflicts,
+            "只应检查索引登记的冲突附件路径"
+        );
+        assert!(item_reads < total_items, "候选读取不得覆盖无关条目");
+    }
+
+    fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                collect_files(&path, out);
+            } else {
+                out.push(path);
+            }
+        }
+    }
+
+    #[test]
+    fn indexed_conflicts_cover_real_flows_scope_rebuild_and_reopen() {
+        let root = tempfile::tempdir().unwrap();
+        let lib_a = root.path().join("lib_a");
+        let lib_b = root.path().join("lib_b");
+        let remote = LocalDirStorage::new(root.path().join("remote"));
+
+        // 未启用普通图库：不创建同步状态、不读取任何条目。
+        let plain = Fullfold::open_with_sync_install_id(
+            root.path().join("plain"),
+            "install-conflict-plain",
+        )
+        .unwrap();
+        import_png(&plain, "plain.png", png_bytes(1));
+        super::reset_sync_conflict_read_probe();
+        assert!(plain.cloud_sync_conflicts().unwrap().is_empty());
+        assert_eq!(super::sync_conflict_read_probe(), (0, 0));
+        assert!(!root
+            .path()
+            .join("plain/.fullfold/sync/state.db")
+            .exists());
+
+        let a = Fullfold::open_with_sync_install_id(&lib_a, "install-conflict-a").unwrap();
+        let b = Fullfold::open_with_sync_install_id(&lib_b, "install-conflict-b").unwrap();
+        a.sync_enable().unwrap();
+        let decoys: Vec<String> = (0..18)
+            .map(|index| import_png(&a, &format!("decoy-{index}.png"), png_bytes(index + 1)))
+            .collect();
+        let title_id = decoys[0].clone();
+        push_all(&a, &remote);
+        b.sync_join(&remote).unwrap();
+        b.sync_pull(&remote).unwrap();
+        let total_items = decoys.len() + 2;
+
+        // 无冲突：索引为空时不读取任何条目/附件。
+        super::reset_sync_conflict_read_probe();
+        assert!(b.cloud_sync_conflicts().unwrap().is_empty());
+        assert_eq!(super::sync_conflict_read_probe(), (0, 0));
+
+        // 标题冲突：只读候选条目并可按原稿解决。
+        a.patch(
+            &title_id,
+            &Patch {
+                title: Some("A 标题".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        b.patch(
+            &title_id,
+            &Patch {
+                title: Some("B 标题".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        push_all(&a, &remote);
+        b.sync_pull(&remote).unwrap();
+        super::reset_sync_conflict_read_probe();
+        let conflicts = b.cloud_sync_conflicts().unwrap();
+        let title_conflict = conflicts
+            .iter()
+            .find(|conflict| {
+                conflict.kind == CloudSyncConflictKind::Title && conflict.item_id == title_id
+            })
+            .expect("应发现标题冲突");
+        assert!(title_conflict.original_titles.iter().any(|t| t == "A 标题"));
+        assert!(title_conflict.original_titles.iter().any(|t| t == "B 标题"));
+        assert_probe_bounded(&conflicts, total_items);
+        let rejected = b
+            .cloud_sync_resolve_title(&title_id, "不是原稿")
+            .unwrap_err()
+            .to_string();
+        assert!(rejected.contains("原稿"), "{rejected}");
+        let chosen = title_conflict.original_titles[0].clone();
+        let resolved = b.cloud_sync_resolve_title(&title_id, &chosen).unwrap();
+        assert_eq!(resolved.title, chosen);
+        super::reset_sync_conflict_read_probe();
+        assert!(b.cloud_sync_conflicts().unwrap().is_empty());
+        assert_eq!(super::sync_conflict_read_probe(), (0, 0));
+        push_all(&b, &remote);
+        a.sync_pull(&remote).unwrap();
+        assert_eq!(a.item(&title_id).unwrap().title, chosen);
+
+        // 纯正文冲突：真实双库离线重抓不同正文（配图相同），只产生正文冲突副本。
+        let body_initial = article_payload("body-conflict", "# 纯正文\n\n初始。", 30, "纯正文");
+        let body_id = a
+            .save_capture(&body_initial, &mut |_| {})
+            .unwrap()
+            .items[0]
+            .clone();
+        push_all(&a, &remote);
+        b.sync_pull(&remote).unwrap();
+        let body_a =
+            article_payload("body-conflict", "# 纯正文\n\n离线甲稿。", 30, "纯正文");
+        let body_b =
+            article_payload("body-conflict", "# 纯正文\n\n离线乙稿。", 30, "纯正文");
+        a.apply_article_recapture(&body_id, &body_a, RecaptureChoice::Overwrite, &mut |_| {})
+            .unwrap();
+        b.apply_article_recapture(&body_id, &body_b, RecaptureChoice::Overwrite, &mut |_| {})
+            .unwrap();
+        push_all(&a, &remote);
+        b.sync_pull(&remote).unwrap();
+        super::reset_sync_conflict_read_probe();
+        let conflicts = b.cloud_sync_conflicts().unwrap();
+        let body_conflicts: Vec<_> = conflicts
+            .iter()
+            .filter(|conflict| conflict.item_id == body_id)
+            .collect();
+        assert!(!body_conflicts.is_empty());
+        assert!(body_conflicts
+            .iter()
+            .all(|conflict| conflict.kind == CloudSyncConflictKind::Attachment));
+        let body_conflict = body_conflicts
+            .iter()
+            .find(|conflict| {
+                conflict
+                    .relative_path
+                    .as_deref()
+                    .is_some_and(|path| path.ends_with("content.md"))
+            })
+            .expect("应发现正文冲突副本");
+        let body_dir = item_dir_of(&b, &body_id);
+        let conflict_path = body_conflict.file_path.as_deref().unwrap();
+        assert!(conflict_path.starts_with(&body_dir));
+        let conflict_bytes = fs::read(conflict_path).unwrap();
+        assert_eq!(body_conflict.bytes, conflict_bytes.len() as u64);
+        let main_text =
+            fs::read_to_string(b.article(&body_id).unwrap().markdown_path).unwrap();
+        let conflict_text = String::from_utf8(conflict_bytes).unwrap();
+        let combined = format!("{main_text}\n{conflict_text}");
+        assert!(combined.contains("离线甲稿。") && combined.contains("离线乙稿。"));
+        assert_probe_bounded(&conflicts, total_items);
+        push_all(&b, &remote);
+        a.sync_pull(&remote).unwrap();
+        super::reset_sync_conflict_read_probe();
+        let after_body_push = b.cloud_sync_conflicts().unwrap();
+        assert!(after_body_push
+            .iter()
+            .any(|conflict| conflict.id == body_conflict.id));
+        assert_probe_bounded(&after_body_push, total_items);
+
+        // 附件冲突：真实双库离线重抓不同图片，冲突副本字节来自真实附件且原件保留。
+        let image_initial = article_payload("image-conflict", "# 附件冲突\n\n初始。", 40, "附件冲突");
+        let image_id = a
+            .save_capture(&image_initial, &mut |_| {})
+            .unwrap()
+            .items[0]
+            .clone();
+        push_all(&a, &remote);
+        b.sync_pull(&remote).unwrap();
+        let image_a = article_payload("image-conflict", "# 附件冲突\n\nA 稿。", 41, "附件冲突");
+        let image_b = article_payload("image-conflict", "# 附件冲突\n\nB 稿。", 42, "附件冲突");
+        a.apply_article_recapture(&image_id, &image_a, RecaptureChoice::Overwrite, &mut |_| {})
+            .unwrap();
+        b.apply_article_recapture(&image_id, &image_b, RecaptureChoice::Overwrite, &mut |_| {})
+            .unwrap();
+        push_all(&a, &remote);
+        b.sync_pull(&remote).unwrap();
+        super::reset_sync_conflict_read_probe();
+        let conflicts = b.cloud_sync_conflicts().unwrap();
+        let image_conflicts: Vec<_> = conflicts
+            .iter()
+            .filter(|conflict| {
+                conflict.item_id == image_id
+                    && conflict.kind == CloudSyncConflictKind::Attachment
+            })
+            .collect();
+        assert!(
+            !image_conflicts.is_empty(),
+            "应发现真实附件冲突副本：{conflicts:#?}"
+        );
+        let image_dir = item_dir_of(&b, &image_id);
+        let expected_pngs: Vec<Vec<u8>> = (40u8..=43).map(png_bytes).collect();
+        let mut retained_text = fs::read_to_string(
+            b.article(&image_id).unwrap().markdown_path,
+        )
+        .unwrap();
+        for conflict in &image_conflicts {
+            let relative = conflict.relative_path.as_deref().unwrap();
+            assert!(relative.contains("conflict-"), "{relative}");
+            let path = conflict.file_path.as_deref().unwrap();
+            assert!(path.starts_with(&image_dir));
+            let bytes = fs::read(path).unwrap();
+            assert_eq!(conflict.bytes, bytes.len() as u64);
+            if let Ok(text) = String::from_utf8(bytes.clone()) {
+                retained_text.push_str(&text);
+            }
+        }
+        assert!(retained_text.contains("A 稿。") && retained_text.contains("B 稿。"));
+        let mut all_files = Vec::new();
+        collect_files(&image_dir, &mut all_files);
+        let file_bytes: Vec<Vec<u8>> = all_files
+            .iter()
+            .filter(|path| path.extension().is_some_and(|ext| ext == "png"))
+            .filter_map(|path| fs::read(path).ok())
+            .collect();
+        for seed in [41u8, 42u8] {
+            assert!(
+                file_bytes.iter().any(|bytes| bytes == &png_bytes(seed)),
+                "冲突双方的图片字节都应保留（seed={seed}）"
+            );
+        }
+        assert!(
+            expected_pngs
+                .iter()
+                .any(|expected| file_bytes.iter().any(|bytes| bytes == expected)),
+            "真实重抓的 PNG 附件应至少保留一份"
+        );
+        assert_probe_bounded(&conflicts, total_items);
+
+        // 显式重建路径：旧/缺失冲突索引按基线/待发重建，再重开仍只读索引。
+        let before_drop = conflicts;
+        {
+            let state_db = lib_b.join(".fullfold/sync/state.db");
+            let conn = rusqlite::Connection::open(&state_db).unwrap();
+            conn.busy_timeout(Duration::from_secs(5)).unwrap();
+            conn.execute("DROP TABLE conflict_index", []).unwrap();
+            conn.execute(
+                "DELETE FROM meta WHERE key = 'conflict_index_version'",
+                [],
+            )
+            .unwrap();
+        }
+        super::reset_sync_conflict_read_probe();
+        let rebuilt = b.cloud_sync_conflicts().unwrap();
+        assert_eq!(rebuilt, before_drop, "旧状态库应按基线/待发重建冲突索引");
+        assert_probe_bounded(&rebuilt, total_items);
+
+        drop(b);
+        let reopened =
+            Fullfold::open_with_sync_install_id(&lib_b, "install-conflict-b").unwrap();
+        super::reset_sync_conflict_read_probe();
+        let after_reopen = reopened.cloud_sync_conflicts().unwrap();
+        assert_eq!(after_reopen, before_drop);
+        assert_probe_bounded(&after_reopen, total_items);
+
+        // 返回路径受条目目录限制：冲突副本换成指向外部的符号链接后不得返回。
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let target = after_reopen
+                .iter()
+                .find(|conflict| conflict.kind == CloudSyncConflictKind::Attachment)
+                .expect("应有附件冲突副本");
+            let path = target.file_path.as_deref().unwrap();
+            let external = root.path().join("external-secret.png");
+            fs::write(&external, b"external-secret").unwrap();
+            fs::remove_file(path).unwrap();
+            symlink(&external, path).unwrap();
+            let filtered = reopened.cloud_sync_conflicts().unwrap();
+            assert!(
+                !filtered.iter().any(|conflict| conflict.id == target.id),
+                "符号链接冲突副本不得返回"
+            );
+            for conflict in &filtered {
+                if let Some(file_path) = &conflict.file_path {
+                    assert!(file_path.starts_with(&lib_b), "{}", file_path.display());
+                    assert!(
+                        !fs::symlink_metadata(file_path)
+                            .unwrap()
+                            .file_type()
+                            .is_symlink(),
+                        "不得返回符号链接路径"
+                    );
+                }
+            }
+        }
     }
 }

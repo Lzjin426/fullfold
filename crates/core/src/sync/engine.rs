@@ -1,0 +1,2080 @@
+//! 同步引擎：显式启用、按设备批次推送、按设备进度拉取、依赖延后与冲突合并。
+
+use std::collections::{BTreeMap, HashSet};
+use std::fs;
+use std::path::Path;
+
+use sha2::{Digest, Sha256};
+
+use crate::api::{Backend, CoreError, Result};
+use crate::backend::{Fullfold, Located, WriteTxn};
+use crate::model::{
+    ItemJson, MAX_ITEM_SCHEMA_VERSION, canonical_dir, read_item_json, write_item_json,
+};
+use crate::staging::StagedItem;
+use crate::sync::hooks::recover_dirty;
+use crate::sync::install::{open_existing_store, resolve_install_id};
+use crate::sync::merge::merge_synced_conflict;
+use crate::sync::protocol::{
+    AttachmentBudget, AttachmentBudgetAcc, AttachmentRef, ChangeBase, ChangeBody, ChangeFields,
+    DeviceProgress, FieldChange, LIBRARY_ITEM_ID, LibraryConfig, MAX_CHANGES_PER_BATCH,
+    RemoteBatch, RemoteLibrary, SYNC_PROTOCOL, SYNCED_FIELDS, SyncChange, TitleValue,
+    merge_deleted_conflict, merge_tags_conflict, merge_title_values, validate_attachment_path,
+    validate_batch, validate_device_id, validate_device_progress, validate_remote_library,
+    validate_sha256,
+};
+use crate::sync::state::{
+    BaselineItem, PendingChange, SyncStore, apply_synced_field, canonical_synced_field,
+    collect_attachments, merge_baseline_attachments, pending_update_against_baseline,
+    recompute_pending, snapshot_item, synced_field_value,
+};
+use crate::sync::storage::{ConditionalPut, SyncStorage};
+use crate::util::{atomic_write, hex_lower, new_id, normalize_tags};
+
+const LIBRARY_KEY: &str = "library.json";
+const ATTACHMENTS_PREFIX: &str = "attachments/";
+const BATCHES_PREFIX: &str = "batches/";
+const DEVICES_PREFIX: &str = "devices/";
+const PROGRESS_FILE: &str = "progress.json";
+
+/// 同步状态快照（只读查询，不会修改图库或远端）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SyncStatus {
+    /// 是否已显式启用同步。
+    pub enabled: bool,
+    /// 绑定的图库 ID。
+    pub library_id: Option<String>,
+    /// 本设备 ID。
+    pub device_id: Option<String>,
+    /// 待发变更条目数（含被隔离的超预算条目）。
+    pub pending_changes: usize,
+    /// 被隔离等待单独重试的超预算条目数。
+    pub blocked_changes: usize,
+    /// 进行中批次的序号（若有）。
+    pub inflight_seq: Option<u64>,
+    /// 下一个待分配批次序号。
+    pub next_batch_seq: u64,
+    /// 各远端设备已应用的批次游标。
+    pub cursors: BTreeMap<String, u64>,
+}
+
+/// 推送结果。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PushReport {
+    /// 本次发布（或续传完成）的批次序号；没有待发变更时为 `None`。
+    pub seq: Option<u64>,
+    /// 本批包含的变更条数。
+    pub changes: usize,
+    /// 本批引用的去重附件数。
+    pub attachments_total: usize,
+    /// 本次调用实际写入远端的附件数（标题/标签编辑应为 0）。
+    pub attachments_uploaded: usize,
+    /// 是否续传了上次中断的批次。
+    pub resumed: bool,
+    /// 本次推送完成后是否仍有普通待发变更（需要继续调用 `sync_push`）；
+    /// 被隔离的超预算条目不阻塞普通队列，单独计入 `blocked_changes`。
+    pub has_more_pending: bool,
+    /// 当前被隔离等待单独重试的超预算条目数。
+    pub blocked_changes: usize,
+}
+
+/// 拉取结果。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PullReport {
+    /// 实际应用完成的批次数。
+    pub batches: usize,
+    /// 应用的变更条数。
+    pub changes: usize,
+    /// 新建到本机的条目数。
+    pub items_created: usize,
+    /// 更新到本机的条目数。
+    pub items_updated: usize,
+    /// 发生的同字段/删改冲突次数。
+    pub conflicts: usize,
+}
+
+#[derive(Debug, Default)]
+struct BatchApplyReport {
+    changes: usize,
+    items_created: usize,
+    items_updated: usize,
+    conflicts: usize,
+}
+
+struct DeferredBatch {
+    device: String,
+    seq: u64,
+    batch: RemoteBatch,
+    attachment_bytes: BTreeMap<String, Vec<u8>>,
+}
+
+struct PreparedPush {
+    library_id: String,
+    device_id: String,
+    seq: u64,
+    batch: RemoteBatch,
+    resumed: bool,
+    attachments: Vec<AttachmentRef>,
+    attachment_bytes: BTreeMap<String, Option<Vec<u8>>>,
+}
+
+impl Fullfold {
+    /// 显式启用同步：只在本图库 `.fullfold/sync/` 写入设备状态，不改设置或其他图库。
+    ///
+    /// 首次启用会把图库中已有条目纳入待发创建；重复调用是幂等的，不重扫也不重传。
+    pub fn sync_enable(&self) -> Result<SyncStatus> {
+        let _guard = self.write_guard()?;
+        let library_id = self.info().id;
+        if SyncStore::exists(self.meta_path()) {
+            let store = open_existing_store(self, &library_id)?;
+            return store.status();
+        }
+        let initial = self.collect_initial_pending()?;
+        let device_id = new_id("dev");
+        let install_id = resolve_install_id(self, true)?;
+        let store = SyncStore::create_initialized(
+            self.meta_path(),
+            &library_id,
+            &device_id,
+            &install_id,
+            initial,
+        )?;
+        crate::sync::record_library_change(self)?;
+        store.status()
+    }
+
+    /// 空图库加入已有远端图库：采用远端图库身份并建立本设备同步状态，不写远端。
+    ///
+    /// 非空图库、已启用同步或远端库头协议/身份非法时明确拒绝。
+    pub fn sync_join(&self, storage: &dyn SyncStorage) -> Result<SyncStatus> {
+        let verify_local_empty = || -> Result<String> {
+            let scanned = crate::index::scan(self.root());
+            if scanned.failed > 0 {
+                return Err(CoreError::Corrupt(format!(
+                    "加入前扫描发现 {} 个条目无法读取，已拒绝加入",
+                    scanned.failed
+                )));
+            }
+            let disk_library =
+                crate::model::read_library(&self.meta_path().join("library.json"))?;
+            let disk_config_empty = disk_library.folders.is_empty()
+                && disk_library.clip_tags.is_empty()
+                && disk_library.gallery_tags.is_empty()
+                && disk_library.tag_styles.is_empty();
+            if !scanned.items.is_empty()
+                || !self.trash_snapshot()?.is_empty()
+                || !self.library_config_is_empty()?
+                || !disk_config_empty
+            {
+                return Err(CoreError::Unsupported(
+                    "只有空图库可以加入已有远端图库".to_string(),
+                ));
+            }
+            Ok(disk_library.id)
+        };
+
+        // 1) 本地预检：仅短持写锁，不等待远端。
+        let initial_library_id = {
+            let _guard = self.write_guard()?;
+            if SyncStore::exists(self.meta_path()) {
+                return Err(CoreError::Unsupported(
+                    "本图库已启用同步，不能重复加入".to_string(),
+                ));
+            }
+            let disk_id = verify_local_empty()?;
+            if self.info().id != disk_id {
+                return Err(CoreError::Locked(
+                    "图库磁盘身份与已打开状态不一致，请重新打开图库".to_string(),
+                ));
+            }
+            disk_id
+        };
+
+        // 2) 只读库头 GET 在写锁外等待；期间本机剪藏/改名可正常完成。
+        let header_bytes = storage
+            .get(LIBRARY_KEY)?
+            .ok_or_else(|| CoreError::NotFound("远端图库不存在，无法加入".to_string()))?;
+        let header: RemoteLibrary = serde_json::from_slice(&header_bytes)
+            .map_err(|error| CoreError::Corrupt(format!("远端库头损坏：{error}")))?;
+        if header.protocol > SYNC_PROTOCOL {
+            return Err(CoreError::Unsupported(format!(
+                "远端协议版本过高：{}（本机支持 {SYNC_PROTOCOL}）",
+                header.protocol
+            )));
+        }
+        if header.protocol != SYNC_PROTOCOL {
+            return Err(CoreError::Unsupported(format!(
+                "不支持的远端协议版本：{}",
+                header.protocol
+            )));
+        }
+        crate::sync::protocol::validate_library_id(&header.library_id)?;
+
+        // 安装标识解析/创建失败时不得改写本地图库 ID。
+        let install_id = resolve_install_id(self, true)?;
+        let device_id = new_id("dev");
+
+        // 3) 真正修改前重新持写锁核对：仍未启用、仍为空、身份未变化。
+        let guard = self.write_guard()?;
+        if SyncStore::exists(self.meta_path()) {
+            return Err(CoreError::Unsupported(
+                "本图库已启用同步，不能重复加入".to_string(),
+            ));
+        }
+        let disk_id = verify_local_empty()?;
+        if disk_id != initial_library_id || self.info().id != initial_library_id {
+            return Err(CoreError::Corrupt(
+                "加入期间图库身份发生变化，已中止加入".to_string(),
+            ));
+        }
+        self.adopt_sync_library_id(&guard, &header.library_id)?;
+        let store = SyncStore::create_initialized(
+            self.meta_path(),
+            &header.library_id,
+            &device_id,
+            &install_id,
+            Vec::new(),
+        )?;
+        crate::sync::record_library_change(self)?;
+        store.status()
+    }
+
+    /// 查询同步状态；未启用时返回 `enabled = false` 且不创建任何文件。
+    pub fn sync_status(&self) -> Result<SyncStatus> {
+        let library_id = self.info().id;
+        if !SyncStore::exists(self.meta_path()) {
+            return Ok(SyncStatus::default());
+        }
+        let store = open_existing_store(self, &library_id)?;
+        store.status()
+    }
+
+    /// 推送最多 [`MAX_CHANGES_PER_BATCH`] 条待发变更到远端。
+    ///
+    /// 每次调用只处理一个设备批次：先完整上传该批附件，再发布批次，最后发布设备进度；
+    /// 返回的 [`PushReport::has_more_pending`] 表示是否还有待发变更需要继续调用本方法。
+    /// 中断后重开会先续传同一序号批次。没有待发变更时返回默认值且不写远端。
+    pub fn sync_push(&self, storage: &dyn SyncStorage) -> Result<PushReport> {
+        self.push_with_budget(storage, MAX_CHANGES_PER_BATCH, AttachmentBudget::protocol())
+    }
+
+    /// 显式重试被隔离的超预算条目；单条仍超预算时保持隔离并返回明确错误。
+    pub fn sync_retry_blocked(&self, storage: &dyn SyncStorage) -> Result<PushReport> {
+        self.push_impl(
+            storage,
+            MAX_CHANGES_PER_BATCH,
+            AttachmentBudget::protocol(),
+            true,
+        )
+    }
+
+    #[cfg(test)]
+    fn push_with_limit(&self, storage: &dyn SyncStorage, max_changes: usize) -> Result<PushReport> {
+        self.push_with_budget(storage, max_changes, AttachmentBudget::protocol())
+    }
+
+    fn push_with_budget(
+        &self,
+        storage: &dyn SyncStorage,
+        max_changes: usize,
+        budget: AttachmentBudget,
+    ) -> Result<PushReport> {
+        self.push_impl(storage, max_changes, budget, false)
+    }
+
+    #[cfg(test)]
+    fn retry_blocked_with_budget(
+        &self,
+        storage: &dyn SyncStorage,
+        budget: AttachmentBudget,
+    ) -> Result<PushReport> {
+        self.push_impl(storage, MAX_CHANGES_PER_BATCH, budget, true)
+    }
+
+    fn push_impl(
+        &self,
+        storage: &dyn SyncStorage,
+        max_changes: usize,
+        budget: AttachmentBudget,
+        retry_blocked: bool,
+    ) -> Result<PushReport> {
+        let limit = max_changes.clamp(1, MAX_CHANGES_PER_BATCH);
+        let _sync = crate::sync::lock::acquire_library_sync(self, "推送")?;
+
+        // 1) 仅本地：校验启用状态、恢复脏项、处理隔离重试并决定是否允许建远端库头。
+        let (library_id, allow_create) = {
+            let _guard = self.write_guard()?;
+            let library_id = self.info().id;
+            if !SyncStore::exists(self.meta_path()) {
+                return Err(CoreError::Unsupported(
+                    "同步未显式启用：请先调用 sync_enable".to_string(),
+                ));
+            }
+            recover_dirty(self)?;
+            let store = open_existing_store(self, &library_id)?;
+            if retry_blocked {
+                let blocked = store.blocked_entries()?;
+                if blocked.is_empty() {
+                    return Ok(PushReport::default());
+                }
+                let mut any_cleared = false;
+                let mut first_over: Option<(String, String)> = None;
+                for (item_id, _reason) in blocked {
+                    let Some(pending) = store.get_pending(&item_id)? else {
+                        store.clear_blocked(&item_id)?;
+                        continue;
+                    };
+                    let change = SyncChange {
+                        change_id: pending.stamp,
+                        item_id: item_id.clone(),
+                        device_version: pending.device_version,
+                        body: pending.body,
+                    };
+                    let mut acc = AttachmentBudgetAcc::new(budget);
+                    if let Err(exceeded) = acc.try_add(&change) {
+                        store.block_pending(&item_id, &exceeded.detail())?;
+                        first_over.get_or_insert((item_id, exceeded.detail()));
+                        continue;
+                    }
+                    store.clear_blocked(&item_id)?;
+                    any_cleared = true;
+                }
+                if !any_cleared {
+                    if let Some((item_id, detail)) = first_over {
+                        return Err(CoreError::Unsupported(format!(
+                            "单条待发变更 {item_id} 的{detail}，仍超出单批预算，保持隔离"
+                        )));
+                    }
+                    return Ok(PushReport::default());
+                }
+            }
+            let unblocked_count = store.unblocked_pending_count()?;
+            let existing_inflight = store.get_inflight()?;
+            (library_id, existing_inflight.is_some() || unblocked_count > 0)
+        };
+
+        // 2) 远端库头校验/初始化：不持图库写锁，等待期间本机剪藏/改名可正常落盘。
+        ensure_remote_library(storage, &library_id, allow_create)?;
+
+        // 3) 重读本地状态，选择/续传批次并在锁内快照附件字节；随后释放写锁上传。
+        let mut allow_create = allow_create;
+        let mut prepared_slot: Option<PreparedPush> = None;
+        while prepared_slot.is_none() {
+            let mut need_create_header = false;
+            {
+                let _guard = self.write_guard()?;
+                let current_id = self.info().id;
+                if current_id != library_id {
+                    return Err(CoreError::Corrupt(
+                        "同步期间图库身份发生变化，已中止本次推送".to_string(),
+                    ));
+                }
+                if !SyncStore::exists(self.meta_path()) {
+                    return Err(CoreError::Unsupported(
+                        "同步未显式启用：请先调用 sync_enable".to_string(),
+                    ));
+                }
+                recover_dirty(self)?;
+                let store = open_existing_store(self, &current_id)?;
+                let existing_inflight = store.get_inflight()?;
+                let pending_count = store.pending_count()?;
+                let unblocked_count = store.unblocked_pending_count()?;
+                if existing_inflight.is_none() && unblocked_count == 0 {
+                    return Ok(PushReport {
+                        blocked_changes: store.blocked_count()?,
+                        ..PushReport::default()
+                    });
+                }
+                if !allow_create {
+                    need_create_header = true;
+                } else {
+                    let mut resumed = false;
+                    let (seq, batch) = match existing_inflight {
+                        Some(restored) => {
+                            resumed = true;
+                            (restored.seq, restored.batch)
+                        }
+                        None => {
+                            if pending_count == 0 {
+                                return Ok(PushReport::default());
+                            }
+                            let seq = store.next_batch_seq()?;
+                            let pending = store.list_pending(limit)?;
+                            if pending.is_empty() {
+                                return Ok(PushReport {
+                                    blocked_changes: store.blocked_count()?,
+                                    ..PushReport::default()
+                                });
+                            }
+                            let mut budget_acc = AttachmentBudgetAcc::new(budget);
+                            let mut changes = Vec::with_capacity(pending.len());
+                            let mut blocked_this_call: Option<(String, String)> = None;
+                            for (item_id, pending) in pending {
+                                let change = SyncChange {
+                                    change_id: pending.stamp,
+                                    item_id: item_id.clone(),
+                                    device_version: pending.device_version,
+                                    body: pending.body,
+                                };
+                                if let Err(exceeded) = budget_acc.try_add(&change) {
+                                    if changes.is_empty() {
+                                        store.block_pending(&item_id, &exceeded.detail())?;
+                                        blocked_this_call
+                                            .get_or_insert((item_id, exceeded.detail()));
+                                        continue;
+                                    }
+                                    break;
+                                }
+                                changes.push(change);
+                            }
+                            if changes.is_empty() {
+                                if let Some((item_id, detail)) = blocked_this_call {
+                                    return Err(CoreError::Unsupported(format!(
+                                        "单条待发变更 {item_id} 的{detail}，已隔离待单独重试"
+                                    )));
+                                }
+                                return Ok(PushReport {
+                                    blocked_changes: store.blocked_count()?,
+                                    ..PushReport::default()
+                                });
+                            }
+                            let batch = RemoteBatch {
+                                protocol: SYNC_PROTOCOL,
+                                library_id: current_id.clone(),
+                                device_id: store.device_id().to_string(),
+                                seq,
+                                changes,
+                            };
+                            validate_batch(&batch, store.device_id(), seq, &current_id)?;
+                            store.create_inflight(seq, &batch)?;
+                            (seq, batch)
+                        }
+                    };
+                    validate_batch(&batch, store.device_id(), seq, &current_id)?;
+                    let device_id = store.device_id().to_string();
+                    let attachments = collect_batch_attachments(&batch);
+                    let mut attachment_bytes: BTreeMap<String, Option<Vec<u8>>> =
+                        BTreeMap::new();
+                    for attachment in &attachments {
+                        let bytes = attachment_local_bytes(self, &batch, attachment)?;
+                        attachment_bytes.insert(attachment.sha256.clone(), bytes);
+                    }
+                    prepared_slot = Some(PreparedPush {
+                        library_id: current_id,
+                        device_id,
+                        seq,
+                        batch,
+                        resumed,
+                        attachments,
+                        attachment_bytes,
+                    });
+                }
+            }
+            if need_create_header {
+                ensure_remote_library(storage, &library_id, true)?;
+                allow_create = true;
+            }
+        }
+        let prepared = prepared_slot.expect("已准备批次");
+        let seq = prepared.seq;
+        let batch = prepared.batch.clone();
+
+        // 4) 上传阶段：全部网络调用不持图库写锁；本地进度只做短事务。
+        let mut uploaded_this_call = 0usize;
+        for attachment in &prepared.attachments {
+            let key = format!("{ATTACHMENTS_PREFIX}{}", attachment.sha256);
+            if let Some(existing) = storage.get(&key)?
+                && attachment_matches(&existing, attachment)
+            {
+                record_inflight_upload(
+                    self,
+                    &prepared.library_id,
+                    seq,
+                    &prepared.batch,
+                    &attachment.sha256,
+                )?;
+                continue;
+            }
+            let bytes = match prepared.attachment_bytes.get(&attachment.sha256) {
+                Some(Some(bytes)) => bytes,
+                _ => {
+                    let (_, rel_path) = find_attachment_source(&batch, &attachment.sha256)
+                        .ok_or_else(|| {
+                            CoreError::Corrupt(format!(
+                                "批次引用的附件缺少来源：{}",
+                                attachment.sha256
+                            ))
+                        })?;
+                    return Err(CoreError::Corrupt(format!(
+                        "本地附件与清单不一致：{rel_path}"
+                    )));
+                }
+            };
+            storage.put(&key, bytes)?;
+            uploaded_this_call += 1;
+            record_inflight_upload(
+                self,
+                &prepared.library_id,
+                seq,
+                &prepared.batch,
+                &attachment.sha256,
+            )?;
+        }
+
+        let batch_key = batch_key(&prepared.device_id, seq);
+        let batch_bytes = serde_json::to_vec_pretty(&batch)
+            .map_err(|error| CoreError::Corrupt(format!("批次序列化失败：{error}")))?;
+        match storage.get(&batch_key)? {
+            Some(existing) => {
+                let parsed: RemoteBatch = serde_json::from_slice(&existing)
+                    .map_err(|error| CoreError::Corrupt(format!("批次解析失败：{error}")))?;
+                if parsed != batch {
+                    return Err(CoreError::Corrupt(format!(
+                        "远端同序号批次内容不一致：{batch_key}"
+                    )));
+                }
+            }
+            None => storage.put(&batch_key, &batch_bytes)?,
+        }
+        publish_progress(
+            storage,
+            &prepared.library_id,
+            &prepared.device_id,
+            seq,
+        )?;
+        // 批次与进度已提交后再增量更新共享轻量目录；目录内部按一致快照读取本地，
+        // 网络写入阶段不持图库写锁，且跳过未提交草稿。
+        crate::sync::catalog_write::publish_catalog_after_batch(self, storage, &batch)?;
+
+        // 5) 远端成功后重新拿写锁：重读库身份/待发/基线，原子归档并保留传输期间的本地编辑。
+        let _guard = self.write_guard()?;
+        let current_id = self.info().id;
+        if current_id != prepared.library_id {
+            return Err(CoreError::Corrupt(
+                "同步期间图库身份发生变化，已中止本次推送".to_string(),
+            ));
+        }
+        if !SyncStore::exists(self.meta_path()) {
+            return Err(CoreError::Unsupported(
+                "同步未显式启用：请先调用 sync_enable".to_string(),
+            ));
+        }
+        recover_dirty(self)?;
+        let store = open_existing_store(self, &current_id)?;
+        match store.get_inflight()? {
+            Some(restored) if restored.seq == seq && restored.batch == batch => {}
+            _ => {
+                return Err(CoreError::Locked(
+                    "同步进行中批次在传输期间发生变化".to_string(),
+                ));
+            }
+        }
+
+        let mut baselines: Vec<(String, BaselineItem)> = Vec::new();
+        let mut pending_updates: Vec<(String, Option<PendingChange>)> = Vec::new();
+        let mut meta_updates: Vec<(String, String)> = Vec::new();
+        for change in &batch.changes {
+            if let ChangeBody::Library { config } = &change.body {
+                let mut clean = config.clone();
+                clean.deleted_folders.clear();
+                let json = serde_json::to_string(&clean)
+                    .map_err(|error| CoreError::Corrupt(format!("图库配置序列化失败：{error}")))?;
+                let current_config = self.current_library_config()?;
+                let pending = pending_library_change(&store, &current_config, &clean)?;
+                meta_updates.push(("library_config_base".to_string(), json));
+                pending_updates.push((LIBRARY_ITEM_ID.to_string(), pending));
+                continue;
+            }
+            let new_baseline = match &change.body {
+                ChangeBody::Create { item, attachments } => {
+                    let parsed: ItemJson =
+                        serde_json::from_value(item.clone()).map_err(|error| {
+                            CoreError::Corrupt(format!("条目快照无法解析：{error}"))
+                        })?;
+                    BaselineItem::from_item_full(&parsed, &change.change_id, attachments.clone())?
+                }
+                ChangeBody::Update {
+                    fields, attachments, ..
+                } => {
+                    let mut base = store.get_baseline(&change.item_id)?.unwrap_or_default();
+                    if let Some(title) = &fields.title {
+                        base.title = title.value.text.clone();
+                        base.title_conflict = title.value.conflict.clone();
+                        base.title_version = Some(change.change_id.clone());
+                        base.create_stamp
+                            .get_or_insert_with(|| change.change_id.clone());
+                    }
+                    if let Some(tags) = &fields.tags {
+                        base.tags = normalize_tags(&tags.value);
+                        base.tags_version = Some(change.change_id.clone());
+                    }
+                    if let Some(deleted) = &fields.deleted_at {
+                        base.deleted_at = deleted.value.clone();
+                        base.deleted_version = Some(change.change_id.clone());
+                    }
+                    for (key, field_change) in &fields.extra {
+                        base.fields.insert(key.clone(), field_change.value.clone());
+                        base.field_versions
+                            .insert(key.clone(), change.change_id.clone());
+                    }
+                    merge_baseline_attachments(&mut base.attachments, attachments);
+                    base
+                }
+                ChangeBody::Library { .. } => unreachable!("已在前分支处理"),
+            };
+            let pending = match self.locate(&change.item_id) {
+                Ok(located) => {
+                    let item = read_item_json(&located.dir)?;
+                    let existing = store.get_pending(&change.item_id)?;
+                    if existing.is_some() {
+                        let scanned = collect_attachments(&located.dir)?;
+                        pending_update_against_baseline(
+                            &store,
+                            &item,
+                            &new_baseline,
+                            Some(scanned),
+                        )?
+                    } else {
+                        pending_after_baseline(&store, &item, &new_baseline)?
+                    }
+                }
+                Err(CoreError::NotFound(_)) => None,
+                Err(error) => return Err(error),
+            };
+            baselines.push((change.item_id.clone(), new_baseline));
+            pending_updates.push((change.item_id.clone(), pending));
+        }
+        let meta_refs: Vec<(&str, &str)> = meta_updates
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+            .collect();
+        store.finish_push(seq, &baselines, &pending_updates, &meta_refs)?;
+        Ok(PushReport {
+            seq: Some(seq),
+            changes: batch.changes.len(),
+            attachments_total: prepared.attachments.len(),
+            attachments_uploaded: uploaded_this_call,
+            resumed: prepared.resumed,
+            has_more_pending: store.unblocked_pending_count()? > 0,
+            blocked_changes: store.blocked_count()?,
+        })
+    }
+
+    /// 拉取并应用远端设备进度指向的新批次；校验协议、库身份、路径与附件完整性。
+    ///
+    /// 网络等待不持图库写锁，本机剪藏/改名可并行完成；每批应用前重新取得写锁并
+    /// 重读库身份、状态库、待发与基线，传输期间的本机草稿由合并逻辑保留。
+    pub fn sync_pull(&self, storage: &dyn SyncStorage) -> Result<PullReport> {
+        let _sync = crate::sync::lock::acquire_library_sync(self, "拉取")?;
+        let (library_id, self_device) = {
+            let _guard = self.write_guard()?;
+            let library_id = self.info().id;
+            if !SyncStore::exists(self.meta_path()) {
+                return Err(CoreError::Unsupported(
+                    "同步未显式启用：请先调用 sync_enable".to_string(),
+                ));
+            }
+            recover_dirty(self)?;
+            let store = open_existing_store(self, &library_id)?;
+            (library_id, store.device_id().to_string())
+        };
+
+        // 网络：读取远端库头与设备进度，不持图库写锁。
+        let Some(header_bytes) = storage.get(LIBRARY_KEY)? else {
+            return Ok(PullReport::default());
+        };
+        let header: RemoteLibrary = serde_json::from_slice(&header_bytes)
+            .map_err(|error| CoreError::Corrupt(format!("远端库头损坏：{error}")))?;
+        validate_remote_library(&header, &library_id)?;
+        let progress_keys = storage.list(DEVICES_PREFIX)?;
+        let mut device_latest: BTreeMap<String, u64> = BTreeMap::new();
+        let mut self_latest: Option<u64> = None;
+        for key in progress_keys {
+            let rest = key
+                .strip_prefix(DEVICES_PREFIX)
+                .ok_or_else(|| CoreError::Corrupt(format!("远端设备键非法：{key}")))?;
+            let (device, file) = rest
+                .split_once('/')
+                .ok_or_else(|| CoreError::Corrupt(format!("远端设备键结构非法：{key}")))?;
+            if file != PROGRESS_FILE || device.contains('/') {
+                return Err(CoreError::Corrupt(format!("远端设备键结构非法：{key}")));
+            }
+            validate_device_id(device)?;
+            let bytes = storage
+                .get(&key)?
+                .ok_or_else(|| CoreError::Corrupt(format!("远端设备进度缺失：{key}")))?;
+            let progress: DeviceProgress = serde_json::from_slice(&bytes)
+                .map_err(|error| CoreError::Corrupt(format!("设备进度损坏：{error}")))?;
+            validate_device_progress(&progress, device, &library_id)?;
+            if device == self_device {
+                self_latest = Some(self_latest.map_or(progress.latest_seq, |old| {
+                    old.max(progress.latest_seq)
+                }));
+                continue;
+            }
+            device_latest.insert(device.to_string(), progress.latest_seq);
+        }
+        if let Some(latest) = self_latest {
+            let _guard = self.write_guard()?;
+            let current_id = self.info().id;
+            if current_id != library_id {
+                return Err(CoreError::Corrupt(
+                    "同步期间图库身份发生变化，已中止本次拉取".to_string(),
+                ));
+            }
+            let store = open_existing_store(self, &current_id)?;
+            let cursor = store.get_cursor(&self_device)?;
+            if latest > cursor {
+                store.set_cursor(&self_device, latest)?;
+            }
+        }
+
+        let mut report = PullReport::default();
+        let mut deferred: Vec<DeferredBatch> = Vec::new();
+        loop {
+            let mut progressed = false;
+            // 先重试之前缺少前置条目的批次（本地应用，锁内完成）。
+            if !deferred.is_empty() {
+                let mut still = Vec::new();
+                {
+                    let guard = self.write_guard()?;
+                    let current_id = self.info().id;
+                    if current_id != library_id {
+                        return Err(CoreError::Corrupt(
+                            "同步期间图库身份发生变化，已中止本次拉取".to_string(),
+                        ));
+                    }
+                    recover_dirty(self)?;
+                    let store = open_existing_store(self, &current_id)?;
+                    for deferred_batch in deferred.drain(..) {
+                        if self.batch_prerequisites_ready(&deferred_batch.batch)? {
+                            let applied = self.apply_remote_batch(
+                                &guard,
+                                &store,
+                                &deferred_batch.batch,
+                                &deferred_batch.attachment_bytes,
+                            )?;
+                            store.set_cursor(&deferred_batch.device, deferred_batch.seq)?;
+                            report.batches += 1;
+                            report.changes += applied.changes;
+                            report.items_created += applied.items_created;
+                            report.items_updated += applied.items_updated;
+                            report.conflicts += applied.conflicts;
+                            progressed = true;
+                        } else {
+                            still.push(deferred_batch);
+                        }
+                    }
+                }
+                deferred = still;
+            }
+            // 再按设备进度补齐游标之后的批次：网络下载在锁外，应用前重新校验并加锁。
+            for (device, latest_seq) in &device_latest {
+                if deferred.iter().any(|item| &item.device == device) {
+                    continue;
+                }
+                loop {
+                    let next_seq = {
+                        let _guard = self.write_guard()?;
+                        let current_id = self.info().id;
+                        if current_id != library_id {
+                            return Err(CoreError::Corrupt(
+                                "同步期间图库身份发生变化，已中止本次拉取".to_string(),
+                            ));
+                        }
+                        let store = open_existing_store(self, &current_id)?;
+                        let cursor = store.get_cursor(device)?;
+                        if cursor >= *latest_seq {
+                            break;
+                        }
+                        cursor.saturating_add(1)
+                    };
+                    let key = batch_key(device, next_seq);
+                    let batch_bytes = storage
+                        .get(&key)?
+                        .ok_or_else(|| CoreError::Corrupt(format!("远端缺失批次：{key}")))?;
+                    let batch: RemoteBatch = serde_json::from_slice(&batch_bytes)
+                        .map_err(|error| CoreError::Corrupt(format!("批次解析失败：{error}")))?;
+                    validate_batch(&batch, device, next_seq, &library_id)?;
+                    let attachment_bytes = self.preflight_attachments(storage, &batch)?;
+                    let mut defer_this = false;
+                    {
+                        let guard = self.write_guard()?;
+                        let current_id = self.info().id;
+                        if current_id != library_id {
+                            return Err(CoreError::Corrupt(
+                                "同步期间图库身份发生变化，已中止本次拉取".to_string(),
+                            ));
+                        }
+                        recover_dirty(self)?;
+                        let store = open_existing_store(self, &current_id)?;
+                        let cursor = store.get_cursor(device)?;
+                        if cursor >= next_seq {
+                            // 已被本同步流程应用过；下一轮按最新游标推进。
+                        } else if cursor.saturating_add(1) != next_seq {
+                            return Err(CoreError::Corrupt(
+                                "远端拉取游标在传输期间发生变化".to_string(),
+                            ));
+                        } else if !self.batch_prerequisites_ready(&batch)? {
+                            deferred.push(DeferredBatch {
+                                device: device.clone(),
+                                seq: next_seq,
+                                batch,
+                                attachment_bytes,
+                            });
+                            defer_this = true;
+                        } else {
+                            let applied = self.apply_remote_batch(
+                                &guard,
+                                &store,
+                                &batch,
+                                &attachment_bytes,
+                            )?;
+                            store.set_cursor(device, next_seq)?;
+                            report.batches += 1;
+                            report.changes += applied.changes;
+                            report.items_created += applied.items_created;
+                            report.items_updated += applied.items_updated;
+                            report.conflicts += applied.conflicts;
+                            progressed = true;
+                        }
+                    }
+                    if defer_this {
+                        break;
+                    }
+                }
+            }
+            if deferred.is_empty() {
+                break;
+            }
+            if !progressed {
+                break;
+            }
+        }
+        if let Some(item) = deferred.first() {
+            return Err(CoreError::NotFound(format!(
+                "同步缺少前置条目：设备 {} 批次 {} 引用的条目尚未同步",
+                item.device, item.seq
+            )));
+        }
+        Ok(report)
+    }
+
+    fn collect_initial_pending(&self) -> Result<Vec<(String, ChangeBody)>> {
+        let scanned = crate::index::scan(self.root());
+        if scanned.failed > 0 {
+            return Err(CoreError::Corrupt(format!(
+                "启用同步前扫描发现 {} 个条目无法读取，已拒绝启用以免静默漏项",
+                scanned.failed
+            )));
+        }
+        let mut initial = Vec::new();
+        for scanned_item in scanned.items {
+            let item = &scanned_item.item;
+            let attachments = collect_attachments(&scanned_item.dir)?;
+            initial.push((
+                item.id.clone(),
+                ChangeBody::Create {
+                    item: snapshot_item(item)?,
+                    attachments,
+                },
+            ));
+        }
+        Ok(initial)
+    }
+
+    fn preflight_attachments(
+        &self,
+        storage: &dyn SyncStorage,
+        batch: &RemoteBatch,
+    ) -> Result<BTreeMap<String, Vec<u8>>> {
+        let mut attachment_bytes: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+        for change in &batch.changes {
+            let attachments = match &change.body {
+                ChangeBody::Create { attachments, .. } => attachments.as_slice(),
+                ChangeBody::Update { attachments, .. } => attachments.as_slice(),
+                ChangeBody::Library { .. } => &[],
+            };
+            for attachment in attachments {
+                if attachment_bytes.contains_key(&attachment.sha256) {
+                    continue;
+                }
+                let att_key = format!("{ATTACHMENTS_PREFIX}{}", attachment.sha256);
+                let bytes = storage.get(&att_key)?.ok_or_else(|| {
+                    CoreError::Corrupt(format!("远端缺失附件：{}", attachment.sha256))
+                })?;
+                if bytes.len() as u64 != attachment.bytes || sha256_hex(&bytes) != attachment.sha256
+                {
+                    return Err(CoreError::Corrupt(format!(
+                        "远端附件损坏：{}",
+                        attachment.path
+                    )));
+                }
+                attachment_bytes.insert(attachment.sha256.clone(), bytes);
+            }
+        }
+        Ok(attachment_bytes)
+    }
+
+    fn batch_prerequisites_ready(&self, batch: &RemoteBatch) -> Result<bool> {
+        let mut created_in_batch: HashSet<&str> = HashSet::new();
+        for change in &batch.changes {
+            match &change.body {
+                ChangeBody::Create { .. } => {
+                    created_in_batch.insert(change.item_id.as_str());
+                }
+                ChangeBody::Update { .. } => {
+                    if created_in_batch.contains(change.item_id.as_str()) {
+                        continue;
+                    }
+                    match self.locate(&change.item_id) {
+                        Ok(_) => {}
+                        Err(CoreError::NotFound(_)) => return Ok(false),
+                        Err(error) => return Err(error),
+                    }
+                }
+                ChangeBody::Library { .. } => {}
+            }
+        }
+        Ok(true)
+    }
+
+    fn apply_remote_batch(
+        &self,
+        guard: &WriteTxn<'_>,
+        store: &SyncStore,
+        batch: &RemoteBatch,
+        attachment_bytes: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<BatchApplyReport> {
+        let mut report = BatchApplyReport::default();
+        for change in &batch.changes {
+            match &change.body {
+                ChangeBody::Create { item, attachments } => {
+                    let parsed: ItemJson =
+                        serde_json::from_value(item.clone()).map_err(|error| {
+                            CoreError::Corrupt(format!("条目快照无法解析：{error}"))
+                        })?;
+                    if parsed.schema_version > MAX_ITEM_SCHEMA_VERSION {
+                        return Err(CoreError::Unsupported(format!(
+                            "条目 schema_version={} 高于本机支持的 {}",
+                            parsed.schema_version, MAX_ITEM_SCHEMA_VERSION
+                        )));
+                    }
+                    self.apply_remote_create(
+                        store,
+                        change,
+                        parsed,
+                        attachments,
+                        attachment_bytes,
+                        &mut report,
+                    )?;
+                }
+                ChangeBody::Update {
+                    fields,
+                    base,
+                    attachments,
+                } => {
+                    self.apply_remote_update(
+                        store,
+                        change,
+                        fields,
+                        base,
+                        attachments,
+                        attachment_bytes,
+                        &mut report,
+                    )?;
+                }
+                ChangeBody::Library { config } => {
+                    self.apply_remote_library(guard, store, config, &mut report)?;
+                }
+            }
+            report.changes += 1;
+        }
+        Ok(report)
+    }
+
+    fn apply_remote_create(
+        &self,
+        store: &SyncStore,
+        change: &SyncChange,
+        mut item: ItemJson,
+        attachments: &[AttachmentRef],
+        attachment_bytes: &BTreeMap<String, Vec<u8>>,
+        report: &mut BatchApplyReport,
+    ) -> Result<()> {
+        // 远端创建快照也只接受共享内容身份；本机路径/未下载视频状态一律不落到本机条目。
+        item.source_path = None;
+        item.quiet_doc = None;
+        item.video_file = None;
+        item.live_photo_video = None;
+        for video in &mut item.videos {
+            video.file = None;
+            video.bytes = 0;
+        }
+        let item_id = change.item_id.clone();
+        match self.locate(&item_id) {
+            Ok(located) => {
+                if store
+                    .get_baseline(&item_id)?
+                    .and_then(|baseline| baseline.create_stamp)
+                    .as_deref()
+                    == Some(change.change_id.as_str())
+                {
+                    return Ok(());
+                }
+                let incoming_base = ChangeBase::default();
+                let attachment_outcome = write_update_attachments(
+                    &located.dir,
+                    attachments,
+                    attachment_bytes,
+                    &[],
+                    &incoming_base,
+                )?;
+                let mut fields = ChangeFields {
+                    title: Some(FieldChange {
+                        value: TitleValue::plain(item.title.clone()),
+                        base_version: None,
+                    }),
+                    tags: Some(FieldChange {
+                        value: item.tags.clone(),
+                        base_version: None,
+                    }),
+                    deleted_at: Some(FieldChange {
+                        value: item.deleted_at.clone(),
+                        base_version: None,
+                    }),
+                    ..ChangeFields::default()
+                };
+                for key in SYNCED_FIELDS {
+                    fields.extra.insert(
+                        (*key).to_string(),
+                        FieldChange {
+                            value: synced_field_value(&item, key)?,
+                            base_version: None,
+                        },
+                    );
+                }
+                let mut local = read_item_json(&located.dir)?;
+                let base = store
+                    .get_baseline(&item_id)?
+                    .unwrap_or_else(|| BaselineItem::from_local_item(&local));
+                let local_title = local_title_value(store, &item_id, &local, &base)?;
+                let local_attachment_draft = has_pending_attachment_draft(store, &item_id)?;
+                let (mut new_base, changed, conflicts, local_title_after) = apply_fields(
+                    base,
+                    &mut local,
+                    &fields,
+                    &ChangeBase::default(),
+                    &change.change_id,
+                    &local_title,
+                    local_attachment_draft,
+                )?;
+                merge_baseline_attachments(&mut new_base.attachments, &attachment_outcome.baseline);
+                let attachments_changed = attachment_outcome.changed;
+                if changed || attachments_changed {
+                    self.persist_item_update(&item_id, &located, &mut local, attachments_changed)?;
+                }
+                store.put_baseline(&item_id, &new_base)?;
+                let item_dir = self.locate(&item_id)?.dir;
+                let scanned = if attachments_changed {
+                    Some(collect_attachments(&item_dir)?)
+                } else {
+                    None
+                };
+                recompute_pending(store, &local, &item_dir, scanned, Some(&local_title_after))?;
+                report.items_updated += 1;
+                report.conflicts += conflicts;
+                Ok(())
+            }
+            Err(CoreError::NotFound(_)) => {
+                let trashed = item.deleted_at.is_some();
+                let target = if trashed {
+                    self.meta_path().join("trash").join(&item_id)
+                } else {
+                    canonical_dir(self.root(), &item)?
+                };
+                let was_dirty = self.mark_dirty()?;
+                let staged = StagedItem::new(self.meta_path(), &item_id, "sync-create")?;
+                let result = (|| -> Result<()> {
+                    let payload = staged.payload().to_path_buf();
+                    for attachment in attachments {
+                        let bytes = attachment_bytes.get(&attachment.sha256).ok_or_else(|| {
+                            CoreError::Corrupt(format!("缺少已校验附件：{}", attachment.path))
+                        })?;
+                        let destination = safe_join(&payload, &attachment.path)?;
+                        atomic_write(&destination, bytes)?;
+                    }
+                    write_item_json(&payload, &item)?;
+                    if let Some(parent) = target.parent() {
+                        fs::create_dir_all(parent)?;
+                    }
+                    if target.exists() {
+                        return Err(CoreError::Locked(format!(
+                            "同步目标条目目录已存在：{}",
+                            target.display()
+                        )));
+                    }
+                    staged.publish(&target)?;
+                    let db = self.db()?;
+                    db.upsert_recovered_item(&item, &target, trashed)?;
+                    Ok(())
+                })();
+                let finish = self.finish_mutation(was_dirty);
+                result?;
+                finish?;
+
+                let baseline =
+                    BaselineItem::from_item_full(&item, &change.change_id, attachments.to_vec())?;
+                store.put_baseline(&item_id, &baseline)?;
+                recompute_pending(store, &item, &target, None, None)?;
+                report.items_created += 1;
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn apply_remote_update(
+        &self,
+        store: &SyncStore,
+        change: &SyncChange,
+        fields: &ChangeFields,
+        change_base: &ChangeBase,
+        attachments: &[AttachmentRef],
+        attachment_bytes: &BTreeMap<String, Vec<u8>>,
+        report: &mut BatchApplyReport,
+    ) -> Result<()> {
+        let item_id = change.item_id.clone();
+        let located = self.locate(&item_id)?;
+        let mut item = read_item_json(&located.dir)?;
+        let base = store
+            .get_baseline(&item_id)?
+            .unwrap_or_else(|| BaselineItem::from_local_item(&item));
+        let local_title = local_title_value(store, &item_id, &item, &base)?;
+        let local_attachment_draft = has_pending_attachment_draft(store, &item_id)?;
+        let (mut new_base, changed, mut conflicts, local_title_after) = apply_fields(
+            base,
+            &mut item,
+            fields,
+            change_base,
+            &change.change_id,
+            &local_title,
+            local_attachment_draft,
+        )?;
+        let mut attachments_changed = false;
+        if !attachments.is_empty() {
+            let outcome = write_update_attachments(
+                &located.dir,
+                attachments,
+                attachment_bytes,
+                &new_base.attachments,
+                change_base,
+            )?;
+            attachments_changed = outcome.changed;
+            conflicts += outcome.conflicts;
+            merge_baseline_attachments(&mut new_base.attachments, &outcome.baseline);
+        }
+        if changed || attachments_changed {
+            self.persist_item_update(&item_id, &located, &mut item, attachments_changed)?;
+        }
+        store.put_baseline(&item_id, &new_base)?;
+        // 恢复/删除可能把条目在回收站目录与正式目录间移动，落盘后重新取得当前目录。
+        let item_dir = self.locate(&item_id)?.dir;
+        let scanned = if attachments_changed {
+            Some(collect_attachments(&item_dir)?)
+        } else {
+            None
+        };
+        recompute_pending(store, &item, &item_dir, scanned, Some(&local_title_after))?;
+        report.items_updated += 1;
+        report.conflicts += conflicts;
+        Ok(())
+    }
+
+    fn apply_remote_library(
+        &self,
+        guard: &WriteTxn<'_>,
+        store: &SyncStore,
+        config: &LibraryConfig,
+        report: &mut BatchApplyReport,
+    ) -> Result<()> {
+        self.apply_synced_library_config(guard, config)?;
+        let mut clean = config.clone();
+        clean.deleted_folders.clear();
+        let json = serde_json::to_string(&clean)
+            .map_err(|error| CoreError::Corrupt(format!("图库配置序列化失败：{error}")))?;
+        store.set_meta("library_config_base", &json)?;
+        crate::sync::record_library_change(self)?;
+        report.items_updated += 1;
+        Ok(())
+    }
+
+    fn persist_item_update(
+        &self,
+        item_id: &str,
+        located: &Located,
+        item: &mut ItemJson,
+        attachments_changed: bool,
+    ) -> Result<()> {
+        let target_trashed = item.deleted_at.is_some();
+        let target = if target_trashed {
+            self.meta_path().join("trash").join(item_id)
+        } else {
+            canonical_dir(self.root(), item)?
+        };
+        let need_move = target != located.dir;
+        let was_dirty = self.mark_dirty()?;
+        let mut moved = false;
+        let result = (|| -> Result<()> {
+            if need_move {
+                if let Some(parent) = target.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                if target.exists() {
+                    return Err(CoreError::Locked(format!(
+                        "同步目标条目目录已存在：{}",
+                        target.display()
+                    )));
+                }
+                fs::rename(&located.dir, &target)?;
+                moved = true;
+            }
+            let destination = if need_move {
+                target.as_path()
+            } else {
+                located.dir.as_path()
+            };
+            write_item_json(destination, item)?;
+            let db = self.db()?;
+            if attachments_changed || db.row(item_id)?.is_none() {
+                db.upsert_recovered_item(item, destination, target_trashed)?;
+            } else {
+                db.update_fields(item, target_trashed)?;
+            }
+            Ok(())
+        })();
+        if result.is_err() && moved {
+            let _ = fs::rename(&target, &located.dir);
+        }
+        let finish = self.finish_mutation(was_dirty);
+        result?;
+        finish
+    }
+}
+
+fn ensure_remote_library(
+    storage: &dyn SyncStorage,
+    library_id: &str,
+    allow_create: bool,
+) -> Result<()> {
+    match storage.get(LIBRARY_KEY)? {
+        Some(bytes) => {
+            let header: RemoteLibrary = serde_json::from_slice(&bytes)
+                .map_err(|error| CoreError::Corrupt(format!("远端库头损坏：{error}")))?;
+            validate_remote_library(&header, library_id)
+        }
+        None => {
+            if !allow_create {
+                return Ok(());
+            }
+            let header = RemoteLibrary {
+                protocol: SYNC_PROTOCOL,
+                library_id: library_id.to_string(),
+            };
+            let bytes = serde_json::to_vec_pretty(&header)
+                .map_err(|error| CoreError::Corrupt(format!("远端库头序列化失败：{error}")))?;
+            match storage.put_if_version(LIBRARY_KEY, &bytes, None)? {
+                ConditionalPut::Written { .. } => Ok(()),
+                ConditionalPut::Conflict => {
+                    // 另一设备先完成库头初始化：重新读取并校验库身份，绝不覆盖成另一图库。
+                    let existing = storage.get(LIBRARY_KEY)?.ok_or_else(|| {
+                        CoreError::Corrupt("远端库头条件初始化冲突但无法读回现有库头".to_string())
+                    })?;
+                    let header: RemoteLibrary = serde_json::from_slice(&existing)
+                        .map_err(|error| CoreError::Corrupt(format!("远端库头损坏：{error}")))?;
+                    validate_remote_library(&header, library_id)
+                }
+            }
+        }
+    }
+}
+
+fn publish_progress(
+    storage: &dyn SyncStorage,
+    library_id: &str,
+    device_id: &str,
+    seq: u64,
+) -> Result<()> {
+    let key = progress_key(device_id);
+    if let Some(bytes) = storage.get(&key)? {
+        let existing: DeviceProgress = serde_json::from_slice(&bytes)
+            .map_err(|error| CoreError::Corrupt(format!("远端设备进度损坏：{error}")))?;
+        validate_device_progress(&existing, device_id, library_id)?;
+        if existing.latest_seq == seq {
+            return Ok(());
+        }
+        if existing.latest_seq > seq {
+            return Err(CoreError::Corrupt(format!(
+                "远端设备进度 {} 领先于本机待发布批次 {}",
+                existing.latest_seq, seq
+            )));
+        }
+    }
+    let progress = DeviceProgress {
+        protocol: SYNC_PROTOCOL,
+        library_id: library_id.to_string(),
+        device_id: device_id.to_string(),
+        latest_seq: seq,
+    };
+    let bytes = serde_json::to_vec_pretty(&progress)
+        .map_err(|error| CoreError::Corrupt(format!("设备进度序列化失败：{error}")))?;
+    storage.put(&key, &bytes)
+}
+
+fn progress_key(device_id: &str) -> String {
+    format!("{DEVICES_PREFIX}{device_id}/{PROGRESS_FILE}")
+}
+
+fn batch_key(device_id: &str, seq: u64) -> String {
+    format!("{BATCHES_PREFIX}{device_id}/{seq}.json")
+}
+
+fn collect_batch_attachments(batch: &RemoteBatch) -> Vec<AttachmentRef> {
+    let mut unique: BTreeMap<String, AttachmentRef> = BTreeMap::new();
+    for change in &batch.changes {
+        let attachments = match &change.body {
+            ChangeBody::Create { attachments, .. } => attachments.as_slice(),
+            ChangeBody::Update { attachments, .. } => attachments.as_slice(),
+            ChangeBody::Library { .. } => &[],
+        };
+        for attachment in attachments {
+            unique
+                .entry(attachment.sha256.clone())
+                .or_insert_with(|| attachment.clone());
+        }
+    }
+    unique.into_values().collect()
+}
+
+fn find_attachment_source(batch: &RemoteBatch, sha256: &str) -> Option<(String, String)> {
+    for change in &batch.changes {
+        let attachments = match &change.body {
+            ChangeBody::Create { attachments, .. } => attachments.as_slice(),
+            ChangeBody::Update { attachments, .. } => attachments.as_slice(),
+            ChangeBody::Library { .. } => &[],
+        };
+        if let Some(attachment) = attachments
+            .iter()
+            .find(|attachment| attachment.sha256 == sha256)
+        {
+            return Some((change.item_id.clone(), attachment.path.clone()));
+        }
+    }
+    None
+}
+
+fn safe_join(root: &Path, rel: &str) -> Result<std::path::PathBuf> {
+    validate_attachment_path(rel)?;
+    let mut path = root.to_path_buf();
+    for part in rel.split('/') {
+        path.push(part);
+    }
+    Ok(path)
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    hex_lower(Sha256::digest(bytes).as_slice())
+}
+
+fn attachment_matches(bytes: &[u8], attachment: &AttachmentRef) -> bool {
+    bytes.len() as u64 == attachment.bytes && sha256_hex(bytes) == attachment.sha256
+}
+
+
+fn attachment_local_bytes(
+    ff: &Fullfold,
+    batch: &RemoteBatch,
+    attachment: &AttachmentRef,
+) -> Result<Option<Vec<u8>>> {
+    let (item_id, rel_path) = find_attachment_source(batch, &attachment.sha256).ok_or_else(|| {
+        CoreError::Corrupt(format!(
+            "批次引用的附件缺少来源：{}",
+            attachment.sha256
+        ))
+    })?;
+    let located = match ff.locate(&item_id) {
+        Ok(located) => located,
+        Err(CoreError::NotFound(_)) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let local_path = safe_join(&located.dir, &rel_path)?;
+    match fs::read(&local_path) {
+        Ok(bytes) => Ok(attachment_matches(&bytes, attachment).then_some(bytes)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(CoreError::Io(error)),
+    }
+}
+
+fn record_inflight_upload(
+    ff: &Fullfold,
+    library_id: &str,
+    seq: u64,
+    batch: &RemoteBatch,
+    sha256: &str,
+) -> Result<()> {
+    let _guard = ff.write_guard()?;
+    let current_id = ff.info().id;
+    if current_id != library_id {
+        return Err(CoreError::Corrupt(
+            "同步期间图库身份发生变化，已中止本次推送".to_string(),
+        ));
+    }
+    let store = open_existing_store(ff, &current_id)?;
+    match store.get_inflight()? {
+        Some(restored) if restored.seq == seq && restored.batch == *batch => {}
+        _ => {
+            return Err(CoreError::Locked(
+                "同步进行中批次在传输期间发生变化".to_string(),
+            ));
+        }
+    }
+    store.mark_inflight_uploaded(sha256)
+}
+
+fn pending_library_change(
+    store: &SyncStore,
+    current: &LibraryConfig,
+    clean_base: &LibraryConfig,
+) -> Result<Option<PendingChange>> {
+    let folder_id = |value: &serde_json::Value| {
+        value
+            .get("id")
+            .and_then(|id| id.as_str())
+            .map(str::to_string)
+    };
+    let current_ids: HashSet<String> = current.folders.iter().filter_map(folder_id).collect();
+    let mut deleted_folders = Vec::new();
+    for value in &clean_base.folders {
+        if let Some(id) = folder_id(value)
+            && !current_ids.contains(&id)
+        {
+            deleted_folders.push(id);
+        }
+    }
+    if clean_base == current && deleted_folders.is_empty() {
+        return Ok(None);
+    }
+    let mut config = current.clone();
+    config.deleted_folders = deleted_folders;
+    let existing = store.get_pending(LIBRARY_ITEM_ID)?;
+    let (stamp, device_version) = match existing {
+        Some(pending) => (pending.stamp, pending.device_version),
+        None => store.allocate_stamp()?,
+    };
+    Ok(Some(PendingChange {
+        stamp,
+        device_version,
+        body: ChangeBody::Library { config },
+    }))
+}
+
+fn local_title_value(
+    store: &SyncStore,
+    item_id: &str,
+    item: &ItemJson,
+    base: &BaselineItem,
+) -> Result<TitleValue> {
+    if item.title == base.title {
+        return Ok(TitleValue {
+            text: base.title.clone(),
+            conflict: base.title_conflict.clone(),
+        });
+    }
+    if let Some(pending) = store.get_pending(item_id)?
+        && let ChangeBody::Update { fields, .. } = &pending.body
+        && let Some(title) = &fields.title
+        && title.value.text == item.title
+    {
+        return Ok(title.value.clone());
+    }
+    Ok(TitleValue::plain(item.title.clone()))
+}
+
+fn has_pending_attachment_draft(store: &SyncStore, item_id: &str) -> Result<bool> {
+    Ok(match store.get_pending(item_id)? {
+        Some(pending) => match pending.body {
+            ChangeBody::Update { attachments, .. } => !attachments.is_empty(),
+            ChangeBody::Create { .. } => true,
+            ChangeBody::Library { .. } => false,
+        },
+        None => false,
+    })
+}
+
+fn apply_fields(
+    mut base: BaselineItem,
+    item: &mut ItemJson,
+    fields: &ChangeFields,
+    change_base: &ChangeBase,
+    stamp: &str,
+    local_title: &TitleValue,
+    local_attachment_draft: bool,
+) -> Result<(BaselineItem, bool, usize, TitleValue)> {
+    let mut changed = false;
+    let mut conflicts = 0usize;
+
+    let local_title_dirty = item.title != base.title;
+    let local_tags_dirty = normalize_tags(&item.tags) != base.tags;
+    let mut extra_dirty = false;
+    let mut extra_concurrent = false;
+    for key in SYNCED_FIELDS {
+        let local_value = synced_field_value(item, key)?;
+        if base.fields.get(*key) != Some(&local_value) {
+            extra_dirty = true;
+        }
+        if change_base.fields.get(*key) != base.field_versions.get(*key) {
+            extra_concurrent = true;
+        }
+    }
+    let local_has_draft = local_title_dirty || local_tags_dirty || extra_dirty;
+    let content_concurrent = change_base.title_version != base.title_version
+        || change_base.tags_version != base.tags_version
+        || extra_concurrent;
+    let mut local_title_after = local_title.clone();
+
+    if let Some(title_change) = &fields.title {
+        let remote_value = &title_change.value;
+        let base_match = title_change.base_version == base.title_version;
+        let next = if local_title.text == remote_value.text {
+            remote_value.clone()
+        } else if base_match && !local_title_dirty {
+            remote_value.clone()
+        } else {
+            conflicts += 1;
+            merge_title_values(local_title, remote_value)
+        };
+        if next.text != item.title {
+            item.title = next.text.clone();
+            changed = true;
+        }
+        base.title = remote_value.text.clone();
+        base.title_conflict = remote_value.conflict.clone();
+        base.title_version = Some(stamp.to_string());
+        local_title_after = next;
+    }
+
+    if let Some(tags_change) = &fields.tags {
+        let local_value = normalize_tags(&item.tags);
+        let remote_value = normalize_tags(&tags_change.value);
+        let base_match = tags_change.base_version == base.tags_version;
+        let next = if local_value == remote_value {
+            remote_value
+        } else if base_match && !local_tags_dirty {
+            remote_value
+        } else {
+            conflicts += 1;
+            merge_tags_conflict(&local_value, &remote_value)
+        };
+        if next != item.tags {
+            item.tags = next;
+            changed = true;
+        }
+        base.tags = normalize_tags(&tags_change.value);
+        base.tags_version = Some(stamp.to_string());
+    }
+
+    for (key, field_change) in &fields.extra {
+        let remote_value = canonical_synced_field(key, field_change.value.clone())?;
+        let local_value = synced_field_value(item, key)?;
+        let local_dirty = base.fields.get(key) != Some(&local_value);
+        let base_match = field_change.base_version == base.field_versions.get(key).cloned()
+            && change_base.fields.get(key) == base.field_versions.get(key);
+        let (next, conflicted) = if local_value == remote_value {
+            (remote_value.clone(), false)
+        } else if base_match && !local_dirty {
+            (remote_value.clone(), false)
+        } else {
+            merge_synced_conflict(key, &local_value, &remote_value)?
+        };
+        if conflicted {
+            conflicts += 1;
+        }
+        if next != local_value {
+            apply_synced_field(item, key, &next)?;
+            changed = true;
+        }
+        base.fields.insert(key.clone(), remote_value);
+        base.field_versions.insert(key.clone(), stamp.to_string());
+    }
+
+    if let Some(deleted_change) = &fields.deleted_at {
+        let local_value = item.deleted_at.clone();
+        let remote_value = deleted_change.value.clone();
+        let base_match = deleted_change.base_version == base.deleted_version;
+        let local_deleted_dirty = local_value != base.deleted_at;
+        let next = if local_value == remote_value {
+            remote_value
+        } else if base_match && !local_deleted_dirty {
+            if remote_value.is_some()
+                && (local_has_draft || content_concurrent || local_attachment_draft)
+            {
+                conflicts += 1;
+                None
+            } else {
+                remote_value.clone()
+            }
+        } else {
+            conflicts += 1;
+            merge_deleted_conflict(&local_value, &remote_value)
+        };
+        if next != item.deleted_at {
+            item.deleted_at = next;
+            changed = true;
+        }
+        base.deleted_at = deleted_change.value.clone();
+        base.deleted_version = Some(stamp.to_string());
+    }
+
+    Ok((base, changed, conflicts, local_title_after))
+}
+
+struct AttachmentUpdateOutcome {
+    changed: bool,
+    conflicts: usize,
+    baseline: Vec<AttachmentRef>,
+}
+
+/// 应用远端新增/替换附件：若本机同路径有未同步草稿，或写入方基线与本机基线分叉，
+/// 则保留双方内容。标准路径与冲突副本按内容哈希确定性择一（较小哈希为标准正文），
+/// 因此多端无论以何种顺序应用同一组批次都会收敛到相同的路径与字节；尚未同步的本地草稿
+/// 仍不提前记入基线，从而继续作为待发附件上传。
+fn write_update_attachments(
+    item_dir: &Path,
+    attachments: &[AttachmentRef],
+    attachment_bytes: &BTreeMap<String, Vec<u8>>,
+    baseline: &[AttachmentRef],
+    change_base: &ChangeBase,
+) -> Result<AttachmentUpdateOutcome> {
+    let mut changed = false;
+    let mut conflicts = 0usize;
+    let mut baseline_updates = Vec::new();
+    for attachment in attachments {
+        validate_attachment_path(&attachment.path)?;
+        validate_sha256(&attachment.sha256)?;
+        let bytes = attachment_bytes
+            .get(&attachment.sha256)
+            .ok_or_else(|| CoreError::Corrupt(format!("缺少已校验附件：{}", attachment.path)))?;
+        let destination = safe_join(item_dir, &attachment.path)?;
+        let local_bytes = if destination.exists() {
+            Some(fs::read(&destination)?)
+        } else {
+            None
+        };
+        let local_sha = local_bytes.as_ref().map(|bytes| sha256_hex(bytes));
+        let known = baseline.iter().find(|entry| entry.path == attachment.path);
+        let known_sha = known.map(|entry| entry.sha256.as_str());
+        let local_modified = local_sha
+            .as_deref()
+            .is_some_and(|sha| known_sha != Some(sha));
+        let base_diverged = change_base
+            .attachments
+            .get(&attachment.path)
+            .map(String::as_str)
+            != known_sha;
+        if local_sha.as_deref() == Some(attachment.sha256.as_str()) {
+            baseline_updates.push(attachment.clone());
+            continue;
+        }
+        if local_sha.is_none() || (!local_modified && !base_diverged) {
+            atomic_write(&destination, bytes)?;
+            baseline_updates.push(attachment.clone());
+            changed = true;
+            continue;
+        }
+
+        // 双方内容不同且存在并发/未同步修改：按确定性规则保留两份。
+        conflicts += 1;
+        changed = true;
+        let local_bytes = local_bytes.as_ref().expect("local_sha implies local bytes");
+        let local_sha = local_sha.expect("local_sha implies local bytes");
+        let local_is_winner = local_sha.as_str() <= attachment.sha256.as_str();
+        let (winner_sha, winner_bytes, winner_len, loser_sha, loser_bytes) = if local_is_winner {
+            (
+                local_sha.clone(),
+                local_bytes.as_slice(),
+                local_bytes.len() as u64,
+                attachment.sha256.clone(),
+                bytes.as_slice(),
+            )
+        } else {
+            (
+                attachment.sha256.clone(),
+                bytes.as_slice(),
+                bytes.len() as u64,
+                local_sha.clone(),
+                local_bytes.as_slice(),
+            )
+        };
+        if local_sha != winner_sha {
+            atomic_write(&destination, winner_bytes)?;
+        }
+        let conflict_path = conflict_attachment_path(item_dir, &attachment.path, &loser_sha)?;
+        let conflict_dest = safe_join(item_dir, &conflict_path)?;
+        let conflict_matches = conflict_dest.is_file()
+            && fs::read(&conflict_dest).is_ok_and(|existing| existing == loser_bytes);
+        if !conflict_matches {
+            atomic_write(&conflict_dest, loser_bytes)?;
+        }
+        let winner_is_local_draft = local_modified && winner_sha == local_sha;
+        if !winner_is_local_draft {
+            baseline_updates.push(AttachmentRef {
+                path: attachment.path.clone(),
+                sha256: winner_sha.clone(),
+                bytes: winner_len,
+            });
+        }
+        let loser_is_local_draft = local_modified && loser_sha == local_sha;
+        if !loser_is_local_draft {
+            baseline_updates.push(AttachmentRef {
+                path: conflict_path,
+                sha256: loser_sha.clone(),
+                bytes: loser_bytes.len() as u64,
+            });
+        }
+    }
+    Ok(AttachmentUpdateOutcome {
+        changed,
+        conflicts,
+        baseline: baseline_updates,
+    })
+}
+
+fn conflict_attachment_path(item_dir: &Path, rel: &str, sha256: &str) -> Result<String> {
+    let short = &sha256[..12.min(sha256.len())];
+    let (parent, file_name) = match rel.rsplit_once('/') {
+        Some((parent, name)) => (Some(parent), name),
+        None => (None, rel),
+    };
+    let base = format!("conflict-{short}-{file_name}");
+    let mut candidate = match parent {
+        Some(parent) => format!("{parent}/{base}"),
+        None => base,
+    };
+    let mut suffix = 1usize;
+    while safe_join(item_dir, &candidate)?.exists()
+        && sha256_hex(&fs::read(safe_join(item_dir, &candidate)?)?) != sha256
+    {
+        candidate = match parent {
+            Some(parent) => format!("{parent}/conflict-{short}-{suffix}-{file_name}"),
+            None => format!("conflict-{short}-{suffix}-{file_name}"),
+        };
+        suffix += 1;
+    }
+    Ok(candidate)
+}
+
+fn pending_after_baseline(
+    store: &SyncStore,
+    item: &ItemJson,
+    baseline: &BaselineItem,
+) -> Result<Option<PendingChange>> {
+    let tags = normalize_tags(&item.tags);
+    let mut fields = ChangeFields::default();
+    if item.title != baseline.title {
+        fields.title = Some(FieldChange {
+            value: TitleValue::plain(item.title.clone()),
+            base_version: baseline.title_version.clone(),
+        });
+    }
+    if tags != baseline.tags {
+        fields.tags = Some(FieldChange {
+            value: tags,
+            base_version: baseline.tags_version.clone(),
+        });
+    }
+    if item.deleted_at != baseline.deleted_at {
+        fields.deleted_at = Some(FieldChange {
+            value: item.deleted_at.clone(),
+            base_version: baseline.deleted_version.clone(),
+        });
+    }
+    for key in SYNCED_FIELDS {
+        let local = synced_field_value(item, key)?;
+        if baseline.fields.get(*key) != Some(&local) {
+            fields.extra.insert(
+                (*key).to_string(),
+                FieldChange {
+                    value: local,
+                    base_version: baseline.field_versions.get(*key).cloned(),
+                },
+            );
+        }
+    }
+    if fields.is_empty() {
+        return Ok(None);
+    }
+    let (stamp, device_version) = store.allocate_stamp()?;
+    Ok(Some(PendingChange {
+        stamp,
+        device_version,
+        body: ChangeBody::Update {
+            fields,
+            base: ChangeBase {
+                title_version: baseline.title_version.clone(),
+                tags_version: baseline.tags_version.clone(),
+                deleted_version: baseline.deleted_version.clone(),
+                fields: baseline.field_versions.clone(),
+                attachments: BTreeMap::new(),
+            },
+            attachments: Vec::new(),
+        },
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::io::Cursor;
+
+    use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
+
+    use super::*;
+    use crate::api::{Backend, ImportSource};
+    use crate::sync::LocalDirStorage;
+
+    fn png(seed: u8) -> Vec<u8> {
+        let mut image = RgbaImage::new(4, 4);
+        for pixel in image.pixels_mut() {
+            *pixel = Rgba([seed, seed.wrapping_add(1), 128, 255]);
+        }
+        let mut buffer = Cursor::new(Vec::new());
+        DynamicImage::ImageRgba8(image)
+            .write_to(&mut buffer, ImageFormat::Png)
+            .unwrap();
+        buffer.into_inner()
+    }
+
+    #[test]
+    fn pending_queue_drains_across_batches_and_reopen() {
+        let root = tempfile::tempdir().unwrap();
+        let lib_dir = root.path().join("lib");
+        let remote = LocalDirStorage::new(root.path().join("remote"));
+        let library = Fullfold::open(&lib_dir).unwrap();
+        for index in 0..5u8 {
+            let report = library
+                .import(
+                    vec![ImportSource::Bytes {
+                        bytes: png(60 + index),
+                        filename: format!("p{index}.png"),
+                    }],
+                    &mut |_| {},
+                )
+                .unwrap();
+            assert_eq!(report.imported, 1);
+        }
+        assert_eq!(library.sync_enable().unwrap().pending_changes, 5);
+
+        // 小上限注入 2：首轮只发 2 条并明确告知仍有待发。
+        let first = library.push_with_limit(&remote, 2).unwrap();
+        assert_eq!(first.seq, Some(1));
+        assert_eq!(first.changes, 2);
+        assert!(first.has_more_pending);
+        assert_eq!(library.sync_status().unwrap().pending_changes, 3);
+        drop(library);
+
+        // 重新打开本地状态库，继续按批次清空剩余待发。
+        let library = Fullfold::open(&lib_dir).unwrap();
+        let second = library.push_with_limit(&remote, 2).unwrap();
+        assert_eq!(second.seq, Some(2));
+        assert_eq!(second.changes, 2);
+        assert!(second.has_more_pending);
+        let third = library.push_with_limit(&remote, 2).unwrap();
+        assert_eq!(third.seq, Some(3));
+        assert_eq!(third.changes, 1);
+        assert!(!third.has_more_pending);
+        assert_eq!(library.sync_status().unwrap().pending_changes, 0);
+        assert_eq!(
+            library.push_with_limit(&remote, 2).unwrap(),
+            PushReport::default()
+        );
+        assert_eq!(remote.list("batches/").unwrap().len(), 3);
+        let progress = serde_json::from_slice::<DeviceProgress>(
+            &remote
+                .get(&progress_key(
+                    &library.sync_status().unwrap().device_id.unwrap(),
+                ))
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(progress.latest_seq, 3);
+    }
+
+    #[test]
+    fn attachments_budget_splits_batch_and_single_over_budget_keeps_record() {
+        let root = tempfile::tempdir().unwrap();
+        let lib_dir = root.path().join("lib");
+        let remote = LocalDirStorage::new(root.path().join("remote"));
+        let library = Fullfold::open(&lib_dir).unwrap();
+        let mut ids = Vec::new();
+        for index in 0..2u8 {
+            let report = library
+                .import(
+                    vec![ImportSource::Bytes {
+                        bytes: png(70 + index),
+                        filename: format!("budget{index}.png"),
+                    }],
+                    &mut |_| {},
+                )
+                .unwrap();
+            ids.push(report.imported_ids[0].clone());
+        }
+        assert_eq!(library.sync_enable().unwrap().pending_changes, 2);
+        let sizes: Vec<u64> = ids
+            .iter()
+            .map(|id| {
+                fs::metadata(library.original_path(id).unwrap())
+                    .unwrap()
+                    .len()
+            })
+            .collect();
+        let single_max = *sizes.iter().max().unwrap();
+        assert!(sizes.iter().sum::<u64>() > single_max);
+
+        // 注入仅够容纳单条附件的预算：两条各自合法但合并超限，应拆成两批清空。
+        let budget = AttachmentBudget::with_limits(16, single_max);
+        let first = library.push_with_budget(&remote, 16, budget).unwrap();
+        assert_eq!(first.seq, Some(1));
+        assert_eq!(first.changes, 1);
+        assert_eq!(first.attachments_total, 1);
+        assert!(first.has_more_pending);
+        assert_eq!(library.sync_status().unwrap().pending_changes, 1);
+        let second = library.push_with_budget(&remote, 16, budget).unwrap();
+        assert_eq!(second.seq, Some(2));
+        assert_eq!(second.changes, 1);
+        assert!(!second.has_more_pending);
+        assert_eq!(library.sync_status().unwrap().pending_changes, 0);
+        assert_eq!(remote.list("batches/").unwrap().len(), 2);
+
+        // 单条本身超限：明确报错、不建批次、不移出待发；恢复正常预算后可继续。
+        let report = library
+            .import(
+                vec![ImportSource::Bytes {
+                    bytes: png(72),
+                    filename: "oversized.png".to_string(),
+                }],
+                &mut |_| {},
+            )
+            .unwrap();
+        let oversized_id = report.imported_ids[0].clone();
+        let third_size = fs::metadata(library.original_path(&oversized_id).unwrap())
+            .unwrap()
+            .len();
+        let tiny = AttachmentBudget::with_limits(16, third_size - 1);
+        let err = library
+            .push_with_budget(&remote, 16, tiny)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("单条待发变更") && err.contains("附件总字节"),
+            "{err}"
+        );
+        let status = library.sync_status().unwrap();
+        assert_eq!(status.pending_changes, 1);
+        assert_eq!(status.blocked_changes, 1);
+        assert_eq!(status.inflight_seq, None);
+        // 普通推送不会把隔离条误报为完成，也不会无限重试。
+        let idle = library
+            .push_with_budget(&remote, 16, AttachmentBudget::protocol())
+            .unwrap();
+        assert_eq!(idle.seq, None);
+        assert_eq!(idle.blocked_changes, 1);
+        // 仍超预算时显式重试保持隔离并报错。
+        let retry_err = library
+            .retry_blocked_with_budget(&remote, tiny)
+            .unwrap_err()
+            .to_string();
+        assert!(retry_err.contains("保持隔离"), "{retry_err}");
+        // 恢复正常预算后显式重试成功清空，不丢记录。
+        let final_push = library
+            .retry_blocked_with_budget(&remote, AttachmentBudget::protocol())
+            .unwrap();
+        assert_eq!(final_push.seq, Some(3));
+        assert_eq!(final_push.changes, 1);
+        assert!(!final_push.has_more_pending);
+        let status = library.sync_status().unwrap();
+        assert_eq!(status.pending_changes, 0);
+        assert_eq!(status.blocked_changes, 0);
+        assert_eq!(remote.list("batches/").unwrap().len(), 3);
+    }
+
+    #[test]
+    fn oversized_item_is_isolated_without_blocking_later_normal_items() {
+        let root = tempfile::tempdir().unwrap();
+        let lib_dir = root.path().join("lib");
+        let remote = LocalDirStorage::new(root.path().join("remote"));
+        let library = Fullfold::open(&lib_dir).unwrap();
+        let oversized_id = library
+            .import(
+                vec![ImportSource::Bytes {
+                    bytes: png(90),
+                    filename: "oversized.png".to_string(),
+                }],
+                &mut |_| {},
+            )
+            .unwrap()
+            .imported_ids[0]
+            .clone();
+        let oversized_size = fs::metadata(library.original_path(&oversized_id).unwrap())
+            .unwrap()
+            .len();
+        assert_eq!(library.sync_enable().unwrap().pending_changes, 1);
+        let tiny = AttachmentBudget::with_limits(16, oversized_size - 1);
+        let err = library
+            .push_with_budget(&remote, 16, tiny)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("单条待发变更") && err.contains("隔离"),
+            "{err}"
+        );
+        let status = library.sync_status().unwrap();
+        assert_eq!(status.pending_changes, 1);
+        assert_eq!(status.blocked_changes, 1);
+        assert_eq!(status.inflight_seq, None);
+
+        // 之后新导入的正常条目仍可照常推送，不被先前的超大条目堵住。
+        let normal_id = library
+            .import(
+                vec![ImportSource::Bytes {
+                    bytes: png(91),
+                    filename: "normal.png".to_string(),
+                }],
+                &mut |_| {},
+            )
+            .unwrap()
+            .imported_ids[0]
+            .clone();
+        assert_ne!(normal_id, oversized_id);
+        let pushed = library.sync_push(&remote).unwrap();
+        assert_eq!(pushed.seq, Some(1));
+        assert_eq!(pushed.changes, 1);
+        assert_eq!(pushed.blocked_changes, 1);
+        assert!(!pushed.has_more_pending);
+        let status = library.sync_status().unwrap();
+        assert_eq!(status.pending_changes, 1);
+        assert_eq!(status.blocked_changes, 1);
+        // 普通推送不重试隔离条，也不误报仍有普通待发。
+        let idle = library.sync_push(&remote).unwrap();
+        assert_eq!(idle.seq, None);
+        assert_eq!(idle.blocked_changes, 1);
+        // 显式重试恢复正常预算后发出超大条目。
+        let retry = library.sync_retry_blocked(&remote).unwrap();
+        assert_eq!(retry.seq, Some(2));
+        assert_eq!(retry.changes, 1);
+        assert_eq!(retry.blocked_changes, 0);
+        let status = library.sync_status().unwrap();
+        assert_eq!(status.pending_changes, 0);
+        assert_eq!(status.blocked_changes, 0);
+    }
+}

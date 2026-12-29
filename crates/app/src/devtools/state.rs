@@ -111,6 +111,28 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
         "space": app.space.as_str(),
         "theme": app.theme_pref.as_str(),
         "settings_tab": app.window_controls.settings_tab.map(settings_tab_name),
+        "cloud_library_id": app.lib.as_ref().map(|info| info.id.clone()),
+        "cloud_library_root": app.lib.as_ref().map(|info| info.root.display().to_string()),
+        "cloud_connected": app.cloud_sync.is_connected(),
+        "cloud_active_target": app.cloud_sync.active_target.is_some(),
+        "cloud_auto_sync": app.cloud_sync.profile.as_ref().is_some_and(|p| p.auto_sync),
+        "cloud_secure_store": app.cloud_sync.profile.as_ref().is_some_and(|p| p.secure_store),
+        "cloud_restoring": app.cloud_sync.credential_restoring,
+        "cloud_saving": app.cloud_sync.credential_saving,
+        "cloud_deleting": app.cloud_sync.credential_deleting,
+        "cloud_notice": app.cloud_sync.credential_notice.clone(),
+        "cloud_error": app.cloud_sync.credential_error.clone(),
+        "cloud_conflicts_loaded": app.cloud_sync.conflicts_loaded,
+        "cloud_conflicts_requests": app.cloud_sync.conflicts_request_seq,
+        "cloud_conflicts_count": app.cloud_sync.conflicts.len(),
+        "cloud_conflict_ids": app
+            .cloud_sync
+            .conflicts
+            .iter()
+            .map(|conflict| conflict.id.clone())
+            .collect::<Vec<_>>(),
+        "cloud_conflict_body_loaded": app.cloud_sync.conflict_body.loaded_id.clone(),
+        "cloud_conflict_body_text": app.cloud_sync.conflict_body.text.clone(),
         "settings_language_open": app.window_controls.settings_language_open,
         "language": app.settings.language,
         "dev_samples": app.dev_samples_state,
@@ -188,6 +210,20 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
         "extension": extension_json,
         "clip_reader": clip.map(|c| c.id.clone()),
         "reader_item": displayed,
+        "reader_title": clip
+            .and_then(|c| c.item.as_ref())
+            .map(|item| item.title.clone()),
+        "inspector_title": app
+            .collection
+            .sel_item
+            .as_ref()
+            .map(|(_, item, _)| item.title.clone()),
+        "inspector_editing": app.interaction.editing.as_ref().map(|edit| match edit.field {
+            crate::EditField::Title => "title",
+            crate::EditField::Note => "note",
+            crate::EditField::SourceUrl => "source_url",
+            crate::EditField::Tag => "tag",
+        }),
         "reader_article": clip
             .and_then(|c| c.item.as_ref())
             .map(|i| i.kind == crate::api::ItemKind::Article),

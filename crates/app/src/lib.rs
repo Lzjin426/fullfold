@@ -104,7 +104,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use api::*;
-use bg::{Bg, Job, Msg};
+use bg::{Bg, CloudJob, Job, Msg};
 use motion::*;
 use palette::Palette;
 use palette::alpha_mul;
@@ -184,6 +184,10 @@ pub(crate) struct AppView {
     /// 阅读器未提交批注草稿（按资料库/文章/选段隔离，跨切文/切库保留、不静默落盘）。
     pub(crate) annotation_drafts: ui::reader_pane::annotations::drafts::AnnotationDraftStore,
     pub translation: state::translation::TranslationState,
+    /// 设置 → 云同步的界面态、内存凭据与非敏感偏好。
+    pub cloud_sync: state::cloud_sync::CloudSyncState,
+    /// 云同步凭据存储入口（生产=系统安全存储；测试/devtools=隔离替身）。
+    pub cloud_credentials: state::cloud_credentials::CredentialVault,
     /// 正文配图加入图库的跨文章流程状态（库代次隔离 / 待定位条目）。
     pub image_adopt_flow: crate::image_adopt::AdoptFlowState,
     /// 图库评分的在飞请求、逐项最新序号与失败回读状态。
@@ -422,6 +426,15 @@ impl AppView {
             msg @ Msg::DevSamples(..) => self.handle_library_message(msg, window, cx),
             msg @ (Msg::TagDeletePartial { .. } | Msg::ExternalFolderTagCleanupDone { .. }) => {
                 self.handle_tag_cleanup_message(msg, cx)
+            }
+            msg @ (Msg::CloudSyncStatusDone { .. }
+            | Msg::CloudSyncTestDone { .. }
+            | Msg::CloudSyncProgress { .. }
+            | Msg::CloudSyncRunDone { .. }
+            | Msg::CloudSyncConflictsDone { .. }
+            | Msg::CloudSyncConflictBodyDone { .. }
+            | Msg::CloudSyncResolveTitleDone { .. }) => {
+                self.handle_cloud_sync_message(msg, window, cx)
             }
             msg @ (Msg::ClipImagesPage { .. }
             | Msg::ClipImagesBackfill { .. }

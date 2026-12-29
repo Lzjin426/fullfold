@@ -1,0 +1,936 @@
+//! S3 后端定向模拟回归：SigV4 条件写、ETag、分页、限流重试、错误分类与零写入探测。
+//!
+//! 全部走本机 127.0.0.1 临时端口的轻量 HTTP stub，不使用真实凭据或外网。
+
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Barrier, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use fullfold_core::sync::s3::{S3Config, S3Storage};
+use fullfold_core::sync::{ConditionalPut, SyncStorage};
+
+#[derive(Clone, Debug)]
+struct RecordedRequest {
+    method: String,
+    target: String,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+impl RecordedRequest {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+    }
+}
+
+struct StubResponse {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+impl StubResponse {
+    fn new(status: u16, headers: Vec<(String, String)>, body: impl Into<Vec<u8>>) -> Self {
+        Self {
+            status,
+            headers,
+            body: body.into(),
+        }
+    }
+}
+
+struct StubServer {
+    addr: SocketAddr,
+    requests: Arc<Mutex<Vec<RecordedRequest>>>,
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl StubServer {
+    fn start(handler: impl Fn(&RecordedRequest) -> StubResponse + Send + 'static) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_requests = requests.clone();
+        let thread_stop = stop.clone();
+        let handle = thread::spawn(move || {
+            while !thread_stop.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+                        if let Some(request) = read_request(&mut stream) {
+                            let response = handler(&request);
+                            thread_requests.lock().unwrap().push(request);
+                            let _ = write_response(&mut stream, response);
+                        }
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(2));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        Self {
+            addr,
+            requests,
+            stop,
+            handle: Some(handle),
+        }
+    }
+
+    fn endpoint(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+
+    fn requests(&self) -> Vec<RecordedRequest> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+
+impl Drop for StubServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(self.addr);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+fn read_request(stream: &mut TcpStream) -> Option<RecordedRequest> {
+    let mut buffer = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let header_end = loop {
+        let read = stream.read(&mut chunk).ok()?;
+        if read == 0 {
+            return None;
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+        if let Some(position) = find_bytes(&buffer, b"\r\n\r\n") {
+            break position + 4;
+        }
+        if buffer.len() > 64 * 1024 {
+            return None;
+        }
+    };
+    let head = String::from_utf8_lossy(&buffer[..header_end]).into_owned();
+    let mut lines = head.split("\r\n");
+    let request_line = lines.next()?;
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next()?.to_string();
+    let target = parts.next()?.to_string();
+    let mut headers = Vec::new();
+    for line in lines {
+        if line.is_empty() {
+            continue;
+        }
+        if let Some((name, value)) = line.split_once(':') {
+            headers.push((name.trim().to_ascii_lowercase(), value.trim().to_string()));
+        }
+    }
+    let content_length = headers
+        .iter()
+        .find(|(name, _)| name == "content-length")
+        .and_then(|(_, value)| value.parse::<usize>().ok())
+        .unwrap_or(0);
+    let mut body = buffer[header_end..].to_vec();
+    while body.len() < content_length {
+        let read = stream.read(&mut chunk).ok()?;
+        if read == 0 {
+            break;
+        }
+        body.extend_from_slice(&chunk[..read]);
+    }
+    body.truncate(content_length);
+    Some(RecordedRequest {
+        method,
+        target,
+        headers,
+        body,
+    })
+}
+
+fn write_response(stream: &mut TcpStream, response: StubResponse) -> std::io::Result<()> {
+    let reason = match response.status {
+        200 => "OK",
+        201 => "Created",
+        202 => "Accepted",
+        204 => "No Content",
+        206 => "Partial Content",
+        302 => "Found",
+        400 => "Bad Request",
+        403 => "Forbidden",
+        404 => "Not Found",
+        409 => "Conflict",
+        412 => "Precondition Failed",
+        429 => "Too Many Requests",
+        500 => "Internal Server Error",
+        501 => "Not Implemented",
+        503 => "Service Unavailable",
+        507 => "Insufficient Storage",
+        _ => "Status",
+    };
+    let mut head = format!(
+        "HTTP/1.1 {} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n",
+        response.status,
+        response.body.len()
+    );
+    for (name, value) in &response.headers {
+        head.push_str(&format!("{name}: {value}\r\n"));
+    }
+    head.push_str("\r\n");
+    stream.write_all(head.as_bytes())?;
+    stream.write_all(&response.body)?;
+    stream.flush()
+}
+
+fn escape_xml(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+fn list_xml(keys: &[&str], next_token: Option<&str>) -> Vec<u8> {
+    let mut body = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+         <ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">",
+    );
+    body.push_str(&format!(
+        "<IsTruncated>{}</IsTruncated>",
+        next_token.is_some()
+    ));
+    if let Some(token) = next_token {
+        body.push_str(&format!(
+            "<NextContinuationToken>{}</NextContinuationToken>",
+            escape_xml(token)
+        ));
+    }
+    for key in keys {
+        body.push_str(&format!(
+            "<Contents><Key>{}</Key></Contents>",
+            escape_xml(key)
+        ));
+    }
+    body.push_str("</ListBucketResult>");
+    body.into_bytes()
+}
+
+fn error_xml(code: &str) -> Vec<u8> {
+    format!("<Error><Code>{code}</Code><Message>ignored detail</Message></Error>").into_bytes()
+}
+
+fn not_found_key() -> StubResponse {
+    StubResponse::new(404, vec![], error_xml("NoSuchKey"))
+}
+
+fn test_config(endpoint: &str) -> S3Config {
+    S3Config::new(
+        endpoint,
+        "example-bucket",
+        "auto",
+        "example-access",
+        "example-secret",
+    )
+    .with_prefix("fullfold")
+    .with_session_token("example-token")
+}
+
+fn test_storage(endpoint: &str) -> S3Storage {
+    S3Storage::new(test_config(endpoint)).unwrap()
+}
+
+#[test]
+fn config_defaults_https_requirement_and_redaction() {
+    for rejected in [
+        "http://example.test",
+        "http://192.0.2.10:9000",
+        "ftp://127.0.0.1:9000",
+        "https://example-access:example-secret@example.test",
+        "https://example.test?token=example-token",
+        "https://example.test/#fragment",
+    ] {
+        let error = S3Storage::new(test_config(rejected)).unwrap_err().to_string();
+        assert!(!error.contains("example-secret"), "{error}");
+        assert!(!error.contains("example-access"), "{error}");
+        assert!(!error.contains("example-token"), "{error}");
+    }
+    assert!(S3Storage::new(test_config("http://127.0.0.1:9000")).is_ok());
+    assert!(S3Storage::new(test_config("http://localhost:9000")).is_ok());
+    assert!(S3Storage::new(test_config("https://s3.example.test")).is_ok());
+    let config = test_config("https://s3.example.test")
+        .with_prefix("  /team/  ")
+        .with_region("");
+    let storage = S3Storage::new(config).unwrap();
+    assert_eq!(storage.config().prefix, "team");
+    assert_eq!(storage.config().region, "auto");
+    let rendered = format!("{storage:?}");
+    assert!(rendered.contains("<redacted>"));
+    for secret in ["example-access", "example-secret", "example-token"] {
+        assert!(!rendered.contains(secret), "{rendered}");
+    }
+    let error = S3Storage::new(
+        S3Config::new(
+            "https://example.test",
+            "bad bucket",
+            "auto",
+            "example-access",
+            "example-secret",
+        )
+        .with_session_token("example-token"),
+    )
+    .unwrap_err()
+    .to_string();
+    for secret in ["example-access", "example-secret", "example-token"] {
+        assert!(!error.contains(secret), "{error}");
+    }
+}
+
+#[test]
+fn conditional_puts_use_strong_etag_and_never_overwrite_on_conflict() {
+    struct State {
+        object: Option<(Vec<u8>, String)>,
+        counter: usize,
+    }
+    let state = Arc::new(Mutex::new(State {
+        object: None,
+        counter: 0,
+    }));
+    let handler_state = state.clone();
+    let server = StubServer::start(move |request| {
+        let path = request.target.split('?').next().unwrap_or("");
+        if request.target.contains("list-type=2") {
+            return StubResponse::new(200, vec![], list_xml(&[], None));
+        }
+        if path.ends_with("/library.json") && request.method == "GET" {
+            return not_found_key();
+        }
+        match request.method.as_str() {
+            "GET" => match &handler_state.lock().unwrap().object {
+                Some((bytes, etag)) => StubResponse::new(
+                    200,
+                    vec![("ETag".to_string(), etag.clone())],
+                    bytes.clone(),
+                ),
+                None => not_found_key(),
+            },
+            "PUT" => {
+                let mut state = handler_state.lock().unwrap();
+                let condition_ok = match (
+                    request.header("if-none-match"),
+                    request.header("if-match"),
+                    state.object.as_ref(),
+                ) {
+                    (Some("*"), None, None) => true,
+                    (Some("*"), None, Some(_)) => false,
+                    (None, Some(expected), Some((_, current))) => {
+                        expected == current.as_str()
+                    }
+                    _ => false,
+                };
+                if !condition_ok {
+                    return StubResponse::new(412, vec![], error_xml("PreconditionFailed"));
+                }
+                state.counter += 1;
+                let etag = format!("\"v{}\"", state.counter);
+                state.object = Some((request.body.clone(), etag.clone()));
+                StubResponse::new(
+                    200,
+                    vec![("ETag".to_string(), etag)],
+                    Vec::new(),
+                )
+            }
+            _ => StubResponse::new(405, vec![], Vec::new()),
+        }
+    });
+    let storage = test_storage(&server.endpoint());
+    let key = "objects/state.bin";
+    assert!(storage.get_with_version(key).unwrap().is_none());
+
+    let first = storage
+        .put_if_version(key, b"first", None)
+        .unwrap();
+    let ConditionalPut::Written { version: first_version } = first else {
+        panic!("条件创建应成功");
+    };
+    assert_eq!(first_version, "\"v1\"");
+
+    assert_eq!(
+        storage.put_if_version(key, b"second", None).unwrap(),
+        ConditionalPut::Conflict
+    );
+    assert_eq!(storage.get(key).unwrap().as_deref(), Some(b"first".as_slice()));
+
+    let current = storage.get_with_version(key).unwrap().unwrap();
+    assert_eq!(current.version, "\"v1\"");
+    let ConditionalPut::Written { version: second_version } = storage
+        .put_if_version(key, b"second", Some(&first_version))
+        .unwrap()
+    else {
+        panic!("持有最新版本应可更新");
+    };
+    assert_eq!(second_version, "\"v2\"");
+    assert_eq!(
+        storage.put_if_version(key, b"stale", Some(&first_version)).unwrap(),
+        ConditionalPut::Conflict
+    );
+    assert_eq!(storage.get(key).unwrap().as_deref(), Some(b"second".as_slice()));
+
+    // 真实并发条件写：只能一个成功，失败方绝不覆盖成功方内容。
+    let barrier = Barrier::new(2);
+    let (left, right) = thread::scope(|scope| {
+        let left_storage = storage.clone();
+        let right_storage = storage.clone();
+        let left_version = second_version.clone();
+        let right_version = second_version.clone();
+        let barrier = &barrier;
+        let left = scope.spawn(move || {
+            barrier.wait();
+            left_storage
+                .put_if_version(key, b"left", Some(&left_version))
+                .unwrap()
+        });
+        let right = scope.spawn(move || {
+            barrier.wait();
+            right_storage
+                .put_if_version(key, b"right", Some(&right_version))
+                .unwrap()
+        });
+        (left.join().unwrap(), right.join().unwrap())
+    });
+        let stored = storage.get(key).unwrap().unwrap();
+    match (left, right) {
+        (ConditionalPut::Written { .. }, ConditionalPut::Conflict) => {
+            assert_eq!(stored, b"left")
+        }
+        (ConditionalPut::Conflict, ConditionalPut::Written { .. }) => {
+            assert_eq!(stored, b"right")
+        }
+        other => panic!("并发条件写应一胜一负：{other:?}"),
+    }
+
+    let before = server.requests();
+    storage.test_connection().unwrap();
+    let after = server.requests();
+    let probe_requests = &after[before.len()..];
+    assert!(!probe_requests.is_empty());
+    assert!(
+        probe_requests
+            .iter()
+            .all(|request| request.method == "GET"),
+        "连接检查只允许只读 GET"
+    );
+    assert!(probe_requests.iter().all(|request| request.body.is_empty()));
+    let put_requests: Vec<&RecordedRequest> = before
+        .iter()
+        .filter(|request| request.method == "PUT")
+        .collect();
+    assert_eq!(put_requests[0].header("if-none-match"), Some("*"));
+    assert!(put_requests[1].header("if-match").is_none());
+    let conditional_headers: Vec<&str> = put_requests
+        .iter()
+        .filter_map(|request| request.header("if-match"))
+        .collect();
+    assert!(conditional_headers.contains(&"\"v1\""));
+    assert!(conditional_headers.contains(&"\"v2\""));
+    for request in &put_requests {
+        let auth = request.header("authorization").unwrap();
+        assert!(auth.contains("x-amz-security-token"));
+        assert!(request.header("x-amz-security-token").is_some());
+        assert!(!auth.contains("example-secret"));
+    }
+}
+
+#[test]
+fn weak_wildcard_and_invalid_etags_are_rejected_for_conditional_versioning() {
+    let server = StubServer::start(|request| {
+        let path = request.target.split('?').next().unwrap_or("");
+        let headers = |value: &str| vec![("ETag".to_string(), value.to_string())];
+        match path.rsplit('/').next().unwrap_or("") {
+            "weak" => StubResponse::new(200, headers("W/\"weak\""), b"plain".to_vec()),
+            "lower-weak" => StubResponse::new(200, headers("w/\"weak\""), b"plain".to_vec()),
+            "wildcard" => StubResponse::new(200, headers("*"), b"plain".to_vec()),
+            "quoted-wildcard" => StubResponse::new(200, headers("\"*\""), b"plain".to_vec()),
+            "unquoted" => StubResponse::new(200, headers("plain-etag"), b"plain".to_vec()),
+            "empty" => StubResponse::new(200, headers("\"\""), b"plain".to_vec()),
+            "missing" => StubResponse::new(200, vec![], b"plain".to_vec()),
+            "strong" => StubResponse::new(200, headers("\"strong-etag\""), b"plain".to_vec()),
+            _ => StubResponse::new(200, vec![], b"plain".to_vec()),
+        }
+    });
+    let storage = test_storage(&server.endpoint());
+    for key in [
+        "weak",
+        "lower-weak",
+        "wildcard",
+        "quoted-wildcard",
+        "unquoted",
+        "empty",
+        "missing",
+    ] {
+        let error = storage
+            .get_with_version(key)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("强 ETag") && error.contains("条件发布"),
+            "{key}: {error}"
+        );
+        assert_eq!(
+            storage.get(key).unwrap().as_deref(),
+            Some(b"plain".as_slice()),
+            "普通只读 GET 不受 ETag 限制影响"
+        );
+    }
+    let versioned = storage.get_with_version("strong").unwrap().unwrap();
+    assert_eq!(versioned.version, "\"strong-etag\"");
+
+    let before = server.requests().len();
+    for bad in [
+        "W/\"strong-etag\"",
+        "w/\"strong-etag\"",
+        "*",
+        "\"*\"",
+        "strong-etag",
+        "\"\"",
+        "\"a,b\"",
+        " \"strong-etag\" extra",
+    ] {
+        let error = storage
+            .put_if_version("strong", b"overwrite", Some(bad))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("强 ETag") && error.contains("拒绝"),
+            "{bad}: {error}"
+        );
+    }
+    assert_eq!(
+        server.requests().len(),
+        before,
+        "弱/通配/非法版本必须在发请求前拒绝"
+    );
+}
+
+#[test]
+fn successful_put_without_trusted_etag_verifies_same_response_content() {
+    struct Case {
+        put_etag: Option<&'static str>,
+        read_etag: Option<&'static str>,
+        overwrite_on_read: bool,
+    }
+    let cases = [
+        // PUT 响应缺少可信版本，但同一次 GET 响应内容一致且带强版本 -> 成功回执。
+        Case {
+            put_etag: None,
+            read_etag: Some("\"own-etag\""),
+            overwrite_on_read: false,
+        },
+        // PUT 响应只有弱 ETag，同样不能直接采信；回读内容一致且强 ETag -> 成功。
+        Case {
+            put_etag: Some("W/\"weak\""),
+            read_etag: Some("\"own-etag\""),
+            overwrite_on_read: false,
+        },
+        // 回读内容已被另一个写端覆盖 -> 冲突，不能把别人的版本当自己的回执。
+        Case {
+            put_etag: None,
+            read_etag: Some("\"other-etag\""),
+            overwrite_on_read: true,
+        },
+        // PUT 响应弱 ETag 且回读已被覆盖 -> 冲突。
+        Case {
+            put_etag: Some("W/\"weak\""),
+            read_etag: Some("\"other-etag\""),
+            overwrite_on_read: true,
+        },
+    ];
+    for case in cases {
+        let state = Arc::new(Mutex::new(Vec::new()));
+        let handler_state = state.clone();
+        let server = StubServer::start(move |request| match request.method.as_str() {
+            "PUT" => {
+                *handler_state.lock().unwrap() = request.body.clone();
+                let headers = case
+                    .put_etag
+                    .map(|etag| vec![("ETag".to_string(), etag.to_string())])
+                    .unwrap_or_default();
+                StubResponse::new(200, headers, Vec::new())
+            }
+            "GET" => {
+                let bytes = if case.overwrite_on_read {
+                    b"other-writer".to_vec()
+                } else {
+                    handler_state.lock().unwrap().clone()
+                };
+                let headers = case
+                    .read_etag
+                    .map(|etag| vec![("ETag".to_string(), etag.to_string())])
+                    .unwrap_or_default();
+                StubResponse::new(200, headers, bytes)
+            }
+            "HEAD" => StubResponse::new(500, vec![], Vec::new()),
+            _ => StubResponse::new(405, vec![], Vec::new()),
+        });
+        let storage = test_storage(&server.endpoint());
+        let outcome = storage
+            .put_if_version("catalog/manifest.json", b"mine", None)
+            .unwrap();
+        if case.overwrite_on_read {
+            assert_eq!(
+                outcome,
+                ConditionalPut::Conflict,
+                "回读内容变化必须返回冲突而非假成功"
+            );
+        } else {
+            let ConditionalPut::Written { version } = outcome else {
+                panic!("回读一致且强 ETag 应确认成功");
+            };
+            assert_eq!(version, "\"own-etag\"");
+        }
+        let requests = server.requests();
+        assert!(
+            requests.iter().all(|request| request.method != "HEAD"),
+            "不得用 HEAD 猜测他人版本"
+        );
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|request| request.method == "PUT")
+                .count(),
+            1
+        );
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|request| request.method == "GET")
+                .count(),
+            1
+        );
+    }
+
+    // 回读内容一致，但响应仍缺强 ETag（缺失/弱/通配） -> 明确失败，不伪造成功回执。
+    for read_etag in [None, Some("W/\"weak\""), Some("*")] {
+        let server = StubServer::start(move |request| match request.method.as_str() {
+            "PUT" => StubResponse::new(200, vec![], Vec::new()),
+            "GET" => {
+                let headers = read_etag
+                    .map(|etag| vec![("ETag".to_string(), etag.to_string())])
+                    .unwrap_or_default();
+                StubResponse::new(200, headers, b"mine".to_vec())
+            }
+            _ => StubResponse::new(405, vec![], Vec::new()),
+        });
+        let storage = test_storage(&server.endpoint());
+        let error = storage
+            .put_if_version("catalog/manifest.json", b"mine", None)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("强 ETag") && error.contains("回执"),
+            "{read_etag:?}: {error}"
+        );
+    }
+
+    // 成功回读时对象已消失 -> 冲突，不当作成功。
+    let server = StubServer::start(|request| match request.method.as_str() {
+        "PUT" => StubResponse::new(200, vec![], Vec::new()),
+        "GET" => not_found_key(),
+        _ => StubResponse::new(405, vec![], Vec::new()),
+    });
+    let storage = test_storage(&server.endpoint());
+    assert_eq!(
+        storage
+            .put_if_version("catalog/manifest.json", b"mine", None)
+            .unwrap(),
+        ConditionalPut::Conflict
+    );
+}
+
+#[test]
+fn list_objects_v2_paginates_and_encodes_prefix_token_and_path() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let handler_calls = calls.clone();
+    let server = StubServer::start(move |request| {
+        if request.method == "GET" && request.target.contains("list-type=2") {
+            let index = handler_calls.fetch_add(1, Ordering::SeqCst);
+            if index == 0 {
+                return StubResponse::new(
+                    200,
+                    vec![],
+                    list_xml(
+                        &[
+                            "fullfold/docs/b.json",
+                            "fullfold/docs/",
+                            "fullfold/docs/a.json",
+                        ],
+                        Some("tok+/="),
+                    ),
+                );
+            }
+            return StubResponse::new(
+                200,
+                vec![],
+                list_xml(&["fullfold/docs/c.json"], None),
+            );
+        }
+        // 带空格与中文前缀的对象路径必须正确百分号编码。
+        assert_eq!(
+            request.target,
+            "/example-bucket/my%20prefix/%E4%B8%AD%E6%96%87/library.json"
+        );
+        StubResponse::new(
+            200,
+            vec![("ETag".to_string(), "\"v1\"".to_string())],
+            b"encoded".to_vec(),
+        )
+    });
+    let storage = test_storage(&server.endpoint());
+    let keys = storage.list("docs/").unwrap();
+    assert_eq!(keys, vec!["docs/a.json", "docs/b.json", "docs/c.json"]);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(requests.iter().all(|request| request.method == "GET"));
+    assert_eq!(
+        requests[0].target,
+        "/example-bucket?list-type=2&prefix=fullfold%2Fdocs%2F"
+    );
+    assert_eq!(
+        requests[1].target,
+        "/example-bucket?continuation-token=tok%2B%2F%3D&list-type=2&prefix=fullfold%2Fdocs%2F"
+    );
+
+    let encoded_storage = S3Storage::new(
+        test_config(&server.endpoint()).with_prefix("my prefix/中文"),
+    )
+    .unwrap();
+    assert_eq!(
+        encoded_storage.get("library.json").unwrap().as_deref(),
+        Some(b"encoded".as_slice())
+    );
+    assert!(storage.list("docs//").is_err());
+}
+
+#[test]
+fn rate_limit_retries_are_bounded() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let handler_calls = calls.clone();
+    let server = StubServer::start(move |_| {
+        let index = handler_calls.fetch_add(1, Ordering::SeqCst);
+        if index < 2 {
+            StubResponse::new(
+                429,
+                vec![("Retry-After".to_string(), "0".to_string())],
+                error_xml("SlowDown"),
+            )
+        } else {
+            StubResponse::new(200, vec![], b"ok".to_vec())
+        }
+    });
+    let storage = test_storage(&server.endpoint());
+    assert_eq!(storage.get("library.json").unwrap().as_deref(), Some(b"ok".as_slice()));
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+
+    let always_calls = Arc::new(AtomicUsize::new(0));
+    let always_handler_calls = always_calls.clone();
+    let limited = StubServer::start(move |_| {
+        always_handler_calls.fetch_add(1, Ordering::SeqCst);
+        StubResponse::new(
+            503,
+            vec![("Retry-After".to_string(), "0".to_string())],
+            error_xml("SlowDown"),
+        )
+    });
+    let limited_storage = test_storage(&limited.endpoint());
+    let error = limited_storage.get("library.json").unwrap_err().to_string();
+    assert!(error.contains("限流"), "{error}");
+    assert_eq!(always_calls.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn conditional_write_refuses_when_server_lacks_atomicity() {
+    for (status, code) in [(501, "NotImplemented"), (400, "InvalidArgument")] {
+        let server = StubServer::start(move |_| {
+            StubResponse::new(status, vec![], error_xml(code))
+        });
+        let storage = test_storage(&server.endpoint());
+        let error = storage
+            .put_if_version("catalog/manifest.json", b"{}", None)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("不支持") && error.contains("条件写入"), "{error}");
+        let requests = server.requests();
+        assert_eq!(requests.len(), 1, "服务端不支持条件写时禁止退化为无条件下写");
+        assert_eq!(requests[0].method, "PUT");
+        assert_eq!(requests[0].header("if-none-match"), Some("*"));
+    }
+}
+
+#[test]
+fn errors_are_classified_and_never_leak_credentials_or_follow_redirects() {
+    let second = StubServer::start(|_| StubResponse::new(200, vec![], b"unexpected".to_vec()));
+    let second_endpoint = second.endpoint();
+    let server = StubServer::start(move |request| {
+        let path = request.target.split('?').next().unwrap_or("");
+        if path.ends_with("/auth") {
+            return StubResponse::new(
+                403,
+                vec![],
+                b"<Error><Code>InvalidAccessKeyId</Code><Message>example-access example-secret example-token</Message></Error>".to_vec(),
+            );
+        }
+        if path.ends_with("/denied") {
+            return StubResponse::new(
+                403,
+                vec![],
+                error_xml("AccessDenied"),
+            );
+        }
+        if path.ends_with("/missing-bucket") {
+            return StubResponse::new(404, vec![], error_xml("NoSuchBucket"));
+        }
+        if path.ends_with("/missing") {
+            return not_found_key();
+        }
+        if path.ends_with("/server") {
+            return StubResponse::new(
+                500,
+                vec![("Retry-After".to_string(), "0".to_string())],
+                error_xml("InternalError"),
+            );
+        }
+        if path.ends_with("/quota") {
+            return StubResponse::new(507, vec![], error_xml("InsufficientStorage"));
+        }
+        if path.ends_with("/redirect") {
+            return StubResponse::new(
+                302,
+                vec![("Location".to_string(), format!("{second_endpoint}/steal"))],
+                Vec::new(),
+            );
+        }
+        StubResponse::new(418, vec![], Vec::new())
+    });
+    let storage = test_storage(&server.endpoint());
+    let auth = storage.get("auth").unwrap_err().to_string();
+    assert!(auth.contains("凭据"), "{auth}");
+    let denied = storage.get("denied").unwrap_err().to_string();
+    assert!(denied.contains("权限"), "{denied}");
+    let bucket = storage.get("missing-bucket").unwrap_err().to_string();
+    assert!(bucket.contains("存储桶不存在"), "{bucket}");
+    assert!(storage.get("missing").unwrap().is_none());
+    let server_error = storage.get("server").unwrap_err().to_string();
+    assert!(server_error.contains("暂时不可用"), "{server_error}");
+    let quota = storage.get("quota").unwrap_err().to_string();
+    assert!(quota.contains("配额"), "{quota}");
+    let redirect = storage.get("redirect").unwrap_err().to_string();
+    assert!(redirect.contains("重定向"), "{redirect}");
+    assert!(
+        second.requests().is_empty(),
+        "重定向不得把签名凭据转发到其他源"
+    );
+    let rendered = format!("{storage:?}");
+    for error in [&auth, &denied, &bucket, &server_error, &quota, &redirect, &rendered] {
+        for secret in [
+            "example-access",
+            "example-secret",
+            "example-token",
+            "Authorization",
+        ] {
+            assert!(!error.contains(secret), "泄漏 {secret}: {error}");
+        }
+    }
+    let server_hits = server
+        .requests()
+        .iter()
+        .filter(|request| request.target.ends_with("/server"))
+        .count();
+    assert_eq!(server_hits, 3, "5xx 有界重试 3 次");
+}
+
+#[test]
+fn accepted_and_partial_statuses_are_not_treated_as_complete() {
+    // GET 206 Partial Content：普通读、带版本读、列举与连接检查都不得把部分内容当完整成功。
+    let partial = StubServer::start(|request| {
+        if request.method == "GET" && request.target.contains("list-type=2") {
+            StubResponse::new(
+                206,
+                vec![("ETag".to_string(), "\"list-partial\"".to_string())],
+                list_xml(&["fullfold/partial.json"], None),
+            )
+        } else if request.method == "GET" {
+            StubResponse::new(
+                206,
+                vec![("ETag".to_string(), "\"v206\"".to_string())],
+                b"partial".to_vec(),
+            )
+        } else {
+            StubResponse::new(405, vec![], Vec::new())
+        }
+    });
+    let storage = test_storage(&partial.endpoint());
+    let error = storage.get("library.json").unwrap_err().to_string();
+    assert!(error.contains("200") && error.contains("206"), "{error}");
+    let error = storage
+        .get_with_version("library.json")
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("200") && error.contains("206"), "{error}");
+    let error = storage.list("").unwrap_err().to_string();
+    assert!(error.contains("200") && error.contains("206"), "{error}");
+    let error = storage.test_connection().unwrap_err().to_string();
+    assert!(error.contains("200") && error.contains("206"), "{error}");
+
+    // PUT 202 Accepted 带 ETag 也不算落盘完成；普通写与条件写都必须失败，且不得继续回读假成功。
+    let accepted = StubServer::start(|request| match request.method.as_str() {
+        "PUT" => StubResponse::new(
+            202,
+            vec![("ETag".to_string(), "\"v202\"".to_string())],
+            Vec::new(),
+        ),
+        "GET" => StubResponse::new(
+            200,
+            vec![("ETag".to_string(), "\"v202\"".to_string())],
+            b"new".to_vec(),
+        ),
+        _ => StubResponse::new(405, vec![], Vec::new()),
+    });
+    let storage = test_storage(&accepted.endpoint());
+    let error = storage.put("library.json", b"new").unwrap_err().to_string();
+    assert!(error.contains("202") && error.contains("未确认完成"), "{error}");
+    let plain_requests = accepted.requests();
+    assert_eq!(plain_requests.len(), 1);
+    assert_eq!(plain_requests[0].method, "PUT");
+
+    let before = accepted.requests().len();
+    let error = storage
+        .put_if_version("library.json", b"new", None)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("202") && error.contains("条件写入未确认完成"),
+        "{error}"
+    );
+    let conditional_requests = accepted.requests();
+    let new_requests = &conditional_requests[before..];
+    assert_eq!(new_requests.len(), 1);
+    assert_eq!(new_requests[0].method, "PUT");
+}
