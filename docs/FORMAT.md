@@ -94,7 +94,7 @@
 
 ### 清空后的云同步原稿
 
-收到本机已清空条目的对端更新时，Fullfold 将可核实的原件保存在图库的 `.fullfold/sync/purge-recovery/`，条目不会重新加入图库。按 `manifests/` 中的 `change.item_id` 和 `change.change_id` 找到目标版本，将 `attachments` 中每个文件从 `objects/<sha256>` 复制到新建空目录里的对应 `path`。保留 `files/` 的相对路径，打开 `files/content.md` 时才能找到其配图。`complete` 为 `false` 或缺失时，清单只用于提取可核实文件，缺失的原稿内容无法由该批次确定。
+收到本机已清空条目的对端更新时，Fullfold 将可核实的原件保存在图库的 `.fullfold/sync/purge-recovery/`，条目不会重新加入图库。按 `manifests/` 中的 `change.item_id` 和 `change.change_id` 找到目标版本，将 `attachments` 中每个文件从 `objects/<sha256>` 复制到新建空目录里的对应 `path`。保留 `files/` 的相对路径，打开 `files/content.md` 时才能找到其配图。只有原件发生变化或恢复回收站条目的更新携带并处理完整同版引用；纯标题等元数据更新不发起恢复网络请求（旧候选批次已携带该字段时按旧格式安全接收）。恢复下载按单次接收操作的附件数量与总字节预算分段执行，计入同次拉取已有的增量下载；已落盘且校验通过的对象在后续分段/重试中直接复用。预算不足时进度保存在 `progress/`，完整清单只在全部引用处理完后提交。源批次引用但远端缺失或损坏的对象列入 `missing`（含 `path`、`sha256`、`bytes` 与 `reason`），仍写入可用原件并置 `complete=false`，条目保持清空且后续无关批次继续同步。不含 `recovery_attachments` 的旧批次只把本次明确变化的附件写入清单并置 `complete=false`；`complete` 为 `false` 或缺失时，清单只用于提取可核实文件，缺失的原稿内容无法由该批次确定。
 
 ## 7. 视频下载租约与回收站一致性
 

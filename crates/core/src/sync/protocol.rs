@@ -225,16 +225,29 @@ pub enum ChangeBody {
 }
 
 impl ChangeBody {
-    /// 只有原件已发生变化时才补齐该版本引用的远端对象。元数据更新仅传引用。
-    pub(super) fn published_attachments(&self) -> &[AttachmentRef] {
+    /// 本次变更实际新增或替换的原件；同版恢复引用不是批次增量，不参与预算与传输。
+    pub(super) fn changed_attachments(&self) -> &[AttachmentRef] {
         match self {
-            Self::Create { attachments, .. } => attachments,
+            Self::Create { attachments, .. } | Self::Update { attachments, .. } => attachments,
+            Self::Library { .. } => &[],
+        }
+    }
+
+    /// 更新是否需要携带/处理同版原稿恢复引用：原件变化或恢复回收站条目。
+    /// 纯标题等元数据更新不生成也不下载恢复原件；旧候选批次已携带时仍可安全解析。
+    pub(super) fn needs_recovery_refs(&self) -> bool {
+        match self {
+            Self::Create { .. } => true,
             Self::Update {
-                base, attachments, ..
-            } if !attachments.is_empty() => {
-                base.recovery_attachments.as_deref().unwrap_or(attachments)
+                fields, attachments, ..
+            } => {
+                !attachments.is_empty()
+                    || fields
+                        .deleted_at
+                        .as_ref()
+                        .is_some_and(|deleted| deleted.value.is_none())
             }
-            Self::Update { .. } | Self::Library { .. } => &[],
+            Self::Library { .. } => false,
         }
     }
 }
@@ -970,7 +983,7 @@ impl AttachmentBudgetAcc {
     ) -> std::result::Result<(), BudgetExceeded> {
         let mut extra_count = 0usize;
         let mut extra_bytes = 0u64;
-        let attachments = change.body.published_attachments();
+        let attachments = change.body.changed_attachments();
         {
             let mut local_seen: BTreeSet<&str> = BTreeSet::new();
             for attachment in attachments {
