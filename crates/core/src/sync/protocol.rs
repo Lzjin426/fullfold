@@ -189,6 +189,10 @@ pub struct ChangeBase {
     /// 写入方本次变更附件路径的基线内容哈希（缺失表示写入方此前无该路径）。
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub attachments: std::collections::BTreeMap<String, String>,
+    /// 写入端提交本次更新时的全部原件引用，用来恢复本机已清空的条目。
+    /// 缺省表示旧批次无法证明未变动原件的版本。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_attachments: Option<Vec<AttachmentRef>>,
 }
 
 /// 单条变更的载荷：新建（含完整元数据与附件引用）或增量更新。
@@ -218,6 +222,21 @@ pub enum ChangeBody {
         /// 配置快照与删除的文件夹 ID（不传播本机缓存清理删除）。
         config: LibraryConfig,
     },
+}
+
+impl ChangeBody {
+    /// 只有原件已发生变化时才补齐该版本引用的远端对象。元数据更新仅传引用。
+    pub(super) fn published_attachments(&self) -> &[AttachmentRef] {
+        match self {
+            Self::Create { attachments, .. } => attachments,
+            Self::Update {
+                base, attachments, ..
+            } if !attachments.is_empty() => {
+                base.recovery_attachments.as_deref().unwrap_or(attachments)
+            }
+            Self::Update { .. } | Self::Library { .. } => &[],
+        }
+    }
 }
 
 /// 图库级配置同步载荷。
@@ -575,6 +594,19 @@ pub(crate) fn validate_change(change: &SyncChange) -> Result<()> {
                 validate_base(&change.base_version)?;
             }
             validate_update_attachments(attachments)?;
+            if let Some(recovery) = &base.recovery_attachments {
+                validate_update_attachments(recovery)?;
+                let references: std::collections::BTreeMap<_, _> = recovery
+                    .iter()
+                    .map(|file| (file.path.as_str(), file))
+                    .collect();
+                if attachments
+                    .iter()
+                    .any(|file| references.get(file.path.as_str()) != Some(&file))
+                {
+                    return Err(CoreError::Corrupt("更新附件与恢复清单不一致".into()));
+                }
+            }
         }
         ChangeBody::Library { config } => {
             validate_library_config(config)?;
@@ -938,11 +970,7 @@ impl AttachmentBudgetAcc {
     ) -> std::result::Result<(), BudgetExceeded> {
         let mut extra_count = 0usize;
         let mut extra_bytes = 0u64;
-        let attachments = match &change.body {
-            ChangeBody::Create { attachments, .. } => attachments.as_slice(),
-            ChangeBody::Update { attachments, .. } => attachments.as_slice(),
-            ChangeBody::Library { .. } => &[],
-        };
+        let attachments = change.body.published_attachments();
         {
             let mut local_seen: BTreeSet<&str> = BTreeSet::new();
             for attachment in attachments {

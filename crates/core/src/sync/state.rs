@@ -924,15 +924,6 @@ impl SyncStore {
         self.set_meta(&format!("local_purge:{item_id}"), "1")
     }
 
-    pub(super) fn purged_recovery_head(
-        &self,
-        item_id: &str,
-        device_id: &str,
-    ) -> Result<Option<PurgedRecoveryHead>> {
-        read_purged_recovery_head(&self.conn, &purged_recovery_head_key(item_id, device_id))
-    }
-
-    /// 原稿清单已落盘。记下来源设备的最新可恢复版本，旧批次重放不能让它倒退。
     pub(super) fn acknowledge_local_purge(
         &self,
         item_id: &str,
@@ -955,16 +946,16 @@ impl SyncStore {
 
     /// 仅用于本机缺少条目目录的情况。旧版没有本机标记，只接受已知删除基线
     /// 或同一已同步条目的待发/进行中删除，普通缺行继续等待前置。
-    pub(crate) fn purged_attachment_base(&self, item_id: &str) -> Result<Option<Vec<AttachmentRef>>> {
-        let baseline = self.get_baseline(item_id)?;
-        if self.get_meta(&format!("local_purge:{item_id}"))?.is_some()
-            || baseline.as_ref().is_some_and(|base| base.deleted_at.is_some())
-        {
-            return Ok(Some(baseline.map_or_else(Vec::new, |base| base.attachments)));
+    pub(super) fn is_locally_purged(&self, item_id: &str) -> Result<bool> {
+        if self.get_meta(&format!("local_purge:{item_id}"))?.is_some() {
+            return Ok(true);
         }
-        let Some(baseline) = baseline else {
-            return Ok(None);
+        let Some(baseline) = self.get_baseline(item_id)? else {
+            return Ok(false);
         };
+        if baseline.deleted_at.is_some() {
+            return Ok(true);
+        }
         let is_delete = |body: &ChangeBody| match body {
             ChangeBody::Update { fields, .. } =>
                 fields.deleted_at.as_ref().is_some_and(|field| field.value.is_some()),
@@ -975,7 +966,7 @@ impl SyncStore {
             || self.get_inflight()?.is_some_and(|inflight| {
                 inflight.batch.changes.iter().any(|change| change.item_id == item_id && is_delete(&change.body))
             });
-        Ok(has_delete.then_some(baseline.attachments))
+        Ok(has_delete)
     }
 
     pub(crate) fn put_baseline(&self, item_id: &str, baseline: &BaselineItem) -> Result<()> {
@@ -1810,6 +1801,7 @@ pub(crate) fn recompute_pending(
         deleted_version: baseline.deleted_version.clone(),
         fields: baseline.field_versions.clone(),
         attachments: attachment_base,
+        recovery_attachments: None,
     };
     store.put_pending(
         id,
@@ -1905,6 +1897,7 @@ pub(crate) fn pending_update_against_baseline(
         deleted_version: baseline.deleted_version.clone(),
         fields: baseline.field_versions.clone(),
         attachments: attachment_base,
+        recovery_attachments: None,
     };
     Ok(Some(PendingChange {
         stamp,

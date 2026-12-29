@@ -1372,3 +1372,156 @@ fn paired_purge_recovery(legacy_predecessor: bool) {
     fs::copy(first, evidence.join("first-manifest.json")).unwrap();
     fs::copy(last, evidence.join("latest-manifest.json")).unwrap();
 }
+
+#[test]
+fn purged_article_first_peer_image_update_keeps_the_peers_unchanged_body() {
+    let root = tempfile::tempdir().unwrap();
+    let devices = open_devices(root.path(), 2);
+    let (a, b) = (&devices[0], &devices[1]);
+    let remote = LocalDirStorage::new(root.path().join("remote"));
+    let id = capture_article(a, "# 共用旧正文", 100, "首次来源配对");
+    let body = "files/content.md";
+    let (png, initial_png) = referenced_images(a, &id)
+        .into_iter()
+        .find(|(path, _)| path.starts_with("files/inline/"))
+        .unwrap();
+    let relative_png = png.strip_prefix("files/").unwrap();
+    let markdown = |title| format!("# {title}\n\n![对应原图]({relative_png})\n").into_bytes();
+    let mark_dirty = |library: &Fullfold| {
+        rusqlite::Connection::open(library.info().root.join(".fullfold/sync/state.db"))
+            .unwrap()
+            .execute("INSERT OR IGNORE INTO dirty(item_id) VALUES(?1)", [&id])
+            .unwrap();
+    };
+    let a_dir = item_dir_of(a, &id);
+    let old_body = markdown("共用旧正文");
+    fs::write(a_dir.join(body), &old_body).unwrap();
+    mark_dirty(a);
+    a.sync_push(&remote).unwrap();
+    assert_eq!(b.sync_pull(&remote).unwrap().items_created, 1);
+
+    let a_device = a.sync_status().unwrap().device_id.unwrap();
+    let peer = b.sync_status().unwrap().device_id.unwrap();
+    let original_peer_cursor = b.sync_status().unwrap().cursors[&a_device];
+    assert_eq!(original_peer_cursor, 1);
+    let b_dir = item_dir_of(b, &id);
+    assert_eq!(fs::read(b_dir.join(body)).unwrap(), old_body);
+    assert_eq!(fs::read(b_dir.join(&png)).unwrap(), initial_png);
+
+    let a_body = markdown("仅 A 改过的新正文");
+    fs::write(a_dir.join(body), &a_body).unwrap();
+    mark_dirty(a);
+    let published_a = a.sync_push(&remote).unwrap();
+    let a_batch: RemoteBatch = serde_json::from_slice(
+        &remote
+            .get(&format!(
+                "batches/{a_device}/{}.json",
+                published_a.seq.unwrap()
+            ))
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    let ChangeBody::Update { attachments, .. } = &a_batch.changes[0].body else {
+        panic!("A 应只推送正文更新");
+    };
+    assert_eq!(
+        attachments
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect::<Vec<_>>(),
+        vec![body]
+    );
+    a.trash(std::slice::from_ref(&id)).unwrap();
+    a.sync_push(&remote).unwrap();
+    assert_eq!(a.empty_trash().unwrap(), vec![id.clone()]);
+
+    let new_png = png_bytes(179);
+    assert_ne!(new_png, initial_png);
+    fs::write(b_dir.join(&png), &new_png).unwrap();
+    let b_body_before_push = fs::read(b_dir.join(body)).unwrap();
+    let b_png_before_push = fs::read(b_dir.join(&png)).unwrap();
+    assert_eq!(b_body_before_push, old_body);
+    assert_eq!(b_png_before_push, new_png);
+    mark_dirty(b);
+    let published_b = b.sync_push(&remote).unwrap();
+    assert_eq!(published_b.seq, Some(1));
+    assert_eq!(
+        b.sync_status().unwrap().cursors[&a_device],
+        original_peer_cursor
+    );
+    let b_batch: RemoteBatch = serde_json::from_slice(
+        &remote
+            .get(&format!("batches/{peer}/1.json"))
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(b_batch.changes.len(), 1);
+    let change = &b_batch.changes[0];
+    assert_eq!(change.item_id, id);
+    let ChangeBody::Update { attachments, .. } = &change.body else {
+        panic!("B 应只推送同路径的图片更新");
+    };
+    assert_eq!(
+        attachments
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect::<Vec<_>>(),
+        vec![png.as_str()]
+    );
+    println!("B 第一次推送只含图片变化；A 在 B 上的游标仍是 {original_peer_cursor}");
+
+    assert_eq!(a.sync_pull(&remote).unwrap().batches, 1);
+    let not_revived = a.item(&id).is_err() && a.trash_snapshot().unwrap().is_empty();
+    let archive = a.info().root.join(".fullfold/sync/purge-recovery");
+    let key = format!(
+        "{:x}",
+        Sha256::digest(format!("{id}\n{}", change.change_id))
+    );
+    let manifest = fs::read(archive.join("manifests").join(format!("{key}.json"))).unwrap();
+    let entries: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
+
+    let evidence = std::env::var_os("FULLFOLD_TEST_PURGE_PAIRING_EVIDENCE")
+        .map_or_else(|| root.path().join("retrieved"), PathBuf::from);
+    fs::create_dir_all(&evidence).unwrap();
+    fs::write(evidence.join("manifest.json"), manifest).unwrap();
+    println!("A 推送时的正文 SHA-256 {:x}", Sha256::digest(&a_body));
+    let mut pairs_match = true;
+    for (relative, before) in [(body, b_body_before_push), (&png, b_png_before_push)] {
+        let entry = entries["attachments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["path"] == relative)
+            .unwrap();
+        let hash = entry["sha256"].as_str().unwrap();
+        let from_b = evidence.join("b-before").join(relative);
+        let from_archive = evidence.join("a-restored").join(relative);
+        fs::create_dir_all(from_b.parent().unwrap()).unwrap();
+        fs::create_dir_all(from_archive.parent().unwrap()).unwrap();
+        fs::write(&from_b, &before).unwrap();
+        fs::copy(archive.join("objects").join(hash), &from_archive).unwrap();
+        let restored = fs::read(from_archive).unwrap();
+        assert_eq!(format!("{:x}", Sha256::digest(&restored)), hash);
+        assert_eq!(restored.len() as u64, entry["bytes"].as_u64().unwrap());
+        let equal = restored == before;
+        pairs_match &= equal;
+        println!(
+            "{relative}: B SHA-256 {:x}, A 归档 SHA-256 {hash}, 逐字节一致 {equal}",
+            Sha256::digest(&before)
+        );
+    }
+    let restored_md = fs::read_to_string(evidence.join("a-restored").join(body)).unwrap();
+    let link_matches = restored_md.contains(&format!("]({relative_png})"))
+        && evidence
+            .join("a-restored")
+            .join("files")
+            .join(relative_png)
+            .is_file();
+    println!("相对图链指向取回 PNG {link_matches}；A 条目未复活 {not_revived}");
+    assert!(
+        pairs_match && link_matches && not_revived,
+        "A 的清单必须取回 B 推送前的正文和同版原图，且不复活条目"
+    );
+}

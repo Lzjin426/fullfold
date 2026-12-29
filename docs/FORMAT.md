@@ -92,6 +92,10 @@
 - **维护回收（`staging::recover`）**：在 `staging` 与旧版 `tmp` 目录上获取 `staging.lock` 后清理：有 `owner.lock` 且能取得其非阻塞独占锁的目录 = owner 进程已退出 → 删除整目录；有 `owner.lock` 但锁仍被占用 = 活跃任务（无论 mtime 多老）→ 保留；无 `owner.lock` 的目录/文件或旧 `tmp` 条目只在全部内容 mtime 均 ≥ 7 天时视为遗留垃圾删除，不按 PID 判活。
 - 只读打开不触发上述回收，避免误删其它进程正在使用的暂存。
 
+### 清空后的云同步原稿
+
+收到本机已清空条目的对端更新时，Fullfold 将可核实的原件保存在图库的 `.fullfold/sync/purge-recovery/`，条目不会重新加入图库。按 `manifests/` 中的 `change.item_id` 和 `change.change_id` 找到目标版本，将 `attachments` 中每个文件从 `objects/<sha256>` 复制到新建空目录里的对应 `path`。保留 `files/` 的相对路径，打开 `files/content.md` 时才能找到其配图。`complete` 为 `false` 或缺失时，清单只用于提取可核实文件，缺失的原稿内容无法由该批次确定。
+
 ## 7. 视频下载租约与回收站一致性
 
 - **下载租约与工作目录**：同一条目同一时刻只允许一个活跃下载。租约工作目录位于 `<meta>/cache/video-downloads/<条目ID>/<token>/`（`<token>` 形如 `download_<26位>`），目录内 `owner.lock` 持有 OS 独占锁作为进程存活租约，进程退出/崩溃时由 OS 自动释放。条目 `files/.download.lock` 只保存当前 token 文本作为关闭状态的哨兵，不在条目目录树内长期持有打开句柄，因此条目目录在 Windows 上仍可整体移动；下载正常结束清理工作目录与哨兵，移入/恢复回收站成功后也会移除旧哨兵。

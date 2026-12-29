@@ -22,8 +22,11 @@ const RECOVERY_DIR: &str = "purge-recovery";
 struct RecoveryManifest {
     /// 原始对端变更，恢复时可以核对条目 ID、批次内版本与变动字段。
     change: SyncChange,
-    /// 对端变更覆盖后的已知原件清单，字节保存在 objects/<sha256>。
+    /// 本批次能核实版本的原件，字节保存在 objects/<sha256>。
     attachments: Vec<AttachmentRef>,
+    /// 旧批次只有变化的原件可核对；原件齐套时才能据此恢复整份原稿。
+    #[serde(default)]
+    complete: bool,
 }
 
 fn archive_dir(meta: &Path) -> PathBuf {
@@ -96,40 +99,11 @@ pub(super) fn receipt_attachments(
     Ok(read_receipt(&archive, change)?.map(|receipt| receipt.attachments))
 }
 
-pub(super) fn archived_attachments(
-    meta: &Path,
-    item_id: &str,
-    change_id: &str,
-) -> Result<Vec<AttachmentRef>> {
-    let archive = archive_dir(meta);
-    if checked_directory(&meta.join("sync"), false)?
-        && checked_directory(&archive, false)?
-        && checked_directory(&archive.join("manifests"), false)?
-        && let Some(manifest) = read_manifest(&archive, item_id, change_id)?
-    {
-        return Ok(manifest.attachments);
-    }
-    Err(CoreError::Corrupt("缺少已记录的对端恢复前版清单".into()))
-}
-
-pub(super) fn has_manifests(meta: &Path) -> Result<bool> {
-    let archive = archive_dir(meta);
-    let receipts = archive.join("manifests");
-    if !checked_directory(&meta.join("sync"), false)?
-        || !checked_directory(&archive, false)?
-        || !checked_directory(&receipts, false)?
-    {
-        return Ok(false);
-    }
-    Ok(fs::read_dir(receipts)?.next().transpose()?.is_some())
-}
-
 /// 先核对并保存每份内容寻址原件，再发布变更清单。重复拉取复用同一副本和清单。
 pub(super) fn preserve(
     meta: &Path,
     storage: &dyn SyncStorage,
     change: &SyncChange,
-    previous: impl FnOnce() -> Result<Vec<AttachmentRef>>,
     incoming: &BTreeMap<String, Vec<u8>>,
 ) -> Result<()> {
     let archive = archive_dir(meta);
@@ -140,45 +114,32 @@ pub(super) fn preserve(
     checked_directory(&archive.join("manifests"), true)?;
 
     let existing = read_receipt(&archive, change)?;
-    let attachments = if let Some(manifest) = &existing {
-        manifest.attachments.clone()
-    } else {
-        let (baseline, changed) = match &change.body {
-            ChangeBody::Create { attachments, .. } => (Vec::new(), attachments),
-            ChangeBody::Update {
-                fields,
-                attachments,
-                ..
-            } => {
-                let deletion_only = attachments.is_empty()
-                    && fields.title.is_none()
-                    && fields.tags.is_none()
-                    && fields.extra.is_empty()
-                    && fields
-                        .deleted_at
-                        .as_ref()
-                        .is_some_and(|deleted| deleted.value.is_some());
-                (
-                    if deletion_only {
-                        Vec::new()
-                    } else {
-                        previous()?
-                    },
-                    attachments,
-                )
+    let (attachments, complete) = match &change.body {
+        ChangeBody::Create { attachments, .. } => (attachments.as_slice(), true),
+        ChangeBody::Update {
+            base,
+            fields,
+            attachments,
+        } => {
+            let deletion_only = attachments.is_empty()
+                && fields.title.is_none()
+                && fields.tags.is_none()
+                && fields.extra.is_empty()
+                && fields.deleted_at.as_ref().is_some_and(|deleted| deleted.value.is_some());
+            if deletion_only {
+                (&[][..], true)
+            } else if let Some(recovery) = &base.recovery_attachments {
+                (recovery.as_slice(), true)
+            } else {
+                // 其他设备的正文不能证明本批次的版本。旧批次只保存其明确引用的文件。
+                (attachments.as_slice(), false)
             }
-            ChangeBody::Library { .. } => {
-                return Err(CoreError::Corrupt("图库配置没有条目原稿".into()));
-            }
-        };
-        let mut paths: BTreeMap<_, _> = baseline
-            .into_iter()
-            .map(|file| (file.path.clone(), file))
-            .collect();
-        paths.extend(changed.iter().map(|file| (file.path.clone(), file.clone())));
-        paths.into_values().collect()
+        }
+        ChangeBody::Library { .. } => {
+            return Err(CoreError::Corrupt("图库配置没有条目原稿".into()));
+        }
     };
-    for file in &attachments {
+    for file in attachments {
         validate_attachment_path(&file.path)?;
         validate_sha256(&file.sha256)?;
         let path = objects.join(&file.sha256);
@@ -209,12 +170,15 @@ pub(super) fn preserve(
         }
         atomic_write(&path, bytes)?;
     }
-    if existing.is_none() {
+    if existing.as_ref().is_none_or(|manifest| {
+        manifest.attachments != attachments || manifest.complete != complete
+    }) {
         atomic_write_json(
             &receipt_path(&archive, &change.item_id, &change.change_id),
             &RecoveryManifest {
                 change: change.clone(),
-                attachments,
+                attachments: attachments.to_vec(),
+                complete,
             },
         )?;
     }

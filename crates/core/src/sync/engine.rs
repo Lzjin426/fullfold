@@ -345,12 +345,7 @@ impl Fullfold {
                         store.clear_blocked(&item_id)?;
                         continue;
                     };
-                    let change = SyncChange {
-                        change_id: pending.stamp,
-                        item_id: item_id.clone(),
-                        device_version: pending.device_version,
-                        body: pending.body,
-                    };
+                    let change = prepare_pending_change(&store, &item_id, pending)?;
                     let mut acc = AttachmentBudgetAcc::new(budget);
                     if let Err(exceeded) = acc.try_add(&change) {
                         store.block_pending(&item_id, &exceeded.detail())?;
@@ -431,12 +426,7 @@ impl Fullfold {
                             let mut changes = Vec::with_capacity(pending.len());
                             let mut blocked_this_call: Option<(String, String)> = None;
                             for (item_id, pending) in pending {
-                                let change = SyncChange {
-                                    change_id: pending.stamp,
-                                    item_id: item_id.clone(),
-                                    device_version: pending.device_version,
-                                    body: pending.body,
-                                };
+                                let change = prepare_pending_change(&store, &item_id, pending)?;
                                 if let Err(exceeded) = budget_acc.try_add(&change) {
                                     if changes.is_empty() {
                                         store.block_pending(&item_id, &exceeded.detail())?;
@@ -1093,9 +1083,8 @@ impl Fullfold {
                 match self.locate(&change.item_id) {
                     Ok(_) => {}
                     Err(CoreError::NotFound(_)) => {
-                        if let Some(baseline) = store.purged_attachment_base(&change.item_id)? {
-                            let previous = store.purged_recovery_head(&change.item_id, &batch.device_id)?;
-                            recovery.push((change, baseline, previous));
+                        if store.is_locally_purged(&change.item_id)? {
+                            recovery.push(change);
                         }
                     }
                     Err(error) => return Err(error),
@@ -1103,57 +1092,15 @@ impl Fullfold {
             }
             recovery
         };
-        for (change, baseline, previous) in recovery {
-            // 恢复仍需要的既有原件时不持图库写锁；清单最后原子提交。
-            purged::preserve(
-                self.meta_path(),
-                storage,
-                change,
-                || self.purged_previous_attachments(storage, batch, change, baseline, previous),
-                incoming,
-            )?;
+        for change in recovery {
+            // 网络读不持图库写锁；清单在所有已确认对象落盘后提交。
+            purged::preserve(self.meta_path(), storage, change, incoming)?;
         }
         Ok(())
     }
 
-    fn purged_previous_attachments(
-        &self,
-        storage: &dyn SyncStorage,
-        batch: &RemoteBatch,
-        change: &SyncChange,
-        baseline: Vec<AttachmentRef>,
-        previous: Option<PurgedRecoveryHead>,
-    ) -> Result<Vec<AttachmentRef>> {
-        let meta = self.meta_path();
-        if let Some(previous) = previous {
-            if previous.seq >= batch.seq {
-                return Err(CoreError::Corrupt("重放旧批次缺少原恢复清单，不能套用后续版本".into()));
-            }
-            return purged::archived_attachments(meta, &change.item_id, &previous.change_id);
-        }
-        // 旧候选已写清单但没有记录来源基线。仅从同一来源的紧邻批次核对，
-        // 不通过文件时间，也不拿另一来源或未归档的快照作为前版。
-        if batch.seq > 1 && purged::has_manifests(meta)? {
-            let seq = batch.seq - 1;
-            let key = batch_key(&batch.device_id, seq);
-            let raw = storage.get(&key)?
-                .ok_or_else(|| CoreError::Corrupt(format!("缺少可核对的远端前版批次：{key}")))?;
-            let previous: RemoteBatch = serde_json::from_slice(&raw)
-                .map_err(|error| CoreError::Corrupt(format!("远端前版批次解析失败：{error}")))?;
-            validate_batch(&previous, &batch.device_id, seq, &batch.library_id)?;
-            if let Some(previous_change) = previous.changes.iter().rev()
-                .find(|entry| entry.item_id == change.item_id)
-                && let Some(attachments) = purged::receipt_attachments(meta, previous_change)?
-                && !attachments.is_empty()
-            {
-                return Ok(attachments);
-            }
-        }
-        Ok(baseline)
-    }
-
     fn purged_recovery_ready(&self, store: &SyncStore, change: &SyncChange) -> Result<bool> {
-        if store.purged_attachment_base(&change.item_id)?.is_none() {
+        if !store.is_locally_purged(&change.item_id)? {
             return Ok(false);
         }
         if purged::receipt_attachments(self.meta_path(), change)?.is_none() {
@@ -1663,15 +1610,32 @@ fn batch_key(device_id: &str, seq: u64) -> String {
     format!("{BATCHES_PREFIX}{device_id}/{seq}.json")
 }
 
+fn prepare_pending_change(
+    store: &SyncStore,
+    item_id: &str,
+    pending: PendingChange,
+) -> Result<SyncChange> {
+    let mut body = pending.body;
+    if let ChangeBody::Update { base, attachments, .. } = &mut body {
+        // 增量比较与恢复引用必须使用同一提交者基线，不能依赖接收端最后一版。
+        let mut recovery = store.get_baseline(item_id)?.unwrap_or_default().attachments;
+        merge_baseline_attachments(&mut recovery, attachments);
+        if !recovery.is_empty() {
+            base.recovery_attachments = Some(recovery);
+        }
+    }
+    Ok(SyncChange {
+        change_id: pending.stamp,
+        item_id: item_id.to_owned(),
+        device_version: pending.device_version,
+        body,
+    })
+}
+
 fn collect_batch_attachments(batch: &RemoteBatch) -> Vec<AttachmentRef> {
     let mut unique: BTreeMap<String, AttachmentRef> = BTreeMap::new();
     for change in &batch.changes {
-        let attachments = match &change.body {
-            ChangeBody::Create { attachments, .. } => attachments.as_slice(),
-            ChangeBody::Update { attachments, .. } => attachments.as_slice(),
-            ChangeBody::Library { .. } => &[],
-        };
-        for attachment in attachments {
+        for attachment in change.body.published_attachments() {
             unique
                 .entry(attachment.sha256.clone())
                 .or_insert_with(|| attachment.clone());
@@ -1682,14 +1646,11 @@ fn collect_batch_attachments(batch: &RemoteBatch) -> Vec<AttachmentRef> {
 
 fn find_attachment_source(batch: &RemoteBatch, sha256: &str) -> Option<(String, String)> {
     for change in &batch.changes {
-        let attachments = match &change.body {
-            ChangeBody::Create { attachments, .. } => attachments.as_slice(),
-            ChangeBody::Update { attachments, .. } => attachments.as_slice(),
-            ChangeBody::Library { .. } => &[],
-        };
-        if let Some(attachment) = attachments
+        if let Some(attachment) = change
+            .body
+            .published_attachments()
             .iter()
-            .find(|attachment| attachment.sha256 == sha256)
+            .find(|file| file.sha256 == sha256)
         {
             return Some((change.item_id.clone(), attachment.path.clone()));
         }
@@ -2160,6 +2121,7 @@ fn pending_after_baseline(
                 deleted_version: baseline.deleted_version.clone(),
                 fields: baseline.field_versions.clone(),
                 attachments: BTreeMap::new(),
+                recovery_attachments: None,
             },
             attachments: Vec::new(),
         },
