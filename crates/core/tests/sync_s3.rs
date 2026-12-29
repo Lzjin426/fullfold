@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use fullfold_core::sync::s3::{S3Config, S3Storage};
 use fullfold_core::sync::{
-    ChangeBody, ConditionalPut, DeviceProgress, LibraryConfig, RemoteBatch, RemoteLibrary,
-    SYNC_PROTOCOL, SyncChange, SyncStorage,
+    BoundedObject, ChangeBody, ConditionalPut, DeviceProgress, LibraryConfig, RemoteBatch,
+    RemoteLibrary, SYNC_PROTOCOL, SyncChange, SyncStorage,
 };
 use fullfold_core::{Backend, CloudSyncProvider, CloudSyncTarget, Fullfold};
 
@@ -1029,4 +1029,34 @@ fn s3_long_retry_after_is_returned_without_shortening_or_sleeping() {
     let error = test_storage(&server.endpoint()).get("library.json").unwrap_err();
     assert_eq!(error.cloud_sync_retry_after(), Some(Duration::from_secs(240)));
     assert_eq!(server.requests().len(), 1);
+}
+
+#[test]
+fn s3_bounded_get_respects_limit_and_reports_missing() {
+    let server = StubServer::start(|request| {
+        if request.target.contains("small") {
+            StubResponse::new(200, vec![], b"12345".to_vec())
+        } else if request.target.contains("large") {
+            StubResponse::new(200, vec![], vec![b'x'; 8192])
+        } else {
+            StubResponse::new(404, vec![], Vec::new())
+        }
+    });
+    let storage = test_storage(&server.endpoint());
+    assert_eq!(
+        storage.get_bounded("small", 5).unwrap(),
+        BoundedObject::Found(b"12345".to_vec())
+    );
+    assert_eq!(
+        storage.get_bounded("small", 4).unwrap(),
+        BoundedObject::TooLarge { bytes_read: 0 }
+    );
+    assert_eq!(
+        storage.get_bounded("large", 100).unwrap(),
+        BoundedObject::TooLarge { bytes_read: 0 }
+    );
+    assert_eq!(
+        storage.get_bounded("absent", 100).unwrap(),
+        BoundedObject::Missing
+    );
 }

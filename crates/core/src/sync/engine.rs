@@ -31,7 +31,7 @@ use crate::sync::state::{
     pending_update_against_baseline,
     recompute_pending, snapshot_item, synced_field_value,
 };
-use crate::sync::storage::{ConditionalPut, SyncStorage};
+use crate::sync::storage::{BoundedObject, ConditionalPut, SyncStorage};
 use crate::util::{atomic_write, hex_lower, new_id, normalize_tags};
 
 const LIBRARY_KEY: &str = "library.json";
@@ -114,6 +114,11 @@ pub(super) enum AttachmentPreflightFailure {
 pub(super) struct PreflightAttachments {
     pub(super) bytes: BTreeMap<String, Vec<u8>>,
     pub(super) failed: BTreeMap<String, AttachmentPreflightFailure>,
+}
+
+enum PreflightOutcome {
+    Ready(PreflightAttachments),
+    Paused,
 }
 
 impl PreflightAttachments {
@@ -916,10 +921,10 @@ impl Fullfold {
             }
         }
 
+        let pending_retries_at_start = purged::pending_retry_ids(self.meta_path())?;
         let mut report = PullReport::default();
         let mut deferred: Vec<DeferredBatch> = Vec::new();
-        let mut download_usage = purged::DownloadUsage::default();
-        let mut recovery_paused = false;
+        let mut paused_devices: HashSet<String> = HashSet::new();
         loop {
             let mut progressed = false;
             // 先重试之前缺少前置条目的批次（本地应用，锁内完成）。
@@ -959,8 +964,8 @@ impl Fullfold {
             }
             // 再按设备进度补齐游标之后的批次：网络下载在锁外，应用前重新校验并加锁。
             for (device, latest_seq) in &device_latest {
-                if recovery_paused {
-                    break;
+                if paused_devices.contains(device) {
+                    continue;
                 }
                 if deferred.iter().any(|item| &item.device == device) {
                     continue;
@@ -988,19 +993,27 @@ impl Fullfold {
                     let batch: RemoteBatch = serde_json::from_slice(&batch_bytes)
                         .map_err(|error| CoreError::Corrupt(format!("批次解析失败：{error}")))?;
                     validate_batch(&batch, device, next_seq, &library_id)?;
-                    let preflight = self.preflight_attachments(
+                    let mut batch_usage = purged::DownloadUsage::default();
+                    let preflight = match self.preflight_attachments(
                         storage,
                         &batch,
-                        &mut download_usage,
-                    )?;
+                        recovery_budget,
+                        &mut batch_usage,
+                    )? {
+                        PreflightOutcome::Ready(preflight) => preflight,
+                        PreflightOutcome::Paused => {
+                            paused_devices.insert(device.clone());
+                            break;
+                        }
+                    };
                     if !self.preflight_purged_recovery(
                         storage,
                         &batch,
                         &preflight,
                         recovery_budget,
-                        &mut download_usage,
+                        &mut batch_usage,
                     )? {
-                        recovery_paused = true;
+                        paused_devices.insert(device.clone());
                         break;
                     }
                     let mut defer_this = false;
@@ -1050,13 +1063,19 @@ impl Fullfold {
                     }
                 }
             }
-            if recovery_paused || deferred.is_empty() {
+            if deferred.is_empty() {
                 break;
             }
             if !progressed {
                 break;
             }
         }
+        purged::retry_pending(
+            self.meta_path(),
+            storage,
+            recovery_budget,
+            &pending_retries_at_start,
+        )?;
         if let Some(item) = deferred.first() {
             return Err(CoreError::NotFound(format!(
                 "同步缺少前置条目：设备 {} 批次 {} 引用的条目尚未同步",
@@ -1093,8 +1112,9 @@ impl Fullfold {
         &self,
         storage: &dyn SyncStorage,
         batch: &RemoteBatch,
+        budget: AttachmentBudget,
         usage: &mut purged::DownloadUsage,
-    ) -> Result<PreflightAttachments> {
+    ) -> Result<PreflightOutcome> {
         let mut preflight = PreflightAttachments::default();
         for change in &batch.changes {
             for attachment in change.body.changed_attachments() {
@@ -1107,14 +1127,26 @@ impl Fullfold {
                     preflight.bytes.insert(attachment.sha256.clone(), bytes);
                     continue;
                 }
+                if !usage.fits(budget, attachment.bytes) {
+                    return Ok(PreflightOutcome::Paused);
+                }
+                let remaining = budget.max_bytes.saturating_sub(usage.bytes);
                 let att_key = format!("{ATTACHMENTS_PREFIX}{}", attachment.sha256);
-                match storage.get(&att_key)? {
-                    None => {
+                match storage.get_bounded(&att_key, remaining)? {
+                    BoundedObject::Missing => {
+                        usage.record_download(0);
                         preflight
                             .failed
                             .insert(attachment.sha256.clone(), AttachmentPreflightFailure::Missing);
                     }
-                    Some(bytes) => {
+                    BoundedObject::TooLarge { bytes_read } => {
+                        usage.record_download(bytes_read.min(remaining));
+                        preflight.failed.insert(
+                            attachment.sha256.clone(),
+                            AttachmentPreflightFailure::Invalid(attachment.path.clone()),
+                        );
+                    }
+                    BoundedObject::Found(bytes) => {
                         usage.record_download(bytes.len() as u64);
                         if bytes.len() as u64 != attachment.bytes
                             || sha256_hex(&bytes) != attachment.sha256
@@ -1130,7 +1162,7 @@ impl Fullfold {
                 }
             }
         }
-        Ok(preflight)
+        Ok(PreflightOutcome::Ready(preflight))
     }
 
     fn preflight_purged_recovery(
@@ -2728,6 +2760,26 @@ mod tests {
             }
             Ok(value)
         }
+        fn get_bounded(&self, key: &str, max_bytes: u64) -> Result<BoundedObject> {
+            self.gets.borrow_mut().push(key.to_string());
+            if self.fail_once.borrow().as_deref() == Some(key) {
+                *self.fail_once.borrow_mut() = None;
+                return Err(CoreError::Io(std::io::Error::other(
+                    "injected recovery read fault",
+                )));
+            }
+            let value = self.inner.get_bounded(key, max_bytes)?;
+            if key.starts_with("attachments/") {
+                let read = match &value {
+                    BoundedObject::Found(bytes) => bytes.len() as u64,
+                    BoundedObject::TooLarge { bytes_read } => *bytes_read,
+                    BoundedObject::Missing => 0,
+                };
+                self.attachment_bytes
+                    .set(self.attachment_bytes.get() + read);
+            }
+            Ok(value)
+        }
         fn put(&self, key: &str, bytes: &[u8]) -> Result<()> {
             self.puts.borrow_mut().push(key.to_string());
             self.inner.put(key, bytes)
@@ -2960,5 +3012,336 @@ mod tests {
             serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
         assert_eq!(record["complete"], true);
         assert_eq!(record["attachments"].as_array().unwrap().len(), refs.len());
+    }
+
+    #[test]
+    fn receive_budget_checks_incremental_get_before_requesting_and_continues_later() {
+        let root = tempfile::tempdir().unwrap();
+        let (library, remote, id, refs) = purged_recovery_fixture(root.path());
+        let declared = refs[0].bytes;
+        assert!(declared > 1);
+        let starved = AttachmentBudget::with_limits(1, declared - 1);
+        let probe = CountingGetStorage::new(&remote);
+        let first = library.sync_pull_with_budget(&probe, starved).unwrap();
+        assert_eq!(first.batches, 0);
+        assert!(
+            probe.attachment_gets().is_empty(),
+            "余额不足以容纳声明大小时不得发起增量附件 GET: {:?}",
+            probe.attachment_gets()
+        );
+        assert!(!peer_manifest(root.path(), &id).exists());
+        assert_eq!(
+            library
+                .sync_status()
+                .unwrap()
+                .cursors
+                .get("peer_device")
+                .copied()
+                .unwrap_or(0),
+            0
+        );
+
+        let later_probe = CountingGetStorage::new(&remote);
+        let later = library
+            .sync_pull_with_budget(&later_probe, AttachmentBudget::protocol())
+            .unwrap();
+        assert_eq!(later.batches, 1);
+        assert_eq!(later_probe.attachment_gets().len(), refs.len());
+        let record: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(peer_manifest(root.path(), &id)).unwrap())
+                .unwrap();
+        assert_eq!(record["complete"], true);
+    }
+
+    #[test]
+    fn budget_paused_first_device_does_not_starve_other_devices() {
+        let root = tempfile::tempdir().unwrap();
+        let (library, remote, _id, _refs) = purged_recovery_fixture(root.path());
+        let library_id = library.info().id;
+        let other = "zz_peer";
+        let config = LibraryConfig {
+            clip_tags: vec!["after-a".to_string()],
+            tag_styles: serde_json::json!({}),
+            ..Default::default()
+        };
+        let batch = RemoteBatch {
+            protocol: SYNC_PROTOCOL,
+            library_id: library_id.clone(),
+            device_id: other.to_string(),
+            seq: 1,
+            changes: vec![SyncChange {
+                change_id: format!("{other}-1"),
+                item_id: LIBRARY_ITEM_ID.to_string(),
+                device_version: 1,
+                body: ChangeBody::Library { config },
+            }],
+        };
+        remote
+            .put(&batch_key(other, 1), &serde_json::to_vec(&batch).unwrap())
+            .unwrap();
+        let progress = DeviceProgress {
+            protocol: SYNC_PROTOCOL,
+            library_id,
+            device_id: other.to_string(),
+            latest_seq: 1,
+        };
+        remote
+            .put(&progress_key(other), &serde_json::to_vec(&progress).unwrap())
+            .unwrap();
+        let probe = CountingGetStorage::new(&remote);
+        let report = library
+            .sync_pull_with_budget(&probe, AttachmentBudget::with_limits(2, u64::MAX))
+            .unwrap();
+        assert_eq!(
+            library
+                .sync_status()
+                .unwrap()
+                .cursors
+                .get(other)
+                .copied(),
+            Some(1),
+            "首设备恢复分段不得饿死后续设备（report={report:?} gets={:?}）",
+            probe.attachment_gets()
+        );
+    }
+
+    #[test]
+    fn pending_missing_recovery_object_is_retried_on_next_sync() {
+        let root = tempfile::tempdir().unwrap();
+        let (library, remote, id, refs) = purged_recovery_fixture(root.path());
+        let missing = refs[2].clone();
+        let missing_key = format!("{ATTACHMENTS_PREFIX}{}", missing.sha256);
+        let parked = root.path().join("parked-recovery-object");
+        std::fs::rename(remote.root().join(&missing_key), &parked).unwrap();
+
+        let first_probe = CountingGetStorage::new(&remote);
+        let first = library
+            .sync_pull_with_budget(&first_probe, AttachmentBudget::protocol())
+            .unwrap();
+        assert_eq!(first.batches, 1);
+        let manifest = peer_manifest(root.path(), &id);
+        let record: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+        assert_eq!(record["complete"], false);
+        assert!(record["missing"].as_array().unwrap().iter().any(|entry| {
+            entry["path"] == missing.path.as_str()
+                && entry["sha256"] == missing.sha256.as_str()
+        }));
+
+        std::fs::rename(&parked, remote.root().join(&missing_key)).unwrap();
+        let retry_probe = CountingGetStorage::new(&remote);
+        let second = library
+            .sync_pull_with_budget(&retry_probe, AttachmentBudget::protocol())
+            .unwrap();
+        assert_eq!(second.batches, 0);
+        assert_eq!(
+            retry_probe.attachment_gets(),
+            vec![missing_key.clone()],
+            "下次同步应只重试缺失对象"
+        );
+        let record: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+        assert_eq!(record["complete"], true);
+        assert_eq!(record["attachments"].as_array().unwrap().len(), refs.len());
+        assert!(library.item(&id).is_err());
+
+        let before = std::fs::read(&manifest).unwrap();
+        let idle_probe = CountingGetStorage::new(&remote);
+        library
+            .sync_pull_with_budget(&idle_probe, AttachmentBudget::protocol())
+            .unwrap();
+        assert!(idle_probe.attachment_gets().is_empty());
+        assert_eq!(std::fs::read(&manifest).unwrap(), before);
+    }
+
+    #[test]
+    fn recovery_bounded_read_rejects_oversized_payload_without_charging_unread_bytes() {
+        let root = tempfile::tempdir().unwrap();
+        let (library, remote, id, refs) = purged_recovery_fixture(root.path());
+        let oversized = refs[2].clone();
+        let key = format!("{ATTACHMENTS_PREFIX}{}", oversized.sha256);
+        remote.put(&key, &vec![b'x'; 1000]).unwrap();
+        let budget = AttachmentBudget::with_limits(16, 50);
+        let probe = CountingGetStorage::new(&remote);
+        let pull = library.sync_pull_with_budget(&probe, budget).unwrap();
+        assert_eq!(pull.batches, 1);
+        assert_eq!(probe.attachment_gets().len(), 4);
+        let record: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(peer_manifest(root.path(), &id)).unwrap())
+                .unwrap();
+        assert_eq!(record["complete"], false);
+        assert!(record["missing"].as_array().unwrap().iter().any(|entry| {
+            entry["path"] == oversized.path.as_str() && entry["reason"] == "invalid"
+        }));
+        assert_eq!(record["attachments"].as_array().unwrap().len(), 3);
+        let archive = root.path().join("lib/.fullfold/sync/purge-recovery/objects");
+        assert!(!archive.join(&oversized.sha256).exists());
+        for kept in [&refs[0], &refs[1], &refs[3]] {
+            assert!(archive.join(&kept.sha256).is_file());
+        }
+    }
+
+    #[test]
+    fn recovery_short_declared_object_charges_actual_bytes_and_segments() {
+        let root = tempfile::tempdir().unwrap();
+        let (library, remote, id, refs) = purged_recovery_fixture(root.path());
+        let bad = refs[2].clone();
+        let key = format!("{ATTACHMENTS_PREFIX}{}", bad.sha256);
+        remote.put(&key, &vec![b'y'; 40]).unwrap();
+        // 声明 16 字节但实际 40 字节：按实际计入后 delta(16)+old1(16)+40=72，
+        // 剩余 old3 不能在本轮继续，不能按声明值 16 误算成 64 而强行完成。
+        let budget = AttachmentBudget::with_limits(16, 72);
+        let first_probe = CountingGetStorage::new(&remote);
+        let first = library.sync_pull_with_budget(&first_probe, budget).unwrap();
+        assert_eq!(first.batches, 0);
+        let manifest = peer_manifest(root.path(), &id);
+        assert!(!manifest.exists());
+        assert_eq!(archive_object_names(&library).len(), 2);
+
+        let second_probe = CountingGetStorage::new(&remote);
+        let second = library.sync_pull_with_budget(&second_probe, budget).unwrap();
+        assert_eq!(second.batches, 1);
+        let record: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+        assert_eq!(record["complete"], false);
+        assert_eq!(record["attachments"].as_array().unwrap().len(), 3);
+        assert!(record["missing"].as_array().unwrap().iter().any(|entry| {
+            entry["path"] == bad.path.as_str() && entry["reason"] == "invalid"
+        }));
+        assert_eq!(archive_object_names(&library).len(), 3);
+    }
+
+    #[test]
+    fn recovery_missing_delta_404_consumes_budget_count_and_retries_later() {
+        let root = tempfile::tempdir().unwrap();
+        let (library, remote, id, refs) = purged_recovery_fixture(root.path());
+        let delta = refs[0].clone();
+        let delta_key = format!("{ATTACHMENTS_PREFIX}{}", delta.sha256);
+        std::fs::remove_file(remote.root().join(&delta_key)).unwrap();
+        let budget = AttachmentBudget::with_limits(2, u64::MAX);
+        let probe1 = CountingGetStorage::new(&remote);
+        assert_eq!(
+            library.sync_pull_with_budget(&probe1, budget).unwrap().batches,
+            0
+        );
+        assert_eq!(
+            probe1.attachment_gets(),
+            vec![
+                delta_key.clone(),
+                format!("{ATTACHMENTS_PREFIX}{}", refs[1].sha256)
+            ]
+        );
+        let probe2 = CountingGetStorage::new(&remote);
+        assert_eq!(
+            library.sync_pull_with_budget(&probe2, budget).unwrap().batches,
+            0
+        );
+        assert_eq!(
+            probe2.attachment_gets(),
+            vec![
+                delta_key.clone(),
+                format!("{ATTACHMENTS_PREFIX}{}", refs[2].sha256)
+            ]
+        );
+        let probe3 = CountingGetStorage::new(&remote);
+        assert_eq!(
+            library.sync_pull_with_budget(&probe3, budget).unwrap().batches,
+            1
+        );
+        assert_eq!(
+            probe3.attachment_gets(),
+            vec![
+                delta_key,
+                format!("{ATTACHMENTS_PREFIX}{}", refs[3].sha256)
+            ]
+        );
+        let record: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(peer_manifest(root.path(), &id)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(record["complete"], false);
+        assert_eq!(record["attachments"].as_array().unwrap().len(), 3);
+        assert!(record["missing"].as_array().unwrap().iter().any(|entry| {
+            entry["path"] == delta.path.as_str() && entry["reason"] == "missing"
+        }));
+    }
+
+    #[test]
+    fn pending_missing_recovery_survives_restart_and_transient_read_error() {
+        let root = tempfile::tempdir().unwrap();
+        let (library, remote, id, refs) = purged_recovery_fixture(root.path());
+        let missing = refs[2].clone();
+        let key = format!("{ATTACHMENTS_PREFIX}{}", missing.sha256);
+        let parked = root.path().join("parked-restart-object");
+        std::fs::rename(remote.root().join(&key), &parked).unwrap();
+        library
+            .sync_pull_with_budget(
+                &CountingGetStorage::new(&remote),
+                AttachmentBudget::protocol(),
+            )
+            .unwrap();
+        let manifest = peer_manifest(root.path(), &id);
+        let before_error = std::fs::read(&manifest).unwrap();
+        drop(library);
+        let reopened = Fullfold::open(&root.path().join("lib")).unwrap();
+        std::fs::rename(&parked, remote.root().join(&key)).unwrap();
+        let failing = CountingGetStorage::new(&remote);
+        *failing.fail_once.borrow_mut() = Some(key.clone());
+        assert!(
+            reopened
+                .sync_pull_with_budget(&failing, AttachmentBudget::protocol())
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&manifest).unwrap(), before_error);
+
+        let retry_probe = CountingGetStorage::new(&remote);
+        let retried = reopened
+            .sync_pull_with_budget(&retry_probe, AttachmentBudget::protocol())
+            .unwrap();
+        assert_eq!(retried.batches, 0);
+        assert_eq!(retry_probe.attachment_gets(), vec![key]);
+        let record: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+        assert_eq!(record["complete"], true);
+        assert_eq!(record["attachments"].as_array().unwrap().len(), refs.len());
+        assert!(reopened.item(&id).is_err());
+        let idle = CountingGetStorage::new(&remote);
+        reopened
+            .sync_pull_with_budget(&idle, AttachmentBudget::protocol())
+            .unwrap();
+        assert!(idle.attachment_gets().is_empty());
+    }
+
+    #[test]
+    fn pending_invalid_recovery_object_is_retried_after_remote_fix() {
+        let root = tempfile::tempdir().unwrap();
+        let (library, remote, id, refs) = purged_recovery_fixture(root.path());
+        let broken = refs[2].clone();
+        let key = format!("{ATTACHMENTS_PREFIX}{}", broken.sha256);
+        remote.put(&key, b"corrupt-object!!").unwrap();
+        library
+            .sync_pull_with_budget(
+                &CountingGetStorage::new(&remote),
+                AttachmentBudget::protocol(),
+            )
+            .unwrap();
+        let manifest = peer_manifest(root.path(), &id);
+        let first: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+        assert_eq!(first["complete"], false);
+        assert!(first["missing"].as_array().unwrap().iter().any(|entry| {
+            entry["path"] == broken.path.as_str() && entry["reason"] == "invalid"
+        }));
+        remote.put(&key, b"peer-old-inline-").unwrap();
+        let probe = CountingGetStorage::new(&remote);
+        library
+            .sync_pull_with_budget(&probe, AttachmentBudget::protocol())
+            .unwrap();
+        assert_eq!(probe.attachment_gets(), vec![key]);
+        let fixed: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+        assert_eq!(fixed["complete"], true);
+        assert_eq!(fixed["attachments"].as_array().unwrap().len(), refs.len());
+        assert!(library.item(&id).is_err());
     }
 }

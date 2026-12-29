@@ -16,7 +16,9 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use fullfold_core::sync::{CatalogReader, ConditionalPut, SyncStorage, WebDavStorage};
+use fullfold_core::sync::{
+    BoundedObject, CatalogReader, ConditionalPut, SyncStorage, WebDavStorage,
+};
 use fullfold_core::{
     Backend, CaptureArticle, CaptureImage, CaptureKind, CapturePayload, CaptureSource, Fullfold,
     ImportSource, Patch,
@@ -1310,4 +1312,30 @@ fn webdav_long_retry_after_is_returned_without_shortening_or_sleeping() {
     let error = storage.get("library.json").unwrap_err();
     assert_eq!(error.cloud_sync_retry_after(), Some(Duration::from_secs(240)));
     assert_eq!(server.requests().len(), 1);
+}
+
+#[test]
+fn webdav_bounded_get_respects_limit_and_reports_missing() {
+    let server = MockServer::start(|request| match request.path.as_str() {
+        "/dav/small" => MockResponse::new(200).body(b"12345".to_vec()),
+        "/dav/large" => MockResponse::new(200).body(vec![b'x'; 8192]),
+        _ => MockResponse::new(404),
+    });
+    let storage = WebDavStorage::new(&server.base_url("/dav/"), "u", "p").unwrap();
+    assert_eq!(
+        storage.get_bounded("small", 5).unwrap(),
+        BoundedObject::Found(b"12345".to_vec())
+    );
+    assert_eq!(
+        storage.get_bounded("small", 4).unwrap(),
+        BoundedObject::TooLarge { bytes_read: 0 }
+    );
+    assert_eq!(
+        storage.get_bounded("large", 100).unwrap(),
+        BoundedObject::TooLarge { bytes_read: 0 }
+    );
+    assert_eq!(
+        storage.get_bounded("absent", 100).unwrap(),
+        BoundedObject::Missing
+    );
 }

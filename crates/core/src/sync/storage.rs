@@ -1,6 +1,7 @@
 //! 最小对象存储接口与本地目录实现（用于本机临时目录模拟同一远端）。
 
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
@@ -34,6 +35,21 @@ pub struct VersionedBytes {
     pub version: String,
 }
 
+/// 有界对象读取结果：超过允许字节数时只读入不超过上限的内容（或仅用元数据拒绝），
+/// 不会把整份超大对象读进内存。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BoundedObject {
+    /// 对象不存在。
+    Missing,
+    /// 对象完整读取且不超过上限。
+    Found(Vec<u8>),
+    /// 对象超过本次允许读取的字节上限；`bytes_read` 为实际读入/计入的字节数。
+    TooLarge {
+        /// 实际读入并计入预算的字节数（不超过本次上限）。
+        bytes_read: u64,
+    },
+}
+
 /// 原子条件发布的结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConditionalPut {
@@ -56,6 +72,23 @@ fn content_version(bytes: &[u8]) -> String {
 pub trait SyncStorage {
     /// 读取对象；不存在时返回 `Ok(None)`。
     fn get(&self, key: &str) -> Result<Option<Vec<u8>>>;
+    /// 有界读取对象：最多读入 `max_bytes` 字节，超过时返回 `BoundedObject::TooLarge`。
+    ///
+    /// 本地目录、WebDAV 与 S3 会覆盖此方法以避免把超限响应整包读入内存；默认实现仅供
+    /// 最小测试替身与旧实现兼容，会先完整读取再判断大小。
+    fn get_bounded(&self, key: &str, max_bytes: u64) -> Result<BoundedObject> {
+        match self.get(key)? {
+            None => Ok(BoundedObject::Missing),
+            Some(bytes) => {
+                let length = bytes.len() as u64;
+                if length <= max_bytes {
+                    Ok(BoundedObject::Found(bytes))
+                } else {
+                    Ok(BoundedObject::TooLarge { bytes_read: length })
+                }
+            }
+        }
+    }
     /// 原子写入完整对象（覆盖同名对象）。
     fn put(&self, key: &str, bytes: &[u8]) -> Result<()>;
     /// 列举所有以 `prefix` 开头的对象键，按字典序返回。
@@ -156,6 +189,39 @@ impl SyncStorage for LocalDirStorage {
             }
             Ok(_) => fs::read(&path).map(Some).map_err(CoreError::Io),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(CoreError::Io(error)),
+        }
+    }
+
+    fn get_bounded(&self, key: &str, max_bytes: u64) -> Result<BoundedObject> {
+        let path = self.resolve(key)?;
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                Err(CoreError::Corrupt(format!("远端对象不能是符号链接：{key}")))
+            }
+            Ok(meta) if !meta.is_file() => {
+                Err(CoreError::Corrupt(format!("远端对象不是普通文件：{key}")))
+            }
+            Ok(meta) if meta.len() > max_bytes => Ok(BoundedObject::TooLarge { bytes_read: 0 }),
+            Ok(_) => {
+                let file = File::open(&path).map_err(CoreError::Io)?;
+                let length = file.metadata().map_err(CoreError::Io)?.len();
+                if length > max_bytes {
+                    return Ok(BoundedObject::TooLarge { bytes_read: 0 });
+                }
+                let mut bytes = Vec::with_capacity(length as usize);
+                let mut limited = file.take(max_bytes.saturating_add(1));
+                limited.read_to_end(&mut bytes).map_err(CoreError::Io)?;
+                if bytes.len() as u64 > max_bytes {
+                    return Ok(BoundedObject::TooLarge {
+                        bytes_read: max_bytes,
+                    });
+                }
+                Ok(BoundedObject::Found(bytes))
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Ok(BoundedObject::Missing)
+            }
             Err(error) => Err(CoreError::Io(error)),
         }
     }

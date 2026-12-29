@@ -2819,6 +2819,17 @@ impl SyncStorage for CloudSyncStorage {
         }
     }
 
+    fn get_bounded(
+        &self,
+        key: &str,
+        max_bytes: u64,
+    ) -> Result<crate::sync::BoundedObject> {
+        match self {
+            Self::WebDav(storage) => storage.get_bounded(key, max_bytes),
+            Self::S3(storage) => storage.get_bounded(key, max_bytes),
+        }
+    }
+
     fn put(&self, key: &str, bytes: &[u8]) -> Result<()> {
         match self {
             Self::WebDav(storage) => storage.put(key, bytes),
@@ -2918,6 +2929,15 @@ impl SyncStorage for CanceledStorage<'_> {
     fn get(&self, key: &str) -> Result<Option<Vec<u8>>> {
         check_cloud_sync_cancel(self.cancel)?;
         self.finish_request(self.inner.get(key))
+    }
+
+    fn get_bounded(
+        &self,
+        key: &str,
+        max_bytes: u64,
+    ) -> Result<crate::sync::BoundedObject> {
+        check_cloud_sync_cancel(self.cancel)?;
+        self.finish_request(self.inner.get_bounded(key, max_bytes))
     }
 
     fn put(&self, key: &str, bytes: &[u8]) -> Result<()> {

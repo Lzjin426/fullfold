@@ -14,7 +14,7 @@ use crate::sync::protocol::{
     AttachmentBudget, AttachmentRef, ChangeBody, SyncChange, validate_attachment_path,
     validate_sha256,
 };
-use crate::sync::storage::SyncStorage;
+use crate::sync::storage::{BoundedObject, SyncStorage};
 use crate::util::{atomic_write, atomic_write_json, hex_lower, sha256_file};
 
 const RECOVERY_DIR: &str = "purge-recovery";
@@ -50,6 +50,14 @@ struct RecoveryProgress {
     missing: Vec<UnavailableObject>,
 }
 
+/// 已写入清单但仍有缺失/无效对象的待补记录；下次正常同步按有界预算重试。
+#[derive(Serialize, Deserialize)]
+struct PendingRetry {
+    item_id: String,
+    change_id: String,
+    plan_complete: bool,
+}
+
 /// 同一次接收操作里实际完成的附件下载量（增量与恢复共用）。
 #[derive(Debug, Default, Clone, Copy)]
 pub(super) struct DownloadUsage {
@@ -63,12 +71,9 @@ impl DownloadUsage {
         self.bytes = self.bytes.saturating_add(bytes);
     }
 
-    fn fits(&self, budget: AttachmentBudget, bytes: u64) -> bool {
+    pub(super) fn fits(&self, budget: AttachmentBudget, declared_bytes: u64) -> bool {
         self.attachments < budget.max_attachments
-            && self
-                .bytes
-                .checked_add(bytes)
-                .is_some_and(|total| total <= budget.max_bytes)
+            && declared_bytes <= budget.max_bytes.saturating_sub(self.bytes)
     }
 }
 
@@ -97,6 +102,14 @@ fn progress_path(archive: &Path, item_id: &str, change_id: &str) -> PathBuf {
     archive
         .join("progress")
         .join(format!("{}.json", receipt_stem(item_id, change_id)))
+}
+
+fn retry_dir(archive: &Path) -> PathBuf {
+    archive.join("retry")
+}
+
+fn pending_path(archive: &Path, item_id: &str, change_id: &str) -> PathBuf {
+    retry_dir(archive).join(format!("{}.json", receipt_stem(item_id, change_id)))
 }
 
 fn checked_directory(path: &Path, create: bool) -> Result<bool> {
@@ -256,6 +269,31 @@ fn clear_progress(archive: &Path, change: &SyncChange) {
     }
 }
 
+fn write_pending_marker(
+    archive: &Path,
+    item_id: &str,
+    change_id: &str,
+    plan_complete: bool,
+) -> Result<()> {
+    checked_directory(&retry_dir(archive), true)?;
+    atomic_write_json(
+        &pending_path(archive, item_id, change_id),
+        &PendingRetry {
+            item_id: item_id.to_string(),
+            change_id: change_id.to_string(),
+            plan_complete,
+        },
+    )
+}
+
+fn remove_pending_marker(archive: &Path, item_id: &str, change_id: &str) {
+    let path = pending_path(archive, item_id, change_id);
+    let _ = fs::remove_file(&path);
+    if let Some(dir) = path.parent() {
+        let _ = fs::remove_dir(dir);
+    }
+}
+
 /// 先按预算分段核对并保存原件，再发布完整清单。预算不足时持久化进度并待下次继续。
 pub(super) fn preserve(
     meta: &Path,
@@ -341,13 +379,16 @@ pub(super) fn preserve(
         }
         grouped.entry(file.sha256.as_str()).or_default().push(file);
     }
-    let mut pending = false;
-    for sha in order {
+
+    // 第一阶段只做本地/入站复用与不可用判定，不消耗下载预算；先固化入站字节，
+    // 保证后续预算暂停后重试可直接复用已下载增量。
+    let mut to_fetch: Vec<&str> = Vec::new();
+    for &sha in &order {
         let refs = &grouped[sha];
         let first = refs[0];
+        let object_path = objects.join(sha);
         if verified.contains(sha) {
-            let path = objects.join(sha);
-            match fs::symlink_metadata(&path) {
+            match fs::symlink_metadata(&object_path) {
                 Ok(meta) if meta.file_type().is_file() => continue,
                 Ok(_) => return Err(CoreError::Corrupt("同步恢复原件不是普通文件".into())),
                 Err(error) if error.kind() == ErrorKind::NotFound => {
@@ -357,7 +398,6 @@ pub(super) fn preserve(
                 Err(error) => return Err(error.into()),
             }
         }
-        let object_path = objects.join(sha);
         if verify_existing_object(&object_path, first)? {
             verified.insert(sha.to_string());
             progress_changed = true;
@@ -403,25 +443,33 @@ pub(super) fn preserve(
             progress_changed = true;
             continue;
         }
-        if budget.max_attachments == 0 || first.bytes > budget.max_bytes {
-            return Err(CoreError::Unsupported(format!(
-                "单次恢复下载预算不足以容纳原件：{}",
-                first.path
-            )));
-        }
-        if !used.fits(budget, first.bytes) {
+        to_fetch.push(sha);
+    }
+
+    let mut pending = false;
+    for sha in to_fetch {
+        let refs = &grouped[sha];
+        let first = refs[0];
+        if budget.max_attachments == 0
+            || first.bytes > budget.max_bytes
+            || !used.fits(budget, first.bytes)
+        {
             pending = true;
             break;
         }
+        let remaining = budget.max_bytes.saturating_sub(used.bytes);
         let key = format!("{ATTACHMENTS_PREFIX}{sha}");
-        match storage.get(&key) {
+        let outcome = match storage.get_bounded(&key, remaining) {
+            Ok(outcome) => outcome,
             Err(error) => {
                 if progress_changed {
                     write_progress(&archive, change, &verified, &missing, plan)?;
                 }
                 return Err(error);
             }
-            Ok(None) => {
+        };
+        match outcome {
+            BoundedObject::Missing => {
                 used.record_download(0);
                 for file in refs {
                     missing.insert(
@@ -431,7 +479,17 @@ pub(super) fn preserve(
                 }
                 progress_changed = true;
             }
-            Ok(Some(bytes)) => {
+            BoundedObject::TooLarge { bytes_read } => {
+                used.record_download(bytes_read.min(remaining));
+                for file in refs {
+                    missing.insert(
+                        (file.path.clone(), file.sha256.clone()),
+                        "invalid".to_string(),
+                    );
+                }
+                progress_changed = true;
+            }
+            BoundedObject::Found(bytes) => {
                 used.record_download(bytes.len() as u64);
                 if bytes.len() as u64 != first.bytes
                     || hex_lower(&Sha256::digest(&bytes)) != first.sha256
@@ -443,7 +501,7 @@ pub(super) fn preserve(
                         );
                     }
                 } else {
-                    atomic_write(&object_path, &bytes)?;
+                    atomic_write(&objects.join(sha), &bytes)?;
                     verified.insert(sha.to_string());
                 }
                 progress_changed = true;
@@ -474,15 +532,311 @@ pub(super) fn preserve(
         })
         .collect();
     let complete = plan_complete && missing_list.is_empty();
+    if !missing_list.is_empty() {
+        write_pending_marker(&archive, &change.item_id, &change.change_id, plan_complete)?;
+    }
     atomic_write_json(
         &receipt_path(&archive, &change.item_id, &change.change_id),
         &RecoveryManifest {
             change: change.clone(),
             attachments,
             complete,
-            missing: missing_list,
+            missing: missing_list.clone(),
         },
     )?;
+    if missing_list.is_empty() {
+        remove_pending_marker(&archive, &change.item_id, &change.change_id);
+    }
     clear_progress(&archive, change);
     Ok(PreserveStatus::Ready)
+}
+
+fn pending_retries(archive: &Path) -> Result<Vec<PendingRetry>> {
+    let dir = retry_dir(archive);
+    if !checked_directory(&dir, false)? {
+        return Ok(Vec::new());
+    }
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(&dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path)?;
+        if !meta.file_type().is_file() {
+            return Err(CoreError::Corrupt("同步恢复待补记录不是普通文件".into()));
+        }
+        if path.extension().and_then(|value| value.to_str()) != Some("json") {
+            continue;
+        }
+        let pending: PendingRetry = serde_json::from_slice(&fs::read(&path)?)
+            .map_err(|error| CoreError::Corrupt(format!("同步恢复待补记录损坏：{error}")))?;
+        if path != pending_path(archive, &pending.item_id, &pending.change_id) {
+            return Err(CoreError::Corrupt("同步恢复待补记录名称不一致".into()));
+        }
+        entries.push(pending);
+    }
+    entries.sort_by(|left, right| {
+        left.item_id
+            .cmp(&right.item_id)
+            .then(left.change_id.cmp(&right.change_id))
+    });
+    Ok(entries)
+}
+
+fn save_retry_manifest(
+    archive: &Path,
+    pending: &PendingRetry,
+    manifest: &mut RecoveryManifest,
+    attachments: &BTreeMap<String, AttachmentRef>,
+    missing: &BTreeMap<(String, String), UnavailableObject>,
+    changed: bool,
+) -> Result<()> {
+    let mut attachment_list: Vec<AttachmentRef> = Vec::new();
+    for existing in &manifest.attachments {
+        if let Some(current) = attachments.get(&existing.path) {
+            attachment_list.push(current.clone());
+        }
+    }
+    for (_, current) in attachments {
+        if !attachment_list
+            .iter()
+            .any(|entry| entry.path == current.path)
+        {
+            attachment_list.push(current.clone());
+        }
+    }
+    let mut missing_list: Vec<UnavailableObject> = Vec::new();
+    for existing in &manifest.missing {
+        if let Some(current) = missing.get(&(existing.path.clone(), existing.sha256.clone())) {
+            missing_list.push(current.clone());
+        }
+    }
+    for (key, current) in missing {
+        if !manifest
+            .missing
+            .iter()
+            .any(|entry| entry.path == key.0 && entry.sha256 == key.1)
+        {
+            missing_list.push(current.clone());
+        }
+    }
+    let complete = pending.plan_complete && missing_list.is_empty();
+    let dirty = changed
+        || manifest.attachments != attachment_list
+        || manifest.missing != missing_list
+        || manifest.complete != complete;
+    if dirty {
+        manifest.attachments = attachment_list;
+        manifest.missing = missing_list;
+        manifest.complete = complete;
+        atomic_write_json(
+            &receipt_path(
+                archive,
+                &manifest.change.item_id,
+                &manifest.change.change_id,
+            ),
+            manifest,
+        )?;
+    }
+    if missing.is_empty() {
+        remove_pending_marker(archive, &pending.item_id, &pending.change_id);
+        clear_progress(archive, &manifest.change);
+    }
+    Ok(())
+}
+
+fn retry_one(
+    archive: &Path,
+    storage: &dyn SyncStorage,
+    pending: &PendingRetry,
+    budget: AttachmentBudget,
+) -> Result<()> {
+    let Some(mut manifest) = read_manifest(archive, &pending.item_id, &pending.change_id)? else {
+        remove_pending_marker(archive, &pending.item_id, &pending.change_id);
+        return Ok(());
+    };
+    if manifest.missing.is_empty() {
+        remove_pending_marker(archive, &pending.item_id, &pending.change_id);
+        return Ok(());
+    }
+    let objects = archive.join("objects");
+    checked_directory(&objects, true)?;
+    let mut attachments: BTreeMap<String, AttachmentRef> = manifest
+        .attachments
+        .iter()
+        .cloned()
+        .map(|file| (file.path.clone(), file))
+        .collect();
+    let mut missing: BTreeMap<(String, String), UnavailableObject> = manifest
+        .missing
+        .iter()
+        .cloned()
+        .map(|entry| ((entry.path.clone(), entry.sha256.clone()), entry))
+        .collect();
+    let mut sha_order: Vec<String> = Vec::new();
+    let mut grouped: BTreeMap<String, Vec<AttachmentRef>> = BTreeMap::new();
+    for entry in &manifest.missing {
+        if !grouped.contains_key(&entry.sha256) {
+            sha_order.push(entry.sha256.clone());
+        }
+        grouped
+            .entry(entry.sha256.clone())
+            .or_default()
+            .push(AttachmentRef {
+                path: entry.path.clone(),
+                sha256: entry.sha256.clone(),
+                bytes: entry.bytes,
+            });
+    }
+    let mut changed = false;
+    let mut to_fetch = Vec::new();
+    for sha in &sha_order {
+        let refs = &grouped[sha];
+        let first = &refs[0];
+        validate_attachment_path(&first.path)?;
+        validate_sha256(&first.sha256)?;
+        if verify_existing_object(&objects.join(sha), first)? {
+            for reference in refs {
+                attachments.insert(reference.path.clone(), reference.clone());
+                missing.remove(&(reference.path.clone(), reference.sha256.clone()));
+            }
+            changed = true;
+        } else {
+            to_fetch.push(sha.clone());
+        }
+    }
+    let mut usage = DownloadUsage::default();
+    for sha in to_fetch {
+        let refs = &grouped[&sha];
+        let first = &refs[0];
+        if budget.max_attachments == 0
+            || first.bytes > budget.max_bytes
+            || !usage.fits(budget, first.bytes)
+        {
+            break;
+        }
+        let remaining = budget.max_bytes.saturating_sub(usage.bytes);
+        let key = format!("{ATTACHMENTS_PREFIX}{sha}");
+        let outcome = match storage.get_bounded(&key, remaining) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                save_retry_manifest(
+                    archive,
+                    pending,
+                    &mut manifest,
+                    &attachments,
+                    &missing,
+                    changed,
+                )?;
+                return Err(error);
+            }
+        };
+        match outcome {
+            BoundedObject::Missing => {
+                usage.record_download(0);
+                for reference in refs {
+                    if let Some(entry) = missing.get_mut(&(reference.path.clone(), sha.clone()))
+                        && entry.reason != "missing"
+                    {
+                        entry.reason = "missing".to_string();
+                        changed = true;
+                    }
+                }
+            }
+            BoundedObject::TooLarge { bytes_read } => {
+                usage.record_download(bytes_read.min(remaining));
+                for reference in refs {
+                    if let Some(entry) = missing.get_mut(&(reference.path.clone(), sha.clone()))
+                        && entry.reason != "invalid"
+                    {
+                        entry.reason = "invalid".to_string();
+                        changed = true;
+                    }
+                }
+            }
+            BoundedObject::Found(bytes) => {
+                usage.record_download(bytes.len() as u64);
+                if bytes.len() as u64 != first.bytes
+                    || hex_lower(&Sha256::digest(&bytes)) != first.sha256
+                {
+                    for reference in refs {
+                        if let Some(entry) = missing.get_mut(&(reference.path.clone(), sha.clone()))
+                            && entry.reason != "invalid"
+                        {
+                            entry.reason = "invalid".to_string();
+                            changed = true;
+                        }
+                    }
+                } else {
+                    atomic_write(&objects.join(&sha), &bytes)?;
+                    for reference in refs {
+                        attachments.insert(reference.path.clone(), reference.clone());
+                        missing.remove(&(reference.path.clone(), sha.clone()));
+                    }
+                    changed = true;
+                }
+            }
+        }
+    }
+    save_retry_manifest(
+        archive,
+        pending,
+        &mut manifest,
+        &attachments,
+        &missing,
+        changed,
+    )?;
+    Ok(())
+}
+
+/// 同步开始时记录已有待补任务 ID；本次新产生的待补记录留给下一次正常同步。
+pub(super) fn pending_retry_ids(meta: &Path) -> Result<Vec<(String, String)>> {
+    let archive = archive_dir(meta);
+    if !checked_directory(&meta.join("sync"), false)? || !checked_directory(&archive, false)? {
+        return Ok(Vec::new());
+    }
+    Ok(pending_retries(&archive)?
+        .into_iter()
+        .map(|pending| (pending.item_id, pending.change_id))
+        .collect())
+}
+
+/// 正常同步时处理持久待补记录：每条记录独立应用有界预算，避免首条大恢复饿死其余记录。
+pub(super) fn retry_pending(
+    meta: &Path,
+    storage: &dyn SyncStorage,
+    budget: AttachmentBudget,
+    ids: &[(String, String)],
+) -> Result<()> {
+    let archive = archive_dir(meta);
+    if ids.is_empty()
+        || !checked_directory(&meta.join("sync"), false)?
+        || !checked_directory(&archive, false)?
+    {
+        return Ok(());
+    }
+    let mut first_error = None;
+    for (item_id, change_id) in ids {
+        let path = pending_path(&archive, item_id, change_id);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_file() => {}
+            Ok(_) => return Err(CoreError::Corrupt("同步恢复待补记录不是普通文件".into())),
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        }
+        let pending: PendingRetry = serde_json::from_slice(&fs::read(&path)?)
+            .map_err(|error| CoreError::Corrupt(format!("同步恢复待补记录损坏：{error}")))?;
+        if &pending.item_id != item_id || &pending.change_id != change_id {
+            return Err(CoreError::Corrupt("同步恢复待补记录名称不一致".into()));
+        }
+        if let Err(error) = retry_one(&archive, storage, &pending, budget)
+            && first_error.is_none()
+        {
+            first_error = Some(error);
+        }
+    }
+    if let Some(error) = first_error {
+        Err(error)
+    } else {
+        Ok(())
+    }
 }

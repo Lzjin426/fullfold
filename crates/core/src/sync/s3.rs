@@ -24,8 +24,8 @@ use url::{Host, Url};
 use crate::api::{CoreError, Result};
 use crate::net;
 use crate::sync::storage::{
-    ConditionalPut, PROBE_HTTP_TIMEOUT, PROBE_OBJECT_BYTES, SyncStorage, VersionedBytes,
-    parse_retry_after, validate_key,
+    BoundedObject, ConditionalPut, PROBE_HTTP_TIMEOUT, PROBE_OBJECT_BYTES, SyncStorage,
+    VersionedBytes, parse_retry_after, validate_key,
 };
 
 mod sigv4;
@@ -376,6 +376,8 @@ struct RawResponse {
     etag: Option<String>,
     retry_after: Option<Duration>,
     body: Vec<u8>,
+    body_overflow: bool,
+    bytes_read: u64,
 }
 
 enum Fault {
@@ -699,21 +701,28 @@ impl S3Storage {
         let etag = response.header("etag").map(str::to_string);
         let retry_after = response.header("retry-after").and_then(parse_retry_after);
         let mut body = Vec::new();
+        let mut body_overflow = false;
+        let mut bytes_read = 0u64;
         if spec.method != "HEAD" {
             let content_length = response
                 .header("content-length")
                 .and_then(|value| value.trim().parse::<u64>().ok());
             if content_length.is_some_and(|length| length > spec.max_body) {
-                if is_2xx(status) {
-                    return Err(Fault::Protocol("响应体超过上限".to_string()));
-                }
+                body_overflow = true;
             } else {
-                let mut reader = response.into_reader().take(spec.max_body + 1);
-                reader
+                let mut reader = response.into_reader();
+                let mut limited = (&mut reader).take(spec.max_body);
+                limited
                     .read_to_end(&mut body)
                     .map_err(|_| Fault::Network("读取响应失败"))?;
-                if body.len() as u64 > spec.max_body {
-                    return Err(Fault::Protocol("响应体超过上限".to_string()));
+                bytes_read = body.len() as u64;
+                if bytes_read == spec.max_body {
+                    let mut probe = [0u8; 1];
+                    match reader.read(&mut probe) {
+                        Ok(0) => {}
+                        Ok(_) => body_overflow = true,
+                        Err(_) => return Err(Fault::Network("读取响应失败")),
+                    }
                 }
             }
         }
@@ -722,10 +731,12 @@ impl S3Storage {
             etag,
             retry_after,
             body,
+            body_overflow,
+            bytes_read,
         })
     }
 
-    fn execute(&self, spec: &RequestSpec<'_>) -> Result<RawResponse> {
+    fn execute_raw(&self, spec: &RequestSpec<'_>) -> Result<RawResponse> {
         let max_attempts = if self.probe_cancel.is_some() { 1 } else { MAX_ATTEMPTS };
         let mut attempt = 0usize;
         loop {
@@ -759,6 +770,54 @@ impl S3Storage {
                 Err(fault) => return Err(fault.into_core()),
             }
         }
+    }
+
+    fn execute(&self, spec: &RequestSpec<'_>) -> Result<RawResponse> {
+        let response = self.execute_raw(spec)?;
+        if response.body_overflow {
+            return Err(Fault::Protocol("响应体超过上限".to_string()).into_core());
+        }
+        Ok(response)
+    }
+
+    fn get_object_bounded(&self, key: &str, max_bytes: u64) -> Result<BoundedObject> {
+        validate_key(key)?;
+        let cap = if self.probe_cancel.is_some() {
+            PROBE_OBJECT_BYTES as u64
+        } else {
+            MAX_OBJECT_BYTES
+        };
+        let response = self.execute_raw(&RequestSpec {
+            method: "GET",
+            path: self.endpoint.object_path(key),
+            query: &[],
+            body: &[],
+            headers: &[],
+            max_body: max_bytes.min(cap),
+            retry_transport: true,
+        })?;
+        if response.status == 404 {
+            if error_code(&response).as_deref() == Some("NoSuchBucket") {
+                return Err(Fault::BucketNotFound.into_core());
+            }
+            return Ok(BoundedObject::Missing);
+        }
+        if !is_complete_read_status(response.status) {
+            if is_2xx(response.status) {
+                return Err(Fault::Protocol(format!(
+                    "完整读取只接受 HTTP 200，收到 HTTP {}，拒绝不完整内容",
+                    response.status
+                ))
+                .into_core());
+            }
+            return Err(classify_response(&response).into_core());
+        }
+        if response.body_overflow {
+            return Ok(BoundedObject::TooLarge {
+                bytes_read: response.bytes_read,
+            });
+        }
+        Ok(BoundedObject::Found(response.body))
     }
 
     fn get_object(&self, key: &str) -> Result<Option<(Vec<u8>, Option<String>)>> {
@@ -926,6 +985,10 @@ impl S3Storage {
 impl SyncStorage for S3Storage {
     fn get(&self, key: &str) -> Result<Option<Vec<u8>>> {
         Ok(self.get_object(key)?.map(|(bytes, _)| bytes))
+    }
+
+    fn get_bounded(&self, key: &str, max_bytes: u64) -> Result<BoundedObject> {
+        self.get_object_bounded(key, max_bytes)
     }
 
     fn put(&self, key: &str, bytes: &[u8]) -> Result<()> {

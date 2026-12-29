@@ -20,8 +20,8 @@ use url::{Host, Url};
 
 use crate::api::{CoreError, Result};
 use crate::sync::storage::{
-    ConditionalPut, PROBE_HTTP_TIMEOUT, PROBE_OBJECT_BYTES, SyncStorage, VersionedBytes,
-    parse_retry_after, validate_key,
+    BoundedObject, ConditionalPut, PROBE_HTTP_TIMEOUT, PROBE_OBJECT_BYTES, SyncStorage,
+    VersionedBytes, parse_retry_after, validate_key,
 };
 use crate::translate::redact_text;
 use crate::util::hex_lower;
@@ -80,6 +80,8 @@ struct DavResponse {
     lock_token: Option<String>,
     retry_after: Option<String>,
     body: Vec<u8>,
+    body_overflow: bool,
+    bytes_read: u64,
 }
 
 enum SendFailure {
@@ -301,33 +303,38 @@ impl WebDavStorage {
             .map(str::to_string);
         let lock_token = response.header("Lock-Token").map(str::to_string);
         let retry_after = response.header("Retry-After").map(str::to_string);
-        if (200..300).contains(&status)
-            && let Some(length) = response.header("Content-Length")
-            && length
-                .trim()
-                .parse::<usize>()
-                .is_ok_and(|len| len > max_body)
-        {
-            return Err(SendFailure::Response(CoreError::Corrupt(format!(
-                "WebDAV 响应超过大小上限（{max_body} 字节），已拒绝截断读取"
-            ))));
-        }
+        let content_length = response
+            .header("Content-Length")
+            .and_then(|value| value.trim().parse::<usize>().ok());
         let mut reader = response.into_reader();
         let mut body = Vec::new();
+        let mut body_overflow = false;
+        let mut bytes_read = 0u64;
         if method != "HEAD" {
             if (200..300).contains(&status) {
-                let mut limited = reader.take(max_body as u64 + 1);
-                limited
-                    .read_to_end(&mut body)
-                    .map_err(|error| SendFailure::Transport(error.to_string()))?;
-                if body.len() > max_body {
-                    return Err(SendFailure::Response(CoreError::Corrupt(format!(
-                        "WebDAV 响应超过大小上限（{max_body} 字节），已拒绝截断读取"
-                    ))));
+                if content_length.is_some_and(|len| len > max_body) {
+                    body_overflow = true;
+                } else {
+                    let mut limited = (&mut reader).take(max_body as u64);
+                    limited
+                        .read_to_end(&mut body)
+                        .map_err(|error| SendFailure::Transport(error.to_string()))?;
+                    bytes_read = body.len() as u64;
+                    if bytes_read == max_body as u64 {
+                        let mut probe = [0u8; 1];
+                        match reader.read(&mut probe) {
+                            Ok(0) => {}
+                            Ok(_) => body_overflow = true,
+                            Err(error) => {
+                                return Err(SendFailure::Transport(error.to_string()));
+                            }
+                        }
+                    }
                 }
             } else {
                 let mut limited = (&mut reader).take(ERROR_BODY_MAX_BYTES as u64);
                 let _ = limited.read_to_end(&mut body);
+                bytes_read = body.len() as u64;
             }
         }
         Ok(DavResponse {
@@ -336,6 +343,8 @@ impl WebDavStorage {
             lock_token,
             retry_after,
             body,
+            body_overflow,
+            bytes_read,
         })
     }
 
@@ -346,7 +355,7 @@ impl WebDavStorage {
             .min(MAX_RETRY_DELAY)
     }
 
-    fn request_retry(
+    fn request_raw(
         &self,
         method: &str,
         url: &str,
@@ -380,6 +389,23 @@ impl WebDavStorage {
             }
         }
         Err(self.transport_error(method, last_transport.as_deref().unwrap_or("未知网络错误")))
+    }
+
+    fn request_retry(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(String, String)],
+        body: Option<&[u8]>,
+        max_body: usize,
+    ) -> Result<DavResponse> {
+        let response = self.request_raw(method, url, headers, body, max_body)?;
+        if response.body_overflow {
+            return Err(CoreError::Corrupt(format!(
+                "WebDAV 响应超过大小上限（{max_body} 字节），已拒绝截断读取"
+            )));
+        }
+        Ok(response)
     }
 
     fn parse_propfind(&self, xml: &[u8]) -> Result<Vec<DavEntry>> {
@@ -664,6 +690,27 @@ impl SyncStorage for WebDavStorage {
         match response.status {
             200 => Ok(Some(response.body)),
             404 => Ok(None),
+            status => Err(self.status_error("读取", status)),
+        }
+    }
+
+    fn get_bounded(&self, key: &str, max_bytes: u64) -> Result<BoundedObject> {
+        validate_key(key)?;
+        let cap = if self.probe_cancel.is_some() {
+            PROBE_OBJECT_BYTES as u64
+        } else {
+            OBJECT_MAX_BYTES as u64
+        };
+        let limit = max_bytes.min(cap);
+        let max_body = usize::try_from(limit).unwrap_or(usize::MAX);
+        let url = self.object_url(key);
+        let response = self.request_raw("GET", &url, &[], None, max_body)?;
+        match response.status {
+            200 if response.body_overflow => Ok(BoundedObject::TooLarge {
+                bytes_read: response.bytes_read,
+            }),
+            200 => Ok(BoundedObject::Found(response.body)),
+            404 => Ok(BoundedObject::Missing),
             status => Err(self.status_error("读取", status)),
         }
     }
