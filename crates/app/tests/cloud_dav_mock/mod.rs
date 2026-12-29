@@ -227,18 +227,18 @@ fn handle_request(request: &Request, shared: &Arc<Mutex<State>>) -> Response {
         .push((request.method.clone(), request.path.clone()));
     let key = key_from_path(&request.path);
     if request.method == "GET" && key == "library.json" {
+        if let Some((arrived, resume)) = state.next_header_gate.take() {
+            drop(state);
+            let _ = arrived.send(());
+            let _ = resume.recv_timeout(Duration::from_secs(3));
+            state = shared.lock().unwrap();
+        }
         if let Some((status, retry_after)) = state.fault.take() {
             let mut response = Response::new(status);
             if let Some(delay) = retry_after {
                 response = response.header("Retry-After", delay.to_string());
             }
             return response;
-        }
-        if let Some((arrived, resume)) = state.next_header_gate.take() {
-            drop(state);
-            let _ = arrived.send(());
-            let _ = resume.recv_timeout(Duration::from_secs(3));
-            state = shared.lock().unwrap();
         }
     }
     match request.method.as_str() {

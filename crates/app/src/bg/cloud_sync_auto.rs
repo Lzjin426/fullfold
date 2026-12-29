@@ -73,6 +73,10 @@ pub(super) fn run_auto_once(
             .map(Some)
     })();
     shared.finish_task(task_id);
+    let now = Instant::now();
+    if let Err(error) = &result {
+        schedule.record_retry_after(&target, now, error);
+    }
     let library_id = backend.info().id;
     let mut state = shared.state();
     if shared.shutdown.load(Ordering::SeqCst)
@@ -83,7 +87,6 @@ pub(super) fn run_auto_once(
         return;
     }
 
-    let now = Instant::now();
     let (result, retry) = match result {
         Ok(summary) => {
             schedule.succeeded();

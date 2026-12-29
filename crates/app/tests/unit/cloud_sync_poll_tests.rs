@@ -59,7 +59,15 @@ impl Harness {
 
     fn tick(&mut self, at: Instant) {
         self.bind(at);
-        if let Some((epoch, work)) = self.schedule.take_due(at) {
+        if let Some(run) = self.schedule.take_due_manual(at) {
+            run_manual(
+                run,
+                &self.sink,
+                &self.runtime.shared,
+                &mut self.schedule,
+                at,
+            );
+        } else if let Some((epoch, work)) = self.schedule.take_due(at) {
             run_auto_once(
                 &self.sink,
                 &self.runtime.shared,
@@ -83,6 +91,7 @@ impl Harness {
                 &self.runtime.shared,
                 &self.timing,
                 &mut self.schedule,
+                Instant::now(),
             );
         }
     }
@@ -111,7 +120,8 @@ fn due_time_is_staggered_but_never_later_than_two_minutes() {
     let now = Instant::now();
     let mut schedule = AutoSchedule::default();
     assert_eq!(schedule.wait(now), None);
-    schedule.bind(Some((1, "library|path-a")), now);
+    let target = target("http://127.0.0.1:1/dav/");
+    schedule.bind(Some((1, "library|path-a", &target)), now);
     let wait = schedule.wait(now).unwrap();
     assert!((Duration::from_secs(112)..=BACKGROUND_RECEIVE_INTERVAL).contains(&wait));
     assert_eq!(
@@ -251,7 +261,8 @@ fn lightweight_retry_obeys_server_delay_and_does_not_stack_with_kicks() {
     assert_eq!(server.requests().len(), before + 1);
 
     let mut retry = AutoSchedule::default();
-    retry.bind(Some((1, "backoff")), now);
+    let retry_target = super::target("http://127.0.0.1:1/dav/");
+    retry.bind(Some((1, "backoff", &retry_target)), now);
     let timing = CloudSyncTiming::default();
     let network = CoreError::Io(std::io::Error::other("synthetic network failure"));
     let mut at = now + retry.wait(now).unwrap();
@@ -416,4 +427,182 @@ fn foreground_is_covered_by_a_full_sync_already_in_progress() {
         harness.commands.try_recv(),
         Ok(CloudSyncCommand::Foreground { .. })
     ));
+}
+
+fn start_rate_limited_probe() -> (tempfile::TempDir, mock::MockDav, Harness, Instant, usize) {
+    let root = tempfile::tempdir().unwrap();
+    let server = mock::MockDav::start();
+    let target = target(&server.base_url());
+    let backend = create_local_library("shared-rate", root.path(), &target);
+    let mut harness = Harness::new(backend, target);
+    let now = Instant::now();
+    harness.bind(now);
+    let due = now + harness.schedule.wait(now).unwrap();
+    server.fail_next_header(429, Some(240));
+    harness.tick(due);
+    let count = server.requests().len();
+    (root, server, harness, Instant::now(), count)
+}
+
+#[test]
+fn retry_after_is_shared_with_manual_sync() {
+    let (_root, server, mut harness, completed, count) = start_rate_limited_probe();
+    let deadline = completed + harness.schedule.retry_wait(&harness.target, completed);
+    let mut normalized = harness.target.clone();
+    normalized.endpoint = normalized.endpoint.trim_end_matches('/').to_string();
+    normalized.secret = "synthetic-updated-value".into();
+    harness.dispatch(CloudJob::Run {
+        request_id: 41,
+        library_stamp: harness.stamp.clone(),
+        action: CloudSyncAction::SyncNow,
+        target: normalized,
+    });
+    harness.drain_commands();
+    harness.tick(deadline - Duration::from_millis(1));
+    assert_eq!(server.requests().len(), count);
+    assert!(harness.replies.try_recv().is_err());
+
+    harness.dispatch(CloudJob::Foreground {
+        library_stamp: harness.stamp.clone(),
+    });
+    harness.drain_commands();
+    harness.tick(deadline);
+    let (_, auto, _, result) = wait_run_done(&harness.replies, Duration::ZERO).unwrap();
+    assert!(!auto && result.is_ok());
+    let after = server.requests().len();
+    assert!(after > count);
+    harness.tick(deadline + Duration::from_secs(1));
+    assert_eq!(server.requests().len(), after);
+    assert!(harness.replies.try_recv().is_err());
+}
+
+#[test]
+fn retry_after_survives_reenabling_the_same_service() {
+    let (_root, server, mut harness, completed, count) = start_rate_limited_probe();
+    harness.dispatch(CloudJob::UpdateSession {
+        library_stamp: harness.stamp.clone(),
+        target: None,
+        auto_sync: false,
+        trigger: false,
+    });
+    harness.drain_commands();
+    harness.dispatch(CloudJob::UpdateSession {
+        library_stamp: harness.stamp.clone(),
+        target: Some(harness.target.clone()),
+        auto_sync: true,
+        trigger: true,
+    });
+    harness.drain_commands();
+    harness.tick(completed + Duration::from_secs(60));
+    assert_eq!(server.requests().len(), count);
+}
+
+#[test]
+fn retry_after_does_not_block_another_service_or_forget_the_first() {
+    let (_root, server_a, mut harness, completed, count_a) = start_rate_limited_probe();
+    let server_b = mock::MockDav::start();
+    let another = target(&server_b.base_url());
+    let backend = harness.runtime.shared.state().backend.clone().unwrap();
+    backend
+        .cloud_sync_run(
+            &another,
+            CloudSyncAction::Create,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap();
+    let count_b = server_b.requests().len();
+    harness.dispatch(CloudJob::Disconnect {
+        library_stamp: harness.stamp.clone(),
+    });
+    harness.dispatch(CloudJob::UpdateSession {
+        library_stamp: harness.stamp.clone(),
+        target: Some(another),
+        auto_sync: true,
+        trigger: true,
+    });
+    harness.drain_commands();
+    harness.tick(Instant::now());
+    let (_, auto, _, result) = wait_run_done(&harness.replies, Duration::ZERO).unwrap();
+    assert!(auto && result.is_ok());
+    assert!(server_b.requests().len() > count_b);
+    assert_eq!(server_a.requests().len(), count_a);
+
+    harness.dispatch(CloudJob::Disconnect {
+        library_stamp: harness.stamp.clone(),
+    });
+    harness.dispatch(CloudJob::UpdateSession {
+        library_stamp: harness.stamp.clone(),
+        target: Some(harness.target.clone()),
+        auto_sync: true,
+        trigger: true,
+    });
+    harness.drain_commands();
+    harness.tick(completed + Duration::from_secs(60));
+    assert_eq!(server_a.requests().len(), count_a);
+}
+
+#[test]
+fn manual_preemption_does_not_discard_a_retry_after_response() {
+    let root = tempfile::tempdir().unwrap();
+    let server = mock::MockDav::start();
+    let target = target(&server.base_url());
+    let backend = create_local_library("rate-preempt", root.path(), &target);
+    let mut harness = Harness::new(backend, target);
+    harness.drain_commands();
+    let count = server.requests().len();
+    let (heard, resume) = server.hold_next_header();
+    server.fail_next_header(429, Some(240));
+    let epoch = harness.runtime.shared.state().auto_epoch;
+    thread::scope(|scope| {
+        let shared = &harness.runtime.shared;
+        let sink = &harness.sink;
+        let timing = &harness.timing;
+        let schedule = &mut harness.schedule;
+        let probe = scope
+            .spawn(move || run_auto_once(sink, shared, timing, schedule, epoch, AutoWork::Probe));
+        heard.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(
+            harness
+                .runtime
+                .try_handle(Job::CloudSync(CloudJob::Run {
+                    request_id: 42,
+                    library_stamp: harness.stamp.clone(),
+                    action: CloudSyncAction::SyncNow,
+                    target: harness.target.clone(),
+                }))
+                .is_ok()
+        );
+        resume.send(()).unwrap();
+        probe.join().unwrap();
+    });
+    harness.drain_commands();
+    assert_eq!(server.requests().len(), count + 1);
+    assert!(
+        !harness
+            .schedule
+            .retry_wait(&harness.target, Instant::now())
+            .is_zero()
+    );
+    assert!(harness.replies.try_recv().is_err());
+}
+
+#[test]
+fn disconnect_discards_the_manual_request_waiting_for_retry_after() {
+    let (_root, server, mut harness, completed, count) = start_rate_limited_probe();
+    harness.dispatch(CloudJob::Run {
+        request_id: 43,
+        library_stamp: harness.stamp.clone(),
+        action: CloudSyncAction::SyncNow,
+        target: harness.target.clone(),
+    });
+    harness.drain_commands();
+    assert!(harness.schedule.wait(completed).is_some());
+    harness.dispatch(CloudJob::Disconnect {
+        library_stamp: harness.stamp.clone(),
+    });
+    harness.drain_commands();
+    harness.tick(completed + Duration::from_secs(300));
+    assert_eq!(server.requests().len(), count);
+    assert!(harness.replies.try_recv().is_err());
 }

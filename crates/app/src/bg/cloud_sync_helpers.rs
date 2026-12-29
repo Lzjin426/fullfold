@@ -1,9 +1,13 @@
 //! 云同步后台计时/重试判定纯函数（与队列线程主体分离，保持单文件体量红线）。
 
+use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::{Duration, Instant};
 
-use fullfold_core::CoreError;
+use fullfold_core::{CloudSyncTarget, CoreError};
+
+use super::cloud_sync_ops::ManualRun;
+use crate::state::cloud_credentials::CredentialService;
 
 pub(super) const DEFAULT_MAX_AUTO_RETRIES: u32 = 3;
 pub(super) const BACKGROUND_RECEIVE_INTERVAL: Duration = Duration::from_secs(120);
@@ -22,23 +26,51 @@ pub(super) struct AutoSchedule {
     probe_at: Option<Instant>,
     pending: Option<(Instant, AutoWork)>,
     retry_attempt: u32,
-    retry_floor: Option<(Instant, Duration)>,
+    auto_service: Option<String>,
+    retry_floors: HashMap<String, (Instant, Duration)>,
+    deferred_manual: Option<(String, ManualRun)>,
 }
 
 impl AutoSchedule {
-    pub(super) fn bind(&mut self, session: Option<(u64, &str)>, now: Instant) {
-        let epoch = session.map(|(epoch, _)| epoch);
+    pub(super) fn bind(&mut self, session: Option<(u64, &str, &CloudSyncTarget)>, now: Instant) {
+        let epoch = session.map(|(epoch, _, _)| epoch);
         if self.epoch == epoch {
             return;
         }
-        *self = Self::default();
-        if let Some((epoch, stamp)) = session {
+        self.epoch = epoch;
+        self.pending = None;
+        self.retry_attempt = 0;
+        self.probe_at = None;
+        self.auto_service = None;
+        if let Some((_, stamp, target)) = session {
             let mut hasher = DefaultHasher::new();
             stamp.hash(&mut hasher);
             let stagger = Duration::from_millis(hasher.finish() % MAX_FIRST_STAGGER_MS);
-            self.epoch = Some(epoch);
             self.probe_at = Some(now + (BACKGROUND_RECEIVE_INTERVAL - stagger));
+            self.auto_service = Some(service_key(target));
         }
+    }
+
+    pub(super) fn discard_stale_manual(&mut self, stamp: &str, epoch: u64) {
+        if self
+            .deferred_manual
+            .as_ref()
+            .is_some_and(|(_, run)| !run.matches(stamp, epoch))
+        {
+            self.deferred_manual = None;
+        }
+    }
+
+    pub(super) fn defer_manual(&mut self, run: ManualRun) {
+        self.deferred_manual = Some((service_key(&run.target), run));
+    }
+
+    pub(super) fn take_due_manual(&mut self, now: Instant) -> Option<ManualRun> {
+        let (service, _) = self.deferred_manual.as_ref()?;
+        if !self.wait_for_service(service, now).is_zero() {
+            return None;
+        }
+        self.deferred_manual.take().map(|(_, run)| run)
     }
 
     pub(super) fn request_sync(&mut self, at: Instant) {
@@ -49,15 +81,28 @@ impl AutoSchedule {
     }
 
     pub(super) fn wait(&self, now: Instant) -> Option<Duration> {
+        self.auto_wait(now)
+            .into_iter()
+            .chain(
+                self.deferred_manual
+                    .as_ref()
+                    .map(|(service, _)| self.wait_for_service(service, now)),
+            )
+            .min()
+    }
+
+    fn auto_wait(&self, now: Instant) -> Option<Duration> {
         let deadline = self.pending.map(|(at, _)| at).or(self.probe_at)?;
-        let floor = self.retry_floor.map_or(Duration::ZERO, |(started, delay)| {
-            delay.saturating_sub(now.saturating_duration_since(started))
-        });
-        Some(deadline.saturating_duration_since(now).max(floor))
+        let service = self.auto_service.as_deref()?;
+        Some(
+            deadline
+                .saturating_duration_since(now)
+                .max(self.wait_for_service(service, now)),
+        )
     }
 
     pub(super) fn take_due(&mut self, now: Instant) -> Option<(u64, AutoWork)> {
-        if self.wait(now)? != Duration::ZERO {
+        if self.auto_wait(now)? != Duration::ZERO {
             return None;
         }
         let work = self
@@ -82,24 +127,52 @@ impl AutoSchedule {
         }
     }
 
-    pub(super) fn manual_started(&mut self, now: Instant) {
-        self.pending = None;
-        self.retry_attempt = 0;
-        self.cover_probe(now);
+    pub(super) fn manual_started(&mut self, target: &CloudSyncTarget, now: Instant) {
+        let service = service_key(target);
+        if self
+            .deferred_manual
+            .as_ref()
+            .is_some_and(|(queued, _)| *queued == service)
+        {
+            self.deferred_manual = None;
+        }
+        if self.auto_service.as_deref() == Some(service.as_str()) {
+            self.pending = None;
+            self.retry_attempt = 0;
+            self.cover_probe(now);
+        }
     }
 
     pub(super) fn succeeded(&mut self) {
         self.retry_attempt = 0;
-        self.retry_floor = None;
     }
 
-    pub(super) fn defer(&mut self, now: Instant, delay: Duration) {
-        let remaining = self
-            .retry_floor
-            .map_or(Duration::ZERO, |(started, previous)| {
-                previous.saturating_sub(now.saturating_duration_since(started))
-            });
-        self.retry_floor = Some((now, delay.max(remaining)));
+    pub(super) fn retry_wait(&self, target: &CloudSyncTarget, now: Instant) -> Duration {
+        self.wait_for_service(&service_key(target), now)
+    }
+
+    fn wait_for_service(&self, service: &str, now: Instant) -> Duration {
+        self.retry_floors
+            .get(service)
+            .map_or(Duration::ZERO, |limit| remaining(*limit, now))
+    }
+
+    pub(super) fn record_retry_after(
+        &mut self,
+        target: &CloudSyncTarget,
+        now: Instant,
+        error: &CoreError,
+    ) {
+        let Some(delay) = error.cloud_sync_retry_after() else {
+            return;
+        };
+        self.retry_floors
+            .retain(|_, limit| !remaining(*limit, now).is_zero());
+        let service = service_key(target);
+        let delay = delay.max(self.wait_for_service(&service, now));
+        if !delay.is_zero() {
+            self.retry_floors.insert(service, (now, delay));
+        }
     }
 
     pub(super) fn failed(
@@ -109,10 +182,6 @@ impl AutoSchedule {
         timing: &CloudSyncTiming,
         error: &CoreError,
     ) -> Option<(u32, Duration)> {
-        let hint = error.cloud_sync_retry_after();
-        if let Some(delay) = hint {
-            self.defer(now, delay);
-        }
         if !is_retryable_auto_error(error) || self.retry_attempt >= timing.max_auto_retries {
             self.retry_attempt = 0;
             self.probe_at = Some(now + BACKGROUND_RECEIVE_INTERVAL);
@@ -121,8 +190,22 @@ impl AutoSchedule {
         self.retry_attempt += 1;
         let delay = timing.retry_delay(self.retry_attempt);
         self.pending = Some((now + delay, work));
-        Some((self.retry_attempt, delay.max(hint.unwrap_or_default())))
+        let wait = self
+            .auto_service
+            .as_deref()
+            .map_or(Duration::ZERO, |service| {
+                self.wait_for_service(service, now)
+            });
+        Some((self.retry_attempt, delay.max(wait)))
     }
+}
+
+fn service_key(target: &CloudSyncTarget) -> String {
+    CredentialService::from_target(target).canonical()
+}
+
+fn remaining((started, delay): (Instant, Duration), now: Instant) -> Duration {
+    delay.saturating_sub(now.saturating_duration_since(started))
 }
 
 #[derive(Clone)]

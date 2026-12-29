@@ -37,7 +37,7 @@
 
 ## 为什么是 Fullfold
 
-**📁 剪藏和素材，就是普通本地文件。** 不需要账号，不需要云端订阅，也不需要 Docker。每篇剪藏都安静躺在按日期归档的本地目录里（`files/content.md`、`files/snapshot.html`、`files/inline/*` 和 `item.json`），配合本地 SQLite FTS5 全文索引实现毫秒检索。用 iCloud、Git 或 Syncthing 随便同步；哪天不用 Fullfold 了，文章和原图都在原地。
+**📁 剪藏和素材，就是普通本地文件。** 不需要 Fullfold 账号或 Docker。Fullfold 不收取同步费用，存储服务商可能另行收费。每篇剪藏都安静躺在按日期归档的本地目录里（`files/content.md`、`files/snapshot.html`、`files/inline/*` 和 `item.json`），配合本地 SQLite FTS5 全文索引实现毫秒检索。用 iCloud、Git 或 Syncthing 随便同步；哪天不用 Fullfold 了，文章和原图都在原地。
 
 **⚡ Rust + GPUI 原生绘制，搭配 macOS 液态玻璃。** 整个界面由 Rust 和 [GPUI](https://www.gpui.rs/) 直接 GPU 渲染，没有 Electron，也没有 WebView 壳子。在 macOS 上，下沉式液态玻璃侧栏柔和透出桌面壁纸色彩，而正文阅读区与图库画布保持高对比纯净底色，通透且不干扰阅读。
 

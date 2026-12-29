@@ -519,7 +519,7 @@ fn desktop_sync_regression_discard_queued_manual_run_after_disconnect() {
     let mut schedule = AutoSchedule::default();
     let timing = CloudSyncTiming::default();
     while let Ok(command) = commands.try_recv() {
-        handle_command(command, &sink, &runtime.shared, &timing, &mut schedule);
+        handle_command(command, &sink, &runtime.shared, &timing, &mut schedule, Instant::now());
     }
     assert_eq!(server.requests().len(), requests_before);
     assert!(replies.try_recv().is_err());
@@ -529,7 +529,7 @@ fn desktop_sync_regression_discard_queued_manual_run_after_disconnect() {
         action: CloudSyncAction::SyncNow,
         target,
     })).is_ok());
-    handle_command(commands.try_recv().unwrap(), &sink, &runtime.shared, &timing, &mut schedule);
+    handle_command(commands.try_recv().unwrap(), &sink, &runtime.shared, &timing, &mut schedule, Instant::now());
     assert!(wait_run_done(&replies, Duration::from_secs(1)).unwrap().3.is_ok());
     assert!(server.requests().len() > requests_before);
 }

@@ -2886,6 +2886,17 @@ struct CanceledStorage<'a> {
     cancel: &'a AtomicBool,
 }
 
+impl CanceledStorage<'_> {
+    fn finish_request<T>(&self, result: Result<T>) -> Result<T> {
+        // 已收到的限流截止时间也约束接替该请求的操作，包括手动抢先同步。
+        if result.as_ref().is_err_and(|error| error.cloud_sync_retry_after().is_some()) {
+            return result;
+        }
+        check_cloud_sync_cancel(self.cancel)?;
+        result
+    }
+}
+
 fn check_cloud_sync_cancel(cancel: &AtomicBool) -> Result<()> {
     if cancel.load(Ordering::SeqCst) {
         Err(CoreError::Canceled)
@@ -2897,30 +2908,22 @@ fn check_cloud_sync_cancel(cancel: &AtomicBool) -> Result<()> {
 impl SyncStorage for CanceledStorage<'_> {
     fn get(&self, key: &str) -> Result<Option<Vec<u8>>> {
         check_cloud_sync_cancel(self.cancel)?;
-        let result = self.inner.get(key);
-        check_cloud_sync_cancel(self.cancel)?;
-        result
+        self.finish_request(self.inner.get(key))
     }
 
     fn put(&self, key: &str, bytes: &[u8]) -> Result<()> {
         check_cloud_sync_cancel(self.cancel)?;
-        let result = self.inner.put(key, bytes);
-        check_cloud_sync_cancel(self.cancel)?;
-        result
+        self.finish_request(self.inner.put(key, bytes))
     }
 
     fn list(&self, prefix: &str) -> Result<Vec<String>> {
         check_cloud_sync_cancel(self.cancel)?;
-        let result = self.inner.list(prefix);
-        check_cloud_sync_cancel(self.cancel)?;
-        result
+        self.finish_request(self.inner.list(prefix))
     }
 
     fn get_with_version(&self, key: &str) -> Result<Option<crate::sync::VersionedBytes>> {
         check_cloud_sync_cancel(self.cancel)?;
-        let result = self.inner.get_with_version(key);
-        check_cloud_sync_cancel(self.cancel)?;
-        result
+        self.finish_request(self.inner.get_with_version(key))
     }
 
     fn put_if_version(
@@ -2930,9 +2933,7 @@ impl SyncStorage for CanceledStorage<'_> {
         expected_version: Option<&str>,
     ) -> Result<crate::sync::ConditionalPut> {
         check_cloud_sync_cancel(self.cancel)?;
-        let result = self.inner.put_if_version(key, bytes, expected_version);
-        check_cloud_sync_cancel(self.cancel)?;
-        result
+        self.finish_request(self.inner.put_if_version(key, bytes, expected_version))
     }
 }
 

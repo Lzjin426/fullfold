@@ -52,7 +52,9 @@ impl SharedState {
     }
 
     fn bind_schedule(&self, schedule: &mut AutoSchedule, now: Instant) {
-        schedule.bind(self.auto_ready(&self.stamp).then_some((self.auto_epoch, &*self.stamp)), now);
+        schedule.discard_stale_manual(&self.stamp, self.epoch);
+        let session = self.session.as_ref().filter(|_| self.auto_ready(&self.stamp));
+        schedule.bind(session.map(|session| (self.auto_epoch, self.stamp.as_str(), &session.target)), now);
     }
 
     fn invalidate_connection(&mut self) {
@@ -126,6 +128,20 @@ impl CloudSyncShared {
     }
 }
 
+pub(super) struct ManualRun {
+    request_id: u64,
+    library_stamp: String,
+    epoch: u64,
+    action: CloudSyncAction,
+    pub(super) target: CloudSyncTarget,
+}
+
+impl ManualRun {
+    pub(super) fn matches(&self, stamp: &str, epoch: u64) -> bool {
+        self.library_stamp == stamp && self.epoch == epoch
+    }
+}
+
 enum CloudSyncCommand {
     /// 会话配置变化：`schedule` 为真表示这是显式启用/启动检查，立即安排一轮同步。
     Wake { stamp: String, epoch: u64, schedule: bool },
@@ -140,13 +156,7 @@ enum CloudSyncCommand {
         request_id: u64,
         library_stamp: String,
     },
-    Run {
-        request_id: u64,
-        library_stamp: String,
-        epoch: u64,
-        action: CloudSyncAction,
-        target: CloudSyncTarget,
-    },
+    Run(ManualRun),
     Conflicts {
         request_id: u64,
         library_stamp: String,
@@ -245,13 +255,13 @@ impl CloudSyncRuntime {
                             }
                             state.epoch
                         };
-                        self.send(CloudSyncCommand::Run {
+                        self.send(CloudSyncCommand::Run(ManualRun {
                             request_id,
                             library_stamp,
                             epoch,
                             action,
                             target,
-                        });
+                        }));
                     }
                     CloudJob::Conflicts {
                         request_id,
@@ -408,6 +418,10 @@ fn thread_main(
             Ok(command) => command,
             Err(TryRecvError::Disconnected) => break,
             Err(TryRecvError::Empty) => {
+                if let Some(run) = schedule.take_due_manual(now) {
+                    run_manual(run, &tx, &shared, &mut schedule, now);
+                    continue;
+                }
                 if let Some((epoch, work)) = schedule.take_due(now) {
                     run_auto_once(&tx, &shared, &timing, &mut schedule, epoch, work);
                     continue;
@@ -423,7 +437,7 @@ fn thread_main(
                 }
             }
         };
-        handle_command(command, &tx, &shared, &timing, &mut schedule);
+        handle_command(command, &tx, &shared, &timing, &mut schedule, Instant::now());
     }
 }
 
@@ -433,8 +447,8 @@ fn handle_command(
     shared: &CloudSyncShared,
     timing: &CloudSyncTiming,
     schedule: &mut AutoSchedule,
+    now: Instant,
 ) {
-    let now = Instant::now();
     match command {
         CloudSyncCommand::Wake { stamp, epoch, schedule: trigger } => {
             let state = shared.state();
@@ -465,9 +479,16 @@ fn handle_command(
             let Some(backend) = shared.snapshot_backend(&library_stamp) else {
                 return;
             };
-            let result = backend
-                .cloud_sync_test(&target)
-                .map_err(|error| error.to_string());
+            let wait = schedule.retry_wait(&target, now);
+            let result = if wait.is_zero() {
+                let result = backend.cloud_sync_test(&target);
+                if let Err(error) = &result {
+                    schedule.record_retry_after(&target, Instant::now().max(now), error);
+                }
+                result.map_err(|error| error.to_string())
+            } else {
+                Err(format!("远端暂时限流，请在 {} 秒后重试", wait.as_secs().saturating_add(1)))
+            };
             let _ = tx.send(Msg::CloudSyncTestDone {
                 request_id,
                 library_stamp,
@@ -490,80 +511,15 @@ fn handle_command(
                 result,
             });
         }
-        CloudSyncCommand::Run {
-            request_id,
-            library_stamp,
-            epoch,
-            action,
-            target,
-        } => {
-            let (backend, task_id, cancel) = {
+        CloudSyncCommand::Run(run) => {
+            {
                 let mut state = shared.state();
-                if state.stamp != library_stamp || state.epoch != epoch {
+                if !run.matches(&state.stamp, state.epoch) {
                     return;
                 }
-                let Some(backend) = state.backend.clone() else {
-                    return;
-                };
                 state.manual_queued = state.manual_queued.saturating_sub(1);
-                let Some((task_id, cancel)) = shared.begin_task(&mut state, false, false) else {
-                    return;
-                };
-                (backend, task_id, cancel)
-            };
-            schedule.manual_started(now);
-            let mut on_progress = |progress: CloudSyncProgress| {
-                let _ = tx.send(Msg::CloudSyncProgress {
-                    library_stamp: library_stamp.clone(),
-                    request_id: Some(request_id),
-                    auto: false,
-                    progress,
-                });
-            };
-            let result = backend.cloud_sync_run(&target, action, &cancel, &mut on_progress);
-            if let Err(error) = &result
-                && let Some(delay) = error.cloud_sync_retry_after()
-            {
-                schedule.defer(Instant::now(), delay);
             }
-            {
-                let mut state = shared.state();
-                if !cancel.load(Ordering::SeqCst) && state.epoch == epoch
-                    && let Some(session) = state.session.as_mut().filter(|session| session.target == target)
-                {
-                    if result.is_ok() {
-                        session.auth_paused = false;
-                    } else if result.as_ref().is_err_and(|error| error.cloud_sync_auth_failed()) {
-                        session.auth_paused = true;
-                    }
-                }
-            }
-            let result = result.map_err(|error| error.to_string());
-            shared.finish_task(task_id);
-            let library_id = backend.info().id;
-            // 加入远端图库会采用远端图库 ID（即使后续拉取失败也已完成采用）：
-            // 同步更新内部代次，界面按完成回包里的 library_id 跟进新身份。
-            let adopted = backend_library_stamp(&backend);
-            if adopted != library_stamp {
-                let mut state = shared.state();
-                if state.stamp == library_stamp
-                    && state.backend.as_ref().is_some_and(|current| Arc::ptr_eq(current, &backend))
-                {
-                    state.stamp = adopted;
-                    state.invalidate_connection();
-                }
-            }
-            if !shared.shutdown.load(Ordering::SeqCst) {
-                let _ = tx.send(Msg::CloudSyncRunDone {
-                    request_id: Some(request_id),
-                    library_stamp,
-                    library_id: Some(library_id),
-                    action,
-                    auto: false,
-                    retry: None,
-                    result,
-                });
-            }
+            run_manual(run, tx, shared, schedule, now);
         }
         CloudSyncCommand::Conflicts {
             request_id,
@@ -627,6 +583,90 @@ fn handle_command(
             }
         }
         CloudSyncCommand::Shutdown => {}
+    }
+}
+
+fn run_manual(
+    run: ManualRun,
+    tx: &MsgSink,
+    shared: &CloudSyncShared,
+    schedule: &mut AutoSchedule,
+    now: Instant,
+) {
+    {
+        let state = shared.state();
+        if !run.matches(&state.stamp, state.epoch) || shared.shutdown.load(Ordering::SeqCst) {
+            return;
+        }
+        if !schedule.retry_wait(&run.target, now).is_zero() {
+            schedule.defer_manual(run);
+            return;
+        }
+    }
+    let ManualRun { request_id, library_stamp, epoch, action, target } = run;
+    let (backend, task_id, cancel) = {
+        let mut state = shared.state();
+        if state.stamp != library_stamp || state.epoch != epoch {
+            return;
+        }
+        let Some(backend) = state.backend.clone() else {
+            return;
+        };
+        let Some((task_id, cancel)) = shared.begin_task(&mut state, false, false) else {
+            return;
+        };
+        (backend, task_id, cancel)
+    };
+    schedule.manual_started(&target, now);
+    let mut on_progress = |progress: CloudSyncProgress| {
+        let _ = tx.send(Msg::CloudSyncProgress {
+            library_stamp: library_stamp.clone(),
+            request_id: Some(request_id),
+            auto: false,
+            progress,
+        });
+    };
+    let result = backend.cloud_sync_run(&target, action, &cancel, &mut on_progress);
+    if let Err(error) = &result {
+        schedule.record_retry_after(&target, Instant::now().max(now), error);
+    }
+    {
+        let mut state = shared.state();
+        if !cancel.load(Ordering::SeqCst) && state.epoch == epoch
+            && let Some(session) = state.session.as_mut().filter(|session| session.target == target)
+        {
+            if result.is_ok() {
+                session.auth_paused = false;
+            } else if result.as_ref().is_err_and(|error| error.cloud_sync_auth_failed()) {
+                session.auth_paused = true;
+            }
+        }
+    }
+    let result = result.map_err(|error| error.to_string());
+    shared.finish_task(task_id);
+    let library_id = backend.info().id;
+    // 加入远端图库会采用远端图库 ID（即使后续拉取失败也已完成采用）：
+    // 同步更新内部代次，界面按完成回包里的 library_id 跟进新身份。
+    let adopted = backend_library_stamp(&backend);
+    if adopted != library_stamp {
+        let mut state = shared.state();
+        if state.stamp == library_stamp
+            && state.backend.as_ref().is_some_and(|current| Arc::ptr_eq(current, &backend))
+        {
+            state.stamp = adopted;
+            state.invalidate_connection();
+        }
+    }
+    if !shared.shutdown.load(Ordering::SeqCst) {
+        let _ = tx.send(Msg::CloudSyncRunDone {
+            request_id: Some(request_id),
+            library_stamp,
+            library_id: Some(library_id),
+            action,
+            auto: false,
+            retry: None,
+            result,
+        });
     }
 }
 
