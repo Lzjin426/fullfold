@@ -232,6 +232,28 @@ fn readonly_test_connection_wrong_library_and_nonempty_join_are_safe() {
 }
 
 #[test]
+fn empty_cloud_library_can_be_joined_immediately_after_create() {
+    let tmp = tempfile::tempdir().unwrap();
+    let server = MockDav::start();
+    let target = webdav_target(&server.base_url(), "alice", "secret-value");
+    let creator = open_lib(&tmp.path().join("creator"), "install-empty-creator");
+    let joiner = open_lib(&tmp.path().join("joiner"), "install-empty-joiner");
+
+    let created = run_action(&creator, &target, CloudSyncAction::Create).unwrap();
+    assert!(created.status.enabled);
+    assert_eq!(created.pushed_changes, 0);
+    let joined = run_action(&joiner, &target, CloudSyncAction::Join).unwrap();
+    assert_eq!(joined.items_created, 0);
+    assert_eq!(joiner.info().id, creator.info().id);
+
+    run_action(&creator, &target, CloudSyncAction::Create).unwrap();
+    let header_writes = server.requests().into_iter().filter(|(method, path)| {
+        method == "PUT" && path == "/dav/library.json"
+    }).count();
+    assert_eq!(header_writes, 1);
+}
+
+#[test]
 fn backend_create_join_roundtrip_conflict_origins_and_app_flows_are_bounded() {
     let tmp = tempfile::tempdir().unwrap();
     let server = MockDav::start();

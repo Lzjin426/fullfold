@@ -125,8 +125,26 @@ impl Fullfold {
     ///
     /// 首次启用会把图库中已有条目纳入待发创建；重复调用是幂等的，不重扫也不重传。
     pub fn sync_enable(&self) -> Result<SyncStatus> {
+        self.sync_enable_for_library(None)
+    }
+
+    /// 显式创建云端图库时，先条件发布库头，再启用本地同步。
+    /// 即使当前图库为空，对端也可以用该库头加入。
+    pub(crate) fn sync_enable_with_remote(
+        &self,
+        storage: &dyn SyncStorage,
+        library_id: &str,
+    ) -> Result<SyncStatus> {
+        ensure_remote_library(storage, library_id, true)?;
+        self.sync_enable_for_library(Some(library_id))
+    }
+
+    fn sync_enable_for_library(&self, expected_id: Option<&str>) -> Result<SyncStatus> {
         let _guard = self.write_guard()?;
         let library_id = self.info().id;
+        if expected_id.is_some_and(|expected| expected != library_id) {
+            return Err(CoreError::Locked("创建期间图库身份发生变化，已中止启用同步".to_string()));
+        }
         if SyncStore::exists(self.meta_path()) {
             let store = open_existing_store(self, &library_id)?;
             return store.status();
@@ -2004,6 +2022,72 @@ mod tests {
             .write_to(&mut buffer, ImageFormat::Png)
             .unwrap();
         buffer.into_inner()
+    }
+
+    #[test]
+    fn explicit_empty_cloud_create_waits_for_conditional_header_before_enabling_local_sync() {
+        struct HeaderStore {
+            files: LocalDirStorage,
+            state_db: std::path::PathBuf,
+            reject_write: std::cell::Cell<bool>,
+            attempts: std::cell::Cell<usize>,
+        }
+
+        impl SyncStorage for HeaderStore {
+            fn get(&self, key: &str) -> Result<Option<Vec<u8>>> {
+                self.files.get(key)
+            }
+
+            fn put(&self, _key: &str, _bytes: &[u8]) -> Result<()> {
+                panic!("cloud creation must not use unconditional writes");
+            }
+
+            fn list(&self, prefix: &str) -> Result<Vec<String>> {
+                self.files.list(prefix)
+            }
+
+            fn put_if_version(
+                &self,
+                key: &str,
+                bytes: &[u8],
+                expected: Option<&str>,
+            ) -> Result<ConditionalPut> {
+                assert_eq!(key, LIBRARY_KEY);
+                assert_eq!(expected, None);
+                assert!(!self.state_db.exists());
+                self.attempts.set(self.attempts.get() + 1);
+                if self.reject_write.get() {
+                    return Err(CoreError::Unsupported("synthetic remote write failure".into()));
+                }
+                self.files.put_if_version(key, bytes, expected)
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let creator_root = tmp.path().join("creator");
+        let creator = Fullfold::open_with_sync_install_id(&creator_root, "create-install").unwrap();
+        let library_id = creator.info().id;
+        let store = HeaderStore {
+            files: LocalDirStorage::new(tmp.path().join("remote")),
+            state_db: creator_root.join(".fullfold/sync/state.db"),
+            reject_write: std::cell::Cell::new(true),
+            attempts: std::cell::Cell::new(0),
+        };
+        assert!(creator.sync_enable_with_remote(&store, &library_id).is_err());
+        assert!(!creator.sync_status().unwrap().enabled);
+        assert!(store.get(LIBRARY_KEY).unwrap().is_none());
+
+        store.reject_write.set(false);
+        assert!(creator.sync_enable_with_remote(&store, &library_id).unwrap().enabled);
+        let original_header = store.get(LIBRARY_KEY).unwrap().unwrap();
+        let joiner = Fullfold::open_with_sync_install_id(tmp.path().join("joiner"), "join-install").unwrap();
+        assert_eq!(
+            joiner.sync_join(&store).unwrap().library_id.as_deref(),
+            Some(library_id.as_str())
+        );
+        assert!(creator.sync_enable_with_remote(&store, &library_id).unwrap().enabled);
+        assert_eq!(store.get(LIBRARY_KEY).unwrap().unwrap(), original_header);
+        assert_eq!(store.attempts.get(), 2, "one rejected write and one successful write");
     }
 
     #[test]

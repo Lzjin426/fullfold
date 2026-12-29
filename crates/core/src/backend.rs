@@ -2632,12 +2632,11 @@ impl Backend for Fullfold {
         };
         progress(CloudSyncProgress::Connecting);
         let mut summary = CloudSyncSummary::default();
-        if action == CloudSyncAction::Create {
-            preflight_create_remote(&guarded, &self.info().id)?;
-        }
         match action {
             CloudSyncAction::Create => {
-                let _ = self.sync_enable()?;
+                let library_id = self.info().id;
+                preflight_create_remote(&guarded, &library_id)?;
+                self.sync_enable_with_remote(&guarded, &library_id)?;
             }
             CloudSyncAction::Join => {
                 let _ = self.sync_join(&guarded)?;
