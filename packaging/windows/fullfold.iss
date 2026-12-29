@@ -14,7 +14,7 @@
   #define AppName "Fullfold Dev"
   #define AppExeName "Fullfold Dev.exe"
   #define AppArtifactPrefix "Fullfold-Dev"
-  #define AppInstallDir "Fullfold Dev"
+  #define AppInstallPath "{localappdata}\Programs\Fullfold Dev"
   #define AppIcon "fullfold-dev.ico"
 #else
 #ifndef AppId
@@ -25,7 +25,7 @@
 #endif
   #define AppExeName "Fullfold.exe"
   #define AppArtifactPrefix "Fullfold"
-  #define AppInstallDir "Fullfold"
+  #define AppInstallPath "{localappdata}\Programs\Fullfold"
   #define AppIcon "fullfold.ico"
 #endif
 #ifndef AppOutputDir
@@ -39,9 +39,10 @@ AppVersion={#AppVersion}
 AppPublisher=Fullfold
 AppPublisherURL=https://fullfold.xyz
 AppSupportURL=https://github.com/Lzjin426/fullfold/issues
-DefaultDirName={localappdata}\Programs\{#AppInstallDir}
+DefaultDirName={#AppInstallPath}
 #ifdef FullfoldTrial
 DisableDirPage=yes
+UsePreviousAppDir=no
 #else
 DisableDirPage=no
 #endif
@@ -105,7 +106,10 @@ chinesesimplified.UninstallStatusLabel=正在从电脑中移除 {#AppName}（本
 [CustomMessages]
 english.CreateDesktopIcon=Create a desktop shortcut
 chinesesimplified.CreateDesktopIcon=创建桌面快捷方式
-#ifndef FullfoldTrial
+#ifdef FullfoldTrial
+english.UnsafeTrialDirectory=The trial can only be installed in its own Fullfold Dev folder. That folder and its Programs parent must not be redirected.
+chinesesimplified.UnsafeTrialDirectory=试用版只能安装到独立的 Fullfold Dev 文件夹，该文件夹及其上层 Programs 目录不能重定向。
+#else
 english.AddCliToPath=Add fullfold-cli to user PATH (for terminal and AI agents)
 chinesesimplified.AddCliToPath=将 fullfold-cli 加入用户 PATH（便于终端与 AI 工具调用）
 #endif
@@ -140,7 +144,46 @@ Filename: "{app}\Fullfold.exe"; WorkingDir: "{app}"; Flags: nowait; Check: Updat
 #endif
 
 [Code]
-#ifndef FullfoldTrial
+#ifdef FullfoldTrial
+const
+  DirectoryAttribute = $10;
+  ReparsePointAttribute = $400;
+  FileNotFoundError = 2;
+  PathNotFoundError = 3;
+
+function GetTrialPathAttributes(FileName: String): LongInt;
+  external 'GetFileAttributesW@kernel32.dll stdcall setuponly';
+
+function IsTrialDirectorySafe(const Dir: String): Boolean;
+var
+  Attributes, ErrorCode: LongInt;
+begin
+  Attributes := GetTrialPathAttributes(Dir);
+  if Attributes = -1 then
+  begin
+    ErrorCode := DLLGetLastError;
+    Result := (ErrorCode = FileNotFoundError) or (ErrorCode = PathNotFoundError);
+  end
+  else
+    Result := ((Attributes and DirectoryAttribute) <> 0) and
+      ((Attributes and ReparsePointAttribute) = 0);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ExpectedDir, SelectedDir: String;
+begin
+  ExpectedDir := RemoveBackslashUnlessRoot(ExpandConstant('{#AppInstallPath}'));
+  SelectedDir := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
+  Result := CustomMessage('UnsafeTrialDirectory');
+  if not SameText(SelectedDir, ExpectedDir) then
+    Exit;
+  if not IsTrialDirectorySafe(ExtractFileDir(ExpectedDir)) then
+    Exit;
+  if IsTrialDirectorySafe(ExpectedDir) then
+    Result := '';
+end;
+#else
 const
   EnvKey = 'Environment';
 

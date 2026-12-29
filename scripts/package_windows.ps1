@@ -114,11 +114,13 @@ $stageRoot = Join-Path ([IO.Path]::GetTempPath()) ("fullfold-win-pkg-" + [guid]:
 $stageDir = Join-Path $stageRoot $packageName
 $binDir = Join-Path $root "target\$Profile"
 $previousEdition = $env:FULLFOLD_DEV_EDITION
+$previousTrial = $env:FULLFOLD_WINDOWS_TRIAL
 
 Push-Location $root
 try {
     if ($Trial) {
         $env:FULLFOLD_DEV_EDITION = '1'
+        $env:FULLFOLD_WINDOWS_TRIAL = '1'
         $targetRoot = Join-Path $root 'target\windows-trial'
         $trialTarget = 'x86_64-pc-windows-msvc'
         $cargoProfile = if ($Profile -eq 'debug') { 'dev' } else { $Profile }
@@ -202,7 +204,10 @@ try {
     Write-Output "Windows portable zip ready: $zipPath ($zipMB MB)"
     Write-Output "Windows SHA256SUMS ready: $checksumPath"
 } finally {
-    if ($Trial) { $env:FULLFOLD_DEV_EDITION = $previousEdition }
+    if ($Trial) {
+        $env:FULLFOLD_DEV_EDITION = $previousEdition
+        $env:FULLFOLD_WINDOWS_TRIAL = $previousTrial
+    }
     Pop-Location
     if (Test-Path -LiteralPath $stageRoot) {
         Remove-Item -LiteralPath $stageRoot -Recurse -Force -ErrorAction SilentlyContinue
