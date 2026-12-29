@@ -1296,28 +1296,16 @@ fn paired_purge_recovery(legacy_predecessor: bool) {
             fs::create_dir_all(file.parent().unwrap()).unwrap();
             fs::create_dir_all(peer_file.parent().unwrap()).unwrap();
             fs::write(&peer_file, expected).unwrap();
-            assert!(
-                std::process::Command::new("/bin/cp")
-                    .arg(&object)
-                    .arg(&file)
-                    .status()
-                    .unwrap()
-                    .success()
-            );
+            fs::copy(&object, &file).unwrap();
             let recovered = fs::read(&file).unwrap();
             assert_eq!(sha(&recovered), digest);
             assert_eq!(recovered.len() as u64, entry["bytes"].as_u64().unwrap());
-            let equal = std::process::Command::new("/usr/bin/cmp")
-                .arg("-s")
-                .arg(&file)
-                .arg(&peer_file)
-                .status()
-                .unwrap()
-                .success();
+            let equal = recovered == fs::read(&peer_file).unwrap();
             println!(
                 "{label} {relative}: recovered SHA-256 {digest}, B SHA-256 {}, cmp={equal}",
                 sha(expected)
             );
+            assert!(equal, "恢复出的 {label} {relative} 字节必须与 B 一致");
             matches.push(equal);
         }
         let restored_markdown = fs::read_to_string(evidence.join(label).join(body)).unwrap();
