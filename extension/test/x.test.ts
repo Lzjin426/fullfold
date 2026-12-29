@@ -530,7 +530,8 @@ it('新版引用卡片保留自己的头像、昵称、账号、日期和原帖�
           <div class="x-middot-group"><div><img src="https://pbs.twimg.com/profile_images/2/quote.jpg"><span>Bob</span><span>@bob</span></div><span>Dec 26</span></div>
           <div data-testid="tweetText">引用正文。</div>
         </article>
-      </div>`,
+      </div>
+      <div data-composer="v2"><span dir="ltr">Replying to</span> <span dir="ltr">@alice</span></div>`,
   }));
   const url = 'https://x.com/alice/status/2136750081756086401';
   const article = extractXFromDocument(url, '', doc)!;
@@ -538,6 +539,8 @@ it('新版引用卡片保留自己的头像、昵称、账号、日期和原帖�
   expect(article.quoteAvatarUrls).toEqual(['https://pbs.twimg.com/profile_images/2/quote.jpg']);
   expect(article.markdown).toContain('引用 Bob (@bob)** · 2026-12-26 · [查看原帖](https://x.com/bob/status/2136730646139842960)');
   expect(article.markdown).toContain('引用正文。');
+  expect(article.markdown).not.toContain('Replying to');
+  expect(article.markdown).not.toMatch(/^@alice$/m);
   expect(article.inlineImages).toEqual([]);
 });
 

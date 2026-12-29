@@ -1157,6 +1157,7 @@ function hasQuoteContent(el: Element): boolean {
  * 主页链接或「回复 @原作者」提示，绝不能把它们误收成引用推文。
  */
 const X_REPLY_COMPOSER_SELECTOR = [
+  '[data-composer]',
   '[data-testid*="tweetTextarea" i]',
   '[data-testid*="replyComposer" i]',
   '[data-testid*="inlineReply" i]',
