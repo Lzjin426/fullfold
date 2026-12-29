@@ -981,6 +981,9 @@ impl Fullfold {
                 &pending_retry_order,
                 &mut usage,
             ) {
+                if purged::terminates_sync(&error) {
+                    return Err(error);
+                }
                 pending_error = Some(error);
             }
         }
@@ -1219,8 +1222,24 @@ impl Fullfold {
         purged_items: &HashSet<String>,
     ) -> Result<PreflightOutcome> {
         let mut preflight = PreflightAttachments::default();
-        let mixed_batch = purged_items.len() < batch.changes.len();
-        for change in &batch.changes {
+        let mixed_batch = batch
+            .changes
+            .iter()
+            .any(|change| !purged_items.contains(&change.item_id));
+        // 先预检必须落盘的普通对象，再处理清空条目的恢复引用；不依赖批次内条目顺序。
+        // 同一哈希即使也被已清空条目引用，仍先按普通对象下载一次并在后段复用去重。
+        let mut ordered_changes: Vec<&SyncChange> = batch
+            .changes
+            .iter()
+            .filter(|change| !purged_items.contains(&change.item_id))
+            .collect();
+        ordered_changes.extend(
+            batch
+                .changes
+                .iter()
+                .filter(|change| purged_items.contains(&change.item_id)),
+        );
+        for change in ordered_changes {
             let purged_change = purged_items.contains(&change.item_id);
             for attachment in change.body.changed_attachments() {
                 if preflight.bytes.contains_key(&attachment.sha256)
@@ -4706,5 +4725,622 @@ mod tests {
                 .contains(&format!("attachments/{}", normal_ref.sha256)),
             "重启后待补不得重复下载已落盘的普通对象"
         );
+    }
+
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum TerminalMode {
+        Auth,
+        RetryAfter,
+        Success,
+    }
+
+    struct TerminalPendingStorage<'a> {
+        inner: &'a LocalDirStorage,
+        mode: std::cell::Cell<TerminalMode>,
+        calls: std::cell::RefCell<Vec<String>>,
+        payloads: BTreeMap<String, Vec<u8>>,
+    }
+
+    impl<'a> TerminalPendingStorage<'a> {
+        fn new(inner: &'a LocalDirStorage, mode: TerminalMode) -> Self {
+            Self {
+                inner,
+                mode: std::cell::Cell::new(mode),
+                calls: std::cell::RefCell::new(Vec::new()),
+                payloads: BTreeMap::new(),
+            }
+        }
+        fn with_payload(mut self, reference: &AttachmentRef, bytes: &[u8]) -> Self {
+            self.payloads
+                .insert(format!("{ATTACHMENTS_PREFIX}{}", reference.sha256), bytes.to_vec());
+            self
+        }
+        fn bounded(&self, key: &str, max_bytes: u64) -> BoundedAttempt {
+            self.calls
+                .borrow_mut()
+                .push(format!("get_bounded:{key}"));
+            if let Some(bytes) = self.payloads.get(key) {
+                return match self.mode.get() {
+                    TerminalMode::Success => BoundedAttempt {
+                        outcome: Ok(BoundedObject::Found(bytes.clone())),
+                        bytes_read: bytes.len() as u64,
+                    },
+                    TerminalMode::Auth => BoundedAttempt {
+                        outcome: Err(CoreError::cloud_sync_request(
+                            "凭据失效".to_string(),
+                            std::io::ErrorKind::PermissionDenied,
+                            true,
+                            None,
+                        )),
+                        bytes_read: 5,
+                    },
+                    TerminalMode::RetryAfter => BoundedAttempt {
+                        outcome: Err(CoreError::cloud_sync_request(
+                            "请求限流".to_string(),
+                            std::io::ErrorKind::WouldBlock,
+                            false,
+                            Some(std::time::Duration::from_secs(7)),
+                        )),
+                        bytes_read: 5,
+                    },
+                };
+            }
+            self.inner.get_bounded_with_usage(key, max_bytes)
+        }
+    }
+
+    impl SyncStorage for TerminalPendingStorage<'_> {
+        fn get(&self, key: &str) -> Result<Option<Vec<u8>>> {
+            self.calls.borrow_mut().push(format!("get:{key}"));
+            self.inner.get(key)
+        }
+        fn get_bounded(&self, key: &str, max_bytes: u64) -> Result<BoundedObject> {
+            self.bounded(key, max_bytes).outcome
+        }
+        fn get_bounded_accounted(&self, key: &str, max_bytes: u64) -> Result<BoundedRead> {
+            let attempt = self.bounded(key, max_bytes);
+            match attempt.outcome {
+                Ok(object) => Ok(BoundedRead {
+                    object,
+                    bytes_read: attempt.bytes_read,
+                }),
+                Err(error) => Err(error),
+            }
+        }
+        fn get_bounded_with_usage(&self, key: &str, max_bytes: u64) -> BoundedAttempt {
+            self.bounded(key, max_bytes)
+        }
+        fn put(&self, key: &str, bytes: &[u8]) -> Result<()> {
+            self.calls.borrow_mut().push(format!("put:{key}"));
+            self.inner.put(key, bytes)
+        }
+        fn list(&self, prefix: &str) -> Result<Vec<String>> {
+            self.calls.borrow_mut().push(format!("list:{prefix}"));
+            self.inner.list(prefix)
+        }
+        fn get_with_version(
+            &self,
+            key: &str,
+        ) -> Result<Option<crate::sync::VersionedBytes>> {
+            self.calls.borrow_mut().push(format!("version:{key}"));
+            self.inner.get_with_version(key)
+        }
+        fn put_if_version(
+            &self,
+            key: &str,
+            bytes: &[u8],
+            expected: Option<&str>,
+        ) -> Result<ConditionalPut> {
+            self.calls.borrow_mut().push(format!("cas:{key}"));
+            self.inner.put_if_version(key, bytes, expected)
+        }
+    }
+
+    fn pending_terminal_batch_fixture(
+        root: &std::path::Path,
+    ) -> (
+        Fullfold,
+        LocalDirStorage,
+        String,
+        AttachmentRef,
+        Vec<u8>,
+        AttachmentRef,
+        Vec<u8>,
+        AttachmentRef,
+        Vec<u8>,
+    ) {
+        let library = Fullfold::open(&root.join("lib")).unwrap();
+        let live = library
+            .import(
+                vec![ImportSource::Bytes {
+                    bytes: png(81),
+                    filename: "live.png".to_string(),
+                }],
+                &mut |_| {},
+            )
+            .unwrap()
+            .imported_ids[0]
+            .clone();
+        library.sync_enable().unwrap();
+        let remote = LocalDirStorage::new(root.join("remote"));
+        let header = RemoteLibrary {
+            protocol: SYNC_PROTOCOL,
+            library_id: library.info().id,
+        };
+        remote
+            .put("library.json", &serde_json::to_vec(&header).unwrap())
+            .unwrap();
+        let normal_bytes = vec![b'n'; 64];
+        let normal_ref = ref_for("files/new-object.bin", &normal_bytes);
+        remote
+            .put(
+                &format!("{ATTACHMENTS_PREFIX}{}", normal_ref.sha256),
+                &normal_bytes,
+            )
+            .unwrap();
+        let peer = "peer_device";
+        let batch = RemoteBatch {
+            protocol: SYNC_PROTOCOL,
+            library_id: library.info().id,
+            device_id: peer.to_string(),
+            seq: 1,
+            changes: vec![SyncChange {
+                change_id: format!("{peer}-2"),
+                item_id: live.clone(),
+                device_version: 1,
+                body: ChangeBody::Update {
+                    fields: ChangeFields::default(),
+                    base: ChangeBase::default(),
+                    attachments: vec![normal_ref.clone()],
+                },
+            }],
+        };
+        remote
+            .put(&batch_key(peer, 1), &serde_json::to_vec(&batch).unwrap())
+            .unwrap();
+        let progress = DeviceProgress {
+            protocol: SYNC_PROTOCOL,
+            library_id: library.info().id,
+            device_id: peer.to_string(),
+            latest_seq: 1,
+        };
+        remote
+            .put(&progress_key(peer), &serde_json::to_vec(&progress).unwrap())
+            .unwrap();
+        let payload_a = vec![b'a'; 16];
+        let payload_b = vec![b'b'; 16];
+        let ref_a = ref_for("files/pending-a.bin", &payload_a);
+        let ref_b = ref_for("files/pending-b.bin", &payload_b);
+        write_synthetic_pending(&library, "synthetic_a", "peer_a", &ref_a);
+        write_synthetic_pending(&library, "synthetic_b", "peer_b", &ref_b);
+        let state = library.info().root.join(".fullfold/sync/state.db");
+        let conn = rusqlite::Connection::open(&state).unwrap();
+        conn.execute(
+            "INSERT INTO meta(key, value) VALUES('sync_pending_first', '1')
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [],
+        )
+        .unwrap();
+        (
+            library,
+            remote,
+            live,
+            normal_ref,
+            normal_bytes,
+            ref_a,
+            payload_a,
+            ref_b,
+            payload_b,
+        )
+    }
+
+    #[test]
+    fn terminal_pending_error_stops_outer_sync_before_ordinary_remote_reads() {
+        for mode in [TerminalMode::Auth, TerminalMode::RetryAfter] {
+            let root = tempfile::tempdir().unwrap();
+            let (
+                library,
+                remote,
+                live,
+                normal_ref,
+                normal_bytes,
+                ref_a,
+                payload_a,
+                ref_b,
+                payload_b,
+            ) = pending_terminal_batch_fixture(root.path());
+            let storage = TerminalPendingStorage::new(&remote, mode)
+                .with_payload(&ref_a, &payload_a)
+                .with_payload(&ref_b, &payload_b);
+            let error = library.sync_pull(&storage).unwrap_err();
+            match mode {
+                TerminalMode::Auth => assert!(error.cloud_sync_auth_failed(), "{error}"),
+                TerminalMode::RetryAfter => assert_eq!(
+                    error.cloud_sync_retry_after(),
+                    Some(std::time::Duration::from_secs(7)),
+                    "Retry-After 必须原样保留：{error}"
+                ),
+                TerminalMode::Success => unreachable!(),
+            }
+            let calls = storage.calls.borrow();
+            let pending_key = format!("get_bounded:attachments/{}", ref_a.sha256);
+            let terminal_at = calls
+                .iter()
+                .position(|call| call == &pending_key)
+                .unwrap_or_else(|| panic!("未观察到首个待补请求：{calls:?}"));
+            assert_eq!(
+                terminal_at,
+                calls.len() - 1,
+                "终止错误后不得再发出任何普通远端 GET/请求：{calls:?}"
+            );
+            assert_eq!(
+                library
+                    .sync_status()
+                    .unwrap()
+                    .cursors
+                    .get("peer_device")
+                    .copied()
+                    .unwrap_or(0),
+                0,
+                "终止错误后游标不得推进"
+            );
+            let live_dir = library.locate(&live).unwrap().dir;
+            assert!(
+                !live_dir.join("files/new-object.bin").exists(),
+                "终止错误后普通批次不得落盘"
+            );
+            drop(calls);
+
+            storage.mode.set(TerminalMode::Success);
+            library.sync_pull(&storage).unwrap();
+            assert_eq!(
+                library
+                    .sync_status()
+                    .unwrap()
+                    .cursors
+                    .get("peer_device")
+                    .copied(),
+                Some(1),
+                "重新授权/等待后原顺序应恢复正常"
+            );
+            assert_eq!(
+                fs::read(library.locate(&live).unwrap().dir.join("files/new-object.bin")).unwrap(),
+                normal_bytes
+            );
+            let archive = library.info().root.join(".fullfold/sync/purge-recovery");
+            assert_eq!(
+                fs::read_dir(archive.join("retry"))
+                    .map(|entries| entries.filter_map(|e| e.ok()).count())
+                    .unwrap_or(0),
+                0
+            );
+            let normal_key = format!("get_bounded:attachments/{}", normal_ref.sha256);
+            assert!(
+                storage.calls.borrow().iter().any(|call| call == &normal_key),
+                "恢复后普通附件应被正常读取"
+            );
+        }
+    }
+
+    fn scaled_reverse_mixed_fixture(
+        root: &std::path::Path,
+        purged_first: bool,
+    ) -> (
+        Fullfold,
+        LocalDirStorage,
+        String,
+        String,
+        Vec<AttachmentRef>,
+        AttachmentRef,
+        Vec<u8>,
+        Vec<u8>,
+    ) {
+        let remote = LocalDirStorage::new(root.join("remote"));
+        let library = Fullfold::open(&root.join("lib")).unwrap();
+        let purged = library
+            .import(
+                vec![ImportSource::Bytes {
+                    bytes: png(80),
+                    filename: "purged.png".to_string(),
+                }],
+                &mut |_| {},
+            )
+            .unwrap()
+            .imported_ids[0]
+            .clone();
+        let live = library
+            .import(
+                vec![ImportSource::Bytes {
+                    bytes: png(81),
+                    filename: "live.png".to_string(),
+                }],
+                &mut |_| {},
+            )
+            .unwrap()
+            .imported_ids[0]
+            .clone();
+        library.sync_enable().unwrap();
+        library.sync_push(&remote).unwrap();
+        library.trash(std::slice::from_ref(&purged)).unwrap();
+        library.sync_push(&remote).unwrap();
+        assert_eq!(library.empty_trash().unwrap(), vec![purged.clone()]);
+
+        let normal_bytes = vec![b'n'; 3072];
+        let normal_ref = ref_for("files/new-object.bin", &normal_bytes);
+        remote
+            .put(
+                &format!("{ATTACHMENTS_PREFIX}{}", normal_ref.sha256),
+                &normal_bytes,
+            )
+            .unwrap();
+        let delta_bytes = vec![b'd'; 1024];
+        let delta_ref = ref_for("files/inline/new.png", &delta_bytes);
+        // delta intentionally missing from remote to trigger a 2 KiB 404 diagnostic.
+        let old1_bytes = vec![b'o'; 256];
+        let old2_bytes = vec![b'p'; 256];
+        let old1 = ref_for("files/content.md", &old1_bytes);
+        let old2 = ref_for("files/cover.png", &old2_bytes);
+        for reference in [&old1, &old2] {
+            let bytes = if reference.sha256 == old1.sha256 { &old1_bytes } else { &old2_bytes };
+            remote
+                .put(
+                    &format!("{ATTACHMENTS_PREFIX}{}", reference.sha256),
+                    bytes,
+                )
+                .unwrap();
+        }
+        let refs = vec![delta_ref.clone(), old1, old2];
+        let peer = "peer_device";
+        let library_id = library.info().id;
+        let normal_change = SyncChange {
+            change_id: format!("{peer}-2"),
+            item_id: live.clone(),
+            device_version: 1,
+            body: ChangeBody::Update {
+                fields: ChangeFields::default(),
+                base: ChangeBase::default(),
+                attachments: vec![normal_ref.clone()],
+            },
+        };
+        let purged_change = SyncChange {
+            change_id: format!("{peer}-1"),
+            item_id: purged.clone(),
+            device_version: 1,
+            body: ChangeBody::Update {
+                fields: ChangeFields {
+                    deleted_at: Some(FieldChange {
+                        value: None,
+                        base_version: None,
+                    }),
+                    ..Default::default()
+                },
+                base: ChangeBase {
+                    recovery_attachments: Some(refs.clone()),
+                    ..Default::default()
+                },
+                attachments: vec![delta_ref.clone()],
+            },
+        };
+        let changes = if purged_first {
+            vec![purged_change, normal_change]
+        } else {
+            vec![normal_change, purged_change]
+        };
+        let batch = RemoteBatch {
+            protocol: SYNC_PROTOCOL,
+            library_id: library_id.clone(),
+            device_id: peer.to_string(),
+            seq: 1,
+            changes,
+        };
+        remote
+            .put(&batch_key(peer, 1), &serde_json::to_vec(&batch).unwrap())
+            .unwrap();
+        let progress = DeviceProgress {
+            protocol: SYNC_PROTOCOL,
+            library_id,
+            device_id: peer.to_string(),
+            latest_seq: 1,
+        };
+        remote
+            .put(&progress_key(peer), &serde_json::to_vec(&progress).unwrap())
+            .unwrap();
+        (
+            library,
+            remote,
+            purged,
+            live,
+            refs,
+            normal_ref,
+            normal_bytes,
+            delta_bytes,
+        )
+    }
+
+    #[test]
+    fn reverse_mixed_batch_prioritizes_ordinary_object_and_closes_pending_after_restart() {
+        for purged_first in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let (library, remote, purged, live, refs, normal_ref, normal_bytes, delta_bytes) =
+                scaled_reverse_mixed_fixture(root.path(), purged_first);
+            let budget = AttachmentBudget::with_limits(8, 4096);
+            let probe = DiagnosticStorage::new(&remote, 2048);
+            let first = library.sync_pull_with_budget(&probe, budget).unwrap();
+            assert_eq!(
+                first.batches, 1,
+                "两种条目顺序都必须先落盘普通对象（purged_first={purged_first}）"
+            );
+            assert_eq!(
+                probe.actual_bytes.get(),
+                4096,
+                "普通3072 + 清空诊断最多只能读取剩余1024 字节（purged_first={purged_first}）"
+            );
+            assert_eq!(
+                library
+                    .sync_status()
+                    .unwrap()
+                    .cursors
+                    .get("peer_device")
+                    .copied(),
+                Some(1)
+            );
+            assert_eq!(
+                fs::read(library.locate(&live).unwrap().dir.join("files/new-object.bin")).unwrap(),
+                normal_bytes
+            );
+            assert!(library.item(&purged).is_err());
+            let manifest = peer_manifest(root.path(), &purged);
+            let record: serde_json::Value =
+                serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+            assert_eq!(record["complete"], false);
+            assert_eq!(record["missing"].as_array().unwrap().len(), refs.len());
+            for entry in record["missing"].as_array().unwrap() {
+                assert_eq!(entry["reason"], "pending", "{entry}");
+            }
+
+            drop(library);
+            let reopened = Fullfold::open(&root.path().join("lib")).unwrap();
+            let delta_key = format!("{ATTACHMENTS_PREFIX}{}", refs[0].sha256);
+            remote.put(&delta_key, &delta_bytes).unwrap();
+            let second_probe = CountingGetStorage::new(&remote);
+            reopened
+                .sync_pull_with_budget(
+                    &second_probe,
+                    AttachmentBudget::with_limits(8, refs.iter().map(|r| r.bytes).sum()),
+                )
+                .unwrap();
+            let complete: serde_json::Value =
+                serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+            assert_eq!(complete["complete"], true);
+            assert_eq!(complete["attachments"].as_array().unwrap().len(), refs.len());
+            assert!(reopened.item(&purged).is_err());
+            assert_eq!(
+                fs::read(reopened.locate(&live).unwrap().dir.join("files/new-object.bin")).unwrap(),
+                normal_bytes
+            );
+            assert!(
+                !second_probe
+                    .attachment_gets()
+                    .contains(&format!("attachments/{}", normal_ref.sha256)),
+                "重启后待补闭合不得重下普通对象（purged_first={purged_first}）"
+            );
+        }
+    }
+
+
+    #[test]
+    fn shared_hash_between_ordinary_and_purged_is_fetched_once_as_ordinary() {
+        let root = tempfile::tempdir().unwrap();
+        let remote = LocalDirStorage::new(root.path().join("remote"));
+        let library = Fullfold::open(&root.path().join("lib")).unwrap();
+        let purged = library
+            .import(
+                vec![ImportSource::Bytes {
+                    bytes: png(80),
+                    filename: "purged.png".to_string(),
+                }],
+                &mut |_| {},
+            )
+            .unwrap()
+            .imported_ids[0]
+            .clone();
+        let live = library
+            .import(
+                vec![ImportSource::Bytes {
+                    bytes: png(81),
+                    filename: "live.png".to_string(),
+                }],
+                &mut |_| {},
+            )
+            .unwrap()
+            .imported_ids[0]
+            .clone();
+        library.sync_enable().unwrap();
+        library.sync_push(&remote).unwrap();
+        library.trash(std::slice::from_ref(&purged)).unwrap();
+        library.sync_push(&remote).unwrap();
+        assert_eq!(library.empty_trash().unwrap(), vec![purged.clone()]);
+        let shared_bytes = vec![b's'; 128];
+        let shared = ref_for("files/shared.bin", &shared_bytes);
+        remote
+            .put(
+                &format!("{ATTACHMENTS_PREFIX}{}", shared.sha256),
+                &shared_bytes,
+            )
+            .unwrap();
+        let peer = "peer_device";
+        let library_id = library.info().id;
+        let purged_change = SyncChange {
+            change_id: format!("{peer}-1"),
+            item_id: purged.clone(),
+            device_version: 1,
+            body: ChangeBody::Update {
+                fields: ChangeFields {
+                    deleted_at: Some(FieldChange {
+                        value: None,
+                        base_version: None,
+                    }),
+                    ..Default::default()
+                },
+                base: ChangeBase {
+                    recovery_attachments: Some(vec![shared.clone()]),
+                    ..Default::default()
+                },
+                attachments: vec![shared.clone()],
+            },
+        };
+        let normal_change = SyncChange {
+            change_id: format!("{peer}-2"),
+            item_id: live.clone(),
+            device_version: 1,
+            body: ChangeBody::Update {
+                fields: ChangeFields::default(),
+                base: ChangeBase::default(),
+                attachments: vec![shared.clone()],
+            },
+        };
+        let batch = RemoteBatch {
+            protocol: SYNC_PROTOCOL,
+            library_id: library_id.clone(),
+            device_id: peer.to_string(),
+            seq: 1,
+            changes: vec![purged_change, normal_change],
+        };
+        remote
+            .put(&batch_key(peer, 1), &serde_json::to_vec(&batch).unwrap())
+            .unwrap();
+        let progress = DeviceProgress {
+            protocol: SYNC_PROTOCOL,
+            library_id: library_id.clone(),
+            device_id: peer.to_string(),
+            latest_seq: 1,
+        };
+        remote
+            .put(&progress_key(peer), &serde_json::to_vec(&progress).unwrap())
+            .unwrap();
+        let probe = CountingGetStorage::new(&remote);
+        let report = library
+            .sync_pull_with_budget(
+                &probe,
+                AttachmentBudget::with_limits(2, shared_bytes.len() as u64),
+            )
+            .unwrap();
+        assert_eq!(report.batches, 1);
+        assert_eq!(
+            probe.attachment_gets(),
+            vec![format!("attachments/{}", shared.sha256)],
+            "同一哈希同时被普通条目与清空条目引用时只能按普通对象下载一次"
+        );
+        assert_eq!(
+            fs::read(library.locate(&live).unwrap().dir.join("files/shared.bin")).unwrap(),
+            shared_bytes
+        );
+        assert!(library.item(&purged).is_err());
+        let record: serde_json::Value =
+            serde_json::from_slice(&fs::read(peer_manifest(root.path(), &purged)).unwrap())
+                .unwrap();
+        assert_eq!(record["complete"], true);
+        assert_eq!(record["attachments"].as_array().unwrap().len(), 1);
     }
 }

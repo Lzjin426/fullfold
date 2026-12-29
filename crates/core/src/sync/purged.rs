@@ -839,6 +839,11 @@ fn retry_one(
 }
 
 /// 同步开始时记录已有待补任务 ID；本次新产生的待补记录留给下一次正常同步。
+/// 明确认证失效或 Retry-After 属于同步级终止错误：在任何下一请求前停止整个同步。
+pub(super) fn terminates_sync(error: &CoreError) -> bool {
+    error.cloud_sync_auth_failed() || error.cloud_sync_retry_after().is_some()
+}
+
 pub(super) fn pending_retry_ids(meta: &Path) -> Result<Vec<(String, String)>> {
     let archive = archive_dir(meta);
     if !checked_directory(&meta.join("sync"), false)? || !checked_directory(&archive, false)? {
@@ -881,8 +886,7 @@ pub(super) fn retry_pending(
             return Err(CoreError::Corrupt("同步恢复待补记录名称不一致".into()));
         }
         if let Err(error) = retry_one(&archive, storage, &pending, budget, usage) {
-            let pause = error.cloud_sync_auth_failed()
-                || error.cloud_sync_retry_after().is_some();
+            let pause = terminates_sync(&error);
             if pause {
                 first_error = Some(error);
                 break;
