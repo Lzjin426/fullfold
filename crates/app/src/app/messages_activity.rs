@@ -232,8 +232,14 @@ impl AppView {
                 kind,
                 videos,
             } => {
-                if self.lib.as_ref().map(crate::bg::library_stamp) != Some(library_stamp) {
+                if self.lib.as_ref().map(crate::bg::library_stamp).as_deref()
+                    != Some(library_stamp.as_str())
+                {
                     return;
+                }
+                // 普通文章查重也可能更新已有条目的标签和目录。
+                if accepted > 0 || (kind == CaptureKind::Article && duplicates > 0) {
+                    self.bg.send(Job::CloudSync(crate::bg::CloudJob::LocalChange { library_stamp }));
                 }
                 if accepted > 0 {
                     crate::telemetry::increment(match kind {

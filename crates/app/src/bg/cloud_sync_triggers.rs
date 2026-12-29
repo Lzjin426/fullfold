@@ -27,7 +27,6 @@ pub(super) fn job_marks_local_change(job: &Job) -> bool {
         | Job::PatchTagBatch { .. }
         | Job::MoveFolder { .. }
         | Job::ImportInto { .. }
-        | Job::SaveCapture { .. }
         | Job::ApplyRecapture { .. }
         | Job::AdoptArticleImage { .. }
         | Job::SaveArticleImageCopy { .. }

@@ -49,6 +49,8 @@ pub enum CloudJob {
         auto_sync: bool,
         trigger: bool,
     },
+    /// 异步剪藏成功落盘后，按所属图库安排合并同步。
+    LocalChange { library_stamp: String },
     /// 窗口回到前台：自动同步开启时检查一次。
     Foreground { library_stamp: String },
     /// 断开连接：取消任务与自动同步，不动本地图库。

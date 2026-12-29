@@ -480,3 +480,195 @@ fn auto_sync_off_or_insecure_session_never_contacts_remote() {
     assert!(server.requests().len() > requests_before);
     runtime.wait_shutdown();
 }
+
+#[test]
+fn desktop_sync_regression_discard_queued_manual_run_after_disconnect() {
+    let tmp = tempfile::tempdir().unwrap();
+    let backend: SharedBackend = Arc::new(
+        Fullfold::open_with_sync_install_id(tmp.path().join("lib"), "install-queued").unwrap(),
+    );
+    let stamp = backend_library_stamp(&backend);
+    let server = mock::MockDav::start();
+    let target = target(&server.base_url());
+    backend
+        .cloud_sync_run(
+            &target,
+            CloudSyncAction::Create,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap();
+    let requests_before = server.requests().len();
+    let (sink, replies, _wake) = test_sink();
+    let (tx, commands) = mpsc::channel();
+    let runtime = CloudSyncRuntime {
+        tx,
+        shared: Arc::new(CloudSyncShared::new()),
+        handle: None,
+    };
+    runtime.set_backend(Some(backend));
+    assert!(runtime.try_handle(Job::CloudSync(CloudJob::Run {
+        request_id: 1,
+        library_stamp: stamp.clone(),
+        action: CloudSyncAction::SyncNow,
+        target: target.clone(),
+    })).is_ok());
+    assert!(runtime.try_handle(Job::CloudSync(CloudJob::Disconnect {
+        library_stamp: stamp.clone(),
+    })).is_ok());
+    let mut pending = None;
+    let mut retry_attempt = 0;
+    let timing = CloudSyncTiming::default();
+    while let Ok(command) = commands.try_recv() {
+        handle_command(command, &sink, &runtime.shared, &timing, &mut pending, &mut retry_attempt);
+    }
+    assert_eq!(server.requests().len(), requests_before);
+    assert!(replies.try_recv().is_err());
+    assert!(runtime.try_handle(Job::CloudSync(CloudJob::Run {
+        request_id: 2,
+        library_stamp: stamp,
+        action: CloudSyncAction::SyncNow,
+        target,
+    })).is_ok());
+    handle_command(commands.try_recv().unwrap(), &sink, &runtime.shared, &timing, &mut pending, &mut retry_attempt);
+    assert!(wait_run_done(&replies, Duration::from_secs(1)).unwrap().3.is_ok());
+    assert!(server.requests().len() > requests_before);
+}
+
+#[test]
+fn desktop_sync_regression_capture_dispatch_does_not_schedule_sync() {
+    let (reply, _) = mpsc::sync_channel(1);
+    let payload = fullfold_core::CapturePayload {
+        source: fullfold_core::CaptureSource {
+            url: "https://example.test/capture".into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert!(!job_marks_local_change(&Job::SaveCapture {
+        library_stamp: "library|/example".into(),
+        payload,
+        reply,
+    }));
+}
+
+#[test]
+fn desktop_sync_regression_discard_old_auto_timer_after_reconnect() {
+    let tmp = tempfile::tempdir().unwrap();
+    let backend: SharedBackend = Arc::new(
+        Fullfold::open_with_sync_install_id(tmp.path().join("lib"), "install-auto-epoch").unwrap(),
+    );
+    let stamp = backend_library_stamp(&backend);
+    let old_server = mock::MockDav::start();
+    let new_server = mock::MockDav::start();
+    let old_target = target(&old_server.base_url());
+    let new_target = target(&new_server.base_url());
+    backend
+        .cloud_sync_run(
+            &new_target,
+            CloudSyncAction::Create,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap();
+    let new_requests = new_server.requests().len();
+    let (sink, replies, _wake) = test_sink();
+    let (tx, _commands) = mpsc::channel();
+    let runtime = CloudSyncRuntime {
+        tx,
+        shared: Arc::new(CloudSyncShared::new()),
+        handle: None,
+    };
+    runtime.set_backend(Some(backend));
+    assert!(runtime.try_handle(Job::CloudSync(CloudJob::UpdateSession {
+        library_stamp: stamp.clone(),
+        target: Some(old_target),
+        auto_sync: true,
+        trigger: false,
+    })).is_ok());
+    let old_epoch = runtime.shared.state().epoch;
+    assert!(runtime.try_handle(Job::CloudSync(CloudJob::Disconnect {
+        library_stamp: stamp.clone(),
+    })).is_ok());
+    assert!(runtime.try_handle(Job::CloudSync(CloudJob::UpdateSession {
+        library_stamp: stamp,
+        target: Some(new_target),
+        auto_sync: true,
+        trigger: false,
+    })).is_ok());
+
+    let mut pending = None;
+    let mut retry_attempt = 0;
+    let timing = CloudSyncTiming::default();
+    run_auto_once(&sink, &runtime.shared, &timing, old_epoch, &mut retry_attempt, &mut pending);
+    assert!(old_server.requests().is_empty());
+    assert_eq!(new_server.requests().len(), new_requests);
+    assert!(replies.try_recv().is_err());
+
+    let current_epoch = runtime.shared.state().epoch;
+    run_auto_once(&sink, &runtime.shared, &timing, current_epoch, &mut retry_attempt, &mut pending);
+    assert!(wait_run_done(&replies, Duration::from_secs(1)).unwrap().3.is_ok());
+    assert!(new_server.requests().len() > new_requests);
+}
+
+#[test]
+fn desktop_sync_regression_only_matching_capture_completion_schedules_sync() {
+    let tmp = tempfile::tempdir().unwrap();
+    let backend: SharedBackend = Arc::new(
+        Fullfold::open_with_sync_install_id(tmp.path().join("lib"), "install-capture-complete").unwrap(),
+    );
+    let stamp = backend_library_stamp(&backend);
+    let server = mock::MockDav::start();
+    let target = target(&server.base_url());
+    backend
+        .cloud_sync_run(
+            &target,
+            CloudSyncAction::Create,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap();
+
+    let (sink, replies, _wake) = test_sink();
+    let runtime = CloudSyncRuntime::new(sink);
+    runtime.set_backend(Some(backend.clone()));
+    assert!(runtime.try_handle(Job::CloudSync(CloudJob::UpdateSession {
+        library_stamp: stamp.clone(),
+        target: Some(target),
+        auto_sync: true,
+        trigger: false,
+    })).is_ok());
+    let before = server.requests().len();
+    assert!(runtime.try_handle(Job::CloudSync(CloudJob::LocalChange {
+        library_stamp: "old-library|/old-library".into(),
+    })).is_ok());
+    assert!(no_extra_run_done(&replies, Duration::from_millis(750)));
+    assert_eq!(server.requests().len(), before);
+
+    let body = "# Synthetic bridge capture";
+    let payload = fullfold_core::CapturePayload {
+        kind: fullfold_core::CaptureKind::Article,
+        source: fullfold_core::CaptureSource {
+            url: "https://example.test/new-capture".into(),
+            title: "Synthetic bridge capture".into(),
+            ..Default::default()
+        },
+        article: Some(fullfold_core::CaptureArticle {
+            markdown: body.into(),
+            html: String::new(),
+            text: body.into(),
+            reading_min: 1,
+            template: None,
+            chat: None,
+        }),
+        ..Default::default()
+    };
+    assert_eq!(backend.save_capture(&payload, &mut |_| {}).unwrap().accepted, 1);
+    assert!(runtime.try_handle(Job::CloudSync(CloudJob::LocalChange {
+        library_stamp: stamp,
+    })).is_ok());
+    let (_, auto, _, result) = wait_run_done(&replies, Duration::from_secs(5)).unwrap();
+    assert!(auto && result.is_ok());
+    assert!(server.requests()[before..].iter().any(|(method, _)| method == "PUT"));
+    runtime.wait_shutdown();
+}

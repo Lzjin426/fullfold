@@ -27,18 +27,33 @@ struct SharedState {
     epoch: u64,
     session: Option<SessionState>,
     auto_change_version: u64,
+    active: Option<ActiveTask>,
+}
+
+impl SharedState {
+    fn cancel_active(&self, only_auto: bool) {
+        if let Some(task) = self.active.as_ref()
+            && (!only_auto || task.auto)
+        {
+            task.cancel.store(true, Ordering::SeqCst);
+        }
+    }
+
+    fn auto_ready(&self, stamp: &str) -> bool {
+        self.stamp == stamp
+            && self.backend.is_some()
+            && self.session.as_ref().is_some_and(|session| session.auto_sync)
+    }
 }
 
 struct ActiveTask {
     id: u64,
     cancel: Arc<AtomicBool>,
     auto: bool,
-    stamp: String,
 }
 
 struct CloudSyncShared {
     state: Mutex<SharedState>,
-    active: Mutex<Option<ActiveTask>>,
     task_seq: AtomicU64,
     shutdown: AtomicBool,
 }
@@ -52,98 +67,49 @@ impl CloudSyncShared {
                 epoch: 0,
                 session: None,
                 auto_change_version: 0,
+                active: None,
             }),
-            active: Mutex::new(None),
             task_seq: AtomicU64::new(1),
             shutdown: AtomicBool::new(false),
         }
     }
 
+    fn state(&self) -> std::sync::MutexGuard<'_, SharedState> {
+        self.state.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
     fn snapshot_backend(&self, stamp: &str) -> Option<SharedBackend> {
-        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let state = self.state();
         if state.stamp != stamp {
             return None;
         }
         state.backend.clone()
     }
 
-    fn begin_task(&self, stamp: Option<&str>, auto: bool) -> Option<(u64, Arc<AtomicBool>)> {
+    fn begin_task(&self, state: &mut SharedState, auto: bool) -> Option<(u64, Arc<AtomicBool>)> {
         if self.shutdown.load(Ordering::SeqCst) {
-            return None;
-        }
-        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        if let Some(stamp) = stamp
-            && state.stamp != stamp
-        {
-            return None;
-        }
-        if state.backend.is_none() {
             return None;
         }
         let id = self.task_seq.fetch_add(1, Ordering::SeqCst);
         let cancel = Arc::new(AtomicBool::new(false));
-        let mut active = self
-            .active
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if let Some(previous) = active.replace(ActiveTask {
-            id,
-            cancel: cancel.clone(),
-            auto,
-            stamp: state.stamp.clone(),
-        }) {
-            previous.cancel.store(true, Ordering::SeqCst);
-        }
+        state.cancel_active(false);
+        state.active = Some(ActiveTask { id, cancel: cancel.clone(), auto });
         Some((id, cancel))
     }
 
     fn finish_task(&self, id: u64) {
-        let mut active = self
-            .active
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if active.as_ref().is_some_and(|task| task.id == id) {
-            *active = None;
+        let mut state = self.state();
+        if state.active.as_ref().is_some_and(|task| task.id == id) {
+            state.active = None;
         }
-    }
-
-    fn cancel_active(&self, stamp: Option<&str>, only_auto: bool) {
-        let active = self
-            .active
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if let Some(task) = active.as_ref() {
-            let stamp_matches = stamp.is_none_or(|stamp| task.stamp == stamp);
-            if stamp_matches && (!only_auto || task.auto) {
-                task.cancel.store(true, Ordering::SeqCst);
-            }
-        }
-    }
-
-    fn auto_ready(&self, stamp: &str) -> bool {
-        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        state.stamp == stamp
-            && state.backend.is_some()
-            && state
-                .session
-                .as_ref()
-                .is_some_and(|session| session.auto_sync)
-            && !self.shutdown.load(Ordering::SeqCst)
     }
 }
 
 enum CloudSyncCommand {
     /// 会话配置变化：`schedule` 为真表示这是显式启用/启动检查，立即安排一轮同步。
-    Wake {
-        stamp: String,
-        schedule: bool,
-    },
-    Foreground {
-        stamp: String,
-    },
-    LocalChange {
-        stamp: String,
-    },
+    Wake { stamp: String, epoch: u64, schedule: bool },
+    Foreground { stamp: String, epoch: u64 },
+    LocalChange { stamp: String, epoch: u64 },
     Test {
         request_id: u64,
         library_stamp: String,
@@ -156,6 +122,7 @@ enum CloudSyncCommand {
     Run {
         request_id: u64,
         library_stamp: String,
+        epoch: u64,
         action: CloudSyncAction,
         target: CloudSyncTarget,
     },
@@ -205,23 +172,17 @@ impl CloudSyncRuntime {
             .as_ref()
             .map(backend_library_stamp)
             .unwrap_or_default();
-        {
-            let mut state = self
-                .shared
-                .state
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
+        let epoch = {
+            let mut state = self.shared.state();
+            state.cancel_active(false);
             state.backend = backend;
             state.stamp = stamp.clone();
             state.epoch = state.epoch.wrapping_add(1);
             state.session = None;
             state.auto_change_version = 0;
-        }
-        self.shared.cancel_active(None, false);
-        let _ = self.tx.send(CloudSyncCommand::Wake {
-            stamp,
-            schedule: false,
-        });
+            state.epoch
+        };
+        let _ = self.tx.send(CloudSyncCommand::Wake { stamp, epoch, schedule: false });
     }
 
     pub(super) fn try_handle(&self, job: Job) -> std::result::Result<(), Job> {
@@ -254,9 +215,11 @@ impl CloudSyncRuntime {
                         action,
                         target,
                     } => {
+                        let epoch = self.shared.state().epoch;
                         self.send(CloudSyncCommand::Run {
                             request_id,
                             library_stamp,
+                            epoch,
                             action,
                             target,
                         });
@@ -300,49 +263,49 @@ impl CloudSyncRuntime {
                         auto_sync,
                         trigger,
                     } => {
-                        let ready = {
-                            let mut state = self
-                                .shared
-                                .state
-                                .lock()
-                                .unwrap_or_else(|error| error.into_inner());
+                        let (ready, epoch) = {
+                            let mut state = self.shared.state();
                             if state.stamp != library_stamp {
                                 return Ok(());
                             }
-                            state.session =
-                                target.filter(|_| auto_sync).map(|target| SessionState {
-                                    target,
-                                    auto_sync: true,
-                                });
-                            state.session.is_some()
+                            state.session = target.filter(|_| auto_sync).map(|target| SessionState {
+                                target,
+                                auto_sync: true,
+                            });
+                            let ready = state.session.is_some();
+                            if !ready {
+                                state.cancel_active(true);
+                            }
+                            (ready, state.epoch)
                         };
-                        if !ready {
-                            self.shared.cancel_active(Some(&library_stamp), true);
-                        }
                         self.send(CloudSyncCommand::Wake {
                             stamp: library_stamp,
+                            epoch,
                             schedule: ready && trigger,
                         });
                     }
+                    CloudJob::LocalChange { library_stamp } => {
+                        self.notify_local_change_for(Some(&library_stamp));
+                    }
                     CloudJob::Foreground { library_stamp } => {
-                        self.send(CloudSyncCommand::Foreground {
-                            stamp: library_stamp,
-                        });
+                        let epoch = self.shared.state().epoch;
+                        self.send(CloudSyncCommand::Foreground { stamp: library_stamp, epoch });
                     }
                     CloudJob::Disconnect { library_stamp } => {
-                        {
-                            let mut state = self
-                                .shared
-                                .state
-                                .lock()
-                                .unwrap_or_else(|error| error.into_inner());
-                            if state.stamp == library_stamp {
-                                state.session = None;
+                        let epoch = {
+                            let mut state = self.shared.state();
+                            if state.stamp != library_stamp {
+                                return Ok(());
                             }
-                        }
-                        self.shared.cancel_active(Some(&library_stamp), false);
+                            state.epoch = state.epoch.wrapping_add(1);
+                            state.session = None;
+                            state.auto_change_version = 0;
+                            state.cancel_active(false);
+                            state.epoch
+                        };
                         self.send(CloudSyncCommand::Wake {
                             stamp: library_stamp,
+                            epoch,
                             schedule: false,
                         });
                     }
@@ -362,29 +325,24 @@ impl CloudSyncRuntime {
     }
 
     pub(super) fn notify_local_change(&self) {
-        let stamp = {
-            let mut state = self
-                .shared
-                .state
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            if state.backend.is_none()
-                || !state
-                    .session
-                    .as_ref()
-                    .is_some_and(|session| session.auto_sync)
-            {
+        self.notify_local_change_for(None);
+    }
+
+    fn notify_local_change_for(&self, library_stamp: Option<&str>) {
+        let (stamp, epoch) = {
+            let mut state = self.shared.state();
+            if !state.auto_ready(library_stamp.unwrap_or(&state.stamp)) {
                 return;
             }
             state.auto_change_version = state.auto_change_version.wrapping_add(1);
-            state.stamp.clone()
+            (state.stamp.clone(), state.epoch)
         };
-        self.send(CloudSyncCommand::LocalChange { stamp });
+        self.send(CloudSyncCommand::LocalChange { stamp, epoch });
     }
 
     pub(super) fn shutdown(&self) {
         self.shared.shutdown.store(true, Ordering::SeqCst);
-        self.shared.cancel_active(None, false);
+        self.shared.state().cancel_active(false);
         let _ = self.tx.send(CloudSyncCommand::Shutdown);
     }
 }
@@ -413,14 +371,7 @@ fn thread_main(
         if let Some((deadline, epoch)) = pending {
             if now >= deadline {
                 pending = None;
-                let current_epoch = shared
-                    .state
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .epoch;
-                if epoch == current_epoch {
-                    run_auto_once(&tx, &shared, &timing, &mut retry_attempt, &mut pending);
-                }
+                run_auto_once(&tx, &shared, &timing, epoch, &mut retry_attempt, &mut pending);
                 continue;
             }
         }
@@ -450,14 +401,6 @@ fn thread_main(
     }
 }
 
-fn current_epoch(shared: &CloudSyncShared) -> u64 {
-    shared
-        .state
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .epoch
-}
-
 fn handle_command(
     command: CloudSyncCommand,
     tx: &MsgSink,
@@ -467,45 +410,32 @@ fn handle_command(
     retry_attempt: &mut u32,
 ) {
     match command {
-        CloudSyncCommand::Wake { stamp, schedule } => {
-            let state = shared
-                .state
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            let ready = state.stamp == stamp
-                && state.backend.is_some()
-                && state
-                    .session
-                    .as_ref()
-                    .is_some_and(|session| session.auto_sync);
-            let epoch = state.epoch;
-            drop(state);
-            if !ready {
-                *pending = None;
-                *retry_attempt = 0;
+        CloudSyncCommand::Wake { stamp, epoch, schedule } => {
+            let state = shared.state();
+            if state.epoch != epoch {
                 return;
             }
-            if pending.is_some_and(|(_, pending_epoch)| pending_epoch != epoch) {
+            let ready = state.auto_ready(&stamp);
+            if !ready || pending.is_some_and(|(_, pending_epoch)| pending_epoch != epoch) {
                 *pending = None;
                 *retry_attempt = 0;
             }
-            if schedule {
+            if ready && schedule {
                 *pending = Some((Instant::now(), epoch));
                 *retry_attempt = 0;
             }
         }
-        CloudSyncCommand::Foreground { stamp } => {
-            if shared.auto_ready(&stamp) && pending.is_none() {
-                *pending = Some((Instant::now(), current_epoch(shared)));
+        CloudSyncCommand::Foreground { stamp, epoch } => {
+            let state = shared.state();
+            if state.epoch == epoch && state.auto_ready(&stamp) && pending.is_none() {
+                *pending = Some((Instant::now(), epoch));
             }
         }
-        CloudSyncCommand::LocalChange { stamp } => {
-            if !shared.auto_ready(&stamp) {
-                return;
-            }
-            if pending.is_none() {
+        CloudSyncCommand::LocalChange { stamp, epoch } => {
+            let state = shared.state();
+            if state.epoch == epoch && state.auto_ready(&stamp) && pending.is_none() {
                 *retry_attempt = 0;
-                *pending = Some((Instant::now() + timing.debounce, current_epoch(shared)));
+                *pending = Some((Instant::now() + timing.debounce, epoch));
             }
         }
         CloudSyncCommand::Test {
@@ -544,18 +474,25 @@ fn handle_command(
         CloudSyncCommand::Run {
             request_id,
             library_stamp,
+            epoch,
             action,
             target,
         } => {
-            let Some((task_id, cancel)) = shared.begin_task(Some(&library_stamp), false) else {
-                return;
+            let (backend, task_id, cancel) = {
+                let mut state = shared.state();
+                if state.stamp != library_stamp || state.epoch != epoch {
+                    return;
+                }
+                let Some(backend) = state.backend.clone() else {
+                    return;
+                };
+                let Some((task_id, cancel)) = shared.begin_task(&mut state, false) else {
+                    return;
+                };
+                (backend, task_id, cancel)
             };
             *pending = None;
             *retry_attempt = 0;
-            let Some(backend) = shared.snapshot_backend(&library_stamp) else {
-                shared.finish_task(task_id);
-                return;
-            };
             let mut on_progress = |progress: CloudSyncProgress| {
                 let _ = tx.send(Msg::CloudSyncProgress {
                     library_stamp: library_stamp.clone(),
@@ -573,11 +510,10 @@ fn handle_command(
             // 同步更新内部代次，界面按完成回包里的 library_id 跟进新身份。
             let adopted = backend_library_stamp(&backend);
             if adopted != library_stamp {
-                let mut state = shared
-                    .state
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner());
-                if state.stamp == library_stamp {
+                let mut state = shared.state();
+                if state.stamp == library_stamp
+                    && state.backend.as_ref().is_some_and(|current| Arc::ptr_eq(current, &backend))
+                {
                     state.stamp = adopted;
                     state.session = None;
                     state.auto_change_version = 0;
@@ -649,13 +585,12 @@ fn handle_command(
                 item_id,
                 result,
             });
-            if resolved
-                && pending.is_none()
-                && shared.auto_ready(&library_stamp)
-                && !shared.shutdown.load(Ordering::SeqCst)
-            {
-                *retry_attempt = 0;
-                *pending = Some((Instant::now() + timing.debounce, current_epoch(shared)));
+            if resolved && pending.is_none() {
+                let state = shared.state();
+                if state.auto_ready(&library_stamp) && !shared.shutdown.load(Ordering::SeqCst) {
+                    *retry_attempt = 0;
+                    *pending = Some((Instant::now() + timing.debounce, state.epoch));
+                }
             }
         }
         CloudSyncCommand::Shutdown => {}
@@ -666,34 +601,26 @@ fn run_auto_once(
     tx: &MsgSink,
     shared: &Arc<CloudSyncShared>,
     timing: &CloudSyncTiming,
+    epoch: u64,
     retry_attempt: &mut u32,
     pending: &mut Option<(Instant, u64)>,
 ) {
-    let prepared = {
-        let state = shared
-            .state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let backend = state.backend.clone();
-        let session = state.session.clone();
-        let stamp = state.stamp.clone();
-        let epoch = state.epoch;
-        match (backend, session) {
-            (Some(backend), Some(session)) if session.auto_sync && !stamp.is_empty() => Some((
-                backend,
-                session.target,
-                stamp,
-                epoch,
-                state.auto_change_version,
-            )),
-            _ => None,
+    let (backend, target, stamp, start_version, task_id, cancel) = {
+        let mut state = shared.state();
+        if state.epoch != epoch || state.stamp.is_empty() {
+            return;
         }
-    };
-    let Some((backend, target, stamp, epoch, start_version)) = prepared else {
-        return;
-    };
-    let Some((task_id, cancel)) = shared.begin_task(Some(&stamp), true) else {
-        return;
+        let (Some(backend), Some(session)) = (state.backend.clone(), state.session.as_ref()) else {
+            return;
+        };
+        if !session.auto_sync {
+            return;
+        }
+        let target = session.target.clone();
+        let Some((task_id, cancel)) = shared.begin_task(&mut state, true) else {
+            return;
+        };
+        (backend, target, state.stamp.clone(), state.auto_change_version, task_id, cancel)
     };
     let mut on_progress = |progress: CloudSyncProgress| {
         let _ = tx.send(Msg::CloudSyncProgress {
@@ -710,11 +637,8 @@ fn run_auto_once(
         return;
     }
     let still_current = {
-        let state = shared
-            .state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        state.epoch == epoch && state.stamp == stamp && state.session.is_some()
+        let state = shared.state();
+        state.epoch == epoch && state.auto_ready(&stamp)
     };
     if !still_current {
         return;
@@ -732,11 +656,7 @@ fn run_auto_once(
                 retry: None,
                 result: Ok(summary),
             });
-            let version_now = shared
-                .state
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .auto_change_version;
+            let version_now = shared.state().auto_change_version;
             if version_now != start_version {
                 *pending = Some((Instant::now() + timing.debounce, epoch));
             }

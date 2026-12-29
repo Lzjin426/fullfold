@@ -250,25 +250,38 @@ impl AppView {
         self.pair_prompt_timer.invalidate();
         self.pair_connected = false;
         self.pair_conn_at = None;
-        if let Ok(mut st) = self.bridge_status.lock() {
-            st.library = Some(lib_id.to_string());
-        }
+        // 每个桥句柄只跟踪自己的库根。旧桥的在途请求不能改写成新库身份。
+        self.bridge_status = std::sync::Arc::new(std::sync::Mutex::new(
+            fullfold_bridge::BridgeStatus {
+                library: Some(lib_id.to_string()),
+                ..Default::default()
+            },
+        ));
         let pair_code = fullfold_bridge::generate_pair_code();
         let (capture_tx, capture_rx) =
             std::sync::mpsc::channel::<fullfold_bridge::CaptureRequest>();
         let (job_tx, pending) = self.bg.forwarder();
-        let bridge_stamp = bg::library_stamp_parts(lib_id, root);
-        let video_library_stamp = bridge_stamp.clone();
+        let bridge_root = root.to_path_buf();
+        let capture_status = self.bridge_status.clone();
         let _ = std::thread::Builder::new()
             .name("fullfold-bridge-relay".into())
             .spawn(move || {
                 while let Ok(req) = capture_rx.recv() {
+                    let Some(library_stamp) =
+                        crate::video_bridge::bridge_library_stamp(&capture_status, &bridge_root)
+                    else {
+                        let _ = req.reply.send(Err(crate::i18n::t("尚未打开图库").into()));
+                        continue;
+                    };
                     pending.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let _ = job_tx.send(Job::SaveCapture {
-                        library_stamp: bridge_stamp.clone(),
+                    if job_tx.send(Job::SaveCapture {
+                        library_stamp,
                         payload: req.payload,
                         reply: req.reply,
-                    });
+                    }).is_err() {
+                        pending.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+                        break;
+                    }
                 }
             });
         let status = self.bridge_status.clone();
@@ -320,7 +333,7 @@ impl AppView {
                 video_jobs,
                 video_pending,
                 self.bridge_status.clone(),
-                video_library_stamp,
+                root.to_path_buf(),
             ));
         // 扩展「在 Fullfold 中打开」：经后台通道回主窗口定位条目。
         let (open_jobs, _open_pending) = self.bg.forwarder();

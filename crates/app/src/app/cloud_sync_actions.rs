@@ -230,6 +230,12 @@ impl AppView {
         new_info.id = new_id.to_string();
         let new_key = library_pref_key(&new_info);
         self.lib = Some(new_info.clone());
+        #[cfg(not(target_family = "wasm"))]
+        if let Ok(mut status) = self.bridge_status.lock()
+            && status.library.as_deref() == Some(old_info.id.as_str())
+        {
+            status.library = Some(new_info.id.clone());
+        }
         self.cloud_sync.rekey_profile(new_key);
         save_prefs_for(&old_info, None);
         if let Some(profile) = self.cloud_sync.profile.as_ref() {
