@@ -16,6 +16,7 @@ use crate::staging::StagedItem;
 use crate::sync::hooks::recover_dirty;
 use crate::sync::install::{open_existing_store, resolve_install_id};
 use crate::sync::merge::merge_synced_conflict;
+use crate::sync::purged;
 use crate::sync::protocol::{
     AttachmentBudget, AttachmentBudgetAcc, AttachmentRef, ChangeBase, ChangeBody, ChangeFields,
     DeviceProgress, FieldChange, LIBRARY_ITEM_ID, LibraryConfig, MAX_CHANGES_PER_BATCH,
@@ -34,7 +35,7 @@ use crate::sync::storage::{ConditionalPut, SyncStorage};
 use crate::util::{atomic_write, hex_lower, new_id, normalize_tags};
 
 const LIBRARY_KEY: &str = "library.json";
-const ATTACHMENTS_PREFIX: &str = "attachments/";
+pub(super) const ATTACHMENTS_PREFIX: &str = "attachments/";
 const BATCHES_PREFIX: &str = "batches/";
 const DEVICES_PREFIX: &str = "devices/";
 const PROGRESS_FILE: &str = "progress.json";
@@ -902,7 +903,7 @@ impl Fullfold {
                     recover_dirty(self)?;
                     let store = open_existing_store(self, &current_id)?;
                     for deferred_batch in deferred.drain(..) {
-                        if self.batch_prerequisites_ready(&deferred_batch.batch)? {
+                        if self.batch_prerequisites_ready(&store, &deferred_batch.batch)? {
                             let applied = self.apply_remote_batch(
                                 &guard,
                                 &store,
@@ -952,6 +953,7 @@ impl Fullfold {
                         .map_err(|error| CoreError::Corrupt(format!("批次解析失败：{error}")))?;
                     validate_batch(&batch, device, next_seq, &library_id)?;
                     let attachment_bytes = self.preflight_attachments(storage, &batch)?;
+                    self.preflight_purged_recovery(storage, &batch, &attachment_bytes)?;
                     let mut defer_this = false;
                     {
                         let guard = self.write_guard()?;
@@ -970,7 +972,7 @@ impl Fullfold {
                             return Err(CoreError::Corrupt(
                                 "远端拉取游标在传输期间发生变化".to_string(),
                             ));
-                        } else if !self.batch_prerequisites_ready(&batch)? {
+                        } else if !self.batch_prerequisites_ready(&store, &batch)? {
                             deferred.push(DeferredBatch {
                                 device: device.clone(),
                                 seq: next_seq,
@@ -1071,7 +1073,67 @@ impl Fullfold {
         Ok(attachment_bytes)
     }
 
-    fn batch_prerequisites_ready(&self, batch: &RemoteBatch) -> Result<bool> {
+    fn preflight_purged_recovery(
+        &self,
+        storage: &dyn SyncStorage,
+        batch: &RemoteBatch,
+        incoming: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<()> {
+        let recovery = {
+            let _guard = self.write_guard()?;
+            if self.info().id != batch.library_id {
+                return Err(CoreError::Corrupt("同步期间图库身份发生变化，无法保存恢复原件".into()));
+            }
+            let store = open_existing_store(self, &batch.library_id)?;
+            let mut recovery = Vec::new();
+            for change in &batch.changes {
+                if matches!(change.body, ChangeBody::Library { .. }) {
+                    continue;
+                }
+                match self.locate(&change.item_id) {
+                    Ok(_) => {}
+                    Err(CoreError::NotFound(_)) => {
+                        if let Some(baseline) = store.purged_attachment_base(&change.item_id)? {
+                            recovery.push((change, baseline));
+                        }
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            recovery
+        };
+        for (change, baseline) in recovery {
+            // 恢复仍需要的既有原件时不持图库写锁；清单最后原子提交。
+            purged::preserve(self.meta_path(), storage, change, baseline, incoming)?;
+        }
+        Ok(())
+    }
+
+    fn purged_recovery_ready(&self, store: &SyncStore, change: &SyncChange) -> Result<bool> {
+        if store.purged_attachment_base(&change.item_id)?.is_none() {
+            return Ok(false);
+        }
+        if !purged::has_receipt(self.meta_path(), change)? {
+            // 预检后用户仍可以清空回收站；下轮补存原件，当前批次不推进。
+            return Err(CoreError::Locked("条目在同步期间清空，需重试保存对端原件".into()));
+        }
+        Ok(true)
+    }
+
+    fn acknowledge_purged_change(
+        &self,
+        store: &SyncStore,
+        change: &SyncChange,
+    ) -> Result<bool> {
+        if !self.purged_recovery_ready(store, change)? {
+            return Ok(false);
+        }
+        // 旧版清空通过删标识别后也补上本机标记，避免后续回执抹掉删除证据。
+        store.mark_local_purge(&change.item_id)?;
+        Ok(true)
+    }
+
+    fn batch_prerequisites_ready(&self, store: &SyncStore, batch: &RemoteBatch) -> Result<bool> {
         let mut created_in_batch: HashSet<&str> = HashSet::new();
         for change in &batch.changes {
             match &change.body {
@@ -1084,7 +1146,11 @@ impl Fullfold {
                     }
                     match self.locate(&change.item_id) {
                         Ok(_) => {}
-                        Err(CoreError::NotFound(_)) => return Ok(false),
+                        Err(CoreError::NotFound(_)) => {
+                            if !self.purged_recovery_ready(store, change)? {
+                                return Ok(false);
+                            }
+                        }
                         Err(error) => return Err(error),
                     }
                 }
@@ -1242,6 +1308,9 @@ impl Fullfold {
                 Ok(())
             }
             Err(CoreError::NotFound(_)) => {
+                if self.acknowledge_purged_change(store, change)? {
+                    return Ok(());
+                }
                 let trashed = item.deleted_at.is_some();
                 let target = if trashed {
                     self.meta_path().join("trash").join(&item_id)
@@ -1300,7 +1369,16 @@ impl Fullfold {
         report: &mut BatchApplyReport,
     ) -> Result<()> {
         let item_id = change.item_id.clone();
-        let located = self.locate(&item_id)?;
+        let located = match self.locate(&item_id) {
+            Ok(located) => located,
+            Err(error @ CoreError::NotFound(_)) => {
+                if self.acknowledge_purged_change(store, change)? {
+                    return Ok(());
+                }
+                return Err(error);
+            }
+            Err(error) => return Err(error),
+        };
         let mut item = read_item_json(&located.dir)?;
         let base = store
             .get_baseline(&item_id)?

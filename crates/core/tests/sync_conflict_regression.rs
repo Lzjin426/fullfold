@@ -6,6 +6,7 @@
 //! 3. 三台设备并发改同一正文附件、第三端按两种先后顺序拉取，三端标准正文与附件必须收敛；
 //! 4. 共同高亮 h1 各加一条，同步后必须恰好三条唯一标注，不得生成重复副本。
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Cursor;
@@ -13,10 +14,10 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
-use fullfold_core::sync::LocalDirStorage;
+use fullfold_core::sync::{ChangeBody, LocalDirStorage, RemoteBatch, SyncStorage};
 use fullfold_core::{
-    Backend, CaptureArticle, CaptureImage, CaptureKind, CapturePayload, CaptureSource, Filter,
-    Fullfold, Highlight, Patch, QuietDoc, Sort,
+    Backend, CaptureArticle, CaptureImage, CaptureKind, CapturePayload, CaptureSource, CoreError,
+    Filter, Fullfold, Highlight, Patch, QuietDoc, Sort,
 };
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
 use sha2::{Digest, Sha256};
@@ -862,4 +863,318 @@ fn repair_conflict_backup_failure_preserves_local_bytes_until_retry() {
     let after = files_tree(&devices[1], &id);
     assert_eq!(devices[1].sync_pull(&remote).unwrap().batches, 0);
     assert_eq!(files_tree(&devices[1], &id), after);
+}
+
+#[test]
+fn repair_purged_item_does_not_block_peer_restore_and_later_clip() {
+    reproduce_purged_item_receive(true);
+}
+
+#[test]
+fn repair_purged_item_does_not_block_offline_article_edit_and_later_clip() {
+    reproduce_purged_item_receive(false);
+}
+
+fn reproduce_purged_item_receive(restore_on_peer: bool) {
+    let root = tempfile::tempdir().unwrap();
+    let devices = open_devices(root.path(), 2);
+    let [a, b] = devices.as_slice() else {
+        panic!("预期两套合成图库");
+    };
+    let remote = LocalDirStorage::new(root.path().join("remote"));
+    let id = capture_article(a, "# 原条目\n\n已同步正文。", 100, "清空冲突");
+    a.sync_push(&remote).unwrap();
+    assert_eq!(b.sync_pull(&remote).unwrap().items_created, 1);
+
+    a.trash(std::slice::from_ref(&id)).unwrap();
+    assert!(a.trash_snapshot().unwrap().contains_key(&id));
+    a.sync_push(&remote).unwrap();
+    if restore_on_peer {
+        b.sync_pull(&remote).unwrap();
+        assert!(b.trash_snapshot().unwrap().contains_key(&id));
+    }
+
+    let snapshot = a.trash_snapshot().unwrap();
+    assert_eq!(
+        a.purge_confirmed(&snapshot).unwrap().unwrap().deleted,
+        vec![id.clone()]
+    );
+    assert!(a.trash_snapshot().unwrap().is_empty());
+    assert!(a.item(&id).is_err());
+    let a_root = a.info().root;
+    let state_path = a_root.join(".fullfold/sync/state.db");
+    if restore_on_peer {
+        // 模拟旧版曾清空：只有已经同步的删除基线，没有新版本本机清空标记。
+        let db = rusqlite::Connection::open(&state_path).unwrap();
+        assert_eq!(
+            db.execute(
+                "DELETE FROM meta WHERE key = ?1",
+                [format!("local_purge:{id}")]
+            )
+            .unwrap(),
+            1
+        );
+    }
+
+    if restore_on_peer {
+        b.restore(std::slice::from_ref(&id)).unwrap();
+        assert!(b.trash_snapshot().unwrap().is_empty());
+    } else {
+        let draft = "# 对端原稿\n\n离线正文和原始配图。";
+        b.apply_article_recapture(
+            &id,
+            &article_payload(draft, 110, "清空冲突"),
+            fullfold_core::recapture::RecaptureChoice::Overwrite,
+            &mut |_| {},
+        )
+        .unwrap();
+        assert!(standard_body(b, &id).contains(draft));
+    }
+    let conflicting = b.sync_push(&remote).unwrap();
+    assert!(conflicting.changes > 0);
+
+    let mut later = article_payload("未关联的后续剪藏。", 120, "后续剪藏");
+    later.source.url = "https://example.test/later-clip".to_string();
+    let later_id = b.save_capture(&later, &mut |_| {}).unwrap().items[0].clone();
+    let independent = b.sync_push(&remote).unwrap();
+    assert_ne!(independent.seq, conflicting.seq);
+    assert!(a.item(&later_id).is_err());
+
+    let peer = b.sync_status().unwrap().device_id.unwrap();
+    let before = a.sync_status().unwrap().cursors;
+    let key = format!("batches/{peer}/{}.json", conflicting.seq.unwrap());
+    let batch: RemoteBatch = serde_json::from_slice(&remote.get(&key).unwrap().unwrap()).unwrap();
+    let change = batch
+        .changes
+        .iter()
+        .find(|change| change.item_id == id)
+        .unwrap();
+    let archive = a_root.join(".fullfold/sync/purge-recovery");
+    let manifest_name = format!(
+        "{:x}.json",
+        Sha256::digest(format!("{id}\n{}", change.change_id))
+    );
+    let manifest = archive.join("manifests").join(&manifest_name);
+    if restore_on_peer {
+        let picture = referenced_images(b, &id).into_values().next().unwrap();
+        let hash = format!("{:x}", Sha256::digest(&picture));
+        let object = remote.root().join("attachments").join(hash);
+        let parked = root.path().join("missing-baseline-original");
+        fs::rename(&object, &parked).unwrap();
+        assert!(matches!(a.sync_pull(&remote), Err(CoreError::Corrupt(_))));
+        assert_eq!(a.sync_status().unwrap().cursors, before);
+        assert!(!manifest.exists());
+        fs::rename(&parked, &object).unwrap();
+
+        let fault = BlocksRecoveryManifest {
+            remote: &remote,
+            manifest: &manifest,
+            fired: Cell::new(false),
+        };
+        assert!(a.sync_pull(&fault).is_err());
+        assert!(fault.fired.get(), "必须在持久化恢复原件后注入清单失败");
+        assert!(
+            fs::read_dir(archive.join("objects"))
+                .unwrap()
+                .next()
+                .is_some()
+        );
+        assert!(manifest.is_dir() && !manifest.is_file());
+        fs::remove_dir(&manifest).unwrap();
+    } else {
+        let ChangeBody::Update { attachments, .. } = &change.body else {
+            panic!("预期正文增量")
+        };
+        let picture = attachments
+            .iter()
+            .find(|file| file.path.ends_with(".png"))
+            .unwrap();
+        let object = remote.root().join("attachments").join(&picture.sha256);
+        let parked = root.path().join("unavailable-original");
+        fs::rename(&object, &parked).unwrap();
+        assert!(matches!(a.sync_pull(&remote), Err(CoreError::Corrupt(_))));
+        assert!(!manifest.exists());
+        fs::rename(&parked, &object).unwrap();
+    }
+    assert_eq!(
+        a.sync_status().unwrap().cursors,
+        before,
+        "保存失败时游标不能前进"
+    );
+    assert!(a.item(&later_id).is_err());
+
+    let result = a
+        .sync_pull(&remote)
+        .expect("清空后的旧条目不能挡住同一设备的后续剪藏");
+    assert_eq!(result.batches, 2);
+    assert!(a.item(&id).is_err());
+    assert!(a.trash_snapshot().unwrap().is_empty());
+    assert_eq!(standard_body(a, &later_id), standard_body(b, &later_id));
+    assert_eq!(a.sync_pull(&remote).unwrap().batches, 0);
+    assert_eq!(a.sync_status().unwrap().pending_changes, 0);
+    assert_eq!(
+        a.sync_push(&remote).unwrap().changes,
+        0,
+        "本机清空不生成对端操作"
+    );
+    assert!(b.item(&id).is_ok());
+    assert!(
+        !a.cloud_sync_conflicts()
+            .unwrap()
+            .iter()
+            .any(|entry| entry.item_id == id)
+    );
+
+    // 模拟用户根据持久清单把正文与对应原图复制到图库外，再逐字节核对。
+    a.safe_clean().unwrap();
+    let manifest_bytes = fs::read(&manifest).unwrap();
+    let record: serde_json::Value = serde_json::from_slice(&manifest_bytes).unwrap();
+    let attachments = record["attachments"].as_array().unwrap();
+    let mut expected = referenced_images(b, &id);
+    expected.insert(
+        "files/content.md".into(),
+        fs::read(b.article(&id).unwrap().markdown_path).unwrap(),
+    );
+    assert!(expected.keys().any(|path| path.ends_with(".png")));
+    let label = if restore_on_peer {
+        "restore"
+    } else {
+        "offline-edit"
+    };
+    let extracted = root.path().join("restored").join(label);
+    for (path, bytes) in expected {
+        let entry = attachments
+            .iter()
+            .find(|entry| entry["path"] == path.as_str())
+            .unwrap();
+        let digest = entry["sha256"].as_str().unwrap();
+        let source = archive.join("objects").join(digest);
+        let destination = extracted.join(&path);
+        fs::create_dir_all(destination.parent().unwrap()).unwrap();
+        fs::copy(&source, &destination).unwrap();
+        let recovered = fs::read(destination).unwrap();
+        assert_eq!(recovered, bytes, "恢复出的 {path} 字节必须与 B 一致");
+        assert_eq!(format!("{:x}", Sha256::digest(&recovered)), digest);
+        println!(
+            "{label}: recovered {path}, {} bytes, SHA-256 {digest}",
+            recovered.len()
+        );
+    }
+    let mut archive_before_replay = BTreeMap::new();
+    collect_files(&archive, &archive, &mut archive_before_replay);
+    rusqlite::Connection::open(&state_path)
+        .unwrap()
+        .execute("UPDATE cursors SET seq = 0 WHERE device_id = ?1", [&peer])
+        .unwrap();
+    drop(devices);
+    let reopened = Fullfold::open(&a_root).unwrap();
+    assert_eq!(reopened.sync_pull(&remote).unwrap().batches, 2);
+    assert!(reopened.item(&id).is_err());
+    assert!(reopened.item(&later_id).is_ok());
+    let mut archive_after_replay = BTreeMap::new();
+    collect_files(&archive, &archive, &mut archive_after_replay);
+    assert_eq!(
+        archive_after_replay, archive_before_replay,
+        "重放不得生成新副本或改写清单"
+    );
+
+    if let Some(output) = std::env::var_os("FULLFOLD_TEST_PURGE_RECOVERY_EVIDENCE") {
+        let output = PathBuf::from(output).join(label);
+        for (path, bytes) in archive_after_replay {
+            let to = output
+                .join("persistent-sync")
+                .join(path.strip_prefix("files/").unwrap());
+            fs::create_dir_all(to.parent().unwrap()).unwrap();
+            fs::write(to, bytes).unwrap();
+        }
+        let mut recovered = BTreeMap::new();
+        collect_files(&extracted, &extracted, &mut recovered);
+        for (path, bytes) in recovered {
+            let to = output
+                .join("recovered")
+                .join(path.strip_prefix("files/").unwrap());
+            fs::create_dir_all(to.parent().unwrap()).unwrap();
+            fs::write(to, bytes).unwrap();
+        }
+    }
+}
+
+struct BlocksRecoveryManifest<'a> {
+    remote: &'a LocalDirStorage,
+    manifest: &'a Path,
+    fired: Cell<bool>,
+}
+
+impl SyncStorage for BlocksRecoveryManifest<'_> {
+    fn get(&self, key: &str) -> fullfold_core::Result<Option<Vec<u8>>> {
+        if key.starts_with("attachments/") && !self.fired.replace(true) {
+            // 恢复预检已经确认清单路径不存在，但原件写盘后清单的改名会失败。
+            fs::create_dir(self.manifest)?;
+        }
+        self.remote.get(key)
+    }
+
+    fn put(&self, key: &str, bytes: &[u8]) -> fullfold_core::Result<()> {
+        self.remote.put(key, bytes)
+    }
+
+    fn list(&self, prefix: &str) -> fullfold_core::Result<Vec<String>> {
+        self.remote.list(prefix)
+    }
+}
+
+#[test]
+fn repair_missing_item_without_delete_evidence_still_blocks_its_peer_batch() {
+    let root = tempfile::tempdir().unwrap();
+    let devices = open_devices(root.path(), 2);
+    let [a, b] = devices.as_slice() else {
+        panic!("预期两套合成图库")
+    };
+    let remote = LocalDirStorage::new(root.path().join("remote"));
+    let id = capture_article(a, "# 原文\n\n仍然活跃。", 130, "普通缺件");
+    a.sync_push(&remote).unwrap();
+    b.sync_pull(&remote).unwrap();
+    let missing = item_dir_of(a, &id);
+    fs::rename(&missing, root.path().join("missing-outside-library")).unwrap();
+    b.patch(
+        &id,
+        &Patch {
+            title: Some("正常更新".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    b.sync_push(&remote).unwrap();
+    let before = a.sync_status().unwrap().cursors;
+    assert!(matches!(a.sync_pull(&remote), Err(CoreError::NotFound(_))));
+    assert_eq!(a.sync_status().unwrap().cursors, before);
+    assert!(!a.info().root.join(".fullfold/sync/purge-recovery").exists());
+}
+
+#[test]
+fn repair_replayed_create_does_not_resurrect_locally_purged_article() {
+    let root = tempfile::tempdir().unwrap();
+    let devices = open_devices(root.path(), 2);
+    let [a, b] = devices.as_slice() else {
+        panic!("预期两套合成图库")
+    };
+    let remote = LocalDirStorage::new(root.path().join("remote"));
+    let id = capture_article(b, "# 原始创建信息\n\n可恢复的对端条目。", 141, "重放旧创建");
+    b.sync_push(&remote).unwrap();
+    a.sync_pull(&remote).unwrap();
+    a.trash(std::slice::from_ref(&id)).unwrap();
+    a.sync_push(&remote).unwrap();
+    assert_eq!(a.empty_trash().unwrap(), vec![id.clone()]);
+    let peer = b.sync_status().unwrap().device_id.unwrap();
+    let state_path = a.info().root.join(".fullfold/sync/state.db");
+    rusqlite::Connection::open(state_path)
+        .unwrap()
+        .execute("UPDATE cursors SET seq = 0 WHERE device_id = ?1", [&peer])
+        .unwrap();
+
+    assert_eq!(a.sync_pull(&remote).unwrap().batches, 1);
+    assert!(a.item(&id).is_err());
+    assert!(a.trash_snapshot().unwrap().is_empty());
+    assert_eq!(a.sync_status().unwrap().pending_changes, 0);
+    assert_eq!(a.sync_pull(&remote).unwrap().batches, 0);
 }

@@ -20,7 +20,7 @@ use crate::model::{ItemJson, read_item_json};
 use crate::sync::protocol::{
     AttachmentRef, ChangeBase, ChangeBody, ChangeFields, FieldChange, LIBRARY_ITEM_ID,
     LibraryConfig, RemoteBatch, SYNC_PROTOCOL, SYNCED_FIELDS, TitleValue, validate_attachment_path,
-    validate_device_id, validate_library_id, validate_sha256,
+    validate_device_id, validate_item_id, validate_library_id, validate_sha256,
 };
 use crate::util::{hex_lower, new_id, normalize_tags, sha256_file};
 
@@ -894,6 +894,37 @@ impl SyncStore {
             )?;
         }
         Ok(())
+    }
+
+    /// 本机永久删除只记在已启用的本地同步库，不构造远端删除变更。
+    pub(crate) fn mark_local_purge(&self, item_id: &str) -> Result<()> {
+        validate_item_id(item_id)?;
+        self.set_meta(&format!("local_purge:{item_id}"), "1")
+    }
+
+    /// 仅用于本机缺少条目目录的情况。旧版没有本机标记，只接受已知删除基线
+    /// 或同一已同步条目的待发/进行中删除，普通缺行继续等待前置。
+    pub(crate) fn purged_attachment_base(&self, item_id: &str) -> Result<Option<Vec<AttachmentRef>>> {
+        let baseline = self.get_baseline(item_id)?;
+        if self.get_meta(&format!("local_purge:{item_id}"))?.is_some()
+            || baseline.as_ref().is_some_and(|base| base.deleted_at.is_some())
+        {
+            return Ok(Some(baseline.map_or_else(Vec::new, |base| base.attachments)));
+        }
+        let Some(baseline) = baseline else {
+            return Ok(None);
+        };
+        let is_delete = |body: &ChangeBody| match body {
+            ChangeBody::Update { fields, .. } =>
+                fields.deleted_at.as_ref().is_some_and(|field| field.value.is_some()),
+            ChangeBody::Create { item, .. } => item.get("deleted_at").is_some_and(|value| !value.is_null()),
+            ChangeBody::Library { .. } => false,
+        };
+        let has_delete = self.get_pending(item_id)?.is_some_and(|pending| is_delete(&pending.body))
+            || self.get_inflight()?.is_some_and(|inflight| {
+                inflight.batch.changes.iter().any(|change| change.item_id == item_id && is_delete(&change.body))
+            });
+        Ok(has_delete.then_some(baseline.attachments))
     }
 
     pub(crate) fn put_baseline(&self, item_id: &str, baseline: &BaselineItem) -> Result<()> {

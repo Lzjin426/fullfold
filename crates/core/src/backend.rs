@@ -76,6 +76,9 @@ impl Fullfold {
     fn purge_locked(&self, ids: &[ItemId]) -> Result<DeleteOutcome> {
         let was_dirty = self.mark_dirty()?;
         let trash = self.meta_dir.join("trash");
+        let sync_store = crate::sync::enabled(self)
+            .then(|| crate::sync::open_existing_store(self, &self.info().id))
+            .transpose();
         let db = self.db()?;
         let mut outcome = DeleteOutcome::default();
         for id in ids {
@@ -83,6 +86,12 @@ impl Fullfold {
                 let Some(row) = db.row(id)? else { return Ok(false) };
                 if row.deleted_at.is_none() {
                     return Ok(false);
+                }
+                // 先记录本机清空意图；只有实际缺文件的条目才按清空处理。
+                if let Some(store) = &sync_store.as_ref().map_err(|error| {
+                    CoreError::Io(std::io::Error::other(format!("无法记录同步清空状态：{error}")))
+                })? {
+                    store.mark_local_purge(id)?;
                 }
                 let canonical = item_dir(&self.root, row.added_at, id);
                 if canonical.is_dir() {
