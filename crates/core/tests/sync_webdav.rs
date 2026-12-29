@@ -17,7 +17,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use fullfold_core::sync::{
-    BoundedObject, CatalogReader, ConditionalPut, SyncStorage, WebDavStorage,
+    BoundedObject, BoundedRead, CatalogReader, ConditionalPut, SyncStorage, WebDavStorage,
 };
 use fullfold_core::{
     Backend, CaptureArticle, CaptureImage, CaptureKind, CapturePayload, CaptureSource, Fullfold,
@@ -407,7 +407,8 @@ impl SyncStorage for CountingDav<'_> {
         let value = self.inner.get_bounded(key, max_bytes)?;
         let read = match &value {
             BoundedObject::Found(bytes) => bytes.len(),
-            BoundedObject::TooLarge { bytes_read } => *bytes_read as usize,
+            BoundedObject::TooLarge { bytes_read }
+            | BoundedObject::Deferred { bytes_read } => *bytes_read as usize,
             BoundedObject::Missing => 0,
         };
         self.gets.borrow_mut().push((key.to_string(), read));
@@ -762,6 +763,8 @@ struct MockResponse {
     status: u16,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
+    send_bytes: Option<usize>,
+    chunked: bool,
 }
 
 impl MockResponse {
@@ -770,6 +773,8 @@ impl MockResponse {
             status,
             headers: Vec::new(),
             body: Vec::new(),
+            send_bytes: None,
+            chunked: false,
         }
     }
     fn body(mut self, body: impl Into<Vec<u8>>) -> Self {
@@ -778,6 +783,14 @@ impl MockResponse {
     }
     fn header(mut self, name: &str, value: &str) -> Self {
         self.headers.push((name.to_string(), value.to_string()));
+        self
+    }
+    fn truncated(mut self, bytes: usize) -> Self {
+        self.send_bytes = Some(bytes);
+        self
+    }
+    fn chunked(mut self) -> Self {
+        self.chunked = true;
         self
     }
 }
@@ -896,17 +909,35 @@ fn read_mock_request(stream: &mut TcpStream) -> Option<MockRequest> {
 }
 
 fn write_mock_response(stream: &mut TcpStream, response: &MockResponse) -> std::io::Result<()> {
-    let mut out = format!(
-        "HTTP/1.1 {} Mock\r\nConnection: close\r\nContent-Length: {}\r\n",
-        response.status,
-        response.body.len()
-    );
+    let mut out = format!("HTTP/1.1 {} Mock\r\nConnection: close\r\n", response.status);
+    if response.chunked {
+        out.push_str("Transfer-Encoding: chunked\r\n");
+    } else {
+        out.push_str(&format!("Content-Length: {}\r\n", response.body.len()));
+    }
     for (name, value) in &response.headers {
         out.push_str(&format!("{name}: {value}\r\n"));
     }
     out.push_str("\r\n");
     stream.write_all(out.as_bytes())?;
-    stream.write_all(&response.body)?;
+    if response.chunked {
+        let split = response.body.len() / 2;
+        for chunk in [&response.body[..split], &response.body[split..]] {
+            if chunk.is_empty() {
+                continue;
+            }
+            stream.write_all(format!("{:x}\r\n", chunk.len()).as_bytes())?;
+            stream.write_all(chunk)?;
+            stream.write_all(b"\r\n")?;
+        }
+        stream.write_all(b"0\r\n\r\n")?;
+    } else {
+        let send = response
+            .send_bytes
+            .map(|bytes| bytes.min(response.body.len()))
+            .unwrap_or(response.body.len());
+        stream.write_all(&response.body[..send])?;
+    }
     stream.flush()
 }
 
@@ -1322,6 +1353,88 @@ fn webdav_long_retry_after_is_returned_without_shortening_or_sleeping() {
     let error = storage.get("library.json").unwrap_err();
     assert_eq!(error.cloud_sync_retry_after(), Some(Duration::from_secs(240)));
     assert_eq!(server.requests().len(), 1);
+}
+
+#[test]
+fn webdav_bounded_accounts_diagnostics_retry_bytes_and_chunked_exact_boundary() {
+    let diagnostic = b"missing-diagnostic-body".to_vec();
+    let diagnostic_len = diagnostic.len() as u64;
+    let server = MockServer::start(move |request| match request.path.as_str() {
+        "/dav/missing-body" => MockResponse::new(404).body(diagnostic.clone()),
+        _ => MockResponse::new(404),
+    });
+    let storage = WebDavStorage::new(&server.base_url("/dav/"), "u", "p").unwrap();
+    let missing = storage
+        .get_bounded_accounted("missing-body", diagnostic_len)
+        .unwrap();
+    assert_eq!(
+        missing,
+        BoundedRead {
+            object: BoundedObject::Missing,
+            bytes_read: diagnostic_len
+        }
+    );
+    let deferred = storage.get_bounded_accounted("missing-body", 5).unwrap();
+    assert_eq!(
+        deferred,
+        BoundedRead {
+            object: BoundedObject::Deferred { bytes_read: 5 },
+            bytes_read: 5
+        }
+    );
+
+    let full = b"0123456789".to_vec();
+    for (path, budget, expect_found) in [
+        ("/dav/partial-big", 14, true),
+        ("/dav/partial-small", 10, false),
+    ] {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let handler_calls = calls.clone();
+        let value = full.clone();
+        let server = MockServer::start(move |request| {
+            if request.path == path {
+                let attempt = handler_calls.fetch_add(1, Ordering::SeqCst);
+                let response = MockResponse::new(200).body(value.clone());
+                return if attempt == 0 {
+                    response.truncated(4)
+                } else {
+                    response
+                };
+            }
+            MockResponse::new(404)
+        });
+        let storage = WebDavStorage::new(&server.base_url("/dav/"), "u", "p").unwrap();
+        let read = storage.get_bounded_accounted(path.trim_start_matches("/dav/"), budget).unwrap();
+        if expect_found {
+            assert_eq!(
+                read,
+                BoundedRead {
+                    object: BoundedObject::Found(full.clone()),
+                    bytes_read: 14
+                },
+                "前一次已读 4 字节必须计入同次预算"
+            );
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+        } else {
+            assert_eq!(
+                read.object,
+                BoundedObject::Deferred { bytes_read: 4 }
+            );
+            assert_eq!(read.bytes_read, 4);
+        }
+    }
+
+    let chunk_body = full.clone();
+    let server = MockServer::start(move |_| MockResponse::new(200).body(chunk_body.clone()).chunked());
+    let storage = WebDavStorage::new(&server.base_url("/dav/"), "u", "p").unwrap();
+    let read = storage.get_bounded_accounted("exact", 10).unwrap();
+    assert_eq!(
+        read,
+        BoundedRead {
+            object: BoundedObject::Found(full),
+            bytes_read: 10
+        }
+    );
 }
 
 #[test]

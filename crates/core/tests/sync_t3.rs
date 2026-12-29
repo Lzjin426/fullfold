@@ -184,7 +184,8 @@ impl SyncStorage for ProbeStorage<'_> {
         let value = self.inner.get_bounded(key, max_bytes)?;
         let read = match &value {
             BoundedObject::Found(bytes) => bytes.len(),
-            BoundedObject::TooLarge { bytes_read } => *bytes_read as usize,
+            BoundedObject::TooLarge { bytes_read }
+            | BoundedObject::Deferred { bytes_read } => *bytes_read as usize,
             BoundedObject::Missing => 0,
         };
         self.gets.borrow_mut().push((key.to_string(), read));

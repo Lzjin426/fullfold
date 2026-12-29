@@ -1204,22 +1204,28 @@ impl Fullfold {
                 }
                 let remaining = budget.max_bytes.saturating_sub(usage.bytes);
                 let att_key = format!("{ATTACHMENTS_PREFIX}{}", attachment.sha256);
-                match storage.get_bounded(&att_key, remaining)? {
+                let read = storage.get_bounded_accounted(&att_key, remaining)?;
+                let consumed = read.bytes_read.min(remaining);
+                match read.object {
                     BoundedObject::Missing => {
-                        usage.record_download(0);
+                        usage.record_download(consumed);
                         preflight
                             .failed
                             .insert(attachment.sha256.clone(), AttachmentPreflightFailure::Missing);
                     }
-                    BoundedObject::TooLarge { bytes_read } => {
-                        usage.record_download(bytes_read.min(remaining));
+                    BoundedObject::TooLarge { .. } => {
+                        usage.record_download(consumed);
                         preflight.failed.insert(
                             attachment.sha256.clone(),
                             AttachmentPreflightFailure::Invalid(attachment.path.clone()),
                         );
                     }
+                    BoundedObject::Deferred { .. } => {
+                        usage.record_download(consumed);
+                        return Ok(PreflightOutcome::Paused);
+                    }
                     BoundedObject::Found(bytes) => {
-                        usage.record_download(bytes.len() as u64);
+                        usage.record_download(consumed);
                         if bytes.len() as u64 != attachment.bytes
                             || sha256_hex(&bytes) != attachment.sha256
                         {
@@ -2341,6 +2347,7 @@ mod tests {
     use super::*;
     use crate::api::{Backend, ImportSource};
     use crate::sync::LocalDirStorage;
+    use crate::sync::storage::BoundedRead;
 
     fn png(seed: u8) -> Vec<u8> {
         let mut image = RgbaImage::new(4, 4);
@@ -2855,7 +2862,8 @@ mod tests {
             if key.starts_with("attachments/") {
                 let read = match &value {
                     BoundedObject::Found(bytes) => bytes.len() as u64,
-                    BoundedObject::TooLarge { bytes_read } => *bytes_read,
+                    BoundedObject::TooLarge { bytes_read }
+                    | BoundedObject::Deferred { bytes_read } => *bytes_read,
                     BoundedObject::Missing => 0,
                 };
                 self.attachment_bytes
@@ -3942,5 +3950,250 @@ mod tests {
         for key in &normal_keys {
             assert_eq!(counts.get(key), Some(&1), "{key} 不得重复下载：{counts:?}");
         }
+    }
+
+
+    struct DiagnosticStorage<'a> {
+        inner: &'a LocalDirStorage,
+        diagnostic_body_bytes: u64,
+        actual_bytes: std::cell::Cell<u64>,
+        gets: std::cell::RefCell<Vec<String>>,
+    }
+
+    impl<'a> DiagnosticStorage<'a> {
+        fn new(inner: &'a LocalDirStorage, diagnostic_body_bytes: u64) -> Self {
+            Self {
+                inner,
+                diagnostic_body_bytes,
+                actual_bytes: std::cell::Cell::new(0),
+                gets: std::cell::RefCell::new(Vec::new()),
+            }
+        }
+
+        fn read_bounded(&self, key: &str, max_bytes: u64) -> Result<BoundedRead> {
+            self.gets.borrow_mut().push(key.to_string());
+            let inner = self.inner.get_bounded_accounted(key, max_bytes)?;
+            match inner.object {
+                BoundedObject::Missing => {
+                    let read = self.diagnostic_body_bytes.min(max_bytes);
+                    self.actual_bytes
+                        .set(self.actual_bytes.get() + read);
+                    let object = if read < self.diagnostic_body_bytes {
+                        BoundedObject::Deferred { bytes_read: read }
+                    } else {
+                        BoundedObject::Missing
+                    };
+                    Ok(BoundedRead {
+                        object,
+                        bytes_read: read,
+                    })
+                }
+                object => {
+                    self.actual_bytes
+                        .set(self.actual_bytes.get() + inner.bytes_read);
+                    Ok(BoundedRead {
+                        object,
+                        bytes_read: inner.bytes_read,
+                    })
+                }
+            }
+        }
+    }
+
+    impl SyncStorage for DiagnosticStorage<'_> {
+        fn get(&self, key: &str) -> Result<Option<Vec<u8>>> {
+            self.inner.get(key)
+        }
+        fn get_bounded(&self, key: &str, max_bytes: u64) -> Result<BoundedObject> {
+            Ok(self.read_bounded(key, max_bytes)?.object)
+        }
+        fn get_bounded_accounted(&self, key: &str, max_bytes: u64) -> Result<BoundedRead> {
+            self.read_bounded(key, max_bytes)
+        }
+        fn put(&self, key: &str, bytes: &[u8]) -> Result<()> {
+            self.inner.put(key, bytes)
+        }
+        fn list(&self, prefix: &str) -> Result<Vec<String>> {
+            self.inner.list(prefix)
+        }
+        fn put_if_version(
+            &self,
+            key: &str,
+            bytes: &[u8],
+            expected: Option<&str>,
+        ) -> Result<ConditionalPut> {
+            self.inner.put_if_version(key, bytes, expected)
+        }
+    }
+
+    #[test]
+    fn diagnostic_body_bytes_share_budget_across_mixed_and_pending_404s() {
+        let root = tempfile::tempdir().unwrap();
+        let (library, remote, purged, live, old_refs, normal_ref, normal_bytes) =
+            mixed_batch_fixture(root.path());
+        let parked = root.path().join("parked-old-refs");
+        fs::create_dir_all(parked.join("attachments")).unwrap();
+        for reference in &old_refs {
+            let name = format!("{ATTACHMENTS_PREFIX}{}", reference.sha256);
+            fs::rename(remote.root().join(&name), parked.join(&name)).unwrap();
+        }
+        let diagnostic = 40u64;
+        let budget = AttachmentBudget::with_limits(16, normal_bytes.len() as u64 + diagnostic);
+        let probe = DiagnosticStorage::new(&remote, diagnostic);
+        let first = library.sync_pull_with_budget(&probe, budget).unwrap();
+        assert_eq!(first.batches, 1);
+        assert!(
+            probe.actual_bytes.get() <= normal_bytes.len() as u64 + diagnostic,
+            "普通附件加多个 404 非空诊断正文不得突破同一共享字节上限：{}",
+            probe.actual_bytes.get()
+        );
+        assert_eq!(
+            probe.actual_bytes.get(),
+            normal_bytes.len() as u64 + diagnostic
+        );
+        let live_dir = library.locate(&live).unwrap().dir;
+        assert_eq!(
+            fs::read(live_dir.join("files/new-object.bin")).unwrap(),
+            normal_bytes
+        );
+        assert!(library.item(&purged).is_err());
+        let manifest = peer_manifest(root.path(), &purged);
+        let record: serde_json::Value =
+            serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+        assert_eq!(record["complete"], false);
+
+        let pending_budget = AttachmentBudget::with_limits(16, 50);
+        let pending_probe = DiagnosticStorage::new(&remote, diagnostic);
+        library
+            .sync_pull_with_budget(&pending_probe, pending_budget)
+            .unwrap();
+        assert!(
+            pending_probe.actual_bytes.get() <= 50,
+            "多个待补 404 诊断正文累计不得突破共享上限：{}",
+            pending_probe.actual_bytes.get()
+        );
+        assert_eq!(pending_probe.actual_bytes.get(), diagnostic);
+        assert_eq!(
+            pending_probe
+                .gets
+                .borrow()
+                .iter()
+                .filter(|key| key.starts_with("attachments/"))
+                .count(),
+            1
+        );
+
+        for reference in &old_refs {
+            let name = format!("{ATTACHMENTS_PREFIX}{}", reference.sha256);
+            fs::rename(parked.join(&name), remote.root().join(&name)).unwrap();
+        }
+        let complete_probe = CountingGetStorage::new(&remote);
+        library
+            .sync_pull_with_budget(
+                &complete_probe,
+                AttachmentBudget::with_limits(16, old_refs.iter().map(|r| r.bytes).sum()),
+            )
+            .unwrap();
+        let complete: serde_json::Value =
+            serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+        assert_eq!(complete["complete"], true);
+        assert_eq!(
+            complete["attachments"].as_array().unwrap().len(),
+            old_refs.len()
+        );
+        assert!(library.item(&purged).is_err());
+        assert!(
+            !complete_probe
+                .attachment_gets()
+                .contains(&format!("attachments/{}", normal_ref.sha256))
+        );
+    }
+
+
+    #[test]
+    fn insufficient_diagnostic_budget_defers_mixed_batch_and_pending_without_misclassification() {
+        let root = tempfile::tempdir().unwrap();
+        let (library, remote, purged, live, old_refs, _normal_ref, normal_bytes) =
+            mixed_batch_fixture(root.path());
+        let parked = root.path().join("parked-deferred-refs");
+        fs::create_dir_all(parked.join("attachments")).unwrap();
+        for reference in &old_refs {
+            let name = format!("{ATTACHMENTS_PREFIX}{}", reference.sha256);
+            fs::rename(remote.root().join(&name), parked.join(&name)).unwrap();
+        }
+        let diagnostic = 40u64;
+        let first_budget = AttachmentBudget::with_limits(
+            16,
+            normal_bytes.len() as u64 + old_refs[0].bytes,
+        );
+        let probe = DiagnosticStorage::new(&remote, diagnostic);
+        let first = library.sync_pull_with_budget(&probe, first_budget).unwrap();
+        assert_eq!(first.batches, 1);
+        assert_eq!(
+            probe.actual_bytes.get(),
+            normal_bytes.len() as u64 + old_refs[0].bytes,
+            "诊断正文余额不足时只能用剩余额度，不得超限"
+        );
+        let manifest = peer_manifest(root.path(), &purged);
+        let record: serde_json::Value =
+            serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+        assert_eq!(record["complete"], false);
+        let missing = record["missing"].as_array().unwrap();
+        assert_eq!(missing.len(), old_refs.len());
+        for entry in missing {
+            assert_eq!(
+                entry["reason"], "pending",
+                "余额不足时不得误判为 missing/invalid：{entry}"
+            );
+        }
+        assert!(library.item(&purged).is_err());
+        assert_eq!(
+            fs::read(library.locate(&live).unwrap().dir.join("files/new-object.bin")).unwrap(),
+            normal_bytes
+        );
+
+        let pending_budget = AttachmentBudget::with_limits(16, 50);
+        let pending_probe = DiagnosticStorage::new(&remote, diagnostic);
+        library
+            .sync_pull_with_budget(&pending_probe, pending_budget)
+            .unwrap();
+        assert_eq!(pending_probe.actual_bytes.get(), diagnostic);
+        let partial: serde_json::Value =
+            serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+        assert_eq!(partial["complete"], false);
+        assert!(
+            partial["missing"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["reason"] == "missing"),
+            "下一轮余额足够后应继续完成可靠分类"
+        );
+
+        for reference in &old_refs {
+            let name = format!("{ATTACHMENTS_PREFIX}{}", reference.sha256);
+            fs::rename(parked.join(&name), remote.root().join(&name)).unwrap();
+        }
+        let complete_probe = CountingGetStorage::new(&remote);
+        library
+            .sync_pull_with_budget(
+                &complete_probe,
+                AttachmentBudget::with_limits(16, old_refs.iter().map(|r| r.bytes).sum()),
+            )
+            .unwrap();
+        let complete: serde_json::Value =
+            serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+        assert_eq!(complete["complete"], true);
+        assert_eq!(
+            complete["attachments"].as_array().unwrap().len(),
+            old_refs.len()
+        );
+        assert!(library.item(&purged).is_err());
+        assert!(
+            !complete_probe
+                .attachment_gets()
+                .iter()
+                .any(|key| key.contains(&_normal_ref.sha256))
+        );
     }
 }

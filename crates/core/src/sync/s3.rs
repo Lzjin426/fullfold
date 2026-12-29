@@ -12,7 +12,6 @@
 //! 绝不退化为无条件覆盖。连接检查与目录读取只发送只读请求。
 
 use std::fmt;
-use std::io::Read;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -24,8 +23,9 @@ use url::{Host, Url};
 use crate::api::{CoreError, Result};
 use crate::net;
 use crate::sync::storage::{
-    BoundedObject, ConditionalPut, PROBE_HTTP_TIMEOUT, PROBE_OBJECT_BYTES, SyncStorage,
-    VersionedBytes, parse_retry_after, read_bounded_http_body, validate_key,
+    BoundedObject, BoundedRead, ConditionalPut, PROBE_HTTP_TIMEOUT, PROBE_OBJECT_BYTES,
+    SyncStorage, VersionedBytes, parse_retry_after, read_bounded_http_body, read_prefix,
+    validate_key,
 };
 
 mod sigv4;
@@ -40,9 +40,9 @@ const BASE_RETRY_DELAY_MS: u64 = 100;
 const MAX_RETRY_DELAY: Duration = Duration::from_secs(5);
 const MAX_OBJECT_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_XML_BYTES: u64 = 8 * 1024 * 1024;
-/// 非成功 S3 响应仅读取的固定诊断前缀上限：用于识别 `ExpiredToken`/`AccessDenied`/
-/// `NoSuchBucket`/`NoSuchKey` 等协议错误码；该额度独立于成功对象字节预算，不计入
-/// 对象下载计量，也不会读取超出该上限的错误正文。
+/// 非成功 S3 响应诊断正文的固定上限：用于识别 `ExpiredToken`/`AccessDenied`/
+/// `NoSuchBucket`/`NoSuchKey` 等协议错误码；实际读取同时受本次共享剩余字节封顶
+/// 并计入同一计量，余额不足以可靠分类时延期重试，不截断误判也不读取整包。
 const ERROR_BODY_MAX_BYTES: u64 = 16 * 1024;
 const MAX_LIST_PAGES: usize = 100_000;
 const CONTENT_TYPE_OCTET: &str = "application/octet-stream";
@@ -380,7 +380,12 @@ struct RawResponse {
     etag: Option<String>,
     retry_after: Option<Duration>,
     body: Vec<u8>,
+    /// 成功响应声明长度超过硬上限，未读取正文。
     body_overflow: bool,
+    /// 无声明长度的成功响应恰好读满本次预算上限，由调用方校验长度/哈希边界。
+    limit_reached: bool,
+    /// 错误响应诊断正文是否已完整读取（按声明长度或 EOF）。
+    body_complete: bool,
     bytes_read: u64,
 }
 
@@ -448,6 +453,7 @@ struct RequestSpec<'a> {
     body: &'a [u8],
     headers: &'a [(&'a str, &'a str)],
     max_body: u64,
+    error_body_limit: u64,
     retry_transport: bool,
 }
 
@@ -647,7 +653,10 @@ impl S3Storage {
         Ok(())
     }
 
-    fn send_once(&self, spec: &RequestSpec<'_>) -> std::result::Result<RawResponse, Fault> {
+    fn send_once(
+        &self,
+        spec: &RequestSpec<'_>,
+    ) -> std::result::Result<RawResponse, (Fault, u64)> {
         let canonical_query = canonical_query(spec.query);
         let payload_sha = sha256_hex(spec.body);
         let amz_date = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
@@ -698,7 +707,7 @@ impl S3Storage {
             Ok(response) => response,
             Err(ureq::Error::Status(_, response)) => response,
             Err(ureq::Error::Transport(error)) => {
-                return Err(Fault::Network(transport_reason(error.kind())));
+                return Err((Fault::Network(transport_reason(error.kind())), 0));
             }
         };
         let status = response.status();
@@ -706,6 +715,8 @@ impl S3Storage {
         let retry_after = response.header("retry-after").and_then(parse_retry_after);
         let mut body = Vec::new();
         let mut body_overflow = false;
+        let mut limit_reached = false;
+        let mut body_complete = spec.method == "HEAD";
         let mut bytes_read = 0u64;
         if spec.method != "HEAD" {
             let content_length = response
@@ -714,19 +725,31 @@ impl S3Storage {
             let mut reader = response.into_reader();
             if is_2xx(status) {
                 // 成功对象严格按调用方给出的硬上限读取；声明超限时连正文都不读。
-                let read = read_bounded_http_body(&mut reader, spec.max_body, content_length)
-                    .map_err(|_| Fault::Network("读取响应失败"))?;
-                body = read.body;
-                body_overflow = read.overflow;
+                let read = read_bounded_http_body(&mut reader, spec.max_body, content_length);
                 bytes_read = read.bytes_read;
+                if read.io_error.is_some() {
+                    return Err((Fault::Network("读取响应失败"), bytes_read));
+                }
+                if content_length.is_some() && !read.body_complete && !read.declared_overflow {
+                    return Err((Fault::Network("读取响应失败"), bytes_read));
+                }
+                body = read.body;
+                body_overflow = read.declared_overflow;
+                limit_reached = read.limit_reached;
+                body_complete = read.body_complete;
             } else {
-                // 错误响应最多读取固定的小诊断前缀，保证可以分类协议错误码，且
-                // 不会因对象剩余预算很小而截断错误码或读取整包超大错误正文。
-                let mut limited = (&mut reader).take(ERROR_BODY_MAX_BYTES);
-                limited
-                    .read_to_end(&mut body)
-                    .map_err(|_| Fault::Network("读取响应失败"))?;
-                bytes_read = body.len() as u64;
+                // 错误响应按本次可用共享余额与固定诊断上限读取前缀；不足时不截断分类。
+                let read = read_prefix(&mut reader, spec.error_body_limit);
+                bytes_read = read.bytes_read;
+                if let Some(error) = read.io_error {
+                    let _ = error;
+                    return Err((Fault::Network("读取响应失败"), bytes_read));
+                }
+                body_complete = match content_length {
+                    Some(length) => bytes_read == length,
+                    None => read.eof,
+                };
+                body = read.body;
             }
         }
         Ok(RawResponse {
@@ -735,6 +758,8 @@ impl S3Storage {
             retry_after,
             body,
             body_overflow,
+            limit_reached,
+            body_complete,
             bytes_read,
         })
     }
@@ -766,62 +791,182 @@ impl S3Storage {
                     }
                     return Ok(response);
                 }
-                Err(Fault::Network(_)) if spec.retry_transport && attempt + 1 < max_attempts => {
+                Err((Fault::Network(_), _)) if spec.retry_transport && attempt + 1 < max_attempts => {
                     thread::sleep(backoff(attempt));
                     attempt += 1;
                 }
-                Err(fault) => return Err(fault.into_core()),
+                Err((fault, _)) => return Err(fault.into_core()),
             }
         }
     }
 
     fn execute(&self, spec: &RequestSpec<'_>) -> Result<RawResponse> {
         let response = self.execute_raw(spec)?;
-        if response.body_overflow {
+        if response.body_overflow || response.limit_reached {
             return Err(Fault::Protocol("响应体超过上限".to_string()).into_core());
         }
         Ok(response)
     }
 
     fn get_object_bounded(&self, key: &str, max_bytes: u64) -> Result<BoundedObject> {
+        Ok(self.get_object_bounded_accounted(key, max_bytes)?.object)
+    }
+
+    fn get_object_bounded_accounted(&self, key: &str, max_bytes: u64) -> Result<BoundedRead> {
         validate_key(key)?;
         let cap = if self.probe_cancel.is_some() {
             PROBE_OBJECT_BYTES as u64
         } else {
             MAX_OBJECT_BYTES
         };
-        let response = self.execute_raw(&RequestSpec {
+        let total_limit = max_bytes.min(cap);
+        let path = self.endpoint.object_path(key);
+        let mut spec = RequestSpec {
             method: "GET",
-            path: self.endpoint.object_path(key),
+            path,
             query: &[],
             body: &[],
             headers: &[],
-            max_body: max_bytes.min(cap),
+            max_body: total_limit,
+            error_body_limit: total_limit.min(ERROR_BODY_MAX_BYTES),
             retry_transport: true,
-        })?;
-        if response.status == 404 {
-            match error_code(&response).as_deref() {
-                Some("NoSuchBucket") => return Err(Fault::BucketNotFound.into_core()),
-                Some("NoSuchKey") | None => return Ok(BoundedObject::Missing),
-                Some(_) => return Err(classify_response(&response).into_core()),
+        };
+        let max_attempts = if self.probe_cancel.is_some() { 1 } else { MAX_ATTEMPTS };
+        let mut attempt = 0usize;
+        let mut consumed = 0u64;
+        loop {
+            if self.probe_cancel.as_ref().is_some_and(|cancel| cancel.load(Ordering::SeqCst)) {
+                return Err(CoreError::Canceled);
+            }
+            let remaining = total_limit.saturating_sub(consumed);
+            if remaining == 0 {
+                return Ok(BoundedRead {
+                    object: BoundedObject::Deferred { bytes_read: consumed },
+                    bytes_read: consumed,
+                });
+            }
+            spec.max_body = remaining;
+            spec.error_body_limit = remaining.min(ERROR_BODY_MAX_BYTES);
+            let prior = consumed;
+            match self.send_once(&spec) {
+                Err((fault @ Fault::Network(_), bytes)) => {
+                    consumed = consumed.saturating_add(bytes).min(total_limit);
+                    let remaining_after = total_limit.saturating_sub(consumed);
+                    if spec.retry_transport && attempt + 1 < max_attempts && remaining_after > 0 {
+                        thread::sleep(backoff(attempt));
+                        attempt += 1;
+                        continue;
+                    }
+                    if consumed > 0 {
+                        return Ok(BoundedRead {
+                            object: BoundedObject::Deferred { bytes_read: consumed },
+                            bytes_read: consumed,
+                        });
+                    }
+                    return Err(fault.into_core());
+                }
+                Err((fault, bytes)) => {
+                    consumed = consumed.saturating_add(bytes).min(total_limit);
+                    if consumed > 0 {
+                        return Ok(BoundedRead {
+                            object: BoundedObject::Deferred { bytes_read: consumed },
+                            bytes_read: consumed,
+                        });
+                    }
+                    return Err(fault.into_core());
+                }
+                Ok(response) => {
+                    consumed = consumed.saturating_add(response.bytes_read).min(total_limit);
+                    let remaining_after = total_limit.saturating_sub(consumed);
+                    if is_retryable_status(response.status) {
+                        let hint = response.retry_after;
+                        if attempt + 1 < max_attempts
+                            && hint.is_none_or(|delay| delay <= MAX_RETRY_DELAY)
+                        {
+                            if remaining_after == 0 && consumed > 0 {
+                                return Ok(BoundedRead {
+                                    object: BoundedObject::Deferred { bytes_read: consumed },
+                                    bytes_read: consumed,
+                                });
+                            }
+                            let delay = hint.unwrap_or_else(|| backoff(attempt));
+                            if !delay.is_zero() {
+                                thread::sleep(delay);
+                            }
+                            attempt += 1;
+                            continue;
+                        }
+                        if let Some(delay) = hint {
+                            return Err(classify_response(&response)
+                                .into_core()
+                                .with_cloud_sync_retry_after(delay));
+                        }
+                    }
+                    if response.status == 404 {
+                        if !response.body_complete
+                            && spec.error_body_limit < ERROR_BODY_MAX_BYTES
+                        {
+                            return Ok(BoundedRead {
+                                object: BoundedObject::Deferred { bytes_read: consumed },
+                                bytes_read: consumed,
+                            });
+                        }
+                        match error_code(&response).as_deref() {
+                            Some("NoSuchBucket") => return Err(Fault::BucketNotFound.into_core()),
+                            Some("NoSuchKey") | None => {
+                                return Ok(BoundedRead {
+                                    object: BoundedObject::Missing,
+                                    bytes_read: consumed,
+                                });
+                            }
+                            Some(_) => return Err(classify_response(&response).into_core()),
+                        }
+                    }
+                    if !is_complete_read_status(response.status) {
+                        if is_2xx(response.status) {
+                            return Err(Fault::Protocol(format!(
+                                "完整读取只接受 HTTP 200，收到 HTTP {}，拒绝不完整内容",
+                                response.status
+                            ))
+                            .into_core());
+                        }
+                        if !response.body_complete
+                            && spec.error_body_limit < ERROR_BODY_MAX_BYTES
+                        {
+                            return Ok(BoundedRead {
+                                object: BoundedObject::Deferred { bytes_read: consumed },
+                                bytes_read: consumed,
+                            });
+                        }
+                        return Err(classify_response(&response).into_core());
+                    }
+                    if response.body_overflow {
+                        if prior > 0 {
+                            return Ok(BoundedRead {
+                                object: BoundedObject::Deferred { bytes_read: consumed },
+                                bytes_read: consumed,
+                            });
+                        }
+                        return Ok(BoundedRead {
+                            object: BoundedObject::TooLarge {
+                                bytes_read: response.bytes_read,
+                            },
+                            bytes_read: consumed,
+                        });
+                    }
+                    if response.limit_reached && prior > 0 {
+                        return Ok(BoundedRead {
+                            object: BoundedObject::Deferred { bytes_read: consumed },
+                            bytes_read: consumed,
+                        });
+                    }
+                    return Ok(BoundedRead {
+                        object: BoundedObject::Found(response.body),
+                        bytes_read: consumed,
+                    });
+                }
             }
         }
-        if !is_complete_read_status(response.status) {
-            if is_2xx(response.status) {
-                return Err(Fault::Protocol(format!(
-                    "完整读取只接受 HTTP 200，收到 HTTP {}，拒绝不完整内容",
-                    response.status
-                ))
-                .into_core());
-            }
-            return Err(classify_response(&response).into_core());
-        }
-        if response.body_overflow {
-            return Ok(BoundedObject::TooLarge {
-                bytes_read: response.bytes_read,
-            });
-        }
-        Ok(BoundedObject::Found(response.body))
     }
 
     fn get_object(&self, key: &str) -> Result<Option<(Vec<u8>, Option<String>)>> {
@@ -833,6 +978,7 @@ impl S3Storage {
             body: &[],
             headers: &[],
             max_body: if self.probe_cancel.is_some() { PROBE_OBJECT_BYTES as u64 } else { MAX_OBJECT_BYTES },
+            error_body_limit: ERROR_BODY_MAX_BYTES,
             retry_transport: true,
         })?;
         if response.status == 404 {
@@ -900,6 +1046,7 @@ impl S3Storage {
             body: &[],
             headers: &[],
             max_body: MAX_XML_BYTES,
+            error_body_limit: ERROR_BODY_MAX_BYTES,
             retry_transport: true,
         })?;
         if response.status == 404 {
@@ -996,6 +1143,10 @@ impl SyncStorage for S3Storage {
         self.get_object_bounded(key, max_bytes)
     }
 
+    fn get_bounded_accounted(&self, key: &str, max_bytes: u64) -> Result<BoundedRead> {
+        self.get_object_bounded_accounted(key, max_bytes)
+    }
+
     fn put(&self, key: &str, bytes: &[u8]) -> Result<()> {
         validate_key(key)?;
         if bytes.len() as u64 > MAX_OBJECT_BYTES {
@@ -1011,6 +1162,7 @@ impl SyncStorage for S3Storage {
             body: bytes,
             headers: &headers,
             max_body: MAX_XML_BYTES,
+            error_body_limit: ERROR_BODY_MAX_BYTES,
             retry_transport: true,
         })?;
         if is_complete_write_status(response.status) {
@@ -1076,6 +1228,7 @@ impl SyncStorage for S3Storage {
             body: bytes,
             headers: &headers,
             max_body: MAX_XML_BYTES,
+            error_body_limit: ERROR_BODY_MAX_BYTES,
             retry_transport: false,
         })?;
         let code = error_code(&response);

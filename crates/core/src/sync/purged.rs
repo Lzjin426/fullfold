@@ -469,8 +469,8 @@ pub(super) fn preserve(
         }
         let remaining = budget.max_bytes.saturating_sub(used.bytes);
         let key = format!("{ATTACHMENTS_PREFIX}{sha}");
-        let outcome = match storage.get_bounded(&key, remaining) {
-            Ok(outcome) => outcome,
+        let read = match storage.get_bounded_accounted(&key, remaining) {
+            Ok(read) => read,
             Err(error) => {
                 if progress_changed {
                     write_progress(&archive, change, &verified, &missing, plan)?;
@@ -478,9 +478,10 @@ pub(super) fn preserve(
                 return Err(error);
             }
         };
-        match outcome {
+        let consumed = read.bytes_read.min(remaining);
+        match read.object {
             BoundedObject::Missing => {
-                used.record_download(0);
+                used.record_download(consumed);
                 for file in refs {
                     missing.insert(
                         (file.path.clone(), file.sha256.clone()),
@@ -489,8 +490,8 @@ pub(super) fn preserve(
                 }
                 progress_changed = true;
             }
-            BoundedObject::TooLarge { bytes_read } => {
-                used.record_download(bytes_read.min(remaining));
+            BoundedObject::TooLarge { .. } => {
+                used.record_download(consumed);
                 for file in refs {
                     missing.insert(
                         (file.path.clone(), file.sha256.clone()),
@@ -499,8 +500,22 @@ pub(super) fn preserve(
                 }
                 progress_changed = true;
             }
+            BoundedObject::Deferred { .. } => {
+                used.record_download(consumed);
+                if defer_on_budget {
+                    for file in refs {
+                        missing
+                            .entry((file.path.clone(), file.sha256.clone()))
+                            .or_insert_with(|| "pending".to_string());
+                    }
+                    progress_changed = true;
+                    continue;
+                }
+                pending = true;
+                break;
+            }
             BoundedObject::Found(bytes) => {
-                used.record_download(bytes.len() as u64);
+                used.record_download(consumed);
                 if bytes.len() as u64 != first.bytes
                     || hex_lower(&Sha256::digest(&bytes)) != first.sha256
                 {
@@ -683,11 +698,16 @@ fn retry_one(
         .cloned()
         .map(|entry| ((entry.path.clone(), entry.sha256.clone()), entry))
         .collect();
-    let mut sha_order: Vec<String> = Vec::new();
+    let mut pending_order: Vec<String> = Vec::new();
+    let mut classified_order: Vec<String> = Vec::new();
     let mut grouped: BTreeMap<String, Vec<AttachmentRef>> = BTreeMap::new();
     for entry in &manifest.missing {
         if !grouped.contains_key(&entry.sha256) {
-            sha_order.push(entry.sha256.clone());
+            if entry.reason == "pending" {
+                pending_order.push(entry.sha256.clone());
+            } else {
+                classified_order.push(entry.sha256.clone());
+            }
         }
         grouped
             .entry(entry.sha256.clone())
@@ -698,6 +718,8 @@ fn retry_one(
                 bytes: entry.bytes,
             });
     }
+    // 余额延期且尚未可靠分类的原件优先在下一轮继续；已分类缺失对象随后重试。
+    let sha_order: Vec<String> = pending_order.into_iter().chain(classified_order).collect();
     let mut changed = false;
     let mut to_fetch = Vec::new();
     for sha in &sha_order {
@@ -726,8 +748,8 @@ fn retry_one(
         }
         let remaining = budget.max_bytes.saturating_sub(usage.bytes);
         let key = format!("{ATTACHMENTS_PREFIX}{sha}");
-        let outcome = match storage.get_bounded(&key, remaining) {
-            Ok(outcome) => outcome,
+        let read = match storage.get_bounded_accounted(&key, remaining) {
+            Ok(read) => read,
             Err(error) => {
                 save_retry_manifest(
                     archive,
@@ -740,9 +762,10 @@ fn retry_one(
                 return Err(error);
             }
         };
-        match outcome {
+        let consumed = read.bytes_read.min(remaining);
+        match read.object {
             BoundedObject::Missing => {
-                usage.record_download(0);
+                usage.record_download(consumed);
                 for reference in refs {
                     if let Some(entry) = missing.get_mut(&(reference.path.clone(), sha.clone()))
                         && entry.reason != "missing"
@@ -752,8 +775,8 @@ fn retry_one(
                     }
                 }
             }
-            BoundedObject::TooLarge { bytes_read } => {
-                usage.record_download(bytes_read.min(remaining));
+            BoundedObject::TooLarge { .. } => {
+                usage.record_download(consumed);
                 for reference in refs {
                     if let Some(entry) = missing.get_mut(&(reference.path.clone(), sha.clone()))
                         && entry.reason != "invalid"
@@ -763,8 +786,12 @@ fn retry_one(
                     }
                 }
             }
+            BoundedObject::Deferred { .. } => {
+                usage.record_download(consumed);
+                break;
+            }
             BoundedObject::Found(bytes) => {
-                usage.record_download(bytes.len() as u64);
+                usage.record_download(consumed);
                 if bytes.len() as u64 != first.bytes
                     || hex_lower(&Sha256::digest(&bytes)) != first.sha256
                 {

@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use fullfold_core::sync::s3::{S3Config, S3Storage};
 use fullfold_core::sync::{
-    BoundedObject, ChangeBody, ConditionalPut, DeviceProgress, LibraryConfig, RemoteBatch,
-    RemoteLibrary, SYNC_PROTOCOL, SyncChange, SyncStorage,
+    BoundedObject, BoundedRead, ChangeBody, ConditionalPut, DeviceProgress, LibraryConfig,
+    RemoteBatch, RemoteLibrary, SYNC_PROTOCOL, SyncChange, SyncStorage,
 };
 use fullfold_core::{Backend, CloudSyncProvider, CloudSyncTarget, Fullfold};
 
@@ -37,6 +37,8 @@ struct StubResponse {
     status: u16,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
+    send_bytes: Option<usize>,
+    chunked: bool,
 }
 
 impl StubResponse {
@@ -45,7 +47,19 @@ impl StubResponse {
             status,
             headers,
             body: body.into(),
+            send_bytes: None,
+            chunked: false,
         }
+    }
+
+    fn truncated(mut self, bytes: usize) -> Self {
+        self.send_bytes = Some(bytes);
+        self
+    }
+
+    fn chunked(mut self) -> Self {
+        self.chunked = true;
+        self
     }
 }
 
@@ -191,17 +205,38 @@ fn write_response(stream: &mut TcpStream, response: StubResponse) -> std::io::Re
         507 => "Insufficient Storage",
         _ => "Status",
     };
-    let mut head = format!(
-        "HTTP/1.1 {} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n",
-        response.status,
-        response.body.len()
-    );
+    let mut head = format!("HTTP/1.1 {} {reason}\r\n", response.status);
+    if response.chunked {
+        head.push_str("Transfer-Encoding: chunked\r\nConnection: close\r\n");
+    } else {
+        head.push_str(&format!(
+            "Content-Length: {}\r\nConnection: close\r\n",
+            response.body.len()
+        ));
+    }
     for (name, value) in &response.headers {
         head.push_str(&format!("{name}: {value}\r\n"));
     }
     head.push_str("\r\n");
     stream.write_all(head.as_bytes())?;
-    stream.write_all(&response.body)?;
+    if response.chunked {
+        let split = response.body.len() / 2;
+        for chunk in [&response.body[..split], &response.body[split..]] {
+            if chunk.is_empty() {
+                continue;
+            }
+            stream.write_all(format!("{:x}\r\n", chunk.len()).as_bytes())?;
+            stream.write_all(chunk)?;
+            stream.write_all(b"\r\n")?;
+        }
+        stream.write_all(b"0\r\n\r\n")?;
+    } else {
+        let send = response
+            .send_bytes
+            .map(|bytes| bytes.min(response.body.len()))
+            .unwrap_or(response.body.len());
+        stream.write_all(&response.body[..send])?;
+    }
     stream.flush()
 }
 
@@ -1053,11 +1088,12 @@ fn s3_bounded_get_classifies_protocol_errors_with_small_object_budget() {
         StubResponse::new(404, vec![], Vec::new())
     });
     let storage = test_storage(&server.endpoint());
+    let enough = 8192;
 
-    let expired = storage.get_bounded("expired", 4).unwrap_err();
+    let expired = storage.get_bounded("expired", enough).unwrap_err();
     assert!(
         expired.cloud_sync_auth_failed(),
-        "小对象预算不能截断 ExpiredToken 诊断正文导致误判权限不足：{expired}"
+        "足够诊断预算必须识别 ExpiredToken：{expired}"
     );
     let expired_text = expired.to_string();
     assert!(
@@ -1065,19 +1101,91 @@ fn s3_bounded_get_classifies_protocol_errors_with_small_object_budget() {
         "{expired_text}"
     );
 
-    let denied = storage.get_bounded("denied", 4).unwrap_err();
+    let denied = storage.get_bounded("denied", enough).unwrap_err();
     assert!(!denied.cloud_sync_auth_failed(), "{denied}");
     assert!(denied.to_string().contains("权限"), "{denied}");
 
     let bucket = storage
-        .get_bounded("missing-bucket", 4)
+        .get_bounded("missing-bucket", enough)
         .unwrap_err()
         .to_string();
     assert!(bucket.contains("存储桶不存在"), "{bucket}");
 
+    let missing = storage
+        .get_bounded_accounted("missing-key", enough)
+        .unwrap();
+    assert_eq!(missing.object, BoundedObject::Missing);
     assert_eq!(
-        storage.get_bounded("missing-key", 4).unwrap(),
-        BoundedObject::Missing
+        missing.bytes_read,
+        error_xml("NoSuchKey").len() as u64,
+        "404 非空诊断正文必须回报为实际读取字节"
+    );
+
+    for key in ["expired", "denied", "missing-bucket", "missing-key"] {
+        let deferred = storage.get_bounded_accounted(key, 4).unwrap();
+        assert_eq!(
+            deferred,
+            BoundedRead {
+                object: BoundedObject::Deferred { bytes_read: 4 },
+                bytes_read: 4
+            },
+            "余额不足以可靠分类 {key} 时必须延期且只读 4 字节"
+        );
+    }
+}
+
+#[test]
+fn s3_partial_retry_bytes_share_limit_and_chunked_exact_boundary_is_found() {
+    let full = b"0123456789".to_vec();
+    for (path, budget, expect_found) in [("partial-big", 14, true), ("partial-small", 10, false)] {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let handler_calls = calls.clone();
+        let value = full.clone();
+        let server = StubServer::start(move |request| {
+            if request.target.contains(path) {
+                let attempt = handler_calls.fetch_add(1, Ordering::SeqCst);
+                let response = StubResponse::new(200, vec![], value.clone());
+                return if attempt == 0 {
+                    response.truncated(4)
+                } else {
+                    response
+                };
+            }
+            StubResponse::new(404, vec![], Vec::new())
+        });
+        let storage = test_storage(&server.endpoint());
+        let read = storage.get_bounded_accounted(path, budget).unwrap();
+        if expect_found {
+            assert_eq!(
+                read,
+                BoundedRead {
+                    object: BoundedObject::Found(full.clone()),
+                    bytes_read: 14
+                },
+                "前一次已读 4 字节必须计入同次预算，重试只可用剩余 10 字节"
+            );
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+        } else {
+            assert_eq!(
+                read.object,
+                BoundedObject::Deferred { bytes_read: 4 },
+                "重试剩余额度不足以完整读取时必须延期而不是误报 TooLarge/Found"
+            );
+            assert_eq!(read.bytes_read, 4);
+        }
+    }
+
+    let chunk_body = full.clone();
+    let server = StubServer::start(move |_| StubResponse::new(200, vec![], chunk_body.clone()).chunked());
+    let storage = test_storage(&server.endpoint());
+    let read = storage.get_bounded_accounted("exact", 10).unwrap();
+    assert_eq!(
+        read,
+        BoundedRead {
+            object: BoundedObject::Found(full),
+            bytes_read: 10
+        },
+        "无 Content-Length 的分块响应恰好等于余额时不得多读探测字节或误判超限"
     );
 }
 

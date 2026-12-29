@@ -48,41 +48,124 @@ pub enum BoundedObject {
         /// 实际读入并计入预算的字节数（不超过本次上限）。
         bytes_read: u64,
     },
+    /// 剩余共享字节余额不足以完成读取或可靠错误分类；已消费 `bytes_read`，调用方应延期重试。
+    Deferred {
+        /// 本次已实际读取并应计入共享余额的字节数（不超过本次上限）。
+        bytes_read: u64,
+    },
+}
+
+/// 有界读取结果及本次实际消耗的响应字节数（含查询/诊断响应与失败尝试已读部分）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoundedRead {
+    /// 本次读取的结果。
+    pub object: BoundedObject,
+    /// 实际读取并应计入共享字节余额的总字节数。
+    pub bytes_read: u64,
+}
+
+/// 有界前缀读取结果；最多读取 `limit` 字节，绝不多读一字节探测。
+pub(super) struct ReadPrefix {
+    pub(super) body: Vec<u8>,
+    pub(super) bytes_read: u64,
+    pub(super) limit_reached: bool,
+    pub(super) eof: bool,
+    pub(super) io_error: Option<std::io::Error>,
+}
+
+/// 从响应流读取不超过硬上限的前缀；中途断线也返回已读字节数供共享预算扣减。
+pub(super) fn read_prefix<R: Read>(reader: &mut R, limit: u64) -> ReadPrefix {
+    let mut body = Vec::new();
+    let mut bytes_read = 0u64;
+    let mut buf = [0u8; 16 * 1024];
+    loop {
+        if bytes_read >= limit {
+            return ReadPrefix {
+                body,
+                bytes_read,
+                limit_reached: true,
+                eof: false,
+                io_error: None,
+            };
+        }
+        let want = ((limit - bytes_read) as usize).min(buf.len());
+        match reader.read(&mut buf[..want]) {
+            Ok(0) => {
+                return ReadPrefix {
+                    body,
+                    bytes_read,
+                    limit_reached: false,
+                    eof: true,
+                    io_error: None,
+                };
+            }
+            Ok(n) => {
+                body.extend_from_slice(&buf[..n]);
+                bytes_read = bytes_read.saturating_add(n as u64);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => {
+                return ReadPrefix {
+                    body,
+                    bytes_read,
+                    limit_reached: false,
+                    eof: false,
+                    io_error: Some(error),
+                };
+            }
+        }
+    }
 }
 
 /// 成功响应正文的有界读取结果；`bytes_read` 不超过调用方给出的硬上限。
 pub(super) struct BoundedHttpBody {
     pub(super) body: Vec<u8>,
-    pub(super) overflow: bool,
     pub(super) bytes_read: u64,
+    /// 声明长度已超过硬上限，未读取正文。
+    pub(super) declared_overflow: bool,
+    /// 没有可信声明长度且读满硬上限；由调用方按已知长度与 SHA-256 校验边界。
+    pub(super) limit_reached: bool,
+    pub(super) body_complete: bool,
+    pub(super) io_error: Option<std::io::Error>,
 }
 
 /// 按内容长度与硬上限读取成功响应正文：不读取超过 `limit` 的字节。
 ///
 /// - 声明长度已超过硬上限时直接返回超限，不读取正文；
-/// - 否则最多读取 `limit` 字节；没有可信声明的 `Content-Length` 且恰好读满
-///   `limit` 时保守判为超限，绝不再多读一个探测字节。
+/// - 否则最多读取 `limit` 字节；无声明长度且恰好读满 `limit` 时只标记
+///   `limit_reached`，绝不多读探测字节，由调用方按已知长度和 SHA-256 校验。
 pub(super) fn read_bounded_http_body<R: Read>(
     reader: &mut R,
     limit: u64,
     content_length: Option<u64>,
-) -> std::io::Result<BoundedHttpBody> {
+) -> BoundedHttpBody {
     if content_length.is_some_and(|length| length > limit) {
-        return Ok(BoundedHttpBody {
+        return BoundedHttpBody {
             body: Vec::new(),
-            overflow: true,
             bytes_read: 0,
-        });
+            declared_overflow: true,
+            limit_reached: false,
+            body_complete: false,
+            io_error: None,
+        };
     }
-    let mut body = Vec::new();
-    (&mut *reader).take(limit).read_to_end(&mut body)?;
-    let bytes_read = body.len() as u64;
-    let overflow = content_length != Some(bytes_read) && bytes_read == limit;
-    Ok(BoundedHttpBody {
-        body,
-        overflow,
-        bytes_read,
-    })
+    let prefix = read_prefix(reader, limit);
+    let body_complete = match content_length {
+        Some(length) => {
+            prefix.io_error.is_none() && prefix.bytes_read == length
+        }
+        None => prefix.io_error.is_none() && prefix.eof,
+    };
+    let limit_reached = prefix.limit_reached
+        && content_length.map(|length| length) != Some(prefix.bytes_read);
+    BoundedHttpBody {
+        body: prefix.body,
+        bytes_read: prefix.bytes_read,
+        declared_overflow: false,
+        limit_reached,
+        body_complete,
+        io_error: prefix.io_error,
+    }
 }
 
 /// 原子条件发布的结果。
@@ -115,6 +198,17 @@ pub trait SyncStorage {
         Err(CoreError::Unsupported(format!(
             "存储后端未实现有界读取，拒绝整包读取：{key}"
         )))
+    }
+    /// 有界读取对象并报告本次实际消耗的响应字节数（含错误诊断正文）。
+    fn get_bounded_accounted(&self, key: &str, max_bytes: u64) -> Result<BoundedRead> {
+        let object = self.get_bounded(key, max_bytes)?;
+        let bytes_read = match &object {
+            BoundedObject::Found(bytes) => bytes.len() as u64,
+            BoundedObject::TooLarge { bytes_read }
+            | BoundedObject::Deferred { bytes_read } => *bytes_read,
+            BoundedObject::Missing => 0,
+        };
+        Ok(BoundedRead { object, bytes_read })
     }
     /// 原子写入完整对象（覆盖同名对象）。
     fn put(&self, key: &str, bytes: &[u8]) -> Result<()>;
@@ -500,27 +594,27 @@ mod tests {
             data: b"0123456789".to_vec(),
             pos: 0,
         };
-        let out = read_bounded_http_body(&mut reader, 4, None).unwrap();
+        let out = read_bounded_http_body(&mut reader, 4, None);
         assert_eq!(reader.pos, 4, "无长度声明时最多读取硬上限字节，不再额外探测");
-        assert!(out.overflow);
+        assert!(out.limit_reached && !out.body_complete);
         assert_eq!(out.bytes_read, 4);
 
         let mut reader = CountingReader {
             data: b"0123456789".to_vec(),
             pos: 0,
         };
-        let out = read_bounded_http_body(&mut reader, 4, Some(10)).unwrap();
+        let out = read_bounded_http_body(&mut reader, 4, Some(10));
         assert_eq!(reader.pos, 0, "声明长度超限时仅凭元数据拒绝，不读正文");
-        assert!(out.overflow);
+        assert!(out.declared_overflow);
         assert_eq!(out.bytes_read, 0);
 
         let mut reader = CountingReader {
             data: b"0123".to_vec(),
             pos: 0,
         };
-        let out = read_bounded_http_body(&mut reader, 4, Some(4)).unwrap();
+        let out = read_bounded_http_body(&mut reader, 4, Some(4));
         assert_eq!(reader.pos, 4);
-        assert!(!out.overflow, "声明长度等于上限时可完整读取");
+        assert!(!out.declared_overflow && out.body_complete && !out.limit_reached);
         assert_eq!(out.body, b"0123");
         assert_eq!(out.bytes_read, 4);
     }

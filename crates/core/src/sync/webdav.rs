@@ -7,7 +7,6 @@
 
 use std::collections::{BTreeSet, VecDeque};
 use std::fmt;
-use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -20,8 +19,9 @@ use url::{Host, Url};
 
 use crate::api::{CoreError, Result};
 use crate::sync::storage::{
-    BoundedObject, ConditionalPut, PROBE_HTTP_TIMEOUT, PROBE_OBJECT_BYTES, SyncStorage,
-    VersionedBytes, parse_retry_after, read_bounded_http_body, validate_key,
+    BoundedObject, BoundedRead, ConditionalPut, PROBE_HTTP_TIMEOUT, PROBE_OBJECT_BYTES,
+    SyncStorage, VersionedBytes, parse_retry_after, read_bounded_http_body, read_prefix,
+    validate_key,
 };
 use crate::translate::redact_text;
 use crate::util::hex_lower;
@@ -31,8 +31,8 @@ const RETRY_BASE_DELAY: Duration = Duration::from_millis(100);
 const MAX_RETRY_DELAY: Duration = Duration::from_secs(2);
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(2);
 const PROPFIND_MAX_BYTES: usize = 16 * 1024 * 1024;
-/// 非成功响应只读取的固定诊断前缀上限；该额度独立于成功对象字节预算，
-/// 不计入对象下载计量，且不会读取整包超大错误正文。
+/// 非成功响应诊断正文的固定上限；与调用方共享余额共同封顶，
+/// 实际读取字节回报给共享预算，余额不足时延期分类而不错判。
 const ERROR_BODY_MAX_BYTES: usize = 64 * 1024;
 const OBJECT_MAX_BYTES: usize = 300 * 1024 * 1024;
 const MAX_LIST_ITEMS: usize = 100_000;
@@ -82,12 +82,17 @@ struct DavResponse {
     lock_token: Option<String>,
     retry_after: Option<String>,
     body: Vec<u8>,
+    /// 成功响应声明长度超过硬上限，未读取正文。
     body_overflow: bool,
+    /// 无声明长度的成功响应恰好读满本次预算上限，由调用方校验长度/哈希边界。
+    limit_reached: bool,
+    /// 错误响应诊断正文是否完整读取。
+    body_complete: bool,
     bytes_read: u64,
 }
 
 enum SendFailure {
-    Transport(String),
+    Transport { detail: String, bytes_read: u64 },
     Response(CoreError),
 }
 
@@ -272,6 +277,7 @@ impl WebDavStorage {
         headers: &[(String, String)],
         body: Option<&[u8]>,
         max_body: usize,
+        error_body_limit: usize,
     ) -> std::result::Result<DavResponse, SendFailure> {
         let mut request = self.agent.request(method, url);
         if let Some(cancel) = &self.probe_cancel {
@@ -294,7 +300,10 @@ impl WebDavStorage {
             Ok(response) => response,
             Err(ureq::Error::Status(_, response)) => response,
             Err(ureq::Error::Transport(error)) => {
-                return Err(SendFailure::Transport(error.to_string()));
+                return Err(SendFailure::Transport {
+                    detail: error.to_string(),
+                    bytes_read: 0,
+                });
             }
         };
         let status = response.status();
@@ -311,6 +320,8 @@ impl WebDavStorage {
         let mut reader = response.into_reader();
         let mut body = Vec::new();
         let mut body_overflow = false;
+        let mut limit_reached = false;
+        let mut body_complete = method == "HEAD";
         let mut bytes_read = 0u64;
         if method != "HEAD" {
             if (200..300).contains(&status) {
@@ -318,17 +329,40 @@ impl WebDavStorage {
                     &mut reader,
                     max_body as u64,
                     content_length.map(|length| length as u64),
-                )
-                .map_err(|error| SendFailure::Transport(error.to_string()))?;
-                body = read.body;
-                body_overflow = read.overflow;
+                );
                 bytes_read = read.bytes_read;
+                if let Some(error) = read.io_error {
+                    return Err(SendFailure::Transport {
+                        detail: error.to_string(),
+                        bytes_read,
+                    });
+                }
+                if content_length.is_some() && !read.body_complete && !read.declared_overflow {
+                    return Err(SendFailure::Transport {
+                        detail: "读取响应失败".to_string(),
+                        bytes_read,
+                    });
+                }
+                body = read.body;
+                body_overflow = read.declared_overflow;
+                limit_reached = read.limit_reached;
+                body_complete = read.body_complete;
             } else {
-                // 错误响应只读取固定上限的小诊断正文用于协议分类与重试判断；
-                // 该额度独立于成功对象预算，不计入对象下载字节预算。
-                let mut limited = (&mut reader).take(ERROR_BODY_MAX_BYTES as u64);
-                let _ = limited.read_to_end(&mut body);
-                bytes_read = body.len() as u64;
+                // 错误响应按共享剩余字节与固定诊断上限读取前缀；余额不足时
+                // 不截断分类，调用方拿到 Deferred 后延期重试。
+                let read = read_prefix(&mut reader, error_body_limit as u64);
+                bytes_read = read.bytes_read;
+                if let Some(error) = read.io_error {
+                    return Err(SendFailure::Transport {
+                        detail: error.to_string(),
+                        bytes_read,
+                    });
+                }
+                body_complete = match content_length {
+                    Some(length) => bytes_read as usize == length,
+                    None => read.eof,
+                };
+                body = read.body;
             }
         }
         Ok(DavResponse {
@@ -338,6 +372,8 @@ impl WebDavStorage {
             retry_after,
             body,
             body_overflow,
+            limit_reached,
+            body_complete,
             bytes_read,
         })
     }
@@ -359,7 +395,7 @@ impl WebDavStorage {
     ) -> Result<DavResponse> {
         let mut last_transport = None;
         for attempt in 0..=self.max_retries {
-            match self.send_once(method, url, headers, body, max_body) {
+            match self.send_once(method, url, headers, body, max_body, ERROR_BODY_MAX_BYTES) {
                 Ok(response) => {
                     if is_retryable_status(response.status) {
                         let hint = response.retry_after.as_deref().and_then(parse_retry_after);
@@ -374,7 +410,7 @@ impl WebDavStorage {
                     return Ok(response);
                 }
                 Err(SendFailure::Response(error)) => return Err(error),
-                Err(SendFailure::Transport(detail)) => {
+                Err(SendFailure::Transport { detail, .. }) => {
                     last_transport = Some(detail);
                     if attempt < self.max_retries {
                         thread::sleep(self.retry_delay(attempt));
@@ -394,12 +430,132 @@ impl WebDavStorage {
         max_body: usize,
     ) -> Result<DavResponse> {
         let response = self.request_raw(method, url, headers, body, max_body)?;
-        if response.body_overflow {
+        if response.body_overflow || response.limit_reached {
             return Err(CoreError::Corrupt(format!(
                 "WebDAV 响应超过大小上限（{max_body} 字节），已拒绝截断读取"
             )));
         }
         Ok(response)
+    }
+
+    fn get_bounded_accounted_impl(&self, key: &str, max_bytes: u64) -> Result<BoundedRead> {
+        validate_key(key)?;
+        let cap = if self.probe_cancel.is_some() {
+            PROBE_OBJECT_BYTES as u64
+        } else {
+            OBJECT_MAX_BYTES as u64
+        };
+        let total_limit = max_bytes.min(cap);
+        let url = self.object_url(key);
+        let mut attempt = 0u32;
+        let mut consumed = 0u64;
+        loop {
+            if self
+                .probe_cancel
+                .as_ref()
+                .is_some_and(|cancel| cancel.load(Ordering::SeqCst))
+            {
+                return Err(CoreError::Canceled);
+            }
+            let remaining = total_limit.saturating_sub(consumed);
+            if remaining == 0 {
+                return Ok(BoundedRead {
+                    object: BoundedObject::Deferred { bytes_read: consumed },
+                    bytes_read: consumed,
+                });
+            }
+            let max_body = usize::try_from(remaining).unwrap_or(usize::MAX);
+            let error_limit = usize::try_from(remaining.min(ERROR_BODY_MAX_BYTES as u64))
+                .unwrap_or(ERROR_BODY_MAX_BYTES);
+            let prior = consumed;
+            match self.send_once("GET", &url, &[], None, max_body, error_limit) {
+                Err(SendFailure::Transport { detail, bytes_read }) => {
+                    consumed = consumed.saturating_add(bytes_read).min(total_limit);
+                    let remaining_after = total_limit.saturating_sub(consumed);
+                    if attempt < self.max_retries && remaining_after > 0 {
+                        thread::sleep(self.retry_delay(attempt));
+                        attempt += 1;
+                        continue;
+                    }
+                    if consumed > 0 {
+                        return Ok(BoundedRead {
+                            object: BoundedObject::Deferred { bytes_read: consumed },
+                            bytes_read: consumed,
+                        });
+                    }
+                    return Err(self.transport_error("读取", &detail));
+                }
+                Err(SendFailure::Response(error)) => return Err(error),
+                Ok(response) => {
+                    consumed = consumed.saturating_add(response.bytes_read).min(total_limit);
+                    let remaining_after = total_limit.saturating_sub(consumed);
+                    if is_retryable_status(response.status) {
+                        let hint = response.retry_after.as_deref().and_then(parse_retry_after);
+                        if attempt < self.max_retries
+                            && hint.is_none_or(|delay| delay <= MAX_RETRY_AFTER)
+                        {
+                            if remaining_after == 0 && consumed > 0 {
+                                return Ok(BoundedRead {
+                                    object: BoundedObject::Deferred { bytes_read: consumed },
+                                    bytes_read: consumed,
+                                });
+                            }
+                            thread::sleep(hint.unwrap_or_else(|| self.retry_delay(attempt)));
+                            attempt += 1;
+                            continue;
+                        }
+                        if response.status == 429 || hint.is_some() {
+                            return Err(rate_limit_error(response.status, hint));
+                        }
+                    }
+                    if response.status == 404 {
+                        if !response.body_complete && error_limit < ERROR_BODY_MAX_BYTES {
+                            return Ok(BoundedRead {
+                                object: BoundedObject::Deferred { bytes_read: consumed },
+                                bytes_read: consumed,
+                            });
+                        }
+                        return Ok(BoundedRead {
+                            object: BoundedObject::Missing,
+                            bytes_read: consumed,
+                        });
+                    }
+                    if response.status == 200 {
+                        if response.body_overflow {
+                            if prior > 0 {
+                                return Ok(BoundedRead {
+                                    object: BoundedObject::Deferred { bytes_read: consumed },
+                                    bytes_read: consumed,
+                                });
+                            }
+                            return Ok(BoundedRead {
+                                object: BoundedObject::TooLarge {
+                                    bytes_read: response.bytes_read,
+                                },
+                                bytes_read: consumed,
+                            });
+                        }
+                        if response.limit_reached && prior > 0 {
+                            return Ok(BoundedRead {
+                                object: BoundedObject::Deferred { bytes_read: consumed },
+                                bytes_read: consumed,
+                            });
+                        }
+                        return Ok(BoundedRead {
+                            object: BoundedObject::Found(response.body),
+                            bytes_read: consumed,
+                        });
+                    }
+                    if !response.body_complete && error_limit < ERROR_BODY_MAX_BYTES {
+                        return Ok(BoundedRead {
+                            object: BoundedObject::Deferred { bytes_read: consumed },
+                            bytes_read: consumed,
+                        });
+                    }
+                    return Err(self.status_error("读取", response.status));
+                }
+            }
+        }
     }
 
     fn parse_propfind(&self, xml: &[u8]) -> Result<Vec<DavEntry>> {
@@ -689,24 +845,11 @@ impl SyncStorage for WebDavStorage {
     }
 
     fn get_bounded(&self, key: &str, max_bytes: u64) -> Result<BoundedObject> {
-        validate_key(key)?;
-        let cap = if self.probe_cancel.is_some() {
-            PROBE_OBJECT_BYTES as u64
-        } else {
-            OBJECT_MAX_BYTES as u64
-        };
-        let limit = max_bytes.min(cap);
-        let max_body = usize::try_from(limit).unwrap_or(usize::MAX);
-        let url = self.object_url(key);
-        let response = self.request_raw("GET", &url, &[], None, max_body)?;
-        match response.status {
-            200 if response.body_overflow => Ok(BoundedObject::TooLarge {
-                bytes_read: response.bytes_read,
-            }),
-            200 => Ok(BoundedObject::Found(response.body)),
-            404 => Ok(BoundedObject::Missing),
-            status => Err(self.status_error("读取", status)),
-        }
+        Ok(self.get_bounded_accounted_impl(key, max_bytes)?.object)
+    }
+
+    fn get_bounded_accounted(&self, key: &str, max_bytes: u64) -> Result<BoundedRead> {
+        self.get_bounded_accounted_impl(key, max_bytes)
     }
 
     fn put(&self, key: &str, bytes: &[u8]) -> Result<()> {
@@ -801,11 +944,17 @@ impl SyncStorage for WebDavStorage {
         let mut ambiguous = false;
         let mut ambiguous_transport = None;
         for attempt in 0..=self.max_retries {
-            let response =
-                match self.send_once("PUT", &url, &headers, Some(bytes), ERROR_BODY_MAX_BYTES) {
+            let response = match self.send_once(
+                "PUT",
+                &url,
+                &headers,
+                Some(bytes),
+                ERROR_BODY_MAX_BYTES,
+                ERROR_BODY_MAX_BYTES,
+            ) {
                     Ok(response) => response,
                     Err(SendFailure::Response(error)) => return Err(error),
-                    Err(SendFailure::Transport(detail)) => {
+                    Err(SendFailure::Transport { detail, .. }) => {
                         ambiguous = true;
                         ambiguous_transport = Some(detail);
                         if attempt < self.max_retries {
