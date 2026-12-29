@@ -1,4 +1,10 @@
 {
+    "originalImageUnavailable": {
+        "message": "无法确认当前作品的原图，请刷新后重试。"
+    },
+    "inlineClippingFullArticle": {
+        "message": "正在剪藏全文"
+    },
     "appName": {
         "message": "Fullfold捕获",
         "description": "扩展名称"
@@ -2659,8 +2665,7 @@
     "blockedChallengePage": {
         "message": "当前页面被网站的反爬/安全验证（Cloudflare）拦截，没有保存任何内容；请在浏览器中完成验证或稍后重试。",
         "description": "Cloudflare challenge page"
-    }
-,
+    },
     "ffAiChat01": {
         "message": "当前页面不是 AI 对话页",
         "description": "AI chat archive"
@@ -2760,5 +2765,55 @@
     "ffAiChat25": {
         "message": "已是最新，图片已在库中",
         "description": "AI chat archive"
+    },
+    "ffImageSite1": {
+        "message": "没有找到可保存的作品原图，请刷新页面后重试。",
+        "description": "image site capture"
+    },
+    "ffImageSite2": {
+        "message": "已保存原图",
+        "description": "image site capture"
+    },
+    "ffImageSite3": {
+        "message": "保存失败：",
+        "description": "image site capture"
+    },
+    "ffImageSite4": {
+        "message": "正在提取当前作品原图…",
+        "description": "image site capture"
+    },
+    "ffImageSite5": {
+        "message": "只解析被点击的这一个作品，不会扫描整页。",
+        "description": "image site capture"
+    },
+    "ffImageSite6": {
+        "message": "没能提取这张作品",
+        "description": "image site capture"
+    },
+    "ffPinterestList1": {
+        "message": "已识别：Pinterest 图片列表（{0} 张）",
+        "description": "image site capture"
+    },
+    "ffPinterestList2": {
+        "message": "列表没有唯一目标，进入挑图只保存选中的原图。",
+        "description": "image site capture"
+    },
+    "ffXArticleNoAccess": {
+        "message": "原文没有提供可读取的 X 长文章全文。请确认访问权限后重试。"
+    },
+    "ffXArticleSaveFailed": {
+        "message": "没能保存全文"
+    },
+    "ffXArticleMediaLimit": {
+        "message": "这篇长文章的配图超出单次保存上限，全文未入库。"
+    },
+    "ffXArticleMediaFailed": {
+        "message": "文章配图未保存完整，请重试。"
+    },
+    "ffXArticleNoLink": {
+        "message": "未找到这篇 X 长文章的原文链接，请打开原文或重试。"
+    },
+    "ffXArticleReadFailed": {
+        "message": "没能读取 X 长文章全文。请确认可以打开原文，稍后再重试。"
     }
 }

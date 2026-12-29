@@ -791,3 +791,15 @@ fn social_deck_expansion_resets_on_switch_and_collapse_requests_scroll_top() {
     image_item.kind = ItemKind::Image;
     assert_eq!(social_deck_block_index(Some(&image_item)), 0);
 }
+
+#[::core::prelude::v1::test]
+fn x_post_quote_avatar_is_neither_a_lightbox_image_nor_a_deck_slot() {
+    let item = sample_item("tweet", Some("https://x.com/alice/status/321"));
+    let md = concat!(
+        "正文\n\n",
+        "> **引用 Bob (@bob)** · 2026-12-26 <!--fullfold-quote-avatar:files/quote-avatar-1.png-->\n",
+        ">\n> 引用正文\n>\n> ![](files/inline/quote.jpg)"
+    );
+    assert!(collect_social_media_slots(&item, md).is_empty());
+    assert_eq!(article_media_dests(&item, md), vec!["files/inline/quote.jpg"]);
+}

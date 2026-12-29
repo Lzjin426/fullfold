@@ -12,6 +12,7 @@ import {
   INLINE_SITE_ENABLED_KEYS,
 } from '../src/lib/contentSettings';
 import type { ArticleSaveTask, SaveFinish } from '../src/lib/saveTasks';
+import { extractXArticleInBackground } from '../src/lib/tabExtract';
 
 const mocks = vi.hoisted(() => ({ runSaveTask: vi.fn() }));
 
@@ -117,6 +118,34 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.resetModules();
+});
+
+it('X 长文章在同窗后台打开指定原帖，加载失败清理后可重试且不跳转来源标签', async () => {
+  const url = 'https://x.com/alice/status/222';
+  const makeTab = vi.fn().mockResolvedValue({ id: 21 });
+  const closeTab = vi.fn().mockResolvedValue(undefined);
+  const getTab = vi.fn(async (id: number) =>
+    id === 7 ? { windowId: 3 } : { status: 'complete', url },
+  );
+  const execute = vi.fn()
+    .mockRejectedValueOnce(new Error('injection failed'))
+    .mockResolvedValueOnce([])
+    .mockResolvedValueOnce([{ result: { url, title: '独立标题', iconCandidates: [], extraction: { ok: true } } }]);
+  Object.assign(chrome.tabs, { create: makeTab, remove: closeTab, get: getTab });
+  Object.assign(chrome.scripting, { executeScript: execute });
+  const source = 'https://x.com/home';
+  const failed = await extractXArticleInBackground(7, source, url);
+  expect(failed.extraction.ok).toBe(false);
+  expect(closeTab).toHaveBeenCalledWith(21);
+  const retried = await extractXArticleInBackground(7, source, url);
+  expect(retried).toMatchObject({ url, title: '独立标题', extraction: { ok: true } });
+  expect(makeTab.mock.calls).toEqual([
+    [{ url, active: false, windowId: 3 }],
+    [{ url, active: false, windowId: 3 }],
+  ]);
+  expect(closeTab).toHaveBeenCalledTimes(2);
+  expect((await extractXArticleInBackground(7, source, 'https://example.com/alice/status/222')).extraction.ok).toBe(false);
+  expect(makeTab).toHaveBeenCalledTimes(2);
 });
 
 describe('后台页内一键消息 handleInlineCaptureMessage', () => {
@@ -309,5 +338,10 @@ describe('后台页内一键消息 handleInlineCaptureMessage', () => {
     const tasks = mocks.runSaveTask.mock.calls.map((call) => call[0] as ArticleSaveTask);
     expect(tasks.map((task) => task.inline?.kind)).toEqual(cases.map((item) => item.kind));
     expect(tasks.every((task) => task.inline?.selector.startsWith('[data-fullfold-inline-target="'))).toBe(true);
+    // 图片素材站的页内收图进入图片任务（kind:images），绝不按文章提交。
+    const imageKinds = new Set(['unsplash-photo', 'unsplash-card', 'pinterest-pin', 'pinterest-card']);
+    tasks.forEach((task, index) => {
+      expect(task.kind).toBe(imageKinds.has(cases[index]!.kind) ? 'images' : 'article');
+    });
   });
 });

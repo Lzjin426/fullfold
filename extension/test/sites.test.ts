@@ -27,7 +27,7 @@ describe('站点注册表与图床工具', () => {
     expect(findAdapter('https://m.weibo.cn/detail/5012345678901234')?.id).toBe('weibo');
     expect(findAdapter('https://weibo.com/u/1234567890')).toBeNull();
     expect(findAdapter('https://www.pinterest.com/pin/123456789012345678/')?.id).toBe('pinterest');
-    expect(findAdapter('https://www.pinterest.com/alice/') === null).toBe(true);
+    expect(findAdapter('https://www.pinterest.com/alice/')?.id).toBe('pinterest');
     // X 子域排除规则保持原样
     expect(findAdapter('https://developer.x.com/docs')).toBeNull();
     // 首批 9 个公开站点适配器只接管内容页，非内容页回退通用路径

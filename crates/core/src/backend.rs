@@ -12,7 +12,7 @@ use url::Url;
 
 use crate::api::{
     CacheUsage, DiskSpaceReport, SafeCleanOutcome, VideoReleaseOutcome, VideoReleaseTarget,
-    AnnotationHit, ArticleDoc, Backend, CaptureImage, CaptureKind, CapturePayload, CaptureReport, CoreError,
+    AnnotationHit, ArticleDoc, Backend, CaptureArticle, CaptureImage, CaptureKind, CapturePayload, CaptureReport, CoreError,
     Counts, DeleteOutcome, Exif, Filter, ItemOpOutcome, Folder, FolderHit, FolderId, ImportProgress, ImportReport, ImportSource, Item,
     ItemId, ItemKind, ItemStatus, ItemVideo, LibraryInfo, Page, Patch, QuietApplyOutcome,
     QuietDoc, QuietExport, QuietLinkedItem, QuietMarkdownExport, QuietNoteReport,
@@ -1304,6 +1304,9 @@ impl Backend for Fullfold {
             }
             if article.html.len() > capture::MAX_HTML_BYTES {
                 return Err(CoreError::Unsupported("文章 HTML 超过 16MB".to_string()));
+            }
+            if article.quote_avatars.len() > capture::MAX_QUOTE_AVATARS {
+                return Err(CoreError::Unsupported("引用作者头像超过数量上限".to_string()));
             }
             if let Some(template) = article.template.as_ref() {
                 template.validate_limits().map_err(|error| match error {
@@ -3837,6 +3840,9 @@ impl Fullfold {
             match outcome {
                 Ok(downloaded) => {
                     if downloaded.fully_transparent {
+                        if article.require_all_images {
+                            report.failed.push((image.url.clone(), "配图没有有效内容".to_owned()));
+                        }
                         add_capture_dropped_url(&mut dropped_images, source_url, &image.url);
                         for fallback in &image.fallback_urls {
                             let fallback = fallback.trim();
@@ -4005,6 +4011,7 @@ impl Fullfold {
             }
         }
         capture::drop_snapshot_only_failures(&payload.images, &mut report.failed);
+        ensure_article_images_complete(article, &report)?;
 
         let template = article.template.clone().map(|mut template| {
             template.rewrite_images(&mapping, &dropped_images);
@@ -4012,6 +4019,7 @@ impl Fullfold {
         });
         let rewritten = article::rewrite_markdown_urls(&article.markdown, &mapping);
         let rewritten = article::strip_markdown_image_urls(&rewritten, &dropped_images);
+        let rewritten = capture::localize_quote_avatars(&stage_root, &rewritten, &article.quote_avatars);
         // 按稳定来源身份把本次视频对回旧条目 ID：命中的沿用旧 ID 与资源，
         // 认不出的新视频分配不冲突的新 ID，未匹配的旧视频保留为旧版资源。
         let (video_payloads, rewritten) =
@@ -4951,6 +4959,9 @@ impl Fullfold {
                     Ok(downloaded) => {
                         // 透明占位图静默跳过：它不是下载失败，不该出现在「未本地化图」提示里。
                         if downloaded.fully_transparent {
+                            if article_for_closure.require_all_images {
+                                report.failed.push((image.url.clone(), "配图没有有效内容".to_owned()));
+                            }
                             add_capture_dropped_url(&mut dropped_images, source_url, &image.url);
                             for fallback in &image.fallback_urls {
                                 let fallback = fallback.trim();
@@ -5132,6 +5143,7 @@ impl Fullfold {
             }
             // 快照样式背景图缺失只影响快照外观，不进入「正文未本地化」失败清单。
             capture::drop_snapshot_only_failures(&payload.images, &mut report.failed);
+            ensure_article_images_complete(&article_for_closure, &report)?;
 
             let template = article_for_closure.template.clone().map(|mut template| {
                 template.rewrite_images(&mapping, &dropped_images);
@@ -5140,6 +5152,7 @@ impl Fullfold {
             let rewritten = article::rewrite_markdown_urls(&article_for_closure.markdown, &mapping);
             // 被拒的全透明占位图没有本地映射，对应的正文图片引用直接删除。
             let rewritten = article::strip_markdown_image_urls(&rewritten, &dropped_images);
+            let rewritten = capture::localize_quote_avatars(staging, &rewritten, &article_for_closure.quote_avatars);
             let prepared = prepare_videos(
                 staging,
                 &video_payloads,
@@ -5697,6 +5710,13 @@ fn carry_over_existing_videos(dir: &Path, item: &ItemJson, prepared: &mut Vec<cr
     }
 }
 
+fn ensure_article_images_complete(article: &CaptureArticle, report: &CaptureReport) -> Result<()> {
+    if article.require_all_images && !report.failed.is_empty() {
+        return Err(CoreError::Unsupported("文章配图未保存完整，请重试".to_string()));
+    }
+    Ok(())
+}
+
 /// 校验暂存目录里的整套文章资源：正文一致、元数据引用的文件全部存在且非空。
 fn verify_staged_article(dir: &Path, item: &ItemJson, rewritten: &str) -> Result<()> {
     let content = fs::read_to_string(dir.join("files").join("content.md"))?;
@@ -5717,6 +5737,7 @@ fn verify_staged_article(dir: &Path, item: &ItemJson, rewritten: &str) -> Result
     refs.extend(item.author_avatar.clone());
     refs.extend(item.render.clone());
     refs.extend(item.live_photo_video.clone());
+    refs.extend(capture::quote_avatar_paths(rewritten));
     for rel in refs {
         let rel_path = Path::new(&rel);
         let safe = !rel.trim().is_empty()

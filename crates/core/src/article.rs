@@ -1933,7 +1933,7 @@ fn sanitize_image_alt(alt: &str) -> String {
     alt.replace(['\r', '\n'], " ").trim().to_string()
 }
 
-fn opening_fence(line: &str) -> Option<(char, usize)> {
+pub(crate) fn opening_fence(line: &str) -> Option<(char, usize)> {
     let bytes = line.as_bytes();
     let mut i = 0;
     // 列表里缩进 >= 4 空格的围栏代码块也要认出来，否则会破坏里面的图片语法示例。
@@ -1957,7 +1957,7 @@ fn opening_fence(line: &str) -> Option<(char, usize)> {
     Some((ch, count))
 }
 
-fn is_closing_fence(line: &str, ch: char, min_len: usize) -> bool {
+pub(crate) fn is_closing_fence(line: &str, ch: char, min_len: usize) -> bool {
     let bytes = line.as_bytes();
     let mut i = 0;
     while i < bytes.len() && bytes[i] == b' ' {

@@ -10,6 +10,7 @@ import { t, tf } from './i18n';
  * - X 长文章与普通帖共用同一套推文解析，但长文章永远先走 `parseXArticle`，绝不去滚评论区。
  */
 import type { ExtractedArticle } from './article';
+import { MAX_QUOTE_AVATARS } from './authorAvatar';
 import { MAX_ARTICLE_VIDEOS, videoTag, type ExtractedVideo } from './inlineVideo';
 import { X_MEDIA_HOSTS, upgradeXImageUrl } from './imageResolve';
 import { applyArticleMeta } from './articleMetaFormat';
@@ -232,6 +233,7 @@ export interface XQuotedTweet {
   publishedAt: string | null;
   /** 引用推自带的链接卡片，必须留在引用块里，不能混成主帖卡片。 */
   card?: XLinkCard | null;
+  avatarUrl?: string | null;
 }
 
 export interface XTweet {
@@ -333,11 +335,58 @@ export function isXArticleUrl(url: string): boolean {
   }
 }
 
+const X_ARTICLE_PREVIEW = '[data-testid="articleCard"], [data-testid*="article-card" i], [data-testid*="x-article" i], [class~="group/article-card"]';
+const X_ARTICLE_TITLE = '[data-article-part="title"], [data-testid="twitter-article-title"]';
+const X_ARTICLE_BODY = '[data-article-part="body"], [data-testid="longformRichTextComponent"]';
+
+/** Normalize an X article detail URL without accepting any other origin or route. */
+export function xArticleDetailUrl(raw: string, pageUrl: string): string | null {
+  if (!raw || !isXUrl(pageUrl)) return null;
+  try {
+    const base = new URL(pageUrl);
+    const url = new URL(raw, base);
+    if (url.origin !== base.origin || url.username || url.password) return null;
+    if (!/^\/(?:[\w]{1,20}\/status|(?:[\w]{1,20}\/)?articles?)\/\d+\/?$/i.test(url.pathname)) return null;
+    return `${url.origin}${url.pathname.replace(/\/$/, '')}`;
+  } catch {
+    return null;
+  }
+}
+
+/** A longer article quoted by the selected post does not replace the selected post. */
+export function xArticlePreview(article: Element, pageUrl: string): { url: string | null } | null {
+  if (article.querySelector(X_ARTICLE_BODY)) return null;
+  const quote = findQuoteRoot(article);
+  const insideQuote = (el: Element): boolean => {
+    const explicit = el.closest('[data-testid*="quote" i], [data-slot="embedded-tweet-frame"], [id$="-quote"], [aria-labelledby$="-quote"]');
+    return Boolean(quote?.contains(el) || (explicit && explicit !== article && article.contains(explicit)));
+  };
+  for (const block of article.querySelectorAll(X_ARTICLE_PREVIEW)) {
+    if (insideQuote(block)) continue;
+    const anchor = block.closest('a[href]') ?? block.querySelector('a[href]');
+    const direct = anchor && article.contains(anchor)
+      ? xArticleDetailUrl(anchor.getAttribute('href') ?? '', pageUrl)
+      : null;
+    const status = xTimeInfo(article, quote, xRegions(article, quote)).timeLink;
+    return { url: direct ?? (status ? xArticleDetailUrl(status.getAttribute('href') ?? '', pageUrl) : null) };
+  }
+  for (const anchor of article.querySelectorAll('a[href]')) {
+    if (insideQuote(anchor)) continue;
+    const card = anchor.closest('[data-testid="card.wrapper"], [data-testid*="card.layout"], [data-slot="article-card"]');
+    if (!card || !article.contains(card)) continue;
+    const url = xArticleDetailUrl(anchor.getAttribute('href') ?? '', pageUrl);
+    if (url && isXArticleUrl(url)) return { url };
+  }
+  return null;
+}
+
 /**
  * 新版长文章正文结构：没有旧 testid 时，只认「长文标记容器 + 标题/段落/文本块」，
  * 或主栏里成组的 Draft 文本块配标题，绝不把普通推文的外层 <article> 当成长文章。
  */
 function xNewLongformRoot(doc: Document): Element | null {
+  const currentBody = doc.querySelector('[data-article-part="body"]');
+  if (currentBody) return currentBody;
   for (const el of Array.from(
     doc.querySelectorAll('[class*="longform" i], [class*="articleReadView" i], [class*="article-read-view" i]'),
   )) {
@@ -1676,12 +1725,17 @@ function xTimeInfo(
 
 function parseQuotedTweet(quoteRoot: Element, baseUrl: string): XQuotedTweet {
   const regions = xRegions(quoteRoot);
-  const authorScope = quoteRoot.querySelector('[data-testid="User-Name"]') ?? regions.author ?? focalAuthorScope(quoteRoot);
+  const frame = quoteRoot.closest('[data-slot="embedded-tweet-frame"][data-href]');
+  const attribution = frame ? quoteRoot.querySelector('.x-middot-group') : null;
+  const authorScope = quoteRoot.querySelector('[data-testid="User-Name"]') ?? regions.author ??
+    attribution?.firstElementChild ?? findMainAuthorElement(quoteRoot);
   const { displayName, handle: parsedHandle } = parseAuthor(authorScope);
   // 引用推自身的时间/URL 只从其节点内部（排除外层引用容器之外）的 status 链接取，
   // 并优先匹配引用作者自己的 handle，绝不借用主帖 statusId。
   const trailing = xTimeInfo(quoteRoot, null, regions, parsedHandle);
-  const handle = parsedHandle ?? trailing.handleFromTime;
+  const frameUrl = frame ? xArticleDetailUrl(frame.getAttribute('data-href') ?? '', baseUrl) : null;
+  const frameStatus = statusHrefInfo(frameUrl);
+  const handle = parsedHandle ?? trailing.handleFromTime ?? frameStatus.handle;
   const author = displayName && handle ? `${displayName} (${handle})` : handle ?? displayName;
   const textRoots = xTextRoots(quoteRoot, null, regions);
   let body = collapse(textRoots.map((node) => inlineMarkdown(node, baseUrl)).join('\n\n'));
@@ -1690,11 +1744,12 @@ function parseQuotedTweet(quoteRoot: Element, baseUrl: string): XQuotedTweet {
     if (sr) body = collapse(inlineMarkdown(sr, baseUrl));
   }
   const card = parseLinkCard(quoteRoot, null, baseUrl);
-  const statusId = trailing.statusId;
-  const url = statusId
+  const statusId = frameStatus.statusId ?? trailing.statusId;
+  const url = frameStatus.statusId ? frameUrl : statusId
     ? absolutize(`/${(handle ?? 'i').replace(/^@/, '')}/status/${statusId}`, baseUrl)
     : null;
-  const publishedAt = trailing.publishedAt;
+  const publishedAt = parseXDisplayTime(text(attribution?.children[1]), { referenceYear: xSnowflakeReferenceYear(statusId) }) ??
+    trailing.publishedAt ?? xSnowflakeTime(frameStatus.statusId)?.toISOString() ?? null;
   const orderMap = mediaOrderMap(quoteRoot);
   const videoContainers = xVideoContainers(quoteRoot, null);
   const videos = videoContainers.map((container) => {
@@ -1711,7 +1766,9 @@ function parseQuotedTweet(quoteRoot: Element, baseUrl: string): XQuotedTweet {
     skip: (img) => Boolean(img.closest(X_VIDEO_CONTAINER_SELECTOR)),
     orderOf: (img) => orderMap.get(img) ?? 0,
   }).filter((image) => image.url !== card?.image);
-  return { author, text: body, images, videos, url, publishedAt, card };
+  const avatarUrl = xAuthorAvatar(authorScope, baseUrl, null) ??
+    xAuthorAvatar(quoteRoot, baseUrl, findQuoteRoot(quoteRoot));
+  return { author, text: body, images, videos, url, publishedAt, card, avatarUrl };
 }
 
 /** 取纯净文本：先剔除沉浸式翻译等机器翻译插件注入节点，避免标题与卡片混入译文。 */
@@ -1946,9 +2003,10 @@ function xAuthorAvatar(
     'img[src*="profile_images"], img[data-src*="profile_images"]',
   ];
   for (const selector of tiers) {
-    for (const img of Array.from(root.querySelectorAll(selector))) {
+    for (const img of Array.from(root.querySelectorAll<HTMLImageElement>(selector))) {
       if (exclude && (img === exclude || exclude.contains(img))) continue;
-      if (excludeSelector && img.closest(excludeSelector)) continue;
+      const excluded: Element | null = excludeSelector ? img.closest(excludeSelector) : null;
+      if (excluded && excluded !== root && root.contains(excluded)) continue;
       if (img.closest(X_VIDEO_CONTAINER_SELECTOR) || img.closest(X_TRANSLATION_SELECTOR)) continue;
       for (const attr of ['src', 'data-src']) {
         const raw = (img.getAttribute(attr) ?? '').trim();
@@ -1967,7 +2025,8 @@ function xAuthorAvatar(
   // 新版 X 以 div 背景图承载头像（无 <img>）。
   for (const el of profileBackgroundElements(root)) {
     if (exclude && (el === exclude || exclude.contains(el))) continue;
-    if (excludeSelector && el.closest(excludeSelector)) continue;
+    const excluded: Element | null = excludeSelector ? el.closest(excludeSelector) : null;
+    if (excluded && excluded !== root && root.contains(excluded)) continue;
     if (el.closest(X_VIDEO_CONTAINER_SELECTOR) || el.closest(X_TRANSLATION_SELECTOR)) continue;
     const raw = styleProfileImageUrl(el);
     if (!raw) continue;
@@ -2209,10 +2268,11 @@ function authorLabel(displayName: string | null, handle: string | null): string 
 export interface XVideoRenderState {
   next: number;
   videos: ExtractedVideo[];
+  quoteAvatarUrls: string[];
 }
 
 export function createXVideoRenderState(): XVideoRenderState {
-  return { next: 1, videos: [] };
+  return { next: 1, videos: [], quoteAvatarUrls: [] };
 }
 
 function renderXVideo(video: XVideo, state: XVideoRenderState): string {
@@ -2272,7 +2332,17 @@ function renderQuote(quote: XQuotedTweet, state: XVideoRenderState): string {
     .filter(Boolean)
     .join(' · ');
   const original = meta ? ` · ${meta}` : '';
-  lines.push(tf('> **引用{0}**{1}', quote.author ? ` ${quote.author}` : t('推文'), original));
+  const header = tf('> **引用{0}**{1}', quote.author ? ` ${quote.author}` : t('推文'), original);
+  let avatarMarker = '';
+  if (quote.avatarUrl) {
+    let index = state.quoteAvatarUrls.indexOf(quote.avatarUrl);
+    if (index < 0 && state.quoteAvatarUrls.length < MAX_QUOTE_AVATARS) {
+      index = state.quoteAvatarUrls.length;
+      state.quoteAvatarUrls.push(quote.avatarUrl);
+    }
+    if (index >= 0) avatarMarker = ` <!--fullfold-quote-avatar:files/quote-avatar-${index + 1}.png-->`;
+  }
+  lines.push(header + avatarMarker);
   if (quote.text) {
     lines.push('>');
     for (const line of quote.text.split('\n')) lines.push(`> ${line}`.trimEnd());
@@ -2341,6 +2411,7 @@ interface XArticleBody {
   publishedAt: string | null;
   author: { displayName: string | null; handle: string | null };
   authorAvatarUrl: string | null;
+  quoteAvatarUrls: string[];
 }
 
 function headingLevel(el: Element): number {
@@ -2370,7 +2441,7 @@ const X_CODE_UI_CONTROL_SELECTOR =
 // 语言栏常是无语义的 div/span：只有纯 UI 文案（Copy / 复制 / 语言名）时整块删掉。
 const X_CODE_UI_TEXT_RE = /^(?:copy|复制|copy code|复制代码)$/i;
 /** 与正文块解析同一判断：`pre` 或类名含 code-block / codeblock 的代码容器。 */
-const X_CODE_BLOCK_CLASS_RE = /code-?block/i;
+const X_CODE_BLOCK_CLASS_RE = /code-?block|\bx-article-code\b/i;
 
 /**
  * 清理代码块内部的 UI 子节点（Copy 按钮 / 语言栏），只删交互控件与纯 UI 文案，
@@ -2495,6 +2566,7 @@ function articleBlockMarkdown(
         videos: embedded.videos,
         url: embedded.id ? xStatusUrl(baseUrl, embedded.handle, embedded.id) : null,
         publishedAt: embedded.publishedAt,
+        avatarUrl: embedded.avatarUrl,
       },
       state,
     );
@@ -2603,7 +2675,7 @@ export function stripNakedXMediaUrls(markdown: string): string {
 }
 
 /** 解析 X 长文章正文（标题、小标题、列表、代码块、行内原图、文内嵌推）。 */
-export function parseXArticle(doc: Document, pageUrl: string): XArticleBody | null {
+export function parseXArticle(doc: Document, pageUrl: string, requireReadView = false): XArticleBody | null {
   const legacyRead = doc.querySelector('[data-testid="twitterArticleReadView"]');
   const legacyBody = doc.querySelector('[data-testid="longformRichTextComponent"]');
   const legacyTitle = doc.querySelector('[data-testid="twitter-article-title"]');
@@ -2635,19 +2707,25 @@ export function parseXArticle(doc: Document, pageUrl: string): XArticleBody | nu
   const resolvedBodyRoot: Element = bodyRoot ?? articleRoot;
 
   const titleEl =
-    doc.querySelector('[data-testid="twitter-article-title"]') ??
+    articleRoot.querySelector(X_ARTICLE_TITLE) ??
+    doc.querySelector(X_ARTICLE_TITLE) ??
     articleRoot.querySelector('h1:not([class*="sr-only"])') ??
     articleRoot.querySelector('h1') ??
     doc.querySelector('article h1');
+  if (requireReadView && (!titleEl || !cleanText(titleEl) || (!legacyRead && !xNewLongformRoot(doc) && !legacyBody))) {
+    return null;
+  }
   const title =
     cleanText(titleEl) ||
     cleanText(doc.querySelector('h1:not([class*="sr-only"])')) ||
     cleanText(doc.querySelector('h1')) ||
     (doc.title ?? '').replace(/\s*\/\s*X\s*$/i, '').trim();
 
-  const oldAuthorScope =
-    doc.querySelector('[data-testid="User-Name"]') ?? doc.querySelector('[data-testid="UserName"]');
-  const authorScope = oldAuthorScope ?? findMainAuthorElement(articleRoot);
+  const headerRoot = articleRoot.closest('article') ?? articleRoot;
+  const oldAuthorScope = Array.from(headerRoot.querySelectorAll('[data-testid="User-Name"], [data-testid="UserName"]')).find(
+    (el) => resolvedBodyRoot === headerRoot || !resolvedBodyRoot.contains(el),
+  ) ?? null;
+  const authorScope = headerRoot.querySelector('[data-article-part="author"]') ?? oldAuthorScope ?? findMainAuthorElement(headerRoot);
   const author = parseAuthor(authorScope);
   // 长文章作者头像位于 User-Name 兄弟节点 Tweet-User-Avatar，查找外层作者区/article 时排除文内嵌推与引用推。
   const articleHeaderScope =
@@ -2689,6 +2767,8 @@ export function parseXArticle(doc: Document, pageUrl: string): XArticleBody | nu
       images.push(image);
     }
   }
+  // A cover-only view can have a title and header before the article body arrives.
+  if (parts.length === 0 || (requireReadView && !parts.some((part) => !/^!\[[^\]]*\]\([^)]*\)$/.test(part)))) return null;
 
   // 封面：位于正文容器之外的媒体图（X Articles 头图）；正文已收录同一张时不重复。
   const coverImg = Array.from(articleRoot.querySelectorAll('img')).find(
@@ -2704,13 +2784,13 @@ export function parseXArticle(doc: Document, pageUrl: string): XArticleBody | nu
     (includeCover ? `![](${cover})\n\n` : '') + parts.filter(Boolean).join('\n\n'),
   );
 
-  const timeEl =
-    doc.querySelector('article time[datetime]') ??
-    articleRoot.querySelector('time[datetime]') ??
-    doc.querySelector('time[datetime]');
+  const timeEl = Array.from(headerRoot.querySelectorAll('time[datetime]')).find(
+    (el) => resolvedBodyRoot === headerRoot || !resolvedBodyRoot.contains(el),
+  );
   let publishedAt = timeEl?.getAttribute('datetime') ?? null;
   if (!publishedAt) {
-    publishedAt = xTimeInfo(articleRoot, null, xRegions(articleRoot)).publishedAt;
+    publishedAt = xTimeInfo(headerRoot, resolvedBodyRoot === headerRoot ? null : resolvedBodyRoot, xRegions(headerRoot)).publishedAt ??
+      xSnowflakeTime(xStatusIdFromUrl(pageUrl))?.toISOString() ?? null;
   }
 
   return {
@@ -2722,6 +2802,7 @@ export function parseXArticle(doc: Document, pageUrl: string): XArticleBody | nu
     publishedAt,
     author,
     authorAvatarUrl,
+    quoteAvatarUrls: videoState.quoteAvatarUrls,
   };
 }
 
@@ -2800,6 +2881,7 @@ function toExtracted(input: {
   meta: XMeta;
   pageUrl: string;
   authorAvatarUrl?: string | null;
+  quoteAvatarUrls?: string[];
 }): ExtractedArticle {
   // 最终闸门：任何上游路径漏进来的头像 / UI 图标都不进入 Markdown 与下载清单。
   const images = input.images.filter((image) => !isXNonContentImageUrl(image.url));
@@ -2822,10 +2904,10 @@ function toExtracted(input: {
       doi: null,
       citation: null,
     },
-    { metaPosition: 'prepend', includeKeywords: false, includeCitation: false, includeTags: true },
+    { metaPosition: input.meta.kind === 'article' ? 'none' : 'prepend', includeKeywords: false, includeCitation: false, includeTags: true },
   );
-  const markdown = holder.markdown;
-  const plain = markdownToPlain(bodyMarkdown);
+  const markdown = input.meta.kind === 'article' ? `<!--fullfold-x-article-->\n\n${holder.markdown}` : holder.markdown;
+  const plain = markdownToPlain(bodyMarkdown).replace(/ *<!--fullfold-quote-avatar:[^\n]*?-->/g, '');
   const metaPlain = holder.text;
   const excerptSource = plain || markdownToPlain(baseMarkdown);
   const inlineImages = images.map((image) => image.url);
@@ -2856,6 +2938,7 @@ function toExtracted(input: {
     wordCount: plain.length,
     xMeta: input.meta,
     ...(input.authorAvatarUrl ? { authorAvatarUrl: input.authorAvatarUrl } : {}),
+    ...(input.quoteAvatarUrls?.length ? { quoteAvatarUrls: input.quoteAvatarUrls } : {}),
   };
 }
 
@@ -2950,7 +3033,34 @@ export function buildXThreadArticle(
     meta,
     pageUrl,
     authorAvatarUrl: tweets[0]?.avatarUrl ?? null,
+    quoteAvatarUrls: videoState.quoteAvatarUrls,
   });
+}
+
+/** Dedicated long-article extraction used by background detail tabs. Never falls back to a post. */
+export function extractXArticleFromDocument(
+  pageUrl: string,
+  doc: Document,
+  requireReadView = false,
+): ExtractedArticle | null {
+  if (!isXUrl(pageUrl)) return null;
+  const article = parseXArticle(doc, pageUrl, requireReadView);
+  if (!article?.markdown) return null;
+  const extracted = toExtracted({
+    title: article.title,
+    author: authorLabel(article.author.displayName, article.author.handle ?? xHandleFromUrl(pageUrl)),
+    publishedAt: article.publishedAt,
+    markdown: article.markdown,
+    cover: article.cover,
+    images: article.images,
+    videos: article.videos,
+    meta: { kind: 'article', count: 1, truncated: false },
+    pageUrl,
+    authorAvatarUrl: article.authorAvatarUrl,
+    quoteAvatarUrls: article.quoteAvatarUrls,
+  });
+  attachXMediaViewerImages(extracted, doc, pageUrl);
+  return extracted;
 }
 
 /** 静态解析整页：长文章 → 长串 → 单帖。拿不到内容返回 null，由调用方给兜底提示。 */
@@ -2963,23 +3073,8 @@ export function extractXFromDocument(
   if (!isXUrl(pageUrl)) return null;
 
   if (isXArticleDocument(doc) || isXArticleUrl(pageUrl)) {
-    const article = parseXArticle(doc, pageUrl);
-    if (article && article.markdown) {
-      const extracted = toExtracted({
-        title: article.title,
-        author: authorLabel(article.author.displayName, article.author.handle ?? xHandleFromUrl(pageUrl)),
-        publishedAt: article.publishedAt,
-        markdown: article.markdown,
-        cover: article.cover,
-        images: article.images,
-        videos: article.videos,
-        meta: { kind: 'article', count: 1, truncated: false },
-        pageUrl,
-        authorAvatarUrl: article.authorAvatarUrl,
-      });
-      attachXMediaViewerImages(extracted, doc, pageUrl);
-      return extracted;
-    }
+    const extracted = extractXArticleFromDocument(pageUrl, doc);
+    if (extracted) return extracted;
   }
 
   const max = Math.max(1, options.maxThread ?? X_MAX_THREAD);

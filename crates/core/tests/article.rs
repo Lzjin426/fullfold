@@ -219,6 +219,7 @@ fn article_payload(server: &HttpServer) -> CapturePayload {
             reading_min: 6,
             template: None,
             chat: None,
+            ..CaptureArticle::default()
         }),
         ..Default::default()
     }
@@ -478,6 +479,7 @@ fn snapshot_background_failures_stay_out_of_body_hints() {
             reading_min: 1,
             template: None,
             chat: None,
+            ..CaptureArticle::default()
         }),
         ..Default::default()
     };
@@ -567,6 +569,7 @@ fn full_document_snapshot_keeps_layout_and_localizes_images() {
             reading_min: 1,
             template: None,
             chat: None,
+            ..CaptureArticle::default()
         }),
         ..Default::default()
     };
@@ -772,6 +775,7 @@ fn article_without_source_html_skips_snapshot_file() {
             reading_min: 1,
             template: None,
             chat: None,
+            ..CaptureArticle::default()
         }),
         ..Default::default()
     };
@@ -812,6 +816,7 @@ fn clear_failed_images_patch_clears_and_persists_after_reopen() {
             reading_min: 1,
             template: None,
             chat: None,
+            ..CaptureArticle::default()
         }),
         ..Default::default()
     };
@@ -1035,6 +1040,103 @@ fn article_capture_saves_author_avatar_and_ignores_invalid_avatar() {
 }
 
 #[test]
+fn quote_avatar_files_stay_independent_and_update_on_recapture() {
+    let tmp = tempfile::tempdir().unwrap();
+    let library = tmp.path().join("library");
+    let backend = Fullfold::open(&library).unwrap();
+    let main_avatar = png(16, 16, [10, 20, 30, 255]);
+    let quote_avatar = png(16, 16, [30, 20, 10, 255]);
+    let source = CaptureSource {
+        url: "https://x.com/alice/status/123".into(),
+        title: "原帖".into(),
+        ..Default::default()
+    };
+    let mut payload = CapturePayload {
+        kind: CaptureKind::Article,
+        source,
+        author_avatar: Some(to_base64(&main_avatar)),
+        article: Some(CaptureArticle {
+            markdown: concat!(
+                "正文。\n\n",
+                "> **引用 Bob** <!--fullfold-quote-avatar:files/quote-avatar-1.png-->\n",
+                ">\n> 引用正文。\n\n",
+                "> **引用 Bob** <!--fullfold-quote-avatar:files/quote-avatar-2.png-->\n\n",
+                "> **引用 Carol** <!--fullfold-quote-avatar:files/quote-avatar-3.png-->\n\n",
+                "```md\n> **示例** <!--fullfold-quote-avatar:files/quote-avatar-4.png-->\n```\n"
+            ).into(),
+            quote_avatars: vec![
+                Some(to_base64(&quote_avatar)),
+                Some(to_base64(&quote_avatar)),
+                Some("invalid".into()),
+            ],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let report = backend.save_capture(&payload, &mut |_| {}).unwrap();
+    assert_eq!(report.accepted, 1);
+    assert!(report.failed.is_empty());
+    let id = &report.items[0];
+    let dir = dir_of(&library, id);
+    let files = dir.join("files");
+    assert_eq!(fs::read(files.join("avatar.png")).unwrap(), main_avatar);
+    assert_eq!(fs::read(files.join("quote-avatar-1.png")).unwrap(), quote_avatar);
+    assert!(!files.join("quote-avatar-2.png").exists());
+    let markdown = fs::read_to_string(files.join("content.md")).unwrap();
+    assert_eq!(markdown.matches("quote-avatar-1.png").count(), 2);
+    assert!(!markdown.contains("quote-avatar-3.png"));
+    assert!(markdown.contains("**示例** <!--fullfold-quote-avatar:files/quote-avatar-4.png-->"));
+    let item = read_json(&dir);
+    assert!(item["inline_images"].as_array().is_none_or(Vec::is_empty));
+    assert!(item["cover"].is_null());
+    assert!(item["failed_images"].as_array().is_none_or(Vec::is_empty));
+
+    let new_avatar = png(16, 16, [20, 30, 40, 255]);
+    payload.refresh = true;
+    payload.article.as_mut().unwrap().quote_avatars[0] = Some(to_base64(&new_avatar));
+    let refreshed = backend.save_capture(&payload, &mut |_| {}).unwrap();
+    assert_eq!(refreshed.items, report.items);
+    assert_eq!(fs::read(files.join("quote-avatar-1.png")).unwrap(), new_avatar);
+    assert_eq!(fs::read(files.join("avatar.png")).unwrap(), main_avatar);
+}
+
+#[test]
+fn complete_article_capture_retries_without_creating_a_partial_item() {
+    let tmp = tempfile::tempdir().unwrap();
+    let backend = Fullfold::open(tmp.path()).unwrap();
+    let image_url = "https://example.com/illustration.png";
+    let mut payload = CapturePayload {
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: "https://x.com/alice/status/456".into(),
+            title: "独立标题".into(),
+            ..Default::default()
+        },
+        article: Some(CaptureArticle {
+            markdown: format!("开头。\n\n![]({image_url})\n\n结尾。"),
+            require_all_images: true,
+            ..Default::default()
+        }),
+        images: vec![CaptureImage {
+            url: image_url.into(),
+            role: "inline".into(),
+            data_base64: Some("not a png".into()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    assert!(backend.save_capture(&payload, &mut |_| {}).is_err());
+    assert!(item_dirs(tmp.path()).is_empty());
+    payload.images[0].data_base64 = Some(to_base64(&png(32, 24, [40, 50, 60, 255])));
+    let saved = backend.save_capture(&payload, &mut |_| {}).unwrap();
+    assert_eq!(saved.accepted, 1);
+    let duplicate = backend.save_capture(&payload, &mut |_| {}).unwrap();
+    assert_eq!(duplicate.items, saved.items);
+    assert_eq!(duplicate.duplicates, 1);
+    assert_eq!(item_dirs(tmp.path()).len(), 1);
+}
+
+#[test]
 fn legacy_item_without_author_avatar_reads_as_none() {
     let server = spawn_http_server();
     let tmp = tempfile::tempdir().unwrap();
@@ -1172,6 +1274,7 @@ fn fully_transparent_images_are_rejected_from_body_and_cover() {
             reading_min: 1,
             template: None,
             chat: None,
+            ..CaptureArticle::default()
         }),
         ..Default::default()
     };
@@ -1221,6 +1324,7 @@ fn duplicate_refresh_updates_content_in_place_and_merges_tags() {
             reading_min: 1,
             template: None,
             chat: None,
+            ..CaptureArticle::default()
         }),
         tags: vec!["旧标签".to_string()],
         ..Default::default()
@@ -1281,6 +1385,7 @@ fn recapture_preview_overwrite_with_backup_reanchor_and_create_new() {
             reading_min: 1,
             template: None,
             chat: None,
+            ..CaptureArticle::default()
         }),
         ..Default::default()
     };
@@ -1443,6 +1548,7 @@ fn unreferenced_cover_stays_out_of_inline_images() {
             reading_min: 1,
             template: None,
             chat: None,
+            ..CaptureArticle::default()
         }),
         ..Default::default()
     };

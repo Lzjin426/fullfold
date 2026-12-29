@@ -60,12 +60,15 @@ describe('Pinterest 适配', () => {
     expect(pinterestPageKind(PIN_URL)).toBe('pin');
     expect(pinterestPageKind(BOARD_URL)).toBe('board');
     expect(pinterestPageKind('https://www.pinterest.co.uk/alice/board/')).toBe('board');
-    expect(pinterestPageKind('https://www.pinterest.com/search/pins/')).toBeNull();
-    expect(pinterestPageKind('https://www.pinterest.com/ideas/')).toBeNull();
-    expect(pinterestPageKind('https://www.pinterest.com/alice/')).toBeNull();
+    expect(pinterestPageKind('https://www.pinterest.com/search/pins/')).toBe('list');
+    expect(pinterestPageKind('https://www.pinterest.com/ideas/')).toBe('list');
+    expect(pinterestPageKind('https://www.pinterest.com/alice/')).toBe('list');
+    expect(pinterestPageKind('https://www.pinterest.com/')).toBe('list');
+    expect(pinterestPageKind('https://www.pinterest.com/settings/')).toBeNull();
     expect(findAdapter(PIN_URL)?.id).toBe('pinterest');
     expect(findAdapter(BOARD_URL)?.id).toBe('pinterest');
-    expect(findAdapter('https://www.pinterest.com/alice/')).toBeNull();
+    expect(findAdapter('https://www.pinterest.com/alice/')?.id).toBe('pinterest');
+    expect(findAdapter('https://www.pinterest.com/')?.id).toBe('pinterest');
     expect(findAdapter('https://evil-pinterest.com/pin/1/')).toBeNull();
     expect(pinterestPinId(PIN_URL)).toBe('123456789012345678');
   });
@@ -101,9 +104,9 @@ describe('Pinterest 适配', () => {
     expect(content?.authorAvatarUrl).toBe(
       'https://i.pinimg.com/75x75_RS/aa/bb/cc/avatar.jpg',
     );
+    // 主图容器命中后不再追加 og:image 另一张路径，单 pin 只保留一个作品原图。
     expect(content?.images).toEqual([
       'https://i.pinimg.com/originals/ab/cd/ef/abcdef123456.jpg',
-      'https://i.pinimg.com/originals/aa/bb/cc/og-image.jpg',
     ]);
     expect(content?.images).not.toContain('https://i.pinimg.com/originals/aa/bb/cc/avatar.jpg');
     // 相关推荐里的 pin 不是当前图：主图容器与 og:image 命中后不再整页兜底扫描
@@ -144,6 +147,106 @@ describe('Pinterest 适配', () => {
     expect(result.article.markdown).toContain('https://i.pinimg.com/originals/bb/33/44/pin2.jpg');
     expect(result.article.snapshotHtml).toContain('https://i.pinimg.com/originals/bb/33/44/pin2.jpg');
     expect(cleanPinterestUrl(`${PIN_URL}?nic=1`)).toBe(PIN_URL);
+  });
+
+  it('单 pin collectImages 只收当前作品并带标题/作者/原链；图板逐卡保留各自来源且跳过视频卡', async () => {
+    document.head.innerHTML = '';
+    document.body.innerHTML = pinFixture();
+    const collected = await pinterestSiteAdapter.collectImages?.(document, window, PIN_URL, {});
+    expect(collected?.images).toHaveLength(1);
+    expect(collected?.images[0]).toMatchObject({
+      url: 'https://i.pinimg.com/originals/ab/cd/ef/abcdef123456.jpg',
+      alt: '北欧风客厅灵感',
+      author: 'Alice',
+      sourceUrl: PIN_URL,
+    });
+
+    document.body.innerHTML = `
+      <div data-testid="grid">
+        <div data-testid="pin" id="card-a">
+          <a href="/pin/111222333/?utm_source=board">
+            <img src="https://i.pinimg.com/236x/aa/bb/cc/pin-a.jpg" alt="客厅 A">
+          </a>
+          <a class="creator" href="/alice/">Alice</a>
+        </div>
+        <div data-testid="pin" id="card-b">
+          <a href="/pin/444555666/">
+            <img src="https://i.pinimg.com/564x/dd/ee/ff/pin-b.jpg" alt="海边 B">
+          </a>
+          <a class="creator" href="/bob/">Bob</a>
+        </div>
+        <div data-testid="pin" id="video-card">
+          <a href="/pin/777888999/"><video poster="https://i.pinimg.com/736x/99/88/77/video.jpg"></video></a>
+        </div>
+      </div>`;
+    const board = await pinterestSiteAdapter.collectImages?.(document, window, BOARD_URL, {});
+    expect(board?.images.map((img) => img.url)).toEqual([
+      'https://i.pinimg.com/originals/aa/bb/cc/pin-a.jpg',
+      'https://i.pinimg.com/originals/dd/ee/ff/pin-b.jpg',
+    ]);
+    expect(board?.images[0]).toMatchObject({
+      alt: '客厅 A',
+      author: 'Alice',
+      sourceUrl: 'https://www.pinterest.com/pin/111222333/',
+    });
+    expect(board?.images[1]).toMatchObject({
+      alt: '海边 B',
+      author: 'Bob',
+      sourceUrl: 'https://www.pinterest.com/pin/444555666/',
+    });
+  });
+
+  it('首页/搜索/作者列表走挑图过滤：只收普通图片 pin，跳过广告与视频卡', async () => {
+    for (const url of [
+      'https://www.pinterest.com/',
+      'https://www.pinterest.com/search/pins/?q=decor',
+      'https://www.pinterest.com/alice/',
+    ]) {
+      document.body.innerHTML = `
+        <header data-testid="header"><a href="/pin/999/"><img src="https://i.pinimg.com/236x/11/11/11/nav.jpg"></a></header>
+        <div data-testid="grid">
+          <div data-testid="pin" id="good">
+            <a href="/pin/111/"><img src="https://i.pinimg.com/236x/aa/bb/cc/good.jpg" alt="好图"></a>
+            <a class="creator" href="/alice/">Alice</a>
+          </div>
+          <div data-testid="pin" data-testid-ad="1" aria-label="Sponsored">
+            <a href="/pin/222/"><img src="https://i.pinimg.com/236x/aa/bb/cc/ad.jpg" alt="广告"></a>
+          </div>
+          <div data-testid="pin" aria-label="Promoted"><a href="/pin/333/"><img src="https://i.pinimg.com/236x/aa/bb/cc/ad2.jpg"></a></div>
+          <div data-testid="pin">
+            <a href="/pin/444/"><video poster="https://i.pinimg.com/736x/aa/bb/cc/video.jpg"></video></a>
+          </div>
+          <div data-testid="pin">
+            <img src="https://i.pinimg.com/75x75_RS/aa/bb/cc/avatar.jpg" alt="头像">
+          </div>
+        </div>`;
+      const probe = pinterestSiteAdapter.probe(document, url);
+      expect(probe?.pageKind).toBe('list');
+      const collected = await pinterestSiteAdapter.collectImages?.(document, window, url, {});
+      expect(collected?.images.map((img) => img.url)).toEqual([
+        'https://i.pinimg.com/originals/aa/bb/cc/good.jpg',
+      ]);
+      expect(collected?.images[0]).toMatchObject({
+        alt: '好图',
+        author: 'Alice',
+        sourceUrl: 'https://www.pinterest.com/pin/111/',
+      });
+    }
+  });
+
+  it('视频 pin 标为 video：probe 带 mediaKind，collectImages 不收封面当图片作品，inline 提取返回失败', async () => {
+    document.head.innerHTML = '<meta property="og:type" content="video.other">';
+    document.body.innerHTML = `
+      <div data-testid="pin-closeup">
+        <video poster="https://i.pinimg.com/originals/ab/cd/ef/poster.jpg"></video>
+        <img src="https://i.pinimg.com/originals/ab/cd/ef/poster.jpg" alt="视频封面">
+      </div>`;
+    const probe = pinterestSiteAdapter.probe(document, PIN_URL);
+    expect(probe?.mediaKind).toBe('video');
+    const content = parsePinterestContent(document, PIN_URL);
+    expect(content?.mediaKind).toBe('video');
+    const collected = await pinterestSiteAdapter.collectImages?.(document, window, PIN_URL, {});
+    expect(collected?.images).toEqual([]);
   });
 
   it('登录墙 / 空页面返回明确失败而不是空载荷', async () => {

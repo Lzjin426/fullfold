@@ -18,14 +18,10 @@ import {
   toggleGallerySelection,
 } from '../lib/gallery';
 import { partialSaveDetail } from '../lib/partialSave';
-import { MSG_GALLERY_SAVE, type ActionResult } from '../lib/contentMessages';
+import { MSG_GALLERY_SAVE, type ActionResult, type OpenGalleryMessage } from '../lib/contentMessages';
 import { createBrandIcon, ensureShadowRoot, removeEmptyShadowUi, showToast } from './ui';
 
-export interface GalleryPayload {
-  images: CollectedPageImage[];
-  pageUrl: string;
-  pageTitle: string;
-}
+export type GalleryPayload = Omit<OpenGalleryMessage, 'type'>;
 
 type GalleryResultState =
   | {
@@ -438,6 +434,7 @@ export function openGallery(payload: GalleryPayload): { ok: boolean } {
         pageUrl: payload.pageUrl || location.href,
         pageTitle: payload.pageTitle || document.title,
         images: imagesToSave,
+        options: payload.options,
       })
       .then((result: ActionResult | undefined) => {
         if (disposed || seq !== requestSeq) return;

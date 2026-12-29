@@ -29,6 +29,10 @@ export interface CollectedPageImage {
 export interface CollectPageImagesResult {
   pageUrl: string;
   pageTitle: string;
+  /** 站点识别出的来源作者（如 Unsplash 摄影师 / Pinterest 作者）；无则缺省。 */
+  author?: string | null;
+  /** 站点识别出的规范来源页（照片原页 / pin 原页）；无则缺省。 */
+  sourceUrl?: string | null;
   images: CollectedPageImage[];
 }
 

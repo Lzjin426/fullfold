@@ -1,3 +1,4 @@
+import { imageSiteSaveMode } from '../lib/imageSite';
 import { currentLang, t, tf } from '../lib/i18n';
 import { installAiChatPanel } from './aiChatPanel';
 import './popup.css';
@@ -915,15 +916,21 @@ function renderPairPanel(): void {
   els.pairLink.disabled = state.busy || waiting;
 }
 
+function materialMode() {
+  const site = state.site;
+  return imageSiteSaveMode(site?.siteId, site?.pageKind, site?.mediaKind);
+}
+
 function articleLabel(): string {
+  const mode = materialMode();
+  if (mode === 'list') return t('挑选本页图片');
+  if (mode === 'detail') return t('收原图');
   const site = state.site;
   if (!site) return t('剪藏当前网页');
   if (site.siteId === 'xiaohongshu') return t('保存小红书笔记');
   if (site.siteId === 'bilibili') return t('剪藏网页');
-  if (site.siteId === 'unsplash') return t('保存作品卡');
   if (site.siteId === 'zhihu') return t('保存知乎内容');
   if (site.siteId === 'weibo') return t('保存微博');
-  if (site.siteId === 'pinterest') return t('保存 Pinterest 图片');
   if (site.siteId === 'sspai') return t('保存少数派文章');
   if (site.siteId === 'juejin') return t('保存掘金文章');
   if (site.siteId === 'csdn') return t('保存 CSDN 文章');
@@ -1882,6 +1889,7 @@ async function handleOpenGallery(): Promise<void> {
     if (result.pageTitle) state.pageTitle = result.pageTitle;
     const opened = await messageContentTab<ActionResult>(tab.id, {
       type: MSG_OPEN_GALLERY,
+      options: captureOptionsFrom(els.folderSelect, els.tagsInput),
       images: result.images,
       pageUrl: result.pageUrl || state.pageUrl,
       pageTitle: result.pageTitle || state.pageTitle,
@@ -1996,6 +2004,7 @@ async function handleOpenGalleryFromPick(): Promise<void> {
   try {
     const opened = await messageContentTab<ActionResult>(tab.id, {
       type: MSG_OPEN_GALLERY,
+      options: captureOptionsFrom(els.folderSelect, els.tagsInput),
       images: pick.rawImages,
       pageUrl: pick.pageUrl || state.pageUrl,
       pageTitle: pick.pageTitle || state.pageTitle,
@@ -2304,6 +2313,38 @@ async function handleSaveArticle(): Promise<void> {
   const tab = state.tab;
   if (!tab?.id || !isCapturablePage(tab.url)) {
     warnUnsupportedPage();
+    return;
+  }
+  const mode = materialMode();
+  if (mode === 'list') {
+    toggleQuickPick();
+    return;
+  }
+  if (mode === 'detail') {
+    const options = captureOptionsFrom(els.folderSelect, els.tagsInput);
+    setBusy(true);
+    try {
+      const result = await collectImagesFromTab(tab.id, tab.url, { scroll: false });
+      if (!result || result.images.length !== 1) throw new Error(t('无法确认当前作品的原图，请刷新后重试。'));
+      const pageUrl = result.pageUrl || state.pageUrl;
+      const pageTitle = result.pageTitle || state.pageTitle;
+      await dispatchSaveTask({
+        taskId: newTaskId(),
+        kind: 'images',
+        tabId: tab.id,
+        pageUrl,
+        pageTitle,
+        label: t('已保存原图到 Fullfold'),
+        options,
+        images: result.images,
+        source: { url: result.sourceUrl || pageUrl, title: pageTitle, author: result.author },
+      });
+    } catch (error) {
+      state.retry = handleSaveArticle;
+      setOp({ type: 'failed', title: t('无法读取这个页面的图片'), detail: describeFailure(error).message, suggestImages: false });
+    } finally {
+      setBusy(false);
+    }
     return;
   }
   await dispatchSaveTask({

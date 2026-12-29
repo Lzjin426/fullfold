@@ -692,6 +692,7 @@ fn ingest_bench(backend: &Fullfold, images: usize) -> serde_json::Value {
             reading_min: 0,
             template: None,
             chat: None,
+            ..CaptureArticle::default()
         }),
         tags: vec!["阅读".into()],
         folders: Vec::new(),
@@ -1323,6 +1324,7 @@ fn trash_bench(dir: &Path, images: usize, articles: usize) -> serde_json::Value 
                 reading_min: 0,
                 template: None,
                 chat: None,
+                ..CaptureArticle::default()
             }),
             tags: Vec::new(),
             folders: Vec::new(),

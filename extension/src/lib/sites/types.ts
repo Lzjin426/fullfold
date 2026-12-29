@@ -39,6 +39,8 @@ export interface SiteProbeResult {
   siteId: SiteId;
   siteLabel: string;
   pageKind: string;
+  /** 作品媒体类型（Pinterest 区分图片/视频 pin；视频沿用原有文章/视频类型）。 */
+  mediaKind?: 'image' | 'video';
   badgeText: string;
   description: string;
   preferredTab?: 'article' | 'images';

@@ -1,5 +1,5 @@
 import { t, tf } from './lib/i18n';
-import { isCapturablePage } from './lib/tabExtract';
+import { collectImagesFromTab, isCapturablePage, probeSiteInTab } from './lib/tabExtract';
 import { X_THREAD_PREF_KEY } from './lib/x';
 import { openItem, probeBridge, sendCapture, sendVideoCapture, sendVideoSession } from './lib/bridge';
 import { enrichPayloadWithImageBytes, installPreviewRefererRules, upgradeImageUrl } from './lib/imageFetch';
@@ -43,6 +43,9 @@ import {
 } from './lib/session';
 import type { OfflineQueueItem } from './lib/session';
 import type { CapturePayload, CaptureReport, VideoCapturePayload, VideoPlatform } from './lib/types';
+import { imageSiteSaveMode, isImageSiteCaptureKind, isImageSiteSource, type ImageSiteSaveMode } from './lib/imageSite';
+import { pinterestPageKind } from './lib/sites/pinterest';
+import { unsplashPageKind, unsplashPhotoToken } from './lib/sites/unsplashUrl';
 import { SESSION_TTL_SECONDS, runSaveTask } from './lib/saveTasks';
 import type { ArticleSaveTask, ImagesSaveTask, SaveFinish, SaveTask } from './lib/saveTasks';
 import { captureFailureNotice, captureSuccessNotice, noticeBadge, notifyCapture, offlineQueuedNotice, savingNotice, unpairedNotice } from './lib/notify';
@@ -59,6 +62,7 @@ import {
   MSG_GALLERY_SAVE,
   MSG_AI_CHAT_CAPTURE,
   MSG_INLINE_CAPTURE,
+  MSG_OPEN_GALLERY,
   MSG_SAVE_PAGE_IMAGE,
   MSG_SAVE_PAGE_VIDEO,
   MSG_SAVE_SCREENSHOT,
@@ -1222,6 +1226,64 @@ async function handleSavePageVideoMessage(
   }
 }
 
+function equivalentSiteImageUrl(a: string, b: string): boolean {
+  if (a === b) return true;
+  try {
+    const ua = new URL(a);
+    const ub = new URL(b);
+    if (
+      (ua.hostname === 'images.unsplash.com' || ua.hostname === 'plus.unsplash.com') &&
+      (ub.hostname === 'images.unsplash.com' || ub.hostname === 'plus.unsplash.com')
+    ) {
+      const ta = unsplashPhotoToken(a);
+      return Boolean(ta && ta === unsplashPhotoToken(b));
+    }
+    if (/(^|\.)pinimg\.com$/i.test(ua.hostname) && /(^|\.)pinimg\.com$/i.test(ub.hostname)) {
+      return ua.pathname === ub.pathname;
+    }
+  } catch {
+    // 非法 URL 按不匹配处理
+  }
+  return false;
+}
+
+/** 拖图 / 右键 / 挑图同口径：图片素材站按当前页精确收图补齐作者、原页与 EXIF。 */
+async function siteImageImageMeta(
+  tabId: number | null | undefined,
+  pageUrl: string,
+  candidates: string[],
+): Promise<{
+  image?: import('./lib/collect').CollectedPageImage;
+  sourceUrl?: string;
+  author?: string | null;
+  title?: string;
+} | null> {
+  if (typeof tabId !== 'number') return null;
+  try {
+    const host = new URL(pageUrl).hostname;
+    if (
+      !/(?:^|\.)unsplash\.com$/i.test(host) &&
+      !/(?:^|\.)pinterest\.[a-z]{2,3}(?:\.[a-z]{2})?$/i.test(host)
+    ) {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+  const collected = await collectImagesFromTab(tabId, pageUrl, { scroll: false });
+  if (!collected || collected.images.length === 0) return null;
+  const matched =
+    collected.images.find((image) =>
+      candidates.some((candidate) => equivalentSiteImageUrl(candidate, image.url)),
+    ) ?? null;
+  return {
+    ...(matched ? { image: matched } : {}),
+    ...(collected.sourceUrl ? { sourceUrl: collected.sourceUrl } : {}),
+    ...(collected.author ? { author: collected.author } : {}),
+    ...(collected.pageTitle ? { title: collected.pageTitle } : {}),
+  };
+}
+
 /** content script 拖拽 / Alt+右键：解析原图并经统一反防盗链链路保存。 */
 async function handleSavePageImageMessage(
   msg: SavePageImageMessage,
@@ -1244,21 +1306,37 @@ async function handleSavePageImageMessage(
           ),
         ).slice(0, 16)
       : [];
+    const siteMeta = await siteImageImageMeta(tabId, pageUrl, [upgraded, rawUrl]);
+    const source = sourceFromPage(siteMeta?.sourceUrl || pageUrl, siteMeta?.title || pageTitle);
+    if (siteMeta?.author) source.author = siteMeta.author;
+    const matched = siteMeta?.image;
     const rawPayload = buildImagesPayload(
-      sourceFromPage(pageUrl, pageTitle),
+      source,
       [
         {
-          url: upgraded,
+          url: matched?.url || upgraded,
           ...(fallbackUrls.length > 0 ? { fallbackUrls } : {}),
-          alt: cleanText(msg.alt, 300),
-          caption: cleanText(msg.caption, 500),
-          width: cleanDimension(msg.width),
-          height: cleanDimension(msg.height),
+          ...(fallbackUrls.length === 0 && matched?.fallbackUrls?.length
+            ? { fallbackUrls: matched.fallbackUrls }
+            : {}),
+          alt: cleanText(matched?.alt || msg.alt, 300),
+          caption: cleanText(matched?.caption || msg.caption, 500),
+          width: cleanDimension(matched?.width || msg.width),
+          height: cleanDimension(matched?.height || msg.height),
+          ...(matched?.author ? { author: matched.author } : {}),
+          ...(matched?.sourceUrl ? { sourceUrl: matched.sourceUrl } : {}),
+          ...(matched?.exif ? { exif: matched.exif } : {}),
         },
       ],
       'cover',
     );
-    const enriched = await enrichPayloadWithImageBytes(rawPayload, pageUrl);
+    const originalOnly = Boolean(siteMeta) || (
+      isImageSiteSource(pageUrl) && Boolean(sender.tab && await imageSiteRouteForTab(sender.tab, pageUrl))
+    );
+    const enriched = await enrichPayloadWithImageBytes(rawPayload, pageUrl, undefined, { originalOnly });
+    if (originalOnly && enriched.payload.images.length === 0) {
+      return { ok: false, outcome: 'failed', message: t('没有找到可保存的作品原图，请刷新页面后重试。') };
+    }
     const fallbackNote = fallbackDegradedNote(enriched.fallbackCount);
     const delivered = await deliverPayload(enriched.payload, t('已存入 Fullfold'), tabId, {
       ...(fallbackNote ? { degradationNotes: [fallbackNote] } : {}),
@@ -1314,23 +1392,38 @@ async function handleInlineCaptureMessage(
                 : site === 'wechat'
                   ? t('已保存公众号文章')
                   : t('已保存知乎内容');
-  const task: ArticleSaveTask = {
-    taskId: `inline-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-    kind: 'article',
-    tabId,
-    pageUrl,
-    pageTitle: sender.tab?.title || msg.pageTitle || '',
-    label,
-    options: {},
-    expandThread: false,
-    prefs: {},
-    inline: {
-      site,
-      kind: msg.kind,
-      selector: `[data-fullfold-inline-target="${msg.token}"]`,
-    },
-    silentNotice: true,
+  const inline = {
+    site,
+    kind: msg.kind,
+    selector: `[data-fullfold-inline-target="${msg.token}"]`,
+    ...(site === 'x' && typeof msg.xArticleUrl === 'string' ? { xArticleUrl: msg.xArticleUrl } : {}),
   };
+  const task: ImagesSaveTask | ArticleSaveTask = isImageSiteCaptureKind(msg.kind)
+    ? {
+        taskId: `inline-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        kind: 'images',
+        tabId,
+        pageUrl,
+        pageTitle: sender.tab?.title || msg.pageTitle || '',
+        label,
+        options: {},
+        images: [],
+        inline,
+        silentNotice: true,
+      }
+    : {
+        taskId: `inline-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        kind: 'article',
+        tabId,
+        pageUrl,
+        pageTitle: sender.tab?.title || msg.pageTitle || '',
+        label,
+        options: {},
+        expandThread: false,
+        prefs: {},
+        inline,
+        silentNotice: true,
+      };
   runningTasks.set(task.taskId, { cancelled: false });
   const finish = await executeSaveTask(task);
   if (!finish) return { ok: false, outcome: 'failed', message: t('保存失败，请重试') };
@@ -1464,7 +1557,6 @@ async function handleSaveImage(srcUrl: string, tab: chrome.tabs.Tab): Promise<vo
       return;
     }
 
-    const source = sourceFromPage(pageUrl, pageTitle);
     const candidates = details
       ? collectOriginalImageCandidates({
           baseUrl: details.baseUrl || pageUrl,
@@ -1484,21 +1576,40 @@ async function handleSaveImage(srcUrl: string, tab: chrome.tabs.Tab): Promise<vo
     const upgraded =
       candidates[0] || resolveOriginalImageUrl(srcUrl, pageUrl) || upgradeImageUrl(srcUrl);
     const fallbackUrls = candidates.slice(1);
+    const siteMeta = await siteImageImageMeta(tab.id, pageUrl, [upgraded, srcUrl]);
+    const source = sourceFromPage(siteMeta?.sourceUrl || pageUrl, siteMeta?.title || pageTitle);
+    if (siteMeta?.author) source.author = siteMeta.author;
+    const matched = siteMeta?.image;
     const rawPayload = buildImagesPayload(
       source,
       [
         {
-          url: upgraded,
-          ...(fallbackUrls.length > 0 ? { fallbackUrls } : {}),
-          alt: details?.alt ?? '',
-          caption: details?.caption ?? '',
-          width: details?.width ?? 0,
-          height: details?.height ?? 0,
+          url: matched?.url || upgraded,
+          ...(fallbackUrls.length > 0
+            ? { fallbackUrls }
+            : matched?.fallbackUrls?.length
+              ? { fallbackUrls: matched.fallbackUrls }
+              : {}),
+          alt: matched?.alt || details?.alt || '',
+          caption: matched?.caption || details?.caption || '',
+          width: matched?.width || details?.width || 0,
+          height: matched?.height || details?.height || 0,
+          ...(matched?.author ? { author: matched.author } : {}),
+          ...(matched?.sourceUrl ? { sourceUrl: matched.sourceUrl } : {}),
+          ...(matched?.exif ? { exif: matched.exif } : {}),
         },
       ],
       'cover',
     );
-    const enriched = await enrichPayloadWithImageBytes(rawPayload, pageUrl);
+    const originalOnly = Boolean(siteMeta) || (
+      isImageSiteSource(pageUrl) && Boolean(await imageSiteRouteForTab(tab, pageUrl))
+    );
+    const enriched = await enrichPayloadWithImageBytes(rawPayload, pageUrl, undefined, { originalOnly });
+    if (originalOnly && enriched.payload.images.length === 0) {
+      const reason = t('没有找到可保存的作品原图，请刷新页面后重试。');
+      await fail(captureFailureNotice(reason), tf('存图失败：{0}', reason), tabId);
+      return;
+    }
     const fallbackNote = fallbackDegradedNote(enriched.fallbackCount);
     await sendOrQueue(
       enriched.payload,
@@ -1518,12 +1629,117 @@ async function failWith(raw: unknown, tabId: number | null, prefix = ''): Promis
   await fail(captureFailureNotice(reason), `${prefix}${reason}`, tabId);
 }
 
-/** 右键 / 快捷键剪藏：与弹窗「剪藏网页」共用同一套后台文章任务。
+/** 识别图片来源站页面模式；Pinterest pin 需读 DOM 区分图片/视频作品。 */
+async function imageSiteRouteForTab(
+  tab: chrome.tabs.Tab,
+  pageUrl: string,
+): Promise<{ site: 'unsplash' | 'pinterest'; mode: ImageSiteSaveMode } | null> {
+  let imageHost = false;
+  try {
+    const host = new URL(pageUrl).hostname;
+    imageHost =
+      /(?:^|\.)unsplash\.com$/i.test(host) ||
+      /(?:^|\.)pinterest\.[a-z]{2,3}(?:\.[a-z]{2})?$/i.test(host);
+  } catch {
+    return null;
+  }
+  if (!imageHost) return null;
+  if (typeof tab.id === 'number') {
+    const probe = await probeSiteInTab(tab.id, pageUrl);
+    if (probe && (probe.siteId === 'unsplash' || probe.siteId === 'pinterest')) {
+      const mode = imageSiteSaveMode(probe.siteId, probe.pageKind, probe.mediaKind);
+      if (mode) return { site: probe.siteId, mode };
+      if (probe.siteId === 'pinterest' && probe.mediaKind === 'video') return null;
+    }
+  }
+  const unsplashMode = imageSiteSaveMode('unsplash', unsplashPageKind(pageUrl));
+  if (unsplashMode) return { site: 'unsplash', mode: unsplashMode };
+  const pinterestMode = imageSiteSaveMode('pinterest', pinterestPageKind(pageUrl));
+  if (pinterestMode) return { site: 'pinterest', mode: pinterestMode };
+  return null;
+}
+
+/** 图片来源站详情：把当前单张作品作为「图像」保存，绝不生成文章。 */
+async function saveImageSiteDetail(tab: chrome.tabs.Tab, pageUrl: string): Promise<void> {
+  const tabId = tab.id ?? null;
+  if (typeof tab.id !== 'number') {
+    await failWith(t('当前页面不支持保存图片'), null);
+    return;
+  }
+  const result = await collectImagesFromTab(tab.id, pageUrl, { scroll: false });
+  if (!result || result.images.length === 0) {
+    const reason = t('没有找到可保存的作品原图，请刷新页面后重试。');
+    await fail(captureFailureNotice(reason), reason, tabId);
+    return;
+  }
+  const label = t('已保存原图');
+  const sourceUrl = result.sourceUrl || result.pageUrl || pageUrl;
+  const pageTitle = result.pageTitle || tab.title || '';
+  const task: ImagesSaveTask = {
+    taskId: `menu-image-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    kind: 'images',
+    tabId: tab.id,
+    pageUrl: sourceUrl,
+    pageTitle,
+    label,
+    options: {},
+    images: result.images,
+    source: {
+      url: sourceUrl,
+      title: pageTitle,
+      ...(result.author ? { author: result.author } : {}),
+    },
+  };
+  runningTasks.set(task.taskId, { cancelled: false });
+  void executeSaveTask(task).catch((error) => failWith(error, tabId, t('保存失败：')));
+}
+
+/** 图片来源站列表：无明确目标，打开挑图画廊，只保存用户勾选的作品。 */
+async function openImageSitePicker(tab: chrome.tabs.Tab, pageUrl: string): Promise<void> {
+  const tabId = tab.id ?? null;
+  if (typeof tab.id !== 'number') {
+    await failWith(t('当前页面不支持保存图片'), null);
+    return;
+  }
+  const result = await collectImagesFromTab(tab.id, pageUrl, { scroll: false });
+  if (!result) {
+    const reason = t('无法读取页面图片，请刷新后重试。');
+    await fail(captureFailureNotice(reason), reason, tabId);
+    return;
+  }
+  if (result.images.length === 0) {
+    const reason = t('没有找到可保存的图片');
+    await fail(captureFailureNotice(reason), reason, tabId);
+    return;
+  }
+  try {
+    await chrome.tabs.sendMessage(tab.id, {
+      type: MSG_OPEN_GALLERY,
+      images: result.images,
+      pageUrl: result.pageUrl || pageUrl,
+      pageTitle: result.pageTitle || tab.title || '',
+    });
+  } catch {
+    const reason = t('没能打开挑图画廊');
+    await fail(captureFailureNotice(reason), reason, tabId);
+  }
+}
+
+/** 右键 / 快捷键剪藏：图片来源站走单图入库/挑图，其余与弹窗共用文章任务。
  *  统一附带页面视频元数据，并按 VIDEO_AUTO_SESSION_KEY 自动转交内存 Cookie。 */
 async function handleSaveArticle(tab: chrome.tabs.Tab): Promise<void> {
   const pageUrl = tab.url || '';
   if (!tab.id || !isCapturablePage(pageUrl)) {
     await failWith(UNSUPPORTED_PAGE_ERROR, null);
+    return;
+  }
+  const imageRoute = await imageSiteRouteForTab(tab, pageUrl);
+  if (imageRoute) {
+    if (imageRoute.mode === 'detail') {
+      await saveImageSiteDetail(tab, pageUrl);
+    } else {
+      await openImageSitePicker(tab, pageUrl);
+    }
     return;
   }
   const stored = await chrome.storage.local

@@ -20,10 +20,17 @@ import {
   checkPayloadLimits,
   sourceFromPage,
 } from './payload';
+import {
+  applyImageTaskSourceMeta,
+  imagesFromExtractedArticle,
+  isImageSiteSource,
+  sourceFromExtractedArticle,
+  type ImageTaskSourceMeta,
+} from './imageSite';
 import type { CaptureOptions } from './payload';
 import type { CollectedPageImage } from './collect';
 import { captureBestSiteIcon, defaultSiteIconUrl } from './siteIcon';
-import { captureAuthorAvatar } from './authorAvatar';
+import { captureAuthorAvatar, captureQuoteAvatars } from './authorAvatar';
 import {
   clearToken,
   createCaptureRequestId,
@@ -33,7 +40,7 @@ import {
   saveVideoCookieConsent,
   VIDEO_AUTO_SESSION_KEY,
 } from './session';
-import { extractArticleFromTab, extractInlineArticleFromTab } from './tabExtract';
+import { extractArticleFromTab, extractInlineArticleFromTab, extractXArticleInBackground } from './tabExtract';
 import type { InlineCaptureKind, InlineSite } from './inlineClip';
 import type { CapturePayload, CaptureReport, VideoCapturePayload, VideoPlatform } from './types';
 import { VIDEO_SESSION_PLATFORMS } from './types';
@@ -91,12 +98,21 @@ export interface ArticleSaveTask extends SaveTaskBase {
     site: InlineSite;
     kind: InlineCaptureKind;
     selector: string;
+    xArticleUrl?: string;
   };
 }
 
 export interface ImagesSaveTask extends SaveTaskBase {
   kind: 'images';
   images: CollectedPageImage[];
+  /** 页内一键定向收图：只解析被点作品节点并转成图像载荷，绝不回退文章。 */
+  inline?: {
+    site: InlineSite;
+    kind: InlineCaptureKind;
+    selector: string;
+  };
+  /** 站点识别出的规范来源元数据（作者 / 原页 / 发布时间 / 摘要）。 */
+  source?: ImageTaskSourceMeta;
   /** 超限截断提示（如「单次最多 50 张」），随离线暂存提示一起展示。 */
   truncationNote?: string;
 }
@@ -305,15 +321,19 @@ async function deliverCapture(
 /* ------------------------------------------------------------------ */
 
 async function runArticleTask(task: ArticleSaveTask, hooks: SaveTaskHooks): Promise<SaveFinish> {
+  const xArticleUrl = task.inline?.xArticleUrl;
+  const fullXArticle = xArticleUrl !== undefined;
   progress(
     hooks,
     task,
-    t('正在提取正文与高保真快照…'),
+    fullXArticle ? t('正在剪藏全文') : t('正在提取正文与高保真快照…'),
     t('整页内容会先在本机解析，不会上传到任何服务器。'),
   );
   // 视频采集与正文提取合二为一：不再在提取前盲跑全页 collectPageVideo，
   // 视频（含纯视频推文）由各站点在正文作用域内原位产出 `extracted.videos`。
-  const page = task.inline
+  const page = fullXArticle
+    ? await extractXArticleInBackground(task.tabId, task.pageUrl, xArticleUrl)
+    : task.inline
     ? await extractInlineArticleFromTab(task.tabId, {
         site: task.inline.site,
         kind: task.inline.kind,
@@ -337,7 +357,7 @@ async function runArticleTask(task: ArticleSaveTask, hooks: SaveTaskHooks): Prom
       outcome: 'failed',
       title: t('没能提取这篇文章'),
       detail: page.extraction.error,
-      suggestImages: true,
+      suggestImages: !fullXArticle,
     });
   }
   if (hooks.isCancelled()) return finish(hooks, task, { outcome: 'cancelled', title: t('已取消保存'), detail: '' });
@@ -350,15 +370,27 @@ async function runArticleTask(task: ArticleSaveTask, hooks: SaveTaskHooks): Prom
     siteUrl,
   );
   // 作者头像独立采集：同源带 Cookie、跨源 omit，失败静默，不阻断文章保存，也不占正文配图名额。
-  const authorAvatar = await captureAuthorAvatar(article.authorAvatarUrl, {}, siteUrl);
+  const [authorAvatar, quoteAvatars] = await Promise.all([
+    captureAuthorAvatar(article.authorAvatarUrl, {}, siteUrl),
+    captureQuoteAvatars(article.quoteAvatarUrls ?? [], siteUrl),
+  ]);
   const rawPayload = buildExtractedArticlePayload(article, page, { url: task.pageUrl, title: task.pageTitle }, {
     ...task.options,
     siteIcon,
     authorAvatar,
   });
   if (task.refresh) rawPayload.refresh = true;
+  if (quoteAvatars.length > 0) rawPayload.article.quote_avatars = quoteAvatars;
+  if (fullXArticle) rawPayload.article.require_all_images = true;
   const stats = articleImageStats(article);
   const overflow = articleImageOverflowNotice(stats.total, rawPayload.images.length);
+  if (fullXArticle && overflow) {
+    return finish(hooks, task, {
+      outcome: 'failed',
+      title: t('没能保存全文'),
+      detail: t('这篇长文章的配图超出单次保存上限，全文未入库。'),
+    });
+  }
 
   let payload = rawPayload;
   let fallbackNote = '';
@@ -405,11 +437,18 @@ async function runArticleTask(task: ArticleSaveTask, hooks: SaveTaskHooks): Prom
       detail:
         delivered.error ??
         (unconfirmed ? t('桌面端没有确认保存结果，请稍后重试。') : t('内容没有发出去，请稍后重试。')),
-      suggestImages: !unconfirmed,
+      suggestImages: !unconfirmed && !fullXArticle,
     });
   }
 
   const report = delivered.report;
+  if (fullXArticle && report.failed.length > 0) {
+    return finish(hooks, task, {
+      outcome: 'failed',
+      title: t('没能保存全文'),
+      detail: t('文章配图未保存完整，请重试。'),
+    });
+  }
   const degradationNote = [fallbackNote, ...(delivered.conversionNotes ?? [])]
     .filter(Boolean)
     .join(' ');
@@ -482,17 +521,51 @@ async function runArticleTask(task: ArticleSaveTask, hooks: SaveTaskHooks): Prom
 /* ------------------------------------------------------------------ */
 
 async function runImagesTask(task: ImagesSaveTask, hooks: SaveTaskHooks): Promise<SaveFinish> {
-  const source = sourceFromPage(task.pageUrl, task.pageTitle);
-  const rawPayload = buildImagesPayload(source, task.images, 'cover', task.options);
+  let source = sourceFromPage(task.pageUrl, task.pageTitle);
+  let images = task.images;
+  if (task.inline) {
+    progress(hooks, task, t('正在提取当前作品原图…'), t('只解析被点击的这一个作品，不会扫描整页。'));
+    const page = await extractInlineArticleFromTab(task.tabId, {
+      site: task.inline.site,
+      kind: task.inline.kind,
+      selector: task.inline.selector,
+      pageUrl: task.pageUrl,
+      pageTitle: task.pageTitle,
+    });
+    if (!page.extraction.ok) {
+      return finish(hooks, task, {
+        outcome: 'failed',
+        title: t('没能提取这张作品'),
+        detail: page.extraction.error,
+        suggestImages: false,
+      });
+    }
+    if (hooks.isCancelled()) return finish(hooks, task, { outcome: 'cancelled', title: t('已取消保存'), detail: '' });
+    const article = page.extraction.article;
+    source = sourceFromExtractedArticle(article, task.pageUrl, task.pageTitle);
+    images = imagesFromExtractedArticle(article, task.pageUrl);
+    if (images.length === 0) {
+      return finish(hooks, task, {
+        outcome: 'failed',
+        title: t('没能提取这张作品'),
+        detail: t('没有找到可保存的作品原图，请刷新页面后重试。'),
+        suggestImages: false,
+      });
+    }
+  } else {
+    source = applyImageTaskSourceMeta(source, task.source);
+  }
+  const rawPayload = buildImagesPayload(source, images, 'cover', task.options);
   if (task.refresh) rawPayload.refresh = true;
   progress(
     hooks,
     task,
-    tf('正在准备图片 0 / {0}…', task.images.length),
+    tf('正在准备图片 0 / {0}…', images.length),
     t('在本机内直接读取原图，需要时沿用当前的登录状态。'),
     0,
   );
-  const enriched = await enrichPayloadWithImageBytes(rawPayload, task.pageUrl, (done, total) => {
+  const originalOnly = isImageSiteSource(source.url);
+  const enriched = await enrichPayloadWithImageBytes(rawPayload, source.url || task.pageUrl, (done, total) => {
     progress(
       hooks,
       task,
@@ -500,11 +573,20 @@ async function runImagesTask(task: ImagesSaveTask, hooks: SaveTaskHooks): Promis
       t('在本机内直接读取原图，需要时沿用当前的登录状态。'),
       total > 0 ? done / total : null,
     );
-  });
+  }, { originalOnly });
+  const rejected = originalOnly ? enriched.failed.filter((entry) => entry.reason === 'not_original') : [];
+  if (originalOnly && enriched.payload.images.length === 0) {
+    return finish(hooks, task, {
+      outcome: 'failed',
+      title: t('没能提取这张作品'),
+      detail: t('没有找到可保存的作品原图，请刷新页面后重试。'),
+      suggestImages: false,
+    });
+  }
   const fallbackNote = fallbackDegradedNote(enriched.fallbackCount);
   // buildImagesPayload 会按 MAX_PAGE_IMAGES 截断；这里与真正发出的图片一一对应，
   // 失败项从原始已选模型里挑回，重试时沿用同一 pageUrl / options 与单图元数据。
-  const attemptedImages = task.images.slice(0, enriched.payload.images.length);
+  const attemptedImages = images.slice(0, rawPayload.images.length);
   if (hooks.isCancelled()) return finish(hooks, task, { outcome: 'cancelled', title: t('已取消保存'), detail: '' });
 
   const delivered = await deliverCapture(task, enriched.payload, hooks, task.truncationNote);
@@ -515,6 +597,7 @@ async function runImagesTask(task: ImagesSaveTask, hooks: SaveTaskHooks): Promis
     const detail =
       tf('共 {0} 条待同步，桌面端恢复后会自动补存。', delivered.queuedCount ?? 0) +
       (task.truncationNote ? ` ${task.truncationNote}` : '') +
+      (rejected.length ? ` ${t('没有找到可保存的作品原图，请刷新页面后重试。')}` : '') +
       (fallbackNote ? ` ${fallbackNote}` : '');
     return finish(hooks, task, {
       outcome: 'queued',
@@ -534,7 +617,7 @@ async function runImagesTask(task: ImagesSaveTask, hooks: SaveTaskHooks): Promis
       suggestImages: !unconfirmed,
     });
   }
-  const report = delivered.report;
+  const report = rejected.length ? { ...delivered.report, failed: [...delivered.report.failed, ...rejected] } : delivered.report;
   const degradationNote = [fallbackNote, ...(delivered.conversionNotes ?? [])]
     .filter(Boolean)
     .join(' ');

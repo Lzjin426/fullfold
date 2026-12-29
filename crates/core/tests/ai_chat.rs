@@ -133,6 +133,7 @@ fn payload_for(archive: ChatArchive, with_image: bool) -> CapturePayload {
             reading_min: 1,
             template: None,
             chat: Some(archive),
+            ..CaptureArticle::default()
         }),
         ..Default::default()
     }
@@ -316,6 +317,7 @@ fn normal_article_has_no_chat_and_item_status_defaults() {
             reading_min: 1,
             template: None,
             chat: None,
+            ..CaptureArticle::default()
         }),
         ..Default::default()
     };
@@ -742,6 +744,7 @@ fn payload_with_images(source_url: &str, rounds: Vec<ChatRound>, images: &[(&str
             reading_min: 1,
             template: None,
             chat: Some(archive),
+            ..CaptureArticle::default()
         }),
         ..Default::default()
     }
@@ -1729,6 +1732,7 @@ fn plain_payload_for(url: &str, title: &str, markdown: &str) -> CapturePayload {
             reading_min: 1,
             template: None,
             chat: None,
+            ..CaptureArticle::default()
         }),
         ..Default::default()
     }

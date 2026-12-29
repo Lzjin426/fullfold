@@ -9,6 +9,30 @@ import {
 } from '../src/lib/imageFetch';
 import type { CapturePayload } from '../src/lib/types';
 
+it('素材站原图失败时仍只向桌面提交原图地址，不取缩略图，裁切地址也不提交', async () => {
+  const original = 'https://i.pinimg.com/originals/ab/cd/ef/item.jpg';
+  const cropped = 'https://images.unsplash.com/photo-test?s=example&w=400&fit=crop';
+  const preview = 'https://i.pinimg.com/736x/ab/cd/ef/item.jpg';
+  const fetch = vi.fn(async () => new Response(null, { status: 404 }));
+  const payload: CapturePayload = {
+    kind: 'images',
+    source: {
+      url: 'https://www.pinterest.com/pin/123/', site: 'pinterest.com', title: '',
+      author: null, published_at: null, excerpt: null,
+    },
+    images: [
+      { url: original, fallback_urls: [preview], role: 'cover', alt: '', caption: '', width: 0, height: 0 },
+      { url: cropped, role: 'cover', alt: '', caption: '', width: 0, height: 0 },
+    ],
+  };
+  const out = await enrichPayloadWithImageBytes(payload, payload.source.url, undefined, { fetch, originalOnly: true });
+  expect(fetch.mock.calls).toHaveLength(1);
+  expect(out.fallbackCount).toBe(0);
+  expect(out.payload.images.map((image) => image.url)).toEqual([original]);
+  expect(out.payload.images[0].fallback_urls).toBeUndefined();
+  expect(out.failed).toContainEqual({ url: cropped, reason: 'not_original' });
+});
+
 /** 构造最小 ISOBMFF 文件头：size + 'ftyp' + major brand。 */
 function ftypBytes(brand: string, compatible: string[] = []): Uint8Array<ArrayBuffer> {
   const size = 16 + compatible.length * 4;

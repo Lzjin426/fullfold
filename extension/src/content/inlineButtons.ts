@@ -27,7 +27,9 @@ import { MSG_INLINE_CAPTURE, type ActionResult } from '../lib/contentMessages';
 import { withHardTimeout } from '../lib/timeout';
 import { classifyCaptureError } from '../lib/captureThrottle';
 import { createInlineButton, type InlineButtonHandle } from './inlineButton';
+import { xArticlePreview } from '../lib/x';
 import { showToast } from './ui';
+import { pinterestCardIsVideo, pinterestPinIsVideo } from '../lib/sites/pinterestMedia';
 import { unsplashPageKind } from '../lib/sites/unsplashUrl';
 import { githubPageKind } from '../lib/sites/githubUrl';
 import { isWechatUrl } from '../lib/sites/wechatUrl';
@@ -199,7 +201,7 @@ function mutationRelevant(record: MutationRecord, site: InlineSite): boolean {
       if (!el.matches('img')) return false;
       return Boolean(
         el.closest(
-          'main, [data-testid="photos-route"], [role="dialog"], .photo-modal, [data-testid="photo-modal"], figure',
+          'main, [data-testid="photos-route"], dialog, [aria-modal="true"], [role="dialog"], .photo-modal, [data-testid="photo-modal"], figure',
         ),
       );
     }
@@ -233,13 +235,13 @@ function mutationRelevant(record: MutationRecord, site: InlineSite): boolean {
     } else if (site === 'unsplash') {
       if (
         el.matches(
-          'figure, main, [role="dialog"], .photo-modal, [data-testid="photo-modal"], [data-testid="photos-route"]',
+          'figure, main, dialog, [aria-modal="true"], [role="dialog"], .photo-modal, [data-testid="photo-modal"], [data-testid="photos-route"]',
         ) ||
         el.querySelector(
-          'figure, main, [role="dialog"], .photo-modal, [data-testid="photo-modal"], [data-testid="photos-route"]',
+          'figure, main, dialog, [aria-modal="true"], [role="dialog"], .photo-modal, [data-testid="photo-modal"], [data-testid="photos-route"]',
         ) ||
         targetEl?.closest(
-          'figure, main, [role="dialog"], .photo-modal, [data-testid="photo-modal"], [data-testid="photos-route"]',
+          'figure, main, dialog, [aria-modal="true"], [role="dialog"], .photo-modal, [data-testid="photo-modal"], [data-testid="photos-route"]',
         )
       ) {
         return true;
@@ -477,6 +479,10 @@ async function triggerInlineCapture(handle: InlineButtonHandle): Promise<void> {
     });
     return;
   }
+  const pageUrl = currentUrl();
+  const preview = handle.kind === 'x-tweet' ? xArticlePreview(target, pageUrl) : null;
+  handle.host.toggleAttribute('data-ff-article', !!preview);
+  const progress = preview ? showToast(t('正在剪藏全文'), { durationMs: 0 }) : null;
   const token = `ff-${Date.now().toString(36)}-${(++tokenSeq).toString(36)}`;
   target.setAttribute('data-fullfold-inline-target', token);
   handle.setState('busy');
@@ -496,10 +502,11 @@ async function triggerInlineCapture(handle: InlineButtonHandle): Promise<void> {
           site: handle.site,
           kind: handle.kind,
           token,
-          pageUrl: currentUrl(),
+          pageUrl,
+          ...(preview ? { xArticleUrl: preview.url ?? '' } : {}),
           pageTitle: document.title,
         }) as Promise<ActionResult | undefined>,
-      SAVE_REQUEST_TIMEOUT_MS,
+      preview ? 90_000 : SAVE_REQUEST_TIMEOUT_MS,
     );
     if (!ownsRequest()) return;
     if (sent.timedOut) {
@@ -519,6 +526,11 @@ async function triggerInlineCapture(handle: InlineButtonHandle): Promise<void> {
     }
     if (result.ok && (result.outcome === 'saved' || result.outcome === 'exists')) {
       handle.setState('saved');
+      if (preview) {
+        setTimeout(() => {
+          if (handleKeys.get(handle) === keyAtStart && handle.state() === 'saved') handle.setState('idle');
+        }, 1800);
+      }
       if (handle.variant === 'corner') {
         // 已保存态短暂保持可见，再回落为悬停显示。
         keepBusyOnCorner = true;
@@ -556,6 +568,7 @@ async function triggerInlineCapture(handle: InlineButtonHandle): Promise<void> {
           : t('保存失败，请重试');
     showToast(message, { error: true, durationMs: 4800, closable: true });
   } finally {
+    progress?.close();
     const ownsMarker = target.getAttribute('data-fullfold-inline-target') === token;
     if (ownsMarker) target.removeAttribute('data-fullfold-inline-target');
     if (ownsMarker && handle.state() === 'busy') handle.setState('idle');
@@ -648,7 +661,18 @@ function findXBookmark(article: Element): Element | null {
 function xBookmarkSlot(group: Element | null, article: Element, bookmark: Element): Element {
   if (group && article.contains(group) && bookmark !== group) {
     let slot: Element = bookmark;
-    while (slot.parentElement && slot.parentElement !== group) slot = slot.parentElement;
+    // 新版评论末端有独立横排，书签本身可能包在纵向槽或 display:contents 中。
+    while (slot.parentElement && slot.parentElement !== group) {
+      const row = slot.parentElement;
+      const style = getComputedStyle(row);
+      const horizontal = style.display.includes('flex') && !style.flexDirection.startsWith('column');
+      if ((horizontal || (row.classList.contains('flex') && !row.classList.contains('flex-col'))) &&
+          Array.from(row.children).some((other) => other !== slot &&
+            (other.matches('button,[role="button"]') || other.querySelector('button,[role="button"]')))) {
+        return slot;
+      }
+      slot = row;
+    }
     if (slot.parentElement === group) return slot;
   }
   return bookmark;
@@ -677,8 +701,11 @@ function scanX(): void {
   const theme = currentTheme('x');
   for (const article of findXTweetElements(document)) {
     const bookmark = findXBookmark(article);
-    if (!bookmark) continue;
     const existing = targetHandles.get(article);
+    if (!bookmark) {
+      if (existing) disposeHandle(existing);
+      continue;
+    }
     if (existing && existing.host.isConnected) {
       removeStrayHostsIn(article, existing.host);
       const slot = xBookmarkSlot(bookmark.closest('[role="group"]'), article, bookmark);
@@ -713,10 +740,11 @@ function unsplashPhotoIdFromUrl(raw: string, base = 'https://unsplash.com'): str
     const segment = decodeURIComponent(match[1]);
     // Unsplash 照片 ID 固定 11 位且本身可能含连字符（如 OUtc-eJ9fHw）；先匹配尾部 11 位，
     // 再兼容旧测试/短 ID，避免把整段 slug 误当作品 ID。
+    if (/^[A-Za-z0-9_-]{11}$/.test(segment)) return segment;
     const tail =
       segment.match(/-([A-Za-z0-9_-]{11})$/)?.[1] ??
       segment.match(/-([A-Za-z0-9_-]{6,})$/)?.[1];
-    return (tail ?? segment).toLowerCase();
+    return tail ?? segment;
   } catch {
     return null;
   }
@@ -758,9 +786,10 @@ function hasUnsplashWorkImage(root: Element, pageUrl: string): boolean {
  */
 function unsplashPhotoScope(doc: Document, pageUrl: string): Element | null {
   for (const modal of Array.from(
-    doc.querySelectorAll('[data-testid="photo-modal"], [role="dialog"], .photo-modal'),
+    doc.querySelectorAll('dialog[open], [aria-modal="true"], [data-testid="photo-modal"], [role="dialog"], .photo-modal'),
   )) {
-    if (hasUnsplashWorkImage(modal, pageUrl)) return modal;
+    if (modal.closest('[hidden], [aria-hidden="true"]')) continue;
+    if (hasUnsplashWorkImage(modal, pageUrl) && findUnsplashPlacement(modal, pageUrl)) return modal;
   }
   for (const route of Array.from(doc.querySelectorAll('[data-testid="photos-route"]'))) {
     if (hasUnsplashWorkImage(route, pageUrl)) return route;
@@ -894,7 +923,7 @@ function findUnsplashActionRow(
   for (const [candidate, depth] of candidates) {
     if (
       candidate.matches(
-        'body, html, main, [data-testid="photos-route"], [role="dialog"], .photo-modal, [data-testid="photo-modal"], nav, footer, aside',
+        'body, html, main, [data-testid="photos-route"], dialog, [aria-modal="true"], [role="dialog"], .photo-modal, [data-testid="photo-modal"], nav, footer, aside',
       )
     ) {
       continue;
@@ -1177,6 +1206,10 @@ function scanUnsplash(): void {
     }
     const key = unsplashPhotoKey();
     const placement = findUnsplashPlacement(scope, pageUrl);
+    if (!placement) {
+      removeDetailHandles('unsplash-photo');
+      return;
+    }
     const existing = targetHandles.get(scope);
     if (existing && existing.kind === 'unsplash-photo' && existing.host.isConnected) {
       removeDetailHandles('unsplash-photo', existing);
@@ -1184,21 +1217,24 @@ function scanUnsplash(): void {
       resetHandleKey(existing, scope, key);
       existing.setTheme(theme);
       // 水合/React 重渲染后锚点或动作排可能换位置：已有 host 也要跟随到新锚点，避免残留旧处。
-      if (placement) mountUnsplashDetailHost(existing.host, placement);
+      mountUnsplashDetailHost(existing.host, placement);
     } else {
       if (existing) disposeHandle(existing);
       removeDetailHandles('unsplash-photo');
       removeStrayHostsIn(scope);
       // 动作排/下载锚点尚未水合时继续等待 MutationObserver 重扫，绝不向 header 或 scope 首尾乱塞。
-      if (placement) createUnsplashDetailHandle(scope, placement, key);
+      createUnsplashDetailHandle(scope, placement, key);
     }
     return;
   }
   // 图集 / 合集：详情按钮不应残留；逐卡注入并复核 relative 定位。
   removeDetailHandles('unsplash-photo');
   for (const fig of Array.from(document.querySelectorAll(X_UNSPLASH_CARD_SELECTOR))) {
-    if (!isUnsplashCardFigure(fig)) continue;
     const existing = targetHandles.get(fig);
+    if (!isUnsplashCardFigure(fig)) {
+      if (existing) disposeHandle(existing);
+      continue;
+    }
     if (existing && existing.host.isConnected) {
       removeStrayHostsIn(fig, existing.host);
       ensureCardRelative(fig);
@@ -1488,7 +1524,9 @@ function scanPinterest(): void {
   const url = currentUrl();
   const theme = currentTheme('pinterest');
   const closeup = document.querySelector('[data-testid="pin-closeup"], [data-testid="closeup"]');
-  if (closeup) {
+  if (closeup && pinterestPinIsVideo(document, url)) {
+    removeDetailHandles('pinterest-pin');
+  } else if (closeup) {
     const key = `pinterest-pin:${cleanInlineUrl(url)}`;
     const existing = targetHandles.get(closeup);
     if (existing && existing.kind === 'pinterest-pin' && existing.host.isConnected) {
@@ -1504,8 +1542,11 @@ function scanPinterest(): void {
   }
   const rawCards = Array.from(document.querySelectorAll(PINTEREST_CARD_SELECTORS));
   for (const card of rawCards) {
-    if (!isPinterestInlineCard(card, rawCards)) continue;
     const existing = targetHandles.get(card);
+    if (!isPinterestInlineCard(card, rawCards) || pinterestCardIsVideo(card)) {
+      if (existing?.kind === 'pinterest-card') disposeHandle(existing);
+      continue;
+    }
     if (existing && existing.kind === 'pinterest-card' && existing.host.isConnected) {
       removeStrayHostsIn(card, existing.host);
       ensureCardRelative(card);
@@ -1725,6 +1766,9 @@ export async function installInlineButtons(options: InstallInlineOptions = {}): 
   } catch {
     installLocationHref = '';
   }
+  // pushState 可能晚于弹层挂载，浏览器提交导航后按新 URL 复核，不改写页面 history。
+  window.addEventListener('popstate', scheduleScan);
+  window.navigation?.addEventListener('currententrychange', scheduleScan);
   listeningStorage = options.listenStorage !== false;
   if (listeningStorage) {
     try {
@@ -1752,6 +1796,8 @@ export function uninstallInlineButtons(): void {
     return;
   }
   installed = false;
+  window.removeEventListener('popstate', scheduleScan);
+  window.navigation?.removeEventListener('currententrychange', scheduleScan);
   if (listeningStorage) {
     try {
       chrome.storage.onChanged?.removeListener?.(onStorageChanged);

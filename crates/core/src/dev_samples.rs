@@ -1038,6 +1038,7 @@ fn article_payload_normalized(spec: &ArticleSpec, base: &str) -> CapturePayload 
             reading_min: 0,
             template: None,
             chat: None,
+            ..CaptureArticle::default()
         }),
         tags: vec![SAMPLE_TAG.to_string()],
         folders: Vec::new(),

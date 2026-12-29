@@ -346,7 +346,9 @@ export function buildXSnapshotDocument(
     )
     .join('');
   // 长文章读视图自带大标题与作者行，外壳只留站点与来源，避免同一标题出现两次。
-  const selfTitled = input.kind === 'article' && slices.some((html) => /twitter-article-title/.test(html));
+  const selfTitled = input.kind === 'article' && slices.some(
+    (html) => /twitter-article-title|data-article-part="title"/.test(html),
+  );
   // 头部日期统一成条目同样的 YYYY-MM-DD（content.md 元信息行与 item.json 日期前缀一致）。
   const rawDate = (input.publishedAt ?? '').trim();
   const dateMatch = rawDate.match(/^(\d{4}-\d{2}-\d{2})(?:[T\s].*)?$/);

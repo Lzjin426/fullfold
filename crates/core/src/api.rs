@@ -1318,6 +1318,10 @@ pub struct CaptureArticle {
     pub template: Option<ClipTemplate>,
     /// 可选 AI 对话结构化归档（轮次/块/图片 Prompt）；普通文章缺省。
     pub chat: Option<crate::chat::ChatArchive>,
+    /// PNG bytes for independent quote author avatar slots. Empty entries use a placeholder.
+    pub quote_avatars: Vec<Option<String>>,
+    /// Abort before committing if any cover or inline image cannot be saved.
+    pub require_all_images: bool,
 }
 
 /// 捕获类型。

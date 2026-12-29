@@ -28,6 +28,7 @@ pub(crate) const MAX_HTML_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) const MAX_SITE_ICON_BYTES: usize = 256 * 1024;
 /// 作者头像上限：扩展已压成 96×96 PNG，这里只防御异常载荷。
 pub(crate) const MAX_AUTHOR_AVATAR_BYTES: usize = 256 * 1024;
+pub(crate) const MAX_QUOTE_AVATARS: usize = 30;
 /// 单张内联 data 图片上限（解码后字节）：扩展栅格化的内联 SVG 走这条通道。
 pub(crate) const MAX_INLINE_DATA_IMAGE_BYTES: usize = 2 * 1024 * 1024;
 /// 单页内联 data 图片数量上限。
@@ -749,6 +750,90 @@ pub(crate) fn decode_site_icon(raw: &str) -> Option<Vec<u8>> {
 /// 解码扩展上传的作者头像（96×96 PNG data URL 或裸 Base64）；异常返回 `None`。
 pub(crate) fn decode_author_avatar(raw: &str) -> Option<Vec<u8>> {
     decode_png_icon(raw, MAX_AUTHOR_AVATAR_BYTES)
+}
+
+const QUOTE_AVATAR_MARKER_PREFIX: &str = " <!--fullfold-quote-avatar:";
+
+fn split_quote_avatar_marker(line: &str) -> Option<(&str, usize)> {
+    let (header, marker) = line.rsplit_once(QUOTE_AVATAR_MARKER_PREFIX)?;
+    if !header.starts_with("> **") {
+        return None;
+    }
+    let index: usize = marker
+        .strip_prefix("files/quote-avatar-")?
+        .strip_suffix(".png-->")?
+        .parse()
+        .ok()?;
+    Some((header, index))
+}
+
+fn quote_avatar_lines(markdown: &str) -> impl Iterator<Item = (&str, Option<(&str, usize)>)> {
+    let mut fence = None;
+    markdown.split_inclusive('\n').map(move |line| {
+        let body = line.trim_end_matches(['\r', '\n']);
+        if let Some((ch, len)) = fence {
+            if crate::article::is_closing_fence(body, ch, len) {
+                fence = None;
+            }
+            return (line, None);
+        }
+        fence = crate::article::opening_fence(body);
+        (line, split_quote_avatar_marker(body))
+    })
+}
+
+pub(crate) fn quote_avatar_paths(markdown: &str) -> impl Iterator<Item = String> + '_ {
+    quote_avatar_lines(markdown).filter_map(|(_, marker)| {
+        let (_, index) = marker?;
+        (1..=MAX_QUOTE_AVATARS).contains(&index).then(|| quote_avatar_path(index))
+    })
+}
+
+fn quote_avatar_path(index: usize) -> String {
+    format!("files/quote-avatar-{index}.png")
+}
+
+/// Resolve only the quote header markers. These avatars stay outside the media list.
+pub(crate) fn localize_quote_avatars(
+    dir: &Path,
+    markdown: &str,
+    avatars: &[Option<String>],
+) -> String {
+    if !markdown.contains(QUOTE_AVATAR_MARKER_PREFIX) {
+        return markdown.to_owned();
+    }
+    let mut localized = std::collections::HashMap::new();
+    let mut same_content = std::collections::HashMap::<_, String>::new();
+    let mut out = String::with_capacity(markdown.len());
+    for (line, marker) in quote_avatar_lines(markdown) {
+        if let Some((header, index)) = marker {
+            let relative = localized.entry(index).or_insert_with(|| {
+                if !(1..=MAX_QUOTE_AVATARS).contains(&index) {
+                    return None;
+                }
+                let raw = avatars.get(index - 1)?.as_deref()?;
+                let bytes = decode_author_avatar(raw)?;
+                let sha = Sha256::digest(&bytes);
+                if let Some(existing) = same_content.get(&sha) {
+                    return Some(existing.clone());
+                }
+                let relative = quote_avatar_path(index);
+                crate::util::atomic_write(&dir.join(&relative), &bytes).ok()?;
+                same_content.insert(sha, relative.clone());
+                Some(relative)
+            });
+            out.push_str(header);
+            if let Some(relative) = relative {
+                out.push_str(QUOTE_AVATAR_MARKER_PREFIX);
+                out.push_str(relative);
+                out.push_str("-->");
+            }
+            out.push_str(&line[line.trim_end_matches(['\r', '\n']).len()..]);
+        } else {
+            out.push_str(line);
+        }
+    }
+    out
 }
 
 #[cfg(test)]

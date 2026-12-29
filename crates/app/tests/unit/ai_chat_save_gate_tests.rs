@@ -57,6 +57,7 @@ fn chat_payload(archive: ChatArchive) -> CapturePayload {
             reading_min: 1,
             template: None,
             chat: Some(archive),
+            ..CaptureArticle::default()
         }),
         ..Default::default()
     }
@@ -78,6 +79,7 @@ fn plain_article(url: &str, title: &str, markdown: &str) -> CapturePayload {
             reading_min: 1,
             template: None,
             chat: None,
+            ..CaptureArticle::default()
         }),
         ..Default::default()
     }

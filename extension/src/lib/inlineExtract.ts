@@ -11,11 +11,12 @@ import type { InlineCaptureKind, InlineSite } from './inlineClip';
 import {
   attachXMediaViewerImages,
   buildXThreadArticle,
-  extractXFromDocument,
+  extractXArticleFromDocument,
   isXArticleDocument,
   isXArticleUrl,
   isXUrl,
   parseXTweet,
+  xArticlePreview,
   xEmptyStateMessage,
   type XMeta,
   type XTweet,
@@ -36,6 +37,7 @@ import { isHttpMediaUrl, type ExtractedVideo } from './inlineVideo';
 import {
   parseXhsNote,
   upgradeXiaohongshuImageUrl,
+  xhsAuthorAvatar,
   xiaohongshuSiteAdapter,
 } from './sites/xiaohongshu';
 import { cleanXhsUrl } from './sites/xhsUrl';
@@ -75,8 +77,6 @@ export type InlineExtractionResult =
 const X_QUOTE_SELECTOR = '[data-testid="quoteTweet"], [data-testid*="quote" i], [role="link"][data-testid*="quote" i]';
 const X_SHOW_MORE_TEXT_RE =
   /^(?:show more|display more|read more|显示更多|展示更多|展开全文|展开|阅读全文)$/i;
-const X_ARTICLE_CARD_SELECTOR =
-  '[data-testid="articleCard"], [data-testid*="article-card" i], [data-testid*="x-article" i]';
 
 function textOf(el: Element | null | undefined): string {
   return (el?.textContent ?? '').replace(/\s+/g, ' ').trim();
@@ -118,30 +118,8 @@ function xMainTextLength(article: Element): number {
 }
 
 function isXArticleCard(article: Element): boolean {
-  if (article.querySelector('[data-testid="twitterArticleReadView"], [data-testid="longformRichTextComponent"]')) {
-    return false;
-  }
-  if (article.querySelector(X_ARTICLE_CARD_SELECTOR)) return true;
-  for (const anchor of Array.from(article.querySelectorAll('a[href]'))) {
-    if (insideXQuote(anchor, article)) continue;
-    const href = absoluteHttpUrl(anchor.getAttribute('href'), 'https://x.com');
-    if (!href) continue;
-    let url: URL;
-    try {
-      url = new URL(href);
-    } catch {
-      continue;
-    }
-    if (!isXUrl(href)) continue;
-    if (/^\/i\/article\//i.test(url.pathname)) return true;
-    if (
-      /\/article(?:s)?\//i.test(url.pathname) &&
-      Boolean(anchor.closest('[data-testid="card.wrapper"], [data-testid*="card" i]'))
-    ) {
-      return true;
-    }
-  }
-  return false;
+  const pageUrl = article.ownerDocument.URL;
+  return xArticlePreview(article, isXUrl(pageUrl) ? pageUrl : 'https://x.com/') !== null;
 }
 
 /** 主推文是否处于折叠态：含「显示更多」控件或 X Article 卡片，绝不默默保存半截。 */
@@ -304,10 +282,10 @@ async function extractXInline(
 
   // 长文章详情页：按钮挂在主文章容器时复用整篇长文解析（只读长文主栏）。
   if (
-    (isXArticleDocument(doc) && articleEl.querySelector('[data-testid="twitterArticleReadView"], [data-testid="longformRichTextComponent"]')) ||
-    (isXArticleUrl(pageUrl) && articleEl.querySelector('[data-testid="twitterArticleReadView"], [data-testid="longformRichTextComponent"]'))
+    (isXArticleDocument(doc) || isXArticleUrl(pageUrl)) &&
+    articleEl.querySelector('[data-article-part="body"], [data-testid="twitterArticleReadView"], [data-testid="longformRichTextComponent"]')
   ) {
-    const extracted = extractXFromDocument(pageUrl, pageTitle, doc);
+    const extracted = extractXArticleFromDocument(pageUrl, doc, true);
     if (!extracted) return { ok: false, error: xEmptyStateMessage(doc, pageUrl) };
     attachXMediaViewerImages(extracted, doc, pageUrl);
     if (!extracted.sourceUrl) extracted.sourceUrl = pageUrl;
@@ -460,6 +438,7 @@ function extractXhsCard(target: Element | null, pageUrl: string): InlineExtracti
       '.author-name, .username, .nickname, .user-name, .author',
   );
   const author = textOf(authorEl).replace(/^@+/, '').slice(0, 80) || null;
+  const authorAvatarUrl = xhsAuthorAvatar(target, true);
   const descEl = target.querySelector('.desc, .note-text, .summary');
   const desc = textOf(descEl) === title ? '' : textOf(descEl).slice(0, 1000);
 
@@ -468,6 +447,7 @@ function extractXhsCard(target: Element | null, pageUrl: string): InlineExtracti
   const liveVideoByImage: Record<string, string> = {};
   for (const rawImg of Array.from(target.querySelectorAll('img'))) {
     const img = rawImg as HTMLImageElement;
+    if (img.matches('.author-avatar') || img.closest('.author-wrapper, .author, .author-container, .avatar-wrapper')) continue;
     const raw =
       img.getAttribute('data-src') ||
       img.getAttribute('data-original') ||
@@ -560,6 +540,7 @@ function extractXhsCard(target: Element | null, pageUrl: string): InlineExtracti
     excerpt: desc.slice(0, 120) || null,
     site: 'xiaohongshu.com',
     cover: images[0] ?? videoPoster ?? null,
+    ...(authorAvatarUrl ? { authorAvatarUrl } : {}),
     markdown,
     html: '',
     text: markdown,

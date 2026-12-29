@@ -16,7 +16,8 @@ import { findAdapter } from './sites/registry';
 import { readMainWorldState } from './sites/mainWorld';
 import type { SiteProbeResult } from './sites/types';
 import type { CollectOptions, CollectPageImagesResult } from './collect';
-import type { XPageKind, XProgress } from './x';
+import { xArticleDetailUrl, type XPageKind, type XProgress } from './x';
+import { withHardTimeout } from './timeout';
 
 interface ExtractorGlobal {
   __FULLFOLD_EXTRACTOR__?: {
@@ -27,6 +28,7 @@ interface ExtractorGlobal {
     probeSitePage?: (mainWorld?: Record<string, unknown> | null) => SiteProbeResult | null;
     collectCurrentPageImages?: (options: CollectOptions & { mainWorld?: Record<string, unknown> | null }) => Promise<CollectPageImagesResult>;
     extractInlineTarget?: (args: InlineExtractionInput) => Promise<LivePageExtractOutput>;
+    extractXArticleDetail?: (expectedUrl: string) => Promise<LivePageExtractOutput>;
   };
 }
 
@@ -121,6 +123,51 @@ async function injectExtractor(tabId: number): Promise<void> {
     target: { tabId },
     files: ['extract-page.js'],
   });
+}
+
+/** Read one authorized article in a separate inactive tab using the source tab's browser session. */
+export async function extractXArticleInBackground(
+  originTabId: number,
+  pageUrl: string,
+  rawDetailUrl: string,
+): Promise<LivePageExtractOutput> {
+  const detailUrl = xArticleDetailUrl(rawDetailUrl, pageUrl);
+  if (!detailUrl) {
+    return extractFailure('empty-result', t('未找到这篇 X 长文章的原文链接，请打开原文或重试。'));
+  }
+  const failure = (): LivePageExtractOutput => extractFailure(
+    'empty-result',
+    t('没能读取 X 长文章全文。请确认可以打开原文，稍后再重试。'),
+    { url: detailUrl, title: '' },
+  );
+  let detailTabId: number | undefined;
+  try {
+    const originTab = await chrome.tabs.get(originTabId);
+    const tab = await chrome.tabs.create({ url: detailUrl, active: false, windowId: originTab.windowId });
+    detailTabId = tab.id;
+    if (detailTabId === undefined) return failure();
+    const id = detailTabId;
+    const result = await withHardTimeout(async () => {
+      for (let attempt = 0; attempt < 40; attempt += 1) {
+        const current = await chrome.tabs.get(id);
+        if (current.status === 'complete' && current.url && current.url !== 'about:blank') break;
+        await sleep(250);
+      }
+      await injectExtractor(id);
+      const [run] = await chrome.scripting.executeScript({
+        target: { tabId: id },
+        func: (expectedUrl: string) =>
+          (globalThis as unknown as ExtractorGlobal).__FULLFOLD_EXTRACTOR__?.extractXArticleDetail?.(expectedUrl),
+        args: [detailUrl],
+      });
+      return run?.result as LivePageExtractOutput | undefined;
+    }, 19_000);
+    return result.timedOut ? failure() : result.value ?? failure();
+  } catch {
+    return failure();
+  } finally {
+    if (detailTabId !== undefined) await chrome.tabs.remove(detailTabId).catch(() => undefined);
+  }
 }
 
 /** 按需读取主世界只读状态：只有小红书笔记 / B 站（专栏、动态）才执行，其余零开销。 */

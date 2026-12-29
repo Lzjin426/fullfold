@@ -57,6 +57,7 @@ fn save_article(lib: &Fullfold, md: &str, title: &str) -> ItemId {
             reading_min: 4,
             template: None,
             chat: None,
+            ..CaptureArticle::default()
         }),
         ..Default::default()
     };

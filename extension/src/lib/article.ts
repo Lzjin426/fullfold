@@ -170,6 +170,8 @@ export interface ExtractedArticle {
   sourceUrl?: string;
   /** 作者头像远程地址（http/https）；由后台单独本地化为 `files/avatar.png`，不进正文配图。 */
   authorAvatarUrl?: string | null;
+  /** X 引用作者的小图清单，按正文头像标记的编号保存，独立于正文图片。 */
+  quoteAvatarUrls?: string[];
   /** 每张正文/封面图（按主 URL 索引）的原图失败后可用候选（仍只允许 http/https）。 */
   imageFallbacks?: Record<string, string[]>;
   /** 每张正文/封面图（按主 URL 索引）的单图元数据：作者/原页/EXIF/实况伴生视频。 */

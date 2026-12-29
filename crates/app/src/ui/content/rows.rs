@@ -229,10 +229,11 @@ impl AppView {
         };
         let card_border = if selected { p.accent } else { p.card_border };
 
+        let rendered_h = (card_h * exit.scale).max(1.0);
         let mut card = v_flex()
             .id(key.clone())
             .w(px(card_w))
-            .h(px((card_h * exit.scale).max(1.0)))
+            .h(px(rendered_h))
             .relative()
             .left(px(exit_dx))
             .top(px(exit.shift_y))
@@ -449,17 +450,18 @@ impl AppView {
             .flex_1()
             .min_h(px(0.))
             .px(px(11.))
-            .py(px(metrics::SPACE_6))
+            .py(px(if show_thumb || is_video { metrics::SPACE_6 } else { metrics::SPACE_4 }))
             .justify_between()
-            .gap(px(3.));
+            .gap(px(if show_thumb || is_video { 3. } else { metrics::SPACE_4 }));
 
-        let mut top_text = v_flex().gap(px(2.));
+        let mut top_text = v_flex().min_h(px(0.)).overflow_hidden().gap(px(metrics::SPACE_2));
 
         // 标题行
         top_text = top_text.child(
             div()
                 .w_full()
                 .text_size(px(metrics::TEXT_BODY))
+                .flex_shrink_0()
                 .line_height(relative(metrics::LH_TITLE))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(p.text)
@@ -480,17 +482,24 @@ impl AppView {
             );
         }
 
-        // 无封面文章展示 2 行紧凑摘要
-        if !show_thumb {
-            if let Some(ex) = item.excerpt.as_deref().filter(|s| !s.trim().is_empty()) {
-                top_text = top_text.child(
-                    div()
-                        .text_size(px(11.))
-                        .line_height(relative(1.38))
-                        .text_color(p.text_secondary)
-                        .line_clamp(2)
-                        .child(ex.to_string()),
-                );
+        // 按实际卡高扣除译题增量。退出动画缩小时先减整行，不裁半行。
+        if !show_thumb && !is_video && let Some(ex) = Self::clip_excerpt(&item) {
+            let extra = card_h - Self::clip_card_base_height(&item, self.collection.avail_w);
+            let lines = Self::fitting_excerpt_lines(card_w, rendered_h - extra);
+            if lines > 0 {
+                let excerpt = div()
+                    .w_full()
+                    .h(px(Self::EXCERPT_LINE_H * lines as f32))
+                    .flex_shrink_0()
+                    .text_size(px(metrics::TEXT_BADGE))
+                    .line_height(px(Self::EXCERPT_LINE_H))
+                    .text_color(p.text_secondary)
+                    .child(ex.split_whitespace().collect::<Vec<_>>().join(" "));
+                top_text = top_text.child(if lines == 1 {
+                    excerpt.truncate()
+                } else {
+                    excerpt.line_clamp(lines)
+                });
             }
         }
 
@@ -505,6 +514,8 @@ impl AppView {
         };
         body = body.child(
             h_flex()
+                .line_height(relative(metrics::LH_CAPTION))
+                .flex_shrink_0()
                 .gap(px(6.))
                 .items_center()
                 .justify_between()
@@ -519,8 +530,16 @@ impl AppView {
                             div()
                                 .text_size(px(metrics::TEXT_BADGE))
                                 .text_color(p.text_secondary)
-                                .text_ellipsis()
-                                .child(meta_line),
+                                .min_w(px(0.))
+                                .truncate()
+                                .child(site),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(metrics::TEXT_BADGE))
+                                .text_color(p.text_secondary)
+                                .child(format!("· {date_short}")),
                         ),
                 )
                 .when(item.highlight_count > 0, |d| {

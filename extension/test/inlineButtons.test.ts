@@ -244,6 +244,31 @@ describe('共用页内按钮底座', () => {
 });
 
 describe('X 推文操作栏注入与点击', () => {
+  it('评论尾部横排与书签同级，长文失败原位重试并锁定目标', async () => {
+    xHome();
+    const article = document.querySelector('#tweet-100')!;
+    const group = article.querySelector('.x-actions')!;
+    group.innerHTML = `<button>回复</button><div class="flex shrink-0 items-center">
+      <button>其他</button><div class="slot"><div class="contents"><button data-testid="bookmark">书签</button></div></div>
+      <button data-testid="share">分享</button></div>`;
+    article.insertAdjacentHTML('afterbegin', '<a class="group/article-card" href="/alice/status/123456789">Article</a>');
+    await installInlineButtons({ listenStorage: false, url: 'https://x.com/home' });
+    scanInlineButtons();
+    const host = hosts()[0]!;
+    expect(host.nextElementSibling).toBe(group.querySelector('.slot'));
+    expect(host.parentElement).toBe(group.querySelector('.flex'));
+    expect(article.querySelectorAll('[data-fullfold-inline-host]')).toHaveLength(1);
+    sendReply = () => ({ ok: false, error: 'unavailable' });
+    buttonOf(host).click();
+    expect(buttonOf(host).getAttribute('aria-label')).toBe('正在剪藏全文');
+    await vi.waitFor(() => expect(host.getAttribute('data-ff-state')).toBe('idle'));
+    expect(sent[0]).toMatchObject({ xArticleUrl: 'https://x.com/alice/status/123456789' });
+    sendReply = () => ({ ok: true, outcome: 'saved' });
+    buttonOf(host).click();
+    await vi.waitFor(() => expect(host.getAttribute('data-ff-state')).toBe('saved'));
+    expect(sent).toHaveLength(2);
+  });
+
   it('每条推文仅在书签按钮左侧注入 1 个按钮，点击只标记当前 article', async () => {
     xHome();
     await installInlineButtons({ listenStorage: false, url: 'https://x.com/home' });
@@ -560,11 +585,30 @@ describe('Unsplash 与小红书注入', () => {
     await vi.waitFor(() => expect(host.getAttribute('data-ff-state')).toBe('saved'));
   });
 
-  it('本地化 /zh/photos 与 /premium_photo/ 详情页正常注入；unsplash 首页不识别', async () => {
+  it('首页悬停、弹层与返回列表只使用当前作品的入口', async () => {
+    document.body.innerHTML = `<main><figure><a href="/photos/night-7AdnJ27e8qE">
+      <img src="https://images.unsplash.com/photo-1234-abcdef"></a>
+      <a href="/photos/7AdnJ27e8qE/download">Download</a></figure></main>`;
+    await installInlineButtons({ listenStorage: false, url: 'https://unsplash.com/' });
+    const card = document.querySelector('figure')!;
+    card.dispatchEvent(new MouseEvent('mouseenter'));
+    expect(hosts()[0]?.getAttribute('data-ff-visible')).toBe('true');
+    document.body.insertAdjacentHTML('beforeend', `<div role="dialog"></div><div role="dialog">
+      <div><a id="current" aria-label="Download" href="/photos/7AdnJ27e8qE/download?force=true"></a></div>
+      <img src="https://images.unsplash.com/photo-1234-abcdef"></div>`);
+    scanInlineButtons('https://unsplash.com/photos/night-7AdnJ27e8qE');
+    expect(document.querySelector('#current')?.previousElementSibling?.getAttribute('data-fullfold-inline-kind')).toBe('unsplash-photo');
+    scanInlineButtons('https://unsplash.com/');
+    expect(hosts()).toHaveLength(1);
+    expect(hosts()[0]?.parentElement).toBe(card);
+  });
+
+  it('本地化 /zh/photos 与 /premium_photo/ 详情页正常注入；首页与本地化首页识别为列表', async () => {
     expect(detectInlineSite('https://unsplash.com/zh/photos/snow-Bkci_8qcdvQ')).toBe('unsplash');
     expect(detectInlineSite('https://unsplash.com/premium_photo/premium-ABCDEF')).toBe('unsplash');
     expect(detectInlineSite('https://unsplash.com/premium_photo-ABCDEF')).toBe('unsplash');
-    expect(detectInlineSite('https://unsplash.com/')).toBeNull();
+    expect(detectInlineSite('https://unsplash.com/')).toBe('unsplash');
+    expect(detectInlineSite('https://unsplash.com/zh/')).toBe('unsplash');
 
     for (const url of [
       'https://unsplash.com/zh/photos/snow-Bkci_8qcdvQ',

@@ -147,6 +147,13 @@ CONTRACT_GROUPS: tuple[Group, ...] = (
         ),
     ),
     Group(
+        "引用头像张数上限（MAX_QUOTE_AVATARS）",
+        (
+            Location(CORE_CAPTURE_RS, "MAX_QUOTE_AVATARS"),
+            Location(AUTHOR_AVATAR_TS, "MAX_QUOTE_AVATARS"),
+        ),
+    ),
+    Group(
         "内联 data URL 图片张数上限（MAX_INLINE_DATA_IMAGES / MAX_DATA_URL_IMAGES）",
         (
             Location(CORE_CAPTURE_RS, "MAX_INLINE_DATA_IMAGES"),

@@ -253,6 +253,7 @@ fn svg_capture_payload() -> (CapturePayload, String) {
                 reading_min: 1,
                 template: None,
                 chat: None,
+                ..CaptureArticle::default()
             }),
             ..Default::default()
         },
@@ -357,6 +358,7 @@ fn article_capture_enforces_inline_data_limits() {
             reading_min: 1,
             template: None,
             chat: None,
+            ..CaptureArticle::default()
         }),
         ..Default::default()
     };
@@ -416,6 +418,7 @@ fn oversized_inline_data_image_is_skipped() {
             reading_min: 1,
             template: None,
             chat: None,
+            ..CaptureArticle::default()
         }),
         ..Default::default()
     };
@@ -492,6 +495,7 @@ fn markdown_refs_pointing_to_svg_url_are_rewritten_to_derived_png() {
             reading_min: 1,
             template: None,
             chat: None,
+            ..CaptureArticle::default()
         }),
         ..Default::default()
     };
@@ -652,6 +656,7 @@ fn article_capture_of_avif_and_heic_keeps_originals_and_maps_fallback_urls() {
             reading_min: 1,
             template: None,
             chat: None,
+            ..CaptureArticle::default()
         }),
         ..Default::default()
     };

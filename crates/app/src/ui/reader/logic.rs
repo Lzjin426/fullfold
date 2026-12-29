@@ -770,7 +770,7 @@ pub(super) fn first_body_paragraph_text(markdown: &str) -> Option<String> {
 /// 仅当来源属于 X/Twitter（非 X Articles 独立文章），且去掉省略号规整后的 `item.title`
 /// 与正文首段纯文本前缀高度重合时返回 `true`；其余文章与 X Articles 独立标题一律保留大标题。
 pub(crate) fn should_hide_duplicate_title(item: &Item, markdown: &str) -> bool {
-    if !is_x_tweet_source(item) {
+    if !is_x_tweet_source(item) || x_post::is_article(markdown) {
         return false;
     }
     let (core_title, had_ellipsis) = strip_trailing_ellipsis(&item.title);
@@ -779,7 +779,7 @@ pub(crate) fn should_hide_duplicate_title(item: &Item, markdown: &str) -> bool {
     if title_chars == 0 {
         return false;
     }
-    let Some(first_para) = first_body_paragraph_text(markdown) else {
+    let Some(first_para) = first_body_paragraph_text(x_post::body(item, markdown)) else {
         return false;
     };
     let para_norm = normalize_title_match_chars(&first_para);

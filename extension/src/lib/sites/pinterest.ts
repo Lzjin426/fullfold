@@ -12,9 +12,14 @@ import type { ArticleExtraction, ExtractedArticle } from '../article';
 import type { CollectedPageImage } from '../collect';
 import { attachSiteSnapshot } from './socialSnapshot';
 import { buildPinterestSnapshotDocument } from './pinterestSnapshot';
+import {
+  pinterestCardIsVideo,
+  pinterestPinIsVideo,
+  type PinterestMediaKind,
+} from './pinterestMedia';
 import type { SiteAdapter, SiteCollectedImages, SiteProbeResult } from './types';
 
-export type PinterestPageKind = 'pin' | 'board';
+export type PinterestPageKind = 'pin' | 'board' | 'list';
 
 /** 保留路径段：这些不是用户名/图板名，不能当 board 页接管。 */
 const RESERVED_SEGMENTS = new Set([
@@ -62,14 +67,32 @@ export function isPinterestUrl(url: string): boolean {
   }
 }
 
+const PINTEREST_FEED_ROOTS = new Set([
+  'search',
+  'ideas',
+  'today',
+  'following',
+  'categories',
+  'topics',
+  'explore',
+]);
+
 export function pinterestPageKind(url: string): PinterestPageKind | null {
   try {
     const u = new URL(url);
     if (!isPinterestHost(u.hostname)) return null;
     if (/^\/pin\/\d+/.test(u.pathname)) return 'pin';
     const segments = u.pathname.split('/').filter(Boolean);
+    if (segments.length === 0) return 'list';
+    const first = (segments[0] ?? '').toLowerCase();
+    if (PINTEREST_FEED_ROOTS.has(first)) return 'list';
+    if (segments.length === 1) {
+      // 作者主页 /alice/ 也是作品列表；保留路径（登录/设置等）不接管。
+      if (!RESERVED_SEGMENTS.has(first)) return 'list';
+      return null;
+    }
     if (segments.length === 2) {
-      const user = (segments[0] ?? '').toLowerCase();
+      const user = first;
       const board = (segments[1] ?? '').toLowerCase();
       if (!RESERVED_SEGMENTS.has(user) && !RESERVED_SEGMENTS.has(board)) return 'board';
     }
@@ -161,6 +184,8 @@ function pinImageUrl(img: Element, base: string): string | null {
 
 export interface PinterestContent {
   kind: PinterestPageKind;
+  /** 作品媒体类型：视频 pin 沿用原有视频/文章类型，不进入图片收原图。 */
+  mediaKind: PinterestMediaKind;
   title: string;
   description: string;
   author: string | null;
@@ -222,21 +247,23 @@ export function parsePinterestContent(doc: Document, pageUrl: string): Pinterest
     if (url && !images.includes(url)) images.push(url);
   };
   if (kind === 'pin') {
-    // 主图容器优先，其次 og:image；两处都拿不到时才整页兜底扫描，
-    // 避免把相关推荐/更多灵感里的无关 pin 一起收进视觉库。
+    // 主图容器优先；只有主容器拿不到时才退回 og:image，最后才整页兜底扫描，
+    // 避免把相关推荐/更多灵感里的无关 pin 一起收进视觉库，也避免同一 pin 重复收两张。
     for (const img of Array.from(
       doc.querySelectorAll(
-        '[data-testid="pin-closeup-image"] img, [data-testid="closeup-image"] img, [data-testid="pin-closeup"] img',
+        '[data-testid="pin-closeup-image"] img, [data-testid="closeup-image"] img, [data-testid="pin-closeup"] img, [data-testid="closeup"] img',
       ),
     )) {
       pushImage(img);
     }
-    const og = metaContent(doc, 'meta[property="og:image"]');
-    if (og) {
-      const resolved = absoluteUrl(og, base);
-      if (!isPinterestJunkUrl(resolved)) {
-        const upgraded = upgradePinterestImageUrl(resolved);
-        if (!images.includes(upgraded)) images.push(upgraded);
+    if (images.length === 0) {
+      const og = metaContent(doc, 'meta[property="og:image"]');
+      if (og) {
+        const resolved = absoluteUrl(og, base);
+        if (!isPinterestJunkUrl(resolved)) {
+          const upgraded = upgradePinterestImageUrl(resolved);
+          if (!images.includes(upgraded)) images.push(upgraded);
+        }
       }
     }
     if (images.length === 0) {
@@ -245,11 +272,26 @@ export function parsePinterestContent(doc: Document, pageUrl: string): Pinterest
   } else {
     const grid = Array.from(
       doc.querySelectorAll(
-        '[data-testid="board-feed"] img, [data-testid="grid"] img, [data-testid="pin"] img',
+        '[data-testid="board-feed"] img, [data-testid="grid"] img, [data-testid="pin"] img, [data-testid="pin-card"] img, .PinCard img',
       ),
     );
-    const scope = grid.length > 0 ? grid : Array.from(doc.querySelectorAll('img'));
-    for (const img of scope) pushImage(img);
+    let scope = grid;
+    if (scope.length === 0) {
+      scope = Array.from(
+        doc.querySelectorAll(
+          'a[href*="/pin/"] img',
+        ),
+      ).filter((img) => !img.closest('header, nav, footer, [data-testid*="related" i]'));
+    }
+    if (scope.length === 0) scope = Array.from(doc.querySelectorAll('img'));
+    for (const img of scope) {
+      if (isPinterestRelatedImage(img)) continue;
+      const card = img.closest(
+        '[data-testid="pin"], [data-testid="pin-card"], .PinCard, [data-grid-item]',
+      );
+      if (card && pinterestCardIsVideo(card)) continue;
+      pushImage(img);
+    }
   }
   if (images.length === 0) return null;
 
@@ -271,6 +313,7 @@ export function parsePinterestContent(doc: Document, pageUrl: string): Pinterest
     ) || null;
   return {
     kind,
+    mediaKind: kind === 'pin' && pinterestPinIsVideo(doc, pageUrl) ? 'video' : 'image',
     title: title || description.slice(0, 40) || (kind === 'pin' ? t('Pinterest 图片') : t('Pinterest 图板')),
     description,
     author,
@@ -321,11 +364,14 @@ export const pinterestSiteAdapter: SiteAdapter = {
     const kind = pinterestPageKind(url);
     if (!kind) return null;
     const content = parsePinterestContent(doc, url);
+    const mediaKind: PinterestMediaKind =
+      kind === 'pin' && pinterestPinIsVideo(doc, url) ? 'video' : 'image';
     if (!content) {
       return {
         siteId: 'pinterest',
         siteLabel: 'Pinterest',
         pageKind: kind,
+        mediaKind,
         badgeText: t('已识别：Pinterest'),
         description: t('还没读取到图片，请等待页面加载完成后再剪藏。'),
         preferredTab: 'images',
@@ -335,14 +381,19 @@ export const pinterestSiteAdapter: SiteAdapter = {
       siteId: 'pinterest',
       siteLabel: 'Pinterest',
       pageKind: kind,
+      mediaKind,
       badgeText:
         kind === 'pin'
           ? t('已识别：Pinterest 图片')
-          : tf('已识别：Pinterest 图板（{0} 张）', content.images.length),
+          : kind === 'list'
+            ? tf('已识别：Pinterest 图片列表（{0} 张）', content.images.length)
+            : tf('已识别：Pinterest 图板（{0} 张）', content.images.length),
       description:
         kind === 'pin'
           ? t('保存原图与描述；切到「页面图片」可单独收图。')
-          : t('按图板顺序收齐全部 pin 原图，适合批量入库视觉素材。'),
+          : kind === 'list'
+            ? t('列表没有唯一目标，进入挑图只保存选中的原图。')
+            : t('按图板顺序收齐全部 pin 原图，适合批量入库视觉素材。'),
       preferredTab: 'images',
       imageCountHint: content.images.length,
     };
@@ -360,18 +411,72 @@ export const pinterestSiteAdapter: SiteAdapter = {
     return { ok: true, article };
   },
   collectImages: async (doc, _win, url): Promise<SiteCollectedImages | null> => {
+    const kind = pinterestPageKind(url);
+    if (!kind) return null;
     const content = parsePinterestContent(doc, url);
     if (!content) return null;
-    const images: CollectedPageImage[] = content.images.map((imageUrl) => ({
-      url: imageUrl,
-      alt: content.title,
-      caption: content.author ? tf('作者：{0}', content.author) : '',
-      width: 0,
-      height: 0,
-      author: content.author ?? undefined,
-      sourceUrl: cleanPinterestUrl(url),
-      previewUrl: imageUrl,
-    }));
+    if (kind === 'pin' && content.mediaKind === 'video') {
+      return {
+        pageUrl: url,
+        pageTitle: content.title,
+        author: content.author,
+        sourceUrl: cleanPinterestUrl(url),
+        images: [],
+      };
+    }
+    let images: CollectedPageImage[];
+    if (kind === 'pin') {
+      images = content.images.map((imageUrl) => ({
+        url: imageUrl,
+        alt: content.title,
+        caption: content.description,
+        width: 0,
+        height: 0,
+        author: content.author ?? undefined,
+        sourceUrl: cleanPinterestUrl(url),
+        previewUrl: imageUrl,
+      }));
+    } else {
+      // 图板页逐卡解析，保留每张作品自己的标题、作者、原 pin 链接；视频卡不混入图片收图。
+      const cards = Array.from(
+        doc.querySelectorAll(
+          '[data-testid="pin"], [data-testid="pin-card"], .PinCard, [data-grid-item]',
+        ),
+      );
+      const seen = new Set<string>();
+      const fromCards: CollectedPageImage[] = [];
+      for (const card of cards) {
+        if (pinterestCardIsVideo(card)) continue;
+        const candidate = parsePinterestCard(card, url);
+        if (!candidate || seen.has(candidate.image)) continue;
+        seen.add(candidate.image);
+        fromCards.push({
+          url: candidate.image,
+          alt: candidate.title || candidate.alt || content.title,
+          caption: candidate.description,
+          width: 0,
+          height: 0,
+          ...(candidate.author ? { author: candidate.author } : {}),
+          sourceUrl: candidate.sourceUrl,
+          previewUrl: candidate.image,
+        });
+      }
+      images =
+        fromCards.length > 0
+          ? fromCards
+          : content.images
+              .filter((imageUrl) => !seen.has(imageUrl))
+              .map((imageUrl) => ({
+                url: imageUrl,
+                alt: content.title,
+                caption: '',
+                width: 0,
+                height: 0,
+                author: content.author ?? undefined,
+                sourceUrl: cleanPinterestUrl(url),
+                previewUrl: imageUrl,
+              }));
+    }
     return {
       pageUrl: url,
       pageTitle: content.title,
@@ -418,7 +523,7 @@ function pinterestImageScore(raw: string, upgraded: string, descriptor = ''): nu
 function isPinterestRelatedImage(img: Element): boolean {
   return Boolean(
     img.closest(
-      '[data-testid="related-pins"], [data-testid*="related" i], [data-testid*="recommend" i], [class*="related" i], header, nav, footer',
+      '[data-testid="related-pins"], [data-testid*="related" i], [data-testid*="recommend" i], [data-testid*="sponsored" i], [data-testid*="promoted" i], [class*="related" i], [class*="sponsored" i], header, nav, footer',
     ),
   );
 }
@@ -502,6 +607,14 @@ function pinterestCardText(root: Element, selectors: string[]): string {
 
 /** 单张卡片（列表 / 图板 / 首页）解析：只读传入的那张卡片节点。 */
 export function parsePinterestCard(card: Element, pageUrl: string): PinterestPinCandidate | null {
+  if (pinterestCardIsVideo(card)) return null;
+  if (
+    card.closest(
+      '[data-testid="related-pins"], [data-testid*="related" i], [data-testid*="recommend" i], [data-testid*="sponsored" i], [data-testid*="promoted" i], [class*="sponsored" i], [class*="promoted" i], [aria-label*="sponsored" i], [aria-label*="promoted" i]',
+    )
+  ) {
+    return null;
+  }
   // 相对 pin 链接与图片一律按来源页地址补全，不能落到 jsdom/空白文档的 baseURI。
   const base = pageUrl || 'https://www.pinterest.com/';
   const image = pickPinterestImage(card, base);
@@ -541,6 +654,7 @@ export function parsePinterestCard(card: Element, pageUrl: string): PinterestPin
 
 /** pin 详情页：只读主图容器，排除相关推荐与头像。 */
 export function parsePinterestPinDetail(doc: Document, pageUrl: string): PinterestPinCandidate | null {
+  if (pinterestPinIsVideo(doc, pageUrl)) return null;
   const base = doc.baseURI && doc.baseURI !== 'about:blank' ? doc.baseURI : pageUrl;
   const scope =
     doc.querySelector(

@@ -1530,3 +1530,21 @@ fn inline_stage_stays_opaque_and_dark_under_native_player() {
     assert!(stage_body.contains(".bg(crate::palette::inline_video_stage())"));
     assert!(!stage_body.contains("p.canvas"));
 }
+
+#[::core::prelude::v1::test]
+fn x_post_meta_only_hides_generated_prefix_and_preserves_offsets() {
+    let mut item = base_article("cap_x_old", "第一句。", Some("https://x.com/alice/status/123"));
+    item.author = Some("Alice (@alice)".into());
+    item.published_at = Some("2026-12-26T09:04:00Z".into());
+    let meta = "*作者：Alice (@alice) · 发布：2026-12-26*";
+    let raw = format!("{meta}\n\n第一句。\n\n{meta}");
+    assert!(should_hide_duplicate_title(&item, &raw));
+    let (display, map, _) = crate::AppView::build_reader_display(Some(&item), &raw, false);
+    assert_eq!(display.matches(meta).count(), 1);
+    let at = display.find("第一句。").unwrap();
+    assert_eq!(&raw[map.to_source(at..at+"第一句。".len())], "第一句。");
+    assert!(!should_hide_duplicate_title(&item, "<!--fullfold-x-article-->\n\n第一句。"));
+    let other = raw.replace("Alice", "Bob");
+    assert!(crate::AppView::build_reader_display(Some(&item), &other, false).0.contains("Bob"));
+    assert!(is_generic_image_alt("Article cover image"));
+}

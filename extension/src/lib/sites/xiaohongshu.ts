@@ -303,10 +303,8 @@ export function noteFromMainWorld(
 }
 
 function noteScope(doc: Document): Element | null {
-  return (
-    doc.querySelector('.note-container, #noteContainer, .note-detail-mask, .note-detail') ??
-    null
-  );
+  return doc.querySelector('#noteContainer, .note-container') ??
+    doc.querySelector('.note-detail-mask, .note-detail');
 }
 
 const XHS_EXCLUDED =
@@ -351,22 +349,26 @@ function descTextOf(el: Element | null): string {
     .trim();
 }
 
-/** 作者区头像：只认笔记作者区，不读评论/推荐流，逐属性跳过 data/blob 占位图。 */
-function domAuthorAvatar(doc: Document): string | null {
-  const scope = noteScope(doc);
-  if (!scope) return null;
+const XHS_AUTHOR_IMAGE = '.author-wrapper img, .author img, .author-container img, .author-avatar img, .avatar-wrapper img, img.author-avatar';
+
+/** 只在指定作品内查找头像，跳过懒加载占位与评论作者。 */
+export function xhsAuthorAvatar(scope: Element, card = false): string | null {
   for (const img of Array.from(
-    scope.querySelectorAll(
-      '.author-wrapper img, .author img, .author-container img, .avatar img, .author-avatar img, .avatar-wrapper img, img.avatar',
-    ),
+    scope.querySelectorAll(card ? XHS_AUTHOR_IMAGE : `${XHS_AUTHOR_IMAGE}, .avatar img, img.avatar`),
   )) {
-    if (insideExcluded(img) || img.closest('.comment-item, #note-comments, .feeds-container, .recommend-container')) continue;
-    for (const attr of ['data-src', 'src']) {
-      const avatar = cleanAvatarUrl(img.getAttribute(attr));
+    const excluded = img.closest(XHS_EXCLUDED);
+    if (excluded && excluded !== scope && scope.contains(excluded)) continue;
+    for (const raw of [img.getAttribute('data-src'), img.getAttribute('data-original'), (img as HTMLImageElement).currentSrc, img.getAttribute('src')]) {
+      const avatar = cleanAvatarUrl(raw);
       if (avatar) return avatar;
     }
   }
   return null;
+}
+
+function domAuthorAvatar(doc: Document): string | null {
+  const scope = noteScope(doc);
+  return scope ? xhsAuthorAvatar(scope) : null;
 }
 
 function domFallbackNote(doc: Document, pageUrl: string): XhsNote | null {

@@ -133,6 +133,10 @@ struct WireArticle {
     /// 可选 AI 对话结构化归档；普通网页载荷缺省。
     #[serde(default)]
     chat: Option<fullfold_core::ChatArchive>,
+    #[serde(default)]
+    quote_avatars: Vec<Option<String>>,
+    #[serde(default)]
+    require_all_images: bool,
 }
 
 fn default_role() -> String {
@@ -337,6 +341,8 @@ pub(crate) fn parse_capture(bytes: &[u8]) -> Result<CapturePayload, WireError> {
                 reading_min: article.reading_min,
                 template: article.template,
                 chat: article.chat,
+                quote_avatars: article.quote_avatars,
+                require_all_images: article.require_all_images,
             })
         }
     };

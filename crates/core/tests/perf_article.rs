@@ -36,6 +36,7 @@ fn perf_article_1mb() {
             reading_min: 20,
             template: None,
             chat: None,
+            ..CaptureArticle::default()
         }),
         ..Default::default()
     };

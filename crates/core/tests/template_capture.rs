@@ -95,6 +95,7 @@ fn article_payload(template: Option<ClipTemplate>, markdown: &str, refresh: bool
             reading_min: 1,
             template,
             chat: None,
+            ..CaptureArticle::default()
         }),
         refresh,
         ..Default::default()

@@ -1318,6 +1318,44 @@ describe('弹窗：方案 A 自动匹配', () => {
 });
 
 describe('弹窗：三站点主动适配', () => {
+  it.each([
+    ['unsplash', 'photo', 'https://unsplash.com/photos/aaAbbbCCCCC', 'https://images.unsplash.com/photo-1'],
+    ['pinterest', 'pin', 'https://www.pinterest.com/pin/123/', 'https://i.pinimg.com/originals/a/b/c/photo.jpg'],
+  ] as const)('%s 单图主按钮只提交图片', async (siteId, pageKind, pageUrl, imageUrl) => {
+    const control = newControl({
+      pageUrl, images: [{ ...pageImages(1)[0], url: imageUrl }], captureBodies: [],
+      siteProbe: { siteId, pageKind, siteLabel: siteId, description: '', badgeText: siteId },
+    });
+    await loadPopup(control);
+    expect(document.getElementById('save-article-label')?.textContent).toBe('收原图');
+    click('save-article-btn');
+    await vi.waitFor(() => expect(control.captureBodies?.[0]?.kind).toBe('images'), { timeout: 5000 });
+    expect(control.captureCalls).toBe(1);
+  });
+
+  it('详情没有原图时不提交文章或图片', async () => {
+    const control = newControl({
+      pageUrl: 'https://unsplash.com/photos/abc', images: [],
+      siteProbe: { siteId: 'unsplash', pageKind: 'photo', siteLabel: 'Unsplash', description: '', badgeText: 'Unsplash' },
+    });
+    await loadPopup(control);
+    click('save-article-btn');
+    await vi.waitFor(() => expect(document.body.textContent).toContain('无法确认当前作品的原图'));
+    expect(control.captureCalls).toBe(0);
+  });
+
+  it('首页主按钮只进入挑图，不自动保存', async () => {
+    const control = newControl({
+      pageUrl: 'https://unsplash.com/', images: pageImages(2),
+      siteProbe: { siteId: 'unsplash', pageKind: 'gallery', siteLabel: 'Unsplash', description: '', badgeText: 'Unsplash' },
+    });
+    await loadPopup(control);
+    expect(document.getElementById('save-article-label')?.textContent).toBe('挑选本页图片');
+    click('save-article-btn');
+    await vi.waitFor(() => expect(document.querySelectorAll('#pick-grid .pick-item')).toHaveLength(2));
+    expect(control.captureCalls).toBe(0);
+  });
+
   it('Unsplash 照片页自动切「页面图片」并显示识别徽章', async () => {
     const control = newControl({
       pageUrl: 'https://unsplash.com/photos/abc',
@@ -1343,11 +1381,14 @@ describe('弹窗：三站点主动适配', () => {
       { timeout: 4000 },
     );
     expect(control.scanCalls).toBe(1);
+    (document.getElementById('tags-input') as HTMLInputElement).value = '旅行,建筑';
     click('pick-view-all');
     await vi.waitFor(
       () => expect(control.contentMessages?.some((item) => item.message.type === 'fullfold-open-gallery')).toBe(true),
       { timeout: 4000 },
     );
+    expect(control.contentMessages?.find((entry) => entry.message.type === 'fullfold-open-gallery')?.message.options)
+      .toEqual({ tags: ['旅行', '建筑'] });
     expect(control.scanCalls).toBe(1);
   });
 

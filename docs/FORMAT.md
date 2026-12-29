@@ -26,6 +26,7 @@
       videos/<vid>.jpg|png|webp、videos/<vid>.mp4   # 视频专属封面与下载后的播放文件
       .download.lock                    # 下载中 token 哨兵（仅 token 文本，无常驻打开句柄；空闲时不存在）
       site-icon.png / avatar.png        # 可选站点图标与作者头像
+      quote-avatar-<序号>.png           # 可选 X 引用作者头像
     versions/<13位毫秒时间戳>-<rev>.md    # 文章 Quiet 版本快照（可选）
   .fullfold/                            # 元数据目录（旧库存在 .tuxia/ 且无 .fullfold/ 时沿用 .tuxia/）
     library.json                        # 库身份、revision、文件夹树、空间标签、待清理文件夹
@@ -65,6 +66,7 @@
   - **派生缓存**：可由原件重算的数据——`palette`、`palette_version`（主色板及算法版本）。
 - **媒体标注输入边界**：历史 `item.json` 中超过 200 条或 800 字的记录读取时原样返回、不截断不丢弃；只有新增/修改输入才校验上限，纯删除允许清理历史超限项。
 - **文章正文**：`files/content.md` 必填（缺失打开文章返回 `Corrupt`）；`files/snapshot.html` 可选（缺失回退纯净阅读，清洗保留 `<head>`/`<style>`、去脚本）；正文图片引用相对条目目录的 `files/inline/<sha8>.<ext>` 或 `files/cover.<ext>`，尺寸记录在 `inline_images`，封面宽高同时写入条目 `width`/`height`。
+- **X 引用作者头像**：引用作者行末的 `<!--fullfold-quote-avatar:files/quote-avatar-N.png-->` 引用同条目内的独立 PNG 小图。头像不进入封面、正文配图或图库配图目录。旧条目与缺失文件在阅读器里显示占位。
 
 ## 4. `library.json` 与写事务
 

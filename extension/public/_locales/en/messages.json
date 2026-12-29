@@ -1,4 +1,10 @@
 {
+    "originalImageUnavailable": {
+        "message": "Could not identify the original image. Refresh and try again."
+    },
+    "inlineClippingFullArticle": {
+        "message": "Clipping full article…"
+    },
     "appName": {
         "message": "Fullfold Capture",
         "description": "Extension name"
@@ -2659,8 +2665,7 @@
     "blockedChallengePage": {
         "message": "This page was blocked by the site's anti-bot/security check (Cloudflare). Nothing was saved; complete the check in your browser or try again later.",
         "description": "Cloudflare challenge page"
-    }
-,
+    },
     "ffAiChat01": {
         "message": "This page is not an AI chat page",
         "description": "AI chat archive"
@@ -2760,5 +2765,55 @@
     "ffAiChat25": {
         "message": "Already up to date; the image is already in your library",
         "description": "AI chat archive"
+    },
+    "ffImageSite1": {
+        "message": "No original image found to save. Refresh the page and try again.",
+        "description": "image site capture"
+    },
+    "ffImageSite2": {
+        "message": "Original image saved",
+        "description": "image site capture"
+    },
+    "ffImageSite3": {
+        "message": "Save failed: ",
+        "description": "image site capture"
+    },
+    "ffImageSite4": {
+        "message": "Extracting the original image…",
+        "description": "image site capture"
+    },
+    "ffImageSite5": {
+        "message": "Only the selected work is parsed; the whole page is not scanned.",
+        "description": "image site capture"
+    },
+    "ffImageSite6": {
+        "message": "Could not extract this work",
+        "description": "image site capture"
+    },
+    "ffPinterestList1": {
+        "message": "Pinterest image list detected ({0} images)",
+        "description": "image site capture"
+    },
+    "ffPinterestList2": {
+        "message": "This list has no single target; pick only the images you want to save.",
+        "description": "image site capture"
+    },
+    "ffXArticleNoAccess": {
+        "message": "X did not provide the full article. Check that you have access and try again."
+    },
+    "ffXArticleSaveFailed": {
+        "message": "Could not save the full article"
+    },
+    "ffXArticleMediaLimit": {
+        "message": "This article exceeds the image limit and could not be saved in full."
+    },
+    "ffXArticleMediaFailed": {
+        "message": "Some article images could not be saved. Please try again."
+    },
+    "ffXArticleNoLink": {
+        "message": "Could not find the X article link. Open the original article or try again."
+    },
+    "ffXArticleReadFailed": {
+        "message": "Could not read the full X article. Check that you can open it and try again."
     }
 }

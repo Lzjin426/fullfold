@@ -156,6 +156,7 @@ impl AppView {
                 content_w,
                 social_slots,
             ))
+            .plugin(x_post::QuotePlugin::new(clip, weak.clone()))
             .plugin(source_info::MetaLinePlugin::new(weak.clone()))
             .plugin(source_info::KeywordsLinePlugin::new(weak.clone()))
             .plugin(source_info::CitationBlockPlugin::new(weak.clone()))
@@ -289,9 +290,10 @@ impl AppView {
         // 由模板滚动容器自行包含头部，不插占位块。
         let include_head = item.is_some_and(head_block::include_reader_head);
         let leading = head_block::leading_block_for_item(include_head, deck_marker);
-        let chat_plan = item
-            .and_then(|it| it.chat.as_ref())
-            .map(|archive| crate::ui::reader_chat::display_plan(md, archive));
+        let chat_plan = item.and_then(|it| {
+            it.chat.as_ref().map(|archive| crate::ui::reader_chat::display_plan(md, archive))
+                .or_else(|| x_post::display_plan(it, md))
+        });
         let (display, indent_map) = IndentMap::build_display_with_chat_translation(
             md,
             reader_indent,
@@ -319,9 +321,10 @@ impl AppView {
             .unwrap_or("");
         let include_head = item.is_some_and(head_block::include_reader_head);
         let leading = head_block::leading_block_for_item(include_head, deck_marker);
-        let chat_plan = item
-            .and_then(|it| it.chat.as_ref())
-            .map(|archive| crate::ui::reader_chat::display_plan(md, archive));
+        let chat_plan = item.and_then(|it| {
+            it.chat.as_ref().map(|archive| crate::ui::reader_chat::display_plan(md, archive))
+                .or_else(|| x_post::display_plan(it, md))
+        });
         let (display, indent_map) = IndentMap::build_display_with_chat_translation(
             md,
             reader_indent,

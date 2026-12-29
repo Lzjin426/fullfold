@@ -128,7 +128,7 @@ pub(crate) fn is_generic_image_alt(alt: &str) -> bool {
     }
     matches!(
         trimmed.to_ascii_lowercase().as_str(),
-        "image" | "img" | "photo" | "picture" | "图像" | "图片" | "封面" | "视频封面"
+        "article cover image" | "image" | "img" | "photo" | "picture" | "图像" | "图片" | "封面" | "视频封面"
     )
 }
 

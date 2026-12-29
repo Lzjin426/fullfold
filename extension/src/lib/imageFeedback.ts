@@ -4,6 +4,7 @@
  */
 import { tf } from './i18n';
 import type { BridgeHealth, CapturePayload } from './types';
+import { isImageSiteSource } from './imageSite';
 
 /** 主原图不可用、改用页面/站点较小可用版本时的提示；未降级返回空串。 */
 export function fallbackDegradedNote(count: number): string {
@@ -42,7 +43,7 @@ export function adaptPayloadForReceiver<T extends CapturePayload>(
   payload: T,
   health: BridgeHealth | null | undefined,
 ): AdaptedPayload<T> {
-  if (receiverSupportsOriginalPreview(health)) {
+  if (receiverSupportsOriginalPreview(health) || (payload.kind === 'images' && isImageSiteSource(payload.source.url))) {
     return { payload, converted: 0, formats: '', notes: [] };
   }
   let converted = 0;

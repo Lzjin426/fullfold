@@ -430,3 +430,88 @@ describe('Unsplash 单图页标题/日期/EXIF/快照回归', () => {
     }
   });
 });
+
+
+describe('Unsplash 首页与卡片元数据', () => {
+  it('首页与本地化首页归 gallery，详情仍是 photo', () => {
+    expect(unsplashPageKind('https://unsplash.com/')).toBe('gallery');
+    expect(unsplashPageKind('https://unsplash.com/zh')).toBe('gallery');
+    expect(unsplashPageKind('https://unsplash.com/zh/')).toBe('gallery');
+    expect(unsplashPageKind('https://unsplash.com/pt-BR/')).toBe('gallery');
+    expect(unsplashPageKind('https://unsplash.com/photos/abc-9P5xjNzkoGU')).toBe('photo');
+    expect(unsplashPageKind('https://unsplash.com/zh/photos/abc-9P5xjNzkoGU')).toBe('photo');
+  });
+
+  it('首页卡片：下载链接在作品锚点之前也只取作品原页，过滤头像/广告', async () => {
+    setBody(`
+      <header><a href="/photos/nav-AAAA"><img src="https://images.unsplash.com/photo-nav?w=400"></a></header>
+      <figure id="card-a" data-testid="asset-grid-masonry-figure">
+        <a class="downloadButtonContainer showOnHover" href="/photos/canal-night-MR5PWA0d8Ic/download">下载</a>
+        <a href="/photos/canal-night-MR5PWA0d8Ic">
+          <img src="https://images.unsplash.com/photo-123?ixid=abc&w=400&h=300&crop=faces&q=60"
+            srcset="https://images.unsplash.com/photo-123?ixid=abc&w=800 800w, https://images.unsplash.com/photo-123?ixid=abc&w=2400 2400w"
+            alt="Canal at night">
+        </a>
+        <a href="/@alice">Alice</a>
+      </figure>
+      <figure id="ad" data-testid="asset-grid-masonry-figure">
+        <a href="https://www.istockphoto.com/x"><img src="https://images.unsplash.com/photo-ad?w=1200"></a>
+      </figure>`);
+    const parsed = parseUnsplash(document, 'https://unsplash.com/');
+    expect(parsed?.kind).toBe('gallery');
+    expect(parsed?.items).toHaveLength(1);
+    expect(parsed?.items[0]).toMatchObject({
+      author: 'Alice',
+      sourceUrl: 'https://unsplash.com/photos/canal-night-MR5PWA0d8Ic',
+      alt: 'Canal at night',
+    });
+    expect(parsed?.items[0]?.url).toContain('ixid=abc');
+    expect(parsed?.items[0]?.url).not.toContain('crop=');
+    expect(parsed?.items[0]?.url).not.toContain('w=');
+    const collected = await unsplashSiteAdapter.collectImages?.(
+      document,
+      window,
+      'https://unsplash.com/',
+      {},
+    );
+    expect(collected?.sourceUrl).toBe('https://unsplash.com/');
+    expect(collected?.images[0]).toMatchObject({
+      alt: 'Canal at night',
+      author: 'Alice',
+      sourceUrl: 'https://unsplash.com/photos/canal-night-MR5PWA0d8Ic',
+    });
+  });
+
+  it('首页悬停卡片经 runInlineExtraction 只收当前卡片原图与原页', async () => {
+    const doc = new DOMParser().parseFromString(
+      `<!doctype html><html><body>
+        <figure id="card-a" data-testid="asset-grid-masonry-figure">
+          <a href="/photos/canal-night-MR5PWA0d8Ic/download">下载</a>
+          <img src="https://images.unsplash.com/photo-123?w=400&crop=faces" alt="Canal at night">
+          <a href="/photos/canal-night-MR5PWA0d8Ic">原页</a>
+          <a href="/@alice">Alice</a>
+        </figure>
+        <figure id="card-b" data-testid="asset-grid-masonry-figure">
+          <img src="https://images.unsplash.com/photo-other?w=400" alt="Other">
+          <a href="/photos/other-ABCDEFGHIJK">原页</a>
+        </figure>
+      </body></html>`,
+      'text/html',
+    );
+    doc.querySelector('#card-a')!.setAttribute('data-fullfold-inline-target', 'tok');
+    const result = await runInlineExtraction(doc, window, {
+      site: 'unsplash',
+      kind: 'unsplash-card',
+      selector: '[data-fullfold-inline-target="tok"]',
+      pageUrl: 'https://unsplash.com/',
+      pageTitle: 'Unsplash',
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.article.inlineImages).toHaveLength(1);
+    expect(result.article.inlineImages[0]).toContain('photo-123');
+    expect(result.article.inlineImages[0]).not.toContain('crop=');
+    expect(result.article.sourceUrl).toBe('https://unsplash.com/photos/canal-night-MR5PWA0d8Ic');
+    expect(result.article.author).toBe('Alice');
+  });
+});

@@ -30,6 +30,7 @@ fn capture_article(backend: &Fullfold, title: &str, url: &str, markdown: &str) -
             reading_min: 3,
             template: None,
             chat: None,
+            ..CaptureArticle::default()
         }),
         tags: Vec::new(),
         folders: Vec::new(),
@@ -391,6 +392,7 @@ fn recapture_overwrite_rebuilds_full_text_search_from_committed_body() {
             reading_min: 1,
             template: None,
             chat: None,
+            ..CaptureArticle::default()
         }),
         tags: Vec::new(),
         folders: Vec::new(),

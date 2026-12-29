@@ -307,11 +307,11 @@ describe('X 剪藏质量：长文章', () => {
     expect(article.xMeta).toMatchObject({ kind: 'article', count: 1, truncated: false });
 
     const markdown = article.markdown;
-    // 元信息行位于标题下方，封面与正文紧随其后。
-    const metaAt = markdown.indexOf('作者：Alice (@alice)');
+    // 元信息由阅读器头部展示，正文从封面起，不重复合成作者行。
+    expect(markdown).toMatch(/^<!--fullfold-x-article-->/);
+    expect(markdown).not.toContain('作者：Alice (@alice)');
     const coverAt = markdown.indexOf(`![](${X_ARTICLE_COVER})`);
-    expect(metaAt).toBeGreaterThanOrEqual(0);
-    expect(coverAt).toBeGreaterThan(metaAt);
+    expect(coverAt).toBeGreaterThan(0);
     expect(coverAt).toBeLessThan(markdown.indexOf('开篇段落：把长文章完整收进本地。'));
     expect(markdownImageTargets(markdown)).toEqual([
       X_ARTICLE_COVER,

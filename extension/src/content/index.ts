@@ -8,7 +8,7 @@
  *
  * 所有浮层都在独立 Shadow DOM 中，未激活时页面上零节点残留。
  */
-import { closeActiveGallery, openGallery, type GalleryPayload } from './gallery';
+import { closeActiveGallery, openGallery } from './gallery';
 import {
   handleDragSaveStorageChange,
   installDragSave,
@@ -58,7 +58,7 @@ function installMessageListener(): () => void {
     if (type === MSG_OPEN_GALLERY) {
       const payload = message as OpenGalleryMessage;
       closeRegion();
-      sendResponse(openGallery({ images: payload.images ?? [], pageUrl: payload.pageUrl, pageTitle: payload.pageTitle } as GalleryPayload));
+      sendResponse(openGallery({ ...payload, images: payload.images ?? [] }));
       return false;
     }
     if (type === MSG_SET_DRAG_SAVE) {

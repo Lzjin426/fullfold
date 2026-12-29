@@ -6,6 +6,7 @@ import {
   collectXThreadLive,
   detectXPageKind,
   expandXShowMore,
+  extractXArticleFromDocument,
   extractXFromDocument,
   hasXContent,
   isXArticleDocument,
@@ -21,6 +22,7 @@ import {
   shouldStopXScroll,
   stripNakedXMediaUrls,
   xEmptyStateMessage,
+  xArticlePreview,
   xTweetKey,
   xTweetRoot,
   xTweetArticles,
@@ -409,11 +411,8 @@ describe('X 长文章', () => {
     expect(article.author).toBe('sida (@s1dashu)');
     expect(article.published_at).toBe('2026-12-06T09:12:33.000Z');
     expect(article.cover).toBe('https://pbs.twimg.com/media/Cover?format=jpg&name=orig');
-    // 元信息行位于标题下方、正文（含封面图）之前。
-    expect(article.markdown).toContain('作者：sida (@s1dashu)');
-    expect(article.markdown.indexOf('作者：sida (@s1dashu)')).toBeLessThan(
-      article.markdown.indexOf('![](https://pbs.twimg.com/media/Cover?format=jpg&name=orig)'),
-    );
+    expect(article.markdown).toMatch(/^<!--fullfold-x-article-->/);
+    expect(article.markdown).not.toContain('作者：sida (@s1dashu)');
     expect(article.markdown).toContain('![](https://pbs.twimg.com/media/Cover?format=jpg&name=orig)');
     expect(article.markdown.indexOf('![](')).toBeLessThan(article.markdown.indexOf('以前把 X 长文章剪藏下来'));
   });
@@ -480,6 +479,66 @@ describe('X 长文章', () => {
     expect(extracted.markdown).toContain('正文第一段，登录态下长文章也必须完整提取。');
     expect(extracted.markdown).not.toContain('profile_images');
   });
+});
+
+describe('从新版 X 信息流保存独立全文', () => {
+  const feedUrl = 'https://x.com/home';
+  const detailUrl = 'https://x.com/alice/status/2137605067582923055';
+  const card = '<a class="group/article-card" href="/alice/status/2137605067582923055"><img src="https://pbs.twimg.com/media/Cover.jpg" alt="Article cover image"><strong>独立标题</strong><div>预览摘要。</div></a>';
+
+  it('保存点中的规范详情地址，引用卡片与跨域跳转不当作主帖长文', () => {
+    const feed = parse(`<article>${card}</article><article><div data-testid="tweetText">原帖正文</div><div data-testid="quoteTweet"><div data-testid="User-Name">Alice @alice</div>${card}</div></article>`);
+    const [main, quote] = Array.from(feed.querySelectorAll('article'));
+    expect(xArticlePreview(main, feedUrl)).toEqual({ url: detailUrl });
+    expect(extractXArticleFromDocument(detailUrl, feed, true)).toBeNull();
+    expect(xArticlePreview(quote, feedUrl)).toBeNull();
+    const post = parse(tweetHtml({ id: '42', handle: '@alice', text: '推荐这篇文章：<a href="https://x.com/i/article/123456">原文链接</a>' }));
+    expect(xArticlePreview(post.querySelector('article')!, feedUrl)).toBeNull();
+    expect(extractXFromDocument('https://x.com/alice/status/42', '', post)?.xMeta?.kind).toBe('post');
+    const foreign = parse('<article><a class="group/article-card" href="https://example.com/alice/status/123">不可用</a></article>');
+    expect(xArticlePreview(foreign.querySelector('article')!, feedUrl)).toEqual({ url: null });
+  });
+
+  it('只认详情的正文区域，拒绝仅封面，收齐所有正文段及配图且去掉通用图注', () => {
+    const view = (body: string) => parse(`<header><h1>Home</h1></header><main><article>
+      <div data-article-part="author"><a href="/alice">Alice</a><a href="/alice">@alice</a></div>
+      <img src="https://pbs.twimg.com/media/Cover.jpg" alt="Article cover image">
+      <h1 data-article-part="title">独立标题</h1>
+      <div data-article-part="body">${body}</div>
+      <p>回复不属于正文</p></article></main>`);
+    expect(extractXArticleFromDocument(detailUrl, view(''), true)).toBeNull();
+    const doc = view(`<div class="x-article-body">
+      <div data-article-body-html><p>第一段正文。</p></div>
+      <div data-article-body-html><figure><img src="https://pbs.twimg.com/media/Middle.png"><figcaption>有意义的说明</figcaption></figure><p>中间段正文。</p></div>
+      <div data-article-body-html><p>最后一段正文。</p></div>
+    </div>`);
+    const article = extractXArticleFromDocument(detailUrl, doc, true)!;
+    expect(article.title).toBe('独立标题');
+    expect(article.author).toBe('Alice (@alice)');
+    expect(article.markdown).toMatch(/第一段正文[\s\S]*有意义的说明[\s\S]*中间段正文[\s\S]*最后一段正文/);
+    expect(article.markdown).not.toMatch(/Home|Article cover image|回复不属于正文/);
+    expect(article.inlineImages).toHaveLength(1);
+  });
+});
+
+it('新版引用卡片保留自己的头像、昵称、账号、日期和原帖链接', () => {
+  const doc = parse(tweetHtml({
+    id: '2136750081756086401', handle: '@alice', text: '主帖。',
+    extra: `<img src="https://pbs.twimg.com/profile_images/1/main.jpg">
+      <div data-slot="embedded-tweet-frame" role="link" data-href="/bob/status/2136730646139842960">
+        <a href="/bob/status/2136730646139842960"></a><article>
+          <div class="x-middot-group"><div><img src="https://pbs.twimg.com/profile_images/2/quote.jpg"><span>Bob</span><span>@bob</span></div><span>Dec 26</span></div>
+          <div data-testid="tweetText">引用正文。</div>
+        </article>
+      </div>`,
+  }));
+  const url = 'https://x.com/alice/status/2136750081756086401';
+  const article = extractXFromDocument(url, '', doc)!;
+  expect(article.authorAvatarUrl).toBe('https://pbs.twimg.com/profile_images/1/main.jpg');
+  expect(article.quoteAvatarUrls).toEqual(['https://pbs.twimg.com/profile_images/2/quote.jpg']);
+  expect(article.markdown).toContain('引用 Bob (@bob)** · 2026-12-26 · [查看原帖](https://x.com/bob/status/2136730646139842960)');
+  expect(article.markdown).toContain('引用正文。');
+  expect(article.inlineImages).toEqual([]);
 });
 
 describe('X 选择器静态守卫', () => {

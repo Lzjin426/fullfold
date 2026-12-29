@@ -9,6 +9,19 @@ import { captureIconDataUrl, credentialsForPageUrl, type SiteIconDeps } from './
 export const AUTHOR_AVATAR_SIZE = 96;
 /** 头像 PNG data URL 与原始 PNG 字节上限：与扩展/核心载荷契约同步（256KB）。 */
 export const AUTHOR_AVATAR_MAX_BYTES = 256 * 1024;
+/** Independent avatar slots in one capture, matching the local bridge and Core. */
+export const MAX_QUOTE_AVATARS = 30;
+
+export async function captureQuoteAvatars(urls: string[], pageUrl: string): Promise<Array<string | null>> {
+  const avatars: Array<string | null> = [];
+  for (let start = 0; start < Math.min(urls.length, MAX_QUOTE_AVATARS); start += 4) {
+    avatars.push(...await Promise.all(
+      urls.slice(start, Math.min(start + 4, MAX_QUOTE_AVATARS))
+        .map((url) => captureAuthorAvatar(url, {}, pageUrl)),
+    ));
+  }
+  return avatars;
+}
 
 /**
  * 采集作者头像；返回 `data:image/png;base64,...`，失败返回 null。

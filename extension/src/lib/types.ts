@@ -63,6 +63,10 @@ export interface CaptureArticle {
   template?: ClipTemplate;
   /** AI 对话结构化归档（轮次/角色/块类型/图片 Prompt）；普通文章缺省。 */
   chat?: import('./aiChat/types').ChatArchive;
+  /** Dedicated PNG avatar slots. A null slot leaves that quote's placeholder visible. */
+  quote_avatars?: Array<string | null>;
+  /** A complete capture can require all content images to be stored atomically. */
+  require_all_images?: boolean;
 }
 
 export interface ImagesCapturePayload {

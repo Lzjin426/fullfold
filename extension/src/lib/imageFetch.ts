@@ -1,3 +1,4 @@
+import { isImageSiteOriginalUrl } from './imageSite';
 import type { CapturePayload } from './types';
 
 export const MAX_INLINE_IMAGE_BYTES = 12 * 1024 * 1024;
@@ -659,7 +660,9 @@ async function fetchOneImageOutcomeOnce(
   doFetch: typeof fetch,
   transcodeDeps: TranscodeDeps,
   budget: InFlightByteBudget,
+  originalOnly = false,
 ): Promise<FetchOutcome> {
+  if (originalOnly && !isImageSiteOriginalUrl(url)) return { kind: 'failed', reason: 'not_original' };
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
   try {
@@ -668,6 +671,9 @@ async function fetchOneImageOutcomeOnce(
       signal: controller.signal,
     });
     if (!res.ok) return { kind: 'failed', reason: `http_${res.status}` };
+    if (originalOnly && res.url && !isImageSiteOriginalUrl(res.url)) {
+      return { kind: 'failed', reason: 'not_original' };
+    }
     // 超 12MB 不读进内存：主图交给桌面端直连下载（保留原图）；降级候选则跳过。
     const declared = Number(res.headers.get('content-length') ?? 0);
     if (Number.isFinite(declared) && declared > MAX_INLINE_IMAGE_BYTES) return { kind: 'too_large' };
@@ -729,13 +735,15 @@ async function fetchOneImageOutcome(
   doFetch: typeof fetch,
   transcodeDeps: TranscodeDeps,
   budget: InFlightByteBudget,
+  originalOnly = false,
 ): Promise<LocalizedOutcome> {
-  const primary = await fetchOneImageOutcomeOnce(url, doFetch, transcodeDeps, budget);
+  const primary = await fetchOneImageOutcomeOnce(url, doFetch, transcodeDeps, budget, originalOnly);
   if (primary.kind === 'data') {
     return { kind: 'data', data: primary.data };
   }
   // 主图超 12MB 时留给桌面端直连原图（通常能完整保存），不静默换成较小候选。
   if (primary.kind === 'too_large') return { kind: 'too_large', reason: 'too_large' };
+  if (originalOnly) return { kind: 'failed', reason: primary.reason };
   for (const fallback of fallbackImageUrlCandidates(url, fallbackUrls)) {
     const retry = await fetchOneImageOutcomeOnce(fallback, doFetch, transcodeDeps, budget);
     if (retry.kind === 'data') {
@@ -805,6 +813,7 @@ export interface EnrichPayloadOptions {
   fetch?: typeof fetch;
   /** 测试可注入现代格式转码解码/编码器。 */
   transcode?: TranscodeDeps;
+  originalOnly?: boolean;
 }
 
 export interface ImageEnrichmentFallback {
@@ -911,7 +920,7 @@ export async function enrichPayloadWithImageBytes<T extends CapturePayload>(
     if (fallbackByUrl.has(image.url)) continue;
     fallbackByUrl.set(
       image.url,
-      Array.from(new Set([...(image.fallback_urls ?? []), ...fallbackImageUrlCandidates(image.url)])),
+      options.originalOnly ? [] : Array.from(new Set([...(image.fallback_urls ?? []), ...fallbackImageUrlCandidates(image.url)])),
     );
   }
   const urls = images.map((img) => img.url);
@@ -941,6 +950,7 @@ export async function enrichPayloadWithImageBytes<T extends CapturePayload>(
         fetchImpl,
         transcodeDeps,
         budget,
+        options.originalOnly,
       );
       if (outcome.kind === 'data') {
         cache.set(url, outcome);
@@ -965,7 +975,8 @@ export async function enrichPayloadWithImageBytes<T extends CapturePayload>(
   let fallbackCount = 0;
   const fallbacks: ImageEnrichmentFallback[] = [];
   const failed: Array<{ url: string; reason: string }> = [];
-  const nextImages = images.map((img) => {
+  const nextImages = images.flatMap((source) => {
+    const img = options.originalOnly ? { ...source, fallback_urls: undefined } : source;
     const outcome = cache.get(img.url);
     if (!outcome) {
       failed.push({ url: img.url, reason: 'budget_exceeded' });
@@ -973,6 +984,7 @@ export async function enrichPayloadWithImageBytes<T extends CapturePayload>(
     }
     if (outcome.kind !== 'data') {
       failed.push({ url: img.url, reason: outcome.reason ?? outcome.kind });
+      if (options.originalOnly && outcome.reason === 'not_original') return [];
       return img;
     }
     localized += 1;

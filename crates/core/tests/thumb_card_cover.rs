@@ -91,6 +91,7 @@ fn capture_article(backend: &Fullfold, slug: &str, cover_png: Vec<u8>) -> String
             reading_min: 1,
             template: None,
             chat: None,
+            ..CaptureArticle::default()
         }),
         ..Default::default()
     };

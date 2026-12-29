@@ -150,6 +150,7 @@ fn capture_article(
             reading_min: 0,
             template: None,
             chat: None,
+            ..CaptureArticle::default()
         }),
         ..Default::default()
     };
@@ -1010,6 +1011,7 @@ fn png_article_payload(source_url: &str, remote: &str, title: &str, refresh: boo
             reading_min: 1,
             template: None,
             chat: None,
+            ..CaptureArticle::default()
         }),
         ..Default::default()
     }

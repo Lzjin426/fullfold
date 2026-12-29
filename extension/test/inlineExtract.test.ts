@@ -61,7 +61,7 @@ describe('X 页内一键提取', () => {
           </div>
           <img src="https://pbs.twimg.com/profile_images/1/avatar.jpg" alt="头像">
           <div role="link" data-testid="quoteTweet">
-            <div data-testid="User-Name"><span>Bob</span><span>@bob</span></div>
+            <div data-testid="User-Name"><span>Bob</span><span>@bob</span><img src="https://pbs.twimg.com/profile_images/2/bob.jpg"></div>
             <div data-testid="tweetText">引用正文属于第二条。</div>
             <div data-testid="tweetPhoto">
               <img src="https://pbs.twimg.com/media/Quoted?format=jpg&name=small" alt="引用图">
@@ -102,6 +102,8 @@ describe('X 页内一键提取', () => {
     );
     expect(article.inlineImages.join(' ')).not.toContain('First');
     expect(article.inlineImages.join(' ')).not.toContain('profile_images');
+    expect(article.quoteAvatarUrls).toEqual(['https://pbs.twimg.com/profile_images/2/bob.jpg']);
+    expect(article.markdown).toContain('<!--fullfold-quote-avatar:files/quote-avatar-1.png-->');
     expect(article.snapshotHtml ?? '').toContain('第二条推文正文');
     expect(article.snapshotHtml ?? '').not.toContain('第一条推文正文');
     expect(article.snapshotHtml ?? '').not.toContain('data-fullfold-inline-host');
@@ -348,12 +350,13 @@ describe('小红书页内一键提取', () => {
           </a>
           <div class="footer">
             <span class="title">京都的慢早晨</span>
-            <span class="author"><span class="name">阿梨在路上</span></span>
+            <span class="author"><img class="author-avatar" src="data:image/png;base64,AA" data-src="//sns-avatar-qc.xhscdn.com/avatar/a.jpg"><span class="name">阿梨在路上</span></span>
           </div>
         </section>
         <section class="note-item" id="xhs-b">
           <a class="cover" href="/explore/aaaaaaaaaaaaaaaaaaaaaaaa"><img src="https://sns-webpic-qc.xhscdn.com/card/other.jpg" alt="别的">x</a>
           <div class="title">别的笔记</div>
+          <a class="author"><img class="author-avatar" src="https://sns-avatar-qc.xhscdn.com/avatar/b.jpg"><span class="name">第二作者</span></a>
         </section>
       </div>`);
     const selector = mark(doc, '#xhs-a');
@@ -369,12 +372,18 @@ describe('小红书页内一键提取', () => {
     const article = result.article;
     expect(article.title).toBe('京都的慢早晨');
     expect(article.author).toBe('阿梨在路上');
+    expect(article.authorAvatarUrl).toBe('https://sns-avatar-qc.xhscdn.com/avatar/a.jpg');
     expect(article.inlineImages).toEqual(['https://sns-webpic-qc.xhscdn.com/card/cover.jpg']);
     expect(article.inlineImages[0]).not.toContain('watermark');
     expect(article.sourceUrl).toBe(`https://www.xiaohongshu.com/explore/${NOTE_ID}`);
     expect(article.markdown).toContain('京都的慢早晨');
     expect(article.markdown).toContain('阿梨在路上');
     expect(article.inlineImages.join(' ')).not.toContain('other.jpg');
+    const second = await runInlineExtraction(doc, window, {
+      site: 'xiaohongshu', kind: 'xhs-card', selector: '#xhs-b',
+      pageUrl: 'https://www.xiaohongshu.com/explore',
+    });
+    expect(second.ok && second.article.authorAvatarUrl).toBe('https://sns-avatar-qc.xhscdn.com/avatar/b.jpg');
   });
 
   it('瀑布流卡片：读到视频/实况直链时写入 videos 与 live_video_url，无直链标记不伪造', async () => {

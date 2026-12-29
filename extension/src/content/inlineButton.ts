@@ -4,6 +4,7 @@
  * - 每个按钮独立 Shadow DOM，页面 CSS 无法污染；点击与 Enter/Space 不冒泡穿透原生操作；
  * - 原生 <button type="button"> 保留 Tab 焦点与键盘可达性，不劫持页面键盘导航。
  */
+import { t } from '../lib/i18n';
 import {
   inlineBrandMarkSvg,
   inlineButtonLabel,
@@ -355,6 +356,14 @@ const BASE_CSS = `
   display: block;
   animation: ff-spin 0.76s linear infinite;
 }
+:host([data-ff-article]) .ff-inline-btn[data-state="saved"] .ff-mark {
+  display: none;
+}
+:host([data-ff-article]) .ff-inline-btn[data-state="saved"]::after {
+  content: "✓";
+  font: bold 20px/1 system-ui;
+  color: #00a56a;
+}
 .ff-inline-btn[data-state="saved"] .ff-sheet {
   fill: currentColor;
 }
@@ -390,7 +399,7 @@ function hostLayoutCss(variant: InlineButtonVariant): string {
     case 'x-action':
       return (
         'display:flex!important;align-items:center!important;justify-content:center!important;' +
-        'flex:1 1 0%!important;min-width:34px!important;height:34px!important;' +
+        'flex:0 0 34px!important;align-self:center!important;height:20px!important;' +
         'margin:0 1px!important;padding:0!important;border:0!important;background:none!important;' +
         'line-height:1!important;position:static!important;float:none!important;'
       );
@@ -472,7 +481,9 @@ export function createInlineButton(options: InlineButtonOptions): InlineButtonHa
   let destroyed = false;
 
   const sync = (): void => {
-    const label = inlineButtonLabel(site, kind, currentState);
+    const label = currentState === 'busy' && host.hasAttribute('data-ff-article')
+      ? t('正在剪藏全文')
+      : inlineButtonLabel(site, kind, currentState);
     host.setAttribute('data-ff-state', currentState);
     button.dataset.state = currentState;
     button.setAttribute('aria-label', label);

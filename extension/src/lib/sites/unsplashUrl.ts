@@ -10,6 +10,8 @@ export type UnsplashPageKind = 'photo' | 'collection' | 'gallery';
 const GALLERY_S_PHOTOS_RE = /(?:^|\/)s\/photos(?:\/|$)/i;
 const GALLERY_TOPIC_RE = /(?:^|\/)t(?:\/|$)/i;
 const GALLERY_PROFILE_RE = /(?:^|\/)@[^/]+/;
+/** 首页与本地化首页（`/`、`/zh`、`/zh/`、`/pt-BR/`）同样属于作品列表。 */
+const GALLERY_HOME_RE = /^\/(?:[a-z]{2}(?:-[a-z]{2})?)?\/?$/i;
 const COLLECTION_RE = /(?:^|\/)collections(?:\/|$)/i;
 const PHOTO_PATH_RE = /(?:^|\/)(?:photos|premium_photo|premium_photos)\/[^/]+/i;
 const PREMIUM_FLAT_RE = /(?:^|\/)premium_photo(?:s)?[-_][^/]+/i;
@@ -30,7 +32,8 @@ export function unsplashPageKind(url: string): UnsplashPageKind | null {
     if (
       GALLERY_S_PHOTOS_RE.test(path) ||
       GALLERY_TOPIC_RE.test(path) ||
-      GALLERY_PROFILE_RE.test(path)
+      GALLERY_PROFILE_RE.test(path) ||
+      GALLERY_HOME_RE.test(path)
     ) {
       return 'gallery';
     }

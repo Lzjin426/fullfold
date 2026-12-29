@@ -185,6 +185,7 @@ fn video_capture_payload(cover_url: &str, share_url: &str, cover_bytes: &[u8]) -
             reading_min: 1,
             template: None,
             chat: None,
+            ..CaptureArticle::default()
         }),
         videos: vec![AttachedVideoPayload {
             id: Some("v1".to_string()),

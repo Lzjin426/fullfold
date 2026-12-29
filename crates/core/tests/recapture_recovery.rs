@@ -45,6 +45,7 @@ fn payload(title: &str, url: &str, markdown: &str, refresh: bool) -> CapturePayl
             reading_min: 1,
             template: None,
             chat: None,
+            ..CaptureArticle::default()
         }),
         tags: Vec::new(),
         folders: Vec::new(),

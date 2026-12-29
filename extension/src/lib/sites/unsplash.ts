@@ -47,33 +47,44 @@ function isUnsplashImage(raw: string): boolean {
   }
 }
 
-/** srcset 里分辨率最高的绝对地址。 */
+/** srcset（含懒加载 data-srcset）里分辨率最高的绝对地址。 */
 function largestSrc(img: Element, base: string): string {
-  const srcset = img.getAttribute('srcset') ?? '';
   let best = '';
   let bestScore = -1;
-  for (const part of srcset.split(',')) {
-    const bits = part.trim().split(/\s+/);
-    const raw = bits[0];
-    if (!raw) continue;
-    let url = raw;
-    try {
-      url = new URL(raw, base).href;
-    } catch {
-      continue;
-    }
-    const score = Number((bits[1] || '0').replace(/[^\d.]/g, '')) || 0;
-    if (score >= bestScore) {
-      best = url;
-      bestScore = score;
+  for (const attr of ['srcset', 'data-srcset']) {
+    const srcset = img.getAttribute(attr) ?? '';
+    if (!srcset) continue;
+    for (const part of srcset.split(',')) {
+      const bits = part.trim().split(/\s+/);
+      const raw = bits[0];
+      if (!raw) continue;
+      let url = raw;
+      try {
+        url = new URL(raw, base).href;
+      } catch {
+        continue;
+      }
+      if (!isUnsplashImage(url)) continue;
+      const score = Number((bits[1] || '0').replace(/[^\d.]/g, '')) || 0;
+      if (score >= bestScore) {
+        best = url;
+        bestScore = score;
+      }
     }
   }
-  const current = img.getAttribute('src') ?? '';
-  if (!best && current) {
-    try {
-      best = new URL(current, base).href;
-    } catch {
-      best = '';
+  if (!best) {
+    for (const attr of ['src', 'data-src', 'data-original']) {
+      const current = (img.getAttribute(attr) ?? '').trim();
+      if (!current) continue;
+      try {
+        const url = new URL(current, base).href;
+        if (isUnsplashImage(url)) {
+          best = url;
+          break;
+        }
+      } catch {
+        // ignore invalid candidate
+      }
     }
   }
   return isUnsplashImage(best) ? best : '';
@@ -615,17 +626,37 @@ function authorAvatarFromScope(scope: Element, base: string): string | null {
 }
 
 function sourceUrlOf(card: Element, base: string): string | null {
-  const link = card.querySelector('a[href*="/photos/"]') as HTMLAnchorElement | null;
-  const raw = link?.getAttribute('href');
-  if (!raw) return null;
-  try {
-    const u = new URL(raw, base);
-    u.search = '';
-    u.hash = '';
-    return u.href;
-  } catch {
-    return null;
+  const anchors = Array.from(
+    card.querySelectorAll('a[href*="/photos/"], a[href*="/premium_photo"]'),
+  );
+  const rank = (anchor: Element): number => {
+    const href = anchor.getAttribute('href') ?? '';
+    const hasWorkImage = Array.from(anchor.querySelectorAll('img')).some((img) => {
+      const raw = `${img.getAttribute('src') ?? ''} ${img.getAttribute('srcset') ?? ''} ${img.getAttribute('data-src') ?? ''} ${img.getAttribute('data-srcset') ?? ''}`;
+      return /images\.unsplash\.com|plus\.unsplash\.com/i.test(raw) && !/profile-/i.test(raw);
+    });
+    let score = 0;
+    if (/\/download(?:[?#/]|$)/i.test(href)) score -= 100;
+    if (hasWorkImage) score += 20;
+    if (/\/photos\/[^/]+\/(?:slashes|topics|collections)$/i.test(href)) score -= 5;
+    return score;
+  };
+  anchors.sort((a, b) => rank(b) - rank(a));
+  for (const link of anchors) {
+    const raw = link.getAttribute('href') ?? '';
+    if (!raw) continue;
+    try {
+      const u = new URL(raw, base);
+      // 卡片里的 /photos/<id>/download 是下载动作，不是作品原页；去掉末尾动作段。
+      u.pathname = u.pathname.replace(/\/download\/?$/i, '') || u.pathname;
+      u.search = '';
+      u.hash = '';
+      if (/\/(?:photos|premium_photo|premium_photos)\/[^/]+/i.test(u.pathname)) return u.href;
+    } catch {
+      // try next anchor
+    }
   }
+  return null;
 }
 
 function previewFor(url: string): string {
@@ -700,7 +731,11 @@ function isAdCard(card: Element): boolean {
 }
 
 function hasUnsplashImage(root: Element): boolean {
-  return Boolean(root.querySelector('img[src*="unsplash.com"], img[srcset*="unsplash.com"]'));
+  return Boolean(
+    root.querySelector(
+      'img[src*="unsplash.com"], img[srcset*="unsplash.com"], img[data-src*="unsplash.com"], img[data-srcset*="unsplash.com"]',
+    ),
+  );
 }
 
 function mainScope(doc: Document): Element {
@@ -804,13 +839,9 @@ export function parseUnsplash(doc: Document, pageUrl: string): {
   for (const card of Array.from(galleryScope.querySelectorAll('figure'))) {
     if (card.closest('header, nav, footer')) continue;
     if (isAdCard(card)) continue;
-    if (!card.querySelector('a[href*="/photos/"]')) continue;
-    // 卡片里第一张图可能是头像，逐张找第一张真正的作品图。
-    let item: UnsplashItem | null = null;
-    for (const img of Array.from(card.querySelectorAll('img'))) {
-      item = toItem(img, card, pageUrl);
-      if (item) break;
-    }
+    if (!card.querySelector('a[href*="/photos/"], a[href*="/premium_photo"]')) continue;
+    // 复用卡片单张解析：与页内一键收图共用过滤 / 无裁切升级 / 作者与原页规则。
+    const item = parseUnsplashCard(card, pageUrl);
     if (!item || seen.has(item.url)) continue;
     seen.add(item.url);
     items.push(item);
@@ -913,23 +944,32 @@ export const unsplashSiteAdapter: SiteAdapter = {
   collectImages: async (doc, _win, url): Promise<SiteCollectedImages | null> => {
     const parsed = parseUnsplash(doc, url);
     if (!parsed) return null;
-    const images: CollectedPageImage[] = parsed.items.map((item) => ({
-      url: item.url,
-      alt: item.alt,
-      caption: item.author ? tf('摄影师：{0}', item.author) : '',
-      width: 0,
-      height: 0,
-      author: item.author ?? undefined,
-      sourceUrl: item.sourceUrl ?? undefined,
-      previewUrl: item.previewUrl,
-      // 照片页主图的拍摄参数（Unsplash 原图多为剥离 EXIF 的压缩图）。
-      ...(parsed.kind === 'photo' && parsed.exif ? { exif: parsed.exif } : {}),
-    }));
+    const images: CollectedPageImage[] = parsed.items.map((item) => {
+      const author = item.author ?? parsed.author ?? undefined;
+      const sourceUrl = item.sourceUrl ?? (parsed.kind === 'photo' ? cleanPageUrl(url) : undefined);
+      const alt =
+        parsed.kind === 'photo' ? parsed.title || item.alt : item.alt || parsed.title;
+      return {
+        url: item.url,
+        alt,
+        caption: author ? tf('摄影师：{0}', author) : '',
+        width: 0,
+        height: 0,
+        ...(author ? { author } : {}),
+        ...(sourceUrl ? { sourceUrl } : {}),
+        previewUrl: item.previewUrl,
+        // 照片页主图的拍摄参数（Unsplash 原图多为剥离 EXIF 的压缩图）。
+        ...(parsed.kind === 'photo' && parsed.exif ? { exif: parsed.exif } : {}),
+      };
+    });
     return {
       pageUrl: url,
       pageTitle: parsed.title,
       author: parsed.author,
-      sourceUrl: parsed.items[0]?.sourceUrl ?? url,
+      sourceUrl:
+        parsed.kind === 'photo'
+          ? parsed.items[0]?.sourceUrl ?? cleanPageUrl(url)
+          : cleanPageUrl(url),
       images,
     };
   },

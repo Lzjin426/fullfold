@@ -76,6 +76,8 @@ export interface InlineCaptureMessage {
   token: string;
   pageUrl?: string;
   pageTitle?: string;
+  /** An X Article preview's exact detail URL, captured before the feed can recycle the card. */
+  xArticleUrl?: string;
 }
 
 export type ScreenshotMode = 'region';
@@ -130,6 +132,7 @@ export interface OpenGalleryMessage {
   images: CollectedPageImage[];
   pageUrl: string;
   pageTitle: string;
+  options?: CaptureOptions;
 }
 
 export interface StartCaptureMessage {

@@ -625,6 +625,7 @@ mod snapshot;
 mod article;
 pub(crate) mod social;
 mod social_deck;
+mod x_post;
 mod toc;
 mod clip_images_bar;
 mod images_annotations;

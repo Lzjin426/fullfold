@@ -9,10 +9,13 @@
 import {
   extractArticleFromLiveDocument,
   extractArticleFromLiveDocumentAsync,
+  attachSnapshotDocument,
   type ArticleExtraction,
   type LiveXOptions,
 } from './lib/article';
-import { detectXPageKind, type XPageKind, type XProgress } from './lib/x';
+import { detectXPageKind, extractXArticleFromDocument, xArticleDetailUrl, type XPageKind, type XProgress } from './lib/x';
+import { buildXSnapshotDocument, captureXArticleSlice } from './lib/sites/xSnapshot';
+import { t } from './lib/i18n';
 import { collectPageImages, type CollectOptions, type CollectPageImagesResult } from './lib/collect';
 import { findAdapter } from './lib/sites/registry';
 import { runInlineExtraction, type InlineExtractionInput } from './lib/inlineExtract';
@@ -52,6 +55,56 @@ export function extractCurrentPageAsync(options: LiveXOptions = {}): Promise<Liv
     iconCandidates: collectIconCandidates(document, location.href),
     extraction,
   }));
+}
+
+export async function extractXArticleDetail(expectedUrl: string): Promise<LivePageExtractOutput> {
+  const failed = (): LivePageExtractOutput => ({
+    url: expectedUrl,
+    title: '',
+    iconCandidates: [],
+    extraction: { ok: false, error: t('原文没有提供可读取的 X 长文章全文。请确认访问权限后重试。') },
+  });
+  const detailId = expectedUrl.split('/').at(-1);
+  const read = () => {
+    const current = xArticleDetailUrl(location.href, expectedUrl);
+    return current && current.split('/').at(-1) === detailId
+      ? extractXArticleFromDocument(current, document, true)
+      : null;
+  };
+  if (xArticleDetailUrl(location.href, expectedUrl)?.split('/').at(-1) !== detailId) return failed();
+  const article = read() ?? await new Promise<ReturnType<typeof read>>((resolve) => {
+    const done = (result: ReturnType<typeof read>): void => {
+      clearTimeout(timer);
+      observer.disconnect();
+      resolve(result);
+    };
+    const observer = new MutationObserver(() => {
+      const result = read();
+      if (result) done(result);
+    });
+    const timer = setTimeout(() => done(null), 6500);
+    observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+  });
+  if (!article) return failed();
+  article.sourceUrl = expectedUrl;
+  const slice = captureXArticleSlice(document, expectedUrl);
+  if (slice) {
+    const snapshot = buildXSnapshotDocument(document, expectedUrl, {
+      kind: 'article',
+      slices: [slice],
+      title: article.title,
+      author: article.author,
+      publishedAt: article.published_at,
+      sourceUrl: expectedUrl,
+    });
+    if (snapshot) attachSnapshotDocument(article, snapshot.html, snapshot.images, snapshot.backgroundImages);
+  }
+  return {
+    url: expectedUrl,
+    title: article.title,
+    iconCandidates: collectIconCandidates(document, expectedUrl),
+    extraction: { ok: true, article },
+  };
 }
 
 /** 页内一键按钮定向提取：只解析被点目标（X 当前推文 / Unsplash 卡片或详情 / 小红书笔记或卡片）。 */
@@ -102,17 +155,23 @@ export async function collectCurrentPageImages(
   const url = location.href;
   const adapter = findAdapter(url);
   if (adapter?.collectImages) {
+    const authoritative = adapter.id === 'unsplash' || adapter.id === 'pinterest';
     try {
       const result = await adapter.collectImages(document, window, url, options);
-      if (result && result.images.length > 0) {
+      if (result && (result.images.length > 0 || authoritative)) {
         return {
           pageUrl: result.pageUrl || url,
           pageTitle: result.pageTitle || document.title,
+          ...(result.author !== undefined ? { author: result.author } : {}),
+          ...(result.sourceUrl !== undefined ? { sourceUrl: result.sourceUrl } : {}),
           images: result.images,
         };
       }
     } catch {
-      // 站点解析失败安静回退通用扫图
+      // 站点解析失败安静回退通用扫图（图片素材站保持空结果，绝不混入头像/广告）
+    }
+    if (authoritative) {
+      return { pageUrl: url, pageTitle: document.title, images: [] };
     }
   }
   return collectPageImages(options);
