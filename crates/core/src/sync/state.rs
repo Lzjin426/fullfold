@@ -18,15 +18,16 @@ use crate::api::{CoreError, Highlight, ImageNote, ItemStatus, Result, VideoNote}
 use crate::model::ItemInlineImage;
 use crate::model::{ItemJson, read_item_json};
 use crate::sync::protocol::{
-    AttachmentRef, ChangeBase, ChangeBody, ChangeFields, FieldChange, LibraryConfig, RemoteBatch,
-    SYNC_PROTOCOL, SYNCED_FIELDS, TitleValue, validate_attachment_path, validate_device_id,
-    validate_library_id, validate_sha256,
+    AttachmentRef, ChangeBase, ChangeBody, ChangeFields, FieldChange, LIBRARY_ITEM_ID,
+    LibraryConfig, RemoteBatch, SYNC_PROTOCOL, SYNCED_FIELDS, TitleValue, validate_attachment_path,
+    validate_device_id, validate_library_id, validate_sha256,
 };
 use crate::util::{hex_lower, new_id, normalize_tags, sha256_file};
 
 /// 同步状态数据库相对图库元数据目录的路径。
 pub(crate) const DB_REL_PATH: &str = "sync/state.db";
 pub(crate) const LIBRARY_CONFIG_BASE: &str = "library_config_base";
+const INFLIGHT_LIBRARY_ARCHIVED: &str = "inflight_library_archived";
 
 /// 冲突索引版本；索引可随时由基线/待发重建，不承载唯一真相。
 const CONFLICT_INDEX_VERSION_KEY: &str = "conflict_index_version";
@@ -319,7 +320,14 @@ impl SyncStore {
         {
             let batch: RemoteBatch = serde_json::from_str(&batch_json)
                 .map_err(|error| CoreError::Corrupt(format!("同步进行中批次损坏：{error}")))?;
+            let archived = get_meta_conn(&tx, INFLIGHT_LIBRARY_ARCHIVED)?;
             for change in batch.changes {
+                if change.item_id == LIBRARY_ITEM_ID
+                    && archived.as_deref() == Some(change.change_id.as_str())
+                {
+                    // 配置已发布并归档，只剩可重建的目录待更新；复制后不得重发旧配置。
+                    continue;
+                }
                 // 进行中批次是推送开始时的旧快照；若同一条目在等待期间又编辑出了
                 // 新的待发变更，必须保留新稿，绝不能用旧批次覆盖。
                 let has_newer: Option<i64> = tx
@@ -347,6 +355,7 @@ impl SyncStore {
             tx.execute("DELETE FROM inflight_progress", [])?;
             tx.execute("DELETE FROM inflight_attachments", [])?;
             tx.execute("DELETE FROM inflight", [])?;
+            tx.execute("DELETE FROM meta WHERE key = ?1", [INFLIGHT_LIBRARY_ARCHIVED])?;
         }
         let rows: Vec<(String, String)> = {
             let mut stmt = tx.prepare("SELECT item_id, body FROM pending ORDER BY item_id")?;
@@ -731,6 +740,25 @@ impl SyncStore {
             .transpose()
     }
 
+    pub(crate) fn inflight_library_archived(&self, stamp: &str) -> Result<bool> {
+        Ok(self.get_meta(INFLIGHT_LIBRARY_ARCHIVED)?.as_deref() == Some(stamp))
+    }
+
+    /// 已证实发布的混合批次先归档配置，整批仍由推送完成目录发布。
+    pub(crate) fn archive_inflight_library(
+        &self,
+        stamp: &str,
+        baseline: &str,
+        pending: Option<&PendingChange>,
+    ) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        set_meta_conn(&tx, LIBRARY_CONFIG_BASE, baseline)?;
+        set_meta_conn(&tx, INFLIGHT_LIBRARY_ARCHIVED, stamp)?;
+        Self::replace_pending_tx(&tx, LIBRARY_ITEM_ID, pending)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub(crate) fn get_inflight(&self) -> Result<Option<InflightRestored>> {
         let row: Option<(i64, String)> = self
             .conn
@@ -828,14 +856,7 @@ impl SyncStore {
         let tx = self.conn.unchecked_transaction()?;
         Self::put_baselines_tx(&tx, baselines)?;
         for (item_id, pending) in pending_updates {
-            tx.execute("DELETE FROM pending WHERE item_id = ?1", params![item_id])?;
-            if let Some(pending) = pending {
-                let body = encode_pending(pending)?;
-                tx.execute(
-                    "INSERT OR REPLACE INTO pending(item_id, body) VALUES(?1, ?2)",
-                    params![item_id, body],
-                )?;
-            }
+            Self::replace_pending_tx(&tx, item_id, pending.as_ref())?;
         }
         for (key, value) in meta_updates {
             set_meta_conn(&tx, key, value)?;
@@ -853,6 +874,7 @@ impl SyncStore {
         tx.execute("DELETE FROM inflight_progress", [])?;
         tx.execute("DELETE FROM inflight_attachments", [])?;
         tx.execute("DELETE FROM inflight", [])?;
+        tx.execute("DELETE FROM meta WHERE key = ?1", [INFLIGHT_LIBRARY_ARCHIVED])?;
         set_meta_conn(&tx, "next_batch_seq", &seq.saturating_add(1).to_string())?;
         tx.execute(
             "INSERT INTO cursors(device_id, seq) VALUES(?1, ?2)
@@ -860,6 +882,22 @@ impl SyncStore {
             params![self.device_id, seq as i64],
         )?;
         tx.commit()?;
+        Ok(())
+    }
+
+    fn replace_pending_tx(
+        tx: &rusqlite::Transaction<'_>,
+        item_id: &str,
+        pending: Option<&PendingChange>,
+    ) -> Result<()> {
+        tx.execute("DELETE FROM pending WHERE item_id = ?1", [item_id])?;
+        if let Some(pending) = pending {
+            let body = encode_pending(pending)?;
+            tx.execute(
+                "INSERT OR REPLACE INTO pending(item_id, body) VALUES(?1, ?2)",
+                params![item_id, body],
+            )?;
+        }
         Ok(())
     }
 

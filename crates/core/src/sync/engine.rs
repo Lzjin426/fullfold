@@ -564,13 +564,7 @@ impl Fullfold {
                 })?
             }
         };
-        let parsed: RemoteBatch = serde_json::from_slice(&stored_batch)
-            .map_err(|error| CoreError::Corrupt(format!("批次解析失败：{error}")))?;
-        if parsed != batch {
-            return Err(CoreError::Corrupt(format!(
-                "远端同序号批次内容不一致：{batch_key}"
-            )));
-        }
+        verify_published_batch(&batch_key, &stored_batch, &batch)?;
         publish_progress(
             storage,
             &prepared.library_id,
@@ -582,41 +576,16 @@ impl Fullfold {
         crate::sync::catalog_write::publish_catalog_after_batch(self, storage, &batch)?;
 
         // 5) 远端成功后重新拿写锁：重读库身份/待发/基线，原子归档并保留传输期间的本地编辑。
-        let _guard = self.write_guard()?;
-        let current_id = self.info().id;
-        if current_id != prepared.library_id {
-            return Err(CoreError::Corrupt(
-                "同步期间图库身份发生变化，已中止本次推送".to_string(),
-            ));
-        }
-        if !SyncStore::exists(self.meta_path()) {
-            return Err(CoreError::Unsupported(
-                "同步未显式启用：请先调用 sync_enable".to_string(),
-            ));
-        }
-        recover_dirty(self)?;
-        let store = open_existing_store(self, &current_id)?;
-        match store.get_inflight()? {
-            Some(restored) if restored.seq == seq && restored.batch == batch => {}
-            _ => {
-                return Err(CoreError::Locked(
-                    "同步进行中批次在传输期间发生变化".to_string(),
-                ));
-            }
-        }
+        let guard = self.write_guard()?;
+        let store = self.open_matching_inflight(&guard, &batch)?;
 
         let mut baselines: Vec<(String, BaselineItem)> = Vec::new();
         let mut pending_updates: Vec<(String, Option<PendingChange>)> = Vec::new();
         let mut meta_updates: Vec<(String, String)> = Vec::new();
         for change in &batch.changes {
             if let ChangeBody::Library { config } = &change.body {
-                let previous = store.library_config_baseline()?.unwrap_or_default();
-                let mut clean = config.accepted_config(&previous)?;
-                clean.deleted_folders.clear();
-                let json = serde_json::to_string(&clean)
-                    .map_err(|error| CoreError::Corrupt(format!("图库配置序列化失败：{error}")))?;
-                let current_config = self.current_library_config()?;
-                let pending = pending_library_change(&store, &current_config, &clean)?;
+                let (json, pending) =
+                    self.library_push_archive(&store, &change.change_id, config)?;
                 meta_updates.push((LIBRARY_CONFIG_BASE.to_string(), json));
                 pending_updates.push((LIBRARY_ITEM_ID.to_string(), pending));
                 continue;
@@ -696,13 +665,98 @@ impl Fullfold {
         })
     }
 
+    fn open_matching_inflight(&self, _guard: &WriteTxn<'_>, batch: &RemoteBatch) -> Result<SyncStore> {
+        if self.info().id != batch.library_id {
+            return Err(CoreError::Corrupt(
+                "同步期间图库身份发生变化，不能归档批次".into(),
+            ));
+        }
+        if !SyncStore::exists(self.meta_path()) {
+            return Err(CoreError::Unsupported(
+                "同步未显式启用：请先调用 sync_enable".into(),
+            ));
+        }
+        recover_dirty(self)?;
+        let store = open_existing_store(self, &batch.library_id)?;
+        if let Some(restored) = store.get_inflight()?
+            && store.device_id() == batch.device_id
+            && restored.seq == batch.seq
+            && restored.batch == *batch
+        {
+            return Ok(store);
+        }
+        Err(CoreError::Locked(
+            "同步进行中批次在传输期间发生变化".into(),
+        ))
+    }
+
+    fn library_push_archive(
+        &self,
+        store: &SyncStore,
+        stamp: &str,
+        config: &LibraryConfig,
+    ) -> Result<(String, Option<PendingChange>)> {
+        let previous = store.library_config_baseline()?.unwrap_or_default();
+        let mut clean = if store.inflight_library_archived(stamp)? {
+            // 后续远端配置已可能基于该批次改变，不能重新套用旧快照。
+            previous
+        } else {
+            config.accepted_config(&previous)?
+        };
+        clean.deleted_folders.clear();
+        let json = serde_json::to_string(&clean)
+            .map_err(|error| CoreError::Corrupt(format!("图库配置序列化失败：{error}")))?;
+        let pending = pending_library_change(store, &self.current_library_config()?, &clean)?;
+        Ok((json, pending))
+    }
+
+    fn recover_published_library_batch(
+        &self,
+        storage: &dyn SyncStorage,
+        batch: &RemoteBatch,
+    ) -> Result<()> {
+        let key = batch_key(&batch.device_id, batch.seq);
+        let bytes = storage
+            .get(&key)?
+            .ok_or_else(|| CoreError::Corrupt(format!("本机远端进度指向缺失批次：{key}")))?;
+        verify_published_batch(&key, &bytes, batch)?;
+
+        let guard = self.write_guard()?;
+        let store = self.open_matching_inflight(&guard, batch)?;
+        let (stamp, config) = batch
+            .changes
+            .iter()
+            .find_map(|change| match &change.body {
+                ChangeBody::Library { config } => Some((change.change_id.as_str(), config)),
+                _ => None,
+            })
+            .ok_or_else(|| CoreError::Corrupt("待恢复批次缺少图库配置变更".into()))?;
+        if store.inflight_library_archived(stamp)? {
+            return Ok(());
+        }
+        let (json, pending) = self.library_push_archive(&store, stamp, config)?;
+        if batch.changes.len() == 1 {
+            // 只有配置的批次没有条目目录待发布，可以完整归档。
+            store.finish_push(
+                batch.seq,
+                &[],
+                &[(LIBRARY_ITEM_ID.to_string(), pending)],
+                &[(LIBRARY_CONFIG_BASE, &json)],
+            )?;
+        } else {
+            // 混合批次先确认配置。目录发布仍交由原续传流程，避免重建在未拉齐时阻塞。
+            store.archive_inflight_library(stamp, &json, pending.as_ref())?;
+        }
+        Ok(())
+    }
+
     /// 拉取并应用远端设备进度指向的新批次；校验协议、库身份、路径与附件完整性。
     ///
     /// 网络等待不持图库写锁，本机剪藏/改名可并行完成；每批应用前重新取得写锁并
     /// 重读库身份、状态库、待发与基线，传输期间的本机草稿由合并逻辑保留。
     pub fn sync_pull(&self, storage: &dyn SyncStorage) -> Result<PullReport> {
         let _sync = crate::sync::lock::acquire_library_sync(self, "拉取")?;
-        let (library_id, self_device) = {
+        let (library_id, self_device, library_inflight) = {
             let _guard = self.write_guard()?;
             let library_id = self.info().id;
             if !SyncStore::exists(self.meta_path()) {
@@ -712,7 +766,14 @@ impl Fullfold {
             }
             recover_dirty(self)?;
             let store = open_existing_store(self, &library_id)?;
-            (library_id, store.device_id().to_string())
+            let library_inflight = store.get_inflight()?.filter(|inflight| {
+                inflight
+                    .batch
+                    .changes
+                    .iter()
+                    .any(|change| change.item_id == LIBRARY_ITEM_ID)
+            });
+            (library_id, store.device_id().to_string(), library_inflight)
         };
 
         // 网络：读取远端库头与设备进度，不持图库写锁。
@@ -724,7 +785,7 @@ impl Fullfold {
         validate_remote_library(&header, &library_id)?;
         let progress_keys = storage.list(DEVICES_PREFIX)?;
         let mut device_latest: BTreeMap<String, u64> = BTreeMap::new();
-        let mut self_latest: Option<u64> = None;
+        let mut self_listed = false;
         for key in progress_keys {
             let rest = key
                 .strip_prefix(DEVICES_PREFIX)
@@ -736,21 +797,40 @@ impl Fullfold {
                 return Err(CoreError::Corrupt(format!("远端设备键结构非法：{key}")));
             }
             validate_device_id(device)?;
-            let bytes = storage
-                .get(&key)?
-                .ok_or_else(|| CoreError::Corrupt(format!("远端设备进度缺失：{key}")))?;
-            let progress: DeviceProgress = serde_json::from_slice(&bytes)
-                .map_err(|error| CoreError::Corrupt(format!("设备进度损坏：{error}")))?;
-            validate_device_progress(&progress, device, &library_id)?;
             if device == self_device {
-                self_latest = Some(self_latest.map_or(progress.latest_seq, |old| {
-                    old.max(progress.latest_seq)
-                }));
+                self_listed = true;
                 continue;
             }
+            let progress = read_device_progress(storage, &key, device, &library_id)?
+                .ok_or_else(|| CoreError::Corrupt(format!("远端设备进度缺失：{key}")))?;
             device_latest.insert(device.to_string(), progress.latest_seq);
         }
-        if let Some(latest) = self_latest {
+        // 先读取对端进度，再按本机的确切键确认发布；进行中配置不依赖列表是否刚好列到本机。
+        let self_progress = if self_listed || library_inflight.is_some() {
+            let key = progress_key(&self_device);
+            let progress = read_device_progress(storage, &key, &self_device, &library_id)?;
+            if self_listed && progress.is_none() {
+                return Err(CoreError::Corrupt(format!("远端设备进度缺失：{key}")));
+            }
+            progress
+        } else {
+            None
+        };
+        if let Some(progress) = self_progress {
+            let latest = progress.latest_seq;
+            if let Some(inflight) = library_inflight
+                .as_ref()
+                .filter(|inflight| latest >= inflight.seq)
+            {
+                if latest != inflight.seq {
+                    return Err(CoreError::Corrupt(format!(
+                        "远端设备进度 {latest} 领先于本机待发布批次 {}",
+                        inflight.seq
+                    )));
+                }
+                validate_batch(&inflight.batch, &self_device, inflight.seq, &library_id)?;
+                self.recover_published_library_batch(storage, &inflight.batch)?;
+            }
             let _guard = self.write_guard()?;
             let current_id = self.info().id;
             if current_id != library_id {
@@ -1337,6 +1417,32 @@ fn ensure_remote_library(
     }
 }
 
+fn verify_published_batch(key: &str, bytes: &[u8], expected: &RemoteBatch) -> Result<()> {
+    let actual: RemoteBatch = serde_json::from_slice(bytes)
+        .map_err(|error| CoreError::Corrupt(format!("批次解析失败：{error}")))?;
+    if actual != *expected {
+        return Err(CoreError::Corrupt(format!(
+            "远端同序号批次内容不一致：{key}"
+        )));
+    }
+    Ok(())
+}
+
+fn read_device_progress(
+    storage: &dyn SyncStorage,
+    key: &str,
+    device_id: &str,
+    library_id: &str,
+) -> Result<Option<DeviceProgress>> {
+    let Some(bytes) = storage.get(key)? else {
+        return Ok(None);
+    };
+    let progress: DeviceProgress = serde_json::from_slice(&bytes)
+        .map_err(|error| CoreError::Corrupt(format!("远端设备进度损坏：{error}")))?;
+    validate_device_progress(&progress, device_id, library_id)?;
+    Ok(Some(progress))
+}
+
 fn publish_progress(
     storage: &dyn SyncStorage,
     library_id: &str,
@@ -1344,10 +1450,7 @@ fn publish_progress(
     seq: u64,
 ) -> Result<()> {
     let key = progress_key(device_id);
-    if let Some(bytes) = storage.get(&key)? {
-        let existing: DeviceProgress = serde_json::from_slice(&bytes)
-            .map_err(|error| CoreError::Corrupt(format!("远端设备进度损坏：{error}")))?;
-        validate_device_progress(&existing, device_id, library_id)?;
+    if let Some(existing) = read_device_progress(storage, &key, device_id, library_id)? {
         if existing.latest_seq == seq {
             return Ok(());
         }

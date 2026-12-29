@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use fullfold_core::sync::{ConditionalPut, LocalDirStorage, PushReport, SyncStorage};
 use fullfold_core::{
     Backend, CaptureArticle, CaptureImage, CaptureKind, CapturePayload, CaptureReport,
-    CaptureSource, CoreError, Filter, Fullfold, ImportSource, ItemKind, Patch, Sort,
+    CaptureSource, CoreError, Filter, Fullfold, ImportSource, ItemKind, Patch, ScopeFilter, Sort,
 };
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
 
@@ -1636,4 +1636,192 @@ fn repair_batch_must_read_back_before_progress_advances() {
     assert_eq!(pair.a.sync_status().unwrap().inflight_seq, Some(1));
     assert_eq!(pair.a.sync_push(&pair.remote).unwrap().seq, Some(1));
     assert_eq!(pair.b.sync_pull(&pair.remote).unwrap().items_created, 1);
+}
+
+fn has_saved_gallery_tag(library: &Fullfold, name: &str) -> bool {
+    library
+        .tags_for(Some(ScopeFilter::Gallery))
+        .unwrap()
+        .iter()
+        .any(|tag| tag.name == name)
+}
+
+#[test]
+fn repair_published_local_tag_addition_does_not_undo_later_remote_deletion() {
+    replay_published_tag_change(true);
+}
+
+#[test]
+fn repair_published_local_tag_deletion_does_not_undo_later_remote_recreation() {
+    replay_published_tag_change(false);
+}
+
+fn replay_published_tag_change(add: bool) {
+    let root = tempfile::tempdir().unwrap();
+    let pair = open_pair(root.path());
+    enable_pair(&pair);
+    let shared = "shared";
+    if add {
+        pair.a.create_tag(shared, ScopeFilter::Gallery).unwrap();
+    } else {
+        pair.a.create_tag(shared, ScopeFilter::Gallery).unwrap();
+        pair.a.sync_push(&pair.remote).unwrap();
+        pair.b.sync_pull(&pair.remote).unwrap();
+        pair.a.delete_tag(shared, ScopeFilter::Gallery).unwrap();
+    }
+
+    // 远端进度已经发布，模拟确认回执丢失，原批次尚未完成本机归档。
+    let fault = FaultyStorage {
+        inner: &pair.remote,
+        key_fragment: "progress.json",
+        fail_after_write: true,
+        failed: Cell::new(false),
+    };
+    assert!(pair.a.sync_push(&fault).is_err());
+    assert!(fault.failed.get());
+    let seq = pair.a.sync_status().unwrap().inflight_seq.unwrap();
+    assert_eq!(pair.b.sync_pull(&pair.remote).unwrap().batches, 1);
+    assert_eq!(has_saved_gallery_tag(&pair.b, shared), add);
+    if add {
+        pair.b.delete_tag(shared, ScopeFilter::Gallery).unwrap();
+    } else {
+        pair.b.create_tag(shared, ScopeFilter::Gallery).unwrap();
+    }
+    pair.b.sync_push(&pair.remote).unwrap();
+    let batch_count = pair.remote.list("batches/").unwrap().len();
+
+    let Pair {
+        a, b, lib_a, remote, ..
+    } = pair;
+    drop(a);
+    let a = Fullfold::open(&lib_a).unwrap();
+    assert_eq!(a.sync_status().unwrap().inflight_seq, Some(seq));
+    if !add {
+        // 已发布旧批次之外的真编辑必须仍待发。
+        a.create_tag("after-restart", ScopeFilter::Gallery).unwrap();
+    }
+    let recovery = ProbeStorage::new(&remote);
+    assert_eq!(a.sync_pull(&recovery).unwrap().batches, 1);
+    assert_eq!(a.sync_status().unwrap().inflight_seq, None);
+    assert_eq!(has_saved_gallery_tag(&a, shared), !add);
+    assert_eq!(has_saved_gallery_tag(&a, "after-restart"), !add);
+    assert!(recovery.puts.borrow().is_empty(), "拉取确认不得回写旧批次");
+    for _ in 0..3 {
+        a.sync_pull(&remote).unwrap();
+        a.sync_push(&remote).unwrap();
+        b.sync_pull(&remote).unwrap();
+        b.sync_push(&remote).unwrap();
+        for device in [&a, &b] {
+            assert_eq!(has_saved_gallery_tag(device, shared), !add);
+            assert_eq!(has_saved_gallery_tag(device, "after-restart"), !add);
+            assert_eq!(device.sync_status().unwrap().pending_changes, 0);
+        }
+    }
+    assert_eq!(
+        remote.list("batches/").unwrap().len(),
+        batch_count + usize::from(!add)
+    );
+}
+
+#[test]
+fn repair_tag_recovery_keeps_unpublished_batch_without_progress() {
+    let root = tempfile::tempdir().unwrap();
+    let pair = open_pair(root.path());
+    enable_pair(&pair);
+    pair.a.create_tag("unpublished", ScopeFilter::Gallery).unwrap();
+    let fault = FaultyStorage {
+        inner: &pair.remote,
+        key_fragment: "progress.json",
+        fail_after_write: false,
+        failed: Cell::new(false),
+    };
+    assert!(pair.a.sync_push(&fault).is_err());
+    assert_eq!(pair.remote.list("batches/").unwrap().len(), 1);
+    assert!(pair.remote.list("devices/").unwrap().is_empty());
+    pair.b.create_tag("independent", ScopeFilter::Gallery).unwrap();
+    pair.b.sync_push(&pair.remote).unwrap();
+
+    assert_eq!(pair.a.sync_pull(&pair.remote).unwrap().batches, 1);
+    assert_eq!(pair.a.sync_status().unwrap().inflight_seq, Some(1));
+    assert!(has_saved_gallery_tag(&pair.a, "unpublished"));
+    assert!(has_saved_gallery_tag(&pair.a, "independent"));
+    let resumed = pair.a.sync_push(&pair.remote).unwrap();
+    assert!(resumed.resumed);
+    assert_eq!(resumed.seq, Some(1));
+    assert_eq!(pair.b.sync_pull(&pair.remote).unwrap().batches, 1);
+    assert!(has_saved_gallery_tag(&pair.b, "unpublished"));
+}
+
+#[test]
+fn repair_tag_recovery_rejects_progress_pointing_to_a_different_batch() {
+    let root = tempfile::tempdir().unwrap();
+    let pair = open_pair(root.path());
+    enable_pair(&pair);
+    pair.a.create_tag("published", ScopeFilter::Gallery).unwrap();
+    let fault = FaultyStorage {
+        inner: &pair.remote,
+        key_fragment: "progress.json",
+        fail_after_write: true,
+        failed: Cell::new(false),
+    };
+    assert!(pair.a.sync_push(&fault).is_err());
+    pair.b.sync_pull(&pair.remote).unwrap();
+    pair.b.delete_tag("published", ScopeFilter::Gallery).unwrap();
+    pair.b.sync_push(&pair.remote).unwrap();
+
+    let before = pair.a.sync_status().unwrap();
+    let key = format!("batches/{}/1.json", before.device_id.as_deref().unwrap());
+    let original = pair.remote.get(&key).unwrap().unwrap();
+    let mut mismatched: serde_json::Value = serde_json::from_slice(&original).unwrap();
+    mismatched["changes"][0]["config"]["gallery_tags"] = serde_json::json!([]);
+    pair.remote.put(&key, &serde_json::to_vec(&mismatched).unwrap()).unwrap();
+
+    assert!(pair.a.sync_pull(&pair.remote).is_err());
+    assert_eq!(pair.a.sync_status().unwrap(), before);
+    assert!(has_saved_gallery_tag(&pair.a, "published"));
+    pair.remote.put(&key, &original).unwrap();
+    pair.a.sync_pull(&pair.remote).unwrap();
+    assert!(!has_saved_gallery_tag(&pair.a, "published"));
+}
+
+#[test]
+fn repair_tag_recovery_keeps_mixed_batch_catalog_resume_after_reopen() {
+    let root = tempfile::tempdir().unwrap();
+    let pair = open_pair(root.path());
+    enable_pair(&pair);
+    pair.a.create_tag("mixed", ScopeFilter::Gallery).unwrap();
+    let item = import_png(&pair.a, "mixed.png", png_bytes(97));
+    let fault = FaultyStorage {
+        inner: &pair.remote,
+        key_fragment: "progress.json",
+        fail_after_write: true,
+        failed: Cell::new(false),
+    };
+    assert!(pair.a.sync_push(&fault).is_err());
+    assert_eq!(pair.b.sync_pull(&pair.remote).unwrap().items_created, 1);
+    pair.b.delete_tag("mixed", ScopeFilter::Gallery).unwrap();
+    pair.b.sync_push(&pair.remote).unwrap();
+    assert!(pair.remote.get("catalog/manifest.json").unwrap().is_none());
+
+    pair.a.sync_pull(&pair.remote).unwrap();
+    assert!(!has_saved_gallery_tag(&pair.a, "mixed"));
+    assert_eq!(pair.a.sync_status().unwrap().inflight_seq, Some(1));
+    assert!(pair.remote.get("catalog/manifest.json").unwrap().is_none());
+    let Pair {
+        a, b, lib_a, remote, ..
+    } = pair;
+    drop(a);
+    let a = Fullfold::open(&lib_a).unwrap();
+    assert_eq!(a.sync_pull(&remote).unwrap().batches, 0);
+    let resumed = a.sync_push(&remote).unwrap();
+    assert!(resumed.resumed);
+    assert_eq!(resumed.seq, Some(1));
+    assert!(!resumed.has_more_pending);
+    assert!(remote.get("catalog/manifest.json").unwrap().is_some());
+    assert!(b.item(&item).is_ok());
+    assert!(!has_saved_gallery_tag(&a, "mixed"));
+    assert!(!has_saved_gallery_tag(&b, "mixed"));
+    assert_eq!(a.sync_push(&remote).unwrap(), PushReport::default());
+    assert_eq!(b.sync_pull(&remote).unwrap().batches, 0);
+    assert_eq!(remote.list("batches/").unwrap().len(), 2);
 }
