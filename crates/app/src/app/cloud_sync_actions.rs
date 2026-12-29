@@ -288,7 +288,7 @@ impl AppView {
         }
         self.show_notice(
             if next {
-                crate::i18n::t("已开启自动同步：随实际变更合并并在启动/回到窗口时检查")
+                crate::i18n::t("已开启自动同步：运行期间每两分钟轻查云端")
             } else {
                 crate::i18n::t("已关闭自动同步，不会在后台自动联网")
             }

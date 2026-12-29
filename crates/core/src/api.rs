@@ -319,6 +319,57 @@ pub enum CoreError {
     Canceled,
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
+struct CloudSyncRequestError {
+    message: String,
+    auth_failed: bool,
+    retry_after: Option<std::time::Duration>,
+}
+
+impl CoreError {
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn cloud_sync_request(
+        message: String,
+        kind: std::io::ErrorKind,
+        auth_failed: bool,
+        retry_after: Option<std::time::Duration>,
+    ) -> Self {
+        Self::Io(std::io::Error::new(
+            kind,
+            CloudSyncRequestError { message, auth_failed, retry_after },
+        ))
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn with_cloud_sync_retry_after(self, delay: std::time::Duration) -> Self {
+        let auth_failed = self.cloud_sync_auth_failed();
+        match self {
+            Self::Io(error) => {
+                Self::cloud_sync_request(error.to_string(), error.kind(), auth_failed, Some(delay))
+            }
+            error => error,
+        }
+    }
+
+    fn cloud_sync_response(&self) -> Option<&CloudSyncRequestError> {
+        match self {
+            Self::Io(error) => error.get_ref()?.downcast_ref(),
+            _ => None,
+        }
+    }
+
+    /// 服务端拒绝当前云同步授权。
+    pub fn cloud_sync_auth_failed(&self) -> bool {
+        self.cloud_sync_response().is_some_and(|error| error.auth_failed)
+    }
+
+    /// 服务端给出的下次请求等待时长。
+    pub fn cloud_sync_retry_after(&self) -> Option<std::time::Duration> {
+        self.cloud_sync_response()?.retry_after
+    }
+}
+
 /// 核心库统一返回类型。
 pub type Result<T> = std::result::Result<T, CoreError>;
 
@@ -2816,6 +2867,15 @@ pub trait Backend {
     /// 只读云同步连接检查：不写远端、不改本地图库或自动同步开关。
     fn cloud_sync_test(&self, _target: &CloudSyncTarget) -> Result<()> {
         Err(CoreError::Unsupported("当前后端不支持云同步连接测试".to_string()))
+    }
+
+    /// 仅读远端库头和设备进度，判断是否有其他设备发布的新批次。
+    fn cloud_sync_probe(
+        &self,
+        _target: &CloudSyncTarget,
+        _cancel: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<bool> {
+        Ok(false)
     }
 
     /// 执行云同步动作（创建/加入/立即同步/重试隔离项）。

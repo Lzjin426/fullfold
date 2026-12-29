@@ -2612,6 +2612,18 @@ impl Backend for Fullfold {
         build_cloud_sync_storage(target)?.test_connection()
     }
 
+    fn cloud_sync_probe(&self, target: &CloudSyncTarget, cancel: &std::sync::Arc<AtomicBool>) -> Result<bool> {
+        if self.read_only || !crate::sync::enabled(self) {
+            return Ok(false);
+        }
+        check_cloud_sync_cancel(cancel)?;
+        let storage = build_cloud_sync_storage(target)?.for_probe(cancel.clone());
+        self.sync_has_remote_changes(&CanceledStorage {
+            inner: &storage,
+            cancel,
+        })
+    }
+
     fn cloud_sync_run(
         &self,
         target: &CloudSyncTarget,
@@ -2775,6 +2787,13 @@ enum CloudSyncStorage {
 }
 
 impl CloudSyncStorage {
+    fn for_probe(self, cancel: std::sync::Arc<AtomicBool>) -> Self {
+        match self {
+            Self::WebDav(storage) => Self::WebDav(storage.for_probe(cancel)),
+            Self::S3(storage) => Self::S3(storage.for_probe(cancel)),
+        }
+    }
+
     fn test_connection(&self) -> Result<()> {
         match self {
             Self::WebDav(storage) => storage.test_connection(),

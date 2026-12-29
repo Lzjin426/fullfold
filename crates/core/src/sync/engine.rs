@@ -768,6 +768,36 @@ impl Fullfold {
         Ok(())
     }
 
+    /// 只比较其他设备的远端进度与本地游标；实际拉取重新校验远端状态。
+    pub(crate) fn sync_has_remote_changes(&self, storage: &dyn SyncStorage) -> Result<bool> {
+        let library_id = self.info().id;
+        if !SyncStore::exists(self.meta_path()) {
+            return Ok(false);
+        }
+        let (self_device, cursors) = {
+            let store = open_existing_store(self, &library_id)?;
+            (store.device_id().to_string(), store.cursors()?)
+        };
+        let bytes = storage
+            .get(LIBRARY_KEY)?
+            .ok_or_else(|| CoreError::NotFound("远端没有当前同步图库的库头".into()))?;
+        let header: RemoteLibrary = serde_json::from_slice(&bytes)
+            .map_err(|error| CoreError::Corrupt(format!("远端库头损坏：{error}")))?;
+        validate_remote_library(&header, &library_id)?;
+        for key in storage.list(DEVICES_PREFIX)? {
+            let device = progress_device_id(&key)?;
+            if device == self_device {
+                continue;
+            }
+            let progress = read_device_progress(storage, &key, device, &library_id)?
+                .ok_or_else(|| CoreError::Corrupt(format!("远端设备进度缺失：{key}")))?;
+            if progress.latest_seq > cursors.get(device).copied().unwrap_or(0) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// 拉取并应用远端设备进度指向的新批次；校验协议、库身份、路径与附件完整性。
     ///
     /// 网络等待不持图库写锁，本机剪藏/改名可并行完成；每批应用前重新取得写锁并
@@ -805,16 +835,7 @@ impl Fullfold {
         let mut device_latest: BTreeMap<String, u64> = BTreeMap::new();
         let mut self_listed = false;
         for key in progress_keys {
-            let rest = key
-                .strip_prefix(DEVICES_PREFIX)
-                .ok_or_else(|| CoreError::Corrupt(format!("远端设备键非法：{key}")))?;
-            let (device, file) = rest
-                .split_once('/')
-                .ok_or_else(|| CoreError::Corrupt(format!("远端设备键结构非法：{key}")))?;
-            if file != PROGRESS_FILE || device.contains('/') {
-                return Err(CoreError::Corrupt(format!("远端设备键结构非法：{key}")));
-            }
-            validate_device_id(device)?;
+            let device = progress_device_id(&key)?;
             if device == self_device {
                 self_listed = true;
                 continue;
@@ -1444,6 +1465,18 @@ fn verify_published_batch(key: &str, bytes: &[u8], expected: &RemoteBatch) -> Re
         )));
     }
     Ok(())
+}
+
+fn progress_device_id(key: &str) -> Result<&str> {
+    let (device, file) = key
+        .strip_prefix(DEVICES_PREFIX)
+        .and_then(|rest| rest.split_once('/'))
+        .ok_or_else(|| CoreError::Corrupt(format!("远端设备键结构非法：{key}")))?;
+    if file != PROGRESS_FILE {
+        return Err(CoreError::Corrupt(format!("远端设备键结构非法：{key}")));
+    }
+    validate_device_id(device)?;
+    Ok(device)
 }
 
 fn read_device_progress(

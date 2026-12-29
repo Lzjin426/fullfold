@@ -508,19 +508,6 @@ impl SyncStore {
             })
             .optional()?;
         let inflight_seq = inflight_seq.map(|seq| seq.max(0) as u64);
-        let mut cursors = BTreeMap::new();
-        {
-            let mut stmt = self
-                .conn
-                .prepare("SELECT device_id, seq FROM cursors ORDER BY device_id")?;
-            let rows = stmt.query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-            })?;
-            for row in rows {
-                let (device, seq) = row?;
-                cursors.insert(device, seq.max(0) as u64);
-            }
-        }
         Ok(crate::sync::SyncStatus {
             enabled: true,
             library_id: Some(self.library_id.clone()),
@@ -529,8 +516,16 @@ impl SyncStore {
             blocked_changes: blocked_changes as usize,
             inflight_seq,
             next_batch_seq: self.next_batch_seq()?,
-            cursors,
+            cursors: self.cursors()?,
         })
+    }
+
+    pub(crate) fn cursors(&self) -> Result<BTreeMap<String, u64>> {
+        let mut stmt = self.conn.prepare("SELECT device_id, seq FROM cursors ORDER BY device_id")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?.max(0) as u64))
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
     pub(crate) fn get_baseline(&self, item_id: &str) -> Result<Option<BaselineItem>> {

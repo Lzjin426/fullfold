@@ -155,7 +155,7 @@ fn auto_sync_coalesces_changes_checks_on_foreground_and_disconnect_cancels_pendi
             .is_ok()
     );
 
-    // 两次实际变更在去抖窗口内合并为一轮自动同步，不常驻轮询。
+    // 两次实际变更在去抖窗口内合并为一轮自动同步。
     runtime.notify_local_change();
     runtime.notify_local_change();
     let (stamp_done, auto, retry, result) =
@@ -516,11 +516,10 @@ fn desktop_sync_regression_discard_queued_manual_run_after_disconnect() {
     assert!(runtime.try_handle(Job::CloudSync(CloudJob::Disconnect {
         library_stamp: stamp.clone(),
     })).is_ok());
-    let mut pending = None;
-    let mut retry_attempt = 0;
+    let mut schedule = AutoSchedule::default();
     let timing = CloudSyncTiming::default();
     while let Ok(command) = commands.try_recv() {
-        handle_command(command, &sink, &runtime.shared, &timing, &mut pending, &mut retry_attempt);
+        handle_command(command, &sink, &runtime.shared, &timing, &mut schedule);
     }
     assert_eq!(server.requests().len(), requests_before);
     assert!(replies.try_recv().is_err());
@@ -530,7 +529,7 @@ fn desktop_sync_regression_discard_queued_manual_run_after_disconnect() {
         action: CloudSyncAction::SyncNow,
         target,
     })).is_ok());
-    handle_command(commands.try_recv().unwrap(), &sink, &runtime.shared, &timing, &mut pending, &mut retry_attempt);
+    handle_command(commands.try_recv().unwrap(), &sink, &runtime.shared, &timing, &mut schedule);
     assert!(wait_run_done(&replies, Duration::from_secs(1)).unwrap().3.is_ok());
     assert!(server.requests().len() > requests_before);
 }
@@ -586,7 +585,7 @@ fn desktop_sync_regression_discard_old_auto_timer_after_reconnect() {
         auto_sync: true,
         trigger: false,
     })).is_ok());
-    let old_epoch = runtime.shared.state().epoch;
+    let old_epoch = runtime.shared.state().auto_epoch;
     assert!(runtime.try_handle(Job::CloudSync(CloudJob::Disconnect {
         library_stamp: stamp.clone(),
     })).is_ok());
@@ -597,16 +596,15 @@ fn desktop_sync_regression_discard_old_auto_timer_after_reconnect() {
         trigger: false,
     })).is_ok());
 
-    let mut pending = None;
-    let mut retry_attempt = 0;
+    let mut schedule = AutoSchedule::default();
     let timing = CloudSyncTiming::default();
-    run_auto_once(&sink, &runtime.shared, &timing, old_epoch, &mut retry_attempt, &mut pending);
+    run_auto_once(&sink, &runtime.shared, &timing, &mut schedule, old_epoch, AutoWork::Sync);
     assert!(old_server.requests().is_empty());
     assert_eq!(new_server.requests().len(), new_requests);
     assert!(replies.try_recv().is_err());
 
-    let current_epoch = runtime.shared.state().epoch;
-    run_auto_once(&sink, &runtime.shared, &timing, current_epoch, &mut retry_attempt, &mut pending);
+    let current_epoch = runtime.shared.state().auto_epoch;
+    run_auto_once(&sink, &runtime.shared, &timing, &mut schedule, current_epoch, AutoWork::Sync);
     assert!(wait_run_done(&replies, Duration::from_secs(1)).unwrap().3.is_ok());
     assert!(new_server.requests().len() > new_requests);
 }
@@ -705,3 +703,6 @@ fn capture_completion_regression_bridge_video_dispatch_does_not_sync() {
         reply,
     }));
 }
+
+#[path = "cloud_sync_poll_tests.rs"]
+mod poll;

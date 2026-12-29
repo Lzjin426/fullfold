@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -19,6 +19,8 @@ struct State {
     files: BTreeMap<String, Entry>,
     version: u64,
     requests: Vec<(String, String)>,
+    fault: Option<(u16, Option<u64>)>,
+    next_header_gate: Option<(mpsc::SyncSender<()>, mpsc::Receiver<()>)>,
 }
 
 pub struct MockDav {
@@ -87,6 +89,19 @@ impl MockDav {
             .files
             .get(key)
             .map(|entry| entry.body.clone())
+    }
+
+    #[allow(dead_code)]
+    pub fn fail_next_header(&self, status: u16, retry_after: Option<u64>) {
+        self.state.lock().unwrap().fault = Some((status, retry_after));
+    }
+
+    #[allow(dead_code)]
+    pub fn hold_next_header(&self) -> (mpsc::Receiver<()>, mpsc::SyncSender<()>) {
+        let (arrived, heard) = mpsc::sync_channel(1);
+        let (unblock, resume) = mpsc::sync_channel(1);
+        self.state.lock().unwrap().next_header_gate = Some((arrived, resume));
+        (heard, unblock)
     }
 
     pub fn requests(&self) -> Vec<(String, String)> {
@@ -205,12 +220,27 @@ fn key_from_path(path: &str) -> String {
         .to_string()
 }
 
-fn handle_request(request: &Request, state: &Arc<Mutex<State>>) -> Response {
-    let mut state = state.lock().unwrap();
+fn handle_request(request: &Request, shared: &Arc<Mutex<State>>) -> Response {
+    let mut state = shared.lock().unwrap();
     state
         .requests
         .push((request.method.clone(), request.path.clone()));
     let key = key_from_path(&request.path);
+    if request.method == "GET" && key == "library.json" {
+        if let Some((status, retry_after)) = state.fault.take() {
+            let mut response = Response::new(status);
+            if let Some(delay) = retry_after {
+                response = response.header("Retry-After", delay.to_string());
+            }
+            return response;
+        }
+        if let Some((arrived, resume)) = state.next_header_gate.take() {
+            drop(state);
+            let _ = arrived.send(());
+            let _ = resume.recv_timeout(Duration::from_secs(3));
+            state = shared.lock().unwrap();
+        }
+    }
     match request.method.as_str() {
         "GET" => match state.files.get(&key) {
             Some(entry) => Response::new(200)

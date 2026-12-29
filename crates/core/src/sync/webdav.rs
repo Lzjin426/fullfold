@@ -8,7 +8,8 @@
 use std::collections::{BTreeSet, VecDeque};
 use std::fmt;
 use std::io::Read;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -18,7 +19,10 @@ use sha2::{Digest, Sha256};
 use url::{Host, Url};
 
 use crate::api::{CoreError, Result};
-use crate::sync::storage::{ConditionalPut, SyncStorage, VersionedBytes, validate_key};
+use crate::sync::storage::{
+    ConditionalPut, PROBE_HTTP_TIMEOUT, PROBE_OBJECT_BYTES, SyncStorage, VersionedBytes,
+    parse_retry_after, validate_key,
+};
 use crate::translate::redact_text;
 use crate::util::hex_lower;
 
@@ -44,6 +48,7 @@ pub struct WebDavStorage {
     secret: String,
     agent: ureq::Agent,
     max_retries: u32,
+    probe_cancel: Option<Arc<AtomicBool>>,
     ensured_collections: Mutex<BTreeSet<String>>,
 }
 
@@ -161,8 +166,20 @@ impl WebDavStorage {
             secret: password,
             agent: crate::net::agent_with_redirects(0),
             max_retries: DEFAULT_MAX_RETRIES,
+            probe_cancel: None,
             ensured_collections: Mutex::new(BTreeSet::new()),
         })
+    }
+
+    pub(crate) fn for_probe(mut self, cancel: Arc<AtomicBool>) -> Self {
+        self.agent = if host_is_loopback(&self.base_url) {
+            crate::net::direct_agent_with_timeouts(PROBE_HTTP_TIMEOUT, PROBE_HTTP_TIMEOUT, 0)
+        } else {
+            crate::net::agent_with_timeouts(PROBE_HTTP_TIMEOUT, PROBE_HTTP_TIMEOUT, 0)
+        };
+        self.max_retries = 0;
+        self.probe_cancel = Some(cancel);
+        self
     }
 
     /// 只读连接测试：仅发 PROPFIND Depth:0，不创建目录或对象。
@@ -232,6 +249,14 @@ impl WebDavStorage {
             ),
             _ => format!("WebDAV {action}失败（HTTP {status}）"),
         };
+        if matches!(status, 401 | 403) {
+            return CoreError::cloud_sync_request(
+                message,
+                std::io::ErrorKind::PermissionDenied,
+                true,
+                None,
+            );
+        }
         CoreError::Io(std::io::Error::other(message))
     }
 
@@ -244,6 +269,12 @@ impl WebDavStorage {
         max_body: usize,
     ) -> std::result::Result<DavResponse, SendFailure> {
         let mut request = self.agent.request(method, url);
+        if let Some(cancel) = &self.probe_cancel {
+            if cancel.load(Ordering::SeqCst) {
+                return Err(SendFailure::Response(CoreError::Canceled));
+            }
+            request = request.timeout(PROBE_HTTP_TIMEOUT);
+        }
         if let Some(authorization) = &self.authorization {
             request = request.set("Authorization", authorization);
         }
@@ -307,10 +338,7 @@ impl WebDavStorage {
         })
     }
 
-    fn retry_delay(&self, retry_after: Option<&str>, attempt: u32) -> Duration {
-        if let Some(seconds) = retry_after.and_then(|value| value.trim().parse::<u64>().ok()) {
-            return Duration::from_secs(seconds).min(MAX_RETRY_AFTER);
-        }
+    fn retry_delay(&self, attempt: u32) -> Duration {
         let shift = attempt.min(8);
         RETRY_BASE_DELAY
             .saturating_mul(1u32 << shift)
@@ -329,10 +357,15 @@ impl WebDavStorage {
         for attempt in 0..=self.max_retries {
             match self.send_once(method, url, headers, body, max_body) {
                 Ok(response) => {
-                    if is_retryable_status(response.status) && attempt < self.max_retries {
-                        let delay = self.retry_delay(response.retry_after.as_deref(), attempt);
-                        thread::sleep(delay);
-                        continue;
+                    if is_retryable_status(response.status) {
+                        let hint = response.retry_after.as_deref().and_then(parse_retry_after);
+                        if attempt < self.max_retries && hint.is_none_or(|delay| delay <= MAX_RETRY_AFTER) {
+                            thread::sleep(hint.unwrap_or_else(|| self.retry_delay(attempt)));
+                            continue;
+                        }
+                        if response.status == 429 || hint.is_some() {
+                            return Err(rate_limit_error(response.status, hint));
+                        }
                     }
                     return Ok(response);
                 }
@@ -340,7 +373,7 @@ impl WebDavStorage {
                 Err(SendFailure::Transport(detail)) => {
                     last_transport = Some(detail);
                     if attempt < self.max_retries {
-                        thread::sleep(self.retry_delay(None, attempt));
+                        thread::sleep(self.retry_delay(attempt));
                     }
                 }
             }
@@ -625,7 +658,8 @@ impl SyncStorage for WebDavStorage {
     fn get(&self, key: &str) -> Result<Option<Vec<u8>>> {
         validate_key(key)?;
         let url = self.object_url(key);
-        let response = self.request_retry("GET", &url, &[], None, OBJECT_MAX_BYTES)?;
+        let limit = if self.probe_cancel.is_some() { PROBE_OBJECT_BYTES } else { OBJECT_MAX_BYTES };
+        let response = self.request_retry("GET", &url, &[], None, limit)?;
         match response.status {
             200 => Ok(Some(response.body)),
             404 => Ok(None),
@@ -733,7 +767,7 @@ impl SyncStorage for WebDavStorage {
                         ambiguous = true;
                         ambiguous_transport = Some(detail);
                         if attempt < self.max_retries {
-                            thread::sleep(self.retry_delay(None, attempt));
+                            thread::sleep(self.retry_delay(attempt));
                             continue;
                         }
                         if let Some(result) = self.verify_ambiguous_write(key, bytes)? {
@@ -773,9 +807,15 @@ impl SyncStorage for WebDavStorage {
                     response.status
                 ))));
             }
-            if is_retryable_status(response.status) && attempt < self.max_retries {
-                thread::sleep(self.retry_delay(response.retry_after.as_deref(), attempt));
-                continue;
+            if is_retryable_status(response.status) {
+                let hint = response.retry_after.as_deref().and_then(parse_retry_after);
+                if attempt < self.max_retries && hint.is_none_or(|delay| delay <= MAX_RETRY_AFTER) {
+                    thread::sleep(hint.unwrap_or_else(|| self.retry_delay(attempt)));
+                    continue;
+                }
+                if response.status == 429 || hint.is_some() {
+                    return Err(rate_limit_error(response.status, hint));
+                }
             }
             return Err(self.status_error("条件写入", response.status));
         }
@@ -793,6 +833,15 @@ fn host_is_loopback(url: &Url) -> bool {
         Some(Host::Ipv6(ip)) => ip.is_loopback(),
         None => false,
     }
+}
+
+fn rate_limit_error(status: u16, retry_after: Option<Duration>) -> CoreError {
+    CoreError::cloud_sync_request(
+        format!("WebDAV 请求被限流或服务暂不可用（HTTP {status}）"),
+        std::io::ErrorKind::WouldBlock,
+        false,
+        retry_after,
+    )
 }
 
 fn is_retryable_status(status: u16) -> bool {

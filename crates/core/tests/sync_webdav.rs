@@ -1285,3 +1285,12 @@ fn webdav_missing_connection_directory_does_not_create_and_reports_error() {
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].method, "PROPFIND");
 }
+
+#[test]
+fn webdav_long_retry_after_is_returned_without_shortening_or_sleeping() {
+    let server = MockServer::start(|_| MockResponse::new(429).header("Retry-After", "240"));
+    let storage = WebDavStorage::new(&server.base_url("/dav/"), "alice", "example").unwrap();
+    let error = storage.get("library.json").unwrap_err();
+    assert_eq!(error.cloud_sync_retry_after(), Some(Duration::from_secs(240)));
+    assert_eq!(server.requests().len(), 1);
+}

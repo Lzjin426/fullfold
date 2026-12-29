@@ -461,14 +461,14 @@ impl AppView {
         let auto_on = profile.auto_sync && profile.secure_store;
         let auto_desc = if !profile.secure_store {
             crate::i18n::t(
-                "需先允许系统安全保存凭据。开启后随本机实际变更合并同步，并在启动/回到窗口时检查；断线有界重试，不常驻轮询。",
+                "需先允许系统安全保存凭据。开启后合并本机改动，启动或切回时检查，运行期间每两分钟轻查云端；断线有界重试。",
             )
             .to_string()
         } else if saving {
             crate::i18n::t("请等待系统安全保存完成后，再开启自动同步。").to_string()
         } else {
             crate::i18n::t(
-                "开启后随本机实际变更合并同步，并在启动/回到窗口时检查；断线有界重试，不常驻轮询。",
+                "开启后合并本机改动，启动或切回时检查，运行期间每两分钟轻查云端；断线有界重试。",
             )
             .to_string()
         };

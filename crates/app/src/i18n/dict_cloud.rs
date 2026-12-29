@@ -78,10 +78,6 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("上次成功", "Last successful sync"),
     ("没有待处理变更", "No pending changes"),
     ("进度与待处理", "Progress and pending"),
-    (
-        "开启后随本机实际变更合并同步，并在启动/回到窗口时检查；断线做有界重试，不常驻轮询。凭据仅本次会话有效。",
-        "Batches local changes and syncs, checks on launch or when returning to the window, and retries disconnects a bounded number of times without constant polling. Credentials are valid for this session only.",
-    ),
     ("自动同步", "Automatic sync"),
     ("同步中…", "Syncing…"),
     ("立即同步", "Sync now"),
@@ -152,8 +148,8 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
         "Connect to the cloud and keep credentials in this session first",
     ),
     (
-        "已开启自动同步：随实际变更合并并在启动/回到窗口时检查",
-        "Automatic sync enabled: batches changes and checks on launch or when returning to the window",
+        "已开启自动同步：运行期间每两分钟轻查云端",
+        "Automatic sync enabled. Checks the cloud every two minutes while running.",
     ),
     (
         "已关闭自动同步，不会在后台自动联网",
@@ -209,16 +205,16 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
         "Credentials are never saved automatically. If allowed, they are stored in this device's secure system storage for automatic connection after restart and never written to disk settings, the library or logs.",
     ),
     (
-        "需先允许系统安全保存凭据。开启后随本机实际变更合并同步，并在启动/回到窗口时检查；断线有界重试，不常驻轮询。",
-        "Allow secure system storage first. Once enabled, local changes are batched and synced on launch or when returning to the window, with bounded retries and no constant polling.",
+        "需先允许系统安全保存凭据。开启后合并本机改动，启动或切回时检查，运行期间每两分钟轻查云端；断线有界重试。",
+        "Allow secure system storage first. Automatic sync batches local changes, checks on launch or window activation, and checks the cloud every two minutes while running. Connection retries are limited.",
     ),
     (
         "请等待系统安全保存完成后，再开启自动同步。",
         "Wait until secure system storage finishes saving before enabling automatic sync.",
     ),
     (
-        "开启后随本机实际变更合并同步，并在启动/回到窗口时检查；断线有界重试，不常驻轮询。",
-        "Batches local changes and syncs on launch or when returning to the window, with bounded retries and no constant polling.",
+        "开启后合并本机改动，启动或切回时检查，运行期间每两分钟轻查云端；断线有界重试。",
+        "Batches local changes, checks on launch or window activation, and checks the cloud every two minutes while running. Connection retries are limited.",
     ),
     (
         "断开后将移除本机连接配置、本次会话凭据，并删除系统安全存储中本图库对应的凭据；不删除本地图库、条目或同步状态，也不会删除云端内容。需要同步时可重新输入凭据连接。",

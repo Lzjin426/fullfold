@@ -11,6 +11,19 @@ use walkdir::WalkDir;
 use crate::api::{CoreError, Result};
 use crate::util::{atomic_write, hex_lower};
 
+pub(super) const PROBE_HTTP_TIMEOUT: Duration = Duration::from_secs(4);
+pub(super) const PROBE_OBJECT_BYTES: usize = 16 * 1024;
+
+pub(super) fn parse_retry_after(raw: &str) -> Option<Duration> {
+    if let Ok(seconds) = raw.trim().parse::<u64>() {
+        return Some(Duration::from_secs(seconds));
+    }
+    let time = chrono::DateTime::parse_from_rfc2822(raw.trim()).ok()?;
+    Some((time.with_timezone(&chrono::Utc) - chrono::Utc::now())
+        .to_std()
+        .unwrap_or_default())
+}
+
 /// 带版本戳的远端对象：`version` 为该对象当前内容的版本（本地为内容哈希，
 /// WebDAV/S3 等真实存储可映射为 ETag 或条件写令牌）。
 #[derive(Debug, Clone, PartialEq, Eq)]

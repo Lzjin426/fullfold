@@ -13,6 +13,8 @@
 
 use std::fmt;
 use std::io::Read;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -21,7 +23,10 @@ use url::{Host, Url};
 
 use crate::api::{CoreError, Result};
 use crate::net;
-use crate::sync::storage::{ConditionalPut, SyncStorage, VersionedBytes, validate_key};
+use crate::sync::storage::{
+    ConditionalPut, PROBE_HTTP_TIMEOUT, PROBE_OBJECT_BYTES, SyncStorage, VersionedBytes,
+    parse_retry_after, validate_key,
+};
 
 mod sigv4;
 mod xml;
@@ -354,6 +359,7 @@ pub struct S3Storage {
     config: S3Config,
     endpoint: Endpoint,
     agent: ureq::Agent,
+    probe_cancel: Option<Arc<AtomicBool>>,
 }
 
 impl fmt::Debug for S3Storage {
@@ -393,18 +399,22 @@ impl Fault {
                 std::io::ErrorKind::Other,
                 format!("S3 网络请求失败：{reason}"),
             )),
-            Self::Auth => CoreError::Io(std::io::Error::new(
+            Self::Auth => CoreError::cloud_sync_request(
+                "S3 身份凭据无效、已过期或签名被拒绝".into(),
                 std::io::ErrorKind::PermissionDenied,
-                "S3 身份凭据无效、已过期或签名被拒绝",
-            )),
+                true,
+                None,
+            ),
             Self::ClockSkew => CoreError::Io(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
                 "S3 请求时间与本机时钟偏差过大，请校准系统时间",
             )),
-            Self::Permission => CoreError::Io(std::io::Error::new(
+            Self::Permission => CoreError::cloud_sync_request(
+                "S3 凭据权限不足，无法执行该操作".into(),
                 std::io::ErrorKind::PermissionDenied,
-                "S3 凭据权限不足，无法执行该操作",
-            )),
+                true,
+                None,
+            ),
             Self::BucketNotFound => CoreError::NotFound("S3 存储桶不存在或无权访问".to_string()),
             Self::NotFound => CoreError::NotFound("S3 对象不存在".to_string()),
             Self::RateLimited => CoreError::Io(std::io::Error::new(
@@ -462,16 +472,6 @@ fn is_retryable_status(status: u16) -> bool {
 fn backoff(attempt: usize) -> Duration {
     let millis = BASE_RETRY_DELAY_MS.saturating_mul(1u64 << attempt.min(8));
     Duration::from_millis(millis).min(MAX_RETRY_DELAY)
-}
-
-fn parse_retry_after(raw: &str) -> Option<Duration> {
-    let trimmed = raw.trim();
-    if let Ok(seconds) = trimmed.parse::<u64>() {
-        return Some(Duration::from_secs(seconds).min(MAX_RETRY_DELAY));
-    }
-    let time = chrono::DateTime::parse_from_rfc2822(trimmed).ok()?;
-    let wait = time.with_timezone(&chrono::Utc) - chrono::Utc::now();
-    Some(wait.to_std().unwrap_or(Duration::ZERO).min(MAX_RETRY_DELAY))
 }
 
 fn transport_reason(kind: ureq::ErrorKind) -> &'static str {
@@ -624,7 +624,18 @@ impl S3Storage {
             config,
             endpoint,
             agent,
+            probe_cancel: None,
         })
+    }
+
+    pub(crate) fn for_probe(mut self, cancel: Arc<AtomicBool>) -> Self {
+        self.agent = if self.endpoint.loopback {
+            net::direct_agent_with_timeouts(PROBE_HTTP_TIMEOUT, PROBE_HTTP_TIMEOUT, 0)
+        } else {
+            net::agent_with_timeouts(PROBE_HTTP_TIMEOUT, PROBE_HTTP_TIMEOUT, 0)
+        };
+        self.probe_cancel = Some(cancel);
+        self
     }
 
     /// 归一化后的只读配置（`Debug` 脱敏）。
@@ -670,6 +681,9 @@ impl S3Storage {
             url.push_str(&canonical_query);
         }
         let mut request = self.agent.request(spec.method, &url);
+        if self.probe_cancel.is_some() {
+            request = request.timeout(PROBE_HTTP_TIMEOUT);
+        }
         for (name, value) in spec.headers {
             request = request.set(name, value);
         }
@@ -723,21 +737,38 @@ impl S3Storage {
     }
 
     fn execute(&self, spec: &RequestSpec<'_>) -> Result<RawResponse> {
+        let max_attempts = if self.probe_cancel.is_some() { 1 } else { MAX_ATTEMPTS };
         let mut attempt = 0usize;
         loop {
+            if self.probe_cancel.as_ref().is_some_and(|cancel| cancel.load(Ordering::SeqCst)) {
+                return Err(CoreError::Canceled);
+            }
             match self.send_once(spec) {
                 Ok(response) => {
-                    if is_retryable_status(response.status) && attempt + 1 < MAX_ATTEMPTS {
-                        let delay = response.retry_after.unwrap_or_else(|| backoff(attempt));
-                        if !delay.is_zero() {
-                            thread::sleep(delay);
+                    if is_retryable_status(response.status) {
+                        let hint = response.retry_after;
+                        if attempt + 1 < max_attempts && hint.is_none_or(|delay| delay <= MAX_RETRY_DELAY) {
+                            let delay = hint.unwrap_or_else(|| backoff(attempt));
+                            if !delay.is_zero() {
+                                thread::sleep(delay);
+                            }
+                            attempt += 1;
+                            continue;
                         }
-                        attempt += 1;
-                        continue;
+                        if let Some(delay) = hint {
+                            let phase = if matches!(spec.method, "GET" | "HEAD") {
+                                Phase::Read
+                            } else {
+                                Phase::Write
+                            };
+                            return Err(classify_response(&response, phase)
+                                .into_core()
+                                .with_cloud_sync_retry_after(delay));
+                        }
                     }
                     return Ok(response);
                 }
-                Err(Fault::Network(_)) if spec.retry_transport && attempt + 1 < MAX_ATTEMPTS => {
+                Err(Fault::Network(_)) if spec.retry_transport && attempt + 1 < max_attempts => {
                     thread::sleep(backoff(attempt));
                     attempt += 1;
                 }
@@ -754,7 +785,7 @@ impl S3Storage {
             query: &[],
             body: &[],
             headers: &[],
-            max_body: MAX_OBJECT_BYTES,
+            max_body: if self.probe_cancel.is_some() { PROBE_OBJECT_BYTES as u64 } else { MAX_OBJECT_BYTES },
             retry_transport: true,
         })?;
         if response.status == 404 {

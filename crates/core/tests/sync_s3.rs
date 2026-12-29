@@ -10,7 +10,11 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use fullfold_core::sync::s3::{S3Config, S3Storage};
-use fullfold_core::sync::{ConditionalPut, SyncStorage};
+use fullfold_core::sync::{
+    ChangeBody, ConditionalPut, DeviceProgress, LibraryConfig, RemoteBatch, RemoteLibrary,
+    SYNC_PROTOCOL, SyncChange, SyncStorage,
+};
+use fullfold_core::{Backend, CloudSyncProvider, CloudSyncTarget, Fullfold};
 
 #[derive(Clone, Debug)]
 struct RecordedRequest {
@@ -933,4 +937,92 @@ fn accepted_and_partial_statuses_are_not_treated_as_complete() {
     let new_requests = &conditional_requests[before..];
     assert_eq!(new_requests.len(), 1);
     assert_eq!(new_requests[0].method, "PUT");
+}
+
+#[test]
+fn s3_background_probe_reads_only_header_list_and_foreign_progress() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = Fullfold::open_with_sync_install_id(dir.path(), "probe-install").unwrap();
+    let state = library.sync_enable().unwrap();
+    let library_id = state.library_id.unwrap();
+    let own = format!("fullfold/devices/{}/progress.json", state.device_id.unwrap());
+    let peer = "fullfold/devices/peer/progress.json";
+    let published = Arc::new(AtomicBool::new(false));
+    let visibility = published.clone();
+    let server = StubServer::start(move |request| {
+        assert_eq!(request.method, "GET");
+        if request.target.ends_with("/fullfold/library.json") {
+            return StubResponse::new(200, vec![], serde_json::to_vec(&RemoteLibrary {
+                protocol: SYNC_PROTOCOL, library_id: library_id.clone(),
+            }).unwrap());
+        }
+        if request.target.contains("list-type=2") {
+            let mut keys = vec![own.as_str()];
+            if visibility.load(Ordering::SeqCst) {
+                keys.push(peer);
+            }
+            return StubResponse::new(200, vec![], list_xml(&keys, None));
+        }
+        if request.target.ends_with("fullfold/batches/peer/1.json") {
+            return StubResponse::new(200, vec![], serde_json::to_vec(&RemoteBatch {
+                protocol: SYNC_PROTOCOL, library_id: library_id.clone(), device_id: "peer".into(), seq: 1,
+                changes: vec![SyncChange {
+                    change_id: "peer-1".into(), item_id: "__library__".into(), device_version: 1,
+                    body: ChangeBody::Library { config: LibraryConfig {
+                        tag_styles: serde_json::json!({}),
+                        ..Default::default()
+                    } },
+                }],
+            }).unwrap());
+        }
+        let device_id = if request.target.ends_with(&own) {
+            own.split('/').nth(2).unwrap()
+        } else {
+            assert!(request.target.ends_with(peer), "unexpected probe path");
+            "peer"
+        };
+        StubResponse::new(200, vec![], serde_json::to_vec(&DeviceProgress {
+            protocol: SYNC_PROTOCOL, library_id: library_id.clone(),
+            device_id: device_id.into(), latest_seq: 1,
+        }).unwrap())
+    });
+    let target = CloudSyncTarget {
+        provider: CloudSyncProvider::S3,
+        endpoint: server.endpoint(),
+        bucket: "example-bucket".into(),
+        region: "auto".into(),
+        prefix: "fullfold".into(),
+        path_style: Some(true),
+        username: "example-access".into(),
+        secret: "example-secret".into(),
+        session_token: None,
+    };
+    let cancel = Arc::new(AtomicBool::new(false));
+    assert!(!library.cloud_sync_probe(&target, &cancel).unwrap());
+    assert_eq!(server.requests().len(), 2);
+    published.store(true, Ordering::SeqCst);
+    assert!(library.cloud_sync_probe(&target, &cancel).unwrap());
+    assert_eq!(server.requests().len(), 5);
+    assert_eq!(library.sync_status().unwrap().cursors, state.cursors);
+    assert_eq!(library.sync_pull(&test_storage(&server.endpoint())).unwrap().batches, 1);
+    let requests_before = server.requests().len();
+    assert!(!library.cloud_sync_probe(&target, &cancel).unwrap());
+    let requests = server.requests();
+    let idle = &requests[requests_before..];
+    assert_eq!(idle.len(), 3);
+    assert!(idle.iter().all(|request| {
+        request.method == "GET" && !request.target.contains("/batches/") && !request.target.contains("/attachments/")
+    }));
+}
+
+#[test]
+fn s3_long_retry_after_is_returned_without_shortening_or_sleeping() {
+    let server = StubServer::start(|_| StubResponse::new(
+        503,
+        vec![("Retry-After".into(), "240".into())],
+        error_xml("SlowDown"),
+    ));
+    let error = test_storage(&server.endpoint()).get("library.json").unwrap_err();
+    assert_eq!(error.cloud_sync_retry_after(), Some(Duration::from_secs(240)));
+    assert_eq!(server.requests().len(), 1);
 }
