@@ -23,9 +23,9 @@ use url::{Host, Url};
 use crate::api::{CoreError, Result};
 use crate::net;
 use crate::sync::storage::{
-    BoundedObject, BoundedRead, ConditionalPut, PROBE_HTTP_TIMEOUT, PROBE_OBJECT_BYTES,
-    SyncStorage, VersionedBytes, parse_retry_after, read_bounded_http_body, read_prefix,
-    validate_key,
+    BoundedAttempt, BoundedObject, BoundedRead, ConditionalPut, PROBE_HTTP_TIMEOUT,
+    PROBE_OBJECT_BYTES, SyncStorage, VersionedBytes, parse_retry_after, read_bounded_http_body,
+    read_prefix, validate_key,
 };
 
 mod sigv4;
@@ -809,11 +809,27 @@ impl S3Storage {
     }
 
     fn get_object_bounded(&self, key: &str, max_bytes: u64) -> Result<BoundedObject> {
-        Ok(self.get_object_bounded_accounted(key, max_bytes)?.object)
+        self.get_object_bounded_with_usage(key, max_bytes).outcome
     }
 
     fn get_object_bounded_accounted(&self, key: &str, max_bytes: u64) -> Result<BoundedRead> {
-        validate_key(key)?;
+        let attempt = self.get_object_bounded_with_usage(key, max_bytes);
+        match attempt.outcome {
+            Ok(object) => Ok(BoundedRead {
+                object,
+                bytes_read: attempt.bytes_read,
+            }),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn get_object_bounded_with_usage(&self, key: &str, max_bytes: u64) -> BoundedAttempt {
+        if let Err(error) = validate_key(key) {
+            return BoundedAttempt {
+                outcome: Err(error),
+                bytes_read: 0,
+            };
+        }
         let cap = if self.probe_cancel.is_some() {
             PROBE_OBJECT_BYTES as u64
         } else {
@@ -836,14 +852,17 @@ impl S3Storage {
         let mut consumed = 0u64;
         loop {
             if self.probe_cancel.as_ref().is_some_and(|cancel| cancel.load(Ordering::SeqCst)) {
-                return Err(CoreError::Canceled);
+                return BoundedAttempt {
+                    outcome: Err(CoreError::Canceled),
+                    bytes_read: consumed,
+                };
             }
             let remaining = total_limit.saturating_sub(consumed);
             if remaining == 0 {
-                return Ok(BoundedRead {
-                    object: BoundedObject::Deferred { bytes_read: consumed },
+                return BoundedAttempt {
+                    outcome: Ok(BoundedObject::Deferred { bytes_read: consumed }),
                     bytes_read: consumed,
-                });
+                };
             }
             spec.max_body = remaining;
             spec.error_body_limit = remaining.min(ERROR_BODY_MAX_BYTES);
@@ -858,22 +877,28 @@ impl S3Storage {
                         continue;
                     }
                     if consumed > 0 {
-                        return Ok(BoundedRead {
-                            object: BoundedObject::Deferred { bytes_read: consumed },
+                        return BoundedAttempt {
+                            outcome: Ok(BoundedObject::Deferred { bytes_read: consumed }),
                             bytes_read: consumed,
-                        });
+                        };
                     }
-                    return Err(fault.into_core());
+                    return BoundedAttempt {
+                        outcome: Err(fault.into_core()),
+                        bytes_read: consumed,
+                    };
                 }
                 Err((fault, bytes)) => {
                     consumed = consumed.saturating_add(bytes).min(total_limit);
                     if consumed > 0 {
-                        return Ok(BoundedRead {
-                            object: BoundedObject::Deferred { bytes_read: consumed },
+                        return BoundedAttempt {
+                            outcome: Ok(BoundedObject::Deferred { bytes_read: consumed }),
                             bytes_read: consumed,
-                        });
+                        };
                     }
-                    return Err(fault.into_core());
+                    return BoundedAttempt {
+                        outcome: Err(fault.into_core()),
+                        bytes_read: consumed,
+                    };
                 }
                 Ok(response) => {
                     consumed = consumed.saturating_add(response.bytes_read).min(total_limit);
@@ -884,10 +909,10 @@ impl S3Storage {
                             && hint.is_none_or(|delay| delay <= MAX_RETRY_DELAY)
                         {
                             if remaining_after == 0 && consumed > 0 {
-                                return Ok(BoundedRead {
-                                    object: BoundedObject::Deferred { bytes_read: consumed },
+                                return BoundedAttempt {
+                                    outcome: Ok(BoundedObject::Deferred { bytes_read: consumed }),
                                     bytes_read: consumed,
-                                });
+                                };
                             }
                             let delay = hint.unwrap_or_else(|| backoff(attempt));
                             if !delay.is_zero() {
@@ -897,73 +922,98 @@ impl S3Storage {
                             continue;
                         }
                         if let Some(delay) = hint {
-                            return Err(classify_response(&response)
-                                .into_core()
-                                .with_cloud_sync_retry_after(delay));
+                            return BoundedAttempt {
+                                outcome: Err(classify_response(&response)
+                                    .into_core()
+                                    .with_cloud_sync_retry_after(delay)),
+                                bytes_read: consumed,
+                            };
                         }
+                    }
+                    if response.status == 401 {
+                        return BoundedAttempt {
+                            outcome: Err(Fault::Auth.into_core()),
+                            bytes_read: consumed,
+                        };
                     }
                     if response.status == 404 {
                         if !response.body_complete
                             && spec.error_body_limit < ERROR_BODY_MAX_BYTES
                         {
-                            return Ok(BoundedRead {
-                                object: BoundedObject::Deferred { bytes_read: consumed },
+                            return BoundedAttempt {
+                                outcome: Ok(BoundedObject::Deferred { bytes_read: consumed }),
                                 bytes_read: consumed,
-                            });
+                            };
                         }
                         match error_code(&response).as_deref() {
-                            Some("NoSuchBucket") => return Err(Fault::BucketNotFound.into_core()),
-                            Some("NoSuchKey") | None => {
-                                return Ok(BoundedRead {
-                                    object: BoundedObject::Missing,
+                            Some("NoSuchBucket") => {
+                                return BoundedAttempt {
+                                    outcome: Err(Fault::BucketNotFound.into_core()),
                                     bytes_read: consumed,
-                                });
+                                };
                             }
-                            Some(_) => return Err(classify_response(&response).into_core()),
+                            Some("NoSuchKey") | None => {
+                                return BoundedAttempt {
+                                    outcome: Ok(BoundedObject::Missing),
+                                    bytes_read: consumed,
+                                };
+                            }
+                            Some(_) => {
+                                return BoundedAttempt {
+                                    outcome: Err(classify_response(&response).into_core()),
+                                    bytes_read: consumed,
+                                };
+                            }
                         }
                     }
                     if !is_complete_read_status(response.status) {
                         if is_2xx(response.status) {
-                            return Err(Fault::Protocol(format!(
-                                "完整读取只接受 HTTP 200，收到 HTTP {}，拒绝不完整内容",
-                                response.status
-                            ))
-                            .into_core());
+                            return BoundedAttempt {
+                                outcome: Err(Fault::Protocol(format!(
+                                    "完整读取只接受 HTTP 200，收到 HTTP {}，拒绝不完整内容",
+                                    response.status
+                                ))
+                                .into_core()),
+                                bytes_read: consumed,
+                            };
                         }
                         if !response.body_complete
                             && spec.error_body_limit < ERROR_BODY_MAX_BYTES
                         {
-                            return Ok(BoundedRead {
-                                object: BoundedObject::Deferred { bytes_read: consumed },
+                            return BoundedAttempt {
+                                outcome: Ok(BoundedObject::Deferred { bytes_read: consumed }),
                                 bytes_read: consumed,
-                            });
+                            };
                         }
-                        return Err(classify_response(&response).into_core());
+                        return BoundedAttempt {
+                            outcome: Err(classify_response(&response).into_core()),
+                            bytes_read: consumed,
+                        };
                     }
                     if response.body_overflow {
                         if prior > 0 {
-                            return Ok(BoundedRead {
-                                object: BoundedObject::Deferred { bytes_read: consumed },
+                            return BoundedAttempt {
+                                outcome: Ok(BoundedObject::Deferred { bytes_read: consumed }),
                                 bytes_read: consumed,
-                            });
+                            };
                         }
-                        return Ok(BoundedRead {
-                            object: BoundedObject::TooLarge {
+                        return BoundedAttempt {
+                            outcome: Ok(BoundedObject::TooLarge {
                                 bytes_read: response.bytes_read,
-                            },
+                            }),
                             bytes_read: consumed,
-                        });
+                        };
                     }
                     if response.limit_reached && prior > 0 {
-                        return Ok(BoundedRead {
-                            object: BoundedObject::Deferred { bytes_read: consumed },
+                        return BoundedAttempt {
+                            outcome: Ok(BoundedObject::Deferred { bytes_read: consumed }),
                             bytes_read: consumed,
-                        });
+                        };
                     }
-                    return Ok(BoundedRead {
-                        object: BoundedObject::Found(response.body),
+                    return BoundedAttempt {
+                        outcome: Ok(BoundedObject::Found(response.body)),
                         bytes_read: consumed,
-                    });
+                    };
                 }
             }
         }
@@ -1145,6 +1195,10 @@ impl SyncStorage for S3Storage {
 
     fn get_bounded_accounted(&self, key: &str, max_bytes: u64) -> Result<BoundedRead> {
         self.get_object_bounded_accounted(key, max_bytes)
+    }
+
+    fn get_bounded_with_usage(&self, key: &str, max_bytes: u64) -> BoundedAttempt {
+        self.get_object_bounded_with_usage(key, max_bytes)
     }
 
     fn put(&self, key: &str, bytes: &[u8]) -> Result<()> {

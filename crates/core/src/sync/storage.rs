@@ -64,6 +64,15 @@ pub struct BoundedRead {
     pub bytes_read: u64,
 }
 
+/// 统一有界读取回执：即使已读取诊断正文后返回错误，也保留真实消耗字节。
+#[derive(Debug)]
+pub struct BoundedAttempt {
+    /// 读取结果或协议/认证错误。
+    pub outcome: Result<BoundedObject>,
+    /// 本次实际读取并应计入共享余额的响应字节数。
+    pub bytes_read: u64,
+}
+
 /// 有界前缀读取结果；最多读取 `limit` 字节，绝不多读一字节探测。
 pub(super) struct ReadPrefix {
     pub(super) body: Vec<u8>,
@@ -209,6 +218,19 @@ pub trait SyncStorage {
             BoundedObject::Missing => 0,
         };
         Ok(BoundedRead { object, bytes_read })
+    }
+    /// 统一返回结果与真实消耗字节；错误路径也保留已读取字节供上层先行扣费。
+    fn get_bounded_with_usage(&self, key: &str, max_bytes: u64) -> BoundedAttempt {
+        match self.get_bounded_accounted(key, max_bytes) {
+            Ok(read) => BoundedAttempt {
+                outcome: Ok(read.object),
+                bytes_read: read.bytes_read,
+            },
+            Err(error) => BoundedAttempt {
+                outcome: Err(error),
+                bytes_read: 0,
+            },
+        }
     }
     /// 原子写入完整对象（覆盖同名对象）。
     fn put(&self, key: &str, bytes: &[u8]) -> Result<()>;

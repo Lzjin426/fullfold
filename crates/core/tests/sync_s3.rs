@@ -1132,6 +1132,12 @@ fn s3_bounded_get_classifies_protocol_errors_with_small_object_budget() {
             "余额不足以可靠分类 {key} 时必须延期且只读 4 字节"
         );
     }
+    let retried = storage.get_bounded_with_usage("expired", enough);
+    let auth = retried
+        .outcome
+        .expect_err("下一轮余额足够后必须到达真实 ExpiredToken 错误");
+    assert!(auth.cloud_sync_auth_failed(), "{auth}");
+    assert!(retried.bytes_read > 4, "完整诊断正文应计入实际读取字节");
 }
 
 #[test]

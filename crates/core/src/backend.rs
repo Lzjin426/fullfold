@@ -2830,6 +2830,28 @@ impl SyncStorage for CloudSyncStorage {
         }
     }
 
+    fn get_bounded_accounted(
+        &self,
+        key: &str,
+        max_bytes: u64,
+    ) -> Result<crate::sync::BoundedRead> {
+        match self {
+            Self::WebDav(storage) => storage.get_bounded_accounted(key, max_bytes),
+            Self::S3(storage) => storage.get_bounded_accounted(key, max_bytes),
+        }
+    }
+
+    fn get_bounded_with_usage(
+        &self,
+        key: &str,
+        max_bytes: u64,
+    ) -> crate::sync::BoundedAttempt {
+        match self {
+            Self::WebDav(storage) => storage.get_bounded_with_usage(key, max_bytes),
+            Self::S3(storage) => storage.get_bounded_with_usage(key, max_bytes),
+        }
+    }
+
     fn put(&self, key: &str, bytes: &[u8]) -> Result<()> {
         match self {
             Self::WebDav(storage) => storage.put(key, bytes),
@@ -2938,6 +2960,43 @@ impl SyncStorage for CanceledStorage<'_> {
     ) -> Result<crate::sync::BoundedObject> {
         check_cloud_sync_cancel(self.cancel)?;
         self.finish_request(self.inner.get_bounded(key, max_bytes))
+    }
+
+    fn get_bounded_accounted(
+        &self,
+        key: &str,
+        max_bytes: u64,
+    ) -> Result<crate::sync::BoundedRead> {
+        check_cloud_sync_cancel(self.cancel)?;
+        self.finish_request(self.inner.get_bounded_accounted(key, max_bytes))
+    }
+
+    fn get_bounded_with_usage(
+        &self,
+        key: &str,
+        max_bytes: u64,
+    ) -> crate::sync::BoundedAttempt {
+        if let Err(canceled) = check_cloud_sync_cancel(self.cancel) {
+            return crate::sync::BoundedAttempt {
+                outcome: Err(canceled),
+                bytes_read: 0,
+            };
+        }
+        let attempt = self.inner.get_bounded_with_usage(key, max_bytes);
+        if attempt
+            .outcome
+            .as_ref()
+            .is_err_and(|error| error.cloud_sync_retry_after().is_some())
+        {
+            return attempt;
+        }
+        if let Err(canceled) = check_cloud_sync_cancel(self.cancel) {
+            return crate::sync::BoundedAttempt {
+                outcome: Err(canceled),
+                bytes_read: attempt.bytes_read,
+            };
+        }
+        attempt
     }
 
     fn put(&self, key: &str, bytes: &[u8]) -> Result<()> {
@@ -8147,6 +8206,198 @@ mod sync_conflict_index_tests {
                     );
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod cloud_sync_storage_accounting_tests {
+    use super::*;
+    use crate::api::{CloudSyncProvider, CloudSyncTarget};
+    use crate::sync::{BoundedObject, SyncStorage};
+    use std::io::{Read, Write};
+    use std::net::{SocketAddr, TcpListener, TcpStream};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::thread::{self, JoinHandle};
+    use std::time::Duration;
+
+    struct LoopbackHttp {
+        addr: SocketAddr,
+        stop: Arc<AtomicBool>,
+        handle: Option<JoinHandle<()>>,
+        partial_calls: Arc<AtomicUsize>,
+    }
+
+    impl LoopbackHttp {
+        fn start() -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let addr = listener.local_addr().unwrap();
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_thread = stop.clone();
+            let partial_calls = Arc::new(AtomicUsize::new(0));
+            let partial_thread = partial_calls.clone();
+            let handle = thread::spawn(move || {
+                while !stop_thread.load(Ordering::SeqCst) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            let _ = stream.set_nonblocking(false);
+                            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                            let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+                            if let Some(target) = Self::read_target(&mut stream) {
+                                let _ = Self::write_response(&mut stream, &target, &partial_thread);
+                            }
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            thread::sleep(Duration::from_millis(2));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+            Self {
+                addr,
+                stop,
+                handle: Some(handle),
+                partial_calls,
+            }
+        }
+
+        fn read_target(stream: &mut TcpStream) -> Option<String> {
+            let mut buffer = Vec::new();
+            let mut chunk = [0u8; 2048];
+            loop {
+                let read = stream.read(&mut chunk).ok()?;
+                if read == 0 {
+                    return None;
+                }
+                buffer.extend_from_slice(&chunk[..read]);
+                if let Some(position) = buffer.windows(4).position(|part| part == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&buffer[..position]);
+                    let line = head.lines().next()?;
+                    return line.split_whitespace().nth(1).map(str::to_string);
+                }
+                if buffer.len() > 32 * 1024 {
+                    return None;
+                }
+            }
+        }
+
+        fn write_response(
+            stream: &mut TcpStream,
+            target: &str,
+            partial_calls: &AtomicUsize,
+        ) -> std::io::Result<()> {
+            let diagnostic = b"missing diagnostic body";
+            let full = b"0123456789";
+            if target.contains("missing") {
+                let head = format!(
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    diagnostic.len()
+                );
+                stream.write_all(head.as_bytes())?;
+                stream.write_all(diagnostic)?;
+            } else if target.contains("auth") {
+                let body = b"unauthorized-auth-body";
+                let head = format!(
+                    "HTTP/1.1 401 Unauthorized\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                stream.write_all(head.as_bytes())?;
+                stream.write_all(body)?;
+            } else if target.contains("partial") {
+                let attempt = partial_calls.fetch_add(1, Ordering::SeqCst);
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    full.len()
+                );
+                stream.write_all(head.as_bytes())?;
+                stream.write_all(if attempt == 0 { &full[..4] } else { full })?;
+            } else {
+                let head = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                stream.write_all(head.as_bytes())?;
+            }
+            stream.flush()
+        }
+
+        fn endpoint(&self) -> String {
+            format!("http://{}", self.addr)
+        }
+
+        fn partial_calls(&self) -> usize {
+            self.partial_calls.load(Ordering::SeqCst)
+        }
+    }
+
+    impl Drop for LoopbackHttp {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            let _ = TcpStream::connect(self.addr);
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    fn target(provider: CloudSyncProvider, endpoint: String) -> CloudSyncTarget {
+        CloudSyncTarget {
+            provider,
+            endpoint,
+            bucket: "example-bucket".to_string(),
+            region: "auto".to_string(),
+            prefix: "fullfold".to_string(),
+            path_style: Some(true),
+            username: "example-access".to_string(),
+            secret: "example-secret".to_string(),
+            session_token: None,
+        }
+    }
+
+    #[test]
+    fn production_wrapper_chain_reports_real_bounded_receipts() {
+        let diagnostic_len = b"missing diagnostic body".len() as u64;
+        let full = b"0123456789".to_vec();
+        for provider in [CloudSyncProvider::WebDav, CloudSyncProvider::S3] {
+            let server = LoopbackHttp::start();
+            let endpoint = match provider {
+                CloudSyncProvider::WebDav => format!("{}/dav/", server.endpoint()),
+                CloudSyncProvider::S3 => server.endpoint(),
+            };
+            let cloud = build_cloud_sync_storage(&target(provider, endpoint)).unwrap();
+            let cancel = AtomicBool::new(false);
+            let guarded = CanceledStorage {
+                inner: &cloud,
+                cancel: &cancel,
+            };
+            let missing = guarded
+                .get_bounded_accounted("attachments/missing", 128)
+                .unwrap();
+            assert_eq!(missing.object, BoundedObject::Missing);
+            assert_eq!(
+                missing.bytes_read, diagnostic_len,
+                "production wrapper must forward 404 diagnostic bytes ({provider:?})"
+            );
+            let partial = guarded
+                .get_bounded_accounted("attachments/partial", 14)
+                .unwrap();
+            assert_eq!(partial.object, BoundedObject::Found(full.clone()));
+            assert_eq!(
+                partial.bytes_read, 14,
+                "production wrapper must forward 4 lost + 10 final bytes ({provider:?})"
+            );
+            assert_eq!(server.partial_calls(), 2);
+
+            let auth = guarded.get_bounded_with_usage("attachments/auth", 5);
+            let error = auth
+                .outcome
+                .expect_err("401 must be classified as authentication failure");
+            assert!(error.cloud_sync_auth_failed(), "{error}");
+            assert_eq!(
+                auth.bytes_read, 5,
+                "error receipt must retain consumed diagnostic bytes ({provider:?})"
+            );
+            let _ = endpoint;
         }
     }
 }

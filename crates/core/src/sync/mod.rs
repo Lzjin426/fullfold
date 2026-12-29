@@ -37,7 +37,10 @@ pub use protocol::{
     merge_deleted_conflict, merge_tags_conflict, merge_title_conflict, merge_title_values,
 };
 pub use s3::S3Storage;
-pub use storage::{BoundedObject, BoundedRead, ConditionalPut, LocalDirStorage, SyncStorage, VersionedBytes};
+pub use storage::{
+    BoundedAttempt, BoundedObject, BoundedRead, ConditionalPut, LocalDirStorage, SyncStorage,
+    VersionedBytes,
+};
 pub use webdav::WebDavStorage;
 
 // 供 crate 内其他模块使用（核心写入口记录钩子与脏 ID 恢复）。

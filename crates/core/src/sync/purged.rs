@@ -416,6 +416,15 @@ pub(super) fn preserve(
             }
             continue;
         }
+        if preflight.deferred.contains(sha) {
+            for file in refs {
+                missing
+                    .entry((file.path.clone(), file.sha256.clone()))
+                    .or_insert_with(|| "pending".to_string());
+            }
+            progress_changed = true;
+            continue;
+        }
         if let Some(failure) = preflight.failed.get(sha) {
             let reason = match failure {
                 AttachmentPreflightFailure::Missing => "missing",
@@ -469,17 +478,19 @@ pub(super) fn preserve(
         }
         let remaining = budget.max_bytes.saturating_sub(used.bytes);
         let key = format!("{ATTACHMENTS_PREFIX}{sha}");
-        let read = match storage.get_bounded_accounted(&key, remaining) {
-            Ok(read) => read,
+        let attempt = storage.get_bounded_with_usage(&key, remaining);
+        let consumed = attempt.bytes_read.min(remaining);
+        let outcome = match attempt.outcome {
+            Ok(object) => object,
             Err(error) => {
+                used.record_download(consumed);
                 if progress_changed {
                     write_progress(&archive, change, &verified, &missing, plan)?;
                 }
                 return Err(error);
             }
         };
-        let consumed = read.bytes_read.min(remaining);
-        match read.object {
+        match outcome {
             BoundedObject::Missing => {
                 used.record_download(consumed);
                 for file in refs {
@@ -748,9 +759,12 @@ fn retry_one(
         }
         let remaining = budget.max_bytes.saturating_sub(usage.bytes);
         let key = format!("{ATTACHMENTS_PREFIX}{sha}");
-        let read = match storage.get_bounded_accounted(&key, remaining) {
-            Ok(read) => read,
+        let attempt = storage.get_bounded_with_usage(&key, remaining);
+        let consumed = attempt.bytes_read.min(remaining);
+        let outcome = match attempt.outcome {
+            Ok(object) => object,
             Err(error) => {
+                usage.record_download(consumed);
                 save_retry_manifest(
                     archive,
                     pending,
@@ -762,8 +776,7 @@ fn retry_one(
                 return Err(error);
             }
         };
-        let consumed = read.bytes_read.min(remaining);
-        match read.object {
+        match outcome {
             BoundedObject::Missing => {
                 usage.record_download(consumed);
                 for reference in refs {
@@ -867,10 +880,16 @@ pub(super) fn retry_pending(
         if &pending.item_id != item_id || &pending.change_id != change_id {
             return Err(CoreError::Corrupt("同步恢复待补记录名称不一致".into()));
         }
-        if let Err(error) = retry_one(&archive, storage, &pending, budget, usage)
-            && first_error.is_none()
-        {
-            first_error = Some(error);
+        if let Err(error) = retry_one(&archive, storage, &pending, budget, usage) {
+            let pause = error.cloud_sync_auth_failed()
+                || error.cloud_sync_retry_after().is_some();
+            if pause {
+                first_error = Some(error);
+                break;
+            }
+            if first_error.is_none() {
+                first_error = Some(error);
+            }
         }
     }
     if let Some(error) = first_error {

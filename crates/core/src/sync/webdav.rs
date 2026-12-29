@@ -19,9 +19,9 @@ use url::{Host, Url};
 
 use crate::api::{CoreError, Result};
 use crate::sync::storage::{
-    BoundedObject, BoundedRead, ConditionalPut, PROBE_HTTP_TIMEOUT, PROBE_OBJECT_BYTES,
-    SyncStorage, VersionedBytes, parse_retry_after, read_bounded_http_body, read_prefix,
-    validate_key,
+    BoundedAttempt, BoundedObject, BoundedRead, ConditionalPut, PROBE_HTTP_TIMEOUT,
+    PROBE_OBJECT_BYTES, SyncStorage, VersionedBytes, parse_retry_after, read_bounded_http_body,
+    read_prefix, validate_key,
 };
 use crate::translate::redact_text;
 use crate::util::hex_lower;
@@ -439,7 +439,23 @@ impl WebDavStorage {
     }
 
     fn get_bounded_accounted_impl(&self, key: &str, max_bytes: u64) -> Result<BoundedRead> {
-        validate_key(key)?;
+        let attempt = self.get_bounded_with_usage_impl(key, max_bytes);
+        match attempt.outcome {
+            Ok(object) => Ok(BoundedRead {
+                object,
+                bytes_read: attempt.bytes_read,
+            }),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn get_bounded_with_usage_impl(&self, key: &str, max_bytes: u64) -> BoundedAttempt {
+        if let Err(error) = validate_key(key) {
+            return BoundedAttempt {
+                outcome: Err(error),
+                bytes_read: 0,
+            };
+        }
         let cap = if self.probe_cancel.is_some() {
             PROBE_OBJECT_BYTES as u64
         } else {
@@ -455,14 +471,17 @@ impl WebDavStorage {
                 .as_ref()
                 .is_some_and(|cancel| cancel.load(Ordering::SeqCst))
             {
-                return Err(CoreError::Canceled);
+                return BoundedAttempt {
+                    outcome: Err(CoreError::Canceled),
+                    bytes_read: consumed,
+                };
             }
             let remaining = total_limit.saturating_sub(consumed);
             if remaining == 0 {
-                return Ok(BoundedRead {
-                    object: BoundedObject::Deferred { bytes_read: consumed },
+                return BoundedAttempt {
+                    outcome: Ok(BoundedObject::Deferred { bytes_read: consumed }),
                     bytes_read: consumed,
-                });
+                };
             }
             let max_body = usize::try_from(remaining).unwrap_or(usize::MAX);
             let error_limit = usize::try_from(remaining.min(ERROR_BODY_MAX_BYTES as u64))
@@ -478,14 +497,22 @@ impl WebDavStorage {
                         continue;
                     }
                     if consumed > 0 {
-                        return Ok(BoundedRead {
-                            object: BoundedObject::Deferred { bytes_read: consumed },
+                        return BoundedAttempt {
+                            outcome: Ok(BoundedObject::Deferred { bytes_read: consumed }),
                             bytes_read: consumed,
-                        });
+                        };
                     }
-                    return Err(self.transport_error("读取", &detail));
+                    return BoundedAttempt {
+                        outcome: Err(self.transport_error("读取", &detail)),
+                        bytes_read: consumed,
+                    };
                 }
-                Err(SendFailure::Response(error)) => return Err(error),
+                Err(SendFailure::Response(error)) => {
+                    return BoundedAttempt {
+                        outcome: Err(error),
+                        bytes_read: consumed,
+                    };
+                }
                 Ok(response) => {
                     consumed = consumed.saturating_add(response.bytes_read).min(total_limit);
                     let remaining_after = total_limit.saturating_sub(consumed);
@@ -495,64 +522,76 @@ impl WebDavStorage {
                             && hint.is_none_or(|delay| delay <= MAX_RETRY_AFTER)
                         {
                             if remaining_after == 0 && consumed > 0 {
-                                return Ok(BoundedRead {
-                                    object: BoundedObject::Deferred { bytes_read: consumed },
+                                return BoundedAttempt {
+                                    outcome: Ok(BoundedObject::Deferred { bytes_read: consumed }),
                                     bytes_read: consumed,
-                                });
+                                };
                             }
                             thread::sleep(hint.unwrap_or_else(|| self.retry_delay(attempt)));
                             attempt += 1;
                             continue;
                         }
                         if response.status == 429 || hint.is_some() {
-                            return Err(rate_limit_error(response.status, hint));
+                            return BoundedAttempt {
+                                outcome: Err(rate_limit_error(response.status, hint)),
+                                bytes_read: consumed,
+                            };
                         }
+                    }
+                    if response.status == 401 {
+                        return BoundedAttempt {
+                            outcome: Err(self.status_error("读取", 401)),
+                            bytes_read: consumed,
+                        };
                     }
                     if response.status == 404 {
                         if !response.body_complete && error_limit < ERROR_BODY_MAX_BYTES {
-                            return Ok(BoundedRead {
-                                object: BoundedObject::Deferred { bytes_read: consumed },
+                            return BoundedAttempt {
+                                outcome: Ok(BoundedObject::Deferred { bytes_read: consumed }),
                                 bytes_read: consumed,
-                            });
+                            };
                         }
-                        return Ok(BoundedRead {
-                            object: BoundedObject::Missing,
+                        return BoundedAttempt {
+                            outcome: Ok(BoundedObject::Missing),
                             bytes_read: consumed,
-                        });
+                        };
                     }
                     if response.status == 200 {
                         if response.body_overflow {
                             if prior > 0 {
-                                return Ok(BoundedRead {
-                                    object: BoundedObject::Deferred { bytes_read: consumed },
+                                return BoundedAttempt {
+                                    outcome: Ok(BoundedObject::Deferred { bytes_read: consumed }),
                                     bytes_read: consumed,
-                                });
+                                };
                             }
-                            return Ok(BoundedRead {
-                                object: BoundedObject::TooLarge {
+                            return BoundedAttempt {
+                                outcome: Ok(BoundedObject::TooLarge {
                                     bytes_read: response.bytes_read,
-                                },
+                                }),
                                 bytes_read: consumed,
-                            });
+                            };
                         }
                         if response.limit_reached && prior > 0 {
-                            return Ok(BoundedRead {
-                                object: BoundedObject::Deferred { bytes_read: consumed },
+                            return BoundedAttempt {
+                                outcome: Ok(BoundedObject::Deferred { bytes_read: consumed }),
                                 bytes_read: consumed,
-                            });
+                            };
                         }
-                        return Ok(BoundedRead {
-                            object: BoundedObject::Found(response.body),
+                        return BoundedAttempt {
+                            outcome: Ok(BoundedObject::Found(response.body)),
                             bytes_read: consumed,
-                        });
+                        };
                     }
                     if !response.body_complete && error_limit < ERROR_BODY_MAX_BYTES {
-                        return Ok(BoundedRead {
-                            object: BoundedObject::Deferred { bytes_read: consumed },
+                        return BoundedAttempt {
+                            outcome: Ok(BoundedObject::Deferred { bytes_read: consumed }),
                             bytes_read: consumed,
-                        });
+                        };
                     }
-                    return Err(self.status_error("读取", response.status));
+                    return BoundedAttempt {
+                        outcome: Err(self.status_error("读取", response.status)),
+                        bytes_read: consumed,
+                    };
                 }
             }
         }
@@ -845,11 +884,15 @@ impl SyncStorage for WebDavStorage {
     }
 
     fn get_bounded(&self, key: &str, max_bytes: u64) -> Result<BoundedObject> {
-        Ok(self.get_bounded_accounted_impl(key, max_bytes)?.object)
+        self.get_bounded_with_usage_impl(key, max_bytes).outcome
     }
 
     fn get_bounded_accounted(&self, key: &str, max_bytes: u64) -> Result<BoundedRead> {
         self.get_bounded_accounted_impl(key, max_bytes)
+    }
+
+    fn get_bounded_with_usage(&self, key: &str, max_bytes: u64) -> BoundedAttempt {
+        self.get_bounded_with_usage_impl(key, max_bytes)
     }
 
     fn put(&self, key: &str, bytes: &[u8]) -> Result<()> {
