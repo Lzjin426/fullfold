@@ -324,6 +324,10 @@ pub(crate) fn article_media_dests(item: &Item, markdown: &str) -> Vec<String> {
 
 /// 按正文出现顺序收集本地已存图片与未能保存的远程占位图片。
 pub(crate) fn collect_social_media_slots(item: &Item, markdown: &str) -> Vec<SocialMediaSlot> {
+    // X 长文也可能使用 /status/ 链接。图集、正文去重和图片定位共用此入口。
+    if x_post::is_article(markdown) && is_x_tweet_source(item) {
+        return Vec::new();
+    }
     let mut slots = Vec::new();
     let mut seen_local = HashSet::new();
     let mut seen_remote = HashSet::new();

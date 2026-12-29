@@ -803,3 +803,30 @@ fn x_post_quote_avatar_is_neither_a_lightbox_image_nor_a_deck_slot() {
     assert!(collect_social_media_slots(&item, md).is_empty());
     assert_eq!(article_media_dests(&item, md), vec!["files/inline/quote.jpg"]);
 }
+
+#[::core::prelude::v1::test]
+fn marked_x_status_article_keeps_images_in_the_body() {
+    use crate::ui::reader_pane::image_focus::{ImageFocusTarget, resolve_image_focus_target};
+
+    let item = sample_item("独立长文", Some("https://x.com/alice/status/123"));
+    let body = "首段\n\n![](files/a.jpg)\n\n![](files/b.jpg)\n\n末段";
+    assert_eq!(social_deck_marker(&item, body), SOCIAL_DECK_MARKER);
+    let md = format!("<!--fullfold-x-article-->\n\n{body}");
+    let (display, _, _) = crate::AppView::build_reader_display(Some(&item), &md, false);
+    assert!(!display.contains(SOCIAL_DECK_COMMENT));
+    assert!(social_local_dests(&item, &md).is_empty());
+    assert_eq!(article_media_dests(&item, &md), ["files/a.jpg", "files/b.jpg"]);
+
+    let mut clip = ClipReaderState::loading(item.id.clone());
+    clip.item = Some(item.clone());
+    clip.markdown = Some(md.clone());
+    clip.display_markdown = Some(display.clone());
+    for dest in ["files/a.jpg", "files/b.jpg"] {
+        let offset = display.find(&format!("![]({dest})")).unwrap();
+        assert!(!should_hide_social_body_image(&clip, offset));
+        assert!(matches!(
+            resolve_image_focus_target(Some(&item), &md, &display, dest),
+            Some(ImageFocusTarget::Block(_))
+        ));
+    }
+}
