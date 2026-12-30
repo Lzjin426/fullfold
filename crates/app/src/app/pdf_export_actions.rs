@@ -36,10 +36,19 @@ impl AppView {
             return;
         }
         if !crate::platform::pdf::supported() {
-            self.pdf_export.finish_failure(
-                crate::i18n::t("当前平台暂未支持 A4 PDF 导出").to_string(),
-                Instant::now(),
-            );
+            let message = if let Some(q) = &mut self.quiet_integration.quiet_dialog
+                && q.target == crate::ui::quiet_modal::ExportTarget::Pdf
+            {
+                crate::state::pdf_export::gate_pdf_export_platform(
+                    false,
+                    &mut q.exporting,
+                    &mut q.error,
+                )
+                .expect_err("当前平台不支持 PDF 导出")
+            } else {
+                crate::i18n::t("当前平台暂未支持 A4 PDF 导出").to_string()
+            };
+            self.pdf_export.finish_failure(message, Instant::now());
             cx.notify();
             return;
         }

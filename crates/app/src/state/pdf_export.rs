@@ -9,6 +9,22 @@ use web_time::Instant;
 /// 右下角 PDF 导出轻提示自动消失时长（成功态）。
 pub(crate) const PDF_TOAST_SUCCESS_TTL: Duration = Duration::from_secs(8);
 
+/// 统一 PDF 导出入口的平台预检：当前平台不支持时清掉弹窗的导出中状态并写入错误提示，
+/// 避免提交前已置位 `exporting=true` 的弹窗卡死；支持时保持现有状态不变。
+pub(crate) fn gate_pdf_export_platform(
+    supported: bool,
+    exporting: &mut bool,
+    error: &mut Option<String>,
+) -> Result<(), String> {
+    if supported {
+        return Ok(());
+    }
+    *exporting = false;
+    let message = crate::i18n::t("当前平台暂未支持 A4 PDF 导出").to_string();
+    *error = Some(message.clone());
+    Err(message)
+}
+
 /// 一次可重试的 PDF 导出请求（保留批注开关与当前阅读字体）。
 #[derive(Debug, Clone)]
 pub(crate) struct PdfExportRequest {

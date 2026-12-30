@@ -218,6 +218,26 @@ fn video_blocks_degrade_to_poster_and_original_link() {
 }
 
 #[test]
+fn unsupported_platform_gate_clears_dialog_exporting_and_reports_error() {
+    use crate::state::pdf_export::gate_pdf_export_platform;
+
+    let message = crate::i18n::t("当前平台暂未支持 A4 PDF 导出").to_string();
+    let mut exporting = true;
+    let mut error = None;
+    let result = gate_pdf_export_platform(false, &mut exporting, &mut error);
+    assert_eq!(result, Err(message.clone()));
+    assert!(!exporting, "提前拒绝时不能把弹窗留在导出中态");
+    assert_eq!(error.as_deref(), Some(message.as_str()));
+
+    // Win/Mac 已支持平台行为不变：不改导出态与既有错误。
+    let mut exporting = false;
+    let mut error = Some("已有错误".to_string());
+    assert_eq!(gate_pdf_export_platform(true, &mut exporting, &mut error), Ok(()));
+    assert!(!exporting);
+    assert_eq!(error.as_deref(), Some("已有错误"));
+}
+
+#[test]
 fn base64_encodes_payload() {
     assert_eq!(base64_encode(b"hello"), "aGVsbG8=");
     assert_eq!(base64_encode(b"PDF"), "UERG");
