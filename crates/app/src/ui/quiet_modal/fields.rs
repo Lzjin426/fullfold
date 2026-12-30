@@ -22,6 +22,7 @@ pub(super) fn brand_icon(target: ExportTarget, color: Hsla) -> AnyElement {
         ExportTarget::Quiet => quiet_hippo_icon(15., color, 1.0).into_any_element(),
         ExportTarget::Obsidian => obsidian_icon(14.5, color).into_any_element(),
         ExportTarget::Folder => icon_el(IconName::Folder, 15., color).into_any_element(),
+        ExportTarget::Pdf => icon_el(IconName::FileText, 15., color).into_any_element(),
     }
 }
 

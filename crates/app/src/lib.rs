@@ -60,6 +60,8 @@ mod quicklook_glass;
 pub mod quiet_cli;
 mod reader_frames;
 mod reader_images;
+#[cfg(not(target_family = "wasm"))]
+mod pdf_export;
 mod settings;
 mod state;
 mod telemetry;
@@ -264,6 +266,8 @@ pub(crate) struct AppView {
     pub hover_intent: hover_intent::HoverIntent,
     /// 桌面端两级提示：顶部 Toast + 右上角持久通知卡。
     pub notices: ui::notifications::NoticeCenter,
+    /// A4 PDF 导出在途状态与右下角轻提示（成功可打开/定位，失败可重试）。
+    pub pdf_export: state::pdf_export::PdfExportState,
     /// 方案 A：插件请求自动连接时的顶部温和确认条（不抢焦点）。
     pub pair_prompt: Option<ui::notifications::PairPrompt>,
     /// 顶部配对确认条计时代次：旧计时器不得误清后来展示的新请求。
@@ -482,6 +486,9 @@ impl AppView {
             | Msg::ObsidianFolders { .. }
             | Msg::ObsidianFolderCreated { .. }) => {
                 self.handle_obsidian_activity_message(msg, window, cx)
+            }
+            Msg::PdfExportDone(result) => {
+                self.handle_pdf_export_done(result, cx);
             }
             Msg::ApplePhotosAlbums {
                 repo_id,

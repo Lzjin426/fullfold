@@ -686,7 +686,7 @@ pub(super) fn apply_command(
             "popout" | "item" => acted |= super::commands_popout::apply_popout_command(app, key, value, window, cx),
             "select" | "selection_clear" | "translation" | "recapture" => acted |= super::commands_reader::apply_reader_command(app, key, value, window, cx),
             // 统一导出弹窗相关指令已按分组拆到 `commands_export.rs`。
-            "export" | "export_target" | "export_folder" | "export_dir" | "export_submit" | "imgexp_dir" => {
+            "export" | "export_target" | "export_folder" | "export_dir" | "export_submit" | "export_highlights" | "imgexp_dir" | "pdf_export" | "pdf_retry" => {
                 if super::commands_export::apply_export_command(app, key, value, window, cx) {
                     acted = true;
                 }

@@ -17,6 +17,7 @@ pub(crate) mod models;
 pub(crate) mod nav_filter;
 pub(crate) mod navigation;
 pub(crate) mod presentation;
+pub(crate) mod pdf_export;
 pub(crate) mod quick_jump;
 pub(crate) mod apple_auto;
 mod apple_auto_visible;

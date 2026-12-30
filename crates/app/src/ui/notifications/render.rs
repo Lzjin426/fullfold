@@ -692,6 +692,10 @@ impl AppView {
             out.push(stack.into_any_element());
         }
 
+        if let Some(toast) = self.render_pdf_export_toast(cx) {
+            out.push(toast);
+        }
+
         if let Some(prompt) = self.render_clipboard_prompt(cx) {
             out.push(prompt);
         }

@@ -36,6 +36,10 @@ pub(super) fn apply_export_command(
                         app.open_quiet_export_dialog(ids, window, cx);
                         acted = true;
                     }
+                    "pdf" | "a4" | "a4-pdf" => {
+                        app.open_export_dialog(ids, ExportTarget::Pdf, window, cx);
+                        acted = true;
+                    }
                     "close" | "off" | "0" | "false" => {
                         app.close_quiet_export_dialog();
                         cx.notify();
@@ -43,6 +47,43 @@ pub(super) fn apply_export_command(
                     }
                     _ => {}
                 }
+            }
+        }
+        // 隔离验收：`pdf_export=direct` 走阅读器「导出为 A4 PDF」同一快捷入口。
+        "pdf_export" => {
+            if matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on" | "direct"
+            ) {
+                app.export_reader_pdf_direct(cx);
+                cx.notify();
+                acted = true;
+            }
+        }
+        // 统一导出弹窗验证：`export_highlights=0|1|toggle` 与点击「文末附带…」开关同一条状态路径。
+        "export_highlights" => {
+            if let Some(q) = &mut app.quiet_integration.quiet_dialog {
+                let want = match value.trim().to_ascii_lowercase().as_str() {
+                    "1" | "true" | "yes" | "on" => Some(true),
+                    "0" | "false" | "no" | "off" => Some(false),
+                    "toggle" => Some(!q.include_highlights),
+                    _ => None,
+                };
+                if let Some(want) = want {
+                    if !q.exporting && q.include_highlights != want {
+                        q.include_highlights = want;
+                        cx.notify();
+                        acted = true;
+                    }
+                }
+            }
+        }
+        // 隔离验收：`pdf_retry=1` 走失败轻提示「重试」按钮同一动作。
+        "pdf_retry" => {
+            if matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on") {
+                app.retry_pdf_export(cx);
+                cx.notify();
+                acted = true;
             }
         }
         // 统一导出弹窗验证：`export_target=obsidian|quiet` 走真实目标切换路径。
@@ -60,7 +101,7 @@ pub(super) fn apply_export_command(
             let current = match q.target {
                 ExportTarget::Quiet => q.folder_picker_open,
                 ExportTarget::Obsidian => q.obsidian.folder_picker_open,
-                ExportTarget::Folder => false,
+                ExportTarget::Folder | ExportTarget::Pdf => false,
             };
             let want = match value.trim().to_ascii_lowercase().as_str() {
                 "open" | "1" | "true" => Some(true),
@@ -88,7 +129,7 @@ pub(super) fn apply_export_command(
                         q.obsidian.creating_folder = false;
                     }
                 }
-                ExportTarget::Folder => {}
+                ExportTarget::Folder | ExportTarget::Pdf => {}
             }
             cx.notify();
             acted = true;

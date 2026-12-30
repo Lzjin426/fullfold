@@ -96,6 +96,7 @@ impl AppView {
                         q.target_ribbon_x[0].value(now),
                         q.target_ribbon_x[1].value(now),
                         q.target_ribbon_x[2].value(now),
+                        q.target_ribbon_x[3].value(now),
                     ],
                 )
             })
@@ -112,17 +113,18 @@ impl AppView {
                 ExportTarget::Folder,
                 crate::i18n::t("自选文件夹"),
             ),
+            ("qd:target:pdf", ExportTarget::Pdf, "PDF"),
         ];
         let selected_ix = target.index();
-        let mut order = [0usize; 3];
+        let mut order = [0usize; 4];
         let mut pos = 0;
-        for i in 0..3 {
+        for i in 0..4 {
             if i != selected_ix {
                 order[pos] = i;
                 pos += 1;
             }
         }
-        order[2] = selected_ix;
+        order[3] = selected_ix;
         let mut ribbon = div()
             .id("qd:ribbon")
             .relative()
@@ -186,6 +188,7 @@ impl AppView {
                 ExportTarget::Quiet => s.quiet,
                 ExportTarget::Obsidian => s.obsidian,
                 ExportTarget::Folder => s.folder,
+                ExportTarget::Pdf => s.pdf,
             };
             let icon_color = if selected || expanded {
                 brand
@@ -335,7 +338,9 @@ impl AppView {
             .min_h(px(0.))
             .overflow_y_scrollbar();
 
-        let show_error = if target == ExportTarget::Quiet && has_cli {
+        let show_error = if (target == ExportTarget::Quiet && has_cli)
+            || target == ExportTarget::Pdf
+        {
             error
         } else {
             None
@@ -496,6 +501,11 @@ impl AppView {
                     group = group.child(rows);
                 }
             }
+            ExportTarget::Pdf => {
+                if let Some(rows) = self.render_pdf_target_card(cx) {
+                    group = group.child(rows);
+                }
+            }
         }
         body = body.child(group);
         if let Some(options) = self.render_quiet_options_card(show_highlights, cx) {
@@ -518,6 +528,7 @@ impl AppView {
                 !ob_vault.is_empty() && !loading_ob && !locked && !creating && !new_folder_open
             }
             ExportTarget::Folder => has_folder_dir && !locked,
+            ExportTarget::Pdf => !locked && !loading_quiet,
         };
         let submit_hover = self.hover_value("qd:submit");
         let cancel_hover = self.hover_value("qd:cancel");
@@ -542,6 +553,11 @@ impl AppView {
             footer_left = footer_left.child(aux_text(
                 &s,
                 crate::i18n::tf("配图自动存入 {rel}/", &[("rel", "assets".to_string())]),
+            ));
+        } else if target == ExportTarget::Pdf {
+            footer_left = footer_left.child(aux_text(
+                &s,
+                crate::i18n::t("系统「下载」文件夹 · 重名自动加序号").to_string(),
             ));
         } else if show_xml_fallback(ids.len(), &kinds) {
             let fid = ids[0].clone();
@@ -626,12 +642,14 @@ impl AppView {
                         .when(!unavailable, |row| {
                             row.child({
                                 let submit_label = if exporting {
-                                    if export_total > 0 {
+                                    if target == ExportTarget::Pdf {
+                                        crate::i18n::t("正在生成 A4 PDF…").to_string()
+                                    } else if export_total > 0 {
                                         crate::i18n::tf(
                                             "正在导出 {export_done} / {export_total}…",
                                             &[
                                                 ("export_done", format!("{}", export_done_now)),
-                                                ("export_total", format!("{}", export_done_total)),
+                                                ("export_total", format!("{}", export_total)),
                                             ],
                                         )
                                     } else {

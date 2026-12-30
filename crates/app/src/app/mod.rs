@@ -54,6 +54,7 @@ mod messages_obsidian;
 mod messages_quiet;
 mod messages_video;
 mod notices_and_capture;
+mod pdf_export_actions;
 mod notice_actions;
 mod pane_resize;
 mod preview;

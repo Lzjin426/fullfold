@@ -138,6 +138,17 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
             .map(|tc| serde_json::json!({ "name": tc.name, "count": tc.count }))
             .collect::<Vec<_>>(),
         "selection_ids": app.collection.selection.clone(),
+        "pdf_export": {
+            "in_flight": app.pdf_export_probe().0,
+            "tone": app.pdf_export_probe().1,
+            "path": app.pdf_export_probe().2,
+            "attempts": app.pdf_export_probe().3,
+            "dialog_target": app
+                .quiet_integration
+                .quiet_dialog
+                .as_ref()
+                .map(|q| q.target.as_str()),
+        },
         "item_ids": app
             .collection
             .items
@@ -651,6 +662,11 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
             "quiet_cancel": rect_json(&rects.quiet_cancel),
             "quiet_xml": rect_json(&rects.quiet_xml),
             "quiet_close": rect_json(&rects.quiet_close),
+            "pdf_toast_root": rect_json(&rects.pdf_toast_root),
+            "pdf_toast_open": rect_json(&rects.pdf_toast_open),
+            "pdf_toast_reveal": rect_json(&rects.pdf_toast_reveal),
+            "pdf_toast_retry": rect_json(&rects.pdf_toast_retry),
+            "pdf_toast_close": rect_json(&rects.pdf_toast_close),
             "notice_action": rect_json(&rects.notice_action),
             "notice_close": rect_json(&rects.notice_close),
         },

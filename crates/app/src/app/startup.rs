@@ -393,6 +393,7 @@ impl AppView { pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) ->
             undo_stack: Vec::new(),
             hover_intent: hover_intent::HoverIntent::new(),
             notices: ui::notifications::NoticeCenter::new(),
+            pdf_export: state::pdf_export::PdfExportState::new(),
             pair_prompt: None, pair_prompt_timer: Default::default(), clipboard_prompt: state::clipboard_prompt::ClipboardPromptState::default(),
             interaction: state::interaction::InteractionState {
             tag_picker_open: false,

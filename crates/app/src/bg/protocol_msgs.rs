@@ -431,6 +431,8 @@ pub enum Msg {
     },
     /// Obsidian 导出完成：成功提示或错误文本。
     ObsidianExportDone(std::result::Result<String, String>),
+    /// A4 PDF 导出完成：成功返回各篇最终路径，失败返回人话错误。
+    PdfExportDone(std::result::Result<Vec<PathBuf>, String>),
     /// Obsidian 库内子文件夹列表。
     ObsidianFolders {
         vault_root: PathBuf,

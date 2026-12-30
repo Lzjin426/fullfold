@@ -221,6 +221,11 @@ pub(crate) fn documents_dir() -> Option<PathBuf> {
     home_dir().map(|home| home.join("Documents"))
 }
 
+/// 系统「下载」目录：默认直存 PDF 的位置（与 special_user_dirs 的约定一致）。
+pub(crate) fn downloads_dir() -> Option<PathBuf> {
+    home_dir().map(|home| home.join("Downloads"))
+}
+
 /// 一键建库的默认储存库位置：文稿目录下的 `Fullfold`。
 pub(crate) fn default_library_root() -> Option<PathBuf> {
     documents_dir().map(|docs| docs.join(crate::ui::onboarding::DEFAULT_LIBRARY_FOLDER))

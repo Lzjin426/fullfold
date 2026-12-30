@@ -684,6 +684,7 @@ pub(crate) fn notice_probe_owner(cards: &[NoticeCard]) -> Option<(u64, bool)> {
 }
 
 mod crash;
+mod pdf_export;
 mod quiet_scan;
 mod render;
 

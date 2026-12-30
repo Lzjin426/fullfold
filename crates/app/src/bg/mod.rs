@@ -67,6 +67,8 @@ mod external_count;
 #[cfg(not(target_family = "wasm"))]
 mod obsidian_export;
 #[cfg(not(target_family = "wasm"))]
+mod pdf_export;
+#[cfg(not(target_family = "wasm"))]
 mod video_ops;
 #[cfg(not(target_family = "wasm"))]
 mod video_bridge_ops;
@@ -283,6 +285,8 @@ impl Worker {
             job @ Job::QuietCliImport { .. } => self.run_desktop_ops(job),
             #[cfg(not(target_family = "wasm"))]
             job @ Job::ObsidianExport { .. } => self.run_desktop_ops(job),
+            #[cfg(not(target_family = "wasm"))]
+            job @ Job::PdfExport { .. } => self.run_desktop_ops(job),
             #[cfg(not(target_family = "wasm"))]
             job @ Job::ObsidianLoadFolders { .. } => self.run_desktop_ops(job),
             #[cfg(not(target_family = "wasm"))]

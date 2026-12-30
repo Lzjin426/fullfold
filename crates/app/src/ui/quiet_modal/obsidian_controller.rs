@@ -457,7 +457,7 @@ impl AppView {
                         folders_root = Some(PathBuf::from(q.obsidian.selected_vault_root.clone()));
                     }
                 }
-                ExportTarget::Folder => {}
+                ExportTarget::Folder | ExportTarget::Pdf => {}
             }
         }
         if let Some((input, next_val)) = restore_title {
@@ -535,6 +535,7 @@ impl AppView {
             Some(ExportTarget::Quiet) => self.submit_quiet_export(window, cx),
             Some(ExportTarget::Obsidian) => self.submit_obsidian_export(window, cx),
             Some(ExportTarget::Folder) => self.submit_folder_export(cx),
+            Some(ExportTarget::Pdf) => self.submit_pdf_export(window, cx),
             None => {}
         }
     }

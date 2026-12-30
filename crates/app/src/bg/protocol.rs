@@ -74,7 +74,6 @@ impl EagleFolderNav {
             Self::flatten_into(&node.children, depth + 1, out);
         }
     }
-
     /// 按可见树先序展开（父在前、子缩进一层）。
     pub(crate) fn flatten(&self) -> Vec<(usize, EagleFolderScope)> {
         let mut out = Vec::new(); Self::flatten_into(&self.tree, 0, &mut out);
@@ -420,6 +419,7 @@ pub enum Job {
         plain_folder: bool,
         target_lang: Option<String>,
     },
+    PdfExport { ids: Vec<ItemId>, include_highlights: bool, title_override: Option<String>, font_family: Option<String>, font_preset: String },
     /// Obsidian 导出：列出库内可存放的子文件夹（只读）。
     ObsidianLoadFolders {
         vault_root: PathBuf,
