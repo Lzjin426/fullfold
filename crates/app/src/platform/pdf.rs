@@ -101,6 +101,22 @@ pub(super) enum PdfWatchdogHit {
     Timeout,
 }
 
+/// `NSNotFound`（`NSIntegerMax`）按无符号读取时的值。AppKit 在 `NSPrintOperation` 尚未运行/
+/// 未初始化时可能用它在 `pageRange.length` 中表示“页范围未知”，不能当成页数上限。
+#[cfg(any(target_os = "macos", test))]
+pub(super) const PDF_NS_NOT_FOUND: u64 = i64::MAX as u64;
+
+/// 运行前 `pageRange` 预检：只有同时不是 `0`、`NSNotFound`、负值强转或其它异常高位值，
+/// 且确实是已知有效整数并超过上限时才拒绝。`NSNotFound`/`0` 等未知值直接放行，
+/// 由 JS 页数估算、NSPrintInfo 的 `NSPrintLastPage`、watchdog 与运行后校验兜底。
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn pdf_preflight_page_range_exceeds_limit(length: u64, max_pages: usize) -> bool {
+    if length == 0 || length == PDF_NS_NOT_FOUND || length > PDF_NS_NOT_FOUND {
+        return false;
+    }
+    length > max_pages as u64
+}
+
 /// 打印 watchdog 判定：文件大小先于耗时检查，任一越界即需取消打印。
 #[cfg(any(target_os = "macos", test))]
 pub(super) fn pdf_watchdog_hit(
@@ -572,8 +588,9 @@ pub(crate) fn print_html_to_pdf(_html: &str, _dest: &Path) -> Result<(), String>
 #[cfg(test)]
 mod tests {
     use super::{
-        classify_pdf_ready, mac_pdf_page_range, pdf_file_looks_valid, pdf_watchdog_hit,
-        validate_pdf_bytes, PdfReadyProbe, PdfWatchdogHit, PDF_MAX_BYTES, PDF_MAX_PAGES,
+        classify_pdf_ready, mac_pdf_page_range, pdf_file_looks_valid,
+        pdf_preflight_page_range_exceeds_limit, pdf_watchdog_hit, validate_pdf_bytes,
+        PdfReadyProbe, PdfWatchdogHit, PDF_MAX_BYTES, PDF_MAX_PAGES, PDF_NS_NOT_FOUND,
         PDF_PAGE_MARGIN, PDF_PRINT_TIMEOUT_SECS, PDF_WATCHDOG_INTERVAL_SECS,
     };
 
@@ -625,6 +642,40 @@ mod tests {
         assert!(mac_pdf_page_range(f64::NAN, content_h).is_err());
         assert!(mac_pdf_page_range(content_h, 0.0).is_err());
         assert!(PDF_WATCHDOG_INTERVAL_SECS > 0.0 && PDF_WATCHDOG_INTERVAL_SECS <= 0.5);
+    }
+
+    #[test]
+    fn preflight_page_range_treats_unknown_values_as_unknown_and_rejects_known_overflow() {
+        // AppKit 未初始化/未运行时可能返回 NSNotFound、0 或异常高位值：一律视为未知、不拒绝。
+        assert_eq!(PDF_NS_NOT_FOUND, 9_223_372_036_854_775_807);
+        assert!(!pdf_preflight_page_range_exceeds_limit(0, PDF_MAX_PAGES));
+        assert!(!pdf_preflight_page_range_exceeds_limit(
+            PDF_NS_NOT_FOUND,
+            PDF_MAX_PAGES
+        ));
+        assert!(!pdf_preflight_page_range_exceeds_limit(
+            u64::MAX,
+            PDF_MAX_PAGES
+        ));
+        assert!(!pdf_preflight_page_range_exceeds_limit(
+            PDF_NS_NOT_FOUND + 1,
+            PDF_MAX_PAGES
+        ));
+        // 已知有效页数在上限内不拒绝，超过上限（201+）才拒绝。
+        assert!(!pdf_preflight_page_range_exceeds_limit(1, PDF_MAX_PAGES));
+        assert!(!pdf_preflight_page_range_exceeds_limit(
+            PDF_MAX_PAGES as u64,
+            PDF_MAX_PAGES
+        ));
+        assert!(pdf_preflight_page_range_exceeds_limit(
+            PDF_MAX_PAGES as u64 + 1,
+            PDF_MAX_PAGES
+        ));
+        assert!(pdf_preflight_page_range_exceeds_limit(1000, PDF_MAX_PAGES));
+        assert!(pdf_preflight_page_range_exceeds_limit(
+            PDF_NS_NOT_FOUND - 1,
+            PDF_MAX_PAGES
+        ));
     }
 
     #[test]

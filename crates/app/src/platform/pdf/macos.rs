@@ -321,6 +321,11 @@ fn set_print_attr(dict: *mut ObjcObject, key: &NSString, value: *mut AnyObject) 
 }
 
 fn build_print_info(dest: &str, last_page: usize) -> Result<Retained<NSPrintInfo>, String> {
+    if last_page == 0 || last_page > PDF_MAX_PAGES {
+        return Err(format!(
+            "PDF 打印页数上限无效（{last_page} 页，允许 1~{PDF_MAX_PAGES} 页）"
+        ));
+    }
     let info = NSPrintInfo::new();
     info.setPaperSize(CGSize::new(A4_WIDTH_PT, A4_HEIGHT_PT));
     info.setOrientation(NSPaperOrientation::Portrait);
@@ -465,13 +470,15 @@ fn start_print_on_main(
     })?;
     let info = build_print_info(&dest, last_page)?;
     let operation = unsafe { webview.printOperationWithPrintInfo(&info) };
-    // 运行前再校验一次 NSPrintOperation 自己报告的分页范围：若 WKWebView 仍给出异常巨大范围
-    // （历史无限空白页事故形态），直接拒绝，不进入可能失控的打印循环。
+    // 注意：WKWebView 的 NSPrintOperation 在尚未运行/未初始化时 pageRange().length 会返回
+    // NSNotFound（NSIntegerMax）或 0，不能直接把 length 当页数上限拒绝；只拦截明确有效且
+    // 超过上限的已知整数。真正的前置页数上限是 JS 高度估算 + NSPrintInfo 字典中的
+    // NSPrintAllPages=false / NSPrintFirstPage / NSPrintLastPage，外加 watchdog 与落盘后校验。
     let range = operation.pageRange();
-    if range.length as u64 > PDF_MAX_PAGES as u64 {
+    let range_length = range.length as u64;
+    if pdf_preflight_page_range_exceeds_limit(range_length, PDF_MAX_PAGES) {
         return Err(format!(
-            "macOS 打印页范围异常（{} 页），已取消导出",
-            range.length
+            "macOS 打印页范围超过上限（{range_length} 页，上限 {PDF_MAX_PAGES} 页），已取消导出"
         ));
     }
     operation.setShowsPrintPanel(false);
@@ -483,7 +490,7 @@ fn start_print_on_main(
     let (tx, rx) = bounded::<bool>(1);
     let delegate = PrintDoneDelegate::new(mtm, tx);
     let timer = start_watchdog_on_main(id, dest, Arc::clone(&cancel_reason));
-    SESSIONS.with(|sessions| -> Result<(), String> {
+    if let Err(err) = SESSIONS.with(|sessions| -> Result<(), String> {
         let mut map = sessions.borrow_mut();
         let session = map
             .get_mut(&id)
@@ -493,7 +500,10 @@ fn start_print_on_main(
         session.timer = Some(timer.clone());
         session.cancel_reason = Some(cancel_reason);
         Ok(())
-    })?;
+    }) {
+        timer.invalidate();
+        return Err(err);
+    }
 
     let delegate_ref: &AnyObject =
         unsafe { &*(&*delegate as *const PrintDoneDelegate as *const AnyObject) };
