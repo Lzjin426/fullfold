@@ -13,6 +13,7 @@ import type { ExtractFailureKind } from './article';
 import type { InlineExtractionInput } from './inlineExtract';
 import type { InlineCaptureKind, InlineSite } from './inlineClip';
 import { findAdapter } from './sites/registry';
+import { substackSiteAdapter } from './sites/publishingSites';
 import { readMainWorldState } from './sites/mainWorld';
 import type { SiteProbeResult } from './sites/types';
 import type { CollectOptions, CollectPageImagesResult } from './collect';
@@ -190,9 +191,46 @@ export async function readSiteMainWorld(
   }
 }
 
+/** 未命中 URL 适配器时，用最小 DOM 特征探测 Substack 自定义域名（不注入提取器）。 */
+async function detectSubstackCustomDomainInTab(tabId: number): Promise<boolean> {
+  try {
+    const [run] = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: () => {
+        const title = document.querySelector(
+          '.post-header .post-title, .single-post .post-title, article.post .post-title, h1.post-title',
+        );
+        const body = document.querySelector('.body.markup, .available-content .body, .available-content');
+        if (!(title && body && (body.textContent ?? '').trim().length > 0)) return false;
+        if (
+          document.querySelector(
+            'script[src*="substackcdn.com"], link[href*="substackcdn.com"], img[src*="substackcdn.com"], ' +
+              'script[src*="substack.com"], link[href*="substack.com"]',
+          )
+        ) {
+          return true;
+        }
+        for (const script of Array.from(document.querySelectorAll('script:not([src])')).slice(0, 40)) {
+          const text = script.textContent ?? '';
+          if (text.includes('window._preloads') || /"substack(?:\.com|cdn\.com)"/i.test(text)) return true;
+          if (text.length > 200_000) break;
+        }
+        return false;
+      },
+    });
+    return run?.result === true;
+  } catch {
+    return false;
+  }
+}
+
 /** 统一站点探测：不滚动、不点击，返回弹窗识别条所需信息。 */
 export async function probeSiteInTab(tabId: number, tabUrl: string): Promise<SiteProbeResult | null> {
-  const adapter = findAdapter(tabUrl);
+  let adapter = findAdapter(tabUrl);
+  if (!adapter) {
+    if (!(await detectSubstackCustomDomainInTab(tabId))) return null;
+    adapter = substackSiteAdapter;
+  }
   if (!adapter) return null;
   try {
     await injectExtractor(tabId);

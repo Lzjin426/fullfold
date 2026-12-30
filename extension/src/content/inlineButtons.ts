@@ -39,6 +39,21 @@ import {
 import { unsplashPageKind } from '../lib/sites/unsplashUrl';
 import { githubPageKind } from '../lib/sites/githubUrl';
 import { isWechatUrl } from '../lib/sites/wechatUrl';
+import {
+  isJikeLongArticleDocument,
+  isJikePostUrl,
+  jikeInlineRoot,
+} from '../lib/sites/jikeDetect';
+import {
+  isTelegramPublicMessageUrl,
+  parseTelegramDataPost,
+  telegramMessageElements,
+} from '../lib/sites/telegramDetect';
+import {
+  isSubstackCustomDomainArticle,
+  isSubstackHostPostUrl,
+  isSubstackRestrictedDocument,
+} from '../lib/sites/substackDetect';
 
 export interface InstallInlineOptions {
   /** 是否自行监听 chrome.storage.onChanged（content/index 统一总线时传 false）。 */
@@ -129,7 +144,7 @@ function currentUrl(): string {
 }
 
 function currentSite(): InlineSite | null {
-  return detectInlineSite(currentUrl());
+  return detectInlineSite(currentUrl(), document);
 }
 
 function currentTheme(site: InlineSite) {
@@ -235,6 +250,13 @@ function pruneXBookmarkRows(): void {
 function removeAllHandles(): void {
   for (const handle of Array.from(liveHandles)) disposeHandle(handle);
   removeOrphanHosts();
+}
+
+/** 某站点当前页面不再具备可准确定位的公开内容时，回收该站已挂载的句柄。 */
+function disposeSiteHandles(site: InlineSite): void {
+  for (const handle of Array.from(liveHandles)) {
+    if (handle.site === site) disposeHandle(handle);
+  }
 }
 
 function refreshThemes(): void {
@@ -381,6 +403,30 @@ function mutationRelevant(record: MutationRecord, site: InlineSite): boolean {
         el.matches('.Post-Header, .Post-Author, .AnswerItem, .ContentItem-actions, .RichText, main') ||
         el.querySelector('.Post-Header, .Post-Author, .AnswerItem, .ContentItem-actions, .RichText') ||
         targetEl?.closest('.Post-Header, .AnswerItem, .ContentItem-actions, main')
+      ) {
+        return true;
+      }
+    } else if (site === 'jike') {
+      if (
+        el.matches('.post-page, .post-wrap, .text, .image-wrap') ||
+        el.querySelector('.post-page, .post-wrap') ||
+        targetEl?.closest('.post-page, .post-wrap')
+      ) {
+        return true;
+      }
+    } else if (site === 'telegram') {
+      if (
+        el.matches('.tgme_widget_message, .tgme_channel_history, .tgme_widget_message_footer') ||
+        el.querySelector('.tgme_widget_message, .tgme_channel_history') ||
+        targetEl?.closest('.tgme_widget_message, .tgme_channel_history')
+      ) {
+        return true;
+      }
+    } else if (site === 'substack') {
+      if (
+        el.matches('.post-header, .post-ufi, .single-post, .post-title') ||
+        el.querySelector('.post-header, .post-ufi, .single-post') ||
+        targetEl?.closest('.post-header, .post-ufi, .single-post')
       ) {
         return true;
       }
@@ -1822,6 +1868,124 @@ function scanZhihu(): void {
 }
 
 /* ------------------------------------------------------------------ */
+/* 即刻公开分享页                                                       */
+/* ------------------------------------------------------------------ */
+
+function scanJike(): void {
+  const url = currentUrl();
+  if (!isJikePostUrl(url)) {
+    disposeSiteHandles('jike');
+    return;
+  }
+  const root = jikeInlineRoot(document, url);
+  if (!root) {
+    disposeSiteHandles('jike');
+    return;
+  }
+  const kind: InlineCaptureKind = isJikeLongArticleDocument(document)
+    ? 'jike-article'
+    : 'jike-post';
+  const article = kind === 'jike-article';
+  const container = article
+    ? root.querySelector('.post-wrap > .wrap .info')?.parentElement ??
+      root.querySelector('.info')?.parentElement ??
+      null
+    : root.querySelector('.like-count, .comment-count, .repost-count')?.parentElement ?? null;
+  if (!container) {
+    disposeSiteHandles('jike');
+    return;
+  }
+  const key = `jike:${url.split(/[?#]/)[0]}:${kind}`;
+  const mount = (host: HTMLSpanElement): void => {
+    if (!article) {
+      if (host.parentElement !== container || host.nextElementSibling) container.append(host);
+      return;
+    }
+    if (host.parentElement !== container) container.append(host);
+  };
+  const existing = targetHandles.get(root);
+  if (existing && existing.kind !== kind) disposeHandle(existing);
+  syncActionHandle('jike', kind, root, key, mount, container);
+}
+
+/* ------------------------------------------------------------------ */
+/* Telegram 公开频道预览 / 公开单帖                                      */
+/* ------------------------------------------------------------------ */
+
+function scanTelegram(): void {
+  const url = currentUrl();
+  if (!isTelegramPublicMessageUrl(url)) {
+    disposeSiteHandles('telegram');
+    return;
+  }
+  const messages = telegramMessageElements(document, url);
+  if (messages.length === 0) {
+    disposeSiteHandles('telegram');
+    return;
+  }
+  for (const message of messages) {
+    const footer =
+      message.querySelector('.tgme_widget_message_footer') ??
+      message.querySelector('.tgme_widget_message_bubble') ??
+      message;
+    const parsed = parseTelegramDataPost(message.getAttribute('data-post'));
+    const key = `telegram:${parsed?.channel ?? ''}/${parsed?.id ?? ''}`;
+    const mount = (host: HTMLSpanElement): void => {
+      if (host.parentElement !== footer || footer.firstElementChild !== host) {
+        footer.insertBefore(host, footer.firstChild);
+      }
+    };
+    syncActionHandle('telegram', 'telegram-post', message, key, mount, footer);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Substack 文章                                                        */
+/* ------------------------------------------------------------------ */
+
+function isSubstackInlineDocument(doc: Document, url: string): boolean {
+  return isSubstackHostPostUrl(url) || isSubstackCustomDomainArticle(doc, url);
+}
+
+function findSubstackShareButton(scope: Element): Element | null {
+  for (const el of Array.from(scope.querySelectorAll('button, [role="button"]'))) {
+    const label = `${(el.textContent ?? '').replace(/\s+/g, ' ').trim()} ${(el.getAttribute('aria-label') ?? '')
+      .replace(/\s+/g, ' ')
+      .trim()}`.trim();
+    if (!label) continue;
+    if (
+      /^(?:share|分享|share post|share this post|分享文章|分享这条|分享此文章)$/i.test(label) ||
+      /^share\b/i.test(label) ||
+      /^分享/.test(label)
+    ) {
+      return el;
+    }
+  }
+  return null;
+}
+
+function scanSubstack(): void {
+  const url = currentUrl();
+  if (!isSubstackInlineDocument(document, url) || isSubstackRestrictedDocument(document)) {
+    disposeSiteHandles('substack');
+    return;
+  }
+  const article =
+    document.querySelector('.single-post article.post, article.post, .single-post, .post-header');
+  const header = document.querySelector('.post-header');
+  const ufi = header?.querySelector('.post-ufi') ?? document.querySelector('.post-ufi');
+  const share = ufi ? findSubstackShareButton(ufi) : null;
+  const parent = share?.parentElement ?? null;
+  if (!article || !share || !parent) {
+    disposeSiteHandles('substack');
+    return;
+  }
+  const key = `substack:${url.split(/[?#]/)[0]}`;
+  const mount = (host: HTMLSpanElement): void => mountBeforeControl(host, parent, share);
+  syncActionHandle('substack', 'substack-article', article, key, mount, parent);
+}
+
+/* ------------------------------------------------------------------ */
 /* 扫描 / 安装生命周期                                                   */
 /* ------------------------------------------------------------------ */
 
@@ -1840,7 +2004,10 @@ function scanNow(): void {
   else if (site === 'pinterest') scanPinterest();
   else if (site === 'bilibili') scanBilibili();
   else if (site === 'wechat') scanWechat();
-  else scanZhihu();
+  else if (site === 'zhihu') scanZhihu();
+  else if (site === 'jike') scanJike();
+  else if (site === 'telegram') scanTelegram();
+  else if (site === 'substack') scanSubstack();
 }
 
 /** 立即同步扫描（供测试/设置变更/SPA 地址切换时调用，不等待 rAF）。 */

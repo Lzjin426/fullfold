@@ -1080,7 +1080,7 @@ describe('Unsplash 与小红书注入', () => {
 });
 
 describe('页内一键按钮设置开关', () => {
-  it('默认总开关与八站开关开启；单站关闭可独立判定', () => {
+  it('默认总开关与十一站开关开启；单站关闭可独立判定', () => {
     const defaults = inlineSettingsFrom({});
     expect(defaults).toEqual({
       enabled: true,
@@ -1093,11 +1093,17 @@ describe('页内一键按钮设置开关', () => {
         bilibili: true,
         wechat: true,
         zhihu: true,
+        jike: true,
+        telegram: true,
+        substack: true,
       },
     });
     expect(inlineSiteEnabled(defaults, 'x')).toBe(true);
     expect(inlineSiteEnabled(defaults, 'github')).toBe(true);
     expect(inlineSiteEnabled(defaults, 'zhihu')).toBe(true);
+    expect(inlineSiteEnabled(defaults, 'jike')).toBe(true);
+    expect(inlineSiteEnabled(defaults, 'telegram')).toBe(true);
+    expect(inlineSiteEnabled(defaults, 'substack')).toBe(true);
     const offX = inlineSettingsFrom({ [INLINE_SITE_ENABLED_KEYS.x]: false });
     expect(offX.enabled).toBe(true);
     expect(inlineSiteEnabled(offX, 'x')).toBe(false);
@@ -1117,6 +1123,9 @@ describe('页内一键按钮设置开关', () => {
       bilibili: true,
       wechat: true,
       zhihu: true,
+      jike: true,
+      telegram: true,
+      substack: true,
     });
   });
 
@@ -1218,7 +1227,7 @@ describe('页内一键按钮设置开关', () => {
     );
   });
 
-  it('popup 设置抽屉包含总开关与八站分站开关', () => {
+  it('popup 设置抽屉包含总开关与十一站分站开关', () => {
     const root = existsSync(resolve(process.cwd(), 'public/_locales'))
       ? process.cwd()
       : resolve(process.cwd(), 'extension');
@@ -1234,6 +1243,9 @@ describe('页内一键按钮设置开关', () => {
       'inline-save-bilibili-toggle',
       'inline-save-wechat-toggle',
       'inline-save-zhihu-toggle',
+      'inline-save-jike-toggle',
+      'inline-save-telegram-toggle',
+      'inline-save-substack-toggle',
     ]) {
       const match = drawer.match(new RegExp(`<button[^>]*id="${id}"[^>]*>`));
       expect(match, `缺少 ${id}`).not.toBeNull();
@@ -1249,6 +1261,9 @@ describe('页内一键按钮设置开关', () => {
     expect(drawer).toContain('哔哩哔哩视频');
     expect(drawer).toContain('微信公众号文章');
     expect(drawer).toContain('知乎专栏与回答');
+    expect(drawer).toContain('即刻帖子与长文');
+    expect(drawer).toContain('Telegram 公开消息');
+    expect(drawer).toContain('Substack 文章');
     const manifest = JSON.parse(readFileSync(resolve(root, 'public/manifest.json'), 'utf8')) as {
       permissions: string[];
     };

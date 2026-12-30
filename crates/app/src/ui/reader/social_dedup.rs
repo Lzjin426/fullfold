@@ -12,7 +12,7 @@ use gpui_kit::component::text::markdown_ast::Node;
 use super::super::image_resize::{image_caption, image_paragraph_image};
 use super::super::ClipReaderState;
 use super::{
-    collect_social_media_slots, detect_social_kind, social_image_key, social_slot_key,
+    collect_social_media_slots, detect_social_kind_in, social_image_key, social_slot_key,
     SocialMediaSlot,
 };
 
@@ -79,12 +79,12 @@ pub(crate) fn should_hide_social_body_image(clip: &ClipReaderState, start_offset
     let Some(item) = clip.item.as_ref() else {
         return false;
     };
-    if detect_social_kind(item).is_none() {
-        return false;
-    }
     let Some(raw_md) = clip.markdown.as_deref() else {
         return false;
     };
+    if detect_social_kind_in(item, raw_md).is_none() {
+        return false;
+    }
     let slots = collect_social_media_slots(item, raw_md);
     if slots.len() < 2 {
         return false;

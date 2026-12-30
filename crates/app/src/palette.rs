@@ -137,6 +137,9 @@ fn c(v: u32) -> Hsla { rgb(v).into() }
 /// 阅读器视频的恒定暗色舞台，静息封面和原生播放器下方共用。
 pub fn inline_video_stage() -> Hsla { c(0x14161b) }
 
+pub fn jike_badge_colors() -> (Hsla, Hsla) { (c(0xFFE411), c(0x111111)) }
+pub fn telegram_badge_colors() -> (Hsla, Hsla) { (c(0x2AABEE), c(0xFFFFFF)) }
+
 mod migration;
 pub(crate) use migration::*;
 

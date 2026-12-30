@@ -4,6 +4,7 @@ import { csdnSiteAdapter } from './csdn';
 import { mdnSiteAdapter, twentyFirstSiteAdapter } from './devSites';
 import { feishuSiteAdapter } from './feishu';
 import { githubSiteAdapter } from './github';
+import { jikeSiteAdapter } from './jike';
 import { juejinSiteAdapter } from './juejin';
 import { pinterestSiteAdapter } from './pinterest';
 import { mediumSiteAdapter, substackSiteAdapter } from './publishingSites';
@@ -14,12 +15,14 @@ import {
   wikipediaSiteAdapter,
 } from './researchSites';
 import { sspaiSiteAdapter } from './sspai';
+import { telegramSiteAdapter } from './telegram';
 import { unsplashSiteAdapter } from './unsplash';
 import { wechatSiteAdapter } from './wechat';
 import { weiboSiteAdapter } from './weibo';
 import { xSiteAdapter } from './x';
 import { xiaohongshuSiteAdapter } from './xiaohongshu';
 import { zhihuSiteAdapter } from './zhihu';
+import { isSubstackCustomDomainArticle } from './substackDetect';
 import type { SiteAdapter } from './types';
 
 export const SITE_ADAPTERS: SiteAdapter[] = [
@@ -44,6 +47,8 @@ export const SITE_ADAPTERS: SiteAdapter[] = [
   mediumSiteAdapter,
   twentyFirstSiteAdapter,
   githubSiteAdapter,
+  jikeSiteAdapter,
+  telegramSiteAdapter,
 ];
 
 export function findAdapter(url: string): SiteAdapter | null {
@@ -54,6 +59,14 @@ export function findAdapter(url: string): SiteAdapter | null {
       // 单个适配器对畸形 URL 抛错时跳过，继续尝试其它站点，绝不拖垮探测/提取。
     }
   }
+  return null;
+}
+
+/** 先按 URL 找适配器；未命中时仅对 Substack 自定义域名用可靠页面特征兜底。 */
+export function findAdapterForDocument(url: string, doc: Document): SiteAdapter | null {
+  const direct = findAdapter(url);
+  if (direct) return direct;
+  if (isSubstackCustomDomainArticle(doc, url)) return substackSiteAdapter;
   return null;
 }
 

@@ -238,7 +238,7 @@ impl AppView {
             .as_ref()
             .and_then(|c| c.markdown.clone())
             .unwrap_or_default();
-        let social_kind = social::detect_social_kind(item);
+        let social_kind = social::detect_social_kind_in(item, &md_for_head);
         let social_md = social_kind.map(|_| md_for_head.clone());
         let hide_dup_title = match (social_kind, social_md.as_deref()) {
             (Some(kind), Some(md)) => social::should_hide_social_title(item, kind, md),

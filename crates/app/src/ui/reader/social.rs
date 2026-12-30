@@ -19,6 +19,8 @@ use super::*;
 pub(crate) enum SocialKind {
     X,
     Xiaohongshu,
+    Jike,
+    Telegram,
 }
 
 impl SocialKind {
@@ -26,6 +28,8 @@ impl SocialKind {
         match self {
             Self::X => "X".to_string(),
             Self::Xiaohongshu => crate::i18n::t("小红书").to_string(),
+            Self::Jike => crate::i18n::t("即刻").to_string(),
+            Self::Telegram => "Telegram".to_string(),
         }
     }
 
@@ -33,6 +37,8 @@ impl SocialKind {
         match self {
             Self::X => "𝕏",
             Self::Xiaohongshu => "红",
+            Self::Jike => "即",
+            Self::Telegram => "T",
         }
     }
 }
@@ -70,7 +76,7 @@ impl SocialDeckNav {
 /// X / 小红书条目且图集槽位 ≥2 时，返回插入展示 Markdown 头部（偏移 0）的占位标记；
 /// 单图或非 X / 小红书返回空串（不生成图集块）。
 pub(crate) fn social_deck_marker(item: &Item, markdown: &str) -> &'static str {
-    if detect_social_kind(item).is_none() {
+    if detect_social_kind_in(item, markdown).is_none() {
         return "";
     }
     if collect_social_media_slots(item, markdown).len() >= 2 {
@@ -82,7 +88,7 @@ pub(crate) fn social_deck_marker(item: &Item, markdown: &str) -> &'static str {
 
 /// 图集本地槽位目标列表（仅 X / 小红书且槽位 ≥2 时非空），供后台预生成迷你缩略图。
 pub(crate) fn social_local_dests(item: &Item, markdown: &str) -> Vec<String> {
-    if detect_social_kind(item).is_none() {
+    if detect_social_kind_in(item, markdown).is_none() {
         return Vec::new();
     }
     let slots = collect_social_media_slots(item, markdown);
@@ -98,8 +104,9 @@ pub(crate) fn social_local_dests(item: &Item, markdown: &str) -> Vec<String> {
         .collect()
 }
 
-/// 识别是否属于 X 短帖/连续帖或小红书笔记（排除 X Articles 长文章）。
-pub(crate) fn detect_social_kind(item: &Item) -> Option<SocialKind> {
+/// 识别是否属于 X 短帖/连续帖、小红书笔记、即刻短帖或 Telegram 消息。
+/// 即刻长文带 `<!--fullfold-jike-article-->` 标记，走普通文章样式。
+pub(crate) fn detect_social_kind_in(item: &Item, markdown: &str) -> Option<SocialKind> {
     if is_x_tweet_source(item) {
         return Some(SocialKind::X);
     }
@@ -111,7 +118,21 @@ pub(crate) fn detect_social_kind(item: &Item) -> Option<SocialKind> {
     if is_xhs_site || is_xhs_platform {
         return Some(SocialKind::Xiaohongshu);
     }
+    if site.as_deref() == Some("即刻") {
+        if markdown.starts_with("<!--fullfold-jike-article-->") {
+            return None;
+        }
+        return Some(SocialKind::Jike);
+    }
+    if site.as_deref() == Some("Telegram") {
+        return Some(SocialKind::Telegram);
+    }
     None
+}
+
+/// 旧调用方（没有 Markdown 上下文）沿用原行为；新调用方应传 Markdown 以区分即刻长文。
+pub(crate) fn detect_social_kind(item: &Item) -> Option<SocialKind> {
+    detect_social_kind_in(item, "")
 }
 
 pub(crate) use self::dedup::{
@@ -124,6 +145,7 @@ pub(crate) use self::dedup::{
 pub(crate) fn should_hide_social_title(item: &Item, kind: SocialKind, markdown: &str) -> bool {
     match kind {
         SocialKind::X => should_hide_duplicate_title(item, markdown),
+        SocialKind::Jike | SocialKind::Telegram => true,
         SocialKind::Xiaohongshu => {
             let raw = item.title.trim();
             if raw.is_empty() || raw == "小红书笔记" {
@@ -200,7 +222,7 @@ pub(crate) fn social_deck_slot_match(
     markdown: &str,
     dest: &str,
 ) -> Option<(usize, usize)> {
-    if detect_social_kind(item).is_none() {
+    if detect_social_kind_in(item, markdown).is_none() {
         return None;
     }
     let wanted = social_image_key(dest);
@@ -289,7 +311,7 @@ pub(crate) fn article_media_dests(item: &Item, markdown: &str) -> Vec<String> {
     }
     let mut out = Vec::new();
     let mut seen = HashSet::new();
-    if detect_social_kind(item).is_some() {
+    if detect_social_kind_in(item, markdown).is_some() {
         let slots = collect_social_media_slots(item, markdown);
         if slots.len() >= 2 {
             for slot in &slots {
@@ -519,6 +541,16 @@ impl AppView {
             SocialKind::X => div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child("𝕏"),
             SocialKind::Xiaohongshu => div().w(px(16.)).h(px(16.)).rounded(px(5.)).bg(rgb(0xE74A56))
                 .flex().items_center().justify_center().text_size(px(9.5)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(0xFFFFFF)).child("红"),
+            SocialKind::Jike => {
+                let (bg, fg) = crate::palette::jike_badge_colors();
+                div().w(px(16.)).h(px(16.)).rounded(px(5.)).bg(bg)
+                    .flex().items_center().justify_center().text_size(px(9.5)).font_weight(FontWeight::SEMIBOLD).text_color(fg).child("即")
+            }
+            SocialKind::Telegram => {
+                let (bg, fg) = crate::palette::telegram_badge_colors();
+                div().w(px(16.)).h(px(16.)).rounded(px(8.)).bg(bg)
+                    .flex().items_center().justify_center().text_size(px(9.5)).font_weight(FontWeight::SEMIBOLD).text_color(fg).child("T")
+            }
         };
 
         let mut source_btn = h_flex().id("rp:source-line").flex_shrink_0().h(px(26.)).px(px(9.)).rounded(px(999.))
