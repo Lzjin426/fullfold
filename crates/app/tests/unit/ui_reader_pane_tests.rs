@@ -102,6 +102,50 @@ pub(super) fn bare_item(id: &str) -> Item {
 }
 
 #[::core::prelude::v1::test]
+fn reader_pane_has_no_switch_progress_bar() {
+    // 事项 301：切换剪藏时直接去掉阅读栏顶栏下方 2px 蓝色进度线。
+    // 单测环境没有 GPUI 渲染树探针，沿用仓内源码结构守卫：锁定该节点不再出现在
+    // render_reader_pane，并保留 loading 字段的首屏/切换语义与其余蓝色元素。
+    let pane = include_str!("../../src/ui/reader/pane.rs");
+    let loading = include_str!("../../src/ui/reader/loading.rs");
+
+    assert!(
+        !pane.contains("if loading && item_opt.is_some()"),
+        "loading=true 且已有上一篇 item 时不得再渲染切换进度线"
+    );
+    assert!(
+        !pane.contains(".top(px(header_layout::READER_HEADER_H))"),
+        "阅读栏不得在顶栏 52px 下沿挂任何绝对定位横条"
+    );
+    assert!(
+        !pane.contains(".h(px(2.))"),
+        "2px 进度线样式必须移除"
+    );
+    // 保留首屏无内容时的载入态与 loading 状态机，避免误删成「切文章不再加载」。
+    assert!(pane.contains("if loading && item_opt.is_none()"));
+    assert!(pane.contains("crate::i18n::t(\"正在载入内容…\")"));
+    // 顶栏 52px 高度与底线保持不变，仅移除下方进度线。
+    assert!(pane.contains(".h(px(header_layout::READER_HEADER_H))"));
+    assert!(pane.contains(".border_b_1()"));
+    assert!(loading.contains("clip.loading = true;"));
+    assert!(loading.contains("clip.loading = false;"));
+    assert!(
+        loading.contains("if self.clip_reader.as_ref().is_some_and(|c| c.id == id)"),
+        "点当前同一条仍必须提前返回，不重载"
+    );
+
+    // 非目标蓝色元素保持原样：卡片选中蓝边、视频下载进度线、导入进度线。
+    let tiles = include_str!("../../src/ui/content/tiles.rs");
+    assert!(tiles.contains(".border_2().border_color(p.accent)"));
+    let rows = include_str!("../../src/ui/content/rows.rs");
+    assert!(rows.contains(".w(relative(percent as f32 / 100.0))"));
+    assert!(rows.contains(".bottom_0()\n                            .h(px(2.))"));
+    let workspace = include_str!("../../src/ui/content/workspace.rs");
+    assert!(workspace.contains(".h(px(2.5))"));
+    assert!(workspace.contains("self.interaction.import.as_ref().map(|im|"));
+}
+
+#[::core::prelude::v1::test]
 fn patch_target_is_the_rendered_item_during_transition() {
     // 切条目过渡期：clip.id 已排队指向新条目 B，屏幕上仍是旧条目 A。
     // 高亮/批注/标签等基于 item 数据的写回必须落在 A 上，不能拿 clip.id 错写 B。

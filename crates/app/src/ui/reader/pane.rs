@@ -635,20 +635,6 @@ impl AppView {
             outer = outer.child(find_bar);
         }
 
-        // 切条目但仍在预处理图片时，保留上一篇正文并压一条 2px 进度线，
-        // 让用户知道点击已生效；绝对定位不占布局高度，不会引发二次跳动。
-        if loading && item_opt.is_some() {
-            outer = outer.child(
-                div()
-                    .absolute()
-                    .top(px(header_layout::READER_HEADER_H))
-                    .left_0()
-                    .right_0()
-                    .h(px(2.))
-                    .bg(p.accent),
-            );
-        }
-
         // ---------- 底部常驻快捷归类栏（标签 + 文件夹） ----------
         if let Some(item) = item_opt {
             outer = outer.child(self.render_reader_bottom_bar(&item, window, cx));
