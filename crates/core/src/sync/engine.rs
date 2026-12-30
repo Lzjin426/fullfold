@@ -398,8 +398,9 @@ impl Fullfold {
     }
 
     /// 发送任何清空批次前，按持久队列与本地文件/索引对账：
-    /// 只有索引、回收站目录和原规范目录都已不存在的条目才允许留在待发清空集合；
-    /// 仍存在或文件与索引不一致的条目一律从集合剔除并保留，避免误删对端未清空内容。
+    /// 只有索引、回收站目录、原规范目录都已离开可见位置（旧路径已清空，或已原子
+    /// 改名进隔离残料目录）的条目才允许留在待发清空集合；仍存在或文件与索引不一致
+    /// 的条目一律从集合剔除并保留，避免误删对端未清空内容。
     pub(crate) fn reconcile_pending_purge(&self, store: &SyncStore) -> Result<()> {
         if store.protocol() < SYNC_PROTOCOL_V2 {
             return Ok(());
@@ -415,11 +416,17 @@ impl Fullfold {
         if item_ids.is_empty() {
             return Ok(());
         }
+        let mut added_ats = BTreeMap::new();
         let mut fallback_ids = BTreeSet::new();
         for id in &item_ids {
-            if store.local_purge_added_at(id)?.is_none() {
+            if id == LIBRARY_ITEM_ID || id == PURGE_ITEM_ID {
+                continue;
+            }
+            let added_at = store.local_purge_added_at(id)?;
+            if added_at.is_none() {
                 fallback_ids.insert(id.clone());
             }
+            added_ats.insert(id.clone(), added_at);
         }
         let fallback_residue = if fallback_ids.is_empty() {
             HashSet::new()
@@ -427,32 +434,40 @@ impl Fullfold {
             canonical_residue_ids(self.root(), &fallback_ids)?
         };
         let trash_root = self.meta_path().join("trash");
+        let residue_root = self.purge_residue_dir();
         let db = self.db()?;
         let mut cleared = Vec::new();
         let mut rejected = Vec::new();
         for id in item_ids {
-            if id == LIBRARY_ITEM_ID || id == PURGE_ITEM_ID || db.row(&id)?.is_some() {
+            if id == LIBRARY_ITEM_ID || id == PURGE_ITEM_ID {
                 rejected.push(id);
                 continue;
             }
-            if path_exists_strict(&trash_root.join(&id))? {
-                rejected.push(id);
-                continue;
-            }
-            match store.local_purge_added_at(&id)? {
+            let added_at = added_ats.get(&id).copied().flatten();
+            let canonical_exists = match added_at {
                 Some(added_at) => {
                     let canonical = crate::util::item_dir(self.root(), added_at, &id);
-                    if path_exists_strict(&canonical)? {
-                        rejected.push(id);
-                        continue;
-                    }
+                    path_exists_strict(&canonical)?
                 }
-                None => {
-                    if fallback_residue.contains(&id) {
-                        rejected.push(id);
-                        continue;
-                    }
+                None => fallback_residue.contains(&id),
+            };
+            let trash_exists = path_exists_strict(&trash_root.join(&id))?;
+            let residue_exists = path_exists_strict(&residue_root.join(&id))?;
+            if residue_exists {
+                if trash_exists || canonical_exists {
+                    rejected.push(id);
+                    continue;
                 }
+                // 原子改名已提交但还没完成索引/待发清理：补齐本地清理后仍按成功清空发送。
+                if db.row(&id)?.is_some() {
+                    db.delete(&id)?;
+                }
+                cleared.push(id);
+                continue;
+            }
+            if db.row(&id)?.is_some() || trash_exists || canonical_exists {
+                rejected.push(id);
+                continue;
             }
             cleared.push(id);
         }
@@ -465,7 +480,95 @@ impl Fullfold {
         if !rejected.is_empty() {
             store.remove_purge_ids_from_pending(&rejected)?;
         }
+        self.cleanup_purge_residues();
         Ok(())
+    }
+
+    /// 清理已经成功离开可见位置的隔离残料；只遍历专用隔离目录，不扫描旧回收站
+    /// 残缺目录；仍在索引/回收站/规范目录可见或状态未定的条目一律保留。
+    pub(crate) fn cleanup_purge_residues(&self) {
+        let root = self.purge_residue_dir();
+        let Ok(entries) = fs::read_dir(&root) else {
+            return;
+        };
+        let mut residues = Vec::new();
+        for entry in entries {
+            let Ok(entry) = entry else {
+                continue;
+            };
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if !file_type.is_dir() {
+                continue;
+            }
+            let Ok(id) = entry.file_name().into_string() else {
+                continue;
+            };
+            residues.push((id, entry.path()));
+        }
+        if residues.is_empty() {
+            return;
+        }
+        let store = if crate::sync::enabled(self) {
+            open_existing_store(self, &self.info().id).ok()
+        } else {
+            None
+        };
+        let Ok(db) = self.db() else {
+            return;
+        };
+        let mut fallback_ids = BTreeSet::new();
+        let mut candidates = Vec::new();
+        for (id, path) in residues {
+            let added_at = match &store {
+                Some(store) => match store.local_purge_added_at(&id) {
+                    Ok(added_at) => added_at,
+                    Err(_) => continue,
+                },
+                None => None,
+            };
+            if added_at.is_none() {
+                fallback_ids.insert(id.clone());
+            }
+            candidates.push((id, path, added_at));
+        }
+        let fallback = if fallback_ids.is_empty() {
+            HashSet::new()
+        } else {
+            match canonical_residue_ids(self.root(), &fallback_ids) {
+                Ok(found) => found,
+                Err(_) => return,
+            }
+        };
+        let trash_root = self.meta_path().join("trash");
+        let mut removable = Vec::new();
+        for (id, path, added_at) in candidates {
+            if db.row(&id).ok().flatten().is_some() {
+                continue;
+            }
+            if path_exists_strict(&trash_root.join(&id)).ok() != Some(false) {
+                continue;
+            }
+            match added_at {
+                Some(added_at) => {
+                    let canonical = crate::util::item_dir(self.root(), added_at, &id);
+                    if path_exists_strict(&canonical).ok() != Some(false) {
+                        continue;
+                    }
+                }
+                None => {
+                    if fallback.contains(&id) {
+                        continue;
+                    }
+                }
+            }
+            removable.push(path);
+        }
+        drop(db);
+        for path in removable {
+            let _ = fs::remove_dir_all(path);
+        }
     }
 
     fn push_impl(
@@ -1947,20 +2050,42 @@ impl Fullfold {
                 } else {
                     store.mark_local_purge(id)?;
                 }
-                if let Some(row) = row {
-                    let canonical = crate::util::item_dir(self.root(), row.added_at, id);
-                    if canonical.is_dir() {
-                        fs::remove_dir_all(&canonical)?;
+                let trash_path = self.meta_path().join("trash").join(id);
+                let canonical_path = row
+                    .as_ref()
+                    .map(|row| crate::util::item_dir(self.root(), row.added_at, id));
+                let residue_path = self.purge_residue_dir().join(id);
+                let residue_exists = path_exists_strict(&residue_path)?;
+                let trash_exists = path_exists_strict(&trash_path)?;
+                let canonical_exists = match &canonical_path {
+                    Some(path) => path_exists_strict(path)?,
+                    None => false,
+                };
+                if residue_exists {
+                    if trash_exists || canonical_exists {
+                        return Err(CoreError::Corrupt(format!(
+                            "清空隔离残料与可见条目同时存在，已保留原条目：{id}"
+                        )));
                     }
-                    let trashed = self.meta_path().join("trash").join(id);
-                    if trashed.is_dir() {
-                        fs::remove_dir_all(&trashed)?;
+                    if row.is_some() {
+                        self.db()?.delete(id)?;
                     }
+                    let _ = fs::remove_dir_all(&residue_path);
+                } else if located.is_some() {
+                    let Some(canonical_path) = canonical_path.as_deref() else {
+                        return Err(CoreError::Corrupt(format!(
+                            "清空条目缺少索引行，无法定位规范目录：{id}"
+                        )));
+                    };
+                    let residue =
+                        self.commit_visible_purge_to_residue(id, canonical_path, &trash_path)?;
+                    if row.is_some() {
+                        self.db()?.delete(id)?;
+                    }
+                    let _ = fs::remove_dir_all(&residue);
+                } else if row.is_some() {
+                    // 只有索引行而没有任何可见目录/隔离残料：不碰旧残缺目录，只清索引行与同步记录。
                     self.db()?.delete(id)?;
-                } else if let Some(located) = &located
-                    && located.dir.is_dir()
-                {
-                    fs::remove_dir_all(&located.dir)?;
                 }
                 store.delete_pending(id)?;
                 store.clear_blocked(id)?;
@@ -1976,6 +2101,7 @@ impl Fullfold {
         }
         if result.is_ok() {
             self.finish_mutation(was_dirty)?;
+            self.cleanup_purge_residues();
         }
         result
     }

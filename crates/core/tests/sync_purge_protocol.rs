@@ -1053,3 +1053,284 @@ fn partial_local_purge_failure_keeps_uncleared_item_out_of_purge_and_retry_finis
     assert_eq!(purges_after.len(), 2);
     assert_eq!(purges_after[1].1, vec![blocked]);
 }
+
+fn setup_quarantine_crash_fixture(
+    total: usize,
+    quarantined: usize,
+    partial_residue: bool,
+) -> (tempfile::TempDir, Vec<String>, Vec<String>, LocalDirStorage, String) {
+    let root = tempfile::tempdir().unwrap();
+    let devices = open_v2_devices(root.path(), 2);
+    let (d0, d1) = (&devices[0], &devices[1]);
+    let remote = LocalDirStorage::new(root.path().join("remote"));
+    let mut ids = Vec::new();
+    let mut added_at = BTreeMap::new();
+    for i in 0..total {
+        let id = d0
+            .save_capture(
+                &article_payload(
+                    &format!("# 隔离崩溃 {i}\n\n正文。"),
+                    (i as u8).wrapping_add(70),
+                    "隔离崩溃",
+                ),
+                &mut |_| {},
+            )
+            .unwrap()
+            .items[0]
+            .clone();
+        added_at.insert(id.clone(), d0.item(&id).unwrap().added_at);
+        ids.push(id);
+    }
+    run_production_sync(d0, &remote);
+    run_production_sync(d1, &remote);
+    let device = d0.sync_status().unwrap().device_id.unwrap();
+    d0.trash(&ids).unwrap();
+    drop(devices);
+
+    let lib0 = root.path().join("lib_0");
+    let residue_root = lib0.join(".fullfold/purge-residue");
+    let conn = rusqlite::Connection::open(lib0.join(".fullfold/sync/state.db")).unwrap();
+    for id in ids.iter().take(quarantined) {
+        fs::create_dir_all(&residue_root).unwrap();
+        fs::rename(
+            lib0.join(".fullfold/trash").join(id),
+            residue_root.join(id),
+        )
+        .unwrap();
+        if partial_residue {
+            // 模拟隔离残料物理清理中断：只剩 files/，item.json 已删。
+            fs::remove_file(residue_root.join(id).join("item.json")).unwrap();
+        }
+        conn.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES(?1, '1')",
+            rusqlite::params![format!("local_purge:{id}")],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES(?1, ?2)",
+            rusqlite::params![
+                format!("local_purge_added_at:{id}"),
+                added_at[id].to_string()
+            ],
+        )
+        .unwrap();
+    }
+    write_pending_purge(&conn, &ids);
+    drop(conn);
+    let index = rusqlite::Connection::open(lib0.join(".fullfold/index.db")).unwrap();
+    index
+        .execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES('dirty', '1')",
+            [],
+        )
+        .unwrap();
+    drop(index);
+    // 旧版本遗留的残缺目录：不在待发队列、不在索引里，必须原样保留且不被清理。
+    let orphan = lib0.join(".fullfold/trash/old-orphan/files");
+    fs::create_dir_all(&orphan).unwrap();
+    fs::write(orphan.join("content.md"), b"old orphan").unwrap();
+    let cleared: Vec<String> = ids.iter().take(quarantined).cloned().collect();
+    (root, ids, cleared, remote, device)
+}
+
+#[test]
+fn crash_after_atomic_rename_and_cleanup_interruption_are_recognized_and_retried() {
+    for partial_residue in [false, true] {
+        let (root, ids, cleared, remote, device) =
+            setup_quarantine_crash_fixture(8, 3, partial_residue);
+        let hidden_ids = ids[3..].to_vec();
+        let d0 = reopen_v2_device(root.path(), 0);
+        let d1 = reopen_v2_device(root.path(), 1);
+        let remaining: std::collections::BTreeSet<String> = hidden_ids.iter().cloned().collect();
+        let attachments_before = remote.list("attachments/").unwrap().len();
+
+        assert_eq!(trash_id_set(&d0), remaining, "重启时原子改名条目已离开回收站");
+        assert!(d0.info().root.join(".fullfold/purge-residue").read_dir().unwrap().next().is_none(),
+            "启动对账后应清理掉已确认成功的隔离残料");
+        let old_orphan = d0.info().root.join(".fullfold/trash/old-orphan/files/content.md");
+        assert!(old_orphan.is_file(), "旧残缺目录不得被猜测清理");
+
+        run_production_sync(&d0, &remote);
+        run_production_sync(&d1, &remote);
+        assert_eq!(trash_id_set(&d0), remaining);
+        assert_eq!(trash_id_set(&d1), remaining);
+        assert_eq!(d0.sync_status().unwrap().pending_changes, 0);
+        assert_eq!(d1.sync_status().unwrap().pending_changes, 0);
+        let purges = remote_purges(&remote, &device);
+        let mut expected = cleared.clone();
+        expected.sort();
+        assert_eq!(purges.len(), 1);
+        assert_eq!(purges[0].1, expected, "只发送真正原子提交清空的稳定 ID");
+        assert!(old_orphan.is_file(), "同步/重启都不得触碰旧残缺目录");
+        assert_eq!(remote.list("attachments/").unwrap().len(), attachments_before);
+    }
+}
+
+#[test]
+fn rename_failure_keeps_complete_trash_item_and_retry_succeeds() {
+    let root = tempfile::tempdir().unwrap();
+    let devices = open_v2_devices(root.path(), 2);
+    let (d0, d1) = (&devices[0], &devices[1]);
+    let remote = LocalDirStorage::new(root.path().join("remote"));
+    let mut ids = Vec::new();
+    for i in 0..3 {
+        ids.push(
+            d0.save_capture(
+                &article_payload(&format!("# 占用失败 {i}\n\n正文。"), (i as u8) + 90, "占用失败"),
+                &mut |_| {},
+            )
+            .unwrap()
+            .items[0]
+            .clone(),
+        );
+    }
+    run_production_sync(d0, &remote);
+    run_production_sync(d1, &remote);
+    let device = d0.sync_status().unwrap().device_id.unwrap();
+    d0.trash(&ids).unwrap();
+    let blocker = d0.info().root.join(".fullfold/purge-residue");
+    fs::write(&blocker, b"locked").unwrap();
+
+    let err = d0.empty_trash().unwrap_err().to_string();
+    assert!(err.contains("清空") || err.contains("普通目录"), "{err}");
+    assert_eq!(trash_id_set(d0), ids.iter().cloned().collect());
+    for id in &ids {
+        assert!(
+            d0.info().root.join(".fullfold/trash").join(id).join("item.json").is_file(),
+            "改名失败必须保留完整回收站条目：{id}"
+        );
+        assert!(d0.item(id).unwrap().title.starts_with("占用失败"));
+    }
+    assert!(remote_purges(&remote, &device).is_empty(), "失败不得发清空批次");
+
+    fs::remove_file(&blocker).unwrap();
+    let mut deleted = d0.empty_trash().unwrap();
+    deleted.sort();
+    let mut expected = ids.clone();
+    expected.sort();
+    assert_eq!(deleted, expected);
+    run_production_sync(d0, &remote);
+    run_production_sync(d1, &remote);
+    assert!(trash_id_set(d0).is_empty());
+    assert!(trash_id_set(d1).is_empty());
+    assert_eq!(active_total(d0), 0);
+    assert_eq!(active_total(d1), 0);
+    let purges = remote_purges(&remote, &device);
+    assert_eq!(purges.len(), 1);
+    assert_eq!(purges[0].1, expected);
+}
+
+#[test]
+fn receiver_purge_rename_failure_keeps_visible_item_and_single_draft_then_retries() {
+    let root = tempfile::tempdir().unwrap();
+    let devices = open_v2_devices(root.path(), 2);
+    let (d0, d1) = (&devices[0], &devices[1]);
+    let remote = LocalDirStorage::new(root.path().join("remote"));
+    let mut ids = Vec::new();
+    for i in 0..3 {
+        ids.push(
+            d0.save_capture(
+                &article_payload(&format!("# 接收失败 {i}\n\n正文。"), (i as u8) + 110, "接收失败"),
+                &mut |_| {},
+            )
+            .unwrap()
+            .items[0]
+            .clone(),
+        );
+    }
+    run_production_sync(d0, &remote);
+    run_production_sync(d1, &remote);
+    ids.sort();
+    let edited = ids[0].clone();
+    d1.patch(
+        &edited,
+        &Patch {
+            title: Some("接收端离线标题".trim().to_string()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    d0.trash(&ids).unwrap();
+    d0.empty_trash().unwrap();
+    run_production_sync(d0, &remote);
+
+    let blocker = d1.info().root.join(".fullfold/purge-residue");
+    fs::write(&blocker, b"locked").unwrap();
+    let cancel = AtomicBool::new(false);
+    let failed = d1.cloud_sync_run_with_storage(
+        &remote,
+        CloudSyncAction::SyncNow,
+        &cancel,
+        &mut |_| {},
+    );
+    assert!(failed.is_err(), "接收端改名失败应报错保留原条目");
+    assert!(d1.item(&edited).is_ok(), "接收端条目必须仍完整可见");
+    assert_eq!(d1.item(&edited).unwrap().title, "接收端离线标题");
+    assert_eq!(d1.sync_status().unwrap().pending_changes, 1);
+    assert_eq!(conflict_manifests(d1).len(), 1, "改名失败前已单独保留冲突稿");
+    assert!(trash_id_set(d1).is_empty());
+
+    fs::remove_file(&blocker).unwrap();
+    run_production_sync(d1, &remote);
+    assert!(d1.item(&edited).is_err());
+    assert!(trash_id_set(d1).is_empty());
+    assert_eq!(d1.sync_status().unwrap().pending_changes, 0);
+    assert_eq!(conflict_manifests(d1).len(), 1, "重试不得重复生成冲突稿");
+    run_production_sync(d1, &remote);
+    assert_eq!(conflict_manifests(d1).len(), 1);
+    assert_eq!(conflict_manifests(d0).len(), 0);
+}
+
+#[test]
+fn receiver_crash_after_atomic_rename_cleans_orphan_and_advances_without_resurrection() {
+    let root = tempfile::tempdir().unwrap();
+    let devices = open_v2_devices(root.path(), 2);
+    let (d0, d1) = (&devices[0], &devices[1]);
+    let remote = LocalDirStorage::new(root.path().join("remote"));
+    let mut ids = Vec::new();
+    for i in 0..3 {
+        ids.push(
+            d0.save_capture(
+                &article_payload(&format!("# 接收崩溃 {i}\n\n正文。"), (i as u8) + 130, "接收崩溃"),
+                &mut |_| {},
+            )
+            .unwrap()
+            .items[0]
+            .clone(),
+        );
+    }
+    run_production_sync(d0, &remote);
+    run_production_sync(d1, &remote);
+    let mut sorted = ids.clone();
+    sorted.sort();
+    let victim = sorted[0].clone();
+    let victim_dir = item_dir_of(d1, &victim);
+    d0.trash(&ids).unwrap();
+    d0.empty_trash().unwrap();
+    run_production_sync(d0, &remote);
+    drop(devices);
+
+    let lib1 = root.path().join("lib_1");
+    let residue = lib1.join(".fullfold/purge-residue");
+    fs::create_dir_all(&residue).unwrap();
+    fs::rename(&victim_dir, residue.join(&victim)).unwrap();
+    let index = rusqlite::Connection::open(lib1.join(".fullfold/index.db")).unwrap();
+    index
+        .execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES('dirty', '1')",
+            [],
+        )
+        .unwrap();
+    drop(index);
+    let d1 = reopen_v2_device(root.path(), 1);
+    assert!(d1.item(&victim).is_err(), "原子改名条目重启后不可见");
+    assert!(
+        !residue.join(&victim).exists(),
+        "重启清理本次隔离残料后不留下孤儿"
+    );
+    run_production_sync(&d1, &remote);
+    assert_eq!(active_total(&d1), 0);
+    assert!(trash_id_set(&d1).is_empty());
+    assert_eq!(d1.sync_status().unwrap().pending_changes, 0);
+    assert!(!d1.info().root.join(".fullfold/trash").join(&victim).exists());
+}

@@ -72,22 +72,77 @@ pub struct Fullfold {
     sync_install_id: Option<String>,
 }
 
-fn remove_purge_dir_if_exists(path: &Path) -> Result<()> {
+const PURGE_RESIDUE_DIR: &str = "purge-residue";
+
+fn purge_path_exists(path: &Path) -> Result<bool> {
     match fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_dir() => {
-            fs::remove_dir_all(path)?;
-            Ok(())
-        }
-        Ok(_) => Err(CoreError::Corrupt(format!(
-            "条目路径不是普通目录，未执行清空：{}",
-            path.display()
-        ))),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error.into()),
     }
 }
 
 impl Fullfold {
+    /// 成功清空条目在物理清理前暂存的同卷隔离目录；只存放已经从用户可见位置
+    /// 原子移出的条目残料，不属于回收站/索引，也不会被图库扫描发现。
+    pub(crate) fn purge_residue_dir(&self) -> PathBuf {
+        self.meta_dir.join(PURGE_RESIDUE_DIR)
+    }
+
+    /// 将唯一可见的条目目录原子改名到隔离残料目录。改名失败（例如 Windows
+    /// 文件被占用）时不改动索引与原目录，条目保持完整可见并可重试。
+    pub(crate) fn commit_visible_purge_to_residue(
+        &self,
+        item_id: &str,
+        canonical: &Path,
+        trashed: &Path,
+    ) -> Result<PathBuf> {
+        let has_canonical = purge_path_exists(canonical)?;
+        let has_trashed = purge_path_exists(trashed)?;
+        let source = match (has_canonical, has_trashed) {
+            (true, false) => canonical,
+            (false, true) => trashed,
+            (true, true) => {
+                return Err(CoreError::Corrupt(format!(
+                    "清空目标同时存在规范目录与回收站目录，已保留原条目：{item_id}"
+                )));
+            }
+            (false, false) => {
+                return Err(CoreError::Corrupt(format!(
+                    "清空目标目录不存在，已保留索引记录待核对：{item_id}"
+                )));
+            }
+        };
+        let meta = fs::symlink_metadata(source)?;
+        if !meta.file_type().is_dir() {
+            return Err(CoreError::Corrupt(format!(
+                "清空目标不是普通目录，已保留原条目：{}",
+                source.display()
+            )));
+        }
+        let root = self.purge_residue_dir();
+        match fs::symlink_metadata(&root) {
+            Ok(meta) if meta.file_type().is_dir() => {}
+            Ok(_) => {
+                return Err(CoreError::Corrupt(
+                    "清空隔离目录不是普通目录，已保留原条目".to_string(),
+                ));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir(&root)?;
+            }
+            Err(error) => return Err(error.into()),
+        }
+        let residue = root.join(item_id);
+        if purge_path_exists(&residue)? {
+            return Err(CoreError::Corrupt(format!(
+                "清空隔离残料已存在，已保留原条目：{item_id}"
+            )));
+        }
+        fs::rename(source, &residue)?;
+        Ok(residue)
+    }
+
     fn purge_locked(&self, ids: &[ItemId]) -> Result<DeleteOutcome> {
         let was_dirty = self.mark_dirty()?;
         let trash = self.meta_dir.join("trash");
@@ -154,6 +209,7 @@ impl Fullfold {
                     return Ok(false);
                 }
                 let canonical = item_dir(&self.root, row.added_at, id);
+                let trashed = trash.join(id);
                 // 先记录本机清空意图与规范目录时间；只有实际缺文件的条目才按清空处理。
                 if let Some(store) = &sync_store {
                     if protocol_v2 {
@@ -162,16 +218,18 @@ impl Fullfold {
                         store.mark_local_purge(id)?;
                     }
                 }
-                remove_purge_dir_if_exists(&canonical)?;
-                remove_purge_dir_if_exists(&trash.join(id))?;
-                db.delete(id)?;
+                // 原子改名是用户可见清空的提交点；任何后续崩溃都不会留下半截 trash 条目。
+                let residue = self.commit_visible_purge_to_residue(id, &canonical, &trashed)?;
                 cleared = true;
+                db.delete(id)?;
                 if protocol_v2 {
                     let store = sync_store.as_ref().expect("v2 同步状态存在");
                     store.delete_pending(id)?;
                     store.clear_blocked(id)?;
                     store.clear_dirty(id)?;
                 }
+                // 物理删除只针对已经离开可见位置的隔离残料；中断可由重启/推送前清理重试。
+                let _ = fs::remove_dir_all(&residue);
                 Ok(true)
             })();
             match result {
@@ -214,6 +272,7 @@ impl Fullfold {
                 outcome.error = Some(e.to_string());
             }
         }
+        self.cleanup_purge_residues();
         Ok(outcome)
     }
 
@@ -344,6 +403,9 @@ impl Fullfold {
                     eprintln!("[sync] 同步状态恢复失败（本地图库仍可正常打开）：{error}");
                 }
             }
+        }
+        if !read_only {
+            backend.cleanup_purge_residues();
         }
         Ok(backend)
     }
