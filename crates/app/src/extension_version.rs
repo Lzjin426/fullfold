@@ -24,7 +24,7 @@ pub(crate) const MIN_COMPATIBLE_VERSION: &str = "0.2.7";
 
 /// 当前随包发布的离线扩展压缩包（手动加载兜底；与官网下载链接同源）。
 pub(crate) const OFFLINE_EXTENSION_ZIP_URL: &str =
-    "https://github.com/Lzjin426/fullfold/releases/download/v0.1.10/fullfold-extension-chromium-v0.1.10.zip";
+    "https://github.com/Lzjin426/fullfold/releases/download/v0.1.11/fullfold-extension-chromium-v0.1.11.zip";
 
 /// 编译期内置的插件清单版本；解析失败时为 `None`。
 pub(crate) fn bundled_version() -> Option<&'static str> {

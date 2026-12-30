@@ -178,13 +178,13 @@ The server code, schema, and tests are open source in [`services/telemetry-worke
 
 ## Recent updates
 
-- **0.1.10** (Dec 28, 2026)
-  - **AI chat clipping.** Clip chats from nine AI sites with images preserved, resume saving the same conversation, and read them clearly in Fullfold.
-  - **New external vault entries.** Fixed entries with brand icons, plus automatic local discovery for Logseq file graphs and SiYuan workspaces.
-  - **Independent reader window.** Drag a clip into its own reader window with pinning, synced highlights and theme, and compact narrow-window controls.
-  - **Reader & card refinements.** Sharper article covers, and tall images in multi-image posts expand for full-length reading.
-  - **Clearer import & export.** Import materials and export library now open in separate dialogs, making each easier to find.
-  - **Other.** Fixes for inline video menu overlap, X extraction messages, update checks, and other small issues.
+- **0.1.11** (Dec 30, 2026)
+  - **Original image collection.** Collect images directly on Unsplash and Pinterest pages, keeping only the original image from the current work.
+  - **X long posts & replies.** Clip full X long posts with inline images, and save comment replies with one click.
+  - **X quotes & Xiaohongshu avatars.** Author avatars in X quoted cards and Xiaohongshu galleries now display correctly.
+  - **Two-way version notices.** Desktop and browser extension now remind each other about updates with clearer status.
+  - **Image preview toolbar.** Switch zoom modes while previewing images, with an easier-to-use toolbar.
+  - **Other.** Offline saving now retries only failed images, with fixes for X comment button layout and narrow-width display.
 
 All past updates are on [Releases](https://github.com/Lzjin426/fullfold/releases).
 
