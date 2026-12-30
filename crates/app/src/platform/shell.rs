@@ -64,9 +64,39 @@ pub(crate) fn normalize_user_http_url(raw: &str) -> io::Result<String> {
     validate_http_url(&format!("https://{trimmed}"))
 }
 
+/// 隔离验收用的壳层动作记录：设置 `FULLFOLD_SHELL_RECORD` 时把动作与目标路径追加到 JSONL，
+/// 不拉起前台应用；只编入 devtools 构建，生产版本没有这个分支。
+#[cfg(all(feature = "devtools", not(target_family = "wasm")))]
+fn record_shell_action(action: &str, path: &Path) -> bool {
+    let Ok(record_path) = std::env::var("FULLFOLD_SHELL_RECORD") else {
+        return false;
+    };
+    if record_path.trim().is_empty() {
+        return false;
+    }
+    let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(record_path)
+    else {
+        return false;
+    };
+    use std::io::Write;
+    let line = serde_json::json!({
+        "action": action,
+        "path": path.to_string_lossy(),
+    });
+    let _ = writeln!(file, "{line}");
+    true
+}
+
 /// 在系统文件管理器中定位并选中指定文件（macOS `open -R` / Windows `explorer /select` / Linux `xdg-open`）。
 #[cfg(not(target_family = "wasm"))]
 pub(crate) fn reveal_in_file_manager(path: &Path) -> io::Result<()> {
+    #[cfg(feature = "devtools")]
+    if record_shell_action("reveal", path) {
+        return Ok(());
+    }
     #[cfg(target_os = "macos")]
     {
         let mut cmd = process::new_command("open");
@@ -182,6 +212,10 @@ pub(crate) fn open_obsidian_uri(uri: &str) -> io::Result<()> {
 /// 用系统默认程序打开本地文件或直接打开目录。
 #[cfg(not(target_family = "wasm"))]
 pub(crate) fn open_path(path: &Path) -> io::Result<()> {
+    #[cfg(feature = "devtools")]
+    if record_shell_action("open", path) {
+        return Ok(());
+    }
     #[cfg(target_os = "macos")]
     {
         let mut cmd = process::new_command("open");

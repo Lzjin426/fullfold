@@ -329,6 +329,34 @@ hr { border: 0; border-top: 0.6pt solid #d5ddd9; margin: 14pt 0; }
 }
 __HL_CLASSES__
 .math { font-family: "Cambria Math", "STIX Two Math", "Times New Roman", serif; }
+.video-card {
+  margin: 0 0 16pt;
+  padding: 10pt 11pt 9pt;
+  border: 0.6pt solid #d5ddd9;
+  border-radius: 4pt;
+  background: #f6f8f7;
+  break-inside: avoid;
+  page-break-inside: avoid;
+  text-align: center;
+}
+.video-card img {
+  display: block;
+  max-width: 100%;
+  max-height: 265pt;
+  width: auto;
+  height: auto;
+  margin: 0 auto 8pt;
+  border-radius: 2pt;
+}
+.video-card .video-caption {
+  font-family: "PingFang SC", "Microsoft YaHei", "Helvetica Neue", sans-serif;
+  font-size: 9pt;
+  line-height: 14pt;
+  color: #586862;
+  word-break: break-all;
+  overflow-wrap: anywhere;
+}
+.video-card .video-caption a { color: #2b6f63; text-decoration: underline; }
 .embed-placeholder { color: #7a8580; font-size: 10pt; }
 .summary { break-before: page; page-break-before: always; }
 .summary h1 {

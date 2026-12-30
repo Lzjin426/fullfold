@@ -246,12 +246,12 @@ impl AppView {
         }
         // 阅读器快捷直达：零弹窗直存系统「下载」文件夹。
         {
-            let is_article = self
+            let can_export_pdf = self
                 .clip_reader
                 .as_ref()
                 .and_then(|c| c.item.as_ref())
-                .is_some_and(|item| item.kind == ItemKind::Article);
-            if is_article {
+                .is_some_and(|item| matches!(item.kind, ItemKind::Article | ItemKind::Video));
+            if can_export_pdf {
                 let key = "pop:reader:export-pdf";
                 let row = menu_item(
                     key,

@@ -21,6 +21,15 @@ pub(crate) struct PdfImageAsset {
     pub height: u32,
 }
 
+/// 视频块降级信息：PDF 不嵌入视频帧或播放器，只输出封面图与原文视频链接标注。
+#[derive(Debug, Clone, Default)]
+pub(crate) struct PdfVideoAsset {
+    /// 原文视频页 / 直链（仅 http/https 会在页面中渲染为可点击链接）。
+    pub link: String,
+    /// 已内嵌封面图在 `images` 映射中的键；取不到封面时为 `None`。
+    pub poster_key: Option<String>,
+}
+
 /// 一篇待排版的 A4 PDF 文档。
 pub(crate) struct PdfDocument<'a> {
     pub title: &'a str,
@@ -36,6 +45,8 @@ pub(crate) struct PdfDocument<'a> {
     pub font_preset: &'a str,
     /// 未被正文引用的封面（可选）；若存在会排在图 01 位置。
     pub cover_key: Option<&'a str>,
+    /// 视频元数据映射：键为 `data-ff-id`（如 `v0`），供视频块降级取封面与原文链接。
+    pub video_assets: &'a HashMap<String, PdfVideoAsset>,
 }
 
 /// 标题清洗：复用整库导出的文件名清洗规则，空标题回退「未命名剪藏」。
@@ -156,6 +167,8 @@ pub(crate) fn render_a4_html(
         doc.highlights,
         doc.include_highlights,
         doc.cover_key,
+        doc.video_assets,
+        doc.source_url.unwrap_or(""),
     );
     let summary = render_highlights_summary(doc, images);
     let mut meta_parts: Vec<String> = Vec::new();

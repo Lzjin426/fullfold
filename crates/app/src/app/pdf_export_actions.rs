@@ -35,6 +35,14 @@ impl AppView {
         if self.pdf_export.in_flight || request.ids.is_empty() {
             return;
         }
+        if !crate::platform::pdf::supported() {
+            self.pdf_export.finish_failure(
+                crate::i18n::t("当前平台暂未支持 A4 PDF 导出").to_string(),
+                Instant::now(),
+            );
+            cx.notify();
+            return;
+        }
         self.pdf_export.begin(request.clone());
         self.bg.send(Job::PdfExport {
             ids: request.ids,
@@ -94,9 +102,12 @@ impl AppView {
                     .unwrap_or(ItemKind::Article)
             })
             .collect();
-        if kinds.iter().any(|kind| *kind != ItemKind::Article) {
+        if kinds
+            .iter()
+            .any(|kind| !matches!(kind, ItemKind::Article | ItemKind::Video))
+        {
             if let Some(q) = &mut self.quiet_integration.quiet_dialog {
-                q.error = Some(crate::i18n::t("PDF 仅支持文章剪藏").to_string());
+                q.error = Some(crate::i18n::t("PDF 仅支持文章与视频剪藏").to_string());
             }
             cx.notify();
             return;

@@ -1,12 +1,13 @@
-//! 后台执行 A4 PDF 导出：读取文章正文与本地配图 → 生成自包含 HTML →
+//! 后台执行 A4 PDF 导出：读取文章正文 / 视频剪藏元数据与本地配图 → 生成自包含 HTML →
 //! Windows 走 WebView2 PrintToPdf，macOS 走 WKWebView NSPrintOperation。
 
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 
-use crate::{Highlight, ItemKind};
-
+use crate::api::{Item, ItemKind};
 use crate::bg::{Msg, MsgSink, SharedBackend};
-use crate::pdf_export::{PdfDocument, PdfImageAsset};
+use crate::pdf_export::{PdfDocument, PdfImageAsset, PdfVideoAsset};
+use crate::Highlight;
 
 fn mime_for_ext(path: &Path) -> &'static str {
     match path
@@ -22,6 +23,19 @@ fn mime_for_ext(path: &Path) -> &'static str {
         Some("svg") => "image/svg+xml",
         _ => "image/png",
     }
+}
+
+fn is_image_name(name: &str) -> bool {
+    Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .is_some_and(|e| {
+            matches!(
+                e.as_str(),
+                "jpg" | "jpeg" | "png" | "webp" | "bmp" | "gif" | "svg"
+            )
+        })
 }
 
 fn safe_item_relative(raw: &str) -> Option<String> {
@@ -67,28 +81,80 @@ fn load_image_asset(item_dir: &Path, key: &str, hint: Option<(u32, u32)>) -> Opt
     })
 }
 
-fn collect_images(
-    item_dir: &Path,
-    item: &crate::api::Item,
-) -> std::collections::HashMap<String, PdfImageAsset> {
-    let mut map = std::collections::HashMap::new();
+fn attr_values(text: &str, attr: &str) -> Vec<String> {
+    let lower = text.to_ascii_lowercase();
+    let mut out = Vec::new();
+    let mut from = 0usize;
+    while let Some(rel) = lower[from..].find(attr) {
+        let at = from + rel;
+        from = at + attr.len();
+        if lower[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        {
+            continue;
+        }
+        let after = text[at + attr.len()..].trim_start();
+        let Some(rest) = after.strip_prefix('=') else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        let mut chars = rest.chars();
+        let value = match chars.next() {
+            Some(q @ ('"' | '\'')) => rest[q.len_utf8()..]
+                .split(q)
+                .next()
+                .map(str::to_string),
+            Some(_) => rest
+                .split(|c: char| c.is_whitespace() || c == '>')
+                .next()
+                .map(str::to_string),
+            None => None,
+        };
+        if let Some(value) = value {
+            out.push(value);
+        }
+    }
+    out
+}
+
+fn collect_images(item_dir: &Path, item: &Item, markdown: &str) -> HashMap<String, PdfImageAsset> {
+    let mut map = HashMap::new();
     let mut candidates: Vec<(String, Option<(u32, u32)>)> = Vec::new();
     for image in &item.inline_images {
-        candidates.push((
-            image.path.clone(),
-            Some((image.width, image.height)),
-        ));
+        candidates.push((image.path.clone(), Some((image.width, image.height))));
     }
     if let Some(cover) = item.cover.as_deref() {
         candidates.push((cover.to_string(), None));
     }
-    let inline_dir = item_dir.join("files").join("inline");
-    if let Ok(entries) = std::fs::read_dir(&inline_dir) {
-        let mut files: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
-        files.sort();
-        for path in files {
-            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                candidates.push((format!("files/inline/{name}"), None));
+    // 视频封面（单视频 poster / 条目封面 / 正文视频块 poster 属性）随文内嵌，供降级卡片使用。
+    for video in item.effective_videos() {
+        if let Some(poster) = video.poster.as_deref() {
+            candidates.push((poster.to_string(), None));
+        }
+    }
+    for value in attr_values(markdown, "poster")
+        .into_iter()
+        .chain(attr_values(markdown, "src"))
+    {
+        if let Some(normalized) = crate::pdf_export::normalize_image_dest(&value)
+            && normalized.starts_with("files/")
+        {
+            candidates.push((normalized, None));
+        }
+    }
+    for relative in ["files/inline", "files/videos"] {
+        let dir = item_dir.join(relative);
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            let mut files: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+            files.sort();
+            for path in files {
+                if let Some(name) = path.file_name().and_then(|n| n.to_str())
+                    && is_image_name(name)
+                {
+                    candidates.push((format!("{relative}/{name}"), None));
+                }
             }
         }
     }
@@ -109,23 +175,160 @@ fn collect_images(
     map
 }
 
-fn load_article_document(
-    backend: &SharedBackend,
-    item: &crate::api::Item,
-) -> Result<(String, PathBuf, Vec<Highlight>), String> {
-    if item.kind != ItemKind::Article {
-        return Err(crate::i18n::t("PDF 仅支持文章剪藏").to_string());
+fn is_http_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    (trimmed.starts_with("http://") || trimmed.starts_with("https://"))
+        && !trimmed.chars().any(|c| {
+            c.is_control()
+                || c.is_whitespace()
+                || matches!(c, '"' | '<' | '>' | '`' | '|' | '^' | '\\')
+        })
+}
+
+fn load_thumbnail_asset(backend: &SharedBackend, id: &crate::api::ItemId) -> Option<PdfImageAsset> {
+    let path = backend.thumbnail(id, 512).ok()?;
+    let bytes = std::fs::read(&path).ok()?;
+    if bytes.is_empty() {
+        return None;
     }
-    let article = backend.article(&item.id).map_err(|e| e.to_string())?;
-    let item_dir = article
-        .markdown_path
-        .parent()
-        .and_then(|p| p.parent())
-        .map(Path::to_path_buf)
-        .ok_or_else(|| crate::i18n::t("无法定位条目目录").to_string())?;
-    let markdown = std::fs::read_to_string(&article.markdown_path)
-        .map_err(|e| crate::i18n::tf("读取正文失败：{e}", &[("e", e.to_string())]))?;
-    Ok((markdown, item_dir, item.highlights.clone()))
+    let (width, height) = image::image_dimensions(&path).ok().unwrap_or((1, 1));
+    let mime = mime_for_ext(&path);
+    Some(PdfImageAsset {
+        data_url: format!(
+            "data:{mime};base64,{}",
+            crate::pdf_export::base64_encode(&bytes)
+        ),
+        width,
+        height,
+    })
+}
+
+fn collect_video_assets(
+    backend: &SharedBackend,
+    item: &Item,
+    images: &mut HashMap<String, PdfImageAsset>,
+) -> HashMap<String, PdfVideoAsset> {
+    let mut assets = HashMap::new();
+    let mut thumb: Option<PdfImageAsset> = None;
+    let mut thumb_key: Option<String> = None;
+    for video in item.effective_videos() {
+        let link = [
+            video.page_url.as_str(),
+            video.media_url.as_deref().unwrap_or(""),
+            item.source_url.as_deref().unwrap_or(""),
+        ]
+        .into_iter()
+        .map(str::trim)
+        .find(|s| is_http_url(s))
+        .unwrap_or("")
+        .to_string();
+        let mut poster_key = video
+            .poster
+            .as_deref()
+            .and_then(crate::pdf_export::normalize_image_dest)
+            .filter(|key| images.contains_key(key));
+        if poster_key.is_none() {
+            poster_key = ["jpg", "jpeg", "png", "webp", "gif", "bmp", "svg"]
+                .iter()
+                .find_map(|ext| {
+                    let key = format!("files/videos/{}.{}", video.id, ext);
+                    images.contains_key(&key).then_some(key)
+                });
+        }
+        if poster_key.is_none() {
+            if thumb.is_none() {
+                thumb = load_thumbnail_asset(backend, &item.id);
+            }
+            if let Some(asset) = thumb.as_ref() {
+                let key = thumb_key.get_or_insert_with(|| {
+                    let key = format!("__video_poster__/{}", item.id);
+                    images.insert(key.clone(), asset.clone());
+                    key
+                });
+                poster_key = Some(key.clone());
+            }
+        }
+        assets.insert(
+            video.id.clone(),
+            PdfVideoAsset {
+                link,
+                poster_key,
+            },
+        );
+    }
+    assets
+}
+
+fn video_item_markdown(item: &Item) -> String {
+    let mut out = String::new();
+    for video in item.effective_videos() {
+        let id = video.id.trim();
+        if !id.is_empty()
+            && id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        {
+            out.push_str("<video data-ff-id=\"");
+            out.push_str(id);
+            out.push_str("\"></video>\n\n");
+        }
+    }
+    let note = item.note.trim();
+    if !note.is_empty() {
+        out.push_str(note);
+        out.push('\n');
+    }
+    out
+}
+
+fn item_directory_for(backend: &SharedBackend, item: &Item) -> PathBuf {
+    let library = fullfold_core::ai_ref::AiLibraryRef::new(backend.info().root, false);
+    let computed = fullfold_core::ai_ref::item_dir_path(
+        &library,
+        item.added_at,
+        &item.id,
+        item.deleted_at.is_some(),
+    );
+    if computed.join("item.json").is_file() {
+        return computed;
+    }
+    if let Ok(original) = backend.original_path(&item.id) {
+        let mut cur = original.as_path();
+        while let Some(dir) = cur.parent() {
+            if dir.join("item.json").is_file() {
+                return dir.to_path_buf();
+            }
+            cur = dir;
+        }
+    }
+    computed
+}
+
+fn load_pdf_source(
+    backend: &SharedBackend,
+    item: &Item,
+) -> Result<(String, PathBuf, Vec<Highlight>), String> {
+    match item.kind {
+        ItemKind::Article => {
+            let article = backend.article(&item.id).map_err(|e| e.to_string())?;
+            let item_dir = article
+                .markdown_path
+                .parent()
+                .and_then(|p| p.parent())
+                .map(Path::to_path_buf)
+                .ok_or_else(|| crate::i18n::t("无法定位条目目录").to_string())?;
+            let markdown = std::fs::read_to_string(&article.markdown_path)
+                .map_err(|e| crate::i18n::tf("读取正文失败：{e}", &[("e", e.to_string())]))?;
+            Ok((markdown, item_dir, item.highlights.clone()))
+        }
+        ItemKind::Video => {
+            // 视频剪藏没有正文文件：用原位视频块 + 备注组装正文，走同一套降级卡片排版。
+            let markdown = video_item_markdown(item);
+            let item_dir = item_directory_for(backend, item);
+            Ok((markdown, item_dir, item.highlights.clone()))
+        }
+        _ => Err(crate::i18n::t("PDF 仅支持文章与视频剪藏").to_string()),
+    }
 }
 
 fn export_one_pdf(
@@ -139,8 +342,10 @@ fn export_one_pdf(
 ) -> Result<PathBuf, String> {
     let id = id.to_string();
     let item = backend.item(&id).map_err(|e| e.to_string())?;
-    let (markdown, item_dir, highlights) = load_article_document(backend, &item)?;
-    let images = collect_images(&item_dir, &item);
+    let (markdown, item_dir, highlights) = load_pdf_source(backend, &item)?;
+    let mut images = collect_images(&item_dir, &item, &markdown);
+    let video_assets = collect_video_assets(backend, &item, &mut images);
+    let is_video = item.kind == ItemKind::Video;
     let title = title_override
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -150,22 +355,27 @@ fn export_one_pdf(
     } else {
         title
     };
-    let cover_key = item
-        .cover
-        .as_deref()
-        .and_then(crate::pdf_export::normalize_image_dest);
+    let cover_key = if is_video {
+        None
+    } else {
+        item.cover
+            .as_deref()
+            .and_then(crate::pdf_export::normalize_image_dest)
+    };
+    let note = if is_video { "" } else { item.note.as_str() };
     let document = PdfDocument {
         title,
         author: item.author.as_deref(),
         published_at: item.published_at.as_deref(),
         source_url: item.source_url.as_deref(),
         body_markdown: &markdown,
-        note: &item.note,
+        note,
         highlights: &highlights,
         include_highlights,
         font_family,
         font_preset,
         cover_key: cover_key.as_deref(),
+        video_assets: &video_assets,
     };
     let html = crate::pdf_export::render_a4_html(&document, &images);
     std::fs::create_dir_all(downloads)

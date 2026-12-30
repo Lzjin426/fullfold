@@ -1,6 +1,6 @@
 use super::*;
 use super::css::esc;
-use super::raw_html::render_raw_html;
+use super::raw_html::{RawHtmlState, render_raw_html};
 
 /// 去掉与文章标题重复的首个一级标题，并保持字节长度（高亮源码偏移不漂移）。
 pub(super) fn mask_duplicate_title(markdown: &str, title: &str) -> String {
@@ -213,12 +213,14 @@ pub(super) struct Outline {
 pub(super) fn collect_outline(source: &str) -> Outline {
     let mut options = Options::all();
     options.remove(Options::ENABLE_SMART_PUNCTUATION);
+    let events: Vec<(Event<'_>, Range<usize>)> =
+        Parser::new_ext(source, options).into_offset_iter().collect();
     let mut headings = Vec::new();
     let mut paragraphs = Vec::new();
     let mut heading_text = String::new();
     let mut in_heading = false;
     let mut para_no = 0usize;
-    for (event, range) in Parser::new_ext(source, options).into_offset_iter() {
+    for (index, (event, range)) in events.iter().enumerate() {
         match event {
             Event::Start(Tag::Heading { .. }) => {
                 in_heading = true;
@@ -232,10 +234,16 @@ pub(super) fn collect_outline(source: &str) -> Outline {
                     }
                 }
                 in_heading = false;
+                // 汇总页段号按小节内正文段落计，进入新小节重新从 1 开始。
+                para_no = 0;
             }
-            Event::Text(text) if in_heading => heading_text.push_str(&text),
-            Event::Code(text) if in_heading => heading_text.push_str(&text),
+            Event::Text(text) if in_heading => heading_text.push_str(text),
+            Event::Code(text) if in_heading => heading_text.push_str(text),
             Event::Start(Tag::Paragraph) => {
+                // 图片独占段（含图注在 alt 中）不占正文段号，与样张「第 3 段」口径一致。
+                if paragraph_single_image(&events, index).is_some() {
+                    continue;
+                }
                 para_no += 1;
                 paragraphs.push((range.clone(), para_no));
             }
@@ -248,7 +256,7 @@ pub(super) fn collect_outline(source: &str) -> Outline {
     }
 }
 
-fn resolve_asset<'a>(
+pub(super) fn resolve_asset<'a>(
     dest: &str,
     images: &'a HashMap<String, PdfImageAsset>,
 ) -> Option<&'a PdfImageAsset> {
@@ -397,6 +405,8 @@ pub(super) fn render_body(
     highlights: &[Highlight],
     include_highlights: bool,
     cover_key: Option<&str>,
+    video_assets: &HashMap<String, PdfVideoAsset>,
+    source_url: &str,
 ) -> String {
     let source = mask_duplicate_title(source, title);
     let spans = highlight_spans(highlights, source.len(), include_highlights);
@@ -419,11 +429,18 @@ pub(super) fn render_body(
         out.push_str(&render_image_tag(cover, "", images, false));
     }
     let mut i = 0usize;
+    let mut raw_state = RawHtmlState::default();
     let mut in_code_block = false;
     let mut in_table_head = false;
     let mut table_body_open = false;
     while i < events.len() {
         let (event, range) = &events[i];
+        if raw_state.is_collecting()
+            && !matches!(event, Event::Html(_) | Event::InlineHtml(_))
+        {
+            i += 1;
+            continue;
+        }
         match event {
             Event::Start(Tag::Paragraph) => {
                 if let Some((end, img)) = paragraph_single_image(&events, i) {
@@ -578,7 +595,13 @@ pub(super) fn render_body(
             Event::HardBreak => out.push_str("<br>"),
             Event::Rule => out.push_str("<hr>\n"),
             Event::Html(html) | Event::InlineHtml(html) => {
-                out.push_str(&render_raw_html(html, images));
+                out.push_str(&render_raw_html(
+                    html,
+                    images,
+                    video_assets,
+                    source_url,
+                    &mut raw_state,
+                ));
             }
             Event::FootnoteReference(_) => {}
             _ => {}
@@ -587,4 +610,3 @@ pub(super) fn render_body(
     }
     out
 }
-

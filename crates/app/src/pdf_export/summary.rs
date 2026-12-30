@@ -43,7 +43,7 @@ pub(super) fn render_highlights_summary(
             .rev()
             .find(|(end, _)| *end <= hl.start)
             .map(|(_, text)| text.clone());
-        let label = heading.unwrap_or_else(|| crate::i18n::t("摘录").to_string());
+        let label = heading.unwrap_or_else(|| crate::i18n::t("文首").to_string());
         let para_no = outline
             .paragraphs
             .iter()
@@ -79,8 +79,10 @@ pub(super) fn render_highlights_summary(
                 esc(hl.note.trim()).replace('\n', "<br>")
             ));
         }
+        // 打印分页由 WebView 的打印引擎在排版阶段决定，HTML 里拿不到元素实际页码；
+        // 与样张「第 N 页 / 第 M 段」的页码差异按已知边界记录，这里只给可靠的段号。
         let meta = if para_no > 0 {
-            crate::i18n::tf("正文第 {n} 段", &[("n", para_no.to_string())])
+            crate::i18n::tf("第 {n} 段", &[("n", para_no.to_string())])
         } else {
             crate::i18n::t("网页快照标注").to_string()
         };

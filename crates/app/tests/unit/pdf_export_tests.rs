@@ -17,6 +17,12 @@ fn highlight(start: usize, end: usize, quote: &str, color: &str, note: &str) -> 
     }
 }
 
+fn empty_video_assets() -> &'static HashMap<String, PdfVideoAsset> {
+    static EMPTY: std::sync::LazyLock<HashMap<String, PdfVideoAsset>> =
+        std::sync::LazyLock::new(HashMap::new);
+    &EMPTY
+}
+
 fn sample_doc<'a>(body: &'a str, highlights: &'a [Highlight], include: bool) -> PdfDocument<'a> {
     PdfDocument {
         title: "把山路折进一张纸",
@@ -30,6 +36,7 @@ fn sample_doc<'a>(body: &'a str, highlights: &'a [Highlight], include: bool) -> 
         font_family: Some("SimSun"),
         font_preset: "serif",
         cover_key: None,
+        video_assets: empty_video_assets(),
     }
 }
 
@@ -144,6 +151,70 @@ fn portrait_image_uses_centered_sample_layout() {
     assert!(html.contains("img class=\"portrait\""));
     assert!(html.contains("max-height: 265pt"));
     assert!(html.contains("figure.portrait figcaption { text-align: center; }"));
+}
+
+#[test]
+fn summary_uses_section_label_and_local_paragraph_count() {
+    let body = "![图 01　山脊下的小路。](files/inline/hero.jpg)\n\n临出门，母亲在购物小票背面画了一张地图。\n\n山口的风把小票吹得哗哗响。\n\n我把地图折小了一半。\n\n![图 02　走进林子。](files/inline/forest.jpg)\n\n## 树根旁的记号\n\n进了林子，我在第一棵露出树根的杉树旁停下来。\n\n我画了一条斜线，又把它涂掉。回头看，那个弯才有了形状。\n";
+    let q1 = "我把地图折小了一半。";
+    let q2 = "回头看，那个弯才有了形状。";
+    let start1 = body.find(q1).unwrap();
+    let start2 = body.find(q2).unwrap();
+    let highlights = vec![
+        highlight(start1, start1 + q1.len(), q1, "yellow", "第一段批注"),
+        highlight(start2, start2 + q2.len(), q2, "green", "第二段批注"),
+    ];
+    let html = render_a4_html(&sample_doc(body, &highlights, true), &HashMap::new());
+    assert!(html.contains("<span class=\"hl-label\">文首</span>"));
+    assert!(html.contains("<span class=\"hl-label\">树根旁的记号</span>"));
+    assert!(html.contains("<div class=\"hl-meta\">第 3 段</div>"));
+    assert!(html.contains("<div class=\"hl-meta\">第 2 段</div>"));
+    assert!(!html.contains("摘录"));
+    assert!(!html.contains("正文第"));
+}
+
+#[test]
+fn video_blocks_degrade_to_poster_and_original_link() {
+    let body = "正文前一段。\n\n<video data-ff-id=\"v0\" poster=\"files/videos/v0.jpg\"></video>\n\n正文后一段。\n\n<video data-ff-id=\"v1\"></video>\n\n<video poster=\"files/videos/v0.jpg\"><source src=\"https://cdn.example.org/clip.mp4\"></video>\n\n<iframe src=\"https://video.example.org/embed/42\"></iframe>\n\n<video src=\"https://cdn.example.org/plain.mp4\"></video>\n\n<audio src=\"https://example.org/a.mp3\"></audio>\n";
+    let mut images = HashMap::new();
+    images.insert(
+        "files/videos/v0.jpg".to_string(),
+        PdfImageAsset {
+            data_url: "data:image/jpeg;base64,VIDEO".to_string(),
+            width: 640,
+            height: 360,
+        },
+    );
+    let mut videos = HashMap::new();
+    videos.insert(
+        "v0".to_string(),
+        PdfVideoAsset {
+            link: "https://example.org/post/1".to_string(),
+            poster_key: Some("files/videos/v0.jpg".to_string()),
+        },
+    );
+    videos.insert(
+        "v1".to_string(),
+        PdfVideoAsset {
+            link: "https://example.org/post/2".to_string(),
+            poster_key: Some("files/videos/v0.jpg".to_string()),
+        },
+    );
+    let mut doc = sample_doc(body, &[], true);
+    doc.video_assets = &videos;
+    let html = render_a4_html(&doc, &images);
+    assert!(!html.contains("<video"));
+    assert!(!html.contains("<iframe"));
+    assert!(!html.contains("<audio"));
+    assert_eq!(html.matches("class=\"video-card\"").count(), 5);
+    assert!(html.contains("data:image/jpeg;base64,VIDEO"));
+    assert!(html.contains("https://example.org/post/1"));
+    assert!(html.contains("https://example.org/post/2"));
+    assert!(html.contains("https://cdn.example.org/clip.mp4"));
+    assert!(html.contains("https://video.example.org/embed/42"));
+    assert!(html.contains("https://cdn.example.org/plain.mp4"));
+    assert!(html.contains("视频未嵌入 PDF"));
+    assert!(html.contains("嵌入内容未包含在 PDF 中"));
 }
 
 #[test]
