@@ -114,7 +114,7 @@ pub(super) fn find_tag_end(input: &str) -> Option<usize> {
     None
 }
 
-/// 未闭合恶意标签只吞到下一个空行为止，之后恢复正文（不跨文档持续抑制）。
+/// 未闭合恶意视频/音频容器（完整块边界）最多跳到空行，避免把紧随正文吞掉。
 fn skip_unclosed_to_blank(rest: &str) -> &str {
     let mut lines = rest.split_inclusive('\n');
     let first = lines.next().unwrap_or("");
@@ -128,17 +128,82 @@ fn skip_unclosed_to_blank(rest: &str) -> &str {
     ""
 }
 
+/// 查找指定标签首个结束标签（大小写不敏感，允许 `</tag >` 空白），返回 (start, end)。
+pub(super) fn find_closing_tag(html: &str, name: &str) -> Option<(usize, usize)> {
+    let lower = html.to_ascii_lowercase();
+    let needle = format!("</{name}");
+    let mut from = 0usize;
+    while let Some(rel) = lower[from..].find(&needle) {
+        let start = from + rel;
+        let after = start + needle.len();
+        let rest = &lower[after..];
+        if let Some(gt) = rest.find('>') {
+            if rest[..gt].chars().all(char::is_whitespace) {
+                return Some((start, after + gt + 1));
+            }
+        }
+        from = after;
+    }
+    None
+}
+
 #[cfg(any(target_os = "macos", test))]
-fn unclosed_malicious_prefix_len(block: &str) -> Option<usize> {
-    let leading = block.len() - block.trim_start_matches(' ').len();
+pub(super) fn html_contains_closing_tag(html: &str, name: &str) -> bool {
+    find_closing_tag(html, name).is_some()
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn html_starts_with_closing_tag(html: &str, name: &str) -> bool {
+    let trimmed = html.trim_start();
+    trimmed.starts_with("</") && html_contains_closing_tag(trimmed, name)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn is_blank_quote_line(line: &str) -> bool {
+    let mut rest = line
+        .trim_end_matches(['\r', '\n'])
+        .trim_start_matches([' ', '\t']);
+    if !rest.starts_with('>') {
+        return false;
+    }
+    while let Some(after) = rest.strip_prefix('>') {
+        rest = after.trim_start_matches([' ', '\t']);
+    }
+    rest.is_empty()
+}
+
+/// 引用内的未闭合 raw block：`>` 空引用行视为该引用块边界，遮罩只覆盖到该空引用行之前，
+/// 之后的 `> quote after` 继续按 Markdown 引用解析。
+#[cfg(any(target_os = "macos", test))]
+fn quote_recovery_prefix_len(block: &str) -> usize {
+    let mut consumed = 0usize;
+    let mut lines = block.split_inclusive('\n');
+    if let Some(first) = lines.next() {
+        consumed += first.len();
+    }
+    for line in lines {
+        if is_blank_quote_line(line) {
+            return consumed;
+        }
+        consumed += line.len();
+    }
+    block.len()
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn unclosed_malicious_prefix_len(block: &str, quote_context: bool) -> Option<usize> {
+    let leading = block.len() - block.trim_start_matches([' ', '\t']).len();
     let head = &block[leading..];
     let lower = head.to_ascii_lowercase();
     if lower.starts_with("<!--") {
         if head.contains("-->") {
             return None;
         }
-        let tail = skip_unclosed_to_blank(&head[4..]);
-        return Some(block.len() - tail.len());
+        return Some(if quote_context {
+            quote_recovery_prefix_len(block)
+        } else {
+            block.len()
+        });
     }
     for name in ["script", "style"] {
         let prefix = format!("<{name}");
@@ -151,38 +216,62 @@ fn unclosed_malicious_prefix_len(block: &str) -> Option<usize> {
                 return Some(block.len());
             };
             let after = &head[open_end + 1..];
-            if after.to_ascii_lowercase().contains(&format!("</{name}>")) {
+            if html_contains_closing_tag(after, name) {
                 return None;
             }
-            let tail = skip_unclosed_to_blank(after);
-            return Some(block.len() - tail.len());
+            return Some(if quote_context {
+                quote_recovery_prefix_len(block)
+            } else {
+                block.len()
+            });
         }
     }
     None
 }
 
 /// 预处理源码：CommonMark 会把未闭合 `<script>/<style>/<!--` HTML 块吞到文档末尾；
-/// 在不改变字节长度与换行（高亮/偏移保持）的前提下，把恶意前缀替换为空白，
-/// 让空行后的正文重新按正常 Markdown 解析（列表/段落/格式不丢）。
+/// 在不改变字节长度与换行（高亮/偏移保持）的前提下，把未闭合块替换为空白。
+/// 顶层块按未闭合 HTML 语义遮罩到文档/块尾（不泄漏脚本/样式/注释体）；引用内遇到空引用行
+/// 只遮罩此前原始行，保留 `> quote after` 及引用外正文。
 #[cfg(any(target_os = "macos", test))]
-pub(super) fn mask_unclosed_raw_blocks(source: &str) -> Option<String> {
+pub(super) fn mask_unclosed_raw_blocks(
+    source: &str,
+    started: std::time::Instant,
+) -> Result<Option<String>, String> {
+    crate::platform::pdf::check_pdf_elapsed(started)?;
     let mut options = Options::all();
     options.remove(Options::ENABLE_SMART_PUNCTUATION);
     let mut ranges: Vec<(usize, usize)> = Vec::new();
-    for (event, range) in Parser::new_ext(source, options).into_offset_iter() {
-        if !matches!(event, Event::Start(Tag::HtmlBlock)) {
-            continue;
+    let mut quote_depth = 0usize;
+    for (idx, (event, range)) in Parser::new_ext(source, options)
+        .into_offset_iter()
+        .enumerate()
+    {
+        if idx % 64 == 0 {
+            crate::platform::pdf::check_pdf_elapsed(started)?;
         }
-        let block = &source[range.clone()];
-        if let Some(prefix_len) = unclosed_malicious_prefix_len(block) {
-            let end = (range.start + prefix_len).min(range.end).min(source.len());
-            if end > range.start {
-                ranges.push((range.start, end));
+        match &event {
+            Event::Start(Tag::BlockQuote(_)) => quote_depth += 1,
+            Event::End(TagEnd::BlockQuote(_)) => {
+                quote_depth = quote_depth.saturating_sub(1);
             }
+            Event::Start(Tag::HtmlBlock) => {
+                let block = &source[range.clone()];
+                if let Some(prefix_len) =
+                    unclosed_malicious_prefix_len(block, quote_depth > 0)
+                {
+                    let end = (range.start + prefix_len).min(range.end).min(source.len());
+                    if end > range.start {
+                        ranges.push((range.start, end));
+                    }
+                }
+            }
+            _ => {}
         }
     }
+    crate::platform::pdf::check_pdf_elapsed(started)?;
     if ranges.is_empty() {
-        return None;
+        return Ok(None);
     }
     let mut bytes = source.as_bytes().to_vec();
     for (start, end) in ranges {
@@ -192,7 +281,8 @@ pub(super) fn mask_unclosed_raw_blocks(source: &str) -> Option<String> {
             }
         }
     }
-    String::from_utf8(bytes).ok()
+    crate::platform::pdf::check_pdf_elapsed(started)?;
+    Ok(String::from_utf8(bytes).ok())
 }
 
 fn valid_http_link(raw: &str) -> Option<String> {
@@ -348,7 +438,7 @@ fn render_raw_html_inner(
             if let Some(end) = rest.find("-->") {
                 rest = &rest[end + 3..];
             } else if complete {
-                rest = skip_unclosed_to_blank(rest);
+                rest = "";
             } else {
                 break;
             }
@@ -370,14 +460,12 @@ fn render_raw_html_inner(
             .to_ascii_lowercase();
         if matches!(name.as_str(), "script" | "style") {
             if !closing {
-                let close = format!("</{name}>");
-                let lower = rest.to_ascii_lowercase();
-                if let Some(pos) = lower.find(&close) {
-                    rest = &rest[pos + close.len()..];
+                if let Some((_, end)) = find_closing_tag(rest, &name) {
+                    rest = &rest[end..];
                 } else if complete {
-                    rest = skip_unclosed_to_blank(rest);
+                    rest = "";
                 } else {
-                    state.skip_until = Some(close);
+                    state.skip_until = Some(format!("</{name}>"));
                     break;
                 }
             }
@@ -407,14 +495,12 @@ fn render_raw_html_inner(
             let mut source_src = None;
             if !self_closing {
                 // 同一个 HTML 片段里跳过播放器内部回退文案，并从 <source> 提取直链。
-                let lower = rest.to_ascii_lowercase();
-                let close = format!("</{name}>");
-                if let Some(pos) = lower.find(&close) {
-                    let inner = &rest[..pos];
+                if let Some((start, end)) = find_closing_tag(rest, &name) {
+                    let inner = &rest[..start];
                     if name == "video" {
                         source_src = first_source_src(inner);
                     }
-                    rest = &rest[pos + close.len()..];
+                    rest = &rest[end..];
                 } else if complete {
                     // 未闭合容器在完整块边界丢弃开标签与内容，只跳至空行并恢复正文。
                     rest = skip_unclosed_to_blank(rest);
@@ -444,10 +530,8 @@ fn render_raw_html_inner(
                 ));
                 continue;
             }
-            let close = format!("</{name}>");
-            let lower = rest.to_ascii_lowercase();
-            if let Some(pos) = lower.find(&close) {
-                rest = &rest[pos + close.len()..];
+            if let Some((_, end)) = find_closing_tag(rest, &name) {
+                rest = &rest[end..];
                 out.push_str(&format!(
                     "<span class=\"embed-placeholder\">{}</span>",
                     esc(crate::i18n::t("嵌入内容未包含在 PDF 中"))
@@ -459,7 +543,7 @@ fn render_raw_html_inner(
                     "<span class=\"embed-placeholder\">{}</span>",
                     esc(crate::i18n::t("嵌入内容未包含在 PDF 中"))
                 ));
-                state.skip_until = Some(close);
+                state.skip_until = Some(format!("</{name}>"));
             }
             continue;
         }

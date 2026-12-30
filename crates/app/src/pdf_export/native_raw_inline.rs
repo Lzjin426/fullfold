@@ -1,10 +1,15 @@
 //! 跨事件 raw inline HTML 状态：保留 `<a>/<strong>/<span>` 等包装、内联 `<img>/<br>` 与
 //! `<video>/<iframe>/<audio>` 容器，并在脚本/样式内跳过内容。输出可应用动作给 Markdown 构建器。
 
+use std::ops::Range;
+
 use pulldown_cmark::{Event, Tag, TagEnd};
 
 use super::native_doc::safe_link_url;
-use super::raw_html::{decode_basic_entities, find_tag_end, html_attr};
+use super::raw_html::{
+    decode_basic_entities, find_closing_tag, find_tag_end, html_attr, html_contains_closing_tag,
+    html_starts_with_closing_tag,
+};
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct RawStyle {
@@ -36,26 +41,30 @@ impl RawInlineState {
         self.container.is_some() || self.skip_until.is_some()
     }
 
+    pub(super) fn pending_close_name(&self) -> Option<String> {
+        if let Some((open, _)) = &self.container {
+            return Some(open.clone());
+        }
+        self.skip_until.as_deref().map(str::to_string)
+    }
+
     pub(super) fn process(&mut self, html: &str, actions: &mut Vec<RawInlineAction>) {
         let mut rest = html;
         while !rest.is_empty() {
             if let Some((open, buf)) = self.container.as_mut() {
-                let lower = rest.to_ascii_lowercase();
-                let close = format!("</{open}>");
-                if let Some(pos) = lower.find(&close) {
-                    buf.push_str(&rest[..pos + close.len()]);
+                if let Some((_, end)) = find_closing_tag(rest, open) {
+                    buf.push_str(&rest[..end]);
                     let fragment = self.container.take().map(|(_, b)| b).unwrap_or_default();
                     actions.push(RawInlineAction::Fragment(fragment, self.style.clone()));
-                    rest = &rest[pos + close.len()..];
+                    rest = &rest[end..];
                     continue;
                 }
                 buf.push_str(rest);
                 return;
             }
-            if let Some(close) = self.skip_until.clone() {
-                let lower = rest.to_ascii_lowercase();
-                if let Some(pos) = lower.find(&close) {
-                    rest = &rest[pos + close.len()..];
+            if let Some(name) = self.skip_until.clone() {
+                if let Some((_, end)) = find_closing_tag(rest, &name) {
+                    rest = &rest[end..];
                     self.skip_until = None;
                     continue;
                 }
@@ -108,7 +117,7 @@ impl RawInlineState {
             }
             if matches!(name.as_str(), "script" | "style") {
                 if !closing {
-                    self.skip_until = Some(format!("</{name}>"));
+                    self.skip_until = Some(name.clone());
                 }
                 continue;
             }
@@ -197,7 +206,74 @@ impl RawInlineState {
     }
 }
 
-pub(super) fn is_raw_inline_boundary(event: &Event<'_>) -> bool {
+fn remaining_close_exists(
+    events: &[(Event<'_>, Range<usize>)],
+    start: usize,
+    name: &str,
+) -> bool {
+    let mut in_html_block = false;
+    let mut first_html_in_block = false;
+    for (event, _) in events.iter().skip(start) {
+        match event {
+            Event::Start(Tag::HtmlBlock) => {
+                in_html_block = true;
+                first_html_in_block = true;
+            }
+            Event::End(TagEnd::HtmlBlock) => {
+                in_html_block = false;
+                first_html_in_block = false;
+            }
+            Event::InlineHtml(html) => {
+                if html_contains_closing_tag(html, name) {
+                    return true;
+                }
+            }
+            Event::Html(html) => {
+                if in_html_block {
+                    if first_html_in_block {
+                        if html_starts_with_closing_tag(html, name) {
+                            return true;
+                        }
+                        return false;
+                    }
+                } else if html_contains_closing_tag(html, name) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// 非 HTML 事件在 raw inline 抑制期间的决策：`true` 跳过该事件；`false` 由主循环
+/// 重置抑制并按正常 Markdown 边界处理（已闭合标签仍存在于后续事件时保持抑制）。
+pub(super) fn raw_inline_should_skip(
+    raw: &mut RawInlineState,
+    events: &[(Event<'_>, Range<usize>)],
+    start: usize,
+    event: &Event<'_>,
+) -> bool {
+    if matches!(event, Event::Html(_) | Event::InlineHtml(_)) {
+        return false;
+    }
+    if !raw.suppress() {
+        return false;
+    }
+    if raw
+        .pending_close_name()
+        .is_some_and(|name| remaining_close_exists(events, start, &name))
+    {
+        return true;
+    }
+    if is_raw_inline_boundary(event) {
+        *raw = RawInlineState::default();
+        return false;
+    }
+    true
+}
+
+fn is_raw_inline_boundary(event: &Event<'_>) -> bool {
     matches!(
         event,
         Event::Rule

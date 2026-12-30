@@ -14,7 +14,7 @@ use super::native_doc::{
 use super::native_html::parse_sanitized_html;
 use super::native_inline_style::{push_marked_text, push_span, InlineStyle};
 use super::native_raw_inline::{
-    RawInlineAction, RawInlineState, RawStyle, is_raw_inline_boundary,
+    RawInlineAction, RawInlineState, RawStyle, raw_inline_should_skip,
 };
 use super::raw_html::{mask_unclosed_raw_blocks, render_raw_html_complete};
 use super::{PdfDocument, PdfImageAsset, PdfVideoAsset};
@@ -162,21 +162,6 @@ impl<'a> MarkdownBuilder<'a> {
         self.blocks.push(NativeBlock::Paragraph(spans));
     }
 
-    fn flush_idle_para(&mut self) {
-        if self.heading.is_some()
-            || self.table.is_some()
-            || self.in_list()
-            || self.code_block.is_some()
-        {
-            return;
-        }
-        if self.quote_owns_text() {
-            self.flush_quote_block();
-        } else if !self.in_blockquote() {
-            self.flush_para();
-        }
-        self.raw_inline = RawInlineState::default();
-    }
 
     fn flush_current_item_para(&mut self) {
         if let Some(list) = self.lists.last_mut() {
@@ -576,7 +561,7 @@ pub(super) fn build_markdown_blocks(
     check_pdf_elapsed(started)?;
     let mut options = Options::all();
     options.remove(Options::ENABLE_SMART_PUNCTUATION);
-    let masked = mask_unclosed_raw_blocks(source);
+    let masked = mask_unclosed_raw_blocks(source, started)?;
     let parse_source = masked.as_deref().unwrap_or(source);
     let events: Vec<(Event<'_>, Range<usize>)> =
         Parser::new_ext(parse_source, options).into_offset_iter().collect();
@@ -605,15 +590,9 @@ pub(super) fn build_markdown_blocks(
     while i < events.len() {
         check_pdf_elapsed(started)?;
         let (event, range) = &events[i];
-        if builder.raw_inline.suppress()
-            && !matches!(event, Event::Html(_) | Event::InlineHtml(_))
-        {
-            if is_raw_inline_boundary(event) {
-                builder.raw_inline = RawInlineState::default();
-            } else {
-                i += 1;
-                continue;
-            }
+        if raw_inline_should_skip(&mut builder.raw_inline, &events, i, event) {
+            i += 1;
+            continue;
         }
         if !builder.html_block_buffer.is_empty()
             && !matches!(
@@ -722,7 +701,13 @@ pub(super) fn build_markdown_blocks(
                 continue;
             }
             Event::End(TagEnd::Image) => {}
-            Event::Html(html) => builder.html_block_buffer.push_str(html),
+            Event::Html(html) => {
+                if builder.raw_inline.suppress() {
+                    builder.process_raw_inline_event(html);
+                } else {
+                    builder.html_block_buffer.push_str(html);
+                }
+            }
             Event::InlineHtml(html) => {
                 if builder.html_block_active {
                     builder.html_block_buffer.push_str(html);

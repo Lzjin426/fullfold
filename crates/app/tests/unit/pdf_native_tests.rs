@@ -949,17 +949,20 @@ fn unclosed_inline_raw_html_does_not_swallow_following_markdown() {
 #[test]
 fn unclosed_raw_html_block_script_and_video_do_not_swallow_following_paragraphs() {
     let doc = sample_doc(
-        "<script>\nvar bad = 1;\n\n正常段落 two\n\n- list after raw script\n",
+        "前序段落\n\n<script>\nvar bad = 1;\n\n正常段落 two\n\n- list after raw script\n",
         &[],
         false,
         empty_videos(),
     );
     let native = build_native_document(&doc, &HashMap::new());
     let all = format!("{:?}", native.blocks);
-    assert!(all.contains("正常段落 two"), "script block swallowed: {all}");
-    assert!(all.contains("list after raw script"), "script block swallowed list: {all}");
-    assert!(native.blocks.iter().any(|b| matches!(b, NativeBlock::List(_))), "script block list lost: {all}");
+    assert!(all.contains("前序段落"), "prefix before script lost: {all}");
     assert!(!all.contains("var bad"), "script block leaked: {all}");
+    assert!(!all.contains("正常段落 two"), "unclosed script block must mask to EOF: {all}");
+    assert!(
+        !native.blocks.iter().any(|b| matches!(b, NativeBlock::List(_))),
+        "unclosed script block must not recover later list: {all}"
+    );
 
     let mut videos = HashMap::new();
     videos.insert(
@@ -1039,4 +1042,207 @@ fn raw_inline_quoted_attribute_and_unclosed_boundaries_in_list_and_heading() {
         .blocks
         .iter()
         .any(|b| matches!(b, NativeBlock::Heading { text, .. } if text.contains("标题"))));
+}
+
+#[test]
+fn closed_inline_raw_html_across_blank_lines_keeps_close_semantics() {
+    for (label, body, forbidden) in [
+        (
+            "script",
+            "前文 <script>\nvar a=1;\n\nvar b=2;\n</script> 后文\n\n正常段落\n",
+            &["var a", "var b"][..],
+        ),
+        (
+            "script-multiblank",
+            "前文 <script>\nvar a=1;\n\nvar b=2;\n\nvar c=3;\n</script> 后文\n\n正常段落\n",
+            &["var a", "var b", "var c"][..],
+        ),
+        (
+            "style",
+            "前文 <style>\n.a{}\n\n.b{}\n</style> 后文\n\n正常段落\n",
+            &[".a{}", ".b{}"][..],
+        ),
+    ] {
+        let doc = sample_doc(body, &[], false, empty_videos());
+        let native = build_native_document(&doc, &HashMap::new());
+        let all = format!("{:?}", native.blocks);
+        for bad in forbidden {
+            assert!(!all.contains(bad), "{label} leaked {bad}: {all}");
+        }
+        for needle in ["前文", "后文", "正常段落"] {
+            assert!(all.contains(needle), "{label} missing {needle}: {all}");
+        }
+    }
+
+    let doc = sample_doc(
+        "前文 <script>\nvar a=1;\n\nvar b=2;\n</script> 后文\n\n- list after\n",
+        &[],
+        false,
+        empty_videos(),
+    );
+    let native = build_native_document(&doc, &HashMap::new());
+    let all = format!("{:?}", native.blocks);
+    assert!(!all.contains("var a") && !all.contains("var b"), "{all}");
+    let list = native
+        .blocks
+        .iter()
+        .find_map(|b| match b {
+            NativeBlock::List(l) => Some(l),
+            _ => None,
+        })
+        .expect("list after closed script lost");
+    assert_eq!(list.items.len(), 1);
+    assert!(item_paragraph_texts(&list.items[0])
+        .iter()
+        .any(|t| t.trim() == "list after"));
+
+    let mut videos = HashMap::new();
+    videos.insert(
+        "v0".to_string(),
+        PdfVideoAsset {
+            link: "https://example.org/v0".to_string(),
+            poster_key: None,
+        },
+    );
+    let doc = sample_doc(
+        "前文 <video data-ff-id=\"v0\">\nfallback inner\n\n</video> 后文\n\n正常段落\n",
+        &[],
+        false,
+        &videos,
+    );
+    let native = build_native_document(&doc, &HashMap::new());
+    let all = format!("{:?}", native.blocks);
+    assert!(all.contains("VideoCard"), "closed video across blank lost card: {all}");
+    assert!(!all.contains("fallback inner"), "closed video leaked fallback: {all}");
+    for needle in ["前文", "后文", "正常段落"] {
+        assert!(all.contains(needle), "video missing {needle}: {all}");
+    }
+
+    let doc = sample_doc(
+        "前文 <audio src=\"https://example.org/a.mp3\">\nfallback audio\n\n</audio> 后文\n\n正常段落\n",
+        &[],
+        false,
+        empty_videos(),
+    );
+    let native = build_native_document(&doc, &HashMap::new());
+    let all = format!("{:?}", native.blocks);
+    assert!(!all.contains("fallback audio"), "closed audio leaked fallback: {all}");
+    assert!(all.contains("嵌入内容未包含在 PDF 中"), "closed audio placeholder lost: {all}");
+    for needle in ["前文", "后文", "正常段落"] {
+        assert!(all.contains(needle), "audio missing {needle}: {all}");
+    }
+
+    let doc = sample_doc(
+        "前文 <iframe src=\"https://example.org/frame\">\nfallback frame\n\n</iframe> 后文\n\n正常段落\n",
+        &[],
+        false,
+        empty_videos(),
+    );
+    let native = build_native_document(&doc, &HashMap::new());
+    let all = format!("{:?}", native.blocks);
+    assert!(all.contains("VideoCard"), "closed iframe across blank lost card: {all}");
+    assert!(!all.contains("fallback frame"), "closed iframe leaked fallback: {all}");
+    for needle in ["前文", "后文", "正常段落"] {
+        assert!(all.contains(needle), "iframe missing {needle}: {all}");
+    }
+}
+
+#[test]
+fn unclosed_raw_block_script_style_comment_masks_whole_block() {
+    for (label, body, forbidden) in [
+        (
+            "script",
+            "前序段落\n\n<script>\nvar a=1;\n\nvar b=2;\n\n正常段落\n",
+            ["var a", "var b", "正常段落"],
+        ),
+        (
+            "style",
+            "前序段落\n\n<style>\n.a{}\n\n.b{}\n\n正常段落\n",
+            [".a{}", ".b{}", "正常段落"],
+        ),
+        (
+            "comment",
+            "前序段落\n\n<!--\ncomment one\n\ncomment two\n\n正常段落\n",
+            ["comment one", "comment two", "正常段落"],
+        ),
+    ] {
+        let doc = sample_doc(body, &[], false, empty_videos());
+        let native = build_native_document(&doc, &HashMap::new());
+        let all = format!("{:?}", native.blocks);
+        assert!(all.contains("前序段落"), "{label} lost prefix: {all}");
+        for bad in forbidden {
+            assert!(!all.contains(bad), "{label} leaked {bad}: {all}");
+        }
+    }
+}
+
+#[test]
+fn closed_raw_block_text_html_with_blank_lines_skips_body_and_keeps_following() {
+    for (label, body, forbidden) in [
+        (
+            "script",
+            "<script>\nvar a=1;\n\nvar b=2;\n</script>\n\n正常段落\n",
+            ["var a", "var b"],
+        ),
+        (
+            "style",
+            "<style>\n.a{}\n\n.b{}\n</style>\n\n正常段落\n",
+            [".a{}", ".b{}"],
+        ),
+        (
+            "comment",
+            "<!--\ncomment one\n\ncomment two\n-->\n\n正常段落\n",
+            ["comment one", "comment two"],
+        ),
+    ] {
+        let doc = sample_doc(body, &[], false, empty_videos());
+        let native = build_native_document(&doc, &HashMap::new());
+        let all = format!("{:?}", native.blocks);
+        for bad in forbidden {
+            assert!(!all.contains(bad), "{label} leaked {bad}: {all}");
+        }
+        assert!(all.contains("正常段落"), "{label} lost following paragraph: {all}");
+    }
+}
+
+#[test]
+fn unclosed_raw_block_text_html_inside_blockquote_preserves_quote_tail_and_outside() {
+    for (label, body, forbidden) in [
+        (
+            "style",
+            "> <style>.x{}\n>\n> quote after\n\noutside\n",
+            [".x{}"],
+        ),
+        (
+            "script",
+            "> <script>var bad=1;\n>\n> quote after\n\noutside\n",
+            ["var bad"],
+        ),
+        (
+            "comment",
+            "> <!-- hidden comment\n>\n> quote after\n\noutside\n",
+            ["hidden comment"],
+        ),
+    ] {
+        let doc = sample_doc(body, &[], false, empty_videos());
+        let native = build_native_document(&doc, &HashMap::new());
+        let all = format!("{:?}", native.blocks);
+        for bad in forbidden {
+            assert!(!all.contains(bad), "{label} leaked {bad}: {all}");
+        }
+        assert!(all.contains("quote after"), "{label} lost quote tail: {all}");
+        assert!(all.contains("outside"), "{label} lost outside paragraph: {all}");
+    }
+
+    let doc = sample_doc(
+        "> <style>.x{}\n>\n> more style\n> </style>\n>\n> quote after\n\noutside\n",
+        &[],
+        false,
+        empty_videos(),
+    );
+    let native = build_native_document(&doc, &HashMap::new());
+    let all = format!("{:?}", native.blocks);
+    assert!(!all.contains(".x{}") && !all.contains("more style"), "{all}");
+    assert!(all.contains("quote after"), "{all}");
+    assert!(all.contains("outside"), "{all}");
 }

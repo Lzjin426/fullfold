@@ -153,13 +153,15 @@ pub(crate) fn build_native_document_at(
         }));
     }
 
-    let source = mask_duplicate_title(doc.body_markdown, doc.title);
+    let base_source = mask_duplicate_title(doc.body_markdown, doc.title);
+    let masked = super::raw_html::mask_unclosed_raw_blocks(&base_source, started)?;
+    let source = masked.as_deref().unwrap_or(&base_source);
     let hl_spans = highlight_spans(doc.highlights, source.len(), doc.include_highlights);
-    if let Some(cover) = collect_cover_block(doc, images, &source, started)? {
+    if let Some(cover) = collect_cover_block(doc, images, source, started)? {
         blocks.push(cover);
     }
     let mut markdown_blocks = super::native_markdown::build_markdown_blocks(
-        doc, images, &source, &hl_spans, started,
+        doc, images, source, &hl_spans, started,
     )?;
     blocks.append(&mut markdown_blocks);
     check_pdf_elapsed(started)?;
