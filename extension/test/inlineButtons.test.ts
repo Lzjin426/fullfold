@@ -1475,3 +1475,261 @@ describe('正式版与 Dev 共享同一页面', () => {
     }
   });
 });
+
+describe('X 回复动作栏有额外操作时的折行与双版共存', () => {
+  async function loadDev() {
+    vi.resetModules();
+    Object.assign(chrome.runtime, { getManifest: () => ({ version_name: '0.2.14-dev+test' }) });
+    return import('../src/content/inlineButtons');
+  }
+
+  function replyBar(options: {
+    explain?: boolean;
+    label?: string;
+    bookmarkSlotDisplay?: string;
+  }): string {
+    const explain = options.explain === false
+      ? ''
+      : '<button aria-label="Explain this post" data-testid="explain">Explain</button>';
+    return `<div class="@container">
+      <div class="flex reply-row" style="display:flex;align-items:center;justify-content:space-between;height:20px">
+        <div class="min-w-0 flex-1" data-engagement-action="reply" style="flex:1 1 0">
+          <button aria-label="0 Replies. Reply">回复</button>
+        </div>
+        <div class="min-w-0 flex-1" data-engagement-action="retweet" style="flex:1 1 0">
+          <button aria-label="0 reposts. Repost">转发</button>
+        </div>
+        <div class="min-w-0 flex-1" data-engagement-action="like" style="flex:1 1 0">
+          <button aria-label="0 Likes. Like">喜欢</button>
+        </div>
+        <div class="flex shrink-0 items-center" data-x-tools style="display:flex;align-items:center">
+          ${explain}
+          <div class="@max-[290px]:hidden" data-bookmark-wrap style="display:${options.bookmarkSlotDisplay ?? 'block'}">
+            <span class="contents" data-bookmark-contents style="display:contents">
+              <button aria-label="${options.label ?? 'Bookmark'}" data-testid="bookmark" data-engagement-action="bookmark">书签</button>
+            </span>
+          </div>
+          <button aria-label="Share" data-testid="share" data-engagement-action="share">分享</button>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  function replyArticle(
+    id: string,
+    options: { explain?: boolean; label?: string; bookmarkSlotDisplay?: string } = {},
+  ): string {
+    return `<div role="article" data-navigation-stop id="tweet-${id}">
+      <article role="none">
+        <div><a href="/alice"><span>Alice</span></a></div>
+        <a href="/alice/status/${id}"><time datetime="2026-12-06T09:00:00Z">12月6日</time></a>
+        <div data-testid="tweetText">回复正文 ${id}</div>
+      </article>
+      <div class="action-host">${replyBar(options)}</div>
+    </div>`;
+  }
+
+  const replyVariants = [
+    { name: '额外操作 + 无计数书签', explain: true, label: 'Bookmark', bookmarkSlotDisplay: 'block' },
+    { name: '无额外操作 + 英文计数书签', explain: false, label: '104 Bookmarks. Bookmark', bookmarkSlotDisplay: 'block' },
+    { name: '额外操作 + 中文计数 + 窄宽隐藏书签槽', explain: true, label: '104 次加入书签。加入书签', bookmarkSlotDisplay: 'none' },
+  ] as const;
+
+  it.each(replyVariants)('$name：单版宿主插在横排动作栏书签槽前，书签与分享仍可独立点击', async (variant) => {
+    document.body.innerHTML = `<main data-testid="primaryColumn">
+      ${replyArticle('2138047571725864963', variant)}
+    </main>`;
+    await installInlineButtons({ listenStorage: false, url: 'https://x.com/home' });
+    scanInlineButtons();
+    const article = document.querySelector<HTMLElement>('#tweet-2138047571725864963')!;
+    const row = article.querySelector<HTMLElement>('[data-x-tools]')!;
+    const wrap = article.querySelector<HTMLElement>('[data-bookmark-wrap]')!;
+    const contents = article.querySelector<HTMLElement>('[data-bookmark-contents]')!;
+    const bookmark = article.querySelector<HTMLButtonElement>('[data-testid="bookmark"]')!;
+    const share = article.querySelector<HTMLButtonElement>('[data-testid="share"]')!;
+    const host = article.querySelector<HTMLElement>('[data-fullfold-inline-host]')!;
+
+    expect(article.querySelectorAll('[data-fullfold-inline-host]')).toHaveLength(1);
+    expect(host.parentElement).toBe(row);
+    expect(host.nextElementSibling).toBe(wrap);
+    expect(contents.contains(host)).toBe(false);
+    expect(bookmark.parentElement).toBe(contents);
+    expect(bookmark.nextElementSibling).toBeNull();
+    expect(row.style.display).toBe('flex');
+    // 横排 flex 子项，不靠固定坐标/绝对定位，窄宽下不会盖住书签。
+    expect(host.style.display).toBe('flex');
+    expect(host.style.position).toBe('static');
+    expect(host.style.height).toBe('20px');
+
+    const nativeClicks = { bookmark: 0, share: 0 };
+    bookmark.addEventListener('click', () => { nativeClicks.bookmark += 1; });
+    share.addEventListener('click', () => { nativeClicks.share += 1; });
+    let marker: Element | null = null;
+    sendReply = () => {
+      marker = document.querySelector('[data-fullfold-inline-target]');
+      return { ok: true, outcome: 'saved' };
+    };
+    buttonOf(host).click();
+    await vi.waitFor(() => expect(host.getAttribute('data-ff-state')).toBe('saved'));
+    expect(sent).toHaveLength(1);
+    expect(marker).toBe(article);
+    expect(nativeClicks).toEqual({ bookmark: 0, share: 0 });
+    // 原生书签/分享保有独立点击区，点击它们不会触发剪藏请求。
+    bookmark.click();
+    share.click();
+    expect(nativeClicks).toEqual({ bookmark: 1, share: 1 });
+    expect(sent).toHaveLength(1);
+  });
+
+  it('滚动换卡重建动作栏与媒体变化后仍只保留一个入口并重新锚定到新书签槽', async () => {
+    document.body.innerHTML = `<main data-testid="primaryColumn">
+      ${replyArticle('1001', { explain: true, label: 'Bookmark' })}
+      ${replyArticle('1002', { explain: true, label: '0 次加入书签。加入书签' })}
+    </main>`;
+    await installInlineButtons({ listenStorage: false, url: 'https://x.com/home' });
+    scanInlineButtons();
+    const first = document.querySelector<HTMLElement>('#tweet-1001')!;
+    const oldHost = first.querySelector<HTMLElement>('[data-fullfold-inline-host]')!;
+    // 模拟虚拟列表复用节点：动作栏整段重渲染，同时正文区插入媒体。
+    const actionHost = first.querySelector<HTMLElement>('.action-host')!;
+    actionHost.innerHTML = replyBar({ explain: true, label: '12 Bookmarks. Bookmark' });
+    first.classList.add('has-media');
+    const extra = document.createElement('div');
+    extra.innerHTML = '<img src="https://pbs.twimg.com/media/demo.jpg" alt="">';
+    first.querySelector('[data-testid="tweetText"]')!.after(extra);
+
+    scanInlineButtons();
+    const newRow = first.querySelector<HTMLElement>('[data-x-tools]')!;
+    const newWrap = first.querySelector<HTMLElement>('[data-bookmark-wrap]')!;
+    const newHost = first.querySelector<HTMLElement>('[data-fullfold-inline-host]')!;
+    expect(first.querySelectorAll('[data-fullfold-inline-host]')).toHaveLength(1);
+    expect(oldHost.isConnected).toBe(false);
+    expect(newHost.parentElement).toBe(newRow);
+    expect(newHost.nextElementSibling).toBe(newWrap);
+    expect(newWrap.querySelector('[data-testid="bookmark"]')).not.toBeNull();
+    const second = document.querySelector<HTMLElement>('#tweet-1002')!;
+    expect(second.querySelectorAll('[data-fullfold-inline-host]')).toHaveLength(1);
+    expect(second.querySelector('[data-fullfold-inline-host]')!.nextElementSibling).toBe(
+      second.querySelector('[data-bookmark-wrap]'),
+    );
+  });
+
+  it('当前构建双版并存：两宿主同排相邻在书签槽前，30 次交替扫描零改动，各自独立点击', async () => {
+    const dev = await loadDev();
+    document.body.innerHTML = `<main data-testid="primaryColumn">
+      ${replyArticle('2001', { explain: true, label: 'Bookmark' })}
+    </main>`;
+    try {
+      await installInlineButtons({ listenStorage: false, url: 'https://x.com/home' });
+      await dev.installInlineButtons({ listenStorage: false, url: 'https://x.com/home' });
+      const article = document.querySelector<HTMLElement>('#tweet-2001')!;
+      const row = article.querySelector<HTMLElement>('[data-x-tools]')!;
+      const wrap = article.querySelector<HTMLElement>('[data-bookmark-wrap]')!;
+      const release = hosts()[0]!;
+      const candidate = article.querySelector<HTMLElement>('[data-fullfold-inline-dev-host]')!;
+      expect(candidate.parentElement).toBe(row);
+      expect(release.parentElement).toBe(row);
+      expect(candidate.nextElementSibling).toBe(release);
+      expect(release.nextElementSibling).toBe(wrap);
+      expect(wrap.hasAttribute('data-fullfold-inline-dev-x-row')).toBe(false);
+      expect(wrap.style.display).toBe('block');
+
+      const observer = new MutationObserver(() => {});
+      observer.observe(document.body, { subtree: true, childList: true });
+      for (let i = 0; i < 30; i++) {
+        scanInlineButtons();
+        dev.scanInlineButtons();
+      }
+      expect(observer.takeRecords()).toHaveLength(0);
+      observer.disconnect();
+
+      let marker: Element | null = null;
+      sendReply = () => {
+        marker = document.querySelector('[data-fullfold-inline-target]');
+        return { ok: true, outcome: 'saved' };
+      };
+      buttonOf(candidate).click();
+      await vi.waitFor(() => expect(candidate.dataset.ffState).toBe('saved'));
+      expect(marker).toBe(article);
+      expect(sent).toHaveLength(1);
+      expect(release.dataset.ffState).toBe('idle');
+    } finally {
+      dev.uninstallInlineButtons();
+    }
+  });
+
+  it.each([true, false])('旧正式版宿主已在书签槽内时 Dev 仅横排化该槽、不重叠不挤下书签，退出恢复原样（旧版先装 %s）', async (legacyFirst) => {
+    const dev = await loadDev();
+    document.body.innerHTML = `<main data-testid="primaryColumn">
+      ${replyArticle('3001', { explain: true, label: 'Bookmark' })}
+    </main>`;
+    const article = document.querySelector<HTMLElement>('#tweet-3001')!;
+    const contents = article.querySelector<HTMLElement>('[data-bookmark-contents]')!;
+    const wrap = article.querySelector<HTMLElement>('[data-bookmark-wrap]')!;
+    const bookmark = article.querySelector<HTMLButtonElement>('[data-testid="bookmark"]')!;
+    const legacy = document.createElement('span');
+    legacy.className = 'ff-inline-host';
+    legacy.setAttribute('data-fullfold-inline-host', 'x');
+    legacy.setAttribute('data-fullfold-inline', 'x');
+    legacy.setAttribute('data-fullfold-inline-kind', 'x-tweet');
+    legacy.setAttribute('data-ff-variant', 'x-action');
+    legacy.style.cssText = 'display:flex;height:34px;width:34px';
+    try {
+      if (legacyFirst) contents.insertBefore(legacy, bookmark);
+      await dev.installInlineButtons({ listenStorage: false, url: 'https://x.com/home' });
+      if (!legacyFirst) contents.insertBefore(legacy, bookmark);
+      await vi.waitFor(() =>
+        expect(wrap.getAttribute('data-fullfold-inline-dev-x-row')).toBe('1'),
+      );
+      const row = article.querySelector<HTMLElement>('[data-x-tools]')!;
+      const candidate = article.querySelector<HTMLElement>('[data-fullfold-inline-dev-host]')!;
+      expect(candidate.parentElement).toBe(row);
+      expect(candidate.nextElementSibling).toBe(wrap);
+      expect(legacy.parentElement).toBe(contents);
+      expect(legacy.nextElementSibling).toBe(bookmark);
+      expect(wrap.style.getPropertyValue('display')).toBe('flex');
+      expect(wrap.style.getPropertyPriority('display')).toBe('important');
+      expect(wrap.style.getPropertyValue('flex-direction')).toBe('row');
+      expect(wrap.style.getPropertyValue('align-items')).toBe('center');
+      // 旧版按自己的扫描节奏仍把宿主放在书签前；Dev 的横排样式不被覆盖。
+      for (let i = 0; i < 5; i++) {
+        scanInlineButtons();
+        contents.insertBefore(legacy, bookmark);
+      }
+      expect(wrap.style.getPropertyValue('display')).toBe('flex');
+
+      const nativeClicks = { bookmark: 0, share: 0 };
+      bookmark.addEventListener('click', () => { nativeClicks.bookmark += 1; });
+      article.querySelector<HTMLButtonElement>('[data-testid="share"]')!
+        .addEventListener('click', () => { nativeClicks.share += 1; });
+      buttonOf(candidate).click();
+      await vi.waitFor(() => expect(candidate.getAttribute('data-ff-state')).toBe('saved'));
+      expect(sent).toHaveLength(1);
+      bookmark.click();
+      article.querySelector<HTMLButtonElement>('[data-testid="share"]')!.click();
+      expect(nativeClicks).toEqual({ bookmark: 1, share: 1 });
+      expect(sent).toHaveLength(1);
+
+      // 旧正式版退出后，Dev 重扫恢复书签槽原样式，Dev 入口仍留在动作栏。
+      legacy.remove();
+      await vi.waitFor(() =>
+        expect(wrap.hasAttribute('data-fullfold-inline-dev-x-row')).toBe(false),
+      );
+      expect(wrap.style.getPropertyValue('display')).toBe('block');
+      expect(candidate.parentElement).toBe(row);
+
+      // 再次并存后卸载 Dev：恢复原槽样式，旧正式版宿主保持不动。
+      contents.insertBefore(legacy, bookmark);
+      await vi.waitFor(() =>
+        expect(wrap.getAttribute('data-fullfold-inline-dev-x-row')).toBe('1'),
+      );
+      dev.uninstallInlineButtons();
+      expect(wrap.hasAttribute('data-fullfold-inline-dev-x-row')).toBe(false);
+      expect(wrap.style.getPropertyValue('display')).toBe('block');
+      expect(legacy.isConnected).toBe(true);
+      expect(contents.contains(legacy)).toBe(true);
+    } finally {
+      dev.uninstallInlineButtons();
+    }
+  });
+});

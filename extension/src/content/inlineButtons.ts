@@ -171,6 +171,83 @@ function removeOrphanHosts(): void {
     host.remove();
   }
   for (const card of document.querySelectorAll<HTMLElement>(`[${CARD_ATTR}]`)) restoreCard(card);
+  restoreXBookmarkRows();
+}
+
+// 旧版把宿主塞进 display:contents / 块级书签槽，两个块级宿主会竖排把书签挤下一行。
+// Dev 只在另一版宿主确实落在同一个书签槽时，把该槽铺成横排，退出时恢复原样。
+const OTHER_HOST = DEV_INLINE ? RELEASE_HOST : '[data-fullfold-inline-dev-host]';
+const X_ROW_ATTR = DEV_INLINE ? 'data-fullfold-inline-dev-x-row' : 'data-fullfold-inline-x-row';
+const X_ROW_PREV_ATTR = DEV_INLINE
+  ? 'data-fullfold-inline-dev-x-row-prev'
+  : 'data-fullfold-inline-x-row-prev';
+const X_ROW_PROPS = ['display', 'flex-direction', 'align-items'] as const;
+const xRowBoxes = new Set<HTMLElement>();
+
+function restoreXBookmarkRow(box: HTMLElement): void {
+  const recorded = box.getAttribute(X_ROW_PREV_ATTR);
+  if (recorded) {
+    try {
+      const previous = JSON.parse(recorded) as Record<string, [string, string]>;
+      for (const prop of X_ROW_PROPS) {
+        const item = previous[prop];
+        if (item && item[0]) box.style.setProperty(prop, item[0], item[1] || '');
+        else box.style.removeProperty(prop);
+      }
+    } catch {
+      // 记录损坏时至少移除 Dev 注入的横排样式。
+      for (const prop of X_ROW_PROPS) box.style.removeProperty(prop);
+    }
+  } else {
+    // 没记录过原值时不要误删页面自身样式。
+    if (box.getAttribute(X_ROW_ATTR) === '1') {
+      for (const prop of X_ROW_PROPS) box.style.removeProperty(prop);
+    }
+  }
+  box.removeAttribute(X_ROW_ATTR);
+  box.removeAttribute(X_ROW_PREV_ATTR);
+  xRowBoxes.delete(box);
+}
+
+function restoreXBookmarkRows(): void {
+  for (const box of Array.from(xRowBoxes)) restoreXBookmarkRow(box);
+  for (const box of Array.from(
+    document.querySelectorAll<HTMLElement>(`[${X_ROW_ATTR}]`),
+  )) {
+    restoreXBookmarkRow(box);
+  }
+}
+
+function ensureXBookmarkRow(box: Element | null): void {
+  if (!box || !(box instanceof HTMLElement)) return;
+  if (!box.querySelector(OTHER_HOST)) {
+    if (box.hasAttribute(X_ROW_ATTR)) restoreXBookmarkRow(box);
+    return;
+  }
+  const style = getComputedStyle(box);
+  const horizontalRow = style.display.includes('flex') && !style.flexDirection.startsWith('column');
+  if (horizontalRow) {
+    if (box.hasAttribute(X_ROW_ATTR)) restoreXBookmarkRow(box);
+    return;
+  }
+  if (!box.hasAttribute(X_ROW_ATTR)) {
+    const previous: Record<string, [string, string]> = {};
+    for (const prop of X_ROW_PROPS) {
+      previous[prop] = [box.style.getPropertyValue(prop), box.style.getPropertyPriority(prop)];
+    }
+    box.setAttribute(X_ROW_PREV_ATTR, JSON.stringify(previous));
+    box.setAttribute(X_ROW_ATTR, '1');
+    xRowBoxes.add(box);
+  }
+  box.style.setProperty('display', 'flex', 'important');
+  box.style.setProperty('flex-direction', 'row', 'important');
+  box.style.setProperty('align-items', 'center', 'important');
+}
+
+function pruneXBookmarkRows(): void {
+  for (const box of Array.from(xRowBoxes)) {
+    if (!box.isConnected || !box.querySelector(OTHER_HOST)) restoreXBookmarkRow(box);
+  }
 }
 
 function removeAllHandles(): void {
@@ -232,9 +309,10 @@ function mutationRelevant(record: MutationRecord, site: InlineSite): boolean {
       Boolean((node as Element).querySelector(OWN_HOST)));
   // 自己的按钮插入不触发重扫；按钮被页面移除时必须重扫补回。
   if (removed.some(isHostNode)) return true;
-  // 正式版退出时可能一并恢复卡片定位，仍在运行的 Dev 需要重新接管。
-  if (DEV_INLINE && removed.some((node) => node.nodeType === 1 &&
-      (node as Element).matches(`${RELEASE_HOST}[data-ff-variant="corner"]`))) return true;
+  // 正式版（尤其是旧版）进出会改变共享 DOM，Dev 需要重新接管定位和共存布局。
+  if (DEV_INLINE && nodes.some((node) => node.nodeType === 1 &&
+      ((node as Element).matches(RELEASE_HOST) ||
+        Boolean((node as Element).querySelector?.(RELEASE_HOST))))) return true;
   const external = nodes.filter((node) => node.nodeType === 1 && !(node as Element).matches(ALL_HOSTS));
   if (external.length === 0) return false;
   const targetEl = record.target.nodeType === 1 ? (record.target as Element) : null;
@@ -675,24 +753,54 @@ function findXBookmark(article: Element): Element | null {
   return null;
 }
 
-function xBookmarkSlot(group: Element | null, article: Element, bookmark: Element): Element {
-  if (group && article.contains(group) && bookmark !== group) {
-    let slot: Element = bookmark;
-    // 新版评论末端有独立横排，书签本身可能包在纵向槽或 display:contents 中。
-    while (slot.parentElement && slot.parentElement !== group) {
-      const row = slot.parentElement;
-      const style = getComputedStyle(row);
-      const horizontal = style.display.includes('flex') && !style.flexDirection.startsWith('column');
-      if ((horizontal || (row.classList.contains('flex') && !row.classList.contains('flex-col'))) &&
-          Array.from(row.children).some((other) => other !== slot &&
-            (other.matches('button,[role="button"]') || other.querySelector('button,[role="button"]')))) {
-        return slot;
-      }
-      slot = row;
+interface XActionPlacement {
+  parent: Element;
+  slot: Element;
+  bookmarkBox: Element | null;
+}
+
+function hasOtherXControl(row: Element, branch: Element): boolean {
+  return Array.from(row.children).some((other) => other !== branch &&
+    (other.matches('button,[role="button"]') || other.querySelector('button,[role="button"]')));
+}
+
+/**
+ * 从书签向上找到真正横排的动作栏（新版评论/信息流没有 role=group，书签还包在
+ * display:contents 与块级槽里）。返回要插入的横排容器、容器内的书签分支和书签所在盒，
+ * 宿主必须插在横排容器里该分支之前，不能塞进无盒/块级槽。
+ */
+function xBookmarkPlacement(article: Element, bookmark: Element): XActionPlacement | null {
+  let branch: Element = bookmark;
+  let bookmarkBox: Element | null = null;
+  let parent: Element | null = bookmark.parentElement;
+  while (parent && (parent === article || article.contains(parent))) {
+    const style = getComputedStyle(parent);
+    if (style.display === 'contents') {
+      branch = parent;
+      parent = parent.parentElement;
+      continue;
     }
-    if (slot.parentElement === group) return slot;
+    if (!bookmarkBox) bookmarkBox = parent;
+    const horizontal =
+      (style.display.includes('flex') && !style.flexDirection.startsWith('column')) ||
+      (parent.classList.contains('flex') && !parent.classList.contains('flex-col'));
+    if ((horizontal && hasOtherXControl(parent, branch)) ||
+        parent.matches('[role="group"]')) {
+      return { parent, slot: branch, bookmarkBox };
+    }
+    branch = parent;
+    parent = parent.parentElement;
   }
-  return bookmark;
+  const fallback = bookmark.parentElement;
+  if (!fallback) return null;
+  return { parent: fallback, slot: bookmark, bookmarkBox: bookmarkBox ?? fallback };
+}
+
+function mountXHandle(host: HTMLElement, article: Element, bookmark: Element): void {
+  const placement = xBookmarkPlacement(article, bookmark);
+  if (placement) mountBeforeControl(host, placement.parent, placement.slot);
+  else if (host.parentElement !== article) article.append(host);
+  ensureXBookmarkRow(placement?.bookmarkBox ?? null);
 }
 
 // 旧正式版要求紧邻书签或下载按钮。Dev 排在它之前，避免两版每帧轮流移动。
@@ -715,11 +823,7 @@ function createXHandle(article: Element, bookmark: Element): void {
     theme: currentTheme(site),
     onClick: (h) => triggerInlineCapture(h),
   });
-  const group = bookmark.closest('[role="group"]');
-  const slot = xBookmarkSlot(group, article, bookmark);
-  const parent = slot.parentElement;
-  if (parent) mountBeforeControl(handle.host, parent, slot);
-  else article.append(handle.host);
+  mountXHandle(handle.host, article, bookmark);
   registerHandle(handle, xTweetDomKey(article, currentUrl()));
 }
 
@@ -734,12 +838,7 @@ function scanX(): void {
     }
     if (existing && existing.host.isConnected) {
       removeStrayHostsIn(article, existing.host);
-      const slot = xBookmarkSlot(bookmark.closest('[role="group"]'), article, bookmark);
-      if (slot.parentElement) {
-        mountBeforeControl(existing.host, slot.parentElement, slot);
-      } else if (existing.host.parentElement !== article) {
-        article.append(existing.host);
-      }
+      mountXHandle(existing.host, article, bookmark);
       const key = xTweetDomKey(article, currentUrl());
       resetHandleKey(existing, article, key);
       existing.setTheme(theme);
@@ -749,6 +848,7 @@ function scanX(): void {
     removeStrayHostsIn(article);
     createXHandle(article, bookmark);
   }
+  pruneXBookmarkRows();
 }
 
 /* ------------------------------------------------------------------ */
