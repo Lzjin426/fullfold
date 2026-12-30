@@ -103,6 +103,8 @@ fn collect_cover_block(
     Ok(Some(figure_from_dest_with_link(cover, "", images, None, None)))
 }
 
+/// 仅测试/无超时场景使用；生产 macOS 路径必须调 `build_native_document_at` 传播错误。
+#[cfg(test)]
 pub(crate) fn build_native_document(
     doc: &PdfDocument<'_>,
     images: &HashMap<String, PdfImageAsset>,

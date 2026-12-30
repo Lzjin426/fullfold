@@ -520,3 +520,261 @@ fn raw_html_nested_list_preserves_structure() {
     assert_eq!(nested.items.len(), 1);
     assert_eq!(item_paragraph_texts(&nested.items[0]), vec!["inner"]);
 }
+
+fn spans_text(spans: &[InlineSpan]) -> String {
+    spans.iter().map(|s| s.text.as_str()).collect::<String>()
+}
+
+fn paragraph_texts(blocks: &[NativeBlock]) -> Vec<String> {
+    blocks
+        .iter()
+        .filter_map(|b| match b {
+            NativeBlock::Paragraph(spans) => Some(spans_text(spans)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn multiline_raw_html_blocks_preserve_list_table_quote_and_video_card() {
+    let body = "开头段落\n\n<ul>\n<li>outer\n<ul>\n<li>inner</li>\n</ul>\n</li>\n<li>second</li>\n</ul>\n\n<table>\n<tr><th>H1</th><th>H2</th></tr>\n<tr><td>A</td><td>B</td></tr>\n</table>\n\n<blockquote>\n<p>quote line</p>\n</blockquote>\n\n<figure class=\"video-card\">\n<img src=\"files/inline/hero.jpg\" alt=\"视频封面\">\n<figcaption>视频未嵌入 PDF · 原文视频链接：<a href=\"https://example.org/v\">https://example.org/v</a></figcaption>\n</figure>\n\n结尾段落";
+    let mut images = HashMap::new();
+    images.insert(
+        "files/inline/hero.jpg".to_string(),
+        PdfImageAsset {
+            data_url: "data:image/jpeg;base64,SEVSTw==".to_string(),
+            width: 1818,
+            height: 1213,
+        },
+    );
+    let doc = sample_doc(body, &[], false, empty_videos());
+    let native = build_native_document(&doc, &images);
+    let list = native
+        .blocks
+        .iter()
+        .find_map(|b| match b {
+            NativeBlock::List(l) => Some(l),
+            _ => None,
+        })
+        .expect("multiline raw HTML list");
+    assert_eq!(list.items.len(), 2);
+    assert!(item_paragraph_texts(&list.items[0])
+        .iter()
+        .any(|t| t.trim() == "outer"));
+    let nested = list.items[0]
+        .blocks
+        .iter()
+        .find_map(|b| match b {
+            ListItemBlock::List(l) => Some(l),
+            _ => None,
+        })
+        .expect("nested multiline raw HTML list");
+    assert_eq!(nested.items.len(), 1);
+    assert!(item_paragraph_texts(&nested.items[0])
+        .iter()
+        .any(|t| t.trim() == "inner"));
+    assert!(item_paragraph_texts(&list.items[1])
+        .iter()
+        .any(|t| t.trim() == "second"));
+    let table = native
+        .blocks
+        .iter()
+        .find_map(|b| match b {
+            NativeBlock::Table(t) => Some(t),
+            _ => None,
+        })
+        .expect("multiline raw HTML table");
+    assert_eq!(table.head.len(), 1);
+    assert_eq!(table.rows.len(), 1);
+    assert_eq!(spans_text(&table.head[0][0]).trim(), "H1");
+    assert_eq!(spans_text(&table.rows[0][1]).trim(), "B");
+    let quote = native
+        .blocks
+        .iter()
+        .find_map(|b| match b {
+            NativeBlock::BlockQuote(spans) => Some(spans_text(spans)),
+            _ => None,
+        })
+        .expect("multiline raw HTML blockquote");
+    assert!(quote.contains("quote line"));
+    let video = native
+        .blocks
+        .iter()
+        .find_map(|b| match b {
+            NativeBlock::VideoCard(c) => Some(c),
+            _ => None,
+        })
+        .expect("multiline raw HTML video card");
+    assert!(video.poster.is_some());
+    assert_eq!(video.link.as_deref(), Some("https://example.org/v"));
+    assert!(video.prefix.contains("视频未嵌入 PDF"));
+    let paras = paragraph_texts(&native.blocks);
+    assert!(paras.iter().any(|p| p.contains("开头段落")));
+    assert!(paras.iter().any(|p| p.contains("结尾段落")));
+    assert!(!format!("{:?}", native.blocks).contains("MissingImage"));
+}
+
+#[test]
+fn cross_event_raw_inline_wrappers_keep_styles_links_and_paragraph_boundaries() {
+    let body = "文字前 <a href=\"https://example.org/y\"><img src=\"files/inline/hero.jpg\" alt=\"内联链接图\"></a> 文字后\n\n链接 <a href=\"https://example.org/z\">文本链接</a> 结束\n\n粗体前 <strong>粗体词</strong> <span class=\"img-missing\">灰字</span> 末尾\n\n素材 <a href=\"https://example.org/i\">![链接图注](files/inline/forest.jpg)</a> 尾\n\n<p>para one <img src=\"files/inline/hero.jpg\" alt=\"p1图\"> end one</p>\n<p>para two <img src=\"files/inline/hero.jpg\" alt=\"p2图\"> end two</p>\n";
+    let mut images = HashMap::new();
+    images.insert(
+        "files/inline/hero.jpg".to_string(),
+        PdfImageAsset {
+            data_url: "data:image/jpeg;base64,SEVSTw==".to_string(),
+            width: 1818,
+            height: 1213,
+        },
+    );
+    images.insert(
+        "files/inline/forest.jpg".to_string(),
+        PdfImageAsset {
+            data_url: "data:image/jpeg;base64,Rk9SRVNU".to_string(),
+            width: 463,
+            height: 720,
+        },
+    );
+    let doc = sample_doc(body, &[], false, empty_videos());
+    let native = build_native_document(&doc, &images);
+    let figures: Vec<&super::native_doc::FigureBlock> = native
+        .blocks
+        .iter()
+        .filter_map(|b| match b {
+            NativeBlock::Figure(f) => Some(f),
+            _ => None,
+        })
+        .collect();
+    assert!(figures
+        .iter()
+        .any(|f| f.alt == "内联链接图" && f.link.as_deref() == Some("https://example.org/y")));
+    assert!(figures
+        .iter()
+        .any(|f| f.alt == "链接图注" && f.link.as_deref() == Some("https://example.org/i")));
+    assert!(figures.iter().any(|f| f.alt == "p1图"));
+    assert!(figures.iter().any(|f| f.alt == "p2图"));
+    let all_spans: Vec<&InlineSpan> = native
+        .blocks
+        .iter()
+        .filter_map(|b| match b {
+            NativeBlock::Paragraph(spans) => Some(spans.iter()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert!(all_spans
+        .iter()
+        .any(|s| s.text.contains("文本链接") && s.link.as_deref() == Some("https://example.org/z")));
+    assert!(all_spans.iter().any(|s| s.text.contains("粗体词") && s.bold));
+    assert!(all_spans.iter().any(|s| s.text.contains("灰字") && s.muted));
+    let paras = paragraph_texts(&native.blocks);
+    assert!(paras.iter().any(|p| p.contains("para one")));
+    assert!(paras.iter().any(|p| p.trim() == "end one"));
+    assert!(paras.iter().any(|p| p.contains("para two")));
+    assert!(paras.iter().any(|p| p.trim() == "end two"));
+    assert!(!paras.iter().any(|p| p.contains("end one") && p.contains("para two")));
+    let pos = |needle: &str| {
+        native.blocks.iter().position(|b| match b {
+            NativeBlock::Paragraph(spans) => spans_text(spans).contains(needle),
+            NativeBlock::Figure(f) => f.alt == needle,
+            _ => false,
+        })
+    };
+    assert!(pos("para one") < pos("p1图"));
+    assert!(pos("p1图") < pos("end one"));
+    assert!(pos("end one") < pos("para two"));
+    assert!(pos("para two") < pos("p2图"));
+    assert!(pos("p2图") < pos("end two"));
+}
+
+#[test]
+fn list_items_preserve_all_block_children_in_order_for_markdown_and_html() {
+    let body = "- item before\n\n  ```rust\n  code line\n  ```\n\n  after code\n\n  > quote inside\n\n  ## heading inside\n\n  <table>\n  <tr><th>TH</th></tr>\n  <tr><td>TD</td></tr>\n  </table>\n\n  <video data-ff-id=\"v0\"></video>\n\n  <hr>\n\n- item two\n";
+    let mut videos = HashMap::new();
+    videos.insert(
+        "v0".to_string(),
+        PdfVideoAsset {
+            link: "https://example.org/v0".to_string(),
+            poster_key: None,
+        },
+    );
+    let doc = sample_doc(body, &[], false, &videos);
+    let native = build_native_document(&doc, &HashMap::new());
+    let list = native
+        .blocks
+        .iter()
+        .find_map(|b| match b {
+            NativeBlock::List(l) => Some(l),
+            _ => None,
+        })
+        .expect("markdown list");
+    assert_eq!(list.items.len(), 2);
+    let dump = format!("{:?}", list.items[0].blocks);
+    for needle in [
+        "item before",
+        "CodeBlock",
+        "code line",
+        "after code",
+        "BlockQuote",
+        "quote inside",
+        "Heading",
+        "heading inside",
+        "Table",
+        "TD",
+        "VideoCard",
+        "https://example.org/v0",
+        "HorizontalRule",
+    ] {
+        assert!(dump.contains(needle), "missing {needle} in {dump}");
+    }
+    let idx = |needle: &str| dump.find(needle).unwrap_or_else(|| panic!("missing {needle}"));
+    assert!(idx("item before") < idx("CodeBlock"));
+    assert!(idx("CodeBlock") < idx("after code"));
+    assert!(idx("after code") < idx("BlockQuote"));
+    assert!(idx("BlockQuote") < idx("heading inside"));
+    assert!(idx("heading inside") < idx("Table"));
+    assert!(idx("Table") < idx("VideoCard"));
+    assert!(idx("VideoCard") < idx("HorizontalRule"));
+    assert_eq!(item_paragraph_texts(&list.items[1]), vec!["item two"]);
+
+    let raw_body = "<ul>\n<li>li-before\n<table>\n<tr><td>TD</td></tr>\n</table>\n</li>\n<li><video data-ff-id=\"v0\"></video></li>\n<li>after<hr></li>\n<li><blockquote><p>q</p></blockquote></li>\n<li><h3>raw heading</h3></li>\n<li><pre>pre text</pre></li>\n</ul>\n";
+    let raw_doc = sample_doc(raw_body, &[], false, &videos);
+    let raw_native = build_native_document(&raw_doc, &HashMap::new());
+    let raw_list = raw_native
+        .blocks
+        .iter()
+        .find_map(|b| match b {
+            NativeBlock::List(l) => Some(l),
+            _ => None,
+        })
+        .expect("raw html list with blocks");
+    assert_eq!(raw_list.items.len(), 6, "video-only item must not vanish");
+    let raw_dump = format!("{:?}", raw_list);
+    for needle in [
+        "li-before",
+        "Table",
+        "TD",
+        "VideoCard",
+        "https://example.org/v0",
+        "after",
+        "HorizontalRule",
+        "BlockQuote",
+        "raw heading",
+        "pre text",
+        "CodeBlock",
+    ] {
+        assert!(raw_dump.contains(needle), "missing {needle} in {raw_dump}");
+    }
+}
+
+#[test]
+fn inline_raw_html_script_and_style_are_skipped_without_losing_neighbors() {
+    let body = "前文<script>window.bad = 1</script>后文 <style>.x{color:red}</style>结尾";
+    let doc = sample_doc(body, &[], false, empty_videos());
+    let native = build_native_document(&doc, &HashMap::new());
+    let all = paragraph_texts(&native.blocks).join("");
+    assert!(all.contains("前文"), "all={all}");
+    assert!(all.contains("后文"), "all={all}");
+    assert!(all.contains("结尾"), "all={all}");
+    assert!(!all.contains("window.bad"), "all={all}");
+    assert!(!all.contains("color:red"), "all={all}");
+}

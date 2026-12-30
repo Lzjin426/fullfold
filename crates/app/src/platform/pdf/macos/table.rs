@@ -16,6 +16,15 @@ struct RowData {
 
 impl<'a> LayoutEngine<'a> {
     pub(super) fn layout_table(&mut self, table: &TableBlock) -> Result<(), String> {
+        self.layout_table_in(table, MARGIN_SIDE, CONTENT_W)
+    }
+
+    pub(super) fn layout_table_in(
+        &mut self,
+        table: &TableBlock,
+        left: f64,
+        width: f64,
+    ) -> Result<(), String> {
         self.check_time()?;
         let all_rows: Vec<(bool, &Vec<Vec<InlineSpan>>)> = table
             .head
@@ -32,7 +41,7 @@ impl<'a> LayoutEngine<'a> {
             .max()
             .unwrap_or(0)
             .max(1);
-        let col_w = CONTENT_W / cols as f64;
+        let col_w = width / cols as f64;
         let cell_w = (col_w - 14.0).max(8.0);
         let spec: TextSpec = body_spec(TABLE_SIZE, TABLE_LINE_H, TEXT);
         let lh = self.lh(&spec);
@@ -72,7 +81,7 @@ impl<'a> LayoutEngine<'a> {
             }
             let allow_repeat = idx >= head_count && head_count > 0;
             let head = &rows[..head_count];
-            self.emit_row_chunks(row, cols, col_w, lh, head, allow_repeat, &spec)?;
+            self.emit_row_chunks(row, cols, col_w, lh, head, allow_repeat, &spec, left)?;
         }
         self.y = (self.y + self.gap(14.0)).min(CONTENT_H);
         Ok(())
@@ -87,6 +96,7 @@ impl<'a> LayoutEngine<'a> {
         head: &[RowData],
         allow_repeat: bool,
         spec: &TextSpec,
+        left: f64,
     ) -> Result<(), String> {
         let total_lines = row.lines.max(1);
         let mut start = 0usize;
@@ -109,6 +119,7 @@ impl<'a> LayoutEngine<'a> {
                                     &[],
                                     false,
                                     spec,
+                                    left,
                                 )?;
                             }
                         }
@@ -118,7 +129,7 @@ impl<'a> LayoutEngine<'a> {
             }
             let cap = (cap_f.max(1.0)) as usize;
             let take = (total_lines - start).min(cap);
-            self.place_row_chunk(row, start, take, cols, col_w, lh, spec)?;
+            self.place_row_chunk(row, start, take, cols, col_w, lh, spec, left)?;
             start += take;
         }
         Ok(())
@@ -133,13 +144,14 @@ impl<'a> LayoutEngine<'a> {
         col_w: f64,
         lh: f64,
         _spec: &TextSpec,
+        left: f64,
     ) -> Result<(), String> {
         let start_y = self.y;
         let h = line_count as f64 * lh + 10.0;
         if row.is_head {
             for c in 0..cols {
                 self.ops.push(DrawOp::RectFill {
-                    x: MARGIN_SIDE + c as f64 * col_w,
+                    x: left + c as f64 * col_w,
                     top_y: start_y,
                     w: col_w,
                     h,
@@ -149,7 +161,7 @@ impl<'a> LayoutEngine<'a> {
             }
         }
         for (c, cell) in row.cells.iter().enumerate() {
-            let x = MARGIN_SIDE + c as f64 * col_w + 7.0;
+            let x = left + c as f64 * col_w + 7.0;
             let mut ty = start_y + 5.0;
             for line in cell.lines.iter().skip(start_line).take(line_count) {
                 self.add_text_line(line, x, ty, lh);
@@ -157,16 +169,16 @@ impl<'a> LayoutEngine<'a> {
             }
         }
         self.ops.push(DrawOp::RectStroke {
-            x: MARGIN_SIDE,
+            x: left,
             top_y: start_y,
-            w: CONTENT_W,
+            w: cols as f64 * col_w,
             h,
             color: TABLE_BORDER,
             line_width: 0.6,
             radius: 0.0,
         });
         for c in 1..cols {
-            let x = MARGIN_SIDE + c as f64 * col_w;
+            let x = left + c as f64 * col_w;
             self.ops.push(DrawOp::Line {
                 x1: x,
                 y1_top: start_y,

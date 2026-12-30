@@ -27,6 +27,7 @@ fn allowed_html_tag(name: &str) -> bool {
             | "span"
             | "div"
             | "p"
+            | "pre"
             | "details"
             | "summary"
             | "blockquote"
@@ -48,7 +49,7 @@ fn allowed_html_tag(name: &str) -> bool {
     )
 }
 
-fn html_attr(tag: &str, name: &str) -> Option<String> {
+pub(super) fn html_attr(tag: &str, name: &str) -> Option<String> {
     let lower = tag.to_ascii_lowercase();
     let mut from = 0usize;
     while let Some(rel) = lower[from..].find(name) {
@@ -82,7 +83,7 @@ fn html_attr(tag: &str, name: &str) -> Option<String> {
     None
 }
 
-fn decode_basic_entities(text: &str) -> String {
+pub(super) fn decode_basic_entities(text: &str) -> String {
     text.replace("&amp;", "&")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
@@ -149,6 +150,23 @@ fn render_video_card(
     }
     out.push_str("</figcaption></figure>\n");
     out
+}
+
+fn safe_class_tokens(raw: &str) -> Option<String> {
+    let tokens: Vec<&str> = raw
+        .split_whitespace()
+        .filter(|token| {
+            !token.is_empty()
+                && token
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        })
+        .collect();
+    if tokens.is_empty() {
+        None
+    } else {
+        Some(tokens.join(" "))
+    }
 }
 
 /// 跨事件收集未闭合的视频容器：pulldown-cmark 会把内联 `<video>…</video>` 拆成多个 HTML 事件。
@@ -296,6 +314,15 @@ pub(super) fn render_raw_html(
             "br" => out.push_str("<br>"),
             "hr" => out.push_str("<hr>"),
             "details" => out.push_str("<details open>"),
+            "figure" | "span" => {
+                let class = html_attr(trimmed, "class").and_then(|raw| safe_class_tokens(&raw));
+                match class {
+                    Some(class) => {
+                        out.push_str(&format!("<{name} class=\"{}\">", esc(&class)));
+                    }
+                    None => out.push_str(&format!("<{name}>")),
+                }
+            }
             "a" => {
                 if let Some(href) = html_attr(trimmed, "href") {
                     let href = href.trim();

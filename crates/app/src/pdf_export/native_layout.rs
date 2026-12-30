@@ -29,7 +29,7 @@ pub(crate) const CONTENT_H: f64 = PAGE_H - MARGIN_TOP - MARGIN_BOTTOM;
 pub(crate) const FOOTER_SIZE: f64 = 9.0;
 /// 页脚基线距 PDF 页底（下边距 20mm≈56.69pt 内，约 30pt）。
 pub(crate) const FOOTER_BASELINE_Y: f64 = 30.0;
-pub(crate) const MAX_PAGES: usize = 200;
+pub(crate) const MAX_PAGES: usize = crate::platform::pdf::PDF_MAX_PAGES;
 pub(crate) const EXPORT_TIMEOUT_SECS: u64 = crate::platform::pdf::PDF_EXPORT_TIMEOUT_SECS;
 
 pub(crate) const BODY_SIZE: f64 = 12.0;

@@ -10,9 +10,65 @@ use std::time::{Duration, Instant};
 /// 单次导出的硬安全上限（与原生排版共享）。
 pub(crate) const PDF_EXPORT_TIMEOUT_SECS: u64 = 25;
 #[cfg(any(target_os = "macos", test))]
-pub(super) const PDF_MAX_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const PDF_MAX_BYTES: usize = 64 * 1024 * 1024;
 #[cfg(any(target_os = "macos", test))]
-pub(super) const PDF_MAX_PAGES: usize = 200;
+pub(crate) const PDF_MAX_PAGES: usize = 200;
+/// 图片采集前的 48MB 累计预算（64MB 输出上限的 3/4）与单图硬上限；仅 macOS 采集路径启用，Windows 不改既有能力。
+pub(crate) const PDF_IMAGE_PREBUDGET_BYTES: usize = 48 * 1024 * 1024;
+pub(crate) const PDF_SINGLE_IMAGE_MAX_BYTES: usize = 32 * 1024 * 1024;
+
+/// 读取文件前的图片字节预算：只查 metadata，不读取内容。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ImageBudget {
+    pub used: usize,
+    pub total: usize,
+    pub per_file: usize,
+}
+
+impl ImageBudget {
+    pub(crate) fn new(total: usize, per_file: usize) -> Self {
+        Self {
+            used: 0,
+            total,
+            per_file,
+        }
+    }
+
+    pub(crate) fn check_len(&self, len: u64) -> Result<(), String> {
+        if len == 0 {
+            return Ok(());
+        }
+        let len = usize::try_from(len).unwrap_or(usize::MAX);
+        if len > self.per_file {
+            return Err(format!(
+                "PDF 单张图片超过大小上限（{} MB），已取消导出",
+                self.per_file / (1024 * 1024)
+            ));
+        }
+        if self.used.saturating_add(len) > self.total {
+            return Err(format!(
+                "PDF 图片素材总大小超过上限（{} MB），已取消导出",
+                self.total / (1024 * 1024)
+            ));
+        }
+        Ok(())
+    }
+
+    /// 仅用 metadata 判定，不读取/编码文件；超限时在打开文件前拒绝。
+    pub(crate) fn check_file(&self, path: &Path) -> Result<u64, String> {
+        let meta = std::fs::metadata(path)
+            .map_err(|e| format!("读取 PDF 图片信息失败：{e}"))?;
+        if !meta.is_file() {
+            return Ok(0);
+        }
+        self.check_len(meta.len())?;
+        Ok(meta.len())
+    }
+
+    pub(crate) fn commit(&mut self, len: usize) {
+        self.used = self.used.saturating_add(len);
+    }
+}
 
 /// 所有 PDF 生成/排版循环的统一截止时间检查。
 pub(crate) fn check_pdf_elapsed(started: Instant) -> Result<(), String> {
@@ -521,8 +577,8 @@ pub(crate) fn print_html_to_pdf(_html: &str, _dest: &Path) -> Result<(), String>
 #[cfg(test)]
 mod tests {
     use super::{
-        pdf_box_is_a4, validate_parsed_pdf, validate_pdf_preflight, PDF_MAX_BYTES,
-        PDF_MAX_PAGES,
+        pdf_box_is_a4, validate_parsed_pdf, validate_pdf_preflight, ImageBudget, PDF_MAX_BYTES,
+        PDF_MAX_PAGES, PDF_IMAGE_PREBUDGET_BYTES, PDF_SINGLE_IMAGE_MAX_BYTES,
     };
 
     #[test]
@@ -561,5 +617,31 @@ mod tests {
         assert!(!pdf_box_is_a4(612.0, 792.0));
         assert_ne!(PDF_MAX_BYTES, 0);
         assert_eq!(PDF_MAX_PAGES, 200);
+        assert_eq!(PDF_IMAGE_PREBUDGET_BYTES, 48 * 1024 * 1024);
+        assert_eq!(PDF_SINGLE_IMAGE_MAX_BYTES, 32 * 1024 * 1024);
+    }
+
+    #[test]
+    fn image_budget_rejects_oversized_file_by_metadata_without_reading() {
+        let path = std::env::temp_dir().join(format!(
+            "fullfold-pdf-budget-{}.bin",
+            std::process::id()
+        ));
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(1025).unwrap();
+        drop(file);
+        let budget = ImageBudget::new(2048, 1024);
+        let err = budget.check_file(&path).unwrap_err();
+        assert!(err.contains("单张图片"), "err={err}");
+        assert_eq!(budget.used, 0);
+        let _ = std::fs::remove_file(&path);
+        let mut budget = ImageBudget::new(2048, 1024);
+        budget.check_len(1024).unwrap();
+        budget.commit(1024);
+        budget.check_len(1024).unwrap();
+        budget.commit(1024);
+        let err = budget.check_len(1).unwrap_err();
+        assert!(err.contains("总大小"), "err={err}");
+        assert!(budget.check_len(u64::MAX).unwrap_err().contains("单张图片"));
     }
 }

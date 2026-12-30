@@ -390,7 +390,8 @@ fn convert_block(node: &Node, images: &HashMap<String, PdfImageAsset>) -> Vec<Ht
                 Child::Text(_) => false,
             });
             if has_block_child {
-                convert_children_sequence(&node.children, images)
+                let seq = convert_children_sequence(&node.children, images);
+                wrap_paragraph_pieces(seq)
             } else {
                 let spans = collect_inline_nodes(&node.children, images);
                 if plain_text_spans(&spans).is_empty() {
@@ -418,6 +419,39 @@ fn plain_text_raw(nodes: &[Child]) -> String {
     out
 }
 
+fn wrap_paragraph_pieces(pieces: Vec<HtmlPiece>) -> Vec<HtmlPiece> {
+    let mut out = Vec::new();
+    let mut pending: Vec<InlineSpan> = Vec::new();
+    for piece in pieces {
+        match piece {
+            HtmlPiece::Inline(spans) => pending.extend(spans),
+            HtmlPiece::Block(block) => {
+                if !plain_text_spans(&pending).is_empty() {
+                    out.push(HtmlPiece::Block(NativeBlock::Paragraph(std::mem::take(
+                        &mut pending,
+                    ))));
+                } else {
+                    pending.clear();
+                }
+                out.push(HtmlPiece::Block(block));
+            }
+        }
+    }
+    if !plain_text_spans(&pending).is_empty() {
+        out.push(HtmlPiece::Block(NativeBlock::Paragraph(pending)));
+    }
+    out
+}
+
+fn push_item_block(blocks: &mut Vec<ListItemBlock>, block: NativeBlock) {
+    match block {
+        NativeBlock::Paragraph(spans) => blocks.push(ListItemBlock::Paragraph(spans)),
+        NativeBlock::List(list) => blocks.push(ListItemBlock::List(list)),
+        NativeBlock::Figure(fig) => blocks.push(ListItemBlock::Figure(fig)),
+        other => blocks.push(ListItemBlock::Block(Box::new(other))),
+    }
+}
+
 fn list_from_html_node(node: &Node, images: &HashMap<String, PdfImageAsset>) -> ListBlock {
     let ordered = node.name == "ol";
     let start = attr(node, "start")
@@ -435,46 +469,14 @@ fn list_from_html_node(node: &Node, images: &HashMap<String, PdfImageAsset>) -> 
         for piece in pieces {
             match piece {
                 HtmlPiece::Inline(spans) => pending.extend(spans),
-                HtmlPiece::Block(NativeBlock::Paragraph(spans)) => {
+                HtmlPiece::Block(block) => {
                     if !plain_text_spans(&pending).is_empty() {
                         blocks.push(ListItemBlock::Paragraph(std::mem::take(&mut pending)));
                     } else {
                         pending.clear();
                     }
-                    blocks.push(ListItemBlock::Paragraph(spans));
+                    push_item_block(&mut blocks, block);
                 }
-                HtmlPiece::Block(NativeBlock::List(list)) => {
-                    if !plain_text_spans(&pending).is_empty() {
-                        blocks.push(ListItemBlock::Paragraph(std::mem::take(&mut pending)));
-                    } else {
-                        pending.clear();
-                    }
-                    blocks.push(ListItemBlock::List(list));
-                }
-                HtmlPiece::Block(NativeBlock::Figure(fig)) => {
-                    if !plain_text_spans(&pending).is_empty() {
-                        blocks.push(ListItemBlock::Paragraph(std::mem::take(&mut pending)));
-                    } else {
-                        pending.clear();
-                    }
-                    blocks.push(ListItemBlock::Figure(fig));
-                }
-                HtmlPiece::Block(NativeBlock::MissingImage(label)) => {
-                    pending.push(InlineSpan {
-                        text: label,
-                        muted: true,
-                        ..Default::default()
-                    });
-                }
-                HtmlPiece::Block(NativeBlock::BlockQuote(spans)) => pending.extend(spans),
-                HtmlPiece::Block(NativeBlock::CodeBlock { text, .. }) => {
-                    pending.push(InlineSpan {
-                        text,
-                        code: true,
-                        ..Default::default()
-                    });
-                }
-                HtmlPiece::Block(_) => {}
             }
         }
         if !plain_text_spans(&pending).is_empty() {

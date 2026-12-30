@@ -290,18 +290,28 @@ impl<'a> LayoutEngine<'a> {
     }
 
     fn layout_heading(&mut self, level: u8, text: &str) -> Result<(), String> {
+        self.layout_heading_in(level, text, MARGIN_SIDE, CONTENT_W)
+    }
+
+    pub(super) fn layout_heading_in(
+        &mut self,
+        level: u8,
+        text: &str,
+        left: f64,
+        width: f64,
+    ) -> Result<(), String> {
         let (size, line_h, margin_top, margin_bottom) = heading_metrics(level);
         let spec = ui_spec(FontRole::UiSemibold, size, line_h, TEXT);
         let spans = [InlineSpan {
             text: text.to_string(),
             ..Default::default()
         }];
-        let built = self.text.build_lines(&spans, &spec, CONTENT_W)?;
+        let built = self.text.build_lines(&spans, &spec, width)?;
         if built.lines.is_empty() {
             return Ok(());
         }
         let lh = self.lh(&spec);
-        let reserve = self.gap(margin_bottom) + BODY_LINE_H * 2.0;
+        let reserve = self.gap(margin_bottom) + self.lh(&body_spec(BODY_SIZE, BODY_LINE_H, TEXT)) * 2.0;
         let need = built.height(lh) + reserve + if self.y > 0.0 { self.gap(margin_top) } else { 0.0 };
         if self.y > 0.0 && self.y + need > CONTENT_H + 0.01 {
             self.new_page()?;
@@ -310,14 +320,14 @@ impl<'a> LayoutEngine<'a> {
         self.y += top_gap;
         let mut top_y = self.y;
         for line in &built.lines {
-            self.add_text_line(line, MARGIN_SIDE, top_y, lh);
+            self.add_text_line(line, left, top_y, lh);
             top_y += lh;
         }
         self.y = (top_y + self.gap(margin_bottom)).min(CONTENT_H);
         Ok(())
     }
 
-    fn layout_note(&mut self, note: &NoteBlock) -> Result<(), String> {
+    pub(super) fn layout_note(&mut self, note: &NoteBlock) -> Result<(), String> {
         let label_spec = ui_spec(FontRole::UiRegular, 8.5, 12.0, MUTED);
         let body_spec = body_spec(11.0, 19.0, NOTE_TEXT);
         let inner_w = CONTENT_W - 20.0;
@@ -411,12 +421,21 @@ impl<'a> LayoutEngine<'a> {
 
 
     fn layout_code(&mut self, text: &str) -> Result<(), String> {
+        self.layout_code_in(text, MARGIN_SIDE, CONTENT_W)
+    }
+
+    pub(super) fn layout_code_in(
+        &mut self,
+        text: &str,
+        left: f64,
+        width: f64,
+    ) -> Result<(), String> {
         let spec = mono_spec(CODE_SIZE, CODE_LINE_H, CODE_TEXT);
         let spans = [InlineSpan {
             text: text.to_string(),
             ..Default::default()
         }];
-        let inner_w = CONTENT_W - 22.0;
+        let inner_w = width - 22.0;
         let built = self.text.build_lines(&spans, &spec, inner_w)?;
         let lh = self.lh(&spec);
         let lines_count = built.lines.len().max(1);
@@ -430,16 +449,16 @@ impl<'a> LayoutEngine<'a> {
             }
             let start_y = self.y;
             self.ops.push(DrawOp::RectFill {
-                x: MARGIN_SIDE,
+                x: left,
                 top_y: start_y,
-                w: CONTENT_W,
+                w: width,
                 h: total_h,
                 color: CODE_BG,
                 radius: 4.0,
             });
             let mut ty = start_y + 10.0;
             for line in &built.lines {
-                self.add_text_line(line, MARGIN_SIDE + 11.0, ty, lh);
+                self.add_text_line(line, left + 11.0, ty, lh);
                 ty += lh;
             }
             self.y = start_y + total_h;
@@ -470,16 +489,16 @@ impl<'a> LayoutEngine<'a> {
             let take = (built.lines.len() - idx).min(max_lines);
             let block_h = 20.0 + take as f64 * lh;
             self.ops.push(DrawOp::RectFill {
-                x: MARGIN_SIDE,
+                x: left,
                 top_y: start_y,
-                w: CONTENT_W,
+                w: width,
                 h: block_h,
                 color: CODE_BG,
                 radius: 4.0,
             });
             let mut ty = start_y + 10.0;
             for line in built.lines.iter().skip(idx).take(take) {
-                self.add_text_line(line, MARGIN_SIDE + 11.0, ty, lh);
+                self.add_text_line(line, left + 11.0, ty, lh);
                 ty += lh;
             }
             self.y = start_y + block_h;
@@ -618,9 +637,18 @@ impl<'a> LayoutEngine<'a> {
     }
 
     fn layout_video_card(&mut self, card: &VideoCardBlock) -> Result<(), String> {
+        self.layout_video_card_in(card, MARGIN_SIDE, CONTENT_W)
+    }
+
+    pub(super) fn layout_video_card_in(
+        &mut self,
+        card: &VideoCardBlock,
+        left: f64,
+        width: f64,
+    ) -> Result<(), String> {
         self.check_time()?;
-        let inner_x = MARGIN_SIDE + 11.0;
-        let inner_w = CONTENT_W - 22.0;
+        let inner_x = left + 11.0;
+        let inner_w = width - 22.0;
         let mut caption_spans: Vec<InlineSpan> = Vec::new();
         if !card.prefix.is_empty() {
             caption_spans.push(InlineSpan {
@@ -662,7 +690,7 @@ impl<'a> LayoutEngine<'a> {
                 if self.y > 0.0 && self.y + h > CONTENT_H + 0.01 {
                     self.new_page()?;
                 }
-                let x = MARGIN_SIDE + (CONTENT_W - w) / 2.0;
+                let x = left + (width - w) / 2.0;
                 let start_y = self.y;
                 self.ops.push(DrawOp::Image {
                     image: img,
@@ -688,17 +716,17 @@ impl<'a> LayoutEngine<'a> {
         self.ensure_fit(total)?;
         let start_y = self.y;
         self.ops.push(DrawOp::RectFill {
-            x: MARGIN_SIDE,
+            x: left,
             top_y: start_y,
-            w: CONTENT_W,
+            w: width,
             h: total,
             color: VIDEO_BG,
             radius: 4.0,
         });
         self.ops.push(DrawOp::RectStroke {
-            x: MARGIN_SIDE,
+            x: left,
             top_y: start_y,
-            w: CONTENT_W,
+            w: width,
             h: total,
             color: TABLE_BORDER,
             line_width: 0.6,
@@ -706,7 +734,7 @@ impl<'a> LayoutEngine<'a> {
         });
         let mut y = start_y + 10.0;
         if let Some((img, w, h)) = poster {
-            let x = MARGIN_SIDE + (CONTENT_W - w) / 2.0;
+            let x = left + (width - w) / 2.0;
             self.ops.push(DrawOp::Image {
                 image: img,
                 x,
@@ -725,6 +753,4 @@ impl<'a> LayoutEngine<'a> {
         self.y = (self.y + self.gap(16.0)).min(CONTENT_H);
         Ok(())
     }
-
-
 }

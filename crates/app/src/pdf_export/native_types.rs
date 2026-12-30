@@ -53,6 +53,7 @@ pub(crate) enum ListItemBlock {
     Paragraph(Vec<InlineSpan>),
     List(ListBlock),
     Figure(FigureBlock),
+    Block(Box<NativeBlock>),
 }
 
 #[derive(Debug, Clone, Default)]

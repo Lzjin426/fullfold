@@ -56,15 +56,41 @@ fn safe_item_relative(raw: &str) -> Option<String> {
     Some(normalized)
 }
 
-fn load_image_asset(item_dir: &Path, key: &str, hint: Option<(u32, u32)>) -> Option<PdfImageAsset> {
-    let rel = safe_item_relative(key)?;
+fn load_image_asset(
+    item_dir: &Path,
+    key: &str,
+    hint: Option<(u32, u32)>,
+    budget: &mut Option<crate::platform::pdf::ImageBudget>,
+    started: Instant,
+) -> Result<Option<PdfImageAsset>, String> {
+    let Some(rel) = safe_item_relative(key) else {
+        return Ok(None);
+    };
     let path = item_dir.join(&rel);
     if !path.is_file() {
-        return None;
+        return Ok(None);
     }
-    let bytes = std::fs::read(&path).ok()?;
+    crate::platform::pdf::check_pdf_elapsed(started)?;
+    // 读取前只查 metadata 大小与预算，绝不先读入/编码超大图。
+    let meta_len = if let Some(b) = budget.as_ref() {
+        b.check_file(&path)?
+    } else {
+        std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0)
+    };
+    if meta_len == 0 {
+        return Ok(None);
+    }
+    crate::platform::pdf::check_pdf_elapsed(started)?;
+    let Some(bytes) = std::fs::read(&path).ok() else {
+        return Ok(None);
+    };
     if bytes.is_empty() {
-        return None;
+        return Ok(None);
+    }
+    crate::platform::pdf::check_pdf_elapsed(started)?;
+    if let Some(b) = budget.as_mut() {
+        b.check_len(bytes.len() as u64)?;
+        b.commit(bytes.len());
     }
     let (width, height) = hint
         .filter(|(w, h)| *w > 0 && *h > 0)
@@ -75,11 +101,12 @@ fn load_image_asset(item_dir: &Path, key: &str, hint: Option<(u32, u32)>) -> Opt
         "data:{mime};base64,{}",
         crate::pdf_export::base64_encode(&bytes)
     );
-    Some(PdfImageAsset {
+    crate::platform::pdf::check_pdf_elapsed(started)?;
+    Ok(Some(PdfImageAsset {
         data_url,
         width,
         height,
-    })
+    }))
 }
 
 fn attr_values(text: &str, attr: &str) -> Vec<String> {
@@ -125,6 +152,7 @@ fn collect_images(
     item: &Item,
     markdown: &str,
     started: Instant,
+    budget: &mut Option<crate::platform::pdf::ImageBudget>,
 ) -> Result<HashMap<String, PdfImageAsset>, String> {
     let mut map = HashMap::new();
     let mut candidates: Vec<(String, Option<(u32, u32)>)> = Vec::new();
@@ -172,7 +200,7 @@ fn collect_images(
         if map.contains_key(&normalized) {
             continue;
         }
-        if let Some(asset) = load_image_asset(item_dir, &normalized, hint) {
+        if let Some(asset) = load_image_asset(item_dir, &normalized, hint, budget, started)? {
             if let Some(base) = normalized.rsplit('/').next() {
                 map.entry(base.to_string()).or_insert_with(|| asset.clone());
             }
@@ -193,22 +221,48 @@ fn is_http_url(raw: &str) -> bool {
         })
 }
 
-fn load_thumbnail_asset(backend: &SharedBackend, id: &crate::api::ItemId) -> Option<PdfImageAsset> {
-    let path = backend.thumbnail(id, 512).ok()?;
-    let bytes = std::fs::read(&path).ok()?;
+fn load_thumbnail_asset(
+    backend: &SharedBackend,
+    id: &crate::api::ItemId,
+    started: Instant,
+    budget: &mut Option<crate::platform::pdf::ImageBudget>,
+) -> Result<Option<PdfImageAsset>, String> {
+    let Ok(path) = backend.thumbnail(id, 512) else {
+        return Ok(None);
+    };
+    crate::platform::pdf::check_pdf_elapsed(started)?;
+    let meta_len = if let Some(b) = budget.as_ref() {
+        b.check_file(&path)?
+    } else {
+        std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0)
+    };
+    if meta_len == 0 {
+        return Ok(None);
+    }
+    crate::platform::pdf::check_pdf_elapsed(started)?;
+    let Some(bytes) = std::fs::read(&path).ok() else {
+        return Ok(None);
+    };
     if bytes.is_empty() {
-        return None;
+        return Ok(None);
+    }
+    crate::platform::pdf::check_pdf_elapsed(started)?;
+    if let Some(b) = budget.as_mut() {
+        b.check_len(bytes.len() as u64)?;
+        b.commit(bytes.len());
     }
     let (width, height) = image::image_dimensions(&path).ok().unwrap_or((1, 1));
     let mime = mime_for_ext(&path);
-    Some(PdfImageAsset {
+    let asset = PdfImageAsset {
         data_url: format!(
             "data:{mime};base64,{}",
             crate::pdf_export::base64_encode(&bytes)
         ),
         width,
         height,
-    })
+    };
+    crate::platform::pdf::check_pdf_elapsed(started)?;
+    Ok(Some(asset))
 }
 
 fn collect_video_assets(
@@ -216,6 +270,7 @@ fn collect_video_assets(
     item: &Item,
     images: &mut HashMap<String, PdfImageAsset>,
     started: Instant,
+    budget: &mut Option<crate::platform::pdf::ImageBudget>,
 ) -> Result<HashMap<String, PdfVideoAsset>, String> {
     let mut assets = HashMap::new();
     let mut thumb: Option<PdfImageAsset> = None;
@@ -247,7 +302,7 @@ fn collect_video_assets(
         }
         if poster_key.is_none() {
             if thumb.is_none() {
-                thumb = load_thumbnail_asset(backend, &item.id);
+                thumb = load_thumbnail_asset(backend, &item.id, started, budget)?;
             }
             if let Some(asset) = thumb.as_ref() {
                 let key = thumb_key.get_or_insert_with(|| {
@@ -357,8 +412,17 @@ fn export_one_pdf(
     crate::platform::pdf::check_pdf_elapsed(started)?;
     let (markdown, item_dir, highlights) = load_pdf_source(backend, &item)?;
     crate::platform::pdf::check_pdf_elapsed(started)?;
-    let mut images = collect_images(&item_dir, &item, &markdown, started)?;
-    let video_assets = collect_video_assets(backend, &item, &mut images, started)?;
+    let mut image_budget = if cfg!(target_os = "macos") {
+        Some(crate::platform::pdf::ImageBudget::new(
+            crate::platform::pdf::PDF_IMAGE_PREBUDGET_BYTES,
+            crate::platform::pdf::PDF_SINGLE_IMAGE_MAX_BYTES,
+        ))
+    } else {
+        None
+    };
+    let mut images = collect_images(&item_dir, &item, &markdown, started, &mut image_budget)?;
+    let video_assets =
+        collect_video_assets(backend, &item, &mut images, started, &mut image_budget)?;
     crate::platform::pdf::check_pdf_elapsed(started)?;
     let is_video = item.kind == ItemKind::Video;
     let title = title_override
@@ -513,4 +577,37 @@ pub(crate) fn run_export(
         }
     }
     Ok(paths)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::pdf::ImageBudget;
+
+    #[test]
+    fn oversized_image_is_rejected_by_metadata_before_read_or_encode() {
+        let base = std::env::temp_dir().join(format!(
+            "fullfold-pdf-budget-dir-{}",
+            std::process::id()
+        ));
+        let dir = base.join("files").join("inline");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("huge.jpg");
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(1025).unwrap();
+        drop(file);
+        let mut budget = Some(ImageBudget::new(2048, 1024));
+        let err = load_image_asset(
+            &base,
+            "files/inline/huge.jpg",
+            None,
+            &mut budget,
+            Instant::now(),
+        )
+        .unwrap_err();
+        assert!(err.contains("单张图片"), "err={err}");
+        assert_eq!(budget.unwrap().used, 0);
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

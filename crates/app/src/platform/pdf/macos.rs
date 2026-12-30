@@ -19,7 +19,8 @@ use objc2_core_graphics::{
 };
 
 use super::{
-    check_pdf_elapsed, validate_pdf_file, PDF_EXPORT_TIMEOUT_SECS, PDF_MAX_BYTES,
+    check_pdf_elapsed, validate_pdf_file, PDF_EXPORT_TIMEOUT_SECS, PDF_IMAGE_PREBUDGET_BYTES,
+    PDF_MAX_BYTES,
 };
 use crate::pdf_export::native_doc::build_native_document_at;
 use crate::pdf_export::native_layout::{
@@ -147,7 +148,7 @@ pub(super) fn render_document_to_pdf(
     check_pdf_elapsed(started)?;
     let native = build_native_document_at(doc, images, started)?;
     check_pdf_elapsed(started)?;
-    prepare_image_budget(images, PDF_MAX_BYTES * 3 / 4)?;
+    prepare_image_budget(images, PDF_IMAGE_PREBUDGET_BYTES)?;
     check_pdf_elapsed(started)?;
 
     let text_engine = text::TextEngine::new(doc.font_preset, doc.font_family, started);
