@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use fullfold_core::video::VideoClippingRequest;
 use fullfold_core::{
     AttachedVideoPayload, Backend, CaptureArticle, CaptureImage, CaptureKind, CapturePayload,
-    CaptureSource, Exif, Fullfold, ItemKind, Patch,
+    CaptureSource, ChatArchive, ChatBlock, ChatRound, Exif, Fullfold, ItemKind, Patch, QuietDoc,
 };
 
 fn tiny_png_data_url(color: [u8; 4]) -> String {
@@ -1291,6 +1291,51 @@ fn article_public_markdown_snapshot_css_entities_and_export_never_leak_private_t
     assert_text_clean(&row.2, &secrets);
     drop(conn);
 
+    // 非 full document 片段路径（article::sanitize_html）：协议相对/嵌套/style 同样脱敏。
+    let frag_secrets = [
+        "SECRET_FRAG_MD_PROTO",
+        "SECRET_FRAG_MD_NESTED",
+        "SECRET_FRAG_HTML_PROTO",
+        "SECRET_FRAG_HTML_NESTED",
+        "SECRET_FRAG_STYLE_NESTED",
+    ];
+    let frag_payload = CapturePayload {
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: "https://example.com/fragment-vector".to_string(),
+            title: "片段向量".to_string(),
+            site: "example.com".to_string(),
+            ..Default::default()
+        },
+        article: Some(CaptureArticle {
+            markdown: format!(
+                "# 片段向量
+
+[proto](//www.xiaohongshu.com/explore/{note_id}?xsec_token=SECRET_FRAG_MD_PROTO)
+
+[nested](https://example.com/go?u={clean}?xsec_token=SECRET_FRAG_MD_NESTED)
+"
+            ),
+            html: format!(
+                r##"<div style="background:url('https://example.com/go?u={clean}?xsec_token=SECRET_FRAG_STYLE_NESTED')">片段正文<a href="//www.xiaohongshu.com/explore/{note_id}?xsec_token=SECRET_FRAG_HTML_PROTO">a</a><a href="https://example.com/go?u={clean}?xsec_token=SECRET_FRAG_HTML_NESTED">b</a></div>"##
+            ),
+            text: "片段正文".to_string(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let frag_report = lib.save_capture(&frag_payload, &mut |_| {}).unwrap();
+    assert_eq!(frag_report.accepted, 1);
+    let frag_dir = item_dir_of(&root, &frag_report.items[0]);
+    let frag_md = fs::read_to_string(frag_dir.join("files/content.md")).unwrap();
+    assert_text_clean(&frag_md, &frag_secrets);
+    assert!(frag_md.contains(&format!("//www.xiaohongshu.com/explore/{note_id}")));
+    assert!(frag_md.contains(&format!("https://example.com/go?u={clean}")));
+    let frag_snapshot = fs::read_to_string(frag_dir.join("files/snapshot.html")).unwrap();
+    assert_text_clean(&frag_snapshot, &frag_secrets);
+    assert!(frag_snapshot.contains(&format!("//www.xiaohongshu.com/explore/{note_id}")));
+    assert!(frag_snapshot.contains(&format!("https://example.com/go?u={clean}")));
+
     let quiet_md = lib.export_quiet_markdown(&id, false).unwrap().markdown;
     assert_text_clean(&quiet_md, &secrets);
     let quiet_xml = lib.export_quiet_docxml(&id, false).unwrap().xml;
@@ -1676,4 +1721,646 @@ fn duplicate_article_in_trash_warns_without_meta_changes_and_note_merge_is_whole
         trashed.warnings
     );
     assert!(lib.item(&id).unwrap().deleted_at.is_some());
+}
+
+fn assert_json_tree_clean(value: &serde_json::Value, secrets: &[&str], skip_key: Option<&str>) {
+    match value {
+        serde_json::Value::String(text) => assert_text_clean(text, secrets),
+        serde_json::Value::Array(items) => {
+            for item in items {
+                assert_json_tree_clean(item, secrets, skip_key);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for (key, item) in map {
+                if skip_key == Some(key.as_str()) {
+                    continue;
+                }
+                assert_json_tree_clean(item, secrets, skip_key);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn article_vector_scan_preserves_content_and_export_cleans_versions_and_old_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("library");
+    let lib = Fullfold::open(&root).unwrap();
+    let note_id = "6b2a736d000000000902d745";
+    let clean = format!("https://www.xiaohongshu.com/explore/{note_id}");
+    let private_token = "SECRET_PRIVATE_MIN";
+    let raw_private = format!("{clean}?xsec_token={private_token}&xsec_source=pc_feed");
+    let tokens = [
+        "SECRET_MD_PROTO",
+        "SECRET_MD_NESTED",
+        "SECRET_MD_NESTED_PCT",
+        "SECRET_MD_ENTITY",
+        "SECRET_MD_PAREN",
+        "SECRET_MD_FRAG",
+        "SECRET_MD_FRAG2",
+        "SECRET_MD_BOLD",
+        "SECRET_MD_DOT",
+        "SECRET_MD_CODE",
+        "SECRET_MD_PROFILE",
+        "SECRET_CSS_PROTO",
+        "SECRET_CSS_NESTED",
+        "SECRET_HTML_PROTO",
+        "SECRET_HTML_NESTED",
+        "SECRET_STYLE_PAREN",
+        "SECRET_HTML_ENTITY",
+        "SECRET_TEXT_FRAG",
+        "SECRET_TEXT_DOT",
+        "SECRET_FRAG_MD_PROTO",
+        "SECRET_FRAG_MD_NESTED",
+        "SECRET_FRAG_HTML_PROTO",
+        "SECRET_FRAG_HTML_NESTED",
+        "SECRET_FRAG_STYLE_NESTED",
+    ];
+    let markdown = format!(
+        r##"# 向量文章
+
+[proto](//www.xiaohongshu.com/explore/{note_id}?xsec_token=SECRET_MD_PROTO)
+
+[nested](https://example.com/go?u={clean}?xsec_token=SECRET_MD_NESTED)
+
+[nested_pct](https://example.com/go?u=https%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{note_id}%3Fxsec_token%3DSECRET_MD_NESTED_PCT)
+
+[entity](https&#58;//www.xiaohongshu.com/explore/{note_id}?xsec_token=SECRET_MD_ENTITY)
+
+[paren]({clean}?foo=(bar)&xsec_token=SECRET_MD_PAREN)
+
+[frag]({clean}?a=1#xsec_token=SECRET_MD_FRAG)
+
+[frag2]({clean}#section&xsec_token=SECRET_MD_FRAG2)
+
+**{clean}?xsec_token=SECRET_MD_BOLD** 与句末 {clean}?xsec_token=SECRET_MD_DOT.
+
+`{clean}?xsec_token=SECRET_MD_CODE`
+
+合法非 XHS: https://example.com/post?xsec_token=LEGAL_XHS_KEEP&utm_source=keep
+
+合法 XHS 个人页: https://www.xiaohongshu.com/user/profile/alice?tab=notes&xsec_token=SECRET_MD_PROFILE
+"##
+    );
+    let html = format!(
+        r##"<!doctype html><html><head><meta charset="utf-8"><title>向量文章</title><style>
+.proto {{ background:url(//www.xiaohongshu.com/explore/{note_id}?xsec_token=SECRET_CSS_PROTO); }}
+.nested {{ background:url("https://example.com/go?u=https%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{note_id}%3Fxsec_token%3DSECRET_CSS_NESTED"); }}
+.legal {{ background:url("https://example.com/a.png?xsec_token=KEEP_CSS&utm_source=keep"); }}
+</style></head><body>
+<a href="//www.xiaohongshu.com/explore/{note_id}?xsec_token=SECRET_HTML_PROTO">proto</a>
+<a href="https://example.com/go?u={clean}?xsec_token=SECRET_HTML_NESTED">nested</a>
+<div style="background:url('{clean}?foo=(bar)&xsec_token=SECRET_STYLE_PAREN')">x</div>
+<a href="{clean}?foo=1&amp;xsec_token=SECRET_HTML_ENTITY&amp;utm_source=x">entity</a>
+<p>可见 {clean}?a=1#xsec_token=SECRET_TEXT_FRAG 句末 {clean}?xsec_token=SECRET_TEXT_DOT.</p>
+<p>合法 https://example.com/legal?xsec_token=KEEP_HTML&utm_source=keep</p>
+</body></html>"##
+    );
+    let payload = CapturePayload {
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: clean.clone(),
+            title: format!("向量文章 {clean}?xsec_token=SECRET_TITLE"),
+            site: "xiaohongshu.com".to_string(),
+            author: Some("作者甲".to_string()),
+            published_at: Some("2026-01-02".to_string()),
+            excerpt: Some(format!("摘要 {clean}?xsec_token=SECRET_EXCERPT")),
+            private_url: Some(raw_private),
+        },
+        note: format!("备注 {clean}?xsec_token=SECRET_NOTE"),
+        article: Some(CaptureArticle {
+            markdown: markdown.clone(),
+            html,
+            text: format!("正文 {clean}?xsec_token=SECRET_TEXT"),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let report = lib.save_capture(&payload, &mut |_| {}).unwrap();
+    assert_eq!(report.accepted, 1);
+    let id = report.items[0].clone();
+    let item_dir = item_dir_of(&root, &id);
+    let all_secrets = [
+        private_token,
+        "SECRET_TITLE",
+        "SECRET_EXCERPT",
+        "SECRET_NOTE",
+        "SECRET_TEXT",
+        tokens[0],
+        tokens[1],
+        tokens[2],
+        tokens[3],
+        tokens[4],
+        tokens[5],
+        tokens[6],
+        tokens[7],
+        tokens[8],
+        tokens[9],
+        tokens[10],
+        tokens[11],
+        tokens[12],
+        tokens[13],
+        tokens[14],
+        tokens[15],
+        tokens[16],
+        tokens[17],
+        tokens[18],
+    ];
+
+    let item = lib.item(&id).unwrap();
+    assert_eq!(item.source_url.as_deref(), Some(clean.as_str()));
+    assert_eq!(
+        item.source_open_url.as_deref(),
+        Some(format!("{clean}?xsec_token={private_token}").as_str())
+    );
+    let local_json_text = fs::read_to_string(item_dir.join("item.json")).unwrap();
+    let mut local_json: serde_json::Value = serde_json::from_str(&local_json_text).unwrap();
+    assert_eq!(
+        local_json["source_open_url"],
+        format!("{clean}?xsec_token={private_token}")
+    );
+    local_json.as_object_mut().unwrap().remove("source_open_url");
+    assert_json_tree_clean(&local_json, &all_secrets, None);
+
+    let markdown_out = fs::read_to_string(item_dir.join("files/content.md")).unwrap();
+    assert_text_clean(&markdown_out, &all_secrets);
+    assert!(markdown_out.contains(&format!("**{clean}**")), "{markdown_out}");
+    assert!(
+        markdown_out.contains(&format!("句末 {clean}.")),
+        "句末标点与正文不能丢失：{markdown_out}"
+    );
+    assert!(
+        markdown_out.contains(&format!("[paren]({clean}?foo=(bar))")),
+        "平衡括号与合法参数需保留：{markdown_out}"
+    );
+    assert!(
+        markdown_out.contains(&format!("[proto](//www.xiaohongshu.com/explore/{note_id})")),
+        "{markdown_out}"
+    );
+    assert!(
+        markdown_out.contains(&format!("[entity]({clean})")),
+        "{markdown_out}"
+    );
+    assert!(
+        markdown_out.contains(&format!("[nested](https://example.com/go?u={clean})")),
+        "{markdown_out}"
+    );
+    assert!(
+        markdown_out.contains(&format!("[frag]({clean}?a=1)")),
+        "{markdown_out}"
+    );
+    assert!(
+        markdown_out.contains(&format!("[frag2]({clean}#section)")),
+        "{markdown_out}"
+    );
+    assert!(
+        markdown_out.contains("https://example.com/post?xsec_token=LEGAL_XHS_KEEP&utm_source=keep"),
+        "非 XHS 合法参数必须保留：{markdown_out}"
+    );
+    assert!(
+        markdown_out.contains("https://www.xiaohongshu.com/user/profile/alice?tab=notes"),
+        "XHS 个人页合法 tab 参数必须保留：{markdown_out}"
+    );
+
+    let snapshot = fs::read_to_string(item_dir.join("files/snapshot.html")).unwrap();
+    assert_text_clean(&snapshot, &all_secrets);
+    assert!(snapshot.contains("KEEP_CSS"), "CSS 合法参数保留：{snapshot}");
+    assert!(snapshot.contains("KEEP_HTML"), "HTML 合法参数保留：{snapshot}");
+    assert!(snapshot.contains(&format!("//www.xiaohongshu.com/explore/{note_id}")));
+    assert!(snapshot.contains(&format!("https://example.com/go?u={clean}")));
+
+    let quiet_md = lib.export_quiet_markdown(&id, false).unwrap().markdown;
+    let quiet_xml = lib.export_quiet_docxml(&id, false).unwrap().xml;
+    let exported_md = lib
+        .article_markdown_for_export(&id, false, "zh-CN")
+        .unwrap()
+        .unwrap();
+    assert_text_clean(&quiet_md, &all_secrets);
+    assert_text_clean(&quiet_xml, &all_secrets);
+    assert_text_clean(&exported_md, &all_secrets);
+
+    // 新保存的 Quiet 版本必须清洗；旧版本本地文件不迁移改写。
+    lib.quiet_link(
+        &id,
+        QuietDoc {
+            library: "doc".to_string(),
+            library_path: "/tmp/quiet-doc".to_string(),
+            path: "doc/inbox/vector.xml".to_string(),
+            last_rev: "rev-1".to_string(),
+            last_synced_at: 1_700_000_000_000,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let new_version = lib
+        .quiet_save_version(
+            &id,
+            "rev-2",
+            "doc/inbox/vector.xml",
+            1_700_000_000_100,
+            &format!("# 版本\n\n{clean}?xsec_token=SECRET_VERSION_NEW\n"),
+            true,
+        )
+        .unwrap();
+    let new_version_text = fs::read_to_string(item_dir.join("versions").join(&new_version.file)).unwrap();
+    assert_text_clean(&new_version_text, &["SECRET_VERSION_NEW"]);
+    assert!(new_version_text.contains(&clean));
+
+    let legacy_version_path = item_dir.join("versions/legacy-old.md");
+    let legacy_version_text = format!("<!-- old version -->\n\n{clean}?xsec_token=SECRET_OLD_VERSION\n");
+    fs::write(&legacy_version_path, legacy_version_text.as_bytes()).unwrap();
+
+    // 远端写回：旧正文备份版本也要清洗，旧本地版本文件保持不变。
+    let legacy_local_content = format!("# 旧本地正文\n\n{clean}?xsec_token=SECRET_OLD_LOCAL\n");
+    fs::write(item_dir.join("files/content.md"), legacy_local_content.as_bytes()).unwrap();
+    lib.quiet_apply_remote(
+        &id,
+        &format!("# 远端新正文\n\n{clean}?xsec_token=SECRET_REMOTE\n"),
+        "rev-3",
+        1_700_000_000_200,
+    )
+    .unwrap();
+    let content_after_remote = fs::read_to_string(item_dir.join("files/content.md")).unwrap();
+    assert_text_clean(&content_after_remote, &["SECRET_OLD_LOCAL", "SECRET_REMOTE"]);
+    for entry in fs::read_dir(item_dir.join("versions")).unwrap().flatten() {
+        if entry.path().file_name().and_then(|n| n.to_str()) == Some("legacy-old.md") {
+            continue;
+        }
+        let text = fs::read_to_string(entry.path()).unwrap();
+        assert_text_clean(&text, &["SECRET_OLD_LOCAL", "SECRET_REMOTE"]);
+    }
+    assert_eq!(
+        fs::read(&legacy_version_path).unwrap(),
+        legacy_version_text.as_bytes(),
+        "旧版本本地字节不得被迁移改写"
+    );
+
+    // 同笔记不同 token 重复保存命中重复，不改旧记录与旧私有最小 token。
+    let before_dup = fs::read(item_dir.join("item.json")).unwrap();
+    let dup = lib
+        .save_capture(
+            &CapturePayload {
+                source: CaptureSource {
+                    private_url: Some(format!("{clean}?xsec_token=SECOND_PRIVATE_TOKEN")),
+                    ..payload.source.clone()
+                },
+                note: String::new(),
+                ..payload.clone()
+            },
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(dup.duplicates, 1);
+    assert_eq!(dup.items, vec![id.clone()]);
+    assert_eq!(fs::read(item_dir.join("item.json")).unwrap(), before_dup);
+    assert_eq!(
+        lib.item(&id).unwrap().source_open_url.as_deref(),
+        Some(format!("{clean}?xsec_token={private_token}").as_str())
+    );
+
+    // 模拟旧记录公开字段/正文/版本含 token：导出只清洗副本，本地旧字节保持原样。
+    let old_local_content = format!("# 旧记录正文\n\n{clean}?xsec_token=SECRET_OLD_CONTENT\n");
+    fs::write(item_dir.join("files/content.md"), old_local_content.as_bytes()).unwrap();
+    let mut old_item_json: serde_json::Value = serde_json::from_slice(&before_dup).unwrap();
+    old_item_json["note"] = serde_json::Value::String(format!(
+        "旧记录备注 {clean}?xsec_token=SECRET_OLD_ITEM"
+    ));
+    old_item_json["source_url"] = serde_json::Value::String(format!(
+        "{clean}?xsec_token=SECRET_OLD_ITEM_SRC&xsec_source=pc_feed"
+    ));
+    old_item_json["tags"] = serde_json::json!([
+        format!("旧标签 {clean}?xsec_token=SECRET_OLD_ITEM_TAG")
+    ]);
+    let old_item_bytes = serde_json::to_vec_pretty(&old_item_json).unwrap();
+    fs::write(item_dir.join("item.json"), &old_item_bytes).unwrap();
+    let old_version_bytes = fs::read(&legacy_version_path).unwrap();
+    let old_snapshot_bytes = fs::read(item_dir.join("files/snapshot.html")).unwrap();
+
+    // 旧记录经各公开导出入口读取时同样必须脱敏，但不得回写旧文件。
+    let legacy_export_md = lib
+        .article_markdown_for_export(&id, false, "zh-CN")
+        .unwrap()
+        .unwrap();
+    assert_text_clean(
+        &legacy_export_md,
+        &["SECRET_OLD_CONTENT", "SECRET_OLD_ITEM", "SECRET_OLD_VERSION"],
+    );
+    let legacy_quiet_md = lib.export_quiet_markdown(&id, false).unwrap().markdown;
+    let legacy_quiet_xml = lib.export_quiet_docxml(&id, false).unwrap().xml;
+    assert_text_clean(
+        &legacy_quiet_md,
+        &["SECRET_OLD_CONTENT", "SECRET_OLD_ITEM", "SECRET_OLD_VERSION"],
+    );
+    assert_text_clean(
+        &legacy_quiet_xml,
+        &["SECRET_OLD_CONTENT", "SECRET_OLD_ITEM", "SECRET_OLD_VERSION"],
+    );
+
+    let dest = tempfile::tempdir().unwrap();
+    let exported = lib
+        .export_library(
+            dest.path(),
+            &fullfold_core::library_export::LibraryExportOptions::default(),
+            &std::sync::atomic::AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap();
+    let export_secrets = [
+        private_token,
+        "SECOND_PRIVATE_TOKEN",
+        "SECRET_VERSION_NEW",
+        "SECRET_OLD_VERSION",
+        "SECRET_OLD_LOCAL",
+        "SECRET_REMOTE",
+        "SECRET_OLD_CONTENT",
+        "SECRET_OLD_ITEM",
+        "SECRET_OLD_ITEM_SRC",
+        "SECRET_OLD_ITEM_TAG",
+        "SECRET_TITLE",
+        "SECRET_NOTE",
+        "SECRET_MD_PROTO",
+        "SECRET_MD_NESTED",
+        "SECRET_MD_NESTED_PCT",
+        "SECRET_MD_ENTITY",
+        "SECRET_MD_PAREN",
+        "SECRET_MD_FRAG",
+        "SECRET_MD_FRAG2",
+        "SECRET_MD_BOLD",
+        "SECRET_MD_DOT",
+        "SECRET_MD_CODE",
+        "SECRET_MD_PROFILE",
+        "SECRET_CSS_PROTO",
+        "SECRET_CSS_NESTED",
+        "SECRET_HTML_PROTO",
+        "SECRET_HTML_NESTED",
+        "SECRET_STYLE_PAREN",
+        "SECRET_HTML_ENTITY",
+        "SECRET_TEXT_FRAG",
+        "SECRET_TEXT_DOT",
+    ];
+    assert_no_secret_in_tree(&exported.output_dir, &export_secrets);
+    let exported_item_dir = exported
+        .output_dir
+        .join("library")
+        .join(item_dir.strip_prefix(&root).unwrap());
+    let exported_item: serde_json::Value =
+        serde_json::from_slice(&fs::read(exported_item_dir.join("item.json")).unwrap()).unwrap();
+    assert!(exported_item.get("source_open_url").is_none());
+    assert_json_tree_clean(&exported_item, &export_secrets, None);
+    let exported_manifest = fs::read_to_string(exported.output_dir.join("manifest.json")).unwrap();
+    assert_text_clean(&exported_manifest, &export_secrets);
+    let exported_markdown = fs::read_to_string(exported_item_dir.join("files/content.md")).unwrap();
+    assert_text_clean(&exported_markdown, &export_secrets);
+    assert!(exported_markdown.contains("旧记录正文"));
+    let exported_old_version = fs::read_to_string(exported_item_dir.join("versions/legacy-old.md")).unwrap();
+    assert_text_clean(&exported_old_version, &export_secrets);
+    assert!(exported_old_version.contains(&clean));
+
+    assert_eq!(fs::read(item_dir.join("item.json")).unwrap(), old_item_bytes);
+    assert_eq!(
+        fs::read(item_dir.join("files/content.md")).unwrap(),
+        old_local_content.as_bytes()
+    );
+    assert_eq!(fs::read(&legacy_version_path).unwrap(), old_version_bytes);
+    assert_eq!(
+        fs::read(item_dir.join("files/snapshot.html")).unwrap(),
+        old_snapshot_bytes
+    );
+
+    // Obsidian 渲染同样复用核心清洗器并保留 Markdown 后缀/标点。
+    let obs_title = format!("标题 {clean}?xsec_token=SECRET_OBS_TITLE");
+    let obs_source = format!("{clean}?xsec_token=SECRET_OBS_SRC");
+    let obs_body = format!("正文 {clean}?xsec_token=SECRET_OBS_BODY **{clean}?xsec_token=SECRET_OBS_BOLD**.");
+    let obs_note = format!("备注 {clean}?xsec_token=SECRET_OBS_NOTE");
+    let obs_tags: Vec<String> = Vec::new();
+    let obs = fullfold_core::obsidian_export::render_note(
+        &fullfold_core::obsidian_export::ObsidianNote {
+            title: &obs_title,
+            body: &obs_body,
+            source_url: Some(&obs_source),
+            author: None,
+            published_at: None,
+            tags: &obs_tags,
+            added_at: None,
+            note: &obs_note,
+            cover: None,
+            highlights: &[],
+            include_highlights: false,
+        },
+        &[],
+        Path::new("/tmp/note"),
+        Path::new("/tmp/assets"),
+    );
+    assert_text_clean(
+        &obs,
+        &[
+            "SECRET_OBS_TITLE",
+            "SECRET_OBS_SRC",
+            "SECRET_OBS_BODY",
+            "SECRET_OBS_BOLD",
+            "SECRET_OBS_NOTE",
+        ],
+    );
+    assert!(obs.contains(&format!("**{clean}**.")), "Markdown 强调与句末标点需保留：{obs}");
+}
+
+fn chat_round_one(clean: &str) -> ChatRound {
+    ChatRound {
+        index: 0,
+        question: format!("问题 **{clean}?xsec_token=CHAT_Q1** 结束."),
+        answer: vec![
+            ChatBlock {
+                kind: "paragraph".to_string(),
+                text: format!("回答 {clean}?xsec_token=CHAT_ANS1 &amp; 尾."),
+                lang: Some(format!("{clean}?xsec_token=CHAT_LANG1")),
+                url: None,
+                local_path: None,
+                prompt: Some(format!("{clean}?xsec_token=CHAT_PROMPT1")),
+                alt: Some(format!("{clean}?xsec_token=CHAT_ALT1")),
+                title: Some(format!("{clean}?xsec_token=CHAT_BTITLE1")),
+                ..Default::default()
+            },
+            ChatBlock {
+                kind: "source".to_string(),
+                text: format!("来源 {clean}?xsec_token=CHAT_SRC1"),
+                url: Some(format!("{clean}?xsec_token=CHAT_URL1")),
+                ..Default::default()
+            },
+        ],
+    }
+}
+
+fn chat_archive(
+    clean: &str,
+    title_token: &str,
+    model_token: &str,
+    platform_token: &str,
+    clip_token: &str,
+    rounds: Vec<ChatRound>,
+) -> ChatArchive {
+    ChatArchive {
+        platform: "chatgpt".to_string(),
+        platform_label: format!("Chat https://xiaohongshu.com/?xsec_token={platform_token}"),
+        model: Some(format!("{clean}?xsec_token={model_token}")),
+        title: format!("对话 {clean}?xsec_token={title_token}"),
+        source_url: "https://chatgpt.com/c/vector-chat".to_string(),
+        scope: "whole".to_string(),
+        rounds,
+        clip: Some(format!("摘录 {clean}?xsec_token={clip_token}")),
+        captured_at: "2026-12-25T13:00:00.000Z".to_string(),
+        updated_at: "2026-12-25T13:00:00.000Z".to_string(),
+    }
+}
+
+fn chat_payload(archive: ChatArchive) -> CapturePayload {
+    CapturePayload {
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: archive.source_url.clone(),
+            title: archive.title.clone(),
+            site: "chatgpt.com".to_string(),
+            ..Default::default()
+        },
+        article: Some(CaptureArticle {
+            markdown: fullfold_core::chat::render_markdown(&archive),
+            html: String::new(),
+            text: "对话正文".to_string(),
+            chat: Some(archive),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn chat_structured_fields_first_save_and_continuation_are_clean_in_local_and_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("library");
+    let lib = Fullfold::open(&root).unwrap();
+    let note_id = "6b2a736d000000000902d745";
+    let clean = format!("https://www.xiaohongshu.com/explore/{note_id}");
+    let secrets1 = [
+        "CHAT_TITLE1",
+        "CHAT_MODEL1",
+        "CHAT_PLATFORM1",
+        "CHAT_CLIP1",
+        "CHAT_Q1",
+        "CHAT_ANS1",
+        "CHAT_LANG1",
+        "CHAT_PROMPT1",
+        "CHAT_ALT1",
+        "CHAT_BTITLE1",
+        "CHAT_SRC1",
+        "CHAT_URL1",
+    ];
+    let first = chat_archive(&clean, "CHAT_TITLE1", "CHAT_MODEL1", "CHAT_PLATFORM1", "CHAT_CLIP1", vec![chat_round_one(&clean)]);
+    let report = lib.save_capture(&chat_payload(first), &mut |_| {}).unwrap();
+    assert_eq!(report.accepted, 1);
+    let id = report.items[0].clone();
+    let item_dir = item_dir_of(&root, &id);
+    let content = fs::read_to_string(item_dir.join("files/content.md")).unwrap();
+    assert_text_clean(&content, &secrets1);
+    assert!(content.contains(&format!("**{clean}**")), "{content}");
+    assert!(content.contains("结束."), "{content}");
+    let json_text = fs::read_to_string(item_dir.join("item.json")).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&json_text).unwrap();
+    assert_json_tree_clean(&json, &secrets1, None);
+    let chat = lib.item_chat(&id).unwrap().expect("chat stored");
+    assert_eq!(chat.rounds.len(), 1);
+    assert_json_tree_clean(&serde_json::to_value(&chat).unwrap(), &secrets1, None);
+
+    // 对话续存：旧轮保留 + 新轮结构化字段全部清洗。
+    let secrets2 = [
+        "CHAT2_TITLE",
+        "CHAT2_MODEL",
+        "CHAT2_PLATFORM",
+        "CHAT2_CLIP",
+        "CHAT2_Q",
+        "CHAT2_ANS",
+        "CHAT2_LANG",
+        "CHAT2_PROMPT",
+        "CHAT2_ALT",
+        "CHAT2_BTITLE",
+        "CHAT2_SRC",
+        "CHAT2_URL",
+        "CHAT2_CAPTURE_TIME",
+    ];
+    let round2 = ChatRound {
+        index: 1,
+        question: format!("问题二 **{clean}?xsec_token=CHAT2_Q** 结束."),
+        answer: vec![
+            ChatBlock {
+                kind: "paragraph".to_string(),
+                text: format!("回答二 {clean}?xsec_token=CHAT2_ANS &amp; 尾."),
+                lang: Some(format!("{clean}?xsec_token=CHAT2_LANG")),
+                url: None,
+                local_path: None,
+                prompt: Some(format!("{clean}?xsec_token=CHAT2_PROMPT")),
+                alt: Some(format!("{clean}?xsec_token=CHAT2_ALT")),
+                title: Some(format!("{clean}?xsec_token=CHAT2_BTITLE")),
+                ..Default::default()
+            },
+            ChatBlock {
+                kind: "source".to_string(),
+                text: format!("来源二 {clean}?xsec_token=CHAT2_SRC"),
+                url: Some(format!("{clean}?xsec_token=CHAT2_URL")),
+                ..Default::default()
+            },
+        ],
+    };
+    let mut incoming = chat_archive(
+        &clean,
+        "CHAT2_TITLE",
+        "CHAT2_MODEL",
+        "CHAT2_PLATFORM",
+        "CHAT2_CLIP",
+        vec![chat_round_one(&clean), round2],
+    );
+    incoming.source_url = "https://chatgpt.com/c/vector-chat?xsec_token=CHAT2_SRC_QUERY".to_string();
+    incoming.captured_at = format!("2026-12-25T13:00:00.000Z {clean}?xsec_token=CHAT2_CAPTURE_TIME");
+    let cont = lib.save_capture(&chat_payload(incoming), &mut |_| {}).unwrap();
+    assert_eq!(cont.accepted, 1, "chat continuation should update in place");
+    assert_eq!(cont.duplicates, 0);
+    assert_eq!(cont.items, vec![id.clone()]);
+    let content2 = fs::read_to_string(item_dir.join("files/content.md")).unwrap();
+    assert_text_clean(&content2, &secrets1);
+    assert_text_clean(&content2, &secrets2);
+    assert!(content2.contains(&format!("**{clean}**")), "{content2}");
+    assert!(content2.contains("问题二"), "{content2}");
+    let json2: serde_json::Value =
+        serde_json::from_slice(&fs::read(item_dir.join("item.json")).unwrap()).unwrap();
+    assert_json_tree_clean(&json2, &secrets1, None);
+    assert_json_tree_clean(&json2, &secrets2, None);
+    let chat2 = lib.item_chat(&id).unwrap().unwrap();
+    assert_eq!(chat2.rounds.len(), 2);
+    assert_json_tree_clean(&serde_json::to_value(&chat2).unwrap(), &secrets1, None);
+    assert_json_tree_clean(&serde_json::to_value(&chat2).unwrap(), &secrets2, None);
+
+    let before_local = fs::read(item_dir.join("item.json")).unwrap();
+    let dest = tempfile::tempdir().unwrap();
+    let exported = lib
+        .export_library(
+            dest.path(),
+            &fullfold_core::library_export::LibraryExportOptions::default(),
+            &std::sync::atomic::AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap();
+    let all_secrets = [
+        secrets1.as_slice(),
+        secrets2.as_slice(),
+        &["CHAT2_SRC_QUERY"][..],
+    ]
+    .concat();
+    assert_no_secret_in_tree(&exported.output_dir, &all_secrets);
+    let exported_item_dir = exported
+        .output_dir
+        .join("library")
+        .join(item_dir.strip_prefix(&root).unwrap());
+    let exported_item: serde_json::Value =
+        serde_json::from_slice(&fs::read(exported_item_dir.join("item.json")).unwrap()).unwrap();
+    assert_json_tree_clean(&exported_item, &all_secrets, None);
+    assert_eq!(fs::read(item_dir.join("item.json")).unwrap(), before_local);
 }

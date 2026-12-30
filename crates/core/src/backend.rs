@@ -378,6 +378,7 @@ impl Fullfold {
         let located = self.locate(id)?;
         let mut item = read_item_json(&located.dir)?;
         apply_patch(&mut item, patch, library)?;
+        crate::model::scrub_public_item_fields(&mut item);
         let was_dirty = self.mark_dirty()?;
         write_item_json(&located.dir, &item)?;
         self.db()?.update_fields(&item, located.trashed)?;
@@ -968,6 +969,7 @@ impl Backend for Fullfold {
                 "远端正文为空，已拒绝覆盖本地正文".to_string(),
             ));
         }
+        let old_clean = crate::article::scrub_share_token_urls_in_text(&old);
         let cleaned_markdown = crate::article::scrub_share_token_urls_in_text(markdown);
         let markdown = cleaned_markdown.as_str();
 
@@ -986,19 +988,20 @@ impl Backend for Fullfold {
             "doc": doc.path,
             "backup": true,
         });
-        let backup_body = format!("<!-- fullfold-quiet-version {header} -->\n\n{old}");
+        let backup_body = format!("<!-- fullfold-quiet-version {header} -->\n\n{old_clean}");
         atomic_write(&versions.join(&backup_file), backup_body.as_bytes())?;
         prune_quiet_versions(&versions);
 
         atomic_write(&markdown_path, markdown.as_bytes())?;
         // 结合旧正文上下文与原偏移就近重锚既有高亮（避开同引文前序已占用区间）；
         // 找不到的保持原偏移，阅读器渲染会再按 quote 兜底一次，不会画错到无关段落。
-        reanchor_highlights(&old, markdown, &mut item.highlights);
+        reanchor_highlights(&old_clean, markdown, &mut item.highlights);
         if let Some(doc) = item.quiet_doc.as_mut() {
             doc.last_rev = rev.to_string();
             doc.last_synced_at = synced_at;
             doc.pending_remote_rev.clear();
         }
+        crate::model::scrub_public_item_fields(&mut item);
         let was_dirty = self.mark_dirty()?;
         write_item_json(&located.dir, &item)?;
         {
@@ -1045,7 +1048,8 @@ impl Backend for Fullfold {
             "synced_at": synced_at,
             "doc": doc_path,
         });
-        let body = format!("<!-- fullfold-quiet-version {header} -->\n\n{content}");
+        let cleaned_content = crate::article::scrub_share_token_urls_in_text(content);
+        let body = format!("<!-- fullfold-quiet-version {header} -->\n\n{cleaned_content}");
         atomic_write(&dir.join(&file), body.as_bytes())?;
         prune_quiet_versions(&dir);
         if advance_pointer {
@@ -1054,6 +1058,7 @@ impl Backend for Fullfold {
                 doc.last_synced_at = synced_at;
             }
         }
+        crate::model::scrub_public_item_fields(&mut item);
         let was_dirty = self.mark_dirty()?;
         write_item_json(&located.dir, &item)?;
         self.db()?.update_fields(&item, located.trashed)?;
@@ -3807,6 +3812,8 @@ impl Fullfold {
                     &live.bytes,
                 )?;
             }
+            let mut item = item;
+            crate::model::scrub_public_item_fields(&mut item);
             write_item_json(staging, &item)?;
             if let Some(parent) = final_dir.parent() {
                 fs::create_dir_all(parent)?;
@@ -3885,8 +3892,9 @@ impl Fullfold {
         if !changed {
             return Ok(warnings);
         }
-        let was_dirty = self.mark_dirty()?;
         attach_video_metadata(&located.dir, &mut item, &payload.effective_videos())?;
+        crate::model::scrub_public_item_fields(&mut item);
+        let was_dirty = self.mark_dirty()?;
         write_item_json(&located.dir, &item)?;
         self.db()?.update_fields(&item, false)?;
         self.finish_mutation(was_dirty)?;
@@ -4305,6 +4313,7 @@ impl Fullfold {
             item.videos = videos;
         }
         // 写入暂存 item.json 并校验整套资源，再一次性切换提交；同步保留完整上一版。
+        crate::model::scrub_public_item_fields(&mut item);
         write_item_json(&stage_root, &item)?;
         verify_staged_article(&stage_root, &item, &rewritten)?;
         crate::recapture::commit_staged_article(
@@ -4502,10 +4511,13 @@ impl Fullfold {
             .article
             .as_ref()
             .ok_or_else(|| CoreError::Unsupported("文章捕获缺少 article".to_string()))?;
-        let incoming = article
+        let incoming_raw = article
             .chat
             .as_ref()
             .ok_or_else(|| CoreError::Unsupported("缺少对话归档".to_string()))?;
+        let mut incoming_clean = incoming_raw.clone();
+        crate::chat::scrub_chat_archive(&mut incoming_clean);
+        let incoming = &incoming_clean;
         let located = self.locate(existing)?;
         if located.trashed {
             return Err(CoreError::Unsupported(
@@ -4516,13 +4528,16 @@ impl Fullfold {
         fs::create_dir_all(&files_dir)?;
         let mut item = read_item_json(&located.dir)?;
         let old_markdown = fs::read_to_string(files_dir.join("content.md")).unwrap_or_default();
-        let base = item.chat.clone().unwrap_or_else(|| incoming.clone());
-        let normalized_source = crate::chat::normalize_source_url(
-            if incoming.source_url.trim().is_empty() {
-                payload.source.url.trim()
-            } else {
-                incoming.source_url.trim()
-            },
+        let mut base = item.chat.clone().unwrap_or_else(|| incoming.clone());
+        crate::chat::scrub_chat_archive(&mut base);
+        let normalized_source = crate::article::scrub_share_token_url(
+            &crate::chat::normalize_source_url(
+                if incoming.source_url.trim().is_empty() {
+                    payload.source.url.trim()
+                } else {
+                    incoming.source_url.trim()
+                },
+            ),
         );
         // 本地已落盘图片（`files/inline/…`）与本次远端/内联重试图片的可靠对应：
         // 只采信旧归档里同 URL 已记录本地路径的图片块，以及本次已解析且内容寻址路径唯一的图片；
@@ -4541,6 +4556,7 @@ impl Fullfold {
         if !title.is_empty() {
             merged.title = title.clone();
         }
+        crate::chat::scrub_chat_archive(&mut merged);
 
         // 新轮次配图：只落盘尚未本地化的图片，旧轮次已有本地路径原样保留。
         let mut resolved_by_url: HashMap<&str, &DownloadResult> = HashMap::new();
@@ -4814,6 +4830,7 @@ impl Fullfold {
             item.failed_images = capture::unique_failed_image_urls(&failed_pairs);
             item.failed_images_dismissed = false;
         }
+        crate::model::scrub_public_item_fields(&mut item);
         let was_dirty = self.mark_dirty()?;
         write_item_json(&located.dir, &item)?;
         let db = self.db()?;
@@ -5053,6 +5070,11 @@ impl Fullfold {
         let mut article_for_closure = article.clone();
         article_for_closure.markdown =
             crate::article::scrub_share_token_urls_in_text(&article.markdown);
+        article_for_closure.text =
+            crate::article::scrub_share_token_urls_in_text(&article.text);
+        if let Some(chat) = article_for_closure.chat.as_mut() {
+            crate::chat::scrub_chat_archive(chat);
+        }
 
         let result = (|| -> Result<()> {
             let staging = staged.payload();
@@ -5313,6 +5335,7 @@ impl Fullfold {
                 if let Some(canonical) = chat_source_url.as_deref() {
                     mapped.source_url = canonical.to_string();
                 }
+                crate::chat::scrub_chat_archive(&mut mapped);
                 mapped
             });
             let rewritten = match &chat_mapped {
@@ -5377,7 +5400,7 @@ impl Fullfold {
                 payload.source.private_url.as_deref(),
                 stored_source_url.as_deref().unwrap_or(""),
             );
-            let item = ItemJson {
+            let mut item = ItemJson {
                 schema_version: crate::model::ITEM_SCHEMA_VERSION,
                 id: id.clone(),
                 title: title.clone(),
@@ -5451,6 +5474,7 @@ impl Fullfold {
                 extra: Default::default(),
             };
 
+            crate::model::scrub_public_item_fields(&mut item);
             atomic_write(
                 &staging.join("files").join("content.md"),
                 rewritten.as_bytes(),

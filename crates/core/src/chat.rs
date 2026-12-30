@@ -113,6 +113,39 @@ pub struct ChatArchive {
     pub updated_at: String,
 }
 
+/// 清洗对话归档内全部结构化文本字段（提问、回答块 text/url/prompt/alt/title 等），
+/// 保留本地图片路径与合法内容；供首存、续存与导出公开投影统一调用。
+pub fn scrub_chat_archive(archive: &mut ChatArchive) {
+    let clean = crate::article::scrub_share_token_urls_in_text;
+    let clean_opt = |value: &mut Option<String>| {
+        if let Some(text) = value.as_mut() {
+            *text = clean(text);
+        }
+    };
+    archive.platform = clean(&archive.platform);
+    archive.platform_label = clean(&archive.platform_label);
+    clean_opt(&mut archive.model);
+    archive.title = clean(&archive.title);
+    archive.source_url = crate::article::scrub_share_token_url(&archive.source_url);
+    archive.scope = clean(&archive.scope);
+    clean_opt(&mut archive.clip);
+    archive.captured_at = clean(&archive.captured_at);
+    archive.updated_at = clean(&archive.updated_at);
+    for round in &mut archive.rounds {
+        round.question = clean(&round.question);
+        for block in &mut round.answer {
+            block.kind = clean(&block.kind);
+            block.text = clean(&block.text);
+            clean_opt(&mut block.lang);
+            clean_opt(&mut block.url);
+            clean_opt(&mut block.local_path);
+            clean_opt(&mut block.prompt);
+            clean_opt(&mut block.alt);
+            clean_opt(&mut block.title);
+        }
+    }
+}
+
 fn default_scope() -> String {
     "whole".to_string()
 }

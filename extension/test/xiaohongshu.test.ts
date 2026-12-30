@@ -673,6 +673,65 @@ describe('小红书真页缺陷回归：日期/噪音图/URL 去敏', () => {
     );
   });
 
+  it('scrubXhsUrlText 处理协议相对、嵌套、实体 scheme、括号、fragment 与后缀且保留合法参数', () => {
+    const clean = `https://www.xiaohongshu.com/explore/${NOTE_ID}`;
+    const proto = `//www.xiaohongshu.com/explore/${NOTE_ID}`;
+    expect(scrubXhsUrlText(`**${clean}?xsec_token=TOK**`)).toBe(`**${clean}**`);
+    expect(scrubXhsUrlText(`Ends with ${clean}?xsec_token=TOK.`)).toBe(`Ends with ${clean}.`);
+    expect(scrubXhsUrlText(`__${clean}?xsec_token=TOK__`)).toBe(`__${clean}__`);
+    expect(scrubXhsUrlText(`~${clean}?xsec_token=TOK~`)).toBe(`~${clean}~`);
+    expect(scrubXhsUrlText(`[link](${clean}?foo=(bar)&xsec_token=TOK)`)).toBe(
+      `[link](${clean}?foo=(bar))`,
+    );
+    expect(scrubXhsUrlText(`[frag](${clean}?a=1#xsec_token=TOK)`)).toBe(
+      `[frag](${clean}?a=1)`,
+    );
+    expect(scrubXhsUrlText(`[frag2](${clean}#section&xsec_token=TOK)`)).toBe(
+      `[frag2](${clean}#section)`,
+    );
+    expect(scrubXhsUrlText(`[frag3](${clean}?a=1#section)`)).toBe(
+      `[frag3](${clean}?a=1#section)`,
+    );
+    expect(scrubXhsUrlText(`[proto](${proto}?xsec_token=TOK)`)).toBe(`[proto](${proto})`);
+    expect(
+      scrubXhsUrlText(`https&#58;//www.xiaohongshu.com/explore/${NOTE_ID}?xsec_token=TOK`),
+    ).toBe(clean);
+    expect(
+      scrubXhsUrlText(`https%3A//www.xiaohongshu.com/explore/${NOTE_ID}?xsec_token=TOK`),
+    ).toBe(clean);
+    expect(
+      scrubXhsUrlText(
+        `https%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F${NOTE_ID}%3Fxsec_token%3DTOK`,
+      ),
+    ).toBe(`https%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F${NOTE_ID}`);
+    expect(scrubXhsUrlText(`[redirect](https://example.com/go?u=${clean}?xsec_token=TOK)`)).toBe(
+      `[redirect](https://example.com/go?u=${clean})`,
+    );
+    expect(
+      scrubXhsUrlText(
+        `https://example.com/go?u=https%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F${NOTE_ID}%3Fxsec_token%3DTOK`,
+      ),
+    ).toBe(`https://example.com/go?u=https%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F${NOTE_ID}`);
+    expect(
+      scrubXhsUrlText(
+        `https://www.xiaohongshu.com/user/profile/alice?tab=notes&xsec_token=TOK`,
+      ),
+    ).toBe('https://www.xiaohongshu.com/user/profile/alice?tab=notes');
+    expect(
+      scrubXhsUrlText('https://example.com/post?xsec_token=KEEP&utm_source=keep'),
+    ).toBe('https://example.com/post?xsec_token=KEEP&utm_source=keep');
+    expect(scrubXhsUrlText('//example.com/a?xsec_token=KEEP')).toBe(
+      '//example.com/a?xsec_token=KEEP',
+    );
+    expect(scrubXhsUrlText(`*${clean}?xsec_token=TOK*`)).toBe(`*${clean}*`);
+    expect(scrubXhsUrlText(`${clean}?q=a*b&xsec_token=TOK`)).toBe(`${clean}?q=a*b`);
+    expect(
+      scrubXhsUrlText(
+        `https://example.com/go?u=https%253A%252F%252Fwww.xiaohongshu.com%252Fexplore%252F${NOTE_ID}%253Fxsec_token%253DTOK`,
+      ),
+    ).toBe(`https://example.com/go?u=https%253A%252F%252Fwww.xiaohongshu.com%252Fexplore%252F${NOTE_ID}`);
+  });
+
   it('xhsPrivateOpenUrl 只保留 xsec_token；其它站点/非笔记/缺 token 返回空', () => {
     const id = '6b2a736d000000000902d745';
     expect(

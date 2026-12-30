@@ -595,9 +595,57 @@ pub(crate) fn touch_item_json(item: &mut ItemJson, at_ms: i64) {
     item.rev = item.rev.saturating_add(1);
 }
 
-/// 原子写 `item.json`；写盘前自动 touch（补 `updated_at` 并递增 `rev`）。
+/// 递归清洗 JSON 值中的全部公开字符串（对象键、数字与私有字段另由调用方保留/排除）。
+fn scrub_public_json_strings(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::String(text) => {
+            *text = crate::article::scrub_share_token_urls_in_text(text);
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                scrub_public_json_strings(item);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for item in map.values_mut() {
+                scrub_public_json_strings(item);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// 原地清洗 `ItemJson` 的全部公开字段（含嵌套 chat/highlights/notes/videos/extra），
+/// 唯一例外是本机私有 `source_open_url`（保留最小化后的打开链接）。
+pub(crate) fn scrub_public_item_fields(item: &mut ItemJson) {
+    let private = item.source_open_url.clone();
+    if let Ok(mut value) = serde_json::to_value(&*item) {
+        scrub_public_json_strings(&mut value);
+        if let Ok(mut cleaned) = serde_json::from_value::<ItemJson>(value) {
+            cleaned.source_open_url = private;
+            *item = cleaned;
+        }
+    }
+}
+
+/// 统一公开投影：导出的 `item.json` 与 `manifest.json` 必须从同一份脱敏副本派生。
+/// 清空私有 `source_open_url` 并递归清洗全部公开字符串；不修改库内原记录。
+pub(crate) fn public_item_projection(item: &ItemJson) -> ItemJson {
+    let mut projected = item.clone();
+    projected.source_open_url = None;
+    if let Ok(mut value) = serde_json::to_value(&projected) {
+        scrub_public_json_strings(&mut value);
+        if let Ok(cleaned) = serde_json::from_value::<ItemJson>(value) {
+            return cleaned;
+        }
+    }
+    projected
+}
+
+/// 原子写 `item.json`；写盘前统一清洗公开字段（保留私有 `source_open_url`）并自动 touch。
 pub(crate) fn write_item_json(item_dir: &Path, item: &ItemJson) -> Result<()> {
     let mut touched = item.clone();
+    scrub_public_item_fields(&mut touched);
     touch_item_json(&mut touched, now_ms());
     atomic_write_json(&item_dir.join("item.json"), &touched)
 }

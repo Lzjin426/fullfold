@@ -292,21 +292,9 @@ impl Fullfold {
                 }
                 Err(error) => return Err(fail(&temp_dir, error)),
             }
-            let mut sanitized = item.json.clone();
-            // 私有打开链接只属于本机图库（小红书最小分享参数），导出包永不包含；
-            // 公开来源/视频页/对话来源也在此做最后一道脱敏兜底。
-            sanitized.source_open_url = None;
-            sanitized.source_url = sanitized
-                .source_url
-                .take()
-                .map(|url| crate::article::scrub_share_token_url(&url))
-                .filter(|url| !url.trim().is_empty());
-            for video in &mut sanitized.videos {
-                video.page_url = crate::article::scrub_share_token_url(&video.page_url);
-            }
-            if let Some(chat) = sanitized.chat.as_mut() {
-                chat.source_url = crate::article::scrub_share_token_url(&chat.source_url);
-            }
+            // 统一公开投影：导出 item.json 与 manifest.json 必须共享同一份脱敏副本；
+            // 清空私有 source_open_url 并递归清洗全部公开/嵌套字段，绝不修改库内原记录。
+            let mut sanitized = crate::model::public_item_projection(&item.json);
             if options.redact_local_paths {
                 sanitized.source_path = None;
                 sanitized.quiet_doc = None;
@@ -321,20 +309,19 @@ impl Fullfold {
             file_rels.push(item_json_rel.clone());
             file_rels.sort();
             file_rels.dedup();
-            let folder_paths: Vec<String> = item
-                .json
+            let folder_paths: Vec<String> = sanitized
                 .folders
                 .iter()
                 .filter_map(|id| folder_display_path(&library, id))
                 .collect();
             let markdown_rel = if options.markdown {
-                let body = if item.json.kind == ItemKind::Article {
+                let body = if sanitized.kind == ItemKind::Article {
                     match fs::read_to_string(item.dir.join("files").join("content.md")) {
                         Ok(text) => Some(text),
                         Err(error) => {
                             push_issue(
                                 &mut issues,
-                                format!("{}#{}", item_rel_dir, item.json.id),
+                                format!("{}#{}", item_rel_dir, sanitized.id),
                                 format!("正文读取失败：{}", friendly_io_reason(&error)),
                             );
                             None
@@ -344,9 +331,9 @@ impl Fullfold {
                     None
                 };
                 let links = markdown_links(item);
-                let (md_rel, md_dir_rel) = build_markdown_path(&library, &item.json);
+                let (md_rel, md_dir_rel) = build_markdown_path(&library, &sanitized);
                 let document =
-                    render_markdown_document(&item.json, body.as_deref(), &links, &md_dir_rel);
+                    render_markdown_document(&sanitized, body.as_deref(), &links, &md_dir_rel);
                 let md_abs = temp_dir.join(&md_rel);
                 if let Some(parent) = md_abs.parent() {
                     if let Err(error) = fs::create_dir_all(parent) {
@@ -366,33 +353,33 @@ impl Fullfold {
                 .map(|rel| format!("{item_rel_dir}/{rel}"))
                 .collect();
             manifest_items.push(ManifestItem {
-                id: item.json.id.clone(),
-                kind: item.json.kind.as_json(),
-                title: item.json.title.clone(),
-                added_at: item.json.added_at.clone(),
-                updated_at: item.json.updated_at.clone(),
-                rev: item.json.rev,
-                original_filename: item.json.original_filename.clone(),
-                ext: item.json.ext.clone(),
-                bytes: item.json.bytes,
-                width: item.json.width,
-                height: item.json.height,
-                sha256: item.json.sha256.clone(),
-                tags: normalize_tags(&item.json.tags),
-                folder_ids: item.json.folders.clone(),
+                id: sanitized.id.clone(),
+                kind: sanitized.kind.as_json(),
+                title: sanitized.title.clone(),
+                added_at: sanitized.added_at.clone(),
+                updated_at: sanitized.updated_at.clone(),
+                rev: sanitized.rev,
+                original_filename: sanitized.original_filename.clone(),
+                ext: sanitized.ext.clone(),
+                bytes: sanitized.bytes,
+                width: sanitized.width,
+                height: sanitized.height,
+                sha256: sanitized.sha256.clone(),
+                tags: normalize_tags(&sanitized.tags),
+                folder_ids: sanitized.folders.clone(),
                 folder_paths,
-                rating: item.json.rating.min(5),
-                source_url: item.json.source_url.clone(),
-                author: item.json.author.clone(),
-                published_at: item.json.published_at.clone(),
-                exif: item.json.exif.clone(),
-                excerpt: item.json.excerpt.clone(),
-                note: item.json.note.clone(),
-                highlights: item.json.highlights.clone(),
-                image_notes: item.json.image_notes.clone(),
-                video_notes: item.json.video_notes.clone(),
-                is_live_photo: item.json.is_live_photo,
-                duration_ms: item.json.duration_ms,
+                rating: sanitized.rating.min(5),
+                source_url: sanitized.source_url.clone(),
+                author: sanitized.author.clone(),
+                published_at: sanitized.published_at.clone(),
+                exif: sanitized.exif.clone(),
+                excerpt: sanitized.excerpt.clone(),
+                note: sanitized.note.clone(),
+                highlights: sanitized.highlights.clone(),
+                image_notes: sanitized.image_notes.clone(),
+                video_notes: sanitized.video_notes.clone(),
+                is_live_photo: sanitized.is_live_photo,
+                duration_ms: sanitized.duration_ms,
                 library_dir: item_rel_dir.clone(),
                 item_json: item_json_rel,
                 markdown_path: markdown_rel,
@@ -410,7 +397,9 @@ impl Fullfold {
             canceling: false,
         });
         // ---------- 2. README ----------
-        let readme = export_readme(library.name.trim());
+        let readme = export_readme(&crate::article::scrub_share_token_urls_in_text(
+            library.name.trim(),
+        ));
         if let Err(error) = fs::write(temp_dir.join(EXPORT_README_NAME), readme.as_bytes()) {
             return Err(fail(&temp_dir, error.into()));
         }
@@ -449,7 +438,7 @@ impl Fullfold {
             },
             library: ExportLibraryInfo {
                 id: library.id.clone(),
-                name: library.name.clone(),
+                name: crate::article::scrub_share_token_urls_in_text(&library.name),
             },
             options: ExportOptionsEcho {
                 markdown: options.markdown,
@@ -800,12 +789,17 @@ fn copy_item_tree(
             fs::create_dir_all(parent)?;
         }
         copy_stream_no_hash(entry.path(), &target, cancel)?;
-        if matches!(rel.as_str(), "files/content.md" | "files/snapshot.html" | "video.json") {
-            if let Ok(text) = fs::read_to_string(&target) {
-                let cleaned = crate::article::scrub_share_token_urls_in_text(&text);
-                if cleaned != text {
-                    fs::write(&target, cleaned.as_bytes())?;
-                }
+        // 导出副本兜底：条目树下所有可读文本（正文/快照/video.json/versions/*.md 与其它历史文本）
+        // 一律扫描脱敏；旧记录本地文件不改，只在导出副本清洗。
+        if let Ok(meta) = fs::metadata(&target)
+            && meta.len() <= 16 * 1024 * 1024
+            && let Ok(bytes) = fs::read(&target)
+            && !bytes.contains(&0)
+            && let Ok(text) = std::str::from_utf8(&bytes)
+        {
+            let cleaned = crate::article::scrub_share_token_urls_in_text(text);
+            if cleaned != text {
+                fs::write(&target, cleaned.as_bytes())?;
             }
         }
         files.push(rel);
@@ -836,7 +830,13 @@ fn folder_display_path(library: &LibraryJson, id: &str) -> Option<String> {
     if chain.is_empty() {
         None
     } else {
-        Some(chain.iter().map(|folder| folder.name.clone()).collect::<Vec<_>>().join(" / "))
+        Some(crate::article::scrub_share_token_urls_in_text(
+            &chain
+                .iter()
+                .map(|folder| folder.name.clone())
+                .collect::<Vec<_>>()
+                .join(" / "),
+        ))
     }
 }
 
@@ -855,14 +855,17 @@ fn export_folders(library: &LibraryJson) -> Vec<ExportFolder> {
         .folders
         .iter()
         .filter(|folder| folder.deleted_at.is_none())
-        .map(|folder| ExportFolder {
-            id: folder.id.clone(),
-            name: folder.name.clone(),
-            parent: folder.parent.clone(),
-            path: folder_display_path(library, &folder.id)
-                .unwrap_or_else(|| folder.name.clone()),
-            color: folder.color.clone(),
-            icon: crate::icon_style::sanitize_icon_spec(folder.icon.as_ref()),
+        .map(|folder| {
+            let name = crate::article::scrub_share_token_urls_in_text(&folder.name);
+            let path = folder_display_path(library, &folder.id).unwrap_or_else(|| name.clone());
+            ExportFolder {
+                id: folder.id.clone(),
+                name,
+                parent: folder.parent.clone(),
+                path,
+                color: folder.color.clone(),
+                icon: crate::icon_style::sanitize_icon_spec(folder.icon.as_ref()),
+            }
         })
         .collect();
     folders.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.id.cmp(&b.id)));
@@ -871,22 +874,25 @@ fn export_folders(library: &LibraryJson) -> Vec<ExportFolder> {
 
 fn library_tags(library: &LibraryJson, items: &[ExportItem]) -> Vec<String> {
     let mut set: BTreeSet<String> = BTreeSet::new();
+    let clean_tag = |tag: &str| {
+        crate::article::scrub_share_token_urls_in_text(tag.trim()).to_lowercase()
+    };
     for tag in library.clip_tags.iter().chain(library.gallery_tags.iter()) {
-        let trimmed = tag.trim().to_lowercase();
+        let trimmed = clean_tag(tag);
         if !trimmed.is_empty() {
             set.insert(trimmed);
         }
     }
     for item in items {
         for tag in &item.json.tags {
-            let trimmed = tag.trim().to_lowercase();
+            let trimmed = clean_tag(tag);
             if !trimmed.is_empty() {
                 set.insert(trimmed);
             }
         }
     }
     for tag in library.tag_styles.keys() {
-        let trimmed = tag.trim().to_lowercase();
+        let trimmed = clean_tag(tag);
         if !trimmed.is_empty() {
             set.insert(trimmed);
         }

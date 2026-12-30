@@ -420,7 +420,7 @@ impl Fullfold {
             return Ok(duplicate);
         }
         let folders = self.valid_capture_folders(&request.folders)?;
-        let item = ItemJson {
+        let mut item = ItemJson {
             schema_version: crate::model::VIDEO_ITEM_SCHEMA_VERSION,
             id: id.clone(),
             title,
@@ -499,6 +499,7 @@ impl Fullfold {
                     &poster.bytes,
                 )?;
             }
+            crate::model::scrub_public_item_fields(&mut item);
             write_item_json(staging, &item)?;
             if let Some(parent) = final_dir.parent() {
                 std::fs::create_dir_all(parent)?;
