@@ -75,55 +75,27 @@ export function cleanXhsUrl(raw: string): string {
 }
 
 const URL_SUFFIX_CHARS = new Set(['.', ',', '!', '?', ';', ':', '_', '~', '*']);
-const CHINESE_URL_DELIMITERS = '，。；、！？：）】》';
+const CHINESE_URL_DELIMITERS = '，。、！：）】》';
 
 function decodeHtmlEntitiesLite(input: string): string {
-  const codePoint = (value: number, fallback: string): string => {
-    if (!Number.isFinite(value) || value < 0 || value > 0x10ffff) return fallback;
-    try {
-      return String.fromCodePoint(value);
-    } catch {
-      return fallback;
+  if (!input.includes('&')) return input;
+  let out = '';
+  let i = 0;
+  while (i < input.length) {
+    if (input[i] === '&') {
+      const entity = htmlEntityAt(input, i);
+      if (entity) {
+        out += entity[0];
+        i += entity[1];
+        continue;
+      }
     }
-  };
-  return input
-    .replace(/&#x([0-9a-f]+);?/gi, (m, hex: string) => codePoint(parseInt(hex, 16), m))
-    .replace(/&#([0-9]+);?/g, (m, dec: string) => codePoint(parseInt(dec, 10), m))
-    .replace(/&(colon|quest|amp|quot|apos|lt|gt|nbsp|sol);/gi, (m, name: string) => {
-      const map: Record<string, string> = {
-        colon: ':',
-        quest: '?',
-        amp: '&',
-        quot: '"',
-        apos: "'",
-        lt: '<',
-        gt: '>',
-        nbsp: '\u00a0',
-        sol: '/',
-        semi: ';',
-        num: '#',
-        percnt: '%',
-        equals: '=',
-        commat: '@',
-        period: '.',
-        comma: ',',
-        plus: '+',
-        lowbar: '_',
-        excl: '!',
-        ast: '*',
-        tilde: '~',
-        lpar: '(',
-        rpar: ')',
-        lsqb: '[',
-        rsqb: ']',
-        lcub: '{',
-        rcub: '}',
-        hyphen: '-',
-        tab: String.fromCharCode(9),
-        newline: String.fromCharCode(10),
-      };
-      return map[name.toLowerCase()] ?? m;
-    });
+    const code = input.codePointAt(i)!;
+    const ch = String.fromCodePoint(code);
+    out += ch;
+    i += ch.length;
+  }
+  return out;
 }
 
 const HTML_NAMED_ENTITIES: Record<string, string> = {
@@ -479,7 +451,7 @@ function classifyHost(rawHost: string): HostClass {
   }
   const mapped = mapHostUnicode(decoded);
   const trimmed = mapped.trim().replace(/^\.+|\.+$/g, '').toLowerCase();
-  if (!trimmed || /[\s\x00-\x1f]/.test(trimmed)) return 'uncertain';
+  if (!trimmed || /[\s -]/.test(trimmed) || /[/?#]/.test(trimmed)) return 'uncertain';
   try {
     const parsed = new URL(`http://${trimmed}/`);
     const normalized = parsed.hostname.replace(/\.+$/g, '').toLowerCase();
@@ -1389,17 +1361,10 @@ function scrubEncodedCandidatesTop(raw: string, depth: number): string {
       i += 1;
       continue;
     }
-    let candidateEnd = suffixStart;
-    if (start > 0 && raw[start - 1] === '=') {
-      const ampIndex = raw.slice(start, suffixStart).search(/[&;]/);
-      if (ampIndex >= 0 && !raw.slice(start, start + ampIndex).includes('?')) {
-        candidateEnd = start + ampIndex;
-      }
-    }
-    const candidate = raw.slice(start, candidateEnd);
-    const suffix = raw.slice(candidateEnd, rawEnd);
-    const value = scrubLayeredPercentUrls(candidate, depth + 1);
-    if (value !== candidate) {
+    const candidate = raw.slice(start, suffixStart);
+    const suffix = raw.slice(suffixStart, rawEnd);
+    const value = cleanTopEncodedCandidate(candidate, depth + 1);
+    if (value !== null && value !== candidate) {
       if (!changed) changed = true;
       out += raw.slice(cursor, start) + value + suffix;
       cursor = rawEnd;
@@ -1416,30 +1381,48 @@ function scrubEncodedCandidatesTop(raw: string, depth: number): string {
 
 function scrubBareXhsHostsTop(raw: string, depth: number): string {
   if (raw.length < 25 || depth > 30) return raw;
+  let scan = raw;
+  let view: LayerView | null = null;
+  if (!isAsciiString(raw) || raw.includes('&')) {
+    view = normalizeStructureView(rootView(raw));
+    scan = view.text;
+  }
   const needle = 'xiaohongshu.com';
-  const normalized = hasNonAscii(raw) ? normalizeHostWithMap(raw) : null;
-  const scan = normalized ? normalized[0] : raw;
-  const normMap = normalized ? normalized[1] : null;
   const lower = scan.toLowerCase();
   const resumeIndex = (rawPos: number): number => {
-    if (!normMap) return rawPos;
-    const index = normMap.findIndex((span) => span.start >= rawPos);
-    return index < 0 ? normMap.length : index;
+    if (!view) return rawPos;
+    const index = view.map.findIndex((span) => span.start >= rawPos);
+    return index < 0 ? view.map.length : index;
   };
   let out = '';
   let changed = false;
   let cursor = 0;
   let i = 0;
   while (i + needle.length <= lower.length) {
-    if (lower[i] !== 'x' || lower.slice(i, i + needle.length) !== needle) {
+    if (lower[i] !== 'x' || !lower.startsWith(needle, i)) {
       i += 1;
       continue;
     }
     let hostStart = i;
     while (hostStart > 0 && /[a-zA-Z0-9._%-]/.test(scan[hostStart - 1]!)) hostStart -= 1;
-    if (hostStart > 0 && /[a-zA-Z0-9/:._%-]/.test(scan[hostStart - 1]!)) {
+    const rawHostStart = view ? (view.map[hostStart]?.start ?? raw.length) : hostStart;
+    if (rawHostStart >= raw.length) {
       i += needle.length;
       continue;
+    }
+    if (hostStart > 0) {
+      const prev = scan[hostStart - 1]!;
+      const rawPrev = rawHostStart > 0 ? raw[rawHostStart - 1]! : '';
+      const rawPrevEncodedSep =
+        rawHostStart > 0 &&
+        (raw.charCodeAt(rawHostStart - 1) >= 0x80 || rawPrev === ';' || rawPrev === '%');
+      const blocked =
+        /[a-zA-Z0-9._%-]/.test(prev) ||
+        (('/:').includes(prev) && !rawPrevEncodedSep);
+      if (blocked) {
+        i += needle.length;
+        continue;
+      }
     }
     let hostEnd = i + needle.length;
     while (hostEnd < scan.length && scan[hostEnd] === '.') hostEnd += 1;
@@ -1454,11 +1437,6 @@ function scrubBareXhsHostsTop(raw: string, depth: number): string {
       continue;
     }
     if (hostEnd >= scan.length || !'/?#'.includes(scan[hostEnd]!)) {
-      i += needle.length;
-      continue;
-    }
-    const rawHostStart = normMap ? (normMap[hostStart]?.start ?? raw.length) : hostStart;
-    if (rawHostStart >= raw.length) {
       i += needle.length;
       continue;
     }
@@ -1703,25 +1681,18 @@ function candidateParsesAsUrl(rawCandidate: string): boolean {
 
 function cleanCandidateWithLayers(candidateRaw: string, depth: number): string | null {
   if (!candidateRaw.trim() || depth > 30) return null;
-  const decodedEntities = decodeHtmlEntitiesLite(candidateRaw);
-  const lower = decodedEntities.toLowerCase();
   if (
-    decodedEntities.startsWith('//') ||
-    lower.startsWith('http://') ||
-    lower.startsWith('https://') ||
-    lower.startsWith('http:/') ||
-    lower.startsWith('https:/') ||
-    lower.startsWith('http%3a//') ||
-    lower.startsWith('https%3a//')
+    candidateRaw.length >= 4096 &&
+    isFullyPercentEncodedAscii(candidateRaw)
   ) {
-    return cleanUrlCandidate(candidateRaw, depth);
+    const fast = cleanFullyPercentEncodedCandidate(candidateRaw, depth);
+    if (fast !== null) return fast;
   }
-  const layered = scrubLayeredPercentUrls(candidateRaw, depth + 1);
-  if (layered !== candidateRaw) return layered;
-  if (candidateRaw.includes('%') || candidateRaw.includes('&')) {
-    return cleanUrlCandidate(candidateRaw, depth);
-  }
-  return null;
+  const root = normalizeStructureView(rootView(candidateRaw));
+  const spans = cleanViewCandidate(root, depth + 1, true);
+  if (!spans || !spans.length) return null;
+  const out = applyRawSpans(candidateRaw, spans);
+  return out !== candidateRaw ? out : null;
 }
 
 function findNextHttp(lower: string, from: number): number | null {
@@ -1763,6 +1734,577 @@ function candidateStartBeforeSlashes(raw: string, slashPos: number): number | nu
   }
   if (slashPos === 0 || !/[a-zA-Z0-9._%-]/.test(raw[slashPos - 1]!)) return slashPos;
   return null;
+}
+
+type LayerView = { text: string; map: ByteSpan[] };
+
+function rootView(raw: string): LayerView {
+  const map: ByteSpan[] = [];
+  for (let i = 0; i < raw.length; i += 1) map.push({ start: i, end: i + 1 });
+  return { text: raw, map };
+}
+
+function composeLocalMap(local: ByteSpan[], parent: ByteSpan[]): ByteSpan[] {
+  return local.map((span) => {
+    const start = parent[span.start]?.start ?? 0;
+    const end = span.end > span.start ? (parent[span.end - 1]?.end ?? start) : start;
+    return { start, end };
+  });
+}
+
+function viewSlice(view: LayerView, start: number, end: number): LayerView {
+  const s = Math.max(0, Math.min(view.text.length, start));
+  const e = Math.max(s, Math.min(view.text.length, end));
+  if (s === e) return { text: '', map: [] };
+  return { text: view.text.slice(s, e), map: view.map.slice(s, e) };
+}
+
+function viewRawSpan(view: LayerView, start: number, end: number): ByteSpan | null {
+  if (start >= end || end > view.map.length) return null;
+  const a = view.map[start]!.start;
+  const b = view.map[end - 1]!.end;
+  return a < b ? { start: a, end: b } : null;
+}
+
+function viewEntityOnce(view: LayerView): LayerView | null {
+  const decoded = decodeEntitiesOnceWithMap(view.text);
+  if (!decoded) return null;
+  return { text: decoded[0], map: composeLocalMap(decoded[1], view.map) };
+}
+
+function viewNfkc(view: LayerView): LayerView {
+  if (isAsciiString(view.text)) return view;
+  const out: { text: string; map: ByteSpan[] } = { text: '', map: [] };
+  for (let i = 0; i < view.text.length; ) {
+    const code = view.text.codePointAt(i)!;
+    const ch = String.fromCodePoint(code);
+    const mapped = mapHostUnicode(ch);
+    const rawStart = view.map[i]?.start ?? 0;
+    const rawEnd = view.map[i + ch.length - 1]?.end ?? rawStart;
+    for (const mch of mapped) pushMappedChar(out, mch, rawStart, rawEnd);
+    i += ch.length;
+  }
+  return out;
+}
+
+function normalizeStructureView(view: LayerView): LayerView {
+  let current = view;
+  for (let k = 0; k < 8; k += 1) {
+    const next = viewEntityOnce(current);
+    if (!next) break;
+    current = next;
+  }
+  return viewNfkc(current);
+}
+
+function viewPercentChild(view: LayerView): LayerView | null {
+  if (!view.text.includes('%')) return null;
+  const decoded = decodePercentOnceWithMap(view.text);
+  if (!decoded || decoded[0] === view.text) return null;
+  return { text: decoded[0], map: composeLocalMap(decoded[1], view.map) };
+}
+
+function effectiveNestedMode(mode: ParamDropMode): ParamDropMode {
+  return mode === 'none' ? 'sensitive' : mode;
+}
+
+function isFullyPercentEncodedAscii(input: string): boolean {
+  if (input.length < 3 || input.length % 3 !== 0) return false;
+  for (let i = 0; i < input.length; i += 3) {
+    if (
+      input[i] !== '%' ||
+      hexNibble(input.charCodeAt(i + 1)) === null ||
+      hexNibble(input.charCodeAt(i + 2)) === null
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function decodeFullyPercentAscii(input: string): string | null {
+  if (input.length % 3 !== 0) return null;
+  const bytes = new Uint8Array(input.length / 3);
+  for (let i = 0, k = 0; i < input.length; i += 3, k += 1) {
+    if (input[i] !== '%') return null;
+    const high = hexNibble(input.charCodeAt(i + 1));
+    const low = hexNibble(input.charCodeAt(i + 2));
+    if (high === null || low === null) return null;
+    bytes[k] = (high << 4) | low;
+  }
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+function cleanFullyPercentEncodedCandidate(raw: string, depth: number): string | null {
+  if (depth > 30 || !isFullyPercentEncodedAscii(raw)) return null;
+  let current = raw;
+  let steps = 0;
+  while (steps < 24 && isFullyPercentEncodedAscii(current)) {
+    const next = decodeFullyPercentAscii(current);
+    if (next === null || next === current) break;
+    current = next;
+    steps += 1;
+  }
+  if (steps === 0) return null;
+  const leafRoot = normalizeStructureView(rootView(current));
+  const leafSpans = scanEmbeddedUrlsInView(leafRoot, depth + 1);
+  if (!leafSpans.length) return null;
+  let mapped = leafSpans;
+  for (let k = 0; k < steps; k += 1) {
+    mapped = mapped
+      .filter((span) => span.start < span.end)
+      .map((span) => ({ start: span.start * 3, end: span.end * 3 }));
+  }
+  return applyRawSpans(raw, mapped);
+}
+
+function validStructuralScheme(scheme: string): boolean {
+  return /^[a-zA-Z][a-zA-Z0-9+.-]{0,31}$/.test(scheme);
+}
+
+function findEmbeddedUrlStart(text: string, from: number): [number, boolean] | null {
+  const lower = text.toLowerCase();
+  for (let i = from; i < text.length; i += 1) {
+    const prev = i > 0 ? text[i - 1]! : '';
+    if (!/[a-zA-Z0-9]/.test(prev)) {
+      for (const scheme of ['https://', 'http://', 'https:/', 'http:/']) {
+        if (lower.startsWith(scheme, i)) return [i, false];
+      }
+    }
+    if (text.startsWith('//', i)) {
+      if (!/[a-zA-Z0-9._%-]/.test(prev) && prev !== String.fromCharCode(92)) {
+        let schemeStart = i;
+        while (schemeStart > 0 && /[a-zA-Z0-9+.-]/.test(text[schemeStart - 1]!)) schemeStart -= 1;
+        if (
+          schemeStart > 0 &&
+          text[schemeStart - 1] === ':' &&
+          validStructuralScheme(text.slice(schemeStart, i))
+        ) {
+          return [schemeStart, false];
+        }
+        return [i, false];
+      }
+    }
+    if (lower.startsWith('xiaohongshu.com', i)) {
+      let hostStart = i;
+      while (hostStart > 0 && /[a-zA-Z0-9._%-]/.test(text[hostStart - 1]!)) hostStart -= 1;
+      if (hostStart === 0 || !/[a-zA-Z0-9._%-@]/.test(text[hostStart - 1]!)) {
+        return [hostStart, true];
+      }
+    }
+  }
+  return null;
+}
+
+function scanEmbeddedUrlsInView(view: LayerView, depth: number): ByteSpan[] {
+  if (depth > 30 || !view.text) return [];
+  const spans: ByteSpan[] = [];
+  let cursor = 0;
+  while (cursor < view.text.length) {
+    const found = findEmbeddedUrlStart(view.text, cursor);
+    if (!found) break;
+    const [start, bare] = found;
+    const [suffixStart, rawEnd] = scanUrlEnd(
+      view.text,
+      start,
+      quoteTerminatorBefore(view.text, start),
+    );
+    if (suffixStart <= start) {
+      cursor = start + 1;
+      continue;
+    }
+    const candidate = viewSlice(view, start, suffixStart);
+    const cleaned = cleanViewCandidate(candidate, depth + 1, bare);
+    if (cleaned) spans.push(...cleaned);
+    cursor = Math.max(start + 1, rawEnd);
+  }
+  return spans;
+}
+
+function cleanSmallValueView(view: LayerView, mode: ParamDropMode, depth: number): ByteSpan[] {
+  if (depth > 30 || !view.text) return [];
+  const v = normalizeStructureView(view);
+  const spans = scanEmbeddedUrlsInView(v, depth);
+  spans.push(...cleanValueSyntaxView(v, mode, depth + 1)[0]);
+  if (v.text.includes('%')) {
+    const child = viewPercentChild(v);
+    if (child) {
+      spans.push(
+        ...cleanSmallValueView(
+          normalizeStructureView(child),
+          effectiveNestedMode(mode),
+          depth + 1,
+        ),
+      );
+    }
+  }
+  return spans;
+}
+
+function cleanParamsView(
+  view: LayerView,
+  mode: ParamDropMode,
+  depth: number,
+): [ByteSpan[], boolean] {
+  if (depth > 30 || !view.text) return [[], false];
+  const text = view.text;
+  const tokens: { start: number; end: number; sep: number | null }[] = [];
+  let tokenStart = 0;
+  let pendingSep: number | null = null;
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] === '&' || text[i] === ';') {
+      if (i > tokenStart) {
+        tokens.push({ start: tokenStart, end: i, sep: pendingSep });
+        pendingSep = null;
+      }
+      pendingSep = i;
+      tokenStart = i + 1;
+    }
+  }
+  if (tokenStart < text.length) {
+    tokens.push({ start: tokenStart, end: text.length, sep: pendingSep });
+  }
+  if (!tokens.length) return [[], false];
+  const dropped = tokens.map(() => false);
+  const spans: ByteSpan[] = [];
+  let anyKept = false;
+  for (let idx = 0; idx < tokens.length; idx += 1) {
+    const { start: ts, end: te } = tokens[idx]!;
+    const tokenText = text.slice(ts, te);
+    const eqRel = tokenText.indexOf('=');
+    const hasEq = eqRel >= 0;
+    const keyEnd = hasEq ? ts + eqRel : te;
+    const keyView = viewSlice(view, ts, keyEnd);
+    const keyDecoded = decodeKeyForMatch(keyView.text);
+    const isXsec = isSensitiveXsecParam(keyDecoded);
+    const shouldDrop =
+      mode !== 'none' &&
+      shouldDropParamKey(keyDecoded, mode) &&
+      !(isXsec && !hasEq);
+    if (shouldDrop) {
+      dropped[idx] = true;
+      continue;
+    }
+    anyKept = true;
+    const tokenView = viewSlice(view, ts, te);
+    if (tokenText.includes('?') || tokenText.includes('#')) {
+      spans.push(...cleanValueSyntaxView(tokenView, effectiveNestedMode(mode), depth + 1)[0]);
+    } else if (hasEq) {
+      const valueView = viewSlice(view, ts + eqRel + 1, te);
+      spans.push(...cleanSmallValueView(valueView, effectiveNestedMode(mode), depth + 1));
+    } else if (tokenText.includes('%')) {
+      const child = viewPercentChild(tokenView);
+      if (child) {
+        spans.push(
+          ...cleanSmallValueView(
+            normalizeStructureView(child),
+            effectiveNestedMode(mode),
+            depth + 1,
+          ),
+        );
+      }
+    }
+  }
+  if (!anyKept) return [spans, true];
+  let idx = 0;
+  while (idx < tokens.length) {
+    if (!dropped[idx]) {
+      idx += 1;
+      continue;
+    }
+    const runStart = idx;
+    while (idx < tokens.length && dropped[idx]) idx += 1;
+    const runEnd = idx;
+    if (runStart === 0) {
+      if (runEnd < tokens.length) {
+        const span = viewRawSpan(view, tokens[runStart]!.start, tokens[runEnd]!.start);
+        if (span) spans.push(span);
+      }
+    } else {
+      const first = tokens[runStart]!;
+      const last = tokens[runEnd - 1]!;
+      const span = viewRawSpan(view, first.sep ?? first.start, last.end);
+      if (span) spans.push(span);
+    }
+  }
+  return [spans, false];
+}
+
+function cleanFragmentAtLayer(
+  view: LayerView,
+  mode: ParamDropMode,
+  depth: number,
+): [ByteSpan[], boolean] {
+  if (depth > 30 || !view.text) return [[], true];
+  const qpos = view.text.indexOf('?');
+  if (qpos >= 0) {
+    const head = viewSlice(view, 0, qpos);
+    const query = viewSlice(view, qpos + 1, view.text.length);
+    const [spans, headAll] = cleanParamsView(head, mode, depth + 1);
+    const [querySpans, queryAll] = cleanParamsView(query, mode, depth + 1);
+    spans.push(...querySpans);
+    if (headAll && head.text) {
+      const span = viewRawSpan(view, 0, qpos);
+      if (span) spans.push(span);
+    }
+    if (queryAll && query.text) {
+      const span = viewRawSpan(view, qpos, view.text.length);
+      if (span) spans.push(span);
+    }
+    const headRemoved = !head.text || headAll;
+    const queryRemoved = !query.text || queryAll;
+    return [spans, headRemoved && queryRemoved];
+  }
+  return cleanParamsView(view, mode, depth + 1);
+}
+
+function cleanFragmentValueView(
+  view: LayerView,
+  mode: ParamDropMode,
+  depth: number,
+): [ByteSpan[], boolean] {
+  if (depth > 30 || !view.text) return [[], true];
+  const v = normalizeStructureView(view);
+  const [spans, allRemoved] = cleanFragmentAtLayer(v, mode, depth);
+  if (v.text.includes('%')) {
+    const child = viewPercentChild(v);
+    if (child) {
+      const [nested] = cleanFragmentValueView(
+        normalizeStructureView(child),
+        effectiveNestedMode(mode),
+        depth + 1,
+      );
+      spans.push(...nested);
+    }
+  }
+  return [spans, allRemoved];
+}
+
+function cleanValueSyntaxView(
+  view: LayerView,
+  mode: ParamDropMode,
+  depth: number,
+): [ByteSpan[], boolean] {
+  if (depth > 30 || !view.text) return [[], true];
+  const text = view.text;
+  const hashPos = text.indexOf('#');
+  const beforeFragEnd = hashPos >= 0 ? hashPos : text.length;
+  const queryPos = text.slice(0, beforeFragEnd).indexOf('?');
+  const qpos = queryPos >= 0 ? queryPos : -1;
+  const headEnd = qpos >= 0 ? qpos : beforeFragEnd;
+  const head = viewSlice(view, 0, headEnd);
+  const spans: ByteSpan[] = [];
+  const [headSpans, headAll] = cleanParamsView(head, mode, depth + 1);
+  spans.push(...headSpans);
+  if (headAll && head.text) {
+    const span = viewRawSpan(view, 0, headEnd);
+    if (span) spans.push(span);
+  }
+  let queryRemoved = true;
+  if (qpos >= 0) {
+    const query = viewSlice(view, qpos + 1, beforeFragEnd);
+    const [querySpans, queryAll] = cleanParamsView(query, mode, depth + 1);
+    spans.push(...querySpans);
+    if (queryAll && query.text) {
+      const span = viewRawSpan(view, qpos, beforeFragEnd);
+      if (span) spans.push(span);
+    }
+    queryRemoved = !query.text || queryAll;
+  }
+  const headRemoved = !head.text || headAll;
+  const beforeFragRemoved = headRemoved && queryRemoved;
+  let fragmentRemoved = true;
+  if (hashPos >= 0) {
+    const fragment = viewSlice(view, hashPos + 1, text.length);
+    if (fragment.text) {
+      const [fragSpans, fragAll] = cleanFragmentValueView(fragment, mode, depth + 1);
+      spans.push(...fragSpans);
+      if (fragAll) {
+        const span = viewRawSpan(view, hashPos, text.length);
+        if (span) spans.push(span);
+      }
+      fragmentRemoved = fragAll;
+    }
+  }
+  return [spans, beforeFragRemoved && (hashPos < 0 || fragmentRemoved)];
+}
+
+function parseUrlView(
+  view: LayerView,
+  depth: number,
+  allowBare: boolean,
+): ByteSpan[] | null {
+  if (depth > 30 || !view.text) return null;
+  const text = view.text;
+  const lower = text.toLowerCase();
+  let restStart: number;
+  let isBare = false;
+  let isSingle = false;
+  if (lower.startsWith('https://')) restStart = 8;
+  else if (lower.startsWith('http://')) restStart = 7;
+  else if (lower.startsWith('https:/')) restStart = 7;
+  else if (lower.startsWith('http:/')) restStart = 6;
+  else if (lower.startsWith('//')) restStart = 2;
+  else if (text.startsWith('/')) {
+    restStart = 1;
+    isSingle = true;
+  } else if (lower.includes('://')) {
+    const pos = lower.indexOf('://');
+    if (pos > 0 && validStructuralScheme(lower.slice(0, pos))) restStart = pos + 3;
+    else if (allowBare) {
+      restStart = 0;
+      isBare = true;
+    } else return null;
+  } else if (lower.includes(':/')) {
+    const pos = lower.indexOf(':/');
+    if (pos > 0 && validStructuralScheme(lower.slice(0, pos))) restStart = pos + 2;
+    else if (allowBare) {
+      restStart = 0;
+      isBare = true;
+    } else return null;
+  } else if (allowBare) {
+    restStart = 0;
+    isBare = true;
+  } else return null;
+  while (text[restStart] === '/') restStart += 1;
+  const tail = text.slice(restStart);
+  const delimMatch = tail.match(/[/?#\\]/);
+  const authorityEnd = restStart + (delimMatch?.index ?? tail.length);
+  const authority = text.slice(restStart, authorityEnd);
+  if (!authority) return null;
+  const hostClass = classifyHost(extractHostRaw(authority));
+  if ((isBare || isSingle) && hostClass !== 'xhs') return null;
+  const fragRel = text.slice(authorityEnd).indexOf('#');
+  const fragPos = fragRel >= 0 ? authorityEnd + fragRel : -1;
+  const beforeFragEnd = fragPos >= 0 ? fragPos : text.length;
+  const queryRel = text.slice(authorityEnd, beforeFragEnd).indexOf('?');
+  const queryPos = queryRel >= 0 ? authorityEnd + queryRel : -1;
+  const pathEnd = queryPos >= 0 ? queryPos : beforeFragEnd;
+  const pathView = viewSlice(view, authorityEnd, pathEnd);
+  const isXhs = hostClass === 'xhs';
+  const pathMentions = !!pathView.text && textMentionsXhsUrl(pathView.text);
+  const pathMode: ParamDropMode = isXhs
+    ? 'tracking'
+    : hostClass === 'uncertain'
+      ? 'sensitive'
+      : 'none';
+  const queryMode: ParamDropMode = isXhs
+    ? 'tracking'
+    : hostClass === 'uncertain'
+      ? 'sensitive'
+      : pathMentions
+        ? 'sensitive'
+        : 'none';
+  const spans: ByteSpan[] = [];
+  if (pathView.text) {
+    spans.push(...cleanSmallValueView(pathView, pathMode, depth + 1));
+  }
+  if (queryPos >= 0) {
+    const queryView = viewSlice(view, queryPos + 1, beforeFragEnd);
+    if (queryView.text) {
+      const [querySpans, queryAll] = cleanParamsView(queryView, queryMode, depth + 1);
+      spans.push(...querySpans);
+      if (queryAll) {
+        const span = viewRawSpan(view, queryPos, beforeFragEnd);
+        if (span) spans.push(span);
+      }
+    }
+  }
+  if (fragPos >= 0) {
+    const fragmentView = viewSlice(view, fragPos + 1, text.length);
+    if (fragmentView.text) {
+      const [fragSpans, fragAll] = cleanFragmentValueView(
+        fragmentView,
+        queryMode,
+        depth + 1,
+      );
+      spans.push(...fragSpans);
+      if (fragAll) {
+        const span = viewRawSpan(view, fragPos, text.length);
+        if (span) spans.push(span);
+      }
+    }
+  }
+  return spans;
+}
+
+function cleanViewCandidate(
+  view: LayerView,
+  depth: number,
+  allowBare: boolean,
+): ByteSpan[] | null {
+  if (depth > 30 || !view.text) return null;
+  let current = view;
+  for (let step = 0; step <= 12; step += 1) {
+    if (step > 0) {
+      const child = viewPercentChild(current);
+      if (!child) break;
+      current = normalizeStructureView(child);
+    }
+    const spans = parseUrlView(current, depth + step, allowBare);
+    if (spans) return spans;
+  }
+  return null;
+}
+
+function cleanTopEncodedCandidate(candidate: string, depth: number): string | null {
+  const segments: [number, number][] = [];
+  let segStart = 0;
+  let i = 0;
+  let hasSep = false;
+  while (i < candidate.length) {
+    if (candidate[i] === '&') {
+      const entity = htmlEntityAt(candidate, i);
+      if (entity) {
+        const isSep =
+          entity[0] === ';' || (entity[0] === '&' && candidate[i + entity[1]] !== '#');
+        if (isSep) {
+          hasSep = true;
+          if (i > segStart) segments.push([segStart, i]);
+          i += entity[1];
+          segStart = i;
+          continue;
+        }
+        i += entity[1];
+        continue;
+      }
+    }
+    if (candidate[i] === '&' || candidate[i] === ';') {
+      hasSep = true;
+      if (i > segStart) segments.push([segStart, i]);
+      segStart = i + 1;
+    }
+    i += 1;
+  }
+  if (segStart < candidate.length) segments.push([segStart, candidate.length]);
+  if (!hasSep) return cleanCandidateWithLayers(candidate, depth);
+  let out = '';
+  let changed = false;
+  let cursor = 0;
+  for (const [start, end] of segments) {
+    if (start > cursor) out += candidate.slice(cursor, start);
+    const segment = candidate.slice(start, end);
+    let cleaned = cleanCandidateWithLayers(segment, depth);
+    if (cleaned === null) {
+      const root = normalizeStructureView(rootView(segment));
+      const spans = cleanSmallValueView(root, 'none', depth + 1);
+      if (spans.length) {
+        const next = applyRawSpans(segment, spans);
+        if (next !== segment) cleaned = next;
+      }
+    }
+    if (cleaned !== null) {
+      changed = true;
+      out += cleaned;
+    } else out += segment;
+    cursor = end;
+  }
+  if (cursor < candidate.length) out += candidate.slice(cursor);
+  return changed && out !== candidate ? out : null;
 }
 
 function scrubXhsUrlTextDepth(raw: string, depth: number): string {
@@ -1847,6 +2389,8 @@ function scrubXhsUrlTextDepth(raw: string, depth: number): string {
  * query 字符；仅清洗 XHS/不确定 host 的敏感参数与嵌套 URL 中的敏感参数，保留
  * 非 XHS 合法参数、Markdown 强调与句末标点。
  */
+void cleanUrlCandidate;
+
 export function scrubXhsUrlText(raw: string): string {
   let cleaned = raw;
   if (cleaned.includes('\\')) cleaned = scrubEscapedUrls(cleaned, 0);

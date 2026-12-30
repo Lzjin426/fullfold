@@ -4239,3 +4239,190 @@ fn export_copy_scrubs_review8_large_lowercase_mixed_and_malformed_utf16_lossless
     assert!(!out_entity.to_ascii_lowercase().windows(b"secret_r8_".len()).any(|w| w == b"secret_r8_"));
     assert_eq!(fs::read(files.join("entity_case.bin")).unwrap(), entity_case_bytes);
 }
+
+#[test]
+fn boundary_round9_public_tree_matrix_scrubs_fullwidth_layers_entities_and_parity() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("library");
+    let lib = Fullfold::open(&root).unwrap();
+    let id = "6b2a736d000000000902d745";
+    let clean = format!("https://www.xiaohongshu.com/explore/{id}");
+    let fw_host = "ｗｗｗ．ｘｉａｏｈｏｎｇｓｈｕ．ｃｏｍ";
+    let vectors: Vec<(&str, String, String)> = vec![
+        (
+            "FW_SCHEME",
+            format!("ｈｔｔｐｓ：／／{fw_host}/explore/{id}?xsec_token=SECRET_R9_FW_SCHEME"),
+            format!("ｈｔｔｐｓ：／／{fw_host}/explore/{id}"),
+        ),
+        (
+            "FW_Q",
+            format!("{clean}？xsec_token=SECRET_R9_FW_Q"),
+            clean.clone(),
+        ),
+        (
+            "FW_AMP",
+            format!("{clean}?foo=1＆xsec_token=SECRET_R9_FW_AMP"),
+            format!("{clean}?foo=1"),
+        ),
+        (
+            "FW_AMP2",
+            format!("{clean}?xsec_token=SECRET_R9_FW_AMP2＆foo=1"),
+            format!("{clean}?foo=1"),
+        ),
+        (
+            "FW_PATH_Q",
+            format!("{fw_host}／explore／{id}？xsec_token=SECRET_R9_FW_PATH_Q"),
+            format!("{fw_host}／explore／{id}"),
+        ),
+        (
+            "FW_BARE_Q",
+            format!("{fw_host}/explore/{id}？xsec_token=SECRET_R9_FW_BARE_Q"),
+            format!("{fw_host}/explore/{id}"),
+        ),
+        (
+            "AFTER_AMP",
+            format!("https://example.com/go?u=h%74tps%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{id}&foo%3Fxsec_token%3DSECRET_R9_AFTER_AMP"),
+            format!("https://example.com/go?u=h%74tps%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{id}&foo"),
+        ),
+        (
+            "AFTER_SEMI",
+            format!("https://example.com/go?u=h%74tps%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{id};foo%3Fxsec_token%3DSECRET_R9_AFTER_SEMI"),
+            format!("https://example.com/go?u=h%74tps%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{id};foo"),
+        ),
+        (
+            "PCT_HASH_PATH",
+            format!("{clean}%23foo?xsec_token=SECRET_R9_PCT_HASH_PATH"),
+            format!("{clean}%23foo"),
+        ),
+        (
+            "PCT_Q_PATH",
+            format!("{clean}%3Ffoo?xsec_token=SECRET_R9_PCT_Q_PATH"),
+            format!("{clean}%3Ffoo"),
+        ),
+        (
+            "ENT_HASH_MIX",
+            format!("{clean}?foo=1&#35;bar&#63;xsec_token=SECRET_R9_ENT_HASH_MIX"),
+            format!("{clean}?foo=1&#35;bar"),
+        ),
+        (
+            "MIX_HASH_Q",
+            format!("{clean}%23&#x3f;xsec_token=SECRET_R9_MIX_HASH_Q"),
+            format!("{clean}%23"),
+        ),
+        (
+            "FRAG_Q",
+            format!("{clean}#frag?xsec_token=SECRET_R9_FRAG_Q"),
+            format!("{clean}#frag"),
+        ),
+        (
+            "FRAG_ENTQ",
+            format!("{clean}#frag&#63;xsec_token=SECRET_R9_FRAG_ENTQ"),
+            format!("{clean}#frag"),
+        ),
+        (
+            "FRAG_PCT",
+            format!("{clean}#frag%3Fxsec_token%3DSECRET_R9_FRAG_PCT"),
+            format!("{clean}#frag"),
+        ),
+        (
+            "PCTVAL",
+            format!("{clean}?xsec_token=SECRET_R9_PCTVAL%3Fa%23b&utm_source=keep"),
+            clean.clone(),
+        ),
+        (
+            "DBL_ENT_AMP",
+            format!("{clean}&amp;#63;xsec_token=SECRET_R9_DBL_ENT_AMP"),
+            clean.clone(),
+        ),
+        (
+            "ENT_PCT_Q",
+            format!("{clean}&percnt;3Fxsec_token=SECRET_R9_ENT_PCT_Q"),
+            clean.clone(),
+        ),
+        (
+            "NAMED_PCT_Q",
+            format!("{clean}&percnt;3Fxsec_token=SECRET_R9_NAMED_PCT_Q"),
+            clean.clone(),
+        ),
+        (
+            "PERIOD_HOST",
+            format!("www&period;xiaohongshu&period;com/explore/{id}?xsec_token=SECRET_R9_PERIOD_HOST"),
+            format!("www&period;xiaohongshu&period;com/explore/{id}"),
+        ),
+        (
+            "SOL_SCHEME",
+            format!("https&sol;&sol;www.xiaohongshu.com/explore/{id}?xsec_token=SECRET_R9_SOL_SCHEME"),
+            format!("https&sol;&sol;www.xiaohongshu.com/explore/{id}"),
+        ),
+        (
+            "OUTER_UTM_ENT",
+            format!("https://example.com/go?u=https%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{id}%3Fxsec_token%3DSECRET_R9_OUTER_UTM&#59;utm_source=keep_outer"),
+            format!("https://example.com/go?u=https%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{id}&#59;utm_source=keep_outer"),
+        ),
+    ];
+    let title = "第九轮边界";
+    let body: String = vectors
+        .iter()
+        .map(|(name, input, _output)| format!("- {name}: {input}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let payload = CapturePayload {
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: "https://example.com/boundary-r9".to_string(),
+            title: title.to_string(),
+            site: "example.com".to_string(),
+            excerpt: Some(body.clone()),
+            ..Default::default()
+        },
+        note: body.clone(),
+        article: Some(CaptureArticle {
+            markdown: body.clone(),
+            html: format!(
+                "<!doctype html><html><body><pre>{body}</pre><a href=\"{clean}&#63;xsec_token=SECRET_R9_HTML_ENT\">ent</a><a href=\"{fw_host}/explore/{id}?xsec_token=SECRET_R9_HTML_FW\">fw</a></body></html>"
+            ),
+            text: body.clone(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let report = lib.save_capture(&payload, &mut |_| {}).unwrap();
+    assert_eq!(report.accepted, 1);
+    let item_id = report.items[0].clone();
+    let item_dir = item_dir_of(&root, &item_id);
+    let content = fs::read_to_string(item_dir.join("files/content.md")).unwrap();
+    for (name, _input, expected) in &vectors {
+        assert!(content.contains(&format!("- {name}: {expected}")), "{name}
+{content}");
+    }
+
+    let snapshot = fs::read_to_string(item_dir.join("files/snapshot.html")).unwrap();
+    let item = fs::read_to_string(item_dir.join("item.json")).unwrap();
+    let quiet_md = lib.export_quiet_markdown(&item_id, false).unwrap().markdown;
+    let article_export = lib
+        .article_markdown_for_export(&item_id, false, "zh-CN")
+        .unwrap()
+        .unwrap();
+    for (label, text) in [
+        ("content", &content),
+        ("snapshot", &snapshot),
+        ("item", &item),
+        ("quiet", &quiet_md),
+        ("article_export", &article_export),
+    ] {
+        assert!(!text.to_lowercase().contains("secret_r9_"), "{label} leaked: {text}");
+    }
+    assert_no_prefix_in_tree(&root, "SECRET_R9_");
+    let dest = tempfile::tempdir().unwrap();
+    let exported = lib
+        .export_library(
+            dest.path(),
+            &fullfold_core::library_export::LibraryExportOptions::default(),
+            &std::sync::atomic::AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_no_prefix_in_tree(&exported.output_dir, "SECRET_R9_");
+    let query = format!("{:?}", lib.query(&fullfold_core::Filter::default(), fullfold_core::Sort::AddedDesc, 0, 20).unwrap());
+    assert!(!query.to_lowercase().contains("secret_r9_"), "{query}");
+}
