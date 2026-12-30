@@ -704,4 +704,3 @@ pub(super) fn body_paragraph_starts(markdown: &str) -> Vec<usize> {
     }
     out
 }
-

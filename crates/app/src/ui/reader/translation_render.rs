@@ -101,4 +101,3 @@ pub(super) fn flatten_translation_pieces(items: &[TranslationInline]) -> Vec<Tra
     flatten_translation_inline(items, false, false, false, None, &mut out);
     out
 }
-
