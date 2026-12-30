@@ -17,6 +17,8 @@ export interface CollectedPageImage {
   author?: string;
   /** 单图级原页链接（站点适配器精确收图时填写）。 */
   sourceUrl?: string;
+  /** 单图级发布日期（如 Unsplash 列表各作品自己的 published_at）。 */
+  publishedAt?: string;
   /** 弹窗缩略图地址（不参与下载），默认回退到 url。 */
   previewUrl?: string;
   /** 来源页面里读到的拍摄参数（如图片站照片页）。 */

@@ -42,13 +42,24 @@ export function isImageSiteSource(raw: string): boolean {
 export function isImageSiteOriginalUrl(raw: string): boolean {
   try {
     const { protocol, hostname, pathname, searchParams } = new URL(raw);
-    if (protocol !== 'https:' || ['w', 'h', 'ar', 'rect', 'crop', 'fit', 'dpr', 'trim'].some((key) => searchParams.has(key))) {
+    if (protocol !== 'https:') return false;
+    const host = hostname.toLowerCase();
+    // Unsplash+ 签名链接（plus.unsplash.com 的 premium_photo-/premium_vector-）签名覆盖
+    // w/fit 等参数，不能删参数校验；只要是作品路径就按可取得的最高质量地址接受，
+    // 让真实网络错误（403/404/超限）如实上报，而不是误报「没有找到原图」。
+    if (host === 'plus.unsplash.com') {
+      return /^\/(?:premium_photo|premium_vector)-[^/]+/i.test(pathname);
+    }
+    if (host === 'images.unsplash.com' && /^\/premium_(?:photo|vector)-[^/]+/i.test(pathname)) {
+      return true;
+    }
+    if (['w', 'h', 'ar', 'rect', 'crop', 'fit', 'dpr', 'trim'].some((key) => searchParams.has(key))) {
       return false;
     }
-    if (hostname === 'images.unsplash.com' || hostname === 'plus.unsplash.com') {
-      return /^\/(?:premium_)?photo-/i.test(pathname);
+    if (host === 'images.unsplash.com') {
+      return /^\/(?:(?:premium_)?photo-|premium_(?:photo|vector)-)/i.test(pathname);
     }
-    return /(?:^|\.)pinimg\.com$/i.test(hostname) && pathname.startsWith('/originals/');
+    return /(?:^|\.)pinimg\.com$/i.test(host) && pathname.startsWith('/originals/');
   } catch {
     return false;
   }
@@ -144,6 +155,8 @@ export function imagesFromExtractedArticle(
   return urls.map((url) => {
     const meta = article.imageMeta?.[url];
     const author = (meta?.author ?? article.author ?? '').trim() || undefined;
+    const publishedAt =
+      (meta?.publishedAt ?? article.published_at ?? '').trim() || undefined;
     const metaSource = normalizeShareUrl(meta?.sourceUrl ?? '');
     // 单图来源必须是该作品自己的原页；图片站的首页/搜索/作者/列表/图板页绝不兜底写入。
     const sourceUrl =
@@ -156,6 +169,7 @@ export function imagesFromExtractedArticle(
       height: 0,
       ...(author ? { author } : {}),
       ...(sourceUrl ? { sourceUrl } : {}),
+      ...(publishedAt ? { publishedAt } : {}),
       ...(meta?.exif ? { exif: meta.exif } : {}),
     };
   });

@@ -343,6 +343,7 @@ function buildUnsplashArticle(input: {
     [item.url]: {
       ...(author ? { author } : {}),
       ...(sourceUrl ? { sourceUrl } : {}),
+      ...(publishedAt ? { publishedAt } : {}),
       ...(exif ? { exif } : {}),
     },
   };
@@ -401,7 +402,7 @@ function extractUnsplashCard(
     title,
     author: item.author,
     description: '',
-    publishedAt: null,
+    publishedAt: item.publishedAt,
     exif: null,
     sourceUrl,
     articleSourceUrl: sourceUrl ?? pageUrl,

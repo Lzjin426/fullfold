@@ -181,6 +181,7 @@ export interface ExtractedArticle {
     {
       author?: string | null;
       sourceUrl?: string | null;
+      publishedAt?: string | null;
       exif?: import('./types').CaptureExif | null;
       liveVideoUrl?: string | null;
     }

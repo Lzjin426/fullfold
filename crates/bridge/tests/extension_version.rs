@@ -117,6 +117,7 @@ fn records_extension_version_header_across_routes() {
                 duplicates: 0,
                 failed: vec![],
                 items: vec![],
+                warnings: vec![],
             }))
             .unwrap();
     });
@@ -1012,6 +1013,7 @@ fn incompatible_extension_capture_is_blocked_until_new_version_reported() {
                 duplicates: 0,
                 failed: vec![],
                 items: vec![],
+                warnings: vec![],
             }))
             .unwrap();
     });

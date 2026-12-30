@@ -72,6 +72,7 @@ export function buildImagesPayload(
         : {}),
       ...(img.author?.trim() ? { author: img.author.trim() } : {}),
       ...(img.sourceUrl?.trim() ? { source_url: img.sourceUrl.trim() } : {}),
+      ...(img.publishedAt?.trim() ? { published_at: img.publishedAt.trim() } : {}),
       ...(img.exif ? { exif: img.exif } : {}),
       ...(img.liveVideoUrl && /^https?:\/\//i.test(img.liveVideoUrl.trim())
         ? { live_video_url: img.liveVideoUrl.trim() }
@@ -109,6 +110,7 @@ export interface ExtractedArticle {
     {
       author?: string | null;
       sourceUrl?: string | null;
+      publishedAt?: string | null;
       exif?: import('./types').CaptureExif | null;
       liveVideoUrl?: string | null;
     }
@@ -205,6 +207,9 @@ export function buildArticlePayload(
       ...(fallbacks.length > 0 ? { fallback_urls: fallbacks } : {}),
       ...(author ? { author } : {}),
       ...(sourceUrl ? { source_url: sourceUrl } : {}),
+      ...(typeof meta?.publishedAt === 'string' && meta.publishedAt.trim()
+        ? { published_at: meta.publishedAt.trim() }
+        : {}),
       ...(meta?.exif ? { exif: meta.exif } : {}),
       ...(liveVideoUrl ? { live_video_url: liveVideoUrl } : {}),
     };

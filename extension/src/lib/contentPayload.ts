@@ -78,6 +78,8 @@ export function collectGalleryImages(rawList: unknown[], pageUrl: string): Colle
     };
     if (typeof record.author === 'string' && record.author.trim()) image.author = record.author.trim();
     if (typeof record.sourceUrl === 'string' && record.sourceUrl.trim()) image.sourceUrl = record.sourceUrl.trim();
+    const publishedAt = record.publishedAt ?? record.published_at;
+    if (typeof publishedAt === 'string' && publishedAt.trim()) image.publishedAt = publishedAt.trim();
     if (record.exif && typeof record.exif === 'object') {
       image.exif = record.exif as CollectedPageImage['exif'];
     }

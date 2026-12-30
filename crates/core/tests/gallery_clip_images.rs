@@ -109,6 +109,7 @@ fn capture_article(
         fallback_urls: Vec::new(),
         author: None,
         source_url: None,
+        published_at: None,
         exif: None,
         live_video_url: None,
         live_video_data_base64: None,

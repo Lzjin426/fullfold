@@ -21,6 +21,7 @@ export interface UnsplashItem {
   previewUrl: string;
   author: string | null;
   sourceUrl: string | null;
+  publishedAt: string | null;
   alt: string;
 }
 
@@ -280,6 +281,60 @@ function publishedFromScripts(doc: Document, pageUrl: string): string | null {
     }
   }
   return fallback;
+}
+
+function workKeysFromUrl(url: string | null): string[] {
+  if (!url) return [];
+  const keys = new Set<string>();
+  const token = photoToken(url);
+  if (token) keys.add(token);
+  try {
+    const segs = new URL(url).pathname.split('/').filter(Boolean);
+    const seg = decodeURIComponent(segs[segs.length - 1] ?? '');
+    if (seg) {
+      keys.add(seg);
+      const tail = seg.match(/-([A-Za-z0-9_-]{11})$/)?.[1];
+      if (tail) keys.add(tail);
+    }
+  } catch {
+    // ignore malformed URL
+  }
+  return Array.from(keys);
+}
+
+/** 按作品 key 在页面内联状态里找该作品自己的 published_at/created_at（列表卡片共用）。 */
+function publishedFromScriptsForKeys(doc: Document | null, keys: readonly string[]): string | null {
+  if (!doc || keys.length === 0) return null;
+  const dateRe =
+    /"(?:created_at|published_at|upload_date|uploadDate|datePublished)"\s*:\s*"([^"]+)"/g;
+  for (const script of Array.from(doc.querySelectorAll('script'))) {
+    const text = script.textContent ?? '';
+    if (!/(?:created_at|published_at|upload_date|uploadDate|datePublished)/.test(text)) continue;
+    const normalized = unescapeJsonish(text.replace(/\\"/g, '"'));
+    dateRe.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = dateRe.exec(normalized))) {
+      const date = normalizeUnsplashDate(match[1]);
+      if (!date) continue;
+      const context = normalized.slice(Math.max(0, match.index - 6000), match.index + 400);
+      if (keys.some((key) => key.length >= 4 && context.includes(key))) return date;
+    }
+  }
+  return null;
+}
+
+/** 卡片自身可见日期或内联状态里该作品的发布日期。 */
+function publishedAtForCard(card: Element, sourceUrl: string | null): string | null {
+  const time = card.querySelector('time[datetime]');
+  const attrDate = time ? normalizeUnsplashDate(time.getAttribute('datetime') ?? '') : null;
+  if (attrDate) return attrDate;
+  const text = textOf(card);
+  const match = text.match(
+    /(?:Published\s+on\s+)?([A-Za-z]{3,9}\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}|\d{4}[-/.]\d{1,2}[-/.]\d{1,2})/i,
+  );
+  const domDate = match ? normalizeUnsplashDate(match[1]) : null;
+  if (domDate) return domDate;
+  return publishedFromScriptsForKeys(card.ownerDocument, workKeysFromUrl(sourceUrl));
 }
 
 /** 照片页发布日期：可见文本 → JSON-LD → meta → 内联状态。 */
@@ -693,12 +748,14 @@ function toItem(
   if ((width && width < 160) || (height && height < 160)) return null;
   const author = authorOverride ?? authorOf(card);
   const sourceUrl = sourceUrlOf(card, base);
+  const publishedAt = publishedAtForCard(card, sourceUrl);
   const alt = (img.getAttribute('alt') ?? '').trim();
   return {
     url: upgradeImageUrl(raw),
     previewUrl: previewFor(upgradeImageUrl(raw)),
     author,
     sourceUrl,
+    publishedAt,
     alt,
   };
 }
@@ -824,14 +881,15 @@ export function parseUnsplash(doc: Document, pageUrl: string): {
     const canonical = cleanPageUrl(pageUrl);
     // JSON-LD/header/og 都没有时退回主图卡片里的作者，三者对空值都不占位。
     const resolvedAuthor = author ?? best.author;
+    const publishedAt = parseUnsplashPublishedAt(doc, pageUrl, scope);
     return {
       kind,
-      items: [{ ...best, author: resolvedAuthor, sourceUrl: canonical }],
+      items: [{ ...best, author: resolvedAuthor, sourceUrl: canonical, publishedAt }],
       title,
       author: resolvedAuthor,
       authorAvatarUrl: authorAvatarFromScope(scope, pageUrl),
       description: textOf(scope.querySelector('figcaption, [data-testid="photo-description"]')),
-      publishedAt: parseUnsplashPublishedAt(doc, pageUrl, scope),
+      publishedAt,
       exif: parseUnsplashExif(doc, pageUrl, scope),
     };
   }
@@ -883,6 +941,7 @@ function renderArticle(
     imageMeta[item.url] = {
       ...(author ? { author } : {}),
       ...(item.sourceUrl ? { sourceUrl: item.sourceUrl } : {}),
+      ...(item.publishedAt ? { publishedAt: item.publishedAt } : {}),
       ...(parsed.kind === 'photo' && parsed.exif ? { exif: parsed.exif } : {}),
     };
   }
@@ -962,6 +1021,7 @@ export const unsplashSiteAdapter: SiteAdapter = {
         height: 0,
         ...(author ? { author } : {}),
         ...(sourceUrl ? { sourceUrl } : {}),
+        ...(item.publishedAt ? { publishedAt: item.publishedAt } : {}),
         previewUrl: item.previewUrl,
         // 照片页主图的拍摄参数（Unsplash 原图多为剥离 EXIF 的压缩图）。
         ...(parsed.kind === 'photo' && parsed.exif ? { exif: parsed.exif } : {}),

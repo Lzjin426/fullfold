@@ -1432,9 +1432,8 @@ async function handleSavePageImageMessage(
     const source = sourceFromPage(sourceUrl, siteMeta?.title || pageTitle);
     const author = matched?.author || msg.author || siteMeta?.author;
     if (author) source.author = author;
-    if (typeof msg.publishedAt === 'string' && msg.publishedAt.trim()) {
-      source.published_at = msg.publishedAt.trim();
-    }
+    const publishedAt = (matched?.publishedAt || msg.publishedAt || '').trim();
+    if (publishedAt) source.published_at = publishedAt;
     const imageSourceUrl = matched?.sourceUrl || inlineSource;
     const rawPayload = buildImagesPayload(
       source,
@@ -1451,6 +1450,7 @@ async function handleSavePageImageMessage(
           height: cleanDimension(matched?.height || msg.height),
           ...(author ? { author } : {}),
           ...(imageSourceUrl ? { sourceUrl: imageSourceUrl } : {}),
+          ...(publishedAt ? { publishedAt } : {}),
           ...(matched?.exif ? { exif: matched.exif } : {}),
         },
       ],
@@ -1709,9 +1709,8 @@ async function handleSaveImage(srcUrl: string, tab: chrome.tabs.Tab): Promise<vo
     const source = sourceFromPage(sourceUrl, siteMeta?.title || pageTitle);
     const author = matched?.author || details?.author || siteMeta?.author;
     if (author) source.author = author;
-    if (typeof details?.publishedAt === 'string' && details.publishedAt.trim()) {
-      source.published_at = details.publishedAt.trim();
-    }
+    const publishedAt = (matched?.publishedAt || details?.publishedAt || '').trim();
+    if (publishedAt) source.published_at = publishedAt;
     const imageSourceUrl = matched?.sourceUrl || details?.sourceUrl;
     const rawPayload = buildImagesPayload(
       source,
@@ -1729,6 +1728,7 @@ async function handleSaveImage(srcUrl: string, tab: chrome.tabs.Tab): Promise<vo
           height: matched?.height || details?.height || 0,
           ...(author ? { author } : {}),
           ...(imageSourceUrl ? { sourceUrl: imageSourceUrl } : {}),
+          ...(publishedAt ? { publishedAt } : {}),
           ...(matched?.exif ? { exif: matched.exif } : {}),
         },
       ],
@@ -1821,6 +1821,9 @@ async function saveImageSiteDetail(tab: chrome.tabs.Tab, pageUrl: string): Promi
       url: sourceUrl,
       title: pageTitle,
       ...(result.author ? { author: result.author } : {}),
+      ...(result.images.find((image) => image.publishedAt)?.publishedAt
+        ? { published_at: result.images.find((image) => image.publishedAt)!.publishedAt }
+        : {}),
     },
   };
   runningTasks.set(task.taskId, { cancelled: false });

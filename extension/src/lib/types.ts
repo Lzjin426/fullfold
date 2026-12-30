@@ -46,6 +46,8 @@ export interface CaptureImage {
   author?: string | null;
   /** 单图级原页链接（如该照片详情页）；为空时后端回退来源链接。 */
   source_url?: string | null;
+  /** 单图级发布日期（如 Unsplash 列表每张作品各自的 published_at）。 */
+  published_at?: string | null;
   /** 来源页面里读到的拍摄参数；仅在图片站照片页提供。 */
   exif?: CaptureExif | null;
   /** 实况照片伴生短视频直链（与当前图片配成一条实况素材）。 */
@@ -92,6 +94,8 @@ export interface ArticlePayloadImage {
   author?: string | null;
   /** 单图级原页链接（如该照片详情页）。 */
   source_url?: string | null;
+  /** 单图级发布日期（Unsplash 等）。 */
+  published_at?: string | null;
   /** 来源页面里读到的拍摄参数（Unsplash 等）。 */
   exif?: CaptureExif | null;
   /** 实况照片伴生短视频直链（缺省表示普通图片）。 */

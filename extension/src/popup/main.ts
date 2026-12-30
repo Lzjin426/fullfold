@@ -2594,7 +2594,12 @@ async function handleSaveArticle(): Promise<void> {
         label: t('已保存原图到 Fullfold'),
         options,
         images: result.images,
-        source: { url: result.sourceUrl || pageUrl, title: pageTitle, author: result.author },
+        source: {
+          url: result.sourceUrl || pageUrl,
+          title: pageTitle,
+          author: result.author,
+          ...(result.images[0]?.publishedAt ? { published_at: result.images[0].publishedAt } : {}),
+        },
       });
     } catch (error) {
       state.retry = handleSaveArticle;

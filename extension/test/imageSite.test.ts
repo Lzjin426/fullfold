@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   imageSiteSaveMode,
   imagesFromExtractedArticle,
+  isImageSiteOriginalUrl,
   sourceFromExtractedArticle,
 } from '../src/lib/imageSite';
 import type { ExtractedArticle } from '../src/lib/article';
@@ -87,6 +88,7 @@ function unsplashArticle(): ExtractedArticle {
       [url]: {
         author: 'Alice',
         sourceUrl: 'https://unsplash.com/photos/canal-MR5PWA0d8Ic',
+        publishedAt: '2026-01-02',
         exif: { camera: 'Canon EOS R5', aperture: 'f/2.8', iso: 100 },
       },
     },
@@ -118,6 +120,7 @@ describe('图片来源站统一策略', () => {
         alt: 'Canal at night',
         author: 'Alice',
         sourceUrl: 'https://unsplash.com/photos/canal-MR5PWA0d8Ic',
+        publishedAt: '2026-01-02',
         exif: { camera: 'Canon EOS R5', aperture: 'f/2.8', iso: 100 },
       }),
     ]);
@@ -180,8 +183,31 @@ describe('图片来源站统一策略', () => {
       alt: 'Canal at night',
       author: 'Alice',
       source_url: 'https://unsplash.com/photos/canal-MR5PWA0d8Ic',
+      published_at: '2026-01-02',
       exif: { camera: 'Canon EOS R5', aperture: 'f/2.8', iso: 100 },
     });
+  });
+
+  it('Unsplash+ 与插画签名链接不被当成裁剪图过滤；普通裁剪链接仍拒绝', () => {
+    expect(
+      isImageSiteOriginalUrl(
+        'https://plus.unsplash.com/premium_photo-1661962296434-9d5f0f2f0d1a?ixlib=rb-4.0.3&auto=format&fit=crop&w=2400&q=90&fm=webp&signed=abc',
+      ),
+    ).toBe(true);
+    expect(
+      isImageSiteOriginalUrl(
+        'https://plus.unsplash.com/premium_vector-1720000000000-abcdef?w=1200&fit=max&s=xyz',
+      ),
+    ).toBe(true);
+    expect(
+      isImageSiteOriginalUrl(
+        'https://images.unsplash.com/premium_photo-1661962296434?auto=format&fit=max&w=2000',
+      ),
+    ).toBe(true);
+    expect(
+      isImageSiteOriginalUrl('https://images.unsplash.com/photo-123?w=400&fit=crop'),
+    ).toBe(false);
+    expect(isImageSiteOriginalUrl('https://unsplash.com/s/photos/canal')).toBe(false);
   });
 
   it('页内图片提取失败时明确失败，绝不降级发送文章', async () => {

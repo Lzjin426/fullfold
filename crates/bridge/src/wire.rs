@@ -77,6 +77,8 @@ struct WireImage {
     #[serde(default)]
     source_url: Option<String>,
     #[serde(default)]
+    published_at: Option<String>,
+    #[serde(default)]
     exif: Option<WireExif>,
     #[serde(default)]
     live_video_url: Option<String>,
@@ -396,6 +398,7 @@ pub(crate) fn parse_capture(bytes: &[u8]) -> Result<CapturePayload, WireError> {
             fallback_urls: image.fallback_urls,
             author: image.author,
             source_url: image.source_url,
+            published_at: image.published_at,
             exif: image.exif.map(WireExif::into_exif),
             live_video_url,
             live_video_data_base64,

@@ -243,6 +243,17 @@ mod tests {
     }
 
     #[test]
+    fn image_and_article_detail_share_publish_date_and_excerpt_fields() {
+        for src in [
+            include_str!("image_panel.rs"),
+            include_str!("panel.rs"),
+        ] {
+            assert!(src.contains("发布于"));
+            assert!(src.contains("摘要"));
+        }
+    }
+
+    #[test]
     fn links_follow_actions_and_do_not_gate_more() {
         let panel = include_str!("image_panel.rs");
         let at = |needle| panel.find(needle).unwrap();

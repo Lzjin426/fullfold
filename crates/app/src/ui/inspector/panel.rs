@@ -527,6 +527,9 @@ impl AppView {
             if let Some(date) = item.published_at.as_deref().filter(|s| !s.trim().is_empty()) {
                 info_card = info_card.child(self.detail_row(crate::i18n::t("发布于"), date.to_string()));
             }
+            if let Some(excerpt) = item.excerpt.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                info_card = info_card.child(self.detail_row(crate::i18n::t("摘要"), excerpt.to_string()));
+            }
             if item.reading_min > 0 {
                 info_card = info_card.child(self.detail_row(
                     crate::i18n::t("阅读时长"),
@@ -600,6 +603,12 @@ impl AppView {
                 .child(self.detail_row(crate::i18n::t("大小"), fmt_size(item.bytes)))
                 .child(self.detail_row(crate::i18n::t("文件名"), item.original_filename.clone()))
                 .child(self.detail_row(crate::i18n::t("添加于"), fmt_datetime_cn(item.added_at)));
+            if let Some(date) = item.published_at.as_deref().filter(|s| !s.trim().is_empty()) {
+                info_card = info_card.child(self.detail_row(crate::i18n::t("发布于"), date.to_string()));
+            }
+            if let Some(excerpt) = item.excerpt.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                info_card = info_card.child(self.detail_row(crate::i18n::t("摘要"), excerpt.to_string()));
+            }
             if let Some(path) = &item.source_path {
                 info_card = info_card.child(self.detail_row(crate::i18n::t("原路径"), path.clone()));
             }

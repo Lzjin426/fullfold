@@ -839,8 +839,8 @@ function unsplashPhotoIdFromUrl(raw: string, base = 'https://unsplash.com'): str
   try {
     const u = new URL(raw, base);
     const match =
-      u.pathname.match(/\/(?:photos|premium_photos?)\/([^/?#]+)/i) ??
-      u.pathname.match(/(?:^|\/)premium_photo(?:s)?[-_]([^/?#]+)/i);
+      u.pathname.match(/\/(?:photos|premium_photos?|premium_vectors?)\/([^/?#]+)/i) ??
+      u.pathname.match(/(?:^|\/)premium_(?:photo|vector)(?:s)?[-_]([^/?#]+)/i);
     if (!match?.[1]) return null;
     const segment = decodeURIComponent(match[1]);
     // Unsplash 照片 ID 固定 11 位且本身可能含连字符（如 OUtc-eJ9fHw）；先匹配尾部 11 位，
@@ -869,12 +869,12 @@ function isUnsplashWorkImage(img: Element, pageUrl: string): boolean {
     `${pictureSource?.getAttribute('srcset') ?? ''} ${pictureSource?.getAttribute('data-srcset') ?? ''}`;
   if (!/(images\.unsplash\.com|plus\.unsplash\.com)/i.test(raw)) return false;
   if (/profile-|placeholder|avatar/i.test(raw)) return false;
-  const link = img.closest('a[href*="/photos/"], a[href*="/premium_photo"]');
+  const link = img.closest('a[href*="/photos/"], a[href*="/premium_photo"], a[href*="/premium_vector"]');
   if (link) {
     const href = link.getAttribute('href') ?? '';
     const linkedId = unsplashPhotoIdFromUrl(href, pageUrl);
     const currentId = unsplashPhotoIdFromUrl(pageUrl);
-    if (linkedId && currentId ? linkedId !== currentId : /\/(?:photos|premium_photo)/i.test(href)) return false;
+    if (linkedId && currentId ? linkedId !== currentId : /\/(?:photos|premium_photo|premium_vector)/i.test(href)) return false;
   }
   return true;
 }

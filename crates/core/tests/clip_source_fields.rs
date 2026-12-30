@@ -1,8 +1,8 @@
 //! 事项 296：剪藏与收图来源、字段与重复保存修复回归（隔离临时库，不访问真实站点）。
 
 use fullfold_core::{
-    Backend, CaptureArticle, CaptureImage, CaptureKind, CapturePayload, CaptureSource, Fullfold,
-    ItemKind,
+    Backend, CaptureArticle, CaptureImage, CaptureKind, CapturePayload, CaptureSource, Exif,
+    Fullfold, ItemKind,
 };
 
 fn tiny_png_data_url(color: [u8; 4]) -> String {
@@ -246,4 +246,104 @@ fn article_same_page_different_share_links_deduplicates_and_cleans_source() {
     assert_eq!(x_dup.accepted, 0);
     assert_eq!(x_dup.duplicates, 1);
     assert_eq!(x_dup.items, vec![x_first.items[0].clone()]);
+}
+
+
+#[test]
+fn image_title_filename_date_excerpt_and_exif_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = Fullfold::open(dir.path().join("library")).unwrap();
+
+    // alt 缺失时绝不把「摄影师：X」图注当标题；发布日期/摘要/EXIF 按单图字段落盘。
+    let payload = CapturePayload {
+        kind: CaptureKind::Images,
+        source: CaptureSource {
+            url: "https://unsplash.com/photos/canal-night-MR5PWA0d8Ic".to_string(),
+            title: "Canal at night".to_string(),
+            site: "unsplash.com".to_string(),
+            author: Some("Alice".to_string()),
+            published_at: None,
+            excerpt: Some("Evening canal along the old town".to_string()),
+        },
+        images: vec![CaptureImage {
+            url: "https://images.unsplash.com/photo-123?ixid=abc".to_string(),
+            alt: String::new(),
+            caption: "摄影师：Alice".to_string(),
+            source_url: Some("https://unsplash.com/photos/canal-night-MR5PWA0d8Ic".to_string()),
+            published_at: Some("2021-07-08".to_string()),
+            author: Some("Alice".to_string()),
+            exif: Some(Exif {
+                camera: Some("Canon EOS R5".to_string()),
+                lens: Some("RF 35mm F1.8".to_string()),
+                aperture: Some("f/2.8".to_string()),
+                iso: Some(100),
+                ..Default::default()
+            }),
+            data_base64: Some(tiny_png_data_url([210, 120, 30, 255])),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let report = lib.save_capture(&payload, &mut |_| {}).unwrap();
+    assert_eq!(report.accepted, 1);
+    let id = report.items[0].clone();
+    let item = lib.item(&id).unwrap();
+    assert_eq!(item.title, "Canal at night", "不能把图注当标题");
+    assert_eq!(item.author.as_deref(), Some("Alice"));
+    assert_eq!(item.published_at.as_deref(), Some("2021-07-08"));
+    assert_eq!(item.excerpt.as_deref(), Some("Evening canal along the old town"));
+    assert_eq!(item.original_filename, "photo-123.png", "按实际格式补扩展名");
+    let exif = lib.exif(&id).unwrap();
+    assert_eq!(exif.camera.as_deref(), Some("Canon EOS R5"));
+    assert_eq!(exif.lens.as_deref(), Some("RF 35mm F1.8"));
+    assert_eq!(exif.aperture.as_deref(), Some("f/2.8"));
+    assert_eq!(exif.iso, Some(100));
+
+    // 纯数字 CDN 文件名（如微信 /640）不能直接展示成 640；用可读名称 + 实际格式。
+    let payload = CapturePayload {
+        kind: CaptureKind::Images,
+        source: CaptureSource {
+            url: "https://mp.weixin.qq.com/s/example".to_string(),
+            title: "公众号图片".to_string(),
+            site: "mp.weixin.qq.com".to_string(),
+            ..Default::default()
+        },
+        images: vec![CaptureImage {
+            url: "https://mmbiz.qpic.cn/mmbiz_png/abc/640?wx_fmt=jpeg".to_string(),
+            alt: String::new(),
+            caption: "作者：小编".to_string(),
+            data_base64: Some(tiny_png_data_url([30, 60, 200, 255])),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let report = lib.save_capture(&payload, &mut |_| {}).unwrap();
+    let item = lib.item(&report.items[0]).unwrap();
+    assert!(item.original_filename.starts_with("image-"), "filename={}", item.original_filename);
+    assert!(item.original_filename.ends_with(".png"), "filename={}", item.original_filename);
+    assert_eq!(item.title, "公众号图片", "有明确页面标题时用页面标题，而不是作者图注");
+    assert!(item.title != "作者：小编");
+
+    // alt / 标题都缺失且图注是作者行：标题退到可读文件名主干，而不是图注。
+    let payload = CapturePayload {
+        kind: CaptureKind::Images,
+        source: CaptureSource {
+            url: "https://example.com/post".to_string(),
+            title: String::new(),
+            site: "example.com".to_string(),
+            ..Default::default()
+        },
+        images: vec![CaptureImage {
+            url: "https://example.com/files/sunset-view.jpeg".to_string(),
+            alt: String::new(),
+            caption: "作者：Bob".to_string(),
+            data_base64: Some(tiny_png_data_url([20, 180, 90, 255])),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let report = lib.save_capture(&payload, &mut |_| {}).unwrap();
+    let item = lib.item(&report.items[0]).unwrap();
+    assert_eq!(item.title, "sunset-view");
+    assert_eq!(item.original_filename, "sunset-view.png", "扩展名以实际解码格式为准");
 }

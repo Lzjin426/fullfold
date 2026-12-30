@@ -514,4 +514,27 @@ describe('Unsplash 首页与卡片元数据', () => {
     expect(result.article.sourceUrl).toBe('https://unsplash.com/photos/canal-night-MR5PWA0d8Ic');
     expect(result.article.author).toBe('Alice');
   });
+
+  it('列表卡片从内联状态取自身 published_at 并随收图负载下传', async () => {
+    document.documentElement.innerHTML = `<head><script>
+      window.__DATA__ = {"photos":[
+        {"id":"9P5xjNzkoGU","slug":"canal-night-MR5PWA0d8Ic","created_at":"2021-07-08T10:00:00Z"}
+      ]};
+    </script></head><body>
+      <figure>
+        <img src="https://images.unsplash.com/photo-123?w=400&crop=faces" alt="Canal at night">
+        <a href="/photos/canal-night-MR5PWA0d8Ic">原页</a>
+        <a href="/@alice">Alice</a>
+      </figure>
+    </body>`;
+    const parsed = parseUnsplash(document, 'https://unsplash.com/');
+    expect(parsed?.items[0]?.publishedAt).toBe('2021-07-08');
+    const collected = await unsplashSiteAdapter.collectImages?.(
+      document,
+      window,
+      'https://unsplash.com/',
+      {},
+    );
+    expect(collected?.images[0]?.publishedAt).toBe('2021-07-08');
+  });
 });

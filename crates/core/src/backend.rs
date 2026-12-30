@@ -3605,22 +3605,11 @@ impl Fullfold {
         folders: &[FolderId],
         note: &str,
     ) -> Result<ItemId> {
-        let title = [image.alt.trim(), image.caption.trim(), source.title.trim()]
-            .into_iter()
-            .find(|value| !value.is_empty())
-            .map(ToOwned::to_owned)
-            .or_else(|| {
-                url_filename(&image.url).map(|name| {
-                    Path::new(&name)
-                        .file_stem()
-                        .and_then(|stem| stem.to_str())
-                        .unwrap_or("未命名")
-                        .to_string()
-                })
-            })
-            .unwrap_or_else(|| "未命名".to_string());
         let filename =
-            url_filename(&image.url).unwrap_or_else(|| format!("image.{}", downloaded.ext));
+            choose_image_filename(&image.url, &downloaded.ext, &downloaded.sha256);
+        let title = choose_image_title(image, source, &filename);
+        let published_at = clean_option(image.published_at.as_deref())
+            .or_else(|| clean_option(source.published_at.as_deref()));
         let added_at = now_ms();
         let id = new_id("cap");
         let staged = StagedItem::new(&self.meta_dir, &id, "image-capture")?;
@@ -3647,7 +3636,7 @@ impl Fullfold {
             source_path: None,
             source_url,
             author: effective_image_author(image, source),
-            published_at: clean_option(source.published_at.as_deref()),
+            published_at,
             excerpt: clean_option(source.excerpt.as_deref()),
             reading_min: 0,
             duration_ms: 0,
@@ -6540,6 +6529,104 @@ fn clean_option(value: Option<&str>) -> Option<String> {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(ToOwned::to_owned)
+}
+
+fn is_byline_caption(value: &str) -> bool {
+    let normalized = value.trim().to_ascii_lowercase().replace('：', ":");
+    if normalized.is_empty() {
+        return false;
+    }
+    normalized.starts_with("摄影师:")
+        || normalized.starts_with("作者:")
+        || normalized.starts_with("摄影:")
+        || normalized.starts_with("photographer:")
+        || normalized.starts_with("author:")
+        || normalized.starts_with("photo by ")
+        || normalized.starts_with("by ")
+}
+
+fn clear_title_candidate(value: &str, author: Option<&str>) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || is_byline_caption(trimmed) {
+        return None;
+    }
+    if let Some(author) = author.map(str::trim).filter(|item| !item.is_empty())
+        && trimmed.eq_ignore_ascii_case(author)
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+/// 图片标题：清晰 alt → 作品/页面标题 → 非图注描述 → 文件名主干；绝不把「摄影师：X」「作者：X」当标题。
+fn choose_image_title(
+    image: &CaptureImage,
+    source: &crate::api::CaptureSource,
+    filename: &str,
+) -> String {
+    let author = effective_image_author(image, source);
+    let listing = is_listing_or_home_source_url(source.url.trim());
+    let mut candidates: Vec<&str> = Vec::new();
+    candidates.push(image.alt.as_str());
+    if !listing {
+        candidates.push(source.title.as_str());
+    }
+    candidates.push(image.caption.as_str());
+    for candidate in candidates {
+        if let Some(clear) = clear_title_candidate(candidate, author.as_deref()) {
+            return clear;
+        }
+    }
+    if !listing {
+        if let Some(clear) = clear_title_candidate(source.title.as_str(), author.as_deref()) {
+            return clear;
+        }
+    }
+    Path::new(filename)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .map(str::trim)
+        .filter(|stem| !stem.is_empty())
+        .unwrap_or("未命名")
+        .to_string()
+}
+
+fn normalized_image_ext(ext: &str) -> String {
+    let lower = ext.trim().trim_start_matches('.').to_ascii_lowercase();
+    match lower.as_str() {
+        "jpeg" | "jpe" | "jfif" => "jpg".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn is_known_image_ext(ext: &str) -> bool {
+    matches!(
+        normalized_image_ext(ext).as_str(),
+        "jpg" | "png" | "webp" | "gif" | "avif" | "heic" | "heif" | "bmp" | "tif" | "tiff" | "svg" | "ico"
+    )
+}
+
+/// 原始文件名：按实际格式补/纠正扩展名；`640` 这类纯数字或缺失 CDN 名用 `image-<sha8>.<ext>`。
+fn choose_image_filename(url: &str, actual_ext: &str, sha256: &str) -> String {
+    let actual = normalized_image_ext(actual_ext);
+    let actual = if actual.is_empty() { "png".to_string() } else { actual };
+    let raw = url_filename(url).unwrap_or_default();
+    let trimmed = raw.trim();
+    let (stem, raw_ext) = match trimmed.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() && is_known_image_ext(ext) => (stem, Some(ext)),
+        _ => (trimmed, None),
+    };
+    let stem = stem.trim_matches('.');
+    let unusable_stem = stem.is_empty()
+        || stem.chars().all(|ch| ch.is_ascii_digit())
+        || matches!(stem.to_ascii_lowercase().as_str(), "original" | "image" | "img" | "file");
+    if !unusable_stem {
+        // 扩展名以实际解码格式为准；原始扩展名只是命名参考。
+        let _ = raw_ext;
+        return format!("{stem}.{actual}");
+    }
+    let sha8 = sha256.get(..8).filter(|part| part.len() == 8).unwrap_or(sha256);
+    format!("image-{sha8}.{actual}")
 }
 
 fn url_filename(url: &str) -> Option<String> {
