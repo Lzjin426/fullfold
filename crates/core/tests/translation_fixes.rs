@@ -163,16 +163,17 @@ fn bilingual_export_separates_every_translation_with_blank_line() {
     let blocks = extract_blocks(&md);
     let map: HashMap<String, String> = blocks
         .iter()
-        .filter(|b| b.translatable)
-        .map(|b| (b.id.clone(), format!("译:{}", b.text)))
+        .flat_map(|b| b.units.iter())
+        .filter(|u| u.translatable)
+        .map(|u| (u.id.clone(), format!("译:{}", u.source)))
         .collect();
     let out = append_bilingual_markdown(&md, &blocks, &map, TranslationMode::Bilingual);
     assert!(out.contains("# Title\n\n译:Title\n\nPara one."), "{out}");
     assert!(out.contains("Para one.\n\n译:Para one.\n\nPara two."), "{out}");
     assert!(out.contains("Para two.\n\n译:Para two.\n\n- item one"), "{out}");
-    assert!(out.contains("- item one\n- item two\n\n译:item one item two\n\n> Quote here."), "{out}");
-    assert!(out.contains("> Quote here.\n\n译:Quote here."), "{out}");
-    // 列表与引用原文结构保持完整，不出现单换行粘连译文。
+    // 列表译文保留列表结构与项数（不再压平成单段）。
+    assert!(out.contains("- item one\n- item two\n\n- 译:item one\n- 译:item two"), "{out}");
+    assert!(out.contains("> Quote here.\n\n> 译:Quote here."), "{out}");
     assert!(!out.contains("译:Para one.\nPara two."), "{out}");
     assert!(!out.contains("译:Title\n#"), "{out}");
 }

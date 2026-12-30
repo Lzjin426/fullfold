@@ -352,17 +352,22 @@ impl Index {
     }
 
     /// 读取某缓存键下全部译文记录。
+    ///
+    /// 只返回当前切块/提示词 schema 版本写入的记录；旧版本缓存保留了文件与行本身，
+    /// 仅因 `source_hash` 前缀不匹配而不被误用（之后按新块正常重译）。
     pub(crate) fn translations_load(&self, key: &TranslationKey) -> Result<Vec<TranslationRecord>> {
         if !self.has_translations_table()? {
             return Ok(Vec::new());
         }
+        let prefix = format!("{}%", crate::translate::current_source_hash_prefix());
         let mut stmt = self.conn.prepare(
             "SELECT item_kind, item_id, source_hash, source_text, translated_text
              FROM translations
-             WHERE clip_id=?1 AND content_hash=?2 AND target_lang=?3 AND engine_key=?4",
+             WHERE clip_id=?1 AND content_hash=?2 AND target_lang=?3 AND engine_key=?4
+               AND source_hash LIKE ?5",
         )?;
         let rows = stmt.query_map(
-            params![key.clip_id, key.content_hash, key.target_lang, key.engine_key],
+            params![key.clip_id, key.content_hash, key.target_lang, key.engine_key, prefix],
             |row| {
                 Ok(TranslationRecord {
                     item_kind: row.get(0)?,
@@ -482,12 +487,14 @@ impl Index {
         if !self.has_translations_table()? {
             return Ok(HashMap::new());
         }
+        let prefix = format!("{}%", crate::translate::current_source_hash_prefix());
         let mut stmt = self.conn.prepare(
             "SELECT item_id, translated_text FROM translations
              WHERE clip_id=?1 AND content_hash=?2 AND target_lang=?3 AND item_kind='block'
+               AND source_hash LIKE ?4
              ORDER BY updated_at DESC, item_id ASC",
         )?;
-        let rows = stmt.query_map(params![clip_id, content_hash, target_lang], |row| {
+        let rows = stmt.query_map(params![clip_id, content_hash, target_lang, prefix], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?;
         let mut out = HashMap::new();
@@ -508,18 +515,21 @@ impl Index {
         if !self.has_translations_table()? {
             return Ok(HashMap::new());
         }
+        let prefix = format!("{}%", crate::translate::current_source_hash_prefix());
         let mut stmt = self.conn.prepare(
             "SELECT t.clip_id, t.translated_text FROM translations t
              WHERE t.target_lang=?1 AND t.engine_key=?2 AND t.item_kind='title'
+               AND t.source_hash LIKE ?3
                AND t.content_hash = COALESCE((
                    SELECT b.content_hash FROM translations b
                    WHERE b.clip_id=t.clip_id AND b.target_lang=t.target_lang
                      AND b.engine_key=t.engine_key AND b.item_kind='block'
+                     AND b.source_hash LIKE ?3
                    ORDER BY b.updated_at DESC, b.rowid DESC LIMIT 1
                ), t.content_hash)
              ORDER BY t.updated_at DESC, t.clip_id ASC",
         )?;
-        let rows = stmt.query_map(params![target_lang, engine_key], |row| {
+        let rows = stmt.query_map(params![target_lang, engine_key, prefix], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?;
         let mut out = HashMap::new();
@@ -2822,6 +2832,58 @@ mod translation_cache_tests {
             .map(|r| r.unwrap())
             .collect();
         assert_eq!(ids, vec!["b2", "b3", "b4"]);
+    }
+
+    #[test]
+    fn translation_cache_rejects_legacy_schema_and_export_filters_old_rows() {
+        use crate::translate::{current_source_hash_prefix, versioned_source_hash};
+        let index = Index::in_memory().unwrap();
+        let mut rows = vec![
+            TranslationRecord {
+                item_kind: "block".into(),
+                item_id: "b0".into(),
+                source_hash: versioned_source_hash("Hello world."),
+                source_text: "Hello world.".into(),
+                translated_text: "你好世界。".into(),
+            },
+            TranslationRecord {
+                item_kind: "title".into(),
+                item_id: "__title__".into(),
+                source_hash: versioned_source_hash("My Title"),
+                source_text: "My Title".into(),
+                translated_text: "我的标题".into(),
+            },
+        ];
+        index.translations_save(&key(), &rows).unwrap();
+        // 手工插入旧版本 schema 行（同一 content_hash/主键命名空间）。
+        index
+            .conn
+            .execute(
+                "INSERT INTO translations
+                    (clip_id, content_hash, target_lang, engine_key, item_kind, item_id,
+                     source_hash, source_text, translated_text, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, 'block', 'b1', 'legacy-sha', 'Old source', '旧译文', 1)",
+                params![
+                    key().clip_id,
+                    key().content_hash,
+                    key().target_lang,
+                    key().engine_key
+                ],
+            )
+            .unwrap();
+        let loaded = index.translations_load(&key()).unwrap();
+        assert_eq!(loaded.len(), 2, "only current schema rows are loaded: {loaded:?}");
+        assert!(loaded.iter().all(|r| r.source_hash.starts_with(&current_source_hash_prefix())));
+        assert!(loaded.iter().all(|r| r.item_id != "b1"));
+        // source_hash 失配的当前 schema 行由管线层拒绝（record_matches_source 单测覆盖）；此处验证导出过滤旧行。
+        let export = index.translations_for_export("clip-1", "hash-1", "zh-CN").unwrap();
+        assert_eq!(export.get("b0").map(String::as_str), Some("你好世界。"));
+        assert!(!export.contains_key("b1"));
+        let titles = index.translation_titles("zh-CN", "free").unwrap();
+        assert_eq!(titles.get("clip-1").map(String::as_str), Some("我的标题"));
+        // 不受旧行影响；清空后全部消失。
+        rows.clear();
+        let _ = rows;
     }
 
     #[test]

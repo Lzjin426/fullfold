@@ -14,6 +14,16 @@ pub mod credentials;
 pub mod engine;
 #[cfg(not(target_family = "wasm"))]
 pub mod pipeline;
+pub mod structure;
+
+pub use structure::{
+    current_source_hash_prefix, protect_inline_markdown, record_matches_source,
+    render_block_markdown, render_block_markdown_for_bilingual, render_block_translation_only,
+    restore_inline_markdown,
+    restore_inline_markdown_checked, split_text_chunks, versioned_source_hash, ListItemMeta,
+    ListMeta, QuoteLineMeta, QuoteMeta, TableMeta, TableSlot, TranslationUnit, UnitKind,
+    MAX_UNIT_CHARS, TRANSLATION_PROMPT_VERSION, TRANSLATION_SCHEMA_VERSION,
+};
 
 /// 阅读器正文翻译的显示模式。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -816,7 +826,11 @@ pub enum BlockKind {
     Formula,
     /// HTML 块。
     Html,
-    /// 列表 / 表格 / 图片等不翻译结构。
+    /// 表格（按单元格翻译并保留行列）。
+    Table,
+    /// 连续列表（按项翻译并保留有序/无序/任务/嵌套）。
+    List,
+    /// 旧版未分类结构（保留反序列化兼容）。
     Other,
 }
 
@@ -844,6 +858,24 @@ pub struct ArticleBlock {
     /// `\t- `）；非列表项为空。旧缓存缺省为空。
     #[serde(default)]
     pub list_marker: String,
+    /// 标题级别（1..=6；非标题为 0）。
+    #[serde(default)]
+    pub heading_level: u8,
+    /// 结构感知翻译单元（段落/标题单单元；表格按单元格；列表按项；引用按行）。
+    #[serde(default)]
+    pub units: Vec<TranslationUnit>,
+    /// 表格结构（含空单元格与列对齐）。
+    #[serde(default)]
+    pub table: Option<TableMeta>,
+    /// 列表结构（含缩进/标记/任务/嵌套）。
+    #[serde(default)]
+    pub list: Option<ListMeta>,
+    /// 引用块结构（保留引用前缀与内部代码）。
+    #[serde(default)]
+    pub quote: Option<QuoteMeta>,
+    /// 明确降级原因（如 `html_table`：纯 HTML 表格不假装翻译）。
+    #[serde(default)]
+    pub degraded: Option<String>,
 }
 
 impl ArticleBlock {
@@ -918,6 +950,14 @@ fn list_item_prefix(line: &str) -> Option<String> {
         " "
     };
     Some(format!("{indent}{}{spacer}", &trimmed[..token_len]))
+}
+
+/// 某一行作为列表项时其译文/子块应使用的续行缩进（内容列等宽空格）；非列表行返回前导空白。
+pub fn continuation_indent_for_line(line: &str) -> String {
+    if let Some(prefix) = list_item_prefix(line) {
+        return " ".repeat(visual_columns(&prefix));
+    }
+    leading_whitespace(line).to_string()
 }
 
 /// 计算正文内容哈希（sha256 hex），缓存键与导出共用。
@@ -1264,38 +1304,56 @@ fn should_skip_text(raw: &str) -> bool {
 ///
 /// 围栏代码块、公式块、HTML 块、图片、纯链接与纯行内代码一律跳过；
 /// 普通段落、标题、引用、列表与表格文本可翻译（列表/表格原文结构保持不变）。
+fn heading_level_of(line: &str) -> Option<u8> {
+    let t = line.trim_start();
+    let hashes = t.chars().take_while(|c| *c == '#').count();
+    if hashes == 0 || hashes > 6 {
+        return None;
+    }
+    let rest = &t[hashes..];
+    if rest.is_empty() || rest.starts_with(' ') || rest.starts_with('\t') {
+        Some(hashes as u8)
+    } else {
+        None
+    }
+}
+
+fn heading_source_text(raw: &str) -> String {
+    raw.lines()
+        .map(|line| {
+            let t = line.trim_start();
+            let hashes = t.chars().take_while(|c| *c == '#').count();
+            let rest = &t[hashes..];
+            rest.trim()
+        })
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn record_translatable(unit: &TranslationUnit) -> bool {
+    unit.translatable
+}
+
+/// 把 Markdown 切成顶层块并标记是否可翻译。
+///
+/// 结构感知：表格→单元格、列表→项/嵌套、标题保留级别、引用保留引用块；
+/// 围栏与缩进代码块、公式块、HTML 块、纯链接/公式/行内代码/图片一律跳过。
 pub fn extract_blocks(markdown: &str) -> Vec<ArticleBlock> {
     let lines = line_spans(markdown);
     let mut blocks: Vec<ArticleBlock> = Vec::new();
     let mut i = 0usize;
-    let push_block = |blocks: &mut Vec<ArticleBlock>,
-                      start: usize,
-                      end: usize,
-                      kind: BlockKind,
-                      text: String,
-                      translatable: bool,
-                      first_line: &str| {
-        let index = blocks.len();
-        let indent_prefix = leading_whitespace(first_line).to_string();
-        let list_marker = list_item_prefix(first_line).unwrap_or_default();
-        blocks.push(ArticleBlock {
-            id: format!("b{index}"),
-            index,
-            start,
-            end,
-            kind,
-            text,
-            translatable,
-            indent_prefix,
-            list_marker,
-        });
-    };
+    let mut list_context = false;
     while i < lines.len() {
         let (line_start, line_end, raw_line) = lines[i];
         if raw_line.trim().is_empty() {
             i += 1;
             continue;
         }
+        let indent = leading_whitespace(raw_line);
+        let indent_cols = visual_columns(indent);
+        let in_list_context = list_context;
+
         if let Some(fence) = is_fence_open(raw_line) {
             let block_start = line_start;
             let mut j = i + 1;
@@ -1310,23 +1368,34 @@ pub fn extract_blocks(markdown: &str) -> Vec<ArticleBlock> {
                 }
                 j += 1;
             }
-            push_block(
-                &mut blocks,
-                block_start,
-                block_end,
-                BlockKind::CodeBlock,
-                String::new(),
-                false,
-                raw_line,
-            );
+            let index = blocks.len();
+            blocks.push(ArticleBlock {
+                id: format!("b{index}"),
+                index,
+                start: block_start,
+                end: block_end,
+                kind: BlockKind::CodeBlock,
+                text: String::new(),
+                translatable: false,
+                indent_prefix: indent.to_string(),
+                list_marker: list_item_prefix(raw_line).unwrap_or_default(),
+                heading_level: 0,
+                units: Vec::new(),
+                table: None,
+                list: None,
+                quote: None,
+                degraded: None,
+            });
+            if indent_cols == 0 {
+                list_context = false;
+            }
             i = j;
             continue;
         }
         if let Some(close) = is_math_open(raw_line) {
             let block_start = line_start;
             let t = raw_line.trim_start();
-            let opener_len = if t.starts_with("$$") { 2 } else { 2 };
-            let same_line_close = t[opener_len..].contains(close);
+            let same_line_close = t[2..].contains(close);
             let mut j = i + 1;
             let mut block_end = line_end;
             if !same_line_close {
@@ -1338,22 +1407,29 @@ pub fn extract_blocks(markdown: &str) -> Vec<ArticleBlock> {
                         break;
                     }
                 }
-            } else {
-                j = i + 1;
             }
-            push_block(
-                &mut blocks,
-                block_start,
-                block_end,
-                BlockKind::Formula,
-                String::new(),
-                false,
-                raw_line,
-            );
+            let index = blocks.len();
+            blocks.push(ArticleBlock {
+                id: format!("b{index}"),
+                index,
+                start: block_start,
+                end: block_end,
+                kind: BlockKind::Formula,
+                text: String::new(),
+                translatable: false,
+                indent_prefix: indent.to_string(),
+                list_marker: list_item_prefix(raw_line).unwrap_or_default(),
+                heading_level: 0,
+                units: Vec::new(),
+                table: None,
+                list: None,
+                quote: None,
+                degraded: None,
+            });
             i = j;
             continue;
         }
-        // HTML 块：以 `<` 开头的行一直吃到空行。
+        // HTML 块：以 `<` 开头的行一直吃到空行；纯 HTML 表格明确降级记录，不假装翻译。
         if raw_line.trim_start().starts_with('<') {
             let block_start = line_start;
             let mut j = i + 1;
@@ -1362,68 +1438,399 @@ pub fn extract_blocks(markdown: &str) -> Vec<ArticleBlock> {
                 block_end = lines[j].1;
                 j += 1;
             }
-            push_block(
-                &mut blocks,
-                block_start,
-                block_end,
-                BlockKind::Html,
-                String::new(),
-                false,
-                raw_line,
-            );
+            let raw = &markdown[block_start..block_end];
+            let lower = raw.to_ascii_lowercase();
+            let degraded = (lower.contains("<table") || lower.contains("<tr") || lower.contains("<td") || lower.contains("<th"))
+                .then(|| "html_table".to_string());
+            let index = blocks.len();
+            blocks.push(ArticleBlock {
+                id: format!("b{index}"),
+                index,
+                start: block_start,
+                end: block_end,
+                kind: BlockKind::Html,
+                text: String::new(),
+                translatable: false,
+                indent_prefix: indent.to_string(),
+                list_marker: list_item_prefix(raw_line).unwrap_or_default(),
+                heading_level: 0,
+                units: Vec::new(),
+                table: None,
+                list: None,
+                quote: None,
+                degraded,
+            });
+            if indent_cols == 0 {
+                list_context = false;
+            }
             i = j;
             continue;
         }
-        // 普通块：吃到空行或新的围栏/公式/HTML 块。
+        // 缩进代码块（4 空格 / Tab），非列表上下文：整块跳过不翻译。
+        if !in_list_context && (indent_cols >= 4 || indent.contains('\t')) {
+            let block_start = line_start;
+            let mut j = i + 1;
+            let mut block_end = line_end;
+            while j < lines.len() {
+                let (_, e, l) = lines[j];
+                if l.trim().is_empty() {
+                    block_end = e;
+                    j += 1;
+                    continue;
+                }
+                let ind = leading_whitespace(l);
+                if visual_columns(ind) >= 4 || ind.contains('\t') {
+                    block_end = e;
+                    j += 1;
+                } else {
+                    break;
+                }
+            }
+            let index = blocks.len();
+            blocks.push(ArticleBlock {
+                id: format!("b{index}"),
+                index,
+                start: block_start,
+                end: block_end,
+                kind: BlockKind::CodeBlock,
+                text: String::new(),
+                translatable: false,
+                indent_prefix: indent.to_string(),
+                list_marker: String::new(),
+                heading_level: 0,
+                units: Vec::new(),
+                table: None,
+                list: None,
+                quote: None,
+                degraded: None,
+            });
+            i = j;
+            continue;
+        }
+        // 普通块：标题（ATX 标题为单行块）单独成块；其余吃到空行或新的围栏/公式/HTML 块。
         let block_start = line_start;
         let mut j = i + 1;
         let mut block_end = line_end;
-        while j < lines.len() {
-            let (_, e, l) = lines[j];
-            if l.trim().is_empty()
-                || is_fence_open(l).is_some()
-                || is_math_open(l).is_some()
-                || l.trim_start().starts_with('<')
-            {
-                break;
+        if heading_level_of(raw_line).is_none() {
+            while j < lines.len() {
+                let (_, e, l) = lines[j];
+                if l.trim().is_empty()
+                    || is_fence_open(l).is_some()
+                    || is_math_open(l).is_some()
+                    || l.trim_start().starts_with('<')
+                    || heading_level_of(l).is_some()
+                {
+                    break;
+                }
+                block_end = e;
+                j += 1;
             }
-            block_end = e;
-            j += 1;
         }
         let raw = &markdown[block_start..block_end];
         let first = raw_line.trim_start();
-        let is_heading = first.starts_with('#');
+        let heading_level = heading_level_of(raw_line).unwrap_or(0);
+        let is_heading = heading_level > 0;
         let is_quote = first.starts_with('>');
-        let is_table = first.starts_with('|');
-        let is_list = list_marker(raw_line);
+        let parsed_table = if first.starts_with('|') || raw.contains('|') {
+            structure::parse_table_rows(raw)
+        } else {
+            None
+        };
+        let is_table = parsed_table.is_some() && !is_quote && !is_heading;
+        let list_items = if !is_heading && !is_quote && !is_table && structure::parse_list_item_line(raw_line).is_some() {
+            structure::parse_list_items(raw)
+        } else {
+            Vec::new()
+        };
+        let is_list = !list_items.is_empty();
+        let all_link_defs = !is_heading
+            && !is_quote
+            && !is_table
+            && !is_list
+            && raw
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .all(structure::is_link_definition_line);
         let kind = if is_heading {
             BlockKind::Heading
         } else if is_quote {
             BlockKind::Blockquote
-        } else if is_table || is_list {
-            BlockKind::Other
+        } else if is_table {
+            BlockKind::Table
+        } else if is_list {
+            BlockKind::List
+        } else if all_link_defs {
+            BlockKind::Paragraph
         } else {
             BlockKind::Paragraph
         };
+        let index = blocks.len();
+        let block_id = format!("b{index}");
+        let mut units: Vec<TranslationUnit> = Vec::new();
+        let mut table_meta: Option<TableMeta> = None;
+        let mut list_meta: Option<ListMeta> = None;
+        let mut quote_meta: Option<QuoteMeta> = None;
         let text = clean_translatable_text(raw);
-        let translatable = match kind {
-            BlockKind::Paragraph | BlockKind::Heading | BlockKind::Blockquote | BlockKind::Other => {
-                !should_skip_text(raw) && !text.is_empty() && !should_skip_text(&text)
+        let mut translatable = false;
+        match kind {
+            BlockKind::Heading => {
+                let source = heading_source_text(raw);
+                let ok = !source.is_empty() && !structure::should_skip_unit_text(&source);
+                units.push(TranslationUnit {
+                    id: block_id.clone(),
+                    block_id: block_id.clone(),
+                    kind: UnitKind::Heading,
+                    source,
+                    translatable: ok,
+                    marker: "#".repeat(heading_level as usize),
+                    indent: indent.to_string(),
+                    row: 0,
+                    col: 0,
+                    task: None,
+                    context: format!("heading{}", heading_level),
+                });
+                translatable = ok;
             }
-            _ => false,
-        };
-        push_block(
-            &mut blocks,
-            block_start,
-            block_end,
+            BlockKind::Table => {
+                if let Some((align, rows)) = parsed_table {
+                    let mut meta = TableMeta {
+                        align,
+                        rows: Vec::with_capacity(rows.len()),
+                    };
+                    for (rix, row) in rows.into_iter().enumerate() {
+                        let mut slots = Vec::with_capacity(row.len());
+                        for (cix, cell) in row.into_iter().enumerate() {
+                            if cell.trim().is_empty() {
+                                slots.push(TableSlot {
+                                    text: String::new(),
+                                    unit_id: None,
+                                });
+                                continue;
+                            }
+                            let ok = !structure::should_skip_unit_text(&cell);
+                            let unit_id = if ok {
+                                let id = format!("{block_id}:r{rix}:c{cix}");
+                                let context = meta
+                                    .rows
+                                    .first()
+                                    .and_then(|header| header.get(cix))
+                                    .map(|s| s.text.clone())
+                                    .unwrap_or_default();
+                                units.push(TranslationUnit {
+                                    id: id.clone(),
+                                    block_id: block_id.clone(),
+                                    kind: UnitKind::TableCell,
+                                    source: cell.clone(),
+                                    translatable: true,
+                                    marker: String::new(),
+                                    indent: String::new(),
+                                    row: rix,
+                                    col: cix,
+                                    task: None,
+                                    context,
+                                });
+                                Some(id)
+                            } else {
+                                None
+                            };
+                            slots.push(TableSlot {
+                                text: cell,
+                                unit_id,
+                            });
+                        }
+                        meta.rows.push(slots);
+                    }
+                    table_meta = Some(meta);
+                    translatable = units.iter().any(record_translatable);
+                }
+            }
+            BlockKind::List => {
+                let mut meta = ListMeta { items: Vec::new() };
+                for (iix, item) in list_items.into_iter().enumerate() {
+                    let trimmed = item.text.trim().to_string();
+                    let ok = !trimmed.is_empty() && !structure::should_skip_unit_text(&trimmed);
+                    let unit_id = if ok {
+                        let id = format!("{block_id}:i{iix}");
+                        units.push(TranslationUnit {
+                            id: id.clone(),
+                            block_id: block_id.clone(),
+                            kind: UnitKind::ListItem,
+                            source: trimmed.clone(),
+                            translatable: true,
+                            marker: format!("{}{}", item.indent, item.marker),
+                            indent: item.indent.clone(),
+                            row: iix,
+                            col: 0,
+                            task: item.task,
+                            context: "list".to_string(),
+                        });
+                        Some(id)
+                    } else {
+                        None
+                    };
+                    meta.items.push(ListItemMeta {
+                        indent: item.indent,
+                        marker: item.marker,
+                        task: item.task,
+                        unit_id,
+                        text: trimmed,
+                    });
+                }
+                list_meta = Some(meta);
+                translatable = units.iter().any(record_translatable);
+            }
+            BlockKind::Blockquote => {
+                let mut meta = QuoteMeta { lines: Vec::new() };
+                let mut fence: Option<char> = None;
+                for (line_no, line) in raw.lines().enumerate() {
+                    let Some((prefix, body)) = structure::split_quote_prefix(line) else {
+                        meta.lines.push(QuoteLineMeta {
+                            prefix: String::new(),
+                            text: line.trim().to_string(),
+                            unit_id: None,
+                            code: false,
+                        });
+                        continue;
+                    };
+                    let body_trim = body.trim_start();
+                    let (fence_char, fence_len) = if body_trim.starts_with("```") {
+                        (Some('`'), 3usize)
+                    } else if body_trim.starts_with("~~~") {
+                        (Some('~'), 3usize)
+                    } else {
+                        (None, 0usize)
+                    };
+                    if let Some(fc) = fence_char {
+                        let closing = fence.is_some_and(|f| f == fc);
+                        fence = if closing { None } else { Some(fc) };
+                        let (full_prefix, _) =
+                            quote_line_prefix_and_body_for_extract(prefix, body);
+                        meta.lines.push(QuoteLineMeta {
+                            prefix: full_prefix,
+                            text: body_trim.to_string(),
+                            unit_id: None,
+                            code: true,
+                        });
+                        let _ = fence_len;
+                        continue;
+                    }
+                    if fence.is_some() {
+                        let (full_prefix, _) = quote_line_prefix_and_body_for_extract(prefix, body);
+                        meta.lines.push(QuoteLineMeta {
+                            prefix: full_prefix,
+                            text: body_trim.to_string(),
+                            unit_id: None,
+                            code: true,
+                        });
+                        continue;
+                    }
+                    if body_trim.is_empty() {
+                        meta.lines.push(QuoteLineMeta {
+                            prefix,
+                            text: String::new(),
+                            unit_id: None,
+                            code: false,
+                        });
+                        continue;
+                    }
+                    let (full_prefix, body_text) =
+                        quote_line_prefix_and_body_for_extract(prefix, body);
+                    let ok = !body_text.is_empty()
+                        && !structure::should_skip_unit_text(&body_text)
+                        && !structure::is_link_definition_line(&body_text);
+                    let unit_id = if ok {
+                        let id = format!("{block_id}:q{line_no}");
+                        units.push(TranslationUnit {
+                            id: id.clone(),
+                            block_id: block_id.clone(),
+                            kind: UnitKind::QuoteLine,
+                            source: body_text.clone(),
+                            translatable: true,
+                            marker: full_prefix.clone(),
+                            indent: indent.to_string(),
+                            row: line_no,
+                            col: 0,
+                            task: None,
+                            context: "quote".to_string(),
+                        });
+                        Some(id)
+                    } else {
+                        None
+                    };
+                    meta.lines.push(QuoteLineMeta {
+                        prefix: full_prefix,
+                        text: body_text,
+                        unit_id,
+                        code: false,
+                    });
+                }
+                quote_meta = Some(meta);
+                translatable = units.iter().any(record_translatable);
+            }
+            _ => {
+                let source = raw.trim().to_string();
+                let ok = !all_link_defs
+                    && !source.is_empty()
+                    && !should_skip_text(raw)
+                    && !structure::should_skip_unit_text(&source);
+                units.push(TranslationUnit {
+                    id: block_id.clone(),
+                    block_id: block_id.clone(),
+                    kind: UnitKind::Paragraph,
+                    source,
+                    translatable: ok,
+                    marker: String::new(),
+                    indent: indent.to_string(),
+                    row: 0,
+                    col: 0,
+                    task: None,
+                    context: String::new(),
+                });
+                translatable = ok;
+            }
+        }
+        // 更新列表上下文：顶层列表开始/延续，顶层非列表块清空；缩进子块延续列表上下文。
+        if is_list {
+            list_context = true;
+        } else if indent_cols == 0 {
+            list_context = false;
+        } else if in_list_context {
+            list_context = true;
+        }
+        blocks.push(ArticleBlock {
+            id: block_id,
+            index,
+            start: block_start,
+            end: block_end,
             kind,
             text,
             translatable,
-            raw_line,
-        );
+            indent_prefix: indent.to_string(),
+            list_marker: list_item_prefix(raw_line).unwrap_or_default(),
+            heading_level,
+            units,
+            table: table_meta,
+            list: list_meta,
+            quote: quote_meta,
+            degraded: None,
+        });
         i = j;
     }
     blocks
+}
+
+fn quote_line_prefix_and_body_for_extract(prefix: String, body: &str) -> (String, String) {
+    let trimmed = body.trim_start_matches([' ', '\t']);
+    let indent = &body[..body.len() - trimmed.len()];
+    let mut full_prefix = format!("{prefix}{indent}");
+    if let Some(item) = structure::parse_list_item_line(trimmed) {
+        full_prefix.push_str(&item.marker);
+        if let Some(done) = item.task {
+            full_prefix.push_str(if done { "[x] " } else { "[ ] " });
+        }
+        return (full_prefix, item.text);
+    }
+    (full_prefix, trimmed.to_string())
 }
 
 /// 偏移所在（或紧邻）的原文块 ID；落在块间空白时归到前一个块。
@@ -1538,25 +1945,29 @@ pub const DEFAULT_BATCH_SIZE: usize = 4;
 /// 免费极速机翻默认并发上限（公共免费通道并发突发易触发 5xx，降到 1–2 路）。
 pub const FREE_CONCURRENCY_CAP: usize = 2;
 
-/// 规划翻译批次：每 3–5 段一组，覆盖视口的批次排在最前，其余按原文顺序随后。
+/// 规划翻译批次：每 3–5 个翻译单元一组，覆盖视口的批次排在最前，其余按原文顺序随后。
 pub fn plan_batches(
     blocks: &[ArticleBlock],
     visible_block_ids: &[String],
     batch_size: usize,
 ) -> Vec<TranslationBatch> {
     let batch_size = batch_size.clamp(3, 5);
-    let items: Vec<&ArticleBlock> = blocks.iter().filter(|b| b.translatable).collect();
+    let items: Vec<&TranslationUnit> = blocks
+        .iter()
+        .flat_map(|b| b.units.iter())
+        .filter(|u| u.translatable)
+        .collect();
     let visible_set: std::collections::HashSet<&str> =
         visible_block_ids.iter().map(String::as_str).collect();
     let mut batches: Vec<TranslationBatch> = Vec::new();
     for chunk in items.chunks(batch_size) {
-        let visible = chunk
-            .iter()
-            .any(|b| visible_set.contains(b.id.as_str()));
-        let block_ids = chunk.iter().map(|b| b.id.clone()).collect();
+        let visible = chunk.iter().any(|u| {
+            visible_set.contains(u.block_id.as_str()) || visible_set.contains(u.id.as_str())
+        });
+        let block_ids = chunk.iter().map(|u| u.id.clone()).collect();
         let texts = chunk
             .iter()
-            .map(|b| protect_inline_code(&b.text).0)
+            .map(|u| protect_inline_markdown(&u.source).0)
             .collect();
         batches.push(TranslationBatch {
             order: 0,
@@ -1618,7 +2029,46 @@ fn is_hangul(c: char) -> bool {
     matches!(c, '\u{AC00}'..='\u{D7AF}' | '\u{1100}'..='\u{11FF}')
 }
 
-/// 导出时把译文插到对应原文段落后的 Markdown（纯函数；无译文块原样保留）。
+fn block_translated_markdown(
+    block: &ArticleBlock,
+    translations: &std::collections::HashMap<String, String>,
+    mode: TranslationMode,
+) -> Option<String> {
+    let one_unit = block.units.first();
+    match block.kind {
+        BlockKind::Paragraph | BlockKind::Heading | BlockKind::Other => {
+            let text = one_unit
+                .and_then(|u| translations.get(&u.id))
+                .or_else(|| translations.get(&block.id))
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())?;
+            Some(text.to_string())
+        }
+        BlockKind::Table | BlockKind::List | BlockKind::Blockquote => {
+            match mode {
+                TranslationMode::TranslationOnly => {
+                    render_block_translation_only(block, translations)
+                }
+                _ => {
+                    let any = block.units.iter().any(|u| {
+                        u.translatable
+                            && translations
+                                .get(&u.id)
+                                .is_some_and(|s| !s.trim().is_empty())
+                    });
+                    if any {
+                        render_block_markdown_for_bilingual(block, translations)
+                    } else {
+                        None
+                    }
+                }
+            }
+        }
+        _ => None,
+    }
+}
+
+/// 导出时把译文插到对应原文块后的 Markdown（纯函数；表格/列表/引用保留结构；无译文块原样保留）。
 pub fn append_bilingual_markdown(
     markdown: &str,
     blocks: &[ArticleBlock],
@@ -1638,7 +2088,7 @@ pub fn append_bilingual_markdown(
         if !block.translatable {
             continue;
         }
-        let Some(translated) = translations.get(&block.id) else {
+        let Some(translated) = block_translated_markdown(block, translations, mode) else {
             continue;
         };
         let translated = translated.trim();
