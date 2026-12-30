@@ -214,6 +214,7 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
             "active": c.find.run.active,
         })),
         "reader_scroll_top": clip.and_then(|c| c.last_scroll_top),
+        "last_opened_url": super::last_opened_url(),
         "reader_has_snapshot": clip.map(|c| c.snapshot.is_some()).unwrap_or(false),
         "reader_view": clip.map(|c| match c.view_mode {
             crate::ui::reader_pane::ReaderViewMode::Clean => "clean",
