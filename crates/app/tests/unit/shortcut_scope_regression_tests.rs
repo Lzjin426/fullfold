@@ -1808,6 +1808,198 @@ fn t19_composing_enter_stop_propagation_does_not_leak_ime_marker_to_next_key() {
     assert!(!flag.get(), "任意下一键 keydown 也会清残留标记");
 }
 
+// T20 —— 图片 / 文件夹 / 标签 / 回收站删除确认弹窗打开期间，搜索快捷键必须让位；
+// 结束后（modal.dialog 清空）同一和弦恢复打开面板。
+#[test]
+fn t20_search_shortcut_yields_to_dialog_before_opening_panel() {
+    use crate::app::keyboard_search::{
+        GlobalKeyMods, GlobalSearchShortcut, global_search_shortcut_action_for_chord,
+    };
+    use crate::app::key_scope::BlockKind;
+
+    let chord = Chord::parse("mod+k").unwrap();
+    let scope = ScopeInputs {
+        dialog_open: true,
+        ..ScopeInputs::default()
+    }
+    .resolve();
+    assert_eq!(scope, KeyScope::Blocked(BlockKind::Dialog));
+    assert!(!command_allowed_in(scope, spec("search.panel")));
+
+    // 弹窗压在搜索面板/其他顶层浮层之上：Esc 与搜索都只能先留在当前层。
+    let stacked = ScopeInputs {
+        dialog_open: true,
+        search_panel_open: true,
+        context_menu_open: true,
+        ..ScopeInputs::default()
+    };
+    assert_eq!(stacked.resolve(), KeyScope::Blocked(BlockKind::Dialog));
+    let mut after_close = stacked;
+    after_close.dialog_open = false;
+    assert_eq!(
+        after_close.resolve(),
+        KeyScope::TextEntry(TextEntryOwner::SearchPanel)
+    );
+    // 关闭搜索面板后回到普通主界面，搜索快捷键再次可用。
+    after_close.search_panel_open = false;
+    after_close.context_menu_open = false;
+    assert!(command_allowed_in(after_close.resolve(), spec("search.panel")));
+
+    for mac in [true, false] {
+        let modifiers = GlobalKeyMods {
+            platform: mac,
+            control: !mac,
+            ..GlobalKeyMods::default()
+        };
+        assert_eq!(
+            global_search_shortcut_action_for_chord(
+                &chord, "k", modifiers, mac, false, false, false
+            ),
+            GlobalSearchShortcut::Open,
+            "无模态且无面板时 Ctrl/Cmd+K 正常打开"
+        );
+        for panel_open in [false, true] {
+            assert_eq!(
+                global_search_shortcut_action_for_chord(
+                    &chord, "k", modifiers, mac, panel_open, true, false
+                ),
+                GlobalSearchShortcut::Ignore,
+                "弹窗打开时无论面板是否已开都不得抢焦点 panel_open={panel_open}"
+            );
+        }
+        // 关闭弹窗后同一输入恢复打开/关闭行为。
+        assert_eq!(
+            global_search_shortcut_action_for_chord(
+                &chord, "k", modifiers, mac, false, false, false
+            ),
+            GlobalSearchShortcut::Open
+        );
+        assert_eq!(
+            global_search_shortcut_action_for_chord(
+                &chord, "k", modifiers, mac, true, false, false
+            ),
+            GlobalSearchShortcut::Close
+        );
+    }
+
+    let root_search = src("src/app/keyboard_search.rs");
+    assert!(root_search.contains("|| self.modal.dialog.is_some()"));
+    assert!(root_search.contains("self.search_panel_blocked_by_modal()\n"));
+    assert!(
+        src("src/ui/search_panel.rs").contains("if self.search_panel_blocked_by_modal()")
+    );
+}
+
+// T21 —— 所有删除类确认入口默认取消、回车不误删、Esc 只退当前层、关闭后还焦网格并可继续搜索；
+// 设置内嵌套清空沿用独立安全态。
+#[test]
+fn t21_delete_confirmation_defaults_cancel_and_restores_focus_for_search() {
+    use crate::app::key_scope::BlockKind;
+    use crate::state::DialogKind;
+    use crate::ui::dialog::dialog_meta;
+
+    // 五类删除 / 清空确认：全部是危险无输入弹窗，初始 confirm_selected=false，回车默认落到取消。
+    let kinds = [
+        DialogKind::ConfirmDeleteFolder {
+            id: "fld".into(),
+            name: "示例文件夹".into(),
+        },
+        DialogKind::ConfirmDeleteTag {
+            name: "示例标签".into(),
+        },
+        DialogKind::ConfirmTrash {
+            ids: vec!["cap_a".into()],
+            noted_highlights: true,
+        },
+        DialogKind::ConfirmPurge {
+            ids: vec!["cap_a".into()],
+            summary: crate::PurgeSummary::default(),
+        },
+        DialogKind::ConfirmEmptyTrash {
+            library_name: "example".into(),
+            stamp: "stamp".into(),
+            request_id: 1,
+            snapshot: None,
+        },
+    ];
+    for kind in &kinds {
+        let meta = dialog_meta(kind, AppSpace::Clips);
+        assert!(meta.danger && !meta.has_input, "删除确认必须是危险无输入弹窗");
+        assert!(!meta.title.trim().is_empty());
+    }
+    // 清空回收站快照未就绪 / 关闭态不可确认；防止回车误删。
+    assert!(
+        !crate::ui::dialog::dialog_validate_for_state(
+            &kinds[4],
+            "",
+            &[],
+            &[],
+            AppSpace::Clips,
+            false,
+        )
+        .can_confirm
+    );
+    // 危险键处理：Esc 取消；Tab/左右切焦点；回车仅在明确切到危险按钮后提交。
+    let danger = src("src/ui/overlay/dialog.rs");
+    assert!(danger.contains("\"escape\" => self.cancel_dialog(cx)"));
+    assert!(danger.contains("if d.confirm_selected { self.confirm_dialog(cx); } else { self.cancel_dialog(cx); }"));
+    assert!(danger.contains("d.confirm_selected = !d.confirm_selected"));
+    let keys = src("src/app/keyboard.rs");
+    assert!(keys.contains("if self.danger_key(ev, cx) { return; }"));
+    // 弹窗关闭后还焦（菜单来源沿用网格焦点）并清除 modal 阻断，搜索恢复。
+    let anim = src("src/app/animation.rs");
+    assert!(anim.contains("self.modal.return_focus.take().unwrap_or_else(|| self.grid_focus.clone()).focus(window, cx)"));
+    let actions = src("src/ui/inspector/actions.rs");
+    assert!(actions.contains("self.modal.return_focus = Some(self.grid_focus.clone())"));
+    for name in [
+        "open_confirm_delete_folder_dialog",
+        "open_confirm_delete_tag_dialog",
+        "open_confirm_empty_trash_dialog",
+        "open_confirm_trash_dialog",
+        "open_confirm_purge_dialog",
+    ] {
+        let body = actions
+            .split_once(&format!("fn {name}"))
+            .unwrap()
+            .1
+            .split_once("\n    pub fn ")
+            .map(|(head, _)| head)
+            .unwrap_or_else(|| actions.split_once(&format!("fn {name}")).unwrap().1);
+        assert!(
+            body.contains("dismiss_overlays_for_delete_confirmation"),
+            "{name} 必须沿用菜单焦点收口"
+        );
+        assert!(body.contains("confirm_selected: false"), "{name} 必须默认聚焦取消");
+        assert!(body.contains("self.modal.dialog = Some(DialogState"), "{name} 必须锁住弹窗层");
+    }
+    // 设置内嵌套清空：设置层阻断搜索，独立确认默认取消且回车/空格/Esc 不误删。
+    let settings_scope = ScopeInputs {
+        settings_open: true,
+        search_panel_open: true,
+        ..ScopeInputs::default()
+    };
+    assert_eq!(
+        settings_scope.resolve(),
+        KeyScope::Blocked(BlockKind::Settings)
+    );
+    let storage = crate::state::storage::StorageConfirm::empty_trash("stamp".into(), 7);
+    assert!(!storage.confirm_focused);
+    for key in ["enter", "return", "space", "escape"] {
+        assert_eq!(
+            crate::state::storage::storage_confirm_key_action(key, false, false, &storage),
+            crate::state::storage::StorageConfirmKeyAction::Cancel,
+            "key={key}"
+        );
+    }
+    let storage_src = src("src/app/storage_actions.rs");
+    assert!(storage_src.contains("if self.current_library_stamp().as_deref() != Some(stamp.as_str())"));
+    assert!(storage_src.contains("confirm.confirm_focused = false"));
+    // 设置页按键路由优先处理嵌套确认，Esc 只退这一层。
+    let shell = src("src/ui/settings/shell.rs");
+    assert!(shell.contains("if !composing && self.storage.confirm.is_some()"));
+    assert!(shell.contains("this.handle_storage_confirm_key(ev, window, cx)"));
+}
+
 // 图标选择浮层（侧栏文件夹 / 标签）：顶层浮层吞掉全部后台命令，Esc 只关本层，不改后台选区/历史。
 #[test]
 fn icon_picker_overlay_swallows_background_commands_and_closes_on_escape() {

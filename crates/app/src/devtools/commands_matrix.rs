@@ -5,6 +5,33 @@ use gpui_kit::component::scroll::ScrollbarHandle;
 
 use super::*;
 
+/// 启动规格 `dialog=` 扩展：移入回收站 / 删除标签（供认可性验收真窗验证）。
+pub(super) fn apply_dialog_spec(app: &mut AppView, kind: &str, cx: &mut Context<AppView>) -> bool {
+    match kind.to_ascii_lowercase().as_str() {
+        "trash" | "confirm-trash" => {
+            let ids = app
+                .collection
+                .selection
+                .first()
+                .cloned()
+                .or_else(|| app.collection.items.first().map(|item| item.id.clone()))
+                .into_iter()
+                .collect::<Vec<_>>();
+            app.open_confirm_trash_dialog(ids, cx);
+            true
+        }
+        "deletetag" | "delete-tag" => {
+            if let Some(tag) = app.collection.tags.first() {
+                app.open_confirm_delete_tag_dialog(tag.name.clone(), cx);
+                true
+            } else {
+                false
+            }
+        }
+        _ => false,
+    }
+}
+
 /// 执行矩阵真机脚本专用命令（不改产品行为，全部走现有真实界面入口）。
 pub(super) fn apply_matrix_command(
     app: &mut AppView,
@@ -15,6 +42,17 @@ pub(super) fn apply_matrix_command(
     let mut acted = false;
     for (key, value) in pairs {
         match key.as_str() {
+            // 在同一次窗口更新中清除子控件焦点并经正常窗口根路由派发快捷键。
+            "dialog_search_without_focus" if app.modal.dialog.is_some() => {
+                let chord = if crate::platform::caps().is_macos { "cmd-k" } else { "ctrl-k" };
+                let key = Keystroke::parse(chord).expect("search test shortcut");
+                window.defer(cx, move |window, cx| {
+                    window.blur(cx);
+                    debug_assert!(window.focused(cx).is_none());
+                    window.dispatch_keystroke(key, cx);
+                });
+                acted = true;
+            }
             // 列表滚动：相对当前偏移滚动指定逻辑像素，夹在合法内容范围内。
             "scroll_list" => {
                 let Ok(dy) = value.trim().parse::<f32>() else { continue };

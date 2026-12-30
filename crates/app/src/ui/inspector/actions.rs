@@ -333,13 +333,23 @@ impl AppView {
         cx.notify();
     }
 
+    fn dismiss_overlays_for_delete_confirmation(&mut self) {
+        let menu_owned_focus = self.navigation.context_menu.is_some()
+            || self.navigation.context_menu_focus_restore;
+        self.dismiss_transient_overlays();
+        if menu_owned_focus {
+            // 菜单即将从窗口移除，沿用菜单关闭时的网格焦点。
+            self.modal.return_focus = Some(self.grid_focus.clone());
+        }
+    }
+
     pub fn open_confirm_delete_folder_dialog(
         &mut self,
         id: String,
         name: String,
         cx: &mut Context<Self>,
     ) {
-        self.dismiss_transient_overlays();
+        self.dismiss_overlays_for_delete_confirmation();
         let mut anim = Spring::new(0.0);
         anim.set(1.0);
         self.modal.dialog = Some(DialogState {
@@ -359,7 +369,7 @@ impl AppView {
     }
 
     pub fn open_confirm_delete_tag_dialog(&mut self, name: String, cx: &mut Context<Self>) {
-        self.dismiss_transient_overlays();
+        self.dismiss_overlays_for_delete_confirmation();
         let mut anim = Spring::new(0.0);
         anim.set(1.0);
         self.modal.dialog = Some(DialogState {
@@ -382,7 +392,7 @@ impl AppView {
         let Some(stamp) = self.lib.as_ref().map(crate::bg::library_stamp) else { return };
         let request_id = crate::bg::next_recapture_request_id();
         self.bg.send(Job::EmptyTrash { stamp: stamp.clone(), request_id, expected: None });
-        self.dismiss_transient_overlays();
+        self.dismiss_overlays_for_delete_confirmation();
         let library_name = self
             .lib
             .as_ref()
@@ -414,7 +424,7 @@ impl AppView {
         }
         self.flush_editing(cx);
         let noted_highlights = self.selection_has_noted_highlights(&ids);
-        self.dismiss_transient_overlays();
+        self.dismiss_overlays_for_delete_confirmation();
         let mut anim = Spring::new(0.0);
         anim.set(1.0);
         self.modal.dialog = Some(DialogState {
@@ -441,7 +451,7 @@ impl AppView {
             return;
         }
         let summary = self.purge_summary_for(&ids);
-        self.dismiss_transient_overlays();
+        self.dismiss_overlays_for_delete_confirmation();
         let mut anim = Spring::new(0.0);
         anim.set(1.0);
         self.modal.dialog = Some(DialogState {

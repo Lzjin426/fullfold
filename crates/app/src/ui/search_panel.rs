@@ -151,7 +151,7 @@ impl AppView {
         if self.navigation.search_panel.is_some() {
             return;
         }
-        if self.window_controls.settings_tab.is_some() || self.video.close_guard_open {
+        if self.search_panel_blocked_by_modal() {
             return;
         }
         self.dismiss_transient_overlays();

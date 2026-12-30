@@ -541,8 +541,16 @@ pub(crate) fn apply_after_list(
                 }
             }
             "emptytrash" | "empty-trash" => app.open_confirm_empty_trash_dialog(cx),
-            _ => {}
+            other => {
+                commands_matrix::apply_dialog_spec(app, other, cx);
+            }
         }
+        cx.notify();
+    }
+
+    // 设置内嵌套清空回收站确认（仅自动化验证设置层与二次确认逐层退出）。
+    if value(&spec, "storage_confirm").as_deref().map(truthy) == Some(true) {
+        app.open_storage_empty_trash_confirm(cx);
         cx.notify();
     }
 

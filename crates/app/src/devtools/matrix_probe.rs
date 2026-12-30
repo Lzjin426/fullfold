@@ -42,6 +42,7 @@ pub(super) fn snapshot(app: &AppView, cx: &mut Context<AppView>) -> Value {
                 .map(|i| i.read(cx).value().to_string())
                 .unwrap_or_default(),
             "busy": d.busy,
+            "confirm_selected": d.confirm_selected,
             "error": d.error,
         })
     });
@@ -99,6 +100,9 @@ pub(super) fn snapshot(app: &AppView, cx: &mut Context<AppView>) -> Value {
             "search_open": app.navigation.search_open,
             "panel_query": app.navigation.search_panel.as_ref().map(|p| p.query.clone()),
             "dialog": dialog,
+            "storage_confirm_selected": app.storage.confirm.as_ref().map(|c| c.confirm_focused),
+            "undo_depth": app.undo_stack.len(),
+            "submitted_jobs": crate::bg::DEVTOOLS_JOB_SUBMISSIONS.load(std::sync::atomic::Ordering::Relaxed),
             "inline_folder": inline_folder,
             "reader_find": reader_find,
             "editing_annotation": editing_annotation,
