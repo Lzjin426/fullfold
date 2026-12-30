@@ -11,6 +11,7 @@ import { t, tf } from './i18n';
  */
 import type { ExtractedArticle } from './article';
 import { MAX_QUOTE_AVATARS } from './authorAvatar';
+import { upgradeXAuthorAvatarUrl } from './avatarUrl';
 import { MAX_ARTICLE_VIDEOS, videoTag, type ExtractedVideo } from './inlineVideo';
 import { X_MEDIA_HOSTS, upgradeXImageUrl } from './imageResolve';
 import { applyArticleMeta } from './articleMetaFormat';
@@ -2019,7 +2020,7 @@ function xAuthorAvatar(
         } catch {
           continue;
         }
-        return absolute;
+        return upgradeXAuthorAvatarUrl(absolute);
       }
     }
   }
@@ -2038,7 +2039,7 @@ function xAuthorAvatar(
     } catch {
       continue;
     }
-    return absolute;
+    return upgradeXAuthorAvatarUrl(absolute);
   }
   return null;
 }

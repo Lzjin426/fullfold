@@ -246,6 +246,29 @@ describe('小红书真实缺陷回归（去隐私合成）', () => {
     expect(domNote?.authorAvatarUrl).toBe('https://sns-avatar-qc.xhscdn.com/avatar/dom.jpg');
   });
 
+  it('头像 URL 只清洗小尺寸/水印处理段并保留签名参数，详情主世界与 DOM 作者区输出一致', () => {
+    const rawAvatar =
+      'https://sns-avatar-qc.xhscdn.com/avatar/hd.jpg?imageMogr2/thumbnail/!100x100r&sign=keep';
+    const withWorld = noteFromMainWorld(
+      URL,
+      noteState({ user: { nickname: '阿岚', avatar: rawAvatar } }),
+    );
+    expect(withWorld?.authorAvatarUrl).toBe(
+      'https://sns-avatar-qc.xhscdn.com/avatar/hd.jpg?sign=keep',
+    );
+    document.body.innerHTML = `
+      <div class="note-container">
+        <div id="detail-title">标题</div>
+        <div id="detail-desc"><span class="note-text">正文</span></div>
+        <div class="author-wrapper">
+          <img src="https://sns-avatar-qc.xhscdn.com/avatar/hd.jpg?imageMogr2/thumbnail/!100x100r&amp;sign=keep" alt="">
+          <span class="username">阿岚</span>
+        </div>
+      </div>`;
+    const domNote = parseXhsNote(document, URL, null);
+    expect(domNote?.authorAvatarUrl).toBe(withWorld?.authorAvatarUrl);
+  });
+
   it('DOM 降级保留正文原始换行，不误删展开态容器、不重复话题且排除评论头像噪音', () => {
     document.body.innerHTML = `
       <div class="note-container">
