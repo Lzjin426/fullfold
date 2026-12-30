@@ -1,8 +1,10 @@
 //! 跨事件 raw inline HTML 状态：保留 `<a>/<strong>/<span>` 等包装、内联 `<img>/<br>` 与
 //! `<video>/<iframe>/<audio>` 容器，并在脚本/样式内跳过内容。输出可应用动作给 Markdown 构建器。
 
+use pulldown_cmark::{Event, Tag, TagEnd};
+
 use super::native_doc::safe_link_url;
-use super::raw_html::{decode_basic_entities, html_attr};
+use super::raw_html::{decode_basic_entities, find_tag_end, html_attr};
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct RawStyle {
@@ -78,9 +80,10 @@ impl RawInlineState {
                     rest = &rest[end + 3..];
                     continue;
                 }
-                return;
+                actions.push(RawInlineAction::Text(rest.to_string(), self.style.clone()));
+                break;
             }
-            let Some(gt) = rest.find('>') else {
+            let Some(gt) = find_tag_end(rest) else {
                 actions.push(RawInlineAction::Text(
                     decode_basic_entities(rest),
                     self.style.clone(),
@@ -192,4 +195,33 @@ impl RawInlineState {
             }
         }
     }
+}
+
+pub(super) fn is_raw_inline_boundary(event: &Event<'_>) -> bool {
+    matches!(
+        event,
+        Event::Rule
+            | Event::Start(Tag::Paragraph)
+            | Event::End(TagEnd::Paragraph)
+            | Event::Start(Tag::Heading { .. })
+            | Event::End(TagEnd::Heading(_))
+            | Event::Start(Tag::BlockQuote(_))
+            | Event::End(TagEnd::BlockQuote(_))
+            | Event::Start(Tag::List(_))
+            | Event::End(TagEnd::List(_))
+            | Event::Start(Tag::Item)
+            | Event::End(TagEnd::Item)
+            | Event::Start(Tag::CodeBlock(_))
+            | Event::End(TagEnd::CodeBlock)
+            | Event::Start(Tag::Table(_))
+            | Event::End(TagEnd::Table)
+            | Event::Start(Tag::TableHead)
+            | Event::End(TagEnd::TableHead)
+            | Event::Start(Tag::TableRow)
+            | Event::End(TagEnd::TableRow)
+            | Event::Start(Tag::TableCell)
+            | Event::End(TagEnd::TableCell)
+            | Event::Start(Tag::HtmlBlock)
+            | Event::End(TagEnd::HtmlBlock)
+    )
 }

@@ -231,13 +231,17 @@ fn load_thumbnail_asset(
         return Ok(None);
     };
     crate::platform::pdf::check_pdf_elapsed(started)?;
-    let meta_len = if let Some(b) = budget.as_ref() {
-        b.check_file(&path)?
-    } else {
-        std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0)
+    // 缩略图缺失/元数据失败时降级为无封面，不让单个封面拖垮整篇导出；预算超限仍报错。
+    let meta = match std::fs::metadata(&path) {
+        Ok(meta) if meta.is_file() => meta,
+        _ => return Ok(None),
     };
+    let meta_len = meta.len();
     if meta_len == 0 {
         return Ok(None);
+    }
+    if let Some(b) = budget.as_ref() {
+        b.check_len(meta_len)?;
     }
     crate::platform::pdf::check_pdf_elapsed(started)?;
     let Some(bytes) = std::fs::read(&path).ok() else {

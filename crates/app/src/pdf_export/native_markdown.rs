@@ -13,8 +13,10 @@ use super::native_doc::{
 };
 use super::native_html::parse_sanitized_html;
 use super::native_inline_style::{push_marked_text, push_span, InlineStyle};
-use super::native_raw_inline::{RawInlineAction, RawInlineState, RawStyle};
-use super::raw_html::{render_raw_html, RawHtmlState};
+use super::native_raw_inline::{
+    RawInlineAction, RawInlineState, RawStyle, is_raw_inline_boundary,
+};
+use super::raw_html::{mask_unclosed_raw_blocks, render_raw_html_complete};
 use super::{PdfDocument, PdfImageAsset, PdfVideoAsset};
 use crate::platform::pdf::check_pdf_elapsed;
 
@@ -72,7 +74,7 @@ fn block_to_item_block(block: NativeBlock, blocks: &mut Vec<ListItemBlock>) {
 struct MarkdownBuilder<'a> {
     blocks: Vec<NativeBlock>,
     para_spans: Vec<InlineSpan>,
-    in_blockquote: bool,
+    quote_stack: Vec<usize>,
     lists: Vec<ListState>,
     table: Option<TableState>,
     heading: Option<(u8, Vec<InlineSpan>)>,
@@ -85,7 +87,6 @@ struct MarkdownBuilder<'a> {
     source: &'a str,
     highlights: &'a [HlSpan],
     include_hl: bool,
-    raw_state: RawHtmlState,
     quote_spans: Vec<InlineSpan>,
     raw_inline: RawInlineState,
     html_block_buffer: String,
@@ -97,7 +98,20 @@ impl<'a> MarkdownBuilder<'a> {
         !self.lists.is_empty()
     }
 
+    fn in_blockquote(&self) -> bool {
+        !self.quote_stack.is_empty()
+    }
+
+    /// 当前最内层引用是否拥有正文：引用内新开的列表优先拿到文字，避免列表项被拼进引用段落。
+    fn quote_owns_text(&self) -> bool {
+        self.quote_stack
+            .last()
+            .is_some_and(|depth| self.lists.len() <= *depth)
+    }
+
     fn target(&mut self) -> &mut Vec<InlineSpan> {
+        let quote_owns = self.quote_owns_text();
+        let in_quote = self.in_blockquote();
         if let Some((_, spans)) = self.heading.as_mut() {
             return spans;
         }
@@ -106,13 +120,16 @@ impl<'a> MarkdownBuilder<'a> {
                 return cell;
             }
         }
-        if self.in_blockquote {
+        if quote_owns {
             return &mut self.quote_spans;
         }
         if let Some(list) = self.lists.last_mut() {
             if let Some(item) = list.current.as_mut() {
                 return &mut item.para;
             }
+        }
+        if in_quote {
+            return &mut self.quote_spans;
         }
         &mut self.para_spans
     }
@@ -150,11 +167,14 @@ impl<'a> MarkdownBuilder<'a> {
             || self.table.is_some()
             || self.in_list()
             || self.code_block.is_some()
-            || self.in_blockquote
         {
             return;
         }
-        self.flush_para();
+        if self.quote_owns_text() {
+            self.flush_quote_block();
+        } else if !self.in_blockquote() {
+            self.flush_para();
+        }
         self.raw_inline = RawInlineState::default();
     }
 
@@ -197,19 +217,19 @@ impl<'a> MarkdownBuilder<'a> {
     }
 
     fn push_block_flow(&mut self, block: NativeBlock) {
-        if self.in_blockquote {
+        if self.quote_owns_text() {
             self.flush_quote_block();
         }
         self.push_block_to_context(block);
     }
 
     fn flush_before_block(&mut self) {
-        if self.in_blockquote {
+        if self.quote_owns_text() {
             self.flush_quote_block();
         }
         if self.in_list() {
             self.flush_current_item_para();
-        } else {
+        } else if !self.in_blockquote() {
             self.flush_para();
         }
         self.raw_inline = RawInlineState::default();
@@ -219,12 +239,11 @@ impl<'a> MarkdownBuilder<'a> {
         if self.heading.is_some() || self.table.is_some() || self.code_block.is_some() {
             return;
         }
-        if self.in_blockquote {
-            return;
-        }
-        if self.in_list() {
+        if self.quote_owns_text() {
+            self.flush_quote_block();
+        } else if self.in_list() {
             self.flush_current_item_para();
-        } else {
+        } else if !self.in_blockquote() {
             self.flush_para();
         }
         self.raw_inline = RawInlineState::default();
@@ -232,16 +251,16 @@ impl<'a> MarkdownBuilder<'a> {
 
     fn flush_html_block(&mut self) {
         self.html_block_active = false;
+        self.raw_inline = RawInlineState::default();
         let raw = std::mem::take(&mut self.html_block_buffer);
         if raw.trim().is_empty() {
             return;
         }
-        let sanitized = render_raw_html(
+        let sanitized = render_raw_html_complete(
             &raw,
             self.images,
             self.videos,
             self.source_url,
-            &mut self.raw_state,
         );
         if sanitized.trim().is_empty() {
             return;
@@ -251,12 +270,11 @@ impl<'a> MarkdownBuilder<'a> {
     }
 
     fn apply_raw_fragment(&mut self, fragment: &str, raw: &RawStyle) {
-        let sanitized = render_raw_html(
+        let sanitized = render_raw_html_complete(
             fragment,
             self.images,
             self.videos,
             self.source_url,
-            &mut RawHtmlState::default(),
         );
         if sanitized.trim().is_empty() {
             return;
@@ -339,13 +357,13 @@ impl<'a> MarkdownBuilder<'a> {
     }
 
     fn start_list(&mut self, ordered: bool, start: u64) {
-        if self.in_blockquote {
+        if self.quote_owns_text() {
             self.flush_quote_block();
         }
-        if self.lists.is_empty() {
-            self.flush_idle_para();
-        } else {
+        if self.in_list() {
             self.flush_current_item_para();
+        } else if !self.in_blockquote() {
+            self.flush_para();
         }
         self.raw_inline = RawInlineState::default();
         self.lists.push(ListState {
@@ -536,8 +554,8 @@ impl<'a> MarkdownBuilder<'a> {
         while !self.lists.is_empty() {
             self.end_list();
         }
-        if self.in_blockquote {
-            self.in_blockquote = false;
+        while !self.quote_stack.is_empty() {
+            self.quote_stack.pop();
             self.flush_quote_block();
         }
         self.flush_para();
@@ -558,12 +576,14 @@ pub(super) fn build_markdown_blocks(
     check_pdf_elapsed(started)?;
     let mut options = Options::all();
     options.remove(Options::ENABLE_SMART_PUNCTUATION);
+    let masked = mask_unclosed_raw_blocks(source);
+    let parse_source = masked.as_deref().unwrap_or(source);
     let events: Vec<(Event<'_>, Range<usize>)> =
-        Parser::new_ext(source, options).into_offset_iter().collect();
+        Parser::new_ext(parse_source, options).into_offset_iter().collect();
     let mut builder = MarkdownBuilder {
         blocks: Vec::new(),
         para_spans: Vec::new(),
-        in_blockquote: false,
+        quote_stack: Vec::new(),
         lists: Vec::new(),
         table: None,
         heading: None,
@@ -576,7 +596,6 @@ pub(super) fn build_markdown_blocks(
         source,
         highlights: hl_spans,
         include_hl: doc.include_highlights,
-        raw_state: RawHtmlState::default(),
         quote_spans: Vec::new(),
         raw_inline: RawInlineState::default(),
         html_block_buffer: String::new(),
@@ -586,17 +605,15 @@ pub(super) fn build_markdown_blocks(
     while i < events.len() {
         check_pdf_elapsed(started)?;
         let (event, range) = &events[i];
-        if builder.raw_state.is_collecting()
-            && !matches!(event, Event::Html(_) | Event::InlineHtml(_))
-        {
-            i += 1;
-            continue;
-        }
         if builder.raw_inline.suppress()
             && !matches!(event, Event::Html(_) | Event::InlineHtml(_))
         {
-            i += 1;
-            continue;
+            if is_raw_inline_boundary(event) {
+                builder.raw_inline = RawInlineState::default();
+            } else {
+                i += 1;
+                continue;
+            }
         }
         if !builder.html_block_buffer.is_empty()
             && !matches!(
@@ -622,7 +639,7 @@ pub(super) fn build_markdown_blocks(
                 if builder.heading.is_none()
                     && builder.table.is_none()
                     && !builder.in_list()
-                    && !builder.in_blockquote
+                    && !builder.in_blockquote()
                     && builder.code_block.is_none()
                 {
                     builder.flush_para();
@@ -633,14 +650,14 @@ pub(super) fn build_markdown_blocks(
             Event::End(TagEnd::Heading(_)) => builder.end_heading(),
             Event::Start(Tag::BlockQuote(_)) => {
                 builder.flush_before_block();
-                builder.in_blockquote = true;
+                builder.quote_stack.push(builder.lists.len());
                 builder.quote_spans.clear();
+                builder.raw_inline = RawInlineState::default();
             }
             Event::End(TagEnd::BlockQuote(_)) => {
-                builder.in_blockquote = false;
-                if let Some(block) = builder.take_quote_block() {
-                    builder.push_block_to_context(block);
-                }
+                builder.quote_stack.pop();
+                builder.flush_quote_block();
+                builder.raw_inline = RawInlineState::default();
             }
             Event::Start(Tag::List(start)) => builder.start_list(start.is_some(), start.unwrap_or(1)),
             Event::End(TagEnd::List(_)) => builder.end_list(),
