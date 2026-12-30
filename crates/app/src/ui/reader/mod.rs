@@ -66,6 +66,13 @@ pub(crate) struct TocEntry {
 /// TextView 的虚拟列表一个顶层节点一行，`block_ix` 才能直接与
 /// `ListState::logical_scroll_top` 对应。
 fn extract_toc(markdown: &str) -> Vec<TocEntry> {
+    extract_toc_with_spans(markdown).0
+}
+
+/// 单次 mdast 解析同时产出目录与顶层块字节区间（展示层滚动锚/目录共用，避免重复全量解析）。
+pub(crate) fn extract_toc_with_spans(
+    markdown: &str,
+) -> (Vec<TocEntry>, Vec<std::ops::Range<usize>>) {
     use gpui_kit::component::text::markdown_ast::Node;
     let mut options = markdown::ParseOptions::gfm();
     options.constructs.math_text = true;
@@ -76,10 +83,20 @@ fn extract_toc(markdown: &str) -> Vec<TocEntry> {
     .ok()
     .and_then(|result| result.ok());
     let Some(Node::Root(root)) = parsed else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
     let mut out = Vec::new();
+    let mut spans = Vec::with_capacity(root.children.len());
     for (ix, node) in root.children.iter().enumerate() {
+        let span = node
+            .position()
+            .map(|p| {
+                let start = p.start.offset.min(markdown.len());
+                let end = p.end.offset.min(markdown.len());
+                start..end.max(start)
+            })
+            .unwrap_or(0..0);
+        spans.push(span);
         let Node::Heading(heading) = node else {
             continue;
         };
@@ -99,7 +116,7 @@ fn extract_toc(markdown: &str) -> Vec<TocEntry> {
             block_ix: ix,
         });
     }
-    out
+    (out, spans)
 }
 
 fn heading_text(nodes: &[gpui_kit::component::text::markdown_ast::Node]) -> String {
@@ -569,8 +586,10 @@ impl ClipReaderState {
 }
 
 mod logic;
+mod indent_map;
 use logic::*;
 pub(crate) mod translation_blocks;
+mod translation_render;
 pub(crate) mod translation;
 pub(crate) mod selection_translate;
 mod template;
@@ -590,7 +609,7 @@ pub(crate) mod hidden_blocks;
 mod reader_style;
 mod source_info;
 mod reader_typography;
-mod article_head;
+pub(crate) mod article_head;
 pub(crate) mod head_block;
 use image_resize::{ImageWidthDrag, ImageWidthHint};
 pub(crate) use image_resize::CenteredImagePlugin;

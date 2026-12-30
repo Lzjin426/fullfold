@@ -3,7 +3,6 @@
 //!
 //! 译文块不进入原文 Markdown，也不给右侧批注区添加任何竖线/卡片/阴影。
 
-use gpui_kit::base::text::{TextView, TextViewStyle};
 use gpui_kit::component::text::{
     MarkdownNode, MarkdownParseContext, MarkdownPlugin, markdown_ast,
 };
@@ -11,6 +10,7 @@ use gpui_kit::component::ActiveTheme;
 use gpui_kit::*;
 
 use crate::palette::{Palette, RADIUS_CHIP};
+use super::translation_render::{flatten_translation_pieces, TranslationRenderPiece};
 use crate::AppView;
 
 /// 译文块注释前缀（后接 `block_id:hex_text-->`）。
@@ -34,6 +34,8 @@ pub(crate) struct TranslationBlockData {
     pub block_id: String,
     pub text: String,
     pub failed: bool,
+    /// 解析缓存：译文行内结构只在插件 parse 时解析一次，render 不再每帧解析 Markdown。
+    pub inline: Vec<TranslationInline>,
 }
 
 fn hex_encode(bytes: &[u8]) -> String {
@@ -76,6 +78,14 @@ pub(crate) fn translation_error_marker(block_id: &str) -> String {
     format!("{TR_ERR_PREFIX}{block_id}-->")
 }
 
+/// 为译文数据填充行内解析缓存（parse 阶段一次；render 不再解析）。
+pub(crate) fn with_cached_inline(mut data: TranslationBlockData) -> TranslationBlockData {
+    if !data.failed {
+        data.inline = parse_translation_inline(&data.text);
+    }
+    data
+}
+
 /// 解析译文块 HTML 注释；非本插件注释返回 `None`。
 pub(crate) fn parse_translation_comment(html: &str) -> Option<TranslationBlockData> {
     let raw = html.trim();
@@ -88,6 +98,7 @@ pub(crate) fn parse_translation_comment(html: &str) -> Option<TranslationBlockDa
             block_id: id.to_string(),
             text: String::new(),
             failed: true,
+            inline: Vec::new(),
         });
     }
     let rest = raw.strip_prefix(TR_MARKER_PREFIX)?.strip_suffix("-->")?;
@@ -101,6 +112,7 @@ pub(crate) fn parse_translation_comment(html: &str) -> Option<TranslationBlockDa
         block_id: block_id.to_string(),
         text,
         failed: false,
+        inline: Vec::new(),
     })
 }
 
@@ -109,6 +121,8 @@ pub(crate) fn parse_translation_comment(html: &str) -> Option<TranslationBlockDa
 pub(crate) enum TranslationInline {
     Text(String),
     Code(String),
+    /// 行内公式（`$...$` / `\(...\)`），保留原公式文本。
+    Math(String),
     Strong(Vec<TranslationInline>),
     Emphasis(Vec<TranslationInline>),
     Link {
@@ -137,11 +151,41 @@ pub(crate) fn is_http_url(url: &str) -> bool {
     }
 }
 
+/// 译文链接保留范围：http(s)、mailto、相对路径与锚点不被无故降级；javascript/data 仍拒绝。
+pub(crate) fn is_allowed_link_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    if trimmed.contains(['<', '>']) {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("javascript:")
+        || lower.starts_with("data:")
+        || lower.starts_with("vbscript:")
+        || lower.starts_with("file:")
+    {
+        return false;
+    }
+    if is_http_url(trimmed) {
+        return true;
+    }
+    if lower.strip_prefix("mailto:").is_some_and(|r| !r.trim().is_empty()) {
+        return true;
+    }
+    if trimmed.starts_with('#') {
+        return trimmed.len() > 1;
+    }
+    trimmed.starts_with('/') || trimmed.starts_with("./") || trimmed.starts_with("../")
+}
+
 /// 解析译文中的行内 Markdown（代码、链接、粗体、斜体与纯文本），供安全渲染与单测。
 pub(crate) fn parse_translation_inline(text: &str) -> Vec<TranslationInline> {
-    let Ok(markdown::mdast::Node::Root(root)) =
-        markdown::to_mdast(text, &markdown::ParseOptions::default())
-    else {
+    let mut options = markdown::ParseOptions::gfm();
+    options.constructs.math_text = true;
+    options.constructs.math_flow = true;
+    let Ok(markdown::mdast::Node::Root(root)) = markdown::to_mdast(text, &options) else {
         return vec![TranslationInline::Text(text.to_string())];
     };
     let mut out = Vec::new();
@@ -188,6 +232,9 @@ fn convert_inline_node(node: &markdown::mdast::Node) -> Vec<TranslationInline> {
         markdown::mdast::Node::InlineCode(code) => {
             vec![TranslationInline::Code(code.value.clone())]
         }
+        markdown::mdast::Node::InlineMath(math) => {
+            vec![TranslationInline::Math(math.value.clone())]
+        }
         markdown::mdast::Node::Emphasis(em) => {
             vec![TranslationInline::Emphasis(convert_inline_nodes(&em.children))]
         }
@@ -195,7 +242,7 @@ fn convert_inline_node(node: &markdown::mdast::Node) -> Vec<TranslationInline> {
             vec![TranslationInline::Strong(convert_inline_nodes(&strong.children))]
         }
         markdown::mdast::Node::Link(link) => vec![TranslationInline::Link {
-            clickable: is_http_url(&link.url),
+            clickable: is_allowed_link_url(&link.url),
             url: link.url.trim().to_string(),
             children: convert_inline_nodes(&link.children),
         }],
@@ -221,6 +268,11 @@ fn serialize_translation_inlines(items: &[TranslationInline]) -> String {
         match item {
             TranslationInline::Text(text) => out.push_str(&escape_markdown_text(text)),
             TranslationInline::Code(code) => out.push_str(&serialize_code_span(code)),
+            TranslationInline::Math(math) => {
+                out.push('$');
+                out.push_str(math);
+                out.push('$');
+            }
             TranslationInline::Strong(children) => {
                 out.push_str("**");
                 out.push_str(&serialize_translation_inlines(children));
@@ -237,7 +289,7 @@ fn serialize_translation_inlines(items: &[TranslationInline]) -> String {
                 clickable,
             } => {
                 let label = serialize_translation_inlines(children);
-                if *clickable && is_http_url(url) {
+                if *clickable && is_allowed_link_url(url) {
                     out.push('[');
                     out.push_str(&label);
                     out.push_str("](");
@@ -365,6 +417,7 @@ pub(crate) struct ReaderTranslationPlugin {
     body_px: f32,
     line_height: f32,
     text_style: TranslationTextStyle,
+    base_url: Option<String>,
 }
 
 impl ReaderTranslationPlugin {
@@ -373,12 +426,14 @@ impl ReaderTranslationPlugin {
         body_px: f32,
         line_height: f32,
         text_style: TranslationTextStyle,
+        base_url: Option<String>,
     ) -> Self {
         Self {
             weak,
             body_px,
             line_height,
             text_style,
+            base_url,
         }
     }
 }
@@ -400,7 +455,8 @@ impl MarkdownPlugin for ReaderTranslationPlugin {
         let markdown_ast::Node::Html(html) = node else {
             return None;
         };
-        let data = parse_translation_comment(&html.value)?;
+        // 解析结果随 MarkdownNode 缓存，每帧 render 只遍历已解析的行内片段。
+        let data = with_cached_inline(parse_translation_comment(&html.value)?);
         let text = data.text.clone();
         Some(
             MarkdownNode::new(TR_BLOCK_NAME, data)
@@ -440,44 +496,76 @@ impl MarkdownPlugin for ReaderTranslationPlugin {
         }
         let link_color = cx.theme().link;
         let font_px = (body_px * 0.96).max(12.);
-        let markdown = sanitized_translation_markdown(&data.text);
-        let style = TextViewStyle::default()
-            .with_foreground(text_color)
-            .with_muted_foreground(text_color)
-            .with_link(link_color)
-            .with_link_hover(link_color)
-            .with_selection(palette.accent_soft)
-            .with_code_background(palette.subtle)
-            .with_border(palette.divider)
-            .with_paragraph_gap(rems(0.))
-            .with_inline_code(gpui_kit::HighlightStyle {
-                background_color: Some(palette.hover),
-                ..Default::default()
-            })
-            .with_inline_code_style(super::reader_typography::inline_code_style(&palette))
-            .with_dark(palette.is_dark);
+        let pieces = if data.inline.is_empty() {
+            flatten_translation_pieces(&parse_translation_inline(&data.text))
+        } else {
+            flatten_translation_pieces(&data.inline)
+        };
+        let mut body = div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .text_size(px(font_px))
+            .line_height(relative(line_height))
+            .font_weight(FontWeight::LIGHT)
+            .text_color(text_color);
+        let base_url = self.base_url.clone();
+        let mut span_ix = 0usize;
+        for piece in pieces {
+            match piece {
+                TranslationRenderPiece::LineBreak => {
+                    body = body.child(div().w_full().h(px(2.)));
+                }
+                TranslationRenderPiece::Span(span) => {
+                    if span.text.is_empty() {
+                        continue;
+                    }
+                    span_ix += 1;
+                    let mut el = div()
+                        .id(format!("rp:tr-sp:{}:{}", data.block_id, span_ix))
+                        .child(span.text);
+                    if span.strong {
+                        el = el.font_weight(FontWeight::BOLD);
+                    }
+                    if span.emphasis {
+                        el = el.italic();
+                    }
+                    if span.code {
+                        el = el
+                            .px(px(3.))
+                            .rounded(px(3.))
+                            .bg(palette.hover)
+                            .text_size(px((font_px * 0.92).max(11.)));
+                    }
+                    if let Some(url) = span.link_url.as_deref() {
+                        let resolved = if is_http_url(url) {
+                            Some(url.to_string())
+                        } else {
+                            super::logic::resolve_link_url(url, base_url.as_deref())
+                        };
+                        let openable = resolved.as_deref().is_some_and(|u| {
+                            is_http_url(u) || u.to_ascii_lowercase().starts_with("mailto:")
+                        });
+                        el = el.text_color(link_color).underline().cursor_pointer();
+                        if let (true, Some(target)) = (openable, resolved) {
+                            el = el.on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation()
+                            });
+                            el = el.on_click(move |_, _, cx| {
+                                cx.open_url(&target);
+                            });
+                        }
+                    }
+                    body = body.child(el);
+                }
+            }
+        }
         div()
             .w_full()
             .pt(px(2.))
             .pb(px(4.))
-            .child(
-                TextView::markdown(
-                    SharedString::from(format!("rp:tr-md:{}", data.block_id)),
-                    SharedString::from(markdown),
-                )
-                .selectable(false)
-                .style(style)
-                .text_size(px(font_px))
-                .font_weight(FontWeight::LIGHT)
-                .line_height(relative(line_height))
-                .link(|link, _| is_http_url(&link.url).then(|| link.clone()))
-                .on_link_click(|url: &SharedString, _, _, cx| {
-                    let target = url.trim();
-                    if is_http_url(target) {
-                        cx.open_url(target);
-                    }
-                }),
-            )
+            .child(body)
             .into_any_element()
     }
 }
@@ -508,7 +596,7 @@ mod tests {
         for item in items {
             match item {
                 TranslationInline::Text(text) => out.push_str(text),
-                TranslationInline::Code(_) => {}
+                TranslationInline::Code(_) | TranslationInline::Math(_) => {}
                 TranslationInline::Strong(children)
                 | TranslationInline::Emphasis(children)
                 | TranslationInline::Link { children, .. } => collect_text(children, out),
@@ -597,13 +685,13 @@ mod tests {
             links,
             vec![
                 ("javascript:alert(1)", false),
-                ("/docs", false),
+                ("/docs", true),
                 ("https://example.com/a_(b)", true),
             ]
         );
         let rendered = sanitized_translation_markdown(source);
-        assert!(!rendered.contains("javascript:"), "非 http 链接只保留可见文字：{rendered}");
-        assert!(!rendered.contains("](/docs)"), "相对链接不应生成可点击链接：{rendered}");
+        assert!(!rendered.contains("javascript:"), "危险协议只保留可见文字：{rendered}");
+        assert!(rendered.contains("](/docs)"), "相对链接保留可点击结构：{rendered}");
         assert!(rendered.contains("](<https://example.com/a_(b)>)"));
 
         let html_source = "正文 <script>alert(1)</script> 结束";

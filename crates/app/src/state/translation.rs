@@ -62,9 +62,11 @@ pub struct ReaderTranslationState {
     pub blocks: Vec<ArticleBlock>,
     /// 已缓存/已翻译的块译文（含标题 `__title__`）。
     pub translations: HashMap<String, String>,
-    /// 失败块 ID -> 错误提示。
+    /// 失败单元 ID -> 错误提示（标题为 `__title__`）。
     pub failed: HashMap<String, String>,
-    /// 当前正在原地重试的单块 ID（`Some` 时仅该块重试，不清其它失败提示）。
+    /// 标题翻译失败错误（独立入口可重试）。
+    pub title_failed: Option<String>,
+    /// 当前正在原地重试的单单元 ID（`Some` 时仅该单元重试，不清其它失败提示）。
     pub retry_block_id: Option<String>,
     /// 当前显示模式。
     pub mode: TranslationMode,
@@ -94,6 +96,20 @@ pub struct ReaderTranslationState {
     pub visible_items: Option<(usize, usize)>,
     /// 译文重建待恢复的滚动锚（新展示提交后消费一次）。
     pub pending_scroll: Option<PendingTranslationScroll>,
+    /// 批量译文到达后是否已排定合并重建（120ms 节流窗口）。
+    pub rebuild_scheduled: bool,
+    /// 节流定时器代次：立即重建/切模式时递增使旧定时器失效。
+    pub rebuild_token: u64,
+    /// 可观测计数：译文批次到达次数。
+    pub batch_events: u64,
+    /// 可观测计数：实际触发展示重建次数。
+    pub rebuild_count: u64,
+    /// 可观测计数：展示 Markdown 全量解析（目录+顶层块）次数。
+    pub display_parse_count: u64,
+    /// 可观测计数：全量 `remeasure_items(0..count)` 次数。
+    pub full_remeasure_count: u64,
+    /// 当前展示串的顶层块区间缓存（同一指纹不重复解析）。
+    pub display_spans_cache: Option<(u64, Vec<std::ops::Range<usize>>)>,
 }
 
 impl Default for ReaderTranslationState {
@@ -104,6 +120,7 @@ impl Default for ReaderTranslationState {
             blocks: Vec::new(),
             translations: HashMap::new(),
             failed: HashMap::new(),
+            title_failed: None,
             retry_block_id: None,
             mode: TranslationMode::Original,
             status: TranslationStatus::Idle,
@@ -120,6 +137,13 @@ impl Default for ReaderTranslationState {
             cancel: None,
             visible_items: None,
             pending_scroll: None,
+            rebuild_scheduled: false,
+            rebuild_token: 0,
+            batch_events: 0,
+            rebuild_count: 0,
+            display_parse_count: 0,
+            full_remeasure_count: 0,
+            display_spans_cache: None,
         }
     }
 }
@@ -153,7 +177,11 @@ impl ReaderTranslationState {
         self.blocks = extract_blocks(markdown);
         self.translations.clear();
         self.failed.clear();
+        self.title_failed = None;
         self.retry_block_id = None;
+        self.rebuild_scheduled = false;
+        self.rebuild_token = self.rebuild_token.wrapping_add(1);
+        self.display_spans_cache = None;
         self.mode = if settings.default_mode == "translation" {
             TranslationMode::TranslationOnly
         } else {
@@ -196,15 +224,30 @@ impl ReaderTranslationState {
             || self
                 .blocks
                 .iter()
+                .flat_map(|b| b.units.iter())
+                .any(|u| u.translatable && self.translations.contains_key(&u.id))
+            || self
+                .blocks
+                .iter()
                 .any(|b| b.translatable && self.translations.contains_key(&b.id))
     }
 
-    /// 应用一批新到达的译文（块或标题）。
+    /// 全部可译翻译单元数量（进度与完成判定）。
+    pub fn translatable_unit_count(&self) -> usize {
+        self.blocks
+            .iter()
+            .flat_map(|b| b.units.iter())
+            .filter(|u| u.translatable)
+            .count()
+    }
+
+    /// 应用一批新到达的译文（块/单元或标题）。
     pub fn apply_batch(&mut self, block_ids: &[String], translations: &[String]) {
         for (id, text) in block_ids.iter().zip(translations.iter()) {
             if id == TITLE_BLOCK_ID {
                 if !text.trim().is_empty() {
                     self.translations.insert(id.clone(), text.clone());
+                    self.title_failed = None;
                     self.has_any = true;
                 }
             } else if !text.trim().is_empty() {
@@ -219,14 +262,20 @@ impl ReaderTranslationState {
     /// 单块失败原地重试开始：只移除目标块的失败标记并登记重试态，其它失败块保持不动。
     /// 正在重试其它块或目标块不可译时返回 `false`。
     pub fn begin_block_retry(&mut self, block_id: &str) -> bool {
-        let translatable = self
-            .blocks
-            .iter()
-            .any(|b| b.id == block_id && b.translatable);
+        let translatable = block_id == TITLE_BLOCK_ID
+            || self.blocks.iter().any(|b| {
+                (b.id == block_id && b.translatable)
+                    || b.units
+                        .iter()
+                        .any(|u| u.id == block_id && u.translatable)
+            });
         if !translatable || self.retry_block_id.is_some() {
             return false;
         }
         self.failed.remove(block_id);
+        if block_id == TITLE_BLOCK_ID {
+            self.title_failed = None;
+        }
         self.retry_block_id = Some(block_id.to_string());
         self.request_id = self.request_id.wrapping_add(1);
         self.retranslating = false;
@@ -246,17 +295,28 @@ impl ReaderTranslationState {
         if self.retry_block_id.as_deref() == Some(block_id) {
             self.retry_block_id = None;
         }
+        let mut failure: Option<String> = None;
         if let Some(err) = error {
-            self.failed.insert(block_id.to_string(), err.to_string());
+            failure = Some(err.to_string());
         } else {
             for (ids, err) in failed_batches {
                 if ids.iter().any(|id| id == block_id) {
-                    self.failed.insert(block_id.to_string(), err.clone());
+                    failure = Some(err.clone());
                 }
+            }
+        }
+        if let Some(err) = failure {
+            if block_id == TITLE_BLOCK_ID {
+                self.title_failed = Some(err);
+            } else {
+                self.failed.insert(block_id.to_string(), err);
             }
         }
         if self.translations.contains_key(block_id) {
             self.failed.remove(block_id);
+            if block_id == TITLE_BLOCK_ID {
+                self.title_failed = None;
+            }
         }
         self.total_batches = self.total_batches.max(1);
         self.done_batches = 1.min(self.total_batches);
@@ -272,19 +332,29 @@ impl ReaderTranslationState {
     /// 记录一批失败块。
     pub fn apply_batch_error(&mut self, block_ids: &[String], error: &str) {
         for id in block_ids {
-            if id != TITLE_BLOCK_ID {
+            if id == TITLE_BLOCK_ID {
+                self.title_failed = Some(error.to_string());
+            } else {
                 self.failed.insert(id.clone(), error.to_string());
             }
         }
         self.done_batches = self.done_batches.saturating_add(1);
     }
 
-    /// 是否全部可翻译块都有译文（失败项除外）。
+    /// 是否全部可翻译单元都有译文（失败项除外）。
     pub fn all_done(&self) -> bool {
-        self.blocks
+        let units_done = self
+            .blocks
             .iter()
-            .filter(|b| b.translatable)
-            .all(|b| self.translations.contains_key(&b.id))
+            .flat_map(|b| b.units.iter())
+            .filter(|u| u.translatable)
+            .all(|u| self.translations.contains_key(&u.id));
+        let legacy_done = self
+            .blocks
+            .iter()
+            .filter(|b| b.translatable && b.units.is_empty())
+            .all(|b| self.translations.contains_key(&b.id));
+        units_done && legacy_done
     }
 }
 

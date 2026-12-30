@@ -77,6 +77,7 @@ mod startup;
 mod theme_sync;
 mod thumb_paths;
 mod translation_actions;
+mod translation_selection;
 pub(crate) mod translation_helpers;
 mod translation_messages;
 pub(crate) mod undo_actions;
