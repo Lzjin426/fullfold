@@ -891,287 +891,154 @@ fn encode_export_text(text: &str, encoding: ExportTextEncoding) -> Vec<u8> {
     }
 }
 
-fn bytes_starts_ignore_ascii_case(haystack: &[u8], needle: &[u8]) -> bool {
-    haystack.len() >= needle.len()
-        && haystack
-            .iter()
-            .zip(needle.iter())
-            .all(|(left, right)| left.eq_ignore_ascii_case(right))
-}
-
-fn byte_hex_nibble(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
-}
-
-fn decode_byte_query_key(raw: &[u8]) -> String {
-    let mut current = raw.to_vec();
-    for _ in 0..12 {
-        let mut next = Vec::with_capacity(current.len());
-        let mut i = 0usize;
-        while i < current.len() {
-            if current[i] == b'%' && i + 2 < current.len() {
-                if let (Some(high), Some(low)) =
-                    (byte_hex_nibble(current[i + 1]), byte_hex_nibble(current[i + 2]))
-                {
-                    next.push((high << 4) | low);
-                    i += 3;
-                    continue;
-                }
-            }
-            next.push(current[i]);
-            i += 1;
-        }
-        if next == current {
-            break;
-        }
-        current = next;
-    }
-    String::from_utf8_lossy(&current).into_owned()
-}
-
-fn is_byte_param_value_byte(byte: u8) -> bool {
-    (0x21..=0x7e).contains(&byte)
-        && !matches!(
-            byte,
-            b'&' | b';' | b'#' | b'"' | b'\'' | b'<' | b'>' | b'`' | b'\\'
-        )
-}
-
-fn collect_byte_query_redactions(
-    bytes: &[u8],
-    content_start: usize,
-    content_end: usize,
-    delimiter_pos: Option<usize>,
-    mode: crate::article::ParamDropMode,
-    out: &mut Vec<(usize, usize)>,
+fn push_virtual_byte_char(
+    text: &mut String,
+    map: &mut Vec<(usize, usize)>,
+    ch: char,
+    raw_start: usize,
+    raw_end: usize,
 ) {
-    if content_start >= content_end || mode == crate::article::ParamDropMode::None {
-        return;
+    let before = text.len();
+    text.push(ch);
+    for _ in before..text.len() {
+        map.push((raw_start, raw_end));
     }
-    let mut tokens: Vec<(usize, usize, Option<usize>)> = Vec::new();
-    let mut part_start = content_start;
-    let mut sep_start = None;
-    let mut i = content_start;
-    while i < content_end {
-        if bytes[i] == b'&' || bytes[i] == b';' {
-            tokens.push((part_start, i, sep_start));
-            sep_start = Some(i);
-            part_start = i + 1;
-        }
-        i += 1;
-    }
-    tokens.push((part_start, content_end, sep_start));
-    if tokens.is_empty() {
-        return;
-    }
-    struct ByteToken {
-        start: usize,
-        end: usize,
-        sep: Option<usize>,
-        dropped: bool,
-        drop_end: usize,
-        residual: bool,
-    }
-    let mut parsed: Vec<ByteToken> = Vec::with_capacity(tokens.len());
-    for (start, end, sep) in tokens {
-        if start >= end {
-            parsed.push(ByteToken {
-                start,
-                end,
-                sep,
-                dropped: true,
-                drop_end: end,
-                residual: false,
-            });
-            continue;
-        }
-        let part = &bytes[start..end];
-        let eq = part.iter().position(|byte| *byte == b'=');
-        let key = match eq {
-            Some(index) => &part[..index],
-            None => part,
-        };
-        let key_decoded = decode_byte_query_key(key);
-        let dropped = crate::article::should_drop_param_key(&key_decoded, mode);
-        let mut drop_end = end;
-        if dropped {
-            if let Some(index) = eq {
-                let value_start = start + index + 1;
-                let mut cursor = value_start;
-                while cursor < end && is_byte_param_value_byte(bytes[cursor]) {
-                    cursor += 1;
-                }
-                drop_end = cursor;
-            }
-        }
-        parsed.push(ByteToken {
-            start,
-            end,
-            sep,
-            dropped,
-            drop_end,
-            residual: dropped && drop_end < end,
-        });
-    }
-    if !parsed.iter().any(|token| token.dropped) {
-        return;
-    }
-    let all_fully_dropped = parsed
-        .iter()
-        .all(|token| token.dropped && !token.residual);
-    if all_fully_dropped {
-        let start = delimiter_pos.unwrap_or(parsed[0].start);
-        if start < content_end {
-            out.push((start, content_end));
-        }
-        return;
-    }
-    // 部分参数含非法/非 ASCII 尾字节：只删除参数值本体，保留后续原始字节。
-    for token in &parsed {
-        if token.dropped && token.residual {
-            let start = if token.sep.is_none() && parsed.len() == 1 {
-                delimiter_pos.unwrap_or(token.start)
-            } else if let Some(sep) = token.sep {
-                sep
-            } else {
-                token.start
-            };
-            if start < token.drop_end {
-                out.push((start, token.drop_end));
-            }
-        }
-    }
-    // 完整删除的参数（不残留字节）沿用 token run 规则。
-    let fully_dropped: Vec<bool> = parsed
-        .iter()
-        .map(|token| token.dropped && !token.residual)
-        .collect();
-    let mut index = 0usize;
-    while index < parsed.len() {
-        if !fully_dropped[index] {
-            index += 1;
-            continue;
-        }
-        let run_start = index;
-        while index + 1 < parsed.len() && fully_dropped[index + 1] {
-            index += 1;
-        }
-        let run_end = index;
-        let first = &parsed[run_start];
-        let last = &parsed[run_end];
-        if run_start == 0 {
-            if let Some(next) = parsed.get(run_end + 1) {
-                if first.start < next.start {
-                    out.push((first.start, next.start));
-                }
-            } else {
-                let start = delimiter_pos.unwrap_or(first.start);
-                if start < last.end {
-                    out.push((start, last.end));
-                }
-            }
+}
+
+fn bytes_to_virtual_text(bytes: &[u8]) -> (String, Vec<(usize, usize)>) {
+    let mut text = String::with_capacity(bytes.len());
+    let mut map = Vec::with_capacity(bytes.len());
+    for (index, &byte) in bytes.iter().enumerate() {
+        if byte == 0 {
+            push_virtual_byte_char(&mut text, &mut map, ' ', index, index + 1);
+        } else if byte < 0x80 {
+            push_virtual_byte_char(&mut text, &mut map, byte as char, index, index + 1);
         } else {
-            let start = first.sep.unwrap_or(first.start);
-            if start < last.end {
-                out.push((start, last.end));
-            }
+            push_virtual_byte_char(&mut text, &mut map, '\u{fffd}', index, index + 1);
         }
-        index += 1;
     }
+    (text, map)
 }
 
-fn collect_byte_candidate_redactions(
+fn malformed_utf16_bom_to_virtual_text(
     bytes: &[u8],
-    start: usize,
-    end: usize,
-    out: &mut Vec<(usize, usize)>,
-) {
-    if start >= end {
-        return;
+    little_endian: bool,
+) -> (String, Vec<(usize, usize)>) {
+    let mut text = String::with_capacity(bytes.len());
+    let mut map = Vec::with_capacity(bytes.len());
+    let body = &bytes[2..];
+    let pairs = body.len() / 2;
+    for index in 0..pairs {
+        let raw_start = 2 + index * 2;
+        let raw_end = raw_start + 2;
+        let chunk = &body[index * 2..index * 2 + 2];
+        let unit = if little_endian {
+            u16::from_le_bytes([chunk[0], chunk[1]])
+        } else {
+            u16::from_be_bytes([chunk[0], chunk[1]])
+        };
+        let ch = if unit == 0 {
+            ' '
+        } else if matches!(unit, 0x09 | 0x0a | 0x0d) || (0x20..=0x7e).contains(&unit) {
+            char::from_u32(unit as u32).unwrap_or('\u{fffd}')
+        } else {
+            '\u{fffd}'
+        };
+        push_virtual_byte_char(&mut text, &mut map, ch, raw_start, raw_end);
     }
-    let candidate = &bytes[start..end];
-    let rest_rel = if candidate.starts_with(b"//") {
-        2usize
-    } else if bytes_starts_ignore_ascii_case(&candidate[..candidate.len().min(8)], b"https://")
-        && candidate.len() >= 8
-    {
-        8usize
-    } else if candidate.len() >= 7
-        && bytes_starts_ignore_ascii_case(&candidate[..7], b"http://")
-    {
-        7usize
-    } else {
-        return;
-    };
-    let rest_start = start + rest_rel;
-    if rest_start >= end {
-        return;
+    if body.len() % 2 == 1 {
+        let index = bytes.len() - 1;
+        let byte = bytes[index];
+        let ch = if byte == 0 {
+            ' '
+        } else if byte < 0x80 {
+            byte as char
+        } else {
+            '\u{fffd}'
+        };
+        push_virtual_byte_char(&mut text, &mut map, ch, index, index + 1);
     }
-    let mut authority_end = rest_start;
-    while authority_end < end
-        && !matches!(bytes[authority_end], b'/' | b'?' | b'#' | b'\\')
-    {
-        authority_end += 1;
+    (text, map)
+}
+
+fn deleted_virtual_spans(original: &str, cleaned: &str) -> Option<Vec<(usize, usize)>> {
+    if original == cleaned {
+        return Some(Vec::new());
     }
-    let Ok(authority) = std::str::from_utf8(&bytes[rest_start..authority_end]) else {
-        return;
-    };
-    let host_class = crate::article::classify_host(crate::article::extract_host_raw(authority));
-    let mode = match host_class {
-        crate::article::HostClass::Xhs => crate::article::ParamDropMode::Tracking,
-        crate::article::HostClass::Uncertain => crate::article::ParamDropMode::Sensitive,
-        crate::article::HostClass::Other => crate::article::ParamDropMode::None,
-    };
-    if mode == crate::article::ParamDropMode::None {
-        return;
+    let original_bytes = original.as_bytes();
+    let cleaned_bytes = cleaned.as_bytes();
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    let mut original_index = 0usize;
+    let mut cleaned_index = 0usize;
+    while cleaned_index < cleaned_bytes.len() {
+        if original_index >= original_bytes.len() {
+            return None;
+        }
+        if original_bytes[original_index] == cleaned_bytes[cleaned_index] {
+            original_index += 1;
+            cleaned_index += 1;
+            continue;
+        }
+        let target = cleaned_bytes[cleaned_index];
+        let remaining = &original_bytes[original_index + 1..];
+        let found = remaining.iter().position(|&byte| byte == target)?;
+        let end = original_index + 1 + found;
+        if end > original_index {
+            spans.push((original_index, end));
+        }
+        original_index = end;
     }
-    let mut before_fragment_end = end;
-    let mut fragment: Option<(usize, usize)> = None;
-    if let Some(rel) = bytes[authority_end..end]
-        .iter()
-        .position(|byte| *byte == b'#')
-    {
-        let hash = authority_end + rel;
-        before_fragment_end = hash;
-        fragment = Some((hash + 1, end));
+    if original_index < original_bytes.len() {
+        spans.push((original_index, original_bytes.len()));
     }
-    let mut query: Option<(usize, usize)> = None;
-    if let Some(rel) = bytes[authority_end..before_fragment_end]
-        .iter()
-        .position(|byte| *byte == b'?')
-    {
-        let question = authority_end + rel;
-        query = Some((question + 1, before_fragment_end));
+    Some(spans)
+}
+
+fn scrub_virtual_text_spans(
+    bytes: &[u8],
+    virtual_text: &str,
+    virtual_map: &[(usize, usize)],
+) -> Option<Vec<(usize, usize)>> {
+    let cleaned = crate::article::scrub_share_token_urls_in_text(virtual_text);
+    if cleaned == virtual_text {
+        return None;
     }
-    if let Some((query_start, query_end)) = query {
-        if query_start < query_end {
-            collect_byte_query_redactions(
-                bytes,
-                query_start,
-                query_end,
-                Some(query_start - 1),
-                mode,
-                out,
-            );
+    let deleted = deleted_virtual_spans(virtual_text, &cleaned)?;
+    let mut raw_spans: Vec<(usize, usize)> = Vec::new();
+    for (start, end) in deleted {
+        if start >= end || end > virtual_map.len() {
+            continue;
+        }
+        let mut cursor = start;
+        let mut ascii_run_start: Option<usize> = None;
+        while cursor < end {
+            let Some(ch) = virtual_text[cursor..end].chars().next() else {
+                break;
+            };
+            let len = ch.len_utf8();
+            if ch.is_ascii() {
+                ascii_run_start.get_or_insert(cursor);
+            } else if let Some(run_start) = ascii_run_start.take() {
+                raw_spans.push((virtual_map[run_start].0, virtual_map[cursor - 1].1));
+            }
+            cursor += len;
+        }
+        if let Some(run_start) = ascii_run_start {
+            raw_spans.push((virtual_map[run_start].0, virtual_map[end - 1].1));
         }
     }
-    if let Some((fragment_start, fragment_end)) = fragment {
-        if fragment_start < fragment_end {
-            collect_byte_query_redactions(
-                bytes,
-                fragment_start,
-                fragment_end,
-                Some(fragment_start - 1),
-                mode,
-                out,
-            );
-        }
+    if raw_spans.is_empty() || bytes.is_empty() {
+        return None;
     }
+    Some(raw_spans)
+}
+
+fn scrub_malformed_utf16_bom_lossless(bytes: &[u8], little_endian: bool) -> Option<Vec<u8>> {
+    let (virtual_text, virtual_map) = malformed_utf16_bom_to_virtual_text(bytes, little_endian);
+    let Some(mut raw_spans) = scrub_virtual_text_spans(bytes, &virtual_text, &virtual_map) else {
+        return None;
+    };
+    Some(apply_byte_spans(bytes, &mut raw_spans))
 }
 
 fn apply_byte_spans(bytes: &[u8], spans: &mut Vec<(usize, usize)>) -> Vec<u8> {
@@ -1199,48 +1066,27 @@ fn apply_byte_spans(bytes: &[u8], spans: &mut Vec<(usize, usize)>) -> Vec<u8> {
     out
 }
 
-/// 字节级无损脱敏：仅定位并删除可确认 URL 的敏感参数 ASCII 字节，其余原始字节
-/// （含非法 UTF-8、NUL、GBK 编码字节）逐字节保留。
+/// 字节级无损脱敏：将可识别字节映射为虚拟文本，复用统一 URL/嵌套/百分号/转义
+/// 扫描语义定位敏感参数 span，再只删除原始字节中的命中 span；其余字节（含非法
+/// UTF-8、NUL、GBK 编码字节与畸形 UTF-16 BOM 中未命中单元）逐字节保留。
 fn scrub_export_bytes_lossless(bytes: &[u8]) -> Vec<u8> {
-    let mut spans = Vec::new();
-    let mut i = 0usize;
-    while i < bytes.len() {
-        let mut start = None;
-        if i + 7 <= bytes.len()
-            && bytes_starts_ignore_ascii_case(&bytes[i..i + 7], b"http://")
-            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
-        {
-            start = Some(i);
-        } else if i + 8 <= bytes.len()
-            && bytes_starts_ignore_ascii_case(&bytes[i..i + 8], b"https://")
-            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
-        {
-            start = Some(i);
-        } else if i + 2 < bytes.len()
-            && bytes[i] == b'/'
-            && bytes[i + 1] == b'/'
-            && bytes[i + 2] != b'/'
-        {
-            start = Some(i);
+    if bytes.starts_with(&[0xFF, 0xFE]) {
+        if let Some(cleaned) = scrub_malformed_utf16_bom_lossless(bytes, true) {
+            return cleaned;
         }
-        if let Some(st) = start {
-            let mut end = st;
-            while end < bytes.len() {
-                let byte = bytes[end];
-                if byte <= 0x20 || matches!(byte, b'"' | b'\'' | b'<' | b'>' | b'`' | b'|') {
-                    break;
-                }
-                end += 1;
-            }
-            if end > st {
-                collect_byte_candidate_redactions(bytes, st, end, &mut spans);
-                i = end.max(st + 1);
-                continue;
-            }
-        }
-        i += 1;
+        return bytes.to_vec();
     }
-    apply_byte_spans(bytes, &mut spans)
+    if bytes.starts_with(&[0xFE, 0xFF]) {
+        if let Some(cleaned) = scrub_malformed_utf16_bom_lossless(bytes, false) {
+            return cleaned;
+        }
+        return bytes.to_vec();
+    }
+    let (virtual_text, virtual_map) = bytes_to_virtual_text(bytes);
+    let Some(mut raw_spans) = scrub_virtual_text_spans(bytes, &virtual_text, &virtual_map) else {
+        return bytes.to_vec();
+    };
+    apply_byte_spans(bytes, &mut raw_spans)
 }
 
 fn scrub_export_file(target: &Path, _rel: &str) -> Result<()> {

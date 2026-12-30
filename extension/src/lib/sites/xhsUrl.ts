@@ -26,7 +26,7 @@ function isTrackingParam(key: string): boolean {
   );
 }
 
-type ParamDropMode = 'none' | 'sensitive' | 'tracking';
+type ParamDropMode = 'none' | 'sensitive' | 'sensitive_once' | 'tracking';
 
 function isSensitiveXsecParam(key: string): boolean {
   const lower = key.trim().toLowerCase();
@@ -35,7 +35,7 @@ function isSensitiveXsecParam(key: string): boolean {
 
 function shouldDropParamKey(key: string, mode: ParamDropMode): boolean {
   if (mode === 'none') return false;
-  if (mode === 'sensitive') return isSensitiveXsecParam(key);
+  if (mode === 'sensitive' || mode === 'sensitive_once') return isSensitiveXsecParam(key);
   return isTrackingParam(key);
 }
 
@@ -277,10 +277,10 @@ function quoteTerminatorBefore(raw: string, start: number): QuoteTerminator | nu
 
 /** 扫描 URL 候选终点：保留 query 中合法引号/花括号/不平衡括号/反斜杠并保留后缀。 */
 function scanUrlEnd(raw: string, start: number, quote: QuoteTerminator | null): [number, number] {
-  const lowerSlice = raw.slice(Math.min(start, raw.length)).toLowerCase();
-  const schemeSep = lowerSlice.indexOf('://');
+  const boundedStart = Math.min(start, raw.length);
+  const schemeSep = raw.indexOf('://', boundedStart);
   const authorityStart =
-    schemeSep >= 0 ? start + schemeSep + 3 : lowerSlice.startsWith('//') ? start + 2 : start;
+    schemeSep >= 0 ? schemeSep + 3 : raw.startsWith('//', boundedStart) ? boundedStart + 2 : boundedStart;
   const authorityTail = raw.slice(Math.min(authorityStart, raw.length));
   const authorityMatch = authorityTail.match(/[/?#\\]/);
   const authorityEnd = authorityMatch
@@ -345,7 +345,7 @@ function scrubNestedValue(
   if (direct !== raw) return [direct, true];
   const layered = scrubLayeredPercentUrls(raw, depth + 1);
   if (layered !== raw) return [layered, true];
-  if (mode === 'none') return [raw, false];
+  if (mode === 'none' || mode === 'sensitive_once') return [raw, false];
   let current = raw;
   for (let layers = 1; layers <= 12; layers += 1) {
     const decoded = percentDecodeOnce(current);
@@ -388,6 +388,7 @@ function scrubQueryParts(
   tokens.push([raw.slice(start), sepBefore]);
   const kept: Array<[string, string]> = [];
   let changed = false;
+  let onceSensitiveDropped = false;
   for (const [part, tokenSepBefore] of tokens) {
     if (!part) {
       kept.push(['', tokenSepBefore]);
@@ -398,7 +399,14 @@ function scrubQueryParts(
     const valueRaw = eq >= 0 ? part.slice(eq + 1) : null;
     if (mode !== 'none') {
       const key = decodeKeyForMatch(keyRaw);
-      if (shouldDropParamKey(key, mode)) {
+      const hasOuterSuffix =
+        valueRaw !== null && (valueRaw.includes('?') || valueRaw.includes('#'));
+      const dropKey =
+        mode === 'sensitive_once'
+          ? isSensitiveXsecParam(key) && !onceSensitiveDropped && !hasOuterSuffix
+          : shouldDropParamKey(key, mode);
+      if (mode === 'sensitive_once' && dropKey) onceSensitiveDropped = true;
+      if (dropKey) {
         changed = true;
         continue;
       }
@@ -409,8 +417,9 @@ function scrubQueryParts(
       kept.push([directPart, tokenSepBefore]);
       continue;
     }
+    const nestedMode: ParamDropMode = mode === 'sensitive_once' ? 'none' : mode;
     if (valueRaw === null) {
-      const [cleanedPart, partChanged] = scrubNestedValue(part, depth + 1, mode);
+      const [cleanedPart, partChanged] = scrubNestedValue(part, depth + 1, nestedMode);
       if (partChanged) {
         changed = true;
         kept.push([cleanedPart, tokenSepBefore]);
@@ -419,7 +428,7 @@ function scrubQueryParts(
       }
       continue;
     }
-    const [cleanedValue, valueChanged] = scrubNestedValue(valueRaw, depth + 1, mode);
+    const [cleanedValue, valueChanged] = scrubNestedValue(valueRaw, depth + 1, nestedMode);
     if (valueChanged) {
       changed = true;
       kept.push([`${keyRaw}=${cleanedValue}`, tokenSepBefore]);
@@ -473,22 +482,63 @@ function decodePercentOnceWithMap(input: string): [string, ByteSpan[]] | null {
     outRawMap.push(inputByteMap[i]!);
     i += 1;
   }
-  let decoded: string;
-  try {
-    decoded = new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array(outBytes));
-  } catch {
-    return null;
-  }
+  let decoded = '';
   const utf16Map: ByteSpan[] = [];
-  let outByteOffset = 0;
-  for (const ch of decoded) {
-    const bytesLen = utf8Encoder.encode(ch).length;
-    const start = outRawMap[outByteOffset]?.start ?? 0;
-    const end = outRawMap[outByteOffset + bytesLen - 1]?.end ?? input.length;
+  const pushChar = (ch: string, start: number, end: number) => {
+    decoded += ch;
     for (let k = 0; k < ch.length; k += 1) utf16Map.push({ start, end });
-    outByteOffset += bytesLen;
+  };
+  const spanFor = (from: number, to: number): ByteSpan => ({
+    start: outRawMap[from]?.start ?? 0,
+    end: outRawMap[to]?.end ?? input.length,
+  });
+  let cursor = 0;
+  while (cursor < outBytes.length) {
+    const first = outBytes[cursor]!;
+    if (first < 0x80) {
+      const span = spanFor(cursor, cursor);
+      pushChar(String.fromCharCode(first), span.start, span.end);
+      cursor += 1;
+      continue;
+    }
+    let need = 0;
+    let cp = 0;
+    let min = 0;
+    if (first >= 0xc2 && first <= 0xdf) {
+      need = 2;
+      cp = first & 0x1f;
+      min = 0x80;
+    } else if (first >= 0xe0 && first <= 0xef) {
+      need = 3;
+      cp = first & 0x0f;
+      min = 0x800;
+    } else if (first >= 0xf0 && first <= 0xf4) {
+      need = 4;
+      cp = first & 0x07;
+      min = 0x10000;
+    }
+    let valid = need > 0 && cursor + need <= outBytes.length;
+    if (valid) {
+      for (let k = 1; k < need; k += 1) {
+        const next = outBytes[cursor + k]!;
+        if ((next & 0xc0) !== 0x80) {
+          valid = false;
+          break;
+        }
+        cp = (cp << 6) | (next & 0x3f);
+      }
+    }
+    if (valid && (cp < min || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff))) valid = false;
+    if (valid) {
+      const span = spanFor(cursor, cursor + need - 1);
+      pushChar(String.fromCodePoint(cp), span.start, span.end);
+      cursor += need;
+      continue;
+    }
+    const span = spanFor(cursor, cursor);
+    pushChar('\uFFFD', span.start, span.end);
+    cursor += 1;
   }
-  if (utf16Map.length !== decoded.length) return null;
   return [decoded, utf16Map];
 }
 
@@ -540,12 +590,23 @@ function collectQueryParamDeletions(
     }
   }
   tokens.push({ start: partStart, end: contentEnd, sep: sepStart });
+  let onceSensitiveDropped = false;
   const dropped = tokens.map((token) => {
     if (token.start >= token.end) return true;
     const part = decoded.slice(token.start, token.end);
     const eq = part.indexOf('=');
     const key = eq >= 0 ? part.slice(0, eq) : part;
-    return shouldDropParamKey(decodeKeyForMatch(key), mode);
+    const decodedKey = decodeKeyForMatch(key);
+    if (mode === 'sensitive_once') {
+      const hasOuterSuffix =
+        eq >= 0 && (part.slice(eq + 1).includes('?') || part.slice(eq + 1).includes('#'));
+      if (isSensitiveXsecParam(decodedKey) && !onceSensitiveDropped && !hasOuterSuffix) {
+        onceSensitiveDropped = true;
+        return true;
+      }
+      return false;
+    }
+    return shouldDropParamKey(decodedKey, mode);
   });
   if (!dropped.some(Boolean)) return;
   if (dropped.every(Boolean)) {
@@ -634,9 +695,12 @@ function collectDecodedCandidateRedactions(
       : hostClass === 'uncertain'
         ? 'sensitive'
         : pathMentions
-          ? 'sensitive'
+          ? 'sensitive_once'
           : 'none';
   if (mode === 'none') return;
+  if (pathEnd > authorityEnd) {
+    collectQueryParamDeletions(decoded, authorityEnd, pathEnd, null, mode, out);
+  }
   if (query && query[0] < query[1]) {
     collectQueryParamDeletions(decoded, query[0], query[1], query[0] - 1, mode, out);
   }
@@ -645,10 +709,13 @@ function collectDecodedCandidateRedactions(
   }
 }
 
+type EscapeOrigin = { raw: string; map: ByteSpan[] };
+
 function collectDecodedLayerRedactions(
   decoded: string,
   depth: number,
   out: ByteSpan[],
+  origin?: EscapeOrigin,
 ): void {
   if (!decoded || depth > 30) return;
   const lower = decoded.toLowerCase();
@@ -675,39 +742,17 @@ function collectDecodedLayerRedactions(
     if (start < 0) continue;
     const [suffixStart] = scanUrlEnd(decoded, start, quoteTerminatorBefore(decoded, start));
     const candidateEnd = Math.min(Math.max(suffixStart, start + 1), decoded.length);
-    collectDecodedCandidateRedactions(decoded, start, candidateEnd, depth + 1, out);
-  }
-}
-
-function scrubLayeredPercentUrls(raw: string, depth: number): string {
-  if (!raw.includes('%') || depth > 30) return raw;
-  let current = raw;
-  let currentMap: ByteSpan[] = Array.from({ length: raw.length }, (_, index) => ({
-    start: index,
-    end: index + 1,
-  }));
-  const rawSpans: ByteSpan[] = [];
-  for (let layer = 0; layer < 12; layer += 1) {
-    const decodedResult = decodePercentOnceWithMap(current);
-    if (!decodedResult) break;
-    const [decoded, layerMap] = decodedResult;
-    if (decoded === current) break;
-    const composed = composeMaps(layerMap, currentMap);
-    const layerSpans: ByteSpan[] = [];
-    collectDecodedLayerRedactions(decoded, depth + 1, layerSpans);
-    for (const span of layerSpans) {
-      if (span.start < span.end && span.end <= composed.length) {
-        rawSpans.push({
-          start: composed[span.start]!.start,
-          end: composed[span.end - 1]!.end,
-        });
-      }
+    let allowed = true;
+    if (origin && start < candidateEnd && candidateEnd <= origin.map.length) {
+      const rawStart = origin.map[start]!.start;
+      const prefixEnd = Math.min(candidateEnd, start + 24);
+      const rawEnd = origin.map[prefixEnd - 1]!.end;
+      allowed = rawEnd > rawStart && origin.raw.slice(rawStart, rawEnd).includes('\\');
     }
-    current = decoded;
-    currentMap = composed;
-    if (!current.includes('%')) break;
+    if (allowed) {
+      collectDecodedCandidateRedactions(decoded, start, candidateEnd, depth + 1, out);
+    }
   }
-  return applyRawSpans(raw, rawSpans);
 }
 
 function decodeEscapesWithMap(input: string): [string, ByteSpan[]] {
@@ -771,7 +816,7 @@ function scrubEscapedUrls(raw: string, depth: number): string {
   const [decoded, map] = decodeEscapesWithMap(raw);
   if (decoded === raw) return raw;
   const spans: ByteSpan[] = [];
-  collectDecodedLayerRedactions(decoded, depth + 1, spans);
+  collectDecodedLayerRedactions(decoded, depth + 1, spans, { raw, map });
   const rawSpans: ByteSpan[] = [];
   for (const span of spans) {
     if (span.start < span.end && span.end <= map.length) {
@@ -779,6 +824,228 @@ function scrubEscapedUrls(raw: string, depth: number): string {
     }
   }
   return applyRawSpans(raw, rawSpans);
+}
+
+function scrubLayeredPercentUrls(raw: string, depth: number): string {
+  return scrubLayeredPercentUrlsWith(raw, depth, null);
+}
+
+function scrubLayeredPercentUrlsWith(
+  raw: string,
+  depth: number,
+  pathMode: ParamDropMode | null,
+): string {
+  if (depth > 30) return raw;
+  const hasInnerParams =
+    pathMode !== null &&
+    pathMode !== 'none' &&
+    (raw.includes(';') || raw.includes('&'));
+  if (!raw.includes('%') && !hasInnerParams) return raw;
+  let current = raw;
+  let currentMap: ByteSpan[] = Array.from({ length: raw.length }, (_, index) => ({
+    start: index,
+    end: index + 1,
+  }));
+  const rawSpans: ByteSpan[] = [];
+  if (pathMode !== null && pathMode !== 'none' && (raw.includes(';') || raw.includes('&'))) {
+    collectQueryParamDeletions(raw, 0, raw.length, null, pathMode, rawSpans);
+  }
+  for (let layer = 0; layer < 12; layer += 1) {
+    const decodedResult = decodePercentOnceWithMap(current);
+    if (!decodedResult) break;
+    const [decoded, layerMap] = decodedResult;
+    if (decoded === current) break;
+    const composed = composeMaps(layerMap, currentMap);
+    const layerSpans: ByteSpan[] = [];
+    collectDecodedLayerRedactions(decoded, depth + 1, layerSpans);
+    if (pathMode !== null && pathMode !== 'none' && (decoded.includes(';') || decoded.includes('&'))) {
+      collectQueryParamDeletions(decoded, 0, decoded.length, null, pathMode, layerSpans);
+    }
+    for (const span of layerSpans) {
+      if (span.start < span.end && span.end <= composed.length) {
+        rawSpans.push({
+          start: composed[span.start]!.start,
+          end: composed[span.end - 1]!.end,
+        });
+      }
+    }
+    current = decoded;
+    currentMap = composed;
+    if (!current.includes('%')) break;
+  }
+  return applyRawSpans(raw, rawSpans);
+}
+
+function findEntityFormCi(raw: string, forms: string[]): string | null {
+  for (const form of forms) {
+    if (!form) continue;
+    for (let i = 0; i + form.length <= raw.length; i += 1) {
+      if (raw.slice(i, i + form.length).toLowerCase() === form) {
+        return raw.slice(i, i + form.length);
+      }
+    }
+  }
+  return null;
+}
+
+function percentEncodeAllBytes(input: string): string {
+  const bytes = utf8Encoder.encode(input);
+  let out = '';
+  for (const byte of bytes) {
+    out += `%${byte.toString(16).padStart(2, '0').toUpperCase()}`;
+  }
+  return out;
+}
+
+function cleanLargeEncodedCandidate(candidate: string, depth: number): string | null {
+  const fullyEncoded =
+    candidate.length >= 3 &&
+    candidate.length % 3 === 0 &&
+    /^(?:%[0-9a-fA-F]{2})+$/.test(candidate);
+  let current = candidate;
+  let layers = 0;
+  for (let i = 0; i < 12; i += 1) {
+    if (!current.includes('%')) break;
+    const next = percentDecodeOnce(current);
+    if (next === current) break;
+    current = next;
+    layers += 1;
+  }
+  if (layers === 0) return null;
+  let cleaned = scrubXhsUrlTextDepth(current, depth + 1);
+  if (cleaned === current) {
+    const leaf = current.trim();
+    if (!leaf.includes('://') && !leaf.startsWith('//')) {
+      const withScheme = `https://${leaf}`;
+      const value = cleanUrlCandidate(withScheme, depth + 1);
+      if (value !== null && value.startsWith('https://')) {
+        cleaned = value.slice('https://'.length);
+      }
+    }
+  }
+  if (cleaned === current) return null;
+  let out = cleaned;
+  for (let i = 0; i < layers; i += 1) {
+    out = fullyEncoded ? percentEncodeAllBytes(out) : percentEncodeComponent(out);
+  }
+  return out;
+}
+
+const TOP_ENCODED_MAPPING_LIMIT = 1024 * 1024;
+
+function isEncodedCandidateBoundary(raw: string, pos: number): boolean {
+  if (pos === 0) return true;
+  const prev = raw[pos - 1]!;
+  return !/[a-zA-Z0-9%.]/.test(prev);
+}
+
+function scrubEncodedCandidatesTop(raw: string, depth: number): string {
+  if (raw.length < 5 || !raw.includes('%') || depth > 30) return raw;
+  let out = '';
+  let changed = false;
+  let cursor = 0;
+  let i = 0;
+  while (i + 2 < raw.length) {
+    if (
+      raw[i] !== '%' ||
+      !isEncodedCandidateBoundary(raw, i) ||
+      hexNibble(raw.charCodeAt(i + 1)) === null ||
+      hexNibble(raw.charCodeAt(i + 2)) === null
+    ) {
+      i += 1;
+      continue;
+    }
+    const [suffixStart, rawEnd] = scanUrlEnd(raw, i, quoteTerminatorBefore(raw, i));
+    if (suffixStart <= i) {
+      i += 1;
+      continue;
+    }
+    const candidate = raw.slice(i, suffixStart);
+    const suffix = raw.slice(suffixStart, rawEnd);
+    let cleaned: string | null;
+    if (candidate.length > TOP_ENCODED_MAPPING_LIMIT) {
+      cleaned = cleanLargeEncodedCandidate(candidate, depth);
+    } else {
+      const value = scrubLayeredPercentUrls(candidate, depth + 1);
+      cleaned = value !== candidate ? value : null;
+    }
+    if (cleaned !== null) {
+      if (!changed) changed = true;
+      out += raw.slice(cursor, i) + cleaned + suffix;
+      cursor = rawEnd;
+      i = rawEnd;
+      continue;
+    }
+    i = Math.max(i + 1, suffixStart);
+  }
+  if (!changed) return raw;
+  out += raw.slice(cursor);
+  return out;
+}
+
+function scrubBareXhsHostsTop(raw: string, depth: number): string {
+  if (raw.length < 25 || depth > 30) return raw;
+  const needle = 'xiaohongshu.com';
+  const lower = raw.toLowerCase();
+  let out = '';
+  let changed = false;
+  let cursor = 0;
+  let i = 0;
+  while (i + needle.length <= lower.length) {
+    if (lower[i] !== 'x' || lower.slice(i, i + needle.length) !== needle) {
+      i += 1;
+      continue;
+    }
+    let hostStart = i;
+    while (hostStart > 0 && /[a-zA-Z0-9._%-]/.test(raw[hostStart - 1]!)) hostStart -= 1;
+    if (hostStart > 0 && /[a-zA-Z0-9/:@._%-]/.test(raw[hostStart - 1]!)) {
+      i += needle.length;
+      continue;
+    }
+    const hostEnd = i + needle.length;
+    const host = raw.slice(hostStart, hostEnd);
+    if (classifyHost(host) !== 'xhs') {
+      i += needle.length;
+      continue;
+    }
+    if (hostEnd >= raw.length || !'/?#'.includes(raw[hostEnd]!)) {
+      i += needle.length;
+      continue;
+    }
+    const [suffixStart, rawEnd] = scanUrlEnd(
+      raw,
+      hostStart,
+      quoteTerminatorBefore(raw, hostStart),
+    );
+    if (suffixStart <= hostStart) {
+      i += needle.length;
+      continue;
+    }
+    const candidate = raw.slice(hostStart, suffixStart);
+    const suffix = raw.slice(suffixStart, rawEnd);
+    const withScheme = `https://${candidate}`;
+    const cleaned = cleanCandidateWithLayers(withScheme, depth + 1);
+    if (cleaned === null) {
+      i = Math.max(suffixStart, i + needle.length);
+      continue;
+    }
+    const bareCleaned = cleaned.startsWith('https://')
+      ? cleaned.slice('https://'.length)
+      : cleaned.startsWith('http://')
+        ? cleaned.slice('http://'.length)
+        : cleaned;
+    if (bareCleaned !== candidate) {
+      if (!changed) changed = true;
+      out += raw.slice(cursor, hostStart) + bareCleaned + suffix;
+      cursor = rawEnd;
+      i = rawEnd;
+      continue;
+    }
+    i = Math.max(suffixStart, i + needle.length);
+  }
+  if (!changed) return raw;
+  out += raw.slice(cursor);
+  return out;
 }
 
 function cleanUrlCandidate(candidateRaw: string, depth: number): string | null {
@@ -815,20 +1082,25 @@ function cleanUrlCandidate(candidateRaw: string, depth: number): string | null {
   const queryIndex = beforeFragment.indexOf('?');
   const path = queryIndex >= 0 ? beforeFragment.slice(0, queryIndex) : beforeFragment;
   const query = queryIndex >= 0 ? beforeFragment.slice(queryIndex + 1) : null;
+  const pathMentions = !!path && textMentionsXhsUrl(path);
+  const pathDropMode: ParamDropMode = isXhs
+    ? 'tracking'
+    : hostClass === 'uncertain'
+      ? 'sensitive'
+      : 'none';
   let cleanedPath = path;
   let changed = false;
   if (path) {
-    const [nextPath, pathChanged] = scrubNestedValue(path, depth + 1, 'none');
-    cleanedPath = nextPath;
-    changed = pathChanged;
+    const direct = scrubXhsUrlTextDepth(path, depth + 1);
+    cleanedPath = scrubLayeredPercentUrlsWith(direct, depth + 1, pathDropMode);
+    changed = direct !== path || cleanedPath !== direct;
   }
-  const pathMentions = !!path && textMentionsXhsUrl(path);
   const dropMode: ParamDropMode = isXhs
     ? 'tracking'
     : hostClass === 'uncertain'
       ? 'sensitive'
       : pathMentions
-        ? 'sensitive'
+        ? 'sensitive_once'
         : 'none';
   const cleanedQuery =
     query === null
@@ -854,12 +1126,14 @@ function cleanUrlCandidate(candidateRaw: string, depth: number): string | null {
   if (lowerRaw.includes('&amp;')) out = out.replace(/&/g, '&amp;');
   if (lowerRaw.includes('&quot;') || lowerRaw.includes('&#34')) out = out.replace(/"/g, '&quot;');
   if (lowerRaw.includes('&apos;') || lowerRaw.includes('&#39')) out = out.replace(/'/g, '&#39;');
-  if (lowerRaw.includes('&lt;')) out = out.replace(/</g, '&lt;');
-  else if (lowerRaw.includes('&#60')) out = out.replace(/</g, '&#60;');
-  else if (lowerRaw.includes('&#x3c')) out = out.replace(/</g, '&#x3c;');
-  if (lowerRaw.includes('&gt;')) out = out.replace(/>/g, '&gt;');
-  else if (lowerRaw.includes('&#62')) out = out.replace(/>/g, '&#62;');
-  else if (lowerRaw.includes('&#x3e')) out = out.replace(/>/g, '&#x3e;');
+  if (lowerRaw.includes('&lt;') || lowerRaw.includes('&#60') || lowerRaw.includes('&#x3c')) {
+    const form = findEntityFormCi(candidateRaw, ['&lt;', '&#60;', '&#x3c;']);
+    if (form) out = out.replace(/</g, form);
+  }
+  if (lowerRaw.includes('&gt;') || lowerRaw.includes('&#62') || lowerRaw.includes('&#x3e')) {
+    const form = findEntityFormCi(candidateRaw, ['&gt;', '&#62;', '&#x3e;']);
+    if (form) out = out.replace(/>/g, form);
+  }
   return out;
 }
 
@@ -899,6 +1173,8 @@ function cleanCandidateWithLayers(candidateRaw: string, depth: number): string |
   ) {
     return cleanUrlCandidate(candidateRaw, depth);
   }
+  const layered = scrubLayeredPercentUrls(candidateRaw, depth + 1);
+  if (layered !== candidateRaw) return layered;
   let current = decodedEntities;
   for (let layers = 1; layers <= 12; layers += 1) {
     const next = percentDecodeOnce(current);
@@ -1040,8 +1316,10 @@ function scrubXhsUrlTextDepth(raw: string, depth: number): string {
  * 非 XHS 合法参数、Markdown 强调与句末标点。
  */
 export function scrubXhsUrlText(raw: string): string {
-  const cleaned = scrubXhsUrlTextDepth(raw, 0);
-  if (cleaned.includes('\\')) return scrubEscapedUrls(cleaned, 0);
+  let cleaned = scrubXhsUrlTextDepth(raw, 0);
+  cleaned = scrubEncodedCandidatesTop(cleaned, 0);
+  cleaned = scrubBareXhsHostsTop(cleaned, 0);
+  if (cleaned.includes('\\')) cleaned = scrubEscapedUrls(cleaned, 0);
   return cleaned;
 }
 

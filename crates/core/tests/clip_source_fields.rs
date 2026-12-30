@@ -3291,3 +3291,316 @@ fn export_copy_preserves_binary_and_non_utf8_losslessly() {
     assert_eq!(fs::read(&large_path).unwrap(), large_before);
     assert_no_prefix_in_tree(&exported.output_dir, "SECRET_R5_BIN");
 }
+
+#[test]
+fn boundary_round6_public_tree_matrix_scrubs_review6_and_preserves_legit() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("library");
+    let lib = Fullfold::open(&root).unwrap();
+    let note_id = "6b2a736d000000000902d745";
+    let clean = format!("https://www.xiaohongshu.com/explore/{note_id}");
+    let a = r"- A: https:\3A \2F \2F example.com/x";
+    let b = format!(
+        "- B: https://example.com/redirect/{clean}?xsec_token=SECRET_R6_ESC&utm_source=outer_keep"
+    );
+    let md = format!(
+        "# 第六轮边界\n\n\
+         - SEMI: https://example.com/go?u={clean}%3Bxsec_token%3DSECRET_R6_SEMI\n\
+         - SEMI2: https://example.com/go?u={clean}%253Bxsec_token%253DSECRET_R6_SEMI2\n\
+         - BARE: www.xiaohongshu.com/explore/{note_id}?xsec_token=SECRET_R6_BARE\n\
+         - BARE_SUB: m.xiaohongshu.com/explore/{note_id}?xsec_token=SECRET_R6_BARE_SUB\n\
+         - PROTO_ENC: %2F%2Fwww.xiaohongshu.com%2Fexplore%2F{note_id}%3Fxsec_token%3DSECRET_R6_PROTO\n\
+         - H: %68ttps%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{note_id}%3Fxsec_token%3DSECRET_R6_H\n\
+         - NESTED_X: https://example.com/redirect/{clean}?xsec_token=SECRET_R6_X&xsec_token=KEEP_R6_X?x\n\
+         - ENTITY: {clean}?q=&LT;x&GT;&xsec_token=SECRET_R6_ENT\n\
+         - NONXHS: https\\u003a\\u002f\\u002fexample.com\\u002fpath?xsec_token=KEEP_R6_JSON\n\
+         {a}\n{b}\n\
+         - CLEAN: https://example.com/redirect/{clean}?utm_source=outer_keep\n"
+    );
+    let html = format!(
+        "<!doctype html><html><body><p>正文保留</p>\
+         <a href=\"{clean}%253Bxsec_token%253DSECRET_R6_HTML_SEMI\">s</a>\
+         <a href=\"www.xiaohongshu.com/explore/{note_id}?xsec_token=SECRET_R6_HTML_BARE\">b</a>\
+         <a href=\"%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{note_id}%3Fxsec_token%3DSECRET_R6_HTML_PROTO\">p</a>\
+         <span>{clean}?q=&LT;x&GT;&xsec_token=SECRET_R6_HTML_ENT</span>\
+         </body></html>"
+    );
+    let payload = CapturePayload {
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: "https://example.com/boundary-r6".to_string(),
+            title: "第六轮边界".to_string(),
+            site: "example.com".to_string(),
+            excerpt: Some(format!("{clean}?xsec_token=SECRET_R6_NOTE")),
+            ..Default::default()
+        },
+        note: format!("备注 {clean}?xsec_token=SECRET_R6_NOTE outer utm_source=outer_keep"),
+        article: Some(CaptureArticle {
+            markdown: md.clone(),
+            html: html.clone(),
+            text: md.clone(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let report = lib.save_capture(&payload, &mut |_| {}).unwrap();
+    assert_eq!(report.accepted, 1);
+    let id = report.items[0].clone();
+    let item_dir = item_dir_of(&root, &id);
+    let content = fs::read_to_string(item_dir.join("files/content.md")).unwrap();
+    assert!(!content.contains("SECRET_R6_"), "{content}");
+    assert!(content.contains("utm_source=outer_keep"), "{content}");
+    assert!(
+        content.contains(&format!(
+            "- NESTED_X: https://example.com/redirect/{clean}?xsec_token=KEEP_R6_X?x"
+        )),
+        "{content}"
+    );
+    assert!(content.contains("KEEP_R6_JSON"), "{content}");
+    assert!(content.contains("&LT;x&GT;"), "{content}");
+    let snapshot = fs::read_to_string(item_dir.join("files/snapshot.html")).unwrap();
+    assert!(!snapshot.contains("SECRET_R6_"), "{snapshot}");
+    assert!(snapshot.contains("正文保留"), "{snapshot}");
+    let item_json_text = fs::read_to_string(item_dir.join("item.json")).unwrap();
+    assert!(!item_json_text.contains("SECRET_R6_"), "{item_json_text}");
+    assert!(!lib.item(&id).unwrap().note.contains("SECRET_R6_"));
+    let quiet_md = lib.export_quiet_markdown(&id, false).unwrap().markdown;
+    let quiet_xml = lib.export_quiet_docxml(&id, false).unwrap().xml;
+    let article_export = lib
+        .article_markdown_for_export(&id, false, "zh-CN")
+        .unwrap()
+        .unwrap();
+    let obsidian = fullfold_core::obsidian_export::render_note(
+        &fullfold_core::obsidian_export::ObsidianNote {
+            title: "第六轮边界",
+            body: &content,
+            source_url: Some("https://example.com/boundary-r6"),
+            author: None,
+            published_at: None,
+            tags: &[],
+            added_at: None,
+            note: &content,
+            cover: None,
+            highlights: &[],
+            include_highlights: false,
+        },
+        &[],
+        Path::new("."),
+        Path::new("attachments"),
+    );
+    for output in [quiet_md.as_str(), quiet_xml.as_str(), article_export.as_str(), obsidian.as_str()] {
+        assert!(!output.contains("SECRET_R6_"), "public output leaked: {output}");
+    }
+    let dest = tempfile::tempdir().unwrap();
+    let exported = lib
+        .export_library(
+            dest.path(),
+            &fullfold_core::library_export::LibraryExportOptions::default(),
+            &std::sync::atomic::AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap();
+    fn walk(root: &Path) -> Vec<std::path::PathBuf> {
+        let mut out = Vec::new();
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(path) = stack.pop() {
+            if path.is_dir() {
+                for entry in fs::read_dir(&path).unwrap().flatten() {
+                    stack.push(entry.path());
+                }
+            } else if path.is_file() {
+                out.push(path);
+            }
+        }
+        out
+    }
+    for path in walk(&exported.output_dir) {
+        let bytes = fs::read(&path).unwrap();
+        assert!(
+            !bytes.windows(b"SECRET_R6_".len()).any(|w| w == b"SECRET_R6_"),
+            "export leaked in {}",
+            path.display()
+        );
+    }
+    let snap_raw = format!(
+        "<p>{clean}?q=&LT;x&GT;&xsec_token=SECRET_R6_SNAP</p><p>%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{note_id}%3Fxsec_token%3DSECRET_R6_SNAP2</p>"
+    );
+    let snap_clean = fullfold_core::sanitize_public_snapshot_html(&snap_raw);
+    assert!(!snap_clean.contains("SECRET_R6_SNAP"), "{snap_clean}");
+    assert!(snap_clean.contains("&LT;x&GT;"), "{snap_clean}");
+}
+
+#[test]
+fn export_copy_scrubs_review6_nested_encoded_binary_and_malformed_utf16_losslessly() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("library");
+    let lib = Fullfold::open(&root).unwrap();
+    let payload = CapturePayload {
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: "https://example.com/bin-r6".to_string(),
+            title: "二进制边界".to_string(),
+            site: "example.com".to_string(),
+            ..Default::default()
+        },
+        article: Some(CaptureArticle {
+            markdown: "# 二进制边界\n\n正文".to_string(),
+            html: "<p>正文</p>".to_string(),
+            text: "正文".to_string(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let report = lib.save_capture(&payload, &mut |_| {}).unwrap();
+    let id = report.items[0].clone();
+    let item_dir = item_dir_of(&root, &id);
+    fs::create_dir_all(item_dir.join("versions")).unwrap();
+    let note_id = "6b2a736d000000000902d745";
+    let clean = format!("https://www.xiaohongshu.com/explore/{note_id}");
+    let files = item_dir.join("files");
+
+    let b2_in = format!(
+        "pre{}{} https://example.com/go?u={clean}?xsec_token=SECRET_R6_BIN_NESTED {}post",
+        '\0', "", '\0'
+    );
+    fs::write(files.join("b2.bin"), b2_in.as_bytes()).unwrap();
+    let b2_expected = format!("pre{} https://example.com/go?u={clean} {}post", '\0', '\0');
+    let b3_in = format!(
+        "pre{} https%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{note_id}%3Fxsec_token%3DSECRET_R6_BIN_PCT {}post",
+        '\0', '\0'
+    );
+    fs::write(files.join("b3.bin"), b3_in.as_bytes()).unwrap();
+    let b3_expected = format!(
+        "pre{} https%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{note_id} {}post",
+        '\0', '\0'
+    );
+    let b4_in = format!(
+        "pre{} https\\u003a\\u002f\\u002fwww.xiaohongshu.com\\u002fexplore\\u002f{note_id}\\u003fxsec_token\\u003dSECRET_R6_BIN_JSON {}post",
+        '\0', '\0'
+    );
+    fs::write(files.join("b4.bin"), b4_in.as_bytes()).unwrap();
+    let b5_in = format!("\0head {clean}?q=1&xsec_token=SECRET_R6_BIN_DIRECT \0tail");
+    fs::write(files.join("b5.txt"), b5_in.as_bytes()).unwrap();
+    let b5_expected = format!("\0head {clean}?q=1 \0tail");
+    let gbk = [0xD6u8, 0xD0, 0xCE, 0xC4];
+    let mut b9_in = Vec::new();
+    b9_in.extend_from_slice(&gbk);
+    b9_in.extend_from_slice(b" ");
+    b9_in.extend_from_slice(format!("https://example.com/go?u={clean}?xsec_token=SECRET_R6_BIN_GBK").as_bytes());
+    b9_in.extend_from_slice(b" ");
+    b9_in.extend_from_slice(&gbk);
+    fs::write(files.join("b9.txt"), &b9_in).unwrap();
+    let mut b9_expected = Vec::new();
+    b9_expected.extend_from_slice(&gbk);
+    b9_expected.extend_from_slice(b" ");
+    b9_expected.extend_from_slice(format!("https://example.com/go?u={clean}").as_bytes());
+    b9_expected.extend_from_slice(b" ");
+    b9_expected.extend_from_slice(&gbk);
+
+    let v6_text = format!("中文保留 {clean}?xsec_token=SECRET_R6_UTF16_OK\n");
+    let mut v6 = vec![0xFFu8, 0xFE];
+    for unit in v6_text.encode_utf16() {
+        v6.extend_from_slice(&unit.to_le_bytes());
+    }
+    fs::write(item_dir.join("versions/v6.md"), &v6).unwrap();
+    let v7_text = format!("odd {clean}?xsec_token=SECRET_R6_UTF16_ODD\n");
+    let mut v7 = vec![0xFFu8, 0xFE];
+    for unit in v7_text.encode_utf16() {
+        v7.extend_from_slice(&unit.to_le_bytes());
+    }
+    v7.push(0x41);
+    fs::write(item_dir.join("versions/v7.md"), &v7).unwrap();
+    let mut v8 = vec![0xFFu8, 0xFE];
+    v8.extend_from_slice(&0xD800u16.to_le_bytes());
+    for unit in format!(" {clean}?xsec_token=SECRET_R6_UTF16_SURR\n").encode_utf16() {
+        v8.extend_from_slice(&unit.to_le_bytes());
+    }
+    fs::write(item_dir.join("versions/v8.md"), &v8).unwrap();
+
+    let tracked = [
+        "files/b2.bin", "files/b3.bin", "files/b4.bin", "files/b5.txt",
+        "files/b9.txt", "versions/v6.md", "versions/v7.md", "versions/v8.md",
+    ];
+    let before: Vec<Vec<u8>> = tracked
+        .iter()
+        .map(|rel| fs::read(item_dir.join(rel)).unwrap())
+        .collect();
+    let dest = tempfile::tempdir().unwrap();
+    let exported = lib
+        .export_library(
+            dest.path(),
+            &fullfold_core::library_export::LibraryExportOptions::default(),
+            &std::sync::atomic::AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap();
+    let out_item = exported
+        .output_dir
+        .join("library")
+        .join(item_dir.strip_prefix(&root).unwrap());
+    assert_eq!(fs::read(out_item.join("files/b2.bin")).unwrap(), b2_expected.as_bytes());
+    assert_eq!(fs::read(out_item.join("files/b3.bin")).unwrap(), b3_expected.as_bytes());
+    assert_eq!(fs::read(out_item.join("files/b5.txt")).unwrap(), b5_expected.as_bytes());
+    assert_eq!(fs::read(out_item.join("files/b9.txt")).unwrap(), b9_expected);
+    let b4 = fs::read(out_item.join("files/b4.bin")).unwrap();
+    assert!(!b4.windows(b"SECRET_R6_BIN_JSON".len()).any(|w| w == b"SECRET_R6_BIN_JSON"));
+    assert!(b4.starts_with(b"pre"));
+    assert!(b4.ends_with(b"post"));
+    for rel in ["files/b2.bin", "files/b3.bin", "files/b4.bin", "files/b9.txt"] {
+        let bytes = fs::read(out_item.join(rel)).unwrap();
+        assert!(!bytes.windows(3).any(|w| w == [0xEF, 0xBF, 0xBD]), "no replacement in {rel}");
+    }
+    let out_v6 = fs::read(out_item.join("versions/v6.md")).unwrap();
+    assert!(out_v6.starts_with(&[0xFF, 0xFE]));
+    let v6_units: Vec<u16> = out_v6[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    let v6_decoded = String::from_utf16_lossy(&v6_units);
+    assert!(!v6_decoded.contains("SECRET_R6_UTF16_OK"));
+    assert!(v6_decoded.contains("中文保留"));
+    let out_v7 = fs::read(out_item.join("versions/v7.md")).unwrap();
+    let needle7: Vec<u8> = "SECRET_R6_UTF16_ODD".encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    assert!(!out_v7.windows(needle7.len()).any(|w| w == needle7));
+    assert!(out_v7.starts_with(&[0xFF, 0xFE]));
+    assert_eq!(out_v7.last().copied(), Some(0x41));
+    assert!(out_v7.len() < v7.len());
+    let out_v8 = fs::read(out_item.join("versions/v8.md")).unwrap();
+    let needle8: Vec<u8> = "SECRET_R6_UTF16_SURR".encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    assert!(!out_v8.windows(needle8.len()).any(|w| w == needle8));
+    assert!(out_v8.starts_with(&[0xFF, 0xFE, 0x00, 0xD8]));
+    assert!(out_v8.len() < v8.len());
+    for (rel, original) in tracked.iter().zip(before.iter()) {
+        assert_eq!(&fs::read(item_dir.join(rel)).unwrap(), original, "local bytes changed {rel}");
+    }
+    fn walk(root: &Path) -> Vec<std::path::PathBuf> {
+        let mut out = Vec::new();
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(path) = stack.pop() {
+            if path.is_dir() {
+                for entry in fs::read_dir(&path).unwrap().flatten() {
+                    stack.push(entry.path());
+                }
+            } else if path.is_file() {
+                out.push(path);
+            }
+        }
+        out
+    }
+    for secret in [
+        "SECRET_R6_BIN_NESTED", "SECRET_R6_BIN_PCT", "SECRET_R6_BIN_JSON",
+        "SECRET_R6_BIN_DIRECT", "SECRET_R6_BIN_GBK", "SECRET_R6_UTF16_OK",
+        "SECRET_R6_UTF16_ODD", "SECRET_R6_UTF16_SURR",
+    ] {
+        let ascii = secret.as_bytes();
+        let utf16le: Vec<u8> = secret.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+        let utf16be: Vec<u8> = secret.encode_utf16().flat_map(|u| u.to_be_bytes()).collect();
+        for path in walk(&exported.output_dir) {
+            let bytes = fs::read(&path).unwrap();
+            assert!(
+                !bytes.windows(ascii.len()).any(|w| w == ascii)
+                    && !bytes.windows(utf16le.len()).any(|w| w == utf16le)
+                    && !bytes.windows(utf16be.len()).any(|w| w == utf16be),
+                "{secret} leaked in {}",
+                path.display()
+            );
+        }
+    }
+}

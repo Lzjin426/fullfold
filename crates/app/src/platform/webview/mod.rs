@@ -96,8 +96,10 @@ pub use links::{
     SnapshotOpenAction, SnapshotOpenMessage,
 };
 #[cfg(not(target_family = "wasm"))]
+mod snapshot_temp;
+#[cfg(not(target_family = "wasm"))]
 #[allow(unused_imports)]
-pub(crate) use links::sanitized_snapshot_open_path;
+pub(crate) use snapshot_temp::sanitized_snapshot_open_path;
 
 
 /// 跨端原生 WebView 后端统一契约（macOS / Windows / stub 全部实现）。
@@ -248,6 +250,8 @@ impl Default for SnapshotHost {
 impl SnapshotHost {
     #[doc(hidden)]
     pub fn new() -> Self {
+        #[cfg(not(target_family = "wasm"))]
+        snapshot_temp::cleanup_stale_snapshot_open_copies();
         let (links_tx, links_rx) = async_channel::unbounded();
         let (ipc_tx, ipc_rx) = async_channel::unbounded();
         Self {

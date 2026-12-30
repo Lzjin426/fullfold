@@ -56,11 +56,45 @@ fn sanitized_snapshot_open_path_uses_clean_temp_copy() {
     let path = dir.path().join("snapshot.html");
     let raw = r#"<html><body>https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=SECRET_APP_OPEN</body></html>"#;
     std::fs::write(&path, raw).unwrap();
-    let opened = sanitized_snapshot_open_path(&path);
+    let opened = sanitized_snapshot_open_path(&path).unwrap();
     assert_ne!(opened, path);
     let cleaned = std::fs::read_to_string(&opened).unwrap();
     assert!(!cleaned.contains("SECRET_APP_OPEN"), "{cleaned}");
     assert!(cleaned.contains("https://www.xiaohongshu.com/explore/6b2a736d000000000902d745"));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), raw, "旧 snapshot.html 不得改写");
-    let _ = std::fs::remove_file(opened);
+    let _ = std::fs::remove_file(&opened);
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn sanitized_snapshot_open_path_refuses_read_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("snapshot.html");
+    std::fs::write(&path, [0xFFu8, 0xFE, 0x00]).unwrap();
+    let result = sanitized_snapshot_open_path(&path);
+    assert!(result.is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), [0xFF, 0xFE, 0x00]);
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn sanitized_snapshot_open_path_always_uses_temp_copy_and_cleans_lifecycle() {
+    cleanup_snapshot_open_copies();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("snapshot.html");
+    let raw = "<html><body><p>clean snapshot</p></body></html>";
+    std::fs::write(&path, raw).unwrap();
+    let opened = sanitized_snapshot_open_path(&path).unwrap();
+    assert_ne!(opened, path);
+    assert_eq!(std::fs::read_to_string(&opened).unwrap(), raw);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+    let stale = std::env::temp_dir().join(format!(
+        "fullfold-snapshot-open-{}/stale-token.html",
+        u32::MAX
+    ));
+    let _ = std::fs::create_dir_all(stale.parent().unwrap());
+    let _ = std::fs::write(&stale, "SECRET_STALE_TOKEN");
+    cleanup_snapshot_open_copies();
+    assert!(!opened.exists(), "临时副本清理后不得残留");
+    assert!(!stale.exists(), "启动/再次外开回收陈旧副本");
 }

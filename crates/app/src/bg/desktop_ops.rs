@@ -292,12 +292,16 @@ impl Worker {
                 }
             }
             #[cfg(not(target_family = "wasm"))]
-            Job::OpenPath(path) => {
-                let path = crate::snapshot_webview::sanitized_snapshot_open_path(&path);
-                if let Err(e) = crate::platform::shell::open_path(&path) {
-                    let _ = self.tx.send(Msg::Notice(crate::i18n::tf("无法打开文件：{e}", &[("e", format!("{}", e))])));
+            Job::OpenPath(path) => match crate::snapshot_webview::sanitized_snapshot_open_path(&path) {
+                Ok(open_path) => {
+                    if let Err(e) = crate::platform::shell::open_path(&open_path) {
+                        let _ = self.tx.send(Msg::Notice(crate::i18n::tf("无法打开文件：{e}", &[("e", format!("{}", e))])));
+                    }
                 }
-            }
+                Err(e) => {
+                    let _ = self.tx.send(Msg::Notice(crate::i18n::tf("无法打开文件：{e}", &[("e", e)])));
+                }
+            },
             #[cfg(not(target_family = "wasm"))]
             Job::RevealPath { path } => {
                 let _ = crate::platform::shell::reveal_in_file_manager(&path);

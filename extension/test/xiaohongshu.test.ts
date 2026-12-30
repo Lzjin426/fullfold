@@ -901,4 +901,77 @@ it('scrubXhsUrlText round5 实体/编码路径/JSON-CSS escape 与保留矩阵',
   expect(nestedPctOut).toContain('utm_source=keep_outer');
 });
 
+
+it('scrubXhsUrlText round6 独立编码/裸域名/编码分号/escape 归属与 1-12 层', () => {
+  const id = '6b2a736d000000000902d745';
+  const clean = `https://www.xiaohongshu.com/explore/${id}`;
+  const cases: Array<[string, string, string]> = [
+    ['SEMI_NESTED', `https://example.com/go?u=${clean}%3Bxsec_token%3DTOK_SEMI_NESTED`, `https://example.com/go?u=${clean}`],
+    ['SEMI_NESTED_DOUBLE', `https://example.com/go?u=${clean}%253Bxsec_token%253DTOK_SEMI2`, `https://example.com/go?u=${clean}`],
+    ['BARE_DOMAIN', `www.xiaohongshu.com/explore/${id}?xsec_token=TOK_BARE`, `www.xiaohongshu.com/explore/${id}`],
+    ['BARE_ENCODED_HOST', `%77ww.xiaohongshu.com/explore/${id}?xsec_token=TOK_BARE_ENC`, `%77ww.xiaohongshu.com/explore/${id}`],
+    ['BARE_SUBDOMAIN', `m.xiaohongshu.com/explore/${id}?xsec_token=TOK_BARE_SUB`, `m.xiaohongshu.com/explore/${id}`],
+    [
+      'DOUBLE_PATH_PROTO',
+      `https://example.com/redirect/%252F%252Fwww.xiaohongshu.com%252Fexplore%252F${id}%253Fxsec_token%253DTOK_DP`,
+      `https://example.com/redirect/%252F%252Fwww.xiaohongshu.com%252Fexplore%252F${id}`,
+    ],
+    [
+      'INVALID_UTF8_NESTED',
+      `https://example.com/go?u=https%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F%FF%3Fxsec_token%3DTOK_UTF8`,
+      `https://example.com/go?u=https%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F%FF`,
+    ],
+    ['TRIPLE_SLASH', `text ///www.xiaohongshu.com/explore/${id}?xsec_token=TOK_TRIPLE end`, `text ///www.xiaohongshu.com/explore/${id} end`],
+    ['ENTITY_UPPER', `${clean}?q=&LT;x&GT;&xsec_token=TOK_ENT_UP`, `${clean}?q=&LT;x&GT;`],
+    ['JSON_SLASH_ESCAPE', String.raw`https:\/\/www.xiaohongshu.com\/explore\/${id}?xsec_token=TOK_JSLASH`, String.raw`https:\/\/www.xiaohongshu.com\/explore\/${id}`],
+    ['JSON_KEY_ESCAPE', String.raw`https://www.xiaohongshu.com/explore/${id}?xsec_token\u003dTOK_JKEY`, `https://www.xiaohongshu.com/explore/${id}`],
+    ['CSS_UPPER', String.raw`https\3A \2F \2F www.xiaohongshu.com/explore/${id}\3F xsec_token=TOK_CSSUP`, String.raw`https\3A \2F \2F www.xiaohongshu.com/explore/${id}`],
+    ['NONXHS_JSON_ESCAPE', String.raw`https\u003a\u002f\u002fexample.com\u002fpath?xsec_token=KEEP_JSON`, String.raw`https\u003a\u002f\u002fexample.com\u002fpath?xsec_token=KEEP_JSON`],
+    ['NONXHS_CSS_ESCAPE', String.raw`https\3a \2f \2f example.com/path?xsec_token=KEEP_CSS`, String.raw`https\3a \2f \2f example.com/path?xsec_token=KEEP_CSS`],
+    ['NESTED_OUTER_XSEC', `https://example.com/redirect/${clean}?xsec_token=TOK_INNER&xsec_token=KEEP_OUTER?x`, `https://example.com/redirect/${clean}?xsec_token=KEEP_OUTER?x`],
+    ['NESTED_OUTER_UTM', `https://example.com/redirect/${clean}?xsec_token=TOK_PATH_NEST&utm_source=outer_keep`, `https://example.com/redirect/${clean}?utm_source=outer_keep`],
+  ];
+  for (const [name, input, expected] of cases) {
+    const out = scrubXhsUrlText(input);
+    expect(out, name).toBe(expected);
+    expect(out, name).not.toContain('TOK_');
+  }
+  const encodeKeep = (input: string): string => {
+    let out = '';
+    for (const byte of new TextEncoder().encode(input)) {
+      const ch = String.fromCharCode(byte);
+      out += /[A-Za-z0-9._~-]/.test(ch) ? ch : `%${byte.toString(16).toUpperCase().padStart(2, '0')}`;
+    }
+    return out;
+  };
+  const encodeAll = (input: string): string => {
+    let out = '';
+    for (const byte of new TextEncoder().encode(input)) out += `%${byte.toString(16).toUpperCase().padStart(2, '0')}`;
+    return out;
+  };
+  const protoEnc = encodeKeep(`//www.xiaohongshu.com/explore/${id}?xsec_token=TOK_PROTO`);
+  expect(scrubXhsUrlText(protoEnc)).toBe(`%2F%2Fwww.xiaohongshu.com%2Fexplore%2F${id}`);
+  expect(scrubXhsUrlText(`%68ttps%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F${id}%3Fxsec_token%3DTOK_H`)).toBe(
+    `%68ttps%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F${id}`,
+  );
+  let keep = `${clean}?xsec_token=TOK_LAYER`;
+  for (let n = 1; n <= 12; n += 1) {
+    keep = encodeKeep(keep);
+    expect(scrubXhsUrlText(keep), `keep_${n}`).not.toContain('TOK_');
+  }
+  for (const layers of [1, 2, 3, 4]) {
+    let all = `${clean}?xsec_token=TOK_ALL`;
+    for (let n = 0; n < layers; n += 1) all = encodeAll(all);
+    const out = scrubXhsUrlText(all);
+    expect(out, `all_${layers}`).not.toContain('TOK_');
+    expect(out.length, `all_${layers}`).toBeLessThan(all.length);
+  }
+  const lineA = String.raw`- A: https:\3A \2F \2F example.com/x`;
+  const lineB = `- B: https://example.com/redirect/${clean}?xsec_token=TOK_ESC&utm_source=outer_keep`;
+  const doc = `${lineA}\n${lineB}\n`;
+  const docOut = scrubXhsUrlText(doc);
+  expect(docOut).toBe(`${lineA}\n- B: https://example.com/redirect/${clean}?utm_source=outer_keep\n`);
+  expect(scrubXhsUrlText(lineA)).toBe(lineA);
+});
+
 });
