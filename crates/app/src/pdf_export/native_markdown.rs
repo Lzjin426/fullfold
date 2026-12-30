@@ -14,7 +14,8 @@ use super::native_doc::{
 use super::native_html::parse_sanitized_html;
 use super::native_inline_style::{push_marked_text, push_span, InlineStyle};
 use super::native_raw_inline::{
-    RawInlineAction, RawInlineState, RawStyle, raw_inline_should_skip,
+    RawInlineAction, RawInlineState, RawStyle, is_raw_inline_boundary,
+    raw_inline_close_ahead,
 };
 use super::raw_html::{mask_unclosed_raw_blocks, render_raw_html_complete};
 use super::{PdfDocument, PdfImageAsset, PdfVideoAsset};
@@ -590,9 +591,19 @@ pub(super) fn build_markdown_blocks(
     while i < events.len() {
         check_pdf_elapsed(started)?;
         let (event, range) = &events[i];
-        if raw_inline_should_skip(&mut builder.raw_inline, &events, i, event) {
-            i += 1;
-            continue;
+        let mut saved_suppression = None;
+        if builder.raw_inline.suppress()
+            && !matches!(event, Event::Html(_) | Event::InlineHtml(_))
+        {
+            let boundary = is_raw_inline_boundary(event);
+            if boundary && raw_inline_close_ahead(&builder.raw_inline, &events, i) {
+                saved_suppression = Some(builder.raw_inline.clone());
+            } else if boundary {
+                builder.raw_inline = RawInlineState::default();
+            } else {
+                i += 1;
+                continue;
+            }
         }
         if !builder.html_block_buffer.is_empty()
             && !matches!(
@@ -769,6 +780,9 @@ pub(super) fn build_markdown_blocks(
                 builder.style.link = builder.link_stack.pop().flatten();
             }
             _ => {}
+        }
+        if let Some(saved) = saved_suppression {
+            builder.raw_inline = saved;
         }
         i += 1;
     }

@@ -153,12 +153,6 @@ pub(super) fn html_contains_closing_tag(html: &str, name: &str) -> bool {
 }
 
 #[cfg(any(target_os = "macos", test))]
-pub(super) fn html_starts_with_closing_tag(html: &str, name: &str) -> bool {
-    let trimmed = html.trim_start();
-    trimmed.starts_with("</") && html_contains_closing_tag(trimmed, name)
-}
-
-#[cfg(any(target_os = "macos", test))]
 fn is_blank_quote_line(line: &str) -> bool {
     let mut rest = line
         .trim_end_matches(['\r', '\n'])

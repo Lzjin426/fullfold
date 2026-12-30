@@ -7,8 +7,7 @@ use pulldown_cmark::{Event, Tag, TagEnd};
 
 use super::native_doc::safe_link_url;
 use super::raw_html::{
-    decode_basic_entities, find_closing_tag, find_tag_end, html_attr, html_contains_closing_tag,
-    html_starts_with_closing_tag,
+    decode_basic_entities, find_closing_tag, find_tag_end, html_attr,
 };
 
 #[derive(Debug, Clone, Default)]
@@ -28,7 +27,7 @@ pub(super) enum RawInlineAction {
     Fragment(String, RawStyle),
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(super) struct RawInlineState {
     pub style: RawStyle,
     stack: Vec<(String, RawStyle)>,
@@ -206,74 +205,66 @@ impl RawInlineState {
     }
 }
 
+fn find_opening_tag(html: &str, name: &str) -> Option<usize> {
+    let lower = html.to_ascii_lowercase();
+    let needle = format!("<{name}");
+    let mut from = 0usize;
+    while let Some(rel) = lower[from..].find(&needle) {
+        let at = from + rel;
+        let after = at + needle.len();
+        from = after;
+        match lower.as_bytes().get(after).copied() {
+            None => return Some(at),
+            Some(b) if b == b'>' || b == b'/' || b.is_ascii_whitespace() => return Some(at),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// 在单个 HTML 片段里判断同 tag 的 close/open 谁先出现：`Some(true)`=close 先，
+/// `Some(false)`=新的同 tag 开标签先（前一个实例未闭合），`None`=都没有。
+fn tag_order_in_html(html: &str, name: &str) -> Option<bool> {
+    let open_pos = find_opening_tag(html, name);
+    let close_pos = find_closing_tag(html, name).map(|(start, _)| start);
+    match (open_pos, close_pos) {
+        (Some(open), Some(close)) => Some(close < open),
+        (None, Some(_)) => Some(true),
+        (Some(_), None) => Some(false),
+        (None, None) => None,
+    }
+}
+
 fn remaining_close_exists(
     events: &[(Event<'_>, Range<usize>)],
     start: usize,
     name: &str,
 ) -> bool {
-    let mut in_html_block = false;
-    let mut first_html_in_block = false;
     for (event, _) in events.iter().skip(start) {
-        match event {
-            Event::Start(Tag::HtmlBlock) => {
-                in_html_block = true;
-                first_html_in_block = true;
-            }
-            Event::End(TagEnd::HtmlBlock) => {
-                in_html_block = false;
-                first_html_in_block = false;
-            }
-            Event::InlineHtml(html) => {
-                if html_contains_closing_tag(html, name) {
-                    return true;
-                }
-            }
-            Event::Html(html) => {
-                if in_html_block {
-                    if first_html_in_block {
-                        if html_starts_with_closing_tag(html, name) {
-                            return true;
-                        }
-                        return false;
-                    }
-                } else if html_contains_closing_tag(html, name) {
-                    return true;
-                }
-            }
-            _ => {}
+        let html = match event {
+            Event::InlineHtml(html) | Event::Html(html) => html,
+            _ => continue,
+        };
+        match tag_order_in_html(html, name) {
+            Some(true) => return true,
+            Some(false) => return false,
+            None => {}
         }
     }
     false
 }
 
-/// 非 HTML 事件在 raw inline 抑制期间的决策：`true` 跳过该事件；`false` 由主循环
-/// 重置抑制并按正常 Markdown 边界处理（已闭合标签仍存在于后续事件时保持抑制）。
-pub(super) fn raw_inline_should_skip(
-    raw: &mut RawInlineState,
+/// 当前 raw inline 抑制是否仍有一个有效的后续闭合标签可配对（遇到新的同 tag 开标签即停止配对）。
+pub(super) fn raw_inline_close_ahead(
+    raw: &RawInlineState,
     events: &[(Event<'_>, Range<usize>)],
     start: usize,
-    event: &Event<'_>,
 ) -> bool {
-    if matches!(event, Event::Html(_) | Event::InlineHtml(_)) {
-        return false;
-    }
-    if !raw.suppress() {
-        return false;
-    }
-    if raw
-        .pending_close_name()
+    raw.pending_close_name()
         .is_some_and(|name| remaining_close_exists(events, start, &name))
-    {
-        return true;
-    }
-    if is_raw_inline_boundary(event) {
-        *raw = RawInlineState::default();
-        return false;
-    }
-    true
 }
 
-fn is_raw_inline_boundary(event: &Event<'_>) -> bool {
+pub(super) fn is_raw_inline_boundary(event: &Event<'_>) -> bool {
     matches!(
         event,
         Event::Rule
