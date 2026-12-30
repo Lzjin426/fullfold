@@ -198,16 +198,8 @@ impl Worker {
             }
             Job::ArticleDoc(id) => {
                 let markdown = match &self.backend {
-                    Some(b) => match b.article(&id) {
-                        #[cfg(not(target_family = "wasm"))]
-                        Ok(doc) => std::fs::read_to_string(&doc.markdown_path).map_err(|e| {
-                            crate::i18n::tf("读取正文失败：{e}", &[("e", format!("{}", e))])
-                        }),
-                        // 网页演示库把 Markdown 正文放在 ArticleDoc.text 里（无磁盘）。
-                        #[cfg(target_family = "wasm")]
-                        Ok(doc) => Ok(doc.text),
-                        Err(e) => Err(err(e)),
-                    },
+                    // 统一走核心公开脱敏 Markdown（桌面读旧记录时不再直读 content.md 原文件）。
+                    Some(b) => b.article_markdown(&id).map_err(err),
                     None => Err(crate::i18n::t("尚未打开图库").into()),
                 };
                 let _ = self.tx.send(Msg::ArticleDoc { id, markdown });
@@ -244,8 +236,7 @@ impl Worker {
                                 match b.article(&id) {
                                     #[cfg(not(target_family = "wasm"))]
                                     Ok(doc) => {
-                                        let md = std::fs::read_to_string(&doc.markdown_path)
-                                            .map_err(|e| crate::i18n::tf("读取正文失败：{e}", &[("e", format!("{}", e))]));
+                                        let md = b.article_markdown(&id).map_err(err);
                                         let snap = doc.html_path.filter(|path| path.is_file());
                                         (Some(md), snap)
                                     }
@@ -302,6 +293,7 @@ impl Worker {
             }
             #[cfg(not(target_family = "wasm"))]
             Job::OpenPath(path) => {
+                let path = crate::snapshot_webview::sanitized_snapshot_open_path(&path);
                 if let Err(e) = crate::platform::shell::open_path(&path) {
                     let _ = self.tx.send(Msg::Notice(crate::i18n::tf("无法打开文件：{e}", &[("e", format!("{}", e))])));
                 }

@@ -103,7 +103,7 @@ mod thumb;
 mod util;
 
 #[cfg(not(target_family = "wasm"))]
-pub use article::{quiet_defuse_callout, quiet_sanitize_annotation};
+pub use article::{quiet_defuse_callout, quiet_sanitize_annotation, sanitize_public_snapshot_html, sanitize_public_text};
 #[cfg(not(target_family = "wasm"))]
 pub use backend::Fullfold;
 #[cfg(not(target_family = "wasm"))]

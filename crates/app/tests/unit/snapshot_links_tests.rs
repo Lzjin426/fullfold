@@ -32,3 +32,35 @@ fn snapshot_link_script_dom_behaviour_with_node() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[test]
+fn respond_snapshot_html_scrubs_legacy_snapshot_without_touching_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("snapshot.html");
+    let raw = r#"<!doctype html><html><body><a href="https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=SECRET_APP_SNAP">x</a><p>保留正文</p></body></html>"#.to_string();
+    std::fs::write(&path, &raw).unwrap();
+    let response = respond_snapshot_html(&path, Some("https://example.com/src"));
+    let body = String::from_utf8(response.body().to_vec()).unwrap();
+    assert!(!body.contains("SECRET_APP_SNAP"), "{body}");
+    assert!(!body.to_lowercase().contains("xsec_token"), "{body}");
+    assert!(body.contains("保留正文"), "{body}");
+    assert!(body.contains(BRIDGE_MARKER), "{body}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), raw, "旧 snapshot.html 不得改写");
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn sanitized_snapshot_open_path_uses_clean_temp_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("snapshot.html");
+    let raw = r#"<html><body>https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=SECRET_APP_OPEN</body></html>"#;
+    std::fs::write(&path, raw).unwrap();
+    let opened = sanitized_snapshot_open_path(&path);
+    assert_ne!(opened, path);
+    let cleaned = std::fs::read_to_string(&opened).unwrap();
+    assert!(!cleaned.contains("SECRET_APP_OPEN"), "{cleaned}");
+    assert!(cleaned.contains("https://www.xiaohongshu.com/explore/6b2a736d000000000902d745"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), raw, "旧 snapshot.html 不得改写");
+    let _ = std::fs::remove_file(opened);
+}

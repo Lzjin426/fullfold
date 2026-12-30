@@ -834,4 +834,71 @@ describe('小红书真页缺陷回归：日期/噪音图/URL 去敏', () => {
     expect(outPath).not.toContain('Ã');
   });
 });
+it('scrubXhsUrlText round5 实体/编码路径/JSON-CSS escape 与保留矩阵', () => {
+  const id = '6b2a736d000000000902d745';
+  const clean = `https://www.xiaohongshu.com/explore/${id}`;
+  const cases: Array<[string, string, string]> = [
+    ['LT_ENTITY', `${clean}?q=&lt;x&gt;&xsec_token=TOK_LT_ENTITY`, `${clean}?q=&lt;x&gt;`],
+    ['LT_DEC', `${clean}?q=&#60;x&#62;&xsec_token=TOK_LT_DEC`, `${clean}?q=&#60;x&#62;`],
+    ['LT_HEX', `${clean}?q=&#x3c;x&#x3e;&xsec_token=TOK_LT_HEX`, `${clean}?q=&#x3c;x&#x3e;`],
+    [
+      'PATH_PROTO',
+      `https://example.com/redirect/%2F%2Fwww.xiaohongshu.com%2Fexplore%2F${id}%3Fxsec_token%3DTOK_PATH_PROTO`,
+      `https://example.com/redirect/%2F%2Fwww.xiaohongshu.com%2Fexplore%2F${id}`,
+    ],
+    [
+      'PATH_ALL',
+      `https://example.com/redirect/%68%74%74%70%73%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F${id}%3Fxsec_token%3DTOK_PATH_ALL`,
+      `https://example.com/redirect/%68%74%74%70%73%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F${id}`,
+    ],
+    [
+      'JSON_UNI',
+      String.raw`https\u003a\u002f\u002fwww.xiaohongshu.com\u002fexplore\u002f${id}\u003fxsec_token\u003dTOK_JSON_UNI`,
+      String.raw`https\u003a\u002f\u002fwww.xiaohongshu.com\u002fexplore\u002f${id}`,
+    ],
+    [
+      'CSS_ESC',
+      String.raw`https\3a \2f \2f www.xiaohongshu.com/explore/${id}\3f xsec_token=TOK_CSS_ESC`,
+      String.raw`https\3a \2f \2f www.xiaohongshu.com/explore/${id}`,
+    ],
+  ];
+  for (const [name, input, expected] of cases) {
+    const out = scrubXhsUrlText(input);
+    expect(out, name).toBe(expected);
+    expect(out, name).not.toContain('TOK_');
+  }
+  const keeps = [
+    'https://example.com/search?q=xiaohongshu.com&utm_source=keep_sub&xsec_token=KEEP_SUB',
+    'https://例子.com/page?utm_source=keep_idn&xsec_token=KEEP_IDN&tab=notes',
+    'https://xn--bcher-kva.example/page?utm_source=keep_puny&xsec_token=KEEP_PUNY',
+    'https://example.com/post?xsec_token=KEEP_NONXHS&utm_source=keep&type=note&source=web',
+    'https://[::1]/page?xsec_token=KEEP_IPV6&utm_source=keep_v6',
+    `${clean}?tab=notes`,
+  ];
+  for (const keep of keeps) {
+    expect(scrubXhsUrlText(keep), keep).toBe(keep);
+  }
+  const nested = `https://example.com/go?u=${clean}?xsec_token=TOK_NESTED&utm_source=keep_outer`;
+  const nestedOut = scrubXhsUrlText(nested);
+  expect(nestedOut).not.toContain('TOK_NESTED');
+  expect(nestedOut).toContain('utm_source=keep_outer');
+  expect(nestedOut).toContain(clean);
+  const xhsType = 'https://www.xiaohongshu.com/search_result?keyword=cat&type=note&source=web&xsec_token=TOK_TYPE';
+  const typeOut = scrubXhsUrlText(xhsType);
+  expect(typeOut).not.toContain('TOK_TYPE');
+  expect(typeOut).toContain('type=note');
+  expect(typeOut).toContain('source=web');
+  expect(typeOut).toContain('keyword=cat');
+  const profile = `${clean}?tab=notes&xsec_token=TOK_PROFILE`;
+  expect(scrubXhsUrlText(profile)).toBe(`${clean}?tab=notes`);
+  const realBackslash = 'https://www.xiaohongshu.com\\explore\\' + id + '?xsec_token=TOK_BACKSLASH_REAL';
+  const bsOut = scrubXhsUrlText(realBackslash);
+  expect(bsOut).not.toContain('TOK_BACKSLASH_REAL');
+  expect(bsOut).toContain(id);
+  const nestedPct = `https://example.com/go?u=https%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F${id}%3Fxsec_token%3DTOK_NESTED_PCT&utm_source=keep_outer`;
+  const nestedPctOut = scrubXhsUrlText(nestedPct);
+  expect(nestedPctOut).not.toContain('TOK_NESTED_PCT');
+  expect(nestedPctOut).toContain('utm_source=keep_outer');
+});
+
 });

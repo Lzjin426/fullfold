@@ -158,12 +158,14 @@ fn load_item_document(
                 .map(Path::to_path_buf)
                 .ok_or_else(|| crate::i18n::t("无法定位条目目录").to_string())?;
             let markdown = match target_lang {
-                Some(lang) => backend
+                Some(lang) => match backend
                     .article_markdown_for_export(&item.id, true, lang)
                     .map_err(err)?
-                    .unwrap_or_else(|| std::fs::read_to_string(&article.markdown_path).unwrap_or_default()),
-                None => std::fs::read_to_string(&article.markdown_path)
-                    .map_err(|e| crate::i18n::tf("读取正文失败：{e}", &[("e", format!("{}", e))]))?,
+                {
+                    Some(markdown) => markdown,
+                    None => backend.article_markdown(&item.id).map_err(err)?,
+                },
+                None => backend.article_markdown(&item.id).map_err(err)?,
             };
             let mut sources =
                 obsidian_export::note_asset_sources(&item_dir, &markdown, item.cover.as_deref());

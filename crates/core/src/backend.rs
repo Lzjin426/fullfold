@@ -1495,6 +1495,11 @@ impl Backend for Fullfold {
         })
     }
 
+    fn article_markdown(&self, id: &ItemId) -> Result<String> {
+        self.article_markdown_for_export(id, false, "")?
+            .ok_or_else(|| CoreError::Unsupported(format!("条目 {id} 不是文章")))
+    }
+
     fn export_quiet(&self, id: &ItemId) -> Result<QuietExport> {
         let located = self.locate(id)?;
         let item = read_item_json(&located.dir)?;

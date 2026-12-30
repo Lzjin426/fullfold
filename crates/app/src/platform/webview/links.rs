@@ -486,6 +486,35 @@ pub fn inject_snapshot_bridge_html(html: &str, source_url: Option<&str>) -> Stri
     format!("{tag}{html}")
 }
 
+/// 旧 snapshot.html 外开时在临时副本中脱敏（不写回旧文件，避免浏览器直接读取原文件）。
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn sanitized_snapshot_open_path(path: &std::path::Path) -> std::path::PathBuf {
+    if !is_snapshot_html(path) {
+        return path.to_path_buf();
+    }
+    let Ok(html) = std::fs::read_to_string(path) else {
+        return path.to_path_buf();
+    };
+    let cleaned = fullfold_core::sanitize_public_snapshot_html(&html);
+    if cleaned == html {
+        return path.to_path_buf();
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|value| value.as_nanos())
+        .unwrap_or(0);
+    let temp = std::env::temp_dir().join(format!(
+        "fullfold-snapshot-{}-{stamp}.html",
+        std::process::id()
+    ));
+    if std::fs::write(&temp, cleaned.as_bytes()).is_ok() {
+        temp
+    } else {
+        // 写入失败时返回不存在的临时路径，绝不回退到含 token 的原始文件。
+        temp
+    }
+}
+
 /// 请求路径是否快照入口 HTML。
 pub fn is_snapshot_html(path: &std::path::Path) -> bool {
     path.file_name()
@@ -513,7 +542,10 @@ pub(crate) fn respond_snapshot_html(
             })
     };
     match std::fs::read_to_string(path) {
-        Ok(html) => response(inject_snapshot_bridge_html(&html, source_url)),
+        Ok(html) => {
+            let html = fullfold_core::sanitize_public_snapshot_html(&html);
+            response(inject_snapshot_bridge_html(&html, source_url))
+        }
         Err(_) => wry::http::Response::builder()
             .status(404)
             .header("Content-Type", "text/plain; charset=utf-8")

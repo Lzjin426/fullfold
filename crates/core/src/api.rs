@@ -2334,6 +2334,10 @@ pub trait Backend {
     }
     /// 读取文章正文路径与纯文本。
     fn article(&self, id: &ItemId) -> Result<ArticleDoc>;
+    /// 读取文章公开脱敏 Markdown（桌面阅读器/复制/弹窗展示用，不写回旧本地文件）。
+    fn article_markdown(&self, id: &ItemId) -> Result<String> {
+        Ok(self.article(id)?.text)
+    }
     /// 导出 Quiet DocxXML 与资源清单。
     fn export_quiet(&self, id: &ItemId) -> Result<QuietExport>;
     /// 构造供 `quiet` CLI 导入的 Markdown 与本地资源清单（支持文章与单图，可选附带高亮批注）。

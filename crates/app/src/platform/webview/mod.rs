@@ -95,6 +95,9 @@ pub use links::{
     safe_snapshot_external, snapshot_button_action, snapshot_link_action, snapshot_links_js,
     SnapshotOpenAction, SnapshotOpenMessage,
 };
+#[cfg(not(target_family = "wasm"))]
+#[allow(unused_imports)]
+pub(crate) use links::sanitized_snapshot_open_path;
 
 
 /// 跨端原生 WebView 后端统一契约（macOS / Windows / stub 全部实现）。

@@ -827,7 +827,10 @@ enum ExportTextEncoding {
     Utf16Be,
 }
 
-fn decode_utf16_text(bytes: &[u8], little_endian: bool) -> String {
+fn decode_utf16_export(bytes: &[u8], little_endian: bool) -> Option<String> {
+    if bytes.len() % 2 != 0 {
+        return None;
+    }
     let units: Vec<u16> = bytes
         .chunks_exact(2)
         .map(|chunk| {
@@ -838,70 +841,29 @@ fn decode_utf16_text(bytes: &[u8], little_endian: bool) -> String {
             }
         })
         .collect();
-    String::from_utf16_lossy(&units)
+    String::from_utf16(&units).ok()
 }
 
-fn looks_like_utf16(bytes: &[u8]) -> Option<bool> {
-    if bytes.len() < 4 || bytes.len() % 2 != 0 {
-        return None;
-    }
-    let mut even_zero = 0usize;
-    let mut odd_zero = 0usize;
-    for (index, byte) in bytes.iter().enumerate() {
-        if *byte == 0 {
-            if index % 2 == 0 {
-                even_zero += 1;
-            } else {
-                odd_zero += 1;
-            }
-        }
-    }
-    let pairs = bytes.len() / 2;
-    if odd_zero * 8 > pairs {
-        Some(true)
-    } else if even_zero * 8 > pairs {
-        Some(false)
-    } else {
-        None
-    }
-}
-
-fn decode_export_text(bytes: &[u8]) -> (String, ExportTextEncoding) {
+/// 仅在字节可安全无损解码为文本时返回；非法 UTF-8、NUL 二进制与未知二进制返回 None，
+/// 由字节级无损脱敏处理，绝不能经 lossy UTF-8 改写原始文件。
+fn decode_export_text(bytes: &[u8]) -> Option<(String, ExportTextEncoding)> {
     if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
-        return (
-            String::from_utf8_lossy(&bytes[3..]).into_owned(),
-            ExportTextEncoding::Utf8Bom,
-        );
+        let text = std::str::from_utf8(&bytes[3..]).ok()?.to_string();
+        return Some((text, ExportTextEncoding::Utf8Bom));
     }
     if bytes.starts_with(&[0xFF, 0xFE]) {
-        return (
-            decode_utf16_text(&bytes[2..], true),
-            ExportTextEncoding::Utf16Le,
-        );
+        let text = decode_utf16_export(&bytes[2..], true)?;
+        return Some((text, ExportTextEncoding::Utf16Le));
     }
     if bytes.starts_with(&[0xFE, 0xFF]) {
-        return (
-            decode_utf16_text(&bytes[2..], false),
-            ExportTextEncoding::Utf16Be,
-        );
+        let text = decode_utf16_export(&bytes[2..], false)?;
+        return Some((text, ExportTextEncoding::Utf16Be));
     }
-    if let Ok(text) = std::str::from_utf8(bytes) {
-        return (text.to_string(), ExportTextEncoding::Utf8);
+    if bytes.contains(&0) {
+        return None;
     }
-    if let Some(little) = looks_like_utf16(bytes) {
-        return (
-            decode_utf16_text(bytes, little),
-            if little {
-                ExportTextEncoding::Utf16Le
-            } else {
-                ExportTextEncoding::Utf16Be
-            },
-        );
-    }
-    (
-        String::from_utf8_lossy(bytes).into_owned(),
-        ExportTextEncoding::Utf8,
-    )
+    let text = std::str::from_utf8(bytes).ok()?.to_string();
+    Some((text, ExportTextEncoding::Utf8))
 }
 
 fn encode_export_text(text: &str, encoding: ExportTextEncoding) -> Vec<u8> {
@@ -929,42 +891,370 @@ fn encode_export_text(text: &str, encoding: ExportTextEncoding) -> Vec<u8> {
     }
 }
 
-fn is_known_export_text(rel: &str) -> bool {
-    let lower = rel.to_ascii_lowercase();
-    if lower.starts_with("versions/") || lower == "files/content.md" || lower == "files/snapshot.html" || lower == "video.json" {
-        return true;
-    }
-    let ext = lower.rsplit('.').next().unwrap_or("");
-    matches!(
-        ext,
-        "md" | "markdown" | "mdown" | "mdx"
-            | "html" | "htm" | "xhtml" | "shtml"
-            | "txt" | "text"
-            | "json" | "jsonl" | "ndjson"
-            | "xml" | "css" | "js" | "mjs" | "cjs" | "jsx" | "ts" | "tsx"
-            | "csv" | "tsv" | "yaml" | "yml" | "toml" | "ini" | "cfg"
-            | "log" | "rst" | "svg" | "nfo" | "asc"
-    )
+fn bytes_starts_ignore_ascii_case(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.len() >= needle.len()
+        && haystack
+            .iter()
+            .zip(needle.iter())
+            .all(|(left, right)| left.eq_ignore_ascii_case(right))
 }
 
-fn scrub_export_file(target: &Path, rel: &str) -> Result<()> {
-    let meta = fs::metadata(target)?;
-    let known = is_known_export_text(rel);
-    if !known {
-        // 未知扩展名：小文件尝试按可读文本扫描；UTF-16 BOM 文件无论大小都处理。
-        let mut head = [0u8; 3];
-        let read = fs::File::open(target)?.read(&mut head)?;
-        let bom = read >= 2
-            && ((head[0] == 0xFF && head[1] == 0xFE) || (head[0] == 0xFE && head[1] == 0xFF));
-        if !bom && meta.len() > 8 * 1024 * 1024 {
-            return Ok(());
+fn byte_hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn decode_byte_query_key(raw: &[u8]) -> String {
+    let mut current = raw.to_vec();
+    for _ in 0..12 {
+        let mut next = Vec::with_capacity(current.len());
+        let mut i = 0usize;
+        while i < current.len() {
+            if current[i] == b'%' && i + 2 < current.len() {
+                if let (Some(high), Some(low)) =
+                    (byte_hex_nibble(current[i + 1]), byte_hex_nibble(current[i + 2]))
+                {
+                    next.push((high << 4) | low);
+                    i += 3;
+                    continue;
+                }
+            }
+            next.push(current[i]);
+            i += 1;
+        }
+        if next == current {
+            break;
+        }
+        current = next;
+    }
+    String::from_utf8_lossy(&current).into_owned()
+}
+
+fn is_byte_param_value_byte(byte: u8) -> bool {
+    (0x21..=0x7e).contains(&byte)
+        && !matches!(
+            byte,
+            b'&' | b';' | b'#' | b'"' | b'\'' | b'<' | b'>' | b'`' | b'\\'
+        )
+}
+
+fn collect_byte_query_redactions(
+    bytes: &[u8],
+    content_start: usize,
+    content_end: usize,
+    delimiter_pos: Option<usize>,
+    mode: crate::article::ParamDropMode,
+    out: &mut Vec<(usize, usize)>,
+) {
+    if content_start >= content_end || mode == crate::article::ParamDropMode::None {
+        return;
+    }
+    let mut tokens: Vec<(usize, usize, Option<usize>)> = Vec::new();
+    let mut part_start = content_start;
+    let mut sep_start = None;
+    let mut i = content_start;
+    while i < content_end {
+        if bytes[i] == b'&' || bytes[i] == b';' {
+            tokens.push((part_start, i, sep_start));
+            sep_start = Some(i);
+            part_start = i + 1;
+        }
+        i += 1;
+    }
+    tokens.push((part_start, content_end, sep_start));
+    if tokens.is_empty() {
+        return;
+    }
+    struct ByteToken {
+        start: usize,
+        end: usize,
+        sep: Option<usize>,
+        dropped: bool,
+        drop_end: usize,
+        residual: bool,
+    }
+    let mut parsed: Vec<ByteToken> = Vec::with_capacity(tokens.len());
+    for (start, end, sep) in tokens {
+        if start >= end {
+            parsed.push(ByteToken {
+                start,
+                end,
+                sep,
+                dropped: true,
+                drop_end: end,
+                residual: false,
+            });
+            continue;
+        }
+        let part = &bytes[start..end];
+        let eq = part.iter().position(|byte| *byte == b'=');
+        let key = match eq {
+            Some(index) => &part[..index],
+            None => part,
+        };
+        let key_decoded = decode_byte_query_key(key);
+        let dropped = crate::article::should_drop_param_key(&key_decoded, mode);
+        let mut drop_end = end;
+        if dropped {
+            if let Some(index) = eq {
+                let value_start = start + index + 1;
+                let mut cursor = value_start;
+                while cursor < end && is_byte_param_value_byte(bytes[cursor]) {
+                    cursor += 1;
+                }
+                drop_end = cursor;
+            }
+        }
+        parsed.push(ByteToken {
+            start,
+            end,
+            sep,
+            dropped,
+            drop_end,
+            residual: dropped && drop_end < end,
+        });
+    }
+    if !parsed.iter().any(|token| token.dropped) {
+        return;
+    }
+    let all_fully_dropped = parsed
+        .iter()
+        .all(|token| token.dropped && !token.residual);
+    if all_fully_dropped {
+        let start = delimiter_pos.unwrap_or(parsed[0].start);
+        if start < content_end {
+            out.push((start, content_end));
+        }
+        return;
+    }
+    // 部分参数含非法/非 ASCII 尾字节：只删除参数值本体，保留后续原始字节。
+    for token in &parsed {
+        if token.dropped && token.residual {
+            let start = if token.sep.is_none() && parsed.len() == 1 {
+                delimiter_pos.unwrap_or(token.start)
+            } else if let Some(sep) = token.sep {
+                sep
+            } else {
+                token.start
+            };
+            if start < token.drop_end {
+                out.push((start, token.drop_end));
+            }
         }
     }
+    // 完整删除的参数（不残留字节）沿用 token run 规则。
+    let fully_dropped: Vec<bool> = parsed
+        .iter()
+        .map(|token| token.dropped && !token.residual)
+        .collect();
+    let mut index = 0usize;
+    while index < parsed.len() {
+        if !fully_dropped[index] {
+            index += 1;
+            continue;
+        }
+        let run_start = index;
+        while index + 1 < parsed.len() && fully_dropped[index + 1] {
+            index += 1;
+        }
+        let run_end = index;
+        let first = &parsed[run_start];
+        let last = &parsed[run_end];
+        if run_start == 0 {
+            if let Some(next) = parsed.get(run_end + 1) {
+                if first.start < next.start {
+                    out.push((first.start, next.start));
+                }
+            } else {
+                let start = delimiter_pos.unwrap_or(first.start);
+                if start < last.end {
+                    out.push((start, last.end));
+                }
+            }
+        } else {
+            let start = first.sep.unwrap_or(first.start);
+            if start < last.end {
+                out.push((start, last.end));
+            }
+        }
+        index += 1;
+    }
+}
+
+fn collect_byte_candidate_redactions(
+    bytes: &[u8],
+    start: usize,
+    end: usize,
+    out: &mut Vec<(usize, usize)>,
+) {
+    if start >= end {
+        return;
+    }
+    let candidate = &bytes[start..end];
+    let rest_rel = if candidate.starts_with(b"//") {
+        2usize
+    } else if bytes_starts_ignore_ascii_case(&candidate[..candidate.len().min(8)], b"https://")
+        && candidate.len() >= 8
+    {
+        8usize
+    } else if candidate.len() >= 7
+        && bytes_starts_ignore_ascii_case(&candidate[..7], b"http://")
+    {
+        7usize
+    } else {
+        return;
+    };
+    let rest_start = start + rest_rel;
+    if rest_start >= end {
+        return;
+    }
+    let mut authority_end = rest_start;
+    while authority_end < end
+        && !matches!(bytes[authority_end], b'/' | b'?' | b'#' | b'\\')
+    {
+        authority_end += 1;
+    }
+    let Ok(authority) = std::str::from_utf8(&bytes[rest_start..authority_end]) else {
+        return;
+    };
+    let host_class = crate::article::classify_host(crate::article::extract_host_raw(authority));
+    let mode = match host_class {
+        crate::article::HostClass::Xhs => crate::article::ParamDropMode::Tracking,
+        crate::article::HostClass::Uncertain => crate::article::ParamDropMode::Sensitive,
+        crate::article::HostClass::Other => crate::article::ParamDropMode::None,
+    };
+    if mode == crate::article::ParamDropMode::None {
+        return;
+    }
+    let mut before_fragment_end = end;
+    let mut fragment: Option<(usize, usize)> = None;
+    if let Some(rel) = bytes[authority_end..end]
+        .iter()
+        .position(|byte| *byte == b'#')
+    {
+        let hash = authority_end + rel;
+        before_fragment_end = hash;
+        fragment = Some((hash + 1, end));
+    }
+    let mut query: Option<(usize, usize)> = None;
+    if let Some(rel) = bytes[authority_end..before_fragment_end]
+        .iter()
+        .position(|byte| *byte == b'?')
+    {
+        let question = authority_end + rel;
+        query = Some((question + 1, before_fragment_end));
+    }
+    if let Some((query_start, query_end)) = query {
+        if query_start < query_end {
+            collect_byte_query_redactions(
+                bytes,
+                query_start,
+                query_end,
+                Some(query_start - 1),
+                mode,
+                out,
+            );
+        }
+    }
+    if let Some((fragment_start, fragment_end)) = fragment {
+        if fragment_start < fragment_end {
+            collect_byte_query_redactions(
+                bytes,
+                fragment_start,
+                fragment_end,
+                Some(fragment_start - 1),
+                mode,
+                out,
+            );
+        }
+    }
+}
+
+fn apply_byte_spans(bytes: &[u8], spans: &mut Vec<(usize, usize)>) -> Vec<u8> {
+    if spans.is_empty() {
+        return bytes.to_vec();
+    }
+    spans.sort_unstable();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut cursor = 0usize;
+    for (start, end) in spans.iter().copied() {
+        let start = start.min(bytes.len());
+        let end = end.min(bytes.len());
+        if start >= end || end <= cursor {
+            continue;
+        }
+        let start = start.max(cursor);
+        if start > cursor {
+            out.extend_from_slice(&bytes[cursor..start]);
+        }
+        cursor = end;
+    }
+    if cursor < bytes.len() {
+        out.extend_from_slice(&bytes[cursor..]);
+    }
+    out
+}
+
+/// 字节级无损脱敏：仅定位并删除可确认 URL 的敏感参数 ASCII 字节，其余原始字节
+/// （含非法 UTF-8、NUL、GBK 编码字节）逐字节保留。
+fn scrub_export_bytes_lossless(bytes: &[u8]) -> Vec<u8> {
+    let mut spans = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let mut start = None;
+        if i + 7 <= bytes.len()
+            && bytes_starts_ignore_ascii_case(&bytes[i..i + 7], b"http://")
+            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+        {
+            start = Some(i);
+        } else if i + 8 <= bytes.len()
+            && bytes_starts_ignore_ascii_case(&bytes[i..i + 8], b"https://")
+            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+        {
+            start = Some(i);
+        } else if i + 2 < bytes.len()
+            && bytes[i] == b'/'
+            && bytes[i + 1] == b'/'
+            && bytes[i + 2] != b'/'
+        {
+            start = Some(i);
+        }
+        if let Some(st) = start {
+            let mut end = st;
+            while end < bytes.len() {
+                let byte = bytes[end];
+                if byte <= 0x20 || matches!(byte, b'"' | b'\'' | b'<' | b'>' | b'`' | b'|') {
+                    break;
+                }
+                end += 1;
+            }
+            if end > st {
+                collect_byte_candidate_redactions(bytes, st, end, &mut spans);
+                i = end.max(st + 1);
+                continue;
+            }
+        }
+        i += 1;
+    }
+    apply_byte_spans(bytes, &mut spans)
+}
+
+fn scrub_export_file(target: &Path, _rel: &str) -> Result<()> {
     let bytes = fs::read(target)?;
-    let (text, encoding) = decode_export_text(&bytes);
-    let cleaned = crate::article::scrub_share_token_urls_in_text(&text);
-    if cleaned != text {
-        fs::write(target, encode_export_text(&cleaned, encoding))?;
+    if let Some((text, encoding)) = decode_export_text(&bytes) {
+        let cleaned = crate::article::scrub_share_token_urls_in_text(&text);
+        if cleaned != text {
+            fs::write(target, encode_export_text(&cleaned, encoding))?;
+        }
+        return Ok(());
+    }
+    let cleaned = scrub_export_bytes_lossless(&bytes);
+    if cleaned != bytes {
+        fs::write(target, cleaned)?;
     }
     Ok(())
 }

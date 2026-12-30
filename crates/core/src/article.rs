@@ -57,6 +57,40 @@ fn is_tracking_param(key: &str) -> bool {
         || EXACT.contains(&lower.as_str())
 }
 
+fn is_sensitive_xsec_param(key: &str) -> bool {
+    matches!(
+        key.trim().to_ascii_lowercase().as_str(),
+        "xsec_token" | "xsec_source"
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ParamDropMode {
+    None,
+    Sensitive,
+    Tracking,
+}
+
+pub(crate) fn should_drop_param_key(key: &str, mode: ParamDropMode) -> bool {
+    match mode {
+        ParamDropMode::None => false,
+        ParamDropMode::Sensitive => is_sensitive_xsec_param(key),
+        ParamDropMode::Tracking => is_tracking_param(key),
+    }
+}
+
+pub(crate) fn decode_key_for_match(raw: &str) -> String {
+    let mut key = decode_html_entities(raw.trim());
+    for _ in 0..12 {
+        let next = percent_decode_once(&key);
+        if next == key {
+            break;
+        }
+        key = next;
+    }
+    key.trim().to_string()
+}
+
 fn is_x_host(host: &str) -> bool {
     matches!(
         host,
@@ -378,7 +412,7 @@ fn percent_encode_component(input: &str) -> String {
 
 /// 判断该字节之前能否出现协议相对 URL 的 `//`（避免把路径中的 `//` 当新 URL）。
 fn is_protocol_relative_boundary(prev: u8) -> bool {
-    !prev.is_ascii_alphanumeric() && !matches!(prev, b'.' | b'/' | b'-' | b'_' | b'%')
+    !prev.is_ascii_alphanumeric() && !matches!(prev, b'.' | b'-' | b'_' | b'%')
 }
 
 /// 在 `//` 左侧识别可选 scheme：字面 http(s):、HTML 实体 `&#58;`/`&colon;`、百分号编码 `%3A`。
@@ -428,14 +462,63 @@ fn map_host_unicode(input: &str) -> String {
     out
 }
 
+fn text_layer_mentions_xhs_url(text: &str) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    let bytes = text.as_bytes();
+    let lower = text.to_ascii_lowercase();
+    let lower_bytes = lower.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let mut authority_start = None;
+        if i + 7 <= bytes.len()
+            && &lower_bytes[i..i + 7] == b"http://"
+            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+        {
+            authority_start = Some(i + 7);
+        } else if i + 8 <= bytes.len()
+            && &lower_bytes[i..i + 8] == b"https://"
+            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+        {
+            authority_start = Some(i + 8);
+        } else if i + 2 < bytes.len()
+            && bytes[i] == b'/'
+            && bytes[i + 1] == b'/'
+            && bytes[i + 2] != b'/'
+        {
+            authority_start = Some(i + 2);
+        }
+        if let Some(start) = authority_start {
+            let mut end = start;
+            while end < bytes.len() {
+                let b = bytes[end];
+                if b.is_ascii_whitespace()
+                    || matches!(b, b'/' | b'?' | b'#' | 92 | b'"' | 39 | b'<' | b'>' | b'`' | b'|')
+                {
+                    break;
+                }
+                end += 1;
+            }
+            if end > start {
+                let authority = &text[start..end];
+                if classify_host(extract_host_raw(authority)) == HostClass::Xhs {
+                    return true;
+                }
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
 fn text_mentions_xhs_url(text: &str) -> bool {
     if text.is_empty() {
         return false;
     }
     let mut current = decode_html_entities(text);
     for _ in 0..=12 {
-        let normalized = map_host_unicode(&current).to_ascii_lowercase();
-        if normalized.contains("xiaohongshu.com") {
+        if text_layer_mentions_xhs_url(&current) {
             return true;
         }
         let next = percent_decode_once(&current);
@@ -448,13 +531,13 @@ fn text_mentions_xhs_url(text: &str) -> bool {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum HostClass {
+pub(crate) enum HostClass {
     Xhs,
     Other,
     Uncertain,
 }
 
-fn extract_host_raw(authority: &str) -> &str {
+pub(crate) fn extract_host_raw(authority: &str) -> &str {
     let host_port = authority.rsplit('@').next().unwrap_or(authority).trim();
     if host_port.starts_with('[') {
         return host_port;
@@ -468,7 +551,7 @@ fn extract_host_raw(authority: &str) -> &str {
     host_port
 }
 
-fn classify_host(raw: &str) -> HostClass {
+pub(crate) fn classify_host(raw: &str) -> HostClass {
     let mut decoded = decode_html_entities(raw);
     for _ in 0..8 {
         let next = percent_decode_once(&decoded);
@@ -479,36 +562,28 @@ fn classify_host(raw: &str) -> HostClass {
     }
     let mapped = map_host_unicode(&decoded);
     let trimmed = mapped.trim().trim_matches('.').to_lowercase();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return HostClass::Uncertain;
     }
-    let normalized = match url::Host::parse(&trimmed) {
-        Ok(host) => host
-            .to_string()
-            .trim_end_matches('.')
-            .to_ascii_lowercase(),
-        Err(_) => trimmed.clone(),
-    };
-    if normalized == "xiaohongshu.com" || normalized.ends_with(".xiaohongshu.com") {
-        return HostClass::Xhs;
-    }
-    // punycode 或无法确定映射的 host：出现敏感参数时宁可 fail-closed。
-    if normalized
-        .split('.')
-        .any(|label| label.starts_with("xn--"))
-    {
-        return HostClass::Uncertain;
-    }
-    if normalized
-        .bytes()
-        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_' | b'[' | b']' | b':'))
-        && !normalized.contains("..")
-        && !normalized.starts_with('.')
-        && url::Host::parse(&normalized).is_ok()
-    {
-        HostClass::Other
-    } else {
-        HostClass::Uncertain
+    match url::Host::parse(&trimmed) {
+        Ok(host) => {
+            let normalized = host
+                .to_string()
+                .trim_end_matches('.')
+                .to_ascii_lowercase();
+            if normalized == "xiaohongshu.com" || normalized.ends_with(".xiaohongshu.com") {
+                HostClass::Xhs
+            } else {
+                HostClass::Other
+            }
+        }
+        Err(_) => {
+            if trimmed == "xiaohongshu.com" || trimmed.ends_with(".xiaohongshu.com") {
+                HostClass::Xhs
+            } else {
+                HostClass::Uncertain
+            }
+        }
     }
 }
 
@@ -518,14 +593,6 @@ fn starts_quote_entity(tail: &str) -> bool {
         || prefix.starts_with("&#34")
         || prefix.starts_with("&apos;")
         || prefix.starts_with("&#39")
-}
-
-fn starts_hard_entity_delimiter(tail: &str) -> bool {
-    let prefix: String = tail.chars().take(8).collect::<String>().to_ascii_lowercase();
-    prefix.starts_with("&lt;")
-        || prefix.starts_with("&gt;")
-        || prefix.starts_with("&#60")
-        || prefix.starts_with("&#62")
 }
 
 #[derive(Clone, Copy)]
@@ -585,9 +652,6 @@ fn scan_url_end(raw: &str, start: usize, quote: Option<QuoteTerminator>) -> (usi
                 QuoteTerminator::Entity if b == b'&' && starts_quote_entity(&raw[i..]) => break,
                 _ => {}
             }
-        }
-        if b == b'&' && starts_hard_entity_delimiter(&raw[i..]) {
-            break;
         }
         if b >= 0x80 {
             let ch = raw[i..].chars().next().unwrap();
@@ -652,13 +716,24 @@ fn scan_url_end(raw: &str, start: usize, quote: Option<QuoteTerminator>) -> (usi
     (suffix_start, raw_end)
 }
 
-fn scrub_nested_query_value(raw: &str, depth: usize, drop_tracking: bool) -> (String, bool) {
+fn scrub_nested_query_value(
+    raw: &str,
+    depth: usize,
+    mode: ParamDropMode,
+) -> (String, bool) {
     if raw.is_empty() || depth > 30 {
         return (raw.to_string(), false);
     }
     let direct = scrub_share_token_urls_in_text_depth(raw, depth + 1);
     if direct != raw {
         return (direct, true);
+    }
+    let layered = scrub_layered_percent_urls(raw, depth + 1);
+    if layered != raw {
+        return (layered, true);
+    }
+    if mode == ParamDropMode::None {
+        return (raw.to_string(), false);
     }
     let mut current = raw.to_string();
     for layers in 1..=12 {
@@ -669,11 +744,13 @@ fn scrub_nested_query_value(raw: &str, depth: usize, drop_tracking: bool) -> (St
         let scrubbed_url = scrub_share_token_urls_in_text_depth(&decoded, depth + 1);
         let scrubbed = if scrubbed_url != decoded {
             scrubbed_url
-        } else if drop_tracking {
-            let (cleaned, cleaned_changed) = scrub_query_parts(&decoded, true, depth + 1);
-            if cleaned_changed { cleaned } else { decoded.clone() }
         } else {
-            decoded.clone()
+            let (cleaned, cleaned_changed) = scrub_query_parts(&decoded, mode, depth + 1);
+            if cleaned_changed {
+                cleaned
+            } else {
+                decoded.clone()
+            }
         };
         if scrubbed != decoded {
             let mut out = scrubbed;
@@ -687,10 +764,10 @@ fn scrub_nested_query_value(raw: &str, depth: usize, drop_tracking: bool) -> (St
     (raw.to_string(), false)
 }
 
-/// 清洗 query/fragment 的键值部分：按 `&` 与 `;` 分隔；XHS/不确定 host/含嵌套 XHS
-/// 的候选移除追踪参数（key 多层百分号解码后匹配），其它 host 保留自身合法参数；
-/// 所有值递归清洗嵌套 URL。
-fn scrub_query_parts(raw: &str, drop_tracking: bool, depth: usize) -> (String, bool) {
+/// 清洗 query/fragment 的键值部分：按 `&` 与 `;` 分隔；按 host 判定模式移除敏感/
+/// 追踪参数（key 多层百分号解码后匹配），所有值递归清洗嵌套 URL；非 XHS/IDN/
+/// 普通站点保留自身合法参数。
+fn scrub_query_parts(raw: &str, mode: ParamDropMode, depth: usize) -> (String, bool) {
     if raw.is_empty() {
         return (String::new(), false);
     }
@@ -717,16 +794,9 @@ fn scrub_query_parts(raw: &str, drop_tracking: bool, depth: usize) -> (String, b
             Some(index) => (&part[..index], Some(&part[index + 1..])),
             None => (part, None),
         };
-        if drop_tracking {
-            let mut key = decode_html_entities(key_raw.trim());
-            for _ in 0..12 {
-                let next = percent_decode_once(&key);
-                if next == key {
-                    break;
-                }
-                key = next;
-            }
-            if is_tracking_param(key.trim()) {
+        if mode != ParamDropMode::None {
+            let key = decode_key_for_match(key_raw);
+            if should_drop_param_key(&key, mode) {
                 changed = true;
                 continue;
             }
@@ -740,7 +810,7 @@ fn scrub_query_parts(raw: &str, drop_tracking: bool, depth: usize) -> (String, b
         match value_raw {
             Some(value) => {
                 let (cleaned_value, value_changed) =
-                    scrub_nested_query_value(value, depth + 1, drop_tracking);
+                    scrub_nested_query_value(value, depth + 1, mode);
                 if value_changed {
                     changed = true;
                     kept.push((format!("{key_raw}={cleaned_value}"), sep_before));
@@ -750,7 +820,7 @@ fn scrub_query_parts(raw: &str, drop_tracking: bool, depth: usize) -> (String, b
             }
             None => {
                 let (cleaned_part, part_changed) =
-                    scrub_nested_query_value(part, depth + 1, drop_tracking);
+                    scrub_nested_query_value(part, depth + 1, mode);
                 if part_changed {
                     changed = true;
                     kept.push((cleaned_part, sep_before));
@@ -774,6 +844,459 @@ fn scrub_query_parts(raw: &str, drop_tracking: bool, depth: usize) -> (String, b
         out.push_str(&part);
     }
     (out, true)
+}
+
+#[derive(Clone, Copy)]
+struct ByteSpanRef {
+    start: usize,
+    end: usize,
+}
+
+fn push_mapped_char(
+    out: &mut String,
+    map: &mut Vec<ByteSpanRef>,
+    ch: char,
+    raw_start: usize,
+    raw_end: usize,
+) {
+    let before = out.len();
+    out.push(ch);
+    let after = out.len();
+    for _ in before..after {
+        map.push(ByteSpanRef {
+            start: raw_start,
+            end: raw_end,
+        });
+    }
+}
+
+fn decode_escapes_with_map(raw: &str) -> (String, Vec<ByteSpanRef>) {
+    let bytes = raw.as_bytes();
+    let mut out = String::with_capacity(raw.len());
+    let mut map = Vec::with_capacity(raw.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+            if bytes[i + 1] == b'u' && i + 6 <= bytes.len() {
+                let hex = &raw[i + 2..i + 6];
+                if hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    if let Ok(cp) = u32::from_str_radix(hex, 16) {
+                        if let Some(ch) = char::from_u32(cp) {
+                            push_mapped_char(&mut out, &mut map, ch, i, i + 6);
+                            i += 6;
+                            continue;
+                        }
+                    }
+                }
+            }
+            if bytes[i + 1] == b'x' && i + 4 <= bytes.len() {
+                let hex = &raw[i + 2..i + 4];
+                if hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    if let Ok(cp) = u32::from_str_radix(hex, 16) {
+                        if let Some(ch) = char::from_u32(cp) {
+                            push_mapped_char(&mut out, &mut map, ch, i, i + 4);
+                            i += 4;
+                            continue;
+                        }
+                    }
+                }
+            }
+            if bytes[i + 1].is_ascii_hexdigit() {
+                let mut digits_end = i + 1;
+                while digits_end < bytes.len()
+                    && digits_end < i + 7
+                    && bytes[digits_end].is_ascii_hexdigit()
+                {
+                    digits_end += 1;
+                }
+                let mut raw_end = digits_end;
+                if raw_end < bytes.len() {
+                    if bytes[raw_end] == b'\r'
+                        && raw_end + 1 < bytes.len()
+                        && bytes[raw_end + 1] == b'\n'
+                    {
+                        raw_end += 2;
+                    } else if bytes[raw_end].is_ascii_whitespace() {
+                        raw_end += 1;
+                    }
+                }
+                if let Ok(cp) = u32::from_str_radix(&raw[i + 1..digits_end], 16) {
+                    let ch = if cp == 0 || cp > 0x10ffff {
+                        '\u{fffd}'
+                    } else {
+                        char::from_u32(cp).unwrap_or('\u{fffd}')
+                    };
+                    push_mapped_char(&mut out, &mut map, ch, i, raw_end);
+                    i = raw_end;
+                    continue;
+                }
+            }
+            let next = raw[i + 1..].chars().next().unwrap();
+            if !matches!(next, '\n' | '\r') {
+                let len = next.len_utf8();
+                push_mapped_char(&mut out, &mut map, next, i, i + 1 + len);
+                i += 1 + len;
+                continue;
+            }
+        }
+        let ch = raw[i..].chars().next().unwrap();
+        let len = ch.len_utf8();
+        push_mapped_char(&mut out, &mut map, ch, i, i + len);
+        i += len;
+    }
+    (out, map)
+}
+
+fn decode_percent_once_with_map(raw: &str) -> Option<(String, Vec<ByteSpanRef>)> {
+    let bytes = raw.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut map: Vec<ByteSpanRef> = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(high), Some(low)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2])) {
+                out.push((high << 4) | low);
+                map.push(ByteSpanRef {
+                    start: i,
+                    end: i + 3,
+                });
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        map.push(ByteSpanRef {
+            start: i,
+            end: i + 1,
+        });
+        i += 1;
+    }
+    let text = String::from_utf8(out).ok()?;
+    Some((text, map))
+}
+
+fn apply_raw_spans(raw: &str, mut spans: Vec<(usize, usize)>) -> String {
+    if spans.is_empty() {
+        return raw.to_string();
+    }
+    spans.sort_unstable();
+    let len = raw.len();
+    let mut out = String::with_capacity(len);
+    let mut cursor = 0usize;
+    for (start, end) in spans {
+        let start = start.min(len);
+        let end = end.min(len);
+        if start >= end || end <= cursor {
+            continue;
+        }
+        let start = start.max(cursor);
+        if start > cursor {
+            out.push_str(&raw[cursor..start]);
+        }
+        cursor = end;
+    }
+    if cursor < len {
+        out.push_str(&raw[cursor..]);
+    }
+    out
+}
+
+fn collect_query_param_deletions(
+    decoded: &str,
+    content_start: usize,
+    content_end: usize,
+    delimiter_pos: Option<usize>,
+    mode: ParamDropMode,
+    out: &mut Vec<(usize, usize)>,
+) {
+    if content_start >= content_end || mode == ParamDropMode::None {
+        return;
+    }
+    let bytes = decoded.as_bytes();
+    let mut tokens: Vec<(usize, usize, Option<usize>)> = Vec::new();
+    let mut part_start = content_start;
+    let mut sep_start = None;
+    let mut i = content_start;
+    while i < content_end {
+        if bytes[i] == b'&' || bytes[i] == b';' {
+            tokens.push((part_start, i, sep_start));
+            sep_start = Some(i);
+            part_start = i + 1;
+        }
+        i += 1;
+    }
+    tokens.push((part_start, content_end, sep_start));
+    if tokens.is_empty() {
+        return;
+    }
+    let mut dropped = vec![false; tokens.len()];
+    for (index, (start, end, _)) in tokens.iter().enumerate() {
+        if *start >= *end {
+            dropped[index] = true;
+            continue;
+        }
+        let part = &decoded[*start..*end];
+        let key = match part.find('=') {
+            Some(eq) => &part[..eq],
+            None => part,
+        };
+        let key = decode_key_for_match(key);
+        if should_drop_param_key(&key, mode) {
+            dropped[index] = true;
+        }
+    }
+    if !dropped.iter().any(|value| *value) {
+        return;
+    }
+    if dropped.iter().all(|value| *value) {
+        let start = delimiter_pos.unwrap_or(tokens[0].0);
+        if start < content_end {
+            out.push((start, content_end));
+        }
+        return;
+    }
+    let mut index = 0usize;
+    while index < tokens.len() {
+        if !dropped[index] {
+            index += 1;
+            continue;
+        }
+        let run_start = index;
+        while index + 1 < tokens.len() && dropped[index + 1] {
+            index += 1;
+        }
+        let run_end = index;
+        let first = tokens[run_start];
+        let last = tokens[run_end];
+        let next = tokens.get(run_end + 1).copied();
+        if run_start == 0 {
+            if let Some(next_token) = next {
+                if first.0 < next_token.0 {
+                    out.push((first.0, next_token.0));
+                }
+            } else {
+                let start = delimiter_pos.unwrap_or(first.0);
+                if start < last.1 {
+                    out.push((start, last.1));
+                }
+            }
+        } else {
+            let start = first.2.unwrap_or(first.0);
+            if start < last.1 {
+                out.push((start, last.1));
+            }
+        }
+        index += 1;
+    }
+}
+
+fn collect_decoded_candidate_redactions(
+    decoded: &str,
+    start: usize,
+    end: usize,
+    depth: usize,
+    out: &mut Vec<(usize, usize)>,
+) {
+    if depth > 30 || start >= end {
+        return;
+    }
+    let candidate = &decoded[start..end];
+    let lower = candidate.to_ascii_lowercase();
+    let rest_rel = if candidate.starts_with("//") {
+        2usize
+    } else if lower.starts_with("http://") {
+        7usize
+    } else if lower.starts_with("https://") {
+        8usize
+    } else if let Some(pos) = candidate.find("://") {
+        let scheme = &candidate[..pos];
+        if scheme.is_empty()
+            || !scheme.as_bytes()[0].is_ascii_alphabetic()
+            || !scheme
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'))
+        {
+            return;
+        }
+        pos + 3
+    } else {
+        return;
+    };
+    let rest_start = start + rest_rel;
+    if rest_start >= end {
+        return;
+    }
+    let authority_end_rel = decoded[rest_start..end]
+        .find(['/', '?', '#', '\\'])
+        .unwrap_or(end - rest_start);
+    let authority_end = rest_start + authority_end_rel;
+    let authority = &decoded[rest_start..authority_end];
+    let host_class = classify_host(extract_host_raw(authority));
+    let mut before_fragment_end = end;
+    let mut fragment: Option<(usize, usize)> = None;
+    if let Some(rel) = decoded[authority_end..end].find('#') {
+        let hash = authority_end + rel;
+        before_fragment_end = hash;
+        fragment = Some((hash + 1, end));
+    }
+    let mut path_end = before_fragment_end;
+    let mut query: Option<(usize, usize)> = None;
+    if let Some(rel) = decoded[authority_end..before_fragment_end].find('?') {
+        let question = authority_end + rel;
+        path_end = question;
+        query = Some((question + 1, before_fragment_end));
+    }
+    let path = &decoded[authority_end..path_end];
+    let path_mentions = text_mentions_xhs_url(path);
+    let mode = match host_class {
+        HostClass::Xhs => ParamDropMode::Tracking,
+        HostClass::Uncertain => ParamDropMode::Sensitive,
+        HostClass::Other if path_mentions => ParamDropMode::Sensitive,
+        HostClass::Other => ParamDropMode::None,
+    };
+    if mode == ParamDropMode::None {
+        return;
+    }
+    if let Some((query_start, query_end)) = query {
+        if query_start < query_end {
+            collect_query_param_deletions(
+                decoded,
+                query_start,
+                query_end,
+                Some(query_start - 1),
+                mode,
+                out,
+            );
+        }
+    }
+    if let Some((fragment_start, fragment_end)) = fragment {
+        if fragment_start < fragment_end {
+            collect_query_param_deletions(
+                decoded,
+                fragment_start,
+                fragment_end,
+                Some(fragment_start - 1),
+                mode,
+                out,
+            );
+        }
+    }
+}
+
+fn collect_decoded_url_redactions(
+    decoded: &str,
+    depth: usize,
+    out: &mut Vec<(usize, usize)>,
+) {
+    if decoded.is_empty() || depth > 30 {
+        return;
+    }
+    let bytes = decoded.as_bytes();
+    let lower = decoded.to_ascii_lowercase();
+    let lower_bytes = lower.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let mut start = None;
+        if i + 7 <= bytes.len()
+            && &lower_bytes[i..i + 7] == b"http://"
+            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+        {
+            start = Some(i);
+        } else if i + 8 <= bytes.len()
+            && &lower_bytes[i..i + 8] == b"https://"
+            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+        {
+            start = Some(i);
+        } else if i + 2 < bytes.len()
+            && bytes[i] == b'/'
+            && bytes[i + 1] == b'/'
+            && bytes[i + 2] != b'/'
+        {
+            start = Some(i);
+        }
+        if let Some(st) = start {
+            let (suffix_start, _) =
+                scan_url_end(decoded, st, quote_terminator_before(decoded, st));
+            let candidate_end = suffix_start.max(st + 1).min(bytes.len());
+            collect_decoded_candidate_redactions(decoded, st, candidate_end, depth + 1, out);
+        }
+        i += 1;
+    }
+}
+
+fn scrub_escaped_urls(raw: &str, depth: usize) -> String {
+    if !raw.contains('\\') || depth > 30 {
+        return raw.to_string();
+    }
+    let (decoded, map) = decode_escapes_with_map(raw);
+    if decoded == raw {
+        return raw.to_string();
+    }
+    let mut spans = Vec::new();
+    collect_decoded_url_redactions(&decoded, depth + 1, &mut spans);
+    let raw_spans: Vec<(usize, usize)> = spans
+        .into_iter()
+        .filter_map(|(start, end)| {
+            if start < end && end <= map.len() {
+                Some((map[start].start, map[end - 1].end))
+            } else {
+                None
+            }
+        })
+        .collect();
+    apply_raw_spans(raw, raw_spans)
+}
+
+fn scrub_layered_percent_urls(raw: &str, depth: usize) -> String {
+    if !raw.contains('%') || depth > 30 {
+        return raw.to_string();
+    }
+    let mut current = raw.to_string();
+    let mut current_map: Vec<ByteSpanRef> = (0..raw.len())
+        .map(|index| ByteSpanRef {
+            start: index,
+            end: index + 1,
+        })
+        .collect();
+    let mut raw_spans: Vec<(usize, usize)> = Vec::new();
+    for _ in 0..12 {
+        let Some((decoded, layer_map)) = decode_percent_once_with_map(&current) else {
+            break;
+        };
+        if decoded == current {
+            break;
+        }
+        let composed: Vec<ByteSpanRef> = layer_map
+            .iter()
+            .map(|span| {
+                let start = current_map
+                    .get(span.start)
+                    .map(|entry| entry.start)
+                    .unwrap_or(0);
+                let end = current_map
+                    .get(span.end.saturating_sub(1))
+                    .map(|entry| entry.end)
+                    .unwrap_or(raw.len());
+                ByteSpanRef { start, end }
+            })
+            .collect();
+        let mut layer_spans = Vec::new();
+        collect_decoded_url_redactions(&decoded, depth + 1, &mut layer_spans);
+        for (start, end) in layer_spans {
+            if start < end && end <= composed.len() {
+                raw_spans.push((composed[start].start, composed[end - 1].end));
+            }
+        }
+        current = decoded;
+        current_map = composed;
+        if !current.contains('%') {
+            break;
+        }
+    }
+    if raw_spans.is_empty() {
+        return raw.to_string();
+    }
+    apply_raw_spans(raw, raw_spans)
 }
 
 /// 清洗单个 URL 候选：接受任意 scheme（含 IDN/非 HTTP 外层以递归清洗内部嵌套）；
@@ -828,24 +1351,29 @@ fn clean_url_candidate(candidate_raw: &str, depth: usize) -> Option<String> {
     let (cleaned_path, path_changed) = if path.is_empty() {
         (path.to_string(), false)
     } else {
-        let cleaned = scrub_share_token_urls_in_text_depth(path, depth + 1);
-        let changed = cleaned != path;
-        (cleaned, changed)
+        scrub_nested_query_value(path, depth + 1, ParamDropMode::None)
     };
-    let nested_xhs = text_mentions_xhs_url(path)
-        || query.is_some_and(text_mentions_xhs_url)
-        || fragment.is_some_and(text_mentions_xhs_url);
-    let drop_tracking = is_xhs
-        || host_class == HostClass::Uncertain
-        || nested_xhs;
+    let path_mentions_xhs = !path.is_empty() && text_mentions_xhs_url(path);
+    // 只有确认 XHS 才删全部追踪参数；不确定 host 仅对 xsec_token/xsec_source
+    // fail-closed；非 XHS 保留自身合法参数（即使含嵌套 XHS URL，也只递归清洗
+    // 嵌套子 URL 或路径内敏感 xsec 参数，不删外层 utm/share 等）。
+    let drop_mode = if is_xhs {
+        ParamDropMode::Tracking
+    } else if host_class == HostClass::Uncertain {
+        ParamDropMode::Sensitive
+    } else if path_mentions_xhs {
+        ParamDropMode::Sensitive
+    } else {
+        ParamDropMode::None
+    };
     let mut changed = path_changed;
     let cleaned_query = query.map(|q| {
-        let (cleaned, part_changed) = scrub_query_parts(q, drop_tracking, depth + 1);
+        let (cleaned, part_changed) = scrub_query_parts(q, drop_mode, depth + 1);
         changed |= part_changed;
         if part_changed { cleaned } else { q.to_string() }
     });
     let cleaned_fragment = fragment.map(|f| {
-        let (cleaned, part_changed) = scrub_query_parts(f, drop_tracking, depth + 1);
+        let (cleaned, part_changed) = scrub_query_parts(f, drop_mode, depth + 1);
         changed |= part_changed;
         if part_changed { cleaned } else { f.to_string() }
     });
@@ -877,6 +1405,20 @@ fn clean_url_candidate(candidate_raw: &str, depth: usize) -> Option<String> {
     }
     if lower_raw.contains("&apos;") || lower_raw.contains("&#39") {
         out = out.replace('\'', "&#39;");
+    }
+    if lower_raw.contains("&lt;") {
+        out = out.replace('<', "&lt;");
+    } else if lower_raw.contains("&#60") {
+        out = out.replace('<', "&#60;");
+    } else if lower_raw.contains("&#x3c") {
+        out = out.replace('<', "&#x3c;");
+    }
+    if lower_raw.contains("&gt;") {
+        out = out.replace('>', "&gt;");
+    } else if lower_raw.contains("&#62") {
+        out = out.replace('>', "&#62;");
+    } else if lower_raw.contains("&#x3e") {
+        out = out.replace('>', "&#x3e;");
     }
     Some(out)
 }
@@ -1030,7 +1572,7 @@ fn scrub_share_token_urls_in_text_depth(raw: &str, depth: usize) -> String {
         }
         let slash_pos = next;
         let Some(start) = candidate_start_before_slashes(raw, slash_pos) else {
-            let advance = (slash_pos + 2).min(raw.len());
+            let advance = (slash_pos + 1).min(raw.len());
             out.push_str(&raw[cursor..advance]);
             cursor = advance;
             continue;
@@ -1051,7 +1593,7 @@ fn scrub_share_token_urls_in_text_depth(raw: &str, depth: usize) -> String {
             cursor = raw_end;
             continue;
         }
-        let advance = (slash_pos + 2).min(raw.len());
+        let advance = (slash_pos + 1).min(raw.len());
         out.push_str(&raw[cursor..advance]);
         cursor = advance;
     }
@@ -1064,7 +1606,21 @@ fn scrub_share_token_urls_in_text_depth(raw: &str, depth: usize) -> String {
 /// 扫描字符串中的所有 URL（含协议相对、实体/百分号编码 scheme、嵌套 URL、Markdown/HTML/CSS
 /// 属性与可见文本），仅替换小红书敏感参数与嵌套 URL 中的敏感参数；未命中内容逐字保留。
 pub(crate) fn scrub_share_token_urls_in_text(raw: &str) -> String {
-    scrub_share_token_urls_in_text_depth(raw, 0)
+    let cleaned = scrub_share_token_urls_in_text_depth(raw, 0);
+    if cleaned.contains('\\') {
+        return scrub_escaped_urls(&cleaned, 0);
+    }
+    cleaned
+}
+
+/// 对公开读取/展示/复制/快照应答的文本做统一脱敏（不写回磁盘原文件）。
+pub fn sanitize_public_text(raw: &str) -> String {
+    scrub_share_token_urls_in_text(raw)
+}
+
+/// 对旧 snapshot.html 在内存中应用统一公开脱敏（不写回旧文件）。
+pub fn sanitize_public_snapshot_html(html: &str) -> String {
+    scrub_share_token_urls_in_text(html)
 }
 
 /// 清洗带小红书分享 token/追踪参数的公开 URL 属性/链接；纯 URL 保持原行为，
@@ -3938,6 +4494,96 @@ mod tests {
         assert!(!out_path.contains("SECRET_PATH_CN"), "{out_path}");
         assert!(out_path.contains("%E4%B8%AD%E6%96%87"), "UTF-8 path damaged: {out_path}");
         assert!(!out_path.contains("Ã"), "mojibake: {out_path}");
+    }
+
+    #[test]
+    fn scrub_round5_entities_paths_escapes_and_preserve() {
+        use super::scrub_share_token_urls_in_text as scrub;
+        let id = "6b2a736d000000000902d745";
+        let clean = format!("https://www.xiaohongshu.com/explore/{id}");
+        let cases: Vec<(&str, String, String)> = vec![
+            (
+                "LT_ENTITY",
+                format!("{clean}?q=&lt;x&gt;&xsec_token=SECRET_LT_ENTITY"),
+                format!("{clean}?q=&lt;x&gt;"),
+            ),
+            (
+                "LT_DEC",
+                format!("{clean}?q=&#60;x&#62;&xsec_token=SECRET_LT_DEC"),
+                format!("{clean}?q=&#60;x&#62;"),
+            ),
+            (
+                "LT_HEX",
+                format!("{clean}?q=&#x3c;x&#x3e;&xsec_token=SECRET_LT_HEX"),
+                format!("{clean}?q=&#x3c;x&#x3e;"),
+            ),
+            (
+                "PATH_PROTO",
+                format!(
+                    "https://example.com/redirect/%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{id}%3Fxsec_token%3DSECRET_PATH_PROTO"
+                ),
+                format!("https://example.com/redirect/%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{id}"),
+            ),
+            (
+                "PATH_ALL",
+                format!(
+                    "https://example.com/redirect/%68%74%74%70%73%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{id}%3Fxsec_token%3DSECRET_PATH_ALL"
+                ),
+                format!("https://example.com/redirect/%68%74%74%70%73%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{id}"),
+            ),
+            (
+                "JSON_UNI",
+                format!(
+                    r"https\u003a\u002f\u002fwww.xiaohongshu.com\u002fexplore\u002f{id}\u003fxsec_token\u003dSECRET_JSON_UNI"
+                ),
+                format!(r"https\u003a\u002f\u002fwww.xiaohongshu.com\u002fexplore\u002f{id}"),
+            ),
+            (
+                "CSS_ESC",
+                format!(
+                    r"https\3a \2f \2f www.xiaohongshu.com/explore/{id}\3f xsec_token=SECRET_CSS_ESC"
+                ),
+                format!(r"https\3a \2f \2f www.xiaohongshu.com/explore/{id}"),
+            ),
+        ];
+        for (name, input, expected) in cases {
+            let out = scrub(&input);
+            assert_eq!(out, expected, "{name}: {out}");
+            assert!(!out.contains("SECRET_"), "{name}: {out}");
+        }
+        for keep in [
+            "https://example.com/search?q=xiaohongshu.com&utm_source=keep_sub&xsec_token=KEEP_SUB".to_string(),
+            "https://例子.com/page?utm_source=keep_idn&xsec_token=KEEP_IDN&tab=notes".to_string(),
+            "https://xn--bcher-kva.example/page?utm_source=keep_puny&xsec_token=KEEP_PUNY".to_string(),
+            "https://example.com/post?xsec_token=KEEP_NONXHS&utm_source=keep&type=note&source=web".to_string(),
+            "https://[::1]/page?xsec_token=KEEP_IPV6&utm_source=keep_v6".to_string(),
+            format!("{clean}?tab=notes"),
+        ] {
+            assert_eq!(scrub(&keep), keep, "合法内容被误删");
+        }
+        let nested = format!(
+            "https://example.com/go?u={clean}?xsec_token=SECRET_NESTED&utm_source=keep_outer"
+        );
+        let out = scrub(&nested);
+        assert!(!out.contains("SECRET_NESTED"), "{out}");
+        assert!(out.contains("utm_source=keep_outer"), "外层合法参数误删: {out}");
+        assert!(out.contains(&clean), "{out}");
+        let nested_pct = format!(
+            "https://example.com/go?u=https%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{id}%3Fxsec_token%3DSECRET_NESTED_PCT&utm_source=keep_outer"
+        );
+        let out_pct = scrub(&nested_pct);
+        assert!(!out_pct.contains("SECRET_NESTED_PCT"), "{out_pct}");
+        assert!(out_pct.contains("utm_source=keep_outer"), "{out_pct}");
+        let xhs_type = "https://www.xiaohongshu.com/search_result?keyword=cat&type=note&source=web&xsec_token=SECRET_TYPE";
+        let out = scrub(xhs_type);
+        assert!(!out.contains("SECRET_TYPE"), "{out}");
+        assert!(out.contains("type=note"), "{out}");
+        assert!(out.contains("source=web"), "{out}");
+        assert!(out.contains("keyword=cat"), "{out}");
+        let profile = format!("{clean}?tab=notes&xsec_token=SECRET_PROFILE");
+        let out = scrub(&profile);
+        assert!(!out.contains("SECRET_PROFILE"), "{out}");
+        assert_eq!(out, format!("{clean}?tab=notes"));
     }
 
 }

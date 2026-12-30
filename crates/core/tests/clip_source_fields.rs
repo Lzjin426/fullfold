@@ -2635,6 +2635,16 @@ fn legacy_record_reads_index_api_and_search_use_public_projection_without_touchi
     assert_json_tree_clean(&chat_json, &[token], None);
     let article = lib2.article(&id).unwrap();
     assert_text_clean(&article.text, &[token]);
+    let public_markdown = lib2.article_markdown(&id).unwrap();
+    assert_text_clean(&public_markdown, &[token]);
+    assert!(public_markdown.contains("# 旧记录"), "{public_markdown}");
+    let raw_snapshot = fs::read_to_string(item_dir.join("files/snapshot.html")).unwrap();
+    assert!(
+        !fullfold_core::sanitize_public_snapshot_html(&raw_snapshot).contains(token),
+        "public snapshot helper leaked"
+    );
+    assert_eq!(fs::read(&item_path).unwrap(), item_before, "helper 不得写回旧 item.json");
+    assert_eq!(fs::read(&content_path).unwrap(), content_before, "helper 不得写回旧 content.md");
 
     let conn = rusqlite::Connection::open(meta.join("index.db")).unwrap();
     let row: (String, Option<String>, String, String, String, String) = conn
@@ -2956,4 +2966,328 @@ fn boundary_round4_public_tree_matrix_scrubs_all_vectors_and_preserves_legit() {
     assert_no_prefix_in_tree(&exported.output_dir, "SECRET_R4_");
     let manifest = fs::read_to_string(exported.output_dir.join("manifest.json")).unwrap();
     assert!(!manifest.contains("SECRET_R4_"));
+}
+
+#[test]
+fn boundary_round5_public_tree_matrix_scrubs_review5_and_preserves_legit() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("library");
+    let lib = Fullfold::open(&root).unwrap();
+    let note_id = "6b2a736d000000000902d745";
+    let clean = format!("https://www.xiaohongshu.com/explore/{note_id}");
+    let vectors: Vec<(&str, String)> = vec![
+        (
+            "LT_ENTITY",
+            format!("{clean}?q=&lt;x&gt;&xsec_token=SECRET_R5_LT_ENTITY"),
+        ),
+        (
+            "LT_DEC",
+            format!("{clean}?q=&#60;x&#62;&xsec_token=SECRET_R5_LT_DEC"),
+        ),
+        (
+            "LT_HEX",
+            format!("{clean}?q=&#x3c;x&#x3e;&xsec_token=SECRET_R5_LT_HEX"),
+        ),
+        (
+            "PATH_PROTO_ENC",
+            format!(
+                "https://example.com/redirect/%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{note_id}%3Fxsec_token%3DSECRET_R5_PATH_PROTO"
+            ),
+        ),
+        (
+            "PATH_ALL_ENC",
+            format!(
+                "https://example.com/redirect/%68%74%74%70%73%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{note_id}%3Fxsec_token%3DSECRET_R5_PATH_ALL"
+            ),
+        ),
+        (
+            "JSON_UNI",
+            format!(
+                r"https\u003a\u002f\u002fwww.xiaohongshu.com\u002fexplore\u002f{note_id}\u003fxsec_token\u003dSECRET_R5_JSON_UNI"
+            ),
+        ),
+        (
+            "CSS_ESC",
+            format!(
+                r"https\3a \2f \2f www.xiaohongshu.com/explore/{note_id}\3f xsec_token=SECRET_R5_CSS_ESC"
+            ),
+        ),
+    ];
+    let mut md_lines: Vec<String> = vectors
+        .iter()
+        .map(|(name, url)| format!("- {name}: {url}"))
+        .collect();
+    let keep_lines = [
+        "- KEEP_SUBSTRING: https://example.com/search?q=xiaohongshu.com&utm_source=keep_sub&xsec_token=KEEP_SUB",
+        "- KEEP_IDN: https://例子.com/page?utm_source=keep_idn&xsec_token=KEEP_IDN&tab=notes",
+        "- KEEP_PUNY: https://xn--bcher-kva.example/page?utm_source=keep_puny&xsec_token=KEEP_PUNY",
+        "- KEEP_IPV6: https://[::1]/page?xsec_token=KEEP_IPV6&utm_source=keep_v6",
+        "- KEEP_XHS_TYPE_SOURCE: https://www.xiaohongshu.com/search_result?keyword=cat&type=note&source=web",
+        "- KEEP_PROFILE: https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?tab=notes",
+    ];
+    for line in keep_lines {
+        md_lines.push(line.to_string());
+    }
+    md_lines.push(format!(
+        "- KEEP_NESTED_OUTER: https://example.com/go?u={clean}?xsec_token=SECRET_R5_NESTED&utm_source=keep_outer"
+    ));
+    let md = format!("# 第五轮边界矩阵\n\n{}\n", md_lines.join("\n"));
+    let html = format!(
+        r#"<!doctype html><html><head><meta charset="utf-8"><style>.x{{background:url("{clean}?q=&lt;x&gt;&xsec_token=SECRET_R5_CSS_HTML")}}</style></head><body><pre>{}</pre><a href="{clean}?q=&#60;x&#62;&xsec_token=SECRET_R5_HTML_DEC">dec</a></body></html>"#,
+        md_lines.join("\n")
+    );
+    let payload = CapturePayload {
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: "https://example.com/review5-matrix".to_string(),
+            title: "第五轮边界矩阵".to_string(),
+            site: "example.com".to_string(),
+            ..Default::default()
+        },
+        article: Some(CaptureArticle {
+            markdown: md.clone(),
+            html: html.clone(),
+            text: md.clone(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let report = lib.save_capture(&payload, &mut |_| {}).unwrap();
+    assert_eq!(report.accepted, 1);
+    let id = report.items[0].clone();
+    let item_dir = item_dir_of(&root, &id);
+
+    let content = fs::read_to_string(item_dir.join("files/content.md")).unwrap();
+    assert!(!content.contains("SECRET_R5_"), "{content}");
+    for line in keep_lines {
+        assert!(content.contains(line), "合法行被改写: {line}\n{content}");
+    }
+    assert!(content.contains("utm_source=keep_outer"), "{content}");
+    assert!(content.contains(&clean), "{content}");
+    assert!(
+        content.contains(&format!(
+            "https://example.com/redirect/%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{note_id}"
+        )),
+        "{content}"
+    );
+    assert!(
+        content.contains(&format!(
+            "https://example.com/redirect/%68%74%74%70%73%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{note_id}"
+        )),
+        "{content}"
+    );
+    let snapshot = fs::read_to_string(item_dir.join("files/snapshot.html")).unwrap();
+    assert!(!snapshot.contains("SECRET_R5_"), "{snapshot}");
+    assert!(snapshot.contains("KEEP_SUBSTRING"), "{snapshot}");
+
+    let note = format!(
+        "备注 {}\n{}",
+        vectors[0].1,
+        vectors.iter().map(|(_, url)| url.clone()).collect::<Vec<_>>().join("\n")
+    );
+    let patched = lib
+        .patch(
+            &id,
+            &Patch {
+                note: Some(note.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(!patched.note.contains("SECRET_R5_"), "{}", patched.note);
+    let item_json = fs::read_to_string(item_dir.join("item.json")).unwrap();
+    assert!(!item_json.contains("SECRET_R5_"), "{item_json}");
+    assert!(!item_json.to_lowercase().contains("secret_r5_"));
+
+    let quiet_md = lib.export_quiet_markdown(&id, false).unwrap().markdown;
+    let quiet_xml = lib.export_quiet_docxml(&id, false).unwrap().xml;
+    let article_export = lib
+        .article_markdown_for_export(&id, false, "zh-CN")
+        .unwrap()
+        .unwrap();
+    let obsidian = fullfold_core::obsidian_export::render_note(
+        &fullfold_core::obsidian_export::ObsidianNote {
+            title: "第五轮边界矩阵",
+            body: &md,
+            source_url: Some("https://example.com/review5-matrix"),
+            author: None,
+            published_at: None,
+            tags: &[],
+            added_at: None,
+            note: &note,
+            cover: None,
+            highlights: &[],
+            include_highlights: false,
+        },
+        &[],
+        Path::new("."),
+        Path::new("attachments"),
+    );
+    for output in [
+        quiet_md.as_str(),
+        quiet_xml.as_str(),
+        article_export.as_str(),
+        obsidian.as_str(),
+    ] {
+        assert!(!output.contains("SECRET_R5_"), "public output leaked: {output}");
+    }
+    assert_no_prefix_in_tree(&root, "SECRET_R5_");
+    let dest = tempfile::tempdir().unwrap();
+    let exported = lib
+        .export_library(
+            dest.path(),
+            &fullfold_core::library_export::LibraryExportOptions::default(),
+            &std::sync::atomic::AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_no_prefix_in_tree(&exported.output_dir, "SECRET_R5_");
+    let manifest = fs::read_to_string(exported.output_dir.join("manifest.json")).unwrap();
+    assert!(!manifest.contains("SECRET_R5_"));
+}
+
+#[test]
+fn export_copy_preserves_binary_and_non_utf8_losslessly() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("library");
+    let lib = Fullfold::open(&root).unwrap();
+    let payload = CapturePayload {
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: "https://example.com/binary-export".to_string(),
+            title: "二进制导出".to_string(),
+            site: "example.com".to_string(),
+            ..Default::default()
+        },
+        article: Some(CaptureArticle {
+            markdown: "# 二进制导出\n\n正文".to_string(),
+            html: "<p>正文</p>".to_string(),
+            text: "正文".to_string(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let report = lib.save_capture(&payload, &mut |_| {}).unwrap();
+    let id = report.items[0].clone();
+    let item_dir = item_dir_of(&root, &id);
+    let files_dir = item_dir.join("files");
+    fs::create_dir_all(&files_dir).unwrap();
+    let note_id = "6b2a736d000000000902d745";
+    let clean = format!("https://www.xiaohongshu.com/explore/{note_id}");
+    let dirty_url = format!("{clean}?xsec_token=SECRET_R5_BIN");
+    let removed = format!("?xsec_token=SECRET_R5_BIN").len();
+
+    let png_prefix = [0x89u8, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    let mut custom = Vec::new();
+    custom.extend_from_slice(&png_prefix);
+    custom.extend_from_slice(b"prefix ");
+    custom.extend_from_slice(dirty_url.as_bytes());
+    custom.extend_from_slice(&[0x80, 0x81, 0xFE, 0xFF]);
+    custom.extend_from_slice(b" suffix");
+    let custom_path = files_dir.join("photo-custom.bin");
+    fs::write(&custom_path, &custom).unwrap();
+
+    let clean_binary: Vec<u8> = vec![
+        0x89, 0x50, 0x4E, 0x47, 0x00, 0xFF, 0xFE, 0x80, 0x81, 0x00, 0x01, 0x02, 0x03,
+    ];
+    let clean_path = files_dir.join("photo-clean.bin");
+    fs::write(&clean_path, &clean_binary).unwrap();
+
+    let gbk = [0xD6u8, 0xD0, 0xCE, 0xC4];
+    let mut gbk_file = Vec::new();
+    gbk_file.extend_from_slice(&gbk);
+    gbk_file.extend_from_slice(b" ");
+    gbk_file.extend_from_slice(dirty_url.as_bytes());
+    gbk_file.extend_from_slice(b" ");
+    gbk_file.extend_from_slice(&gbk);
+    let gbk_path = files_dir.join("notes-gbk.txt");
+    fs::write(&gbk_path, &gbk_file).unwrap();
+
+    let mut nul_file = Vec::new();
+    nul_file.extend_from_slice(b"\x00head\x00 ");
+    nul_file.extend_from_slice(dirty_url.as_bytes());
+    nul_file.extend_from_slice(b" \x00tail\x00");
+    let nul_path = files_dir.join("nul.txt");
+    fs::write(&nul_path, &nul_file).unwrap();
+
+    let mut large = vec![0u8; 8 * 1024 * 1024 + 256];
+    let insert_at = 1024usize;
+    let dirty_bytes = dirty_url.as_bytes();
+    large[insert_at..insert_at + dirty_bytes.len()].copy_from_slice(dirty_bytes);
+    let large_path = files_dir.join("large.bin");
+    fs::write(&large_path, &large).unwrap();
+
+    let custom_before = fs::read(&custom_path).unwrap();
+    let clean_before = fs::read(&clean_path).unwrap();
+    let gbk_before = fs::read(&gbk_path).unwrap();
+    let nul_before = fs::read(&nul_path).unwrap();
+    let large_before = fs::read(&large_path).unwrap();
+
+    let dest = tempfile::tempdir().unwrap();
+    let exported = lib
+        .export_library(
+            dest.path(),
+            &fullfold_core::library_export::LibraryExportOptions::default(),
+            &std::sync::atomic::AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap();
+    let rel = item_dir
+        .strip_prefix(&root)
+        .unwrap()
+        .to_string_lossy()
+        .replace('\\', "/");
+    let exported_files = exported.output_dir.join("library").join(&rel).join("files");
+
+    let mut expected_custom = Vec::new();
+    expected_custom.extend_from_slice(&png_prefix);
+    expected_custom.extend_from_slice(b"prefix ");
+    expected_custom.extend_from_slice(clean.as_bytes());
+    expected_custom.extend_from_slice(&[0x80, 0x81, 0xFE, 0xFF]);
+    expected_custom.extend_from_slice(b" suffix");
+    let out_custom = fs::read(exported_files.join("photo-custom.bin")).unwrap();
+    assert_eq!(out_custom, expected_custom);
+    assert!(!out_custom.windows(3).any(|window| window == [0xEF, 0xBF, 0xBD]));
+    assert_eq!(out_custom.len(), custom.len() - removed);
+
+    let out_clean = fs::read(exported_files.join("photo-clean.bin")).unwrap();
+    assert_eq!(out_clean, clean_binary, "clean binary 必须逐字节一致");
+
+    let mut expected_gbk = Vec::new();
+    expected_gbk.extend_from_slice(&gbk);
+    expected_gbk.extend_from_slice(b" ");
+    expected_gbk.extend_from_slice(clean.as_bytes());
+    expected_gbk.extend_from_slice(b" ");
+    expected_gbk.extend_from_slice(&gbk);
+    let out_gbk = fs::read(exported_files.join("notes-gbk.txt")).unwrap();
+    assert_eq!(out_gbk, expected_gbk, "GBK 非 UTF-8 文本必须字节级无损");
+    assert!(!out_gbk.windows(3).any(|window| window == [0xEF, 0xBF, 0xBD]));
+
+    let mut expected_nul = Vec::new();
+    expected_nul.extend_from_slice(b"\x00head\x00 ");
+    expected_nul.extend_from_slice(clean.as_bytes());
+    expected_nul.extend_from_slice(b" \x00tail\x00");
+    let out_nul = fs::read(exported_files.join("nul.txt")).unwrap();
+    assert_eq!(out_nul, expected_nul, "NUL 文本必须保留 NUL 且仅删敏感参数");
+
+    let out_large = fs::read(exported_files.join("large.bin")).unwrap();
+    assert_eq!(out_large.len(), large.len() - removed);
+    assert_eq!(&out_large[..insert_at], &large[..insert_at]);
+    assert_eq!(
+        &out_large[insert_at..insert_at + clean.len()],
+        clean.as_bytes()
+    );
+    let tail_start = insert_at + dirty_bytes.len();
+    assert_eq!(
+        &out_large[insert_at + clean.len()..],
+        &large[tail_start..],
+        "大二进制除被删 token 参数外必须原字节保留"
+    );
+
+    assert_eq!(fs::read(&custom_path).unwrap(), custom_before);
+    assert_eq!(fs::read(&clean_path).unwrap(), clean_before);
+    assert_eq!(fs::read(&gbk_path).unwrap(), gbk_before);
+    assert_eq!(fs::read(&nul_path).unwrap(), nul_before);
+    assert_eq!(fs::read(&large_path).unwrap(), large_before);
+    assert_no_prefix_in_tree(&exported.output_dir, "SECRET_R5_BIN");
 }
