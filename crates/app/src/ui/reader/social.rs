@@ -541,10 +541,16 @@ impl AppView {
             SocialKind::X => div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child("𝕏"),
             SocialKind::Xiaohongshu => div().w(px(16.)).h(px(16.)).rounded(px(5.)).bg(rgb(0xE74A56))
                 .flex().items_center().justify_center().text_size(px(9.5)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(0xFFFFFF)).child("红"),
-            SocialKind::Jike => div().w(px(16.)).h(px(16.)).rounded(px(5.)).bg(rgb(0xFFE411))
-                .flex().items_center().justify_center().text_size(px(9.5)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(0x111111)).child("即"),
-            SocialKind::Telegram => div().w(px(16.)).h(px(16.)).rounded(px(8.)).bg(rgb(0x2AABEE))
-                .flex().items_center().justify_center().text_size(px(9.5)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(0xFFFFFF)).child("T"),
+            SocialKind::Jike => {
+                let (bg, fg) = crate::palette::jike_badge_colors();
+                div().w(px(16.)).h(px(16.)).rounded(px(5.)).bg(bg)
+                    .flex().items_center().justify_center().text_size(px(9.5)).font_weight(FontWeight::SEMIBOLD).text_color(fg).child("即")
+            }
+            SocialKind::Telegram => {
+                let (bg, fg) = crate::palette::telegram_badge_colors();
+                div().w(px(16.)).h(px(16.)).rounded(px(8.)).bg(bg)
+                    .flex().items_center().justify_center().text_size(px(9.5)).font_weight(FontWeight::SEMIBOLD).text_color(fg).child("T")
+            }
         };
 
         let mut source_btn = h_flex().id("rp:source-line").flex_shrink_0().h(px(26.)).px(px(9.)).rounded(px(999.))

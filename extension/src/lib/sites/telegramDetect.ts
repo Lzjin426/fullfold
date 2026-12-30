@@ -95,19 +95,19 @@ export function parseTelegramDataPost(raw: string | null | undefined): { channel
   return { channel: match[1]!, id: match[2]! };
 }
 
-/** 当前页面可直接定位的消息节点（预览页全部消息，或嵌入页唯一匹配消息）。 */
+/** 当前页面可直接定位的消息节点（预览页全部消息或精确匹配的带 ID 消息，嵌入页唯一匹配消息）。 */
 export function telegramMessageElements(doc: Document, url: string): Element[] {
   const info = parseTelegramUrl(url);
   if (!info || info.kind === 'shell') return [];
+  const matchesPost = (el: Element): boolean => {
+    const parsed = parseTelegramDataPost(el.getAttribute('data-post'));
+    if (!parsed || !info.postId) return false;
+    return (
+      parsed.channel.toLowerCase() === info.channel.toLowerCase() && parsed.id === info.postId
+    );
+  };
   if (info.kind === 'embed') {
-    const all = Array.from(doc.querySelectorAll('.tgme_widget_message[data-post]'));
-    return all.filter((el) => {
-      const parsed = parseTelegramDataPost(el.getAttribute('data-post'));
-      if (!parsed || !info.postId) return false;
-      return (
-        parsed.channel.toLowerCase() === info.channel.toLowerCase() && parsed.id === info.postId
-      );
-    });
+    return Array.from(doc.querySelectorAll('.tgme_widget_message[data-post]')).filter(matchesPost);
   }
   const scoped = Array.from(
     doc.querySelectorAll(
@@ -116,6 +116,10 @@ export function telegramMessageElements(doc: Document, url: string): Element[] {
         'main .tgme_widget_message[data-post]',
     ),
   );
-  if (scoped.length > 0) return scoped;
-  return Array.from(doc.querySelectorAll('.tgme_widget_message[data-post]'));
+  const all =
+    scoped.length > 0
+      ? scoped
+      : Array.from(doc.querySelectorAll('.tgme_widget_message[data-post]'));
+  if (!info.postId) return all;
+  return all.filter(matchesPost);
 }

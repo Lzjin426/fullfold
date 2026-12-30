@@ -31,6 +31,8 @@ const JIKE_SHORT_URL = 'https://m.okjike.com/originalPosts/647dc4dc9bf20065766d2
 const JIKE_LONG_URL = 'https://m.okjike.com/originalPosts/6b11374c545a6a39a80dc86b';
 const JIKE_WEB_URL = 'https://web.okjike.com/originalPost/647dc4dc9bf20065766d2fba';
 const TG_PREVIEW_URL = 'https://t.me/s/telegram';
+const TG_PREVIEW_POST_URL = 'https://t.me/s/telegram/442';
+const TG_PREVIEW_MISSING_URL = 'https://t.me/s/telegram/999';
 const TG_EMBED_URL = 'https://t.me/telegram/400?embed=1';
 const TG_SHELL_URL = 'https://t.me/telegram/400';
 const SUBSTACK_URL = 'https://simonw.substack.com/p/how-i-use-llms-to-help-me-write-code';
@@ -271,6 +273,18 @@ describe('Telegram 公开频道预览与单帖', () => {
     expect(snapshot).toContain('July Features');
     expectAbsent(snapshot, ['Bot-to-Bot', 'Download Telegram', 'subscribers']);
     expectImagesListed(snapshot, article.inlineImages);
+  });
+
+  it('频道预览带帖子 ID 时按 data-post 精确选中该条，ID 不存在时安全拒绝不回退首条', async () => {
+    const selected = await extractFixture(fixture('telegram-preview.html'), TG_PREVIEW_POST_URL);
+    const article = expectArticle(selected.result);
+    expect(article.sourceUrl).toBe('https://t.me/telegram/442');
+    expect(article.markdown).toContain('July Features');
+    expect(article.markdown).not.toContain('Bot-to-Bot');
+
+    const missing = await extractFixture(fixture('telegram-preview.html'), TG_PREVIEW_MISSING_URL);
+    expect(missing.result.ok).toBe(false);
+    if (!missing.result.ok) expect(missing.result.error).toContain('没有找到可保存的 Telegram 公开消息');
   });
 
   it('公开单帖嵌入页：正文/加粗/链接/视频封面/时间完整，不泄露视频 token 与播放器噪点', async () => {
