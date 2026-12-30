@@ -1,10 +1,21 @@
 //! 纯净阅读正文目录：左缘常显刻度条、悬停平滑展开目录卡与点击跳转。
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use super::*;
+use crate::ui::metrics::SPACE_12;
 
 /// 左缘刻度条占位宽度与少标题时的最小悬停热区高度（避免 2 条标题只剩 28×20 透明区）。
 pub(crate) const TOC_RAIL_W: f32 = 28.0;
 pub(crate) const TOC_RAIL_MIN_HIT_H: f32 = 64.0;
+/// 目录卡单行高度、内边距与刻度最大间距（共享目录尺度，不是针对某张示意图的像素值）。
+pub(crate) const TOC_ITEM_H: f32 = 30.0;
+pub(crate) const TOC_CARD_PAD: f32 = 6.0;
+pub(crate) const TOC_TICK_MAX_SLOT: f32 = 10.0;
+/// 可见阅读区上下留白与「头部底 → 刻度组顶」最小间距。
+pub(crate) const TOC_VIEW_MARGIN: f32 = SPACE_12;
+pub(crate) const TOC_HEAD_GAP: f32 = SPACE_12;
 
 /// 各级标题刻度的视觉长度：加上左缘 10px 偏移不超过常规 28px 侧距，绝不压正文。
 pub(crate) fn toc_tick_width(level: u8) -> f32 {
@@ -15,6 +26,14 @@ pub(crate) fn toc_tick_width(level: u8) -> f32 {
     }
 }
 
+/// 刻度间距：随标题数收缩（上限 10px），整列高度绝不超过给定预算。
+pub(crate) fn toc_tick_layout(count: usize, max_rail_h: f32) -> (f32, f32) {
+    let count = count.max(1);
+    let max_rail_h = max_rail_h.max(0.0);
+    let slot = (max_rail_h / count as f32).min(TOC_TICK_MAX_SLOT);
+    (slot, slot * count as f32)
+}
+
 /// 刻度条实际可悬停高度：标题少时补足到舒适热区，标题多时不突破正文可用高度。
 pub(crate) fn toc_rail_hit_height(count: usize, max_rail_h: f32) -> f32 {
     toc_tick_layout(count, max_rail_h)
@@ -22,19 +41,135 @@ pub(crate) fn toc_rail_hit_height(count: usize, max_rail_h: f32) -> f32 {
         .max(TOC_RAIL_MIN_HIT_H)
 }
 
-/// 目录交互区尺寸：展开态与收起态共用左上角，展开始终是收起态的超集，
-/// 指针停在刻度上时区域变大不会把指针落到区外。
-pub(crate) fn toc_zone_bounds(
-    card_w: f32,
-    card_h: f32,
-    rail_hit_h: f32,
-    active_shell: bool,
-) -> (f32, f32) {
-    if active_shell {
-        (card_w, card_h.max(rail_hit_h))
+/// 收起态刻度条几何：在工具栏下方可见阅读区内垂直居中；首屏头部（长标题/作者区）
+/// 先按头部以下可用高度收紧间距，仍与头部相交时再整体下移；始终保留上下留白。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TocRailLayout {
+    pub slot: f32,
+    pub visual_h: f32,
+    pub hit_h: f32,
+    /// 刻度条顶缘在阅读视口（body）坐标系里的绝对位置。
+    pub top: f32,
+}
+
+pub(crate) fn toc_rail_layout(count: usize, body_h: f32, head_h: f32) -> TocRailLayout {
+    let body_h = body_h.max(0.0);
+    let margin = TOC_VIEW_MARGIN.min(body_h * 0.5);
+    let usable_h = (body_h - margin * 2.0).max(0.0);
+    let head_bottom = head_h.max(0.0).min(body_h);
+    // 尚未测量到头部（head_h == 0）时不强加头部避让；测量到后按真实排版高度收紧。
+    let clear_top = if head_bottom > 0.0 {
+        (head_bottom + TOC_HEAD_GAP).min((body_h - margin).max(margin))
     } else {
-        (TOC_RAIL_W, rail_hit_h)
+        margin
+    };
+    let below_head_h = (body_h - margin - clear_top).max(0.0);
+    // 先按头部以下区域收紧间距；头部占满整屏时退回整区预算，保证刻度仍在可见区内。
+    let budget_h = if below_head_h > 0.0 { below_head_h } else { usable_h };
+    let (slot, visual_h) = toc_tick_layout(count, budget_h);
+    let hit_h = visual_h
+        .max(TOC_RAIL_MIN_HIT_H)
+        .min(budget_h.max(visual_h));
+    let centered_top = margin + (usable_h - visual_h).max(0.0) * 0.5;
+    let preferred_top = if below_head_h > 0.0 { clear_top } else { margin };
+    let mut top = centered_top.max(preferred_top);
+    let bottom_limit = (body_h - margin - hit_h).max(margin);
+    top = top.min(bottom_limit).max(margin);
+    TocRailLayout {
+        slot,
+        visual_h,
+        hit_h,
+        top,
     }
+}
+
+/// 收起态与展开态共用的目录区域几何：展开卡保持在阅读视口内，留出上下留白；
+/// 区域（zone）扩成刻度条与目录卡的并集并保持刻度条绝对位置不变，保证指针
+/// 从刻度移入卡片时不会判成离开而闪退，也绝不占正文布局宽度。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TocLayout {
+    pub rail: TocRailLayout,
+    pub card_h: f32,
+    /// 目录卡顶缘在阅读视口（body）坐标系里的绝对位置。
+    pub card_top: f32,
+    /// 外层定位容器（zone）顶缘：展开时是刻度与卡片的并集顶缘。
+    pub root_top: f32,
+    pub zone_w: f32,
+    pub zone_h: f32,
+    /// 刻度条相对 zone 顶缘的偏移。
+    pub rail_rel_top: f32,
+    /// 目录卡相对 zone 顶缘的偏移。
+    pub card_rel_top: f32,
+}
+
+pub(crate) fn toc_layout(
+    count: usize,
+    body_h: f32,
+    head_h: f32,
+    card_w: f32,
+    active: bool,
+) -> TocLayout {
+    let body_h = body_h.max(0.0);
+    let margin = TOC_VIEW_MARGIN.min(body_h * 0.5);
+    let rail = toc_rail_layout(count, body_h, head_h);
+    let max_card_h = (body_h - margin * 2.0).max(0.0);
+    let content_h = count.max(1) as f32 * TOC_ITEM_H + TOC_CARD_PAD * 2.0;
+    let card_h = content_h.min(max_card_h);
+    if !active {
+        return TocLayout {
+            rail,
+            card_h,
+            card_top: rail.top,
+            root_top: rail.top,
+            zone_w: TOC_RAIL_W,
+            zone_h: rail.hit_h,
+            rail_rel_top: 0.0,
+            card_rel_top: 0.0,
+        };
+    }
+    // 默认卡片顶对齐刻度组顶；贴近底部时整体上移，始终留在可见阅读区留白之内。
+    let card_top = rail
+        .top
+        .min((body_h - margin - card_h).max(margin))
+        .max(margin);
+    let union_top = rail.top.min(card_top);
+    let union_bottom = (rail.top + rail.hit_h).max(card_top + card_h);
+    let zone_h = (union_bottom - union_top).max(rail.hit_h).max(card_h);
+    TocLayout {
+        rail,
+        card_h,
+        card_top,
+        root_top: union_top,
+        zone_w: card_w.max(TOC_RAIL_W),
+        zone_h,
+        rail_rel_top: rail.top - union_top,
+        card_rel_top: card_top - union_top,
+    }
+}
+
+/// 阅读视口 / 头部真实排版高度探针：尺寸变化时写回共享槽并安排一次下一帧重排，
+/// 让目录按实际排版与可用区域测量，而不是把示意图像素值写死。
+pub(crate) fn toc_height_probe(
+    slot: Rc<Cell<f32>>,
+    weak: WeakEntity<AppView>,
+) -> impl IntoElement {
+    canvas(
+        move |bounds, _, cx| {
+            let height = bounds.size.height.as_f32();
+            if height.is_finite() && (slot.get() - height).abs() > 0.5 {
+                slot.set(height);
+                let weak = weak.clone();
+                cx.defer(move |cx| {
+                    let _ = weak.update(cx, |_, cx| cx.notify());
+                });
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
 }
 
 impl ClipReaderState {
@@ -61,6 +196,8 @@ impl ClipReaderState {
         self.toc_close_pending = false;
         self.toc_hovered = true;
         self.toc_dismissed = false;
+        // 每次重新进入都重新把当前章节滚入目录卡可见区。
+        self.toc_scroll_anchor = None;
         self.toc_set_target(true, reduce_motion, now);
     }
 
@@ -117,6 +254,7 @@ impl ClipReaderState {
         self.toc_pinned = false;
         self.toc_hovered = false;
         self.toc_dismissed = false;
+        self.toc_scroll_anchor = None;
         self.toc_anim.jump(0.0);
     }
 
@@ -133,9 +271,6 @@ impl ClipReaderState {
 impl AppView {
     /// 阅读区左缘刻度条：常显可辨刻度、当前章节跟随高亮；悬停平滑展开目录卡，移入卡片不断开。
     pub(super) fn render_toc(&mut self, compact: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
-        const ITEM_H: f32 = 30.0;
-        const CARD_PAD: f32 = 6.0;
-
         let p = self.palette;
         let clip = self.clip_reader.as_ref()?;
         if clip.toc.is_empty() {
@@ -147,24 +282,46 @@ impl AppView {
         let now = Instant::now();
         let reduce_motion = (cx.reduce_motion() || !crate::motion::ui_motion_enabled());
         let progress = clip.toc_progress(reduce_motion, now);
+        let scroll_handle = clip.toc_scroll.clone();
+        let mut scroll_anchor = clip.toc_scroll_anchor;
+        // 阅读视口与首屏头部高度都由真实排版探针回填；未测到时用窗口扣顶栏/底栏兜底。
+        let measured_body_h = clip.toc_body_h.get();
+        let body_h = if measured_body_h > 0.5 {
+            measured_body_h
+        } else {
+            (self.viewport_h - header_layout::READER_HEADER_H - READER_BOTTOM_BAR_H).max(0.0)
+        };
+        let head_h = clip.toc_head_h.get().max(0.0);
 
         let card_w = if compact { 168.0 } else { 240.0 };
-        let max_card_h = (self.viewport_h - 260.0).clamp(200.0, 460.0);
-        let card_h = ((toc.len() as f32) * ITEM_H + CARD_PAD * 2.0).min(max_card_h);
-        // 标题很多时间距同步收缩：整列高度绝不超过阅读区可用高度（不设硬下限，避免溢出）。
-        let max_rail_h = (self.viewport_h - 300.0).clamp(140.0, 460.0);
-        let (slot, rail_visual_h) = toc_tick_layout(toc.len(), max_rail_h);
-        let rail_hit_h = toc_rail_hit_height(toc.len(), max_rail_h);
         let active_shell = open_target || progress > 0.001;
+        let layout = toc_layout(toc.len(), body_h, head_h, card_w, active_shell);
         let show_card = active_shell;
-        let (zone_w, zone_h) = toc_zone_bounds(card_w, card_h, rail_hit_h, active_shell);
 
+        // 展开时把当前章节滚入目录卡内部可见区；只在刚展开或当前章节变化时自动定位，
+        // 之后用户可自由滚动长目录，不被逐帧拉回。
+        if open_target {
+            let want_ix = current.unwrap_or(0).min(toc.len() - 1);
+            if scroll_anchor != Some(want_ix) {
+                scroll_handle.scroll_to_item(want_ix);
+                scroll_anchor = Some(want_ix);
+            }
+        }
+        if let Some(clip) = &mut self.clip_reader {
+            clip.toc_scroll_anchor = scroll_anchor;
+        }
+
+        let content_h = toc.len() as f32 * TOC_ITEM_H + TOC_CARD_PAD * 2.0;
+        let can_scroll = content_h > layout.card_h + 0.5;
         let mut list = v_flex()
             .id("toc:list")
             .w_full()
             .flex_1()
             .min_h(px(0.))
-            .overflow_y_scrollbar();
+            .overflow_y_scroll()
+            .track_scroll(&scroll_handle)
+            // 长目录只滚自身，滚轮绝不带动背后正文。
+            .on_scroll(|_, _, cx| cx.stop_propagation());
         for (ix, entry) in toc.iter().enumerate() {
             let is_current = current == Some(ix);
             let indent = match entry.level {
@@ -176,7 +333,7 @@ impl AppView {
                 .id(format!("toc:item:{ix}"))
                 .relative()
                 // 行高随标题折行自适应：固定行高会把第二行文字压到下一条目上。
-                .min_h(px(ITEM_H))
+                .min_h(px(TOC_ITEM_H))
                 .py(px(3.0))
                 .w_full()
                 .flex_shrink_0()
@@ -211,17 +368,24 @@ impl AppView {
             list = list.child(row);
         }
 
-        let card = v_flex()
-            .id("toc:card")
-            .relative()
-            .w_full()
-            .h(px(card_h))
-            .rounded(px(12.0))
-            .bg(p.raised)
-            .border_1()
-            .border_color(p.border)
-            .p(px(CARD_PAD))
-            .child(list);
+        let mut card = crate::ui::widgets::with_hairline_border(
+            v_flex()
+                .relative()
+                .w_full()
+                .h(px(layout.card_h))
+                .rounded(px(12.0))
+                .bg(p.raised)
+                .p(px(TOC_CARD_PAD)),
+            p.border,
+        )
+        .id("toc:card")
+        .child(list);
+        if can_scroll {
+            card = card.child(
+                gpui_kit::component::scroll::Scrollbar::vertical(&scroll_handle)
+                    .viewport_from_layout(),
+            );
+        }
         #[cfg(feature = "devtools")]
         let card = card.child(crate::devtools::rect_probe(
             self.devtools_hub.rects.toc_panel.clone(),
@@ -232,9 +396,9 @@ impl AppView {
             .id("toc:rail")
             .absolute()
             .left_0()
-            .top_0()
+            .top(px(layout.rail_rel_top))
             .w(px(TOC_RAIL_W))
-            .h(px(rail_visual_h))
+            .h(px(layout.rail.visual_h))
             .flex_col()
             .opacity((1.0 - progress).clamp(0.0, 1.0));
         for (ix, entry) in toc.iter().enumerate() {
@@ -242,7 +406,7 @@ impl AppView {
             let is_current = current == Some(ix);
             let tick = div()
                 .id(format!("toc:tick:{ix}"))
-                .h(px(slot))
+                .h(px(layout.rail.slot))
                 .w_full()
                 .flex()
                 .items_center()
@@ -263,8 +427,8 @@ impl AppView {
         let mut zone = div()
             .id("toc:zone")
             .relative()
-            .w(px(zone_w))
-            .h(px(zone_h))
+            .w(px(layout.zone_w))
+            .h(px(layout.zone_h))
             .flex_shrink_0()
             // occlude 必须挂在拥有 on_hover 的稳定 zone 上：GPUI 的 BlockMouse 会截断其后的
             // 祖先 hitbox，若放在会位移的子卡上，指针停在刻度/卡片上会把 zone 判成 leave，
@@ -333,7 +497,7 @@ impl AppView {
             zone = zone.child(
                 card.absolute()
                     .left(px(card_left))
-                    .top_0()
+                    .top(px(layout.card_rel_top))
                     .w(px(card_w))
                     .opacity(progress.clamp(0.0, 1.0)),
             );
@@ -354,7 +518,7 @@ impl AppView {
             div()
                 .absolute()
                 .left(px(10.))
-                .top(px(12.))
+                .top(px(layout.root_top))
                 .w(px(card_w))
                 .flex()
                 .flex_col()
@@ -373,6 +537,7 @@ impl AppView {
             return;
         };
         clip.toc_current = Some(ix);
+        clip.toc_scroll_anchor = None;
         let tv = clip.tv_state.clone();
         if let Some(tv) = tv {
             // 直接按块下标把标题对齐到视口顶部：reveal_range 只保证「可见」，

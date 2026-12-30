@@ -521,6 +521,13 @@ impl AppView {
                 .bg(alpha_mul(p.divider, 0.55)),
         );
 
+        // 首屏头部（标题 / 作者区）真实高度探针：供目录先收紧间距、再按需下移避让。
+        if let Some(slot) = self.clip_reader.as_ref().map(|clip| clip.toc_head_h.clone()) {
+            head_box = head_box
+                .relative()
+                .child(super::toc::toc_height_probe(slot, weak.clone()));
+        }
+
         head_box
     }
 }

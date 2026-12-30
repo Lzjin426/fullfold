@@ -638,27 +638,27 @@ fn toc_extracts_h1_h2_h3_with_block_indices_and_plain_titles() {
 #[::core::prelude::v1::test]
 fn toc_tick_layout_never_exceeds_the_rail_budget() {
     // 少量标题：按 10px 上限排布。
-    let (slot, rail) = toc_tick_layout(10, 460.0);
+    let (slot, rail) = super::toc::toc_tick_layout(10, 460.0);
     assert_eq!(slot, 10.0);
     assert!((rail - 100.0).abs() < 0.01);
     // 中等数量：压缩到刚好铺满预算。
-    let (slot, rail) = toc_tick_layout(100, 460.0);
+    let (slot, rail) = super::toc::toc_tick_layout(100, 460.0);
     assert!((slot - 4.6).abs() < 0.01, "{slot}");
     assert!((rail - 460.0).abs() < 0.01, "{rail}");
     // 超多标题：间距继续收缩，绝不再因 4px 下限溢出阅读区。
     for count in [1, 50, 115, 116, 200, 500, 2000] {
-        let (_, rail) = toc_tick_layout(count, 460.0);
+        let (_, rail) = super::toc::toc_tick_layout(count, 460.0);
         assert!(rail <= 460.0 + 0.01, "count={count} rail={rail}");
     }
     // 空目录按 1 条计算，不除零（实际渲染在空目录时直接不展示刻度条）。
-    let (slot, rail) = toc_tick_layout(0, 300.0);
+    let (slot, rail) = super::toc::toc_tick_layout(0, 300.0);
     assert_eq!(slot, 10.0);
     assert!((rail - 10.0).abs() < 0.01);
 }
 
 #[::core::prelude::v1::test]
 fn toc_rail_hit_height_keeps_sparse_headings_comfortable_and_ticks_inside_gutter() {
-    let (slot, visual) = toc_tick_layout(2, 460.0);
+    let (slot, visual) = super::toc::toc_tick_layout(2, 460.0);
     assert_eq!(slot, 10.0);
     assert!((visual - 20.0).abs() < 0.01);
     assert_eq!(
@@ -672,7 +672,7 @@ fn toc_rail_hit_height_keeps_sparse_headings_comfortable_and_ticks_inside_gutter
         super::toc::TOC_RAIL_MIN_HIT_H
     );
     for count in [100, 2000] {
-        let (_, rail) = toc_tick_layout(count, 460.0);
+        let (_, rail) = super::toc::toc_tick_layout(count, 460.0);
         let hit = super::toc::toc_rail_hit_height(count, 460.0);
         assert!(hit >= rail && hit <= 460.0 + 0.01, "count={count} hit={hit}");
     }
@@ -691,8 +691,10 @@ fn toc_hover_expands_smoothly_cancels_delayed_close_and_honors_reduce_motion() {
     let t0 = web_time::Instant::now();
     let mut clip = ClipReaderState::loading("cap_toc_anim".into());
     assert!(!clip.toc_open());
+    clip.toc_scroll_anchor = Some(5);
     clip.toc_enter(false, t0);
     assert!(clip.toc_open() && clip.toc_hovered);
+    assert_eq!(clip.toc_scroll_anchor, None, "每次展开重新定位当前章节");
     assert!(clip.toc_progress(false, t0) < 0.05, "展开从 0 平滑起跑");
     let done = t0 + std::time::Duration::from_millis(220);
     assert!(clip.toc_progress(false, done) > 0.99);
@@ -769,20 +771,78 @@ fn toc_hover_stays_hovered_through_rapid_reentry_and_closes_only_after_final_lea
 }
 
 #[::core::prelude::v1::test]
-fn toc_zone_bounds_expand_as_superset_without_widening_collapsed_rail() {
-    for (card_w, card_h, rail_hit_h) in [
-        (168.0, 42.0, 64.0),
-        (168.0, 250.0, 64.0),
-        (240.0, 72.0, 64.0),
-        (240.0, 460.0, 460.0),
-    ] {
-        let (cw, ch) = super::toc::toc_zone_bounds(card_w, card_h, rail_hit_h, false);
-        let (ow, oh) = super::toc::toc_zone_bounds(card_w, card_h, rail_hit_h, true);
-        // 收起态只占刻度条宽度，不把目录卡宽度常驻盖在正文上。
-        assert_eq!((cw, ch), (super::toc::TOC_RAIL_W, rail_hit_h));
-        // 展开态与收起态同左上角且为超集：指针停在刻度上时区域变化不会判成离开。
-        assert!(ow >= cw && oh >= ch);
-        assert_eq!(oh, card_h.max(rail_hit_h));
+fn toc_rail_group_is_vertically_centered_below_toolbar_when_head_does_not_conflict() {
+    let body_h = 750.0;
+    let layout = super::toc::toc_layout(17, body_h, 0.0, 240.0, false);
+    let tol = 0.01;
+    let top = layout.rail.top;
+    let bottom_gap = body_h - (top + layout.rail.visual_h);
+    assert!((top - bottom_gap).abs() <= tol, "收起整组刻度应在可见阅读区垂直居中 top={top} bottom_gap={bottom_gap}");
+    assert!((top - 12.0).abs() > 50.0, "不再贴在工具栏下方 12px");
+    // 收起态只占刻度条宽度，不把目录卡宽度常驻盖在正文上。
+    assert_eq!(layout.zone_w, super::toc::TOC_RAIL_W);
+}
+
+#[::core::prelude::v1::test]
+fn toc_long_head_tightens_spacing_first_then_shifts_down_without_overlap() {
+    let body_h = 750.0;
+    // 常规头部：空间足够，保持居中且不碰头部。
+    let normal = super::toc::toc_layout(17, body_h, 190.0, 240.0, false);
+    assert!(normal.rail.top >= 190.0 + super::toc::TOC_HEAD_GAP - 0.01);
+    assert!((normal.rail.slot - super::toc::TOC_TICK_MAX_SLOT).abs() < 0.01);
+    // 很长的标题/作者区：整组先收紧间距，再整体下移；底缘仍在上下留白内。
+    let long_head = 390.0;
+    let shifted = super::toc::toc_layout(34, body_h, long_head, 240.0, false);
+    assert!(shifted.rail.top >= long_head + super::toc::TOC_HEAD_GAP - 0.01);
+    assert!(shifted.rail.slot < super::toc::TOC_TICK_MAX_SLOT, "头部以下空间不足时先收紧间距 slot={}", shifted.rail.slot);
+    assert!(shifted.rail.top + shifted.rail.visual_h <= body_h - super::toc::TOC_VIEW_MARGIN + 0.01);
+    // 矮窗口 + 大量章节：始终留在可见阅读区内并保留上下留白。
+    for (count, head) in [(17usize, 0.0), (17, 260.0), (60, 320.0), (200, 450.0)] {
+        let l = super::toc::toc_layout(count, 560.0, head, 240.0, false);
+        assert!(l.rail.top >= super::toc::TOC_VIEW_MARGIN - 0.01, "count={count} head={head} top={}", l.rail.top);
+        assert!(
+            l.rail.top + l.rail.visual_h <= 560.0 - super::toc::TOC_VIEW_MARGIN + 0.01,
+            "count={count} head={head} top={} visual={}",
+            l.rail.top,
+            l.rail.visual_h
+        );
+        if head > 0.0 && head + 12.0 + l.rail.hit_h <= 560.0 - 12.0 + 0.01 {
+            assert!(l.rail.top >= head + super::toc::TOC_HEAD_GAP - 0.01, "count={count} head={head}");
+        }
+    }
+}
+
+#[::core::prelude::v1::test]
+fn toc_expanded_panel_stays_inside_reader_area_and_zone_covers_rail_and_card() {
+    for compact in [true, false] {
+        let card_w = if compact { 168.0 } else { 240.0 };
+        for (body_h, head_h, count) in [
+            (750.0, 190.0, 17usize),
+            (560.0, 300.0, 34),
+            (560.0, 300.0, 60),
+            (420.0, 0.0, 40),
+        ] {
+            let collapsed = super::toc::toc_layout(count, body_h, head_h, card_w, false);
+            let expanded = super::toc::toc_layout(count, body_h, head_h, card_w, true);
+            // 收起与展开的刻度条绝对位置一致，不随展开跳动。
+            assert!((collapsed.rail.top - expanded.rail.top).abs() < 0.01);
+            // 卡片完整落在可见阅读区上下留白内。
+            assert!(expanded.card_top >= super::toc::TOC_VIEW_MARGIN - 0.01);
+            assert!(
+                expanded.card_top + expanded.card_h <= body_h - super::toc::TOC_VIEW_MARGIN + 0.01,
+                "compact={compact} body={body_h} head={head_h} count={count} card={}..{}",
+                expanded.card_top,
+                expanded.card_top + expanded.card_h
+            );
+            // zone 是刻度与卡片的并集：指针从刻度移入卡片不会落到区外。
+            let union_top = expanded.rail.top.min(expanded.card_top);
+            let union_bottom = (expanded.rail.top + expanded.rail.hit_h)
+                .max(expanded.card_top + expanded.card_h);
+            assert!((expanded.root_top - union_top).abs() < 0.01);
+            assert!((expanded.root_top + expanded.zone_h - union_bottom).abs() < 0.01);
+            assert!(expanded.zone_w >= super::toc::TOC_RAIL_W);
+            assert!(expanded.zone_h >= expanded.rail.hit_h);
+        }
     }
 }
 

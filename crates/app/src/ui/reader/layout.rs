@@ -406,6 +406,7 @@ impl AppView {
         if let Some(clip) = &mut self.clip_reader {
             clip.toc = toc;
             clip.toc_current = None;
+            clip.toc_scroll_anchor = None;
         }
         {
             let weak = cx.weak_entity();

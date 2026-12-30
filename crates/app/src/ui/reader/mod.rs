@@ -1,7 +1,9 @@
 //! 网页剪藏模式第三栏：常驻沉浸阅读器 + 划词高亮与批注 + 底部快捷归类栏 + 网页单图预览。
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 use web_time::{Instant, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::assets::IconName;
@@ -137,13 +139,6 @@ fn heading_text(nodes: &[gpui_kit::component::text::markdown_ast::Node]) -> Stri
         }
     }
     out
-}
-
-/// 目录刻度条布局：间距随标题数收缩（上限 10px），整列高度绝不超过阅读区预算。
-fn toc_tick_layout(count: usize, max_rail_h: f32) -> (f32, f32) {
-    let count = count.max(1);
-    let slot = (max_rail_h / count as f32).min(10.0);
-    (slot, slot * count as f32)
 }
 
 /// 正文列左右内边距：滚动条由 TextView 内建、贴自身右缘绘制，滚动视口必须拉满
@@ -293,6 +288,14 @@ pub(crate) struct ClipReaderState {
     pub toc_close_gen: u64,
     /// 指针已移出、等待延迟收起；期间卡片保持展开且可重新进入取消。
     pub toc_close_pending: bool,
+    /// 阅读视口实测高度（工具栏下方、底栏上方）；0 表示尚未测量。
+    pub toc_body_h: Rc<Cell<f32>>,
+    /// 首屏标题/作者区实测高度；0 表示尚未测量或该正文无头部。
+    pub toc_head_h: Rc<Cell<f32>>,
+    /// 目录卡内部独立滚动句柄；长目录展开时只滚自身、不带动正文。
+    pub toc_scroll: gpui_kit::ScrollHandle,
+    /// 上次自动滚到可见的当前章节下标；避免逐帧覆盖用户手动滚目录。
+    pub toc_scroll_anchor: Option<usize>,
     /// 当前展开内联八色板的标注 ID（仅按需展开，不再常驻八色点）。
     pub anno_palette_id: Option<String>,
     /// 打开后要定位并滚到的搜索词（来自 Ctrl+K 正文命中 / 就地搜索）；
@@ -541,6 +544,10 @@ impl ClipReaderState {
             toc_anim: crate::motion::Tween::new(0.0),
             toc_close_gen: 0,
             toc_close_pending: false,
+            toc_body_h: Rc::new(Cell::new(0.0)),
+            toc_head_h: Rc::new(Cell::new(0.0)),
+            toc_scroll: gpui_kit::ScrollHandle::new(),
+            toc_scroll_anchor: None,
             anno_palette_id: None,
             pending_find: None,
             pending_highlight: None,
