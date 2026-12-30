@@ -72,6 +72,21 @@ pub struct Fullfold {
     sync_install_id: Option<String>,
 }
 
+fn remove_purge_dir_if_exists(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_dir() => {
+            fs::remove_dir_all(path)?;
+            Ok(())
+        }
+        Ok(_) => Err(CoreError::Corrupt(format!(
+            "条目路径不是普通目录，未执行清空：{}",
+            path.display()
+        ))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
 impl Fullfold {
     fn purge_locked(&self, ids: &[ItemId]) -> Result<DeleteOutcome> {
         let was_dirty = self.mark_dirty()?;
@@ -132,24 +147,25 @@ impl Fullfold {
             }
         }
         for id in ids {
+            let mut cleared = false;
             let result = (|| -> Result<bool> {
                 let Some(row) = db.row(id)? else { return Ok(false) };
                 if row.deleted_at.is_none() {
                     return Ok(false);
                 }
-                // 先记录本机清空意图；只有实际缺文件的条目才按清空处理。
-                if let Some(store) = &sync_store {
-                    store.mark_local_purge(id)?;
-                }
                 let canonical = item_dir(&self.root, row.added_at, id);
-                if canonical.is_dir() {
-                    fs::remove_dir_all(&canonical)?;
+                // 先记录本机清空意图与规范目录时间；只有实际缺文件的条目才按清空处理。
+                if let Some(store) = &sync_store {
+                    if protocol_v2 {
+                        store.mark_local_purge_at(id, row.added_at)?;
+                    } else {
+                        store.mark_local_purge(id)?;
+                    }
                 }
-                let trashed = trash.join(id);
-                if trashed.is_dir() {
-                    fs::remove_dir_all(&trashed)?;
-                }
+                remove_purge_dir_if_exists(&canonical)?;
+                remove_purge_dir_if_exists(&trash.join(id))?;
                 db.delete(id)?;
+                cleared = true;
                 if protocol_v2 {
                     let store = sync_store.as_ref().expect("v2 同步状态存在");
                     store.delete_pending(id)?;
@@ -162,7 +178,13 @@ impl Fullfold {
                 Ok(true) => outcome.deleted.push(id.clone()),
                 Ok(false) => {}
                 Err(e) => {
-                    outcome.failed += 1;
+                    if cleared {
+                        // 文件与索引已真正清空，后续同步状态清理失败交重启/推送前对账补齐；
+                        // 不能把它当未删除项误从待发清空集合移除。
+                        outcome.deleted.push(id.clone());
+                    } else {
+                        outcome.failed += 1;
+                    }
                     if outcome.error.is_none() {
                         outcome.error = Some(e.to_string());
                     }
@@ -305,9 +327,23 @@ impl Fullfold {
         if !read_only
             && crate::sync::enabled(&backend)
             && let Ok(_sync_guard) = backend.write_guard()
-            && let Err(error) = crate::sync::recover_dirty(&backend)
         {
-            eprintln!("[sync] 同步状态恢复失败（本地图库仍可正常打开）：{error}");
+            match crate::sync::recover_dirty(&backend) {
+                Ok(()) => {
+                    let library_id = backend.info().id;
+                    if let Ok(store) =
+                        crate::sync::open_existing_store(&backend, &library_id)
+                        && let Err(error) = backend.reconcile_pending_purge(&store)
+                    {
+                        eprintln!(
+                            "[sync] 同步清空对账失败（本地图库仍可正常打开）：{error}"
+                        );
+                    }
+                }
+                Err(error) => {
+                    eprintln!("[sync] 同步状态恢复失败（本地图库仍可正常打开）：{error}");
+                }
+            }
         }
         Ok(backend)
     }

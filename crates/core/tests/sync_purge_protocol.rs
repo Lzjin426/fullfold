@@ -11,7 +11,7 @@ use fullfold_core::sync::{
 };
 use fullfold_core::{
     Backend, CaptureArticle, CaptureImage, CaptureKind, CapturePayload, CaptureSource,
-    CloudSyncAction, Fullfold, ImportSource, Patch,
+    CloudSyncAction, Filter, Fullfold, ImportSource, Patch, Sort,
 };
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
 use sha2::{Digest, Sha256};
@@ -726,4 +726,330 @@ fn sender_purge_queue_failure_keeps_trash_and_retry_queues_exact_set_once() {
     assert_eq!(purges[0].1, vec![id.clone()]);
     assert_eq!(purges[0].0, batch.changes.iter().find(|c| matches!(c.body, ChangeBody::Purge { .. })).unwrap().change_id);
     assert_eq!(lib.sync_push(&remote).unwrap().seq, None);
+}
+
+fn reopen_v2_device(root: &Path, idx: usize) -> Fullfold {
+    Fullfold::open_with_sync_install_id(
+        root.join(format!("lib_{idx}")),
+        format!("install-purge-{idx}"),
+    )
+    .unwrap()
+}
+
+fn trash_id_set(lib: &Fullfold) -> std::collections::BTreeSet<String> {
+    lib.trash_snapshot().unwrap().keys().cloned().collect()
+}
+
+fn active_total(lib: &Fullfold) -> usize {
+    lib.query(&Filter::default(), Sort::AddedDesc, 0, 1000)
+        .unwrap()
+        .total
+}
+
+fn remote_purges(remote: &LocalDirStorage, device_id: &str) -> Vec<(String, Vec<String>)> {
+    let mut keys = remote.list(&format!("batches/{device_id}/")).unwrap();
+    keys.sort();
+    let mut out = Vec::new();
+    for key in keys {
+        let batch: RemoteBatch =
+            serde_json::from_slice(&remote.get(&key).unwrap().unwrap()).unwrap();
+        for change in batch.changes {
+            if let ChangeBody::Purge {
+                operation_id,
+                item_ids,
+            } = change.body
+            {
+                out.push((operation_id, item_ids));
+            }
+        }
+    }
+    out
+}
+
+fn write_pending_purge(conn: &rusqlite::Connection, ids: &[String]) {
+    let device_id: String = conn
+        .query_row("SELECT value FROM meta WHERE key='device_id'", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    let version: u64 = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key='next_device_version'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .unwrap()
+        .parse()
+        .unwrap();
+    let stamp = format!("{device_id}-{version}");
+    let mut sorted = ids.to_vec();
+    sorted.sort();
+    let body = serde_json::json!({
+        "stamp": stamp,
+        "device_version": version,
+        "body": {"op": "purge", "operation_id": stamp, "item_ids": sorted}
+    });
+    conn.execute(
+        "INSERT OR REPLACE INTO pending(item_id, body) VALUES('__purge__', ?1)",
+        [serde_json::to_string(&body).unwrap()],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE meta SET value=?1 WHERE key='next_device_version'",
+        [(version + 1).to_string()],
+    )
+    .unwrap();
+}
+
+/// 构造与进程在 empty_trash 中段被杀一致的持久状态，再按生产重启流程打开并同步。
+fn setup_crash_fixture(
+    total: usize,
+    deleted_count: usize,
+    omit_added_at: bool,
+) -> (
+    tempfile::TempDir,
+    Vec<String>,
+    Vec<String>,
+    LocalDirStorage,
+    String,
+) {
+    let root = tempfile::tempdir().unwrap();
+    let devices = open_v2_devices(root.path(), 2);
+    let (d0, d1) = (&devices[0], &devices[1]);
+    let remote = LocalDirStorage::new(root.path().join("remote"));
+    let mut ids = Vec::new();
+    let mut added_at = BTreeMap::new();
+    for i in 0..total {
+        let id = d0
+            .save_capture(&article_payload(&format!("# 崩溃条目 {i}\n\n正文。"), (i as u8).wrapping_add(20), &format!("崩溃条目 {i}")), &mut |_| {})
+            .unwrap()
+            .items[0]
+            .clone();
+        added_at.insert(id.clone(), d0.item(&id).unwrap().added_at);
+        ids.push(id);
+    }
+    run_production_sync(d0, &remote);
+    run_production_sync(d1, &remote);
+    let device = d0.sync_status().unwrap().device_id.unwrap();
+    d0.trash(&ids).unwrap();
+    drop(devices);
+
+    let lib0 = root.path().join("lib_0");
+    let conn = rusqlite::Connection::open(lib0.join(".fullfold/sync/state.db")).unwrap();
+    for id in ids.iter().take(deleted_count) {
+        fs::remove_dir_all(lib0.join(".fullfold/trash").join(id)).unwrap();
+        conn.execute("DELETE FROM pending WHERE item_id=?1", [id])
+            .unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES(?1, ?2)",
+            rusqlite::params![format!("local_purge:{id}"), "1"],
+        )
+        .unwrap();
+        if !omit_added_at {
+            conn.execute(
+                "INSERT OR REPLACE INTO meta(key, value) VALUES(?1, ?2)",
+                rusqlite::params![
+                    format!("local_purge_added_at:{id}"),
+                    added_at[id].to_string()
+                ],
+            )
+            .unwrap();
+        }
+    }
+    write_pending_purge(&conn, &ids);
+    drop(conn);
+    // 清空循环在入口即标记索引 dirty；进程崩溃后重开据此重扫磁盘真相源。
+    let index = rusqlite::Connection::open(lib0.join(".fullfold/index.db")).unwrap();
+    index
+        .execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES('dirty', '1')",
+            [],
+        )
+        .unwrap();
+    drop(index);
+    let cleared: Vec<String> = ids.iter().take(deleted_count).cloned().collect();
+    (root, ids, cleared, remote, device)
+}
+
+fn assert_after_crash_restart(total: usize, deleted_count: usize, omit_added_at: bool) {
+    let (root, ids, cleared, remote, device) =
+        setup_crash_fixture(total, deleted_count, omit_added_at);
+    let attachments_before = remote.list("attachments/").unwrap().len();
+    let d0 = reopen_v2_device(root.path(), 0);
+    let d1 = reopen_v2_device(root.path(), 1);
+    let remaining: std::collections::BTreeSet<String> =
+        ids.iter().skip(deleted_count).cloned().collect();
+    run_production_sync(&d0, &remote);
+    run_production_sync(&d1, &remote);
+
+    assert_eq!(trash_id_set(&d0), remaining, "source keeps only undeleted trash");
+    assert_eq!(trash_id_set(&d1), remaining, "peer matches source exactly");
+    assert_eq!(active_total(&d0), 0);
+    assert_eq!(active_total(&d1), 0);
+    assert_eq!(d0.sync_status().unwrap().pending_changes, 0);
+    assert_eq!(d1.sync_status().unwrap().pending_changes, 0);
+
+    let purges = remote_purges(&remote, &device);
+    let mut expected_cleared = cleared;
+    expected_cleared.sort();
+    if deleted_count == 0 {
+        assert!(purges.is_empty(), "未删任何条目时不得发送清空批次");
+    } else {
+        assert_eq!(purges.len(), 1, "一次清空应只发布一个精确集合");
+        assert_eq!(purges[0].1, expected_cleared, "只发送实际已清空的 IDs");
+    }
+    assert!(
+        purges.iter().all(|(_, ids)| !ids.iter().any(|id| remaining.contains(id))),
+        "未删条目绝不能出现在清空集合"
+    );
+    assert_eq!(remote.list("attachments/").unwrap().len(), attachments_before);
+    let purges_after_first = remote_purges(&remote, &device);
+    run_production_sync(&d0, &remote);
+    run_production_sync(&d1, &remote);
+    assert_eq!(
+        remote_purges(&remote, &device),
+        purges_after_first,
+        "已发布清空后重试同步不得重复发送"
+    );
+
+    // 剩余条目仍可在源端重试清空，并精确同步到对端，不复活、不产生冲突稿。
+    if deleted_count < total {
+        let deleted_now = d0.empty_trash().unwrap();
+        let mut expected_retry: Vec<String> = remaining.iter().cloned().collect();
+        expected_retry.sort();
+        let mut deleted_now_sorted = deleted_now.clone();
+        deleted_now_sorted.sort();
+        assert_eq!(deleted_now_sorted, expected_retry);
+        run_production_sync(&d0, &remote);
+        run_production_sync(&d1, &remote);
+        assert!(trash_id_set(&d0).is_empty());
+        assert!(trash_id_set(&d1).is_empty());
+        assert_eq!(active_total(&d0), 0);
+        assert_eq!(active_total(&d1), 0);
+        assert_eq!(d0.sync_status().unwrap().pending_changes, 0);
+        assert_eq!(d1.sync_status().unwrap().pending_changes, 0);
+    }
+    assert!(!d0.info().root.join(".fullfold/sync/purge-conflicts").exists());
+    assert!(!d1.info().root.join(".fullfold/sync/purge-conflicts").exists());
+}
+
+#[test]
+fn crash_recovery_reconciles_purge_queue_at_before_mid_and_after_boundaries() {
+    // 删前（已入队未开始删）、删中（删了一部分）、删完尚未发布三个崩溃边界。
+    assert_after_crash_restart(8, 0, true);
+    assert_after_crash_restart(10, 4, true);
+    assert_after_crash_restart(6, 6, false);
+}
+
+#[test]
+fn crash_with_file_index_mismatch_protects_undeleted_item_from_purge() {
+    let (root, ids, cleared, remote, device) = setup_crash_fixture(4, 1, false);
+    // 再模拟一个只删掉一半（item.json 已丢但目录仍在）的条目：索引重扫后两者不一致。
+    let ambiguous = ids[1].clone();
+    let partial_dir = root.path().join("lib_0/.fullfold/trash").join(&ambiguous);
+    fs::remove_file(partial_dir.join("item.json")).unwrap();
+    let conn = rusqlite::Connection::open(
+        root.path().join("lib_0/.fullfold/sync/state.db"),
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT OR REPLACE INTO meta(key, value) VALUES(?1, '1')",
+        rusqlite::params![format!("local_purge:{ambiguous}")],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT OR REPLACE INTO meta(key, value) VALUES(?1, ?2)",
+        rusqlite::params![
+            format!("local_purge_added_at:{ambiguous}"),
+            "0".to_string()
+        ],
+    )
+    .unwrap();
+    drop(conn);
+    let d0 = reopen_v2_device(root.path(), 0);
+    let d1 = reopen_v2_device(root.path(), 1);
+    run_production_sync(&d0, &remote);
+    run_production_sync(&d1, &remote);
+
+    let purges = remote_purges(&remote, &device);
+    assert_eq!(purges.len(), 1);
+    assert_eq!(purges[0].1, cleared);
+    assert!(
+        !purges[0].1.contains(&ambiguous),
+        "文件仍在但索引缺失的条目不得进入清空集合"
+    );
+    assert!(
+        partial_dir.is_dir(),
+        "不一致条目应保留本地残留目录而非删除"
+    );
+    assert!(
+        d1.trash_snapshot().unwrap().contains_key(&ambiguous),
+        "对端该条目应保留在回收站，不被清空"
+    );
+}
+
+#[test]
+fn partial_local_purge_failure_keeps_uncleared_item_out_of_purge_and_retry_finishes_it() {
+    let root = tempfile::tempdir().unwrap();
+    let devices = open_v2_devices(root.path(), 2);
+    let (d0, d1) = (&devices[0], &devices[1]);
+    let remote = LocalDirStorage::new(root.path().join("remote"));
+    let mut ids = Vec::new();
+    for i in 0..4 {
+        ids.push(
+            d0.save_capture(
+                &article_payload(&format!("# 部分失败 {i}\n\n正文。"), (i as u8) + 40, "部分失败"),
+                &mut |_| {},
+            )
+            .unwrap()
+            .items[0]
+            .clone(),
+        );
+    }
+    run_production_sync(d0, &remote);
+    run_production_sync(d1, &remote);
+    let device = d0.sync_status().unwrap().device_id.unwrap();
+    let canonical_paths: BTreeMap<String, PathBuf> = ids
+        .iter()
+        .map(|id| (id.clone(), item_dir_of(d0, id)))
+        .collect();
+    d0.trash(&ids).unwrap();
+    let blocked = ids[1].clone();
+    // 在已移入回收站的条目规范路径放障碍文件：不破坏回收站里的未删条目。
+    let obstacle = canonical_paths[&blocked].clone();
+    fs::create_dir_all(obstacle.parent().unwrap()).unwrap();
+    fs::write(&obstacle, b"blocked").unwrap();
+
+    let failed = d0.empty_trash().unwrap_err().to_string();
+    assert!(
+        failed.contains("普通目录") || failed.contains("清空"),
+        "{failed}"
+    );
+    assert!(d0.trash_snapshot().unwrap().contains_key(&blocked));
+    let purges_before = remote_purges(&remote, &device);
+    assert!(purges_before.is_empty());
+
+    run_production_sync(d0, &remote);
+    run_production_sync(d1, &remote);
+    let purges = remote_purges(&remote, &device);
+    assert_eq!(purges.len(), 1, "只发布实际删掉的 3 项");
+    let mut expected_deleted: Vec<String> =
+        ids.iter().filter(|id| **id != blocked).cloned().collect();
+    expected_deleted.sort();
+    assert_eq!(purges[0].1, expected_deleted);
+    assert_eq!(trash_id_set(d0), std::collections::BTreeSet::from([blocked.clone()]));
+    assert_eq!(trash_id_set(d1), trash_id_set(d0));
+
+    fs::remove_file(&obstacle).unwrap();
+    let deleted = d0.empty_trash().unwrap();
+    assert_eq!(deleted, vec![blocked.clone()]);
+    run_production_sync(d0, &remote);
+    run_production_sync(d1, &remote);
+    assert!(trash_id_set(d0).is_empty());
+    assert!(trash_id_set(d1).is_empty());
+    assert_eq!(d0.sync_status().unwrap().pending_changes, 0);
+    assert_eq!(d1.sync_status().unwrap().pending_changes, 0);
+    let purges_after = remote_purges(&remote, &device);
+    assert_eq!(purges_after.len(), 2);
+    assert_eq!(purges_after[1].1, vec![blocked]);
 }

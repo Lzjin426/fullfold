@@ -397,6 +397,77 @@ impl Fullfold {
         self.push_impl(storage, MAX_CHANGES_PER_BATCH, budget, true)
     }
 
+    /// 发送任何清空批次前，按持久队列与本地文件/索引对账：
+    /// 只有索引、回收站目录和原规范目录都已不存在的条目才允许留在待发清空集合；
+    /// 仍存在或文件与索引不一致的条目一律从集合剔除并保留，避免误删对端未清空内容。
+    pub(crate) fn reconcile_pending_purge(&self, store: &SyncStore) -> Result<()> {
+        if store.protocol() < SYNC_PROTOCOL_V2 {
+            return Ok(());
+        }
+        let Some(pending) = store.get_pending(PURGE_ITEM_ID)? else {
+            return Ok(());
+        };
+        let ChangeBody::Purge { item_ids, .. } = pending.body else {
+            return Err(CoreError::Corrupt(
+                "清空保留 ID 上的待发变更不是 Purge".to_string(),
+            ));
+        };
+        if item_ids.is_empty() {
+            return Ok(());
+        }
+        let mut fallback_ids = BTreeSet::new();
+        for id in &item_ids {
+            if store.local_purge_added_at(id)?.is_none() {
+                fallback_ids.insert(id.clone());
+            }
+        }
+        let fallback_residue = if fallback_ids.is_empty() {
+            HashSet::new()
+        } else {
+            canonical_residue_ids(self.root(), &fallback_ids)?
+        };
+        let trash_root = self.meta_path().join("trash");
+        let db = self.db()?;
+        let mut cleared = Vec::new();
+        let mut rejected = Vec::new();
+        for id in item_ids {
+            if id == LIBRARY_ITEM_ID || id == PURGE_ITEM_ID || db.row(&id)?.is_some() {
+                rejected.push(id);
+                continue;
+            }
+            if path_exists_strict(&trash_root.join(&id))? {
+                rejected.push(id);
+                continue;
+            }
+            match store.local_purge_added_at(&id)? {
+                Some(added_at) => {
+                    let canonical = crate::util::item_dir(self.root(), added_at, &id);
+                    if path_exists_strict(&canonical)? {
+                        rejected.push(id);
+                        continue;
+                    }
+                }
+                None => {
+                    if fallback_residue.contains(&id) {
+                        rejected.push(id);
+                        continue;
+                    }
+                }
+            }
+            cleared.push(id);
+        }
+        drop(db);
+        for id in &cleared {
+            store.delete_pending(id)?;
+            store.clear_blocked(id)?;
+            store.clear_dirty(id)?;
+        }
+        if !rejected.is_empty() {
+            store.remove_purge_ids_from_pending(&rejected)?;
+        }
+        Ok(())
+    }
+
     fn push_impl(
         &self,
         storage: &dyn SyncStorage,
@@ -418,6 +489,7 @@ impl Fullfold {
             }
             recover_dirty(self)?;
             let store = open_existing_store(self, &library_id)?;
+            self.reconcile_pending_purge(&store)?;
             if retry_blocked {
                 let blocked = store.blocked_entries()?;
                 if blocked.is_empty() {
@@ -482,6 +554,7 @@ impl Fullfold {
                 }
                 recover_dirty(self)?;
                 let store = open_existing_store(self, &current_id)?;
+                self.reconcile_pending_purge(&store)?;
                 let existing_inflight = store.get_inflight()?;
                 let pending_count = store.pending_count()?;
                 let unblocked_count = store.unblocked_pending_count()?;
@@ -1868,8 +1941,12 @@ impl Fullfold {
                         )))
                     })?;
                 }
-                store.mark_local_purge(id)?;
                 let row = { self.db()?.row(id)? };
+                if let Some(row) = &row {
+                    store.mark_local_purge_at(id, row.added_at)?;
+                } else {
+                    store.mark_local_purge(id)?;
+                }
                 if let Some(row) = row {
                     let canonical = crate::util::item_dir(self.root(), row.added_at, id);
                     if canonical.is_dir() {
@@ -2118,6 +2195,44 @@ fn protect_pending_recovery(
     merge_baseline_attachments(&mut recovery, attachments);
     base.recovery_attachments = (!recovery.is_empty()).then_some(recovery);
     store.put_pending(item_id, &pending)
+}
+
+fn path_exists_strict(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// 旧本地状态没有记录规范目录时间时，有界扫描年/月目录查找同名条目残留。
+fn canonical_residue_ids(root: &Path, wanted: &BTreeSet<String>) -> Result<HashSet<String>> {
+    let mut found = HashSet::new();
+    for year in fs::read_dir(root)? {
+        let year = year?;
+        let name = year.file_name().to_string_lossy().to_string();
+        if name.len() != 4 || !name.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        if !year.file_type()?.is_dir() {
+            continue;
+        }
+        for month in fs::read_dir(year.path())? {
+            let month = month?;
+            if !month.file_type()?.is_dir() {
+                continue;
+            }
+            for entry in fs::read_dir(month.path())? {
+                let entry = entry?;
+                if let Ok(name) = entry.file_name().into_string()
+                    && wanted.contains(&name)
+                {
+                    found.insert(name);
+                }
+            }
+        }
+    }
+    Ok(found)
 }
 
 fn prepare_pending_change(

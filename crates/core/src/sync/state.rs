@@ -1039,6 +1039,32 @@ impl SyncStore {
         self.set_meta(&format!("local_purge:{item_id}"), "1")
     }
 
+    /// 记录本机清空开始及其规范目录所在时间；与意图标记同事务落盘，
+    /// 供崩溃重启后核对文件与索引是否确实都已清空。
+    pub(crate) fn mark_local_purge_at(&self, item_id: &str, added_at: i64) -> Result<()> {
+        validate_item_id(item_id)?;
+        let tx = self.conn.unchecked_transaction()?;
+        set_meta_conn(&tx, &format!("local_purge:{item_id}"), "1")?;
+        set_meta_conn(
+            &tx,
+            &format!("local_purge_added_at:{item_id}"),
+            &added_at.to_string(),
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// 读取清空开始登记的规范目录时间；旧状态没有该键时返回 None。
+    pub(crate) fn local_purge_added_at(&self, item_id: &str) -> Result<Option<i64>> {
+        let Some(value) = self.get_meta(&format!("local_purge_added_at:{item_id}"))? else {
+            return Ok(None);
+        };
+        match value.parse::<i64>() {
+            Ok(added_at) => Ok(Some(added_at)),
+            Err(_) => Ok(None),
+        }
+    }
+
     pub(super) fn acknowledge_local_purge(
         &self,
         item_id: &str,
