@@ -1,7 +1,10 @@
 //! 原生 A4 PDF 排版共享常量与纯逻辑：尺寸/颜色/字体选择/分页拆分/页脚/图片适配。
 //! 不依赖 CoreGraphics/CoreText，Windows 单测可直接覆盖。
 
-use super::source_domain;
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
+
+use super::{source_domain, PdfImageAsset};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Rgb(pub u8, pub u8, pub u8);
@@ -27,7 +30,7 @@ pub(crate) const FOOTER_SIZE: f64 = 9.0;
 /// 页脚基线距 PDF 页底（下边距 20mm≈56.69pt 内，约 30pt）。
 pub(crate) const FOOTER_BASELINE_Y: f64 = 30.0;
 pub(crate) const MAX_PAGES: usize = 200;
-pub(crate) const EXPORT_TIMEOUT_SECS: u64 = 25;
+pub(crate) const EXPORT_TIMEOUT_SECS: u64 = crate::platform::pdf::PDF_EXPORT_TIMEOUT_SECS;
 
 pub(crate) const BODY_SIZE: f64 = 12.0;
 pub(crate) const BODY_LINE_H: f64 = 22.0;
@@ -72,6 +75,8 @@ pub(crate) enum BodyFontChoice {
 }
 
 /// 继承阅读器命中字族，未知/跨平台字体按预设回退；Mac 渲染映射为明确 PostScript 名称。
+/// 边界：当前只覆盖系统预设 PingFang/Songti/Kaiti/Yuanti + Menlo，尚未接入
+/// 下载/导入自定义字体文件（未来需 CTFontManager 注册并按字体文件加载）；未知字族回退预设。
 pub(crate) fn body_font_choice(preset: &str, resolved: Option<&str>) -> BodyFontChoice {
     if let Some(family) = resolved {
         let lower = family.to_ascii_lowercase();
@@ -273,6 +278,89 @@ pub(crate) fn decode_data_url(data_url: &str) -> Option<(String, Vec<u8>)> {
         _ => {}
     }
     Some((mime, out))
+}
+
+pub(crate) fn should_attempt_tight(
+    elapsed: Duration,
+    timeout_secs: u64,
+    reserve_secs: u64,
+) -> bool {
+    elapsed + Duration::from_secs(reserve_secs) < Duration::from_secs(timeout_secs)
+}
+
+/// 写入阶段硬上限判定：当前已写字节 + 本次回调字节不得超过 max_bytes。
+pub(crate) fn bounded_write_fits(written: usize, incoming: usize, max_bytes: usize) -> bool {
+    written.checked_add(incoming).is_some_and(|total| total <= max_bytes)
+}
+
+/// 表格单行按内容行拆页：返回每个分块的 (起始行, 行数)，覆盖全部行不丢内容。
+pub(crate) fn split_row_lines(total_lines: usize, max_lines_per_page: usize) -> Vec<(usize, usize)> {
+    if total_lines == 0 {
+        return Vec::new();
+    }
+    let per = max_lines_per_page.max(1);
+    let mut chunks = Vec::new();
+    let mut start = 0usize;
+    while start < total_lines {
+        let take = (total_lines - start).min(per);
+        chunks.push((start, take));
+        start += take;
+    }
+    chunks
+}
+
+pub(crate) fn figure_needs_split(img_h: f64, caption_h: f64, content_h: f64) -> bool {
+    img_h + caption_h > content_h + 0.01
+}
+
+pub(crate) fn video_card_needs_split(poster_total_h: f64, caption_h: f64, content_h: f64) -> bool {
+    poster_total_h + caption_h + 19.0 > content_h + 0.01
+}
+
+pub(crate) fn data_url_decoded_len(data_url: &str) -> Option<usize> {
+    let rest = data_url.strip_prefix("data:")?;
+    let (meta, payload) = rest.split_once(',')?;
+    if !meta.to_ascii_lowercase().ends_with(";base64") {
+        return None;
+    }
+    let mut chars = 0usize;
+    for b in payload.bytes().filter(|b| !b.is_ascii_whitespace()) {
+        if b == b'=' {
+            break;
+        }
+        b64_val(b)?;
+        chars += 1;
+    }
+    match chars % 4 {
+        0 => Some(chars / 4 * 3),
+        2 => Some(chars / 4 * 3 + 1),
+        3 => Some(chars / 4 * 3 + 2),
+        _ => None,
+    }
+}
+
+/// 解析前图片素材预预算：按唯一 data URL 统计解码后字节，超限在布局/绘制前拒绝。
+pub(crate) fn prepare_image_budget(
+    images: &HashMap<String, PdfImageAsset>,
+    max_bytes: usize,
+) -> Result<usize, String> {
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut total = 0usize;
+    for asset in images.values() {
+        if !seen.insert(asset.data_url.as_str()) {
+            continue;
+        }
+        let len = data_url_decoded_len(&asset.data_url)
+            .ok_or_else(|| "PDF 图片数据格式无效".to_string())?;
+        total = total.saturating_add(len);
+        if total > max_bytes {
+            return Err(format!(
+                "PDF 图片素材总大小超过上限（{} MB），已取消导出",
+                max_bytes / (1024 * 1024)
+            ));
+        }
+    }
+    Ok(total)
 }
 
 pub(crate) fn check_page_limit(pages: usize) -> Result<(), String> {

@@ -3,222 +3,12 @@
 
 use std::collections::HashMap;
 
-use super::native_doc::{HtmlPiece, InlineSpan, NativeBlock, NativeImage, VideoCardBlock};
+use super::native_doc::{
+    FigureBlock, HtmlPiece, InlineSpan, ListBlock, ListItem, ListItemBlock, NativeBlock,
+    NativeImage, VideoCardBlock,
+};
 use super::PdfImageAsset;
-
-#[derive(Debug, Clone)]
-struct Node {
-    name: String,
-    attrs: Vec<(String, String)>,
-    children: Vec<Child>,
-}
-
-#[derive(Debug, Clone)]
-enum Child {
-    Node(Node),
-    Text(String),
-}
-
-fn decode_entities(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(pos) = rest.find('&') {
-        out.push_str(&rest[..pos]);
-        rest = &rest[pos..];
-        let Some(end) = rest.find(';') else {
-            out.push_str(rest);
-            return out;
-        };
-        let name = &rest[1..end];
-        let decoded = match name {
-            "amp" => Some('&'),
-            "lt" => Some('<'),
-            "gt" => Some('>'),
-            "quot" => Some('"'),
-            "apos" | "#39" => Some('\''),
-            "nbsp" => Some('\u{00A0}'),
-            _ if name.starts_with("#x") || name.starts_with("#X") => {
-                u32::from_str_radix(&name[2..], 16).ok().and_then(char::from_u32)
-            }
-            _ if name.starts_with('#') => name[1..].parse::<u32>().ok().and_then(char::from_u32),
-            _ => None,
-        };
-        if let Some(ch) = decoded {
-            out.push(ch);
-            rest = &rest[end + 1..];
-        } else {
-            out.push('&');
-            rest = &rest[1..];
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
-fn parse_attrs(raw: &str) -> Vec<(String, String)> {
-    let mut attrs = Vec::new();
-    let bytes = raw.as_bytes();
-    let mut i = 0usize;
-    while i < bytes.len() {
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        let start = i;
-        while i < bytes.len()
-            && !bytes[i].is_ascii_whitespace()
-            && bytes[i] != b'='
-            && bytes[i] != b'/'
-            && bytes[i] != b'>'
-        {
-            i += 1;
-        }
-        if i <= start {
-            i += 1;
-            continue;
-        }
-        let name = raw[start..i].to_ascii_lowercase();
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= bytes.len() || bytes[i] != b'=' {
-            attrs.push((name, String::new()));
-            continue;
-        }
-        i += 1;
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= bytes.len() {
-            attrs.push((name, String::new()));
-            break;
-        }
-        let value = if bytes[i] == b'"' || bytes[i] == b'\'' {
-            let q = bytes[i];
-            i += 1;
-            let vstart = i;
-            while i < bytes.len() && bytes[i] != q {
-                i += 1;
-            }
-            let v = decode_entities(&raw[vstart..i]);
-            if i < bytes.len() {
-                i += 1;
-            }
-            v
-        } else {
-            let vstart = i;
-            while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' {
-                i += 1;
-            }
-            decode_entities(&raw[vstart..i])
-        };
-        attrs.push((name, value));
-    }
-    attrs
-}
-
-fn is_void_tag(name: &str) -> bool {
-    matches!(
-        name,
-        "area" | "base" | "br" | "col" | "embed" | "hr" | "img" | "input" | "link" | "meta"
-            | "param" | "source" | "track" | "wbr"
-    )
-}
-
-fn parse_html(html: &str) -> Node {
-    let mut root = Node {
-        name: String::new(),
-        attrs: Vec::new(),
-        children: Vec::new(),
-    };
-    let mut stack: Vec<Node> = Vec::new();
-    let mut rest = html;
-    while !rest.is_empty() {
-        let Some(lt) = rest.find('<') else {
-            let text = decode_entities(rest);
-            if !text.is_empty() {
-                push_child(&mut root, &mut stack, Child::Text(text));
-            }
-            break;
-        };
-        if lt > 0 {
-            let text = decode_entities(&rest[..lt]);
-            if !text.is_empty() {
-                push_child(&mut root, &mut stack, Child::Text(text));
-            }
-            rest = &rest[lt..];
-        }
-        if rest.starts_with("<!--") {
-            if let Some(end) = rest.find("-->") {
-                rest = &rest[end + 3..];
-            } else {
-                break;
-            }
-            continue;
-        }
-        let Some(gt) = rest.find('>') else {
-            let text = decode_entities(rest);
-            push_child(&mut root, &mut stack, Child::Text(text));
-            break;
-        };
-        let tag = &rest[1..gt];
-        rest = &rest[gt + 1..];
-        let trimmed = tag.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Some(closing) = trimmed.strip_prefix('/') {
-            let name = closing
-                .trim()
-                .split(|c: char| c.is_whitespace())
-                .next()
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            if let Some(pos) = stack.iter().rposition(|n| n.name == name) {
-                while stack.len() > pos {
-                    let node = stack.pop().expect("stack len checked");
-                    push_child(&mut root, &mut stack, Child::Node(node));
-                }
-            }
-            continue;
-        }
-        let name_end = trimmed
-            .find(|c: char| c.is_whitespace() || c == '/')
-            .unwrap_or(trimmed.len());
-        let name = trimmed[..name_end].to_ascii_lowercase();
-        if name.is_empty() {
-            continue;
-        }
-        let attrs_raw = if name_end < trimmed.len() {
-            trimmed[name_end..].trim_start_matches('/').trim()
-        } else {
-            ""
-        };
-        let attrs = parse_attrs(attrs_raw);
-        let self_closing = trimmed.ends_with('/') || is_void_tag(&name);
-        let node = Node {
-            name,
-            attrs,
-            children: Vec::new(),
-        };
-        if self_closing {
-            push_child(&mut root, &mut stack, Child::Node(node));
-        } else {
-            stack.push(node);
-        }
-    }
-    while let Some(node) = stack.pop() {
-        push_child(&mut root, &mut stack, Child::Node(node));
-    }
-    root
-}
-
-fn push_child(root: &mut Node, stack: &mut [Node], child: Child) {
-    if let Some(parent) = stack.last_mut() {
-        parent.children.push(child);
-    } else {
-        root.children.push(child);
-    }
-}
+use super::native_html_parse::{parse_html, Child, Node};
 
 fn attr<'a>(node: &'a Node, name: &str) -> Option<&'a str> {
     node.attrs
@@ -400,7 +190,12 @@ fn is_block_node(node: &Node) -> bool {
     )
 }
 
-fn figure_from_node(node: &Node, images: &HashMap<String, PdfImageAsset>, fallback_alt: &str) -> NativeBlock {
+fn figure_from_node(
+    node: &Node,
+    images: &HashMap<String, PdfImageAsset>,
+    fallback_alt: &str,
+    link: Option<String>,
+) -> NativeBlock {
     let img = if node.name == "img" { Some(node) } else { find_descendant(node, "img") };
     let Some(img) = img else {
         let alt = if fallback_alt.is_empty() {
@@ -429,10 +224,11 @@ fn figure_from_node(node: &Node, images: &HashMap<String, PdfImageAsset>, fallba
         return NativeBlock::MissingImage(label);
     };
     let portrait = class_contains(node, "portrait") || image.height > image.width;
-    NativeBlock::Figure(super::native_doc::FigureBlock {
+    NativeBlock::Figure(FigureBlock {
         image,
         alt,
         portrait,
+        link,
     })
 }
 
@@ -520,11 +316,11 @@ fn convert_block(node: &Node, images: &HashMap<String, PdfImageAsset>) -> Vec<Ht
             let block = if class_contains(node, "video-card") {
                 video_card_from_node(node, images)
             } else {
-                figure_from_node(node, images, "")
+                figure_from_node(node, images, "", None)
             };
             vec![HtmlPiece::Block(block)]
         }
-        "img" => vec![HtmlPiece::Block(figure_from_node(node, images, ""))],
+        "img" => vec![HtmlPiece::Block(figure_from_node(node, images, "", None))],
         "hr" => vec![HtmlPiece::Block(NativeBlock::HorizontalRule)],
         "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
             let level = match node.name.as_str() {
@@ -553,24 +349,11 @@ fn convert_block(node: &Node, images: &HashMap<String, PdfImageAsset>) -> Vec<Ht
             }
         }
         "ul" | "ol" => {
-            let ordered = node.name == "ol";
-            let mut items = Vec::new();
-            for child in &node.children {
-                let Child::Node(li) = child else { continue };
-                if li.name == "li" {
-                    let spans = collect_inline_nodes(&li.children, images);
-                    if !plain_text_spans(&spans).is_empty() {
-                        items.push(spans);
-                    }
-                }
-            }
-            if items.is_empty() {
+            let list = list_from_html_node(node, images);
+            if list.items.is_empty() {
                 Vec::new()
             } else {
-                vec![HtmlPiece::Block(NativeBlock::List(super::native_doc::ListBlock {
-                    ordered,
-                    items,
-                }))]
+                vec![HtmlPiece::Block(NativeBlock::List(list))]
             }
         }
         "table" => {
@@ -602,8 +385,9 @@ fn convert_block(node: &Node, images: &HashMap<String, PdfImageAsset>) -> Vec<Ht
                 };
                 return vec![HtmlPiece::Block(NativeBlock::MissingImage(label))];
             }
-            let has_block_child = node.children.iter().any(|c| {
-                matches!(c, Child::Node(n) if is_block_node(n))
+            let has_block_child = node.children.iter().any(|c| match c {
+                Child::Node(n) => is_block_node(n) || has_img_descendant(n),
+                Child::Text(_) => false,
             });
             if has_block_child {
                 convert_children_sequence(&node.children, images)
@@ -634,6 +418,181 @@ fn plain_text_raw(nodes: &[Child]) -> String {
     out
 }
 
+fn list_from_html_node(node: &Node, images: &HashMap<String, PdfImageAsset>) -> ListBlock {
+    let ordered = node.name == "ol";
+    let start = attr(node, "start")
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(1);
+    let mut items = Vec::new();
+    for child in &node.children {
+        let Child::Node(li) = child else { continue };
+        if li.name != "li" {
+            continue;
+        }
+        let pieces = convert_children_sequence(&li.children, images);
+        let mut blocks = Vec::new();
+        let mut pending: Vec<InlineSpan> = Vec::new();
+        for piece in pieces {
+            match piece {
+                HtmlPiece::Inline(spans) => pending.extend(spans),
+                HtmlPiece::Block(NativeBlock::Paragraph(spans)) => {
+                    if !plain_text_spans(&pending).is_empty() {
+                        blocks.push(ListItemBlock::Paragraph(std::mem::take(&mut pending)));
+                    } else {
+                        pending.clear();
+                    }
+                    blocks.push(ListItemBlock::Paragraph(spans));
+                }
+                HtmlPiece::Block(NativeBlock::List(list)) => {
+                    if !plain_text_spans(&pending).is_empty() {
+                        blocks.push(ListItemBlock::Paragraph(std::mem::take(&mut pending)));
+                    } else {
+                        pending.clear();
+                    }
+                    blocks.push(ListItemBlock::List(list));
+                }
+                HtmlPiece::Block(NativeBlock::Figure(fig)) => {
+                    if !plain_text_spans(&pending).is_empty() {
+                        blocks.push(ListItemBlock::Paragraph(std::mem::take(&mut pending)));
+                    } else {
+                        pending.clear();
+                    }
+                    blocks.push(ListItemBlock::Figure(fig));
+                }
+                HtmlPiece::Block(NativeBlock::MissingImage(label)) => {
+                    pending.push(InlineSpan {
+                        text: label,
+                        muted: true,
+                        ..Default::default()
+                    });
+                }
+                HtmlPiece::Block(NativeBlock::BlockQuote(spans)) => pending.extend(spans),
+                HtmlPiece::Block(NativeBlock::CodeBlock { text, .. }) => {
+                    pending.push(InlineSpan {
+                        text,
+                        code: true,
+                        ..Default::default()
+                    });
+                }
+                HtmlPiece::Block(_) => {}
+            }
+        }
+        if !plain_text_spans(&pending).is_empty() {
+            blocks.push(ListItemBlock::Paragraph(pending));
+        }
+        if !blocks.is_empty() {
+            items.push(ListItem { task: None, blocks });
+        }
+    }
+    ListBlock {
+        ordered,
+        start,
+        items,
+    }
+}
+
+fn has_img_descendant(node: &Node) -> bool {
+    if node.name == "img" {
+        return true;
+    }
+    node.children.iter().any(|c| match c {
+        Child::Node(n) => has_img_descendant(n),
+        Child::Text(_) => false,
+    })
+}
+
+fn flush_pending(out: &mut Vec<HtmlPiece>, pending: &mut Vec<InlineSpan>) {
+    if !plain_text_spans(pending).is_empty() {
+        out.push(HtmlPiece::Inline(std::mem::take(pending)));
+    } else {
+        pending.clear();
+    }
+}
+
+fn convert_inline_with_images(
+    nodes: &[Child],
+    images: &HashMap<String, PdfImageAsset>,
+    style: &mut InlineStyle,
+    pending: &mut Vec<InlineSpan>,
+    out: &mut Vec<HtmlPiece>,
+) {
+    for child in nodes {
+        match child {
+            Child::Text(text) => push_text_span(pending, text, style),
+            Child::Node(node) if node.name == "img" => {
+                flush_pending(out, pending);
+                out.push(HtmlPiece::Block(figure_from_node(
+                    node,
+                    images,
+                    "",
+                    style.link.clone(),
+                )));
+            }
+            Child::Node(node) if is_block_node(node) => {
+                flush_pending(out, pending);
+                out.extend(convert_block(node, images));
+            }
+            Child::Node(node) if has_img_descendant(node) => match node.name.as_str() {
+                "a" => {
+                    let old = style.link.clone();
+                    if let Some(href) = attr(node, "href") {
+                        if super::native_doc::safe_link_url(href).is_some() {
+                            style.link = Some(href.trim().to_string());
+                        }
+                    }
+                    convert_inline_with_images(&node.children, images, style, pending, out);
+                    style.link = old;
+                }
+                "strong" | "b" => {
+                    let old = style.bold;
+                    style.bold = true;
+                    convert_inline_with_images(&node.children, images, style, pending, out);
+                    style.bold = old;
+                }
+                "em" | "i" => {
+                    let old = style.italic;
+                    style.italic = true;
+                    convert_inline_with_images(&node.children, images, style, pending, out);
+                    style.italic = old;
+                }
+                "s" | "del" => {
+                    let old = style.strike;
+                    style.strike = true;
+                    convert_inline_with_images(&node.children, images, style, pending, out);
+                    style.strike = old;
+                }
+                "code" | "kbd" => {
+                    let old = style.code;
+                    style.code = true;
+                    convert_inline_with_images(&node.children, images, style, pending, out);
+                    style.code = old;
+                }
+                "span" => {
+                    let old = style.muted;
+                    if class_contains(node, "img-missing")
+                        || class_contains(node, "embed-placeholder")
+                    {
+                        style.muted = true;
+                    }
+                    convert_inline_with_images(&node.children, images, style, pending, out);
+                    style.muted = old;
+                }
+                _ => {
+                    convert_inline_with_images(&node.children, images, style, pending, out);
+                }
+            },
+            Child::Node(_) => {
+                collect_inline_into(
+                    std::slice::from_ref(child),
+                    images,
+                    style,
+                    pending,
+                );
+            }
+        }
+    }
+}
+
 fn convert_children_sequence(
     children: &[Child],
     images: &HashMap<String, PdfImageAsset>,
@@ -641,30 +600,8 @@ fn convert_children_sequence(
     let mut out = Vec::new();
     let mut pending = Vec::new();
     let mut style = InlineStyle::default();
-    for child in children {
-        match child {
-            Child::Text(text) => push_text_span(&mut pending, text, &style),
-            Child::Node(node) if is_block_node(&node) => {
-                if !plain_text_spans(&pending).is_empty() {
-                    out.push(HtmlPiece::Inline(std::mem::take(&mut pending)));
-                } else {
-                    pending.clear();
-                }
-                out.extend(convert_block(node, images));
-            }
-            Child::Node(_) => {
-                collect_inline_into(
-                    std::slice::from_ref(child),
-                    images,
-                    &mut style,
-                    &mut pending,
-                );
-            }
-        }
-    }
-    if !plain_text_spans(&pending).is_empty() {
-        out.push(HtmlPiece::Inline(pending));
-    }
+    convert_inline_with_images(children, images, &mut style, &mut pending, &mut out);
+    flush_pending(&mut out, &mut pending);
     out
 }
 

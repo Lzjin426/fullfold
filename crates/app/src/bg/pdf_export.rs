@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
+use std::time::Instant;
 
 use crate::api::{Item, ItemKind};
 use crate::bg::{Msg, MsgSink, SharedBackend};
@@ -119,7 +120,12 @@ fn attr_values(text: &str, attr: &str) -> Vec<String> {
     out
 }
 
-fn collect_images(item_dir: &Path, item: &Item, markdown: &str) -> HashMap<String, PdfImageAsset> {
+fn collect_images(
+    item_dir: &Path,
+    item: &Item,
+    markdown: &str,
+    started: Instant,
+) -> Result<HashMap<String, PdfImageAsset>, String> {
     let mut map = HashMap::new();
     let mut candidates: Vec<(String, Option<(u32, u32)>)> = Vec::new();
     for image in &item.inline_images {
@@ -159,6 +165,7 @@ fn collect_images(item_dir: &Path, item: &Item, markdown: &str) -> HashMap<Strin
         }
     }
     for (key, hint) in candidates {
+        crate::platform::pdf::check_pdf_elapsed(started)?;
         let Some(normalized) = crate::pdf_export::normalize_image_dest(&key) else {
             continue;
         };
@@ -172,7 +179,8 @@ fn collect_images(item_dir: &Path, item: &Item, markdown: &str) -> HashMap<Strin
             map.insert(normalized, asset);
         }
     }
-    map
+    crate::platform::pdf::check_pdf_elapsed(started)?;
+    Ok(map)
 }
 
 fn is_http_url(raw: &str) -> bool {
@@ -207,11 +215,13 @@ fn collect_video_assets(
     backend: &SharedBackend,
     item: &Item,
     images: &mut HashMap<String, PdfImageAsset>,
-) -> HashMap<String, PdfVideoAsset> {
+    started: Instant,
+) -> Result<HashMap<String, PdfVideoAsset>, String> {
     let mut assets = HashMap::new();
     let mut thumb: Option<PdfImageAsset> = None;
     let mut thumb_key: Option<String> = None;
     for video in item.effective_videos() {
+        crate::platform::pdf::check_pdf_elapsed(started)?;
         let link = [
             video.page_url.as_str(),
             video.media_url.as_deref().unwrap_or(""),
@@ -256,7 +266,8 @@ fn collect_video_assets(
             },
         );
     }
-    assets
+    crate::platform::pdf::check_pdf_elapsed(started)?;
+    Ok(assets)
 }
 
 fn video_item_markdown(item: &Item) -> String {
@@ -340,11 +351,15 @@ fn export_one_pdf(
     font_preset: &str,
     downloads: &Path,
 ) -> Result<PathBuf, String> {
+    let started = Instant::now();
     let id = id.to_string();
     let item = backend.item(&id).map_err(|e| e.to_string())?;
+    crate::platform::pdf::check_pdf_elapsed(started)?;
     let (markdown, item_dir, highlights) = load_pdf_source(backend, &item)?;
-    let mut images = collect_images(&item_dir, &item, &markdown);
-    let video_assets = collect_video_assets(backend, &item, &mut images);
+    crate::platform::pdf::check_pdf_elapsed(started)?;
+    let mut images = collect_images(&item_dir, &item, &markdown, started)?;
+    let video_assets = collect_video_assets(backend, &item, &mut images, started)?;
+    crate::platform::pdf::check_pdf_elapsed(started)?;
     let is_video = item.kind == ItemKind::Video;
     let title = title_override
         .map(str::trim)
@@ -388,14 +403,34 @@ fn export_one_pdf(
         std::process::id()
     ));
     let _ = std::fs::remove_file(&temp);
+    crate::platform::pdf::check_pdf_elapsed(started)?;
     #[cfg(target_os = "macos")]
-    let render_result = crate::platform::pdf::render_document_to_pdf(&document, &images, &temp);
+    let render_result = crate::platform::pdf::render_document_to_pdf(
+        &document, &images, &temp, started,
+    );
     #[cfg(not(target_os = "macos"))]
     let render_result = {
-        let html = crate::pdf_export::render_a4_html(&document, &images);
-        crate::platform::pdf::print_html_to_pdf(&html, &temp)
+        let html = match crate::platform::pdf::check_pdf_elapsed(started) {
+            Ok(()) => crate::pdf_export::render_a4_html(&document, &images),
+            Err(err) => {
+                let _ = std::fs::remove_file(&temp);
+                return Err(err);
+            }
+        };
+        let result = crate::platform::pdf::print_html_to_pdf(&html, &temp);
+        if result.is_ok() {
+            if let Err(err) = crate::platform::pdf::check_pdf_elapsed(started) {
+                let _ = std::fs::remove_file(&temp);
+                return Err(err);
+            }
+        }
+        result
     };
     if let Err(err) = render_result {
+        let _ = std::fs::remove_file(&temp);
+        return Err(err);
+    }
+    if let Err(err) = crate::platform::pdf::check_pdf_elapsed(started) {
         let _ = std::fs::remove_file(&temp);
         return Err(err);
     }

@@ -1,168 +1,74 @@
 //! 跨平台 A4 PDF 输出通道。
 //!
 //! Windows 走 WebView2 无头 `PrintToPdf`（隐藏 Win32 宿主 + 独立 STA 线程，保持原实现不动）；
-//! macOS 走原生 CoreGraphics PDF context + CoreText 直接排版绘制（后台线程同步完成，
-//! 不依赖 WebKit 打印/主线程/隐藏窗口，详见 `pdf/macos.rs`）。
+//! macOS 走原生 CoreGraphics + CoreText 渲染，并在写入阶段限制 64MB，使用 CGPDFDocument 解析校验。
 //! Linux/Wasm 返回明确人话提示。
 
 use std::path::Path;
+use std::time::{Duration, Instant};
+
+/// 单次导出的硬安全上限（与原生排版共享）。
+pub(crate) const PDF_EXPORT_TIMEOUT_SECS: u64 = 25;
+#[cfg(any(target_os = "macos", test))]
+pub(super) const PDF_MAX_BYTES: usize = 64 * 1024 * 1024;
+#[cfg(any(target_os = "macos", test))]
+pub(super) const PDF_MAX_PAGES: usize = 200;
+
+/// 所有 PDF 生成/排版循环的统一截止时间检查。
+pub(crate) fn check_pdf_elapsed(started: Instant) -> Result<(), String> {
+    if started.elapsed() > Duration::from_secs(PDF_EXPORT_TIMEOUT_SECS) {
+        Err(format!(
+            "A4 PDF 导出超时（超过 {PDF_EXPORT_TIMEOUT_SECS} 秒），已取消"
+        ))
+    } else {
+        Ok(())
+    }
+}
 
 /// 当前平台是否已接通真实 PDF 输出。
 pub(crate) fn supported() -> bool {
     cfg!(any(target_os = "windows", target_os = "macos"))
 }
 
-/// 单次导出的硬安全上限。
+/// 解析前快速检查：只认文件头与大小，不做对象布局假设；页数/A4/内容由平台解析器校验。
 #[cfg(any(target_os = "macos", test))]
-pub(super) const PDF_MAX_BYTES: usize = 64 * 1024 * 1024;
-#[cfg(any(target_os = "macos", test))]
-pub(super) const PDF_MAX_PAGES: usize = 200;
-#[cfg(any(target_os = "macos", test))]
-pub(super) const PDF_MIN_CONTENT_STREAM_BYTES: usize = 24;
-
-#[cfg(any(target_os = "macos", test))]
-fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() || haystack.len() < needle.len() {
-        return None;
-    }
-    haystack.windows(needle.len()).position(|w| w == needle)
-}
-
-/// 统计 PDF 页面对象（排除 `/Type /Pages`），用于页数上限与非空校验。
-#[cfg(any(target_os = "macos", test))]
-fn count_pdf_pages(bytes: &[u8]) -> usize {
-    let needle = b"/Type";
-    let mut count = 0usize;
-    let mut from = 0usize;
-    while let Some(rel) = find_subslice(&bytes[from..], needle) {
-        let mut j = from + rel + needle.len();
-        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-            j += 1;
-        }
-        if bytes[j..].starts_with(b"/Page") {
-            let after = j + b"/Page".len();
-            if after >= bytes.len() || !bytes[after].is_ascii_alphanumeric() {
-                count += 1;
-            }
-        }
-        from += rel + needle.len();
-    }
-    count
-}
-
-#[cfg(any(target_os = "macos", test))]
-fn max_pdf_stream_length(bytes: &[u8]) -> usize {
-    let needle = b"/Length";
-    let mut max_len = 0usize;
-    let mut from = 0usize;
-    while let Some(rel) = find_subslice(&bytes[from..], needle) {
-        let start = from + rel;
-        let mut j = start + needle.len();
-        if j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
-            from = j;
-            continue;
-        }
-        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-            j += 1;
-        }
-        let mut value = 0usize;
-        let mut saw_digit = false;
-        while j < bytes.len() && bytes[j].is_ascii_digit() {
-            saw_digit = true;
-            value = value.saturating_mul(10).saturating_add((bytes[j] - b'0') as usize);
-            j += 1;
-        }
-        if saw_digit {
-            max_len = max_len.max(value);
-        }
-        from = j.max(start + needle.len());
-    }
-    max_len
-}
-
-#[cfg(any(target_os = "macos", test))]
-fn pdf_has_meaningful_content(bytes: &[u8]) -> bool {
-    let max_len = max_pdf_stream_length(bytes);
-    let has_resource = find_subslice(bytes, b"/Font").is_some()
-        || find_subslice(bytes, b"/Subtype /Image").is_some()
-        || find_subslice(bytes, b"/Subtype/Image").is_some()
-        || find_subslice(bytes, b"/XObject").is_some();
-    (has_resource && max_len >= PDF_MIN_CONTENT_STREAM_BYTES)
-        || max_len >= PDF_MIN_CONTENT_STREAM_BYTES * 3
-}
-
-/// 提取所有 `/MediaBox [...]` 数值，校验为 A4 竖版（允许 2pt 误差）。
-#[cfg(any(target_os = "macos", test))]
-fn pdf_has_a4_media_box(bytes: &[u8]) -> bool {
-    let needle = b"/MediaBox";
-    let mut from = 0usize;
-    let mut found = 0usize;
-    let mut all_a4 = true;
-    while let Some(rel) = find_subslice(&bytes[from..], needle) {
-        let mut j = from + rel + needle.len();
-        from = j;
-        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-            j += 1;
-        }
-        if j >= bytes.len() || bytes[j] != b'[' {
-            continue;
-        }
-        j += 1;
-        let mut nums = [0.0f64; 4];
-        let mut n = 0usize;
-        while j < bytes.len() && n < 4 {
-            while j < bytes.len() && (bytes[j].is_ascii_whitespace() || bytes[j] == b',') {
-                j += 1;
-            }
-            if j >= bytes.len() || bytes[j] == b']' {
-                break;
-            }
-            let start = j;
-            while j < bytes.len()
-                && !bytes[j].is_ascii_whitespace()
-                && bytes[j] != b']'
-                && bytes[j] != b','
-            {
-                j += 1;
-            }
-            let token = std::str::from_utf8(&bytes[start..j]).unwrap_or("");
-            if let Ok(v) = token.parse::<f64>() {
-                nums[n] = v;
-                n += 1;
-            } else {
-                n = 0;
-                break;
-            }
-        }
-        if n == 4 {
-            found += 1;
-            let w = (nums[2] - nums[0]).abs();
-            let h = (nums[3] - nums[1]).abs();
-            if (w - 595.28).abs() > 2.0 || (h - 841.89).abs() > 2.0 {
-                all_a4 = false;
-            }
-        }
-    }
-    found > 0 && all_a4
-}
-
-/// 校验生成的 PDF 字节：文件头、大小上限、页数上限、A4 竖版、至少一页且非全空白。
-#[cfg(any(target_os = "macos", test))]
-pub(super) fn validate_pdf_bytes(
-    bytes: &[u8],
+pub(super) fn validate_pdf_preflight(
+    header: &[u8],
+    size_bytes: usize,
     max_bytes: usize,
-    max_pages: usize,
-) -> Result<usize, String> {
-    if bytes.len() < 5 || &bytes[..5] != b"%PDF-" {
+) -> Result<(), String> {
+    if header.len() < 5 || &header[..5] != b"%PDF-" {
         return Err("生成的 PDF 文件无效".to_string());
     }
-    if bytes.len() > max_bytes {
+    if size_bytes > max_bytes {
         return Err(format!(
             "PDF 输出超过大小上限（{} MB），已取消导出",
             max_bytes / (1024 * 1024)
         ));
     }
-    let pages = count_pdf_pages(bytes);
+    Ok(())
+}
+
+/// 平台解析器读出的真实页数/页面框/加密/内容流结果校验（纯逻辑，可在 Windows 单测）。
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn validate_parsed_pdf(
+    pages: usize,
+    all_a4: bool,
+    encrypted: bool,
+    has_content: bool,
+    size_bytes: usize,
+    max_bytes: usize,
+    max_pages: usize,
+) -> Result<usize, String> {
+    if size_bytes > max_bytes {
+        return Err(format!(
+            "PDF 输出超过大小上限（{} MB），已取消导出",
+            max_bytes / (1024 * 1024)
+        ));
+    }
+    if encrypted {
+        return Err("生成的 PDF 已加密，无法校验".to_string());
+    }
     if pages == 0 {
         return Err("生成的 PDF 没有有效页面".to_string());
     }
@@ -171,27 +77,106 @@ pub(super) fn validate_pdf_bytes(
             "PDF 页数 {pages} 超过上限 {max_pages}，已拒绝发布"
         ));
     }
-    if !pdf_has_meaningful_content(bytes) {
+    if !has_content {
         return Err("生成的 PDF 内容为空（全部为空白页），已取消导出".to_string());
     }
-    if !pdf_has_a4_media_box(bytes) {
+    if !all_a4 {
         return Err("生成的 PDF 页面尺寸不是 A4 竖版（595.28×841.89pt）".to_string());
     }
     Ok(pages)
 }
 
-/// 落盘后校验 PDF 文件；失败时由调用方删除临时文件且不发布。
+/// 校验 A4 页面框（纯逻辑，允许 ±2pt）。
 #[cfg(any(target_os = "macos", test))]
+pub(super) fn pdf_box_is_a4(width: f64, height: f64) -> bool {
+    (width.abs() - 595.28).abs() <= 2.0 && (height.abs() - 841.89).abs() <= 2.0
+}
+
+/// 落盘后 Mac 真实解析校验：文件头/大小预检 + CGPDFDocument 页数与每页 MediaBox + 内容流存在。
+/// 不依赖未压缩明文对象布局（兼容对象流、间接 /Length、间接 /MediaBox）。
+#[cfg(target_os = "macos")]
 pub(super) fn validate_pdf_file(path: &Path) -> Result<usize, String> {
+    use std::io::Read;
+    use std::ptr::NonNull;
+
+    use objc2_core_foundation::CFURL;
+    use objc2_core_graphics::{
+        CGPDFArray, CGPDFBox, CGPDFDictionary, CGPDFDocument, CGPDFPage, CGPDFStream,
+        CGPDFStreamRef,
+    };
+
     let meta = std::fs::metadata(path).map_err(|e| format!("读取生成的 PDF 失败：{e}"))?;
-    if meta.len() > PDF_MAX_BYTES as u64 {
-        return Err(format!(
-            "PDF 输出超过大小上限（{} MB），已取消导出",
-            PDF_MAX_BYTES / (1024 * 1024)
-        ));
+    let size_bytes = meta.len() as usize;
+    let mut file = std::fs::File::open(path).map_err(|e| format!("读取生成的 PDF 失败：{e}"))?;
+    let mut header = [0u8; 8];
+    let n = file
+        .read(&mut header)
+        .map_err(|e| format!("读取生成的 PDF 失败：{e}"))?;
+    validate_pdf_preflight(&header[..n], size_bytes, PDF_MAX_BYTES)?;
+    drop(file);
+
+    let url = CFURL::from_file_path(path)
+        .ok_or_else(|| "生成的 PDF 文件路径无法解析".to_string())?;
+    let doc = CGPDFDocument::with_url(Some(&url))
+        .ok_or_else(|| "生成的 PDF 无法解析（文件损坏或不是 PDF）".to_string())?;
+    let encrypted = CGPDFDocument::is_encrypted(Some(&doc));
+    let pages = CGPDFDocument::number_of_pages(Some(&doc));
+    if encrypted || pages == 0 || pages > PDF_MAX_PAGES {
+        return validate_parsed_pdf(pages, true, encrypted, true, size_bytes, PDF_MAX_BYTES, PDF_MAX_PAGES);
     }
-    let bytes = std::fs::read(path).map_err(|e| format!("读取生成的 PDF 失败：{e}"))?;
-    validate_pdf_bytes(&bytes, PDF_MAX_BYTES, PDF_MAX_PAGES)
+    let mut all_a4 = true;
+    let mut all_pages_have_content = true;
+    for page_no in 1..=pages {
+        let Some(page) = CGPDFDocument::page(Some(&doc), page_no) else {
+            return Err("生成的 PDF 页面读取失败".to_string());
+        };
+        let rect = CGPDFPage::box_rect(Some(&page), CGPDFBox::MediaBox);
+        if !pdf_box_is_a4(rect.size.width, rect.size.height) {
+            all_a4 = false;
+        }
+        let dict = CGPDFPage::dictionary(Some(&page));
+        let mut page_has_content = false;
+        if !dict.is_null() {
+            let key = unsafe {
+                NonNull::new_unchecked(c"Contents".as_ptr().cast_mut())
+            };
+            let stream_has_data = |stream: CGPDFStreamRef| -> bool {
+                !stream.is_null()
+                    && unsafe { CGPDFStream::data(stream, std::ptr::null_mut()) }
+                        .is_some_and(|data| data.length() > 0)
+            };
+            let mut stream: CGPDFStreamRef = std::ptr::null_mut();
+            if unsafe { CGPDFDictionary::stream(dict, key, &mut stream) } && stream_has_data(stream) {
+                page_has_content = true;
+            } else {
+                let mut array = std::ptr::null_mut();
+                if unsafe { CGPDFDictionary::array(dict, key, &mut array) } && !array.is_null() {
+                    let count = unsafe { CGPDFArray::count(array) };
+                    for idx in 0..count {
+                        let mut item: CGPDFStreamRef = std::ptr::null_mut();
+                        if unsafe { CGPDFArray::stream(array, idx, &mut item) }
+                            && stream_has_data(item)
+                        {
+                            page_has_content = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if !page_has_content {
+            all_pages_have_content = false;
+        }
+    }
+    validate_parsed_pdf(
+        pages,
+        all_a4,
+        encrypted,
+        all_pages_have_content,
+        size_bytes,
+        PDF_MAX_BYTES,
+        PDF_MAX_PAGES,
+    )
 }
 
 #[cfg(target_os = "windows")]
@@ -523,8 +508,9 @@ pub(crate) fn render_document_to_pdf(
     doc: &crate::pdf_export::PdfDocument<'_>,
     images: &std::collections::HashMap<String, crate::pdf_export::PdfImageAsset>,
     dest: &Path,
+    started: Instant,
 ) -> Result<(), String> {
-    macos::render_document_to_pdf(doc, images, dest)
+    macos::render_document_to_pdf(doc, images, dest, started)
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
@@ -534,43 +520,46 @@ pub(crate) fn print_html_to_pdf(_html: &str, _dest: &Path) -> Result<(), String>
 
 #[cfg(test)]
 mod tests {
-    use super::{validate_pdf_bytes, PDF_MAX_BYTES};
+    use super::{
+        pdf_box_is_a4, validate_parsed_pdf, validate_pdf_preflight, PDF_MAX_BYTES,
+        PDF_MAX_PAGES,
+    };
 
-    const A4: &[u8] = b"/MediaBox [0 0 595.28 841.89]\n";
-
-    fn valid_pdf(body: &[u8]) -> Vec<u8> {
-        let mut out = Vec::from(&b"%PDF-1.7\n"[..]);
-        out.extend_from_slice(A4);
-        out.extend_from_slice(body);
-        out
+    #[test]
+    fn parsed_pdf_validation_checks_a4_pages_content_encryption_and_size() {
+        assert_eq!(
+            validate_parsed_pdf(3, true, false, true, 120_000, PDF_MAX_BYTES, PDF_MAX_PAGES)
+                .unwrap(),
+            3
+        );
+        let err = validate_parsed_pdf(0, true, false, true, 100, 2048, 10).unwrap_err();
+        assert!(err.contains("有效页面"), "err={err}");
+        let err = validate_parsed_pdf(11, true, false, true, 100, 4096, 10).unwrap_err();
+        assert!(err.contains("超过上限"), "err={err}");
+        let err = validate_parsed_pdf(1, true, false, true, 100, 2048, 10);
+        assert!(err.is_ok());
+        let err = validate_parsed_pdf(1, true, false, false, 100, 2048, 10).unwrap_err();
+        assert!(err.contains("空白页"), "err={err}");
+        let err = validate_parsed_pdf(1, false, false, true, 100, 2048, 10).unwrap_err();
+        assert!(err.contains("A4"), "err={err}");
+        let err = validate_parsed_pdf(1, true, true, true, 100, 2048, 10).unwrap_err();
+        assert!(err.contains("加密"), "err={err}");
+        let err = validate_parsed_pdf(1, true, false, true, 4096, 2048, 10).unwrap_err();
+        assert!(err.contains("大小上限"), "err={err}");
     }
 
     #[test]
-    fn pdf_validation_checks_a4_header_size_pages_and_content() {
-        let valid = valid_pdf(b"/Type /Pages /Count 1\n/Type /Page\n/Font /F1\n/Length 128\n");
-        assert_eq!(validate_pdf_bytes(&valid, 2048, 10).unwrap(), 1);
-        assert!(validate_pdf_bytes(b"not a pdf", 2048, 10).is_err());
-        let blank = valid_pdf(b"/Type /Pages /Count 1\n/Type /Page\n/Length 11\n");
-        let err = validate_pdf_bytes(&blank, 2048, 10).unwrap_err();
-        assert!(err.contains("空白页"), "err={err}");
-        let mut many = Vec::from(&b"%PDF-1.7\n"[..]);
-        many.extend_from_slice(A4);
-        for _ in 0..11 {
-            many.extend_from_slice(b"/Type /Page\n/Font\n/Length 128\n");
-        }
-        let err = validate_pdf_bytes(&many, 4096, 10).unwrap_err();
-        assert!(err.contains("超过上限"), "err={err}");
-        let mut letter = Vec::from(&b"%PDF-1.7\n/MediaBox [0 0 612 792]\n"[..]);
-        letter.extend_from_slice(b"/Type /Page\n/Font\n/Length 128\n");
-        let err = validate_pdf_bytes(&letter, 2048, 10).unwrap_err();
-        assert!(err.contains("A4"), "err={err}");
-        let mut no_box = Vec::from(&b"%PDF-1.7\n"[..]);
-        no_box.extend_from_slice(b"/Type /Page\n/Font\n/Length 128\n");
-        assert!(validate_pdf_bytes(&no_box, 2048, 10).is_err());
-        let mut big = valid.clone();
-        big.resize(valid.len() + 100, b' ');
-        let err = validate_pdf_bytes(&big, valid.len() + 10, 10).unwrap_err();
-        assert!(err.contains("大小上限"), "err={err}");
-        assert!(PDF_MAX_BYTES >= 32 * 1024 * 1024);
+    fn preflight_accepts_compressed_or_object_stream_shaped_pdf() {
+        let compressed_shaped = b"%PDF-1.5\n1 0 obj << /Type /ObjStm /Filter /FlateDecode >> endobj\n%%EOF\n";
+        assert!(validate_pdf_preflight(compressed_shaped, compressed_shaped.len(), 2048).is_ok());
+        assert!(validate_pdf_preflight(b"not a pdf", 9, 2048).is_err());
+        assert!(validate_pdf_preflight(b"%PDF-1.7\n", 4096, 2048)
+            .unwrap_err()
+            .contains("大小上限"));
+        assert!(pdf_box_is_a4(595.28, 841.89));
+        assert!(pdf_box_is_a4(595.276, 841.889));
+        assert!(!pdf_box_is_a4(612.0, 792.0));
+        assert_ne!(PDF_MAX_BYTES, 0);
+        assert_eq!(PDF_MAX_PAGES, 200);
     }
 }

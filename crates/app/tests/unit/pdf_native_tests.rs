@@ -1,16 +1,19 @@
 use std::collections::HashMap;
 
 use super::native_doc::{
-    InlineSpan, NativeBlock, NativeDocument, build_native_document,
+    InlineSpan, ListItemBlock, NativeBlock, NativeDocument, build_native_document,
+    build_native_document_at,
 };
 use super::native_layout::{
     BODY_LINE_H, BODY_SIZE, CAPTION_SIZE, CONTENT_H, CONTENT_W, CODE_SIZE, FOOTER_BASELINE_Y,
     FOOTER_SIZE, MARGIN_BOTTOM, MARGIN_SIDE, MARGIN_TOP, MAX_PAGES, META_SIZE, PAGE_H, PAGE_W,
-    Rgb, TITLE_SIZE, TABLE_BORDER, TEXT, body_font_choice, body_postscript, check_page_limit,
-    choose_video_link, decode_data_url, fit_image_within, footer_domain, footer_page_label,
-    heading_metrics, mono_postscript, should_compact_sparse_tail, split_line_count, ui_postscript,
-    underline_rgb,
+    Rgb, TITLE_SIZE, TABLE_BORDER, TEXT, body_font_choice, body_postscript, bounded_write_fits,
+    check_page_limit, choose_video_link, data_url_decoded_len, decode_data_url, figure_needs_split,
+    fit_image_within, footer_domain, footer_page_label, heading_metrics, mono_postscript,
+    prepare_image_budget, should_attempt_tight, should_compact_sparse_tail, split_line_count,
+    split_row_lines, ui_postscript, underline_rgb, video_card_needs_split,
 };
+use std::time::{Duration, Instant};
 use super::{
     PdfDocument, PdfImageAsset, PdfVideoAsset, source_domain,
 };
@@ -297,4 +300,223 @@ fn native_document_keeps_raw_html_image_and_strips_scripts() {
         b,
         NativeBlock::Figure(f) if f.portrait && f.alt == "原始图片"
     )));
+}
+
+fn dump_blocks(blocks: &[NativeBlock]) -> String {
+    format!("{blocks:?}")
+}
+
+fn item_paragraph_texts(item: &super::native_doc::ListItem) -> Vec<String> {
+    item.blocks
+        .iter()
+        .filter_map(|b| match b {
+            ListItemBlock::Paragraph(spans) => {
+                Some(spans.iter().map(|s| s.text.as_str()).collect::<String>())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn nested_lists_preserve_outer_inner_and_following_paragraph() {
+    let body = "- outer a\n  - inner b\n  - inner c\n- outer d\n\nsecond paragraph";
+    let doc = sample_doc(body, &[], false, empty_videos());
+    let native = build_native_document(&doc, &HashMap::new());
+    let list = native
+        .blocks
+        .iter()
+        .find_map(|b| match b {
+            NativeBlock::List(l) => Some(l),
+            _ => None,
+        })
+        .expect("top-level list");
+    assert!(!list.ordered);
+    assert_eq!(list.items.len(), 2, "outer items must be preserved");
+    assert_eq!(item_paragraph_texts(&list.items[0]), vec!["outer a"]);
+    let nested = list.items[0]
+        .blocks
+        .iter()
+        .find_map(|b| match b {
+            ListItemBlock::List(nested) => Some(nested),
+            _ => None,
+        })
+        .expect("nested list attached to outer a");
+    assert_eq!(nested.items.len(), 2);
+    assert_eq!(item_paragraph_texts(&nested.items[0]), vec!["inner b"]);
+    assert_eq!(item_paragraph_texts(&nested.items[1]), vec!["inner c"]);
+    assert_eq!(item_paragraph_texts(&list.items[1]), vec!["outer d"]);
+    let paragraphs: Vec<String> = native
+        .blocks
+        .iter()
+        .filter_map(|b| match b {
+            NativeBlock::Paragraph(spans) => {
+                Some(spans.iter().map(|s| s.text.as_str()).collect::<String>())
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(paragraphs.iter().any(|p| p.trim() == "second paragraph"));
+    assert!(!dump_blocks(&native.blocks).contains("outer dsecond"));
+}
+
+#[test]
+fn task_lists_ordered_start_nested_and_loose_multi_paragraph_items() {
+    let body = "3. third\n4. fourth\n\n分开一\n\n- [x] done task\n- [ ] open task\n\n分开二\n\n- loose one\n\n  second paragraph of loose\n\n分开三\n\n- outer\n  1. step one\n  2. step two\n";
+    let doc = sample_doc(body, &[], false, empty_videos());
+    let native = build_native_document(&doc, &HashMap::new());
+    let lists: Vec<&super::native_doc::ListBlock> = native
+        .blocks
+        .iter()
+        .filter_map(|b| match b {
+            NativeBlock::List(l) => Some(l),
+            _ => None,
+        })
+        .collect();
+    assert!(lists.iter().any(|l| l.ordered && l.start == 3 && l.items.len() == 2));
+    let tasks = lists
+        .iter()
+        .find(|l| l.items.len() == 2 && l.items.iter().all(|i| i.task.is_some()))
+        .expect("task list");
+    assert_eq!(tasks.items[0].task, Some(true));
+    assert_eq!(tasks.items[1].task, Some(false));
+    for item in &tasks.items {
+        for text in item_paragraph_texts(item) {
+            assert!(!text.contains('☑') && !text.contains('☐'), "task marker leaked: {text}");
+        }
+    }
+    let loose = lists
+        .iter()
+        .find(|l| l.items.iter().any(|i| item_paragraph_texts(i).iter().any(|t| t.contains("loose one"))))
+        .expect("loose list");
+    assert_eq!(item_paragraph_texts(&loose.items[0]).len(), 2);
+    assert!(item_paragraph_texts(&loose.items[0])
+        .iter()
+        .any(|t| t.contains("second paragraph of loose")));
+    let nested_ordered = lists
+        .iter()
+        .flat_map(|l| l.items.iter())
+        .flat_map(|i| i.blocks.iter())
+        .find_map(|b| match b {
+            ListItemBlock::List(l) if l.ordered && l.start == 1 => Some(l),
+            _ => None,
+        })
+        .expect("nested ordered list");
+    assert_eq!(nested_ordered.items.len(), 2);
+    assert_eq!(item_paragraph_texts(&nested_ordered.items[0]), vec!["step one"]);
+}
+
+#[test]
+fn inline_linked_and_raw_html_images_render_as_real_figures() {
+    let body = "文字前 ![图注](files/inline/hero.jpg) 文字后\n\n[![链接图](files/inline/forest.jpg)](https://example.org/x)\n\n<p>原始前 <a href=\"https://example.org/y\"><img src=\"files/inline/hero.jpg\" alt=\"行内原始图\"></a> 原始后</p>\n";
+    let mut images = HashMap::new();
+    images.insert(
+        "files/inline/hero.jpg".to_string(),
+        PdfImageAsset {
+            data_url: "data:image/jpeg;base64,SEVSTw==".to_string(),
+            width: 1818,
+            height: 1213,
+        },
+    );
+    images.insert(
+        "forest.jpg".to_string(),
+        PdfImageAsset {
+            data_url: "data:image/jpeg;base64,Rk9SRVNU".to_string(),
+            width: 463,
+            height: 720,
+        },
+    );
+    let doc = sample_doc(body, &[], false, empty_videos());
+    let native = build_native_document(&doc, &images);
+    let figures: Vec<&super::native_doc::FigureBlock> = native
+        .blocks
+        .iter()
+        .filter_map(|b| match b {
+            NativeBlock::Figure(f) => Some(f),
+            _ => None,
+        })
+        .collect();
+    assert!(figures.iter().any(|f| f.alt == "图注" && !f.portrait && f.link.is_none()));
+    assert!(figures
+        .iter()
+        .any(|f| f.alt == "链接图" && f.portrait && f.link.as_deref() == Some("https://example.org/x")));
+    assert!(figures
+        .iter()
+        .any(|f| f.alt == "行内原始图" && f.link.as_deref() == Some("https://example.org/y")));
+    // 上下文顺序：文字前 → 图 → 文字后。
+    let before = native.blocks.iter().position(|b| match b {
+        NativeBlock::Paragraph(spans) => spans.iter().any(|s| s.text.contains("文字前")),
+        _ => false,
+    });
+    let fig = native.blocks.iter().position(|b| matches!(b, NativeBlock::Figure(f) if f.alt == "图注"));
+    let after = native.blocks.iter().position(|b| match b {
+        NativeBlock::Paragraph(spans) => spans.iter().any(|s| s.text.contains("文字后")),
+        _ => false,
+    });
+    assert!(before.is_some() && fig.is_some() && after.is_some());
+    assert!(before < fig && fig < after);
+    assert!(!dump_blocks(&native.blocks).contains("![图注]"));
+}
+
+#[test]
+fn safety_budget_rows_images_timeout_and_tight_skip_helpers() {
+    assert_eq!(split_row_lines(100, 42), vec![(0, 42), (42, 42), (84, 16)]);
+    assert_eq!(split_row_lines(5, 42), vec![(0, 5)]);
+    assert!(split_row_lines(0, 42).is_empty());
+    let covered: usize = split_row_lines(137, 30).iter().map(|(_, n)| *n).sum();
+    assert_eq!(covered, 137);
+    assert!(figure_needs_split(430.0, 400.0, CONTENT_H));
+    assert!(!figure_needs_split(291.0, 20.0, CONTENT_H));
+    assert!(video_card_needs_split(265.0, 600.0, CONTENT_H));
+    assert!(!video_card_needs_split(240.0, 28.0, CONTENT_H));
+    assert!(bounded_write_fits(100, 20, 120));
+    assert!(!bounded_write_fits(100, 21, 120));
+    assert!(!bounded_write_fits(usize::MAX, 1, 120));
+    assert_eq!(data_url_decoded_len("data:image/png;base64,aGVsbG8="), Some(5));
+    let mut images = HashMap::new();
+    for key in ["files/inline/a.png", "a.png"] {
+        images.insert(
+            key.to_string(),
+            PdfImageAsset {
+                data_url: "data:image/png;base64,aGVsbG8=".to_string(),
+                width: 1,
+                height: 1,
+            },
+        );
+    }
+    assert_eq!(prepare_image_budget(&images, 5).unwrap(), 5);
+    assert!(prepare_image_budget(&images, 4).unwrap_err().contains("上限"));
+    assert!(should_attempt_tight(Duration::from_secs(10), 25, 8));
+    assert!(!should_attempt_tight(Duration::from_secs(18), 25, 8));
+    let doc = sample_doc("正文", &[], false, empty_videos());
+    let expired = Instant::now() - Duration::from_secs(40);
+    let err = build_native_document_at(&doc, &HashMap::new(), expired).unwrap_err();
+    assert!(err.contains("超时"), "err={err}");
+}
+
+#[test]
+fn raw_html_nested_list_preserves_structure() {
+    let body = "<ul><li>outer<ul><li>inner</li></ul></li></ul>";
+    let doc = sample_doc(body, &[], false, empty_videos());
+    let native = build_native_document(&doc, &HashMap::new());
+    let list = native
+        .blocks
+        .iter()
+        .find_map(|b| match b {
+            NativeBlock::List(l) => Some(l),
+            _ => None,
+        })
+        .expect("raw html list");
+    assert_eq!(list.items.len(), 1);
+    assert_eq!(item_paragraph_texts(&list.items[0]), vec!["outer"]);
+    let nested = list.items[0]
+        .blocks
+        .iter()
+        .find_map(|b| match b {
+            ListItemBlock::List(l) => Some(l),
+            _ => None,
+        })
+        .expect("nested raw html list");
+    assert_eq!(nested.items.len(), 1);
+    assert_eq!(item_paragraph_texts(&nested.items[0]), vec!["inner"]);
 }

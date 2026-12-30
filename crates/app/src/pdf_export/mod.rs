@@ -132,9 +132,15 @@ mod markdown;
 #[cfg(any(target_os = "macos", test))]
 pub(crate) mod native_doc;
 #[cfg(any(target_os = "macos", test))]
+mod native_markdown;
+#[cfg(any(target_os = "macos", test))]
+mod native_summary;
+#[cfg(any(target_os = "macos", test))]
 pub(crate) mod native_types;
 #[cfg(any(target_os = "macos", test))]
 mod native_html;
+#[cfg(any(target_os = "macos", test))]
+mod native_html_parse;
 #[cfg(any(target_os = "macos", test))]
 pub(crate) mod native_layout;
 mod raw_html;

@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ptr;
+use std::time::Instant;
 
 use objc2_core_foundation::{
     CFAttributedString, CFMutableAttributedString, CFNumber, CFRange, CFRetained, CFString, CFType,
@@ -112,6 +113,7 @@ impl ColorCache {
 pub(crate) struct TextEngine {
     fonts: FontCache,
     colors: ColorCache,
+    started: Instant,
 }
 
 #[derive(Debug, Clone)]
@@ -153,10 +155,11 @@ fn set_attr(attr: &CFMutableAttributedString, range: CFRange, key: &CFString, va
 }
 
 impl TextEngine {
-    pub(crate) fn new(preset: &str, resolved: Option<&str>) -> Self {
+    pub(crate) fn new(preset: &str, resolved: Option<&str>, started: Instant) -> Self {
         Self {
             fonts: FontCache::new(preset, resolved),
             colors: ColorCache::new(),
+            started,
         }
     }
 
@@ -206,6 +209,7 @@ impl TextEngine {
         spec: &TextSpec,
         width: f64,
     ) -> Result<BuiltText, String> {
+        crate::platform::pdf::check_pdf_elapsed(self.started)?;
         let mut full_text = String::new();
         for span in spans {
             full_text.push_str(&span.text);
@@ -297,6 +301,7 @@ impl TextEngine {
         let mut lines = Vec::new();
         let mut start = 0isize;
         while start < total {
+            crate::platform::pdf::check_pdf_elapsed(self.started)?;
             if lines.len() >= 4000 {
                 return Err("PDF 文本行数异常，已取消导出".to_string());
             }

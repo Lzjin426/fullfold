@@ -52,6 +52,13 @@ pub(crate) enum DrawOp {
         w: f64,
         h: f64,
     },
+    LinkRect {
+        url: String,
+        x: f64,
+        top_y: f64,
+        w: f64,
+        h: f64,
+    },
 }
 
 #[derive(Default)]
@@ -234,6 +241,13 @@ pub(crate) fn draw_page(
                 );
                 CGContext::draw_image(Some(ctx), rect, Some(image));
             }
+            DrawOp::LinkRect {
+                url,
+                x,
+                top_y,
+                w,
+                h,
+            } => add_link_rect(ctx, url, *x, *top_y, *w, *h),
         }
     }
     draw_footer(ctx, text, domain, page_no, total)

@@ -25,6 +25,7 @@ pub(crate) struct FigureBlock {
     pub image: NativeImage,
     pub alt: String,
     pub portrait: bool,
+    pub link: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -37,7 +38,21 @@ pub(crate) struct VideoCardBlock {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ListBlock {
     pub ordered: bool,
-    pub items: Vec<Vec<InlineSpan>>,
+    pub start: u64,
+    pub items: Vec<ListItem>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ListItem {
+    pub task: Option<bool>,
+    pub blocks: Vec<ListItemBlock>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum ListItemBlock {
+    Paragraph(Vec<InlineSpan>),
+    List(ListBlock),
+    Figure(FigureBlock),
 }
 
 #[derive(Debug, Clone, Default)]
