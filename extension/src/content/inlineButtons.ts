@@ -30,7 +30,12 @@ import { classifyCaptureError } from '../lib/captureThrottle';
 import { createInlineButton, type InlineButtonHandle } from './inlineButton';
 import { xArticlePreview } from '../lib/x';
 import { showToast } from './ui';
-import { pinterestCardIsVideo, pinterestPinIsVideo } from '../lib/sites/pinterestMedia';
+import {
+  PINTEREST_CLOSEUP_SELECTOR,
+  pinterestCardIsVideo,
+  pinterestCloseupElement,
+  pinterestPinIsVideo,
+} from '../lib/sites/pinterestMedia';
 import { unsplashPageKind } from '../lib/sites/unsplashUrl';
 import { githubPageKind } from '../lib/sites/githubUrl';
 import { isWechatUrl } from '../lib/sites/wechatUrl';
@@ -347,14 +352,11 @@ function mutationRelevant(record: MutationRecord, site: InlineSite): boolean {
         return true;
       }
     } else if (site === 'pinterest') {
+      const pinTargets = `[data-testid="pin"], [data-testid="pin-card"], ${PINTEREST_CLOSEUP_SELECTOR}, [data-testid="grid"], .PinCard`;
       if (
-        el.matches(
-          '[data-testid="pin"], [data-testid="pin-card"], [data-testid="pin-closeup"], [data-testid="closeup"], [data-testid="grid"], .PinCard, main',
-        ) ||
-        el.querySelector(
-          '[data-testid="pin"], [data-testid="pin-card"], [data-testid="pin-closeup"], [data-testid="closeup"], [data-testid="grid"]',
-        ) ||
-        targetEl?.closest('[data-testid="pin"], [data-testid="pin-closeup"], [data-testid="closeup"], [data-testid="grid"], main')
+        el.matches(`${pinTargets}, main`) ||
+        el.querySelector(pinTargets) ||
+        targetEl?.closest(`${pinTargets}, main`)
       ) {
         return true;
       }
@@ -1598,7 +1600,7 @@ const PINTEREST_CARD_SELECTORS =
 function isPinterestInlineCard(card: Element, all: Element[]): boolean {
   if (
     card.closest(
-      'header, nav, footer, [data-testid="related-pins"], [data-testid*="related" i], [data-testid="pin-closeup"], [data-testid="closeup"]',
+      `header, nav, footer, [data-testid="related-pins"], [data-testid*="related" i], ${PINTEREST_CLOSEUP_SELECTOR}`,
     )
   ) {
     return false;
@@ -1614,7 +1616,7 @@ function isPinterestInlineCard(card: Element, all: Element[]): boolean {
 function scanPinterest(): void {
   const url = currentUrl();
   const theme = currentTheme('pinterest');
-  const closeup = document.querySelector('[data-testid="pin-closeup"], [data-testid="closeup"]');
+  const closeup = pinterestCloseupElement(document);
   if (closeup && pinterestPinIsVideo(document, url)) {
     removeDetailHandles('pinterest-pin');
   } else if (closeup) {

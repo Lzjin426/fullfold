@@ -5,11 +5,24 @@ import { findAdapter } from '../src/lib/sites/registry';
 import {
   cleanPinterestUrl,
   parsePinterestContent,
+  parsePinterestPinDetail,
   pinterestPageKind,
   pinterestPinId,
   pinterestSiteAdapter,
   upgradePinterestImageUrl,
 } from '../src/lib/sites/pinterest';
+import {
+  MULTISITE2_URLS,
+  PINTEREST_CLOSEUP_AD,
+  PINTEREST_CLOSEUP_AVATAR,
+  PINTEREST_CLOSEUP_OG,
+  PINTEREST_CLOSEUP_ORIGINAL,
+  PINTEREST_CLOSEUP_PREVIEW,
+  PINTEREST_CLOSEUP_RELATED,
+  PINTEREST_CLOSEUP_VIDEO_POSTER,
+  buildPinterestCloseupPage,
+  buildPinterestCloseupVideoPage,
+} from './capture-quality/multisite2-fixtures';
 
 const PIN_URL = 'https://www.pinterest.com/pin/123456789012345678/';
 const BOARD_URL = 'https://www.pinterest.com/alice/home-decor/';
@@ -125,6 +138,62 @@ describe('Pinterest 适配', () => {
     );
     expect(result.article.snapshotHtml).not.toContain('avatar.jpg');
     expect(result.article.snapshotHtml).not.toContain('related.jpg');
+  });
+
+  it('新版图片作品 closeup 容器：只读当前主图升级原图，忽略 og/预览/相关推荐/广告/视频/头像', async () => {
+    const doc = new DOMParser().parseFromString(buildPinterestCloseupPage(), 'text/html');
+    const url = MULTISITE2_URLS.pinterestCloseup;
+    const content = parsePinterestContent(doc, url);
+    expect(content?.kind).toBe('pin');
+    expect(content?.mediaKind).toBe('image');
+    // 页面真实 src 是 1200x 预览；入库与收集必须升级为 originals，不能拿 og:image 或相关推荐冒充。
+    expect(content?.images).toEqual([PINTEREST_CLOSEUP_ORIGINAL]);
+    for (const noise of [
+      PINTEREST_CLOSEUP_PREVIEW,
+      PINTEREST_CLOSEUP_OG,
+      PINTEREST_CLOSEUP_RELATED,
+      PINTEREST_CLOSEUP_AD,
+      PINTEREST_CLOSEUP_VIDEO_POSTER,
+      PINTEREST_CLOSEUP_AVATAR,
+    ]) {
+      expect(content?.images).not.toContain(noise);
+    }
+    const candidate = parsePinterestPinDetail(doc, url);
+    expect(candidate?.image).toBe(PINTEREST_CLOSEUP_ORIGINAL);
+    expect(candidate?.sourceUrl).toBe(url);
+    const result = await pinterestSiteAdapter.extractArticle(doc, window, url, {});
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.article.cover).toBe(PINTEREST_CLOSEUP_ORIGINAL);
+    expect(result.article.inlineImages).toEqual([PINTEREST_CLOSEUP_ORIGINAL]);
+    expect(result.article.markdown).toContain('合成描述文本。');
+    expect(result.article.markdown).toContain(PINTEREST_CLOSEUP_ORIGINAL);
+    for (const noise of [
+      '/1200x/',
+      PINTEREST_CLOSEUP_OG,
+      PINTEREST_CLOSEUP_RELATED,
+      PINTEREST_CLOSEUP_AD,
+      PINTEREST_CLOSEUP_VIDEO_POSTER,
+      PINTEREST_CLOSEUP_AVATAR,
+    ]) {
+      expect(result.article.markdown).not.toContain(noise);
+    }
+    expect(result.article.snapshotHtml).toContain(PINTEREST_CLOSEUP_ORIGINAL);
+    expect(result.article.snapshotHtml).not.toContain(PINTEREST_CLOSEUP_RELATED);
+  });
+
+  it('新版视频作品 closeup 容器判为 video，不收封面当图片且 inline 提取拒绝', async () => {
+    const doc = new DOMParser().parseFromString(buildPinterestCloseupVideoPage(), 'text/html');
+    const url = MULTISITE2_URLS.pinterestCloseup;
+    const content = parsePinterestContent(doc, url);
+    expect(content?.mediaKind).toBe('video');
+    expect(parsePinterestPinDetail(doc, url)).toBeNull();
+    const collected = await pinterestSiteAdapter.collectImages?.(doc, window, url, {});
+    expect(collected?.images).toEqual([]);
+    const probe = pinterestSiteAdapter.probe(doc, url);
+    expect(probe?.mediaKind).toBe('video');
+    const extraction = await pinterestSiteAdapter.extractArticle(doc, window, url, {});
+    expect(extraction.ok).toBe(true);
   });
 
   it('图板页：按网格顺序收齐 pin 原图并去重', async () => {

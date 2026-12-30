@@ -5,6 +5,24 @@
  */
 export type PinterestMediaKind = 'image' | 'video';
 
+/**
+ * Pinterest 图片/视频作品页主图容器单一真相源：
+ * - 旧页面是 data-testid=pin-closeup / closeup / closeup-image；
+ * - 新版真实图片作品页是 section#closeup-image-container-<pinId>，旧 data-testid 已移除，
+ *   只剩 data-testid=closeup-metadata-details-flex 在元数据区。
+ */
+export const PINTEREST_CLOSEUP_SELECTOR = [
+  '[data-testid="pin-closeup"]',
+  '[data-testid="closeup"]',
+  '[data-testid="pin-closeup-image"]',
+  '[data-testid="closeup-image"]',
+  'section[id^="closeup-image-container-"]',
+].join(', ');
+
+export function pinterestCloseupElement(doc: Document): Element | null {
+  return doc.querySelector(PINTEREST_CLOSEUP_SELECTOR);
+}
+
 const VIDEO_NODE_SELECTOR = [
   'video',
   'video source',
@@ -66,9 +84,7 @@ export function pinterestPinIsVideo(doc: Document, pageUrl: string): boolean {
   }
   if (kind !== 'pin') return false;
   if (pinterestDocumentHasVideoMeta(doc)) return true;
-  const closeup = doc.querySelector(
-    '[data-testid="pin-closeup"], [data-testid="closeup"], [data-testid="closeup-content"], [data-testid="closeup-image"]',
-  );
+  const closeup = pinterestCloseupElement(doc);
   if (closeup) return pinterestScopeHasVideo(closeup);
   const main = doc.querySelector('main');
   if (main) return pinterestScopeHasVideo(main);

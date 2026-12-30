@@ -18,6 +18,7 @@ export const MULTISITE2_URLS = {
   githubIssue: 'https://github.com/alice/fullfold-demo/issues/42',
   pinterestPin: 'https://www.pinterest.com/pin/111222333/',
   pinterestBoard: 'https://www.pinterest.com/alice/home-decor/',
+  pinterestCloseup: 'https://uk.pinterest.com/pin/900000000000000001/',
   bilibiliVideo: 'https://www.bilibili.com/video/BV1Example0001',
   wechatArticle: 'https://mp.weixin.qq.com/s/exampleArticleToken',
   zhihuColumn: 'https://zhuanlan.zhihu.com/p/654321',
@@ -197,6 +198,72 @@ export function buildPinterestCardsHtml(): string {
         </a>
       </div>
     </div>`;
+}
+
+export const PINTEREST_CLOSEUP_ID = '900000000000000001';
+export const PINTEREST_CLOSEUP_PREVIEW = 'https://i.pinimg.com/1200x/aa/bb/cc/example-main.jpg';
+export const PINTEREST_CLOSEUP_ORIGINAL = 'https://i.pinimg.com/originals/aa/bb/cc/example-main.jpg';
+export const PINTEREST_CLOSEUP_OG = 'https://i.pinimg.com/236x/ee/ff/11/example-og.jpg';
+export const PINTEREST_CLOSEUP_RELATED = 'https://i.pinimg.com/originals/dd/ee/ff/example-related.jpg';
+export const PINTEREST_CLOSEUP_AD = 'https://i.pinimg.com/originals/22/33/44/example-ad.jpg';
+export const PINTEREST_CLOSEUP_VIDEO_POSTER = 'https://i.pinimg.com/originals/55/66/77/example-video.jpg';
+export const PINTEREST_CLOSEUP_AVATAR = 'https://i.pinimg.com/75x75_RS/11/22/33/example-avatar.jpg';
+
+/** 新版真实 Pinterest 图片作品页结构：旧 data-testid=closeup 已移除，主图容器是 section#closeup-image-container-<id>。 */
+export function buildPinterestCloseupPage(): string {
+  return page(
+    '合成图片作品 | Pinterest',
+    `<meta property="og:title" content="合成图片作品">
+     <meta property="og:description" content="合成描述文本。">
+     <meta property="og:image" content="${PINTEREST_CLOSEUP_OG}">`,
+    `
+    <header data-testid="header"><nav>Pinterest 顶部导航</nav></header>
+    <main>
+      <section id="closeup-image-container-${PINTEREST_CLOSEUP_ID}">
+        <img src="${PINTEREST_CLOSEUP_PREVIEW}"
+          srcset="${PINTEREST_CLOSEUP_PREVIEW} 2x" alt="合成主图">
+      </section>
+      <div data-testid="closeup-metadata-details-flex">
+        <h1>合成图片作品</h1>
+        <p>合成描述文本。</p>
+        <img src="${PINTEREST_CLOSEUP_AVATAR}" alt="头像">
+      </div>
+      <div data-testid="related-pins">
+        <div data-grid-item data-pin-id="900000000000000002">
+          <a href="/pin/900000000000000002/"><img src="${PINTEREST_CLOSEUP_RELATED}" alt="相关推荐"></a>
+        </div>
+        <div data-grid-item aria-label="Sponsored">
+          <a href="/pin/900000000000000003/"><img src="${PINTEREST_CLOSEUP_AD}" alt="广告"></a>
+        </div>
+        <div data-grid-item aria-label="Promoted">
+          <a href="/pin/900000000000000004/"><img src="${PINTEREST_CLOSEUP_AD}" alt="推广"></a>
+        </div>
+        <div data-grid-item data-pin-id="900000000000000005">
+          <a href="/pin/900000000000000005/">
+            <video poster="${PINTEREST_CLOSEUP_VIDEO_POSTER}"></video>
+            <img src="${PINTEREST_CLOSEUP_VIDEO_POSTER}" alt="视频推荐">
+          </a>
+        </div>
+      </div>
+    </main>
+    <footer>Pinterest 页脚噪声</footer>`,
+  );
+}
+
+/** 新版真实主图容器为视频：不能当图片作品注入或收封面。 */
+export function buildPinterestCloseupVideoPage(): string {
+  return page(
+    '合成视频作品 | Pinterest',
+    `<meta property="og:type" content="video.other">`,
+    `
+    <main>
+      <section id="closeup-image-container-${PINTEREST_CLOSEUP_ID}">
+        <video poster="${PINTEREST_CLOSEUP_VIDEO_POSTER}"></video>
+        <img src="${PINTEREST_CLOSEUP_VIDEO_POSTER}" alt="视频封面">
+      </section>
+      <div data-testid="closeup-metadata-details-flex"><h1>合成视频作品</h1></div>
+    </main>`,
+  );
 }
 
 export function buildPinterestDetailHtml(): string {

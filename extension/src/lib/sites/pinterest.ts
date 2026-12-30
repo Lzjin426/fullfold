@@ -13,7 +13,9 @@ import type { CollectedPageImage } from '../collect';
 import { attachSiteSnapshot } from './socialSnapshot';
 import { buildPinterestSnapshotDocument } from './pinterestSnapshot';
 import {
+  PINTEREST_CLOSEUP_SELECTOR,
   pinterestCardIsVideo,
+  pinterestCloseupElement,
   pinterestPinIsVideo,
   type PinterestMediaKind,
 } from './pinterestMedia';
@@ -223,7 +225,7 @@ function pinterestAuthorAvatar(doc: Document, base: string): string | null {
   for (const img of Array.from(doc.querySelectorAll('img'))) {
     if (
       img.closest(
-        'header, nav, [role="banner"], [data-testid*="header"], [data-test-id*="header"], [data-testid="related-pins"], [data-testid*="related"], [data-testid="pin-closeup-image"]',
+        `header, nav, [role="banner"], [data-testid*="header"], [data-test-id*="header"], [data-testid="related-pins"], [data-testid*="related"], ${PINTEREST_CLOSEUP_SELECTOR}`,
       )
     ) {
       continue;
@@ -247,14 +249,12 @@ export function parsePinterestContent(doc: Document, pageUrl: string): Pinterest
     if (url && !images.includes(url)) images.push(url);
   };
   if (kind === 'pin') {
-    // 主图容器优先；只有主容器拿不到时才退回 og:image，最后才整页兜底扫描，
-    // 避免把相关推荐/更多灵感里的无关 pin 一起收进视觉库，也避免同一 pin 重复收两张。
-    for (const img of Array.from(
-      doc.querySelectorAll(
-        '[data-testid="pin-closeup-image"] img, [data-testid="closeup-image"] img, [data-testid="pin-closeup"] img, [data-testid="closeup"] img',
-      ),
-    )) {
-      pushImage(img);
+    // 主图容器优先（含新版 section#closeup-image-container）；只有主容器拿不到时才退回
+    // og:image，最后才整页兜底扫描，避免把相关推荐/更多灵感里的无关 pin 收进视觉库。
+    const closeup = pinterestCloseupElement(doc);
+    if (closeup) {
+      const picked = pickPinterestImage(closeup, base);
+      if (picked) images.push(picked);
     }
     if (images.length === 0) {
       const og = metaContent(doc, 'meta[property="og:image"]');
@@ -657,9 +657,7 @@ export function parsePinterestPinDetail(doc: Document, pageUrl: string): Pintere
   if (pinterestPinIsVideo(doc, pageUrl)) return null;
   const base = doc.baseURI && doc.baseURI !== 'about:blank' ? doc.baseURI : pageUrl;
   const scope =
-    doc.querySelector(
-      '[data-testid="pin-closeup"], [data-testid="closeup"], [data-testid="pin-closeup-image"], [data-testid="closeup-image"]',
-    ) ?? doc.querySelector('main') ?? doc;
+    pinterestCloseupElement(doc) ?? doc.querySelector('main') ?? doc;
   let image = pickPinterestImage(scope, base);
   if (!image) {
     const og = metaContent(doc, 'meta[property="og:image"]');

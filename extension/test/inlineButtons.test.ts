@@ -25,6 +25,7 @@ import {
   inlineSiteEnabled,
 } from '../src/lib/contentSettings';
 import { MSG_INLINE_CAPTURE } from '../src/lib/contentMessages';
+import { runInlineExtraction } from '../src/lib/inlineExtract';
 import type { InlineButtonHandle } from '../src/content/inlineButton';
 import {
   handleInlineStorageChange,
@@ -32,6 +33,18 @@ import {
   scanInlineButtons,
   uninstallInlineButtons,
 } from '../src/content/inlineButtons';
+import {
+  MULTISITE2_URLS,
+  PINTEREST_CLOSEUP_AD,
+  PINTEREST_CLOSEUP_ID,
+  PINTEREST_CLOSEUP_OG,
+  PINTEREST_CLOSEUP_ORIGINAL,
+  PINTEREST_CLOSEUP_PREVIEW,
+  PINTEREST_CLOSEUP_RELATED,
+  PINTEREST_CLOSEUP_VIDEO_POSTER,
+  buildPinterestCloseupPage,
+  buildPinterestCloseupVideoPage,
+} from './capture-quality/multisite2-fixtures';
 
 const sent: Array<Record<string, unknown>> = [];
 let stored: Record<string, unknown> = {};
@@ -1766,5 +1779,118 @@ describe('X 回复动作栏有额外操作时的折行与双版共存', () => {
     } finally {
       dev.uninstallInlineButtons();
     }
+  });
+});
+
+describe('Pinterest 新版图片作品页内收原图', () => {
+  async function loadDev() {
+    vi.resetModules();
+    Object.assign(chrome.runtime, { getManifest: () => ({ version_name: '0.2.14-dev+test' }) });
+    return import('../src/content/inlineButtons');
+  }
+
+  it('真实 closeup 容器内双版各一个 Dev/正式入口，只指当前图片且一次 Dev 点击只保存该图', async () => {
+    const dev = await loadDev();
+    document.body.innerHTML = buildPinterestCloseupPage();
+    try {
+      await installInlineButtons({ listenStorage: false, url: MULTISITE2_URLS.pinterestCloseup });
+      await dev.installInlineButtons({ listenStorage: false, url: MULTISITE2_URLS.pinterestCloseup });
+      const closeup = document.querySelector<HTMLElement>(
+        `#closeup-image-container-${PINTEREST_CLOSEUP_ID}`,
+      )!;
+      const releaseHost = closeup.querySelector<HTMLElement>('[data-fullfold-inline-host]')!;
+      const devHost = closeup.querySelector<HTMLElement>('[data-fullfold-inline-dev-host]')!;
+      expect(releaseHost).not.toBeNull();
+      expect(devHost).not.toBeNull();
+      expect(document.querySelectorAll('.ff-inline-host')).toHaveLength(2);
+      expect(document.querySelectorAll('[data-testid="related-pins"] .ff-inline-host')).toHaveLength(0);
+      expect(document.querySelectorAll('[data-grid-item] [data-fullfold-inline-host]')).toHaveLength(0);
+      expect(document.querySelectorAll('[data-grid-item] [data-fullfold-inline-dev-host]')).toHaveLength(0);
+      for (const host of [releaseHost, devHost]) {
+        expect(host.parentElement).toBe(closeup);
+        expect(host.getAttribute('data-fullfold-inline-kind')).toBe('pinterest-pin');
+        expect(host.getAttribute('data-ff-variant')).toBe('corner');
+        expect(host.getAttribute('data-ff-visible')).toBe('false');
+      }
+      expect(buttonOf(devHost).title).toContain('Fullfold Dev');
+      closeup.dispatchEvent(new MouseEvent('mouseenter'));
+      expect(devHost.getAttribute('data-ff-visible')).toBe('true');
+      expect(releaseHost.getAttribute('data-ff-visible')).toBe('true');
+
+      let marked: Element | null = null;
+      sendReply = () => {
+        marked = document.querySelector('[data-fullfold-inline-target]');
+        return { ok: true, outcome: 'saved' };
+      };
+      buttonOf(devHost).click();
+      await vi.waitFor(() => expect(devHost.getAttribute('data-ff-state')).toBe('saved'));
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toMatchObject({
+        type: MSG_INLINE_CAPTURE,
+        site: 'pinterest',
+        kind: 'pinterest-pin',
+      });
+      expect(marked).toBe(closeup);
+      expect(releaseHost.getAttribute('data-ff-state')).toBe('idle');
+
+      const result = await runInlineExtraction(document, window, {
+        site: 'pinterest',
+        kind: 'pinterest-pin',
+        selector: `#closeup-image-container-${PINTEREST_CLOSEUP_ID}`,
+        pageUrl: MULTISITE2_URLS.pinterestCloseup,
+        pageTitle: '合成图片作品 | Pinterest',
+      });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.article.inlineImages).toEqual([PINTEREST_CLOSEUP_ORIGINAL]);
+      expect(result.article.cover).toBe(PINTEREST_CLOSEUP_ORIGINAL);
+      expect(result.article.sourceUrl).toBe(MULTISITE2_URLS.pinterestCloseup);
+      for (const noise of [
+        PINTEREST_CLOSEUP_PREVIEW,
+        PINTEREST_CLOSEUP_OG,
+        PINTEREST_CLOSEUP_RELATED,
+        PINTEREST_CLOSEUP_AD,
+        PINTEREST_CLOSEUP_VIDEO_POSTER,
+      ]) {
+        expect(result.article.markdown).not.toContain(noise);
+      }
+      expect(result.article.markdown).not.toContain('/1200x/');
+      expect(result.article.markdown).toContain(PINTEREST_CLOSEUP_ORIGINAL);
+    } finally {
+      dev.uninstallInlineButtons();
+    }
+  });
+
+  it('新版视频作品主容器不注入任何入口，不把视频封面当图片作品', async () => {
+    const dev = await loadDev();
+    document.body.innerHTML = buildPinterestCloseupVideoPage();
+    try {
+      await installInlineButtons({ listenStorage: false, url: MULTISITE2_URLS.pinterestCloseup });
+      await dev.installInlineButtons({ listenStorage: false, url: MULTISITE2_URLS.pinterestCloseup });
+      expect(document.querySelectorAll('.ff-inline-host')).toHaveLength(0);
+    } finally {
+      dev.uninstallInlineButtons();
+    }
+  });
+
+  it('动作栏异步水合出 closeup 容器后由观察者补挂唯一入口，不依赖旧 testid', async () => {
+    document.body.innerHTML = `
+      <main>
+        <div data-testid="closeup-metadata-details-flex"><h1>合成图片作品</h1></div>
+      </main>`;
+    await installInlineButtons({ listenStorage: false, url: MULTISITE2_URLS.pinterestCloseup });
+    expect(hosts()).toHaveLength(0);
+    document.querySelector('main')!.insertAdjacentHTML(
+      'afterbegin',
+      `<section id="closeup-image-container-${PINTEREST_CLOSEUP_ID}">
+        <img src="${PINTEREST_CLOSEUP_PREVIEW}" alt="合成主图">
+      </section>`,
+    );
+    await vi.waitFor(() => expect(hosts()).toHaveLength(1));
+    const closeup = document.querySelector(`#closeup-image-container-${PINTEREST_CLOSEUP_ID}`)!;
+    expect(hosts()[0]!.parentElement).toBe(closeup);
+    expect(document.querySelector('[data-fullfold-inline-kind="pinterest-pin"]')).not.toBeNull();
+    scanInlineButtons();
+    expect(hosts()).toHaveLength(1);
   });
 });
