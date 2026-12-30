@@ -932,7 +932,9 @@ function renderArticle(
   }
   if (parsed.author) lines.push(tf('> 摄影师：{0}', parsed.author), '');
   if (parsed.description) lines.push(parsed.description, '');
-  lines.push(tf('[在 Unsplash 查看原页]({0})', parsed.items[0]?.sourceUrl ?? pageUrl));
+  const primarySource =
+    parsed.items[0]?.sourceUrl ?? (parsed.kind === 'photo' ? cleanPageUrl(pageUrl) : null);
+  if (primarySource) lines.push(tf('[在 Unsplash 查看原页]({0})', primarySource));
   const markdown = lines.join('\n').trim();
   const imageMeta: NonNullable<ExtractedArticle['imageMeta']> = {};
   for (const item of parsed.items) {
@@ -957,7 +959,7 @@ function renderArticle(
     text: markdown,
     inlineImages: parsed.items.map((item) => item.url),
     wordCount: markdown.length,
-    sourceUrl: parsed.items[0]?.sourceUrl ?? pageUrl,
+    sourceUrl: primarySource ?? '',
     imageMeta,
     ...(parsed.authorAvatarUrl ? { authorAvatarUrl: parsed.authorAvatarUrl } : {}),
   };

@@ -2523,7 +2523,8 @@ function handleSaveFinish(msg: SaveFinish): void {
       },
     });
   }
-  if (msg.duplicate && task) {
+  // 图片重复已由桌面端合并所选元数据且没有「重抓正文」语义，不显示无效动作。
+  if (msg.duplicate && task && task.kind !== 'images') {
     actions.push({
       label: t('更新标签/文件夹'),
       onClick: () => {

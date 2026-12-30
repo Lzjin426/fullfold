@@ -251,6 +251,9 @@ pub(crate) fn render_markdown_document(
     if let Some(author) = item.author.as_deref().filter(|author| !author.trim().is_empty()) {
         out.push_str(&format!("- 作者：{author}\n"));
     }
+    if let Some(date) = item.published_at.as_deref().filter(|date| !date.trim().is_empty()) {
+        out.push_str(&format!("- 发布时间：{date}\n"));
+    }
     if !item.tags.is_empty() {
         out.push_str(&format!("- 标签：{}\n", item.tags.join("、")));
     }

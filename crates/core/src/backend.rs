@@ -2893,6 +2893,63 @@ impl Fullfold {
         Ok(())
     }
 
+    /// 重复图片命中：真正合并本次选择的标签/文件夹/备注，并按「只补更完整信息」原则
+    /// 合并来源/作者/发布日期/摘要/EXIF；已有有效值绝不被列表页或更差数据覆盖。
+    #[allow(clippy::too_many_arguments)]
+    fn merge_duplicate_image(
+        &self,
+        existing: &str,
+        image: &CaptureImage,
+        source: &crate::api::CaptureSource,
+        resolved_source_url: Option<&str>,
+        live: Option<&capture::LiveVideoBytes>,
+        tags: &[String],
+        folders: &[FolderId],
+        note: &str,
+    ) -> Result<bool> {
+        let upgraded = if let Some(live) = live {
+            self.upgrade_existing_live(
+                existing,
+                LiveUpgradeSource::Bytes {
+                    bytes: &live.bytes,
+                    ext: &live.ext,
+                },
+                tags,
+                folders,
+                note,
+            )?
+        } else {
+            true
+        };
+        if !upgraded {
+            return Ok(false);
+        }
+        let located = self.locate(existing)?;
+        if located.trashed {
+            return Ok(false);
+        }
+        let mut item = read_item_json(&located.dir)?;
+        if item.kind != ItemKind::Image {
+            return Ok(false);
+        }
+        let changed = merge_duplicate_image_fields(
+            &mut item,
+            image,
+            source,
+            resolved_source_url,
+            tags,
+            folders,
+            note,
+        );
+        if changed {
+            let was_dirty = self.mark_dirty()?;
+            write_item_json(&located.dir, &item)?;
+            self.db()?.update_fields(&item, false)?;
+            self.finish_mutation(was_dirty)?;
+        }
+        Ok(true)
+    }
+
     /// 重复静态图命中时，把本次带上的伴生视频升级为实况：
     /// 补写不冲突的 `files/live.<ext>`、置 `is_live_photo/live_photo_video`、合并元数据并同步索引。
     /// 已存在的不同伴生文件绝不覆盖；回收站或非图片条目原样返回 `Ok(false)`。
@@ -3495,6 +3552,14 @@ impl Fullfold {
         let mut report = CaptureReport::default();
         let tags = normalize_tags(&payload.tags);
         let folders = self.valid_capture_folders(&payload.folders)?;
+        let requested_folders: std::collections::HashSet<&str> =
+            payload.folders.iter().map(String::as_str).collect();
+        if folders.len() < requested_folders.len() {
+            push_capture_warning(
+                &mut report.warnings,
+                "部分所选文件夹已不存在，未应用到本次保存",
+            );
+        }
         let note = payload.note.trim().to_string();
 
         for (index, image) in payload.images.iter().enumerate() {
@@ -3525,24 +3590,22 @@ impl Fullfold {
                     let (source_url, source_warning) =
                         resolve_image_source_url(image, &payload.source);
                     if let Some(existing) = existing {
-                        let upgraded = if let Some(live) = live_ready {
-                            self.upgrade_existing_live(
-                                &existing,
-                                LiveUpgradeSource::Bytes {
-                                    bytes: &live.bytes,
-                                    ext: &live.ext,
-                                },
-                                &tags,
-                                &folders,
-                                &note,
-                            )
-                        } else {
-                            Ok(true)
-                        };
-                        match upgraded {
-                            Ok(upgraded) => {
+                        match self.merge_duplicate_image(
+                            &existing,
+                            image,
+                            &payload.source,
+                            source_url.as_deref(),
+                            live_ready,
+                            &tags,
+                            &folders,
+                            &note,
+                        ) {
+                            Ok(merged) => {
                                 report.duplicates += 1;
-                                main_saved = upgraded;
+                                main_saved = merged;
+                                if merged && let Some(warning) = source_warning {
+                                    push_capture_warning(&mut report.warnings, warning);
+                                }
                             }
                             Err(error) => report.failed.push((image.url.clone(), reason(&error))),
                         }
@@ -6636,6 +6699,138 @@ fn url_filename(url: &str) -> Option<String> {
         .filter(|segment| !segment.is_empty())
         .last()
         .map(ToOwned::to_owned)
+}
+
+/// 重复图片元数据合并：标签/文件夹取并集、备注追加不丢新内容；
+/// 来源/作者/发布日期/摘要/EXIF 只从空值或明显不完整处补齐，现有更完整或有效值不覆盖。
+fn merge_duplicate_image_fields(
+    item: &mut ItemJson,
+    image: &CaptureImage,
+    source: &crate::api::CaptureSource,
+    resolved_source_url: Option<&str>,
+    tags: &[String],
+    folders: &[FolderId],
+    note: &str,
+) -> bool {
+    let mut changed = false;
+    for tag in tags {
+        if !item.tags.contains(tag) {
+            item.tags.push(tag.clone());
+            changed = true;
+        }
+    }
+    for folder in folders {
+        if !item.folders.contains(folder) {
+            item.folders.push(folder.clone());
+            changed = true;
+        }
+    }
+    let note = note.trim();
+    if !note.is_empty() {
+        let existing = item.note.trim();
+        if existing.is_empty() {
+            item.note = note.to_string();
+            changed = true;
+        } else if existing != note && !existing.contains(note) {
+            item.note = format!("{existing}\n\n{note}");
+            changed = true;
+        }
+    }
+    if item.status == ItemStatus::Inbox && !item.folders.is_empty() {
+        item.status = ItemStatus::Filed;
+        changed = true;
+    }
+    if let Some(candidate) = clean_option(resolved_source_url) {
+        let current = item.source_url.as_deref().map(str::trim).unwrap_or("");
+        let current_cleaned = crate::article::clean_source_url(current);
+        let current_invalid = !current.is_empty() && is_listing_or_home_source_url(current);
+        let current_dirty = !current.is_empty() && current_cleaned != current;
+        let better = current.is_empty()
+            || current_invalid
+            || (current_dirty && current_cleaned == candidate);
+        if better && current != candidate {
+            item.source_url = Some(candidate);
+            changed = true;
+        }
+    }
+    if item.author.as_deref().map(str::trim).unwrap_or("").is_empty() {
+        if let Some(author) = effective_image_author(image, source) {
+            item.author = Some(author);
+            changed = true;
+        }
+    }
+    if let Some(published) = clean_option(image.published_at.as_deref())
+        .or_else(|| clean_option(source.published_at.as_deref()))
+        && merge_published_at(&mut item.published_at, published)
+    {
+        changed = true;
+    }
+    if item.excerpt.as_deref().map(str::trim).unwrap_or("").is_empty() {
+        if let Some(excerpt) = clean_option(source.excerpt.as_deref()) {
+            item.excerpt = Some(excerpt);
+            changed = true;
+        }
+    }
+    if let Some(incoming) = image.exif.as_ref() {
+        let converted = crate::model::ItemExif::from_api(incoming);
+        if !converted.is_empty() {
+            let target = item.exif.get_or_insert_with(Default::default);
+            changed |= fill_missing_exif(target, &converted);
+        }
+    }
+    changed
+}
+
+fn merge_published_at(existing: &mut Option<String>, incoming: String) -> bool {
+    let current = existing.as_deref().map(str::trim).unwrap_or("");
+    let incoming = incoming.trim();
+    if incoming.is_empty() || current == incoming {
+        return false;
+    }
+    let better = current.is_empty()
+        || (incoming.len() > current.len() && incoming.starts_with(current));
+    if better {
+        *existing = Some(incoming.to_string());
+        true
+    } else {
+        false
+    }
+}
+
+fn fill_missing_exif(
+    target: &mut crate::model::ItemExif,
+    incoming: &crate::model::ItemExif,
+) -> bool {
+    let mut changed = false;
+    if target.camera.is_none() && incoming.camera.is_some() {
+        target.camera = incoming.camera.clone();
+        changed = true;
+    }
+    if target.lens.is_none() && incoming.lens.is_some() {
+        target.lens = incoming.lens.clone();
+        changed = true;
+    }
+    if target.taken_at.is_none() && incoming.taken_at.is_some() {
+        target.taken_at = incoming.taken_at.clone();
+        changed = true;
+    }
+    if target.iso.is_none() && incoming.iso.is_some() {
+        target.iso = incoming.iso;
+        changed = true;
+    }
+    if target.aperture.is_none() && incoming.aperture.is_some() {
+        target.aperture = incoming.aperture.clone();
+        changed = true;
+    }
+    if target.shutter.is_none() && incoming.shutter.is_some() {
+        target.shutter = incoming.shutter.clone();
+        changed = true;
+    }
+    if target.focal.is_none() && incoming.focal.is_some() {
+        target.focal = incoming.focal.clone();
+        changed = true;
+    }
+    changed
 }
 
 fn estimate_reading_min(text: &str) -> u32 {

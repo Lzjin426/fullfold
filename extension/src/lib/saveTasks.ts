@@ -687,18 +687,35 @@ async function runImagesTask(task: ImagesSaveTask, hooks: SaveTaskHooks): Promis
   }
   const hasNew = delivered.outcome === 'saved' && report.accepted > 0;
   const counts = captureReportCounts(report);
+  const mergedOptions = Boolean(
+    (task.options.tags?.length ?? 0) > 0 ||
+      (task.options.folders?.length ?? 0) > 0 ||
+      Boolean(task.options.note?.trim()),
+  );
+  const duplicateOnly = report.accepted === 0 && report.duplicates > 0;
+  const duplicateCount = tf('重复 {0}', report.duplicates);
+  const mergedNote = `${t('这些图片已经在库里；已合并所选标签、文件夹或备注。')} ${duplicateCount}`;
   const detailBase = hasNew
     ? tf(
         '已写入 Fullfold。{0}',
-        [report.failed.length > 0 ? counts : '', task.truncationNote ?? ''].filter(Boolean).join(' '),
+        [
+          report.failed.length > 0 || report.duplicates > 0 ? counts : '',
+          task.truncationNote ?? '',
+        ]
+          .filter(Boolean)
+          .join(' '),
       ).trim()
-    : `${task.truncationNote ?? t('桌面端没有新增内容。')}`;
+    : duplicateOnly
+      ? `${task.truncationNote ?? (mergedOptions ? mergedNote : `${t('这些图片已经在库里；本次未新增条目，现有信息保持不变。')} ${duplicateCount}`)}`
+      : `${task.truncationNote ?? t('桌面端没有新增内容。')}`;
   const detail = `${detailBase}${degradationNote ? ` ${degradationNote}` : ''}`;
   const noticeBase = hasNew
-    ? report.failed.length > 0
+    ? report.failed.length > 0 || report.duplicates > 0
       ? counts
       : t('图片已写入 Fullfold。')
-    : t('这些图片已经在库里。');
+    : duplicateOnly
+      ? `${mergedOptions ? mergedNote : t('这些图片已经在库里。')}`
+      : task.truncationNote ?? t('桌面端没有新增内容。');
   const noticeDetail = degradationNote ? `${noticeBase} ${degradationNote}` : noticeBase;
   await hooks.announce(
     captureSuccessNotice(task.label, noticeDetail),

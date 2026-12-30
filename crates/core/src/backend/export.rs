@@ -95,6 +95,8 @@ struct ManifestItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     published_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    exif: Option<crate::model::ItemExif>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     excerpt: Option<String>,
     note: String,
     highlights: Vec<Highlight>,
@@ -369,6 +371,7 @@ impl Fullfold {
                 source_url: item.json.source_url.clone(),
                 author: item.json.author.clone(),
                 published_at: item.json.published_at.clone(),
+                exif: item.json.exif.clone(),
                 excerpt: item.json.excerpt.clone(),
                 note: item.json.note.clone(),
                 highlights: item.json.highlights.clone(),

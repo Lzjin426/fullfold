@@ -204,6 +204,39 @@ describe('Unsplash / Pinterest 缺单图来源不回退列表页（事项 296 P0
     expect(collected?.sourceUrl).toBeUndefined();
   });
 
+  it('Unsplash 列表文章不把搜索页写进来源/链接；未知或空 DOM 明确报错不静默存默认值', async () => {
+    document.head.innerHTML = '';
+    document.body.innerHTML = `
+      <main>
+        <figure data-testid="asset-grid-masonry-figure">
+          <img src="https://images.unsplash.com/photo-missing?w=1200" alt="缺链接作品">
+          <a href="/@alice">Alice</a>
+        </figure>
+      </main>`;
+    const ok = await unsplashSiteAdapter.extractArticle(
+      document,
+      window,
+      'https://unsplash.com/s/photos/mountain',
+      {},
+    );
+    expect(ok.ok).toBe(true);
+    if (!ok.ok) return;
+    expect(ok.article.sourceUrl).toBe('');
+    expect(ok.article.markdown).not.toContain('unsplash.com/s/photos/mountain');
+    expect(ok.article.markdown).not.toContain('[在 Unsplash 查看原页]');
+    expect(ok.article.imageMeta?.['https://images.unsplash.com/photo-missing']?.sourceUrl).toBeUndefined();
+
+    document.body.innerHTML = '<main><p>站点改版后没有可识别的作品卡片</p></main>';
+    const failed = await unsplashSiteAdapter.extractArticle(
+      document,
+      window,
+      'https://unsplash.com/s/photos/mountain',
+      {},
+    );
+    expect(failed.ok).toBe(false);
+    if (!failed.ok) expect(failed.error).toContain('没有找到 Unsplash 作品图');
+  });
+
   it('imageSite 转换：来源站列表页不兜底为每张图的 sourceUrl', async () => {
     const { imagesFromExtractedArticle } = await import('../src/lib/imageSite');
     const article: ExtractedArticle = {

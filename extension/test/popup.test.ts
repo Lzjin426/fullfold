@@ -2024,6 +2024,32 @@ describe('弹窗：页面真实预览与快选（v9 39/40/43）', () => {
     expect((document.getElementById('save-article-btn') as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it('重复图片结果不显示无效的更新标签/强制重抓动作，并明确显示重复数量', async () => {
+    const control = newControl({
+      captureBodies: [],
+      captureReports: [{ accepted: 0, duplicates: 1, failed: [], items: [] }],
+    });
+    await loadPopup(control);
+    click('open-gallery');
+    await vi.waitFor(() => expect(document.querySelectorAll('#pick-grid .pick-item')).toHaveLength(6), {
+      timeout: 4000,
+    });
+    document.querySelector<HTMLButtonElement>('#pick-grid .pick-item')!.click();
+    click('save-article-btn');
+    await vi.waitFor(() => expect(control.captureCalls).toBe(1), { timeout: 6000 });
+    await vi.waitFor(
+      () => expect(document.querySelector('.alert-card.info')?.textContent ?? '').toContain('重复 1'),
+      { timeout: 6000 },
+    );
+    const card = document.querySelector('.alert-card.info')!;
+    expect(card.textContent).toContain('这些图片已经在库里');
+    expect(card.textContent).not.toContain('更新标签/文件夹');
+    expect(card.textContent).not.toContain('强制重新抓取');
+    const labels = Array.from(card.querySelectorAll('button')).map((btn) => btn.textContent?.trim());
+    expect(labels).not.toContain('更新标签/文件夹');
+    expect(labels).not.toContain('强制重新抓取');
+  });
+
   it('部分保存失败按 43 稿展示真实计数、库名与失败条目；重试只重发失败项', async () => {
     const images = pageImages(3).map((image, index) =>
       index === 2 ? { ...image, alt: '' } : image,

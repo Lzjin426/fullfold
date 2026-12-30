@@ -2911,5 +2911,13 @@
     "ffVersionNotice24": {
         "message": "请在 Fullfold 桌面端「设置 → 关于与更新」检查更新；现在也可以使用下方 6 位配对码连接。",
         "description": "Version reminders"
+    },
+    "duplicateImageMerged": {
+        "message": "这些图片已经在库里；已合并所选标签、文件夹或备注。",
+        "description": "Duplicate image metadata merged"
+    },
+    "duplicateImageUnchanged": {
+        "message": "这些图片已经在库里；本次未新增条目，现有信息保持不变。",
+        "description": "Duplicate image unchanged"
     }
 }

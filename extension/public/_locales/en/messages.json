@@ -2911,5 +2911,13 @@
     "ffVersionNotice24": {
         "message": "Check for updates in Settings → About & Updates in the Fullfold desktop app. You can also use the 6-digit pairing code below now.",
         "description": "Version reminders"
+    },
+    "duplicateImageMerged": {
+        "message": "These images are already in your library; the selected tags, folders, or notes were merged.",
+        "description": "Duplicate image metadata merged"
+    },
+    "duplicateImageUnchanged": {
+        "message": "These images are already in your library; no new items were added and existing details were left unchanged.",
+        "description": "Duplicate image unchanged"
     }
 }

@@ -235,4 +235,61 @@ describe('旧桌面端格式转换提示只在真正入库时出现', () => {
     expect(finish.detail).not.toContain('格式已转换');
     expect(JSON.stringify(observed.notices)).not.toContain('格式已转换');
   });
+
+  it('桌面端返回来源留空/列表页警告时，保存结果与通知都明确带出原因', async () => {
+    setup({
+      accepted: 1,
+      duplicates: 0,
+      failed: [],
+      items: ['cap_1'],
+      warnings: ['当前页面是站点首页或列表页，未找到该图片对应的作品页，来源已留空'],
+    });
+    const observed: Observed = { notices: [], finishes: [] };
+    const { runSaveTask } = await import('../src/lib/saveTasks');
+    const finish = await runSaveTask(imageTask, hooks(observed));
+    expect(finish.degraded).toBe(true);
+    expect(finish.detail).toContain('来源已留空');
+    expect(finish.note).toContain('来源已留空');
+    const allNoticeText = observed.notices
+      .map((entry) => `${entry.notice.title ?? ''} ${entry.notice.sub ?? ''} ${entry.message}`)
+      .join(' ');
+    expect(allNoticeText).toContain('来源已留空');
+  });
+
+  it('图片重复但本次选了标签/文件夹/备注：明确说明已合并并保留准确重复数量', async () => {
+    setup({ accepted: 0, duplicates: 1, failed: [], items: [] });
+    const observed: Observed = { notices: [], finishes: [] };
+    const { runSaveTask } = await import('../src/lib/saveTasks');
+    const finish = await runSaveTask(
+      { ...imageTask, options: { tags: ['新标签'], folders: ['fld-1'], note: '新备注' } },
+      hooks(observed),
+    );
+    expect(finish).toMatchObject({ outcome: 'saved', duplicate: true });
+    expect(finish.detail).toContain('已合并所选标签、文件夹或备注');
+    expect(finish.detail).toContain('重复 1');
+    const allNoticeText = observed.notices
+      .map((entry) => `${entry.notice.title ?? ''} ${entry.notice.sub ?? ''} ${entry.message}`)
+      .join(' ');
+    expect(allNoticeText).toContain('已合并所选标签、文件夹或备注');
+    expect(allNoticeText).toContain('重复 1');
+  });
+
+  it('图片重复且未选新元数据：明确说明未新增条目且现有信息不变', async () => {
+    setup({ accepted: 0, duplicates: 2, failed: [], items: [] });
+    const observed: Observed = { notices: [], finishes: [] };
+    const { runSaveTask } = await import('../src/lib/saveTasks');
+    const finish = await runSaveTask(
+      {
+        ...imageTask,
+        images: [
+          ...imageTask.images,
+          { url: 'https://example.com/b.png', alt: 'B', caption: '', width: 1200, height: 800 },
+        ],
+      },
+      hooks(observed),
+    );
+    expect(finish.duplicate).toBe(true);
+    expect(finish.detail).toContain('现有信息保持不变');
+    expect(finish.detail).toContain('重复 2');
+  });
 });

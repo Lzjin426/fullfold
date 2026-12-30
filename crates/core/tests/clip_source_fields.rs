@@ -347,3 +347,222 @@ fn image_title_filename_date_excerpt_and_exif_metadata() {
     assert_eq!(item.title, "sunset-view");
     assert_eq!(item.original_filename, "sunset-view.png", "扩展名以实际解码格式为准");
 }
+
+
+#[test]
+fn duplicate_image_merges_selected_meta_and_never_downgrades_existing() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = Fullfold::open(dir.path().join("library")).unwrap();
+    let f1 = lib.create_folder("旧文件夹", None).unwrap();
+    let f2 = lib.create_folder("新文件夹", None).unwrap();
+    let bytes = tiny_png_data_url([180, 40, 40, 255]);
+
+    // 首次从列表页捕获：来源按规则留空，并给出明确警告。
+    let first = CapturePayload {
+        kind: CaptureKind::Images,
+        source: CaptureSource {
+            url: "https://unsplash.com/".to_string(),
+            title: "图集页".to_string(),
+            site: "unsplash.com".to_string(),
+            ..Default::default()
+        },
+        tags: vec!["旧标签".to_string()],
+        folders: vec![f1.id.clone()],
+        note: "第一段备注".to_string(),
+        images: vec![CaptureImage {
+            url: "https://images.unsplash.com/photo-dup".to_string(),
+            alt: "测试图".to_string(),
+            data_base64: Some(bytes.clone()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let report = lib.save_capture(&first, &mut |_| {}).unwrap();
+    assert_eq!((report.accepted, report.duplicates, report.failed.len()), (1, 0, 0));
+    assert!(report.warnings.iter().any(|w| w.contains("列表页")), "warnings={:?}", report.warnings);
+    let id = report.items[0].clone();
+    let item = lib.item(&id).unwrap();
+    assert_eq!(item.source_url, None);
+
+    // 重复保存带来更完整信息 + 新标签/文件夹/备注：全部合并到现有条目。
+    let second = CapturePayload {
+        kind: CaptureKind::Images,
+        source: CaptureSource {
+            url: "https://unsplash.com/photos/canal-ABC123".to_string(),
+            title: "Canal at night".to_string(),
+            site: "unsplash.com".to_string(),
+            author: Some("Alice".to_string()),
+            published_at: Some("2021-07-08".to_string()),
+            excerpt: Some("河畔夜景".to_string()),
+        },
+        tags: vec!["新标签".to_string()],
+        folders: vec![f2.id.clone()],
+        note: "第二段备注".to_string(),
+        images: vec![CaptureImage {
+            url: "https://images.unsplash.com/photo-dup".to_string(),
+            alt: "另一段图注".to_string(),
+            author: Some("Alice".to_string()),
+            source_url: Some("https://unsplash.com/photos/canal-ABC123".to_string()),
+            published_at: Some("2021-07-08".to_string()),
+            exif: Some(Exif {
+                camera: Some("Canon EOS R5".to_string()),
+                iso: Some(200),
+                ..Default::default()
+            }),
+            data_base64: Some(bytes.clone()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let dup = lib.save_capture(&second, &mut |_| {}).unwrap();
+    assert_eq!((dup.accepted, dup.duplicates, dup.failed.len()), (0, 1, 0));
+    let item = lib.item(&id).unwrap();
+    assert!(item.tags.contains(&"旧标签".to_string()));
+    assert!(item.tags.contains(&"新标签".to_string()));
+    assert!(item.folders.contains(&f1.id));
+    assert!(item.folders.contains(&f2.id));
+    assert!(item.note.contains("第一段备注") && item.note.contains("第二段备注"), "note={}", item.note);
+    assert_eq!(item.source_url.as_deref(), Some("https://unsplash.com/photos/canal-ABC123"));
+    assert_eq!(item.author.as_deref(), Some("Alice"));
+    assert_eq!(item.published_at.as_deref(), Some("2021-07-08"));
+    assert_eq!(item.excerpt.as_deref(), Some("河畔夜景"));
+    let exif = lib.exif(&id).unwrap();
+    assert_eq!(exif.camera.as_deref(), Some("Canon EOS R5"));
+    assert_eq!(exif.iso, Some(200));
+
+    // 再次重复保存但来源是列表页/更差元数据：只合并标签与备注，绝不覆盖更完整来源/作者/日期/EXIF。
+    let third = CapturePayload {
+        kind: CaptureKind::Images,
+        source: CaptureSource {
+            url: "https://unsplash.com/s/photos/canal".to_string(),
+            title: "搜索列表".to_string(),
+            site: "unsplash.com".to_string(),
+            author: Some("板主".to_string()),
+            published_at: Some("2020-01-01".to_string()),
+            excerpt: Some("更差摘要".to_string()),
+        },
+        tags: vec!["第三标签".to_string()],
+        note: "第三段备注".to_string(),
+        images: vec![CaptureImage {
+            url: "https://images.unsplash.com/photo-dup".to_string(),
+            alt: "测试图".to_string(),
+            source_url: Some("https://unsplash.com/s/photos/canal".to_string()),
+            author: Some("板主".to_string()),
+            published_at: Some("2020-01-01".to_string()),
+            exif: Some(Exif {
+                camera: Some("错误机型".to_string()),
+                lens: Some("补充镜头".to_string()),
+                ..Default::default()
+            }),
+            data_base64: Some(bytes),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let worse = lib.save_capture(&third, &mut |_| {}).unwrap();
+    assert_eq!((worse.accepted, worse.duplicates, worse.failed.len()), (0, 1, 0));
+    assert!(worse.warnings.iter().any(|w| w.contains("列表页")), "warnings={:?}", worse.warnings);
+    let item = lib.item(&id).unwrap();
+    assert!(item.tags.contains(&"第三标签".to_string()));
+    assert!(item.note.contains("第三段备注"), "note={}", item.note);
+    assert_eq!(item.source_url.as_deref(), Some("https://unsplash.com/photos/canal-ABC123"));
+    assert_eq!(item.author.as_deref(), Some("Alice"));
+    assert_eq!(item.published_at.as_deref(), Some("2021-07-08"));
+    assert_eq!(item.excerpt.as_deref(), Some("河畔夜景"));
+    let exif = lib.exif(&id).unwrap();
+    assert_eq!(exif.camera.as_deref(), Some("Canon EOS R5"));
+    assert_eq!(exif.lens.as_deref(), Some("补充镜头"), "空 EXIF 字段可补齐");
+}
+
+#[test]
+fn duplicate_and_new_image_counts_stay_accurate() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = Fullfold::open(dir.path().join("library")).unwrap();
+    let first = image_source_payload(
+        "https://example.com/post",
+        "https://example.com/a.png",
+        None,
+        [10, 20, 30, 255],
+    );
+    let report = lib.save_capture(&first, &mut |_| {}).unwrap();
+    assert_eq!((report.accepted, report.duplicates), (1, 0));
+
+    let mut mixed = image_source_payload(
+        "https://example.com/post",
+        "https://example.com/a.png",
+        None,
+        [10, 20, 30, 255],
+    );
+    mixed.images.push(CaptureImage {
+        url: "https://example.com/b.png".to_string(),
+        alt: "第二张".to_string(),
+        data_base64: Some(tiny_png_data_url([200, 100, 50, 255])),
+        ..Default::default()
+    });
+    let report = lib.save_capture(&mixed, &mut |_| {}).unwrap();
+    assert_eq!(report.accepted, 1);
+    assert_eq!(report.duplicates, 1);
+    assert_eq!(report.items.len(), 1, "items 只列本次新增条目，重复计数单独准确上报");
+    assert!(report.failed.is_empty());
+}
+
+#[test]
+fn export_markdown_has_publish_date_and_manifest_keeps_author_and_exif() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = Fullfold::open(dir.path().join("library")).unwrap();
+    let payload = CapturePayload {
+        kind: CaptureKind::Images,
+        source: CaptureSource {
+            url: "https://unsplash.com/photos/export-ABC".to_string(),
+            title: "Export photo".to_string(),
+            site: "unsplash.com".to_string(),
+            author: Some("Alice".to_string()),
+            published_at: Some("2021-07-08".to_string()),
+            excerpt: Some("导出摘要".to_string()),
+        },
+        images: vec![CaptureImage {
+            url: "https://images.unsplash.com/photo-export".to_string(),
+            alt: "Export photo".to_string(),
+            source_url: Some("https://unsplash.com/photos/export-ABC".to_string()),
+            published_at: Some("2021-07-08".to_string()),
+            exif: Some(Exif {
+                camera: Some("Canon EOS R5".to_string()),
+                lens: Some("RF 35mm F1.8".to_string()),
+                iso: Some(100),
+                ..Default::default()
+            }),
+            data_base64: Some(tiny_png_data_url([90, 140, 220, 255])),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let report = lib.save_capture(&payload, &mut |_| {}).unwrap();
+    assert_eq!(report.accepted, 1);
+    let dest = tempfile::tempdir().unwrap();
+    let exported = lib
+        .export_library(
+            dest.path(),
+            &fullfold_core::library_export::LibraryExportOptions::default(),
+            &std::sync::atomic::AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap();
+    let manifest: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(exported.output_dir.join("manifest.json")).unwrap(),
+    )
+    .unwrap();
+    let entry = manifest["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["title"] == "Export photo")
+        .unwrap();
+    assert_eq!(entry["author"], "Alice");
+    assert_eq!(entry["published_at"], "2021-07-08");
+    assert_eq!(entry["exif"]["camera"], "Canon EOS R5");
+    let md_rel = entry["markdown_path"].as_str().unwrap();
+    let markdown = std::fs::read_to_string(exported.output_dir.join(md_rel)).unwrap();
+    assert!(markdown.contains("- 发布时间：2021-07-08"), "markdown={markdown}");
+    assert!(markdown.contains("- 作者：Alice"), "markdown={markdown}");
+    assert!(markdown.contains("- 来源：<https://unsplash.com/photos/export-ABC>"), "markdown={markdown}");
+}
