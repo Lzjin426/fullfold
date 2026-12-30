@@ -338,7 +338,7 @@ pub(crate) fn render_markdown_document(
         }
         out.push('\n');
     }
-    out
+    crate::article::scrub_share_token_urls_in_text(&out)
 }
 
 fn kind_label(kind: crate::api::ItemKind) -> &'static str {

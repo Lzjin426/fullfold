@@ -280,7 +280,7 @@ pub fn render_note(
     } else {
         out.push_str("（网页正文未提取到文字内容，已保留来源与封面。）\n");
     }
-    out
+    crate::article::scrub_share_token_urls_in_text(&out)
 }
 
 /// 附件目录解析：

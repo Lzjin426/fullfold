@@ -245,23 +245,201 @@ pub(crate) fn resolve_source_open_url(
     (!public_norm.is_empty() && public_norm == private_norm).then_some(candidate)
 }
 
-/// 只清洗带小红书分享 token 的公开 URL 属性/链接；其它 URL 原样返回。
-pub(crate) fn scrub_share_token_url(raw: &str) -> String {
-    let Ok(url) = Url::parse(raw.trim()) else {
-        return raw.to_string();
-    };
-    let host = url.host_str().unwrap_or("").to_ascii_lowercase();
+/// 小红书公开 URL：只要带分享/追踪参数（含 `xsec*`/`utm_*`/`share_*` 等）就返回清洗后的地址；
+/// 其它站点或没有敏感参数的 URL 返回 `None`，保留合法非敏感参数。
+fn clean_share_token_url_candidate(decoded: &str) -> Option<String> {
+    let trimmed = decoded.trim();
+    let url = Url::parse(trimmed).ok()?;
+    let host = url.host_str()?.to_ascii_lowercase();
     if host != "xiaohongshu.com" && !host.ends_with(".xiaohongshu.com") {
+        return None;
+    }
+    if !url.query_pairs().any(|(key, _)| is_tracking_param(&key)) {
+        return None;
+    }
+    let cleaned = clean_source_url(trimmed);
+    (!cleaned.is_empty() && cleaned != trimmed).then_some(cleaned)
+}
+
+/// HTML 实体解码：常用命名实体、十进制与十六进制数字实体（与 snapshot 清洗同口径）。
+pub(crate) fn decode_html_entities(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    loop {
+        let Some(pos) = rest.find('&') else {
+            out.push_str(rest);
+            break;
+        };
+        out.push_str(&rest[..pos]);
+        let tail = &rest[pos + 1..];
+        if let Some((ch, consumed)) = html_numeric_entity(tail) {
+            out.push(ch);
+            rest = &tail[consumed..];
+            continue;
+        }
+        if let Some(semi) = tail.find(';').filter(|index| *index <= 32) {
+            if let Some(ch) = html_named_entity(&tail[..semi]) {
+                out.push(ch);
+                rest = &tail[semi + 1..];
+                continue;
+            }
+        }
+        out.push('&');
+        rest = tail;
+    }
+    out
+}
+
+fn html_numeric_entity(tail: &str) -> Option<(char, usize)> {
+    let bytes = tail.as_bytes();
+    if bytes.first() != Some(&b'#') {
+        return None;
+    }
+    let (hex, start) = match bytes.get(1) {
+        Some(b'x') | Some(b'X') => (true, 2),
+        _ => (false, 1),
+    };
+    let mut end = start;
+    while end < bytes.len() {
+        let digit = bytes[end];
+        let is_digit = if hex {
+            digit.is_ascii_hexdigit()
+        } else {
+            digit.is_ascii_digit()
+        };
+        if !is_digit {
+            break;
+        }
+        end += 1;
+    }
+    if end == start {
+        return None;
+    }
+    let significant = tail[start..end].trim_start_matches('0');
+    let code = if significant.is_empty() {
+        0
+    } else if significant.len() > 8 {
+        0x11_0000
+    } else {
+        u32::from_str_radix(significant, if hex { 16 } else { 10 }).unwrap_or(0x11_0000)
+    };
+    let ch = if code == 0 || code > 0x10ffff {
+        '\u{fffd}'
+    } else {
+        char::from_u32(code).unwrap_or('\u{fffd}')
+    };
+    let consumed = end + usize::from(bytes.get(end) == Some(&b';'));
+    Some((ch, consumed))
+}
+
+fn html_named_entity(name: &str) -> Option<char> {
+    match name.to_ascii_lowercase().as_str() {
+        "amp" => Some('&'),
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "quot" => Some('"'),
+        "apos" => Some('\''),
+        "nbsp" => Some('\u{00a0}'),
+        "colon" => Some(':'),
+        "tab" => Some('\t'),
+        "newline" => Some('\n'),
+        "sol" => Some('/'),
+        _ => None,
+    }
+}
+
+/// 扫描字符串中的所有 http(s) URL，仅替换带小红书分享/追踪参数的地址。
+/// 覆盖 Markdown 链接/自动链接/裸链接、HTML `<a href>`、`style`/CSS `url(...)`、`srcset` 等；
+/// 先按 HTML 实体解码候选 URL（避免 `&amp;xsec_token` 非首参绕过），其它内容保持原样。
+pub(crate) fn scrub_share_token_urls_in_text(raw: &str) -> String {
+    if raw.is_empty() {
+        return String::new();
+    }
+    let lower = raw.to_ascii_lowercase();
+    if !lower.contains("http://") && !lower.contains("https://") {
         return raw.to_string();
     }
-    if !url
-        .query_pairs()
-        .any(|(key, _)| key.to_ascii_lowercase().starts_with("xsec"))
-    {
-        return raw.to_string();
+    let mut out = String::with_capacity(raw.len());
+    let mut cursor = 0usize;
+    while cursor < raw.len() {
+        let rest_lower = &lower[cursor..];
+        let next_http = rest_lower.find("http://");
+        let next_https = rest_lower.find("https://");
+        let rel = match (next_http, next_https) {
+            (Some(a), Some(b)) => a.min(b),
+            (Some(a), None) => a,
+            (None, Some(b)) => b,
+            (None, None) => break,
+        };
+        let start = cursor + rel;
+        out.push_str(&raw[cursor..start]);
+        let rest = &raw[start..];
+        let rest_lower_candidate = &lower[start..];
+        let mut end = start;
+        let mut first = true;
+        for (off, ch) in rest.char_indices() {
+            if !first {
+                if ch.is_whitespace()
+                    || matches!(
+                        ch,
+                        '"' | '\'' | '<' | '>' | '(' | ')' | '[' | ']' | '{' | '}' | '`'
+                            | '\\' | ',' | '，' | '。' | '；' | '）' | '】' | '》'
+                    )
+                {
+                    break;
+                }
+                if ch == '&' {
+                    let tail = &rest_lower_candidate[off..];
+                    if tail.starts_with("&quot;")
+                        || tail.starts_with("&apos;")
+                        || tail.starts_with("&lt;")
+                        || tail.starts_with("&gt;")
+                        || tail.starts_with("&#34")
+                        || tail.starts_with("&#39")
+                    {
+                        break;
+                    }
+                }
+            }
+            end = start + off + ch.len_utf8();
+            first = false;
+        }
+        if end <= start {
+            out.push_str(&raw[start..]);
+            break;
+        }
+        let candidate = &raw[start..end];
+        let decoded = decode_html_entities(candidate);
+        let replacement = clean_share_token_url_candidate(&decoded).map(|cleaned| {
+            if candidate.to_ascii_lowercase().contains("&amp;") {
+                cleaned.replace('&', "&amp;")
+            } else {
+                cleaned
+            }
+        });
+        match replacement {
+            Some(cleaned) => out.push_str(&cleaned),
+            None => out.push_str(candidate),
+        }
+        cursor = end;
     }
-    let cleaned = clean_source_url(raw);
-    if cleaned.is_empty() { raw.to_string() } else { cleaned }
+    if cursor < raw.len() {
+        out.push_str(&raw[cursor..]);
+    }
+    out
+}
+
+/// 清洗带小红书分享 token/追踪参数的公开 URL 属性/链接；纯 URL 保持原行为，
+/// 非纯 URL（CSS `url(...)`、`style`、`srcset` 等）扫描其中所有 URL；其它 URL 原样返回。
+pub(crate) fn scrub_share_token_url(raw: &str) -> String {
+    let decoded = decode_html_entities(raw.trim());
+    if let Some(cleaned) = clean_share_token_url_candidate(&decoded) {
+        if raw.to_ascii_lowercase().contains("&amp;") {
+            return cleaned.replace('&', "&amp;");
+        }
+        return cleaned;
+    }
+    scrub_share_token_urls_in_text(raw)
 }
 
 /// 写入 `item.source_url` 的展示清洗：去 fragment/追踪参数并规范化 X 详情链接，
@@ -923,7 +1101,8 @@ pub(crate) fn sanitize_html(
             }
             Some(Cow::Borrowed(value))
         });
-    builder.clean(source_html).to_string()
+    let cleaned = builder.clean(source_html).to_string();
+    crate::article::scrub_share_token_urls_in_text(&cleaned)
 }
 
 
@@ -1639,7 +1818,7 @@ pub(crate) fn quiet_export_report(
         .map(|(index, _)| index)
         .collect();
     QuietXmlExport {
-        xml: out,
+        xml: scrub_share_token_urls_in_text(&out),
         assets,
         asset_names,
         blocks,
@@ -2069,7 +2248,7 @@ pub(crate) fn quiet_markdown_article(
             out.push_str("（该页面没有封面图，请打开原文查看。）\n");
         }
     }
-    (out, assets)
+    (scrub_share_token_urls_in_text(&out), assets)
 }
 
 /// 按 Quiet 导入规则中和批注文本里的 wiki 链接与块级标记。
@@ -2144,7 +2323,7 @@ pub(crate) fn quiet_markdown_image(
         out.push_str(&quiet_md::sanitize_quiet_block_text(note));
         out.push('\n');
     }
-    (out, assets)
+    (scrub_share_token_urls_in_text(&out), assets)
 }
 
 /// 面向 Quiet CLI 规范化 Markdown 中的图片语法：

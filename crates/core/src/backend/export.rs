@@ -293,8 +293,20 @@ impl Fullfold {
                 Err(error) => return Err(fail(&temp_dir, error)),
             }
             let mut sanitized = item.json.clone();
-            // 私有打开链接只属于本机图库（小红书最小分享参数），导出包永不包含。
+            // 私有打开链接只属于本机图库（小红书最小分享参数），导出包永不包含；
+            // 公开来源/视频页/对话来源也在此做最后一道脱敏兜底。
             sanitized.source_open_url = None;
+            sanitized.source_url = sanitized
+                .source_url
+                .take()
+                .map(|url| crate::article::scrub_share_token_url(&url))
+                .filter(|url| !url.trim().is_empty());
+            for video in &mut sanitized.videos {
+                video.page_url = crate::article::scrub_share_token_url(&video.page_url);
+            }
+            if let Some(chat) = sanitized.chat.as_mut() {
+                chat.source_url = crate::article::scrub_share_token_url(&chat.source_url);
+            }
             if options.redact_local_paths {
                 sanitized.source_path = None;
                 sanitized.quiet_doc = None;
@@ -788,6 +800,14 @@ fn copy_item_tree(
             fs::create_dir_all(parent)?;
         }
         copy_stream_no_hash(entry.path(), &target, cancel)?;
+        if matches!(rel.as_str(), "files/content.md" | "files/snapshot.html" | "video.json") {
+            if let Ok(text) = fs::read_to_string(&target) {
+                let cleaned = crate::article::scrub_share_token_urls_in_text(&text);
+                if cleaned != text {
+                    fs::write(&target, cleaned.as_bytes())?;
+                }
+            }
+        }
         files.push(rel);
     }
     Ok(())

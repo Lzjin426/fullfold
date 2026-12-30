@@ -968,6 +968,8 @@ impl Backend for Fullfold {
                 "远端正文为空，已拒绝覆盖本地正文".to_string(),
             ));
         }
+        let cleaned_markdown = crate::article::scrub_share_token_urls_in_text(markdown);
+        let markdown = cleaned_markdown.as_str();
 
         // 写回前先备份当前本地正文：误操作随时可从「版本历史」回退。
         let versions = located.dir.join("versions");
@@ -1342,7 +1344,7 @@ impl Backend for Fullfold {
             // 统一交给 capture_article_inner 按「平台 + 范围 + 来源 + 预测正文哈希」处理。
             if article.chat.is_none() {
                 let source_url_norm = article::normalize_url(Some(payload.source.url.trim()));
-                let markdown_sha = hex_lower(&Sha256::digest(article.markdown.as_bytes()));
+                let markdown_sha = hex_lower(&Sha256::digest(crate::article::scrub_share_token_urls_in_text(&article.markdown).as_bytes()));
                 let guard = self.write_guard()?;
                 let duplicate =
                     self.find_plain_article_duplicate(&source_url_norm, &markdown_sha)?;
@@ -1358,7 +1360,7 @@ impl Backend for Fullfold {
                     let title = {
                         let from_source = payload.source.title.trim();
                         if from_source.is_empty() {
-                            article::first_heading(&article.markdown)
+                            article::first_heading(&crate::article::scrub_share_token_urls_in_text(&article.markdown))
                                 .unwrap_or_else(|| "未命名文章".to_string())
                         } else {
                             from_source.to_string()
@@ -1663,6 +1665,7 @@ impl Backend for Fullfold {
             return Ok(None);
         }
         let markdown = fs::read_to_string(located.dir.join("files").join("content.md"))?;
+        let markdown = crate::article::scrub_share_token_urls_in_text(&markdown);
         if !bilingual {
             return Ok(Some(markdown));
         }
@@ -3841,20 +3844,20 @@ impl Fullfold {
         let folders =
             self.valid_capture_folders_with_warnings(&payload.folders, &mut warnings)?;
         let note = payload.note.trim();
-        if tags.is_empty()
-            && folders.is_empty()
-            && note.is_empty()
-            && payload.video.is_none()
-            && payload.videos.is_empty()
-        {
-            return Ok(warnings);
-        }
         let located = self.locate(id)?;
         if located.trashed {
             push_capture_warning(
                 &mut warnings,
                 "相同文章已在回收站，未应用标签/文件夹/备注改动，请先恢复后再重试",
             );
+            return Ok(warnings);
+        }
+        if tags.is_empty()
+            && folders.is_empty()
+            && note.is_empty()
+            && payload.video.is_none()
+            && payload.videos.is_empty()
+        {
             return Ok(warnings);
         }
         let mut item = read_item_json(&located.dir)?;
@@ -3924,6 +3927,7 @@ impl Fullfold {
             ));
         }
         let source_url = payload.source.url.trim();
+        let cleaned_markdown = crate::article::scrub_share_token_urls_in_text(&article.markdown);
         let mut report = CaptureReport::default();
         if let Some(warning) = article_source_warning(source_url) {
             push_capture_warning(&mut report.warnings, warning);
@@ -4009,7 +4013,7 @@ impl Fullfold {
                             poster_bytes.insert(normalized_key, downloaded.clone());
                         }
                         if !image.role.eq_ignore_ascii_case("cover")
-                            && !markdown_references_image(&article.markdown, &image.url)
+                            && !markdown_references_image(&cleaned_markdown, &image.url)
                         {
                             continue;
                         }
@@ -4115,7 +4119,7 @@ impl Fullfold {
                     // 正文引用到的图（含被正文引用的封面）写入尺寸表；仅作列表封面的图
                     // 已由 item.cover 记录，不重复混进 inline_images。
                     let keep_inline = !is_cover
-                        || cover_referenced_in_markdown(&article.markdown, image);
+                        || cover_referenced_in_markdown(&cleaned_markdown, image);
                     if keep_inline && !inline_images.iter().any(|saved| saved.path == relative) {
                         inline_images.push(crate::model::ItemInlineImage {
                             path: relative.clone(),
@@ -4137,7 +4141,7 @@ impl Fullfold {
             template.rewrite_images(&mapping, &dropped_images);
             template
         });
-        let rewritten = article::rewrite_markdown_urls(&article.markdown, &mapping);
+        let rewritten = article::rewrite_markdown_urls(&cleaned_markdown, &mapping);
         let rewritten = article::strip_markdown_image_urls(&rewritten, &dropped_images);
         let rewritten = capture::localize_quote_avatars(&stage_root, &rewritten, &article.quote_avatars);
         // 按稳定来源身份把本次视频对回旧条目 ID：命中的沿用旧 ID 与资源，
@@ -4161,7 +4165,7 @@ impl Fullfold {
                     article::rewrite_video_poster(&prepared.markdown, &video.id, poster);
             }
         }
-        let rewritten = prepared.markdown.clone();
+        let rewritten = crate::article::scrub_share_token_urls_in_text(&prepared.markdown);
         // 覆盖前自动留存一份旧版备份（单条最多保留最近 3 份），避免误覆盖丢正文或元数据。
         crate::recapture::backup_article_before_overwrite(&located.dir)?;
         if !item.highlights.is_empty() {
@@ -4258,8 +4262,8 @@ impl Fullfold {
             let excerpt = article::truncate_utf8(&text, 200).replace('\n', " ");
             clean_option(Some(&excerpt))
         });
-        item.excerpt = excerpt;
-        item.sha256 = hex_lower(&Sha256::digest(article.markdown.as_bytes()));
+        item.excerpt = excerpt.map(|s| crate::article::scrub_share_token_urls_in_text(&s));
+        item.sha256 = hex_lower(&Sha256::digest(crate::article::scrub_share_token_urls_in_text(&article.markdown).as_bytes()));
         item.reading_min = if article.reading_min > 0 {
             article.reading_min
         } else {
@@ -4373,14 +4377,15 @@ impl Fullfold {
         let new_title = {
             let from_source = payload.source.title.trim();
             if from_source.is_empty() {
-                article::first_heading(&article.markdown)
+                article::first_heading(&crate::article::scrub_share_token_urls_in_text(&article.markdown))
                     .unwrap_or_else(|| item.title.clone())
             } else {
                 from_source.to_string()
             }
         };
         let new_videos = payload.effective_videos();
-        let new_image_count = crate::recapture::count_markdown_images(&article.markdown);
+        let preview_markdown = crate::article::scrub_share_token_urls_in_text(&article.markdown);
+        let new_image_count = crate::recapture::count_markdown_images(&preview_markdown);
         let new_snapshot = crate::recapture::RecaptureSnapshot {
             title: new_title,
             author: clean_option(payload.source.author.as_deref()),
@@ -4390,7 +4395,7 @@ impl Fullfold {
                 .as_deref()
                 .and_then(capture::decode_author_avatar)
                 .is_some(),
-            markdown: article.markdown.clone(),
+            markdown: preview_markdown,
             image_count: new_image_count,
             video_count: new_videos.len(),
         };
@@ -4735,7 +4740,9 @@ impl Fullfold {
                 }
             }
         }
-        let new_markdown = crate::chat::render_markdown(&merged);
+        let new_markdown = crate::article::scrub_share_token_urls_in_text(
+            &crate::chat::render_markdown(&merged),
+        );
         if appended == 0 && mapping.is_empty() && new_markdown == old_markdown {
             let warnings = self.apply_duplicate_article_meta_locked(existing, payload)?;
             progress(ImportProgress {
@@ -4764,7 +4771,8 @@ impl Fullfold {
         item.bytes = new_markdown.len() as u64;
         item.excerpt = clean_option(Some(
             article::truncate_utf8(&text, 200).replace('\n', " ").as_str(),
-        ));
+        ))
+        .map(|s| crate::article::scrub_share_token_urls_in_text(&s));
         item.reading_min = estimate_reading_min(&text);
         item.source_url = clean_option(Some(normalized_source.as_str()));
         for image in new_inline {
@@ -4938,7 +4946,7 @@ impl Fullfold {
                 .map_err(|code| CoreError::Unsupported(format!("对话归档无效：{code}")))?;
         }
         let source_url = payload.source.url.trim();
-        let markdown_sha = hex_lower(&Sha256::digest(article.markdown.as_bytes()));
+        let markdown_sha = hex_lower(&Sha256::digest(crate::article::scrub_share_token_urls_in_text(&article.markdown).as_bytes()));
         // AI 对话以规范化对话 URL（去 query/hash/尾斜杠）作为续存匹配键与条目来源。
         let chat_source_url = article.chat.as_ref().map(|chat| {
             let raw = if chat.source_url.trim().is_empty() {
@@ -4975,7 +4983,7 @@ impl Fullfold {
         let title = {
             let from_source = payload.source.title.trim();
             if from_source.is_empty() {
-                article::first_heading(&article.markdown)
+                article::first_heading(&crate::article::scrub_share_token_urls_in_text(&article.markdown))
                     .unwrap_or_else(|| "未命名文章".to_string())
             } else {
                 from_source.to_string()
@@ -5042,7 +5050,9 @@ impl Fullfold {
         let mut mapping: HashMap<String, String> = HashMap::new();
         let mut cover: Option<(String, u32, u32, Vec<String>)> = None;
         let mut moved = false;
-        let article_for_closure = article.clone();
+        let mut article_for_closure = article.clone();
+        article_for_closure.markdown =
+            crate::article::scrub_share_token_urls_in_text(&article.markdown);
 
         let result = (|| -> Result<()> {
             let staging = staged.payload();
@@ -5309,6 +5319,7 @@ impl Fullfold {
                 Some(chat) => crate::chat::render_markdown(chat),
                 None => prepared.markdown.clone(),
             };
+            let rewritten = crate::article::scrub_share_token_urls_in_text(&rewritten);
             // 来源没有正文 HTML（提取失败、旧版扩展或平台未生成快照）时，
             // 不再把 Markdown 临时转成的替身页冒充网页快照，直接不落盘 snapshot.html，
             // 桌面端会自动只呈现「纯净阅读」。带完整 HTML 的网页照常落盘，行为不变。
@@ -5338,7 +5349,8 @@ impl Fullfold {
             let excerpt = clean_option(payload.source.excerpt.as_deref()).or_else(|| {
                 let excerpt = article::truncate_utf8(&text, 200).replace('\n', " ");
                 clean_option(Some(&excerpt))
-            });
+            })
+            .map(|s| crate::article::scrub_share_token_urls_in_text(&s));
             let (width, height, palette, cover_rel, cover_derived) = match &cover {
                 Some((relative, width, height, palette)) => {
                     (*width, *height, palette.clone(), Some(relative.clone()), false)
@@ -5585,11 +5597,16 @@ fn prepare_videos(
     let mut markdown = markdown.to_string();
     for (index, payload) in payloads.iter().enumerate() {
         let id = payload.normalized_id(index);
-        let page_url = {
+        let raw_page_url = {
             let page = payload.page_url.trim();
             if page.is_empty() { source_url } else { page }
-        }
-        .to_string();
+        };
+        let cleaned_page_url = crate::article::clean_source_url(raw_page_url);
+        let page_url = if cleaned_page_url.is_empty() {
+            raw_page_url.to_string()
+        } else {
+            cleaned_page_url
+        };
         let poster = resolve_video_poster(payload, poster_bytes, resolved).map(
             |image| -> (VideoPoster, Option<Vec<u8>>) {
                 // 同一封面 URL 且同一内容已作为文章封面/配图落盘时直接复用，不再复制一份。
@@ -5689,9 +5706,16 @@ fn prepare_videos(
             is_gif: payload.is_gif,
         });
     }
-    // 旧版本仍读 video.json：保留首条视频的原始载荷。
+    // 旧版本仍读 video.json：保留首条视频载荷，但公开 page_url 同样先清洗掉分享 token。
     if let Some(first) = payloads.first() {
-        crate::util::atomic_write_json(&dir.join("video.json"), first)?;
+        let mut first_clean = first.clone();
+        let raw_page = {
+            let page = first.page_url.trim();
+            if page.is_empty() { source_url } else { page }
+        };
+        let cleaned = crate::article::clean_source_url(raw_page);
+        first_clean.page_url = if cleaned.is_empty() { raw_page.to_string() } else { cleaned };
+        crate::util::atomic_write_json(&dir.join("video.json"), &first_clean)?;
     }
     Ok(PreparedVideos {
         videos,
@@ -5915,7 +5939,18 @@ fn attach_video_metadata(
     if payloads.is_empty() {
         return Ok(());
     }
-    crate::util::atomic_write_json(&dir.join("video.json"), &payloads[0])?;
+    let fallback_source = item.source_url.clone().unwrap_or_default();
+    let clean_attached_page = |payload: &crate::api::AttachedVideoPayload| {
+        let raw = {
+            let page = payload.page_url.trim();
+            if page.is_empty() { fallback_source.as_str() } else { page }
+        };
+        let cleaned = crate::article::clean_source_url(raw);
+        if cleaned.is_empty() { raw.to_string() } else { cleaned }
+    };
+    let mut first_clean = payloads[0].clone();
+    first_clean.page_url = clean_attached_page(&payloads[0]);
+    crate::util::atomic_write_json(&dir.join("video.json"), &first_clean)?;
     let first = &payloads[0];
     if item
         .platform
@@ -5929,7 +5964,7 @@ fn attach_video_metadata(
                 .platform
                 .clone()
                 .filter(|value| !value.trim().is_empty())
-                .or_else(|| crate::video::detect_platform(&first.page_url))
+                .or_else(|| crate::video::detect_platform(&first_clean.page_url))
                 .unwrap_or_else(|| "generic".to_string()),
         );
     }
@@ -5956,7 +5991,7 @@ fn attach_video_metadata(
                     .map(str::trim)
                     .filter(|key| !key.is_empty())
                     .map(ToOwned::to_owned),
-                page_url: payload.page_url.trim().to_string(),
+                page_url: clean_attached_page(payload),
                 media_url: payload.media_url.clone(),
                 platform: payload
                     .platform
@@ -6141,8 +6176,13 @@ fn apply_patch(item: &mut ItemJson, patch: &Patch, library: &LibraryJson) -> Res
         item.source_url = if trimmed.is_empty() {
             None
         } else {
-            Some(trimmed.to_string())
+            let cleaned = crate::article::scrub_share_token_url(trimmed);
+            Some(if cleaned.is_empty() { trimmed.to_string() } else { cleaned })
         };
+        item.source_open_url = crate::article::resolve_source_open_url(
+            item.source_open_url.as_deref(),
+            item.source_url.as_deref().unwrap_or(""),
+        );
     }
     if let Some(read) = patch.read {
         item.read = read;
@@ -6562,7 +6602,24 @@ fn merge_note_text(existing: &mut String, incoming: &str) -> bool {
         *existing = note.to_string();
         return true;
     }
-    if current == note || current.contains(note) {
+    if current == note {
+        return false;
+    }
+    let current_segments: Vec<&str> = current
+        .split("\n\n")
+        .map(str::trim)
+        .filter(|seg| !seg.is_empty())
+        .collect();
+    let incoming_segments: Vec<&str> = note
+        .split("\n\n")
+        .map(str::trim)
+        .filter(|seg| !seg.is_empty())
+        .collect();
+    if !incoming_segments.is_empty()
+        && current_segments
+            .windows(incoming_segments.len())
+            .any(|window| window == incoming_segments.as_slice())
+    {
         return false;
     }
     *existing = format!("{current}\n\n{note}");

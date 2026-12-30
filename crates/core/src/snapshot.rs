@@ -217,7 +217,7 @@ pub(crate) fn sanitize(
         push_open_tag_with(&mut out, &tag, &lower, &ctx);
     }
 
-    out
+    crate::article::scrub_share_token_urls_in_text(&out)
 }
 
 struct Ctx<'a> {
@@ -295,7 +295,17 @@ impl Ctx<'_> {
                     out.push_str(&format!("url(\"{}\")", local.replace('"', "%22")));
                     changed = true;
                 }
-                None => out.push_str(&css[at..end]),
+                None => {
+                    let decoded = decode_entities(raw);
+                    let unquoted = strip_css_quotes(&decoded);
+                    let cleaned = crate::article::scrub_share_token_url(&unquoted);
+                    if !cleaned.is_empty() && cleaned != unquoted {
+                        out.push_str(&format!("url(\"{}\")", cleaned.replace('"', "%22")));
+                        changed = true;
+                    } else {
+                        out.push_str(&css[at..end]);
+                    }
+                }
             }
             cursor = end;
         }
@@ -741,7 +751,8 @@ fn sanitize_css(css: &str, ctx: &Ctx<'_>) -> String {
         out.push(ch);
         i += ch.len_utf8();
     }
-    ctx.rewrite_css_urls(&out).unwrap_or(out)
+    let rewritten = ctx.rewrite_css_urls(&out).unwrap_or(out);
+    crate::article::scrub_share_token_urls_in_text(&rewritten)
 }
 
 #[cfg(test)]

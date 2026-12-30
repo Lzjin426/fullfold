@@ -33,19 +33,82 @@ export function cleanXhsUrl(raw: string): string {
   }
 }
 
-/** 就地清理子树里可能带 token 的链接与媒体地址（快照克隆/头信息共用）。 */
-export function scrubXhsUrlAttributes(root: ParentNode): void {
-  for (const el of Array.from(root.querySelectorAll('[href], [src], [poster], meta[content]'))) {
-    const tag = el.tagName.toLowerCase();
-    for (const attr of ['href', 'src', 'poster', 'content']) {
-      if (tag === 'meta' && attr !== 'content') continue;
-      if (!el.hasAttribute(attr)) continue;
-      const raw = el.getAttribute(attr) ?? '';
-      if (!raw) continue;
-      if (attr === 'content' && !/^https?:\/\//i.test(raw.trim())) continue;
-      const cleaned = cleanXhsUrl(raw);
-      if (cleaned !== raw) el.setAttribute(attr, cleaned);
+/**
+ * 扫描任意字符串（属性值/CSS `url(...)`/`style`/`srcset`/Markdown/HTML 文本）中的
+ * 小红书公开链接并去掉分享与追踪参数；先还原 `&amp;` 再解析，避免实体编码绕过。
+ */
+export function scrubXhsUrlText(raw: string): string {
+  if (!raw) return raw;
+  const lower = raw.toLowerCase();
+  let out = '';
+  let cursor = 0;
+  const delimiter = /[\s"'<>()\[\]{}`\\,，。；）】》]/;
+  while (cursor < raw.length) {
+    const rest = lower.slice(cursor);
+    const a = rest.indexOf('http://');
+    const b = rest.indexOf('https://');
+    const rel = a < 0 ? b : b < 0 ? a : Math.min(a, b);
+    if (rel < 0) break;
+    const start = cursor + rel;
+    out += raw.slice(cursor, start);
+    let i = start;
+    while (i < raw.length) {
+      const ch = raw[i]!;
+      if (i > start && delimiter.test(ch)) break;
+      if (i > start && ch === '&') {
+        const tail = lower.slice(i);
+        if (
+          tail.startsWith('&quot;') ||
+          tail.startsWith('&apos;') ||
+          tail.startsWith('&lt;') ||
+          tail.startsWith('&gt;') ||
+          tail.startsWith('&#34') ||
+          tail.startsWith('&#39')
+        ) {
+          break;
+        }
+      }
+      i += 1;
     }
+    const candidate = raw.slice(start, i);
+    const decoded = candidate.replace(/&amp;/gi, '&');
+    const cleaned = cleanXhsUrl(decoded);
+    if (cleaned !== decoded) {
+      out += candidate.toLowerCase().includes('&amp;') ? cleaned.replace(/&/g, '&amp;') : cleaned;
+    } else {
+      out += candidate;
+    }
+    cursor = i;
+  }
+  if (cursor < raw.length) out += raw.slice(cursor);
+  return out;
+}
+
+/** 就地清理子树里可能带 token 的链接、媒体地址、所有属性、内联 style 与 `<style>` 文本。 */
+export function scrubXhsUrlAttributes(root: ParentNode): void {
+  const elements: Element[] = [];
+  if (root instanceof Element) elements.push(root);
+  elements.push(...Array.from(root.querySelectorAll('*')));
+  for (const el of elements) {
+    if (el.tagName.toLowerCase() === 'style') {
+      const css = el.textContent ?? '';
+      const cleaned = scrubXhsUrlText(css);
+      if (cleaned !== css) el.textContent = cleaned;
+    }
+    for (const attr of Array.from(el.attributes)) {
+      const raw = attr.value;
+      if (!raw) continue;
+      const cleaned = scrubXhsUrlText(raw);
+      if (cleaned !== raw) el.setAttribute(attr.name, cleaned);
+    }
+  }
+  const doc = (root instanceof Document ? root : root.ownerDocument) ?? document;
+  const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) {
+    const node = walker.currentNode;
+    const raw = node.nodeValue ?? '';
+    const cleaned = scrubXhsUrlText(raw);
+    if (cleaned !== raw) node.nodeValue = cleaned;
   }
 }
 

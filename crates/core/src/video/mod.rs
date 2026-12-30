@@ -333,11 +333,15 @@ impl Fullfold {
         request: &VideoClippingRequest,
     ) -> std::result::Result<VideoIntakeOutcome, VideoError> {
         self.ensure_writable()?;
-        let page_url = request.page_url.trim();
-        if page_url.is_empty() || url::Url::parse(page_url).is_err() {
+        let raw_page_url = request.page_url.trim();
+        if raw_page_url.is_empty() || url::Url::parse(raw_page_url).is_err() {
             return Err(VideoError::Unsupported("缺少合法的视频链接".to_string()));
         }
-        let source_url_norm = article::normalize_url(Some(page_url));
+        let page_url = {
+            let cleaned = article::clean_source_url(raw_page_url);
+            if cleaned.is_empty() { raw_page_url.to_string() } else { cleaned }
+        };
+        let source_url_norm = article::normalize_url(Some(raw_page_url));
         let tags = crate::util::normalize_tags(request.tags.iter().map(String::as_str));
         {
             let _guard = self.write_guard()?;
@@ -360,7 +364,7 @@ impl Fullfold {
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(ToOwned::to_owned)
-            .or_else(|| detect_platform(page_url));
+            .or_else(|| detect_platform(&page_url));
         let media_url = request
             .media_url
             .as_deref()
@@ -374,7 +378,7 @@ impl Fullfold {
             .as_deref()
             .map(str::trim)
             .filter(|value| !value.is_empty())
-            .and_then(|raw| fetch_poster(raw, page_url).ok());
+            .and_then(|raw| fetch_poster(raw, &page_url).ok());
 
         let added_at = request
             .captured_at
@@ -396,7 +400,7 @@ impl Fullfold {
         let videos = vec![ItemVideo {
             id: "v0".to_string(),
             source_key: None,
-            page_url: page_url.to_string(),
+            page_url: page_url.clone(),
             media_url: media_url.clone(),
             platform: platform.clone().unwrap_or_default(),
             poster: cover.clone(),
@@ -440,10 +444,10 @@ impl Fullfold {
             palette,
             palette_version: crate::palette::VERSION,
             source_path: None,
-            source_url: Some(page_url.to_string()),
+            source_url: Some(page_url.clone()),
             source_open_url: crate::article::resolve_source_open_url(
-                request.private_url.as_deref(),
-                page_url,
+                request.private_url.as_deref().or(Some(raw_page_url)),
+                &page_url,
             ),
             author: None,
             published_at: None,

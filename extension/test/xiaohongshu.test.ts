@@ -8,7 +8,7 @@ import {
   xiaohongshuSiteAdapter,
 } from '../src/lib/sites/xiaohongshu';
 import { buildExtractedArticlePayload, sourceFromPage } from '../src/lib/payload';
-import { cleanXhsUrl, xhsPrivateOpenUrl } from '../src/lib/sites/xhsUrl';
+import { cleanXhsUrl, scrubXhsUrlAttributes, scrubXhsUrlText, xhsPrivateOpenUrl } from '../src/lib/sites/xhsUrl';
 
 const NOTE_ID = '64f1a2b3c4d5e6f708091a2b';
 const URL = `https://www.xiaohongshu.com/explore/${NOTE_ID}?xsec_token=abc`;
@@ -646,6 +646,31 @@ describe('小红书真页缺陷回归：日期/噪音图/URL 去敏', () => {
     expect(payload.article.markdown).not.toContain(token);
     expect(payload.article.html).not.toContain(token);
     expect(JSON.stringify(payload.images)).not.toContain(token);
+  });
+
+  it('scrubXhsUrlAttributes 清理属性/style/<style>/srcset 中所有 URL 与实体编码 token', () => {
+    const clean = `https://www.xiaohongshu.com/explore/${NOTE_ID}`;
+    const token = 'SECRET_STYLE_TOKEN';
+    const root = document.createElement('div');
+    root.innerHTML =
+      `<style>.hero{background:url("${clean}?xsec_token=${token}&xsec_source=pc_feed&utm_source=x")}</style>` +
+      `<div class="hero" style="background-image:url('${clean}?xsec_token=${token}&utm_source=x')"></div>` +
+      `<a href="${clean}?foo=1&amp;xsec_token=${token}&amp;utm_source=x">链接</a>` +
+      `<img srcset="${clean}?xsec_token=${token} 1x, https://example.com/a.jpg 2x">` +
+      `<p>普通 URL ${clean}?xsec_token=${token} 文本</p>`;
+    scrubXhsUrlAttributes(root);
+    const html = root.innerHTML;
+    expect(html).not.toContain(token);
+    expect(html).not.toContain('xsec_token');
+    expect(html).not.toContain('utm_source');
+    expect(html).toContain(clean);
+    expect(html).toContain('https://example.com/a.jpg');
+    expect(scrubXhsUrlText(`background:url(${clean}?xsec_token=${token})`)).toBe(
+      `background:url(${clean})`,
+    );
+    expect(scrubXhsUrlText('https://example.com/a.jpg?utm_source=keep')).toBe(
+      'https://example.com/a.jpg?utm_source=keep',
+    );
   });
 
   it('xhsPrivateOpenUrl 只保留 xsec_token；其它站点/非笔记/缺 token 返回空', () => {
