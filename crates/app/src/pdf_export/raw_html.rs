@@ -155,11 +155,12 @@ fn render_video_card(
 #[derive(Default)]
 pub(super) struct RawHtmlState {
     pending: Option<String>,
+    skip_until: Option<String>,
 }
 
 impl RawHtmlState {
     pub(super) fn is_collecting(&self) -> bool {
-        self.pending.is_some()
+        self.pending.is_some() || self.skip_until.is_some()
     }
 }
 
@@ -179,13 +180,12 @@ pub(super) fn render_raw_html(
     let raw = combined.as_deref().unwrap_or(raw);
     let mut out = String::new();
     let mut rest = raw;
-    let mut skip_until: Option<String> = None;
     while !rest.is_empty() {
-        if let Some(close) = skip_until.clone() {
+        if let Some(close) = state.skip_until.clone() {
             let lower = rest.to_ascii_lowercase();
             if let Some(pos) = lower.find(&close) {
                 rest = &rest[pos + close.len()..];
-                skip_until = None;
+                state.skip_until = None;
                 continue;
             }
             break;
@@ -222,7 +222,7 @@ pub(super) fn render_raw_html(
             .to_ascii_lowercase();
         if matches!(name.as_str(), "script" | "style") {
             if !closing {
-                skip_until = Some(format!("</{name}>"));
+                state.skip_until = Some(format!("</{name}>"));
             }
             continue;
         }
@@ -281,7 +281,7 @@ pub(super) fn render_raw_html(
                 esc(crate::i18n::t("嵌入内容未包含在 PDF 中"))
             ));
             if !trimmed.ends_with('/') {
-                skip_until = Some(format!("</{name}>"));
+                state.skip_until = Some(format!("</{name}>"));
             }
             continue;
         }

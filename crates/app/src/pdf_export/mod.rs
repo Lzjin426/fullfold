@@ -129,6 +129,14 @@ pub(crate) fn source_domain(url: &str) -> Option<String> {
 
 mod css;
 mod markdown;
+#[cfg(any(target_os = "macos", test))]
+pub(crate) mod native_doc;
+#[cfg(any(target_os = "macos", test))]
+pub(crate) mod native_types;
+#[cfg(any(target_os = "macos", test))]
+mod native_html;
+#[cfg(any(target_os = "macos", test))]
+pub(crate) mod native_layout;
 mod raw_html;
 mod summary;
 
@@ -248,3 +256,7 @@ const READY_SCRIPT: &str = r#"<script>
 #[cfg(test)]
 #[path = "../../tests/unit/pdf_export_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../../tests/unit/pdf_native_tests.rs"]
+mod native_tests;

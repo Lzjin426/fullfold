@@ -1,5 +1,5 @@
 //! 后台执行 A4 PDF 导出：读取文章正文 / 视频剪藏元数据与本地配图 → 生成自包含 HTML →
-//! Windows 走 WebView2 PrintToPdf，macOS 走 WKWebView NSPrintOperation。
+//! Windows 走 WebView2 PrintToPdf，macOS 走 CoreGraphics + CoreText 原生渲染（后台线程直接生成）。
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
@@ -377,7 +377,6 @@ fn export_one_pdf(
         cover_key: cover_key.as_deref(),
         video_assets: &video_assets,
     };
-    let html = crate::pdf_export::render_a4_html(&document, &images);
     std::fs::create_dir_all(downloads)
         .map_err(|e| crate::i18n::tf("无法创建「下载」文件夹：{e}", &[("e", e.to_string())]))?;
     let stamp = std::time::SystemTime::now()
@@ -389,7 +388,14 @@ fn export_one_pdf(
         std::process::id()
     ));
     let _ = std::fs::remove_file(&temp);
-    if let Err(err) = crate::platform::pdf::print_html_to_pdf(&html, &temp) {
+    #[cfg(target_os = "macos")]
+    let render_result = crate::platform::pdf::render_document_to_pdf(&document, &images, &temp);
+    #[cfg(not(target_os = "macos"))]
+    let render_result = {
+        let html = crate::pdf_export::render_a4_html(&document, &images);
+        crate::platform::pdf::print_html_to_pdf(&html, &temp)
+    };
+    if let Err(err) = render_result {
         let _ = std::fs::remove_file(&temp);
         return Err(err);
     }

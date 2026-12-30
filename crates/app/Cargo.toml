@@ -95,23 +95,20 @@ windows-core = "0.61"
 [target.'cfg(target_os = "macos")'.dependencies]
 core-graphics = "0.24"
 objc = "0.2.7"
-# macOS 网页快照冻结帧 / PDF 打印主线程调用：与 wry 0.53.5 共用同一批 objc2 / block2 版本，不引入新外部 crate。
+# macOS 网页快照冻结帧 / 原生 A4 PDF（CoreGraphics + CoreText）：与 wry 0.53.5 共用同一批 objc2 / block2 版本，不引入新外部 crate。
 objc2 = "0.6.5"
 block2 = "0.6.2"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSColor", "NSResponder", "NSView", "NSWindow", "NSPrintInfo", "NSPrintOperation", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core"] }
-objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes"] }
-objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGBitmapContext", "CGColorSpace", "CGContext", "CGImage"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSGraphicsContext", "NSImage", "NSImageRep", "NSColor", "NSView", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFArray", "CFAttributedString", "CFCGTypes", "CFData", "CFDictionary", "CFNumber", "CFString", "CFURL"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGAffineTransform", "CGBitmapContext", "CGColor", "CGColorSpace", "CGContext", "CGDataProvider", "CGImage", "CGPath", "CGPDFContext"] }
+objc2-core-text = { version = "0.3.2", default-features = false, features = ["std", "alloc", "CTFont", "CTLine", "CTTypesetter", "CTStringAttributes", "objc2-core-graphics"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "std",
     "block2",
-    "NSDate",
     "NSError",
-    "NSGeometry",
     "NSString",
     "NSArray",
     "NSDictionary",
-    "NSRunLoop",
-    "NSTimer",
     "NSURL",
     "NSValue",
 ] }

@@ -72,13 +72,13 @@ fn heading_text(line: &str) -> Option<String> {
 
 /// 单条高亮：源码字节区间 + 归一化颜色键。
 #[derive(Clone, Copy)]
-struct HlSpan {
-    start: usize,
-    end: usize,
-    color: &'static str,
+pub(super) struct HlSpan {
+    pub(super) start: usize,
+    pub(super) end: usize,
+    pub(super) color: &'static str,
 }
 
-fn highlight_spans(highlights: &[Highlight], len: usize, include: bool) -> Vec<HlSpan> {
+pub(super) fn highlight_spans(highlights: &[Highlight], len: usize, include: bool) -> Vec<HlSpan> {
     if !include {
         return Vec::new();
     }
@@ -99,7 +99,7 @@ fn highlight_spans(highlights: &[Highlight], len: usize, include: bool) -> Vec<H
     out
 }
 
-fn hl_color_at(spans: &[HlSpan], pos: usize) -> Option<&'static str> {
+pub(super) fn hl_color_at(spans: &[HlSpan], pos: usize) -> Option<&'static str> {
     spans
         .iter()
         .find(|s| s.start <= pos && pos < s.end)
@@ -107,14 +107,14 @@ fn hl_color_at(spans: &[HlSpan], pos: usize) -> Option<&'static str> {
 }
 
 /// 源码切片到渲染文本下标的映射（处理反斜杠转义与常见实体）。
-struct SourceTextMap<'a> {
+pub(super) struct SourceTextMap<'a> {
     raw_len: usize,
     text: &'a str,
     boundaries: Vec<(usize, usize)>,
 }
 
 impl<'a> SourceTextMap<'a> {
-    fn new(raw: &str, text: &'a str) -> Self {
+    pub(super) fn new(raw: &str, text: &'a str) -> Self {
         if raw == text {
             return Self {
                 raw_len: raw.len(),
@@ -160,7 +160,7 @@ impl<'a> SourceTextMap<'a> {
         }
     }
 
-    fn index(&self, off: usize) -> usize {
+    pub(super) fn index(&self, off: usize) -> usize {
         if off >= self.raw_len {
             return self.text.len();
         }
@@ -310,12 +310,12 @@ pub(super) fn render_image_tag(
     html
 }
 
-struct SingleImage {
-    dest: String,
-    alt: String,
+pub(super) struct SingleImage {
+    pub(super) dest: String,
+    pub(super) alt: String,
 }
 
-fn paragraph_single_image(events: &[(Event<'_>, Range<usize>)], start: usize) -> Option<(usize, SingleImage)> {
+pub(super) fn paragraph_single_image(events: &[(Event<'_>, Range<usize>)], start: usize) -> Option<(usize, SingleImage)> {
     let mut i = start + 1;
     let mut image: Option<(String, String)> = None;
     while i < events.len() {
