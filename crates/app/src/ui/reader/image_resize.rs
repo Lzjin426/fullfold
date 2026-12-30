@@ -74,6 +74,8 @@ pub(super) struct CenteredImage {
     pub(super) height: Option<f32>,
     /// 图片外层包裹的链接（点击同正文链接，走系统浏览器）。
     pub(super) link: Option<String>,
+    /// GitHub README 等来源提供的显式尺寸 / 链接关系元信息。
+    pub(super) meta: Option<crate::reader_images::ImageMeta>,
 }
 
 /// 段落是否「只有一个图片」：允许空白文本节点，允许外面套一层链接。
@@ -153,18 +155,18 @@ pub(crate) fn centered_image_data(
     if dest.is_empty() {
         return None;
     }
-    let (width, height) = match sizes.get(&dest) {
-        Some(&(w, h)) => (Some(w), Some(h)),
-        None => (None, None),
-    };
-    let title = image_caption(image.title.as_deref(), &image.alt);
+    let (alt, meta) = crate::reader_images::split_image_alt(&image.alt);
+    let (width, height) = sizes.get(&dest).map_or((None, None), |&(w, h)| (Some(w), Some(h)));
+    // 带显示元信息的徽章/logo 不渲染无意义 alt 图注。
+    let title = meta.is_none().then(|| image_caption(image.title.as_deref(), &alt)).flatten();
     Some(CenteredImage {
         dest,
-        alt: image.alt.clone(),
+        alt,
         title,
         width,
         height,
         link,
+        meta,
     })
 }
 
@@ -304,23 +306,21 @@ impl MarkdownPlugin for CenteredImagePlugin {
             }
         }
 
-        let base_w = data.width.unwrap_or_else(|| {
-            if self.content_w.is_finite() && self.content_w >= 1.0 {
-                self.content_w.floor()
-            } else {
-                1.0
+        let col_w = (self.content_w.is_finite() && self.content_w >= 1.0).then_some(self.content_w);
+        let full_w = col_w.map_or(1.0, |w| (w - 2.0 * CORNER_STAGE_PAD).max(1.0));
+        // 显式尺寸/自然尺寸优先，只有完全无尺寸记录的大图才回退满列；徽章保持紧凑。
+        let target = crate::reader_images::image_target_size(
+            data.meta.as_ref(), data.width.zip(data.height), self.content_w,
+        );
+        let (base_w, base_h) = match target {
+            Some((w, h)) => {
+                let bw = col_w.map_or(w.max(1.0), |col| w.min(full_w).max(1.0));
+                (bw, h.map(|h| h * bw / w.max(1.0)))
             }
-        });
-        let base_h = data.height;
-        // 单图默认满列展示；图片外圈留出折角与热区，舞台不越出内容列以免裁切/横滚。
-        let full_w = if self.content_w.is_finite() && self.content_w >= 1.0 {
-            (self.content_w - 2.0 * CORNER_STAGE_PAD).max(1.0)
-        } else {
-            base_w.max(1.0)
+            None => (full_w, None),
         };
-        let full_h = base_h.map(|h| h * full_w / base_w.max(1.0));
         let shown_pct = dragging_pct.unwrap_or(pct);
-        let (display_w, display_h) = scaled_image_display_size(full_w, full_h, shown_pct);
+        let (display_w, display_h) = scaled_image_display_size(base_w, base_h, shown_pct);
         let radius = crate::palette::RADIUS_CARD;
         let inner_radius = crate::palette::inner_border_radius(radius, 0.0);
         let animated = crate::ui::animated_image::animated_or_none(
@@ -372,7 +372,13 @@ impl MarkdownPlugin for CenteredImagePlugin {
                     .id(interactive_image_id("reader-img", node))
                     .cursor_pointer()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(move |_, _, cx| cx.open_url(&target))
+                    .on_click(move |_, _, cx| {
+                        #[cfg(feature = "devtools")]
+                        if crate::devtools::intercept_open_url(&target) {
+                            return;
+                        }
+                        cx.open_url(&target)
+                    })
                     .into_any_element()
             } else {
                 build_image().into_any_element()
@@ -529,7 +535,7 @@ impl MarkdownPlugin for CenteredImagePlugin {
                                     &dest,
                                     corner,
                                     ev.position.x.as_f32(),
-                                    full_w,
+                                    base_w,
                                     cx,
                                 );
                             }

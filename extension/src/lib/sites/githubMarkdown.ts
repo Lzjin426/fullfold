@@ -13,7 +13,7 @@ export interface GithubMarkdownResult {
 }
 
 const SKIP_SELECTOR =
-  '.anchor, .zeroclipboard-container, clipboard-copy, button, svg, script, style, noscript, .octicon, .clipboard-copy';
+  '.anchor, .zeroclipboard-container, clipboard-copy, button, svg, script, style, noscript, .octicon, .clipboard-copy, [hidden], .AnimatedImagePlayer, [data-target="animated-image.player"], [data-target="animated-image.replacedImage"], [data-target="animated-image.openButton"]';
 
 const BLOCK_TAGS = new Set([
   'p',
@@ -97,6 +97,128 @@ function pickImageUrl(img: Element, base: string): string | null {
   return null;
 }
 
+/* ------------------------------------------------------------------ */
+/* 图片显示元信息（徽章尺寸 / 原链接关系）                              */
+/* ------------------------------------------------------------------ */
+
+/** 图片显示元信息载体前缀（U+E001 私有区，与行内 HTML 的 U+E000 载体区分）。 */
+const IMAGE_META_MARK = '\uE001';
+
+type ImageLength = { unit: 'px' | 'pct'; value: number };
+
+interface ImageDisplayMeta {
+  width?: ImageLength;
+  height?: ImageLength;
+  linked?: boolean;
+}
+
+function styleDeclaration(style: string, property: string): string | null {
+  for (const part of style.split(';')) {
+    const colon = part.indexOf(':');
+    if (colon < 0) continue;
+    if (part.slice(0, colon).trim().toLowerCase() === property) {
+      return part.slice(colon + 1).trim();
+    }
+  }
+  return null;
+}
+
+function parseImageLength(raw: string | null | undefined): ImageLength | null {
+  const value = (raw ?? '').trim().toLowerCase();
+  if (!value) return null;
+  const match = value.match(/^([0-9]+(?:\.[0-9]+)?)\s*(px|em|rem|%)?$/);
+  if (!match?.[1]) return null;
+  const amount = Number(match[1]);
+  if (!Number.isFinite(amount) || amount <= 0) return null;
+  const unit = match[2] ?? 'px';
+  if (unit === '%') {
+    return amount <= 100 ? { unit: 'pct', value: amount } : null;
+  }
+  if (unit === 'em' || unit === 'rem') {
+    return { unit: 'px', value: amount * 16 };
+  }
+  return { unit: 'px', value: amount };
+}
+
+/** 活页面图片的固有像素尺寸（SVG 徽章按 SVG 自报 CSS 尺寸，而不是栅格化后的 1024 宽）。 */
+function imageNaturalSize(el: Element): ImageDisplayMeta {
+  const img = el as HTMLImageElement;
+  const width = Number(img.naturalWidth ?? 0);
+  const height = Number(img.naturalHeight ?? 0);
+  if (Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0) {
+    return {
+      width: { unit: 'px', value: width },
+      height: { unit: 'px', value: height },
+    };
+  }
+  return {};
+}
+
+/** 未加载/失败的图片（如失效徽章）按浏览器实际占位尺寸记录，避免阅读器用大占位图撑满整行。 */
+function imageRenderedSize(el: Element): ImageDisplayMeta {
+  const rect = el.getBoundingClientRect();
+  const width = Math.round(rect.width * 100) / 100;
+  const height = Math.round(rect.height * 100) / 100;
+  if (Number.isFinite(width) && width >= 1 && Number.isFinite(height) && height >= 1) {
+    return {
+      width: { unit: 'px', value: width },
+      height: { unit: 'px', value: height },
+    };
+  }
+  return {};
+}
+
+/** 读取 <img> 的显示尺寸：style 优先于 width/height 属性；都没有时保留页面固有尺寸。 */
+function imageDisplayMeta(el: Element): ImageDisplayMeta {
+  const style = el.getAttribute('style') ?? '';
+  let width =
+    parseImageLength(styleDeclaration(style, 'width')) ??
+    parseImageLength(el.getAttribute('width'));
+  let height =
+    parseImageLength(styleDeclaration(style, 'height')) ??
+    parseImageLength(el.getAttribute('height'));
+  // GitHub 动画图外层 <animated-image style="width: 52%"> 承载原始宽度，img 自身只剩 max-width。
+  if (!width && !height) {
+    const wrapper = el.closest('animated-image');
+    if (wrapper) {
+      const wrapperStyle = wrapper.getAttribute('style') ?? '';
+      width =
+        parseImageLength(styleDeclaration(wrapperStyle, 'width')) ??
+        parseImageLength(wrapper.getAttribute('width'));
+      height =
+        parseImageLength(styleDeclaration(wrapperStyle, 'height')) ??
+        parseImageLength(wrapper.getAttribute('height'));
+    }
+  }
+  const natural = imageNaturalSize(el);
+  if (!natural.width) {
+    const rendered = imageRenderedSize(el);
+    if (rendered.width) return rendered;
+  }
+  if (!width && !height) return natural;
+  return { width: width ?? undefined, height: height ?? undefined };
+}
+
+function encodeUtf8Hex(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let out = '';
+  for (const byte of bytes) out += byte.toString(16).padStart(2, '0');
+  return out;
+}
+
+/**
+ * 把显示尺寸与「图片是否在链接内」编码进 Markdown 图片 alt 载体：
+ * 普通 Markdown/核心改写只改 dest，alt 原样保留，阅读器据此还原紧凑尺寸与原链接行为。
+ */
+function encodeImageAlt(alt: string, meta: ImageDisplayMeta): string {
+  const payload: Record<string, string | number> = { alt };
+  if (meta.width) payload[meta.width.unit === 'pct' ? 'wp' : 'w'] = meta.width.value;
+  if (meta.height) payload[meta.height.unit === 'pct' ? 'hp' : 'h'] = meta.height.value;
+  if (meta.linked) payload.l = 1;
+  if (Object.keys(payload).length <= 1) return alt;
+  return `${IMAGE_META_MARK}${encodeUtf8Hex(JSON.stringify(payload))}`;
+}
+
 /** 从 pre/code 与祖先容器推断代码块语言（ts / shell / python 等）。 */
 export function githubCodeLanguage(pre: Element): string {
   const code = pre.querySelector('code');
@@ -133,7 +255,12 @@ function codeBlockText(pre: Element): string {
   return text.replace(/\r\n?/g, '\n').replace(/\n+$/, '');
 }
 
-function inlineMarkdown(node: Node, base: string, images: string[]): string {
+function inlineMarkdown(
+  node: Node,
+  base: string,
+  images: string[],
+  linked = false,
+): string {
   if (node.nodeType === 3) return (node.textContent ?? '').replace(/\s+/g, ' ');
   if (node.nodeType !== 1) return '';
   const el = node as Element;
@@ -145,11 +272,22 @@ function inlineMarkdown(node: Node, base: string, images: string[]): string {
     if (!url) return '';
     if (!images.includes(url)) images.push(url);
     const alt = (el.getAttribute('alt') ?? '').replace(/[\r\n]+/g, ' ').trim();
-    return `![${alt}](${url})`;
+    const display = imageDisplayMeta(el);
+    const encoded = encodeImageAlt(alt, { ...display, linked });
+    return `![${encoded}](${url})`;
   }
+  const anchorSkipped =
+    tag === 'a' &&
+    (el.classList.contains('anchor') || el.getAttribute('aria-label') === 'Permalink');
+  const anchorHref =
+    tag === 'a' && !anchorSkipped
+      ? resolveLinkUrl(el.getAttribute('href'), base)
+      : null;
+  const childLinked = tag === 'a' ? Boolean(anchorHref) : linked;
   const inner = Array.from(el.childNodes)
-    .map((child) => inlineMarkdown(child, base, images))
+    .map((child) => inlineMarkdown(child, base, images, childLinked))
     .join('');
+  if (anchorSkipped) return '';
   switch (tag) {
     case 'strong':
     case 'b': {
@@ -172,8 +310,7 @@ function inlineMarkdown(node: Node, base: string, images: string[]): string {
       return value ? `\`${value}\`` : '';
     }
     case 'a': {
-      if (el.classList.contains('anchor') || el.getAttribute('aria-label') === 'Permalink') return '';
-      const href = resolveLinkUrl(el.getAttribute('href'), base);
+      const href = anchorHref;
       const label = inner.trim();
       if (!href) return label;
       return `[${label || href}](${href})`;
@@ -348,6 +485,9 @@ function renderBlocks(root: Element, base: string, images: string[]): string {
 function cloneCleanHtml(root: Element, base: string): string {
   const clone = root.cloneNode(true) as Element;
   for (const noise of Array.from(clone.querySelectorAll(SKIP_SELECTOR))) noise.remove();
+  // GitHub 深/浅色 <picture> 的 <source srcset> 指向远端，离线快照若保留会盖过已本地化的
+  // <img src>，导致断网重开缺图；只留 img 兜底一份可离线显示的图。
+  for (const source of Array.from(clone.querySelectorAll('picture source'))) source.remove();
   for (const img of Array.from(clone.querySelectorAll('img'))) {
     const url = pickImageUrl(img, base);
     for (const attr of ['srcset', 'sizes', 'loading', 'data-src', 'data-original', 'data-canonical-src']) {

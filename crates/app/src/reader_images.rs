@@ -258,31 +258,175 @@ pub(crate) fn reserved_sizes_for_item(
     sizes
 }
 
+/* ------------------------------------------------------------------ */
+/* GitHub 图片显示元信息载体（尺寸 / 链接关系）                         */
+/* ------------------------------------------------------------------ */
+
+/// 图片显示元信息载体前缀（U+E001，与行内 HTML 标签载体的 U+E000 区分）。
+pub(crate) const IMAGE_META_MARK: char = '\u{E001}';
+
+/// 图片显式显示长度：像素或相对正文列宽的百分比。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ImageLength {
+    Px(f32),
+    Pct(f32),
+}
+
+/// 图片显示元信息：原始 alt + 可选显示尺寸 + 是否被链接包裹。
+#[derive(Clone, Debug, PartialEq, Default)]
+pub(crate) struct ImageMeta {
+    pub width: Option<ImageLength>,
+    pub height: Option<ImageLength>,
+    pub linked: bool,
+}
+
+fn decode_hex_bytes(hex: &str) -> Option<Vec<u8>> {
+    if hex.is_empty() || hex.len() % 2 != 0 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let bytes = hex.as_bytes();
+    let mut out = Vec::with_capacity(hex.len() / 2);
+    for pair in bytes.chunks_exact(2) {
+        let hi = (pair[0] as char).to_digit(16)?;
+        let lo = (pair[1] as char).to_digit(16)?;
+        out.push((hi * 16 + lo) as u8);
+    }
+    Some(out)
+}
+
+/// 解码 `![alt](dest)` 的 alt：普通 alt 原样返回；带元信息载体时返回真实 alt 与元信息。
+/// 载体损坏时按普通 alt 回退，绝不丢图片。
+pub(crate) fn split_image_alt(alt: &str) -> (String, Option<ImageMeta>) {
+    let Some(rest) = alt.strip_prefix(IMAGE_META_MARK) else {
+        return (alt.to_string(), None);
+    };
+    let Some(bytes) = decode_hex_bytes(rest) else {
+        return (alt.to_string(), None);
+    };
+    let Ok(text) = String::from_utf8(bytes) else {
+        return (alt.to_string(), None);
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return (alt.to_string(), None);
+    };
+    let length = |px: &str, pct: &str| -> Option<ImageLength> {
+        if let Some(v) = value
+            .get(px)
+            .and_then(serde_json::Value::as_f64)
+            .filter(|v| v.is_finite() && *v > 0.0)
+        {
+            Some(ImageLength::Px(v as f32))
+        } else {
+            value
+                .get(pct)
+                .and_then(serde_json::Value::as_f64)
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .map(|v| ImageLength::Pct(v as f32))
+        }
+    };
+    let real_alt = value
+        .get("alt")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let linked = value.get("l").is_some_and(|v| {
+        v.as_bool() == Some(true) || v.as_u64().is_some_and(|n| n > 0)
+    });
+    (
+        real_alt,
+        Some(ImageMeta {
+            width: length("w", "wp"),
+            height: length("h", "hp"),
+            linked,
+        }),
+    )
+}
+
+/// 计算图片默认显示尺寸：显式尺寸优先（保持纵横比、永不超出正文列宽），
+/// 没有显式尺寸时按已记录的自然尺寸（已按列宽夹紧）显示。
+/// 返回 `(显示宽, 显示高)`；高度未知时第二项为 `None`。
+pub(crate) fn image_target_size(
+    meta: Option<&ImageMeta>,
+    natural: Option<(f32, f32)>,
+    content_w: f32,
+) -> Option<(f32, Option<f32>)> {
+    let available = (content_w.is_finite() && content_w >= 1.0).then_some(content_w);
+    let ratio = natural.and_then(|(w, h)| {
+        (w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0).then_some(w / h)
+    });
+    let Some(meta) = meta else {
+        let (w, _h) = natural?;
+        if !w.is_finite() || w <= 0.0 {
+            return None;
+        }
+        let width = available.map_or(w, |max| w.min(max)).max(1.0);
+        let height = ratio.map(|r| (width / r).max(1.0));
+        return Some((width, height));
+    };
+    let length_px = |len: ImageLength| -> Option<f32> {
+        match len {
+            ImageLength::Px(v) if v.is_finite() && v > 0.0 => Some(v),
+            ImageLength::Pct(p) if p.is_finite() && p > 0.0 => {
+                available.map(|max| max * p / 100.0)
+            }
+            _ => None,
+        }
+    };
+    let width_req = meta.width.and_then(length_px);
+    let height_req = meta.height.and_then(length_px);
+    let natural_w = natural
+        .map(|(w, _)| w)
+        .filter(|w| w.is_finite() && *w > 0.0);
+    let mut width = match (width_req, height_req, ratio) {
+        (Some(w), _, _) => w,
+        (None, Some(h), Some(r)) => h * r,
+        (None, Some(_), None) => return None,
+        (None, None, _) => natural_w?,
+    };
+    if let Some(max) = available {
+        width = width.min(max);
+    }
+    if !width.is_finite() || width <= 0.0 {
+        return None;
+    }
+    let width = width.max(1.0);
+    let height = ratio.map(|r| (width / r).max(1.0)).or(height_req);
+    Some((width, height))
+}
+
 /// 一个被接管的内联图片：目标、固定版位与替代文本。
 #[derive(Clone)]
 struct SizedImage {
     dest: String,
     width: f32,
-    height: f32,
+    height: Option<f32>,
     alt: String,
+    linked: bool,
 }
 
-/// 从 Markdown AST 节点提取版位数据；只接管带尺寸记录的 `Node::Image`，
-/// 其余图片（远程、旧条目、引用式）返回 `None` 走 TextView 原生路径。
+/// 从 Markdown AST 节点提取版位数据；接管带尺寸记录或带显示元信息载体的
+/// `Node::Image`，其余图片（远程、旧条目、引用式）返回 `None` 走 TextView 原生路径。
 fn sized_image_data(
     sizes: &HashMap<String, (f32, f32)>,
+    content_w: f32,
     node: &markdown_ast::Node,
 ) -> Option<SizedImage> {
     let markdown_ast::Node::Image(image) = node else {
         return None;
     };
     let dest = image.url.trim();
-    let (width, height) = *sizes.get(dest)?;
+    let (alt, meta) = split_image_alt(&image.alt);
+    let natural = sizes.get(dest).copied();
+    if meta.is_none() && natural.is_none() {
+        return None;
+    }
+    let (width, height) = image_target_size(meta.as_ref(), natural, content_w)?;
     Some(SizedImage {
         dest: dest.to_string(),
         width,
         height,
-        alt: image.alt.clone(),
+        alt,
+        linked: meta.as_ref().is_some_and(|m| m.linked),
     })
 }
 
@@ -290,6 +434,7 @@ fn sized_image_data(
 /// 解码后仍占同一块区域，虚拟列表的块高不会变化。
 pub(crate) struct SizedImagePlugin {
     sizes: HashMap<String, (f32, f32)>,
+    content_w: f32,
     resolver: ReaderImageResolver,
     on_click: Option<ImageClickFn>,
 }
@@ -297,11 +442,13 @@ pub(crate) struct SizedImagePlugin {
 impl SizedImagePlugin {
     pub(crate) fn new(
         sizes: HashMap<String, (f32, f32)>,
+        content_w: f32,
         resolver: ReaderImageResolver,
         on_click: Option<ImageClickFn>,
     ) -> Self {
         Self {
             sizes,
+            content_w,
             resolver,
             on_click,
         }
@@ -318,7 +465,7 @@ impl MarkdownPlugin for SizedImagePlugin {
         node: &markdown_ast::Node,
         cx: &MarkdownParseContext<'_>,
     ) -> Option<MarkdownNode> {
-        let data = sized_image_data(&self.sizes, node)?;
+        let data = sized_image_data(&self.sizes, self.content_w, node)?;
         let source = cx.node_source(node)?;
         let alt = data.alt.clone();
         Some(
@@ -339,7 +486,7 @@ impl MarkdownPlugin for SizedImagePlugin {
         let start = node.source_range().map(|range| range.start).unwrap_or(0);
         let radius = crate::palette::RADIUS_CARD;
         let inner_radius = crate::palette::inner_border_radius(radius, 0.0);
-        let media: AnyElement = crate::ui::animated_image::animated_or_none(
+        let animated = crate::ui::animated_image::animated_or_none(
             window,
             cx,
             &format!("inline:{start}:{}", data.dest),
@@ -348,22 +495,35 @@ impl MarkdownPlugin for SizedImagePlugin {
             ObjectFit::Contain,
             radius,
             false,
-        )
-        .unwrap_or_else(|| {
-            img(safe_static_source(&self.resolver, &data.dest))
+        );
+        let media: AnyElement = match (animated, data.height) {
+            (Some(animated), _) => animated,
+            (None, Some(_)) => img(safe_static_source(&self.resolver, &data.dest))
                 .size_full()
                 .object_fit(ObjectFit::Contain)
                 .rounded(px(inner_radius))
-                .into_any_element()
-        });
-        let mut element = div()
+                .into_any_element(),
+            // 只给了宽度、比例未知：让图片按宽度自适应高度。
+            (None, None) => img(safe_static_source(&self.resolver, &data.dest))
+                .w_full()
+                .object_fit(ObjectFit::Contain)
+                .rounded(px(inner_radius))
+                .into_any_element(),
+        };
+        let mut sized = div().w(px(data.width));
+        if let Some(height) = data.height {
+            sized = sized.h(px(height));
+        }
+        let mut element = sized
             .id(ElementId::Name(format!("reader-inline-img:{start}").into()))
-            .w(px(data.width))
-            .h(px(data.height))
             .rounded(px(radius))
             .overflow_hidden()
             .child(media);
-        if let Some(handler) = clickable_image(&self.on_click, &self.resolver, &data.dest) {
+        // 链接包裹的图片（如 README 徽章）由外层链接标记接管点击，绝不再叠一层灯箱；
+        // 未包链接的图片保留点击放大。
+        if !data.linked
+            && let Some(handler) = clickable_image(&self.on_click, &self.resolver, &data.dest)
+        {
             let dest = data.dest.clone();
             // 拦下拖选冒泡，click 才能在 TextView 的内部元素上生效；`.id()` 不能省：
             // click 记账只在带全局 id 的交互元素上注册，无 id 元素收不到 click。
@@ -378,9 +538,14 @@ impl MarkdownPlugin for SizedImagePlugin {
                 .on_double_click(move |_, window, cx| handler(&dest, window, cx));
         }
         // 与原生图片的居中基线一致：图文同段时文字不沉到图片底线。
-        Some(InlineElement::new(element.into_any_element()).with_baseline(px(data.height / 2.0)))
+        let baseline = data.height.unwrap_or(data.width) / 2.0;
+        Some(InlineElement::new(element.into_any_element()).with_baseline(px(baseline)))
     }
 }
+
+#[cfg(test)]
+#[path = "reader_images_meta_tests.rs"]
+mod meta_tests;
 
 #[cfg(test)]
 mod tests {
@@ -461,15 +626,15 @@ mod tests {
         let markdown_ast::Node::Paragraph(first) = &root.children[0] else {
             panic!("expected paragraph");
         };
-        let data = sized_image_data(&sizes, &first.children[0]).expect("recorded image is claimed");
+        let data = sized_image_data(&sizes, 700.0, &first.children[0]).expect("recorded image is claimed");
         assert_eq!(data.dest, "files/inline/aa.jpg");
-        assert_eq!((data.width, data.height), (700.0, 350.0));
+        assert_eq!((data.width, data.height), (700.0, Some(350.0)));
         assert_eq!(data.alt, "截图");
         let markdown_ast::Node::Paragraph(second) = &root.children[1] else {
             panic!("expected paragraph");
         };
         assert!(
-            sized_image_data(&sizes, &second.children[0]).is_none(),
+            sized_image_data(&sizes, 700.0, &second.children[0]).is_none(),
             "没有尺寸记录的图片必须回退给 TextView 原生测量"
         );
     }

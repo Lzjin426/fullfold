@@ -399,6 +399,10 @@ impl AppView {
                                     if let Some(target) =
                                         resolve_link_url(url.as_ref(), base_url.as_deref())
                                     {
+                                        #[cfg(feature = "devtools")]
+                                        if crate::devtools::intercept_open_url(&target) {
+                                            return;
+                                        }
                                         cx.open_url(&target);
                                     }
                                 });

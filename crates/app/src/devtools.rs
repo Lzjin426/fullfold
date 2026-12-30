@@ -86,6 +86,18 @@ impl Default for DevHub {
     }
 }
 
+/// 最近一次真实链接点击目标（仅 devtools），供徽章链接回归脚本读取。
+static LAST_OPENED_URL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// 记录链接点击；`FULLFOLD_DEVTOOLS_INTERCEPT_URLS=1` 时拦截外链弹起。
+pub(crate) fn intercept_open_url(url: &str) -> bool {
+    if let Ok(mut slot) = LAST_OPENED_URL.lock() { *slot = Some(url.to_string()); }
+    std::env::var("FULLFOLD_DEVTOOLS_INTERCEPT_URLS").ok().is_some_and(|v| truthy(&v))
+}
+
+pub(crate) fn last_opened_url() -> Option<String> {
+    LAST_OPENED_URL.lock().ok().and_then(|slot| slot.clone())
+}
 /// 状态文件在真实交互后节流重写：80ms 内的连续变化合并为一次落盘，
 /// 保证 Python 在真实鼠标点击/移动文件夹后能立刻轮询到最新状态。
 pub(crate) fn touch_state(app: &mut AppView, cx: &mut Context<AppView>) {

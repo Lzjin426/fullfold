@@ -1144,12 +1144,97 @@ fn is_pure_inline_code(text: &str) -> bool {
     saw
 }
 
+/// 跳过成对括号区间，返回闭合后的下标（支持反斜杠转义）。
+fn skip_balanced(s: &str, start: usize, open: u8, close: u8) -> Option<usize> {
+    let bytes = s.as_bytes();
+    if bytes.get(start) != Some(&open) {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut i = start;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\\' {
+            i += 2;
+            continue;
+        }
+        if b == open {
+            depth += 1;
+        } else if b == close {
+            depth -= 1;
+            if depth == 0 {
+                return Some(i + 1);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn skip_image_markup(s: &str, start: usize) -> Option<usize> {
+    if !s[start..].starts_with("![") {
+        return None;
+    }
+    let label_end = skip_balanced(s, start + 1, b'[', b']')?;
+    if s.as_bytes().get(label_end) != Some(&b'(') {
+        return None;
+    }
+    skip_balanced(s, label_end, b'(', b')')
+}
+
+fn skip_link_or_image_markup(s: &str, start: usize) -> Option<usize> {
+    if s[start..].starts_with("![") {
+        return skip_image_markup(s, start);
+    }
+    if s.as_bytes().get(start) != Some(&b'[') {
+        return None;
+    }
+    let label_end = skip_balanced(s, start, b'[', b']')?;
+    if s.as_bytes().get(label_end) != Some(&b'(') {
+        return None;
+    }
+    let dest_end = skip_balanced(s, label_end, b'(', b')')?;
+    let label = &s[start + 1..label_end - 1];
+    is_only_image_or_link_markup(label).then_some(dest_end)
+}
+
+/// 整段是否只由图片 / 图片链接（如 README 徽章行）与空白组成。
+fn is_only_image_or_link_markup(text: &str) -> bool {
+    let s = text.trim();
+    if s.is_empty() {
+        return true;
+    }
+    let mut i = 0usize;
+    while i < s.len() {
+        let rest = &s[i..];
+        if rest.starts_with("&nbsp;") {
+            i += "&nbsp;".len();
+            continue;
+        }
+        let Some(ch) = rest.chars().next() else {
+            break;
+        };
+        if ch.is_whitespace() {
+            i += ch.len_utf8();
+            continue;
+        }
+        let Some(end) = skip_link_or_image_markup(s, i) else {
+            return false;
+        };
+        i = end;
+    }
+    true
+}
+
 fn should_skip_text(raw: &str) -> bool {
     let t = raw.trim();
     if t.is_empty() {
         return true;
     }
     if t.starts_with('<') {
+        return true;
+    }
+    if is_only_image_or_link_markup(t) {
         return true;
     }
     if is_pure_link_or_formula(t) || is_pure_inline_code(t) {
@@ -1652,6 +1737,33 @@ mod tests {
         assert!(!blocks[5].translatable);
         assert!(blocks[6].translatable);
         assert_eq!(blocks[1].id, "b1");
+    }
+
+    #[test]
+    fn badge_rows_and_linked_images_are_skipped_while_prose_stays_translatable() {
+        let md = concat!(
+            "[![Pytest](https://example.com/pytest.svg)](https://example.com/actions)\n",
+            "[![build-docs](https://example.com/docs.svg)](https://example.com/docs) [![codecov](https://example.com/cov.svg)](https://example.com/cov)\n\n",
+            "![单独截图](files/inline/a.png)\n\n",
+            "[![badge](https://example.com/b.svg)](https://example.com) 后面的说明文字。\n\n",
+            "Ordinary paragraph with **prose**.\n",
+        );
+        let blocks = extract_blocks(md);
+        let badge_blocks: Vec<_> = blocks
+            .iter()
+            .filter(|b| b.text.contains("Pytest") || b.text.contains("build-docs") || b.text.contains("codecov"))
+            .collect();
+        assert!(badge_blocks.iter().all(|b| !b.translatable), "{badge_blocks:#?}");
+        let mixed = blocks
+            .iter()
+            .find(|b| b.text.contains("后面的说明文字"))
+            .expect("说明文字所在块");
+        assert!(mixed.translatable, "含正文的图文混排段仍应翻译");
+        let prose = blocks
+            .iter()
+            .find(|b| b.text.contains("Ordinary paragraph"))
+            .expect("普通段落");
+        assert!(prose.translatable);
     }
 
     #[test]

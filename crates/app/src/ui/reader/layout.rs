@@ -180,6 +180,7 @@ impl AppView {
             )
             .plugin(crate::reader_images::SizedImagePlugin::new(
                 sizes,
+                content_w,
                 resolver.clone(),
                 Some(on_click),
             ))
