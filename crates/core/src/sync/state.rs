@@ -19,7 +19,7 @@ use crate::model::ItemInlineImage;
 use crate::model::{ItemJson, read_item_json};
 use crate::sync::protocol::{
     AttachmentRef, ChangeBase, ChangeBody, ChangeFields, FieldChange, LIBRARY_ITEM_ID,
-    LibraryConfig, PURGE_ITEM_ID, RemoteBatch, SYNC_PROTOCOL_LATEST, SYNC_PROTOCOL_V2,
+    LibraryConfig, PURGE_ITEM_ID, RemoteBatch, SYNC_PROTOCOL, SYNC_PROTOCOL_LATEST,
     SYNCED_FIELDS, TitleValue, protocol_supported, validate_attachment_path, validate_device_id,
     validate_item_id, validate_library_id, validate_sha256,
 };
@@ -198,7 +198,7 @@ impl SyncStore {
     ) -> Result<Self> {
         if !protocol_supported(protocol) {
             return Err(CoreError::Unsupported(format!(
-                "不支持的同步协议版本：{protocol}（本机支持 1..={SYNC_PROTOCOL_LATEST}）"
+                "不支持的同步协议版本：{protocol}（本机仅支持 {SYNC_PROTOCOL}）"
             )));
         }
         validate_library_id(library_id)?;
@@ -270,7 +270,7 @@ impl SyncStore {
             .map_err(|_| CoreError::Corrupt("同步状态协议版本非法".to_string()))?;
         if protocol > SYNC_PROTOCOL_LATEST {
             return Err(CoreError::Unsupported(format!(
-                "本地同步状态版本过高：{protocol}（本机支持 1..={SYNC_PROTOCOL_LATEST}）"
+                "本地同步状态版本过高：{protocol}（本机仅支持 {SYNC_PROTOCOL}）"
             )));
         }
         if !protocol_supported(protocol) {
@@ -718,11 +718,6 @@ impl SyncStore {
 
     /// 本机协议 v2 清空：把本次精确条目 ID 集写入稳定清空操作（重试复用同一操作 ID）。
     pub(crate) fn queue_pending_purge(&self, item_ids: &[String]) -> Result<()> {
-        if self.protocol < SYNC_PROTOCOL_V2 {
-            return Err(CoreError::Unsupported(
-                "当前图库为协议 v1，不生成云端清空操作".to_string(),
-            ));
-        }
         if item_ids.is_empty() {
             return Ok(());
         }
@@ -1033,6 +1028,7 @@ impl SyncStore {
         Ok(())
     }
 
+    /// 本机永久删除只记在已启用的本地同步库，不构造远端删除变更。
     /// 本机永久删除只记在已启用的本地同步库，不构造远端删除变更。
     pub(crate) fn mark_local_purge(&self, item_id: &str) -> Result<()> {
         validate_item_id(item_id)?;

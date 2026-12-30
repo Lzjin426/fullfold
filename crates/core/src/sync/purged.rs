@@ -150,6 +150,26 @@ fn write_recovery_readme(archive: &Path) -> Result<()> {
     Ok(())
 }
 
+fn write_conflict_readme(root: &Path) -> Result<()> {
+    let readme = root.join("README.txt");
+    match fs::symlink_metadata(&readme) {
+        Ok(meta) if meta.file_type().is_file() => return Ok(()),
+        Ok(_) => return Err(CoreError::Corrupt("清空冲突稿说明不是普通文件".into())),
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    let body = "Fullfold 清空冲突稿取回说明\n\
+\n\
+本目录保存对端清空条目时，本机该条目尚未同步的完整修改；条目不会自动回到图库。\n\
+\n\
+1. 进入 <操作标识的 SHA-256>/<条目 ID>/，其中 item.json 是该条目当时的完整元数据，files/ 下是正文与配图原件。\n\
+2. 若要还原该版本，新建一个空目录，把 item.json 与 files/ 按原相对路径复制进去；打开 files/content.md 即可看到对应配图。manifest.json 列出每个文件的路径、字节数与 SHA-256，可用于校验。\n\
+3. 若清空因文件占用等原因失败并重试，同一条目在同一位置会刷新为最新一次编辑后的快照，不会生成多份冲突稿。\n\
+4. 本目录位于图库的 .fullfold/sync/purge-conflicts/ 下，所有文件只在本地，不删除远端对象。\n";
+    atomic_write(&readme, body.as_bytes())?;
+    Ok(())
+}
+
 fn ensure_recovery_dirs(meta: &Path) -> Result<PathBuf> {
     let archive = archive_dir(meta);
     checked_directory(&archive, true)?;
@@ -243,19 +263,26 @@ pub(super) fn preserve_conflict_draft(
     checked_directory(&sync_dir, false)?;
     let root = sync_dir.join("purge-conflicts");
     checked_directory(&root, true)?;
+    write_conflict_readme(&root)?;
     let operation_key = hex_lower(&Sha256::digest(operation_id.as_bytes()));
     let op_dir = root.join(operation_key);
     checked_directory(&op_dir, true)?;
     let target = op_dir.join(item_id);
-    match fs::symlink_metadata(&target) {
-        Ok(meta) if meta.file_type().is_dir() => return Ok(target),
+    let target_exists = match fs::symlink_metadata(&target) {
+        Ok(meta) if meta.file_type().is_dir() => true,
         Ok(_) => return Err(CoreError::Corrupt("清空冲突稿目标不是普通目录".into())),
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => false,
         Err(error) => return Err(error.into()),
-    }
+    };
     let staging = op_dir.join(format!(".{item_id}.tmp"));
-    if staging.exists() {
-        fs::remove_dir_all(&staging)?;
+    let backup = op_dir.join(format!(".{item_id}.old"));
+    for leftover in [&staging, &backup] {
+        match fs::symlink_metadata(leftover) {
+            Ok(meta) if meta.file_type().is_dir() => fs::remove_dir_all(leftover)?,
+            Ok(_) => return Err(CoreError::Corrupt("清空冲突稿临时路径不是普通目录".into())),
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
     }
     fs::create_dir(&staging)?;
     let build = (|| -> Result<()> {
@@ -313,7 +340,17 @@ pub(super) fn preserve_conflict_draft(
         let _ = fs::remove_dir_all(&staging);
         return Err(error);
     }
-    if let Err(error) = fs::rename(&staging, &target) {
+    if target_exists {
+        // 失败后用户可能继续编辑；重试必须用最新快照替换旧同址草稿。
+        // 先备份旧目录，再换入新目录；换入失败时恢复旧稿，避免半写或丢失。
+        fs::rename(&target, &backup)?;
+        if let Err(error) = fs::rename(&staging, &target) {
+            let _ = fs::rename(&backup, &target);
+            let _ = fs::remove_dir_all(&staging);
+            return Err(error.into());
+        }
+        let _ = fs::remove_dir_all(&backup);
+    } else if let Err(error) = fs::rename(&staging, &target) {
         let _ = fs::remove_dir_all(&staging);
         return Err(error.into());
     }

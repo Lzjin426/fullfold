@@ -902,6 +902,7 @@ fn reproduce_purged_item_receive(restore_on_peer: bool) {
         a.purge_confirmed(&snapshot).unwrap().unwrap().deleted,
         vec![id.clone()]
     );
+    a.sync_push(&remote).unwrap();
     assert!(a.trash_snapshot().unwrap().is_empty());
     assert!(a.item(&id).is_err());
     let a_root = a.info().root;
@@ -1151,6 +1152,7 @@ fn repair_replayed_create_does_not_resurrect_locally_purged_article() {
     a.trash(std::slice::from_ref(&id)).unwrap();
     a.sync_push(&remote).unwrap();
     assert_eq!(a.empty_trash().unwrap(), vec![id.clone()]);
+    a.sync_push(&remote).unwrap();
     let peer = b.sync_status().unwrap().device_id.unwrap();
     let state_path = a.info().root.join(".fullfold/sync/state.db");
     rusqlite::Connection::open(state_path)
@@ -1976,7 +1978,7 @@ fn production_pull_first_purge_recovery_keeps_peer_old_body_with_new_image() {
     a.trash(std::slice::from_ref(&id)).unwrap();
     run_production_sync(a, &remote);
     assert_eq!(a.empty_trash().unwrap(), vec![id.clone()]);
-    run_production_sync(a, &remote);
+    // 保留本机待发 Purge 不推送，模拟对端尚未看到清空操作时先上传离线修改。
 
     // 乙离线只换图；生产路径先拉取甲的正文更新与移入回收站，再推送图片更新。
     let new_png = png_bytes(179);
@@ -2002,8 +2004,8 @@ fn production_pull_first_purge_recovery_keeps_peer_old_body_with_new_image() {
         "乙只应上传换掉的图片，不重传正文"
     );
 
-    // 甲再同步应先完整保稿，条目不复活。
-    run_production_sync(a, &remote);
+    // 甲先拉取对端批次，应完整保稿，条目不复活（待发 Purge 仍保留）。
+    a.sync_pull(&remote).unwrap();
     assert!(a.item(&id).is_err());
     assert!(a.trash_snapshot().unwrap().is_empty());
     let change_id = &b_batch.changes[0].change_id;
@@ -2064,7 +2066,7 @@ fn production_pull_first_title_only_recovers_peer_body_and_images() {
     a.trash(std::slice::from_ref(&id)).unwrap();
     run_production_sync(a, &remote);
     assert_eq!(a.empty_trash().unwrap(), vec![id.clone()]);
-    run_production_sync(a, &remote);
+    // 保留本机待发 Purge 不推送，模拟对端尚未看到清空操作时先上传离线修改。
 
     // 乙只改标题；同步前乙完整图文（旧正文+旧图）应作为找回原稿。
     b.patch(
@@ -2093,7 +2095,7 @@ fn production_pull_first_title_only_recovers_peer_body_and_images() {
             if attachments.is_empty() && base.recovery_attachments.is_some()
     ));
 
-    run_production_sync(a, &remote);
+    a.sync_pull(&remote).unwrap();
     assert!(a.item(&id).is_err());
     assert!(a.trash_snapshot().unwrap().is_empty());
     let change_id = &b_batch.changes[0].change_id;
@@ -2132,7 +2134,7 @@ fn production_pull_first_same_device_body_then_image_keeps_two_complete_versions
     a.trash(std::slice::from_ref(&id)).unwrap();
     run_production_sync(a, &remote);
     assert_eq!(a.empty_trash().unwrap(), vec![id.clone()]);
-    run_production_sync(a, &remote);
+    // 保留本机待发 Purge 不推送，模拟对端尚未看到清空操作时先上传离线修改。
 
     let b_dir = item_dir_of(b, &id);
     let old_image_path = files_tree(b, &id)
@@ -2157,7 +2159,7 @@ fn production_pull_first_same_device_body_then_image_keeps_two_complete_versions
     )
     .unwrap();
     let change_v1 = &batch_v1.changes[0].change_id;
-    run_production_sync(a, &remote);
+    a.sync_pull(&remote).unwrap();
     assert!(a.item(&id).is_err());
     assert_manifest_matches_tree(a, &id, change_v1, &expected_v1);
     let manifest_v1 = manifest_path_for(a, &id, change_v1);
@@ -2180,7 +2182,7 @@ fn production_pull_first_same_device_body_then_image_keeps_two_complete_versions
     .unwrap();
     let change_v2 = &batch_v2.changes[0].change_id;
     assert_ne!(change_v1, change_v2);
-    run_production_sync(a, &remote);
+    a.sync_pull(&remote).unwrap();
     assert!(a.item(&id).is_err());
     assert_eq!(
         fs::read(&manifest_v1).unwrap(),
@@ -2239,7 +2241,7 @@ fn protection_failure_keeps_local_edit_and_retry_reuses_same_stamp() {
     a.trash(std::slice::from_ref(&id)).unwrap();
     run_production_sync(a, &remote);
     assert_eq!(a.empty_trash().unwrap(), vec![id.clone()]);
-    run_production_sync(a, &remote);
+    // 保留本机待发 Purge 不推送，模拟对端尚未看到清空操作时先上传离线修改。
 
     // 注入保护写入失败：拉取必须先报错并保留乙离线正文与图片文件。
     let state = b.info().root.join(".fullfold/sync/state.db");
@@ -2288,7 +2290,7 @@ fn protection_failure_keeps_local_edit_and_retry_reuses_same_stamp() {
     )
     .unwrap();
     assert_eq!(b_batch.changes[0].change_id, stamp);
-    run_production_sync(a, &remote);
+    a.sync_pull(&remote).unwrap();
     assert!(a.item(&id).is_err());
     let manifest = manifest_path_for(a, &id, &stamp);
     let record: serde_json::Value =

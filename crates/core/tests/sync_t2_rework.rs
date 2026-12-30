@@ -634,7 +634,7 @@ fn video_and_live_photo_originals_stay_on_demand_while_identity_and_local_files_
     remote_videos[0]["duration_ms"] = serde_json::json!(9999);
     let remote_device = "dev_remote";
     let update = serde_json::json!({
-        "protocol": 1,
+        "protocol": 2,
         "library_id": b.info().id,
         "device_id": remote_device,
         "seq": 1,
@@ -654,7 +654,7 @@ fn video_and_live_photo_originals_stay_on_demand_while_identity_and_local_files_
         )
         .unwrap();
     let progress = serde_json::json!({
-        "protocol": 1,
+        "protocol": 2,
         "library_id": b.info().id,
         "device_id": remote_device,
         "latest_seq": 1

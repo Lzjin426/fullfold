@@ -22,7 +22,7 @@ use crate::api::{
     QuietVersion, Result, ScopeFilter, SearchGroups, Sort, TagCount,
     normalize_folder_color, normalize_tag_color, normalize_tag_name,
 };
-use crate::sync::{RemoteLibrary, SYNC_PROTOCOL_LATEST, SYNC_PROTOCOL_V1, SYNC_PROTOCOL_V2, SyncStorage};
+use crate::sync::{RemoteLibrary, SYNC_PROTOCOL, SYNC_PROTOCOL_LATEST, SyncStorage};
 use crate::sync::s3::{S3Config, S3Storage};
 use crate::sync::webdav::WebDavStorage;
 use crate::icon_style::{IconSpec, normalize_icon_spec, sanitize_icon_spec};
@@ -166,39 +166,29 @@ impl Fullfold {
             }
         };
         let db = self.db()?;
-        let protocol_v2 = sync_store
-            .as_ref()
-            .is_some_and(|store| store.protocol() >= crate::sync::SYNC_PROTOCOL_V2);
-        let candidates: Vec<String> = if protocol_v2 {
-            let mut found = Vec::new();
+        let mut candidates = Vec::new();
+        if let Some(store) = &sync_store {
             for id in ids {
                 if let Some(row) = db.row(id)?
                     && row.deleted_at.is_some()
                 {
-                    found.push(id.clone());
+                    candidates.push(id.clone());
                 }
             }
-            found
-        } else {
-            Vec::new()
-        };
-        if !candidates.is_empty() {
-            let queued = sync_store
-                .as_ref()
-                .expect("v2 已确认同步状态存在")
-                .queue_pending_purge(&candidates);
-            if let Err(error) = queued {
-                outcome.failed = candidates.len();
-                outcome.error = Some(format!(
-                    "无法记录云同步清空操作：{error}，已保留回收站内容，请重试"
-                ));
-                drop(db);
-                if let Err(e) = self.finish_mutation(was_dirty) {
-                    if outcome.error.is_none() {
-                        outcome.error = Some(e.to_string());
+            if !candidates.is_empty() {
+                if let Err(error) = store.queue_pending_purge(&candidates) {
+                    outcome.failed = candidates.len();
+                    outcome.error = Some(format!(
+                        "无法记录云同步清空操作：{error}，已保留回收站内容，请重试"
+                    ));
+                    drop(db);
+                    if let Err(e) = self.finish_mutation(was_dirty) {
+                        if outcome.error.is_none() {
+                            outcome.error = Some(e.to_string());
+                        }
                     }
+                    return Ok(outcome);
                 }
-                return Ok(outcome);
             }
         }
         for id in ids {
@@ -212,18 +202,13 @@ impl Fullfold {
                 let trashed = trash.join(id);
                 // 先记录本机清空意图与规范目录时间；只有实际缺文件的条目才按清空处理。
                 if let Some(store) = &sync_store {
-                    if protocol_v2 {
-                        store.mark_local_purge_at(id, row.added_at)?;
-                    } else {
-                        store.mark_local_purge(id)?;
-                    }
+                    store.mark_local_purge_at(id, row.added_at)?;
                 }
                 // 原子改名是用户可见清空的提交点；任何后续崩溃都不会留下半截 trash 条目。
                 let residue = self.commit_visible_purge_to_residue(id, &canonical, &trashed)?;
                 cleared = true;
                 db.delete(id)?;
-                if protocol_v2 {
-                    let store = sync_store.as_ref().expect("v2 同步状态存在");
+                if let Some(store) = &sync_store {
                     store.delete_pending(id)?;
                     store.clear_blocked(id)?;
                     store.clear_dirty(id)?;
@@ -250,7 +235,7 @@ impl Fullfold {
             }
         }
         drop(db);
-        if protocol_v2 && !candidates.is_empty() {
+        if !candidates.is_empty() {
             let deleted: std::collections::BTreeSet<&str> =
                 outcome.deleted.iter().map(String::as_str).collect();
             let failed: Vec<String> = candidates
@@ -3145,11 +3130,7 @@ fn accumulate_push_report(summary: &mut CloudSyncSummary, report: &crate::sync::
     summary.blocked_changes = report.blocked_changes;
 }
 
-fn preflight_create_remote(
-    storage: &dyn SyncStorage,
-    library_id: &str,
-    protocol: u32,
-) -> Result<()> {
+fn preflight_create_remote(storage: &dyn SyncStorage, library_id: &str) -> Result<()> {
     let Some(bytes) = storage.get("library.json")? else {
         return Ok(());
     };
@@ -3158,19 +3139,13 @@ fn preflight_create_remote(
     if header.protocol > SYNC_PROTOCOL_LATEST {
         return Err(CoreError::Unsupported(format!(
             "远端协议版本过高：{}（本机支持 {}..={}）",
-            header.protocol, SYNC_PROTOCOL_V1, SYNC_PROTOCOL_LATEST
+            header.protocol, SYNC_PROTOCOL, SYNC_PROTOCOL_LATEST
         )));
     }
-    if header.protocol != SYNC_PROTOCOL_V1 && header.protocol != SYNC_PROTOCOL_V2 {
-        return Err(CoreError::Unsupported(format!(
-            "不支持的远端协议版本：{}",
-            header.protocol
-        )));
-    }
-    if header.protocol != protocol {
+    if header.protocol != SYNC_PROTOCOL {
         return Err(CoreError::Unsupported(format!(
             "远端图库协议版本 {} 与本机图库版本 {} 不一致，已拒绝覆盖",
-            header.protocol, protocol
+            header.protocol, SYNC_PROTOCOL
         )));
     }
     if header.library_id != library_id {
@@ -3668,13 +3643,11 @@ impl Fullfold {
         match action {
             CloudSyncAction::Create => {
                 let library_id = self.info().id;
-                let protocol = if crate::sync::enabled(self) {
-                    crate::sync::open_existing_store(self, &library_id)?.protocol()
-                } else {
-                    SYNC_PROTOCOL_V1
-                };
-                preflight_create_remote(storage, &library_id, protocol)?;
-                self.sync_enable_with_remote_protocol(storage, &library_id, protocol)?;
+                if crate::sync::enabled(self) {
+                    crate::sync::open_existing_store(self, &library_id)?;
+                }
+                preflight_create_remote(storage, &library_id)?;
+                self.sync_enable_with_remote(storage, &library_id)?;
             }
             CloudSyncAction::Join => {
                 let _ = self.sync_join(storage)?;

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use fullfold_core::sync::{
-    ChangeBody, LocalDirStorage, RemoteBatch, SYNC_PROTOCOL_V1, SYNC_PROTOCOL_V2, SyncStorage,
+    ChangeBody, LocalDirStorage, RemoteBatch, SYNC_PROTOCOL_V2, SyncStorage,
 };
 use fullfold_core::{
     Backend, CaptureArticle, CaptureImage, CaptureKind, CapturePayload, CaptureSource,
@@ -118,9 +118,7 @@ fn open_v2_devices(root: &Path, count: usize) -> Vec<Fullfold> {
         );
     }
     for lib in &libs {
-        let status = lib
-            .sync_enable_with_protocol(SYNC_PROTOCOL_V2)
-            .unwrap();
+        let status = lib.sync_enable().unwrap();
         assert!(status.enabled);
     }
     libs
@@ -231,80 +229,18 @@ fn files_tree(lib: &Fullfold, id: &str) -> BTreeMap<String, Vec<u8>> {
 }
 
 #[test]
-fn protocol_v2_is_explicit_and_v1_libraries_stay_v1_and_reject_cross_version() {
+fn new_libraries_default_to_v2_and_reject_old_protocol() {
     let root = tempfile::tempdir().unwrap();
 
-    // 1) 既有 v1 库：默认启用、推送、拉取、清空都保持协议 1。
-    let remote_v1 = LocalDirStorage::new(root.path().join("remote-v1"));
-    let a = Fullfold::open_with_sync_install_id(
-        root.path().join("v1-a"),
-        "install-v1-a",
-    )
-    .unwrap();
-    let a_status = a.sync_enable().unwrap();
-    assert!(a_status.enabled);
-    assert_eq!(state_protocol(&a), SYNC_PROTOCOL_V1);
+    // 1) 直接启用：本地状态、库头、批次与设备进度全部是 v2。
+    let remote = LocalDirStorage::new(root.path().join("remote"));
+    let a = Fullfold::open_with_sync_install_id(root.path().join("a"), "install-a").unwrap();
+    a.sync_enable().unwrap();
+    assert_eq!(state_protocol(&a), SYNC_PROTOCOL_V2);
     let id = a
         .import(
             vec![ImportSource::Bytes {
                 bytes: png_bytes(1),
-                filename: "v1.png".into(),
-            }],
-            &mut |_| {},
-        )
-        .unwrap()
-        .imported_ids[0]
-        .clone();
-    a.sync_push(&remote_v1).unwrap();
-    let header_v1: serde_json::Value =
-        serde_json::from_slice(&remote_v1.get("library.json").unwrap().unwrap()).unwrap();
-    assert_eq!(header_v1["protocol"], SYNC_PROTOCOL_V1);
-    let b = Fullfold::open_with_sync_install_id(
-        root.path().join("v1-b"),
-        "install-v1-b",
-    )
-    .unwrap();
-    b.sync_join(&remote_v1).unwrap();
-    assert_eq!(state_protocol(&b), SYNC_PROTOCOL_V1);
-    b.sync_pull(&remote_v1).unwrap();
-    let before_purge_keys = remote_v1.list("batches/").unwrap();
-    a.trash(std::slice::from_ref(&id)).unwrap();
-    a.sync_push(&remote_v1).unwrap();
-    assert_eq!(a.empty_trash().unwrap(), vec![id.clone()]);
-    // v1 清空不产生远端 Purge 批次。
-    assert_eq!(a.sync_push(&remote_v1).unwrap().seq, None);
-    assert!(
-        !remote_v1
-            .list("batches/")
-            .unwrap()
-            .iter()
-            .any(|key| key.contains("/3.json")),
-        "v1 不应因本机清空新增第 3 批"
-    );
-    assert!(remote_v1.list("batches/").unwrap().len() >= before_purge_keys.len());
-    let _ = b.sync_pull(&remote_v1).unwrap();
-    assert!(b.trash_snapshot().unwrap().contains_key(&id));
-    // 对既有 v1 库显式请求 v2：不得静默升级。
-    let still = a.sync_enable_with_protocol(SYNC_PROTOCOL_V2).unwrap();
-    assert!(still.enabled);
-    assert_eq!(state_protocol(&a), SYNC_PROTOCOL_V1);
-    let header_after: serde_json::Value =
-        serde_json::from_slice(&remote_v1.get("library.json").unwrap().unwrap()).unwrap();
-    assert_eq!(header_after["protocol"], SYNC_PROTOCOL_V1);
-
-    // 2) 显式 v2 新库：库头、批次、进度均为 2；新空库加入沿用远端版本 2。
-    let remote_v2 = LocalDirStorage::new(root.path().join("remote-v2"));
-    let c = Fullfold::open_with_sync_install_id(
-        root.path().join("v2-c"),
-        "install-v2-c",
-    )
-    .unwrap();
-    c.sync_enable_with_protocol(SYNC_PROTOCOL_V2).unwrap();
-    assert_eq!(state_protocol(&c), SYNC_PROTOCOL_V2);
-    let c_id = c
-        .import(
-            vec![ImportSource::Bytes {
-                bytes: png_bytes(2),
                 filename: "v2.png".into(),
             }],
             &mut |_| {},
@@ -312,98 +248,92 @@ fn protocol_v2_is_explicit_and_v1_libraries_stay_v1_and_reject_cross_version() {
         .unwrap()
         .imported_ids[0]
         .clone();
-    c.sync_push(&remote_v2).unwrap();
+    a.sync_push(&remote).unwrap();
     let header_v2: serde_json::Value =
-        serde_json::from_slice(&remote_v2.get("library.json").unwrap().unwrap()).unwrap();
+        serde_json::from_slice(&remote.get("library.json").unwrap().unwrap()).unwrap();
     assert_eq!(header_v2["protocol"], SYNC_PROTOCOL_V2);
-    let c_device = c.sync_status().unwrap().device_id.unwrap();
-    let batch_v2 = latest_batch(&remote_v2, &c_device);
-    assert_eq!(batch_v2.protocol, SYNC_PROTOCOL_V2);
+    let a_device = a.sync_status().unwrap().device_id.unwrap();
+    assert_eq!(latest_batch(&remote, &a_device).protocol, SYNC_PROTOCOL_V2);
     let progress_v2: serde_json::Value = serde_json::from_slice(
-        &remote_v2
-            .get(&format!("devices/{c_device}/progress.json"))
+        &remote
+            .get(&format!("devices/{a_device}/progress.json"))
             .unwrap()
             .unwrap(),
     )
     .unwrap();
     assert_eq!(progress_v2["protocol"], SYNC_PROTOCOL_V2);
 
-    let d = Fullfold::open_with_sync_install_id(
-        root.path().join("v2-d"),
-        "install-v2-d",
-    )
-    .unwrap();
-    d.sync_join(&remote_v2).unwrap();
-    assert_eq!(state_protocol(&d), SYNC_PROTOCOL_V2);
-    assert_eq!(d.sync_pull(&remote_v2).unwrap().items_created, 1);
-    d.patch(
-        &c_id,
+    let b = Fullfold::open_with_sync_install_id(root.path().join("b"), "install-b").unwrap();
+    b.sync_join(&remote).unwrap();
+    assert_eq!(state_protocol(&b), SYNC_PROTOCOL_V2);
+    assert_eq!(b.sync_pull(&remote).unwrap().items_created, 1);
+    b.patch(
+        &id,
         &Patch {
-            title: Some("D 改标题".into()),
+            title: Some("B 改标题".into()),
             ..Default::default()
         },
     )
     .unwrap();
-    d.sync_push(&remote_v2).unwrap();
-    let d_device = d.sync_status().unwrap().device_id.unwrap();
-    assert_eq!(latest_batch(&remote_v2, &d_device).protocol, SYNC_PROTOCOL_V2);
-    let c_library_id = c.info().id.clone();
+    b.sync_push(&remote).unwrap();
+    let b_device = b.sync_status().unwrap().device_id.unwrap();
+    assert_eq!(latest_batch(&remote, &b_device).protocol, SYNC_PROTOCOL_V2);
 
-    // 3) 旧 v1 本地库面对 v2 远端：明确拒绝，不写任何批次或库头。
-    let v1_old = root.path().join("v1-old-facing-v2");
-    fs::create_dir_all(v1_old.join(".fullfold")).unwrap();
-    fs::copy(
-        root.path().join("v2-c/.fullfold/library.json"),
-        v1_old.join(".fullfold/library.json"),
+    // 2) 桌面 Create 共享生产路径同样创建 v2，而不是仅测试 API 可选 v2。
+    let create_remote = LocalDirStorage::new(root.path().join("remote-create"));
+    let desktop = Fullfold::open_with_sync_install_id(
+        root.path().join("desktop"),
+        "install-desktop",
     )
     .unwrap();
-    let old = Fullfold::open_with_sync_install_id(&v1_old, "install-v1-old").unwrap();
-    assert_eq!(old.info().id, c_library_id);
-    old.sync_enable().unwrap();
-    assert_eq!(state_protocol(&old), SYNC_PROTOCOL_V1);
-    let keys_before = remote_v2.list("").unwrap();
-    let err = old.sync_pull(&remote_v2).unwrap_err().to_string();
-    assert!(err.contains("协议"), "{err}");
-    assert!(err.contains("不一致") || err.contains("过高"), "{err}");
-    let push_err = old.sync_push(&remote_v2).unwrap_err().to_string();
-    assert!(push_err.contains("协议"), "{push_err}");
-    assert_eq!(remote_v2.list("").unwrap(), keys_before);
-
-    // 4) 显式 v2 本地库面对 v1 远端：任何同步前拒绝，不把 v2 批次写进 v1 库。
-    let v2_facing_v1 = root.path().join("v2-facing-v1");
-    fs::create_dir_all(v2_facing_v1.join(".fullfold")).unwrap();
-    let v1_source = Fullfold::open_with_sync_install_id(
-        root.path().join("v1-source-id"),
-        "install-v1-source-id",
-    )
-    .unwrap();
-    let _ = v1_source;
-    // 使用与 v1 远端相同库 ID 的全新本地目录显式启用 v2。
-    fs::copy(
-        root.path().join("v1-a/.fullfold/library.json"),
-        v2_facing_v1.join(".fullfold/library.json"),
-    )
-    .unwrap();
-    let rebel = Fullfold::open_with_sync_install_id(&v2_facing_v1, "install-v2-rebel").unwrap();
-    rebel.sync_enable_with_protocol(SYNC_PROTOCOL_V2).unwrap();
-    rebel
-        .import(
-            vec![ImportSource::Bytes {
-                bytes: png_bytes(3),
-                filename: "rebel.png".into(),
-            }],
+    let cancel = AtomicBool::new(false);
+    desktop
+        .cloud_sync_run_with_storage(
+            &create_remote,
+            CloudSyncAction::Create,
+            &cancel,
             &mut |_| {},
         )
         .unwrap();
-    let v1_keys = remote_v1.list("").unwrap();
-    let err = rebel.sync_push(&remote_v1).unwrap_err().to_string();
-    assert!(err.contains("协议"), "{err}");
-    let err = rebel.sync_pull(&remote_v1).unwrap_err().to_string();
-    assert!(err.contains("协议"), "{err}");
-    assert_eq!(remote_v1.list("").unwrap(), v1_keys);
-    let header_check: serde_json::Value =
-        serde_json::from_slice(&remote_v1.get("library.json").unwrap().unwrap()).unwrap();
-    assert_eq!(header_check["protocol"], SYNC_PROTOCOL_V1);
+    assert!(desktop.sync_status().unwrap().enabled);
+    assert_eq!(state_protocol(&desktop), SYNC_PROTOCOL_V2);
+    let desktop_header: serde_json::Value =
+        serde_json::from_slice(&create_remote.get("library.json").unwrap().unwrap()).unwrap();
+    assert_eq!(desktop_header["protocol"], SYNC_PROTOCOL_V2);
+
+    // 3) 旧格式 v1 远端与本地状态不再兼容：明确拒绝，不写云端也不启用本地同步。
+    let v1_remote = LocalDirStorage::new(root.path().join("remote-v1"));
+    v1_remote
+        .put(
+            "library.json",
+            br#"{"protocol":1,"library_id":"lib_old_v1"}"#,
+        )
+        .unwrap();
+    let keys_before = v1_remote.list("").unwrap();
+    let fresh = Fullfold::open_with_sync_install_id(root.path().join("fresh"), "install-fresh")
+        .unwrap();
+    let join_err = fresh.sync_join(&v1_remote).unwrap_err().to_string();
+    assert!(join_err.contains("协议") || join_err.contains("不支持"), "{join_err}");
+    assert!(!fresh.sync_status().unwrap().enabled);
+    let create_err = fresh
+        .cloud_sync_run_with_storage(&v1_remote, CloudSyncAction::Create, &cancel, &mut |_| {})
+        .unwrap_err()
+        .to_string();
+    assert!(create_err.contains("协议") || create_err.contains("不一致"), "{create_err}");
+    assert_eq!(v1_remote.list("").unwrap(), keys_before);
+    assert!(!fresh.sync_status().unwrap().enabled);
+
+    // 旧 v1 本地同步状态拒绝打开（旧测试库可直接删除，不做迁移）。
+    let local = Fullfold::open_with_sync_install_id(root.path().join("old-local"), "install-old")
+        .unwrap();
+    local.sync_enable().unwrap();
+    let conn =
+        rusqlite::Connection::open(local.info().root.join(".fullfold/sync/state.db")).unwrap();
+    conn.execute("UPDATE meta SET value = '1' WHERE key = 'protocol'", [])
+        .unwrap();
+    drop(conn);
+    let err = local.sync_status().unwrap_err().to_string();
+    assert!(err.contains("不支持"), "{err}");
 }
 
 fn run_exact_purge_both_directions(purge_side: usize) {
@@ -662,8 +592,16 @@ fn purge_conflict_preservation_failure_keeps_edit_and_retry_is_idempotent() {
     let dirs = fs::read_dir(b.info().root.join(".fullfold/sync/purge-conflicts"))
         .unwrap()
         .filter_map(|entry| entry.ok())
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
         .count();
     assert_eq!(dirs, 1);
+    let readme = b
+        .info()
+        .root
+        .join(".fullfold/sync/purge-conflicts/README.txt");
+    assert!(readme.is_file(), "清空冲突稿目录应带取回说明");
+    let readme_body = fs::read_to_string(readme).unwrap();
+    assert!(readme_body.contains("item.json") && readme_body.contains("files/content.md"));
 }
 
 #[test]
@@ -675,7 +613,7 @@ fn sender_purge_queue_failure_keeps_trash_and_retry_queues_exact_set_once() {
     )
     .unwrap();
     let remote = LocalDirStorage::new(root.path().join("remote"));
-    lib.sync_enable_with_protocol(SYNC_PROTOCOL_V2).unwrap();
+    lib.sync_enable().unwrap();
     let id = lib
         .import(
             vec![ImportSource::Bytes {
@@ -1267,15 +1205,53 @@ fn receiver_purge_rename_failure_keeps_visible_item_and_single_draft_then_retrie
     assert!(d1.item(&edited).is_ok(), "接收端条目必须仍完整可见");
     assert_eq!(d1.item(&edited).unwrap().title, "接收端离线标题");
     assert_eq!(d1.sync_status().unwrap().pending_changes, 1);
-    assert_eq!(conflict_manifests(d1).len(), 1, "改名失败前已单独保留冲突稿");
+    let manifests = conflict_manifests(d1);
+    assert_eq!(manifests.len(), 1, "改名失败前已单独保留冲突稿");
+    let draft_dir = manifests[0].parent().unwrap().to_path_buf();
+    let old_item: serde_json::Value =
+        serde_json::from_slice(&fs::read(draft_dir.join("item.json")).unwrap()).unwrap();
+    assert_eq!(old_item["title"], "接收端离线标题");
     assert!(trash_id_set(d1).is_empty());
+
+    // 保稿成功但清空失败后，用户继续编辑；重试必须把同址草稿刷新为最新内容。
+    d1.patch(
+        &edited,
+        &Patch {
+            title: Some("失败后新编辑标题".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let latest_body = b"# \xe5\xa4\xb1\xe8\xb4\xa5\xe5\x90\x8e\xe7\xbc\x96\xe8\xbe\x91\n\n\xe5\xbf\x85\xe9\xa1\xbb\xe4\xbf\x9d\xe7\x95\x99\xe6\x96\xb0\xe5\x86\x85\xe5\xae\xb9\x0a";
+    fs::write(item_dir_of(d1, &edited).join("files/content.md"), latest_body).unwrap();
+    mark_dirty(d1, &edited);
+    assert_eq!(d1.sync_status().unwrap().pending_changes, 1);
 
     fs::remove_file(&blocker).unwrap();
     run_production_sync(d1, &remote);
     assert!(d1.item(&edited).is_err());
     assert!(trash_id_set(d1).is_empty());
     assert_eq!(d1.sync_status().unwrap().pending_changes, 0);
-    assert_eq!(conflict_manifests(d1).len(), 1, "重试不得重复生成冲突稿");
+    let manifests = conflict_manifests(d1);
+    assert_eq!(manifests.len(), 1, "重试不得重复生成冲突稿");
+    let draft_dir = manifests[0].parent().unwrap();
+    let draft_item: serde_json::Value =
+        serde_json::from_slice(&fs::read(draft_dir.join("item.json")).unwrap()).unwrap();
+    assert_eq!(draft_item["title"], "失败后新编辑标题", "重试草稿必须包含失败后的新标题");
+    assert_eq!(
+        fs::read(draft_dir.join("files/content.md")).unwrap(),
+        latest_body,
+        "重试草稿必须保留失败后的新正文"
+    );
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(&manifests[0]).unwrap()).unwrap();
+    let body_entry = manifest["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["path"] == "files/content.md")
+        .unwrap();
+    assert_eq!(body_entry["sha256"], sha256_hex(latest_body).as_str());
     run_production_sync(d1, &remote);
     assert_eq!(conflict_manifests(d1).len(), 1);
     assert_eq!(conflict_manifests(d0).len(), 0);

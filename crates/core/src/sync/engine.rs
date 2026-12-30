@@ -20,8 +20,8 @@ use crate::sync::purged;
 use crate::sync::protocol::{
     AttachmentBudget, AttachmentBudgetAcc, AttachmentRef, ChangeBase, ChangeBody, ChangeFields,
     DeviceProgress, FieldChange, LIBRARY_ITEM_ID, LibraryConfig, MAX_CHANGES_PER_BATCH,
-    PURGE_ITEM_ID, RemoteBatch, RemoteLibrary, SYNC_PROTOCOL_LATEST,
-    SYNC_PROTOCOL_V1, SYNC_PROTOCOL_V2, SYNCED_FIELDS, SyncChange, TitleValue,
+    PURGE_ITEM_ID, RemoteBatch, RemoteLibrary, SYNC_PROTOCOL, SYNC_PROTOCOL_LATEST,
+    SYNCED_FIELDS, SyncChange, TitleValue,
     merge_deleted_conflict, merge_tags_conflict, merge_title_values, protocol_supported,
     validate_attachment_path, validate_batch, validate_device_id, validate_device_progress,
     validate_remote_library, validate_sha256,
@@ -171,34 +171,18 @@ impl Fullfold {
     ///
     /// 首次启用会把图库中已有条目纳入待发创建；重复调用是幂等的，不重扫也不重传。
     pub fn sync_enable(&self) -> Result<SyncStatus> {
-        self.sync_enable_for_library(None, SYNC_PROTOCOL_V1)
+        self.sync_enable_for_library(None, SYNC_PROTOCOL)
     }
 
-    /// 显式选择同步协议版本启用本图库；已启用图库保持原版本，绝不静默升级。
-    pub fn sync_enable_with_protocol(&self, protocol: u32) -> Result<SyncStatus> {
-        self.sync_enable_for_library(None, protocol)
-    }
-
-    /// 显式创建云端图库时，先条件发布库头，再启用本地同步。
+    /// 显式创建云端图库时，先条件发布 v2 库头，再启用本地同步。
     /// 即使当前图库为空，对端也可以用该库头加入。
     pub(crate) fn sync_enable_with_remote(
         &self,
         storage: &dyn SyncStorage,
         library_id: &str,
     ) -> Result<SyncStatus> {
-        ensure_remote_library(storage, library_id, true, SYNC_PROTOCOL_V1)?;
-        self.sync_enable_for_library(Some(library_id), SYNC_PROTOCOL_V1)
-    }
-
-    /// 显式按指定协议创建云端图库并启用本地同步（仅全新隔离库/显式选择时使用）。
-    pub fn sync_enable_with_remote_protocol(
-        &self,
-        storage: &dyn SyncStorage,
-        library_id: &str,
-        protocol: u32,
-    ) -> Result<SyncStatus> {
-        ensure_remote_library(storage, library_id, true, protocol)?;
-        self.sync_enable_for_library(Some(library_id), protocol)
+        ensure_remote_library(storage, library_id, true, SYNC_PROTOCOL)?;
+        self.sync_enable_for_library(Some(library_id), SYNC_PROTOCOL)
     }
 
     fn sync_enable_for_library(
@@ -208,7 +192,7 @@ impl Fullfold {
     ) -> Result<SyncStatus> {
         if !protocol_supported(protocol) {
             return Err(CoreError::Unsupported(format!(
-                "不支持的同步协议版本：{protocol}（本机支持 1..={SYNC_PROTOCOL_LATEST}）"
+                "不支持的同步协议版本：{protocol}（本机仅支持 {SYNC_PROTOCOL}）"
             )));
         }
         let _guard = self.write_guard()?;
@@ -293,7 +277,7 @@ impl Fullfold {
         if header.protocol > SYNC_PROTOCOL_LATEST {
             return Err(CoreError::Unsupported(format!(
                 "远端协议版本过高：{}（本机支持 {}..={}）",
-                header.protocol, SYNC_PROTOCOL_V1, SYNC_PROTOCOL_LATEST
+                header.protocol, SYNC_PROTOCOL, SYNC_PROTOCOL_LATEST
             )));
         }
         if !protocol_supported(header.protocol) {
@@ -402,9 +386,6 @@ impl Fullfold {
     /// 改名进隔离残料目录）的条目才允许留在待发清空集合；仍存在或文件与索引不一致
     /// 的条目一律从集合剔除并保留，避免误删对端未清空内容。
     pub(crate) fn reconcile_pending_purge(&self, store: &SyncStore) -> Result<()> {
-        if store.protocol() < SYNC_PROTOCOL_V2 {
-            return Ok(());
-        }
         let Some(pending) = store.get_pending(PURGE_ITEM_ID)? else {
             return Ok(());
         };
@@ -2008,11 +1989,6 @@ impl Fullfold {
         item_ids: &[String],
         _report: &mut BatchApplyReport,
     ) -> Result<()> {
-        if store.protocol() < SYNC_PROTOCOL_V2 {
-            return Err(CoreError::Unsupported(
-                "协议 v1 图库不能应用清空操作".to_string(),
-            ));
-        }
         if change.item_id != PURGE_ITEM_ID {
             return Err(CoreError::Corrupt("清空操作保留 ID 错误".to_string()));
         }

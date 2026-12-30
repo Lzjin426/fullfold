@@ -9,12 +9,10 @@ use crate::api::{CoreError, Result};
 use crate::model::{ItemJson, MAX_ITEM_SCHEMA_VERSION};
 use crate::util::{has_windows_drive_prefix, normalize_tags, rfc3339_to_ms};
 
-/// 旧版同步协议版本（仅条目/图库增量与恢复引用，不含跨端清空操作）。
-pub const SYNC_PROTOCOL_V1: u32 = 1;
-/// 支持精确条目 ID 集清空操作的新同步协议版本。
+/// 当前同步协议版本（唯一受支持版本；旧格式测试库不再兼容）。
 pub const SYNC_PROTOCOL_V2: u32 = 2;
-/// 兼容既有 API/测试的基线协议版本；新能力通过显式选择 [`SYNC_PROTOCOL_V2`] 启用。
-pub const SYNC_PROTOCOL: u32 = SYNC_PROTOCOL_V1;
+/// 当前同步协议版本；新图库、远端库头、批次与进度都使用 v2。
+pub const SYNC_PROTOCOL: u32 = SYNC_PROTOCOL_V2;
 /// 本机可读取的最高同步协议版本；高于此版本的远端会被明确拒绝。
 pub const SYNC_PROTOCOL_LATEST: u32 = SYNC_PROTOCOL_V2;
 
@@ -477,7 +475,7 @@ pub(crate) fn validate_attachment_path(path: &str) -> Result<()> {
 
 /// 本机是否支持该同步协议版本。
 pub(crate) fn protocol_supported(protocol: u32) -> bool {
-    matches!(protocol, SYNC_PROTOCOL_V1 | SYNC_PROTOCOL_V2)
+    protocol == SYNC_PROTOCOL
 }
 
 /// 校验远端库头：协议版本过高/与本机图库版本不一致、图库身份不一致都拒绝。
@@ -495,7 +493,7 @@ pub(crate) fn validate_remote_library(
     if header.protocol > SYNC_PROTOCOL_LATEST {
         return Err(CoreError::Unsupported(format!(
             "远端同步协议版本过高：{}（本机支持 {}..={}）",
-            header.protocol, SYNC_PROTOCOL_V1, SYNC_PROTOCOL_LATEST
+            header.protocol, SYNC_PROTOCOL, SYNC_PROTOCOL_LATEST
         )));
     }
     if !protocol_supported(header.protocol) {
@@ -530,7 +528,7 @@ pub(crate) fn validate_device_progress(
     if progress.protocol > SYNC_PROTOCOL_LATEST {
         return Err(CoreError::Unsupported(format!(
             "设备进度同步协议版本过高：{}（本机支持 {}..={}）",
-            progress.protocol, SYNC_PROTOCOL_V1, SYNC_PROTOCOL_LATEST
+            progress.protocol, SYNC_PROTOCOL, SYNC_PROTOCOL_LATEST
         )));
     }
     if !protocol_supported(progress.protocol) {
@@ -967,7 +965,7 @@ pub(crate) fn validate_batch(
     if batch.protocol > SYNC_PROTOCOL_LATEST {
         return Err(CoreError::Unsupported(format!(
             "批次同步协议版本过高：{}（本机支持 {}..={}）",
-            batch.protocol, SYNC_PROTOCOL_V1, SYNC_PROTOCOL_LATEST
+            batch.protocol, SYNC_PROTOCOL, SYNC_PROTOCOL_LATEST
         )));
     }
     if !protocol_supported(batch.protocol) {
@@ -1008,13 +1006,6 @@ pub(crate) fn validate_batch(
     let mut seen_ids = HashSet::new();
     for change in &batch.changes {
         validate_change(change)?;
-        if batch.protocol < SYNC_PROTOCOL_V2
-            && matches!(change.body, ChangeBody::Purge { .. })
-        {
-            return Err(CoreError::Unsupported(
-                "协议版本 1 的批次不能携带清空操作，已拒绝发给旧客户端".to_string(),
-            ));
-        }
         if !seen_ids.insert(change.change_id.clone()) {
             return Err(CoreError::Corrupt(format!(
                 "批次内变更版本戳重复：{}",

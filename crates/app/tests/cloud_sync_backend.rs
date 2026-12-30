@@ -187,7 +187,7 @@ fn readonly_test_connection_wrong_library_and_nonempty_join_are_safe() {
     // 错库：远端库头属于其他图库时拒绝，不写远端、不创建本地同步状态。
     server.insert_raw(
         "library.json",
-        br#"{"protocol":1,"library_id":"lib_other"}"#,
+        br#"{"protocol":2,"library_id":"lib_other"}"#,
     );
     let before = server.requests().len();
     let err = run_action(&lib_a, &target, CloudSyncAction::Create)
@@ -201,7 +201,7 @@ fn readonly_test_connection_wrong_library_and_nonempty_join_are_safe() {
     );
     assert_eq!(
         server.get_raw("library.json").as_deref(),
-        Some(&br#"{"protocol":1,"library_id":"lib_other"}"#[..])
+        Some(&br#"{"protocol":2,"library_id":"lib_other"}"#[..])
     );
     assert!(!lib_a.cloud_sync_status().unwrap().enabled);
     assert!(!root_a.join(".fullfold/sync/state.db").exists());
@@ -251,6 +251,9 @@ fn empty_cloud_library_can_be_joined_immediately_after_create() {
         method == "PUT" && path == "/dav/library.json"
     }).count();
     assert_eq!(header_writes, 1);
+    let header: serde_json::Value =
+        serde_json::from_slice(&server.get_raw("library.json").unwrap()).unwrap();
+    assert_eq!(header["protocol"], 2, "新建云库默认使用协议 v2");
 }
 
 #[test]
