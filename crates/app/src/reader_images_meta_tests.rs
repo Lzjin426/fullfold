@@ -75,3 +75,28 @@ fn target_size_keeps_badge_compact_and_honors_explicit_attributes() {
         Some((200.0, Some(40.0)))
     );
 }
+
+#[::core::prelude::v1::test]
+fn compact_box_distinguishes_badges_from_body_images() {
+    // 徽章/按钮/小 logo：保留原链接点击。
+    assert!(is_compact_image_box(80.0, Some(28.0)));
+    assert!(is_compact_image_box(193.0, Some(20.0)));
+    assert!(is_compact_image_box(150.0, Some(45.0)));
+    assert!(is_compact_image_box(120.0, Some(120.0)));
+    // 正文大图（含 52%/46% GIF 与 800px 截图）：点击走应用内灯箱。
+    assert!(!is_compact_image_box(387.0, Some(218.0)));
+    assert!(!is_compact_image_box(342.0, Some(192.0)));
+    assert!(!is_compact_image_box(700.0, Some(394.0)));
+    // 带元信息判定：徽章紧凑，正文大图不紧凑。
+    let badge = ImageMeta {
+        width: Some(ImageLength::Px(181.0)),
+        height: Some(ImageLength::Px(20.0)),
+        linked: true,
+    };
+    assert!(is_compact_image(&badge, Some((1024.0, 113.0))));
+    let gif = ImageMeta {
+        width: Some(ImageLength::Pct(52.0)),
+        ..Default::default()
+    };
+    assert!(!is_compact_image(&gif, Some((744.0, 419.0))));
+}

@@ -157,8 +157,9 @@ pub(crate) fn centered_image_data(
     }
     let (alt, meta) = crate::reader_images::split_image_alt(&image.alt);
     let (width, height) = sizes.get(&dest).map_or((None, None), |&(w, h)| (Some(w), Some(h)));
-    // 带显示元信息的徽章/logo 不渲染无意义 alt 图注。
-    let title = meta.is_none().then(|| image_caption(image.title.as_deref(), &alt)).flatten();
+    // 紧凑外链徽章不显示无意义 alt 图注；正文图（含 GitHub 描述性 alt）保留原图注。
+    let badge = meta.as_ref().is_some_and(|m| m.linked && crate::reader_images::is_compact_image(m, width.zip(height)));
+    let title = (!badge).then(|| image_caption(image.title.as_deref(), &alt)).flatten();
     Some(CenteredImage {
         dest,
         alt,

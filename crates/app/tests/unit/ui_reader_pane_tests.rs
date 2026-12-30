@@ -1053,6 +1053,38 @@ fn image_caption_falls_back_to_alt_and_carriers_stay_inline() {
 }
 
 #[::core::prelude::v1::test]
+fn meta_carrier_keeps_body_captions_and_suppresses_compact_linked_badges() {
+    use gpui_kit::component::text::markdown_ast::Node;
+    let carrier = |payload: &str| {
+        let hex: String = payload.bytes().map(|b| format!("{b:02x}")).collect();
+        format!("\u{E001}{hex}")
+    };
+    let markdown = format!(
+        "![{badge}](files/inline/badge.png)\n\n![{body}](files/inline/body.png)\n\n![{small}](files/inline/small.png)",
+        badge = carrier(r#"{"alt":"Docs","w":80,"h":28,"l":1}"#),
+        body = carrier(r#"{"alt":"架构示意图","w":700,"h":394,"l":1}"#),
+        small = carrier(r#"{"alt":"细节示意","w":120,"h":80}"#),
+    );
+    let doc = markdown::to_mdast(&markdown, &markdown::ParseOptions::gfm()).expect("parse");
+    let Node::Root(root) = &doc else {
+        panic!("expected root");
+    };
+    let sizes: HashMap<String, (f32, f32)> = HashMap::from([
+        ("files/inline/badge.png".to_string(), (80.0, 28.0)),
+        ("files/inline/body.png".to_string(), (700.0, 394.0)),
+        ("files/inline/small.png".to_string(), (120.0, 80.0)),
+    ]);
+    let badge = centered_image_data(&sizes, &root.children[0]).expect("badge centered");
+    assert_eq!(badge.alt, "Docs");
+    assert_eq!(badge.title, None, "紧凑外链徽章不应出现 alt 图注");
+    let body = centered_image_data(&sizes, &root.children[1]).expect("body centered");
+    assert_eq!(body.alt, "架构示意图");
+    assert_eq!(body.title.as_deref(), Some("架构示意图"), "正文带外链大图保留原图注");
+    let small = centered_image_data(&sizes, &root.children[2]).expect("small centered");
+    assert_eq!(small.title.as_deref(), Some("细节示意"), "未包链接的小图保留原图注");
+}
+
+#[::core::prelude::v1::test]
 fn inline_tag_rewrites_compose_with_indent_offsets() {
     let md = "第一段 m<sup>2</sup> 结束\n\n第二段\n";
     let (display, map) = IndentMap::build_display(md, true);

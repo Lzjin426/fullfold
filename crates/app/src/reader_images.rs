@@ -394,6 +394,24 @@ pub(crate) fn image_target_size(
     Some((width, height))
 }
 
+/// 紧凑图片上限：行内徽章/按钮/小 logo 的显示盒不超过该范围，视为可保留原链接的紧凑图；
+/// 正文大图即使被外链包裹，点击也仍应打开应用内灯箱放大。
+const COMPACT_IMAGE_MAX_WIDTH: f32 = 220.0;
+const COMPACT_IMAGE_MAX_HEIGHT: f32 = 160.0;
+
+pub(crate) fn is_compact_image_box(width: f32, height: Option<f32>) -> bool {
+    width.is_finite()
+        && width <= COMPACT_IMAGE_MAX_WIDTH
+        && height.map_or(width, |h| h) <= COMPACT_IMAGE_MAX_HEIGHT
+}
+
+/// 按元信息与自然尺寸判断中心图是否为紧凑徽章/小图（用于决定是否展示图注）。
+pub(crate) fn is_compact_image(meta: &ImageMeta, natural: Option<(f32, f32)>) -> bool {
+    let content_w = natural.map_or(0.0, |(w, _)| w);
+    image_target_size(Some(meta), natural, content_w)
+        .is_some_and(|(w, h)| is_compact_image_box(w, h))
+}
+
 /// 一个被接管的内联图片：目标、固定版位与替代文本。
 #[derive(Clone)]
 struct SizedImage {
@@ -519,9 +537,10 @@ impl MarkdownPlugin for SizedImagePlugin {
             .rounded(px(radius))
             .overflow_hidden()
             .child(media);
-        // 链接包裹的图片（如 README 徽章）由外层链接标记接管点击，绝不再叠一层灯箱；
-        // 未包链接的图片保留点击放大。
-        if !data.linked
+        // 紧凑链接图（README 徽章/按钮）交给外层链接标记走原链接；正文大图即使带外链，
+        // 也保留点击灯箱放大，并在处理完后阻止继续传播到外层链接。
+        let compact_link = data.linked && is_compact_image_box(data.width, data.height);
+        if !compact_link
             && let Some(handler) = clickable_image(&self.on_click, &self.resolver, &data.dest)
         {
             let dest = data.dest.clone();
@@ -533,9 +552,15 @@ impl MarkdownPlugin for SizedImagePlugin {
                 .on_click({
                     let handler = handler.clone();
                     let dest = dest.clone();
-                    move |_, window, cx| handler(&dest, window, cx)
+                    move |_, window, cx| {
+                        handler(&dest, window, cx);
+                        cx.stop_propagation();
+                    }
                 })
-                .on_double_click(move |_, window, cx| handler(&dest, window, cx));
+                .on_double_click(move |_, window, cx| {
+                    handler(&dest, window, cx);
+                    cx.stop_propagation();
+                });
         }
         // 与原生图片的居中基线一致：图文同段时文字不沉到图片底线。
         let baseline = data.height.unwrap_or(data.width) / 2.0;
