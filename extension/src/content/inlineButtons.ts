@@ -1616,10 +1616,10 @@ function isPinterestInlineCard(card: Element, all: Element[]): boolean {
 function scanPinterest(): void {
   const url = currentUrl();
   const theme = currentTheme('pinterest');
-  const closeup = pinterestCloseupElement(document);
-  if (closeup && pinterestPinIsVideo(document, url)) {
+  const closeup = pinterestCloseupElement(document, url);
+  if (!closeup || pinterestPinIsVideo(document, url)) {
     removeDetailHandles('pinterest-pin');
-  } else if (closeup) {
+  } else {
     const key = `pinterest-pin:${cleanInlineUrl(url)}`;
     const existing = targetHandles.get(closeup);
     if (existing && existing.kind === 'pinterest-pin' && existing.host.isConnected) {

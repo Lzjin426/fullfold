@@ -12,16 +12,25 @@ import {
   upgradePinterestImageUrl,
 } from '../src/lib/sites/pinterest';
 import {
+  pinterestCloseupElement,
+  pinterestPinIsVideo,
+} from '../src/lib/sites/pinterestMedia';
+import {
   MULTISITE2_URLS,
   PINTEREST_CLOSEUP_AD,
   PINTEREST_CLOSEUP_AVATAR,
+  PINTEREST_CLOSEUP_ID,
   PINTEREST_CLOSEUP_OG,
   PINTEREST_CLOSEUP_ORIGINAL,
   PINTEREST_CLOSEUP_PREVIEW,
   PINTEREST_CLOSEUP_RELATED,
+  PINTEREST_CLOSEUP_STALE_ORIGINAL,
+  PINTEREST_CLOSEUP_STALE_PREVIEW,
   PINTEREST_CLOSEUP_VIDEO_POSTER,
   buildPinterestCloseupPage,
   buildPinterestCloseupVideoPage,
+  buildPinterestLegacyCloseupContentPage,
+  buildPinterestMultiCloseupPage,
 } from './capture-quality/multisite2-fixtures';
 
 const PIN_URL = 'https://www.pinterest.com/pin/123456789012345678/';
@@ -180,6 +189,66 @@ describe('Pinterest 适配', () => {
     }
     expect(result.article.snapshotHtml).toContain(PINTEREST_CLOSEUP_ORIGINAL);
     expect(result.article.snapshotHtml).not.toContain(PINTEREST_CLOSEUP_RELATED);
+  });
+
+  it.each(['stale-first', 'current-first'] as const)('多 closeup 容器（%s）按当前 URL Pin 定位，不取预载旧作品', async (order) => {
+    const doc = new DOMParser().parseFromString(
+      buildPinterestMultiCloseupPage({ order }),
+      'text/html',
+    );
+    const url = MULTISITE2_URLS.pinterestCloseup;
+    expect(pinterestCloseupElement(doc, url)?.id).toBe(
+      `closeup-image-container-${PINTEREST_CLOSEUP_ID}`,
+    );
+    const content = parsePinterestContent(doc, url);
+    expect(content?.images).toEqual([PINTEREST_CLOSEUP_ORIGINAL]);
+    expect(content?.images).not.toContain(PINTEREST_CLOSEUP_STALE_ORIGINAL);
+    expect(parsePinterestPinDetail(doc, url)?.image).toBe(PINTEREST_CLOSEUP_ORIGINAL);
+    const result = await pinterestSiteAdapter.extractArticle(doc, window, url, {});
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.article.cover).toBe(PINTEREST_CLOSEUP_ORIGINAL);
+    expect(result.article.markdown).toContain(PINTEREST_CLOSEUP_ORIGINAL);
+    expect(result.article.markdown).not.toContain(PINTEREST_CLOSEUP_STALE_ORIGINAL);
+    expect(result.article.markdown).not.toContain(PINTEREST_CLOSEUP_STALE_PREVIEW);
+  });
+
+  it('URL 已切到当前 Pin 但当前容器尚未装载时，不取旧容器、og 或整页旧作品', async () => {
+    const doc = new DOMParser().parseFromString(
+      buildPinterestMultiCloseupPage({ includeCurrent: false }),
+      'text/html',
+    );
+    const url = MULTISITE2_URLS.pinterestCloseup;
+    expect(pinterestCloseupElement(doc, url)).toBeNull();
+    expect(parsePinterestContent(doc, url)).toBeNull();
+    expect(parsePinterestPinDetail(doc, url)).toBeNull();
+    const result = await pinterestSiteAdapter.extractArticle(doc, window, url, {});
+    expect(result.ok).toBe(false);
+    const probe = pinterestSiteAdapter.probe(doc, url);
+    expect(probe?.mediaKind).toBe('image');
+    expect(probe?.description).toContain('等待页面加载');
+  });
+
+  it('旧 data-testid=closeup-content 静态主图不被相关推荐视频误判，只收主图原图', async () => {
+    const doc = new DOMParser().parseFromString(
+      buildPinterestLegacyCloseupContentPage(),
+      'text/html',
+    );
+    const url = MULTISITE2_URLS.pinterestCloseup;
+    const closeup = pinterestCloseupElement(doc, url);
+    expect(closeup?.getAttribute('data-testid')).toBe('closeup-content');
+    expect(pinterestPinIsVideo(doc, url)).toBe(false);
+    const content = parsePinterestContent(doc, url);
+    expect(content?.mediaKind).toBe('image');
+    expect(content?.images).toEqual([PINTEREST_CLOSEUP_ORIGINAL]);
+    expect(content?.images).not.toContain(PINTEREST_CLOSEUP_VIDEO_POSTER);
+    expect(parsePinterestPinDetail(doc, url)?.image).toBe(PINTEREST_CLOSEUP_ORIGINAL);
+    const result = await pinterestSiteAdapter.extractArticle(doc, window, url, {});
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.article.cover).toBe(PINTEREST_CLOSEUP_ORIGINAL);
+    expect(result.article.markdown).toContain(PINTEREST_CLOSEUP_ORIGINAL);
+    expect(result.article.markdown).not.toContain(PINTEREST_CLOSEUP_VIDEO_POSTER);
   });
 
   it('新版视频作品 closeup 容器判为 video，不收封面当图片且 inline 提取拒绝', async () => {

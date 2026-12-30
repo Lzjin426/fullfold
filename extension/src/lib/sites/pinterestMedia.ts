@@ -7,20 +7,50 @@ export type PinterestMediaKind = 'image' | 'video';
 
 /**
  * Pinterest 图片/视频作品页主图容器单一真相源：
- * - 旧页面是 data-testid=pin-closeup / closeup / closeup-image；
+ * - 旧页面是 data-testid=pin-closeup / closeup / closeup-content / closeup-image；
  * - 新版真实图片作品页是 section#closeup-image-container-<pinId>，旧 data-testid 已移除，
  *   只剩 data-testid=closeup-metadata-details-flex 在元数据区。
  */
-export const PINTEREST_CLOSEUP_SELECTOR = [
+const PINTEREST_LEGACY_CLOSEUP_SELECTOR = [
   '[data-testid="pin-closeup"]',
   '[data-testid="closeup"]',
+  '[data-testid="closeup-content"]',
   '[data-testid="pin-closeup-image"]',
   '[data-testid="closeup-image"]',
-  'section[id^="closeup-image-container-"]',
 ].join(', ');
 
-export function pinterestCloseupElement(doc: Document): Element | null {
-  return doc.querySelector(PINTEREST_CLOSEUP_SELECTOR);
+const PINTEREST_NEW_CLOSEUP_SECTION_SELECTOR = 'section[id^="closeup-image-container-"]';
+const PINTEREST_NEW_CLOSEUP_MARKER_SELECTOR = `${PINTEREST_NEW_CLOSEUP_SECTION_SELECTOR}, [data-testid="closeup-metadata-details-flex"]`;
+
+/** 兼容旧结构、新版容器与动作栏排除用的完整选择器（不负责按当前 Pin ID 选容器）。 */
+export const PINTEREST_CLOSEUP_SELECTOR = `${PINTEREST_LEGACY_CLOSEUP_SELECTOR}, ${PINTEREST_NEW_CLOSEUP_SECTION_SELECTOR}`;
+
+export function pinterestPinId(url: string): string | null {
+  const match = url.match(/\/pin\/(\d+)/);
+  return match ? match[1] ?? null : null;
+}
+
+export function pinterestHasNewCloseupStructure(doc: Document): boolean {
+  return Boolean(doc.querySelector(PINTEREST_NEW_CLOSEUP_MARKER_SELECTOR));
+}
+
+/**
+ * 定位当前作品主容器：新版可识别 ID 时只匹配当前 URL Pin ID（多容器/SPA 预载旧容器
+ * 不会取错）；存在新版结构但当前容器尚未装载时返回 null，不退回旧选择器或旧作品；
+ * 只有旧结构页面才沿用明确的旧 data-testid 选择器。
+ */
+export function pinterestCloseupElement(doc: Document, pageUrl?: string): Element | null {
+  const pinId = pageUrl ? pinterestPinId(pageUrl) : null;
+  if (pinId) {
+    const current = doc.querySelector(`section#closeup-image-container-${pinId}`);
+    if (current) return current;
+    if (pinterestHasNewCloseupStructure(doc)) return null;
+    return doc.querySelector(PINTEREST_LEGACY_CLOSEUP_SELECTOR);
+  }
+  const newSections = doc.querySelectorAll(PINTEREST_NEW_CLOSEUP_SECTION_SELECTOR);
+  if (newSections.length === 1) return newSections[0] ?? null;
+  if (newSections.length > 1) return null;
+  return doc.querySelector(PINTEREST_LEGACY_CLOSEUP_SELECTOR);
 }
 
 const VIDEO_NODE_SELECTOR = [
@@ -84,8 +114,10 @@ export function pinterestPinIsVideo(doc: Document, pageUrl: string): boolean {
   }
   if (kind !== 'pin') return false;
   if (pinterestDocumentHasVideoMeta(doc)) return true;
-  const closeup = pinterestCloseupElement(doc);
+  const closeup = pinterestCloseupElement(doc, pageUrl);
   if (closeup) return pinterestScopeHasVideo(closeup);
+  // 新版结构当前 Pin 容器尚未装载时，不拿 main 里的旧作品/相关推荐视频误判当前作品。
+  if (pinterestHasNewCloseupStructure(doc)) return false;
   const main = doc.querySelector('main');
   if (main) return pinterestScopeHasVideo(main);
   return false;

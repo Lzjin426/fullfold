@@ -250,6 +250,59 @@ export function buildPinterestCloseupPage(): string {
   );
 }
 
+export const PINTEREST_CLOSEUP_STALE_ID = '900000000000000000';
+export const PINTEREST_CLOSEUP_STALE_PREVIEW = 'https://i.pinimg.com/1200x/11/11/11/example-stale.jpg';
+export const PINTEREST_CLOSEUP_STALE_ORIGINAL = 'https://i.pinimg.com/originals/11/11/11/example-stale.jpg';
+
+/** 多 closeup 容器/SPA 预载旧作品结构：当前 URL Pin 由 URL 决定，不能只取 DOM 首个 section。 */
+export function buildPinterestMultiCloseupPage(options: {
+  order?: 'stale-first' | 'current-first';
+  includeCurrent?: boolean;
+} = {}): string {
+  const stale = `<section id="closeup-image-container-${PINTEREST_CLOSEUP_STALE_ID}">
+    <img src="${PINTEREST_CLOSEUP_STALE_PREVIEW}" alt="旧作品">
+  </section>`;
+  const current = `<section id="closeup-image-container-${PINTEREST_CLOSEUP_ID}">
+    <img src="${PINTEREST_CLOSEUP_PREVIEW}" alt="合成主图">
+  </section>`;
+  const includeCurrent = options.includeCurrent !== false;
+  const order = options.order ?? 'stale-first';
+  const sections = includeCurrent
+    ? order === 'stale-first' ? `${stale}${current}` : `${current}${stale}`
+    : stale;
+  return page(
+    '合成多容器作品 | Pinterest',
+    `<meta property="og:title" content="合成多容器作品">
+     <meta property="og:image" content="${PINTEREST_CLOSEUP_STALE_PREVIEW}">`,
+    `<main>
+      ${sections}
+      <div data-testid="closeup-metadata-details-flex"><h1>合成多容器作品</h1></div>
+    </main>`,
+  );
+}
+
+/** 旧结构 data-testid=closeup-content 静态主图 + 相关推荐里的视频卡，不得把静态图误判为视频。 */
+export function buildPinterestLegacyCloseupContentPage(): string {
+  return page(
+    '旧结构静态图片作品 | Pinterest',
+    `<meta property="og:title" content="旧结构静态图片作品">
+     <meta property="og:description" content="旧结构合成描述。">`,
+    `<main>
+      <div data-testid="closeup-content">
+        <img src="${PINTEREST_CLOSEUP_PREVIEW}" alt="合成主图">
+      </div>
+      <div data-testid="related-pins">
+        <div data-testid="pin">
+          <a href="/pin/900000000000000006/">
+            <video poster="${PINTEREST_CLOSEUP_VIDEO_POSTER}"></video>
+            <img src="${PINTEREST_CLOSEUP_VIDEO_POSTER}" alt="相关推荐视频">
+          </a>
+        </div>
+      </div>
+    </main>`,
+  );
+}
+
 /** 新版真实主图容器为视频：不能当图片作品注入或收封面。 */
 export function buildPinterestCloseupVideoPage(): string {
   return page(

@@ -41,9 +41,14 @@ import {
   PINTEREST_CLOSEUP_ORIGINAL,
   PINTEREST_CLOSEUP_PREVIEW,
   PINTEREST_CLOSEUP_RELATED,
+  PINTEREST_CLOSEUP_STALE_ID,
+  PINTEREST_CLOSEUP_STALE_ORIGINAL,
+  PINTEREST_CLOSEUP_STALE_PREVIEW,
   PINTEREST_CLOSEUP_VIDEO_POSTER,
   buildPinterestCloseupPage,
   buildPinterestCloseupVideoPage,
+  buildPinterestLegacyCloseupContentPage,
+  buildPinterestMultiCloseupPage,
 } from './capture-quality/multisite2-fixtures';
 
 const sent: Array<Record<string, unknown>> = [];
@@ -1892,5 +1897,103 @@ describe('Pinterest 新版图片作品页内收原图', () => {
     expect(document.querySelector('[data-fullfold-inline-kind="pinterest-pin"]')).not.toBeNull();
     scanInlineButtons();
     expect(hosts()).toHaveLength(1);
+  });
+
+  it.each(['stale-first', 'current-first'] as const)('多 closeup 容器（%s）只为当前 URL Pin 注入入口，不误挂旧作品', async (order) => {
+    const dev = await loadDev();
+    document.body.innerHTML = buildPinterestMultiCloseupPage({ order });
+    try {
+      await installInlineButtons({ listenStorage: false, url: MULTISITE2_URLS.pinterestCloseup });
+      await dev.installInlineButtons({ listenStorage: false, url: MULTISITE2_URLS.pinterestCloseup });
+      const current = document.querySelector<HTMLElement>(
+        `#closeup-image-container-${PINTEREST_CLOSEUP_ID}`,
+      )!;
+      const stale = document.querySelector<HTMLElement>(
+        `#closeup-image-container-${PINTEREST_CLOSEUP_STALE_ID}`,
+      )!;
+      expect(current.querySelectorAll('.ff-inline-host')).toHaveLength(2);
+      expect(stale.querySelectorAll('.ff-inline-host')).toHaveLength(0);
+      expect(document.querySelectorAll('.ff-inline-host')).toHaveLength(2);
+      const devHost = current.querySelector<HTMLElement>('[data-fullfold-inline-dev-host]')!;
+      let marked: Element | null = null;
+      sendReply = () => {
+        marked = document.querySelector('[data-fullfold-inline-target]');
+        return { ok: true, outcome: 'saved' };
+      };
+      buttonOf(devHost).click();
+      await vi.waitFor(() => expect(devHost.getAttribute('data-ff-state')).toBe('saved'));
+      expect(marked).toBe(current);
+      expect(sent).toHaveLength(1);
+    } finally {
+      dev.uninstallInlineButtons();
+    }
+  });
+
+  it('URL 当前 Pin 尚无容器且只剩旧容器时不注入，也不残留上一作品入口', async () => {
+    const dev = await loadDev();
+    document.body.innerHTML = buildPinterestMultiCloseupPage({ includeCurrent: false });
+    try {
+      await installInlineButtons({ listenStorage: false, url: MULTISITE2_URLS.pinterestCloseup });
+      await dev.installInlineButtons({ listenStorage: false, url: MULTISITE2_URLS.pinterestCloseup });
+      expect(document.querySelectorAll('.ff-inline-host')).toHaveLength(0);
+
+      // 同一页面以旧容器归属的 URL 装载后入口只在该容器；容器随后切走且当前 URL 无匹配时清掉旧入口。
+      uninstallInlineButtons();
+      dev.uninstallInlineButtons();
+      const staleUrl = `https://uk.pinterest.com/pin/${PINTEREST_CLOSEUP_STALE_ID}/`;
+      await dev.installInlineButtons({ listenStorage: false, url: staleUrl });
+      const stale = document.querySelector<HTMLElement>(
+        `#closeup-image-container-${PINTEREST_CLOSEUP_STALE_ID}`,
+      )!;
+      expect(stale.querySelectorAll('.ff-inline-host')).toHaveLength(1);
+      stale.id = `closeup-image-container-${PINTEREST_CLOSEUP_ID}`;
+      dev.scanInlineButtons();
+      expect(document.querySelectorAll('.ff-inline-host')).toHaveLength(0);
+    } finally {
+      dev.uninstallInlineButtons();
+    }
+  });
+
+  it('旧 data-testid=closeup-content 静态主图：相关推荐视频不阻断入口，Dev 一次点击只存主图原图', async () => {
+    const dev = await loadDev();
+    document.body.innerHTML = buildPinterestLegacyCloseupContentPage();
+    try {
+      await installInlineButtons({ listenStorage: false, url: MULTISITE2_URLS.pinterestCloseup });
+      await dev.installInlineButtons({ listenStorage: false, url: MULTISITE2_URLS.pinterestCloseup });
+      const closeup = document.querySelector<HTMLElement>('[data-testid="closeup-content"]')!;
+      expect(closeup.querySelectorAll('.ff-inline-host')).toHaveLength(2);
+      expect(document.querySelectorAll('.ff-inline-host')).toHaveLength(2);
+      expect(document.querySelectorAll('[data-testid="related-pins"] .ff-inline-host')).toHaveLength(0);
+      closeup.dispatchEvent(new MouseEvent('mouseenter'));
+      const devHost = closeup.querySelector<HTMLElement>('[data-fullfold-inline-dev-host]')!;
+      expect(devHost.getAttribute('data-ff-visible')).toBe('true');
+      let marked: Element | null = null;
+      sendReply = () => {
+        marked = document.querySelector('[data-fullfold-inline-target]');
+        return { ok: true, outcome: 'saved' };
+      };
+      buttonOf(devHost).click();
+      await vi.waitFor(() => expect(devHost.getAttribute('data-ff-state')).toBe('saved'));
+      expect(marked).toBe(closeup);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toMatchObject({ site: 'pinterest', kind: 'pinterest-pin' });
+
+      const result = await runInlineExtraction(document, window, {
+        site: 'pinterest',
+        kind: 'pinterest-pin',
+        selector: '[data-testid="closeup-content"]',
+        pageUrl: MULTISITE2_URLS.pinterestCloseup,
+        pageTitle: '旧结构静态图片作品 | Pinterest',
+      });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.article.inlineImages).toEqual([PINTEREST_CLOSEUP_ORIGINAL]);
+      expect(result.article.cover).toBe(PINTEREST_CLOSEUP_ORIGINAL);
+      expect(result.article.markdown).not.toContain(PINTEREST_CLOSEUP_VIDEO_POSTER);
+      expect(result.article.markdown).not.toContain(PINTEREST_CLOSEUP_STALE_PREVIEW);
+      expect(result.article.markdown).not.toContain(PINTEREST_CLOSEUP_STALE_ORIGINAL);
+    } finally {
+      dev.uninstallInlineButtons();
+    }
   });
 });

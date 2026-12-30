@@ -16,9 +16,12 @@ import {
   PINTEREST_CLOSEUP_SELECTOR,
   pinterestCardIsVideo,
   pinterestCloseupElement,
+  pinterestHasNewCloseupStructure,
+  pinterestPinId,
   pinterestPinIsVideo,
   type PinterestMediaKind,
 } from './pinterestMedia';
+export { pinterestPinId } from './pinterestMedia';
 import type { SiteAdapter, SiteCollectedImages, SiteProbeResult } from './types';
 
 export type PinterestPageKind = 'pin' | 'board' | 'list';
@@ -102,11 +105,6 @@ export function pinterestPageKind(url: string): PinterestPageKind | null {
   } catch {
     return null;
   }
-}
-
-export function pinterestPinId(url: string): string | null {
-  const match = url.match(/\/pin\/(\d+)/);
-  return match ? match[1] ?? null : null;
 }
 
 /** 缩略尺寸目录：236x / 474x / 736x / 75x75_RS 等；替换为 originals。 */
@@ -251,10 +249,14 @@ export function parsePinterestContent(doc: Document, pageUrl: string): Pinterest
   if (kind === 'pin') {
     // 主图容器优先（含新版 section#closeup-image-container）；只有主容器拿不到时才退回
     // og:image，最后才整页兜底扫描，避免把相关推荐/更多灵感里的无关 pin 收进视觉库。
-    const closeup = pinterestCloseupElement(doc);
+    const closeup = pinterestCloseupElement(doc, pageUrl);
     if (closeup) {
       const picked = pickPinterestImage(closeup, base);
       if (picked) images.push(picked);
+    }
+    // 新版页面当前 Pin 容器尚未装载时，不拿 og:image 或整页旧作品/相关推荐顶替。
+    if (!closeup && pinterestHasNewCloseupStructure(doc)) {
+      return null;
     }
     if (images.length === 0) {
       const og = metaContent(doc, 'meta[property="og:image"]');
@@ -656,8 +658,9 @@ export function parsePinterestCard(card: Element, pageUrl: string): PinterestPin
 export function parsePinterestPinDetail(doc: Document, pageUrl: string): PinterestPinCandidate | null {
   if (pinterestPinIsVideo(doc, pageUrl)) return null;
   const base = doc.baseURI && doc.baseURI !== 'about:blank' ? doc.baseURI : pageUrl;
-  const scope =
-    pinterestCloseupElement(doc) ?? doc.querySelector('main') ?? doc;
+  const closeup = pinterestCloseupElement(doc, pageUrl);
+  if (!closeup && pinterestHasNewCloseupStructure(doc)) return null;
+  const scope = closeup ?? doc.querySelector('main') ?? doc;
   let image = pickPinterestImage(scope, base);
   if (!image) {
     const og = metaContent(doc, 'meta[property="og:image"]');
