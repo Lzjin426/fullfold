@@ -84,6 +84,27 @@ describe('视频载荷构建', () => {
     // 标题为空时退回站点名，便于桌面端列表识别。
     expect(kept.title).toBe('www.xiaohongshu.com');
     expect(typeof kept.captured_at).toBe('string');
+
+    const noteId = '6b2a736d000000000902d745';
+    const clean = `https://www.xiaohongshu.com/explore/${noteId}`;
+    const privatePayload = buildVideoPayload({
+      pageUrl: `${clean}?xsec_token=SECRET&xsec_source=pc_feed&utm_source=share`,
+      privateUrl: `${clean}?xsec_token=SECRET&xsec_source=pc_feed&share_from_user_hidden=true`,
+      title: '小红书视频',
+      platform: 'xiaohongshu',
+    });
+    expect(privatePayload.page_url).toBe(clean);
+    expect(privatePayload.page_url).not.toContain('xsec_token');
+    expect(privatePayload.private_url).toBe(`${clean}?xsec_token=SECRET`);
+    expect(privatePayload.private_url).not.toContain('xsec_source');
+    expect(privatePayload.private_url).not.toContain('utm_source');
+    const plainPayload = buildVideoPayload({
+      pageUrl: `${clean}?xsec_token=SECRET`,
+      title: '无私有入参',
+      platform: 'xiaohongshu',
+    });
+    expect(plainPayload.page_url).toBe(clean);
+    expect(plainPayload.private_url).toBe(`${clean}?xsec_token=SECRET`);
   });
 
   it('isHttpUrl 只认 http/https', () => {

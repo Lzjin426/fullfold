@@ -38,6 +38,7 @@ fn fresh_article() -> (tempfile::TempDir, Arc<Fullfold>, String) {
             author: Some("alice".to_string()),
             published_at: Some("2026-12-25".to_string()),
             excerpt: None,
+            private_url: None,
         },
         tags: Vec::new(),
         images: Vec::new(),

@@ -103,6 +103,7 @@ fn main() {
             author: Some("Apple Design Team".into()),
             published_at: Some("2026-11-18".into()),
             excerpt: Some("让导航层轻盈下沉到系统毛玻璃，把 100% 对比度留给正文与图像本身。".into()),
+            private_url: None,
         },
         images: vec![CaptureImage {
             url: "https://showcase.fullfold.local/cover_ocean_glass.jpg".into(),
@@ -145,6 +146,7 @@ fn main() {
             author: Some("Steph Ango".into()),
             published_at: Some("2026-11-26".into()),
             excerpt: Some("通过读取真实 getComputedStyle 与 styleSheets，根治隐藏折叠块、懒加载占位图与 Flex 断行问题。".into()),
+            private_url: None,
         },
         images: vec![CaptureImage {
             url: "https://showcase.fullfold.local/cover_typography_grid.jpg".into(),
@@ -191,6 +193,7 @@ fn main() {
             author: Some("Quiet Engineering".into()),
             published_at: Some("2026-12-01".into()),
             excerpt: Some("GPU 直接绘制文本、矢量图标与弹簧动效，让万级本地文档在 120Hz 屏幕上依然丝滑跟手。".into()),
+            private_url: None,
         },
         images: vec![CaptureImage {
             url: "https://showcase.fullfold.local/gallery_vertical_arch.jpg".into(),
@@ -260,6 +263,7 @@ fn main() {
             author: Some("Fullstop".into()),
             published_at: Some("2026-12-04".into()),
             excerpt: Some("为什么每一篇剪藏都应当以纯文件落盘、如何兼顾三栏沉浸阅读与独立视觉图库，以及与 Quiet.md 的无痛联动。".into()),
+            private_url: None,
         },
         images: vec![CaptureImage {
             url: "https://showcase.fullfold.local/cover_architecture.jpg".into(),

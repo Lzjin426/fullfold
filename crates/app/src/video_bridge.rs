@@ -127,6 +127,7 @@ mod tests {
             tags: Vec::new(),
             folders: Vec::new(),
             auto_download: false,
+            private_url: None,
         }
     }
 

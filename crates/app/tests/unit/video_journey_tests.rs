@@ -1324,6 +1324,7 @@ fn default_local_video_delete_uses_backend_returned_slot_for_completion() {
                 expected_bytes: None,
                 tags: Vec::new(),
                 folders: Vec::new(),
+                private_url: None,
             })
             .unwrap();
         let item_json_path = find_item_json(root);

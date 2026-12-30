@@ -79,6 +79,7 @@ fn article_payload(source_url: &str, marker: &str) -> CapturePayload {
             author: Some("作者甲".to_string()),
             published_at: Some("2026-01-02".to_string()),
             excerpt: Some("摘要".to_string()),
+            private_url: None,
         },
         article: Some(CaptureArticle {
             markdown: markdown.clone(),
@@ -304,6 +305,7 @@ fn image_title_filename_date_excerpt_and_exif_metadata() {
             author: Some("Alice".to_string()),
             published_at: None,
             excerpt: Some("Evening canal along the old town".to_string()),
+            private_url: None,
         },
         images: vec![CaptureImage {
             url: "https://images.unsplash.com/photo-123?ixid=abc".to_string(),
@@ -434,6 +436,7 @@ fn duplicate_image_merges_selected_meta_and_never_downgrades_existing() {
             author: Some("Alice".to_string()),
             published_at: Some("2021-07-08".to_string()),
             excerpt: Some("河畔夜景".to_string()),
+            private_url: None,
         },
         tags: vec!["新标签".to_string()],
         folders: vec![f2.id.clone()],
@@ -480,6 +483,7 @@ fn duplicate_image_merges_selected_meta_and_never_downgrades_existing() {
             author: Some("板主".to_string()),
             published_at: Some("2020-01-01".to_string()),
             excerpt: Some("更差摘要".to_string()),
+            private_url: None,
         },
         tags: vec!["第三标签".to_string()],
         note: "第三段备注".to_string(),
@@ -559,6 +563,7 @@ fn export_markdown_has_publish_date_and_manifest_keeps_author_and_exif() {
             author: Some("Alice".to_string()),
             published_at: Some("2021-07-08".to_string()),
             excerpt: Some("导出摘要".to_string()),
+            private_url: None,
         },
         images: vec![CaptureImage {
             url: "https://images.unsplash.com/photo-export".to_string(),
@@ -706,6 +711,7 @@ fn legacy_dirty_source_url_norms_still_dedupe_articles_and_videos_without_rewrit
         expected_bytes: Some(1_000_000),
         tags: Vec::new(),
         folders: Vec::new(),
+        private_url: None,
     };
     let saved = lib
         .save_video_clipping(&video_request("https://x.com/alice/status/880"))
@@ -887,4 +893,282 @@ fn x_listing_article_capture_leaves_source_empty_with_warning_and_keeps_by_title
     let report = lib.save_capture(&payload, &mut |_| {}).unwrap();
     let item = lib.item(&report.items[0]).unwrap();
     assert_eq!(item.title, "By the Sea", "title must not be misclassified as byline");
+}
+
+
+fn xhs_private_payload(note_id: &str, token: &str, markdown_marker: &str) -> CapturePayload {
+    let clean = format!("https://www.xiaohongshu.com/explore/{note_id}");
+    let raw_private = format!(
+        "{clean}?xsec_token={token}&xsec_source=pc_search&share_from_user_hidden=true&utm_source=wechat<nav>"
+    );
+    let markdown = format!("# 小红书笔记\n\n{markdown_marker}\n\n[查看原笔记]({clean})\n");
+    CapturePayload {
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: clean.clone(),
+            title: "小红书笔记".to_string(),
+            site: "xiaohongshu.com".to_string(),
+            author: Some("作者甲".to_string()),
+            published_at: Some("2026-01-02".to_string()),
+            excerpt: Some("摘要".to_string()),
+            private_url: Some(raw_private.replace("<nav>", "")),
+        },
+        article: Some(CaptureArticle {
+            markdown,
+            html: format!(
+                "<h1>小红书笔记</h1><p>{markdown_marker}</p>\
+                 <a href=\"{clean}?xsec_token={token}&xsec_source=pc_feed&utm_source=wechat\">原文</a>"
+            ),
+            text: markdown_marker.to_string(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+fn assert_no_token_in_tree(root: &Path, token: &str) {
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(path) = stack.pop() {
+        if path.is_dir() {
+            for entry in fs::read_dir(&path).unwrap().flatten() {
+                stack.push(entry.path());
+            }
+            continue;
+        }
+        let Ok(bytes) = fs::read(&path) else {
+            continue;
+        };
+        let Ok(text) = String::from_utf8(bytes) else {
+            continue;
+        };
+        assert!(
+            !text.contains(token),
+            "token leaked in {} ({})",
+            path.display(),
+            text.chars().take(200).collect::<String>()
+        );
+    }
+}
+
+#[test]
+fn xhs_private_open_url_is_minimal_local_only_and_public_outputs_stay_sanitized() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("library");
+    let lib = Fullfold::open(&root).unwrap();
+    let note_id = "6b2a736d000000000902d745";
+    let token = "SECRET_TOKEN_abc123";
+    let payload = xhs_private_payload(note_id, token, "正文稳定内容");
+    let report = lib.save_capture(&payload, &mut |_| {}).unwrap();
+    assert_eq!(report.accepted, 1);
+    let id = report.items[0].clone();
+    let clean = format!("https://www.xiaohongshu.com/explore/{note_id}");
+    let expected_private = format!("{clean}?xsec_token={token}");
+
+    let item = lib.item(&id).unwrap();
+    assert_eq!(item.source_url.as_deref(), Some(clean.as_str()));
+    assert_eq!(item.source_open_url.as_deref(), Some(expected_private.as_str()));
+    assert_eq!(item.open_source_url(), Some(expected_private.as_str()));
+    let item_dir = item_dir_of(&root, &id);
+    let item_json: serde_json::Value =
+        serde_json::from_slice(&fs::read(item_dir.join("item.json")).unwrap()).unwrap();
+    assert_eq!(item_json["source_url"], clean);
+    assert_eq!(item_json["source_open_url"], expected_private);
+    assert!(!expected_private.contains("xsec_source"));
+    assert!(!expected_private.contains("utm_source"));
+    assert!(!expected_private.contains("share_from_user_hidden"));
+
+    // Local snapshot/content remain sanitized even when raw HTML had a tokenized share link.
+    let snapshot = fs::read_to_string(item_dir.join("files/snapshot.html")).unwrap();
+    assert!(!snapshot.contains(token), "snapshot leaked token");
+    assert!(!snapshot.contains("xsec_token"), "snapshot leaked token param");
+    assert!(snapshot.contains(&clean), "snapshot should keep clean public link");
+    let markdown = fs::read_to_string(item_dir.join("files/content.md")).unwrap();
+    assert!(!markdown.contains(token), "content leaked token");
+
+    // Index/search columns must never contain the token; public list/detail source stays clean.
+    let conn = rusqlite::Connection::open(root.join(".fullfold/index.db")).unwrap();
+    let row: (Option<String>, String, String) = conn
+        .query_row(
+            "SELECT source_url, source_url_norm, IFNULL(search,'') FROM items WHERE id=?1",
+            rusqlite::params![&id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(row.0.as_deref(), Some(clean.as_str()));
+    assert!(!row.1.contains(token) && !row.2.contains(token));
+    assert!(row.1.contains(note_id));
+    let conn_hits: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM items WHERE IFNULL(source_url,'') LIKE ?1 OR IFNULL(search,'') LIKE ?1",
+            rusqlite::params![format!("%{token}%")],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(conn_hits, 0, "public indexed columns must not expose the private token");
+
+    // Library export (Markdown/manifest) also never contains the token.
+    let dest = tempfile::tempdir().unwrap();
+    let exported = lib
+        .export_library(
+            dest.path(),
+            &fullfold_core::library_export::LibraryExportOptions::default(),
+            &std::sync::atomic::AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_no_token_in_tree(&exported.output_dir, token);
+
+    // Same note with a different token dedupes on canonical source; old private token untouched.
+    let before_item_json = fs::read(item_dir.join("item.json")).unwrap();
+    let duplicate = xhs_private_payload(note_id, "SECOND_TOKEN_xyz789", "正文稳定内容");
+    let dup = lib.save_capture(&duplicate, &mut |_| {}).unwrap();
+    assert_eq!(dup.accepted, 0);
+    assert_eq!(dup.duplicates, 1);
+    assert_eq!(dup.items, vec![id.clone()]);
+    let item = lib.item(&id).unwrap();
+    assert_eq!(item.source_url.as_deref(), Some(clean.as_str()));
+    assert_eq!(item.source_open_url.as_deref(), Some(expected_private.as_str()));
+    assert_eq!(fs::read(item_dir.join("item.json")).unwrap(), before_item_json);
+}
+
+#[test]
+fn xhs_private_url_is_ignored_for_old_records_and_other_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = Fullfold::open(dir.path().join("library")).unwrap();
+    let note_id = "6b2a736d000000000902d745";
+    let clean = format!("https://www.xiaohongshu.com/explore/{note_id}");
+
+    // Old record without private field: duplicate must not backfill source_open_url.
+    let old_style = CapturePayload {
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: clean.clone(),
+            title: "旧记录".to_string(),
+            site: "xiaohongshu.com".to_string(),
+            ..Default::default()
+        },
+        article: Some(CaptureArticle {
+            markdown: "# 旧记录\n\n旧正文\n".to_string(),
+            html: "<h1>旧记录</h1><p>旧正文</p>".to_string(),
+            text: "旧正文".to_string(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let report = lib.save_capture(&old_style, &mut |_| {}).unwrap();
+    let id = report.items[0].clone();
+    let item_dir = item_dir_of(dir.path().join("library").as_path(), &id);
+    let before = fs::read(item_dir.join("item.json")).unwrap();
+    let dup_no_meta = CapturePayload {
+        source: CaptureSource {
+            private_url: Some(format!("{clean}?xsec_token=OLD_BACKFILL_TOKEN")),
+            ..old_style.source.clone()
+        },
+        ..old_style.clone()
+    };
+    let dup = lib.save_capture(&dup_no_meta, &mut |_| {}).unwrap();
+    assert_eq!(dup.duplicates, 1);
+    assert_eq!(
+        fs::read(item_dir.join("item.json")).unwrap(),
+        before,
+        "old record bytes must not be rewritten when only private URL differs"
+    );
+    let item = lib.item(&id).unwrap();
+    assert_eq!(item.source_open_url, None);
+    let json: serde_json::Value =
+        serde_json::from_slice(&fs::read(item_dir.join("item.json")).unwrap()).unwrap();
+    assert!(json.get("source_open_url").is_none());
+
+    // Old duplicate with new metadata still must not gain source_open_url.
+    let dup_meta = CapturePayload {
+        source: old_style.source.clone(),
+        tags: vec!["新标签".into()],
+        ..old_style.clone()
+    };
+    let dup = lib.save_capture(&dup_meta, &mut |_| {}).unwrap();
+    assert_eq!(dup.duplicates, 1);
+    let item = lib.item(&id).unwrap();
+    assert_eq!(item.source_open_url, None);
+    assert!(item.tags.contains(&"新标签".to_string()));
+
+    // Private XHS URL on a non-XHS source is ignored.
+    let mut other = article_payload("https://example.com/post", "普通网页正文");
+    other.source.private_url = Some(format!("{clean}?xsec_token=WRONG_HOST_TOKEN"));
+    let report = lib.save_capture(&other, &mut |_| {}).unwrap();
+    let other_item = lib.item(&report.items[0]).unwrap();
+    assert_eq!(other_item.source_open_url, None);
+
+    // New XHS image capture with private token keeps it only in private open field.
+    let image_payload = CapturePayload {
+        kind: CaptureKind::Images,
+        source: CaptureSource {
+            url: clean.clone(),
+            title: "图片笔记".to_string(),
+            site: "xiaohongshu.com".to_string(),
+            private_url: Some(format!(
+                "{clean}?xsec_token=IMAGE_TOKEN_123&utm_source=x"
+            )),
+            ..Default::default()
+        },
+        images: vec![CaptureImage {
+            url: "https://sns-webpic-qc.xhscdn.com/a.jpg".to_string(),
+            alt: "图片".to_string(),
+            data_base64: Some(tiny_png_data_url([33, 99, 166, 255])),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let report = lib.save_capture(&image_payload, &mut |_| {}).unwrap();
+    let image_item = lib.item(&report.items[0]).unwrap();
+    assert_eq!(image_item.source_url.as_deref(), Some(clean.as_str()));
+    assert_eq!(
+        image_item.source_open_url.as_deref(),
+        Some(format!("{clean}?xsec_token=IMAGE_TOKEN_123").as_str())
+    );
+
+    // New XHS video record keeps minimal private URL; token variant dedupes.
+    let video = lib
+        .save_video_clipping(&VideoClippingRequest {
+            page_url: clean.clone(),
+            media_url: None,
+            title: "视频笔记".to_string(),
+            poster: None,
+            platform: Some("xiaohongshu".to_string()),
+            captured_at: None,
+            duration_ms: Some(1000),
+            expected_bytes: None,
+            tags: Vec::new(),
+            folders: Vec::new(),
+            private_url: Some(format!(
+                "{clean}?xsec_token=VIDEO_TOKEN_123&xsec_source=pc_feed&utm_source=x"
+            )),
+        })
+        .unwrap();
+    let video_item = lib.item(&video.id).unwrap();
+    assert_eq!(video_item.source_url.as_deref(), Some(clean.as_str()));
+    assert_eq!(
+        video_item.source_open_url.as_deref(),
+        Some(format!("{clean}?xsec_token=VIDEO_TOKEN_123").as_str())
+    );
+    let video_dup = lib
+        .save_video_clipping(&VideoClippingRequest {
+            page_url: clean.clone(),
+            media_url: None,
+            title: "视频笔记".to_string(),
+            poster: None,
+            platform: Some("xiaohongshu".to_string()),
+            captured_at: None,
+            duration_ms: Some(1000),
+            expected_bytes: None,
+            tags: Vec::new(),
+            folders: Vec::new(),
+            private_url: Some(format!("{clean}?xsec_token=VIDEO_TOKEN_OTHER")),
+        })
+        .unwrap();
+    assert!(video_dup.duplicate);
+    let video_item = lib.item(&video.id).unwrap();
+    assert_eq!(
+        video_item.source_open_url.as_deref(),
+        Some(format!("{clean}?xsec_token=VIDEO_TOKEN_123").as_str())
+    );
 }

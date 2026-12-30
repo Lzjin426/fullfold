@@ -15,7 +15,7 @@ import {
 } from '../lib/bridge';
 import { pluginVersionStatus, type PluginVersionStatus } from '../lib/version';
 import type { BridgeFolder, BridgeHealth } from '../lib/types';
-import type { CaptureOptions } from '../lib/payload';
+import { sourceFromPage, type CaptureOptions } from '../lib/payload';
 import type { CollectedPageImage } from '../lib/collect';
 import { collectPagePreview, formatDurationLabel, type PagePreviewInfo } from '../lib/pagePreview';
 import {
@@ -2324,15 +2324,17 @@ async function handleSaveQuickPick(): Promise<void> {
     label: tf('已保存 {0} 张图片', chosen.length),
     options: captureOptionsFrom(els.folderSelect, els.tagsInput),
     images: chosen,
-    ...(state.pick.excerpt
-      ? {
-          source: {
-            url: state.pick.pageUrl || state.pageUrl || tab.url || '',
-            title: state.pick.pageTitle || state.pageTitle || tab.title || '',
-            excerpt: state.pick.excerpt,
-          },
-        }
-      : {}),
+    ...(() => {
+      const rawPage = state.pick.pageUrl || state.pageUrl || tab.url || '';
+      const source = sourceFromPage(
+        rawPage,
+        state.pick.pageTitle || state.pageTitle || tab.title || '',
+        tab.url || rawPage,
+      );
+      if (state.pick.excerpt) source.excerpt = state.pick.excerpt;
+      if (!source.excerpt && !source.private_url) return {};
+      return { source };
+    })(),
   });
 }
 
@@ -2609,13 +2611,17 @@ async function handleSaveArticle(): Promise<void> {
         label: t('已保存原图到 Fullfold'),
         options,
         images: result.images,
-        source: {
-          url: result.sourceUrl || pageUrl,
-          title: pageTitle,
-          author: result.author,
-          ...(result.excerpt ? { excerpt: result.excerpt } : {}),
-          ...(result.images[0]?.publishedAt ? { published_at: result.images[0].publishedAt } : {}),
-        },
+        source: (() => {
+          const source = sourceFromPage(
+            result.sourceUrl || pageUrl,
+            pageTitle,
+            result.privateUrl || tab.url || '',
+          );
+          if (result.author) source.author = result.author;
+          if (result.excerpt) source.excerpt = result.excerpt;
+          if (result.images[0]?.publishedAt) source.published_at = result.images[0].publishedAt;
+          return source;
+        })(),
       });
     } catch (error) {
       state.retry = handleSaveArticle;

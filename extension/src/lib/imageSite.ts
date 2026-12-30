@@ -8,6 +8,7 @@ import type { ExtractedArticle } from './article';
 import type { CollectedPageImage } from './collect';
 import type { CaptureSource } from './types';
 import { isUsablePerImageSourceUrl, normalizeShareUrl } from './canonicalUrl';
+import { withPrivateSourceUrl } from './payload';
 
 export type ImageSiteId = 'unsplash' | 'pinterest';
 export type ImageSiteSaveMode = 'detail' | 'list';
@@ -98,6 +99,7 @@ export interface ImageTaskSourceMeta {
   author?: string | null;
   published_at?: string | null;
   excerpt?: string | null;
+  private_url?: string | null;
 }
 
 export function sourceFromExtractedArticle(
@@ -113,14 +115,14 @@ export function sourceFromExtractedArticle(
   } catch {
     host = '';
   }
-  return {
+  return withPrivateSourceUrl({
     url,
     title: article.title || pageTitle || host,
     site: article.site || host,
     author: article.author ?? null,
     published_at: article.published_at ?? null,
     excerpt: article.excerpt ?? null,
-  };
+  }, article.privateSourceUrl);
 }
 
 function httpUrl(value: string | null | undefined): string | null {
@@ -196,5 +198,6 @@ export function applyImageTaskSourceMeta(
     ...(meta.author !== undefined ? { author: meta.author } : {}),
     ...(meta.published_at !== undefined ? { published_at: meta.published_at } : {}),
     ...(meta.excerpt !== undefined ? { excerpt: meta.excerpt } : {}),
+    ...(meta.private_url !== undefined ? { private_url: meta.private_url } : {}),
   };
 }

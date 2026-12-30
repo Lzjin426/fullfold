@@ -115,6 +115,7 @@ fn records_extension_version_header_across_routes() {
             .send(Ok(CaptureReport {
                 accepted: 1,
                 duplicates: 0,
+                duplicate_skipped: 0,
                 failed: vec![],
                 items: vec![],
                 warnings: vec![],
@@ -1011,6 +1012,7 @@ fn incompatible_extension_capture_is_blocked_until_new_version_reported() {
             .send(Ok(CaptureReport {
                 accepted: 1,
                 duplicates: 0,
+                duplicate_skipped: 0,
                 failed: vec![],
                 items: vec![],
                 warnings: vec![],

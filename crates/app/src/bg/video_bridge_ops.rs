@@ -36,6 +36,7 @@ pub(super) fn handle_video_bridge_intake(
                         expected_bytes: None,
                         tags: request.tags,
                         folders: request.folders,
+                        private_url: None,
                     };
                     match backend.save_video_clipping(&core_request) {
                         Ok(outcome) => {
@@ -102,6 +103,7 @@ mod tests {
             tags: Vec::new(),
             folders: Vec::new(),
             auto_download: false,
+            private_url: None,
         }
     }
 

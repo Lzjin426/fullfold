@@ -26,6 +26,7 @@ fn item_with_rating(id: &str, rating: u8) -> Item {
         palette: Vec::new(),
         source_path: None,
         source_url: None,
+        source_open_url: None,
         author: None,
         published_at: None,
         excerpt: None,

@@ -24,6 +24,7 @@ fn payload(title: &str, url: &str, markdown: &str, refresh: bool) -> CapturePayl
             author: Some("作者".to_string()),
             published_at: None,
             excerpt: None,
+            private_url: None,
         },
         images: vec![CaptureImage {
             url: "https://example.com/inline.png".to_string(),

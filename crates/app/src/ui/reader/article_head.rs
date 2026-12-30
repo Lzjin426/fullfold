@@ -59,7 +59,7 @@ impl AppView {
     ) -> Option<Stateful<Div>> {
         let (author, date, time) = article_meta_parts(item);
         let capsule = clip_source_site(item.source_url.as_deref())
-            .zip(item.source_url.clone());
+            .zip(item.open_source_url().map(str::to_string));
         let tr_status = self.translation_meta_status();
         if author.is_none() && date.is_none() && time.is_none() && capsule.is_none() && tr_status.is_none() {
             return None;
@@ -244,7 +244,7 @@ impl AppView {
             (Some(kind), Some(md)) => social::should_hide_social_title(item, kind, md),
             _ => should_hide_duplicate_title(item, &md_for_head),
         };
-        let source_url_for_click = item.source_url.clone();
+        let source_url_for_click = item.open_source_url().map(str::to_string);
         let failed_count = item.failed_images.len();
         let dir = self.clip_reader.as_ref().and_then(|c| c.dir.clone());
 

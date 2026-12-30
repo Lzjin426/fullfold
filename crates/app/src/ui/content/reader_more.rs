@@ -351,7 +351,7 @@ impl AppView {
             .clip_reader
             .as_ref()
             .and_then(|c| c.item.as_ref())
-            .and_then(|item| item.source_url.clone());
+            .and_then(|item| item.open_source_url().map(str::to_string));
         let origin_shortcut = crate::ui::shortcuts::command_combo_label("reader.open_source");
         let source_entries: Vec<ReaderMoreEntry> =
             reader_more_entries(origin_url.is_some(), snapshot.is_some())

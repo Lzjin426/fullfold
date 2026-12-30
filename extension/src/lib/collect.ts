@@ -38,6 +38,8 @@ export interface CollectPageImagesResult {
   sourceUrl?: string | null;
   /** 站点识别出的详情摘要（Unsplash/Pinterest 作品描述）；无则缺省。 */
   excerpt?: string | null;
+  /** 仅本机私有打开链接（小红书分享最小参数）；不用于公开来源/展示。 */
+  privateUrl?: string | null;
   images: CollectedPageImage[];
 }
 

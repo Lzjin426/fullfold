@@ -152,6 +152,7 @@ fn video_capture_payload(cover_url: &str, share_url: &str, cover_bytes: &[u8]) -
             author: Some("茶咩cc".to_string()),
             published_at: Some("2026-12-22".to_string()),
             excerpt: Some("视频简介".to_string()),
+            private_url: None,
         },
         images: vec![
             CaptureImage {

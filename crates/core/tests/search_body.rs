@@ -21,6 +21,7 @@ fn capture_article(backend: &Fullfold, title: &str, url: &str, markdown: &str) -
             author: Some("作者".to_string()),
             published_at: None,
             excerpt: None,
+            private_url: None,
         },
         images: Vec::new(),
         article: Some(CaptureArticle {
@@ -383,6 +384,7 @@ fn recapture_overwrite_rebuilds_full_text_search_from_committed_body() {
             author: Some("作者".to_string()),
             published_at: None,
             excerpt: None,
+            private_url: None,
         },
         images: Vec::new(),
         article: Some(CaptureArticle {

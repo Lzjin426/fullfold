@@ -388,7 +388,7 @@ impl MarkdownPlugin for SocialDeckPlugin {
                 clip.image_overrides.clone(),
                 clip.social_thumbs.clone(),
                 clip.focused_image_dest.clone(),
-                item.source_url.clone(),
+                item.open_source_url().map(str::to_string),
                 item.id.clone(),
                 adopt_state,
                 adopt_pending,

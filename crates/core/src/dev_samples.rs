@@ -844,6 +844,7 @@ fn gallery_payload(images: &[SeedImage]) -> CapturePayload {
         author: Some("样例作者 · 图片".to_string()),
         published_at: Some("2026-12-09".to_string()),
         excerpt: Some("不同尺寸、宽高比与动图格式的本地合成素材。".to_string()),
+        private_url: None,
     };
     let images = images
         .iter()
@@ -952,6 +953,7 @@ fn seed_all(lib: &Fullfold, root: &Path, ffmpeg: Option<&Path>) -> Result<DevSee
                     expected_bytes: Some(mp4.len() as u64),
                     tags: Vec::new(),
                     folders: Vec::new(),
+                    private_url: None,
                 };
                 match lib.save_video_clipping(&request) {
                     Ok(outcome) => {
@@ -1029,6 +1031,7 @@ fn article_payload_normalized(spec: &ArticleSpec, base: &str) -> CapturePayload 
             author: Some(spec.author.to_string()),
             published_at: Some(spec.date.to_string()),
             excerpt: Some(spec.excerpt.to_string()),
+            private_url: None,
         },
         images,
         article: Some(CaptureArticle {

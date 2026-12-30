@@ -60,6 +60,8 @@ export interface SiteCollectedImages {
   sourceUrl?: string | null;
   /** 作品详情页摘要/描述；与 inline 提取入口保持同一摘要口径。 */
   excerpt?: string | null;
+  /** 仅本机私有打开链接（小红书分享最小参数）；不用于公开来源/展示。 */
+  privateUrl?: string | null;
   images: CollectedPageImage[];
 }
 

@@ -113,6 +113,7 @@ pub fn video_intake(backend: &Fullfold, json: bool, rest: Rest) -> Result<()> {
         expected_bytes: probe.expected_bytes,
         tags: Vec::new(),
         folders: Vec::new(),
+        private_url: None,
     };
     let outcome = backend.save_video_clipping(&request).map_err(video_error)?;
     let item = backend.item(&outcome.id)?;

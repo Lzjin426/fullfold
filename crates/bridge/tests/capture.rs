@@ -26,6 +26,7 @@ fn capture_images_and_article_are_forwarded() {
                 .send(Ok(CaptureReport {
                     accepted: 1,
                     duplicates: 0,
+                    duplicate_skipped: 0,
                     failed: vec![("https://bad/image.png".to_string(), "http_404".to_string())],
                     items: vec!["cap_test".to_string()],
                     warnings: vec![],
@@ -41,7 +42,8 @@ fn capture_images_and_article_are_forwarded() {
             "url": "https://example.com/post",
             "title": "页面标题",
             "site": "example.com",
-            "author": "作者"
+            "author": "作者",
+            "private_url": "https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=TOKEN_123"
         },
         "images": [
             {"url": "https://example.com/a.jpg", "alt": "A", "caption": "CA", "width": 10, "height": 20, "role": "cover"}
@@ -70,6 +72,11 @@ fn capture_images_and_article_are_forwarded() {
     assert_eq!(first.kind, CaptureKind::Images);
     assert_eq!(first.source.url, "https://example.com/post");
     assert_eq!(first.source.title, "页面标题");
+    assert_eq!(
+        first.source.private_url.as_deref(),
+        Some("https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=TOKEN_123"),
+        "小红书最小私有打开链接必须原样透传给核心库"
+    );
     assert_eq!(first.images.len(), 1);
     assert_eq!(first.images[0].alt, "A");
     assert_eq!(first.images[0].role, "cover");
@@ -321,6 +328,7 @@ fn capture_request_id_retries_share_one_job_and_cached_result() {
             .send(Ok(CaptureReport {
                 accepted: 1,
                 duplicates: 0,
+                duplicate_skipped: 0,
                 failed: vec![],
                 items: vec!["cap_shared".into()],
                 warnings: vec![],
@@ -384,6 +392,7 @@ fn failed_capture_request_id_is_not_cached_and_retry_executes_again() {
             .send(Ok(CaptureReport {
                 accepted: 1,
                 duplicates: 0,
+                duplicate_skipped: 0,
                 failed: vec![],
                 items: vec!["cap_retry_ok".into()],
                 warnings: vec![],

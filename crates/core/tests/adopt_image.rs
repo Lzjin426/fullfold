@@ -136,6 +136,7 @@ fn capture_article(
             author: Some("作者甲".to_string()),
             published_at: Some("2026-12-17".to_string()),
             excerpt: Some("文章摘要".to_string()),
+            private_url: None,
         },
         tags: tags.iter().map(|tag| tag.to_string()).collect(),
         images: vec![
@@ -989,6 +990,7 @@ fn png_article_payload(source_url: &str, remote: &str, title: &str, refresh: boo
             author: Some("作者甲".to_string()),
             published_at: Some("2026-12-17".to_string()),
             excerpt: Some("大图摘要".to_string()),
+            private_url: None,
         },
         tags: Vec::new(),
         images: vec![CaptureImage {

@@ -19,6 +19,7 @@ fn capture_article(backend: &Fullfold, title: &str, url: &str, markdown: &str) -
             author: Some("作者".to_string()),
             published_at: None,
             excerpt: None,
+            private_url: None,
         },
         images: Vec::new(),
         article: Some(CaptureArticle {

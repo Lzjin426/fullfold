@@ -65,6 +65,7 @@ fn sample_request(page_url: &str) -> VideoClippingRequest {
         expected_bytes: Some(1_000_000),
         tags: Vec::new(),
         folders: Vec::new(),
+        private_url: None,
     }
 }
 
@@ -689,6 +690,7 @@ fn bridge_video_json_contract_parses_and_roundtrips() {
         expected_bytes: None,
         tags: Vec::new(),
         folders: Vec::new(),
+        private_url: None,
     })
     .unwrap();
     assert!(text.contains("\"page_url\""));

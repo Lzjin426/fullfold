@@ -59,6 +59,9 @@ pub(crate) struct ItemJson {
     pub source_path: Option<String>,
     #[serde(default)]
     pub source_url: Option<String>,
+    /// 仅本机私有打开链接（小红书分享最小参数）；不进入索引、导出、快照与公开列表。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_open_url: Option<String>,
     #[serde(default)]
     pub author: Option<String>,
     #[serde(default)]
@@ -384,6 +387,7 @@ impl ItemJson {
             palette: self.palette.clone(),
             source_path: self.source_path.clone(),
             source_url: self.source_url.clone(),
+            source_open_url: self.source_open_url.clone(),
             author: self.author.clone(),
             published_at: self.published_at.clone(),
             excerpt: self.excerpt.clone(),
@@ -894,6 +898,7 @@ pub(crate) const ITEM_FIELD_OWNERSHIP: &[(&str, FieldOwnership)] = &[
     ("palette_version", FieldOwnership::DerivedCache),
     ("source_path", FieldOwnership::DeviceLocal),
     ("source_url", FieldOwnership::ContentFact),
+    ("source_open_url", FieldOwnership::DeviceLocal),
     ("author", FieldOwnership::ContentFact),
     ("published_at", FieldOwnership::ContentFact),
     ("excerpt", FieldOwnership::ContentFact),
@@ -1003,6 +1008,7 @@ mod ownership_tests {
             schema_version: _, id: _, title: _, note: _, tags: _, folders: _, favorite: _, kind: _,
             status: _, added_at: _, original_filename: _, ext: _, bytes: _, width: _, height: _,
             sha256: _, palette: _, palette_version: _, source_path: _, source_url: _, author: _,
+            source_open_url: _,
             published_at: _, excerpt: _, reading_min: _, duration_ms: _, platform: _, media_url: _,
             expected_bytes: _, video_file: _, videos: _, cover: _, cover_derived: _, inline_images: _,
             image_widths: _, site_icon: _, author_avatar: _, render: _, read: _, read_progress: _,
@@ -1013,7 +1019,7 @@ mod ownership_tests {
         let fields = [
             "schema_version", "id", "title", "note", "tags", "folders", "favorite", "kind",
             "status", "added_at", "original_filename", "ext", "bytes", "width", "height", "sha256",
-            "palette", "palette_version", "source_path", "source_url", "author", "published_at",
+            "palette", "palette_version", "source_path", "source_url", "source_open_url", "author", "published_at",
             "excerpt", "reading_min", "duration_ms", "platform", "media_url", "expected_bytes",
             "video_file", "videos", "cover", "cover_derived", "inline_images", "image_widths",
             "site_icon", "author_avatar", "render", "read", "read_progress", "highlights",

@@ -59,6 +59,7 @@ impl AppView {
         };
 
         let source_url = item.source_url.clone();
+        let open_source_url = item.open_source_url().map(str::to_string);
         let mut col = v_flex()
             .flex_1()
             .min_w(px(0.))
@@ -93,7 +94,8 @@ impl AppView {
                     .child(site)
                     .child(icon_el(IconName::ExternalLink, 11., p.accent))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.bg.send(Job::OpenUrl(url.clone()));
+                        let target = open_source_url.clone().unwrap_or_else(|| url.clone());
+                        this.bg.send(Job::OpenUrl(target));
                         cx.notify();
                     })),
             );

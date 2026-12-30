@@ -125,6 +125,7 @@ fn capture_article(
             author: Some(author.to_string()),
             published_at: Some("2026-12-17".to_string()),
             excerpt: Some("文章摘要".to_string()),
+            private_url: None,
         },
         tags: Vec::new(),
         images: vec![

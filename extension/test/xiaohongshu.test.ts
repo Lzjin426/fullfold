@@ -7,7 +7,8 @@ import {
   xhsNoteId,
   xiaohongshuSiteAdapter,
 } from '../src/lib/sites/xiaohongshu';
-import { buildExtractedArticlePayload } from '../src/lib/payload';
+import { buildExtractedArticlePayload, sourceFromPage } from '../src/lib/payload';
+import { cleanXhsUrl, xhsPrivateOpenUrl } from '../src/lib/sites/xhsUrl';
 
 const NOTE_ID = '64f1a2b3c4d5e6f708091a2b';
 const URL = `https://www.xiaohongshu.com/explore/${NOTE_ID}?xsec_token=abc`;
@@ -623,6 +624,10 @@ describe('小红书真页缺陷回归：日期/噪音图/URL 去敏', () => {
     expect(xhsNoteId(article.sourceUrl!)).toBe(NOTE_ID);
     expect(article.markdown).not.toContain(token);
     expect(article.sourceUrl).not.toMatch(/xsec_token|share_|utm_/i);
+    expect(article.privateSourceUrl).toBe(
+      `https://www.xiaohongshu.com/explore/${NOTE_ID}?xsec_token=SECRET_TOKEN_abc123%3D`,
+    );
+    expect(article.privateSourceUrl).not.toMatch(/xsec_source|share_|utm_/i);
     const snapshot = article.snapshotHtml ?? '';
     expect(snapshot).not.toContain('xsec_token');
     expect(snapshot).not.toContain(token);
@@ -633,7 +638,33 @@ describe('小红书真页缺陷回归：日期/噪音图/URL 去敏', () => {
       {},
     );
     expect(payload.source.url).toBe(`https://www.xiaohongshu.com/explore/${NOTE_ID}`);
-    expect(JSON.stringify(payload)).not.toContain('xsec_token');
+    expect(payload.source.private_url).toBe(
+      `https://www.xiaohongshu.com/explore/${NOTE_ID}?xsec_token=SECRET_TOKEN_abc123%3D`,
+    );
+    // 公开字段（标题/摘要/正文/快照/图片地址）不得带 token；私有字段只保留最小打开参数。
+    expect(payload.source.url).not.toContain('xsec_token');
+    expect(payload.article.markdown).not.toContain(token);
+    expect(payload.article.html).not.toContain(token);
+    expect(JSON.stringify(payload.images)).not.toContain(token);
+  });
+
+  it('xhsPrivateOpenUrl 只保留 xsec_token；其它站点/非笔记/缺 token 返回空', () => {
+    const id = '6b2a736d000000000902d745';
+    expect(
+      xhsPrivateOpenUrl(
+        `https://www.xiaohongshu.com/explore/${id}?xsec_token=TOKEN123&xsec_source=pc_search&utm_source=wechat&share_from_user_hidden=true#hash`,
+      ),
+    ).toBe(`https://www.xiaohongshu.com/explore/${id}?xsec_token=TOKEN123`);
+    expect(xhsPrivateOpenUrl(`https://www.xiaohongshu.com/explore/${id}`)).toBe('');
+    expect(xhsPrivateOpenUrl(`https://www.xiaohongshu.com/explore`)).toBe('');
+    expect(xhsPrivateOpenUrl(`https://example.com/explore/${id}?xsec_token=TOKEN`)).toBe('');
+    expect(xhsPrivateOpenUrl(`https://www.xiaohongshu.com/user/profile/620cb0ec000000001000924d?xsec_token=TOKEN`)).toBe('');
+    // 公开清洗契约保持不变：其它站点/公开分享链接仍剥离 xsec 等追踪参数。
+    expect(
+      cleanXhsUrl(`https://www.xiaohongshu.com/user/profile/620cb0ec000000001000924d?xsec_token=TOKEN&utm_source=x&channel_type=web`),
+    ).toBe('https://www.xiaohongshu.com/user/profile/620cb0ec000000001000924d');
+    const plain = sourceFromPage('https://example.com/post?utm_source=x', '普通网页');
+    expect(plain).not.toHaveProperty('private_url');
   });
 });
 });

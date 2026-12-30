@@ -256,6 +256,7 @@ impl Worker {
                                     expected_bytes: probe.expected_bytes,
                                     tags: Vec::new(),
                                     folders: Vec::new(),
+                                    private_url: None,
                                 };
                                 let outcome = backend
                                     .save_video_clipping(&request)

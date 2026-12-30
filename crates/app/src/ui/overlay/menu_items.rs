@@ -375,9 +375,10 @@ impl AppView {
                         panel.push(item, menu_metrics::ROW_H);
                     }
                     MenuEntry::OpenUrl => {
-                        let Some(url) = primary_url.clone() else {
+                        if primary_url.is_none() {
                             continue;
-                        };
+                        }
+                        let source_id = primary_id.clone();
                         let key = "ctx:open-url";
                         let item = menu_item(
                             key,
@@ -391,7 +392,7 @@ impl AppView {
                         )
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.close_context_menu();
-                            this.bg.send(Job::OpenUrl(url.clone()));
+                            this.bg.send(Job::OpenItemSource(source_id.clone()));
                             cx.notify();
                         }));
                         panel.push(item, menu_metrics::ROW_H);

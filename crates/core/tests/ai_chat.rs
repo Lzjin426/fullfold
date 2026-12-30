@@ -111,6 +111,7 @@ fn payload_for(archive: ChatArchive, with_image: bool) -> CapturePayload {
             author: None,
             published_at: None,
             excerpt: None,
+            private_url: None,
         },
         images: if with_image {
             vec![CaptureImage {
@@ -726,6 +727,7 @@ fn payload_with_images(source_url: &str, rounds: Vec<ChatRound>, images: &[(&str
             author: None,
             published_at: None,
             excerpt: None,
+            private_url: None,
         },
         images: images
             .iter()

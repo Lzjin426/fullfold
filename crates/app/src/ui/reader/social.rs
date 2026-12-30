@@ -524,7 +524,7 @@ impl AppView {
         let mut source_btn = h_flex().id("rp:source-line").flex_shrink_0().h(px(26.)).px(px(9.)).rounded(px(999.))
             .border_1().border_color(p.divider).gap(px(5.)).items_center().text_size(px(12.)).text_color(p.text_secondary)
             .child(mark).child(kind.label());
-        if let Some(u) = item.source_url.clone() {
+        if let Some(u) = item.open_source_url().map(str::to_string) {
             source_btn = source_btn
                 .cursor_pointer()
                 .hover(|s| s.bg(p.subtle).text_color(p.text))
@@ -597,7 +597,7 @@ impl AppView {
                         .text_color(p.text_secondary)
                         .child(message),
                 )
-                .when_some(item.source_url.clone(), |el, u| {
+                .when_some(item.open_source_url().map(str::to_string), |el, u| {
                     el.child(
                         div()
                             .id("rp:failed-open-source")

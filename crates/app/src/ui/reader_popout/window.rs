@@ -250,7 +250,7 @@ impl AppView {
             .clip_reader
             .as_ref()
             .and_then(|clip| clip.item.as_ref())
-            .and_then(|item| item.source_url.clone())
+            .and_then(|item| item.open_source_url().map(str::to_string))
             .filter(|url| !url.trim().is_empty());
         self.close_popout_menu(cx);
         if let Some(url) = url {

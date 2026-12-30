@@ -147,6 +147,19 @@ struct Worker {
     eagle: eagle_ops::EagleCache,
 }
 
+fn open_url_with_notice(tx: &MsgSink, url: &str) {
+    #[cfg(not(target_family = "wasm"))]
+    if let Err(e) = crate::platform::shell::open_url(url) {
+        let _ = tx.send(Msg::Notice(crate::i18n::tf("无法打开链接：{e}", &[("e", format!("{}", e))])));
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        if !crate::web_demo::open_url(url) {
+            let _ = tx.send(Msg::Notice(crate::i18n::t("浏览器拦截了新窗口").into()));
+        }
+    }
+}
+
 impl Worker {
     fn set_backend(&mut self, next: SharedBackend) {
         self.translation_gen.fetch_add(1, Ordering::SeqCst);
@@ -239,7 +252,7 @@ impl Worker {
             | Job::ItemSources { .. }
             | Job::AdoptClipImages { .. }) => self.run_library_ops(job),
             job @ Job::ClipImageThumb { .. } => self.run_library_ops(job),
-            job @ Job::OpenUrl(..) => self.run_desktop_ops(job),
+            job @ (Job::OpenUrl(..) | Job::OpenItemSource(..)) => self.run_desktop_ops(job),
             #[cfg(not(target_family = "wasm"))]
             job @ (Job::TranslationLoad { .. } | Job::TranslationRun { .. }
             | Job::TranslationSelection { .. } | Job::TranslationTest { .. } | Job::TranslationTitles { .. }

@@ -421,6 +421,7 @@ pub(super) fn build_data(
             } else {
                 seed.source_url.clone()
             },
+            source_open_url: None,
             author: if english {
                 seed.author_en.clone().or_else(|| seed.author.clone())
             } else {

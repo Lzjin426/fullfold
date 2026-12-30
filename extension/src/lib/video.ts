@@ -7,6 +7,8 @@ import { currentLang, t, tf } from './i18n';
  */
 
 import type { StructuredCookie, VideoCapturePayload, VideoPlatform } from './types';
+import { normalizeShareUrl } from './canonicalUrl';
+import { xhsPrivateOpenUrl } from './sites/xhsUrl';
 
 /**
  * 视频元数据请求体上限 16KB。
@@ -131,6 +133,8 @@ export async function videoSessionSourceAllowedForTab(
 
 export interface VideoInput {
   pageUrl: string;
+  /** 原始分享页 URL（可含小红书最小 token）；仅提取最小私有参数。 */
+  privateUrl?: string | null;
   mediaUrl?: string | null;
   poster?: string | null;
   title?: string | null;
@@ -142,7 +146,8 @@ export interface VideoInput {
 
 /** 组装视频元数据载荷：非 http(s) 直链与封面被丢弃，标题为空时退回站点名。 */
 export function buildVideoPayload(input: VideoInput): VideoCapturePayload {
-  const pageUrl = input.pageUrl.trim();
+  const rawPageUrl = input.pageUrl.trim();
+  const pageUrl = normalizeShareUrl(rawPageUrl) || rawPageUrl;
   const media = isHttpUrl(input.mediaUrl) ? input.mediaUrl.trim() : '';
   const poster = isHttpUrl(input.poster) ? input.poster.trim() : '';
   let title = (input.title ?? '').trim();
@@ -153,11 +158,14 @@ export function buildVideoPayload(input: VideoInput): VideoCapturePayload {
       title = '';
     }
   }
+  const privateUrl =
+    xhsPrivateOpenUrl(input.privateUrl ?? '') || xhsPrivateOpenUrl(rawPageUrl);
   return {
     page_url: pageUrl,
     title,
     platform: input.platform,
     captured_at: (input.capturedAt ?? new Date()).toISOString(),
+    ...(privateUrl ? { private_url: privateUrl } : {}),
     ...(media ? { media_url: media } : {}),
     ...(poster ? { poster } : {}),
     ...(input.folders && input.folders.length > 0 ? { folders: input.folders } : {}),

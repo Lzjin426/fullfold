@@ -683,6 +683,7 @@ fn ingest_bench(backend: &Fullfold, images: usize) -> serde_json::Value {
             author: Some("基准作者".into()),
             published_at: None,
             excerpt: Some("单篇 1MB 文章的入库耗时。".into()),
+            private_url: None,
         },
         images: Vec::new(),
         article: Some(CaptureArticle {
@@ -1315,6 +1316,7 @@ fn trash_bench(dir: &Path, images: usize, articles: usize) -> serde_json::Value 
                 author: Some("基准作者".into()),
                 published_at: None,
                 excerpt: Some(excerpt),
+                private_url: None,
             },
             images: Vec::new(),
             article: Some(CaptureArticle {

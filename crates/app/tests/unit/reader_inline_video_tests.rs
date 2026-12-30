@@ -42,6 +42,7 @@ fn base_article(id: &str, title: &str, url: Option<&str>) -> Item {
         palette: Vec::new(),
         source_path: None,
         source_url: url.map(str::to_string),
+        source_open_url: None,
         author: None,
         published_at: None,
         excerpt: None,

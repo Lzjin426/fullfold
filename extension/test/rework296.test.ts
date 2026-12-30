@@ -316,6 +316,57 @@ describe('事项 296 返修：图片入口摘要与 X canonical 唯一实现', (
     expect((control.captureBodies[0]!.source as Record<string, unknown>).excerpt).toBe('List description');
   });
 
+  it('小红书拖拽/右键：公开来源清洁，私有打开地址仅保留最小 xsec_token', async () => {
+    const noteId = '6b2a736d000000000902d745';
+    const token = 'SECRET_TOKEN_ABC123';
+    const clean = `https://www.xiaohongshu.com/explore/${noteId}`;
+    const rawPage = `${clean}?xsec_token=${token}&xsec_source=pc_feed&utm_source=share&share_from_user_hidden=true`;
+    const control: Control = {
+      tabUrl: rawPage,
+      tabTitle: '小红书笔记',
+      collectImages: {
+        pageUrl: rawPage,
+        pageTitle: '小红书笔记',
+        author: '作者',
+        sourceUrl: clean,
+        privateUrl: `${clean}?xsec_token=${token}`,
+        images: [
+          {
+            url: 'https://sns-webpic-qc.xhscdn.com/a.jpg',
+            alt: '图',
+            caption: '',
+            width: 1200,
+            height: 800,
+          },
+        ],
+      },
+      captureBodies: [],
+      contentMessages: [],
+    };
+    const bridge = installChrome(control);
+    vi.resetModules();
+    await import('../src/background');
+    const result = await bridge.sendMessage({
+      type: MSG_SAVE_PAGE_IMAGE,
+      url: 'https://sns-webpic-qc.xhscdn.com/a.jpg',
+      pageUrl: clean,
+      pageTitle: '小红书笔记',
+      alt: '图',
+      caption: '',
+      width: 1200,
+      height: 800,
+    });
+    expect(result).toMatchObject({ ok: true, outcome: 'saved' });
+    const body = control.captureBodies[0]!;
+    const source = body.source as Record<string, unknown>;
+    expect(source.url).toBe(clean);
+    expect(source.private_url).toBe(`${clean}?xsec_token=${token}`);
+    expect(JSON.stringify(source.url)).not.toContain(token);
+    expect(JSON.stringify(body.images)).not.toContain(token);
+    expect(JSON.stringify(body)).not.toContain('xsec_source');
+    expect(JSON.stringify(body)).not.toContain('utm_source');
+  });
+
   it.each([
     ['/i/web/status/20', 'https://x.com/i/web/status/20'],
     ['/alice/status/20/photo/1?x=1', 'https://x.com/alice/status/20'],

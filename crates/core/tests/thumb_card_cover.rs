@@ -73,6 +73,7 @@ fn capture_article(backend: &Fullfold, slug: &str, cover_png: Vec<u8>) -> String
             author: None,
             published_at: None,
             excerpt: None,
+            private_url: None,
         },
         images: vec![CaptureImage {
             url: url.clone(),

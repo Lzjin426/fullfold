@@ -86,6 +86,9 @@ pub struct VideoClippingRequest {
     /// 剪藏时顺手归入的文件夹 ID。
     #[serde(default)]
     pub folders: Vec<String>,
+    /// 仅本机私有打开链接（小红书分享最小 xsec_token）；不进入公开来源/导出。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_url: Option<String>,
 }
 
 /// 秒存结果。
@@ -438,6 +441,10 @@ impl Fullfold {
             palette_version: crate::palette::VERSION,
             source_path: None,
             source_url: Some(page_url.to_string()),
+            source_open_url: crate::article::resolve_source_open_url(
+                request.private_url.as_deref(),
+                page_url,
+            ),
             author: None,
             published_at: None,
             excerpt: None,
@@ -2411,6 +2418,7 @@ mod tests {
                 expected_bytes: None,
                 tags: Vec::new(),
                 folders: Vec::new(),
+                private_url: None,
             })
             .unwrap();
         let located = backend.locate(&saved.id).unwrap();
@@ -2553,6 +2561,7 @@ mod tests {
                 expected_bytes: Some(2048),
                 tags: vec!["motion".to_string()],
                 folders: Vec::new(),
+                private_url: None,
             })
             .unwrap();
         let located = backend.locate(&saved.id).unwrap();
@@ -2611,6 +2620,7 @@ mod tests {
                 expected_bytes: None,
                 tags: Vec::new(),
                 folders: Vec::new(),
+                private_url: None,
             })
             .unwrap();
         (dir, backend, saved.id)

@@ -153,6 +153,7 @@ fn source() -> CaptureSource {
         author: Some("作者甲".to_string()),
         published_at: Some("2026-12-03".to_string()),
         excerpt: Some("文章摘要".to_string()),
+        private_url: None,
     }
 }
 
@@ -766,6 +767,7 @@ fn article_without_source_html_skips_snapshot_file() {
             author: Some("Alice (@alice)".to_string()),
             published_at: Some("2026-12-06".to_string()),
             excerpt: None,
+            private_url: None,
         },
         images: Vec::new(),
         article: Some(CaptureArticle {
@@ -807,6 +809,7 @@ fn clear_failed_images_patch_clears_and_persists_after_reopen() {
             author: None,
             published_at: None,
             excerpt: None,
+            private_url: None,
         },
         images: Vec::new(),
         article: Some(CaptureArticle {
@@ -1376,6 +1379,7 @@ fn recapture_preview_overwrite_with_backup_reanchor_and_create_new() {
             author: Some("alice".to_string()),
             published_at: Some("2026-12-01".to_string()),
             excerpt: None,
+            private_url: None,
         },
         images: Vec::new(),
         article: Some(CaptureArticle {

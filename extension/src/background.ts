@@ -53,6 +53,7 @@ import { captureFailureNotice, captureSuccessNotice, noticeBadge, notifyCapture,
 import type { Notice } from './lib/notify';
 import { withHardTimeout } from './lib/timeout';
 import { canonicalXDetailUrl, isXCanonicalHost, normalizeShareUrl, TRACKING_PARAM_RE } from './lib/canonicalUrl';
+import { xhsPrivateOpenUrl } from './lib/sites/xhsUrl';
 import { deliverCaptureWithReport } from './lib/captureFlow';
 import { buildAiChatImagePayload, buildAiChatPayload } from './lib/aiChat/payload';
 import { detectAiChatSite, normalizeAiChatUrl } from './lib/aiChat/sites';
@@ -1287,6 +1288,7 @@ async function handleSavePageVideoMessage(
   try {
     const payload = buildVideoPayload({
       pageUrl,
+      privateUrl: sender.tab?.url || pageUrl,
       mediaUrl,
       poster,
       title,
@@ -1396,6 +1398,7 @@ async function siteImageImageMeta(
   sourceUrl?: string;
   author?: string | null;
   excerpt?: string | null;
+  privateUrl?: string | null;
   title?: string;
 } | null> {
   if (typeof tabId !== 'number') return null;
@@ -1421,6 +1424,7 @@ async function siteImageImageMeta(
     ...(collected.sourceUrl ? { sourceUrl: collected.sourceUrl } : {}),
     ...(collected.author ? { author: collected.author } : {}),
     ...(collected.excerpt ? { excerpt: collected.excerpt } : {}),
+    ...(collected.privateUrl ? { privateUrl: collected.privateUrl } : {}),
     ...(collected.pageTitle ? { title: collected.pageTitle } : {}),
   };
 }
@@ -1455,7 +1459,11 @@ async function handleSavePageImageMessage(
       : '';
     const matched = siteMeta?.image;
     const sourceUrl = inlineSource || siteMeta?.sourceUrl || pageUrl;
-    const source = sourceFromPage(sourceUrl, siteMeta?.title || pageTitle);
+    const source = sourceFromPage(
+      sourceUrl,
+      siteMeta?.title || pageTitle,
+      [siteMeta?.privateUrl, tabUrl, msg.pageUrl].find(Boolean),
+    );
     const author = matched?.author || msg.author || siteMeta?.author;
     if (author) source.author = author;
     const publishedAt = (matched?.publishedAt || msg.publishedAt || '').trim();
@@ -1638,6 +1646,14 @@ async function handleGallerySave(
     images = images.slice(0, MAX_PAGE_IMAGES);
     truncationNote = tf('单次最多 {0} 张，超出的图片未发送。', MAX_PAGE_IMAGES);
   }
+  const gallerySource = sourceFromPage(
+    pageUrl,
+    pageTitle,
+    sender.tab?.url || pageUrl,
+  );
+  if (typeof msg.excerpt === 'string' && msg.excerpt.trim()) {
+    gallerySource.excerpt = msg.excerpt.trim();
+  }
   const task: ImagesSaveTask = {
     taskId: `gallery-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     kind: 'images',
@@ -1647,13 +1663,7 @@ async function handleGallerySave(
     label: tf('已保存 {0} 张图片', images.length),
     options: sanitizeCaptureOptions(msg.options),
     images,
-    source: {
-      url: pageUrl,
-      title: pageTitle,
-      ...(typeof msg.excerpt === 'string' && msg.excerpt.trim()
-        ? { excerpt: msg.excerpt.trim() }
-        : {}),
-    },
+    source: gallerySource,
     truncationNote,
     // 画廊自身在页面内展示保存中和最终结果，后台不再注入第二份页内/系统提示。
     silentNotice: true,
@@ -1741,7 +1751,11 @@ async function handleSaveImage(srcUrl: string, tab: chrome.tabs.Tab): Promise<vo
     const siteMeta = await siteImageImageMeta(tab.id, pageUrl, [upgraded, srcUrl]);
     const matched = siteMeta?.image;
     const sourceUrl = details?.sourceUrl || siteMeta?.sourceUrl || pageUrl;
-    const source = sourceFromPage(sourceUrl, siteMeta?.title || pageTitle);
+    const source = sourceFromPage(
+      sourceUrl,
+      siteMeta?.title || pageTitle,
+      [siteMeta?.privateUrl, tab.url, pageUrl].find(Boolean),
+    );
     const author = matched?.author || details?.author || siteMeta?.author;
     if (author) source.author = author;
     const publishedAt = (matched?.publishedAt || details?.publishedAt || '').trim();
@@ -1843,8 +1857,11 @@ async function saveImageSiteDetail(tab: chrome.tabs.Tab, pageUrl: string): Promi
     return;
   }
   const label = t('已保存原图');
-  const sourceUrl = result.sourceUrl || result.pageUrl || pageUrl;
+  const rawSourceUrl = result.sourceUrl || result.pageUrl || pageUrl;
+  const sourceUrl = normalizeShareUrl(rawSourceUrl) || rawSourceUrl;
   const pageTitle = result.pageTitle || tab.title || '';
+  const privateUrl =
+    xhsPrivateOpenUrl(result.privateUrl || '') || xhsPrivateOpenUrl(tab.url || '');
   const task: ImagesSaveTask = {
     taskId: `menu-image-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     kind: 'images',
@@ -1859,6 +1876,7 @@ async function saveImageSiteDetail(tab: chrome.tabs.Tab, pageUrl: string): Promi
       title: pageTitle,
       ...(result.author ? { author: result.author } : {}),
       ...(result.excerpt ? { excerpt: result.excerpt } : {}),
+      ...(privateUrl ? { private_url: privateUrl } : {}),
       ...(result.images.find((image) => image.publishedAt)?.publishedAt
         ? { published_at: result.images.find((image) => image.publishedAt)!.publishedAt }
         : {}),

@@ -317,8 +317,8 @@ pub enum Job {
         batch_id: u64,
         targets: Vec<(ItemId, String)>,
     },
-    /// 用系统默认浏览器打开指定 URL（跳回原网页）。
     OpenUrl(String),
+    OpenItemSource(ItemId), // 条目来源页：优先本机私有打开链接，缺失时回退已清洗来源
     /// 用系统默认应用/浏览器打开指定本地文件（如离线 snapshot.html）。
     OpenPath(PathBuf),
     /// Quiet 导出（无 CLI 时的兜底）：生成 DocxXML，写入 `dest`，资源复制到同目录 `.assets/`。

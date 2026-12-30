@@ -25,6 +25,7 @@ fn article(id: &str) -> Item {
         palette: Vec::new(),
         source_path: None,
         source_url: None,
+        source_open_url: None,
         author: None,
         published_at: None,
         excerpt: None,

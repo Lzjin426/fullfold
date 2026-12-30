@@ -48,3 +48,25 @@ export function scrubXhsUrlAttributes(root: ParentNode): void {
     }
   }
 }
+
+/**
+ * 小红书本机私有打开地址：仅保留笔记路径与打开来源所需的 `xsec_token`，
+ * 剥离 `xsec_source`、utm/share 等其余参数（真实浏览器实测仅 token 即可打开）。
+ * 返回值只允许进入 item.json 私有字段或打开动作，绝不用于展示/导出/快照/日志。
+ */
+export function xhsPrivateOpenUrl(raw: string): string {
+  const value = (raw ?? '').trim();
+  if (!value) return '';
+  try {
+    const url = new URL(value.replace(/&amp;/g, '&'));
+    if (!XHS_HOST_RE.test(url.hostname)) return '';
+    if (!XHS_NOTE_PATH_RE.test(url.pathname)) return '';
+    const token = url.searchParams.get('xsec_token')?.trim() ?? '';
+    if (!token) return '';
+    const out = new URL(`${url.origin}${url.pathname}`);
+    out.searchParams.set('xsec_token', token);
+    return out.href;
+  } catch {
+    return '';
+  }
+}

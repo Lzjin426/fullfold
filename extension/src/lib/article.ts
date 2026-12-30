@@ -169,6 +169,8 @@ export interface ExtractedArticle {
   videos?: ExtractedVideo[];
   /** 站点适配器给出的干净规范链接（去 tracking / 回跳参数），用于查重与来源展示。 */
   sourceUrl?: string;
+  /** 仅本机私有打开链接（小红书分享最小 xsec_token）；绝不进公开来源/正文/快照。 */
+  privateSourceUrl?: string;
   /** 作者头像远程地址（http/https）；由后台单独本地化为 `files/avatar.png`，不进正文配图。 */
   authorAvatarUrl?: string | null;
   /** X 引用作者的小图清单，按正文头像标记的编号保存，独立于正文图片。 */

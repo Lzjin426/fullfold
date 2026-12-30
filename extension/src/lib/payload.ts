@@ -1,5 +1,6 @@
 import { t, tf } from './i18n';
 import { normalizeShareUrl } from './canonicalUrl';
+import { xhsPrivateOpenUrl } from './sites/xhsUrl';
 import type {
   ArticleCapturePayload,
   ArticlePayloadImage,
@@ -33,7 +34,22 @@ export interface CaptureOptions {
   authorAvatar?: string | null;
 }
 
-export function sourceFromPage(pageUrl: string, pageTitle: string): CaptureSource {
+/** 仅在能提取到小红书笔记最小打开参数时附加私有字段；其它站点/普通网页绝不携带。 */
+export function withPrivateSourceUrl(
+  source: CaptureSource,
+  ...candidates: Array<string | null | undefined>
+): CaptureSource {
+  const privateUrl = candidates
+    .map((candidate) => xhsPrivateOpenUrl(candidate ?? ''))
+    .find(Boolean);
+  return privateUrl ? { ...source, private_url: privateUrl } : source;
+}
+
+export function sourceFromPage(
+  pageUrl: string,
+  pageTitle: string,
+  privateSourceRaw?: string | null,
+): CaptureSource {
   const normalizedUrl = normalizeShareUrl(pageUrl) || pageUrl.trim();
   let site = '';
   try {
@@ -41,14 +57,14 @@ export function sourceFromPage(pageUrl: string, pageTitle: string): CaptureSourc
   } catch {
     site = '';
   }
-  return {
+  return withPrivateSourceUrl({
     url: normalizedUrl,
     title: pageTitle || site,
     site,
     author: null,
     published_at: null,
     excerpt: null,
-  };
+  }, privateSourceRaw);
 }
 
 export function buildImagesPayload(
@@ -115,6 +131,8 @@ export interface ExtractedArticle {
       liveVideoUrl?: string | null;
     }
   >;
+  /** 仅本机私有打开链接（小红书最小 token）；不进公开来源/快照。 */
+  privateSourceUrl?: string;
   /** 可选三类模板；缺省保持普通正文。 */
   template?: ClipTemplate;
 }
@@ -184,10 +202,11 @@ export function articleImageQueuedNotice(total: number, kept: number): string {
 }
 
 export function buildArticlePayload(
-  source: CaptureSource,
+  sourceInput: CaptureSource,
   extracted: ExtractedArticle,
   options?: CaptureOptions,
 ): ArticleCapturePayload {
+  const source = withPrivateSourceUrl(sourceInput, extracted.privateSourceUrl);
   const template = validTemplateForPayload(extracted.template);
   const images: ArticlePayloadImage[] = planArticleImages({ ...extracted, template }).kept.map(({ url, role }) => {
     const fallbacks = Array.from(
@@ -261,6 +280,7 @@ export function buildExtractedArticlePayload(
   const source = sourceFromPage(
     rawSourceUrl,
     page.title || tab.title || '',
+    article.privateSourceUrl ?? page.url ?? tab.url ?? '',
   );
   source.title = article.title || source.title;
   source.site = article.site || source.site;

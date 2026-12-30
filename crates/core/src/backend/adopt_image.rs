@@ -784,6 +784,7 @@ impl super::Fullfold {
             palette_version: crate::palette::VERSION,
             source_path: None,
             source_url: clean_opt(&article.source_url),
+            source_open_url: None,
             author: clean_opt(&article.author),
             published_at: clean_opt(&article.published_at),
             excerpt: clean_opt(&article.excerpt),

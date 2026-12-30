@@ -11,6 +11,8 @@ export interface CaptureSource {
   author: string | null;
   published_at: string | null;
   excerpt: string | null;
+  /** 仅本机私有打开链接（小红书分享最小 xsec_token）；不进入公开来源/导出/快照。 */
+  private_url?: string | null;
 }
 
 /**
@@ -224,6 +226,8 @@ export interface VideoCapturePayload {
   tags?: string[];
   /** 用户明确松手要求立即下载时为 true；旧桌面端忽略，普通剪藏/存视频不设置。 */
   auto_download?: boolean;
+  /** 仅本机私有打开链接（小红书分享最小 xsec_token）；不进入公开来源/导出/快照。 */
+  private_url?: string;
 }
 
 /** `202` 受理结果；`need_session` 表示桌面端下载前需要一次性登录态。 */

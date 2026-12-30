@@ -553,6 +553,7 @@ fn build_image_items(now: i64, lang: Lang) -> Vec<Item> {
                 palette: seed.palette.iter().map(|c| c.to_string()).collect(),
                 source_path: Some(source),
                 source_url: seed.source_url.map(str::to_string),
+                source_open_url: None,
                 author: Some(seed.author.to_string()),
                 published_at: None,
                 excerpt: None,
@@ -655,6 +656,7 @@ fn build_article_items(
                     Lang::En => format!("Demo article · {}.md", seed.file_stem()),
                 }),
                 source_url: Some(source_url.to_string()),
+                source_open_url: None,
                 author: Some(author.to_string()),
                 published_at: Some(match lang {
                     Lang::ZhCn => "2026年11月".to_string(),

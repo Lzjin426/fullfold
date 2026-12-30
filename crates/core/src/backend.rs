@@ -3133,6 +3133,7 @@ impl Fullfold {
                     .unwrap_or_else(|| path.display().to_string()),
             ),
             source_url: None,
+            source_open_url: None,
             author: None,
             published_at: None,
             excerpt: None,
@@ -3478,6 +3479,7 @@ impl Fullfold {
             palette_version: palette::VERSION,
             source_path,
             source_url: None,
+            source_open_url: None,
             author: None,
             published_at: None,
             excerpt: None,
@@ -3716,6 +3718,10 @@ impl Fullfold {
         let id = new_id("cap");
         let staged = StagedItem::new(&self.meta_dir, &id, "image-capture")?;
         let final_dir = item_dir(&self.root, added_at, &id);
+        let source_open_url = crate::article::resolve_source_open_url(
+            source.private_url.as_deref(),
+            source_url.as_deref().unwrap_or(""),
+        );
         let item = ItemJson {
             schema_version: crate::model::ITEM_SCHEMA_VERSION,
             id: id.clone(),
@@ -3737,6 +3743,7 @@ impl Fullfold {
             palette_version: palette::VERSION,
             source_path: None,
             source_url,
+            source_open_url,
             author: effective_image_author(image, source),
             published_at,
             excerpt: clean_option(source.excerpt.as_deref()),
@@ -5354,6 +5361,10 @@ impl Fullfold {
                 markdown_sha
             };
 
+            let item_source_open_url = crate::article::resolve_source_open_url(
+                payload.source.private_url.as_deref(),
+                stored_source_url.as_deref().unwrap_or(""),
+            );
             let item = ItemJson {
                 schema_version: crate::model::ITEM_SCHEMA_VERSION,
                 id: id.clone(),
@@ -5375,6 +5386,7 @@ impl Fullfold {
                 palette_version: palette::VERSION,
                 source_path: None,
                 source_url: stored_source_url.clone(),
+                source_open_url: item_source_open_url,
                 author: clean_option(payload.source.author.as_deref()),
                 published_at: clean_option(payload.source.published_at.as_deref()),
                 excerpt,
@@ -7446,6 +7458,7 @@ mod capture_metadata_tests {
             author: author.map(str::to_string),
             published_at: None,
             excerpt: None,
+            private_url: None,
         }
     }
 

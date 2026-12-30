@@ -73,6 +73,7 @@ fn inline_base64_capture_tags_folders_and_scope_separation() {
             author: Some("@leyang".to_string()),
             published_at: Some("2026-11-22".to_string()),
             excerpt: Some("74 项交互细节改进".to_string()),
+            private_url: None,
         },
         images: vec![
             CaptureImage {

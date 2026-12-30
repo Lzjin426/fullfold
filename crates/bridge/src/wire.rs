@@ -50,6 +50,8 @@ struct WireSource {
     published_at: Option<String>,
     #[serde(default)]
     excerpt: Option<String>,
+    #[serde(default)]
+    private_url: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -413,6 +415,7 @@ pub(crate) fn parse_capture(bytes: &[u8]) -> Result<CapturePayload, WireError> {
             author: body.source.author,
             published_at: body.source.published_at,
             excerpt: body.source.excerpt,
+            private_url: body.source.private_url,
         },
         images,
         article,

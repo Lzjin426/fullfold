@@ -288,16 +288,16 @@ impl Worker {
                     }
                 }
             }
-            Job::OpenUrl(url) => {
-                #[cfg(not(target_family = "wasm"))]
-                if let Err(e) = crate::platform::shell::open_url(&url) {
-                    let _ = self.tx.send(Msg::Notice(crate::i18n::tf("无法打开链接：{e}", &[("e", format!("{}", e))])));
-                }
-                #[cfg(target_family = "wasm")]
-                {
-                    if !crate::web_demo::open_url(&url) {
-                        let _ = self.tx.send(Msg::Notice(crate::i18n::t("浏览器拦截了新窗口").into()));
-                    }
+            Job::OpenUrl(url) => super::open_url_with_notice(&self.tx, &url),
+            Job::OpenItemSource(id) => {
+                let url = self
+                    .backend
+                    .as_ref()
+                    .and_then(|b| b.item(&id).ok())
+                    .and_then(|item| item.open_source_url().map(str::to_string));
+                match url {
+                    Some(url) => super::open_url_with_notice(&self.tx, &url),
+                    None => { let _ = self.tx.send(Msg::Notice(crate::i18n::t("该条目没有原网页链接").into())); }
                 }
             }
             #[cfg(not(target_family = "wasm"))]

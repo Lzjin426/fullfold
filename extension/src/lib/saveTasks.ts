@@ -820,6 +820,7 @@ async function runVideoTask(task: VideoSaveTask, hooks: SaveTaskHooks): Promise<
 
   const payload = buildVideoPayload({
     pageUrl: task.pageUrl,
+    privateUrl: task.pageUrl,
     mediaUrl: isHttpUrl(task.mediaUrl) ? task.mediaUrl : details?.mediaUrl ?? null,
     poster: details?.poster ?? null,
     title: task.pageTitle || details?.pageTitle || '',

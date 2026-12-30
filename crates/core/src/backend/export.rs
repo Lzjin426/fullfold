@@ -293,6 +293,8 @@ impl Fullfold {
                 Err(error) => return Err(fail(&temp_dir, error)),
             }
             let mut sanitized = item.json.clone();
+            // 私有打开链接只属于本机图库（小红书最小分享参数），导出包永不包含。
+            sanitized.source_open_url = None;
             if options.redact_local_paths {
                 sanitized.source_path = None;
                 sanitized.quiet_doc = None;

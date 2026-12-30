@@ -585,6 +585,7 @@ impl AppView {
                 .child(div().flex_1().min_w(px(0.)).children(input));
         }
         let url_opt = item.source_url.clone().filter(|u| !u.trim().is_empty());
+        let open_url = item.open_source_url().map(str::to_string);
         let open_hover = self.hover_value("insp:url-open");
         h_flex()
             .gap(px(8.))
@@ -625,7 +626,7 @@ impl AppView {
                                 this.begin_edit(EditField::SourceUrl, window, cx);
                             })),
                     )
-                    .children(url_opt.map(|u| {
+                    .children(open_url.map(|u| {
                         div()
                             .id("insp:url-open")
                             .w(px(22.))

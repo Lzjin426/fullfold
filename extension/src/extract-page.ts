@@ -166,6 +166,7 @@ export async function collectCurrentPageImages(
           ...(result.author !== undefined ? { author: result.author } : {}),
           ...(result.sourceUrl !== undefined ? { sourceUrl: result.sourceUrl } : {}),
           ...(result.excerpt !== undefined ? { excerpt: result.excerpt } : {}),
+          ...(result.privateUrl !== undefined ? { privateUrl: result.privateUrl } : {}),
           images: result.images,
         };
       }

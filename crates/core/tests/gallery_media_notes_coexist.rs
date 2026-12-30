@@ -78,6 +78,7 @@ fn capture_article(backend: &Fullfold, server: &TestServer) -> String {
             author: Some("作者甲".to_string()),
             published_at: Some("2026-12-18".to_string()),
             excerpt: Some("摘要".to_string()),
+            private_url: None,
         },
         images: vec![CaptureImage {
             url: inline.clone(),

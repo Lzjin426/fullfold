@@ -368,6 +368,10 @@ describe('小红书页内一键提取', () => {
     expect(payload.images.find((img) => img.url === liveImage)).toMatchObject({
       live_video_url: liveVideo,
     });
+    expect(article.privateSourceUrl).toBe(`${NOTE_URL}`);
+    expect(payload.source.private_url).toBe(NOTE_URL);
+    expect(payload.source.url).not.toContain('xsec_token');
+    expect(JSON.stringify(payload.article)).not.toContain('tok');
   });
 
   it('瀑布流卡片：只收被点卡片并复用标题/封面/作者/原笔记链接', async () => {
@@ -405,6 +409,15 @@ describe('小红书页内一键提取', () => {
     expect(article.inlineImages).toEqual(['https://sns-webpic-qc.xhscdn.com/card/cover.jpg']);
     expect(article.inlineImages[0]).not.toContain('watermark');
     expect(article.sourceUrl).toBe(`https://www.xiaohongshu.com/explore/${NOTE_ID}`);
+    expect(article.privateSourceUrl).toBe(`https://www.xiaohongshu.com/explore/${NOTE_ID}?xsec_token=tok`);
+    expect(article.markdown).not.toContain('xsec_token');
+    expect(article.snapshotHtml ?? '').not.toContain('xsec_token');
+    const cardPayload = buildArticlePayload(
+      sourceFromPage(article.sourceUrl ?? '', '京都的慢早晨'),
+      article,
+    );
+    expect(cardPayload.source.private_url).toBe(`https://www.xiaohongshu.com/explore/${NOTE_ID}?xsec_token=tok`);
+    expect(cardPayload.source.url).toBe(`https://www.xiaohongshu.com/explore/${NOTE_ID}`);
     expect(article.markdown).toContain('京都的慢早晨');
     expect(article.markdown).toContain('阿梨在路上');
     expect(article.inlineImages.join(' ')).not.toContain('other.jpg');

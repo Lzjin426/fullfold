@@ -195,6 +195,75 @@ pub(crate) fn source_url_norms_equivalent(stored_norm: &str, new_norm: &str) -> 
     }
 }
 
+/// 小红书私有打开链接：仅保留笔记路径与打开来源所需的 `xsec_token`，
+/// 剥离 `xsec_source`、utm/share 等其余参数。真实浏览器实测仅带 `xsec_token`
+/// 即可打开笔记（`xsec_source` 非必需）；非小红书笔记或缺少 token 返回 `None`。
+pub(crate) fn xhs_private_open_url(raw: &str) -> Option<String> {
+    let value = raw.trim();
+    if value.is_empty() {
+        return None;
+    }
+    let url = Url::parse(value).ok()?;
+    let host = url.host_str()?.to_ascii_lowercase();
+    if host != "xiaohongshu.com" && !host.ends_with(".xiaohongshu.com") {
+        return None;
+    }
+    let segments: Vec<&str> = url.path().split('/').filter(|s| !s.is_empty()).collect();
+    let is_note_id = |id: &str| {
+        (16..=32).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_hexdigit())
+    };
+    let is_note_path = match segments.as_slice() {
+        [root, id] if root.eq_ignore_ascii_case("explore") => is_note_id(id),
+        ["discovery", "item", id] => is_note_id(id),
+        ["user", "profile", _, id] => is_note_id(id),
+        _ => false,
+    };
+    if !is_note_path {
+        return None;
+    }
+    let token = url
+        .query_pairs()
+        .find(|(key, _)| key.eq_ignore_ascii_case("xsec_token"))
+        .map(|(_, value)| value.trim().to_string())
+        .filter(|token| !token.is_empty())?;
+    let mut out = url;
+    out.set_fragment(None);
+    out.set_query(None);
+    out.query_pairs_mut().append_pair("xsec_token", &token);
+    Some(out.to_string())
+}
+
+/// 校验并最小化私有打开链接：仅当公开来源与私有链接指向同一个小红书笔记时保留；
+/// 只保留 xsec_token，绝不把 token 写进公开 source_url / 索引 / 快照 / 导出。
+pub(crate) fn resolve_source_open_url(
+    private_raw: Option<&str>,
+    public_source_url: &str,
+) -> Option<String> {
+    let candidate = xhs_private_open_url(private_raw?)?;
+    let public_norm = normalize_url(Some(public_source_url));
+    let private_norm = normalize_url(Some(candidate.as_str()));
+    (!public_norm.is_empty() && public_norm == private_norm).then_some(candidate)
+}
+
+/// 只清洗带小红书分享 token 的公开 URL 属性/链接；其它 URL 原样返回。
+pub(crate) fn scrub_share_token_url(raw: &str) -> String {
+    let Ok(url) = Url::parse(raw.trim()) else {
+        return raw.to_string();
+    };
+    let host = url.host_str().unwrap_or("").to_ascii_lowercase();
+    if host != "xiaohongshu.com" && !host.ends_with(".xiaohongshu.com") {
+        return raw.to_string();
+    }
+    if !url
+        .query_pairs()
+        .any(|(key, _)| key.to_ascii_lowercase().starts_with("xsec"))
+    {
+        return raw.to_string();
+    }
+    let cleaned = clean_source_url(raw);
+    if cleaned.is_empty() { raw.to_string() } else { cleaned }
+}
+
 /// 写入 `item.source_url` 的展示清洗：去 fragment/追踪参数并规范化 X 详情链接，
 /// 保留原有路径尾斜杠与查询参数顺序（去重仍走 `normalize_url`）。
 pub(crate) fn clean_source_url(raw: &str) -> String {
@@ -847,6 +916,10 @@ pub(crate) fn sanitize_html(
                 } else if attribute == "srcset" || attribute == "sizes" {
                     return None;
                 }
+            }
+            let scrubbed = crate::article::scrub_share_token_url(value);
+            if scrubbed != value {
+                return Some(Cow::Owned(scrubbed));
             }
             Some(Cow::Borrowed(value))
         });

@@ -640,12 +640,12 @@ impl AppView {
             .clip_reader
             .as_ref()
             .and_then(|c| c.item.as_ref())
-            .and_then(|it| it.source_url.as_deref());
+            .and_then(|it| it.open_source_url());
         let selection_url = self
             .collection
             .sel_item
             .as_ref()
-            .and_then(|(_, it, _)| it.source_url.as_deref());
+            .and_then(|(_, it, _)| it.open_source_url());
         let url = crate::app::keyboard_scope::source_url_for_open(
             reader_active,
             clip_url,

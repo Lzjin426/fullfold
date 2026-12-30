@@ -17,7 +17,7 @@ import type { SiteAdapter, SiteCollectedImages, SiteProbeResult } from './types'
 import { attachSiteSnapshot } from './socialSnapshot';
 import { buildXhsSnapshotDocument } from './xhsSnapshot';
 import { upgradeXiaohongshuImageUrl } from '../imageResolve';
-import { cleanXhsUrl } from './xhsUrl';
+import { cleanXhsUrl, xhsPrivateOpenUrl } from './xhsUrl';
 
 export { upgradeXiaohongshuImageUrl };
 
@@ -627,6 +627,8 @@ export const xiaohongshuSiteAdapter: SiteAdapter = {
       return { ok: false, error: t('请先登录小红书并打开具体笔记后再剪藏。') };
     }
     const article = renderNote(note, url);
+    const privateUrl = xhsPrivateOpenUrl(url);
+    if (privateUrl) article.privateSourceUrl = privateUrl;
     const meta = extractArticleMeta(doc, {
       title: note.title,
       site: 'xiaohongshu.com',
@@ -677,11 +679,13 @@ export const xiaohongshuSiteAdapter: SiteAdapter = {
       previewUrl: imageUrl,
       ...(note.liveVideos?.[imageUrl] ? { liveVideoUrl: note.liveVideos[imageUrl] } : {}),
     }));
+    const privateUrl = xhsPrivateOpenUrl(url);
     return {
       pageUrl: url,
       pageTitle: note.title || doc.title,
       author: note.author,
       sourceUrl: cleanSourceUrl(url),
+      ...(privateUrl ? { privateUrl } : {}),
       images,
     };
   },

@@ -822,8 +822,11 @@ pub struct Item {
     pub palette: Vec<String>,
     /// 导入来源路径，仅记录，不做引用。
     pub source_path: Option<String>,
-    /// 导入来源链接。
+    /// 导入来源链接（公开/展示/导出均使用此字段，已剥离追踪与分享令牌）。
     pub source_url: Option<String>,
+    /// 仅本机私有打开链接（如小红书分享笔记需保留最小 `xsec_token`）；
+    /// 只用于桌面端「打开来源」，不进入展示、复制、导出、快照与索引。
+    pub source_open_url: Option<String>,
     /// 文章作者。
     pub author: Option<String>,
     /// 文章发布时间，原样保存。
@@ -889,6 +892,21 @@ pub struct Item {
 }
 
 impl Item {
+    /// 打开原网页使用的地址：优先本机私有打开链接（仅用于跳转），
+    /// 展示/复制/导出仍只读取已清洗的 `source_url`。
+    pub fn open_source_url(&self) -> Option<&str> {
+        self.source_open_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+            .or_else(|| {
+                self.source_url
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|url| !url.is_empty())
+            })
+    }
+
     /// 统一视频视图：新条目直接返回 `videos`；旧单槽条目自动合成 `v0`。
     pub fn effective_videos(&self) -> Vec<ItemVideo> {
         if !self.videos.is_empty() {
@@ -1265,6 +1283,9 @@ pub struct CaptureSource {
     pub published_at: Option<String>,
     /// 摘要。
     pub excerpt: Option<String>,
+    /// 仅本机私有打开链接（如小红书分享笔记需保留最小 xsec_token）；
+    /// 不进入公开来源、索引、导出、快照与日志。
+    pub private_url: Option<String>,
 }
 
 /// 待下载的一张图片。

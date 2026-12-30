@@ -646,6 +646,11 @@ fn push_open_tag_with(out: &mut String, tag: &Tag<'_>, lower: &str, ctx: &Ctx<'_
                 continue;
             }
         }
+        let scrubbed = crate::article::scrub_share_token_url(value);
+        if scrubbed != value {
+            push_attr(out, name, Some(&scrubbed));
+            continue;
+        }
         push_attr(out, name, Some(value));
     }
     if tag.self_closing {

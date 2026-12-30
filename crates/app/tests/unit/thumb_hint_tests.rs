@@ -494,6 +494,7 @@ fn v019_wide_article_normal_512_hint_rebuilds_card2_cover() {
             author: None,
             published_at: None,
             excerpt: None,
+            private_url: None,
         },
         images: vec![CaptureImage {
             url: url.clone(),

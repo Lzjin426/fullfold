@@ -88,6 +88,9 @@ pub struct VideoCaptureRequest {
     /// 用户明确松手要求下载时为 true（拖拽存视频）；普通剪藏/存视频缺省 false。
     #[serde(default)]
     pub auto_download: bool,
+    /// 仅本机私有打开链接（小红书分享最小 xsec_token）；不进入公开来源/导出。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_url: Option<String>,
 }
 
 /// 桌面端视频队列的受理结果。
@@ -291,6 +294,7 @@ pub(crate) fn parse_video_capture(bytes: &[u8]) -> Result<VideoCaptureRequest, V
     validate_url("bad_page_url", &body.page_url)?;
     body.media_url = normalize_optional_url("bad_media_url", body.media_url)?;
     body.poster = normalize_optional_url("bad_poster_url", body.poster)?;
+    body.private_url = normalize_optional_url("bad_private_url", body.private_url)?;
     if body.title.len() > MAX_TITLE_BYTES {
         return Err(VideoWireError::BadRequest("bad_title"));
     }

@@ -41,7 +41,7 @@ import {
   xhsAuthorAvatar,
   xiaohongshuSiteAdapter,
 } from './sites/xiaohongshu';
-import { cleanXhsUrl } from './sites/xhsUrl';
+import { cleanXhsUrl, xhsPrivateOpenUrl } from './sites/xhsUrl';
 import { renderGithubArticle } from './sites/github';
 import {
   buildPinterestPinArticle,
@@ -430,8 +430,11 @@ function extractXhsCard(target: Element | null, pageUrl: string): InlineExtracti
     target.querySelector(
       'a[href*="/explore/"], a[href*="/discovery/item/"], a[href*="/user/profile/"], a[href]',
     );
+  const rawCardLink = absoluteHttpUrl(link?.getAttribute('href') ?? '', pageUrl);
   const sourceUrl =
     cleanXhsCardSourceUrl(link?.getAttribute('href') ?? '', pageUrl) ?? cleanXhsUrl(pageUrl);
+  const privateSourceUrl =
+    (rawCardLink ? xhsPrivateOpenUrl(rawCardLink) : '') || xhsPrivateOpenUrl(pageUrl);
   const titleEl = target.querySelector(
     '.title, .note-title, .footer .title, .caption, [class*="note-title"], [class*="title"]',
   );
@@ -553,6 +556,7 @@ function extractXhsCard(target: Element | null, pageUrl: string): InlineExtracti
     ...(videos ? { videos } : {}),
     wordCount: markdown.length,
     sourceUrl,
+    ...(privateSourceUrl ? { privateSourceUrl } : {}),
     ...(images.length > 0 ? { imageMeta } : {}),
   };
   return { ok: true, article, url: sourceUrl, title };
