@@ -100,22 +100,48 @@ fn sanitized_snapshot_open_path_always_uses_temp_copy_and_cleans_lifecycle() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_millis();
-    let fresh_other = std::env::temp_dir().join(format!(
-        "fullfold-snapshot-open-{}-{now_ms}/fresh-token.html",
-        u32::MAX
+    // Long-running (>10 min) other process directory with a freshly created copy must be kept.
+    let active_dir = std::env::temp_dir().join(format!(
+        "fullfold-snapshot-open-{}-{}",
+        u32::MAX,
+        now_ms.saturating_sub(60 * 60 * 1000)
     ));
-    let _ = std::fs::create_dir_all(fresh_other.parent().unwrap());
-    let _ = std::fs::write(&fresh_other, "SECRET_FRESH_OTHER");
-    let stale = std::env::temp_dir().join(format!(
-        "fullfold-snapshot-open-{}-{}/stale-token.html",
+    let active_file = active_dir.join("fresh-token.html");
+    let _ = std::fs::create_dir_all(&active_dir);
+    let _ = std::fs::write(&active_file, "SECRET_ACTIVE_LONG_PROCESS");
+    let stale_dir = std::env::temp_dir().join(format!(
+        "fullfold-snapshot-open-{}-{}",
         u32::MAX - 1,
-        now_ms.saturating_sub(20 * 60 * 1000)
+        now_ms.saturating_sub(25 * 60 * 60 * 1000)
     ));
-    let _ = std::fs::create_dir_all(stale.parent().unwrap());
+    let stale = stale_dir.join("stale-token.html");
+    let _ = std::fs::create_dir_all(&stale_dir);
     let _ = std::fs::write(&stale, "SECRET_STALE_TOKEN");
+    let old_time = std::time::SystemTime::now() - std::time::Duration::from_secs(25 * 60 * 60);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&stale)
+        .unwrap()
+        .set_modified(old_time)
+        .unwrap();
+    let fresh_flat = std::env::temp_dir().join(format!("fullfold-snapshot-fresh-{now_ms}.html"));
+    let _ = std::fs::write(&fresh_flat, "SECRET_FRESH_FLAT");
+    let stale_flat = std::env::temp_dir().join(format!("fullfold-snapshot-old-{now_ms}.html"));
+    let _ = std::fs::write(&stale_flat, "SECRET_STALE_FLAT");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&stale_flat)
+        .unwrap()
+        .set_modified(old_time)
+        .unwrap();
     cleanup_snapshot_open_copies();
     assert!(!opened.exists(), "临时副本清理后不得残留");
     assert!(!stale.exists(), "启动/再次外开回收超龄陈旧副本");
-    assert!(fresh_other.exists(), "不得删除其他并发实例刚创建的临时副本");
-    let _ = std::fs::remove_dir_all(fresh_other.parent().unwrap());
+    assert!(!stale_dir.exists(), "空的超龄目录应回收");
+    assert!(active_file.exists(), "不得删除其他长运行实例刚创建的副本");
+    assert!(active_dir.exists(), "不得删除其他长运行实例目录");
+    assert!(fresh_flat.exists(), "不得删除新鲜旧式临时文件");
+    assert!(!stale_flat.exists(), "应回收超龄旧式临时文件");
+    let _ = std::fs::remove_file(&fresh_flat);
+    let _ = std::fs::remove_dir_all(&active_dir);
 }

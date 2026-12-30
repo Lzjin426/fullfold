@@ -362,6 +362,26 @@ fn html_named_entity(name: &str) -> Option<char> {
         "tab" => Some('\t'),
         "newline" => Some('\n'),
         "sol" => Some('/'),
+        "quest" => Some('?'),
+        "semi" => Some(';'),
+        "num" => Some('#'),
+        "percnt" => Some('%'),
+        "equals" => Some('='),
+        "commat" => Some('@'),
+        "period" => Some('.'),
+        "comma" => Some(','),
+        "plus" => Some('+'),
+        "lowbar" => Some('_'),
+        "excl" => Some('!'),
+        "ast" => Some('*'),
+        "tilde" => Some('~'),
+        "lpar" => Some('('),
+        "rpar" => Some(')'),
+        "lsqb" => Some('['),
+        "rsqb" => Some(']'),
+        "lcub" => Some('{'),
+        "rcub" => Some('}'),
+        "hyphen" => Some('-'),
         _ => None,
     }
 }
@@ -390,6 +410,137 @@ fn ends_with_html_entity(value: &str) -> bool {
         .is_some_and(|name| html_named_entity(name).is_some())
 }
 
+fn decode_entities_once_with_map(input: &str) -> Option<(String, Vec<ByteSpanRef>)> {
+    if !input.contains('&') {
+        return None;
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut map: Vec<ByteSpanRef> = Vec::with_capacity(input.len());
+    let mut i = 0usize;
+    let mut changed = false;
+    while i < input.len() {
+        if input.as_bytes()[i] == b'&'
+            && let Some((ch, len)) = html_entity_at(input, i)
+        {
+            push_mapped_char(&mut out, &mut map, ch, i, i + len);
+            i += len;
+            changed = true;
+            continue;
+        }
+        let ch = input[i..].chars().next()?;
+        let len = ch.len_utf8();
+        push_mapped_char(&mut out, &mut map, ch, i, i + len);
+        i += len;
+    }
+    changed.then_some((out, map))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DecodeStep {
+    Entities,
+    Percent,
+}
+
+fn decode_layers(raw: &str, max_steps: usize) -> (Vec<String>, Vec<DecodeStep>) {
+    let mut layers = Vec::with_capacity(4);
+    let mut steps = Vec::new();
+    layers.push(raw.to_string());
+    let mut current = raw.to_string();
+    for _ in 0..max_steps {
+        let mut next_step = None;
+        let mut next = current.clone();
+        if current.contains('&') {
+            let decoded = decode_html_entities(&current);
+            if decoded != current {
+                next = decoded;
+                next_step = Some(DecodeStep::Entities);
+            }
+        }
+        if next_step.is_none() && current.contains('%') {
+            let decoded = percent_decode_once(&current);
+            if decoded != current {
+                next = decoded;
+                next_step = Some(DecodeStep::Percent);
+            }
+        }
+        let Some(step) = next_step else {
+            break;
+        };
+        steps.push(step);
+        layers.push(next.clone());
+        current = next;
+    }
+    (layers, steps)
+}
+
+fn build_step_map(step: DecodeStep, input: &str) -> Vec<ByteSpanRef> {
+    match step {
+        DecodeStep::Entities => decode_entities_once_with_map(input)
+            .map(|(_, map)| map)
+            .unwrap_or_else(|| {
+                (0..input.len())
+                    .map(|i| ByteSpanRef { start: i, end: i + 1 })
+                    .collect()
+            }),
+        DecodeStep::Percent => decode_percent_once_with_map(input)
+            .map(|(_, map)| map)
+            .unwrap_or_else(|| {
+                (0..input.len())
+                    .map(|i| ByteSpanRef { start: i, end: i + 1 })
+                    .collect()
+            }),
+    }
+}
+
+/// Map spans in any decoded layer back to original raw byte spans using one map per
+/// step (dense maps are never held for all layers at once and scale with decoded size).
+fn map_layer_spans_to_raw(
+    layers: &[String],
+    steps: &[DecodeStep],
+    mut spans_by_layer: Vec<Vec<(usize, usize)>>,
+) -> Vec<(usize, usize)> {
+    let n = layers.len();
+    if n == 0 || spans_by_layer.is_empty() {
+        return Vec::new();
+    }
+    while spans_by_layer.len() < n {
+        spans_by_layer.push(Vec::new());
+    }
+    let mut active = spans_by_layer[n - 1].clone();
+    for step_index in (0..n.saturating_sub(1)).rev() {
+        let map = build_step_map(steps[step_index], &layers[step_index]);
+        let mut mapped: Vec<(usize, usize)> = Vec::with_capacity(active.len());
+        for (start, end) in active {
+            if start < end && end <= map.len() {
+                let raw_start = map[start].start;
+                let raw_end = map[end - 1].end;
+                if raw_start < raw_end {
+                    mapped.push((raw_start, raw_end));
+                }
+            }
+        }
+        if let Some(layer_spans) = spans_by_layer.get(step_index) {
+            mapped.extend(layer_spans.iter().copied());
+        }
+        active = mapped;
+    }
+    active
+}
+
+fn normalize_host_with_map(input: &str) -> (String, Vec<ByteSpanRef>) {
+    let mut out = String::with_capacity(input.len());
+    let mut map: Vec<ByteSpanRef> = Vec::with_capacity(input.len());
+    for (index, ch) in input.char_indices() {
+        let start = index;
+        let end = index + ch.len_utf8();
+        let mapped = map_host_unicode(&ch.to_string());
+        for mch in mapped.chars() {
+            push_mapped_char(&mut out, &mut map, mch, start, end);
+        }
+    }
+    (out, map)
+}
+
 fn hex_nibble(byte: u8) -> Option<u8> {
     match byte {
         b'0'..=b'9' => Some(byte - b'0'),
@@ -416,22 +567,6 @@ fn percent_decode_once(input: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
-}
-
-/// 百分号编码组件（保持 `A-Za-z0-9-_.~`）；用于把清洗后的嵌套 URL 恢复到原 query 编码层。
-fn percent_encode_component(input: &str) -> String {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    let mut out = String::with_capacity(input.len());
-    for &byte in input.as_bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            out.push(byte as char);
-        } else {
-            out.push('%');
-            out.push(HEX[(byte >> 4) as usize] as char);
-            out.push(HEX[(byte & 0x0f) as usize] as char);
-        }
-    }
-    out
 }
 
 /// 判断该字节之前能否出现协议相对 URL 的 `//`（避免把路径中的 `//` 当新 URL）。
@@ -762,128 +897,247 @@ fn scrub_nested_query_value(
     if mode == ParamDropMode::None {
         return (raw.to_string(), false);
     }
-    let mut current = raw.to_string();
-    for layers in 1..=12 {
-        let decoded = percent_decode_once(&current);
-        if decoded == current {
-            break;
-        }
-        let scrubbed_url = scrub_share_token_urls_in_text_depth(&decoded, depth + 1);
-        let scrubbed = if scrubbed_url != decoded {
-            scrubbed_url
-        } else {
-            let (cleaned, cleaned_changed) = scrub_query_parts(&decoded, mode, depth + 1);
-            if cleaned_changed {
-                cleaned
-            } else {
-                decoded.clone()
-            }
-        };
-        if scrubbed != decoded {
-            let mut out = scrubbed;
-            for _ in 0..layers {
-                out = percent_encode_component(&out);
-            }
-            return (out, true);
-        }
-        current = decoded;
-    }
-    (raw.to_string(), false)
+    scrub_query_parts(raw, mode, depth + 1)
 }
 
-/// 清洗 query/fragment 的键值部分：按 `&` 与 `;` 分隔；按 host 判定模式移除敏感/
-/// 追踪参数（key 多层百分号解码后匹配），所有值递归清洗嵌套 URL；非 XHS/IDN/
-/// 普通站点保留自身合法参数。
-fn scrub_query_parts(raw: &str, mode: ParamDropMode, depth: usize) -> (String, bool) {
-    if raw.is_empty() {
-        return (String::new(), false);
+fn map_final_spans_to_raw(
+    layers: &[String],
+    steps: &[DecodeStep],
+    spans: &[(usize, usize)],
+) -> Vec<(usize, usize)> {
+    if spans.is_empty() || layers.is_empty() {
+        return Vec::new();
     }
-    let bytes = raw.as_bytes();
-    let mut tokens: Vec<(&str, &str)> = Vec::new();
-    let mut token_start = 0usize;
-    let mut sep_before = "";
-    let mut pos = 0usize;
-    while pos < bytes.len() {
-        if let Some((ch, len)) = html_entity_at(raw, pos) {
-            if ch == '&' {
-                tokens.push((&raw[token_start..pos], sep_before));
-                sep_before = &raw[pos..pos + len];
-                pos += len;
-                token_start = pos;
-                continue;
-            }
-            pos += len;
-            continue;
-        }
-        if bytes[pos] == b'&' || bytes[pos] == b';' {
-            tokens.push((&raw[token_start..pos], sep_before));
-            sep_before = &raw[pos..pos + 1];
-            pos += 1;
-            token_start = pos;
-            continue;
-        }
-        pos += 1;
-    }
-    tokens.push((&raw[token_start..], sep_before));
+    let mut per_layer = vec![Vec::new(); layers.len()];
+    per_layer[layers.len() - 1] = spans.to_vec();
+    map_layer_spans_to_raw(layers, steps, per_layer)
+}
 
-    let mut kept: Vec<(String, &str)> = Vec::new();
+fn clean_kept_query_token(
+    raw: &str,
+    raw_start: usize,
+    raw_end: usize,
+    eq_raw: Option<(usize, usize)>,
+    mode: ParamDropMode,
+    depth: usize,
+) -> (String, bool) {
+    let token_raw = &raw[raw_start..raw_end];
+    let direct = scrub_share_token_urls_in_text_depth(token_raw, depth + 1);
+    if direct != token_raw {
+        return (direct, true);
+    }
+    let Some((eq_start, eq_end)) = eq_raw else {
+        return (token_raw.to_string(), false);
+    };
+    if eq_start < raw_start || eq_end > raw_end || eq_start >= eq_end {
+        return (token_raw.to_string(), false);
+    }
+    let value = &raw[eq_end..raw_end];
+    let (cleaned_value, value_changed) = scrub_nested_query_value(value, depth + 1, mode);
+    if !value_changed {
+        return (token_raw.to_string(), false);
+    }
+    let mut out = String::with_capacity(token_raw.len());
+    out.push_str(&raw[raw_start..eq_start]);
+    out.push_str(&raw[eq_start..eq_end]);
+    out.push_str(&cleaned_value);
+    (out, true)
+}
+
+fn scrub_query_token_segments(raw: &str, mode: ParamDropMode, depth: usize) -> (String, bool) {
+    if raw.is_empty() || depth > 30 {
+        return (raw.to_string(), false);
+    }
+    let (layers, steps) = decode_layers(raw, 24);
+    let view = layers.last().cloned().unwrap_or_default();
+    if view.is_empty() {
+        return (raw.to_string(), false);
+    }
+    let view_bytes = view.as_bytes();
+    let mut view_tokens: Vec<(usize, usize)> = Vec::new();
+    let mut token_start = 0usize;
+    let mut i = 0usize;
+    while i < view_bytes.len() {
+        if view_bytes[i] == b'&' || view_bytes[i] == b';' {
+            if token_start < i {
+                view_tokens.push((token_start, i));
+            }
+            i += 1;
+            token_start = i;
+        } else {
+            i += 1;
+        }
+    }
+    if token_start < view_bytes.len() {
+        view_tokens.push((token_start, view_bytes.len()));
+    }
+    if view_tokens.is_empty() {
+        return (raw.to_string(), false);
+    }
+    struct TokenMeta {
+        vs: usize,
+        ve: usize,
+        eq_v: Option<(usize, usize)>,
+        token_batch: usize,
+        eq_batch: Option<usize>,
+    }
+    let mut batch: Vec<(usize, usize)> = Vec::with_capacity(view_tokens.len() * 2);
+    let mut metas: Vec<TokenMeta> = Vec::with_capacity(view_tokens.len());
+    for (vs, ve) in view_tokens {
+        let eq_v = view[vs..ve]
+            .find('=')
+            .map(|rel| (vs + rel, vs + rel + 1));
+        let token_batch = batch.len();
+        batch.push((vs, ve));
+        let eq_batch = eq_v.map(|(es, ee)| {
+            let index = batch.len();
+            batch.push((es, ee));
+            index
+        });
+        metas.push(TokenMeta {
+            vs,
+            ve,
+            eq_v,
+            token_batch,
+            eq_batch,
+        });
+    }
+    let mapped = map_final_spans_to_raw(&layers, &steps, &batch);
+    if mapped.len() != batch.len() {
+        return (raw.to_string(), false);
+    }
+    let mut out = String::with_capacity(raw.len());
     let mut changed = false;
-    for (part, sep_before) in tokens {
-        if part.is_empty() {
+    let mut prev_raw_end = 0usize;
+    for meta in metas {
+        let (raw_start, raw_end) = mapped[meta.token_batch];
+        if raw_start >= raw_end || raw_end > raw.len() || raw_start < prev_raw_end {
             continue;
         }
-        let (key_raw, value_raw) = match part.find('=') {
-            Some(index) => (&part[..index], Some(&part[index + 1..])),
-            None => (part, None),
+        if !raw.is_char_boundary(raw_start) || !raw.is_char_boundary(raw_end) {
+            continue;
+        }
+        let eq_raw = meta.eq_batch.map(|index| mapped[index]);
+        let key_view = match meta.eq_v {
+            Some((es, _)) => &view[meta.vs..es],
+            None => &view[meta.vs..meta.ve],
         };
         if mode != ParamDropMode::None {
-            let key = decode_key_for_match(key_raw);
+            let key = decode_key_for_match(key_view);
             if should_drop_param_key(&key, mode) {
                 changed = true;
+                prev_raw_end = raw_end;
                 continue;
             }
         }
-        let direct_part = scrub_share_token_urls_in_text_depth(part, depth + 1);
-        if direct_part != part {
-            changed = true;
-            kept.push((direct_part, sep_before));
-            continue;
-        }
-        match value_raw {
-            Some(value) => {
-                let (cleaned_value, value_changed) =
-                    scrub_nested_query_value(value, depth + 1, mode);
-                if value_changed {
-                    changed = true;
-                    kept.push((format!("{key_raw}={cleaned_value}"), sep_before));
-                } else {
-                    kept.push((part.to_string(), sep_before));
-                }
-            }
-            None => {
-                let (cleaned_part, part_changed) =
-                    scrub_nested_query_value(part, depth + 1, mode);
-                if part_changed {
-                    changed = true;
-                    kept.push((cleaned_part, sep_before));
-                } else {
-                    kept.push((part.to_string(), sep_before));
-                }
+        let sep_raw = raw.get(prev_raw_end..raw_start).unwrap_or("");
+        let eq_valid = eq_raw.filter(|(es, ee)| {
+            *es >= raw_start && *ee <= raw_end && es < ee
+        });
+        let (cleaned_token, token_changed) =
+            clean_kept_query_token(raw, raw_start, raw_end, eq_valid, mode, depth);
+        if !out.is_empty() {
+            if sep_raw.is_empty() {
+                out.push('&');
+            } else {
+                out.push_str(sep_raw);
             }
         }
+        out.push_str(&cleaned_token);
+        changed |= token_changed;
+        prev_raw_end = raw_end;
     }
     if !changed {
         return (raw.to_string(), false);
     }
+    (out, true)
+}
+
+/// 顶层 query 参数先按原始字面/HTML 实体分隔符切成 token，再对每个 token 做嵌套
+/// URL 清洗与（适用模式下）解码层分隔符/编码等号参数处理，保留未命中原始字节。
+fn scrub_query_parts(raw: &str, mode: ParamDropMode, depth: usize) -> (String, bool) {
+    if raw.is_empty() || depth > 30 {
+        return (raw.to_string(), false);
+    }
+    let mut raw_tokens: Vec<(usize, usize)> = Vec::new();
+    let bytes = raw.as_bytes();
+    let mut token_start = 0usize;
+    let mut i = 0usize;
+    while i < raw.len() {
+        if bytes[i] == b'&' {
+            if let Some((ch, len)) = html_entity_at(raw, i) {
+                if ch == '&' || ch == ';' {
+                    if token_start < i {
+                        raw_tokens.push((token_start, i));
+                    }
+                    i += len;
+                    token_start = i;
+                    continue;
+                }
+                i += len;
+                continue;
+            }
+        }
+        if bytes[i] == b'&' || bytes[i] == b';' {
+            if token_start < i {
+                raw_tokens.push((token_start, i));
+            }
+            i += 1;
+            token_start = i;
+            continue;
+        }
+        let ch = raw[i..].chars().next().unwrap();
+        i += ch.len_utf8();
+    }
+    if token_start < raw.len() {
+        raw_tokens.push((token_start, raw.len()));
+    }
+    if raw_tokens.is_empty() {
+        return (raw.to_string(), false);
+    }
     let mut out = String::with_capacity(raw.len());
-    for (part, sep_before) in kept {
-        if part.is_empty() {
+    let mut changed = false;
+    let mut prev_raw_end = 0usize;
+    for (token_start, token_end) in raw_tokens {
+        let token_raw = &raw[token_start..token_end];
+        let mut cleaned = token_raw.to_string();
+        let mut local_changed = false;
+        let direct = scrub_share_token_urls_in_text_depth(&cleaned, depth + 1);
+        if direct != cleaned {
+            cleaned = direct;
+            local_changed = true;
+        }
+        let layered = scrub_layered_percent_urls(&cleaned, depth + 1);
+        if layered != cleaned {
+            cleaned = layered;
+            local_changed = true;
+        }
+        if mode != ParamDropMode::None {
+            let (segment_cleaned, segment_changed) =
+                scrub_query_token_segments(&cleaned, mode, depth + 1);
+            if segment_changed {
+                cleaned = segment_cleaned;
+                local_changed = true;
+            }
+        }
+        let sep_raw = raw.get(prev_raw_end..token_start).unwrap_or("");
+        changed |= local_changed;
+        if cleaned.is_empty() && local_changed {
+            prev_raw_end = token_end;
             continue;
         }
         if !out.is_empty() {
-            out.push_str(if sep_before.is_empty() { "&" } else { sep_before });
+            if sep_raw.is_empty() {
+                out.push('&');
+            } else {
+                out.push_str(sep_raw);
+            }
         }
-        out.push_str(&part);
+        out.push_str(&cleaned);
+        prev_raw_end = token_end;
+    }
+    if !changed {
+        return (raw.to_string(), false);
     }
     (out, true)
 }
@@ -1013,6 +1267,10 @@ fn decode_percent_once_with_map(raw: &str) -> Option<(String, Vec<ByteSpanRef>)>
         });
         i += 1;
     }
+    if std::str::from_utf8(&out).is_ok() {
+        let text = String::from_utf8(out).expect("valid utf8");
+        return Some((text, byte_map));
+    }
     let mut text = String::with_capacity(out.len());
     let mut map: Vec<ByteSpanRef> = Vec::with_capacity(out.len());
     let mut cursor = 0usize;
@@ -1122,7 +1380,7 @@ fn collect_query_param_deletions(
     let mut i = content_start;
     while i < content_end {
         if let Some((ch, len)) = html_entity_at(decoded, i).filter(|(_, len)| i + *len <= content_end) {
-            if ch == '&' {
+            if ch == '&' || ch == ';' {
                 tokens.push((part_start, i, sep_start));
                 sep_start = Some(i);
                 i += len;
@@ -1426,7 +1684,7 @@ fn collect_decoded_url_redactions_origin(
         if host_start > 0 {
             let prev = bytes[host_start - 1];
             if prev.is_ascii_alphanumeric()
-                || matches!(prev, b'/' | b':' | b'@' | b'.' | b'-' | b'_' | b'%')
+                || matches!(prev, b'/' | b':' | b'.' | b'-' | b'_' | b'%')
             {
                 search = at + needle.len();
                 continue;
@@ -1446,6 +1704,60 @@ fn collect_decoded_url_redactions_origin(
             );
         }
         search = at + needle.len();
+    }
+    if !decoded.is_ascii() {
+        let (normalized, norm_map) = normalize_host_with_map(decoded);
+        let lower_norm = normalized.to_ascii_lowercase();
+        let norm_bytes = normalized.as_bytes();
+        let lower_norm_bytes = lower_norm.as_bytes();
+        let mut search = 0usize;
+        while search + needle.len() <= lower_norm_bytes.len() {
+            let Some(rel) = lower_norm[search..].find(needle) else {
+                break;
+            };
+            let at = search + rel;
+            let mut host_start = at;
+            while host_start > 0 {
+                let prev = norm_bytes[host_start - 1];
+                if prev.is_ascii_alphanumeric() || matches!(prev, b'.' | b'-' | b'_' | b'%') {
+                    host_start -= 1;
+                } else {
+                    break;
+                }
+            }
+            if host_start > 0 {
+                let prev = norm_bytes[host_start - 1];
+                if prev.is_ascii_alphanumeric()
+                    || matches!(prev, b'/' | b':' | b'.' | b'-' | b'_' | b'%')
+                {
+                    search = at + needle.len();
+                    continue;
+                }
+            }
+            if host_start >= norm_map.len() {
+                search = at + needle.len();
+                continue;
+            }
+            let decoded_start = norm_map[host_start].start;
+            if decoded_start >= decoded.len() {
+                search = at + needle.len();
+                continue;
+            }
+            let quote = quote_terminator_before(decoded, decoded_start);
+            let (suffix_start, _) = scan_url_end(decoded, decoded_start, quote);
+            let candidate_end = suffix_start.max(decoded_start + 1).min(decoded.len());
+            if allowed_for(decoded_start, candidate_end) {
+                collect_decoded_candidate_redactions(
+                    decoded,
+                    decoded_start,
+                    candidate_end,
+                    depth + 1,
+                    out,
+                    true,
+                );
+            }
+            search = at + needle.len();
+        }
     }
 }
 
@@ -1481,144 +1793,45 @@ fn scrub_layered_percent_urls_with(
     depth: usize,
     path_mode: Option<ParamDropMode>,
 ) -> String {
-    if depth > 30 {
+    if depth > 30 || raw.is_empty() {
         return raw.to_string();
     }
     let has_inner_params = path_mode.is_some_and(|mode| {
         mode != ParamDropMode::None && (raw.contains(';') || raw.contains('&'))
     });
-    if !raw.contains('%') && !has_inner_params {
+    if !raw.contains('%') && !raw.contains('&') && !raw.contains(';') && !has_inner_params {
         return raw.to_string();
     }
-    let mut current = raw.to_string();
-    let mut current_map: Vec<ByteSpanRef> = (0..raw.len())
-        .map(|index| ByteSpanRef {
-            start: index,
-            end: index + 1,
-        })
-        .collect();
-    let mut raw_spans: Vec<(usize, usize)> = Vec::new();
-    if let Some(mode) = path_mode {
-        if mode != ParamDropMode::None && (raw.contains(';') || raw.contains('&')) {
-            collect_query_param_deletions(raw, 0, raw.len(), None, mode, &mut raw_spans);
-        }
-    }
-    for _ in 0..12 {
-        let Some((decoded, layer_map)) = decode_percent_once_with_map(&current) else {
-            break;
-        };
-        if decoded == current {
-            break;
-        }
-        let composed: Vec<ByteSpanRef> = layer_map
-            .iter()
-            .map(|span| {
-                let start = current_map
-                    .get(span.start)
-                    .map(|entry| entry.start)
-                    .unwrap_or(0);
-                let end = current_map
-                    .get(span.end.saturating_sub(1))
-                    .map(|entry| entry.end)
-                    .unwrap_or(raw.len());
-                ByteSpanRef { start, end }
-            })
-            .collect();
-        let mut layer_spans = Vec::new();
-        collect_decoded_url_redactions(&decoded, depth + 1, &mut layer_spans);
+    let (layers, steps) = decode_layers(raw, 24);
+    if layers.len() <= 1 {
+        let mut raw_spans = Vec::new();
         if let Some(mode) = path_mode {
-            if mode != ParamDropMode::None && (decoded.contains(';') || decoded.contains('&')) {
-                collect_query_param_deletions(
-                    &decoded,
-                    0,
-                    decoded.len(),
-                    None,
-                    mode,
-                    &mut layer_spans,
-                );
+            if mode != ParamDropMode::None && (raw.contains(';') || raw.contains('&')) {
+                collect_query_param_deletions(raw, 0, raw.len(), None, mode, &mut raw_spans);
             }
         }
-        for (start, end) in layer_spans {
-            if start < end && end <= composed.len() {
-                raw_spans.push((composed[start].start, composed[end - 1].end));
-            }
+        if raw_spans.is_empty() {
+            return raw.to_string();
         }
-        current = decoded;
-        current_map = composed;
-        if !current.contains('%') {
-            break;
-        }
+        return apply_raw_spans(raw, raw_spans);
     }
+    let mut spans_by_layer: Vec<Vec<(usize, usize)>> = Vec::with_capacity(layers.len());
+    for layer in &layers {
+        let mut spans = Vec::new();
+        collect_decoded_url_redactions(layer, depth + 1, &mut spans);
+        if let Some(mode) = path_mode {
+            if mode != ParamDropMode::None && (layer.contains(';') || layer.contains('&')) {
+                collect_query_param_deletions(layer, 0, layer.len(), None, mode, &mut spans);
+            }
+        }
+        spans_by_layer.push(spans);
+    }
+    let raw_spans = map_layer_spans_to_raw(&layers, &steps, spans_by_layer);
     if raw_spans.is_empty() {
         return raw.to_string();
     }
     apply_raw_spans(raw, raw_spans)
 }
-
-
-fn percent_encode_all_bytes(input: &str) -> String {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    let mut out = String::with_capacity(input.len() * 3);
-    for &byte in input.as_bytes() {
-        out.push('%');
-        out.push(HEX[(byte >> 4) as usize] as char);
-        out.push(HEX[(byte & 0x0f) as usize] as char);
-    }
-    out
-}
-
-fn clean_large_encoded_candidate(candidate: &str, depth: usize) -> Option<String> {
-    let bytes = candidate.as_bytes();
-    let fully_encoded = bytes.len() >= 3
-        && bytes.len() % 3 == 0
-        && bytes.chunks_exact(3).all(|chunk| {
-            chunk[0] == b'%'
-                && hex_nibble(chunk[1]).is_some()
-                && hex_nibble(chunk[2]).is_some()
-        });
-    let mut current = candidate.to_string();
-    let mut layers = 0usize;
-    for _ in 0..12 {
-        if !current.contains('%') {
-            break;
-        }
-        let next = percent_decode_once(&current);
-        if next == current {
-            break;
-        }
-        current = next;
-        layers += 1;
-    }
-    if layers == 0 {
-        return None;
-    }
-    let mut cleaned = scrub_share_token_urls_in_text_depth(&current, depth + 1);
-    if cleaned == current {
-        let leaf = current.trim();
-        if !leaf.contains("://") && !leaf.starts_with("//") {
-            let with = format!("https://{leaf}");
-            if let Some(value) = clean_url_candidate(&with, depth + 1) {
-                if let Some(stripped) = value.strip_prefix("https://") {
-                    cleaned = stripped.to_string();
-                }
-            }
-        }
-    }
-    if cleaned == current {
-        return None;
-    }
-    let mut out = cleaned;
-    for _ in 0..layers {
-        out = if fully_encoded {
-            percent_encode_all_bytes(&out)
-        } else {
-            percent_encode_component(&out)
-        };
-    }
-    Some(out)
-}
-
-const TOP_ENCODED_MAPPING_LIMIT: usize = 1024 * 1024;
 
 fn is_encoded_candidate_boundary(raw: &str, pos: usize) -> bool {
     if pos == 0 {
@@ -1677,6 +1890,7 @@ fn scrub_encoded_candidates_top(raw: &str, depth: usize) -> String {
     let mut changed = false;
     let mut cursor = 0usize;
     let mut i = 0usize;
+    let mut failed_prefix_start: Option<usize> = None;
     while i + 2 < bytes.len() {
         if bytes[i] != b'%'
             || hex_nibble(bytes[i + 1]).is_none()
@@ -1709,7 +1923,8 @@ fn scrub_encoded_candidates_top(raw: &str, depth: usize) -> String {
                     continue;
                 }
             }
-            if !decoded_prefix_cleanable(raw, j) {
+            if failed_prefix_start == Some(j) || !decoded_prefix_cleanable(raw, j) {
+                failed_prefix_start = Some(j);
                 i += 1;
                 continue;
             }
@@ -1722,36 +1937,29 @@ fn scrub_encoded_candidates_top(raw: &str, depth: usize) -> String {
             continue;
         }
         let mut candidate_end = suffix_start;
-        let candidate_preview = &raw[start..suffix_start];
-        if let Some(sep_rel) = candidate_preview.find(['&', ';']) {
-            if !candidate_preview[..sep_rel].contains('?') {
-                candidate_end = start + sep_rel;
-            }
-        }
-        if candidate_end <= start {
-            i += 1;
-            continue;
+        if start > 0
+            && raw.as_bytes()[start - 1] == b'='
+            && let Some(rel) = raw[start..suffix_start].find(['&', ';'])
+            && !raw[start..start + rel].contains('?')
+        {
+            candidate_end = start + rel;
         }
         let candidate = &raw[start..candidate_end];
         let suffix = &raw[candidate_end..raw_end];
-        let cleaned = if candidate.len() > TOP_ENCODED_MAPPING_LIMIT {
-            clean_large_encoded_candidate(candidate, depth)
-        } else {
-            let value = scrub_layered_percent_urls(candidate, depth + 1);
-            (value != candidate).then_some(value)
-        };
-        if let Some(cleaned) = cleaned {
+        let value = scrub_layered_percent_urls(candidate, depth + 1);
+        if value != candidate {
             if !changed {
                 changed = true;
                 out.reserve(raw.len());
             }
             out.push_str(&raw[cursor..start]);
-            out.push_str(&cleaned);
+            out.push_str(&value);
             out.push_str(suffix);
             cursor = raw_end;
             i = raw_end;
             continue;
         }
+        failed_prefix_start = Some(start);
         i = suffix_start.max(i + 1);
     }
     if !changed {
@@ -1774,73 +1982,93 @@ fn scrub_bare_xhs_hosts_top(raw: &str, depth: usize) -> String {
         return raw.to_string();
     }
     const HOST_NEEDLE: &[u8] = b"xiaohongshu.com";
-    let bytes = raw.as_bytes();
+    let (normalized_text, normalized_map) = if raw.is_ascii() {
+        (None, None)
+    } else {
+        let (text, map) = normalize_host_with_map(raw);
+        (Some(text), Some(map))
+    };
+    let scan = normalized_text.as_deref().unwrap_or(raw);
+    let scan_bytes = scan.as_bytes();
     let mut out = String::new();
     let mut changed = false;
     let mut cursor = 0usize;
     let mut i = 0usize;
-    while i + HOST_NEEDLE.len() <= bytes.len() {
-        if !bytes[i].eq_ignore_ascii_case(&b'x')
-            || !matches_ascii_ignore_case(&bytes[i..i + HOST_NEEDLE.len()], HOST_NEEDLE)
+    while i + HOST_NEEDLE.len() <= scan_bytes.len() {
+        if !scan_bytes[i].eq_ignore_ascii_case(&b'x')
+            || !matches_ascii_ignore_case(&scan_bytes[i..i + HOST_NEEDLE.len()], HOST_NEEDLE)
         {
             i += 1;
             continue;
         }
         let mut host_start = i;
         while host_start > 0 {
-            let prev = bytes[host_start - 1];
-            if prev.is_ascii_alphanumeric()
-                || matches!(prev, b'.' | b'-' | b'_' | b'%')
-            {
+            let prev = scan_bytes[host_start - 1];
+            if prev.is_ascii_alphanumeric() || matches!(prev, b'.' | b'-' | b'_' | b'%') {
                 host_start -= 1;
             } else {
                 break;
             }
         }
         if host_start > 0 {
-            let prev = bytes[host_start - 1];
+            let prev = scan_bytes[host_start - 1];
             if prev.is_ascii_alphanumeric()
-                || matches!(prev, b'/' | b':' | b'@' | b'.' | b'-' | b'_' | b'%')
+                || matches!(prev, b'/' | b':' | b'.' | b'-' | b'_' | b'%')
             {
                 i += HOST_NEEDLE.len();
                 continue;
             }
         }
         let mut host_end = i + HOST_NEEDLE.len();
-        while host_end < bytes.len() && bytes[host_end] == b'.' {
+        while host_end < scan_bytes.len() && scan_bytes[host_end] == b'.' {
             host_end += 1;
         }
-        if host_end < bytes.len() && bytes[host_end] == b':' {
+        if host_end < scan_bytes.len() && scan_bytes[host_end] == b':' {
             let mut port_end = host_end + 1;
-            while port_end < bytes.len() && bytes[port_end].is_ascii_digit() {
+            while port_end < scan_bytes.len() && scan_bytes[port_end].is_ascii_digit() {
                 port_end += 1;
             }
             if port_end > host_end + 1 {
                 host_end = port_end;
             }
         }
-        let host = &raw[host_start..host_end];
+        let host = &scan[host_start..host_end];
         if classify_host(extract_host_raw(host)) != HostClass::Xhs {
             i += HOST_NEEDLE.len();
             continue;
         }
-        if host_end >= bytes.len()
-            || !matches!(bytes[host_end], b'/' | b'?' | b'#')
+        if host_end >= scan_bytes.len()
+            || !matches!(scan_bytes[host_end], b'/' | b'?' | b'#')
         {
             i += HOST_NEEDLE.len();
             continue;
         }
-        let quote = quote_terminator_before(raw, host_start);
-        let (suffix_start, raw_end) = scan_url_end(raw, host_start, quote);
-        if suffix_start <= host_start {
+        let raw_host_start = match &normalized_map {
+            Some(map) => map.get(host_start).map(|span| span.start).unwrap_or(raw.len()),
+            None => host_start,
+        };
+        if raw_host_start >= raw.len() {
             i += HOST_NEEDLE.len();
             continue;
         }
-        let candidate = &raw[host_start..suffix_start];
+        let quote = quote_terminator_before(raw, raw_host_start);
+        let (suffix_start, raw_end) = scan_url_end(raw, raw_host_start, quote);
+        if suffix_start <= raw_host_start {
+            i += HOST_NEEDLE.len();
+            continue;
+        }
+        let candidate = &raw[raw_host_start..suffix_start];
         let suffix = &raw[suffix_start..raw_end];
         let with_scheme = format!("https://{candidate}");
         let Some(cleaned) = clean_candidate_with_layers(&with_scheme, depth + 1) else {
-            i = suffix_start.max(i + HOST_NEEDLE.len());
+            let resume = match &normalized_map {
+                Some(map) => map
+                    .iter()
+                    .position(|span| span.start >= suffix_start)
+                    .unwrap_or(map.len()),
+                None => suffix_start,
+            };
+            i = resume.max(i + HOST_NEEDLE.len());
             continue;
         };
         let bare_cleaned = cleaned
@@ -1852,14 +2080,28 @@ fn scrub_bare_xhs_hosts_top(raw: &str, depth: usize) -> String {
                 changed = true;
                 out.reserve(raw.len());
             }
-            out.push_str(&raw[cursor..host_start]);
+            out.push_str(&raw[cursor..raw_host_start]);
             out.push_str(bare_cleaned);
             out.push_str(suffix);
             cursor = raw_end;
-            i = raw_end;
+            let resume = match &normalized_map {
+                Some(map) => map
+                    .iter()
+                    .position(|span| span.start >= raw_end)
+                    .unwrap_or(map.len()),
+                None => raw_end,
+            };
+            i = resume;
             continue;
         }
-        i = suffix_start.max(i + HOST_NEEDLE.len());
+        let resume = match &normalized_map {
+            Some(map) => map
+                .iter()
+                .position(|span| span.start >= suffix_start)
+                .unwrap_or(map.len()),
+            None => suffix_start,
+        };
+        i = resume.max(i + HOST_NEEDLE.len());
     }
     if !changed {
         return raw.to_string();
@@ -1885,6 +2127,59 @@ fn find_raw_delimiter_outside_entities(raw: &str, delims: &[char]) -> Option<usi
         index += ch.len_utf8();
     }
     None
+}
+
+fn find_delimiter_span_mapped(raw: &str, delims: &[char]) -> Option<(usize, usize)> {
+    if raw.is_empty() {
+        return None;
+    }
+    let literal = find_raw_delimiter_outside_entities(raw, delims);
+    let search_len = literal.unwrap_or(raw.len());
+    let search = &raw[..search_len];
+    let mut best: Option<(usize, usize)> = None;
+    if search.contains('%') || search.contains('&') || (literal.is_none() && search.contains(';')) {
+        let (layers, steps) = decode_layers(search, 24);
+        let mut hits_by_layer: Vec<Vec<(usize, usize)>> = Vec::with_capacity(layers.len());
+        for layer in &layers {
+            let mut hits = Vec::new();
+            let mut found = None;
+            let mut index = 0usize;
+            while index < layer.len() {
+                if let Some((_, len)) = html_entity_at(layer, index) {
+                    index += len;
+                    continue;
+                }
+                let ch = layer[index..].chars().next().unwrap();
+                if delims.contains(&ch) {
+                    found = Some((index, index + ch.len_utf8()));
+                    break;
+                }
+                index += ch.len_utf8();
+            }
+            if let Some(span) = found {
+                hits.push(span);
+            }
+            hits_by_layer.push(hits);
+        }
+        if hits_by_layer.iter().any(|hits| !hits.is_empty()) {
+            let mapped = map_layer_spans_to_raw(&layers, &steps, hits_by_layer);
+            for span in mapped {
+                if span.0 < span.1
+                    && best.is_none_or(|(start, end)| span.0 < start || (span.0 == start && span.1 > end))
+                {
+                    best = Some(span);
+                }
+            }
+        }
+    }
+    if let Some(lit) = literal {
+        let ch = raw[lit..].chars().next()?;
+        let lit_span = (lit, lit + ch.len_utf8());
+        if best.is_none_or(|(start, _)| lit_span.0 < start) {
+            return Some(lit_span);
+        }
+    }
+    best
 }
 
 fn split_raw_url_prefix(candidate: &str) -> Option<(String, &str)> {
@@ -1946,19 +2241,33 @@ fn split_raw_url_prefix(candidate: &str) -> Option<(String, &str)> {
 
 fn clean_raw_url_candidate(candidate_raw: &str, depth: usize) -> Option<String> {
     let (prefix, rest) = split_raw_url_prefix(candidate_raw)?;
-    let authority_end = find_raw_delimiter_outside_entities(rest, &['/', '?', '#', '\\']).unwrap_or(rest.len());
+    let authority_end = find_delimiter_span_mapped(rest, &['/', '?', '#', (92 as char)])
+        .map(|(start, _)| start)
+        .unwrap_or(rest.len());
     let authority = &rest[..authority_end];
     let host_class = classify_host(extract_host_raw(authority));
     let is_xhs = host_class == HostClass::Xhs;
     let after_authority = &rest[authority_end..];
-    let (before_fragment, fragment) = match find_raw_delimiter_outside_entities(after_authority, &['#']) {
-        Some(index) => (&after_authority[..index], Some(&after_authority[index + 1..])),
-        None => (after_authority, None),
-    };
-    let (path, query) = match find_raw_delimiter_outside_entities(before_fragment, &['?']) {
-        Some(index) => (&before_fragment[..index], Some(&before_fragment[index + 1..])),
-        None => (before_fragment, None),
-    };
+    let (before_fragment, fragment_delim, fragment) =
+        if let Some((fs, fe)) = find_delimiter_span_mapped(after_authority, &['#']) {
+            (
+                &after_authority[..fs],
+                Some(&after_authority[fs..fe]),
+                Some(&after_authority[fe..]),
+            )
+        } else {
+            (after_authority, None, None)
+        };
+    let (path, query_delim, query) =
+        if let Some((qs, qe)) = find_delimiter_span_mapped(before_fragment, &['?']) {
+            (
+                &before_fragment[..qs],
+                Some(&before_fragment[qs..qe]),
+                Some(&before_fragment[qe..]),
+            )
+        } else {
+            (before_fragment, None, None)
+        };
     let path_mentions_xhs = !path.is_empty() && text_mentions_xhs_url(path);
     let path_drop_mode = if is_xhs {
         ParamDropMode::Tracking
@@ -1967,14 +2276,28 @@ fn clean_raw_url_candidate(candidate_raw: &str, depth: usize) -> Option<String> 
     } else {
         ParamDropMode::None
     };
-    let (cleaned_path, path_changed) = if path.is_empty() {
-        (path.to_string(), false)
-    } else {
-        let direct = scrub_share_token_urls_in_text_depth(path, depth + 1);
-        let layered = scrub_layered_percent_urls_with(&direct, depth + 1, Some(path_drop_mode));
-        let changed = direct != path || layered != direct;
-        (layered, changed)
-    };
+    let mut path_changed = false;
+    let mut cleaned_path = path.to_string();
+    if !path.is_empty() {
+        if path_drop_mode != ParamDropMode::None {
+            let (param_cleaned, param_changed) =
+                scrub_query_parts(path, path_drop_mode, depth + 1);
+            if param_changed {
+                cleaned_path = param_cleaned;
+                path_changed = true;
+            }
+        }
+        let direct = scrub_share_token_urls_in_text_depth(&cleaned_path, depth + 1);
+        if direct != cleaned_path {
+            cleaned_path = direct;
+            path_changed = true;
+        }
+        let layered = scrub_layered_percent_urls(&cleaned_path, depth + 1);
+        if layered != cleaned_path {
+            cleaned_path = layered;
+            path_changed = true;
+        }
+    }
     let drop_mode = if is_xhs {
         ParamDropMode::Tracking
     } else if host_class == HostClass::Uncertain {
@@ -2005,13 +2328,13 @@ fn clean_raw_url_candidate(candidate_raw: &str, depth: usize) -> Option<String> 
     if let Some(q) = cleaned_query
         && !q.is_empty()
     {
-        out.push('?');
+        out.push_str(query_delim.unwrap_or("?"));
         out.push_str(&q);
     }
     if let Some(f) = cleaned_fragment
         && !f.is_empty()
     {
-        out.push('#');
+        out.push_str(fragment_delim.unwrap_or("#"));
         out.push_str(&f);
     }
     Some(out)
@@ -2074,22 +2397,10 @@ fn clean_candidate_with_layers(candidate_raw: &str, depth: usize) -> Option<Stri
     if layered != candidate_raw {
         return Some(layered);
     }
-    let mut current = decoded_entities;
-    for layers in 1..=12 {
-        let next = percent_decode_once(&current);
-        if next == current {
-            break;
-        }
-        current = next;
-        let lower_current = current.to_ascii_lowercase();
-        if lower_current.starts_with("http://") || lower_current.starts_with("https://") {
-            let cleaned = clean_url_candidate(&current, depth)?;
-            let mut out = cleaned;
-            for _ in 0..layers {
-                out = percent_encode_component(&out);
-            }
-            return Some(out);
-        }
+    // Mixed entity/percent schemes without a literal prefix still enter the raw
+    // cleaner whose delimiter/scheme parsing is mapping-based and lossless.
+    if candidate_raw.contains('%') || candidate_raw.contains('&') {
+        return clean_url_candidate(candidate_raw, depth);
     }
     None
 }
@@ -5560,6 +5871,178 @@ mod tests {
         ));
         assert_eq!(once, format!("https://example.com/redirect/{clean}?foo=1"));
         assert_eq!(scrub(&once), once);
+    }
+
+
+    #[test]
+    fn scrub_round8_mapped_views_delimiters_entities_bare_and_userinfo() {
+        let scrub = scrub_share_token_urls_in_text;
+        let id = "6b2a736d000000000902d745";
+        let clean = format!("https://www.xiaohongshu.com/explore/{id}");
+        let fw_host = "ｗｗｗ．ｘｉａｏｈｏｎｇｓｈｕ．ｃｏｍ";
+        let fw_enc_host =
+            "%EF%BD%97%EF%BD%97%EF%BD%97%EF%BC%8E%EF%BD%98%EF%BD%89%EF%BD%81%EF%BD%8F%EF%BD%88%EF%BD%8F%EF%BD%8E%EF%BD%87%EF%BD%93%EF%BD%88%EF%BD%95%EF%BC%8E%EF%BD%83%EF%BD%8F%EF%BD%8D";
+        let cases: Vec<(&str, String, String)> = vec![
+            (
+                "AMP_BEFORE",
+                format!("h%74tps%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{id}&foo%3Fxsec_token%3DSECRET_AMP_BEFORE"),
+                format!("h%74tps%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{id}&foo"),
+            ),
+            (
+                "SEMI_BEFORE",
+                format!("h%74tps%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{id};foo%3Fxsec_token%3DSECRET_SEMI_BEFORE"),
+                format!("h%74tps%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{id};foo"),
+            ),
+            (
+                "AMP_ENC",
+                format!("h%74tps%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{id}%26foo%3Fxsec_token%3DSECRET_AMP_ENC"),
+                format!("h%74tps%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{id}%26foo"),
+            ),
+            (
+                "PCT_Q",
+                format!("{clean}%3Fxsec_token%3DSECRET_PCTQ"),
+                clean.clone(),
+            ),
+            (
+                "ENT_Q",
+                format!("{clean}&#63;xsec_token=SECRET_ENTQ"),
+                clean.clone(),
+            ),
+            (
+                "HEX_Q",
+                format!("{clean}&#x3f;xsec_token=SECRET_HEXQ"),
+                clean.clone(),
+            ),
+            (
+                "QUEST",
+                format!("{clean}&quest;xsec_token=SECRET_QUEST"),
+                clean.clone(),
+            ),
+            (
+                "FULLWIDTH",
+                format!("{fw_host}/explore/{id}?xsec_token=SECRET_FULLWIDTH"),
+                format!("{fw_host}/explore/{id}"),
+            ),
+            (
+                "FULLWIDTH_ENC",
+                format!("{fw_enc_host}%2Fexplore%2F{id}%3Fxsec_token%3DSECRET_FWENC"),
+                format!("{fw_enc_host}%2Fexplore%2F{id}"),
+            ),
+            (
+                "USERINFO",
+                format!("user@www.xiaohongshu.com/explore/{id}?xsec_token=SECRET_USERINFO"),
+                format!("user@www.xiaohongshu.com/explore/{id}"),
+            ),
+            (
+                "USERINFO_ENC",
+                format!("user%3Apass%40www.xiaohongshu.com/explore/{id}?xsec_token=SECRET_UIENC"),
+                format!("user%3Apass%40www.xiaohongshu.com/explore/{id}"),
+            ),
+            (
+                "E59",
+                format!("{clean}?foo=1&#59;xsec_token=SECRET_E59"),
+                format!("{clean}?foo=1"),
+            ),
+            (
+                "E59_MID",
+                format!("{clean}?foo=1&xsec_token=SECRET_E59B&#59;bar=2"),
+                format!("{clean}?foo=1&#59;bar=2"),
+            ),
+            (
+                "E38",
+                format!("{clean}?foo=1&#38;xsec_token=SECRET_E38"),
+                format!("{clean}?foo=1"),
+            ),
+            (
+                "EX26",
+                format!("{clean}?foo=1&#x26;xsec_token=SECRET_EX26"),
+                format!("{clean}?foo=1"),
+            ),
+            (
+                "PCT_SEMI",
+                format!("{clean}?foo=1%3Bxsec_token%3DSECRET_PCT_SEMI"),
+                format!("{clean}?foo=1"),
+            ),
+            (
+                "PCT_AMP",
+                format!("{clean}?foo=1%26xsec_token%3DSECRET_PCT_AMP"),
+                format!("{clean}?foo=1"),
+            ),
+            (
+                "PCT_KEY",
+                format!("{clean}?xsec%5Ftoken=SECRET_PCT_KEY"),
+                clean.clone(),
+            ),
+            (
+                "DBL_KEY",
+                format!("{clean}?%2578sec_token=SECRET_DBL_KEY"),
+                clean.clone(),
+            ),
+            (
+                "E3D",
+                format!("{clean}?xsec_token&#x3d;SECRET_E3D"),
+                clean.clone(),
+            ),
+            (
+                "E61",
+                format!("{clean}?xsec_token&#61;SECRET_E61"),
+                clean.clone(),
+            ),
+            (
+                "KEEP_ENTITIES",
+                format!("{clean}?q=&#60;&#62;&quot;&apos;"),
+                format!("{clean}?q=&#60;&#62;&quot;&apos;"),
+            ),
+            (
+                "KEEP_HEX_ENTITIES",
+                format!("{clean}?q=&#x3c;x&#x3e;"),
+                format!("{clean}?q=&#x3c;x&#x3e;"),
+            ),
+            (
+                "NESTED_PCT_UTM",
+                format!("https://example.com/go?u=https%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{id}%3Fxsec_token%3DSECRET_NP&utm_source=keep_outer"),
+                format!("https://example.com/go?u=https%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{id}&utm_source=keep_outer"),
+            ),
+            (
+                "NESTED_AMP_UTM",
+                format!("https://example.com/go?u={clean}?xsec_token=SECRET_NA&utm_source=keep_outer"),
+                format!("https://example.com/go?u={clean}&utm_source=keep_outer"),
+            ),
+            (
+                "MIXED_SCHEME_AMP",
+                format!("ht%74ps%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{id}&x%3Ffoo=1%26xsec_token%3DSECRET_MS"),
+                format!("ht%74ps%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{id}&x%3Ffoo=1"),
+            ),
+            (
+                "ONE_SLASH_ENTITY_Q",
+                format!("https:/www.xiaohongshu.com/explore/{id}&#63;xsec_token=SECRET_OSQ"),
+                format!("https:/www.xiaohongshu.com/explore/{id}"),
+            ),
+        ];
+        for (name, input, expected) in cases {
+            let out = scrub(&input);
+            assert_eq!(out, expected, "{name}");
+            assert!(!out.to_lowercase().contains("secret_"), "{name}: {out}");
+        }
+        for keep in [
+            "https://example.com/post?xsec_token=KEEP_NONXHS&utm_source=keep&type=note&source=web",
+            "https://example.com/search?q=xiaohongshu.com&utm_source=keep_sub&xsec_token=KEEP_SUB",
+            "https://例子.com/page?utm_source=keep_idn&xsec_token=KEEP_IDN&tab=notes",
+            "https://xn--bcher-kva.example/page?utm_source=keep_puny&xsec_token=KEEP_PUNY",
+        ] {
+            assert_eq!(scrub(keep), keep);
+        }
+        // Idempotence on the new delimiter / entity / userinfo forms.
+        for input in [
+            format!("{clean}?foo=1&#59;xsec_token=SECRET_E59&bar=2"),
+            format!("{clean}&#63;foo=1&#59;xsec_token=SECRET_ENTQ"),
+            format!("user@www.xiaohongshu.com/explore/{id}?xsec_token=SECRET_UI&x=1"),
+            format!("{fw_host}/explore/{id}?xsec_token=SECRET_FW&x=1"),
+        ] {
+            let once = scrub(&input);
+            assert!(!once.to_lowercase().contains("secret_"), "{once}");
+            assert_eq!(scrub(&once), once);
+        }
     }
 
 }

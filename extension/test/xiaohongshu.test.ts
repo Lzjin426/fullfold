@@ -1032,4 +1032,94 @@ it('scrubXhsUrlText round7 escape 晚出现/全敏感/编码边界/裸域名与�
   expect(scrubXhsUrlText(once)).toBe(once);
 });
 
+
+it('scrubXhsUrlText round8 编码分隔符/实体/全角/userinfo/大小写保持', () => {
+  const id = '6b2a736d000000000902d745';
+  const clean = `https://www.xiaohongshu.com/explore/${id}`;
+  const fwHost = 'ｗｗｗ．ｘｉａｏｈｏｎｇｓｈｕ．ｃｏｍ';
+  const cases: Array<[string, string, string]> = [
+    [
+      'AMP_BEFORE',
+      `h%74tps%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F${id}&foo%3Fxsec_token%3DTOK_AMP_BEFORE`,
+      `h%74tps%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F${id}&foo`,
+    ],
+    [
+      'SEMI_BEFORE',
+      `h%74tps%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F${id};foo%3Fxsec_token%3DTOK_SEMI_BEFORE`,
+      `h%74tps%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F${id};foo`,
+    ],
+    [
+      'AMP_ENC',
+      `h%74tps%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F${id}%26foo%3Fxsec_token%3DTOK_AMP_ENC`,
+      `h%74tps%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F${id}%26foo`,
+    ],
+    ['PCT_Q', `${clean}%3Fxsec_token%3DTOK_PCTQ`, clean],
+    ['ENT_Q', `${clean}&#63;xsec_token=TOK_ENTQ`, clean],
+    ['HEX_Q', `${clean}&#x3f;xsec_token=TOK_HEXQ`, clean],
+    ['QUEST', `${clean}&quest;xsec_token=TOK_QUEST`, clean],
+    ['E59', `${clean}?foo=1&#59;xsec_token=TOK_E59&bar=2`, `${clean}?foo=1&bar=2`],
+    ['E38', `${clean}?foo=1&#38;xsec_token=TOK_E38`, `${clean}?foo=1`],
+    ['E3D', `${clean}?xsec_token&#x3d;TOK_E3D`, clean],
+    ['E61', `${clean}?xsec_token&#61;TOK_E61`, clean],
+    ['PCT_SEMI', `${clean}?foo=1%3Bxsec_token%3DTOK_PCT_SEMI`, `${clean}?foo=1`],
+    ['PCT_AMP', `${clean}?foo=1%26xsec_token%3DTOK_PCT_AMP`, `${clean}?foo=1`],
+    ['PCT_KEY', `${clean}?xsec%5Ftoken=TOK_PCT_KEY`, clean],
+    ['DBL_KEY', `${clean}?%2578sec_token=TOK_DBL_KEY`, clean],
+    ['FULLWIDTH', `${fwHost}/explore/${id}?xsec_token=TOK_FW`, `${fwHost}/explore/${id}`],
+    ['USERINFO', `user@www.xiaohongshu.com/explore/${id}?xsec_token=TOK_UI`, `user@www.xiaohongshu.com/explore/${id}`],
+    [
+      'USERINFO_ENC',
+      `user%3Apass%40www.xiaohongshu.com/explore/${id}?xsec_token=TOK_UIENC`,
+      `user%3Apass%40www.xiaohongshu.com/explore/${id}`,
+    ],
+    [
+      'NESTED_PCT_UTM',
+      `https://example.com/go?u=https%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F${id}%3Fxsec_token%3DTOK_NP&utm_source=keep_outer`,
+      `https://example.com/go?u=https%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F${id}&utm_source=keep_outer`,
+    ],
+    ['KEEP_ENTITIES', `${clean}?q=&#60;&#62;&quot;&apos;`, `${clean}?q=&#60;&#62;&quot;&apos;`],
+    ['KEEP_HEX_ENTITIES', `${clean}?q=&#x3c;x&#x3e;`, `${clean}?q=&#x3c;x&#x3e;`],
+  ];
+  for (const [name, input, expected] of cases) {
+    const out = scrubXhsUrlText(input);
+    expect(out, name).toBe(expected);
+    expect(out.toLowerCase(), name).not.toContain('tok_');
+  }
+  const keep =
+    'https://example.com/post?xsec_token=KEEP_NONXHS&utm_source=keep&type=note&source=web';
+  expect(scrubXhsUrlText(keep)).toBe(keep);
+  const encAllLower = (input: string): string => {
+    const bytes = new TextEncoder().encode(input);
+    let out = '';
+    for (const byte of bytes) out += `%${byte.toString(16).padStart(2, '0')}`;
+    return out;
+  };
+  const decodeOnce = (input: string): string => {
+    const bytes = new TextEncoder().encode(input);
+    const out: number[] = [];
+    for (let i = 0; i < bytes.length; i += 1) {
+      if (bytes[i] === 0x25 && i + 2 < bytes.length) {
+        const hex = String.fromCharCode(bytes[i + 1]!, bytes[i + 2]!);
+        if (/^[0-9a-f]{2}$/i.test(hex)) {
+          out.push(parseInt(hex, 16));
+          i += 2;
+          continue;
+        }
+      }
+      out.push(bytes[i]!);
+    }
+    return new TextDecoder().decode(new Uint8Array(out));
+  };
+  let layered = `https://www.xiaohongshu.com/explore/${id}?xsec_token=TOK_BIG_LOWER&foo=1`;
+  const leafInput = layered;
+  for (let i = 0; i < 3; i += 1) layered = encAllLower(layered);
+  const layeredOut = scrubXhsUrlText(layered);
+  expect(layeredOut).not.toBe(layered);
+  expect(layeredOut.toLowerCase()).not.toContain('tok_big_lower');
+  expect(layeredOut).toBe(layeredOut.toLowerCase()); // 原小写编码结构保持，不整体重编码为大写
+  let decoded = layeredOut;
+  for (let i = 0; i < 3; i += 1) decoded = decodeOnce(decoded);
+  expect(decoded).toBe(leafInput.replace('?xsec_token=TOK_BIG_LOWER&', '?'));
+});
+
 });

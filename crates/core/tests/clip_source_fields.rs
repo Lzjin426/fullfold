@@ -3902,3 +3902,340 @@ fn export_copy_scrubs_review7_entity_binary_and_malformed_utf16_without_rewritin
         assert_eq!(local, before[index], "local bytes unchanged for {name}");
     }
 }
+
+
+fn r8_enc_all(input: &str, lower: bool) -> String {
+    let mut out = String::with_capacity(input.len() * 3);
+    for byte in input.as_bytes() {
+        if lower {
+            out.push_str(&format!("%{byte:02x}"));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+fn r8_percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let high = (bytes[i + 1] as char).to_digit(16);
+            let low = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(high), Some(low)) = (high, low) {
+                out.push(((high << 4) | low) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn r8_single_deletion(original: &[u8], cleaned: &[u8]) -> bool {
+    if cleaned.len() >= original.len() {
+        return false;
+    }
+    let mut prefix = 0usize;
+    while prefix < cleaned.len() && original[prefix] == cleaned[prefix] {
+        prefix += 1;
+    }
+    let mut suffix = 0usize;
+    while suffix < cleaned.len() - prefix
+        && original[original.len() - 1 - suffix] == cleaned[cleaned.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+    prefix + suffix == cleaned.len()
+}
+
+#[test]
+fn boundary_round8_public_tree_matrix_scrubs_delimiters_bare_and_entities() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("library");
+    let lib = Fullfold::open(&root).unwrap();
+    let id = "6b2a736d000000000902d745";
+    let clean = format!("https://www.xiaohongshu.com/explore/{id}");
+    let fw_host = "ｗｗｗ．ｘｉａｏｈｏｎｇｓｈｕ．ｃｏｍ";
+    let md = format!(
+        "# 第八轮边界\n\n\
+         - AMP_BEFORE: h%74tps%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{id}&foo%3Fxsec_token%3DSECRET_R8_AMP\n\
+         - SEMI_BEFORE: h%74tps%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{id};foo%3Fxsec_token%3DSECRET_R8_SEMI\n\
+         - AMP_ENC: h%74tps%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{id}%26foo%3Fxsec_token%3DSECRET_R8_AMP_ENC\n\
+         - PCT_Q: {clean}%3Fxsec_token%3DSECRET_R8_PCTQ\n\
+         - ENT_Q: {clean}&#63;xsec_token=SECRET_R8_ENTQ\n\
+         - HEX_Q: {clean}&#x3f;xsec_token=SECRET_R8_HEXQ\n\
+         - QUEST: {clean}&quest;xsec_token=SECRET_R8_QUEST\n\
+         - E59: {clean}?foo=1&#59;xsec_token=SECRET_R8_E59&bar=2\n\
+         - E38: {clean}?foo=1&#38;xsec_token=SECRET_R8_E38\n\
+         - E3D: {clean}?xsec_token&#x3d;SECRET_R8_E3D\n\
+         - E61: {clean}?xsec_token&#61;SECRET_R8_E61\n\
+         - PCT_SEMI: {clean}?foo=1%3Bxsec_token%3DSECRET_R8_PCT_SEMI\n\
+         - PCT_AMP: {clean}?foo=1%26xsec_token%3DSECRET_R8_PCT_AMP\n\
+         - PCT_KEY: {clean}?xsec%5Ftoken=SECRET_R8_PCT_KEY\n\
+         - DBL_KEY: {clean}?%2578sec_token=SECRET_R8_DBL_KEY\n\
+         - FULLWIDTH: {fw_host}/explore/{id}?xsec_token=SECRET_R8_FW\n\
+         - USERINFO: user@www.xiaohongshu.com/explore/{id}?xsec_token=SECRET_R8_UI\n\
+         - USERINFO_ENC: user%3Apass%40www.xiaohongshu.com/explore/{id}?xsec_token=SECRET_R8_UIENC\n\
+         - KEEP_ENTITIES: {clean}?q=&#60;&#62;&quot;&apos;\n\
+         - KEEP_HEX: {clean}?q=&#x3c;x&#x3e;\n\
+         - NESTED_PCT_UTM: https://example.com/go?u=https%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{id}%3Fxsec_token%3DSECRET_R8_NP&utm_source=keep_outer\n\
+         - KEEP_NONXHS: https://example.com/post?xsec_token=KEEP_R8&utm_source=keep&type=note&source=web\n"
+    );
+    let html = format!(
+        "<!doctype html><html><body><p>正文保留</p>\
+         <a href=\"{clean}&#63;xsec_token=SECRET_R8_HTML_ENT\">e</a>\
+         <a href=\"{fw_host}/explore/{id}?xsec_token=SECRET_R8_HTML_FW\">fw</a>\
+         <a href=\"user@www.xiaohongshu.com/explore/{id}?xsec_token=SECRET_R8_HTML_UI\">ui</a>\
+         </body></html>"
+    );
+    let payload = CapturePayload {
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: "https://example.com/boundary-r8".to_string(),
+            title: "第八轮边界".to_string(),
+            site: "example.com".to_string(),
+            excerpt: Some(format!("{clean}&#63;xsec_token=SECRET_R8_EXCERPT")),
+            ..Default::default()
+        },
+        note: format!("备注 {clean}&#63;xsec_token=SECRET_R8_NOTE&q=&#60;"),
+        article: Some(CaptureArticle {
+            markdown: md.clone(),
+            html: html.clone(),
+            text: md.clone(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let report = lib.save_capture(&payload, &mut |_| {}).unwrap();
+    assert_eq!(report.accepted, 1);
+    let id_actual = report.items[0].clone();
+    let item_dir = item_dir_of(&root, &id_actual);
+    let content = fs::read_to_string(item_dir.join("files/content.md")).unwrap();
+    assert!(!content.to_lowercase().contains("secret_r8_"), "{content}");
+    for expected in [
+        format!("- AMP_BEFORE: h%74tps%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{id}&foo"),
+        format!("- SEMI_BEFORE: h%74tps%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{id};foo"),
+        format!("- AMP_ENC: h%74tps%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{id}%26foo"),
+        format!("- PCT_Q: {clean}"),
+        format!("- ENT_Q: {clean}"),
+        format!("- HEX_Q: {clean}"),
+        format!("- QUEST: {clean}"),
+        format!("- E59: {clean}?foo=1&bar=2"),
+        format!("- E38: {clean}?foo=1"),
+        format!("- E3D: {clean}"),
+        format!("- E61: {clean}"),
+        format!("- PCT_SEMI: {clean}?foo=1"),
+        format!("- PCT_AMP: {clean}?foo=1"),
+        format!("- PCT_KEY: {clean}"),
+        format!("- DBL_KEY: {clean}"),
+        format!("- FULLWIDTH: {fw_host}/explore/{id}"),
+        format!("- USERINFO: user@www.xiaohongshu.com/explore/{id}"),
+        format!("- USERINFO_ENC: user%3Apass%40www.xiaohongshu.com/explore/{id}"),
+        format!("- KEEP_ENTITIES: {clean}?q=&#60;&#62;&quot;&apos;"),
+        format!("- KEEP_HEX: {clean}?q=&#x3c;x&#x3e;"),
+        format!("- NESTED_PCT_UTM: https://example.com/go?u=https%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{id}&utm_source=keep_outer"),
+        "- KEEP_NONXHS: https://example.com/post?xsec_token=KEEP_R8&utm_source=keep&type=note&source=web".to_string(),
+    ] {
+        assert!(content.contains(&expected), "missing: {expected}\n{content}");
+    }
+    let snapshot = fs::read_to_string(item_dir.join("files/snapshot.html")).unwrap();
+    assert!(!snapshot.to_lowercase().contains("secret_r8_"), "{snapshot}");
+    assert!(snapshot.contains("正文保留"), "{snapshot}");
+    let item_json = fs::read_to_string(item_dir.join("item.json")).unwrap();
+    assert!(!item_json.to_lowercase().contains("secret_r8_"), "{item_json}");
+    let quiet_md = lib.export_quiet_markdown(&id_actual, false).unwrap().markdown;
+    let quiet_xml = lib.export_quiet_docxml(&id_actual, false).unwrap().xml;
+    let article_export = lib
+        .article_markdown_for_export(&id_actual, false, "zh-CN")
+        .unwrap()
+        .unwrap();
+    for output in [quiet_md.as_str(), quiet_xml.as_str(), article_export.as_str()] {
+        assert!(
+            !output.to_lowercase().contains("secret_r8_"),
+            "public output leaked: {output}"
+        );
+    }
+    let legacy = item_dir.join("files/legacy-r8.txt");
+    fs::write(
+        &legacy,
+        format!("{clean}%3Fxsec_token=SECRET_R8_M1&xsec_token=SECRET_R8_M2\n{clean}&#63;xsec_token=SECRET_R8_M3&q=&#60;\n"),
+    )
+    .unwrap();
+    let dest = tempfile::tempdir().unwrap();
+    let exported = lib
+        .export_library(
+            dest.path(),
+            &fullfold_core::library_export::LibraryExportOptions::default(),
+            &std::sync::atomic::AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap();
+    fn walk_files_r8(root: &Path) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(path) = stack.pop() {
+            if path.is_dir() {
+                for entry in fs::read_dir(&path).unwrap().flatten() {
+                    stack.push(entry.path());
+                }
+            } else if path.is_file() {
+                out.push(path);
+            }
+        }
+        out
+    }
+    for path in walk_files_r8(&exported.output_dir) {
+        let bytes = fs::read(&path).unwrap();
+        assert!(
+            !bytes
+                .windows(b"secret_r8_".len())
+                .any(|w| w.eq_ignore_ascii_case(b"secret_r8_")),
+            "export leaked in {}",
+            path.display()
+        );
+    }
+    assert!(
+        fs::read_to_string(&legacy).unwrap().contains("SECRET_R8_M2"),
+        "local legacy bytes must stay untouched"
+    );
+}
+
+#[test]
+fn export_copy_scrubs_review8_large_lowercase_mixed_and_malformed_utf16_losslessly() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("library");
+    let lib = Fullfold::open(&root).unwrap();
+    let payload = CapturePayload {
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: "https://example.com/big-r8".to_string(),
+            title: "大文件实体".to_string(),
+            site: "example.com".to_string(),
+            ..Default::default()
+        },
+        article: Some(CaptureArticle {
+            markdown: "# 大文件实体\n\n正文".to_string(),
+            html: "<p>正文</p>".to_string(),
+            text: "正文".to_string(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let report = lib.save_capture(&payload, &mut |_| {}).unwrap();
+    let id = report.items[0].clone();
+    let item_dir = item_dir_of(&root, &id);
+    let files = item_dir.join("files");
+    let versions = item_dir.join("versions");
+    fs::create_dir_all(&files).unwrap();
+    fs::create_dir_all(&versions).unwrap();
+    let note = "6b2a736d000000000902d745";
+    let clean = format!("https://www.xiaohongshu.com/explore/{note}");
+    let raw_leaf = format!("{clean}?xsec_token=SECRET_R8_BIG&foo=1");
+    let clean_leaf = format!("{clean}?foo=1");
+    let mut big_lower = vec![0x80u8];
+    let mut encoded = raw_leaf.clone();
+    for _ in 0..9 {
+        encoded = r8_enc_all(&encoded, true);
+    }
+    big_lower.extend_from_slice(encoded.as_bytes());
+    big_lower.extend_from_slice(b" tail");
+    assert!(big_lower.len() > 1024 * 1024);
+    let mut big_mixed = vec![0x81u8];
+    let mut encoded_mixed = raw_leaf.clone();
+    for layer in 0..9 {
+        encoded_mixed = r8_enc_all(&encoded_mixed, layer % 2 == 0);
+    }
+    big_mixed.extend_from_slice(encoded_mixed.as_bytes());
+    big_mixed.extend_from_slice(b" tail");
+    assert!(big_mixed.len() > 1024 * 1024);
+    fs::write(files.join("big_lower.bin"), &big_lower).unwrap();
+    fs::write(files.join("big_mixed.bin"), &big_mixed).unwrap();
+    // Malformed UTF-16LE with lone high surrogate, and huge lowercase 9-layer candidate.
+    let mut utf16_big = vec![0xFFu8, 0xFE, 0x00, 0xD8];
+    let utf16_body = format!("旧 {raw_leaf} 中");
+    let utf16_leaf_input = {
+        let mut encoded_utf16 = utf16_body;
+        for _ in 0..9 {
+            encoded_utf16 = r8_enc_all(&encoded_utf16, true);
+        }
+        encoded_utf16
+    };
+    for unit in utf16_leaf_input.encode_utf16() {
+        utf16_big.extend_from_slice(&unit.to_le_bytes());
+    }
+    assert!(utf16_big.len() > 2 * 1024 * 1024);
+    fs::write(versions.join("vbig.md"), &utf16_big).unwrap();
+    // Mixed-case HTML entities around a token in unknown binary.
+    let entity_case_input = format!(
+        "<html><body>pre {clean}?q=&#x3c;&#X3C;&lt;&LT;&#60;&xsec_token=SECRET_R8_ENTCASE&foo=1 post</body></html>"
+    );
+    let entity_case_expected = format!(
+        "<html><body>pre {clean}?q=&#x3c;&#X3C;&lt;&LT;&#60;&foo=1 post</body></html>"
+    );
+    let mut entity_case_bytes = vec![0x80u8];
+    entity_case_bytes.extend_from_slice(entity_case_input.as_bytes());
+    fs::write(files.join("entity_case.bin"), &entity_case_bytes).unwrap();
+    let dest = tempfile::tempdir().unwrap();
+    let exported = lib
+        .export_library(
+            dest.path(),
+            &fullfold_core::library_export::LibraryExportOptions::default(),
+            &std::sync::atomic::AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap();
+    let rel = item_dir.strip_prefix(&root).unwrap();
+    let out_item = exported.output_dir.join("library").join(rel);
+    for (name, original, clean_leaf_expected, pad_byte) in [
+        ("big_lower.bin", &big_lower, &clean_leaf, 0x80u8),
+        ("big_mixed.bin", &big_mixed, &clean_leaf, 0x81u8),
+    ] {
+        let out = fs::read(out_item.join("files").join(name)).unwrap();
+        assert!(r8_single_deletion(original, &out), "{name}: must be pure deletion");
+        assert!(out.len() < original.len(), "{name}: token span must be removed");
+        assert_eq!(out[0], pad_byte, "{name}: prefix byte preserved");
+        assert!(out.ends_with(b" tail"), "{name}: tail preserved");
+        assert!(!out.windows(3).any(|w| w == [0xEF, 0xBF, 0xBD]), "{name}: no U+FFFD");
+        let body = &out[1..out.len() - 5];
+        let mut decoded = String::from_utf8(body.to_vec()).unwrap();
+        for _ in 0..9 {
+            decoded = r8_percent_decode(&decoded);
+        }
+        assert_eq!(decoded, clean_leaf_expected.as_str(), "{name}: decoded leaf mismatch");
+        assert!(!decoded.to_lowercase().contains("secret_r8_"), "{name}: token leaked");
+        let local = fs::read(files.join(name)).unwrap();
+        assert_eq!(local, *original, "{name}: local bytes unchanged");
+    }
+    let out_utf16 = fs::read(out_item.join("versions").join("vbig.md")).unwrap();
+    assert!(
+        r8_single_deletion(&utf16_big, &out_utf16),
+        "vbig.md must be pure deletion in UTF-16 bytes"
+    );
+    assert!(out_utf16.starts_with(&[0xFF, 0xFE, 0x00, 0xD8]), "vbig: BOM + lone surrogate preserved");
+    assert!(!out_utf16.windows(2).any(|w| w == [0xFD, 0xFF]), "vbig: no U+FFFD code unit");
+    assert!(out_utf16.len() % 2 == 0, "vbig: UTF-16 alignment preserved");
+    let units: Vec<u16> = out_utf16[2..]
+        .chunks_exact(2)
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .collect();
+    let body_units = &units[1..];
+    let decoded_utf16 = String::from_utf16_lossy(body_units);
+    let mut decoded9 = decoded_utf16.clone();
+    for _ in 0..9 {
+        decoded9 = r8_percent_decode(&decoded9);
+    }
+    assert_eq!(decoded9, format!("旧 {clean_leaf} 中"), "vbig decoded leaf mismatch");
+    assert!(!decoded9.to_lowercase().contains("secret_r8_"), "vbig token leaked");
+    assert_eq!(fs::read(versions.join("vbig.md")).unwrap(), utf16_big, "vbig local unchanged");
+    let out_entity = fs::read(out_item.join("files").join("entity_case.bin")).unwrap();
+    let mut expected_entity = vec![0x80u8];
+    expected_entity.extend_from_slice(entity_case_expected.as_bytes());
+    assert_eq!(out_entity, expected_entity, "mixed-case entities preserved byte-exactly");
+    assert!(!out_entity.to_ascii_lowercase().windows(b"secret_r8_".len()).any(|w| w == b"secret_r8_"));
+    assert_eq!(fs::read(files.join("entity_case.bin")).unwrap(), entity_case_bytes);
+}

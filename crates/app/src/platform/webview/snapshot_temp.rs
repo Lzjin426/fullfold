@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 const SNAPSHOT_COPY_PREFIX: &str = "fullfold-snapshot-open-";
 const LEGACY_SNAPSHOT_FILE_PREFIX: &str = "fullfold-snapshot-";
 const CLEANUP_DELAY: Duration = Duration::from_secs(30);
-const STALE_COPY_AGE: Duration = Duration::from_secs(10 * 60);
+const STALE_COPY_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
 static COPY_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -42,15 +42,6 @@ fn entry_is_older_than(path: &Path, age: Duration) -> bool {
         .ok()
         .and_then(|modified| modified.elapsed().ok())
         .is_some_and(|elapsed| elapsed >= age)
-}
-
-fn copy_dir_timestamp(name: &str) -> Option<u128> {
-    let rest = name.strip_prefix(SNAPSHOT_COPY_PREFIX)?;
-    let (pid, stamp) = rest.rsplit_once('-')?;
-    if pid.is_empty() || !pid.chars().all(|ch| ch.is_ascii_digit()) {
-        return None;
-    }
-    stamp.parse::<u128>().ok()
 }
 
 #[cfg(unix)]
@@ -95,32 +86,47 @@ fn remove_copy_entry(path: &Path) {
     }
 }
 
-/// 启动/再次外开时回收超过年龄阈值且无活跃标记的其他进程副本，避免与并发实例互删
-/// 刚创建但浏览器尚未读取的临时文件，同时防止崩溃残留 token 副本无限滞留。
+/// 启动/再次外开时只回收长时间未修改的陈旧副本（24h），以文件最近修改时间为准，
+/// 不按进程启动时间删除整个目录；运行很久的活跃实例刚创建的副本不会被误删。
 pub(crate) fn cleanup_stale_snapshot_open_copies() {
     let current_name = process_copy_dir_name();
-    let now_ms = now_epoch_ms();
-    let stale_ms = STALE_COPY_AGE.as_millis();
     let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
         return;
     };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
+        let path = entry.path();
         if name == current_name {
             continue;
         }
-        if let Some(stamp_ms) = copy_dir_timestamp(&name) {
-            if now_ms.saturating_sub(stamp_ms) < stale_ms {
-                continue;
+        if name.starts_with(SNAPSHOT_COPY_PREFIX) {
+            if path.is_dir() {
+                let mut removed_stale = false;
+                if let Ok(children) = std::fs::read_dir(&path) {
+                    for child in children.flatten() {
+                        let child_path = child.path();
+                        if child_path.is_file()
+                            && entry_is_older_than(&child_path, STALE_COPY_AGE)
+                        {
+                            let _ = std::fs::remove_file(&child_path);
+                            removed_stale = true;
+                        }
+                    }
+                }
+                let empty = std::fs::read_dir(&path)
+                    .map(|mut it| it.next().is_none())
+                    .unwrap_or(false);
+                if empty && (removed_stale || entry_is_older_than(&path, STALE_COPY_AGE)) {
+                    let _ = std::fs::remove_dir(&path);
+                }
+            } else if entry_is_older_than(&path, STALE_COPY_AGE) {
+                let _ = std::fs::remove_file(&path);
             }
-            remove_copy_entry(&entry.path());
             continue;
         }
-        if name.starts_with(SNAPSHOT_COPY_PREFIX)
-            || (name.starts_with(LEGACY_SNAPSHOT_FILE_PREFIX) && name.ends_with(".html"))
-        {
-            if entry_is_older_than(&entry.path(), STALE_COPY_AGE) {
-                remove_copy_entry(&entry.path());
+        if name.starts_with(LEGACY_SNAPSHOT_FILE_PREFIX) && name.ends_with(".html") {
+            if entry_is_older_than(&path, STALE_COPY_AGE) {
+                remove_copy_entry(&path);
             }
         }
     }
