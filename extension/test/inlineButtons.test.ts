@@ -1483,10 +1483,12 @@ describe('X 回复动作栏有额外操作时的折行与双版共存', () => {
     return import('../src/content/inlineButtons');
   }
 
+  // 模拟 X 的容器查询隐藏规则：宽栏无 display 声明，窄栏由单类选择器 display:none 隐藏书签槽。
+  const REPLY_STYLES = '<style>.x-hide-narrow-on { display: none; }</style>';
+
   function replyBar(options: {
     explain?: boolean;
     label?: string;
-    bookmarkSlotDisplay?: string;
   }): string {
     const explain = options.explain === false
       ? ''
@@ -1504,7 +1506,7 @@ describe('X 回复动作栏有额外操作时的折行与双版共存', () => {
         </div>
         <div class="flex shrink-0 items-center" data-x-tools style="display:flex;align-items:center">
           ${explain}
-          <div class="@max-[290px]:hidden" data-bookmark-wrap style="display:${options.bookmarkSlotDisplay ?? 'block'}">
+          <div class="@max-[290px]:hidden x-hide-narrow" data-bookmark-wrap>
             <span class="contents" data-bookmark-contents style="display:contents">
               <button aria-label="${options.label ?? 'Bookmark'}" data-testid="bookmark" data-engagement-action="bookmark">书签</button>
             </span>
@@ -1517,7 +1519,7 @@ describe('X 回复动作栏有额外操作时的折行与双版共存', () => {
 
   function replyArticle(
     id: string,
-    options: { explain?: boolean; label?: string; bookmarkSlotDisplay?: string } = {},
+    options: { explain?: boolean; label?: string } = {},
   ): string {
     return `<div role="article" data-navigation-stop id="tweet-${id}">
       <article role="none">
@@ -1529,16 +1531,22 @@ describe('X 回复动作栏有额外操作时的折行与双版共存', () => {
     </div>`;
   }
 
+  function renderReplies(inner: string): void {
+    document.head.innerHTML = REPLY_STYLES;
+    document.body.innerHTML = `<main data-testid="primaryColumn">${inner}</main>`;
+  }
+
   const replyVariants = [
-    { name: '额外操作 + 无计数书签', explain: true, label: 'Bookmark', bookmarkSlotDisplay: 'block' },
-    { name: '无额外操作 + 英文计数书签', explain: false, label: '104 Bookmarks. Bookmark', bookmarkSlotDisplay: 'block' },
-    { name: '额外操作 + 中文计数 + 窄宽隐藏书签槽', explain: true, label: '104 次加入书签。加入书签', bookmarkSlotDisplay: 'none' },
+    { name: '额外操作 + 无计数书签', explain: true, label: 'Bookmark', narrow: false },
+    { name: '无额外操作 + 英文计数书签', explain: false, label: '104 Bookmarks. Bookmark', narrow: false },
+    { name: '额外操作 + 中文计数 + 窄栏隐藏书签槽', explain: true, label: '104 次加入书签。加入书签', narrow: true },
   ] as const;
 
   it.each(replyVariants)('$name：单版宿主插在横排动作栏书签槽前，书签与分享仍可独立点击', async (variant) => {
-    document.body.innerHTML = `<main data-testid="primaryColumn">
-      ${replyArticle('2138047571725864963', variant)}
-    </main>`;
+    renderReplies(replyArticle('2138047571725864963', variant));
+    if (variant.narrow) {
+      document.querySelector('[data-bookmark-wrap]')!.classList.add('x-hide-narrow-on');
+    }
     await installInlineButtons({ listenStorage: false, url: 'https://x.com/home' });
     scanInlineButtons();
     const article = document.querySelector<HTMLElement>('#tweet-2138047571725864963')!;
@@ -1560,6 +1568,9 @@ describe('X 回复动作栏有额外操作时的折行与双版共存', () => {
     expect(host.style.display).toBe('flex');
     expect(host.style.position).toBe('static');
     expect(host.style.height).toBe('20px');
+    // 单版不改书签槽样式；窄栏按原生规则隐藏书签槽，宿主仍在横排里可见。
+    expect(wrap.getAttribute('style')).toBeNull();
+    expect(getComputedStyle(wrap).display).toBe(variant.narrow ? 'none' : 'block');
 
     const nativeClicks = { bookmark: 0, share: 0 };
     bookmark.addEventListener('click', () => { nativeClicks.bookmark += 1; });
@@ -1582,10 +1593,10 @@ describe('X 回复动作栏有额外操作时的折行与双版共存', () => {
   });
 
   it('滚动换卡重建动作栏与媒体变化后仍只保留一个入口并重新锚定到新书签槽', async () => {
-    document.body.innerHTML = `<main data-testid="primaryColumn">
-      ${replyArticle('1001', { explain: true, label: 'Bookmark' })}
-      ${replyArticle('1002', { explain: true, label: '0 次加入书签。加入书签' })}
-    </main>`;
+    renderReplies(
+      `${replyArticle('1001', { explain: true, label: 'Bookmark' })}` +
+      `${replyArticle('1002', { explain: true, label: '0 次加入书签。加入书签' })}`,
+    );
     await installInlineButtons({ listenStorage: false, url: 'https://x.com/home' });
     scanInlineButtons();
     const first = document.querySelector<HTMLElement>('#tweet-1001')!;
@@ -1616,9 +1627,7 @@ describe('X 回复动作栏有额外操作时的折行与双版共存', () => {
 
   it('当前构建双版并存：两宿主同排相邻在书签槽前，30 次交替扫描零改动，各自独立点击', async () => {
     const dev = await loadDev();
-    document.body.innerHTML = `<main data-testid="primaryColumn">
-      ${replyArticle('2001', { explain: true, label: 'Bookmark' })}
-    </main>`;
+    renderReplies(replyArticle('2001', { explain: true, label: 'Bookmark' }));
     try {
       await installInlineButtons({ listenStorage: false, url: 'https://x.com/home' });
       await dev.installInlineButtons({ listenStorage: false, url: 'https://x.com/home' });
@@ -1632,7 +1641,7 @@ describe('X 回复动作栏有额外操作时的折行与双版共存', () => {
       expect(candidate.nextElementSibling).toBe(release);
       expect(release.nextElementSibling).toBe(wrap);
       expect(wrap.hasAttribute('data-fullfold-inline-dev-x-row')).toBe(false);
-      expect(wrap.style.display).toBe('block');
+      expect(wrap.getAttribute('style')).toBeNull();
 
       const observer = new MutationObserver(() => {});
       observer.observe(document.body, { subtree: true, childList: true });
@@ -1660,9 +1669,11 @@ describe('X 回复动作栏有额外操作时的折行与双版共存', () => {
 
   it.each([true, false])('旧正式版宿主已在书签槽内时 Dev 仅横排化该槽、不重叠不挤下书签，退出恢复原样（旧版先装 %s）', async (legacyFirst) => {
     const dev = await loadDev();
-    document.body.innerHTML = `<main data-testid="primaryColumn">
-      ${replyArticle('3001', { explain: true, label: 'Bookmark' })}
-    </main>`;
+    // 先不注入原站样式，让 Dev 按真实加载顺序先创建自己的规则，再模拟页面规则在后。
+    document.head.innerHTML = '';
+    document.body.innerHTML = `<main data-testid="primaryColumn">${
+      replyArticle('3001', { explain: true, label: 'Bookmark' })
+    }</main>`;
     const article = document.querySelector<HTMLElement>('#tweet-3001')!;
     const contents = article.querySelector<HTMLElement>('[data-bookmark-contents]')!;
     const wrap = article.querySelector<HTMLElement>('[data-bookmark-wrap]')!;
@@ -1674,6 +1685,9 @@ describe('X 回复动作栏有额外操作时的折行与双版共存', () => {
     legacy.setAttribute('data-fullfold-inline-kind', 'x-tweet');
     legacy.setAttribute('data-ff-variant', 'x-action');
     legacy.style.cssText = 'display:flex;height:34px;width:34px';
+    // 槽上已有的无关行内样式必须原样保留，Dev 不写入 display 等属性。
+    wrap.style.setProperty('--x-probe', '1');
+    const originalStyle = wrap.getAttribute('style');
     try {
       if (legacyFirst) contents.insertBefore(legacy, bookmark);
       await dev.installInlineButtons({ listenStorage: false, url: 'https://x.com/home' });
@@ -1687,16 +1701,36 @@ describe('X 回复动作栏有额外操作时的折行与双版共存', () => {
       expect(candidate.nextElementSibling).toBe(wrap);
       expect(legacy.parentElement).toBe(contents);
       expect(legacy.nextElementSibling).toBe(bookmark);
-      expect(wrap.style.getPropertyValue('display')).toBe('flex');
-      expect(wrap.style.getPropertyPriority('display')).toBe('important');
-      expect(wrap.style.getPropertyValue('flex-direction')).toBe('row');
-      expect(wrap.style.getPropertyValue('align-items')).toBe('center');
-      // 旧版按自己的扫描节奏仍把宿主放在书签前；Dev 的横排样式不被覆盖。
-      for (let i = 0; i < 5; i++) {
-        scanInlineButtons();
+      expect(wrap.style.getPropertyValue('display')).toBe('');
+      expect(wrap.getAttribute('style')).toBe(originalStyle);
+      expect(getComputedStyle(wrap).display).toBe('flex');
+      document.head.insertAdjacentHTML('beforeend', REPLY_STYLES);
+      const rowStyle = document.getElementById('fullfold-inline-dev-x-row-style');
+      expect(rowStyle?.textContent).toContain('[data-fullfold-inline-dev-x-row]');
+      expect(rowStyle?.textContent).toContain('display: flex');
+      // 先于原站样式注入，同为单类/属性选择器时由后序的原站隐藏规则胜出。
+      expect(document.head.firstElementChild).toBe(rowStyle);
+      expect(getComputedStyle(wrap).display).toBe('flex');
+
+      // 真实 Dev 模块连续重扫：属性与横排稳定，不能在 flex/block 间来回跳。
+      for (let i = 0; i < 12; i++) {
         contents.insertBefore(legacy, bookmark);
+        dev.scanInlineButtons();
+        expect(wrap.getAttribute('data-fullfold-inline-dev-x-row')).toBe('1');
+        expect(getComputedStyle(wrap).display).toBe('flex');
+        expect(wrap.getAttribute('style')).toBe(originalStyle);
       }
-      expect(wrap.style.getPropertyValue('display')).toBe('flex');
+
+      // 原生窄栏隐藏规则（单类、同优先级、在 Dev 规则之后）仍生效，Dev 不强制显示；
+      // 离开窄栏断点后无需重扫即自动恢复横排。
+      wrap.classList.add('x-hide-narrow-on');
+      expect(getComputedStyle(wrap).display).toBe('none');
+      dev.scanInlineButtons();
+      expect(wrap.getAttribute('data-fullfold-inline-dev-x-row')).toBe('1');
+      expect(getComputedStyle(wrap).display).toBe('none');
+      wrap.classList.remove('x-hide-narrow-on');
+      expect(getComputedStyle(wrap).display).toBe('flex');
+      expect(wrap.getAttribute('style')).toBe(originalStyle);
 
       const nativeClicks = { bookmark: 0, share: 0 };
       bookmark.addEventListener('click', () => { nativeClicks.bookmark += 1; });
@@ -1710,22 +1744,23 @@ describe('X 回复动作栏有额外操作时的折行与双版共存', () => {
       expect(nativeClicks).toEqual({ bookmark: 1, share: 1 });
       expect(sent).toHaveLength(1);
 
-      // 旧正式版退出后，Dev 重扫恢复书签槽原样式，Dev 入口仍留在动作栏。
+      // 旧正式版退出后，Dev 重扫撤掉横排标记并恢复原槽样式，Dev 入口仍留在动作栏。
       legacy.remove();
-      await vi.waitFor(() =>
-        expect(wrap.hasAttribute('data-fullfold-inline-dev-x-row')).toBe(false),
-      );
-      expect(wrap.style.getPropertyValue('display')).toBe('block');
+      dev.scanInlineButtons();
+      expect(wrap.hasAttribute('data-fullfold-inline-dev-x-row')).toBe(false);
+      expect(getComputedStyle(wrap).display).toBe('block');
+      expect(wrap.getAttribute('style')).toBe(originalStyle);
       expect(candidate.parentElement).toBe(row);
 
-      // 再次并存后卸载 Dev：恢复原槽样式，旧正式版宿主保持不动。
+      // 再次并存后卸载 Dev：撤掉标记与注入规则，旧正式版宿主和槽原样保留。
       contents.insertBefore(legacy, bookmark);
-      await vi.waitFor(() =>
-        expect(wrap.getAttribute('data-fullfold-inline-dev-x-row')).toBe('1'),
-      );
+      dev.scanInlineButtons();
+      expect(wrap.getAttribute('data-fullfold-inline-dev-x-row')).toBe('1');
       dev.uninstallInlineButtons();
       expect(wrap.hasAttribute('data-fullfold-inline-dev-x-row')).toBe(false);
-      expect(wrap.style.getPropertyValue('display')).toBe('block');
+      expect(getComputedStyle(wrap).display).toBe('block');
+      expect(wrap.getAttribute('style')).toBe(originalStyle);
+      expect(document.getElementById('fullfold-inline-dev-x-row-style')).toBeNull();
       expect(legacy.isConnected).toBe(true);
       expect(contents.contains(legacy)).toBe(true);
     } finally {

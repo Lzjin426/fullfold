@@ -175,77 +175,54 @@ function removeOrphanHosts(): void {
 }
 
 // 旧版把宿主塞进 display:contents / 块级书签槽，两个块级宿主会竖排把书签挤下一行。
-// Dev 只在另一版宿主确实落在同一个书签槽时，把该槽铺成横排，退出时恢复原样。
+// Dev 只在另一版宿主确实落在同一个书签槽时，用零特异性规则把该槽铺成横排；
+// 不改原生行内 style，原生窄栏 display:none（类选择器）仍按原规则隐藏，断点恢复后自动横排。
 const OTHER_HOST = DEV_INLINE ? RELEASE_HOST : '[data-fullfold-inline-dev-host]';
 const X_ROW_ATTR = DEV_INLINE ? 'data-fullfold-inline-dev-x-row' : 'data-fullfold-inline-x-row';
-const X_ROW_PREV_ATTR = DEV_INLINE
-  ? 'data-fullfold-inline-dev-x-row-prev'
-  : 'data-fullfold-inline-x-row-prev';
-const X_ROW_PROPS = ['display', 'flex-direction', 'align-items'] as const;
-const xRowBoxes = new Set<HTMLElement>();
+const X_ROW_STYLE_ID = DEV_INLINE
+  ? 'fullfold-inline-dev-x-row-style'
+  : 'fullfold-inline-x-row-style';
 
-function restoreXBookmarkRow(box: HTMLElement): void {
-  const recorded = box.getAttribute(X_ROW_PREV_ATTR);
-  if (recorded) {
-    try {
-      const previous = JSON.parse(recorded) as Record<string, [string, string]>;
-      for (const prop of X_ROW_PROPS) {
-        const item = previous[prop];
-        if (item && item[0]) box.style.setProperty(prop, item[0], item[1] || '');
-        else box.style.removeProperty(prop);
-      }
-    } catch {
-      // 记录损坏时至少移除 Dev 注入的横排样式。
-      for (const prop of X_ROW_PROPS) box.style.removeProperty(prop);
-    }
-  } else {
-    // 没记录过原值时不要误删页面自身样式。
-    if (box.getAttribute(X_ROW_ATTR) === '1') {
-      for (const prop of X_ROW_PROPS) box.style.removeProperty(prop);
-    }
-  }
+function ensureXRowStyle(): void {
+  if (document.getElementById(X_ROW_STYLE_ID)) return;
+  const style = document.createElement('style');
+  style.id = X_ROW_STYLE_ID;
+  style.textContent = `[${X_ROW_ATTR}] { display: flex; flex-direction: row; align-items: center; }`;
+  // 放在页面样式之前：与 X 窄栏隐藏同为类/属性级选择器时由原站规则按后序胜出。
+  (document.head ?? document.documentElement).prepend(style);
+}
+
+function restoreXBookmarkRow(box: Element): void {
   box.removeAttribute(X_ROW_ATTR);
-  box.removeAttribute(X_ROW_PREV_ATTR);
-  xRowBoxes.delete(box);
 }
 
 function restoreXBookmarkRows(): void {
-  for (const box of Array.from(xRowBoxes)) restoreXBookmarkRow(box);
-  for (const box of Array.from(
-    document.querySelectorAll<HTMLElement>(`[${X_ROW_ATTR}]`),
-  )) {
+  for (const box of Array.from(document.querySelectorAll(`[${X_ROW_ATTR}]`))) {
     restoreXBookmarkRow(box);
   }
+  document.getElementById(X_ROW_STYLE_ID)?.remove();
 }
 
 function ensureXBookmarkRow(box: Element | null): void {
   if (!box || !(box instanceof HTMLElement)) return;
   if (!box.querySelector(OTHER_HOST)) {
-    if (box.hasAttribute(X_ROW_ATTR)) restoreXBookmarkRow(box);
+    restoreXBookmarkRow(box);
+    return;
+  }
+  if (box.hasAttribute(X_ROW_ATTR)) {
+    // 自己加的规则会算出 flex，不能当原生横排而撤回，否则每次重扫会在 flex/block 间来回跳。
+    ensureXRowStyle();
     return;
   }
   const style = getComputedStyle(box);
   const horizontalRow = style.display.includes('flex') && !style.flexDirection.startsWith('column');
-  if (horizontalRow) {
-    if (box.hasAttribute(X_ROW_ATTR)) restoreXBookmarkRow(box);
-    return;
-  }
-  if (!box.hasAttribute(X_ROW_ATTR)) {
-    const previous: Record<string, [string, string]> = {};
-    for (const prop of X_ROW_PROPS) {
-      previous[prop] = [box.style.getPropertyValue(prop), box.style.getPropertyPriority(prop)];
-    }
-    box.setAttribute(X_ROW_PREV_ATTR, JSON.stringify(previous));
-    box.setAttribute(X_ROW_ATTR, '1');
-    xRowBoxes.add(box);
-  }
-  box.style.setProperty('display', 'flex', 'important');
-  box.style.setProperty('flex-direction', 'row', 'important');
-  box.style.setProperty('align-items', 'center', 'important');
+  if (horizontalRow) return;
+  ensureXRowStyle();
+  box.setAttribute(X_ROW_ATTR, '1');
 }
 
 function pruneXBookmarkRows(): void {
-  for (const box of Array.from(xRowBoxes)) {
+  for (const box of Array.from(document.querySelectorAll(`[${X_ROW_ATTR}]`))) {
     if (!box.isConnected || !box.querySelector(OTHER_HOST)) restoreXBookmarkRow(box);
   }
 }
