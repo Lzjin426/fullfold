@@ -67,6 +67,7 @@ describe('X 页内一键提取', () => {
               <img src="https://pbs.twimg.com/media/Quoted?format=jpg&name=small" alt="引用图">
             </div>
           </div>
+          <span data-fullfold-inline-dev-host="dev"></span>
           <span data-fullfold-inline-host="x" data-fullfold-inline-kind="x-tweet"></span>
         </article>
         <div data-testid="sidebarColumn"><article data-testid="tweet"><div data-testid="tweetText">侧栏推荐</div></article></div>
@@ -107,6 +108,7 @@ describe('X 页内一键提取', () => {
     expect(article.snapshotHtml ?? '').toContain('第二条推文正文');
     expect(article.snapshotHtml ?? '').not.toContain('第一条推文正文');
     expect(article.snapshotHtml ?? '').not.toContain('data-fullfold-inline-host');
+    expect(article.snapshotHtml ?? '').not.toContain('data-fullfold-inline-dev-host');
   });
 
   it('折叠长帖优先尝试展开；展开失败时明确提示且不返回半截正文', async () => {
@@ -281,6 +283,7 @@ describe('小红书页内一键提取', () => {
     const doc = parse(`
       <div class="note-detail-mask">
         <div class="note-container" id="note">
+          <span data-fullfold-inline-dev-host="dev"></span>
           <span data-fullfold-inline-host="xiaohongshu" data-fullfold-inline-kind="xhs-note"></span>
           <div class="media-container">
             <div class="swiper-slide"><img src="https://sns-webpic-qc.xhscdn.com/low-wm.jpg?imageView2/2/w/800&watermark=1"></div>
@@ -332,6 +335,7 @@ describe('小红书页内一键提取', () => {
     ]);
     expect(article.imageMeta?.[liveImage]).toMatchObject({ liveVideoUrl: liveVideo });
     expect(article.snapshotHtml ?? '').not.toContain('data-fullfold-inline-host');
+    expect(article.snapshotHtml ?? '').not.toContain('data-fullfold-inline-dev-host');
     const payload = buildArticlePayload(
       sourceFromPage(article.sourceUrl ?? NOTE_URL, '周末去山里'),
       article,
@@ -521,6 +525,7 @@ describe('X 页内一键提取：新版回复完整标题、日期与内容/快�
     expect(article.snapshotHtml ?? '').toContain(fullText);
     expect(article.snapshotHtml ?? '').toContain('2026-12-11');
     expect(article.snapshotHtml ?? '').not.toContain('data-fullfold-inline-host');
+    expect(article.snapshotHtml ?? '').not.toContain('data-fullfold-inline-dev-host');
     const payload = buildExtractedArticlePayload(article, { url, title: 'X' }, {});
     expect(payload.source.published_at).toBe('2026-12-11');
     expect(payload.source.title).toBe(fullText);

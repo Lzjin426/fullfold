@@ -1389,3 +1389,89 @@ describe('X 新版 focal / 回复：计数 aria-label 书签与多语言稳健�
     expect(shadowToastText()).toContain('已保存到 Fullfold');
   });
 });
+
+describe('正式版与 Dev 共享同一页面', () => {
+  async function loadDev() {
+    vi.resetModules();
+    Object.assign(chrome.runtime, { getManifest: () => ({ version_name: '0.2.14-dev+test' }) });
+    return import('../src/content/inlineButtons');
+  }
+
+  it.each(['x', 'unsplash'])('%s 双版交替扫描 30 次不移动或替换按钮，Dev 独立点击', async (site) => {
+    const dev = await loadDev();
+    const url = site === 'x' ? 'https://x.com/home' : 'https://unsplash.com/photos/first-AAAAAA';
+    if (site === 'x') xHome();
+    else document.body.innerHTML = `
+      <main data-testid="photos-route">
+        <header><div class="actions"><button>收藏</button><button>编辑图像</button><button class="dl">下载</button></div></header>
+        <img src="https://images.unsplash.com/photo-a-AAAAAA?w=2000">
+      </main>`;
+    try {
+      await installInlineButtons({ url, listenStorage: false });
+      await dev.installInlineButtons({ url, listenStorage: false });
+      const release = hosts()[0]!;
+      const candidate = document.querySelector<HTMLElement>('[data-fullfold-inline-dev-host]')!;
+      expect(candidate.nextElementSibling).toBe(release);
+      expect(release.nextElementSibling?.matches(site === 'x' ? '.slot' : '.dl')).toBe(true);
+      expect(buttonOf(candidate).title).toContain('Fullfold Dev');
+      expect(buttonOf(release).title).not.toContain('Fullfold Dev');
+      const observer = new MutationObserver(() => {});
+      observer.observe(document.body, { subtree: true, childList: true });
+      for (let i = 0; i < 30; i++) {
+        scanInlineButtons();
+        dev.scanInlineButtons();
+      }
+      expect(observer.takeRecords()).toHaveLength(0);
+      observer.disconnect();
+      let target: Element | null = null;
+      sendReply = (msg) => {
+        target = document.querySelector(`[data-fullfold-inline-target="${msg.token}"]`);
+        return { ok: true, outcome: 'saved' };
+      };
+      buttonOf(candidate).click();
+      await vi.waitFor(() => expect(candidate.dataset.ffState).toBe('saved'));
+      expect(target).toBe(document.querySelector(site === 'x' ? '#tweet-100' : 'main'));
+      expect(sent).toHaveLength(1);
+      expect(release.dataset.ffState).toBe('idle');
+      candidate.remove();
+      await vi.waitFor(() => expect(release.previousElementSibling?.matches('[data-fullfold-inline-dev-host]')).toBe(true));
+      expect(hosts()[0]).toBe(release);
+      dev.uninstallInlineButtons();
+      expect(release.isConnected).toBe(true);
+    } finally {
+      dev.uninstallInlineButtons();
+    }
+  });
+
+  it.each([true, false])('小红书卡片双版角标错开，先安装的一版退出后另一版仍可用，Dev 先装 %s', async (devFirst) => {
+    const dev = await loadDev();
+    const options = { url: 'https://www.xiaohongshu.com/explore', listenStorage: false };
+    document.body.innerHTML = `<section class="note-item" style="position:static">
+      <a href="/explore/aaaaaaaaaaaaaaaaaaaaaaaa"><img src="https://example.com/a.jpg"></a></section>`;
+    const card = document.querySelector('section')!;
+    try {
+      if (devFirst) await dev.installInlineButtons(options);
+      await installInlineButtons(options);
+      if (!devFirst) await dev.installInlineButtons(options);
+      const candidate = card.querySelector<HTMLElement>('[data-fullfold-inline-dev-host]')!;
+      const release = hosts()[0]!;
+      expect(candidate.style.left).not.toBe(release.style.left);
+      for (let i = 0; i < 30; i++) {
+        dev.scanInlineButtons();
+        scanInlineButtons();
+      }
+      expect(candidate.isConnected && release.isConnected).toBe(true);
+      expect(card.querySelectorAll('[data-fullfold-inline-dev-host]')).toHaveLength(1);
+      expect(hosts()).toHaveLength(1);
+      if (devFirst) dev.uninstallInlineButtons();
+      else uninstallInlineButtons();
+      await vi.waitFor(() => expect(card.style.position).toBe('relative'));
+      expect((devFirst ? release : candidate).isConnected).toBe(true);
+      dev.uninstallInlineButtons();
+      uninstallInlineButtons();
+      expect(card.style.position).toBe('static');
+    } finally {
+      dev.uninstallInlineButtons();
+    }
+  });
+});

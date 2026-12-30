@@ -4,6 +4,7 @@
  * - 每个按钮独立 Shadow DOM，页面 CSS 无法污染；点击与 Enter/Space 不冒泡穿透原生操作；
  * - 原生 <button type="button"> 保留 Tab 焦点与键盘可达性，不劫持页面键盘导航。
  */
+import { DEV_INLINE, HOST_ATTR } from '../lib/inlineHost';
 import { t } from '../lib/i18n';
 import {
   inlineBrandMarkSvg,
@@ -454,7 +455,7 @@ export function createInlineButton(options: InlineButtonOptions): InlineButtonHa
   const { site, kind, variant, target, onClick } = options;
   const host = document.createElement('span');
   host.className = 'ff-inline-host';
-  host.setAttribute('data-fullfold-inline-host', site);
+  host.setAttribute(HOST_ATTR, site);
   host.setAttribute('data-fullfold-inline', site);
   host.setAttribute('data-fullfold-inline-kind', kind);
   host.setAttribute('data-ff-variant', variant);
@@ -464,9 +465,17 @@ export function createInlineButton(options: InlineButtonOptions): InlineButtonHa
   // 宿主可能被页面通用 span 规则污染：内联 all:initial!important 先归零，再锁定布局。
   host.style.cssText = `all:initial!important;${hostLayoutCss(variant)}`;
 
+  if (DEV_INLINE && variant === 'corner') host.style.setProperty('left', '50px', 'important');
+
   const shadow = host.attachShadow({ mode: 'open' });
   const style = document.createElement('style');
-  style.textContent = BASE_CSS;
+  style.textContent = BASE_CSS + (DEV_INLINE ? `
+    .ff-inline-btn { position: relative; }
+    .ff-inline-btn::after {
+      content: 'DEV'; position: absolute; bottom: 0; right: 0;
+      font: bold 8px/10px system-ui; padding: 0 2px; border-radius: 3px;
+      background: var(--ff-brand); color: white; pointer-events: none;
+    }` : '');
   const button = document.createElement('button');
   button.type = 'button';
   button.className = 'ff-inline-btn';
@@ -486,8 +495,8 @@ export function createInlineButton(options: InlineButtonOptions): InlineButtonHa
       : inlineButtonLabel(site, kind, currentState);
     host.setAttribute('data-ff-state', currentState);
     button.dataset.state = currentState;
-    button.setAttribute('aria-label', label);
-    button.title = label;
+    button.title = DEV_INLINE ? `Fullfold Dev · ${label}` : label;
+    button.setAttribute('aria-label', button.title);
     button.setAttribute('aria-busy', currentState === 'busy' ? 'true' : 'false');
     const labelEl = button.querySelector<HTMLSpanElement>('.ff-label');
     if (labelEl) labelEl.textContent = inlineButtonTextLabel(currentState, variant);

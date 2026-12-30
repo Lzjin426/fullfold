@@ -5,6 +5,7 @@
  * - 设置总开关 + 分站开关变更后立即移除/恢复 DOM，无需刷新页面；
  * - 点击只标记当前目标节点并交后台定向提取，超时/失败/折叠提示可关闭不卡死。
  */
+import { ALL_HOSTS, DEV_INLINE, OWN_HOST, RELEASE_HOST } from '../lib/inlineHost';
 import { t } from '../lib/i18n';
 import {
   cardDomKey,
@@ -146,17 +147,30 @@ function disposeHandle(handle: InlineButtonHandle): void {
   handle.destroy();
 }
 
+const RELEASE_CARD = 'data-fullfold-inline-card';
+const RELEASE_PREV_POS = 'data-fullfold-inline-prev-pos';
+const CARD_ATTR = DEV_INLINE ? 'data-fullfold-inline-dev-card' : RELEASE_CARD;
+const PREV_POS = DEV_INLINE ? 'data-fullfold-inline-dev-prev-pos' : RELEASE_PREV_POS;
+
+function restoreCard(card: HTMLElement): void {
+  if (!card.hasAttribute(CARD_ATTR)) return;
+  const previous = card.getAttribute(PREV_POS) ?? '';
+  // Dev 先挂载时，旧正式版见到 relative 不会记录原值。退出时把恢复职责交还给它。
+  if (DEV_INLINE && card.querySelector(`:scope > ${RELEASE_HOST}[data-ff-variant="corner"]`)) {
+    card.setAttribute(RELEASE_CARD, '1');
+    card.setAttribute(RELEASE_PREV_POS, previous);
+  } else {
+    card.style.position = previous;
+  }
+  card.removeAttribute(CARD_ATTR);
+  card.removeAttribute(PREV_POS);
+}
+
 function removeOrphanHosts(): void {
-  for (const host of Array.from(document.querySelectorAll('[data-fullfold-inline-host]'))) {
+  for (const host of Array.from(document.querySelectorAll(OWN_HOST))) {
     host.remove();
   }
-  for (const card of Array.from(
-    document.querySelectorAll<HTMLElement>('[data-fullfold-inline-card]'),
-  )) {
-    card.style.position = card.getAttribute('data-fullfold-inline-prev-pos') ?? '';
-    card.removeAttribute('data-fullfold-inline-card');
-    card.removeAttribute('data-fullfold-inline-prev-pos');
-  }
+  for (const card of document.querySelectorAll<HTMLElement>(`[${CARD_ATTR}]`)) restoreCard(card);
 }
 
 function removeAllHandles(): void {
@@ -214,11 +228,14 @@ function mutationRelevant(record: MutationRecord, site: InlineSite): boolean {
   if (nodes.length === 0) return false;
   const isHostNode = (node: Node): boolean =>
     node.nodeType === 1 &&
-    ((node as Element).matches('[data-fullfold-inline-host]') ||
-      Boolean((node as Element).querySelector('[data-fullfold-inline-host]')));
+    ((node as Element).matches(OWN_HOST) ||
+      Boolean((node as Element).querySelector(OWN_HOST)));
   // 自己的按钮插入不触发重扫；按钮被页面移除时必须重扫补回。
   if (removed.some(isHostNode)) return true;
-  const external = nodes.filter((node) => node.nodeType === 1 && !isHostNode(node));
+  // 正式版退出时可能一并恢复卡片定位，仍在运行的 Dev 需要重新接管。
+  if (DEV_INLINE && removed.some((node) => node.nodeType === 1 &&
+      (node as Element).matches(`${RELEASE_HOST}[data-ff-variant="corner"]`))) return true;
+  const external = nodes.filter((node) => node.nodeType === 1 && !(node as Element).matches(ALL_HOSTS));
   if (external.length === 0) return false;
   const targetEl = record.target.nodeType === 1 ? (record.target as Element) : null;
   for (const node of external) {
@@ -417,7 +434,7 @@ function registerHandle(
 }
 
 function removeStrayHostsIn(root: Element, keep?: Element): void {
-  for (const host of Array.from(root.querySelectorAll('[data-fullfold-inline-host]'))) {
+  for (const host of Array.from(root.querySelectorAll(OWN_HOST))) {
     if (host !== keep) host.remove();
   }
 }
@@ -440,7 +457,7 @@ function removeDetailHandles(kind: InlineCaptureKind, keep?: InlineButtonHandle)
     disposeHandle(handle);
   }
   for (const host of Array.from(
-    document.querySelectorAll(`[data-fullfold-inline-host][data-fullfold-inline-kind="${kind}"]`),
+    document.querySelectorAll(`${OWN_HOST}[data-fullfold-inline-kind="${kind}"]`),
   )) {
     if (keep && host === keep.host) continue;
     // keep 所在 scope 内的其余孤儿交给 removeStrayHostsIn；scope 外一律清掉。
@@ -678,6 +695,15 @@ function xBookmarkSlot(group: Element | null, article: Element, bookmark: Elemen
   return bookmark;
 }
 
+// 旧正式版要求紧邻书签或下载按钮。Dev 排在它之前，避免两版每帧轮流移动。
+function mountBeforeControl(host: HTMLElement, parent: Element, control: Element | null): void {
+  const previous = control ? control.previousElementSibling : parent.lastElementChild;
+  const before = DEV_INLINE && previous?.matches(RELEASE_HOST) ? previous : control;
+  if (host !== before && (host.parentElement !== parent || host.nextElementSibling !== before)) {
+    parent.insertBefore(host, before);
+  }
+}
+
 function createXHandle(article: Element, bookmark: Element): void {
   const site: InlineSite = 'x';
   const kind: InlineCaptureKind = 'x-tweet';
@@ -692,7 +718,7 @@ function createXHandle(article: Element, bookmark: Element): void {
   const group = bookmark.closest('[role="group"]');
   const slot = xBookmarkSlot(group, article, bookmark);
   const parent = slot.parentElement;
-  if (parent) parent.insertBefore(handle.host, slot);
+  if (parent) mountBeforeControl(handle.host, parent, slot);
   else article.append(handle.host);
   registerHandle(handle, xTweetDomKey(article, currentUrl()));
 }
@@ -709,9 +735,9 @@ function scanX(): void {
     if (existing && existing.host.isConnected) {
       removeStrayHostsIn(article, existing.host);
       const slot = xBookmarkSlot(bookmark.closest('[role="group"]'), article, bookmark);
-      if (slot.parentElement && existing.host.nextElementSibling !== slot) {
-        slot.parentElement.insertBefore(existing.host, slot);
-      } else if (!slot.parentElement && existing.host.parentElement !== article) {
+      if (slot.parentElement) {
+        mountBeforeControl(existing.host, slot.parentElement, slot);
+      } else if (existing.host.parentElement !== article) {
         article.append(existing.host);
       }
       const key = xTweetDomKey(article, currentUrl());
@@ -1008,6 +1034,7 @@ interface UnsplashPlacement {
   anchor: Element | null;
   before: Element | null;
   appendTo: Element | null;
+  afterEdit?: Element;
 }
 
 function findUnsplashPlacement(scope: Element, pageUrl: string): UnsplashPlacement | null {
@@ -1035,31 +1062,23 @@ function findUnsplashPlacement(scope: Element, pageUrl: string): UnsplashPlaceme
     return { row, anchor: null, before: rowInfo.sizeTrigger, appendTo: null };
   }
   if (rowInfo.editControl) {
-    const next = rowInfo.editControl.nextElementSibling;
-    if (next) return { row, anchor: null, before: next, appendTo: null };
+    return { row, anchor: null, before: null, appendTo: null, afterEdit: rowInfo.editControl };
   }
   return { row, anchor: null, before: null, appendTo: rowInfo.row };
 }
 
 function mountUnsplashDetailHost(host: HTMLElement, placement: UnsplashPlacement): void {
-  const anchorParent = placement.anchor?.parentElement ?? null;
-  if (placement.anchor && anchorParent) {
-    if (host.parentElement !== anchorParent || host.nextElementSibling !== placement.anchor) {
-      anchorParent.insertBefore(host, placement.anchor);
-    }
+  // 图标无语义时，旧版从编辑按钮向右找插入点，正式版应紧跟编辑按钮。
+  const edit = placement.afterEdit;
+  if (edit?.parentElement) {
+    const next = edit.nextElementSibling;
+    const after = DEV_INLINE && next?.matches(RELEASE_HOST) ? next : edit;
+    if (host.previousElementSibling !== after) after.after(host);
     return;
   }
-  const beforeParent = placement.before?.parentElement ?? null;
-  if (placement.before && beforeParent) {
-    if (host.parentElement !== beforeParent || host.nextElementSibling !== placement.before) {
-      beforeParent.insertBefore(host, placement.before);
-    }
-    return;
-  }
-  const target = placement.appendTo ?? placement.row;
-  if (target && (host.parentElement !== target || target.lastElementChild !== host)) {
-    target.append(host);
-  }
+  const control = placement.anchor ?? placement.before;
+  const parent = control?.parentElement ?? placement.appendTo ?? placement.row;
+  if (parent) mountBeforeControl(host, parent, control);
 }
 
 function ensureCardRelative(card: Element): void {
@@ -1072,13 +1091,13 @@ function ensureCardRelative(card: Element): void {
   }
   if (position && position !== 'static') return;
   if (el.style.position && el.style.position !== 'static') return;
-  if (card.hasAttribute('data-fullfold-inline-card')) {
+  if (card.hasAttribute(CARD_ATTR)) {
     // React 重写 style 后属性仍在：按原记录恢复 relative，不覆盖原位置值。
     el.style.position = 'relative';
     return;
   }
-  card.setAttribute('data-fullfold-inline-card', '1');
-  card.setAttribute('data-fullfold-inline-prev-pos', el.style.position || '');
+  card.setAttribute(CARD_ATTR, '1');
+  card.setAttribute(PREV_POS, el.style.position || '');
   el.style.position = 'relative';
 }
 
@@ -1137,12 +1156,7 @@ function attachCornerBehaviour(handle: InlineButtonHandle, card: Element): () =>
     card.removeEventListener('focusout', onFocusOut);
     handle.button.removeEventListener('focus', onButtonFocus);
     handle.button.removeEventListener('blur', onButtonBlur);
-    if (card.hasAttribute('data-fullfold-inline-card')) {
-      (card as HTMLElement).style.position =
-        card.getAttribute('data-fullfold-inline-prev-pos') ?? '';
-      card.removeAttribute('data-fullfold-inline-card');
-      card.removeAttribute('data-fullfold-inline-prev-pos');
-    }
+    restoreCard(card as HTMLElement);
   };
 }
 

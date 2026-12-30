@@ -10,6 +10,7 @@
  */
 
 import { t, tf } from '../i18n';
+import { ALL_HOSTS } from '../inlineHost';
 import type { SnapshotDocument } from '../snapshot';
 import { buildSnapshotDocument } from '../snapshot';
 import type { XhsNote } from './xiaohongshu';
@@ -55,7 +56,7 @@ export const XHS_SNAPSHOT_NOISE = [
   '.ad-container',
   '.advertise',
   '.swiper-slide-duplicate',
-  '[data-fullfold-inline-host]',
+  ALL_HOSTS,
 ];
 
 /** 视频笔记的播放器容器：不直接删，统一换成高清视频封面卡，避免视频位置留白。 */
