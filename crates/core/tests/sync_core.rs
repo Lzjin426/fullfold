@@ -701,11 +701,11 @@ fn rejects_wrong_library_higher_protocol_and_bad_attachments_or_paths() {
     assert!(err.contains("图库身份"), "{err}");
     assert_eq!(pair.remote.list("batches/").unwrap(), before_keys);
 
-    // 2) 远端协议版本过高：拒绝读取与写入。
+    // 2) 远端协议版本过高（高于本机支持上限）：拒绝读取与写入。
     let header_path = pair.remote_dir.join("library.json");
     let header_backup = fs::read(&header_path).unwrap();
     let mut header: serde_json::Value = serde_json::from_slice(&header_backup).unwrap();
-    header["protocol"] = serde_json::json!(2);
+    header["protocol"] = serde_json::json!(99);
     fs::write(&header_path, serde_json::to_vec(&header).unwrap()).unwrap();
     let pull_high = pair.b.sync_pull(&pair.remote).unwrap_err().to_string();
     assert!(pull_high.contains("协议版本过高"), "{pull_high}");

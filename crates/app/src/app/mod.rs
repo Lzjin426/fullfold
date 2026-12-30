@@ -11,6 +11,7 @@ mod clip_images;
 pub(crate) mod clipboard_prompt;
 mod cloud_sync_actions;
 mod cloud_sync_credentials;
+mod cloud_sync_download;
 mod cold_cache;
 mod context_menu_flow;
 mod copy_for_ai_actions;

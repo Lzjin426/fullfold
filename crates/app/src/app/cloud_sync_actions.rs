@@ -167,7 +167,7 @@ impl AppView {
         self.cloud_sync_start_run(action, Some(target), cx);
     }
 
-    fn cloud_sync_start_run(
+    pub(crate) fn cloud_sync_start_run(
         &mut self,
         action: CloudSyncAction,
         existing_target: Option<fullfold_core::CloudSyncTarget>,
@@ -200,6 +200,8 @@ impl AppView {
             error: None,
             retry: None,
             last_summary: self.cloud_sync.run.last_summary.clone(),
+            remaining_batches: 0,
+            remaining_recovery: 0,
         };
         self.cloud_sync.run_target = Some(target.clone());
         self.cloud_sync.confirm_action = None;
@@ -557,6 +559,8 @@ impl AppView {
                 match result {
                     Ok(summary) => {
                         self.cloud_sync.run.error = None;
+                        self.cloud_sync.run.remaining_batches = summary.remaining_batches;
+                        self.cloud_sync.run.remaining_recovery = summary.remaining_recovery;
                         self.cloud_sync.run.last_summary = Some(summary.clone());
                         if let Some(target) = run_target {
                             self.cloud_sync.mark_connected(target);
@@ -585,7 +589,20 @@ impl AppView {
                             self.grid_focus.focus(window, cx);
                         }
                         if !auto {
-                            self.show_notice(crate::i18n::t("云同步完成").to_string());
+                            if summary.remaining_batches > 0 || summary.remaining_recovery > 0 {
+                                self.show_notice(
+                                    crate::i18n::tf(
+                                        "分批收取已暂停：还有 {} 批云端变更、{} 项清空恢复待继续",
+                                        &[
+                                            ("0", format!("{}", summary.remaining_batches)),
+                                            ("1", format!("{}", summary.remaining_recovery)),
+                                        ],
+                                    )
+                                    .to_string(),
+                                );
+                            } else {
+                                self.show_notice(crate::i18n::t("云同步完成").to_string());
+                            }
                         }
                         if summary.conflicts > 0 {
                             self.show_notice(
@@ -613,6 +630,17 @@ impl AppView {
                         }
                     }
                     Err(error) => {
+                        if action == CloudSyncAction::Join && error.contains("只有空图库") {
+                            // 非空图库默认分开：保留本机原库，复用既有新建资料库入口选择新空位置下载。
+                            if let Some(target) = run_target {
+                                self.cloud_sync.run.error = None;
+                                self.pending_cloud_join = Some(target);
+                                self.pending_cloud_join_root = None;
+                                self.open_cloud_download_welcome(cx);
+                                self.cloud_sync_request_status(cx);
+                                return;
+                            }
+                        }
                         self.cloud_sync.run.error = Some(if auth_failed && was_connected {
                             let auto_on = self.cloud_sync.profile.as_ref().is_some_and(|p| p.auto_sync);
                             let status = if auto_on {

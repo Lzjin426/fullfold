@@ -196,6 +196,8 @@ impl AppView { pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) ->
             annotation_drafts: ui::reader_pane::annotations::drafts::AnnotationDraftStore::default(),
             translation: state::translation::TranslationState::new(),
             cloud_sync: state::cloud_sync::CloudSyncState::default(),
+            pending_cloud_join: None,
+            pending_cloud_join_root: None,
             cloud_credentials: state::cloud_credentials::CredentialVault::runtime_default(),
             image_adopt_flow: crate::image_adopt::AdoptFlowState::default(),
             rating_flow: crate::app::rating::RatingFlowState::default(),

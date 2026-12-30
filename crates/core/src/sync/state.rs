@@ -19,8 +19,9 @@ use crate::model::ItemInlineImage;
 use crate::model::{ItemJson, read_item_json};
 use crate::sync::protocol::{
     AttachmentRef, ChangeBase, ChangeBody, ChangeFields, FieldChange, LIBRARY_ITEM_ID,
-    LibraryConfig, RemoteBatch, SYNC_PROTOCOL, SYNCED_FIELDS, TitleValue, validate_attachment_path,
-    validate_device_id, validate_item_id, validate_library_id, validate_sha256,
+    LibraryConfig, PURGE_ITEM_ID, RemoteBatch, SYNC_PROTOCOL_LATEST, SYNC_PROTOCOL_V2,
+    SYNCED_FIELDS, TitleValue, protocol_supported, validate_attachment_path, validate_device_id,
+    validate_item_id, validate_library_id, validate_sha256,
 };
 use crate::util::{hex_lower, new_id, normalize_tags, sha256_file};
 
@@ -172,6 +173,7 @@ pub(crate) struct SyncStore {
     conn: Connection,
     library_id: String,
     device_id: String,
+    protocol: u32,
 }
 
 impl SyncStore {
@@ -191,8 +193,14 @@ impl SyncStore {
         library_id: &str,
         device_id: &str,
         install_id: &str,
+        protocol: u32,
         initial: Vec<(String, ChangeBody)>,
     ) -> Result<Self> {
+        if !protocol_supported(protocol) {
+            return Err(CoreError::Unsupported(format!(
+                "不支持的同步协议版本：{protocol}（本机支持 1..={SYNC_PROTOCOL_LATEST}）"
+            )));
+        }
         validate_library_id(library_id)?;
         validate_device_id(device_id)?;
         if install_id.is_empty() {
@@ -211,9 +219,10 @@ impl SyncStore {
             conn,
             library_id: library_id.to_string(),
             device_id: device_id.to_string(),
+            protocol,
         };
         let tx = store.conn.unchecked_transaction()?;
-        set_meta_conn(&tx, "protocol", &SYNC_PROTOCOL.to_string())?;
+        set_meta_conn(&tx, "protocol", &protocol.to_string())?;
         set_meta_conn(&tx, "library_id", library_id)?;
         set_meta_conn(&tx, "device_id", device_id)?;
         set_meta_conn(&tx, "install_binding", &install_binding(install_id))?;
@@ -259,12 +268,12 @@ impl SyncStore {
             .ok_or_else(|| CoreError::Corrupt("同步状态缺少协议版本".to_string()))?
             .parse::<u32>()
             .map_err(|_| CoreError::Corrupt("同步状态协议版本非法".to_string()))?;
-        if protocol > SYNC_PROTOCOL {
+        if protocol > SYNC_PROTOCOL_LATEST {
             return Err(CoreError::Unsupported(format!(
-                "本地同步状态版本过高：{protocol}（本机支持 {SYNC_PROTOCOL}）"
+                "本地同步状态版本过高：{protocol}（本机支持 1..={SYNC_PROTOCOL_LATEST}）"
             )));
         }
-        if protocol != SYNC_PROTOCOL {
+        if !protocol_supported(protocol) {
             return Err(CoreError::Unsupported(format!(
                 "不支持的本地同步状态版本：{protocol}"
             )));
@@ -283,6 +292,7 @@ impl SyncStore {
             conn,
             library_id: library_id.to_string(),
             device_id,
+            protocol,
         };
         if store.get_meta_u64("next_device_version")?.is_none()
             || store.get_meta_u64("next_batch_seq")?.is_none()
@@ -475,6 +485,11 @@ impl SyncStore {
 
     pub(crate) fn device_id(&self) -> &str {
         &self.device_id
+    }
+
+    /// 本图库实际使用的同步协议版本（打开/创建后不可静默变更）。
+    pub(crate) fn protocol(&self) -> u32 {
+        self.protocol
     }
 
     pub(crate) fn get_meta(&self, key: &str) -> Result<Option<String>> {
@@ -699,6 +714,106 @@ impl SyncStore {
             out.push((item_id, pending));
         }
         Ok(out)
+    }
+
+    /// 本机协议 v2 清空：把本次精确条目 ID 集写入稳定清空操作（重试复用同一操作 ID）。
+    pub(crate) fn queue_pending_purge(&self, item_ids: &[String]) -> Result<()> {
+        if self.protocol < SYNC_PROTOCOL_V2 {
+            return Err(CoreError::Unsupported(
+                "当前图库为协议 v1，不生成云端清空操作".to_string(),
+            ));
+        }
+        if item_ids.is_empty() {
+            return Ok(());
+        }
+        let mut ids = item_ids.to_vec();
+        for id in &ids {
+            validate_item_id(id)?;
+            if id == LIBRARY_ITEM_ID || id == PURGE_ITEM_ID {
+                return Err(CoreError::Corrupt(format!("清空条目 ID 非法：{id}")));
+            }
+        }
+        ids.sort();
+        ids.dedup();
+        let (stamp, device_version) = match self.get_pending(PURGE_ITEM_ID)? {
+            Some(existing) => {
+                let mut merged = match existing.body {
+                    ChangeBody::Purge { mut item_ids, .. } => {
+                        item_ids.extend(ids);
+                        item_ids.sort();
+                        item_ids.dedup();
+                        item_ids
+                    }
+                    _ => {
+                        return Err(CoreError::Corrupt(
+                            "清空保留 ID 上的待发变更不是 Purge".to_string(),
+                        ));
+                    }
+                };
+                merged.sort();
+                merged.dedup();
+                self.put_pending(
+                    PURGE_ITEM_ID,
+                    &PendingChange {
+                        stamp: existing.stamp.clone(),
+                        device_version: existing.device_version,
+                        body: ChangeBody::Purge {
+                            operation_id: existing.stamp.clone(),
+                            item_ids: merged,
+                        },
+                    },
+                )?;
+                return Ok(());
+            }
+            None => self.allocate_stamp()?,
+        };
+        self.put_pending(
+            PURGE_ITEM_ID,
+            &PendingChange {
+                stamp: stamp.clone(),
+                device_version,
+                body: ChangeBody::Purge {
+                    operation_id: stamp,
+                    item_ids: ids,
+                },
+            },
+        )
+    }
+
+    /// 本地删除部分失败时把未实际清空的 ID 从待发清空集合中移除，保持精确集合。
+    pub(crate) fn remove_purge_ids_from_pending(&self, item_ids: &[String]) -> Result<()> {
+        if item_ids.is_empty() {
+            return Ok(());
+        }
+        let Some(existing) = self.get_pending(PURGE_ITEM_ID)? else {
+            return Ok(());
+        };
+        let ChangeBody::Purge {
+            item_ids: mut existing_ids,
+            ..
+        } = existing.body
+        else {
+            return Err(CoreError::Corrupt(
+                "清空保留 ID 上的待发变更不是 Purge".to_string(),
+            ));
+        };
+        let removed: BTreeSet<&str> = item_ids.iter().map(String::as_str).collect();
+        existing_ids.retain(|id| !removed.contains(id.as_str()));
+        if existing_ids.is_empty() {
+            self.delete_pending(PURGE_ITEM_ID)?;
+            return Ok(());
+        }
+        self.put_pending(
+            PURGE_ITEM_ID,
+            &PendingChange {
+                stamp: existing.stamp.clone(),
+                device_version: existing.device_version,
+                body: ChangeBody::Purge {
+                    operation_id: existing.stamp,
+                    item_ids: existing_ids,
+                },
+            },
+        )
     }
 
     pub(crate) fn get_cursor(&self, device_id: &str) -> Result<u64> {
@@ -960,7 +1075,7 @@ impl SyncStore {
             ChangeBody::Update { fields, .. } =>
                 fields.deleted_at.as_ref().is_some_and(|field| field.value.is_some()),
             ChangeBody::Create { item, .. } => item.get("deleted_at").is_some_and(|value| !value.is_null()),
-            ChangeBody::Library { .. } => false,
+            ChangeBody::Library { .. } | ChangeBody::Purge { .. } => false,
         };
         let has_delete = self.get_pending(item_id)?.is_some_and(|pending| is_delete(&pending.body))
             || self.get_inflight()?.is_some_and(|inflight| {
@@ -1695,8 +1810,53 @@ pub(crate) fn recompute_pending(
     scanned_attachments: Option<Vec<AttachmentRef>>,
     title_override: Option<&TitleValue>,
 ) -> Result<()> {
+    recompute_pending_inner(
+        store,
+        item,
+        item_dir,
+        scanned_attachments,
+        title_override,
+        false,
+    )
+}
+
+/// 应用远端更新后重算待发：保留拉取前已落盘的离线稿同版原件引用，
+/// 不能被本轮远端覆盖后的基线替换，否则对端清空后会把他人正文当成本机原稿。
+pub(crate) fn recompute_pending_after_remote(
+    store: &SyncStore,
+    item: &ItemJson,
+    item_dir: &Path,
+    scanned_attachments: Option<Vec<AttachmentRef>>,
+    title_override: Option<&TitleValue>,
+) -> Result<()> {
+    recompute_pending_inner(
+        store,
+        item,
+        item_dir,
+        scanned_attachments,
+        title_override,
+        true,
+    )
+}
+
+fn recompute_pending_inner(
+    store: &SyncStore,
+    item: &ItemJson,
+    item_dir: &Path,
+    scanned_attachments: Option<Vec<AttachmentRef>>,
+    title_override: Option<&TitleValue>,
+    preserve_existing_recovery: bool,
+) -> Result<()> {
     let id = &item.id;
     let existing = store.get_pending(id)?;
+    let preserved_recovery = if preserve_existing_recovery {
+        match existing.as_ref().map(|pending| &pending.body) {
+            Some(ChangeBody::Update { base, .. }) => base.recovery_attachments.clone(),
+            _ => None,
+        }
+    } else {
+        None
+    };
     let baseline = store.get_baseline(id)?;
 
     if baseline.is_none() {
@@ -1769,6 +1929,7 @@ pub(crate) fn recompute_pending(
             );
         }
     }
+    let scanned_for_recovery = scanned_attachments.clone();
     let attachments = match scanned_attachments {
         Some(scanned) => changed_attachments(&scanned, &baseline.attachments),
         None => match existing.as_ref().map(|pending| &pending.body) {
@@ -1795,13 +1956,24 @@ pub(crate) fn recompute_pending(
             attachment_base.insert(attachment.path.clone(), known.sha256.clone());
         }
     }
+    let recovery = if let Some(mut preserved) = preserved_recovery {
+        // 拉取只重算差量；离线稿里未被本次远端修改覆盖的原件仍保留旧版本。
+        merge_baseline_attachments(&mut preserved, &attachments);
+        (!preserved.is_empty()).then_some(preserved)
+    } else if let Some(scanned) = scanned_for_recovery {
+        (!scanned.is_empty()).then_some(scanned)
+    } else {
+        let mut full = baseline.attachments.clone();
+        merge_baseline_attachments(&mut full, &attachments);
+        (!full.is_empty()).then_some(full)
+    };
     let base = ChangeBase {
         title_version: baseline.title_version.clone(),
         tags_version: baseline.tags_version.clone(),
         deleted_version: baseline.deleted_version.clone(),
         fields: baseline.field_versions.clone(),
         attachments: attachment_base,
-        recovery_attachments: None,
+        recovery_attachments: recovery,
     };
     store.put_pending(
         id,
@@ -1891,13 +2063,15 @@ pub(crate) fn pending_update_against_baseline(
             attachment_base.insert(attachment.path.clone(), known.sha256.clone());
         }
     }
+    let mut recovery = baseline.attachments.clone();
+    merge_baseline_attachments(&mut recovery, &attachments);
     let base = ChangeBase {
         title_version: baseline.title_version.clone(),
         tags_version: baseline.tags_version.clone(),
         deleted_version: baseline.deleted_version.clone(),
         fields: baseline.field_versions.clone(),
         attachments: attachment_base,
-        recovery_attachments: None,
+        recovery_attachments: (!recovery.is_empty()).then_some(recovery),
     };
     Ok(Some(PendingChange {
         stamp,

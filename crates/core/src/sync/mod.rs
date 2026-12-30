@@ -33,7 +33,8 @@ pub use engine::{PullReport, PushReport, SyncStatus};
 pub use protocol::{
     AttachmentRef, ChangeBase, ChangeBody, ChangeFields, DeviceProgress, FieldChange,
     LibraryConfig, LibraryTagBase, MAX_ATTACHMENT_BYTES_PER_BATCH, MAX_ATTACHMENTS_PER_BATCH,
-    MAX_CHANGES_PER_BATCH, RemoteBatch, RemoteLibrary, SYNC_PROTOCOL, SyncChange, TitleValue,
+    MAX_CHANGES_PER_BATCH, MAX_PURGE_IDS, RemoteBatch, RemoteLibrary, SYNC_PROTOCOL,
+    SYNC_PROTOCOL_LATEST, SYNC_PROTOCOL_V1, SYNC_PROTOCOL_V2, SyncChange, TitleValue,
     merge_deleted_conflict, merge_tags_conflict, merge_title_conflict, merge_title_values,
 };
 pub use s3::S3Storage;

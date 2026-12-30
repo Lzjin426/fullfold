@@ -232,6 +232,7 @@ impl AppView {
             w.anim.set(0.0);
             self.grid_focus.focus(window, cx);
         }
+        self.cloud_sync_resume_pending_download(window, cx);
         self.maybe_show_crash_notice(cx);
     }
 

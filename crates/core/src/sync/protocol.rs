@@ -9,8 +9,14 @@ use crate::api::{CoreError, Result};
 use crate::model::{ItemJson, MAX_ITEM_SCHEMA_VERSION};
 use crate::util::{has_windows_drive_prefix, normalize_tags, rfc3339_to_ms};
 
-/// 当前同步协议版本。高于此版本的远端会被明确拒绝。
-pub const SYNC_PROTOCOL: u32 = 1;
+/// 旧版同步协议版本（仅条目/图库增量与恢复引用，不含跨端清空操作）。
+pub const SYNC_PROTOCOL_V1: u32 = 1;
+/// 支持精确条目 ID 集清空操作的新同步协议版本。
+pub const SYNC_PROTOCOL_V2: u32 = 2;
+/// 兼容既有 API/测试的基线协议版本；新能力通过显式选择 [`SYNC_PROTOCOL_V2`] 启用。
+pub const SYNC_PROTOCOL: u32 = SYNC_PROTOCOL_V1;
+/// 本机可读取的最高同步协议版本；高于此版本的远端会被明确拒绝。
+pub const SYNC_PROTOCOL_LATEST: u32 = SYNC_PROTOCOL_V2;
 
 /// 单批变更数量上限。
 pub const MAX_CHANGES_PER_BATCH: usize = 1_000;
@@ -32,6 +38,10 @@ pub const MAX_ATTACHMENT_BYTES_PER_BATCH: u64 = 256 * 1024 * 1024;
 pub const MAX_TITLE_CONFLICT_PARTS: usize = 256;
 /// 图库级配置同步使用的保留条目 ID。
 pub(crate) const LIBRARY_ITEM_ID: &str = "__library__";
+/// 精确清空操作在变更列表中的保留条目 ID；实际操作 ID 见操作体。
+pub(crate) const PURGE_ITEM_ID: &str = "__purge__";
+/// 单次清空操作可携带的精确条目 ID 上限。
+pub const MAX_PURGE_IDS: usize = 10_000;
 /// 增量同步的条目标量/集合字段名。
 pub(crate) const SYNCED_FIELDS: &[&str] = &[
     "note",
@@ -222,6 +232,13 @@ pub enum ChangeBody {
         /// 配置快照与删除的文件夹 ID（不传播本机缓存清理删除）。
         config: LibraryConfig,
     },
+    /// 精确清空本次操作指定的一批条目 ID（协议 v2+）。
+    Purge {
+        /// 稳定清空操作 ID，与 `change_id` 一致，重试沿用同一值。
+        operation_id: String,
+        /// 本次清空的精确条目 ID 集；不含本次集合外的回收站条目。
+        item_ids: Vec<String>,
+    },
 }
 
 impl ChangeBody {
@@ -229,25 +246,30 @@ impl ChangeBody {
     pub(super) fn changed_attachments(&self) -> &[AttachmentRef] {
         match self {
             Self::Create { attachments, .. } | Self::Update { attachments, .. } => attachments,
-            Self::Library { .. } => &[],
+            Self::Library { .. } | Self::Purge { .. } => &[],
         }
     }
 
-    /// 更新是否需要携带/处理同版原稿恢复引用：原件变化或恢复回收站条目。
-    /// 纯标题等元数据更新不生成也不下载恢复原件；旧候选批次已携带时仍可安全解析。
+    /// 更新是否需要携带/处理同版原稿恢复引用：除纯移入回收站外的所有更新
+    /// （含标题/标签/正文/配图编辑与恢复）都要携带同版完整引用，以便对端清空后
+    /// 仍能找回当时正文与原图。旧批次没有该字段时仍按原有可核实范围处理。
     pub(super) fn needs_recovery_refs(&self) -> bool {
         match self {
             Self::Create { .. } => true,
             Self::Update {
                 fields, attachments, ..
             } => {
-                !attachments.is_empty()
-                    || fields
+                let deletion_only = attachments.is_empty()
+                    && fields.title.is_none()
+                    && fields.tags.is_none()
+                    && fields.extra.is_empty()
+                    && fields
                         .deleted_at
                         .as_ref()
-                        .is_some_and(|deleted| deleted.value.is_none())
+                        .is_some_and(|deleted| deleted.value.is_some());
+                !deletion_only
             }
-            Self::Library { .. } => false,
+            Self::Library { .. } | Self::Purge { .. } => false,
         }
     }
 }
@@ -453,19 +475,39 @@ pub(crate) fn validate_attachment_path(path: &str) -> Result<()> {
     Ok(())
 }
 
-/// 校验远端库头：协议版本过高/不匹配、图库身份不一致都拒绝。
-pub(crate) fn validate_remote_library(header: &RemoteLibrary, library_id: &str) -> Result<()> {
+/// 本机是否支持该同步协议版本。
+pub(crate) fn protocol_supported(protocol: u32) -> bool {
+    matches!(protocol, SYNC_PROTOCOL_V1 | SYNC_PROTOCOL_V2)
+}
+
+/// 校验远端库头：协议版本过高/与本机图库版本不一致、图库身份不一致都拒绝。
+pub(crate) fn validate_remote_library(
+    header: &RemoteLibrary,
+    library_id: &str,
+    expected_protocol: u32,
+) -> Result<()> {
     validate_library_id(library_id)?;
-    if header.protocol > SYNC_PROTOCOL {
+    if !protocol_supported(expected_protocol) {
         return Err(CoreError::Unsupported(format!(
-            "远端同步协议版本过高：{}（本机支持 {}）",
-            header.protocol, SYNC_PROTOCOL
+            "不支持的本地同步协议版本：{expected_protocol}"
         )));
     }
-    if header.protocol != SYNC_PROTOCOL {
+    if header.protocol > SYNC_PROTOCOL_LATEST {
+        return Err(CoreError::Unsupported(format!(
+            "远端同步协议版本过高：{}（本机支持 {}..={}）",
+            header.protocol, SYNC_PROTOCOL_V1, SYNC_PROTOCOL_LATEST
+        )));
+    }
+    if !protocol_supported(header.protocol) {
         return Err(CoreError::Unsupported(format!(
             "不支持的同步协议版本：{}",
             header.protocol
+        )));
+    }
+    if header.protocol != expected_protocol {
+        return Err(CoreError::Unsupported(format!(
+            "远端图库协议版本 {} 与本机图库版本 {} 不一致，已拒绝混用",
+            header.protocol, expected_protocol
         )));
     }
     validate_library_id(&header.library_id)?;
@@ -483,17 +525,24 @@ pub(crate) fn validate_device_progress(
     progress: &DeviceProgress,
     expected_device_id: &str,
     library_id: &str,
+    expected_protocol: u32,
 ) -> Result<()> {
-    if progress.protocol > SYNC_PROTOCOL {
+    if progress.protocol > SYNC_PROTOCOL_LATEST {
         return Err(CoreError::Unsupported(format!(
-            "设备进度同步协议版本过高：{}（本机支持 {}）",
-            progress.protocol, SYNC_PROTOCOL
+            "设备进度同步协议版本过高：{}（本机支持 {}..={}）",
+            progress.protocol, SYNC_PROTOCOL_V1, SYNC_PROTOCOL_LATEST
         )));
     }
-    if progress.protocol != SYNC_PROTOCOL {
+    if !protocol_supported(progress.protocol) {
         return Err(CoreError::Unsupported(format!(
             "不支持的设备进度协议版本：{}",
             progress.protocol
+        )));
+    }
+    if progress.protocol != expected_protocol {
+        return Err(CoreError::Unsupported(format!(
+            "设备进度协议版本 {} 与本机图库版本 {} 不一致，已拒绝混用",
+            progress.protocol, expected_protocol
         )));
     }
     validate_library_id(&progress.library_id)?;
@@ -524,9 +573,18 @@ pub(crate) fn validate_change(change: &SyncChange) -> Result<()> {
                 "图库配置保留 ID 只能携带 Library 变更".to_string(),
             ));
         }
-    } else if matches!(change.body, ChangeBody::Library { .. }) {
+    } else if change.item_id == PURGE_ITEM_ID {
+        if !matches!(change.body, ChangeBody::Purge { .. }) {
+            return Err(CoreError::Corrupt(
+                "清空保留 ID 只能携带 Purge 变更".to_string(),
+            ));
+        }
+    } else if matches!(
+        change.body,
+        ChangeBody::Library { .. } | ChangeBody::Purge { .. }
+    ) {
         return Err(CoreError::Corrupt(
-            "Library 变更必须使用图库配置保留 ID".to_string(),
+            "Library/Purge 变更必须使用各自保留 ID".to_string(),
         ));
     }
     validate_item_id(&change.item_id)?;
@@ -623,6 +681,34 @@ pub(crate) fn validate_change(change: &SyncChange) -> Result<()> {
         }
         ChangeBody::Library { config } => {
             validate_library_config(config)?;
+        }
+        ChangeBody::Purge {
+            operation_id,
+            item_ids,
+        } => {
+            validate_stamp(operation_id)?;
+            if operation_id != &change.change_id {
+                return Err(CoreError::Corrupt(
+                    "清空操作标识必须与变更版本戳一致".to_string(),
+                ));
+            }
+            if item_ids.is_empty() || item_ids.len() > MAX_PURGE_IDS {
+                return Err(CoreError::Corrupt("清空条目 ID 集数量非法".to_string()));
+            }
+            let mut seen = HashSet::new();
+            for item_id in item_ids {
+                validate_item_id(item_id)?;
+                if item_id == LIBRARY_ITEM_ID || item_id == PURGE_ITEM_ID {
+                    return Err(CoreError::Corrupt(format!(
+                        "清空条目 ID 非法：{item_id}"
+                    )));
+                }
+                if !seen.insert(item_id) {
+                    return Err(CoreError::Corrupt(format!(
+                        "清空条目 ID 集重复：{item_id}"
+                    )));
+                }
+            }
         }
     }
     Ok(())
@@ -871,17 +957,29 @@ pub(crate) fn validate_batch(
     expected_device_id: &str,
     expected_seq: u64,
     library_id: &str,
+    expected_protocol: u32,
 ) -> Result<()> {
-    if batch.protocol > SYNC_PROTOCOL {
+    if !protocol_supported(expected_protocol) {
         return Err(CoreError::Unsupported(format!(
-            "批次同步协议版本过高：{}（本机支持 {}）",
-            batch.protocol, SYNC_PROTOCOL
+            "不支持的本地同步协议版本：{expected_protocol}"
         )));
     }
-    if batch.protocol != SYNC_PROTOCOL {
+    if batch.protocol > SYNC_PROTOCOL_LATEST {
+        return Err(CoreError::Unsupported(format!(
+            "批次同步协议版本过高：{}（本机支持 {}..={}）",
+            batch.protocol, SYNC_PROTOCOL_V1, SYNC_PROTOCOL_LATEST
+        )));
+    }
+    if !protocol_supported(batch.protocol) {
         return Err(CoreError::Unsupported(format!(
             "不支持的批次协议版本：{}",
             batch.protocol
+        )));
+    }
+    if batch.protocol != expected_protocol {
+        return Err(CoreError::Unsupported(format!(
+            "批次协议版本 {} 与本机图库版本 {} 不一致，已拒绝混用",
+            batch.protocol, expected_protocol
         )));
     }
     validate_library_id(&batch.library_id)?;
@@ -910,6 +1008,13 @@ pub(crate) fn validate_batch(
     let mut seen_ids = HashSet::new();
     for change in &batch.changes {
         validate_change(change)?;
+        if batch.protocol < SYNC_PROTOCOL_V2
+            && matches!(change.body, ChangeBody::Purge { .. })
+        {
+            return Err(CoreError::Unsupported(
+                "协议版本 1 的批次不能携带清空操作，已拒绝发给旧客户端".to_string(),
+            ));
+        }
         if !seen_ids.insert(change.change_id.clone()) {
             return Err(CoreError::Corrupt(format!(
                 "批次内变更版本戳重复：{}",

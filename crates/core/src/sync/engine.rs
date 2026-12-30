@@ -20,16 +20,17 @@ use crate::sync::purged;
 use crate::sync::protocol::{
     AttachmentBudget, AttachmentBudgetAcc, AttachmentRef, ChangeBase, ChangeBody, ChangeFields,
     DeviceProgress, FieldChange, LIBRARY_ITEM_ID, LibraryConfig, MAX_CHANGES_PER_BATCH,
-    RemoteBatch, RemoteLibrary, SYNC_PROTOCOL, SYNCED_FIELDS, SyncChange, TitleValue,
-    merge_deleted_conflict, merge_tags_conflict, merge_title_values, validate_attachment_path,
-    validate_batch, validate_device_id, validate_device_progress, validate_remote_library,
-    validate_sha256,
+    PURGE_ITEM_ID, RemoteBatch, RemoteLibrary, SYNC_PROTOCOL_LATEST,
+    SYNC_PROTOCOL_V1, SYNC_PROTOCOL_V2, SYNCED_FIELDS, SyncChange, TitleValue,
+    merge_deleted_conflict, merge_tags_conflict, merge_title_values, protocol_supported,
+    validate_attachment_path, validate_batch, validate_device_id, validate_device_progress,
+    validate_remote_library, validate_sha256,
 };
 use crate::sync::state::{
     BaselineItem, LIBRARY_CONFIG_BASE, PendingChange, PurgedRecoveryHead, SyncStore, apply_synced_field,
     canonical_synced_field, collect_attachments, merge_baseline_attachments,
     pending_update_against_baseline,
-    recompute_pending, snapshot_item, synced_field_value,
+    recompute_pending, recompute_pending_after_remote, snapshot_item, synced_field_value,
 };
 use crate::sync::storage::{BoundedObject, ConditionalPut, SyncStorage};
 use crate::util::{atomic_write, hex_lower, new_id, normalize_tags};
@@ -94,6 +95,10 @@ pub struct PullReport {
     pub items_updated: usize,
     /// 发生的同字段/删改冲突次数。
     pub conflicts: usize,
+    /// 本轮预算结束后仍未拉取的远端批次数（下一次同步继续）。
+    pub remaining_batches: usize,
+    /// 仍等待补取原件的清空恢复任务数（下一次同步继续）。
+    pub remaining_recovery: usize,
 }
 
 #[derive(Debug, Default)]
@@ -166,7 +171,12 @@ impl Fullfold {
     ///
     /// 首次启用会把图库中已有条目纳入待发创建；重复调用是幂等的，不重扫也不重传。
     pub fn sync_enable(&self) -> Result<SyncStatus> {
-        self.sync_enable_for_library(None)
+        self.sync_enable_for_library(None, SYNC_PROTOCOL_V1)
+    }
+
+    /// 显式选择同步协议版本启用本图库；已启用图库保持原版本，绝不静默升级。
+    pub fn sync_enable_with_protocol(&self, protocol: u32) -> Result<SyncStatus> {
+        self.sync_enable_for_library(None, protocol)
     }
 
     /// 显式创建云端图库时，先条件发布库头，再启用本地同步。
@@ -176,11 +186,31 @@ impl Fullfold {
         storage: &dyn SyncStorage,
         library_id: &str,
     ) -> Result<SyncStatus> {
-        ensure_remote_library(storage, library_id, true)?;
-        self.sync_enable_for_library(Some(library_id))
+        ensure_remote_library(storage, library_id, true, SYNC_PROTOCOL_V1)?;
+        self.sync_enable_for_library(Some(library_id), SYNC_PROTOCOL_V1)
     }
 
-    fn sync_enable_for_library(&self, expected_id: Option<&str>) -> Result<SyncStatus> {
+    /// 显式按指定协议创建云端图库并启用本地同步（仅全新隔离库/显式选择时使用）。
+    pub fn sync_enable_with_remote_protocol(
+        &self,
+        storage: &dyn SyncStorage,
+        library_id: &str,
+        protocol: u32,
+    ) -> Result<SyncStatus> {
+        ensure_remote_library(storage, library_id, true, protocol)?;
+        self.sync_enable_for_library(Some(library_id), protocol)
+    }
+
+    fn sync_enable_for_library(
+        &self,
+        expected_id: Option<&str>,
+        protocol: u32,
+    ) -> Result<SyncStatus> {
+        if !protocol_supported(protocol) {
+            return Err(CoreError::Unsupported(format!(
+                "不支持的同步协议版本：{protocol}（本机支持 1..={SYNC_PROTOCOL_LATEST}）"
+            )));
+        }
         let _guard = self.write_guard()?;
         let library_id = self.info().id;
         if expected_id.is_some_and(|expected| expected != library_id) {
@@ -198,6 +228,7 @@ impl Fullfold {
             &library_id,
             &device_id,
             &install_id,
+            protocol,
             initial,
         )?;
         crate::sync::record_library_change(self)?;
@@ -206,7 +237,7 @@ impl Fullfold {
 
     /// 空图库加入已有远端图库：采用远端图库身份并建立本设备同步状态，不写远端。
     ///
-    /// 非空图库、已启用同步或远端库头协议/身份非法时明确拒绝。
+    /// 非空图库、远端库头协议/身份非法时明确拒绝；已启用图库再次加入同一远端按幂等重连返回原状态。
     pub fn sync_join(&self, storage: &dyn SyncStorage) -> Result<SyncStatus> {
         let verify_local_empty = || -> Result<String> {
             let scanned = crate::index::scan(self.root());
@@ -234,22 +265,24 @@ impl Fullfold {
             Ok(disk_library.id)
         };
 
-        // 1) 本地预检：仅短持写锁，不等待远端。
+        // 1) 本地预检：仅短持写锁，不等待远端。已启用图库再次加入按幂等重连处理。
         let initial_library_id = {
             let _guard = self.write_guard()?;
             if SyncStore::exists(self.meta_path()) {
-                return Err(CoreError::Unsupported(
-                    "本图库已启用同步，不能重复加入".to_string(),
-                ));
+                let library_id = self.info().id;
+                let store = open_existing_store(self, &library_id)?;
+                (None, store.status()?, store.protocol())
+            } else {
+                let disk_id = verify_local_empty()?;
+                if self.info().id != disk_id {
+                    return Err(CoreError::Locked(
+                        "图库磁盘身份与已打开状态不一致，请重新打开图库".to_string(),
+                    ));
+                }
+                (Some(disk_id), SyncStatus::default(), 0)
             }
-            let disk_id = verify_local_empty()?;
-            if self.info().id != disk_id {
-                return Err(CoreError::Locked(
-                    "图库磁盘身份与已打开状态不一致，请重新打开图库".to_string(),
-                ));
-            }
-            disk_id
         };
+        let (initial_library_id, existing_status, existing_protocol) = initial_library_id;
 
         // 2) 只读库头 GET 在写锁外等待；期间本机剪藏/改名可正常完成。
         let header_bytes = storage
@@ -257,13 +290,13 @@ impl Fullfold {
             .ok_or_else(|| CoreError::NotFound("远端图库不存在，无法加入".to_string()))?;
         let header: RemoteLibrary = serde_json::from_slice(&header_bytes)
             .map_err(|error| CoreError::Corrupt(format!("远端库头损坏：{error}")))?;
-        if header.protocol > SYNC_PROTOCOL {
+        if header.protocol > SYNC_PROTOCOL_LATEST {
             return Err(CoreError::Unsupported(format!(
-                "远端协议版本过高：{}（本机支持 {SYNC_PROTOCOL}）",
-                header.protocol
+                "远端协议版本过高：{}（本机支持 {}..={}）",
+                header.protocol, SYNC_PROTOCOL_V1, SYNC_PROTOCOL_LATEST
             )));
         }
-        if header.protocol != SYNC_PROTOCOL {
+        if !protocol_supported(header.protocol) {
             return Err(CoreError::Unsupported(format!(
                 "不支持的远端协议版本：{}",
                 header.protocol
@@ -274,6 +307,17 @@ impl Fullfold {
         // 安装标识解析/创建失败时不得改写本地图库 ID。
         let install_id = resolve_install_id(self, true)?;
         let device_id = new_id("dev");
+
+        if existing_protocol != 0 {
+            // 已启用图库：读到远端库头后核对同一图库身份与协议版本，再幂等返回原状态。
+            validate_remote_library(&header, &self.info().id, existing_protocol)?;
+            return Ok(existing_status);
+        }
+        let Some(initial_library_id) = initial_library_id else {
+            return Err(CoreError::Unsupported(
+                "本图库已启用同步，不能重复加入".to_string(),
+            ));
+        };
 
         // 3) 真正修改前重新持写锁核对：仍未启用、仍为空、身份未变化。
         let guard = self.write_guard()?;
@@ -294,6 +338,7 @@ impl Fullfold {
             &header.library_id,
             &device_id,
             &install_id,
+            header.protocol,
             Vec::new(),
         )?;
         crate::sync::record_library_change(self)?;
@@ -363,7 +408,7 @@ impl Fullfold {
         let _sync = crate::sync::lock::acquire_library_sync(self, "推送")?;
 
         // 1) 仅本地：校验启用状态、恢复脏项、处理隔离重试并决定是否允许建远端库头。
-        let (library_id, allow_create) = {
+        let (library_id, allow_create, protocol) = {
             let _guard = self.write_guard()?;
             let library_id = self.info().id;
             if !SyncStore::exists(self.meta_path()) {
@@ -406,11 +451,16 @@ impl Fullfold {
             }
             let unblocked_count = store.unblocked_pending_count()?;
             let existing_inflight = store.get_inflight()?;
-            (library_id, existing_inflight.is_some() || unblocked_count > 0)
+            let protocol = store.protocol();
+            (
+                library_id,
+                existing_inflight.is_some() || unblocked_count > 0,
+                protocol,
+            )
         };
 
         // 2) 远端库头校验/初始化：不持图库写锁，等待期间本机剪藏/改名可正常落盘。
-        ensure_remote_library(storage, &library_id, allow_create)?;
+        ensure_remote_library(storage, &library_id, allow_create, protocol)?;
 
         // 3) 重读本地状态，选择/续传批次并在锁内快照附件字节；随后释放写锁上传。
         let mut allow_create = allow_create;
@@ -490,17 +540,17 @@ impl Fullfold {
                                 });
                             }
                             let batch = RemoteBatch {
-                                protocol: SYNC_PROTOCOL,
+                                protocol,
                                 library_id: current_id.clone(),
                                 device_id: store.device_id().to_string(),
                                 seq,
                                 changes,
                             };
-                            validate_batch(&batch, store.device_id(), seq, &current_id)?;
+                            validate_batch(&batch, store.device_id(), seq, &current_id, protocol)?;
                             (seq, batch)
                         }
                     };
-                    validate_batch(&batch, store.device_id(), seq, &current_id)?;
+                    validate_batch(&batch, store.device_id(), seq, &current_id, protocol)?;
                     let device_id = store.device_id().to_string();
                     let attachments = collect_batch_attachments(&batch);
                     let mut attachment_bytes: BTreeMap<String, Option<Vec<u8>>> =
@@ -551,7 +601,7 @@ impl Fullfold {
                 }
             }
             if need_create_header {
-                ensure_remote_library(storage, &library_id, true)?;
+                ensure_remote_library(storage, &library_id, true, protocol)?;
                 allow_create = true;
             }
         }
@@ -619,6 +669,7 @@ impl Fullfold {
             &prepared.library_id,
             &prepared.device_id,
             seq,
+            protocol,
         )?;
         // 批次与进度已提交后再增量更新共享轻量目录；目录内部按一致快照读取本地，
         // 网络写入阶段不持图库写锁，且跳过未提交草稿。
@@ -637,6 +688,15 @@ impl Fullfold {
                     self.library_push_archive(&store, &change.change_id, config)?;
                 meta_updates.push((LIBRARY_CONFIG_BASE.to_string(), json));
                 pending_updates.push((LIBRARY_ITEM_ID.to_string(), pending));
+                continue;
+            }
+            if matches!(change.body, ChangeBody::Purge { .. }) {
+                // 清空已在本地入队时生效；传输期间新产生的清空操作必须保留。
+                let pending = match store.get_pending(&change.item_id)? {
+                    Some(existing) if existing.stamp != change.change_id => Some(existing),
+                    _ => None,
+                };
+                pending_updates.push((change.item_id.clone(), pending));
                 continue;
             }
             let new_baseline = match &change.body {
@@ -674,7 +734,9 @@ impl Fullfold {
                     merge_baseline_attachments(&mut base.attachments, attachments);
                     base
                 }
-                ChangeBody::Library { .. } => unreachable!("已在前分支处理"),
+                ChangeBody::Library { .. } | ChangeBody::Purge { .. } => {
+                    unreachable!("已在前分支处理")
+                }
             };
             let pending = match self.locate(&change.item_id) {
                 Ok(located) => {
@@ -805,22 +867,26 @@ impl Fullfold {
         if !SyncStore::exists(self.meta_path()) {
             return Ok(false);
         }
-        let (self_device, cursors) = {
+        let (self_device, cursors, protocol) = {
             let store = open_existing_store(self, &library_id)?;
-            (store.device_id().to_string(), store.cursors()?)
+            (
+                store.device_id().to_string(),
+                store.cursors()?,
+                store.protocol(),
+            )
         };
         let bytes = storage
             .get(LIBRARY_KEY)?
             .ok_or_else(|| CoreError::NotFound("远端没有当前同步图库的库头".into()))?;
         let header: RemoteLibrary = serde_json::from_slice(&bytes)
             .map_err(|error| CoreError::Corrupt(format!("远端库头损坏：{error}")))?;
-        validate_remote_library(&header, &library_id)?;
+        validate_remote_library(&header, &library_id, protocol)?;
         for key in storage.list(DEVICES_PREFIX)? {
             let device = progress_device_id(&key)?;
             if device == self_device {
                 continue;
             }
-            let progress = read_device_progress(storage, &key, device, &library_id)?
+            let progress = read_device_progress(storage, &key, device, &library_id, protocol)?
                 .ok_or_else(|| CoreError::Corrupt(format!("远端设备进度缺失：{key}")))?;
             if progress.latest_seq > cursors.get(device).copied().unwrap_or(0) {
                 return Ok(true);
@@ -843,7 +909,7 @@ impl Fullfold {
         recovery_budget: AttachmentBudget,
     ) -> Result<PullReport> {
         let _sync = crate::sync::lock::acquire_library_sync(self, "拉取")?;
-        let (library_id, self_device, library_inflight) = {
+        let (library_id, self_device, library_inflight, protocol) = {
             let _guard = self.write_guard()?;
             let library_id = self.info().id;
             if !SyncStore::exists(self.meta_path()) {
@@ -860,7 +926,12 @@ impl Fullfold {
                     .iter()
                     .any(|change| change.item_id == LIBRARY_ITEM_ID)
             });
-            (library_id, store.device_id().to_string(), library_inflight)
+            (
+                library_id,
+                store.device_id().to_string(),
+                library_inflight,
+                store.protocol(),
+            )
         };
 
         // 网络：读取远端库头与设备进度，不持图库写锁。
@@ -869,7 +940,7 @@ impl Fullfold {
         };
         let header: RemoteLibrary = serde_json::from_slice(&header_bytes)
             .map_err(|error| CoreError::Corrupt(format!("远端库头损坏：{error}")))?;
-        validate_remote_library(&header, &library_id)?;
+        validate_remote_library(&header, &library_id, protocol)?;
         let progress_keys = storage.list(DEVICES_PREFIX)?;
         let mut device_latest: BTreeMap<String, u64> = BTreeMap::new();
         let mut self_listed = false;
@@ -879,14 +950,16 @@ impl Fullfold {
                 self_listed = true;
                 continue;
             }
-            let progress = read_device_progress(storage, &key, device, &library_id)?
-                .ok_or_else(|| CoreError::Corrupt(format!("远端设备进度缺失：{key}")))?;
+            let progress =
+                read_device_progress(storage, &key, device, &library_id, protocol)?
+                    .ok_or_else(|| CoreError::Corrupt(format!("远端设备进度缺失：{key}")))?;
             device_latest.insert(device.to_string(), progress.latest_seq);
         }
         // 先读取对端进度，再按本机的确切键确认发布；进行中配置不依赖列表是否刚好列到本机。
         let self_progress = if self_listed || library_inflight.is_some() {
             let key = progress_key(&self_device);
-            let progress = read_device_progress(storage, &key, &self_device, &library_id)?;
+            let progress =
+                read_device_progress(storage, &key, &self_device, &library_id, protocol)?;
             if self_listed && progress.is_none() {
                 return Err(CoreError::Corrupt(format!("远端设备进度缺失：{key}")));
             }
@@ -906,7 +979,13 @@ impl Fullfold {
                         inflight.seq
                     )));
                 }
-                validate_batch(&inflight.batch, &self_device, inflight.seq, &library_id)?;
+                validate_batch(
+                    &inflight.batch,
+                    &self_device,
+                    inflight.seq,
+                    &library_id,
+                    protocol,
+                )?;
                 self.recover_published_library_batch(storage, &inflight.batch)?;
             }
             let _guard = self.write_guard()?;
@@ -1062,7 +1141,7 @@ impl Fullfold {
                         .ok_or_else(|| CoreError::Corrupt(format!("远端缺失批次：{key}")))?;
                     let batch: RemoteBatch = serde_json::from_slice(&batch_bytes)
                         .map_err(|error| CoreError::Corrupt(format!("批次解析失败：{error}")))?;
-                    validate_batch(&batch, device, next_seq, &library_id)?;
+                    validate_batch(&batch, device, next_seq, &library_id, protocol)?;
                     let purged_items = self.locally_purged_batch_items(&batch)?;
                     let preflight = match self.preflight_attachments(
                         storage,
@@ -1161,6 +1240,22 @@ impl Fullfold {
                 item.device, item.seq
             )));
         }
+        report.remaining_recovery = purged::pending_retry_count(self.meta_path())?;
+        {
+            let _guard = self.write_guard()?;
+            if self.info().id != library_id {
+                return Err(CoreError::Corrupt(
+                    "同步期间图库身份发生变化，已中止本次拉取".to_string(),
+                ));
+            }
+            let store = open_existing_store(self, &library_id)?;
+            let mut remaining = 0usize;
+            for (device, latest) in &device_latest {
+                let cursor = store.get_cursor(device)?;
+                remaining = remaining.saturating_add(latest.saturating_sub(cursor) as usize);
+            }
+            report.remaining_batches = remaining;
+        }
         Ok(report)
     }
 
@@ -1197,7 +1292,10 @@ impl Fullfold {
         let store = open_existing_store(self, &batch.library_id)?;
         let mut purged = HashSet::new();
         for change in &batch.changes {
-            if matches!(change.body, ChangeBody::Library { .. }) {
+            if matches!(
+                change.body,
+                ChangeBody::Library { .. } | ChangeBody::Purge { .. }
+            ) {
                 continue;
             }
             match self.locate(&change.item_id) {
@@ -1222,23 +1320,24 @@ impl Fullfold {
         purged_items: &HashSet<String>,
     ) -> Result<PreflightOutcome> {
         let mut preflight = PreflightAttachments::default();
-        let mixed_batch = batch
-            .changes
-            .iter()
-            .any(|change| !purged_items.contains(&change.item_id));
+        let mixed_batch = batch.changes.iter().any(|change| {
+            !matches!(change.body, ChangeBody::Purge { .. })
+                && !purged_items.contains(&change.item_id)
+        });
         // 先预检必须落盘的普通对象，再处理清空条目的恢复引用；不依赖批次内条目顺序。
         // 同一哈希即使也被已清空条目引用，仍先按普通对象下载一次并在后段复用去重。
         let mut ordered_changes: Vec<&SyncChange> = batch
             .changes
             .iter()
-            .filter(|change| !purged_items.contains(&change.item_id))
+            .filter(|change| {
+                !matches!(change.body, ChangeBody::Purge { .. })
+                    && !purged_items.contains(&change.item_id)
+            })
             .collect();
-        ordered_changes.extend(
-            batch
-                .changes
-                .iter()
-                .filter(|change| purged_items.contains(&change.item_id)),
-        );
+        ordered_changes.extend(batch.changes.iter().filter(|change| {
+            !matches!(change.body, ChangeBody::Purge { .. })
+                && purged_items.contains(&change.item_id)
+        }));
         for change in ordered_changes {
             let purged_change = purged_items.contains(&change.item_id);
             for attachment in change.body.changed_attachments() {
@@ -1326,7 +1425,10 @@ impl Fullfold {
             let store = open_existing_store(self, &batch.library_id)?;
             let mut recovery = Vec::new();
             for change in &batch.changes {
-                if matches!(change.body, ChangeBody::Library { .. }) {
+                if matches!(
+                    change.body,
+                    ChangeBody::Library { .. } | ChangeBody::Purge { .. }
+                ) {
                     continue;
                 }
                 match self.locate(&change.item_id) {
@@ -1416,7 +1518,7 @@ impl Fullfold {
                         Err(error) => return Err(error),
                     }
                 }
-                ChangeBody::Library { .. } => {}
+                ChangeBody::Library { .. } | ChangeBody::Purge { .. } => {}
             }
         }
         Ok(true)
@@ -1472,6 +1574,12 @@ impl Fullfold {
                 ChangeBody::Library { config } => {
                     self.apply_remote_library(guard, store, config, &mut report)?;
                 }
+                ChangeBody::Purge {
+                    operation_id,
+                    item_ids,
+                } => {
+                    self.apply_remote_purge(store, change, operation_id, item_ids, &mut report)?;
+                }
             }
             report.changes += 1;
         }
@@ -1512,6 +1620,11 @@ impl Fullfold {
                     preflight.get_or_error(attachment)?;
                 }
                 let incoming_base = ChangeBase::default();
+                let existing_baseline_attachments = store
+                    .get_baseline(&item_id)?
+                    .map(|baseline| baseline.attachments)
+                    .unwrap_or_default();
+                protect_pending_recovery(store, &item_id, &existing_baseline_attachments)?;
                 let attachment_outcome = write_update_attachments(
                     &located.dir,
                     attachments,
@@ -1570,7 +1683,13 @@ impl Fullfold {
                 } else {
                     None
                 };
-                recompute_pending(store, &local, &item_dir, scanned, Some(&local_title_after))?;
+                recompute_pending_after_remote(
+                    store,
+                    &local,
+                    &item_dir,
+                    scanned,
+                    Some(&local_title_after),
+                )?;
                 report.items_updated += 1;
                 report.conflicts += conflicts;
                 Ok(())
@@ -1650,6 +1769,7 @@ impl Fullfold {
         let base = store
             .get_baseline(&item_id)?
             .unwrap_or_else(|| BaselineItem::from_local_item(&item));
+        let baseline_attachments_before = base.attachments.clone();
         let local_title = local_title_value(store, &item_id, &item, &base)?;
         let local_attachment_draft = has_pending_attachment_draft(store, &item_id)?;
         let (mut new_base, changed, mut conflicts, local_title_after) = apply_fields(
@@ -1666,6 +1786,9 @@ impl Fullfold {
             for attachment in attachments {
                 preflight.get_or_error(attachment)?;
             }
+            // 先持久化离线稿的完整同版引用，再允许远端附件覆盖本地文件；
+            // 保稿写入失败时保留本地修改并让同步报错重试。
+            protect_pending_recovery(store, &item_id, &baseline_attachments_before)?;
             let outcome = write_update_attachments(
                 &located.dir,
                 attachments,
@@ -1689,10 +1812,95 @@ impl Fullfold {
         } else {
             None
         };
-        recompute_pending(store, &item, &item_dir, scanned, Some(&local_title_after))?;
+        recompute_pending_after_remote(
+            store,
+            &item,
+            &item_dir,
+            scanned,
+            Some(&local_title_after),
+        )?;
         report.items_updated += 1;
         report.conflicts += conflicts;
         Ok(())
+    }
+
+    fn apply_remote_purge(
+        &self,
+        store: &SyncStore,
+        change: &SyncChange,
+        operation_id: &str,
+        item_ids: &[String],
+        _report: &mut BatchApplyReport,
+    ) -> Result<()> {
+        if store.protocol() < SYNC_PROTOCOL_V2 {
+            return Err(CoreError::Unsupported(
+                "协议 v1 图库不能应用清空操作".to_string(),
+            ));
+        }
+        if change.item_id != PURGE_ITEM_ID {
+            return Err(CoreError::Corrupt("清空操作保留 ID 错误".to_string()));
+        }
+        let mut ids = item_ids.to_vec();
+        ids.sort();
+        ids.dedup();
+        let was_dirty = self.mark_dirty()?;
+        let mut result = Ok(());
+        for id in &ids {
+            let outcome = (|| -> Result<()> {
+                let located = match self.locate(id) {
+                    Ok(located) => Some(located),
+                    Err(CoreError::NotFound(_)) => None,
+                    Err(error) => return Err(error),
+                };
+                // 先保留本机未同步草稿，再标记/确认清空；保存失败时保持原条目。
+                if let Some(located) = &located
+                    && store.get_pending(id)?.is_some()
+                {
+                    purged::preserve_conflict_draft(
+                        self.meta_path(),
+                        operation_id,
+                        id,
+                        &located.dir,
+                    )
+                    .map_err(|error| {
+                        CoreError::Io(std::io::Error::other(format!(
+                            "清空前保留本机未同步修改失败，已保留原条目，请重试：{error}"
+                        )))
+                    })?;
+                }
+                store.mark_local_purge(id)?;
+                let row = { self.db()?.row(id)? };
+                if let Some(row) = row {
+                    let canonical = crate::util::item_dir(self.root(), row.added_at, id);
+                    if canonical.is_dir() {
+                        fs::remove_dir_all(&canonical)?;
+                    }
+                    let trashed = self.meta_path().join("trash").join(id);
+                    if trashed.is_dir() {
+                        fs::remove_dir_all(&trashed)?;
+                    }
+                    self.db()?.delete(id)?;
+                } else if let Some(located) = &located
+                    && located.dir.is_dir()
+                {
+                    fs::remove_dir_all(&located.dir)?;
+                }
+                store.delete_pending(id)?;
+                store.clear_blocked(id)?;
+                store.clear_dirty(id)?;
+                let removed = vec![id.clone()];
+                store.remove_purge_ids_from_pending(&removed)?;
+                Ok(())
+            })();
+            if let Err(error) = outcome {
+                result = Err(error);
+                break;
+            }
+        }
+        if result.is_ok() {
+            self.finish_mutation(was_dirty)?;
+        }
+        result
     }
 
     fn apply_remote_library(
@@ -1771,19 +1979,25 @@ fn ensure_remote_library(
     storage: &dyn SyncStorage,
     library_id: &str,
     allow_create: bool,
+    protocol: u32,
 ) -> Result<()> {
     match storage.get(LIBRARY_KEY)? {
         Some(bytes) => {
             let header: RemoteLibrary = serde_json::from_slice(&bytes)
                 .map_err(|error| CoreError::Corrupt(format!("远端库头损坏：{error}")))?;
-            validate_remote_library(&header, library_id)
+            validate_remote_library(&header, library_id, protocol)
         }
         None => {
             if !allow_create {
                 return Ok(());
             }
+            if !protocol_supported(protocol) {
+                return Err(CoreError::Unsupported(format!(
+                    "不支持的同步协议版本：{protocol}"
+                )));
+            }
             let header = RemoteLibrary {
-                protocol: SYNC_PROTOCOL,
+                protocol,
                 library_id: library_id.to_string(),
             };
             let bytes = serde_json::to_vec_pretty(&header)
@@ -1791,13 +2005,13 @@ fn ensure_remote_library(
             match storage.put_if_version(LIBRARY_KEY, &bytes, None)? {
                 ConditionalPut::Written { .. } => Ok(()),
                 ConditionalPut::Conflict => {
-                    // 另一设备先完成库头初始化：重新读取并校验库身份，绝不覆盖成另一图库。
+                    // 另一设备先完成库头初始化：重新读取并校验库身份/协议版本，绝不覆盖。
                     let existing = storage.get(LIBRARY_KEY)?.ok_or_else(|| {
                         CoreError::Corrupt("远端库头条件初始化冲突但无法读回现有库头".to_string())
                     })?;
                     let header: RemoteLibrary = serde_json::from_slice(&existing)
                         .map_err(|error| CoreError::Corrupt(format!("远端库头损坏：{error}")))?;
-                    validate_remote_library(&header, library_id)
+                    validate_remote_library(&header, library_id, protocol)
                 }
             }
         }
@@ -1832,13 +2046,14 @@ fn read_device_progress(
     key: &str,
     device_id: &str,
     library_id: &str,
+    protocol: u32,
 ) -> Result<Option<DeviceProgress>> {
     let Some(bytes) = storage.get(key)? else {
         return Ok(None);
     };
     let progress: DeviceProgress = serde_json::from_slice(&bytes)
         .map_err(|error| CoreError::Corrupt(format!("远端设备进度损坏：{error}")))?;
-    validate_device_progress(&progress, device_id, library_id)?;
+    validate_device_progress(&progress, device_id, library_id, protocol)?;
     Ok(Some(progress))
 }
 
@@ -1847,9 +2062,10 @@ fn publish_progress(
     library_id: &str,
     device_id: &str,
     seq: u64,
+    protocol: u32,
 ) -> Result<()> {
     let key = progress_key(device_id);
-    if let Some(existing) = read_device_progress(storage, &key, device_id, library_id)? {
+    if let Some(existing) = read_device_progress(storage, &key, device_id, library_id, protocol)? {
         if existing.latest_seq == seq {
             return Ok(());
         }
@@ -1861,7 +2077,7 @@ fn publish_progress(
         }
     }
     let progress = DeviceProgress {
-        protocol: SYNC_PROTOCOL,
+        protocol,
         library_id: library_id.to_string(),
         device_id: device_id.to_string(),
         latest_seq: seq,
@@ -1879,24 +2095,68 @@ fn batch_key(device_id: &str, seq: u64) -> String {
     format!("{BATCHES_PREFIX}{device_id}/{seq}.json")
 }
 
+/// 远端附件即将覆盖本地文件前，先把已有待发离线稿的完整同版引用持久化。
+/// 写入失败时不覆盖本地文件，待发戳保持不变，重试不会产生重复变更。
+fn protect_pending_recovery(
+    store: &SyncStore,
+    item_id: &str,
+    baseline_attachments: &[AttachmentRef],
+) -> Result<()> {
+    let Some(mut pending) = store.get_pending(item_id)? else {
+        return Ok(());
+    };
+    let ChangeBody::Update {
+        base, attachments, ..
+    } = &mut pending.body
+    else {
+        return Ok(());
+    };
+    let mut recovery = base
+        .recovery_attachments
+        .clone()
+        .unwrap_or_else(|| baseline_attachments.to_vec());
+    merge_baseline_attachments(&mut recovery, attachments);
+    base.recovery_attachments = (!recovery.is_empty()).then_some(recovery);
+    store.put_pending(item_id, &pending)
+}
+
 fn prepare_pending_change(
     store: &SyncStore,
     item_id: &str,
     pending: PendingChange,
 ) -> Result<SyncChange> {
     let mut body = pending.body;
+    if let ChangeBody::Purge {
+        operation_id,
+        item_ids,
+    } = &mut body
+    {
+        *operation_id = pending.stamp.clone();
+        item_ids.sort();
+        item_ids.dedup();
+        return Ok(SyncChange {
+            change_id: pending.stamp,
+            item_id: PURGE_ITEM_ID.to_owned(),
+            device_version: pending.device_version,
+            body,
+        });
+    }
     let needs_recovery = body.needs_recovery_refs();
     if let ChangeBody::Update {
         base, attachments, ..
     } = &mut body
     {
         if needs_recovery {
-            // 增量比较与恢复引用必须使用同一提交者基线，不能依赖接收端最后一版。
-            let mut recovery = store.get_baseline(item_id)?.unwrap_or_default().attachments;
+            // 优先使用待发时已落盘的离线稿同版引用，不能用拉取后的基线替换它；
+            // 旧持久状态没有该字段时才回退到当前基线与增量合并。
+            let mut recovery = match &base.recovery_attachments {
+                Some(saved) => saved.clone(),
+                None => store.get_baseline(item_id)?.unwrap_or_default().attachments,
+            };
             merge_baseline_attachments(&mut recovery, attachments);
             base.recovery_attachments = (!recovery.is_empty()).then_some(recovery);
         } else {
-            // 纯标题等元数据不携带恢复引用，接收端也不为此发起恢复下载。
+            // 纯移入回收站不携带恢复引用，不替换已经保全的原稿。
             base.recovery_attachments = None;
         }
     }
@@ -2074,7 +2334,7 @@ fn has_pending_attachment_draft(store: &SyncStore, item_id: &str) -> Result<bool
         Some(pending) => match pending.body {
             ChangeBody::Update { attachments, .. } => !attachments.is_empty(),
             ChangeBody::Create { .. } => true,
-            ChangeBody::Library { .. } => false,
+            ChangeBody::Library { .. } | ChangeBody::Purge { .. } => false,
         },
         None => false,
     })
@@ -2397,7 +2657,8 @@ fn pending_after_baseline(
                 deleted_version: baseline.deleted_version.clone(),
                 fields: baseline.field_versions.clone(),
                 attachments: BTreeMap::new(),
-                recovery_attachments: None,
+                recovery_attachments: (!baseline.attachments.is_empty())
+                    .then_some(baseline.attachments.clone()),
             },
             attachments: Vec::new(),
         },
@@ -2414,6 +2675,7 @@ mod tests {
     use super::*;
     use crate::api::{Backend, ImportSource};
     use crate::sync::LocalDirStorage;
+    use crate::sync::protocol::SYNC_PROTOCOL;
     use crate::sync::storage::{BoundedAttempt, BoundedRead};
 
     fn png(seed: u8) -> Vec<u8> {
@@ -3960,9 +4222,11 @@ mod tests {
         }
         let budget = AttachmentBudget::with_limits(2, 40);
         let mut probes = Vec::new();
+        let mut saw_paused_remaining = false;
         for _ in 0..2 {
             let probe = CountingGetStorage::new(&remote);
-            library.sync_pull_with_budget(&probe, budget).unwrap();
+            let pull = library.sync_pull_with_budget(&probe, budget).unwrap();
+            saw_paused_remaining |= pull.remaining_batches > 0 || pull.remaining_recovery > 0;
             let gets = probe.attachment_gets();
             assert!(
                 gets.len() <= 2,
@@ -3988,17 +4252,28 @@ mod tests {
             .count();
         assert_eq!(pending_hits, 1, "待补只下载一次，不得重复读取");
 
+        let mut final_report = PullReport::default();
         for _ in 0..4 {
             let status = library.sync_status().unwrap();
             if status.cursors.get("peer_device").copied() == Some(5) {
                 break;
             }
             let probe = CountingGetStorage::new(&remote);
-            library.sync_pull_with_budget(&probe, budget).unwrap();
+            final_report = library.sync_pull_with_budget(&probe, budget).unwrap();
             assert!(probe.attachment_gets().len() <= 2);
             assert!(probe.attachment_bytes.get() <= 40);
             probes.push(probe);
         }
+        assert!(saw_paused_remaining, "分批收取未结束时报告必须带剩余任务");
+        assert_eq!(final_report.remaining_recovery, 0);
+        assert_eq!(
+            library
+                .sync_pull_with_budget(&CountingGetStorage::new(&remote), budget)
+                .unwrap()
+                .remaining_batches,
+            0,
+            "收齐后剩余批次数必须归零"
+        );
         assert_eq!(
             library
                 .sync_status()

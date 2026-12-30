@@ -357,6 +357,10 @@ impl AppView {
                         w.place_menu_open = false;
                     })
                     .is_some();
+                if back_to_switch {
+                    self.pending_cloud_join = None;
+                    self.pending_cloud_join_root = None;
+                }
                 if !back_to_switch {
                     self.close_welcome();
                 }

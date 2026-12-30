@@ -1994,6 +1994,10 @@ pub struct CloudSyncSummary {
     pub conflicts: usize,
     /// 当前被隔离的条目数。
     pub blocked_changes: usize,
+    /// 本轮分批收取暂停后仍未拉取的远端批次数。
+    pub remaining_batches: usize,
+    /// 本轮后仍未补齐原件的清空恢复任务数。
+    pub remaining_recovery: usize,
     /// 执行后的本地同步状态。
     pub status: CloudSyncStatus,
     /// 非致命提示（如仅剩被隔离条目）。

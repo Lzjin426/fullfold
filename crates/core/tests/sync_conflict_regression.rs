@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::thread;
 use std::time::Duration;
 
@@ -19,7 +20,7 @@ use fullfold_core::sync::{
 };
 use fullfold_core::{
     Backend, CaptureArticle, CaptureImage, CaptureKind, CapturePayload, CaptureSource, CoreError,
-    Filter, Fullfold, Highlight, Patch, QuietDoc, Sort,
+    CloudSyncAction, Filter, Fullfold, Highlight, Patch, QuietDoc, Sort,
 };
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
 use sha2::{Digest, Sha256};
@@ -1593,7 +1594,7 @@ fn mark_item_dirty(library: &Fullfold, id: &str) {
 }
 
 #[test]
-fn repair_title_only_update_keeps_recovery_offline_and_accepts_old_batch_field() {
+fn repair_title_only_update_recovers_peer_body_and_images_and_accepts_old_batch_field() {
     let root = tempfile::tempdir().unwrap();
     let devices = open_devices(root.path(), 2);
     let (a, b) = (&devices[0], &devices[1]);
@@ -1602,7 +1603,7 @@ fn repair_title_only_update_keeps_recovery_offline_and_accepts_old_batch_field()
     a.sync_push(&remote).unwrap();
     assert_eq!(b.sync_pull(&remote).unwrap().items_created, 1);
 
-    // 清空 A 的条目；B 只改标题，不应触发恢复网络请求。
+    // 清空 A 的条目；B 只改标题，应携带并保全 B 当时完整的正文与原图。
     a.trash(std::slice::from_ref(&id)).unwrap();
     a.sync_push(&remote).unwrap();
     assert_eq!(a.empty_trash().unwrap(), vec![id.clone()]);
@@ -1615,6 +1616,7 @@ fn repair_title_only_update_keeps_recovery_offline_and_accepts_old_batch_field()
         },
     )
     .unwrap();
+    let expected_refs = files_tree(b, &id);
     let push_probe = AttachmentOpsStorage::new(&remote);
     let pushed = b.sync_push(&push_probe).unwrap();
     assert_eq!(pushed.seq, Some(1));
@@ -1625,17 +1627,17 @@ fn repair_title_only_update_keeps_recovery_offline_and_accepts_old_batch_field()
 
     let peer = b.sync_status().unwrap().device_id.unwrap();
     let batch_key = format!("batches/{peer}/1.json");
-    let mut batch: serde_json::Value =
+    let batch: serde_json::Value =
         serde_json::from_slice(&remote.get(&batch_key).unwrap().unwrap()).unwrap();
     assert!(
         batch["changes"][0]["base"]
             .get("recovery_attachments")
-            .is_none(),
-        "新批次纯标题更新不应携带恢复引用：{batch}"
+            .is_some_and(|value| value.is_array()),
+        "标题更新也必须携带同版恢复引用：{batch}"
     );
     let pull_probe = AttachmentOpsStorage::new(&remote);
     assert_eq!(a.sync_pull(&pull_probe).unwrap().batches, 1);
-    assert!(pull_probe.attachment_gets().is_empty(), "纯标题不应触发恢复下载");
+    assert!(!pull_probe.attachment_gets().is_empty(), "清空恢复应取回标题更新携带的原件");
     assert!(a.item(&id).is_err() && a.trash_snapshot().unwrap().is_empty());
     let change_id = batch["changes"][0]["change_id"].as_str().unwrap();
     let manifest = a
@@ -1644,10 +1646,39 @@ fn repair_title_only_update_keeps_recovery_offline_and_accepts_old_batch_field()
         .join(".fullfold/sync/purge-recovery/manifests")
         .join(format!("{:x}.json", Sha256::digest(format!("{id}\n{change_id}"))));
     let record: serde_json::Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
-    assert_eq!(record["complete"], false);
-    assert_eq!(record["attachments"].as_array().unwrap().len(), 0);
+    assert_eq!(record["complete"], true);
+    let archive = a.info().root.join(".fullfold/sync/purge-recovery");
+    let attachments = record["attachments"].as_array().unwrap();
+    assert_eq!(attachments.len(), expected_refs.len());
+    let readme = fs::read_to_string(archive.join("README.txt")).unwrap();
+    assert!(readme.contains("manifests/") && readme.contains("objects/<sha256>"));
+    let retrieved = root.path().join("retrieved-by-readme");
+    for (path, bytes) in &expected_refs {
+        let entry = attachments
+            .iter()
+            .find(|entry| entry["path"] == path.as_str())
+            .unwrap_or_else(|| panic!("恢复清单缺少 {path}"));
+        let sha = format!("{:x}", Sha256::digest(bytes));
+        assert_eq!(entry["sha256"], sha.as_str(), "{path}");
+        let object = archive.join("objects").join(&sha);
+        assert_eq!(
+            fs::read(&object).unwrap(),
+            *bytes,
+            "恢复原件必须与 B 当时字节一致：{path}"
+        );
+        // 按 README/清单实际复制到新目录，确认正文与配图能直接取回。
+        let target = retrieved.join(path);
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::copy(&object, &target).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), *bytes);
+    }
+    assert_eq!(
+        fs::read(retrieved.join("files/content.md")).unwrap(),
+        expected_refs["files/content.md"],
+        "按恢复说明复制后应能直接打开当时正文并找到同版配图"
+    );
 
-    // 旧候选批次已经带了恢复字段：必须安全接收，仍不产生无必要的恢复下载。
+    // 旧候选批次已经带了恢复字段：兼容读取并同样按完整同版引用恢复。
     let root2 = tempfile::tempdir().unwrap();
     let devices2 = open_devices(root2.path(), 2);
     let (a2, b2) = (&devices2[0], &devices2[1]);
@@ -1666,17 +1697,18 @@ fn repair_title_only_update_keeps_recovery_offline_and_accepts_old_batch_field()
         },
     )
     .unwrap();
+    let expected_old_refs = files_tree(b2, &id2);
     let pushed2 = b2.sync_push(&remote2).unwrap();
     let peer2 = b2.sync_status().unwrap().device_id.unwrap();
     let key2 = format!("batches/{peer2}/{}.json", pushed2.seq.unwrap());
     let mut old_batch: serde_json::Value =
         serde_json::from_slice(&remote2.get(&key2).unwrap().unwrap()).unwrap();
-    let refs: Vec<serde_json::Value> = files_tree(b2, &id2)
-        .into_iter()
+    let refs: Vec<serde_json::Value> = expected_old_refs
+        .iter()
         .map(|(path, bytes)| {
             serde_json::json!({
                 "path": path,
-                "sha256": format!("{:x}", Sha256::digest(&bytes)),
+                "sha256": format!("{:x}", Sha256::digest(bytes)),
                 "bytes": bytes.len() as u64,
             })
         })
@@ -1693,8 +1725,17 @@ fn repair_title_only_update_keeps_recovery_offline_and_accepts_old_batch_field()
     ));
     let pull_probe2 = AttachmentOpsStorage::new(&remote2);
     assert_eq!(a2.sync_pull(&pull_probe2).unwrap().batches, 1);
-    assert!(pull_probe2.attachment_gets().is_empty());
+    assert!(!pull_probe2.attachment_gets().is_empty());
     assert!(a2.item(&id2).is_err() && a2.trash_snapshot().unwrap().is_empty());
+    let change_id2 = old_batch["changes"][0]["change_id"].as_str().unwrap();
+    let manifest2 = a2
+        .info()
+        .root
+        .join(".fullfold/sync/purge-recovery/manifests")
+        .join(format!("{:x}.json", Sha256::digest(format!("{id2}\n{change_id2}"))));
+    let record2: serde_json::Value = serde_json::from_slice(&fs::read(&manifest2).unwrap()).unwrap();
+    assert_eq!(record2["complete"], true);
+    assert_eq!(record2["attachments"].as_array().unwrap().len(), expected_old_refs.len());
 }
 
 #[test]
@@ -1841,4 +1882,436 @@ fn purged_recovery_records_unavailable_object_and_keeps_later_clips_moving() {
     assert!(a.sync_pull(&remote).unwrap().batches >= 1);
     assert!(a.item(&later_id).is_ok());
     assert!(a.item(&id).is_err());
+}
+
+fn run_production_sync(lib: &Fullfold, remote: &LocalDirStorage) {
+    let cancel = AtomicBool::new(false);
+    let summary = lib
+        .cloud_sync_run_with_storage(remote, CloudSyncAction::SyncNow, &cancel, &mut |_| {})
+        .unwrap_or_else(|error| panic!("生产同步路径失败：{error}"));
+    assert!(summary.status.enabled);
+}
+
+fn manifest_path_for(lib: &Fullfold, id: &str, change_id: &str) -> PathBuf {
+    lib.info()
+        .root
+        .join(".fullfold/sync/purge-recovery/manifests")
+        .join(format!("{:x}.json", Sha256::digest(format!("{id}\n{change_id}"))))
+}
+
+fn assert_manifest_matches_tree(
+    lib: &Fullfold,
+    id: &str,
+    change_id: &str,
+    expected: &BTreeMap<String, Vec<u8>>,
+) {
+    let manifest = manifest_path_for(lib, id, change_id);
+    let record: serde_json::Value =
+        serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    assert_eq!(record["complete"], true, "恢复清单必须完整：{}", manifest.display());
+    let entries = record["attachments"].as_array().unwrap();
+    assert_eq!(entries.len(), expected.len(), "恢复清单文件数应与当时版本一致");
+    let archive = lib.info().root.join(".fullfold/sync/purge-recovery/objects");
+    for (path, bytes) in expected {
+        let entry = entries
+            .iter()
+            .find(|entry| entry["path"] == path.as_str())
+            .unwrap_or_else(|| panic!("恢复清单缺少 {path}"));
+        let sha = format!("{:x}", Sha256::digest(bytes));
+        assert_eq!(entry["sha256"], sha.as_str(), "恢复哈希不一致：{path}");
+        assert_eq!(entry["bytes"], bytes.len() as u64, "恢复字节数不一致：{path}");
+        assert_eq!(
+            fs::read(archive.join(&sha)).unwrap(),
+            *bytes,
+            "恢复原件必须与当时字节逐字节一致：{path}"
+        );
+    }
+}
+
+fn read_pending_json(lib: &Fullfold, id: &str) -> serde_json::Value {
+    let conn = rusqlite::Connection::open(lib.info().root.join(".fullfold/sync/state.db")).unwrap();
+    let body: String = conn
+        .query_row("SELECT body FROM pending WHERE item_id = ?1", [id], |row| row.get(0))
+        .unwrap();
+    serde_json::from_str(&body).unwrap()
+}
+
+fn overwrite_pending_json(lib: &Fullfold, id: &str, body: &serde_json::Value) {
+    let conn = rusqlite::Connection::open(lib.info().root.join(".fullfold/sync/state.db")).unwrap();
+    conn.execute(
+        "UPDATE pending SET body = ?2 WHERE item_id = ?1",
+        rusqlite::params![id, serde_json::to_string(body).unwrap()],
+    )
+    .unwrap();
+}
+
+#[test]
+fn production_pull_first_purge_recovery_keeps_peer_old_body_with_new_image() {
+    let root = tempfile::tempdir().unwrap();
+    let devices = open_devices(root.path(), 2);
+    let (a, b) = (&devices[0], &devices[1]);
+    let remote = LocalDirStorage::new(root.path().join("remote"));
+    let id = capture_article(a, "# 共用旧正文\n\n图片配对。", 100, "首次来源配对");
+    run_production_sync(a, &remote);
+    run_production_sync(b, &remote);
+
+    let body_path = "files/content.md";
+    let b_dir = item_dir_of(b, &id);
+    let a_dir = item_dir_of(a, &id);
+    let old_body = fs::read(b_dir.join(body_path)).unwrap();
+    let old_tree = files_tree(b, &id);
+    let png_path = old_tree
+        .keys()
+        .find(|path| path.starts_with("files/inline/"))
+        .cloned()
+        .expect("文章应含正文配图");
+    let old_png = old_tree[&png_path].clone();
+
+    // 甲上传新正文后清空本地条目（生产先收后发）。
+    let new_body = "# 甲的新正文\n\n旧图不跟随甲正文。\n".as_bytes().to_vec();
+    assert_ne!(new_body, old_body);
+    fs::write(a_dir.join(body_path), &new_body).unwrap();
+    mark_item_dirty(a, &id);
+    run_production_sync(a, &remote);
+    a.trash(std::slice::from_ref(&id)).unwrap();
+    run_production_sync(a, &remote);
+    assert_eq!(a.empty_trash().unwrap(), vec![id.clone()]);
+    run_production_sync(a, &remote);
+
+    // 乙离线只换图；生产路径先拉取甲的正文更新与移入回收站，再推送图片更新。
+    let new_png = png_bytes(179);
+    assert_ne!(new_png, old_png);
+    fs::write(b_dir.join(&png_path), &new_png).unwrap();
+    mark_item_dirty(b, &id);
+    run_production_sync(b, &remote);
+
+    let b_device = b.sync_status().unwrap().device_id.unwrap();
+    let b_batch: RemoteBatch = serde_json::from_slice(
+        &remote
+            .get(&format!("batches/{b_device}/1.json"))
+            .unwrap()
+            .expect("乙应发布图片更新批次"),
+    )
+    .unwrap();
+    let ChangeBody::Update { attachments, .. } = &b_batch.changes[0].body else {
+        panic!("乙应推送更新");
+    };
+    assert_eq!(
+        attachments.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(),
+        vec![png_path.as_str()],
+        "乙只应上传换掉的图片，不重传正文"
+    );
+
+    // 甲再同步应先完整保稿，条目不复活。
+    run_production_sync(a, &remote);
+    assert!(a.item(&id).is_err());
+    assert!(a.trash_snapshot().unwrap().is_empty());
+    let change_id = &b_batch.changes[0].change_id;
+    let manifest = manifest_path_for(a, &id, change_id);
+    let record: serde_json::Value =
+        serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    assert_eq!(record["complete"], true);
+    let entries = record["attachments"].as_array().unwrap();
+    let body_entry = entries
+        .iter()
+        .find(|entry| entry["path"] == body_path)
+        .expect("恢复清单应有正文");
+    assert_eq!(
+        body_entry["sha256"],
+        format!("{:x}", Sha256::digest(&old_body)).as_str(),
+        "必须保留乙的旧正文而不是甲的新正文"
+    );
+    assert_ne!(
+        body_entry["sha256"],
+        format!("{:x}", Sha256::digest(&new_body)).as_str()
+    );
+    let png_entry = entries
+        .iter()
+        .find(|entry| entry["path"] == png_path.as_str())
+        .expect("恢复清单应有换后的图片");
+    assert_eq!(
+        png_entry["sha256"],
+        format!("{:x}", Sha256::digest(&new_png)).as_str()
+    );
+    let archive = a.info().root.join(".fullfold/sync/purge-recovery/objects");
+    assert_eq!(
+        fs::read(archive.join(body_entry["sha256"].as_str().unwrap())).unwrap(),
+        old_body
+    );
+    assert_eq!(
+        fs::read(archive.join(png_entry["sha256"].as_str().unwrap())).unwrap(),
+        new_png
+    );
+}
+
+#[test]
+fn production_pull_first_title_only_recovers_peer_body_and_images() {
+    let root = tempfile::tempdir().unwrap();
+    let devices = open_devices(root.path(), 2);
+    let (a, b) = (&devices[0], &devices[1]);
+    let remote = LocalDirStorage::new(root.path().join("remote"));
+    let id = capture_article(a, "# 共用旧正文\n\n只改标题测试。", 150, "标题原稿");
+    run_production_sync(a, &remote);
+    run_production_sync(b, &remote);
+
+    let old_body = fs::read(item_dir_of(b, &id).join("files/content.md")).unwrap();
+    let a_dir = item_dir_of(a, &id);
+    let new_body = "# 甲先改的新正文\n\n标题不改正文。\n".as_bytes().to_vec();
+    assert_ne!(new_body, old_body);
+    fs::write(a_dir.join("files/content.md"), &new_body).unwrap();
+    mark_item_dirty(a, &id);
+    run_production_sync(a, &remote);
+    a.trash(std::slice::from_ref(&id)).unwrap();
+    run_production_sync(a, &remote);
+    assert_eq!(a.empty_trash().unwrap(), vec![id.clone()]);
+    run_production_sync(a, &remote);
+
+    // 乙只改标题；同步前乙完整图文（旧正文+旧图）应作为找回原稿。
+    b.patch(
+        &id,
+        &fullfold_core::Patch {
+            title: Some("乙只改标题".to_string()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let expected_peer = files_tree(b, &id);
+    assert_eq!(expected_peer["files/content.md"], old_body);
+
+    run_production_sync(b, &remote);
+    let b_device = b.sync_status().unwrap().device_id.unwrap();
+    let b_batch: RemoteBatch = serde_json::from_slice(
+        &remote
+            .get(&format!("batches/{b_device}/1.json"))
+            .unwrap()
+            .expect("乙应发布标题更新批次"),
+    )
+    .unwrap();
+    assert!(matches!(
+        &b_batch.changes[0].body,
+        ChangeBody::Update { attachments, base, .. }
+            if attachments.is_empty() && base.recovery_attachments.is_some()
+    ));
+
+    run_production_sync(a, &remote);
+    assert!(a.item(&id).is_err());
+    assert!(a.trash_snapshot().unwrap().is_empty());
+    let change_id = &b_batch.changes[0].change_id;
+    assert_manifest_matches_tree(a, &id, change_id, &expected_peer);
+    let manifest = manifest_path_for(a, &id, change_id);
+    let record: serde_json::Value =
+        serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    let body_entry = record["attachments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["path"] == "files/content.md")
+        .unwrap();
+    assert_eq!(
+        body_entry["sha256"],
+        format!("{:x}", Sha256::digest(&old_body)).as_str(),
+        "只改标题也必须找回乙当时的旧正文"
+    );
+    assert_ne!(
+        body_entry["sha256"],
+        format!("{:x}", Sha256::digest(&new_body)).as_str()
+    );
+}
+
+#[test]
+fn production_pull_first_same_device_body_then_image_keeps_two_complete_versions() {
+    let root = tempfile::tempdir().unwrap();
+    let devices = open_devices(root.path(), 2);
+    let (a, b) = (&devices[0], &devices[1]);
+    let remote = LocalDirStorage::new(root.path().join("remote"));
+    let id = capture_article(a, "# 初版正文\n\n同端两版。", 160, "同端两版");
+    run_production_sync(a, &remote);
+    run_production_sync(b, &remote);
+
+    // 甲先清空，乙随后在同一条目上先更新正文，再只换图片。
+    a.trash(std::slice::from_ref(&id)).unwrap();
+    run_production_sync(a, &remote);
+    assert_eq!(a.empty_trash().unwrap(), vec![id.clone()]);
+    run_production_sync(a, &remote);
+
+    let b_dir = item_dir_of(b, &id);
+    let old_image_path = files_tree(b, &id)
+        .keys()
+        .find(|path| path.starts_with("files/inline/"))
+        .cloned()
+        .unwrap();
+    let old_image = fs::read(b_dir.join(&old_image_path)).unwrap();
+    let new_body = "# 乙改后的正文\n\n配图也对应。
+".as_bytes().to_vec();
+    fs::write(b_dir.join("files/content.md"), &new_body).unwrap();
+    mark_item_dirty(b, &id);
+    let expected_v1 = files_tree(b, &id);
+    run_production_sync(b, &remote);
+
+    let b_device = b.sync_status().unwrap().device_id.unwrap();
+    let batch_v1: RemoteBatch = serde_json::from_slice(
+        &remote
+            .get(&format!("batches/{b_device}/1.json"))
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    let change_v1 = &batch_v1.changes[0].change_id;
+    run_production_sync(a, &remote);
+    assert!(a.item(&id).is_err());
+    assert_manifest_matches_tree(a, &id, change_v1, &expected_v1);
+    let manifest_v1 = manifest_path_for(a, &id, change_v1);
+    let first_bytes = fs::read(&manifest_v1).unwrap();
+
+    let new_image = png_bytes(199);
+    assert_ne!(new_image, old_image);
+    fs::write(b_dir.join(&old_image_path), &new_image).unwrap();
+    mark_item_dirty(b, &id);
+    let expected_v2 = files_tree(b, &id);
+    assert_eq!(expected_v2["files/content.md"], new_body);
+    run_production_sync(b, &remote);
+
+    let batch_v2: RemoteBatch = serde_json::from_slice(
+        &remote
+            .get(&format!("batches/{b_device}/2.json"))
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    let change_v2 = &batch_v2.changes[0].change_id;
+    assert_ne!(change_v1, change_v2);
+    run_production_sync(a, &remote);
+    assert!(a.item(&id).is_err());
+    assert_eq!(
+        fs::read(&manifest_v1).unwrap(),
+        first_bytes,
+        "两次版本各自保留，后一版不得覆盖前一版清单"
+    );
+    assert_manifest_matches_tree(a, &id, change_v1, &expected_v1);
+    assert_manifest_matches_tree(a, &id, change_v2, &expected_v2);
+    assert_eq!(
+        expected_v1[&old_image_path].len(),
+        old_image.len(),
+        "第一版保存换图前的旧图"
+    );
+    assert_eq!(expected_v2[&old_image_path], new_image, "第二版保存新图");
+}
+
+#[test]
+fn protection_failure_keeps_local_edit_and_retry_reuses_same_stamp() {
+    let root = tempfile::tempdir().unwrap();
+    let devices = open_devices(root.path(), 2);
+    let (a, b) = (&devices[0], &devices[1]);
+    let remote = LocalDirStorage::new(root.path().join("remote"));
+    let id = capture_article(a, "# 保护失败旧正文\n\n仍应保留。", 170, "保护失败");
+    run_production_sync(a, &remote);
+    run_production_sync(b, &remote);
+
+    let body_path = "files/content.md";
+    let b_dir = item_dir_of(b, &id);
+    let old_body = fs::read(b_dir.join(body_path)).unwrap();
+    let png_path = files_tree(b, &id)
+        .keys()
+        .find(|path| path.starts_with("files/inline/"))
+        .cloned()
+        .unwrap();
+    let old_png = fs::read(b_dir.join(&png_path)).unwrap();
+
+    // 乙先有离线换图待发，再模拟旧状态缺少保护引用。
+    let new_png = png_bytes(189);
+    assert_ne!(new_png, old_png);
+    fs::write(b_dir.join(&png_path), &new_png).unwrap();
+    mark_item_dirty(b, &id);
+    b.sync_pull(&remote).unwrap();
+    let mut pending = read_pending_json(b, &id);
+    let stamp = pending["stamp"].as_str().unwrap().to_string();
+    pending["body"]["base"]
+        .as_object_mut()
+        .unwrap()
+        .remove("recovery_attachments");
+    overwrite_pending_json(b, &id, &pending);
+
+    // 甲上传新正文。
+    let new_body = "# 甲的新正文\n\n不能被覆盖丢失乙离线稿。\n".as_bytes().to_vec();
+    fs::write(item_dir_of(a, &id).join(body_path), &new_body).unwrap();
+    mark_item_dirty(a, &id);
+    run_production_sync(a, &remote);
+    a.trash(std::slice::from_ref(&id)).unwrap();
+    run_production_sync(a, &remote);
+    assert_eq!(a.empty_trash().unwrap(), vec![id.clone()]);
+    run_production_sync(a, &remote);
+
+    // 注入保护写入失败：拉取必须先报错并保留乙离线正文与图片文件。
+    let state = b.info().root.join(".fullfold/sync/state.db");
+    {
+        let conn = rusqlite::Connection::open(&state).unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER reject_pending_update BEFORE UPDATE ON pending
+             BEGIN SELECT RAISE(FAIL, 'injected protect failure'); END;
+             CREATE TRIGGER reject_pending_insert BEFORE INSERT ON pending
+             BEGIN SELECT RAISE(FAIL, 'injected protect failure'); END;",
+        )
+        .unwrap();
+    }
+    let cancel = AtomicBool::new(false);
+    let failed = b.cloud_sync_run_with_storage(
+        &remote,
+        CloudSyncAction::SyncNow,
+        &cancel,
+        &mut |_| {},
+    );
+    assert!(failed.is_err(), "保护离线稿写入失败时同步必须报错重试");
+    assert_eq!(fs::read(b_dir.join(body_path)).unwrap(), old_body);
+    assert_eq!(fs::read(b_dir.join(&png_path)).unwrap(), new_png);
+    assert_eq!(
+        read_pending_json(b, &id)["stamp"].as_str().unwrap(),
+        stamp,
+        "失败后待发稳定标识不变"
+    );
+    {
+        let conn = rusqlite::Connection::open(&state).unwrap();
+        conn.execute_batch(
+            "DROP TRIGGER reject_pending_update;
+             DROP TRIGGER reject_pending_insert;",
+        )
+        .unwrap();
+    }
+
+    // 去除故障后重试：先补齐保护再覆盖并推送，批次沿用同一变更标识。
+    run_production_sync(b, &remote);
+    let b_device = b.sync_status().unwrap().device_id.unwrap();
+    let b_batch: RemoteBatch = serde_json::from_slice(
+        &remote
+            .get(&format!("batches/{b_device}/1.json"))
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(b_batch.changes[0].change_id, stamp);
+    run_production_sync(a, &remote);
+    assert!(a.item(&id).is_err());
+    let manifest = manifest_path_for(a, &id, &stamp);
+    let record: serde_json::Value =
+        serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    assert_eq!(record["complete"], true);
+    let entries = record["attachments"].as_array().unwrap();
+    assert_eq!(
+        entries
+            .iter()
+            .find(|entry| entry["path"] == body_path)
+            .unwrap()["sha256"],
+        format!("{:x}", Sha256::digest(&old_body)).as_str()
+    );
+    assert_eq!(
+        entries
+            .iter()
+            .find(|entry| entry["path"] == png_path.as_str())
+            .unwrap()["sha256"],
+        format!("{:x}", Sha256::digest(&new_png)).as_str()
+    );
+    let manifests = fs::read_dir(manifest.parent().unwrap())
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .count();
+    assert_eq!(manifests, 1, "重试同一稳定标识不得生成重复清单");
 }

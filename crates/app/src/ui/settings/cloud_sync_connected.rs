@@ -408,6 +408,20 @@ impl AppView {
         if let Some(progress) = &self.cloud_sync.run.progress {
             status_lines.push(cloud_progress_text(progress));
         }
+        if self.cloud_sync.run.remaining_batches > 0
+            || self.cloud_sync.run.remaining_recovery > 0
+        {
+            status_lines.push(
+                crate::i18n::tf(
+                    "分批收取已暂停：还有 {} 批云端变更、{} 项清空恢复；点「立即同步」或等下一次自动检查继续。",
+                    &[
+                        ("0", format!("{}", self.cloud_sync.run.remaining_batches)),
+                        ("1", format!("{}", self.cloud_sync.run.remaining_recovery)),
+                    ],
+                )
+                .to_string(),
+            );
+        }
         if let Some(retry) = &self.cloud_sync.run.retry {
             status_lines.push(crate::i18n::tf(
                 "连接失败，将在约 {} 秒后进行第 {} / {} 次自动重试",

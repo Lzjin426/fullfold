@@ -387,7 +387,7 @@ fn change_affects_content(change: &SyncChange) -> bool {
                     .keys()
                     .any(|key| CONTENT_FIELDS.contains(&key.as_str()))
         }
-        ChangeBody::Library { .. } => false,
+        ChangeBody::Library { .. } | ChangeBody::Purge { .. } => false,
     }
 }
 
@@ -445,6 +445,7 @@ impl PreparedCatalog {
 
 struct CatalogSnapshot {
     library_id: String,
+    protocol: u32,
     device_id: String,
     cursors: BTreeMap<String, u64>,
     local_known_ids: BTreeSet<String>,
@@ -459,6 +460,7 @@ fn capture_full_snapshot(ff: &crate::backend::Fullfold) -> Result<CatalogSnapsho
     let store = open_existing_store(ff, &library_id)?;
     let status = store.status()?;
     let device_id = store.device_id().to_string();
+    let protocol = store.protocol();
     let unsynced = store.unsynced_item_ids()?;
     let scanned = crate::index::scan(ff.root());
     if scanned.failed > 0 {
@@ -485,6 +487,7 @@ fn capture_full_snapshot(ff: &crate::backend::Fullfold) -> Result<CatalogSnapsho
     }
     Ok(CatalogSnapshot {
         library_id,
+        protocol,
         device_id,
         cursors: status.cursors,
         local_known_ids,
@@ -508,7 +511,10 @@ fn capture_batch_snapshot(
     let unsynced = store.unsynced_item_ids()?;
     let mut changes = BTreeMap::new();
     for change in &batch.changes {
-        if matches!(change.body, ChangeBody::Library { .. }) {
+        if matches!(
+            change.body,
+            ChangeBody::Library { .. } | ChangeBody::Purge { .. }
+        ) {
             continue;
         }
         validate_item_id(&change.item_id)?;
@@ -569,7 +575,12 @@ fn ensure_remote_history_pulled(
             .ok_or_else(|| CoreError::Corrupt(format!("远端设备进度缺失：{key}")))?;
         let progress: DeviceProgress = serde_json::from_slice(&bytes)
             .map_err(|error| CoreError::Corrupt(format!("设备进度损坏：{error}")))?;
-        validate_device_progress(&progress, device, &snapshot.library_id)?;
+        validate_device_progress(
+            &progress,
+            device,
+            &snapshot.library_id,
+            snapshot.protocol,
+        )?;
         if device == snapshot.device_id {
             continue;
         }

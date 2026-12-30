@@ -186,6 +186,9 @@ pub(crate) struct AppView {
     pub translation: state::translation::TranslationState,
     /// 设置 → 云同步的界面态、内存凭据与非敏感偏好。
     pub cloud_sync: state::cloud_sync::CloudSyncState,
+    /// 非空库选择加入时，等待在既有新建入口选定新位置后下载的云端目标与目标根（仅本次会话内存）。
+    pub pending_cloud_join: Option<fullfold_core::CloudSyncTarget>,
+    pub pending_cloud_join_root: Option<std::path::PathBuf>,
     /// 云同步凭据存储入口（生产=系统安全存储；测试/devtools=隔离替身）。
     pub cloud_credentials: state::cloud_credentials::CredentialVault,
     /// 正文配图加入图库的跨文章流程状态（库代次隔离 / 待定位条目）。

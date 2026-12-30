@@ -315,6 +315,8 @@ pub struct CloudSyncRunUi {
     pub error: Option<String>,
     pub retry: Option<CloudSyncRetryInfo>,
     pub last_summary: Option<CloudSyncSummary>,
+    pub remaining_batches: usize,
+    pub remaining_recovery: usize,
 }
 
 /// 安全存储队列操作类型（界面按类型展示进度；实际载荷不实现 Debug 输出）。

@@ -22,7 +22,7 @@ use crate::api::{
     QuietVersion, Result, ScopeFilter, SearchGroups, Sort, TagCount,
     normalize_folder_color, normalize_tag_color, normalize_tag_name,
 };
-use crate::sync::{RemoteLibrary, SYNC_PROTOCOL, SyncStorage};
+use crate::sync::{RemoteLibrary, SYNC_PROTOCOL_LATEST, SYNC_PROTOCOL_V1, SYNC_PROTOCOL_V2, SyncStorage};
 use crate::sync::s3::{S3Config, S3Storage};
 use crate::sync::webdav::WebDavStorage;
 use crate::icon_style::{IconSpec, normalize_icon_spec, sanitize_icon_spec};
@@ -79,8 +79,58 @@ impl Fullfold {
         let sync_store = crate::sync::enabled(self)
             .then(|| crate::sync::open_existing_store(self, &self.info().id))
             .transpose();
-        let db = self.db()?;
         let mut outcome = DeleteOutcome::default();
+        let sync_store = match sync_store {
+            Ok(store) => store,
+            Err(error) => {
+                outcome.failed = ids.len();
+                outcome.error = Some(format!(
+                    "无法记录同步清空状态：{error}，已保留回收站内容，请重试"
+                ));
+                if let Err(e) = self.finish_mutation(was_dirty) {
+                    if outcome.error.is_none() {
+                        outcome.error = Some(e.to_string());
+                    }
+                }
+                return Ok(outcome);
+            }
+        };
+        let db = self.db()?;
+        let protocol_v2 = sync_store
+            .as_ref()
+            .is_some_and(|store| store.protocol() >= crate::sync::SYNC_PROTOCOL_V2);
+        let candidates: Vec<String> = if protocol_v2 {
+            let mut found = Vec::new();
+            for id in ids {
+                if let Some(row) = db.row(id)?
+                    && row.deleted_at.is_some()
+                {
+                    found.push(id.clone());
+                }
+            }
+            found
+        } else {
+            Vec::new()
+        };
+        if !candidates.is_empty() {
+            let queued = sync_store
+                .as_ref()
+                .expect("v2 已确认同步状态存在")
+                .queue_pending_purge(&candidates);
+            if let Err(error) = queued {
+                outcome.failed = candidates.len();
+                outcome.error = Some(format!(
+                    "无法记录云同步清空操作：{error}，已保留回收站内容，请重试"
+                ));
+                drop(db);
+                if let Err(e) = self.finish_mutation(was_dirty) {
+                    if outcome.error.is_none() {
+                        outcome.error = Some(e.to_string());
+                    }
+                }
+                return Ok(outcome);
+            }
+        }
         for id in ids {
             let result = (|| -> Result<bool> {
                 let Some(row) = db.row(id)? else { return Ok(false) };
@@ -88,9 +138,7 @@ impl Fullfold {
                     return Ok(false);
                 }
                 // 先记录本机清空意图；只有实际缺文件的条目才按清空处理。
-                if let Some(store) = &sync_store.as_ref().map_err(|error| {
-                    CoreError::Io(std::io::Error::other(format!("无法记录同步清空状态：{error}")))
-                })? {
+                if let Some(store) = &sync_store {
                     store.mark_local_purge(id)?;
                 }
                 let canonical = item_dir(&self.root, row.added_at, id);
@@ -102,6 +150,12 @@ impl Fullfold {
                     fs::remove_dir_all(&trashed)?;
                 }
                 db.delete(id)?;
+                if protocol_v2 {
+                    let store = sync_store.as_ref().expect("v2 同步状态存在");
+                    store.delete_pending(id)?;
+                    store.clear_blocked(id)?;
+                    store.clear_dirty(id)?;
+                }
                 Ok(true)
             })();
             match result {
@@ -116,6 +170,23 @@ impl Fullfold {
             }
         }
         drop(db);
+        if protocol_v2 && !candidates.is_empty() {
+            let deleted: std::collections::BTreeSet<&str> =
+                outcome.deleted.iter().map(String::as_str).collect();
+            let failed: Vec<String> = candidates
+                .into_iter()
+                .filter(|id| !deleted.contains(id.as_str()))
+                .collect();
+            if !failed.is_empty() {
+                if let Some(store) = &sync_store {
+                    if let Err(error) = store.remove_purge_ids_from_pending(&failed) {
+                        if outcome.error.is_none() {
+                            outcome.error = Some(format!("无法更新云同步清空集合：{error}"));
+                        }
+                    }
+                }
+            }
+        }
         if let Err(e) = self.finish_mutation(was_dirty) {
             if outcome.error.is_none() {
                 outcome.error = Some(e.to_string());
@@ -2651,75 +2722,7 @@ impl Backend for Fullfold {
             inner: &storage,
             cancel,
         };
-        progress(CloudSyncProgress::Connecting);
-        let mut summary = CloudSyncSummary::default();
-        match action {
-            CloudSyncAction::Create => {
-                let library_id = self.info().id;
-                preflight_create_remote(&guarded, &library_id)?;
-                self.sync_enable_with_remote(&guarded, &library_id)?;
-            }
-            CloudSyncAction::Join => {
-                let _ = self.sync_join(&guarded)?;
-            }
-            CloudSyncAction::SyncNow => {
-                if !self.cloud_sync_status()?.enabled {
-                    return Err(CoreError::Unsupported(
-                        "当前图库尚未启用同步，请先创建或加入云端图库".to_string(),
-                    ));
-                }
-            }
-            CloudSyncAction::RetryBlocked => {
-                if !self.cloud_sync_status()?.enabled {
-                    return Err(CoreError::Unsupported(
-                        "当前图库尚未启用同步，无法重试待处理变更".to_string(),
-                    ));
-                }
-                progress(CloudSyncProgress::RetryingBlocked);
-                let report = self.sync_retry_blocked(&guarded)?;
-                accumulate_push_report(&mut summary, &report);
-            }
-        }
-        check_cloud_sync_cancel(cancel)?;
-        progress(CloudSyncProgress::Pulling);
-        let pull = self.sync_pull(&guarded)?;
-        summary.pulled_batches = pull.batches;
-        summary.pulled_changes = pull.changes;
-        summary.items_created = pull.items_created;
-        summary.items_updated = pull.items_updated;
-        summary.conflicts = pull.conflicts;
-        let mut batch = 0usize;
-        loop {
-            check_cloud_sync_cancel(cancel)?;
-            progress(CloudSyncProgress::Pushing { batch });
-            match self.sync_push(&guarded) {
-                Ok(report) => {
-                    accumulate_push_report(&mut summary, &report);
-                    batch = batch.saturating_add(1);
-                    if report.has_more_pending {
-                        if batch > MAX_CLOUD_SYNC_PUSH_BATCHES {
-                            return Err(CoreError::Unsupported(format!(
-                                "同步批次超过上限（{MAX_CLOUD_SYNC_PUSH_BATCHES}），已停止避免忙循环"
-                            )));
-                        }
-                        continue;
-                    }
-                    break;
-                }
-                Err(error) => {
-                    if let Some(blocked) = blocked_only_sync_error(self, &error)? {
-                        summary.blocked_changes = blocked;
-                        summary.warnings.push(error.to_string());
-                        break;
-                    }
-                    return Err(error);
-                }
-            }
-        }
-        let status = self.cloud_sync_status()?;
-        summary.blocked_changes = status.blocked_changes;
-        summary.status = status;
-        Ok(summary)
+        self.cloud_sync_run_with_storage(&guarded, action, cancel, progress)
     }
 
     fn cloud_sync_conflicts(&self) -> Result<Vec<CloudSyncConflict>> {
@@ -3044,22 +3047,32 @@ fn accumulate_push_report(summary: &mut CloudSyncSummary, report: &crate::sync::
     summary.blocked_changes = report.blocked_changes;
 }
 
-fn preflight_create_remote(storage: &dyn SyncStorage, library_id: &str) -> Result<()> {
+fn preflight_create_remote(
+    storage: &dyn SyncStorage,
+    library_id: &str,
+    protocol: u32,
+) -> Result<()> {
     let Some(bytes) = storage.get("library.json")? else {
         return Ok(());
     };
     let header: RemoteLibrary = serde_json::from_slice(&bytes)
         .map_err(|error| CoreError::Corrupt(format!("远端库头损坏：{error}")))?;
-    if header.protocol > SYNC_PROTOCOL {
+    if header.protocol > SYNC_PROTOCOL_LATEST {
         return Err(CoreError::Unsupported(format!(
-            "远端协议版本过高：{}（本机支持 {SYNC_PROTOCOL}）",
-            header.protocol
+            "远端协议版本过高：{}（本机支持 {}..={}）",
+            header.protocol, SYNC_PROTOCOL_V1, SYNC_PROTOCOL_LATEST
         )));
     }
-    if header.protocol != SYNC_PROTOCOL {
+    if header.protocol != SYNC_PROTOCOL_V1 && header.protocol != SYNC_PROTOCOL_V2 {
         return Err(CoreError::Unsupported(format!(
             "不支持的远端协议版本：{}",
             header.protocol
+        )));
+    }
+    if header.protocol != protocol {
+        return Err(CoreError::Unsupported(format!(
+            "远端图库协议版本 {} 与本机图库版本 {} 不一致，已拒绝覆盖",
+            header.protocol, protocol
         )));
     }
     if header.library_id != library_id {
@@ -3538,6 +3551,105 @@ fn initial_status(folders: &[FolderId]) -> ItemStatus {
 }
 
 impl Fullfold {
+    /// 云同步共享生产路径（创建/加入/先拉取再分批推送），存储可注入用于隔离回归。
+    pub fn cloud_sync_run_with_storage(
+        &self,
+        storage: &dyn SyncStorage,
+        action: CloudSyncAction,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(CloudSyncProgress),
+    ) -> Result<CloudSyncSummary> {
+        if self.read_only {
+            return Err(CoreError::Unsupported(
+                "只读资料库不能启用或执行云同步".to_string(),
+            ));
+        }
+        check_cloud_sync_cancel(cancel)?;
+        progress(CloudSyncProgress::Connecting);
+        let mut summary = CloudSyncSummary::default();
+        match action {
+            CloudSyncAction::Create => {
+                let library_id = self.info().id;
+                let protocol = if crate::sync::enabled(self) {
+                    crate::sync::open_existing_store(self, &library_id)?.protocol()
+                } else {
+                    SYNC_PROTOCOL_V1
+                };
+                preflight_create_remote(storage, &library_id, protocol)?;
+                self.sync_enable_with_remote_protocol(storage, &library_id, protocol)?;
+            }
+            CloudSyncAction::Join => {
+                let _ = self.sync_join(storage)?;
+            }
+            CloudSyncAction::SyncNow => {
+                if !self.cloud_sync_status()?.enabled {
+                    return Err(CoreError::Unsupported(
+                        "当前图库尚未启用同步，请先创建或加入云端图库".to_string(),
+                    ));
+                }
+            }
+            CloudSyncAction::RetryBlocked => {
+                if !self.cloud_sync_status()?.enabled {
+                    return Err(CoreError::Unsupported(
+                        "当前图库尚未启用同步，无法重试待处理变更".to_string(),
+                    ));
+                }
+                progress(CloudSyncProgress::RetryingBlocked);
+                let report = self.sync_retry_blocked(storage)?;
+                accumulate_push_report(&mut summary, &report);
+            }
+        }
+        check_cloud_sync_cancel(cancel)?;
+        progress(CloudSyncProgress::Pulling);
+        let pull = self.sync_pull(storage)?;
+        summary.pulled_batches = pull.batches;
+        summary.pulled_changes = pull.changes;
+        summary.items_created = pull.items_created;
+        summary.items_updated = pull.items_updated;
+        summary.conflicts = pull.conflicts;
+        summary.remaining_batches = pull.remaining_batches;
+        summary.remaining_recovery = pull.remaining_recovery;
+        if summary.remaining_batches > 0 || summary.remaining_recovery > 0 {
+            summary.warnings.push(format!(
+                "分批收取暂停：还有 {} 批云端变更、{} 项清空恢复待下一次同步继续",
+                summary.remaining_batches, summary.remaining_recovery
+            ));
+        }
+        let mut batch = 0usize;
+        loop {
+            check_cloud_sync_cancel(cancel)?;
+            progress(CloudSyncProgress::Pushing { batch });
+            match self.sync_push(storage) {
+                Ok(report) => {
+                    accumulate_push_report(&mut summary, &report);
+                    batch = batch.saturating_add(1);
+                    if report.has_more_pending {
+                        if batch > MAX_CLOUD_SYNC_PUSH_BATCHES {
+                            return Err(CoreError::Unsupported(format!(
+                                "同步批次超过上限（{MAX_CLOUD_SYNC_PUSH_BATCHES}），已停止避免忙循环"
+                            )));
+                        }
+                        continue;
+                    }
+                    break;
+                }
+                Err(error) => {
+                    if let Some(blocked) = blocked_only_sync_error(self, &error)? {
+                        summary.blocked_changes = blocked;
+                        summary.warnings.push(error.to_string());
+                        break;
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        let status = self.cloud_sync_status()?;
+        summary.blocked_changes = status.blocked_changes;
+        summary.status = status;
+        Ok(summary)
+    }
+
+
     /// 主色元数据后台回填一步：读取旧版本条目的原图 / 封面重算色板并写回 `item.json`
     /// 与派生索引。返回本批实际处理条数，0 表示已全部升级到当前版本。
     ///

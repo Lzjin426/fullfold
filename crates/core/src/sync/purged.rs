@@ -12,7 +12,7 @@ use crate::api::{CoreError, Result};
 use crate::sync::engine::{ATTACHMENTS_PREFIX, AttachmentPreflightFailure, PreflightAttachments};
 use crate::sync::protocol::{
     AttachmentBudget, AttachmentRef, ChangeBody, SyncChange, validate_attachment_path,
-    validate_sha256,
+    validate_item_id, validate_sha256,
 };
 use crate::sync::storage::{BoundedObject, SyncStorage};
 use crate::util::{atomic_write, atomic_write_json, hex_lower, sha256_file};
@@ -112,6 +112,55 @@ fn pending_path(archive: &Path, item_id: &str, change_id: &str) -> PathBuf {
     retry_dir(archive).join(format!("{}.json", receipt_stem(item_id, change_id)))
 }
 
+/// 仍等待补取原件的恢复任务数；只读取持久待补目录，不扫描图库或清单。
+pub(super) fn pending_retry_count(meta: &Path) -> Result<usize> {
+    let retry = retry_dir(&archive_dir(meta));
+    match fs::symlink_metadata(&retry) {
+        Ok(meta) if meta.file_type().is_dir() => {}
+        Ok(_) => return Err(CoreError::Corrupt("同步恢复待补目录不是普通目录".into())),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(error.into()),
+    }
+    let mut count = 0usize;
+    for entry in fs::read_dir(&retry)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        if file_type.is_dir() {
+            return Err(CoreError::Corrupt("同步恢复待补记录不是普通文件".into()));
+        }
+        if file_type.is_file() && entry.path().extension().is_some_and(|ext| ext == "json") {
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
+fn write_recovery_readme(archive: &Path) -> Result<()> {
+    let readme = archive.join("README.txt");
+    let body = "Fullfold 同步清空恢复文件取回说明\n\
+\n\
+本目录保存对端修改过、但本机已清空的条目原稿；条目不会自动回到图库。\n\
+\n\
+1. 打开 manifests/ 下的 .json 清单，按其中的 change.item_id 与 change.change_id 找到目标版本。\n\
+2. complete=true 表示清单完整覆盖当时版本的正文/配图引用。新建一个空目录，把清单 attachments 中每个文件从本目录 objects/<sha256> 复制到该空目录的 <path>（保留 files/ 相对路径）；打开空目录里的 files/content.md 即可看到对应配图。\n\
+3. complete=false 或缺少 complete 字段表示这是旧记录或原件尚未补齐：清单 attachments 中列出的都是已核实文件，可按同样方法取出；missing 列出缺失或不完整的 path、sha256 与原因，缺失内容无法由该记录还原，不要从其他版本拼凑。\n\
+4. 若对象暂时缺失，下一次正常同步会继续补取；补完后清单会更新。\n\
+5. 本目录位于图库的 .fullfold/sync/purge-recovery/ 下，所有文件只在本地，不删除远端对象。\n";
+    atomic_write(&readme, body.as_bytes())?;
+    Ok(())
+}
+
+fn ensure_recovery_dirs(meta: &Path) -> Result<PathBuf> {
+    let archive = archive_dir(meta);
+    checked_directory(&archive, true)?;
+    checked_directory(&archive.join("objects"), true)?;
+    checked_directory(&archive.join("manifests"), true)?;
+    if !archive.join("README.txt").is_file() {
+        write_recovery_readme(&archive)?;
+    }
+    Ok(archive)
+}
+
 fn checked_directory(path: &Path, create: bool) -> Result<bool> {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_dir() => Ok(true),
@@ -176,6 +225,99 @@ fn read_progress(archive: &Path, change: &SyncChange) -> Result<Option<RecoveryP
         return Err(CoreError::Corrupt("同步恢复进度与原始变更不一致".into()));
     }
     Ok(Some(progress))
+}
+
+/// 接收对端清空操作前，把本机未同步修改的完整条目快照持久化到稳定路径。
+/// 目录按 `(operation_id, item_id)` 确定；失败重试覆盖同一目录，不生成重复副本。
+pub(super) fn preserve_conflict_draft(
+    meta: &Path,
+    operation_id: &str,
+    item_id: &str,
+    item_dir: &Path,
+) -> Result<PathBuf> {
+    validate_item_id(item_id)?;
+    if operation_id.is_empty() {
+        return Err(CoreError::Corrupt("清空操作标识为空".to_string()));
+    }
+    let sync_dir = meta.join("sync");
+    checked_directory(&sync_dir, false)?;
+    let root = sync_dir.join("purge-conflicts");
+    checked_directory(&root, true)?;
+    let operation_key = hex_lower(&Sha256::digest(operation_id.as_bytes()));
+    let op_dir = root.join(operation_key);
+    checked_directory(&op_dir, true)?;
+    let target = op_dir.join(item_id);
+    match fs::symlink_metadata(&target) {
+        Ok(meta) if meta.file_type().is_dir() => return Ok(target),
+        Ok(_) => return Err(CoreError::Corrupt("清空冲突稿目标不是普通目录".into())),
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    let staging = op_dir.join(format!(".{item_id}.tmp"));
+    if staging.exists() {
+        fs::remove_dir_all(&staging)?;
+    }
+    fs::create_dir(&staging)?;
+    let build = (|| -> Result<()> {
+        let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+        for entry in walkdir::WalkDir::new(item_dir)
+            .follow_links(false)
+            .sort_by_file_name()
+        {
+            let entry = entry.map_err(|error| {
+                CoreError::Io(std::io::Error::other(format!(
+                    "扫描清空冲突稿失败：{error}"
+                )))
+            })?;
+            if !entry.file_type().is_file() {
+                if entry.file_type().is_symlink() {
+                    return Err(CoreError::Corrupt(
+                        "清空冲突稿含符号链接，已拒绝保存".into(),
+                    ));
+                }
+                continue;
+            }
+            let rel = entry
+                .path()
+                .strip_prefix(item_dir)
+                .map_err(|_| CoreError::Corrupt("清空冲突稿路径越界".into()))?
+                .to_string_lossy()
+                .replace('\\', "/");
+            let bytes = fs::read(entry.path())?;
+            entries.push((rel, bytes));
+        }
+        let mut files = Vec::new();
+        for (rel, bytes) in &entries {
+            let destination = staging.join(rel);
+            if let Some(parent) = destination.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            atomic_write(&destination, bytes)?;
+            files.push(serde_json::json!({
+                "path": rel,
+                "sha256": hex_lower(&Sha256::digest(bytes)),
+                "bytes": bytes.len() as u64,
+            }));
+        }
+        atomic_write_json(
+            &staging.join("manifest.json"),
+            &serde_json::json!({
+                "operation_id": operation_id,
+                "item_id": item_id,
+                "files": files,
+            }),
+        )?;
+        Ok(())
+    })();
+    if let Err(error) = build {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(error);
+    }
+    if let Err(error) = fs::rename(&staging, &target) {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(error.into());
+    }
+    Ok(target)
 }
 
 pub(super) fn receipt_attachments(
@@ -304,12 +446,9 @@ pub(super) fn preserve(
     used: &mut DownloadUsage,
     defer_on_budget: bool,
 ) -> Result<PreserveStatus> {
-    let archive = archive_dir(meta);
-    let objects = archive.join("objects");
     checked_directory(&meta.join("sync"), false)?;
-    checked_directory(&archive, true)?;
-    checked_directory(&objects, true)?;
-    checked_directory(&archive.join("manifests"), true)?;
+    let archive = ensure_recovery_dirs(meta)?;
+    let objects = archive.join("objects");
 
     if read_receipt(&archive, change)?.is_some() {
         return Ok(PreserveStatus::Ready);
@@ -331,18 +470,16 @@ pub(super) fn preserve(
                     .is_some_and(|deleted| deleted.value.is_some());
             if deletion_only {
                 (&[][..], true)
-            } else if !change.body.needs_recovery_refs() {
-                // 纯元数据更新（含旧候选批次已携带恢复字段）：不发起恢复网络请求。
-                (attachments.as_slice(), false)
             } else if let Some(recovery) = &base.recovery_attachments {
+                // 写入端提供的完整同版引用（含标题/元数据编辑）可核对整份原稿。
                 (recovery.as_slice(), true)
             } else {
                 // 旧批次没有完整引用：只保存本批次明确变化的文件。
                 (attachments.as_slice(), false)
             }
         }
-        ChangeBody::Library { .. } => {
-            return Err(CoreError::Corrupt("图库配置没有条目原稿".into()));
+        ChangeBody::Library { .. } | ChangeBody::Purge { .. } => {
+            return Err(CoreError::Corrupt("该变更类型没有条目原稿".into()));
         }
     };
     for file in plan {
