@@ -28,6 +28,39 @@ function isTrackingParam(key: string): boolean {
 
 type ParamDropMode = 'none' | 'sensitive' | 'tracking';
 
+const MAX_STRUCTURE_STEPS = 48;
+const MAX_PERCENT_LAYERS = 40;
+const MAX_SCAN_DEPTH = 64;
+const MAX_VIEW_TOTAL_BYTES = 64 * 1024 * 1024;
+const SMALL_PUNCT_MAP: Record<number, string> = {
+  0xfe50: ',',
+  0xfe51: ',',
+  0xfe52: '.',
+  0xfe54: ';',
+  0xfe55: ':',
+  0xfe56: '?',
+  0xfe57: '!',
+  0xfe58: '-',
+  0xfe59: '(',
+  0xfe5a: ')',
+  0xfe5b: '{',
+  0xfe5c: '}',
+  0xfe5d: '[',
+  0xfe5e: ']',
+  0xfe5f: '#',
+  0xfe60: '&',
+  0xfe61: '*',
+  0xfe62: '+',
+  0xfe63: '-',
+  0xfe64: '<',
+  0xfe65: '>',
+  0xfe66: '=',
+  0xfe68: String.fromCharCode(92),
+  0xfe69: '$',
+  0xfe6a: '%',
+  0xfe6b: '@',
+};
+
 function isSensitiveXsecParam(key: string): boolean {
   const lower = key.trim().toLowerCase();
   return lower === 'xsec_token' || lower === 'xsec_source';
@@ -39,14 +72,22 @@ function shouldDropParamKey(key: string, mode: ParamDropMode): boolean {
   return isTrackingParam(key);
 }
 
-function decodeKeyForMatch(raw: string): string {
-  let key = decodeHtmlEntitiesLite(raw.trim());
-  for (let i = 0; i < 12; i += 1) {
-    const next = percentDecodeOnce(key);
-    if (next === key) break;
-    key = next;
+function decodeMatchFixpoint(raw: string): string {
+  if (isAsciiString(raw) && !raw.includes('&') && !raw.includes('%')) return raw;
+  let current = raw;
+  for (let i = 0; i < MAX_STRUCTURE_STEPS; i += 1) {
+    const before = current;
+    const mapped = mapHostUnicode(current);
+    const entities = decodeHtmlEntitiesLite(mapped);
+    const percent = percentDecodeOnce(entities);
+    current = percent;
+    if (current === before) break;
   }
-  return key.trim();
+  return current;
+}
+
+function decodeKeyForMatch(raw: string): string {
+  return decodeMatchFixpoint(raw.trim()).trim();
 }
 
 /**
@@ -376,6 +417,8 @@ function mapHostUnicode(input: string): string {
       out += String.fromCodePoint(code - 0xfee0);
     } else if (code === 0x3000) {
       out += ' ';
+    } else if (code >= 0xfe50 && code <= 0xfe6b) {
+      out += SMALL_PUNCT_MAP[code] ?? ch;
     } else {
       out += ch;
     }
@@ -419,8 +462,8 @@ function textLayerMentionsXhsUrl(text: string): boolean {
 
 function textMentionsXhsUrl(text: string): boolean {
   if (!text) return false;
-  let current = decodeHtmlEntitiesLite(text);
-  for (let i = 0; i <= 12; i += 1) {
+  let current = decodeMatchFixpoint(text);
+  for (let i = 0; i <= MAX_STRUCTURE_STEPS; i += 1) {
     if (textLayerMentionsXhsUrl(current)) return true;
     const next = percentDecodeOnce(current);
     if (next === current) break;
@@ -443,15 +486,16 @@ function extractHostRaw(authority: string): string {
 }
 
 function classifyHost(rawHost: string): HostClass {
-  let decoded = decodeHtmlEntitiesLite(rawHost);
-  for (let i = 0; i < 8; i += 1) {
-    const next = percentDecodeOnce(decoded);
-    if (next === decoded) break;
-    decoded = next;
-  }
-  const mapped = mapHostUnicode(decoded);
+  const mapped = decodeMatchFixpoint(rawHost);
   const trimmed = mapped.trim().replace(/^\.+|\.+$/g, '').toLowerCase();
-  if (!trimmed || /[\s -]/.test(trimmed) || /[/?#]/.test(trimmed)) return 'uncertain';
+  if (
+    !trimmed ||
+    /[\s -]/.test(trimmed) ||
+    /[/?#]/.test(trimmed) ||
+    trimmed.includes('..')
+  ) {
+    return 'uncertain';
+  }
   try {
     const parsed = new URL(`http://${trimmed}/`);
     const normalized = parsed.hostname.replace(/\.+$/g, '').toLowerCase();
@@ -570,7 +614,7 @@ function scrubNestedValue(
   depth: number,
   mode: ParamDropMode,
 ): [string, boolean] {
-  if (!raw || depth > 30) return [raw, false];
+  if (!raw || depth > MAX_SCAN_DEPTH) return [raw, false];
   const direct = scrubXhsUrlTextDepth(raw, depth + 1);
   if (direct !== raw) return [direct, true];
   const layered = scrubLayeredPercentUrls(raw, depth + 1);
@@ -729,7 +773,7 @@ function scrubQueryTokenSegments(
   mode: ParamDropMode,
   depth: number,
 ): [string, boolean] {
-  if (!raw || depth > 30) return [raw, false];
+  if (!raw || depth > MAX_SCAN_DEPTH) return [raw, false];
   const [layers, steps] = decodeLayers(raw, 24);
   const view = layers[layers.length - 1] ?? '';
   if (!view) return [raw, false];
@@ -821,7 +865,7 @@ function scrubQueryParts(
   mode: ParamDropMode,
   depth: number,
 ): [string, boolean] {
-  if (!raw || depth > 30) return [raw, false];
+  if (!raw || depth > MAX_SCAN_DEPTH) return [raw, false];
   const rawTokens: Array<[number, number]> = [];
   let tokenStart = 0;
   let i = 0;
@@ -971,7 +1015,7 @@ function collectDecodedCandidateRedactions(
   out: ByteSpan[],
   allowBare = false,
 ): void {
-  if (depth > 30 || start >= end) return;
+  if (depth > MAX_SCAN_DEPTH || start >= end) return;
   const candidate = decoded.slice(start, end);
   const lower = candidate.toLowerCase();
   const singleSlash = candidate.startsWith('/') && !candidate.startsWith('//');
@@ -1064,7 +1108,7 @@ function collectDecodedLayerRedactions(
   out: ByteSpan[],
   origin?: EscapeOrigin,
 ): void {
-  if (!decoded || depth > 30) return;
+  if (!decoded || depth > MAX_SCAN_DEPTH) return;
   const lower = decoded.toLowerCase();
   const allowedFor = (start: number, candidateEnd: number): boolean => {
     if (!origin) return true;
@@ -1229,7 +1273,7 @@ function decodeEscapesWithMap(input: string): [string, ByteSpan[]] {
 }
 
 function scrubEscapedUrls(raw: string, depth: number): string {
-  if (!raw.includes('\\') || depth > 30) return raw;
+  if (!raw.includes('\\') || depth > MAX_SCAN_DEPTH) return raw;
   const [decoded, map] = decodeEscapesWithMap(raw);
   if (decoded === raw) return raw;
   const spans: ByteSpan[] = [];
@@ -1252,7 +1296,7 @@ function scrubLayeredPercentUrlsWith(
   depth: number,
   pathMode: ParamDropMode | null,
 ): string {
-  if (depth > 30 || !raw) return raw;
+  if (depth > MAX_SCAN_DEPTH || !raw) return raw;
   const hasInnerParams =
     pathMode !== null &&
     pathMode !== 'none' &&
@@ -1311,26 +1355,41 @@ function prefixCleanableCandidate(text: string): boolean {
 }
 
 function decodedPrefixCleanable(raw: string, start: number): boolean {
-  let current = decodeHtmlEntitiesLite(raw.slice(start, start + 512));
-  for (let i = 0; i < 12; i += 1) {
+  let current = raw.slice(start, start + 512);
+  for (let i = 0; i < MAX_STRUCTURE_STEPS; i += 1) {
     if (prefixCleanableCandidate(current)) return true;
-    const next = percentDecodeOnce(current);
+    const mapped = mapHostUnicode(current);
+    const entities = decodeHtmlEntitiesLite(mapped);
+    const next = percentDecodeOnce(entities);
     if (next === current) break;
     current = next;
   }
   return false;
 }
 
+function isPercentMarkerChar(ch: string): boolean {
+  return ch === '%' || ch === String.fromCharCode(0xff05) || ch === String.fromCharCode(0xfe6a);
+}
+
 function scrubEncodedCandidatesTop(raw: string, depth: number): string {
-  if (raw.length < 5 || !raw.includes('%') || depth > 30) return raw;
+  if (
+    raw.length < 5 ||
+    (!raw.includes('%') &&
+      !raw.includes(String.fromCharCode(0xff05)) &&
+      !raw.includes(String.fromCharCode(0xfe6a))) ||
+    depth > MAX_SCAN_DEPTH
+  ) {
+    return raw;
+  }
   let out = '';
   let changed = false;
   let cursor = 0;
   let i = 0;
   let failedPrefixStart: number | null = null;
-  while (i + 2 < raw.length) {
+  while (i < raw.length) {
     if (
-      raw[i] !== '%' ||
+      !isPercentMarkerChar(raw[i]!) ||
+      i + 2 >= raw.length ||
       hexNibble(raw.charCodeAt(i + 1)) === null ||
       hexNibble(raw.charCodeAt(i + 2)) === null
     ) {
@@ -1363,7 +1422,10 @@ function scrubEncodedCandidatesTop(raw: string, depth: number): string {
     }
     const candidate = raw.slice(start, suffixStart);
     const suffix = raw.slice(suffixStart, rawEnd);
-    const value = cleanTopEncodedCandidate(candidate, depth + 1);
+    const splitOuter = start > 0 && raw[start - 1] === '=';
+    const value = splitOuter
+      ? cleanTopEncodedCandidate(candidate, depth + 1)
+      : cleanCandidateWithLayers(candidate, depth + 1);
     if (value !== null && value !== candidate) {
       if (!changed) changed = true;
       out += raw.slice(cursor, start) + value + suffix;
@@ -1380,7 +1442,7 @@ function scrubEncodedCandidatesTop(raw: string, depth: number): string {
 }
 
 function scrubBareXhsHostsTop(raw: string, depth: number): string {
-  if (raw.length < 25 || depth > 30) return raw;
+  if (raw.length < 25 || depth > MAX_SCAN_DEPTH) return raw;
   let scan = raw;
   let view: LayerView | null = null;
   if (!isAsciiString(raw) || raw.includes('&')) {
@@ -1572,7 +1634,7 @@ function splitRawUrlPrefix(candidate: string): [string, string] | null {
 }
 
 function cleanUrlCandidate(candidateRaw: string, depth: number): string | null {
-  if (!candidateRaw.trim() || depth > 30) return null;
+  if (!candidateRaw.trim() || depth > MAX_SCAN_DEPTH) return null;
   const split = splitRawUrlPrefix(candidateRaw);
   if (!split) return null;
   const [prefix, rest] = split;
@@ -1680,7 +1742,7 @@ function candidateParsesAsUrl(rawCandidate: string): boolean {
 }
 
 function cleanCandidateWithLayers(candidateRaw: string, depth: number): string | null {
-  if (!candidateRaw.trim() || depth > 30) return null;
+  if (!candidateRaw.trim() || depth > MAX_SCAN_DEPTH) return null;
   if (
     candidateRaw.length >= 4096 &&
     isFullyPercentEncodedAscii(candidateRaw)
@@ -1788,13 +1850,20 @@ function viewNfkc(view: LayerView): LayerView {
 }
 
 function normalizeStructureView(view: LayerView): LayerView {
+  if (isAsciiString(view.text) && !view.text.includes('&')) return view;
   let current = view;
-  for (let k = 0; k < 8; k += 1) {
-    const next = viewEntityOnce(current);
-    if (!next) break;
-    current = next;
+  for (let k = 0; k < MAX_STRUCTURE_STEPS; k += 1) {
+    const mapped = viewNfkc(current);
+    const mappedChanged = mapped.text !== current.text;
+    const next = viewEntityOnce(mapped);
+    if (next) {
+      current = next;
+      continue;
+    }
+    current = mapped;
+    if (!mappedChanged) break;
   }
-  return viewNfkc(current);
+  return current;
 }
 
 function viewPercentChild(view: LayerView): LayerView | null {
@@ -1805,6 +1874,10 @@ function viewPercentChild(view: LayerView): LayerView | null {
 }
 
 function effectiveNestedMode(mode: ParamDropMode): ParamDropMode {
+  return mode;
+}
+
+function encodedSyntaxNestedMode(mode: ParamDropMode): ParamDropMode {
   return mode === 'none' ? 'sensitive' : mode;
 }
 
@@ -1840,10 +1913,10 @@ function decodeFullyPercentAscii(input: string): string | null {
 }
 
 function cleanFullyPercentEncodedCandidate(raw: string, depth: number): string | null {
-  if (depth > 30 || !isFullyPercentEncodedAscii(raw)) return null;
+  if (depth > MAX_SCAN_DEPTH || !isFullyPercentEncodedAscii(raw)) return null;
   let current = raw;
   let steps = 0;
-  while (steps < 24 && isFullyPercentEncodedAscii(current)) {
+  while (steps < MAX_PERCENT_LAYERS && isFullyPercentEncodedAscii(current)) {
     const next = decodeFullyPercentAscii(current);
     if (next === null || next === current) break;
     current = next;
@@ -1901,7 +1974,7 @@ function findEmbeddedUrlStart(text: string, from: number): [number, boolean] | n
 }
 
 function scanEmbeddedUrlsInView(view: LayerView, depth: number): ByteSpan[] {
-  if (depth > 30 || !view.text) return [];
+  if (depth > MAX_SCAN_DEPTH || !view.text) return [];
   const spans: ByteSpan[] = [];
   let cursor = 0;
   while (cursor < view.text.length) {
@@ -1926,10 +1999,15 @@ function scanEmbeddedUrlsInView(view: LayerView, depth: number): ByteSpan[] {
 }
 
 function cleanSmallValueView(view: LayerView, mode: ParamDropMode, depth: number): ByteSpan[] {
-  if (depth > 30 || !view.text) return [];
+  if (depth > MAX_SCAN_DEPTH || !view.text) return [];
   const v = normalizeStructureView(view);
   const spans = scanEmbeddedUrlsInView(v, depth);
-  spans.push(...cleanValueSyntaxView(v, mode, depth + 1)[0]);
+  const leading = v.text.length - v.text.trimStart().length;
+  const embeddedStart = findEmbeddedUrlStart(v.text, 0);
+  const startsWithUrl = embeddedStart !== null && embeddedStart[0] === leading;
+  if (!startsWithUrl) {
+    spans.push(...cleanValueSyntaxView(v, mode, depth + 1)[0]);
+  }
   if (v.text.includes('%')) {
     const child = viewPercentChild(v);
     if (child) {
@@ -1950,7 +2028,7 @@ function cleanParamsView(
   mode: ParamDropMode,
   depth: number,
 ): [ByteSpan[], boolean] {
-  if (depth > 30 || !view.text) return [[], false];
+  if (depth > MAX_SCAN_DEPTH || !view.text) return [[], false];
   const text = view.text;
   const tokens: { start: number; end: number; sep: number | null }[] = [];
   let tokenStart = 0;
@@ -1976,10 +2054,22 @@ function cleanParamsView(
     const { start: ts, end: te } = tokens[idx]!;
     const tokenText = text.slice(ts, te);
     const eqRel = tokenText.indexOf('=');
-    const hasEq = eqRel >= 0;
-    const keyEnd = hasEq ? ts + eqRel : te;
-    const keyView = viewSlice(view, ts, keyEnd);
-    const keyDecoded = decodeKeyForMatch(keyView.text);
+    let keyDecoded: string;
+    let hasEq: boolean;
+    if (eqRel >= 0) {
+      keyDecoded = decodeKeyForMatch(text.slice(ts, ts + eqRel));
+      hasEq = true;
+    } else {
+      const full = decodeKeyForMatch(tokenText);
+      const eqFull = full.indexOf('=');
+      if (eqFull >= 0) {
+        keyDecoded = full.slice(0, eqFull);
+        hasEq = true;
+      } else {
+        keyDecoded = full;
+        hasEq = false;
+      }
+    }
     const isXsec = isSensitiveXsecParam(keyDecoded);
     const shouldDrop =
       mode !== 'none' &&
@@ -1991,9 +2081,18 @@ function cleanParamsView(
     }
     anyKept = true;
     const tokenView = viewSlice(view, ts, te);
-    if (tokenText.includes('?') || tokenText.includes('#')) {
-      spans.push(...cleanValueSyntaxView(tokenView, effectiveNestedMode(mode), depth + 1)[0]);
-    } else if (hasEq) {
+    const qmark = tokenText.indexOf('?');
+    const hash = tokenText.indexOf('#');
+    const syntaxBeforeEq = (pos: number) => pos >= 0 && (eqRel < 0 || pos < eqRel);
+    const starts = findEmbeddedUrlStart(tokenText, 0);
+    const startsWithUrl = starts !== null && starts[0] === 0;
+    if (startsWithUrl) {
+      spans.push(...cleanSmallValueView(tokenView, effectiveNestedMode(mode), depth + 1));
+    } else if (syntaxBeforeEq(qmark) || syntaxBeforeEq(hash)) {
+      spans.push(
+        ...cleanValueSyntaxView(tokenView, effectiveNestedMode(mode), depth + 1)[0],
+      );
+    } else if (eqRel >= 0) {
       const valueView = viewSlice(view, ts + eqRel + 1, te);
       spans.push(...cleanSmallValueView(valueView, effectiveNestedMode(mode), depth + 1));
     } else if (tokenText.includes('%')) {
@@ -2002,7 +2101,7 @@ function cleanParamsView(
         spans.push(
           ...cleanSmallValueView(
             normalizeStructureView(child),
-            effectiveNestedMode(mode),
+            encodedSyntaxNestedMode(mode),
             depth + 1,
           ),
         );
@@ -2039,7 +2138,7 @@ function cleanFragmentAtLayer(
   mode: ParamDropMode,
   depth: number,
 ): [ByteSpan[], boolean] {
-  if (depth > 30 || !view.text) return [[], true];
+  if (depth > MAX_SCAN_DEPTH || !view.text) return [[], true];
   const qpos = view.text.indexOf('?');
   if (qpos >= 0) {
     const head = viewSlice(view, 0, qpos);
@@ -2067,7 +2166,7 @@ function cleanFragmentValueView(
   mode: ParamDropMode,
   depth: number,
 ): [ByteSpan[], boolean] {
-  if (depth > 30 || !view.text) return [[], true];
+  if (depth > MAX_SCAN_DEPTH || !view.text) return [[], true];
   const v = normalizeStructureView(view);
   const [spans, allRemoved] = cleanFragmentAtLayer(v, mode, depth);
   if (v.text.includes('%')) {
@@ -2089,7 +2188,7 @@ function cleanValueSyntaxView(
   mode: ParamDropMode,
   depth: number,
 ): [ByteSpan[], boolean] {
-  if (depth > 30 || !view.text) return [[], true];
+  if (depth > MAX_SCAN_DEPTH || !view.text) return [[], true];
   const text = view.text;
   const hashPos = text.indexOf('#');
   const beforeFragEnd = hashPos >= 0 ? hashPos : text.length;
@@ -2138,7 +2237,7 @@ function parseUrlView(
   depth: number,
   allowBare: boolean,
 ): ByteSpan[] | null {
-  if (depth > 30 || !view.text) return null;
+  if (depth > MAX_SCAN_DEPTH || !view.text) return null;
   const text = view.text;
   const lower = text.toLowerCase();
   let restStart: number;
@@ -2237,14 +2336,17 @@ function cleanViewCandidate(
   depth: number,
   allowBare: boolean,
 ): ByteSpan[] | null {
-  if (depth > 30 || !view.text) return null;
+  if (depth > MAX_SCAN_DEPTH || !view.text) return null;
   let current = view;
-  for (let step = 0; step <= 12; step += 1) {
+  let totalBytes = 0;
+  for (let step = 0; step <= MAX_PERCENT_LAYERS; step += 1) {
     if (step > 0) {
       const child = viewPercentChild(current);
       if (!child) break;
       current = normalizeStructureView(child);
     }
+    totalBytes += current.text.length;
+    if (totalBytes > MAX_VIEW_TOTAL_BYTES) break;
     const spans = parseUrlView(current, depth + step, allowBare);
     if (spans) return spans;
   }
@@ -2308,7 +2410,7 @@ function cleanTopEncodedCandidate(candidate: string, depth: number): string | nu
 }
 
 function scrubXhsUrlTextDepth(raw: string, depth: number): string {
-  if (!raw || depth > 30) return raw;
+  if (!raw || depth > MAX_SCAN_DEPTH) return raw;
   const lower = raw.toLowerCase();
   let out = '';
   let cursor = 0;

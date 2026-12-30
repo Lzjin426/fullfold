@@ -14,6 +14,11 @@ use crate::quiet_md;
 /// 正文进索引的最大字节数。
 pub(crate) const ARTICLE_TEXT_LIMIT: usize = 200 * 1024;
 
+const MAX_STRUCTURE_STEPS: usize = 48;
+const MAX_PERCENT_LAYERS: usize = 40;
+const MAX_SCAN_DEPTH: usize = 64;
+const MAX_VIEW_TOTAL_BYTES: usize = 64 * 1024 * 1024;
+
 /// 追踪/分享参数（小写匹配）；与扩展 `extension/src/lib/canonicalUrl.ts` 的
 /// `TRACKING_PARAM_RE` 保持同一口径，避免同一页面不同分享链接产生两条记录。
 fn is_tracking_param(key: &str) -> bool {
@@ -79,16 +84,26 @@ pub(crate) fn should_drop_param_key(key: &str, mode: ParamDropMode) -> bool {
     }
 }
 
-pub(crate) fn decode_key_for_match(raw: &str) -> String {
-    let mut key = decode_html_entities(raw.trim());
-    for _ in 0..12 {
-        let next = percent_decode_once(&key);
-        if next == key {
+fn decode_match_fixpoint(raw: &str) -> String {
+    if raw.is_ascii() && !raw.contains('&') && !raw.contains('%') {
+        return raw.to_string();
+    }
+    let mut current = raw.to_string();
+    for _ in 0..MAX_STRUCTURE_STEPS {
+        let before = current.clone();
+        let mapped = map_host_unicode(&current);
+        let entities = decode_html_entities(&mapped);
+        let percent = percent_decode_once(&entities);
+        current = percent;
+        if current == before {
             break;
         }
-        key = next;
     }
-    key.trim().to_string()
+    current
+}
+
+pub(crate) fn decode_key_for_match(raw: &str) -> String {
+    decode_match_fixpoint(raw.trim()).trim().to_string()
 }
 
 fn is_x_host(host: &str) -> bool {
@@ -580,7 +595,7 @@ fn candidate_start_before_slashes(raw: &str, slash_pos: usize) -> Option<usize> 
     let before = &raw[..slash_pos];
     let lower = before.to_ascii_lowercase();
     let colon_tokens = [
-        "&#x3a;", "&colon;", "&#58;", "&#x3a", "&#58", "%3a", ":",
+        "&#x3a;", "&colon;", "&#58;", "&#x3a", "&#58", "%3a", "％3a", "﹪3a", "：", "﹕", ":",
     ];
     for colon in colon_tokens {
         if lower.ends_with(colon) {
@@ -614,6 +629,32 @@ fn map_host_unicode(input: &str) -> String {
             '\u{3002}' | '\u{ff0e}' | '\u{ff61}' => '.',
             '\u{ff01}'..='\u{ff5e}' => char::from_u32(ch as u32 - 0xFEE0).unwrap_or(ch),
             '\u{3000}' => ' ',
+            '\u{fe50}' => ',',
+            '\u{fe51}' => ',',
+            '\u{fe52}' => '.',
+            '\u{fe54}' => ';',
+            '\u{fe55}' => ':',
+            '\u{fe56}' => '?',
+            '\u{fe57}' => '!',
+            '\u{fe58}' => '-',
+            '\u{fe59}' => '(',
+            '\u{fe5a}' => ')',
+            '\u{fe5b}' => '{',
+            '\u{fe5c}' => '}',
+            '\u{fe5d}' => '[',
+            '\u{fe5e}' => ']',
+            '\u{fe5f}' => '#',
+            '\u{fe60}' => '&',
+            '\u{fe61}' => '*',
+            '\u{fe62}' => '+',
+            '\u{fe63}' => '-',
+            '\u{fe64}' => '<',
+            '\u{fe65}' => '>',
+            '\u{fe66}' => '=',
+            '\u{fe68}' => '\\',
+            '\u{fe69}' => '$',
+            '\u{fe6a}' => '%',
+            '\u{fe6b}' => '@',
             _ => ch,
         };
         out.push(mapped);
@@ -675,8 +716,8 @@ fn text_mentions_xhs_url(text: &str) -> bool {
     if text.is_empty() {
         return false;
     }
-    let mut current = decode_html_entities(text);
-    for _ in 0..=12 {
+    let mut current = decode_match_fixpoint(text);
+    for _ in 0..=MAX_STRUCTURE_STEPS {
         if text_layer_mentions_xhs_url(&current) {
             return true;
         }
@@ -711,19 +752,22 @@ pub(crate) fn extract_host_raw(authority: &str) -> &str {
 }
 
 pub(crate) fn classify_host(raw: &str) -> HostClass {
-    let mut decoded = decode_html_entities(raw);
-    for _ in 0..8 {
-        let next = percent_decode_once(&decoded);
-        if next == decoded {
-            break;
-        }
-        decoded = next;
-    }
-    let mapped = map_host_unicode(&decoded);
+    let mapped = decode_match_fixpoint(raw);
     let trimmed = mapped.trim().trim_matches('.').to_lowercase();
-    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+    if trimmed.is_empty()
+        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+        || trimmed.contains('/')
+        || trimmed.contains('?')
+        || trimmed.contains('#')
+        || trimmed.contains("..")
+    {
         return HostClass::Uncertain;
     }
+    let valid_host_chars = |value: &str| {
+        value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '[' | ']' | ':'))
+    };
     match url::Host::parse(&trimmed) {
         Ok(host) => {
             let normalized = host
@@ -732,12 +776,20 @@ pub(crate) fn classify_host(raw: &str) -> HostClass {
                 .to_ascii_lowercase();
             if normalized == "xiaohongshu.com" || normalized.ends_with(".xiaohongshu.com") {
                 HostClass::Xhs
+            } else if normalized.is_empty()
+                || normalized.contains("..")
+                || normalized.starts_with('.')
+                || !valid_host_chars(&normalized)
+            {
+                HostClass::Uncertain
             } else {
                 HostClass::Other
             }
         }
         Err(_) => {
-            if trimmed == "xiaohongshu.com" || trimmed.ends_with(".xiaohongshu.com") {
+            if (trimmed == "xiaohongshu.com" || trimmed.ends_with(".xiaohongshu.com"))
+                && valid_host_chars(&trimmed)
+            {
                 HostClass::Xhs
             } else {
                 HostClass::Uncertain
@@ -883,7 +935,7 @@ fn scrub_nested_query_value(
     depth: usize,
     mode: ParamDropMode,
 ) -> (String, bool) {
-    if raw.is_empty() || depth > 30 {
+    if raw.is_empty() || depth > MAX_SCAN_DEPTH {
         return (raw.to_string(), false);
     }
     let direct = scrub_share_token_urls_in_text_depth(raw, depth + 1);
@@ -945,7 +997,7 @@ fn clean_kept_query_token(
 }
 
 fn scrub_query_token_segments(raw: &str, mode: ParamDropMode, depth: usize) -> (String, bool) {
-    if raw.is_empty() || depth > 30 {
+    if raw.is_empty() || depth > MAX_SCAN_DEPTH {
         return (raw.to_string(), false);
     }
     let (layers, steps) = decode_layers(raw, 24);
@@ -1056,7 +1108,7 @@ fn scrub_query_token_segments(raw: &str, mode: ParamDropMode, depth: usize) -> (
 /// 顶层 query 参数先按原始字面/HTML 实体分隔符切成 token，再对每个 token 做嵌套
 /// URL 清洗与（适用模式下）解码层分隔符/编码等号参数处理，保留未命中原始字节。
 fn scrub_query_parts(raw: &str, mode: ParamDropMode, depth: usize) -> (String, bool) {
-    if raw.is_empty() || depth > 30 {
+    if raw.is_empty() || depth > MAX_SCAN_DEPTH {
         return (raw.to_string(), false);
     }
     let mut raw_tokens: Vec<(usize, usize)> = Vec::new();
@@ -1470,7 +1522,7 @@ fn collect_decoded_candidate_redactions(
     out: &mut Vec<(usize, usize)>,
     allow_bare: bool,
 ) {
-    if depth > 30 || start >= end {
+    if depth > MAX_SCAN_DEPTH || start >= end {
         return;
     }
     let candidate = &decoded[start..end];
@@ -1597,7 +1649,7 @@ fn collect_decoded_url_redactions_origin(
     out: &mut Vec<(usize, usize)>,
     origin: Option<(&str, &[ByteSpanRef])>,
 ) {
-    if decoded.is_empty() || depth > 30 {
+    if decoded.is_empty() || depth > MAX_SCAN_DEPTH {
         return;
     }
     let bytes = decoded.as_bytes();
@@ -1762,7 +1814,7 @@ fn collect_decoded_url_redactions_origin(
 }
 
 fn scrub_escaped_urls(raw: &str, depth: usize) -> String {
-    if !raw.contains('\\') || depth > 30 {
+    if !raw.contains('\\') || depth > MAX_SCAN_DEPTH {
         return raw.to_string();
     }
     let (decoded, map) = decode_escapes_with_map(raw);
@@ -1793,7 +1845,7 @@ fn scrub_layered_percent_urls_with(
     depth: usize,
     path_mode: Option<ParamDropMode>,
 ) -> String {
-    if depth > 30 || raw.is_empty() {
+    if depth > MAX_SCAN_DEPTH || raw.is_empty() {
         return raw.to_string();
     }
     let has_inner_params = path_mode.is_some_and(|mode| {
@@ -1867,12 +1919,14 @@ fn decoded_prefix_cleanable(raw: &str, start: usize) -> bool {
     while end > start && !raw.is_char_boundary(end) {
         end -= 1;
     }
-    let mut current = decode_html_entities(&raw[start..end]);
-    for _ in 0..12 {
+    let mut current = raw[start..end].to_string();
+    for _ in 0..MAX_STRUCTURE_STEPS {
         if prefix_cleanable_candidate(&current) {
             return true;
         }
-        let next = percent_decode_once(&current);
+        let mapped = map_host_unicode(&current);
+        let entities = decode_html_entities(&mapped);
+        let next = percent_decode_once(&entities);
         if next == current {
             break;
         }
@@ -1881,8 +1935,24 @@ fn decoded_prefix_cleanable(raw: &str, start: usize) -> bool {
     false
 }
 
+fn percent_marker_len_at(raw: &str, pos: usize) -> Option<usize> {
+    let bytes = raw.as_bytes();
+    if bytes.get(pos) == Some(&b'%') {
+        return Some(1);
+    }
+    let ch = raw.get(pos..)?.chars().next()?;
+    if ch == '％' || ch == '﹪' {
+        Some(ch.len_utf8())
+    } else {
+        None
+    }
+}
+
 fn scrub_encoded_candidates_top(raw: &str, depth: usize) -> String {
-    if raw.len() < 5 || !raw.contains('%') || depth > 30 {
+    if raw.len() < 5
+        || !(raw.contains('%') || raw.contains('％') || raw.contains('﹪'))
+        || depth > MAX_SCAN_DEPTH
+    {
         return raw.to_string();
     }
     let bytes = raw.as_bytes();
@@ -1891,12 +1961,16 @@ fn scrub_encoded_candidates_top(raw: &str, depth: usize) -> String {
     let mut cursor = 0usize;
     let mut i = 0usize;
     let mut failed_prefix_start: Option<usize> = None;
-    while i + 2 < bytes.len() {
-        if bytes[i] != b'%'
-            || hex_nibble(bytes[i + 1]).is_none()
-            || hex_nibble(bytes[i + 2]).is_none()
-        {
+    while i < bytes.len() {
+        let Some(marker_len) = percent_marker_len_at(raw, i) else {
             i += 1;
+            continue;
+        };
+        if i + marker_len + 2 > bytes.len()
+            || hex_nibble(bytes[i + marker_len]).is_none()
+            || hex_nibble(bytes[i + marker_len + 1]).is_none()
+        {
+            i += marker_len;
             continue;
         }
         let mut start = i;
@@ -1938,7 +2012,12 @@ fn scrub_encoded_candidates_top(raw: &str, depth: usize) -> String {
         }
         let candidate = &raw[start..suffix_start];
         let suffix = &raw[suffix_start..raw_end];
-        let value = match clean_top_encoded_candidate(candidate, depth + 1) {
+        let split_outer = start > 0 && raw.as_bytes()[start - 1] == b'=';
+        let value = match if split_outer {
+            clean_top_encoded_candidate(candidate, depth + 1)
+        } else {
+            clean_candidate_with_layers(candidate, depth + 1)
+        } {
             Some(value) => value,
             None => {
                 failed_prefix_start = Some(start);
@@ -2125,7 +2204,7 @@ fn scrub_bare_hosts_scan(
 }
 
 fn scrub_bare_xhs_hosts_top(raw: &str, depth: usize) -> String {
-    if raw.len() < 25 || depth > 30 {
+    if raw.len() < 25 || depth > MAX_SCAN_DEPTH {
         return raw.to_string();
     }
     if raw.is_ascii() && !raw.contains('&') {
@@ -2366,7 +2445,7 @@ fn clean_raw_url_candidate(candidate_raw: &str, depth: usize) -> Option<String> 
 }
 
 fn clean_url_candidate(candidate_raw: &str, depth: usize) -> Option<String> {
-    if candidate_raw.trim().is_empty() || depth > 30 {
+    if candidate_raw.trim().is_empty() || depth > MAX_SCAN_DEPTH {
         return None;
     }
     clean_raw_url_candidate(candidate_raw, depth)
@@ -2488,14 +2567,23 @@ fn view_nfkc(view: &LayerView) -> LayerView {
 }
 
 fn normalize_structure_view(view: &LayerView) -> LayerView {
-    let mut current = view.clone();
-    for _ in 0..8 {
-        let Some(next) = view_entity_once(&current) else {
-            break;
-        };
-        current = next;
+    if view.text.is_ascii() && !view.text.contains('&') {
+        return view.clone();
     }
-    view_nfkc(&current)
+    let mut current = view.clone();
+    for _ in 0..MAX_STRUCTURE_STEPS {
+        let mapped = view_nfkc(&current);
+        let mapped_changed = mapped.text != current.text;
+        if let Some(next) = view_entity_once(&mapped) {
+            current = next;
+            continue;
+        }
+        current = mapped;
+        if !mapped_changed {
+            break;
+        }
+    }
+    current
 }
 
 fn view_percent_child(view: &LayerView) -> Option<LayerView> {
@@ -2511,6 +2599,10 @@ fn view_percent_child(view: &LayerView) -> Option<LayerView> {
 }
 
 fn effective_nested_mode(mode: ParamDropMode) -> ParamDropMode {
+    mode
+}
+
+fn encoded_syntax_nested_mode(mode: ParamDropMode) -> ParamDropMode {
     if mode == ParamDropMode::None {
         ParamDropMode::Sensitive
     } else {
@@ -2556,13 +2648,13 @@ fn decode_fully_percent_ascii(input: &str) -> Option<String> {
 }
 
 fn clean_fully_percent_encoded_candidate(raw: &str, depth: usize) -> Option<String> {
-    if depth > 30 || !is_fully_percent_encoded_ascii(raw) {
+    if depth > MAX_SCAN_DEPTH || !is_fully_percent_encoded_ascii(raw) {
         return None;
     }
     let mut layers: Vec<String> = Vec::new();
     let mut current = raw.to_string();
     let mut steps = 0usize;
-    while steps < 24 && is_fully_percent_encoded_ascii(&current) {
+    while steps < MAX_PERCENT_LAYERS && is_fully_percent_encoded_ascii(&current) {
         let next = decode_fully_percent_ascii(&current)?;
         if next == current {
             break;
@@ -2581,16 +2673,15 @@ fn clean_fully_percent_encoded_candidate(raw: &str, depth: usize) -> Option<Stri
     }
     let mut mapped = leaf_spans;
     for _ in 0..steps {
-        mapped = mapped
-            .into_iter()
-            .filter_map(|(start, end)| {
-                if start < end {
-                    Some((start * 3, end * 3))
-                } else {
-                    None
-                }
-            })
-            .collect();
+        let mut next = Vec::with_capacity(mapped.len());
+        for (start, end) in mapped {
+            if start < end {
+                let Some(a) = start.checked_mul(3) else { return None; };
+                let Some(b) = end.checked_mul(3) else { return None; };
+                next.push((a, b));
+            }
+        }
+        mapped = next;
     }
     let out = apply_raw_spans(raw, mapped);
     if out != raw { Some(out) } else { None }
@@ -2666,7 +2757,7 @@ fn find_embedded_url_start(text: &str, from: usize) -> Option<(usize, bool)> {
 }
 
 fn scan_embedded_urls_in_view(view: &LayerView, depth: usize) -> Vec<(usize, usize)> {
-    if depth > 30 || view.text.is_empty() {
+    if depth > MAX_SCAN_DEPTH || view.text.is_empty() {
         return Vec::new();
     }
     let mut spans = Vec::new();
@@ -2698,13 +2789,18 @@ fn clean_small_value_view(
     mode: ParamDropMode,
     depth: usize,
 ) -> Vec<(usize, usize)> {
-    if depth > 30 || view.text.is_empty() {
+    if depth > MAX_SCAN_DEPTH || view.text.is_empty() {
         return Vec::new();
     }
     let v = normalize_structure_view(view);
     let mut spans = scan_embedded_urls_in_view(&v, depth);
-    let (mut syntax, _) = clean_value_syntax_view(&v, mode, depth + 1);
-    spans.append(&mut syntax);
+    let leading = v.text.len().saturating_sub(v.text.trim_start().len());
+    let starts_with_url = find_embedded_url_start(&v.text, 0)
+        .is_some_and(|(start, _)| start == leading);
+    if !starts_with_url {
+        let (mut syntax, _) = clean_value_syntax_view(&v, mode, depth + 1);
+        spans.append(&mut syntax);
+    }
     if v.text.contains('%')
         && let Some(child) = view_percent_child(&v)
     {
@@ -2724,7 +2820,7 @@ fn clean_params_view(
     mode: ParamDropMode,
     depth: usize,
 ) -> (Vec<(usize, usize)>, bool) {
-    if depth > 30 || view.text.is_empty() {
+    if depth > MAX_SCAN_DEPTH || view.text.is_empty() {
         return (Vec::new(), false);
     }
     let text = &view.text;
@@ -2756,10 +2852,16 @@ fn clean_params_view(
     for (idx, &(ts, te, _sep)) in tokens.iter().enumerate() {
         let token_text = &text[ts..te];
         let eq_rel = token_text.find('=');
-        let has_eq = eq_rel.is_some();
-        let key_end = ts + eq_rel.unwrap_or(token_text.len());
-        let key_view = view_slice(view, ts, key_end);
-        let key_decoded = decode_key_for_match(&key_view.text);
+        let (key_decoded, has_eq) = if let Some(eq_pos) = eq_rel {
+            let key_view = view_slice(view, ts, ts + eq_pos);
+            (decode_key_for_match(&key_view.text), true)
+        } else {
+            let full = decode_key_for_match(token_text);
+            match full.split_once('=') {
+                Some((key, _)) => (key.to_string(), true),
+                None => (full, false),
+            }
+        };
         let is_xsec = is_sensitive_xsec_param(&key_decoded);
         let should_drop = mode != ParamDropMode::None
             && should_drop_param_key(&key_decoded, mode)
@@ -2770,7 +2872,21 @@ fn clean_params_view(
         }
         any_kept = true;
         let token_view = view_slice(view, ts, te);
-        if token_text.contains('?') || token_text.contains('#') {
+        let qmark = token_text.find('?');
+        let hash = token_text.find('#');
+        let syntax_before_eq = |pos: Option<usize>| {
+            pos.is_some_and(|p| eq_rel.is_none_or(|eq| p < eq))
+        };
+        let starts_with_url = find_embedded_url_start(token_text, 0)
+            .is_some_and(|(start, _)| start == 0);
+        if starts_with_url {
+            let mut found = clean_small_value_view(
+                &token_view,
+                effective_nested_mode(mode),
+                depth + 1,
+            );
+            spans.append(&mut found);
+        } else if syntax_before_eq(qmark) || syntax_before_eq(hash) {
             let (mut found, _) = clean_value_syntax_view(
                 &token_view,
                 effective_nested_mode(mode),
@@ -2791,7 +2907,7 @@ fn clean_params_view(
             let child_norm = normalize_structure_view(&child);
             let mut found = clean_small_value_view(
                 &child_norm,
-                effective_nested_mode(mode),
+                encoded_syntax_nested_mode(mode),
                 depth + 1,
             );
             spans.append(&mut found);
@@ -2837,7 +2953,7 @@ fn clean_fragment_at_layer(
     mode: ParamDropMode,
     depth: usize,
 ) -> (Vec<(usize, usize)>, bool) {
-    if depth > 30 || view.text.is_empty() {
+    if depth > MAX_SCAN_DEPTH || view.text.is_empty() {
         return (Vec::new(), true);
     }
     if let Some(qpos) = view.text.find('?') {
@@ -2870,7 +2986,7 @@ fn clean_fragment_value_view(
     mode: ParamDropMode,
     depth: usize,
 ) -> (Vec<(usize, usize)>, bool) {
-    if depth > 30 || view.text.is_empty() {
+    if depth > MAX_SCAN_DEPTH || view.text.is_empty() {
         return (Vec::new(), true);
     }
     let v = normalize_structure_view(view);
@@ -2894,7 +3010,7 @@ fn clean_value_syntax_view(
     mode: ParamDropMode,
     depth: usize,
 ) -> (Vec<(usize, usize)>, bool) {
-    if depth > 30 || view.text.is_empty() {
+    if depth > MAX_SCAN_DEPTH || view.text.is_empty() {
         return (Vec::new(), true);
     }
     let text = &view.text;
@@ -2952,7 +3068,7 @@ fn parse_url_view(
     depth: usize,
     allow_bare: bool,
 ) -> Option<Vec<(usize, usize)>> {
-    if depth > 30 || view.text.is_empty() {
+    if depth > MAX_SCAN_DEPTH || view.text.is_empty() {
         return None;
     }
     let text = &view.text;
@@ -3071,16 +3187,21 @@ fn clean_view_candidate(
     depth: usize,
     allow_bare: bool,
 ) -> Option<Vec<(usize, usize)>> {
-    if depth > 30 || view.text.is_empty() {
+    if depth > MAX_SCAN_DEPTH || view.text.is_empty() {
         return None;
     }
     let mut current = view.clone();
-    for step in 0..=12 {
+    let mut total_bytes = 0usize;
+    for step in 0..=MAX_PERCENT_LAYERS {
         if step > 0 {
             let Some(child) = view_percent_child(&current) else {
                 break;
             };
             current = normalize_structure_view(&child);
+        }
+        total_bytes = total_bytes.saturating_add(current.text.len());
+        if total_bytes > MAX_VIEW_TOTAL_BYTES {
+            break;
         }
         if let Some(spans) = parse_url_view(&current, depth + step, allow_bare) {
             return Some(spans);
@@ -3160,7 +3281,7 @@ fn clean_top_encoded_candidate(candidate: &str, depth: usize) -> Option<String> 
 }
 
 fn clean_candidate_with_layers(candidate_raw: &str, depth: usize) -> Option<String> {
-    if candidate_raw.trim().is_empty() || depth > 30 {
+    if candidate_raw.trim().is_empty() || depth > MAX_SCAN_DEPTH {
         return None;
     }
     if candidate_raw.len() >= 4096
@@ -3210,7 +3331,7 @@ fn scheme_word_end(raw: &str, start: usize) -> usize {
 }
 
 fn scrub_share_token_urls_in_text_depth(raw: &str, depth: usize) -> String {
-    if raw.is_empty() || depth > 30 {
+    if raw.is_empty() || depth > MAX_SCAN_DEPTH {
         return raw.to_string();
     }
     let lower = raw.to_ascii_lowercase();
@@ -3237,7 +3358,11 @@ fn scrub_share_token_urls_in_text_depth(raw: &str, depth: usize) -> String {
                 || after.starts_with("&colon;")
                 || after.starts_with("&#58")
                 || after.starts_with("&#x3a")
-                || after.starts_with('%');
+                || after.starts_with('%')
+                || after.starts_with('％')
+                || after.starts_with('﹪')
+                || after.starts_with('：')
+                || after.starts_with('﹕');
             if !plausible_scheme {
                 out.push_str(&raw[cursor..scheme_end]);
                 cursor = scheme_end;
@@ -6901,6 +7026,96 @@ mod tests {
             if !input.contains("&num;61;") {
                 assert!(!out.to_lowercase().contains("secret_"), "{input} => {out}");
             }
+            assert_eq!(scrub(&out), out, "idempotent: {out}");
+        }
+    }
+
+    #[test]
+    fn scrub_round10_normalization_keys_layers_nested_modes_host_and_entities() {
+        let scrub = scrub_share_token_urls_in_text;
+        let cases: &[(&str, &str)] = &[
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1＆#38;xsec_token=SECRET_FWAMP_SEP"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1＆amp;xsec_token=SECRET_FWAMP_AMP"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token＆#61;SECRET_FWAMP_EQ"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745＆#63;xsec_token=SECRET_FWAMP_Q"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745"#),
+            (r#"www＆period;xiaohongshu＆period;com/explore/6b2a736d000000000902d745?xsec_token=SECRET_FWAMP_BARE"#, r#"www＆period;xiaohongshu＆period;com/explore/6b2a736d000000000902d745"#),
+            (r#"www＆#46;xiaohongshu＆#46;com/explore/6b2a736d000000000902d745?xsec_token=SECRET_FWAMP_BARE2"#, r#"www＆#46;xiaohongshu＆#46;com/explore/6b2a736d000000000902d745"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?%EF%BD%98%EF%BD%93%EF%BD%85%EF%BD%83%EF%BC%BF%EF%BD%94%EF%BD%8F%EF%BD%8B%EF%BD%85%EF%BD%8E=SECRET_PCTFWKEY"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?%EF%BD%98%EF%BD%93%EF%BD%85%EF%BD%83%EF%BC%BF%EF%BD%94%EF%BD%8F%EF%BD%8B%EF%BD%85%EF%BD%8E%EF%BC%9DSECRET_PCTFWKEYEQ"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745﹖xsec_token=SECRET_SMALLQ"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1﹠xsec_token=SECRET_SMALLAMP"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token﹦SECRET_SMALLEQ"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1﹔xsec_token=SECRET_SMALLSEMI"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1"#),
+            (r#"https:∕∕www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=SECRET_FRAC"#, r#"https:∕∕www.xiaohongshu.com/explore/6b2a736d000000000902d745"#),
+            (r#"https://foo%3Fx.xiaohongshu.com/explore/6b2a736d000000000902d745?utm_source=keep_pseudo&xsec_token=SECRET_PSEUDO"#, r#"https://foo%3Fx.xiaohongshu.com/explore/6b2a736d000000000902d745?utm_source=keep_pseudo"#),
+            (r#"https://evil.com%2Fwww.xiaohongshu.com/explore/6b2a736d000000000902d745?utm_source=keep_pseudo2&xsec_token=SECRET_PSEUDO2"#, r#"https://evil.com%2Fwww.xiaohongshu.com/explore/6b2a736d000000000902d745?utm_source=keep_pseudo2"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;amp;amp;amp;amp;amp;amp;amp;amp;#63;xsec_token=SECRET_DEEP9"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;#63;xsec_token=SECRET_DEEP12"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745＆#63;xsec_token=SECRET_FWSEP"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745"#),
+            (r#"https://example.com/page?q=foo?xsec_token=KEEP_NEST_PLAIN"#, r#"https://example.com/page?q=foo?xsec_token=KEEP_NEST_PLAIN"#),
+            (r#"https://example.com/page?next=https://example.com/x?xsec_token=KEEP_NEST_URL"#, r#"https://example.com/page?next=https://example.com/x?xsec_token=KEEP_NEST_URL"#),
+            (r#"https://example.com/page?next=https%3A%2F%2Fexample.com%2Fx%3Fxsec_token%3DKEEP_NEST_ENC"#, r#"https://example.com/page?next=https%3A%2F%2Fexample.com%2Fx%3Fxsec_token%3DKEEP_NEST_ENC"#),
+            (r#"https://example.com/page?next=https://example.com/x&xsec_token=KEEP_NEST_AMP"#, r#"https://example.com/page?next=https://example.com/x&xsec_token=KEEP_NEST_AMP"#),
+            (r#"https://example.com/page?q=foo#xsec_token=KEEP_FRAG"#, r#"https://example.com/page?q=foo#xsec_token=KEEP_FRAG"#),
+            (r#"https://example.com/page?xsec_token=KEEP_DIRECT&utm_source=keep"#, r#"https://example.com/page?xsec_token=KEEP_DIRECT&utm_source=keep"#),
+            (r#"https://example.com/go?u=https%3A%2F%2Fexample.com%2Fx%3Fxsec_token%3DKEEP_NN"#, r#"https://example.com/go?u=https%3A%2F%2Fexample.com%2Fx%3Fxsec_token%3DKEEP_NN"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?q=foo＆#38;xsec_token=SECRET_FWAMP_VALUE"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?q=foo"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?%EF%BD%98%EF%BD%93%EF%BD%85%EF%BD%83%EF%BC%BF%EF%BD%94%EF%BD%8F%EF%BD%8B%EF%BD%85%EF%BD%8E&#61;SECRET_PCTFWKEY_ENTEQ"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?%25EF%25BD%2598%25EF%25BD%2593%25EF%25BD%2585%25EF%25BD%2583%25EF%BC%25BF%25EF%25BD%2594%25EF%25BD%258F%25EF%25BD%258B%25EF%25BD%2585%25EF%25BD%258E=SECRET_PCTFWKEY_DBL"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&#xff1f;xsec_token=SECRET_ENTFWQ"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?&#xff58;&#xff53;&#xff45;&#xff43;&#xff3f;&#xff54;&#xff4f;&#xff4b;&#xff45;&#xff4e;=SECRET_ENTFWKEY"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745"#),
+            (r#"https://example.com/redirect/https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token﹦SECRET_SMALL_NE"#, r#"https://example.com/redirect/https://www.xiaohongshu.com/explore/6b2a736d000000000902d745"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1﹔bar=2"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1﹔bar=2"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo﹖xsec_token=SECRET_SMALLQKEY"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo"#),
+            (r#"ｗｗｗ＆period;ｘｉａｏｈｏｎｇｓｈｕ＆period;ｃｏｍ/explore/6b2a736d000000000902d745?xsec_token=SECRET_FWAMP_BARE3"#, r#"ｗｗｗ＆period;ｘｉａｏｈｏｎｇｓｈｕ＆period;ｃｏｍ/explore/6b2a736d000000000902d745"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745#frag＆#63;xsec_token=SECRET_FWAMP_FRAG"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745#frag"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1＆amp;amp;#38;xsec_token=SECRET_FWAMP_DBL"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1"#),
+            (r#"ｈｔｔｐｓ：／／ｗｗｗ．ｘｉａｏｈｏｎｇｓｈｕ．ｃｏｍ／explore／6b2a736d000000000902d745？foo=1＆xsec_token=SECRET_FW_ALL"#, r#"ｈｔｔｐｓ：／／ｗｗｗ．ｘｉａｏｈｏｎｇｓｈｕ．ｃｏｍ／explore／6b2a736d000000000902d745？foo=1"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?q=a#xsec_token=SECRET_HASHVAL"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?q=a"#),
+            (r#"https%2525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=SECRET_NESTCOLON10&foo=1"#, r#"https%2525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1"#),
+            (r#"https%25252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=SECRET_NESTCOLON12&foo=1"#, r#"https%25252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1"#),
+            (r#"https%2525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=SECRET_NESTCOLON13&foo=1"#, r#"https%2525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1"#),
+            (r#"https%252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=SECRET_NESTCOLON14&foo=1"#, r#"https%252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1"#),
+            (r#"https%25252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=SECRET_NESTCOLON15&foo=1"#, r#"https%25252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1"#),
+            (r#"https%252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=SECRET_NESTCOLON20&foo=1"#, r#"https%252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1"#),
+            (r#"https%25252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=SECRET_NESTCOLON24&foo=1"#, r#"https%25252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1"#),
+            (r#"https%2525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=SECRET_NESTCOLON25&foo=1"#, r#"https%2525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745%2525252525252525253Fxsec_token=SECRET_NESTQ10&foo=1"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745%2525252525252525253Ffoo=1"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745%25252525252525252525253Fxsec_token=SECRET_NESTQ12&foo=1"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745%25252525252525252525253Ffoo=1"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745%2525252525252525252525253Fxsec_token=SECRET_NESTQ13&foo=1"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745%2525252525252525252525253Ffoo=1"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745%252525252525252525252525253Fxsec_token=SECRET_NESTQ14&foo=1"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745%252525252525252525252525253Ffoo=1"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745%25252525252525252525252525253Fxsec_token=SECRET_NESTQ15&foo=1"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745%25252525252525252525252525253Ffoo=1"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745%252525252525252525252525252525252525253Fxsec_token=SECRET_NESTQ20&foo=1"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745%252525252525252525252525252525252525253Ffoo=1"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;amp;amp;amp;amp;amp;amp;amp;amp;#63;xsec_token=SECRET_NESTENT{n}&foo=1"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;amp;amp;amp;amp;amp;amp;amp;amp;#63;foo=1"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;#63;xsec_token=SECRET_NESTENT{n}&foo=1"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;#63;foo=1"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;#63;xsec_token=SECRET_NESTENT{n}&foo=1"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;#63;foo=1"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;#63;xsec_token=SECRET_NESTENT{n}&foo=1"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;#63;foo=1"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?%EF%BD%98%EF%BD%93%EF%BD%85%EF%BD%83%EF%BC%BF%EF%BD%94%EF%BD%8F%EF%BD%8B%EF%BD%85%EF%BD%8E=SECRET_PCTFWKEY2"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?%26%23x78%3Bsec_token=SECRET_PCTENTKEY"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1&%EF%BD%95%EF%BD%94%EF%BD%8D%EF%BC%BF%EF%BD%93%EF%BD%8F%EF%BD%95%EF%BD%92%EF%BD%83%EF%BD%85=keep"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1"#),
+            (r#"www％2Exiaohongshu％2Ecom/explore/6b2a736d000000000902d745?xsec_token=SECRET_FWPCTHOST"#, r#"www％2Exiaohongshu％2Ecom/explore/6b2a736d000000000902d745"#),
+            (r#"https％3A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=SECRET_FWPCTSCHEME"#, r#"https％3A//www.xiaohongshu.com/explore/6b2a736d000000000902d745"#),
+            (r#"www％2Exiaohongshu％2Ecom/explore/6b2a736d000000000902d745?utm_source=keep&xsec_token=SECRET_FWPCTHOST2"#, r#"www％2Exiaohongshu％2Ecom/explore/6b2a736d000000000902d745"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745％3Fxsec_token=SECRET_FWPCTPATHQ"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745%3Fxsec_token=SECRET_PCTPATHQEQ"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745%3Fxsec_token%3DSECRET_PCTPATHQNOEQ"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1&%EF%BD%98%EF%BD%93%EF%BD%85%EF%BD%83%EF%BC%BF%EF%BD%94%EF%BD%8F%EF%BD%8B%EF%BD%85%EF%BD%8E=SECRET_FWQPCTFWKEY"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?q=foo＆#59;xsec_token=SECRET_FWSEMIVAL"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?q=foo"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?q=foo＆amp;#38;xsec_token=SECRET_FWAMPAMPENT"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?q=foo"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?q=foo％26xsec_token％3DSECRET_FWPCTAMP"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?q=foo"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?q=foo＆#63;xsec_token=SECRET_FWQENTITY"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?q=foo"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;#63;xsec_token=SECRET_E1&foo=1"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;#63;foo=1"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1&amp;#38;xsec_token=SECRET_E2&bar=2"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1&bar=2"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1&amp;#63;xsec_token=SECRET_E3&bar=2"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1&bar=2"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1&#38;xsec_token=SECRET_E4&bar=2"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1&bar=2"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1&amp;#35;bar&xsec_token=SECRET_E5"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1&amp;#35;bar"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?q=foo&amp;#38;xsec_token=SECRET_E6"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?q=foo"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;amp;amp;amp;amp;amp;amp;amp;amp;#63;xsec_token=SECRET_E7&foo=1"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;amp;amp;amp;amp;amp;amp;amp;amp;#63;foo=1"#),
+        ];
+        for (input, expected) in cases {
+            let out = scrub(input);
+            assert_eq!(out, *expected, "{input}");
+            assert!(!out.to_lowercase().contains("secret_"), "{input} => {out}");
             assert_eq!(scrub(&out), out, "idempotent: {out}");
         }
     }

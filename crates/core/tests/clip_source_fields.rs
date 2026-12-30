@@ -4426,3 +4426,191 @@ fn boundary_round9_public_tree_matrix_scrubs_fullwidth_layers_entities_and_parit
     let query = format!("{:?}", lib.query(&fullfold_core::Filter::default(), fullfold_core::Sort::AddedDesc, 0, 20).unwrap());
     assert!(!query.to_lowercase().contains("secret_r9_"), "{query}");
 }
+
+#[test]
+fn boundary_round10_public_tree_matrix_scrubs_review10_vectors_and_preserves_non_xhs() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("library");
+    let lib = Fullfold::open(&root).unwrap();
+    let id = "6b2a736d000000000902d745";
+    let clean = format!("https://www.xiaohongshu.com/explore/{id}");
+    let fw_host = "ｗｗｗ．ｘｉａｏｈｏｎｇｓｈｕ．ｃｏｍ";
+    let deep = format!(
+        "https%2525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/{id}?foo=1"
+    );
+    let deep_input = format!(
+        "https%2525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/{id}?xsec_token=SECRET_R10_NEST25&foo=1"
+    );
+    let nested_ent_input = format!(
+        "{clean}&amp;amp;amp;amp;amp;amp;amp;amp;amp;#63;xsec_token=SECRET_R10_NESTENT9&foo=1"
+    );
+    let nested_ent_expected = format!(
+        "{clean}&amp;amp;amp;amp;amp;amp;amp;amp;amp;#63;foo=1"
+    );
+    let vectors: Vec<(&str, String, String)> = vec![
+        (
+            "FWAMP_EQ",
+            format!("{clean}?xsec_token＆#61;SECRET_R10_FWAMP_EQ"),
+            clean.clone(),
+        ),
+        (
+            "FWAMP_SEP",
+            format!("{clean}?foo=1＆#38;xsec_token=SECRET_R10_FWAMP_SEP"),
+            format!("{clean}?foo=1"),
+        ),
+        (
+            "FWAMP_BAREHOST",
+            format!("www＆period;xiaohongshu＆period;com/explore/{id}?xsec_token=SECRET_R10_FWAMP_BAREHOST"),
+            format!("www＆period;xiaohongshu＆period;com/explore/{id}"),
+        ),
+        (
+            "FW_PCT_BAREHOST",
+            format!("www％2Exiaohongshu％2Ecom/explore/{id}?utm_source=keep&xsec_token=SECRET_R10_PCTHOST"),
+            format!("www％2Exiaohongshu％2Ecom/explore/{id}"),
+        ),
+        (
+            "FW_PCT_SCHEME",
+            format!("https％3A//www.xiaohongshu.com/explore/{id}?xsec_token=SECRET_R10_PCTSCHEME"),
+            format!("https％3A//www.xiaohongshu.com/explore/{id}"),
+        ),
+        (
+            "PCT_FW_KEY",
+            format!("{clean}?%EF%BD%98%EF%BD%93%EF%BD%85%EF%BD%83%EF%BC%BF%EF%BD%94%EF%BD%8F%EF%BD%8B%EF%BD%85%EF%BD%8E=SECRET_R10_PCTKEY"),
+            clean.clone(),
+        ),
+        (
+            "PCT_FW_KEY_EQ",
+            format!("{clean}?%EF%BD%98%EF%BD%93%EF%BD%85%EF%BD%83%EF%BC%BF%EF%BD%94%EF%BD%8F%EF%BD%8B%EF%BD%85%EF%BD%8E%EF%BC%9DSECRET_R10_PCTKEYEQ"),
+            clean.clone(),
+        ),
+        (
+            "SMALL_Q",
+            format!("{clean}﹖xsec_token=SECRET_R10_SMALLQ"),
+            clean.clone(),
+        ),
+        (
+            "SMALL_AMP",
+            format!("{clean}?foo=1﹠xsec_token=SECRET_R10_SMALLAMP"),
+            format!("{clean}?foo=1"),
+        ),
+        (
+            "SMALL_SEMI",
+            format!("{clean}?foo=1﹔xsec_token=SECRET_R10_SMALLSEMI"),
+            format!("{clean}?foo=1"),
+        ),
+        (
+            "NEST_COLON_13",
+            format!("https%2525252525252525252525253A//www.xiaohongshu.com/explore/{id}?xsec_token=SECRET_R10_NEST13&foo=1"),
+            format!("https%2525252525252525252525253A//www.xiaohongshu.com/explore/{id}?foo=1"),
+        ),
+        ("NEST_COLON_25", deep_input, deep),
+        (
+            "FW_PCT_PATH_Q",
+            format!("{clean}％3Fxsec_token=SECRET_R10_PCTPATHQ"),
+            clean.clone(),
+        ),
+        (
+            "NEST_ENT9_SUFFIX",
+            nested_ent_input,
+            nested_ent_expected,
+        ),
+        (
+            "NONXHS_NEST_PLAIN",
+            "https://example.com/page?q=foo?xsec_token=KEEP_R10_NEST_PLAIN".to_string(),
+            "https://example.com/page?q=foo?xsec_token=KEEP_R10_NEST_PLAIN".to_string(),
+        ),
+        (
+            "NONXHS_NEST_URL",
+            "https://example.com/page?next=https://example.com/x?xsec_token=KEEP_R10_NEST_URL".to_string(),
+            "https://example.com/page?next=https://example.com/x?xsec_token=KEEP_R10_NEST_URL".to_string(),
+        ),
+        (
+            "NONXHS_NEST_ENC",
+            "https://example.com/page?next=https%3A%2F%2Fexample.com%2Fx%3Fxsec_token%3DKEEP_R10_NEST_ENC".to_string(),
+            "https://example.com/page?next=https%3A%2F%2Fexample.com%2Fx%3Fxsec_token%3DKEEP_R10_NEST_ENC".to_string(),
+        ),
+        (
+            "PSEUDO_HOST_Q",
+            format!("https://foo%3Fx.xiaohongshu.com/explore/{id}?utm_source=keep_pseudo_r10&xsec_token=SECRET_R10_PSEUDO"),
+            format!("https://foo%3Fx.xiaohongshu.com/explore/{id}?utm_source=keep_pseudo_r10"),
+        ),
+        (
+            "PSEUDO_HOST_SLASH",
+            format!("https://evil.com%2Fwww.xiaohongshu.com/explore/{id}?utm_source=keep_pseudo2_r10&xsec_token=SECRET_R10_PSEUDO2"),
+            format!("https://evil.com%2Fwww.xiaohongshu.com/explore/{id}?utm_source=keep_pseudo2_r10"),
+        ),
+    ];
+    let body: String = vectors
+        .iter()
+        .map(|(name, input, _expected)| format!("- {name}: {input}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let payload = CapturePayload {
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: "https://example.com/boundary-r10".to_string(),
+            title: "第十轮边界".to_string(),
+            site: "example.com".to_string(),
+            excerpt: Some(body.clone()),
+            ..Default::default()
+        },
+        note: body.clone(),
+        article: Some(CaptureArticle {
+            markdown: body.clone(),
+            html: format!(
+                "<!doctype html><html><body><pre>{body}</pre><a href=\"{clean}＆#63;xsec_token=SECRET_R10_HTML\">e</a><a href=\"{fw_host}/explore/{id}?xsec_token=SECRET_R10_HTML_FW\">fw</a></body></html>"
+            ),
+            text: body.clone(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let report = lib.save_capture(&payload, &mut |_| {}).unwrap();
+    assert_eq!(report.accepted, 1);
+    let item_id = report.items[0].clone();
+    let item_dir = item_dir_of(&root, &item_id);
+    let content = fs::read_to_string(item_dir.join("files/content.md")).unwrap();
+    for (name, _input, expected) in &vectors {
+        assert!(content.contains(&format!("- {name}: {expected}")), "{name}\n{content}");
+    }
+    let snapshot = fs::read_to_string(item_dir.join("files/snapshot.html")).unwrap();
+    let item = fs::read_to_string(item_dir.join("item.json")).unwrap();
+    let quiet_md = lib.export_quiet_markdown(&item_id, false).unwrap().markdown;
+    let article_export = lib
+        .article_markdown_for_export(&item_id, false, "zh-CN")
+        .unwrap()
+        .unwrap();
+    for (label, text) in [
+        ("content", &content),
+        ("snapshot", &snapshot),
+        ("item", &item),
+        ("quiet", &quiet_md),
+        ("article_export", &article_export),
+    ] {
+        assert!(!text.to_lowercase().contains("secret_r10_"), "{label} leaked: {text}");
+    }
+    assert_no_prefix_in_tree(&root, "SECRET_R10_");
+    let dest = tempfile::tempdir().unwrap();
+    let exported = lib
+        .export_library(
+            dest.path(),
+            &fullfold_core::library_export::LibraryExportOptions::default(),
+            &std::sync::atomic::AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_no_prefix_in_tree(&exported.output_dir, "SECRET_R10_");
+    let query = format!(
+        "{:?}",
+        lib.query(
+            &fullfold_core::Filter::default(),
+            fullfold_core::Sort::AddedDesc,
+            0,
+            20
+        )
+        .unwrap()
+    );
+    assert!(!query.to_lowercase().contains("secret_r10_"), "{query}");
+    assert!(content.contains("KEEP_R10_NEST_PLAIN"), "{content}");
+    assert!(content.contains("keep_pseudo_r10"), "{content}");
+}
