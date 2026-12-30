@@ -1,14 +1,53 @@
 //! 跨平台 A4 PDF 输出通道。
 //!
 //! Windows 走 WebView2 无头 `PrintToPdf`（隐藏 Win32 宿主 + 独立 STA 线程），
-//! 页面内先等待全部本地图片与字体就绪，再按 A4 尺寸与页边距打印。
-//! macOS 侧按现有 WKWebView 能力预留，尚未接入；Linux/Wasm 返回明确人话提示。
+//! macOS 走 WKWebView 原生 `NSPrintOperation`（主线程创建/打印，后台线程等待就绪），
+//! 页面内先等待全部本地图片与字体就绪，再按 A4 尺寸与页边距输出 PDF。
+//! Linux/Wasm 返回明确人话提示。
 
 use std::path::Path;
 
-/// 当前平台是否已接通真实 PDF 输出。预留平台仍可给出明确失败提示。
+/// 当前平台是否已接通真实 PDF 输出。
 pub(crate) fn supported() -> bool {
-    cfg!(target_os = "windows")
+    cfg!(any(target_os = "windows", target_os = "macos"))
+}
+
+/// 页面就绪握手结果（与渲染页内的 `window.__fullfoldPdfReady` 约定一致）。
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, PartialEq, Eq)]
+enum PdfReadyProbe {
+    Pending,
+    Ready,
+    Failed(String),
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn classify_pdf_ready(raw: &str) -> PdfReadyProbe {
+    if raw.contains("pdf-ready") {
+        PdfReadyProbe::Ready
+    } else if let Some(pos) = raw.find("pdf-error") {
+        let detail = raw[pos + "pdf-error".len()..]
+            .trim_matches('"')
+            .trim_start_matches(':')
+            .trim();
+        PdfReadyProbe::Failed(if detail.is_empty() {
+            "PDF 页面资源加载失败".to_string()
+        } else {
+            format!("PDF 页面资源加载失败：{detail}")
+        })
+    } else {
+        PdfReadyProbe::Pending
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn pdf_file_looks_valid(path: &Path) -> bool {
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    use std::io::Read;
+    let mut head = [0u8; 5];
+    file.read_exact(&mut head).is_ok() && &head == b"%PDF-"
 }
 
 #[cfg(target_os = "windows")]
@@ -333,10 +372,290 @@ pub(crate) fn print_html_to_pdf(html: &str, dest: &Path) -> Result<(), String> {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn print_html_to_pdf(_html: &str, _dest: &Path) -> Result<(), String> {
-    // 预留：后续复用现有 WKWebView 能力（createPDFWithConfiguration / NSPrintOperation）
-    // 在本机验证后接入；当前明确提示而不是静默失败。
-    Err(crate::i18n::t("macOS 版 A4 PDF 导出尚未接入，将在后续版本提供").to_string())
+mod macos_impl {
+    use super::*;
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use async_channel::{bounded, Sender};
+    use block2::RcBlock;
+    use objc::runtime::Object as ObjcObject;
+    use objc::{msg_send, sel, sel_impl};
+    use objc2::runtime::AnyObject;
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSPrintInfo, NSPrintJobSavingURL, NSPrintSaveJob, NSPaperOrientation};
+    use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+    use objc2_foundation::{NSError, NSString, NSURL};
+    use objc2_web_kit::{WKWebView, WKWebViewConfiguration};
+
+    type DispatchFunction = unsafe extern "C" fn(*mut c_void);
+
+    // libSystem 符号由标准库默认链接提供；与 hotkey_macos 保持同一主线程调度方式。
+    unsafe extern "C" {
+        fn pthread_main_np() -> i32;
+        static _dispatch_main_q: u8;
+        fn dispatch_sync_f(queue: *mut c_void, context: *mut c_void, work: DispatchFunction);
+    }
+
+    const A4_WIDTH_PT: f64 = 210.0 / 25.4 * 72.0;
+    const A4_HEIGHT_PT: f64 = 297.0 / 25.4 * 72.0;
+    /// WKWebView 视口按 A4 的 CSS 像素尺寸布置；实际分页与页边距由打印管道和 `@page` CSS 决定。
+    const A4_CSS_WIDTH_PX: f64 = 210.0 / 25.4 * 96.0;
+    const A4_CSS_HEIGHT_PX: f64 = 297.0 / 25.4 * 96.0;
+
+    static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
+
+    thread_local! {
+        /// WKWebView 为 MainThreadOnly；所有创建、查询、打印与释放均只在主线程执行。
+        static SESSIONS: RefCell<HashMap<u64, objc2::rc::Retained<WKWebView>>> =
+            RefCell::new(HashMap::new());
+    }
+
+    fn is_main_thread() -> bool {
+        unsafe { pthread_main_np() != 0 }
+    }
+
+    unsafe extern "C" fn dispatch_trampoline(context: *mut c_void) {
+        let work = unsafe { Box::from_raw(context as *mut Box<dyn FnOnce() + Send>) };
+        work();
+    }
+
+    /// 在 macOS 主线程执行并等待结果；已在主线程时直接内联，避免自等死锁。
+    fn run_on_main<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+        if is_main_thread() {
+            return work();
+        }
+        let result: Arc<Mutex<Option<T>>> = Arc::new(Mutex::new(None));
+        let result_in = Arc::clone(&result);
+        let boxed: Box<Box<dyn FnOnce() + Send>> = Box::new(Box::new(move || {
+            let value = work();
+            *result_in.lock().unwrap_or_else(|e| e.into_inner()) = Some(value);
+        }));
+        let context = Box::into_raw(boxed) as *mut c_void;
+        unsafe {
+            let main_queue = std::ptr::addr_of!(_dispatch_main_q)
+                .cast_mut()
+                .cast::<c_void>();
+            dispatch_sync_f(main_queue, context, dispatch_trampoline);
+        }
+        let value = result
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .expect("主线程任务必须写回结果");
+        value
+    }
+
+    fn create_session(id: u64, html_path: String, read_dir: String) -> Result<(), String> {
+        let mtm = MainThreadMarker::new()
+            .ok_or_else(|| "macOS WKWebView 必须在主线程创建".to_string())?;
+        let config = unsafe { WKWebViewConfiguration::new(mtm) };
+        // 等整页内容就绪后再交给打印管道，避免首屏未排完时截断。
+        unsafe {
+            config.setSuppressesIncrementalRendering(true);
+        }
+        let frame = CGRect::new(
+            CGPoint::new(0.0, 0.0),
+            CGSize::new(A4_CSS_WIDTH_PX, A4_CSS_HEIGHT_PX),
+        );
+        let webview = unsafe {
+            WKWebView::initWithFrame_configuration(mtm.alloc::<WKWebView>(), frame, &config)
+        };
+        let html_ns = NSString::from_str(&html_path);
+        let dir_ns = NSString::from_str(&read_dir);
+        let file_url = NSURL::fileURLWithPath(&html_ns);
+        let read_url = NSURL::fileURLWithPath(&dir_ns);
+        let navigation = unsafe {
+            webview.loadFileURL_allowingReadAccessToURL(&file_url, &read_url)
+        };
+        if navigation.is_none() {
+            return Err("无法加载 macOS PDF 打印页面".to_string());
+        }
+        SESSIONS.with(|sessions| {
+            sessions.borrow_mut().insert(id, webview);
+        });
+        Ok(())
+    }
+
+    fn eval_ready_on_main(id: u64, tx: Sender<String>) -> Result<(), String> {
+        let webview = SESSIONS
+            .with(|sessions| sessions.borrow().get(&id).cloned())
+            .ok_or_else(|| "macOS PDF 打印页面不存在".to_string())?;
+        let js = NSString::from_str("String(window.__fullfoldPdfReady || '')");
+        let block = RcBlock::new(move |value: *mut AnyObject, error: *mut NSError| {
+            let raw = if !error.is_null() {
+                // SAFETY: `error` 由 WebKit 在主线程回调内传入，非空且只在本次回调作用域使用。
+                let desc = unsafe { (&*error).localizedDescription().to_string() };
+                format!("pdf-error:{desc}")
+            } else if value.is_null() {
+                String::new()
+            } else {
+                // SAFETY: 表达式固定返回 JS 字符串，WebKit 桥接为 NSString。
+                let ns: &NSString = unsafe { &*(value as *const NSString) };
+                ns.to_string()
+            };
+            let _ = tx.try_send(raw);
+        });
+        // SAFETY: 主线程持有 MainThreadMarker 语义；block 由 WebKit 在回调后释放。
+        unsafe {
+            webview.evaluateJavaScript_completionHandler(&js, Some(&block));
+        }
+        Ok(())
+    }
+
+    fn remove_session_on_main(id: u64) {
+        SESSIONS.with(|sessions| {
+            sessions.borrow_mut().remove(&id);
+        });
+    }
+
+    fn print_session_on_main(id: u64, dest: String) -> Result<(), String> {
+        let Some(webview) = SESSIONS.with(|sessions| sessions.borrow_mut().remove(&id)) else {
+            return Err("macOS PDF 打印页面不存在".to_string());
+        };
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let info = NSPrintInfo::new();
+            info.setPaperSize(CGSize::new(A4_WIDTH_PT, A4_HEIGHT_PT));
+            info.setOrientation(NSPaperOrientation::Portrait);
+            // 页面 CSS @page 控制 22/28/20mm 页边距，这里把原生页边距归零，避免双重留白。
+            info.setLeftMargin(0.0);
+            info.setRightMargin(0.0);
+            info.setTopMargin(0.0);
+            info.setBottomMargin(0.0);
+            info.setHorizontallyCentered(false);
+            info.setVerticallyCentered(false);
+            // SAFETY: AppKit 导出的只读常量。
+            info.setJobDisposition(unsafe { NSPrintSaveJob });
+            let dictionary = unsafe { info.dictionary() };
+            let dest_ns = NSString::from_str(&dest);
+            let dest_url = NSURL::fileURLWithPath(&dest_ns);
+            // SAFETY: 通过 NSString/NSURL 指针向 NSMutableDictionary 写入保存 URL；对象在调用期间存活。
+            unsafe {
+                let dict_ptr: *mut ObjcObject = (&*dictionary
+                    as *const objc2_foundation::NSMutableDictionary<
+                        NSString,
+                        objc2::runtime::AnyObject,
+                    >)
+                    .cast_mut()
+                    .cast();
+                let value_ptr: *mut ObjcObject = (&*dest_url as *const NSURL).cast_mut().cast();
+                let key_ptr: *mut ObjcObject = (NSPrintJobSavingURL as *const NSString)
+                    .cast_mut()
+                    .cast();
+                let _: () = msg_send![dict_ptr, setObject: value_ptr forKey: key_ptr];
+            }
+            let operation = unsafe { webview.printOperationWithPrintInfo(&info) };
+            operation.setShowsPrintPanel(false);
+            operation.setShowsProgressPanel(false);
+            operation.setJobTitle(Some(&NSString::from_str("Fullfold A4 PDF")));
+            if !operation.runOperation() {
+                return Err("macOS 未能生成 PDF（打印任务未完成）".to_string());
+            }
+            Ok(())
+        }))
+        .unwrap_or_else(|_| Err("macOS PDF 打印发生内部异常".to_string()));
+        drop(webview);
+        outcome
+    }
+
+    fn wait_probe(rx: &async_channel::Receiver<String>, timeout: Duration) -> Option<String> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Ok(value) = rx.try_recv() {
+                return Some(value);
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn wait_page_ready(id: u64) -> Result<(), String> {
+        let deadline = Instant::now() + Duration::from_secs(25);
+        loop {
+            let (tx, rx) = bounded::<String>(1);
+            let eval = run_on_main(move || eval_ready_on_main(id, tx));
+            if let Err(err) = eval {
+                return Err(err);
+            }
+            if let Some(raw) = wait_probe(&rx, Duration::from_secs(3)) {
+                match classify_pdf_ready(&raw) {
+                    PdfReadyProbe::Ready => return Ok(()),
+                    PdfReadyProbe::Failed(detail) => return Err(detail),
+                    PdfReadyProbe::Pending => {}
+                }
+            }
+            if Instant::now() >= deadline {
+                return Err("等待本地图片与字体加载超时，已取消生成 PDF".to_string());
+            }
+            std::thread::sleep(Duration::from_millis(80));
+        }
+    }
+
+    fn print_inner(html: &str, dest: &Path) -> Result<(), String> {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let base = std::env::temp_dir().join(format!(
+            "fullfold-pdf-{}-{stamp}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&base)
+            .map_err(|e| format!("创建 PDF 临时目录失败：{e}"))?;
+        let html_path = base.join("document.html");
+        let result = (|| -> Result<(), String> {
+            std::fs::write(&html_path, html.as_bytes())
+                .map_err(|e| format!("写入 PDF 临时页面失败：{e}"))?;
+            let id = NEXT_SESSION_ID.fetch_add(1, Ordering::SeqCst);
+            let html_str = html_path.to_string_lossy().to_string();
+            let dir_str = base.to_string_lossy().to_string();
+            if let Err(err) = run_on_main(move || create_session(id, html_str, dir_str)) {
+                let _ = run_on_main(move || remove_session_on_main(id));
+                return Err(err);
+            }
+            if let Err(err) = wait_page_ready(id) {
+                let _ = run_on_main(move || remove_session_on_main(id));
+                return Err(err);
+            }
+            let dest_abs = if dest.is_absolute() {
+                dest.to_path_buf()
+            } else {
+                std::env::current_dir()
+                    .map(|cwd| cwd.join(dest))
+                    .unwrap_or_else(|_| dest.to_path_buf())
+            };
+            let dest_str = dest_abs.to_string_lossy().to_string();
+            let print_result = run_on_main(move || print_session_on_main(id, dest_str));
+            if let Err(err) = print_result {
+                let _ = run_on_main(move || remove_session_on_main(id));
+                return Err(err);
+            }
+            if !pdf_file_looks_valid(&dest_abs) {
+                return Err("macOS 未生成有效的 PDF 文件".to_string());
+            }
+            Ok(())
+        })();
+        let _ = std::fs::remove_dir_all(&base);
+        result
+    }
+
+    pub(super) fn print_html_to_pdf(html: &str, dest: &Path) -> Result<(), String> {
+        if is_main_thread() {
+            return Err("macOS PDF 导出必须在后台线程等待主线程完成".to_string());
+        }
+        print_inner(html, dest)
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn print_html_to_pdf(html: &str, dest: &Path) -> Result<(), String> {
+    macos_impl::print_html_to_pdf(html, dest)
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
@@ -344,3 +663,39 @@ pub(crate) fn print_html_to_pdf(_html: &str, _dest: &Path) -> Result<(), String>
     Err(crate::i18n::t("当前平台暂未支持 A4 PDF 导出").to_string())
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::{classify_pdf_ready, pdf_file_looks_valid, PdfReadyProbe};
+
+    #[test]
+    fn ready_probe_classifies_pending_ready_and_errors() {
+        assert_eq!(classify_pdf_ready(""), PdfReadyProbe::Pending);
+        assert_eq!(classify_pdf_ready("\"\""), PdfReadyProbe::Pending);
+        assert_eq!(classify_pdf_ready("pdf-ready"), PdfReadyProbe::Ready);
+        assert_eq!(classify_pdf_ready("\"pdf-ready\""), PdfReadyProbe::Ready);
+        assert_eq!(
+            classify_pdf_ready("\"pdf-error:image decode failed\""),
+            PdfReadyProbe::Failed("PDF 页面资源加载失败：image decode failed".to_string())
+        );
+        assert_eq!(
+            classify_pdf_ready("pdf-error"),
+            PdfReadyProbe::Failed("PDF 页面资源加载失败".to_string())
+        );
+    }
+
+    #[test]
+    fn pdf_file_validation_requires_pdf_header() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let good = dir.path().join("good.pdf");
+        std::fs::write(&good, b"%PDF-1.7\nbody").unwrap();
+        assert!(pdf_file_looks_valid(&good));
+        let bad = dir.path().join("bad.pdf");
+        std::fs::write(&bad, b"not a pdf").unwrap();
+        assert!(!pdf_file_looks_valid(&bad));
+        let short = dir.path().join("short.pdf");
+        std::fs::write(&short, b"%PDF").unwrap();
+        assert!(!pdf_file_looks_valid(&short));
+        assert!(!pdf_file_looks_valid(&dir.path().join("missing.pdf")));
+    }
+}

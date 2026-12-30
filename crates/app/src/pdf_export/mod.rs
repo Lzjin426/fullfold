@@ -216,7 +216,15 @@ const READY_SCRIPT: &str = r#"<script>
       });
     }));
     if (document.fonts && document.fonts.ready) { await document.fonts.ready; }
-    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    await new Promise((resolve) => {
+      let settled = false;
+      const done = () => { if (!settled) { settled = true; resolve(); } };
+      if (window.requestAnimationFrame) {
+        requestAnimationFrame(() => requestAnimationFrame(done));
+      }
+      // 离屏/无窗口宿主可能暂停 rAF；图片与字体已就绪，超时也继续打印。
+      setTimeout(done, 120);
+    });
     window.__fullfoldPdfReady = 'pdf-ready';
   } catch (err) {
     window.__fullfoldPdfReady = 'pdf-error:' + String(err);

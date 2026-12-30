@@ -1,4 +1,5 @@
-//! 后台执行 A4 PDF 导出：读取文章正文与本地配图 → 生成自包含 HTML → WebView2 PrintToPdf。
+//! 后台执行 A4 PDF 导出：读取文章正文与本地配图 → 生成自包含 HTML →
+//! Windows 走 WebView2 PrintToPdf，macOS 走 WKWebView NSPrintOperation。
 
 use std::path::{Component, Path, PathBuf};
 

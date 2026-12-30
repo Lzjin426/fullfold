@@ -1,9 +1,9 @@
 //! 右下角 A4 PDF 导出轻提示（成功可打开/定位，失败可重试）。
 
 use crate::AppView;
-use crate::palette::{RADIUS_TOAST, alpha_mul, mix};
+use crate::palette::alpha_mul;
 use crate::state::pdf_export::{PdfExportToast, PdfToastTone};
-use crate::ui::widgets::{TextButtonKind, icon_el, popup_shadow, text_button};
+use crate::ui::widgets::{TextButtonKind, floating_surface, icon_el, text_button};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -24,16 +24,11 @@ impl AppView {
         if alpha <= 0.001 {
             return None;
         }
-        let ok_tint = if p.is_dark {
-            crate::palette::with_alpha(0x4ADE80, 1.0)
-        } else {
-            crate::palette::with_alpha(0x16A34A, 1.0)
-        };
         let (icon, tint, tile_bg) = match toast.tone {
             PdfToastTone::Success => (
                 IconName::CircleCheck,
-                ok_tint,
-                alpha_mul(ok_tint, 0.12),
+                p.success,
+                alpha_mul(p.success, 0.12),
             ),
             PdfToastTone::Failure => (
                 IconName::CircleAlert,
@@ -42,7 +37,7 @@ impl AppView {
             ),
         };
         let max_w = (self.viewport_w - 32.0).clamp(280.0, 520.0);
-        let mut card = h_flex()
+        let mut card = floating_surface(&p, crate::palette::RADIUS_TOAST)
             .id("pdf-toast:root")
             .absolute()
             .right(px(16.))
@@ -52,11 +47,7 @@ impl AppView {
             .px(px(12.))
             .py(px(10.))
             .gap(px(10.))
-            .rounded(px(RADIUS_TOAST))
-            .bg(p.raised)
-            .border_1()
-            .border_color(mix(p.border, tint, 0.18))
-            .shadow(popup_shadow(p.is_dark))
+            .flex()
             .occlude()
             .items_center()
             .opacity(alpha)

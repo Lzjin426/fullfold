@@ -519,7 +519,6 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("正在生成 A4 PDF…", "Generating A4 PDF…"),
     ("PDF 仅支持文章剪藏", "PDF export supports article clips only"),
     ("PDF 导出未生成文件", "PDF export did not produce a file"),
-    ("macOS 版 A4 PDF 导出尚未接入，将在后续版本提供", "A4 PDF export on macOS is not available yet and will arrive in a later release"),
     ("当前平台暂未支持 A4 PDF 导出", "A4 PDF export is not supported on this platform yet"),
     ("写入 PDF 失败：{e}", "Failed to write PDF: {e}"),
     ("读取生成的 PDF 失败：{e}", "Failed to read the generated PDF: {e}"),
