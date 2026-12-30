@@ -597,6 +597,13 @@ pub(super) fn build_markdown_blocks(
         {
             let boundary = is_raw_inline_boundary(event);
             if boundary && raw_inline_close_ahead(&builder.raw_inline, &events, i) {
+                if matches!(
+                    event,
+                    Event::Rule | Event::Start(Tag::CodeBlock(_)) | Event::End(TagEnd::CodeBlock)
+                ) {
+                    i += 1;
+                    continue;
+                }
                 saved_suppression = Some(builder.raw_inline.clone());
             } else if boundary {
                 builder.raw_inline = RawInlineState::default();

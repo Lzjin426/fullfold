@@ -1344,6 +1344,7 @@ fn closed_inline_raw_html_across_blanks_preserves_paragraph_list_and_quote_struc
     for body in [
         "前文 <script>\nvar a=1;\n\nvar b=2;\n</script>\n后文段\n\n正常段落\n",
         "前文 <style>\n.a{}\n\n.b{}\n</style>\n后文段\n\n正常段落\n",
+        "前文 <script>\nvar a=1;\n\n---\n\n```\nfake code\n```\n\nvar b=2;\n</script>\n后文段\n\n正常段落\n",
     ] {
         let doc = sample_doc(body, &[], false, empty_videos());
         let native = build_native_document(&doc, &HashMap::new());
@@ -1351,6 +1352,14 @@ fn closed_inline_raw_html_across_blanks_preserves_paragraph_list_and_quote_struc
             trimmed_paragraphs(&native),
             vec!["前文", "后文段", "正常段落"],
             "body={body}"
+        );
+        assert!(
+            !native.blocks.iter().any(|b| matches!(
+                b,
+                NativeBlock::HorizontalRule | NativeBlock::CodeBlock { .. }
+            )),
+            "fake script body block leaked: {:?}",
+            native.blocks
         );
     }
 
