@@ -5,13 +5,16 @@ use super::native_doc::{
     build_native_document_at,
 };
 use super::native_layout::{
-    BODY_LINE_H, BODY_SIZE, CAPTION_SIZE, CONTENT_H, CONTENT_W, CODE_SIZE, FOOTER_BASELINE_Y,
-    FOOTER_SIZE, MARGIN_BOTTOM, MARGIN_SIDE, MARGIN_TOP, MAX_PAGES, META_SIZE, PAGE_H, PAGE_W,
-    Rgb, TITLE_SIZE, TABLE_BORDER, TEXT, body_font_choice, body_postscript, bounded_write_fits,
-    check_page_limit, choose_video_link, data_url_decoded_len, decode_data_url, figure_needs_split,
-    fit_image_within, footer_domain, footer_page_label, heading_metrics, mono_postscript,
+    BODY_LINE_H, BODY_SIZE, CAPTION_SIZE, CONTENT_BOTTOM, CONTENT_H, CONTENT_TOP, CONTENT_W,
+    CODE_SIZE, FOOTER_BASELINE_Y, FOOTER_SIZE, MARGIN_BOTTOM, MARGIN_SIDE, MARGIN_TOP, MAX_PAGES,
+    META_SIZE, PAGE_H, PAGE_W, Rgb, TITLE_SIZE, TABLE_BORDER, TEXT, body_font_choice,
+    body_font_family_keyword, body_postscript, body_postscript_candidates, bounded_write_fits,
+    check_page_limit, choose_video_link, content_page_top, data_url_decoded_len, decode_data_url,
+    figure_needs_split, fit_image_within, font_name_matches_family, footer_domain,
+    footer_page_label, heading_metrics, mono_postscript, mono_postscript_candidates,
     prepare_image_budget, should_attempt_tight, should_compact_sparse_tail, split_line_count,
-    split_row_lines, ui_postscript, underline_rgb, video_card_needs_split,
+    split_row_lines, ui_postscript, ui_postscript_candidates, underline_rgb,
+    video_card_needs_split,
 };
 use std::time::{Duration, Instant};
 use super::{
@@ -108,8 +111,35 @@ fn font_mapping_and_highlight_colors() {
     assert_eq!(body_font_choice("round", None), super::native_layout::BodyFontChoice::Round);
     assert_eq!(body_font_choice("sans", Some("Microsoft YaHei")), super::native_layout::BodyFontChoice::Sans);
     assert_eq!(body_font_choice("serif", Some("Some Unknown")), super::native_layout::BodyFontChoice::Serif);
-    assert_eq!(body_postscript(super::native_layout::BodyFontChoice::Serif, false, false), "SongtiSC-Regular");
-    assert_eq!(body_postscript(super::native_layout::BodyFontChoice::Serif, true, false), "SongtiSC-Bold");
+    assert_eq!(body_font_choice("sans", Some("Kaiti SC")), super::native_layout::BodyFontChoice::Kai);
+    assert_eq!(body_font_choice("sans", Some("STKaitiSC-Regular")), super::native_layout::BodyFontChoice::Kai);
+    assert_eq!(body_font_choice("sans", Some("Yuanti SC")), super::native_layout::BodyFontChoice::Round);
+    assert_eq!(body_font_choice("sans", Some("STYuanti-SC-Regular")), super::native_layout::BodyFontChoice::Round);
+    assert_eq!(body_font_choice("sans", Some("STSongti-SC-Bold")), super::native_layout::BodyFontChoice::Serif);
+    assert_eq!(
+        body_postscript(super::native_layout::BodyFontChoice::Serif, false, false),
+        "STSongti-SC-Regular"
+    );
+    assert_eq!(
+        body_postscript(super::native_layout::BodyFontChoice::Serif, true, false),
+        "STSongti-SC-Bold"
+    );
+    assert_eq!(
+        body_postscript(super::native_layout::BodyFontChoice::Kai, false, false),
+        "STKaitiSC-Regular"
+    );
+    assert_eq!(
+        body_postscript(super::native_layout::BodyFontChoice::Kai, true, false),
+        "STKaitiSC-Bold"
+    );
+    assert_eq!(
+        body_postscript(super::native_layout::BodyFontChoice::Round, false, false),
+        "STYuanti-SC-Regular"
+    );
+    assert_eq!(
+        body_postscript(super::native_layout::BodyFontChoice::Round, true, false),
+        "STYuanti-SC-Bold"
+    );
     assert_eq!(body_postscript(super::native_layout::BodyFontChoice::Sans, false, false), "PingFangSC-Regular");
     assert_eq!(body_postscript(super::native_layout::BodyFontChoice::Sans, true, false), "PingFangSC-Semibold");
     assert_eq!(ui_postscript(600), "PingFangSC-Semibold");
@@ -1430,4 +1460,96 @@ fn closed_inline_raw_html_across_blanks_preserves_paragraph_list_and_quote_struc
     let quotes: Vec<String> = native.blocks.iter().filter_map(quote_text).map(|t| t.trim().to_string()).collect();
     assert_eq!(quotes, vec!["quote", "after"], "{nativ:?}", nativ = native.blocks);
     assert_eq!(trimmed_paragraphs(&native), vec!["outside"]);
+}
+
+#[test]
+fn top_margin_offset_applies_to_all_page_content() {
+    assert!((CONTENT_TOP - MARGIN_TOP).abs() < 1e-9);
+    assert!((CONTENT_BOTTOM - (MARGIN_TOP + CONTENT_H)).abs() < 1e-9);
+    assert!((CONTENT_BOTTOM - (PAGE_H - MARGIN_BOTTOM)).abs() < 1e-6);
+
+    // 首页眉题与续页首块均从内容区局部 0 起排，绘制后必须落到 MARGIN_TOP。
+    let first_page_eyebrow_top = content_page_top(0.0);
+    let continuation_first_block_top = content_page_top(0.0);
+    assert!(first_page_eyebrow_top >= MARGIN_TOP - 1e-9);
+    assert!((first_page_eyebrow_top - 62.36).abs() < 0.05);
+    assert!(continuation_first_block_top >= MARGIN_TOP - 1e-9);
+    assert!((continuation_first_block_top - first_page_eyebrow_top).abs() < 1e-9);
+
+    // 内容最多占满 0..CONTENT_H，平移后底边不超过 MARGIN_TOP + CONTENT_H。
+    let content_bottom = content_page_top(CONTENT_H);
+    assert!((content_bottom - CONTENT_BOTTOM).abs() < 1e-6);
+    assert!(content_bottom <= MARGIN_TOP + CONTENT_H + 1e-6);
+    assert!(content_bottom <= PAGE_H - MARGIN_BOTTOM + 1e-6);
+
+    // 链接注解矩形与正文共用同一 top 平移（如 302 图片链接 local top=32）。
+    let local_link_top = 32.0;
+    assert!((content_page_top(local_link_top) - (MARGIN_TOP + local_link_top)).abs() < 1e-9);
+
+    // 页脚不参与内容平移，仍在页底 281-815 区间（基线距页底 30pt）。
+    let footer_baseline_top = PAGE_H - FOOTER_BASELINE_Y;
+    assert!((footer_baseline_top - 811.89).abs() < 0.05);
+    assert!(footer_baseline_top > CONTENT_BOTTOM + 16.0);
+}
+
+#[test]
+fn font_candidates_map_presets_to_installed_postscript_names() {
+    use super::native_layout::BodyFontChoice;
+    let cases = [
+        (BodyFontChoice::Sans, "pingfang", "PingFangSC-Regular", "PingFangSC-Semibold"),
+        (BodyFontChoice::Serif, "songti", "STSongti-SC-Regular", "STSongti-SC-Bold"),
+        (BodyFontChoice::Kai, "kaiti", "STKaitiSC-Regular", "STKaitiSC-Bold"),
+        (BodyFontChoice::Round, "yuanti", "STYuanti-SC-Regular", "STYuanti-SC-Bold"),
+    ];
+    for (choice, keyword, regular, bold) in cases {
+        assert_eq!(body_font_family_keyword(choice), keyword);
+        assert_eq!(body_postscript(choice, false, false), regular);
+        assert_eq!(body_postscript(choice, true, false), bold);
+        for (is_bold, expected) in [(false, regular), (true, bold)] {
+            let candidates = body_postscript_candidates(choice, is_bold, false);
+            assert_eq!(candidates[0], expected);
+            assert!(candidates.len() >= 2, "{choice:?} 缺少同家族回退候选");
+            for candidate in candidates {
+                assert!(
+                    font_name_matches_family(candidate, "", keyword),
+                    "候选 {candidate} 不属于 {keyword}"
+                );
+            }
+        }
+        assert!(!font_name_matches_family("Helvetica", "Helvetica", keyword));
+        assert!(!font_name_matches_family(
+            "STSongti-SC-Regular",
+            "Songti SC",
+            keyword
+        ) || choice == BodyFontChoice::Serif);
+    }
+    assert!(font_name_matches_family(
+        "STSongti-SC-Regular",
+        "Songti SC",
+        "songti"
+    ));
+    assert!(font_name_matches_family("STKaitiSC-Regular", "Kaiti SC", "kaiti"));
+    assert!(font_name_matches_family(
+        "STYuanti-SC-Regular",
+        "Yuanti SC",
+        "yuanti"
+    ));
+    // 旧的不存在名称经 CTFontCreateWithName 会解析为 Helvetica，family 校验必须拒绝。
+    assert!(!font_name_matches_family("Helvetica", "Helvetica", "songti"));
+    assert!(!font_name_matches_family("Helvetica", "Helvetica", "kaiti"));
+    assert!(!font_name_matches_family("Helvetica", "Helvetica", "yuanti"));
+
+    for weight in [0u16, 500, 600] {
+        let primary = ui_postscript(weight);
+        assert!(primary.starts_with("PingFangSC-"));
+        let candidates = ui_postscript_candidates(weight);
+        assert_eq!(candidates[0], primary);
+        assert!(candidates.iter().all(|c| font_name_matches_family(c, "", "pingfang")));
+    }
+    for bold in [false, true] {
+        let primary = mono_postscript(bold);
+        let candidates = mono_postscript_candidates(bold);
+        assert_eq!(candidates[0], primary);
+        assert!(candidates.iter().all(|c| font_name_matches_family(c, "", "menlo")));
+    }
 }

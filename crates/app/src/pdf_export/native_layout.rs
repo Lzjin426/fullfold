@@ -26,6 +26,10 @@ pub(crate) const MARGIN_SIDE: f64 = 28.0 / 25.4 * 72.0;
 pub(crate) const MARGIN_BOTTOM: f64 = 20.0 / 25.4 * 72.0;
 pub(crate) const CONTENT_W: f64 = PAGE_W - MARGIN_SIDE * 2.0;
 pub(crate) const CONTENT_H: f64 = PAGE_H - MARGIN_TOP - MARGIN_BOTTOM;
+/// 内容区在 PDF 页内的绝对顶边/底边（top-down 坐标）；排版内部使用 0..CONTENT_H，
+/// 绘制时统一通过 `content_page_top` 平移到 [MARGIN_TOP, MARGIN_TOP + CONTENT_H]。
+pub(crate) const CONTENT_TOP: f64 = MARGIN_TOP;
+pub(crate) const CONTENT_BOTTOM: f64 = MARGIN_TOP + CONTENT_H;
 pub(crate) const FOOTER_SIZE: f64 = 9.0;
 /// 页脚基线距 PDF 页底（下边距 20mm≈56.69pt 内，约 30pt）。
 pub(crate) const FOOTER_BASELINE_Y: f64 = 30.0;
@@ -101,30 +105,104 @@ pub(crate) fn body_font_choice(preset: &str, resolved: Option<&str>) -> BodyFont
     }
 }
 
+/// 内容区局部 top（0 = 内容区顶部）到 PDF 页内 top-down 坐标的唯一平移入口。
+pub(crate) fn content_page_top(local_top: f64) -> f64 {
+    MARGIN_TOP + local_top
+}
+
+/// 各正文预设对应的 CoreText 家族校验关键字（用于拒绝 CTFontCreateWithName 静默回退）。
+pub(crate) fn body_font_family_keyword(choice: BodyFontChoice) -> &'static str {
+    match choice {
+        BodyFontChoice::Sans => "pingfang",
+        BodyFontChoice::Serif => "songti",
+        BodyFontChoice::Kai => "kaiti",
+        BodyFontChoice::Round => "yuanti",
+    }
+}
+
+/// 正文字体候选：首项为期望字重，其后为同家族可用字重回退（避免回退到 Helvetica/PingFang）。
+pub(crate) fn body_postscript_candidates(
+    choice: BodyFontChoice,
+    bold: bool,
+    _italic: bool,
+) -> &'static [&'static str] {
+    match (choice, bold) {
+        (BodyFontChoice::Serif, true) => &["STSongti-SC-Bold", "STSongti-SC-Regular"],
+        (BodyFontChoice::Serif, false) => &["STSongti-SC-Regular", "STSongti-SC-Bold"],
+        (BodyFontChoice::Kai, true) => &["STKaitiSC-Bold", "STKaitiSC-Regular"],
+        (BodyFontChoice::Kai, false) => &["STKaitiSC-Regular", "STKaitiSC-Bold"],
+        (BodyFontChoice::Round, true) => &["STYuanti-SC-Bold", "STYuanti-SC-Regular"],
+        (BodyFontChoice::Round, false) => &["STYuanti-SC-Regular", "STYuanti-SC-Bold"],
+        (BodyFontChoice::Sans, true) => &[
+            "PingFangSC-Semibold",
+            "PingFangSC-Medium",
+            "PingFangSC-Regular",
+        ],
+        (BodyFontChoice::Sans, false) => &[
+            "PingFangSC-Regular",
+            "PingFangSC-Medium",
+            "PingFangSC-Semibold",
+        ],
+    }
+}
+
 pub(crate) fn body_postscript(choice: BodyFontChoice, bold: bool, italic: bool) -> &'static str {
-    match (choice, bold, italic) {
-        (BodyFontChoice::Serif, true, _) => "SongtiSC-Bold",
-        (BodyFontChoice::Serif, false, _) => "SongtiSC-Regular",
-        (BodyFontChoice::Kai, true, _) => "KaitiSC-Bold",
-        (BodyFontChoice::Kai, false, _) => "KaitiSC-Regular",
-        (BodyFontChoice::Round, true, _) => "YuantiSC-Bold",
-        (BodyFontChoice::Round, false, _) => "YuantiSC-Regular",
-        (BodyFontChoice::Sans, true, _) => "PingFangSC-Semibold",
-        (BodyFontChoice::Sans, false, true) => "PingFangSC-Regular",
-        (BodyFontChoice::Sans, false, false) => "PingFangSC-Regular",
+    body_postscript_candidates(choice, bold, italic)[0]
+}
+
+pub(crate) fn ui_postscript_candidates(weight: u16) -> &'static [&'static str] {
+    match weight {
+        600 => &[
+            "PingFangSC-Semibold",
+            "PingFangSC-Medium",
+            "PingFangSC-Regular",
+        ],
+        500 => &[
+            "PingFangSC-Medium",
+            "PingFangSC-Semibold",
+            "PingFangSC-Regular",
+        ],
+        _ => &[
+            "PingFangSC-Regular",
+            "PingFangSC-Medium",
+            "PingFangSC-Semibold",
+        ],
     }
 }
 
 pub(crate) fn ui_postscript(weight: u16) -> &'static str {
-    match weight {
-        600 => "PingFangSC-Semibold",
-        500 => "PingFangSC-Medium",
-        _ => "PingFangSC-Regular",
+    ui_postscript_candidates(weight)[0]
+}
+
+pub(crate) fn mono_postscript_candidates(bold: bool) -> &'static [&'static str] {
+    if bold {
+        &["Menlo-Bold", "Menlo-Regular"]
+    } else {
+        &["Menlo-Regular", "Menlo-Bold"]
     }
 }
 
 pub(crate) fn mono_postscript(bold: bool) -> &'static str {
-    if bold { "Menlo-Bold" } else { "Menlo-Regular" }
+    mono_postscript_candidates(bold)[0]
+}
+
+fn normalize_font_name(name: &str) -> String {
+    name.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// 校验 CTFont 实际返回的 PostScript/家族名确实属于期望字体家族。
+pub(crate) fn font_name_matches_family(
+    postscript: &str,
+    family: &str,
+    expected_family_keyword: &str,
+) -> bool {
+    let expected = normalize_font_name(expected_family_keyword);
+    !expected.is_empty()
+        && (normalize_font_name(postscript).contains(&expected)
+            || normalize_font_name(family).contains(&expected))
 }
 
 pub(crate) fn footer_page_label(page: usize, total: usize) -> String {

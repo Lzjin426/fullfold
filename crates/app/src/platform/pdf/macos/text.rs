@@ -21,7 +21,9 @@ use objc2_core_text::{
 use crate::pdf_export::native_doc::InlineSpan;
 use crate::pdf_export::native_layout::{
     BodyFontChoice, CODE_TEXT, INLINE_CODE_BG, LINK, MISSING, Rgb, TEXT, body_font_choice,
-    body_postscript, mono_postscript, ui_postscript, underline_rgb,
+    body_font_family_keyword, body_postscript, body_postscript_candidates,
+    font_name_matches_family, mono_postscript, mono_postscript_candidates, ui_postscript,
+    ui_postscript_candidates, underline_rgb,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +44,7 @@ pub(crate) struct TextSpec {
 }
 
 struct FontCache {
+    preset: String,
     body: BodyFontChoice,
     fonts: RefCell<HashMap<(String, i32), CFRetained<CTFont>>>,
 }
@@ -49,24 +52,101 @@ struct FontCache {
 impl FontCache {
     fn new(preset: &str, resolved: Option<&str>) -> Self {
         Self {
+            preset: preset.to_string(),
             body: body_font_choice(preset, resolved),
             fonts: RefCell::new(HashMap::new()),
         }
     }
 
-    fn font(&self, postscript: &str, size: f64) -> CFRetained<CTFont> {
-        let key = (postscript.to_string(), (size * 100.0).round() as i32);
-        if let Some(found) = self.fonts.borrow().get(&key) {
-            return found.clone();
+    fn resolve_font(
+        &self,
+        candidates: &[&str],
+        family_keyword: &str,
+        size: f64,
+        context: &str,
+    ) -> CFRetained<CTFont> {
+        let mut last: Option<CFRetained<CTFont>> = None;
+        for (idx, candidate) in candidates.iter().enumerate() {
+            let name = CFString::from_str(candidate);
+            let created = unsafe { CTFont::with_name(&name, size, ptr::null()) };
+            let ps = unsafe { created.post_script_name() }.to_string();
+            let family = unsafe { created.family_name() }.to_string();
+            if font_name_matches_family(&ps, &family, family_keyword) {
+                if idx > 0 || ps != *candidate {
+                    crate::logging::line(
+                        "warn",
+                        &format!(
+                            "PDF 字体回退 {context}: 请求 {candidate} -> {ps} ({family})"
+                        ),
+                    );
+                }
+                return created;
+            }
+            last = Some(created);
         }
-        let name = CFString::from_str(postscript);
-        let created = unsafe { CTFont::with_name(&name, size, ptr::null()) };
-        self.fonts.borrow_mut().insert(key, created.clone());
+        if family_keyword != "pingfang" {
+            let name = CFString::from_str("PingFangSC-Regular");
+            let created = unsafe { CTFont::with_name(&name, size, ptr::null()) };
+            let ps = unsafe { created.post_script_name() }.to_string();
+            let family = unsafe { created.family_name() }.to_string();
+            if font_name_matches_family(&ps, &family, "pingfang") {
+                crate::logging::line(
+                    "warn",
+                    &format!(
+                        "PDF 字体回退 {context}: 未找到 {family_keyword} 候选 {candidates:?}，回退 {ps}"
+                    ),
+                );
+                return created;
+            }
+            last = Some(created);
+        }
+        let created = last.expect("font candidate list must not be empty");
+        let ps = unsafe { created.post_script_name() }.to_string();
+        let family = unsafe { created.family_name() }.to_string();
+        crate::logging::line(
+            "warn",
+            &format!("PDF 字体回退失败 {context}: 候选 {candidates:?} 实际 {ps} ({family})"),
+        );
+        created
+    }
+
+    fn font(
+        &self,
+        postscript: &str,
+        size: f64,
+        role: FontRole,
+        bold: bool,
+        candidates: &[&str],
+        family_keyword: &str,
+    ) -> CFRetained<CTFont> {
+        let size_milli = (size * 100.0).round() as i32;
+        let key = format!(
+            "{}|{:?}|{:?}|{}|{}",
+            self.preset, self.body, role, bold, postscript
+        );
+        let cache_key = (key, size_milli);
+        if let Some(found) = self.fonts.borrow().get(&cache_key).cloned() {
+            return found;
+        }
+        let context = format!("{role:?}/{bold}/{postscript}");
+        let created = self.resolve_font(candidates, family_keyword, size, &context);
+        self.fonts
+            .borrow_mut()
+            .insert(cache_key, created.clone());
         created
     }
 
     fn body_font(&self, size: f64, bold: bool, italic: bool) -> CFRetained<CTFont> {
-        self.font(body_postscript(self.body, bold, italic), size)
+        let primary = body_postscript(self.body, bold, italic);
+        let candidates = body_postscript_candidates(self.body, bold, italic);
+        self.font(
+            primary,
+            size,
+            FontRole::Body,
+            bold,
+            candidates,
+            body_font_family_keyword(self.body),
+        )
     }
 
     fn ui_font(&self, size: f64, role: FontRole, bold: bool) -> CFRetained<CTFont> {
@@ -79,11 +159,15 @@ impl FontCache {
                 _ => 0,
             }
         };
-        self.font(ui_postscript(weight), size)
+        let primary = ui_postscript(weight);
+        let candidates = ui_postscript_candidates(weight);
+        self.font(primary, size, role, bold, candidates, "pingfang")
     }
 
     fn mono_font(&self, size: f64, bold: bool) -> CFRetained<CTFont> {
-        self.font(mono_postscript(bold), size)
+        let primary = mono_postscript(bold);
+        let candidates = mono_postscript_candidates(bold);
+        self.font(primary, size, FontRole::Mono, bold, candidates, "menlo")
     }
 }
 

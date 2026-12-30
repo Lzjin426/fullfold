@@ -11,6 +11,7 @@ use super::text::{TextEngine, TextLine};
 use crate::pdf_export::native_doc::InlineSpan;
 use crate::pdf_export::native_layout::{
     CONTENT_W, FOOTER_BASELINE_Y, FOOTER_SIZE, MARGIN_SIDE, MUTED, PAGE_H, Rgb,
+    content_page_top,
 };
 
 pub(crate) enum DrawOp {
@@ -160,13 +161,14 @@ pub(crate) fn draw_page(
                 top_y,
                 line_height,
             } => {
-                text.draw_line(ctx, line, *x, *top_y, *line_height);
+                let page_top_y = content_page_top(*top_y);
+                text.draw_line(ctx, line, *x, page_top_y, *line_height);
                 for (x1, x2, url) in &line.links {
                     add_link_rect(
                         ctx,
                         url,
                         x + x1,
-                        top_y + 1.0,
+                        page_top_y + 1.0,
                         (x2 - x1).max(1.0),
                         (*line_height - 2.0).max(8.0),
                     );
@@ -180,7 +182,7 @@ pub(crate) fn draw_page(
                 color,
                 radius,
             } => {
-                let rect = pdf_rect(*x, *top_y, *w, *h);
+                let rect = pdf_rect(*x, content_page_top(*top_y), *w, *h);
                 apply_fill(ctx, *color);
                 if *radius > 0.0 {
                     let path = rounded_path(rect, *radius);
@@ -200,7 +202,7 @@ pub(crate) fn draw_page(
                 line_width,
                 radius,
             } => {
-                let rect = pdf_rect(*x, *top_y, *w, *h);
+                let rect = pdf_rect(*x, content_page_top(*top_y), *w, *h);
                 apply_stroke(ctx, *color, *line_width);
                 CGContext::begin_path(Some(ctx));
                 if *radius > 0.0 {
@@ -220,8 +222,8 @@ pub(crate) fn draw_page(
                 width,
             } => {
                 apply_stroke(ctx, *color, *width);
-                let y1 = PAGE_H - *y1_top;
-                let y2 = PAGE_H - *y2_top;
+                let y1 = PAGE_H - content_page_top(*y1_top);
+                let y2 = PAGE_H - content_page_top(*y2_top);
                 CGContext::begin_path(Some(ctx));
                 CGContext::move_to_point(Some(ctx), *x1, y1);
                 CGContext::add_line_to_point(Some(ctx), *x2, y2);
@@ -234,7 +236,7 @@ pub(crate) fn draw_page(
                 w,
                 h,
             } => {
-                let rect = pdf_rect(*x, *top_y, *w, *h);
+                let rect = pdf_rect(*x, content_page_top(*top_y), *w, *h);
                 CGContext::set_interpolation_quality(
                     Some(ctx),
                     CGInterpolationQuality::High,
@@ -247,7 +249,7 @@ pub(crate) fn draw_page(
                 top_y,
                 w,
                 h,
-            } => add_link_rect(ctx, url, *x, *top_y, *w, *h),
+            } => add_link_rect(ctx, url, *x, content_page_top(*top_y), *w, *h),
         }
     }
     draw_footer(ctx, text, domain, page_no, total)
