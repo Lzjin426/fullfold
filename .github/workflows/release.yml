@@ -163,6 +163,7 @@ jobs:
           run_check "发版特性白名单自测" python3 scripts/release_features.py --self-test
           run_check "轻样本库校验" python3 scripts/shared_mock.py --check
           run_check "发版成品自检规则自测" python3 scripts/release_verify.py --self-test
+          run_check "发布路径扫描自测" python3 scripts/scan_build_paths.py --self-test
           run_check "打包产物验真规则自测" python3 scripts/artifact_verify.py --self-test
           run_check "线上产物验真规则自测" python3 scripts/release_online_verify.py --self-test
           run_check "三端产物合并规则自测" python3 scripts/release_merge.py --self-test
@@ -207,7 +208,13 @@ jobs:
         env:
           TAG: ${{ needs.meta.outputs.tag }}
         run: |
+          echo "Extension source commit: $(git rev-parse HEAD)"
           ./scripts/package_release.sh "${TAG}" --only-ext --skip-build
+
+      - name: Verify extension artifact has no build-machine absolute paths
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
+        run: python3 scripts/scan_build_paths.py --github-roots "dist/${TAG}/fullfold-extension-chromium-${TAG}.zip"
 
       - name: Upload extension artifact
         if: ${{ success() }}
@@ -259,6 +266,35 @@ jobs:
           FULLFOLD_FEEDBACK_ENDPOINT: ${{ vars.FULLFOLD_FEEDBACK_ENDPOINT }}
         run: |
           set -euo pipefail
+          REMAP_FLAGS=()
+          add_remap() {
+            local target="$1"
+            local from="${2%/}"
+            if [ -n "${from}" ]; then
+              REMAP_FLAGS+=("--remap-path-prefix=${from}=${target}")
+            fi
+          }
+          # 先父目录后更具体前缀；Rust 后匹配优先，更具体映射覆盖父目录映射。
+          add_remap "/build/home" "${HOME:-}"
+          add_remap "/build/workspace" "${GITHUB_WORKSPACE:-}"
+          add_remap "/build/cargo" "${CARGO_HOME:-${HOME:-}/.cargo}"
+          add_remap "/build/rustup" "${RUSTUP_HOME:-${HOME:-}/.rustup}"
+          add_remap "/build/runner-temp" "${RUNNER_TEMP:-}"
+          # 统一用编码后的 flags 组合，保留已有参数（CARGO_ENCODED_RUSTFLAGS 优先于 RUSTFLAGS）。
+          ENCODED_FLAGS="${CARGO_ENCODED_RUSTFLAGS:-}"
+          if [ -z "${ENCODED_FLAGS}" ] && [ -n "${RUSTFLAGS:-}" ]; then
+            read -r -a EXISTING_RUSTFLAGS <<< "${RUSTFLAGS}"
+            for flag in "${EXISTING_RUSTFLAGS[@]}"; do
+              ENCODED_FLAGS+="${ENCODED_FLAGS:+$'\x1f'}${flag}"
+            done
+          fi
+          for flag in "${REMAP_FLAGS[@]}"; do
+            ENCODED_FLAGS+="${ENCODED_FLAGS:+$'\x1f'}${flag}"
+          done
+          export CARGO_ENCODED_RUSTFLAGS="${ENCODED_FLAGS}"
+          unset RUSTFLAGS
+          echo "Linux source commit: $(git rev-parse HEAD)"
+          echo "Build-machine path remap enabled for workspace/home/cargo/rustup/runner-temp"
           cargo build --profile dist --locked -p fullfold-app -p fullfold-cli
 
           OUT_DIR="dist/${TAG}"
@@ -280,6 +316,11 @@ jobs:
         env:
           TAG: ${{ needs.meta.outputs.tag }}
         run: python3 scripts/release_verify.py --tag "$TAG" --dist "dist/${TAG}" --partial --profile dist
+
+      - name: Verify Linux artifact has no build-machine absolute paths
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
+        run: python3 scripts/scan_build_paths.py --github-roots "dist/${TAG}/Fullfold-${TAG}-linux-x86_64.tar.gz"
 
       - name: Upload Linux artifact
         if: ${{ success() }}

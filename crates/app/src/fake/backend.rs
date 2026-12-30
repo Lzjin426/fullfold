@@ -76,11 +76,9 @@ impl Backend for FakeBackend {
                     .site_icon
                     .as_ref()
                     .map(|_| {
-                        // 假数据没有真实图库，用仓库内图标演示「有站点图标」状态。
-                        PathBuf::from(concat!(
-                            env!("CARGO_MANIFEST_DIR"),
-                            "/../../assets/icons/fullfold-512.png"
-                        ))
+                        // 假数据没有真实图库，用仓库内相对图标路径演示「有站点图标」状态；
+                        // 不把编译机绝对目录写入二进制，且仅在当前目录存在该资源时生效。
+                        PathBuf::from("assets/icons/fullfold-512.png")
                     })
                     .filter(|path| path.is_file()),
                 origin: None,
