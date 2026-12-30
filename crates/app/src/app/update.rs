@@ -46,7 +46,131 @@ pub(crate) fn manual_update_check_notice(gate: UpdateCheckGate) -> Option<&'stat
     }
 }
 
+/// 更新检查触发来源：设置页手动检查保持原样；原生菜单检查使用跨页面轻提示/结果弹窗。
+#[cfg(not(target_family = "wasm"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UpdateCheckOrigin {
+    Automatic,
+    SettingsManual,
+    Menu,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl UpdateCheckOrigin {
+    pub(crate) fn manual(self) -> bool {
+        !matches!(self, Self::Automatic)
+    }
+
+    pub(crate) fn from_menu(self) -> bool {
+        matches!(self, Self::Menu)
+    }
+}
+
+/// 菜单结果弹窗「重试」按钮的纯分支决策（跨平台单测覆盖；实际复用安装包仍需文件存在）。
+#[cfg(not(target_family = "wasm"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MenuRetryAction {
+    /// 安装失败且已校验安装包仍在：复用安装包回到就绪态。
+    ReuseInstaller,
+    /// 安装失败但安装包已被清理：强制重新检查并下载。
+    ForceRedownload,
+    /// 普通检查失败：重新检查即可。
+    Recheck,
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn menu_retry_action(
+    state: &update::State,
+    installer_exists: bool,
+) -> Option<MenuRetryAction> {
+    match state {
+        update::State::InstallFailed { .. } if installer_exists => {
+            Some(MenuRetryAction::ReuseInstaller)
+        }
+        update::State::InstallFailed { .. } => Some(MenuRetryAction::ForceRedownload),
+        update::State::Failed(_) => Some(MenuRetryAction::Recheck),
+        _ => None,
+    }
+}
+
 impl AppView {
+    /// 原生菜单「检查更新…」：直接发起检查并复用轻提示/结果弹窗，绝不打开设置页。
+    pub(crate) fn check_updates_from_menu(&mut self, cx: &mut Context<Self>) {
+        #[cfg(target_family = "wasm")]
+        {
+            self.check_updates(true, false, cx);
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.run_update_check(UpdateCheckOrigin::Menu, false, cx);
+        }
+    }
+
+    /// 菜单检查完成后的可见反馈：轻提示（检查中/已是最新）或统一结果模态弹窗；
+    /// 不改页面/选区/滚动/搜索/设置页签，也不自动下载或安装。
+    pub(crate) fn show_menu_update_feedback(&mut self, cx: &mut Context<Self>) {
+        self.updates.menu_feedback_pending = false;
+        let Some(feedback) = update::menu_update_feedback(&self.updates.status) else {
+            cx.notify();
+            return;
+        };
+        match feedback {
+            update::MenuUpdateFeedback::Toast(text) => {
+                self.close_update_dialog_without_window();
+                self.show_notice(text);
+            }
+            update::MenuUpdateFeedback::Dialog(model) => {
+                // 检查中的轻提示已被结果弹窗取代，避免旧提示与弹窗短暂并存。
+                if self
+                    .notices
+                    .toast
+                    .as_ref()
+                    .is_some_and(|t| t.text == crate::i18n::t("正在检查更新…"))
+                {
+                    self.notices.toast = None;
+                }
+                self.open_update_dialog(model, cx);
+            }
+        }
+        #[cfg(feature = "devtools")]
+        {
+            self.dev_dirty = true;
+        }
+        cx.notify();
+    }
+
+    /// 菜单结果弹窗里的「重试」：失败检查重新走菜单检查；安装失败优先复用安装包，
+    /// 安装包已清理时保持既有「重试安装」强制续下语义。
+    pub(crate) fn retry_update_from_menu(&mut self, cx: &mut Context<Self>) {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let installer_exists = matches!(
+                &self.updates.status,
+                update::State::InstallFailed { path, .. } if path.is_file()
+            );
+            match menu_retry_action(&self.updates.status, installer_exists) {
+                Some(MenuRetryAction::ReuseInstaller) => {
+                    self.retry_update_install(cx);
+                    self.show_menu_update_feedback(cx);
+                }
+                Some(MenuRetryAction::ForceRedownload) => {
+                    self.updates.close_failure_details();
+                    self.run_update_check(UpdateCheckOrigin::Menu, true, cx);
+                }
+                Some(MenuRetryAction::Recheck) => {
+                    self.updates.close_failure_details();
+                    self.run_update_check(UpdateCheckOrigin::Menu, false, cx);
+                }
+                None => {}
+            }
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = cx;
+            self.check_updates(true, false, cx);
+        }
+    }
+
     /// 启动时静默检查一次新版本（仅在软件内温和提醒，绝不静默下载或安装）：
     /// 开发版永远跳过；性能基准模式 / 10 分钟防抖未到期也跳过。
     pub fn schedule_auto_update_check(&mut self, cx: &mut Context<Self>) {
@@ -84,10 +208,32 @@ impl AppView {
         cx.notify();
     }
 
+    /// 设置页手动检查 / 自动检查入口：保持既有语义（设置页内联状态展示）。
+    #[cfg(not(target_family = "wasm"))]
+    pub fn check_updates(&mut self, manual: bool, force_download: bool, cx: &mut Context<Self>) {
+        let origin = if manual {
+            UpdateCheckOrigin::SettingsManual
+        } else {
+            UpdateCheckOrigin::Automatic
+        };
+        self.run_update_check(origin, force_download, cx);
+    }
+
     /// 后台检查更新。`manual` 为 true 时失败原因会显示在设置页，否则静默降级。
     /// `force_download` 供「重试安装」使用：安装包已被清理时强制重新下载。
     #[cfg(not(target_family = "wasm"))]
-    pub fn check_updates(&mut self, manual: bool, force_download: bool, cx: &mut Context<Self>) {
+    fn run_update_check(
+        &mut self,
+        origin: UpdateCheckOrigin,
+        force_download: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let manual = origin.manual();
+        let menu = origin.from_menu();
+        if menu {
+            // 新一轮菜单检查开始：旧结果弹窗不得与新状态并存，但保留外层上下文焦点。
+            self.close_update_dialog_without_window();
+        }
         let gate = update_check_gate(
             crate::edition::current().is_dev(),
             self.updates.status.is_busy(),
@@ -95,6 +241,17 @@ impl AppView {
             self.update_restart.is_active(),
         );
         if gate != UpdateCheckGate::Proceed {
+            // 已有检查在途（如重开主窗触发的自动检查）：菜单这次点击等它完成后再补上反馈。
+            if menu
+                && matches!(self.updates.status, update::State::Checking)
+                && !self.exit.has_pending()
+                && !self.update_restart.is_active()
+            {
+                self.updates.menu_feedback_pending = true;
+                self.show_notice(crate::i18n::t("正在检查更新…").to_string());
+                cx.notify();
+                return;
+            }
             // 自动检查保持安静；用户手动点击（含原生菜单）必须给出可见反馈，绝不静默返回。
             if manual {
                 if let Some(notice) = manual_update_check_notice(gate) {
@@ -104,10 +261,21 @@ impl AppView {
             }
             return;
         }
+        if menu {
+            self.updates.menu_feedback_pending = true;
+            let update::MenuUpdateFeedback::Toast(text) = update::menu_update_started_feedback()
+            else {
+                unreachable!("menu update started feedback is a toast")
+            };
+            self.show_notice(text);
+        }
         let Some(target) = update::Target::current() else {
             // 自动检查遇到不支持的平台保持 Idle，不打扰；仅手动检查给出原因。
             if manual {
                 self.updates.status = update::State::Failed(crate::i18n::t("当前平台暂不支持应用内更新").into());
+                if menu {
+                    self.show_menu_update_feedback(cx);
+                }
                 cx.notify();
             }
             return;
@@ -202,7 +370,7 @@ impl AppView {
                         this.updates.status = update::State::Current;
                     }
                     Err(e) => {
-                        if manual {
+                        if manual || this.updates.menu_feedback_pending {
                             this.updates.on_failure(update::State::Failed(e));
                         } else {
                             this.updates.status = blocked
@@ -211,6 +379,9 @@ impl AppView {
                                 .unwrap_or(update::State::Idle);
                         }
                     }
+                }
+                if this.updates.menu_feedback_pending {
+                    this.show_menu_update_feedback(cx);
                 }
                 cx.notify();
             });

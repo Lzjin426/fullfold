@@ -414,3 +414,29 @@ pub fn preserve_same_version_state(
     };
     (version == offered_version).then(|| state.clone())
 }
+
+// ---------- 原生菜单「检查更新…」反馈模型 ----------
+
+/// 菜单「检查更新…」的反馈决定：轻提示，或统一风格的结果模态弹窗。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MenuUpdateFeedback {
+    Toast(String),
+    Dialog(UpdateDialogModel),
+}
+
+/// 菜单点击后立即给出的轻提示：正在检查。
+pub fn menu_update_started_feedback() -> MenuUpdateFeedback {
+    MenuUpdateFeedback::Toast(crate::i18n::t("正在检查更新…").to_string())
+}
+
+/// 菜单检查完成后的反馈；`None` 表示状态仍在进行中或无需额外提示。
+///
+/// 仅生成展示数据：不打开设置、不改页面/选区/滚动/搜索，也不自动下载或安装。
+pub fn menu_update_feedback(state: &State) -> Option<MenuUpdateFeedback> {
+    match state {
+        State::Current => Some(MenuUpdateFeedback::Toast(
+            crate::i18n::t("已是最新版本").to_string(),
+        )),
+        _ => update_dialog_model(state).map(MenuUpdateFeedback::Dialog),
+    }
+}

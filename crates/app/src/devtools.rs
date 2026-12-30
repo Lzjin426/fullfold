@@ -745,6 +745,9 @@ mod rects;
 mod search_extra;
 mod state;
 mod state_video;
+#[cfg(feature = "devtools")]
+mod update_demo;
+pub(crate) use update_demo::{demo_update_state, demo_update_state_for_scene};
 use commands::apply_command;
 pub(crate) use rects::{
     RectSlots, content_width_probe, drag_ghost_probe, drag_ghost_slot, forget_named_rects_prefix,

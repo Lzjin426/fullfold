@@ -98,6 +98,12 @@ impl AppView {
             return;
         }
 
+        // 0.012 更新结果模态弹窗：独占全部按键，Esc 只关本层，Tab 在两按钮间切换，默认回车=稍后。
+        if self.updates.update_dialog.is_some() {
+            self.handle_update_dialog_key(ev, window, cx);
+            return;
+        }
+
         // 0.015 插件配对授权确认弹层：模态接管全部按键，Esc/Enter 默认安全拒绝，
         // Tab/左右切换按钮焦点；扩展引导页内原位确认不走此分支。
         if self.pair_prompt_modal_open() {

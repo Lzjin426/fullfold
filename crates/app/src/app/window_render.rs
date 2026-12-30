@@ -139,6 +139,7 @@ impl Render for AppView {
         crate::animated_images::drain_pending_image_drops(cx, Some(window));
         let background_anim_allowed = self.modal.image_preview.is_none()
             && self.modal.dialog.is_none()
+            && self.updates.update_dialog.is_none()
             && self.modal.recapture_queue.is_empty()
             && self.reader.is_none()
             && !matches!(
@@ -179,11 +180,13 @@ impl Render for AppView {
                 || self.interaction.tag_picker_open
                 || self.interaction.folder_picker_open
                 || self.welcome.is_some()
+                || self.updates.update_dialog.is_some()
                 || self.modal.image_preview.is_some();
             if self.navigation.context_menu.is_none() && !other_overlay_wants_focus {
                 self.grid_focus.focus(window, cx);
             }
         }
+        self.sync_update_dialog_focus(window, cx);
         self.tick_animations(window, cx);
         self.sync_media_notes_context(cx);
         if let Some((started, bytes)) = boot_perf::article_open_take_ready() {
@@ -261,6 +264,7 @@ impl Render for AppView {
         let image_pick = self.render_image_pick_sheet(window, cx);
         let dialog = self.render_dialog(window, cx);
         let recapture_dialog = self.render_recapture_dialog(window, cx);
+        let update_dialog = self.render_update_dialog(window, cx);
         let video_lightbox = self.render_video_lightbox(window, cx);
         let media_notes_panel = self.render_media_notes_panel(cx);
         let media_notes_editor = self.render_media_notes_editor(cx);
@@ -533,6 +537,7 @@ impl Render for AppView {
             .children(video_close_guard)
             .children(video_release_confirm)
             .children(exit_draft_guard)
+            .children(update_dialog)
             .children(window_controls)
             .children(compare_drag_hint);
         outer.into_any_element()

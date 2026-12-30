@@ -290,6 +290,8 @@ pub(crate) struct AppView {
     /// 确认类弹窗没有输入框，需要把焦点放到弹窗壳上，Esc/Enter 才能稳定到达。
     pub dialog_focus: FocusHandle,
     pub danger_focus: FocusHandle,
+    /// 更新结果模态弹窗的焦点容器：打开抓焦、Tab 留层、关闭归还。
+    pub update_dialog_focus: FocusHandle,
     /// 设置页「管理视频…」触发按钮与离线视频管理弹窗（含确认层）的焦点句柄。
     pub manage_videos_focus: FocusHandle,
     pub video_manager_focus: FocusHandle,
@@ -347,63 +349,6 @@ pub(crate) struct AppView {
 enum UpdateDownloadMsg {
     Event(update::DownloadEvent),
     Done(std::result::Result<PathBuf, update::DownloadFailure>),
-}
-
-/// devtools / 截图专用：用 `FULLFOLD_UPDATE_SCENE` 把更新状态钉在某个场景，
-/// 不联网、不安装，仅用于核对浅色/深色下的圆徽、轻浮卡与设置页视觉。
-#[cfg(feature = "devtools")]
-fn demo_update_state() -> Option<update::State> {
-    let scene = std::env::var("FULLFOLD_UPDATE_SCENE").ok()?;
-    let offer = update::Offer {
-        version: "0.1.3".to_string(),
-        tag: "v0.1.3".to_string(),
-        asset: update::Asset {
-            name: "Fullfold-v0.1.3-windows-x64-setup.exe".to_string(),
-            url: "https://example.invalid/setup.exe".to_string(),
-            size: Some(41_943_040),
-        },
-        sums_url: "https://example.invalid/SHA256SUMS.txt".to_string(),
-        notes: None,
-        page_url: None,
-    };
-    let installer = PathBuf::from(
-        "C:/Users/alice/AppData/Local/Temp/fullfold-updates/Fullfold-v0.1.3-windows-x64-setup.exe",
-    );
-    match scene.trim().to_ascii_lowercase().as_str() {
-        "current" => Some(update::State::Current),
-        "available" => Some(update::State::Available(offer)),
-        "downloading" => Some(update::State::Downloading {
-            offer,
-            // 约 64%：对齐轻量进度圆环的视觉验收样例。
-            received: 26_843_546,
-            total: Some(41_943_040),
-        }),
-        "verifying" => Some(update::State::Verifying { offer }),
-        "ask" | "staged" | "staged-ask" => Some(update::State::Staged {
-            version: "0.1.3".to_string(),
-            path: installer,
-        }),
-        "ready" => Some(update::State::Ready {
-            version: "0.1.3".to_string(),
-            path: installer,
-        }),
-        "installing" => Some(update::State::Installing {
-            version: "0.1.3".to_string(),
-            path: installer,
-        }),
-        "restarting" => Some(update::State::Restarting {
-            version: "0.1.3".to_string(),
-        }),
-        "failed" | "failed-details" => Some(update::State::Failed(
-            "连接更新服务器超时：Network Error: timed out connecting to update server".to_string(),
-        )),
-        "install-failed" | "install-failed-details" => Some(update::State::InstallFailed {
-            version: "0.1.3".to_string(),
-            path: installer,
-            message: "无法启动安装程序（可能被系统拦截）".to_string(),
-        }),
-        _ => None,
-    }
 }
 
 impl AppView {

@@ -122,6 +122,7 @@ pub(super) fn inject(mut body: Value, app: &AppView) -> Value {
     insert(obj, "reader_translation", super::reader_probe::reader_translation_json(app));
     insert(obj, "external_mount", mount);
     insert(obj, "notices_detail", super::reader_probe::notice_cards_json(app));
+    insert(obj, "update", super::reader_probe::update_menu_json(app));
     insert(
         obj,
         "reader_citation_copy",

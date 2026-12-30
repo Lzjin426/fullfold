@@ -67,6 +67,10 @@ mod download;
 pub use download::*;
 mod view;
 pub use view::*;
+mod dialog;
+pub use dialog::*;
+mod release_notes;
+pub use release_notes::*;
 
 /// 可下载的新版本（已匹配当前平台安装包与校验和文件）。
 #[derive(Clone, Debug, PartialEq, Eq)]

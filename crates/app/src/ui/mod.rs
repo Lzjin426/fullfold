@@ -57,6 +57,7 @@ pub(crate) mod thumb_layers;
 pub(crate) mod visible_range_probe;
 mod tooltip;
 pub mod update_badge;
+pub mod update_dialog;
 pub mod video;
 pub mod widgets;
 
