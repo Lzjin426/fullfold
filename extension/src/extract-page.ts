@@ -21,6 +21,7 @@ import { findAdapter } from './lib/sites/registry';
 import { runInlineExtraction, type InlineExtractionInput } from './lib/inlineExtract';
 import type { SiteProbeResult } from './lib/sites/types';
 import { collectIconCandidates } from './lib/siteIcon';
+import { normalizeShareUrl } from './lib/canonicalUrl';
 
 export interface LivePageExtractOutput {
   url: string;
@@ -160,7 +161,7 @@ export async function collectCurrentPageImages(
       const result = await adapter.collectImages(document, window, url, options);
       if (result && (result.images.length > 0 || authoritative)) {
         return {
-          pageUrl: result.pageUrl || url,
+          pageUrl: normalizeShareUrl(result.pageUrl || url) || result.pageUrl || url,
           pageTitle: result.pageTitle || document.title,
           ...(result.author !== undefined ? { author: result.author } : {}),
           ...(result.sourceUrl !== undefined ? { sourceUrl: result.sourceUrl } : {}),

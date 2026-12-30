@@ -14,14 +14,218 @@ use crate::quiet_md;
 /// 正文进索引的最大字节数。
 pub(crate) const ARTICLE_TEXT_LIMIT: usize = 200 * 1024;
 
-/// 规范化 URL：去 fragment、去末尾斜杠、host/scheme 小写。
+/// 追踪/分享参数（小写匹配）；与扩展 `extension/src/lib/canonicalUrl.ts` 的
+/// `TRACKING_PARAM_RE` 保持同一口径，避免同一页面不同分享链接产生两条记录。
+fn is_tracking_param(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    const EXACT: &[&str] = &[
+        "fbclid",
+        "gclid",
+        "dclid",
+        "msclkid",
+        "yclid",
+        "gbraid",
+        "wbraid",
+        "mc_cid",
+        "mc_eid",
+        "igshid",
+        "_hsenc",
+        "_hsmi",
+        "mkt_tok",
+        "vero_id",
+        "oly_enc_id",
+        "oly_anon_id",
+        "spm",
+        "spm_id_from",
+        "scm",
+        "vd_source",
+        "share",
+        "ref_src",
+        "ref_url",
+        "xhsshare",
+        "appuid",
+        "apptime",
+        "author_share",
+        "red_id",
+        "redid",
+        "track_id",
+    ];
+    lower.starts_with("utm_")
+        || lower.starts_with("share_")
+        || lower.starts_with("app_share")
+        || lower.starts_with("xsec")
+        || EXACT.contains(&lower.as_str())
+}
+
+fn is_x_host(host: &str) -> bool {
+    matches!(
+        host,
+        "x.com" | "www.x.com" | "mobile.x.com" | "twitter.com" | "www.twitter.com" | "mobile.twitter.com"
+    )
+}
+
+/// X 详情链接规范到 `https://x.com/<handle>/status/<id>` 或长文章地址；列表页保持不变。
+fn normalize_x_url(url: &Url) -> Option<String> {
+    let host = url.host_str().unwrap_or("").to_ascii_lowercase();
+    if !is_x_host(&host) {
+        return None;
+    }
+    let path = url.path();
+    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    // /<handle>/status/<id>[/photo/N] 或 /i/web/status/<id> 或 /statuses/<id>
+    let status_id = segments
+        .iter()
+        .position(|seg| matches!(seg.to_ascii_lowercase().as_str(), "status" | "statuses"))
+        .and_then(|idx| segments.get(idx + 1))
+        .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+        .copied();
+    if let Some(id) = status_id {
+        let first = segments.first().copied().unwrap_or("");
+        let handle = if first.eq_ignore_ascii_case("i")
+            && segments.get(1).is_some_and(|s| s.eq_ignore_ascii_case("web"))
+        {
+            None
+        } else if !first.is_empty()
+            && !matches!(first.to_ascii_lowercase().as_str(), "status" | "statuses" | "home" | "search")
+        {
+            Some(first)
+        } else {
+            None
+        };
+        return Some(match handle {
+            Some(handle) => format!("https://x.com/{handle}/status/{id}"),
+            None => format!("https://x.com/i/web/status/{id}"),
+        });
+    }
+    // 长文章 /<handle>/article/<id>、/articles/<id>、/i/articles/<id>（去掉 /media/N）。
+    let cleaned_path = segments
+        .iter()
+        .enumerate()
+        .take_while(|(idx, seg)| {
+            !(*idx > 0
+                && segments.get(idx.saturating_sub(1)).is_some_and(|p| p.eq_ignore_ascii_case("media"))
+                && seg.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .map(|(_, seg)| *seg)
+        .collect::<Vec<_>>();
+    let article_at = cleaned_path
+        .iter()
+        .position(|seg| matches!(seg.to_ascii_lowercase().as_str(), "article" | "articles"))
+        .and_then(|idx| cleaned_path.get(idx + 1))
+        .filter(|id| id.bytes().all(|b| b.is_ascii_digit()) && !id.is_empty())
+        .copied();
+    if let Some(id) = article_at {
+        let prefix = &cleaned_path[..cleaned_path
+            .iter()
+            .position(|seg| matches!(seg.to_ascii_lowercase().as_str(), "article" | "articles"))
+            .unwrap_or(0)];
+        let article_word = if cleaned_path
+            .iter()
+            .any(|seg| seg.eq_ignore_ascii_case("articles"))
+        {
+            "articles"
+        } else {
+            "article"
+        };
+        let mut out = String::from("https://x.com");
+        for seg in prefix {
+            out.push('/');
+            out.push_str(seg);
+        }
+        out.push('/');
+        out.push_str(article_word);
+        out.push('/');
+        out.push_str(id);
+        return Some(out);
+    }
+    None
+}
+
+/// X 推文/长文章详情规范地址（列表/首页返回 None）；供图片来源校验与展示清洗复用。
+pub(crate) fn canonical_x_detail_url(raw: &str) -> Option<String> {
+    Url::parse(raw.trim()).ok().and_then(|url| normalize_x_url(&url))
+}
+
+/// 写入 `item.source_url` 的展示清洗：去 fragment/追踪参数并规范化 X 详情链接，
+/// 保留原有路径尾斜杠与查询参数顺序（去重仍走 `normalize_url`）。
+pub(crate) fn clean_source_url(raw: &str) -> String {
+    let value = raw.trim();
+    if value.is_empty() {
+        return String::new();
+    }
+    match Url::parse(value) {
+        Ok(mut url) => {
+            if let Some(canonical) = normalize_x_url(&url) {
+                return canonical;
+            }
+            let host = url.host_str().unwrap_or("").to_ascii_lowercase();
+            let xhs = host == "xiaohongshu.com" || host.ends_with(".xiaohongshu.com");
+            url.set_fragment(None);
+            let pairs: Vec<(String, String)> = url
+                .query_pairs()
+                .filter(|(key, _)| !is_tracking_param(key))
+                .map(|(key, value)| (key.into_owned(), value.into_owned()))
+                .collect();
+            if xhs
+                && (url.path().starts_with("/explore/")
+                    || url.path().starts_with("/discovery/item/"))
+            {
+                url.set_query(None);
+            } else if pairs.is_empty() {
+                url.set_query(None);
+            } else {
+                let mut query = url.query_pairs_mut();
+                query.clear();
+                for (key, value) in pairs {
+                    query.append_pair(&key, &value);
+                }
+            }
+            url.to_string()
+        }
+        Err(_) => value.to_string(),
+    }
+}
+
+/// 规范化 URL：去 fragment、去追踪/分享参数、去末尾斜杠、host/scheme 小写；
+/// X 详情与小红书笔记按站内规范收敛，保证同内容不同分享链接只产生一条记录。
 pub(crate) fn normalize_url(value: Option<&str>) -> String {
     let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
         return String::new();
     };
     match Url::parse(value) {
         Ok(mut url) => {
+            if let Some(canonical) = normalize_x_url(&url) {
+                return canonical;
+            }
+            let host = url.host_str().unwrap_or("").to_ascii_lowercase();
+            let xhs = host == "xiaohongshu.com" || host.ends_with(".xiaohongshu.com");
             url.set_fragment(None);
+            let pairs: Vec<(String, String)> = url
+                .query_pairs()
+                .filter(|(key, _)| !is_tracking_param(key))
+                .map(|(key, value)| (key.into_owned(), value.into_owned()))
+                .collect();
+            if xhs && (url.path().starts_with("/explore/") || url.path().starts_with("/discovery/item/")) {
+                url.set_query(None);
+            } else if pairs.is_empty() {
+                url.set_query(None);
+            } else {
+                let mut sorted = pairs;
+                sorted.sort();
+                let mut query = url.query_pairs_mut();
+                query.clear();
+                for (key, value) in sorted {
+                    query.append_pair(&key, &value);
+                }
+            }
+            if url.path().len() > 1 {
+                let trimmed = url.path().trim_end_matches('/').to_string();
+                if trimmed.is_empty() {
+                    url.set_path("/");
+                } else {
+                    url.set_path(&trimmed);
+                }
+            }
             let mut text = url.to_string();
             while text.ends_with('/') {
                 text.pop();

@@ -1,4 +1,5 @@
 import { t, tf } from './i18n';
+import { normalizeShareUrl } from './canonicalUrl';
 import type {
   ArticleCapturePayload,
   ArticlePayloadImage,
@@ -33,14 +34,15 @@ export interface CaptureOptions {
 }
 
 export function sourceFromPage(pageUrl: string, pageTitle: string): CaptureSource {
+  const normalizedUrl = normalizeShareUrl(pageUrl) || pageUrl.trim();
   let site = '';
   try {
-    site = new URL(pageUrl).hostname;
+    site = new URL(normalizedUrl).hostname;
   } catch {
     site = '';
   }
   return {
-    url: pageUrl,
+    url: normalizedUrl,
     title: pageTitle || site,
     site,
     author: null,
@@ -248,8 +250,11 @@ export function buildExtractedArticlePayload(
   tab: { url?: string; title?: string },
   options?: CaptureOptions,
 ): ArticleCapturePayload {
+  // 显式 sourceUrl 为空串时保持为空（如 X 拿不到规范链接），绝不回退到列表页/首页。
+  const rawSourceUrl =
+    article.sourceUrl !== undefined ? article.sourceUrl : page.url || tab.url || '';
   const source = sourceFromPage(
-    article.sourceUrl || page.url || tab.url || '',
+    rawSourceUrl,
     page.title || tab.title || '',
   );
   source.title = article.title || source.title;

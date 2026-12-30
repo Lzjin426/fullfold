@@ -28,6 +28,7 @@ fn capture_images_and_article_are_forwarded() {
                     duplicates: 0,
                     failed: vec![("https://bad/image.png".to_string(), "http_404".to_string())],
                     items: vec!["cap_test".to_string()],
+                    warnings: vec![],
                 }))
                 .unwrap();
             seen_tx.send(payload).unwrap();
@@ -322,6 +323,7 @@ fn capture_request_id_retries_share_one_job_and_cached_result() {
                 duplicates: 0,
                 failed: vec![],
                 items: vec!["cap_shared".into()],
+                warnings: vec![],
             }))
             .unwrap();
         // 同请求号的后续重试不应再投递到后台。
@@ -384,6 +386,7 @@ fn failed_capture_request_id_is_not_cached_and_retry_executes_again() {
                 duplicates: 0,
                 failed: vec![],
                 items: vec!["cap_retry_ok".into()],
+                warnings: vec![],
             }))
             .unwrap();
         // 成功的同 ID 重试继续走缓存，不得第三次投递。

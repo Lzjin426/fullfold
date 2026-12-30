@@ -849,6 +849,7 @@ pub(crate) fn report_json(report: &CaptureReport) -> Value {
             json!({"url": url, "reason": reason})
         }).collect::<Vec<_>>(),
         "items": report.items,
+        "warnings": report.warnings,
     })
 }
 

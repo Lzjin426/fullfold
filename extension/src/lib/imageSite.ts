@@ -7,6 +7,7 @@
 import type { ExtractedArticle } from './article';
 import type { CollectedPageImage } from './collect';
 import type { CaptureSource } from './types';
+import { isUsablePerImageSourceUrl, normalizeShareUrl } from './canonicalUrl';
 
 export type ImageSiteId = 'unsplash' | 'pinterest';
 export type ImageSiteSaveMode = 'detail' | 'list';
@@ -96,7 +97,8 @@ export function sourceFromExtractedArticle(
   pageUrl: string,
   pageTitle = '',
 ): CaptureSource {
-  const url = (article.sourceUrl || pageUrl || '').trim();
+  const rawUrl = (article.sourceUrl !== undefined ? article.sourceUrl : pageUrl || '').trim();
+  const url = normalizeShareUrl(rawUrl);
   let host = '';
   try {
     host = new URL(url).hostname;
@@ -135,11 +137,17 @@ export function imagesFromExtractedArticle(
   add(article.cover);
   for (const raw of article.inlineImages ?? []) add(raw);
   const title = (article.title ?? '').trim();
-  const fallbackSource = article.sourceUrl || pageUrl || '';
+  const fallbackSource = (article.sourceUrl ?? pageUrl ?? '').trim();
+  const usableFallback = isUsablePerImageSourceUrl(fallbackSource)
+    ? normalizeShareUrl(fallbackSource)
+    : undefined;
   return urls.map((url) => {
     const meta = article.imageMeta?.[url];
     const author = (meta?.author ?? article.author ?? '').trim() || undefined;
-    const sourceUrl = (meta?.sourceUrl ?? fallbackSource).trim() || undefined;
+    const metaSource = normalizeShareUrl(meta?.sourceUrl ?? '');
+    // 单图来源必须是该作品自己的原页；图片站的首页/搜索/作者/列表/图板页绝不兜底写入。
+    const sourceUrl =
+      metaSource && isUsablePerImageSourceUrl(metaSource) ? metaSource : usableFallback;
     return {
       url,
       alt: title,
@@ -160,7 +168,7 @@ export function applyImageTaskSourceMeta(
 ): CaptureSource {
   if (!meta) return source;
   let base = source;
-  const url = (meta.url ?? '').trim();
+  const url = normalizeShareUrl(meta.url ?? '');
   if (url && url !== source.url) {
     let host = '';
     try {

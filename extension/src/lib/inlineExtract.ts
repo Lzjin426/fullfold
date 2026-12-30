@@ -6,6 +6,7 @@
  * 所有分支都只读目标节点，不碰相邻推文、推荐流与评论区。
  */
 import { t, tf } from './i18n';
+import { canonicalXStatusUrl } from './canonicalUrl';
 import { attachSnapshotDocument, type ExtractedArticle } from './article';
 import type { InlineCaptureKind, InlineSite } from './inlineClip';
 import {
@@ -228,17 +229,10 @@ export async function expandXTweetInline(
   return !isXTweetCollapsed(article);
 }
 
-function xCanonicalStatusUrl(pageUrl: string, tweet: XTweet): string {
-  if (tweet.id) {
-    try {
-      const origin = new URL(pageUrl).origin;
-      const handle = (tweet.handle ?? '').replace(/^@/, '').trim() || 'i';
-      return `${origin}/${handle}/status/${tweet.id}`;
-    } catch {
-      // ignore
-    }
-  }
-  return pageUrl;
+function xInlineStatusUrl(pageUrl: string, tweet: XTweet): string | null {
+  const handle = (tweet.handle ?? '').replace(/^@/, '').trim() || 'i';
+  const direct = tweet.id ? `https://x.com/${handle}/status/${tweet.id}` : null;
+  return direct ?? canonicalXStatusUrl(pageUrl, tweet.handle);
 }
 
 function attachXInlineSnapshot(
@@ -312,12 +306,13 @@ async function extractXInline(
   if (!article) {
     return { ok: false, error: t('没有找到可保存的推文内容，请刷新页面后重试。') };
   }
-  const statusUrl = xCanonicalStatusUrl(pageUrl, tweet);
-  article.sourceUrl = statusUrl;
+  const statusUrl = xInlineStatusUrl(pageUrl, tweet);
+  // 规范来源只写该推文自己的 status URL；拿不到就留空，绝不回退 x.com/home 或列表页。
+  article.sourceUrl = statusUrl ?? '';
   article.site = 'x.com';
   const slice = captureXTweetSlice(articleEl, pageUrl);
-  attachXInlineSnapshot(article, doc, statusUrl, slice ? [slice.html] : [], 'post');
-  return { ok: true, article, url: statusUrl, title: article.title };
+  attachXInlineSnapshot(article, doc, statusUrl ?? pageUrl, slice ? [slice.html] : [], 'post');
+  return { ok: true, article, url: statusUrl ?? pageUrl, title: article.title };
 }
 
 /* ------------------------------------------------------------------ */
@@ -331,7 +326,10 @@ function buildUnsplashArticle(input: {
   description: string;
   publishedAt: string | null;
   exif: UnsplashExif | null;
-  sourceUrl: string;
+  /** 单图作品原页；缺失时为 null（绝不回退列表/首页）。 */
+  sourceUrl: string | null;
+  /** 任务级来源页（列表/详情页上下文，仅用于请求 Referer 与图片站原图策略）。 */
+  articleSourceUrl?: string;
   authorAvatarUrl?: string | null;
 }): ExtractedArticle {
   const { item, title, author, description, publishedAt, exif, sourceUrl } = input;
@@ -339,12 +337,12 @@ function buildUnsplashArticle(input: {
   lines.push(`![${item.alt || title}](${item.url})`, '');
   if (author) lines.push(tf('> 摄影师：{0}', author), '');
   if (description) lines.push(description, '');
-  lines.push(tf('[在 Unsplash 查看原页]({0})', sourceUrl));
+  if (sourceUrl) lines.push(tf('[在 Unsplash 查看原页]({0})', sourceUrl));
   const markdown = lines.join('\n').trim();
   const imageMeta: ExtractedArticle['imageMeta'] = {
     [item.url]: {
       ...(author ? { author } : {}),
-      sourceUrl,
+      ...(sourceUrl ? { sourceUrl } : {}),
       ...(exif ? { exif } : {}),
     },
   };
@@ -360,7 +358,7 @@ function buildUnsplashArticle(input: {
     text: markdown,
     inlineImages: [item.url],
     wordCount: markdown.length,
-    sourceUrl,
+    sourceUrl: input.articleSourceUrl ?? sourceUrl ?? '',
     imageMeta,
     ...(input.authorAvatarUrl ? { authorAvatarUrl: input.authorAvatarUrl } : {}),
   };
@@ -372,7 +370,7 @@ function extractUnsplashDetail(doc: Document, pageUrl: string): InlineExtraction
     return { ok: false, error: t('没有找到可保存的 Unsplash 作品图，请重试。') };
   }
   const item = parsed.items[0]!;
-  const sourceUrl = item.sourceUrl ?? pageUrl;
+  const sourceUrl = item.sourceUrl;
   const title = parsed.title || item.alt || t('Unsplash 照片');
   const article = buildUnsplashArticle({
     item,
@@ -382,10 +380,11 @@ function extractUnsplashDetail(doc: Document, pageUrl: string): InlineExtraction
     publishedAt: parsed.publishedAt,
     exif: parsed.exif,
     sourceUrl,
+    articleSourceUrl: sourceUrl ?? pageUrl,
     authorAvatarUrl: parsed.authorAvatarUrl,
   });
   attachUnsplashSnapshot(article, doc, pageUrl, item.url);
-  return { ok: true, article, url: sourceUrl, title };
+  return { ok: true, article, url: sourceUrl ?? pageUrl, title };
 }
 
 function extractUnsplashCard(
@@ -395,8 +394,8 @@ function extractUnsplashCard(
   if (!target) return { ok: false, error: t('页面内容已变化，请刷新页面后重试。') };
   const item = parseUnsplashCard(target, pageUrl);
   if (!item) return { ok: false, error: t('没有找到可保存的 Unsplash 作品图，请重试。') };
-  const sourceUrl = item.sourceUrl ?? pageUrl;
-  const title = item.alt || item.author || t('Unsplash 照片');
+  const sourceUrl = item.sourceUrl;
+  const title = item.alt || t('Unsplash 照片');
   const article = buildUnsplashArticle({
     item,
     title,
@@ -405,8 +404,9 @@ function extractUnsplashCard(
     publishedAt: null,
     exif: null,
     sourceUrl,
+    articleSourceUrl: sourceUrl ?? pageUrl,
   });
-  return { ok: true, article, url: sourceUrl, title };
+  return { ok: true, article, url: sourceUrl ?? pageUrl, title };
 }
 
 /* ------------------------------------------------------------------ */

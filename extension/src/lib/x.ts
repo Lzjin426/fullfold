@@ -1,4 +1,5 @@
 import { t, tf } from './i18n';
+import { canonicalXArticleUrl, canonicalXStatusUrl } from './canonicalUrl';
 /**
  * X（x.com / twitter.com）专精提取模块。
  *
@@ -2871,6 +2872,41 @@ function stripXInlineHashtags(markdown: string): string {
     .trim();
 }
 
+function xTweetCanonicalStatus(tweet: XTweet | null | undefined): string | null {
+  if (!tweet?.id) return null;
+  const handle = (tweet.handle ?? '').replace(/^@/, '').trim() || 'i';
+  return `https://x.com/${handle}/status/${tweet.id}`;
+}
+
+/**
+ * X 剪藏来源规范：详情页按当前 URL 的 status/文章标识定位对应帖子/文章；
+ * 首页/搜索/个人页等列表地址一律取被保存推文自己的 `x.com/<handle>/status/<id>`，
+ * 绝不把 `/home`、搜索页或带 query 的分享链接落成来源。
+ */
+function xCanonicalSourceUrl(
+  pageUrl: string,
+  tweets: XTweet[],
+  options: { article?: boolean; fallbackHandle?: string | null } = {},
+): string | null {
+  if (options.article || isXArticleUrl(pageUrl)) {
+    const article = canonicalXArticleUrl(pageUrl);
+    if (article) return article;
+  }
+  const statusId = xStatusIdFromUrl(pageUrl);
+  if (statusId) {
+    const matched = tweets.find((tweet) => tweet.id === statusId);
+    if (matched) return xTweetCanonicalStatus(matched);
+    const direct = canonicalXStatusUrl(pageUrl, options.fallbackHandle ?? tweets[0]?.handle);
+    if (direct) return direct;
+  }
+  // 列表页/单帖：只认实际被保存的那条推文的 status URL。
+  for (const tweet of tweets) {
+    const url = xTweetCanonicalStatus(tweet);
+    if (url) return url;
+  }
+  return null;
+}
+
 function toExtracted(input: {
   title: string;
   author: string | null;
@@ -2881,6 +2917,7 @@ function toExtracted(input: {
   videos?: ExtractedVideo[];
   meta: XMeta;
   pageUrl: string;
+  sourceUrl: string | null;
   authorAvatarUrl?: string | null;
   quoteAvatarUrls?: string[];
 }): ExtractedArticle {
@@ -2937,6 +2974,8 @@ function toExtracted(input: {
     inlineImages,
     videos,
     wordCount: plain.length,
+    // X 必须显式给规范来源（拿不到时为空串），绝不让载荷回退到 x.com/home 或列表页。
+    sourceUrl: input.sourceUrl ?? '',
     xMeta: input.meta,
     ...(input.authorAvatarUrl ? { authorAvatarUrl: input.authorAvatarUrl } : {}),
     ...(input.quoteAvatarUrls?.length ? { quoteAvatarUrls: input.quoteAvatarUrls } : {}),
@@ -3033,6 +3072,7 @@ export function buildXThreadArticle(
     videos: videoState.videos,
     meta,
     pageUrl,
+    sourceUrl: xCanonicalSourceUrl(pageUrl, tweets),
     authorAvatarUrl: tweets[0]?.avatarUrl ?? null,
     quoteAvatarUrls: videoState.quoteAvatarUrls,
   });
@@ -3057,6 +3097,11 @@ export function extractXArticleFromDocument(
     videos: article.videos,
     meta: { kind: 'article', count: 1, truncated: false },
     pageUrl,
+    sourceUrl:
+      xCanonicalSourceUrl(pageUrl, [], {
+        article: true,
+        fallbackHandle: article.author.handle ?? xHandleFromUrl(pageUrl),
+      }) ?? canonicalXArticleUrl(pageUrl),
     authorAvatarUrl: article.authorAvatarUrl,
     quoteAvatarUrls: article.quoteAvatarUrls,
   });

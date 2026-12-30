@@ -1,4 +1,5 @@
 import { t, tf } from './i18n';
+import { canonicalPageUrl } from './canonicalUrl';
 /**
  * 整页文章提取（对齐 Obsidian Web Clipper 的活 DOM 架构）：
  * 1. 在目标标签页内直接基于真实渲染的 `document` + `window.getComputedStyle` 构造无副作用克隆 DOM：
@@ -965,6 +966,9 @@ export async function extractArticleFromLiveDocumentAsync(
       onProgress as ((progress: { stage: string; count?: number }) => void) | undefined,
     );
     if (adapted.ok) {
+      if (!adapted.article.sourceUrl) {
+        adapted.article.sourceUrl = canonicalPageUrl(liveDoc, pageUrl);
+      }
       applyOriginalImageFallbacks(
         adapted.article,
         collectDocumentImageCandidates(liveDoc, pageUrl),
@@ -1534,6 +1538,8 @@ function extractFromPreparedDocument(
     pageMeta,
   );
   if (result.ok) {
+    // 普通网页与站点适配器统一用 canonical / og:url 规范来源，并剥离 utm 等追踪参数。
+    result.article.sourceUrl = canonicalPageUrl(liveDoc, pageUrl);
     applyOriginalImageFallbacks(
       result.article,
       collectDocumentImageCandidates(liveDoc, pageUrl),
@@ -1590,6 +1596,7 @@ export async function extractArticleFromHtml(
     hydrateLazyImagesInRoot(doc, pageUrl);
     const result = runDefuddleOnDocument(doc, pageUrl, pageTitle, undefined, null, [], pageMeta);
     if (result.ok) {
+      result.article.sourceUrl = canonicalPageUrl(doc, pageUrl);
       applyOriginalImageFallbacks(result.article, records, pageUrl);
       attachTemplate(result.article, doc, pageUrl);
       attachSnapshot(result.article, doc, pageUrl);

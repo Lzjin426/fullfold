@@ -43,6 +43,7 @@ import {
 } from './brandIcon';
 import { createBrandIcon, ensureShadowRoot, removeEmptyShadowUi, showToast } from './ui';
 import { withHardTimeout } from '../lib/timeout';
+import { canonicalPageUrl } from '../lib/canonicalUrl';
 
 interface SaveOutcome {
   ok: boolean;
@@ -371,7 +372,7 @@ async function requestSave(info: DraggedItem, token: PendingToken): Promise<Save
           : chrome.runtime.sendMessage({
               type: MSG_SAVE_PAGE_IMAGE,
               url: info.url,
-              pageUrl: location.href,
+              pageUrl: canonicalPageUrl(document, location.href),
               pageTitle: document.title,
               ...(info.fallbackUrls && info.fallbackUrls.length > 0
                 ? { fallbackUrls: info.fallbackUrls }
@@ -380,6 +381,9 @@ async function requestSave(info: DraggedItem, token: PendingToken): Promise<Save
               caption: info.caption,
               width: info.width,
               height: info.height,
+              ...(info.sourceUrl ? { sourceUrl: info.sourceUrl } : {}),
+              ...(info.author ? { author: info.author } : {}),
+              ...(info.publishedAt ? { publishedAt: info.publishedAt } : {}),
             })) as Promise<ActionResult | undefined>,
       SAVE_REQUEST_TIMEOUT_MS,
     );

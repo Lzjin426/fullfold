@@ -159,6 +159,8 @@ export interface CaptureReport {
   duplicates: number;
   failed: Array<{ url: string; reason: string }>;
   items: string[];
+  /** 已保存但需要明确告知用户的提示（来源留空、字段未合并等）。 */
+  warnings?: string[];
 }
 
 export interface BridgeHealth {

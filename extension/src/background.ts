@@ -52,6 +52,7 @@ import type { ArticleSaveTask, ImagesSaveTask, SaveFinish, SaveTask } from './li
 import { captureFailureNotice, captureSuccessNotice, noticeBadge, notifyCapture, offlineQueuedNotice, savingNotice, unpairedNotice } from './lib/notify';
 import type { Notice } from './lib/notify';
 import { withHardTimeout } from './lib/timeout';
+import { TRACKING_PARAM_RE } from './lib/canonicalUrl';
 import { deliverCaptureWithReport } from './lib/captureFlow';
 import { buildAiChatImagePayload, buildAiChatPayload } from './lib/aiChat/payload';
 import { detectAiChatSite, normalizeAiChatUrl } from './lib/aiChat/sites';
@@ -900,6 +901,10 @@ interface ImageLookup {
   pictureSrcsets: Array<string | null>;
   lazySources: string[];
   linkedHref: string;
+  /** 图片所属作品页（X 推文 / Unsplash 作品 / Pinterest pin）；拿不到时缺省。 */
+  sourceUrl?: string;
+  author?: string;
+  publishedAt?: string;
 }
 
 /**
@@ -910,8 +915,107 @@ async function lookupImage(tabId: number, srcUrl: string): Promise<ImageLookup |
   try {
     const [injection] = await chrome.scripting.executeScript({
       target: { tabId },
-      args: [srcUrl],
-      func: (targetSrc: string) => {
+      args: [srcUrl, TRACKING_PARAM_RE.source],
+      func: (targetSrc: string, trackingPattern: string) => {
+        const TRACKING_RE = new RegExp(trackingPattern, 'i');
+        const cleanShareUrl = (raw: string, base?: string): string => {
+          try {
+            const url = new URL(raw, base || location.href);
+            if (url.protocol !== 'http:' && url.protocol !== 'https:') return '';
+            url.hash = '';
+            const kept: Array<[string, string]> = [];
+            for (const [key, value] of Array.from(url.searchParams.entries())) {
+              if (!TRACKING_RE.test(key)) kept.push([key, value]);
+            }
+            kept.sort((a, b) => (a[0] === b[0] ? a[1].localeCompare(b[1]) : a[0].localeCompare(b[0])));
+            url.search = '';
+            for (const [key, value] of kept) url.searchParams.append(key, value);
+            return url.href;
+          } catch {
+            return '';
+          }
+        };
+        const canonicalPage = (): string => {
+          for (const raw of [
+            document.querySelector('link[rel="canonical"]')?.getAttribute('href') ?? '',
+            document.querySelector('meta[property="og:url"]')?.getAttribute('content') ?? '',
+          ]) {
+            const candidate = cleanShareUrl(raw, location.href);
+            if (!candidate) continue;
+            try {
+              const url = new URL(candidate);
+              const current = new URL(location.href);
+              if (url.pathname === '/' && url.search === '' && current.pathname !== '/') continue;
+              return candidate;
+            } catch {
+              // next
+            }
+          }
+          return cleanShareUrl(location.href) || location.href;
+        };
+        const nearestWorkSource = (el: Element): { sourceUrl?: string; author?: string; publishedAt?: string } => {
+          try {
+            const host = location.hostname.toLowerCase();
+            if (/(?:^|\.)(?:x\.com|twitter\.com)$/i.test(host)) {
+              const article = el.closest('article[data-testid="tweet"], [data-testid="tweet"], [role="article"]');
+              if (!article) return {};
+              const links = Array.from(article.querySelectorAll('a[href*="/status/"]'));
+              const timeLink = links.find((anchor) => anchor.querySelector('time[datetime]'));
+              const link = timeLink ?? links[0];
+              const rawHref = link?.getAttribute('href') ?? '';
+              const match = rawHref.match(/\/(?:i\/web|[A-Za-z0-9_]{1,20})\/status(?:es)?\/(\d+)/i);
+              if (!match) return {};
+              const handleMatch = rawHref.match(/\/([A-Za-z0-9_]{1,20})\/status(?:es)?\/\d+/i);
+              const handle = handleMatch?.[1] ?? 'i';
+              const authorText = (article.querySelector('[data-testid="User-Name"]')?.textContent ?? '').replace(/\s+/g, ' ').trim();
+              const publishedAt = link?.querySelector('time[datetime]')?.getAttribute('datetime') ?? undefined;
+              return {
+                sourceUrl: `https://x.com/${handle}/status/${match[1]}`,
+                ...(authorText ? { author: authorText } : {}),
+                ...(publishedAt ? { publishedAt } : {}),
+              };
+            }
+            if (/(?:^|\.)unsplash\.com$/i.test(host)) {
+              const path = location.pathname;
+              const workPath = /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?(?:photos|premium_photos?|premium_vectors?)\/[^/]+/i.test(path);
+              if (workPath) {
+                const url = new URL(location.href);
+                url.search = '';
+                url.hash = '';
+                return { sourceUrl: url.href };
+              }
+              const card = el.closest('figure, [data-testid="asset-grid-masonry-figure"], [data-grid-item]');
+              const anchor = card?.querySelector('a[href*="/photos/"], a[href*="/premium_photo"], a[href*="/premium_vector"]');
+              const raw = anchor?.getAttribute('href');
+              if (!raw) return {};
+              const url = new URL(raw, location.href);
+              url.search = '';
+              url.hash = '';
+              return { sourceUrl: url.href };
+            }
+            if (/(?:^|\.)pinterest\.[a-z]{2,3}(?:\.[a-z]{2})?$/i.test(host)) {
+              if (/^\/pin\/\d+/i.test(location.pathname)) {
+                const url = new URL(location.href);
+                url.search = '';
+                url.hash = '';
+                return { sourceUrl: url.href };
+              }
+              const anchor =
+                el.closest('a[href*="/pin/"]') ??
+                el.closest('[data-testid="pin"], [data-testid="pin-card"], .PinCard, [data-grid-item]')?.querySelector('a[href*="/pin/"]');
+              const raw = anchor?.getAttribute('href');
+              if (!raw) return {};
+              const url = new URL(raw, location.href);
+              if (!/^\/pin\/\d+/i.test(url.pathname)) return {};
+              url.search = '';
+              url.hash = '';
+              return { sourceUrl: url.href };
+            }
+          } catch {
+            // ignore malformed DOM/URL
+          }
+          return {};
+        };
         let found: HTMLImageElement | null = null;
         for (const img of Array.from(document.images)) {
           const current = img.currentSrc || img.src || '';
@@ -946,12 +1050,13 @@ async function lookupImage(tabId: number, srcUrl: string): Promise<ImageLookup |
           if (value && value.trim()) lazySources.push(value.trim());
         }
         const anchor = found.closest('a');
+        const work = nearestWorkSource(found);
         return {
           alt: (found.alt || '').trim(),
           caption: (captionNode?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 500),
           width: Math.round(found.naturalWidth || rect.width || 0),
           height: Math.round(found.naturalHeight || rect.height || 0),
-          pageUrl: location.href,
+          pageUrl: canonicalPage(),
           pageTitle: document.title,
           baseUrl: document.baseURI || location.href,
           currentSrc: found.currentSrc || '',
@@ -960,6 +1065,7 @@ async function lookupImage(tabId: number, srcUrl: string): Promise<ImageLookup |
           pictureSrcsets,
           lazySources,
           linkedHref: anchor?.getAttribute('href') ?? '',
+          ...work,
         };
       },
     });
@@ -968,7 +1074,6 @@ async function lookupImage(tabId: number, srcUrl: string): Promise<ImageLookup |
     return null;
   }
 }
-
 
 /** AI 对话归档：内容脚本已抽好结构化归档与浏览器侧图片字节，后台只做载荷组装、本地化与投递。 */
 async function handleAiChatCaptureMessage(
@@ -1299,7 +1404,9 @@ async function handleSavePageImageMessage(
   msg: SavePageImageMessage,
   sender: chrome.runtime.MessageSender,
 ): Promise<ActionResult> {
-  const pageUrl = sender.tab?.url || msg.pageUrl || '';
+  const tabUrl = sender.tab?.url || '';
+  // content script 传来的 pageUrl 是 canonical / 去追踪参数后的规范地址；优先使用。
+  const pageUrl = (typeof msg.pageUrl === 'string' && /^https?:\/\//i.test(msg.pageUrl) ? msg.pageUrl : '') || tabUrl;
   const pageTitle = sender.tab?.title || msg.pageTitle || '';
   if (!isCapturablePage(pageUrl)) return { ok: false, message: t('当前页面不支持保存图片') };
   const rawUrl = typeof msg.url === 'string' ? msg.url.trim() : '';
@@ -1317,9 +1424,18 @@ async function handleSavePageImageMessage(
         ).slice(0, 16)
       : [];
     const siteMeta = await siteImageImageMeta(tabId, pageUrl, [upgraded, rawUrl]);
-    const source = sourceFromPage(siteMeta?.sourceUrl || pageUrl, siteMeta?.title || pageTitle);
-    if (siteMeta?.author) source.author = siteMeta.author;
+    const inlineSource = typeof msg.sourceUrl === 'string' && /^https?:\/\//i.test(msg.sourceUrl.trim())
+      ? msg.sourceUrl.trim()
+      : '';
     const matched = siteMeta?.image;
+    const sourceUrl = inlineSource || siteMeta?.sourceUrl || pageUrl;
+    const source = sourceFromPage(sourceUrl, siteMeta?.title || pageTitle);
+    const author = matched?.author || msg.author || siteMeta?.author;
+    if (author) source.author = author;
+    if (typeof msg.publishedAt === 'string' && msg.publishedAt.trim()) {
+      source.published_at = msg.publishedAt.trim();
+    }
+    const imageSourceUrl = matched?.sourceUrl || inlineSource;
     const rawPayload = buildImagesPayload(
       source,
       [
@@ -1333,8 +1449,8 @@ async function handleSavePageImageMessage(
           caption: cleanText(matched?.caption || msg.caption, 500),
           width: cleanDimension(matched?.width || msg.width),
           height: cleanDimension(matched?.height || msg.height),
-          ...(matched?.author ? { author: matched.author } : {}),
-          ...(matched?.sourceUrl ? { sourceUrl: matched.sourceUrl } : {}),
+          ...(author ? { author } : {}),
+          ...(imageSourceUrl ? { sourceUrl: imageSourceUrl } : {}),
           ...(matched?.exif ? { exif: matched.exif } : {}),
         },
       ],
@@ -1483,7 +1599,8 @@ async function handleGallerySave(
   msg: GallerySaveMessage,
   sender: chrome.runtime.MessageSender,
 ): Promise<ActionResult> {
-  const pageUrl = sender.tab?.url || msg.pageUrl || '';
+  // 优先采用页面 canonical 规范地址，避免从带 utm 的标签页 URL 保存出不同来源。
+  const pageUrl = (msg.pageUrl && /^https?:\/\//i.test(msg.pageUrl) ? msg.pageUrl : '') || sender.tab?.url || '';
   const pageTitle = sender.tab?.title || msg.pageTitle || '';
   if (!isCapturablePage(pageUrl)) return { ok: false, message: t('当前页面不支持保存图片') };
   let images = collectGalleryImages(Array.isArray(msg.images) ? msg.images : [], pageUrl);
@@ -1559,7 +1676,7 @@ async function handleSaveImage(srcUrl: string, tab: chrome.tabs.Tab): Promise<vo
   try {
     await showSaving(t('正在下载这张图片并写入 Fullfold…'), tabId);
     const details = await lookupImage(tab.id as number, srcUrl);
-    const pageUrl = tab.url || details?.pageUrl || '';
+    const pageUrl = (details?.pageUrl && /^https?:\/\//i.test(details.pageUrl) ? details.pageUrl : '') || tab.url || '';
     const pageTitle = tab.title || details?.pageTitle || '';
     if (!pageUrl) {
       const reason = t('无法获取页面地址，请刷新网页后再试。');
@@ -1587,9 +1704,15 @@ async function handleSaveImage(srcUrl: string, tab: chrome.tabs.Tab): Promise<vo
       candidates[0] || resolveOriginalImageUrl(srcUrl, pageUrl) || upgradeImageUrl(srcUrl);
     const fallbackUrls = candidates.slice(1);
     const siteMeta = await siteImageImageMeta(tab.id, pageUrl, [upgraded, srcUrl]);
-    const source = sourceFromPage(siteMeta?.sourceUrl || pageUrl, siteMeta?.title || pageTitle);
-    if (siteMeta?.author) source.author = siteMeta.author;
     const matched = siteMeta?.image;
+    const sourceUrl = details?.sourceUrl || siteMeta?.sourceUrl || pageUrl;
+    const source = sourceFromPage(sourceUrl, siteMeta?.title || pageTitle);
+    const author = matched?.author || details?.author || siteMeta?.author;
+    if (author) source.author = author;
+    if (typeof details?.publishedAt === 'string' && details.publishedAt.trim()) {
+      source.published_at = details.publishedAt.trim();
+    }
+    const imageSourceUrl = matched?.sourceUrl || details?.sourceUrl;
     const rawPayload = buildImagesPayload(
       source,
       [
@@ -1604,8 +1727,8 @@ async function handleSaveImage(srcUrl: string, tab: chrome.tabs.Tab): Promise<vo
           caption: matched?.caption || details?.caption || '',
           width: matched?.width || details?.width || 0,
           height: matched?.height || details?.height || 0,
-          ...(matched?.author ? { author: matched.author } : {}),
-          ...(matched?.sourceUrl ? { sourceUrl: matched.sourceUrl } : {}),
+          ...(author ? { author } : {}),
+          ...(imageSourceUrl ? { sourceUrl: imageSourceUrl } : {}),
           ...(matched?.exif ? { exif: matched.exif } : {}),
         },
       ],

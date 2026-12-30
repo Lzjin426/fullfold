@@ -1,5 +1,10 @@
 /** 从页面元素提取可保存的高清原图信息（供拖拽 / Alt+右键 / Alt 菜单共用）。 */
 import {
+  canonicalXStatusUrl,
+  isPinterestPinUrl,
+  isUnsplashWorkUrl,
+} from '../lib/canonicalUrl';
+import {
   collectOriginalImageCandidates,
   LAZY_IMAGE_ATTRS,
   linkedOriginalUrl,
@@ -14,7 +19,101 @@ export interface ExtractedImageInfo {
   caption: string;
   width: number;
   height: number;
+  /** 图片所属作品页（X 推文 / Unsplash 作品 / Pinterest pin）；拿不到时缺省。 */
+  sourceUrl?: string;
+  author?: string;
+  publishedAt?: string;
   element: Element;
+}
+
+function cleanPageUrlWithoutQuery(raw: string): string {
+  try {
+    const url = new URL(raw, location.href);
+    url.search = '';
+    url.hash = '';
+    return url.href;
+  } catch {
+    return '';
+  }
+}
+
+/** 拖拽 / Alt+右键目标所在作品的最小来源上下文（取不到则不返回，绝不回退站点首页/列表页）。 */
+function nearestWorkSource(el: Element): {
+  sourceUrl?: string;
+  author?: string;
+  publishedAt?: string;
+} {
+  try {
+    const host = location.hostname.toLowerCase();
+    if (/(?:^|\.)(?:x\.com|twitter\.com)$/i.test(host)) {
+      const article = el.closest(
+        'article[data-testid="tweet"], [data-testid="tweet"], [role="article"]',
+      );
+      if (!article) return {};
+      const links = Array.from(article.querySelectorAll('a[href*="/status/"]'));
+      const timeLink = links.find((anchor) => anchor.querySelector('time[datetime]'));
+      const link =
+        timeLink ??
+        links.find((anchor) =>
+          /\/(?:i\/web|[A-Za-z0-9_]{1,20})\/status(?:es)?\/\d+/i.test(
+            anchor.getAttribute('href') ?? '',
+          ),
+        );
+      if (!link) return {};
+      const rawHref = link.getAttribute('href') ?? '';
+      const statusUrl = canonicalXStatusUrl(new URL(rawHref, location.origin).href);
+      if (!statusUrl) return {};
+      const authorText = (article.querySelector('[data-testid="User-Name"]')?.textContent ?? '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const handle = statusUrl.match(/x\.com\/([^/]+)\/status/)?.[1] ?? '';
+      const author = authorText || (handle ? `@${handle}` : undefined);
+      const publishedAt = link.querySelector('time[datetime]')?.getAttribute('datetime') ?? undefined;
+      return {
+        sourceUrl: statusUrl,
+        ...(author ? { author } : {}),
+        ...(publishedAt ? { publishedAt } : {}),
+      };
+    }
+    if (/(?:^|\.)unsplash\.com$/i.test(host)) {
+      if (isUnsplashWorkUrl(location.href)) {
+        const clean = cleanPageUrlWithoutQuery(location.href);
+        if (clean) return { sourceUrl: clean };
+      }
+      const card = el.closest(
+        'figure, [data-testid="asset-grid-masonry-figure"], [data-grid-item]',
+      );
+      const anchor = card?.querySelector(
+        'a[href*="/photos/"], a[href*="/premium_photo"], a[href*="/premium_vector"]',
+      );
+      const raw = anchor?.getAttribute('href');
+      if (raw) {
+        const clean = cleanPageUrlWithoutQuery(new URL(raw, location.href).href);
+        if (clean && isUnsplashWorkUrl(clean)) return { sourceUrl: clean };
+      }
+      return {};
+    }
+    if (/(?:^|\.)pinterest\.[a-z]{2,3}(?:\.[a-z]{2})?$/i.test(host)) {
+      if (isPinterestPinUrl(location.href)) {
+        const clean = cleanPageUrlWithoutQuery(location.href);
+        if (clean) return { sourceUrl: clean };
+      }
+      const anchor =
+        el.closest('a[href*="/pin/"]') ??
+        el.closest('[data-testid="pin"], [data-testid="pin-card"], .PinCard, [data-grid-item]')?.querySelector(
+          'a[href*="/pin/"]',
+        );
+      const raw = anchor?.getAttribute('href');
+      if (raw) {
+        const clean = cleanPageUrlWithoutQuery(new URL(raw, location.href).href);
+        if (clean && isPinterestPinUrl(clean)) return { sourceUrl: clean };
+      }
+      return {};
+    }
+  } catch {
+    // ignore malformed DOM/URL
+  }
+  return {};
 }
 
 function captionOf(element: Element): string {
@@ -58,6 +157,7 @@ export function extractImageInfo(target: EventTarget | null): ExtractedImageInfo
     const rect = img.getBoundingClientRect();
     const width = Math.round(img.naturalWidth || rect.width || 0);
     const height = Math.round(img.naturalHeight || rect.height || 0);
+    const work = nearestWorkSource(img);
     return {
       url,
       ...(candidates.length > 1 ? { fallbackUrls: candidates.slice(1) } : {}),
@@ -65,6 +165,7 @@ export function extractImageInfo(target: EventTarget | null): ExtractedImageInfo
       caption: captionOf(img),
       width,
       height,
+      ...work,
       element: img,
     };
   }
@@ -79,12 +180,14 @@ export function extractImageInfo(target: EventTarget | null): ExtractedImageInfo
   if (!url) return null;
   const rect = el.getBoundingClientRect();
   if (rect.width < 24 && rect.height < 24) return null;
+  const work = nearestWorkSource(el);
   return {
     url,
     alt: (el.getAttribute('aria-label') || el.getAttribute('title') || '').trim(),
     caption: captionOf(el),
     width: Math.round(rect.width || 0),
     height: Math.round(rect.height || 0),
+    ...work,
     element: el,
   };
 }

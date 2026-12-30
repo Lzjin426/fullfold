@@ -93,6 +93,10 @@ export interface SavePageImageMessage {
   caption?: string;
   width?: number;
   height?: number;
+  /** 图片所属作品页（X 推文 / Unsplash 作品 / Pinterest pin）；拿不到时缺省。 */
+  sourceUrl?: string;
+  author?: string;
+  publishedAt?: string;
 }
 
 export interface SavePageVideoMessage {

@@ -3,6 +3,7 @@
  * `imageResolve` 的原图候选规则（链接原图 > srcset 最大候选 > 懒加载属性 > currentSrc/src）。
  */
 import { collectOriginalImageCandidates, linkedOriginalUrl, resolveOriginalImageUrl } from './imageResolve';
+import { canonicalPageUrl } from './canonicalUrl';
 
 export interface CollectedPageImage {
   url: string;
@@ -236,5 +237,6 @@ export async function collectPageImages(options: CollectOptions = {}): Promise<C
     add(url, '', '', width, height);
   }
 
-  return { pageUrl: location.href, pageTitle: document.title, images: out };
+  // 普通网页的来源用 canonical / og:url 规范地址并剥离 utm 等追踪参数。
+  return { pageUrl: canonicalPageUrl(document, location.href), pageTitle: document.title, images: out };
 }

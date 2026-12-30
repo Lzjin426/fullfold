@@ -175,6 +175,13 @@ function progress(
   hooks.send({ type: 'save-progress', taskId: task.taskId, title, detail, progress: percent });
 }
 
+function reportWarningsNote(report: CaptureReport | null | undefined): string {
+  const warnings = Array.isArray(report?.warnings)
+    ? report.warnings.map((item) => (typeof item === 'string' ? item.trim() : '')).filter(Boolean)
+    : [];
+  return Array.from(new Set(warnings)).join('；');
+}
+
 function finish(hooks: SaveTaskHooks, task: SaveTask, result: Omit<SaveFinish, 'type' | 'taskId'>): SaveFinish {
   const message: SaveFinish = { type: 'save-finish', taskId: task.taskId, ...result };
   hooks.send(message);
@@ -449,7 +456,8 @@ async function runArticleTask(task: ArticleSaveTask, hooks: SaveTaskHooks): Prom
       detail: t('文章配图未保存完整，请重试。'),
     });
   }
-  const degradationNote = [fallbackNote, ...(delivered.conversionNotes ?? [])]
+  const warningNote = reportWarningsNote(delivered.report);
+  const degradationNote = [fallbackNote, warningNote, ...(delivered.conversionNotes ?? [])]
     .filter(Boolean)
     .join(' ');
   const degradedFields = degradationNote ? { degraded: true, note: degradationNote } : {};
@@ -617,8 +625,11 @@ async function runImagesTask(task: ImagesSaveTask, hooks: SaveTaskHooks): Promis
       suggestImages: !unconfirmed,
     });
   }
-  const report = rejected.length ? { ...delivered.report, failed: [...delivered.report.failed, ...rejected] } : delivered.report;
-  const degradationNote = [fallbackNote, ...(delivered.conversionNotes ?? [])]
+  const report = rejected.length
+    ? { ...delivered.report, failed: [...delivered.report.failed, ...rejected] }
+    : delivered.report;
+  const warningNote = reportWarningsNote(report);
+  const degradationNote = [fallbackNote, warningNote, ...(delivered.conversionNotes ?? [])]
     .filter(Boolean)
     .join(' ');
   const degradedFields = degradationNote ? { degraded: true, note: degradationNote } : {};

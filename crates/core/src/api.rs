@@ -1487,6 +1487,8 @@ pub struct CaptureReport {
     pub failed: Vec<(String, String)>,
     /// 新增条目 ID。
     pub items: Vec<ItemId>,
+    /// 已保存但需要明确告知用户的情况（如来源不可确认而留空、字段未能合并）。
+    pub warnings: Vec<String>,
 }
 
 /// 文章文档路径与纯文本。

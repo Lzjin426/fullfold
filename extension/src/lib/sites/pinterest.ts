@@ -459,10 +459,12 @@ export const pinterestSiteAdapter: SiteAdapter = {
           width: 0,
           height: 0,
           ...(candidate.author ? { author: candidate.author } : {}),
-          sourceUrl: candidate.sourceUrl,
+          ...(candidate.sourceUrl ? { sourceUrl: candidate.sourceUrl } : {}),
           previewUrl: candidate.image,
         });
       }
+      // 卡片选择器未命中时绝不把图板页/板主当成每张 pin 的来源和作者：
+      // 仅保留图片，来源与作者留空（后续保存会明确提示缺少作品原页）。
       images =
         fromCards.length > 0
           ? fromCards
@@ -474,16 +476,14 @@ export const pinterestSiteAdapter: SiteAdapter = {
                 caption: '',
                 width: 0,
                 height: 0,
-                author: content.author ?? undefined,
-                sourceUrl: cleanPinterestUrl(url),
                 previewUrl: imageUrl,
               }));
     }
     return {
       pageUrl: url,
       pageTitle: content.title,
-      author: content.author,
-      sourceUrl: cleanPinterestUrl(url),
+      ...(kind === 'pin' && content.author ? { author: content.author } : {}),
+      ...(kind === 'pin' ? { sourceUrl: cleanPinterestUrl(url) } : {}),
       images,
     };
   },
@@ -495,7 +495,8 @@ export const pinterestSiteAdapter: SiteAdapter = {
 
 export interface PinterestPinCandidate {
   image: string;
-  sourceUrl: string;
+  /** 该 pin 自己的作品页；卡片未识别到 pin 链接时为 null（绝不回退板页/列表页）。 */
+  sourceUrl: string | null;
   title: string;
   description: string;
   author: string | null;
@@ -621,7 +622,7 @@ export function parsePinterestCard(card: Element, pageUrl: string): PinterestPin
   const base = pageUrl || 'https://www.pinterest.com/';
   const image = pickPinterestImage(card, base);
   if (!image) return null;
-  const sourceUrl = pinterestPinLink(card, base) ?? cleanPinterestUrl(pageUrl);
+  const sourceUrl = pinterestPinLink(card, base);
   const firstImg = Array.from(card.querySelectorAll('img')).find((img) => !isPinterestRelatedImage(img));
   const alt = (firstImg?.getAttribute('alt') ?? '').trim();
   const title =
@@ -706,7 +707,7 @@ export function buildPinterestPinArticle(candidate: PinterestPinCandidate): Extr
   if (candidate.description) lines.push(candidate.description, '');
   lines.push(`![${candidate.alt || title}](${candidate.image})`, '');
   if (candidate.author) lines.push(tf('作者：{0}', candidate.author), '');
-  lines.push(tf('[在 Pinterest 查看原图]({0})', candidate.sourceUrl));
+  if (candidate.sourceUrl) lines.push(tf('[在 Pinterest 查看原图]({0})', candidate.sourceUrl));
   const markdown = lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
   return {
     title,
@@ -720,10 +721,10 @@ export function buildPinterestPinArticle(candidate: PinterestPinCandidate): Extr
     text: markdown,
     inlineImages: [candidate.image],
     wordCount: markdown.length,
-    sourceUrl: candidate.sourceUrl,
+    ...(candidate.sourceUrl ? { sourceUrl: candidate.sourceUrl } : {}),
     imageMeta: {
       [candidate.image]: {
-        sourceUrl: candidate.sourceUrl,
+        ...(candidate.sourceUrl ? { sourceUrl: candidate.sourceUrl } : {}),
         ...(candidate.author ? { author: candidate.author } : {}),
       },
     },

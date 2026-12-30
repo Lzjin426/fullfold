@@ -556,6 +556,9 @@ export async function sendCapture(
           duplicates: typeof v.duplicates === 'number' ? v.duplicates : 0,
           failed: Array.isArray(v.failed) ? (v.failed as CaptureReport['failed']) : [],
           items: Array.isArray(v.items) ? (v.items as string[]) : [],
+          ...(Array.isArray(v.warnings)
+            ? { warnings: (v.warnings as unknown[]).filter((item): item is string => typeof item === 'string') }
+            : {}),
         };
         return { ok: true, report };
       },

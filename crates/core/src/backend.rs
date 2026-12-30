@@ -3522,6 +3522,8 @@ impl Fullfold {
                     });
                     let existing = self.db()?.find_by_sha(&downloaded.sha256)?;
                     let mut main_saved = false;
+                    let (source_url, source_warning) =
+                        resolve_image_source_url(image, &payload.source);
                     if let Some(existing) = existing {
                         let upgraded = if let Some(live) = live_ready {
                             self.upgrade_existing_live(
@@ -3548,6 +3550,7 @@ impl Fullfold {
                         match self.store_captured_image(
                             image,
                             &payload.source,
+                            source_url,
                             &downloaded,
                             live_ready,
                             &tags,
@@ -3558,8 +3561,13 @@ impl Fullfold {
                                 report.accepted += 1;
                                 report.items.push(id);
                                 main_saved = true;
+                                if let Some(warning) = source_warning {
+                                    push_capture_warning(&mut report.warnings, warning);
+                                }
                             }
-                            Err(error) => report.failed.push((image.url.clone(), reason(&error))),
+                            Err(error) => {
+                                report.failed.push((image.url.clone(), reason(&error)));
+                            }
                         }
                     }
                     if main_saved {
@@ -3590,6 +3598,7 @@ impl Fullfold {
         &self,
         image: &CaptureImage,
         source: &crate::api::CaptureSource,
+        source_url: Option<String>,
         downloaded: &capture::DownloadedImage,
         live_video: Option<&capture::LiveVideoBytes>,
         tags: &[String],
@@ -3636,7 +3645,7 @@ impl Fullfold {
             palette: downloaded.palette.clone(),
             palette_version: palette::VERSION,
             source_path: None,
-            source_url: effective_image_source_url(image, source),
+            source_url,
             author: effective_image_author(image, source),
             published_at: clean_option(source.published_at.as_deref()),
             excerpt: clean_option(source.excerpt.as_deref()),
@@ -5248,9 +5257,10 @@ impl Fullfold {
                 palette,
                 palette_version: palette::VERSION,
                 source_path: None,
-                source_url: clean_option(Some(
-                    chat_source_url.as_deref().unwrap_or(source_url),
-                )),
+                source_url: match chat_source_url.as_deref() {
+                    Some(canonical) => clean_option(Some(canonical)),
+                    None => clean_option(Some(crate::article::clean_source_url(source_url).as_str())),
+                },
                 author: clean_option(payload.source.author.as_deref()),
                 published_at: clean_option(payload.source.published_at.as_deref()),
                 excerpt,
@@ -6396,20 +6406,133 @@ fn original_file(item_dir: &Path) -> Option<PathBuf> {    let mut first_file = N
     first_file
 }
 
-/// 单图级原页优先；为空时回退整个来源页（保持旧行为）。
+fn push_capture_warning(warnings: &mut Vec<String>, warning: impl Into<String>) {
+    let warning = warning.into();
+    if !warning.trim().is_empty() && !warnings.iter().any(|item| item == &warning) {
+        warnings.push(warning);
+    }
+}
+
+fn is_unsplash_work_path(path: &str) -> bool {
+    let trimmed = path.trim_start_matches('/');
+    let first = trimmed.split('/').next().unwrap_or("");
+    if ["premium_photo-", "premium_photos-", "premium_vector-", "premium_vectors-"]
+        .iter()
+        .any(|prefix| first.starts_with(prefix))
+    {
+        return true;
+    }
+    let segments: Vec<&str> = trimmed.split('/').filter(|seg| !seg.is_empty()).collect();
+    let mut start = 0usize;
+    if let Some(locale) = segments.first()
+        && locale.len() >= 2
+        && locale.len() <= 5
+        && locale.chars().all(|ch| ch.is_ascii_alphabetic() || ch == '-')
+        && !matches!(
+            locale.to_ascii_lowercase().as_str(),
+            "photos" | "collections" | "topics" | "search"
+        )
+    {
+        start = 1;
+    }
+    let root = segments.get(start).copied().unwrap_or("");
+    let has_work = segments.get(start + 1).is_some_and(|seg| !seg.is_empty());
+    has_work
+        && matches!(
+            root.to_ascii_lowercase().as_str(),
+            "photos" | "premium_photo" | "premium_photos" | "premium_vector" | "premium_vectors"
+        )
+}
+
+fn is_pinterest_pin_path(path: &str) -> bool {
+    let rest = path.trim_start_matches('/');
+    rest.strip_prefix("pin/")
+        .and_then(|tail| tail.chars().next())
+        .is_some_and(|ch| ch.is_ascii_digit())
+}
+
+/// 站点首页/搜索/作者/列表/图板页：不能作为图片条目的来源。
+fn is_listing_or_home_source_url(raw: &str) -> bool {
+    let Ok(url) = Url::parse(raw) else {
+        return false;
+    };
+    let host = url.host_str().unwrap_or("").to_ascii_lowercase();
+    if matches!(
+        host.as_str(),
+        "x.com" | "www.x.com" | "mobile.x.com" | "twitter.com" | "www.twitter.com" | "mobile.twitter.com"
+    ) {
+        return crate::article::canonical_x_detail_url(raw).is_none();
+    }
+    if host == "unsplash.com" || host.ends_with(".unsplash.com") {
+        return !is_unsplash_work_path(url.path());
+    }
+    if host.split('.').any(|label| label == "pinterest") {
+        return !is_pinterest_pin_path(url.path());
+    }
+    false
+}
+
+/// 单图原页解析：返回 `(可落库来源, 留空原因)`。
+///
+/// - 单图级来源指向站点首页/列表页时忽略并留空；
+/// - 为空时仅回退到可确认的作品页/普通文章页（已知图片站列表页与 X 列表页一律拒绝）；
+/// - 任何来源都先剥离 utm 等追踪参数，X 详情规范为 `x.com/<handle>/status/<id>`。
+fn resolve_image_source_url(
+    image: &CaptureImage,
+    source: &crate::api::CaptureSource,
+) -> (Option<String>, Option<String>) {
+    let from_image = clean_option(image.source_url.as_deref());
+    let (raw, is_per_image) = match from_image {
+        Some(value) => (value, true),
+        None => match clean_option(Some(source.url.as_str())) {
+            Some(value) => (value, false),
+            None => {
+                return (
+                    None,
+                    Some("未找到该图片对应的作品页链接，来源已留空".to_string()),
+                );
+            }
+        },
+    };
+    if is_listing_or_home_source_url(&raw) {
+        let reason = if is_per_image {
+            "该图片的来源指向站点首页或列表页，已忽略并留空"
+        } else {
+            "当前页面是站点首页或列表页，未找到该图片对应的作品页，来源已留空"
+        };
+        return (None, Some(reason.to_string()));
+    }
+    let cleaned = crate::article::clean_source_url(&raw);
+    if cleaned.is_empty() {
+        return (
+            None,
+            Some("未找到该图片对应的作品页链接，来源已留空".to_string()),
+        );
+    }
+    (Some(cleaned), None)
+}
+
+/// 单图级原页优先（旧测试/调用兼容；校验与警告走 `resolve_image_source_url`）。
 fn effective_image_source_url(
     image: &CaptureImage,
     source: &crate::api::CaptureSource,
 ) -> Option<String> {
-    clean_option(image.source_url.as_deref()).or_else(|| clean_option(Some(source.url.as_str())))
+    resolve_image_source_url(image, source).0
 }
 
 /// 单图级作者优先；为空时回退来源作者。
+/// 来源页是图片站/X 的列表/首页时，页面级作者可能是板主或列表页主体，绝不回退。
 fn effective_image_author(
     image: &CaptureImage,
     source: &crate::api::CaptureSource,
 ) -> Option<String> {
-    clean_option(image.author.as_deref()).or_else(|| clean_option(source.author.as_deref()))
+    clean_option(image.author.as_deref()).or_else(|| {
+        if is_listing_or_home_source_url(source.url.trim()) {
+            None
+        } else {
+            clean_option(source.author.as_deref())
+        }
+    })
 }
 
 fn clean_option(value: Option<&str>) -> Option<String> {

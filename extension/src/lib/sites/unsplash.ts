@@ -11,6 +11,7 @@ import { upgradeImageUrl } from '../imageFetch';
 import type { SiteAdapter, SiteCollectedImages, SiteProbeResult } from './types';
 import { unsplashPageKind, unsplashPhotoToken, type UnsplashPageKind } from './unsplashUrl';
 import { attachUnsplashSnapshot } from './unsplashSnapshot';
+import { isUsablePerImageSourceUrl } from '../canonicalUrl';
 
 export { unsplashPageKind };
 export type { UnsplashPageKind };
@@ -627,7 +628,9 @@ function authorAvatarFromScope(scope: Element, base: string): string | null {
 
 function sourceUrlOf(card: Element, base: string): string | null {
   const anchors = Array.from(
-    card.querySelectorAll('a[href*="/photos/"], a[href*="/premium_photo"]'),
+    card.querySelectorAll(
+      'a[href*="/photos/"], a[href*="/premium_photo"], a[href*="/premium_vector"]',
+    ),
   );
   const rank = (anchor: Element): number => {
     const href = anchor.getAttribute('href') ?? '';
@@ -651,7 +654,10 @@ function sourceUrlOf(card: Element, base: string): string | null {
       u.pathname = u.pathname.replace(/\/download\/?$/i, '') || u.pathname;
       u.search = '';
       u.hash = '';
-      if (/\/(?:photos|premium_photo|premium_photos)\/[^/]+/i.test(u.pathname)) return u.href;
+      if (/\/(?:photos|premium_photo|premium_photos|premium_vector|premium_vectors)\/[^/]+/i.test(u.pathname)) {
+        const clean = cleanPageUrl(u.href);
+        return isUsablePerImageSourceUrl(clean) ? clean : null;
+      }
     } catch {
       // try next anchor
     }
@@ -759,7 +765,6 @@ function mainScope(doc: Document): Element {
 export function parseUnsplashCard(card: Element, pageUrl: string): UnsplashItem | null {
   if (card.closest('header, nav, footer')) return null;
   if (isAdCard(card)) return null;
-  if (!card.querySelector('a[href*="/photos/"]')) return null;
   for (const img of Array.from(card.querySelectorAll('img'))) {
     const item = toItem(img, card, pageUrl);
     if (item) return item;
@@ -839,8 +844,8 @@ export function parseUnsplash(doc: Document, pageUrl: string): {
   for (const card of Array.from(galleryScope.querySelectorAll('figure'))) {
     if (card.closest('header, nav, footer')) continue;
     if (isAdCard(card)) continue;
-    if (!card.querySelector('a[href*="/photos/"], a[href*="/premium_photo"]')) continue;
     // 复用卡片单张解析：与页内一键收图共用过滤 / 无裁切升级 / 作者与原页规则。
+    // 缺作品链接的卡片保留图片但 sourceUrl 为空，绝不回退站点首页/列表页。
     const item = parseUnsplashCard(card, pageUrl);
     if (!item || seen.has(item.url)) continue;
     seen.add(item.url);
@@ -873,11 +878,11 @@ function renderArticle(
   const markdown = lines.join('\n').trim();
   const imageMeta: NonNullable<ExtractedArticle['imageMeta']> = {};
   for (const item of parsed.items) {
-    const sourceUrl = item.sourceUrl ?? pageUrl;
     const author = item.author ?? parsed.author;
+    // 单图原页只来自该作品卡片/详情页；缺来源时留空，绝不写入图集/搜索/首页地址。
     imageMeta[item.url] = {
       ...(author ? { author } : {}),
-      sourceUrl,
+      ...(item.sourceUrl ? { sourceUrl: item.sourceUrl } : {}),
       ...(parsed.kind === 'photo' && parsed.exif ? { exif: parsed.exif } : {}),
     };
   }

@@ -209,8 +209,16 @@ export async function deliverCaptureWithReport(
     );
     return { outcome: 'unknown', report, error: reason };
   }
+  const warningNote = Array.from(
+    new Set(
+      (Array.isArray(report?.warnings) ? report.warnings : [])
+        .map((item) => (typeof item === 'string' ? item.trim() : ''))
+        .filter(Boolean),
+    ),
+  ).join('；');
+  const existsNote = [baseDegradationNote, warningNote].filter(Boolean).join(' ');
   if (reportOutcome === 'exists') {
-    const detail = `${t('内容已经在库里，没有重复保存。')}${baseDegradationNote ? ` ${baseDegradationNote}` : ''}`;
+    const detail = `${t('内容已经在库里，没有重复保存。')}${existsNote ? ` ${existsNote}` : ''}`;
     if (options.deferSuccess) return { outcome: 'exists', report, ...baseDegradedFields };
     announceNonBlocking(
       deps,
@@ -221,13 +229,14 @@ export async function deliverCaptureWithReport(
     );
     return { outcome: 'exists', report, ...baseDegradedFields };
   }
+  const savedNote = [savedDegradationNote, warningNote].filter(Boolean).join(' ');
   if (options.deferSuccess) return { outcome: 'saved', report, ...savedDegradedFields };
-  const detail = `${captureReportMessage(label, report!)}。${savedDegradationNote ? ` ${savedDegradationNote}` : ''}`;
+  const detail = `${captureReportMessage(label, report!)}。${savedNote ? ` ${savedNote}` : ''}`;
   const noticeSub = tf('{0}，可在桌面端收件箱查看。', captureReportCounts(report!, ' · '));
   // tabId 必须透传：否则原网页上 sticky 的「正在保存」提示不会被结果覆盖。
   announceNonBlocking(
     deps,
-    captureSuccessNotice(label, savedDegradationNote ? `${noticeSub} ${savedDegradationNote}` : noticeSub),
+    captureSuccessNotice(label, savedNote ? `${noticeSub} ${savedNote}` : noticeSub),
     detail,
     true,
     tabId,
