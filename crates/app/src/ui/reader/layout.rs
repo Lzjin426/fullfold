@@ -143,7 +143,7 @@ impl AppView {
             .item
             .as_ref()
             .zip(clip.markdown.as_deref())
-            .filter(|(item, _)| social::detect_social_kind(item).is_some())
+            .filter(|(item, md)| social::detect_social_kind_in(item, md).is_some())
             .map(|(item, md)| social::collect_social_media_slots(item, md))
             .filter(|slots| slots.len() >= 2)
             .unwrap_or_default();

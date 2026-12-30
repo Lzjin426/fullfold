@@ -58,6 +58,9 @@ import {
 } from './sites/zhihu';
 import { buildZhihuSnapshotDocument } from './sites/zhihuSnapshot';
 import { attachSiteSnapshot } from './sites/socialSnapshot';
+import { parseJikePost, renderJikeArticle } from './sites/jike';
+import { parseTelegramInlineMessage, renderTelegramArticle } from './sites/telegram';
+import { substackSiteAdapter } from './sites/publishingSites';
 
 export const INLINE_X_COLLAPSED_MESSAGE = t('内容已折叠，请点进原帖后一键收全');
 
@@ -701,6 +704,56 @@ function extractZhihuInline(
 }
 
 /* ------------------------------------------------------------------ */
+/* 即刻 / Telegram / Substack 页内定向剪藏                              */
+/* ------------------------------------------------------------------ */
+
+function extractJikeInline(target: Element | null, doc: Document, pageUrl: string): InlineExtractionResult {
+  if (!target || !target.isConnected) {
+    return { ok: false, error: t('页面内容已变化，请刷新页面后重试。') };
+  }
+  const post = parseJikePost(doc, pageUrl);
+  if (!post) {
+    return { ok: false, error: t('还没读取到即刻公开帖子，请等页面加载完成后再试。') };
+  }
+  const article = renderJikeArticle(doc, pageUrl, post);
+  return { ok: true, article, url: article.sourceUrl ?? pageUrl, title: article.title };
+}
+
+function extractTelegramInline(
+  target: Element | null,
+  doc: Document,
+  pageUrl: string,
+): InlineExtractionResult {
+  if (!target || !target.isConnected) {
+    return { ok: false, error: t('页面内容已变化，请刷新页面后重试。') };
+  }
+  const message = parseTelegramInlineMessage(doc, pageUrl, target);
+  if (!message) {
+    return { ok: false, error: t('没有找到可保存的 Telegram 公开消息，请刷新页面后重试。') };
+  }
+  const article = renderTelegramArticle(doc, pageUrl, message);
+  return { ok: true, article, url: article.sourceUrl ?? pageUrl, title: article.title };
+}
+
+async function extractSubstackInline(
+  target: Element | null,
+  doc: Document,
+  win: Window,
+  pageUrl: string,
+  mainWorld?: Record<string, unknown> | null,
+): Promise<InlineExtractionResult> {
+  if (!target || !target.isConnected) {
+    return { ok: false, error: t('页面内容已变化，请刷新页面后重试。') };
+  }
+  const extraction = await substackSiteAdapter.extractArticle(doc, win, pageUrl, {
+    mainWorld: mainWorld ?? null,
+  });
+  if (!extraction.ok) return { ok: false, error: extraction.error };
+  const article = extraction.article;
+  return { ok: true, article, url: article.sourceUrl ?? pageUrl, title: article.title };
+}
+
+/* ------------------------------------------------------------------ */
 /* 入口                                                                 */
 /* ------------------------------------------------------------------ */
 
@@ -755,6 +808,16 @@ export async function runInlineExtraction(
     case 'zhihu-article':
       if (input.site !== 'zhihu') return { ok: false, error: t('当前页面不支持剪藏') };
       return extractZhihuInline(target, doc, pageUrl);
+    case 'jike-post':
+    case 'jike-article':
+      if (input.site !== 'jike') return { ok: false, error: t('当前页面不支持剪藏') };
+      return extractJikeInline(target, doc, pageUrl);
+    case 'telegram-post':
+      if (input.site !== 'telegram') return { ok: false, error: t('当前页面不支持剪藏') };
+      return extractTelegramInline(target, doc, pageUrl);
+    case 'substack-article':
+      if (input.site !== 'substack') return { ok: false, error: t('当前页面不支持剪藏') };
+      return extractSubstackInline(target, doc, win, pageUrl, input.siteMainWorld);
     default:
       return { ok: false, error: t('当前页面不支持剪藏') };
   }

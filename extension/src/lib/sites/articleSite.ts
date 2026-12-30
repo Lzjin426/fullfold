@@ -11,7 +11,7 @@ import { t, tf } from '../i18n';
 import Defuddle from 'defuddle/full';
 import type { ArticleExtraction, ExtractedArticle } from '../article';
 import { extractArticleMeta } from '../articleMeta';
-import { applyArticleMeta } from '../articleMetaFormat';
+import { applyArticleMeta, escapeMarkdownText } from '../articleMetaFormat';
 import type { CollectedPageImage } from '../collect';
 import { isJunkImageUrl } from '../imageJunk';
 import { buildSnapshotDocument, type SnapshotDocument } from '../snapshot';
@@ -28,6 +28,10 @@ export interface ArticleSiteConfig {
   titleSelectors: string[];
   /** 非标题标签结构（如 arXiv `Title:` 描述符）的自定义标题提取，优先于 titleSelectors。 */
   titleFromDoc?: (doc: Document) => string | null;
+  /** 副标题选择器（Substack 等有副标题的文章站）。 */
+  subtitleSelectors?: string[];
+  /** 自定义域名的文档特征匹配（与 matchUrl 二选一命中即可）。 */
+  matchesDocument?: (doc: Document, url: string) => boolean;
   /** 作者头像候选（img 或其容器）；只取 http(s) 头像地址。 */
   avatarSelectors?: string[];
   /** doc.title / og:title 兜底时剥掉的站点后缀。 */
@@ -57,6 +61,7 @@ export interface ArticleSiteConfig {
 
 export interface ArticleSiteContent {
   title: string;
+  subtitle: string | null;
   author: string | null;
   authorAvatarUrl: string | null;
   publishedAt: string | null;
@@ -306,8 +311,17 @@ export function parseArticleSiteContent(
   const images = hydrateArticleImages(content, base, config);
   const title = pickArticleTitle(doc, config);
   if (!title && images.length === 0) return null;
+  let subtitle: string | null = null;
+  for (const selector of config.subtitleSelectors ?? []) {
+    const value = textOf(doc.querySelector(selector));
+    if (value) {
+      subtitle = value;
+      break;
+    }
+  }
   return {
     title: title || config.siteLabel,
+    subtitle,
     author: pickArticleAuthor(doc, config),
     authorAvatarUrl: pickArticleAvatar(doc, config, base),
     publishedAt: pickArticleDate(doc, config),
@@ -378,6 +392,9 @@ function renderArticleSiteArticle(
   const built = defuddleArticleContent(doc, base, parsed);
   let markdown = built.markdown;
   if (!markdown) markdown = [`# ${parsed.title}`, '', textOf(parsed.content)].join('\n').trim();
+  if (parsed.subtitle) {
+    markdown = `*${escapeMarkdownText(parsed.subtitle)}*\n\n${markdown}`.trim();
+  }
   const text = markdown
     .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
     .replace(/[#>*_`]/g, ' ')
@@ -435,7 +452,7 @@ export function makeArticleSiteAdapter(
     siteLabel: config.siteLabel,
     matchUrl,
     probe: (doc, url): SiteProbeResult | null => {
-      if (!matchUrl(url)) return null;
+      if (!matchUrl(url) && !config.matchesDocument?.(doc, url)) return null;
       const parsed = parseArticleSiteContent(doc, url, config);
       if (!parsed) {
         return {

@@ -222,11 +222,13 @@ describe('标签页提取调用器（tabExtract）', () => {
     expect(missing.extraction.ok === false && missing.extraction.error).not.toContain('受保护页面');
   });
 
-  it('probeSiteInTab：非适配器零注入；适配器返回探测结果，异常按 null', async () => {
+  it('probeSiteInTab：非适配器只做轻量自定义域名特征探测，不注入提取器；适配器返回探测结果，异常按 null', async () => {
     mockChrome(async () => [{ result: { kind: 'column' } }]);
     expect(await probeSiteInTab(1, 'https://example.com/post')).toBeNull();
-    expect(executeScript).not.toHaveBeenCalled();
+    expect(executeScript).toHaveBeenCalledTimes(1);
+    expect(executeScript.mock.calls[0]?.[0]).not.toHaveProperty('files');
 
+    executeScript.mockClear();
     await expect(probeSiteInTab(2, BILI_ARTICLE)).resolves.toEqual({ kind: 'column' });
     expect(executeScript.mock.calls.some(([options]) => options.world === 'MAIN')).toBe(true);
 

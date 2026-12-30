@@ -17,7 +17,7 @@ import { detectXPageKind, extractXArticleFromDocument, xArticleDetailUrl, type X
 import { buildXSnapshotDocument, captureXArticleSlice } from './lib/sites/xSnapshot';
 import { t } from './lib/i18n';
 import { collectPageImages, type CollectOptions, type CollectPageImagesResult } from './lib/collect';
-import { findAdapter } from './lib/sites/registry';
+import { findAdapterForDocument } from './lib/sites/registry';
 import { runInlineExtraction, type InlineExtractionInput } from './lib/inlineExtract';
 import type { SiteProbeResult } from './lib/sites/types';
 import { collectIconCandidates } from './lib/siteIcon';
@@ -137,7 +137,7 @@ export async function extractInlineTarget(
 /** 统一站点探测：不滚动、不点击，优先用主世界只读快照辅助识别。 */
 export function probeSitePage(mainWorld?: Record<string, unknown> | null): SiteProbeResult | null {
   const url = location.href;
-  const adapter = findAdapter(url);
+  const adapter = findAdapterForDocument(url, document);
   if (!adapter) return null;
   try {
     return adapter.probe(document, url, mainWorld ?? null);
@@ -153,7 +153,7 @@ export async function collectCurrentPageImages(
   options: CollectOptions & { mainWorld?: Record<string, unknown> | null } = {},
 ): Promise<CollectPageImagesResult> {
   const url = location.href;
-  const adapter = findAdapter(url);
+  const adapter = findAdapterForDocument(url, document);
   if (adapter?.collectImages) {
     const authoritative = adapter.id === 'unsplash' || adapter.id === 'pinterest';
     try {

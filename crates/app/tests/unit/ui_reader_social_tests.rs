@@ -82,6 +82,26 @@ fn detects_x_and_xiaohongshu_excluding_x_articles() {
 }
 
 #[::core::prelude::v1::test]
+fn detects_jike_and_telegram_short_post_styles() {
+    let jike = sample_item("t", Some("https://m.okjike.com/originalPosts/647dc4dc9bf20065766d2fba"));
+    assert_eq!(detect_social_kind_in(&jike, "短帖正文"), Some(SocialKind::Jike));
+    assert_eq!(detect_social_kind(&jike), Some(SocialKind::Jike));
+    assert!(should_hide_social_title(&jike, SocialKind::Jike, "短帖正文"));
+
+    let jike_article = sample_item("长文标题", Some("https://m.okjike.com/originalPosts/6b11374c"));
+    let long_md = "<!--fullfold-jike-article-->
+
+## 小节
+
+正文";
+    assert_eq!(detect_social_kind_in(&jike_article, long_md), None);
+
+    let tg = sample_item("首句", Some("https://t.me/telegram/441"));
+    assert_eq!(detect_social_kind_in(&tg, "消息正文"), Some(SocialKind::Telegram));
+    assert!(should_hide_social_title(&tg, SocialKind::Telegram, "消息正文"));
+}
+
+#[::core::prelude::v1::test]
 fn splits_author_and_formats_timestamp() {
     assert_eq!(
         split_social_author("Alice (@alice)"),

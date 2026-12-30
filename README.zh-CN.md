@@ -49,7 +49,7 @@
 
 - **活 DOM 原生正文提取**：配套 Chrome / Edge / Arc MV3 扩展直接在目标标签页隔离世界运行浏览器版 [Defuddle](https://github.com/kepano/defuddle)（对齐 Obsidian Web Clipper 架构），保留真实计算样式、`styleSheets`、数学公式、代码块与 X / Twitter 长推，并自动修复 Flex 布局 + 网页翻译导致的破碎断行。
 - **反防盗链原图本地化**：在浏览器登录态内直拉图片，自动补齐微信公众号、X / Twitter、知乎、小红书、微博、Pinterest Referer，并将 AVIF / HEIC / SVG 转为通用 PNG 持久化到本地，告别外链失效破图。
-- **深度适配站点**：21 个站点（知乎问题/回答/专栏、微博详情页、Pinterest 图钉与图板、少数派、掘金、CSDN、飞书文档、微信公众号、X / Twitter、Unsplash、小红书、哔哩哔哩、GitHub、MDN、Substack、Medium、21st.dev、arXiv、Nature、维基百科与 data.nlr.gov）各有专属提取器，正文、高清原图与离线快照一并带回。
+- **深度适配站点**：23 个站点（知乎问题/回答/专栏、微博详情页、Pinterest 图钉与图板、少数派、掘金、CSDN、飞书文档、微信公众号、X / Twitter、Unsplash、小红书、哔哩哔哩、即刻、Telegram、GitHub、MDN、Substack、Medium、21st.dev、arXiv、Nature、维基百科与 data.nlr.gov）各有专属提取器，正文、高清原图与离线快照一并带回。
 - **站点图标与更多格式**：剪藏时自动记录站点图标，显示在卡片与信息栏；内联 SVG 在剪藏时栅格化，SVG / TIFF / BMP / ICO 原图入库并附 PNG 派生图。
 - **剪贴板图片提示**：复制图片后切回 Fullfold，右上角会弹出轻提示询问是否加入收件箱；识别更准，加入失败可直接重试。可在「设置 → 通用 → 剪贴板」开关。
 - **顺手即存**：在 Fullfold 按 `Cmd+,`（macOS）或 `Ctrl+,`（Windows）打开「设置 → 浏览器插件」，复制 6 位配对码完成连接；支持弹窗、右键菜单与 `Alt+Shift+S` 一键剪藏，桌面端未启动时自动进离线队列补传。

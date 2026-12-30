@@ -3,8 +3,15 @@
  * 正文取文章主体，订阅组件、评论、分享条与相关推荐隔离。
  */
 import { t } from '../i18n';
+import type { ArticleExtraction } from '../article';
 import { makeArticleSiteAdapter, metaContent, textOf, type ArticleSiteConfig } from './articleSite';
 import { removeSnapshotNodes } from './socialSnapshot';
+import {
+  isSubstackCustomDomainArticle,
+  isSubstackHostPostUrl,
+  isSubstackRestrictedDocument,
+} from './substackDetect';
+import type { SiteAdapter, SiteProbeResult } from './types';
 
 function hostEndsWith(url: string, domain: string): URL | null {
   try {
@@ -21,8 +28,7 @@ function hostEndsWith(url: string, domain: string): URL | null {
 /* ------------------------------------------------------------------ */
 
 export function isSubstackPostUrl(url: string): boolean {
-  const u = hostEndsWith(url, 'substack.com');
-  return !!u && /^\/p\/[^/]+\/?$/.test(u.pathname);
+  return isSubstackHostPostUrl(url);
 }
 
 /** 从 JSON-LD 的 `author` 字段取作者名（支持字符串、对象与数组）。 */
@@ -93,8 +99,10 @@ const substackConfig: ArticleSiteConfig = {
   id: 'substack',
   siteLabel: 'Substack',
   siteName: 'substack.com',
-  contentSelectors: ['.body.markup', '.available-content', '.post-content'],
-  titleSelectors: ['.post-title', 'h1.post-title', 'h1'],
+  matchesDocument: (doc, url) => isSubstackCustomDomainArticle(doc, url),
+  contentSelectors: ['.body.markup', '.available-content .body', '.available-content', '.post-content'],
+  titleSelectors: ['.post-header .post-title', '.post-title', 'h1.post-title', 'h1'],
+  subtitleSelectors: ['.post-header .subtitle', '.subtitle', '.post-subtitle'],
   authorSelectors: ['.post-author', '.byline .author'],
   authorFromDoc: substackAuthor,
   avatarSelectors: ['.post-author-avatar img', '.byline img'],
@@ -103,27 +111,71 @@ const substackConfig: ArticleSiteConfig = {
   imageSources: ['src', 'data-src', 'data-original'],
   cleanContent: (root) => {
     removeSnapshotNodes(root, [
+      '.subscription-widget-wrap',
+      '.subscription-widget',
       '.subscribe-widget',
       '.post-footer',
+      '.post-ufi',
       '.comments',
       '.subscription-benefits',
       '.share-dialog',
       '.digest-post-footer',
+      '.paywall',
+      '.paywall-jump',
+      '.paywall-cta',
+      '[data-testid="paywall"]',
     ]);
   },
   snapshotNoise: [
+    '.subscription-widget-wrap',
+    '.subscription-widget',
     '.subscribe-widget',
     '.post-footer',
+    '.post-ufi',
     '.comments',
     '.subscription-benefits',
     '.share-dialog',
     '.digest-post-footer',
+    '.paywall',
+    '.paywall-jump',
+    '.paywall-cta',
+    '[data-testid="paywall"]',
     '.footer',
     '.header',
+    '.site-header',
+    '.site-footer',
+    'nav',
   ],
 };
 
-export const substackSiteAdapter = makeArticleSiteAdapter(substackConfig, isSubstackPostUrl);
+const baseSubstackAdapter = makeArticleSiteAdapter(substackConfig, isSubstackPostUrl);
+
+export const substackSiteAdapter: SiteAdapter = {
+  ...baseSubstackAdapter,
+  probe: (doc, url, mainWorld): SiteProbeResult | null => {
+    if (!isSubstackPostUrl(url) && !isSubstackCustomDomainArticle(doc, url)) return null;
+    if (isSubstackRestrictedDocument(doc)) {
+      return {
+        siteId: 'substack',
+        siteLabel: 'Substack',
+        pageKind: 'restricted',
+        badgeText: t('已识别：Substack'),
+        description: t('付费墙或仅订阅可见的内容不保存；请打开公开文章后再试。'),
+        preferredTab: 'article',
+      };
+    }
+    return baseSubstackAdapter.probe(doc, url, mainWorld);
+  },
+  extractArticle: async (doc, win, url, options, onProgress): Promise<ArticleExtraction> => {
+    if (isSubstackRestrictedDocument(doc)) {
+      return { ok: false, error: t('付费墙或仅订阅可见的内容不保存；请打开公开文章后再试。') };
+    }
+    if (!isSubstackPostUrl(url) && !isSubstackCustomDomainArticle(doc, url)) {
+      return { ok: false, error: t('不是可识别的 Substack 公开文章。') };
+    }
+    return baseSubstackAdapter.extractArticle(doc, win, url, options, onProgress);
+  },
+};
 
 /* ------------------------------------------------------------------ */
 /* Medium                                                              */

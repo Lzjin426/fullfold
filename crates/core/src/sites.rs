@@ -74,6 +74,10 @@ pub fn display_site_name(url: Option<&str>) -> Option<String> {
         "mp.weixin.qq.com" => "微信公众号",
         "bilibili.com" | "m.bilibili.com" | "t.bilibili.com" | "space.bilibili.com"
         | "b23.tv" => "哔哩哔哩",
+        "okjike.com" | "m.okjike.com" => "即刻",
+        "t.me" | "telegram.me" | "telegram.dog" => "Telegram",
+        "substack.com" => "Substack",
+        _ if host.ends_with(".substack.com") => "Substack",
         _ => return Some(host.to_string()),
     };
     Some(brand.to_string())
@@ -192,6 +196,22 @@ mod tests {
         assert_eq!(
             display_site_name(Some("https://images.unsplash.com/photo-1")).as_deref(),
             Some("Unsplash")
+        );
+        assert_eq!(
+            display_site_name(Some("https://m.okjike.com/originalPosts/1")).as_deref(),
+            Some("即刻")
+        );
+        assert_eq!(
+            display_site_name(Some("https://t.me/telegram/400?embed=1")).as_deref(),
+            Some("Telegram")
+        );
+        assert_eq!(
+            display_site_name(Some("https://simonw.substack.com/p/example")).as_deref(),
+            Some("Substack")
+        );
+        assert_eq!(
+            display_site_name(Some("https://notes.example.com/p/example")).as_deref(),
+            Some("notes.example.com")
         );
     }
 
