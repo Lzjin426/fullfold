@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use super::*;
-use crate::ui::metrics::SPACE_12;
+use crate::ui::metrics::{SPACE_12, SPACE_6};
 
 /// 左缘刻度条占位宽度与少标题时的最小悬停热区高度（避免 2 条标题只剩 28×20 透明区）。
 pub(crate) const TOC_RAIL_W: f32 = 28.0;
@@ -13,6 +13,8 @@ pub(crate) const TOC_RAIL_MIN_HIT_H: f32 = 64.0;
 pub(crate) const TOC_ITEM_H: f32 = 30.0;
 pub(crate) const TOC_CARD_PAD: f32 = 6.0;
 pub(crate) const TOC_TICK_MAX_SLOT: f32 = 10.0;
+/// 收紧刻度间距时的合理下限：每格仍留出可点击行高，2px 短线不会重叠成一片。
+pub(crate) const TOC_TICK_MIN_SLOT: f32 = SPACE_6;
 /// 可见阅读区上下留白与「头部底 → 刻度组顶」最小间距。
 pub(crate) const TOC_VIEW_MARGIN: f32 = SPACE_12;
 pub(crate) const TOC_HEAD_GAP: f32 = SPACE_12;
@@ -41,8 +43,9 @@ pub(crate) fn toc_rail_hit_height(count: usize, max_rail_h: f32) -> f32 {
         .max(TOC_RAIL_MIN_HIT_H)
 }
 
-/// 收起态刻度条几何：在工具栏下方可见阅读区内垂直居中；首屏头部（长标题/作者区）
-/// 先按头部以下可用高度收紧间距，仍与头部相交时再整体下移；始终保留上下留白。
+/// 收起态刻度条几何：以工具栏下方可见阅读区的垂直中心为基线；标准间距居中，
+/// 居中会压到首屏头部（长标题/作者区）时先在保持中心的前提下收紧间距；
+/// 收到合理下限仍冲突才整体下移到头部下方，并始终保留上下留白。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct TocRailLayout {
     pub slot: f32,
@@ -56,25 +59,56 @@ pub(crate) fn toc_rail_layout(count: usize, body_h: f32, head_h: f32) -> TocRail
     let body_h = body_h.max(0.0);
     let margin = TOC_VIEW_MARGIN.min(body_h * 0.5);
     let usable_h = (body_h - margin * 2.0).max(0.0);
+    let count = count.max(1) as f32;
     let head_bottom = head_h.max(0.0).min(body_h);
-    // 尚未测量到头部（head_h == 0）时不强加头部避让；测量到后按真实排版高度收紧。
-    let clear_top = if head_bottom > 0.0 {
+    let has_head = head_bottom > 0.0;
+    let clear_top = if has_head {
         (head_bottom + TOC_HEAD_GAP).min((body_h - margin).max(margin))
     } else {
         margin
     };
     let below_head_h = (body_h - margin - clear_top).max(0.0);
-    // 先按头部以下区域收紧间距；头部占满整屏时退回整区预算，保证刻度仍在可见区内。
-    let budget_h = if below_head_h > 0.0 { below_head_h } else { usable_h };
-    let (slot, visual_h) = toc_tick_layout(count, budget_h);
+
+    // 1) 标准间距（≤10px）在整区垂直居中；标题极多时先按整区高度收紧，绝不过界。
+    let standard_slot = (usable_h / count).min(TOC_TICK_MAX_SLOT);
+    let mut slot = standard_slot;
+    let mut visual_h = standard_slot * count;
+    let mut top = margin + (usable_h - visual_h).max(0.0) * 0.5;
+
+    if has_head && top < clear_top {
+        // 2) 保持垂直中心，先收紧间距把整组高度收到刚好避开头部（不低于合理下限）。
+        let centered_fit_h = (body_h - 2.0 * clear_top).max(0.0);
+        let fit_slot = (centered_fit_h / count).min(standard_slot);
+        let min_slot = TOC_TICK_MIN_SLOT.min(standard_slot);
+        if fit_slot >= min_slot {
+            slot = fit_slot;
+            visual_h = slot * count;
+            top = margin + (usable_h - visual_h).max(0.0) * 0.5;
+        } else {
+            // 3) 收紧到下限仍与头部冲突（头部越过阅读区中心 / 短窗长标题）：整体下移。
+            slot = min_slot;
+            visual_h = slot * count;
+            if visual_h <= below_head_h {
+                top = clear_top;
+            } else if below_head_h > 0.0 {
+                // 头部以下空间不足以容纳最小间距时，优先保证不遮头部且底缘仍留白。
+                slot = below_head_h / count;
+                visual_h = slot * count;
+                top = clear_top;
+            } else {
+                // 头部几乎占满可见区：退回整区居中，随后仍夹在上下留白内。
+                top = margin + (usable_h - visual_h).max(0.0) * 0.5;
+            }
+        }
+    }
+
+    // 4) 任何情况下整组刻度都留在可见阅读区上下留白内。
+    let max_top = (body_h - margin - visual_h).max(margin);
+    top = top.clamp(margin, max_top);
+    let bottom_room = (body_h - margin - top).max(visual_h);
     let hit_h = visual_h
         .max(TOC_RAIL_MIN_HIT_H)
-        .min(budget_h.max(visual_h));
-    let centered_top = margin + (usable_h - visual_h).max(0.0) * 0.5;
-    let preferred_top = if below_head_h > 0.0 { clear_top } else { margin };
-    let mut top = centered_top.max(preferred_top);
-    let bottom_limit = (body_h - margin - hit_h).max(margin);
-    top = top.min(bottom_limit).max(margin);
+        .min(bottom_room);
     TocRailLayout {
         slot,
         visual_h,

@@ -778,9 +778,58 @@ fn toc_rail_group_is_vertically_centered_below_toolbar_when_head_does_not_confli
     let top = layout.rail.top;
     let bottom_gap = body_h - (top + layout.rail.visual_h);
     assert!((top - bottom_gap).abs() <= tol, "收起整组刻度应在可见阅读区垂直居中 top={top} bottom_gap={bottom_gap}");
+    assert!((top + layout.rail.visual_h * 0.5 - body_h * 0.5).abs() <= tol);
     assert!((top - 12.0).abs() > 50.0, "不再贴在工具栏下方 12px");
     // 收起态只占刻度条宽度，不把目录卡宽度常驻盖在正文上。
     assert_eq!(layout.zone_w, super::toc::TOC_RAIL_W);
+}
+
+#[::core::prelude::v1::test]
+fn toc_normal_long_head_tightens_around_center_instead_of_pinning_low() {
+    // 常规窗长标题：头部高度 213，整组标准间距居中会压到头部；先保持中心收紧间距即可避让。
+    let body_h = 750.0;
+    let head_h = 213.0;
+    let layout = super::toc::toc_layout(41, body_h, head_h, 240.0, false);
+    let tol = 0.01;
+    let rail = layout.rail;
+    assert!(rail.top >= head_h + super::toc::TOC_HEAD_GAP - tol, "不得压到首屏标题/作者区 top={}", rail.top);
+    assert!(
+        rail.slot < super::toc::TOC_TICK_MAX_SLOT - tol
+            && rail.slot >= super::toc::TOC_TICK_MIN_SLOT - tol,
+        "先收紧间距但不得低于下限 slot={}",
+        rail.slot
+    );
+    assert!(
+        (rail.top - super::toc::TOC_VIEW_MARGIN - (body_h - super::toc::TOC_VIEW_MARGIN - (rail.top + rail.visual_h))).abs() <= tol,
+        "收紧后仍围绕可见阅读区中心上下对称留白"
+    );
+    assert!(
+        (rail.top + rail.visual_h * 0.5 - body_h * 0.5).abs() <= tol,
+        "正常长标题首屏保持垂直中心而非被钉在头部下方 top={} h={}",
+        rail.top,
+        rail.visual_h
+    );
+}
+
+#[::core::prelude::v1::test]
+fn toc_short_window_long_head_uses_min_spacing_and_keeps_bottom_margin() {
+    // 短窗长标题：头部底越过阅读区中心，收到最小间距仍撞头部，才整体下移到头部下方。
+    let body_h = 570.0;
+    let head_h = 249.0;
+    let rail = super::toc::toc_rail_layout(41, body_h, head_h);
+    let tol = 0.01;
+    assert_eq!(rail.slot, super::toc::TOC_TICK_MIN_SLOT);
+    assert!(rail.top >= head_h + super::toc::TOC_HEAD_GAP - tol);
+    assert!(rail.top + rail.visual_h <= body_h - super::toc::TOC_VIEW_MARGIN + tol);
+    let bottom_gap = body_h - (rail.top + rail.visual_h);
+    assert!(
+        bottom_gap > super::toc::TOC_VIEW_MARGIN + 1.0,
+        "收紧后下移不应把底缘无谓压到最底 bottom_gap={bottom_gap}"
+    );
+    // 4 条短标题时即使长头部，短组居中本身就低于头部，无需下移，仍居中。
+    let short = super::toc::toc_rail_layout(4, 570.0, head_h);
+    assert!((short.top + short.visual_h * 0.5 - body_h * 0.5).abs() <= tol);
+    assert!(short.top >= head_h + super::toc::TOC_HEAD_GAP - tol);
 }
 
 #[::core::prelude::v1::test]
