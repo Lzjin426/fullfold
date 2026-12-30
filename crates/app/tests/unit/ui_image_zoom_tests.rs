@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::image_viewer::wheel_zoom_factor;
 use gpui_kit::{
     point, px, Modifiers, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase,
 };
@@ -715,7 +716,7 @@ fn reset_clears_zoom_pan_and_drag_for_next_image() {
     assert_eq!(state.scale, 0.0);
     assert_eq!(state.pan, (0.0, 0.0));
     assert!(state.drag.is_none());
-    assert!(state.fit_locked);
+    assert_eq!(state.mode, ViewerZoomMode::Fit);
     state.sync_viewport(&vp);
     approx(state.scale, vp.base_scale(), 1e-5);
 }
@@ -1001,4 +1002,180 @@ fn filmstrip_scroll_throttles_trackpad_frames_and_keeps_wheel_steps() {
         source: ScrollSource::Pointer,
     };
     assert_eq!(filmstrip_scroll_step(&wheel, &mut strip, t + Duration::from_millis(16)), Some(-1));
+}
+
+// ---------- 10. 预览工具栏：缩放模式选中态与固定宽度预留 ----------
+
+#[::core::prelude::v1::test]
+fn zoom_mode_distinguishes_fit_and_actual_at_exactly_one_hundred_percent() {
+    // 小图/恰好满窗：适应倍率就是 100%，仍要按用户选择区分「适应」与「1:1」。
+    let exact = ViewerViewport::new(
+        ViewerRect::new(0.0, 0.0, 300.0, 200.0),
+        Some((300.0, 200.0)),
+    );
+    approx(exact.base_scale(), 1.0, 1e-5);
+    let mut state = ImageViewerState::new();
+    state.sync_viewport(&exact);
+    approx(state.scale, 1.0, 1e-5);
+    assert!(
+        state.is_fit(&exact) && !state.is_actual(&exact),
+        "初始/适应态只亮适应"
+    );
+    assert_eq!(state.mode, ViewerZoomMode::Fit);
+
+    state.set_actual(&exact);
+    approx(state.scale, 1.0, 1e-5);
+    assert!(
+        !state.is_fit(&exact) && state.is_actual(&exact),
+        "适应恰巧 100% 时点 1:1 必须亮 1:1，不能同时高亮两项"
+    );
+    assert_eq!(state.mode, ViewerZoomMode::Actual);
+
+    // 视口变大后仍保持 1:1 选择，不被适应倍率数值巧合改写。
+    let larger = ViewerViewport::new(
+        ViewerRect::new(0.0, 0.0, 600.0, 400.0),
+        Some((300.0, 200.0)),
+    );
+    state.sync_viewport(&larger);
+    assert!(!state.is_fit(&larger) && state.is_actual(&larger));
+    approx(state.scale, 1.0, 1e-5);
+
+    // 再点适应：按可用空间重算并只亮适应。
+    state.reset_fit(&larger);
+    approx(state.scale, larger.base_scale(), 1e-5);
+    assert!(state.is_fit(&larger) && !state.is_actual(&larger));
+
+    // 大图手动放到 80% / 100%：都取消适应高亮，但不把数值 100% 当作 1:1 选择。
+    let large_img = lightbox((2000.0, 1000.0));
+    state.sync_viewport(&large_img);
+    assert!(state.is_fit(&large_img));
+    state.zoom_to_about(&large_img, 0.8, large_img.center());
+    assert!(
+        !state.is_fit(&large_img) && !state.is_actual(&large_img),
+        "从适应手动放到 80% 必须取消适应高亮且不误亮 1:1"
+    );
+    assert_eq!(state.mode, ViewerZoomMode::Manual);
+    state.zoom_to_about(&large_img, 1.0, large_img.center());
+    assert!(
+        !state.is_fit(&large_img) && !state.is_actual(&large_img),
+        "手动落到 100% 仍是手动缩放，不亮 1:1"
+    );
+    state.set_actual(&large_img);
+    assert!(!state.is_fit(&large_img) && state.is_actual(&large_img));
+    state.reset_fit(&large_img);
+    approx(state.scale, large_img.base_scale(), 1e-5);
+    assert!(state.is_fit(&large_img) && !state.is_actual(&large_img));
+
+    // 手动缩小到下限：回到适应态并居中。
+    state.zoom_to_about(&large_img, 0.2, large_img.center());
+    assert!(large_img.is_at_fit(state.scale));
+    assert!(state.is_fit(&large_img) && !state.is_actual(&large_img));
+
+    // Cmd/Ctrl+0 在适应恰巧 100% 时也能在两种选择间切换。
+    let mut toggled = ImageViewerState::new();
+    toggled.sync_viewport(&exact);
+    toggled.toggle_actual(&exact);
+    assert!(toggled.is_actual(&exact) && !toggled.is_fit(&exact));
+    toggled.toggle_actual(&exact);
+    assert!(toggled.is_fit(&exact) && !toggled.is_actual(&exact));
+}
+
+#[::core::prelude::v1::test]
+fn preview_toolbar_reserves_fixed_width_for_counter_and_zoom_digits() {
+    use crate::ui::overlay::{QUICKLOOK_ZOOM_PILL_W, quicklook_counter_width};
+    // 同一总数下任意序号的预留宽度恒定：9 / 11 与 10 / 11 不左右跳动。
+    let w2 = quicklook_counter_width(11);
+    assert_eq!(quicklook_counter_width(1), w2);
+    assert_eq!(quicklook_counter_width(9), w2);
+    assert_eq!(quicklook_counter_width(10), w2);
+    assert_eq!(quicklook_counter_width(11), w2);
+    assert!(w2 >= 49.0);
+    // 三位数序号一次性加宽，不再随序号位数变化。
+    let w3 = quicklook_counter_width(120);
+    assert!(w3 > w2);
+    assert_eq!(quicklook_counter_width(100), w3);
+    assert_eq!(quicklook_counter_width(120), w3);
+    // 百分比固定宽度足够容纳跨两位数/三位数/四位数（如 100%、125%、1000%）。
+    assert!(QUICKLOOK_ZOOM_PILL_W >= 46.0);
+}
+
+#[::core::prelude::v1::test]
+fn preview_toolbar_is_opaque_keeps_buttons_fixed_and_preserves_background_state() {
+    let pill = include_str!("../../src/ui/shared/pill.rs");
+    let opaque = pill
+        .split_once("pub(crate) fn media_capsule_opaque")
+        .unwrap()
+        .1
+        .split_once("\n}\n")
+        .unwrap()
+        .0;
+    assert!(
+        opaque.contains("0x1E2023, 1.0"),
+        "快看/详情工具栏胶囊必须使用不透明深色底，避免下层内容透出重影"
+    );
+
+    let ql = include_str!("../../src/ui/overlay/quicklook_image.rs");
+    assert!(
+        ql.contains("media_capsule_opaque()"),
+        "预览工具栏必须走不透底胶囊"
+    );
+    assert!(
+        !ql.contains("media_capsule()"),
+        "预览工具栏不得回退到半透明胶囊"
+    );
+    assert!(
+        ql.contains("quicklook_counter_width(total)"),
+        "序号宽度必须按总数预留"
+    );
+    assert!(
+        ql.contains("QUICKLOOK_ZOOM_PILL_W"),
+        "百分比必须预留固定宽度"
+    );
+
+    let controls = ql.split_once("fn image_zoom_controls").unwrap().1;
+    for banned in [
+        "collection.",
+        "selection",
+        "history",
+        "undo",
+        "trash",
+        "bg::",
+        "tasks",
+    ] {
+        assert!(
+            !controls.contains(banned),
+            "预览工具栏交互不得触碰后台选区/历史/任务：{banned}"
+        );
+    }
+
+    // 工具栏动作只改查看器状态，绝不改主库选区、历史、任务或落盘。
+    let zoom = include_str!("../../src/app/preview_zoom.rs");
+    for name in [
+        "toggle_overlay_checkerboard",
+        "overlay_zoom_step",
+        "overlay_reset_fit",
+        "overlay_set_actual",
+    ] {
+        let body = zoom
+            .split_once(&format!("fn {name}"))
+            .unwrap()
+            .1
+            .split_once("\n    }\n")
+            .unwrap()
+            .0;
+        for banned in [
+            "collection",
+            "selection",
+            "history",
+            "undo",
+            "trash",
+            "bg::",
+            "tasks",
+        ] {
+            assert!(
+                !body.contains(banned),
+                "{name} 不得触碰后台选区/历史/任务：{banned}"
+            );
+        }
+    }
 }

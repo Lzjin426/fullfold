@@ -33,6 +33,82 @@ pub(crate) fn checkerboard_toggle_visible(image_transparent: bool) -> bool {
     image_transparent
 }
 
+/// 透明图「切反色底」小图标：完整半白半黑圆形（左浅右深），配 1px 对比外环。
+/// 直接按圆路径绘制，不依赖 `overflow_hidden()`——GPUI 不裁圆角，旧的两半矩形会露方角。
+pub(crate) fn checkerboard_toggle_icon(size: f32, ring: Hsla) -> Div {
+    let light = crate::palette::checkerboard_scheme(false).base;
+    let dark = crate::palette::checkerboard_scheme(true).base;
+    div()
+        .relative()
+        .flex_shrink_0()
+        .w(px(size))
+        .h(px(size))
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    paint_checkerboard_toggle_icon(bounds, window, light, dark, ring);
+                },
+            )
+            .absolute()
+            .inset_0()
+            .size_full(),
+        )
+}
+
+fn paint_checkerboard_toggle_icon(
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+    light: Hsla,
+    dark: Hsla,
+    ring: Hsla,
+) {
+    let w = bounds.size.width.as_f32();
+    let h = bounds.size.height.as_f32();
+    let diameter = w.min(h);
+    if diameter <= 0.0 {
+        return;
+    }
+    let cx = bounds.origin.x.as_f32() + w * 0.5;
+    let cy = bounds.origin.y.as_f32() + h * 0.5;
+    let outer_r = diameter * 0.5;
+    let ring_w = (diameter / 15.0).clamp(1.0, 1.5);
+    let inner_r = (outer_r - ring_w).max(0.5);
+    paint_toggle_disc(window, cx, cy, outer_r, ring);
+    paint_toggle_disc(window, cx, cy, inner_r, light);
+    // 右半圆：圆心 + 右侧圆弧自顶部到底部闭合。
+    let mut builder = PathBuilder::fill();
+    let mut points: Vec<Point<Pixels>> = Vec::with_capacity(34);
+    points.push(point(px(cx), px(cy)));
+    let steps = 32usize;
+    for i in 0..=steps {
+        let angle = -std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * (i as f32 / steps as f32);
+        points.push(point(
+            px(cx + inner_r * angle.cos()),
+            px(cy + inner_r * angle.sin()),
+        ));
+    }
+    builder.add_polygon(&points, true);
+    if let Ok(path) = builder.build() {
+        window.paint_path(path, dark);
+    }
+}
+
+fn paint_toggle_disc(window: &mut Window, cx: f32, cy: f32, radius: f32, color: Hsla) {
+    let mut builder = PathBuilder::fill();
+    let steps = 64usize;
+    let points: Vec<Point<Pixels>> = (0..steps)
+        .map(|i| {
+            let angle = i as f32 / steps as f32 * std::f32::consts::TAU;
+            point(px(cx + radius * angle.cos()), px(cy + radius * angle.sin()))
+        })
+        .collect();
+    builder.add_polygon(&points, true);
+    if let Ok(path) = builder.build() {
+        window.paint_path(path, color);
+    }
+}
+
 /// 透明图预览棋盘格衬底：铺满父容器并裁圆角，垫在透明图像层之后。
 /// 仅由详情 / 快看 / 独立对照窗（及单图灯箱）的图像区域调用；
 /// 网格卡片使用 `palette::thumb_grid_surface` 与 `thumb_grid_border`。

@@ -378,7 +378,8 @@ impl AppView {
         let capsule_sep = alpha_mul(white(), 0.20);
         let capsule_fg = white();
         let capsule_muted = alpha_mul(white(), 0.87);
-        let mut ctrl = crate::ui::shared::pill::media_capsule();
+        // 工具栏必须不透底：半透明胶囊会让下层图片、文字与按钮透出重影。
+        let mut ctrl = crate::ui::shared::pill::media_capsule_opaque();
         let ctrl_slot = self.modal.overlay.as_ref().filter(|_| quicklook)
             .map(|ov| ov.quicklook_glass.ctrl_rect.clone());
         if let Some(slot) = ctrl_slot.clone() {
@@ -410,7 +411,7 @@ impl AppView {
             ctrl = ctrl
                 .child(
                     div()
-                        .min_w(px(49.))
+                        .w(px(crate::ui::overlay::quicklook_counter_width(total)))
                         .text_size(px(12.))
                         .text_color(capsule_muted)
                         .text_center()
@@ -452,8 +453,7 @@ impl AppView {
                 div()
                     .id("ql:zoom-pill")
                     .h(px(30.))
-                    .min_w(px(34.))
-                    .px(px(2.))
+                    .w(px(crate::ui::overlay::QUICKLOOK_ZOOM_PILL_W))
                     .rounded(px(7.))
                     .flex()
                     .items_center()
@@ -491,12 +491,7 @@ impl AppView {
                     .h(px(30.))
                     .px(px(8.))
                     .rounded(px(7.))
-                    .bg(hsla(
-                        0.,
-                        0.,
-                        1.,
-                        if fit { 0.12 } else { 0.12 * fit_h },
-                    ))
+                    .bg(crate::ui::shared::pill::media_capsule_toggle_bg(fit, fit_h))
                     .flex()
                     .items_center()
                     .cursor_pointer()
@@ -519,11 +514,8 @@ impl AppView {
                     .h(px(30.))
                     .px(px(8.))
                     .rounded(px(7.))
-                    .bg(hsla(
-                        0.,
-                        0.,
-                        1.,
-                        if actual { 0.12 } else { 0.12 * act_h },
+                    .bg(crate::ui::shared::pill::media_capsule_toggle_bg(
+                        actual, act_h,
                     ))
                     .flex()
                     .items_center()
@@ -551,11 +543,9 @@ impl AppView {
                 .w(px(24.))
                 .h(px(30.))
                 .rounded(px(7.))
-                .bg(hsla(
-                    0.,
-                    0.,
-                    1.,
-                    if inverted { 0.20 } else { 0.12 * toggle_hover },
+                .bg(crate::ui::shared::pill::media_capsule_toggle_bg(
+                    inverted,
+                    toggle_hover,
                 ))
                 .flex()
                 .items_center()

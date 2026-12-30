@@ -12,14 +12,14 @@ use std::time::Duration;
 use gpui_kit::*;
 use web_time::Instant;
 
+use super::zoom_mode::{ViewerZoomMode, pinch_zoom_factor, wheel_zoom_factor_with_rate};
+
 /// 鼠标滚轮一格折算像素（与旧手感/GPUI `pixel_delta(px(40.))` 一致）。
 pub(crate) const WHEEL_LINE_PX: f32 = 40.0;
 /// 普通滚轮每像素指数系数（40px ≈ 8.3%）。
 pub(crate) const WHEEL_RATE: f32 = 0.08 / WHEEL_LINE_PX;
 /// Web `ctrlKey` 捏合（浏览器合成 wheel 的 deltaY 通常只有 ±2..±12）单独校准。
 pub(crate) const WEB_CTRL_ZOOM_RATE: f32 = 0.006;
-/// 单次事件指数步进上限：极端脉冲不会一帧塌缩或暴涨，且永远为正不反转。
-const MAX_STEP_EXP: f32 = 1.0;
 /// 工具栏 +/- 与快捷键步进。
 pub(crate) const ZOOM_STEP_IN: f32 = 1.1;
 pub(crate) const ZOOM_STEP_OUT: f32 = 0.9;
@@ -190,32 +190,6 @@ fn clamp_axis(pan: f32, content: f32, viewport: f32) -> f32 {
     }
 }
 
-/// 缩放因子：对称指数 `exp(k * dy)`，上滚一格 + 下滚一格精确还原。
-pub(crate) fn wheel_zoom_factor(dy_px: f32) -> f32 {
-    wheel_zoom_factor_with_rate(dy_px, WHEEL_RATE)
-}
-
-pub(crate) fn wheel_zoom_factor_with_rate(dy_px: f32, rate: f32) -> f32 {
-    if !dy_px.is_finite() || !rate.is_finite() {
-        return 1.0;
-    }
-    let exponent = (rate * dy_px).clamp(-MAX_STEP_EXP, MAX_STEP_EXP);
-    exponent.exp()
-}
-
-/// 触控板捏合倍率：Mac/Win 为比例差（0.1 = +10%），Linux 为线性差并温和钳制。
-pub(crate) fn pinch_zoom_factor(delta: f32, is_linux: bool) -> f32 {
-    if !delta.is_finite() {
-        return 1.0;
-    }
-    let clamped = if is_linux {
-        delta.clamp(-0.4, 0.4)
-    } else {
-        delta.clamp(-0.8, 0.8)
-    };
-    (1.0 + clamped).clamp(0.2, 5.0)
-}
-
 /// 手势环境（由平台能力层注入，避免 UI 层写 `target_os`）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ScrollEnv {
@@ -299,8 +273,8 @@ pub(crate) struct ImageViewerState {
     pub drag: Option<(f32, f32)>,
     /// 本次按压是否发生了超过阈值的拖拽（用于拦截遮罩误关闭）。
     pub dragged: bool,
-    /// 处于「适应」基准态：视口变化时保持适应并居中。
-    pub fit_locked: bool,
+    /// 当前缩放模式：决定「适应 / 1:1」选中态，避免被恰好相同的百分比混淆。
+    pub mode: ViewerZoomMode,
     pub gesture: GestureState,
     /// 透明图预览「切反色底」会话状态（默认跟随主题；切图/重开查看器复位）。
     pub checkerboard: crate::ui::checkerboard::CheckerboardToggle,
@@ -315,7 +289,7 @@ impl ImageViewerState {
             pan: (0.0, 0.0),
             drag: None,
             dragged: false,
-            fit_locked: true,
+            mode: ViewerZoomMode::Fit,
             gesture: GestureState::default(),
             checkerboard: Default::default(),
             bounds: Rc::new(Cell::new(None)),
@@ -327,7 +301,7 @@ impl ImageViewerState {
         self.pan = (0.0, 0.0);
         self.drag = None;
         self.dragged = false;
-        self.fit_locked = true;
+        self.mode = ViewerZoomMode::Fit;
         self.checkerboard.reset();
     }
 
@@ -354,34 +328,50 @@ impl ImageViewerState {
         self.gesture.reset();
     }
 
-    /// 首次布局/视口变化时同步：保留放大倍率并重新钳制，适应态自动跟随新基准。
+    /// 首次布局/视口变化时同步：适应态跟随新基准；1:1 保持原始像素，不被相同百分比改写。
     pub(crate) fn sync_viewport(&mut self, vp: &ViewerViewport) {
         if !self.scale.is_finite() || self.scale <= 0.0 {
-            self.scale = vp.base_scale();
-            self.pan = (0.0, 0.0);
-            self.fit_locked = true;
-        } else if self.fit_locked {
-            self.scale = vp.base_scale();
-            self.pan = (0.0, 0.0);
+            self.lock_fit(vp);
         } else {
-            self.scale = vp.clamp_scale(self.scale);
-            self.pan = vp.clamp_pan(self.scale, self.pan);
+            match self.mode {
+                ViewerZoomMode::Fit => self.lock_fit(vp),
+                ViewerZoomMode::Actual => {
+                    self.scale = vp.clamp_scale(1.0);
+                    self.pan = vp.clamp_pan(self.scale, self.pan);
+                }
+                ViewerZoomMode::Manual => {
+                    self.scale = vp.clamp_scale(self.scale);
+                    self.pan = vp.clamp_pan(self.scale, self.pan);
+                    if vp.is_at_fit(self.scale) {
+                        self.lock_fit(vp);
+                    }
+                }
+            }
         }
         if !vp.can_pan(self.scale) {
             self.drag = None;
         }
     }
 
+    /// 回到适应基准倍率并居中（视口同步与复位共用）。
+    fn lock_fit(&mut self, vp: &ViewerViewport) {
+        self.scale = vp.base_scale();
+        self.pan = (0.0, 0.0);
+        self.mode = ViewerZoomMode::Fit;
+    }
+
     fn ensure_ready(&mut self, vp: &ViewerViewport) {
         self.sync_viewport(vp);
     }
 
-    pub(crate) fn is_fit(&self, vp: &ViewerViewport) -> bool {
-        self.fit_locked || vp.is_at_fit(self.scale)
+    /// 「适应」选中态：按用户当前处于适应模式判定。
+    pub(crate) fn is_fit(&self, _vp: &ViewerViewport) -> bool {
+        self.mode == ViewerZoomMode::Fit
     }
 
-    pub(crate) fn is_actual(&self, vp: &ViewerViewport) -> bool {
-        (self.scale - 1.0).abs() <= 0.005 && !self.is_fit(vp)
+    /// 「1:1」选中态：与适应互斥，按用户选择而非数值巧合判定。
+    pub(crate) fn is_actual(&self, _vp: &ViewerViewport) -> bool {
+        self.mode == ViewerZoomMode::Actual
     }
 
     /// 缩放以 `pointer` 为锚点：指针下的图像内容保持不动，结果含边界钳制。
@@ -397,7 +387,9 @@ impl ImageViewerState {
         if (new - old).abs() <= f32::EPSILON * old.max(1.0) {
             // 到达上限/下限：倍率停住，pan 纹丝不动（顶到上限继续上滚零平移）。
             self.scale = new;
-            self.fit_locked = vp.is_at_fit(new);
+            if vp.is_at_fit(new) && self.mode == ViewerZoomMode::Manual {
+                self.mode = ViewerZoomMode::Fit;
+            }
             return;
         }
         let offset = vp.pointer_offset(pointer);
@@ -408,7 +400,11 @@ impl ImageViewerState {
         );
         self.scale = new;
         self.pan = vp.clamp_pan(new, pan);
-        self.fit_locked = vp.is_at_fit(new);
+        self.mode = if vp.is_at_fit(new) {
+            ViewerZoomMode::Fit
+        } else {
+            ViewerZoomMode::Manual
+        };
     }
 
     pub(crate) fn zoom_by_factor_about(
@@ -461,6 +457,10 @@ impl ImageViewerState {
             let base = vp.base_scale();
             let target = if base < 1.0 - 1e-4 { 1.0 } else { base * 2.0 };
             self.zoom_to_about(vp, target, pointer);
+            // 大图双击直达 1:1 高亮原倍；小图双击 2× 仍属手动缩放。
+            if base < 1.0 - 1e-4 {
+                self.mode = ViewerZoomMode::Actual;
+            }
         } else {
             self.reset_fit(vp);
         }
@@ -468,19 +468,16 @@ impl ImageViewerState {
 
     /// 回到「适应窗口」基准倍率并居中（倍率胶囊 / 裸 0）。
     pub(crate) fn reset_fit(&mut self, vp: &ViewerViewport) {
-        self.scale = vp.base_scale();
-        self.pan = (0.0, 0.0);
-        self.fit_locked = true;
+        self.lock_fit(vp);
         self.cancel_drag();
         self.gesture.reset_swipe();
     }
 
-    /// `1` 键：切到 1:1 真实像素并居中。
+    /// `1` 键/「1:1」按钮：切到 1:1 真实像素并居中（显式选择，覆盖恰好 100% 的适应倍率）。
     pub(crate) fn set_actual(&mut self, vp: &ViewerViewport) {
-        let target = vp.clamp_scale(1.0);
-        self.scale = target;
+        self.scale = vp.clamp_scale(1.0);
         self.pan = (0.0, 0.0);
-        self.fit_locked = vp.is_at_fit(target);
+        self.mode = ViewerZoomMode::Actual;
         self.cancel_drag();
     }
 
@@ -768,15 +765,6 @@ pub(crate) fn classify_web_pixels(dx: f32, dy: f32, dt_ms: Option<f32>) -> WebSc
         return WebScrollKind::Trackpad;
     }
     WebScrollKind::Trackpad
-}
-
-/// 缩放药丸文案：适应基准态显示「适应」，否则显示相对真实像素的百分比。
-pub(crate) fn zoom_label(vp: &ViewerViewport, scale: f32) -> String {
-    if vp.is_at_fit(scale) {
-        crate::i18n::t("适应").to_string()
-    } else {
-        format!("{}%", (scale * 100.0).round().max(1.0) as u32)
-    }
 }
 
 #[cfg(test)]

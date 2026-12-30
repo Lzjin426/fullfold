@@ -261,9 +261,11 @@ impl AppView {
         let (can_zoom_out, can_zoom_in) = self
             .viewer_viewport(crate::ui::image_viewer::ViewerSurface::Overlay)
             .map(|vp| {
+                let scale = self.viewer_scale(crate::ui::image_viewer::ViewerSurface::Overlay, &vp);
+                // 1:1 在小图上恰好等于适应倍率时仍已到缩放下限，缩小键保持禁用。
                 icloud_zoom_controls_state(
-                    self.overlay_is_fit(),
-                    self.viewer_scale(crate::ui::image_viewer::ViewerSurface::Overlay, &vp),
+                    self.overlay_is_fit() || vp.is_at_fit(scale),
+                    scale,
                     vp.max_scale(),
                 )
             })

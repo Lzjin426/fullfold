@@ -75,6 +75,13 @@ pub(crate) const QUICKLOOK_IMAGE_RADIUS: f32 = 5.0;
 /// 底部胶囊首帧尚未实测时的保守宽度（下一帧由 canvas 探针写回真实矩形）。
 pub(crate) const QUICKLOOK_IMAGE_CTRL_FALLBACK_W_MULTI: f32 = 320.0;
 pub(crate) const QUICKLOOK_IMAGE_CTRL_FALLBACK_W_SINGLE: f32 = 220.0;
+/// 图片缩放百分比文本的固定宽度：跨一位/两位/三位百分比不推挤相邻按钮。
+pub(crate) const QUICKLOOK_ZOOM_PILL_W: f32 = 48.0;
+/// 底栏计数「当前 / 总数」固定宽度：按总数位数一次性预留，切图不左右跳动。
+pub(crate) fn quicklook_counter_width(total: usize) -> f32 {
+    let digits = total.max(1).to_string().len();
+    49.0 + digits.saturating_sub(2) as f32 * 14.0
+}
 
 /// 静态图片快看原生虚化保护区：主图 + 四周控件（右上关闭、左右切图、底部缩放胶囊）。
 pub(crate) fn image_quicklook_glass_holes(

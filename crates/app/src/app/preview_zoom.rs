@@ -335,11 +335,23 @@ impl AppView {
 
     // ---------- 标签与工具栏动作：快看 / 详情 ----------
 
-    pub(crate) fn overlay_zoom_text(&self) -> String {
-        let Some(vp) = self.viewer_viewport(ViewerSurface::Overlay) else {
+    fn viewer_zoom_text(&self, surface: ViewerSurface) -> String {
+        let Some(vp) = self.viewer_viewport(surface) else {
             return crate::i18n::t("适应").to_string();
         };
-        zoom_label(&vp, self.viewer_scale(ViewerSurface::Overlay, &vp))
+        let scale = self.viewer_scale(surface, &vp);
+        // 显式选择 1:1 时即使倍率恰好等于适应基准（100%），也显示原始大小百分比。
+        if self
+            .viewer_ref(surface)
+            .is_some_and(|viewer| viewer.is_actual(&vp))
+        {
+            return format!("{}%", (scale * 100.0).round().max(1.0) as u32);
+        }
+        zoom_label(&vp, scale)
+    }
+
+    pub(crate) fn overlay_zoom_text(&self) -> String {
+        self.viewer_zoom_text(ViewerSurface::Overlay)
     }
 
     pub(crate) fn overlay_is_fit(&self) -> bool {
@@ -414,10 +426,7 @@ impl AppView {
     // ---------- 标签与工具栏动作：单图灯箱 ----------
 
     pub(crate) fn image_preview_zoom_text(&self) -> String {
-        let Some(vp) = self.viewer_viewport(ViewerSurface::ImagePreview) else {
-            return crate::i18n::t("适应").to_string();
-        };
-        zoom_label(&vp, self.viewer_scale(ViewerSurface::ImagePreview, &vp))
+        self.viewer_zoom_text(ViewerSurface::ImagePreview)
     }
 
     pub(crate) fn image_preview_is_actual(&self) -> bool {

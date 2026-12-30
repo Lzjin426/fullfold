@@ -242,18 +242,41 @@ mod tests {
     }
 }
 
+/// 图片快看/详情工具栏的深色胶囊：不透底，避免下层图片、文字与按钮透出重影。
+pub(crate) fn media_capsule_opaque() -> Stateful<Div> {
+    media_capsule_with_bg(crate::palette::with_alpha(0x1E2023, 1.0))
+}
+
 /// 看图浮层的深色胶囊。实际宽度由内容和布局探针决定。
 pub(crate) fn media_capsule() -> Stateful<Div> {
+    media_capsule_with_bg(crate::palette::with_alpha(0x1E2023, 0.867))
+}
+
+fn media_capsule_with_bg(bg: Hsla) -> Stateful<Div> {
     h_flex().id("ql:ctrl").relative()
         .h(px(crate::ui::overlay::QUICKLOOK_IMAGE_CTRL_H))
         .px(px(metrics::SPACE_4)).gap(px(5.))
         .rounded(px(crate::ui::overlay::QUICKLOOK_IMAGE_CTRL_RADIUS))
-        .bg(crate::palette::with_alpha(0x1E2023, 0.867))
+        .bg(bg)
         .border_1().border_color(alpha_mul(white(), 0.094))
         .shadow(crate::ui::widgets::pill_shadow(true))
         .items_center().occlude()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(|_, _, cx| cx.stop_propagation())
+}
+
+/// 看图深色胶囊内模式按钮底：选中常显（高于悬停），未选中仅悬停轻提亮。
+pub(crate) fn media_capsule_toggle_bg(active: bool, hover: f32) -> Hsla {
+    hsla(
+        0.,
+        0.,
+        1.,
+        if active {
+            0.18
+        } else {
+            0.12 * hover.clamp(0., 1.)
+        },
+    )
 }
 
 pub(crate) fn media_live_button(key: &'static str, p: &Palette, playing: bool, preparing: bool) -> Stateful<Div> {

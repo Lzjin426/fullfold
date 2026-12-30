@@ -9,7 +9,7 @@ use crate::palette::{
     thumb_grid_surface, with_alpha,
 };
 use crate::ui::checkerboard::{CheckerboardToggle, checkerboard_toggle_visible};
-use crate::ui::image_viewer::ImageViewerState;
+use crate::ui::image_viewer::{ImageViewerState, ViewerRect, ViewerViewport, ViewerZoomMode};
 use gpui_kit::Hsla;
 
 fn solid(hex: u32) -> Hsla {
@@ -215,6 +215,65 @@ fn viewer_state_resets_checkerboard_when_switching_images_or_reopening() {
 fn invert_button_only_visible_for_transparent_images() {
     assert!(checkerboard_toggle_visible(true), "透明图必须显示「切反色底」按钮");
     assert!(!checkerboard_toggle_visible(false), "非透明图必须隐藏「切反色底」按钮");
+}
+
+#[test]
+fn toggling_checkerboard_preserves_zoom_mode_scale_pan_and_center() {
+    let vp = ViewerViewport::new(
+        ViewerRect::new(0.0, 0.0, 800.0, 600.0),
+        Some((1600.0, 1200.0)),
+    );
+    let mut viewer = ImageViewerState::new();
+    viewer.sync_viewport(&vp);
+    let center = vp.center();
+    viewer.zoom_to_about(&vp, 1.25, (center.0 + 80.0, center.1 - 40.0));
+    let zoomed = (viewer.scale, viewer.pan, viewer.mode);
+    assert_eq!(viewer.mode, ViewerZoomMode::Manual);
+
+    // 切换底色只反转棋盘格方案：缩放比例、中心位置与缩放模式全部保持。
+    viewer.toggle_checkerboard();
+    assert!(viewer.checkerboard.is_inverted());
+    assert_eq!(
+        (viewer.scale, viewer.pan, viewer.mode),
+        zoomed,
+        "切底色不得重置缩放中心、位置与模式"
+    );
+    viewer.toggle_checkerboard();
+    assert!(!viewer.checkerboard.is_inverted());
+    assert_eq!((viewer.scale, viewer.pan, viewer.mode), zoomed);
+
+    // 1:1 选择下切底色同样保持居中与 1:1 选中态。
+    viewer.set_actual(&vp);
+    let actual = (viewer.scale, viewer.pan, viewer.mode);
+    assert_eq!(viewer.mode, ViewerZoomMode::Actual);
+    viewer.toggle_checkerboard();
+    assert_eq!((viewer.scale, viewer.pan, viewer.mode), actual);
+}
+
+#[test]
+fn checkerboard_toggle_icon_paints_full_circle_without_square_clipping() {
+    let checkerboard = include_str!("../../src/ui/checkerboard.rs");
+    let icon = checkerboard
+        .split_once("pub(crate) fn checkerboard_toggle_icon")
+        .unwrap()
+        .1
+        .split_once("\n}\n")
+        .unwrap()
+        .0;
+    assert!(
+        !icon.contains("overflow_hidden"),
+        "半圆底色图标不得依赖不裁圆角的 overflow_hidden 裁两半矩形"
+    );
+    assert!(
+        icon.contains("canvas(") && icon.contains("paint_checkerboard_toggle_icon("),
+        "半圆底色图标必须走圆路径绘制"
+    );
+    assert!(checkerboard.contains("fn paint_checkerboard_toggle_icon("));
+    assert!(
+        checkerboard.contains("window.paint_path(path, dark)")
+            && checkerboard.contains("window.paint_path(path, color)"),
+        "半圆底色图标需绘制完整外环、左浅底与右深半圆"
+    );
 }
 
 #[test]
