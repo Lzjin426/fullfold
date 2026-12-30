@@ -4614,3 +4614,140 @@ fn boundary_round10_public_tree_matrix_scrubs_review10_vectors_and_preserves_non
     assert!(content.contains("KEEP_R10_NEST_PLAIN"), "{content}");
     assert!(content.contains("keep_pseudo_r10"), "{content}");
 }
+
+#[test]
+fn boundary_round11_public_tree_matrix_scrubs_nfkc_entity_percent_layers_and_preserves_non_xhs() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("library");
+    let lib = Fullfold::open(&root).unwrap();
+    let id = "6b2a736d000000000902d745";
+    let clean = format!("https://www.xiaohongshu.com/explore/{id}");
+    let vectors: Vec<(&str, String, String)> = vec![
+        ("NEST_COLON_26", r#"https%252525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=SECRET_NC26&foo=1"#.to_string(), r#"https%252525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1"#.to_string()),
+        ("NEST_COLON_30", r#"https%25252525252525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=SECRET_NC30&foo=1"#.to_string(), r#"https%25252525252525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1"#.to_string()),
+        ("NEST_COLON_35", r#"https%252525252525252525252525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=SECRET_NC35&foo=1"#.to_string(), r#"https%252525252525252525252525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1"#.to_string()),
+        ("NEST_COLON_39", r#"https%25252525252525252525252525252525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=SECRET_NC39&foo=1"#.to_string(), r#"https%25252525252525252525252525252525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1"#.to_string()),
+        ("NEST_COLON_40", r#"https%2525252525252525252525252525252525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=SECRET_NC40&foo=1"#.to_string(), r#"https%2525252525252525252525252525252525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1"#.to_string()),
+        ("NEST_COLON_41", r#"https%252525252525252525252525252525252525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=SECRET_NC41&foo=1"#.to_string(), r#"https%252525252525252525252525252525252525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1"#.to_string()),
+        ("NEST_COLON_42", r#"https%25252525252525252525252525252525252525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=SECRET_NC42&foo=1"#.to_string(), r#"https%25252525252525252525252525252525252525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1"#.to_string()),
+        ("NEST_COLON_45", r#"https%25252525252525252525252525252525252525252525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=SECRET_NC45&foo=1"#.to_string(), r#"https%25252525252525252525252525252525252525252525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1"#.to_string()),
+        ("NEST_COLON_48", r#"https%25252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=SECRET_NC48&foo=1"#.to_string(), r#"https%25252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1"#.to_string()),
+        ("NEST_COLON_49", r#"https%2525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=SECRET_NC49&foo=1"#.to_string(), r#"https%2525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1"#.to_string()),
+        ("NEST_Q_41", r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745%252525252525252525252525252525252525252525252525252525252525252525252525252525253Fxsec_token=SECRET_NQ41&foo=1"#.to_string(), r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745%252525252525252525252525252525252525252525252525252525252525252525252525252525253Ffoo=1"#.to_string()),
+        ("NEST_Q_48", r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745%25252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525253Fxsec_token=SECRET_NQ48&foo=1"#.to_string(), r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745%25252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525253Ffoo=1"#.to_string()),
+        ("NEST_Q_49", r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745%2525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525253Fxsec_token=SECRET_NQ49&foo=1"#.to_string(), r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745%2525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525253Ffoo=1"#.to_string()),
+        ("NEST_ENT_9", r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;amp;amp;amp;amp;amp;amp;amp;amp;#63;xsec_token=SECRET_NE9&foo=1"#.to_string(), r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;amp;amp;amp;amp;amp;amp;amp;amp;#63;foo=1"#.to_string()),
+        ("NEST_ENT_12", r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;#63;xsec_token=SECRET_NE12&foo=1"#.to_string(), r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;#63;foo=1"#.to_string()),
+        ("NEST_ENT_20", r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;#63;xsec_token=SECRET_NE20&foo=1"#.to_string(), r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;#63;foo=1"#.to_string()),
+        ("NEST_ENT_30", r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;#63;xsec_token=SECRET_NE30&foo=1"#.to_string(), r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;#63;foo=1"#.to_string()),
+        ("NEST_ENT_48", r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;#63;xsec_token=SECRET_NE48&foo=1"#.to_string(), r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;#63;foo=1"#.to_string()),
+        ("NEST_ENT_49", r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;#63;xsec_token=SECRET_NE49&foo=1"#.to_string(), r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;#63;foo=1"#.to_string()),
+        ("NONXHS_Q_NOEQ_ENC", r#"https://example.com/page?foo%3Fxsec_token%3DKEEP_NOEQ"#.to_string(), r#"https://example.com/page?foo%3Fxsec_token%3DKEEP_NOEQ"#.to_string()),
+        ("NONXHS_Q_ALL_ENC", r#"https://example.com/page?%66%6F%6F%3Fxsec_token%3DKEEP_ALLEQ"#.to_string(), r#"https://example.com/page?%66%6F%6F%3Fxsec_token%3DKEEP_ALLEQ"#.to_string()),
+        ("NONXHS_Q_XSEC_ENC_ONLY", r#"https://example.com/page?xsec_token%3DKEEP_ENC_ONLY"#.to_string(), r#"https://example.com/page?xsec_token%3DKEEP_ENC_ONLY"#.to_string()),
+        ("NONXHS_Q_XSEC_ENC_WITH_EQ", r#"https://example.com/page?xsec_token%3DKEEP_ENC_EQ&foo=1"#.to_string(), r#"https://example.com/page?xsec_token%3DKEEP_ENC_EQ&foo=1"#.to_string()),
+        ("NONXHS_NEST_ENC_U", r#"https://example.com/go?u=https%3A%2F%2Fexample.com%2Fx%3Fxsec_token%3DKEEP_U&utm_source=keep_outer"#.to_string(), r#"https://example.com/go?u=https%3A%2F%2Fexample.com%2Fx%3Fxsec_token%3DKEEP_U&utm_source=keep_outer"#.to_string()),
+        ("XHS_ENCODED_NONKEY", r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?%66%6F%6F%3Dbar&type=note&source=web"#.to_string(), r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?%66%6F%6F%3Dbar&type=note&source=web"#.to_string()),
+        ("XHS_PLAIN_NONKEY", r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo%3Dbar&type=note&source=web"#.to_string(), r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo%3Dbar&type=note&source=web"#.to_string()),
+        ("XHS_ENCODED_EQ_VAL", r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=bar%3Dbaz&type=note&source=web"#.to_string(), r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=bar%3Dbaz&type=note&source=web"#.to_string()),
+        ("AMP_DBL_Q_SUFFIX", r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;#63;xsec_token=SECRET_E1&foo=1"#.to_string(), r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;#63;foo=1"#.to_string()),
+        ("AMP_DBL_AMP_MID", r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1&amp;#38;xsec_token=SECRET_E2&bar=2"#.to_string(), r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1&bar=2"#.to_string()),
+        ("FRAC_SLASH_FULLWIDTH_HOST", r#"https:∕∕ｗｗｗ．ｘｉａｏｈｏｎｇｓｈｕ．ｃｏｍ/explore/6b2a736d000000000902d745?xsec_token=SECRET_FRACFW"#.to_string(), r#"https:∕∕ｗｗｗ．ｘｉａｏｈｏｎｇｓｈｕ．ｃｏｍ/explore/6b2a736d000000000902d745"#.to_string()),
+        ("RATIO_COLON_SCHEME", r#"https∶//www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=SECRET_RATIO"#.to_string(), r#"https∶//www.xiaohongshu.com/explore/6b2a736d000000000902d745"#.to_string()),
+        ("NONXHS_NEST_XHS_LITERAL", r#"https://example.com/go?u=https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=SECRET_NXHS&utm_source=keep_outer"#.to_string(), r#"https://example.com/go?u=https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&utm_source=keep_outer"#.to_string()),
+        ("NFKC_DOT_BAREHOST", r#"www․xiaohongshu․com/explore/6b2a736d000000000902d745?xsec_token=SECRET_NFKC_DOT"#.to_string(), r#"www․xiaohongshu․com/explore/6b2a736d000000000902d745"#.to_string()),
+        ("NFKC_DOT_BAREHOST_U", r#"www․xiaohongshu․com/explore/6b2a736d000000000902d745?utm_source=keep&xsec_token=SECRET_NFKC_DOT2"#.to_string(), r#"www․xiaohongshu․com/explore/6b2a736d000000000902d745"#.to_string()),
+        ("NFKC_FE16_Q", r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745︖xsec_token=SECRET_FE16Q"#.to_string(), r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745"#.to_string()),
+        ("NFKC_FE14_SEMI", r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1︔xsec_token=SECRET_FE14"#.to_string(), r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1"#.to_string()),
+        ("NFKC_2047_Q", r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745⁇xsec_token=SECRET_2047"#.to_string(), r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745"#.to_string()),
+        ("NFKC_FE13_SCHEME", r#"https︓//www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=SECRET_FE13"#.to_string(), r#"https︓//www.xiaohongshu.com/explore/6b2a736d000000000902d745"#.to_string()),
+        ("NFKC_EQUALS_NEST", r#"https://example.com/redirect/https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token⁼SECRET_207C"#.to_string(), r#"https://example.com/redirect/https://www.xiaohongshu.com/explore/6b2a736d000000000902d745"#.to_string()),
+        ("NFKC_EQUALS_NEST2", r#"https://example.com/redirect/https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token₌SECRET_208C"#.to_string(), r#"https://example.com/redirect/https://www.xiaohongshu.com/explore/6b2a736d000000000902d745"#.to_string()),
+        ("NFKC_DOT_SCHEME_HOST", r#"https⁚//ｗｗｗ․ｘｉａｏｈｏｎｇｓｈｕ․ｃｏｍ/explore/6b2a736d000000000902d745?xsec_token=SECRET_NFKC_DSH"#.to_string(), r#"https⁚//ｗｗｗ․ｘｉａｏｈｏｎｇｓｈｕ․ｃｏｍ/explore/6b2a736d000000000902d745"#.to_string()),
+        ("ENT_PCT_BAREHOST", r#"www&#37;2Exiaohongshu&#37;2Ecom/explore/6b2a736d000000000902d745?xsec_token=SECRET_ENTPCT1"#.to_string(), r#"www&#37;2Exiaohongshu&#37;2Ecom/explore/6b2a736d000000000902d745"#.to_string()),
+        ("ENT_PCT_BAREHOST2", r#"www&#x25;2Exiaohongshu&#x25;2Ecom/explore/6b2a736d000000000902d745?utm_source=keep&xsec_token=SECRET_ENTPCT2"#.to_string(), r#"www&#x25;2Exiaohongshu&#x25;2Ecom/explore/6b2a736d000000000902d745"#.to_string()),
+        ("ENT_PCT_SCHEME_FW", r#"https&#37;3A//ｗｗｗ．ｘｉａｏｈｏｎｇｓｈｕ．ｃｏｍ/explore/6b2a736d000000000902d745?xsec_token=SECRET_ENTPCTFW"#.to_string(), r#"https&#37;3A//ｗｗｗ．ｘｉａｏｈｏｎｇｓｈｕ．ｃｏｍ/explore/6b2a736d000000000902d745"#.to_string()),
+        ("ENT_PCT_SCHEME", r#"https&#37;3A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=SECRET_ENTPCT"#.to_string(), r#"https&#37;3A//www.xiaohongshu.com/explore/6b2a736d000000000902d745"#.to_string()),
+        ("ENT_PCT_HOST_ASCII_SCHEME", r#"https://www&#37;2Exiaohongshu&#37;2Ecom/explore/6b2a736d000000000902d745?xsec_token=SECRET_ENTPCTHOST"#.to_string(), r#"https://www&#37;2Exiaohongshu&#37;2Ecom/explore/6b2a736d000000000902d745"#.to_string()),
+        ("ENT_PCT_PATH_Q", r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&#37;3Fxsec_token=SECRET_ENTPCTPATH"#.to_string(), r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745"#.to_string()),
+        ("ENT_PCT_QUERY_KEY", r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token&#37;3DSECRET_ENTPCTKEY"#.to_string(), r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745"#.to_string()),
+        ("NFKC_DOT_DOT", r#"www‥xiaohongshu‥com/explore/6b2a736d000000000902d745?xsec_token=SECRET_2025"#.to_string(), r#"www‥xiaohongshu‥com/explore/6b2a736d000000000902d745"#.to_string()),
+        ("NFKC_ELLIPSIS_HOST", r#"www…xiaohongshu…com/explore/6b2a736d000000000902d745?xsec_token=SECRET_2026"#.to_string(), r#"www…xiaohongshu…com/explore/6b2a736d000000000902d745"#.to_string()),
+    ];
+    let body: String = vectors
+        .iter()
+        .map(|(name, input, _expected)| format!("- {name}: {input}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let payload = CapturePayload {
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: "https://example.com/boundary-r11".to_string(),
+            title: "第十一轮边界".to_string(),
+            site: "example.com".to_string(),
+            excerpt: Some(body.clone()),
+            ..Default::default()
+        },
+        note: body.clone(),
+        article: Some(CaptureArticle {
+            markdown: body.clone(),
+            html: format!(
+                "<!doctype html><html><body><pre>{body}</pre><a href=\"{clean}︖xsec_token=SECRET_R11_HTML_FE16\">a</a><a href=\"www&#37;2Exiaohongshu&#37;2Ecom/explore/{id}?xsec_token=SECRET_R11_HTML_ENTPCT\">b</a><a href=\"https://example.com/page?xsec_token%3DKEEP_R11_HTML\">c</a></body></html>"
+            ),
+            text: body.clone(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let report = lib.save_capture(&payload, &mut |_| {}).unwrap();
+    assert_eq!(report.accepted, 1);
+    let item_id = report.items[0].clone();
+    let item_dir = item_dir_of(&root, &item_id);
+    let content = fs::read_to_string(item_dir.join("files/content.md")).unwrap();
+    for (name, _input, expected) in &vectors {
+        assert!(content.contains(&format!("- {name}: {expected}")), "{name}\n{content}");
+    }
+    let snapshot = fs::read_to_string(item_dir.join("files/snapshot.html")).unwrap();
+    let item = fs::read_to_string(item_dir.join("item.json")).unwrap();
+    let quiet_md = lib.export_quiet_markdown(&item_id, false).unwrap().markdown;
+    let article_export = lib
+        .article_markdown_for_export(&item_id, false, "zh-CN")
+        .unwrap()
+        .unwrap();
+    for (label, text) in [
+        ("content", &content),
+        ("snapshot", &snapshot),
+        ("item", &item),
+        ("quiet", &quiet_md),
+        ("article_export", &article_export),
+    ] {
+        assert!(!text.to_lowercase().contains("secret_r11_"), "{label} leaked: {text}");
+    }
+    assert_no_prefix_in_tree(&root, "SECRET_R11_");
+    let dest = tempfile::tempdir().unwrap();
+    let exported = lib
+        .export_library(
+            dest.path(),
+            &fullfold_core::library_export::LibraryExportOptions::default(),
+            &std::sync::atomic::AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_no_prefix_in_tree(&exported.output_dir, "SECRET_R11_");
+    let query = format!(
+        "{:?}",
+        lib.query(
+            &fullfold_core::Filter::default(),
+            fullfold_core::Sort::AddedDesc,
+            0,
+            20
+        )
+        .unwrap()
+    );
+    assert!(!query.to_lowercase().contains("secret_r11_"), "{query}");
+    let search = format!("{:?}", lib.search_groups("SECRET_R11_", None, 20).unwrap());
+    assert!(!search.to_lowercase().contains("secret_"), "{search}");
+    for keep in ["KEEP_NOEQ", "KEEP_ALLEQ", "KEEP_ENC_ONLY", "KEEP_ENC_EQ", "KEEP_U", "keep_outer"] {
+        assert!(content.contains(keep), "expected preserved {keep}\n{content}");
+    }
+}

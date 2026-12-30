@@ -9,6 +9,7 @@
 #![deny(missing_docs)]
 
 mod api;
+mod nfkc;
 /// 一键「复制给 Agent」引用文本纯函数（桌面端与测试共用）。
 pub mod ai_ref;
 pub mod chat;

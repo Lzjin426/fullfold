@@ -28,38 +28,23 @@ function isTrackingParam(key: string): boolean {
 
 type ParamDropMode = 'none' | 'sensitive' | 'tracking';
 
-const MAX_STRUCTURE_STEPS = 48;
-const MAX_PERCENT_LAYERS = 40;
 const MAX_SCAN_DEPTH = 64;
-const MAX_VIEW_TOTAL_BYTES = 64 * 1024 * 1024;
-const SMALL_PUNCT_MAP: Record<number, string> = {
-  0xfe50: ',',
-  0xfe51: ',',
-  0xfe52: '.',
-  0xfe54: ';',
-  0xfe55: ':',
-  0xfe56: '?',
-  0xfe57: '!',
-  0xfe58: '-',
-  0xfe59: '(',
-  0xfe5a: ')',
-  0xfe5b: '{',
-  0xfe5c: '}',
-  0xfe5d: '[',
-  0xfe5e: ']',
-  0xfe5f: '#',
-  0xfe60: '&',
-  0xfe61: '*',
-  0xfe62: '+',
-  0xfe63: '-',
-  0xfe64: '<',
-  0xfe65: '>',
-  0xfe66: '=',
-  0xfe68: String.fromCharCode(92),
-  0xfe69: '$',
-  0xfe6a: '%',
-  0xfe6b: '@',
-};
+const MIN_NORMALIZE_STEPS = 512;
+const MAX_NORMALIZE_STEPS = 8192;
+const MIN_NORMALIZE_WORK_BYTES = 1024 * 1024;
+const MAX_NORMALIZE_WORK_BYTES = 512 * 1024 * 1024;
+
+function normalizeBudget(inputLen: number): [number, number] {
+  const steps = Math.min(
+    MAX_NORMALIZE_STEPS,
+    Math.max(MIN_NORMALIZE_STEPS, inputLen * 8),
+  );
+  const work = Math.min(
+    MAX_NORMALIZE_WORK_BYTES,
+    Math.max(MIN_NORMALIZE_WORK_BYTES, inputLen * 16),
+  );
+  return [steps, work];
+}
 
 function isSensitiveXsecParam(key: string): boolean {
   const lower = key.trim().toLowerCase();
@@ -74,14 +59,18 @@ function shouldDropParamKey(key: string, mode: ParamDropMode): boolean {
 
 function decodeMatchFixpoint(raw: string): string {
   if (isAsciiString(raw) && !raw.includes('&') && !raw.includes('%')) return raw;
+  const [maxSteps, maxWork] = normalizeBudget(raw.length);
   let current = raw;
-  for (let i = 0; i < MAX_STRUCTURE_STEPS; i += 1) {
+  let work = 0;
+  for (let i = 0; i < maxSteps; i += 1) {
     const before = current;
     const mapped = mapHostUnicode(current);
     const entities = decodeHtmlEntitiesLite(mapped);
     const percent = percentDecodeOnce(entities);
+    work += current.length + percent.length;
     current = percent;
     if (current === before) break;
+    if (work > maxWork) break;
   }
   return current;
 }
@@ -407,22 +396,16 @@ function percentDecodeOnce(input: string): string {
   return new TextDecoder('utf-8').decode(new Uint8Array(out));
 }
 
+function nfkcUrlChar(ch: string): string {
+  if (ch === '\u3002' || ch === '\uFF61') return '.';
+  const mapped = ch.normalize('NFKC');
+  if (!mapped.includes('\u3002') && !mapped.includes('\uFF61')) return mapped;
+  return mapped.replace(/[\u3002\uFF61]/g, '.');
+}
+
 function mapHostUnicode(input: string): string {
   let out = '';
-  for (const ch of input) {
-    const code = ch.codePointAt(0)!;
-    if (ch === '\u3002' || ch === '\uFF0E' || ch === '\uFF61') {
-      out += '.';
-    } else if (code >= 0xff01 && code <= 0xff5e) {
-      out += String.fromCodePoint(code - 0xfee0);
-    } else if (code === 0x3000) {
-      out += ' ';
-    } else if (code >= 0xfe50 && code <= 0xfe6b) {
-      out += SMALL_PUNCT_MAP[code] ?? ch;
-    } else {
-      out += ch;
-    }
-  }
+  for (const ch of input) out += nfkcUrlChar(ch);
   return out;
 }
 
@@ -462,14 +445,18 @@ function textLayerMentionsXhsUrl(text: string): boolean {
 
 function textMentionsXhsUrl(text: string): boolean {
   if (!text) return false;
+  const [maxSteps, maxWork] = normalizeBudget(text.length);
   let current = decodeMatchFixpoint(text);
-  for (let i = 0; i <= MAX_STRUCTURE_STEPS; i += 1) {
+  let work = 0;
+  for (let i = 0; i < maxSteps; i += 1) {
     if (textLayerMentionsXhsUrl(current)) return true;
     const next = percentDecodeOnce(current);
+    work += current.length + next.length;
     if (next === current) break;
+    if (work > maxWork) return true;
     current = next;
   }
-  return false;
+  return work > maxWork;
 }
 
 type HostClass = 'xhs' | 'other' | 'uncertain';
@@ -486,6 +473,7 @@ function extractHostRaw(authority: string): string {
 }
 
 function classifyHost(rawHost: string): HostClass {
+  if (rawHost.length > 2048) return 'uncertain';
   const mapped = decodeMatchFixpoint(rawHost);
   const trimmed = mapped.trim().replace(/^\.+|\.+$/g, '').toLowerCase();
   if (
@@ -1355,16 +1343,20 @@ function prefixCleanableCandidate(text: string): boolean {
 }
 
 function decodedPrefixCleanable(raw: string, start: number): boolean {
+  const [maxSteps, maxWork] = normalizeBudget(Math.min(512, raw.length - start));
   let current = raw.slice(start, start + 512);
-  for (let i = 0; i < MAX_STRUCTURE_STEPS; i += 1) {
+  let work = 0;
+  for (let i = 0; i < maxSteps; i += 1) {
     if (prefixCleanableCandidate(current)) return true;
     const mapped = mapHostUnicode(current);
     const entities = decodeHtmlEntitiesLite(mapped);
     const next = percentDecodeOnce(entities);
+    work += current.length + next.length;
     if (next === current) break;
+    if (work > maxWork) return true;
     current = next;
   }
-  return false;
+  return work > maxWork;
 }
 
 function isPercentMarkerChar(ch: string): boolean {
@@ -1441,15 +1433,33 @@ function scrubEncodedCandidatesTop(raw: string, depth: number): string {
   return out;
 }
 
+function scrubBareXhsFailClosedChunks(raw: string, depth: number): string {
+  let out = '';
+  for (const part of raw.split(/(\s+)/)) {
+    if (!part) continue;
+    if (/^\s+$/.test(part)) {
+      out += part;
+      continue;
+    }
+    const normalized = normalizeDetectionView(rootView(part));
+    if (normalized.complete) {
+      out += scrubBareXhsHostsTop(part, depth);
+    }
+  }
+  return out;
+}
+
 function scrubBareXhsHostsTop(raw: string, depth: number): string {
   if (raw.length < 25 || depth > MAX_SCAN_DEPTH) return raw;
   let scan = raw;
   let view: LayerView | null = null;
   if (!isAsciiString(raw) || raw.includes('&')) {
-    view = normalizeStructureView(rootView(raw));
+    const normalized = normalizeDetectionView(rootView(raw));
+    if (!normalized.complete) return scrubBareXhsFailClosedChunks(raw, depth);
+    view = normalized.view;
     scan = view.text;
   }
-  const needle = 'xiaohongshu.com';
+  const prefix = 'xiaohongshu';
   const lower = scan.toLowerCase();
   const resumeIndex = (rawPos: number): number => {
     if (!view) return rawPos;
@@ -1460,46 +1470,92 @@ function scrubBareXhsHostsTop(raw: string, depth: number): string {
   let changed = false;
   let cursor = 0;
   let i = 0;
-  while (i + needle.length <= lower.length) {
-    if (lower[i] !== 'x' || !lower.startsWith(needle, i)) {
+  while (i + prefix.length <= lower.length) {
+    if (!lower.startsWith(prefix, i)) {
       i += 1;
       continue;
     }
+    let hostEnd = i + prefix.length;
+    const dotStart = hostEnd;
+    while (hostEnd < scan.length && scan[hostEnd] === '.') hostEnd += 1;
+    if (
+      hostEnd === dotStart ||
+      hostEnd + 3 > scan.length ||
+      lower.slice(hostEnd, hostEnd + 3) !== 'com'
+    ) {
+      i += prefix.length;
+      continue;
+    }
+    hostEnd += 3;
+    while (hostEnd < scan.length && scan[hostEnd] === '.') hostEnd += 1;
     let hostStart = i;
     while (hostStart > 0 && /[a-zA-Z0-9._%-]/.test(scan[hostStart - 1]!)) hostStart -= 1;
     const rawHostStart = view ? (view.map[hostStart]?.start ?? raw.length) : hostStart;
     if (rawHostStart >= raw.length) {
-      i += needle.length;
+      i += prefix.length;
       continue;
     }
+    const rawPrev = rawHostStart > 0 ? raw[rawHostStart - 1]! : '';
+    const rawPrevEncodedSep =
+      rawHostStart > 0 &&
+      (raw.charCodeAt(rawHostStart - 1) >= 0x80 || rawPrev === ';' || rawPrev === '%');
+    let allowEncodedSchemePrefix = false;
+    if (
+      hostStart >= 2 &&
+      scan[hostStart - 1] === '/' &&
+      scan[hostStart - 2] === '/'
+    ) {
+      const pairStart = hostStart - 2;
+      let schemeStart = pairStart;
+      let schemeOk = false;
+      if (pairStart > 0 && scan[pairStart - 1] === ':') {
+        const schemeEnd = pairStart - 1;
+        let p = schemeEnd;
+        while (p > 0 && /[a-zA-Z0-9+.-]/.test(scan[p - 1]!)) p -= 1;
+        if (p < schemeEnd && validStructuralScheme(scan.slice(p, schemeEnd))) {
+          schemeStart = p;
+          schemeOk = true;
+        }
+      }
+      if (
+        !schemeOk &&
+        (pairStart === 0 || !/[a-zA-Z0-9._%-]/.test(scan[pairStart - 1] ?? ''))
+      ) {
+        schemeStart = pairStart;
+        schemeOk = true;
+      }
+      if (schemeOk && view) {
+        const rawPrefixStart = view.map[schemeStart]?.start ?? raw.length;
+        allowEncodedSchemePrefix =
+          raw.slice(rawPrefixStart, rawHostStart) !== scan.slice(schemeStart, hostStart);
+      }
+    }
+    const rawPrevContinuation =
+      rawHostStart > 0 && /[a-zA-Z0-9._%-]/.test(raw[rawHostStart - 1]!);
     if (hostStart > 0) {
       const prev = scan[hostStart - 1]!;
-      const rawPrev = rawHostStart > 0 ? raw[rawHostStart - 1]! : '';
-      const rawPrevEncodedSep =
-        rawHostStart > 0 &&
-        (raw.charCodeAt(rawHostStart - 1) >= 0x80 || rawPrev === ';' || rawPrev === '%');
       const blocked =
+        rawPrevContinuation ||
         /[a-zA-Z0-9._%-]/.test(prev) ||
-        (('/:').includes(prev) && !rawPrevEncodedSep);
+        (('/:').includes(prev) && !rawPrevEncodedSep && !allowEncodedSchemePrefix);
       if (blocked) {
-        i += needle.length;
+        i += prefix.length;
         continue;
       }
     }
-    let hostEnd = i + needle.length;
-    while (hostEnd < scan.length && scan[hostEnd] === '.') hostEnd += 1;
     if (hostEnd < scan.length && scan[hostEnd] === ':') {
       let portEnd = hostEnd + 1;
       while (portEnd < scan.length && /[0-9]/.test(scan[portEnd]!)) portEnd += 1;
       if (portEnd > hostEnd + 1) hostEnd = portEnd;
     }
     const host = scan.slice(hostStart, hostEnd);
-    if (classifyHost(extractHostRaw(host)) !== 'xhs') {
-      i += needle.length;
+    const hostClass = classifyHost(extractHostRaw(host));
+    if (hostClass === 'other') {
+      i += prefix.length;
       continue;
     }
     if (hostEnd >= scan.length || !'/?#'.includes(scan[hostEnd]!)) {
-      i += needle.length;
+      i += prefix.length;
       continue;
     }
     const [suffixStart, rawEnd] = scanUrlEnd(
@@ -1508,7 +1564,7 @@ function scrubBareXhsHostsTop(raw: string, depth: number): string {
       quoteTerminatorBefore(raw, rawHostStart),
     );
     if (suffixStart <= rawHostStart) {
-      i += needle.length;
+      i += prefix.length;
       continue;
     }
     const candidate = raw.slice(rawHostStart, suffixStart);
@@ -1516,7 +1572,7 @@ function scrubBareXhsHostsTop(raw: string, depth: number): string {
     const withScheme = `https://${candidate}`;
     const cleaned = cleanCandidateWithLayers(withScheme, depth + 1);
     if (cleaned === null) {
-      i = Math.max(i + needle.length, resumeIndex(suffixStart));
+      i = Math.max(i + prefix.length, resumeIndex(suffixStart));
       continue;
     }
     const bareCleaned = cleaned.startsWith('https://')
@@ -1531,7 +1587,7 @@ function scrubBareXhsHostsTop(raw: string, depth: number): string {
       i = resumeIndex(rawEnd);
       continue;
     }
-    i = Math.max(i + needle.length, resumeIndex(suffixStart));
+    i = Math.max(i + prefix.length, resumeIndex(suffixStart));
   }
   if (!changed) return raw;
   out += raw.slice(cursor);
@@ -1750,8 +1806,9 @@ function cleanCandidateWithLayers(candidateRaw: string, depth: number): string |
     const fast = cleanFullyPercentEncodedCandidate(candidateRaw, depth);
     if (fast !== null) return fast;
   }
-  const root = normalizeStructureView(rootView(candidateRaw));
-  const spans = cleanViewCandidate(root, depth + 1, true);
+  const normalized = normalizeStructureView(rootView(candidateRaw));
+  if (!normalized.complete) return '';
+  const spans = cleanViewCandidate(normalized.view, depth + 1, true);
   if (!spans || !spans.length) return null;
   const out = applyRawSpans(candidateRaw, spans);
   return out !== candidateRaw ? out : null;
@@ -1840,7 +1897,7 @@ function viewNfkc(view: LayerView): LayerView {
   for (let i = 0; i < view.text.length; ) {
     const code = view.text.codePointAt(i)!;
     const ch = String.fromCodePoint(code);
-    const mapped = mapHostUnicode(ch);
+    const mapped = nfkcUrlChar(ch);
     const rawStart = view.map[i]?.start ?? 0;
     const rawEnd = view.map[i + ch.length - 1]?.end ?? rawStart;
     for (const mch of mapped) pushMappedChar(out, mch, rawStart, rawEnd);
@@ -1849,21 +1906,64 @@ function viewNfkc(view: LayerView): LayerView {
   return out;
 }
 
-function normalizeStructureView(view: LayerView): LayerView {
-  if (isAsciiString(view.text) && !view.text.includes('&')) return view;
-  let current = view;
-  for (let k = 0; k < MAX_STRUCTURE_STEPS; k += 1) {
-    const mapped = viewNfkc(current);
-    const mappedChanged = mapped.text !== current.text;
-    const next = viewEntityOnce(mapped);
-    if (next) {
-      current = next;
-      continue;
-    }
-    current = mapped;
-    if (!mappedChanged) break;
+type NormalizeResult = { view: LayerView; complete: boolean };
+
+function normalizeStructureView(view: LayerView): NormalizeResult {
+  if (isAsciiString(view.text) && !view.text.includes('&')) {
+    return { view, complete: true };
   }
-  return current;
+  const [maxSteps, maxWork] = normalizeBudget(view.text.length);
+  let current = view;
+  let work = 0;
+  for (let k = 0; k < maxSteps; k += 1) {
+    const before = current.text;
+    const mapped = viewNfkc(current);
+    work += mapped.text.length;
+    const entity = mapped.text.includes('&') ? viewEntityOnce(mapped) : null;
+    const next = entity ?? mapped;
+    if (entity) work += mapped.text.length;
+    if (work > maxWork) return { view: current, complete: false };
+    if (next.text === before) return { view: next, complete: true };
+    current = next;
+  }
+  return { view: current, complete: false };
+}
+
+function normalizeDetectionView(view: LayerView): NormalizeResult {
+  if (
+    isAsciiString(view.text) &&
+    !view.text.includes('&') &&
+    !view.text.includes('%')
+  ) {
+    return { view, complete: true };
+  }
+  const [maxSteps, maxWork] = normalizeBudget(view.text.length);
+  let current = view;
+  let work = 0;
+  for (let k = 0; k < maxSteps; k += 1) {
+    const before = current.text;
+    const mapped = viewNfkc(current);
+    work += mapped.text.length;
+    let next = mapped;
+    if (next.text.includes('&')) {
+      const entity = viewEntityOnce(next);
+      if (entity) {
+        work += next.text.length;
+        next = entity;
+      }
+    }
+    if (next.text.includes('%')) {
+      const percent = viewPercentChild(next);
+      if (percent) {
+        work += next.text.length;
+        next = percent;
+      }
+    }
+    if (work > maxWork) return { view: current, complete: false };
+    if (next.text === before) return { view: next, complete: true };
+    current = next;
+  }
+  return { view: current, complete: false };
 }
 
 function viewPercentChild(view: LayerView): LayerView | null {
@@ -1877,8 +1977,9 @@ function effectiveNestedMode(mode: ParamDropMode): ParamDropMode {
   return mode;
 }
 
-function encodedSyntaxNestedMode(mode: ParamDropMode): ParamDropMode {
-  return mode === 'none' ? 'sensitive' : mode;
+function encodedSyntaxNestedMode(mode: ParamDropMode, xhsContext: boolean): ParamDropMode {
+  if (mode === 'none' && xhsContext) return 'sensitive';
+  return mode;
 }
 
 function isFullyPercentEncodedAscii(input: string): boolean {
@@ -1914,25 +2015,40 @@ function decodeFullyPercentAscii(input: string): string | null {
 
 function cleanFullyPercentEncodedCandidate(raw: string, depth: number): string | null {
   if (depth > MAX_SCAN_DEPTH || !isFullyPercentEncodedAscii(raw)) return null;
+  const [maxSteps, maxWork] = normalizeBudget(raw.length);
   let current = raw;
   let steps = 0;
-  while (steps < MAX_PERCENT_LAYERS && isFullyPercentEncodedAscii(current)) {
+  let work = 0;
+  while (steps < maxSteps && isFullyPercentEncodedAscii(current)) {
+    work += current.length;
+    if (work > maxWork) return '';
     const next = decodeFullyPercentAscii(current);
-    if (next === null || next === current) break;
+    if (next === null) return '';
+    if (next === current) break;
     current = next;
     steps += 1;
   }
+  if (steps >= maxSteps && isFullyPercentEncodedAscii(current)) return '';
   if (steps === 0) return null;
-  const leafRoot = normalizeStructureView(rootView(current));
-  const leafSpans = scanEmbeddedUrlsInView(leafRoot, depth + 1);
+  const leaf = normalizeStructureView(rootView(current));
+  if (!leaf.complete) return '';
+  const leafSpans = scanEmbeddedUrlsInView(leaf.view, depth + 1);
   if (!leafSpans.length) return null;
   let mapped = leafSpans;
   for (let k = 0; k < steps; k += 1) {
-    mapped = mapped
-      .filter((span) => span.start < span.end)
-      .map((span) => ({ start: span.start * 3, end: span.end * 3 }));
+    const next: ByteSpan[] = [];
+    for (const span of mapped) {
+      if (span.start < span.end) {
+        const start = span.start * 3;
+        const end = span.end * 3;
+        if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end)) return '';
+        next.push({ start, end });
+      }
+    }
+    mapped = next;
   }
-  return applyRawSpans(raw, mapped);
+  const out = applyRawSpans(raw, mapped);
+  return out !== raw ? out : null;
 }
 
 function validStructuralScheme(scheme: string): boolean {
@@ -2000,27 +2116,32 @@ function scanEmbeddedUrlsInView(view: LayerView, depth: number): ByteSpan[] {
 
 function cleanSmallValueView(view: LayerView, mode: ParamDropMode, depth: number): ByteSpan[] {
   if (depth > MAX_SCAN_DEPTH || !view.text) return [];
-  const v = normalizeStructureView(view);
-  const spans = scanEmbeddedUrlsInView(v, depth);
-  const leading = v.text.length - v.text.trimStart().length;
-  const embeddedStart = findEmbeddedUrlStart(v.text, 0);
-  const startsWithUrl = embeddedStart !== null && embeddedStart[0] === leading;
-  if (!startsWithUrl) {
-    spans.push(...cleanValueSyntaxView(v, mode, depth + 1)[0]);
-  }
-  if (v.text.includes('%')) {
-    const child = viewPercentChild(v);
-    if (child) {
-      spans.push(
-        ...cleanSmallValueView(
-          normalizeStructureView(child),
-          effectiveNestedMode(mode),
-          depth + 1,
-        ),
-      );
+  const [maxSteps, maxWork] = normalizeBudget(view.text.length);
+  const failClosed = (): ByteSpan[] => {
+    const span = viewRawSpan(view, 0, view.text.length);
+    return span ? [span] : [];
+  };
+  let current = view;
+  const spans: ByteSpan[] = [];
+  let work = 0;
+  for (let k = 0; k <= maxSteps; k += 1) {
+    const normalized = normalizeStructureView(current);
+    if (!normalized.complete) return failClosed();
+    current = normalized.view;
+    work += current.text.length;
+    if (work > maxWork) return failClosed();
+    spans.push(...scanEmbeddedUrlsInView(current, depth));
+    const leading = current.text.length - current.text.trimStart().length;
+    const embeddedStart = findEmbeddedUrlStart(current.text, 0);
+    const startsWithUrl = embeddedStart !== null && embeddedStart[0] === leading;
+    if (!startsWithUrl) {
+      spans.push(...cleanValueSyntaxView(current, mode, depth + 1)[0]);
     }
+    const child = viewPercentChild(current);
+    if (!child) return spans;
+    current = child;
   }
-  return spans;
+  return failClosed();
 }
 
 function cleanParamsView(
@@ -2050,6 +2171,7 @@ function cleanParamsView(
   const dropped = tokens.map(() => false);
   const spans: ByteSpan[] = [];
   let anyKept = false;
+  let queryHasXhs: boolean | null = null;
   for (let idx = 0; idx < tokens.length; idx += 1) {
     const { start: ts, end: te } = tokens[idx]!;
     const tokenText = text.slice(ts, te);
@@ -2098,13 +2220,15 @@ function cleanParamsView(
     } else if (tokenText.includes('%')) {
       const child = viewPercentChild(tokenView);
       if (child) {
-        spans.push(
-          ...cleanSmallValueView(
-            normalizeStructureView(child),
-            encodedSyntaxNestedMode(mode),
-            depth + 1,
-          ),
-        );
+        const normalized = normalizeStructureView(child);
+        if (!normalized.complete) {
+          const span = viewRawSpan(view, ts, te);
+          if (span) spans.push(span);
+          continue;
+        }
+        if (queryHasXhs === null) queryHasXhs = textMentionsXhsUrl(view.text);
+        const nestedMode = encodedSyntaxNestedMode(mode, queryHasXhs);
+        spans.push(...cleanSmallValueView(normalized.view, nestedMode, depth + 1));
       }
     }
   }
@@ -2167,20 +2291,38 @@ function cleanFragmentValueView(
   depth: number,
 ): [ByteSpan[], boolean] {
   if (depth > MAX_SCAN_DEPTH || !view.text) return [[], true];
-  const v = normalizeStructureView(view);
-  const [spans, allRemoved] = cleanFragmentAtLayer(v, mode, depth);
-  if (v.text.includes('%')) {
-    const child = viewPercentChild(v);
-    if (child) {
-      const [nested] = cleanFragmentValueView(
-        normalizeStructureView(child),
-        effectiveNestedMode(mode),
-        depth + 1,
-      );
-      spans.push(...nested);
-    }
+  const normalized = normalizeStructureView(view);
+  if (!normalized.complete) {
+    const span = viewRawSpan(view, 0, view.text.length);
+    return [span ? [span] : [], true];
   }
-  return [spans, allRemoved];
+  const [spans, allRemoved] = cleanFragmentAtLayer(normalized.view, mode, depth);
+  const [maxSteps, maxWork] = normalizeBudget(view.text.length);
+  let current = normalized.view;
+  let work = current.text.length;
+  for (let k = 0; k < maxSteps; k += 1) {
+    const child = viewPercentChild(current);
+    if (!child) return [spans, allRemoved];
+    const childNorm = normalizeStructureView(child);
+    if (!childNorm.complete) {
+      const span = viewRawSpan(view, 0, view.text.length);
+      return [span ? [span] : [], true];
+    }
+    current = childNorm.view;
+    work += current.text.length;
+    if (work > maxWork) {
+      const span = viewRawSpan(view, 0, view.text.length);
+      return [span ? [span] : [], true];
+    }
+    const [nested] = cleanFragmentAtLayer(
+      current,
+      effectiveNestedMode(mode),
+      depth,
+    );
+    spans.push(...nested);
+  }
+  const span = viewRawSpan(view, 0, view.text.length);
+  return [span ? [span] : [], true];
 }
 
 function cleanValueSyntaxView(
@@ -2337,20 +2479,26 @@ function cleanViewCandidate(
   allowBare: boolean,
 ): ByteSpan[] | null {
   if (depth > MAX_SCAN_DEPTH || !view.text) return null;
+  const [maxSteps, maxWork] = normalizeBudget(view.text.length);
+  const failClosed = (): ByteSpan[] => {
+    const span = viewRawSpan(view, 0, view.text.length);
+    return span ? [span] : [];
+  };
   let current = view;
-  let totalBytes = 0;
-  for (let step = 0; step <= MAX_PERCENT_LAYERS; step += 1) {
-    if (step > 0) {
-      const child = viewPercentChild(current);
-      if (!child) break;
-      current = normalizeStructureView(child);
-    }
-    totalBytes += current.text.length;
-    if (totalBytes > MAX_VIEW_TOTAL_BYTES) break;
-    const spans = parseUrlView(current, depth + step, allowBare);
+  let work = 0;
+  for (let k = 0; k <= maxSteps; k += 1) {
+    const normalized = normalizeStructureView(current);
+    if (!normalized.complete) return failClosed();
+    current = normalized.view;
+    work += current.text.length;
+    if (work > maxWork) return failClosed();
+    const spans = parseUrlView(current, depth, allowBare);
     if (spans) return spans;
+    const child = viewPercentChild(current);
+    if (!child) return null;
+    current = child;
   }
-  return null;
+  return failClosed();
 }
 
 function cleanTopEncodedCandidate(candidate: string, depth: number): string | null {
@@ -2392,11 +2540,15 @@ function cleanTopEncodedCandidate(candidate: string, depth: number): string | nu
     const segment = candidate.slice(start, end);
     let cleaned = cleanCandidateWithLayers(segment, depth);
     if (cleaned === null) {
-      const root = normalizeStructureView(rootView(segment));
-      const spans = cleanSmallValueView(root, 'none', depth + 1);
-      if (spans.length) {
-        const next = applyRawSpans(segment, spans);
-        if (next !== segment) cleaned = next;
+      const normalized = normalizeStructureView(rootView(segment));
+      if (!normalized.complete) {
+        cleaned = '';
+      } else {
+        const spans = cleanSmallValueView(normalized.view, 'none', depth + 1);
+        if (spans.length) {
+          const next = applyRawSpans(segment, spans);
+          if (next !== segment) cleaned = next;
+        }
       }
     }
     if (cleaned !== null) {

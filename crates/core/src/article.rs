@@ -14,10 +14,22 @@ use crate::quiet_md;
 /// 正文进索引的最大字节数。
 pub(crate) const ARTICLE_TEXT_LIMIT: usize = 200 * 1024;
 
-const MAX_STRUCTURE_STEPS: usize = 48;
-const MAX_PERCENT_LAYERS: usize = 40;
 const MAX_SCAN_DEPTH: usize = 64;
-const MAX_VIEW_TOTAL_BYTES: usize = 64 * 1024 * 1024;
+const MIN_NORMALIZE_STEPS: usize = 512;
+const MAX_NORMALIZE_STEPS: usize = 8192;
+const MIN_NORMALIZE_WORK_BYTES: usize = 1024 * 1024;
+const MAX_NORMALIZE_WORK_BYTES: usize = 512 * 1024 * 1024;
+
+fn normalize_budget(input_len: usize) -> (usize, usize) {
+    let steps = input_len
+        .saturating_mul(8)
+        .clamp(MIN_NORMALIZE_STEPS, MAX_NORMALIZE_STEPS);
+    let work = input_len
+        .saturating_mul(16)
+        .max(MIN_NORMALIZE_WORK_BYTES)
+        .min(MAX_NORMALIZE_WORK_BYTES);
+    (steps, work)
+}
 
 /// 追踪/分享参数（小写匹配）；与扩展 `extension/src/lib/canonicalUrl.ts` 的
 /// `TRACKING_PARAM_RE` 保持同一口径，避免同一页面不同分享链接产生两条记录。
@@ -88,14 +100,22 @@ fn decode_match_fixpoint(raw: &str) -> String {
     if raw.is_ascii() && !raw.contains('&') && !raw.contains('%') {
         return raw.to_string();
     }
+    let (max_steps, max_work) = normalize_budget(raw.len());
     let mut current = raw.to_string();
-    for _ in 0..MAX_STRUCTURE_STEPS {
+    let mut work = 0usize;
+    for _ in 0..max_steps {
         let before = current.clone();
         let mapped = map_host_unicode(&current);
         let entities = decode_html_entities(&mapped);
         let percent = percent_decode_once(&entities);
+        work = work
+            .saturating_add(current.len())
+            .saturating_add(percent.len());
         current = percent;
         if current == before {
+            break;
+        }
+        if work > max_work {
             break;
         }
     }
@@ -548,9 +568,11 @@ fn normalize_host_with_map(input: &str) -> (String, Vec<ByteSpanRef>) {
     for (index, ch) in input.char_indices() {
         let start = index;
         let end = index + ch.len_utf8();
-        let mapped = map_host_unicode(&ch.to_string());
-        for mch in mapped.chars() {
-            push_mapped_char(&mut out, &mut map, mch, start, end);
+        let before = out.len();
+        push_nfkc_url_char(&mut out, ch);
+        let after = out.len();
+        for _ in before..after {
+            map.push(ByteSpanRef { start, end });
         }
     }
     (out, map)
@@ -622,42 +644,28 @@ fn candidate_start_before_slashes(raw: &str, slash_pos: usize) -> Option<usize> 
     None
 }
 
+fn push_nfkc_url_char(out: &mut String, ch: char) {
+    if ch == '\u{3002}' || ch == '\u{ff61}' {
+        out.push('.');
+        return;
+    }
+    if let Some(mapped) = crate::nfkc::nfkc_char(ch) {
+        for mch in mapped.chars() {
+            if mch == '\u{3002}' || mch == '\u{ff61}' {
+                out.push('.');
+            } else {
+                out.push(mch);
+            }
+        }
+    } else {
+        out.push(ch);
+    }
+}
+
 fn map_host_unicode(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
-        let mapped = match ch {
-            '\u{3002}' | '\u{ff0e}' | '\u{ff61}' => '.',
-            '\u{ff01}'..='\u{ff5e}' => char::from_u32(ch as u32 - 0xFEE0).unwrap_or(ch),
-            '\u{3000}' => ' ',
-            '\u{fe50}' => ',',
-            '\u{fe51}' => ',',
-            '\u{fe52}' => '.',
-            '\u{fe54}' => ';',
-            '\u{fe55}' => ':',
-            '\u{fe56}' => '?',
-            '\u{fe57}' => '!',
-            '\u{fe58}' => '-',
-            '\u{fe59}' => '(',
-            '\u{fe5a}' => ')',
-            '\u{fe5b}' => '{',
-            '\u{fe5c}' => '}',
-            '\u{fe5d}' => '[',
-            '\u{fe5e}' => ']',
-            '\u{fe5f}' => '#',
-            '\u{fe60}' => '&',
-            '\u{fe61}' => '*',
-            '\u{fe62}' => '+',
-            '\u{fe63}' => '-',
-            '\u{fe64}' => '<',
-            '\u{fe65}' => '>',
-            '\u{fe66}' => '=',
-            '\u{fe68}' => '\\',
-            '\u{fe69}' => '$',
-            '\u{fe6a}' => '%',
-            '\u{fe6b}' => '@',
-            _ => ch,
-        };
-        out.push(mapped);
+        push_nfkc_url_char(&mut out, ch);
     }
     out
 }
@@ -716,18 +724,24 @@ fn text_mentions_xhs_url(text: &str) -> bool {
     if text.is_empty() {
         return false;
     }
+    let (max_steps, max_work) = normalize_budget(text.len());
     let mut current = decode_match_fixpoint(text);
-    for _ in 0..=MAX_STRUCTURE_STEPS {
+    let mut work = 0usize;
+    for _ in 0..max_steps {
         if text_layer_mentions_xhs_url(&current) {
             return true;
         }
         let next = percent_decode_once(&current);
+        work = work.saturating_add(current.len()).saturating_add(next.len());
         if next == current {
             break;
         }
+        if work > max_work {
+            return true;
+        }
         current = next;
     }
-    false
+    work > max_work
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -752,6 +766,9 @@ pub(crate) fn extract_host_raw(authority: &str) -> &str {
 }
 
 pub(crate) fn classify_host(raw: &str) -> HostClass {
+    if raw.len() > 2048 {
+        return HostClass::Uncertain;
+    }
     let mapped = decode_match_fixpoint(raw);
     let trimmed = mapped.trim().trim_matches('.').to_lowercase();
     if trimmed.is_empty()
@@ -1919,20 +1936,26 @@ fn decoded_prefix_cleanable(raw: &str, start: usize) -> bool {
     while end > start && !raw.is_char_boundary(end) {
         end -= 1;
     }
+    let (max_steps, max_work) = normalize_budget(raw[start..end].len());
     let mut current = raw[start..end].to_string();
-    for _ in 0..MAX_STRUCTURE_STEPS {
+    let mut work = 0usize;
+    for _ in 0..max_steps {
         if prefix_cleanable_candidate(&current) {
             return true;
         }
         let mapped = map_host_unicode(&current);
         let entities = decode_html_entities(&mapped);
         let next = percent_decode_once(&entities);
+        work = work.saturating_add(current.len()).saturating_add(next.len());
         if next == current {
             break;
         }
+        if work > max_work {
+            return true;
+        }
         current = next;
     }
-    false
+    work > max_work
 }
 
 fn percent_marker_len_at(raw: &str, pos: usize) -> Option<usize> {
@@ -2055,24 +2078,47 @@ fn matches_ascii_ignore_case(hay: &[u8], needle: &[u8]) -> bool {
             .all(|(left, right)| left.eq_ignore_ascii_case(right))
 }
 
+fn raw_host_start_guess(raw: &str, normalized: Option<&LayerView>, host_start: usize) -> Option<usize> {
+    if let Some(view) = normalized {
+        view.map.get(host_start).map(|span| span.start)
+    } else if host_start < raw.len() {
+        Some(host_start)
+    } else {
+        None
+    }
+}
 fn scrub_bare_hosts_scan(
     raw: &str,
     scan: &str,
     normalized: Option<&LayerView>,
     depth: usize,
 ) -> String {
-    const HOST_NEEDLE: &[u8] = b"xiaohongshu.com";
+    const HOST_PREFIX: &[u8] = b"xiaohongshu";
     let scan_bytes = scan.as_bytes();
     let mut out = String::new();
     let mut changed = false;
     let mut cursor = 0usize;
     let mut i = 0usize;
-    while i + HOST_NEEDLE.len() <= scan_bytes.len() {
-        if !scan_bytes[i].eq_ignore_ascii_case(&b'x')
-            || !matches_ascii_ignore_case(&scan_bytes[i..i + HOST_NEEDLE.len()], HOST_NEEDLE)
-        {
+    while i + HOST_PREFIX.len() <= scan_bytes.len() {
+        if !matches_ascii_ignore_case(&scan_bytes[i..i + HOST_PREFIX.len()], HOST_PREFIX) {
             i += 1;
             continue;
+        }
+        let mut host_end = i + HOST_PREFIX.len();
+        let dot_start = host_end;
+        while host_end < scan_bytes.len() && scan_bytes[host_end] == b'.' {
+            host_end += 1;
+        }
+        if host_end == dot_start
+            || host_end + 3 > scan_bytes.len()
+            || !matches_ascii_ignore_case(&scan_bytes[host_end..host_end + 3], b"com")
+        {
+            i += HOST_PREFIX.len();
+            continue;
+        }
+        host_end += 3;
+        while host_end < scan_bytes.len() && scan_bytes[host_end] == b'.' {
+            host_end += 1;
         }
         let mut host_start = i;
         while host_start > 0 {
@@ -2095,19 +2141,69 @@ fn scrub_bare_hosts_scan(
                 .unwrap_or(false),
             None => false,
         };
-        if host_start > 0 {
-            let prev = scan_bytes[host_start - 1];
-            let blocked = prev.is_ascii_alphanumeric()
-                || matches!(prev, b'.' | b'-' | b'_' | b'%')
-                || (matches!(prev, b'/' | b':') && !raw_prev_encoded_sep);
-            if blocked {
-                i += HOST_NEEDLE.len();
-                continue;
+        let mut allow_encoded_scheme_prefix = false;
+        if host_start >= 2
+            && scan_bytes[host_start - 1] == b'/'
+            && scan_bytes[host_start - 2] == b'/'
+        {
+            let pair_start = host_start - 2;
+            let mut scheme_start = pair_start;
+            let mut scheme_ok = false;
+            if pair_start > 0 && scan_bytes[pair_start - 1] == b':' {
+                let scheme_end = pair_start - 1;
+                let mut p = scheme_end;
+                while p > 0
+                    && (scan_bytes[p - 1].is_ascii_alphanumeric()
+                        || matches!(scan_bytes[p - 1], b'+' | b'-' | b'.'))
+                {
+                    p -= 1;
+                }
+                if p < scheme_end && valid_structural_scheme(&scan[p..scheme_end]) {
+                    scheme_start = p;
+                    scheme_ok = true;
+                }
+            }
+            if !scheme_ok
+                && (pair_start == 0
+                    || is_protocol_relative_boundary(scan_bytes[pair_start - 1]))
+            {
+                scheme_start = pair_start;
+                scheme_ok = true;
+            }
+            if scheme_ok && let Some(view) = normalized {
+                let raw_prefix_start = view
+                    .map
+                    .get(scheme_start)
+                    .map(|span| span.start)
+                    .unwrap_or(raw.len());
+                let raw_host_guess = view
+                    .map
+                    .get(host_start)
+                    .map(|span| span.start)
+                    .unwrap_or(raw.len());
+                allow_encoded_scheme_prefix = raw
+                    .get(raw_prefix_start..raw_host_guess)
+                    .is_some_and(|prefix| prefix.as_bytes() != scan[scheme_start..host_start].as_bytes());
             }
         }
-        let mut host_end = i + HOST_NEEDLE.len();
-        while host_end < scan_bytes.len() && scan_bytes[host_end] == b'.' {
-            host_end += 1;
+        let raw_prev_continuation = raw_host_start_guess(raw, normalized, host_start)
+            .is_some_and(|start| {
+                start > 0
+                    && (raw.as_bytes()[start - 1].is_ascii_alphanumeric()
+                        || matches!(raw.as_bytes()[start - 1], b'.' | b'-' | b'_' | b'%'))
+            });
+        if host_start > 0 {
+            let prev = scan_bytes[host_start - 1];
+            let blocked = raw_prev_continuation
+                || prev.is_ascii_alphanumeric()
+                || matches!(prev, b'.' | b'-' | b'_' | b'%')
+                || (matches!(prev, b'/' | b':')
+                    && !raw_prev_encoded_sep
+                    && !allow_encoded_scheme_prefix);
+            if blocked {
+                i += HOST_PREFIX.len();
+                continue;
+            }
         }
         if host_end < scan_bytes.len() && scan_bytes[host_end] == b':' {
             let mut port_end = host_end + 1;
@@ -2119,17 +2215,18 @@ fn scrub_bare_hosts_scan(
             }
         }
         let host = &scan[host_start..host_end];
-        if classify_host(extract_host_raw(host)) != HostClass::Xhs {
-            i += HOST_NEEDLE.len();
+        let host_class = classify_host(extract_host_raw(host));
+        if host_class == HostClass::Other {
+            i += HOST_PREFIX.len();
             continue;
         }
         if host_end >= scan_bytes.len()
             || !matches!(scan_bytes[host_end], b'/' | b'?' | b'#')
         {
-            i += HOST_NEEDLE.len();
+            i += HOST_PREFIX.len();
             continue;
         }
-        let raw_host_start = match normalized {
+        let raw_url_start = match normalized {
             Some(view) => view
                 .map
                 .get(host_start)
@@ -2137,17 +2234,17 @@ fn scrub_bare_hosts_scan(
                 .unwrap_or(raw.len()),
             None => host_start,
         };
-        if raw_host_start >= raw.len() {
-            i += HOST_NEEDLE.len();
+        if raw_url_start >= raw.len() {
+            i += HOST_PREFIX.len();
             continue;
         }
-        let quote = quote_terminator_before(raw, raw_host_start);
-        let (suffix_start, raw_end) = scan_url_end(raw, raw_host_start, quote);
-        if suffix_start <= raw_host_start {
-            i += HOST_NEEDLE.len();
+        let quote = quote_terminator_before(raw, raw_url_start);
+        let (suffix_start, raw_end) = scan_url_end(raw, raw_url_start, quote);
+        if suffix_start <= raw_url_start {
+            i += HOST_PREFIX.len();
             continue;
         }
-        let candidate = &raw[raw_host_start..suffix_start];
+        let candidate = &raw[raw_url_start..suffix_start];
         let suffix = &raw[suffix_start..raw_end];
         let with_scheme = format!("https://{candidate}");
         let Some(cleaned) = clean_candidate_with_layers(&with_scheme, depth + 1) else {
@@ -2159,20 +2256,20 @@ fn scrub_bare_hosts_scan(
                     .unwrap_or(view.map.len()),
                 None => suffix_start,
             };
-            i = resume.max(i + HOST_NEEDLE.len());
+            i = resume.max(i + HOST_PREFIX.len());
             continue;
         };
-        let bare_cleaned = cleaned
+        let final_cleaned = cleaned
             .strip_prefix("https://")
             .or_else(|| cleaned.strip_prefix("http://"))
             .unwrap_or(&cleaned);
-        if bare_cleaned != candidate {
+        if final_cleaned != candidate {
             if !changed {
                 changed = true;
                 out.reserve(raw.len());
             }
-            out.push_str(&raw[cursor..raw_host_start]);
-            out.push_str(bare_cleaned);
+            out.push_str(&raw[cursor..raw_url_start]);
+            out.push_str(final_cleaned);
             out.push_str(suffix);
             cursor = raw_end;
             let resume = match normalized {
@@ -2194,12 +2291,48 @@ fn scrub_bare_hosts_scan(
                 .unwrap_or(view.map.len()),
             None => suffix_start,
         };
-        i = resume.max(i + HOST_NEEDLE.len());
+        i = resume.max(i + HOST_PREFIX.len());
     }
     if !changed {
         return raw.to_string();
     }
     out.push_str(&raw[cursor..]);
+    out
+}
+
+fn scrub_bare_xhs_fail_closed_chunks(raw: &str, depth: usize) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut start = 0usize;
+    for (idx, ch) in raw.char_indices() {
+        if ch.is_whitespace() {
+            if start < idx {
+                let chunk = &raw[start..idx];
+                let normalized = normalize_detection_view(&root_view(chunk));
+                if normalized.complete {
+                    out.push_str(&scrub_bare_hosts_scan(
+                        chunk,
+                        &normalized.view.text,
+                        Some(&normalized.view),
+                        depth,
+                    ));
+                }
+            }
+            out.push(ch);
+            start = idx + ch.len_utf8();
+        }
+    }
+    if start < raw.len() {
+        let chunk = &raw[start..];
+        let normalized = normalize_detection_view(&root_view(chunk));
+        if normalized.complete {
+            out.push_str(&scrub_bare_hosts_scan(
+                chunk,
+                &normalized.view.text,
+                Some(&normalized.view),
+                depth,
+            ));
+        }
+    }
     out
 }
 
@@ -2210,8 +2343,11 @@ fn scrub_bare_xhs_hosts_top(raw: &str, depth: usize) -> String {
     if raw.is_ascii() && !raw.contains('&') {
         return scrub_bare_hosts_scan(raw, raw, None, depth);
     }
-    let normalized = normalize_structure_view(&root_view(raw));
-    scrub_bare_hosts_scan(raw, &normalized.text, Some(&normalized), depth)
+    let normalized = normalize_detection_view(&root_view(raw));
+    if !normalized.complete {
+        return scrub_bare_xhs_fail_closed_chunks(raw, depth);
+    }
+    scrub_bare_hosts_scan(raw, &normalized.view.text, Some(&normalized.view), depth)
 }
 
 /// 清洗单个 URL 候选：接受任意 scheme（含 IDN/非 HTTP 外层以递归清洗内部嵌套）；
@@ -2552,38 +2688,114 @@ fn view_nfkc(view: &LayerView) -> LayerView {
         if idx >= view.map.len() {
             break;
         }
-        let mapped = map_host_unicode(&ch.to_string());
         let raw_start = view.map[idx].start;
         let raw_end = view
             .map
             .get(idx + ch.len_utf8() - 1)
             .map(|s| s.end)
             .unwrap_or(raw_start);
-        for mch in mapped.chars() {
-            push_mapped_char(&mut out, &mut map, mch, raw_start, raw_end);
+        let before = out.len();
+        push_nfkc_url_char(&mut out, ch);
+        let after = out.len();
+        for _ in before..after {
+            map.push(ByteSpanRef {
+                start: raw_start,
+                end: raw_end,
+            });
         }
     }
     LayerView { text: out, map }
 }
 
-fn normalize_structure_view(view: &LayerView) -> LayerView {
+struct NormalizeResult {
+    view: LayerView,
+    complete: bool,
+}
+
+fn normalize_structure_view(view: &LayerView) -> NormalizeResult {
     if view.text.is_ascii() && !view.text.contains('&') {
-        return view.clone();
+        return NormalizeResult {
+            view: view.clone(),
+            complete: true,
+        };
     }
+    let (max_steps, max_work) = normalize_budget(view.text.len());
     let mut current = view.clone();
-    for _ in 0..MAX_STRUCTURE_STEPS {
-        let mapped = view_nfkc(&current);
-        let mapped_changed = mapped.text != current.text;
-        if let Some(next) = view_entity_once(&mapped) {
-            current = next;
-            continue;
+    let mut work = 0usize;
+    for _ in 0..max_steps {
+        let before = current.text.clone();
+        let mut next = view_nfkc(&current);
+        work = work.saturating_add(next.text.len());
+        if next.text.contains('&')
+            && let Some(entity) = view_entity_once(&next)
+        {
+            work = work.saturating_add(next.text.len());
+            next = entity;
         }
-        current = mapped;
-        if !mapped_changed {
-            break;
+        if work > max_work {
+            return NormalizeResult {
+                view: current,
+                complete: false,
+            };
         }
+        if next.text == before {
+            return NormalizeResult {
+                view: next,
+                complete: true,
+            };
+        }
+        current = next;
     }
-    current
+    NormalizeResult {
+        view: current,
+        complete: false,
+    }
+}
+
+fn normalize_detection_view(view: &LayerView) -> NormalizeResult {
+    if view.text.is_ascii() && !view.text.contains('&') && !view.text.contains('%') {
+        return NormalizeResult {
+            view: view.clone(),
+            complete: true,
+        };
+    }
+    let (max_steps, max_work) = normalize_budget(view.text.len());
+    let mut current = view.clone();
+    let mut work = 0usize;
+    for _ in 0..max_steps {
+        let before = current.text.clone();
+        let mut next = view_nfkc(&current);
+        work = work.saturating_add(next.text.len());
+        if next.text.contains('&')
+            && let Some(entity) = view_entity_once(&next)
+        {
+            work = work.saturating_add(next.text.len());
+            next = entity;
+        }
+        if next.text.contains('%')
+            && let Some(percent) = view_percent_child(&next)
+        {
+            work = work.saturating_add(next.text.len());
+            next = percent;
+        }
+        if work > max_work {
+            return NormalizeResult {
+                view: current,
+                complete: false,
+            };
+        }
+        if next.text == before {
+            return NormalizeResult {
+                view: next,
+                complete: true,
+            };
+        }
+        current = next;
+    }
+    NormalizeResult {
+        view: current,
+        complete: false,
+    }
 }
 
 fn view_percent_child(view: &LayerView) -> Option<LayerView> {
@@ -2602,8 +2814,8 @@ fn effective_nested_mode(mode: ParamDropMode) -> ParamDropMode {
     mode
 }
 
-fn encoded_syntax_nested_mode(mode: ParamDropMode) -> ParamDropMode {
-    if mode == ParamDropMode::None {
+fn encoded_syntax_nested_mode(mode: ParamDropMode, xhs_context: bool) -> ParamDropMode {
+    if mode == ParamDropMode::None && xhs_context {
         ParamDropMode::Sensitive
     } else {
         mode
@@ -2651,11 +2863,19 @@ fn clean_fully_percent_encoded_candidate(raw: &str, depth: usize) -> Option<Stri
     if depth > MAX_SCAN_DEPTH || !is_fully_percent_encoded_ascii(raw) {
         return None;
     }
+    let (max_steps, max_work) = normalize_budget(raw.len());
     let mut layers: Vec<String> = Vec::new();
     let mut current = raw.to_string();
     let mut steps = 0usize;
-    while steps < MAX_PERCENT_LAYERS && is_fully_percent_encoded_ascii(&current) {
-        let next = decode_fully_percent_ascii(&current)?;
+    let mut work = 0usize;
+    while steps < max_steps && is_fully_percent_encoded_ascii(&current) {
+        work = work.saturating_add(current.len());
+        if work > max_work {
+            return Some(String::new());
+        }
+        let Some(next) = decode_fully_percent_ascii(&current) else {
+            return Some(String::new());
+        };
         if next == current {
             break;
         }
@@ -2663,11 +2883,17 @@ fn clean_fully_percent_encoded_candidate(raw: &str, depth: usize) -> Option<Stri
         current = next;
         steps += 1;
     }
+    if steps >= max_steps && is_fully_percent_encoded_ascii(&current) {
+        return Some(String::new());
+    }
     if layers.is_empty() {
         return None;
     }
-    let leaf_root = normalize_structure_view(&root_view(&current));
-    let leaf_spans = scan_embedded_urls_in_view(&leaf_root, depth + 1);
+    let leaf = normalize_structure_view(&root_view(&current));
+    if !leaf.complete {
+        return Some(String::new());
+    }
+    let leaf_spans = scan_embedded_urls_in_view(&leaf.view, depth + 1);
     if leaf_spans.is_empty() {
         return None;
     }
@@ -2676,8 +2902,12 @@ fn clean_fully_percent_encoded_candidate(raw: &str, depth: usize) -> Option<Stri
         let mut next = Vec::with_capacity(mapped.len());
         for (start, end) in mapped {
             if start < end {
-                let Some(a) = start.checked_mul(3) else { return None; };
-                let Some(b) = end.checked_mul(3) else { return None; };
+                let Some(a) = start.checked_mul(3) else {
+                    return Some(String::new());
+                };
+                let Some(b) = end.checked_mul(3) else {
+                    return Some(String::new());
+                };
                 next.push((a, b));
             }
         }
@@ -2792,27 +3022,40 @@ fn clean_small_value_view(
     if depth > MAX_SCAN_DEPTH || view.text.is_empty() {
         return Vec::new();
     }
-    let v = normalize_structure_view(view);
-    let mut spans = scan_embedded_urls_in_view(&v, depth);
-    let leading = v.text.len().saturating_sub(v.text.trim_start().len());
-    let starts_with_url = find_embedded_url_start(&v.text, 0)
-        .is_some_and(|(start, _)| start == leading);
-    if !starts_with_url {
-        let (mut syntax, _) = clean_value_syntax_view(&v, mode, depth + 1);
-        spans.append(&mut syntax);
+    let (max_steps, max_work) = normalize_budget(view.text.len());
+    let fail_closed = || {
+        view_raw_span(view, 0, view.text.len())
+            .into_iter()
+            .collect::<Vec<_>>()
+    };
+    let mut current = view.clone();
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    let mut work = 0usize;
+    for _ in 0..=max_steps {
+        let normalized = normalize_structure_view(&current);
+        if !normalized.complete {
+            return fail_closed();
+        }
+        current = normalized.view;
+        work = work.saturating_add(current.text.len());
+        if work > max_work {
+            return fail_closed();
+        }
+        let mut direct = scan_embedded_urls_in_view(&current, depth);
+        spans.append(&mut direct);
+        let leading = current.text.len().saturating_sub(current.text.trim_start().len());
+        let starts_with_url = find_embedded_url_start(&current.text, 0)
+            .is_some_and(|(start, _)| start == leading);
+        if !starts_with_url {
+            let (mut syntax, _) = clean_value_syntax_view(&current, mode, depth + 1);
+            spans.append(&mut syntax);
+        }
+        let Some(child) = view_percent_child(&current) else {
+            return spans;
+        };
+        current = child;
     }
-    if v.text.contains('%')
-        && let Some(child) = view_percent_child(&v)
-    {
-        let child_norm = normalize_structure_view(&child);
-        let mut nested = clean_small_value_view(
-            &child_norm,
-            effective_nested_mode(mode),
-            depth + 1,
-        );
-        spans.append(&mut nested);
-    }
-    spans
+    fail_closed()
 }
 
 fn clean_params_view(
@@ -2849,6 +3092,7 @@ fn clean_params_view(
     let mut dropped_flags = vec![false; tokens.len()];
     let mut spans: Vec<(usize, usize)> = Vec::new();
     let mut any_kept = false;
+    let mut query_has_xhs: Option<bool> = None;
     for (idx, &(ts, te, _sep)) in tokens.iter().enumerate() {
         let token_text = &text[ts..te];
         let eq_rel = token_text.find('=');
@@ -2905,9 +3149,19 @@ fn clean_params_view(
             && let Some(child) = view_percent_child(&token_view)
         {
             let child_norm = normalize_structure_view(&child);
+            if !child_norm.complete {
+                if let Some(rs) = view_raw_span(view, ts, te) {
+                    spans.push(rs);
+                }
+                continue;
+            }
+            let xhs_context = mode == ParamDropMode::None
+                && *query_has_xhs
+                    .get_or_insert_with(|| text_mentions_xhs_url(&view.text));
+            let nested_mode = encoded_syntax_nested_mode(mode, xhs_context);
             let mut found = clean_small_value_view(
-                &child_norm,
-                encoded_syntax_nested_mode(mode),
+                &child_norm.view,
+                nested_mode,
                 depth + 1,
             );
             spans.append(&mut found);
@@ -2989,20 +3243,48 @@ fn clean_fragment_value_view(
     if depth > MAX_SCAN_DEPTH || view.text.is_empty() {
         return (Vec::new(), true);
     }
-    let v = normalize_structure_view(view);
-    let (mut spans, all_removed) = clean_fragment_at_layer(&v, mode, depth);
-    if v.text.contains('%')
-        && let Some(child) = view_percent_child(&v)
-    {
+    let normalized = normalize_structure_view(view);
+    if !normalized.complete {
+        let spans = view_raw_span(view, 0, view.text.len())
+            .into_iter()
+            .collect();
+        return (spans, true);
+    }
+    let (mut spans, all_removed) =
+        clean_fragment_at_layer(&normalized.view, mode, depth);
+    let (max_steps, max_work) = normalize_budget(view.text.len());
+    let mut current = normalized.view;
+    let mut work = current.text.len();
+    for _ in 0..max_steps {
+        let Some(child) = view_percent_child(&current) else {
+            return (spans, all_removed);
+        };
         let child_norm = normalize_structure_view(&child);
-        let (mut nested, _) = clean_fragment_value_view(
-            &child_norm,
+        if !child_norm.complete {
+            let all = view_raw_span(view, 0, view.text.len())
+                .into_iter()
+                .collect();
+            return (all, true);
+        }
+        current = child_norm.view;
+        work = work.saturating_add(current.text.len());
+        if work > max_work {
+            let all = view_raw_span(view, 0, view.text.len())
+                .into_iter()
+                .collect();
+            return (all, true);
+        }
+        let (mut nested, _) = clean_fragment_at_layer(
+            &current,
             effective_nested_mode(mode),
-            depth + 1,
+            depth,
         );
         spans.append(&mut nested);
     }
-    (spans, all_removed)
+    let all = view_raw_span(view, 0, view.text.len())
+        .into_iter()
+        .collect();
+    (all, true)
 }
 
 fn clean_value_syntax_view(
@@ -3190,25 +3472,35 @@ fn clean_view_candidate(
     if depth > MAX_SCAN_DEPTH || view.text.is_empty() {
         return None;
     }
+    let (max_steps, max_work) = normalize_budget(view.text.len());
+    let fail_closed = || {
+        view_raw_span(view, 0, view.text.len())
+            .into_iter()
+            .collect::<Vec<_>>()
+    };
     let mut current = view.clone();
-    let mut total_bytes = 0usize;
-    for step in 0..=MAX_PERCENT_LAYERS {
-        if step > 0 {
-            let Some(child) = view_percent_child(&current) else {
-                break;
-            };
-            current = normalize_structure_view(&child);
+    let mut work = 0usize;
+    for _ in 0..=max_steps {
+        let normalized = normalize_structure_view(&current);
+        if !normalized.complete {
+            return Some(fail_closed());
         }
-        total_bytes = total_bytes.saturating_add(current.text.len());
-        if total_bytes > MAX_VIEW_TOTAL_BYTES {
-            break;
+        current = normalized.view;
+        work = work.saturating_add(current.text.len());
+        if work > max_work {
+            return Some(fail_closed());
         }
-        if let Some(spans) = parse_url_view(&current, depth + step, allow_bare) {
+        if let Some(spans) = parse_url_view(&current, depth, allow_bare) {
             return Some(spans);
         }
+        let Some(child) = view_percent_child(&current) else {
+            return None;
+        };
+        current = child;
     }
-    None
+    Some(fail_closed())
 }
+
 fn clean_top_encoded_candidate(candidate: &str, depth: usize) -> Option<String> {
     let mut segments: Vec<(usize, usize)> = Vec::new();
     let bytes = candidate.as_bytes();
@@ -3258,7 +3550,10 @@ fn clean_top_encoded_candidate(candidate: &str, depth: usize) -> Option<String> 
         let segment = &candidate[start..end];
         let cleaned = clean_candidate_with_layers(segment, depth).or_else(|| {
             let root = normalize_structure_view(&root_view(segment));
-            let spans = clean_small_value_view(&root, ParamDropMode::None, depth + 1);
+            if !root.complete {
+                return Some(String::new());
+            }
+            let spans = clean_small_value_view(&root.view, ParamDropMode::None, depth + 1);
             if spans.is_empty() {
                 None
             } else {
@@ -3290,8 +3585,11 @@ fn clean_candidate_with_layers(candidate_raw: &str, depth: usize) -> Option<Stri
     {
         return Some(out);
     }
-    let root = normalize_structure_view(&root_view(candidate_raw));
-    let spans = clean_view_candidate(&root, depth + 1, true)?;
+    let normalized = normalize_structure_view(&root_view(candidate_raw));
+    if !normalized.complete {
+        return Some(String::new());
+    }
+    let spans = clean_view_candidate(&normalized.view, depth + 1, true)?;
     if spans.is_empty() {
         return None;
     }
@@ -7118,6 +7416,107 @@ mod tests {
             assert!(!out.to_lowercase().contains("secret_"), "{input} => {out}");
             assert_eq!(scrub(&out), out, "idempotent: {out}");
         }
+    }
+
+    #[test]
+    fn scrub_round11_full_nfkc_entity_percent_dynamic_layers_non_xhs_and_fail_closed() {
+        let scrub = crate::article::scrub_share_token_urls_in_text;
+        let cases: &[(&str, &str)] = &[
+            (r#"https%252525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=SECRET_NC26&foo=1"#, r#"https%252525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1"#),
+            (r#"https%25252525252525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=SECRET_NC30&foo=1"#, r#"https%25252525252525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1"#),
+            (r#"https%252525252525252525252525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=SECRET_NC35&foo=1"#, r#"https%252525252525252525252525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1"#),
+            (r#"https%25252525252525252525252525252525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=SECRET_NC39&foo=1"#, r#"https%25252525252525252525252525252525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1"#),
+            (r#"https%2525252525252525252525252525252525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=SECRET_NC40&foo=1"#, r#"https%2525252525252525252525252525252525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1"#),
+            (r#"https%252525252525252525252525252525252525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=SECRET_NC41&foo=1"#, r#"https%252525252525252525252525252525252525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1"#),
+            (r#"https%25252525252525252525252525252525252525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=SECRET_NC42&foo=1"#, r#"https%25252525252525252525252525252525252525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1"#),
+            (r#"https%25252525252525252525252525252525252525252525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=SECRET_NC45&foo=1"#, r#"https%25252525252525252525252525252525252525252525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1"#),
+            (r#"https%25252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=SECRET_NC48&foo=1"#, r#"https%25252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1"#),
+            (r#"https%2525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=SECRET_NC49&foo=1"#, r#"https%2525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745%252525252525252525252525252525252525252525252525252525252525252525252525252525253Fxsec_token=SECRET_NQ41&foo=1"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745%252525252525252525252525252525252525252525252525252525252525252525252525252525253Ffoo=1"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745%25252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525253Fxsec_token=SECRET_NQ48&foo=1"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745%25252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525253Ffoo=1"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745%2525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525253Fxsec_token=SECRET_NQ49&foo=1"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745%2525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525253Ffoo=1"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;amp;amp;amp;amp;amp;amp;amp;amp;#63;xsec_token=SECRET_NE9&foo=1"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;amp;amp;amp;amp;amp;amp;amp;amp;#63;foo=1"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;#63;xsec_token=SECRET_NE12&foo=1"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;#63;foo=1"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;#63;xsec_token=SECRET_NE20&foo=1"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;#63;foo=1"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;#63;xsec_token=SECRET_NE30&foo=1"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;#63;foo=1"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;#63;xsec_token=SECRET_NE48&foo=1"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;#63;foo=1"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;#63;xsec_token=SECRET_NE49&foo=1"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;#63;foo=1"#),
+            (r#"https://example.com/page?foo%3Fxsec_token%3DKEEP_NOEQ"#, r#"https://example.com/page?foo%3Fxsec_token%3DKEEP_NOEQ"#),
+            (r#"https://example.com/page?%66%6F%6F%3Fxsec_token%3DKEEP_ALLEQ"#, r#"https://example.com/page?%66%6F%6F%3Fxsec_token%3DKEEP_ALLEQ"#),
+            (r#"https://example.com/page?xsec_token%3DKEEP_ENC_ONLY"#, r#"https://example.com/page?xsec_token%3DKEEP_ENC_ONLY"#),
+            (r#"https://example.com/page?xsec_token%3DKEEP_ENC_EQ&foo=1"#, r#"https://example.com/page?xsec_token%3DKEEP_ENC_EQ&foo=1"#),
+            (r#"https://example.com/go?u=https%3A%2F%2Fexample.com%2Fx%3Fxsec_token%3DKEEP_U&utm_source=keep_outer"#, r#"https://example.com/go?u=https%3A%2F%2Fexample.com%2Fx%3Fxsec_token%3DKEEP_U&utm_source=keep_outer"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?%66%6F%6F%3Dbar&type=note&source=web"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?%66%6F%6F%3Dbar&type=note&source=web"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo%3Dbar&type=note&source=web"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo%3Dbar&type=note&source=web"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=bar%3Dbaz&type=note&source=web"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=bar%3Dbaz&type=note&source=web"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;#63;xsec_token=SECRET_E1&foo=1"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;#63;foo=1"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1&amp;#38;xsec_token=SECRET_E2&bar=2"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1&bar=2"#),
+            (r#"https:∕∕ｗｗｗ．ｘｉａｏｈｏｎｇｓｈｕ．ｃｏｍ/explore/6b2a736d000000000902d745?xsec_token=SECRET_FRACFW"#, r#"https:∕∕ｗｗｗ．ｘｉａｏｈｏｎｇｓｈｕ．ｃｏｍ/explore/6b2a736d000000000902d745"#),
+            (r#"https∶//www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=SECRET_RATIO"#, r#"https∶//www.xiaohongshu.com/explore/6b2a736d000000000902d745"#),
+            (r#"https://example.com/go?u=https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=SECRET_NXHS&utm_source=keep_outer"#, r#"https://example.com/go?u=https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&utm_source=keep_outer"#),
+            (r#"www․xiaohongshu․com/explore/6b2a736d000000000902d745?xsec_token=SECRET_NFKC_DOT"#, r#"www․xiaohongshu․com/explore/6b2a736d000000000902d745"#),
+            (r#"www․xiaohongshu․com/explore/6b2a736d000000000902d745?utm_source=keep&xsec_token=SECRET_NFKC_DOT2"#, r#"www․xiaohongshu․com/explore/6b2a736d000000000902d745"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745︖xsec_token=SECRET_FE16Q"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1︔xsec_token=SECRET_FE14"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745⁇xsec_token=SECRET_2047"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745"#),
+            (r#"https︓//www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=SECRET_FE13"#, r#"https︓//www.xiaohongshu.com/explore/6b2a736d000000000902d745"#),
+            (r#"https://example.com/redirect/https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token⁼SECRET_207C"#, r#"https://example.com/redirect/https://www.xiaohongshu.com/explore/6b2a736d000000000902d745"#),
+            (r#"https://example.com/redirect/https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token₌SECRET_208C"#, r#"https://example.com/redirect/https://www.xiaohongshu.com/explore/6b2a736d000000000902d745"#),
+            (r#"https⁚//ｗｗｗ․ｘｉａｏｈｏｎｇｓｈｕ․ｃｏｍ/explore/6b2a736d000000000902d745?xsec_token=SECRET_NFKC_DSH"#, r#"https⁚//ｗｗｗ․ｘｉａｏｈｏｎｇｓｈｕ․ｃｏｍ/explore/6b2a736d000000000902d745"#),
+            (r#"www&#37;2Exiaohongshu&#37;2Ecom/explore/6b2a736d000000000902d745?xsec_token=SECRET_ENTPCT1"#, r#"www&#37;2Exiaohongshu&#37;2Ecom/explore/6b2a736d000000000902d745"#),
+            (r#"www&#x25;2Exiaohongshu&#x25;2Ecom/explore/6b2a736d000000000902d745?utm_source=keep&xsec_token=SECRET_ENTPCT2"#, r#"www&#x25;2Exiaohongshu&#x25;2Ecom/explore/6b2a736d000000000902d745"#),
+            (r#"https&#37;3A//ｗｗｗ．ｘｉａｏｈｏｎｇｓｈｕ．ｃｏｍ/explore/6b2a736d000000000902d745?xsec_token=SECRET_ENTPCTFW"#, r#"https&#37;3A//ｗｗｗ．ｘｉａｏｈｏｎｇｓｈｕ．ｃｏｍ/explore/6b2a736d000000000902d745"#),
+            (r#"https&#37;3A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=SECRET_ENTPCT"#, r#"https&#37;3A//www.xiaohongshu.com/explore/6b2a736d000000000902d745"#),
+            (r#"https://www&#37;2Exiaohongshu&#37;2Ecom/explore/6b2a736d000000000902d745?xsec_token=SECRET_ENTPCTHOST"#, r#"https://www&#37;2Exiaohongshu&#37;2Ecom/explore/6b2a736d000000000902d745"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&#37;3Fxsec_token=SECRET_ENTPCTPATH"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token&#37;3DSECRET_ENTPCTKEY"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745"#),
+            (r#"www‥xiaohongshu‥com/explore/6b2a736d000000000902d745?xsec_token=SECRET_2025"#, r#"www‥xiaohongshu‥com/explore/6b2a736d000000000902d745"#),
+            (r#"www…xiaohongshu…com/explore/6b2a736d000000000902d745?xsec_token=SECRET_2026"#, r#"www…xiaohongshu…com/explore/6b2a736d000000000902d745"#),
+            (r#"https%252525252525252525252525252525252525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=SECRET_NC41&foo=1"#, r#"https%252525252525252525252525252525252525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1"#),
+            (r#"https%2525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=SECRET_NC64&foo=1"#, r#"https%2525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1"#),
+            (r#"https%252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=SECRET_NC128&foo=1"#, r#"https%252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;#63;xsec_token=SECRET_NE49&foo=1"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;#63;foo=1"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;#63;xsec_token=SECRET_NE64&foo=1"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;#63;foo=1"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;#63;xsec_token=SECRET_NE80&foo=1"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;#63;foo=1"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;#63;xsec_token=SECRET_OVERENT&foo=1"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;&amp;#63;foo=1"#),
+            (r#"https%252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525253A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=SECRET_OVERPCT&foo=1"#, r#""#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;amp;amp;amp;amp;amp;amp;amp;amp;#63;xsec_token=SECRET_NE9&foo=1"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;amp;amp;amp;amp;amp;amp;amp;amp;#63;foo=1"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;#63;xsec_token=SECRET_NE49&foo=1"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;#63;foo=1"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;#63;xsec_token=SECRET_NE64&foo=1"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;#63;foo=1"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;#63;xsec_token=SECRET_NE80&foo=1"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;#63;foo=1"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;#63;xsec_token=SECRET_OVERENT&foo=1"#, r#""#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&#37;3Fxsec_token=SECRET_A&foo=1"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&#37;3Ffoo=1"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token&#37;3DSECRET_B&foo=1"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1&#37;26xsec_token=SECRET_C"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1"#),
+            (r#"https://example.com/go?u=https&#37;3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F6b2a736d000000000902d745%3Fxsec_token%3DSECRET_D&utm_source=keep_outer"#, r#"https://example.com/go?u=https&#37;3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F6b2a736d000000000902d745&utm_source=keep_outer"#),
+            (r#"https://example.com/go?u=https%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F6b2a736d000000000902d745&#37;3Fxsec_token%3DSECRET_E&utm_source=keep_outer"#, r#"https://example.com/go?u=https%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F6b2a736d000000000902d745&utm_source=keep_outer"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=SECRET_F&#37;26foo=1"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745"#),
+            (r#"www&#37;2Exiaohongshu&#37;2Ecom/explore/6b2a736d000000000902d745&#37;3Fxsec_token=SECRET_G&foo=1"#, r#"www&#37;2Exiaohongshu&#37;2Ecom/explore/6b2a736d000000000902d745&#37;3Ffoo=1"#),
+            (r#"www&#37;2Exiaohongshu&#37;2Ecom/explore/6b2a736d000000000902d745?xsec_token&#37;3DSECRET_H&foo=1"#, r#"www&#37;2Exiaohongshu&#37;2Ecom/explore/6b2a736d000000000902d745?foo=1"#),
+            (r#"https&#37;3A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token&#37;3DSECRET_I&foo=1"#, r#"https&#37;3A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1"#),
+            (r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1&#37;3Bxsec_token=SECRET_J&#37;3Bbar=2"#, r#"https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1&#37;3Bbar=2"#),
+        ];
+        for (input, expected) in cases {
+            let out = scrub(input);
+            assert_eq!(out, *expected, "{input}");
+            assert!(!out.to_lowercase().contains("secret_"), "{input} => {out}");
+            assert_eq!(scrub(&out), out, "idempotent: {out}");
+        }
+        let over_percent = format!(
+            "https%{}3A//www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=SECRET_R11_OVER_PCT&foo=1",
+            "25".repeat(3000)
+        );
+        assert_eq!(scrub(&over_percent), "");
+        let over_entity = format!(
+            "https://www.xiaohongshu.com/explore/6b2a736d000000000902d745&{}#63;xsec_token=SECRET_R11_OVER_ENT&foo=1",
+            "amp;".repeat(3000)
+        );
+        assert_eq!(scrub(&over_entity), "");
+        let prefixed = format!("keep {} tail", over_percent);
+        let prefixed_out = scrub(&prefixed);
+        assert!(!prefixed_out.contains("SECRET_"));
+        assert!(prefixed_out.contains("keep "));
+        assert!(prefixed_out.contains(" tail"));
     }
 
 }
